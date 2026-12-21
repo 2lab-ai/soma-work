@@ -1,53 +1,33 @@
 // @vitest-environment happy-dom
 /**
- * Typed words stay on screen until they are sent, and after a refused send — against the real <ui-choice-form>
- * (@2lab.ai/ui).
+ * A one-question form's own answer is the words in its box: they stay on screen until they are sent, a refused send
+ * keeps them, and 제출 sends exactly what the box shows.
  *
- * The bug (2026-12-21): the goal stall form is one question. With one question the element shows a confirmed own
- * answer nowhere (no answer chip) and empties its box on Confirm. Confirm took the words and showed them nowhere;
- * the following 제출 was refused (the English page's wrong own-answer id), and the form showed the error over an empty
- * box. The typed words were gone from the screen.
+ * The bug (2026-12-21): with one question, <ui-choice-form> shows a confirmed own answer nowhere (no answer chip) and
+ * empties its box on Confirm. A refused 제출 left an error over an empty box: the typed words were gone. The page now
+ * keeps the box's words (mcOnInput · mcKeepOwnWords) and sends them (mcOnSubmit); 제출 is still required, one question
+ * too (#1073 — an irreversible question is never answered by one press).
  *
- * The page now puts the words back in the box (mcKeepOwnWords), as the element's own draft, on Confirm and every time
- * it draws the form. The answer still waits for 제출 — one question too: a question may be irreversible (#1073, never
- * one press).
- *
- *   K1  one question: Confirm keeps the words in the box and sends nothing; 제출 sends them
- *   K2  one question: after the host refuses, the words are still in the box and 제출 sends them again
- *   K3  one question: the form drawn again (another session in the panel, then this one) shows the words in the box
- *   K4  one question: a pick does not send — 제출 does (an irreversible question is never answered by one press)
- *   K5  several questions: a refused 제출 keeps the typed words as that question's answer (its chip)
- *   K6  words being typed are never overwritten by a redraw
- *
- * The page code is the shipped renderMultiChoicePanel / mcOnChange / mcFormData / mcKeepOwnWords (cut out of
- * renderDashboardPage()'s template literal); the element is the installed library's own build.
+ * Runs the page code as served (renderDashboardPage()) — the form's draw, its input / change / submit listeners and
+ * the send with its refusal handling — against the installed library's own element; only fetch is stubbed.
  */
 
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
+import { renderDashboardPage } from '../dashboard';
 
-const DASHBOARD_TS = readFileSync(join(__dirname, '..', 'dashboard.ts'), 'utf-8');
-const TEMPLATE = DASHBOARD_TS.slice(DASHBOARD_TS.indexOf('function renderDashboardPage('));
+const PAGE = renderDashboardPage();
 
-function cook(fragment: string): string {
-  if (fragment.includes('`') || fragment.includes('${')) throw new Error('fragment is not a plain template slice');
-  return new Function(`return \`${fragment}\`;`)() as string;
+function pageFn(name: string): string {
+  for (const head of [`\nfunction ${name}(`, `\nasync function ${name}(`]) {
+    const at = PAGE.indexOf(head);
+    if (at >= 0) return PAGE.slice(at + 1, PAGE.indexOf('\n}\n', at) + 2);
+  }
+  throw new Error(`client function ${name} not found`);
 }
-function clientFn(name: string): string {
-  const start = TEMPLATE.indexOf(`\nfunction ${name}(`);
-  if (start < 0) throw new Error(`client function ${name} not found`);
-  return cook(TEMPLATE.slice(start + 1, TEMPLATE.indexOf('\n}\n', start) + 2));
-}
-function clientVar(name: string): string {
-  const m = TEMPLATE.match(new RegExp(`^(var ${name} = .*?;)(?:\\s*//.*)?$`, 'm'));
+function pageVar(name: string): string {
+  const m = new RegExp(`^var ${name} = .*?;`, 'm').exec(PAGE);
   if (!m) throw new Error(`client var ${name} not found`);
-  return cook(m[1]);
-}
-function load<T>(fns: string[], vars: string[], inject: Record<string, unknown> = {}): T {
-  const names = Object.keys(inject);
-  const body = `${vars.map(clientVar).join('\n')}\n${fns.map(clientFn).join('\n')}\nreturn { ${fns.join(', ')} };`;
-  return new Function(...names, body)(...names.map((n) => inject[n])) as T;
+  return m[0];
 }
 
 type Question = {
@@ -58,34 +38,67 @@ type Question = {
   reversible?: boolean;
 };
 type Session = { key: string; pendingQuestion: { type: 'user_choices'; title: string; questions: Question[] } };
-type FormState = { error?: string; sending?: boolean; sent?: boolean };
+type Post = { url: string; body: unknown };
 
 const sessions: Record<string, Session> = {};
-const page = load<{
-  renderMultiChoicePanel(s: Session): void;
-  mcOnChange(e: unknown): void;
-  mcStateOf(s: Session, q: Session['pendingQuestion']): FormState;
-}>(
-  [
-    'renderMultiChoicePanel',
-    'mcKeepOwnWords',
-    'mcOnChange',
-    'mcAnswersIn',
-    'mcFormId',
-    'mcStateOf',
-    'mcFormData',
-    'decisionLines',
-    'stripRecommendedMarker',
-    'resolveRecommendedId',
-  ],
-  ['_mcState', 'MC_CUSTOM_ID'],
-  {
-    STRINGS: { mcCustomPlaceholder: '직접 입력…', mcLoadFailed: 'x' },
-    acQuestionLock: () => '',
-    refreshCard: () => {},
-    _sessionCache: sessions,
+const posts: Post[] = [];
+/** The status of each next POST (an answer route's reply); 200 once the list is empty. */
+const replies: number[] = [];
+
+const FNS = [
+  'renderMultiChoicePanel',
+  'mcKeepOwnWords',
+  'mcOnInput',
+  'mcOnChange',
+  'mcOnSubmit',
+  'mcAnswersIn',
+  'mcSelectionsOf',
+  'mcFormId',
+  'mcStateOf',
+  'mcFormData',
+  'mcFormEl',
+  'mcSettle',
+  'mcSend',
+  'mcPost',
+  'submitMultiChoice',
+  'submitAllRecommended',
+  'decisionLines',
+  'stripRecommendedMarker',
+  'resolveRecommendedId',
+];
+const page = new Function(
+  'STRINGS',
+  'acQuestionLock',
+  'refreshCard',
+  '_sessionCache',
+  'dashToast',
+  '_csrfToken',
+  'refreshCsrfToken',
+  'fetch',
+  `${['_mcState', 'MC_CUSTOM_ID', 'MC_OWN_EMPTY'].map(pageVar).join('\n')}\n${FNS.map(pageFn).join('\n')}\nreturn { ${FNS.join(', ')} };`,
+)(
+  { mcCustomPlaceholder: '직접 입력…', mcLoadFailed: 'x' },
+  () => '',
+  () => {},
+  sessions,
+  () => {},
+  'csrf',
+  async () => {},
+  async (url: string, init: { body?: string }) => {
+    posts.push({ url, body: init.body === undefined ? undefined : JSON.parse(init.body) });
+    const status = replies.shift() ?? 200;
+    return {
+      ok: status < 400,
+      status,
+      json: async () => (status < 400 ? { ok: true } : { error: 'Invalid choice ID' }),
+    };
   },
-);
+) as {
+  renderMultiChoicePanel(s: Session): void;
+  mcOnInput(e: unknown): void;
+  mcOnChange(e: unknown): void;
+  mcOnSubmit(e: unknown): void;
+};
 
 const NEXT: Question = {
   id: 'goal-stall-next',
@@ -93,7 +106,6 @@ const NEXT: Question = {
   choices: [
     { id: '1', label: 'v1→v2 마이그레이션 구현' },
     { id: '2', label: '수락 로그 90일 보관' },
-    { id: '3', label: '대시보드 리소스 트리 연결' },
   ],
   recommendedChoiceId: '1',
 };
@@ -116,15 +128,12 @@ const DROP: Question = {
   reversible: false,
 };
 const session = (key: string, questions: Question[]): Session => {
-  const s: Session = {
-    key,
-    pendingQuestion: { type: 'user_choices', title: '🛑 Goal 멈춤 — 다음에 할 일을 골라 주세요', questions },
-  };
+  const s: Session = { key, pendingQuestion: { type: 'user_choices', title: 'Goal 멈춤', questions } };
   sessions[key] = s;
   return s;
 };
 
-// The element renders in a microtask after its data is set; give it a turn of the event loop.
+// The element renders in a microtask after its data is set; the stubbed send settles in a few more.
 const settle = () => new Promise((r) => setTimeout(r, 30));
 
 // The DOM happy-dom provides, typed only as far as this test reads it (the project's tsconfig has no DOM lib).
@@ -132,13 +141,10 @@ interface El {
   id: string;
   value: string;
   textContent: string | null;
-  innerHTML: string;
   firstElementChild: El | null;
-  shadowRoot: { querySelector(sel: string): El | null; querySelectorAll(sel: string): ArrayLike<El> } | null;
+  shadowRoot: { querySelector(sel: string): El | null } | null;
   getAttribute(name: string): string | null;
   appendChild(node: El): El;
-  addEventListener(type: string, fn: (e: { detail: unknown }) => void): void;
-  removeEventListener(type: string, fn: (e: { detail: unknown }) => void): void;
   dispatchEvent(e: unknown): boolean;
   click(): void;
 }
@@ -158,29 +164,27 @@ beforeAll(async () => {
   // tsconfig is "node" (vitest resolves it).
   await import('@2lab.ai/ui/choice-form');
   await dom.customElements.whenDefined('ui-choice-form');
-  // The panel's 입력 필요 box the form is drawn in, and the page's document-level ui-change listener.
+  // The panel's 입력 필요 box the form is drawn in, and the page's document-level listeners.
   container = dom.document.createElement('div');
   container.id = 'panel-question';
   dom.document.body.appendChild(container);
+  dom.document.addEventListener('input', page.mcOnInput);
   dom.document.addEventListener('ui-change', page.mcOnChange);
+  dom.document.addEventListener('ui-submit', page.mcOnSubmit);
 });
 
-/** The panel shows session s's form (renderMultiChoicePanel); records what the form sends. */
+/** The panel shows session s's form, as renderPanelQuestion draws it. */
 async function open(s: Session) {
+  posts.length = 0;
   page.renderMultiChoicePanel(s);
   await settle();
-  const form = () => container.firstElementChild as El;
-  const sent: Array<{ answers: Array<Record<string, unknown>> }> = [];
-  const onSubmit = (e: { detail: unknown }) => sent.push(e.detail as (typeof sent)[number]);
-  form().addEventListener('ui-submit', onSubmit);
-  const $ = (sel: string) => form().shadowRoot?.querySelector(sel) ?? null;
-  const box = (qid: string) =>
-    Array.from(form().shadowRoot?.querySelectorAll('.cf-input') ?? []).find((x) => x.getAttribute('data-q') === qid) ??
-    null;
+  const $ = (sel: string) => (container.firstElementChild as El).shadowRoot?.querySelector(sel) ?? null;
+  const box = (qid: string) => $(`.cf-input[data-q="${qid}"]`);
   const type = async (qid: string, text: string) => {
     const input = box(qid);
     if (!input) throw new Error(`no own-answer box for ${qid}`);
     input.value = text;
+    // A keystroke's input event is composed: it reaches the page's document listener.
     input.dispatchEvent(new dom.Event('input', { bubbles: true, composed: true }));
     await settle();
   };
@@ -190,96 +194,109 @@ async function open(s: Session) {
     b.click();
     await settle();
   };
-  // The page's answer state after a send, handed back to the form (mcSend → mcSettle → renderMultiChoicePanel).
-  const refused = async (error: string) => {
-    Object.assign(page.mcStateOf(s, s.pendingQuestion), { sending: false, error });
-    page.renderMultiChoicePanel(s);
-    await settle();
-  };
-  return { sent, $, box, type, press, refused, stop: () => form().removeEventListener('ui-submit', onSubmit) };
+  return { $, box, type, press };
 }
 
 const WORDS = '마이그레이션부터 하고 결과 남겨';
+const own = (qid: string, words: string) => ({ selections: { [qid]: { choiceId: '직접입력', label: words } } });
 
-describe('typed words stay on screen until sent (real <ui-choice-form>, shipped page code)', () => {
-  it('K1 — one question: Confirm keeps the words in the box and sends nothing; 제출 sends them', async () => {
+describe('a one-question form’s own answer is the words in its box (real <ui-choice-form>, page code as served)', () => {
+  it('Confirm keeps the words in the box and sends nothing; 제출 sends them', async () => {
     const f = await open(session('k1', [NEXT]));
     await f.type('goal-stall-next', WORDS);
     await f.press('.cf-confirm');
-    expect(f.sent).toHaveLength(0);
+    expect(posts).toEqual([]);
     expect(f.box('goal-stall-next')?.value).toBe(WORDS);
-    expect(f.$('.cf-submit')?.getAttribute('aria-disabled')).not.toBe('true');
     await f.press('.cf-submit');
-    expect(f.sent).toHaveLength(1);
-    expect(f.sent[0].answers).toEqual([{ questionId: 'goal-stall-next', label: WORDS, custom: WORDS }]);
-    f.stop();
+    expect(posts.map((p) => p.body)).toEqual([own('goal-stall-next', WORDS)]);
   });
 
-  it('K2 — one question: after the host refuses, the words are still in the box and 제출 sends them again', async () => {
+  it('a refused 제출 (422) shows the error over the words still in the box; 제출 again sends the same words', async () => {
     const f = await open(session('k2', [NEXT]));
     await f.type('goal-stall-next', WORDS);
     await f.press('.cf-confirm');
+    replies.push(422);
     await f.press('.cf-submit');
-    await f.refused('Invalid choice ID');
     expect(f.$('.cf-error')?.textContent).toContain('Invalid choice ID');
     expect(f.box('goal-stall-next')?.value).toBe(WORDS);
     await f.press('.cf-submit');
-    expect(f.sent).toHaveLength(2);
-    expect(f.sent[1].answers[0]).toMatchObject({ custom: WORDS });
-    f.stop();
+    expect(posts.map((p) => p.body)).toEqual([own('goal-stall-next', WORDS), own('goal-stall-next', WORDS)]);
+    expect(posts.every((p) => p.url.endsWith('/answer-multi-choice'))).toBe(true);
   });
 
-  it('K3 — one question: drawn again after another session was shown, the form shows the words in the box', async () => {
+  it('drawn again after another session was shown, the form shows the words in the box', async () => {
     const s = session('k3', [NEXT]);
-    const f = await open(s);
+    let f = await open(s);
     await f.type('goal-stall-next', WORDS);
     await f.press('.cf-confirm');
-    f.stop();
-    const other = await open(session('k3-other', [NEXT]));
-    expect(other.box('goal-stall-next')?.value).toBe('');
-    other.stop();
-    const back = await open(s);
-    expect(back.box('goal-stall-next')?.value).toBe(WORDS);
-    await back.press('.cf-submit');
-    expect(back.sent[0]?.answers[0]).toMatchObject({ custom: WORDS });
-    back.stop();
-  });
-
-  it('K4 — one question: a pick does not send; 제출 does (never one press, #1073)', async () => {
-    const f = await open(session('k4', [DROP]));
-    await f.press('.cf-choice[data-choice="drop"]');
-    expect(f.sent).toHaveLength(0);
+    f = await open(session('k3-other', [NEXT]));
+    expect(f.box('goal-stall-next')?.value).toBe('');
+    f = await open(s);
+    expect(f.box('goal-stall-next')?.value).toBe(WORDS);
     await f.press('.cf-submit');
-    expect(f.sent).toHaveLength(1);
-    expect(f.sent[0].answers[0]).toMatchObject({ questionId: 'drop', choiceId: 'drop' });
-    f.stop();
+    expect(posts.map((p) => p.body)).toEqual([own('goal-stall-next', WORDS)]);
   });
 
-  it('K5 — several questions: a refused 제출 keeps the typed words as that question’s answer', async () => {
-    const f = await open(session('k5', [NEXT, ROLLBACK]));
+  it('words edited after Confirm are what 제출 sends — never the earlier confirmed ones', async () => {
+    const f = await open(session('k4', [NEXT]));
+    await f.type('goal-stall-next', WORDS);
+    await f.press('.cf-confirm');
+    replies.push(422);
+    await f.press('.cf-submit');
+    await f.type('goal-stall-next', '고친 지시');
+    await f.press('.cf-submit');
+    expect(posts.map((p) => p.body)).toEqual([own('goal-stall-next', WORDS), own('goal-stall-next', '고친 지시')]);
+  });
+
+  it('a box the person emptied sends nothing, says why, and stays empty when the form is drawn again', async () => {
+    const s = session('k5', [NEXT]);
+    let f = await open(s);
+    await f.type('goal-stall-next', WORDS);
+    await f.press('.cf-confirm');
+    await f.type('goal-stall-next', '');
+    await f.press('.cf-submit');
+    expect(posts).toEqual([]);
+    expect(f.$('.cf-error')?.textContent).toContain('직접 입력이 비어 있어요');
+    f = await open(session('k5-other', [NEXT]));
+    f = await open(s);
+    expect(f.box('goal-stall-next')?.value).toBe('');
+  });
+
+  it('a pick does not send; 제출 does (never one press, #1073)', async () => {
+    const f = await open(session('k6', [DROP]));
+    await f.press('.cf-choice[data-choice="drop"]');
+    expect(posts).toEqual([]);
+    await f.press('.cf-submit');
+    expect(posts.map((p) => p.body)).toEqual([{ selections: { drop: { choiceId: 'drop', label: '지운다' } } }]);
+  });
+
+  it('several questions: a refused 제출 keeps the typed words as that question’s answer (its chip)', async () => {
+    const f = await open(session('k7', [NEXT, ROLLBACK]));
     await f.type('goal-stall-next', '내가 직접 친 지시');
     await f.press('.cf-confirm');
-    expect(f.sent).toHaveLength(0);
     await f.press('.cf-choice[data-choice="yes"]');
+    replies.push(422);
     await f.press('.cf-submit');
-    expect(f.sent).toHaveLength(1);
-    await f.refused('Invalid choice ID');
     expect(f.$('.cf-error')?.textContent).toContain('Invalid choice ID');
     expect(f.$('.cf-chip-label')?.textContent).toContain('내가 직접 친 지시');
     await f.press('.cf-submit');
-    expect(f.sent).toHaveLength(2);
-    expect(f.sent[1].answers[0]).toMatchObject({ questionId: 'goal-stall-next', custom: '내가 직접 친 지시' });
-    f.stop();
+    expect(posts).toHaveLength(2);
+    expect(posts[1].body).toEqual({
+      selections: {
+        'goal-stall-next': { choiceId: '직접입력', label: '내가 직접 친 지시' },
+        'goal-stall-rollback': { choiceId: 'yes', label: '예' },
+      },
+    });
   });
 
-  it('K6 — words being typed are never overwritten by a redraw', async () => {
-    const s = session('k6', [NEXT]);
+  it('words being typed are never overwritten by a redraw', async () => {
+    const s = session('k8', [NEXT]);
     const f = await open(s);
     await f.type('goal-stall-next', WORDS);
     await f.press('.cf-confirm');
     await f.type('goal-stall-next', '고쳐 쓰는 중');
-    await f.refused('잠시 후 다시');
+    page.renderMultiChoicePanel(s);
+    await settle();
     expect(f.box('goal-stall-next')?.value).toBe('고쳐 쓰는 중');
-    f.stop();
   });
 });

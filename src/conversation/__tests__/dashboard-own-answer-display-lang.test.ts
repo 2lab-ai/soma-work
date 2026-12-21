@@ -7,15 +7,8 @@
  * English page is the Korean page run through the page catalog (`translatePage`), and the catalog has an entry for
  * 직접입력 ("Custom input"), so the English page shipped `var MC_CUSTOM_ID = 'Custom input'`: every typed answer went
  * out under an id no question has, and the route refused it (422). The single-choice card (answerChoice) sends the same
- * constant.
- *
- * Two more constants the page matches against what the host writes had the same fate: SYS_RETRY_MARK (the retry
- * resume's error line) and SYS_RESTART_HEADS (a restart resume's head). On the English page they no longer matched
- * the host's Korean words, so those turns lost their facts.
- *
- *   W1  the own-answer id is 직접입력 on the English page as on the Korean one
- *   W2  an English page's form and single-choice card send a typed answer under that id
- *   W3  the host-written heads the page matches are byte for byte the Korean page's
+ * constant. The heads the page matches against what the host writes (SYS_RETRY_MARK, SYS_RESTART_HEADS) were
+ * translated the same way.
  *
  * Runs the page as each viewer's browser gets it: renderDashboardPage(), translated for `en` as the server does.
  */
@@ -42,7 +35,7 @@ function pageVar(page: string, name: string): unknown {
 }
 
 /** Client functions cut out of the page as served, run with `inject` for what they reach outside. */
-function client<T>(page: string, names: string[], vars: string[], inject: Record<string, unknown>): T {
+function client<T>(page: string, names: string[], inject: Record<string, unknown>): T {
   const fn = (name: string) => {
     const at = page.indexOf(`\nfunction ${name}(`);
     if (at >= 0) return page.slice(at + 1, page.indexOf('\n}\n', at) + 2);
@@ -50,12 +43,7 @@ function client<T>(page: string, names: string[], vars: string[], inject: Record
     if (asy < 0) throw new Error(`client function ${name} not found`);
     return page.slice(asy + 1, page.indexOf('\n}\n', asy) + 2);
   };
-  const v = (name: string) => {
-    const m = new RegExp(`^var ${name} = .*?;`, 'm').exec(page);
-    if (!m) throw new Error(`client var ${name} not found`);
-    return m[0];
-  };
-  const body = `${vars.map(v).join('\n')}\n${names.map(fn).join('\n')}\nreturn { ${names.join(', ')} };`;
+  const body = `${names.map(fn).join('\n')}\nreturn { ${names.join(', ')} };`;
   return new Function(...Object.keys(inject), body)(...Object.values(inject)) as T;
 }
 
@@ -69,8 +57,7 @@ describe('a typed answer keeps its id on an English page', () => {
     const page = client<{ mcSelectionsOf(s: unknown, list: unknown[]): Record<string, unknown> }>(
       EN,
       ['mcSelectionsOf', 'stripRecommendedMarker'],
-      ['MC_CUSTOM_ID'],
-      {},
+      { MC_CUSTOM_ID: pageVar(EN, 'MC_CUSTOM_ID') },
     );
     const s = {
       key: 'k',
@@ -94,7 +81,8 @@ describe('a typed answer keeps its id on an English page', () => {
     const page = client<{
       answerChoice(key: string, qid: string, choiceId: string, text?: string): Promise<unknown>;
       acQuestionId(q: unknown): string;
-    }>(EN, ['answerChoice', 'acQuestionId', 'acDrop'], ['MC_CUSTOM_ID'], {
+    }>(EN, ['answerChoice', 'acQuestionId', 'acDrop'], {
+      MC_CUSTOM_ID: pageVar(EN, 'MC_CUSTOM_ID'),
       _sessionCache: { k: { key: 'k', pendingQuestion: q } },
       _acState: Object.create(null),
       acRepaint: () => {},

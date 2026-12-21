@@ -22817,19 +22817,37 @@ function renderMultiChoicePanel(s) {
   }
 }
 // A one-question form shows a confirmed own answer nowhere: <ui-choice-form> has no answer chip with one question and
-// empties its box on Confirm. The words go back in the box — as its draft, through the box's own input event — so
-// they stay on screen until 제출 sends them, after a refusal, and when the form is drawn again (another session and
-// back). Before this, Confirm took the words and a refused 제출 left an error over an empty box (2026-12-21).
-// Only an empty box is filled: what the person is typing there is never overwritten.
+// empties its box on Confirm. Before this, Confirm took the words and a refused 제출 left an error over an empty box
+// (2026-12-21). In a one-question form the box is the own answer, as the person sees it:
+//   - the page keeps what they last left in it (mcOnInput → st.box; '' once they cleared it),
+//   - puts it back whenever the element empties the box — Confirm, a redraw, another session and back
+//     (mcKeepOwnWords; as the element's draft, through the box's own input event; a box with text is never touched),
+//   - and 제출 sends those words, not an earlier confirmed version of them; an emptied box sends nothing (mcOnSubmit).
+var MC_OWN_EMPTY = '직접 입력이 비어 있어요 — 답을 적고 확인을 누르거나 선택지를 고르세요';
 function mcKeepOwnWords(el, s, q) {
   var qs = (q && q.questions) || [];
   var st = _mcState[s.key];
-  var a = qs.length === 1 && st && st.id === mcFormId(s, q) ? st.answers[String(qs[0].id)] : null;
-  if (!a || a.choiceId !== undefined || !a.custom || !el || !el.shadowRoot) return;
+  if (qs.length !== 1 || !st || st.id !== mcFormId(s, q) || !el || !el.shadowRoot) return;
+  var a = st.answers[String(qs[0].id)];
+  var words = typeof st.box === 'string' ? st.box : (a && a.choiceId === undefined && a.custom ? String(a.custom) : '');
   var box = el.shadowRoot.querySelector('.cf-input');
-  if (!box || box.value) return;
-  box.value = String(a.custom);
+  if (!words || !box || box.value) return;
+  box.value = words;
   box.dispatchEvent(new Event('input', { bubbles: true }));
+}
+// What the person types in a one-question form's box. The input event is composed: it leaves the element's shadow
+// root, and its path holds the box (first) and the form (its host).
+function mcOnInput(e) {
+  var path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+  var box = path[0];
+  if (!box || !box.classList || !box.classList.contains('cf-input')) return;
+  var el = null;
+  for (var i = 1; i < path.length && !el; i++) if (path[i] && path[i].tagName === 'UI-CHOICE-FORM') el = path[i];
+  if (!el) return;
+  var s = _sessionCache[el.getAttribute('data-mc-key')];
+  var q = s && s.pendingQuestion;
+  if (!q || !q.questions || q.questions.length !== 1) return;
+  mcStateOf(s, q).box = String(box.value || '');
 }
 // The form of session key, when the panel shows it.
 function mcFormEl(key) {
@@ -22869,6 +22887,17 @@ function mcOnSubmit(e) {
   }
   var list = e.detail.answers || [];
   var st = mcStateOf(s, q);
+  // One question answered in the person's own words: the words in the box (mcKeepOwnWords).
+  if (q.questions.length === 1 && list.length === 1 && list[0].choiceId === undefined && typeof st.box === 'string') {
+    var words = st.box.trim();
+    if (!words) {
+      e.preventDefault();
+      st.error = MC_OWN_EMPTY;
+      mcSettle(key, '');
+      return;
+    }
+    list = [{ questionId: list[0].questionId, label: words, custom: words }];
+  }
   st.answers = mcAnswersIn(list);
   // 추천대로 모두 제출 where every answer is the recommended one: the server's
   // one-click path (it derives the same answers). The person's own picks kept
@@ -22880,6 +22909,7 @@ function mcOnSubmit(e) {
 }
 document.addEventListener('ui-change', mcOnChange);
 document.addEventListener('ui-submit', mcOnSubmit);
+document.addEventListener('input', mcOnInput);
 
 // The POST with the page's CSRF retry: one refresh and one retry after a 403
 // (a rotated token). A body-less POST sends no Content-Type (Fastify refuses a
