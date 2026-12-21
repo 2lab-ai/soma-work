@@ -138,7 +138,8 @@ const TURN = { sessionKey: 'work:C1:1.1', turnId: 'turn-1', sdkVersion: '0.3.321
 
 const HELLO: HelloFrame = {
   type: 'hello',
-  agentVersion: '0.1.0',
+  // RN-10a (A52) — the oldest agent a turn starts on (`NODE_TURN_AGENT_FLOOR`).
+  agentVersion: '0.1.1',
   os: 'darwin',
   arch: 'arm64',
   cores: 10,
@@ -218,7 +219,8 @@ describe('control connection: who gets in', () => {
 
   it('only an agent from 0.1.1 on answers a turn’s `processes` (RN-6): an older one, or one offline, is never asked', async () => {
     const old = addNode();
-    const oldPeer = await accepted(old);
+    const oldPeer = await login(old, { agentVersion: '0.1.0' });
+    expect((await oldPeer.next()).type).toBe('pong');
     expect(main.services.hub.isOnline(old.id)).toBe(true);
     expect(main.services.hub.answersProcesses(old.id)).toBe(false);
     const cur = addNode();

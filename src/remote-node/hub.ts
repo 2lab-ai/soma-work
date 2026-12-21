@@ -56,6 +56,7 @@ import {
   NODE_CHECKOUT_AGENT_VERSION,
   NODE_PROCESSES_AGENT_VERSION,
   NODE_READS_AGENT_VERSION,
+  NODE_TURN_AGENT_FLOOR,
   type PathFactsAnswerFrame,
   type PathFactsFailedFrame,
   type ReadFailedFrame,
@@ -438,6 +439,15 @@ export class RemoteNodeHub {
   answersProcesses(nodeId: string): boolean {
     const hello = this.nodes.get(nodeId)?.control?.hello;
     return hello !== undefined && agentAtLeast(hello.agentVersion, NODE_PROCESSES_AGENT_VERSION);
+  }
+
+  /**
+   * RN-10a (A52) — whether `nodeId` is online with an agent the main side starts a turn on (`NODE_TURN_AGENT_FLOOR` on).
+   * A node below it is refused a turn before anything is sent.
+   */
+  takesTurns(nodeId: string): boolean {
+    const hello = this.nodes.get(nodeId)?.control?.hello;
+    return hello !== undefined && agentAtLeast(hello.agentVersion, NODE_TURN_AGENT_FLOOR);
   }
 
   // ── agent updates (RN-10a) ──────────────────────────────────────────────────────────────────────────────────────
@@ -1032,6 +1042,14 @@ export class RemoteNodeHub {
     const control = state?.control;
     if (!state || !control?.hello || control.socket.readyState !== control.socket.OPEN) {
       return Promise.reject(new HubRefusedError(`node ${nodeId} is not online`, { offline: true }));
+    }
+    // RN-10a (A52) — no turn on an agent below the protocol floor: it may not understand the spawn. Nothing is sent.
+    if (!agentAtLeast(control.hello.agentVersion, NODE_TURN_AGENT_FLOOR)) {
+      return Promise.reject(
+        new HubRefusedError(
+          `node ${nodeId} runs agent ${control.hello.agentVersion}, older than ${NODE_TURN_AGENT_FLOOR} — run the install line on it once more`,
+        ),
+      );
     }
     // RN-10a — the node is restarting into a new agent bundle: it is about to go offline; nothing is sent to it.
     if (this.updates?.statusOf(nodeId)?.phase === 'updating') {

@@ -409,6 +409,16 @@ export const NODE_MIRROR_AGENT_VERSION = '0.3.0';
 export const NODE_CHECKOUT_AGENT_VERSION = '0.4.0';
 
 /**
+ * RN-10a (#1675, A52 "버전이 맞지 않는 노드에는 새 배치를 하지 않는다") — the oldest agent the main side starts a turn on.
+ * 0.1.0 named agents from before the turn protocol the main side speaks (RN-4's spawn fields — turn token, profile, MCP
+ * relay) as well as after it, so a spawn to it may not be understood; from 0.1.1 on every later difference has a gate
+ * of its own (processes, reads, mirror, checkout — `agentAtLeast`). A node below it is refused a turn before anything is
+ * sent (the install line once more). A node whose agent is merely older than the served bundle is not: it runs turns
+ * as before while its update waits for it to be idle.
+ */
+export const NODE_TURN_AGENT_FLOOR = '0.1.1';
+
+/**
  * RN-10a (#1675) — the first agent version that updates itself: it answers the control connection's `update` (and sends
  * `update-deferred` · `updating` · `update-failed`). RN-9 took 0.4.0. An older agent would end its control connection on
  * the frame — every turn with it — so the main side never offers it one (`agentAtLeast`): 0.4.0 → 0.5.0 is the owner's

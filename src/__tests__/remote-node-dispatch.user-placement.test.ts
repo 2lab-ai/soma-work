@@ -129,3 +129,37 @@ describe('bot review of #1571 (P1) — a placement from before the pin', () => {
     expect(load).not.toHaveBeenCalled();
   });
 });
+
+// RN-10a (#1675, A52 "버전이 맞지 않는 노드에는 새 배치를 하지 않는다") — a node whose agent is below the protocol floor
+// main needs is not sent a turn: a card that never ran there is known not started (it may go back to main), a pinned
+// one is refused with the reason (run the install line once more). A node merely waiting for its update is not blocked.
+describe('RN-10a — the node’s agent below the protocol floor', () => {
+  const outdated = (takesTurns: boolean): UserNodeDirectory => ({ ...directory(true), takesTurns: () => takesTurns });
+
+  it('a card that never ran on its node: refused with the reason, known not started', async () => {
+    bothOn();
+    setUserNodeDirectory(outdated(false));
+    const load = vi.fn(async () => PORT);
+    const decision = await resolveNodeDispatch(card(OWNER), { load });
+    expect(decision).toMatchObject({ kind: 'refused', notStarted: true });
+    expect(decision.kind === 'refused' ? decision.reason : '').toContain('설치 줄');
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it('a pinned card: refused, never marked not started', async () => {
+    bothOn();
+    setUserNodeDirectory(outdated(false));
+    const load = vi.fn(async () => PORT);
+    const decision = await resolveNodeDispatch(card(OWNER, { pinnedAt: 5 }), { load });
+    expect(decision.kind).toBe('refused');
+    expect((decision as { notStarted?: boolean }).notStarted).toBeUndefined();
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it('from the floor on (an update pending or not): the turn goes to the node', async () => {
+    bothOn();
+    setUserNodeDirectory(outdated(true));
+    const decision = await resolveNodeDispatch(card(OWNER), { load: async () => PORT });
+    expect(decision).toEqual({ kind: 'node', port: PORT });
+  });
+});

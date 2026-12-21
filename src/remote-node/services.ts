@@ -340,6 +340,8 @@ export function createRemoteNodeServices(options: RemoteNodeServicesOptions): Re
           .filter((n) => n.owner === userId)
           .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id)),
       isOnline: (id) => hub.isOnline(id),
+      // RN-10a (A52) — no turn on an agent below the protocol floor.
+      takesTurns: (id) => hub.takesTurns(id),
       setSandbox: (id, userId, off) => registry.setSandbox(id, userId, { off }),
       checkouts,
     },

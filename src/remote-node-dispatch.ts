@@ -130,6 +130,19 @@ export async function resolveNodeDispatch(
       notStarted: true,
     };
   }
+  // RN-10a (#1675, A52) — no turn on a node whose agent is below the protocol floor (it may not understand the spawn).
+  // A card that never ran there is known not started (it may go back to main); a pinned one waits for the reinstall.
+  // A node merely waiting for its agent update is not blocked: it runs turns as before (the update waits for it).
+  if (
+    directory?.takesTurns &&
+    typeof placement.nodeId === 'string' &&
+    directory.isOnline(placement.nodeId) &&
+    !directory.takesTurns(placement.nodeId)
+  ) {
+    const reason =
+      '노드의 에이전트가 이 호스트가 턴을 보내는 버전보다 오래되었습니다 — 그 기계에서 설치 줄을 한 번 다시 돌려 주세요';
+    return hasRunOnNode(session) ? { kind: 'refused', reason } : { kind: 'refused', reason, notStarted: true };
+  }
   // RN-9 (#1540, D6-b) — one live card per checkout of a node at a time, whatever brought two together.
   const checkout = (placement as { checkout?: { path?: unknown } }).checkout;
   if (options.cards && typeof placement.nodeId === 'string' && typeof checkout?.path === 'string') {

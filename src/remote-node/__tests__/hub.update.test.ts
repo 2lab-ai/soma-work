@@ -304,3 +304,50 @@ describe('RN-10a — a turn live when the node says hello', () => {
     expect(offer).toMatchObject({ type: 'update', version: SERVED });
   });
 });
+
+describe('RN-10a — A52: no turn on an agent below the protocol floor', () => {
+  it('0.1.0 (which named agents from before and after the turn protocol main speaks) is refused a turn — nothing sent', async () => {
+    const node = addNode();
+    const peer = await connect(node, '0.1.0');
+    expect(main.services.hub.takesTurns(node.id)).toBe(false);
+    const refused = main.services.hub.openChannel(node.id, TURN);
+    await expect(refused).rejects.toBeInstanceOf(HubRefusedError);
+    await expect(refused).rejects.toMatchObject({ offline: false, message: expect.stringContaining('0.1.0') });
+    await sleep(100);
+    expect(peer.frames.some((f) => f.type === 'open-channel')).toBe(false);
+  });
+
+  it('from the floor on a turn starts; a node merely waiting for its update is not blocked', async () => {
+    const node = addNode();
+    const peer = await connect(node, '0.5.0');
+    await peer.next('update');
+    expect(main.services.hub.takesTurns(node.id)).toBe(true);
+    const opened = main.services.hub.openChannel(node.id, TURN);
+    opened.catch(() => undefined);
+    await peer.next('open-channel');
+    const old = addNode();
+    const oldPeer = await connect(old, '0.1.1');
+    expect(main.services.hub.takesTurns(old.id)).toBe(true);
+    main.services.hub.openChannel(old.id, { ...TURN, sessionKey: 'work:C2:2.2' }).catch(() => undefined);
+    await oldPeer.next('open-channel');
+  });
+});
+
+describe('RN-10a — the node list (settings 노드 tab) says it', () => {
+  it('each node with its agent version and what became of its update', async () => {
+    const node = addNode();
+    const peer = await connect(node);
+    await peer.next('update');
+    peer.send({ type: 'update-failed', version: SERVED, reason: 'check-failed' });
+    await sleep(100);
+    const res = await fetch(`${main.url}/api/remote-nodes`, { headers: { 'x-test-user': 'U_OWNER' } });
+    expect(res.status).toBe(200);
+    const listed = ((await res.json()) as { nodes: Array<Record<string, unknown>> }).nodes.find(
+      (n) => n.id === node.id,
+    );
+    expect(listed).toMatchObject({
+      agentVersion: '0.5.0',
+      update: { phase: 'failed', version: SERVED, reason: 'check-failed' },
+    });
+  });
+});

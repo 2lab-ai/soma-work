@@ -80,7 +80,7 @@ interface Peer {
 
 const HELLO: HelloFrame = {
   type: 'hello',
-  agentVersion: '0.1.0',
+  agentVersion: '0.1.1',
   os: 'darwin',
   arch: 'arm64',
   cores: 10,
