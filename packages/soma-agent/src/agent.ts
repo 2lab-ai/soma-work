@@ -845,6 +845,10 @@ export function startAgent(options: AgentOptions): RunningAgent {
       get bufferedAmount() {
         return inner.bufferedAmount;
       },
+      // RN-10b (G9) — a resumable link waiting for its connection: the executor holds output, does not end the turn.
+      get waiting() {
+        return inner.waiting;
+      },
     };
 
     let executable: string | undefined;
