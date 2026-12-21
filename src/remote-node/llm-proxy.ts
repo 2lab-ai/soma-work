@@ -10,11 +10,15 @@
  * tenant, its base URL and credential) — with only the request headers the Messages API reads (version, betas, content
  * type, the client's description); the node's own auth headers, host and anything else stay behind, and the main
  * side's credential is attached here, last. The answer streams back as `api` frames (`response`, `body` pieces, `end`).
+ * RN-8b (#1626): a request carrying empty text blocks is repaired on its way (`repairRequestEmptyTextBlocks` — the
+ * transcript sanitizer's rule; a node card's transcript is on its node and never rewritten here); a clean one is sent
+ * byte for byte.
  *
  * A refused or failed request fails that request only — the turn goes on, and the CLI sees an API error.
  */
 import type { ApiFrame } from '@soma/remote-node/frames';
 import { fromWireData, MAX_FRAME_DATA_BYTES, toWireData } from '@soma/remote-node/frames';
+import { repairRequestEmptyTextBlocks } from '@soma/slack/pipeline/transcript-sanitizer';
 import type { LlmUpstream } from '../auth/query-env-builder';
 import { Logger } from '../logger';
 import type { TurnBinding, TurnTokens } from './turn-tokens';
@@ -109,6 +113,8 @@ export function createApiEndpoint(
   const models = new Set(turn.models.map(bareModel));
   const exchanges = new Map<number, Exchange>();
   let closed = false;
+  /** RN-8b — the repair is logged once a turn (the history keeps the block: every later request carries it again). */
+  let repairTold = false;
 
   const answer = (id: number, status: number, message: string) => {
     exchanges.delete(id);
@@ -216,15 +222,31 @@ export function createApiEndpoint(
       return answer(id, 403, 'a node turn may call the Messages API only');
     }
     if (exchange.tooLarge) return answer(id, 413, `request body over ${MAX_API_REQUEST_BYTES} bytes`);
-    const body = Buffer.concat(exchange.chunks);
-    let model: unknown;
+    let body = Buffer.concat(exchange.chunks);
+    let parsed: unknown;
     try {
-      model = (JSON.parse(body.toString('utf8')) as { model?: unknown })?.model;
+      parsed = JSON.parse(body.toString('utf8'));
     } catch {
       return answer(id, 400, 'the request body is not JSON');
     }
+    const model = (parsed as { model?: unknown } | null)?.model;
     if (typeof model !== 'string' || !models.has(bareModel(model))) {
       return answer(id, 403, `model ${typeof model === 'string' ? model : '(none)'} is not on this turn’s list`);
+    }
+    // RN-8b (#1626) — the empty-text-block repair for node cards: their transcript is on the node, and the main side
+    // never rewrites it (the mirror's proof is the node's exact bytes); the request is repaired on its way instead, by
+    // the same rule. A clean request goes on byte for byte.
+    const repaired = repairRequestEmptyTextBlocks(parsed);
+    if (repaired > 0) {
+      body = Buffer.from(JSON.stringify(parsed));
+      if (!repairTold) {
+        repairTold = true;
+        logger.warn('A node turn’s request carried empty text blocks — repaired before it went upstream', {
+          nodeId: turn.binding.nodeId,
+          sessionKey: turn.binding.sessionKey,
+          repairedBlocks: repaired,
+        });
+      }
     }
     void forward(id, exchange, body);
   };

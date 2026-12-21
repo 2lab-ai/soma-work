@@ -96,6 +96,42 @@ function isEmptyTextBlock(block: unknown): boolean {
 }
 
 /**
+ * The repair of one `content` array, in place (the module doc's rule): empty text blocks are dropped when other blocks
+ * remain, else each gets {@link EMPTY_TEXT_REPAIR_MARKER}. Returns how many blocks it repaired (0: untouched).
+ */
+export function repairEmptyTextBlocks(content: unknown[]): { content: unknown[]; repaired: number } {
+  const emptyCount = content.filter(isEmptyTextBlock).length;
+  if (emptyCount === 0) return { content, repaired: 0 };
+  if (emptyCount < content.length) {
+    // Other blocks remain (e.g. text + tool_use) — drop the empty ones.
+    return { content: content.filter((b) => !isEmptyTextBlock(b)), repaired: emptyCount };
+  }
+  // Every block is an empty text block — replace text with the marker so the record keeps valid, visibly-artificial
+  // content.
+  for (const b of content as Array<Record<string, unknown>>) b.text = EMPTY_TEXT_REPAIR_MARKER;
+  return { content, repaired: emptyCount };
+}
+
+/**
+ * RN-8b (#1626) — the same repair made to a Messages API request body (parsed), in place: each `messages[].content`
+ * array. A node card's transcript is on its node and the main host never rewrites it; its requests reach the model
+ * through the main side's LLM proxy, which repairs them here. Returns how many blocks it repaired (0: untouched).
+ */
+export function repairRequestEmptyTextBlocks(body: unknown): number {
+  const messages = (body as { messages?: unknown } | null)?.messages;
+  if (!Array.isArray(messages)) return 0;
+  let repaired = 0;
+  for (const message of messages as Array<Record<string, unknown> | null>) {
+    if (!message || typeof message !== 'object' || !Array.isArray(message.content)) continue;
+    const fixed = repairEmptyTextBlocks(message.content);
+    if (fixed.repaired === 0) continue;
+    message.content = fixed.content;
+    repaired += fixed.repaired;
+  }
+  return repaired;
+}
+
+/**
  * Repair a session transcript in place: drop/replace empty text content
  * blocks (see module doc for the exact strategy). Returns how many blocks
  * were repaired; `repairedBlocks === 0` means the transcript was already
@@ -136,21 +172,10 @@ export function sanitizeTranscriptEmptyTextBlocks(
     const content = message?.content;
     if (!Array.isArray(content) || content.length === 0) return line;
 
-    const emptyCount = content.filter(isEmptyTextBlock).length;
-    if (emptyCount === 0) return line;
-
-    if (emptyCount < content.length) {
-      // Other blocks remain (e.g. text + tool_use) — drop the empty ones.
-      message!.content = content.filter((b) => !isEmptyTextBlock(b));
-      repaired += emptyCount;
-    } else {
-      // Every block is an empty text block — replace text with the marker so
-      // the record keeps valid, visibly-artificial content.
-      for (const b of content as Array<Record<string, unknown>>) {
-        b.text = EMPTY_TEXT_REPAIR_MARKER;
-        repaired++;
-      }
-    }
+    const fixed = repairEmptyTextBlocks(content);
+    if (fixed.repaired === 0) return line;
+    message!.content = fixed.content;
+    repaired += fixed.repaired;
     return JSON.stringify(obj);
   });
 
