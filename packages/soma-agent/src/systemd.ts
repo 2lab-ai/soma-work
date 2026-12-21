@@ -275,6 +275,23 @@ function systemdControl(options: {
  * The user's crontab: its lines (none: an empty list), `absent` when there is no crontab program — or a throw when it
  * is there but cannot be read: an unread crontab is not an empty one (review R1 of #1616).
  */
+/**
+ * RN-10a (#1675) — the pid the user's systemd runs the agent unit as (its MainPID), or none: not installed, not running,
+ * or systemctl cannot be asked. An agent restarting into a new bundle exits only when this names it (systemd restarts
+ * it); otherwise it starts the new bundle itself.
+ */
+export function systemdUnitPids(options: {
+  readonly userHome: string;
+  readonly run: RunCommand;
+  readonly env?: Readonly<Record<string, string | undefined>>;
+}): readonly number[] {
+  try {
+    return systemdControl(options).pids();
+  } catch {
+    return [];
+  }
+}
+
 function readCrontab(run: RunCommand): string[] | 'absent' {
   const result = run('crontab', ['-l']);
   if (result.status === 0) return result.stdout.split('\n').filter((line) => line !== '');

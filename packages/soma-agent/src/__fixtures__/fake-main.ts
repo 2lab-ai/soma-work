@@ -61,6 +61,14 @@ export type FakeMainEvent =
       readonly answer?: string;
       readonly reason?: string;
       readonly at: number;
+    }
+  /** RN-10a (#1675) — the node's answer to an `update` (`sendControl`), or its report of a rollback. */
+  | {
+      readonly type: 'update-deferred' | 'updating' | 'update-failed';
+      readonly nodeId: string;
+      readonly version: string;
+      readonly reason?: string;
+      readonly at: number;
     };
 
 export interface RegisteredNode {
@@ -252,6 +260,18 @@ export async function startFakeMain(options: FakeMainOptions = {}): Promise<Fake
         case 'path-facts-failed':
           if (!nodeId) return refuse('protocol: path-facts-failed before auth');
           record({ type: 'path-facts-failed', nodeId, id: frame.id, reason: frame.reason, at: Date.now() });
+          return;
+        case 'update-deferred':
+        case 'updating':
+        case 'update-failed':
+          if (!nodeId) return refuse(`protocol: ${frame.type} before auth`);
+          record({
+            type: frame.type,
+            nodeId,
+            version: frame.version,
+            ...(frame.type === 'update-failed' ? { reason: frame.reason } : {}),
+            at: Date.now(),
+          });
           return;
         case 'bye':
           socket.close();

@@ -64,7 +64,9 @@ export function updatePaths(home: string): UpdatePaths {
   };
 }
 
-export type UpdateOutcome = { readonly ok: true } | { readonly ok: false; readonly reason: UpdateFailureReason | 'cancelled' };
+export type UpdateOutcome =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly reason: UpdateFailureReason | 'cancelled' };
 
 export interface ApplyUpdateDeps {
   readonly paths: UpdatePaths;
@@ -129,7 +131,11 @@ function syncDir(dir: string): void {
 /** Write `data` to a fresh file at `file` (exclusive: never through what was there), fsynced. */
 function writeFresh(file: string, data: Buffer | string, mode: number): void {
   fs.rmSync(file, { force: true });
-  const fd = fs.openSync(file, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW, mode);
+  const fd = fs.openSync(
+    file,
+    fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | fs.constants.O_NOFOLLOW,
+    mode,
+  );
   try {
     const buf = typeof data === 'string' ? Buffer.from(data) : data;
     for (let off = 0; off < buf.length; ) off += fs.writeSync(fd, buf, off, buf.length - off);
@@ -157,7 +163,11 @@ const cancelled: UpdateOutcome = { ok: false, reason: 'cancelled' };
 const failed = (reason: UpdateFailureReason): UpdateOutcome => ({ ok: false, reason });
 
 /** Fetch, check and put in place the offered bundle (see the module comment); the restart is the caller's. */
-export async function applyUpdate(offer: UpdateFrame, signal: AbortSignal, deps: ApplyUpdateDeps): Promise<UpdateOutcome> {
+export async function applyUpdate(
+  offer: UpdateFrame,
+  signal: AbortSignal,
+  deps: ApplyUpdateDeps,
+): Promise<UpdateOutcome> {
   const { paths } = deps;
   if (!sameFile(deps.running, paths.bundle)) return failed('not-installed');
   if (offer.size > MAX_AGENT_BUNDLE_BYTES) return failed('too-large');
@@ -387,7 +397,12 @@ export function readUpdateReport(paths: UpdatePaths): UpdateReport | undefined {
   }
   try {
     const v = JSON.parse(text) as Partial<UpdateReport>;
-    if (typeof v.version === 'string' && isCliVersion(v.version) && typeof v.sha256 === 'string' && typeof v.reason === 'string') {
+    if (
+      typeof v.version === 'string' &&
+      isCliVersion(v.version) &&
+      typeof v.sha256 === 'string' &&
+      typeof v.reason === 'string'
+    ) {
       return { version: v.version, sha256: v.sha256, reason: v.reason as UpdateFailureReason };
     }
   } catch {

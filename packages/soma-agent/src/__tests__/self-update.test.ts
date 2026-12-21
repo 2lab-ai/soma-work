@@ -103,17 +103,18 @@ describe('RN-10a — applying an offered bundle', () => {
     unchanged();
     const impostor = Buffer.from(NEW.toString().replace('new', 'bad'));
     expect(impostor.length).toBe(NEW.length);
-    expect(
-      await applyUpdate(OFFER, new AbortController().signal, deps({ fetchBundle: async () => impostor })),
-    ).toEqual({ ok: false, reason: 'hash-mismatch' });
+    expect(await applyUpdate(OFFER, new AbortController().signal, deps({ fetchBundle: async () => impostor }))).toEqual(
+      { ok: false, reason: 'hash-mismatch' },
+    );
     unchanged();
   });
 
   it('a wrong size (short or long): size-mismatch, nothing replaced', async () => {
     for (const bytes of [NEW.subarray(0, NEW.length - 1), Buffer.concat([NEW, Buffer.from('x')])]) {
-      expect(
-        await applyUpdate(OFFER, new AbortController().signal, deps({ fetchBundle: async () => bytes })),
-      ).toEqual({ ok: false, reason: 'size-mismatch' });
+      expect(await applyUpdate(OFFER, new AbortController().signal, deps({ fetchBundle: async () => bytes }))).toEqual({
+        ok: false,
+        reason: 'size-mismatch',
+      });
       unchanged();
     }
   });
@@ -282,7 +283,8 @@ describe('RN-10a — the boot guard (the first starts of a new bundle)', () => {
     bootGuard(paths, sha(NEW), { now: () => clock });
     trialPassed(paths, sha(NEW));
     expect(fs.existsSync(paths.trial)).toBe(false);
-    for (let i = 0; i < TRIAL_MAX_BOOTS + 2; i++) expect(bootGuard(paths, sha(NEW), { now: () => clock })).toEqual({ kind: 'normal' });
+    for (let i = 0; i < TRIAL_MAX_BOOTS + 2; i++)
+      expect(bootGuard(paths, sha(NEW), { now: () => clock })).toEqual({ kind: 'normal' });
     expect(fs.readFileSync(paths.bundle).equals(NEW)).toBe(true);
   });
 
@@ -330,21 +332,27 @@ describe('RN-10a — fetching a bundle', () => {
   it('reads at most the bytes asked for (a longer answer is cut — the size check then refuses it), no redirects', async () => {
     let init: RequestInit | undefined;
     const body = Buffer.alloc(10_000, 7);
-    const got = await fetchBundle('https://main.example/agent/bundle/x.mjs', 4_097, new AbortController().signal, (async (
-      _url: string,
-      options: RequestInit,
-    ) => {
-      init = options;
-      return new Response(body);
-    }) as unknown as typeof fetch);
+    const got = await fetchBundle(
+      'https://main.example/agent/bundle/x.mjs',
+      4_097,
+      new AbortController().signal,
+      (async (_url: string, options: RequestInit) => {
+        init = options;
+        return new Response(body);
+      }) as unknown as typeof fetch,
+    );
     expect(got.length).toBe(4_097);
     expect(init?.redirect).toBe('error');
   });
 
   it('an answer that is not 200 fails', async () => {
     await expect(
-      fetchBundle('https://main.example/agent/bundle/x.mjs', 10, new AbortController().signal, (async () =>
-        new Response('Not found', { status: 404 })) as unknown as typeof fetch),
+      fetchBundle(
+        'https://main.example/agent/bundle/x.mjs',
+        10,
+        new AbortController().signal,
+        (async () => new Response('Not found', { status: 404 })) as unknown as typeof fetch,
+      ),
     ).rejects.toThrow('HTTP 404');
   });
 });
