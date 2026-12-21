@@ -97,6 +97,7 @@ import { type ExecutionContext, executionContextFromSlack } from '../execution-c
 import {
   assertNodePlacement,
   checkoutGitGuards,
+  NODE_TURN_HOOK_TIMEOUT_S,
   type NodePlacement,
   type NodeTurnClearances,
   type NodeTurnPolicy,
@@ -1683,7 +1684,13 @@ function nodeTurnOptions(
   const from = ordinary as Record<string, unknown>;
   const to = options as Record<string, unknown>;
   for (const key of NODE_TURN_OPTION_KEYS) if (from[key] !== undefined) to[key] = from[key];
-  if (ordinary.hooks?.PreToolUse) options.hooks = { PreToolUse: ordinary.hooks.PreToolUse };
+  // RN-10b (review round 1 of #1679) — the policy hook outlasts a connection drop: never timed out (and passed) inside
+  // the resume window.
+  if (ordinary.hooks?.PreToolUse) {
+    options.hooks = {
+      PreToolUse: ordinary.hooks.PreToolUse.map((entry) => ({ ...entry, timeout: NODE_TURN_HOOK_TIMEOUT_S })),
+    };
+  }
   // #1532 (R6) — the MCP servers as the port made them: relays for the main side's, its in-process ones gated.
   if (Object.keys(prepared.mcpServers).length > 0) {
     options.mcpServers = prepared.mcpServers as Options['mcpServers'];

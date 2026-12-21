@@ -205,7 +205,7 @@ afterAll(() => {
 /** Two ends of an in-memory channel; frames cross asynchronously and in order, like over a socket. */
 function channelPair(): {
   main: FrameChannel;
-  node: FrameChannel & { bufferedAmount: number; countQueued: boolean; maxQueued: number };
+  node: FrameChannel & { bufferedAmount: number; countQueued: boolean; maxQueued: number; waiting: boolean };
 } {
   const make = () => ({
     frames: [] as Array<(frame: Frame) => void>,
@@ -238,7 +238,14 @@ function channelPair(): {
       return self.closed;
     },
   });
-  const node = channel(b, a) as FrameChannel & { bufferedAmount: number; countQueued: boolean; maxQueued: number };
+  const node = channel(b, a) as FrameChannel & {
+    bufferedAmount: number;
+    countQueued: boolean;
+    maxQueued: number;
+    waiting: boolean;
+  };
+  // RN-10b — a resumable turn link waiting for its connection (what is queued is a replay backlog, G9).
+  node.waiting = false;
   // The node side's send backlog, as a socket would report it (set by tests that play a slow link) — or, with
   // `countQueued`, a peer that never reads: every byte sent stays queued.
   node.bufferedAmount = 0;
@@ -257,7 +264,7 @@ function channelPair(): {
 
 interface Session {
   readonly main: FrameChannel;
-  readonly node: FrameChannel & { bufferedAmount: number; countQueued: boolean; maxQueued: number };
+  readonly node: FrameChannel & { bufferedAmount: number; countQueued: boolean; maxQueued: number; waiting: boolean };
   /** For each frame type received: whether `pid` was alive when that frame arrived (set with `watchAlive`). */
   readonly aliveAt: Map<string, boolean>;
   watchAlive(pid: number): void;
@@ -2016,6 +2023,29 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     expect(session.exit()).toBeUndefined();
     session.node.bufferedAmount = 0;
     await until(() => session.exit(), 20_000, 'exit');
+    expect(session.stdout().length).toBe(65536 * 64);
+  });
+
+  // RN-10b (review round 1 of #1679, G9) — while the turn link waits for its connection, what it holds is a replay
+  // backlog for the window, not a slow peer: stdout is held, the turn is not ended for it.
+  it('a replay backlog while the link waits (past the backlog time and the hard cap) holds stdout, never ends the turn', async () => {
+    const session = serve('flood', {
+      backlogHighBytes: 1024 * 1024,
+      backlogTimeoutMs: 300,
+      backlogHardBytes: 2 * 1024 * 1024,
+    });
+    session.main.send(spawnFrame(dir));
+    await until(() => session.received.some((f) => f.type === 'stdout'), 10_000, 'first stdout');
+    session.node.waiting = true;
+    session.node.bufferedAmount = 8 * 1024 * 1024;
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    expect(session.exit()).toBeUndefined();
+    expect(session.received.some((f) => f.type === 'error')).toBe(false);
+    // The connection is back: the backlog drains and the turn goes on to its end.
+    session.node.waiting = false;
+    session.node.bufferedAmount = 0;
+    await until(() => session.exit(), 20_000, 'exit');
+    expect(session.exit()).toMatchObject({ code: 0 });
     expect(session.stdout().length).toBe(65536 * 64);
   });
 

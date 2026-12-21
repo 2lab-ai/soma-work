@@ -301,11 +301,20 @@ fi
 exit "$code"
 `;
 
+/** RN-10b (G5) — the frames of one LLM exchange this side sends (an `abort` stays: it is how the main side learns). */
+const API_EXCHANGE_FRAMES: readonly string[] = ['request', 'body', 'end'];
+
 /** A turn's data connection, as the proxy uses it: frames to the main side. */
 export interface TurnLink {
   /** Send a frame of the turn's `api` or `rpc` channel; false when the connection is closed. */
   send(frame: TurnChannelFrame): boolean;
   readonly isClosed: boolean;
+  /**
+   * RN-10b (review round 1 of #1679, G5 · G6) — withdraw what was sent of one exchange and the main side has not taken
+   * (a resumable turn link; absent on a plain connection): a client that gave up, a call that timed out, never runs
+   * there after a reconnect.
+   */
+  withdraw?(ch: string, id: number, types: readonly string[]): number;
 }
 
 /** The `soma-agent` a turn's CLI finds first on its PATH: this agent's own program (#1532). */
@@ -520,6 +529,8 @@ export async function startTurnProxy(options: {
         // Still open on the main side (no `end` or `abort` from it): the client went away before the answer was done.
         if (turn.exchanges.delete(id)) {
           done = true;
+          // G5 — what the main side has not taken of it never starts upstream after a reconnect: the client's retry does.
+          turn.link.withdraw?.('api', id, API_EXCHANGE_FRAMES);
           turn.link.send({ ch: 'api', type: 'abort', id, message: 'the client went away' });
         }
       }),
@@ -537,6 +548,7 @@ export async function startTurnProxy(options: {
         if (bytes > MAX_TURN_REQUEST_BYTES) {
           done = true;
           turn.exchanges.delete(id);
+          turn.link.withdraw?.('api', id, API_EXCHANGE_FRAMES);
           turn.link.send({ ch: 'api', type: 'abort', id, message: 'request body too large' });
           apiError(res, 413, `request body over ${MAX_TURN_REQUEST_BYTES} bytes`);
           req.resume();
@@ -592,6 +604,8 @@ export async function startTurnProxy(options: {
         const answered = new Promise<RpcFrame | undefined>((resolve) => {
           const timer = setTimeout(() => {
             turn.calls.delete(id);
+            // G6 — a call this side gave up on is not made later by a replay (a token minted for no one).
+            turn.link.withdraw?.('rpc', id, ['call']);
             resolve(undefined);
           }, RPC_TIMEOUT_MS);
           timer.unref?.();
@@ -644,7 +658,10 @@ export async function startTurnProxy(options: {
           turn.relayed.delete(id);
           return plain(res, 502, 'the turn’s connection to the main host is closed');
         }
-        res.on('close', () => turn.relayed.delete(id));
+        res.on('close', () => {
+          // G5 — a relay that gave up before its answer: the call is not made by a replay after a reconnect.
+          if (turn.relayed.delete(id)) turn.link.withdraw?.('mcp', id, ['request']);
+        });
         void answered.then(
           guarded(res, (frame: McpResponseFrame | undefined) => {
             if (!frame) return plain(res, 502, 'the turn ended');

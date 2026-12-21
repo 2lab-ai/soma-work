@@ -91,6 +91,13 @@ describe('control frames', () => {
       'update-deferred': 'node',
       updating: 'node',
       'update-failed': 'node',
+      // RN-10b (#1676) — re-attaching a turn after a short drop.
+      'resume-turn': 'node',
+      'resume-channel': 'main',
+      'resume-refused': 'main',
+      // RN-10b review R3 (J3) — the main side's clock probe of a node.
+      'time-probe': 'main',
+      time: 'node',
     });
   });
 

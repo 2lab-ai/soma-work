@@ -483,8 +483,19 @@ class TurnMirror {
       }
     })().catch((error) => this.fail(error));
     let timer: ReturnType<typeof setTimeout> | undefined;
+    // RN-10b (review round 1 of #1679, G9) — while the turn link waits for its connection, what is queued is a replay
+    // backlog for its window: the deadline does not run then (the window bounds it; past it the channel closes).
+    let remaining = Math.max(0, deadline - Date.now());
+    let last = Date.now();
     const timedOut = new Promise<'timeout'>((resolve) => {
-      timer = setTimeout(() => resolve('timeout'), Math.max(0, deadline - Date.now()));
+      const tick = () => {
+        const now = Date.now();
+        if (this.channel.waiting !== true) remaining -= now - last;
+        last = now;
+        if (remaining <= 0) resolve('timeout');
+        else timer = setTimeout(tick, Math.min(remaining, 100));
+      };
+      timer = setTimeout(tick, Math.min(remaining, 100));
     });
     const outcome = await Promise.race([work.then(() => 'done' as const), timedOut]);
     if (timer) clearTimeout(timer);
@@ -552,6 +563,9 @@ export function withTurnMirror(channel: FrameChannel, options: TurnMirrorOptions
     },
     get bufferedAmount() {
       return channel.bufferedAmount;
+    },
+    get waiting() {
+      return channel.waiting;
     },
   };
 }

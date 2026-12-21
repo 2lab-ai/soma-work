@@ -51,6 +51,52 @@ export function notifyNodeOwner(notice: NodeOwnerNotice): Promise<void> {
   return ownerNotifier(notice);
 }
 
+/**
+ * RN-10b (#1676) — a node turn's connection, as a person sees it: `reconnecting` (it dropped; the resume window runs),
+ * `resumed` (it came back; the turn goes on), `ended` (its link is over — the turn's own end says how).
+ */
+export type NodeTurnLinkEvent = 'reconnecting' | 'resumed' | 'ended';
+
+let turnLinkListener: ((sessionKey: string, event: NodeTurnLinkEvent, windowMs: number) => void) | undefined;
+/** The sessions whose node turn is reconnecting now (what the listener was last told). */
+const reconnecting = new Set<string>();
+
+/** Install who shows it (the dashboard card and the thread; boot, once — only with dispatch on). */
+export function setNodeTurnLinkListener(
+  listener: ((sessionKey: string, event: NodeTurnLinkEvent, windowMs: number) => void) | undefined,
+): void {
+  turnLinkListener = listener;
+  reconnecting.clear();
+}
+
+/**
+ * The hub's report of a node turn's link (`HubOptions.onTurnLink`): passed on only when it changes what a person sees —
+ * once into `reconnecting`, once out of it (`resumed` or `ended`). A flapping link does not post again and again; a
+ * turn that never dropped says nothing. `windowMs`: how long the hub waits for it. Never throws (the hub calls it).
+ */
+export function noteNodeTurnLink(sessionKey: string, event: NodeTurnLinkEvent, windowMs = 120_000): void {
+  const was = reconnecting.has(sessionKey);
+  if (event === 'reconnecting') {
+    if (was) return;
+    reconnecting.add(sessionKey);
+  } else {
+    if (!was) return;
+    reconnecting.delete(sessionKey);
+  }
+  try {
+    turnLinkListener?.(sessionKey, event, windowMs);
+  } catch {
+    // What a person sees must not change what the hub does.
+  }
+}
+
+/** The thread's words for a node turn that dropped (`reconnecting`) or came back (`resumed`), Slack mrkdwn. */
+export function nodeTurnLinkText(event: 'reconnecting' | 'resumed', windowMs: number): string {
+  if (event === 'resumed') return '노드에 다시 연결됐습니다 — 턴이 끊긴 자리에서 그대로 이어집니다';
+  const minutes = Math.max(1, Math.round(windowMs / 60_000));
+  return `노드와의 연결이 끊겼습니다 — 다시 잇는 중… (${minutes}분 안에 돌아오면 턴이 그대로 이어지고, 아니면 턴은 실패로 끝납니다)`;
+}
+
 /** The words the owner reads (Slack mrkdwn). */
 export function nodeOwnerNoticeText(notice: NodeOwnerNotice): string {
   const where = notice.thread

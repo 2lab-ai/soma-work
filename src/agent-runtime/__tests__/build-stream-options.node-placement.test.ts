@@ -10,14 +10,16 @@
  *   `build-stream-options.node-profile.test.ts`); the policy hook refuses Write, Edit and NotebookEdit (R15);
  * - the main host makes no folder for it.
  */
+
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { RESUME_WINDOW_MS } from '@soma/remote-node/turn-link';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import type { McpConfig, SlackContext } from '../../mcp-config-builder';
 import type { ConversationSession } from '../../types';
 import { type BuildStreamOptionsDeps, buildStreamOptions } from '../claude-code/build-stream-options';
-import { type NodeTurnsPort, NodeTurnUnavailableError } from '../node-placement';
+import { NODE_TURN_HOOK_TIMEOUT_S, type NodeTurnsPort, NodeTurnUnavailableError } from '../node-placement';
 import { localPathFacts, noPathFacts, type PathFactsHost } from '../policy/path-facts';
 
 const USER = 'U0PLACED01';
@@ -244,6 +246,28 @@ describe('buildStreamOptions — a card placed on a node', () => {
       }),
     ).toThrow('the test does not spawn');
     expect(factory).toHaveBeenCalledTimes(1);
+  });
+
+  // RN-10b (review round 1 of #1679, note) — the CLI's wait for a hook answer outlasts the resume window: a hook call
+  // caught in a connection drop is answered after the re-attach, or the CLI is ended at the window — it never times
+  // out and goes ahead without the main side's verdict.
+  it('its policy hook’s timeout outlasts the resume window (a drop never lets a tool through unjudged)', async () => {
+    const { port } = fakePort();
+    const { options } = await buildStreamOptions(
+      {
+        queryEnv: { ...MAIN_ENV },
+        session: session({ nodePlacement: PLACEMENT }),
+        workingDirectory: WORK_DIR,
+        slackContext,
+      },
+      makeDeps({ nodeTurns: port }),
+    );
+    const entries = (options.hooks?.PreToolUse ?? []) as Array<{ timeout?: number }>;
+    expect(entries.length).toBeGreaterThan(0);
+    for (const entry of entries) {
+      expect(entry.timeout).toBe(NODE_TURN_HOOK_TIMEOUT_S);
+      expect(entry.timeout).toBeGreaterThan(RESUME_WINDOW_MS / 1000 + 60);
+    }
   });
 
   it('its policy hook judges Write, Edit and NotebookEdit by the node write boundary (#1534, D7), and lets a read through', async () => {

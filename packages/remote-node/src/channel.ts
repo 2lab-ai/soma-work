@@ -15,6 +15,11 @@ export interface ChannelClose {
    * was delivered (#1531). A remote process takes this as certain that nothing of it ran there.
    */
   readonly neverOpened?: true;
+  /**
+   * RN-10b (#1676) — this end closed it on a message it could not take (too large, or not decodable): a broken peer, not
+   * a lost network. A resumable turn link fails on it rather than wait for a reconnect that would send it again.
+   */
+  readonly malformed?: true;
 }
 
 export interface FrameChannel {
@@ -36,4 +41,16 @@ export interface FrameChannel {
   readonly neverOpened?: boolean;
   /** Bytes this end has queued to send and not yet put on the network, where the transport can tell. */
   readonly bufferedAmount?: number;
+  /**
+   * RN-10b (review round 1 of #1679, G9) — nothing can go out now (a resumable turn link waiting for its connection):
+   * what {@link bufferedAmount} reports is a replay backlog for the window, not a slow peer — hold output, do not end
+   * the turn for it. Absent where the transport has no such state.
+   */
+  readonly waiting?: boolean;
+  /**
+   * RN-10b (G5 · G6) — withdraw what this end sent of one exchange (`ch`, `id`, of these frame `types`) and the peer
+   * has not taken: a canceled exchange or a timed-out call never runs on a peer that had not taken it. How many were
+   * withdrawn. Absent where the transport cannot.
+   */
+  withdraw?(ch: string, id: number, types: readonly string[]): number;
 }

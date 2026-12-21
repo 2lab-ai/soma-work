@@ -9,7 +9,7 @@ import * as fs from 'node:fs';
 import * as net from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import type { UpdateFrame } from '@soma/remote-node/control-frames';
+import { agentAtLeast, NODE_UPDATE_AGENT_VERSION, type UpdateFrame } from '@soma/remote-node/control-frames';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { type FakeMain, startFakeMain } from '../__fixtures__/fake-main';
 import { type AgentSelfUpdate, type AgentTiming, type RunningAgent, startAgent } from '../agent';
@@ -127,7 +127,9 @@ async function online(): Promise<string> {
 
 describe('RN-10a — the agent and an update offer', () => {
   it('is 0.5.0 or later: the first agent that updates itself', () => {
-    expect(AGENT_VERSION).toBe('0.5.0');
+    // RN-10b (#1676) took 0.6.0 after RN-10a's 0.5.0: still an agent that updates itself.
+    expect(agentAtLeast(AGENT_VERSION, NODE_UPDATE_AGENT_VERSION)).toBe(true);
+    expect(NODE_UPDATE_AGENT_VERSION).toBe('0.5.0');
   });
 
   it('idle: the bundle is put in place, `updating` is answered, and the agent stops with the restart code', async () => {

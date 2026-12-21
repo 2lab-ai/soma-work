@@ -2535,5 +2535,6 @@
   "<span class=\"ui-chip is-sm nd-update\">에이전트 업데이트 대기 — 턴이 끝나면 · ": "<span class=\"ui-chip is-sm nd-update\">Agent update waiting — when the turn ends · ",
   "<span class=\"ui-chip is-sm is-success nd-update\">에이전트 업데이트됨 · ": "<span class=\"ui-chip is-sm is-success nd-update\">Agent updated · ",
   "<span class=\"ui-chip is-sm nd-update is-failed\">에이전트 업데이트 실패 · ": "<span class=\"ui-chip is-sm nd-update is-failed\">Agent update failed · ",
-  "<dt>에이전트</dt><dd>": "<dt>Agent</dt><dd>"
+  "<dt>에이전트</dt><dd>": "<dt>Agent</dt><dd>",
+  "노드 재연결 중…": "Reconnecting to the node…"
 }

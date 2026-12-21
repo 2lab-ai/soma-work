@@ -393,7 +393,9 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
   const sendData = (type: 'stdout' | 'stderr', chunk: Buffer) => {
     for (let at = 0; at < chunk.length; at += MAX_FRAME_DATA_BYTES) {
       if (overCap) return; // Still read (the pipes must drain), no longer queued.
-      if ((channel.bufferedAmount ?? 0) > backlogHard) {
+      // RN-10b (G9) — while a resumable turn link waits for its connection, its backlog is a replay buffer with caps and
+      // a window of its own, not a peer that does not read.
+      if ((channel.bufferedAmount ?? 0) > backlogHard && channel.waiting !== true) {
         // A peer that does not read: stop queueing now, end the turn, and let the main side fail it on the close.
         overCap = true;
         channel.close(`send backlog over the hard cap of ${backlogHard} bytes`);
@@ -855,12 +857,14 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
       if (backlogPoll || exited || (channel.bufferedAmount ?? 0) <= high) return;
       heldByBacklog = true;
       proc.stdout?.pause();
-      const since = Date.now();
+      let since = Date.now();
       backlogPoll = setInterval(() => {
         if (exited || exitSent) {
           clearInterval(backlogPoll);
           return;
         }
+        // RN-10b (G9) — the time a resumable link waits for its connection is the window's, not this deadline's.
+        if (channel.waiting === true) since = Date.now();
         if ((channel.bufferedAmount ?? 0) <= high / 4) {
           clearInterval(backlogPoll);
           backlogPoll = undefined;

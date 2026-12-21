@@ -20,6 +20,8 @@ import {
   type UpdateFrame,
 } from '@soma/remote-node/control-frames';
 import { createNodeAuthFrame, generateNodeKeyPair, type NodeKeyPair } from '@soma/remote-node/node-auth';
+import { createTurnLink, decodeLinkMessage, type TurnLink } from '@soma/remote-node/turn-link';
+import { webSocketMessageChannel } from '@soma/remote-node/websocket-channel';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
 import { type RoutesServer, startRoutesServer } from '../__fixtures__/routes-server';
@@ -343,5 +345,63 @@ describe('RN-10a — the node list (settings 노드 tab) says it', () => {
       agentVersion: '0.5.0',
       update: { phase: 'failed', version: SERVED, reason: 'check-failed' },
     });
+  });
+});
+
+// RN-10b (#1676) × RN-10a — a 0.6.0 node's turn runs on a resumable turn link: it ends when its link is done (the
+// deferred update is offered then, at once), and a turn whose connection dropped keeps the node busy (no offer).
+describe('RN-10b — a resumable turn and the update offer', () => {
+  /** A bundle newer than the 0.6.0 agents here (the served version is read from the bytes on each offer). */
+  const SERVED_AFTER_RESUME = '0.6.1';
+  beforeEach(() => {
+    fs.writeFileSync(
+      bundlePath,
+      Buffer.from(
+        `#!/usr/bin/env node\n// soma-agent-version: ${SERVED_AFTER_RESUME}\nconsole.log('soma-agent, rn10b');\n`,
+      ),
+    );
+  });
+
+  async function resumableTurn(node: { id: string; keys: NodeKeyPair }, peer: Peer) {
+    const running = main.services.hub.openChannel(node.id, TURN);
+    const open = (await peer.next('open-channel')) as OpenChannelFrame;
+    expect(open.resume).toBeDefined();
+    peer.send({ type: 'update-deferred', version: SERVED_AFTER_RESUME });
+    const link: TurnLink = createTurnLink();
+    const data = new WebSocket(`${main.url.replace(/^http/, 'ws')}/agent/channel/${open.channelId}`, {
+      headers: { authorization: `Bearer ${open.token}` },
+    });
+    data.on('error', () => undefined);
+    link.attach(webSocketMessageChannel(data, decodeLinkMessage));
+    await running;
+    while (link.state !== 'attached') await sleep(10);
+    return { link, data };
+  }
+
+  it('the turn’s link done (exit, end): the deferred update is offered at once', async () => {
+    const node = addNode();
+    const peer = await connect(node, '0.6.0');
+    await peer.next('update');
+    const { link } = await resumableTurn(node, peer);
+    link.send({ type: 'exit', code: 0, signal: null, cleared: true });
+    link.close('exited');
+    await peer.next('update');
+    expect(audits().map((a) => a.outcome)).toEqual(['offered', 'deferred', 'offered']);
+  });
+
+  it('a turn whose connection dropped keeps the node busy: no offer at a new hello while it waits', async () => {
+    const node = addNode();
+    const peer = await connect(node, '0.6.0');
+    await peer.next('update');
+    const { link, data } = await resumableTurn(node, peer);
+    // Its end confirmed, then its connection lost before the link was done: the turn link still waits.
+    link.send({ type: 'exit', code: 0, signal: null, cleared: true });
+    await sleep(100);
+    data.terminate();
+    peer.socket.terminate();
+    await peer.closed;
+    const back = await connect(node, '0.6.0');
+    await sleep(300);
+    expect(back.frames.filter((f) => f.type === 'update')).toHaveLength(0);
   });
 });

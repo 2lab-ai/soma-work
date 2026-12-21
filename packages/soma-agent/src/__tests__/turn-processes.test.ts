@@ -419,6 +419,28 @@ describe('a node turn’s processes (RN-6)', () => {
     });
   });
 
+  // RN-10b (review round 2 of #1679, H2) — a side-effecting call carries the main side's deadline in this node's clock:
+  // one that arrives after it (delayed on a connection that dropped and came back) is refused, and nothing is signalled.
+  it('a pause past its deadline is refused `expired` — no signal; one inside it runs', async () => {
+    const { a, signals } = rig();
+    const late = await a.answer('process-control', {
+      pid: '400',
+      start: START_CHILD,
+      action: 'pause',
+      deadline: String(Date.now() - 1),
+    });
+    expect(decodeProcessControlAnswer(late, { pid: 400 })).toEqual({ ok: false, reason: 'expired' });
+    expect(signals).toEqual([]);
+    const timely = await a.answer('process-control', {
+      pid: '400',
+      start: START_CHILD,
+      action: 'pause',
+      deadline: String(Date.now() + 60_000),
+    });
+    expect(decodeProcessControlAnswer(timely, { pid: 400 })).toEqual({ ok: true, pid: 400, state: 'stopped' });
+    expect(signals).toEqual([[400, 'SIGSTOP']]);
+  });
+
   it('answers the rpc calls in the wire’s shape, and refuses a call it cannot read', async () => {
     const { a, signals } = rig();
     const snap = decodeTurnProcessSnapshot(await a.answer('processes', {}), { sessionKey: 'C1:a' });

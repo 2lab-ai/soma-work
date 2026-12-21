@@ -18,6 +18,12 @@
  * - control lost: every turn whose CLI runs then ends after the grace G ({@link CONTROL_LOSS_GRACE_MS}) — the main
  *   side fails those turns within G too; a reconnect does not save them. A turn whose CLI has not started is closed at
  *   once and starts none;
+ * - RN-10b (#1676, A52): a turn whose `open-channel` carried `resume` runs on a resumable turn link instead
+ *   (`@soma/remote-node/turn-link`): when its connection goes — with control or alone — its CLI keeps running for the
+ *   window ({@link AgentTiming.resumeWindowMs}), and the agent re-attaches it (`turn-resume.ts`: `resume-turn` on the
+ *   accepted control connection, the granted one-time token, the link's resume exchange). Nothing it sent or was sent is
+ *   lost or taken twice; past the window, or when the main side refuses, the turn ends as any lost turn does. Its
+ *   `turn-ended` waits until its link is done (what the main side must still get goes first);
  * - the node decides a turn's `cleared` once (the executor's answer, and nothing the agent could not see), and the
  *   `exit` on the data connection, the record and `turn-ended` all carry that one answer;
  * - every turn's final result — and a later confirmation that its CLI session is gone — is reported over control as
@@ -56,7 +62,12 @@
 
 import * as fs from 'node:fs';
 import * as os from 'node:os';
-import { type FrameChannel, serveProcessChannel, webSocketFrameChannel } from '@soma/remote-node';
+import {
+  type FrameChannel,
+  serveProcessChannel,
+  webSocketFrameChannel,
+  webSocketMessageChannel,
+} from '@soma/remote-node';
 import {
   type ControlFrame,
   decodeControlFrame,
@@ -75,6 +86,7 @@ import { createNodeAuthFrame } from '@soma/remote-node/node-auth';
 import type { NodeExecutorEvent } from '@soma/remote-node/node-executor';
 import { decodePathFactsQuery } from '@soma/remote-node/path-facts';
 import { type ProcessRow, signalGroup, signalPids } from '@soma/remote-node/process-tree';
+import { createTurnLink, decodeLinkMessage, RESUME_WINDOW_MS } from '@soma/remote-node/turn-link';
 import WebSocket from 'ws';
 import { RECONNECT_INITIAL_MS, RECONNECT_MAX_MS, reconnectDelay } from './backoff';
 import { checkNodeCheckout, type NodeCheckoutTarget, protectedLinkTargets } from './checkout';
@@ -104,6 +116,7 @@ import { cliConfigDir, withTurnMirror } from './turn-mirror';
 import { createTurnProcessHost, nodeTurnProcessDeps, type TurnProcessDeps } from './turn-processes';
 import { startTurnProxy, type TurnHandle, type TurnProxy } from './turn-proxy';
 import { createTurnReportStore } from './turn-reports';
+import { createTurnResumer, RESUME_ANSWER_TIMEOUT_MS, RESUME_RETRY_MS } from './turn-resume';
 import { AGENT_VERSION } from './version';
 
 /** G: how long the turns running when control is lost keep running (ms) — the main side fails them within it too. */
@@ -127,6 +140,12 @@ export interface AgentTiming {
    * each round until then, and the turn is left unconfirmed. Default `turn-end`'s DEFAULT_CLEANUP_DEADLINE_MS.
    */
   readonly cleanupDeadlineMs?: number;
+  /** RN-10b — how long a resumable turn whose connection was lost keeps its CLI running, waiting to be re-attached. */
+  readonly resumeWindowMs: number;
+  /** RN-10b — how long a `resume-turn` may go unanswered before the control connection is taken for dead. */
+  readonly resumeAnswerMs: number;
+  /** RN-10b — the pause before a turn whose new connection failed is asked back again. */
+  readonly resumeRetryMs: number;
 }
 
 export const DEFAULT_AGENT_TIMING: AgentTiming = {
@@ -137,6 +156,9 @@ export const DEFAULT_AGENT_TIMING: AgentTiming = {
   controlLossGraceMs: CONTROL_LOSS_GRACE_MS,
   killGraceMs: SWEEP_KILL_GRACE_MS,
   orphanRetryMs: 30_000,
+  resumeWindowMs: RESUME_WINDOW_MS,
+  resumeAnswerMs: RESUME_ANSWER_TIMEOUT_MS,
+  resumeRetryMs: RESUME_RETRY_MS,
 };
 
 /** The largest frame a data connection takes from the main side (a spawn frame carries the CLI's whole argument list). */
@@ -313,6 +335,8 @@ interface TurnState {
   cliExited?: boolean;
   /** The node's one answer on the turn's end — undefined while it is not over. */
   cleared?: boolean;
+  /** RN-10b — its channel is a resumable turn link (its `open-channel` carried `resume`). */
+  readonly resumable: boolean;
 }
 
 export function startAgent(options: AgentOptions): RunningAgent {
@@ -399,6 +423,41 @@ export function startAgent(options: AgentOptions): RunningAgent {
    * replaces one), with the control connection each was last sent on — the in-memory side of `turn-reports.ts`.
    */
   const pendingEnds = new Map<string, { ref: TurnRef; cleared: boolean; sentOn?: WebSocket }>();
+  /** RN-10b — each resumable turn's byte counter, so a re-attached connection counts its messages too. */
+  const resumeBytes = new Map<string, (raw: WebSocket.RawData) => void>();
+  /** RN-10b — the resumable turns' links, re-attached when their connection goes (`turn-resume.ts`). */
+  const resumer = createTurnResumer({
+    send: (frame) => {
+      const socket = accepted;
+      if (!socket || socket.readyState !== WebSocket.OPEN) return false;
+      socket.send(encodeControlFrame(frame));
+      return true;
+    },
+    dial: (ref, channelId, token) => {
+      const socket = new WebSocket(`${wsOrigin}/agent/channel/${encodeURIComponent(channelId)}`, {
+        headers: { authorization: `Bearer ${token}` },
+        maxPayload: DATA_MAX_PAYLOAD,
+        handshakeTimeout: HANDSHAKE_TIMEOUT_MS,
+      });
+      const count = resumeBytes.get(turnKey(ref));
+      if (count) socket.on('message', count);
+      return webSocketMessageChannel(socket, decodeLinkMessage);
+    },
+    abandonControl: (why) => {
+      const socket = accepted;
+      if (!socket) return;
+      lastError = why;
+      log(`control: ${why}; reconnecting`);
+      socket.terminate();
+    },
+    onFinished: (ref) => {
+      resumeBytes.delete(turnKey(ref));
+      flushTurnEnded();
+    },
+    log,
+    answerTimeoutMs: timing.resumeAnswerMs,
+    retryMs: timing.resumeRetryMs,
+  });
 
   let resolveDone: (code: number) => void = () => undefined;
   const done = new Promise<number>((resolve) => {
@@ -444,6 +503,9 @@ export function startAgent(options: AgentOptions): RunningAgent {
     if (!socket || socket.readyState !== WebSocket.OPEN) return;
     for (const end of pendingEnds.values()) {
       if (end.sentOn === socket) continue;
+      // RN-10b — not while the turn's link still holds what the main side must get (it ends a detached turn it gets
+      // the report of): sent once the link is done.
+      if (resumer.holds(end.ref)) continue;
       end.sentOn = socket;
       socket.send(encodeControlFrame({ type: 'turn-ended', ...end.ref, cleared: end.cleared }));
     }
@@ -602,17 +664,30 @@ export function startAgent(options: AgentOptions): RunningAgent {
     });
     // Registered before the frame channel's own listener, so each frame is counted by its message as received.
     let lastMessageBytes = 0;
-    socket.on('message', (raw: WebSocket.RawData) => {
+    const countBytes = (raw: WebSocket.RawData) => {
       lastMessageBytes = wireBytes(raw);
-    });
-    const inner = webSocketFrameChannel(socket);
+    };
+    socket.on('message', countBytes);
+    const ref: TurnRef = { sessionKey: frame.sessionKey, turnId: frame.turnId };
+    // RN-10b — a turn the main side gave a resume secret runs on a resumable turn link (re-attached after a drop).
+    let inner: FrameChannel;
+    if (frame.resume !== undefined) {
+      const link = createTurnLink({ windowMs: timing.resumeWindowMs });
+      link.attach(webSocketMessageChannel(socket, decodeLinkMessage));
+      resumer.add(ref, frame.resume, link);
+      resumeBytes.set(turnKey(ref), countBytes);
+      inner = link;
+    } else {
+      inner = webSocketFrameChannel(socket);
+    }
     const turn: TurnState = {
-      ref: { sessionKey: frame.sessionKey, turnId: frame.turnId },
+      ref,
       runId,
       channelId: frame.channelId,
       channel: inner,
       blind: false,
       noSpawn: false,
+      resumable: frame.resume !== undefined,
     };
     turns.set(frame.channelId, turn);
     // RN-6 — the turn's processes: its CLI's tree only (the CLI while it is the recorded process), and what it paused
@@ -628,12 +703,15 @@ export function startAgent(options: AgentOptions): RunningAgent {
     channels.add(inner);
     writeState();
 
-    /** Whether the connection may still start a CLI: open (or opening), its control not lost, the agent not stopping. */
+    /**
+     * Whether the connection may still start a CLI: open (or opening), its control not lost, the agent not stopping. A
+     * resumable turn's link stays open across its connections (RN-10b): it is usable while the link is.
+     */
     const usable = () =>
       !finishing &&
       !turn.noSpawn &&
       !inner.isClosed &&
-      (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING);
+      (turn.resumable || socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING);
 
     // Frames that arrive before the executor takes over wait here, in order — bounded, and a second spawn refused.
     const waiting: Frame[] = [];
@@ -673,7 +751,11 @@ export function startAgent(options: AgentOptions): RunningAgent {
       new Promise<{ size: number; data: Buffer }>((resolve, reject) => {
         if (!token) return reject(new Error('the spawn frame names a profile but no turn token to fetch it with'));
         const callId = nextProfileCall++;
-        const timer = setTimeout(() => settle(undefined), PROFILE_READ_TIMEOUT_MS);
+        const timer = setTimeout(() => {
+          // RN-10b (G6) — given up on here: not made by a replay after a reconnect.
+          inner.withdraw?.('rpc', callId, ['call']);
+          settle(undefined);
+        }, PROFILE_READ_TIMEOUT_MS);
         timer.unref?.();
         const settle = (answer: RpcFrame | undefined) => {
           clearTimeout(timer);
@@ -762,6 +844,10 @@ export function startAgent(options: AgentOptions): RunningAgent {
       },
       get bufferedAmount() {
         return inner.bufferedAmount;
+      },
+      // RN-10b (G9) — a resumable link waiting for its connection: the executor holds output, does not end the turn.
+      get waiting() {
+        return inner.waiting;
       },
     };
 
@@ -876,6 +962,8 @@ export function startAgent(options: AgentOptions): RunningAgent {
           spawn.turnToken,
           {
             send: (out) => inner.send(out),
+            // RN-10b (G5 · G6) — on a resumable turn link, what a client gave up on is withdrawn, not replayed.
+            withdraw: (ch, id, types) => inner.withdraw?.(ch, id, types) ?? 0,
             get isClosed() {
               return inner.isClosed;
             },
@@ -1052,10 +1140,12 @@ export function startAgent(options: AgentOptions): RunningAgent {
       if (turn.pid === undefined) {
         turn.noSpawn = true;
         turn.channel.close('control connection lost before the CLI started');
-      } else {
+      } else if (!turn.resumable) {
         doomed.push(turn.channel);
       }
     }
+    // RN-10b — the resumable turns' links detach with their control connection; their CLIs run on for the window.
+    resumer.controlLost();
     if (doomed.length === 0) return;
     log(`control connection lost: ${doomed.length} running turn(s) end in ${timing.controlLossGraceMs} ms`);
     const timer = setTimeout(() => {
@@ -1085,7 +1175,8 @@ export function startAgent(options: AgentOptions): RunningAgent {
       send({ type: 'update-failed', version: frame.version, reason: 'not-installed' });
       return;
     }
-    if (turns.size > 0 || ledger.list().length > 0) {
+    // RN-10b — a turn link not yet done (a turn waiting to be re-attached, or its last frames on their way) is live too.
+    if (turns.size > 0 || ledger.list().length > 0 || resumer.busy()) {
       log(`update: a turn is live; the update to ${frame.version} waits`);
       send({ type: 'update-deferred', version: frame.version });
       return;
@@ -1196,6 +1287,8 @@ export function startAgent(options: AgentOptions): RunningAgent {
       lastError = undefined;
       log(`online as ${credentials.nodeId} at ${credentials.url}`);
       setState('online');
+      // RN-10b — the turns whose connection went are asked back first; their reports wait for them.
+      resumer.accepted();
       flushTurnEnded();
       updateOnAccepted();
     };
@@ -1281,6 +1374,18 @@ export function startAgent(options: AgentOptions): RunningAgent {
           if (!isAccepted) return abandon('protocol: turn-ended-ack before the node was accepted');
           acknowledged(frame);
           return;
+        case 'time-probe':
+          // RN-10b (J3) — the main side's clock probe: this node's time now (its side-effecting calls' deadlines).
+          if (!helloSent) return abandon('protocol: time-probe before the challenge');
+          accept();
+          send({ type: 'time', id: frame.id, ts: Date.now() });
+          return;
+        case 'resume-channel':
+        case 'resume-refused':
+          // RN-10b — the answer to a `resume-turn`, which goes only on an accepted connection.
+          if (!isAccepted) return abandon(`protocol: ${frame.type} before the node was accepted`);
+          resumer.answer(frame);
+          return;
         case 'revoked':
           log('the main host revoked this node: ending every CLI and deleting the credentials');
           void finish(EXIT_REVOKED, { revoked: true });
@@ -1321,6 +1426,8 @@ export function startAgent(options: AgentOptions): RunningAgent {
         for (const timer of graceTimers) clearTimeout(timer);
         graceTimers.clear();
         const reason = how.revoked ? 'node revoked' : how.updating ? 'agent updating' : 'agent stopping';
+        // RN-10b — nothing is re-attached or lingered on: the resumable turns' links end now.
+        resumer.abandonAll(reason);
         for (const channel of [...channels]) channel.close(reason);
         if (how.revoked) {
           // C7: no grace — every recorded CLI session is ended now, and the agent does not wait for the executors'

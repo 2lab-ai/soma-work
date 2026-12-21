@@ -58,6 +58,13 @@ export interface ProcessControlCall {
   readonly pid: number;
   readonly startToken: string;
   readonly action: ProcessControlAction;
+  /**
+   * RN-10b (review round 2 of #1679, H2) — when the caller gives up, in the node's own clock (epoch ms; the main side
+   * converts its deadline with the clock offset it saw at the node's login): a call that arrives later — delayed on a
+   * connection that dropped and came back — is refused `expired` and signals nothing. Sent only to an agent from 0.6.0
+   * (an older one refuses the unknown field).
+   */
+  readonly deadline?: number;
 }
 
 /** A call or an answer that is not the shape both sides agreed on. */
@@ -70,7 +77,7 @@ export class ProcessRpcError extends Error {
 
 const STATES: readonly ProcessState[] = ['running', 'sleeping', 'stopped', 'zombie', 'other'];
 const ROLES: readonly ProcessSample['role'][] = ['root', 'child', 'orphan'];
-const REFUSALS = ['not-found', 'stale', 'denied', 'unsupported'] as const;
+const REFUSALS = ['not-found', 'stale', 'denied', 'unsupported', 'expired'] as const;
 const ACTIONS: readonly ProcessControlAction[] = ['pause', 'resume'];
 
 // ── processes ──
@@ -158,13 +165,18 @@ export function decodeTurnProcessSnapshot(
 // ── process-control ──
 
 export function encodeProcessControlCall(call: ProcessControlCall): Record<string, string> {
-  return { pid: String(call.pid), start: call.startToken, action: call.action };
+  return {
+    pid: String(call.pid),
+    start: call.startToken,
+    action: call.action,
+    ...(call.deadline !== undefined ? { deadline: String(Math.floor(call.deadline)) } : {}),
+  };
 }
 
 /** The main side's call read back on the node, strictly. */
 export function decodeProcessControlCall(params: Readonly<Record<string, string>>): ProcessControlCall {
-  only(params, ['pid', 'start', 'action'], 'process-control');
-  const { pid, start, action } = params;
+  only(params, ['pid', 'start', 'action', 'deadline'], 'process-control');
+  const { pid, start, action, deadline } = params;
   if (typeof pid !== 'string' || !/^[1-9]\d{0,9}$/.test(pid) || !Number.isSafeInteger(Number(pid))) {
     throw new ProcessRpcError('process-control: pid must be a process id');
   }
@@ -174,7 +186,15 @@ export function decodeProcessControlCall(params: Readonly<Record<string, string>
   if (!(ACTIONS as readonly string[]).includes(action)) {
     throw new ProcessRpcError('process-control: action must be pause or resume');
   }
-  return { pid: Number(pid), startToken: start, action: action as ProcessControlAction };
+  if (deadline !== undefined && (!/^\d{1,16}$/.test(deadline) || !Number.isSafeInteger(Number(deadline)))) {
+    throw new ProcessRpcError('process-control: deadline must be a time in ms');
+  }
+  return {
+    pid: Number(pid),
+    startToken: start,
+    action: action as ProcessControlAction,
+    ...(deadline !== undefined ? { deadline: Number(deadline) } : {}),
+  };
 }
 
 export function encodeProcessControlAnswer(result: ProcessControlResult): Record<string, string> {
