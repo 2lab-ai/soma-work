@@ -30,6 +30,7 @@ import { connectionLostReason, createTurnLink, decodeLinkMessage, type TurnLink 
 import { webSocketMessageChannel } from '@soma/remote-node/websocket-channel';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
+import { setNodeTurnLinkListener } from '../../remote-node-dispatch';
 import { type RoutesServer, startRoutesServer } from '../__fixtures__/routes-server';
 import { REMOTE_NODE_AUDIT_FILE } from '../audit';
 
@@ -297,6 +298,24 @@ describe('RN-10b — a node turn survives a short connection drop (hub)', () => 
     // Live again: new frames go straight through.
     turn.mainEnd.send(stdin(61));
     await waitFor(() => lines(turn.nodeSeen.frames).length === 61);
+  });
+
+  it('the card and the thread hear it once each way: reconnecting on the drop, resumed when it is back', async () => {
+    const seen: string[] = [];
+    setNodeTurnLinkListener((sessionKey, event) => seen.push(`${sessionKey} ${event}`));
+    try {
+      const node = addNode();
+      const peer = await online(node);
+      const turn = await startTurn(node, peer);
+      turn.socket.terminate();
+      await waitFor(() => seen.length === 1);
+      expect(seen).toEqual([`${TURN.sessionKey} reconnecting`]);
+      expect((await resume(turn, peer)).type).toBe('resume-channel');
+      await waitFor(() => seen.length === 2);
+      expect(seen[1]).toBe(`${TURN.sessionKey} resumed`);
+    } finally {
+      setNodeTurnLinkListener(undefined);
+    }
   });
 
   it('a data drop with control fine: resume-turn on the same control connection re-attaches it', async () => {

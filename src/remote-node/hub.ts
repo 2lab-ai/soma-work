@@ -219,7 +219,13 @@ export interface HubOptions {
    * turn's link is over (`ended` — normally, failed, or abandoned; the turn's own end says how). For the card and the
    * thread; never a decision.
    */
-  readonly onTurnLink?: (nodeId: string, sessionKey: string, turnId: string, state: TurnLinkEvent) => void;
+  readonly onTurnLink?: (
+    nodeId: string,
+    sessionKey: string,
+    turnId: string,
+    state: TurnLinkEvent,
+    windowMs: number,
+  ) => void;
 }
 
 /** RN-10b — what {@link HubOptions.onTurnLink} reports. */
@@ -1320,7 +1326,7 @@ export class RemoteNodeHub {
 
   private tellTurnLink(nodeId: string, entry: ResumableTurn, event: TurnLinkEvent): void {
     try {
-      this.onTurnLink?.(nodeId, entry.sessionKey, entry.turnId, event);
+      this.onTurnLink?.(nodeId, entry.sessionKey, entry.turnId, event, this.timing.resumeWindowMs);
     } catch (error) {
       logger.warn('Reporting a node turn’s connection state failed', { nodeId, error: (error as Error)?.name });
     }

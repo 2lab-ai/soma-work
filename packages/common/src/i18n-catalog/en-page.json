@@ -2530,5 +2530,6 @@
   "머지 방식 (merge · squash · rebase, 한 줄에 하나)": "Merge methods (merge · squash · rebase, one per line)",
   "필수 체크 (한 줄에 하나)": "Required checks (one per line)",
   "지속": "Persistent",
-  " · Codex 지속 모드: 24시간 마감 안에서 이어서 작업": " · Codex persistent mode: keeps working within a 24-hour deadline"
+  " · Codex 지속 모드: 24시간 마감 안에서 이어서 작업": " · Codex persistent mode: keeps working within a 24-hour deadline",
+  "노드 재연결 중…": "Reconnecting to the node…"
 }

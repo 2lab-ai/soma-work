@@ -23,7 +23,7 @@ import { getClaudeChildProcessRegistry } from '../agent-runtime/claude-child-pro
 import type { NodeTurnsPort } from '../agent-runtime/node-placement';
 import { DATA_DIR } from '../env-paths';
 import { Logger } from '../logger';
-import { notifyNodeOwner } from '../remote-node-dispatch';
+import { noteNodeTurnLink, notifyNodeOwner } from '../remote-node-dispatch';
 import type { NodeCheckouts, UserNodeDirectory } from '../remote-node-placement';
 import { isNodeDispatchOn } from '../remote-nodes-config';
 import { appendRemoteNodeAudit, type RemoteNodeAuditRecord } from './audit';
@@ -151,6 +151,9 @@ export function createRemoteNodeServices(options: RemoteNodeServicesOptions): Re
     onNodeRevoked: (nodeId) => turnTokens.revokeNode(nodeId),
     // The node's control `turn-ended` is the turn's first end signal when its data connection outlives it.
     onTurnEnded: (nodeId, sessionKey, turnId) => nodeTurns.endTurn({ nodeId, sessionKey, turnId }),
+    // RN-10b (#1676) — a node turn's connection dropped or came back: the card and the thread show it (the daemon
+    // installs who, only with dispatch on).
+    onTurnLink: (_nodeId, sessionKey, _turnId, event, windowMs) => noteNodeTurnLink(sessionKey, event, windowMs),
   });
   // RN-8 — only with both switches on, loaded lazily (golden: `services.node-mirror.test.ts`).
   let mirror: ConversationMirror | undefined;
