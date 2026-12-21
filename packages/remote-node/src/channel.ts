@@ -15,6 +15,11 @@ export interface ChannelClose {
    * was delivered (#1531). A remote process takes this as certain that nothing of it ran there.
    */
   readonly neverOpened?: true;
+  /**
+   * RN-10b (#1676) — this end closed it on a message it could not take (too large, or not decodable): a broken peer, not
+   * a lost network. A resumable turn link fails on it rather than wait for a reconnect that would send it again.
+   */
+  readonly malformed?: true;
 }
 
 export interface FrameChannel {

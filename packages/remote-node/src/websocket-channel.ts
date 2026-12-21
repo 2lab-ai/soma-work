@@ -9,7 +9,7 @@
  * channel from this end, so whoever waits on it learns within that bound.
  */
 import type { ChannelClose, FrameChannel } from './channel';
-import { decodeFrame, encodeFrame, type Frame } from './frames';
+import { decodeFrame, encodeFrame } from './frames';
 
 /** The largest message accepted before it is parsed (bytes); a spawn frame carries the CLI's arguments. */
 export const DEFAULT_MAX_MESSAGE_BYTES = 16 * 1024 * 1024;
@@ -49,8 +49,45 @@ function textOf(raw: unknown): string {
 }
 
 export function webSocketFrameChannel(socket: WebSocketLike, options: WebSocketChannelOptions = {}): FrameChannel {
+  const messages = webSocketMessageChannel(socket, decodeFrame, options);
+  return {
+    send: (frame) => messages.send(encodeFrame(frame)),
+    onFrame: (listener) => messages.onMessage(listener),
+    onClose: (listener) => messages.onClose(listener),
+    close: (reason) => messages.close(reason),
+    get isClosed() {
+      return messages.isClosed;
+    },
+    get bufferedAmount() {
+      return messages.bufferedAmount;
+    },
+  };
+}
+
+/**
+ * RN-10b (#1676) — the same WebSocket channel for any message kind: `decode` reads each message's text (a throw closes
+ * the channel, `malformed` on its close), `send` takes text already encoded. {@link webSocketFrameChannel} is it with
+ * frames; the resumable turn link (`turn-link.ts`) is it with link messages.
+ */
+export interface WebSocketMessageChannel<In> {
+  /** Queue text for the peer, in order (before the socket opens it waits). False when the channel is closed. */
+  send(text: string): boolean;
+  onMessage(listener: (message: In) => void): void;
+  /** Called once, when the channel closes for any reason. */
+  onClose(listener: (info: ChannelClose) => void): void;
+  close(reason?: string): void;
+  readonly isClosed: boolean;
+  /** Bytes queued and not yet on the network. */
+  readonly bufferedAmount: number;
+}
+
+export function webSocketMessageChannel<In>(
+  socket: WebSocketLike,
+  decode: (text: string) => In,
+  options: WebSocketChannelOptions = {},
+): WebSocketMessageChannel<In> {
   const deadAfterMs = options.deadAfterMs ?? DEFAULT_DEAD_AFTER_MS;
-  const frameListeners: Array<(frame: Frame) => void> = [];
+  const frameListeners: Array<(message: In) => void> = [];
   const closeListeners: Array<(info: ChannelClose) => void> = [];
   const pending: string[] = [];
   let closed = false;
@@ -72,9 +109,9 @@ export function webSocketFrameChannel(socket: WebSocketLike, options: WebSocketC
   };
 
   /** Close from this end: tell the listeners first, then end the socket (abruptly when the peer is not answering). */
-  const shutdown = (reason: string, abrupt: boolean) => {
+  const shutdown = (reason: string, abrupt: boolean, malformed = false) => {
     if (closed) return;
-    finish({ initiatedLocally: true, reason });
+    finish({ initiatedLocally: true, reason, ...(malformed ? { malformed: true as const } : {}) });
     try {
       if (abrupt && socket.terminate) socket.terminate();
       else socket.close(abrupt ? 4000 : 1000, Buffer.from(reason).subarray(0, 120).toString());
@@ -136,14 +173,14 @@ export function webSocketFrameChannel(socket: WebSocketLike, options: WebSocketC
               ? raw.byteLength
               : textOf(raw).length;
     if (size > (options.maxMessageBytes ?? DEFAULT_MAX_MESSAGE_BYTES)) {
-      shutdown(`message larger than ${options.maxMessageBytes ?? DEFAULT_MAX_MESSAGE_BYTES} bytes`, false);
+      shutdown(`message larger than ${options.maxMessageBytes ?? DEFAULT_MAX_MESSAGE_BYTES} bytes`, false, true);
       return;
     }
-    let frame: Frame;
+    let frame: In;
     try {
-      frame = decodeFrame(textOf(raw));
+      frame = decode(textOf(raw));
     } catch (error) {
-      shutdown((error as Error).message, false);
+      shutdown((error as Error).message, false, true);
       return;
     }
     for (const listener of frameListeners) listener(frame);
@@ -168,9 +205,8 @@ export function webSocketFrameChannel(socket: WebSocketLike, options: WebSocketC
   });
 
   return {
-    send(frame) {
+    send(text) {
       if (closed) return false;
-      const text = encodeFrame(frame);
       if (socket.readyState === OPEN && pending.length === 0) {
         try {
           socket.send(text);
@@ -185,7 +221,7 @@ export function webSocketFrameChannel(socket: WebSocketLike, options: WebSocketC
       }
       return true;
     },
-    onFrame(listener) {
+    onMessage(listener) {
       frameListeners.push(listener);
     },
     onClose(listener) {
