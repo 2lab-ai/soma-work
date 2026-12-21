@@ -133,3 +133,20 @@ describe('RN-10a — `run` with a bundle on trial out of starts', () => {
     expect(JSON.parse(fs.readFileSync(updatePaths(home).trial, 'utf8')).boots).toBe(TRIAL_MAX_BOOTS);
   });
 });
+
+// Review round 1 of #1678 (boot-guard note) — the guard is the first thing a `run` does, before its arguments are even
+// read: a new bundle that fails anywhere after that (a usage error, a throw) is counted and, past its starts, rolled back.
+describe('RN-10a — the boot guard comes before anything else of `run`', () => {
+  it('a new bundle that refuses its own `run` line is still counted and rolled back', async () => {
+    expect(await main(['run', '--no-such-flag'], io({ run: launchdRuns(PID) }))).toBe(EXIT_UPDATE_RESTART);
+    rolledBack();
+  });
+
+  it('a start on trial that then fails (here: not registered) has been counted', async () => {
+    const update = updatePaths(home);
+    const marker = JSON.parse(fs.readFileSync(update.trial, 'utf8'));
+    fs.writeFileSync(update.trial, JSON.stringify({ ...marker, boots: 0 }));
+    expect(await main(['run'], io({ run: launchdRuns(PID) }))).toBe(EXIT_NOT_REGISTERED);
+    expect(JSON.parse(fs.readFileSync(update.trial, 'utf8')).boots).toBe(1);
+  });
+});

@@ -74,7 +74,7 @@ const KNOWN_ERRORS = [
   AgentHomeError,
 ];
 
-async function execute(command: Command, io: CliIo): Promise<number> {
+async function execute(command: Command, io: CliIo, boot: BootDecision = { kind: 'normal' }): Promise<number> {
   const paths = agentPaths(defaultAgentHome(io.env, io.userHome));
   switch (command.name) {
     case 'help':
@@ -108,18 +108,7 @@ async function execute(command: Command, io: CliIo): Promise<number> {
     case 'run': {
       const update = updatePaths(paths.home);
       const bundle = bundleSha256(io.scriptPath);
-      // RN-10a (#1675) — before anything else of this bundle runs: a start of a bundle on trial counts, and past its
-      // starts or its time the previous bundle goes back. Not counted while another agent holds this home (a second
-      // copy launchd retries would use the new bundle's starts up).
-      const boot: BootDecision = anotherAgentRuns(paths, io.pid ?? process.pid)
-        ? { kind: 'normal' }
-        : bootGuard(update, bundle);
-      if (boot.kind === 'rolled-back') {
-        io.stderr(
-          'soma-agent: the new agent bundle did not reach the main host; the previous one is back — restarting into it\n',
-        );
-        return restartAfterUpdate(io, paths);
-      }
+      // RN-10a — the boot guard already ran (`main`, before the arguments were read).
       if (boot.kind === 'trial') io.stdout(`${new Date().toISOString()} running agent ${boot.version} on trial\n`);
       const credentials = readCredentials(paths);
       if (!credentials) {
@@ -302,7 +291,35 @@ function bundleSha256(file: string): string | undefined {
 }
 
 /** Run one `soma-agent` command; resolves with its exit code. */
+/**
+ * RN-10a (#1675; review round 1 of #1678) — the boot guard of `run`, the first thing it does — before its arguments are
+ * read: a start of a bundle on trial counts (so a new bundle that fails anywhere after this — a usage error, a throw,
+ * a crash — uses up its starts), and past its starts or its time the previous bundle goes back. Not counted while
+ * another agent holds this home (a second copy launchd retries would use the new bundle's starts up). Never throws.
+ */
+function guardBoot(io: CliIo): BootDecision {
+  try {
+    const paths = agentPaths(defaultAgentHome(io.env, io.userHome));
+    if (anotherAgentRuns(paths, io.pid ?? process.pid)) return { kind: 'normal' };
+    return bootGuard(updatePaths(paths.home), bundleSha256(io.scriptPath));
+  } catch {
+    return { kind: 'normal' };
+  }
+}
+
 export async function main(argv: readonly string[], io: CliIo): Promise<number> {
+  const boot: BootDecision = argv[0] === 'run' ? guardBoot(io) : { kind: 'normal' };
+  if (boot.kind === 'rolled-back') {
+    io.stderr(
+      'soma-agent: the new agent bundle did not reach the main host; the previous one is back — restarting into it\n',
+    );
+    try {
+      return await restartAfterUpdate(io, agentPaths(defaultAgentHome(io.env, io.userHome)));
+    } catch (error) {
+      io.stderr(`soma-agent: restarting failed: ${(error as Error)?.message}\n`);
+      return EXIT_FAILURE;
+    }
+  }
   let command: Command;
   try {
     command = parseArgs(argv);
@@ -311,7 +328,7 @@ export async function main(argv: readonly string[], io: CliIo): Promise<number> 
     return EXIT_USAGE;
   }
   try {
-    return await execute(command, io);
+    return await execute(command, io, boot);
   } catch (error) {
     const known = KNOWN_ERRORS.some((type) => error instanceof type);
     io.stderr(
