@@ -15,7 +15,13 @@ import { encodeContextAnchor } from '@soma/slack/context-anchor';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../env-paths', () => ({ DATA_DIR: path.join(os.tmpdir(), `soma-a50-data-${process.pid}`) }));
+// Both remote-node switches on: the node directory says the card's node is registered and the owner's — and offline.
+vi.mock('../../remote-nodes-config', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../remote-nodes-config')>()),
+  isNodeDispatchOn: () => true,
+}));
 
+import { setUserNodeDirectory } from '../../remote-node-placement';
 import {
   cardTranscriptAccess,
   mirrorUnprovenText,
@@ -84,9 +90,18 @@ beforeEach(async () => {
   // The main host restarts: a new process, nothing checked yet.
   installed = createConversationMirror({ dataDir, settleWaitMs: 2_000 });
   setNodeCardMirror(installed);
+  setUserNodeDirectory({
+    get: (id) => (id === NODE ? { id, owner: 'U1', name: 'mac', workRoot: '/Users/owner/soma-work' } : undefined),
+    ownedBy: () => [],
+    isOnline: () => false,
+    setSandbox: () => {
+      throw new Error('not here');
+    },
+  });
 });
 afterEach(() => {
   setNodeCardMirror(undefined);
+  setUserNodeDirectory(undefined);
   fs.rmSync(dataDir, { recursive: true, force: true });
   fs.rmSync(stageRoot, { recursive: true, force: true });
 });

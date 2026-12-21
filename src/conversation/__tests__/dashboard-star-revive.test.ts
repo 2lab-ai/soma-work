@@ -214,6 +214,8 @@ describe('Dashboard — task star + revive (SSOT 2026-10-30)', () => {
     ['not_found', 404],
     // RN-8b (#1626) — a node card whose node's copy of the conversation is not proven.
     ['mirror_unproven', 409],
+    // Review R1 of #1680 (K3) — the node card's node was deleted, or is another person's.
+    ['node_unavailable', 422],
   ])('a refusal (%s) is answered with %i and its words', async (code, status) => {
     handler({ restore: vi.fn(() => ({ ok: false, code, message: `거부: ${code}` })) });
     mockLoad.mockReturnValue(archivedRecord());

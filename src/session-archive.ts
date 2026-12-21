@@ -19,6 +19,7 @@ import { DATA_DIR } from './env-paths';
 import { Logger } from './logger';
 import { calculateTokenCost } from './metrics/model-registry';
 import { isSafePathSegment, normalizeTmpPath } from './path-utils';
+import { type UserNodeDirectory, userNodeDirectory } from './remote-node-placement';
 import { mirrorUnprovenText, nodeCardMirrorInstalled, transcriptSourceOfAsync } from './remote-node-transcripts';
 import type { AgentRegistry } from './session/agent-registry';
 import type { TaskLedger } from './session/task-ledger';
@@ -606,7 +607,9 @@ export type SessionLifecycleOutcome =
         | 'incident_provenance'
         | 'handoff_provenance'
         /** RN-8b (#1626) — a node card whose node's copy of the conversation is not proven (the mirror's reason). */
-        | 'mirror_unproven';
+        | 'mirror_unproven'
+        /** RN-8b review R1 (K3) — a node card whose node is deleted, someone else's, or not readable now. */
+        | 'node_unavailable';
       message: string;
     };
 
@@ -709,7 +712,7 @@ export async function resolveArchivedCardResume(
   if (archived.nodePlacement === undefined || archived.nodePlacement === null || !nodeCardMirrorInstalled()) {
     return resolveArchivedResume(archived, opts);
   }
-  const refused = provenanceRefusal(archived, opts);
+  const refused = provenanceRefusal(archived, opts) ?? nodeRefusal(archived);
   if (refused) return refused;
   // The archive keeps no context anchor: the copy is proven complete (sealed); the node's own file is what resumes.
   const source = await transcriptSourceOfAsync(archived);
@@ -720,6 +723,31 @@ export async function resolveArchivedCardResume(
     return { ok: false, code: 'transcript_missing', message: '대화 기록(transcript)을 찾을 수 없어 이어갈 수 없어요' };
   }
   return { ok: true };
+}
+
+/**
+ * Review R1 of #1680 (K3) — a node card comes back only to a node that is still registered and its owner's: the mirror
+ * outlives a deleted node, and a card restored to one would have every turn refused. Offline is fine (A50). Read from
+ * the user node directory (both switches on — the mirror is installed only then); none, or a registry that cannot be
+ * read, refuses (fail closed).
+ */
+function nodeRefusal(archived: ArchivedSession): ResumeRefusal | undefined {
+  const nodeId = (archived.nodePlacement as { nodeId?: unknown } | null | undefined)?.nodeId;
+  let row: ReturnType<UserNodeDirectory['get']>;
+  try {
+    const directory = userNodeDirectory();
+    if (!directory || typeof nodeId !== 'string') throw new Error('no node directory');
+    row = directory.get(nodeId);
+  } catch {
+    return { ok: false, code: 'node_unavailable', message: '노드 등록부를 읽지 못해 지금은 살릴 수 없어요' };
+  }
+  if (!row || row.revokedAt !== undefined) {
+    return { ok: false, code: 'node_unavailable', message: '이 카드의 노드가 삭제되어 살릴 수 없어요' };
+  }
+  if (row.owner !== archived.ownerId) {
+    return { ok: false, code: 'node_unavailable', message: '이 카드의 노드 주인이 카드 주인과 달라 살릴 수 없어요' };
+  }
+  return undefined;
 }
 
 /** What refuses a restore before any transcript is read: no conversation, an incident's or a handoff's provenance. */

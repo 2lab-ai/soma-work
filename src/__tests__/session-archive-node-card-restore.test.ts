@@ -10,12 +10,19 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../env-paths', () => ({
   DATA_DIR: path.join(os.tmpdir(), `soma-archive-node-restore-data-${process.pid}`),
 }));
 
+// Both remote-node switches on (the mirror and the node directory are installed only then).
+vi.mock('../remote-nodes-config', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../remote-nodes-config')>()),
+  isNodeDispatchOn: () => true,
+}));
+
+import { setUserNodeDirectory, type UserNode, type UserNodeDirectory } from '../remote-node-placement';
 import { type NodeCardMirror, setNodeCardMirror } from '../remote-node-transcripts';
 import { type ArchivedSession, resolveArchivedCardResume, resolveArchivedResume } from '../session-archive';
 import { SessionRegistry } from '../session-registry';
@@ -51,7 +58,24 @@ const PROVEN = {
   files: new Map([[`${SID}.jsonl`, { size: 10, start: 's1' }]]),
 } as const;
 
-afterEach(() => setNodeCardMirror(undefined));
+/** The node directory (both switches on): the card's node, registered and its owner's — offline (A50: no node needed). */
+function directoryOf(row: UserNode | undefined | (() => never)): UserNodeDirectory {
+  return {
+    get: (id) => (typeof row === 'function' ? row() : row?.id === id ? row : undefined),
+    ownedBy: () => [],
+    isOnline: () => false,
+    setSandbox: () => {
+      throw new Error('not here');
+    },
+  };
+}
+const NODE_ROW: UserNode = { id: PLACEMENT.nodeId, owner: 'U1', name: 'mac', workRoot: '/Users/owner/soma-work' };
+
+beforeEach(() => setUserNodeDirectory(directoryOf(NODE_ROW)));
+afterEach(() => {
+  setNodeCardMirror(undefined);
+  setUserNodeDirectory(undefined);
+});
 
 describe('restoring an archived node card (RN-8b)', () => {
   it('a proven copy after a main restart: restorable with no main folder — the node need not be online', async () => {
@@ -68,6 +92,33 @@ describe('restoring an archived node card (RN-8b)', () => {
       code: 'mirror_unproven',
       message: '노드 카드의 대화 미러가 아직 증명되지 않음 — the turn that last wrote it never ended here',
     });
+  });
+
+  // Review R1 of #1680 (K3) — the mirror outlives a deleted node: restoring the card would bring back a card every turn
+  // of which is refused. Its node must still be registered and the card owner's (offline is fine) — before the mirror.
+  it.each([
+    ['deleted', { ...NODE_ROW, revokedAt: '2026-12-20T00:00:00Z' }, '이 카드의 노드가 삭제되어 살릴 수 없어요'],
+    ['not registered', undefined, '이 카드의 노드가 삭제되어 살릴 수 없어요'],
+    ['another person’s', { ...NODE_ROW, owner: 'U2' }, '이 카드의 노드 주인이 카드 주인과 달라 살릴 수 없어요'],
+    [
+      'unreadable',
+      () => {
+        throw new Error('registry down');
+      },
+      '노드 등록부를 읽지 못해 지금은 살릴 수 없어요',
+    ],
+  ] as const)('a node %s: refused before the mirror is asked', async (_what, row, message) => {
+    setUserNodeDirectory(directoryOf(row as never));
+    const mirror = mirrorOf(PROVEN);
+    setNodeCardMirror(mirror);
+    expect(await resolveArchivedCardResume(archived())).toEqual({ ok: false, code: 'node_unavailable', message });
+    expect(mirror.prove).not.toHaveBeenCalled();
+  });
+
+  it('no node directory on this host while the mirror is on: refused (fail closed)', async () => {
+    setUserNodeDirectory(undefined);
+    setNodeCardMirror(mirrorOf(PROVEN));
+    expect(await resolveArchivedCardResume(archived())).toMatchObject({ ok: false, code: 'node_unavailable' });
   });
 
   it('the refusals that read no transcript come first, as on a main card', async () => {

@@ -1214,6 +1214,7 @@ const LIFECYCLE_REFUSAL_STATUS: Record<Extract<SessionLifecycleOutcome, { ok: fa
   incident_provenance: 422,
   handoff_provenance: 422,
   mirror_unproven: 409,
+  node_unavailable: 422,
 };
 
 function sendLifecycleRefusal(reply: any, outcome: Extract<SessionLifecycleOutcome, { ok: false }>): void {
