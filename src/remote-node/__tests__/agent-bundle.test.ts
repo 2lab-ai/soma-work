@@ -37,6 +37,21 @@ describe('agent bundle', () => {
     expect(readAgentBundle(file)?.bytes.toString()).toBe('one');
   });
 
+  // RN-10a (#1675) — the version the main side offers nodes is the one the bundle names in its banner (the build writes
+  // it from packages/soma-agent/package.json): read from the very bytes it serves, never from this process's own code.
+  it('reads the version the bundle names in its banner; no banner (or a bad one) is no version', () => {
+    const file = path.join(dir, 'soma-agent.mjs');
+    fs.writeFileSync(file, '#!/usr/bin/env node\n// soma-agent-version: 0.5.1\nimport x from "y";\n');
+    expect(readAgentBundle(file)?.version).toBe('0.5.1');
+    fs.writeFileSync(file, '#!/usr/bin/env node\nimport x from "y";\n');
+    expect(readAgentBundle(file)?.version).toBeUndefined();
+    fs.writeFileSync(file, '// soma-agent-version: ../../etc\n');
+    expect(readAgentBundle(file)?.version).toBeUndefined();
+    // Only the head: a string deep in the code that looks like a banner is not one.
+    fs.writeFileSync(file, `${'x'.repeat(4096)}\n// soma-agent-version: 9.9.9\n`);
+    expect(readAgentBundle(file)?.version).toBeUndefined();
+  });
+
   it('follows a rebuild (another size or mtime)', () => {
     const file = path.join(dir, 'soma-agent.mjs');
     fs.writeFileSync(file, 'one');

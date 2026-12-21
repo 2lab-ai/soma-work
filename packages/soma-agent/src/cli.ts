@@ -34,6 +34,8 @@ void main(process.argv.slice(2), {
   stdout: (text) => process.stdout.write(text),
   stderr: (text) => process.stderr.write(text),
   stdin: process.stdin,
+  pid: process.pid,
+  ppid: process.ppid,
   run: (command, args) => {
     const result = spawnSync(command, [...args], { encoding: 'utf8' });
     // A program that is not there answers as a shell would (127): "no crontab program" is not "crontab failed".

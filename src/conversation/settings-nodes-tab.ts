@@ -11,6 +11,9 @@
  * RN-9 (#1540, D6-a): on each node of mine its allowed roots (each with a remove button) and a note when its agent is too
  * old for checkouts; the add form (node, absolute path) sits with the location picker — a refresh leaves that part alone
  * while one of its fields is in hand, and a repaint keeps what was typed. The owner only (the server refuses others).
+ * RN-10a (#1675): each node's agent version (its last hello) and, next to its name, what became of its agent update
+ * while the main host remembers one — updating · waiting for its turn to end · updated (version) · update failed (the
+ * fixed reason code). Nothing to press: the main host offers the update itself.
  *
  * The list stays current (owner report 2026-12-07: a node installed while the tab was open never showed — the list was
  * read once per page load): every show reads it again, a page that comes back into view reads it, and while the tab
@@ -55,6 +58,7 @@ export const NODES_TAB_CSS = `
 .nd-root { display: inline-flex; gap: 6px; align-items: center; margin: 0 8px 4px 0; overflow-wrap: anywhere; }
 .nd-root .btn { font-size: 12px; }
 #nd-root-path { min-width: 260px; font-size: 14px; }
+.nd-update.is-failed { color: var(--danger, var(--red, #c0392b)); }
 `;
 
 export const NODES_CLIENT_JS = String.raw`
@@ -102,10 +106,22 @@ function ndWhen(iso) {
   if (s < 86400) return Math.round(s / 3600) + '시간 전';
   return new Date(t).toLocaleString();
 }
+// RN-10a (#1675) — what became of the node's agent update, next to its name (none known: nothing).
+function ndUpdateChip(n) {
+  var u = n && n.update;
+  if (!u || typeof u.phase !== 'string') return '';
+  var v = esc(u.version || '');
+  if (u.phase === 'offered' || u.phase === 'updating') return '<span class="ui-chip is-sm nd-update">에이전트 업데이트 중 · ' + v + '</span>';
+  if (u.phase === 'deferred') return '<span class="ui-chip is-sm nd-update">에이전트 업데이트 대기 — 턴이 끝나면 · ' + v + '</span>';
+  if (u.phase === 'updated') return '<span class="ui-chip is-sm is-success nd-update">에이전트 업데이트됨 · ' + v + '</span>';
+  if (u.phase === 'failed') return '<span class="ui-chip is-sm nd-update is-failed">에이전트 업데이트 실패 · ' + v + ' · ' + esc(u.reason || '') + '</span>';
+  return '';
+}
 function ndRow(n) {
   var id = escAttr(n.id);
   var head = '<div class="nd-head"><span class="nd-name">' + esc(n.name) + '</span>'
     + '<span class="ui-chip is-sm' + (n.online ? ' is-success' : '') + '">' + (n.online ? '온라인' : '오프라인') + '</span>'
+    + ndUpdateChip(n)
     + '<span class="nd-id">' + esc(n.id) + '</span></div>';
   var facts = '<dl class="nd-facts">'
     + (_nd && _nd.all ? '<dt>소유자</dt><dd>' + esc(n.ownerName || n.owner) + '</dd>' : '')
@@ -114,6 +130,7 @@ function ndRow(n) {
     + '<dt>메모리</dt><dd>' + esc(ndBytes(n.memBytes)) + '</dd>'
     + '<dt>작업 루트</dt><dd>' + esc(n.workRoot) + '</dd>'
     + '<dt>마지막 접속</dt><dd>' + esc(n.online ? '지금 연결됨' : ndWhen(n.lastSeen)) + '</dd>'
+    + (n.agentVersion ? '<dt>에이전트</dt><dd>' + esc(n.agentVersion) + '</dd>' : '')
     + (_nd && _nd.placement && n.mine ? '<dt>샌드박스</dt><dd>' + (n.sandboxOff ? '꺼짐 — 내가 말한 턴에만 (관리자가 시킨 턴은 켬)' : '켬') + '</dd>' : '')
     + (_nd && _nd.placement && n.mine ? '<dt>허용 루트</dt><dd>' + ndRootsHtml(n) + '</dd>' : '')
     + '</dl>';

@@ -10,18 +10,32 @@ import * as fs from 'node:fs';
 import { type RunningAgent, startAgent } from './agent';
 import { type Command, parseArgs, USAGE, UsageError } from './args';
 import { CliCacheError, createCliCache, DEFAULT_REGISTRY } from './cli-cache';
+import { agentLockHolder } from './cli-processes';
 import { CredentialsError, readCredentials } from './credentials';
-import { EXIT_FAILURE, EXIT_NOT_REGISTERED, EXIT_OK, EXIT_USAGE } from './exit-codes';
+import { EXIT_FAILURE, EXIT_NOT_REGISTERED, EXIT_OK, EXIT_UPDATE_RESTART, EXIT_USAGE } from './exit-codes';
 import { installService, type RunCommand, ServiceError, uninstallService } from './launchd';
 import { missingSandboxPackages, sandboxWarning } from './linux-sandbox';
 import { runMcpRelay } from './mcp-relay';
 import { NodeConfigError, nodeCliEnv, readNodeConfig } from './node-env';
 import { AgentHomeError } from './ownership';
-import { agentPaths, defaultAgentHome } from './paths';
+import { type AgentPaths, agentPaths, defaultAgentHome } from './paths';
 import { RegistrationError, registerNode } from './register';
+import { restartMode, type SupervisedChild, superviseRestart } from './restart';
+import {
+  applyUpdate,
+  type BootDecision,
+  bootGuard,
+  checkBundleWith,
+  fetchBundle,
+  restorePrevious,
+  rollbackTrial,
+  takeUpdateReport,
+  trialPassed,
+  updatePaths,
+} from './self-update';
 import { servicePlatform } from './service';
 import { collectStatus, formatStatus } from './status';
-import { installLinuxService } from './systemd';
+import { cronPidPath, installLinuxService } from './systemd';
 import { AGENT_VERSION } from './version';
 
 export interface CliIo {
@@ -40,6 +54,14 @@ export interface CliIo {
   readonly onAgent?: (agent: RunningAgent) => void;
   /** The process's stdin (`mcp-relay` reads the CLI's messages from it). */
   readonly stdin?: NodeJS.ReadableStream;
+  /** RN-10a (#1675) — this process and its parent (how it comes back after an update: `restart.ts`). */
+  readonly pid?: number;
+  readonly ppid?: number;
+  /** RN-10a — how the cron/nohup mode starts the new bundle (default: detached, stdio inherited). */
+  readonly spawnAgent?: (
+    command: readonly string[],
+    env: Readonly<Record<string, string | undefined>>,
+  ) => SupervisedChild | undefined;
 }
 
 const KNOWN_ERRORS = [
@@ -52,7 +74,7 @@ const KNOWN_ERRORS = [
   AgentHomeError,
 ];
 
-async function execute(command: Command, io: CliIo): Promise<number> {
+async function execute(command: Command, io: CliIo, boot: BootDecision = { kind: 'normal' }): Promise<number> {
   const paths = agentPaths(defaultAgentHome(io.env, io.userHome));
   switch (command.name) {
     case 'help':
@@ -84,13 +106,16 @@ async function execute(command: Command, io: CliIo): Promise<number> {
       return EXIT_OK;
     }
     case 'run': {
+      const update = updatePaths(paths.home);
+      const bundle = bundleSha256(io.scriptPath);
+      // RN-10a — the boot guard already ran (`main`, before the arguments were read).
+      if (boot.kind === 'trial') io.stdout(`${new Date().toISOString()} running agent ${boot.version} on trial\n`);
       const credentials = readCredentials(paths);
       if (!credentials) {
         io.stderr('soma-agent: this machine is not registered (soma-agent register --url <main> --token <token>)\n');
         return EXIT_NOT_REGISTERED;
       }
       const config = readNodeConfig(paths);
-      const bundle = bundleSha256(io.scriptPath);
       const sandbox = sandboxWarning(missingSandboxPackages(io.platform, io.env.PATH));
       if (sandbox) io.stderr(`soma-agent: ${sandbox}\n`);
       const agent = startAgent({
@@ -102,9 +127,31 @@ async function execute(command: Command, io: CliIo): Promise<number> {
         // A turn's CLI starts `soma-agent mcp-relay <id>`: this very program (#1532).
         selfCommand: [io.execPath, io.scriptPath],
         ...(bundle ? { bundleSha256: bundle } : {}),
+        // RN-10a — its own update: only an agent that can read the bundle it runs (else offers are `not-installed`).
+        ...(bundle
+          ? {
+              selfUpdate: {
+                apply: (offer, signal) =>
+                  applyUpdate(offer, signal, {
+                    paths: update,
+                    running: io.scriptPath,
+                    runningSha256: bundle,
+                    runningVersion: AGENT_VERSION,
+                    mainUrl: credentials.url,
+                    fetchBundle: (url, maxBytes, s) => fetchBundle(url, maxBytes, s),
+                    checkBundle: checkBundleWith(io.execPath, io.env),
+                  }),
+                ...(boot.kind === 'trial' ? { trialDeadlineAt: boot.deadlineAt } : {}),
+                accepted: () => trialPassed(update, bundle),
+                rollback: () => rollbackTrial(update, bundle),
+                takeReport: () => takeUpdateReport(update),
+              },
+            }
+          : {}),
       });
       io.onAgent?.(agent);
-      return agent.done;
+      const code = await agent.done;
+      return code === EXIT_UPDATE_RESTART ? restartAfterUpdate(io, paths) : code;
     }
     case 'install-service': {
       if (!readCredentials(paths)) {
@@ -172,6 +219,68 @@ async function execute(command: Command, io: CliIo): Promise<number> {
   }
 }
 
+/** RN-10a — another live agent holds this agent home's lock (this process will not run: its start is not a boot). */
+function anotherAgentRuns(paths: AgentPaths, pid: number): boolean {
+  try {
+    const holder = agentLockHolder(paths.run);
+    return holder?.state === 'alive' && holder.owner.pid !== pid;
+  } catch {
+    return false;
+  }
+}
+
+/** RN-10a — whether the agent `pid` runs this home and is online (its `state.json`). */
+function stateOnline(paths: AgentPaths, pid: number): boolean {
+  try {
+    const state = JSON.parse(fs.readFileSync(paths.state, 'utf8')) as { pid?: unknown; connection?: unknown };
+    return state.pid === pid && state.connection === 'online';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * RN-10a (#1675) — come back from the bundle now in place (`restart.ts`): exit with the restart code when a service
+ * (launchd, systemd, or the supervising agent) starts this process again; else start it here and supervise the start.
+ */
+async function restartAfterUpdate(io: CliIo, paths: AgentPaths): Promise<number> {
+  const pid = io.pid ?? process.pid;
+  const mode = restartMode({
+    platform: io.platform,
+    uid: io.uid,
+    pid,
+    ppid: io.ppid ?? process.ppid,
+    env: io.env,
+    userHome: io.userHome,
+    run: io.run,
+  });
+  if (mode === 'service') return EXIT_UPDATE_RESTART;
+  const update = updatePaths(paths.home);
+  const log = (line: string) => io.stdout(`${new Date().toISOString()} ${line}\n`);
+  log(`restart: no service starts this agent again; starting ${update.bundle}`);
+  try {
+    fs.mkdirSync(paths.logs, { recursive: true, mode: 0o700 });
+  } catch {
+    // The pid file is then not written; the start goes on.
+  }
+  const result = await superviseRestart({
+    command: [io.execPath, update.bundle, 'run'],
+    env: io.env,
+    pidFile: cronPidPath(paths),
+    selfPid: pid,
+    isOnline: (child) => stateOnline(paths, child),
+    log,
+    ...(io.spawnAgent ? { spawn: io.spawnAgent } : {}),
+  });
+  if (result === 'not-started') {
+    // Not even started: the previous bundle goes back (the next boot runs it) and the failure is kept to report.
+    restorePrevious(update, 'restart-failed');
+    io.stderr('soma-agent: the agent could not be started again; the previous bundle is back for the next start\n');
+    return EXIT_FAILURE;
+  }
+  return result;
+}
+
 /** The sha256 of the file this agent runs from (the installed bundle), or undefined when it cannot be read. */
 function bundleSha256(file: string): string | undefined {
   try {
@@ -182,7 +291,35 @@ function bundleSha256(file: string): string | undefined {
 }
 
 /** Run one `soma-agent` command; resolves with its exit code. */
+/**
+ * RN-10a (#1675; review round 1 of #1678) — the boot guard of `run`, the first thing it does — before its arguments are
+ * read: a start of a bundle on trial counts (so a new bundle that fails anywhere after this — a usage error, a throw,
+ * a crash — uses up its starts), and past its starts or its time the previous bundle goes back. Not counted while
+ * another agent holds this home (a second copy launchd retries would use the new bundle's starts up). Never throws.
+ */
+function guardBoot(io: CliIo): BootDecision {
+  try {
+    const paths = agentPaths(defaultAgentHome(io.env, io.userHome));
+    if (anotherAgentRuns(paths, io.pid ?? process.pid)) return { kind: 'normal' };
+    return bootGuard(updatePaths(paths.home), bundleSha256(io.scriptPath));
+  } catch {
+    return { kind: 'normal' };
+  }
+}
+
 export async function main(argv: readonly string[], io: CliIo): Promise<number> {
+  const boot: BootDecision = argv[0] === 'run' ? guardBoot(io) : { kind: 'normal' };
+  if (boot.kind === 'rolled-back') {
+    io.stderr(
+      'soma-agent: the new agent bundle did not reach the main host; the previous one is back — restarting into it\n',
+    );
+    try {
+      return await restartAfterUpdate(io, agentPaths(defaultAgentHome(io.env, io.userHome)));
+    } catch (error) {
+      io.stderr(`soma-agent: restarting failed: ${(error as Error)?.message}\n`);
+      return EXIT_FAILURE;
+    }
+  }
   let command: Command;
   try {
     command = parseArgs(argv);
@@ -191,7 +328,7 @@ export async function main(argv: readonly string[], io: CliIo): Promise<number> 
     return EXIT_USAGE;
   }
   try {
-    return await execute(command, io);
+    return await execute(command, io, boot);
   } catch (error) {
     const known = KNOWN_ERRORS.some((type) => error instanceof type);
     io.stderr(

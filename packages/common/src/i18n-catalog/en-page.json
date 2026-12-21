@@ -2530,5 +2530,10 @@
   "머지 방식 (merge · squash · rebase, 한 줄에 하나)": "Merge methods (merge · squash · rebase, one per line)",
   "필수 체크 (한 줄에 하나)": "Required checks (one per line)",
   "지속": "Persistent",
-  " · Codex 지속 모드: 24시간 마감 안에서 이어서 작업": " · Codex persistent mode: keeps working within a 24-hour deadline"
+  " · Codex 지속 모드: 24시간 마감 안에서 이어서 작업": " · Codex persistent mode: keeps working within a 24-hour deadline",
+  "<span class=\"ui-chip is-sm nd-update\">에이전트 업데이트 중 · ": "<span class=\"ui-chip is-sm nd-update\">Agent updating · ",
+  "<span class=\"ui-chip is-sm nd-update\">에이전트 업데이트 대기 — 턴이 끝나면 · ": "<span class=\"ui-chip is-sm nd-update\">Agent update waiting — when the turn ends · ",
+  "<span class=\"ui-chip is-sm is-success nd-update\">에이전트 업데이트됨 · ": "<span class=\"ui-chip is-sm is-success nd-update\">Agent updated · ",
+  "<span class=\"ui-chip is-sm nd-update is-failed\">에이전트 업데이트 실패 · ": "<span class=\"ui-chip is-sm nd-update is-failed\">Agent update failed · ",
+  "<dt>에이전트</dt><dd>": "<dt>Agent</dt><dd>"
 }

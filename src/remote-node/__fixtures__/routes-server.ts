@@ -76,7 +76,12 @@ export async function startRoutesServer(options: RoutesServerOptions): Promise<R
     publicUrl: url,
     ...(options.dispatch ? { dispatch: true } : {}),
   };
-  const services = createRemoteNodeServices({ ...options, dataDir: options.dataDir });
+  const services = createRemoteNodeServices({
+    ...options,
+    dataDir: options.dataDir,
+    // RN-10a — the bundle the routes serve is the one nodes are offered.
+    ...(options.bundlePath ? { agentBundlePath: options.bundlePath } : {}),
+  });
   const server = Fastify({ logger: false });
   // As dashboard.ts registers it: every upgrade is routed through Fastify.
   await server.register(await import('@fastify/websocket'), {
