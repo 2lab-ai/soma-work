@@ -42,6 +42,17 @@
  *                                               {@link NODE_CHECKOUT_AGENT_VERSION} on (`agentAtLeast`)
  *   node → main   path-facts-answer {id, answer} that query's answer (RN-5's `path-facts` answer as JSON text) — once
  *   node → main   path-facts-failed {id, reason} the query is refused (malformed, too many at once) — once
+ *   main → node   update {version, sha256, size} RN-10a (#1675): the main host serves a newer agent bundle — fetch it
+ *                                               (`GET /agent/bundle/<sha256>.mjs`), check its size and sha256 against
+ *                                               these before it goes anywhere near its place, swap it in and restart into
+ *                                               it; never while a turn is live. Sent only to an agent from
+ *                                               {@link NODE_UPDATE_AGENT_VERSION} on (`agentAtLeast`)
+ *   node → main   update-deferred {version}     a turn is live (or one came while it fetched): offer again later
+ *   node → main   updating {version}            checked and in place: the agent restarts into it now
+ *   node → main   update-failed {version, reason}
+ *                                               not updated, for one of {@link UPDATE_FAILURE_REASONS} — the answer to an
+ *                                               offer, or (once, after the agent is accepted) the report of a new bundle
+ *                                               that did not come up and was rolled back (`boot-failed`)
  *   main → node   revoked {}                    the node is gone from the main host (deleted, or unknown): end every
  *                                               CLI at once, delete the credentials, exit — and do not come back
  *   either        bye {reason}                  closing on purpose (a refused auth, a shutdown)
@@ -165,6 +176,57 @@ export interface PathFactsFailedFrame {
   readonly id: number;
   readonly reason: string;
 }
+/**
+ * RN-10a (#1675) — why a node did not update, as a fixed code (the dashboard and the audit ledger show it; never free
+ * text from the node):
+ *   not-installed   the agent does not run from its installed bundle (`<agent home>/bin/soma-agent.mjs`)
+ *   too-large       the offered size is past {@link MAX_AGENT_BUNDLE_BYTES}
+ *   download-failed the bundle could not be fetched from the main host
+ *   size-mismatch   the bytes fetched are not the offered size
+ *   hash-mismatch   the bytes fetched do not hash to the offered sha256
+ *   write-failed    the bundle could not be put in place (nothing replaced)
+ *   check-failed    the new bundle does not run on this node, or names another version (nothing replaced)
+ *   restart-failed  the agent could not restart into it (the previous bundle put back)
+ *   boot-failed     the new bundle did not reach the main host after its restarts: the previous one put back
+ */
+export const UPDATE_FAILURE_REASONS = [
+  'not-installed',
+  'too-large',
+  'download-failed',
+  'size-mismatch',
+  'hash-mismatch',
+  'write-failed',
+  'check-failed',
+  'restart-failed',
+  'boot-failed',
+] as const;
+export type UpdateFailureReason = (typeof UPDATE_FAILURE_REASONS)[number];
+
+/** RN-10a — main → node: the agent bundle the main host serves (newer than the node's). */
+export interface UpdateFrame {
+  readonly type: 'update';
+  readonly version: string;
+  /** Hex sha256 of the bundle: its name under `/agent/bundle/`, and what its bytes must hash to. */
+  readonly sha256: string;
+  /** Its size in bytes, at most {@link MAX_AGENT_BUNDLE_BYTES}. */
+  readonly size: number;
+}
+/** RN-10a — node → main: a turn is live; the update waits. */
+export interface UpdateDeferredFrame {
+  readonly type: 'update-deferred';
+  readonly version: string;
+}
+/** RN-10a — node → main: the bundle is checked and in place; the agent restarts into it now. */
+export interface UpdatingFrame {
+  readonly type: 'updating';
+  readonly version: string;
+}
+/** RN-10a — node → main: not updated to `version`, for `reason`. */
+export interface UpdateFailedFrame {
+  readonly type: 'update-failed';
+  readonly version: string;
+  readonly reason: UpdateFailureReason;
+}
 export interface RevokedFrame {
   readonly type: 'revoked';
 }
@@ -190,7 +252,11 @@ export type ControlFrame =
   | ReadFailedFrame
   | PathFactsFrame
   | PathFactsAnswerFrame
-  | PathFactsFailedFrame;
+  | PathFactsFailedFrame
+  | UpdateFrame
+  | UpdateDeferredFrame
+  | UpdatingFrame
+  | UpdateFailedFrame;
 
 export type ControlSide = 'main' | 'node';
 
@@ -213,6 +279,10 @@ export const CONTROL_FRAME_SENDER: Readonly<Record<ControlFrame['type'], Control
   'path-facts': 'main',
   'path-facts-answer': 'node',
   'path-facts-failed': 'node',
+  update: 'main',
+  'update-deferred': 'node',
+  updating: 'node',
+  'update-failed': 'node',
 };
 
 /** Each frame's fields besides `type`, in order — what the decoder accepts, and the table `.prd/42` §3 shows. */
@@ -234,6 +304,10 @@ export const CONTROL_FRAME_FIELDS: Readonly<Record<ControlFrame['type'], readonl
   'path-facts': ['id', 'query'],
   'path-facts-answer': ['id', 'answer'],
   'path-facts-failed': ['id', 'reason'],
+  update: ['version', 'sha256', 'size'],
+  'update-deferred': ['version'],
+  updating: ['version'],
+  'update-failed': ['version', 'reason'],
 };
 
 const SENDER_LABEL: Readonly<Record<ControlSide | 'either', string>> = {
@@ -256,6 +330,8 @@ export function controlFrameTable(): string {
 
 /** The longest control frame either end accepts (JSON text). */
 export const MAX_CONTROL_FRAME_BYTES = 256 * 1024;
+/** RN-10a (#1675) — the largest agent bundle an `update` offers (bytes); the bundle is a few MiB. */
+export const MAX_AGENT_BUNDLE_BYTES = 64 * 1024 * 1024;
 /** The most turns one `hello` lists. */
 export const MAX_LIVE_TURNS = 256;
 
@@ -271,6 +347,8 @@ const SESSION_KEY = /^[\x21-\x7e]{1,256}$/;
 const TURN_ID = /^[\x21-\x7e]{1,128}$/;
 const VERSION = /^\d{1,6}\.\d{1,6}\.\d{1,6}(?:-[0-9A-Za-z.-]{1,40})?(?:\+[0-9A-Za-z.-]{1,40})?$/;
 const PLATFORM_WORD = /^[a-z0-9_]{1,32}$/;
+/** RN-10a — a hex sha256, lower case (the bundle route's own spelling). */
+const SHA256 = /^[0-9a-f]{64}$/;
 const MAX_CLI_VERSIONS = 64;
 const MAX_REASON = 512;
 const MAX_PATH = 4096;
@@ -329,6 +407,14 @@ export const NODE_MIRROR_AGENT_VERSION = '0.3.0';
  * line again).
  */
 export const NODE_CHECKOUT_AGENT_VERSION = '0.4.0';
+
+/**
+ * RN-10a (#1675) — the first agent version that updates itself: it answers the control connection's `update` (and sends
+ * `update-deferred` · `updating` · `update-failed`). RN-9 took 0.4.0. An older agent would end its control connection on
+ * the frame — every turn with it — so the main side never offers it one (`agentAtLeast`): 0.4.0 → 0.5.0 is the owner's
+ * last manual install (the install line once more).
+ */
+export const NODE_UPDATE_AGENT_VERSION = '0.5.0';
 
 /** `[major, minor, patch, prerelease?]` of a release version, or null when `text` is not one. */
 function releaseOf(text: string): [number, number, number, boolean] | null {
@@ -543,5 +629,30 @@ export function decodeControlFrame(text: string, sender?: ControlSide): ControlF
     case 'path-facts-failed':
       only(value, ['type', ...CONTROL_FRAME_FIELDS['path-facts-failed']]);
       return { type: 'path-facts-failed', id: pathFactsId(value), reason: bounded(value, 'reason', MAX_REASON) };
+    case 'update': {
+      only(value, ['type', ...CONTROL_FRAME_FIELDS.update]);
+      const size = count(value, 'size', MAX_AGENT_BUNDLE_BYTES);
+      if (size === 0) fail('update.size must be a positive whole number');
+      return {
+        type: 'update',
+        version: version(value, 'version'),
+        sha256: matching(value, 'sha256', SHA256, 'a lower-case hex sha256'),
+        size,
+      };
+    }
+    case 'update-deferred':
+    case 'updating': {
+      const kind = type as 'update-deferred' | 'updating';
+      only(value, ['type', ...CONTROL_FRAME_FIELDS[kind]]);
+      return { type: kind, version: version(value, 'version') };
+    }
+    case 'update-failed': {
+      only(value, ['type', ...CONTROL_FRAME_FIELDS['update-failed']]);
+      const reason = value.reason;
+      if (typeof reason !== 'string' || !(UPDATE_FAILURE_REASONS as readonly string[]).includes(reason)) {
+        fail(`update-failed.reason must be one of ${UPDATE_FAILURE_REASONS.join(', ')}`);
+      }
+      return { type: 'update-failed', version: version(value, 'version'), reason: reason as UpdateFailureReason };
+    }
   }
 }
