@@ -5,7 +5,10 @@
  * agent's. Everything happens in the agent's own `bin/` — the agent home, closed to every node turn (the sandbox's
  * `denyRead` / `denyWrite` of the home, the main side's refusal of any path in it): a turn cannot plant a bundle.
  *
- *   1. the agent must run from its installed bundle (`<home>/bin/soma-agent.mjs`) — a dev run is `not-installed`
+ *   1. the agent must run from its installed bundle (`<home>/bin/soma-agent.mjs`, a file, not a link) — a dev run is
+ *      `not-installed`; and `bin/` must be the home's own (a real folder, not a link, the agent user's, writable by no
+ *      one else, inside the home) — else `unsafe-folder` (review round 1 of #1678, F3). Checked again after the fetch,
+ *      before the swap and right before the rename; when it fails late nothing more is written or removed through it
  *   2. `GET <main>/agent/bundle/<sha256>.mjs` (the installer's own route), at most `size` + 1 bytes
  *   3. size, then sha256, against the frame — in memory, before anything is written: `size-mismatch` · `hash-mismatch`
  *   4. written to `bin/soma-agent.next.mjs` (a fresh file — whatever was there, a planted link too, is removed first and
@@ -43,6 +46,8 @@ export const UPDATE_DOWNLOAD_TIMEOUT_MS = 120_000;
 export const UPDATE_CHECK_TIMEOUT_MS = 30_000;
 
 export interface UpdatePaths {
+  /** The agent home (`bin/` must be its own folder in it). */
+  readonly home: string;
   readonly bin: string;
   /** What the service runs: `<home>/bin/soma-agent.mjs` (the installer's place). */
   readonly bundle: string;
@@ -55,6 +60,7 @@ export interface UpdatePaths {
 export function updatePaths(home: string): UpdatePaths {
   const bin = path.join(home, 'bin');
   return {
+    home,
     bin,
     bundle: path.join(bin, 'soma-agent.mjs'),
     next: path.join(bin, 'soma-agent.next.mjs'),
@@ -105,6 +111,34 @@ const SHA256 = /^[0-9a-f]{64}$/;
 
 function sha256Of(bytes: Buffer): string {
   return createHash('sha256').update(bytes).digest('hex');
+}
+
+/**
+ * F3 — whether `bin/` is the agent home's own: a real folder (not a link), the agent user's, writable by no one else,
+ * and in the home itself. Everything an update writes goes there; a node turn cannot reach it (the home is closed to
+ * turns), and this keeps a link or a foreign folder from taking the writes elsewhere.
+ */
+export function binIsOwn(paths: UpdatePaths): boolean {
+  try {
+    const st = fs.lstatSync(paths.bin);
+    if (st.isSymbolicLink() || !st.isDirectory()) return false;
+    const uid = process.getuid?.();
+    if (uid !== undefined && st.uid !== uid) return false;
+    if ((st.mode & 0o022) !== 0) return false;
+    return fs.realpathSync(paths.bin) === path.join(fs.realpathSync(paths.home), 'bin');
+  } catch {
+    return false;
+  }
+}
+
+/** The installed bundle is a plain file (not a link: the swap renames over it, `.prev` hard-links it). */
+function bundleIsFile(paths: UpdatePaths): boolean {
+  try {
+    const st = fs.lstatSync(paths.bundle);
+    return st.isFile() && !st.isSymbolicLink();
+  } catch {
+    return false;
+  }
 }
 
 function sameFile(a: string, b: string): boolean {
@@ -160,6 +194,8 @@ function writeJsonDurable(file: string, value: unknown): void {
 }
 
 const cancelled: UpdateOutcome = { ok: false, reason: 'cancelled' };
+/** F3 — `bin/` stopped being the home's own: nothing more is written or removed through it. */
+const unsafe: UpdateOutcome = { ok: false, reason: 'unsafe-folder' };
 const failed = (reason: UpdateFailureReason): UpdateOutcome => ({ ok: false, reason });
 
 /** Fetch, check and put in place the offered bundle (see the module comment); the restart is the caller's. */
@@ -169,7 +205,8 @@ export async function applyUpdate(
   deps: ApplyUpdateDeps,
 ): Promise<UpdateOutcome> {
   const { paths } = deps;
-  if (!sameFile(deps.running, paths.bundle)) return failed('not-installed');
+  if (!binIsOwn(paths)) return unsafe;
+  if (!bundleIsFile(paths) || !sameFile(deps.running, paths.bundle)) return failed('not-installed');
   if (offer.size > MAX_AGENT_BUNDLE_BYTES) return failed('too-large');
   if (signal.aborted) return cancelled;
   let bytes: Buffer;
@@ -185,6 +222,7 @@ export async function applyUpdate(
   if (signal.aborted) return cancelled;
   if (bytes.length !== offer.size) return failed('size-mismatch');
   if (sha256Of(bytes) !== offer.sha256) return failed('hash-mismatch');
+  if (!binIsOwn(paths)) return unsafe;
 
   let mode = 0o644;
   try {
@@ -212,6 +250,8 @@ export async function applyUpdate(
     return failed('check-failed');
   }
 
+  // F3 — again right before anything of the swap: the check above ran while `bin/` could change.
+  if (!binIsOwn(paths) || !bundleIsFile(paths)) return unsafe;
   // The swap — from here on there is no going back but a rollback.
   const prevTmp = path.join(paths.bin, `.soma-agent.prev.mjs-${randomBytes(6).toString('hex')}`);
   try {
@@ -232,6 +272,8 @@ export async function applyUpdate(
   };
   try {
     writeJsonDurable(paths.trial, marker);
+    // F3 — and right before the rename that puts it in place.
+    if (!binIsOwn(paths)) return unsafe;
     fs.renameSync(paths.next, paths.bundle);
   } catch {
     fs.rmSync(paths.trial, { force: true });
@@ -307,6 +349,8 @@ export function bootGuard(
   runningSha256: string | undefined,
   options: { readonly now?: () => number; readonly maxBoots?: number; readonly deadlineMs?: number } = {},
 ): BootDecision {
+  // F3 — nothing is counted, written or renamed through a `bin/` that is not the home's own.
+  if (!binIsOwn(paths)) return { kind: 'normal' };
   const marker = readTrial(paths);
   if (marker === undefined) return { kind: 'normal' };
   if (marker === 'damaged' || marker.sha256 !== runningSha256) {
@@ -330,12 +374,14 @@ export function bootGuard(
 
 /** The main host accepted the bundle on trial (`runningSha256`): it stays. */
 export function trialPassed(paths: UpdatePaths, runningSha256: string | undefined): void {
+  if (!binIsOwn(paths)) return;
   const marker = readTrial(paths);
   if (marker !== undefined && (marker === 'damaged' || marker.sha256 === runningSha256)) dropTrial(paths);
 }
 
 /** The running bundle on trial did not reach the main host in time: put the previous one back. True when it did. */
 export function rollbackTrial(paths: UpdatePaths, runningSha256: string | undefined): boolean {
+  if (!binIsOwn(paths)) return false;
   const marker = readTrial(paths);
   if (marker === undefined || marker === 'damaged' || marker.sha256 !== runningSha256) return false;
   return rollback(paths, marker);
@@ -372,6 +418,7 @@ function rollback(paths: UpdatePaths, marker: TrialMarker): boolean {
 
 /** RN-10a — put the previous bundle back after a restart into the new one could not be made (`restart-failed`). */
 export function restorePrevious(paths: UpdatePaths, reason: UpdateFailureReason): boolean {
+  if (!binIsOwn(paths)) return false;
   const marker = readTrial(paths);
   if (marker === undefined || marker === 'damaged') return false;
   const ok = rollback(paths, marker);
@@ -389,6 +436,7 @@ export function restorePrevious(paths: UpdatePaths, reason: UpdateFailureReason)
 
 /** The failed update not yet reported, or undefined (a damaged one is dropped). */
 export function readUpdateReport(paths: UpdatePaths): UpdateReport | undefined {
+  if (!binIsOwn(paths)) return undefined;
   let text: string;
   try {
     text = fs.readFileSync(paths.report, 'utf8');

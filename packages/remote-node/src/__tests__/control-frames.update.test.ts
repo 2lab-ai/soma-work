@@ -51,6 +51,7 @@ describe('RN-10a — the update frames', () => {
         'restart-failed',
         'size-mismatch',
         'too-large',
+        'unsafe-folder',
         'write-failed',
       ].sort(),
     );

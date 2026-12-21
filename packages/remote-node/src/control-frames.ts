@@ -179,7 +179,9 @@ export interface PathFactsFailedFrame {
 /**
  * RN-10a (#1675) — why a node did not update, as a fixed code (the dashboard and the audit ledger show it; never free
  * text from the node):
- *   not-installed   the agent does not run from its installed bundle (`<agent home>/bin/soma-agent.mjs`)
+ *   not-installed   the agent does not run from its installed bundle (`<agent home>/bin/soma-agent.mjs`, a file)
+ *   unsafe-folder   the agent home's `bin/` is not a folder of its own (a link, another owner, writable by others, not
+ *                   in the home): nothing is fetched or written through it (review round 1 of #1678, F3)
  *   too-large       the offered size is past {@link MAX_AGENT_BUNDLE_BYTES}
  *   download-failed the bundle could not be fetched from the main host
  *   size-mismatch   the bytes fetched are not the offered size
@@ -191,6 +193,7 @@ export interface PathFactsFailedFrame {
  */
 export const UPDATE_FAILURE_REASONS = [
   'not-installed',
+  'unsafe-folder',
   'too-large',
   'download-failed',
   'size-mismatch',

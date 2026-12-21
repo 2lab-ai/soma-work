@@ -356,3 +356,95 @@ describe('RN-10a — fetching a bundle', () => {
     ).rejects.toThrow('HTTP 404');
   });
 });
+
+// Review round 1 of #1678 (F3) — everything an update writes goes into the agent home's own `bin/`: a real folder (not a
+// link), the agent user's, no one else may write it, inside the home. Checked before anything is fetched or written and
+// again right before the swap; otherwise the update is refused (`unsafe-folder`) and nothing lands anywhere.
+describe('RN-10a (F3) — the bin folder is the agent home’s own', () => {
+  function outside(): string {
+    const dir = path.join(home, '..', `${path.basename(home)}-elsewhere`);
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    return dir;
+  }
+
+  it('a bin that is a link out of the home: unsafe-folder, nothing fetched, nothing written there', async () => {
+    const target = outside();
+    try {
+      fs.renameSync(paths.bin, path.join(target, 'real-bin'));
+      fs.symlinkSync(path.join(target, 'real-bin'), paths.bin);
+      const before = fs.readdirSync(path.join(target, 'real-bin')).sort();
+      expect(await applyUpdate(OFFER, new AbortController().signal, deps())).toEqual({
+        ok: false,
+        reason: 'unsafe-folder',
+      });
+      expect(fetched).toEqual([]);
+      expect(fs.readdirSync(path.join(target, 'real-bin')).sort()).toEqual(before);
+    } finally {
+      fs.rmSync(target, { recursive: true, force: true });
+    }
+  });
+
+  it('a bin others may write: unsafe-folder', async () => {
+    fs.chmodSync(paths.bin, 0o777);
+    expect(await applyUpdate(OFFER, new AbortController().signal, deps())).toEqual({
+      ok: false,
+      reason: 'unsafe-folder',
+    });
+    fs.chmodSync(paths.bin, 0o700);
+  });
+
+  it('a bin swapped for a link while the bundle was checked: refused right before the swap, nothing lands outside', async () => {
+    const target = outside();
+    try {
+      const outcome = await applyUpdate(
+        OFFER,
+        new AbortController().signal,
+        deps({
+          checkBundle: async () => {
+            // The staged file was written in the real bin; now bin becomes a link to a folder outside the home.
+            fs.renameSync(paths.bin, path.join(target, 'moved-bin'));
+            fs.mkdirSync(path.join(target, 'planted'), { mode: 0o700 });
+            fs.writeFileSync(path.join(target, 'planted', 'soma-agent.mjs'), OLD);
+            fs.writeFileSync(path.join(target, 'planted', 'soma-agent.next.mjs'), NEW);
+            fs.symlinkSync(path.join(target, 'planted'), paths.bin);
+            return 'soma-agent 0.5.1\n';
+          },
+        }),
+      );
+      expect(outcome).toEqual({ ok: false, reason: 'unsafe-folder' });
+      expect(fs.readdirSync(path.join(target, 'planted')).sort()).toEqual(['soma-agent.mjs', 'soma-agent.next.mjs']);
+      expect(fs.readFileSync(path.join(target, 'planted', 'soma-agent.mjs')).equals(OLD)).toBe(true);
+    } finally {
+      fs.rmSync(target, { recursive: true, force: true });
+    }
+  });
+
+  it('a bundle that is itself a link: not-installed', async () => {
+    const real = path.join(home, 'real-bundle.mjs');
+    fs.renameSync(paths.bundle, real);
+    fs.symlinkSync(real, paths.bundle);
+    expect(await applyUpdate(OFFER, new AbortController().signal, deps({ running: real }))).toEqual({
+      ok: false,
+      reason: 'not-installed',
+    });
+    expect(fetched).toEqual([]);
+  });
+
+  it('the boot guard neither counts nor rolls back through a bin that is not the home’s own', async () => {
+    expect(await applyUpdate(OFFER, new AbortController().signal, deps())).toEqual({ ok: true });
+    const target = outside();
+    try {
+      fs.renameSync(paths.bin, path.join(target, 'real-bin'));
+      fs.symlinkSync(path.join(target, 'real-bin'), paths.bin);
+      const marker = fs.readFileSync(path.join(target, 'real-bin', 'update-trial.json'), 'utf8');
+      for (let i = 0; i <= TRIAL_MAX_BOOTS + 1; i++) {
+        expect(bootGuard(paths, sha(NEW), { now: () => clock })).toEqual({ kind: 'normal' });
+      }
+      expect(rollbackTrial(paths, sha(NEW))).toBe(false);
+      expect(fs.readFileSync(path.join(target, 'real-bin', 'update-trial.json'), 'utf8')).toBe(marker);
+      expect(fs.readFileSync(path.join(target, 'real-bin', 'soma-agent.mjs')).equals(NEW)).toBe(true);
+    } finally {
+      fs.rmSync(target, { recursive: true, force: true });
+    }
+  });
+});
