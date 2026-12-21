@@ -197,6 +197,11 @@ export interface DispatchOneShotOptions {
    * Absent → the shared key (legacy tenant), as before.
    */
   tenantUserId?: string;
+  /**
+   * RN-8b (#1626) — the CLI config folder the resumed session is read from (`CLAUDE_CONFIG_DIR` of this one CLI): a node
+   * card's summary fork resumes its node's proven mirror copy, staged in a folder of its own. Absent → as built.
+   */
+  configDir?: string;
 }
 
 /**
@@ -1291,6 +1296,7 @@ export class ClaudeHandler implements TurnSteeringPort {
         // user's llmux key (`opts.tenantUserId`, resolved above); one with no
         // user stays on the shared key = legacy tenant.
         const { env } = buildQueryEnv(lease, { llmuxTenant });
+        if (opts?.configDir) env.CLAUDE_CONFIG_DIR = opts.configDir;
         let result: string;
         try {
           result = await this.dispatchOneShotInner(

@@ -22,8 +22,11 @@ export interface ForkDispatchHandler {
     cwd?: string,
     /** The fork never sets a reasoning effort (the SDK default applies). */
     effort?: undefined,
-    /** `tenantUserId` = the user the summary is made for: in llmux mode their own key meters it. */
-    opts?: { tenantUserId?: string },
+    /**
+     * `tenantUserId` = the user the summary is made for: in llmux mode their own key meters it. `configDir` (RN-8b) =
+     * the CLI config folder the resumed session is read from (a node card's staged mirror copy).
+     */
+    opts?: { tenantUserId?: string; configDir?: string },
   ): Promise<string>;
 }
 
@@ -51,6 +54,7 @@ export function createForkExecutor(claudeHandler: ForkDispatchHandler): ForkExec
     cwd?: string,
     abortSignal?: AbortSignal,
     tenantUserId?: string,
+    configDir?: string,
   ): Promise<string | null> => {
     /** Build an AbortController that mirrors the caller's signal. */
     const makeAbortController = (): AbortController | undefined => {
@@ -74,7 +78,7 @@ export function createForkExecutor(claudeHandler: ForkDispatchHandler): ForkExec
         resumeId,
         cwd,
         undefined,
-        { tenantUserId },
+        { tenantUserId, ...(configDir ? { configDir } : {}) },
       );
     };
 

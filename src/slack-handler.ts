@@ -76,7 +76,12 @@ import {
   setNodeRunLine,
   type TurnPlan,
 } from './remote-node-placement';
-import { cardTranscriptAccess, NodeCardMirrorUnprovenError, readCardTranscript } from './remote-node-transcripts';
+import {
+  cardTranscriptAccess,
+  NodeCardMirrorUnprovenError,
+  nodeCardForkSource,
+  readCardTranscript,
+} from './remote-node-transcripts';
 import { retryReasonLine } from './retry-reason';
 import { formatStoppedAgents, type StoppedAgentRef } from './session/agent-registry';
 import {
@@ -1071,6 +1076,8 @@ export class SlackHandler {
     // #857 — the turn-end summary runs `local:auto-es`: its turn-end contract is read from the harness plugin.
     const summaryService = new SummaryService(forkExecutor, this.slackApi, {
       turnEndContract: loadAutoEsTurnEndContract(),
+      // RN-8b (#1626) — a node card's fork reads its node's proven mirror copy (staged per query); any other as before.
+      forkSource: (session) => nodeCardForkSource(session as ConversationSession),
       // #881 D1 — a new ⚠️ follow-up from the host summary edits the stale expiry warning (live-root gated).
       onWarningCleared: (session, warningMessageTs) => {
         void this.sessionUiManager.handleExpiryWarningCleared(session as ConversationSession, warningMessageTs);

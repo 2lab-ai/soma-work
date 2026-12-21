@@ -106,6 +106,25 @@ describe('createForkExecutor', () => {
     );
   });
 
+  // RN-8b (#1626) — a node card's fork reads its staged mirror copy: the CLI config folder it is in goes with it.
+  it('forwards the config folder of a staged node-card copy to dispatchOneShot', async () => {
+    mockHandler.dispatchOneShot.mockResolvedValue('Summary');
+    const executor = createForkExecutor(mockHandler as any);
+
+    await executor('prompt', 'claude-opus-4-6', 'session-abc', '/stage/cwd', undefined, 'U_DAN', '/stage/config');
+
+    expect(mockHandler.dispatchOneShot).toHaveBeenCalledWith(
+      'prompt',
+      expect.any(String),
+      'claude-opus-4-6',
+      undefined,
+      'session-abc',
+      '/stage/cwd',
+      undefined,
+      { tenantUserId: 'U_DAN', configDir: '/stage/config' },
+    );
+  });
+
   it('returns null when dispatchOneShot returns empty string', async () => {
     mockHandler.dispatchOneShot.mockResolvedValue('   ');
     const executor = createForkExecutor(mockHandler as any);

@@ -89,6 +89,19 @@ describe('ClaudeHandler.dispatchOneShot — llmux tenant key', () => {
     expect(buildQueryEnvMock.mock.calls[0][1]).toEqual({ llmuxTenant: null });
   });
 
+  // RN-8b (#1626) — a node card's summary fork resumes its staged mirror copy: the CLI reads it from that config folder.
+  it('a dispatch given a config folder runs its CLI with it; none keeps the env as built', async () => {
+    await newHandler().dispatchOneShot('hi', 'fork', undefined, undefined, 'sid', '/tmp', undefined, {
+      configDir: '/stage/config',
+    });
+    expect(queryMock.mock.calls[0][0].options.env).toMatchObject({
+      ANTHROPIC_API_KEY: 'x',
+      CLAUDE_CONFIG_DIR: '/stage/config',
+    });
+    await newHandler().dispatchOneShot('hi', 'fork');
+    expect(queryMock.mock.calls[1][0].options.env).toEqual({ ANTHROPIC_API_KEY: 'x' });
+  });
+
   it('issuance unavailable (ensureTenantKey → null) falls back to the shared key', async () => {
     tenantMock.mockResolvedValueOnce(null as never);
 

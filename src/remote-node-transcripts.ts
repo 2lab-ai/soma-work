@@ -16,7 +16,11 @@
  * (`NodeCardMirror` repeats the shape of `ConversationMirror` rather than importing its type: this module is loaded
  * with no switch on, and the golden reads every relative import of `src/remote-node/` from outside it as a load.)
  */
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { decodeContextAnchor } from '@soma/slack/context-anchor';
+import { findTranscriptPath } from '@soma/slack/pipeline/transcript-sanitizer';
 
 /** One proven file: no byte past `size` is read; a new `start` means the copy began again from its first byte. */
 export interface ProvenFile {
@@ -188,4 +192,76 @@ export async function cardTranscriptAccess(
       return proven ? read(sessionId, source.configDir, proven.size) : undefined;
     },
   };
+}
+
+/**
+ * RN-8b (#1626) — where the summary fork (`SummaryService.execute` → `dispatchOneShot` `resume` + `forkSession`) of a
+ * card reads its conversation:
+ * - `main`: this host's CLI folder, as before — a main card, and a node card on a host with no mirror;
+ * - `staged`: a node card's proven transcript, copied (exactly the proven bytes, the copy opened without following a
+ *   link) into a fresh CLI config folder of its own under the project folder of a fresh `cwd` — the CLI finds the
+ *   resumed session there and writes its fork there, never into the mirror (its proof is its exact files) nor this
+ *   host's own folder. `release` removes it all once the one query is over;
+ * - `unproven`: a copy not proven (checked first: a main restart's copy too), or one that no longer holds the proven
+ *   bytes — no fork, no summary.
+ * Decision (`.prd/41` §RN-8b): the fork runs on the main host — a tool-less one-shot over the conversation, metered to
+ * the owner as before — so it needs no node, no wire, and works with the node offline.
+ */
+export type NodeCardForkSource =
+  | { readonly kind: 'main' }
+  | { readonly kind: 'staged'; readonly configDir: string; readonly cwd: string; readonly release: () => void }
+  | { readonly kind: 'unproven'; readonly reason: string };
+
+/** Bytes copied at a time when a proven transcript is staged for a fork. */
+const STAGE_CHUNK_BYTES = 1024 * 1024;
+
+/** {@link NodeCardForkSource} of `card`. `stageRoot` (tests): where the staged folders are made (default: the OS's). */
+export async function nodeCardForkSource(
+  card: CardLike | undefined,
+  opts: { stageRoot?: string } = {},
+): Promise<NodeCardForkSource> {
+  const placement = card?.nodePlacement;
+  if (placement === undefined || placement === null || !mirror) return { kind: 'main' };
+  const source = await transcriptSourceOfAsync(card);
+  if (source.kind === 'main') return { kind: 'main' };
+  if (source.kind === 'unavailable') return { kind: 'unproven', reason: source.reason };
+  const sessionId = card?.sessionId as string;
+  const proven = source.files.get(`${sessionId}.jsonl`);
+  const from = proven ? findTranscriptPath(sessionId, source.configDir) : null;
+  if (!proven || !from) return { kind: 'unproven', reason: 'the proven copy holds no transcript of this session' };
+  const root = fs.mkdtempSync(path.join(opts.stageRoot ?? os.tmpdir(), 'soma-node-fork-'));
+  const release = () => fs.rmSync(root, { recursive: true, force: true });
+  try {
+    const cwd = path.join(root, 'cwd');
+    fs.mkdirSync(cwd, { mode: 0o700 });
+    const configDir = path.join(root, 'config');
+    const project = path.join(configDir, 'projects', fs.realpathSync(cwd).replace(/[^a-zA-Z0-9]/g, '-'));
+    fs.mkdirSync(project, { recursive: true, mode: 0o700 });
+    await copyPrefix(from, path.join(project, `${sessionId}.jsonl`), proven.size);
+    return { kind: 'staged', configDir, cwd, release };
+  } catch (error) {
+    release();
+    return { kind: 'unproven', reason: `the proven copy could not be staged (${(error as Error)?.message ?? error})` };
+  }
+}
+
+/** The first `size` bytes of `from` (opened without following a link) into a new `to`; fewer bytes there throw. */
+async function copyPrefix(from: string, to: string, size: number): Promise<void> {
+  const source = await fs.promises.open(from, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  try {
+    const target = await fs.promises.open(to, 'wx', 0o600);
+    try {
+      const buffer = Buffer.alloc(Math.min(STAGE_CHUNK_BYTES, Math.max(size, 1)));
+      for (let at = 0; at < size; ) {
+        const { bytesRead } = await source.read(buffer, 0, Math.min(buffer.length, size - at), at);
+        if (bytesRead === 0) throw new Error('the copy is shorter than what was proven');
+        await target.write(buffer, 0, bytesRead);
+        at += bytesRead;
+      }
+    } finally {
+      await target.close();
+    }
+  } finally {
+    await source.close();
+  }
 }
