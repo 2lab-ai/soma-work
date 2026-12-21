@@ -193,7 +193,7 @@ SlackHandler.handleMessage → 게이트(노드 카드: 개인 노드면 한도 
   한 번), 다른 파일 없음 — 그래서 재시작 뒤에는 바이트가 그대로일 때만 증명이 남는다(N5, 기동 때 최근 하루치를 미리 확인 — 예산이
   다하면 파일 한가운데서도 멈추고 남은 것은 확인 안 된 채로 둔다, R2).
   비용 · 사용량 읽기는 읽는 세션마다 따로 증명하고, 증명된 크기 너머를 읽지 않으며, 사본이 처음부터 다시 쓰이면(`start`가
-  바뀜) 읽은 것을 버린다(N6 — 읽는 동안 바뀌어도 그 읽기를 버리고, 서브에이전트 메타 캐시도 `start`로 가른다, R2). 두 스위치가 켜졌는데 미러가 뜨지 못하면 노드 카드는 읽지 않는다(N9). SDK `sessionStore`(alpha)는 쓰지 않는다: 0.3.321의
+  바뀜) 읽은 것을 버린다(N6 — 읽는 동안 바뀌어도 그 읽기를 버리고, 서브에이전트 메타 캐시도 `start`로 가른다, R2). 두 스위치가 켜졌는데 미러가 뜨지 못하면 노드 카드는 읽지 않는다(N9). RN-8b(#1626)가 대화를 읽는 기능을 한 곳(`cardTranscriptAccess`)에 모았다: 되감기 · 복원 · 요약 fork는 증명된 사본만(비동기 증명 — 재시작 뒤에도), 증명 안 됨은 미러의 이유로 거절. 되감기는 다음 노드 턴의 `--resume-session-at`, 요약 fork는 증명된 바이트를 질의마다 따로 만든 CLI 설정 폴더에 복사해 메인에서, 빈 텍스트 블록 수리는 메인 LLM 프록시가 요청에서 — 전선 · 노드 변경 없음. SDK `sessionStore`(alpha)는 쓰지 않는다: 0.3.321의
   부모 쪽 배처는 `transcript_mirror` 프레임의 파일 경로를 부모의 `CLAUDE_CONFIG_DIR` 기준으로 풀어 커스텀 스포너의 CLI 설정 폴더가
   다르면 버리고(노드의 것은 전선에 없다), `resume`이면 저장소를 읽어 메인의 임시 폴더를 CLI의 `CLAUDE_CONFIG_DIR`로 준다.
   RN-9(#1540)가 턴 없이 묻는 control `path-facts {id, query}` → `path-facts-answer {id, answer}` | `path-facts-failed {id, reason}`
@@ -300,7 +300,7 @@ stdout 적체 중 그 채널 응답 시간 한도를 시험한다.
 | `api` | 그 턴의 data | 노드 → 메인 | 루프백 프록시가 받은 LLM 요청 · 응답 스트림(SSE) | 턴 토큰(노드 · 세션 · 턴) · `/v1/messages`(· `count_tokens`)만 · 모델 목록 · 테넌트 고정 · 메인 자격 부착 (R7) | RN-4a — 구현(#1531) |
 | `mcp` | 그 턴의 data | 노드 → 메인 | 중계 shim의 JSON-RPC(`tools/list` · `tools/call` …) | 턴 토큰 · 그 턴의 relay id만 · 턴이 살아 있을 때만 · `tools/list` 필터(정책이 deny하지 않는 도구) · `tools/call`마다 §4.1 (R4 · R6) | RN-4b — 구현(#1532), C9: 실제 WebSocket data 연결에서 10 MiB stdout 미판독 중 `tools/call` 응답 < 5 s(측정 52–78 ms) |
 | `mirror` | 그 턴의 data | 노드 → 메인 | CLI가 쓰는 그 카드의 세션 파일 바이트 · `exit` 전 봉인(RN-8, 구현 #1539) | 메인이 가진 것과 이어지는 순서만 · 파일 이름은 세션 파일뿐 · 노드별 폴더 · 봉인과 바이트가 같을 때만 증명 — 아니면 읽지 않음 · 메인은 0.3.0 이상 에이전트에만 묻는다(`agentAtLeast(…, NODE_MIRROR_AGENT_VERSION)`) | RN-8 |
-| `rpc` | 그 턴의 data | 양쪽 요청 · 답 | 경로 사실(RN-5 — 구현 #1534, `path-facts`) · git 자격 요청(RN-4a) · 파일 다리(RN-4b) · 프로세스 제어(RN-6) · 대화 다시 쓰기 · fork(RN-8) — git 읽기 · 파일 보기(RN-7)는 턴이 없어도 되어야 해서 control `read`로 갔다(§3, #1538) | 시간 초과 · 불완전 응답 = 거절 · 세션 폴더 안만 · 소유자 · 어드민만(보기) | RN-4a 이후 (`git-credential` 구현 #1531, `file-read` 구현 #1532, `path-facts` 구현 #1534, `processes` · `process-control` 구현 #1537) |
+| `rpc` | 그 턴의 data | 양쪽 요청 · 답 | 경로 사실(RN-5 — 구현 #1534, `path-facts`) · git 자격 요청(RN-4a) · 파일 다리(RN-4b) · 프로세스 제어(RN-6) — 대화 다시 쓰기 · fork는 없다(RN-8b: 메인에서 증명된 미러로, 41 A50 결정) — git 읽기 · 파일 보기(RN-7)는 턴이 없어도 되어야 해서 control `read`로 갔다(§3, #1538) | 시간 초과 · 불완전 응답 = 거절 · 세션 폴더 안만 · 소유자 · 어드민만(보기) | RN-4a 이후 (`git-credential` 구현 #1531, `file-read` 구현 #1532, `path-facts` 구현 #1534, `processes` · `process-control` 구현 #1537) |
 
 대가 (C10): 연결 수 = 턴 수 + 1 · 턴마다 연결 수립 지연(TLS 한 번) · control은 모든 턴의 단일 실패 지점(끊기면 G 뒤 모든 턴 종료) ·
 턴 안의 채널 간 막힘. 범위 (C11): RN-2b는 stdio까지. api · mcp · rpc는 그 채널이 생기는 PR에서 같은 data 소켓에 `ch`로.

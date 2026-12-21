@@ -21,7 +21,8 @@ describe('features a node card does not have yet (R21)', () => {
     // an existing checkout has no surface yet (RN-9 brings it). Neither is listed. The processes (view, pause, resume)
     // come from the card's node since RN-6 (#1537), and the code changes, PR links and file view since RN-7 (#1538), on
     // a host with both remote-node switches on; with one off (no node process source, no node reads) they are still
-    // answered with this sentence, as before — so both entries stay.
+    // answered with this sentence, as before — so both entries stay. The context rollback reads the node's proven
+    // conversation mirror since RN-8b (#1626) on such a host; with no mirror it is still this sentence — it stays too.
     expect(Object.keys(NODE_CARD_UNSUPPORTED).sort()).toEqual(['code-changes', 'processes', 'rollback'].sort());
     for (const feature of Object.values(NODE_CARD_UNSUPPORTED)) expect(feature.by).toMatch(/^RN-\d+$/);
   });
