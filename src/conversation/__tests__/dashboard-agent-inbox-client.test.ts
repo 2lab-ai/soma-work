@@ -1436,8 +1436,8 @@ describe('pending-question choices reach the form as data and come back exactly 
       const d = m.mcFormData(s, s.pendingQuestion);
       expect(d.questions[0]).toMatchObject({ id: `q-${v}`, title: `Q ${v}?`, allowCustom: true });
       expect(d.questions[0].choices[0]).toEqual({ id: `id-${v}`, label: `label ${v}`, recommended: true });
-      // One question: a pick or a confirmed own answer sends at once (the element keeps the typed words in its box).
-      expect(d.submitOnPick).toBe(true);
+      // 제출 sends, one question too (#1073: a question may be irreversible — never one press).
+      expect(d.submitOnPick).toBe(false);
       expect(m.mcSelectionsOf(s, [{ questionId: `q-${v}`, choiceId: `id-${v}`, label: 'shown' }])).toEqual({
         [`q-${v}`]: { choiceId: `id-${v}`, label: `label ${v}` },
       });
@@ -1450,15 +1450,6 @@ describe('pending-question choices reach the form as data and come back exactly 
     expect(m.mcSelectionsOf(s, list)).toEqual({ 'q-x': { choiceId: '직접입력', label: 'my own' } });
     expect(m.mcAnswersIn(list)).toEqual({ 'q-x': { custom: 'my own' } });
     expect(m.mcAnswersIn([{ questionId: 'q-x', choiceId: '2', label: '2. b' }])).toEqual({ 'q-x': { choiceId: '2' } });
-  });
-
-  it('several questions: 제출 sends — a pick or a confirmed own answer never does', () => {
-    const s = session('x');
-    const q = {
-      ...s.pendingQuestion,
-      questions: [...s.pendingQuestion.questions, { id: 'q-2', question: 'Q2?', choices: [{ id: 'a', label: 'A' }] }],
-    };
-    expect(m.mcFormData({ ...s, pendingQuestion: q }, q).submitOnPick).toBe(false);
   });
 
   it('the 직접입력 sentinel is never the recommended choice', () => {
@@ -3343,6 +3334,7 @@ describe('답변하기 opens the panel on the open question (shipped renderMulti
         'panelNeedsCount',
         'panelQuestionShown',
         'renderMultiChoicePanel',
+        'mcKeepOwnWords',
         'renderMultiChoiceCard',
         'mcFormData',
         'decisionLines',

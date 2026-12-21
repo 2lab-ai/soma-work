@@ -22707,10 +22707,9 @@ function mcFormData(s, q) {
       return out;
     }),
     answers: st.answers,
-    // Several questions: 제출 sends (a pick never does). One question: a pick or a confirmed own answer sends at once
-    // — the element's one-question card, which keeps the typed words in its box while they go and after a refusal.
-    // (false here made Confirm take the words, empty the box and show them nowhere; a refused 제출 then lost them.)
-    submitOnPick: (q.questions || []).length === 1,
+    // 제출 sends (a pick never does) — one question too: a question may be irreversible (#1073: never one press). A
+    // confirmed own answer of a one-question form shows nowhere in the element: mcKeepOwnWords keeps it in the box.
+    submitOnPick: false,
   };
   if (q.description) d.description = String(q.description);
   if (st.sending) d.submitting = true;
@@ -22812,7 +22811,25 @@ function renderMultiChoicePanel(s) {
   if (el._mcSig !== sig) {
     el._mcSig = sig;
     el.data = d;
+    // Drawn now, not in a microtask: a one-question form's own answer goes back in the box drawn (mcKeepOwnWords).
+    if (typeof el.renderNow === 'function') el.renderNow();
+    mcKeepOwnWords(el, s, q);
   }
+}
+// A one-question form shows a confirmed own answer nowhere: <ui-choice-form> has no answer chip with one question and
+// empties its box on Confirm. The words go back in the box — as its draft, through the box's own input event — so
+// they stay on screen until 제출 sends them, after a refusal, and when the form is drawn again (another session and
+// back). Before this, Confirm took the words and a refused 제출 left an error over an empty box (2026-12-21).
+// Only an empty box is filled: what the person is typing there is never overwritten.
+function mcKeepOwnWords(el, s, q) {
+  var qs = (q && q.questions) || [];
+  var st = _mcState[s.key];
+  var a = qs.length === 1 && st && st.id === mcFormId(s, q) ? st.answers[String(qs[0].id)] : null;
+  if (!a || a.choiceId !== undefined || !a.custom || !el || !el.shadowRoot) return;
+  var box = el.shadowRoot.querySelector('.cf-input');
+  if (!box || box.value) return;
+  box.value = String(a.custom);
+  box.dispatchEvent(new Event('input', { bubbles: true }));
 }
 // The form of session key, when the panel shows it.
 function mcFormEl(key) {
@@ -22837,6 +22854,7 @@ function mcOnChange(e) {
   var q = s && s.pendingQuestion;
   if (!q || !q.questions) return;
   mcStateOf(s, q).answers = mcAnswersIn(e.detail.answers);
+  mcKeepOwnWords(el, s, q);
   refreshCard(s.key);
 }
 function mcOnSubmit(e) {
