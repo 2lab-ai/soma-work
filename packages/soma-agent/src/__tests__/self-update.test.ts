@@ -1,8 +1,8 @@
 /**
  * RN-10a (#1675) — the node agent puts a new bundle in place (`self-update.ts`): fetched from the main host, its size and
  * sha256 checked against the authenticated `update` frame **before** anything is written near its place, written to
- * `bin/soma-agent.mjs.next` (fsynced), run once (`version`) on this node's Node.js, then the running file kept as
- * `bin/soma-agent.mjs.prev` and the new one renamed over it — a reader sees the old bytes or the new, never a part. A
+ * `bin/soma-agent.next.mjs` (fsynced), run once (`version`) on this node's Node.js, then the running file kept as
+ * `bin/soma-agent.prev.mjs` and the new one renamed over it — a reader sees the old bytes or the new, never a part. A
  * trial marker makes the next starts count: a new bundle that does not reach the main host within a few starts (or a
  * few minutes) is replaced by the previous one, and the rollback is reported once (`boot-failed`).
  */

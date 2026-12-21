@@ -8,11 +8,11 @@
  *   1. the agent must run from its installed bundle (`<home>/bin/soma-agent.mjs`) — a dev run is `not-installed`
  *   2. `GET <main>/agent/bundle/<sha256>.mjs` (the installer's own route), at most `size` + 1 bytes
  *   3. size, then sha256, against the frame — in memory, before anything is written: `size-mismatch` · `hash-mismatch`
- *   4. written to `bin/soma-agent.mjs.next` (a fresh file — whatever was there, a planted link too, is removed first and
+ *   4. written to `bin/soma-agent.next.mjs` (a fresh file — whatever was there, a planted link too, is removed first and
  *      the file made exclusively), fsynced, read back and hashed again: `write-failed`
- *   5. run once on this node's Node.js (`<node> soma-agent.mjs.next version` must print `soma-agent <version>`) — a
+ *   5. run once on this node's Node.js (`<node> soma-agent.next.mjs version` must print `soma-agent <version>`) — a
  *      bundle that cannot even load here is never put in place: `check-failed`
- *   6. the swap: the running file is hard-linked as `bin/soma-agent.mjs.prev` (its very bytes, untouched), the trial
+ *   6. the swap: the running file is hard-linked as `bin/soma-agent.prev.mjs` (its very bytes, untouched), the trial
  *      marker written, and `.next` renamed over `bin/soma-agent.mjs` — one rename: a reader sees the old file or the new
  *      one, never a part. A turn that comes before this point cancels the update (`cancelled` → `update-deferred`).
  *
@@ -57,8 +57,8 @@ export function updatePaths(home: string): UpdatePaths {
   return {
     bin,
     bundle: path.join(bin, 'soma-agent.mjs'),
-    next: path.join(bin, 'soma-agent.mjs.next'),
-    prev: path.join(bin, 'soma-agent.mjs.prev'),
+    next: path.join(bin, 'soma-agent.next.mjs'),
+    prev: path.join(bin, 'soma-agent.prev.mjs'),
     trial: path.join(bin, 'update-trial.json'),
     report: path.join(bin, 'update-report.json'),
   };
@@ -213,7 +213,7 @@ export async function applyUpdate(
   }
 
   // The swap — from here on there is no going back but a rollback.
-  const prevTmp = path.join(paths.bin, `.soma-agent.mjs.prev-${randomBytes(6).toString('hex')}`);
+  const prevTmp = path.join(paths.bin, `.soma-agent.prev.mjs-${randomBytes(6).toString('hex')}`);
   try {
     fs.linkSync(paths.bundle, prevTmp);
     fs.renameSync(prevTmp, paths.prev);

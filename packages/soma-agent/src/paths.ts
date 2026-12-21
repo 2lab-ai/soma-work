@@ -16,7 +16,7 @@
  *                      turn's folder holds are not loaded (the CLI would run their hooks outside the sandbox), and what
  *                      one turn leaves in its root reaches no other
  *   bin/               the installed bundle `soma-agent.mjs` the service runs (the installer puts it there) and, from
- *                      RN-10a (#1675), what an update leaves beside it: `soma-agent.mjs.prev` (the bundle before the
+ *                      RN-10a (#1675), what an update leaves beside it: `soma-agent.prev.mjs` (the bundle before the
  *                      last update), `update-trial.json` (a new bundle on trial), `update-report.json` (a rollback not
  *                      yet reported) — `self-update.ts`
  *   logs/              launchd's stdout/stderr
