@@ -129,3 +129,63 @@ export async function provenView(
   const proof = await mirror.prove(nodeId, sessionId);
   return proof.complete ? { files: proof.files } : null;
 }
+
+/** RN-8b (#1626) — whether the node cards' mirror is on this host (both remote-node switches on). */
+export function nodeCardMirrorInstalled(): boolean {
+  return mirror !== undefined;
+}
+
+/**
+ * RN-8b (#1626, A50) — the one sentence a node card's feature that reads its conversation (rewind, restore) answers
+ * while the node's copy is not proven: never read, never a success. The mirror's own reason follows it.
+ */
+export const NODE_CARD_MIRROR_UNPROVEN_TEXT = '노드 카드의 대화 미러가 아직 증명되지 않음';
+
+/** {@link NODE_CARD_MIRROR_UNPROVEN_TEXT} with the mirror's reason. */
+export function mirrorUnprovenText(reason: string): string {
+  return `${NODE_CARD_MIRROR_UNPROVEN_TEXT} — ${reason}`;
+}
+
+/** RN-8b — thrown where a node card's conversation is asked for and its copy is not proven; its message is the answer. */
+export class NodeCardMirrorUnprovenError extends Error {
+  constructor(readonly reason: string) {
+    super(mirrorUnprovenText(reason));
+    this.name = 'NodeCardMirrorUnprovenError';
+  }
+}
+
+/**
+ * RN-8b — what a feature that reads a card's conversation (rewind, restore, the summary fork) may read:
+ * - `readable`: a main card's in this host's folder, as always — or a node card's proven copy (its transcript only, no
+ *   byte past the proven size);
+ * - `unsupported`: a node card on a host with no mirror (a remote-node switch off) — the feature answers as before RN-8b;
+ * - `unproven`: a node card whose copy is not proven, with the mirror's reason — nothing is read, nothing succeeds.
+ */
+export type CardTranscriptAccess =
+  | { readonly kind: 'readable'; readonly read: (sessionId: string) => string | undefined }
+  | { readonly kind: 'unsupported' }
+  | { readonly kind: 'unproven'; readonly reason: string };
+
+/**
+ * {@link CardTranscriptAccess} of `card`, once the mirror checked its record (a copy kept across a main restart is
+ * checked before it is read — N5). `read` is `readTranscriptText` (a session id, and for a node card the mirror's
+ * config folder and the proven size).
+ */
+export async function cardTranscriptAccess(
+  card: CardLike | undefined,
+  read: (sessionId: string, configDir?: string, limitBytes?: number) => string | undefined,
+): Promise<CardTranscriptAccess> {
+  const placement = card?.nodePlacement;
+  if (placement !== undefined && placement !== null && !mirror) return { kind: 'unsupported' };
+  const source = await transcriptSourceOfAsync(card);
+  if (source.kind === 'main') return { kind: 'readable', read: (sessionId) => read(sessionId) };
+  if (source.kind === 'unavailable') return { kind: 'unproven', reason: source.reason };
+  const own = card?.sessionId;
+  return {
+    kind: 'readable',
+    read: (sessionId) => {
+      const proven = sessionId === own ? source.files.get(`${sessionId}.jsonl`) : undefined;
+      return proven ? read(sessionId, source.configDir, proven.size) : undefined;
+    },
+  };
+}
