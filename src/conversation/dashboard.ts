@@ -22822,7 +22822,8 @@ function renderMultiChoicePanel(s) {
 //   - the page keeps what they last left in it (mcOnInput → st.box; '' once they cleared it),
 //   - puts it back whenever the element empties the box — Confirm, a redraw, another session and back
 //     (mcKeepOwnWords; as the element's draft, through the box's own input event; a box with text is never touched),
-//   - and 제출 sends those words, not an earlier confirmed version of them; an emptied box sends nothing (mcOnSubmit).
+//   - and 제출 sends those words (trimmed, as the element trims every own answer), not an earlier confirmed version of
+//     them; an emptied box sends nothing (mcOnSubmit).
 var MC_OWN_EMPTY = '직접 입력이 비어 있어요 — 답을 적고 확인을 누르거나 선택지를 고르세요';
 function mcKeepOwnWords(el, s, q) {
   var qs = (q && q.questions) || [];

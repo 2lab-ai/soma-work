@@ -1,31 +1,39 @@
 // @vitest-environment happy-dom
 /**
  * A one-question form's own answer is the words in its box: they stay on screen until they are sent, a refused send
- * keeps them, and 제출 sends exactly what the box shows.
+ * keeps them, and 제출 sends what the box shows (trimmed, as the element trims every own answer).
  *
  * The bug (2026-12-21): with one question, <ui-choice-form> shows a confirmed own answer nowhere (no answer chip) and
  * empties its box on Confirm. A refused 제출 left an error over an empty box: the typed words were gone. The page now
  * keeps the box's words (mcOnInput · mcKeepOwnWords) and sends them (mcOnSubmit); 제출 is still required, one question
  * too (#1073 — an irreversible question is never answered by one press).
  *
- * Runs the page code as served (renderDashboardPage()) — the form's draw, its input / change / submit listeners and
- * the send with its refusal handling — against the installed library's own element; only fetch is stubbed.
+ * Runs the page code as served (renderDashboardPage(), and that page as an English viewer gets it) — the form's
+ * draw, its input / change / submit listeners and the send with its refusal handling — against the installed
+ * library's own element; only fetch is stubbed. The English run is the reported case end to end: a typed answer
+ * from an English page POSTs the 직접입력 id (it went out as 'Custom input' and the server refused it).
  */
 
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { registerPageCatalog, translatePage } from '@soma/common/i18n-page';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { renderDashboardPage } from '../dashboard';
 
-const PAGE = renderDashboardPage();
+const CATALOG_FILE = join(__dirname, '..', '..', '..', 'packages', 'common', 'src', 'i18n-catalog', 'en-page.json');
+registerPageCatalog(JSON.parse(readFileSync(CATALOG_FILE, 'utf8')));
+const KO_PAGE = renderDashboardPage();
+const EN_PAGE = translatePage(KO_PAGE, 'en');
 
-function pageFn(name: string): string {
+function pageFn(page: string, name: string): string {
   for (const head of [`\nfunction ${name}(`, `\nasync function ${name}(`]) {
-    const at = PAGE.indexOf(head);
-    if (at >= 0) return PAGE.slice(at + 1, PAGE.indexOf('\n}\n', at) + 2);
+    const at = page.indexOf(head);
+    if (at >= 0) return page.slice(at + 1, page.indexOf('\n}\n', at) + 2);
   }
   throw new Error(`client function ${name} not found`);
 }
-function pageVar(name: string): string {
-  const m = new RegExp(`^var ${name} = .*?;`, 'm').exec(PAGE);
+function pageVar(page: string, name: string): string {
+  const m = new RegExp(`^var ${name} = .*?;`, 'm').exec(page);
   if (!m) throw new Error(`client var ${name} not found`);
   return m[0];
 }
@@ -66,40 +74,47 @@ const FNS = [
   'stripRecommendedMarker',
   'resolveRecommendedId',
 ];
-const page = new Function(
-  'STRINGS',
-  'acQuestionLock',
-  'refreshCard',
-  '_sessionCache',
-  'dashToast',
-  '_csrfToken',
-  'refreshCsrfToken',
-  'fetch',
-  `${['_mcState', 'MC_CUSTOM_ID', 'MC_OWN_EMPTY'].map(pageVar).join('\n')}\n${FNS.map(pageFn).join('\n')}\nreturn { ${FNS.join(', ')} };`,
-)(
-  { mcCustomPlaceholder: '직접 입력…', mcLoadFailed: 'x' },
-  () => '',
-  () => {},
-  sessions,
-  () => {},
-  'csrf',
-  async () => {},
-  async (url: string, init: { body?: string }) => {
-    posts.push({ url, body: init.body === undefined ? undefined : JSON.parse(init.body) });
-    const status = replies.shift() ?? 200;
-    return {
-      ok: status < 400,
-      status,
-      json: async () => (status < 400 ? { ok: true } : { error: 'Invalid choice ID' }),
-    };
-  },
-) as {
+type PageCode = {
   renderMultiChoicePanel(s: Session): void;
   mcOnInput(e: unknown): void;
   mcOnChange(e: unknown): void;
   mcOnSubmit(e: unknown): void;
   mcStateOf(s: Session, q: Session['pendingQuestion']): { answers: Record<string, unknown>; box?: string };
 };
+/** The form's page code cut out of one served page, wired to the test's sessions and stubbed fetch. */
+const pageCode = (served: string): PageCode =>
+  new Function(
+    'STRINGS',
+    'acQuestionLock',
+    'refreshCard',
+    '_sessionCache',
+    'dashToast',
+    '_csrfToken',
+    'refreshCsrfToken',
+    'fetch',
+    `${['_mcState', 'MC_CUSTOM_ID', 'MC_OWN_EMPTY'].map((v) => pageVar(served, v)).join('\n')}\n${FNS.map((f) => pageFn(served, f)).join('\n')}\nreturn { ${FNS.join(', ')} };`,
+  )(
+    { mcCustomPlaceholder: '직접 입력…', mcLoadFailed: 'x' },
+    () => '',
+    () => {},
+    sessions,
+    () => {},
+    'csrf',
+    async () => {},
+    async (url: string, init: { body?: string }) => {
+      posts.push({ url, body: init.body === undefined ? undefined : JSON.parse(init.body) });
+      const status = replies.shift() ?? 200;
+      return {
+        ok: status < 400,
+        status,
+        json: async () => (status < 400 ? { ok: true } : { error: 'Invalid choice ID' }),
+      };
+    },
+  ) as PageCode;
+const KO = pageCode(KO_PAGE);
+const EN = pageCode(EN_PAGE);
+/** The page the panel runs now: the document's listeners go to its code. */
+let page: PageCode = KO;
 
 const NEXT: Question = {
   id: 'goal-stall-next',
@@ -169,9 +184,9 @@ beforeAll(async () => {
   container = dom.document.createElement('div');
   container.id = 'panel-question';
   dom.document.body.appendChild(container);
-  dom.document.addEventListener('input', page.mcOnInput);
-  dom.document.addEventListener('ui-change', page.mcOnChange);
-  dom.document.addEventListener('ui-submit', page.mcOnSubmit);
+  dom.document.addEventListener('input', (e) => page.mcOnInput(e));
+  dom.document.addEventListener('ui-change', (e) => page.mcOnChange(e));
+  dom.document.addEventListener('ui-submit', (e) => page.mcOnSubmit(e));
 });
 
 /** The panel shows session s's form, as renderPanelQuestion draws it. */
@@ -314,5 +329,40 @@ describe('a one-question form’s own answer is the words in its box (real <ui-c
     expect(page.mcStateOf(s, s.pendingQuestion).box).toBe(WORDS);
     await f.press('.cf-submit');
     expect(posts.map((p) => p.body)).toEqual([own('goal-stall-next', WORDS)]);
+  });
+});
+
+describe('the reported case on the English page as served (real <ui-choice-form>)', () => {
+  it('a typed answer POSTs the 직접입력 id with the words — not the translated "Custom input"', async () => {
+    page = EN;
+    try {
+      const f = await open(session('en1', [NEXT]));
+      await f.type('goal-stall-next', WORDS);
+      await f.press('.cf-confirm');
+      expect(f.box('goal-stall-next')?.value).toBe(WORDS);
+      replies.push(422);
+      await f.press('.cf-submit');
+      expect(f.$('.cf-error')?.textContent).toContain('Invalid choice ID');
+      expect(f.box('goal-stall-next')?.value).toBe(WORDS);
+      await f.press('.cf-submit');
+      expect(posts.map((p) => p.body)).toEqual([own('goal-stall-next', WORDS), own('goal-stall-next', WORDS)]);
+    } finally {
+      page = KO;
+    }
+  });
+
+  it('an emptied box sends nothing and says why in English', async () => {
+    page = EN;
+    try {
+      const f = await open(session('en2', [NEXT]));
+      await f.type('goal-stall-next', WORDS);
+      await f.press('.cf-confirm');
+      await f.type('goal-stall-next', '');
+      await f.press('.cf-submit');
+      expect(posts).toEqual([]);
+      expect(f.$('.cf-error')?.textContent).toContain('Your own answer is empty');
+    } finally {
+      page = KO;
+    }
   });
 });

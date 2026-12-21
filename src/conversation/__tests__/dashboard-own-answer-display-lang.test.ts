@@ -94,7 +94,6 @@ describe('a typed answer keeps its id on an English page', () => {
         posted.push(JSON.parse(body));
         return { ok: true };
       },
-      console,
     });
     await page.answerChoice('k', page.acQuestionId(q), '', '내가 친 답');
     expect(posted).toEqual([{ choiceId: OWN_ANSWER_ID, label: '내가 친 답', question: 'Q?' }]);
