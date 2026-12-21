@@ -12,6 +12,9 @@
  * the installer accepts. `ws`'s optional native helpers stay out: it falls back to plain JS without them.
  *
  * An ES module has no `require`, which the bundled CommonJS (`ws`) calls for Node built-ins: the banner gives it one.
+ * The banner's first line names the agent's version (`// soma-agent-version: <packages/soma-agent version>`, RN-10a
+ * #1675): the main host reads it from the very bytes it serves (`src/remote-node/agent-bundle.ts`) and offers a node
+ * whose agent is older an update to it.
  */
 'use strict';
 
@@ -19,6 +22,11 @@ const path = require('node:path');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
 const outfile = path.resolve(repoRoot, process.argv[2] || 'dist/agent/soma-agent.mjs');
+const agentVersion = require(path.join(repoRoot, 'packages', 'soma-agent', 'package.json')).version;
+if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(String(agentVersion))) {
+  console.error(`agent-bundle: packages/soma-agent/package.json has no usable version (${agentVersion})`);
+  process.exit(1);
+}
 
 let esbuild;
 try {
@@ -43,7 +51,7 @@ esbuild
     },
     external: ['bufferutil', 'utf-8-validate'],
     banner: {
-      js: "import { createRequire as __somaAgentCreateRequire } from 'node:module';\nconst require = __somaAgentCreateRequire(import.meta.url);",
+      js: `// soma-agent-version: ${agentVersion}\nimport { createRequire as __somaAgentCreateRequire } from 'node:module';\nconst require = __somaAgentCreateRequire(import.meta.url);`,
     },
     logLevel: 'warning',
   })
