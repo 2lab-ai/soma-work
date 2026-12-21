@@ -6,7 +6,8 @@
  * Liveness: this end pings every third of `deadAfterMs` and counts as a sign of life any frame, pong or ping from the
  * peer, and its own send backlog shrinking (on a slow link pings and pongs queue behind bulk data). Nothing of that for
  * `deadAfterMs` — a peer that hung, a route that died without a close, a connect that never completes — closes the
- * channel from this end, so whoever waits on it learns within that bound.
+ * channel from this end, so whoever waits on it learns within that bound. Time this end's own event loop was held up
+ * (a heartbeat tick that came late) does not count as the peer's silence: the peer's answers were still unread.
  */
 import type { ChannelClose, FrameChannel } from './channel';
 import { decodeFrame, encodeFrame } from './frames';
@@ -145,26 +146,32 @@ export function webSocketMessageChannel<In>(
     }
   };
 
-  const heartbeat = setInterval(
-    () => {
-      if (closed) return;
-      const backlog = socket.bufferedAmount ?? 0;
-      if (backlog < lastBacklog) lastHeard = Date.now();
-      lastBacklog = backlog;
-      if (Date.now() - lastHeard > deadAfterMs) {
-        shutdown(`liveness: no answer from the peer for ${deadAfterMs} ms`, true);
-        return;
+  const heartbeatMs = Math.max(Math.floor(deadAfterMs / 3), 20);
+  let lastTick = Date.now();
+  const heartbeat = setInterval(() => {
+    if (closed) return;
+    const now = Date.now();
+    // A tick that comes late means this end's own event loop was held up. Timers run before reads, so whatever the
+    // peer sent meanwhile is still unread here: the time this end was not listening is not the peer's silence. Only
+    // the lateness is forgiven, so a peer that is really gone is still found, even by a loop that is late every tick.
+    const late = now - lastTick - heartbeatMs;
+    lastTick = now;
+    if (late > 0) lastHeard = Math.min(now, lastHeard + late);
+    const backlog = socket.bufferedAmount ?? 0;
+    if (backlog < lastBacklog) lastHeard = Date.now();
+    lastBacklog = backlog;
+    if (now - lastHeard > deadAfterMs) {
+      shutdown(`liveness: no answer from the peer for ${deadAfterMs} ms`, true);
+      return;
+    }
+    if (socket.readyState === OPEN) {
+      try {
+        socket.ping?.();
+      } catch {
+        // A failing ping shows up as a close or as silence.
       }
-      if (socket.readyState === OPEN) {
-        try {
-          socket.ping?.();
-        } catch {
-          // A failing ping shows up as a close or as silence.
-        }
-      }
-    },
-    Math.max(Math.floor(deadAfterMs / 3), 20),
-  );
+    }
+  }, heartbeatMs);
   heartbeat.unref?.();
 
   socket.on('open', () => {

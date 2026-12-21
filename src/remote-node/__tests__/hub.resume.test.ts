@@ -12,6 +12,7 @@
  * is unchanged. Driven by a raw WebSocket node whose data end is the real turn link.
  */
 import * as fs from 'node:fs';
+import * as net from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { ChannelClose, Frame, FrameChannel } from '@soma/remote-node';
@@ -27,7 +28,7 @@ import {
 import { decodeFrame } from '@soma/remote-node/frames';
 import { createNodeAuthFrame, generateNodeKeyPair, type NodeKeyPair } from '@soma/remote-node/node-auth';
 import { connectionLostReason, createTurnLink, decodeLinkMessage, type TurnLink } from '@soma/remote-node/turn-link';
-import { webSocketMessageChannel } from '@soma/remote-node/websocket-channel';
+import { DEFAULT_DEAD_AFTER_MS, webSocketMessageChannel } from '@soma/remote-node/websocket-channel';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { setNodeTurnLinkListener } from '../../remote-node-dispatch';
@@ -85,8 +86,8 @@ interface Peer {
   send(frame: ControlFrame): void;
 }
 
-function wsUrl(p: string): string {
-  return `${main.url.replace(/^http/, 'ws')}${p}`;
+function wsUrl(p: string, base = main.url): string {
+  return `${base.replace(/^http/, 'ws')}${p}`;
 }
 
 /** Logged in and accepted (pong), saying `agentVersion` in its hello. */
@@ -156,8 +157,13 @@ async function settled(peer: Peer): Promise<void> {
  * Dial a data connection; `listen` takes the socket before it opens (as the agent does — the main side speaks first
  * and a message before any listener is lost).
  */
-async function dialSocket(channelId: string, token: string, listen?: (socket: WebSocket) => void): Promise<WebSocket> {
-  const socket = new WebSocket(wsUrl(`/agent/channel/${channelId}`), {
+async function dialSocket(
+  channelId: string,
+  token: string,
+  listen?: (socket: WebSocket) => void,
+  base?: string,
+): Promise<WebSocket> {
+  const socket = new WebSocket(wsUrl(`/agent/channel/${channelId}`, base), {
     headers: { authorization: `Bearer ${token}` },
   });
   socket.on('error', () => undefined);
@@ -191,15 +197,21 @@ interface ResumableTurn {
   socket: WebSocket;
 }
 
-/** A 0.6.0 node's turn: open-channel with a resume secret, the node's turn link on the data connection. */
-async function startTurn(node: Node, peer: Peer): Promise<ResumableTurn> {
+/**
+ * A 0.6.0 node's turn: open-channel with a resume secret, the node's turn link on the data connection (dialled at
+ * `base` — the main host, or a hop in front of it).
+ */
+async function startTurn(node: Node, peer: Peer, base?: string): Promise<ResumableTurn> {
   const opening = main.services.hub.openChannel(node.id, TURN);
   const open = await peer.next('open-channel');
   expect(open.resume).toMatch(/^[A-Za-z0-9_-]{43,}$/);
   const nodeEnd = createTurnLink({ windowMs: WINDOW_MS * 4 });
   const nodeSeen = watch(nodeEnd);
-  const socket = await dialSocket(open.channelId, open.token, (raw) =>
-    nodeEnd.attach(webSocketMessageChannel(raw, decodeLinkMessage)),
+  const socket = await dialSocket(
+    open.channelId,
+    open.token,
+    (raw) => nodeEnd.attach(webSocketMessageChannel(raw, decodeLinkMessage)),
+    base,
   );
   const mainEnd = await opening;
   const mainSeen = watch(mainEnd);
@@ -222,6 +234,45 @@ async function resume(
     );
   }
   return answer;
+}
+
+/**
+ * A TCP hop in front of the main host whose node → main bytes can be dropped without a close: the main side then
+ * hears nothing (no frame, no pong), while the node still hears the main side — a route that went silent one way.
+ */
+async function silentHop(): Promise<{ readonly url: string; mute(): void; close(): Promise<void> }> {
+  const target = Number(new URL(main.url).port);
+  const sockets = new Set<net.Socket>();
+  let muted = false;
+  const server = net.createServer((client) => {
+    const upstream = net.connect(target, '127.0.0.1');
+    sockets.add(client);
+    sockets.add(upstream);
+    client.on('data', (chunk: Buffer) => {
+      if (!muted) upstream.write(chunk);
+    });
+    upstream.on('data', (chunk: Buffer) => client.write(chunk));
+    const end = () => {
+      client.destroy();
+      upstream.destroy();
+    };
+    for (const socket of [client, upstream]) {
+      socket.on('close', end);
+      socket.on('error', end);
+    }
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  return {
+    url: `http://127.0.0.1:${(server.address() as net.AddressInfo).port}`,
+    mute() {
+      muted = true;
+    },
+    close: () =>
+      new Promise<void>((resolve) => {
+        for (const socket of sockets) socket.destroy();
+        server.close(() => resolve());
+      }),
+  };
 }
 
 async function waitFor(check: () => boolean, timeoutMs = 5_000): Promise<void> {
@@ -330,6 +381,33 @@ describe('RN-10b — a node turn survives a short connection drop (hub)', () => 
     await waitFor(() => lines(turn.nodeSeen.frames).length === 1);
     expect(lines(turn.nodeSeen.frames)).toEqual(['in-1\n']);
   });
+
+  it('a data connection that goes silent (no close): the main side ends it at its liveness bound, the turn re-attaches', async () => {
+    // What a node card showed before RN-10b (2026-12-21): "the remote channel closed before the CLI exited (liveness:
+    // no answer from the peer for 6000 ms)". Nothing closes here: the node's bytes stop reaching the main side, which
+    // gives up on that connection at its bound — a lost connection, not the end of the turn.
+    const node = addNode();
+    const peer = await online(node);
+    const hop = await silentHop();
+    try {
+      const turn = await startTurn(node, peer, hop.url);
+      turn.mainEnd.send(stdin(1));
+      await waitFor(() => lines(turn.nodeSeen.frames).length === 1);
+      hop.mute();
+      turn.nodeEnd.send(stdout(1));
+      await waitFor(() => turn.nodeEnd.state === 'detached', DEFAULT_DEAD_AFTER_MS * 2);
+      expect(turn.mainEnd.isClosed).toBe(false);
+      turn.mainEnd.send(stdin(2));
+      expect((await resume(turn, peer)).type).toBe('resume-channel');
+      await waitFor(() => lines(turn.nodeSeen.frames).length === 2 && lines(turn.mainSeen.frames).length === 1);
+      expect(lines(turn.nodeSeen.frames)).toEqual(expected('in', 2));
+      expect(lines(turn.mainSeen.frames)).toEqual(expected('out', 1));
+      expect(turn.mainSeen.closes).toEqual([]);
+      expect(turn.nodeSeen.closes).toEqual([]);
+    } finally {
+      await hop.close();
+    }
+  }, 30_000);
 
   it('refused: a wrong secret (audited), another node with the right secret, a wrong turn — nothing attached', async () => {
     const node = addNode();

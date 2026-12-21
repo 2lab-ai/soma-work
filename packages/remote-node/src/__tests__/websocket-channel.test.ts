@@ -200,4 +200,57 @@ describe('webSocketFrameChannel', () => {
     expect(main.isClosed).toBe(false);
     main.close();
   });
+
+  it('this end’s own event loop held up past the bound is not the peer’s silence (the tick runs before the read)', async () => {
+    const { url, sockets } = await server({ autoPong: true });
+    const main = webSocketFrameChannel(new WebSocket(url), { deadAfterMs: 300 });
+    const closes: ChannelClose[] = [];
+    main.onClose((info) => closes.push(info));
+    main.send({ type: 'stdin-end' });
+    await until(() => sockets.length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    holdEventLoop(1_200);
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    expect(closes).toEqual([]);
+    expect(main.isClosed).toBe(false);
+    main.close();
+  });
+
+  it('after its own hold-up, a peer that is really gone is still declared dead within the bound', async () => {
+    const { url, sockets } = await server({ autoPong: false });
+    const main = webSocketFrameChannel(new WebSocket(url), { deadAfterMs: 400 });
+    const closes: Array<ChannelClose & { at: number }> = [];
+    main.onClose((info) => closes.push({ ...info, at: Date.now() }));
+    main.send({ type: 'stdin-end' });
+    await until(() => sockets.length === 1);
+    holdEventLoop(1_000);
+    const from = Date.now();
+    await until(() => closes.length === 1, 3_000);
+    expect(closes[0].at - from).toBeLessThan(1_500);
+    expect(closes[0].reason).toMatch(/liveness|no answer/i);
+  });
+
+  it('a loop that is late on every tick still declares a peer that is really gone dead', async () => {
+    const { url, sockets } = await server({ autoPong: false });
+    const main = webSocketFrameChannel(new WebSocket(url), { deadAfterMs: 300 });
+    const closes: ChannelClose[] = [];
+    main.onClose((info) => closes.push(info));
+    main.send({ type: 'stdin-end' });
+    await until(() => sockets.length === 1);
+    const busy = setInterval(() => holdEventLoop(80), 100);
+    try {
+      await until(() => closes.length === 1, 4_000);
+    } finally {
+      clearInterval(busy);
+    }
+    expect(closes[0].reason).toMatch(/liveness|no answer/i);
+  });
 });
+
+/** Synchronous work on this end: nothing else in the process runs meanwhile (timers and reads wait). */
+function holdEventLoop(ms: number): void {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    // busy
+  }
+}
