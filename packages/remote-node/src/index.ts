@@ -10,6 +10,7 @@ export {
   type ByeFrame,
   type ChallengeFrame,
   CONTROL_FRAME_FIELDS,
+  CONTROL_FRAME_OPTIONAL_FIELDS,
   CONTROL_FRAME_SENDER,
   type ControlFrame,
   type ControlSide,
@@ -20,7 +21,13 @@ export {
   isCliVersion,
   MAX_CONTROL_FRAME_BYTES,
   MAX_LIVE_TURNS,
+  NODE_RESUME_AGENT_VERSION,
   type OpenChannelFrame,
+  RESUME_REFUSALS,
+  type ResumeChannelFrame,
+  type ResumeRefusal,
+  type ResumeRefusedFrame,
+  type ResumeTurnFrame,
   type TurnEndedAckFrame,
   type TurnEndedFrame,
   type TurnRef,
@@ -28,6 +35,7 @@ export {
 export {
   type ApiFrame,
   decodeFrame,
+  decodeFrameValue,
   encodeFrame,
   type Frame,
   FrameProtocolError,
@@ -70,10 +78,23 @@ export {
   turnProcesses,
 } from './turn-end';
 export {
+  connectionLostReason,
+  createTurnLink,
+  decodeLinkMessage,
+  type LinkMessage,
+  RESUME_WINDOW_MS,
+  resendOverflowReason,
+  type TurnLink,
+  type TurnLinkOptions,
+  type TurnLinkState,
+} from './turn-link';
+export {
   DEFAULT_DEAD_AFTER_MS,
   type WebSocketChannelOptions,
   type WebSocketLike,
+  type WebSocketMessageChannel,
   webSocketFrameChannel,
+  webSocketMessageChannel,
 } from './websocket-channel';
 export {
   dropForbiddenEnv,

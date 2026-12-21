@@ -55,7 +55,7 @@ function fakeChannel() {
   const closeListeners: Array<(info: ChannelClose) => void> = [];
   let closed = false;
   let closeReason: string | undefined;
-  const state = { backlog: 0 };
+  const state = { backlog: 0, waiting: false };
   const channel: FrameChannel = {
     send(frame) {
       attempted.push(frame);
@@ -76,6 +76,9 @@ function fakeChannel() {
     },
     get bufferedAmount() {
       return state.backlog;
+    },
+    get waiting() {
+      return state.waiting;
     },
   };
   return {
@@ -398,6 +401,25 @@ describe('RN-8 — the node mirrors its card’s conversation on the turn’s co
     h.inner.state.backlog = 0;
     await new Promise((r) => setTimeout(r, 200));
     expect(mirrorFrames(h.inner.attempted).length).toBe(before);
+  });
+
+  // RN-10b (review round 1 of #1679, G9) — a turn link waiting for its connection holds a replay backlog for the
+  // window: the finish deadline does not run meanwhile, so the mirror seals once the connection is back.
+  it('the finish deadline does not run while the link waits for its connection: sealed once it is back', async () => {
+    fs.writeFileSync(path.join(project, `${SID}.jsonl`), 'c'.repeat(200_000));
+    const h = harness({ backlogBytes: 1_000, finishTimeoutMs: 300 });
+    h.inner.state.backlog = 10_000;
+    h.inner.state.waiting = true;
+    h.inner.deliver(spawnFrame({ held: [] }));
+    h.wrapped.send(init());
+    h.wrapped.send({ type: 'exit', code: 0, signal: null, cleared: true });
+    await new Promise((r) => setTimeout(r, 800));
+    expect(mirrorFrames(h.inner.sent).some((f) => f.type === 'lost')).toBe(false);
+    h.inner.state.waiting = false;
+    h.inner.state.backlog = 0;
+    for (let i = 0; i < 300 && !h.inner.sent.some((f) => f.type === 'exit'); i++)
+      await new Promise((r) => setTimeout(r, 10));
+    expect(mirrorFrames(h.inner.sent).some((f) => f.type === 'seal')).toBe(true);
   });
 
   it('what the main side holds: the node goes on from there when its file still begins with it', async () => {

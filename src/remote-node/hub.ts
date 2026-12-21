@@ -34,6 +34,14 @@
  * - Every control connection is a new generation. When one ends (closed, replaced, silent, deleted) the generation
  *   moves on: its unused tokens die and its data connections — its turns — are ended at once (well inside the grace
  *   the node gives them; a reconnect revives nothing).
+ * - RN-10b (#1676, A52) — a turn of an agent from `NODE_RESUME_AGENT_VERSION` on gets a resume secret in its
+ *   `open-channel` (kept here as a SHA-256 only) and its data channel is a resumable turn link (`turn-link.ts`): when its
+ *   connection goes (with its generation, or alone) the turn is detached, not ended, for the resume window. The node
+ *   re-attaches it with `resume-turn {sessionKey, turnId, resume}` on its current control connection — looked up in that
+ *   node's own turns only, the secret compared in constant time — and gets `resume-channel` with a new one-time token of
+ *   this generation (the same rules as every channel token), or `resume-refused`. Past the window the turn fails with a
+ *   fixed reason; a deleted node's turns end at once; a `turn-ended` for a detached turn with no resume in flight (an
+ *   agent that came back without it) ends it at once. A data connection still never outlives its generation.
  * - Deleting a node ends its control connection (after `revoked`) and every data connection of it, at once.
  * - Numeric caps (.prd/42 §3): handshakes waiting for auth, unused tokens, data connections and turns not yet
  *   confirmed ended, per node. Over a cap the new thing is refused outright; what already runs is left alone.
@@ -45,7 +53,12 @@
  *   `bye` frame and (for a protocol error) the audit ledger.
  */
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { type FrameChannel, webSocketFrameChannel } from '@soma/remote-node';
+import {
+  type FrameChannel,
+  type WebSocketMessageChannel,
+  webSocketFrameChannel,
+  webSocketMessageChannel,
+} from '@soma/remote-node';
 import {
   agentAtLeast,
   type ControlFrame,
@@ -56,11 +69,14 @@ import {
   NODE_CHECKOUT_AGENT_VERSION,
   NODE_PROCESSES_AGENT_VERSION,
   NODE_READS_AGENT_VERSION,
+  NODE_RESUME_AGENT_VERSION,
   NODE_TURN_AGENT_FLOOR,
   type PathFactsAnswerFrame,
   type PathFactsFailedFrame,
   type ReadFailedFrame,
   type ReadPieceFrame,
+  type ResumeRefusal,
+  type ResumeTurnFrame,
   type TurnEndedFrame,
   type TurnRef,
   type UpdateDeferredFrame,
@@ -69,6 +85,13 @@ import {
 } from '@soma/remote-node/control-frames';
 import { newChallengeNonce, verifyNodeAuth } from '@soma/remote-node/node-auth';
 import { MAX_NODE_READ_ANSWER_BYTES } from '@soma/remote-node/node-read-limits';
+import {
+  createTurnLink,
+  decodeLinkMessage,
+  type LinkMessage,
+  RESUME_WINDOW_MS,
+  type TurnLink,
+} from '@soma/remote-node/turn-link';
 import type { WebSocket } from 'ws';
 import { Logger } from '../logger';
 import type { NodeAgentUpdates, NodeUpdateStatus, OfferCause } from './agent-updates';
@@ -84,6 +107,12 @@ export const PATH_FACTS_TIMEOUT_MS = 25_000;
 export const MAX_PATH_FACTS_PER_NODE = 4;
 /** RN-9 — a `path-facts` question's id: a positive whole number below 2³¹ (the wire's bound). */
 const MAX_PATH_FACTS_ID = 0x7fffffff;
+
+/**
+ * RN-10b (review round 3 of #1679, J3) — how old a node's clock sample may be before a side-effecting call (a pause) is
+ * refused rather than sent with a deadline converted by it (ms): several keep-alive rounds.
+ */
+export const CLOCK_MAX_AGE_MS = 120_000;
 
 /** How long a channel token is good for (ms): the node dials its data connection as soon as it is asked. */
 export const CHANNEL_TOKEN_TTL_MS = 30_000;
@@ -171,6 +200,10 @@ export interface HubTiming {
   readonly readPieceTimeoutMs: number;
   /** RN-9 — a control `path-facts` question's wait for its answer. */
   readonly factsTimeoutMs: number;
+  /** RN-10b — how long a turn whose connection was lost waits to be re-attached. */
+  readonly resumeWindowMs: number;
+  /** RN-10b (J3) — how old a node's clock sample may be for a side-effecting call's deadline. */
+  readonly clockMaxAgeMs: number;
 }
 
 /** The numeric caps (C8): over one, the new thing is refused outright and what already runs is left alone. */
@@ -201,7 +234,25 @@ export interface HubOptions {
   readonly onTurnEnded?: (nodeId: string, sessionKey: string, turnId: string) => void;
   /** RN-10a (#1675) — when to offer a node's agent the served bundle; absent, no node is offered one. */
   readonly updates?: NodeAgentUpdates;
+  /**
+   * RN-10b — a resumable turn's connection was lost (`reconnecting`: the window runs), came back (`resumed`), or the
+   * turn's link is over (`ended` — normally, failed, or abandoned; the turn's own end says how). For the card and the
+   * thread; never a decision.
+   */
+  readonly onTurnLink?: (
+    nodeId: string,
+    sessionKey: string,
+    turnId: string,
+    state: TurnLinkEvent,
+    windowMs: number,
+  ) => void;
 }
+
+/** RN-10b — what {@link HubOptions.onTurnLink} reports. */
+export type TurnLinkEvent = 'reconnecting' | 'resumed' | 'ended';
+
+/** RN-10b — why a detached turn ended when its node reported it over while no resume was in flight. */
+export const TURN_LEFT_BEHIND_REASON = 'the node came back without this turn';
 
 export interface ChannelRequest {
   readonly sessionKey: string;
@@ -217,6 +268,10 @@ export interface ChannelClaim {
   readonly generation: number;
   readonly sessionKey: string;
   readonly turnId: string;
+  /** RN-10b — the SHA-256 of the turn's resume secret: its channel is a resumable turn link. */
+  readonly resumeHash?: Buffer;
+  /** RN-10b — this connection re-attaches the resumable turn of that key (`resume-channel`), not a new turn. */
+  readonly resumeOf?: string;
   /** Settle the `openChannel` promise (the hub's own; routes pass the claim back as is). */
   readonly resolve: (channel: FrameChannel) => void;
   readonly reject: (error: Error) => void;
@@ -296,6 +351,17 @@ interface Control {
   readonly nodeId: string;
   readonly generation: number;
   readonly since: number;
+  /**
+   * RN-10b (H2 · J3) — this host's clock minus the node's: first from its signed login (`auth.ts`), then from each
+   * answer to the keep-alive's clock probe (`time-probe` → `time`, 0.6.0 on). Taken as (when the answer came − its
+   * time): the transit makes it a little high, so a deadline converted with it falls a little early on the node — the
+   * safe side. Used only while fresh ({@link HubTiming.clockMaxAgeMs}).
+   */
+  clockOffsetMs: number;
+  /** When {@link clockOffsetMs} was last measured (this host's clock). */
+  clockSampleAt: number;
+  /** The clock probe in flight, if any: its id. */
+  timeProbe?: number;
   hello?: HelloFrame;
 }
 
@@ -310,6 +376,10 @@ interface PendingChannel {
   readonly timer: ReturnType<typeof setTimeout>;
   readonly resolve: (channel: FrameChannel) => void;
   readonly reject: (error: Error) => void;
+  /** RN-10b — see {@link ChannelClaim.resumeHash}. */
+  readonly resumeHash?: Buffer;
+  /** RN-10b — see {@link ChannelClaim.resumeOf}. */
+  readonly resumeOf?: string;
 }
 
 interface DataConnection {
@@ -317,8 +387,22 @@ interface DataConnection {
   readonly generation: number;
   readonly sessionKey: string;
   readonly turnId: string;
-  readonly channel: FrameChannel;
+  /** End this connection: a plain channel's turn ends with it; a resumable turn's link only detaches. */
+  readonly close: (reason: string) => void;
   readonly socket: WebSocket;
+}
+
+/** RN-10b — a turn whose data channel is a resumable turn link, until that link is finished. */
+interface ResumableTurn {
+  readonly sessionKey: string;
+  readonly turnId: string;
+  readonly link: TurnLink;
+  /** SHA-256 of the turn's resume secret (the secret itself is never kept). */
+  readonly secretHash: Buffer;
+  /** The channel id of the connection it is on now, if any. */
+  current?: string;
+  /** The channel id of a `resume-channel` token out for it, not yet used. */
+  resuming?: string;
 }
 
 /** A turn given to a node, until its end is confirmed and its data connection gone. */
@@ -356,6 +440,8 @@ interface NodeState {
   readonly readQueue: Array<{ readonly read: PendingRead; readonly send: () => void }>;
   /** RN-9 — `path-facts` questions in flight, by id (each tied to the control connection it was sent on). */
   readonly facts: Map<number, PendingFacts>;
+  /** RN-10b — the resumable turns of this node, by `sessionKey\0turnId`, until their link is finished. */
+  readonly resumables: Map<string, ResumableTurn>;
 }
 
 const logger = new Logger('RemoteNodeHub');
@@ -386,6 +472,7 @@ export class RemoteNodeHub {
   private readonly onNodeRevoked?: (nodeId: string) => void;
   private readonly onTurnEnded?: (nodeId: string, sessionKey: string, turnId: string) => void;
   private readonly updates?: NodeAgentUpdates;
+  private readonly onTurnLink?: HubOptions['onTurnLink'];
   private readonly nodes = new Map<string, NodeState>();
   private readonly handshakes = new Set<WebSocket>();
   private closed = false;
@@ -394,6 +481,8 @@ export class RemoteNodeHub {
   readonly maxReadsPerNode: number = MAX_READS_PER_NODE;
   /** RN-9 — the last `path-facts` question id sent (ids are per hub, unique per node while in flight). */
   private factsSeq = 0;
+  /** RN-10b (J3) — the last clock probe id sent. */
+  private timeProbeSeq = 0;
 
   constructor(options: HubOptions) {
     this.registry = options.registry;
@@ -406,6 +495,8 @@ export class RemoteNodeHub {
       readAnswerTimeoutMs: READ_ANSWER_TIMEOUT_MS,
       readPieceTimeoutMs: READ_PIECE_TIMEOUT_MS,
       factsTimeoutMs: PATH_FACTS_TIMEOUT_MS,
+      resumeWindowMs: RESUME_WINDOW_MS,
+      clockMaxAgeMs: CLOCK_MAX_AGE_MS,
       ...options.timing,
     };
     this.limits = {
@@ -420,11 +511,23 @@ export class RemoteNodeHub {
     this.onNodeRevoked = options.onNodeRevoked;
     this.onTurnEnded = options.onTurnEnded;
     this.updates = options.updates;
+    this.onTurnLink = options.onTurnLink;
   }
 
   /** Whether `nodeId` has an authenticated control connection that said hello. */
   isOnline(nodeId: string): boolean {
     return this.nodes.get(nodeId)?.control?.hello !== undefined;
+  }
+
+  /**
+   * RN-10b (H2) — this host's clock minus `nodeId`'s (from its live control connection's login), else undefined: a
+   * deadline for a side-effecting call is sent in the node's own clock.
+   */
+  clockOffsetOf(nodeId: string): number | undefined {
+    const control = this.nodes.get(nodeId)?.control;
+    // J3 — no fresh sample (a node that stopped answering the probe): no offset; a side-effecting call is not sent.
+    if (!control || this.now() - control.clockSampleAt > this.timing.clockMaxAgeMs) return undefined;
+    return control.clockOffsetMs;
   }
 
   /** RN-8 (#1539) — the agent version `nodeId`'s live control connection said in its hello, else undefined. */
@@ -459,7 +562,8 @@ export class RemoteNodeHub {
 
   /**
    * RN-10a — offer `nodeId`'s agent the served bundle if it is due (`agent-updates.ts`): online with a hello, and idle —
-   * no channel asked for, claimed or open, and no turn whose end it has not confirmed. `cause`: a hello, the end of one
+   * no channel asked for, claimed or open, no turn whose end it has not confirmed, and (RN-10b) no turn link not yet
+   * done (a turn waiting for its connection to come back, or one whose last frames are still on their way). `cause`: a hello, the end of one
    * of its turns, or a keep-alive round (only the rounds wait out a deferral). Never throws.
    */
   private considerUpdate(nodeId: string, cause: OfferCause): void {
@@ -471,6 +575,7 @@ export class RemoteNodeHub {
       state.pending.size === 0 &&
       state.claimed.size === 0 &&
       state.data.size === 0 &&
+      state.resumables.size === 0 &&
       ![...state.turns.values()].some((turn) => !turn.confirmed);
     try {
       const offer = this.updates.offer(nodeId, control.hello.agentVersion, idle, cause);
@@ -686,7 +791,14 @@ export class RemoteNodeHub {
       // A node's second connection ends the first (its generation ends with it).
       if (state.control) this.endControl(state, 'replaced by a newer connection', { close: 'replaced' });
       state.generation += 1;
-      control = { socket, nodeId: node.id, generation: state.generation, since: this.now() };
+      control = {
+        socket,
+        nodeId: node.id,
+        generation: state.generation,
+        since: this.now(),
+        clockOffsetMs: this.now() - frame.ts,
+        clockSampleAt: this.now(),
+      };
       state.control = control;
       state.lastHeard = this.now();
       this.handshakes.delete(socket);
@@ -760,6 +872,19 @@ export class RemoteNodeHub {
           if (phase !== 'online' || !control) return refuse('protocol', `protocol: ${frame.type} before hello`);
           this.updateAnswered(control.nodeId, frame);
           return;
+        case 'time':
+          if (phase !== 'online' || !control) return refuse('protocol', 'protocol: time before hello');
+          // J3 — the answer to this connection's last probe only (an old one says nothing about now).
+          if (control.timeProbe === frame.id) {
+            control.timeProbe = undefined;
+            control.clockOffsetMs = this.now() - frame.ts;
+            control.clockSampleAt = this.now();
+          }
+          return;
+        case 'resume-turn':
+          if (phase !== 'online' || !control) return refuse('protocol', 'protocol: resume-turn before hello');
+          this.resumeTurn(control, frame, send, remote);
+          return;
         case 'bye': {
           phase = 'done';
           // The node is leaving: its generation ends now, not when the close handshake finishes.
@@ -797,7 +922,15 @@ export class RemoteNodeHub {
       this.endControl(state, 'no answer from the node', { close: 'silent' });
       return;
     }
-    if (control.socket.readyState === control.socket.OPEN) control.socket.send(encodeControlFrame({ type: 'ping' }));
+    if (control.socket.readyState === control.socket.OPEN) {
+      control.socket.send(encodeControlFrame({ type: 'ping' }));
+      // RN-10b (J3) — the node's clock, asked again each round (a clock corrected mid-connection is followed).
+      if (control.hello && agentAtLeast(control.hello.agentVersion, NODE_RESUME_AGENT_VERSION)) {
+        this.timeProbeSeq = this.timeProbeSeq >= MAX_PATH_FACTS_ID ? 1 : this.timeProbeSeq + 1;
+        control.timeProbe = this.timeProbeSeq;
+        control.socket.send(encodeControlFrame({ type: 'time-probe', id: this.timeProbeSeq }));
+      }
+    }
     // RN-10a — a deferral's or a failure's wait may have run out, or a turn ended without a signal this side saw.
     this.considerUpdate(control.nodeId, 'tick');
   }
@@ -840,7 +973,8 @@ export class RemoteNodeHub {
     }
     for (const pending of [...state.pending.values()]) this.dropPending(state, pending, reason);
     for (const claim of [...state.claimed.values()]) this.abandonClaim(claim, reason);
-    for (const data of [...state.data.values()]) data.channel.close(reason);
+    // A plain channel's turn ends with it; a resumable turn's link only detaches (the window starts).
+    for (const data of [...state.data.values()]) data.close(reason);
     // RN-9 — the questions asked on that connection have no answer to wait for any more.
     for (const pending of [...state.facts.values()]) {
       if (pending.control === control) {
@@ -1056,11 +1190,14 @@ export class RemoteNodeHub {
     if (this.updates?.statusOf(nodeId)?.phase === 'updating') {
       return Promise.reject(new HubRefusedError(`node ${nodeId} is updating its agent`, { offline: true }));
     }
-    if (state.pending.size >= this.limits.maxPendingChannelsPerNode) {
+    // RN-10b (review round 1 of #1679, G2) — re-attach tokens are not new turns: at most one per resumable turn (which
+    // holds its own place), never counted here — and they do not crowd out new turns either.
+    if (this.newTurnTokens(state) >= this.limits.maxPendingChannelsPerNode) {
       return Promise.reject(new HubRefusedError(`node ${nodeId} has too many unused channel tokens`));
     }
-    // Upgrades that spent their token but have not attached yet hold a place too.
-    if (state.data.size + state.claimed.size >= this.limits.maxDataChannelsPerNode) {
+    // Upgrades that spent their token but have not attached yet hold a place too — and (RN-10b) turns waiting for
+    // their connection to come back.
+    if (this.runningChannels(state) >= this.limits.maxDataChannelsPerNode) {
       return Promise.reject(new HubRefusedError(`node ${nodeId} runs too many turns at once`));
     }
     // Bounded at admission, never by dropping: a session with this many turns not confirmed ended takes no new one.
@@ -1079,6 +1216,10 @@ export class RemoteNodeHub {
     }
     const channelId = `ch_${randomBytes(12).toString('hex')}`;
     const token = randomBytes(32).toString('base64url');
+    // RN-10b — an agent that resumes gets the turn's secret (only once, here); this side keeps its hash.
+    const resume = agentAtLeast(control.hello.agentVersion, NODE_RESUME_AGENT_VERSION)
+      ? randomBytes(32).toString('base64url')
+      : undefined;
     return new Promise<FrameChannel>((resolve, reject) => {
       const timer = setTimeout(() => {
         const pending = state.pending.get(channelId);
@@ -1096,6 +1237,7 @@ export class RemoteNodeHub {
         timer,
         resolve,
         reject,
+        ...(resume ? { resumeHash: hashToken(resume) } : {}),
       });
       this.rememberTurn(state, request.sessionKey, request.turnId);
       control.socket.send(
@@ -1107,6 +1249,7 @@ export class RemoteNodeHub {
           cliVersion: request.cliVersion,
           sessionKey: request.sessionKey,
           turnId: request.turnId,
+          ...(resume ? { resume } : {}),
         }),
       );
     });
@@ -1136,9 +1279,11 @@ export class RemoteNodeHub {
     else if (pending.generation !== state.generation || control?.generation !== pending.generation) {
       refusal = 'stale-generation';
     } else if (!control?.hello || control.socket.readyState !== control.socket.OPEN) refusal = 'node-offline';
-    else if (state.data.size + state.claimed.size >= this.limits.maxDataChannelsPerNode) refusal = 'too-many';
+    // A re-attach takes no new place: its turn holds one already.
+    else if (!pending.resumeOf && this.runningChannels(state) >= this.limits.maxDataChannelsPerNode)
+      refusal = 'too-many';
     if (refusal) {
-      this.forgetTurn(state, pending.sessionKey, pending.turnId);
+      this.unclaimed(state, pending);
       pending.reject(new HubRefusedError(`data connection for ${channelId} refused: ${refusal}`));
       return { refused: refusal };
     }
@@ -1148,6 +1293,8 @@ export class RemoteNodeHub {
       generation: pending.generation,
       sessionKey: pending.sessionKey,
       turnId: pending.turnId,
+      ...(pending.resumeHash ? { resumeHash: pending.resumeHash } : {}),
+      ...(pending.resumeOf ? { resumeOf: pending.resumeOf } : {}),
       resolve: pending.resolve,
       reject: pending.reject,
     };
@@ -1161,17 +1308,61 @@ export class RemoteNodeHub {
     if (state?.claimed.get(claim.channelId) !== claim) return;
     state.claimed.delete(claim.channelId);
     // No data connection, so no spawn reached the node: nothing of the turn ran there.
-    this.forgetTurn(state, claim.sessionKey, claim.turnId);
+    this.unclaimed(state, claim);
     claim.reject(new HubRefusedError(`data connection for ${claim.channelId} not attached: ${reason}`));
+  }
+
+  /**
+   * A channel token that never became a connection (refused, unused, its upgrade failed): a new turn's channel leaves
+   * the turn (nothing of it ran); a re-attach (RN-10b) only stops being in flight — the turn stays detached.
+   */
+  private unclaimed(
+    state: NodeState,
+    pending: {
+      readonly channelId: string;
+      readonly sessionKey: string;
+      readonly turnId: string;
+      readonly resumeOf?: string;
+    },
+  ): void {
+    if (pending.resumeOf === undefined) {
+      this.forgetTurn(state, pending.sessionKey, pending.turnId);
+      return;
+    }
+    const entry = state.resumables.get(pending.resumeOf);
+    if (entry?.resuming === pending.channelId) entry.resuming = undefined;
+  }
+
+  /** Unused channel tokens for new turns (re-attach tokens, one per resumable turn at most, are not counted — G2). */
+  private newTurnTokens(state: NodeState): number {
+    let count = 0;
+    for (const pending of state.pending.values()) if (pending.resumeOf === undefined) count += 1;
+    return count;
+  }
+
+  /** Data connections a node holds a place for: attached, claimed, and (RN-10b) resumable turns detached from theirs. */
+  private runningChannels(state: NodeState): number {
+    let detached = 0;
+    for (const entry of state.resumables.values()) if (entry.current === undefined) detached += 1;
+    return state.data.size + state.claimed.size + detached;
   }
 
   /** The upgraded data connection a claim admitted: becomes the turn's channel. */
   attachChannel(claim: ChannelClaim, socket: WebSocket): void {
     const state = this.stateOf(claim.nodeId);
-    const channel = webSocketFrameChannel(socket);
     const stillClaimed = state.claimed.get(claim.channelId) === claim;
     state.claimed.delete(claim.channelId);
-    if (!stillClaimed || state.generation !== claim.generation || !state.control) {
+    const stale = !stillClaimed || state.generation !== claim.generation || !state.control;
+    if (claim.resumeOf !== undefined) {
+      this.reattach(state, claim, socket, stale);
+      return;
+    }
+    if (claim.resumeHash !== undefined && !stale) {
+      this.attachResumable(state, claim, socket);
+      return;
+    }
+    const channel = webSocketFrameChannel(socket);
+    if (stale) {
       // The generation ended between the claim and the upgrade: the turn is over before anything of it ran.
       channel.close('the control connection that asked for this channel is gone');
       if (stillClaimed) this.forgetTurn(state, claim.sessionKey, claim.turnId);
@@ -1183,7 +1374,7 @@ export class RemoteNodeHub {
       generation: claim.generation,
       sessionKey: claim.sessionKey,
       turnId: claim.turnId,
-      channel,
+      close: (reason) => channel.close(reason),
       socket,
     });
     const turn = this.rememberTurn(state, claim.sessionKey, claim.turnId, { attempt: false });
@@ -1207,11 +1398,168 @@ export class RemoteNodeHub {
     claim.resolve(channel);
   }
 
+  /**
+   * RN-10b — the first connection of a resumable turn: the turn's channel is a turn link over it (resolved to the
+   * turn now), kept here until the link is finished so the node can re-attach it.
+   */
+  private attachResumable(state: NodeState, claim: ChannelClaim, socket: WebSocket): void {
+    const connection = webSocketMessageChannel(socket, decodeLinkMessage);
+    const key = turnKey(claim.sessionKey, claim.turnId);
+    // One link per turn: an earlier one of the same turn (a second channel asked for it) is over.
+    state.resumables.get(key)?.link.abandon('replaced by a new channel for the same turn');
+    const link = createTurnLink({ windowMs: this.timing.resumeWindowMs });
+    const entry: ResumableTurn = {
+      sessionKey: claim.sessionKey,
+      turnId: claim.turnId,
+      link,
+      secretHash: claim.resumeHash as Buffer,
+    };
+    state.resumables.set(key, entry);
+    const turn = this.rememberTurn(state, claim.sessionKey, claim.turnId, { attempt: false });
+    // The turn holds its place for the link's whole life, across its connections.
+    turn.attached += 1;
+    link.onState((linkState, reason) => {
+      if (linkState === 'detached') {
+        logger.info('A node turn’s connection was lost; waiting for it to come back', {
+          nodeId: claim.nodeId,
+          sessionKey: claim.sessionKey,
+          reason,
+        });
+        this.tellTurnLink(claim.nodeId, entry, 'reconnecting');
+      } else if (linkState === 'attached' && entry.current !== claim.channelId) {
+        logger.info('A node turn’s connection came back', { nodeId: claim.nodeId, sessionKey: claim.sessionKey });
+        this.tellTurnLink(claim.nodeId, entry, 'resumed');
+      } else if (linkState === 'finished') {
+        if (state.resumables.get(key) === entry) state.resumables.delete(key);
+        turn.attached -= 1;
+        if (turn.confirmed && turn.attached <= 0 && state.turns.get(key) === turn) state.turns.delete(key);
+        this.tellTurnLink(claim.nodeId, entry, 'ended');
+        // RN-10a × RN-10b — a resumable turn is over when its link is: a deferred update may go now.
+        this.considerUpdate(claim.nodeId, 'turn-ended');
+      }
+    });
+    link.onFrame((frame) => {
+      if (frame.type === 'exit' && frame.cleared === true) {
+        this.confirmTurn(state, claim.nodeId, claim.sessionKey, claim.turnId);
+      }
+    });
+    this.carry(state, entry, claim, socket, connection);
+    claim.resolve(link);
+  }
+
+  /** RN-10b — a `resume-channel` connection: the turn's link goes on over it (the resume exchange first). */
+  private reattach(state: NodeState, claim: ChannelClaim, socket: WebSocket, stale: boolean): void {
+    const connection = webSocketMessageChannel(socket, decodeLinkMessage);
+    const entry = state.resumables.get(claim.resumeOf as string);
+    if (entry?.resuming === claim.channelId) entry.resuming = undefined;
+    if (stale || !entry || entry.link.state === 'finished') {
+      connection.close('this turn can no longer be re-attached');
+      return;
+    }
+    this.audit({ action: 'turn.resume', nodeId: claim.nodeId, session: claim.sessionKey });
+    this.carry(state, entry, claim, socket, connection);
+  }
+
+  /** RN-10b — put `entry`'s link on this connection (counted as one of the node's data connections while open). */
+  private carry(
+    state: NodeState,
+    entry: ResumableTurn,
+    claim: ChannelClaim,
+    socket: WebSocket,
+    connection: WebSocketMessageChannel<LinkMessage>,
+  ): void {
+    state.data.set(claim.channelId, {
+      channelId: claim.channelId,
+      generation: claim.generation,
+      sessionKey: claim.sessionKey,
+      turnId: claim.turnId,
+      close: (reason) => connection.close(reason),
+      socket,
+    });
+    connection.onClose(() => {
+      state.data.delete(claim.channelId);
+      if (entry.current === claim.channelId) entry.current = undefined;
+    });
+    entry.current = claim.channelId;
+    entry.link.attach(connection);
+  }
+
+  private tellTurnLink(nodeId: string, entry: ResumableTurn, event: TurnLinkEvent): void {
+    try {
+      this.onTurnLink?.(nodeId, entry.sessionKey, entry.turnId, event, this.timing.resumeWindowMs);
+    } catch (error) {
+      logger.warn('Reporting a node turn’s connection state failed', { nodeId, error: (error as Error)?.name });
+    }
+  }
+
+  /**
+   * RN-10b — the node asks to re-attach a turn whose connection it lost. Only a turn this node holds as resumable, with
+   * that turn's secret, gets a new one-time channel token of this generation; anything else is refused with a code.
+   * A connection this side still holds for the turn goes first (the node says it is gone).
+   */
+  private resumeTurn(
+    control: Control,
+    frame: ResumeTurnFrame,
+    send: (frame: ControlFrame) => void,
+    remote: string,
+  ): void {
+    const state = this.stateOf(control.nodeId);
+    const entry = state.resumables.get(turnKey(frame.sessionKey, frame.turnId));
+    const refuseResume = (reason: ResumeRefusal) => {
+      this.audit({
+        action: 'turn.resume-refused',
+        nodeId: control.nodeId,
+        session: frame.sessionKey,
+        reason,
+        ...(remote ? { remote } : {}),
+      });
+      send({ type: 'resume-refused', sessionKey: frame.sessionKey, turnId: frame.turnId, reason });
+    };
+    if (!entry || entry.link.state === 'finished') {
+      refuseResume('unknown-turn');
+      return;
+    }
+    if (!timingSafeEqual(hashToken(frame.resume), entry.secretHash)) {
+      refuseResume('bad-secret');
+      return;
+    }
+    // One re-attach at a time: an earlier token not yet used is dropped first.
+    if (entry.resuming !== undefined) {
+      const earlier = state.pending.get(entry.resuming);
+      if (earlier) this.dropPending(state, earlier, 'a newer re-attach of the same turn');
+      entry.resuming = undefined;
+    }
+    if (entry.current !== undefined) state.data.get(entry.current)?.close('the node is re-attaching this turn');
+    const channelId = `ch_${randomBytes(12).toString('hex')}`;
+    const token = randomBytes(32).toString('base64url');
+    const timer = setTimeout(() => {
+      const pending = state.pending.get(channelId);
+      if (pending) this.dropPending(state, pending, 'channel token expired unused');
+    }, this.timing.channelTokenTtlMs);
+    timer.unref?.();
+    state.pending.set(channelId, {
+      channelId,
+      nodeId: control.nodeId,
+      generation: control.generation,
+      sessionKey: frame.sessionKey,
+      turnId: frame.turnId,
+      tokenHash: hashToken(token),
+      expiresAt: this.now() + this.timing.channelTokenTtlMs,
+      timer,
+      // Nothing waits on a re-attach's token: the turn's channel was handed over at its first connection.
+      resolve: () => undefined,
+      reject: () => undefined,
+      resumeOf: turnKey(frame.sessionKey, frame.turnId),
+    });
+    entry.resuming = channelId;
+    send({ type: 'resume-channel', sessionKey: frame.sessionKey, turnId: frame.turnId, channelId, token });
+  }
+
   private dropPending(state: NodeState, pending: PendingChannel, reason: string): void {
     state.pending.delete(pending.channelId);
     clearTimeout(pending.timer);
     // The token was never used: the node never had this turn's data connection, so nothing of it ran there.
-    this.forgetTurn(state, pending.sessionKey, pending.turnId);
+    this.unclaimed(state, pending);
     pending.reject(new HubRefusedError(`channel ${pending.channelId} not opened: ${reason}`));
   }
 
@@ -1226,6 +1574,12 @@ export class RemoteNodeHub {
   private turnEnded(nodeId: string, frame: TurnEndedFrame): void {
     const state = this.stateOf(nodeId);
     const key = turnKey(frame.sessionKey, frame.turnId);
+    // RN-10b — the node says the turn is over while its link waits for a connection no one is bringing back (no
+    // re-attach in flight — an agent keeps its own report until its link is done): it ends now, not at the window.
+    const resumable = state.resumables.get(key);
+    if (resumable && resumable.current === undefined && resumable.resuming === undefined) {
+      resumable.link.abandon(TURN_LEFT_BEHIND_REASON);
+    }
     const turn = state.turns.get(key);
     if (!turn || turn.confirmed) {
       // Routine since every turn's final result comes as `turn-ended` too (RN-2a round 3): a repeat of an end already
@@ -1358,7 +1712,9 @@ export class RemoteNodeHub {
     const state = this.nodes.get(nodeId);
     if (!state) return;
     this.endControl(state, 'node revoked', { revoked: true, close: 'revoked' });
-    for (const data of [...state.data.values()]) data.channel.close('node revoked');
+    for (const data of [...state.data.values()]) data.close('node revoked');
+    // RN-10b — no window for a deleted node: its detached turns end now, and none can be re-attached.
+    for (const entry of [...state.resumables.values()]) entry.link.abandon('node revoked');
   }
 
   /**
@@ -1372,6 +1728,7 @@ export class RemoteNodeHub {
       if (state.control) sockets.push(state.control.socket);
       for (const data of state.data.values()) sockets.push(data.socket);
       this.endControl(state, 'main host stopping', { close: 'stopping', code: 1001 });
+      for (const entry of [...state.resumables.values()]) entry.link.abandon('main host stopping');
     }
     const cut = (socket: WebSocket) => {
       try {
@@ -1403,6 +1760,7 @@ export class RemoteNodeHub {
         reads: new Map(),
         readQueue: [],
         facts: new Map(),
+        resumables: new Map(),
       };
       this.nodes.set(nodeId, state);
     }

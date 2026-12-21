@@ -67,8 +67,12 @@ export interface RemoteNodeRouteDeps {
   readonly runLocation?: RunLocationDefaults;
 }
 
-/** The longest data frame the main side takes from a node (an RN-1 frame carries at most 64 KiB of data). */
-const DATA_MAX_PAYLOAD = 1024 * 1024;
+/**
+ * The longest data message the main side takes from a node: the same 16 MiB the node takes (.prd/42 §3 C8) — a relayed
+ * MCP message is up to 4 MiB before its JSON escaping (RN-10b, review round 1 of #1679, G1: a message one side cannot
+ * take fails the turn; it must not be one the other side may send).
+ */
+const DATA_MAX_PAYLOAD = 16 * 1024 * 1024;
 const REGISTER_BODY_LIMIT = 16 * 1024;
 const DEFAULT_REGISTER_LIMIT = { max: 10, windowMs: 10 * 60 * 1000 };
 const MAX_NAME = 64;

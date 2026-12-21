@@ -55,7 +55,14 @@ export type RemoteNodeAuditAction =
    * · failed (`reason` is the fixed code — the node's `UPDATE_FAILURE_REASONS`, or the main side's `no-answer` ·
    * `not-updated`).
    */
-  | 'node.update';
+  | 'node.update'
+  /** RN-10b (#1676) — node `nodeId` re-attached its turn in `session` after a connection drop (a new connection in). */
+  | 'turn.resume'
+  /**
+   * RN-10b — node `nodeId` asked to re-attach a turn in `session` and was refused: `reason` is the fixed code
+   * (unknown-turn · bad-secret · busy). Never the secret.
+   */
+  | 'turn.resume-refused';
 
 export interface RemoteNodeAuditRecord {
   action: RemoteNodeAuditAction;

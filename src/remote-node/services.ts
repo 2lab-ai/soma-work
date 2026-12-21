@@ -23,7 +23,7 @@ import { getClaudeChildProcessRegistry } from '../agent-runtime/claude-child-pro
 import type { NodeTurnsPort } from '../agent-runtime/node-placement';
 import { DATA_DIR } from '../env-paths';
 import { Logger } from '../logger';
-import { notifyNodeOwner } from '../remote-node-dispatch';
+import { noteNodeTurnLink, notifyNodeOwner } from '../remote-node-dispatch';
 import type { NodeCheckouts, UserNodeDirectory } from '../remote-node-placement';
 import { isNodeDispatchOn } from '../remote-nodes-config';
 import { defaultAgentBundlePath, readAgentBundle } from './agent-bundle';
@@ -104,6 +104,8 @@ export interface RemoteNodeServicesOptions {
   readonly gitAuthority?: GitTokenAuthority;
   /** The models a node turn may call besides its own (default: the model catalog). */
   readonly llmModels?: () => readonly string[];
+  /** How long the main side waits for a node's answer to its own `rpc` calls (tests; default 60 s). */
+  readonly nodeRpcTimeoutMs?: number;
   /** #1534 (V5.6) — tell a node's owner of a turn someone else started (default: the daemon's, `notifyNodeOwner`). */
   readonly notifyOwner?: (notice: NodeTurnNotice) => Promise<void>;
   /**
@@ -173,6 +175,9 @@ export function createRemoteNodeServices(options: RemoteNodeServicesOptions): Re
     onNodeRevoked: (nodeId) => turnTokens.revokeNode(nodeId),
     // The node's control `turn-ended` is the turn's first end signal when its data connection outlives it.
     onTurnEnded: (nodeId, sessionKey, turnId) => nodeTurns.endTurn({ nodeId, sessionKey, turnId }),
+    // RN-10b (#1676) — a node turn's connection dropped or came back: the card and the thread show it (the daemon
+    // installs who, only with dispatch on).
+    onTurnLink: (_nodeId, sessionKey, _turnId, event, windowMs) => noteNodeTurnLink(sessionKey, event, windowMs),
   });
   // RN-8 — only with both switches on, loaded lazily (golden: `services.node-mirror.test.ts`).
   let mirror: ConversationMirror | undefined;
@@ -192,6 +197,7 @@ export function createRemoteNodeServices(options: RemoteNodeServicesOptions): Re
     tokens: turnTokens,
     git: gitCredentials,
     ...(options.llmModels ? { models: options.llmModels } : {}),
+    ...(options.nodeRpcTimeoutMs !== undefined ? { rpcTimeoutMs: options.nodeRpcTimeoutMs } : {}),
     notifyOwner: options.notifyOwner ?? notifyNodeOwner,
     // #1534 — every node turn on the record before it starts: who spoke, on whose node. Not written: not started.
     record: (turn) => {

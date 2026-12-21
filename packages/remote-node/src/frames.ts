@@ -777,6 +777,14 @@ export function decodeFrame(text: string): Frame {
   } catch {
     throw new FrameProtocolError('not JSON');
   }
+  return decodeFrameValue(parsed);
+}
+
+/**
+ * RN-10b (#1676) — {@link decodeFrame} of a value already parsed (the resumable turn link parses each message once and
+ * takes its own `seq` off before the frame is checked).
+ */
+export function decodeFrameValue(parsed: unknown): Frame {
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed))
     throw new FrameProtocolError('not an object');
   const value = parsed as Fields;

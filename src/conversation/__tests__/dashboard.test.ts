@@ -344,6 +344,32 @@ describe('Dashboard API', () => {
     expect(session.tokenUsage.contextUsagePercent).toBe(40); // 80000/200000 * 100
   });
 
+  it('RN-10b — a node card whose turn is reconnecting to its node carries nodeReconnecting {since}, then not', async () => {
+    const dashboard = await import('../dashboard');
+    const sessions = new Map<string, any>();
+    sessions.set('C1676:t1', {
+      sessionId: 's1',
+      title: 'Node card',
+      ownerId: 'U1',
+      ownerName: 'Alice',
+      channelId: 'C1676',
+      threadTs: 't1',
+      activityState: 'working',
+      state: 'MAIN',
+      lastActivity: new Date(),
+    });
+    setDashboardSessionAccessor(() => sessions);
+    const read = async () => {
+      const res = await injectWebServer({ method: 'GET', url: '/api/dashboard/sessions', headers: AUTH_HEADER });
+      return JSON.parse(res.body).board.working[0];
+    };
+    expect((await read()).nodeReconnecting).toBeUndefined();
+    dashboard.setDashboardNodeReconnecting('C1676:t1', true, () => undefined);
+    expect((await read()).nodeReconnecting).toEqual({ since: expect.any(Number) });
+    dashboard.setDashboardNodeReconnecting('C1676:t1', false, () => undefined);
+    expect((await read()).nodeReconnecting).toBeUndefined();
+  });
+
   it('should expose summaryTitle on kanban sessions when session has one (#708)', async () => {
     // #708: the initial /sessions payload must carry summaryTitle so a
     // full-page refresh renders the same headline as the live

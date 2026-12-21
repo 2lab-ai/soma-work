@@ -110,6 +110,7 @@ import {
   setDashboardMultiChoiceAnswerHandler,
   setDashboardNewTaskProvider,
   setDashboardNodeProcessSource,
+  setDashboardNodeReconnecting,
   setDashboardPermissionAnswerHandler,
   setDashboardProcessSource,
   setDashboardRollbackHandler,
@@ -213,7 +214,12 @@ import { taskBaseDirs } from './process-monitor/stray-scan';
 import { setActiveWorkerNicknames, WorkerNicknames } from './process-monitor/worker-nicknames';
 import { getProjectMemoryStore, normalizeProjectSlug } from './project-memory-store';
 import { getVersionInfo, notifyRelease } from './release-notifier';
-import { nodeOwnerNoticeText, setNodeOwnerNotifier } from './remote-node-dispatch';
+import {
+  nodeOwnerNoticeText,
+  nodeTurnLinkText,
+  setNodeOwnerNotifier,
+  setNodeTurnLinkListener,
+} from './remote-node-dispatch';
 import { sweepNodeGitTokensAtStart } from './remote-node-git-sweep';
 import {
   createNodeRunPlanner,
@@ -2928,6 +2934,24 @@ async function start() {
           error: (error as Error)?.message ?? String(error),
         });
       }
+    }
+    // RN-10b (#1676) — a node card's turn whose connection to its node dropped: the card says 노드 재연결 중… while the
+    // resume window runs, and the thread hears it once each way. Off: no listener, nothing changes.
+    if (isNodeDispatchOn()) {
+      const slackApi = slackHandler.getSlackApi();
+      setNodeTurnLinkListener((sessionKey, event, windowMs) => {
+        setDashboardNodeReconnecting(sessionKey, event === 'reconnecting');
+        if (event === 'ended') return;
+        const session = claudeHandler.getSessionRegistry().getSessionByKey(sessionKey);
+        if (!session?.channelId) return;
+        void slackApi
+          .postSystemMessage(session.channelId, nodeTurnLinkText(event, windowMs), {
+            threadTs: session.threadTs,
+          })
+          .catch((error: unknown) =>
+            logger.warn('A node reconnect notice could not be posted', { error: (error as Error)?.name }),
+          );
+      });
     }
     // #1535 (RN-3) — the user's own placements, only with both remote-node switches on: 내 맥에서 실행, the default
     // run location, personal-node cards outside the task-queue limit (D5). Off: no planner, nothing changes.

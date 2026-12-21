@@ -221,7 +221,10 @@ export function createTurnProcessHost(
     for (const [pid, who] of identities(missing)) if (who === 'gone' || who === 'other') paused.delete(pid);
   };
 
+  /** RN-10b (H2) — the caller gave up by now (its deadline, in this node's clock): nothing may be signalled for it. */
+  const expired = (call: ProcessControlCall) => call.deadline !== undefined && now() > call.deadline;
   const control = async (call: ProcessControlCall): Promise<ProcessControlResult> => {
+    if (expired(call)) return { ok: false, reason: 'expired' };
     if (platform === 'win32') return { ok: false, reason: 'unsupported' };
     if (call.action === 'pause' && ended) return { ok: false, reason: 'not-found' };
     const before = await sample();
@@ -232,6 +235,8 @@ export function createTurnProcessHost(
     if (proc.startToken !== call.startToken) return { ok: false, reason: 'stale' };
     // RN-1's identity, read right before the signal (synchronous: nothing runs between it and the signal).
     if (!same(call.pid, call.startToken)) return { ok: false, reason: alive(call.pid) ? 'stale' : 'not-found' };
+    // Again right before the signal: the sample took its time.
+    if (expired(call)) return { ok: false, reason: 'expired' };
     try {
       kill(call.pid, call.action === 'pause' ? 'SIGSTOP' : 'SIGCONT');
     } catch (error) {

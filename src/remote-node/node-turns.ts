@@ -48,7 +48,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
 import type { FrameChannel } from '@soma/remote-node/channel';
-import { agentAtLeast, NODE_MIRROR_AGENT_VERSION } from '@soma/remote-node/control-frames';
+import { agentAtLeast, NODE_MIRROR_AGENT_VERSION, NODE_RESUME_AGENT_VERSION } from '@soma/remote-node/control-frames';
 import {
   isNodeCheckout,
   isNodeRelativePath,
@@ -96,6 +96,12 @@ import { createNodeWorkspace, type PathFactsCall } from './workspace-host';
 
 /** How long the main side waits for the node's answer to one of its own `rpc` calls (a file piece). */
 export const NODE_RPC_TIMEOUT_MS = 60_000;
+/**
+ * RN-10b (review round 3 of #1679, J2) — how long a pause or a resume (`process-control`) waits for the node, and so the
+ * deadline the node enforces for it: under the dashboard's own give-up (its `PROCS_CONTROL_TIMEOUT_MS`, 15 s), so the
+ * node never signals after the person was shown the failure.
+ */
+export const NODE_PROCESS_CONTROL_TIMEOUT_MS = 10_000;
 
 function stringValues(value: unknown): Record<string, string> {
   return Object.fromEntries(
@@ -259,6 +265,8 @@ export interface NodeTurnsOptions {
     worksInCheckouts?(nodeId: string): boolean;
     /** RN-9 — the node's control connection is up (absent: taken as up). */
     isOnline?(nodeId: string): boolean;
+    /** RN-10b (H2) — this host's clock minus the node's (absent or unknown: no side-effecting call goes to a 0.6.0 node). */
+    clockOffsetOf?(nodeId: string): number | undefined;
   };
   /** #1533 — the node's registry row (`RemoteNodeRegistry.get`): a node not there, or deleted, runs no turn. */
   readonly nodes: (nodeId: string) => NodeRow | undefined;
@@ -271,6 +279,8 @@ export interface NodeTurnsOptions {
   /** The models a node turn may call besides its own (default: the model catalog). */
   readonly models?: () => readonly string[];
   readonly fetch?: typeof fetch;
+  /** How long a call this side makes to the node waits for its answer (default {@link NODE_RPC_TIMEOUT_MS}). */
+  readonly rpcTimeoutMs?: number;
   /** #1532 — how a relay starts its real server, given the turn's main env (default: the MCP SDK's client). */
   readonly connectRelay?: (mainEnv: Readonly<Record<string, string | undefined>>) => ConnectRelayedServer;
   /**
@@ -689,13 +699,34 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
               timer: NodeJS.Timeout;
             }
           >();
+          const rpcTimeoutMs = options.rpcTimeoutMs ?? NODE_RPC_TIMEOUT_MS;
           const callNode = (method: RpcMethod, params: Record<string, string>) =>
             new Promise<Readonly<Record<string, string>>>((resolve, reject) => {
+              // J2 — a pause waits (and may run) only as long as whoever asked for it waits.
+              const timeoutMs =
+                method === 'process-control' ? Math.min(rpcTimeoutMs, NODE_PROCESS_CONTROL_TIMEOUT_MS) : rpcTimeoutMs;
+              // RN-10b (review round 2 of #1679, H2) — a side-effecting call carries when this side gives up, in the
+              // node's own clock: delayed past it (a connection that dropped and came back), the node refuses it.
+              if (
+                method === 'process-control' &&
+                agentAtLeast(options.agentVersion?.(placement.nodeId) ?? '', NODE_RESUME_AGENT_VERSION)
+              ) {
+                const offset = options.hub.clockOffsetOf?.(placement.nodeId);
+                if (offset === undefined) {
+                  // J3 — no fresh measure of the node's clock: the deadline could not be trusted, so nothing is sent.
+                  reject(new Error('the node’s clock is not known right now; the pause was not sent'));
+                  return;
+                }
+                params = { ...params, deadline: String(Math.floor(Date.now() + timeoutMs - offset)) };
+              }
               const id = ++nextCallId;
               const timer = setTimeout(() => {
                 calls.delete(id);
+                // RN-10b (review round 1 of #1679, G6) — given up on here (a pause the person was told failed): a replay
+                // after a reconnect must not make it there.
+                split.withdraw('rpc', id, ['call']);
                 reject(new Error('the node did not answer in time'));
-              }, NODE_RPC_TIMEOUT_MS);
+              }, timeoutMs);
               timer.unref?.();
               calls.set(id, { resolve, reject, timer });
               const token = turnTokens.get(turnId) ?? '';

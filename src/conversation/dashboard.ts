@@ -581,6 +581,11 @@ export interface KanbanSession {
    */
   queueWait?: HostWait;
   /**
+   * RN-10b (#1676) — a node card whose turn lost its connection to the node and waits, inside the resume window, for it
+   * to come back (since when): the card says 노드 재연결 중…. Absent otherwise.
+   */
+  nodeReconnecting?: { since: number };
+  /**
    * The per-user task queue: this thread's request waits for its owner to have a free slot (or it was stopped so
    * another of theirs could go first — `resume`). The board puts it in 응답 필요, under 대기큐. Absent otherwise.
    */
@@ -1535,6 +1540,24 @@ export function setDashboardProcessSource(
  * RN-6 — wire the node cards' process source. Every round pushes the node cards whose badge changed, and once more a
  * card whose turn ended (its badge goes away) — the same per-viewer single-card push as the monitor's.
  */
+/** RN-10b — the node cards whose turn is reconnecting to its node now, with since when (ms). */
+const _nodeReconnecting = new Map<string, number>();
+
+/**
+ * RN-10b (#1676) — a node card's turn lost its connection to the node (`on`), or it came back or ended: the card says
+ * 노드 재연결 중… while it is on. Installed by the daemon only with both remote-node switches on.
+ */
+export function setDashboardNodeReconnecting(
+  sessionKey: string,
+  on: boolean,
+  pushCard: (sessionKey: string) => void = scheduleLiveSessionUpdate,
+): void {
+  if (on === _nodeReconnecting.has(sessionKey)) return;
+  if (on) _nodeReconnecting.set(sessionKey, Date.now());
+  else _nodeReconnecting.delete(sessionKey);
+  pushCard(sessionKey);
+}
+
 export function setDashboardNodeProcessSource(
   source: DashboardNodeProcessSource | null,
   pushCard: (sessionKey: string) => void = scheduleLiveSessionUpdate,
@@ -3538,6 +3561,7 @@ function sessionToKanban(key: string, s: any): KanbanSession {
     ...(goalBoard ? { goalBoard } : {}),
     ...(awaitingArchive ? { awaitingArchive: true as const } : {}),
     ...(queueWait ? { queueWait } : {}),
+    ...(_nodeReconnecting.has(key) ? { nodeReconnecting: { since: _nodeReconnecting.get(key) as number } } : {}),
     ...(userQueue ? { userQueue } : {}),
     ...(instructionStages.length ? { instructionStages } : {}),
     ...(s.safeguardHalt && Number.isFinite(Number(s.safeguardHalt.atMs))
@@ -5519,7 +5543,7 @@ export async function registerDashboardRoutes(
           reply.send({ ok: true, pid: result.pid, state: result.state });
           return;
         }
-        const status = { 'not-found': 404, stale: 409, denied: 403, unsupported: 501 }[result.reason];
+        const status = { 'not-found': 404, stale: 409, denied: 403, unsupported: 501, expired: 504 }[result.reason];
         reply.status(status).send({ ok: false, code: result.reason });
       } catch (error) {
         logger.error('Process control failed', error);
@@ -9839,6 +9863,8 @@ var STRINGS = {
   // #1474 — a question the model asked while its run still works, and an answer not yet read by the model.
   statusWorkingNeedsAnswer: '작업 중 · 응답 필요',
   statusAnswerAwaitsModel: '답변 접수 · 모델 전달 대기',
+  // RN-10b (#1676) — a node card's turn lost its connection to the node and waits for it inside the resume window.
+  statusNodeReconnecting: '노드 재연결 중…',
   // SSOT 2026-11-10 T1/T3: a close on its way (the face, the button), and the open card's Close asking once.
   statusClosing: '닫는 중',
   closeArmed: '한 번 더 눌러 닫기',
@@ -15224,6 +15250,11 @@ function cardOf(s, col) {
     if (acc) card.elapsedMs = acc;
     // .prd/39 S6 — RUNNING with no turn of its own yet: a turn starting, a restart resume, the goal loop driving it.
     if (s.goalBoard && s.goalBoard.col === 'working' && s.activityState !== 'working') card.statusText = GOAL_BOARD_LABELS[s.goalBoard.why] || '';
+    // RN-10b — its node turn lost the connection and waits for it to come back (the resume window).
+    if (s.nodeReconnecting) {
+      card.statusText = STRINGS.statusNodeReconnecting;
+      if (toNum(s.nodeReconnecting.since) > 0) card.since = toNum(s.nodeReconnecting.since);
+    }
   } else if (col === 'closed') {
     card.status = 'idle';
     card.statusText = s.terminated ? STRINGS.statusArchived : STRINGS.statusSleeping;
