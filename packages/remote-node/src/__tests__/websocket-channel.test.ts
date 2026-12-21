@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import WebSocket, { WebSocketServer } from 'ws';
 import type { ChannelClose } from '../channel';
 import type { Frame } from '../frames';
-import { webSocketFrameChannel } from '../websocket-channel';
+import { webSocketFrameChannel, webSocketMessageChannel } from '../websocket-channel';
 
 const servers: WebSocketServer[] = [];
 
@@ -93,6 +93,43 @@ describe('webSocketFrameChannel', () => {
     sockets[0].send('{"type":"exec","cmd":"rm -rf /"}');
     await until(() => closes.length === 1);
     expect(closes[0].reason).toMatch(/frame/i);
+  });
+
+  // RN-10b (review round 1 of #1679, G1) — a close on a message one end could not take is no network loss: both ends
+  // say so (`malformed`), so a resumable turn fails instead of reconnecting to send it again.
+  it('a message over the receiver’s ws maxPayload: the sender sees 1009, both ends `malformed`', async () => {
+    const wss = new WebSocketServer({ host: '127.0.0.1', port: 0, maxPayload: 1024 });
+    servers.push(wss);
+    await new Promise<void>((resolve) => wss.once('listening', () => resolve()));
+    const serverCloses: ChannelClose[] = [];
+    wss.on('connection', (socket) =>
+      webSocketMessageChannel(socket, (text) => text).onClose((info) => serverCloses.push(info)),
+    );
+    const client = webSocketMessageChannel(
+      new WebSocket(`ws://127.0.0.1:${(wss.address() as AddressInfo).port}`),
+      (t) => t,
+    );
+    const closes: ChannelClose[] = [];
+    client.onClose((info) => closes.push(info));
+    client.send('x'.repeat(4096));
+    await until(() => closes.length === 1 && serverCloses.length === 1);
+    expect(closes[0]).toMatchObject({ malformed: true });
+    expect(serverCloses[0]).toMatchObject({ malformed: true });
+  });
+
+  it('a channel that closes on a message it could not read tells the peer (not a plain close)', async () => {
+    const { url, sockets } = await server();
+    const main = webSocketMessageChannel(new WebSocket(url), (text) => {
+      if (text.startsWith('bad')) throw new Error('not a message');
+      return text;
+    });
+    main.send('hello');
+    await until(() => sockets.length === 1);
+    const peerCloses: ChannelClose[] = [];
+    webSocketMessageChannel(sockets[0], (t) => t).onClose((info) => peerCloses.push(info));
+    sockets[0].send('bad message');
+    await until(() => peerCloses.length === 1);
+    expect(peerCloses[0]).toMatchObject({ malformed: true });
   });
 
   it('declares a peer that stops answering dead within the bound', async () => {

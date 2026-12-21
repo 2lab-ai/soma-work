@@ -14,6 +14,15 @@ import { decodeFrame, encodeFrame } from './frames';
 /** The largest message accepted before it is parsed (bytes); a spawn frame carries the CLI's arguments. */
 export const DEFAULT_MAX_MESSAGE_BYTES = 16 * 1024 * 1024;
 
+/** RN-10b (G1) — the close codes of a message one end could not take: 1009 too large, 1007 not decodable. */
+const TOO_LARGE = 1009;
+const UNREADABLE = 1007;
+/**
+ * Close codes that say the peer could not take what was sent (protocol error, unsupported or invalid data, too large):
+ * sending it again would end the same way.
+ */
+const PERMANENT_CLOSE_CODES: ReadonlySet<number> = new Set([1002, 1003, 1007, 1009]);
+
 /** How long a silent peer is given before the channel is declared dead (ms). */
 export const DEFAULT_DEAD_AFTER_MS = 6_000;
 
@@ -109,12 +118,16 @@ export function webSocketMessageChannel<In>(
   };
 
   /** Close from this end: tell the listeners first, then end the socket (abruptly when the peer is not answering). */
-  const shutdown = (reason: string, abrupt: boolean, malformed = false) => {
+  /**
+   * `malformed`: the close code that tells the peer why (RN-10b, review round 1 of #1679, G1) — 1009 a message too
+   * large, 1007 one that did not decode — so it, too, takes the close for what it is, not for a lost network.
+   */
+  const shutdown = (reason: string, abrupt: boolean, malformed?: typeof TOO_LARGE | typeof UNREADABLE) => {
     if (closed) return;
     finish({ initiatedLocally: true, reason, ...(malformed ? { malformed: true as const } : {}) });
     try {
       if (abrupt && socket.terminate) socket.terminate();
-      else socket.close(abrupt ? 4000 : 1000, Buffer.from(reason).subarray(0, 120).toString());
+      else socket.close(malformed ?? (abrupt ? 4000 : 1000), Buffer.from(reason).subarray(0, 120).toString());
     } catch {
       // Already closing: nothing more to end.
     }
@@ -173,14 +186,14 @@ export function webSocketMessageChannel<In>(
               ? raw.byteLength
               : textOf(raw).length;
     if (size > (options.maxMessageBytes ?? DEFAULT_MAX_MESSAGE_BYTES)) {
-      shutdown(`message larger than ${options.maxMessageBytes ?? DEFAULT_MAX_MESSAGE_BYTES} bytes`, false, true);
+      shutdown(`message larger than ${options.maxMessageBytes ?? DEFAULT_MAX_MESSAGE_BYTES} bytes`, false, TOO_LARGE);
       return;
     }
     let frame: In;
     try {
       frame = decode(textOf(raw));
     } catch (error) {
-      shutdown((error as Error).message, false, true);
+      shutdown((error as Error).message, false, UNREADABLE);
       return;
     }
     for (const listener of frameListeners) listener(frame);
@@ -193,10 +206,20 @@ export function webSocketMessageChannel<In>(
   });
   socket.on('close', (code: number, reason: unknown) => {
     const text = textOf(reason ?? '');
-    finish({ initiatedLocally: false, reason: `socket closed (${code}${text ? `: ${text}` : ''})` });
+    finish({
+      initiatedLocally: false,
+      reason: `socket closed (${code}${text ? `: ${text}` : ''})`,
+      ...(PERMANENT_CLOSE_CODES.has(code) ? { malformed: true as const } : {}),
+    });
   });
   socket.on('error', (error: Error) => {
-    finish({ initiatedLocally: false, reason: `socket error: ${error.message}` });
+    // `ws` names a peer that broke the protocol or its limits (`WS_ERR_UNSUPPORTED_MESSAGE_LENGTH`, …): permanent.
+    const code = (error as { code?: unknown }).code;
+    finish({
+      initiatedLocally: false,
+      reason: `socket error: ${error.message}`,
+      ...(typeof code === 'string' && code.startsWith('WS_ERR_') ? { malformed: true as const } : {}),
+    });
     try {
       socket.terminate?.();
     } catch {

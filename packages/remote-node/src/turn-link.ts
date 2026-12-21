@@ -19,6 +19,9 @@
  *                                       most {@link ACK_DELAY_MS} after the first one not yet acknowledged.
  *   {"type":"end","seq":N,"reason":R}  the sender's channel is over (sequenced like a frame, so it comes after every
  *                                       frame before it). The receiver acks it and is over too.
+ *   {"type":"skip","seq":N}            a frame the sender withdrew before the peer took it (a canceled LLM exchange,
+ *                                       a call that timed out — review round 1 of #1679, G5 · G6): it holds the frame's
+ *                                       place in the order and runs nothing.
  *
  * What it guarantees:
  * - a frame is handed to the listeners exactly once and in order, whatever the links did; what this end sent is kept
@@ -28,8 +31,15 @@
  *   the window ({@link RESUME_WINDOW_MS}) starts; a new link {@link TurnLink.attach}ed in time carries on, else the
  *   channel closes with {@link connectionLostReason} — the reason the card shows;
  * - a link lost before its first resume exchange (nothing crossed either way) fails the channel at once, as
- *   `neverOpened`; a link that closes on a message it could not read (`malformed`) fails it too (a broken peer would
- *   only send it again);
+ *   `neverOpened`; a link that closes on a message it could not read or take (`malformed` — undecodable, or larger
+ *   than its peer takes) fails it too (it would only come again); a frame larger than the peer takes
+ *   ({@link TurnLinkOptions.maxFrameBytes}) is never queued: the channel fails at once ({@link frameTooLargeReason});
+ * - deadlines of their own (review round 1 of #1679, G1 · G4): a new link whose peer sends no resume within
+ *   {@link HANDSHAKE_MS} is given up; re-attaching restarts the window only once the peer takes what was stuck when
+ *   the connection went (a link that keeps dropping on the same frame fails at the window); an `end` the peer never
+ *   acknowledges finishes the link at the window anyway;
+ * - everything is counted in UTF-8 bytes (the caps, the ack threshold), and a frame the peer acknowledged is let go
+ *   at once (review round 1 of #1679, G7 · G8);
  * - `close()` is graceful: the listeners learn at once, the `end` (and whatever is not yet acknowledged before it) is
  *   still delivered — after a reconnect if need be, within the window; `abandon()` ends it now (revocation, stop).
  *
@@ -52,6 +62,10 @@ export const ACK_EVERY_FRAMES = 64;
 export const ACK_EVERY_BYTES = 256 * 1024;
 /** … or this long after the first frame not yet acknowledged (ms). */
 export const ACK_DELAY_MS = 200;
+/** How long a new link waits for its peer's `resume` before it is given up (ms). */
+export const HANDSHAKE_MS = 15_000;
+/** The largest link message either end takes (the WebSocket channels' `maxPayload` on both sides). */
+export const MAX_LINK_MESSAGE_BYTES = 16 * 1024 * 1024;
 /** The longest `end` reason sent. */
 const MAX_END_REASON = 200;
 
@@ -65,11 +79,17 @@ export function resendOverflowReason(maxFrames: number, maxBytes: number): strin
   return `more than ${maxFrames} frames or ${Math.round(maxBytes / (1024 * 1024))} MiB waited to be resent while the connection to the node was lost`;
 }
 
+/** Why a turn failed on a frame its peer could never take — fixed words, what the card shows. */
+export function frameTooLargeReason(maxBytes: number): string {
+  return `a message of the turn was larger than the ${Math.round(maxBytes / 1024)} KiB the other side takes`;
+}
+
 /** One message on a link, decoded. */
 export type LinkMessage =
   | { readonly kind: 'resume'; readonly lastSeenSeq: number }
   | { readonly kind: 'ack'; readonly seq: number }
   | { readonly kind: 'end'; readonly seq: number; readonly reason: string }
+  | { readonly kind: 'skip'; readonly seq: number }
   | { readonly kind: 'frame'; readonly seq: number; readonly frame: Frame; readonly size: number };
 
 /** A frame with its sequence number, as one link message. */
@@ -85,6 +105,10 @@ export function encodeLinkResume(lastSeenSeq: number): string {
 
 export function encodeLinkAck(seq: number): string {
   return `{"type":"ack","seq":${seq}}`;
+}
+
+export function encodeLinkSkip(seq: number): string {
+  return `{"type":"skip","seq":${seq}}`;
 }
 
 export function encodeLinkEnd(seq: number, reason: string): string {
@@ -125,6 +149,10 @@ export function decodeLinkMessage(text: string): LinkMessage {
       exactly(value, ['type', 'seq'], 'ack');
       return { kind: 'ack', seq: sequence(value.seq, 'ack.seq', true) };
     }
+    if (value.type === 'skip') {
+      exactly(value, ['type', 'seq'], 'skip');
+      return { kind: 'skip', seq: sequence(value.seq, 'skip.seq', false) };
+    }
     if (value.type === 'end') {
       exactly(value, ['type', 'seq', 'reason'], 'end');
       if (typeof value.reason !== 'string' || value.reason.length > MAX_END_REASON) {
@@ -135,7 +163,7 @@ export function decodeLinkMessage(text: string): LinkMessage {
   }
   const seq = sequence(value.seq, 'seq', false);
   const { seq: _seq, ...frame } = value;
-  return { kind: 'frame', seq, frame: decodeFrameValue(frame), size: text.length };
+  return { kind: 'frame', seq, frame: decodeFrameValue(frame), size: Buffer.byteLength(text, 'utf8') };
 }
 
 /**
@@ -152,6 +180,20 @@ export interface TurnLinkOptions {
   readonly ackDelayMs?: number;
   readonly ackEveryFrames?: number;
   readonly ackEveryBytes?: number;
+  /** How long a new link waits for the peer's `resume` (ms). Default {@link HANDSHAKE_MS}. */
+  readonly handshakeMs?: number;
+  /** The largest link message the peer takes (bytes). Default {@link MAX_LINK_MESSAGE_BYTES}. */
+  readonly maxFrameBytes?: number;
+}
+
+/** What a turn link holds now (for its tests and its logs). */
+export interface TurnLinkStats {
+  /** Frames sent and not yet acknowledged. */
+  readonly keptFrames: number;
+  /** Their bytes (UTF-8). */
+  readonly keptBytes: number;
+  /** Slots of the backing store still holding a frame — acknowledged ones are let go at once (G7). */
+  readonly retainedSlots: number;
 }
 
 export interface TurnLink extends FrameChannel {
@@ -164,14 +206,32 @@ export interface TurnLink extends FrameChannel {
   detach(reason: string): void;
   /** End now, with nothing more delivered or resumed (the node revoked, this end stopping). */
   abandon(reason: string): void;
+  /**
+   * Withdraw what this end sent of one exchange and the peer has not acknowledged (`ch`, `id`, of these `types`): each
+   * becomes a skip — it keeps its place in the order and runs nothing on a peer that had not taken it. For a canceled
+   * LLM exchange and a call that timed out (G5 · G6). How many were withdrawn.
+   */
+  withdraw(ch: string, id: number, types: readonly string[]): number;
   readonly state: TurnLinkState;
   /** Every change of {@link state}, with its reason. */
   onState(listener: (state: TurnLinkState, reason: string) => void): void;
+  stats(): TurnLinkStats;
 }
 
 interface Kept {
   readonly seq: number;
-  readonly text: string;
+  text: string;
+  bytes: number;
+  /** The exchange it belongs to, for {@link TurnLink.withdraw}: `ch`, `id` and frame `type`, when it has them. */
+  exchange?: { readonly ch: string; readonly id: number; readonly type: string };
+}
+
+const utf8 = (text: string) => Buffer.byteLength(text, 'utf8');
+
+function exchangeOf(frame: Frame): Kept['exchange'] {
+  if (!('ch' in frame)) return undefined;
+  const id = (frame as { readonly id?: unknown }).id;
+  return typeof id === 'number' ? { ch: frame.ch, id, type: frame.type } : undefined;
 }
 
 export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
@@ -181,16 +241,22 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
   const ackDelayMs = options.ackDelayMs ?? ACK_DELAY_MS;
   const ackEveryFrames = options.ackEveryFrames ?? ACK_EVERY_FRAMES;
   const ackEveryBytes = options.ackEveryBytes ?? ACK_EVERY_BYTES;
+  const handshakeMs = options.handshakeMs ?? HANDSHAKE_MS;
+  const maxFrameBytes = options.maxFrameBytes ?? MAX_LINK_MESSAGE_BYTES;
 
   const frameListeners: Array<(frame: Frame) => void> = [];
   const closeListeners: Array<(info: ChannelClose) => void> = [];
   const stateListeners: Array<(state: TurnLinkState, reason: string) => void> = [];
-  /** What this end sent and the peer has not acknowledged, oldest first (from `head`). */
-  let kept: Kept[] = [];
+  /**
+   * What this end sent and the peer has not acknowledged, oldest first (from `head`). A released slot is emptied at
+   * once (G7): nothing acknowledged stays referenced until the next compaction.
+   */
+  let kept: Array<Kept | undefined> = [];
   let head = 0;
   let keptBytes = 0;
-  /** The last sequence number this end gave out, and the last it took from the peer. */
+  /** The last sequence number this end gave out, the last it ever put on a link, and the last it took from the peer. */
   let outSeq = 0;
+  let sentSeq = 0;
   let inSeq = 0;
   let link: WebSocketMessageChannel<LinkMessage> | undefined;
   /** The peer's resume came on the current link: what is sent goes on it now. */
@@ -202,6 +268,13 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
   let endSeq: number | undefined;
   let state: TurnLinkState = 'detached';
   let windowTimer: ReturnType<typeof setTimeout> | undefined;
+  /**
+   * G1 — the first frame the peer had not taken when the connection went: the window runs on until the peer takes it,
+   * whatever links come and go meanwhile (a frame that keeps the connection dropping cannot keep the turn alive).
+   */
+  let stalledSeq: number | undefined;
+  let handshakeTimer: ReturnType<typeof setTimeout> | undefined;
+  let finishTimer: ReturnType<typeof setTimeout> | undefined;
   let ackTimer: ReturnType<typeof setTimeout> | undefined;
   let unackedIn = 0;
   let unackedInBytes = 0;
@@ -230,16 +303,22 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
     }
   };
 
+  const clearTimer = (timer: ReturnType<typeof setTimeout> | undefined) => {
+    if (timer) clearTimeout(timer);
+    return undefined;
+  };
+
   /** Over for good: nothing kept, no timers, the link closed. */
   const finish = (reason: string) => {
     if (state === 'finished') return;
-    if (windowTimer) clearTimeout(windowTimer);
-    if (ackTimer) clearTimeout(ackTimer);
-    windowTimer = undefined;
-    ackTimer = undefined;
+    windowTimer = clearTimer(windowTimer);
+    handshakeTimer = clearTimer(handshakeTimer);
+    finishTimer = clearTimer(finishTimer);
+    ackTimer = clearTimer(ackTimer);
     kept = [];
     head = 0;
     keptBytes = 0;
+    stalledSeq = undefined;
     const current = link;
     link = undefined;
     ready = false;
@@ -258,15 +337,29 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
     if (windowTimer || state === 'finished') return;
     windowTimer = setTimeout(() => {
       windowTimer = undefined;
-      if (state === 'finished' || ready) return;
+      if (state === 'finished') return;
+      // Live and nothing stuck: the connection came back and took what it had to.
+      if (ready && stalledSeq === undefined) return;
       fail(connectionLostReason(windowMs));
     }, windowMs);
     windowTimer.unref?.();
   };
 
+  /** The peer has taken everything up to `seq`: a frame that was stuck is through — the window is over. */
+  const progressed = (seq: number) => {
+    if (stalledSeq !== undefined && seq < stalledSeq) return;
+    stalledSeq = undefined;
+    if (ready) windowTimer = clearTimer(windowTimer);
+  };
+
+  const write = (entry: Kept) => {
+    if (!link) return;
+    link.send(entry.text);
+    if (entry.seq > sentSeq) sentSeq = entry.seq;
+  };
+
   const sendAck = () => {
-    if (ackTimer) clearTimeout(ackTimer);
-    ackTimer = undefined;
+    ackTimer = clearTimer(ackTimer);
     unackedIn = 0;
     unackedInBytes = 0;
     if (link && ready) link.send(encodeLinkAck(inSeq));
@@ -285,24 +378,28 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
     }
   };
 
-  /** The peer has everything up to `seq`: let it go. */
+  /** The peer has everything up to `seq`: let it go (the slot emptied, G7). */
   const release = (seq: number) => {
     while (head < kept.length && (kept[head] as Kept).seq <= seq) {
-      keptBytes -= (kept[head] as Kept).text.length;
+      keptBytes -= (kept[head] as Kept).bytes;
+      kept[head] = undefined;
       head += 1;
     }
-    if (head > 1024 && head * 2 > kept.length) {
+    if (head === kept.length) {
+      kept = [];
+      head = 0;
+    } else if (head > 1024 && head * 2 > kept.length) {
       kept = kept.slice(head);
       head = 0;
     }
   };
 
-  /** The current link is gone (closed by either end, silent, refused). */
+  /** The current link is gone (closed by either end, silent, refused, no resume in time). */
   const lost = (reason: string, info?: ChannelClose) => {
     link = undefined;
     ready = false;
-    if (ackTimer) clearTimeout(ackTimer);
-    ackTimer = undefined;
+    ackTimer = clearTimer(ackTimer);
+    handshakeTimer = clearTimer(handshakeTimer);
     unackedIn = 0;
     unackedInBytes = 0;
     if (state === 'finished') return;
@@ -315,6 +412,7 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
       fail(reason, { neverOpened: true });
       return;
     }
+    if (stalledSeq === undefined && head < kept.length) stalledSeq = (kept[head] as Kept).seq;
     setState('detached', reason);
     startWindow();
   };
@@ -326,29 +424,33 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
       case 'resume': {
         if (ready) return fail('protocol: a second resume on one connection');
         const first = head < kept.length ? (kept[head] as Kept).seq : outSeq + 1;
-        if (message.lastSeenSeq > outSeq || message.lastSeenSeq < first - 1) {
+        // G3 — the peer can have taken only what was ever on a wire.
+        if (message.lastSeenSeq > sentSeq || message.lastSeenSeq < first - 1) {
           return fail('protocol: the peer resumes from a frame this end does not hold');
         }
+        handshakeTimer = clearTimer(handshakeTimer);
         release(message.lastSeenSeq);
         ready = true;
         everReady = true;
-        if (windowTimer) clearTimeout(windowTimer);
-        windowTimer = undefined;
         if (endSeq !== undefined && message.lastSeenSeq >= endSeq) {
           finish('ended');
           return;
         }
-        for (let i = head; i < kept.length; i++) current.send((kept[i] as Kept).text);
+        progressed(message.lastSeenSeq);
+        for (let i = head; i < kept.length; i++) write(kept[i] as Kept);
         setState('attached', 'resumed');
         return;
       }
       case 'ack':
         if (!ready) return fail('protocol: an ack before the resume');
-        if (message.seq > outSeq) return fail('protocol: an ack of a frame never sent');
+        // G3 — an ack of a frame never put on a wire is a broken peer.
+        if (message.seq > sentSeq) return fail('protocol: an ack of a frame never sent');
         release(message.seq);
+        progressed(message.seq);
         if (endSeq !== undefined && message.seq >= endSeq) finish('ended');
         return;
       case 'end':
+      case 'skip':
       case 'frame': {
         if (!ready) return fail('protocol: a frame before the resume');
         // Already taken (sent again after a resume): dropped — it never runs twice.
@@ -361,6 +463,10 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
           finish(message.reason);
           return;
         }
+        if (message.kind === 'skip') {
+          took(0);
+          return;
+        }
         took(message.size);
         // Over here already: counted and acknowledged, not delivered.
         if (closed) return;
@@ -370,19 +476,31 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
     }
   };
 
+  /** Keep `text` as the next frame; false (and the turn failed) when it is past a cap. */
+  const keep = (seq: number, text: string, exchange?: Kept['exchange']): Kept | undefined => {
+    const bytes = utf8(text);
+    if (bytes > maxFrameBytes) {
+      fail(frameTooLargeReason(maxFrameBytes));
+      return undefined;
+    }
+    if (kept.length - head >= maxFrames || keptBytes + bytes > maxBytes) {
+      fail(resendOverflowReason(maxFrames, maxBytes));
+      return undefined;
+    }
+    const entry: Kept = { seq, text, bytes, ...(exchange ? { exchange } : {}) };
+    kept.push(entry);
+    keptBytes += bytes;
+    outSeq = seq;
+    return entry;
+  };
+
   return {
     send(frame) {
       if (closed || state === 'finished') return false;
       const seq = outSeq + 1;
-      const text = encodeSeqFrame(seq, frame);
-      if (kept.length - head >= maxFrames || keptBytes + text.length > maxBytes) {
-        fail(resendOverflowReason(maxFrames, maxBytes));
-        return false;
-      }
-      outSeq = seq;
-      kept.push({ seq, text });
-      keptBytes += text.length;
-      if (ready && link) link.send(text);
+      const entry = keep(seq, encodeSeqFrame(seq, frame), exchangeOf(frame));
+      if (!entry) return false;
+      if (ready && link) write(entry);
       return true;
     },
     onFrame(listener) {
@@ -400,12 +518,18 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
         return;
       }
       const seq = outSeq + 1;
+      const text = encodeLinkEnd(seq, reason);
+      const bytes = utf8(text);
+      // The last one: past the caps or not, the end is kept (it is small).
+      const entry: Kept = { seq, text, bytes };
+      kept.push(entry);
+      keptBytes += bytes;
       outSeq = seq;
       endSeq = seq;
-      const text = encodeLinkEnd(seq, reason);
-      kept.push({ seq, text });
-      keptBytes += text.length;
-      if (ready && link) link.send(text);
+      // G4 — an end the peer never acknowledges (a live connection to a peer that does not answer) finishes anyway.
+      finishTimer = setTimeout(() => finish('the end was not acknowledged'), windowMs);
+      finishTimer.unref?.();
+      if (ready && link) write(entry);
       else startWindow();
     },
     attach(next) {
@@ -416,8 +540,8 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
       const previous = link;
       link = next;
       ready = false;
-      if (ackTimer) clearTimeout(ackTimer);
-      ackTimer = undefined;
+      ackTimer = clearTimer(ackTimer);
+      handshakeTimer = clearTimer(handshakeTimer);
       if (previous) previous.close('replaced by a newer connection');
       setState('connecting', 'a connection attached');
       next.onMessage((message) => {
@@ -428,6 +552,16 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
         if (link !== next) return;
         lost(info.reason, info);
       });
+      // G4 — a peer that never sends its resume does not hold the connection (or the turn) forever.
+      handshakeTimer = setTimeout(() => {
+        handshakeTimer = undefined;
+        if (link !== next || ready) return;
+        const reason = `no resume from the other side within ${Math.round(handshakeMs / 1000)} s`;
+        link = undefined;
+        lost(reason);
+        next.close(reason);
+      }, handshakeMs);
+      handshakeTimer.unref?.();
       next.send(encodeLinkResume(inSeq));
       return true;
     },
@@ -441,17 +575,41 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
       if (state === 'finished') return;
       fail(reason);
     },
+    withdraw(ch, id, types) {
+      let withdrawn = 0;
+      for (let i = head; i < kept.length; i++) {
+        const entry = kept[i] as Kept;
+        const exchange = entry.exchange;
+        if (!exchange || exchange.ch !== ch || exchange.id !== id || !types.includes(exchange.type)) continue;
+        const text = encodeLinkSkip(entry.seq);
+        keptBytes += utf8(text) - entry.bytes;
+        entry.text = text;
+        entry.bytes = utf8(text);
+        entry.exchange = undefined;
+        withdrawn += 1;
+      }
+      return withdrawn;
+    },
     get state() {
       return state;
     },
     onState(listener) {
       stateListeners.push(listener);
     },
+    stats() {
+      let retainedSlots = 0;
+      for (const entry of kept) if (entry !== undefined) retainedSlots += 1;
+      return { keptFrames: kept.length - head, keptBytes, retainedSlots };
+    },
     get isClosed() {
       return closed;
     },
     get neverOpened() {
       return !everReady;
+    },
+    /** G9 — nothing can go out now (no live connection): what is buffered is a replay backlog, not congestion. */
+    get waiting() {
+      return state !== 'finished' && !(ready && link);
     },
     get bufferedAmount() {
       return ready && link ? link.bufferedAmount : keptBytes;

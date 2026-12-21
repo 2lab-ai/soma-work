@@ -14,6 +14,7 @@ import {
   createTurnLink,
   decodeLinkMessage,
   encodeSeqFrame,
+  frameTooLargeReason,
   type LinkMessage,
   resendOverflowReason,
   type TurnLink,
@@ -345,5 +346,152 @@ describe('the resumable turn link (RN-10b)', () => {
       frame: { type: 'stdin-end' },
     });
     expect(() => encodeSeqFrame(1, { type: 'stdin-end', seq: 2 } as unknown as Frame)).toThrow();
+  });
+});
+
+// Review round 1 of #1679 — paths that neither recovered cleanly nor failed explicitly.
+describe('the resumable turn link — review round 1 (G1 · G3 · G4 · G5/G6 · G7 · G8 · G9)', () => {
+  const raw = (pair: LinkPair, side: 'a' | 'b') => pair[side];
+
+  it('G7 — acknowledged frames are not retained (released slots are let go, not only counted)', async () => {
+    const main = createTurnLink({ ackDelayMs: 1, ackEveryFrames: 50 });
+    const node = createTurnLink({ ackDelayMs: 1, ackEveryFrames: 50 });
+    const pair = linkPair();
+    main.attach(pair.a);
+    node.attach(pair.b);
+    await settle();
+    for (let i = 0; i < 1000; i++) main.send(stdin(i));
+    await settle(80);
+    expect(main.stats().keptFrames).toBe(0);
+    expect(main.stats().retainedSlots).toBe(0);
+  });
+
+  it('G8 — the caps and the ack threshold count UTF-8 bytes, not UTF-16 units', async () => {
+    const korean = (n: number): Frame => ({ type: 'error', message: `가`.repeat(300) + n });
+    // ~930 bytes each, ~330 UTF-16 units: two are over 1 000 bytes, not over 1 000 units.
+    const sender = createTurnLink({ maxUnackedBytes: 1_000 });
+    const seen = watch(sender);
+    const pair = linkPair();
+    sender.attach(pair.a);
+    pair.b.send('{"type":"resume","lastSeenSeq":0}');
+    await settle();
+    expect(sender.send(korean(1))).toBe(true);
+    expect(sender.send(korean(2))).toBe(false);
+    expect(seen.closes[0]?.reason).toMatch(/waited to be resent/);
+
+    const receiver = createTurnLink({ ackDelayMs: 60_000, ackEveryBytes: 1_000, ackEveryFrames: 1_000 });
+    const other = linkPair();
+    receiver.attach(other.b);
+    raw(other, 'a').send('{"type":"resume","lastSeenSeq":0}');
+    raw(other, 'a').send(encodeSeqFrame(1, korean(1)));
+    raw(other, 'a').send(encodeSeqFrame(2, korean(2)));
+    await settle();
+    expect(other.b.written).toContain('{"type":"ack","seq":2}');
+  });
+
+  it('G3 — a resume that claims a frame never transmitted fails the turn', async () => {
+    const main = createTurnLink();
+    const seen = watch(main);
+    main.send({ type: 'stdin-end' });
+    const pair = linkPair();
+    main.attach(pair.a);
+    // The spawn waited for the peer's resume: it was never on a wire, so the peer cannot have it.
+    pair.b.send('{"type":"resume","lastSeenSeq":1}');
+    await settle();
+    expect(seen.closes[0]?.reason).toMatch(/protocol: /);
+    expect(main.state).toBe('finished');
+  });
+
+  it('G4 — a peer that never sends its resume: the connection is given up after the handshake deadline', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const main = createTurnLink({ handshakeMs: 500 });
+    const seen = watch(main);
+    const pair = linkPair();
+    main.attach(pair.a);
+    vi.advanceTimersByTime(501);
+    expect(seen.closes).toEqual([
+      expect.objectContaining({ neverOpened: true, reason: expect.stringMatching(/no resume/) }),
+    ]);
+  });
+
+  it('G4 — an end the peer never acknowledges on a live connection still finishes within the window', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const node = createTurnLink({ windowMs: 1_000 });
+    const pair = linkPair();
+    node.attach(pair.b);
+    pair.a.send('{"type":"resume","lastSeenSeq":0}');
+    await vi.waitFor(() => expect(node.state).toBe('attached'));
+    node.close('exited');
+    vi.advanceTimersByTime(1_001);
+    expect(node.state).toBe('finished');
+  });
+
+  it('G1 — a frame larger than the peer takes is never queued: the turn fails with a fixed reason', async () => {
+    const main = createTurnLink({ maxFrameBytes: 1_000 });
+    const seen = watch(main);
+    const pair = linkPair();
+    main.attach(pair.a);
+    pair.b.send('{"type":"resume","lastSeenSeq":0}');
+    await settle();
+    expect(main.send({ type: 'error', message: 'x'.repeat(2_000) })).toBe(false);
+    expect(seen.closes[0]?.reason).toBe(frameTooLargeReason(1_000));
+    expect(pair.a.written.some((t) => t.includes('xxxx'))).toBe(false);
+  });
+
+  it('G1 — re-attaching does not restart the window while the peer never takes the frame that was stuck', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const main = createTurnLink({ windowMs: 1_000 });
+    const seen = watch(main);
+    const first = linkPair();
+    main.attach(first.a);
+    first.b.send('{"type":"resume","lastSeenSeq":0}');
+    await vi.waitFor(() => expect(main.state).toBe('attached'));
+    main.send(stdin(1));
+    for (const at of [0, 400, 800]) {
+      const pair = at === 0 ? first : linkPair();
+      if (at > 0) {
+        main.attach(pair.a);
+        // The peer resumes without having taken frame 1 — then the connection drops again.
+        pair.b.send('{"type":"resume","lastSeenSeq":0}');
+        await vi.waitFor(() => expect(main.state).toBe('attached'));
+      }
+      pair.cut();
+      vi.advanceTimersByTime(300);
+    }
+    vi.advanceTimersByTime(200);
+    expect(seen.closes[0]?.reason).toBe(connectionLostReason(1_000));
+  });
+
+  it('G5/G6 — a withdrawn frame the peer had not taken is replayed as a skip: it never runs', async () => {
+    const main = createTurnLink();
+    const node = createTurnLink();
+    const seenNode = watch(node);
+    const first = linkPair();
+    main.attach(first.a);
+    node.attach(first.b);
+    await settle();
+    first.cut();
+    main.send({ ch: 'rpc', type: 'call', id: 7, method: 'process-control', token: 't'.repeat(43), params: {} });
+    main.send(stdin(1));
+    expect(main.withdraw('rpc', 7, ['call'])).toBe(1);
+    const second = linkPair();
+    main.attach(second.a);
+    node.attach(second.b);
+    await settle(40);
+    expect(seenNode.frames).toEqual([stdin(1)]);
+    expect(second.a.written).toContain('{"type":"skip","seq":1}');
+  });
+
+  it('G9 — `waiting` while nothing can go out (detached or not yet resumed), not while live', async () => {
+    const main = createTurnLink();
+    const node = createTurnLink();
+    const pair = linkPair();
+    expect(main.waiting).toBe(true);
+    main.attach(pair.a);
+    node.attach(pair.b);
+    await settle();
+    expect(main.waiting).toBe(false);
+    pair.cut();
+    expect(main.waiting).toBe(true);
   });
 });
