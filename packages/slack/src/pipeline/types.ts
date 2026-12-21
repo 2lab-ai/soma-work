@@ -272,6 +272,12 @@ export interface MessageEvent {
      */
     cronFire?: boolean;
     /**
+     * #1665 — with `cronFire`: the job opted into the node (`runOn: 'node'`), so a new card this fire opens follows the
+     * owner's default run location. Without it the ingress plan keeps a cron fire's new card on the main host (a node
+     * card's token covers one repository; it has no main-host files). Host-only (`HOST_ONLY_ROUTE_FIELDS`).
+     */
+    cronRunsOnNode?: boolean;
+    /**
      * True when `text` is a `/z` command's verbatim `continueWithPrompt` (a
      * goal objective) that already went through command routing. The message
      * path dispatches it as the user's words: no second command routing, no

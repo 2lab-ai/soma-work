@@ -72,6 +72,11 @@ export interface SyntheticMessageEvent {
     skipAutoBotThread?: boolean;
     /** Main parity — a cron fire: the job owner's own stored prompt (on a node card it is the owner's turn). */
     cronFire?: boolean;
+    /**
+     * #1665 — the job opted into the node (`runOn: 'node'`): a new card this fire opens follows the owner's default
+     * run location. Without it the planner keeps a cron fire's new card on the main host. Host-only.
+     */
+    cronRunsOnNode?: boolean;
     /** The text goes to the model as-is: no command routing, no `!`/`%` parsing (a host turn's own words). */
     verbatimPrompt?: boolean;
     /** A host turn, never the user's answer. */
@@ -210,6 +215,14 @@ function activityMs(session: ConversationSession): number {
   return Number.isFinite(t) ? t : 0;
 }
 
+/**
+ * The route every injected fire carries. #1665 — only a job that opted into the node (`runOn: 'node'`, read strictly)
+ * carries `cronRunsOnNode`; the planner keeps any other fire's new card on the main host.
+ */
+function cronRoute(job: Pick<CronJob, 'runOn'>): NonNullable<SyntheticMessageEvent['routeContext']> {
+  return { skipAutoBotThread: true, cronFire: true, ...(job.runOn === 'node' ? { cronRunsOnNode: true } : {}) };
+}
+
 /** The text a fire injects / posts. */
 function cronText(job: CronJob): string {
   return `[cron:${job.name}] ${job.prompt}`;
@@ -308,7 +321,8 @@ export class CronScheduler {
    * Open a bot thread in `channel` and run `text` there as `owner` — the path a scheduled fire takes, so the
    * session is the owner's. An environment user's skill that another user asked for (and an admin approved) runs
    * this way (env-access). `onOpened` gets the root ts as soon as the thread exists; resolves with it once the
-   * turn ends, or undefined when Slack returned no ts.
+   * turn ends, or undefined when Slack returned no ts. No job opts it into the node (#1665): its card runs on the
+   * main host.
    */
   async runAsUserInNewThread(input: {
     owner: string;
@@ -806,7 +820,7 @@ export class CronScheduler {
       modelOverride: resolveModelOverride(job.modelConfig, job.owner),
       effortOverride: resolveEffortOverride(job.modelConfig, job.owner),
       cron: cronOrigin(job),
-      routeContext: { skipAutoBotThread: true, cronFire: true },
+      routeContext: cronRoute(job),
     };
 
     logger.info('Injecting cron message', {
@@ -934,7 +948,7 @@ export class CronScheduler {
       modelOverride: resolveModelOverride(fired.modelConfig, fired.owner),
       effortOverride: resolveEffortOverride(fired.modelConfig, fired.owner),
       cron: cronOrigin(fired),
-      routeContext: { skipAutoBotThread: true, cronFire: true },
+      routeContext: cronRoute(fired),
     };
 
     this.deps.messageInjector(syntheticEvent).catch((err: any) => {
@@ -1032,7 +1046,7 @@ export class CronScheduler {
       modelOverride: resolveModelOverride(job.modelConfig, job.owner),
       effortOverride: resolveEffortOverride(job.modelConfig, job.owner),
       cron: cronOrigin(job),
-      routeContext: { skipAutoBotThread: true, cronFire: true },
+      routeContext: cronRoute(job),
     };
 
     await this.deps.messageInjector(syntheticEvent);

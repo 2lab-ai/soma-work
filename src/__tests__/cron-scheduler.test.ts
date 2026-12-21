@@ -1096,6 +1096,109 @@ describe('CronScheduler — Duplicate Root Regression', () => {
   });
 });
 
+// --- #1665: where a fire's new card runs ---
+// A node card's token covers one repository and it has no main-host files: a fire's new card stays on the main host
+// whatever the owner's default run location says (the planner reads `cronFire`), unless the job opted into the node —
+// then (only then) the fire carries the host-only `cronRunsOnNode`.
+describe('CronScheduler — run location opt-in (#1665)', () => {
+  let tmpFile: string;
+
+  beforeEach(() => {
+    tmpFile = path.join(os.tmpdir(), `cron-sched-runon-${Date.now()}-${Math.random().toString(36).slice(2)}.json`);
+  });
+
+  it('a job without runOn (or runOn main) fires with no opt-in flag — new thread', async () => {
+    const storage = new CronStorage(tmpFile);
+    storage.addJob({
+      name: 'plain',
+      expression: '* * * * *',
+      prompt: 'p',
+      owner: 'U123',
+      channel: 'C456',
+      threadTs: null,
+    });
+    storage.addJob({
+      name: 'pinned-main',
+      expression: '* * * * *',
+      prompt: 'p',
+      owner: 'U123',
+      channel: 'C456',
+      threadTs: null,
+      runOn: 'main',
+    });
+    const { deps, injectedMessages } = createMockDeps(storage);
+    await new CronScheduler(deps).tick();
+    expect(injectedMessages).toHaveLength(2);
+    for (const m of injectedMessages) {
+      expect(m.routeContext).toEqual({ skipAutoBotThread: true, cronFire: true });
+    }
+  });
+
+  it('a job with runOn node fires with cronRunsOnNode — new thread, idle inject and drained queue alike', async () => {
+    const storage = new CronStorage(tmpFile);
+    storage.addJob({
+      name: 'on-node-new',
+      expression: '* * * * *',
+      prompt: 'p',
+      owner: 'U123',
+      channel: 'C456',
+      threadTs: null,
+      runOn: 'node',
+    });
+    storage.addJob({
+      name: 'on-node-idle',
+      expression: '* * * * *',
+      prompt: 'p',
+      owner: 'U123',
+      channel: 'C456',
+      threadTs: 'thread-idle',
+      runOn: 'node',
+    });
+    storage.addJob({
+      name: 'on-node-busy',
+      expression: '* * * * *',
+      prompt: 'p',
+      owner: 'U123',
+      channel: 'C456',
+      threadTs: 'thread-busy',
+      runOn: 'node',
+    });
+    const { deps, injectedMessages } = createMockDeps(storage);
+    deps.sessionRegistry.createSession('U123', 'TestUser', 'C456', 'thread-idle');
+    deps.sessionRegistry.transitionToMain('C456', 'thread-idle', 'default');
+    deps.sessionRegistry.setActivityState('C456', 'thread-idle', 'idle');
+    deps.sessionRegistry.createSession('U123', 'TestUser', 'C456', 'thread-busy');
+    deps.sessionRegistry.transitionToMain('C456', 'thread-busy', 'default');
+    deps.sessionRegistry.setActivityState('C456', 'thread-busy', 'working');
+
+    await new CronScheduler(deps).tick();
+    deps.sessionRegistry.setActivityState('C456', 'thread-busy', 'idle');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(injectedMessages).toHaveLength(3);
+    for (const m of injectedMessages) {
+      expect(m.routeContext).toEqual({ skipAutoBotThread: true, cronFire: true, cronRunsOnNode: true });
+    }
+  });
+
+  it('runOn is read strictly: a hand-edited value other than "node" keeps the fire on main', async () => {
+    const storage = new CronStorage(tmpFile);
+    storage.addJob({
+      name: 'odd',
+      expression: '* * * * *',
+      prompt: 'p',
+      owner: 'U123',
+      channel: 'C456',
+      threadTs: null,
+      runOn: 'Node' as never,
+    });
+    const { deps, injectedMessages } = createMockDeps(storage);
+    await new CronScheduler(deps).tick();
+    expect(injectedMessages).toHaveLength(1);
+    expect(injectedMessages[0].routeContext?.cronRunsOnNode).toBeUndefined();
+  });
+});
+
 // --- DM Target ---
 describe('CronScheduler — DM Target', () => {
   let tmpFile: string;
