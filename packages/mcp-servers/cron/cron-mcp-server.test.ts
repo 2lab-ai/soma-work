@@ -934,3 +934,78 @@ describe('condition and prompt values', () => {
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+// #1665 (owner decision pin-main) — run_on: a fire that opens a new card runs it on the main host whatever the owner's
+// default run location says (`main`, the default — stored as no field); `node` follows the owner's default run
+// location. A fire into a card that exists runs where that card runs.
+// ---------------------------------------------------------------------------
+
+describe('run_on (#1665)', () => {
+  let storage: CronStorage;
+  let cleanup: () => void;
+
+  beforeEach(() => {
+    ({ storage, cleanup } = freshStorage());
+  });
+  afterEach(() => cleanup());
+
+  const create = (over: Record<string, unknown> = {}) =>
+    handleCreate(
+      { name: 'digest', expression: '0 9 * * *', prompt: 'p', channel: 'C111', ...over },
+      ownerContext,
+      storage,
+    );
+
+  it('cron_create stores nothing by default or for main, and runOn node for node — and says so', () => {
+    expect(create().isError).toBe(false);
+    expect('runOn' in storage.getAll()[0]).toBe(false);
+    expect(create({ name: 'm', run_on: 'main' }).isError).toBe(false);
+    expect('runOn' in storage.getAll()[1]).toBe(false);
+    const node = create({ name: 'n', run_on: 'node' });
+    expect(node.isError).toBe(false);
+    expect(node.text).toContain('run on: node');
+    expect(storage.getAll()[2].runOn).toBe('node');
+  });
+
+  it('cron_create refuses any other run_on, creating nothing', () => {
+    const bad = create({ run_on: 'mac' });
+    expect(bad).toEqual({ isError: true, text: "Error: Invalid run_on 'mac'. Use 'main' or 'node'" });
+    expect(storage.getAll()).toHaveLength(0);
+  });
+
+  it('cron_update sets node, shows it, and main clears it; anything else is refused', () => {
+    seedJob(storage);
+    const set = handleUpdate({ name: 'daily', run_on: 'node' }, ownerContext, storage);
+    expect(set.isError).toBe(false);
+    expect(set.text).toContain('Run on: node');
+    expect(storage.getAll()[0].runOn).toBe('node');
+    const back = handleUpdate({ name: 'daily', run_on: 'main' }, ownerContext, storage);
+    expect(back.isError).toBe(false);
+    expect(back.text).toContain('Run on: main');
+    expect('runOn' in storage.getAll()[0]).toBe(false);
+    expect(handleUpdate({ name: 'daily', run_on: 'NODE' }, ownerContext, storage)).toEqual({
+      isError: true,
+      text: "Error: Invalid run_on 'NODE'. Use 'main' or 'node'",
+    });
+  });
+
+  it('cron_list shows run-on only for a job that runs on the node', () => {
+    seedJob(storage);
+    seedJob(storage, { name: 'nodey', runOn: 'node' });
+    const text = handleList(ownerContext, storage).text;
+    const [daily, nodey] = text.split('\n- ').slice(1);
+    expect(daily).not.toContain('run-on');
+    expect(nodey).toContain('| run-on:node');
+  });
+
+  it('both tool schemas advertise run_on (main | node)', async () => {
+    getCronServer();
+    const list = await mcpHandlers.get('ListToolsRequestSchema')!();
+    for (const name of ['cron_create', 'cron_update']) {
+      const tool = list.tools.find((t: { name: string }) => t.name === name);
+      expect(tool.inputSchema.properties.run_on.enum).toEqual(['main', 'node']);
+      expect(tool.inputSchema.properties.run_on.description).toContain('default run location');
+    }
+  });
+});

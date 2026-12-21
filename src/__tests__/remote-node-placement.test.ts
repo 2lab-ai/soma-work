@@ -401,6 +401,73 @@ describe('V3.4 — offline before the first turn: main + notice + main limit; a 
 // Review round 1 of #1571 (fable P2): a replay that carries a node (`routeContext.nodeRun`, host-only) to a thread whose
 // card exists already (and is no node card) had a node-only admission — no main slot. It is gated again as a main
 // request (`claimLost`), never run as admitted on the main host past the owner's limit.
+// #1665 (owner decision pin-main) — a node card's token covers one repository and it has no main-host files, so a
+// scheduled job's new card starts on the main host whatever the owner's default run location says, unless its job
+// opted into the node (`runOn: 'node'` → the host-only `cronRunsOnNode`). A person's new card is unchanged.
+describe('#1665 — a cron fire’s new card starts on the main host unless its job opted into the node', () => {
+  const base = { sessionKey: 'C1535:10.0', userId: OWNER, session: undefined, admitted: false };
+  const cron = (route: Record<string, unknown> = {}) =>
+    event({ routeContext: { skipAutoBotThread: true, cronFire: true, ...route } });
+
+  it('owner default = their online node: the cron fire’s new card is a main card — no plan, no notice', () => {
+    const { planner, notices } = plannerOf(directory(), { [OWNER]: MINE.id });
+    const plan = planner.plan({ ...base, event: cron() });
+    expect(plan.offLimit).toBe(false);
+    expect(plan.firstNodeTurn).toBeUndefined();
+    expect((plan.event.routeContext as { nodeRun?: string }).nodeRun).toBeUndefined();
+    expect(plan.event.routeContext).toMatchObject({ cronFire: true, skipAutoBotThread: true });
+    expect(notices).toEqual([]);
+  });
+
+  it('a job that opted into the node (cronRunsOnNode) follows the owner’s default run location', () => {
+    const { planner } = plannerOf(directory(), { [OWNER]: MINE.id });
+    const plan = planner.plan({ ...base, event: cron({ cronRunsOnNode: true }) });
+    expect(plan.offLimit).toBe(true);
+    expect(plan.firstNodeTurn).toBe(MINE.id);
+    expect(plan.event.routeContext).toMatchObject({ nodeRun: MINE.id, cronFire: true });
+    // The opt-in only follows the default: none set → main, as for a person's card.
+    const none = plannerOf(directory()).planner.plan({ ...base, event: cron({ cronRunsOnNode: true }) });
+    expect(none.offLimit).toBe(false);
+    expect((none.event.routeContext as { nodeRun?: string }).nodeRun).toBeUndefined();
+  });
+
+  it('the opt-in flag alone (no cron fire) changes nothing: a person’s new card still follows the default', () => {
+    const { planner } = plannerOf(directory(), { [OWNER]: MINE.id });
+    expect(planner.plan({ ...base, event: event() })).toMatchObject({ offLimit: true, firstNodeTurn: MINE.id });
+    expect(planner.plan({ ...base, event: event({ routeContext: { cronRunsOnNode: true } }) })).toMatchObject({
+      offLimit: true,
+      firstNodeTurn: MINE.id,
+    });
+  });
+
+  it('a cron fire into an existing card keeps the card where it is — a node card stays on its node', () => {
+    const { planner } = plannerOf(directory(), { [OWNER]: MINE.id });
+    const pinned: NodePlacement = { nodeId: MINE.id, workDir: '/w/x', placedBy: OWNER, pinnedAt: 1 };
+    const onNode = planner.plan({ ...base, session: { ownerId: OWNER, nodePlacement: pinned }, event: cron() });
+    expect(onNode.offLimit).toBe(true);
+    const onMain = planner.plan({ ...base, session: { ownerId: OWNER }, event: cron({ cronRunsOnNode: true }) });
+    expect(onMain).toMatchObject({ offLimit: false });
+    expect(onMain.firstNodeTurn).toBeUndefined();
+  });
+
+  it('a cron-opened card the owner sent to their node from the line (내 맥에서 실행) still goes there', () => {
+    const { planner } = plannerOf(directory(), { [OWNER]: MINE.id });
+    const plan = planner.plan({ ...base, event: cron({ nodeRun: MINE.id, userTaskEntryId: 'e1' }), admitted: true });
+    expect(plan).toMatchObject({ offLimit: true, firstNodeTurn: MINE.id });
+  });
+
+  it('switches off (no directory): the cron fire’s event is not touched (golden)', () => {
+    const planner = createNodeRunPlanner({
+      directory: () => undefined,
+      defaults: { get: () => MINE.id, set: () => {} },
+      notify: () => {},
+      save: () => {},
+    });
+    const fire = cron({ cronRunsOnNode: true });
+    expect(planner.plan({ ...base, event: fire })).toEqual({ event: fire, offLimit: false });
+  });
+});
+
 describe('a carried node reaching a card that exists already', () => {
   it('loses its claim: no node, not off the limit, gated again', () => {
     const { planner } = plannerOf(directory());

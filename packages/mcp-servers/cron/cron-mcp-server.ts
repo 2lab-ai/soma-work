@@ -52,6 +52,21 @@ const CONDITION_SCHEMA = {
     'Run only when this filter is true at a SCHEDULED fire (a manual run ignores it); false skips the fire and its history names the values read. Packet-filter style: > >= < <= == != (gt ge lt le eq ne), && || ! (and or not), in {1..5}, () + - * / %, MAX MIN ROUND FLOOR CEIL ABS. Values: claude.subscriptions (Claude capacity usable now, in max accounts\' worth — the dashboard\'s 계정분), claude.week, claude.total, claude.percent, claude.accounts, codex.* (same), kst.hour, kst.minute, kst.weekday (0=Sun), kst.day, kst.month, utc.* (same). Example: "claude.subscriptions > 5.0". Empty string removes it. The prompt can use the same values: ${ MAX(5, claude.subscriptions) } is written in at each fire.',
 };
 
+/** #1665 — `run_on` on cron_create and cron_update — the same words on both. */
+const RUN_ON_SCHEMA = {
+  type: 'string',
+  enum: ['main', 'node'],
+  description:
+    "Where a fire that opens a NEW card runs it, when the host has remote nodes and you set your node as your default run location (`node default`). main (default): the main host, whatever your default run location says — for jobs that touch several repositories or main-host files (a node card's git token covers only its channel's repository). node: follow your default run location. A fire into a card that already exists runs where that card runs.",
+};
+
+/** `run_on` as the caller sent it → the stored value (`null` = main, the default), or why not. */
+function parseRunOnArg(raw: unknown): { ok: true; runOn: 'node' | null } | { ok: false; errorText: string } {
+  if (raw === 'main') return { ok: true, runOn: null };
+  if (raw === 'node') return { ok: true, runOn: 'node' };
+  return { ok: false, errorText: `Error: Invalid run_on '${String(raw)}'. Use 'main' or 'node'` };
+}
+
 // --- Tool handlers ---
 
 type CronModelConfig = import('@soma/process-shared/cron/cron-storage.js').CronModelConfig;
@@ -202,13 +217,15 @@ function formatCreateSuccess(
   effectiveMode: 'default' | 'fastlane',
   modelConfig: CronModelConfig | undefined,
   effectiveTarget: 'channel' | 'thread' | 'dm',
+  runOn: 'node' | null = null,
 ): string {
   const modeStr = effectiveMode === 'fastlane' ? ' | mode: fastlane' : '';
   const modelStr = modelConfig
     ? ` | model: ${modelConfig.type}${modelConfig.model ? `(${modelConfig.model})` : ''}`
     : '';
   const targetStr = effectiveTarget !== 'channel' ? ` | target: ${effectiveTarget}` : '';
-  return `Cron job '${job.name}' created.\nID: ${job.id}\nExpression: ${job.expression}\nChannel: ${job.channel}${modeStr}${modelStr}${targetStr}\nPrompt: ${job.prompt}`;
+  const runOnStr = runOn === 'node' ? ' | run on: node (your default run location)' : '';
+  return `Cron job '${job.name}' created.\nID: ${job.id}\nExpression: ${job.expression}\nChannel: ${job.channel}${modeStr}${modelStr}${targetStr}${runOnStr}\nPrompt: ${job.prompt}`;
 }
 
 export function handleCreate(
@@ -235,6 +252,13 @@ export function handleCreate(
     condition = parsed.condition;
   }
 
+  let runOn: 'node' | null = null;
+  if (args.run_on !== undefined) {
+    const parsed = parseRunOnArg(args.run_on);
+    if (!parsed.ok) return { text: parsed.errorText, isError: true };
+    runOn = parsed.runOn;
+  }
+
   try {
     const job = storage.addJob({
       name,
@@ -247,10 +271,11 @@ export function handleCreate(
       modelConfig,
       target: effectiveTarget === 'channel' ? undefined : effectiveTarget,
       ...(condition ? { condition } : {}),
+      ...(runOn ? { runOn } : {}),
     });
     const conditionLine = condition ? `\nCondition: ${condition}` : '';
     return {
-      text: formatCreateSuccess(job, effectiveMode, modelConfig, effectiveTarget) + conditionLine,
+      text: formatCreateSuccess(job, effectiveMode, modelConfig, effectiveTarget, runOn) + conditionLine,
       isError: false,
     };
   } catch (error: any) {
@@ -355,6 +380,12 @@ function buildUpdatePatch(
     const parsed = parseConditionArg(args.condition);
     if (!parsed.ok) return { ok: false, errorText: parsed.errorText };
     patch.condition = parsed.condition;
+  }
+
+  if (args.run_on !== undefined) {
+    const parsed = parseRunOnArg(args.run_on);
+    if (!parsed.ok) return { ok: false, errorText: parsed.errorText };
+    patch.runOn = parsed.runOn;
   }
 
   if (args.channel !== undefined) {
@@ -476,6 +507,7 @@ export function handleUpdate(
       `Model: ${describeModel(updated.modelConfig)}\n` +
       `Target: ${describeTarget(updated)}\n` +
       `Condition: ${updated.condition ?? '(none — always fires)'}\n` +
+      `Run on: ${updated.runOn === 'node' ? 'node (your default run location)' : 'main'}\n` +
       `Prompt: ${updated.prompt.substring(0, 200)}`,
     isError: false,
   };
@@ -533,9 +565,11 @@ export function handleList(context: CronContext, storage: CronStorage): { text: 
     const precheck = describeCronPrecheck(j.precheck);
     const precheckStr = precheck ? ` | precheck:${precheck} (host-set, read-only)` : '';
     const conditionStr = j.condition ? ` | if:${j.condition}` : '';
+    // #1665 — shown only when set: absent is main, the default.
+    const runOnStr = j.runOn === 'node' ? ' | run-on:node' : '';
     // The last real fire. lastRunMinute is the dedup key, which a precheck skip also advances.
     const last = j.lastRunAt ? j.lastRunAt.slice(0, 16) : 'never';
-    return `- **${j.name}**${ownerStr} | \`${j.expression}\` | ch:${j.channel}${modeStr}${modelStr}${targetStr}${allowStr}${precheckStr}${conditionStr} | last: ${last}\n  prompt: ${j.prompt.substring(0, 100)}`;
+    return `- **${j.name}**${ownerStr} | \`${j.expression}\` | ch:${j.channel}${modeStr}${modelStr}${targetStr}${allowStr}${precheckStr}${conditionStr}${runOnStr} | last: ${last}\n  prompt: ${j.prompt.substring(0, 100)}`;
   });
 
   const header = isAdmin
@@ -602,6 +636,7 @@ class CronMcpServer {
                   "Delivery target. channel (default): the prompt runs as a model turn — in threadTs's session when threadTs is given, else in the job's own thread. thread: posts the prompt TEXT as a reply in threadTs and nothing runs it (a reminder, not a task) — to have the model run the prompt and report in a thread, keep target channel and pass threadTs. dm: sends the prompt text to the owner as a DM; nothing runs it.",
               },
               condition: CONDITION_SCHEMA,
+              run_on: RUN_ON_SCHEMA,
               model_type: {
                 type: 'string',
                 enum: ['default', 'opus', 'fable', 'fast', 'custom'],
@@ -648,6 +683,7 @@ class CronMcpServer {
                   'Delivery target. channel: new message in channel. thread: reply in thread (requires threadTs). dm: direct message to job owner.',
               },
               condition: CONDITION_SCHEMA,
+              run_on: RUN_ON_SCHEMA,
               model_type: {
                 type: 'string',
                 enum: ['default', 'opus', 'fable', 'fast', 'custom'],
