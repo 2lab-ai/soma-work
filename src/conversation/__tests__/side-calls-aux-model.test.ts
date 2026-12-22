@@ -76,7 +76,9 @@ describe('summarizeResponse / generateTitle — the sonnet tier', () => {
     await summarizeResponse('long response', { mainModel: 'gpt-6.1-sol[1m]' });
     await generateTitle('a conversation', { mainModel: 'gpt-6.1-sol[1m]' });
     expect(sent()).toEqual([
-      [MODEL_ALIASES.sonnet, undefined],
+      // `sonnet` is Sonnet 5.6 since 2026-12-22, which cannot turn thinking off: the one-shot sends adaptive thinking
+      // at effort `low` instead of `disabled` (metrics/model-profile.ts `thinkingOffFor`).
+      [MODEL_ALIASES.sonnet, 'low'],
       [MODEL_ALIASES.terra, undefined],
       [MODEL_ALIASES.terra, undefined],
     ]);

@@ -10,7 +10,8 @@
  * own `.mcp.json`, which the CLI still reads — so the CLI still fills `${CLAUDE_PLUGIN_ROOT}` (here in the
  * wrapped arguments) and names the server.
  *
- * Measured with CLI 2.1.321. Re-run on every Claude Agent SDK / CLI bump. Two short model sessions (cheap model).
+ * Measured with CLI 2.1.321, and with 2.1.354 on 2026-12-22 (exit 0, claude-haiku-5-5, PROBE_ISOLATED_CONFIG=1).
+ * Re-run on every Claude Agent SDK / CLI bump. Two short model sessions (cheap model).
  *
  *   node scripts/verification/probe-cli-mcp-launch-dir.mjs [model]     # default claude-haiku-4-5
  *   PROBE_ISOLATED_CONFIG=1 node …   # a fresh CLAUDE_CONFIG_DIR (needed inside a sandboxed session)
@@ -82,6 +83,9 @@ async function run(withWrapper) {
   for await (const m of query({
     prompt: 'Say hi.',
     options: {
+      // As every soma-work query (src/agent-runtime/claude-code/cli-delivery.ts): MCP servers and settings on argv.
+      mcpServersDelivery: 'argv',
+      settingsDelivery: 'argv',
       ...(env ? { env } : {}),
       cwd,
       model,

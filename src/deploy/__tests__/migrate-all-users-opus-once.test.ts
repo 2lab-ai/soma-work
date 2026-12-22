@@ -9,10 +9,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { MODEL_ALIASES, UserSettingsStore } from '../../user-settings-store';
+import { DEFAULT_MODEL, MODEL_ALIASES, UserSettingsStore } from '../../user-settings-store';
 import {
   ALL_USERS_OPUS_ONCE_MARKER,
   ALL_USERS_OPUS_ONCE_SNAPSHOT,
+  ALL_USERS_OPUS_ONCE_TARGET,
   migrateAllUsersOpusOnce,
 } from '../migrate-all-users-opus-once';
 
@@ -34,6 +35,8 @@ afterEach(() => {
   fault.failSettingsWrite = false;
 });
 
+// The id the one-shot wrote when it ran (2026-09-28, the `opus` target then). Fixed: it does not follow the
+// floating `opus` alias, so a fresh data dir or a missing marker never moves stored defaults to a newer opus (#1687).
 const TARGET = 'claude-opus-5-5[1m]';
 
 function makeDataDir(): string {
@@ -59,11 +62,45 @@ const POPULATION: Record<string, Record<string, unknown>> = {
 };
 
 describe('migrateAllUsersOpusOnce', () => {
-  it('targets the current `opus` alias (claude-opus-5-5[1m])', () => {
-    expect(MODEL_ALIASES.opus).toBe(TARGET);
+  it('writes the id it wrote when it ran (claude-opus-5-5[1m]), not the floating `opus` alias', () => {
+    expect(ALL_USERS_OPUS_ONCE_TARGET).toBe(TARGET);
+    expect(MODEL_ALIASES.opus).not.toBe(TARGET);
     const dataDir = makeDataDir();
     fs.mkdirSync(dataDir, { recursive: true });
     expect(migrateAllUsersOpusOnce({ dataDir }).target).toBe(TARGET);
+  });
+
+  it('never moves a stored Opus 5.6 default back to its 5.5 target; every other user still moves (#1689 review round 4)', () => {
+    const dataDir = makeDataDir();
+    const newer = {
+      U_56_1M: { userId: 'U_56_1M', defaultModel: 'claude-opus-5-6[1m]' },
+      U_56_DATED: { userId: 'U_56_DATED', defaultModel: 'claude-opus-5-6-20261221' },
+    };
+    writeSettings(dataDir, { ...POPULATION, ...newer });
+    const result = migrateAllUsersOpusOnce({ dataDir });
+    expect(result.total).toBe(8);
+    expect(result.migrated).toBe(5);
+    const after = readSettings(dataDir);
+    for (const [u, entry] of Object.entries(newer)) expect(after[u]).toEqual(entry);
+    expect(after.U_OPUS_OLD?.defaultModel).toBe(TARGET);
+    expect(after.U_SOL?.defaultModel).toBe(TARGET);
+  });
+
+  it('moving MODEL_ALIASES.opus does not change what it writes', () => {
+    const floating = MODEL_ALIASES.opus;
+    MODEL_ALIASES.opus = 'claude-opus-4-8[1m]';
+    try {
+      const dataDir = makeDataDir();
+      writeSettings(dataDir, POPULATION);
+      const result = migrateAllUsersOpusOnce({ dataDir });
+      expect(result.target).toBe(TARGET);
+      const after = readSettings(dataDir);
+      for (const u of Object.keys(POPULATION)) expect(after[u]?.defaultModel).toBe(TARGET);
+      const marker = JSON.parse(fs.readFileSync(path.join(dataDir, ALL_USERS_OPUS_ONCE_MARKER), 'utf8'));
+      expect(marker.target).toBe(TARGET);
+    } finally {
+      MODEL_ALIASES.opus = floating;
+    }
   });
 
   it('rewrites EVERY user default (non-opus and missing included) and keeps other fields', () => {
@@ -165,8 +202,10 @@ describe('migrateAllUsersOpusOnce', () => {
     expect(store.getUserDefaultModel('U_SOL')).toBe('gpt-5.6-sol');
 
     store.reloadSettings();
+    // Loading the store filled U_NO_MODEL's missing default with DEFAULT_MODEL (Opus 5.6) and saved it; that is a
+    // newer opus than the target, so the one-shot leaves it (#1689 review round 4). Every other user moved.
     for (const u of Object.keys(POPULATION)) {
-      expect(store.getUserDefaultModel(u)).toBe(TARGET);
+      expect(store.getUserDefaultModel(u), u).toBe(u === 'U_NO_MODEL' ? DEFAULT_MODEL : TARGET);
     }
   });
 

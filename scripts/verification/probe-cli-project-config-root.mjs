@@ -4,7 +4,11 @@
  * settings and project MCP config in the working directory, while still reading its CLAUDE.md and running plugin
  * hooks? Sessions rely on it (env-access #1242, `src/sandbox/project-config-root.ts`): a model writes its working
  * directory, and the CLI runs project hooks and project MCP servers outside the sandbox.
- * Measured with CLI 2.1.321: yes.
+ * Measured with CLI 2.1.321: yes. With 2.1.354 on 2026-12-22 (claude-haiku-5-5, PROBE_ISOLATED_CONFIG=1, run from a
+ * sandboxed session): the first two sessions held — with the root no project or local hook and no project MCP server
+ * ran, the plugin hook and CLAUDE.md applied, the control ran them — but the third session's CLI sandbox could not
+ * start there (exit 2), so what 2.1.354 leaves in the root is NOT re-measured. Run it from a host shell before a
+ * deploy.
  *
  * It also checks what the CLI itself leaves in the root, which `projectConfigRoot()` must accept or no session after
  * the first one starts. The CLI writes there only when its sandbox starts (its staging directory for atomic writes,
@@ -104,6 +108,9 @@ async function run(withRoot) {
   for await (const m of query({
     prompt: 'Say hello.',
     options: {
+      // As every soma-work query (src/agent-runtime/claude-code/cli-delivery.ts): MCP servers and settings on argv.
+      mcpServersDelivery: 'argv',
+      settingsDelivery: 'argv',
       ...(env ? { env } : {}),
       cwd,
       model,
@@ -140,6 +147,9 @@ async function runSandboxedBash() {
   for await (const m of query({
     prompt: 'Use the Bash tool once to run exactly this command: touch bash-ran. Then say done.',
     options: {
+      // As every soma-work query (src/agent-runtime/claude-code/cli-delivery.ts): MCP servers and settings on argv.
+      mcpServersDelivery: 'argv',
+      settingsDelivery: 'argv',
       ...(env ? { env } : {}),
       cwd,
       model,

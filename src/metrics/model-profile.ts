@@ -43,10 +43,11 @@ import { type CatalogRow, findModelRefusal, ONE_M_SUFFIX_RE } from './model-refu
  * which reads `autoCompactTokens` / `contextWindow` from here. The SDK's own
  * automatic compaction is switched off at the process boundary
  * (`DISABLE_AUTO_COMPACT=1`, see `build-stream-options.ts`) — it cannot be
- * calibrated per model, because the pinned SDK clamps
- * `CLAUDE_CODE_AUTO_COMPACT_WINDOW` to its own model window (`Jn` →
- * `Math.min(ff(model), value)`) and `ff` answers 200,000 (`WR1`) for every id
- * it does not know. So `autoCompactTokens` is a HARNESS number and is never
+ * calibrated per model, because the CLI clamps
+ * `CLAUDE_CODE_AUTO_COMPACT_WINDOW` to its own window for the model (measured
+ * on 2.1.321: `Jn` → `Math.min(ff(model), value)`, `ff` answered 200,000 for
+ * every id it did not know; since 2.1.323 an unknown id is assumed to be 1M).
+ * So `autoCompactTokens` is a HARNESS number and is never
  * exported to the SDK env.
  *
  * Every field is `readonly` and every returned object is frozen: callers share
@@ -62,8 +63,9 @@ export interface ModelProfile {
    * SDK input hard-block limit: `window − 20k output reserve − 3k safety`.
    * Always injected as `CLAUDE_CODE_BLOCKING_LIMIT_OVERRIDE`, for every model:
    * where the pinned SDK sizes the id correctly this equals its own
-   * computation, and where it does not it replaces the ~177k hard block with
-   * the true window's limit. No "is this id known to the SDK?" tier exists.
+   * computation, and where it does not it replaces the CLI's guess (a ~177k
+   * hard block up to CLI 2.1.322, a 1M-sized one since 2.1.323) with the true
+   * window's limit. No "is this id known to the SDK?" tier exists.
    */
   readonly sdkBlockingLimit: number;
   /**
@@ -156,6 +158,53 @@ export function isNativeOneMModel(model: string): boolean {
 }
 
 /* ------------------------------------------------------------------ *
+ * Thinking off
+ * ------------------------------------------------------------------ */
+
+/**
+ * Models for which soma-work must not send `thinking: {type: 'disabled'}` (nor
+ * `between_tools`): the API refuses both with a 400 "Thinking can't be
+ * disabled" for Opus 5.6 and Sonnet 5.6 (Anthropic, "What's new in Sonnet 5.6",
+ * 2026-12-21, and a raw `/v1/messages` measurement through llmux on 2026-12-22
+ * that found Opus 5.6 the same; the migration advice is adaptive thinking at
+ * `low` effort). Opus 5.5, Fable, Haiku and Sonnet 5.5 refuse a raw `disabled`
+ * too, but the CLI translates the SDK's `disabled` for them, so they are left
+ * as they were. Matched spellings, for each of `opus` and `sonnet`:
+ * `claude-<family>-5-6` bare, `[1m]` or dated (`-YYYYMMDD`), the shorthands
+ * `<family>-5-6` / `<family>-5-6[1m]`, and the bare `<family>` /
+ * `<family>[1m]` — Claude Code >= 2.1.354 and llmux both resolve those aliases
+ * to the 5.6 models. The digit lookahead keeps a different id such as
+ * `claude-opus-5-60` out.
+ */
+const THINKING_ALWAYS_ON_RE = /^(?:(?:claude-)?(?:opus|sonnet)-5-6(?!\d)|(?:opus|sonnet)(?:\[1m\])?$)/i;
+
+/** False when `model` refuses `thinking: {type: 'disabled'}`; an unknown or absent model can. */
+export function canDisableThinking(model?: string): boolean {
+  if (typeof model !== 'string') return true;
+  return !THINKING_ALWAYS_ON_RE.test(model.trim());
+}
+
+/** What a call that wants thinking OFF sends for one model. */
+export interface ThinkingOff {
+  /** `disabled`, or — for a model that refuses it — adaptive thinking with nothing shown. */
+  readonly thinking: { type: 'disabled' } | { type: 'adaptive'; display: 'omitted' };
+  /** Effort to send when the caller chose none: `low` where thinking cannot be turned off. */
+  readonly effort?: 'low';
+}
+
+/**
+ * The thinking (and default effort) of a call that wants thinking off: every
+ * place that turns thinking off — one-shot calls, the voice dialog, a user who
+ * switched thinking off — asks this, so a model that refuses `disabled` gets
+ * Anthropic's stand-in instead of a 400. Fresh objects on every call.
+ */
+export function thinkingOffFor(model?: string): ThinkingOff {
+  return canDisableThinking(model)
+    ? { thinking: { type: 'disabled' } }
+    : { thinking: { type: 'adaptive', display: 'omitted' }, effort: 'low' };
+}
+
+/* ------------------------------------------------------------------ *
  * gpt-5.6 (llmux codex backend)
  * ------------------------------------------------------------------ */
 
@@ -197,7 +246,8 @@ export const GPT_5_6_AUTO_COMPACT_TOKENS = 340_000;
 
 /**
  * `CLAUDE_CODE_BLOCKING_LIMIT_OVERRIDE` value injected for gpt-5.6. Without it
- * the pinned SDK resolves the unknown id to 200k and refuses input at ~177k.
+ * the CLI sizes the unknown id by its own guess: 200k (input refused at ~177k)
+ * up to CLI 2.1.322, 1M (input let through past the 372k window) since 2.1.323.
  */
 export const GPT_5_6_SDK_BLOCKING_LIMIT = sdkBlockingLimitFor(GPT_5_6_CONTEXT_WINDOW);
 
@@ -302,6 +352,17 @@ const POLICY_PROFILES: readonly ModelProfile[] = [
     compactHeadroom: DEFAULT_COMPACT_HEADROOM,
   },
   {
+    // Opus 5.6 `[1m]` (2026-12-21) — the `opus` shorthand target and
+    // DEFAULT_MODEL since 2026-12-22. Same Claude 1M policy as the 5.5 row.
+    // Bare `claude-opus-5-6` takes the 200k fallback (no row), like the other
+    // bare Claude 5.x ids.
+    modelId: 'claude-opus-5-6[1m]',
+    contextWindow: 1_000_000,
+    sdkBlockingLimit: ONE_M_SDK_BLOCKING_LIMIT,
+    autoCompactTokens: 750_000,
+    compactHeadroom: DEFAULT_COMPACT_HEADROOM,
+  },
+  {
     modelId: 'claude-opus-5-5[1m]',
     contextWindow: 1_000_000,
     sdkBlockingLimit: ONE_M_SDK_BLOCKING_LIMIT,
@@ -309,9 +370,20 @@ const POLICY_PROFILES: readonly ModelProfile[] = [
     compactHeadroom: DEFAULT_COMPACT_HEADROOM,
   },
   {
-    // Sonnet 5.5 `[1m]` — the `sonnet` shorthand target since 2026-11-10.
-    // Same Claude 1M policy as fable / opus (750k). Bare `claude-sonnet-5-5`
-    // keeps the 200k fallback, the same product contract as bare sonnet 4.6.
+    // Sonnet 5.6 `[1m]` (2026-12-21) — the `sonnet` shorthand target since
+    // 2026-12-22. Same Claude 1M policy as the 5.5 row; bare
+    // `claude-sonnet-5-6` takes the 200k fallback.
+    modelId: 'claude-sonnet-5-6[1m]',
+    contextWindow: 1_000_000,
+    sdkBlockingLimit: ONE_M_SDK_BLOCKING_LIMIT,
+    autoCompactTokens: 750_000,
+    compactHeadroom: DEFAULT_COMPACT_HEADROOM,
+  },
+  {
+    // Sonnet 5.5 `[1m]` — the `sonnet` shorthand target from 2026-11-10 to
+    // 2026-12-22. Same Claude 1M policy as fable / opus (750k). Bare
+    // `claude-sonnet-5-5` keeps the 200k fallback, the same product contract
+    // as bare sonnet 4.6.
     modelId: 'claude-sonnet-5-5[1m]',
     contextWindow: 1_000_000,
     sdkBlockingLimit: ONE_M_SDK_BLOCKING_LIMIT,

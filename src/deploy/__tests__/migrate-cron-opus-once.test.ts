@@ -58,7 +58,7 @@ describe('migrateCronOpusOnce', () => {
       expect(job.lastRunMinute).toBe('2026-09-27T09:00');
       expect(job.id).toBeDefined();
       // Fire-time resolution follows the latest opus.
-      expect(resolveModelOverride(job.modelConfig)).toBe('claude-opus-5-5[1m]');
+      expect(resolveModelOverride(job.modelConfig)).toBe('claude-opus-5-6[1m]');
     }
   });
 

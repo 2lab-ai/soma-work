@@ -99,6 +99,7 @@ import {
   resolveGatedTool,
 } from './mcp-tool-permission-config';
 import { hostPricing } from './metrics/host-pricing-catalog';
+import { thinkingOffFor } from './metrics/model-profile';
 import {
   hasOneMSuffix,
   isOneMContextUnavailableSignal,
@@ -216,13 +217,18 @@ export interface DispatchOneShotOptions {
  * Opus 4.7 API default is `display: 'omitted'` — we must explicitly opt in to
  * `'summarized'` to preserve Slack thinking-summary UX (stream-processor.ts:414
  * filters out empty thinking blocks).
+ *
+ * Thinking off is `disabled`, except on a `model` that refuses it (Opus 5.6, Sonnet 5.6 —
+ * `thinkingOffFor` in metrics/model-profile.ts): adaptive with nothing shown.
+ * The caller also sends that model's `low` effort when the turn has none.
  */
 export function buildThinkingOption(
   thinkingEnabled: boolean,
   showSummary: boolean = false,
+  model?: string,
 ): NonNullable<Options['thinking']> {
   if (!thinkingEnabled) {
-    return { type: 'disabled' };
+    return thinkingOffFor(model).thinking;
   }
   return { type: 'adaptive', display: showSummary ? 'summarized' : 'omitted' };
 }

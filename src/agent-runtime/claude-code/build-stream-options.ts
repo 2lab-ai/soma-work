@@ -58,7 +58,7 @@ import { assertIncidentRequest, buildIncidentSdkOptions, type IncidentRequestLik
 import { mailboxEnvFor } from '../../mailbox/session-address';
 import type { McpConfig, SlackContext } from '../../mcp-config-builder';
 import { getPermissionGatedServers, loadMcpToolPermissions } from '../../mcp-tool-permission-config';
-import { resolveModelProfile } from '../../metrics/model-profile';
+import { resolveModelProfile, thinkingOffFor } from '../../metrics/model-profile';
 import { clampEffortToModel, modelCatalog } from '../../model-catalog';
 import { isSafePathSegment, normalizeTmpPath } from '../../path-utils';
 import type { SdkPluginPath } from '../../plugin/types';
@@ -120,6 +120,7 @@ import {
   TOOL_POLICY_MATCHERS,
   type ToolPolicyContext,
 } from '../policy/tool-policy';
+import { CLI_ARGV_DELIVERY } from './cli-delivery';
 
 /** The llmux catalog group whose streams report each call's usage on `message_start`. */
 const CLAUDE_GROUP = 'claude';
@@ -386,6 +387,8 @@ export async function buildStreamOptions(
   Object.assign(queryEnv, mailboxEnvFor(slackContext, session?.ownerId ?? slackContext?.user));
 
   const options: Options = {
+    // MCP servers and `--settings` on the CLI's argv, as every query (`cli-delivery.ts`).
+    ...CLI_ARGV_DELIVERY,
     // Load settings from filesystem for backward compatibility (Agent SDK v0.1.0 breaking change)
     settingSources: ['project'],
     // Load plugins from PluginManager or fallback to local directory
@@ -850,19 +853,24 @@ export async function buildStreamOptions(
   //     enabled (only DISABLE_COMPACT would remove it), so the scheduler's
   //     next-turn `/compact` interception keeps working.
   //   • CLAUDE_CODE_AUTO_COMPACT_WINDOW is NEVER injected. It cannot be a
-  //     second authority: `Jn()` clamps it with `Math.min(ff(model), value)`
-  //     and `ff()` returns `WR1` = 200,000 for every id the pinned SDK does
-  //     not know — so a declared 750k trigger on `claude-fable-5[1m]` would
-  //     still fire at ~167k, the exact premature compaction this work exists
-  //     to remove.
+  //     second authority: the CLI clamps it to its OWN window for the model.
+  //     Measured on CLI 2.1.321: `Jn()` = `Math.min(ff(model), value)` and
+  //     `ff()` returned `WR1` = 200,000 for every id that CLI did not know, so
+  //     a declared 750k trigger on `claude-fable-5[1m]` fired at ~167k — the
+  //     premature compaction this work exists to remove. Since CLI 2.1.323
+  //     an unknown id is assumed to have 1M instead (Claude Code changelog;
+  //     not re-read in the 2.1.354 binary). Either way the window is the
+  //     CLI's guess, not the profile's, so the rule stands.
   //   • CLAUDE_CODE_BLOCKING_LIMIT_OVERRIDE — the SDK's own formula on the
   //     profile's TRUE window (window − 20k output reserve − 3k safety),
   //     injected for EVERY model. There is no "does the SDK know this id?"
   //     classifier: where it does (bare claude ids, the generic `[1m]`
   //     opt-in) the value equals what it would have computed itself, and
-  //     where it does not (native-1M claude, the llmux codex family,
-  //     non-claude catalog models) it replaces the ~177k hard block. One rule
-  //     beats a tier nobody can keep in sync with the pinned CLI.
+  //     where it does not (the llmux codex family, non-claude catalog
+  //     models) it replaces the CLI's guess — a ~177k hard block up to CLI
+  //     2.1.322, a 1M-sized one (977k) since 2.1.323, too high for a 272k or
+  //     500k codex / grok window. One rule beats a tier nobody can keep in
+  //     sync with the pinned CLI.
   //
   // Operator-provided values (process env / config.json#claude.env) win — we
   // only fill keys that are unset, so an operator can hand SDK-native
@@ -952,8 +960,16 @@ export async function buildStreamOptions(
       session?.thinkingEnabled ??
       (contextUser ? userSettingsStore.getUserThinkingEnabled(contextUser) : DEFAULT_THINKING_ENABLED);
     if (!thinkingEnabled) {
-      options.thinking = buildThinkingOption(false);
-      logger.debug('Thinking disabled for session');
+      // `disabled` — or, on a model that cannot turn thinking off (Opus 5.6 — the default — and Sonnet 5.6), adaptive
+      // thinking with nothing shown at `low` effort, unless the session chose an effort above. One answer for both.
+      const off = thinkingOffFor(options.model);
+      options.thinking = off.thinking;
+      if (off.effort && options.effort === undefined) options.effort = off.effort;
+      logger.debug('Thinking off requested for session', {
+        model: options.model,
+        mode: off.thinking.type,
+        effort: options.effort,
+      });
     } else {
       const userShowThinking = contextUser ? userSettingsStore.getUserShowThinking(contextUser) : undefined;
       const showSummary = resolveShowSummary(session?.showThinking, userShowThinking);
@@ -1667,6 +1683,9 @@ function nodeTurnOptions(
   // in the writer, on the node, as it writes — the main side's judgment (D7) reads the node's facts a moment before,
   // and a folder of the card the turn's own command swaps for a link in between is not what it judged.
   const options: Options = {
+    // On argv, where the wire guard reads the spawn frame (#1532): the node's `--mcp-config` relays and `--settings`
+    // (`cli-delivery.ts` — SDK 0.3.333 would send the MCP configs over stdin, which the guard never reads).
+    ...CLI_ARGV_DELIVERY,
     settingSources: ['project'],
     plugins: [],
     env: prepared.env,

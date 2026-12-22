@@ -70,7 +70,7 @@ describe('gemini models — refused for Claude Code sessions (2026-11-21)', () =
       expect(resolution.status, input).toBe('rejected');
       if (resolution.status !== 'rejected') continue;
       expect(resolution.rejectedReason).toContain('is a Gemini model');
-      expect(resolution.suggestedModel).toBe('claude-opus-5-5[1m]');
+      expect(resolution.suggestedModel).toBe('claude-opus-5-6[1m]');
       expect(store.resolveModelInput(input)).toBeNull();
     }
   });

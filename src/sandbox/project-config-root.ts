@@ -6,7 +6,7 @@
  * (whose servers it starts) from there, and a model session can write its working directory. The SDK's
  * `projectConfigRoot` moves project settings, the project MCP config and the `.claude` config trees to another
  * directory, while CLAUDE.md, plan files and the working directory itself stay where they are (measured on CLI
- * 2.1.321: `scripts/verification/probe-cli-project-config-root.mjs`).
+ * 2.1.321 and again on 2.1.354, 2026-12-22: `scripts/verification/probe-cli-project-config-root.mjs`).
  *
  * That directory is this one: under `DATA_DIR`, which no model writes (`protectedWriteDenyRules`), and holding no
  * project config. The CLI also looks for `.mcp.json` in every directory above the root, so the root must not lie
@@ -15,7 +15,8 @@
  *
  * The root is not always empty: the CLI writes into it itself. Whenever its sandbox starts, it makes
  * `.claude/.cc-writes` beside the local settings file — which lives in the root — as the staging directory for
- * atomic writes (`ensureAtomicWriteStagingDirs`, mode 0700; read from the CLI 2.1.321 binary). It reads no
+ * atomic writes (`ensureAtomicWriteStagingDirs`, mode 0700; read from the CLI 2.1.321 binary — the `.cc-writes`
+ * name is still in the 2.1.354 binary, but its sandboxed run was not re-measured: see the probe's header). It reads no
  * configuration from it. That one tree is allowed, as plain directories; anything else in the root is refused.
  * Requiring the root to be empty refused every session after the first sandboxed one (dev, 2026-11-13).
  */

@@ -19,7 +19,9 @@ import {
   tool,
 } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
+import { thinkingOffFor } from '../metrics/model-profile';
 import { createTrackedClaudeProcessSpawner } from './claude-child-process-registry';
+import { CLI_ARGV_DELIVERY } from './claude-code/cli-delivery';
 
 export const VOICE_DIALOG_SERVER = 'phone';
 
@@ -152,7 +154,12 @@ export function openVoiceDialog(opts: VoiceDialogOptions): VoiceDialog {
       });
     }),
   });
+  // No thinking on a phone call (latency). A model that refuses `disabled` (Opus 5.6, Sonnet 5.6) thinks adaptively with nothing
+  // shown, at `low` effort unless the caller chose one.
+  const thinkingOff = thinkingOffFor(opts.model);
+  const effort = opts.effort ?? thinkingOff.effort;
   const options: Options = {
+    ...CLI_ARGV_DELIVERY,
     model: opts.model,
     systemPrompt: opts.systemPrompt,
     tools: [],
@@ -162,11 +169,11 @@ export function openVoiceDialog(opts: VoiceDialogOptions): VoiceDialog {
     settingSources: [],
     plugins: [],
     persistSession: false,
-    thinking: { type: 'disabled' },
+    thinking: thinkingOff.thinking,
     env: opts.env,
     stderr: opts.onStderr,
     spawnClaudeCodeProcess: createTrackedClaudeProcessSpawner(opts.onStderr),
-    ...(opts.effort ? { effort: opts.effort as Options['effort'] } : {}),
+    ...(effort ? { effort: effort as Options['effort'] } : {}),
   };
   const q = query({ prompt: input, options });
 

@@ -15,6 +15,7 @@ import { parseSafeguardFlag, safeguardFlagOf } from '@soma/common/safeguard';
 import { isSdkEffortLevel } from 'soma-lib';
 import type { AgentRunOptions } from './agent-runner';
 import { createTrackedClaudeProcessSpawner } from './claude-child-process-registry';
+import { CLI_ARGV_DELIVERY } from './claude-code/cli-delivery';
 
 /**
  * Map portable {@link AgentRunOptions} to the SDK's {@link Options} shape.
@@ -30,6 +31,7 @@ import { createTrackedClaudeProcessSpawner } from './claude-child-process-regist
 export function toSdkOptions(opts: AgentRunOptions): Options {
   const ext = opts.extensions?.claudeCode ?? {};
   const sdk: Options = {
+    ...CLI_ARGV_DELIVERY,
     model: opts.model,
     maxTurns: opts.maxTurns,
     systemPrompt: opts.systemPrompt,

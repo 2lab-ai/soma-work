@@ -17,8 +17,8 @@ import {
 
 describe('model-registry', () => {
   describe('PRICING_VERSION', () => {
-    it('should be 2026-12-13 (gpt-6.3-astra row)', () => {
-      expect(PRICING_VERSION).toBe('2026-12-13');
+    it('should be 2026-12-22 (claude-opus-5-6 / claude-sonnet-5-6 rows)', () => {
+      expect(PRICING_VERSION).toBe('2026-12-22');
     });
   });
 

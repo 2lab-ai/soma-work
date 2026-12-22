@@ -62,7 +62,7 @@ describe('ModelHandler `model set` — refusals keep their reason', () => {
       const text = await replyTo(command);
       expect(text).toContain('is a Gemini model');
       expect(text).toContain("does not forward Claude Code requests to Google's Antigravity backend");
-      expect(text).toContain('`claude-opus-5-5[1m]`');
+      expect(text).toContain('`claude-opus-5-6[1m]`');
       expect(text).not.toContain('Unknown');
       expect(text).not.toContain('Available aliases');
     });

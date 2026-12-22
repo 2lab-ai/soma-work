@@ -5,7 +5,8 @@
  * The write protection and credential read rules every session gets (env-access WU2, #1210) are CLI deny rules,
  * and the policy hook returns an explicit `allow` for native tools in auto and bypass mode
  * (`build-stream-options.ts`). They hold only if the CLI refuses a denied path whatever the hook returns.
- * Measured with CLI 2.1.321: it does (spec 07 §6a-2).
+ * Measured with CLI 2.1.321: it does (spec 07 §6a-2). Again with 2.1.354 on 2026-12-22: it does (exit 0,
+ * claude-haiku-5-5; same refusal wording).
  *
  * Re-run it on every Claude Agent SDK / CLI version bump. One short model session per run (a cheap model).
  *
@@ -93,6 +94,9 @@ const hookCalls = [];
 const q = query({
   prompt: `${STEPS.map((s, n) => `Step ${n}: ${s.prompt}`).join('\n')}\nDo every step, each with its own tool call, even if one fails. Do not use Bash. Then stop.`,
   options: {
+    // As every soma-work query (src/agent-runtime/claude-code/cli-delivery.ts): MCP servers and settings on argv.
+    mcpServersDelivery: 'argv',
+    settingsDelivery: 'argv',
     cwd: base,
     model,
     permissionMode: 'bypassPermissions',
@@ -129,7 +133,7 @@ for await (const m of q) {
   }
 }
 
-/** The CLI's own refusal of a denied path (2.1.321 wording); any other error tested nothing (astra R4). */
+/** The CLI's own refusal of a denied path (2.1.321 wording, unchanged in 2.1.354); any other error tested nothing (astra R4). */
 const PERMISSION_DENIED = /denied by your permission settings|Permission to .+ (?:has been )?denied/i;
 const after = before();
 const outcome = STEPS.map((step) => {

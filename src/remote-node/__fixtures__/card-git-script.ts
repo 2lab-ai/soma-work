@@ -32,3 +32,25 @@ export const CARD_GIT_SCRIPT = [
   'cd fc && git clean -q -fdx',
   'echo "fclog=$(git log --format=%s -1) fcuntracked=[$(git status --porcelain --untracked-files=all | grep "^??" || true)]"',
 ].join('\n');
+
+/**
+ * The noise macOS's `/usr/bin/git` prints on a fresh machine under CLI 2.1.354's sandbox: `/usr/bin/git` is Apple's
+ * xcrun shim, which writes its lookup cache (`xcrun_db-*`) in the Darwin per-user temp folder (from `confstr`, not
+ * `TMPDIR`), and the 2.1.354 sandbox no longer lets a sandboxed command write there. git itself still runs. The sandbox
+ * is not widened for it — an xcrun cache a turn could write would redirect tool lookups of unsandboxed processes.
+ */
+const XCRUN_CACHE_NOISE =
+  /^git: error: couldn't create cache file '[^']*\/xcrun_db-[^']*' \(errno=Operation not permitted\)$/;
+
+/**
+ * `text` without the xcrun cache lines above — only those; every other line (a real git denial such as `could not
+ * lock config file …: Operation not permitted`) stays, in order. The real-CLI git tests read the turn's output through
+ * this before asserting no denial.
+ */
+export function withoutXcrunCacheNoise(text?: string): string | undefined {
+  if (text === undefined) return undefined;
+  return text
+    .split('\n')
+    .filter((line) => !XCRUN_CACHE_NOISE.test(line))
+    .join('\n');
+}

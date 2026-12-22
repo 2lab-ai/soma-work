@@ -70,8 +70,8 @@ describe('opus-5 — release wiring', () => {
     // the requested 750k auto-compact default because Claude Code sizes it at
     // 200k. The version-pinned `opus-5` alias still selects the bare id for a
     // user who deliberately wants the 200k profile for this one session.
-    expect(MODEL_ALIASES.opus).toBe('claude-opus-5-5[1m]');
-    expect(MODEL_ALIASES['opus[1m]']).toBe('claude-opus-5-5[1m]');
+    expect(MODEL_ALIASES.opus).toBe('claude-opus-5-6[1m]');
+    expect(MODEL_ALIASES['opus[1m]']).toBe('claude-opus-5-6[1m]');
     expect(MODEL_ALIASES['opus-5']).toBe('claude-opus-5');
     expect(MODEL_ALIASES['opus-5[1m]']).toBe('claude-opus-5[1m]');
   });
@@ -84,7 +84,7 @@ describe('opus-5 — release wiring', () => {
     expect(MODEL_ALIASES['opus-4.5']).toBe('claude-opus-4-5-20251101');
   });
 
-  it('is not the default — DEFAULT_MODEL follows the floating `opus` alias (Opus 5.5 [1m])', () => {
+  it('is not the default — DEFAULT_MODEL follows the floating `opus` alias (Opus 5.6 [1m])', () => {
     // Opus 5 was added while the default was the gpt flagship; since
     // 2026-11-19 the default is opus, but the NEWEST one, not this pin.
     expect(DEFAULT_MODEL).toBe(MODEL_ALIASES.opus);
@@ -94,7 +94,7 @@ describe('opus-5 — release wiring', () => {
 
   it('resolves and coerces both spellings', () => {
     const store = makeStore();
-    expect(store.resolveModelInput('opus')).toBe('claude-opus-5-5[1m]');
+    expect(store.resolveModelInput('opus')).toBe('claude-opus-5-6[1m]');
     expect(store.resolveModelInput('claude-opus-5')).toBe('claude-opus-5');
     expect(store.resolveModelInput('claude-opus-5[1m]')).toBe('claude-opus-5[1m]');
     expect(coerceToAvailableModel('claude-opus-5')).toBe('claude-opus-5');
@@ -161,6 +161,12 @@ describe('migrateOpusDefaultModel — the pure transform', () => {
       'claude-opus-5-5[1m]',
     ]) {
       expect(migrateOpusDefaultModel(id)).toBe('claude-opus-5-5[1m]');
+    }
+  });
+
+  it('never moves a stored default back to an older opus: Opus 5.6 ids stay as stored (#1689 review round 4)', () => {
+    for (const id of ['claude-opus-5-6', 'claude-opus-5-6[1m]', 'claude-opus-5-6-20261221', ' CLAUDE-OPUS-5-6[1M] ']) {
+      expect(migrateOpusDefaultModel(id)).toBe(id);
     }
   });
 

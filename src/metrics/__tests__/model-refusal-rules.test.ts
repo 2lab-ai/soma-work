@@ -43,7 +43,7 @@ describe('findModelRefusal — gemini, by llmux routing (no catalog)', () => {
     const refusal = findModelRefusal(input);
     expect(refusal?.rejectedReason).toContain(GEMINI_REASON);
     expect(refusal?.rejectedReason).toContain(`\`${input.trim()}\``);
-    expect(refusal?.suggestedModel).toBe('claude-opus-5-5[1m]');
+    expect(refusal?.suggestedModel).toBe('claude-opus-5-6[1m]');
   });
 
   it.each([

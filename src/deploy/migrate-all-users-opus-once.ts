@@ -1,9 +1,14 @@
 /**
  * 2026-09-28 one-time ALL-USER default-model rewrite to the latest opus.
  *
- * Operator instruction: every user's default model moves to `opus` ONCE
- * (`MODEL_ALIASES.opus` → `claude-opus-5-5[1m]`, the same id llmux maps its
- * `opus` alias to). This is deliberately a different animal from
+ * Operator instruction: every user's default model moves to `opus` ONCE —
+ * `claude-opus-5-5[1m]`, the `opus` target that day (the same id llmux mapped
+ * its `opus` alias to). The id is a fixed literal, {@link
+ * ALL_USERS_OPUS_ONCE_TARGET}: this one-shot is historical and must not follow
+ * the floating alias, or a fresh data dir / a missing marker would rewrite
+ * every stored default to whatever opus is newest then (#1687 — moving stored
+ * defaults to a newer opus is an owner decision). This is deliberately a
+ * different animal from
  * `force-migrate-opus-1m.ts`:
  *
  *   - that module is opus-family-only and TARGET-AWARE — it re-runs whenever
@@ -14,7 +19,9 @@
  *     choice forever. The marker is therefore PRESENCE-only: if the file
  *     exists — readable, corrupt, empty, anything — the migration is done.
  *
- * Scope: `user-settings.json` defaults only. `sessions.json` is never opened —
+ * Scope: `user-settings.json` defaults only, except a default on a newer opus
+ * than the target (Opus 5.6 …), which stays as stored — a migration never moves
+ * a user back to an older opus. `sessions.json` is never opened —
  * a running session keeps the model it has. Users whose entry has no
  * `defaultModel` at all get one too ("every user"), since otherwise they would
  * keep resolving to the in-code DEFAULT_MODEL. DEFAULT_MODEL itself was NOT
@@ -39,7 +46,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { atomicWriteJson } from '@soma/common/atomic-write';
 
-import { MODEL_ALIASES, type ModelId } from '../user-settings-store';
+import { isNewerOpusGeneration, type ModelId } from '../user-settings-store';
 
 /** Presence of this file (sibling of user-settings.json) = migration done. */
 export const ALL_USERS_OPUS_ONCE_MARKER = '.all-users-opus-once-2026-09-28.json';
@@ -50,6 +57,13 @@ export const ALL_USERS_OPUS_ONCE_MARKER = '.all-users-opus-once-2026-09-28.json'
  * original per-user choices are kept here for a manual revert.
  */
 export const ALL_USERS_OPUS_ONCE_SNAPSHOT = 'user-settings.pre-all-users-opus-2026-09-28.json';
+
+/**
+ * The id this one-shot wrote when it ran (2026-09-28: `MODEL_ALIASES.opus` then). Fixed — never the floating alias.
+ * Not OPUS_DEFAULT_MIGRATION_TARGET either: that one belongs to the opus-family migration and may move with an
+ * owner decision; this record of 2026-09-28 must not.
+ */
+export const ALL_USERS_OPUS_ONCE_TARGET: ModelId = 'claude-opus-5-5[1m]';
 
 export interface MigrateAllUsersOpusOnceParams {
   /** Directory holding `user-settings.json`; the marker is written here too. */
@@ -66,7 +80,7 @@ export interface MigrateAllUsersOpusOnceResult {
   migrated: number;
   /** User entries inspected. */
   total: number;
-  /** The id written — resolved from `MODEL_ALIASES.opus` at run time. */
+  /** The id written — {@link ALL_USERS_OPUS_ONCE_TARGET}. */
   target: ModelId;
 }
 
@@ -96,7 +110,7 @@ function readSettings(settingsFile: string): Record<string, Record<string, unkno
 }
 
 export function migrateAllUsersOpusOnce(params: MigrateAllUsersOpusOnceParams): MigrateAllUsersOpusOnceResult {
-  const target = MODEL_ALIASES.opus;
+  const target = ALL_USERS_OPUS_ONCE_TARGET;
   const now = params.now ?? (() => new Date());
   const settingsFile = path.join(params.dataDir, 'user-settings.json');
   const markerFile = path.join(params.dataDir, ALL_USERS_OPUS_ONCE_MARKER);
@@ -116,6 +130,9 @@ export function migrateAllUsersOpusOnce(params: MigrateAllUsersOpusOnceParams): 
   if (settings) {
     for (const userSettings of Object.values(settings)) {
       total += 1;
+      // A default on a newer opus than the fixed target (Opus 5.6) stays: a host whose marker is missing must not move
+      // anyone back to an older opus (#1689 review round 4).
+      if (isNewerOpusGeneration(userSettings.defaultModel, target)) continue;
       if (userSettings.defaultModel !== target) {
         userSettings.defaultModel = target;
         migrated += 1;

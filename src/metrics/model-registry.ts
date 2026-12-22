@@ -2,7 +2,7 @@
  * Unified model registry — single source of truth for pricing, context windows, and max output.
  * Source: https://docs.anthropic.com/en/docs/about-claude/models (claude rows); each non-claude
  * row names its own source.
- * Last updated: 2026-12-13 (gpt-6.3-astra row)
+ * Last updated: 2026-12-22 (claude-opus-5-6 and claude-sonnet-5-6 rows)
  */
 
 import { resolveModelProfile } from './model-profile';
@@ -35,7 +35,7 @@ export {
   stripOneMSuffix,
 } from './model-profile';
 
-export const PRICING_VERSION = '2026-12-13';
+export const PRICING_VERSION = '2026-12-22';
 
 export interface ModelPricingSpec {
   inputPerMTok: number;
@@ -123,6 +123,26 @@ const MODEL_REGISTRY: [pattern: string, spec: ModelSpec][] = [
         cacheReadPerMTok: 1,
         cache5minWritePerMTok: 12.5,
         cache1hrWritePerMTok: 20,
+      },
+      contextWindow: 1_000_000,
+      maxOutput: 128_000,
+    },
+  ],
+  // Claude Opus 5.6 (released 2026-12-21) — the same card as Opus 5.5: $4 in /
+  // $20 out / $0.20 cache read, $5 5-min write, $8 1-h write per MTok, no
+  // long-context tier (platform.claude.com pricing, read 2026-12-22). Fast
+  // mode is not GA on the API or subscription plans, so no fast tier. `claude-opus-5-6` also contains `opus-5`, so this row MUST stay
+  // above it — without it every Opus 5.6 call was priced at Opus 5's $5 / $25 /
+  // $0.50. The pattern covers the `[1m]` spelling and dated ids.
+  [
+    'opus-5-6',
+    {
+      pricing: {
+        inputPerMTok: 4,
+        outputPerMTok: 20,
+        cacheReadPerMTok: 0.2,
+        cache5minWritePerMTok: 5,
+        cache1hrWritePerMTok: 8,
       },
       contextWindow: 1_000_000,
       maxOutput: 128_000,
@@ -568,10 +588,31 @@ const MODEL_REGISTRY: [pattern: string, spec: ModelSpec][] = [
       maxOutput: 128_000,
     },
   ],
+  // Claude Sonnet 5.6 (released 2026-12-21) — the same card as Sonnet 5.5: $2
+  // in / $10 out / $0.10 cache read, $2.50 5-min write, $4 1-h write per MTok,
+  // no long-context tier, no fast mode (platform.claude.com pricing, read
+  // 2026-12-22). The `sonnet` shorthand target since 2026-12-22. No pattern
+  // above is a substring of `claude-sonnet-5-6`, so before this row it fell to
+  // FALLBACK_SPEC's $3 / $15 / $0.30. A broader `sonnet-5` pattern MUST go
+  // below it.
+  [
+    'sonnet-5-6',
+    {
+      pricing: {
+        inputPerMTok: 2,
+        outputPerMTok: 10,
+        cacheReadPerMTok: 0.1,
+        cache5minWritePerMTok: 2.5,
+        cache1hrWritePerMTok: 4,
+      },
+      contextWindow: 1_000_000,
+      maxOutput: 128_000,
+    },
+  ],
   // Claude Sonnet 5.5 — $2 in / $10 out / $0.10 cache read, 5-min write
   // $2.50, 1-h write $4 (platform.claude.com pricing, read 2026-11-10; llmux
-  // `SONNET_5_5`). The `sonnet` shorthand target since 2026-11-10. No other
-  // pattern above is a substring of `claude-sonnet-5-5`.
+  // `SONNET_5_5`). The `sonnet` shorthand target from 2026-11-10 to
+  // 2026-12-22. No other pattern above is a substring of `claude-sonnet-5-5`.
   [
     'sonnet-5-5',
     {

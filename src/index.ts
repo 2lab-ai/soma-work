@@ -445,8 +445,9 @@ async function start() {
     }
     timing('opus default-model migration evaluated');
 
-    // 2026-09-28 one-time ALL-USER rewrite: every user's default → the latest
-    // opus (`MODEL_ALIASES.opus`). Unlike the opus-family migration above,
+    // 2026-09-28 one-time ALL-USER rewrite: every user's default → the opus of
+    // that day, the fixed `claude-opus-5-5[1m]` (never the floating
+    // `MODEL_ALIASES.opus`, #1687). Unlike the opus-family migration above,
     // the marker is PRESENCE-only and written BEFORE the data, so this never
     // runs twice on a host and a user who switches back afterwards keeps their
     // choice. A throw before the marker (unreadable / mis-shaped file) wrote
@@ -477,8 +478,9 @@ async function start() {
     timing('all-users opus migration evaluated');
 
     // 2026-11-19 one-time rewrite of users on the OLD default: a saved default
-    // of `gpt-5.6-sol` (the default until today) or the retired `gpt-5.5` →
-    // the latest opus (`MODEL_ALIASES.opus`, the new DEFAULT_MODEL). Every
+    // of `gpt-5.6-sol` (the default until then) or the retired `gpt-5.5` →
+    // the opus of that day, the fixed `claude-opus-5-5[1m]` (never the
+    // floating `MODEL_ALIASES.opus`, #1687). Every
     // other saved choice is kept; sessions.json is not touched. Same
     // presence-only, marker-first contract as the all-users opus rewrite
     // above, so a user who switches back keeps that choice. Own try/catch;

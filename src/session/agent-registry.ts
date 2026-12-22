@@ -68,7 +68,8 @@ export interface SpendTotals {
 // 6 (2026-11-10): price rows for Sonnet 5.5 and Haiku 5.5 (before, the Sonnet fallback) — re-read.
 // 7 (2026-11-18): price rows for gpt-6.2-sol and gpt-6.2-astra (before, the Sonnet fallback) — re-read.
 // 8 (2026-12-13): price row for gpt-6.3-astra / gpt-6.3 (before, the Sonnet fallback) — re-read.
-export const SPEND_CALC_VERSION = 8;
+// 9 (2026-12-22): price rows for Opus 5.6 (before, Opus 5's rates) and Sonnet 5.6 (before, the Sonnet fallback) — re-read.
+export const SPEND_CALC_VERSION = 9;
 
 /**
  * What one subagent spent: its own API calls, read from its transcript
