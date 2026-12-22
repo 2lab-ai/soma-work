@@ -746,6 +746,104 @@ describe('CallRun — the voice host is busy: a notice, then the phone goes down
   });
 });
 
+describe('CallRun — the voice host is lost during the call', () => {
+  const notice = {
+    text: '지금은 통화를 이어갈 수 없어 나중에 다시 연락드리겠습니다.',
+    frames: Array.from({ length: 50 }, () => Buffer.alloc(160)),
+  };
+  function talking(opts: Parameters<typeof setup>[2] = {}, stt: string[] = []) {
+    const s = setup({ direction: 'inbound', greeting: { text: '안녕하세요', frames: [Buffer.alloc(160)] } }, stt, opts);
+    s.run.begin();
+    const call = fakeCall();
+    s.run.attach(call as unknown as CallSessionLike);
+    s.clock.advance(1_000); // the greeting is over
+    return { ...s, call };
+  }
+
+  it('says the notice, closes the dialog and hangs up once it is heard', async () => {
+    const { run, clock, call, record, dialog } = talking();
+    const before = call.frames;
+    run.giveUp(notice);
+    run.giveUp(notice); // the next failed renewal says the same: once is enough
+    expect(call.frames).toBe(before + 50);
+    expect(dialog().closed).toBe(true);
+    expect(record.transcript.slice(-1)[0]).toMatchObject({ role: 'agent', text: notice.text });
+    await settleAll();
+    clock.advance(1_700);
+    expect(call.hungUp).toBe(1);
+  });
+
+  it('a caller in mid-sentence finishes first — but is not left talking to a deaf line', async () => {
+    const a = talking();
+    const before = a.call.frames;
+    a.run.feedAudio(tone(400, 0.3));
+    a.run.giveUp(notice);
+    expect(a.call.frames).toBe(before);
+    a.run.feedAudio(quiet(700));
+    expect(a.call.frames).toBe(before + 50);
+    expect(a.heard.count).toBe(0); // the host is gone: nothing is sent to it
+
+    const b = talking();
+    b.run.feedAudio(tone(400, 0.3));
+    b.run.giveUp(notice);
+    b.clock.advance(5_000); // still going
+    expect(b.call.frames).toBe(before + 50);
+  });
+
+  it('words still being transcribed neither hold nor cancel the hang-up', async () => {
+    let answer!: () => void;
+    const gate = new Promise<void>((r) => {
+      answer = r;
+    });
+    const { run, clock, call, dialog } = talking({ sttGate: () => gate }, ['잠깐만요']);
+    run.feedAudio(tone(400, 0.3));
+    run.feedAudio(quiet(700)); // its transcription hangs on the lost host
+    run.giveUp(notice);
+    clock.advance(1_700);
+    expect(call.hungUp).toBe(1);
+    answer();
+    await settleAll();
+    expect(dialog().sent).toEqual([]);
+  });
+
+  it('cuts a reply being spoken; with no notice made it only hangs up', async () => {
+    const { run, clock, call, dialog, record } = talking();
+    dialog().reply('내일 오전에 다시 확인해 드리겠습니다.');
+    await settleAll();
+    run.giveUp(undefined);
+    expect(call.cleared).toBe(1);
+    expect(record.transcript.slice(-1)[0]).toMatchObject({ interrupted: true });
+    await settleAll();
+    clock.advance(700);
+    expect(call.hungUp).toBe(1);
+  });
+
+  it('lost while the phone still rings: the notice is said when they pick up', async () => {
+    const { run, clock, dialog } = setup({ direction: 'outbound' });
+    run.begin();
+    dialog().reply('안녕하세요, 소마예요.'); // the opening, made while ringing
+    await settleAll();
+    run.giveUp(notice);
+    const call = fakeCall();
+    run.attach(call as unknown as CallSessionLike);
+    expect(call.frames).toBe(0);
+    clock.advance(1_200);
+    expect(call.frames).toBe(50); // the notice, not the opening
+    clock.advance(1_700);
+    expect(call.hungUp).toBe(1);
+  });
+
+  it('a goodbye already under way is left to finish', async () => {
+    const { run, call, dialog, record } = talking();
+    dialog().emit({ type: 'text_delta', text: '네, 안녕히 계세요.' });
+    dialog().emit({ type: 'tool_use', id: 't1', name: 'mcp__phone__hang_up', input: {} } as never);
+    await settleAll();
+    run.giveUp(notice);
+    expect(record.transcript.some((l) => l.text === notice.text)).toBe(false);
+    expect(call.cleared).toBe(0);
+  });
+});
+
 describe('PhoneVoiceSession', () => {
   it('routes the line to the registered run, one call at a time', async () => {
     const { run } = setup();

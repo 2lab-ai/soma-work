@@ -47,6 +47,9 @@ const INBOUND_HOLD_MS = 10_000;
 const CONNECT_TIMEOUT_MS = 15_000;
 /** A call's lease on the voice host is renewed this often (it lapses after LEASE_TTL_MS, 30 s, without one). */
 const LEASE_RENEW_MS = 10_000;
+/** A renewal that failed is tried again this soon, and this many in a row mean the host is lost: the call gives up. */
+const LEASE_RETRY_MS = 3_000;
+const LEASE_LOST_AFTER = 3;
 /**
  * A line phrase not synthesized in this long is given up, so the next idle pass can try again (a stalled host). Long
  * enough to wait its turn behind another client's batch job on the one-job-at-a-time host (seen: 3-minute jobs back to
@@ -581,27 +584,42 @@ export class PhoneService {
     if (host.kind !== 'held') return null;
     let over = false;
     let timer: unknown;
-    let warned = false;
+    let missed = 0;
     const arm = () => {
-      timer = this.setTimer(() => {
-        if (over) return;
-        void host.renew().then((ok) => {
+      timer = this.setTimer(
+        () => {
           if (over) return;
-          if (!ok && !warned) this.deps.log('warn', 'phone: the voice host lease was not renewed', { env: line.env });
-          warned = !ok;
-          arm();
-        });
-      }, LEASE_RENEW_MS);
+          void host.renew().then((ok) => {
+            if (over) return;
+            missed = ok ? 0 : missed + 1;
+            if (missed === 1) this.deps.log('warn', 'phone: the voice host lease was not renewed', { env: line.env });
+            if (missed === LEASE_LOST_AFTER) this.deps.log('warn', 'phone: voice host lost', { env: line.env });
+            if (missed >= LEASE_LOST_AFTER) this.hostLost(line, release);
+            arm();
+          });
+        },
+        missed ? LEASE_RETRY_MS : LEASE_RENEW_MS,
+      );
     };
-    arm();
     const release = async () => {
       if (over) return;
       over = true;
       this.clearTimer(timer);
       await host.release();
     };
+    arm();
     line.voiceLeases.set(key, release);
     return release;
+  }
+
+  /**
+   * A call whose voice host is gone (another client took it after a restart, or it does not answer) can neither hear
+   * nor speak: it says the ready-made notice and hangs up. A call still being set up has no run yet — it is told on
+   * the next failed renewal.
+   */
+  private hostLost(line: PhoneLine, lease: () => Promise<void>): void {
+    for (const [callId, held] of line.voiceLeases)
+      if (held === lease) line.session.runOf(callId)?.giveUp(this.noticeFor(line, 'outbound'));
   }
 
   private async dropLease(line: PhoneLine, callId: string): Promise<void> {
