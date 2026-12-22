@@ -154,7 +154,7 @@ export function openVoiceDialog(opts: VoiceDialogOptions): VoiceDialog {
       });
     }),
   });
-  // No thinking on a phone call (latency). A model that refuses `disabled` (Sonnet 5.6) thinks adaptively with nothing
+  // No thinking on a phone call (latency). A model that refuses `disabled` (Opus 5.6, Sonnet 5.6) thinks adaptively with nothing
   // shown, at `low` effort unless the caller chose one.
   const thinkingOff = thinkingOffFor(opts.model);
   const effort = opts.effort ?? thinkingOff.effort;

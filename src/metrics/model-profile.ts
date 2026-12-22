@@ -162,18 +162,21 @@ export function isNativeOneMModel(model: string): boolean {
  * ------------------------------------------------------------------ */
 
 /**
- * Models that refuse `thinking: {type: 'disabled'}` (and `between_tools`) with
- * a 400 "Thinking can't be disabled": Sonnet 5.6 (Anthropic, "What's new in
- * Sonnet 5.6", 2026-12-21; the migration advice is adaptive thinking at `low`
- * effort). Matched spellings: `claude-sonnet-5-6` bare, `[1m]` or dated
- * (`claude-sonnet-5-6-YYYYMMDD`), the shorthands `sonnet-5-6` / `sonnet-5-6[1m]`,
- * and the bare `sonnet` / `sonnet[1m]` — Claude Code >= 2.1.354 and llmux both
- * resolve that alias to Sonnet 5.6. The digit lookahead keeps a different id
- * such as `claude-sonnet-5-60` out. Opus 5.6 accepts the same thinking
- * settings as Opus 5.5 and is not listed. Add a model here only when its own
- * docs say it refuses `disabled`.
+ * Models for which soma-work must not send `thinking: {type: 'disabled'}` (nor
+ * `between_tools`): the API refuses both with a 400 "Thinking can't be
+ * disabled" for Opus 5.6 and Sonnet 5.6 (Anthropic, "What's new in Sonnet 5.6",
+ * 2026-12-21, and a raw `/v1/messages` measurement through llmux on 2026-12-22
+ * that found Opus 5.6 the same; the migration advice is adaptive thinking at
+ * `low` effort). Opus 5.5, Fable, Haiku and Sonnet 5.5 refuse a raw `disabled`
+ * too, but the CLI translates the SDK's `disabled` for them, so they are left
+ * as they were. Matched spellings, for each of `opus` and `sonnet`:
+ * `claude-<family>-5-6` bare, `[1m]` or dated (`-YYYYMMDD`), the shorthands
+ * `<family>-5-6` / `<family>-5-6[1m]`, and the bare `<family>` /
+ * `<family>[1m]` — Claude Code >= 2.1.354 and llmux both resolve those aliases
+ * to the 5.6 models. The digit lookahead keeps a different id such as
+ * `claude-opus-5-60` out.
  */
-const THINKING_ALWAYS_ON_RE = /^(?:(?:claude-)?sonnet-5-6(?!\d)|sonnet(?:\[1m\])?$)/i;
+const THINKING_ALWAYS_ON_RE = /^(?:(?:claude-)?(?:opus|sonnet)-5-6(?!\d)|(?:opus|sonnet)(?:\[1m\])?$)/i;
 
 /** False when `model` refuses `thinking: {type: 'disabled'}`; an unknown or absent model can. */
 export function canDisableThinking(model?: string): boolean {

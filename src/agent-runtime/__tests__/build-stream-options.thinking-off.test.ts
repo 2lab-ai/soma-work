@@ -1,11 +1,11 @@
 /**
  * `buildStreamOptions` × a session whose thinking is turned off (2026-12-22).
  *
- * Sonnet 5.6 rejects `thinking: {type: 'disabled'}` with a 400 ("Thinking can't
- * be disabled"); Anthropic's migration advice is adaptive thinking at `low`
- * effort. A session on Sonnet 5.6 whose thinking is off therefore runs adaptive
- * thinking with nothing shown, at effort `low` unless the session chose an
- * effort. Every other model keeps `disabled` and its own effort.
+ * Opus 5.6 and Sonnet 5.6 reject `thinking: {type: 'disabled'}` with a 400
+ * ("Thinking can't be disabled"); Anthropic's migration advice is adaptive
+ * thinking at `low` effort. A session on either whose thinking is off therefore
+ * runs adaptive thinking with nothing shown, at effort `low` unless the session
+ * chose an effort. Every other model keeps `disabled` and its own effort.
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -67,8 +67,14 @@ describe('buildStreamOptions — thinking off', () => {
     expect(options.effort).toBe('high');
   });
 
-  it('Opus 5.6 and Sonnet 5.5 keep disabled and add no effort', async () => {
-    for (const model of ['claude-opus-5-6[1m]', 'claude-sonnet-5-5[1m]']) {
+  it('Opus 5.6 — the default model — too: adaptive with nothing shown, effort low', async () => {
+    const options = await optionsFor({ model: 'claude-opus-5-6[1m]', thinkingEnabled: false });
+    expect(options.thinking).toEqual({ type: 'adaptive', display: 'omitted' });
+    expect(options.effort).toBe('low');
+  });
+
+  it('Opus 5.5 and Sonnet 5.5 keep disabled and add no effort', async () => {
+    for (const model of ['claude-opus-5-5[1m]', 'claude-sonnet-5-5[1m]']) {
       const options = await optionsFor({ model, thinkingEnabled: false });
       expect(options.thinking).toEqual({ type: 'disabled' });
       expect(options.effort).toBeUndefined();

@@ -306,12 +306,13 @@ Opus 5.5 until they pick `opus` again.
 Opus 5.6 and Sonnet 5.6 (Anthropic, 2026-12-21) cost the same as their 5.5
 rows ($4 / $20 / $0.20 cache read and $2 / $10 / $0.10 per million tokens);
 Opus 5.6 fast mode is not generally available, so it has no fast price. They
-need Claude Code 2.1.354 or later — the bundled Agent SDK is 0.3.354. Sonnet
-5.6 cannot turn thinking off (the API refuses `thinking: disabled`): where
-soma-work turns thinking off — titles, summaries and other side calls, the
-phone call agent, and a user's `thinking off` — a Sonnet 5.6 call runs
-adaptive thinking with nothing shown, at `low` effort unless an effort was
-chosen.
+need Claude Code 2.1.354 or later — the bundled Agent SDK is 0.3.354.
+Neither 5.6 model can turn thinking off (the API refuses `thinking: disabled`
+and `between_tools` for both): where soma-work turns thinking off — titles,
+summaries and other side calls, the phone call agent, and a user's
+`thinking off`, including on the default model — an Opus 5.6 or Sonnet 5.6
+call runs adaptive thinking with nothing shown, at `low` effort unless an
+effort was chosen. Older models keep thinking off as before.
 
 `gpt-5.5` (and its `gpt5.5` alias) was retired on 2026-11-19: the Codex
 backend no longer serves it to ChatGPT accounts. Typing it is refused with a

@@ -130,7 +130,7 @@ const fireSettingsInvalidate = invalidator.fire;
 //     output; Claude Code >= 2.1.354) are the newest opus and sonnet. The
 //     `opus` / `sonnet` shorthands select their `[1m]` spellings (llmux moved
 //     its own `opus` / `sonnet` aliases to the same ids). The 5.5 ids stay
-//     selectable and pinned (`opus-5-5*`, `sonnet-5-5*`). Sonnet 5.6 cannot
+//     selectable and pinned (`opus-5-5*`, `sonnet-5-5*`). Neither 5.6 model can
 //     turn thinking off (metrics/model-profile.ts `canDisableThinking`).
 //   - `claude-fable-5-2` (added 2026-11-10; Anthropic release 2026-11-09) is
 //     the newest fable and leads both claude blocks. Native 1M like 5.1 (no

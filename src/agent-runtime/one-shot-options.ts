@@ -55,7 +55,7 @@ export interface BuildOneShotOptionsInput {
    * thinking on tiny title/summary prompts silently eats the output
    * budget). Set to `false` only when the caller deliberately preserves
    * SDK-default adaptive behaviour (currently only `memory-improve.ts`).
-   * A model that refuses `disabled` (Sonnet 5.6) gets adaptive thinking with
+   * A model that refuses `disabled` (Opus 5.6, Sonnet 5.6) gets adaptive thinking with
    * nothing shown at effort `low` instead (`thinkingOffFor`), unless `effort`
    * is set.
    */

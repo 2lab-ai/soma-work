@@ -218,7 +218,7 @@ export interface DispatchOneShotOptions {
  * `'summarized'` to preserve Slack thinking-summary UX (stream-processor.ts:414
  * filters out empty thinking blocks).
  *
- * Thinking off is `disabled`, except on a `model` that refuses it (Sonnet 5.6 —
+ * Thinking off is `disabled`, except on a `model` that refuses it (Opus 5.6, Sonnet 5.6 —
  * `thinkingOffFor` in metrics/model-profile.ts): adaptive with nothing shown.
  * The caller also sends that model's `low` effort when the turn has none.
  */

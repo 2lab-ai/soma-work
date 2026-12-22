@@ -961,8 +961,8 @@ export async function buildStreamOptions(
       (contextUser ? userSettingsStore.getUserThinkingEnabled(contextUser) : DEFAULT_THINKING_ENABLED);
     if (!thinkingEnabled) {
       options.thinking = buildThinkingOption(false, false, options.model);
-      // A model that cannot turn thinking off (Sonnet 5.6) runs adaptive thinking at `low` effort instead — unless the
-      // session chose an effort above.
+      // A model that cannot turn thinking off (Opus 5.6 — the default — and Sonnet 5.6) runs adaptive thinking at `low`
+      // effort instead, unless the session chose an effort above.
       const offEffort = thinkingOffFor(options.model).effort;
       if (offEffort && options.effort === undefined) options.effort = offEffort;
       logger.debug('Thinking disabled for session', { thinking: options.thinking.type, effort: options.effort });

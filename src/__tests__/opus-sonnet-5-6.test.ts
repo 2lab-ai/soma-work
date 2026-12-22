@@ -21,11 +21,13 @@
  *   4. Own price rows — Opus 5.6 $4 / $20 / $0.20 / $5 / $8, Sonnet 5.6 $2 /
  *      $10 / $0.10 / $2.50 / $4 — for the bare, `[1m]` and dated ids, ahead of
  *      `opus-5` (Opus 5's $5 / $25 / $0.50) and the Sonnet fallback.
- *   5. Sonnet 5.6 cannot turn thinking off: `thinking: {type: 'disabled'}`
- *      returns 400 ("Thinking can't be disabled"). Every place that turns
- *      thinking off sends adaptive thinking with nothing shown and effort
- *      `low` (unless the caller chose an effort) for it instead — Anthropic's
- *      migration advice. Opus 5.6 accepts `disabled` like Opus 5.5.
+ *   5. Opus 5.6 and Sonnet 5.6 cannot turn thinking off: the API refuses
+ *      `thinking: {type: 'disabled'}` (and `between_tools`) with a 400 for both
+ *      (measured through llmux 2026-12-22; Sonnet 5.5 still takes
+ *      `between_tools`, and the CLI keeps translating `disabled` for the 5.5 /
+ *      Fable / Haiku ids). Every place that turns thinking off sends adaptive
+ *      thinking with nothing shown and effort `low` (unless the caller chose an
+ *      effort) for them instead — Anthropic's migration advice.
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -249,8 +251,8 @@ describe('Opus 5.6 / Sonnet 5.6 — model-registry pricing', () => {
   });
 });
 
-describe('Sonnet 5.6 — thinking cannot be turned off', () => {
-  it('canDisableThinking is false for every Sonnet 5.6 spelling and true elsewhere', () => {
+describe('Opus 5.6 / Sonnet 5.6 — thinking cannot be turned off', () => {
+  it('canDisableThinking is false for every Opus 5.6 / Sonnet 5.6 spelling and true elsewhere', () => {
     for (const id of [
       'claude-sonnet-5-6',
       'claude-sonnet-5-6[1m]',
@@ -258,34 +260,46 @@ describe('Sonnet 5.6 — thinking cannot be turned off', () => {
       'claude-sonnet-5-6-20261221',
       'sonnet-5-6',
       'sonnet-5-6[1m]',
-      // Claude Code >= 2.1.354 and llmux both resolve the bare alias to Sonnet 5.6.
+      // Claude Code >= 2.1.354 and llmux both resolve the bare aliases to the 5.6 models.
       'sonnet',
       'sonnet[1m]',
-    ]) {
-      expect(canDisableThinking(id)).toBe(false);
-    }
-    for (const id of [
       'claude-opus-5-6',
       'claude-opus-5-6[1m]',
+      'CLAUDE-OPUS-5-6[1M]',
+      'claude-opus-5-6-20261221',
+      'opus-5-6',
+      'opus-5-6[1m]',
       'opus',
+      'opus[1m]',
+    ]) {
+      expect(canDisableThinking(id), id).toBe(false);
+    }
+    for (const id of [
+      'claude-opus-5-5',
+      'claude-opus-5-5[1m]',
+      'opus-5-5',
+      'claude-opus-5[1m]',
+      'claude-opus-5-60',
       'claude-sonnet-5-5[1m]',
       'claude-sonnet-5',
       'claude-sonnet-5-60',
+      'claude-fable-5-2[1m]',
+      'fable',
       'claude-haiku-5-5[1m]',
+      'haiku',
       'gpt-6.3-astra[1m]',
       '',
       undefined,
     ]) {
-      expect(canDisableThinking(id)).toBe(true);
+      expect(canDisableThinking(id), String(id)).toBe(true);
     }
   });
 
-  it('thinkingOffFor maps Sonnet 5.6 to adaptive + omitted at effort low, every other model to disabled', () => {
-    expect(thinkingOffFor('claude-sonnet-5-6[1m]')).toEqual({
-      thinking: { type: 'adaptive', display: 'omitted' },
-      effort: 'low',
-    });
-    expect(thinkingOffFor('claude-opus-5-6[1m]')).toEqual({ thinking: { type: 'disabled' } });
+  it('thinkingOffFor maps Opus 5.6 / Sonnet 5.6 to adaptive + omitted at effort low, every other model to disabled', () => {
+    for (const id of ['claude-sonnet-5-6[1m]', 'claude-opus-5-6[1m]']) {
+      expect(thinkingOffFor(id)).toEqual({ thinking: { type: 'adaptive', display: 'omitted' }, effort: 'low' });
+    }
+    expect(thinkingOffFor('claude-opus-5-5[1m]')).toEqual({ thinking: { type: 'disabled' } });
     expect(thinkingOffFor(undefined)).toEqual({ thinking: { type: 'disabled' } });
   });
 
@@ -304,8 +318,14 @@ describe('Sonnet 5.6 — thinking cannot be turned off', () => {
       expect(build('claude-sonnet-5-6[1m]', 'medium')?.effort).toBe('medium');
     });
 
-    it('Opus 5.6 and Sonnet 5.5 still send disabled and no effort', () => {
-      for (const model of ['claude-opus-5-6[1m]', 'claude-sonnet-5-5[1m]']) {
+    it('Opus 5.6 too: adaptive + omitted with effort low', () => {
+      const cc = build('claude-opus-5-6[1m]');
+      expect(cc?.thinking).toEqual({ type: 'adaptive', display: 'omitted' });
+      expect(cc?.effort).toBe('low');
+    });
+
+    it('Opus 5.5, Sonnet 5.5 and Haiku 5.5 still send disabled and no effort', () => {
+      for (const model of ['claude-opus-5-5[1m]', 'claude-sonnet-5-5[1m]', 'claude-haiku-5-5[1m]']) {
         const cc = build(model);
         expect(cc?.thinking).toEqual({ type: 'disabled' });
         expect(cc?.effort).toBeUndefined();
@@ -348,15 +368,25 @@ describe('Sonnet 5.6 — thinking cannot be turned off', () => {
       expect(optionsFor('claude-sonnet-5-6[1m]', 'high').effort).toBe('high');
     });
 
-    it('Opus 5.6 still sends disabled and no effort', () => {
+    it('Opus 5.6 too: adaptive + omitted with effort low', () => {
       const options = optionsFor('claude-opus-5-6[1m]');
+      expect(options.thinking).toEqual({ type: 'adaptive', display: 'omitted' });
+      expect(options.effort).toBe('low');
+    });
+
+    it('Opus 5.5 still sends disabled and no effort', () => {
+      const options = optionsFor('claude-opus-5-5[1m]');
       expect(options.thinking).toEqual({ type: 'disabled' });
       expect(options.effort).toBeUndefined();
     });
   });
 
   describe('buildThinkingOption (a user who turned thinking off)', () => {
-    it('Sonnet 5.6: adaptive + omitted instead of disabled', () => {
+    it('Opus 5.6 and Sonnet 5.6: adaptive + omitted instead of disabled', () => {
+      expect(buildThinkingOption(false, false, 'claude-opus-5-6[1m]')).toEqual({
+        type: 'adaptive',
+        display: 'omitted',
+      });
       expect(buildThinkingOption(false, true, 'claude-sonnet-5-6[1m]')).toEqual({
         type: 'adaptive',
         display: 'omitted',
@@ -365,7 +395,7 @@ describe('Sonnet 5.6 — thinking cannot be turned off', () => {
     });
 
     it('other models (and no model) keep disabled; thinking on is unchanged', () => {
-      expect(buildThinkingOption(false, false, 'claude-opus-5-6[1m]')).toEqual({ type: 'disabled' });
+      expect(buildThinkingOption(false, false, 'claude-opus-5-5[1m]')).toEqual({ type: 'disabled' });
       expect(buildThinkingOption(false)).toEqual({ type: 'disabled' });
       expect(buildThinkingOption(true, true, 'claude-sonnet-5-6[1m]')).toEqual({
         type: 'adaptive',
