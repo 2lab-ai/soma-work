@@ -28,7 +28,7 @@ import {
   type MockMessagesApi,
   startMockMessagesApi,
 } from '../../agent-runtime/remote/__fixtures__/mock-messages-api';
-import { CARD_GIT_SCRIPT } from '../__fixtures__/card-git-script';
+import { CARD_GIT_SCRIPT, withoutXcrunCacheNoise } from '../__fixtures__/card-git-script';
 
 const MODEL = 'claude-sonnet-4-5';
 
@@ -106,7 +106,9 @@ describe('#1647 — a node card’s git in its own folder, default sandbox (real
     expect(messages.find((m) => m.type === 'result')?.subtype, stderr.join('')).toBe('success');
     expect(output, 'the Bash tool ran').toBeDefined();
     // The denial reproduced on the owner's Mac: "could not lock config file …/.git/config: Operation not permitted".
-    expect(output).not.toMatch(/Operation not permitted|could not lock config|cannot copy/);
+    // Read without the xcrun cache lines macOS's /usr/bin/git shim prints under CLI 2.1.354's sandbox (it may not write
+    // its cache in the per-user temp folder; git still runs) — only those lines; any other denial still fails here.
+    expect(withoutXcrunCacheNoise(output)).not.toMatch(/Operation not permitted|could not lock config|cannot copy/);
     expect(output).toMatch(/pushed=[0-9a-f]{40}/);
     // The clone's git folder is inside the clone (`.git-dir-<random>`), the clone's `.git` a file naming it; no hooks;
     // the clone's own status does not show it.

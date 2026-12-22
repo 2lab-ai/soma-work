@@ -43,7 +43,7 @@ import {
 } from '../../remote-node-placement';
 import { setRemoteNodesConfig } from '../../remote-nodes-config';
 import type { ConversationSession } from '../../types';
-import { CARD_GIT_SCRIPT } from '../__fixtures__/card-git-script';
+import { CARD_GIT_SCRIPT, withoutXcrunCacheNoise } from '../__fixtures__/card-git-script';
 import { type RoutesServer, startRoutesServer } from '../__fixtures__/routes-server';
 
 const nodeRequire = createRequire(__filename);
@@ -364,7 +364,9 @@ describe('V3.2 — the default run location is my node: a new card runs there fr
     expect(messages.find((m) => m.type === 'result')?.subtype).toBe('success');
     expect(output, 'the Bash tool ran').toBeDefined();
     expect(output).toContain(`token=${M1_GIT_TOKEN}`);
-    expect(output).not.toMatch(/Operation not permitted|could not lock config|cannot copy/);
+    // Without the xcrun cache lines macOS's /usr/bin/git shim prints under CLI 2.1.354's sandbox (it may not write its
+    // cache in the per-user temp folder; git still runs) — only those lines; any other denial still fails here.
+    expect(withoutXcrunCacheNoise(output)).not.toMatch(/Operation not permitted|could not lock config|cannot copy/);
     expect(output).toMatch(/pushed=[0-9a-f]{40}/);
     const folder = fs.realpathSync(session.nodePlacement?.workDir as string);
     const gitdir = /gitdir=(\S+)/.exec(output ?? '')?.[1] ?? '';
