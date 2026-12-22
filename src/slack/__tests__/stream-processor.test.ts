@@ -753,8 +753,9 @@ describe('StreamProcessor', () => {
       const processor = new AgentStreamProcessor();
       await processor.process(createMockStream(messages) as any, context, abortController.signal);
 
-      // The current surface receives the final text directly.
+      // The current surface receives the final text directly — and only there (single writer).
       expect(appendText).toHaveBeenCalledWith('C123:thread_ts:1', 'legacy reply');
+      expect(mockSay).not.toHaveBeenCalled();
     });
   });
 

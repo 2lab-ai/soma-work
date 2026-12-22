@@ -522,6 +522,24 @@ describe('ThreadPanel — B3 choice facade', () => {
     expect(sessionRegistry.persistAndBroadcast).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['no ts', {}],
+    ['empty ts', { ts: '' }],
+  ])('askUser postMessage returns %s → post-failed + no pendingChoice written', async (_label, response) => {
+    const session = makeSession();
+    const { panel, sessionRegistry } = makePanelWithMocks(session, {
+      postMessage: vi.fn().mockResolvedValue(response),
+    });
+
+    const result = await panel.askUser('turn-1', sampleQuestion, { blocks: [] }, 'Q', address, session, 'C1:t1');
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.reason).toBe('post-failed');
+    expect(session.actionPanel?.pendingChoice).toBeUndefined();
+    expect(session.actionPanel?.choiceMessageTs).toBeUndefined();
+    expect(sessionRegistry.persistAndBroadcast).not.toHaveBeenCalled();
+  });
+
   it('askUserForm happy path (2 chunks): both posted, pendingChoice set after chunk 0', async () => {
     const session = makeSession();
     const postMessage = vi.fn().mockResolvedValueOnce({ ts: 'chunk-0' }).mockResolvedValueOnce({ ts: 'chunk-1' });

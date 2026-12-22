@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 // The current per-turn UI and native status spinner are permanent defaults.
-// These tests pin that they stay active without rollout environment variables.
+// These tests pin that they stay active, and that the removed rollout variables cannot turn them off.
 
 const createMockSlackApi = () => ({
   setAssistantStatus: vi.fn().mockResolvedValue(undefined),
@@ -26,6 +26,17 @@ describe('current UI defaults', () => {
     const panel = new ThreadPanel(createThreadPanelDeps());
 
     expect(panel.isCompletionMarkerActive()).toBe(true);
+  });
+
+  it('ignores the removed rollout variables, even set to their old "off" values', async () => {
+    vi.stubEnv('SOMA_UI_5BLOCK_PHASE', '0');
+    vi.stubEnv('SOMA_UI_B4_NATIVE_STATUS', 'false');
+    vi.resetModules();
+    const { ThreadPanel } = await import('@soma/slack/thread-panel');
+    const { AssistantStatusManager } = await import('@soma/slack/assistant-status-manager');
+
+    expect(new ThreadPanel(createThreadPanelDeps()).isCompletionMarkerActive()).toBe(true);
+    expect(new AssistantStatusManager(createMockSlackApi() as any).isEnabled()).toBe(true);
   });
 
   it('enables the native status spinner', async () => {

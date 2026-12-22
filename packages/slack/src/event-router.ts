@@ -1165,41 +1165,19 @@ export class EventRouter {
       }
     });
 
-    this.app.command('/soma', async ({ ack, respond }) => {
-      await ack();
-      try {
-        await respond({
-          text: '`/soma`는 `/z`로 통합되었습니다. `/z` 또는 `/z help`를 사용해주세요.',
-          response_type: 'ephemeral',
-        });
-      } catch {
-        // double-fault guard
-      }
-    });
-
-    this.app.command('/session', async ({ ack, respond }) => {
-      await ack();
-      try {
-        await respond({
-          text: '`/session`은 `/z`로 통합되었습니다. `/z session` 또는 `/z`를 사용해주세요.',
-          response_type: 'ephemeral',
-        });
-      } catch {
-        // double-fault guard
-      }
-    });
-
-    this.app.command('/new', async ({ ack, respond }) => {
-      await ack();
-      try {
-        await respond({
-          text: '`/new`는 `/z`로 통합되었습니다. 스레드에서 `new` 또는 `/z new`를 사용해주세요.',
-          response_type: 'ephemeral',
-        });
-      } catch {
-        // double-fault guard
-      }
-    });
+    // Removed slash commands only point users to `/z`.
+    const registerTombstone = (command: string, text: string) =>
+      this.app.command(command, async ({ ack, respond }) => {
+        await ack();
+        try {
+          await respond({ text, response_type: 'ephemeral' });
+        } catch {
+          // double-fault guard
+        }
+      });
+    registerTombstone('/soma', '`/soma`는 `/z`로 통합되었습니다. `/z` 또는 `/z help`를 사용해주세요.');
+    registerTombstone('/session', '`/session`은 `/z`로 통합되었습니다. `/z session` 또는 `/z`를 사용해주세요.');
+    registerTombstone('/new', '`/new`는 `/z`로 통합되었습니다. 스레드에서 `new` 또는 `/z new`를 사용해주세요.');
 
     this.logger.info('Slash commands registered: /z, /soma, /session, /new');
   }

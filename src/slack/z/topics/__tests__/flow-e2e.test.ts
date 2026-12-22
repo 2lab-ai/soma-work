@@ -16,6 +16,13 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('../../../../user-skill-store', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../../user-skill-store')>()),
+  listUserSkills: vi.fn(() => []),
+}));
+
+import { listUserSkills } from '../../../../user-skill-store';
 import { ZSettingsActionHandler } from '../../../actions/z-settings-actions';
 import { buildHelpCard } from '../../ui-builder';
 import { buildDefaultTopicRegistry } from '../index';
@@ -106,6 +113,33 @@ describe('/z Block Kit flow — help card → nav → set', () => {
     const body = buildDmActionBody('z_setting_verbosity_cancel');
     await handler.handleCancel(body, client);
     expect(client.chat.delete).toHaveBeenCalledWith({ channel: 'D1', ts: '111.1' });
+  });
+
+  it.each(['skill', 'skills'])('Help → %s renders the requester’s personal skill list', async (topic) => {
+    vi.mocked(listUserSkills).mockReturnValueOnce([{ name: 'deploy', description: 'dev 배포', isSingleFile: true }]);
+    const handler = new ZSettingsActionHandler({ registry: buildDefaultTopicRegistry() });
+    const client = makeClient();
+
+    await handler.handleHelpNav(buildDmActionBody(`z_help_nav_${topic}`, 'U_ASKER'), client);
+
+    expect(listUserSkills).toHaveBeenCalledWith('U_ASKER');
+    expect(client.chat.update).toHaveBeenCalledTimes(1);
+    const payload = client.chat.update.mock.calls[0][0];
+    expect(payload.text).toContain('Personal Skills (1)');
+    expect(JSON.stringify(payload.blocks)).toContain('deploy');
+    expect(payload.text).not.toContain('Phase');
+    expect(payload.text).not.toContain('텍스트 명령');
+  });
+
+  it('Help → skill with no personal skill says how to make one', async () => {
+    const handler = new ZSettingsActionHandler({ registry: buildDefaultTopicRegistry() });
+    const client = makeClient();
+
+    await handler.handleHelpNav(buildDmActionBody('z_help_nav_skill'), client);
+
+    const payload = client.chat.update.mock.calls[0][0];
+    expect(payload.text).toContain('MANAGE_SKILL');
+    expect(payload.text).not.toContain('Phase');
   });
 
   it('unknown topic nav surfaces the current text-command fallback', async () => {

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 /**
  * Integration Tests for EventRouter.setupSlashCommands()
@@ -98,8 +98,6 @@ describe('EventRouter.setupSlashCommands — /z unified (default)', () => {
   beforeEach(async () => {
     ({ handlers, mockApp, mockDeps, eventRouter } = await setupRouter());
   });
-
-  afterEach(() => {});
 
   // ============================================================
   // Registration
