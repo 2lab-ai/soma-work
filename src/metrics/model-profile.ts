@@ -43,10 +43,11 @@ import { type CatalogRow, findModelRefusal, ONE_M_SUFFIX_RE } from './model-refu
  * which reads `autoCompactTokens` / `contextWindow` from here. The SDK's own
  * automatic compaction is switched off at the process boundary
  * (`DISABLE_AUTO_COMPACT=1`, see `build-stream-options.ts`) — it cannot be
- * calibrated per model, because the pinned SDK clamps
- * `CLAUDE_CODE_AUTO_COMPACT_WINDOW` to its own model window (`Jn` →
- * `Math.min(ff(model), value)`) and `ff` answers 200,000 (`WR1`) for every id
- * it does not know. So `autoCompactTokens` is a HARNESS number and is never
+ * calibrated per model, because the CLI clamps
+ * `CLAUDE_CODE_AUTO_COMPACT_WINDOW` to its own window for the model (measured
+ * on 2.1.321: `Jn` → `Math.min(ff(model), value)`, `ff` answered 200,000 for
+ * every id it did not know; since 2.1.323 an unknown id is assumed to be 1M).
+ * So `autoCompactTokens` is a HARNESS number and is never
  * exported to the SDK env.
  *
  * Every field is `readonly` and every returned object is frozen: callers share
@@ -62,8 +63,9 @@ export interface ModelProfile {
    * SDK input hard-block limit: `window − 20k output reserve − 3k safety`.
    * Always injected as `CLAUDE_CODE_BLOCKING_LIMIT_OVERRIDE`, for every model:
    * where the pinned SDK sizes the id correctly this equals its own
-   * computation, and where it does not it replaces the ~177k hard block with
-   * the true window's limit. No "is this id known to the SDK?" tier exists.
+   * computation, and where it does not it replaces the CLI's guess (a ~177k
+   * hard block up to CLI 2.1.322, a 1M-sized one since 2.1.323) with the true
+   * window's limit. No "is this id known to the SDK?" tier exists.
    */
   readonly sdkBlockingLimit: number;
   /**
@@ -241,7 +243,8 @@ export const GPT_5_6_AUTO_COMPACT_TOKENS = 340_000;
 
 /**
  * `CLAUDE_CODE_BLOCKING_LIMIT_OVERRIDE` value injected for gpt-5.6. Without it
- * the pinned SDK resolves the unknown id to 200k and refuses input at ~177k.
+ * the CLI sizes the unknown id by its own guess: 200k (input refused at ~177k)
+ * up to CLI 2.1.322, 1M (input let through past the 372k window) since 2.1.323.
  */
 export const GPT_5_6_SDK_BLOCKING_LIMIT = sdkBlockingLimitFor(GPT_5_6_CONTEXT_WINDOW);
 

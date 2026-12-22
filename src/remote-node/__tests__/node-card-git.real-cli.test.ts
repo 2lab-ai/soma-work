@@ -22,6 +22,7 @@ import { query, type SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { GIT_WRAPPER } from '@soma/soma-agent/turn-proxy';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { nodeSandboxProfile } from '../../agent-runtime/claude-code/build-stream-options';
+import { CLI_ARGV_DELIVERY } from '../../agent-runtime/claude-code/cli-delivery';
 import {
   lastToolResults,
   type MockMessagesApi,
@@ -73,6 +74,8 @@ describe('#1647 — a node card’s git in its own folder, default sandbox (real
     for await (const message of query({
       prompt: 'clone, commit and push',
       options: {
+        // As a node turn sends them (SDK 0.3.354): the settings — this sandbox profile — on argv.
+        ...CLI_ARGV_DELIVERY,
         cwd: card,
         model: MODEL,
         settingSources: [],

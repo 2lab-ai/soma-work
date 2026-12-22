@@ -6,8 +6,8 @@
  * (`.npmrc`, `package.json`, `node_modules/.bin`, `uv.toml` …) from its working directory and every directory
  * above it, so a file the model planted there would steer the next server start. The CLI ignores a `cwd` field on
  * the server config, so every stdio server is started through `sh -c 'cd / && exec …'`: the filesystem root has
- * no directory above it, and neither a session nor the bot can write it (measured on CLI 2.1.321:
- * `scripts/verification/probe-cli-mcp-launch-dir.mjs`). A directory of the bot's own would not do: a launcher
+ * no directory above it, and neither a session nor the bot can write it (measured on CLI 2.1.321 and again on
+ * 2.1.354, 2026-12-22: `scripts/verification/probe-cli-mcp-launch-dir.mjs`). A directory of the bot's own would not do: a launcher
  * would still walk up into whatever lies above it.
  *
  * soma-work's own servers are wrapped in the options. A plugin's are wrapped where the CLI reads them — the

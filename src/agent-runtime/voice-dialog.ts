@@ -21,6 +21,7 @@ import {
 import { z } from 'zod';
 import { thinkingOffFor } from '../metrics/model-profile';
 import { createTrackedClaudeProcessSpawner } from './claude-child-process-registry';
+import { CLI_ARGV_DELIVERY } from './claude-code/cli-delivery';
 
 export const VOICE_DIALOG_SERVER = 'phone';
 
@@ -158,6 +159,7 @@ export function openVoiceDialog(opts: VoiceDialogOptions): VoiceDialog {
   const thinkingOff = thinkingOffFor(opts.model);
   const effort = opts.effort ?? thinkingOff.effort;
   const options: Options = {
+    ...CLI_ARGV_DELIVERY,
     model: opts.model,
     systemPrompt: opts.systemPrompt,
     tools: [],

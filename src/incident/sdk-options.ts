@@ -45,6 +45,7 @@ import {
   type PermissionResult,
   tool,
 } from '@anthropic-ai/claude-agent-sdk';
+import { CLI_ARGV_DELIVERY } from '../agent-runtime/claude-code/cli-delivery';
 import {
   evaluateToolPolicy,
   INCIDENT_TOOL_POLICY_MATCHERS,
@@ -433,6 +434,7 @@ export function buildIncidentSdkOptions(input: IncidentSdkOptionsInput, deps: In
   };
 
   const options: Options = {
+    ...CLI_ARGV_DELIVERY,
     env: queryEnv,
     systemPrompt: INCIDENT_SYSTEM_PROMPT,
     // No built-in tools, no project/local settings, no plugins: no skills, no

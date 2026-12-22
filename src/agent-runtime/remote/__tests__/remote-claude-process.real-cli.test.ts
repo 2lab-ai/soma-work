@@ -40,6 +40,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { z } from 'zod';
 import { createTrackedClaudeProcessSpawner, getClaudeChildProcessRegistry } from '../../claude-child-process-registry';
+import { CLI_ARGV_DELIVERY } from '../../claude-code/cli-delivery';
 import {
   controlRoundTrips,
   decodedStreams,
@@ -227,6 +228,8 @@ async function runTurn(setup: TurnSetup): Promise<TurnRun> {
     factory,
   );
   const options: Options = {
+    // As every production query (SDK 0.3.354): the MCP servers and settings on argv, where the wire guard reads them.
+    ...CLI_ARGV_DELIVERY,
     model: MODEL,
     env: {
       PATH: process.env.PATH ?? '/usr/bin:/bin',

@@ -504,7 +504,7 @@ this.app.action('deny_tool', async ({ ack, body, respond }) => {
 
 CLI 순서 가정: 쓰기 보호와 자격 파일 읽기 금지는 CLI 거부 규칙이다. 정책 훅은 auto·bypass 모드의 네이티브 도구에
 `allow`를 돌려준다. 그래도 두 규칙이 지켜지는 것은 CLI가 훅의 `allow`와 상관없이 거부된 경로를 막기 때문이다.
-CLI 2.1.321에서 실측했다(`settingSources: ['project']`, `bypassPermissions`, 훅은 항상 `allow`).
+CLI 2.1.321에서 실측했고 2.1.354에서 다시 확인했다(2026-12-22, `scripts/verification/probe-cli-deny-before-hooks.mjs` exit 0; `settingSources: ['project']`, `bypassPermissions`, 훅은 항상 `allow`).
 - 거부된 파일의 Read: 절대 경로, 상대 경로 모두 실패
 - 거부된 디렉터리의 Write와 기존 파일 Edit: 실패
 - 같은 디렉터리를 가리키는 심볼릭 링크를 거친 Write: 실패
