@@ -19,7 +19,9 @@
  *     choice forever. The marker is therefore PRESENCE-only: if the file
  *     exists — readable, corrupt, empty, anything — the migration is done.
  *
- * Scope: `user-settings.json` defaults only. `sessions.json` is never opened —
+ * Scope: `user-settings.json` defaults only, except a default on a newer opus
+ * than the target (Opus 5.6 …), which stays as stored — a migration never moves
+ * a user back to an older opus. `sessions.json` is never opened —
  * a running session keeps the model it has. Users whose entry has no
  * `defaultModel` at all get one too ("every user"), since otherwise they would
  * keep resolving to the in-code DEFAULT_MODEL. DEFAULT_MODEL itself was NOT
@@ -44,7 +46,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { atomicWriteJson } from '@soma/common/atomic-write';
 
-import type { ModelId } from '../user-settings-store';
+import { isNewerOpusGeneration, type ModelId } from '../user-settings-store';
 
 /** Presence of this file (sibling of user-settings.json) = migration done. */
 export const ALL_USERS_OPUS_ONCE_MARKER = '.all-users-opus-once-2026-09-28.json';
@@ -128,6 +130,9 @@ export function migrateAllUsersOpusOnce(params: MigrateAllUsersOpusOnceParams): 
   if (settings) {
     for (const userSettings of Object.values(settings)) {
       total += 1;
+      // A default on a newer opus than the fixed target (Opus 5.6) stays: a host whose marker is missing must not move
+      // anyone back to an older opus (#1689 review round 4).
+      if (isNewerOpusGeneration(userSettings.defaultModel, target)) continue;
       if (userSettings.defaultModel !== target) {
         userSettings.defaultModel = target;
         migrated += 1;

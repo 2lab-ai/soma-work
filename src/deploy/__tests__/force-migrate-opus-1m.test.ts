@@ -290,3 +290,29 @@ describe('forceMigrateOpus1m — target-aware, idempotent re-runs', () => {
     expect(readSettings(dataDir).U2?.defaultModel).toBe('claude-sonnet-4-6');
   });
 });
+
+describe('forceMigrateOpus1m — never moves a stored default back to an older opus (#1689 review round 4)', () => {
+  it('with no marker, an Opus 5.6 default (bare, [1m], dated, any case) stays; an older opus still moves to 5.5 [1m]', () => {
+    const dataDir = makeTempDir();
+    const newer = {
+      U_56_1M: { userId: 'U_56_1M', defaultModel: 'claude-opus-5-6[1m]' },
+      U_56: { userId: 'U_56', defaultModel: 'claude-opus-5-6' },
+      U_56_DATED: { userId: 'U_56_DATED', defaultModel: 'claude-opus-5-6-20261221' },
+      U_56_CASE: { userId: 'U_56_CASE', defaultModel: ' Claude-Opus-5-6[1M] ' },
+    };
+    writeSettings(dataDir, {
+      ...newer,
+      U_OPUS5: { userId: 'U_OPUS5', defaultModel: 'claude-opus-5' },
+      U_OPUS55_BARE: { userId: 'U_OPUS55_BARE', defaultModel: 'claude-opus-5-5' },
+    });
+
+    const result = forceMigrateOpus1m({ dataDir });
+
+    expect(result.status).toBe('applied');
+    expect(result.migrated).toBe(2);
+    const after = readSettings(dataDir);
+    for (const [u, entry] of Object.entries(newer)) expect(after[u]).toEqual(entry);
+    expect(after.U_OPUS5.defaultModel).toBe('claude-opus-5-5[1m]');
+    expect(after.U_OPUS55_BARE.defaultModel).toBe('claude-opus-5-5[1m]');
+  });
+});

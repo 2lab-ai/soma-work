@@ -47,9 +47,7 @@ const XCRUN_CACHE_NOISE =
  * lock config file …: Operation not permitted`) stays, in order. The real-CLI git tests read the turn's output through
  * this before asserting no denial.
  */
-export function withoutXcrunCacheNoise(text: string): string;
-export function withoutXcrunCacheNoise(text: string | undefined): string | undefined;
-export function withoutXcrunCacheNoise(text: string | undefined): string | undefined {
+export function withoutXcrunCacheNoise(text?: string): string | undefined {
   if (text === undefined) return undefined;
   return text
     .split('\n')

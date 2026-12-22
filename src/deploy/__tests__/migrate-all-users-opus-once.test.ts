@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { MODEL_ALIASES, UserSettingsStore } from '../../user-settings-store';
+import { DEFAULT_MODEL, MODEL_ALIASES, UserSettingsStore } from '../../user-settings-store';
 import {
   ALL_USERS_OPUS_ONCE_MARKER,
   ALL_USERS_OPUS_ONCE_SNAPSHOT,
@@ -68,6 +68,22 @@ describe('migrateAllUsersOpusOnce', () => {
     const dataDir = makeDataDir();
     fs.mkdirSync(dataDir, { recursive: true });
     expect(migrateAllUsersOpusOnce({ dataDir }).target).toBe(TARGET);
+  });
+
+  it('never moves a stored Opus 5.6 default back to its 5.5 target; every other user still moves (#1689 review round 4)', () => {
+    const dataDir = makeDataDir();
+    const newer = {
+      U_56_1M: { userId: 'U_56_1M', defaultModel: 'claude-opus-5-6[1m]' },
+      U_56_DATED: { userId: 'U_56_DATED', defaultModel: 'claude-opus-5-6-20261221' },
+    };
+    writeSettings(dataDir, { ...POPULATION, ...newer });
+    const result = migrateAllUsersOpusOnce({ dataDir });
+    expect(result.total).toBe(8);
+    expect(result.migrated).toBe(5);
+    const after = readSettings(dataDir);
+    for (const [u, entry] of Object.entries(newer)) expect(after[u]).toEqual(entry);
+    expect(after.U_OPUS_OLD?.defaultModel).toBe(TARGET);
+    expect(after.U_SOL?.defaultModel).toBe(TARGET);
   });
 
   it('moving MODEL_ALIASES.opus does not change what it writes', () => {
@@ -186,8 +202,10 @@ describe('migrateAllUsersOpusOnce', () => {
     expect(store.getUserDefaultModel('U_SOL')).toBe('gpt-5.6-sol');
 
     store.reloadSettings();
+    // Loading the store filled U_NO_MODEL's missing default with DEFAULT_MODEL (Opus 5.6) and saved it; that is a
+    // newer opus than the target, so the one-shot leaves it (#1689 review round 4). Every other user moved.
     for (const u of Object.keys(POPULATION)) {
-      expect(store.getUserDefaultModel(u)).toBe(TARGET);
+      expect(store.getUserDefaultModel(u), u).toBe(u === 'U_NO_MODEL' ? DEFAULT_MODEL : TARGET);
     }
   });
 

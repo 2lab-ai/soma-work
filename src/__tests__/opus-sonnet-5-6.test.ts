@@ -220,6 +220,7 @@ describe('Opus 5.6 / Sonnet 5.6 — model-registry pricing', () => {
     for (const id of ['claude-opus-5-6', 'claude-opus-5-6[1m]', 'claude-opus-5-6-20261221']) {
       expect(hasModelPricing(id)).toBe(true);
       expect(card(id)).toEqual([4, 20, 0.2, 5, 8]);
+      expect(getModelSpec(id).maxOutput).toBe(128_000);
       expect(getModelSpec(id)).not.toBe(getModelSpec('claude-opus-5'));
     }
   });
@@ -228,6 +229,7 @@ describe('Opus 5.6 / Sonnet 5.6 — model-registry pricing', () => {
     for (const id of ['claude-sonnet-5-6', 'claude-sonnet-5-6[1m]', 'claude-sonnet-5-6-20261221']) {
       expect(hasModelPricing(id)).toBe(true);
       expect(card(id)).toEqual([2, 10, 0.1, 2.5, 4]);
+      expect(getModelSpec(id).maxOutput).toBe(128_000);
       expect(findModelPricing(id)?.cacheReadPerMTok).toBe(0.1);
     }
   });

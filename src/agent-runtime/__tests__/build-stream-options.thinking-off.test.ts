@@ -45,9 +45,9 @@ function makeDeps(): BuildStreamOptionsDeps {
   } as unknown as BuildStreamOptionsDeps;
 }
 
-async function optionsFor(session: Partial<ConversationSession>) {
+async function optionsFor(session: Partial<ConversationSession>, deps: BuildStreamOptionsDeps = makeDeps()) {
   const full = { systemPrompt: 'x', sessionId: `s-${session.model}`, ...session } as ConversationSession;
-  return (await buildStreamOptions({ queryEnv: {}, session: full }, makeDeps())).options;
+  return (await buildStreamOptions({ queryEnv: {}, session: full }, deps)).options;
 }
 
 afterEach(() => {
@@ -79,6 +79,23 @@ describe('buildStreamOptions — thinking off', () => {
       expect(options.thinking).toEqual({ type: 'disabled' });
       expect(options.effort).toBeUndefined();
     }
+  });
+
+  it('the log says thinking was asked off and which mode the model actually got (#1689 review round 4)', async () => {
+    const deps = makeDeps();
+    await optionsFor({ model: 'claude-opus-5-6[1m]', thinkingEnabled: false }, deps);
+    expect(deps.logger.debug).toHaveBeenCalledWith('Thinking off requested for session', {
+      model: 'claude-opus-5-6[1m]',
+      mode: 'adaptive',
+      effort: 'low',
+    });
+    const older = makeDeps();
+    await optionsFor({ model: 'claude-opus-5-5[1m]', thinkingEnabled: false }, older);
+    expect(older.logger.debug).toHaveBeenCalledWith('Thinking off requested for session', {
+      model: 'claude-opus-5-5[1m]',
+      mode: 'disabled',
+      effort: undefined,
+    });
   });
 
   it('thinking on is unchanged on Sonnet 5.6', async () => {

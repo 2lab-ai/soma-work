@@ -83,6 +83,20 @@ describe('migrateDefaultGptToOpusOnce', () => {
     expect(migrateDefaultGptToOpusOnce({ dataDir }).target).toBe(TARGET);
   });
 
+  it('never touches an opus default, an Opus 5.6 one included (#1689 review round 4)', () => {
+    const dataDir = makeDataDir();
+    const opus = {
+      U_56_1M: { userId: 'U_56_1M', defaultModel: 'claude-opus-5-6[1m]' },
+      U_55_1M: { userId: 'U_55_1M', defaultModel: 'claude-opus-5-5[1m]' },
+      U_OPUS5: { userId: 'U_OPUS5', defaultModel: 'claude-opus-5' },
+    };
+    writeSettings(dataDir, { ...POPULATION, ...opus });
+    const result = migrateDefaultGptToOpusOnce({ dataDir });
+    expect(result.migrated).toBe(MOVES.length);
+    const after = readSettings(dataDir);
+    for (const [u, entry] of Object.entries(opus)) expect(after[u]).toEqual(entry);
+  });
+
   it('moving MODEL_ALIASES.opus does not change what it writes', () => {
     const floating = MODEL_ALIASES.opus;
     MODEL_ALIASES.opus = 'claude-opus-4-8[1m]';

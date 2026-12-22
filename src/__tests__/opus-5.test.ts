@@ -164,6 +164,12 @@ describe('migrateOpusDefaultModel — the pure transform', () => {
     }
   });
 
+  it('never moves a stored default back to an older opus: Opus 5.6 ids stay as stored (#1689 review round 4)', () => {
+    for (const id of ['claude-opus-5-6', 'claude-opus-5-6[1m]', 'claude-opus-5-6-20261221', ' CLAUDE-OPUS-5-6[1M] ']) {
+      expect(migrateOpusDefaultModel(id)).toBe(id);
+    }
+  });
+
   it('returns non-opus values BYTE-identical (not merely equivalent)', () => {
     for (const id of ['gpt-5.6-sol', 'gpt-5.6-sol[1m]', 'claude-sonnet-4-6', 'claude-fable-5[1m]', 'grok-4.6']) {
       expect(migrateOpusDefaultModel(id)).toBe(id);

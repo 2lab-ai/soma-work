@@ -404,12 +404,36 @@ export const OPUS_DEFAULT_MIGRATION_TARGET: ModelId = 'claude-opus-5-5[1m]';
 const OPUS_FAMILY_RE = /^claude-opus-/i;
 
 /**
+ * `[major, minor]` of a claude opus id — `claude-opus-5` (5.0), `claude-opus-5-6` (5.6), with `[1m]` and / or a
+ * `-YYYYMMDD` date — case- and whitespace-insensitive; undefined for anything else.
+ */
+function opusGenerationOf(model: string): readonly [number, number] | undefined {
+  const m = /^claude-opus-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?(?:\[1m\])?$/.exec(model.trim().toLowerCase());
+  return m ? [Number(m[1]), m[2] === undefined ? 0 : Number(m[2])] : undefined;
+}
+
+/**
+ * True when `model` is a claude opus id of a NEWER generation than the opus id `than`. The stored-default one-shots
+ * (`deploy/force-migrate-opus-1m.ts`, `deploy/migrate-all-users-opus-once.ts`) leave such a default alone: none of
+ * them may move a user back to an older opus, even where its marker is missing (#1689 review round 4).
+ */
+export function isNewerOpusGeneration(model: unknown, than: string): boolean {
+  if (typeof model !== 'string') return false;
+  const stored = opusGenerationOf(model);
+  const target = opusGenerationOf(than);
+  if (!stored || !target) return false;
+  return stored[0] > target[0] || (stored[0] === target[0] && stored[1] > target[1]);
+}
+
+/**
  * Migrate ONE persisted user-default model id to the current opus target.
  *
  * Scope is deliberately narrow — user DEFAULTS only, opus family only:
- *   - `claude-opus-*` (4.5 … 5.6, bare or `[1m]`) → `claude-opus-5-5[1m]` —
- *     an Opus 5.6 default too, so it only ever runs where its marker is
- *     missing (see OPUS_DEFAULT_MIGRATION_TARGET);
+ *   - `claude-opus-*` (4.5 … 5.5, bare or `[1m]`) → `claude-opus-5-5[1m]`;
+ *   - an opus default of a NEWER generation than the target (Opus 5.6, bare,
+ *     `[1m]` or dated) is returned BYTE-identical: a migration never moves a
+ *     stored default back to an older opus (#1689 review round 4) — it can
+ *     still run on a data dir whose marker is missing;
  *   - anything else is returned BYTE-identical, including whitespace/case
  *     oddities (normalisation is `coerceToAvailableModel`'s job, and a
  *     migration that "tidied" a non-opus value would be indistinguishable
@@ -420,7 +444,9 @@ const OPUS_FAMILY_RE = /^claude-opus-/i;
  */
 export function migrateOpusDefaultModel(model: string): string {
   if (typeof model !== 'string') return model;
-  return OPUS_FAMILY_RE.test(model.trim().toLowerCase()) ? OPUS_DEFAULT_MIGRATION_TARGET : model;
+  if (!OPUS_FAMILY_RE.test(model.trim().toLowerCase())) return model;
+  if (isNewerOpusGeneration(model, OPUS_DEFAULT_MIGRATION_TARGET)) return model;
+  return OPUS_DEFAULT_MIGRATION_TARGET;
 }
 
 // DEFAULT_MODEL is a logical pointer to the current latest opus — the `opus`
