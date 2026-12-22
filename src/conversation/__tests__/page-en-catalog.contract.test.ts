@@ -5,7 +5,10 @@
  * served pages the way the translator does and fails on any display string the catalog does not cover — a new
  * Korean string fails here, not on an English user's screen.
  *
- * Data is not display text: the page's own logic matches these exact words, so they stay as they are.
+ * Data is not display text: the page's own logic matches these exact words, so they stay as they are. A Korean
+ * string the page keeps in a variable and sends or matches later (a wire id, a head the host writes) is data too: mark
+ * it with PAGE_DATA_MARK (that block comment right before the literal) — never give it a catalog entry. 직접입력 had one, and the
+ * English page sent typed answers as `Custom input` (Invalid choice ID, dashboard-own-answer-display-lang.test.ts).
  */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';

@@ -191,6 +191,7 @@ describe('dashboard answer buttons → real server (shipped client code)', () =>
         'mcFormEl',
         'mcSettle',
         'mcOnChange',
+        'mcKeepOwnWords',
         'mcOnSubmit',
         'mcAnswersIn',
         'mcSelectionsOf',

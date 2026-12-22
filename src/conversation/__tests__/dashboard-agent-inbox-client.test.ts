@@ -1436,6 +1436,7 @@ describe('pending-question choices reach the form as data and come back exactly 
       const d = m.mcFormData(s, s.pendingQuestion);
       expect(d.questions[0]).toMatchObject({ id: `q-${v}`, title: `Q ${v}?`, allowCustom: true });
       expect(d.questions[0].choices[0]).toEqual({ id: `id-${v}`, label: `label ${v}`, recommended: true });
+      // 제출 sends, one question too (#1073: a question may be irreversible — never one press).
       expect(d.submitOnPick).toBe(false);
       expect(m.mcSelectionsOf(s, [{ questionId: `q-${v}`, choiceId: `id-${v}`, label: 'shown' }])).toEqual({
         [`q-${v}`]: { choiceId: `id-${v}`, label: `label ${v}` },
@@ -3333,6 +3334,7 @@ describe('답변하기 opens the panel on the open question (shipped renderMulti
         'panelNeedsCount',
         'panelQuestionShown',
         'renderMultiChoicePanel',
+        'mcKeepOwnWords',
         'renderMultiChoiceCard',
         'mcFormData',
         'decisionLines',

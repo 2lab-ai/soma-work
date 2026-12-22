@@ -1,6 +1,13 @@
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
-import { decodeJsString, registerPageCatalog, scanPage, segmentContext, translatePage } from '../i18n-page';
+import {
+  decodeJsString,
+  PAGE_DATA_MARK,
+  registerPageCatalog,
+  scanPage,
+  segmentContext,
+  translatePage,
+} from '../i18n-page';
 
 const keys = (html: string) => scanPage(html).map((s) => [s.kind, s.key, !!s.skip]);
 
@@ -35,6 +42,27 @@ describe('scanPage', () => {
       ['js', '__p 예', false],
       ['js', '__p 아니오', false],
     ]);
+  });
+
+  // The page keeps some Korean words in a variable and matches or sends them later: a wire value the server reads
+  // (the 직접입력 own-answer id) or a head the host writes into a turn. Nothing at the literal says so, so the page
+  // marks it (PAGE_DATA_MARK). Translated, the English page sent `Custom input` as the own-answer id and the server
+  // refused every typed answer with "Invalid choice ID".
+  it('marks a string behind the page-data mark as data — a wire value or a matched head kept in a variable', () => {
+    const html =
+      `<script>var ID = ${PAGE_DATA_MARK} '\\uC9C1\\uC811\\uC785\\uB825'; var H = [${PAGE_DATA_MARK} '__p 머리', ${PAGE_DATA_MARK}'__p 둘'];` +
+      " var L = '__p 보이는 말'; /* '__p 주석' */</script>";
+    expect(keys(html)).toEqual([
+      ['js', '직접입력', true],
+      ['js', '__p 머리', true],
+      ['js', '__p 둘', true],
+      ['js', '__p 보이는 말', false],
+    ]);
+    registerPageCatalog({ 직접입력: 'Custom input', '__p 머리': 'head', '__p 둘': 'two', '__p 보이는 말': 'shown' });
+    const en = translatePage(html, 'en');
+    expect(en).toContain(`var ID = ${PAGE_DATA_MARK} '\\uC9C1\\uC811\\uC785\\uB825';`);
+    expect(en).toContain(`[${PAGE_DATA_MARK} '__p 머리', ${PAGE_DATA_MARK}'__p 둘']`);
+    expect(en).toContain("var L = 'shown';");
   });
 
   it('is not fooled by regex literals, comments or escaped quotes', () => {

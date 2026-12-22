@@ -22702,7 +22702,9 @@ function followSessionKey(oldKey, newKey) {
 // an own answer is the 직접입력 choice with its text) and the one-click
 // /submit-recommended.
 var _mcState = Object.create(null);
-var MC_CUSTOM_ID = '\\uC9C1\\uC811\\uC785\\uB825';
+// The routes' own-answer id (CUSTOM_CHOICE_ID): a wire value, so /*data*/ keeps the English page from translating it
+// (it went out as 'Custom input' and the server refused every typed answer: Invalid choice ID, 2026-12-21).
+var MC_CUSTOM_ID = /*data*/ '\\uC9C1\\uC811\\uC785\\uB825';
 // The form's identity: a different question (or another session) starts clean.
 function mcFormId(s, q) {
   return 'mc|' + s.key + '|'
@@ -22758,7 +22760,8 @@ function mcFormData(s, q) {
       return out;
     }),
     answers: st.answers,
-    // Several questions: 제출 sends (a pick never does).
+    // 제출 sends (a pick never does) — one question too: a question may be irreversible (#1073: never one press). A
+    // confirmed own answer of a one-question form shows nowhere in the element: mcKeepOwnWords keeps it in the box.
     submitOnPick: false,
   };
   if (q.description) d.description = String(q.description);
@@ -22861,7 +22864,45 @@ function renderMultiChoicePanel(s) {
   if (el._mcSig !== sig) {
     el._mcSig = sig;
     el.data = d;
+    // Drawn now, not in a microtask: a one-question form's own answer goes back in the box drawn (mcKeepOwnWords).
+    if (typeof el.renderNow === 'function') el.renderNow();
+    mcKeepOwnWords(el, s, q);
   }
+}
+// A one-question form shows a confirmed own answer nowhere: <ui-choice-form> has no answer chip with one question and
+// empties its box on Confirm. Before this, Confirm took the words and a refused 제출 left an error over an empty box
+// (2026-12-21). In a one-question form the box is the own answer, as the person sees it:
+//   - the page keeps what they last left in it (mcOnInput → st.box; '' once they cleared it),
+//   - puts it back whenever the element empties the box — Confirm, a redraw, another session and back
+//     (mcKeepOwnWords; as the element's draft, through the box's own input event; a box with text is never touched),
+//   - and 제출 sends those words (trimmed, as the element trims every own answer), not an earlier confirmed version of
+//     them; an emptied box sends nothing (mcOnSubmit).
+var MC_OWN_EMPTY = '직접 입력이 비어 있어요 — 답을 적고 확인을 누르거나 선택지를 고르세요';
+function mcKeepOwnWords(el, s, q) {
+  var qs = (q && q.questions) || [];
+  var st = _mcState[s.key];
+  if (qs.length !== 1 || !st || st.id !== mcFormId(s, q) || !el || !el.shadowRoot) return;
+  var a = st.answers[String(qs[0].id)];
+  var words = typeof st.box === 'string' ? st.box : (a && a.choiceId === undefined && a.custom ? String(a.custom) : '');
+  var box = el.shadowRoot.querySelector('.cf-input');
+  if (!words || !box || box.value) return;
+  // Recorded here: the event below stays inside the shadow root (it only gives the element its draft).
+  st.box = words;
+  box.value = words;
+  box.dispatchEvent(new Event('input', { bubbles: true }));
+}
+// What the person types in a one-question form's box. The input event is composed: it leaves the element's shadow
+// root, and its path holds the box (first) and the form (its host).
+function mcOnInput(e) {
+  var path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+  var box = path[0];
+  if (!box || !box.classList || !box.classList.contains('cf-input')) return;
+  var el = path.slice(1).find(function(node) { return node && node.tagName === 'UI-CHOICE-FORM'; });
+  if (!el) return;
+  var s = _sessionCache[el.getAttribute('data-mc-key')];
+  var q = s && s.pendingQuestion;
+  if (!q || !q.questions || q.questions.length !== 1) return;
+  mcStateOf(s, q).box = String(box.value || '');
 }
 // The form of session key, when the panel shows it.
 function mcFormEl(key) {
@@ -22886,6 +22927,7 @@ function mcOnChange(e) {
   var q = s && s.pendingQuestion;
   if (!q || !q.questions) return;
   mcStateOf(s, q).answers = mcAnswersIn(e.detail.answers);
+  mcKeepOwnWords(el, s, q);
   refreshCard(s.key);
 }
 function mcOnSubmit(e) {
@@ -22900,6 +22942,17 @@ function mcOnSubmit(e) {
   }
   var list = e.detail.answers || [];
   var st = mcStateOf(s, q);
+  // One question answered in the person's own words: the words in the box (mcKeepOwnWords).
+  if (q.questions.length === 1 && list.length === 1 && list[0].choiceId === undefined && typeof st.box === 'string') {
+    var words = st.box.trim();
+    if (!words) {
+      e.preventDefault();
+      st.error = MC_OWN_EMPTY;
+      mcSettle(key, '');
+      return;
+    }
+    list = [{ questionId: list[0].questionId, label: words, custom: words }];
+  }
   st.answers = mcAnswersIn(list);
   // 추천대로 모두 제출 where every answer is the recommended one: the server's
   // one-click path (it derives the same answers). The person's own picks kept
@@ -22911,6 +22964,7 @@ function mcOnSubmit(e) {
 }
 document.addEventListener('ui-change', mcOnChange);
 document.addEventListener('ui-submit', mcOnSubmit);
+document.addEventListener('input', mcOnInput);
 
 // The POST with the page's CSRF retry: one refresh and one retry after a 403
 // (a rotated token). A body-less POST sends no Content-Type (Fastify refuses a
@@ -25138,9 +25192,10 @@ async function loadMorePanelTurns() {
 // themselves (/compact, /renew) is classified whoever sent it.
 // The third: a dashboard task's restart resume — that stack was removed in #855; its archived
 // conversations still carry the line.
-var SYS_RESTART_HEADS = ['The service was restarted and the previous task was interrupted.', '서비스가 재시작되어 이전 작업이 중단되었다.', '[재시작 후 자동 재개]'];
-var SYS_RESUME_CONTEXT = '--- 중단 시점 컨텍스트 ---';
-var SYS_RETRY_MARK = '⚠️ 이전 시도 중 오류 발생:';
+// The host's own words, matched as written: /*data*/ keeps the English page from translating them.
+var SYS_RESTART_HEADS = ['The service was restarted and the previous task was interrupted.', /*data*/ '서비스가 재시작되어 이전 작업이 중단되었다.', /*data*/ '[재시작 후 자동 재개]'];
+var SYS_RESUME_CONTEXT = /*data*/ '--- 중단 시점 컨텍스트 ---';
+var SYS_RETRY_MARK = /*data*/ '⚠️ 이전 시도 중 오류 발생:';
 var CP_DEFAULT_EST_MS = 150000; // a /compact runs 2–3 min (compact-state.ts) — the estimate until the conversation has one of its own
 var CP_MAX_MS = 600000; // COMPACTION_IN_PROGRESS_MAX_MS: past this a compaction without a result is dead
 var _cpTimer = 0;
