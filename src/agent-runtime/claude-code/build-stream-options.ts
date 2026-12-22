@@ -58,7 +58,7 @@ import { assertIncidentRequest, buildIncidentSdkOptions, type IncidentRequestLik
 import { mailboxEnvFor } from '../../mailbox/session-address';
 import type { McpConfig, SlackContext } from '../../mcp-config-builder';
 import { getPermissionGatedServers, loadMcpToolPermissions } from '../../mcp-tool-permission-config';
-import { resolveModelProfile } from '../../metrics/model-profile';
+import { resolveModelProfile, thinkingOffFor } from '../../metrics/model-profile';
 import { clampEffortToModel, modelCatalog } from '../../model-catalog';
 import { isSafePathSegment, normalizeTmpPath } from '../../path-utils';
 import type { SdkPluginPath } from '../../plugin/types';
@@ -952,8 +952,12 @@ export async function buildStreamOptions(
       session?.thinkingEnabled ??
       (contextUser ? userSettingsStore.getUserThinkingEnabled(contextUser) : DEFAULT_THINKING_ENABLED);
     if (!thinkingEnabled) {
-      options.thinking = buildThinkingOption(false);
-      logger.debug('Thinking disabled for session');
+      options.thinking = buildThinkingOption(false, false, options.model);
+      // A model that cannot turn thinking off (Sonnet 5.6) runs adaptive thinking at `low` effort instead — unless the
+      // session chose an effort above.
+      const offEffort = thinkingOffFor(options.model).effort;
+      if (offEffort && options.effort === undefined) options.effort = offEffort;
+      logger.debug('Thinking disabled for session', { thinking: options.thinking.type, effort: options.effort });
     } else {
       const userShowThinking = contextUser ? userSettingsStore.getUserShowThinking(contextUser) : undefined;
       const showSummary = resolveShowSummary(session?.showThinking, userShowThinking);

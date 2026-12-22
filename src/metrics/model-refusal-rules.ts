@@ -124,7 +124,7 @@ const GEMINI_GROUP = 'gemini';
  * settings store's `DEFAULT_MODEL` follows the `opus` alias to the same id
  * (pinned by test), and this file imports nothing.
  */
-const GEMINI_SUGGESTED_MODEL = 'claude-opus-5-5[1m]';
+const GEMINI_SUGGESTED_MODEL = 'claude-opus-5-6[1m]';
 
 /** True when llmux's builtin routing sends `name` (lowercased, `[1m]` stripped) to its gemini group. */
 function routesToGemini(name: string): boolean {

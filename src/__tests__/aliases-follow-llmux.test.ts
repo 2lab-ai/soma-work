@@ -36,9 +36,9 @@ afterEach(() => {
   modelCatalog.__testReset();
 });
 
-/** llmux `GET /llmux/models` alias owners, 2026-11-10. */
+/** llmux `GET /llmux/models` alias owners, 2026-11-10 (`sonnet` → Sonnet 5.6 on 2026-12-22). */
 const LLMUX_OWNERS: Record<string, string> = {
-  sonnet: 'claude-sonnet-5-5[1m]',
+  sonnet: 'claude-sonnet-5-6[1m]',
   haiku: 'claude-haiku-5-5[1m]',
   luna: 'gpt-6-luna[1m]',
 };

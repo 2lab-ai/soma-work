@@ -251,11 +251,14 @@ source of truth for any model not listed here:
 | `claude-fable-5-2[1m]` (aliases `fable`, `fable[1m]`, `fable-5-2`, `fable-5-2[1m]`) | 1,000,000 | 750,000 |
 | `claude-fable-5-1[1m]` (version-pinned aliases `fable-5-1`, `fable-5-1[1m]`) | 1,000,000 | 750,000 |
 | `claude-fable-5[1m]` (version-pinned alias `fable-5`) | 1,000,000 | 750,000 |
-| `claude-opus-5-5[1m]` (aliases `opus`, `opus[1m]`, `opus-5-5`; the default model since 2026-11-19) | 1,000,000 | 750,000 |
-| `claude-sonnet-5-5[1m]` (aliases `sonnet`, `sonnet[1m]`, `sonnet-5-5`, `sonnet-5-5[1m]`) | 1,000,000 | 750,000 |
+| `claude-opus-5-6[1m]` (aliases `opus`, `opus[1m]`, `opus-5-6`, `opus-5-6[1m]`; the default model — Opus 5.6 since 2026-12-22) | 1,000,000 | 750,000 |
+| `claude-opus-5-5[1m]` (version-pinned aliases `opus-5-5`, `opus-5-5[1m]`; the `opus` target from 2026-09-28 to 2026-12-22) | 1,000,000 | 750,000 |
+| `claude-sonnet-5-6[1m]` (aliases `sonnet`, `sonnet[1m]`, `sonnet-5-6`, `sonnet-5-6[1m]`; since 2026-12-22) | 1,000,000 | 750,000 |
+| `claude-sonnet-5-5[1m]` (version-pinned aliases `sonnet-5-5`, `sonnet-5-5[1m]`) | 1,000,000 | 750,000 |
 | `claude-sonnet-4-6[1m]` (version-pinned alias `sonnet-4.6[1m]`) | 1,000,000 | 750,000 |
 | `claude-haiku-5-5[1m]` (aliases `haiku`, `haiku[1m]`, `haiku-5-5`, `haiku-5-5[1m]`) | 1,000,000 | 750,000 |
 | `claude-opus-5[1m]` (version-pinned alias `opus-5[1m]`) | 1,000,000 | 750,000 |
+| `claude-opus-5-6`, `claude-sonnet-5-6` (bare, no `[1m]`) | 200,000 | none — falls back to the legacy per-user percentage below |
 | `claude-opus-5-5` (bare, no `[1m]`) | 200,000 | none — falls back to the legacy per-user percentage below |
 | `claude-opus-5` (bare, no `[1m]`) | 200,000 | none — falls back to the legacy per-user percentage below |
 | `gpt-5.6-sol[1m]` (literal id only) | 1,000,000 | 600,000 |
@@ -289,13 +292,26 @@ backend does not have — so they are rejected everywhere a model id is
 accepted (model set, session model, `/autocompact`) with a visible
 `use grok-4.7` / `use grok-4.6` message rather than being silently rewritten.
 
-The default model is `opus` (`claude-opus-5-5[1m]`) since 2026-11-19; it was
-`gpt-5.6-sol` before. It applies to new users, users with no stored default,
+The default model is `opus` since 2026-11-19 — `claude-opus-5-6[1m]` since
+2026-12-22 (it was `claude-opus-5-5[1m]` before); it was `gpt-5.6-sol` before
+2026-11-19. It applies to new users, users with no stored default,
 and a stored or session model that no longer resolves. Users whose saved
 default was still the old default (`gpt-5.6-sol`, or the retired `gpt-5.5`)
 were moved to opus once on 2026-11-19; anyone can switch back with
 `model set gpt-5.6-sol` (or `gpt`). Every other saved model was left as it
-was, and running sessions keep their model.
+was, and running sessions keep their model. The move to Opus 5.6 rewrote no
+saved choice: a user or session that stored `claude-opus-5-5[1m]` stays on
+Opus 5.5 until they pick `opus` again.
+
+Opus 5.6 and Sonnet 5.6 (Anthropic, 2026-12-21) cost the same as their 5.5
+rows ($4 / $20 / $0.20 cache read and $2 / $10 / $0.10 per million tokens);
+Opus 5.6 fast mode is not generally available, so it has no fast price. They
+need Claude Code 2.1.354 or later — the bundled Agent SDK is 0.3.354. Sonnet
+5.6 cannot turn thinking off (the API refuses `thinking: disabled`): where
+soma-work turns thinking off — titles, summaries and other side calls, the
+phone call agent, and a user's `thinking off` — a Sonnet 5.6 call runs
+adaptive thinking with nothing shown, at `low` effort unless an effort was
+chosen.
 
 `gpt-5.5` (and its `gpt5.5` alias) was retired on 2026-11-19: the Codex
 backend no longer serves it to ChatGPT accounts. Typing it is refused with a
@@ -305,7 +321,7 @@ falls back to the default model. Past `gpt-5.5` usage keeps its price.
 Gemini models are not selectable (2026-11-21): soma-work runs as Claude Code,
 and llmux does not forward Claude Code requests to Google's Antigravity
 backend, which refuses them. Every name llmux routes to its gemini group is
-refused with a `use claude-opus-5-5[1m]` message, even before the llmux
+refused with a `use claude-opus-5-6[1m]` message, even before the llmux
 catalog has loaded: anything starting with `gemini` (`gemini`,
 `gemini-3.8-flash-high`, …) and `argon`, `neon`, `carbon`, `hydrogen`, with
 or without `[1m]`. Any other name the llmux catalog maps to a gemini row is

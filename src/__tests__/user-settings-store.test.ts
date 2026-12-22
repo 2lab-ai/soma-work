@@ -198,7 +198,10 @@ describe('Issue #656 — AVAILABLE_MODELS + MODEL_ALIASES (exact-set guards)', (
     // on 2026-11-10 as the `sonnet` / `haiku` / `luna` targets (#1120).
     // gpt-6.2-sol and gpt-6.2-astra (+ `[1m]`, 2026-11-18, the new `sol` /
     // `astra` shorthand targets) follow terra. gpt-6.3-astra (+ `[1m]`,
-    // 2026-12-13, the new `astra` / `gpt-6.3` target) follows them.
+    // 2026-12-13, the new `astra` / `gpt-6.3` target) follows them. Opus 5.6
+    // and Sonnet 5.6 (2026-12-22, the new `opus` / `sonnet` targets) sit ahead
+    // of their 5.5 rows; `claude-sonnet-5-6[1m]` joins the end of the claude
+    // `[1m]` block.
     // Historical entries MUST survive every bump — except the owner-ordered
     // retirements in DELIBERATELY_RETIRED_MODELS (gpt-5.5, which sat between
     // `claude-haiku-5-5[1m]` and `gpt-5.6-sol`, left on 2026-11-19).
@@ -206,11 +209,13 @@ describe('Issue #656 — AVAILABLE_MODELS + MODEL_ALIASES (exact-set guards)', (
       'claude-fable-5-2',
       'claude-fable-5-1',
       'claude-fable-5',
+      'claude-opus-5-6',
       'claude-opus-5-5',
       'claude-opus-5',
       'claude-opus-4-8',
       'claude-opus-4-7',
       'claude-opus-4-6',
+      'claude-sonnet-5-6',
       'claude-sonnet-5-5',
       'claude-haiku-5-5',
       'claude-sonnet-4-6',
@@ -220,6 +225,7 @@ describe('Issue #656 — AVAILABLE_MODELS + MODEL_ALIASES (exact-set guards)', (
       'claude-fable-5-2[1m]',
       'claude-fable-5-1[1m]',
       'claude-fable-5[1m]',
+      'claude-opus-5-6[1m]',
       'claude-opus-5-5[1m]',
       'claude-opus-5[1m]',
       'claude-opus-4-8[1m]',
@@ -228,6 +234,7 @@ describe('Issue #656 — AVAILABLE_MODELS + MODEL_ALIASES (exact-set guards)', (
       'claude-sonnet-4-6[1m]',
       'claude-sonnet-5-5[1m]',
       'claude-haiku-5-5[1m]',
+      'claude-sonnet-5-6[1m]',
       'gpt-5.6-sol',
       'gpt-5.6-sol[1m]',
       'gpt-5.6-terra',
@@ -274,10 +281,10 @@ describe('Issue #656 — AVAILABLE_MODELS + MODEL_ALIASES (exact-set guards)', (
     }
   });
 
-  it('MODEL_ALIASES has exactly the 49 expected key→value mappings', () => {
+  it('MODEL_ALIASES has exactly the 53 expected key→value mappings', () => {
     // `fable` / `fable[1m]` → the newest fable's literal 1M id (Fable 5.2
     // since 2026-11-10). `opus` / `opus[1m]` follow "latest opus" semantics →
-    // Opus 5.5, and both land on the `[1m]` variant because that is the id
+    // Opus 5.6 (since 2026-12-22), and both land on the `[1m]` variant because that is the id
     // whose client-side denominator is 1M. Version-pinned aliases
     // (`fable-5-1`, `fable-5`, `opus-4.8`, `opus-4.7`, ...) remain pinned.
     expect(MODEL_ALIASES).toEqual({
@@ -289,15 +296,19 @@ describe('Issue #656 — AVAILABLE_MODELS + MODEL_ALIASES (exact-set guards)', (
       'fable-5-1[1m]': 'claude-fable-5-1[1m]',
       'fable-5': 'claude-fable-5[1m]',
       'fable-5[1m]': 'claude-fable-5[1m]',
-      // `sonnet` / `haiku` / `luna` follow the llmux alias owners (#1120).
-      sonnet: 'claude-sonnet-5-5[1m]',
-      'sonnet[1m]': 'claude-sonnet-5-5[1m]',
+      // `sonnet` / `haiku` / `luna` follow the llmux alias owners (#1120;
+      // sonnet → Sonnet 5.6 on 2026-12-22).
+      sonnet: 'claude-sonnet-5-6[1m]',
+      'sonnet[1m]': 'claude-sonnet-5-6[1m]',
+      'sonnet-5-6': 'claude-sonnet-5-6[1m]',
+      'sonnet-5-6[1m]': 'claude-sonnet-5-6[1m]',
       'sonnet-5-5': 'claude-sonnet-5-5[1m]',
       'sonnet-5-5[1m]': 'claude-sonnet-5-5[1m]',
       'sonnet-4.6': 'claude-sonnet-4-6',
       'sonnet-4.6[1m]': 'claude-sonnet-4-6[1m]',
       'sonnet-4.5': 'claude-sonnet-4-5-20250929',
-      opus: 'claude-opus-5-5[1m]',
+      opus: 'claude-opus-5-6[1m]',
+      'opus-5-6': 'claude-opus-5-6[1m]',
       'opus-5-5': 'claude-opus-5-5[1m]',
       'opus-5': 'claude-opus-5',
       'opus-4.8': 'claude-opus-4-8',
@@ -348,7 +359,8 @@ describe('Issue #656 — AVAILABLE_MODELS + MODEL_ALIASES (exact-set guards)', (
       'gpt-6.3': 'gpt-6.3-astra[1m]',
       'gpt-6': 'gpt-6-astra[1m]',
       gpt6: 'gpt-6-astra[1m]',
-      'opus[1m]': 'claude-opus-5-5[1m]',
+      'opus[1m]': 'claude-opus-5-6[1m]',
+      'opus-5-6[1m]': 'claude-opus-5-6[1m]',
       'opus-5-5[1m]': 'claude-opus-5-5[1m]',
       'opus-5[1m]': 'claude-opus-5[1m]',
       'opus-4.8[1m]': 'claude-opus-4-8[1m]',
@@ -364,7 +376,7 @@ describe('Issue #656 — AVAILABLE_MODELS + MODEL_ALIASES (exact-set guards)', (
   it('DEFAULT_MODEL follows the `opus` alias (owner instruction 2026-11-19)', () => {
     // The default moved off the `gpt` pointer; `gpt` itself did not move.
     expect(DEFAULT_MODEL).toBe(MODEL_ALIASES.opus);
-    expect(DEFAULT_MODEL).toBe('claude-opus-5-5[1m]');
+    expect(DEFAULT_MODEL).toBe('claude-opus-5-6[1m]');
     expect(MODEL_ALIASES.gpt).toBe('gpt-5.6-sol');
   });
 });
@@ -815,7 +827,7 @@ describe('llmux model catalog overlay (grok-4.5 selection)', () => {
   it('static ids/aliases still win over the catalog', () => {
     modelCatalog.__testSeed([GROK]);
     const store = makeStore();
-    expect(store.resolveModelInput('opus')).toBe('claude-opus-5-5[1m]');
+    expect(store.resolveModelInput('opus')).toBe('claude-opus-5-6[1m]');
     expect(store.resolveModelInput('gpt-5.6-sol')).toBe('gpt-5.6-sol');
   });
 
@@ -879,8 +891,8 @@ describe('model input resolution — accepted / rejected / unknown', () => {
     expect(store.resolveModelInput('fable')).toBe('claude-fable-5-2[1m]');
     expect(store.resolveModelInput('fable[1m]')).toBe('claude-fable-5-2[1m]');
     expect(store.resolveModelInput('fable-5-1')).toBe('claude-fable-5-1[1m]');
-    expect(store.resolveModelInput('opus')).toBe('claude-opus-5-5[1m]');
-    expect(store.resolveModelInput('opus[1m]')).toBe('claude-opus-5-5[1m]');
+    expect(store.resolveModelInput('opus')).toBe('claude-opus-5-6[1m]');
+    expect(store.resolveModelInput('opus[1m]')).toBe('claude-opus-5-6[1m]');
     expect(store.resolveModelInput('opus-5')).toBe('claude-opus-5');
     expect(store.resolveModelInput('sol[1m]')).toBe('gpt-6.2-sol[1m]');
     expect(store.resolveModelInput('astra')).toBe('gpt-6.3-astra[1m]');

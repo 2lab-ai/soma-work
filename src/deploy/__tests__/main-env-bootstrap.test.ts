@@ -417,7 +417,7 @@ describe('main-env-bootstrap', () => {
       // alias since 2026-11-19; gpt-5.6-sol from 2026-07-10). Asserting
       // against the STORE's constant is the literal-parity guard: bumping one
       // side without the other fails here.
-      expect(STORE_DEFAULT_MODEL).toBe('claude-opus-5-5[1m]');
+      expect(STORE_DEFAULT_MODEL).toBe('claude-opus-5-6[1m]');
       expect(__TEST_ONLY_coerceModel('gpt-99-turbo')).toBe(STORE_DEFAULT_MODEL);
       expect(__TEST_ONLY_coerceModel('')).toBe(STORE_DEFAULT_MODEL);
       expect(__TEST_ONLY_coerceModel('   ')).toBe(STORE_DEFAULT_MODEL);

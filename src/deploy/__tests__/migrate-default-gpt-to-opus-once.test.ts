@@ -36,7 +36,8 @@ afterEach(() => {
   fault.failSettingsWrite = false;
 });
 
-const TARGET = 'claude-opus-5-5[1m]';
+// The one-shot resolves `MODEL_ALIASES.opus` when it runs (Opus 5.6 since 2026-12-22).
+const TARGET = 'claude-opus-5-6[1m]';
 
 function makeDataDir(): string {
   return path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'default-gpt-to-opus-')), 'data');
@@ -70,7 +71,7 @@ const POPULATION: Record<string, Record<string, unknown>> = {
 const TOTAL = Object.keys(POPULATION).length;
 
 describe('migrateDefaultGptToOpusOnce', () => {
-  it('targets the current `opus` alias, which is DEFAULT_MODEL (claude-opus-5-5[1m])', () => {
+  it('targets the current `opus` alias, which is DEFAULT_MODEL (claude-opus-5-6[1m])', () => {
     expect(MODEL_ALIASES.opus).toBe(TARGET);
     expect(DEFAULT_MODEL).toBe(TARGET);
     const dataDir = makeDataDir();

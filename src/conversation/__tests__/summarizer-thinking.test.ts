@@ -4,6 +4,10 @@
  * Adaptive thinking on Haiku/Sonnet 4.5 silently consumed the entire output
  * budget on these tiny prompts, leaving an empty response that broke
  * JSON.parse downstream.
+ *
+ * Since 2026-12-22 the `sonnet` tier is Sonnet 5.6, which refuses `disabled`
+ * with a 400: its calls send adaptive thinking with nothing shown at effort
+ * `low` instead (metrics/model-profile.ts `thinkingOffFor`).
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -62,16 +66,18 @@ import { summarizeCompletedInstructions } from '../instructions-summarizer';
 import { generateSessionSummaryTitle, summarizeResponse } from '../summarizer';
 import { generateTitle } from '../title-generator';
 
-function lastCallOptions(): { thinking?: unknown } {
-  const calls = queryMock.mock.calls as unknown as Array<[{ prompt: string; options: { thinking?: unknown } }]>;
+function lastCallOptions(): { thinking?: unknown; model?: string; effort?: unknown } {
+  const calls = queryMock.mock.calls as unknown as Array<
+    [{ prompt: string; options: { thinking?: unknown; model?: string; effort?: unknown } }]
+  >;
   expect(calls.length).toBeGreaterThan(0);
   const lastCall = calls[calls.length - 1];
   return lastCall[0].options;
 }
 
-function nthCallOptions(index: number): { thinking?: unknown; model: string } {
+function nthCallOptions(index: number): { thinking?: unknown; model: string; effort?: unknown } {
   const calls = queryMock.mock.calls as unknown as Array<
-    [{ prompt: string; options: { thinking?: unknown; model: string } }]
+    [{ prompt: string; options: { thinking?: unknown; model: string; effort?: unknown } }]
   >;
   expect(calls.length).toBeGreaterThan(index);
   return calls[index][0].options;
@@ -133,7 +139,7 @@ describe('#762 — thinking option propagates through every title/summary LLM si
     expect(haikuOptions.model).toBe(MODEL_ALIASES.haiku);
   });
 
-  it('generateSessionSummaryTitle disables thinking on Sonnet fallback too', async () => {
+  it('generateSessionSummaryTitle turns thinking off on the Sonnet fallback too (Sonnet 5.6: adaptive at low)', async () => {
     queryMock
       .mockImplementationOnce(() => {
         return (async function* () {
@@ -155,11 +161,13 @@ describe('#762 — thinking option propagates through every title/summary LLM si
     expect(result?.model).toBe('sonnet');
     expect(queryMock).toHaveBeenCalledTimes(2);
     const sonnetOptions = nthCallOptions(1);
-    expect(sonnetOptions.thinking).toEqual({ type: 'disabled' });
     expect(sonnetOptions.model).toBe(MODEL_ALIASES.sonnet);
+    expect(sonnetOptions.model).toBe('claude-sonnet-5-6[1m]');
+    expect(sonnetOptions.thinking).toEqual({ type: 'adaptive', display: 'omitted' });
+    expect(sonnetOptions.effort).toBe('low');
   });
 
-  it('summarizeCompletedInstructions passes thinking: { type: "disabled" }', async () => {
+  it('summarizeCompletedInstructions turns thinking off (its sonnet tier is Sonnet 5.6: adaptive at low)', async () => {
     queryMock.mockImplementationOnce(() => {
       return (async function* () {
         yield {
@@ -174,6 +182,8 @@ describe('#762 — thinking option propagates through every title/summary LLM si
     ];
     const result = await summarizeCompletedInstructions(items);
     expect(result).toBeTruthy();
-    expect(lastCallOptions().thinking).toEqual({ type: 'disabled' });
+    expect(lastCallOptions().model).toBe(MODEL_ALIASES.sonnet);
+    expect(lastCallOptions().thinking).toEqual({ type: 'adaptive', display: 'omitted' });
+    expect(lastCallOptions().effort).toBe('low');
   });
 });

@@ -34,7 +34,8 @@ afterEach(() => {
   fault.failSettingsWrite = false;
 });
 
-const TARGET = 'claude-opus-5-5[1m]';
+// The one-shot resolves `MODEL_ALIASES.opus` when it runs (Opus 5.6 since 2026-12-22).
+const TARGET = 'claude-opus-5-6[1m]';
 
 function makeDataDir(): string {
   return path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'all-users-opus-')), 'data');
@@ -59,7 +60,7 @@ const POPULATION: Record<string, Record<string, unknown>> = {
 };
 
 describe('migrateAllUsersOpusOnce', () => {
-  it('targets the current `opus` alias (claude-opus-5-5[1m])', () => {
+  it('targets the current `opus` alias (claude-opus-5-6[1m])', () => {
     expect(MODEL_ALIASES.opus).toBe(TARGET);
     const dataDir = makeDataDir();
     fs.mkdirSync(dataDir, { recursive: true });

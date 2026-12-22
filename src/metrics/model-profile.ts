@@ -156,6 +156,50 @@ export function isNativeOneMModel(model: string): boolean {
 }
 
 /* ------------------------------------------------------------------ *
+ * Thinking off
+ * ------------------------------------------------------------------ */
+
+/**
+ * Models that refuse `thinking: {type: 'disabled'}` (and `between_tools`) with
+ * a 400 "Thinking can't be disabled": Sonnet 5.6 (Anthropic, "What's new in
+ * Sonnet 5.6", 2026-12-21; the migration advice is adaptive thinking at `low`
+ * effort). Matched spellings: `claude-sonnet-5-6` bare, `[1m]` or dated
+ * (`claude-sonnet-5-6-YYYYMMDD`), the shorthands `sonnet-5-6` / `sonnet-5-6[1m]`,
+ * and the bare `sonnet` / `sonnet[1m]` — Claude Code >= 2.1.354 and llmux both
+ * resolve that alias to Sonnet 5.6. The digit lookahead keeps a different id
+ * such as `claude-sonnet-5-60` out. Opus 5.6 accepts the same thinking
+ * settings as Opus 5.5 and is not listed. Add a model here only when its own
+ * docs say it refuses `disabled`.
+ */
+const THINKING_ALWAYS_ON_RE = /^(?:(?:claude-)?sonnet-5-6(?!\d)|sonnet(?:\[1m\])?$)/i;
+
+/** False when `model` refuses `thinking: {type: 'disabled'}`; an unknown or absent model can. */
+export function canDisableThinking(model?: string): boolean {
+  if (typeof model !== 'string') return true;
+  return !THINKING_ALWAYS_ON_RE.test(model.trim());
+}
+
+/** What a call that wants thinking OFF sends for one model. */
+export interface ThinkingOff {
+  /** `disabled`, or — for a model that refuses it — adaptive thinking with nothing shown. */
+  readonly thinking: { type: 'disabled' } | { type: 'adaptive'; display: 'omitted' };
+  /** Effort to send when the caller chose none: `low` where thinking cannot be turned off. */
+  readonly effort?: 'low';
+}
+
+/**
+ * The thinking (and default effort) of a call that wants thinking off: every
+ * place that turns thinking off — one-shot calls, the voice dialog, a user who
+ * switched thinking off — asks this, so a model that refuses `disabled` gets
+ * Anthropic's stand-in instead of a 400. Fresh objects on every call.
+ */
+export function thinkingOffFor(model?: string): ThinkingOff {
+  return canDisableThinking(model)
+    ? { thinking: { type: 'disabled' } }
+    : { thinking: { type: 'adaptive', display: 'omitted' }, effort: 'low' };
+}
+
+/* ------------------------------------------------------------------ *
  * gpt-5.6 (llmux codex backend)
  * ------------------------------------------------------------------ */
 
@@ -302,6 +346,17 @@ const POLICY_PROFILES: readonly ModelProfile[] = [
     compactHeadroom: DEFAULT_COMPACT_HEADROOM,
   },
   {
+    // Opus 5.6 `[1m]` (2026-12-21) — the `opus` shorthand target and
+    // DEFAULT_MODEL since 2026-12-22. Same Claude 1M policy as the 5.5 row.
+    // Bare `claude-opus-5-6` takes the 200k fallback (no row), like the other
+    // bare Claude 5.x ids.
+    modelId: 'claude-opus-5-6[1m]',
+    contextWindow: 1_000_000,
+    sdkBlockingLimit: ONE_M_SDK_BLOCKING_LIMIT,
+    autoCompactTokens: 750_000,
+    compactHeadroom: DEFAULT_COMPACT_HEADROOM,
+  },
+  {
     modelId: 'claude-opus-5-5[1m]',
     contextWindow: 1_000_000,
     sdkBlockingLimit: ONE_M_SDK_BLOCKING_LIMIT,
@@ -309,9 +364,20 @@ const POLICY_PROFILES: readonly ModelProfile[] = [
     compactHeadroom: DEFAULT_COMPACT_HEADROOM,
   },
   {
-    // Sonnet 5.5 `[1m]` — the `sonnet` shorthand target since 2026-11-10.
-    // Same Claude 1M policy as fable / opus (750k). Bare `claude-sonnet-5-5`
-    // keeps the 200k fallback, the same product contract as bare sonnet 4.6.
+    // Sonnet 5.6 `[1m]` (2026-12-21) — the `sonnet` shorthand target since
+    // 2026-12-22. Same Claude 1M policy as the 5.5 row; bare
+    // `claude-sonnet-5-6` takes the 200k fallback.
+    modelId: 'claude-sonnet-5-6[1m]',
+    contextWindow: 1_000_000,
+    sdkBlockingLimit: ONE_M_SDK_BLOCKING_LIMIT,
+    autoCompactTokens: 750_000,
+    compactHeadroom: DEFAULT_COMPACT_HEADROOM,
+  },
+  {
+    // Sonnet 5.5 `[1m]` — the `sonnet` shorthand target from 2026-11-10 to
+    // 2026-12-22. Same Claude 1M policy as fable / opus (750k). Bare
+    // `claude-sonnet-5-5` keeps the 200k fallback, the same product contract
+    // as bare sonnet 4.6.
     modelId: 'claude-sonnet-5-5[1m]',
     contextWindow: 1_000_000,
     sdkBlockingLimit: ONE_M_SDK_BLOCKING_LIMIT,

@@ -18,6 +18,7 @@
  *     (JSON parsing, markdown stripping, slicing) on the returned string.
  */
 
+import { thinkingOffFor } from '../metrics/model-profile';
 import type { AgentRunOptions } from './agent-runner';
 
 /**
@@ -54,6 +55,9 @@ export interface BuildOneShotOptionsInput {
    * thinking on tiny title/summary prompts silently eats the output
    * budget). Set to `false` only when the caller deliberately preserves
    * SDK-default adaptive behaviour (currently only `memory-improve.ts`).
+   * A model that refuses `disabled` (Sonnet 5.6) gets adaptive thinking with
+   * nothing shown at effort `low` instead (`thinkingOffFor`), unless `effort`
+   * is set.
    */
   disableThinking?: boolean;
   /**
@@ -74,7 +78,9 @@ export interface BuildOneShotOptionsInput {
  *   • `stderr` trims the trailing newline before forwarding to the logger.
  */
 export function buildOneShotOptions(input: BuildOneShotOptionsInput): AgentRunOptions {
-  const { model, systemPrompt, env, logger, stderrLabel, disableThinking = true, effort } = input;
+  const { model, systemPrompt, env, logger, stderrLabel, disableThinking = true } = input;
+  const thinkingOff = disableThinking ? thinkingOffFor(model) : undefined;
+  const effort = input.effort ?? thinkingOff?.effort;
   return {
     model,
     maxTurns: 1,
@@ -85,7 +91,7 @@ export function buildOneShotOptions(input: BuildOneShotOptionsInput): AgentRunOp
         env,
         settingSources: [],
         plugins: [],
-        thinking: disableThinking ? { type: 'disabled' } : undefined,
+        thinking: thinkingOff?.thinking,
         stderr: (data: string) => {
           logger.warn(`${stderrLabel} stderr`, { data: data.trimEnd() });
         },

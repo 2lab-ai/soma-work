@@ -1420,7 +1420,7 @@ describe('SessionRegistry deserialize — model coerce', () => {
     reader.loadSessions();
     const restored = reader.getSession('C1', 't4');
     expect(restored?.model).toBe(DEFAULT_MODEL);
-    expect(restored?.model).toBe('claude-opus-5-5[1m]'); // opus since 2026-11-19
+    expect(restored?.model).toBe('claude-opus-5-6[1m]'); // opus since 2026-11-19 (Opus 5.6 since 2026-12-22)
   });
 
   it('coerces a session on the retired gpt-5.5 to DEFAULT_MODEL (opus, 2026-11-19)', () => {

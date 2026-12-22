@@ -67,6 +67,18 @@ const POLICY_TABLE: TableRow[] = [
   },
   { modelId: 'claude-fable-5[1m]', contextWindow: 1_000_000, sdkBlockingLimit: 977_000, autoCompactTokens: 750_000 },
   {
+    modelId: 'claude-opus-5-6[1m]',
+    contextWindow: 1_000_000,
+    sdkBlockingLimit: 977_000,
+    autoCompactTokens: 750_000,
+  },
+  {
+    modelId: 'claude-sonnet-5-6[1m]',
+    contextWindow: 1_000_000,
+    sdkBlockingLimit: 977_000,
+    autoCompactTokens: 750_000,
+  },
+  {
     modelId: 'claude-opus-5-5[1m]',
     contextWindow: 1_000_000,
     sdkBlockingLimit: 977_000,
@@ -455,7 +467,7 @@ describe('resolveModelInputCompatibility — gemini models are REFUSED (2026-11-
     expect(isRejectedModelInput(result as ModelInputCompatibility)).toBe(true);
     expect(result).not.toHaveProperty('modelId');
     const rejected = result as ModelInputRejected;
-    expect(rejected.suggestedModel).toBe('claude-opus-5-5[1m]');
+    expect(rejected.suggestedModel).toBe('claude-opus-5-6[1m]');
     expect(rejected.rejectedReason).toContain('is a Gemini model');
     expect(rejected.rejectedReason).toContain('Antigravity');
     return rejected;

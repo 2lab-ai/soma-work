@@ -49,7 +49,7 @@ describe('auxModelFor — tier × main provider', () => {
     expect(auxModelFor('sonnet', { mainModel: 'claude-opus-5-5[1m]' })).toEqual({ model: MODEL_ALIASES.sonnet });
     // Today's table: the newest haiku / sonnet on their [1m] rows.
     expect(auxModelFor('haiku', { mainModel: 'claude-fable-5-2[1m]' }).model).toBe('claude-haiku-5-5[1m]');
-    expect(auxModelFor('sonnet', { mainModel: 'claude-fable-5-2[1m]' }).model).toBe('claude-sonnet-5-5[1m]');
+    expect(auxModelFor('sonnet', { mainModel: 'claude-fable-5-2[1m]' }).model).toBe('claude-sonnet-5-6[1m]');
   });
 
   it('Codex/GPT main: haiku → `luna`, sonnet → `terra`, no effort', () => {

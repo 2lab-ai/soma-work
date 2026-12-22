@@ -125,6 +125,13 @@ const fireSettingsInvalidate = invalidator.fire;
 //     `astra[1m]` / `gpt-6.3` shorthands point at `gpt-6.3-astra[1m]`. There
 //     is no 6.3 sol, terra or luna tier, so `sol`, `terra`, `luna` and the
 //     pinned `gpt-6.2` stay put.
+//   - `claude-opus-5-6` and `claude-sonnet-5-6` (added 2026-12-22; Anthropic
+//     release 2026-12-21, same prices as the 5.5 pair, 1M context, 128k
+//     output; Claude Code >= 2.1.354) are the newest opus and sonnet. The
+//     `opus` / `sonnet` shorthands select their `[1m]` spellings (llmux moved
+//     its own `opus` / `sonnet` aliases to the same ids). The 5.5 ids stay
+//     selectable and pinned (`opus-5-5*`, `sonnet-5-5*`). Sonnet 5.6 cannot
+//     turn thinking off (metrics/model-profile.ts `canDisableThinking`).
 //   - `claude-fable-5-2` (added 2026-11-10; Anthropic release 2026-11-09) is
 //     the newest fable and leads both claude blocks. Native 1M like 5.1 (no
 //     200K mode); the `[1m]` spelling carries the declared 750k policy row and
@@ -169,11 +176,13 @@ export const AVAILABLE_MODELS = [
   'claude-fable-5-2',
   'claude-fable-5-1',
   'claude-fable-5',
+  'claude-opus-5-6',
   'claude-opus-5-5',
   'claude-opus-5',
   'claude-opus-4-8',
   'claude-opus-4-7',
   'claude-opus-4-6',
+  'claude-sonnet-5-6',
   'claude-sonnet-5-5',
   'claude-haiku-5-5',
   'claude-sonnet-4-6',
@@ -183,6 +192,7 @@ export const AVAILABLE_MODELS = [
   'claude-fable-5-2[1m]',
   'claude-fable-5-1[1m]',
   'claude-fable-5[1m]',
+  'claude-opus-5-6[1m]',
   'claude-opus-5-5[1m]',
   'claude-opus-5[1m]',
   'claude-opus-4-8[1m]',
@@ -195,6 +205,9 @@ export const AVAILABLE_MODELS = [
   // `sonnet` / `haiku` shorthands, the same owners as the llmux catalog.
   'claude-sonnet-5-5[1m]',
   'claude-haiku-5-5[1m]',
+  // Sonnet 5.6 `[1m]` (added 2026-12-22): the `sonnet` shorthand target, the
+  // same owner as the llmux catalog.
+  'claude-sonnet-5-6[1m]',
   'gpt-5.6-sol',
   'gpt-5.6-sol[1m]',
   'gpt-5.6-terra',
@@ -255,24 +268,29 @@ export const MODEL_ALIASES: Record<string, ModelId> = {
   'fable-5-1[1m]': 'claude-fable-5-1[1m]',
   'fable-5': 'claude-fable-5[1m]',
   'fable-5[1m]': 'claude-fable-5[1m]',
-  // `sonnet` / `sonnet[1m]` follow the NEWEST sonnet (5.5 since 2026-11-10,
-  // the llmux `sonnet` owner since 2026-09-23) and land on its `[1m]` id —
-  // the same newest-[1m] rule as opus / fable. `sonnet-4.6*` and
-  // `sonnet-4.5` stay pinned for users who chose that generation.
-  sonnet: 'claude-sonnet-5-5[1m]',
-  'sonnet[1m]': 'claude-sonnet-5-5[1m]',
+  // `sonnet` / `sonnet[1m]` follow the NEWEST sonnet (5.6 since 2026-12-22,
+  // the llmux `sonnet` owner from the same sweep; 5.5 from 2026-11-10) and
+  // land on its `[1m]` id — the same newest-[1m] rule as opus / fable.
+  // `sonnet-5-6*` names 5.6; `sonnet-5-5*`, `sonnet-4.6*` and `sonnet-4.5`
+  // stay pinned for users who chose that generation.
+  sonnet: 'claude-sonnet-5-6[1m]',
+  'sonnet[1m]': 'claude-sonnet-5-6[1m]',
+  'sonnet-5-6': 'claude-sonnet-5-6[1m]',
+  'sonnet-5-6[1m]': 'claude-sonnet-5-6[1m]',
   'sonnet-5-5': 'claude-sonnet-5-5[1m]',
   'sonnet-5-5[1m]': 'claude-sonnet-5-5[1m]',
   'sonnet-4.6': 'claude-sonnet-4-6',
   'sonnet-4.6[1m]': 'claude-sonnet-4-6[1m]',
   'sonnet-4.5': 'claude-sonnet-4-5-20250929',
-  // `opus` / `opus[1m]` follow the current latest opus — bump these two rows
-  // (plus AVAILABLE_MODELS) when a new generation lands. Both point at the
-  // `[1m]` variant: bare Opus 5.5 is a 200k profile, so the shorthand would
-  // otherwise silently hand the user a fifth of the window they asked for.
-  // The llmux catalog maps its `opus` alias to the same `claude-opus-5-5[1m]`.
+  // `opus` / `opus[1m]` follow the current latest opus (5.6 since 2026-12-22;
+  // 5.5 from 2026-09-28) — bump these two rows (plus AVAILABLE_MODELS) when a
+  // new generation lands. Both point at the `[1m]` variant: bare Opus 5.6 is
+  // a 200k profile, so the shorthand would otherwise silently hand the user a
+  // fifth of the window they asked for. The llmux catalog maps its `opus`
+  // alias to the same `claude-opus-5-6[1m]`. `opus-5-6` names 5.6 (1M);
   // `opus-5-5` pins 5.5 (1M); `opus-5` stays on the bare 200k Opus 5 id.
-  opus: 'claude-opus-5-5[1m]',
+  opus: 'claude-opus-5-6[1m]',
+  'opus-5-6': 'claude-opus-5-6[1m]',
   'opus-5-5': 'claude-opus-5-5[1m]',
   'opus-5': 'claude-opus-5',
   'opus-4.8': 'claude-opus-4-8',
@@ -359,7 +377,8 @@ export const MODEL_ALIASES: Record<string, ModelId> = {
   'gpt-6': 'gpt-6-astra[1m]',
   gpt6: 'gpt-6-astra[1m]',
   // 1M-context opt-in variants.
-  'opus[1m]': 'claude-opus-5-5[1m]',
+  'opus[1m]': 'claude-opus-5-6[1m]',
+  'opus-5-6[1m]': 'claude-opus-5-6[1m]',
   'opus-5-5[1m]': 'claude-opus-5-5[1m]',
   'opus-5[1m]': 'claude-opus-5[1m]',
   'opus-4.8[1m]': 'claude-opus-4-8[1m]',
@@ -373,6 +392,11 @@ export const MODEL_ALIASES: Record<string, ModelId> = {
  * Exported so the startup one-shot in `deploy/force-migrate-opus-1m.ts`
  * imports the same literal. That eager import constructs the settings singleton
  * before `main()`, so `src/index.ts` reloads it after an applied migration.
+ *
+ * Deliberately NOT moved with `opus` on 2026-12-22 (Opus 5.6): the migration's
+ * marker is target-aware, so a new value here re-runs it at the next boot and
+ * rewrites every stored opus-family default — a user-data migration, which is
+ * the owner's decision, not part of a model sweep.
  */
 export const OPUS_DEFAULT_MIGRATION_TARGET: ModelId = 'claude-opus-5-5[1m]';
 
@@ -383,7 +407,9 @@ const OPUS_FAMILY_RE = /^claude-opus-/i;
  * Migrate ONE persisted user-default model id to the current opus target.
  *
  * Scope is deliberately narrow — user DEFAULTS only, opus family only:
- *   - `claude-opus-*` (4.5 … 5.5, bare or `[1m]`) → `claude-opus-5-5[1m]`;
+ *   - `claude-opus-*` (4.5 … 5.6, bare or `[1m]`) → `claude-opus-5-5[1m]` —
+ *     an Opus 5.6 default too, so it only ever runs where its marker is
+ *     missing (see OPUS_DEFAULT_MIGRATION_TARGET);
  *   - anything else is returned BYTE-identical, including whitespace/case
  *     oddities (normalisation is `coerceToAvailableModel`'s job, and a
  *     migration that "tidied" a non-opus value would be indistinguishable
@@ -398,7 +424,7 @@ export function migrateOpusDefaultModel(model: string): string {
 }
 
 // DEFAULT_MODEL is a logical pointer to the current latest opus — the `opus`
-// alias, `claude-opus-5-5[1m]` today — since 2026-11-19 (owner instruction;
+// alias, `claude-opus-5-6[1m]` today — since 2026-11-19 (owner instruction;
 // it followed the `gpt` alias, gpt-5.6-sol, from 2026-07-10, and was
 // opus[1m] before that). Bumping MODEL_ALIASES.opus propagates here
 // automatically. It reaches brand-new users, users with no stored default, and
@@ -411,7 +437,7 @@ export function migrateOpusDefaultModel(model: string): string {
 // case where the alias is ever dropped; the Issue #656 exact-set test fails
 // loud at CI time before that branch matters. deploy/main-env-bootstrap.ts
 // mirrors the literal (parity-tested).
-export const DEFAULT_MODEL: ModelId = MODEL_ALIASES.opus ?? 'claude-opus-5-5[1m]';
+export const DEFAULT_MODEL: ModelId = MODEL_ALIASES.opus ?? 'claude-opus-5-6[1m]';
 
 /**
  * Coerce arbitrary stored input to a known ModelId, falling back to DEFAULT_MODEL.
@@ -1763,6 +1789,10 @@ export class UserSettingsStore {
         return 'Fable 5';
       case 'claude-fable-5[1m]':
         return 'Fable 5 (1M)';
+      case 'claude-opus-5-6':
+        return 'Opus 5.6';
+      case 'claude-opus-5-6[1m]':
+        return 'Opus 5.6 (1M)';
       case 'claude-opus-5-5':
         return 'Opus 5.5';
       case 'claude-opus-5-5[1m]':
@@ -1783,6 +1813,10 @@ export class UserSettingsStore {
         return 'Opus 4.6';
       case 'claude-opus-4-6[1m]':
         return 'Opus 4.6 (1M)';
+      case 'claude-sonnet-5-6':
+        return 'Sonnet 5.6';
+      case 'claude-sonnet-5-6[1m]':
+        return 'Sonnet 5.6 (1M)';
       case 'claude-sonnet-5-5':
         return 'Sonnet 5.5';
       case 'claude-sonnet-5-5[1m]':
