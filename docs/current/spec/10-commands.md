@@ -1,20 +1,19 @@
 # Commands Reference
 
 ## Version
-- Document Version: 2.1
-- Last Updated: 2026-04-16 (#506: `/z` Phase 1)
+- Document Version: 2.2
+- Last Updated: 2026-12-21
 
 ## 1. Overview
 
 이 문서는 Claude Code Slack Bot에서 사용 가능한 모든 명령어를 설명합니다. 모든 명령어는 `/` 접두사 유무와 관계없이 동작합니다.
 
-### 1.1 `/z` 통합 명령 표면 (Phase 1 — #506)
+### 1.1 `/z` 통합 명령 표면
 
-Phase 1부터 모든 명령은 `/z <topic> [verb] [args…]` 통합 문법으로 접근하는 것이 권장됩니다. 기존 네이키드 문법(`persona linus`, `model sonnet`, …)도 `CommandRouter` 핸들러가 그대로 실행합니다 — Phase 1의 사용자당 1회 마이그레이션 힌트(`tombstone`)는 #531에서 제거됐습니다.
+모든 명령은 `/z <topic> [verb] [args…]` 통합 문법으로 접근할 수 있습니다. 기존 네이키드 문법(`persona linus`, `model sonnet`, …)도 `CommandRouter` 핸들러가 그대로 실행합니다.
 
 - 아키텍처: `docs/current/spec/01-slack-integration.md` §10
-- 롤백 절차: `docs/runbook/rollback-z-refactor.md`
-- 롤백 플래그: `SOMA_ENABLE_LEGACY_SLASH=true` (Tier 1 — 즉시, legacy 슬래시 `/soma`·`/session`·`/new`만 해당)
+- `/soma`, `/session`, `/new`는 현재 `/z` 안내만 반환합니다.
 - 제거된 별칭(#506): `set_cct` → `cct set`, `nextcct` → `cct next`, `플러그인 업데이트` → `plugin update`, `show_prompt` → `show prompt`, `show_instructions` → `show instructions`, `servers` → `mcp list`, `credentials` → `restore`, `commands`/`?`·`commands?` → `help`, `kill`/`end` → `terminate`, `report help` → `/z help`.
 
 ## 2. Working Directory Commands

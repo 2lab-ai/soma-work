@@ -442,13 +442,6 @@ export const COMPOSER_COMMANDS: readonly ComposerCommand[] = [
     group: ADMIN,
     admin: true,
   },
-  {
-    value: '/ui-test',
-    description: 'Slack UI 렌더링 시험',
-    example: '/ui-test plan',
-    group: ADMIN,
-    admin: true,
-  },
 ];
 
 /**

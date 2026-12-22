@@ -1,6 +1,6 @@
 /**
  * ToolEventProcessor - Handles tool_use and tool_result events
- * Extracted from slack-handler.ts tool processing logic (Phase 4.2)
+ * Extracted from slack-handler.ts tool processing logic.
  */
 
 import { Logger } from '@soma/common/logger';
@@ -197,12 +197,7 @@ export interface ToolEventContext {
   say: SayFunction;
   /** Verbosity bitmask — controls result display behavior */
   logVerbosity?: number;
-  /**
-   * Turn id minted by StreamExecutor for this request. Optional for
-   * backward compatibility — if absent the PHASE>=2 B1 absorb path
-   * falls through to legacy `say`. See stream-executor.ts:355 for the
-   * format (`${sessionKey}:${ms}:${uuid}`).
-   */
+  /** Turn id used to absorb formatted tool output into the current stream. */
   turnId?: string;
   /**
    * True once the session this context belongs to was deleted. Deletion
@@ -218,18 +213,8 @@ export interface ToolEventContext {
  */
 export type SayFunction = (message: { text: string; thread_ts: string }) => Promise<{ ts?: string }>;
 
-/**
- * Callback used to absorb a formatted tool result into the B1 stream at
- * PHASE>=2. Installed by `slack-handler.ts` as a closure over
- * `threadPanel.appendText`. Returns `true` when Slack accepted the chunk;
- * any `false` (closing turn, closed stream, Slack error) signals the
- * caller to fall back to legacy `context.say` so tool output is never
- * silently dropped.
- *
- * Caller-side (not TurnSurface) owns the presentation separator
- * (currently `\n\n`), so this sink stays a generic B1 write primitive
- * and keeps TurnSurface unaware of "tool result" semantics.
- */
+/** Callback used to absorb formatted tool results into the current stream.
+ * A false result uses `context.say` so tool output is never silently dropped. */
 export type ToolResultSink = (turnId: string, markdown: string) => Promise<boolean>;
 
 /**
@@ -296,11 +281,7 @@ export class ToolEventProcessor {
    * site, cleared at every `endCall` site.
    */
   private callIdsByTurn: Map<string, Set<string>> = new Map();
-  /**
-   * PHASE>=2 sink — absorbs formatted tool results into the B1 stream.
-   * Null by default; installed by slack-handler after construction. See
-   * `ToolResultSink` for the fallback contract.
-   */
+  /** Sink that absorbs formatted tool results into the B1 stream. */
   private toolResultSink: ToolResultSink | null = null;
 
   constructor(
@@ -325,9 +306,8 @@ export class ToolEventProcessor {
   }
 
   /**
-   * Install the PHASE>=2 tool-result sink. See `ToolResultSink` for the
-   * contract. Passing no callback (or `null`) clears the sink — the
-   * processor will then always use the legacy `context.say` path.
+   * Install the tool-result sink. Passing no callback (or `null`) clears the
+   * sink; the processor then uses the text fallback path.
    */
   setToolResultSink(sink: ToolResultSink | null): void {
     this.toolResultSink = sink;
@@ -690,17 +670,7 @@ export class ToolEventProcessor {
     return false;
   }
 
-  /**
-   * Format and send tool result message (skipped in compact mode).
-   *
-   * PHASE>=2 contract (Issue #664): when a `toolResultSink` is installed
-   * and the context carries a `turnId`, the formatted result is absorbed
-   * into the B1 stream instead of posted as a separate message. If the
-   * sink returns `false` (turn closing, stream closed, Slack error, etc.)
-   * we fall through to the legacy `context.say` path — tool output is
-   * never silently dropped. PHASE<2 always uses the legacy path, so
-   * pre-rollout behavior is unchanged.
-   */
+  /** Format and send tool results through the current stream when possible. */
   private async sendToolResult(
     toolResult: ToolResultEvent,
     duration: number | null,
@@ -720,10 +690,8 @@ export class ToolEventProcessor {
     const formatted = ToolFormatter.formatToolResult(result, duration, this.mcpCallTracker);
     if (!formatted) return;
 
-    // PHASE>=2: try to absorb verbose output into the B1 stream so the
-    // turn shows a single consolidated body instead of separate tool
-    // bubbles. Read the phase per-call so a mid-test env flip takes
-    // effect on the next event, matching TurnSurface.phase()'s behavior.
+    // Prefer the current stream when available; a rejected write falls through
+    // to a visible text message.
     if (this.toolResultSink && context.turnId) {
       const absorbed = await this.toolResultSink(context.turnId, formatted);
       if (absorbed) return;
@@ -748,7 +716,7 @@ export class ToolEventProcessor {
    * chain so the final "completed" line lands before teardown. When
    * `turnId` is provided we do a turn-scoped callId sweep; without it
    * we fall back to a global sweep (same race exposure as pre-#794,
-   * kept for legacy callers).
+   * kept for optional callers).
    *
    * **Callers MUST pass `turnId` whenever bg Task entries may exist for
    * the session.** The legacy `turnId`-less path drops the
@@ -761,7 +729,7 @@ export class ToolEventProcessor {
    *   1. Background Bash counters (#688) — release before display close.
    *   2. Background Task entries (#794) — endMcpTracking each (parallel)
    *      so display entries flip to `completed` before flushSession.
-   *   3. Outstanding callId sweep (turn-scoped or legacy global).
+   *   3. Outstanding callId sweep (turn-scoped or global).
    *   4. `flushSession(sessionKey)` for final render + tick teardown.
    */
   /**

@@ -28,7 +28,6 @@ function streamingContext(appendText = vi.fn().mockResolvedValue(true)) {
     incidentAttempt: false,
     turnId: 'C1:T1:turn-1',
     threadPanel: {
-      isTurnSurfaceActive: () => true,
       appendText,
     },
     say: say as unknown as StreamContext['say'],

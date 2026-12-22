@@ -230,7 +230,7 @@ dev 배포를 일부 호스트로 좁히기(`.github/workflows/deploy.yml` "Reso
 - 명령어 체계는 4개 prefix family: `/z <topic>` (영속) · `%<sub>` (세션 전용) · `$<skill>` (강제 스킬 발동) · naked(bare `[cmd] [args]`). 상세는 `docs/misc/guides/commands.md`. naked form의 source of truth는 `CommandRouter` 핸들러 체인(`CommandParser.is*Command` 매처 포함 — `auth`, `cct` 등 운영 카드). 비-admin DM에서 받는 입력은 `isDmAllowedForNonAdmin`(`packages/slack/src/z/whitelist.ts`)이 정한다.
 - 어느 핸들러도 잡지 않은 네이키드 텍스트는 채팅 / 워크플로우 디스패치로 처리.
 - **터미널 `somawork` 컨트롤러는 별개 surface다** (`setup` · `doctor` · `status` · `service` · `profile` · `sessions` · `help` · `version`). Slack prefix family와 아무 관계 없고, 문법의 SSOT는 `src/cli/args.ts`의 `COMMAND_GRAMMAR` + `publicCommandSummaries()` — help 텍스트가 그 테이블에서 생성되므로 drift할 수 없고, 비공개 훅 라우트는 절대 나타나지 않는다.
-- **Bare 명령 (#531)**: `persona linus`, `model sonnet` 같은 bare `[cmd] [args]` 형태는 `CommandRouter` 핸들러가 그대로 실행한다 (#506 Phase 1의 tombstone 힌트는 #531에서 제거됐다). `SOMA_ENABLE_LEGACY_SLASH=true`는 legacy 슬래시 커맨드 `/soma` · `/session` · `/new`만 되살린다.
+- **Bare 명령 (#531)**: `persona linus`, `model sonnet` 같은 bare `[cmd] [args]` 형태는 `CommandRouter` 핸들러가 그대로 실행한다. `/z`가 현재 명령 진입점이며 `/soma` · `/session` · `/new`는 `/z` 안내만 반환한다.
 
 ## Documentation Sync (Required)
 

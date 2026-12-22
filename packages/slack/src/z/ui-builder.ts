@@ -1,7 +1,7 @@
 /**
  * Block Kit builders for the `/z` surface.
  *
- * Phase 2 lands full `buildSettingCard` + `buildHelpCard` navigation.
+ * Builds the current Block Kit help and setting cards.
  *
  * All block_ids are generated deterministically via `zBlockId()`:
  *   `z_<topic>_<issuedAt>_<index>`
@@ -55,11 +55,11 @@ export interface HelpCategory {
 
 export interface HelpCardOptions {
   issuedAt: number;
-  /** When omitted, the default 6-category Phase 2 layout is used. */
+  /** When omitted, the default categorized layout is used. */
   categories?: HelpCategory[];
 }
 
-/** Default help categories shipped in Phase 2. */
+/** Default help categories. */
 export const DEFAULT_HELP_CATEGORIES: HelpCategory[] = [
   {
     title: '*🗂️ Session*',
@@ -147,7 +147,7 @@ export const DEFAULT_HELP_CATEGORIES: HelpCategory[] = [
 /**
  * The `/z` help card — shown when `/z` is invoked with no remainder.
  *
- * Phase 2 layout: categorized Block Kit with nav buttons. Clicking a nav
+ * Categorized Block Kit help with navigation buttons. Clicking a nav
  * button replaces the card with the topic's setting card (see
  * `z_help_nav_<topic>` handler in `z-settings-actions.ts`).
  */
@@ -217,7 +217,7 @@ export function buildHelpCard(opts: HelpCardOptions): ZBlock[] {
 }
 
 /* ------------------------------------------------------------------ *
- * buildSettingCard — Phase 2 full implementation
+ * `buildSettingCard` — current setting-card implementation
  * ------------------------------------------------------------------ */
 
 export interface SettingCardOption {

@@ -62,7 +62,6 @@ function deploymentShellEnv(): NodeJS.ProcessEnv {
     GITHUB_PRIVATE_KEY: '-----BEGIN RSA PRIVATE KEY-----',
     BASE_DIRECTORY: '/tmp',
     ADMIN_USERS: 'U0001',
-    SOMA_UI_5BLOCK_PHASE: '5',
   };
 }
 
@@ -87,7 +86,6 @@ describe('isolateTestEnv', () => {
       'GITHUB_PRIVATE_KEY',
       'BASE_DIRECTORY',
       'ADMIN_USERS',
-      'SOMA_UI_5BLOCK_PHASE',
     ]) {
       expect(env, key).not.toHaveProperty(key);
     }

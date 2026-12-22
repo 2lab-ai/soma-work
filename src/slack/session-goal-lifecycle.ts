@@ -2,7 +2,7 @@
  * Session-goal lifecycle helpers — load-time migration, per-goal
  * active-time attribution, and leg-owner stamping.
  *
- * Extracted from `src/session-registry.ts` (phase 1 of
+ * Extracted from `src/session-registry.ts` (initial extraction from
  * `docs/current/plans/refactoring-hotspots/spec.md`) so the registry
  * consumes the goal domain instead of owning parts of it. The queue /
  * lookup half of the domain lives in `@soma/slack/session-goal`

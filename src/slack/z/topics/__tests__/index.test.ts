@@ -22,7 +22,7 @@ const EXPECTED_TOPICS = [
 ];
 
 describe('topics/index.registerAllTopics', () => {
-  it('registers all Phase 2 topic bindings', () => {
+  it('registers all current topic bindings', () => {
     const registry = new ZTopicRegistry();
     registerAllTopics(registry);
     const topics = registry.topics().sort();

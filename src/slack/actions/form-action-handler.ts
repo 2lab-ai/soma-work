@@ -76,7 +76,8 @@ export class FormActionHandler {
       // #1474 — the form is already answered (its edit is still on its way): no input to open.
       if (await this.choiceHandler.refuseAnswered(sessionKey, channel, body.user?.id, formId, messageTs)) return;
 
-      // P3 (PHASE>=3): inherit turnId from the PendingFormStore record so the
+      // Inherit turnId from the pending-form record so stale-click checks use
+      // the same current choice identity.
       // modal submission path can classify stale vs live clicks.
       const pendingForm = this.formStore.get(formId);
 
@@ -212,7 +213,7 @@ export class FormActionHandler {
     // classifier would read it stale and mark the answered card invalid.
     if (await this.choiceHandler.refuseAnswered(sessionKey, channel, userId, messageTs)) return;
 
-    // P3 (PHASE>=3) classifier — reuse the same matrix as ChoiceActionHandler.
+    // Reuse the same current-choice stale-click matrix as ChoiceActionHandler.
     const branch = classifyClick(this.ctx.claudeHandler, { sessionKey, payloadTurnId, messageTs });
 
     if (branch === 'stale') {
@@ -265,7 +266,8 @@ export class FormActionHandler {
       return;
     }
 
-    // P3 (PHASE>=3) classifier — turnId comes from the pendingForm record
+    // Reuse the same current-choice stale-click matrix; the pending form owns
+    // the turn identity.
     // (multi button values don't carry turnId).
     const branch = classifyClick(this.ctx.claudeHandler, {
       sessionKey,
@@ -313,9 +315,9 @@ export class FormActionHandler {
       pendingForm.selections,
     );
 
-    if (branch === 'p3') {
-      // P3: single-ts update on the form's own messageTs. Avoid the ts-union
-      // resolver so we don't rewrite thread header / unrelated chunks.
+    if (branch === 'current') {
+      // Update the form's own messageTs. Avoid the ts-union resolver so we
+      // don't rewrite the thread header or unrelated chunks.
       if (channel && pendingForm.messageTs) {
         try {
           await this.ctx.slackApi.updateMessage(

@@ -112,7 +112,7 @@ const cancelRow = (): ZBlock => ({
  * Two things keep them to the viewer there: a message or a button in the bot's
  * own DM comes from its one person, so `userId` (the sender or the clicker) is
  * that person; and a slash `/z auth`, which also works in a DM between two
- * people, is always answered ephemeral to the invoker (`ZRouter.routeToLegacy`
+ * people, is always answered ephemeral to the invoker (`ZRouter.routeToCommand`
  * → `SlashZRespond`, pinned in `src/slack/z/__tests__/router.test.ts`).
  * Anywhere else, or when the caller does not say where the card goes, one line
  * points to the DM and nothing about the pools is read. Admin mode does not

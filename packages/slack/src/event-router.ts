@@ -9,17 +9,15 @@ import {
   type TrustedIncidentSource,
 } from './incident-contract';
 import type { SlackApiHelper } from './slack-api-helper';
-import { SlashCommandAdapter } from './slash-command-adapter';
 import {
   consumePendingSkillUpload,
   type DownloadFileResult,
   type FileDescriptor,
   type PendingSkillUploadMarker,
 } from './user-skill-file-roundtrip';
-import { isSlashForbidden } from './z/capability';
 import { normalizeZInvocation, stripZPrefix } from './z/normalize';
 import { ChannelEphemeralZRespond, SlashZRespond } from './z/respond';
-import { type LegacyCommandRouter, parseTopic, ZRouter } from './z/router';
+import { type CommandRouterPort, ZRouter } from './z/router';
 
 export type SayFn = (args: any) => Promise<any>;
 
@@ -211,7 +209,7 @@ export interface SessionUiEventManager {
 }
 
 export interface EventRouterProviders {
-  createLegacyCommandRouter?: (deps: unknown) => LegacyCommandRouter;
+  createCommandRouterPort?: (deps: unknown) => CommandRouterPort;
   registerChannel?: (client: any, channel: string) => Promise<unknown>;
   unregisterChannel?: (channel: string) => void;
   /** A channel name the bot is making right now (ChannelRegistry.isChannelBeingMade): its creation join is skipped. */
@@ -237,7 +235,7 @@ export interface EventRouterProviders {
 }
 
 let eventRouterProviders: Required<EventRouterProviders> = {
-  createLegacyCommandRouter: () => {
+  createCommandRouterPort: () => {
     throw new Error('EventRouter legacy command router provider is not configured.');
   },
   registerChannel: async () => {},
@@ -408,7 +406,7 @@ export class EventRouter {
   private cleanupIntervalId: NodeJS.Timeout | null = null;
   /** lifecycle+attempt keys already dispatched — Slack redelivery must not re-run one. */
   private readonly dispatchedIncidentAttempts = new Set<string>();
-  private commandRouter: LegacyCommandRouter | null = null;
+  private commandRouter: CommandRouterPort | null = null;
   private zRouter: ZRouter | null = null;
   /** #1533 — the handler as given: the host's own replays (built here, never from a Slack event) go through it. */
   private readonly hostHandler: MessageHandler;
@@ -423,8 +421,8 @@ export class EventRouter {
     this.hostHandler = messageHandler;
     this.messageHandler = (event, say) => handle(withoutHostOnlyFields(event), say);
     if (deps.commandDeps) {
-      this.commandRouter = eventRouterProviders.createLegacyCommandRouter(deps.commandDeps);
-      this.zRouter = new ZRouter({ legacyRouter: this.commandRouter });
+      this.commandRouter = eventRouterProviders.createCommandRouterPort(deps.commandDeps);
+      this.zRouter = new ZRouter({ commandRouter: this.commandRouter });
     }
   }
 
@@ -545,16 +543,6 @@ export class EventRouter {
         });
       }
     }
-  }
-
-  /**
-   * Returns true when the `SOMA_ENABLE_LEGACY_SLASH` env var is set.
-   * When enabled the old `/soma`, `/session`, `/new` handlers remain active
-   * (rollback path — Tier 2 in docs/current/spec/z-command-master-spec.md §12).
-   */
-  private legacySlashEnabled(): boolean {
-    const v = process.env.SOMA_ENABLE_LEGACY_SLASH;
-    return v === 'true' || v === '1';
   }
 
   /**
@@ -1097,38 +1085,10 @@ export class EventRouter {
   }
 
   /**
-   * Check if a legacy `/soma <text>` text should be blocked because it matches
-   * a `SLASH_FORBIDDEN` entry. Uses the canonical `isSlashForbidden()` helper
-   * from `./z/capability` so that rollback coverage (Tier 2) matches the
-   * `/z` path exactly — including `compact` and `session:set:*` tuples that
-   * the old `SESSION_DEPENDENT_COMMANDS` list missed. FIX #2 in PR #509.
-   */
-  private blockedLegacyCommand(text: string): { blocked: boolean; firstWord?: string } {
-    const trimmed = text.trim();
-    if (!trimmed) return { blocked: false };
-    const { topic, verb, arg } = parseTopic(trimmed);
-    if (!topic) return { blocked: false };
-    if (isSlashForbidden(topic, verb, arg)) {
-      // Surface a stable label in the error message.
-      const label = [topic, verb, arg].filter(Boolean).join(' ');
-      return { blocked: true, firstWord: label };
-    }
-    return { blocked: false };
-  }
-
-  /**
-   * Slash command 핸들러 설정
-   * Trace: docs/slash-commands/trace.md, Scenario 1-5
-   *
-   * `/z` — unified `/z` entry point (Phase 1 of #506).
-   * `/soma`, `/session`, `/new` — legacy. Release N: manifest keeps them
-   * alongside `/z`, but at runtime they are tombstone-redirected to `/z`.
-   * Set `SOMA_ENABLE_LEGACY_SLASH=true` to restore the old behaviour
-   * (rollback Tier 2 in docs/current/spec/z-command-master-spec.md §12).
+   * Slash command handlers.
+   * `/soma`, `/session` and `/new` remain tombstones that point users to `/z`.
    */
   private setupSlashCommands(): void {
-    const legacyEnabled = this.legacySlashEnabled();
-
     // /z — unified entry point.
     this.app.command('/z', async ({ command, ack, respond }) => {
       await ack();
@@ -1205,167 +1165,43 @@ export class EventRouter {
       }
     });
 
-    // /soma — 기존 소마 명령. Release N: tombstone-redirect unless legacy
-    // flag is on. When legacy is enabled the original handler runs.
-    this.app.command('/soma', async ({ command, ack, respond }) => {
-      if (!legacyEnabled) {
-        await ack();
-        this.logger.info('Slash command /soma — redirecting to /z (legacy disabled)', {
-          user: command.user_id,
-          text: command.text?.substring(0, 50),
-        });
-        try {
-          await respond({
-            text: '`/soma`는 `/z`로 통합되었습니다. `/z` 또는 `/z help`를 사용해주세요.',
-            response_type: 'ephemeral',
-          });
-        } catch {
-          // double-fault guard
-        }
-        return;
-      }
-      // LEGACY PATH
-      await this.handleLegacySomaSlash(command, ack, respond);
-    });
-
-    // /session — 세션 관리 (Scenario 4). Release N: tombstone-redirect unless
-    // legacy flag is on. When legacy is enabled the original handler runs.
-    this.app.command('/session', async ({ command, ack, respond }) => {
-      if (!legacyEnabled) {
-        await ack();
-        this.logger.info('Slash command /session — redirecting to /z (legacy disabled)', {
-          user: command.user_id,
-        });
-        try {
-          await respond({
-            text: '`/session`은 `/z`로 통합되었습니다. `/z session` 또는 `/z`를 사용해주세요.',
-            response_type: 'ephemeral',
-          });
-        } catch {
-          // double-fault guard
-        }
-        return;
-      }
-      // LEGACY PATH
-      await this.handleLegacySessionSlash(command, ack, respond);
-    });
-
-    // /new — 세션 리셋 fallback (Scenario 5)
-    this.app.command('/new', async ({ command, ack, respond }) => {
-      if (!legacyEnabled) {
-        await ack();
-        this.logger.info('Slash command /new — redirecting to /z (legacy disabled)', {
-          user: command.user_id,
-        });
-        try {
-          await respond({
-            text: '`/new`는 `/z`로 통합되었습니다. 스레드에서 `new` 또는 `/z new`를 사용해주세요.',
-            response_type: 'ephemeral',
-          });
-        } catch {
-          // double-fault guard
-        }
-        return;
-      }
-      await this.handleLegacyNewSlash(command, ack, respond);
-    });
-
-    this.logger.info('Slash commands registered: /z, /soma, /session, /new', {
-      legacyEnabled,
-    });
-  }
-
-  /**
-   * LEGACY — only reached when SOMA_ENABLE_LEGACY_SLASH=true.
-   * Handles the pre-`/z` `/soma` slash command by adapting to CommandRouter.
-   */
-  private async handleLegacySomaSlash(command: any, ack: any, respond: any): Promise<void> {
-    await ack();
-    this.logger.info('Slash command /soma (legacy path)', {
-      text: command.text?.substring(0, 50),
-      user: command.user_id,
-      channel: command.channel_id,
-    });
-    try {
-      const ctx = SlashCommandAdapter.adapt(command, respond);
-      if (!ctx.text.trim()) {
-        await respond({ text: CommandParser.getHelpMessage(), response_type: 'ephemeral' });
-        return;
-      }
-      const blocked = this.blockedLegacyCommand(ctx.text);
-      if (blocked.blocked && blocked.firstWord) {
-        await respond({
-          text: `⚠️ \`${blocked.firstWord}\` 명령은 스레드 컨텍스트가 필요합니다.\n봇이 응답하고 있는 스레드에서 \`${blocked.firstWord}\` 를 텍스트로 입력해주세요.`,
-          response_type: 'ephemeral',
-        });
-        return;
-      }
-      if (this.commandRouter) {
-        const result = await this.commandRouter.route(ctx);
-        if (!result.handled) {
-          await respond({ text: CommandParser.getHelpMessage(), response_type: 'ephemeral' });
-        }
-      } else {
-        await respond({
-          text: '⚠️ Bot is still initializing. Please try again in a moment.',
-          response_type: 'ephemeral',
-        });
-      }
-    } catch (error: any) {
-      this.logger.error('Error handling /soma slash command (legacy)', { error: error?.message });
+    this.app.command('/soma', async ({ ack, respond }) => {
+      await ack();
       try {
         await respond({
-          text: '⚠️ 명령 처리 중 오류가 발생했습니다. 잠시 후 다시 시도해주세요.',
+          text: '`/soma`는 `/z`로 통합되었습니다. `/z` 또는 `/z help`를 사용해주세요.',
           response_type: 'ephemeral',
         });
       } catch {
-        // ignored — double-fault guard
+        // double-fault guard
       }
-    }
-  }
+    });
 
-  /** LEGACY — only reached when SOMA_ENABLE_LEGACY_SLASH=true. */
-  private async handleLegacySessionSlash(command: any, ack: any, respond: any): Promise<void> {
-    await ack();
-    this.logger.info('Slash command /session (legacy path)', { user: command.user_id });
-    try {
-      const { text, blocks } = await this.deps.sessionManager.formatUserSessionsBlocks(command.user_id, {
-        showControls: true,
-      });
-      await respond({ text, blocks, response_type: 'ephemeral' });
-    } catch (error: any) {
-      this.logger.error('Error handling /session slash command (legacy)', { error: error?.message });
+    this.app.command('/session', async ({ ack, respond }) => {
+      await ack();
       try {
         await respond({
-          text: '⚠️ 세션 조회 중 오류가 발생했습니다. 잠시 후 다시 시도해주세요.',
+          text: '`/session`은 `/z`로 통합되었습니다. `/z session` 또는 `/z`를 사용해주세요.',
           response_type: 'ephemeral',
         });
       } catch {
-        // ignored
+        // double-fault guard
       }
-    }
-  }
+    });
 
-  /** LEGACY — only reached when SOMA_ENABLE_LEGACY_SLASH=true. */
-  private async handleLegacyNewSlash(command: any, ack: any, respond: any): Promise<void> {
-    await ack();
-    this.logger.info('Slash command /new (legacy path)', { user: command.user_id });
-    try {
-      const prompt = command.text?.trim();
-      let message = '💡 `/new` 명령은 스레드 내에서만 사용할 수 있습니다.\n\n';
-      message += '봇이 응답하고 있는 스레드에서 `new` 를 텍스트로 입력해주세요.';
-      if (prompt) {
-        message += `\n프롬프트를 함께 전달하려면: \`new ${prompt}\``;
-      }
-      await respond({ text: message, response_type: 'ephemeral' });
-    } catch (error: any) {
-      this.logger.error('Error handling /new slash command (legacy)', { error: error?.message });
+    this.app.command('/new', async ({ ack, respond }) => {
+      await ack();
       try {
-        await respond({ text: '⚠️ /new 명령 처리 중 오류가 발생했습니다.', response_type: 'ephemeral' });
+        await respond({
+          text: '`/new`는 `/z`로 통합되었습니다. 스레드에서 `new` 또는 `/z new`를 사용해주세요.',
+          response_type: 'ephemeral',
+        });
       } catch {
-        // ignored
+        // double-fault guard
       }
-    }
+    });
+
+    this.logger.info('Slash commands registered: /z, /soma, /session, /new');
   }
 
   /**

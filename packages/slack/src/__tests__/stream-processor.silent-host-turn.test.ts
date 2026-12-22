@@ -48,9 +48,7 @@ function harness(opts: { isUserInputTurn?: boolean; logVerbosity?: number; strea
       log.push(entry);
     },
     ...('isUserInputTurn' in opts ? { isUserInputTurn: opts.isUserInputTurn } : {}),
-    ...(opts.stream === false
-      ? {}
-      : { turnId: 'C1:T1:turn-1', threadPanel: { isTurnSurfaceActive: () => true, appendText } }),
+    ...(opts.stream === false ? {} : { turnId: 'C1:T1:turn-1', threadPanel: { appendText } }),
   };
   return { context, say, appendText, log };
 }

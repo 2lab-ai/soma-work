@@ -23,9 +23,9 @@ export class UserChoiceHandler {
   /**
    * Build Slack attachment for single user choice.
    *
-   * Optional `turnId` threads through to per-button JSON `value` so P3
-   * (PHASE>=3) click handlers can classify stale vs live clicks. PHASE<3
-   * callers omit `turnId` to preserve byte-identical legacy output.
+   * Optional `turnId` threads through to per-button JSON `value` so click
+   * handlers can classify stale versus live clicks. Callers that omit it retain
+   * the compact button payload used by older persisted messages.
    */
   static buildUserChoiceBlocks(
     choice: UserChoice,

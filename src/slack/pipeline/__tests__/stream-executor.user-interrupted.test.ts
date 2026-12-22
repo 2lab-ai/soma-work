@@ -180,7 +180,6 @@ function createDeps(streamFn: () => AsyncIterable<any>): any {
       failTurn: vi.fn().mockResolvedValue(undefined),
       // B1 stream active — partial text flows through appendText, which is
       // where the preserved output lives.
-      isTurnSurfaceActive: vi.fn().mockReturnValue(true),
       appendText: vi.fn().mockResolvedValue(true),
       setStatus: vi.fn().mockResolvedValue(undefined),
       updatePanel: vi.fn().mockResolvedValue(undefined),

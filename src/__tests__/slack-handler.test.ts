@@ -1996,7 +1996,7 @@ describe('SlackHandler', () => {
   });
 
   // -------------------------------------------------------------------------
-  // #667 P5 — SlackBlockKitChannel single-instance sharing
+  // #667 — SlackBlockKitChannel single-instance sharing
   //
   // Invariant: the same SlackBlockKitChannel instance is wired into BOTH
   // ThreadPanel (via deps.slackBlockKitChannel) AND TurnNotifier's channel
@@ -2004,7 +2004,7 @@ describe('SlackHandler', () => {
   // (ThreadPanel.isCompletionMarkerActive) would disagree with the
   // TurnSurface emit path.
   // -------------------------------------------------------------------------
-  describe('SlackBlockKitChannel single-instance sharing (#667 P5)', () => {
+  describe('SlackBlockKitChannel single-instance sharing (#667)', () => {
     it('ThreadPanel receives the exact same SlackBlockKitChannel instance that TurnNotifier holds', () => {
       const app = { client: {}, assistant: vi.fn() } as any;
       const claudeHandler = {};

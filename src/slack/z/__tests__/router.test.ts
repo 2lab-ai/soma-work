@@ -1,6 +1,6 @@
 import { SlashZRespond } from '@soma/slack/z/respond';
-import type { LegacyCommandRouter } from '@soma/slack/z/router';
-import { parseTopic, translateToLegacy, ZRouter } from '@soma/slack/z/router';
+import type { CommandRouterPort } from '@soma/slack/z/router';
+import { parseTopic, translateToCommand, ZRouter } from '@soma/slack/z/router';
 import { describe, expect, it, vi } from 'vitest';
 import type { ZInvocation, ZRespond } from '../types';
 
@@ -27,12 +27,12 @@ function makeInv(overrides: Partial<ZInvocation> = {}): ZInvocation {
   } as ZInvocation;
 }
 
-function makeDeps(legacyOverride: Partial<LegacyCommandRouter> = {}) {
-  const legacyRouter: LegacyCommandRouter = {
+function makeDeps(legacyOverride: Partial<CommandRouterPort> = {}) {
+  const commandRouter: CommandRouterPort = {
     route: vi.fn().mockResolvedValue({ handled: true }),
     ...legacyOverride,
   };
-  return { legacyRouter };
+  return { commandRouter };
 }
 
 describe('parseTopic', () => {
@@ -52,7 +52,7 @@ describe('parseTopic', () => {
   });
 });
 
-describe('translateToLegacy', () => {
+describe('translateToCommand', () => {
   const CASES: { input: string; expected: string }[] = [
     { input: 'help', expected: 'help' },
     { input: 'prompt', expected: 'show prompt' },
@@ -94,32 +94,32 @@ describe('translateToLegacy', () => {
 
   CASES.forEach(({ input, expected }) => {
     it(`translates "${input}" → "${expected}"`, () => {
-      expect(translateToLegacy(input)).toBe(expected);
+      expect(translateToCommand(input)).toBe(expected);
     });
   });
 });
 
 describe('ZRouter.dispatch', () => {
   it('/z topic → routes the translated text to legacy with the caller identity', async () => {
-    const { legacyRouter } = makeDeps();
-    const router = new ZRouter({ legacyRouter });
+    const { commandRouter } = makeDeps();
+    const router = new ZRouter({ commandRouter });
     const inv = makeInv({ source: 'dm', remainder: 'session', rawText: '/z session' });
 
     const r = await router.dispatch(inv);
     expect(r.handled).toBe(true);
-    expect(legacyRouter.route).toHaveBeenCalledWith(
+    expect(commandRouter.route).toHaveBeenCalledWith(
       expect.objectContaining({ text: 'session', user: 'U1', channel: 'C1' }),
     );
   });
 
-  it('carries a legacy crash and a parked permission out of routeToLegacy', async () => {
+  it('carries a legacy crash and a parked permission out of routeToCommand', async () => {
     // A crashed legacy handler comes back `handled: true` + `error`, and a
     // cross-user `$skill` parks with `awaitingPermission` — both must survive
     // the rebuild, or the DM caller reports the message as fully answered.
-    const { legacyRouter } = makeDeps();
-    (legacyRouter.route as any).mockResolvedValueOnce({ handled: true, error: 'invalid_blocks' });
-    (legacyRouter.route as any).mockResolvedValueOnce({ handled: true, awaitingPermission: true });
-    const router = new ZRouter({ legacyRouter });
+    const { commandRouter } = makeDeps();
+    (commandRouter.route as any).mockResolvedValueOnce({ handled: true, error: 'invalid_blocks' });
+    (commandRouter.route as any).mockResolvedValueOnce({ handled: true, awaitingPermission: true });
+    const router = new ZRouter({ commandRouter });
 
     const crashed = await router.dispatch(makeInv({ source: 'dm', remainder: 'session', rawText: '/z session' }));
     expect(crashed).toMatchObject({ handled: true, error: 'invalid_blocks' });
@@ -127,14 +127,14 @@ describe('ZRouter.dispatch', () => {
     expect(parked).toMatchObject({ handled: true, awaitingPermission: true });
   });
 
-  it('carries verbatimPrompt out of routeToLegacy so `/z goal` objectives are never re-parsed', async () => {
-    const { legacyRouter } = makeDeps();
-    (legacyRouter.route as any).mockResolvedValueOnce({
+  it('carries verbatimPrompt out of routeToCommand so `/z goal` objectives are never re-parsed', async () => {
+    const { commandRouter } = makeDeps();
+    (commandRouter.route as any).mockResolvedValueOnce({
       handled: true,
       continueWithPrompt: 'new dashboard',
       verbatimPrompt: true,
     });
-    const router = new ZRouter({ legacyRouter });
+    const router = new ZRouter({ commandRouter });
 
     const result = await router.dispatch(
       makeInv({ source: 'dm', remainder: 'goal new dashboard', rawText: '/z goal new dashboard' }),
@@ -143,8 +143,8 @@ describe('ZRouter.dispatch', () => {
   });
 
   it('empty remainder → shows help card', async () => {
-    const { legacyRouter } = makeDeps();
-    const router = new ZRouter({ legacyRouter });
+    const { commandRouter } = makeDeps();
+    const router = new ZRouter({ commandRouter });
     const send = vi.fn().mockResolvedValue({});
     const inv = makeInv({ remainder: '', respond: makeRespond({ send }) });
 
@@ -160,58 +160,58 @@ describe('ZRouter.dispatch', () => {
   });
 
   it('slash + forbidden topic → rejects with SLASH_FORBIDDEN_MESSAGE', async () => {
-    const { legacyRouter } = makeDeps();
-    const router = new ZRouter({ legacyRouter });
+    const { commandRouter } = makeDeps();
+    const router = new ZRouter({ commandRouter });
     const send = vi.fn().mockResolvedValue({});
     const inv = makeInv({ source: 'slash', remainder: 'new hello', respond: makeRespond({ send }) });
 
     await router.dispatch(inv);
     expect(send).toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringContaining('스레드 컨텍스트') }));
-    expect(legacyRouter.route).not.toHaveBeenCalled();
+    expect(commandRouter.route).not.toHaveBeenCalled();
   });
 
   it('slash + goal topic → rejects because goal needs thread context', async () => {
-    const { legacyRouter } = makeDeps();
-    const router = new ZRouter({ legacyRouter });
+    const { commandRouter } = makeDeps();
+    const router = new ZRouter({ commandRouter });
     const send = vi.fn().mockResolvedValue({});
     const inv = makeInv({ source: 'slash', remainder: 'goal set ship it', respond: makeRespond({ send }) });
 
     await router.dispatch(inv);
     expect(send).toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringContaining('스레드 컨텍스트') }));
-    expect(legacyRouter.route).not.toHaveBeenCalled();
+    expect(commandRouter.route).not.toHaveBeenCalled();
   });
 
   it('dm + forbidden topic → allowed (not slash)', async () => {
-    const { legacyRouter } = makeDeps();
-    const router = new ZRouter({ legacyRouter });
+    const { commandRouter } = makeDeps();
+    const router = new ZRouter({ commandRouter });
     const inv = makeInv({ source: 'dm', remainder: 'new hello', rawText: '/z new hello' });
 
     await router.dispatch(inv);
-    expect(legacyRouter.route).toHaveBeenCalledWith(expect.objectContaining({ text: 'new hello' }));
+    expect(commandRouter.route).toHaveBeenCalledWith(expect.objectContaining({ text: 'new hello' }));
   });
 
   it('session set model → translates to $model', async () => {
-    const { legacyRouter } = makeDeps();
-    const router = new ZRouter({ legacyRouter });
+    const { commandRouter } = makeDeps();
+    const router = new ZRouter({ commandRouter });
     const inv = makeInv({ source: 'dm', remainder: 'session set persona linus' });
 
     await router.dispatch(inv);
-    expect(legacyRouter.route).toHaveBeenCalledWith(expect.objectContaining({ text: '$persona linus' }));
+    expect(commandRouter.route).toHaveBeenCalledWith(expect.objectContaining({ text: '$persona linus' }));
   });
 
   it('admin accept <@U> → translates to accept', async () => {
-    const { legacyRouter } = makeDeps();
-    const router = new ZRouter({ legacyRouter });
+    const { commandRouter } = makeDeps();
+    const router = new ZRouter({ commandRouter });
     const inv = makeInv({ source: 'slash', remainder: 'admin accept <@U999>' });
 
     await router.dispatch(inv);
-    expect(legacyRouter.route).toHaveBeenCalledWith(expect.objectContaining({ text: 'accept <@U999>' }));
+    expect(commandRouter.route).toHaveBeenCalledWith(expect.objectContaining({ text: 'accept <@U999>' }));
   });
 
   it('legacy router error → dispatch returns error', async () => {
     const routeFn = vi.fn().mockRejectedValue(new Error('boom'));
-    const { legacyRouter } = makeDeps({ route: routeFn });
-    const router = new ZRouter({ legacyRouter });
+    const { commandRouter } = makeDeps({ route: routeFn });
+    const router = new ZRouter({ commandRouter });
     const inv = makeInv({ source: 'dm', remainder: 'persona set linus' });
 
     const r = await router.dispatch(inv);
@@ -230,7 +230,7 @@ describe('ZRouter — a slash reply in a DM stays ephemeral (W13)', () => {
       await ctx.say({ text: 'auth card', blocks: [{ type: 'section' }] });
       return { handled: true };
     });
-    const router = new ZRouter({ legacyRouter: { route } as unknown as LegacyCommandRouter });
+    const router = new ZRouter({ commandRouter: { route } as unknown as CommandRouterPort });
     await router.dispatch(
       makeInv({
         source: 'slash',

@@ -389,10 +389,10 @@ describe('ThreadPanel', () => {
 });
 
 // ---------------------------------------------------------------------------
-// P3 (PHASE>=3) — askUser / askUserForm / resolveChoice / resolveMultiChoice
+// askUser / askUserForm / resolveChoice / resolveMultiChoice
 // ---------------------------------------------------------------------------
 
-describe('ThreadPanel — P3 (PHASE>=3) B3 choice facade', () => {
+describe('ThreadPanel — B3 choice facade', () => {
   afterEach(() => {
     vi.clearAllMocks();
   });
@@ -728,14 +728,14 @@ describe('ThreadPanel — P3 (PHASE>=3) B3 choice facade', () => {
 });
 
 // ---------------------------------------------------------------------------
-// #667 P5 — ThreadPanel.isCompletionMarkerActive()
+// #667 — ThreadPanel.isCompletionMarkerActive()
 //
 // Capability SSOT used by both TurnSurface (emit gate) and stream-executor
-// (exclusion gate). Returns true iff PHASE>=5 AND slackBlockKitChannel dep
+// (exclusion gate). Returns true iff the slackBlockKitChannel dep
 // was injected.
 // ---------------------------------------------------------------------------
 
-describe('ThreadPanel — isCompletionMarkerActive (#667 P5)', () => {
+describe('ThreadPanel — isCompletionMarkerActive (#667)', () => {
   afterEach(() => {
     vi.clearAllMocks();
   });

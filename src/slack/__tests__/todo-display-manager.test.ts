@@ -82,7 +82,7 @@ describe('TodoDisplayManager', () => {
 });
 
 // =============================================================================
-// P2 B2 (#577) — dual-call behavior under PHASE>=2
+// B2 (#577) — dual-call behavior
 // =============================================================================
 
 describe('TodoDisplayManager — B2 plan render dual-call', () => {

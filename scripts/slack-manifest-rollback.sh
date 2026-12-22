@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# slack-manifest-rollback.sh — Tier 3 rollback for the /z unified command refactor.
+# slack-manifest-rollback.sh — manifest recovery for the /z command surface.
 #
-# Restores infra/slack/slack-app-manifest.json to the pre-#506 state captured in
-# docs/archive/manifests/slack-app-manifest.prev.json. Print instructions for the operator to upload
-# the restored manifest to Slack.
+# Restores infra/slack/slack-app-manifest.json to the captured snapshot. Print
+# instructions for the operator to upload the restored manifest to Slack.
 #
 # USAGE:
 #   bash scripts/slack-manifest-rollback.sh           # interactive (prompt before write)
@@ -11,10 +10,9 @@
 #   bash scripts/slack-manifest-rollback.sh --dry-run # show diff only, no write
 #
 # Related: docs/runbook/rollback-z-refactor.md
-# Tier hierarchy (fastest → slowest to revert):
-#   Tier 1: SOMA_ENABLE_LEGACY_SLASH=true  (env flag, instant, no redeploy)
-#   Tier 2: git revert <z-refactor commits> + redeploy
-#   Tier 3: manifest rollback via this script (requires Slack app config update)
+# Tier hierarchy:
+#   1. git revert the broken command-surface commit and redeploy
+#   2. restore the Slack app manifest with this script
 
 set -euo pipefail
 
@@ -92,6 +90,4 @@ echo "NEXT STEPS (operator action required):"
 echo "  1. Review $CURRENT"
 echo "  2. Upload the restored manifest to Slack:"
 echo "     https://api.slack.com/apps → your app → App Manifest → paste → save"
-echo "  3. (Optional) Also set SOMA_ENABLE_LEGACY_SLASH=true on running instances"
-echo "     to immediately disable /z prefix handling in the bot (Tier 1)."
-echo "  4. Commit the rollback: git add infra/slack/slack-app-manifest.json && git commit -m 'rollback(slack): restore pre-/z manifest'"
+echo "  3. Commit the rollback: git add infra/slack/slack-app-manifest.json && git commit -m 'rollback(slack): restore pre-/z manifest'"

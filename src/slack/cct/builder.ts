@@ -65,7 +65,7 @@ export interface CctCardInput {
  * `oauth_credentials` asks for a claudeAiOauth blob + ToS ack, and
  * `api_key` (Z3) asks for a raw `sk-ant-api03-<chars>` commercial key.
  * These values are mapped to the v2 AuthKey arms by `cct/actions.ts` on
- * submit. The api_key arm is store-only in phase 1 — the TokenManager
+ * submit. The api_key arm is store-only in initial migration state — the TokenManager
  * fence prevents a rotation from landing on it.
  */
 export type AddSlotFormKind = 'setup_token' | 'oauth_credentials' | 'api_key';
@@ -727,7 +727,7 @@ export function buildSlotRow(
 
   // Per-slot action row. Ordering by intent:
   //   1. Activate (primary, first) — only when slot is NOT active and
-  //      NOT an api_key (api_key is store-only in phase 1).
+  //      NOT an api_key (api_key is store-only in initial migration state).
   //   2. Attach or Detach OAuth — only for setup-source cct slots.
   //   3. Remove — always, last (danger).
   //
@@ -833,13 +833,13 @@ const SLACK_BLOCK_SOFT_CAP = 47;
  */
 function trimBlocksToSlackCap(blocks: ZBlock[]): ZBlock[] {
   if (blocks.length <= SLACK_BLOCK_SOFT_CAP) return blocks;
-  // Phase 1: strip dividers.
+  // First pass: strip dividers.
   for (let i = blocks.length - 1; i >= 0; i--) {
     if (blocks.length <= SLACK_BLOCK_SOFT_CAP) break;
     if ((blocks[i] as { type?: string }).type === 'divider') blocks.splice(i, 1);
   }
   if (blocks.length <= SLACK_BLOCK_SOFT_CAP) return blocks;
-  // Phase 2: strip usage-context blocks. Matches on the stable
+  // Second pass: strip usage-context blocks. Matches on the stable
   // `CCT_CARD_BLOCK_ID_PREFIX.usagePanel` prefix stamped by
   // `buildUsagePanelBlock` — resilient to future formatting changes in
   // the panel body (e.g. dropping the code fence).
@@ -1003,7 +1003,7 @@ export function buildAddSlotModal(selectedKind: AddSlotFormKind = 'setup_token')
   if (selectedKind === 'api_key') {
     // Z3 — api_key: raw sk-ant-api03-<chars> commercial API key. Stored
     // only; TokenManager's runtime fence prevents it being selected as
-    // active in phase 1 (applyToken/rotate/acquireLease reject it).
+    // active for the current selectable-token policy (applyToken/rotate/acquireLease reject it).
     blocks.push({
       type: 'input',
       block_id: CCT_BLOCK_IDS.add_api_key_value,
@@ -1016,7 +1016,7 @@ export function buildAddSlotModal(selectedKind: AddSlotFormKind = 'setup_token')
       },
       hint: {
         type: 'plain_text',
-        text: 'Store-only in phase 1 — api_key slots cannot be rotated onto yet.',
+        text: 'Store-only — api_key slots cannot be rotated onto yet.',
       },
     });
   } else if (selectedKind === 'setup_token') {

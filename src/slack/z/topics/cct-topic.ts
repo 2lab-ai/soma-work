@@ -170,10 +170,10 @@ export async function renderCctCard(args: {
   }
 
   const { slots, states, activeKeyId, loadFailed } = await loadSnapshotOrEmpty();
-  // Z3 runtime fence — phase1 renders CCT slots only; api_key slots are
-  // store-only in PR-B and are hidden from the card row list + legacy
-  // set-active buttons. A `context` line below surfaces the hidden count
-  // so operators can still see the api_key slots exist.
+  // Z3 runtime fence — the card renders CCT slots only; api_key slots are
+  // store-only and hidden from the card row list and set-active buttons. A
+  // context line below surfaces the hidden count so operators can still see
+  // the api_key slots exist.
   const visibleSlots = slots.filter((s) => s.kind === 'cct');
   const hiddenApiKeyCount = slots.length - visibleSlots.length;
 
@@ -233,7 +233,7 @@ export async function renderCctCard(args: {
       elements: [
         {
           type: 'mrkdwn',
-          text: `${hiddenApiKeyCount} api_key slots hidden (phase1: add-only, use is follow-up)`,
+          text: `${hiddenApiKeyCount} api_key slots hidden (add-only; use is follow-up)`,
         },
       ],
     });
@@ -267,11 +267,9 @@ export async function applyCct(args: { userId: string; value: string }): Promise
     return { ok: false, summary: '🚫 Admin only: CCT는 관리자만 변경할 수 있습니다.' };
   }
   const tm = getTokenManager();
-  // Z3 runtime fence (Codex P0 fix #2): text-command `/z cct set <name>` and
-  // `next` must not target api_key slots — phase1 treats api_key as add-only.
-  // Mirrors the fence in cct-handler.ts (listRuntimeSelectableTokens) and
-  // the render-side filter in `renderCctCard` so every user-facing path
-  // agrees about what's selectable.
+  // Z3 runtime fence: text-command `/z cct set <name>` and `next` must not
+  // target api_key slots because they are add-only. The render-side filter
+  // and this mutation fence intentionally use the same selectable-token list.
   const tokens = tm.listRuntimeSelectableTokens();
   if (tokens.length === 0) {
     return { ok: false, summary: '⚠️ No CCT tokens configured.' };

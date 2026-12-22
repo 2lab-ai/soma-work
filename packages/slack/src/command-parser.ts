@@ -134,7 +134,7 @@ export type AdminAction =
  * known roots keeps prose like "admin 페이지 만들어줘" out of the command
  * router (it falls through to the model instead).
  */
-const ADMIN_DELEGATE_ROOTS = ['show', 'sandbox', 'plugins', 'cct', 'ui-test'] as const;
+const ADMIN_DELEGATE_ROOTS = ['show', 'sandbox', 'plugins', 'cct'] as const;
 const ADMIN_SUB_ROOTS = ['setup', 'users', 'accept', 'deny', 'config', ...ADMIN_DELEGATE_ROOTS] as const;
 const ADMIN_COMMAND_RE = new RegExp(`^\\/?admin(?:\\s+(?:${ADMIN_SUB_ROOTS.join('|')})\\b[\\s\\S]*)?$`, 'i');
 
@@ -261,9 +261,8 @@ export class CommandParser {
    * Check if text is a cct command.
    *
    * `/z` refactor (#506): only the canonical `cct` / `cct set <n>` / `cct next`
-   * forms are accepted. Legacy `set_cct <n>` / `nextcct` underscore aliases
-   * are no longer recognised — ZRouter.translateToLegacy bridges the `/z` form
-   * before we reach here.
+   * forms are accepted. Removed underscore aliases are intentionally rejected;
+   * the ZRouter normalizes `/z` input before we reach here.
    *
    * Wave 5 (#569): the text grammar is now READ-ONLY for write operations.
    * `cct usage [<name>]` is accepted; `cct add …` and `cct rm …` are matched

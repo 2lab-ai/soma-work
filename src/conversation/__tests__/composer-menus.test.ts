@@ -9,7 +9,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { stripZPrefix } from '@soma/slack/z/normalize';
-import { translateToLegacy } from '@soma/slack/z/router';
+import { translateToCommand } from '@soma/slack/z/router';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('../../user-settings-store', () => ({ userSettingsStore: {} }));
@@ -61,7 +61,7 @@ function claimedByACommand(handlers: Claimer[], text: string): boolean {
   if (CommandParser.parseInlineSessionDirectives(text)) return true;
   const z = stripZPrefix(text);
   if (z !== null && !z) return true; // bare `/z` → the help card
-  const routed = z !== null ? translateToLegacy(z) : text;
+  const routed = z !== null ? translateToCommand(z) : text;
   return handlers.some((h) => h.canHandle(routed, 'U_ADMIN'));
 }
 
@@ -76,10 +76,9 @@ describe('command rows — what the menu inserts is a real command', () => {
     for (const c of COMPOSER_COMMANDS) expect(c.example.startsWith(c.value)).toBe(true);
   });
 
-  it('report, skills list and ui-test take the leading / like every other command', () => {
+  it('report and skills list take the leading / like every other command', () => {
     expect(claimedByACommand(handlers, '/report')).toBe(true);
     expect(claimedByACommand(handlers, '/skills list')).toBe(true);
-    expect(claimedByACommand(handlers, '/ui-test')).toBe(true);
   });
 
   it('plain chat is not claimed (the check can fail)', () => {

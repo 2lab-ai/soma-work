@@ -239,7 +239,6 @@ function createDeps(
       beginTurn: vi.fn().mockResolvedValue(undefined),
       endTurn: vi.fn().mockResolvedValue(undefined),
       failTurn: vi.fn().mockResolvedValue(undefined),
-      isTurnSurfaceActive: vi.fn().mockReturnValue(false),
       appendText: vi.fn().mockResolvedValue(true),
       // Same field write as ThreadSurface.setStatus: the open-choice bit lives
       // on session.actionPanel.waitingForChoice.

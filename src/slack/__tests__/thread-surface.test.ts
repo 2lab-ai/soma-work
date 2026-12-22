@@ -10,7 +10,7 @@ import { ThreadSurface } from '../thread-surface';
  * Legacy render paths (header, panel, choice slot, close, debounce) have
  * existing coverage in adjacent test files + integration harnesses; this
  * file's job is ONLY to assert that the task-list embed is skipped under
- * PHASE>=2 so that TurnSurface.renderTasks owns the plan message.
+ * so that TurnSurface.renderTasks owns the plan message.
  */
 
 function makeTodo(overrides: Partial<Todo> = {}): Todo {
@@ -104,7 +104,7 @@ describe('ThreadSurface.buildCombinedBlocks — P2 B2 guard', () => {
 });
 
 // ---------------------------------------------------------------------------
-// P3 (PHASE>=3) — setChoiceMeta + clearChoice (extended pendingChoice clear)
+// setChoiceMeta + clearChoice (extended pendingChoice clear)
 // ---------------------------------------------------------------------------
 
 describe('ThreadSurface — P3 setChoiceMeta / clearChoice', () => {

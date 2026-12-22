@@ -245,11 +245,9 @@ Action ID: `z_setting_<topic>_set_<value>`, `z_setting_<topic>_cancel`, `z_help_
 
 `migrationHintShown` per-user 플래그 (user-settings-store, CAS/트랜잭션 보호).
 
-### 8-4. Block Kit 이관 대상
+### 8-4. Block Kit 적용 범위
 
-**Phase A (이번 PR 필수)**: persona, model, verbosity, bypass, sandbox, theme (6개)
-**Phase B (이번 PR 포함)**: notify, memory, cct, cwd(모달), email(모달) (5개)
-**Phase C (텍스트 유지)**: context, compact, restore, close(이미 block), new, onboarding, renew, link, report, plugin, marketplace, mcp, skill, webhook, admin
+현재 Block Kit 카드와 텍스트 명령을 함께 제공한다. 설정 카드가 없는 topic은 텍스트 명령으로 실행한다.
 
 ## 9. 18가지 불일치 처리 (전부 명시)
 
@@ -329,27 +327,17 @@ throw err;
 ### 11-6. ZRespond fallback
 - hasResponseUrl × hasBotTs × source → 경로 분기 검증
 
-### 11-7. 롤백 플래그
-- `SOMA_ENABLE_LEGACY_SLASH=true` → legacy 재활성
+### 11-7. 현재 runtime
+- `/soma`, `/session`, `/new`는 `/z` 안내만 반환한다.
+- 구버전 slash handler를 다시 여는 runtime flag는 없다.
 
 ### 11-8. 액션 e2e
 - 버튼 클릭 × (slash/channel/dm) → replace/dismiss 동작
 
 ## 12. 롤백 3-tier
 
-### Tier 1 (1급): Manifest Rollback
-- `docs/archive/manifests/slack-app-manifest.prev.json` 스냅샷 커밋
-- `scripts/slack-manifest-rollback.sh` — 이전 manifest 복원 가이드
-- Slack app config UI/CLI로 재업로드 (plantform team 사전 공지)
-
-### Tier 2: Runtime Flag
-- `SOMA_ENABLE_LEGACY_SLASH=true` → `/soma`/`/session`/`/new` 슬래시 커맨드 부활 (bare 명령은 #531 이후 플래그와 무관하게 항상 실행)
-- manifest가 이미 교체된 상태에서는 부분 복구만 가능
-
-### Tier 3: 2-Release Cutover
-- **이번 PR (Release N)**: `/z` 추가 + `/soma`·`/session`·`/new` **manifest 유지** + 런타임 tombstone 치환
-- **다음 Release N+1**: manifest에서 legacy slash 제거
-- **Release N+2**: flag 제거 (네이키드 tombstone은 #531에서 이미 철회·삭제)
+1. **Slack app manifest rollback** — `scripts/slack-manifest-rollback.sh` remains an operator-only recovery procedure.
+2. **Code revert + redeploy** — use only when `/z` itself is broken.
 
 ### 문서
 - `docs/runbook/rollback-z-refactor.md`
@@ -358,19 +346,9 @@ throw err;
 
 유저 요청에 따라 **PR 하나로 합침**. 커밋 단위로 논리 분리:
 
-1. **commit 1: 인프라** — `normalize.ts`, `respond.ts`, `router.ts`, `capability.ts`, `whitelist.ts`, `tombstone.ts` 골격
-2. **commit 2: event-router 통합** — `/z` slash 등록, `/soma` tombstone, DM 정책 변경
-3. **commit 3: 화이트리스트 네이키드 경로** — session/new/renew/`$` CommandRouter 직결
-4. **commit 4: 파서 재작성** — command-parser.ts 정규식 명사-동사 + set 필수, COMMAND_KEYWORDS cleanup
-5. **commit 5: Block Kit 빌더** — `ui-builder.ts`, `z-settings-actions.ts`
-6. **commit 6: Phase A 이관** — persona, model, verbosity, bypass, sandbox, theme
-7. **commit 7: Phase B 이관** — notify, memory, cct, cwd, email
-8. **commit 8: `/z help` 카드** + help-handler 교체
-9. **commit 9: tombstone 플래그** — user-settings-store에 migrationHintShown + CAS
-10. **commit 10: 롤백 인프라** — manifest.prev.json, rollback 스크립트, `SOMA_ENABLE_LEGACY_SLASH` 플래그
-11. **commit 11: 테스트** — 테이블 계약 테스트 + e2e
-12. **commit 12: 문서** — README, spec, slack-block-kit.md, rollback 문서
-13. **commit 13: es 핸들러 제거** + `credentials`/`commands`/`?`/`servers` 별칭 제거
+1. **현재 구현** — `/z`와 필요한 카드/텍스트 응답을 현재 동작으로 제공한다.
+2. **코드 revert** — `/z` dispatch 자체가 깨졌을 때만 커밋을 revert한다.
+3. **manifest rollback** — Slack 앱 설정을 되돌려야 할 때 운영자 절차를 사용한다.
 
 ## 14. 성공 기준
 
@@ -381,9 +359,8 @@ throw err;
 - [x] ~~`persona set linus` (naked) → tombstone 카드 (1회만)~~ — #531에서 철회: bare 명령은 바로 실행
 - [ ] `session`, `new`, `renew`, `$model opus` 네이키드 → 정상 동작
 - [ ] `/z session set model opus` → 동일 결과
-- [ ] `/soma`/`/session`/`/new` slash → Release N에서 tombstone (manifest는 유지)
-- [ ] SLASH_FORBIDDEN 12개 → slash 거부 + 안내 메시지
-- [ ] `SOMA_ENABLE_LEGACY_SLASH=true` → 롤백 동작
+- [x] `/soma`/`/session`/`/new` slash → tombstone 안내
+- [x] runtime legacy slash flag 제거 (완료)
 - [ ] 18가지 불일치 전부 해소 (섹션 9 체크리스트)
 - [ ] CI 통과
 - [ ] codex review P0/P1 0개

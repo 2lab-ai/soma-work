@@ -9,7 +9,7 @@ import { CommandRouter } from './commands/command-router';
 import './user-skill-file-roundtrip';
 
 setEventRouterProviders({
-  createLegacyCommandRouter: (deps) => new CommandRouter(deps as any),
+  createCommandRouterPort: (deps) => new CommandRouter(deps as any),
   registerChannel: async (client, channel) => {
     const register = (channelRegistry as any).registerChannel;
     if (typeof register === 'function') {

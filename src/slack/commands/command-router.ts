@@ -49,7 +49,6 @@ import { SessionCommandHandler } from './session-command-handler';
 import { SessionHandler } from './session-handler';
 import { SkillForceHandler } from './skill-force-handler';
 import { SkillsHandler } from './skills-handler';
-import { UITestHandler } from './ui-test-handler';
 import { UsageHandler } from './usage-handler';
 import { UserSkillsListHandler } from './user-skills-list-handler';
 import { VerbosityHandler } from './verbosity-handler';
@@ -70,14 +69,12 @@ setCommandRouterProviders({
     const cctHandler = new CctHandler();
     const pluginsHandler = new PluginsHandler(deps as any);
     const sandboxHandler = new SandboxHandler();
-    const uiTestHandler = new UITestHandler(deps as any);
     const adminHandler = new AdminHandler(deps as any, [
       promptHandler,
       instructionsHandler,
       sandboxHandler,
       pluginsHandler,
       cctHandler,
-      uiTestHandler,
     ]);
 
     return {
@@ -141,7 +138,6 @@ setCommandRouterProviders({
         new SessionCommandHandler(deps as any),
         new BypassHandler(),
         sandboxHandler,
-        uiTestHandler,
         new EmailHandler(),
         new RateHandler(),
         new PersonaHandler(),

@@ -741,7 +741,7 @@ describe('ChoiceActionHandler', () => {
   });
 });
 
-describe('ChoiceActionHandler — P3 (PHASE>=3) classifyClick', () => {
+describe('ChoiceActionHandler — classifyClick', () => {
   let formStore: ReturnType<typeof createFormStore>;
   let slackApi: any;
   let claudeHandler: any;

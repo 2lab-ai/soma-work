@@ -19,7 +19,7 @@ Four prefix families — each with a clear, non-overlapping purpose:
 
 ### `/z` — primary surface
 
-Grammar: `/z <topic> [verb] [args...]`. See `docs/current/spec/01-slack-integration.md` for the full surface, `docs/runbook/rollback-z-refactor.md` for emergency rollback.
+Grammar: `/z <topic> [verb] [args...]`. See `docs/current/spec/01-slack-integration.md` for the full surface.
 
 | Command | Description |
 |---------|-------------|
@@ -401,4 +401,4 @@ Any free-form text that no command handler claims is treated as a chat / workflo
 
 **Deploy release notes**: after a deploy, the deploy workflow writes the notes with `local:release-notes` and emits one `release_notes` directive per repo. The host posts a short root message — `repo target · version` plus up to three TL;DR lines — and the full notes as replies in its thread (cut losslessly, never truncated). The operator decides the channel with `SOMA_RELEASE_NOTES_CHANNELS` in the host's `.env` (for example `acme/app@deploy/dev2=C0DEV2CHAN1,*=session`): an exact `owner/repo@branch` or `branch` match goes to that channel, `*=session` keeps unmatched deploys in the deploy session's channel, and without `*` an unmatched deploy stays in the deploy thread. Unset means the deploy session's channel, as before. A failed post never moves the notes to another channel's root; they land in the deploy thread with a warning.
 
-**Bare commands (#531)**: Bare forms such as `persona linus` or `model sonnet` run directly through their handlers. The one-time tombstone hint that #506 Phase 1 showed for them was removed in #531. `SOMA_ENABLE_LEGACY_SLASH=true` only restores the legacy `/soma`, `/session` and `/new` slash commands.
+**Bare commands (#531)**: Bare forms such as `persona linus` or `model sonnet` run directly through their handlers. `/soma`, `/session` and `/new` only return guidance to use `/z`.

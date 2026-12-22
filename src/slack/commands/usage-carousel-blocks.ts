@@ -9,8 +9,7 @@
  *        Scenario 8 (line 232 — `block_id` must be static).
  *
  * Pure function — no I/O, no side effects. Block union uses loose typing
- * (`unknown[]`) to match existing codebase convention (see `ui-test-handler`
- * commentary on @slack/types loose unions).
+ * (`unknown[]`) to match existing codebase convention.
  */
 
 import type { TabId } from '../../metrics/usage-render/types';

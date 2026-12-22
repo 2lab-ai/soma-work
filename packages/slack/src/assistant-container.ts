@@ -1,5 +1,5 @@
 /**
- * Bolt Assistant container factory — #666 P4 Part 1/2.
+ * Bolt Assistant container factory.
  *
  * Registers an `Assistant` middleware with Bolt so the Slack client surfaces
  * the native Assistant sidebar (features.assistant_view) and routes
@@ -7,14 +7,9 @@
  * `message.im`-within-assistant-thread events through Bolt's Assistant
  * middleware chain.
  *
- * Scope boundary (see docs/archive/features/slack-ui/phase4.md):
- *   - Part 1 (this file): threadStarted presents 4 placeholder prompts;
- *     userMessage delegates to the existing DM `handleMessage` so assistant
- *     threads behave identically to a regular DM. Native `setStatus` spinner
- *     updates are handled by turn-surface wiring.
- *   - threadContextChanged is intentionally omitted so Bolt's default
- *     context store handles `assistant_thread_context_changed` automatically.
- *     (Bolt v4.7.0 — see Assistant.ts#L23-L28.)
+ * Scope: threadStarted presents workflow prompts; userMessage delegates to the
+ * existing DM handleMessage path. Native status updates are handled by the
+ * turn-surface wiring.
  */
 import { Assistant, type AssistantConfig } from '@slack/bolt';
 import type { Logger } from '@soma/common/logger';
@@ -71,9 +66,8 @@ export interface AssistantContainerDeps {
   logger: Logger;
   /**
    * The handler the existing DM pipeline uses
-   * (`SlackHandler.handleMessage`). We delegate `userMessage` straight into
-   * it so an assistant-thread message behaves identically to a regular DM
-   * until Part 2 wires up PHASE>=4 spinner integration.
+   * (`SlackHandler.handleMessage`). Assistant-thread messages use the same DM
+   * pipeline as regular messages.
    */
   handleMessage: (event: MessageEvent, say: any) => Promise<void>;
 }
@@ -106,7 +100,7 @@ export function buildAssistantConfig(deps: AssistantContainerDeps): AssistantCon
       } catch (err) {
         deps.logger.warn('setSuggestedPrompts failed', {
           error: (err as Error).message,
-          hint: 'assistant:write scope likely not installed in workspace; Part 2 adds clamp fallback.',
+          hint: 'assistant:write scope likely not installed in workspace; use the text-command fallback.',
         });
       }
     },

@@ -252,7 +252,7 @@ return { success: true, ... };                                                  
 ```
 - `await` 없음. `execute()`는 즉시 resolve. enrich가 hang하면 카드가 영원히 안 나감.
 - **3s safety net 검증 결과**: 실재함 — `packages/slack/src/turn-surface.ts:751-827`. `TurnSurface.end()`가 `buildCompletionEvent()`를 3000ms timeout과 race(`:771-791`).
-- **그러나 부분적**: timeout 발생 시 B5 emit이 **skip**(`:817-825`). 즉 hang은 안 하지만 P5 경로에서 **카드는 누락**된다.
+- **그러나 부분적**: timeout 발생 시 B5 emit이 **skip**(`:817-825`). 즉 hang은 안 하지만 완료 카드 경로에서 **카드는 누락**된다.
 - 결론: C-2는 진짜 구멍. **fallback notify를 timeout 분기에 추가해야 함.**
 
 ### C-3. `await threadPanel?.beginTurn(turnContext)` hang
@@ -278,7 +278,7 @@ if (processedFiles.length > 0) {
 }
 ```
 - 파일 핸들러 hang 시 success 분기 또는 catch 분기 마지막에서 멈춤.
-- **Codex 정정**: P5 경로에서는 `threadPanel.endTurn()`(L1866~1868)이 finally에서 호출되어야 카드가 뜨는 흐름인데, L1722 cleanup이 finally **이전**에 위치 → cleanup hang하면 endTurn이 호출 안 됨 → **카드도 안 뜸**.
+- **Codex 정정**: 완료 카드 경로에서는 `threadPanel.endTurn()`(L1866~1868)이 finally에서 호출되어야 카드가 뜨는 흐름인데, L1722 cleanup이 finally **이전**에 위치 → cleanup hang하면 endTurn이 호출 안 됨 → **카드도 안 뜸**.
 - severity: lifecycle 누수가 아니라 **카드 누락 가능성 있음**. P1 격상.
 
 ### C-6. `summaryService.execute(session, signal)` hang
@@ -321,7 +321,7 @@ await this.deps.summaryService.execute(session, signal);                        
 | C-2 | enrichAndResolve hang — 3s timeout 존재하나 timeout 시 카드 skip | ✅ Phase 1 fix (PR #969) | **fixed** |
 | C-3 | `beginTurn` hang | ✅ Phase 4 fix (this PR) — `runWithTimeout(5s)` 래핑, timeout 시 warn + proceed | **fixed** |
 | C-4 | `say(errorDetails)` hang | ✅ Phase 4 fix (this PR) — `runWithTimeout(3s)` 래핑, timeout 시 warn + proceed (Exception 카드는 이미 turnNotifier로 발사됨) | **fixed** |
-| C-5 | `cleanupTempFiles` hang — P5 endTurn 호출 차단 | ✅ Phase 1 fix (PR #969) | **fixed** |
+| C-5 | `cleanupTempFiles` hang — endTurn 호출 차단 | ✅ Phase 1 fix (PR #969) | **fixed** |
 | C-6 | `summaryService.execute` hang | ✅ Phase 4 fix (this PR) — `runWithTimeout(60s)` + `onTimeout`에서 `abort('summary-timeout')` + CAS cleanup | **fixed** |
 
 ---
@@ -384,7 +384,7 @@ codex session: `eeecfada-18b3-4fd6-9587-3dc2fa1baec8` (2026-05-26).
 | B-1 메커니즘 | `signal.reason = undefined` | DOMException → `coerceAbortReason` 변환으로 효과 동일 | 정정 완료 |
 | B-2~B-6 | bug 식별 | confirmed | 변동 없음 |
 | C-2 safety net | "검증 필요" | 3s timeout 존재, 단 timeout 시 카드 skip — 여전히 구멍 | severity 격상, 별도 fix 항목 |
-| C-5 severity | "lifecycle 누수, 카드 OK" | P5 경로에서 cleanup hang → endTurn 미호출 → 카드 누락 가능 | P1로 격상 |
+| C-5 severity | "lifecycle 누수, 카드 OK" | 완료 카드 경로에서 cleanup hang → endTurn 미호출 → 카드 누락 가능 | P1로 격상 |
 | E-1 `'session-close'` 태깅 | 적합 | 잘못됨. 이미 명시적 close에서 사용. **`'ghost-session'` 신설** 필요 | 수정 완료 |
 | E-2 `'unknown-abort'` 정식 export | 추가 권고 | 잘못됨. lint/test 강제 + 내부 sentinel이 정공법 | 수정 완료 |
 | Cross-file consumers | 일부 누락 | `session-initializer.ts:1284`, `src/index.ts:411`, action handler 2곳 추가 | 추가 완료 |

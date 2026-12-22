@@ -236,7 +236,7 @@ export class ChoiceActionHandler {
       // #1474 — a legacy card (no turn on its buttons) answers the question open on the session, or nothing: with no
       // question, bit or record left, the question it asked was answered (the record survives a restart; the
       // remembered cards do not) — a click now would be a second answer (round 3, astra).
-      if (session && branch === 'legacy' && nothingOpen(session)) {
+      if (session && branch === 'compatibility' && nothingOpen(session)) {
         this.logger.info('Legacy choice click refused — no question is open on the session', { sessionKey });
         await this.tellNothingOpen(channel, userId);
         return;
@@ -314,7 +314,7 @@ export class ChoiceActionHandler {
         return;
       }
 
-      // P3 (PHASE>=3) stale-click check. For multi, payload turnId comes from
+      // Current stale-click check. For multi, payload turnId comes from
       // the PendingFormStore entry (button values don't carry turnId for
       // multi — turnId lives on the form record).
       const branch = classifyClick(this.ctx.claudeHandler, {
@@ -421,7 +421,7 @@ export class ChoiceActionHandler {
         return;
       }
 
-      // P3 (PHASE>=3) stale-click guard for the submit button.
+      // Current stale-click guard for the submit button.
       const branch = classifyClick(this.ctx.claudeHandler, {
         sessionKey,
         payloadTurnId: pendingForm.turnId,
@@ -609,7 +609,7 @@ export class ChoiceActionHandler {
     const session = this.ctx.claudeHandler.getSessionByKey(sessionKey);
     const resolvedThreadTs = this.resolveSessionThreadTs(session, threadTs);
 
-    // P3 (PHASE>=3) — a form split into chunks: each chunk is submitted on its own, and only the LAST one answers
+    // A split form keeps its pending-choice identity across chunks: each chunk is submitted on its own, and only the LAST one answers
     // the question (codex-flagged: submitting chunk 1 must not end chunks 2..N). This chunk's own message is drawn;
     // while others remain, the record shrinks and the question stays open (#1474: the open bit goes down only when
     // the question is answered).
@@ -754,7 +754,7 @@ export class ChoiceActionHandler {
         return;
       }
 
-      // P3 (PHASE>=3) stale-click guard for the hero button.
+      // Current stale-click guard for the hero button.
       const heroBranch = classifyClick(this.ctx.claudeHandler, {
         sessionKey,
         payloadTurnId: pendingForm.turnId,

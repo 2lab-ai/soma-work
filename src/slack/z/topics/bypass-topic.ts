@@ -42,7 +42,7 @@ function modeDescription(mode: PermissionMode): string {
     case 'bypass':
       return '⚠️ 모든 툴을 확인 없이 실행합니다 (위험한 명령 포함).';
     case 'legacy':
-      return '🙋 모든 툴 실행 전에 수락/거절을 직접 물어봅니다 (구버전).';
+      return '🙋 모든 툴 실행 전에 수락/거절을 직접 물어봅니다.';
   }
 }
 

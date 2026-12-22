@@ -495,7 +495,6 @@ current file set on every run.
 | `src/slack/commands/skill-force-handler.ts` | `src/` | T1 |
 | `src/slack/commands/skills-handler.ts` | `src/` | T1 |
 | `src/slack/commands/types.ts` | `src/` | T1 |
-| `src/slack/commands/ui-test-handler.ts` | `src/` | T1 |
 | `src/slack/commands/usage-carousel-blocks.ts` | `src/` | T1 |
 | `src/slack/commands/usage-carousel-cache.ts` | `src/` | T1 |
 | `src/slack/commands/usage-handler.ts` | `src/` | T1 |

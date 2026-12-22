@@ -36,13 +36,12 @@ function baseContext(overrides: Partial<StreamContext> = {}): StreamContext {
   };
 }
 
-/** Context wired to an open B1 turn stream, like PHASE>=1 production. */
+/** Context wired to an open B1 turn stream, like production. */
 function streamingContext(appendText = vi.fn().mockResolvedValue(true)) {
   const say = vi.fn().mockResolvedValue({ ts: 'm' });
   const context = baseContext({
     turnId: 'C1:T1:turn-1',
     threadPanel: {
-      isTurnSurfaceActive: () => true,
       appendText,
     },
     say: say as unknown as StreamContext['say'],
@@ -250,7 +249,7 @@ describe('StreamProcessor — A11 interrupted-text rescue', () => {
     const say = vi.fn().mockResolvedValue({ ts: 'm' });
     const context = baseContext({
       turnId: 'C1:T1:turn-1',
-      threadPanel: { isTurnSurfaceActive: () => false, appendText: vi.fn() },
+      threadPanel: { appendText: vi.fn() },
       say: say as unknown as StreamContext['say'],
     });
     const processor = new AgentStreamProcessor({});

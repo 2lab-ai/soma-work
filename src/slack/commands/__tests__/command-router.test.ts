@@ -152,7 +152,7 @@ function stubSkillFs(options: { localSkills?: string[]; pluginSkills?: Record<st
 
 /**
  * Regression guard (PR #509, codex P1): after stripping the `/z` prefix and
- * rewriting `ctx.text` via `translateToLegacy()`, the dispatch loop must
+ * rewriting `ctx.text` via `translateToCommand()`, the dispatch loop must
  * consult the rewritten text — not the locally destructured copy — so the
  * intended handler actually runs.
  *
@@ -219,7 +219,7 @@ describe('CommandRouter — /z → translated text is routed to handler', () => 
 });
 
 /**
- * Issue #530: PR #509 introduced Phase 1 tombstone gates that blocked bare
+ * Issue #530: PR #509 introduced obsolete tombstone gates that blocked bare
  * canonical commands like `model opus-4.7`, `verbosity detail`, etc. in
  * thread/app_mention surfaces. These gates were removed so handlers match
  * bare `[cmd] [args]` input directly again (pre-#509 behavior restored).
@@ -295,7 +295,7 @@ describe('CommandRouter — bare [cmd] [args] routing (restored #530)', () => {
 });
 
 /**
- * Issue #530: cwd is a special case — Phase 2 (#507) renders a Block Kit card
+ * Issue #530: cwd is a special case — Current behavior renders a Block Kit card
  * via `renderCwdCard` + `slackApi.postSystemMessage`. Set-path commands
  * (`set directory <p>`, `cwd <p>`) post a plain "비활성화" notice.
  */
@@ -588,7 +588,7 @@ describe('CommandRouter — `new` + `$skill` composition (preprocessor)', () => 
     expect(result.deferredSkillFire?.invokedBlock).toContain('<local:z>');
   });
 
-  it('3. `/z new $z foo` via full route() (stripZPrefix + translateToLegacy path)', async () => {
+  it('3. `/z new $z foo` via full route() (stripZPrefix + translateToCommand path)', async () => {
     stubSkillFs({ localSkills: ['z'] });
     const newExec = vi.spyOn(NewHandler.prototype, 'execute');
     const skillExec = vi.spyOn(SkillForceHandler.prototype, 'execute');
@@ -596,7 +596,7 @@ describe('CommandRouter — `new` + `$skill` composition (preprocessor)', () => 
     const { router, say } = makeRouter();
     const result = await router.route(makeCtx('/z new $z foo', say));
 
-    // /z is stripped to "new $z foo", translateToLegacy passes through unchanged
+    // /z is stripped to "new $z foo", translateToCommand passes through unchanged
     // for `new …`, preprocessor then fires (deferred) for the translated form.
     expect(newExec).toHaveBeenCalledTimes(1);
     expect(skillExec).toHaveBeenCalledTimes(1);

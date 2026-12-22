@@ -1,6 +1,5 @@
 /**
- * StreamProcessor - Handles Claude SDK message stream processing
- * Extracted from slack-handler.ts for-await loop (Phase 4.1)
+ * StreamProcessor handles Claude SDK message stream processing.
  */
 
 import { stripEchoedDisplayLangTag } from '@soma/common/i18n';
@@ -59,16 +58,9 @@ export interface StreamContext {
   showThinking?: boolean;
   /** Bot's Slack user ID (used for skill invocation RPG announcements as `<@BOT_ID>`) */
   botUserId?: string;
-  /**
-   * Per-turn identifier for the 5-block UI façade (Issue #525, PHASE>=1).
-   * Populated by stream-executor as `${sessionKey}:${turnStartTs}`.
-   * When unset, callers fall back to the legacy `context.say` path.
-   */
+  /** Per-turn id used to address the current stream surface. */
   turnId?: string;
-  /**
-   * ThreadPanel façade instance — carries `appendText()` for the B1 stream.
-   * Only present when PHASE>=1; stream-processor gates on this + turnId.
-   */
+  /** ThreadPanel surface for the current turn; failed writes use `say` fallback. */
   threadPanel?: ThreadPanelFacade;
   /**
    * Issue #1082 T2: raw text of the message that started this turn.
@@ -137,8 +129,7 @@ export interface StreamContext {
  * import cycle with thread-panel → turn-surface → config).
  */
 export interface ThreadPanelFacade {
-  isTurnSurfaceActive(): boolean;
-  /** Returns `true` when Slack accepted the chunk; `false` signals "fall back to legacy context.say". */
+  /** Returns `true` when Slack accepted the chunk; `false` signals a transport fallback. */
   appendText(turnId: string, text: string): Promise<boolean>;
 }
 
@@ -897,7 +888,7 @@ function asyncIteratorOf<T>(stream: AsyncIterable<T> | Iterable<T>): AsyncIterat
 
 /**
  * AgentStreamProcessor handles the for-await loop over the neutral
- * `AgentStreamEvent` stream (epic #1023 P4), replacing the SDK-typed
+ * Process the neutral `AgentStreamEvent` stream.
  * `StreamProcessor`. It drives the unchanged Slack rendering callbacks.
  */
 export class AgentStreamProcessor {
@@ -1607,10 +1598,8 @@ export class AgentStreamProcessor {
           // An AbortError thrown by the iterator (SDK honors the abort signal,
           // OR our `iterator.return()` after a timeout) normalizes to the
           // `aborted` outcome — the outer loop returns `aborted: true` from
-          // here, matching the pre-Phase-2 behavior where AbortError was
-          // caught by the outer try and returned `aborted: true`.
-          // Other errors rethrow so the outer try/catch can deal with them
-          // (or re-raise to the executor).
+          // here. Other errors rethrow so the outer try/catch can deal with
+          // them (or re-raise to the executor).
           .catch((err: unknown) => {
             if ((err as { name?: string })?.name === 'AbortError') {
               return { kind: 'aborted' as const };
@@ -1707,12 +1696,8 @@ export class AgentStreamProcessor {
     // Respect per-session/user showThinking toggle (independent of verbosity)
     if (context.showThinking === false) return;
 
-    // Issue #525 P1: preserve the B1 single-writer invariant. Thinking is
-    // narrative flavor (same category as the RPG skill banner dropped below
-    // in handleToolUseMessage) and would render as a second message next to
-    // the consolidated stream under PHASE>=1. Suppress entirely until a later
-    // phase wires thinking chunks into the B1 stream.
-    const inTurn = Boolean(context.turnId && context.threadPanel?.isTurnSurfaceActive());
+    // Suppress duplicate flavor messages while the current per-turn surface owns the output.
+    const inTurn = Boolean(context.turnId && context.threadPanel);
     if (inTurn) return;
 
     const thinkingMode = getThinkingRenderMode(resolveVerbosityMask(context.logVerbosity));
@@ -1758,11 +1743,8 @@ export class AgentStreamProcessor {
    * Handle tool use in assistant message
    */
   private async handleToolUseMessage(content: any[], context: StreamContext): Promise<void> {
-    // Issue #525 P1: when the per-turn façade is active, suppress THIS
-    // function's own `context.say` calls (RPG skill banner + tool-call block).
-    // B1-fenced tool rendering + B4 status routing land in P2/P4 via the
-    // tool-event-processor callback — that path is unchanged and still fires.
-    const inTurn = Boolean(context.turnId && context.threadPanel?.isTurnSurfaceActive());
+    // Suppress duplicate flavor messages while the current per-turn surface owns the output.
+    const inTurn = Boolean(context.turnId && context.threadPanel);
 
     // Notify status update
     if (this.callbacks.onStatusUpdate) {
@@ -1797,8 +1779,7 @@ export class AgentStreamProcessor {
       }
     }
 
-    // Emit RPG-style skill invocation announcement (PHASE=0 only — flavor text
-    // is dropped from the P1 consolidated stream per plan v2 §5.1).
+    // Skill announcements are kept off the consolidated per-turn stream.
     if (!inTurn && this.shouldOutput(OutputFlag.SKILL_INVOCATION, context)) {
       for (const part of content) {
         if (part.type === 'tool_use' && part.name === 'Skill' && !part.parent_tool_use_id) {
@@ -1825,7 +1806,7 @@ export class AgentStreamProcessor {
       return part;
     });
 
-    // Format and send tool use messages (render mode dispatch) — PHASE=0 only.
+    // Tool-call narration is suppressed when the consolidated surface owns the turn.
     const toolCallMode = getToolCallRenderMode(resolveVerbosityMask(context.logVerbosity));
     if (!inTurn && toolCallMode !== 'hidden') {
       const toolContent = ToolFormatter.formatToolUse(
@@ -2825,7 +2806,7 @@ export class AgentStreamProcessor {
       return { delivered: false };
     }
 
-    if (!context.turnId || !context.threadPanel?.isTurnSurfaceActive()) {
+    if (!context.turnId || !context.threadPanel) {
       // Not a failure: by contract the rescue never opens a NEW message, so a
       // turn whose stream is already gone has nowhere to write. Stays debug.
       textBuf.length = 0;
@@ -2890,7 +2871,7 @@ export class AgentStreamProcessor {
    * docs/runbook/eagle-incident-receiver.md §6. Neither alternative can even
    * get the line to `say` intact:
    * `sayWithBlockKit` re-renders the text as mrkdwn (`**x**` → `*x*`), and the
-   * PHASE>=1 turn stream sends it as a `markdown_text` chunk that Slack
+   * the current turn stream would send it as a `markdown_text` chunk that Slack
    * interprets server-side. The executor opens no stream for an incident turn
    * (`TurnContext.noStream`), so there is no empty stream message left behind
    * either. Every documented switch that turns Slack's own processing of `text`
@@ -2917,16 +2898,8 @@ export class AgentStreamProcessor {
    */
   private async sayWithBlockKit(text: string, context: StreamContext): Promise<void> {
     this.slackTextPosted = true;
-    // Issue #525 P1: PHASE>=1 routes assistant text into the B1 stream via
-    // TurnSurface.appendText (chat.appendStream) instead of opening a new
-    // Block Kit message per chunk. Verbosity tags are dropped in the stream
-    // path — they are legacy noise on a consolidated single-writer surface.
-    //
-    // Graceful degradation: appendText returns `false` when the B1 stream is
-    // not usable (startStream failed, no streamTs, stream already closed).
-    // Falling through to the legacy Block Kit path prevents silent response
-    // loss on a transient Slack stream-open failure under PHASE>=1.
-    if (context.turnId && context.threadPanel?.isTurnSurfaceActive()) {
+    // The current surface owns the consolidated stream; its transport fallback keeps text visible.
+    if (context.turnId && context.threadPanel) {
       const delivered = await context.threadPanel.appendText(context.turnId, text);
       if (delivered) return;
     }

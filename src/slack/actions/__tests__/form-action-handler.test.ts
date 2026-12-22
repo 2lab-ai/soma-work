@@ -217,7 +217,7 @@ describe('FormActionHandler', () => {
   });
 });
 
-describe('FormActionHandler — P3 (PHASE>=3) classifyClick', () => {
+describe('FormActionHandler — classifyClick', () => {
   let slackApi: any;
   let claudeHandler: any;
   let messageHandler: any;

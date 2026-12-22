@@ -1241,9 +1241,10 @@ export class StreamExecutor {
 
   /**
    * Excludes `slack-block-kit` from the WorkflowComplete fan-out when the
-   * P5 capability is live, so `TurnSurface.end('completed')` is the single
-   * writer of the B5 in-thread marker. Exception path (`handleError`)
-   * deliberately does NOT call this — Exceptions fan out to all channels.
+   * current completion marker is available, so `TurnSurface.end('completed')`
+   * is the single writer of the in-thread marker. Exception path
+   * (`handleError`) deliberately does NOT call this — exceptions fan out to all
+   * channels.
    */
   private buildCompletionNotifyOpts(): TurnNotifierNotifyOpts | undefined {
     if (this.deps.threadPanel?.isCompletionMarkerActive() === true) {
@@ -1262,21 +1263,15 @@ export class StreamExecutor {
    * session, transient state-store hiccups) without dropping the user-facing
    * terminal marker.
    *
-   * Two outputs:
-   *  1. `resolveSnapshot(fallback)` — at Phase 5 `TurnSurface.end` awaits the
-   *     snapshot and emits B5 from it. If we resolved with `undefined` (the
-   *     pre-fix behaviour), the B5 path skipped silently and the user saw
-   *     no terminal card.
-   *  2. `turnNotifier.notify(fallback, buildCompletionNotifyOpts())` — at
-   *     Phase <5 deployments this is the path that posts the Block Kit
-   *     message; at Phase 5 it still fans out to non-block-kit channels
-   *     (slack-dm / telegram / webhook).
+   *  1. `resolveSnapshot(fallback)` — `TurnSurface.end` awaits the snapshot
+   *     and emits the completion marker from it. If we resolved with
+   *     `undefined` (the pre-fix behaviour), the marker path skipped silently
+   *     and the user saw no terminal card.
+   *  2. `turnNotifier.notify(fallback, buildCompletionNotifyOpts())` — this
+   *     still fans out to non-Block-Kit channels (Slack DM, Telegram, webhook).
    *
-   * The fallback event reuses the originally computed `category` (codex
-   * P1: degraded enrichment is not a fourth terminal state — it is the
-   * same terminal state with reduced fidelity). Rich fields (usage %,
-   * token stats, persona) are omitted; the optional-field model in
-   * `TurnCompletionEvent` already handles their absence cleanly.
+   * The fallback event reuses the originally computed `category`:
+   * degraded enrichment is the same terminal state with reduced fidelity.
    *
    * Trace: docs/current/plans/turn-end-surface-guarantee/trace.md, S3.
    */
@@ -1323,8 +1318,7 @@ export class StreamExecutor {
       message: fallbackMessage,
     };
 
-    // Resolve the snapshot with the fallback (NOT undefined) so the Phase-5
-    // TurnSurface.end → B5 emit still runs.
+    // Resolve the snapshot with the fallback so the completion marker still runs.
     resolveSnapshot(fallback);
 
     if (!this.deps.turnNotifier) {
@@ -1634,9 +1628,10 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
      */
     let choiceRegistered = false;
     /**
-     * #1474 — a question open on the session (its bit up, its P3 record held) when this turn started, which this turn
-     * did not ask: the rest of a split form whose answered chunk started this turn, or a host turn's (#854). It stays
-     * open across the turn, and the turn ends waiting on it unless it is answered meanwhile.
+     * #1474 — a question open on the session (its bit up, its pending-choice
+     * record held) when this turn started, which this turn did not ask: the rest
+     * of a split form or a host turn's (#854). It stays open across the turn,
+     * and the turn ends waiting on it unless it is answered meanwhile.
      */
     let carriedChoice = false;
     let toolContinuation: Continuation | undefined;
@@ -1652,9 +1647,9 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
           .catch(() => null)
       : Promise.resolve(null);
 
-    // Issue #525 P1: per-turn identity for the 5-block UI façade. Computed
-    // BEFORE any try/catch so the finally block can call endTurn() even if
-    // preparePrompt/query-setup throws. TurnSurface.end is idempotent.
+    // Compute the per-turn identity before entering try/catch so the finally
+    // block can close it even if prompt/query setup throws. TurnSurface.end is
+    // idempotent.
     //
     // `randomUUID()` suffix guards against same-millisecond re-entry on the
     // same sessionKey. Without it, `${sessionKey}:${ms}` would collide and
@@ -1666,20 +1661,11 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     // the stream: the turn's `system`/`init` frame overwrites `session.sessionId`.
     const resumedSdkSessionId: string | undefined = session.sessionId;
 
-    // P5 B5 marker snapshot.
+    // Completion snapshot.
     //
-    //   - `snapshotPromise` is built once here and handed to TurnContext.
-    //   - `resolveSnapshot` is called EXACTLY ONCE: with the enriched event
-    //     on the `.then` rail, or with `undefined` on the `.catch` rail.
-    //   - Abort / 1M-fallback / supersede paths never reach either rail.
-    //     The Promise stays pending; the turnContext is GC'd when `execute()`
-    //     returns, so there's no leak. TurnSurface only `await`s it when
-    //     `reason === 'completed'`, so pending is harmless on abort paths.
-    //
-    // There is intentionally NO `finally` safety-net resolve (codex P1-1):
-    // a `finally → resolveSnapshot(undefined)` would race the `.then` rail
-    // and could lock in an undefined snapshot even when enrichment succeeded.
-    // The 3s timeout in TurnSurface.end is the single safety net.
+    // The snapshot promise is resolved by the success or enrichment-failure
+    // rail. Abort, fallback, and supersede paths intentionally leave it
+    // pending; TurnSurface only awaits it for completed turns.
     let resolveSnapshot!: (evt: TurnCompletionEvent | undefined) => void;
     const snapshotPromise = new Promise<TurnCompletionEvent | undefined>((resolve) => {
       resolveSnapshot = resolve;
@@ -2176,10 +2162,8 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       // harness / misconfigured DI), fall back to a `say()` with Block Kit
       // blocks so the visual parity holds.
       //
-      // Also resolve the B5 snapshot with `undefined` — `threadPanel.beginTurn`
-      // already ran at L871, so P5 would wait 3s on a snapshot that the
-      // short-circuit return guarantees will never arrive.
-      // Trace: docs/current/plans/turn-end-surface-guarantee/exhaustive-paths.md §B-5.
+      // Resolve the completion snapshot with `undefined`; no enrichment event
+      // will arrive for this short-circuit.
       //
       // Never on an incident attempt: its sender is the Eagle-eye monitoring bot,
       // which has no email (Slack stores none for a bot user), and the email only
@@ -2207,9 +2191,8 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
           },
         ];
 
-        // Release the B5 snapshot before short-circuit return so P5's
-        // `TurnSurface.end` doesn't wait 3s on a snapshot that will never
-        // be enriched.
+        // Resolve the completion snapshot before the short-circuit return so
+        // TurnSurface.end does not wait for an event that will never arrive.
         resolveSnapshot(undefined);
 
         if (this.deps.turnNotifier) {
@@ -2279,13 +2262,8 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
           return session?.sessionId;
         },
         botUserId: await this.deps.slackApi.getBotUserId(),
-        // Issue #525 P1: surface the per-turn id + ThreadPanel façade to the
-        // stream processor so it can route text chunks into the B1 stream.
-        // The façade is always populated (StreamExecutor receives it from
-        // session initialization); PHASE-gating lives inside
-        // `threadPanel.isTurnSurfaceActive()` so the stream-processor branch
-        // is a single conditional: PHASE=0 → legacy `say()`, PHASE>=1 →
-        // `appendText()` with graceful fallback on `false` return.
+        // The current per-turn surface owns stream routing; appendText still returns
+        // false when Slack cannot accept a chunk, which preserves the text fallback.
         turnId,
         threadPanel: this.deps.threadPanel,
         // Issue #1082 T2: thread user-turn provenance into the model-command
@@ -2445,9 +2423,8 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
             sessionKey: ctx.sessionKey,
             say: ctx.say,
             logVerbosity: getVerbosity(),
-            // #664 P2 absorb: carry the turnId so tool-event-processor's
-            // PHASE>=2 sink path can route verbose output into the B1
-            // stream bound to this request.
+            // #664: carry the turnId so tool-event-processor's stream sink
+            // can route verbose output into the B1 stream bound to this request.
             turnId,
           });
           // Issue #42 S3: observer — 도구 시작 이벤트 수집
@@ -2508,8 +2485,8 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
               // Checked at the tracker mutation itself: a delete can land while an
               // earlier result of this batch awaits, after the guard above.
               isSessionTerminated: () => session.terminated === true,
-              // #664 P2 absorb: same turnId as the matching tool_use event,
-              // so sink-side lookups stay on one B1 stream handle.
+              // #664: keep the same turnId as the matching tool_use event so
+              // sink-side lookups stay on one B1 stream handle.
               turnId,
             });
           // The GitHub writes these results propose (#832) — one parser for the card and the metrics.
@@ -3619,9 +3596,9 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       //     HTTP failures, property reads on a partially-hydrated session,
       //     etc.). Hands off to `handleEnrichmentFailure` which builds a
       //     degraded-but-valid TurnCompletionEvent: snapshot resolves with
-      //     it (so TurnSurface.end's B5 emit still fires) AND turnNotifier
-      //     fires (so Phase<5 deployments / non-block-kit channels also
-      //     surface the terminal card). Trace:
+      //     it (so TurnSurface.end emits the completion marker) and
+      //     turnNotifier fires so non-Block-Kit channels also surface the
+      //     terminal card. Trace:
       //     docs/current/plans/turn-end-surface-guarantee/trace.md, S3.
       // resolveSnapshot fires exactly once either way. No `finally` safety-
       // net resolve — that would race the `.then` rail and lock in a
@@ -3654,9 +3631,9 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
           if (terminalNotified) return;
           if (this.deps.turnNotifier) {
             try {
-              // P5 exclusion — `buildCompletionNotifyOpts()` returns undefined
-              // when capability is inactive, so the notify call is shape-
-              // identical to pre-P5 on the legacy path.
+              // `buildCompletionNotifyOpts()` excludes the in-thread marker
+              // when the current completion surface owns it; other channels
+              // still receive the notification.
               const notifyOpts = this.buildCompletionNotifyOpts();
               this.deps.turnNotifier.notify(evt, notifyOpts);
               terminalNotified = true;
@@ -3952,9 +3929,9 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         ? `aborted${abortReason ? ` (${abortReason})` : ''}`
         : redactErrorText(String((error as Error)?.message ?? error));
       let scheduledRetryMs: number | undefined;
-      // Issue #525 P1: close the B1 stream before handleError posts the
-      // error block — otherwise the stream would linger until finally and
-      // race with the error message rendering. PHASE=0 → no-op.
+      // Close the current stream before handleError posts the error block;
+      // otherwise the stream would linger until finally and race with the
+      // error message rendering.
       //
       // Swallow any throw from the cleanup call so the original `error` still
       // reaches handleError(): losing the error message to the user is worse
@@ -4065,12 +4042,9 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       // Swallow any throw so `cleanup()` below still runs — session cleanup
       // is critical for correctness (stale per-session state would leak).
       //
-      // §C-2: capture the snapshot-resolved signal so we can post a fallback
-      // `turnNotifier.notify()` when the B5 snapshot missed its 3s window.
-      // The `?? { snapshotResolved: true }` branch covers PHASE=0 (no
-      // ThreadPanel wired) and the catch-branch path where the catch
-      // already called endTurn — in both cases we don't expect a snapshot
-      // and there's nothing to fall back on.
+      // `?? { snapshotResolved: true }` covers a run with no ThreadPanel and
+      // the catch branch that already called endTurn — neither expects a
+      // completion snapshot.
       //
       // Codex review [2b/6a]: when `endTurn()` itself THROWS (closeStream,
       // B4 spinner clear, etc.), bias the default toward
@@ -5892,7 +5866,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     // worse (stale UI / leaked timers).
     //
     // `turnId` is threaded through from `execute()` so the cleanup can
-    // do a turn-scoped sweep instead of the legacy global one
+    // do a turn-scoped sweep instead of the global one
     // (defends against same-session turn replacement; see
     // `tool-event-processor.ts` `callIdsByTurn` field doc).
     try {
@@ -6173,7 +6147,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
    * `expectedTurnEpoch` (A28) is the token captured at `execute()` entry and
    * threaded down explicitly — callers must NOT read the session's current
    * generation here, because a late write's whole problem is that the session
-   * has already moved on. `undefined` = ungated (legacy callers, hosts without
+   * has already moved on. `undefined` = ungated (optional callers, hosts without
    * a follow-up queue).
    */
   private async updateRuntimeStatus(
@@ -7281,7 +7255,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         });
       }
       const lastQuestion = pendingQuestions[pendingQuestions.length - 1];
-      // P3 (PHASE>=3): stream-executor threads its per-turn `turnId` into the
+      // StreamExecutor threads its per-turn `turnId` into the
       // ASK render so button payloads + PendingFormStore entries carry the
       // same identity as `pendingChoice.turnId`. `context.turnId` is populated
       // by stream-executor's `execute()` for every turn.
@@ -7594,8 +7568,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
   }
 
   /**
-   * P3 (PHASE>=3) defensive prelude — clear any prior pendingChoice on the
-   * session before opening a new ask. Prevents split-brain between Slack UI
+   * Clear any prior pendingChoice on the session before opening a new ask. Prevents split-brain between Slack UI
    * and `pendingChoice` when a prior post succeeded but the resolve signal
    * was lost (e.g. process restart, Slack click dropped).
    *
@@ -7604,7 +7577,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
    * For `single` priors: only clears session state (no Slack rewrite — the
    * new ask replaces the visible message itself).
    *
-   * No-op under PHASE<3 or when no prior `pendingChoice` exists.
+   * No-op when no prior `pendingChoice` exists.
    */
   private async supersedePriorPendingChoice(
     session: ConversationSession,
@@ -7658,10 +7631,9 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
   ): Promise<void> {
     const session = this.deps.claudeHandler.getSessionByKey(context.sessionKey);
 
-    // P3 (PHASE>=3) — route through ThreadPanel.askUser so pendingChoice state
-    // is written synchronously with the posted ts. Falls through to the legacy
-    // context.say path when PHASE<3, threadPanel is missing, or askUser reports
-    // phase-disabled (e.g. test harness mock).
+    // Route through the current choice surface so pendingChoice is persisted
+    // synchronously with the posted message. A transport failure uses the
+    // command-choice text fallback.
     if (session && this.deps.threadPanel && turnId) {
       await this.supersedePriorPendingChoice(session, context.sessionKey, context.channel);
 
@@ -7691,11 +7663,11 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         await this.sendCommandChoiceFallback(question, context);
         return;
       }
-      // phase-disabled → fall through to legacy path below.
+      // Current surface unavailable: use the command-choice text fallback.
     }
 
-    // Legacy path (PHASE<3 or P3 fell through). Byte-identical pre-flip
-    // output: no `turnId` threaded through `buildUserChoiceBlocks`.
+    // Surface fallback: no turn context was available, so preserve the
+    // command's text-choice behavior.
     const theme = session ? userSettingsStore.getUserSessionTheme(session.ownerId) : undefined;
     const payload = UserChoiceHandler.buildUserChoiceBlocks(question, context.sessionKey, theme);
     try {
@@ -7738,8 +7710,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
 
     const session = this.deps.claudeHandler.getSessionByKey(context.sessionKey);
 
-    // P3 (PHASE>=3): pre-allocate formIds + persist (with turnId) before any
-    // Slack round-trip so a mid-flight click finds the live form entry.
+    // Build current-form records before posting so clicks can resolve while chunks are in flight.
     if (session && this.deps.threadPanel && turnId) {
       await this.supersedePriorPendingChoice(session, context.sessionKey, context.channel);
 
@@ -7811,13 +7782,13 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         await this.sendCommandChoiceFallback(question, context);
         return;
       }
-      // phase-disabled → fall through to legacy path (cleanup pre-allocated forms).
+      // The surface was unavailable; remove records created for this attempt.
       for (const fId of formIds) {
         this.deps.actionHandlers.deletePendingForm(fId);
       }
     }
 
-    // Legacy path (PHASE<3 or P3 fell through).
+    // Surface fallback: build a normal form when no turn context was available.
     for (let index = 0; index < chunks.length; index += 1) {
       const chunk = chunks[index];
       const formId = `form_${Date.now()}_${Math.random().toString(36).slice(2, 11)}`;

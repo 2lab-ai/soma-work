@@ -148,9 +148,8 @@ export interface ThreadSurfaceDeps {
   todoManager: ThreadSurfaceTodoManager;
   completionMessageTracker?: CompletionMessageTracker;
   /**
-   * #689 P4 Part 2/2 — optional so existing tests can construct
-   * `ThreadSurface` without this dep. When absent, the chip is NEVER
-   * suppressed (legacy behaviour).
+   * #689 — optional so existing tests can construct
+   * `ThreadSurface` without this dep. When absent, the chip is always shown.
    */
   assistantStatusManager?: AssistantStatusManager;
   /**
@@ -182,8 +181,7 @@ export interface ThreadSurfaceDeps {
    * surface never loads it, because a load failure must fail closed at the
    * owner, not be papered over mid-render).
    *
-   * Absent → legacy behaviour: post straight to Slack and keep the `ts` in
-   * memory only. Present → the intent is committed to disk BEFORE the post, so
+   * Absent → post straight to Slack and keep the `ts` in memory only. Present → the intent is committed to disk BEFORE the post, so
    * a crash in the ack window leaves `pending` ("unknown"), never "not posted".
    */
   surfaceOutbox?: ThreadSurfaceOutbox;
@@ -219,7 +217,7 @@ export interface ThreadSurfaceOutbox {
  * `turnEpoch`; a late write from a turn that has already been superseded is
  * dropped instead of overwriting the new turn's surface.
  *
- * Omitting the field preserves the legacy behaviour exactly — every existing
+ * Omitting the field preserves the existing behavior exactly — every existing
  * caller is unaffected, including hosts that wire no queue at all.
  *
  * When the field IS supplied and the queue's current `turnEpoch` cannot be read
@@ -664,18 +662,15 @@ export class ThreadSurface {
   }
 
   /**
-   * P3 (PHASE>=3) — lightweight metadata update for a posted B3 choice
-   * message. Writes `choiceMessageTs`, `waitingForChoice=true`, and resolves
+   * Current metadata update for a posted choice message. Writes `choiceMessageTs`, `waitingForChoice=true`, and resolves
    * `choiceMessageLink` via permalink lookup. Does NOT write `choiceBlocks`
    * (the B3 single-writer owns the buttons in its own message).
    *
    * Equivalent to attachChoice() minus the choiceBlocks write. Used by
-   * ThreadPanel.askUser / askUserForm P3 path AFTER session state has been
-   * written synchronously — this method is fire-and-forget for the
-   * permalink warm-up.
+   * ThreadPanel.askUser / askUserForm after session state has been written
+   * synchronously — this method is fire-and-forget for the permalink warm-up.
    *
-   * Safe to call with five-block phase < 3: it degrades to a
-   * no-op (legacy code should use attachChoice instead).
+   * Safe to call for the current choice surface; it only updates metadata.
    */
   async setChoiceMeta(sessionKey: string, ts: string): Promise<void> {
     const session = this.deps.claudeHandler.getSessionByKey(sessionKey);
@@ -720,7 +715,7 @@ export class ThreadSurface {
     session.actionPanel.waitingForChoice = false;
     session.actionPanel.choiceMessageTs = undefined;
     session.actionPanel.choiceMessageLink = undefined;
-    // P3: also clear the authoritative pending record (if present).
+    // Clear the authoritative pending record as well.
     session.actionPanel.pendingChoice = undefined;
 
     await this.renderViaFlush(session, sessionKey, true);
@@ -1245,7 +1240,7 @@ export class ThreadSurface {
         rendered = true;
       } catch (error: any) {
         // Two different questions, two different tests. The loose one decides
-        // whether to drop the in-memory ts (legacy behaviour, unchanged); only
+        // whether to drop the in-memory ts (existing behavior, unchanged); only
         // the STRICT one — an explicit `data.error` code from the API — is
         // allowed to rewrite the durable record, because that record is the
         // thing standing between a 404 and a duplicate card.
@@ -1280,7 +1275,7 @@ export class ThreadSurface {
     if (!panelState.messageTs) {
       const threadTs = current.threadRootTs || current.threadTs;
       if (!this.deps.surfaceOutbox) {
-        // Legacy path — unchanged for hosts that have not wired the outbox.
+        // Compatibility path — unchanged for hosts that have not wired the outbox.
         try {
           const result = await this.postOwnPanel(sessionKey, channelId, text, blocks, threadTs);
           panelState.messageTs = result?.ts;

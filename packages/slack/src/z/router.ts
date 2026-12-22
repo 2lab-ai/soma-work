@@ -3,7 +3,7 @@
  *
  * Responsibilities:
  *  1. Empty remainder → show help card (buildHelpCard).
- *  2. `/z <topic> …` → translate to legacy syntax and hand off to CommandRouter.
+ *  2. `/z <topic> …` → normalize to the command router's syntax and hand off.
  *     - SLASH_FORBIDDEN topic/verb combos are rejected on slash with a hint
  *       to use DM / channel thread.
  *
@@ -38,7 +38,7 @@ export interface CommandContext {
   triggerId?: string;
 }
 
-export interface LegacyCommandRouter {
+export interface CommandRouterPort {
   route(ctx: CommandContext): Promise<{
     handled: boolean;
     continueWithPrompt?: string;
@@ -54,7 +54,7 @@ export interface LegacyCommandRouter {
 }
 
 export interface ZRouterDeps {
-  legacyRouter: LegacyCommandRouter;
+  commandRouter: CommandRouterPort;
 }
 
 export interface ZDispatchResult {
@@ -100,12 +100,12 @@ export class ZRouter {
       return { handled: true, consumed: true };
     }
 
-    // Translate `/z <topic> [verb] [...]` → legacy text.
-    const legacy = translateToLegacy(remainder);
-    return this.routeToLegacy(inv, legacy);
+    // Normalize `/z <topic> [verb] [...]` into the command-router syntax.
+    const commandText = translateToCommand(remainder);
+    return this.routeToCommand(inv, commandText);
   }
 
-  private async routeToLegacy(inv: ZInvocation, text: string): Promise<ZDispatchResult> {
+  private async routeToCommand(inv: ZInvocation, text: string): Promise<ZDispatchResult> {
     const sayFn: SayFn = async (message) => {
       await inv.respond.send({
         text: message.text,
@@ -124,7 +124,7 @@ export class ZRouter {
     };
 
     try {
-      const result = await this.deps.legacyRouter.route(ctx);
+      const result = await this.deps.commandRouter.route(ctx);
       return {
         handled: result.handled,
         continueWithPrompt: result.continueWithPrompt,
@@ -133,7 +133,7 @@ export class ZRouter {
         verbatimPrompt: result.verbatimPrompt,
       };
     } catch (err) {
-      logger.error('routeToLegacy failed', { err: (err as Error).message });
+      logger.error('routeToCommand failed', { err: (err as Error).message });
       return { handled: false, error: (err as Error).message };
     }
   }
@@ -163,15 +163,10 @@ export function parseTopic(remainder: string): { topic: string; verb?: string; a
 }
 
 /**
- * Translate a `/z <topic> [verb] [args...]` remainder into legacy naked
+ * Translate a `/z <topic> [verb] [args...]` remainder into the command
  * syntax understood by the current CommandRouter.
- *
- * This is intentionally pragmatic — Phase 1 keeps all legacy handlers
- * working, so we just need to bridge the new noun-verb surface to the old
- * verb-noun / legacy syntaxes. Phase 2 will migrate handlers to accept
- * native `/z` syntax directly.
  */
-export function translateToLegacy(remainder: string): string {
+export function translateToCommand(remainder: string): string {
   const trimmed = remainder.trim().replace(/\s+/g, ' ');
   if (!trimmed) return trimmed;
 
@@ -180,7 +175,7 @@ export function translateToLegacy(remainder: string): string {
   // help / empty → help
   if (/^help$/.test(lower)) return 'help';
 
-  // prompt / instructions → legacy `show prompt` / `show instructions`
+  // prompt / instructions → current command forms
   if (/^prompt$/.test(lower)) return 'show prompt';
   if (/^instructions?$/.test(lower)) return 'show instructions';
 
@@ -232,13 +227,13 @@ export function translateToLegacy(remainder: string): string {
     return rest ? `skills ${rest}` : 'skills';
   }
 
-  // cwd set <p> → cwd <p> (cwd-handler legacy form)
+  // cwd set <p> → cwd <p> (cwd-handler form)
   const cwdSet = trimmed.match(/^cwd\s+set\s+(.+)$/i);
   if (cwdSet) return `cwd ${cwdSet[1]}`;
 
-  // cct set <n> / cct next — native form accepted post-rewrite (#506).
+  // cct set <n> / cct next — current form accepted post-rewrite (#506).
   // Kept here for readability; falls through to pass-through when no rewrite
-  // is needed. Legacy `set_cct`/`nextcct` underscore aliases are removed.
+  // is needed. Removed underscore aliases are intentionally not reintroduced.
   if (/^cct(?:\s+(?:next|set\s+\S+))?$/i.test(trimmed)) return trimmed;
 
   // admin subcommands

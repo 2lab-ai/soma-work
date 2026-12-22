@@ -214,7 +214,6 @@ function createDeps(stream: () => AsyncIterable<any>) {
       attachChoice: vi.fn().mockResolvedValue(undefined),
       updatePanel: vi.fn().mockResolvedValue(undefined),
       setStatus: vi.fn().mockResolvedValue(undefined),
-      isTurnSurfaceActive: vi.fn().mockReturnValue(false),
       isCompletionMarkerActive: vi.fn().mockReturnValue(false),
       beginTurn: vi.fn().mockResolvedValue(undefined),
       endTurn: vi.fn().mockResolvedValue(undefined),

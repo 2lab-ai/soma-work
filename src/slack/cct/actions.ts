@@ -1264,7 +1264,7 @@ export async function buildCardFromManager(
         elements: [
           {
             type: 'mrkdwn',
-            text: `${hiddenApiKeyCount} api_key slots hidden (phase1: add-only, use is follow-up)`,
+            text: `${hiddenApiKeyCount} api_key slots hidden (add-only; use is follow-up)`,
           },
         ],
       });
@@ -1297,7 +1297,7 @@ export async function buildCardFromManager(
         elements: [
           {
             type: 'mrkdwn',
-            text: `${hiddenApiKeyCount} api_key slots hidden (phase1: add-only, use is follow-up)`,
+            text: `${hiddenApiKeyCount} api_key slots hidden (add-only; use is follow-up)`,
           },
         ],
       });

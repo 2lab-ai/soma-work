@@ -10,6 +10,10 @@ import { SkillsHandler } from '../skills-handler';
  */
 describe('SkillsHandler — /skills list', () => {
   it.each([
+    'skills',
+    '/skills',
+    'skill',
+    '/SKILL',
     'skills list',
     '/skills list',
     'skill list',
@@ -21,6 +25,14 @@ describe('SkillsHandler — /skills list', () => {
     const result = await h.execute({ text, user: 'U1', say, threadTs: '1.1', channel: 'C1' } as never);
     expect(result.handled).toBe(true);
     expect(say).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders the current skill blocks instead of a separate legacy list', async () => {
+    const h = new SkillsHandler();
+    const say = vi.fn().mockResolvedValue(undefined);
+    const result = await h.execute({ text: 'skill', user: 'U1', say, threadTs: '1.1', channel: 'C1' } as never);
+    expect(result.handled).toBe(true);
+    expect(say.mock.calls[0][0].blocks).toBeUndefined();
   });
 
   it('other text is not claimed', () => {

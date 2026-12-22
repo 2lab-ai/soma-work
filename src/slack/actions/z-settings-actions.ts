@@ -1,5 +1,5 @@
 /**
- * Action + view handlers for `/z` Block Kit cards (Phase 2, #507).
+ * Action + view handlers for `/z` Block Kit cards.
  *
  * Registers on the Bolt app:
  *   - action  /^z_setting_(.+)_set_(.+)$/              — apply an option
@@ -27,6 +27,7 @@
 import type { App, RespondFn } from '@slack/bolt';
 import type { WebClient } from '@slack/web-api';
 import { Logger } from '../../logger';
+import { buildUserSkillListBlocks } from '../commands/user-skills-list-handler';
 import { ChannelEphemeralZRespond, DmZRespond, SlashZRespond } from '../z/respond';
 import type { ZBlock, ZRespond } from '../z/types';
 
@@ -332,13 +333,18 @@ export class ZSettingsActionHandler {
     const zRespond = respondFromActionBody({ body, client, respond });
     const binding = this.deps.registry.get(topic);
     if (!binding) {
-      // Phase 3 topics surface an explicit notice instead of a silent no-op
-      // so the "no silent fallback" invariant (MASTER-SPEC §10) holds. The
-      // help card keeps non-Phase-2 buttons visible so users know the topic
-      // exists; clicking reveals a clear "coming soon" message.
-      logger.info('z_help_nav: unregistered Phase 3 topic', { topic, actionId });
+      if (topic === 'skill' || topic === 'skills') {
+        const built = buildUserSkillListBlocks(body?.user?.id ?? '');
+        await zRespond.replace(
+          built
+            ? { text: built.fallback, blocks: built.blocks }
+            : { text: '📭 등록된 personal skill이 없습니다. `MANAGE_SKILL` 커맨드로 먼저 만들어주세요.' },
+        );
+        return;
+      }
+      logger.info('z_help_nav: command has no interactive card', { topic, actionId });
       await zRespond.replace({
-        text: `⏳ \`/z ${topic}\`는 Phase 3에서 Block Kit UI가 제공될 예정입니다. 지금은 텍스트 명령(\`/z ${topic} ...\`)을 사용해주세요.`,
+        text: `\`/z ${topic}\`는 텍스트 명령으로 실행합니다. 예: \`/z ${topic} ...\``,
       });
       return;
     }
