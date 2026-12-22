@@ -248,11 +248,12 @@ export class CallRun {
   /**
    * The voice host is lost mid-call (it went away, or another client has it): nothing more can be heard or said, and
    * the caller must not be left with a silent line. The dialog is closed, what is being said is cut, and `notice` —
-   * made before — is said before the phone goes down. Without one the phone just goes down. A call already ending is
-   * left to end.
+   * made before — is said before the phone goes down. Without one the phone just goes down.
+   * False when a goodbye is already under way: it is left to finish (the caller can still cancel it).
    */
-  giveUp(notice: CallRunPlan['notice']): void {
-    if (this.ended || this.notice || this.hangupRequested) return;
+  giveUp(notice: CallRunPlan['notice']): boolean {
+    if (this.ended || this.notice) return true;
+    if (this.hangupRequested) return false;
     this.notice = notice ?? { text: '', frames: [] };
     this.work({ kind: 'event', at: this.now(), text: '음성 서버를 쓸 수 없게 됨 — 통화를 마침' });
     this.dropAfterHangup = true;
@@ -261,9 +262,10 @@ export class CallRun {
     this.dialog?.close();
     this.dialog = null;
     if (this.replyPending()) this.cutSpeech('음성 서버를 쓸 수 없어 말하기 멈춤');
-    if (!this.call) return; // still ringing: said when they pick up (attach)
-    if (!this.vad.speaking) this.sayNotice();
-    else this.later(() => this.sayNotice(), DEAF_LINE_MS); // or when they finish (feedAudio)
+    // Still ringing: said when they pick up (attach). Somebody talking: when they finish (feedAudio), or at the limit.
+    if (this.call && this.vad.speaking) this.later(() => this.sayNotice(), DEAF_LINE_MS);
+    else this.sayNotice();
+    return true;
   }
 
   /** Say the notice whole and put the phone down once it is heard. */

@@ -594,7 +594,7 @@ export class PhoneService {
             missed = ok ? 0 : missed + 1;
             if (missed === 1) this.deps.log('warn', 'phone: the voice host lease was not renewed', { env: line.env });
             if (missed === LEASE_LOST_AFTER) this.deps.log('warn', 'phone: voice host lost', { env: line.env });
-            if (missed >= LEASE_LOST_AFTER) this.hostLost(line, release);
+            if (missed >= LEASE_LOST_AFTER && this.hostLost(line, release)) return; // the call ends: nothing to renew
             arm();
           });
         },
@@ -614,12 +614,13 @@ export class PhoneService {
 
   /**
    * A call whose voice host is gone (another client took it after a restart, or it does not answer) can neither hear
-   * nor speak: it says the ready-made notice and hangs up. A call still being set up has no run yet — it is told on
-   * the next failed renewal.
+   * nor speak: it says the ready-made notice and hangs up. False when no call was told — it is still being set up
+   * (no run yet), or its goodbye is under way — so the renewals go on, and the next miss asks again.
    */
-  private hostLost(line: PhoneLine, lease: () => Promise<void>): void {
-    for (const [callId, held] of line.voiceLeases)
-      if (held === lease) line.session.runOf(callId)?.giveUp(this.noticeFor(line, 'outbound'));
+  private hostLost(line: PhoneLine, lease: () => Promise<void>): boolean {
+    const callId = [...line.voiceLeases].find(([, held]) => held === lease)?.[0];
+    const run = callId ? line.session.runOf(callId) : undefined;
+    return run?.giveUp(this.noticeFor(line, 'outbound')) ?? false;
   }
 
   private async dropLease(line: PhoneLine, callId: string): Promise<void> {

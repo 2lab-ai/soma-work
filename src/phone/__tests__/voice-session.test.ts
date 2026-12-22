@@ -790,20 +790,39 @@ describe('CallRun — the voice host is lost during the call', () => {
     expect(b.call.frames).toBe(before + 50);
   });
 
-  it('words still being transcribed neither hold nor cancel the hang-up', async () => {
+  it.each([
+    ['come back', (): void => undefined],
+    [
+      'fail',
+      (): void => {
+        throw new Error('speech-to-text answered 409');
+      },
+    ],
+  ])('words still being transcribed that %s after the loss change nothing', async (_name, outcome) => {
     let answer!: () => void;
     const gate = new Promise<void>((r) => {
       answer = r;
     });
-    const { run, clock, call, dialog } = talking({ sttGate: () => gate }, ['잠깐만요']);
+    const { run, clock, call, record, heard } = talking({ sttGate: () => gate.then(outcome) }, ['잠깐만요']);
     run.feedAudio(tone(400, 0.3));
     run.feedAudio(quiet(700)); // its transcription hangs on the lost host
+    expect(heard.count).toBe(1);
+    run.giveUp(notice);
+    answer(); // while the notice plays: the call is still up
+    await settleAll();
+    expect(call.hungUp).toBe(0);
+    expect(record.transcript.some((l) => l.role === 'peer')).toBe(false);
+    clock.advance(1_700);
+    expect(call.hungUp).toBe(1); // not cancelled by the late words
+  });
+
+  it('a transcription that never comes back does not hold the hang-up', async () => {
+    const { run, clock, call } = talking({ sttGate: () => new Promise<void>(() => undefined) });
+    run.feedAudio(tone(400, 0.3));
+    run.feedAudio(quiet(700));
     run.giveUp(notice);
     clock.advance(1_700);
     expect(call.hungUp).toBe(1);
-    answer();
-    await settleAll();
-    expect(dialog().sent).toEqual([]);
   });
 
   it('cuts a reply being spoken; with no notice made it only hangs up', async () => {
