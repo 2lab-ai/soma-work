@@ -13,6 +13,7 @@ import { MODEL_ALIASES, UserSettingsStore } from '../../user-settings-store';
 import {
   ALL_USERS_OPUS_ONCE_MARKER,
   ALL_USERS_OPUS_ONCE_SNAPSHOT,
+  ALL_USERS_OPUS_ONCE_TARGET,
   migrateAllUsersOpusOnce,
 } from '../migrate-all-users-opus-once';
 
@@ -34,8 +35,9 @@ afterEach(() => {
   fault.failSettingsWrite = false;
 });
 
-// The one-shot resolves `MODEL_ALIASES.opus` when it runs (Opus 5.6 since 2026-12-22).
-const TARGET = 'claude-opus-5-6[1m]';
+// The id the one-shot wrote when it ran (2026-09-28, the `opus` target then). Fixed: it does not follow the
+// floating `opus` alias, so a fresh data dir or a missing marker never moves stored defaults to a newer opus (#1687).
+const TARGET = 'claude-opus-5-5[1m]';
 
 function makeDataDir(): string {
   return path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'all-users-opus-')), 'data');
@@ -60,11 +62,29 @@ const POPULATION: Record<string, Record<string, unknown>> = {
 };
 
 describe('migrateAllUsersOpusOnce', () => {
-  it('targets the current `opus` alias (claude-opus-5-6[1m])', () => {
-    expect(MODEL_ALIASES.opus).toBe(TARGET);
+  it('writes the id it wrote when it ran (claude-opus-5-5[1m]), not the floating `opus` alias', () => {
+    expect(ALL_USERS_OPUS_ONCE_TARGET).toBe(TARGET);
+    expect(MODEL_ALIASES.opus).not.toBe(TARGET);
     const dataDir = makeDataDir();
     fs.mkdirSync(dataDir, { recursive: true });
     expect(migrateAllUsersOpusOnce({ dataDir }).target).toBe(TARGET);
+  });
+
+  it('moving MODEL_ALIASES.opus does not change what it writes', () => {
+    const floating = MODEL_ALIASES.opus;
+    MODEL_ALIASES.opus = 'claude-opus-4-8[1m]';
+    try {
+      const dataDir = makeDataDir();
+      writeSettings(dataDir, POPULATION);
+      const result = migrateAllUsersOpusOnce({ dataDir });
+      expect(result.target).toBe(TARGET);
+      const after = readSettings(dataDir);
+      for (const u of Object.keys(POPULATION)) expect(after[u]?.defaultModel).toBe(TARGET);
+      const marker = JSON.parse(fs.readFileSync(path.join(dataDir, ALL_USERS_OPUS_ONCE_MARKER), 'utf8'));
+      expect(marker.target).toBe(TARGET);
+    } finally {
+      MODEL_ALIASES.opus = floating;
+    }
   });
 
   it('rewrites EVERY user default (non-opus and missing included) and keeps other fields', () => {

@@ -1,9 +1,14 @@
 /**
  * 2026-09-28 one-time ALL-USER default-model rewrite to the latest opus.
  *
- * Operator instruction: every user's default model moves to `opus` ONCE
- * (`MODEL_ALIASES.opus` → `claude-opus-5-5[1m]`, the same id llmux maps its
- * `opus` alias to). This is deliberately a different animal from
+ * Operator instruction: every user's default model moves to `opus` ONCE —
+ * `claude-opus-5-5[1m]`, the `opus` target that day (the same id llmux mapped
+ * its `opus` alias to). The id is a fixed literal, {@link
+ * ALL_USERS_OPUS_ONCE_TARGET}: this one-shot is historical and must not follow
+ * the floating alias, or a fresh data dir / a missing marker would rewrite
+ * every stored default to whatever opus is newest then (#1687 — moving stored
+ * defaults to a newer opus is an owner decision). This is deliberately a
+ * different animal from
  * `force-migrate-opus-1m.ts`:
  *
  *   - that module is opus-family-only and TARGET-AWARE — it re-runs whenever
@@ -39,7 +44,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { atomicWriteJson } from '@soma/common/atomic-write';
 
-import { MODEL_ALIASES, type ModelId } from '../user-settings-store';
+import type { ModelId } from '../user-settings-store';
 
 /** Presence of this file (sibling of user-settings.json) = migration done. */
 export const ALL_USERS_OPUS_ONCE_MARKER = '.all-users-opus-once-2026-09-28.json';
@@ -50,6 +55,13 @@ export const ALL_USERS_OPUS_ONCE_MARKER = '.all-users-opus-once-2026-09-28.json'
  * original per-user choices are kept here for a manual revert.
  */
 export const ALL_USERS_OPUS_ONCE_SNAPSHOT = 'user-settings.pre-all-users-opus-2026-09-28.json';
+
+/**
+ * The id this one-shot wrote when it ran (2026-09-28: `MODEL_ALIASES.opus` then). Fixed — never the floating alias.
+ * Not OPUS_DEFAULT_MIGRATION_TARGET either: that one belongs to the opus-family migration and may move with an
+ * owner decision; this record of 2026-09-28 must not.
+ */
+export const ALL_USERS_OPUS_ONCE_TARGET: ModelId = 'claude-opus-5-5[1m]';
 
 export interface MigrateAllUsersOpusOnceParams {
   /** Directory holding `user-settings.json`; the marker is written here too. */
@@ -66,7 +78,7 @@ export interface MigrateAllUsersOpusOnceResult {
   migrated: number;
   /** User entries inspected. */
   total: number;
-  /** The id written — resolved from `MODEL_ALIASES.opus` at run time. */
+  /** The id written — {@link ALL_USERS_OPUS_ONCE_TARGET}. */
   target: ModelId;
 }
 
@@ -96,7 +108,7 @@ function readSettings(settingsFile: string): Record<string, Record<string, unkno
 }
 
 export function migrateAllUsersOpusOnce(params: MigrateAllUsersOpusOnceParams): MigrateAllUsersOpusOnceResult {
-  const target = MODEL_ALIASES.opus;
+  const target = ALL_USERS_OPUS_ONCE_TARGET;
   const now = params.now ?? (() => new Date());
   const settingsFile = path.join(params.dataDir, 'user-settings.json');
   const markerFile = path.join(params.dataDir, ALL_USERS_OPUS_ONCE_MARKER);

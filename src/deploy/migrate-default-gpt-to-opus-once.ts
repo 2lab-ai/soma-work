@@ -10,10 +10,16 @@
  * user created after the 2026-09-28 all-user opus rewrite has `gpt-5.6-sol`
  * saved whether they picked it or not.
  *
+ * The id written is a fixed literal, {@link DEFAULT_GPT_TO_OPUS_ONCE_TARGET} —
+ * `claude-opus-5-5[1m]`, `MODEL_ALIASES.opus` and DEFAULT_MODEL that day. This
+ * one-shot is historical and must not follow the floating alias, or a fresh
+ * data dir / a missing marker would write whatever opus is newest then (#1687 —
+ * moving stored defaults to a newer opus is an owner decision).
+ *
  * Scope — `user-settings.json` defaults only:
  *   - a saved `defaultModel` that is the previous default `gpt-5.6-sol`, or
  *     the retired `gpt-5.5` (`gpt5.5`, `[1m]`), in any spelling the store's
- *     coercion folds (trim + lowercase) → `MODEL_ALIASES.opus`;
+ *     coercion folds (trim + lowercase) → the target above;
  *   - every other saved value is kept byte-for-byte (`gpt-5.6-sol[1m]` is a
  *     different, deliberately chosen model and is kept too);
  *   - an entry with no `defaultModel` is left alone — it already reads the
@@ -40,7 +46,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { atomicWriteJson } from '@soma/common/atomic-write';
 
-import { MODEL_ALIASES, type ModelId } from '../user-settings-store';
+import type { ModelId } from '../user-settings-store';
 
 /** Presence of this file (sibling of user-settings.json) = migration done. */
 export const DEFAULT_GPT_TO_OPUS_ONCE_MARKER = '.default-gpt-to-opus-once-2026-11-19.json';
@@ -51,6 +57,12 @@ export const DEFAULT_GPT_TO_OPUS_ONCE_MARKER = '.default-gpt-to-opus-once-2026-1
  * original per-user choices are kept here for a manual revert.
  */
 export const DEFAULT_GPT_TO_OPUS_ONCE_SNAPSHOT = 'user-settings.pre-default-gpt-to-opus-2026-11-19.json';
+
+/**
+ * The id this one-shot wrote when it ran (2026-11-19: `MODEL_ALIASES.opus` and DEFAULT_MODEL then). Fixed — never the
+ * floating alias, and not OPUS_DEFAULT_MIGRATION_TARGET (the opus-family migration's, which an owner decision may move).
+ */
+export const DEFAULT_GPT_TO_OPUS_ONCE_TARGET: ModelId = 'claude-opus-5-5[1m]';
 
 /** The default model before 2026-11-19 (the `gpt` alias target). */
 const PREVIOUS_DEFAULT = 'gpt-5.6-sol';
@@ -81,7 +93,7 @@ export interface MigrateDefaultGptToOpusOnceResult {
   migrated: number;
   /** User entries inspected. */
   total: number;
-  /** The id written — resolved from `MODEL_ALIASES.opus` at run time. */
+  /** The id written — {@link DEFAULT_GPT_TO_OPUS_ONCE_TARGET}. */
   target: ModelId;
 }
 
@@ -113,7 +125,7 @@ function readSettings(settingsFile: string): Record<string, Record<string, unkno
 export function migrateDefaultGptToOpusOnce(
   params: MigrateDefaultGptToOpusOnceParams,
 ): MigrateDefaultGptToOpusOnceResult {
-  const target = MODEL_ALIASES.opus;
+  const target = DEFAULT_GPT_TO_OPUS_ONCE_TARGET;
   const now = params.now ?? (() => new Date());
   const settingsFile = path.join(params.dataDir, 'user-settings.json');
   const markerFile = path.join(params.dataDir, DEFAULT_GPT_TO_OPUS_ONCE_MARKER);
