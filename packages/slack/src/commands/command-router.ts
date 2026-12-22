@@ -2,7 +2,7 @@ import { Logger } from '@soma/common/logger';
 import { CommandParser } from '../command-parser';
 import { isSlashForbidden, SLASH_FORBIDDEN_MESSAGE } from '../z/capability';
 import { stripZPrefix } from '../z/normalize';
-import { parseTopic, translateToLegacy } from '../z/router';
+import { parseTopic, translateToCommand } from '../z/router';
 
 export interface CommandContext {
   user: string;
@@ -226,7 +226,7 @@ export class CommandRouter {
           return { handled: true };
         }
       }
-      ctx.text = translateToLegacy(zPrefixRemainder);
+      ctx.text = translateToCommand(zPrefixRemainder);
     }
 
     const routedText = ctx.text ?? originalText;
@@ -496,7 +496,7 @@ export class CommandRouter {
     if (!trimmed || CommandParser.parseInlineSessionDirectives(trimmed)) return null;
     const zPrefixRemainder = stripZPrefix(trimmed);
     if (zPrefixRemainder !== null && !zPrefixRemainder) return null;
-    const routedText = zPrefixRemainder !== null ? translateToLegacy(zPrefixRemainder) : trimmed;
+    const routedText = zPrefixRemainder !== null ? translateToCommand(zPrefixRemainder) : trimmed;
     if (!routedText || CommandParser.isNewCommand(routedText)) return null;
     return routedText;
   }
@@ -591,7 +591,7 @@ export class CommandRouter {
 
     const zPrefixRemainder = stripZPrefix(trimmed);
     if (zPrefixRemainder !== null && !zPrefixRemainder) return 'control'; // bare `/z` → help card
-    const routedText = zPrefixRemainder !== null ? translateToLegacy(zPrefixRemainder) : trimmed;
+    const routedText = zPrefixRemainder !== null ? translateToCommand(zPrefixRemainder) : trimmed;
     if (!routedText) return 'instruction';
 
     if (CommandParser.isNewCommand(routedText)) {

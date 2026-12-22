@@ -4755,7 +4755,6 @@ describe('turnId propagation into ToolEventContext (#664)', () => {
         beginTurn: vi.fn().mockResolvedValue(undefined),
         endTurn: vi.fn().mockResolvedValue(undefined),
         failTurn: vi.fn().mockResolvedValue(undefined),
-        isTurnSurfaceActive: vi.fn().mockReturnValue(false),
         appendText: vi.fn().mockResolvedValue(true),
         // Execute() calls these via updateRuntimeStatus/panel paths even
         // when we only care about the tool-event closure — no-ops keep us
@@ -5451,7 +5450,6 @@ describe('stream-executor — epoch guard wiring (issue #688)', () => {
         beginTurn: vi.fn().mockResolvedValue(undefined),
         endTurn: vi.fn().mockResolvedValue(undefined),
         failTurn: vi.fn().mockResolvedValue(undefined),
-        isTurnSurfaceActive: vi.fn().mockReturnValue(false),
         appendText: vi.fn().mockResolvedValue(true),
         setStatus: vi.fn().mockResolvedValue(undefined),
         updatePanel: vi.fn().mockResolvedValue(undefined),
@@ -5656,7 +5654,7 @@ describe('stream-executor — epoch guard wiring (issue #688)', () => {
 });
 
 // ---------------------------------------------------------------------------
-// #667 P5 — Completion snapshot + exclusion contract
+// #667 — Completion snapshot + exclusion contract
 //
 // The success path in `execute()`:
 //   1. builds a `completionEvent` closure on TurnContext (`buildCompletionEvent`)
@@ -5671,7 +5669,7 @@ describe('stream-executor — epoch guard wiring (issue #688)', () => {
 // and the Exception-path contract. Full `execute()` integration remains
 // covered by the wider suite above; here we isolate the exclusion gate.
 // ---------------------------------------------------------------------------
-describe('StreamExecutor — P5 completion snapshot + exclusion (#667)', () => {
+describe('StreamExecutor — completion snapshot + exclusion (#667)', () => {
   afterEach(() => {
     vi.clearAllMocks();
   });
@@ -5769,7 +5767,7 @@ describe('StreamExecutor — P5 completion snapshot + exclusion (#667)', () => {
 });
 
 // ---------------------------------------------------------------------------
-// Issue #720 — P5 B5 race fix (Promise snapshot + resolver + decoupling)
+// Issue #720 — B5 race fix (Promise snapshot + resolver + decoupling)
 //
 // Root cause from PR #711: `completionEventSnapshot` was assigned inside a
 // fire-and-forget `enrichAndNotify()` chain gated by `if (this.deps.turnNotifier)`.
@@ -5787,7 +5785,7 @@ describe('StreamExecutor — P5 completion snapshot + exclusion (#667)', () => {
 //      is missing (harness / tests / misconfigured DI).
 // ---------------------------------------------------------------------------
 
-describe('StreamExecutor — P5 B5 race (issue #720)', () => {
+describe('StreamExecutor — B5 race (issue #720)', () => {
   afterEach(() => {
     vi.clearAllMocks();
     vi.useRealTimers();

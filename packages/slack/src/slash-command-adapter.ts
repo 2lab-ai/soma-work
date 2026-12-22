@@ -41,9 +41,6 @@ export class SlashCommandAdapter {
    * See:
    *  - `src/slack/z/capability.ts` `SLASH_FORBIDDEN` — the authoritative list
    *    of topics/verbs the slash path rejects with `SLASH_FORBIDDEN_MESSAGE`.
-   *  - `src/slack/event-router.ts` `blockedLegacyCommand()` — the
-   *    `SOMA_ENABLE_LEGACY_SLASH=true` rollback path, which also defers to
-   *    `isSlashForbidden()` so the blocked set stays in sync.
    *
    * If a future command needs a real thread_ts, it MUST also be added to
    * `SLASH_FORBIDDEN`, or routed via `@bot /z <topic>` / DM instead of slash.

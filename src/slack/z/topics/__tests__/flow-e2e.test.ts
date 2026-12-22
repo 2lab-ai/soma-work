@@ -1,5 +1,5 @@
 /**
- * `/z` Block Kit flow — end-to-end wiring tests (Phase 2, #507).
+ * `/z` Block Kit flow — end-to-end wiring tests (current Block Kit).
  *
  * Validates the full three-step lifecycle:
  *
@@ -16,6 +16,13 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('../../../../user-skill-store', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../../user-skill-store')>()),
+  listUserSkills: vi.fn(() => []),
+}));
+
+import { listUserSkills } from '../../../../user-skill-store';
 import { ZSettingsActionHandler } from '../../../actions/z-settings-actions';
 import { buildHelpCard } from '../../ui-builder';
 import { buildDefaultTopicRegistry } from '../index';
@@ -54,7 +61,7 @@ describe('/z Block Kit flow — help card → nav → set', () => {
     const ids = actionIdsIn(blocks);
     // Every id must be a nav button.
     for (const id of ids) expect(id.startsWith('z_help_nav_')).toBe(true);
-    // Spot-check — all Phase 2 topic ids must have a corresponding nav button
+    // Spot-check — all current topic ids must have a corresponding nav button
     // (since the default card includes them).
     const registry = buildDefaultTopicRegistry();
     for (const topic of registry.topics()) {
@@ -108,7 +115,34 @@ describe('/z Block Kit flow — help card → nav → set', () => {
     expect(client.chat.delete).toHaveBeenCalledWith({ channel: 'D1', ts: '111.1' });
   });
 
-  it('unknown topic nav surfaces a visible Phase 3 notice (no silent fallback)', async () => {
+  it.each(['skill', 'skills'])('Help → %s renders the requester’s personal skill list', async (topic) => {
+    vi.mocked(listUserSkills).mockReturnValueOnce([{ name: 'deploy', description: 'dev 배포', isSingleFile: true }]);
+    const handler = new ZSettingsActionHandler({ registry: buildDefaultTopicRegistry() });
+    const client = makeClient();
+
+    await handler.handleHelpNav(buildDmActionBody(`z_help_nav_${topic}`, 'U_ASKER'), client);
+
+    expect(listUserSkills).toHaveBeenCalledWith('U_ASKER');
+    expect(client.chat.update).toHaveBeenCalledTimes(1);
+    const payload = client.chat.update.mock.calls[0][0];
+    expect(payload.text).toContain('Personal Skills (1)');
+    expect(JSON.stringify(payload.blocks)).toContain('deploy');
+    expect(payload.text).not.toContain('Phase');
+    expect(payload.text).not.toContain('텍스트 명령');
+  });
+
+  it('Help → skill with no personal skill says how to make one', async () => {
+    const handler = new ZSettingsActionHandler({ registry: buildDefaultTopicRegistry() });
+    const client = makeClient();
+
+    await handler.handleHelpNav(buildDmActionBody('z_help_nav_skill'), client);
+
+    const payload = client.chat.update.mock.calls[0][0];
+    expect(payload.text).toContain('MANAGE_SKILL');
+    expect(payload.text).not.toContain('Phase');
+  });
+
+  it('unknown topic nav surfaces the current text-command fallback', async () => {
     const registry = buildDefaultTopicRegistry();
     const handler = new ZSettingsActionHandler({ registry });
     const client = makeClient();
@@ -120,7 +154,7 @@ describe('/z Block Kit flow — help card → nav → set', () => {
     // fallback" invariant (MASTER-SPEC §10) holds.
     expect(client.chat.update).toHaveBeenCalledTimes(1);
     const payload = client.chat.update.mock.calls[0][0];
-    expect(payload.text).toContain('Phase 3');
+    expect(payload.text).toContain('텍스트 명령');
     expect(payload.text).toContain('doesnotexist');
   });
 });

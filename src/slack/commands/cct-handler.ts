@@ -32,11 +32,10 @@ export class CctHandler implements CommandHandler {
 
     const action = CommandParser.parseCctCommand(text);
     const tm = getTokenManager();
-    // Z3 runtime fence (PR-B phase1): `cct set <name>` / `cct usage <name>`
-    // / `cct next` may not target api_key slots — those are store-only in
-    // PR-B and their name must not appear in the matching set nor in the
-    // "Available slots:" hint. Follow-up issue wires ANTHROPIC_API_KEY
-    // spawn isolation and will remove the filter.
+    // Runtime fence: `cct set <name>` / `cct usage <name>` / `cct next` may
+    // not target api_key slots — those are store-only and their names must not
+    // appear in the matching set or the "Available slots:" hint. Follow-up
+    // isolation work owns the filter until those slots become selectable.
     const tokens = tm.listRuntimeSelectableTokens();
 
     // #803 — non-admin users may now run `cct status` (the default) so

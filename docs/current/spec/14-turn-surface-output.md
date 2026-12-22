@@ -1,10 +1,10 @@
 # 14 — Turn Surface Output (user-visible surface)
 
 How soma-work turns a user's input into the Slack surface the user actually
-sees. The history: responses were originally a flat **chat-interface** stream;
-they were later restructured into **5 distinct block sections (B1–B5)** owned by
-a single per-turn writer. This document is the single reference for that surface
-and the baseline for modernizing it with Slack's agent/AI-app Block Kit blocks.
+sees. The current turn surface is a single writer: `ThreadPanel` delegates to
+`TurnSurface`, which owns streaming, task updates, choices, status and completion
+output. Transport failures use explicit text/card fallbacks; the current behavior is
+not selected by a rollout variable.
 
 ## Overview
 
@@ -13,7 +13,7 @@ user message
    │
    ▼
 StreamProcessor / StreamExecutor  ──drives──▶  ThreadPanel (facade)
-                                                   │ PHASE>=1
+                                                   │ current turn surface
                                                    ▼
                                               TurnSurface  (single writer per turn)
                                                    │ emits
@@ -27,9 +27,10 @@ StreamProcessor / StreamExecutor  ──drives──▶  ThreadPanel (facade)
 - `TurnSurface` — `packages/slack/src/turn-surface.ts`. Single-writer for one
   turn. `begin() → chat.startStream`, `appendText() → chat.appendStream`,
   `end()/fail() → chat.stopStream`. Owns `turnId` (`turn-surface.ts:54`).
-- `ThreadPanel` — `packages/slack/src/thread-panel.ts`. Facade. At PHASE>=1
-  delegates to `TurnSurface`; at PHASE=0 the legacy path streams via
-  `context.say` (`thread-panel.ts:158`).
+- `ThreadPanel` — `packages/slack/src/thread-panel.ts`. Facade for the current
+  per-turn surface. It delegates streaming and structured choices to
+  `TurnSurface`; if Slack rejects a stream write, callers use `context.say` or
+  the command-choice fallback.
 - `turnId` — generated in `stream-executor.ts:789`
   (`${sessionKey}:${requestStartedAt}:${randomUUID()}`), stable per turn,
   threaded through `TurnSurface` and the B5 path.
@@ -47,8 +48,8 @@ task lists (see `docs/misc/reference/slack-block-kit.md` §1.1; the model is
 steered toward Slack-renderable markdown by the "Slack Output Formatting" block
 in `src/prompt/common.prompt`, issue #1043).
 
-On stream failure `appendText()` returns `false` — the explicit "fall back to
-legacy `context.say`" signal (`turn-surface.ts:355-366`).
+On stream failure `appendText()` returns `false` — the explicit text/card fallback
+signal (`turn-surface.ts:355-366`).
 
 ### B2 — Plan / task list
 The agent's TodoWrite state, rendered as a `plan` block containing `task_card`
@@ -71,8 +72,7 @@ The Slack agent-session lifecycle. `begin()` sets turn-owned loading intent thro
 `AssistantStatusManager`. `SlackApiHelper.setAssistantStatus` maps nonempty strings
 to `processing` and the empty string to `active`, using
 `WebClient.apiCall('agents.sessions.setStatus')`. `active` means ready for the next
-input, not a closed session. Clearing the legacy `assistant.threads.setStatus`
-loading string does not clear this lifecycle.
+input, not a closed session. Clearing the older `assistant.threads.setStatus` loading string does not clear this lifecycle.
 
 Execution status starts independently of `chat.startStream`. Live Slack QA showed
 that opening a stream resets the lifecycle to `active`. After startup succeeds
@@ -129,9 +129,9 @@ soma-work captures **no response feedback today**.
   `action_id` ≤255.
 - Interaction: ACK within 3s; `block_id` must be regenerated on `chat.update`;
   `button.disabled` is unsupported.
-- Newer interactive blocks are not documented as supported inside legacy
-  message **attachments** — feedback affordances must ride **top-level**
-  message `blocks`, not `attachments[].blocks`.
+- Newer interactive blocks are not documented as supported inside message
+  attachments — feedback affordances must ride **top-level** message `blocks`,
+  not `attachments[].blocks`.
 
 ## Modernization plan (tracked by the surface-feedback epic)
 

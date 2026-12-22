@@ -48,7 +48,7 @@ interface Harness {
   log: WorkLogInput[];
 }
 
-/** PHASE>=1 production shape: an open B1 turn stream plus the legacy `say`. */
+/** Production shape: an open B1 turn stream plus the legacy `say`. */
 function harness(logVerbosity: number, opts: { stream?: boolean } = {}): Harness {
   const say = vi.fn().mockResolvedValue({ ts: 'm' });
   const appendText = vi.fn().mockResolvedValue(true);
@@ -64,9 +64,7 @@ function harness(logVerbosity: number, opts: { stream?: boolean } = {}): Harness
     workLog: (entry) => {
       log.push(entry);
     },
-    ...(opts.stream === false
-      ? {}
-      : { turnId: 'C1:T1:turn-1', threadPanel: { isTurnSurfaceActive: () => true, appendText } }),
+    ...(opts.stream === false ? {} : { turnId: 'C1:T1:turn-1', threadPanel: { appendText } }),
   };
   return { context, say, appendText, log };
 }
@@ -104,7 +102,7 @@ describe('minimal verbosity — narration goes to the work log, Slack gets the f
     }
   });
 
-  it('legacy say path (PHASE=0): exactly one post, the final text', async () => {
+  it('text fallback say path: exactly one post, the final text', async () => {
     const h = harness(LOG_MINIMAL, { stream: false });
 
     await run(h, toolTurn());

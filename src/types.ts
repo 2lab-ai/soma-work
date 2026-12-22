@@ -167,11 +167,9 @@ export interface ActionPanelState {
   disabled?: boolean;
   waitingForChoice?: boolean;
   choiceBlocks?: any[];
-  /**
-   * P3 (PHASE>=3) — pending B3 choice lifecycle record. Authoritative session
-   * state for an outstanding user-choice question. Survives turn end and
-   * restart (persisted via session-registry). See docs/archive/features/slack-ui/phase3.md.
-   */
+  /** Pending B3 choice lifecycle record. Authoritative session state for an
+   * outstanding user-choice question. Survives turn end and restart via the
+   * session registry. */
   pendingChoice?: {
     turnId: string;
     kind: 'single' | 'multi';

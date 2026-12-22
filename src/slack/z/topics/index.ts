@@ -1,5 +1,5 @@
 /**
- * `/z` topic registry wiring — Phase 2 (#507).
+ * `/z` topic registry wiring.
  *
  * Single entry point that instantiates every `ZTopicBinding` produced by
  * the per-topic modules and registers them into a `ZTopicRegistry`.
@@ -28,7 +28,7 @@ import { createUsageTopicBinding } from './usage-topic';
 import { createVerbosityTopicBinding } from './verbosity-topic';
 
 /**
- * Register every Phase 2 topic binding into the given registry.
+ * Register every current topic binding into the given registry.
  *
  * Order is alphabetical (by topic id) and does not affect behaviour —
  * `ZTopicRegistry` stores one binding per topic name.

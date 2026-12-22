@@ -5,6 +5,7 @@ import { Logger } from '../../logger';
 import { isSafePathSegment } from '../../path-utils';
 import { listUserSkills } from '../../user-skill-store';
 import type { CommandContext, CommandHandler, CommandResult } from './types';
+import { buildUserSkillListBlocks } from './user-skills-list-handler';
 
 /**
  * Handles user personal skill management commands:
@@ -15,14 +16,19 @@ export class SkillsHandler implements CommandHandler {
   private logger = new Logger('SkillsHandler');
 
   canHandle(text: string): boolean {
-    return /^\/?skills?\s+(list|download)/i.test(text.trim());
+    return /^\/?skills?(?:\s+(list|download))?$/i.test(text.trim());
   }
 
   async execute(ctx: CommandContext): Promise<CommandResult> {
     const { text } = ctx;
     const trimmed = text.trim().toLowerCase().replace(/^\//, '');
 
-    if (trimmed.startsWith('skills list') || trimmed.startsWith('skill list')) {
+    if (
+      trimmed === 'skills' ||
+      trimmed === 'skill' ||
+      trimmed.startsWith('skills list') ||
+      trimmed.startsWith('skill list')
+    ) {
       return this.handleList(ctx);
     }
     if (trimmed.startsWith('skills download') || trimmed.startsWith('skill download')) {
@@ -34,9 +40,9 @@ export class SkillsHandler implements CommandHandler {
 
   private async handleList(ctx: CommandContext): Promise<CommandResult> {
     const { user, say, threadTs } = ctx;
-    const skills = listUserSkills(user);
+    const built = buildUserSkillListBlocks(user);
 
-    if (skills.length === 0) {
+    if (!built) {
       await say({
         text: '📭 No personal skills found. Use `MANAGE_SKILL` command to create one.',
         thread_ts: threadTs,
@@ -44,13 +50,10 @@ export class SkillsHandler implements CommandHandler {
       return { handled: true };
     }
 
-    const list = skills
-      .map((s, i) => `${i + 1}. \`$user:${s.name}\` — ${s.description || '(no description)'}`)
-      .join('\n');
-
     await say({
-      text: `🎯 *Your Personal Skills* (${skills.length})\n\n${list}\n\nInvoke with \`$user:skill-name\` or manage with \`MANAGE_SKILL\` command.`,
+      text: built.fallback,
       thread_ts: threadTs,
+      blocks: built.blocks,
     });
     return { handled: true };
   }

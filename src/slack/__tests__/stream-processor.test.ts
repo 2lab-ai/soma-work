@@ -669,7 +669,7 @@ describe('StreamProcessor', () => {
   // -------------------------------------------------------------------------
   // Issue #525 P1 — B1 per-turn stream routing contract
   //
-  // Verifies the PHASE>=1 path through `sayWithBlockKit`: when a turnId +
+  // Verifies the current-stream path through `sayWithBlockKit`: when a turnId +
   // active ThreadPanel façade are present, assistant text is routed to
   // `threadPanel.appendText()` instead of `context.say`. The graceful-fallback
   // contract (appendText returning `false` → legacy `context.say`) is the
@@ -680,7 +680,6 @@ describe('StreamProcessor', () => {
     it('routes narrative text to threadPanel.appendText when the façade is active', async () => {
       const appendText = vi.fn().mockResolvedValue(true);
       const threadPanel = {
-        isTurnSurfaceActive: () => true,
         appendText,
       };
       const context: StreamContext = {
@@ -709,7 +708,6 @@ describe('StreamProcessor', () => {
       // signal for "fall through to legacy Block Kit".
       const appendText = vi.fn().mockResolvedValue(false);
       const threadPanel = {
-        isTurnSurfaceActive: () => true,
         appendText,
       };
       const context: StreamContext = {
@@ -737,12 +735,9 @@ describe('StreamProcessor', () => {
       );
     });
 
-    it('takes the legacy path when the façade reports inactive (PHASE=0)', async () => {
-      const appendText = vi.fn();
-      const threadPanel = {
-        isTurnSurfaceActive: () => false,
-        appendText,
-      };
+    it('uses the current surface when a turn context exists', async () => {
+      const appendText = vi.fn().mockResolvedValue(true);
+      const threadPanel = { appendText };
       const context: StreamContext = {
         ...mockContext,
         turnId: 'C123:thread_ts:1',
@@ -758,33 +753,20 @@ describe('StreamProcessor', () => {
       const processor = new AgentStreamProcessor();
       await processor.process(createMockStream(messages) as any, context, abortController.signal);
 
-      // Façade short-circuits at the `isTurnSurfaceActive()` guard.
-      expect(appendText).not.toHaveBeenCalled();
-      expect(mockSay).toHaveBeenCalled();
+      // The current surface receives the final text directly — and only there (single writer).
+      expect(appendText).toHaveBeenCalledWith('C123:thread_ts:1', 'legacy reply');
+      expect(mockSay).not.toHaveBeenCalled();
     });
   });
 
   // -------------------------------------------------------------------------
-  // Issue #525 P1 — handleToolUseMessage / handleThinkingContent PHASE guards
-  //
-  // Under PHASE>=1 the consolidated B1 stream is the single writer. The
-  // legacy in-function `context.say` calls (RPG skill banner, tool-call
-  // block, thinking quote) MUST be suppressed so the surface stays single.
-  // A regression here reintroduces exactly the duplicate-banner noise
-  // Issue #525 set out to eliminate, and there's no downstream signal to
-  // catch it — hence explicit coverage.
-  // -------------------------------------------------------------------------
-
-  describe('Issue #525 P1 — PHASE>=1 legacy-write suppression', () => {
-    function phase1Context(): StreamContext {
-      const threadPanel = {
-        isTurnSurfaceActive: () => true,
-        appendText: vi.fn().mockResolvedValue(true),
-      };
+  describe('current per-turn output suppression', () => {
+    function currentSurfaceContext(): StreamContext {
+      const threadPanel = { appendText: vi.fn().mockResolvedValue(true) };
       return { ...mockContext, turnId: 'C123:thread_ts:1', threadPanel };
     }
 
-    it('suppresses the RPG skill banner under PHASE>=1', async () => {
+    it('suppresses the RPG skill banner on the current surface', async () => {
       const messages = [
         {
           type: 'assistant',
@@ -802,14 +784,14 @@ describe('StreamProcessor', () => {
       ];
 
       const processor = new AgentStreamProcessor();
-      await processor.process(createMockStream(messages) as any, phase1Context(), abortController.signal);
+      await processor.process(createMockStream(messages) as any, currentSurfaceContext(), abortController.signal);
 
-      // Banner + tool-call block both silenced. PHASE=0 equivalent is already
+      // Banner + tool-call block both silenced. Text-fallback equivalent is already
       // covered by the existing `process tool use` test above.
       expect(mockSay).not.toHaveBeenCalled();
     });
 
-    it('suppresses the compact tool-call block under PHASE>=1', async () => {
+    it('suppresses the compact tool-call block on the current surface', async () => {
       const messages = [
         {
           type: 'assistant',
@@ -827,12 +809,12 @@ describe('StreamProcessor', () => {
       ];
       // Default logVerbosity (LOG_DETAIL) → tool-call render mode = compact.
       const processor = new AgentStreamProcessor();
-      await processor.process(createMockStream(messages) as any, phase1Context(), abortController.signal);
+      await processor.process(createMockStream(messages) as any, currentSurfaceContext(), abortController.signal);
 
       expect(mockSay).not.toHaveBeenCalled();
     });
 
-    it('suppresses the thinking quote-block under PHASE>=1', async () => {
+    it('suppresses the thinking quote-block on the current surface', async () => {
       const messages = [
         {
           type: 'assistant',
@@ -844,7 +826,7 @@ describe('StreamProcessor', () => {
           },
         },
       ];
-      const context = phase1Context();
+      const context = currentSurfaceContext();
       const processor = new AgentStreamProcessor();
       await processor.process(createMockStream(messages) as any, context, abortController.signal);
 

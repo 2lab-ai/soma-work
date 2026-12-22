@@ -62,7 +62,7 @@ These are not the default starting point for current implementation work. Use th
 | Slash commands | [archive/features/slash-commands/](./features/slash-commands/) |
 | Slack API helper hot path | [archive/features/slack-api-helper-hotpath/](./features/slack-api-helper-hotpath/) |
 | Slack MCP cross-thread | [archive/features/slack-mcp-cross-thread/](./features/slack-mcp-cross-thread/) |
-| Slack UI phase docs | [archive/features/slack-ui/](./features/slack-ui/) |
+| Slack UI current-surface cleanup | Current implementation removed the old phase rollout documents and selectors; see the cleanup diff and tests |
 | Turn summary lifecycle | [archive/features/turn-summary-lifecycle/](./features/turn-summary-lifecycle/) |
 | Turn notification | [archive/features/turn-notification/](./features/turn-notification/) |
 

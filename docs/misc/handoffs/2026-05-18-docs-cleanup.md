@@ -51,12 +51,7 @@ Applied in the follow-up cleanup pass:
 
 ```text
 source path | destination path | reason | evidence line
-docs/slack-ui-phase0.md | docs/archive/features/slack-ui/phase0.md | historical Phase 0 harness for the completed Slack UI phase chain | docs/archive/features/slack-ui/phase1.md:4 says Phase 0 proved the runtime before Phase 1
-docs/slack-ui-phase1.md | docs/archive/features/slack-ui/phase1.md | historical Phase 1 migration doc | docs/archive/features/slack-ui/phase1.md:17 marks B1 as migrated
-docs/slack-ui-phase2.md | docs/archive/features/slack-ui/phase2.md | historical Phase 2 migration doc | docs/archive/features/slack-ui/phase2.md:17-18 mark B1/B2 absorbed/migrated
-docs/slack-ui-phase3.md | docs/archive/features/slack-ui/phase3.md | historical Phase 3 migration doc | docs/archive/features/slack-ui/phase3.md:5-9 says Phase 2 PR #664 preceded Phase 3
-docs/slack-ui-phase4.md | docs/archive/features/slack-ui/phase4.md | historical Phase 4 migration doc | docs/archive/features/slack-ui/phase5.md:4-8 says Phase 4 Part 2 PR #700 preceded Phase 5 completion
-docs/slack-ui-phase5.md | docs/archive/features/slack-ui/phase5.md | historical final phase doc | docs/archive/features/slack-ui/phase5.md:6-8 says Phase 5 completes 5-block-per-turn convergence
+The former Slack UI phase documents were removed during the current-surface cleanup; the historical move manifest above is retained as an audit record.
 docs/PLANS/617-compact-tracking-plan.md | docs/archive/plans/617-compact-tracking-plan.md | historical plan, not an active execution entrypoint | handoff recommendation listed it as likely archive/plans candidate after status review
 docs/project-gardening/ | docs/archive/features/project-gardening/ | completed docs cleanup feature | docs/archive/features/project-gardening/trace.md:10-19 marks all scenarios Done
 docs/ghost-session-fix/ | docs/archive/features/ghost-session-fix/ | completed feature trace | docs/archive/features/ghost-session-fix/trace.md:167-172 marks all scenarios Complete and verified

@@ -356,10 +356,10 @@ describe('SlackBlockKitChannel — Rich Turn Notification', () => {
   });
 
   // -------------------------------------------------------------------------
-  // #667 P5 side-fix — non-empty fallback text on postMessage
+  // #667 side-fix — non-empty fallback text on postMessage
   // Slack rejects empty text when blocks are present (silent drop or retry).
   // -------------------------------------------------------------------------
-  describe('fallback text (#667 P5 side-fix)', () => {
+  describe('fallback text (#667 side-fix)', () => {
     it('passes a non-empty text fallback derived from sessionTitle when present', async () => {
       const api = createMockSlackApi();
       const channel = new SlackBlockKitChannel(api);

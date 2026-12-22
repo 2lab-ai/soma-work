@@ -36,8 +36,7 @@ import { TurnRenderDebouncer } from './turn-render-debouncer';
  *   stream closes cleanly before the new one opens. This protects against
  *   rapid user re-submissions and orphaned stream handles.
  *
- * See: docs/archive/features/slack-ui/phase1.md, docs/archive/features/slack-ui/phase0.md §Streaming mode
- * invariant, issue #525 §5.1.
+ * See: issue #525 §5.1 for the stream invariant.
  */
 
 // ---------------------------------------------------------------------------
@@ -56,7 +55,7 @@ export interface TurnContext {
    * user-initiated, the user's first message in the thread. Omit (undefined)
    * only when legitimately posting into DM root — `chat.startStream` treats
    * missing `thread_ts` as "open a new DM stream", which is the intended
-   * fallback for phase-0 harness runs.
+   * test fallback when no thread anchor is available.
    */
   readonly threadTs?: string;
   /** Session key (`${channelId}:${threadRootTs ?? threadTs}`). */
@@ -68,8 +67,8 @@ export interface TurnContext {
    * streaming with `missing_recipient_team_id` when this is absent (the API
    * requires both `recipient_user_id` AND `recipient_team_id` for
    * non-assistant-thread streams). Source: the originating message event
-   * (`event.user`). Optional only so unit tests / pre-P1 paths can omit it
-   * — production turns built by stream-executor MUST set it.
+   * (`event.user`). Optional only so unit tests can omit it — production turns
+   * built by stream-executor MUST set it.
    */
   readonly recipientUserId?: string;
   /**
@@ -85,7 +84,7 @@ export interface TurnContext {
    * end()/fail() pass it as `expectedEpoch` to `clearStatus` so a stale
    * close from a superseded turn cannot wipe the spinner set by the
    * newer turn on the same (channel, threadTs). begin() allocates an epoch
-   * for legacy callers that omit it, and scopes the initial setter too.
+   * for optional callers that omit it, and scopes the initial setter too.
    */
   readonly statusEpoch?: number;
   /**
@@ -99,19 +98,7 @@ export interface TurnContext {
    * the completion card goes out as its own message.
    */
   readonly noStream?: boolean;
-  /**
-   * P5 snapshot accessor for the B5 `WorkflowComplete` marker.
-   *
-   * Returns the **same Promise** on every invocation — a `snapshotPromise`
-   * built once by `stream-executor` alongside the matching `resolveSnapshot`.
-   * The success path resolves with the enriched `TurnCompletionEvent`; the
-   * `.catch` rail (and every non-complete path) resolves with `undefined`
-   * so `end()` posts nothing.
-   *
-   * MUST be awaited — a sync read races `stopStream` vs enrichment HTTP and
-   * silently drops B5 (issue #720). See `docs/archive/features/slack-ui/phase5.md` §"Race
-   * fix (#720)" for the full rationale.
-   */
+  /** Final completion event accessor. It is awaited before the stream closes. */
   readonly buildCompletionEvent?: () => Promise<TurnCompletionEvent | undefined>;
 }
 
@@ -123,11 +110,9 @@ export type TurnAddress = Omit<TurnContext, 'turnId'>;
 
 /**
  * Reason handed to `end()` for observability only — not a business signal.
- * P1 wires exactly two values from stream-executor: `'completed'` (success path,
- * finally block) and `'aborted'` (catch path, non-error abort). Supersede goes
- * through `fail()` with `new Error('superseded')` rather than `end()`, so
- * 'superseded' is an Error message — not a TurnEndReason value. Later phases
- * will widen this union if they wire additional reasons.
+ * `stream-executor` supplies `'completed'`, `'aborted'`, and
+ * `'user-interrupted'`. Supersede goes through `fail()` with
+ * `new Error('superseded')` rather than `end()`.
  */
 export type TurnEndReason = 'completed' | 'aborted' | 'user-interrupted';
 
@@ -201,16 +186,9 @@ interface TurnState {
    * state" — the planTs message looks like the bot is still working forever.
    */
   latestTodos?: Todo[];
-  /**
-   * P3 single-choice ts. Set by askUser() on successful post. NON-AUTHORITATIVE
-   * (the source of truth is session.actionPanel.pendingChoice.choiceTs, written
-   * by ThreadPanel). Here purely for per-turn debug/observability.
-   */
+  /** Per-turn single-choice ts for observability; session state is authoritative. */
   choiceTs?: string;
-  /**
-   * P3 multi-choice form ts list. Populated by askUserForm() per chunk.
-   * Same observability-only semantics as choiceTs.
-   */
+  /** Per-turn multi-choice ts list for observability. */
   formTsList: string[];
   startedAt: number;
   /** Monotonic counter of appended chunks (debug/observability). */
@@ -220,7 +198,7 @@ interface TurnState {
   /**
    * U10a — set once Slack has EXPLICITLY rejected a native task/plan chunk
    * payload on this stream (`invalid_blocks`, unknown chunk type, …). From
-   * then on `renderTasksNow` takes the legacy B2 plan-message path for the
+   * then on `renderTasksNow` takes the current B2 plan-message fallback for the
    * rest of the turn. Deliberately sticky: re-probing a surface Slack already
    * refused would burn a Slack call per render and re-lose the same tasks.
    *
@@ -321,9 +299,8 @@ const CLOSED_TURN_MEMORY = 128;
 
 /**
  * Extract Slack error code (`streaming_mode_mismatch`, `channel_not_found`,
- * rate-limit, etc.) plus the message from whatever shape the SDK threw. The
- * rollout plan wants these distinguishable in logs — a bare `catch {}` erases
- * the very signal operators need.
+ * Error codes remain visible in logs; a bare `catch {}` would erase the
+ * signal operators need.
  */
 function describeSlackError(error: unknown): {
   code?: string;
@@ -341,22 +318,9 @@ function describeSlackError(error: unknown): {
 
 export interface TurnSurfaceDeps {
   slackApi: SlackApiHelper;
-  /**
-   * #689 P4 Part 2/2 — TurnSurface is the sole native-status writer at
-   * effective PHASE>=4. Optional so existing tests that construct
-   * `TurnSurface` without this dep keep working (legacy behaviour: no
-   * spinner writes even if PHASE=4 — ThreadSurface chip owns the UX).
-   */
+  /** Native status writer. Tests may omit it when status output is irrelevant. */
   assistantStatusManager?: AssistantStatusManager;
-  /**
-   * P5 B5 marker sink. Undefined → emit path no-ops (tests / PHASE<5).
-   *
-   * A32 — `buildCompletionBlocks` / `protectMessageTs` are OPTIONAL so older
-   * test doubles (bare `{ send }`) keep the legacy detached-card behaviour. A
-   * channel that exposes `buildCompletionBlocks` opts the turn into the
-   * consolidated close: the result blocks are appended to the streamed answer
-   * by `chat.stopStream` and no second message is posted.
-   */
+  /** Current completion sink. Tests may omit it when completion output is irrelevant. */
   slackBlockKitChannel?: {
     send(event: TurnCompletionEvent): Promise<void>;
     buildCompletionBlocks?(event: TurnCompletionEvent): {
@@ -366,10 +330,7 @@ export interface TurnSurfaceDeps {
     };
     protectMessageTs?(event: TurnCompletionEvent, messageTs: string): void;
   };
-  /**
-   * P5 capability gate. Passed as a closure (not a ThreadPanel ref) to break
-   * the circular import ThreadPanel → TurnSurface → ThreadPanel.
-   */
+  /** Completion capability supplied by the host. */
   isCompletionMarkerActive?: () => boolean;
 }
 
@@ -477,13 +438,7 @@ export class TurnSurface {
   // Public API (plan v2 §3.2)
   // -------------------------------------------------------------------------
 
-  /**
-   * Open a new turn. PHASE>=1 calls `chat.startStream`; PHASE=0 is a no-op
-   * (legacy path owns the stream through `context.say`).
-   *
-   * If a prior turn on the same sessionKey is still in-flight, it is
-   * superseded first so the previous stream closes cleanly.
-   */
+  /** Open a new turn and start its Slack stream. */
   async begin(ctx: TurnContext): Promise<void> {
     // Duplicate begin() on the same turnId is a contract violation from the
     // caller, but we defend so a stray call can't open a second Slack stream
@@ -562,7 +517,7 @@ export class TurnSurface {
       const client = this.deps.slackApi.getClient();
       // SDK typing bug: `ChatStartStreamArguments.thread_ts` is marked
       // required but the API accepts DM-root streams without it. Cast to
-      // `any` bridges the gap. See ui-test-handler.ts for the same pattern.
+      // `any` bridges the gap.
       //
       // `recipient_user_id` + `recipient_team_id` are REQUIRED for channel
       // and thread streaming (only assistant-thread streams may omit them,
@@ -645,22 +600,7 @@ export class TurnSurface {
     }
   }
 
-  /**
-   * Append a markdown_text chunk to the B1 stream. PHASE>=1 only.
-   *
-   * Returns `true` when the chunk was sent to Slack (happy path). Returns
-   * `false` when the chunk was NOT delivered — callers use this as the
-   * "fall back to legacy `context.say`" signal so a transient `startStream`
-   * failure doesn't silently eat the assistant's reply.
-   *
-   * Drops (returns `false`) when:
-   *   - PHASE<1 (caller should have taken the legacy path anyway)
-   *   - `text` is empty (Slack rejects empty chunks)
-   *   - no open stream for this turnId (e.g. startStream failed or still
-   *     in flight; chunk will land on the legacy surface instead)
-   *   - the turn is already closing (end()/fail() in flight)
-   *   - `chat.appendStream` itself raises (Slack error, network)
-   */
+  /** Append a markdown chunk to the active stream; false means the caller should use its fallback. */
   async appendText(turnId: string, text: string): Promise<boolean> {
     // Reject whitespace-only chunks (matches `handleTextMessage`'s own
     // `!text.trim()` guard at stream-processor.ts) so stray newlines /
@@ -745,9 +685,8 @@ export class TurnSurface {
    *      entry with streamTs=undefined so end/fail skip `stopStream`, and is
    *      NOT registered in `activeTurn` (never supersedes another turn).
    *
-   * Returns `true` when the render was scheduled (caller's "we owned the
-   * render" signal). Returns `false` when we fell through to the legacy path
-   * — PHASE<2, empty todos, or missing context.
+   * Returns `true` when the render is scheduled, or `false` when no turn state
+   * exists or Slack rejects the native task payload.
    */
   async renderTasks(turnId: string, todos: Todo[], ctx?: TurnAddress): Promise<boolean> {
     if (!todos || todos.length === 0) return false;
@@ -765,7 +704,7 @@ export class TurnSurface {
       }
       if (!ctx) {
         // Ad-hoc renderTasks call with no prior begin() and no context — we
-        // cannot address a Slack channel, so fall through to the legacy path.
+        // cannot address a Slack channel, so fall through to the text fallback path.
         this.logger.warn('renderTasks called without ctx and no existing turn', { turnId });
         return false;
       }
@@ -937,21 +876,7 @@ export class TurnSurface {
     }
   }
 
-  /**
-   * B3 (single choice) post — PHASE>=3. Posts a pre-built single-choice
-   * payload as a fresh `chat.postMessage`. Returns the message ts so the
-   * caller (ThreadPanel) can synchronously write it into session state.
-   *
-   * TurnSurface stays writer-only: it does NOT touch session state,
-   * pending-choice records, or permalinks. Those are ThreadPanel's job.
-   *
-   * PHASE<3: returns empty string (sentinel, caller falls back to legacy).
-   * Failure: throws (caller's try/catch handles rollback).
-   *
-   * `address` is required because the turn may have already ended by post
-   * time; `turnId` is observability-only (looked up in `this.turns` to
-   * stamp `state.choiceTs` on success; missing turnState is tolerated).
-   */
+  /** Post one pre-built single-choice payload. */
   async askUser(
     turnId: string,
     builtPayload: { blocks?: any[]; attachments?: any[] },
@@ -979,13 +904,7 @@ export class TurnSurface {
     return result.ts;
   }
 
-  /**
-   * B3 (multi-choice chunk) post — PHASE>=3. Posts ONE chunk of a multi-
-   * choice form. Caller (ThreadPanel) loops this per chunk.
-   *
-   * Returns the chunk's message ts. Throws on failure — caller rolls back
-   * posted chunks.
-   */
+  /** Post one multi-choice form chunk. */
   async askUserForm(
     turnId: string,
     builtPayload: { blocks?: any[]; attachments?: any[] },
@@ -1014,11 +933,7 @@ export class TurnSurface {
     return result.ts;
   }
 
-  /**
-   * B3 in-place resolve — PHASE>=3. Updates the single choice message with
-   * the "✅ 선택: …" completed blocks. Idempotent — swallow
-   * `message_not_found` (user or cleanup may have deleted the message).
-   */
+  /** Resolve a single-choice message in place. */
   async resolveChoice(
     channelId: string,
     choiceTs: string,
@@ -1082,11 +997,7 @@ export class TurnSurface {
     );
   }
 
-  /**
-   * Close the B1 stream for this turn (PHASE>=1). Idempotent: safe to call
-   * multiple times, and safe to call on a turn that never successfully
-   * opened a stream.
-   */
+  /** Close the B1 stream for this turn. Idempotent and safe when no stream opened. */
   async end(turnId: string, reason: TurnEndReason): Promise<TurnEndResult> {
     const state = this.turns.get(turnId);
     // Idempotent: already closing (another end()/fail() in flight) or already
@@ -1117,8 +1028,8 @@ export class TurnSurface {
     const b5Expected = reason === 'completed' && capActive && !!state.ctx.buildCompletionEvent && !!channel;
 
     // A32 — consolidate the completion card onto the streamed answer. Only
-    // when the channel exposes the pure block builder (older doubles / PHASE<5
-    // paths fall through to the legacy detached send below), and only with a
+    // when the channel exposes the pure block builder (older doubles fall
+    // through to the text fallback send below), and only with a
     // live stream to append to.
     const consolidate = b5Expected && typeof channel?.buildCompletionBlocks === 'function' && !!state.streamTs;
 
@@ -1259,8 +1170,8 @@ export class TurnSurface {
    * Defensive close on error. Always runs stopStream (if a stream exists)
    * and always clears turn state, even if Slack rejects the close call.
    *
-   * In P1 this does NOT post a B5 completion marker — the legacy
-   * TurnNotifier path owns failure notifications through PHASE=4.
+   * The TurnNotifier path owns failure notifications through the completion
+   * channel.
    */
   async fail(turnId: string, error: Error): Promise<void> {
     const state = this.turns.get(turnId);
@@ -1326,13 +1237,11 @@ export class TurnSurface {
    * Raw `chat.stopStream` with chunks-mode symmetry. Returns a discriminated
    * result so callers can log the Slack error code (`streaming_mode_mismatch`,
    * `channel_not_found`, rate limits, etc.) — operators need this to diagnose
-   * stream-close failures that the rollout plan (docs/archive/features/slack-ui/phase1.md
-   * §Monitoring) explicitly expects to track.
+   * stream-close failures that operators need to track.
    *
    * Chunks-mode symmetry: an empty chunks array closes without inserting a
-   * trailing marker, which would be a B5-responsibility leak (P5 scope).
-   * The `as any` bridges the same SDK typing gap documented on startStream
-   * in `begin()` above.
+   * trailing marker. The `as any` bridges the same SDK typing gap documented
+   * on startStream in `begin()` above.
    */
   private async stopStreamRaw(
     channelId: string,
@@ -1362,7 +1271,7 @@ export class TurnSurface {
    * Returns true when the card landed (so `end()` must NOT post a second,
    * detached one). On a Slack *refusal* of the appended blocks
    * (`invalid_blocks` / `streaming_mode_mismatch`) the stream is still closed
-   * plainly and `false` is returned so the legacy detached card is posted —
+   * plainly and `false` is returned so the text fallback card is posted —
    * the terminal card is never lost to a block-shape regression. Ambiguous
    * transport failures return true: the close may have been applied
    * server-side, and posting a duplicate card is the worse outcome. That rail
@@ -1478,23 +1387,19 @@ export class TurnSurface {
       const timeoutPromise = new Promise<undefined>((resolve) => {
         timeoutId = setTimeout(() => resolve(undefined), TIMEOUT_MS);
       });
-      // Log-and-swallow a late rejection from the builder (codex P2 —
-      // late-rejection hygiene): Promise.race settles on whichever side
-      // lands first; the loser's eventual rejection would surface as an
-      // unhandled rejection if we didn't attach a catch. We log a
-      // breadcrumb rather than silently swallowing — if enrichment is
-      // chronically failing but mostly winning the race, operators still
-      // see the signal instead of the B5 silently posting fine today
-      // until the timing shifts tomorrow.
+      // Log-and-swallow a late rejection from the builder: Promise.race settles
+      // on whichever side lands first; the loser's eventual rejection would
+      // otherwise surface as an unhandled rejection. Keep a warning breadcrumb
+      // so chronic enrichment failures remain visible.
       builderPromise.catch((err) => {
-        this.logger.warn('B5 builder late-rejection after race settled', {
+        this.logger.warn('completion builder late rejection after race settled', {
           turnId,
           error: (err as Error)?.message ?? String(err),
         });
       });
       evt = await Promise.race<TurnCompletionEvent | undefined>([builderPromise, timeoutPromise]);
     } catch (err) {
-      this.logger.warn('B5 buildCompletionEvent threw synchronously', {
+      this.logger.warn('completion builder threw synchronously', {
         turnId,
         error: (err as Error)?.message ?? String(err),
       });
@@ -1640,7 +1545,7 @@ export class TurnSurface {
    *
    * Returns `true` when the render is considered handled and the caller must
    * NOT post a B2 plan message; `false` only when Slack explicitly refused
-   * the chunk payload, which permanently flips this turn to the legacy plan
+   * the chunk payload, which permanently flips this turn to the current plan
    * surface (`state.nativeTasksUnsupported`).
    *
    * Failure policy — the two error classes are deliberately NOT symmetric:
@@ -1795,7 +1700,7 @@ export class TurnSurface {
       // That trades retryability for memory-leak prevention — but the trade
       // means an operator can ONLY chase the leaked stream via these fields.
       // Keep channel + streamTs + Slack error code in the warn payload so
-      // `streaming_mode_mismatch` (rollout monitor §3) stays diagnosable.
+      // `streaming_mode_mismatch` stays diagnosable.
       this.logger.warn('chat.stopStream failed', {
         turnId: state.ctx.turnId,
         channelId: state.ctx.channelId,

@@ -214,7 +214,9 @@ function createDeps(stream: () => AsyncIterable<any>) {
       attachChoice: vi.fn().mockResolvedValue(undefined),
       updatePanel: vi.fn().mockResolvedValue(undefined),
       setStatus: vi.fn().mockResolvedValue(undefined),
-      isTurnSurfaceActive: vi.fn().mockReturnValue(false),
+      // No stream opens (beginTurn is a stub), so the current surface refuses the
+      // chunk exactly as TurnSurface does and the reply takes the `say` fallback.
+      appendText: vi.fn().mockResolvedValue(false),
       isCompletionMarkerActive: vi.fn().mockReturnValue(false),
       beginTurn: vi.fn().mockResolvedValue(undefined),
       endTurn: vi.fn().mockResolvedValue(undefined),

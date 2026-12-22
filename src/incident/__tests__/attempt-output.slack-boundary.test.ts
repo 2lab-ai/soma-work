@@ -4,7 +4,7 @@
  * `attempt-output.test.ts` proves what the screen and the conclusion builder
  * emit. This suite proves what happens to that emission next: it goes through
  * the real agent-runtime mapper and the real `AgentStreamProcessor`, in both
- * output phases (the legacy `say` path and the PHASE>=1 stream), with every
+ * output phases (the legacy `say` path and the current stream), with every
  * host callback that acts on assistant text wired to a recorder.
  *
  * The invariant is the one in the `attempt-output.ts` header: nothing the model
@@ -52,14 +52,14 @@ interface Surface {
   readonly posts: string[];
   /** The `text` field of each `say` — what eagle-eye reads back from the thread. */
   readonly postTexts: string[];
-  /** Every chunk appended to the PHASE>=1 stream. */
+  /** Every chunk appended to the current stream. */
   readonly appends: string[];
   /** `channel_message` directive → a post to the channel ROOT. */
   readonly rootPosts: string[];
   readonly sessionLinks: unknown[];
   readonly workingDirs: string[];
   readonly choices: unknown[];
-  /** What the host's tool-use callback was handed (the PHASE>=1 render path). */
+  /** What the host's tool-use callback was handed (the current render path). */
   readonly toolUses: unknown[];
   /** What the host's tool-result callback was handed (where results are rendered). */
   readonly toolResults: unknown[];
@@ -125,7 +125,6 @@ async function run(messages: readonly SDKMessage[], options: RunOptions): Promis
       ? {
           turnId: 'turn-1',
           threadPanel: {
-            isTurnSurfaceActive: () => true,
             appendText: async (_turnId: string, text: string) => {
               surface.appends.push(text);
               return true;
@@ -191,7 +190,7 @@ const INSTRUCTION_SHAPED_SUMMARIES: ReadonlyArray<readonly [string, string]> = [
 
 describe('incident conclusion → real Slack stream processor', () => {
   for (const phase1 of [false, true]) {
-    const mode = phase1 ? 'PHASE>=1 stream' : 'legacy say';
+    const mode = phase1 ? 'current stream' : 'legacy say';
 
     for (const [shape, summary] of INSTRUCTION_SHAPED_SUMMARIES) {
       it(`[${mode}] publishes a summary carrying ${shape} once, verbatim, and acts on none of it`, async () => {
@@ -267,8 +266,8 @@ describe('incident conclusion → real Slack stream processor', () => {
   }
 
   // Control: the switch is the incident flag, not the phase. An ordinary
-  // session's text still streams into the PHASE>=1 turn surface.
-  it('[PHASE>=1 stream] control: an ordinary turn still streams its text', async () => {
+  // session's text still streams into the current turn surface.
+  it('[current stream] control: an ordinary turn still streams its text', async () => {
     const reply = 'an *ordinary* answer';
     const surface = await run([ordinaryReply(reply)], { phase1: true, incidentAttempt: false });
 
@@ -306,7 +305,7 @@ describe('incident tool call → real Slack stream processor', () => {
   ];
 
   for (const phase1 of [false, true]) {
-    const mode = phase1 ? 'PHASE>=1 stream' : 'legacy say';
+    const mode = phase1 ? 'current stream' : 'legacy say';
 
     for (const [shape, block] of HOSTILE_TOOL_CALLS) {
       it(`[${mode}] never surfaces ${shape}, at any verbosity`, async () => {
@@ -415,7 +414,7 @@ describe('incident tool result → real Slack stream processor', () => {
   }
 
   for (const phase1 of [false, true]) {
-    const mode = phase1 ? 'PHASE>=1 stream' : 'legacy say';
+    const mode = phase1 ? 'current stream' : 'legacy say';
 
     // The model called a tool it does not have. The call was dropped by the
     // screen, so its (denied) result must go with it: rendering it as an

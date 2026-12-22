@@ -622,7 +622,7 @@ describe('ChoiceMessageBuilder.buildMultiChoiceFormBlocks — hero "Submit All R
   });
 });
 
-describe('ChoiceMessageBuilder — P3 (PHASE>=3) turnId in button values', () => {
+describe('ChoiceMessageBuilder — turnId in button values', () => {
   it('buildUserChoiceBlocks embeds turnId in every option button value when provided', () => {
     const choice: UserChoice = {
       type: 'user_choice',

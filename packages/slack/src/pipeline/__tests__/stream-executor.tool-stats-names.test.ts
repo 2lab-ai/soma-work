@@ -130,7 +130,6 @@ function createDeps(streamFn: () => AsyncIterable<any>, overrides: Record<string
       beginTurn: vi.fn().mockResolvedValue(undefined),
       endTurn: vi.fn().mockResolvedValue({ snapshotResolved: true }),
       failTurn: vi.fn().mockResolvedValue(undefined),
-      isTurnSurfaceActive: vi.fn().mockReturnValue(true),
       appendText: vi.fn().mockResolvedValue(true),
       setStatus: vi.fn().mockResolvedValue(undefined),
       updatePanel: vi.fn().mockResolvedValue(undefined),

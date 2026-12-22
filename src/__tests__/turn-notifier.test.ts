@@ -125,9 +125,9 @@ describe('TurnNotifier', () => {
   });
 
   // -------------------------------------------------------------------------
-  // P5 (#667) — excludeChannelNames filter
+  // #667 — excludeChannelNames filter
   // -------------------------------------------------------------------------
-  describe('excludeChannelNames (#667 P5)', () => {
+  describe('excludeChannelNames (#667)', () => {
     function makeEvent() {
       return {
         category: 'WorkflowComplete' as const,
@@ -314,7 +314,7 @@ describe('TurnNotifier', () => {
       }
     });
 
-    // P5 path: when `excludeChannelNames` is passed, the excluded channel
+    // Completion-marker path: when `excludeChannelNames` is passed, the excluded channel
     // (slack-block-kit) has ALREADY surfaced the B5 terminal card via
     // TurnSurface.end — zero remaining enabled channels just means the user
     // has no opt-in fan-out channels (slack-dm / webhook / telegram). The

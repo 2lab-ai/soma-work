@@ -153,10 +153,7 @@ export class AdminHandler implements CommandHandler {
       '• `admin cct` — OAuth token pool admin card',
       '• `admin cct set <name>` / `admin cct next` / `admin cct auto [dry]` — Rotate tokens',
       '',
-      '*UI test:*',
-      '• `admin ui-test <case>` — Internal Block Kit UI tests',
-      '',
-      '_Legacy bare forms (`accept`, `users`, `config`, `show prompt`, `sandbox`, `plugins`, `cct`, `ui-test`) still work as aliases._',
+      '_Legacy bare forms (`accept`, `users`, `config`, `show prompt`, `sandbox`, `plugins`, `cct`) still work as aliases._',
     ];
     await ctx.say({ text: lines.join('\n'), thread_ts: ctx.threadTs });
     return { handled: true };

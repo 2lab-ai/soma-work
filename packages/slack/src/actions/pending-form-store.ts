@@ -13,7 +13,7 @@ export interface PendingChoiceFormData {
   questions: UserChoiceQuestion[];
   selections: Record<string, { choiceId: string; label: string }>;
   createdAt: number;
-  /** P3 (PHASE>=3) turn id that owns this form. */
+  /** Current turn id that owns this form. */
   turnId?: string;
   /** Submission lock for hero "Submit All Recommended". */
   submitting?: boolean;

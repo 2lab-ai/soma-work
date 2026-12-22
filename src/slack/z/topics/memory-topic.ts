@@ -671,7 +671,7 @@ export async function applyMemory(args: {
 }
 
 /* ------------------------------------------------------------------ *
- * Modal builders + binding factory (preserved from phase-2)
+ * Modal builders + binding factory (preserved from the original modal implementation)
  * ------------------------------------------------------------------ */
 
 /** Build the "add user profile entry" modal payload. */

@@ -3,7 +3,7 @@
 ## Version
 - Document Version: 1.1
 - Source File: `src/slack-handler.ts`, `src/slack/z/`
-- Last Updated: 2026-04-16 (#506: `/z` Phase 1)
+- Last Updated: 2026-12-21
 
 ## 1. Overview
 
@@ -377,7 +377,7 @@ try {
 - App Token: 환경변수로 관리
 - 파일 다운로드 시 Bot Token 사용
 
-## 10. `/z` Unified Command Surface (Phase 1 — #506)
+## 10. `/z` Unified Command Surface
 
 ### 10.1 Entry Points
 
@@ -396,12 +396,12 @@ try {
 1. **normalize** (`normalize.ts`) — `/z` 엔트리 text → `ZInvocation` (`/z` prefix 제거한 `remainder`).
 2. **whitelist** (`whitelist.ts`) — `isDmAllowedForNonAdmin`: 비-admin DM에서 받는 입력(안전한 `/z` topic, `help`/`sessions`/`theme`/`key`/`key rotate`, `%…`/`$…`).
 3. **capability** (`capability.ts`) — slash 엔트리에서 스레드 컨텍스트가 필요한 명령 (`new`, `close`, `renew`, `context`, `restore`, `link`, `compact`, `session:set:*`) 차단.
-4. **router** (`router.ts`) — `translateToLegacy()`로 `/z <topic> <verb> …` → 기존 legacy 문법으로 브리지한 뒤 `CommandRouter`에 dispatch. Phase 2에서 handler 가 직접 `/z` 문법을 수용하도록 이관 예정.
+4. **router** (`router.ts`) — `/z <topic> <verb> …`를 `CommandRouter`가 처리하는 현재 명령 형태로 변환해 dispatch한다.
 5. **ui-builder** (`ui-builder.ts`) — `buildHelpCard` (결정적 `block_id = z_<topic>_<issuedAt>_<idx>`), `buildSettingCard`, `buildConfirmationCard`.
 
 ### 10.3 Bare (naked) 명령
 
-- `/z` 없이 쓴 `[cmd] [args]` (`persona set linus`, `model sonnet`, `show prompt`, `mcp list` 등)는 ZRouter를 거치지 않고 `CommandRouter` 핸들러가 그대로 실행한다 (#531). #506 Phase 1의 사용자당 1회 tombstone 힌트는 #531에서 제거됐다.
+- `/z` 없이 쓴 `[cmd] [args]` (`persona set linus`, `model sonnet`, `show prompt`, `mcp list` 등)는 ZRouter를 거치지 않고 `CommandRouter` 핸들러가 그대로 실행한다 (#531).
 - 어느 핸들러도 잡지 않은 입력은 통과 → Claude 대화로 전달.
 
 ### 10.4 Slash 금지 Capability
@@ -412,13 +412,7 @@ Slack 슬래시 커맨드는 스레드 컨텍스트가 없으므로 다음은 re
 
 DM / 채널-멘션에서는 문제 없이 동작.
 
-### 10.5 롤백
+### 10.5 현재 slash 동작
 
-세 단계 (빠른 → 느린):
-
-1. `SOMA_ENABLE_LEGACY_SLASH=true` 환경 변수 — legacy 슬래시 커맨드 `/soma` · `/session` · `/new`를 `/z` 안내 대신 원래 핸들러로 되살린다 (bare 명령은 플래그와 무관하게 항상 실행된다).
-2. `git revert` + 재배포.
-3. `docs/archive/manifests/slack-app-manifest.prev.json` + `scripts/slack-manifest-rollback.sh` — Slack 앱 설정 UI에서 `/z` 슬래시 커맨드 제거.
-
-상세: `docs/runbook/rollback-z-refactor.md`.
+`/z`가 유일한 실행 진입점입니다. `/soma`, `/session`, `/new` 등록은 남아 있지만 `/z` 사용 안내만 반환하며 예전 핸들러를 다시 여는 환경 변수는 없습니다.
 

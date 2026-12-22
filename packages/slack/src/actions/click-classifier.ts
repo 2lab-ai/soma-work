@@ -7,7 +7,7 @@ export const FORM_BUILD_FAILED_TEXT = '⏱️ _폼 생성에 실패했습니다.
 /** Supersede marker applied to prior choice messages when a new ask arrives. */
 export const SUPERSEDED_TEXT = '⏱️ _새 질문으로 대체되었습니다._';
 
-export type ClickBranch = 'legacy' | 'p3' | 'stale';
+export type ClickBranch = 'compatibility' | 'current' | 'stale';
 
 export interface PendingChoiceForClick {
   turnId?: string;
@@ -42,11 +42,11 @@ export function buildMarkerBlocks(text: string): any[] {
 }
 
 /**
- * P3 (PHASE>=3) click routing.
+ * Classify an interactive click against the persisted pending choice.
  *
- *   PHASE<3          -> always 'legacy' (ignore any payload turnId)
- *   PHASE>=3 + pc    -> match turnId + ts/formId -> 'p3' else 'stale'
- *   PHASE>=3 + !pc   -> payload has turnId -> 'stale' else 'legacy'
+ * A click with a matching turn and message/form belongs to the current choice.
+ * A click without turn metadata uses the compatibility path; mismatched
+ * metadata is stale and must not mutate the session.
  */
 export function classifyClick(
   claudeHandler: ClickSessionReader,
@@ -65,11 +65,11 @@ export function classifyClick(
       pc.kind === 'single'
         ? !!args.messageTs && pc.choiceTs === args.messageTs
         : !!args.formId && pc.formIds.includes(args.formId);
-    if (turnIdMatches && tsMatches) return 'p3';
+    if (turnIdMatches && tsMatches) return 'current';
     return 'stale';
   }
   if (args.payloadTurnId) return 'stale';
-  return 'legacy';
+  return 'compatibility';
 }
 
 /**

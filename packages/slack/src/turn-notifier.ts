@@ -250,7 +250,7 @@ export function maskUrl(raw: string): string {
 /**
  * Options for {@link TurnNotifier.notify}. `excludeChannelNames` filters
  * channels by `name` before `isEnabled` is probed (exclusion doesn't override
- * enablement). Omitting opts is identical to the pre-P5 single-arg signature.
+ * enablement). Omitting opts preserves the single-argument behavior.
  */
 export interface TurnNotifierNotifyOpts {
   /** Channel `name` values to skip. Empty array ≡ no filter. */
@@ -286,9 +286,9 @@ export class TurnNotifier {
     if (active.length === 0) {
       if (excludeSet) {
         // A caller passing `excludeChannelNames` declares those channels are
-        // handled elsewhere — in the P5 path, `TurnSurface.end` has ALREADY
-        // surfaced the B5 terminal card via the block-kit channel (that is
-        // exactly why `slack-block-kit` is excluded here, see
+        // handled elsewhere — TurnSurface.end has already surfaced the
+        // terminal card via the Block Kit channel (that is why
+        // `slack-block-kit` is excluded here, see
         // StreamExecutor.buildCompletionNotifyOpts). Zero remaining enabled
         // channels just means the user has no opt-in fan-out channels
         // (slack-dm / webhook / telegram) — fully expected, NOT a missing

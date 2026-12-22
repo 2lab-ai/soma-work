@@ -28,7 +28,7 @@ PR #970 wired an in-process idle-timeout race for hung SDK iterators (C-1). Prod
 This document proves the **pipeline always reaches the emit path** and logs a structured event for operator triage. It does **not** guarantee:
 
 - Slack API acceptance (rate limit, channel permissions, `not_in_thread` etc) — the `SlackBlockKitChannel.send` catch logs but does not retry.
-- `turnNotifier` being wired in production. This is a deployment precondition. Runs with `turnNotifier === undefined` (harness / tests / misconfigured DI) still resolve the snapshot so Phase-5 `TurnSurface.end` can emit B5.
+- `turnNotifier` being wired in production. This is a deployment precondition. Runs with `turnNotifier === undefined` (harness / tests / misconfigured DI) still resolve the snapshot so `TurnSurface.end` can emit the completion card.
 - `1M-context-unavailable` errors. These trigger a transparent retry on the bare model — no user-facing terminal card by design (Issue #661). Not part of this guarantee.
 - Foreign aborts. `coerceAbortReason` returns `undefined` for any `controller.abort()` call that did not go through `RequestCoordinator.abortSession(reason)` — those are treated as out-of-band cancellations, intentionally silent.
 
@@ -109,8 +109,8 @@ enrichAndResolve()
 
 - `enrichAndResolve` is a fully `async` function. Any synchronous throw becomes a rejected promise → `.catch` rail → S3.
 - The `if (this.deps.turnNotifier)` guard exists so test/harness runs do not panic; production wiring (see `src/index.ts` bootstrap) always populates this dependency.
-- `resolveSnapshot(evt)` unblocks `TurnSurface.end`'s awaited snapshot path (Phase 5), which posts the B5 Block Kit card from `SlackBlockKitChannel.send`.
-- `buildCompletionNotifyOpts()` excludes `slack-block-kit` at Phase 5 (avoid double-post) and returns `undefined` at Phase <5 (legacy path posts via `TurnNotifier.notify` itself).
+- `resolveSnapshot(evt)` unblocks `TurnSurface.end`'s awaited snapshot path, which posts the B5 Block Kit card from `SlackBlockKitChannel.send`.
+- `buildCompletionNotifyOpts()` excludes `slack-block-kit` when the completion channel is wired (avoid double-post) and returns `undefined` otherwise.
 
 ### 4. Test coverage
 
@@ -128,9 +128,9 @@ enrichAndResolve()
 
 ```ts
 .catch((err) => {
-  resolveSnapshot(undefined);     // ⚠️ Phase 5 B5 emit is skipped
+  resolveSnapshot(undefined);     // ⚠️ B5 emit is skipped
   this.logger.warn('Turn completion enrichment failed', ...);
-  // ⚠️ no notify call — Phase <5 also silent
+  // ⚠️ no notify call — other channels also silent
 });
 ```
 Effect: the user saw their assistant text, **then no terminal card at all**. Indistinguishable from a hang.
@@ -141,7 +141,7 @@ Effect: the user saw their assistant text, **then no terminal card at all**. Ind
 
 1. `this.logger.warn('Turn completion enrichment failed', {sessionKey, turnId, stage:'enrich', error})` — operator-grade structured log.
 2. Build a fallback `TurnCompletionEvent` with the originally-computed `category`, `userId`, `channel`, `threadTs`, `sessionTitle`, `durationMs`, and `message: 'turn-completion enrichment failed'`. Rich fields (usage %, token stats, persona, model, effort, etc.) are intentionally absent — the optional-field model in `TurnCompletionEvent` already handles that.
-3. `resolveSnapshot(fallback)` so Phase-5 `TurnSurface.end → B5` still emits AND `turnNotifier.notify(fallback, buildCompletionNotifyOpts())` so Phase-<5 / non-block-kit channels also fire.
+3. `resolveSnapshot(fallback)` so `TurnSurface.end → B5` still emits AND `turnNotifier.notify(fallback, buildCompletionNotifyOpts())` so non-block-kit channels also fire.
 
 ### 4. Test coverage
 
@@ -321,7 +321,7 @@ The error-rail call in `handleError` is also wrapped.
 ## Decision log
 
 - **2026-05-13 codex session `5c0429b8-108e-49ea-8074-5a4535378cfd`** (PR #912): Option 4 — Option 2 (supersede notify) shipped, Option 3 (stall watchdog) wired as `stall-timeout` reason for follow-up.
-- **2026-05-14 codex session `e294db6b-b322-4ec5-aed4-e05cf9a07d0b`** (PR #923): degraded enrichment is not a fourth terminal state; reuse computed category, omit rich fields. `resolveSnapshot(fallback)` not `undefined` (else Phase-5 B5 path skips).
+- **2026-05-14 codex session `e294db6b-b322-4ec5-aed4-e05cf9a07d0b`** (PR #923): degraded enrichment is not a fourth terminal state; reuse computed category, omit rich fields. `resolveSnapshot(fallback)` not `undefined` (else the B5 path skips).
 - **2026-05-14 codex session `2a332a29-23ae-4fda-933f-b33ebd365ddc`** (PR #926): default 10 min, `SOMA_STREAM_STALL_TIMEOUT_MS` override, `<= 0` disables, invalid falls back to default. Abort the LOCAL controller (not the coordinator) so a late fire cannot hit a newer turn. `unref()` the timer. Add the supersede-wins regression test (#3) alongside the basic fire and unit-watchdog tests.
 - **2026-05-26 codex session `eeecfada-18b3-4fd6-9587-3dc2fa1baec8`** (this PR audit): exhaustive 10/6/6 path enumeration. Confirmed B-1/B-3/C-2/C-5 are real silent-fail holes the watchdog was papering over.
 - **2026-05-26 codex session `7bc8a74d-ad7e-4170-8f7f-747c58a066bf`** (PR #969 plan, Phase 1): split Phase 1 (card-hole fixes, watchdog KEPT) from Phase 2 (watchdog removal + C-1 idle-timeout). Use `'ghost-session'` not `'session-close'` for the callback self-abort. C-2 fallback lives in StreamExecutor (not TurnSurface) because `turnNotifier` is not in `TurnSurfaceDeps`. C-5 test uses fake timers + endTurn-call assertion, not vitest test-level timeout.

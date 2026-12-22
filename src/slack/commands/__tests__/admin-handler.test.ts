@@ -423,7 +423,6 @@ describe('AdminHandler', () => {
       'admin sandbox on',
       'admin plugins update',
       'admin cct next',
-      'admin ui-test buttons',
     ])('recognizes "%s"', (text) => {
       expect(handler.canHandle(text)).toBe(true);
     });

@@ -389,10 +389,10 @@ describe('ThreadPanel', () => {
 });
 
 // ---------------------------------------------------------------------------
-// P3 (PHASE>=3) — askUser / askUserForm / resolveChoice / resolveMultiChoice
+// askUser / askUserForm / resolveChoice / resolveMultiChoice
 // ---------------------------------------------------------------------------
 
-describe('ThreadPanel — P3 (PHASE>=3) B3 choice facade', () => {
+describe('ThreadPanel — B3 choice facade', () => {
   afterEach(() => {
     vi.clearAllMocks();
   });
@@ -519,6 +519,24 @@ describe('ThreadPanel — P3 (PHASE>=3) B3 choice facade', () => {
       expect(result.error?.message).toBe('slack 500');
     }
     expect(session.actionPanel?.pendingChoice).toBeUndefined();
+    expect(sessionRegistry.persistAndBroadcast).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['no ts', {}],
+    ['empty ts', { ts: '' }],
+  ])('askUser postMessage returns %s → post-failed + no pendingChoice written', async (_label, response) => {
+    const session = makeSession();
+    const { panel, sessionRegistry } = makePanelWithMocks(session, {
+      postMessage: vi.fn().mockResolvedValue(response),
+    });
+
+    const result = await panel.askUser('turn-1', sampleQuestion, { blocks: [] }, 'Q', address, session, 'C1:t1');
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.reason).toBe('post-failed');
+    expect(session.actionPanel?.pendingChoice).toBeUndefined();
+    expect(session.actionPanel?.choiceMessageTs).toBeUndefined();
     expect(sessionRegistry.persistAndBroadcast).not.toHaveBeenCalled();
   });
 
@@ -728,14 +746,14 @@ describe('ThreadPanel — P3 (PHASE>=3) B3 choice facade', () => {
 });
 
 // ---------------------------------------------------------------------------
-// #667 P5 — ThreadPanel.isCompletionMarkerActive()
+// #667 — ThreadPanel.isCompletionMarkerActive()
 //
 // Capability SSOT used by both TurnSurface (emit gate) and stream-executor
-// (exclusion gate). Returns true iff PHASE>=5 AND slackBlockKitChannel dep
+// (exclusion gate). Returns true iff the slackBlockKitChannel dep
 // was injected.
 // ---------------------------------------------------------------------------
 
-describe('ThreadPanel — isCompletionMarkerActive (#667 P5)', () => {
+describe('ThreadPanel — isCompletionMarkerActive (#667)', () => {
   afterEach(() => {
     vi.clearAllMocks();
   });

@@ -7,7 +7,7 @@ import { type TurnAddress, TurnSurface } from '../turn-surface';
  * TurnSurface unit tests (Issue #525, P1).
  *
  * Covers plan §7.1 cases:
- *   - begin → appendText → end order invariant (PHASE>=1)
+ *   - begin → appendText → end order invariant
  *   - fail() always calls stopStream with chunks-mode-compatible payload
  *   - concurrent turn supersede: begin(B) while A in-flight → fail(A)+begin(B)
  */
@@ -48,10 +48,10 @@ describe('TurnSurface', () => {
   });
 
   // -------------------------------------------------------------------------
-  // PHASE>=1: core begin/appendText/end flow
+  // Core begin/appendText/end flow
   // -------------------------------------------------------------------------
 
-  describe('PHASE>=1 B1 stream lifecycle', () => {
+  describe('B1 stream lifecycle', () => {
     it('begin → appendText → end calls start/append/stop in order with chunks', async () => {
       const client = makeClient();
       const surface = new TurnSurface({ slackApi: makeSlackApi(client) });
@@ -612,8 +612,8 @@ describe('TurnSurface', () => {
       // the `state.closing` fence and silently no-op, so "retry later" never
       // actually happens. Instead we clear the state (no memory leak) and
       // emit enough forensics for an operator to chase the orphaned stream
-      // manually. The rollout plan (docs/archive/features/slack-ui/phase1.md §Rollout
-      // sequence) monitors `chat.stopStream` errors via these warn fields.
+      // manually. The completion surface owns the final marker, and the warn
+      // sequence monitors `chat.stopStream` errors via these fields.
       const warnSpy = vi.fn();
       const slackErr = Object.assign(new Error('slack down'), {
         data: { error: 'streaming_mode_mismatch' },
@@ -811,7 +811,7 @@ describe('TurnSurface', () => {
   // -------------------------------------------------------------------------
 
   describe('appendText return value', () => {
-    it('returns true when the chunk is delivered to Slack (PHASE>=1)', async () => {
+    it('returns true when the chunk is delivered to Slack', async () => {
       const client = makeClient();
       const surface = new TurnSurface({ slackApi: makeSlackApi(client) });
 
@@ -878,7 +878,7 @@ describe('TurnSurface', () => {
   // ONLY where there is no stream to write into (ad-hoc renderTasks before
   // begin()), and those cases are asserted unchanged below.
   // ---------------------------------------------------------------------------
-  describe('renderTasks (PHASE>=2)', () => {
+  describe('renderTasks', () => {
     const todos = [
       { id: '1', content: 'done task', status: 'completed', priority: 'high' },
       {
@@ -1310,7 +1310,7 @@ describe('TurnSurface', () => {
   // B3 choice (P3) — askUser / askUserForm / resolveChoice / resolveMultiChoice
   // -------------------------------------------------------------------------
 
-  describe('TurnSurface — P3 (PHASE>=3) B3 choice', () => {
+  describe('TurnSurface — B3 choice', () => {
     beforeEach(() => {});
 
     function makeSurfaceWithApi(overrides?: Partial<MockClient['chat']>) {
@@ -2002,14 +2002,14 @@ describe('TurnSurface', () => {
   });
 
   // -------------------------------------------------------------------------
-  // #667 P5 — B5 completion marker absorption
+  // #667 — B5 completion marker absorption
   //
   // TurnSurface becomes the single writer for Slack-thread WorkflowComplete
-  // B5 messages at PHASE>=5. The event snapshot is produced by a caller-
+  // B5 messages when the completion channel is active. The event snapshot is produced by a caller-
   // provided `buildCompletionEvent` closure on TurnContext. The send is
   // gated by `isCompletionMarkerActive` capability closure on deps.
   // -------------------------------------------------------------------------
-  describe('B5 completion marker (#667 P5)', () => {
+  describe('B5 completion marker (#667)', () => {
     function makeBlockKitChannel() {
       return { send: vi.fn().mockResolvedValue(undefined) };
     }
@@ -2186,7 +2186,7 @@ describe('TurnSurface', () => {
       expect(surface._getTurnStateSnapshot(ctx.turnId)).toBeUndefined();
     });
 
-    it('PHASE<5 regression: capability returning false (raw<5) → no send (legacy behavior preserved)', async () => {
+    it('inactive completion capability: capability returning false → no send', async () => {
       const client = makeClient();
       const channel = makeBlockKitChannel();
       const surface = new TurnSurface({
@@ -2210,9 +2210,9 @@ describe('TurnSurface', () => {
     });
 
     // -------------------------------------------------------------------------
-    // Issue #720 — P5 B5 race fix (Promise snapshot + await + 3s timeout)
+    // Issue #720 — B5 race fix (Promise snapshot + await + 3s timeout)
     //
-    // PR #711 regressed B5 at PHASE=5 because `TurnSurface.end` read the
+    // PR #711 regressed B5 because `TurnSurface.end` read the
     // completion snapshot synchronously while `stream-executor.enrichAndNotify`
     // assigned it asynchronously after `stopStream` had already closed. The
     // fix converts `buildCompletionEvent` to return a Promise, and `end()`

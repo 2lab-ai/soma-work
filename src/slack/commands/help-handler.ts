@@ -3,7 +3,7 @@ import { buildHelpCard } from '../z/ui-builder';
 import type { CommandContext, CommandHandler, CommandResult } from './types';
 
 /**
- * Handles `help` — renders the Block Kit `/z` help card (Phase 2, #507).
+ * Handles `help` — renders the Block Kit `/z` help card (current Block Kit).
  *
  * Emits both the legacy text fallback (for screen readers and Slack clients
  * without Block Kit support) and the categorized navigation blocks so any
