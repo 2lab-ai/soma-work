@@ -79,12 +79,8 @@ working tree; two refs → those two trees.
 # HEAD vs working tree
 npx calldiff@0.5.0 diff
 
-# branch base vs current work (the usual completion summary).
-# Detect the base — do not hardcode `main`. Repos differ (master, develop, a PR base).
-BASE=$(gh pr view --json baseRefName -q .baseRefName 2>/dev/null \
-       || git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null | sed 's|origin/||' \
-       || echo main)
-npx calldiff@0.5.0 diff "$BASE"
+# branch base vs current work (the usual completion summary)
+bash "<base directory>/scripts/from-base.sh"
 
 # two explicit refs
 npx calldiff@0.5.0 diff abc123 def456
@@ -102,6 +98,14 @@ npx calldiff@0.5.0 diff main HEAD src/agent-runtime
 
 `-` lines existed in *from* and are gone in *to*. `+` lines are new in *to*. With no
 `--entry` / `--file`, calldiff infers the exported functions whose call trees changed.
+
+`from-base.sh` compares from the commit where this branch left its base. `<base directory>` is the path in this skill's
+`Base directory for this skill:` line.
+
+- The base is the PR's base, else the remote's default branch. Name another one with `--base <branch>`. Do not hardcode `main`.
+- It fetches what it needs, also in a shallow clone. What stands after `--base` goes to calldiff: a second ref, `--entry`, a path.
+- When it cannot read the PR's base, or finds no base or no common commit, it prints `calldiff unavailable: <reason>`. Report that line, and do not
+  compare with a local `main` or with the newest commit of the base instead: a report against the wrong base is worse than none.
 
 ## `tree` — one call tree, no diff
 
@@ -145,7 +149,7 @@ Requires `--entry` / `--file` plus `--to`. Prints all paths, including alternate
 
 ## How to turn the output into a summary
 
-1. Run `npx calldiff@0.5.0 diff <base-ref>` at the repo root.
+1. Run `from-base.sh` (see `diff` above) at the repo root.
 2. If it exits 0 with `No callstack changes between <from> and <to>.`, the change did not
    move call flow — say exactly that, then fall back to a file-level summary. That line is
    a finding, not a failure. (Silence plus a non-zero exit is the opposite case — see
@@ -162,45 +166,13 @@ Every PR carrying code changes opens with this block. It is the **first section 
 body**, before context, before the test plan. A reviewer should see what moved in the call
 graph before reading prose about it.
 
-**Resolve the base in this order.** The PR does not exist yet when you are creating it, so
-`gh pr view` is the *second* source, not the first:
-
-1. The ref you are about to pass to `gh pr create --base` — you already know it.
-2. `gh pr view --json baseRefName -q .baseRefName` — only when refreshing an existing PR.
-3. `git symbolic-ref --short refs/remotes/origin/HEAD` — repo default, last resort.
-
-Diffing against the wrong base yields a report that is present, topmost, and **false**.
-That is worse than no report.
-
-Then make sure the base ref actually exists locally — agent checkouts are frequently
-shallow clones (`git clone --depth 1`), where `origin/<base>` is simply absent and calldiff
-degrades to "unavailable" for a reason that has nothing to do with your change:
-
 ```sh
-BASE="<the ref you are passing to --base>"        # step 1 above
-git rev-parse -q --verify "origin/$BASE" >/dev/null \
-  || git fetch --depth=50 origin "refs/heads/$BASE:refs/remotes/origin/$BASE"
-npx calldiff@0.5.0 diff "origin/$BASE" HEAD
+bash "<base directory>/scripts/from-base.sh" --base "<the ref you pass to gh pr create --base>" HEAD
 ```
 
-**The explicit refspec is not decoration.** `git fetch origin "$BASE"` — the form everyone
-reaches for — only moves `FETCH_HEAD` when the clone's fetch refspec is narrowed, which is
-exactly what `--depth 1 --branch <one>` produces. Verified in a real shallow clone:
-
-```
-$ git clone --depth 1 --branch main <repo> && cd repo
-$ git fetch --depth=50 origin deploy/dev
- * branch            deploy/dev -> FETCH_HEAD
-$ git rev-parse -q --verify origin/deploy/dev   # → MISSING
-
-$ git fetch --depth=50 origin "refs/heads/deploy/dev:refs/remotes/origin/deploy/dev"
-$ git rev-parse -q --verify origin/deploy/dev   # → EXISTS
-$ npx calldiff@0.5.0 diff origin/deploy/dev HEAD
-No callstack changes between origin/deploy/dev and HEAD.
-```
-
-Without the `src:dst` refspec the next line dies with
-`DIFF_FAILED — Unknown git ref: origin/<base>`.
+**Name the base when you create the PR.** The PR does not exist yet, so nothing but your own command knows it. Diffing
+against the wrong base yields a report that is present, topmost, and **false**. That is worse than no report. When you
+refresh an existing PR, leave `--base` out: the script asks the PR.
 
 Shape of the block:
 

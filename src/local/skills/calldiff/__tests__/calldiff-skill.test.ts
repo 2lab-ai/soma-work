@@ -1,6 +1,17 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { execFileSync, spawnSync } from 'node:child_process';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 /**
  * RED contract for the calldiff skill.
@@ -110,11 +121,6 @@ describe('zworkflow:calldiff skill — contract (T1)', () => {
     expect(formatRow).toMatch(/not.*accepted value|`ascii` is \*\*not\*\*/);
   });
 
-  it('detects the base ref instead of hardcoding main', () => {
-    const md = readFileSync(SKILL_MD, 'utf8');
-    expect(md).toMatch(/do not hardcode `main`|baseRefName|origin\/HEAD/);
-  });
-
   it('states the syntactic (AST) limitation so agents do not over-claim', () => {
     const md = readFileSync(SKILL_MD, 'utf8').toLowerCase();
     expect(md).toMatch(/syntactic|ast-based|tree-sitter/);
@@ -126,6 +132,108 @@ describe('zworkflow:calldiff skill — contract (T1)', () => {
     expect(md).toMatch(/tanishqkancharla\/calldiff/);
     expect(md).toMatch(/MIT/);
   });
+});
+
+/**
+ * `scripts/from-base.sh` with stubs for `npx` and `gh`: in a clone that holds one branch at depth 1 the base came out
+ * empty, so nothing or the wrong tree was compared.
+ */
+describe('from-base.sh finds where the branch left its base', () => {
+  const root = mkdtempSync(join(tmpdir(), 'calldiff-base-'));
+  const env = {
+    PATH: `${join(root, 'bin')}:${process.env.PATH}`,
+    // An empty home: bash takes a stdin that is a socket, as node gives it, for a remote login and reads ~/.bashrc, which
+    // on the CI image puts the real npx in front of the stub.
+    HOME: root,
+    GH_SAYS: 'no pull requests found for branch "feat"',
+    GH_EXIT: '1',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_AUTHOR_NAME: 't',
+    GIT_AUTHOR_EMAIL: 't@example.com',
+    GIT_COMMITTER_NAME: 't',
+    GIT_COMMITTER_EMAIL: 't@example.com',
+  };
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim();
+  const up = join(root, 'up');
+  let fork = '';
+
+  beforeAll(() => {
+    mkdirSync(join(root, 'bin'));
+    writeFileSync(join(root, 'bin', 'npx'), '#!/bin/sh\necho "$@"\n');
+    writeFileSync(join(root, 'bin', 'gh'), '#!/bin/sh\necho "$GH_SAYS"; exit "$GH_EXIT"\n');
+    for (const f of ['npx', 'gh']) chmodSync(join(root, 'bin', f), 0o755);
+    mkdirSync(up);
+    git(up, 'init', '-q', '-b', 'develop');
+    git(up, 'commit', '-q', '--allow-empty', '-m', 'one');
+    fork = git(up, 'rev-parse', 'HEAD');
+    git(up, 'switch', '-q', '-c', 'feat');
+    git(up, 'commit', '-q', '--allow-empty', '-m', 'feat');
+    git(up, 'switch', '-q', 'develop');
+    git(up, 'commit', '-q', '--allow-empty', '-m', 'someone else, later');
+  }, 60_000);
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+  const fromBase = (cwd: string, args: string[] = [], gh: NodeJS.ProcessEnv = {}) =>
+    spawnSync('bash', [join(SKILL_ROOT, 'scripts', 'from-base.sh'), ...args], {
+      cwd,
+      env: { ...env, ...gh },
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+
+  it.each([
+    ['one branch at depth 1', ['--depth', '1']],
+    ['a full clone', []],
+  ])(
+    '%s: compares from the fork point with the remote default branch, not `main`',
+    (name, flags) => {
+      const dir = join(root, String(name).replace(/\W+/g, '-'));
+      git(root, 'clone', '-q', ...(flags as string[]), '--branch', 'feat', `file://${up}`, dir);
+      const pin = readFileSync(SKILL_MD, 'utf8').match(/npx (calldiff@\d+\.\d+\.\d+) diff/)?.[1];
+      for (const [args, rest] of [
+        [[], ''],
+        [['--base', 'develop', 'HEAD', '--locs'], ' HEAD --locs'],
+        [['--base', 'origin/develop'], ''],
+      ] as [string[], string][]) {
+        const r = fromBase(dir, args);
+        expect(r.status, r.stderr).toBe(0);
+        expect(r.stdout.trim()).toBe(`${pin} diff ${fork}${rest}`);
+      }
+    },
+    60_000,
+  );
+
+  it('a shallow clone goes back until the fork point is there, further than the first 50 commits', () => {
+    git(up, 'switch', '-q', '-c', 'long', fork);
+    for (let i = 0; i < 60; i++) git(up, 'commit', '-q', '--allow-empty', '-m', `long ${i}`);
+    git(up, 'switch', '-q', 'develop');
+    const dir = join(root, 'long');
+    git(root, 'clone', '-q', '--depth', '1', '--branch', 'long', `file://${up}`, dir);
+    const r = fromBase(dir);
+    expect(r.stdout.trim(), r.stderr).toMatch(new RegExp(` diff ${fork}$`));
+  }, 60_000);
+
+  it('the base of the PR comes first; when it cannot be read, nothing is compared with another base', () => {
+    git(up, 'branch', 'release', 'feat');
+    const dir = join(root, 'pr-base');
+    git(root, 'clone', '-q', '--branch', 'feat', `file://${up}`, dir);
+    const feat = git(up, 'rev-parse', 'feat');
+    expect(fromBase(dir, [], { GH_SAYS: 'release', GH_EXIT: '0' }).stdout.trim()).toMatch(new RegExp(` diff ${feat}$`));
+    const r = fromBase(dir, [], { GH_SAYS: 'HTTP 401: Bad credentials' });
+    expect(r.status).toBe(1);
+    expect(r.stdout.trim()).toMatch(/^calldiff unavailable: .+--base$/);
+  }, 60_000);
+
+  it('a base that is not on the remote compares nothing', () => {
+    const dir = join(root, 'no-base');
+    git(root, 'clone', '-q', '--branch', 'feat', `file://${up}`, dir);
+    git(dir, 'remote', 'remove', 'origin');
+    for (const args of [[], ['--base', 'gone'], ['--base']]) {
+      const r = fromBase(dir, args);
+      expect(r.status).toBe(1);
+      expect(r.stdout.trim()).toMatch(/^calldiff unavailable: .+$/);
+    }
+  }, 60_000);
 });
 
 describe('default prompt wires calldiff into task completion (T2)', () => {
@@ -213,7 +321,7 @@ describe('default prompt requires a calldiff report at the top of every PR body 
     const prSection = readFileSync(SKILL_MD, 'utf8').slice(
       readFileSync(SKILL_MD, 'utf8').indexOf('## In a pull request body'),
     );
-    expect(prSection).toMatch(/npx calldiff@\d+\.\d+\.\d+ diff/);
+    expect(prSection).toContain('scripts/from-base.sh" --base');
     expect(prSection, 'the `timeout` binary is absent on macOS hosts').not.toMatch(/timeout \d+ npx calldiff/);
   });
 
@@ -233,21 +341,10 @@ describe('default prompt requires a calldiff report at the top of every PR body 
     expect(section).toMatch(/gh pr create/);
   });
 
-  it('SKILL.md orders base resolution and fetches a missing base ref (shallow clones)', () => {
+  it('SKILL.md names the base of a PR that does not exist yet', () => {
     const md = readFileSync(SKILL_MD, 'utf8');
     const prSection = md.slice(md.indexOf('## In a pull request body'));
     expect(prSection).toMatch(/gh pr create --base/);
-    // A bare `git fetch origin <base>` only moves FETCH_HEAD in a narrowed
-    // clone (verified: `git clone --depth 1 --branch main` then
-    // `git fetch --depth=50 origin deploy/dev` leaves origin/deploy/dev
-    // MISSING, and calldiff dies with "Unknown git ref"). The explicit
-    // src:dst refspec is what actually creates the remote-tracking ref.
-    expect(prSection).toMatch(/git fetch[^\n]*refs\/heads\/[^\n]*:refs\/remotes\/origin\//);
-    expect(prSection, 'a bare `git fetch origin $BASE` is the defect, not the fix').not.toMatch(
-      /git fetch --depth=\d+ origin "\$BASE"\s*$/m,
-    );
-    expect(prSection).toMatch(/FETCH_HEAD/);
-    expect(prSection.toLowerCase()).toMatch(/shallow clone/);
     // and it must say why a wrong base is worse than nothing
     expect(prSection.toLowerCase()).toMatch(/false|wrong base/);
   });

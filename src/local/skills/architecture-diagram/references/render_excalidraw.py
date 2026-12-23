@@ -19,6 +19,8 @@ import json
 import sys
 from pathlib import Path
 
+HERE = Path(__file__).resolve().parent
+
 
 def validate_excalidraw(data: dict) -> list[str]:
     """Validate Excalidraw JSON structure. Returns list of errors (empty = valid)."""
@@ -83,7 +85,7 @@ def render(
         from playwright.sync_api import sync_playwright
     except ImportError:
         print("ERROR: playwright not installed.", file=sys.stderr)
-        print('Run: cd "$CLAUDE_PLUGIN_ROOT/skills/architecture-diagram/references" && uv sync && uv run playwright install chromium', file=sys.stderr)
+        print(f'Run: uv sync --project "{HERE}" && uv run --project "{HERE}" playwright install chromium', file=sys.stderr)
         sys.exit(1)
 
     # Read and validate
@@ -117,7 +119,7 @@ def render(
         output_path = excalidraw_path.with_suffix(".png")
 
     # Template path (same directory as this script)
-    template_path = Path(__file__).parent / "render_template.html"
+    template_path = HERE / "render_template.html"
     if not template_path.exists():
         print(f"ERROR: Template not found at {template_path}", file=sys.stderr)
         sys.exit(1)
@@ -130,7 +132,7 @@ def render(
         except Exception as e:
             if "Executable doesn't exist" in str(e) or "browserType.launch" in str(e):
                 print("ERROR: Chromium not installed for Playwright.", file=sys.stderr)
-                print('Run: cd "$CLAUDE_PLUGIN_ROOT/skills/architecture-diagram/references" && uv run playwright install chromium', file=sys.stderr)
+                print(f'Run: uv run --project "{HERE}" playwright install chromium', file=sys.stderr)
                 sys.exit(1)
             raise
 

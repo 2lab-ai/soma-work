@@ -35,6 +35,14 @@ describe('zworkflow:pr-triage', () => {
     expect(md).toContain('Reconcile by PR number against the step-1 list, not only by counts.');
   });
 
+  it('investigates with one agent per PR; only a chain of PRs that build on each other shares one', () => {
+    const step3 = md.slice(md.indexOf('### 3.'), md.indexOf('### 4.'));
+    expect(step3).toContain('one read-only `general-purpose` agent per PR');
+    expect(step3).toMatch(/stacked chain[^.]*one agent/);
+    expect(step3).toMatch(/waves of 10/);
+    expect(step3).not.toMatch(/per cluster|~5 clusters/);
+  });
+
   it('registers the clone folder with the same directive as the pr-review workflow', () => {
     expect(md).toContain(
       '{"type": "source_working_dir", "action": "add", "path": "<absolute path of the created working folder>"}',

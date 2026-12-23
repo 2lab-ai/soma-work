@@ -1,6 +1,6 @@
 ---
 name: polishing-ui
-description: "Use when a working UI looks slightly off and needs a measured detail pass before shipping — spacing, alignment, hit targets, text sizes, edges, hover, motion, accessible names — held to Apple's desktop and mobile numbers. Triggers: 'polishing-ui', 'ui-deslop', 'UI 폴리싱', 'UI 디테일 잡아줘', '수치로 다듬어'. Not for picking a visual direction (impeccable)."
+description: "Use when a working UI looks slightly off and needs a measured detail pass before shipping: spacing, alignment, hit targets, text sizes, hover, motion. Triggers: 'polishing-ui', 'polish this UI', 'ui-deslop', 'UI 폴리싱', 'UI 디테일 잡아줘', '디자인 다듬어줘', '수치로 다듬어'. Not for a design critique or a new visual direction (impeccable)."
 allowed-tools: Read, Grep, Glob, Edit, Write, Bash
 version: 1.0.0
 license: ISC
@@ -10,7 +10,7 @@ license: ISC
 
 In short: render the UI on a desktop and on a phone, measure it, and fix only what a number or a side-by-side look proves wrong. Haz's detail pass decides what to look at and in what order; Apple's published numbers decide what each value should be.
 
-This is a finishing pass on UI that already works. It does not choose a style, restyle a page or add features — for a direction use `impeccable` or `ui-ux`, for worst-case data `break-ui`, for motion curves `motion-design` and `apple-design`, for phone quirks `mobile-native`.
+This is a finishing pass on UI that already works. It does not choose a style, restyle a page or add features — for a critique or a new direction use `impeccable`, for building with a named design `ui-ux`, for worst-case data `break-ui`, for motion curves `motion-design` and `apple-design`, for phone quirks `mobile-native`.
 
 ## The pass at a glance
 
@@ -78,7 +78,7 @@ This is the order of fixes in Haz's video "Fixing a Claude-generated UI with obs
 4. **Whole component: type and surface.** Compare the whole component with its "before" at full size. Check every text size and row spacing against your own type scale and spacing tokens and replace values that drifted. The video also enlarges the text and turns the card from light grey to white — a choice for that card, not a rule. Edges: a 1 px outer shadow in light mode, a border in dark mode; never 0.5 px (lower the opacity to make an edge lighter); related lines share one width.
 5. **Hover: nothing disappears into the hover background.** Step through hover slowly. Every element with its own backdrop on the hovered surface (a grey circle behind an icon) must change with the hover so it stays visible.
 6. **Hover while open: no hard edge.** Open the component with the pointer on its header. If the header's hover fill stops in a hard line above the revealed body, fade it into the body. How strong the fade is is a judgment call.
-7. **Motion: nothing opens or closes in 0 ms.** Animate both directions. Video: 0 → 300 ms on an eased S-curve (not named). Take the curve from `motion-design`; respect `prefers-reduced-motion`.
+7. **Motion: nothing opens or closes in 0 ms.** Animate both directions. Video: 0 → 300 ms on an eased S-curve (not named). Take the curve from `motion-design`; respect `prefers-reduced-motion`. **Exception, from `motion-design` step 1:** what the user opens with a keyboard shortcut, or more than 100 times a day, gets no animation; there any motion reads as delay.
 8. **Accessible name: what it is, nothing else.** Read the name in the accessibility tree, not the markup. Video: `"tobias commented 2 days ago"` → name `"tobias commented"`, description `"2 days ago"`. Secondary text goes to `aria-describedby`; when it sits inside the control, point `aria-labelledby` at the title too.
 9. **Themes.** Switch to every theme the product has and look at every state again: dark, increased contrast (outlines instead of fills, brighter secondary text), any tint.
 10. **Before and after.** Compare the final render with the "before" at the same size for every state and theme you touched.
@@ -102,7 +102,7 @@ One bar, one control height: controls side by side in a toolbar share a height a
 - Every corner element in the components you touched is equally far from both edges, and its gap to the next element matches. Values recorded `before → after`.
 - Controls on one line share a height on each preset; touch targets are 44 px on the phone; phone fields are 16 px.
 - No edge is thinner than 1 px. Nested corners near an edge are concentric.
-- Hover keeps every backdrop visible; open-while-hovered has no hard edge; open and close are animated both ways.
+- Hover keeps every backdrop visible; open-while-hovered has no hard edge; open and close are animated both ways, except what step 7 leaves without motion.
 - Accessible names are the thing only; secondary text is in the description, checked in the accessibility tree.
 - Every theme was rendered and looked at. Before and after screenshots exist for both presets and every state you changed.
 

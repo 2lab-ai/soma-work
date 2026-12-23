@@ -1,41 +1,44 @@
-# Color Palette & Brand Style
+# Color Palette
 
-**This is the single source of truth for all colors and brand-specific styles.** To customize diagrams for your own brand, edit this file — everything else in the skill is universal.
-
----
-
-## Shape Colors (Semantic)
-
-Colors encode meaning, not decoration. Each semantic purpose has a fill/stroke pair.
-
-| Semantic Purpose | Fill | Stroke |
-|------------------|------|--------|
-| Primary/Neutral | `#3b82f6` | `#1e3a5f` |
-| Secondary | `#60a5fa` | `#1e3a5f` |
-| Tertiary | `#93c5fd` | `#1e3a5f` |
-| Start/Trigger | `#fed7aa` | `#c2410c` |
-| End/Success | `#a7f3d0` | `#047857` |
-| Warning/Reset | `#fee2e2` | `#dc2626` |
-| Decision | `#fef3c7` | `#b45309` |
-| AI/LLM | `#ddd6fe` | `#6d28d9` |
-| Inactive/Disabled | `#dbeafe` | `#1e40af` (use dashed stroke) |
-| Error | `#fecaca` | `#b91c1c` |
-
-**Rule**: Always pair a darker stroke with a lighter fill for contrast.
+**This is the single source of truth for the colors of a diagram.** The component pairs below repeat the table in `SKILL.md` Step 2; to use another brand's colors, change both together.
 
 ---
 
-## Text Colors (Hierarchy)
+## Canvas
 
-Use color on free-floating text to create visual hierarchy without containers.
+| Property | Value |
+|----------|-------|
+| Canvas background | `#020617` (slate-950) |
 
-| Level | Color | Use For |
-|-------|-------|---------|
-| Title | `#1e40af` | Section headings, major labels |
-| Subtitle | `#3b82f6` | Subheadings, secondary labels |
-| Body/Detail | `#64748b` | Descriptions, annotations, metadata |
-| On light fills | `#374151` | Text inside light-colored shapes |
-| On dark fills | `#ffffff` | Text inside dark-colored shapes |
+---
+
+## Component Colors (Semantic)
+
+Colors encode meaning, not decoration. Each component type has one fill/stroke pair.
+
+| Component | Fill | Stroke (border/text) |
+|-----------|------|----------------------|
+| Frontend | `#083344` | `#22d3ee` (cyan-400) |
+| Backend | `#064e3b` | `#34d399` (emerald-400) |
+| Database | `#4c1d95` | `#a78bfa` (violet-400) |
+| AWS / Cloud | `#78350f` | `#fbbf24` (amber-400) |
+| Security | `#881337` | `#fb7185` (rose-400) |
+| Message Bus | `#7c2d12` | `#fb923c` (orange-400) |
+| External | `#1e293b` | `#94a3b8` (slate-400) |
+
+**Rule**: a dark fill with a lighter stroke, so both stand out from the canvas. A component that fits no row takes the pair of the row it behaves like; a queue for failed messages, for example, is drawn in the Security pair (rose).
+
+---
+
+## Text and Lines
+
+| Element | Color |
+|---------|-------|
+| Title, section heading, free-floating label | `#e2e8f0` (slate-200); show rank by size, not by color |
+| Text inside a shape | `#e2e8f0`, or the shape's own stroke color. Use `#e2e8f0` for small text in the Database, Security and Message Bus shapes: their stroke on their own fill is under 4.5:1 |
+| Arrows | The stroke color of the source component |
+| Structural lines (dividers, trees, timelines, region borders) | `#94a3b8` (slate-400) |
+| Marker dots (fill + stroke) | The stroke color of the component they mark, else `#94a3b8` |
 
 ---
 
@@ -47,21 +50,3 @@ Used for code snippets, data examples, and other concrete evidence inside techni
 |----------|-----------|------------|
 | Code snippet | `#1e293b` | Syntax-colored (language-appropriate) |
 | JSON/data example | `#1e293b` | `#22c55e` (green) |
-
----
-
-## Default Stroke & Line Colors
-
-| Element | Color |
-|---------|-------|
-| Arrows | Use the stroke color of the source element's semantic purpose |
-| Structural lines (dividers, trees, timelines) | Primary stroke (`#1e3a5f`) or Slate (`#64748b`) |
-| Marker dots (fill + stroke) | Primary fill (`#3b82f6`) |
-
----
-
-## Background
-
-| Property | Value |
-|----------|-------|
-| Canvas background | `#ffffff` |

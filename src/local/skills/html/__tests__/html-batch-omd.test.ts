@@ -54,8 +54,9 @@ describe('zworkflow:html — design-md-v3 references through the Step 3.4 resolv
     expect(r.stderr).toMatch(/duplicate reference name: openai/);
   });
 
-  it('Step 3.4 runs the designmd_tokens.py adapter for design-md-v3 and discloses derived values and font layers', () => {
-    const text = md();
+  it('Step 3.4 sends design-md-v3 to its reference file, which runs the adapter and discloses derived values and font layers', () => {
+    expect(md()).toMatch(/`format=design-md-v3`[^\n]*\n[^\n]*references\/omd-references\.md/);
+    const text = readFileSync(resolve(SKILL_ROOT, 'references', 'omd-references.md'), 'utf8');
     expect(text).toMatch(/designmd_tokens\.py/);
     expect(text).toMatch(/format=design-md-v3/);
     expect(text).toMatch(/derived/i);
@@ -87,6 +88,8 @@ body{background:var(--color-bg);color:var(--color-text);font-family:var(--font-s
 
   it('documents batch mode in SKILL.md and ships batch.py + batch-qa.mjs', () => {
     expect(md()).toMatch(/^### Batch mode/m);
+    expect(md()).toContain('references/batch-mode.md');
+    expect(readFileSync(resolve(SKILL_ROOT, 'references', 'batch-mode.md'), 'utf8')).toMatch(/batch-qa\.mjs/);
     expect(existsSync(BATCH)).toBe(true);
     expect(existsSync(BATCH_QA)).toBe(true);
   });

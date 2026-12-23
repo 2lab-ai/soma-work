@@ -1,25 +1,26 @@
 ---
 name: qa-issue
 description: "Use when one tracker issue already deployed to a QA environment needs QA recorded on the issue, called per issue by zworkflow:deploy-qa or on its own. Triggers: 'qa-issue', '이슈 QA'."
-argument-hint: "<ISSUE-KEY> qa=<default|medium|high|max> env=<profile> [transition=done mergeShas=<repo:sha,…> excludeBases=<list> excludeHeads=<list>] [runDir=<dir>] [catalog=<path>] [--plan] [decisions=<gate file>]"
+argument-hint: "<ISSUE-KEY> qa=<default|medium|high|max> env=<profile> [transition=done mergeShas=<repo:sha,…> excludeBases=<list> excludeHeads=<list>] [runDir=<dir>] [catalog=<path>] [ask=true] [--plan] [decisions=<gate file>]"
 ---
 
 # qa-issue — QA one deployed issue, record it on the tracker, write JSON
 
 ## Args
 
-`<ISSUE-KEY> qa=default|medium|high|max env=<environment skill whose Environment and Policy sections are the profile> [transition=done mergeShas=<repo:sha,…> excludeBases=<list> excludeHeads=<list>] [runDir=<dir>] [catalog=<case catalog path>] [--plan] [decisions=<gate file>]`
+`<ISSUE-KEY> qa=default|medium|high|max env=<environment skill whose Environment and Policy sections are the profile> [transition=done mergeShas=<repo:sha,…> excludeBases=<list> excludeHeads=<list>] [runDir=<dir>] [catalog=<case catalog path>] [ask=true] [--plan] [decisions=<gate file>]`
 
+- `ask=true`: the only way this skill stops to ask. A missing precondition then goes to the requester as one question, and no case runs before the answer (Precondition gate). Without it nothing waits: what can run runs.
 - `--plan`: plan and gate only, run nothing.
 - `decisions=<gate file>`: resume with the requester's recorded answer.
-- At `high` and `max` the run covers what a human QA covers (Coverage matrix) and checks every case's preconditions before running anything, asking the requester once when one is missing (Precondition gate).
+- At `high` and `max` the run covers what a human QA covers (Coverage matrix) and checks every case's preconditions before running anything. A missing one blocks only the cases that need it; the result names each blocked case and what it needs, and never counts it as passed (Precondition gate).
 
 One issue per call. The procedure is generic; every environment value (hosts, accounts, states, browser commands) comes from the profile.
 
 ## Invocation
 
 ```
-$zworkflow:qa-issue <KEY> qa=<default|medium|high|max> env=<profile> [transition=done mergeShas=<repo:sha,…> excludeBases=<list> excludeHeads=<list>] [runDir=<dir>] [catalog=<path>] [--plan] [decisions=<gate file>]
+$zworkflow:qa-issue <KEY> qa=<default|medium|high|max> env=<profile> [transition=done mergeShas=<repo:sha,…> excludeBases=<list> excludeHeads=<list>] [runDir=<dir>] [catalog=<path>] [ask=true] [--plan] [decisions=<gate file>]
 ```
 
 - Through the Skill tool the name is `zworkflow:qa-issue`. Example: `$zworkflow:qa-issue PROJ-123 qa=max env=acme-env:staging-qa`.
@@ -36,12 +37,12 @@ Read GitHub with `gh`. An admin session's sandbox reaches GitHub (with the bot's
 ["api", "-X", "GET", "<path>", "-f", "<key>=<value>", "--jq", "<filter>"]
 ```
 
-The arguments follow `gh`, each one shell word (quote the filter in single quotes) — or, with `mcp__dev-tools__gh`, each one element of `args`, unquoted. `-X GET` keeps the call a read and turns the `-f` pairs into the query string. The pairs are optional; pass every query parameter as one, never after a `?` in the path, so a value may hold a `/`. Never percent-encode anything. Keep the `--jq` filter under 1000 characters and select only the fields you need; the output is cut at 1 MB. An answer is a command that exits 0; read the fields from its output (from `mcp__dev-tools__gh`: `exitCode` 0 and `truncated` false; read `stdout`). A policy refusal, a non-zero exit, or an output cut short is a failed read.
+The arguments follow `gh`, each one shell word (quote the filter in single quotes) — or, with `mcp__dev-tools__gh`, each one element of `args`, unquoted. `-X GET` keeps the call a read and turns the `-f` pairs into the query string. The pairs are optional; pass every query parameter as one, never after a `?` in the path, so a value may hold a `/`. Never percent-encode anything. Keep the `--jq` filter under 1000 characters and select only the fields you need: `mcp__dev-tools__gh` cuts each of stdout and stderr at 200,000 characters. An answer is a command that exits 0; read the fields from its output (from `mcp__dev-tools__gh`: `exitCode` 0 and `truncated` false; read `stdout`). A policy refusal, a non-zero exit, or an output cut short is a failed read.
 
 
 Paging: add `"-f", "per_page=100", "-f", "page=<N>"` and request N = 1, 2, … until a page holds fewer than 100 items, or use `--paginate` when the filtered output stays small. A failed read, or paging that stopped early, leaves the list incomplete — never read it as empty or complete. `compare` takes full 40-character SHAs only (`repos/<repo>/compare/<sha>...<sha>`); expand a short SHA first with a GitHub read of `repos/<repo>/commits/<short sha>` and the filter `.sha`.
 
-**Job logs.** A job's log is `gh` run in Bash (or `mcp__dev-tools__gh`, as above) with the arguments `["run", "view", "-R", "<owner/repo>", "--job", "<job id>", "--log"]`; `--log-failed` in place of `--log` prints only the failed steps. Take the job id from a GitHub read of `repos/<owner/repo>/actions/runs/<run-id>/jobs`. Read a log this way only, never `api …/actions/jobs/<job id>/logs`: gh refuses to print it (the log holds terminal escape sequences). A log can run to hundreds of KB; each line holds the job name, the step name, then the timestamped text, separated by tabs. Pick the lines you need by the step-name column. A truncated output is a failed read.
+**Job logs.** A job's log is `gh` run in Bash (or `mcp__dev-tools__gh`, as above) with the arguments `["run", "view", "-R", "<owner/repo>", "--job", "<job id>", "--log"]`; `--log-failed` in place of `--log` prints only the failed steps. For a failed job run `--log-failed` first: a whole log can pass the 200,000 characters `mcp__dev-tools__gh` returns, and a cut log answers nothing. Ask for the whole log only when the failed steps do not explain it; in Bash, write it to a file and read the lines you need from there. Take the job id from a GitHub read of `repos/<owner/repo>/actions/runs/<run-id>/jobs`. Read a log this way only, never `api …/actions/jobs/<job id>/logs`: gh refuses to print it (the log holds terminal escape sequences). A log can run to hundreds of KB; each line holds the job name, the step name, then the timestamped text, separated by tabs. Pick the lines you need by the step-name column. A truncated output is a failed read.
 
 **Compare via commits list.** Read `compare` first. When that read is not an answer, answer from the commits list instead. GitHub reads of `repos/<repo>/commits` with `"-f", "sha=<sha>", "-f", "per_page=100", "-f", "page=<N>"` and the filter `[.[] | {sha, parents: [.parents[].sha]}]` list `<sha>` (a full SHA) and every ancestor of it, newest first. **Contained** (`<base>` is `<head>` or its ancestor, compare `ahead|identical`): page the list from `<head>`, N = 1 … 10 at most, a page with fewer than 100 commits ends the list; `<base>`'s full SHA appears → contained. Not found within 10 pages, or a page that is not an answer → no answer: never a pass and never "not contained", the check stays unmet. Name the source in `deployConfirm.provenance` and the tracker comment: `compare via commits list: <why the compare read failed>`.
 
@@ -58,8 +59,8 @@ Paging: add `"-f", "per_page=100", "-f", "page=<N>"` and request N = 1, 2, … u
 1. `<KEY>` must fully match `keyPattern`; otherwise verdict `blocked`, reason `key-mismatch`. Read the issue: state, assignee, description, linked PRs.
 2. Deploy check: read the running version → `env.versionStart`. With `mergeShas`, for each `<repo>:<mergeSha>` read that repo's running commit per its `deploy` entry and require a GitHub read of `repos/<repo>/compare/<mergeSha>...<runningSha>` (full SHAs, filter `.status`) ∈ `ahead|identical` — via the commits list, `mergeSha` contained in `runningSha` (`mergeSha` is `runningSha` or one of its ancestors). Health unreachable, version or commit unreadable, no answer from compare or the commits list, or any other status → verdict `blocked`, reason `not-deployed`.
 3. Build cases for the QA level: `catalog=` first; otherwise derive them from the issue text and the PR diffs. At `high` and `max`, fill the Coverage matrix (below) before anything else happens. Zero cases → verdict `blocked`, reason `no cases`.
-4. At `high` and `max`: Precondition gate (below); `default` and `medium` skip it. With `--plan`, stop after it and return. A gap the requester has not answered ends the call here: no case runs.
-5. Run the cases one at a time and collect evidence (see Evidence). With `decisions=`, run only the cases the gate's `decide` returned in `runCases`; record each of its `blockedCases` as `status: "blocked"` with `precondition: "<id>"` and its reason as `actual`.
+4. At `high` and `max`: Precondition gate (below); `default` and `medium` skip it. With `--plan`, stop after it and return. An unanswered gap ends the call here only with `ask=true`, or when `decide` answers `ask` for a gate passed in `decisions=`: no case runs then. Otherwise the cases that have what they need go on.
+5. Run the cases one at a time and collect evidence (see Evidence). When the gate ran `decide` (a recorded gap, or `decisions=`), run only the cases it returned in `runCases`; record each of its `blockedCases` as `status: "blocked"` with `precondition: "<id>"` and its reason as `actual`.
 6. Generation check (below), after the cases.
 7. Aggregate the verdict (fail-closed):
    - any reproduced P0/P1 failure → `deploy_fail`, regardless of other cases;
@@ -90,7 +91,7 @@ Mocking is allowed only to produce a state that cannot be produced for real (a n
 
 ## Precondition gate
 
-Runs after the cases are planned, before any case runs and before any tracker write. Every probe here is read-only.
+Runs after the cases are planned, before any case runs and before any tracker write. Every probe here is read-only. The gate decides which cases can run; it does not hold back the ones that can.
 
 **Plan.** For every planned case, list what it needs, each need being one precondition with a `kind`: `account` (a role or a second account), `test-data` (a record in a given state), `write-permission`, `env-config` (a flag or setting on), `external-system` (a partner system or job), `time-control`, `device-locale`, `observability` (logs). Probe each one and give it a status:
 - `met` — it is there now (the account exists, the data is there, writes are allowed).
@@ -101,7 +102,13 @@ Write the plan to `<runDir>/gate-<KEY>.json` — `key`, `env` (`profile`, `profi
 
 `--plan` stops here: it runs steps 1–3, writes and seals `<runDir>/gate-<KEY>.json`, runs no case and writes no tracker comment, and returns `qa-issue <KEY>: plan gate=<abs path> missing=<ids or none>`. `deploy-qa` uses it to plan every key before it asks anything.
 
-**Ask once.** Standalone (no `decisions=`): merge the one key — `node "…/gate.mjs" merge --out <runDir>/gate-run-<KEY>-<YYYYMMDDTHHMMSSZ>.json <runDir>/gate-<KEY>.json`. `ask: false` → run. `ask: true` → post the gap table to the calling thread — per missing precondition: what is missing, which cases it blocks with their severity, and what the requester could provide — then ask the requester one question with the session's question tool (`zworkflow:UIAskUserQuestion`), with three choices per key: provide it (QA waits until it exists), proceed without it (those cases end `blocked`, never pass, and the report leads with them), or skip the key. Return `qa-issue <KEY>: verdict=blocked … reason=waiting for precondition confirmation gate=<run gate path>` and stop. No case runs and no tracker write happens before the answer. No answer is waiting, never consent. If the session has no question tool (a cron session), the posted gap table is the question and the requester's reply in the thread is the answer.
+**Run what can run.** Standalone (no `decisions=`): merge the one key — `node "…/gate.mjs" merge --out <runDir>/gate-run-<KEY>-<YYYYMMDDTHHMMSSZ>.json <runDir>/gate-<KEY>.json`. `ask: false` → run every case. `ask: true` → a precondition is missing. It blocks only the cases that need it, so without `ask=true` nothing waits for it:
+1. Post the gap table to the calling thread, headed `proceeding without` — per missing precondition: what is missing, which cases it blocks with their severity, and what the requester could provide. It is information, not a question.
+2. Record the gap: `node "…/gate.mjs" answer --gate <run gate> --key <KEY> --decision waived --by qa-issue --ref <the run directory's name>`.
+3. Write the current file from the plan just probed — `jq --arg k <KEY> '.keys[$k] | {env, inputs, statuses: ([.preconditions[] | {(.id): .status}] | add // {})}' <run gate> > <runDir>/current-<KEY>.json` — and run `node "…/gate.mjs" decide --gate <run gate> --key <KEY> --current <runDir>/current-<KEY>.json`. Its `runCases` run now. Its `blockedCases` end `blocked`, never pass, and stay in every count.
+4. Lead the tracker comment and the reply with the blocked cases and what each blocked case needs (the `need` of its precondition), so the requester can provide it and call again.
+
+**Ask first (`ask=true`).** Only when the requester wants to be asked. Post the same gap table, then ask the requester one question with the session's question tool (`zworkflow:UIAskUserQuestion`), with three choices per key: provide it (QA waits until it exists), proceed without it (those cases end `blocked`, never pass, and the report leads with them), or skip the key. Return `qa-issue <KEY>: verdict=blocked … reason=waiting for precondition confirmation gate=<run gate path>` and stop. No case runs and no tracker write happens before the answer. No answer is waiting, never consent. If the session has no question tool (a cron session), the posted gap table is the question and the requester's reply in the thread is the answer.
 
 **Record the answer.** When the requester answers, record it: `node "…/gate.mjs" answer --gate <run gate> --key <KEY|all> --decision provided|waived|skipped --by <who answered> --ref <message link or ts> [--ids <precondition ids>]`. No wildcard: a decision covers the gaps shown in that gate, never future ones. A waiver never grants a write or overrides a security rule; it only accepts that those cases are not tested. Then invoke again with `decisions=<run gate path>`.
 
@@ -114,7 +121,7 @@ The fingerprint covers the frozen plan (each case's id, type, description, steps
 
 ## Generation check
 
-Read the running version after the cases and again immediately before any transition. If it differs from `versionStart`, the run is superseded: set `versionStart` to the new version, re-run step 2 for it; with a gate, run `decide` again with the new inputs — an `ask` ends the call `blocked`, reason `waiting for precondition confirmation`, before any case re-runs; re-run the cases once, re-aggregate the verdict (step 7) and decide the transition again from the new results, checking again at both points. A second change in the same call → verdict `blocked`, reason `superseded: <v1>→<v2>→<v3>`, no transition. At most one retry per call. `env.versionEnd` = the last version read.
+Read the running version after the cases and again immediately before any transition. If it differs from `versionStart`, the run is superseded: set `versionStart` to the new version, re-run step 2 for it; with a gate, run `decide` again with the new inputs. When it answers `ask`: with `ask=true` or `decisions=`, the call ends `blocked`, reason `waiting for precondition confirmation`, before any case re-runs; a standalone call without either does not end, since nobody is there to answer: it plans, seals and merges a new gate for the new inputs and records its gaps as in Run what can run. Then re-run the cases once, re-aggregate the verdict (step 7) and decide the transition again from the new results, checking again at both points. A second change in the same call → verdict `blocked`, reason `superseded: <v1>→<v2>→<v3>`, no transition. At most one retry per call. `env.versionEnd` = the last version read.
 
 ## Tracker reconcile
 
@@ -200,7 +207,7 @@ Never post the full JSON to the thread.
 
 1. QA only what is deployed; otherwise `blocked` / `not-deployed`.
 2. No evidence → no pass. A case blocked by a missing precondition is never pass, waived or not.
-3. At `high` and `max`: no case runs before the Precondition gate is clear or answered.
+3. At `high` and `max`: no case runs before the Precondition gate has checked what every case needs, and a case whose precondition is missing does not run.
 4. Done only with `transition=done` + every `doneConditions` entry + an unchanged version. Everything else is comment-only.
 5. Record on the original tracker issue. Return the JSON path and the one-line summary.
 6. No deploys, merges, reverts or lock handling.

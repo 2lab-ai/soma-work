@@ -7,6 +7,8 @@ description: "Use when building or republishing a page, document or PDF a person
 
 A report exists so a person can see what happened and what to do next. If the reader must dig, decode ids or scroll through history to learn that, the page has failed, however complete it is. This skill is the page contract. `using-zwriting` governs the words; `ui-ux` (default reference `openai`) governs the look; this skill governs the order and what may appear where. `qa-report` and `security-change-note` are older than this contract.
 
+The `html` skill (its Step 0) then checks and publishes the page; its templates and its design steps are not used for a report. A design the user named replaces the palette and type under Look, never the order.
+
 ## The shape (top-down, self-contained)
 
 One HTML file. It holds the whole story and every detail, with the detail folded at the bottom; nothing says "see the thread". Fonts come from the system stack. A link the reader may follow is fine. From top to bottom:
@@ -52,7 +54,7 @@ The order above holds wherever the result lands. Only the folding and the look c
 
 No script decides whether a page is readable. A reader does.
 
-1. Render the page at desktop and at phone width and look at both pictures yourself. Any tool that turns a page into a picture will do; the `html` skill's renderer is one. The pictures are for you; they are not published.
+1. Render the page at desktop and at phone width and look at both pictures yourself. Any tool that turns a page into a picture will do; the `html` skill's renderer is one (the command is in its Step 0). The pictures are for you: keep them in a temporary folder and never upload them, because one page is one artifact.
 2. From the first screen alone, answer: what is the state, what is the conclusion, what must the reader do? If you cannot, or the answers are not what you meant, rebuild the first screen.
 3. Look for what this contract rules out: colour, a first screen that runs past the phone screen, detail that is not folded at the bottom, a long table or an id above the record.
 4. For a new page or a redesigned first screen, give the two first-screen pictures and nothing else to a fresh agent and ask the same three questions. If its answers differ from yours, rebuild the first screen.

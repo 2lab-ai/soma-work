@@ -2,7 +2,7 @@
 name: diagram
 description: "Use when the user asks for something to be shown visually and the kind of picture is not yet decided. Triggers: '비주얼로 표현해줘', '다이어그램 그려줘', '그림으로', '시각화해줘', 'visualize', 'draw diagram', 'show as diagram'."
 allowed-tools: Read, Bash
-version: 1.1.0
+version: 1.1.1
 license: MIT
 ---
 
@@ -38,12 +38,19 @@ Invoke the Skill tool with `skill="stv:using-terminal-charts"`. If that plugin i
 ### GENERAL
 No dedicated numeric-chart or component-architecture skill fits. Use the vendored Excalidraw renderer directly with a LIGHT background palette (this is the concept/illustration path, not the system-architecture path):
 
-1. Write `$(pwd)/diag-<slug>-<ts>.excalidraw` with:
+1. Run `pwd` once: `<dir>` below is that absolute path. Write `<dir>/diag-<slug>-<ts>.excalidraw` with:
    - `appState.viewBackgroundColor`: `"#ffffff"`
    - Text `strokeColor`: `"#1e293b"` (slate-800) — dark-on-light
    - Shape fills: soft pastels (`#dbeafe` blue, `#dcfce7` green, `#fef3c7` amber, `#fce7f3` pink)
    - `roughness: 0`, `roundness: { "type": 3 }`
-2. Render: `cd "$CLAUDE_PLUGIN_ROOT/skills/architecture-diagram/references" && uv run python render_excalidraw.py "$(pwd)/diag-<slug>-<ts>.excalidraw"`
+2. Render. Shells usually do not set `CLAUDE_PLUGIN_ROOT`, so the first line sets it; `<base directory>` is the path in this skill's `Base directory for this skill: …` header. On a machine that has never rendered one, run architecture-diagram step 3 (the renderer's install) first:
+
+   ```bash
+   export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-<base directory>/../..}"
+   REF="$CLAUDE_PLUGIN_ROOT/skills/architecture-diagram/references"
+   uv run --project "$REF" python "$REF/render_excalidraw.py" "<dir>/diag-<slug>-<ts>.excalidraw"
+   ```
+
 3. Validate (same PNG composite checks as architecture-diagram step 6).
 4. Upload the PNG alone via `mcp__slack-mcp__send_media` — one illustration, one artifact. Keep the `.excalidraw` in the working directory and name its path in the reply; send it with `mcp__slack-mcp__send_file` only when the user asks for the editable source.
 

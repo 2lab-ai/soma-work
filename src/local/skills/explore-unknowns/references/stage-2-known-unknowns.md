@@ -12,6 +12,9 @@ the answer lives with the user or in the territory.
    never a wall of questions. Give your recommended answer with each, as
    lettered options the user can answer in a few characters, so they react
    rather than compose.
+   *(Local note (soma-work): this is the interactive walk, for a user who called
+   the skill or wants to decide together. In the default walk decide what can be
+   undone, write it down, and ask only what `SKILL.md` §Default walk names.)*
 3. Close every question one of three ways:
    - **Answered by the user.**
    - **Answered by the territory** — go read it instead of asking, then show

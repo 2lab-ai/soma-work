@@ -60,3 +60,5 @@ layout animations (`layout`, `layoutId`) stay on the main thread in every versio
 ## Local changes
 
 - 2026-11-12: the frontmatter `description` was rewritten to say only when to use the skill (zworkflow `skill-description` rule). What the skill does stays in the body.
+- The skill is no longer hidden from the model: `motion-design` and `improve-animations` send reviews here, so a
+  request to review motion has to be able to load it.

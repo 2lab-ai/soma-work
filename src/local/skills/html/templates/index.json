@@ -13,15 +13,15 @@
       "surface": "doc",
       "category": "prose",
       "description": "Warm-parchment editorial document — calm reading surface for essays, memos, letters, raw notes. Default fallback for prose content.",
-      "picks_when": "Long-form prose, essay, memo, letter, report, or unclassified text — the safest generic default.",
+      "picks_when": "Long-form prose, essay, memo, letter, or unclassified text — the safest generic default. A report follows using-human-readable instead.",
       "spec": "./skills/doc-kami-parchment/SKILL.md"
     },
     {
       "name": "data-report",
       "surface": "report",
       "category": "data",
-      "description": "Visual data report — converts CSV / JSON / SQL result sets into a single-page report with charts and headline KPIs.",
-      "picks_when": "Input is tabular: CSV, TSV, markdown table, JSON array of records, SQL result set, or numeric metric stream.",
+      "description": "Visual data page — turns CSV / JSON / SQL result sets into a single page of charts and headline KPIs.",
+      "picks_when": "Input is tabular (CSV, TSV, markdown table, JSON array of records, SQL result set, or numeric metric stream) and the user wants to see the data as charts. A report that says what happened follows using-human-readable instead.",
       "spec": "./skills/data-report/SKILL.md",
       "viewport": { "width": 1440, "height": 1200, "fullPage": true }
     },

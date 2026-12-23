@@ -44,10 +44,15 @@ describe('cinematic-film skill — contract', () => {
     expect(md).toMatch(/every readable/i);
   });
 
-  it('requires an independent review loop until SHIP', () => {
+  it('gets one independent review, fixes the must-fixes and delivers with the open notes; it never loops', () => {
     const md = read('SKILL.md');
-    expect(md).toMatch(/independent review/i);
-    expect(md).toMatch(/SHIP/);
+    const section = md.slice(md.indexOf('## One independent review'), md.indexOf('## License')).replace(/\s+/g, ' ');
+    expect(section).toMatch(/one fresh reviewer/);
+    expect(section).toMatch(/private content[\s\S]*footage does not show[\s\S]*broken frames/i);
+    expect(section).toMatch(/Do not send it to a second reviewer/);
+    expect(section).toMatch(/notes that are still open/);
+    for (const text of [md, read('..', 'make-product-demo', 'SKILL.md')])
+      expect(text).not.toMatch(/until SHIP|only at SHIP/);
     expect(existsSync(resolve(SKILL_ROOT, 'references', 'review-rubric.md'))).toBe(true);
   });
 

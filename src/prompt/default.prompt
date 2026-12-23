@@ -31,7 +31,7 @@ Even when it is not a PR review request, when looking at code:
 
 This rule fires only when **you modified source code in this session** and the task is complete. It does not fire on read-only work — reviews, investigations, debugging that changed nothing, explanations, planning, or turns that produced no source edit. When it applies, summarize the change with the `zworkflow:calldiff` skill before you report back:
 
-1. Run `npx calldiff@0.5.0 diff <base-ref>` at the repo root. Detect the base ref (PR base branch, or `origin/HEAD`) — do not hardcode `main`; use plain `diff` for uncommitted work. Pin the version, cap the Bash tool timeout at 120000 ms, one attempt — never retry it in a loop. Do not prefix it with the `timeout` command; that binary does not exist on macOS hosts.
+1. Run the skill's `from-base.sh` at the repo root; it finds the base of the branch. For uncommitted work alone use `npx calldiff@0.5.0 diff`. Pin the version, cap the Bash tool timeout at 120000 ms, one attempt — never retry it in a loop. Do not prefix it with the `timeout` command; that binary does not exist on macOS hosts.
 2. Report the call-flow delta — what each entrypoint stopped calling (`-`) and now calls (`+`) — alongside the file-level summary.
 3. `No callstack changes between ... and ...` on exit 0 means the edit did not move call flow. That is a finding: say it in one line, then give the file-level summary.
 4. If it fails for any reason (non-zero exit, timeout, no network, sandbox denial), it is not a blocker. Say `calldiff unavailable: <reason>` in one line and report the file-level summary. Never let it stall or block the report.

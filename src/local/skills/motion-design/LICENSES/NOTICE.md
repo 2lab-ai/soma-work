@@ -60,3 +60,4 @@ layout animations (`layout`, `layoutId`) stay on the main thread in every versio
 ## Local changes
 
 - 2026-11-12: the frontmatter `description` was rewritten to say only when to use the skill (zworkflow `skill-description` rule). What the skill does stays in the body.
+- The `description` leaves drag, swipe and sheets to `gestures`.

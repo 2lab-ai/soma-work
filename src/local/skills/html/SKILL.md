@@ -1,8 +1,8 @@
 ---
 name: html
-description: "Use when content (markdown, notes, JSON, CSV, a report) should become a styled web page, card, deck or poster, or a PNG of one. Triggers: 'html로 만들어줘', 'HTML로 변환', '이걸 페이지로', 'render as html', 'convert to html', 'make a card', 'make a deck', 'make a poster'."
+description: "Use when content (markdown, notes, JSON, CSV) should become a styled web page, card, deck or poster, or a PNG of one, or when a finished page must be checked and published. Triggers: 'html로 만들어줘', 'HTML로 변환', '이걸 페이지로', 'render as html', 'make a card', 'make a deck', 'make a poster'. Not for the order and look of a report (using-human-readable)."
 allowed-tools: Read, Write, Edit, Bash, Glob, Grep
-version: 0.7.0
+version: 0.8.0
 license: ISC
 ---
 
@@ -14,9 +14,10 @@ current Slack thread. The HTML is the artifact — the only file uploaded; the
 served URL is where the page actually *lives* — Lottie motion (Step 3.7) only
 exists in a real browser tab, so the link is a first-class deliverable, not a
 nicety. The page is checked in a headless browser before it ships (Steps
-5–6) and no image of it is made: one page is one artifact in the thread and
-on the dashboard (SSOT 2026-11-02, 2026-11-09). Render and send a PNG only
-when the user explicitly asks for an image.
+5–6) and no image of it is made for the thread or the dashboard: one page is
+one artifact there (SSOT 2026-11-02, 2026-11-09). Render and send a PNG only
+when the user explicitly asks for an image. The pictures you take to look at a
+report yourself (Step 0) are never uploaded.
 
 This skill is a thin, vendored adaptation of
 [`nexu-io/html-anything`](https://github.com/nexu-io/html-anything) (Apache-2.0).
@@ -52,9 +53,62 @@ critical path of a Slack request.
 
 ## Workflow
 
+**Commands.** Bot shells do not set `CLAUDE_PLUGIN_ROOT`, and every Bash call
+starts a fresh shell, so each block below sets it on its first line.
+`<base directory>` is the path in this skill's
+`Base directory for this skill: …` header (`<plugin root>/skills/html`).
+`<dir>` is the session working directory: run `pwd` once and write that
+absolute path out in full. A command result over 30,000 characters is cut to a
+short preview, so print one file per call and a longer file in parts.
+
+### 0. A report follows `using-human-readable`
+
+First ask what the page is for. If a person opens it to learn **what happened or
+what to do next** — a report, a plan, a dashboard or status board, a QA or
+deploy result, an analysis, data that is there to show a conclusion — the
+[`using-human-readable`](../using-human-readable/SKILL.md) skill owns its order,
+its look and the look at the rendered page. Read it and follow it:
+
+```bash
+export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-<base directory>/../..}"
+cat "$CLAUDE_PLUGIN_ROOT/skills/using-human-readable/SKILL.md"
+```
+
+This skill then only checks and publishes the page:
+
+- **Skip Steps 1–3.5 and 3.7:** no template, no second design driver, no
+  decorative motion. A design the user named (`design=` or a reference) replaces
+  that skill's palette and type — resolve it with Step 3.4 — but not its order.
+- **Step 4** gives the file name, the single-file rule, Korean line breaking,
+  contrast and the real-data rule. Where one of its defaults (colours, fonts,
+  corners) differs from that skill, that skill wins. Step 3.6 applies only if
+  the page moves at all.
+- **Look at the page** at desktop and phone width, as that skill says, before
+  Step 5. The pictures go to a temporary folder and are only for you. For the
+  first screen alone add `--no-full-page --selector none` (no element has that
+  name, so the renderer takes just the viewport and says `selector "none" not found`):
+
+  ```bash
+  export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-<base directory>/../..}"
+  LOOK="$(mktemp -d)"
+  for size in 1440x900 390x844; do
+    node "$CLAUDE_PLUGIN_ROOT/skills/html/renderer/render.mjs" \
+      --input "<dir>/html-<slug>-<ts>.html" --output "$LOOK/$size.png" \
+      --width "${size%x*}" --height "${size#*x}"
+  done
+  echo "$LOOK"
+  ```
+- **Steps 5–9** run as written, without a template: check once with
+  `--width 1440 --height 900` and once with `--width 390 --height 844`.
+
+Everything else — a résumé, a deck, a landing page, a card, a letter, an essay,
+meeting notes, a runbook, data the user wants to see as charts, or any page for
+which the user named a template — goes on with Step 1.
+
 ### 1. Read the catalog
 
 ```bash
+export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-<base directory>/../..}"
 cat "$CLAUDE_PLUGIN_ROOT/skills/html/templates/index.json"
 ```
 
@@ -76,23 +130,28 @@ Otherwise score the content against these buckets in order; first match wins.
 | **Runbook** | Step-numbered procedure, "rollback", "on-call", "incident", "runbook", "deploy", `bash`/`sql`/`kubectl` blocks dominant. | `eng-runbook` |
 | **Marketing one-pager** | Product feature list, pricing tiers, hero copy + CTA verbs ("Get started", "Sign up", "Pricing", "Features"). | `saas-landing` |
 | **Single short quote** | Single paragraph or single quoted line, ≤ 280 effective characters, no headings. | `social-x-post-card` |
-| **Default** | Anything else — long-form prose, memo, letter, report, raw notes. | `doc-kami-parchment` |
+| **Default** | Anything else — long-form prose, memo, letter, raw notes. | `doc-kami-parchment` |
 
 **Do not ask the user a follow-up.** If the classifier is ambiguous, fall
-through to `doc-kami-parchment` and mention the fallback in Step 6's upload
+through to `doc-kami-parchment` and mention the fallback in Step 8's upload
 comment ("classifier fell back to doc-kami-parchment — pass --template=… to
 override").
 
 ### 3. Read the chosen template's SKILL.md
 
 ```bash
+export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-<base directory>/../..}"
 cat "$CLAUDE_PLUGIN_ROOT/skills/html/templates/skills/<name>/SKILL.md"
 ```
 
-This is the design-system contract for that template (layout sections, hard
-typography constraints, palette). The agent obeys this contract when
-generating HTML. If the upstream template's `SKILL.md` is in Chinese or
-mixed CJK, that's fine — the structural intent translates.
+Take the **layout** from it: which sections the page has, their order, what goes
+into each, and technical notes such as a fixed height around a chart. The
+**colours and fonts come from the design driver** (Step 3.4), and Step 3.5 rules
+out decorative emoji. That holds even where a template file calls its palette
+or typeface unchangeable (`doc-kami-parchment`) or asks for lines that start
+with an emoji (`data-report`): the files are kept as upstream wrote them, for use
+without a design driver. If the file is in Chinese or mixed CJK, that's fine —
+the structural intent translates.
 
 ### 3.4. Resolve the design driver (`design=`) — `ui-ux` registry, always on
 
@@ -101,8 +160,9 @@ driver** for this skill, and this step is **not opt-in**: run it on every
 invocation, even when the user says nothing about design, style, or
 references. The user asking for "HTML" IS the request for a designed page — do
 not wait for a design keyword, and do not skip to raw markup because the
-content seems plain. Skip this step only when the user explicitly opts out
-(e.g. asks for "unstyled/bare HTML"). You are on the critical path of one
+content seems plain. Skip this step only for a report for which the user named no
+design (Step 0), or when the user explicitly opts out (e.g. asks for "unstyled/bare
+HTML"). You are on the critical path of one
 Slack request — *do not ask the user anything* in this step.
 
 **One driver per page.** Resolve the driver in this fixed order:
@@ -128,11 +188,6 @@ How the order becomes a driver:
 - Rule 3 → the **brand-context driver** (below). Do not run the resolver — the
   registry default must not override the user's own brand.
 - Rule 4 → run the resolver with `DESIGN` unset (it means `default`).
-
-Bot shells do not set `CLAUDE_PLUGIN_ROOT`, and every Bash call starts a
-fresh shell, so the block sets it itself. `<base directory>` is the path in
-this skill's `Base directory for this skill: …` header
-(`<plugin root>/skills/html`).
 
 ```bash
 export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-<base directory>/../..}"
@@ -173,27 +228,32 @@ Every reference file is resolved through the index `path` field (relative to
 the `ui-ux` skill root) — never by assembling `references/<name>/…` yourself,
 because some references live in another skill (the toss themes live in
 `toss-design`). The resolver merges two registries: the hand-kept
-`references/index.json` and the generated oh-my-design set
-`references/omd/index.json` (names `omd-<id>`, for example `omd-toss`,
+`ui-ux/references/index.json` and the generated oh-my-design set
+`ui-ux/references/omd/index.json` (names `omd-<id>`, for example `omd-toss`,
 `omd-stripe`, `omd-linear-app`). A name that appears in both is an error, never
 a silent precedence; a bare brand name such as `toss` is not an oh-my-design
 alias.
 
 **The selected design system owns font, spacing, radius and material.** Step
-4's global defaults (font stack, pure-black/white rule, rounded corners) and
+4's global defaults (font stack, spacing grid, pure-black/white rule, rounded corners) and
 the Step 3.6 Apple material treatment apply only where the selected system is
 silent. The shared floor on every path is accessibility, reduced motion, and
 content preservation (real data only, nothing invented).
 
 #### Reference driver (`default`, `openai`, `claude`, `il-capo-production`, `toss-blue`, `toss-black`, …)
 
-1. **Run the design-system engine (REQUIRED).** This is `ui-ux` Step 2 — it
-   returns the pattern, style, colors, typography, and effects with reasoning:
+1. **Read `ui-ux`, then run its design-system engine (REQUIRED).** The engine is
+   `ui-ux` Step 2 — it returns the pattern, style, colors, typography, and effects
+   with reasoning. Two calls, so that neither result is cut:
    ```bash
-   cat "$UIUX/SKILL.md"
-   python3 "$UIUX/scripts/search.py" "<product/content type> <industry> <keywords>" --design-system -f markdown
+   export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-<base directory>/../..}"
+   cat "$CLAUDE_PLUGIN_ROOT/skills/ui-ux/SKILL.md"
    ```
-   Derive the keywords from the content + the template chosen in Step 2.
+   ```bash
+   export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-<base directory>/../..}"
+   python3 "$CLAUDE_PLUGIN_ROOT/skills/ui-ux/scripts/search.py" "<product/content type> <industry> <keywords>" --design-system -f markdown
+   ```
+   Derive the keywords from the content + the template chosen in Step 2 (a report has none: the content alone).
 2. **Apply the resolved reference as the visual North Star.** `cat` the
    `design_md` path printed above. Its palette, typography, layout, and motion
    language **override** the engine's generic output and this skill's default
@@ -204,6 +264,8 @@ content preservation (real data only, nothing invented).
    (`--color-primary`, `--color-text`, …) instead of raw hex. When the entry's
    `family` is `toss-design`, also read
    `$CLAUDE_PLUGIN_ROOT/skills/toss-design/SKILL.md` in its programmatic mode
+   (it is longer than one command result: print it in two calls,
+   `sed -n '1,180p'` and `sed -n '181,$p'`)
    and build with its component recipes (Top, ListRow, Badge, Button,
    BottomCTA …). The toss `theme` is the reference name (`design=toss-black`
    → `theme=toss-black`), and the html audit comment below records it as
@@ -212,32 +274,10 @@ content preservation (real data only, nothing invented).
 4. **Honor ui-ux quality gates.** The reference sets aesthetic direction, never
    permission to break ui-ux Quick Reference §1–§3 (accessibility, touch targets,
    performance) — verify color pairs meet the §1 contrast rules.
-5. **`format=design-md-v3` (the oh-my-design `omd-*` set).** The `design_md` file
-   is a DESIGN.md whose YAML frontmatter holds the tokens (colors, typography,
-   rounded, spacing, components, fonts) and whose rule is "a value nobody could
-   confirm stays blank". Do not read hex values out of it by hand — run the
-   adapter, which maps its free-form roles to this skill's token contract,
-   guarantees 4.5:1 for every text pair, and records the source of every value:
-   ```bash
-   python3 "$UIUX/scripts/designmd_tokens.py" "<design_md>" --scripts hangul,latin --format json
-   ```
-   Pass the writing systems the content actually uses (`hangul`, `latin`,
-   `kana`, `han-hans`, `han-hant`). Inline `tokens` as one `:root {}` block, load
-   `fonts.links`, and build only with the contract tokens (`--color-bg`,
-   `--color-surface`, `--color-text`, `--color-text-muted`, `--color-line`,
-   `--color-accent` for non-text marks, `--color-accent-text` for coloured text,
-   `--button-bg`/`--button-text` for filled labels, type, radius and space
-   scales). The page must also show, in a footer:
-   - **attribution** — the company the design belongs to, "oh-my-design (MIT),
-     reproduced for educational reference", and the label "레퍼런스 토큰 적용본"
-     (reference-token rendition) — never "<company> design";
-   - **font layers** — each `fonts.layers` entry with its layer: the
-     **brand face** (named, used only if installed; a proprietary face is never
-     loaded), each **substitute** ("not the brand face"), and each
-     **safe default**;
-   - **derived values** — every token whose `provenance` says `derived`, with
-     its reason and the before value. A page that hides a derived value fails.
-   Audit comment: `<!-- ui-ux: driver=reference · reference=omd-<id> · format=design-md-v3 · upstream=<commit> · design_sha256=<sha> · adapter=designmd_tokens.py <version> · template=<name> -->`.
+5. **`format=design-md-v3` (the oh-my-design `omd-*` set)** → read
+   [`references/omd-references.md`](./references/omd-references.md) before you
+   build. The tokens come from an adapter, never from reading hex values, and the
+   page must show whose design it is and which values were derived.
 
 #### Brand-context driver (rule 3: the user supplied a palette, codebase or screenshot)
 
@@ -266,7 +306,7 @@ Write a one-line HTML comment at the top of the file, e.g.
 `<!-- ui-ux: driver=reference · reference=openai · theme=none · design-system=Dark Mode/Inter · template=data-report -->`,
 `<!-- ui-ux: driver=brand · reference=none · source=<palette|codebase|screenshot> · template=data-report -->`
 or `<!-- ui-ux: driver=impeccable · mode=Read · world=<one line> · template=data-report -->`,
-so the decision is auditable. Do not narrate it in the Slack reply.
+so the decision is auditable. A report has no template: write `template=none`. Do not narrate it in the Slack reply.
 
 This step never blocks and never asks a question — it is a deterministic
 registry lookup + file read. The classifier in Step 2 and the auto-flow are
@@ -283,21 +323,21 @@ After the reference driver (Step 3.4) has set the visual voice, read the
 stops the output from sliding back into a model's reflexive default.
 
 ```bash
+export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-<base directory>/../..}"
 cat "$CLAUDE_PLUGIN_ROOT/skills/design/SKILL.md"
 ```
 
 Operate the `design` skill in its **programmatic mode** (Mode A — *do not ask
 the user anything*; you are on the critical path of one Slack request):
 
-1. **The visual direction is already set by `ui-ux` (Step 3.4).** Do not let the
-   `design` skill's style selector override the active ui-ux reference — use the
+1. **The visual direction is already set by `ui-ux` (Step 3.4).** Use the
    `design` skill only to *enforce* its **anti-AI-slop hard rules** on top of the
-   ui-ux palette/type. Priority order: the active **ui-ux reference governs the
+   ui-ux palette/type; do not pick another direction from its style library.
+   Priority order: the active **ui-ux reference governs the
    visual voice**, the template SKILL.md governs *structure/layout*, and the
    `design` skill's anti-slop rules govern *what never to do* (no rainbow
    gradients, no left-border accent cards, no decorative emoji, no SVG hero
-   imagery, no invented stats/fonts/colors). The `design` skill's own style
-   selector is not used here — Step 3.4 always resolves a driver.
+   imagery, no invented stats/fonts/colors).
    **Font priority:** a font the active reference names (for example the
    `openai` reference's Inter stand-in, or Pretendard for `toss-*`) wins over the
    `design` skill's "tired fonts" list. That list governs fonts *you* pick where
@@ -320,6 +360,7 @@ properties" stay as html's local limits on every path. Read the shared source of
 truth before writing any `transition`/`@keyframes`/`@starting-style` rule:
 
 ```bash
+export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-<base directory>/../..}"
 cat "$CLAUDE_PLUGIN_ROOT/skills/motion-design/references/motion-standards.md"
 ```
 
@@ -357,8 +398,8 @@ the user anything.
 ### 3.7. Plan the motion layer (`lottie` skill)
 
 Every page gets a **Lottie motion layer** unless the user opts out
-(`--no-motion`), the surface is print-shaped (`resume-modern`), or the driver is
-`impeccable` — there the automatic layer is off and at most one Lottie may serve
+(`--no-motion`), the page is a report (Step 0), the surface is print-shaped
+(`resume-modern`), or the driver is `impeccable` — there the automatic layer is off and at most one Lottie may serve
 as craft-floor's single authored moment. Reference drivers, the toss themes
 included, keep this step unchanged. Read the
 **`lottie`** skill — it is the authoring contract (vendored from
@@ -366,6 +407,7 @@ included, keep this step unchanged. Read the
 writing valid Bodymovin JSON by hand:
 
 ```bash
+export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-<base directory>/../..}"
 cat "$CLAUDE_PLUGIN_ROOT/skills/lottie/SKILL.md"
 ```
 
@@ -396,11 +438,11 @@ Write a **single self-contained `.html` file** to the current session
 working directory:
 
 ```
-$(pwd)/html-<slug>-<ts>.html
+<dir>/html-<slug>-<ts>.html
 ```
 
 The `<slug>` is a 2-4 word ASCII kebab from the content's title or first
-heading; `<ts>` is `YYYYMMDD-HHMMSS`. `$(pwd)` is the runtime-guaranteed
+heading; `<ts>` is `YYYYMMDD-HHMMSS`. `<dir>` is the runtime-guaranteed
 `/tmp/{slackId}/session_…` directory — safe for both render and Slack upload.
 
 **A revision keeps its slug.** Re-rendering a report you already sent in this
@@ -411,8 +453,8 @@ it with the same `artifact_key` (Step 8). The dashboard then lists it once with
 compare line by line. A different report gets a different slug.
 
 **Global hard constraints** (apply to every template — these are what stops
-the model from freestyling AI-slop defaults). The font stack, the
-pure-black/white rule and the rounded-corner rule are *defaults*: the selected
+the model from freestyling AI-slop defaults). The font stack, the spacing grid,
+the pure-black/white rule and the rounded-corner rule are *defaults*: the selected
 design system (Step 3.4) overrides them where it specifies its own values.
 Contrast, real data and reduced motion are never overridden:
 
@@ -430,8 +472,9 @@ Contrast, real data and reduced motion are never overridden:
   stops wrapping and overflows). Code, paths and URLs get
   `overflow-wrap: anywhere; word-break: normal` so they never push the page
   wider than the viewport.
-- **8 px baseline grid** — every spacing, line-height, font-size is a
-  multiple of 8 (allowed mid-step: 4 for hairline details).
+- **8 px spacing grid** — every margin, padding and gap is a multiple of 8
+  (allowed mid-step: 4 for hairline details). Font sizes and line heights come
+  from the design system's type scale, which rarely lands on multiples of 8.
 - **Contrast ≥ 4.5** for any body text against its background. WCAG AA.
 - **No pure black / pure white** — use `#0f172a` (slate-900) for ink,
   `#fafaf9` (stone-50) for paper, **unless** the template's palette or the active
@@ -463,19 +506,21 @@ measures the page.
 
 ### 5. Check the page in a headless browser (no image)
 
-No image of the page is made — not even a local one (SSOT 2026-11-09: one
-page is one artifact, and a PNG beside it doubled every entry). The renderer
-opens the page in headless Chromium and measures it instead:
+This step makes no image (SSOT 2026-11-09: one page is one artifact, and a PNG
+beside it doubled every entry). The renderer opens the page in headless
+Chromium and measures it instead:
 
 ```bash
+export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-<base directory>/../..}"
 node "$CLAUDE_PLUGIN_ROOT/skills/html/renderer/render.mjs" \
-  --input "$(pwd)/html-<slug>-<ts>.html" \
+  --input "<dir>/html-<slug>-<ts>.html" \
   --check \
   --template "<name>"
 ```
 
 The renderer pulls geometry from `templates/index.json` based on
-`--template <name>`. Pass `--width` / `--height` to override. A fixed-canvas
+`--template <name>`. Pass `--width` / `--height` to override, and instead of
+`--template` for a report (Step 0). A fixed-canvas
 template (a swipe deck, a social card) may scroll sideways on purpose: its
 `overflowX` is reported, not failed — still set `body { margin: 0 }` so a
 card fits its viewport exactly. If the page
@@ -510,8 +555,9 @@ means the check failed.
 ### 7. Publish to the local web server (access link + durable archive)
 
 ```bash
+export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-<base directory>/../..}"
 node "$CLAUDE_PLUGIN_ROOT/skills/html/server/serve.mjs" \
-  --file "$(pwd)/html-<slug>-<ts>.html"
+  --file "<dir>/html-<slug>-<ts>.html"
 ```
 
 This copies the HTML into the **serve root, which doubles as the permanent
@@ -525,34 +571,14 @@ across sessions), and prints JSON:
   "port": 8763, "file": "<serve-root>/html-<slug>-<ts>.html" }
 ```
 
-**Serve root = archive.** The root resolves in this order (first hit wins):
-`SOMA_HTML_SERVE_ROOT` env override → `$XDG_DATA_HOME/soma-html-serve` →
-`~/.local/share/soma-html-serve` (the default on macOS and Linux) → the
-legacy `/tmp/soma-html-serve` only when no home directory is resolvable.
-Never point the root at a system temp directory yourself: OS temp cleanup
-deletes every published artifact — a week of reports once vanished this way
-and had to be reconstructed from session transcripts. Archive policy:
-artifacts are timestamped by the Step 4 filename, retained indefinitely
-(no auto-pruning), and listable at the daemon's `/` index newest-first;
-reclaiming disk is a human decision, not the server's.
-
-**Migration & mixed versions** (automatic): every publish and daemon start
-sweeps regular files still in the legacy `/tmp` root into the durable
-archive (existing names are never overwritten; symlinks are never followed).
-Sweep failures don't block publishing but are surfaced on stderr and as a
-`migrationErrors` count in the JSON — a silent sweep is not assumed to have
-worked. The printed link is **verified with a real HTTP 200 before it is
-handed out**: if an older daemon is still serving a different root, publish
-places a compat copy, verifies, and marks the JSON with a `note`; if the old
-daemon can't be verified, publish starts a fresh daemon on the next free
-port instead of printing a dead link. (Old publishers meeting a new daemon
-read its health reply as foreign and self-heal onto another port — accepted
-port drift, never a silent 404.) Re-publishing the same filename refreshes
-that artifact in place and keeps the bytes it replaces in the name's own
-namespace, `.versions/<name>/v<N><ext>` (served at
-`/.versions/<name>/v<N><ext>`; the JSON says `version` and `archived`; the
-same bytes keep nothing and say `unchanged`) — a name keeps its newest 10
-earlier versions.
+The serve root is the permanent archive (`SOMA_HTML_SERVE_ROOT`, else a folder in
+the user's data directory). Never point it at a system temp directory: OS temp
+cleanup deletes every published artifact. Nothing is pruned automatically, and
+reclaiming disk is a human decision. Publishing the same filename again refreshes
+that page in place and keeps the earlier bytes in `.versions/<name>/v<N><ext>` (the
+newest 10; the JSON says `version`, or `unchanged`). When the JSON carries a
+`note` or `migrationErrors`, when a published page is missing, or before you change
+where pages are kept, read [`references/archive.md`](./references/archive.md).
 
 **The archive is LAN-readable, indefinitely.** With the default `0.0.0.0`
 bind, everything published is listable and readable by anyone on the local
@@ -580,7 +606,7 @@ mcp__slack-mcp__send_file(
   url="<url from Step 7>",
   title="<meaningful artifact title>",
   artifact_key="<slug>",
-  initial_comment="<template + design driver used (+ 'Impeccable — document-based application' on that driver) + any fallback note> — live (with motion): <url from Step 7>"
+  initial_comment="<template + design driver used (+ 'Impeccable — document-based application' on that driver) + any fallback note, or for a report its conclusion in one sentence> — live (with motion): <url from Step 7>"
 )
 ```
 
@@ -606,7 +632,7 @@ HTML's absolute path plus the served URL, and end the turn.
 
 ### 9. End the turn
 
-One-line confirmation: `template used`, `HTML path`, **served URL**. No
+One-line confirmation: `template used` (or `report`), `HTML path`, **served URL**. No
 preamble. No follow-up question — the classifier resolves
 ambiguity by falling through to `doc-kami-parchment`, and the user can
 re-invoke with an explicit `--template=<name>` if they want a different
@@ -614,44 +640,9 @@ look.
 
 ### Batch mode — one page, many references
 
-Use this when the user wants the same content shown in many designs ("레퍼런스마다
-하나씩 다 만들어서", every `omd-*` reference, a comparison set). Writing hundreds of
-pages by hand is not possible and would not be comparable; batch mode keeps the
-content fixed and changes only the design tokens, through the same resolver
-and adapter a single run uses.
-
-1. **Author the page once** with Steps 1–4 against the design-md-v3 token
-   contract (Step 3.4 reference driver, point 5): every colour, font, size,
-   radius and space comes from a contract token, never a raw value. Put four
-   slots in it: `<!--__AUDIT__-->` (first line), `<!--__FONT_LINKS__-->` (in
-   `<head>`), `/*__TOKENS__*/` (first thing in `<style>`) and
-   `<!--__ATTRIBUTION__-->` (before `</body>`). Small text (badges, chips, table
-   labels) uses `--color-accent-text` or `--button-text` on `--button-bg` —
-   never `--color-accent` as a text colour.
-2. **Render every reference:**
-   ```bash
-   export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-<base directory>/../..}"
-   python3 "$CLAUDE_PLUGIN_ROOT/skills/html/renderer/batch.py" --page page.html --refs 'omd-*' --out "$(pwd)/batch" --scripts hangul,latin
-   ```
-   `--refs` takes `omd-*` or a comma list. Each page gets the Step 3.4 audit
-   comment (reference, upstream commit, `design_sha256`, `content_sha256`,
-   adapter version), the adapter's tokens and font links, and the footer
-   (attribution as "레퍼런스 토큰 적용본", font layers, every derived value).
-   An unknown name stops the batch; nothing is skipped.
-3. **Gate it:**
-   ```bash
-   export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-<base directory>/../..}"
-   node "$CLAUDE_PLUGIN_ROOT/skills/html/renderer/batch-qa.mjs" "$(pwd)/batch"
-   python3 "$CLAUDE_PLUGIN_ROOT/skills/html/renderer/batch.py" --index-only --out "$(pwd)/batch"
-   ```
-   `batch-qa.mjs` exits non-zero on a missing or extra page, a console or load
-   error, changed `<main>` text, horizontal overflow at 1440 or 390 px, any text
-   below its WCAG contrast, Korean drawn without a Hangul face, or a dead
-   anchor. Fix the page or the adapter and re-run; never deliver while it fails.
-   The rebuilt `index.html` is the result list, with each page's QA status —
-   failed pages stay in the list, marked, and the run is not done.
-4. **Deliver** the HTML pages and `index.html` (publish the directory's files
-   with Step 7, or zip them). Say how many passed out of how many.
+When the user wants the same content shown in many designs ("레퍼런스마다 하나씩 다
+만들어서", every `omd-*` reference, a comparison set), do not write the pages by hand:
+follow [`references/batch-mode.md`](./references/batch-mode.md).
 
 ## Anti-patterns
 
@@ -668,9 +659,9 @@ and adapter a single run uses.
   runtime dep; failing import → tell the user to rebuild the image.
 - Do **not** upload the HTML as inline mrkdwn — Slack mangles `<style>` and
   long lines. Always `send_file`.
-- Do **not** render or upload a PNG of the page unless the user asked for an
-  image — the page is the artifact, and a second file doubles every entry in
-  the dashboard's list.
+- Do **not** upload a PNG of the page unless the user asked for an image — the
+  page is the artifact, and a second file doubles every entry in the dashboard's
+  list. The pictures taken to look at a report (Step 0) stay with you.
 - Do **not** loop on render failure. One retry on transient
   `networkidle`/`navigation` errors; if the second attempt fails, report
   the error and stop.
@@ -687,20 +678,13 @@ and adapter a single run uses.
 
 ## Adding more templates
 
-V1 ships 8 templates. To add more from the html-anything catalog (75 total):
-
-1. `mkdir templates/skills/<new-name>/`
-2. `curl -fsSL https://raw.githubusercontent.com/nexu-io/html-anything/main/src/lib/templates/skills/<new-name>/SKILL.md -o templates/skills/<new-name>/SKILL.md`
-3. Append an entry to `templates/index.json` with `name`, `surface`,
-   `description`, `picks_when`, `spec`, and (if non-default canvas)
-   `viewport`.
-4. Update the classifier table in Step 2 of this SKILL.md.
-5. Update `LICENSES/NOTICE.md`'s vendored-templates list.
-6. Update the RED test's `REQUIRED_TEMPLATES` whitelist
-   ([`__tests__/html-skill.test.ts`](./__tests__/html-skill.test.ts)).
+To add a template from the html-anything catalog, follow
+[`references/adding-templates.md`](./references/adding-templates.md).
 
 ## References
 
+- [`../using-human-readable/SKILL.md`](../using-human-readable/SKILL.md) — owns the
+  order, the look and the look at the rendered page of every report (Step 0).
 - [`../ui-ux/SKILL.md`](../ui-ux/SKILL.md) — the `ui-ux` skill, the **main
   design driver**. Step 3.4 runs its `--design-system` engine and applies its
   active named reference (default `openai`) as the visual North Star before
@@ -726,6 +710,8 @@ V1 ships 8 templates. To add more from the html-anything catalog (75 total):
 - [`../lottie/SKILL.md`](../lottie/SKILL.md) — the `lottie` skill
   (vendored from diffusionstudio/lottie). Step 3.7 consults it to author the
   inline motion layer.
+- [`references/`](./references/) — read only when the step that names one applies:
+  `omd-references.md`, `batch-mode.md`, `archive.md`, `adding-templates.md`.
 - [`server/serve.mjs`](./server/serve.mjs) — local static web server CLI.
   Step 7 publishes the HTML and returns the access link.
 - [`templates/index.json`](./templates/index.json) — template catalog with
@@ -733,8 +719,8 @@ V1 ships 8 templates. To add more from the html-anything catalog (75 total):
 - [`templates/skills/<name>/SKILL.md`](./templates/skills/) — vendored
   template specs from html-anything (Apache-2.0).
 - [`renderer/render.mjs`](./renderer/render.mjs) — Playwright page check
-  (`--check`, Step 5) and HTML → PNG (`--output`, only when an image is asked
-  for).
+  (`--check`, Step 5) and HTML → PNG (`--output`: when an image is asked for, or
+  for your own look at a report in Step 0).
 - [`LICENSES/NOTICE.md`](./LICENSES/NOTICE.md) — third-party attribution.
 - [`__tests__/html-skill.test.ts`](./__tests__/html-skill.test.ts) — RED
   contract that pins the v1 surface (frontmatter, classifier templates,

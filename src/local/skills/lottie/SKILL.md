@@ -1,6 +1,6 @@
 ---
 name: lottie
-description: "Use when the user asks to create, edit or fix a Lottie animation, asks for an animation in a page, or when the html skill needs a motion layer. Triggers: 'lottie', '애니메이션 만들어줘', 'animate this', 'add motion', '모션 넣어줘'."
+description: "Use when the user asks to create, edit or fix a Lottie animation, or when the html skill needs a motion layer. Triggers: 'lottie', '로티', 'lottie animation', '로티 애니메이션'. Not for transitions or other motion of interface elements (motion-design)."
 allowed-tools: Read, Write, Edit, Bash, Glob, Grep
 version: 0.1.0
 license: ISC
@@ -191,10 +191,17 @@ should not depend on player-side panels anyway.
 ## Validate before shipping
 
 ```bash
+export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-<base directory>/../..}"
 node "$CLAUDE_PLUGIN_ROOT/skills/lottie/validator/validate.mjs" \
-  --input ./my-animation.json \
-  [--screenshot ./preview.png] [--frame 30]
+  --input "<dir>/my-animation.json"
+# to see one frame, add:  --screenshot "<dir>/preview.png" --frame 30
 ```
+
+Shells usually do not set `CLAUDE_PLUGIN_ROOT` and every Bash call starts a fresh
+one, so the first line sets it. `<base directory>` is the path in this skill's
+`Base directory for this skill: …` header (`<plugin root>/skills/lottie`; when you
+read this file from the `html` skill, the folder this file is in). `<dir>` is the
+absolute path of the folder that holds the JSON.
 
 The validator loads the JSON into headless Chromium with pinned
 `lottie-web@5.13.0`, and prints a JSON verdict:

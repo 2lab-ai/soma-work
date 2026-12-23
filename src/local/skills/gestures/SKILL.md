@@ -1,6 +1,6 @@
 ---
 name: gestures
-description: "Use when building drag, swipe or bottom-sheet gestures that should follow the finger. Triggers: 'drag gesture', 'swipe to dismiss', 'bottom sheet gesture', '스와이프 제스처'."
+description: "Use when building a drag, a swipe, or a drawer or bottom sheet that should follow the finger. Triggers: 'drag gesture', 'swipe to dismiss', 'bottom sheet gesture', '스와이프 제스처', '드래그 제스처', '바텀시트'."
 allowed-tools: Read, Grep, Glob, Edit, Write
 version: 1.0.0
 license: MIT

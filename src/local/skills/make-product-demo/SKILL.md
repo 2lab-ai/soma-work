@@ -65,7 +65,7 @@ that lets you attach to the running app instead.
 ## 5. Cut and finish with cinematic-film
 
 Follow `cinematic-film`: cut clips (`scripts/cut.py`), set up the Plate spec per shot, check stills, render, mix,
-run the privacy scan and get an independent review until SHIP. A demo of an open product usually wants the "open"
+run the privacy scan, get its one independent review and fix the must-fixes. A demo of an open product usually wants the "open"
 depth of field: readable work, with blur only where private content would show.
 
 ## 6. README per language
@@ -82,6 +82,6 @@ depth of field: readable work, with blur only where private content would show.
 - Upload the films where the owner watches (the thread). Attach them to the release, with a CREDITS file for the music
   and sound effects.
 - Open a pull request for the README. Its body lists each capture, how it was made and what was hidden.
-- Report the review score history and anything not recorded for real, with the reason.
+- Report the review score, the review notes that are still open, and anything not recorded for real, with the reason.
 
 See `references/pitfalls.md` for what went wrong on real runs and how it was fixed.

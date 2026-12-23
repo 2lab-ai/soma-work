@@ -10,12 +10,14 @@ reports with frame numbers. The reviewer does not edit files.
   user-named path, anywhere in the frame, including the out-of-focus background.
 - **Wrong story.** A shot says something the footage does not show. For example, "Ask in Slack." followed by a task
   that was really typed on the dashboard. The film must not claim what it did not record.
-- **Content the owner asked to see is hidden.** For example, the owner asked for the work to be readable and it
-  isn't.
 - **Broken frames.** A flash of a wrong card, a half-rendered page or a black frame at a cut.
 
 ## Should-fix
 
+These go to the owner with the film.
+
+- **Content the owner asked to see is hidden.** For example, the owner asked for the work to be readable and it
+  isn't. Put this note first.
 - **Focus cuts a line mid-word.** Use a wider ellipse, or a feathered rectangle (`rect: true`).
 - **Page edge visible.** The plane's edge shows into black. Tighten the zoom or move the camera.
 - **Busy background.** Large, sharp fragments of another pane pull the eye.
@@ -32,4 +34,5 @@ For each shot, the reviewer answers in one line: what does the viewer understand
 
 ## Verdict
 
-End with a score out of 10, then **SHIP** or **FIX**, with the must-fix items first and the should-fix items after.
+End with a score out of 10, then **SHIP** (no must-fix) or **FIX**, with the must-fix items first and the should-fix
+items after. There is one review per film, so list everything you see now.
