@@ -60,6 +60,7 @@ describe('G2 — templates: fields only where the answer blocks work or cannot b
     'decision-gate-irreversible',
   ])('%s blocks work or cannot be undone: carries the lines and passes both gates', (name) => {
     const { $schema: _s, _comment: _c, ...payload } = template(name);
+    payload.question = payload.question.replace('{tier}', 'medium');
     expect(typeof payload.blockedWork).toBe('string');
     expect(typeof payload.reversible).toBe('boolean');
     const r = validateModelCommandRunArgs({ commandId: 'ASK_USER_QUESTION', params: { payload } });

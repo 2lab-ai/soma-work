@@ -242,7 +242,7 @@ No tier, no code snippets, no problem description → User is forced to scroll u
 
 ## Caller templates
 
-Each approval or irreversible decision has a pre-built JSON template under [`templates/`](./templates/) that satisfies the question shape (3–4 choices, the recommended one first) and all six quality rules from `checkAskUserQuestionQuality` (options 2..4, `[tier]` prefix, context ≥ 80 chars, no forbidden meta labels, exactly one `(Recommended · N/M)` marker, non-empty question). Substitute the `{placeholders}` at call-site and call `mcp__model-command__run`.
+Each approval or irreversible decision has a pre-built JSON template under [`templates/`](./templates/) that satisfies the question shape (3–4 choices, the recommended one first) and all six quality rules from `checkAskUserQuestionQuality` (options 2..4, `[tier]` prefix, context ≥ 80 chars, no forbidden meta labels, exactly one `(Recommended · N/M)` marker, non-empty question). Substitute the `{placeholders}` at call-site and call `mcp__model-command__run`. `{tier}` is the size of the change behind the question; left unfilled, the quality check warns about a missing tier prefix.
 
 | Caller | Template | Use case |
 |--------|----------|----------|
