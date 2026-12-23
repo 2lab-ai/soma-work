@@ -58,18 +58,33 @@ gh api repos/{owner}/{repo}/pulls
 ## 3. Git 로컬 인증 (git CLI)
 
 ### 인증 방식
-- `GitCredentialsManager`가 GitHub App 토큰을 주입
-- `~/.git-credentials` 파일에 저장
-- git config의 `url.*.insteadOf` 규칙으로 적용
+- `GitCredentialsManager`가 GitHub App 토큰을 `~/.soma-work-git-credential`(권한 0600)에 쓴다. 갱신마다 새 파일로 바꿔
+  끼운다(rename) — 읽는 중인 git은 옛 답이나 새 답을 온전히 받는다.
+- git은 `https://github.com`에 로그인이 필요할 때 자격 증명 헬퍼를 부르고, 헬퍼가 그 파일을 읽어 답한다.
+- 주소와 설정 값에는 토큰이 없다. `git remote -v` · `git config --list`는 주소와 설정을 그대로 찍으므로, 거기에 토큰이 있으면
+  도구 결과와 로그에 남는다.
+- 헬퍼는 답만 한다. git이 로그인 결과를 알려도(성공 `store` · 거절 `erase`) 파일을 바꾸지 않는다 — git 기본 `store` 헬퍼는 갱신
+  사이에 끝난 fetch가 옛 토큰을 되살리고, 401 한 번에 항목을 지운다.
 
 ### 현재 설정
 ```bash
-# ~/.git-credentials
-https://x-access-token:{ghs_token}@github.com
+# ~/.soma-work-git-credential
+username=x-access-token
+password={ghs_token}
 
-# git config
-url.https://x-access-token:{ghs_token}@github.com/.insteadOf=https://github.com/
+# ~/.gitconfig — 빈 값이 그 앞의 헬퍼(키체인, gh 로그인 …)를 모두 뺀다: github.com에는 봇만 로그인한다
+[credential "https://github.com"]
+	helper =
+	helper = "!f() { … cat ~/.soma-work-git-credential … }; f"
 ```
+
+사람이 넣은 값(다른 호스트의 헬퍼와 로그인, ssh·다른 주소의 `insteadOf`)은 그대로 둔다. 예전 방식이 남긴 토큰 든
+`url.*.insteadOf` · `credential.https://github.com.username` · `~/.git-credentials`의 봇 줄은 다음 갱신 때 지운다.
+
+### 누가 읽을 수 있나
+- 이 파일이 닿는 범위는 `~/.gitconfig`와 같다: 샌드박스 셸은 읽는다(그래야 push한다), 파일 도구(Read·Grep)는 못 읽고, 어떤
+  세션도 쓰지 못한다.
+- `~/.git-credentials`는 모든 샌드박스에서 닫혀 있다 — 사람의 다른 로그인이 있을 수 있다. 그래서 토큰을 거기에 두지 않는다.
 
 ### 용도
 - `git clone`, `git fetch`, `git pull`
@@ -82,9 +97,12 @@ url.https://x-access-token:{ghs_token}@github.com/.insteadOf=https://github.com/
 
 ### 확인 방법
 ```bash
-git remote -v
-# origin https://x-access-token:ghs_*@github.com/org/repo.git
+git ls-remote origin HEAD      # 로그인이 되면 커밋 하나가 나온다
+git config --get remote.origin.url
+# https://github.com/org/repo.git
 ```
+
+`git credential fill`은 토큰을 찍는다 — 확인용으로 쓰지 않는다.
 
 ---
 
@@ -134,7 +152,7 @@ GitHub App 토큰으로는 `.github/workflows/*` 파일을 push할 수 없음. �
 # gh auth의 토큰 사용
 cd /path/to/repo
 git remote set-url origin https://github.com/org/repo.git
-gh auth setup-git  # gh 토큰을 git에 연결
+gh auth setup-git  # gh 토큰을 git에 연결 (봇이 도는 호스트에서는 다음 갱신 때 봇의 헬퍼로 돌아간다)
 git push origin branch-name
 ```
 

@@ -123,7 +123,7 @@ structure Result where
   matchedRuleIds : Option (List String) := none
   deriving DecidableEq, Repr
 
-/-- `SensitivePathResult` — sensitive-path-filter.ts:139-142. -/
+/-- `SensitivePathResult` — sensitive-path-filter.ts:140-143. -/
 structure SensitivePathResult where
   isSensitive : Bool
   reason : Option String := none

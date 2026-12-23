@@ -9,14 +9,14 @@ What `src/sensitive-path-filter.ts` documents, stated over the model in `Model.l
 * `src/sensitive-path-filter.ts:4-5`: "Blocks non-admin users from reading sensitive host files
   via Claude tools (Read, Bash cat/head/tail, Glob, Grep)."
 * `src/sensitive-path-filter.ts:24`: "Directories where any path underneath is blocked."
-* `src/sensitive-path-filter.ts:144`: "Check if an absolute path points to a sensitive location."
-* `src/sensitive-path-filter.ts:43`: "Regex patterns for sensitive basenames."
-* `src/sensitive-path-filter.ts:51`: "Service config files containing secrets. Only specific files
+* `src/sensitive-path-filter.ts:145`: "Check if an absolute path points to a sensitive location."
+* `src/sensitive-path-filter.ts:44`: "Regex patterns for sensitive basenames."
+* `src/sensitive-path-filter.ts:52`: "Service config files containing secrets. Only specific files
   are blocked, not the whole directory."
-* `src/sensitive-path-filter.ts:171`: "A service config sits in its directory or one directory below
+* `src/sensitive-path-filter.ts:172`: "A service config sits in its directory or one directory below
   it: /opt/soma-work/{,*/}{file}" (at 168903e8, line 99: "Match subdirectories:
   /opt/soma-work/*/{file}").
-* `src/sensitive-path-filter.ts:194`: "Check if a glob pattern targets a sensitive directory."
+* `src/sensitive-path-filter.ts:195`: "Check if a glob pattern targets a sensitive directory."
 * `packages/common/src/path-utils.ts:11-21`: `/private/tmp` and `/tmp` name the same directory
   on macOS, and the module writes both as `/tmp`.
 * `README.md:398`: the service runs on macOS, whose default file system (APFS) compares names
@@ -32,7 +32,7 @@ Outside these statements (trust boundary):
 * Bash. `checkBashSensitivePaths` pulls paths out of shell text with regular expressions, run
   over several readings of the command: as written, with quotes and backslashes removed, and
   with `$'...'` decoded twice, a NUL ending the `$'...'` (bash) or the word (zsh)
-  (`src/sensitive-path-filter.ts:85-137, 213-326`). Which files a shell command reads is not
+  (`src/sensitive-path-filter.ts:86-138, 214-327`). Which files a shell command reads is not
   decidable from its text (variables, quoting, globbing, command substitution, the working
   directory), so no statement here is about Bash commands; regression tests in
   `src/__tests__/sensitive-path-filter.test.ts` cover them. Commands other than the listed
@@ -151,12 +151,12 @@ def SecretsName (b : List Char) : Prop :=
   ∃ stem ∈ ["secret".toList, "secrets".toList],
     ∃ ext ∈ ["json".toList, "yaml".toList, "yml".toList, "toml".toList], b = stem ++ '.' :: ext
 
-/-- The service directories of `SENSITIVE_SERVICE_CONFIGS` (`src/sensitive-path-filter.ts:54-57`)
+/-- The service directories of `SENSITIVE_SERVICE_CONFIGS` (`src/sensitive-path-filter.ts:55-58`)
 as segment lists. -/
 def serviceDirSegs : List (List Seg) :=
   [["opt".toList, "soma-work".toList], ["opt".toList, "soma".toList]]
 
-/-- The service config files, the ones line 51 documents: `.env` and `config.json`. -/
+/-- The service config files, the ones line 52 documents: `.env` and `config.json`. -/
 def serviceFileNames : List Seg :=
   [".env".toList, "config.json".toList]
 
@@ -176,14 +176,14 @@ def ServiceRuleMatches (rule : List Char → Bool) (files : List Seg) : Prop :=
 
 /-- (a) `normalizePath` returns a normal form: normalizing twice is normalizing once.
 `packages/common/src/path-utils.ts:14-15`: "We standardize on the shorter /tmp form";
-`src/sensitive-path-filter.ts:144`: "Check if an absolute path points to a sensitive location."
+`src/sensitive-path-filter.ts:145`: "Check if an absolute path points to a sensitive location."
 A check keyed on where a path points needs one form per location, and a form that is stable. -/
 def NormalizeIdempotent (home : List Char) : Prop :=
   ∀ p, normalizePath home (normalizePath home p) = normalizePath home p
 
 /-- (b) Checking a path gives what checking its normal form gives, or flags the path: the only
 answer the path's own spelling can change is to block it (a walk through a sensitive
-directory). `src/sensitive-path-filter.ts:144`: "Check if an absolute path points to a sensitive
+directory). `src/sensitive-path-filter.ts:145`: "Check if an absolute path points to a sensitive
 location." -/
 def CheckRefinesNormalForm (home : List Char) : Prop :=
   ∀ p, checkSensitivePath home p = checkSensitivePath home (normalizePath home p) ∨
@@ -191,7 +191,7 @@ def CheckRefinesNormalForm (home : List Char) : Prop :=
 
 /-- (b') Two absolute spellings of the same location whose walks pass through no sensitive
 directory get the same result, whatever `.`, `..` and empty segments they are spelled with: the
-verdict depends only on the location. `src/sensitive-path-filter.ts:144`: "Check if an absolute
+verdict depends only on the location. `src/sensitive-path-filter.ts:145`: "Check if an absolute
 path points to a sensitive location." -/
 def SameLocationSameResult (home : List Char) : Prop :=
   ∀ hloc, Names home hloc → ∀ p q loc, Names p loc → Names q loc →
@@ -221,7 +221,7 @@ def AliasesSpellHome (home : List Char) : Prop :=
   ∀ a ∈ homeAliases, checkSensitivePath home a = checkSensitivePath home home ∧
     ∀ rest, checkSensitivePath home (a ++ '/' :: rest) = checkSensitivePath home (home ++ '/' :: rest)
 
-/-- (c) The directory test of `src/sensitive-path-filter.ts:123` is segment-aligned: a point is at
+/-- (c) The directory test of `src/sensitive-path-filter.ts:124` is segment-aligned: a point is at
 or below a sensitive directory exactly when it is absolute and that directory's segments begin
 its segments, compared as `canon` compares them. So a directory never covers a sibling whose
 name merely starts with its name (`.sshx` next to `.ssh`). `src/sensitive-path-filter.ts:24`:
@@ -256,7 +256,7 @@ def FlaggedWhereverNamedAtLoad : Prop :=
 
 /-- (d'') A glob is reported sensitive whenever one of the paths it is checked through is: the
 concrete prefix and the listed directory of the pattern resolved against its base, and of the
-pattern written after its base. `src/sensitive-path-filter.ts:194`: "Check if a glob pattern
+pattern written after its base. `src/sensitive-path-filter.ts:195`: "Check if a glob pattern
 targets a sensitive directory." -/
 def GlobChecksItsDirectories (home : List Char) : Prop :=
   ∀ cwd pattern basePath, ∀ s ∈ globSpellings cwd pattern basePath, ∀ t ∈ globCandidates s,
@@ -269,14 +269,14 @@ a directory). `globListed_spec` shows the model's `globListed` is this directory
 def ListedDirectory (spelling listed : List Char) : Prop :=
   ∃ w, globConcrete spelling = listed ++ w ∧ '/' ∉ w ∧ (listed = [] ∨ listed.getLast? = some '/')
 
-/-- (e) The basename rule is the union of the three patterns of lines 45-47.
-`src/sensitive-path-filter.ts:43`: "Regex patterns for sensitive basenames." -/
+/-- (e) The basename rule is the union of the three patterns of lines 46-48.
+`src/sensitive-path-filter.ts:44`: "Regex patterns for sensitive basenames." -/
 def BasenameRuleDescribed : Prop :=
   ∀ b, basenamePatterns.any (fun test => test b) = true ↔
     EnvName b ∨ CredentialsName b ∨ SecretsName b
 
 /-- (f) The service-config rule matches exactly the files its table lists, directly in a
-service directory or exactly one directory below it. `src/sensitive-path-filter.ts:51`: "Service
+service directory or exactly one directory below it. `src/sensitive-path-filter.ts:52`: "Service
 config files containing secrets. Only specific files are blocked, not the whole directory."; the
 comment above the loop: "A service config sits in its directory or one directory below it". -/
 def ServiceRuleDescribed : Prop :=
@@ -284,7 +284,7 @@ def ServiceRuleDescribed : Prop :=
 
 /-- (f) What the service rule is for, observed through `checkSensitivePath`: every service config
 file, `.env` or `config.json` in any case, directly in a service directory or one directory below
-it, is reported sensitive. `src/sensitive-path-filter.ts:51`: "Service config files containing
+it, is reported sensitive. `src/sensitive-path-filter.ts:52`: "Service config files containing
 secrets." -/
 def ServiceConfigsFlagged (home : List Char) : Prop :=
   ∀ p, (normalizePath home p).head? = some '/' →

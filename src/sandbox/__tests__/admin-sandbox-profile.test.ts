@@ -56,6 +56,7 @@ describe('protectedWriteDenyRules', () => {
         `Edit(/${HOME}/.bash_profile)`,
         `Edit(/${HOME}/.profile)`,
         `Edit(/${HOME}/.gitconfig)`,
+        `Edit(/${HOME}/.soma-work-git-credential)`,
         `Edit(/${HOME}/.claude/settings.json)`,
       ]),
     );

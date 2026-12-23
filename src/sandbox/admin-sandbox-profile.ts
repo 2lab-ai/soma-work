@@ -58,6 +58,8 @@ const HOME_STARTUP_FILES = [
   '.bash_login',
   '.profile',
   '.gitconfig',
+  // The bot's GitHub login, which its git trusts (`src/github/git-credentials-manager.ts`).
+  '.soma-work-git-credential',
   '.claude/settings.json',
   '.claude/settings.local.json',
 ];

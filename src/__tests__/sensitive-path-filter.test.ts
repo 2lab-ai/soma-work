@@ -38,6 +38,7 @@ describe('checkSensitivePath', () => {
   describe('blocks sensitive exact files', () => {
     it.each([
       [`${HOME}/.gitconfig`, '.gitconfig'],
+      [`${HOME}/.soma-work-git-credential`, "the file git reads the bot's token from"],
       [`${HOME}/.netrc`, '.netrc'],
       [`${HOME}/.npmrc`, '.npmrc'],
       [`${HOME}/.claude/credentials.json`, 'Claude credentials'],

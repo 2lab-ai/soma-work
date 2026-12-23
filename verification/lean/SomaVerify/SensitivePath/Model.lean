@@ -1,7 +1,7 @@
--- models: src/sensitive-path-filter.ts:19-83 (HOME, SENSITIVE_* tables, HOME_ALIASES, FOLDED_LETTERS, keys)
--- models: src/sensitive-path-filter.ts:144-182 (checkSensitivePath)
--- models: src/sensitive-path-filter.ts:194-211 (checkSensitiveGlob)
--- models: src/sensitive-path-filter.ts:328-365 (expandHome, normalizePath, resolvePath, walkPoints, fold, foldKey)
+-- models: src/sensitive-path-filter.ts:19-84 (HOME, SENSITIVE_* tables, HOME_ALIASES, FOLDED_LETTERS, keys)
+-- models: src/sensitive-path-filter.ts:145-183 (checkSensitivePath)
+-- models: src/sensitive-path-filter.ts:195-212 (checkSensitiveGlob)
+-- models: src/sensitive-path-filter.ts:329-366 (expandHome, normalizePath, resolvePath, walkPoints, fold, foldKey)
 -- models: packages/common/src/path-utils.ts:28-38 (normalizeTmpPath)
 
 /-!
@@ -119,7 +119,7 @@ def normalizeTmpPath (inputPath : List Char) : List Char :=
     if rest != [] && !(['/'].isPrefixOf rest) then inputPath
     else "/tmp".toList ++ rest
 
-/-! ## The rule tables (lines 19-83) -/
+/-! ## The rule tables (lines 19-84) -/
 
 /-- `HOME` (line 22): `os.homedir()` resolved against the working directory, with `/private/tmp`
 written `/tmp` as `normalizePath` writes checked paths. It is absolute whatever `os.homedir()`
@@ -137,10 +137,11 @@ def sensitiveDirectories (home : List Char) : List (List Char) :=
    pathJoin [home, "Library".toList, "Keychains".toList],
    "/etc/shadow".toList]
 
-/-- `SENSITIVE_EXACT_FILES` (lines 36-41). The source holds them in a `Set` and only asks
-membership (of their keys, line 83), so the order is immaterial. -/
+/-- `SENSITIVE_EXACT_FILES` (lines 36-42). The source holds them in a `Set` and only asks
+membership (of their keys, line 84), so the order is immaterial. -/
 def sensitiveExactFiles (home : List Char) : List (List Char) :=
   [pathJoin [home, ".gitconfig".toList],
+   pathJoin [home, ".soma-work-git-credential".toList],
    pathJoin [home, ".netrc".toList],
    pathJoin [home, ".npmrc".toList],
    pathJoin [home, ".claude".toList, "credentials.json".toList]]
@@ -150,7 +151,7 @@ regular expression without the `s` flag does not match. -/
 def isLineTerminator (c : Char) : Bool :=
   c == '\n' || c == '\r' || c == '\u2028' || c == '\u2029'
 
-/-- `/^\.env(\..+)?$/` (line 45): `.env`, or `.env.` followed by one or more characters none of
+/-- `/^\.env(\..+)?$/` (line 46): `.env`, or `.env.` followed by one or more characters none of
 which is a line terminator. -/
 def matchesEnv (b : List Char) : Bool :=
   match b with
@@ -161,15 +162,15 @@ def matchesEnv (b : List Char) : Bool :=
     | _ => false
   | _ => false
 
-/-- `/^credentials\.json$/` (line 46). -/
+/-- `/^credentials\.json$/` (line 47). -/
 def matchesCredentials (b : List Char) : Bool :=
   b == "credentials.json".toList
 
-/-- The alternation `(json|ya?ml|toml)` after the `.` of line 47. -/
+/-- The alternation `(json|ya?ml|toml)` after the `.` of line 48. -/
 def isSecretsExtension (e : List Char) : Bool :=
   e == "json".toList || e == "yaml".toList || e == "yml".toList || e == "toml".toList
 
-/-- `/^secrets?\.(json|ya?ml|toml)$/` (line 47): `secret`, an optional `s`, `.`, and one of the
+/-- `/^secrets?\.(json|ya?ml|toml)$/` (line 48): `secret`, an optional `s`, `.`, and one of the
 extensions. -/
 def matchesSecrets (b : List Char) : Bool :=
   match b with
@@ -180,28 +181,28 @@ def matchesSecrets (b : List Char) : Bool :=
     | _ => false
   | _ => false
 
-/-- `SENSITIVE_BASENAME_PATTERNS` (lines 44-48), in order. -/
+/-- `SENSITIVE_BASENAME_PATTERNS` (lines 45-49), in order. -/
 def basenamePatterns : List (List Char → Bool) :=
   [matchesEnv, matchesCredentials, matchesSecrets]
 
-/-- `SENSITIVE_SERVICE_CONFIGS` (lines 54-57), in order. No `.env`: the basename patterns catch
+/-- `SENSITIVE_SERVICE_CONFIGS` (lines 55-58), in order. No `.env`: the basename patterns catch
 every `.env` first. -/
 def serviceConfigs : List (List Char × List (List Char)) :=
   [("/opt/soma-work".toList, ["config.json".toList]),
    ("/opt/soma".toList, ["config.json".toList])]
 
-/-- `HOME_ALIASES` (line 60), in order. -/
+/-- `HOME_ALIASES` (line 61), in order. -/
 def homeAliases : List (List Char) :=
   ["~".toList, "$HOME".toList, "${HOME}".toList]
 
-/-- `FOLDED_LETTERS` (lines 67-79): the code points other than A-Z that `fold` rewrites, with what
+/-- `FOLDED_LETTERS` (lines 68-80): the code points other than A-Z that `fold` rewrites, with what
 it writes for each. -/
 def foldedLetters : List (Char × List Char) :=
   [('ß', "ss".toList), ('ſ', "s".toList), ('ẞ', "ss".toList), ('K', "k".toList),
    ('ﬀ', "ff".toList), ('ﬁ', "fi".toList), ('ﬂ', "fl".toList), ('ﬃ', "ffi".toList),
    ('ﬄ', "ffl".toList), ('ﬅ', "st".toList), ('ﬆ', "st".toList)]
 
-/-! ## `expandHome`, `normalizePath`, `resolvePath`, `walkPoints`, `fold`, `foldKey` (lines 328-365) -/
+/-! ## `expandHome`, `normalizePath`, `resolvePath`, `walkPoints`, `fold`, `foldKey` (lines 329-366) -/
 
 /-- `expandHome`: the first alias that `filePath` equals, or starts with followed by `/`, is
 replaced by `HOME`; any other path is unchanged. -/
@@ -244,7 +245,7 @@ def fold (s : List Char) : List Char :=
 def foldKey (normalized : List Char) : List Char :=
   normalizeTmpPath (fold normalized)
 
-/-! ## `checkSensitivePath` (lines 144-182) -/
+/-! ## `checkSensitivePath` (lines 145-183) -/
 
 /-- `SensitivePathResult`: `reason` is `none` where the source leaves it `undefined`. -/
 structure Result where
@@ -254,7 +255,7 @@ structure Result where
 /-- `{ isSensitive: false }`. -/
 def notSensitive : Result := ⟨false, none⟩
 
-/-- The directory test of line 153, on keys: the path is the directory or lies below it. -/
+/-- The directory test of line 154, on keys: the path is the directory or lies below it. -/
 def underDirectory (normalized dir : List Char) : Bool :=
   normalized == dir || (dir ++ ['/']).isPrefixOf normalized
 
@@ -263,7 +264,7 @@ below (`DIRECTORY_KEYS` holds the keys in table order). -/
 def directoryHit (home point : List Char) : Option (List Char) :=
   (sensitiveDirectories home).find? (fun dir => underDirectory (foldKey point) (foldKey dir))
 
-/-- The body of the service-config loop (lines 174-178) for one entry: below `dir`, at most two
+/-- The body of the service-config loop (lines 175-179) for one entry: below `dir`, at most two
 segments, the last one of `files`. `split` never returns an empty list, so the last segment
 always exists. -/
 def serviceConfigHit (key dir : List Char) (files : List (List Char)) : Bool :=
@@ -272,7 +273,7 @@ def serviceConfigHit (key dir : List Char) (files : List (List Char)) : Bool :=
     let parts := splitSlash (key.drop (dir.length + 1))
     parts.length ≤ 2 && files.contains (parts.getLast?.getD [])
 
-/-- Whether the service-config loop (lines 173-179) returns. Every return there carries the same
+/-- Whether the service-config loop (lines 174-180) returns. Every return there carries the same
 reason, so which entry matched first does not matter. -/
 def serviceConfigRule (key : List Char) : Bool :=
   serviceConfigs.any (fun entry => serviceConfigHit key entry.1 entry.2)
@@ -296,9 +297,9 @@ def verdict (home normalized : List Char) (walk : List (List Char)) : Result :=
 def checkSensitivePath (home filePath : List Char) : Result :=
   verdict home (normalizePath home filePath) (walkPoints home filePath)
 
-/-! ## `checkSensitiveGlob` (lines 194-211) -/
+/-! ## `checkSensitiveGlob` (lines 195-212) -/
 
-/-- The characters `spelling.split(/[*?{}[\]]/)` splits on (line 204). -/
+/-- The characters `spelling.split(/[*?{}[\]]/)` splits on (line 205). -/
 def isGlobMeta (c : Char) : Bool :=
   c == '*' || c == '?' || c == '{' || c == '}' || c == '[' || c == ']'
 
@@ -317,21 +318,21 @@ def globSpellings (cwd pattern : List Char) (basePath : Option (List Char)) : Li
 def globConcrete (spelling : List Char) : List Char :=
   spelling.takeWhile (fun c => !isGlobMeta c)
 
-/-- `concrete.replace(/\/+$/, '')` (line 205): the concrete text without trailing slashes. -/
+/-- `concrete.replace(/\/+$/, '')` (line 206): the concrete text without trailing slashes. -/
 def globPrefix (spelling : List Char) : List Char :=
   stripTrailingSlashes (globConcrete spelling)
 
-/-- `s.slice(0, s.lastIndexOf('/') + 1)` (line 205): `s` up to and including its last `/`, and
+/-- `s.slice(0, s.lastIndexOf('/') + 1)` (line 206): `s` up to and including its last `/`, and
 `""` when it has none. -/
 def cutToLastSlash (s : List Char) : List Char :=
   (s.reverse.dropWhile (· != '/')).reverse
 
-/-- The directory the glob lists (line 205): the concrete text cut back to its last `/`, since the
+/-- The directory the glob lists (line 206): the concrete text cut back to its last `/`, since the
 segment the metacharacter is in is a pattern, not a directory. -/
 def globListed (spelling : List Char) : List Char :=
   cutToLastSlash (globConcrete spelling)
 
-/-- The two paths line 205 checks for one spelling: the concrete text without trailing slashes,
+/-- The two paths line 206 checks for one spelling: the concrete text without trailing slashes,
 and the directory the glob lists. -/
 def globCandidates (spelling : List Char) : List (List Char) :=
   [globPrefix spelling, globListed spelling]

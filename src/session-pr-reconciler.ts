@@ -470,7 +470,7 @@ export function createSessionPrReconciler(deps: ReconcilerDeps): SessionPrReconc
 // The scan itself is shared with a node (RN-7, #1538 — `packages/remote-node/src/checkout-dirs.ts`); here it runs with this host's
 // git and skips a closed session's folder parked for its background delete (SSOT 2026-11-10 T1).
 
-// Only what git needs: no tokens from the host env, no global or system config (its token rewrite, credential helpers).
+// Only what git needs: no tokens from the host env, no global or system config (its address rewrites, credential helpers).
 const GIT_ENV = {
   PATH: process.env.PATH ?? '/usr/bin:/bin',
   HOME: process.env.HOME ?? '/tmp',

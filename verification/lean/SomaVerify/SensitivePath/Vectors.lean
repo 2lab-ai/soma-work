@@ -182,6 +182,8 @@ def targetedPaths : List String :=
    "<HOME>/.netrc", "<HOME>/.netrc/", "<HOME>/.npmrc", "<HOME>/x/../.npmrc",
    "<HOME>/.claude/credentials.json", "<HOME>/.claude/./credentials.json", "<HOME>/.claude",
    "<HOME>/.gitconfig/", "<HOME>/.gitconfigx", "<HOME>/Library/Keychainsx",
+   "<HOME>/.soma-work-git-credential", "<HOME>/.soma-work-git-credentials",
+   "<HOME>/.SOMA-WORK-GIT-CREDENTIAL", "~/.soma-work-git-credential",
    "<HOME>/Library/./Keychains/login.keychain-db", "<HOME>/.ssh///",
    "/app/.env", "/app/.env.", "/app/.env..", "/app/.envx", "/app/x.env", "/app/.env.production",
    "/app/.env.\n", "/app/.env.\r", "/app/.env.a\u2028", "/app/.env.\u2029x", "/app/.env.😀",
