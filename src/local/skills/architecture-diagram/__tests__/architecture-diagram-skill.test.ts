@@ -36,8 +36,12 @@ describe('architecture-diagram: the palette file and the skill body are one dark
     const colors = [...section.matchAll(/`(#[0-9a-f]{6})`/g)].map((m) => m[1]);
     expect(colors.length).toBeGreaterThan(0);
     for (const c of colors) expect(contrast(c, canvas), c).toBeGreaterThanOrEqual(4.5);
-    for (const p of pairs(components))
-      expect(contrast(p.slice(p.lastIndexOf('#')), canvas), p).toBeGreaterThanOrEqual(4.5);
+    for (const p of pairs(components)) {
+      const [fill, stroke] = p.split(' ').slice(-2);
+      expect(contrast(stroke, canvas), p).toBeGreaterThanOrEqual(4.5);
+      // The text inside a shape.
+      expect(contrast('#e2e8f0', fill), p).toBeGreaterThanOrEqual(4.5);
+    }
   });
 });
 
