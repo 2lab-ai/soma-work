@@ -35,7 +35,7 @@ const DEV_TOOLS_GH_MAX_CHARS = Number(
     'utf8',
   )
     .match(/DEV_TOOLS_GH_MAX_CHARS = ([\d_]+);/)?.[1]
-    .replaceAll('_', ''),
+    .replace(/_/g, ''),
 );
 
 const GITHUB_READ = '["api", "-X", "GET", "<path>", "-f", "<key>=<value>", "--jq", "<filter>"]';

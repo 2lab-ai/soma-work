@@ -37,7 +37,7 @@ describe('architecture-diagram: the palette file and the skill body are one dark
     expect(colors.length).toBeGreaterThan(0);
     for (const c of colors) expect(contrast(c, canvas), c).toBeGreaterThanOrEqual(4.5);
     for (const p of pairs(components))
-      expect(contrast(p.split(' ').at(-1) ?? '', canvas), p).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(p.slice(p.lastIndexOf('#')), canvas), p).toBeGreaterThanOrEqual(4.5);
   });
 });
 
