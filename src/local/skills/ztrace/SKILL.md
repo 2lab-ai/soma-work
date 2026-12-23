@@ -9,7 +9,7 @@ description: "Use when the user wants to know how a workflow behaves, scenario b
 
 ## Core Principles
 
-1. **시나리오가 입력이다** — "코드 분석해줘"가 아니라 "이 행위가 어떻게 동작하는지 추적해줘". 시나리오가 없으면 에이전트가 먼저 도출하고 유저에게 확인받는다.
+1. **시나리오가 입력이다** — "코드 분석해줘"가 아니라 "이 행위가 어떻게 동작하는지 추적해줘". 시나리오가 없으면 에이전트가 도출해 적고 그대로 추적한다.
 2. **깊이는 콜스택이 기본값이다** — 메서드 이름만 나열하는 게 아니라 `[파일:L42]` 수준까지 내려간다. SQL 쿼리 원문, HTTP 호출 URL, 조건 분기까지 전부.
 3. **"왜"가 "뭘"보다 중요하다** — 코드 나열은 IDE가 한다. 에이전트의 가치는 "이 패턴이 동시성/분산 환경에서 왜 안전한가"를 설명하는 데 있다. 상태 머신 종합은 이 "왜"의 최종 결정체.
 
@@ -31,13 +31,15 @@ description: "Use when the user wants to know how a workflow behaves, scenario b
 **유저가 시나리오를 제공하지 않은 경우:**
 1. 대상 기능의 엔트리포인트 탐색 (Controller, Worker, EventHandler)
 2. 유저 관점의 핵심 시나리오 3~6개 자동 도출
-3. `zworkflow:UIAskUserQuestion`으로 시나리오 확인 받기
+3. 시나리오와 도출 근거를 출력에 적고 바로 Phase 1로 간다. 추적은 아무것도 바꾸지 않으므로 확인을 기다리지 않는다. 유저가 시나리오를 더하거나 빼면 그것부터 이어서 추적한다.
 
 **유저가 시나리오를 제공한 경우:**
 → Phase 1로 직행
 
-**자율 파이프라인(`zworkflow:autoz` 등 no-question 컨텍스트)에서 호출된 경우:**
-→ SSOT-TASK-TREE(또는 호출자가 넘긴 시나리오 입력)에서 시나리오를 도출하고 유저 확인 없이 Phase 1로 직행. 도출 근거는 출력에 명시.
+**다른 스킬(`zworkflow:z`, `zworkflow:zcheck`, `zworkflow:autoz` 등)이 부른 경우:**
+→ SSOT-TASK-TREE(또는 호출자가 넘긴 시나리오 입력)에서 시나리오를 도출하고 Phase 1로 직행. 도출 근거는 출력에 명시.
+
+묻는 것은 `zworkflow:decision-gate` §Core Rule이 유저에게 남긴 것뿐이다. 여기서는 하나다: 어느 기능을 추적하라는 것인지가 요청·코드·이전 대화로도 풀리지 않을 때.
 
 ### Phase 1: 소스 전수 탐색
 

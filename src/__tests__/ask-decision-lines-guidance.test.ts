@@ -5,8 +5,8 @@
  *
  *   G1 the UIAskUserQuestion skill names the four fields and says most questions need none — only when the answer
  *      blocks work or the choice cannot be undone (with its reason).
- *   G2 a template that blocks a merge or asks about a choice that cannot be undone carries the fields and still passes
- *      both gates; the rest stay without.
+ *   G2 every template blocks a merge or asks about a choice that cannot be undone, so each carries the fields and still
+ *      passes both gates; the skill's example of an ordinary question stays without.
  *   G3 the spec (12-ui-ask-user-question.md) lists the fields, the order and the Slack/dashboard rendering.
  */
 
@@ -67,9 +67,11 @@ describe('G2 — templates: fields only where the answer blocks work or cannot b
     expect(checkAskUserQuestionQuality(r.request.params as any)).toEqual([]);
   });
 
-  it.each(['ztrace-ambiguous-scenario', 'zexplore-research-scope'])('%s leaves them out', (name) => {
-    const t = template(name);
-    for (const f of ['blockedWork', 'stakes', 'reversible', 'reversibleWhy']) expect(f in t).toBe(false);
+  it('an ordinary question leaves them out: the payload under Primary action', () => {
+    const fence = /```json\s*\n([\s\S]*?)\n```/.exec(section(SKILL, '## Primary action'));
+    const payload = JSON.parse(fence?.[1] ?? '{}').params.payload;
+    expect(payload.type).toBe('user_choice');
+    for (const f of ['blockedWork', 'stakes', 'reversible', 'reversibleWhy']) expect(f in payload).toBe(false);
   });
 });
 

@@ -19,13 +19,7 @@ import { describe, expect, it } from 'vitest';
  * before validation — they document intent and never reach the wire.
  */
 
-const TEMPLATE_NAMES = [
-  'z-phase4-pr-approval',
-  'zcheck-pr-approve',
-  'ztrace-ambiguous-scenario',
-  'zexplore-research-scope',
-  'decision-gate-irreversible',
-] as const;
+const TEMPLATE_NAMES = ['z-phase4-pr-approval', 'zcheck-pr-approve', 'decision-gate-irreversible'] as const;
 
 type TemplateName = (typeof TEMPLATE_NAMES)[number];
 
@@ -89,9 +83,10 @@ describe('UIAskUserQuestion caller templates', () => {
     expect(onDisk.sort()).toEqual(TEMPLATE_NAMES.map((name) => `${name}.json`).sort());
   });
 
-  // z shows the plan and goes on; it asks only about a step that cannot be undone, with the decision-gate template.
-  it('has no plan-approval template, and the decision-gate one is for a choice that cannot be undone', () => {
-    expect(TEMPLATE_NAMES.filter((name) => name.includes('plan'))).toEqual([]);
+  // z shows the plan and goes on, ztrace and zexplore settle scenarios and scope themselves: what is left to ask is a
+  // merge approval or a choice that cannot be undone.
+  it('has no template that confirms a plan, scenarios or a scope; the decision-gate one is for what cannot be undone', () => {
+    expect(TEMPLATE_NAMES.filter((name) => /plan|scenario|scope/.test(name))).toEqual([]);
     const raw = loadTemplate('decision-gate-irreversible') as RawTemplate & { reversible?: boolean };
     expect(raw.reversible).toBe(false);
   });
@@ -103,12 +98,7 @@ describe('UIAskUserQuestion caller templates', () => {
 
   // #917 — every question: 1 = recommended, 2–3 = alternatives, the host's 직접 입력 last.
   it('every other template has 3 options, the recommended one first', () => {
-    const threeOptionTemplates: TemplateName[] = [
-      'z-phase4-pr-approval',
-      'decision-gate-irreversible',
-      'ztrace-ambiguous-scenario',
-      'zexplore-research-scope',
-    ];
+    const threeOptionTemplates: TemplateName[] = ['z-phase4-pr-approval', 'decision-gate-irreversible'];
     for (const name of threeOptionTemplates) {
       const raw = loadTemplate(name);
       expect(raw.choices, `${name} must have 3 options`).toHaveLength(3);
