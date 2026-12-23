@@ -48,28 +48,18 @@ npx playwright screenshot https://example.com screenshot.png --viewport-size=192
 
 ## 获取Context的流程
 
-### Step 1：问用户
+### Step 1：先自己找
 
-任务开始时的必问清单（来自`workflow.md`）：
+不要一上来就发问卷。外观的决定改起来很便宜，能自己找到的就自己找：
 
-```markdown
-1. 你有现成的design system/UI kit/组件库吗？在哪？
-2. 有品牌指南、色彩/字体规范吗？
-3. 可以给我现有产品的截图或URL吗？
-4. 有codebase我可以读吗？
-```
+- 对话里已经给的文件、链接、截图
+- codebase里的design system / UI kit / 组件库、品牌指南、色彩和字体规范
+- 现有产品的页面（有URL就打开看）
+- 公司marketing网站的色彩和字型、产品Logo的风格
 
-### Step 2：用户说"没有"时，帮他找
+### Step 2：找不到时
 
-别直接放弃。尝试：
-
-```markdown
-让我看看有没有线索：
-- 你之前的项目有相关设计吗？
-- 公司的marketing网站用什么色彩/字型？
-- 你产品的Logo什么风格？能给我一张吗？
-- 有什么你欣赏的产品作为参考？
-```
+用下面的fallback策略选一个方向，直接做。只有不知道这个页面**给谁看、要做什么**，而且请求和材料里都看不出来时，才问用户，一次问完。
 
 ### Step 3：Read所有能找到的context
 
@@ -114,22 +104,21 @@ npx playwright screenshot https://example.com screenshot.png --viewport-size=192
 - Button：filled primary，outlined secondary，ghost tertiary，全部圆角8px
 - Card：白色背景，subtle shadow，无border
 
-我按这套系统开始做。确认没问题？
+我按这套系统做。
 ```
 
-用户确认后再动手。
+说完就动手，不等确认：要改很便宜。
 
 ## 凭空做设计（没Context时的 fallback）
 
-**强烈警告**：这种情况下的产出质量会显著下降。明确告诉用户。
+**强烈警告**：这种情况下的产出质量会显著下降。交付时明确告诉用户，但不要停下来等：
 
 ```markdown
-你没有design context，我就只能基于通用直觉做。
-产出会是"看起来OK但缺乏独特性"的东西。
-你愿意继续，还是先补一些参考材料？
+没有找到design context，所以我选了<方向>，因为<理由>。
+有品牌材料或喜欢的参考，给我就能换成你的系统。
 ```
 
-用户执意要你做，按这个顺序做决策：
+按这个顺序做决策：
 
 ### 1. 选一个aesthetic direction
 不要给generic结果。挑一个明确方向：
@@ -187,9 +176,9 @@ Focus在：
 - 2-3个代表性的整页组件（Home.tsx、Dashboard.tsx）
 
 ### 大型（>500文件）
-让用户指明focus：
-- "我要做settings页面" → 读现有的settings相关
-- "我要做一个新的feature" → 读整体shell + 最接近的参考
+按任务选focus：
+- 要做settings页面 → 读现有的settings相关
+- 要做一个新的feature → 读整体shell + 最接近的参考
 - 不求全，求准
 
 ## 和Figma/设计稿的配合
@@ -210,4 +199,4 @@ Focus在：
 
 花10分钟收集context，比花1小时凭空画hi-fi更有价值。
 
-**遇到没context的情况，优先问用户要，而不是硬上**。
+**没有context时，先自己把能找的都找一遍，再选一个明确的方向，并说明理由**。

@@ -122,18 +122,17 @@ Asymmetric、不同大小的cards、有的带image有的只有文字、有的跨
 
 「One thousand no's for every yes」。
 
-### 2. Ask before adding material
+### 2. Don't add material on your own
 
-你觉得多加一段/一页/一个section会更好？先问用户，不要单方面加。
+你觉得多加一段/一页/一个section会更好？不要单方面加，也不用停下来问：先按给的内容做，在交付说明里用一句话提出来。
 
 原因：
 - 用户知道他的受众比你清楚
 - 加内容有成本，用户可能不想要
-- 单方面加内容违反了"junior designer汇报工作"的关系
 
 ### 3. Create a system up front
 
-探索完design context后，**先口头说出你要用的系统**，让用户确认：
+探索完design context后，**先定下你要用的系统**，再动手。交付时照这个样子说明：
 
 ```markdown
 我的设计系统：
@@ -142,11 +141,9 @@ Asymmetric、不同大小的cards、有的带image有的只有文字、有的跨
 - 节奏：section title用full-bleed彩色背景 + 白字；普通section用白背景
 - 图像：hero用full-bleed照片，feature section用placeholder等你提供
 - 最多用2种背景色，避免杂乱
-
-确认这个方向我就开始做。
 ```
 
-用户确认后再动手。这个check-in能避免"做完一半发现方向错"。
+先定系统再做，整页才一致；用户想换方向，只要改这几行。
 
 ## Scale 规范
 
@@ -252,8 +249,8 @@ p {
 - 想加个emoji？→ 不加
 - 想给卡片加圆角+border-left accent？→ 不加，换其他方式
 - 想用SVG画个hero插画？→ 不画，用placeholder
-- 想加一段quote装饰？→ 先问用户有没有真quote
-- 想加一排icon features？→ 先问要不要icon，可能不需要
+- 想加一段quote装饰？→ 没有真quote就不加
+- 想加一排icon features？→ 大概率不需要icon，先不加
 - 用Inter？→ 换一个更有特点的
 - 用紫色渐变？→ 换一个有根据的配色
 

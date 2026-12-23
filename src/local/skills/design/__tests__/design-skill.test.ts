@@ -7,14 +7,13 @@ const SKILL_MD = resolve(SKILL_ROOT, 'SKILL.md');
 const REFERENCES_DIR = resolve(SKILL_ROOT, 'references');
 const LICENSES_DIR = resolve(SKILL_ROOT, 'LICENSES');
 
-// The five distilled references are the entire reason this skill exists:
+// The four distilled references are the entire reason this skill exists:
 // design knowledge, no video/audio/pptx machinery from upstream huashu-design.
 const REQUIRED_REFERENCES = [
   'design-styles.md',
   'design-context.md',
   'content-guidelines.md',
   'critique-guide.md',
-  'workflow.md',
 ] as const;
 
 function parseFrontmatter(md: string): Record<string, string> {
@@ -53,7 +52,7 @@ describe('zworkflow:design skill — RED contract', () => {
     expect(existsSync(resolve(REFERENCES_DIR, name))).toBe(true);
   });
 
-  it('SKILL.md encodes the anti-AI-slop hard rules and a deterministic style selector', () => {
+  it('SKILL.md encodes the anti-AI-slop hard rules and the style library, and picks no style of its own on the html path', () => {
     const md = readFileSync(SKILL_MD, 'utf8');
     expect(md).toMatch(/anti-ai-slop|anti-slop/i);
     // Programmatic mode must NOT ask the user — that contract is what the html
@@ -62,6 +61,27 @@ describe('zworkflow:design skill — RED contract', () => {
     expect(md).toMatch(/do not ask|never ask|no questions/i);
     // The 20-philosophy library is the no-context fallback.
     expect(md).toMatch(/20[- ]philosophy|style library|Pentagram/i);
+    // html always hands over a resolved driver; a second selector here gave it the opposite order.
+    expect(md).not.toMatch(/style selector/i);
+    expect(md).toMatch(/That driver sets the direction; do not pick another one here/);
+  });
+
+  it('called on its own it decides and explains; it asks once, only when purpose or reader is unknown', () => {
+    const md = readFileSync(SKILL_MD, 'utf8');
+    const modeB = md.slice(md.indexOf('### B. Standalone mode'), md.indexOf('## Core philosophy'));
+    expect(modeB).toMatch(/Read what is there[\s\S]*Decide the direction[\s\S]*Build it[\s\S]*Explain/);
+    expect(modeB).toMatch(/Ask only when you do not know what the page is for or who reads it/);
+    const all = [md, ...REQUIRED_REFERENCES.map((f) => readFileSync(resolve(REFERENCES_DIR, f), 'utf8'))].join('\n');
+    expect(all).not.toMatch(/用户确认后再动手|确认没问题|Asking 5–10/);
+  });
+
+  it('every file the skill and its references point at exists', () => {
+    for (const f of ['SKILL.md', ...REQUIRED_REFERENCES.map((r) => `references/${r}`)]) {
+      const text = readFileSync(resolve(SKILL_ROOT, f), 'utf8');
+      for (const [, link] of text.matchAll(/`?((?:references|assets)\/[\w-]+\.(?:md|jsx))`?/g)) {
+        expect(existsSync(resolve(SKILL_ROOT, link)), `${f} -> ${link}`).toBe(true);
+      }
+    }
   });
 
   it('LICENSES/ contains MIT attribution for upstream huashu-design', () => {
