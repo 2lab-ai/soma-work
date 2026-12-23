@@ -695,6 +695,14 @@ generate_plist() {
     <key>StandardErrorPath</key>
     <string>$LOGS_DIR/launchd.err.log</string>
 
+    <!--
+      Without this launchd runs the daemon and its children at priority 20,
+      below every build started from a terminal (31). On a busy Mac the event
+      loop then waits minutes for CPU and the Slack socket times out.
+    -->
+    <key>ProcessType</key>
+    <string>Interactive</string>
+
     <key>ThrottleInterval</key>
     <integer>10</integer>
 </dict>
