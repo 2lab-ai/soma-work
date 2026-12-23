@@ -3,7 +3,7 @@ import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 /**
- * Contract for local:using-zwriting — the one writing skill that replaced
+ * Contract for zworkflow:using-zwriting — the one writing skill that replaced
  * using-govuk, using-eli5, using-ha-thinking and structurize.
  *
  * SSOT: "using-govuk는 여러가지 스킬이랑 중복이거든? … 사람이 이해할수 있는 언어로 작성하는 스킬 …
@@ -51,7 +51,7 @@ function walk(dir: string): string[] {
   return out;
 }
 
-describe('local:using-zwriting — registration (T1)', () => {
+describe('zworkflow:using-zwriting — registration (T1)', () => {
   it('ships under the zworkflow plugin with name using-zwriting', () => {
     expect(existsSync(SKILL_MD)).toBe(true);
     expect(JSON.parse(read(resolve(PLUGIN_ROOT, '.claude-plugin', 'plugin.json'))).name).toBe('zworkflow');
@@ -86,7 +86,7 @@ describe('local:using-zwriting — registration (T1)', () => {
   });
 });
 
-describe('local:using-zwriting — layered explanation (T2)', () => {
+describe('zworkflow:using-zwriting — layered explanation (T2)', () => {
   const md = () => read(SKILL_MD);
 
   it('always a ladder of at least 2 rungs, top first', () => {
@@ -128,7 +128,7 @@ describe('local:using-zwriting — layered explanation (T2)', () => {
   });
 });
 
-describe('local:using-zwriting — research fixes (T3)', () => {
+describe('zworkflow:using-zwriting — research fixes (T3)', () => {
   it('times use a colon, never a dot', () => {
     const plain = read(PLAIN_MD);
     expect(plain).toMatch(/10am to 11:30am/);
@@ -165,7 +165,7 @@ describe('local:using-zwriting — research fixes (T3)', () => {
   });
 });
 
-describe('local:using-zwriting — structure engine (T4)', () => {
+describe('zworkflow:using-zwriting — structure engine (T4)', () => {
   it('carries the 7-stage lossless engine and its failure checklist', () => {
     const md = read(ENGINE_MD);
     for (const heading of [

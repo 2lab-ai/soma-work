@@ -11,7 +11,7 @@ One path, one contract:
 - **Continuation** — `SendMessage({ to: <agent-name>, message })` on a prior **completed** turn (context preserved).
 - **Cancellation** — `TaskStop({ task_id: <agent-name or id> })`.
 
-> **Chain position.** This skill is TRANSPORT. Judgment/review/consult gates route through `local:trinity` first (3-agent panel → single-panelist fallback `astra-zhuge` → `grok-elon` → `fable-zhuge`); this skill is how one long-running panelist turn gets executed. Do not use it to bypass that chain.
+> **Chain position.** This skill is TRANSPORT. Judgment/review/consult gates route through `zworkflow:trinity` first (3-agent panel → single-panelist fallback `astra-zhuge` → `grok-elon` → `fable-zhuge`); this skill is how one long-running panelist turn gets executed. Do not use it to bypass that chain.
 
 ## When to use
 
@@ -23,8 +23,8 @@ One path, one contract:
 ## When NOT to use
 
 - Short prompt (< 10s). Call `Agent(...)` in the foreground; no artifact needed.
-- Multi-agent orchestration. Belongs in the caller (e.g. `local:zdeepresearch`, `local:trinity`), which invokes this skill once per agent.
-- Codebase exploration. Use `local:explore` or `local:librarian`.
+- Multi-agent orchestration. Belongs in the caller (e.g. `zworkflow:zdeepresearch`, `zworkflow:trinity`), which invokes this skill once per agent.
+- Codebase exploration. Use `zworkflow:explore` or `zworkflow:librarian`.
 
 ## Preflight gates
 

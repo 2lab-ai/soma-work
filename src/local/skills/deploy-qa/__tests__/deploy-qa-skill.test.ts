@@ -363,7 +363,7 @@ describe('deploy-qa precondition gate (step 5.5)', () => {
   });
 
   it('plans every target key with qa-issue --plan and merges one run gate', () => {
-    expect(gate).toMatch(/`\$local:qa-issue <KEY> qa=max env=<profile skill> --plan[^`]*`/);
+    expect(gate).toMatch(/`\$zworkflow:qa-issue <KEY> qa=max env=<profile skill> --plan[^`]*`/);
     expect(gate).toContain('`<lockDir>/gates/<owner/repo with / → ->-<after7>-<startTime>.json`');
     expect(gate).toContain('gate.mjs" merge');
     expect(gate).toContain('one question for the whole run');
@@ -382,7 +382,7 @@ describe('deploy-qa precondition gate (step 5.5)', () => {
     expect(gate).toContain('gate.mjs" decide');
     expect(gate).toContain('--carry');
     expect(md).toMatch(
-      /`\$local:qa-issue <KEY> qa=max env=<profile skill> transition=done mergeShas=[^`]*decisions=<gate file>[^`]*`/,
+      /`\$zworkflow:qa-issue <KEY> qa=max env=<profile skill> transition=done mergeShas=[^`]*decisions=<gate file>[^`]*`/,
     );
   });
 
@@ -474,7 +474,7 @@ describe('deploy-qa $autoz waiver (waive=autoz)', () => {
 
   it('leaves the ask path without the waiver exactly as it was', () => {
     expect(gate).toContain(
-      "Then release the lock only if it is mine, then ask the requester with the session's question tool (`local:UIAskUserQuestion`, one choice group: per key provide it / proceed without it / skip the key). End `deployed, QA incomplete: waiting for precondition confirmation`, with the reference line plus `decisions=<G>`.",
+      "Then release the lock only if it is mine, then ask the requester with the session's question tool (`zworkflow:UIAskUserQuestion`, one choice group: per key provide it / proceed without it / skip the key). End `deployed, QA incomplete: waiting for precondition confirmation`, with the reference line plus `decisions=<G>`.",
     );
     expect(args).toContain('A reply from anyone other than the requester is not an answer.');
   });

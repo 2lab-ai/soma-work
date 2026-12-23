@@ -22,7 +22,7 @@ Use when <situation>[, or <situation>]. [Also when <situation>.] Triggers: '<phr
 ```
 
 1. Every sentence starts with `Use when`, `Also when`, `Triggers:` or `Not for` — nothing else. `scripts/check-descriptions.mjs` enforces this. The checker is a floor, not proof: what/how inside a `Use when` sentence still passes it, so read every description yourself.
-2. A situation is something visible before the skill runs: what the user asks or says, the input at hand, the point in a workflow ("after a PR is opened", "when local:z reaches phase 3"), a symptom ("animations stutter").
+2. A situation is something visible before the skill runs: what the user asks or says, the input at hand, the point in a workflow ("after a PR is opened", "when zworkflow:z reaches phase 3"), a symptom ("animations stutter").
 3. Never in a description: what the skill produces, its steps, tools, engines or models, file paths, arguments or flags, phase names that only make sense after reading the body, praise ("comprehensive", "powerful").
 4. Triggers: up to 8 short phrases a user actually types, in every language its users write in.
 5. `Not for` only when a sibling skill would otherwise be picked for the same words. Name the sibling.

@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 /**
- * Contract for local:pr-triage: a plugin skill that carries no identity of
+ * Contract for zworkflow:pr-triage: a plugin skill that carries no identity of
  * its own — attribution comes from the session or repo that runs it — and
  * never acts on a truncated PR listing.
  */
@@ -11,7 +11,7 @@ import { describe, expect, it } from 'vitest';
 const md = readFileSync(resolve(__dirname, '..', 'SKILL.md'), 'utf8');
 const frontmatter = md.match(/^---\n([\s\S]*?)\n---\n/)?.[1] ?? '';
 
-describe('local:pr-triage', () => {
+describe('zworkflow:pr-triage', () => {
   it('is named pr-triage; the description says only when and separates chore, the body carries the input', () => {
     expect(frontmatter).toMatch(/^name: pr-triage$/m);
     const description = frontmatter.match(/^description: "(.*)"$/m)?.[1] ?? '';

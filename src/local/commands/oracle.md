@@ -16,7 +16,7 @@ allowed-tools:
 
 Question: $ARGUMENTS
 
-**Primary — `local:trinity`.** Run the 3-agent consensus panel (`astra-zhuge` / `grok-elon` / `fable-zhuge`) on the
+**Primary — `zworkflow:trinity`.** Run the 3-agent consensus panel (`astra-zhuge` / `grok-elon` / `fable-zhuge`) on the
 question. Fall through to one panelist only when the panel cannot field 3 engines, and say so:
 `⚠️ TRINITY DEGRADED → fallback single-panelist(<agent>) — <reason>`.
 

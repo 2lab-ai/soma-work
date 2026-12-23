@@ -14,7 +14,7 @@ description: "Use when the user asks for something to be implemented and the wor
 
 ## SSOT-TASK-TREE → Case 매핑
 
-phase0이 넘긴 SSOT-TASK-TREE를 그대로 사용한다. 케이스 매핑은 트리 모양 + decision-gate tier 결합. **트리 모양 신호는 `local:decision-gate` §"SSOT-TASK-TREE shape as a tier signal" 표를 단일 진실원으로 따른다 — 여기서 재정의하지 않는다.**
+phase0이 넘긴 SSOT-TASK-TREE를 그대로 사용한다. 케이스 매핑은 트리 모양 + decision-gate tier 결합. **트리 모양 신호는 `zworkflow:decision-gate` §"SSOT-TASK-TREE shape as a tier signal" 표를 단일 진실원으로 따른다 — 여기서 재정의하지 않는다.**
 
 | decision-gate tier (트리 신호와 line-count 결합) | 케이스 | 매핑 |
 |---|---|---|
@@ -30,7 +30,7 @@ ssot-task ID는 산출물 안에서 carry — 서브이슈 본문 첫 줄 `<!-- 
 
 ### Tier 판정 휴리스틱 (line 수 예측이 어려울 때)
 
-line 수 예측이 어려운 상황의 대체 신호는 `local:decision-gate` §"SSOT-TASK-TREE shape as a tier signal"를 단일 진실원으로 따른다 — 여기서 재정의하지 않는다.
+line 수 예측이 어려운 상황의 대체 신호는 `zworkflow:decision-gate` §"SSOT-TASK-TREE shape as a tier signal"를 단일 진실원으로 따른다 — 여기서 재정의하지 않는다.
 
 ## Case A — 단일 이슈
 
@@ -112,7 +112,7 @@ tier가 `tiny (~5 lines)` 또는 `small (~20 lines)`이면 **이슈 생성 생�
 
 **Flow**:
 1. **작업 시작 금지.** 에픽·이슈 하나도 만들지 않음.
-2. 가능한 분해 구조 초안을 만들고 `local:trinity` 자문을 한 번 받는다. **SSOT-TASK-TREE를 분해 제안의 출발점으로 사용** — root 아래 `ssot-task` 그룹화가 곧 에픽 후보. 새로 분해를 발명하지 말고 트리 모양을 우선.
+2. 가능한 분해 구조 초안을 만들고 `zworkflow:trinity` 자문을 한 번 받는다. **SSOT-TASK-TREE를 분해 제안의 출발점으로 사용** — root 아래 `ssot-task` 그룹화가 곧 에픽 후보. 새로 분해를 발명하지 말고 트리 모양을 우선.
 3. 유저에게 보고 — "이 요청은 에픽 N개 분량입니다. SSOT-TASK-TREE를 이렇게 쪼개는 것을 제안합니다: [에픽 목록 + 각 에픽이 커버할 ssot-task ID 집합]. 승인하시겠습니까?"
 4. 유저 승인 후 — 각 에픽을 독립 세션에서 Case B로 처리. 각 에픽 세션은 자기 `ssot-task` 부분집합만 SSOT-TASK-TREE의 view로 받는다.
 

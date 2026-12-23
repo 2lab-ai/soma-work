@@ -145,7 +145,7 @@ describe('PromptBuilder', () => {
 
       expect(prompt.indexOf('### 6) Release Notes')).toBeGreaterThan(-1);
       expect(prompt.indexOf('### 7) Post-Deploy QA')).toBeGreaterThan(prompt.indexOf('### 6) Release Notes'));
-      expect(section).toContain('local:release-notes');
+      expect(section).toContain('zworkflow:release-notes');
       expect(section).toContain('"type": "release_notes"');
       for (const field of ['"repo"', '"target"', '"version"', '"tldr"', '"text"']) expect(section).toContain(field);
       // The channel is the operator's mapping, never the model's pick.
@@ -602,7 +602,7 @@ describe('PromptBuilder', () => {
       expect(typeof prompt).toBe('string');
       expect(prompt!.length).toBeGreaterThan(0);
       expect(prompt).toContain('plan-to-work');
-      expect(prompt).toContain('local:zwork');
+      expect(prompt).toContain('zworkflow:zwork');
     });
 
     it('should load z-epic-update workflow prompt (#695)', () => {

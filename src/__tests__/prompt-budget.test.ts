@@ -59,7 +59,7 @@ const ONE_OFF_BUDGET: Record<string, number> = {
 };
 
 /** Descriptions the SDK lists on every turn: skills (zworkflow + harness plugins) and commands; subagents. */
-// 2026-11-12: descriptions say only when to use a skill (local:skill-description). Skills 28,916 -> 14,602
+// 2026-11-12: descriptions say only when to use a skill (zworkflow:skill-description). Skills 28,916 -> 14,602
 // chars, agents 10,603 -> 2,359; the budget follows so the saving cannot grow back unnoticed.
 // using-human-readable added: the listing stood at 15,497 of 15,500, so a new skill cannot fit without a raise.
 // Its description is 312 chars; the total is 15,809.

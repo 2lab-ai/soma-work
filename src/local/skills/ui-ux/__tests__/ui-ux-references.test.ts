@@ -17,7 +17,7 @@ function entries(): ReferenceEntry[] {
   return JSON.parse(readFileSync(INDEX_JSON, 'utf8')).references as ReferenceEntry[];
 }
 
-describe('local:ui-ux named reference registry', () => {
+describe('zworkflow:ui-ux named reference registry', () => {
   it('has exactly one default, and it is still openai (the comparison baseline)', () => {
     const defaults = entries().filter((e) => e.default === true);
     expect(defaults.map((e) => e.name)).toEqual(['openai']);

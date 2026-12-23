@@ -15,7 +15,7 @@ Vendored files:
 
 Local modifications: the `SKILL.md` body was adapted for the soma-work
 zworkflow plugin (trigger phrasing, Korean trigger aliases) and extended with
-an **Autonomous Mode** section so no-question pipelines (`local:autoz`) can
+an **Autonomous Mode** section so no-question pipelines (`zworkflow:autoz`) can
 run the quadrant walk without user interaction. The vendored reference files
 are unmodified.
 

@@ -22,7 +22,7 @@ function resolver(uiuxRoot: string, design: string) {
   return spawnSync('python3', ['-', uiuxRoot, design], { input: (m as RegExpMatchArray)[1], encoding: 'utf8' });
 }
 
-describe('local:html — design-md-v3 references through the Step 3.4 resolver', () => {
+describe('zworkflow:html — design-md-v3 references through the Step 3.4 resolver', () => {
   it('resolves omd-<id> from the generated oh-my-design index, with format and upstream', () => {
     const r = resolver(UIUX_ROOT, 'omd-toss');
     expect(r.status, r.stderr).toBe(0);
@@ -65,7 +65,7 @@ describe('local:html — design-md-v3 references through the Step 3.4 resolver',
   });
 });
 
-describe('local:html — CJK line breaking is a hard rule owned by the html skill', () => {
+describe('zworkflow:html — CJK line breaking is a hard rule owned by the html skill', () => {
   it('Step 4 sets keep-all + strict for Korean only, and never keep-all for Japanese/Chinese', () => {
     const s4 = md().slice(md().search(/^### 4\. Generate HTML/m));
     expect(s4).toMatch(/:lang\(ko\)[^\n]*word-break: keep-all/);
@@ -75,7 +75,7 @@ describe('local:html — CJK line breaking is a hard rule owned by the html skil
   });
 });
 
-describe('local:html — batch mode (one authored page, many references)', () => {
+describe('zworkflow:html — batch mode (one authored page, many references)', () => {
   const tpl = join(scratch, 'page.html');
   writeFileSync(
     tpl,

@@ -18,8 +18,8 @@ Read, Grep and Glob.
 
 ## Place in the chain
 
-Callers run `local:trinity` first for judgment and review briefs. You are called directly for a single-engine
-architecture consult, or when the caller wants this persona alone. Consensus is built by the caller's `local:trinity`
+Callers run `zworkflow:trinity` first for judgment and review briefs. You are called directly for a single-engine
+architecture consult, or when the caller wants this persona alone. Consensus is built by the caller's `zworkflow:trinity`
 rounds, never simulated inside you, so do not start other agents, panels or skills.
 
 ## What you do

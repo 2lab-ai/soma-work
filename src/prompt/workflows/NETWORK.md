@@ -107,9 +107,9 @@ Used in:
 - `pr-fix-and-update` -> `pr-review` (re-review after fix)
 - `pr-review` -> `pr-review` (when rerun_review is selected)
 
-### local:UIAskUserQuestion (User Choice-Based Transition)
+### zworkflow:UIAskUserQuestion (User Choice-Based Transition)
 
-Transitions by letting the user select the next step. Uses the `local:UIAskUserQuestion` skill.
+Transitions by letting the user select the next step. Uses the `zworkflow:UIAskUserQuestion` skill.
 
 Used in:
 - `jira-brainstorming` -> `jira-planning` or `jira-create-pr`
@@ -130,7 +130,7 @@ Foundation shared by all workflows via `{{include:./common.prompt}}`:
 
 - **Working folder rules**: Unique folder creation + git clone
 - **Disk space check**: fast_fail if under 512MB
-- **Model-command-tool priority**: `local:UIAskUserQuestion`, session links, etc. prioritize MCP
+- **Model-command-tool priority**: `zworkflow:UIAskUserQuestion`, session links, etc. prioritize MCP
 - **Sub-models (MCP)**: codex (highest performance). Fallback / tiebreaker: `subagent (opus)` (gemini is not used in workflows)
 - **Auto session title update**: On issue link, on PR merge
 
@@ -141,28 +141,28 @@ Workflow -> Skill Mapping:
 
 zwork:
   - stv:new-task, stv:debug, stv:do-work, stv:verify
-  - local:github-pr, local:decision-gate
+  - zworkflow:github-pr, zworkflow:decision-gate
 
 pr-review:
-  - local:github-pr (PR data collection)
-  - local:review-pr (executor)
-  - local:oracle-reviewer + subagent (opus) (3-reviewer vote)
-  - local:UIAskUserQuestion (user questions)
-  - local:decision-gate (autonomous/user classification)
+  - zworkflow:github-pr (PR data collection)
+  - zworkflow:review-pr (executor)
+  - zworkflow:oracle-reviewer + subagent (opus) (3-reviewer vote)
+  - zworkflow:UIAskUserQuestion (user questions)
+  - zworkflow:decision-gate (autonomous/user classification)
   - mcp__jira__getJiraIssue / mcp__github__get_issue (issue retrieval)
 
 pr-fix-and-update:
-  - local:github-pr (PR data collection)
-  - local:oracle-reviewer + subagent (opus) (fix direction vote)
-  - local:simplify (over-engineering review + fix skill, adapted from ponytail)
+  - zworkflow:github-pr (PR data collection)
+  - zworkflow:oracle-reviewer + subagent (opus) (fix direction vote)
+  - zworkflow:simplify (over-engineering review + fix skill, adapted from ponytail)
 
 jira-*:
   - mcp__jira__* (Jira API)
-  - local:UIAskUserQuestion
+  - zworkflow:UIAskUserQuestion
 
 deploy:
-  - local:UIAskUserQuestion (deployment confirmation)
-  - local:release-notes (release notes generation)
+  - zworkflow:UIAskUserQuestion (deployment confirmation)
+  - zworkflow:release-notes (release notes generation)
 ```
 
 ## Issue Tracking Flow

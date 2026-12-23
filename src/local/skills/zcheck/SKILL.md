@@ -1,6 +1,6 @@
 ---
 name: zcheck
-description: "Use when work looks done and before asking the user for approval, or when local:z phase3 reaches the post-implementation gate after zwork opened a PR. Triggers: 'zcheck'."
+description: "Use when work looks done and before asking the user for approval, or when zworkflow:z phase3 reaches the post-implementation gate after zwork opened a PR. Triggers: 'zcheck'."
 ---
 
 # zcheck — Post-Implementation Verification Gate
@@ -10,12 +10,12 @@ PR이 mergeable 상태가 될 때까지 루프
 ## Input
 
 - PR URL or `owner/repo#number`
-- 작업 크기(tier) — z phase0에서 정한 값. 모르면 `local:decision-gate` §Sizing으로 잰다. 아래에서 "큰 작업"은 xlarge이거나 에픽의 서브이슈다.
+- 작업 크기(tier) — z phase0에서 정한 값. 모르면 `zworkflow:decision-gate` §Sizing으로 잰다. 아래에서 "큰 작업"은 xlarge이거나 에픽의 서브이슈다.
 
 ## Step 0: Update branch
 
 1. base branch로 새로 `rebase` 한다. 충돌이 발생하면 충돌을 처리한다.
-2. **큰 작업이면** `local:simplify` (fix mode)를 `origin/main...HEAD` diff에 돌린다. 그보다 작으면 Step 2.5의 리뷰 하나가 군더더기까지 본다.
+2. **큰 작업이면** `zworkflow:simplify` (fix mode)를 `origin/main...HEAD` diff에 돌린다. 그보다 작으면 Step 2.5의 리뷰 하나가 군더더기까지 본다.
 
 ## Step 1: CI Must Pass
 
@@ -35,7 +35,7 @@ gh run list --branch <BRANCH> --repo <OWNER/REPO> --limit 1 --json status,conclu
 
 ## Step 2: Resolve All PR Review Comments
 
-1. `local:github-pr`로 리뷰 코멘트 가져오기.
+1. `zworkflow:github-pr`로 리뷰 코멘트 가져오기.
 2. Unresolved 쓰레드는 심각도와 무관하게 이 PR에서 끝낸다. 후속 이슈로 넘기지 않는다 — 이 코드를 보고 있는 지금 고치는 것이 가장 싸다.
    - **P0/P1, 또는 심각도 태그 없음** → 코드 확인 → 수정 필요시 fix+commit+push+reply+resolve, 이미 해결됐으면 reply+resolve.
    - **P2/P3 태그** (`[P2]`·`[P3]`, `P2 Badge` 등) → 이 PR에서 고치거나, 받지 않으면 이유 한 문장으로 reply+resolve.
@@ -45,21 +45,21 @@ gh run list --branch <BRANCH> --repo <OWNER/REPO> --limit 1 --json status,conclu
 
 ## Step 2.5: 머지 전 리뷰 한 번
 
-CI가 green이고 unresolved가 0이면 머지될 diff를 `local:trinity`로 리뷰한다. **`local:autoz`에서는 건너뛴다** — autoz Rule 8 게이트가 이 리뷰다. 같은 diff로 이미 통과한 리뷰가 있으면 그것을 쓴다.
+CI가 green이고 unresolved가 0이면 머지될 diff를 `zworkflow:trinity`로 리뷰한다. **`zworkflow:autoz`에서는 건너뛴다** — autoz Rule 8 게이트가 이 리뷰다. 같은 diff로 이미 통과한 리뷰가 있으면 그것을 쓴다.
 
 브리프에는 PR diff 전체, SSOT-TASK-TREE, RED→GREEN 출력을 넣고 세 가지를 한 번에 묻는다:
 
 - **스펙 일치** — `ssot-task`마다 요건이 채워졌는가. 시키지 않은 가정·기능이 들어갔거나, 방향이 달라졌거나, 빠진 것이 있는가.
-- **버그** — 기준은 `local:oracle-reviewer` Part 2.
-- **군더더기** — 태그는 `local:simplify` §Review format (`delete` / `stdlib` / `native` / `yagni` / `shrink`).
+- **버그** — 기준은 `zworkflow:oracle-reviewer` Part 2.
+- **군더더기** — 태그는 `zworkflow:simplify` §Review format (`delete` / `stdlib` / `native` / `yagni` / `shrink`).
 
 지적은 Step 2와 같이 처리한다. P0/P1이거나 태그가 없으면 고치고 Step 1로 돌아가, 바뀐 diff로 다시 리뷰받는다. P2/P3은 한 묶음으로 고치거나 이유 한 문장으로 받지 않는다. 그 묶음이 코드를 바꾸면 한 번 더 리뷰받는다 — 머지되는 diff가 리뷰받은 diff여야 한다. 그때 나온 P2/P3은 고치지 않고 이유 한 문장으로 받지 않는다. 리뷰어를 하나도 못 구하면(`trinity` §Fallback chain 3) READY를 내지 않는다.
 
-큰 작업은 이 리뷰에 더해 `local:zwork`의 [xlarge/epic] 단계를 이미 거쳤다.
+큰 작업은 이 리뷰에 더해 `zworkflow:zwork`의 [xlarge/epic] 단계를 이미 거쳤다.
 
-## Step 3: 유저 설득 (`local:using-ssot` Hook 4)
+## Step 3: 유저 설득 (`zworkflow:using-ssot` Hook 4)
 
-`local:using-ssot` Hook 4의 ztrace 단일-pass 규율을 적용한다.
+`zworkflow:using-ssot` Hook 4의 ztrace 단일-pass 규율을 적용한다.
 
 **Trivial 단축.** SSOT-TASK-TREE의 `ssot-task` 수 == 1 이고 PR body에 `Closes #<issue>` (또는 자격 있는 Case A escape) 가 있으면 다음만으로 Step 3 끝:
 - RED→GREEN 테스트 출력 1줄 인용 + 매핑된 ssot-task ID = `T1`.
@@ -68,27 +68,27 @@ CI가 green이고 unresolved가 0이면 머지될 diff를 `local:trinity`로 리
 **일반 경로** (`ssot-task` ≥ 2 또는 tier ≥ medium):
 
 1. **Coverage check.** 세션의 final SSOT-TASK-TREE를 가져온다 (handoff payload 또는 phase0에서 생성).
-2. **`local:ztrace`를 PR에 한 번만 호출** — SSOT-TASK-TREE 전체를 scenario 입력으로. ztrace가 내뱉는 scenario ID를 ssot-task ID에 1:N으로 매핑한다. ssot-task 마다 별도 ztrace 호출 금지.
+2. **`zworkflow:ztrace`를 PR에 한 번만 호출** — SSOT-TASK-TREE 전체를 scenario 입력으로. ztrace가 내뱉는 scenario ID를 ssot-task ID에 1:N으로 매핑한다. ssot-task 마다 별도 ztrace 호출 금지.
 3. 각 `ssot-task`마다 다음 3줄로 표를 채운다:
    - **Requirement** — SSOT 원문 인용.
    - **Covered by** — PR의 검증 가능한 artifact (commit SHA / file:line / 테스트 이름). 자유 서술 금지 — reviewer가 클릭할 수 있는 항목만.
    - **ztrace scenario(s)** — 위 단일 pass에서 매핑된 scenario ID + 콜스택 요약.
-4. **Blocking gap.** `Covered by` 빈칸·prose-only 또는 매핑된 ztrace scenario가 0개인 ssot-task가 한 개 이상이면 approve 요청 금지 — gap을 유저에게 보고하고 Step 0으로 복귀하거나 `local:z` phase1로 escalate.
+4. **Blocking gap.** `Covered by` 빈칸·prose-only 또는 매핑된 ztrace scenario가 0개인 ssot-task가 한 개 이상이면 approve 요청 금지 — gap을 유저에게 보고하고 Step 0으로 복귀하거나 `zworkflow:z` phase1로 escalate.
 5. Coverage가 완전하면 Step 4 — 설득 메시지 본문은 위 3줄 × ssot-task 개수의 표 + ztrace 요약.
 
 tier ≤ `small`로 ztrace가 과한 경우: RED→GREEN 테스트 출력을 ztrace 대체로 허용. 1:N 매핑 규율은 유지.
 
 ## Step 4: Readiness Verdict & Approve Handoff
 
-**zcheck 자체는 approve/merge를 실행하지 않는다** (`local:using-z` 라우팅표: approve는 `local:z` phase4 소유). zcheck의 산출물은 **readiness 판정**이다:
+**zcheck 자체는 approve/merge를 실행하지 않는다** (`zworkflow:using-z` 라우팅표: approve는 `zworkflow:z` phase4 소유). zcheck의 산출물은 **readiness 판정**이다:
 
-1. Coverage 완전 + CI green + unresolved 0 + 머지 전 리뷰 통과(Step 2.5; autoz에서는 이 다음에 도는 Rule 8) → **READY** 판정. 유저에게 **PR 링크** + 리뷰 코멘트 해결 수, CI 상태, 변경 범위를 첨부해 `local:UIAskUserQuestion`으로 approve 여부를 묻는다 — 이 질문은 `local:z` phase4 approve 게이트를 대행하는 것이며, 머지·`local:es` 진행은 유저 approve 후 `local:z` phase4/5 절차가 이어받는다. **autoz 하에서는 이 질문을 생략한다** (autoz Rule 4) — READY 판정만 반환하고, approve는 autoz Rule 8 trinity 리뷰 게이트 통과 후 autoz Rule 5가 직접 수행한다.
+1. Coverage 완전 + CI green + unresolved 0 + 머지 전 리뷰 통과(Step 2.5; autoz에서는 이 다음에 도는 Rule 8) → **READY** 판정. 유저에게 **PR 링크** + 리뷰 코멘트 해결 수, CI 상태, 변경 범위를 첨부해 `zworkflow:UIAskUserQuestion`으로 approve 여부를 묻는다 — 이 질문은 `zworkflow:z` phase4 approve 게이트를 대행하는 것이며, 머지·`zworkflow:es` 진행은 유저 approve 후 `zworkflow:z` phase4/5 절차가 이어받는다. **autoz 하에서는 이 질문을 생략한다** (autoz Rule 4) — READY 판정만 반환하고, approve는 autoz Rule 8 trinity 리뷰 게이트 통과 후 autoz Rule 5가 직접 수행한다.
 
 옵션 텍스트는 `../UIAskUserQuestion/templates/zcheck-pr-approve.json` 템플릿을 그대로 사용한다 (question / context / choices A~D 전부 그 파일이 단일 진실원 — 여기서 재정의하지 않는다). 각 옵션의 의미만 요약:
-- Option A: approve — 이후 머지 → `local:es` → 다음 phase는 `local:z` phase4/5가 절차대로 수행 (RATE +1).
-- Option B: `local:ztrace` 재실행 요청, 더 엄격한 브리핑 (RATE -2).
-- Option C: `local:zcheck` 재실행 요청, CI 체크부터 다시 (RATE -3).
-- Option D: `local:z` 처음부터 재실행 요청, 빠진 절차 복구 (RATE -5).
+- Option A: approve — 이후 머지 → `zworkflow:es` → 다음 phase는 `zworkflow:z` phase4/5가 절차대로 수행 (RATE +1).
+- Option B: `zworkflow:ztrace` 재실행 요청, 더 엄격한 브리핑 (RATE -2).
+- Option C: `zworkflow:zcheck` 재실행 요청, CI 체크부터 다시 (RATE -3).
+- Option D: `zworkflow:z` 처음부터 재실행 요청, 빠진 절차 복구 (RATE -5).
 
 
 ## Invariants

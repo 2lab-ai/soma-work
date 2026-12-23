@@ -29,7 +29,7 @@ function readSkill(): string {
   return readFileSync(SKILL_MD, 'utf8');
 }
 
-describe('local:dimensional-drawing skill — RED contract', () => {
+describe('zworkflow:dimensional-drawing skill — RED contract', () => {
   it('SKILL.md exists', () => {
     expect(existsSync(SKILL_MD)).toBe(true);
   });
@@ -164,7 +164,7 @@ describe('local:dimensional-drawing skill — RED contract', () => {
 
   it('entry-point wiring: the diagram router delegates drawing requests here', () => {
     const router = readFileSync(DIAGRAM_ROUTER_MD, 'utf8');
-    expect(router).toContain('local:dimensional-drawing');
+    expect(router).toContain('zworkflow:dimensional-drawing');
     // The specific drawing signals must beat ARCHITECTURE's generic "component" signal.
     expect(router).toMatch(/도면/);
     expect(router).toMatch(/anatomy/i);

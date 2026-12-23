@@ -193,7 +193,7 @@ describe('T3b — the subagent dispatch path is one tool name, wired end to end'
     expect(unresolved).toEqual([]);
   });
 
-  it('commands that run local:trinity or spawn subagents allow-list Skill / Agent', () => {
+  it('commands that run zworkflow:trinity or spawn subagents allow-list Skill / Agent', () => {
     const cmdDir = path.join(pluginRoot, 'commands');
     const gaps: string[] = [];
     for (const name of fs.readdirSync(cmdDir).filter((n) => n.endsWith('.md'))) {
@@ -201,8 +201,8 @@ describe('T3b — the subagent dispatch path is one tool name, wired end to end'
       const fm = cmd.match(/^---\n([\s\S]*?)\n---/)?.[1] ?? '';
       if (!/allowed-tools/.test(fm)) continue;
       const allows = (tool: string) => new RegExp(`^\\s*- ${tool}\\s*$|"${tool}"`, 'm').test(fm);
-      if (/local:trinity/.test(cmd) && !allows('Skill'))
-        gaps.push(`${name}: runs local:trinity but does not allow Skill`);
+      if (/zworkflow:trinity/.test(cmd) && !allows('Skill'))
+        gaps.push(`${name}: runs zworkflow:trinity but does not allow Skill`);
       if (/Agent\(\{|subagent/.test(cmd) && !allows('Agent'))
         gaps.push(`${name}: spawns subagents but does not allow Agent`);
     }
@@ -217,7 +217,7 @@ describe('T3b — the subagent dispatch path is one tool name, wired end to end'
       if (!/^tools:/m.test(fm)) continue; // no explicit tool surface → inherits everything
       const allows = (tool: string) => new RegExp(`^\\s*- ${tool}\\s*$`, 'm').test(fm);
       const needs: Array<[RegExp, string]> = [
-        [/local:llm-dispatch/, 'Skill'],
+        [/zworkflow:llm-dispatch/, 'Skill'],
         [/\bTaskStop\b/, 'TaskStop'],
         [/\bSendMessage\b/, 'SendMessage'],
       ];

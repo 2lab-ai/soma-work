@@ -55,7 +55,7 @@ lets the user pick, and opens one PR that adds the picks under the target's vend
    **`--dry-run` ends here.**
 
 ## Phase 4 — Ask once
-One question set via `local:UIAskUserQuestion` (a choice group): per candidate the choices import / don't import /
+One question set via `zworkflow:UIAskUserQuestion` (a choice group): per candidate the choices import / don't import /
 skip for now, **the recommended one first** (the question tool takes choice 1 as the recommendation). Recommend import
 only for strong novelty and relevance, don't import for an overlap, skip for the rest. Where there is no question tool,
 the table is the question and the user's reply is the answer. Never import without an explicit yes.

@@ -12,7 +12,7 @@ For sessions with **no durable artifact** this turn: no PR opened or updated, no
 ### 0. SSOT
 - Paste the user's request verbatim inside a fenced block (no edits).
 - If the request spans multiple messages, paste each in order, marked with the speaker label and timestamp if known.
-- This is **SSOT-LIST** per `local:using-ssot` — append-only, raw text.
+- This is **SSOT-LIST** per `zworkflow:using-ssot` — append-only, raw text.
 
 ### (optional) Status
 - Only if a link or state change exists from earlier in the conversation.

@@ -26,9 +26,9 @@ Everything else is decided, done and written down: names, file layout, styling, 
 choice, a schema on a branch that nobody runs yet.
 
 A step the user already named in the instruction is decided. Do it; do not ask for it a second time. This does not replace
-an approval another skill asks for by name, such as the merge approval in `local:z` phase4 or a deploy confirmation.
+an approval another skill asks for by name, such as the merge approval in `zworkflow:z` phase4 or a deploy confirmation.
 
-When no user is available (an unattended run such as `local:autoz`), an irreversible decision goes to the `local:trinity`
+When no user is available (an unattended run such as `zworkflow:autoz`), an irreversible decision goes to the `zworkflow:trinity`
 consult. It is never silently taken.
 
 ## Decision Algorithm
@@ -36,17 +36,17 @@ consult. It is never silently taken.
 ```
 for each decision:
   1. Is it on the Core Rule list?
-       yes, a user is available → one `local:trinity` consult on the options, then ask with UIAskUserQuestion
+       yes, a user is available → one `zworkflow:trinity` consult on the options, then ask with UIAskUserQuestion
                                   (template ../UIAskUserQuestion/templates/decision-gate-irreversible.json)
-       yes, no user available   → the `local:trinity` consult decides; log verdict and tier
+       yes, no user available   → the `zworkflow:trinity` consult decides; log verdict and tier
   2. Is the intent unclear after reading the request, the code and the conversation?
        yes, a user is available → ask with UIAskUserQuestion: the readings you found are the choices.
                                   No consult: a panel cannot know what the user wants
-       yes, no user available   → the `local:trinity` consult picks the reading; log it as an assumption
+       yes, no user available   → the `zworkflow:trinity` consult picks the reading; log it as an assumption
   3. Otherwise → decide alone, do it, write the decision log below
 ```
 
-The consult is one `local:trinity` run (its own fallback order applies). Do not add another reviewer or a vote on top of
+The consult is one `zworkflow:trinity` run (its own fallback order applies). Do not add another reviewer or a vote on top of
 it: the panel already is three engines.
 
 ### Decision log (decided alone)
@@ -85,7 +85,7 @@ Estimate how many lines the work changes. Size decides two things: how the work 
 | small  | ~20    | Single function, single file, local refactor | Case A | same |
 | medium | ~50    | Multiple files, interface changes      | Case A | same |
 | large  | ~100   | Cross-cutting concerns, schema migrations | Case A | same |
-| xlarge | ~500   | Architecture transitions, framework replacements | Case B | adds the RED-coverage consult, the per-task reviewers, `stv:verify` and `local:review-pr` (`local:zwork`) |
+| xlarge | ~500   | Architecture transitions, framework replacements | Case B | adds the RED-coverage consult, the per-task reviewers, `stv:verify` and `zworkflow:review-pr` (`zworkflow:zwork`) |
 | xxlarge | ~1000+ | Multi-epic programs, entire subsystem rewrites | Case C: stop and split first | — |
 
 Work inside an epic gets the xlarge review whatever the size of the single sub-issue, because the parts have to fit.
@@ -93,14 +93,14 @@ Work inside an epic gets the xlarge review whatever the size of the single sub-i
 ### Stop and split (xxlarge)
 
 - Do not start it as a single work unit: one session cannot design it with a consistent context.
-- Propose a decomposition into N epics (each ≤ xlarge) from the SSOT-TASK-TREE, and have `local:trinity` review it once.
+- Propose a decomposition into N epics (each ≤ xlarge) from the SSOT-TASK-TREE, and have `zworkflow:trinity` review it once.
 - Ask the user to approve the decomposition: which epics exist, and in what order, is their call.
 - On approval, hand each epic to `using-epic-tasks` Case B in its own session.
 - Create no epic, issue or PR before the approval.
 
 ### SSOT-TASK-TREE shape as a tier signal
 
-When line-count estimation is hard, the **shape** of the SSOT-TASK-TREE produced by `local:using-ssot` Hook 1 is a leading indicator. The tier table above does not stand alone — combine the line-count guess with these shape signals.
+When line-count estimation is hard, the **shape** of the SSOT-TASK-TREE produced by `zworkflow:using-ssot` Hook 1 is a leading indicator. The tier table above does not stand alone — combine the line-count guess with these shape signals.
 
 | Shape signal | Interpretation |
 |---|---|
@@ -131,7 +131,7 @@ Use these signals in addition to (not instead of) the line-count heuristic. If l
 
 This skill is not called directly — it is referenced whenever a decision is needed:
 
-- `local:z` phase0 — size the request once (§Sizing) and pass the tier to `using-epic-tasks`
+- `zworkflow:z` phase0 — size the request once (§Sizing) and pass the tier to `using-epic-tasks`
 - `UIAskUserQuestion` — pass through §Core Rule before creating a question for the user
 - `stv:new-task` — while resolving ambiguity
 - Code review and general work — while choosing an implementation approach

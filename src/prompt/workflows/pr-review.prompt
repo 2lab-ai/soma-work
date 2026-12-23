@@ -6,7 +6,7 @@
 
 Perform a PR review and classify findings by switching cost:
 - **tiny/small issues**: Autonomous decision on fix approach (3-agent majority vote) — do not ask the user
-- **medium+ issues**: Ask the user specific questions via `local:UIAskUserQuestion`
+- **medium+ issues**: Ask the user specific questions via `zworkflow:UIAskUserQuestion`
 
 Goal: **The user should only need to make one round of decisions before moving to the fix workflow.**
 
@@ -14,7 +14,7 @@ Goal: **The user should only need to make one round of decisions before moving t
 
 - All review findings must be **classified by switching cost tier**, and each must be posted as a **review comment with code line references** on the PR
 - tiny/small issues: Autonomous decision completed (with Auto-Decision log included)
-- medium+ issues: Ask the user via `local:UIAskUserQuestion` — **each issue must include [tier ~N lines] label + review consensus**
+- medium+ issues: Ask the user via `zworkflow:UIAskUserQuestion` — **each issue must include [tier ~N lines] label + review consensus**
 - **Important**: Each issue must be asked about individually. Vague questions like "How should we handle the P0 issues?" are not allowed
 - If there are no P0/P1 issues, Approve the PR
 - After the review is finalized, a **CI check loop** must be performed
@@ -44,7 +44,7 @@ Goal: **The user should only need to make one round of decisions before moving t
       - `[PROJ-123] Add feature` → PROJ-123
 
    d. If no issue is found from any of the above:
-      → Request an issue link via `local:UIAskUserQuestion`
+      → Request an issue link via `zworkflow:UIAskUserQuestion`
       "Unable to find an issue linked to this PR. Please provide an issue link (Jira or GitHub)."
       → If the user provides one, link it to the session
       → If the user selects "None", proceed without an issue (log a warning at the top of the PR review body)
@@ -74,8 +74,8 @@ You are not a reviewer — you are a reviewer agent coordinator. Your job is to 
 
 ## Review Process
 
-### 1. Run the local:review-pr skill
-Run the `local:review-pr` skill from the working folder containing the source
+### 1. Run the zworkflow:review-pr skill
+Run the `zworkflow:review-pr` skill from the working folder containing the source
 
 Input example:
 ```json
@@ -86,8 +86,8 @@ Input example:
 }
 ```
 
-### 2. Receive local:review-pr results (JSON)
-Parse the `local:review-pr` results based on the following format:
+### 2. Receive zworkflow:review-pr results (JSON)
+Parse the `zworkflow:review-pr` results based on the following format:
 ```json
 {
   "summary": {
@@ -111,7 +111,7 @@ Parse the `local:review-pr` results based on the following format:
 - If priority is missing or unrecognized, default it to `P2`.
 - Findings without `file` or `line` are classified as "general findings" — include them in the PR body summary but omit line comments.
 - Deduplicate findings with identical `(file, line, title)`.
-- If parsing fails, retry `local:review-pr` once. If the retry also fails, preserve the raw text for manual classification.
+- If parsing fails, retry `zworkflow:review-pr` once. If the retry also fails, preserve the raw text for manual classification.
 
 ### 4. Issue Classification — Priority + Switching Cost Tier
 
@@ -125,7 +125,7 @@ Classify each finding along two dimensions:
 | P2 | Normal | Should be fixed eventually |
 | P3 | Low | Nice to have |
 
-**Switching Cost Tier (Scope of change)** — Refer to the `local:decision-gate` Skill:
+**Switching Cost Tier (Scope of change)** — Refer to the `zworkflow:decision-gate` Skill:
 | Tier   | Lines  | Examples |
 |--------|--------|----------|
 | tiny   | ~5     | Typo, constant, one-line fix |
@@ -145,19 +145,19 @@ If no issue is linked (user selected "None"), skip this step.
 
 ### 6. Decision Gate — Autonomous Handling vs User Question Classification
 
-Classify **all findings** from step 3 (local:review-pr) and step 5 (issue-based verification):
+Classify **all findings** from step 3 (zworkflow:review-pr) and step 5 (issue-based verification):
 
 ```
 for each finding:
   if switching_cost < small (~20 lines):
     → [Autonomous Decision] Determine fix approach by 3-agent majority vote
-    → Call local:oracle-reviewer (codex) + subagent (opus) in parallel
+    → Call zworkflow:oracle-reviewer (codex) + subagent (opus) in parallel
     → Confirm the approach agreed upon by 2/3 or more
     → Record Auto-Decision log
     → Do not ask the user
 
   elif switching_cost >= medium (~50 lines):
-    → [User Question] Must use `local:UIAskUserQuestion` Skill (plain text output is forbidden)
+    → [User Question] Must use `zworkflow:UIAskUserQuestion` Skill (plain text output is forbidden)
     → Send via `mcp__model-command__run` → `ASK_USER_QUESTION`
     → Include review results from all 3 agents + recommendation
     → [tier ~N lines] label is required
@@ -169,7 +169,7 @@ for each finding:
 ```markdown
 ### Auto-Decision: [P2] Variable name mismatch [tiny ~5 lines]
 - **Decision**: Fix immediately
-- **Vote**: Codex ✅ / local:oracle-reviewer ✅ / subagent (opus) ✅ (3/3)
+- **Vote**: Codex ✅ / zworkflow:oracle-reviewer ✅ / subagent (opus) ✅ (3/3)
 - **Rationale**: Simple rename, no risk
 ```
 
@@ -194,7 +194,7 @@ After the review results are finalized, the following loop **must** be performed
    - First, summarize the failed check name, failure reason, and why the PR currently cannot be merged.
    - Classify the scope of changes needed to fix this failure by switching cost.
    - If tiny/small, determine whether autonomous fixing is possible.
-   - If medium+, the decision gate must be used and the user must choose via `local:UIAskUserQuestion`.
+   - If medium+, the decision gate must be used and the user must choose via `zworkflow:UIAskUserQuestion`.
 4. Once the user or autonomous decision confirms **fix it in this PR**, call `mcp__model-command__run` with `CONTINUE_SESSION` to transition to the fix workflow within the current thread.
 
 `CONTINUE_SESSION` rules:
@@ -235,7 +235,7 @@ Before the merge gate question, convey the following context to the user **in fu
 4. Who approved it and why it can be merged now
 5. Current CI status and merge eligibility
 
-Then use `local:UIAskUserQuestion` to present exactly these 3 options.
+Then use `zworkflow:UIAskUserQuestion` to present exactly these 3 options.
 - `merge_now`: Merge now
 - `rerun_review`: Re-run the PR review workflow
 - `wait_for_other_review`: Wait for additional reviewer feedback
@@ -284,7 +284,7 @@ Compact bullet list (or a single small table ≤6 columns, per common.prompt Sla
 
 ### User Decision Required (medium+)
 
-Describe each issue in detail using the `local:decision-gate` format, then **send the question via the `local:UIAskUserQuestion` Skill.**
+Describe each issue in detail using the `zworkflow:decision-gate` format, then **send the question via the `zworkflow:UIAskUserQuestion` Skill.**
 Outputting questions as plain text is **forbidden**. They must be sent via `mcp__model-command__run` → `ASK_USER_QUESTION`.
 
 #### Question Quality Self-Check Checklist (must pass before sending):
@@ -317,10 +317,10 @@ For P1+ issues, there is no need to ask "whether to fix it or not." **It must be
 - **Scope of change**: N files, ~M lines
 - **Review Consensus (X/3)**:
   - Codex: Option A — [reason]
-  - local:oracle-reviewer: Option A — [reason]
+  - zworkflow:oracle-reviewer: Option A — [reason]
   - subagent (opus): Option B — [reason]
 
-→ Send the above via `local:UIAskUserQuestion` (options: Option A / Option B — all options must be concrete implementation approaches for this PR. Do not include defer variants like "Split into a separate issue" as options.)
+→ Send the above via `zworkflow:UIAskUserQuestion` (options: Option A / Option B — all options must be concrete implementation approaches for this PR. Do not include defer variants like "Split into a separate issue" as options.)
 
 ### Overall Correctness
 **APPROVE** / **REQUEST_CHANGES**
@@ -334,7 +334,7 @@ Rationale: ...
 When a fix transition is needed during review:
 
 1. **Autonomously handled items (tiny/small)** can be directly included in the fix scope.
-2. **User decision items (medium+)** are asked via `local:UIAskUserQuestion`.
+2. **User decision items (medium+)** are asked via `zworkflow:UIAskUserQuestion`.
 3. Once the user selects an implementation approach, immediately transition to `pr-fix-and-update` via `CONTINUE_SESSION`.
    The `prompt` field must include the selected Option information (see CONTINUE_SESSION rules above).
 4. Assume that the fix workflow will automatically return to `pr-review` when complete, and continue reasoning accordingly.

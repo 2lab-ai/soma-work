@@ -33,7 +33,7 @@ function adapterSection(md: string): string {
   return next === -1 ? rest : rest.slice(0, next);
 }
 
-describe('local:impeccable skill — vendored docs-only contract', () => {
+describe('zworkflow:impeccable skill — vendored docs-only contract', () => {
   it('SKILL.md frontmatter names the skill and keeps the upstream Apache-2.0 license', () => {
     expect(existsSync(SKILL_MD)).toBe(true);
     const fm = parseFrontmatter(readFileSync(SKILL_MD, 'utf8'));

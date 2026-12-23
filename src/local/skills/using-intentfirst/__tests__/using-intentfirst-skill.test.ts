@@ -58,7 +58,7 @@ function body(): string {
   return read(SKILL_MD);
 }
 
-describe('local:using-intentfirst skill — plugin registration (T1)', () => {
+describe('zworkflow:using-intentfirst skill — plugin registration (T1)', () => {
   it('SKILL.md exists under src/local/skills so skill-locator discovers it', () => {
     expect(existsSync(SKILL_MD)).toBe(true);
   });
@@ -75,7 +75,7 @@ describe('local:using-intentfirst skill — plugin registration (T1)', () => {
   });
 });
 
-describe('local:using-intentfirst skill — builds on using-ssot (T2)', () => {
+describe('zworkflow:using-intentfirst skill — builds on using-ssot (T2)', () => {
   it('the sibling using-ssot skill it depends on ships in the same plugin', () => {
     expect(existsSync(SSOT_MD)).toBe(true);
   });
@@ -95,7 +95,7 @@ describe('local:using-intentfirst skill — builds on using-ssot (T2)', () => {
   });
 });
 
-describe('local:using-intentfirst skill — doc contract (T3)', () => {
+describe('zworkflow:using-intentfirst skill — doc contract (T3)', () => {
   it('defines the intent layer artifacts and the tree it diffs against', () => {
     const md = body();
     expect(md).toMatch(/INTENT-LIST/);

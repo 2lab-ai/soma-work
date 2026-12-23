@@ -14,14 +14,14 @@ allowed-tools:
 
 # Oracle Reviewer — trinity chain
 
-Review code changes via the `local:trinity` chain (trinity 3-agent consensus `astra-zhuge` / `grok-elon` / `fable-zhuge` → single-panelist fallback in that order). Each engine is reached by spawning its subagent.
+Review code changes via the `zworkflow:trinity` chain (trinity 3-agent consensus `astra-zhuge` / `grok-elon` / `fable-zhuge` → single-panelist fallback in that order). Each engine is reached by spawning its subagent.
 
 ## Task: "$ARGUMENTS"
 
 ## Execution
 
-**Primary — `local:trinity`.** Assemble the same review payload (Parts 2–3 below) into a
-self-contained brief and run the trinity consensus panel per `local:trinity`. The
+**Primary — `zworkflow:trinity`.** Assemble the same review payload (Parts 2–3 below) into a
+self-contained brief and run the trinity consensus panel per `zworkflow:trinity`. The
 unanimous VERDICT + MUST-FIX is the review; log the round log alongside.
 
 **Fallback — single panelist (panel cannot field 3 engines; emit

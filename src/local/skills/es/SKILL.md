@@ -1,9 +1,9 @@
 ---
 name: es
-description: "Use when local:zwork completes, at turn end when finished work needs an Executive Summary, or when the user asks for one. Triggers: 'es', 'executive summary', '요약 보고'."
+description: "Use when zworkflow:zwork completes, at turn end when finished work needs an Executive Summary, or when the user asks for one. Triggers: 'es', 'executive summary', '요약 보고'."
 ---
 
-# Executive Summary (`local:es`) — tiered router
+# Executive Summary (`zworkflow:es`) — tiered router
 
 After work completion (or at turn-end), produce an Executive Summary that lets stakeholders **make their next decision from this single document**.
 
@@ -17,7 +17,7 @@ This skill is tiered. Three modes, picked by **actual artifact scope of this ses
 
 The **top of every mode** carries the same invariant: SSOT (user's request verbatim) → Status (issue/PR links + state changes) → **SSOT-TASK-TREE result** (per-`ssot-task` accountability). The user's hard requirement that "what was done — issue handling, PR links, status changes — sits at the very top" is satisfied by this three-section top of document.
 
-Per `local:using-ssot` **Hook 4**, the SSOT-TASK-TREE result section is mandatory in all three modes. It is the link between "what the user asked for" (SSOT-LIST) and "what was actually delivered" (artifacts). Without it, completion reports drift into narrative.
+Per `zworkflow:using-ssot` **Hook 4**, the SSOT-TASK-TREE result section is mandatory in all three modes. It is the link between "what the user asked for" (SSOT-LIST) and "what was actually delivered" (artifacts). Without it, completion reports drift into narrative.
 
 ## Mode resolution
 
@@ -90,6 +90,6 @@ Violating this is the most common reason an `epic` ES degenerates into a 4-page 
 
 ## Integration
 
-- **Path A entry (inside z pipeline)**: z phase3 `local:zcheck` → phase4 `local:ztrace` + approve → phase5 `local:es`. `es` runs **after** `zcheck` has passed at phase3, not before. The `local:zwork` exit → `local:es` direct path only applies when `es` is invoked outside the z pipeline (standalone `$es`).
+- **Path A entry (inside z pipeline)**: z phase3 `zworkflow:zcheck` → phase4 `zworkflow:ztrace` + approve → phase5 `zworkflow:es`. `es` runs **after** `zcheck` has passed at phase3, not before. The `zworkflow:zwork` exit → `zworkflow:es` direct path only applies when `es` is invoked outside the z pipeline (standalone `$es`).
 - **Path B entry**: `src/slack/pipeline/stream-executor.ts` `onSummaryTimerFire` → `SummaryService.execute` → forked one-shot using this skill's templates inlined in the prompt.
 - **Sister skills**: `using-ssot` (SSOT-TASK-TREE source of truth — every mode renders the tree result), `using-zwriting` (layer discipline and plain writing), `using-epic-tasks` (planning-side Case A/B/C), `decision-gate` (switching-cost tiers).

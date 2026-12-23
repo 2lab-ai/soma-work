@@ -14,6 +14,12 @@ zworkflow는 마켓플레이스로 외부에 배포되어 soma-work 없는 Claud
 `src/plugin/__tests__/harness-plugin.test.ts`가 이 경계를 지킨다 (#857). 아직 남아 있는 다른 model-command
 호출(`ASK_USER_QUESTION`, `CONTINUE_SESSION`)을 옮기는 일은 #860이다 — 새로 늘리지 마라.
 
+## 이름: `zworkflow:<이름>`으로 적는다
+
+이 플러그인의 스킬·에이전트·커맨드는 문서와 프롬프트에서 `zworkflow:<이름>`으로 부른다. 플러그인으로 설치한 Claude Code와
+Skill·Agent 도구가 쓰는 이름이다. `local:<이름>`은 `src/local-harness/`에 있는 것에만 쓴다.
+`src/__tests__/skill-refs.test.ts`가 두 이름이 실제로 있는지 확인한다.
+
 ## ⚠️ 규칙: 내용을 바꾸면 플러그인 버전을 올려라
 
 `src/local/` 아래의 **무엇이든** (hook, skill, command, agent, 이 CLAUDE.md 포함) 수정/추가/삭제하면,

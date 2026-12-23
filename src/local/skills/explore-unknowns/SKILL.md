@@ -50,7 +50,7 @@ planning.
 
 ## Autonomous Mode (for no-question pipelines)
 
-When invoked from a pipeline that forbids user questions (`local:autoz`, or
+When invoked from a pipeline that forbids user questions (`zworkflow:autoz`, or
 any run the user marked autonomous), run the same walk **without asking the
 user anything** — no user questions, ever, in this mode. The four-quadrant
 map is still the deliverable; only the sources change:
@@ -59,7 +59,7 @@ map is still the deliverable; only the sources change:
   touches; cite files.
 - **Stage 2 (known unknowns)** — close every question **by the territory**
   (read the code/tests/docs/git history) or by a bounded external consult via
-  the `local:trinity` chain (trinity consensus → single-panelist fallback
+  the `zworkflow:trinity` chain (trinity consensus → single-panelist fallback
   `astra-zhuge` → `grok-elon` → `fable-zhuge`) when the territory is silent. A question
   neither can close is recorded OPEN with the conservative default you chose
   and why — a logged decision, not a question.

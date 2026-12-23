@@ -7,12 +7,12 @@ description: "Use when code is about to be edited and the assumptions, scope or 
 
 zthink는 **코드를 건드리기 전의 멈춤 게이트**다. 가정을 표면화하고, 불필요한 범위를 잘라내고, "성공"이 무엇인지 검증 가능한 형태로 고정한다.
 출력은 **Intent Memo 1건**. 코드 변경 0, PR 0. 메모를 내고 바로 다음 단계로 간다. 아래 Phase 1이 묻으라고 한 것만 질문한다.
-구현·이슈 생성·리뷰는 caller(`local:z` / `local:zwork`) 책임.
+구현·이슈 생성·리뷰는 caller(`zworkflow:z` / `zworkflow:zwork`) 책임.
 
 ## When to use
 
 - 유저 요청이 모호하거나 해석이 2개 이상
-- `local:z` phase1 직전, 계획 전 가정 정리
+- `zworkflow:z` phase1 직전, 계획 전 가정 정리
 - 수정 범위가 커 보이지만 정말 필요한지 확신 없을 때
 - "간단해 보이는" 요청에 의심이 들 때 (대개 숨은 복잡성이 있다)
 - Trivial task는 skip — 판단은 엔지니어링 감각
@@ -20,10 +20,10 @@ zthink는 **코드를 건드리기 전의 멈춤 게이트**다. 가정을 표�
 ## When NOT to use
 
 - 이미 명확한 단일 파일 수정 → 바로 구현
-- 리서치 필요 → `local:zexplore`
-- 구현-스펙 갭 점검 → `local:zfix`
-- PR 검증 → `local:zcheck`
-- 유저가 앞선 지시를 고치거나 되풀이함 → `local:zreflect` 먼저
+- 리서치 필요 → `zworkflow:zexplore`
+- 구현-스펙 갭 점검 → `zworkflow:zfix`
+- PR 검증 → `zworkflow:zcheck`
+- 유저가 앞선 지시를 고치거나 되풀이함 → `zworkflow:zreflect` 먼저
 
 ## Tradeoff
 
@@ -39,7 +39,7 @@ zthink는 **코드를 건드리기 전의 멈춤 게이트**다. 가정을 표�
 - 가정은 명시적으로 진술한다. 불확실하면 먼저 코드와 대화에서 확인하고, 그래도 남으면 가정으로 적고 진행한다.
 - 해석이 여러 개면 침묵으로 고르지 말고 나열한 뒤, 하나를 고르고 이유를 적는다.
 - 더 단순한 접근이 있으면 말한다. 필요하면 push back.
-- 유저에게 묻는 것은 `local:decision-gate` §Core Rule이 정한 것뿐이다: 싸게 되돌릴 수 없는 결정, 그리고 요청·코드·이전 대화로도 풀리지 않는 의도. 그때는 `local:UIAskUserQuestion`으로, 가능한 해석이나 방법을 선택지로 나열해 묻는다.
+- 유저에게 묻는 것은 `zworkflow:decision-gate` §Core Rule이 정한 것뿐이다: 싸게 되돌릴 수 없는 결정, 그리고 요청·코드·이전 대화로도 풀리지 않는 의도. 그때는 `zworkflow:UIAskUserQuestion`으로, 가능한 해석이나 방법을 선택지로 나열해 묻는다.
 
 ### Phase 2: Simplicity First
 

@@ -23,7 +23,7 @@ describe('who decides', () => {
     expect(rule).toMatch(/permissions, security or secrets/);
     expect(rule).toMatch(/people outside will see or rely on it/);
     expect(rule).toMatch(/user's intent itself is unclear/);
-    expect(rule).toMatch(/When no user is available[^.]*irreversible decision goes to the `(local|zworkflow):trinity`/);
+    expect(rule).toMatch(/When no user is available[^.]*irreversible decision goes to the `zworkflow:trinity`/);
   });
 
   it('a question about a choice that cannot be undone never carries a default for no answer', () => {
@@ -53,7 +53,7 @@ describe('who decides', () => {
   });
 
   it('zthink and using-intentfirst ask for the same cases and nothing else', () => {
-    expect(read('zthink')).toMatch(/유저에게 묻는 것은 `(local|zworkflow):decision-gate` §Core Rule이 정한 것뿐/);
+    expect(read('zthink')).toMatch(/유저에게 묻는 것은 `zworkflow:decision-gate` §Core Rule이 정한 것뿐/);
     const intent = read('using-intentfirst');
     expect(intent).toMatch(/되돌릴 수 있는 일은 기다리지 않는다/);
     expect(intent).toMatch(/예외 둘 — 이것만 묻는다[^\n]*§Core Rule과 같은 기준/);
@@ -87,7 +87,7 @@ describe('reviews by size', () => {
       /\*\*\[xlarge\/epic\] Dispatch Spec compliance reviewer/,
       /\*\*\[xlarge\/epic\] Dispatch Code quality reviewer/,
       /\*\*\[xlarge\/epic\]\*\* Invoke `stv:verify`/,
-      /\*\*\[xlarge\/epic\]\*\* Invoke `(local|zworkflow):review-pr`/,
+      /\*\*\[xlarge\/epic\]\*\* Invoke `zworkflow:review-pr`/,
     ])
       expect(zwork).toMatch(step);
     expect(zwork).toMatch(/then one review before merge/);
@@ -115,8 +115,8 @@ describe('reviews by size', () => {
 describe('reflection', () => {
   it('z calls zreflect for a correction or a repeat; a new request only updates the SSOT', () => {
     const z = read('z');
-    expect(z).toMatch(/\*\*corrects or repeats\*\* an instruction → invoke `(local|zworkflow):zreflect`/);
-    expect(z).toMatch(/\*\*adds a new request\*\* → apply `(local|zworkflow):using-ssot` Hook 2/);
+    expect(z).toMatch(/\*\*corrects or repeats\*\* an instruction → invoke `zworkflow:zreflect`/);
+    expect(z).toMatch(/\*\*adds a new request\*\* → apply `zworkflow:using-ssot` Hook 2/);
     expect(read('zreflect')).toMatch(/Only for a correction or a repeated instruction/);
   });
 });

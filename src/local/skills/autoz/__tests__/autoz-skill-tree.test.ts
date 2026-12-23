@@ -47,8 +47,8 @@ describe('T4 — autoz Analysis step', () => {
 
   it('analysis uses the using-zwriting structure engine + html, and data stores name the real storage location with examples', () => {
     const md = read('autoz');
-    expect(md).toMatch(/local:using-zwriting/);
-    expect(md).toMatch(/local:html/);
+    expect(md).toMatch(/zworkflow:using-zwriting/);
+    expect(md).toMatch(/zworkflow:html/);
     expect(md.toLowerCase()).toMatch(/data store|데이터 스토어/);
     expect(md.toLowerCase()).toMatch(/where .*actually stored|실제로 어디에 저장/);
   });
@@ -150,10 +150,10 @@ describe('T5 — gpt-5.6-sol review findings folded in', () => {
       'stv:debug',
       'stv:new-task',
       'stv:verify',
-      'local:review-pr',
-      'local:UIAskUserQuestion',
-      'local:using-zwriting',
-      'local:lottie',
+      'zworkflow:review-pr',
+      'zworkflow:UIAskUserQuestion',
+      'zworkflow:using-zwriting',
+      'zworkflow:lottie',
       'oracle-reviewer',
     ]) {
       expect(md, `skill tree must include ${dep}`).toContain(dep);

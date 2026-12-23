@@ -11,7 +11,7 @@ sentinel at the top of this prompt and parsed its typed metadata into
 
 1. Treat the `<z-handoff type="work-complete">` block in this prompt body as
    the session SSOT. The host verified its structure — you do not re-parse.
-2. **Skip `local:z` phases 0–4** — the implementation session already shipped
+2. **Skip `zworkflow:z` phases 0–4** — the implementation session already shipped
    the PR. Your only job is to reflect that completion back into the parent
    epic.
 3. Post the block's `## Summary` (1–3 lines of behavior-level description) plus

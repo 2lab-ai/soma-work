@@ -1,6 +1,6 @@
 ---
 name: qa-issue
-description: "Use when one tracker issue already deployed to a QA environment needs QA recorded on the issue, called per issue by local:deploy-qa or on its own. Triggers: 'qa-issue', '이슈 QA'."
+description: "Use when one tracker issue already deployed to a QA environment needs QA recorded on the issue, called per issue by zworkflow:deploy-qa or on its own. Triggers: 'qa-issue', '이슈 QA'."
 argument-hint: "<ISSUE-KEY> qa=<default|medium|high|max> env=<profile> [transition=done mergeShas=<repo:sha,…> excludeBases=<list> excludeHeads=<list>] [runDir=<dir>] [catalog=<path>] [--plan] [decisions=<gate file>]"
 ---
 
@@ -19,10 +19,10 @@ One issue per call. The procedure is generic; every environment value (hosts, ac
 ## Invocation
 
 ```
-$local:qa-issue <KEY> qa=<default|medium|high|max> env=<profile> [transition=done mergeShas=<repo:sha,…> excludeBases=<list> excludeHeads=<list>] [runDir=<dir>] [catalog=<path>] [--plan] [decisions=<gate file>]
+$zworkflow:qa-issue <KEY> qa=<default|medium|high|max> env=<profile> [transition=done mergeShas=<repo:sha,…> excludeBases=<list> excludeHeads=<list>] [runDir=<dir>] [catalog=<path>] [--plan] [decisions=<gate file>]
 ```
 
-- In SDK sessions the name is `zworkflow:qa-issue`. Example: `$local:qa-issue PROJ-123 qa=max env=acme-env:staging-qa`.
+- Through the Skill tool the name is `zworkflow:qa-issue`. Example: `$zworkflow:qa-issue PROJ-123 qa=max env=acme-env:staging-qa`.
 - `env=` names the environment skill. The profile = its `## Environment` and `## Policy` sections. Read its SKILL.md if they are not in context; never run its procedure.
 - `transition=done` is granted only by the caller (`deploy-qa` passes it with `mergeShas`, `excludeBases`, `excludeHeads`, `runDir`). Without it, never move the issue to done.
 - The caller owns `lockDir`. Never take or release the lock here.
@@ -101,7 +101,7 @@ Write the plan to `<runDir>/gate-<KEY>.json` — `key`, `env` (`profile`, `profi
 
 `--plan` stops here: it runs steps 1–3, writes and seals `<runDir>/gate-<KEY>.json`, runs no case and writes no tracker comment, and returns `qa-issue <KEY>: plan gate=<abs path> missing=<ids or none>`. `deploy-qa` uses it to plan every key before it asks anything.
 
-**Ask once.** Standalone (no `decisions=`): merge the one key — `node "…/gate.mjs" merge --out <runDir>/gate-run-<KEY>-<YYYYMMDDTHHMMSSZ>.json <runDir>/gate-<KEY>.json`. `ask: false` → run. `ask: true` → post the gap table to the calling thread — per missing precondition: what is missing, which cases it blocks with their severity, and what the requester could provide — then ask the requester one question with the session's question tool (`local:UIAskUserQuestion`), with three choices per key: provide it (QA waits until it exists), proceed without it (those cases end `blocked`, never pass, and the report leads with them), or skip the key. Return `qa-issue <KEY>: verdict=blocked … reason=waiting for precondition confirmation gate=<run gate path>` and stop. No case runs and no tracker write happens before the answer. No answer is waiting, never consent. If the session has no question tool (a cron session), the posted gap table is the question and the requester's reply in the thread is the answer.
+**Ask once.** Standalone (no `decisions=`): merge the one key — `node "…/gate.mjs" merge --out <runDir>/gate-run-<KEY>-<YYYYMMDDTHHMMSSZ>.json <runDir>/gate-<KEY>.json`. `ask: false` → run. `ask: true` → post the gap table to the calling thread — per missing precondition: what is missing, which cases it blocks with their severity, and what the requester could provide — then ask the requester one question with the session's question tool (`zworkflow:UIAskUserQuestion`), with three choices per key: provide it (QA waits until it exists), proceed without it (those cases end `blocked`, never pass, and the report leads with them), or skip the key. Return `qa-issue <KEY>: verdict=blocked … reason=waiting for precondition confirmation gate=<run gate path>` and stop. No case runs and no tracker write happens before the answer. No answer is waiting, never consent. If the session has no question tool (a cron session), the posted gap table is the question and the requester's reply in the thread is the answer.
 
 **Record the answer.** When the requester answers, record it: `node "…/gate.mjs" answer --gate <run gate> --key <KEY|all> --decision provided|waived|skipped --by <who answered> --ref <message link or ts> [--ids <precondition ids>]`. No wildcard: a decision covers the gaps shown in that gate, never future ones. A waiver never grants a write or overrides a security rule; it only accepts that those cases are not tested. Then invoke again with `decisions=<run gate path>`.
 

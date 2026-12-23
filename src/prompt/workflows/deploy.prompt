@@ -68,7 +68,7 @@ Deploys to one target run one at a time through the host's work queue (`work-que
 
 ## Pre-Execution Confirmation (Required)
 
-A confirmation must be obtained via `local:UIAskUserQuestion` before execution.
+A confirmation must be obtained via `zworkflow:UIAskUserQuestion` before execution.
 
 The question must include the following information:
 
@@ -184,7 +184,7 @@ If CI is still running, you **must wait for it in-turn** and then merge. The mer
 
 3. When checks resolve, read every page of the same three lists: each workflow run's and check run's `conclusion`, each status's `state` (`failure` or `error` is a failure; `pending` is still running — keep waiting). A list not read to the end is not green:
    - **All green** (`success`, `skipped`, or `neutral`) → re-confirm the PR is mergeable (`mergeable` is `true` in `repos/<owner/repo>/pulls/<pr-number>`; `null` means GitHub is still computing it — read again), then merge it (`mcp__github__merge_pull_request` with `owner`, `repo`, `pull_number`, and `merge_method` `"merge"`) **immediately, in this same turn**.
-   - **Any failure** → do NOT merge. Report the failing check (name + log summary) in the thread and request a user decision via `local:UIAskUserQuestion`. Halt the merge until a response is received.
+   - **Any failure** → do NOT merge. Report the failing check (name + log summary) in the thread and request a user decision via `zworkflow:UIAskUserQuestion`. Halt the merge until a response is received.
 
 Only after the merge actually succeeds may you produce the deployment result / release-notes / completion output.
 
@@ -225,7 +225,7 @@ In this case:
 
 1. Summarize the conflict cause and present 2-3 options
 2. Explain the risks of each option
-3. Request user decision via `local:UIAskUserQuestion`
+3. Request user decision via `zworkflow:UIAskUserQuestion`
 4. Halt the merge until a response is received
 
 ## Prohibited Commands
@@ -276,10 +276,10 @@ If no matching server exists in server-tools, skip this step.
 
 ### 6) Release Notes Generation/Posting
 
-**You must use only the `local:release-notes` skill to write the notes. Do not write release notes inline.**
+**You must use only the `zworkflow:release-notes` skill to write the notes. Do not write release notes inline.**
 
 1. Take the SHAs before and after the merge: `target_sha` from `deploy-state.json` and the merge commit.
-2. Invoke the `local:release-notes` skill with `<before_sha> <after_sha>` arguments.
+2. Invoke the `zworkflow:release-notes` skill with `<before_sha> <after_sha>` arguments.
 3. Work out the two header fields from what you already have:
    - `version`: what this deploy ships, plus the short merge SHA — e.g. `0.2.58 (c8a026e)`. Take the version from the repo itself (a tag such as `git describe --tags <after_sha>`, a version file, or the CD run output). If the repo has no version, use the short SHA alone. Never invent one.
    - `tldr`: three one-line summaries of the most important changes, taken from the notes' Highlights, in the user's language, each under about 80 characters, no headings or markdown. Write fewer only when the release has fewer than three changes.
@@ -292,7 +292,7 @@ If no matching server exists in server-tools, skip this step.
   "target": "deploy/staging",
   "version": "0.2.58 (c8a026e)",
   "tldr": ["...", "...", "..."],
-  "text": "Release notes body (verbatim EN/KO bilingual output from local:release-notes skill)"
+  "text": "Release notes body (verbatim EN/KO bilingual output from zworkflow:release-notes skill)"
 }
 ```
 

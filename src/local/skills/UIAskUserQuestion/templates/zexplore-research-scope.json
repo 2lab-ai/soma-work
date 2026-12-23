@@ -1,6 +1,6 @@
 {
   "$schema": "https://github.com/2lab-ai/soma-work/blob/main/somalib/model-commands/types.ts",
-  "_comment": "Reference template for local:zexplore research scope confirmation before parallel dispatch. Passes validateModelCommandRunArgs + checkAskUserQuestionQuality. 3 options for scope width control.",
+  "_comment": "Reference template for zworkflow:zexplore research scope confirmation before parallel dispatch. Passes validateModelCommandRunArgs + checkAskUserQuestionQuality. 3 options for scope width control.",
   "type": "user_choice",
   "question": "[small] 연구 범위 이걸로 착수?",
   "context": "연구 범위: {scope_summary}. 예상 소스: {sources_list} (공식 docs + GitHub permalinks + best practices). 깊이: {depth_level}. 시간 예산: {time_budget}분. 범위 확정 후 Librarian + WebFetch + Explore 병렬 디스패치하여 external + internal 정보 수집 후 종합 보고서 작성.",

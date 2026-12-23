@@ -10,7 +10,7 @@ argument-hint: "<org/repo or repo-url> [tracker-base-url | github-issues]"
 `pr-triage <REPO> [TRACKER]`
 - `REPO` — required. `org/repo` or a full GitHub URL (`https://github.com/org/repo` or `.../pulls`). Normalize to `org/repo`.
 - `TRACKER` — optional. Jira base URL (e.g. `https://acme.atlassian.net`) or `github-issues` (default). Used only for issue-linking + spec preservation. If a Jira base is given, link/refresh Jira issues instead of GitHub issues where applicable.
-- If `REPO` is missing or ambiguous, ask once via `local:UIAskUserQuestion`. Otherwise run autonomously to completion — this is bulk janitorial work, not a per-PR approval loop.
+- If `REPO` is missing or ambiguous, ask once via `zworkflow:UIAskUserQuestion`. Otherwise run autonomously to completion — this is bulk janitorial work, not a per-PR approval loop.
 
 ## Goal
 Every open PR ends in exactly ONE of 4 buckets, with an action taken. Be decisive; the owner wants rotted PRs boldly closed but real problems preserved as issues.

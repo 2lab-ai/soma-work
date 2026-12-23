@@ -50,7 +50,7 @@ describe('review and communication rules (#932)', () => {
     // Yielding is an exit: the controller gets 'yielded' and the review/approve/merge pipeline stops (#932 review).
     expect(zwork).toMatch(/\*\*yielded\*\*/);
     expect(zwork).toMatch(/파이프라인은 여기서 멈추고/);
-    expect(zwork).toMatch(/그 사람의 PR에 `local:zcheck`를 돌리지 않고, 그 브랜치에 push하지 않는다/);
+    expect(zwork).toMatch(/그 사람의 PR에 `zworkflow:zcheck`를 돌리지 않고, 그 브랜치에 push하지 않는다/);
   });
 
   it('the callers honour a yielded result: z skips phase3/4, autoz skips zcheck and its review gate on that PR (#932 review)', () => {

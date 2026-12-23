@@ -73,7 +73,7 @@ z-계열 스킬은 아래 4개 지점에서 이 문서의 규율을 호출한다
    - SSOT-TASK-TREE (ssot-task + ssot-subtask)
    - 각 ssot-task가 SSOT의 어느 부분에서 도출되었는지 mapping
 6. **할 일 도구가 있으면 등록** (TodoWrite / TaskCreate 등) — SSOT-TASK-TREE의 모든 leaf(주로 ssot-subtask, ssot-subtask가 없는 ssot-task는 자기 자신)를 task list로 등록. 없으면 출력한 트리가 목록이다: 체크박스를 그때그때 갱신한다.
-7. 출력하고 바로 진행한다. 트리는 유저가 보고 끼어들 수 있게 하는 것이지 승인 질문이 아니다. 답이 오면 Hook 2로 방향을 바꾼다. 묻는 것은 `local:decision-gate` §Core Rule에 해당하는 결정뿐이다.
+7. 출력하고 바로 진행한다. 트리는 유저가 보고 끼어들 수 있게 하는 것이지 승인 질문이 아니다. 답이 오면 Hook 2로 방향을 바꾼다. 묻는 것은 `zworkflow:decision-gate` §Core Rule에 해당하는 결정뿐이다.
 
 ### Hook 2 — Drift (추가 지시 수신)
 
@@ -94,7 +94,7 @@ z-계열 스킬은 아래 4개 지점에서 이 문서의 규율을 호출한다
 
 ### Hook 3 — Resume / Handoff (세션 경계)
 
-세션 핸드오프(`local:using-z` §Session Handoff Protocol)나 외부 재진입 시:
+세션 핸드오프(`zworkflow:using-z` §Session Handoff Protocol)나 외부 재진입 시:
 
 1. **Producer side** — SSOT-LIST 전체와 SSOT-TASK-TREE (`ssot-task` 레벨만; `ssot-subtask`는 휘발성) 를 handoff payload에 포함 — payload가 self-contained해야 새 세션이 동일한 트리에서 작업 재개 가능.
 2. **Receiver side — ack-by-default.** 새 세션은 payload의 SSOT-LIST + SSOT-TASK-TREE를 세션 전역 SSOT로 복원하고, **요약 한 줄**(예: `SSOT restored — N ssot-tasks, M still open`)만 출력한다. 전체 재출력 금지 — producer가 이미 출력했고, 같은 트리를 또 찍으면 컨텍스트 낭비. 할 일 도구가 있으면 미완료 leaf 기준으로 등록하고, 그 leaf부터 진행한다.
@@ -117,7 +117,7 @@ z-계열 스킬은 아래 4개 지점에서 이 문서의 규율을 호출한다
      - **왜 그 행동이 이 요건을 충족하는가** — 행동-요건 인과 관계 명시
 3. **Bottom level — ssot-subtask 디테일** (필요할 때만)
    - 보고 대상이 디테일을 원할 때만 펼친다. 기본은 접어둔다.
-4. **Verification (required).** 보고된 mapping은 `local:ztrace` **단일 pass** 결과로 뒷받침해야 한다 — ztrace에 SSOT-TASK-TREE 전체를 scenario 입력으로 던지고, ztrace가 내뱉는 scenario ID를 ssot-task ID에 다시 매핑한다. ssot-task 마다 별도 ztrace 호출 금지(N회 폭주 방지). 매핑되지 않은 ssot-task가 한 개라도 있으면 보고 미완 — 완료 보고를 닫지 않는다. tier ≤ `small`로 ztrace가 과한 경우, RED→GREEN 테스트 출력으로 대체 가능하되 같은 1:N 매핑 규율은 유지.
+4. **Verification (required).** 보고된 mapping은 `zworkflow:ztrace` **단일 pass** 결과로 뒷받침해야 한다 — ztrace에 SSOT-TASK-TREE 전체를 scenario 입력으로 던지고, ztrace가 내뱉는 scenario ID를 ssot-task ID에 다시 매핑한다. ssot-task 마다 별도 ztrace 호출 금지(N회 폭주 방지). 매핑되지 않은 ssot-task가 한 개라도 있으면 보고 미완 — 완료 보고를 닫지 않는다. tier ≤ `small`로 ztrace가 과한 경우, RED→GREEN 테스트 출력으로 대체 가능하되 같은 1:N 매핑 규율은 유지.
 5. **Card check.** 하네스가 이 세션의 작업 카드를 두면, 보고를 닫기 전에 하네스의 카드 확인을 한다 — soma-work에서는 `local:auto-es` §Card check (#836, #857). 작업 카드가 없는 환경에서는 건너뛴다.
 6. **Leftovers.** 보고 전에 이 세션이 남긴 것을 정리하거나 넘긴다. 만든 worktree와 임시 체크아웃은 깨끗하고(커밋하지 않은 변경 없음) 그 커밋이 원격에 올라갔거나 머지된 것만 지운다. 커밋하지 않은 변경, 올리지 않은 커밋, 아직 전달하지 않은 산출물(보고서 · 파일)이 남아 있으면 지우지 않고 경로와 상태를 보고에 적어 넘긴다. 아직 도는 subagent · background job(모니터, 배포 감시 등)은 멈추거나, 계속 돌아야 하면 무엇이 언제 끝나는지 보고에 적는다.
 
@@ -150,7 +150,7 @@ z-계열 스킬은 아래 4개 지점에서 이 문서의 규율을 호출한다
 
 ### Completion 시 출력 (Hook 4)
 
-`local:es` 모드 템플릿에 SSOT-TASK-TREE 섹션을 끼워 넣는다. 정확한 형식은 `es/reference/templates/<mode>.md` 참고. 핵심은:
+`zworkflow:es` 모드 템플릿에 SSOT-TASK-TREE 섹션을 끼워 넣는다. 정확한 형식은 `es/reference/templates/<mode>.md` 참고. 핵심은:
 
 - SSOT 인용 → 무엇을 했는가 → 왜 그것이 SSOT를 충족하는가 — 이 3단을 ssot-task마다 반복.
 
@@ -185,15 +185,15 @@ z-계열 스킬은 아래 4개 지점에서 이 문서의 규율을 호출한다
 
 | Skill | Hook | 호출 방식 |
 |---|---|---|
-| `local:autoz` | 1 (output only, no wait) · 2 · 3 · 4 | autoz는 사용자에게 안 묻지만, SSOT-TASK-TREE 출력 + drift 처리 + terminal report에서 본 문서를 따른다. |
-| `local:z` phase0 | 1 (output, no wait) · 2 | phase0 step 1~4가 본 문서의 Hook 1. 새 요청이 오면 Hook 2만 돌리고 이어서 진행한다. |
-| `local:z` phase5 | 4 (via `es`) | terminal `es` 호출에 SSOT-TASK-TREE 섹션 포함. |
-| `local:zwork` | 3 (resume) | session handoff payload에서 SSOT-LIST + tree 복원. |
-| `local:zreflect` | 2 (then reflection) | 유저가 지시를 고치거나 되풀이했을 때만. Hook 2를 먼저 돌리고 원인을 돌아본다. |
-| `local:zcheck` Step 3 (설득) | 4 (partial) | ztrace 결과를 ssot-task 단위로 mapping. |
-| `local:es` | 4 | brief/issue/epic 모드 모두 SSOT-TASK-TREE 섹션을 carry. |
-| `local:using-z` Session Handoff | 3 | handoff payload spec에 SSOT-LIST + tree carrying을 추가. |
-| `local:using-epic-tasks` | 1 (case routing input) | Case A/B/C 분류 입력으로 SSOT-TASK-TREE 사용. ssot-task = 후보 이슈, ssot-subtask = PR 단위 후보. |
-| `local:decision-gate` | 1 (tier signal) | 트리의 깊이·폭·의존 수가 크기(tier) 신호. |
-| `local:zfix` | gap diff | "이미 구현된 것"과 SSOT-TASK-TREE 사이의 gap 분석. |
+| `zworkflow:autoz` | 1 (output only, no wait) · 2 · 3 · 4 | autoz는 사용자에게 안 묻지만, SSOT-TASK-TREE 출력 + drift 처리 + terminal report에서 본 문서를 따른다. |
+| `zworkflow:z` phase0 | 1 (output, no wait) · 2 | phase0 step 1~4가 본 문서의 Hook 1. 새 요청이 오면 Hook 2만 돌리고 이어서 진행한다. |
+| `zworkflow:z` phase5 | 4 (via `es`) | terminal `es` 호출에 SSOT-TASK-TREE 섹션 포함. |
+| `zworkflow:zwork` | 3 (resume) | session handoff payload에서 SSOT-LIST + tree 복원. |
+| `zworkflow:zreflect` | 2 (then reflection) | 유저가 지시를 고치거나 되풀이했을 때만. Hook 2를 먼저 돌리고 원인을 돌아본다. |
+| `zworkflow:zcheck` Step 3 (설득) | 4 (partial) | ztrace 결과를 ssot-task 단위로 mapping. |
+| `zworkflow:es` | 4 | brief/issue/epic 모드 모두 SSOT-TASK-TREE 섹션을 carry. |
+| `zworkflow:using-z` Session Handoff | 3 | handoff payload spec에 SSOT-LIST + tree carrying을 추가. |
+| `zworkflow:using-epic-tasks` | 1 (case routing input) | Case A/B/C 분류 입력으로 SSOT-TASK-TREE 사용. ssot-task = 후보 이슈, ssot-subtask = PR 단위 후보. |
+| `zworkflow:decision-gate` | 1 (tier signal) | 트리의 깊이·폭·의존 수가 크기(tier) 신호. |
+| `zworkflow:zfix` | gap diff | "이미 구현된 것"과 SSOT-TASK-TREE 사이의 gap 분석. |
 | `stv:do-work` | 3 (resume queue) | 큐 작업 진입 시 해당 작업의 SSOT-LIST + tree 로드. |

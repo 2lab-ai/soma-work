@@ -7,7 +7,7 @@ const SKILL_MD = resolve(SKILL_ROOT, 'SKILL.md');
 const SERVER = resolve(SKILL_ROOT, 'server', 'serve.mjs');
 const LOTTIE_SKILL_MD = resolve(SKILL_ROOT, '..', 'lottie', 'SKILL.md');
 
-describe('local:html skill — motion layer + local web server contract', () => {
+describe('zworkflow:html skill — motion layer + local web server contract', () => {
   it('wires the lottie skill in as the motion layer before HTML generation', () => {
     const md = readFileSync(SKILL_MD, 'utf8');
     // Step 3.7 consults skills/lottie before Step 4 writes HTML. If this

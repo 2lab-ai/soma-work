@@ -51,11 +51,11 @@ z 컨트롤러의 phase 전환 중 **세션 경계**를 넘는 것은 두 지점
 
 ### Handoff #1 — plan → work
 
-> **SSOT carriage.** 보내는 쪽은 payload `<z-handoff>` 블록에 두 섹션 — `## SSOT-LIST` (시간 순 raw 인용)과 `## SSOT-TASK-TREE` (ssot-task 레벨만; ssot-subtask는 휘발성이라 carriage 대상 아님) — 을 **항상 넣는다**. 정의는 `local:using-ssot`. 받는 쪽은 phase0 step 0.5 / 0.6에서 두 섹션을 복원해 세션 전역 SSOT로 보관한다. 없으면 멈추지 않고 `## Original Request Excerpt` + `## Confirmed Plan` + `## Task List`에서 다시 만든다 — host는 두 섹션을 검사하지 않으므로 빠진 블록도 그대로 도착한다. drift 발생 시 그 위에서 Hook 2를 돌린다.
+> **SSOT carriage.** 보내는 쪽은 payload `<z-handoff>` 블록에 두 섹션 — `## SSOT-LIST` (시간 순 raw 인용)과 `## SSOT-TASK-TREE` (ssot-task 레벨만; ssot-subtask는 휘발성이라 carriage 대상 아님) — 을 **항상 넣는다**. 정의는 `zworkflow:using-ssot`. 받는 쪽은 phase0 step 0.5 / 0.6에서 두 섹션을 복원해 세션 전역 SSOT로 보관한다. 없으면 멈추지 않고 `## Original Request Excerpt` + `## Confirmed Plan` + `## Task List`에서 다시 만든다 — host는 두 섹션을 검사하지 않으므로 빠진 블록도 그대로 도착한다. drift 발생 시 그 위에서 Hook 2를 돌린다.
 >
 > **Trivial 허용.** tier ∈ {`tiny`, `small`}로 트리가 단 1개 ssot-task인 경우, `## SSOT-TASK-TREE`의 본문은 한 줄 — `- [ ] T1 — trivial (1 ssot-task = ## Confirmed Plan)` — 만으로 충분하다.
 
-**트리거**: z phase1에서 계획이 리뷰를 통과하고, 유저에게 계획을 보여 주고, 이슈 생성(또는 Case A escape의 tiny/small에서는 PR 스캐폴드 범위)까지 끝났을 때. 계획 승인을 기다리지 않는다. 계획에 `local:decision-gate` §Core Rule이 묻으라고 한 결정이 있으면 그 답을 받은 뒤다.
+**트리거**: z phase1에서 계획이 리뷰를 통과하고, 유저에게 계획을 보여 주고, 이슈 생성(또는 Case A escape의 tiny/small에서는 PR 스캐폴드 범위)까지 끝났을 때. 계획 승인을 기다리지 않는다. 계획에 `zworkflow:decision-gate` §Core Rule이 묻으라고 한 결정이 있으면 그 답을 받은 뒤다.
 
 **선행 검증 (필수)**:
 
@@ -90,9 +90,9 @@ z 컨트롤러의 phase 전환 중 **세션 경계**를 넘는 것은 두 지점
 
 **Prompt-only fields** (host parser가 읽지 않는다 — 수신 세션이 raw `<z-handoff>` 블록에서 직접 복원):
 
-- `## SSOT-LIST` / `## SSOT-TASK-TREE` — `local:using-ssot` 정의. 보내는 쪽은 항상 넣고, 받는 쪽은 없으면 다시 만든다 (위 SSOT carriage).
-- `## Pipeline Mode` — `interactive` (기본) 또는 `autoz`. `autoz`면 수신 세션은 z 플로우의 interactive gate를 전부 억제한다 (`local:autoz` Rule 4가 단일 진실원 — approve 질문과 decision-gate user-ask 전부 trinity consult 또는 자율 수행으로 대체).
-- `## Analysis Artifact` / `## Analysis Summary` / `## RED Mapping` — autoz Analysis Step carriage (optional; `local:autoz` §Analysis Step 정의). `Analysis Summary`와 `RED Mapping`은 **Protocol Rule 6의 구현-토큰 금지에서 예외** — 콜스택/파일 수준 토큰이 이 두 섹션 안에서만 허용된다 (SSOT-LIST의 raw-quote 예외와 동일한 논리). 수신 zwork 세션은 이 필드의 RED 테스트를 재사용·확장하고 artifact URL을 PR body에 링크한다.
+- `## SSOT-LIST` / `## SSOT-TASK-TREE` — `zworkflow:using-ssot` 정의. 보내는 쪽은 항상 넣고, 받는 쪽은 없으면 다시 만든다 (위 SSOT carriage).
+- `## Pipeline Mode` — `interactive` (기본) 또는 `autoz`. `autoz`면 수신 세션은 z 플로우의 interactive gate를 전부 억제한다 (`zworkflow:autoz` Rule 4가 단일 진실원 — approve 질문과 decision-gate user-ask 전부 trinity consult 또는 자율 수행으로 대체).
+- `## Analysis Artifact` / `## Analysis Summary` / `## RED Mapping` — autoz Analysis Step carriage (optional; `zworkflow:autoz` §Analysis Step 정의). `Analysis Summary`와 `RED Mapping`은 **Protocol Rule 6의 구현-토큰 금지에서 예외** — 콜스택/파일 수준 토큰이 이 두 섹션 안에서만 허용된다 (SSOT-LIST의 raw-quote 예외와 동일한 논리). 수신 zwork 세션은 이 필드의 RED 테스트를 재사용·확장하고 artifact URL을 PR body에 링크한다.
 
 세 typed-metadata field(`Tier` / `Escape Eligible` / `Issue Required By User`)와 `Pipeline Mode` · `Analysis *` · `RED Mapping`은 optional — 누락 시 conservative defaults (tier=null, escapeEligible=false, issueRequiredByUser=true, pipelineMode=interactive, analysis=none). 명시할수록 downstream guards가 신뢰할 수 있는 상태를 본다.
 
@@ -102,8 +102,8 @@ z 컨트롤러의 phase 전환 중 **세션 경계**를 넘는 것은 두 지점
 2. clarify / new-task / trinity 리뷰 단계 **스킵**
 3. 할 일 도구가 있으면 Task List를 등록
 4. Issue URL + Parent Epic을 세션 전역 SSOT로 보관 (phase5에서 재사용)
-5. **SSOT-LIST + SSOT-TASK-TREE를 세션 전역 SSOT로 복원** (`local:using-ssot` Hook 3). 이후 drift는 이 트리 위에서 Hook 2로 처리.
-6. phase2 (`local:zwork`) 직행
+5. **SSOT-LIST + SSOT-TASK-TREE를 세션 전역 SSOT로 복원** (`zworkflow:using-ssot` Hook 3). 이후 drift는 이 트리 위에서 Hook 2로 처리.
+6. phase2 (`zworkflow:zwork`) 직행
 
 ### Handoff #2 — work → epic (서브이슈인 경우만)
 
