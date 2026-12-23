@@ -297,18 +297,26 @@ describe('C1 — what soma-work injected, by its own wording', () => {
   it('/renew — the save prompt (a command the user typed) and the load continuation', () => {
     const { sysTurnInfo } = api();
     const renew = read('src/slack/commands/renew-handler.ts');
-    expect(renew).toContain('const savePrompt = `Follow this exact sequence:');
-    expect(renew).toContain('skill="local:save"');
-    const save = 'Follow this exact sequence:\n\n1. Invoke Skill tool: skill="local:save"\n2. ...';
-    expect(sysTurnInfo(user(save, PERSON))).toMatchObject({ kind: 'renew', line: '컨텍스트 저장 (1/2)' });
+    const saveHead = "Save this session's context, so that a new session can go on from it.";
+    expect(renew).toContain(`const savePrompt = \`${saveHead}`);
+    // The second one: a turn stored before the prompt carried its own steps.
+    for (const save of [
+      `${saveHead}\n\n1. ...`,
+      'Follow this exact sequence:\n\n1. Invoke Skill tool: skill="local:save"\n2. ...',
+    ]) {
+      expect(sysTurnInfo(user(save, PERSON))).toMatchObject({ kind: 'renew', line: '컨텍스트 저장 (1/2)' });
+    }
 
     const exec = read('packages/slack/src/pipeline/stream-executor.ts');
-    expect(exec).toContain("const loadPrompt = `Use 'local:load' skill with this saved context:");
+    const loadHead = 'This is the saved context of the session before this one:';
+    expect(exec).toContain(`const loadPrompt = \`${loadHead}`);
     expect(exec).toContain('<user-instruction>${userMessage}</user-instruction>');
-    const load = `Use 'local:load' skill with this saved context:\n<save>\nctx\n</save>\n\nAfter loading the context, execute this user instruction:\n<user-instruction>PR 마무리</user-instruction>`;
-    const info = sysTurnInfo(user(load, SYSTEM));
-    expect(info).toMatchObject({ kind: 'renew', line: '저장된 컨텍스트 불러오기 · PR 마무리' });
-    expect(info?.facts).toContainEqual(['이어서 할 지시', 'PR 마무리']);
+    for (const head of [loadHead, "Use 'local:load' skill with this saved context:"]) {
+      const load = `${head}\n<save>\nctx\n</save>\n\nAfter loading the context, execute this user instruction:\n<user-instruction>PR 마무리</user-instruction>`;
+      const info = sysTurnInfo(user(load, SYSTEM));
+      expect(info).toMatchObject({ kind: 'renew', line: '저장된 컨텍스트 불러오기 · PR 마무리' });
+      expect(info?.facts).toContainEqual(['이어서 할 지시', 'PR 마무리']);
+    }
   });
 
   it('any other host turn reads as 자동 입력; a person never reads as an injected kind', () => {

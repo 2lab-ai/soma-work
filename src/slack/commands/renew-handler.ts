@@ -76,12 +76,18 @@ export class RenewHandler implements CommandHandler {
       { threadTs },
     );
 
-    // Return /save as the prompt to continue with.
+    // The prompt says itself what to write: the `save` command it used to call was removed in #634.
     // Tool-first strategy: SAVE_CONTEXT_RESULT command is preferred, JSON output is fallback only.
-    const savePrompt = `Follow this exact sequence:
+    const savePrompt = `Save this session's context, so that a new session can go on from it.
 
-1. Invoke Skill tool: skill="local:save"
-2. After save succeeds, READ the saved context.md file (the path is in the save output).
+1. Write \`context.md\` in a new folder \`.claude/omc/tasks/save/<save-id>/\` under the working directory. \`<save-id>\` is the time now: \`date '+%Y%m%d_%H%M%S'\`.
+2. The new session gets this file and nothing else of this conversation. Put into it:
+   - the user's instructions that still hold, word for word; in the place of a credential write where it is kept
+   - the goal, and what counts as done
+   - what is done and how it was checked, what is deployed or still running, what is left, and the next step
+   - decisions with their reasons, and what was tried and did not work
+   - the branch, the PRs and issues with full URLs, the files changed, other paths that matter
+   - open questions and blockers
 3. Invoke model-command tool with the file content included:
    - tool: mcp__model-command__run
    - args: {
@@ -89,9 +95,9 @@ export class RenewHandler implements CommandHandler {
        "params": {
          "result": {
            "success": true,
-           "id": "<save-id from output>",
+           "id": "<save-id>",
            "dir": "<full absolute path to save directory>",
-           "files": [{"name": "context.md", "content": "<file content you just read>"}]
+           "files": [{"name": "context.md", "content": "<the content of context.md>"}]
          }
        }
      }

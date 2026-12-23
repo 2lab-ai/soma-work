@@ -301,19 +301,19 @@ describe('buildRenewContinuation result format', () => {
       })
       .join('\n\n');
 
-    const expectedPrompt = `Use 'local:load' skill with this saved context:
+    const expectedPrompt = `This is the saved context of the session before this one:
 <save>
 ${saveContent}
 </save>
 
-Continue with that context. If unsure what to do next, call 'oracle' agent for guidance.`;
+Continue with that context.`;
 
     // Verify format
     expect(expectedPrompt).toContain('--- context.md ---');
     expect(expectedPrompt).toContain('--- todos.md ---');
     expect(expectedPrompt).toContain('<save>');
     expect(expectedPrompt).toContain('</save>');
-    expect(expectedPrompt).toContain("Use 'local:load' skill");
+    expect(expectedPrompt).toContain('saved context of the session before this one');
   });
 
   it('should create continuation with resetSession true', () => {
@@ -1985,7 +1985,9 @@ describe('model-command integration', () => {
 
     expect(continuation).toBeDefined();
     expect(continuation?.resetSession).toBe(true);
-    expect(continuation?.prompt).toContain('local:load');
+    expect(continuation?.prompt).toBe(
+      'This is the saved context of the session before this one:\n<save>\n--- context.md ---\n# Saved context\n</save>\n\n\nContinue with that context.',
+    );
     expect(session.renewState).toBeNull();
     expect(session.renewUserMessage).toBeUndefined();
   });
@@ -2010,7 +2012,8 @@ describe('model-command integration', () => {
         success: true,
         id: 'save_002',
         dir: '.claude/omc/tasks/save/save_002',
-        // No files array — triggers path-based fallback
+        // One file without its content: the list does not count, the folder is read.
+        files: [{ name: 'todos.md', content: '- one' }, { name: 'context.md' }],
       };
       const say = vi.fn().mockResolvedValue(undefined);
 
@@ -2018,8 +2021,9 @@ describe('model-command integration', () => {
 
       expect(continuation).toBeDefined();
       expect(continuation?.resetSession).toBe(true);
-      expect(continuation?.prompt).toContain('local:load');
+      expect(continuation?.prompt).toMatch(/^This is the saved context of the session before this one:\n<save>\n/);
       expect(continuation?.prompt).toContain('Saved context from file');
+      expect(continuation?.prompt).not.toContain('undefined');
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

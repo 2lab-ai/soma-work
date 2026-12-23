@@ -61,12 +61,15 @@ export function isHostTurn(t: TurnLike): boolean {
   const head = raw.replace(/^\s+/, '');
   const by = t.origin?.by ?? '';
   if (t.compact || (!by && raw.trim() === '/compact')) return true;
+  if (head.startsWith("Save this session's context, so that a new session can go on from it.")) return true;
+  // Turns stored before the save prompt carried its own steps.
   if (head.startsWith('Follow this exact sequence:') && head.includes('skill="local:save"')) return true;
   if (by === 'user') return false;
   if (RESTART_HEADS.some((h) => head.startsWith(h))) return true;
   if (/^\[goal-continuation\]/.test(head)) return true;
   if (/^\[background-work-resume \d+\/\d+\]/.test(head)) return true;
   if (/^\[cron:[^\]]+\]/.test(head)) return true;
+  if (head.startsWith('This is the saved context of the session before this one:')) return true;
   if (head.startsWith("Use 'local:load' skill with this saved context:")) return true;
   return by === 'system';
 }

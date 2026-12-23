@@ -38,6 +38,9 @@ describe('RenewHandler', () => {
     expect(result.continueWithPrompt).toContain('SAVE_CONTEXT_RESULT');
     expect(result.continueWithPrompt).toContain('ABSOLUTE path');
     expect(result.continueWithPrompt).toContain('"files"');
+    // The steps stand in the prompt: the skill it once called was removed and nothing noticed.
+    expect(result.continueWithPrompt).toContain('.claude/omc/tasks/save/<save-id>/');
+    expect(result.continueWithPrompt).not.toMatch(/skill=|local:/);
     expect(session.renewState).toBe('pending_save');
     expect(session.renewSaveResult).toBeUndefined();
   });
