@@ -103,12 +103,13 @@ Reachable only from phase0 step 0.6. Do NOT run phase5.E from a direct user prom
 
 ### Turn-End Gate
 
-Ending the turn is allowed in exactly three situations:
+Ending the turn is allowed in exactly four situations:
 
 1. **Waiting on the user** — the phase4 approve question, the Case C split, or a question `zworkflow:decision-gate` §Core Rule allows was asked via `UIAskUserQuestion`, and the turn ends waiting for the decision. Under autoz this one does not exist: nothing is asked.
 2. **Work complete** — all of:
    - 0 open P0/P1 findings from the pre-merge review (`zworkflow:zcheck` Step 2.5; under autoz the Rule 8 gate, which has to have run on the final diff), and for xlarge or epic work also from the plan review, the per-task reviews, `stv:verify` and `zworkflow:review-pr`
    - the created PR has been merged (phase4 step 4; under autoz by Rule 5, which approves first and leaves the merge only where repository policy forbids it)
 3. **Stopped on a failure** — `zworkflow:zwork` returned **failed**, or under autoz one of its Hard Blockers applies. The turn ends with the report: what failed, the output that shows it, and what was tried.
+4. **Yielded** — `zworkflow:zwork` returned **yielded**: a person's PR already makes the change. The phase5 report names that PR, and nothing of yours is left to merge.
 
 If none holds: keep working. CI failures are fixed by you, not delegated — end with a `UIAskUserQuestion` only when resolution genuinely requires the user. Before any approve request, all review comments must be resolved and marked Resolved so the PR is mergeable the moment the user approves.
