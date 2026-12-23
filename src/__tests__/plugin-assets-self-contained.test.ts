@@ -18,6 +18,14 @@ function markdownUnder(dir: string): string[] {
     .map((entry) => path.join(entry.parentPath, entry.name));
 }
 
+/** The text after the frontmatter: what the agent or command is told. */
+function bodyOf(file: string): string {
+  return fs
+    .readFileSync(file, 'utf8')
+    .replace(/^---\n[\s\S]*?\n---\n/, '')
+    .trim();
+}
+
 describe('zworkflow assets are self-contained', () => {
   it.each(['agents', 'commands', 'skills'])('no Markdown under src/local/%s contains "@include("', (dir) => {
     const files = markdownUnder(path.join(pluginRoot, dir));
@@ -26,12 +34,28 @@ describe('zworkflow assets are self-contained', () => {
     expect(offenders.map((file) => path.relative(pluginRoot, file))).toEqual([]);
   });
 
+  // The smallest whole file is about 450 characters; what a file kept around its old `@include(...)` line was under 100.
+  it.each(['agents', 'commands'])('every file under src/local/%s has a body of its own', (dir) => {
+    const files = markdownUnder(path.join(pluginRoot, dir));
+    const short = files
+      .map((file) => ({ file: path.relative(pluginRoot, file), length: bodyOf(file).length }))
+      .filter(({ length }) => length < 300);
+    expect(short).toEqual([]);
+  });
+
+  // The files whose instructions used to sit behind an include: each says the thing its caller needs from it.
   it.each([
-    ['reviewer', '### Verdict: [REJECT | CONCERNS | ACCEPTABLE | EXCELLENT | GAP_DETECTED]'],
-    ['oracle', '**Bottom line**'],
-    ['explore', '`file:line`'],
-    ['librarian', 'permalink'],
-  ])('agent %s holds its own instructions', (agent, needle) => {
-    expect(fs.readFileSync(path.join(pluginRoot, 'agents', `${agent}.md`), 'utf8')).toContain(needle);
+    ['agents/reviewer', '### Verdict: [REJECT | CONCERNS | ACCEPTABLE | EXCELLENT | GAP_DETECTED]'],
+    ['agents/oracle', '**Bottom line**'],
+    ['agents/explore', '`file:line`'],
+    ['agents/librarian', 'permalink'],
+    ['commands/explore', 'subagent_type: "zworkflow:explore"'],
+    ['commands/librarian', 'subagent_type: "zworkflow:librarian"'],
+    ['commands/oracle', 'subagent_type: "zworkflow:astra-zhuge"'],
+    ['commands/oracle-reviewer', 'subagent_type: "zworkflow:astra-zhuge"'],
+  ])('%s holds its own instructions', (file, needle) => {
+    const body = bodyOf(path.join(pluginRoot, `${file}.md`));
+    expect(body).toContain(needle);
+    if (file.startsWith('commands/')) expect(body).toContain('$ARGUMENTS');
   });
 });
