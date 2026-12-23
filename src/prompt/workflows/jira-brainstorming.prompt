@@ -88,7 +88,7 @@ Then ask for the next step with `zworkflow:UIAskUserQuestion`, in the shape that
 2. Start implementation now: go to a draft PR via the `jira-create-pr` workflow, with the option you name in the choice
 3. End here: keep the brainstorming results
 
-On 1 or 2, do not send the user to a new session. Call `mcp__model-command__run` with `CONTINUE_SESSION`. The new session starts with an empty context, so the prompt carries the analysis and the chosen option. `forceWorkflow` is `jira-planning` or `jira-create-pr`:
+On 1 or 2, do not send the user to a new session. Call `mcp__model-command__run` with `CONTINUE_SESSION`. The new session starts with an empty context, so the prompt carries the analysis and the chosen option. For 2, start the prompt with `new fix` and set `forceWorkflow` to `jira-create-pr`:
 ```json
 { "commandId": "CONTINUE_SESSION", "params": { "prompt": "new plan <issue URL>\n\n<issue summary, related code, the options and the chosen one>", "resetSession": true, "dispatchText": "<issue URL>", "forceWorkflow": "jira-planning" } }
 ```

@@ -15,7 +15,7 @@ Goal: **The user should only need to make one round of decisions before moving t
 - Every finding has a priority (P0–P3), and every finding to be fixed is posted as a **review comment with code line references** on the PR
 - Every finding to be fixed has a chosen approach: yours, with its Auto-Decision log, or the user's, asked via `zworkflow:UIAskUserQuestion`
 - **Important**: Each decision that goes to the user must be asked about individually. Vague questions like "How should we handle the P0 issues?" are not allowed
-- The PR is approved only when the reviewed commit has no P0/P1 finding (see Final Verdict)
+- The PR is approved only when the reviewed commit has no P0/P1 finding and needs no further change (see Final Verdict)
 - After the review is finalized, a **CI check loop** must be performed
 - Merging is only allowed through a **merge gate question** — do not use direct merge shortcuts
 
@@ -25,7 +25,7 @@ Goal: **The user should only need to make one round of decisions before moving t
    - Includes PR metadata, reviews, comments, and changed files
    - Unnecessary fields are removed to save context
 
-3. **Issue Linking (Required)**
+3. **Issue Linking**
    Search for related issues from the PR in the following order. **Adopt the first issue found** and skip the remaining steps.
 
    a. Closing keyword patterns in the PR body:
@@ -119,21 +119,22 @@ For all findings from steps 2 and 3:
 | The reviewed commit | Verdict |
 |---------------------|---------|
 | has a P0 or P1 | **REQUEST_CHANGES** |
-| was fully reviewed and has no P0 and no P1 | **APPROVE** |
-| was not fully reviewed (step 1), no P0 or P1 found so far | **COMMENT**, which neither approves nor blocks |
+| was fully reviewed, has no P0 and no P1, and nothing goes to the fix workflow | **APPROVE** |
+| anything else: the review is incomplete (step 1), or a P2/P3 will be fixed | **COMMENT**, which neither approves nor blocks |
 
 - Every finding counts, the general ones and the ones from the issue too.
+- An approval given before a fix would cover code nobody has reviewed yet. The review after the fix gives it. For the same reason an APPROVE waits for the CI check below: a failed check is one more fix.
 - A chosen approach is not a fix. A P0/P1 counts until a later review sees it fixed in the code.
 
 ### 6. Submit Review on GitHub
-Use `mcp__github__create_pull_request_review`:
+Use `mcp__github__create_pull_request_review`. Submit an APPROVE once CI has passed (a failed check turns it into a COMMENT), the other two now:
 - Each issue must have a comment **referencing the actual code line**
 - If the skill result lacks a line number, find the correct line in the diff and add the comment
 - Items where line references are ultimately unavailable should be listed separately in the "General Findings" section of the review body
 
 ## CI Check
 
-After the review results are finalized, the following loop **must** be performed.
+After the verdict, the following loop **must** be performed.
 
 1. Query the current PR's CI / check / workflow status.
 2. If the status is `queued`, `pending`, or `in_progress`, briefly inform the user of the current status and **wait exactly 1 minute before re-querying**.

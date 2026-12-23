@@ -96,7 +96,9 @@ describe('PromptBuilder', () => {
       expect(prompt).toMatch(/\| Important Issues[^\n]*\| P1 \|/);
       expect(prompt).toMatch(/A finding with neither: open the code[^\n]*never a reason for a low one[^\n]*→ P1/);
       expect(prompt).toMatch(/\| has a P0 or P1 \| \*\*REQUEST_CHANGES\*\* \|/);
-      expect(prompt).toMatch(/\| was fully reviewed and has no P0 and no P1 \| \*\*APPROVE\*\* \|/);
+      expect(prompt).toMatch(
+        /\| was fully reviewed, has no P0 and no P1, and nothing goes to the fix workflow \| \*\*APPROVE\*\* \|/,
+      );
       expect(prompt).toMatch(/A chosen approach is not a fix/);
       // The skill returns no JSON, so there is nothing to parse and no second review for a parse error.
       expect(prompt).not.toMatch(/parsing fails|default it to/);
