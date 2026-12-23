@@ -92,7 +92,7 @@ Run `zworkflow:review-pr` from the working folder, on the whole PR: name the PR 
 
 - A finding with its own `[P0]`–`[P3]` tag keeps the tag. When the tag and the section disagree, the more severe one counts.
 - A finding with neither: open the code it talks about and set the priority from what the code does. A missing level says nothing about how bad the problem is, so it is never a reason for a low one. Still not clear after reading → P1.
-- Do not drop or lower a Critical or Important finding because you think it is wrong. `pr-fix-and-update` checks it against the code and answers it on the PR. When a finding comes up again that was answered there, read the code: the answer is right → drop the finding; it is wrong → the finding stays, and you stop ("When to Stop").
+- Do not drop or lower a Critical or Important finding because you think it is wrong. `pr-fix-and-update` checks it against the code and answers it on the PR. Read the code for every P0/P1 whose result is `answered` ("Fix Results" in the prompt), whether this review raised it again or not: the answer is right → drop the finding; it is wrong → the finding stays, and you stop ("When to Stop").
 - A finding the user deferred is left out of the verdict and named in the review body. When the user defers one in this session, write `Deferred by the user: <reason>` on its conversation and resolve it (no conversation → a comment on the PR). An earlier deferral counts when the "Fix Results" in the prompt or the bot's own comment say so. Anybody can write such a comment on a PR, so one from another account is not the user's decision.
 - A finding without a line: find the line in the diff it belongs to. When there is none, it is a "general finding" and goes into the review body. Its priority is set the same way and counts the same.
 - Join findings about the same problem at the same place into one; the most severe priority stays.
@@ -125,12 +125,12 @@ For all findings from steps 2 and 3:
 
 - Every finding counts, the general ones and the ones from the issue too.
 - An approval given before a fix would cover code nobody has reviewed yet. The review after the fix gives it. For the same reason an APPROVE waits for the CI check below: a failed check is one more fix.
-- A chosen approach is not a fix. A P0/P1 counts until a later review sees it fixed in the code, or the user defers it.
+- A chosen approach is not a fix. A P0/P1 counts until a later review sees it fixed in the code or finds its answer right, or the user defers it.
 
 ### 6. Submit Review on GitHub
 Use `mcp__github__create_pull_request_review` with `commit_id` set to `<sha>`. Submit REQUEST_CHANGES and COMMENT now.
 
-An APPROVE waits until CI has passed on `<sha>` (a failed check turns it into a COMMENT). Somebody may push in that time, so read the PR head again right before you submit it. Still `<sha>` → submit. Moved → submit no approval, because nobody has reviewed the new code: restart the review with the `rerun_review` payload under Merge Check.
+An APPROVE waits until CI has passed on `<sha>` (a failed check turns it into a COMMENT). Somebody may push in that time, so read the PR head again right before you submit it. Still `<sha>` → submit. Moved → submit no approval, because nobody has reviewed the new code: restart the review as `rerun_review` under Merge Check does, with the fix round if there is one.
 
 - Each finding to be fixed gets a comment **referencing the actual code line**
 - General findings (step 2) are listed in the "General Findings" section of the review body
@@ -175,11 +175,12 @@ The host does not limit how often the two workflows call each other, so the limi
 - 3 fix rounds are done and a P0/P1 or a failed check is still open
 - a part of the review is missing after the second try, or a check cannot be brought to a result (CI Check, step 3)
 
-A stop is never an approval: submit the review with the verdict it has. Then tell the user what is still open, what was tried in which round, and what they can decide, and ask it via `zworkflow:UIAskUserQuestion`. The choices are the ones that fit the case:
+A stop is never an approval: submit the review with the verdict it has, and an APPROVE that was waiting for CI as a COMMENT. Then tell the user what is still open, what was tried in which round, and what they can decide, and ask it via `zworkflow:UIAskUserQuestion`. Offer three or four choices that fit the case, the one you recommend first; the host refuses fewer than three:
 - one more fix round, with an approach you name. A round the user orders is round 1 again
 - run the missing part of the review, or the check, again
 - leave the finding out, because it is wrong or can wait: record it as deferred (step 2), then take the verdict again without it
-- leave the PR as it is
+- leave the PR as it is, for a person to review or fix
+- close the PR
 
 ## Merge Check
 
