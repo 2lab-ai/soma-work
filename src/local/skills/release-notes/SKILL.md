@@ -62,8 +62,11 @@ git log -1 --format='%ci' HEAD_REF
 Also determine the GitHub compare URL if this is a GitHub repo:
 
 ```bash
-git remote get-url origin
+git config --get remote.origin.url | sed -E 's#//[^/]*@#//#'
 ```
+
+The `sed` drops a login that may stand in the address. `git remote -v` and `git remote get-url` also apply the host's
+address rewrites, which can put a token into the output; do not run them here.
 
 Construct: `https://github.com/OWNER/REPO/compare/BASE_REF...HEAD_REF`
 

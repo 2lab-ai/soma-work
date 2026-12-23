@@ -1785,6 +1785,33 @@ def _():
     check(rc == 1 and "등록부 Jira 연결" in err, err)
 
 
+@case("주소에 든 로그인(호스트 재작성 · 클론 자신의 주소) ⇒ 계획의 origin과 같음, 출력·오류에 로그인 없음 · 다른 저장소면 exit 1")
+def _():
+    cred, bare = "ghs_FAKE0123456789", "https://github.com/test/repo.git"
+    withcred = "https://x-access-token:%s@github.com/" % cred
+    plan = write_plan(W.root / "plan-cred.tsv", origin=bare)
+    base = Path(W.env["GIT_CONFIG_GLOBAL"]).read_text()
+    # 네트워크 대신 고정물 origin으로: 그 주소 전체를 가리키는 (더 긴) 재작성
+    local = "[url \"%s\"]\n\tinsteadOf = %s\n"
+    clone = str(W.root / "clone-cred")
+    sh("git", "clone", "-q", W.origin, clone)
+    for i, (url, cfg) in enumerate((
+            (bare, base + "[url \"%s\"]\n\tinsteadOf = https://github.com/\n" % withcred + local % (W.origin, bare)),
+            (withcred + "test/repo.git", base + local % (W.origin, withcred + "test/repo.git")))):
+        gitcfg = W.root / ("gitconfig-cred%d" % i)
+        gitcfg.write_text(cfg)
+        sh("git", "config", "remote.origin.url", url, cwd=clone)
+        out = W.root / ("out-cred%d" % i)
+        rc, so, err = run(out, plan=plan, clone=clone, env={"GIT_CONFIG_GLOBAL": str(gitcfg)})
+        eq(rc, 0, "rc %d: %s" % (i, err))
+        check(cred not in so + err, "출력에 로그인")
+        check(not [p for p in out.rglob("*") if p.is_file() and cred.encode() in p.read_bytes()], "증거 파일에 로그인")
+    sh("git", "config", "remote.origin.url", withcred + "test/other.git", cwd=clone)
+    rc, so, err = run(W.root / "out-cred-other", plan=plan, clone=clone)
+    check(rc == 1 and "origin" in err and cred not in err, err)
+    no_out(W.root / "out-cred-other")
+
+
 def main():
     setup()
     failed = 0
