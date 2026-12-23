@@ -41,7 +41,8 @@ const WORKFLOW_BUDGET: Record<string, number> = {
   'jira-brainstorming': 9_100,
   'jira-create-pr': 10_800,
   'jira-executive-summary': 7_800,
-  'jira-planning': 8_000,
+  // The step into jira-create-pr carries its own payload, so the user does not open a session by hand.
+  'jira-planning': 8_700,
   onboarding: 13_100,
   'pr-docs-confluence': 11_300,
   'pr-fix-and-update': 14_800,

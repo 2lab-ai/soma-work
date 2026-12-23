@@ -153,6 +153,24 @@ describe('PromptBuilder', () => {
       }
     });
 
+    // The shape of a question lives in zworkflow:UIAskUserQuestion; a copy here went out of date and was refused.
+    it('no workflow prompt carries its own question payload', () => {
+      for (const workflow of ['pr-review', 'pr-fix-and-update', 'jira-create-pr', 'jira-brainstorming'] as const) {
+        const prompt = builder.loadWorkflowPrompt(workflow)!;
+        expect(prompt, workflow).not.toMatch(/"type": "(UIAskUserQuestion|user_choice(_group)?)"/);
+        expect(prompt, workflow).toContain('zworkflow:UIAskUserQuestion');
+      }
+    });
+
+    it('jira-create-pr goes from the issue to the draft PR without a stop', () => {
+      const prompt = builder.loadWorkflowPrompt('jira-create-pr')!;
+      expect(prompt).toMatch(/If there is none, write a short one/);
+      expect(prompt).toMatch(/Report once, after the Refactor phase/);
+      const asks = prompt.slice(prompt.indexOf('## What Still Asks the User'), prompt.indexOf('## Automatic Steps'));
+      expect(asks).toContain('**Merging the PR.**');
+      expect(asks).toContain('**Writing to Jira what the user did not ask for**');
+    });
+
     it('should resolve pr-docs-confluence include of examples/pr-docs-summary.md', () => {
       // pr-docs-confluence.prompt has
       // `{{include:./workflows/examples/pr-docs-summary.md}}` — likewise
