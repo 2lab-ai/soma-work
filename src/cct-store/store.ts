@@ -406,7 +406,10 @@ export class CctStore {
       await fd.close();
     }
     if (lock.lost) {
-      await fs.rm(tmp, { force: true });
+      // A failed cleanup must not hide the lost lock: only that error is retried.
+      await fs.rm(tmp, { force: true }).catch((err: Error) => {
+        console.warn(`cct-store: failed to remove an abandoned temp file: ${err.message}`);
+      });
       throw new LockCompromisedError(lock.lost);
     }
     await fs.rename(tmp, this.filePath);

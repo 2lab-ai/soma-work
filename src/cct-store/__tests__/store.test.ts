@@ -212,6 +212,20 @@ describe('CctStore.mutate deep-clone safety', () => {
     await fs.rm(tmp, { recursive: true, force: true });
   });
 
+  it('takes a synchronous callback; an async one does not type-check', async () => {
+    const store = new CctStore(path.join(tmp, 'cct-store.json'));
+    // Never called. A callback that awaited another mutate of the same store
+    // would wait for itself forever.
+    const refused = () => {
+      // @ts-expect-error async callback
+      void store.mutate(async () => {});
+      // @ts-expect-error callback that returns a promise
+      void store.mutate(() => Promise.resolve(1));
+    };
+    expect(refused).toBeTypeOf('function');
+    await expect(store.mutate(() => 1)).resolves.toBe(1);
+  });
+
   it('callback cannot corrupt store by retaining snap ref after mutate returns', async () => {
     const filePath = path.join(tmp, 'cct-store.json');
     const store = new CctStore(filePath);
@@ -552,7 +566,11 @@ describe('CctStore — a store lock lost while it is held', () => {
   async function loseLock(competitor?: () => Promise<unknown>): Promise<void> {
     await fs.rmdir(`${filePath}.lock`);
     await competitor?.();
-    const reported = (): boolean => uncaught.length > 0 || warnSpy.mock.calls.length > 0;
+    const reported = (): boolean =>
+      uncaught.length > 0 ||
+      warnSpy.mock.calls.some((call: unknown[]) =>
+        String(call[0]).startsWith('cct-store: lost the store lock while holding it'),
+      );
     await vi.advanceTimersByTimeAsync(5_000);
     for (let turn = 0; turn < 2_000 && !reported(); turn++) {
       await new Promise((resolve) => setImmediate(resolve));
@@ -631,6 +649,29 @@ describe('CctStore — a store lock lost while it is held', () => {
     expect(lockSpy).toHaveBeenCalledTimes(6);
     expect(commits.count).toBe(0);
     expect(await onDisk()).toMatchObject({ revision: 1, state: {} });
+  });
+
+  it('fails a direct save that loses its lock, writes nothing, and lets the next write through', async () => {
+    await seed(1);
+    const store = new CctStore(filePath);
+    beforeFirstCommit(() => loseLock());
+
+    const next = makeV2Snapshot({ revision: 2, slots: [] });
+    await expect(drive(store.save(1, next))).rejects.toBeInstanceOf(LockCompromisedError);
+    expect((await onDisk()).revision).toBe(1);
+
+    await expect(drive(store.mutate(mark('later')))).resolves.toBe('done');
+    expect(await onDisk()).toMatchObject({ revision: 2, state: { later: { authState: 'healthy' } } });
+  });
+
+  it('still retries when the abandoned temp file cannot be removed', async () => {
+    await seed(1);
+    beforeFirstCommit(() => loseLock());
+    vi.spyOn(fs, 'rm').mockRejectedValueOnce(new Error('EPERM'));
+
+    await expect(drive(new CctStore(filePath).mutate(mark('a')))).resolves.toBe('done');
+
+    expect((await onDisk()).revision).toBe(2);
   });
 
   it('keeps both changes when a second store writes after taking over the lock', async () => {
