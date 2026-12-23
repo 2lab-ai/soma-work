@@ -94,6 +94,8 @@ configure_git_credential() {
     local github="credential.https://github.com"
     local tmp helpers pending key
 
+    # `mv` would put the file into a folder of that name and call it done.
+    [ ! -d "$GIT_TOKEN_FILE" ] || return 1
     # mktemp makes the file readable by this user only; the rename replaces the old one in a single step.
     tmp=$(mktemp "$GIT_TOKEN_FILE.XXXXXX") || return 1
     if ! printf 'username=x-access-token\npassword=%s\n' "$token" > "$tmp" || ! mv -f "$tmp" "$GIT_TOKEN_FILE"; then
@@ -120,7 +122,7 @@ configure_git_credential() {
     git config --global --name-only --get-regexp '^url\.https://.*@github\.com/\.insteadof$' '^https://github\.com/$' |
         while IFS= read -r key; do
             case "$key" in
-                "url.https://x-access-token:"* | *":x-oauth-basic@github.com/.insteadof")
+                "url.https://x-access-token:"*"@github.com/.insteadof" | *":x-oauth-basic@github.com/.insteadof")
                     unset_git_value "$key" '^https://github\.com/$' || exit 1
                     ;;
             esac

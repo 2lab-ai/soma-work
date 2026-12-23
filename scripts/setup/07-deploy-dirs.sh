@@ -97,7 +97,7 @@ run_step() {
 
             # Strip embedded tokens from URL for clean clone
             local clean_url
-            clean_url=$(echo "$repo_url" | sed -E 's#^(https?://)[^/]*@#\1#')
+            clean_url=$(echo "$repo_url" | sed -E 's#^([Hh][Tt][Tt][Pp][Ss]?://)[^/]*@#\1#')
 
             info "Cloning $clean_url into $dir..."
             git clone "$clean_url" "$dir"

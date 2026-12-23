@@ -112,6 +112,15 @@ describe('scripts/setup-git-auth.sh', () => {
     expect(git(['config', '--global', '--get', rewrite]).stdout).toBe('https://github.com/\n');
   });
 
+  it('a folder in the place of the token file: the old login stays, and no token is left in it', () => {
+    const rewrite = `url.https://${TOKEN}:x-oauth-basic@github.com/.insteadOf`;
+    setGlobal(rewrite, 'https://github.com/');
+    fs.mkdirSync(path.join(home, GIT_TOKEN_FILE));
+    expect(setup(NEXT).stdout).toContain('Warning: Git could not be configured');
+    expect(fs.readdirSync(path.join(home, GIT_TOKEN_FILE))).toEqual([]);
+    expect(git(['config', '--global', '--get', rewrite]).stdout).toBe('https://github.com/\n');
+  });
+
   it('quotes around the token, as an env file may leave them, are not part of it', () => {
     for (const quoted of [`"${TOKEN}"`, `'${TOKEN}'`, ` "${TOKEN}" \n`]) {
       expect(setup(quoted).stdout).toContain(`next:${TOKEN}\n`);

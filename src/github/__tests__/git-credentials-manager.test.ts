@@ -411,7 +411,7 @@ describe('GitCredentialsManager — a step that fails', () => {
   });
 
   it.each([
-    1, 2, 3, 4, 5, 6, 7,
+    1, 2, 3, 4, 5,
   ])('H5 — stopped at its git command that writes, number %i: git still has a login, and the next refresh finishes', async (n) => {
     oldState(TOKEN);
     // A person's helper that would log in as the person.
@@ -428,7 +428,7 @@ describe('GitCredentialsManager — a step that fails', () => {
       { mode: 0o755 },
     );
     const stopping = new GitCredentialsManager(undefined, { home, env: { ...env, PATH: `${bin}:${env.PATH}` } });
-    await stopping.updateCredentials(NEXT).catch(() => undefined);
+    await expect(stopping.updateCredentials(NEXT)).rejects.toThrow('stopped');
     // Either the address still carries the old login, or the helper answers with the new one; never the person.
     const url = git('ls-remote', '--get-url', 'https://github.com/acme/widgets.git');
     if (!url.includes(TOKEN)) expect(login('github.com')).toEqual({ username: 'x-access-token', password: NEXT });

@@ -36,7 +36,7 @@ run_step() {
     local remote_url
     # The address as the clone states it, without a login that may stand in it: it is printed and stored below.
     # `git remote get-url` would also apply the host's address rewrites, which can put a token into it.
-    remote_url=$(git -C "$REPO_DIR" config --local --get remote.origin.url 2>/dev/null | sed -E 's#^(https?://)[^/]*@#\1#')
+    remote_url=$(git -C "$REPO_DIR" config --local --get remote.origin.url 2>/dev/null | sed -E 's#^([Hh][Tt][Tt][Pp][Ss]?://)[^/]*@#\1#')
 
     if [[ -z "$remote_url" ]]; then
         error "No git remote 'origin' found."
