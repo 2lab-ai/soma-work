@@ -32,9 +32,7 @@ src/                                # TypeScript source
 ├── permission/                     # Permission service + Slack UI
 ├── plugin/                         # Plugin system (marketplace, cache)
 ├── prompt/                         # System prompts
-│   ├── workflows/                  # Dispatch workflow prompts
-│   ├── jangbi/                     # Sub-agent: code review specialist
-│   └── gwanu/                      # Sub-agent: DevOps specialist
+│   └── workflows/                  # Dispatch workflow prompts
 ├── persona/                        # Bot personas
 ├── sandbox/                        # Execution sandbox gate
 ├── metrics/                        # Token/cost telemetry
