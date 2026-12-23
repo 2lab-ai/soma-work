@@ -200,13 +200,24 @@ describe('GitCredentialsManager — git asks a helper for the token', () => {
       const dir = clone();
       const https_proxy = `http://127.0.0.1:${(proxy.address() as AddressInfo).port}`;
       const fetched = await promisify(execFile)('git', ['-C', dir, 'fetch', 'origin', 'main'], {
-        env: { ...env, https_proxy, GIT_SSL_NO_VERIFY: '1' },
+        // Every trace a person may switch on to look at a failing fetch.
+        env: {
+          ...env,
+          https_proxy,
+          GIT_SSL_NO_VERIFY: '1',
+          GIT_TRACE: '1',
+          GIT_TRACE_CURL: '1',
+          GIT_CURL_VERBOSE: '1',
+        },
       });
       expect(git('-C', dir, 'rev-parse', 'FETCH_HEAD')).toBe(git('-C', source, 'rev-parse', 'main'));
       // The first request carries no login; the helper's answer goes with the next.
       expect(logins[0]).toBe('');
       expect(logins).toContain(`x-access-token:${TOKEN}`);
-      expect(fetched.stdout + fetched.stderr).not.toContain(TOKEN);
+      const printed = fetched.stdout + fetched.stderr;
+      expect(printed).toMatch(/authorization: basic/i);
+      expect(printed).not.toContain(TOKEN);
+      expect(printed).not.toContain(Buffer.from(`x-access-token:${TOKEN}`).toString('base64'));
       // git told the helper the login was good: nothing of that reached the file.
       expect(fs.readFileSync(tokenFile(), 'utf8')).toBe(`username=x-access-token\npassword=${TOKEN}\n`);
     } finally {
@@ -625,8 +636,13 @@ describe('GitCredentialsManager — two first refreshes at once', () => {
     for (let round = 0; round < 5; round++) {
       fs.rmSync(path.join(home, '.gitconfig'), { force: true });
       oldState(TOKEN);
-      const results = await Promise.allSettled([manager().updateCredentials(NEXT), manager().updateCredentials(NEXT)]);
+      const other = NEXT.replace(/2$/, '3');
+      const results = await Promise.allSettled([manager().updateCredentials(NEXT), manager().updateCredentials(other)]);
       for (const r of results) if (r.status === 'rejected') expect(r.reason.message).toMatch(/could not lock/);
+      // One whole answer of the two, never a mix.
+      expect([NEXT, other].map((t) => `username=x-access-token\npassword=${t}\n`)).toContain(
+        fs.readFileSync(tokenFile(), 'utf8'),
+      );
       // What the scheduler does 2 minutes after a failed write.
       await manager().updateCredentials(NEXT);
       expect(globalConfig()).not.toContain('ghs_');

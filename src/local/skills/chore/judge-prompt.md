@@ -11,7 +11,7 @@ Inputs: EVIDENCE = `<ev>/<unit-file>.md`, CLONE = a read-only local clone, OUT =
 2. Read-only, only to answer a fact the evidence lacks before you settle on AMBIGUOUS:
    `git -C <CLONE> log|show|grep|ls-tree|cat-file|merge-base|rev-parse` and
    `gh pr view|pr list|issue view|issue list --repo <owner/repo>`, owner/repo from
-   `git -C <CLONE> config --get remote.origin.url | sed -E 's#//[^/]*@#//#'` (the `sed` drops a login that may stand in the
+   `git -C <CLONE> config --local --get remote.origin.url | sed -E 's#//[^/]*@#//#'` (the `sed` drops a login that may stand in the
    address; `git remote -v` and `git remote get-url` can print one, so do not run them).
    Never fetch, checkout, commit, push, comment, close, label, edit; no Jira calls.
 3. Judge by content. Age, inactivity or "nobody touched it" is never a reason on its own, for any unit.

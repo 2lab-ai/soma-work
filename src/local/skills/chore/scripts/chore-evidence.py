@@ -202,7 +202,7 @@ def _git(clone, args, what, ok=(0,), data=None):
 def _origin(clone):
     """클론이 적어 둔 origin 주소(호스트의 url.*.insteadOf를 적용하지 않은 값), https면 호스트 앞의 로그인을 뺀 것 —
     계획의 origin과 같은 꼴(chore.sh no_login). 로그인은 비밀이라 이 값만 비교하고 적는다."""
-    url = _git(clone, ["config", "--get", "remote.origin.url"], "config remote.origin.url").stdout.decode().strip()
+    url = _git(clone, ["config", "--local", "--get", "remote.origin.url"], "config remote.origin.url").stdout.decode().strip()
     return re.sub(r"^(https?://)[^/]*@", r"\1", url, flags=re.IGNORECASE)
 
 

@@ -335,7 +335,7 @@ check_identity() { # exactly one fetch and one push URL, both = REMOTE; repo id 
   local own urls pushes nu np
   # own = the address as the clone states it, the one the plan names. `remote get-url` applies the host's url.*.insteadOf
   # rewrites: it says where fetch and push really go, so it is what must be REMOTE.
-  own=$(g config --get-all remote.origin.url 2>/dev/null) || die "repo has no origin remote"
+  own=$(g config --local --get-all remote.origin.url 2>/dev/null) || die "repo has no origin remote"
   urls=$(g remote get-url --all origin 2>/dev/null) || die "repo has no origin remote"
   pushes=$(g remote get-url --push --all origin 2>/dev/null) || die "cannot read the origin push URL"
   own=$(no_login "$own"); urls=$(no_login "$urls"); pushes=$(no_login "$pushes")
