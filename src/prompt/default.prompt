@@ -55,7 +55,7 @@ Every PR you open carries this block, and a PR with code changes carries a real 
 - stv:new-task
 - stv:debug
 - stv:think
-- zworkflow:zwork
+- zworkflow:z
 - zworkflow:diagram
 - zworkflow:architecture-diagram
 - zworkflow:calldiff

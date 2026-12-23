@@ -7,7 +7,7 @@ If multiple patterns overlap, match in **top-to-bottom order of the table**.
 
 | Pattern | Workflow |
 |---------|----------|
-| Starts with `z` + task/issue link/PR link (e.g., `z fix login bug`, `z https://github.com/org/repo/issues/123`, `z https://github.com/org/repo/pull/456`) | `zwork` |
+| Starts with `z` + task/issue link/PR link (e.g., `z fix login bug`, `z https://github.com/org/repo/issues/123`, `z https://github.com/org/repo/pull/456`) | `default` |
 | Deploy trigger pattern (e.g., `repo source -> target`, `deploy repo source -> target`, `repo1,repo2 source -> target`) | `deploy` |
 | "plan" + Jira issue link | `jira-planning` |
 | "fix" or "work" + Jira issue link | `jira-create-pr` |
@@ -81,13 +81,13 @@ Examples:
   Output: {"workflow": "default", "title": "Redis Cache Implementation", "size": "small"}
 
 - Input: "z fix login timeout bug"
-  Output: {"workflow": "zwork", "title": "Fix Login Timeout Bug", "size": "small"}
+  Output: {"workflow": "default", "title": "Fix Login Timeout Bug", "size": "small"}
 
 - Input: "z https://github.com/org/repo/issues/123"
-  Output: {"workflow": "zwork", "title": "Issue #123 Work", "size": "large", "links": {"issue": "https://github.com/org/repo/issues/123"}}
+  Output: {"workflow": "default", "title": "Issue #123 Work", "size": "large", "links": {"issue": "https://github.com/org/repo/issues/123"}}
 
 - Input: "z https://github.com/org/repo/pull/456"
-  Output: {"workflow": "zwork", "title": "PR #456 Work", "size": "small", "links": {"pr": "https://github.com/org/repo/pull/456"}}
+  Output: {"workflow": "default", "title": "PR #456 Work", "size": "small", "links": {"pr": "https://github.com/org/repo/pull/456"}}
 
 - Input: "projalpha develop -> stage"
   Output: {"workflow": "deploy", "title": "projalpha develop -> stage Deploy", "size": "small"}
