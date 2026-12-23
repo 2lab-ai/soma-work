@@ -13,22 +13,21 @@ license: MIT
 > Local additions: **Named Design References** (real-site `design.md` references,
 > authored by the companion `ui-ux-reference` skill).
 
-Comprehensive design guide for web and mobile applications. Contains 50+ styles, 161 color palettes, 57 font pairings, 161 product types with reasoning rules, 99 UX guidelines, and 25 chart types across 10 technology stacks. Searchable database with priority-based recommendations.
+Design guide for web and mobile applications: styles, color palettes, font pairings, icons, product types with reasoning rules, UX guidelines and chart types, plus guidance per technology stack. It is a searchable database with priority-based recommendations.
 
 ## Skill Root & Paths
 
-All scripts and data ship inside this skill directory. Resolve it via the plugin
-root and run every command from there:
+All scripts and data ship inside this skill directory. Every Bash call starts a
+fresh shell, so start **every** command below with this line, in the same call:
 
 ```bash
-UIUX="$CLAUDE_PLUGIN_ROOT/skills/ui-ux"   # bundled plugin path
-# Fallback when CLAUDE_PLUGIN_ROOT is unset (e.g. running from a repo checkout):
-[ -d "$UIUX" ] || UIUX="$(git rev-parse --show-toplevel 2>/dev/null)/src/local/skills/ui-ux"
+UIUX="<base directory>"   # this skill's own folder
 ```
 
-In the command examples below, `python3 scripts/search.py …` means
-`python3 "$UIUX/scripts/search.py" …` — the scripts resolve their CSV data
-relative to their own location, so they work from any working directory.
+`<base directory>` is the path in this skill's `Base directory for this skill: …`
+header, or the folder you read this file from. The scripts need Python 3 and
+resolve their CSV data relative to their own location, so they work from any
+working directory.
 
 ## When to Apply
 
@@ -81,8 +80,8 @@ it extracts a `design.md`). Once saved, you reference them here **by name**.
   canvas `#FFFFFF` + pure black ink `#000000` with no chromatic accent (emphasis by
   black fills / inversion and opacity tiers), a single grotesque sans ("OpenAI Sans"
   → Inter/Söhne stand-in), sharp `0px` corners, ruthless whitespace. **This is the
-  default** — apply it whenever the user does not name another reference. See
-  `references/openai/design.md`.
+  default** — apply it when the user names no design and the product has none of its
+  own yet (the order under "Which design applies"). See `references/openai/design.md`.
 
 Other shipped references:
 
@@ -141,11 +140,24 @@ reference"*, *"use the `<name>` reference / design"*, or *"design like `<name>`"
    e.g. verify the reference's color pairs meet 4.5:1 contrast.
 4. **Cite it.** When you hand off the design, state which reference shaped it.
 
-If no reference is named, **apply the default reference** (the entry with
-`"default": true` in `references/index.json` — currently `openai`): read its
-`design.md` and treat it as the visual North Star per steps 1–4 above, then layer
-the standard workflow below on top to fill any gaps. Only skip the default when the
-user explicitly asks for a different reference or for "no reference / neutral".
+### Which design applies
+
+Take the first one that exists:
+
+1. **What the user said** — a named reference, their own brand, or "no reference /
+   neutral".
+2. **What the product already uses.** For work on an existing product, look before you
+   design: its tokens or theme file, stylesheet, component library, and two or three
+   finished screens. Build the new part from those values and components, so that a new
+   dialog or page looks like the rest of the app. The default reference and the
+   engine's palette and type do not apply; use the engine only for what the product
+   leaves open.
+3. **The default reference** (the entry with `"default": true` in
+   `references/index.json` — currently `openai`), when there is neither. Read its
+   `design.md` and treat it as the visual North Star per steps 1–4 above, then layer
+   the standard workflow below on top to fill any gaps.
+
+A default must not replace a design somebody already chose.
 
 ### Adding a new reference
 
@@ -439,7 +451,7 @@ sudo apt update && sudo apt install python3
 winget install Python.Python.3.12
 ```
 
-> **Note:** On Windows, use `python` instead of `python3` to run scripts (e.g., `python scripts/search.py` instead of `python3 scripts/search.py`).
+> **Note:** On Windows, use `python` instead of `python3` to run scripts (e.g., `python scripts/search.py` instead of `python3 "$UIUX/scripts/search.py"`).
 
 ---
 
@@ -450,7 +462,7 @@ Use this skill when the user requests any of the following:
 | Scenario | Trigger Examples | Start From |
 |----------|-----------------|------------|
 | **New project / page** | "Build a landing page", "Build a dashboard" | Step 1 → Step 2 (design system) |
-| **New component** | "Create a pricing card", "Add a modal" | Step 3 (domain search: style, ux) |
+| **New component** | "Create a pricing card", "Add a modal" | The product's own design (Which design applies), then Step 3 (domain search: ux; style only when the product has no design) |
 | **Choose style / color / font** | "What style fits a fintech app?", "Recommend a color palette" | Step 2 (design system) |
 | **Review existing UI** | "Review this page for UX issues", "Check accessibility" | Quick Reference checklist above |
 | **Fix a UI bug** | "Button hover is broken", "Layout shifts on load" | Quick Reference → relevant section |
@@ -467,14 +479,15 @@ Extract key information from user request:
 - **Product type**: Entertainment (social, video, music, gaming), Tool (scanner, editor, converter), Productivity (task manager, notes, calendar), or hybrid
 - **Target audience**: C-end consumer users; consider age group, usage context (commute, leisure, work)
 - **Style keywords**: playful, vibrant, minimal, dark mode, content-first, immersive, etc.
+- **Existing design**: what the product already uses (Which design applies). It decides whether Step 2 designs a look or only fills gaps.
 - **Stack**: Match the project's framework. The engine ships guidance for many stacks (see [Available Stacks](#available-stacks) below) — pass the matching `--stack` (e.g. `nextjs`, `react`, `shadcn`, `vue`, `svelte`, `astro`, `swiftui`, `flutter`, `react-native`).
 
-### Step 2: Generate Design System (REQUIRED)
+### Step 2: Generate Design System (REQUIRED for a new design)
 
-**Always start with `--design-system`** to get comprehensive recommendations with reasoning:
+**Start with `--design-system`** to get comprehensive recommendations with reasoning. When the product already has a design, skip this step, or use its output only for what that design leaves open:
 
 ```bash
-python3 scripts/search.py "<product_type> <industry> <keywords>" --design-system [-p "Project Name"]
+python3 "$UIUX/scripts/search.py" "<product_type> <industry> <keywords>" --design-system -p "Project Name"   # -p is optional
 ```
 
 This command:
@@ -485,7 +498,7 @@ This command:
 
 **Example:**
 ```bash
-python3 scripts/search.py "beauty spa wellness service" --design-system -p "Serenity Spa"
+python3 "$UIUX/scripts/search.py" "beauty spa wellness service" --design-system -p "Serenity Spa"
 ```
 
 ### Step 2b: Persist Design System (Master + Overrides Pattern)
@@ -493,7 +506,7 @@ python3 scripts/search.py "beauty spa wellness service" --design-system -p "Sere
 To save the design system for **hierarchical retrieval across sessions**, add `--persist`:
 
 ```bash
-python3 scripts/search.py "<query>" --design-system --persist -p "Project Name"
+python3 "$UIUX/scripts/search.py" "<query>" --design-system --persist -p "Project Name"
 ```
 
 This creates:
@@ -502,7 +515,7 @@ This creates:
 
 **With page-specific override:**
 ```bash
-python3 scripts/search.py "<query>" --design-system --persist -p "Project Name" --page "dashboard"
+python3 "$UIUX/scripts/search.py" "<query>" --design-system --persist -p "Project Name" --page "dashboard"
 ```
 
 This also creates:
@@ -527,7 +540,7 @@ Now, generate the code...
 After getting the design system, use domain searches to get additional details:
 
 ```bash
-python3 scripts/search.py "<keyword>" --domain <domain> [-n <max_results>]
+python3 "$UIUX/scripts/search.py" "<keyword>" --domain <domain> -n 3   # -n: at most this many results
 ```
 
 **When to use detailed searches:**
@@ -545,7 +558,7 @@ python3 scripts/search.py "<keyword>" --domain <domain> [-n <max_results>]
 | Landing structure | `landing` | `--domain landing "hero social-proof"` |
 | React Native perf | `react` | `--domain react "rerender memo list"` |
 | App interface a11y | `web` | `--domain web "accessibilityLabel touch safe-areas"` |
-| AI prompt / CSS keywords | `prompt` | `--domain prompt "minimalism"` |
+| Icons and import code | `icons` | `--domain icons "arrow navigation"` |
 
 ### Step 4: Stack Guidelines (match your framework)
 
@@ -553,7 +566,7 @@ Get implementation-specific best practices for the stack you're building in.
 Pass the `--stack` that matches the project's framework:
 
 ```bash
-python3 scripts/search.py "<keyword>" --stack <your-stack>
+python3 "$UIUX/scripts/search.py" "<keyword>" --stack <your-stack>
 # e.g. --stack nextjs | react | shadcn | vue | svelte | astro | swiftui | flutter | react-native
 ```
 
@@ -566,7 +579,7 @@ python3 scripts/search.py "<keyword>" --stack <your-stack>
 | Domain | Use For | Example Keywords |
 |--------|---------|------------------|
 | `product` | Product type recommendations | SaaS, e-commerce, portfolio, healthcare, beauty, service |
-| `style` | UI styles, colors, effects | glassmorphism, minimalism, dark mode, brutalism |
+| `style` | UI styles, colors, effects, with the AI-prompt and CSS keywords of each | glassmorphism, minimalism, dark mode, brutalism |
 | `typography` | Font pairings, Google Fonts | elegant, playful, professional, modern |
 | `color` | Color palettes by product type | saas, ecommerce, healthcare, beauty, fintech, service |
 | `landing` | Page structure, CTA strategies | hero, hero-centric, testimonial, pricing, social-proof |
@@ -575,7 +588,7 @@ python3 scripts/search.py "<keyword>" --stack <your-stack>
 | `google-fonts` | Individual Google Fonts lookup | sans serif, monospace, japanese, variable font, popular |
 | `react` | React/Next.js performance | waterfall, bundle, suspense, memo, rerender, cache |
 | `web` | App interface guidelines (iOS/Android/React Native) | accessibilityLabel, touch targets, safe areas, Dynamic Type |
-| `prompt` | AI prompts, CSS keywords | (style name) |
+| `icons` | Icon name, library, import code | arrow, navigation, close, user, settings |
 
 ### Available Stacks
 
@@ -615,7 +628,7 @@ Run `ls <skill>/data/stacks/` to see the live set. Shipped stacks:
 ### Step 2: Generate Design System (REQUIRED)
 
 ```bash
-python3 scripts/search.py "AI search tool modern minimal" --design-system -p "AI Search"
+python3 "$UIUX/scripts/search.py" "AI search tool modern minimal" --design-system -p "AI Search"
 ```
 
 **Output:** Complete design system with pattern, style, colors, typography, effects, and anti-patterns.
@@ -624,16 +637,16 @@ python3 scripts/search.py "AI search tool modern minimal" --design-system -p "AI
 
 ```bash
 # Get style options for a modern tool product
-python3 scripts/search.py "minimalism dark mode" --domain style
+python3 "$UIUX/scripts/search.py" "minimalism dark mode" --domain style
 
 # Get UX best practices for search interaction and loading
-python3 scripts/search.py "search loading animation" --domain ux
+python3 "$UIUX/scripts/search.py" "search loading animation" --domain ux
 ```
 
 ### Step 4: Stack Guidelines
 
 ```bash
-python3 scripts/search.py "list performance navigation" --stack nextjs
+python3 "$UIUX/scripts/search.py" "list performance navigation" --stack nextjs
 ```
 
 **Then:** Synthesize design system + detailed searches and implement the design.
@@ -646,10 +659,10 @@ The `--design-system` flag supports two output formats:
 
 ```bash
 # ASCII box (default) - best for terminal display
-python3 scripts/search.py "fintech crypto" --design-system
+python3 "$UIUX/scripts/search.py" "fintech crypto" --design-system
 
 # Markdown - best for documentation
-python3 scripts/search.py "fintech crypto" --design-system -f markdown
+python3 "$UIUX/scripts/search.py" "fintech crypto" --design-system -f markdown
 ```
 
 ---
@@ -725,7 +738,7 @@ Scope notice: The rules below are for App UI (iOS/Android/React Native/Flutter),
 |------|----|----- |
 | **Surface readability (light)** | Keep cards/surfaces clearly separated from background with sufficient opacity/elevation | Overly transparent surfaces that blur hierarchy |
 | **Text contrast (light)** | Maintain body text contrast >=4.5:1 against light surfaces | Low-contrast gray body text |
-| **Text contrast (dark)** | Maintain primary text contrast >=4.5:1 and secondary text >=3:1 on dark surfaces | Dark mode text that blends into background |
+| **Text contrast (dark)** | Maintain text contrast >=4.5:1 on dark surfaces, primary and secondary alike (large text >=3:1) | Dark mode text that blends into background |
 | **Border and divider visibility** | Ensure separators are visible in both themes (not just light mode) | Theme-specific borders disappearing in one mode |
 | **State contrast parity** | Keep pressed/focused/disabled states equally distinguishable in light and dark themes | Defining interaction states for one theme only |
 | **Token-driven theming** | Use semantic color tokens mapped per theme across app surfaces/text/icons | Hardcoded per-screen hex values |
@@ -767,8 +780,7 @@ Scope notice: This checklist is for App UI (iOS/Android/React Native/Flutter).
 - [ ] Gesture regions avoid nested/conflicting interactions (tap/drag/back-swipe conflicts)
 
 ### Light/Dark Mode
-- [ ] Primary text contrast >=4.5:1 in both light and dark mode
-- [ ] Secondary text contrast >=3:1 in both light and dark mode
+- [ ] Text contrast >=4.5:1 in both light and dark mode, primary and secondary alike (large text >=3:1)
 - [ ] Dividers/borders and interaction states are distinguishable in both modes
 - [ ] Modal/drawer scrim opacity is strong enough to preserve foreground legibility (typically 40-60% black)
 - [ ] Both themes are tested before delivery (not inferred from a single theme)
