@@ -1790,19 +1790,21 @@ def _():
     cred, bare = "ghs_FAKE0123456789", "https://github.com/test/repo.git"
     withcred = "https://x-access-token:%s@github.com/" % cred
     plan = write_plan(W.root / "plan-cred.tsv", origin=bare)
+    old = write_plan(W.root / "plan-cred-old.tsv", origin=withcred + "test/repo.git")  # 예전 chore.sh의 계획
     base = Path(W.env["GIT_CONFIG_GLOBAL"]).read_text()
     # 네트워크 대신 고정물 origin으로: 그 주소 전체를 가리키는 (더 긴) 재작성
     local = "[url \"%s\"]\n\tinsteadOf = %s\n"
     clone = str(W.root / "clone-cred")
     sh("git", "clone", "-q", W.origin, clone)
-    for i, (url, cfg) in enumerate((
-            (bare, base + "[url \"%s\"]\n\tinsteadOf = https://github.com/\n" % withcred + local % (W.origin, bare)),
-            (withcred + "test/repo.git", base + local % (W.origin, withcred + "test/repo.git")))):
+    for i, (which, url, cfg) in enumerate((
+            (old, bare, base + local % (W.origin, bare)),
+            (plan, bare, base + "[url \"%s\"]\n\tinsteadOf = https://github.com/\n" % withcred + local % (W.origin, bare)),
+            (plan, withcred + "test/repo.git", base + local % (W.origin, withcred + "test/repo.git")))):
         gitcfg = W.root / ("gitconfig-cred%d" % i)
         gitcfg.write_text(cfg)
         sh("git", "config", "remote.origin.url", url, cwd=clone)
         out = W.root / ("out-cred%d" % i)
-        rc, so, err = run(out, plan=plan, clone=clone, env={"GIT_CONFIG_GLOBAL": str(gitcfg)})
+        rc, so, err = run(out, plan=which, clone=clone, env={"GIT_CONFIG_GLOBAL": str(gitcfg)})
         eq(rc, 0, "rc %d: %s" % (i, err))
         check(cred not in so + err, "출력에 로그인")
         check(not [p for p in out.rglob("*") if p.is_file() and cred.encode() in p.read_bytes()], "증거 파일에 로그인")
