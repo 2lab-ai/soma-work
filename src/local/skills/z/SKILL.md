@@ -47,13 +47,13 @@ Steps 1–4 run `zworkflow:using-ssot` **Hook 1** (Initial intake) for the z con
 1. Check each instruction from `phase0` against what was done. If one was missed, do it now, and say so: which one, and what you did about it.
 2. Invoke `stv:new-task` and update the todo tool with its result.
 3. Settle unclear points from the request, the code and the conversation. What can be undone you decide and write into the plan as an assumption. Ask the user only what `zworkflow:decision-gate` §Core Rule says to ask.
-4. Get the plan reviewed via the `zworkflow:trinity` chain (trinity 3-agent consensus → single-panelist fallback `astra-zhuge` → `grok-elon` → `fable-zhuge`). Pass = APPROVE with MUST-FIX none at whichever tier produced the verdict (trinity: unanimous). Not passed → update the plan from the feedback and resubmit — repeat until it passes. Record tier + verdict for the handoff payload (its legacy `Codex Review score` field carries `100` on a pass, or the numeric score if the reviewing tier returned one).
+4. **[xlarge/epic]** Get the plan reviewed via the `zworkflow:trinity` chain (trinity 3-agent consensus → single-panelist fallback `astra-zhuge` → `grok-elon` → `fable-zhuge`). Pass = APPROVE with MUST-FIX none at whichever tier produced the verdict (trinity: unanimous). Not passed → update the plan from the feedback and resubmit — repeat until it passes. Record tier + verdict for the handoff payload (its `## Codex Review` field carries `score: 100/100 — <verdict>` on a pass, or the numeric score if the reviewing tier returned one). Below xlarge skip this step: the one review before merge (`zworkflow:zcheck` Step 2.5, or the autoz Rule 8 gate) judges the result against the request, and the field carries `score: none — no plan review (tier=<tier>)`. Never write a score for a review that did not run.
 5. **Show the full plan and go on.** Do not wait for an approval: the plan can still be changed, and a reply steers it. When the plan contains a step that `zworkflow:decision-gate` §Core Rule lists, ask about that step only, via `zworkflow:UIAskUserQuestion` with [`../UIAskUserQuestion/templates/decision-gate-irreversible.json`](../UIAskUserQuestion/templates/decision-gate-irreversible.json), before the handoff. The merge has its own approval in phase4.
 6. Update the todo tool with the plan.
 7. **Handoff to phase2 via new session** (contract: `zworkflow:using-z` §Session Handoff Protocol → Handoff #1):
    - Verify Issue URL from `using-epic-tasks` Case A/B output. Case A escape 조건: `zworkflow:using-z` §Case A escape (3 conditions)를 단일 진실원으로 따른다 — 여기서 재정의하지 않는다 (tier / user demand / repo policy 조합을 결정하는 게이트). 조건 미충족 시 Issue URL 경로가 필수.
    - If neither Issue URL nor a validly qualified escape marker is available, **do not call CONTINUE_SESSION** — return to step 2 and fix the plan. This gate prevents PRs without an issue.
-   - Call `mcp__model-command__run` with `CONTINUE_SESSION` per the Handoff #1 payload spec: carries Issue URL (or escape marker), Parent Epic (or `none`), Tier, SSOT-LIST, SSOT-TASK-TREE, Confirmed Plan, Task List, Codex Review score.
+   - Call `mcp__model-command__run` with `CONTINUE_SESSION` per the Handoff #1 payload spec: carries Issue URL (or escape marker), Parent Epic (or `none`), Tier, SSOT-LIST, SSOT-TASK-TREE, Confirmed Plan, Task List, Codex Review (a score, or `none`).
    - `resetSession: true`. The current session ends — phase2 runs in the **new session** (which enters via phase0 step 0.5).
 
 ### phase2: Implementation
@@ -100,7 +100,7 @@ Ending the turn is allowed in exactly two situations:
 
 1. **Waiting on the user** — the phase4 approve question, the Case C split, or a question `zworkflow:decision-gate` §Core Rule allows was asked via `UIAskUserQuestion`, and the turn ends waiting for the decision.
 2. **Work complete** — all of:
-   - 0 open P0/P1 findings from the pre-merge review (`zworkflow:zcheck` Step 2.5), and for xlarge or epic work also from the per-task reviews, `stv:verify` and `zworkflow:review-pr`
+   - 0 open P0/P1 findings from the pre-merge review (`zworkflow:zcheck` Step 2.5), and for xlarge or epic work also from the plan review, the per-task reviews, `stv:verify` and `zworkflow:review-pr`
    - the created PR has been merged
 
 If neither holds: keep working. CI failures are fixed by you, not delegated — end with a `UIAskUserQuestion` only when resolution genuinely requires the user. Before any approve request, all review comments must be resolved and marked Resolved so the PR is mergeable the moment the user approves.

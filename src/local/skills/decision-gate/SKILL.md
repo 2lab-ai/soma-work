@@ -85,7 +85,7 @@ Estimate how many lines the work changes. Size decides two things: how the work 
 | small  | ~20    | Single function, single file, local refactor | Case A | same |
 | medium | ~50    | Multiple files, interface changes      | Case A | same |
 | large  | ~100   | Cross-cutting concerns, schema migrations | Case A | same |
-| xlarge | ~500   | Architecture transitions, framework replacements | Case B | adds the RED-coverage consult, the per-task reviewers, `stv:verify` and `zworkflow:review-pr` (`zworkflow:zwork`) |
+| xlarge | ~500   | Architecture transitions, framework replacements | Case B | adds the plan review (`zworkflow:z` phase1), the RED-coverage consult, the per-task reviewers, `stv:verify` and `zworkflow:review-pr` (`zworkflow:zwork`) |
 | xxlarge | ~1000+ | Multi-epic programs, entire subsystem rewrites | Case C: stop and split first | — |
 
 Work inside an epic gets the xlarge review whatever the size of the single sub-issue, because the parts have to fit.

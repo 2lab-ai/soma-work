@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { parseHandoff } from 'somalib/model-commands/handoff-parser';
+import { validateModelCommandRunArgs } from 'somalib/model-commands/validator';
 import { describe, expect, it } from 'vitest';
 
 /**
@@ -7,7 +9,8 @@ import { describe, expect, it } from 'vitest';
  *
  *  - who decides: ask only for what cannot be undone cheaply (decision-gate §Core Rule), everywhere;
  *  - sizing: z phase0 measures the work once, and using-epic-tasks and using-z rely on it;
- *  - reviews: below xlarge, RED→GREEN and one review before merge; the rest only for xlarge or epic work;
+ *  - reviews: below xlarge, RED→GREEN and one review before merge; the rest, the plan review included, only for xlarge
+ *    or epic work;
  *  - reflection: only after a correction or a repeated instruction.
  */
 
@@ -58,6 +61,21 @@ describe('who decides', () => {
     expect(intent).toMatch(/되돌릴 수 있는 일은 기다리지 않는다/);
     expect(intent).toMatch(/예외 둘 — 이것만 묻는다[^\n]*§Core Rule과 같은 기준/);
   });
+
+  it('ztrace and zexplore settle scenarios and scope themselves, write them down and go on', () => {
+    const ztrace = read('ztrace');
+    expect(ztrace).toMatch(/시나리오와 도출 근거를 출력에 적고 바로 Phase 1로/);
+    const zexplore = read('zexplore');
+    expect(zexplore).toMatch(/고른 해석과 범위를 Brief의 `## Scope`에 적고 바로 진행한다/);
+    expect(zexplore).toMatch(/^## Scope$/m);
+    for (const [skill, text] of [
+      ['ztrace', ztrace],
+      ['zexplore', zexplore],
+    ]) {
+      expect(text, skill).not.toMatch(/확인 받기|확인받는다|UIAskUserQuestion/);
+      expect(text, skill).toMatch(/묻는 것은 `zworkflow:decision-gate` §Core Rule이 유저에게 남긴 것뿐/);
+    }
+  });
 });
 
 describe('sizing', () => {
@@ -93,6 +111,13 @@ describe('reviews by size', () => {
     expect(zwork).toMatch(/then one review before merge/);
   });
 
+  it('z sends the plan to trinity only for xlarge or epic work', () => {
+    expect(read('z')).toMatch(/\*\*\[xlarge\/epic\]\*\* Get the plan reviewed via the `zworkflow:trinity` chain/);
+    expect(read('using-z')).toMatch(/\*\*트리거\*\*: z phase1에서 \(xlarge이거나 에픽이면\) 계획이 리뷰를 통과하고/);
+    expect(read('trinity')).toMatch(/`zworkflow:z` phase1 step 4 \| 계획 리뷰 \(xlarge 또는 에픽만\)/);
+    expect(read('decision-gate')).toMatch(/xlarge \|[^\n]*the plan review/);
+  });
+
   it('that one review covers spec, bugs and over-engineering; under autoz it is the Rule 8 gate', () => {
     const step = read('zcheck').split('## Step 2.5')[1].split('\n## ')[0];
     for (const part of ['**스펙 일치**', '**버그**', '**군더더기**']) expect(step).toContain(part);
@@ -121,7 +146,47 @@ describe('reflection', () => {
   });
 });
 
+describe('autoz retry', () => {
+  it('never names a force push as a way to retrigger a run', () => {
+    const retry = read('autoz')
+      .split('\n')
+      .find((line) => line.includes('5-retry protocol:'));
+    expect(retry).toMatch(/\(d\) alternative trigger paths \(rerun the workflow, an empty commit, PR close\+reopen\)/);
+    expect(retry).toMatch(/Never a force push/);
+  });
+});
+
 describe('handoff', () => {
+  /** Handoff #1 as using-z spells it out, with its `## Codex Review` text replaced. */
+  const planToWork = (review: string | null): Record<string, unknown> => {
+    const json = read('using-z').split('### Handoff #1')[1].split('```json')[1].split('```')[0];
+    const command = JSON.parse(json) as { commandId: string; params: { prompt: string } };
+    const reviewSection = /## Codex Review\n[^\n]*\n/;
+    expect(command.params.prompt).toMatch(reviewSection);
+    command.params.prompt = command.params.prompt.replace(
+      reviewSection,
+      review === null ? '' : `## Codex Review\n${review}\n`,
+    );
+    return command;
+  };
+
+  it('says what the review field carries when no plan review ran: none, never a score', () => {
+    for (const skill of ['z', 'using-z'])
+      expect(read(skill), skill).toMatch(/`?score: none — no plan review \(tier=<tier>\)/);
+  });
+
+  it.each([
+    ['a passed review', 'score: 100/100 — APPROVE'],
+    ['no review below xlarge', 'score: none — no plan review (tier=medium)'],
+    ['no such section at all', null],
+  ])('the host accepts the handoff with %s', (_label, review) => {
+    const command = planToWork(review);
+    const checked = validateModelCommandRunArgs(command);
+    if (!checked.ok) throw new Error(checked.error.message);
+    const parsed = parseHandoff((command.params as { prompt: string }).prompt);
+    expect(parsed.ok).toBe(true);
+  });
+
   it('the sender always carries the SSOT sections; the receiver rebuilds them when they are missing', () => {
     const usingZ = read('using-z');
     expect(usingZ).toMatch(/\*\*항상 넣는다\*\*/);

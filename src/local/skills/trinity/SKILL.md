@@ -121,7 +121,7 @@ Agent({ subagent_type: "zworkflow:fable-zhuge", prompt: <brief>, run_in_backgrou
 
 | Caller | 게이트 |
 |---|---|
-| `zworkflow:z` phase1 step 4 | 계획 리뷰 |
+| `zworkflow:z` phase1 step 4 | 계획 리뷰 (xlarge 또는 에픽만) |
 | `zworkflow:zwork` step 2 | RED 테스트 커버리지 리뷰 (xlarge 또는 에픽만) |
 | `zworkflow:zcheck` Step 2.5 | 머지 전 리뷰 (autoz 밖) |
 | `zworkflow:decision-gate` §Core Rule | 되돌릴 수 없는 결정의 자문 1회 |
