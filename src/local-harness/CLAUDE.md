@@ -17,8 +17,10 @@ It is **not** in `.claude-plugin/marketplace.json` — nobody outside soma-work 
 
 ## Names
 
-Docs write zworkflow skills as `local:<skill>` (an older alias — the skill locator and `$local:<skill>` look in
-`src/local/skills` first, then here). In the Skill tool the plugins are `zworkflow:<skill>` and `local:<skill>`.
+Write a skill, agent or command by the plugin it lives in: `zworkflow:<name>` for `src/local`, `local:<name>` for this
+folder. These are the names the Skill and Agent tools use, and `src/__tests__/skill-refs.test.ts` checks them. In a Slack
+message `$zworkflow:<skill>` reads `src/local/skills`; `$local:<skill>` also works for both plugins (`src/local/skills`
+first, then here).
 
 ## ⚠️ Bump the version
 

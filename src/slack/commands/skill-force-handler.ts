@@ -40,12 +40,18 @@ const LOCAL_SKILLS_DIR = path.resolve(__dirname, '..', '..', 'local', 'skills');
 /** #857 — the soma-work harness plugin (`local`): `$local:<skill>` falls back here when zworkflow has no such skill. */
 const LOCAL_HARNESS_SKILLS_DIR = path.resolve(__dirname, '..', '..', 'local-harness', 'skills');
 
+/**
+ * The plugin name of `src/local` (its plugin.json). The SDK's Skill tool and the skill texts say `zworkflow:<skill>`, so
+ * `$zworkflow:<skill>` must resolve too. It names the portable plugin only, never a harness skill.
+ */
+const ZWORKFLOW_NAMESPACE = 'zworkflow';
+
 /** Max recursion depth to prevent infinite loops in skill references. */
 const MAX_DEPTH = 10;
 
 /**
  * Regex to find $plugin:skillname patterns in text.
- * Matches: $local:z, $stv:new-task, $superpowers:brainstorming, etc.
+ * Matches: $zworkflow:z, $local:z, $stv:new-task, $superpowers:brainstorming, etc.
  */
 const SKILL_REF_PATTERN = /\$([\w-]+):([\w-]+)/g;
 
@@ -92,7 +98,7 @@ const MENTION_TOKEN = /^<@([A-Z0-9]+)(?:\|[^>]*)?>$/;
  * parsing `$X:skill` (codex design verdict D1). A coworker whose display name
  * collides with one of these must invoke via uid or mention markup.
  */
-const RESERVED_NAMESPACES: ReadonlySet<string> = new Set(['user', 'local', 'stv', 'superpowers']);
+const RESERVED_NAMESPACES: ReadonlySet<string> = new Set(['user', 'local', ZWORKFLOW_NAMESPACE, 'stv', 'superpowers']);
 
 /**
  * Fallback order for bare `$skill` resolution. Probed sequentially; the first
@@ -257,7 +263,8 @@ type BareResolution =
  *
  * Examples:
  *   $z               → first slot of user/local/stv/superpowers/other-plugins owning "z"
- *   $local:z         → reads local/skills/z/SKILL.md, else local-harness/skills/z/SKILL.md (#857 — both are `local:`)
+ *   $zworkflow:z     → reads local/skills/z/SKILL.md (the portable plugin's own name)
+ *   $local:z         → the same file, else local-harness/skills/z/SKILL.md (#857 — both are `local:`)
  *   $user:my-deploy  → reads DATA_DIR/{userId}/skills/my-deploy/SKILL.md
  *   $stv:new-task    → reads plugins/stv/skills/new-task/SKILL.md
  *
@@ -918,10 +925,10 @@ export class SkillForceHandler implements CommandHandler {
         }
       }
 
-      const key = `${plugin}:${skill}`;
-      if (!seen.has(key)) {
-        seen.add(key);
-        refs.push({ plugin, skill, key });
+      const ref = this.qualifiedRef(plugin, skill);
+      if (!seen.has(ref.key)) {
+        seen.add(ref.key);
+        refs.push(ref);
       }
     }
 
@@ -949,6 +956,20 @@ export class SkillForceHandler implements CommandHandler {
     }
 
     return { refs, ambiguous };
+  }
+
+  /**
+   * The ref a typed `$plugin:skill` stands for. `$zworkflow:<skill>` is the same file as `$local:<skill>` when the
+   * portable plugin has the skill, so both get one identity and a message that uses both names injects it once. A name
+   * the portable plugin lacks stays `zworkflow:<name>` and is reported as not found under the name the user typed.
+   */
+  private qualifiedRef(plugin: string, skill: string): SkillRef {
+    const portable =
+      plugin === ZWORKFLOW_NAMESPACE &&
+      isSafePathSegment(skill) &&
+      fs.existsSync(path.join(LOCAL_SKILLS_DIR, skill, 'SKILL.md'));
+    const namespace = portable ? 'local' : plugin;
+    return { plugin: namespace, skill, key: `${namespace}:${skill}` };
   }
 
   /**
@@ -1088,7 +1109,7 @@ export class SkillForceHandler implements CommandHandler {
   }
 
   /**
-   * True when `plugin` is a reserved namespace (`user`/`local`/`stv`/
+   * True when `plugin` is a reserved namespace (`user`/`local`/`zworkflow`/`stv`/
    * `superpowers`) or an existing plugin directory under {@link PLUGINS_DIR}.
    * Such prefixes always win over a same-named Slack user (codex verdict D1),
    * so a coworker whose display name collides must use a uid / mention.

@@ -368,7 +368,8 @@ Forces the bot to read a skill's `SKILL.md` and follow it. Emits a red RPG banne
 | Syntax | Resolves to |
 |--------|-------------|
 | `$<skill>` | `src/local/skills/<skill>/SKILL.md` (bare shorthand for local skills) |
-| `$local:<skill>` | Same as above, explicit form; a name zworkflow lacks falls back to `src/local-harness/skills/<skill>/SKILL.md` (soma-work harness plugin, e.g. `$local:auto-es`) |
+| `$zworkflow:<skill>` | Same as above, explicit form: the plugin's own name, the one the Skill tool uses |
+| `$local:<skill>` | Also the same skill; a name zworkflow lacks falls back to `src/local-harness/skills/<skill>/SKILL.md` (soma-work harness plugin, e.g. `$local:auto-es`) |
 | `$user:<skill>` | `DATA_DIR/{userId}/skills/<skill>/SKILL.md` (per-user skills) |
 | `$<plugin>:<skill>` | `plugins/<plugin>/skills/<skill>/SKILL.md` |
 
