@@ -18,7 +18,8 @@
     // silent timeout.
     (async () => {
       try {
-        const mod = await import("https://esm.sh/@excalidraw/excalidraw?bundle");
+        // Pinned: without a version esm.sh serves the newest release, and 0.18.1's bundle imports a file that answers 404.
+        const mod = await import("https://esm.sh/@excalidraw/excalidraw@0.18.0?bundle");
         const { exportToSvg } = mod;
 
         window.renderDiagram = async function(jsonData) {
