@@ -78,7 +78,15 @@ get_github_app_token() {
 # refresh and sets the same helper: GIT_TOKEN_FILE and GIT_CREDENTIAL_HELPER in src/github/git-credentials-manager.ts,
 # which says why it is this file and not git's own `store` helper.
 GIT_TOKEN_FILE="$HOME/.soma-work-git-credential"
-GIT_CREDENTIAL_HELPER='!f() { test "$1" = get || return 0; cat ~/.soma-work-git-credential 2>/dev/null || awk '\''/user: x-access-token/{u=1} /oauth_token: /{t=$2} END{if(u&&t) print "username=x-access-token\npassword=" t}'\'' "$GH_CONFIG_DIR/hosts.yml" 2>/dev/null; }; f'
+GIT_CREDENTIAL_HELPER='!f() { test "$1" = get || return 0; cat ~/.soma-work-git-credential 2>/dev/null || awk '\''/^[^ ]/{h=($0=="github.com:");d=0;next} h{i=match($0,/[^ ]/);if(!d)d=i;if(i==d&&$1=="user:")u=$2;if(i==d&&$1=="oauth_token:")t=$2} END{if(u=="x-access-token"&&t~/^[A-Za-z0-9_.-]+$/)print "username=x-access-token\npassword=" t}'\'' "$GH_CONFIG_DIR/hosts.yml" 2>/dev/null; }; f'
+
+# Remove the global values of key $1 that match $2. 5 = there is none: never was, or something else on this host (the bot)
+# removed it between our read and our write.
+unset_git_value() {
+    git config --global --unset-all "$1" "$2"
+    local status=$?
+    [ "$status" -eq 0 ] || [ "$status" -eq 5 ]
+}
 
 # Give git the token: the file, then the helper, and only then remove what an earlier version of this script or of the
 # bot wrote (the token in a url.<address>.insteadOf rewrite and as the username), so that a step that fails leaves the
@@ -86,7 +94,7 @@ GIT_CREDENTIAL_HELPER='!f() { test "$1" = get || return 0; cat ~/.soma-work-git-
 configure_git_credential() {
     local token="$1"
     local github="credential.https://github.com"
-    local tmp helpers pending key status
+    local tmp helpers pending key
 
     # mktemp makes the file readable by this user only; the rename replaces the old one in a single step.
     tmp=$(mktemp "$GIT_TOKEN_FILE.XXXXXX") || return 1
@@ -108,30 +116,39 @@ configure_git_credential() {
         fi
     fi
 
-    # 5 = there was none.
-    git config --global --unset-all "$github.username" '^(gh[a-z]_|github_pat_|v1\.[0-9a-f]|[0-9a-f]{40}$)'
-    status=$?
-    [ "$status" -eq 0 ] || [ "$status" -eq 5 ] || return 1
+    # A token by its form. The length tells it from the login of a managed user, which can start the same way (ghs_acme).
+    unset_git_value "$github.username" \
+        '^(gh[oprsu]_[A-Za-z0-9._-]{20,}|github_pat_[A-Za-z0-9_]{20,}|v1\.[0-9a-f]{40}|[0-9a-f]{40})$' || return 1
     git config --global --name-only --get-regexp '^url\.https://.*@github\.com/\.insteadof$' '^https://github\.com/$' |
         while IFS= read -r key; do
             case "$key" in
                 "url.https://x-access-token:"* | *":x-oauth-basic@github.com/.insteadof")
-                    git config --global --unset-all "$key" '^https://github\.com/$' || exit 1
+                    unset_git_value "$key" '^https://github\.com/$' || exit 1
                     ;;
             esac
         done || return 1
+}
 
-    # The line an earlier version wrote into the login file; the lines of other hosts stay.
+# Take the line an earlier version wrote out of the login file; the lines of other hosts stay. When the file is a link (a
+# dotfiles folder), the token is in the file it points to: that one is cleaned, and the link stays.
+remove_old_credentials_line() {
     local old_line='^https://(x-access-token:[^@/]*|[^:@/]+:x-oauth-basic)@github\.com/?$'
-    if [ -f ~/.git-credentials ] && grep -qE "$old_line" ~/.git-credentials; then
-        tmp=$(mktemp "$HOME/.git-credentials.XXXXXX") || return 1
-        grep -vE "$old_line" ~/.git-credentials > "$tmp"
-        case $? in
-            0) mv -f "$tmp" ~/.git-credentials ;;
-            1) rm -f "$tmp" ~/.git-credentials ;; # no other line in it
-            *) rm -f "$tmp" ; return 1 ;;
-        esac
-    fi
+    local file="$HOME/.git-credentials"
+    local target tmp
+    [ -f "$file" ] && grep -qE "$old_line" "$file" || return 0
+    target=$(readlink -f "$file") || return 1
+    tmp=$(mktemp "$target.XXXXXX") || return 1
+    grep -vE "$old_line" "$file" > "$tmp"
+    case $? in
+        0) mv -f "$tmp" "$target" ;;
+        1) # no other line in it
+            if [ -L "$file" ]; then mv -f "$tmp" "$target"; else rm -f "$tmp" "$file"; fi
+            ;;
+        *)
+            rm -f "$tmp"
+            return 1
+            ;;
+    esac
 }
 
 # Function to setup Git authentication with a token
@@ -141,8 +158,8 @@ setup_git_auth_with_token() {
     
     echo "Setting up Git authentication with $source..."
     
-    # Clean the token by removing any newlines or whitespace
-    local clean_token=$(echo "$token" | tr -d '[:space:]')
+    # Clean the token by removing any newlines or whitespace, and the quotes an env file may leave around it
+    local clean_token=$(echo "$token" | tr -d "[:space:]\"'")
     
     # Export the token for use by child processes (like Claude's git commands)
     export GITHUB_TOKEN="$clean_token"
@@ -150,6 +167,7 @@ setup_git_auth_with_token() {
     # An App installation token and a personal access token log in the same way: as the password of x-access-token
     if configure_git_credential "$clean_token"; then
         echo "Git authentication configured successfully with $source"
+        remove_old_credentials_line || echo "Warning: the old token could not be removed from ~/.git-credentials"
     else
         echo "Warning: Git could not be configured with $source; it keeps the login it had, if any."
     fi

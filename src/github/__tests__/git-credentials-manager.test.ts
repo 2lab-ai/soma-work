@@ -9,10 +9,11 @@
  *   H3  migration: the old rewrite and the token as username go, the person's own values stay
  *   H4  a refresh changes the token file only, atomically; git that runs across it cannot bring the old token back,
  *       and a rejected login does not lose the entry
- *   H5  a step that fails leaves a git that still logs in the way it did
+ *   H5  a step that fails leaves a git that still logs in the way it did, and does not hold up gh's token
  *   H6  no other helper answers for github.com, or is handed the token; other hosts keep theirs
  *   H7  a shell that cannot read the token file (the sandbox of a deployment older than it) gets the token of its own
  *       GH_CONFIG_DIR — the bot's, never a person's gh login
+ *   H8  two first refreshes at once: what the other one already removed is done, not an error
  */
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -21,13 +22,23 @@ import https from 'node:https';
 import net, { type AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { promisify } from 'node:util';
+import { inspect, promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { credentialPaths, protectedWriteDenyRules } from '../../sandbox/admin-sandbox-profile';
+import {
+  credentialPaths,
+  homeCredentialReadDenyRules,
+  nodeCredentialPaths,
+  protectedWriteDenyRules,
+} from '../../sandbox/admin-sandbox-profile';
 import { HOME_TOOLCHAINS } from '../../sandbox/tenant-read-boundary';
 import { checkSensitivePath } from '../../sensitive-path-filter';
-import { clearAgentGhConfigDir, writeGhHostsFile } from '../agent-gh-config';
-import { GIT_CREDENTIAL_HELPER, GIT_TOKEN_FILE, GitCredentialsManager } from '../git-credentials-manager';
+import { clearAgentGhConfigDir, getAgentGhConfigDir, writeGhHostsFile } from '../agent-gh-config';
+import {
+  GhHostsWriteError,
+  GIT_CREDENTIAL_HELPER,
+  GIT_TOKEN_FILE,
+  GitCredentialsManager,
+} from '../git-credentials-manager';
 
 // Every test here runs git several times; the 5 s default is too tight on a loaded runner.
 vi.setConfig({ testTimeout: 60_000 });
@@ -97,6 +108,14 @@ function recordingHelper(name: string): { value: string; log: () => string } {
     value: `!f() { echo "$1" >> ${file}; cat >> ${file}; test "$1" = get && printf 'username=${name}\\npassword=${name}-pw\\n'; true; }; f`,
     log: () => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : ''),
   };
+}
+/** Put a `git` of our own first on the PATH: `script` runs, then the real git at `$REAL` unless it exits. */
+function wrapGit(script: string): string {
+  const bin = path.join(root, 'bin');
+  const real = execFileSync('sh', ['-c', 'command -v git'], { env, encoding: 'utf8' }).trim();
+  fs.mkdirSync(bin);
+  fs.writeFileSync(path.join(bin, 'git'), `#!/bin/sh\nREAL=${real}\n${script}\nexec "$REAL" "$@"\n`, { mode: 0o755 });
+  return bin;
 }
 /** The state every host is in that ran the rewrite: both values with the token, and `~/.git-credentials`. */
 function oldState(token: string): void {
@@ -237,6 +256,56 @@ describe('GitCredentialsManager — migration', () => {
     expect(fs.existsSync(path.join(home, '.git-credentials'))).toBe(false);
   });
 
+  it.each([
+    'ghs_acme',
+    'gha_acme',
+    'gho_corp',
+    'octo_acme',
+  ])('H3 — a managed-user name with an underscore is no token: %s stays', async (name) => {
+    setGlobal(USERNAME_KEY, name);
+    await manager().updateCredentials(TOKEN);
+    expect(git('config', '--global', '--get', USERNAME_KEY)).toBe(`${name}\n`);
+    expect(login('github.com')).toEqual({ username: 'x-access-token', password: TOKEN });
+  });
+
+  it.each([
+    'ghp_TESTTOKEN0000000000000000000000000001',
+    'gho_TESTTOKEN0000000000000000000000000001',
+    'ghs_123456_eyJhbGciOiJ.eyJpc3MiOiJ-x_y.c2lnbmF0dXJl',
+    'github_pat_11TESTTOKEN0000000000_TESTTESTTESTTESTTESTTEST',
+    `v1.${'0a1b'.repeat(10)}`,
+    '0a1b'.repeat(10),
+  ])('H3 — a token of any form as the username goes: %s', async (token) => {
+    setGlobal(USERNAME_KEY, token);
+    await manager().updateCredentials(TOKEN);
+    expect(globalConfig()).not.toContain(token);
+  });
+
+  it('H3 — ~/.git-credentials as a link: the token leaves the file it points to, and the link stays', async () => {
+    const dotfiles = path.join(root, 'dotfiles');
+    fs.mkdirSync(dotfiles, { mode: 0o755 });
+    const target = path.join(dotfiles, 'git-credentials');
+    const link = path.join(home, '.git-credentials');
+    fs.symlinkSync(target, link);
+    const bots = `https://x-access-token:${TOKEN}@github.com\n`;
+    for (const [before, after] of [
+      [bots, ''],
+      [`${bots}https://someone:pw@git.example.com\n`, 'https://someone:pw@git.example.com\n'],
+    ]) {
+      fs.writeFileSync(target, before);
+      await manager().updateCredentials(NEXT);
+      expect(fs.readFileSync(target, 'utf8')).toBe(after);
+      expect(fs.readlinkSync(link)).toBe(target);
+    }
+    // The person's folder keeps its mode.
+    expect(fs.statSync(dotfiles).mode & 0o777).toBe(0o755);
+    // A link to nothing is left as it is.
+    fs.rmSync(target);
+    await manager().updateCredentials(NEXT);
+    expect(fs.readlinkSync(link)).toBe(target);
+    expect(fs.existsSync(target)).toBe(false);
+  });
+
   it('H3 — a username that is not a token is the person’s, and the ssh rewrite of all of github.com too', async () => {
     setGlobal(USERNAME_KEY, 'octocat');
     setGlobal('url.git@github.com:.insteadOf', 'https://github.com/');
@@ -369,6 +438,42 @@ describe('GitCredentialsManager — a step that fails', () => {
     expect(login('git.example.com')).toEqual({ username: 'person', password: 'person-pw' });
   });
 
+  it('H5 — a configuration that cannot be written does not stop gh’s token, and is still reported', async () => {
+    oldState(TOKEN);
+    fs.writeFileSync(path.join(home, '.gitconfig.lock'), '');
+    const ghDir = path.join(root, 'gh');
+    const withGh = new GitCredentialsManager(ghDir, { home, env });
+    await expect(withGh.updateCredentials(NEXT)).rejects.toThrow(/lock/);
+    expect(fs.readFileSync(path.join(ghDir, 'hosts.yml'), 'utf8')).toContain(`oauth_token: ${NEXT}\n`);
+    expect(getAgentGhConfigDir()).toBe(ghDir);
+    expect(process.env.GITHUB_TOKEN).toBe(NEXT);
+
+    // Both fail: the caller that takes a failed hosts.yml lightly must still hear about git.
+    fs.rmSync(ghDir, { recursive: true });
+    fs.writeFileSync(ghDir, 'not a dir');
+    const error = await withGh.updateCredentials(NEXT).catch((e: Error) => e);
+    expect(error).not.toBeInstanceOf(GhHostsWriteError);
+    expect((error as Error).message).toMatch(/lock/);
+    expect(getAgentGhConfigDir()).toBeUndefined();
+
+    // Only hosts.yml fails: git is set up, and the failure is told apart.
+    fs.rmSync(path.join(home, '.gitconfig.lock'));
+    await expect(withGh.updateCredentials(NEXT)).rejects.toBeInstanceOf(GhHostsWriteError);
+    expect(globalConfig()).not.toContain('ghs_');
+    expect(login('github.com').password).toBe(NEXT);
+  });
+
+  it('a git that cannot be started: the error holds no argument', async () => {
+    oldState(TOKEN);
+    // This git is gone once the old rewrites are read, so the command that names one of them cannot start.
+    env.PATH = wrapGit('case "$*" in *--get-regexp*url*) /bin/rm "$0" ;; esac');
+    const error = await manager()
+      .updateCredentials(NEXT)
+      .catch((e: Error) => e);
+    expect((error as Error).message).toMatch(/could not be started.*ENOENT/);
+    expect(inspect(error, { depth: 10, showHidden: true })).not.toMatch(/ghs_/);
+  });
+
   it('an error names no token', async () => {
     oldState(TOKEN);
     env.PATH = `${path.join(root, 'bin')}:${env.PATH}`;
@@ -450,6 +555,49 @@ describe('GitCredentialsManager — agent shells', () => {
     expect(login('github.com').password).toBeUndefined();
   });
 
+  it('H7 — of a hosts.yml with several hosts only the github.com login counts, whatever the order', async () => {
+    await manager().updateCredentials(TOKEN);
+    fs.rmSync(tokenFile());
+    const dir = path.join(root, 'gh-many');
+    fs.mkdirSync(dir);
+    const answer = (yaml: string) => {
+      fs.writeFileSync(path.join(dir, 'hosts.yml'), yaml);
+      return login('github.com', { GH_CONFIG_DIR: dir }).password;
+    };
+    const bot = `github.com:\n    oauth_token: ${NEXT}\n    user: x-access-token\n    git_protocol: https\n`;
+    const other = 'git.example.com:\n    oauth_token: gho_OTHER\n    user: x-access-token\n';
+    expect(answer(bot + other)).toBe(NEXT);
+    expect(answer(other + bot)).toBe(NEXT);
+    expect(answer(other)).toBeUndefined();
+    // The person is who gh uses for github.com; the bot's name stands elsewhere.
+    const person = 'github.com:\n    oauth_token: gho_PERSON\n    user: someone\n';
+    expect(answer(person + other)).toBeUndefined();
+    expect(answer(other + person)).toBeUndefined();
+    // gh's newer layout lists every account of the host; the host's own two lines name the one in use.
+    const accounts = (user: string, token: string) =>
+      `github.com:\n    users:\n        x-access-token:\n            oauth_token: ${NEXT}\n        someone:\n` +
+      `            oauth_token: gho_PERSON\n    git_protocol: https\n    oauth_token: ${token}\n    user: ${user}\n`;
+    expect(answer(accounts('x-access-token', NEXT))).toBe(NEXT);
+    expect(answer(accounts('someone', 'gho_PERSON'))).toBeUndefined();
+  });
+
+  it('a node turn’s own helper is the only one git asks, so its sandbox can close the token file', async () => {
+    await manager().updateCredentials(TOKEN);
+    // As `packages/soma-agent/src/turn-proxy.ts` sets it.
+    const node = recordingHelper('node');
+    const extra = {
+      GIT_CONFIG_COUNT: '2',
+      GIT_CONFIG_KEY_0: 'credential.helper',
+      GIT_CONFIG_VALUE_0: '',
+      GIT_CONFIG_KEY_1: 'credential.helper',
+      GIT_CONFIG_VALUE_1: node.value,
+    };
+    expect(login('github.com', extra)).toEqual({ username: 'node', password: 'node-pw' });
+    // Neither a command nor the file tools of that turn read the file.
+    expect(nodeCredentialPaths()).toEqual(expect.arrayContaining([`~/${GIT_TOKEN_FILE}`, '~/.git-credentials']));
+    expect(homeCredentialReadDenyRules()).toContain(`Read(~/${GIT_TOKEN_FILE})`);
+  });
+
   it('the token file is treated like ~/.gitconfig: open to a sandboxed shell, writable by no session', () => {
     expect(HOME_TOOLCHAINS).toEqual(expect.arrayContaining(['.gitconfig', GIT_TOKEN_FILE]));
     expect(protectedWriteDenyRules({ roots: [], home: '/h' })).toContain(`Edit(//h/${GIT_TOKEN_FILE})`);
@@ -457,5 +605,32 @@ describe('GitCredentialsManager — agent shells', () => {
     // The person's logins stay closed: that file is not the bot's.
     expect(credentialPaths('/h')).toContain('/h/.git-credentials');
     expect(HOME_TOOLCHAINS).not.toContain('.git-credentials');
+  });
+});
+
+describe('GitCredentialsManager — two first refreshes at once', () => {
+  it('H8 — a value the other one removed first is done, not an error', async () => {
+    oldState(TOKEN);
+    // Right before each removal, the other refresh makes the same one.
+    const bin = wrapGit('case "$*" in *--unset-all*) "$REAL" "$@" ;; esac');
+    await new GitCredentialsManager(undefined, {
+      home,
+      env: { ...env, PATH: `${bin}:${env.PATH}` },
+    }).updateCredentials(NEXT);
+    expect(globalConfig()).not.toContain('ghs_');
+    expect(login('github.com').password).toBe(NEXT);
+  });
+
+  it('H8 — run against each other, they fail on nothing but git’s own lock, and end in the same state', async () => {
+    for (let round = 0; round < 5; round++) {
+      fs.rmSync(path.join(home, '.gitconfig'), { force: true });
+      oldState(TOKEN);
+      const results = await Promise.allSettled([manager().updateCredentials(NEXT), manager().updateCredentials(NEXT)]);
+      for (const r of results) if (r.status === 'rejected') expect(r.reason.message).toMatch(/could not lock/);
+      // What the scheduler does 2 minutes after a failed write.
+      await manager().updateCredentials(NEXT);
+      expect(globalConfig()).not.toContain('ghs_');
+      expect(login('github.com')).toEqual({ username: 'x-access-token', password: NEXT });
+    }
   });
 });

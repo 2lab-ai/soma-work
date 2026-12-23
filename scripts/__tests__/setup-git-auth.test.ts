@@ -111,6 +111,53 @@ describe('scripts/setup-git-auth.sh', () => {
     expect(git(['config', '--global', '--get', rewrite]).stdout).toBe('https://github.com/\n');
   });
 
+  it('quotes around the token, as an env file may leave them, are not part of it', () => {
+    for (const quoted of [`"${TOKEN}"`, `'${TOKEN}'`, ` "${TOKEN}" \n`]) {
+      expect(setup(quoted).stdout).toContain(`next:${TOKEN}\n`);
+      expect(login('github.com')).toContain(`password=${TOKEN}\n`);
+    }
+  });
+
+  it('a rewrite something else removes at the same moment is done, not a failure', () => {
+    setGlobal(`url.https://${TOKEN}:x-oauth-basic@github.com/.insteadOf`, 'https://github.com/');
+    setGlobal('url.https://x-access-token:ghs_OLD@github.com/.insteadOf', 'https://github.com/');
+    setGlobal('credential.https://github.com.username', TOKEN);
+    const bin = path.join(root, 'bin');
+    const real = spawnSync('sh', ['-c', 'command -v git'], { env, encoding: 'utf8' }).stdout.trim();
+    fs.mkdirSync(bin);
+    fs.writeFileSync(
+      path.join(bin, 'git'),
+      `#!/bin/sh\ncase "$*" in *--unset-all*) ${real} "$@" ;; esac\nexec ${real} "$@"\n`,
+      { mode: 0o755 },
+    );
+    env.PATH = `${bin}:${env.PATH}`;
+    const r = setup(NEXT);
+    expect(r.stdout).toContain('Git authentication configured successfully');
+    expect(globalConfig()).not.toMatch(/ghp_|ghs_/);
+  });
+
+  it('a managed-user name in the username stays', () => {
+    setGlobal('credential.https://github.com.username', 'ghs_acme');
+    setup(TOKEN);
+    expect(globalConfig()).toContain('credential.https://github.com.username=ghs_acme');
+  });
+
+  it('~/.git-credentials as a link: the token leaves the file it points to, and the link stays', () => {
+    const target = path.join(root, 'git-credentials');
+    const link = path.join(home, '.git-credentials');
+    fs.symlinkSync(target, link);
+    const old = `https://${TOKEN}:x-oauth-basic@github.com\n`;
+    for (const [before, after] of [
+      [old, ''],
+      [`${old}https://u:p@git.example.com\n`, 'https://u:p@git.example.com\n'],
+    ]) {
+      fs.writeFileSync(target, before);
+      expect(setup(NEXT).stdout).toContain('next:');
+      expect(fs.readFileSync(target, 'utf8')).toBe(after);
+      expect(fs.readlinkSync(link)).toBe(target);
+    }
+  });
+
   it('without a token it changes nothing', () => {
     expect(setup(undefined).stdout).toContain('No GitHub authentication configured');
     expect(fs.readdirSync(home)).toEqual([]);

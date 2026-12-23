@@ -24,15 +24,19 @@ export const GIT_TOKEN_FILE = '.soma-work-git-credential';
  * and a helper that acts on those (git's own `store`) puts back the old token when a fetch ends after a refresh, loses
  * the entry on one 401 until the next refresh, and prints a lock error in a sandbox, where the file is read-only.
  *
- * Second choice, when the file cannot be read: the bot's own `hosts.yml` in the shell's `GH_CONFIG_DIR` (never a login
- * of a person there). A deployment on this host from before the file does not open it to its sandboxes.
+ * Second choice, when the file cannot be read: the bot's own login in the `hosts.yml` of the shell's `GH_CONFIG_DIR`. A
+ * deployment on this host from before the file does not open it to its sandboxes. Of that file only the two lines
+ * directly under `github.com:` count, and only when they name the bot: a person's login, another host, or an account gh
+ * lists but does not use is no answer.
  *
  * scripts/setup-git-auth.sh writes the same value; its test compares the two.
  */
 export const GIT_CREDENTIAL_HELPER =
   `!f() { test "$1" = get || return 0; cat ~/${GIT_TOKEN_FILE} 2>/dev/null || ` +
-  `awk '/user: x-access-token/{u=1} /oauth_token: /{t=$2} ` +
-  `END{if(u&&t) print "username=x-access-token\\npassword=" t}' "$GH_CONFIG_DIR/hosts.yml" 2>/dev/null; }; f`;
+  `awk '/^[^ ]/{h=($0=="github.com:");d=0;next} ` +
+  `h{i=match($0,/[^ ]/);if(!d)d=i;if(i==d&&$1=="user:")u=$2;if(i==d&&$1=="oauth_token:")t=$2} ` +
+  `END{if(u=="x-access-token"&&t~/^[A-Za-z0-9_.-]+$/)print "username=x-access-token\\npassword=" t}' ` +
+  `"$GH_CONFIG_DIR/hosts.yml" 2>/dev/null; }; f`;
 
 const GITHUB = 'credential.https://github.com';
 /** Every key whose helpers git asks for github.com, as a git config pattern. */
@@ -40,8 +44,8 @@ const GITHUB_HELPER_KEYS = '^credential(\\.https://github\\.com/?)?\\.helper$';
 
 // What an earlier version (and setup-git-auth.sh) left in the configuration: the token as the username, and an address
 // with the token in place of https://github.com/ — every `git remote -v` printed it. Patterns valid in JavaScript and in
-// git (POSIX): a GitHub login is no token form, so a username the person set is not matched.
-const TOKEN_FORM = '^(gh[a-z]_|github_pat_|v1\\.[0-9a-f]|[0-9a-f]{40}$)';
+// git (POSIX). The length tells a token from the login of a managed user, which can start the same way (`ghs_acme`).
+const TOKEN_FORM = '^(gh[oprsu]_[A-Za-z0-9._-]{20,}|github_pat_[A-Za-z0-9_]{20,}|v1\\.[0-9a-f]{40}|[0-9a-f]{40})$';
 const OLD_LOGIN = '(x-access-token:[^@/]*|[^:@/]+:x-oauth-basic)@github\\.com';
 const OLD_REWRITE_KEY = new RegExp(`^url\\.https://${OLD_LOGIN}/\\.insteadof$`);
 const OLD_CREDENTIALS_LINE = new RegExp(`^https://${OLD_LOGIN}/?$`);
@@ -91,8 +95,11 @@ export class GitCredentialsManager {
   /**
    * Hand git, the env and the agents' gh a new token. A refresh writes the token file and nothing else of git's. The
    * first one on a host also sets up the configuration, in an order where each step leaves a git that logs in: the
-   * file, then the helper (git still uses the login in the old address), then the old username and address go. A step
-   * that fails throws, and the scheduler comes back for the rest.
+   * file, then the helper (git still uses the login in the old address), then the old username and address go.
+   *
+   * The configuration comes last, because it is what another program can block (a stale `.gitconfig.lock`) and the
+   * token itself does not need it. A part that fails does not stop the others from getting the token; it is thrown at
+   * the end, and the scheduler comes back for the rest.
    */
   async updateCredentials(token: string): Promise<void> {
     try {
@@ -100,17 +107,26 @@ export class GitCredentialsManager {
       // Written into git's answer format, one line per value.
       if (!/^[A-Za-z0-9_.-]+$/.test(cleanToken)) throw new Error('refusing to write a malformed GitHub token');
 
-      // Renamed into place: a git that is reading the file has the whole old answer or the whole new one.
-      atomicWriteFile(path.join(this.home, GIT_TOKEN_FILE), `username=x-access-token\npassword=${cleanToken}\n`);
+      let fileError: unknown;
+      try {
+        // Renamed into place: a git that is reading the file has the whole old answer or the whole new one.
+        atomicWriteFile(path.join(this.home, GIT_TOKEN_FILE), `username=x-access-token\npassword=${cleanToken}\n`);
+      } catch (error) {
+        fileError = error;
+      }
+
+      // Update environment variable for immediate use
+      process.env.GITHUB_TOKEN = cleanToken;
+      const ghError = await this.updateGhHosts(cleanToken);
+
+      // Without the file the helper has no answer: the old configuration stays as it is.
+      if (fileError) throw fileError;
       await this.useHelper();
       await this.removeOldUsername();
       await this.removeOldRewrites();
       this.removeOldCredentialsLine();
-
-      // Update environment variable for immediate use
-      process.env.GITHUB_TOKEN = cleanToken;
-
-      await this.updateGhHosts(cleanToken);
+      // Last: a caller may take this one lightly, so it must mean that git is set up.
+      if (ghError) throw ghError;
 
       logger.debug('Git credentials updated successfully with refreshed GitHub App token');
     } catch (error) {
@@ -122,15 +138,19 @@ export class GitCredentialsManager {
   /**
    * gh's credential for agent shells (#834): re-read by gh on every call, so it outlives the turn's env copy. A failed
    * write stops serving the dir — gh must not keep reading a token that will expire; new turns fall back to the token
-   * just put in the env — and is thrown as {@link GhHostsWriteError}, so the refresh scheduler retries the write.
+   * just put in the env — and is returned as {@link GhHostsWriteError}, for the caller to throw once git has its token,
+   * so the refresh scheduler retries the write.
    */
-  private async updateGhHosts(token: string): Promise<void> {
-    if (!this.ghConfigDir) return;
+  private async updateGhHosts(token: string): Promise<GhHostsWriteError | undefined> {
+    if (!this.ghConfigDir) return undefined;
     try {
       await writeAgentGhHosts(this.ghConfigDir, token);
+      return undefined;
     } catch (error) {
       clearAgentGhConfigDir();
-      throw new GhHostsWriteError(error);
+      const failure = new GhHostsWriteError(error);
+      logger.warn(failure.message);
+      return failure;
     }
   }
 
@@ -160,20 +180,33 @@ export class GitCredentialsManager {
   private async removeOldUsername(): Promise<void> {
     const set = await this.configEntries('^credential\\.https://github\\.com\\.username$');
     if (!set.some(({ value }) => value !== undefined && new RegExp(TOKEN_FORM).test(value))) return;
-    await this.git(['config', '--global', '--unset-all', `${GITHUB}.username`, TOKEN_FORM]);
+    await this.unset(`${GITHUB}.username`, TOKEN_FORM);
   }
 
   /** The person's own rewrites (ssh, other hosts, other addresses) are not of this form and stay. */
   private async removeOldRewrites(): Promise<void> {
     for (const { key, value } of await this.configEntries('^url\\.https://.*@github\\.com/\\.insteadof$')) {
       if (value !== 'https://github.com/' || !OLD_REWRITE_KEY.test(key)) continue;
-      await this.git(['config', '--global', '--unset-all', key, '^https://github\\.com/$']);
+      await this.unset(key, '^https://github\\.com/$');
+    }
+  }
+
+  /**
+   * Remove the values of `key` that match. Exit code 5, nothing to remove, is done too: another deployment of this user
+   * can take the same value out between our read and our write.
+   */
+  private async unset(key: string, values: string): Promise<void> {
+    try {
+      await this.git(['config', '--global', '--unset-all', key, values]);
+    } catch (error) {
+      if (!(error instanceof GitExitError && error.code === 5)) throw error;
     }
   }
 
   /**
    * Take the token an earlier version wrote out of `~/.git-credentials`. Nothing reads that line any more, so a file
-   * that cannot be changed does not hold up the refresh.
+   * that cannot be changed does not hold up the refresh. When it is a link (a dotfiles folder), the token is in the file
+   * it points to: that one is cleaned, and the link stays.
    */
   private removeOldCredentialsLine(): void {
     const file = path.join(this.home, '.git-credentials');
@@ -182,7 +215,7 @@ export class GitCredentialsManager {
       const lines = fs.readFileSync(file, 'utf8').split('\n');
       const kept = lines.filter((line) => !OLD_CREDENTIALS_LINE.test(line));
       if (kept.length === lines.length) return;
-      if (kept.every((line) => line === '')) fs.rmSync(file);
+      if (kept.every((line) => line === '') && !fs.lstatSync(file).isSymbolicLink()) fs.rmSync(file);
       else atomicWriteFile(fs.realpathSync(file), kept.join('\n'), { tightenExistingDir: false });
     } catch (error) {
       logger.warn('An old GitHub token could not be taken out of ~/.git-credentials', {
@@ -217,21 +250,23 @@ export class GitCredentialsManager {
       let stdout = '';
       let stderr = '';
 
-      git.stdout.on('data', (data) => {
+      // Node's own error lists the arguments (`spawnargs`), and one of them can be a key with a token in it. First of the
+      // listeners: a git that could not be started has no streams to listen to.
+      git.on('error', (error: NodeJS.ErrnoException) => {
+        reject(new Error(`git could not be started (${error.code ?? error.name})`));
+      });
+
+      git.stdout?.on('data', (data) => {
         stdout += data.toString();
       });
 
-      git.stderr.on('data', (data) => {
+      git.stderr?.on('data', (data) => {
         stderr += data.toString();
       });
 
       git.on('close', (code) => {
         if (code === 0) resolve(stdout);
         else reject(new GitExitError(code, stderr));
-      });
-
-      git.on('error', (error) => {
-        reject(error);
       });
     });
   }

@@ -81,9 +81,13 @@ password={ghs_token}
 사람이 넣은 값(다른 호스트의 헬퍼와 로그인, ssh·다른 주소의 `insteadOf`)은 그대로 둔다. 예전 방식이 남긴 토큰 든
 `url.*.insteadOf` · `credential.https://github.com.username` · `~/.git-credentials`의 봇 줄은 다음 갱신 때 지운다.
 
+헬퍼는 주소에 적힌 이름을 가리지 않는다. 봇이 도는 호스트의 그 계정에서는 `https://<이름>@github.com/…`으로 받은 클론도 봇으로
+로그인한다. 사람이 자기 이름으로 올려야 하면 ssh 주소(`git@github.com:…`)를 쓴다.
+
 ### 누가 읽을 수 있나
 - 이 파일이 닿는 범위는 `~/.gitconfig`와 같다: 샌드박스 셸은 읽는다(그래야 push한다), 파일 도구(Read·Grep)는 못 읽고, 어떤
   세션도 쓰지 못한다.
+- 원격 노드에서 도는 턴은 못 읽는다. 노드가 봇도 돌리는 호스트일 수 있는데, 노드 턴의 git에는 자기 헬퍼가 따로 있다.
 - `~/.git-credentials`는 모든 샌드박스에서 닫혀 있다 — 사람의 다른 로그인이 있을 수 있다. 그래서 토큰을 거기에 두지 않는다.
 
 ### 용도
@@ -151,7 +155,7 @@ GitHub App 권한 제한으로 workflow 파일을 올리지 못했습니다.
 
 ### 사람: 자기 터미널이나 GitHub Web UI
 
-- 터미널: 브랜치를 받아 파일을 넣고 평소처럼 `git push origin {branch-name}` (로그인한 토큰에 `workflow` scope 필요)
+- 터미널: 브랜치를 받아 파일을 넣고 평소처럼 `git push origin {branch-name}` (로그인한 토큰에 `workflow` scope 필요). 봇이 도는 호스트의 그 계정이 아닌 자기 컴퓨터에서 한다 — 거기서는 https push가 봇으로 로그인한다(위 §3)
 - Web UI: 그 브랜치에서 파일을 직접 만들거나 고친다
 
 ---
