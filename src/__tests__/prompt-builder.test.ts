@@ -679,6 +679,8 @@ describe('PromptBuilder', () => {
       expect(prompt!.length).toBeGreaterThan(0);
       expect(prompt).toContain('plan-to-work');
       expect(prompt).toContain('zworkflow:zwork');
+      // Under autoz the interactive gates are off, not the review and the merge that replace them.
+      expect(prompt).toMatch(/the review of the final diff \(Rule 8\), then approve and merge \(Rule 5\)/);
     });
 
     it('should load z-epic-update workflow prompt (#695)', () => {

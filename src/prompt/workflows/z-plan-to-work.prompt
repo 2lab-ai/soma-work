@@ -22,7 +22,8 @@ at the top of this prompt and parsed its typed metadata into
    NOT extract these, so read them yourself:
    - `## Pipeline Mode` — if `autoz`, suppress every interactive gate for the
      rest of this session per `zworkflow:autoz` Rule 4 (no approve question; zcheck
-     returns READY without prompting).
+     returns READY without prompting). What takes their place is this session's work
+     too: the review of the final diff (Rule 8), then approve and merge (Rule 5).
    - `## Analysis Artifact` / `## Analysis Summary` / `## RED Mapping` — hand
      them to `zworkflow:zwork`: reuse+extend the carried RED tests, link the
      artifact in the PR body.

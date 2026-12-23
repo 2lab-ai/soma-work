@@ -48,7 +48,7 @@ const WORKFLOW_BUDGET: Record<string, number> = {
   'pr-fix-and-update': 14_800,
   'pr-review': 22_500,
   'z-epic-update': 7_600,
-  'z-plan-to-work': 8_100,
+  'z-plan-to-work': 8_500, // autoz: the review, approval and merge that replace the suppressed gates
 };
 
 /** Prompts sent whole on their own call: the dispatch classifier, goal evaluation, the restart resume turn. */
