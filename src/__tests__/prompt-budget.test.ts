@@ -45,8 +45,9 @@ const WORKFLOW_BUDGET: Record<string, number> = {
   'jira-planning': 8_700,
   onboarding: 13_100,
   'pr-docs-confluence': 11_300,
-  'pr-fix-and-update': 14_800,
-  'pr-review': 22_500,
+  // The two hand each other the round and its results, and pr-review says when the laps between them end.
+  'pr-fix-and-update': 16_000,
+  'pr-review': 24_500,
   'z-epic-update': 7_600,
   'z-plan-to-work': 8_500, // autoz: the review, approval and merge that replace the suppressed gates
 };

@@ -13,7 +13,7 @@ Who decides follows the `zworkflow:decision-gate` skill.
 - **You decide**: a fix that can be undone, as a code change on the PR branch can, whatever its size. Choose it, do it and write it down. No vote and no reviewer per fix: the whole PR is reviewed once, right after this workflow.
 - **The user decides**: a choice on that skill's Core Rule list, or an intent that the PR, the code and the conversation leave open → Confirm fix approach via `zworkflow:UIAskUserQuestion`
 - **Followup issue**: Create a Jira issue when the item is outside the PR scope
-- **Deferred**: Not fixing now per the user's decision (will be reassessed in the next review)
+- **Deferred**: Not fixing now per the user's decision. Write `Deferred by the user: <reason>` on the conversation and resolve it (no conversation → a comment on the PR). The next review leaves it out of its verdict and names it.
 
 ## Success Criteria
 
@@ -33,7 +33,8 @@ Who decides follows the `zworkflow:decision-gate` skill.
 
 4. If the `prompt` field contains a "## Selected Implementation Approach" section:
    - Every item listed there is already decided, by the user or by the review session. Fix it according to the approach in the table; do not run the Decision Gate or send `zworkflow:UIAskUserQuestion` for it again.
-   - An item can be listed without a conversation on the PR, such as a failed CI check. Fix it too.
+   - An item can be listed without a conversation on the PR, such as a failed CI check or a general finding. Fix it too.
+   - The prompt also names the fix round. Without one, this is round 1.
 
 ## Work Process
 
@@ -63,7 +64,7 @@ Follow `zworkflow:decision-gate` §Decision Algorithm for each item that is not 
 
 ### 5. Fix What Is Decided
 
-Do not wait for the user's answers with this:
+Do not wait for the user's answers with this. An item that waits for an answer is not touched until the answer is there: neither its code nor its conversation.
 - Process in order of highest priority first
 - For each item: open the file, fix the relevant lines, update related tests (if needed)
 
@@ -74,6 +75,8 @@ Ask all of it **at once**, in one `user_choice_group`, in the shape that skill d
 - The choices are concrete ways to fix it in this PR: the recommended one first, then 2–3 alternatives. "Fix/Defer/Skip" is forbidden: it does not say how.
 
 ### 7. Apply the User's Decisions and Commit
+
+With the answers there, fix those items as in step 5. Then commit everything:
 
 ```bash
 git add .
@@ -129,13 +132,13 @@ Automatically update the session links (not displayed to the user):
 ```
 If a Jira issue is associated, include `"jira": "URL"` as well.
 
-Then return to `pr-review` yourself: call `mcp__model-command__run` with `CONTINUE_SESSION`. This resets the session, so it is the last step.
+Then return to `pr-review` yourself: call `mcp__model-command__run` with `CONTINUE_SESSION`. This resets the session, so it is the last step, and the prompt carries what the review needs to know: the round, and for every item one result, `fixed in <commit>`, `answered: <why the code is right>`, `deferred by the user: <reason>` or `not fixed: <reason>`.
 
 ```json
 {
   "commandId": "CONTINUE_SESSION",
   "params": {
-    "prompt": "new <PR_URL>\n\nRe-review after a fix round.",
+    "prompt": "new <PR_URL>\n\nRe-review after fix round 1\n\n## Fix Results\n| # | Item | Result |\n|---|------|--------|\n| 1 | [P1] Issue title | fixed in <commit> |",
     "resetSession": true,
     "dispatchText": "<PR_URL>",
     "forceWorkflow": "pr-review"
@@ -181,9 +184,7 @@ Fixed here: N items, User decisions: M items, Deferred: K items
 
 ## Recursion Rule After Fix Completion
 
-After completing the fix and returning to `pr-review`, if the review process determines a new fix is needed, it calls `CONTINUE_SESSION` again to re-enter `pr-fix-and-update`, with the prompt `new fix <PR_URL>` and the approaches it has chosen.
-
-In other words, the flow can repeat as `pr-review -> pr-fix-and-update -> pr-review`.
+The flow can repeat as `pr-review -> pr-fix-and-update -> pr-review`: a review that finds something new to fix calls this workflow again with `new fix <PR_URL>`. It stops and asks the user when a round changed nothing about an item, and after 3 rounds.
 
 ## Next Steps
 

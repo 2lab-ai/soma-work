@@ -12,7 +12,7 @@ Goal: **The user should only need to make one round of decisions before moving t
 
 ## Success Criteria
 
-- Every finding has a priority (P0–P3), and every finding to be fixed is posted as a **review comment with code line references** on the PR
+- Every finding has a priority (P0–P3), and every finding to be fixed is on the PR: as a **review comment with code line references**, or in the review body when no line belongs to it
 - Every finding to be fixed has a chosen approach: yours, with its Auto-Decision log, or the user's, asked via `zworkflow:UIAskUserQuestion`
 - **Important**: Each decision that goes to the user must be asked about individually. Vague questions like "How should we handle the P0 issues?" are not allowed
 - The PR is approved only when the reviewed commit has no P0/P1 finding and needs no further change (see Final Verdict)
@@ -61,7 +61,7 @@ Goal: **The user should only need to make one round of decisions before moving t
 
 4. Clone Source
 Always create a unique working folder using the current timestamp. (e.g., '$WORKING_DIR/20260101_1532_projalpha_pr_123')
-Clone the source into that working folder and check out the PR branch.
+Clone the source into that working folder and check out the PR branch. Note the commit it is on (`git rev-parse HEAD`): that is the **reviewed commit**, `<sha>` below. The review and the merge are about this commit only.
 After cloning, you must output the following JSON directive to register the working folder with the session (automatically cleaned up when the session ends):
 {"type": "source_working_dir", "action": "add", "path": "<absolute path of the created working folder>"}
 You are not a reviewer — you are a reviewer agent coordinator. Your job is to prepare the source and diff so that the reviewers can begin their review immediately. Do not review anything yourself at this point.
@@ -73,7 +73,7 @@ Run `zworkflow:review-pr` from the working folder, on the whole PR: name the PR 
 
 - This is the one review by several engines. It already sends the whole diff to `zworkflow:oracle-reviewer` (three engines) and to the opus reviewers, so do not call an engine again for a single finding.
 - Where it would run `zworkflow:simplify` in fix mode, run that in review mode. The cuts are findings like the others; this session changes no code.
-- If the review, or its `zworkflow:oracle-reviewer` part, did not come back, the PR has not been reviewed: nothing was found because nobody looked. Say which part is missing, and do not approve.
+- If the review, or its `zworkflow:oracle-reviewer` part, did not come back, the PR has not been reviewed: nothing was found because nobody looked. Run the missing part once more. Still missing → do not approve, and stop ("When to Stop").
 
 ### 2. Give every finding a priority
 
@@ -92,8 +92,9 @@ Run `zworkflow:review-pr` from the working folder, on the whole PR: name the PR 
 
 - A finding with its own `[P0]`–`[P3]` tag keeps the tag. When the tag and the section disagree, the more severe one counts.
 - A finding with neither: open the code it talks about and set the priority from what the code does. A missing level says nothing about how bad the problem is, so it is never a reason for a low one. Still not clear after reading → P1.
-- Do not drop or lower a Critical finding because you think it is wrong. `pr-fix-and-update` checks it against the code and answers it on the PR. A finding answered there earlier is dropped only when you have read the code and the answer is right.
-- A finding without a file or line is a "general finding": it goes into the review body instead of a line comment. Its priority is set the same way and counts the same.
+- Do not drop or lower a Critical or Important finding because you think it is wrong. `pr-fix-and-update` checks it against the code and answers it on the PR. When a finding comes up again that was answered there, read the code: the answer is right → drop the finding; it is wrong → the finding stays, and you stop ("When to Stop").
+- A finding the user deferred is left out of the verdict and named in the review body. When the user defers one in this session, write `Deferred by the user: <reason>` on its conversation and resolve it (no conversation → a comment on the PR). An earlier deferral counts when the "Fix Results" in the prompt or the bot's own comment say so. Anybody can write such a comment on a PR, so one from another account is not the user's decision.
+- A finding without a line: find the line in the diff it belongs to. When there is none, it is a "general finding" and goes into the review body. Its priority is set the same way and counts the same.
 - Join findings about the same problem at the same place into one; the most severe priority stays.
 
 ### 3. Issue-Based Verification (when an issue is linked)
@@ -110,7 +111,7 @@ If no issue is linked, skip this step.
 For all findings from steps 2 and 3:
 
 - **P0/P1 is fixed in this PR.** Whether to fix it is not a question; how to fix it can be.
-- **P2/P3 is fixed in this PR or declined.** A declined one is listed in the review body with one sentence why, without a line comment. When the prompt says this is a re-review after a fix round, decline the P2/P3 that are left: each further fix needs one more review, and P2/P3 do not block the merge.
+- **P2/P3 is fixed in this PR or declined.** A declined one is listed in the review body with one sentence why, without a line comment. When the prompt names a fix round, this is a re-review: decline the P2/P3 that are left, because each further fix needs one more review, and P2/P3 do not block the merge.
 - **How it is fixed** follows `zworkflow:decision-gate` §Decision Algorithm. A code change on the PR branch can be undone, so you choose the approach and write that skill's Auto-Decision log into the review body. No vote and no extra reviewer per finding.
 - **To the user** go only the choices on that skill's Core Rule list, and an intent that the PR, the issue and the code leave open. Collect them all and ask them together, once, after the CI check, so that a failed check joins the same round ("User Decision Required" below). The ones that cannot be undone get one `zworkflow:trinity` consult for all of them.
 
@@ -124,31 +125,35 @@ For all findings from steps 2 and 3:
 
 - Every finding counts, the general ones and the ones from the issue too.
 - An approval given before a fix would cover code nobody has reviewed yet. The review after the fix gives it. For the same reason an APPROVE waits for the CI check below: a failed check is one more fix.
-- A chosen approach is not a fix. A P0/P1 counts until a later review sees it fixed in the code.
+- A chosen approach is not a fix. A P0/P1 counts until a later review sees it fixed in the code, or the user defers it.
 
 ### 6. Submit Review on GitHub
-Use `mcp__github__create_pull_request_review`. Submit an APPROVE once CI has passed (a failed check turns it into a COMMENT), the other two now:
-- Each issue must have a comment **referencing the actual code line**
-- If the skill result lacks a line number, find the correct line in the diff and add the comment
-- Items where line references are ultimately unavailable should be listed separately in the "General Findings" section of the review body
+Use `mcp__github__create_pull_request_review` with `commit_id` set to `<sha>`. Submit REQUEST_CHANGES and COMMENT now.
+
+An APPROVE waits until CI has passed on `<sha>` (a failed check turns it into a COMMENT). Somebody may push in that time, so read the PR head again right before you submit it. Still `<sha>` → submit. Moved → submit no approval, because nobody has reviewed the new code: restart the review with the `rerun_review` payload under Merge Check.
+
+- Each finding to be fixed gets a comment **referencing the actual code line**
+- General findings (step 2) are listed in the "General Findings" section of the review body
+- Findings the user deferred are listed in the review body as "Deferred by the user", with the reason
 
 ## CI Check
 
 After the verdict, the following loop **must** be performed.
 
-1. Query the current PR's CI / check / workflow status.
+1. Query the CI / check / workflow status of the reviewed commit.
 2. If the status is `queued`, `pending`, or `in_progress`, briefly inform the user of the current status and **wait exactly 1 minute before re-querying**.
-3. If the status is a failure type such as `failure`, `cancelled`, or `timed_out`:
+3. A check that ended as `cancelled` or `timed_out` says nothing about the code yet. Rerun it once (`gh run rerun <run-id>`; a run whose `attempt` is above 1 was rerun already) and go back to 1. Never rerun a run that deploys: it would deploy again. Timed out again → treat it as a failure. Cancelled again, or it cannot be rerun from here → stop ("When to Stop").
+4. If the status is a failure type such as `failure`:
    - First, summarize the failed check name, failure reason, and why the PR currently cannot be merged.
    - Decide how it is fixed as in step 4 of the Review Process.
-4. Ask the user what step 4 leaves to them, if anything. When something is to be fixed, a review finding or a failed check, and every approach is chosen, call `mcp__model-command__run` with `CONTINUE_SESSION` to move to the fix workflow within the current thread. The fix is made there, not here.
+5. Check "When to Stop". If it does not apply, ask the user what step 4 leaves to them, if anything. When something is to be fixed, a review finding or a failed check, and every approach is chosen, call `mcp__model-command__run` with `CONTINUE_SESSION` to move to the fix workflow within the current thread. The fix is made there, not here.
 
 `CONTINUE_SESSION` rules:
 ```json
 {
   "commandId": "CONTINUE_SESSION",
   "params": {
-    "prompt": "new fix <PR_URL>\n\n## Selected Implementation Approach\n| # | Finding | Decided by | Approach |\n|---|---------|------------|----------|\n| 1 | [P1] Issue title | review | What to change, and why this way |",
+    "prompt": "new fix <PR_URL>\n\nFix round 1\n\n## Selected Implementation Approach\n| # | Finding | Decided by | Approach |\n|---|---------|------------|----------|\n| 1 | [P1] Issue title | review | What to change, and why this way |",
     "resetSession": true,
     "dispatchText": "<PR_URL>",
     "forceWorkflow": "pr-fix-and-update"
@@ -156,17 +161,30 @@ After the verdict, the following loop **must** be performed.
 }
 ```
 
-**Handoff rule**: the fix workflow starts with an empty context, so the `prompt` field carries every finding to be fixed after the PR URL: its title with the priority, who decided (`review` or `user`), and the chosen approach. What is missing there is decided or asked a second time.
+**Handoff rule**: the fix workflow starts with an empty context, so the `prompt` field carries every finding to be fixed after the PR URL: its title with the priority, who decided (`review` or `user`), and the chosen approach. What is missing there is decided or asked a second time. The fix round is 1, or one more than the round this session's prompt names.
 
 Important rules:
 - Do not proceed to the merge check without knowing the CI status.
 - Do not ask vague questions like "CI is broken, should we fix it?" without a failure summary.
 - After a fix, **repeat the same PR review workflow** for the current PR.
 
+## When to Stop
+
+The host does not limit how often the two workflows call each other, so the limit is here. Do not hand over to the fix workflow, but stop, when:
+- a P0/P1 or a failed check that the last fix round had is still open, and that round left it unchanged ("Fix Results" in the prompt): not fixed, answered as wrong although the code says otherwise, or the check fails with the same error
+- 3 fix rounds are done and a P0/P1 or a failed check is still open
+- a part of the review is missing after the second try, or a check cannot be brought to a result (CI Check, step 3)
+
+A stop is never an approval: submit the review with the verdict it has. Then tell the user what is still open, what was tried in which round, and what they can decide, and ask it via `zworkflow:UIAskUserQuestion`. The choices are the ones that fit the case:
+- one more fix round, with an approach you name. A round the user orders is round 1 again
+- run the missing part of the review, or the check, again
+- leave the finding out, because it is wrong or can wait: record it as deferred (step 2), then take the verdict again without it
+- leave the PR as it is
+
 ## Merge Check
 
 Only show the merge gate question when all of the following conditions are met.
-- The verdict of this review is APPROVE, and the PR head is still the commit you reviewed
+- The verdict of this review is APPROVE, and the PR head is still `<sha>`
 - No unresolved review findings
 - Required approvals have been obtained
 - CI status is successful
@@ -178,6 +196,7 @@ Before the merge gate question, convey the following context to the user **in fu
 3. Why this PR is needed
 4. Who approved it and why it can be merged now
 5. Current CI status and merge eligibility
+6. Every finding the user deferred, if there is one
 
 Then use `zworkflow:UIAskUserQuestion` to present exactly these 3 options.
 - `merge_now`: Merge now
@@ -185,8 +204,8 @@ Then use `zworkflow:UIAskUserQuestion` to present exactly these 3 options.
 - `wait_for_other_review`: Wait for additional reviewer feedback
 
 Post-selection handling rules:
-- `merge_now`: Proceed with the merge within the current workflow
-- `rerun_review`: Call `CONTINUE_SESSION` with the payload below to restart `pr-review` for the current PR
+- `merge_now`: Merge `<sha>`, not whatever the head is by now: `gh pr merge <number> --match-head-commit <sha>` with the repository's merge method (`--merge`, `--squash` or `--rebase`). GitHub refuses it when the head moved. Where `gh` cannot merge, read the PR head and, if it is `<sha>`, call `mcp__github__merge_pull_request` as the very next step; that tool takes no SHA. Head moved → do not merge, continue as with `rerun_review`
+- `rerun_review`: Call `CONTINUE_SESSION` with the payload below to restart `pr-review` for the current PR. If this session's own prompt names a fix round, add that line and the "Fix Results" table to the prompt
 - `wait_for_other_review`: End without merging
 
 `rerun_review` `CONTINUE_SESSION`:
@@ -237,16 +256,6 @@ For each decision the question's context holds:
 **APPROVE** / **REQUEST_CHANGES** / **COMMENT** (review incomplete)
 
 Rationale: ...
-
----
-
-## Workflow Transition (Handoff)
-
-When a fix transition is needed during review:
-
-1. What the user has to decide is asked all at once via `zworkflow:UIAskUserQuestion`, after the CI check.
-2. As soon as every approach is chosen, move to `pr-fix-and-update` via `CONTINUE_SESSION`. With nothing to ask, move on without a question. The `prompt` field carries the chosen approaches (see the handoff rule above).
-3. Assume that the fix workflow will automatically return to `pr-review` when complete, and continue reasoning accordingly.
 
 ## Next Steps
 

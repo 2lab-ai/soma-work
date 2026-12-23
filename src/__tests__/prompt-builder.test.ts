@@ -95,6 +95,7 @@ describe('PromptBuilder', () => {
       expect(prompt).toMatch(/\| Critical Issues[^\n]*\| P0 [^\n]*otherwise P1\. Never lower \|/);
       expect(prompt).toMatch(/\| Important Issues[^\n]*\| P1 \|/);
       expect(prompt).toMatch(/A finding with neither: open the code[^\n]*never a reason for a low one[^\n]*→ P1/);
+      expect(prompt).toMatch(/Do not drop or lower a Critical or Important finding/);
       expect(prompt).toMatch(/\| has a P0 or P1 \| \*\*REQUEST_CHANGES\*\* \|/);
       expect(prompt).toMatch(
         /\| was fully reviewed, has no P0 and no P1, and nothing goes to the fix workflow \| \*\*APPROVE\*\* \|/,
@@ -107,6 +108,38 @@ describe('PromptBuilder', () => {
     it('the session that wrote a fix does not approve it; the session that approves writes no code', () => {
       expect(builder.loadWorkflowPrompt('pr-fix-and-update')).toContain('Do not approve the PR.');
       expect(builder.loadWorkflowPrompt('pr-review')).toContain('It does not edit, commit or push code');
+    });
+
+    it('pr-review approves and merges only the commit it reviewed', () => {
+      const prompt = builder.loadWorkflowPrompt('pr-review')!;
+      expect(prompt).toContain('`mcp__github__create_pull_request_review` with `commit_id` set to `<sha>`');
+      expect(prompt).toMatch(/read the PR head again right before you submit it[^\n]*Moved → submit no approval/);
+      expect(prompt).toContain('gh pr merge <number> --match-head-commit <sha>');
+      expect(prompt).toMatch(/Head moved → do not merge/);
+    });
+
+    // The host gives every session a fresh handoff, so only the prompts end the laps between the two workflows.
+    it('the laps between pr-review and pr-fix-and-update end with the user, never with an approval', () => {
+      const review = builder.loadWorkflowPrompt('pr-review')!;
+      const fix = builder.loadWorkflowPrompt('pr-fix-and-update')!;
+      const stop = review.slice(review.indexOf('## When to Stop'), review.indexOf('## Merge Check'));
+      expect(stop).toMatch(/that round left it unchanged/);
+      expect(stop).toMatch(/3 fix rounds are done and a P0\/P1 or a failed check is still open/);
+      expect(stop).toMatch(/A stop is never an approval/);
+      expect(stop).toContain('zworkflow:UIAskUserQuestion');
+      expect(review).toMatch(/`cancelled` or `timed_out`[^\n]*Rerun it once/);
+      // The round and its results travel in the handoff prompts, both ways.
+      expect(review).toContain('new fix <PR_URL>\\n\\nFix round 1\\n');
+      expect(fix).toContain('Re-review after fix round 1\\n\\n## Fix Results\\n');
+    });
+
+    it('a finding the user deferred is recorded by both PR prompts and left out of the verdict', () => {
+      const review = builder.loadWorkflowPrompt('pr-review')!;
+      expect(review).toMatch(/A finding the user deferred is left out of the verdict and named in the review body/);
+      expect(review).toMatch(/one from another account is not the user's decision/);
+      for (const prompt of [review, builder.loadWorkflowPrompt('pr-fix-and-update')!]) {
+        expect(prompt).toContain('`Deferred by the user: <reason>`');
+      }
     });
 
     it('both PR prompts follow the decision-gate skill and review the PR once, not finding by finding', () => {

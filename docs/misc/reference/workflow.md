@@ -225,25 +225,30 @@ Slack 채널에서 @제갈량(봇)을 통해 실행하는 주요 워크플로우
 │          • 코드 라인 참조 코멘트                             │
 │          • P0/P1 있으면 → REQUEST_CHANGES                    │
 │          • 끝까지 리뷰했고 고칠 것이 없으면 → APPROVE        │
-│            (CI가 통과한 뒤에 낸다)                           │
+│            (CI가 통과하고 PR head가 리뷰한 커밋일 때 낸다)   │
 │          • 덜 끝났거나 P2/P3을 고칠 것이면 → COMMENT         │
 │                                                              │
 │  Step 7: CI 체크 루프                                        │
 │  ┌──────────────────────────────────────────────────────┐    │
 │  │ CI pending → 1분 대기 → 재조회 (반복)                │    │
+│  │ CI 취소·시간 초과 → 한 번 다시 돌린다                │    │
 │  │ CI failure → 실패 분석 → Step 5와 같이 정한다        │    │
 │  │ 고칠 것이 있으면 → CONTINUE_SESSION → pr-fix         │    │
+│  │ 멈추고 유저에게 묻는 때:                             │    │
+│  │   • 지난 수정에서 그대로 남은 P0/P1이나 CI 실패      │    │
+│  │   • 수정 3라운드 뒤에도 남은 P0/P1이나 CI 실패       │    │
+│  │   • 두 번 시도해도 빠진 리뷰                         │    │
 │  │ CI success → merge gate로 이동                       │    │
 │  └──────────────────────────────────────────────────────┘    │
 │                                                              │
 │  Step 8: Merge Gate (조건 충족시만)                          │
 │  ┌──────────────────────────────────────────────────────┐    │
 │  │ 조건: 이 리뷰가 APPROVE + unresolved 없음            │    │
-│  │       + approve 확보 + CI 성공                       │    │
+│  │       + approve 확보 + CI 성공 + head가 리뷰한 커밋  │    │
 │  │                                                      │    │
 │  │ → AS-IS / TO-BE / 머지 이유 / Approver 정보 안내      │    │
 │  │ → UIAskUserQuestion:                                 │    │
-│  │   [merge_now]          지금 머지                      │    │
+│  │   [merge_now]          리뷰한 커밋만 머지            │    │
 │  │   [rerun_review]       다시 리뷰 (CONTINUE_SESSION)   │    │
 │  │   [wait_for_other]     다른 리뷰어 대기               │    │
 │  └──────────────────────────────────────────────────────┘    │
@@ -267,7 +272,7 @@ CONTINUE_SESSION payload:
 {
   "commandId": "CONTINUE_SESSION",
   "params": {
-    "prompt": "new fix <PR_URL>",
+    "prompt": "new fix <PR_URL> + 라운드 + 고칠 것과 방식",
     "resetSession": true,
     "dispatchText": "<PR_URL>",
     "forceWorkflow": "pr-fix-and-update"
@@ -426,6 +431,7 @@ CONTINUE_SESSION payload:
 │                                                              │
 │  Step 8: 테스트 + 빌드 → git push (강제 푸시 없음)           │
 │          → 댓글에 고친 커밋을 적고 resolve                   │
+│          유저가 미룬 것은 "Deferred by the user"로 적는다    │
 │          이 세션은 PR을 승인하지 않는다                      │
 │                                                              │
 │  Step 9: 자동 워크플로우 전환 (push 성공시)                   │
@@ -433,7 +439,7 @@ CONTINUE_SESSION payload:
 │  │ CONTINUE_SESSION → pr-review                         │    │
 │  │ { "commandId": "CONTINUE_SESSION",                   │    │
 │  │   "params": {                                        │    │
-│  │     "prompt": "new <PR_URL>",                        │    │
+│  │     "prompt": "new <PR_URL> + 라운드 + 항목별 결과", │    │
 │  │     "resetSession": true,                            │    │
 │  │     "forceWorkflow": "pr-review"                     │    │
 │  │   }                                                  │    │
