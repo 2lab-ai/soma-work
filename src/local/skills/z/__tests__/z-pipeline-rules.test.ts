@@ -26,6 +26,12 @@ describe('who decides', () => {
     expect(rule).toMatch(/When no user is available[^.]*irreversible decision goes to the `(local|zworkflow):trinity`/);
   });
 
+  it('a question about a choice that cannot be undone never carries a default for no answer', () => {
+    expect(read('UIAskUserQuestion')).toMatch(
+      /Never write one for a decision that cannot be undone[^\n]*no answer is not a yes/,
+    );
+  });
+
   it('the consult is one trinity run, never a vote on top of it', () => {
     expect(flat(read('decision-gate'))).toMatch(/Do not add another reviewer or a vote on top of it/);
     for (const skill of ['decision-gate', 'UIAskUserQuestion', 'using-epic-tasks', 'autoz'])

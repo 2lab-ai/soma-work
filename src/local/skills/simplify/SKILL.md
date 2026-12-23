@@ -16,7 +16,7 @@ right path.
 
 | Mode | When | What you do |
 |---|---|---|
-| **fix** (default) | Invoked on a diff/PR (zcheck Step 0, pr-fix-and-update step 8) | Review the `origin/main...HEAD` diff, list findings, **apply** the safe cuts, re-run tests |
+| **fix** (default) | Invoked on a diff/PR (zcheck Step 0 for xlarge or epic work, review-pr, pr-fix-and-update step 8) | Review the `origin/main...HEAD` diff, list findings, **apply** the safe cuts, re-run tests |
 | **review** | "review for over-engineering", "what can we delete" | List findings only — do not edit |
 | **stance** | Invoked before/while writing code | Apply The Ladder to everything you write in this session |
 

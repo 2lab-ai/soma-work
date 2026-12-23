@@ -164,7 +164,7 @@ or when a choice cannot be undone.
 6. **Actionable label** — Specific action that can be executed immediately upon selection. Meta options like "I'll think about it" are prohibited.
 7. **Do not reference plan text in Claude Code native Plan mode (`ExitPlanMode`)** — The user cannot see the plan in the Plan mode UI, so plan approval there is `ExitPlanMode`'s responsibility, not this tool's.
    - *Outside Plan mode* — In custom controller skills like `local:z` (phase4 PR approval), `local:zcheck` (Step 4 PR approve), `local:ztrace` (Phase 0 scenario confirmation), `local:zexplore`, and `local:decision-gate` (a decision that cannot be undone), structured PR/scope/decision confirmation via this tool is the **correct** pattern. Use the pre-built templates below.
-8. **Specify fallback default** — Adding a default action like "If no response, proceeding with Option A" at the end of `context` prevents blocking progress (optional).
+8. **Fallback default** — For a choice that can be undone, a line like "If no response, proceeding with Option A" at the end of `context` keeps the work moving (optional). Never write one for a decision that cannot be undone or for a merge approval: no answer is not a yes.
 
 ## When to use / not use
 
