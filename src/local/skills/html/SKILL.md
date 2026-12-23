@@ -84,7 +84,9 @@ This skill then only checks and publishes the page:
   corners) differs from that skill, that skill wins. Step 3.6 applies only if
   the page moves at all.
 - **Look at the page** at desktop and phone width, as that skill says, before
-  Step 5. The pictures go to a temporary folder and are only for you:
+  Step 5. The pictures go to a temporary folder and are only for you. For the
+  first screen alone add `--no-full-page --selector none` (no element has that
+  name, so the renderer takes just the viewport):
 
   ```bash
   export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-<base directory>/../..}"
@@ -158,8 +160,8 @@ driver** for this skill, and this step is **not opt-in**: run it on every
 invocation, even when the user says nothing about design, style, or
 references. The user asking for "HTML" IS the request for a designed page — do
 not wait for a design keyword, and do not skip to raw markup because the
-content seems plain. Skip this step only when the user explicitly opts out
-(e.g. asks for "unstyled/bare HTML"). You are on the critical path of one
+content seems plain. Skip this step only for a report (Step 0), or when the user
+explicitly opts out (e.g. asks for "unstyled/bare HTML"). You are on the critical path of one
 Slack request — *do not ask the user anything* in this step.
 
 **One driver per page.** Resolve the driver in this fixed order:
@@ -225,8 +227,8 @@ Every reference file is resolved through the index `path` field (relative to
 the `ui-ux` skill root) — never by assembling `references/<name>/…` yourself,
 because some references live in another skill (the toss themes live in
 `toss-design`). The resolver merges two registries: the hand-kept
-`references/index.json` and the generated oh-my-design set
-`references/omd/index.json` (names `omd-<id>`, for example `omd-toss`,
+`ui-ux/references/index.json` and the generated oh-my-design set
+`ui-ux/references/omd/index.json` (names `omd-<id>`, for example `omd-toss`,
 `omd-stripe`, `omd-linear-app`). A name that appears in both is an error, never
 a silent precedence; a bare brand name such as `toss` is not an oh-my-design
 alias.
@@ -572,7 +574,8 @@ The serve root is the permanent archive (`SOMA_HTML_SERVE_ROOT`, else a folder i
 the user's data directory). Never point it at a system temp directory: OS temp
 cleanup deletes every published artifact. Nothing is pruned automatically, and
 reclaiming disk is a human decision. Publishing the same filename again refreshes
-that page in place and keeps the earlier bytes as a version. When the JSON carries a
+that page in place and keeps the earlier bytes in `.versions/<name>/v<N><ext>` (the
+newest 10; the JSON says `version`, or `unchanged`). When the JSON carries a
 `note` or `migrationErrors`, when a published page is missing, or before you change
 where pages are kept, read [`references/archive.md`](./references/archive.md).
 
