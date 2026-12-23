@@ -34,7 +34,7 @@ Steps 1–4 run `local:using-ssot` **Hook 1** (Initial intake) for the z control
 3. **Build SSOT-TASK-TREE** — decompose the SSOT into atomic, self-contained `ssot-task` nodes with a dependency tree. Expand each `ssot-task` into `ssot-subtask` nodes. Every `ssot-task` must trace back to a SSOT excerpt; if it cannot, demote it to a `ssot-subtask` or drop it. Output the tree under `## SSOT-TASK-TREE` and go on. A reply from the user steers the work (see "A second message in the session").
 4. **Register the leaves in the todo tool**, when the session has one. `ssot-task` with no `ssot-subtask` → one entry. `ssot-task` with `ssot-subtask` children → one entry per `ssot-subtask`. Keep it in sync with the tree from this point on.
 5. **Size the work and pick the case.** Run `local:decision-gate` §Sizing on the tree once to get the tier, then `local:using-epic-tasks` with that tier: Case A (one issue and PR), Case B (epic with sub-issues) or Case C. Case C → stop here and wait until the user approves the decomposition. An issue, PR or epic sub-issue the user handed over already fixes the case; its tier still sets how much review the work gets.
-6. **Dispatch.** Start independent `ssot-task`s in parallel, one agent each, in a single message; a task that depends on another waits for it.
+6. **Dispatch.** Start work that does not depend on each other in parallel: one `Agent` call per independent `ssot-task`, all in a single message; a task that depends on another waits for it. Here that is the reading phase1 needs. Code changes start in phase2.
 
 **Drift handling during phase0–phase5.** If a new raw user message arrives any time before terminal report, run `local:using-ssot` **Hook 2**: append to SSOT-LIST, regenerate SSOT-TASK-TREE, diff at `ssot-task` granularity (`ssot-subtask` is volatile by definition), output the diff + refreshed tree, update the todo tool, then resume from the new tree's incomplete leaves. Do not wipe + restart. When the message corrects or repeats an instruction, `local:zreflect` runs that hook and the reflection.
 
@@ -98,7 +98,7 @@ Reachable only from phase0 step 0.6. Do NOT run phase5.E from a direct user prom
 
 Ending the turn is allowed in exactly two situations:
 
-1. **Waiting on the user** — the phase4 approve question, or a question `local:decision-gate` §Core Rule allows, was asked via `UIAskUserQuestion` and the turn ends waiting for the decision.
+1. **Waiting on the user** — the phase4 approve question, the Case C split, or a question `local:decision-gate` §Core Rule allows was asked via `UIAskUserQuestion`, and the turn ends waiting for the decision.
 2. **Work complete** — all of:
    - 0 open P0/P1 findings from the pre-merge review (`local:zcheck` Step 2.5), and for xlarge or epic work also from the per-task reviews, `stv:verify` and `local:review-pr`
    - the created PR has been merged

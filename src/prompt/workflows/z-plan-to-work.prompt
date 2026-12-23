@@ -20,8 +20,8 @@ at the top of this prompt and parsed its typed metadata into
 5. **Restore the prompt-only fields from the raw block** — the host parser does
    NOT extract these, so read them yourself:
    - `## Pipeline Mode` — if `autoz`, suppress every interactive gate for the
-     rest of this session per `local:autoz` Rule 4 (no plan-confirm, no approve
-     question; zcheck returns READY without prompting).
+     rest of this session per `local:autoz` Rule 4 (no approve question; zcheck
+     returns READY without prompting).
    - `## Analysis Artifact` / `## Analysis Summary` / `## RED Mapping` — hand
      them to `local:zwork`: reuse+extend the carried RED tests, link the
      artifact in the PR body.
