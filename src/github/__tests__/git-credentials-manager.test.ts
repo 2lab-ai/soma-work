@@ -360,6 +360,18 @@ describe('GitCredentialsManager — refresh', () => {
     expect(fs.readdirSync(home).sort()).toEqual(['.gitconfig', '.gitconfig.lock', GIT_TOKEN_FILE].sort());
   });
 
+  it('H4 — an older deployment on this host puts its login back: the next refresh takes it out again', async () => {
+    await manager().updateCredentials(TOKEN);
+    const config = globalConfig();
+    oldState(TOKEN);
+    expect(globalConfig()).toContain(TOKEN);
+    await manager().updateCredentials(NEXT);
+    expect(globalConfig()).toBe(config);
+    const logins = path.join(home, '.git-credentials');
+    expect(fs.existsSync(logins) ? fs.readFileSync(logins, 'utf8') : '').not.toContain(TOKEN);
+    expect(login('github.com')).toEqual({ username: 'x-access-token', password: NEXT });
+  });
+
   it('H4 — git that started before the refresh reports its old login: the new token stays', async () => {
     await manager().updateCredentials(TOKEN);
     await manager().updateCredentials(NEXT);
