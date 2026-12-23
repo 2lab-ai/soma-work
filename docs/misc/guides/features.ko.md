@@ -25,7 +25,8 @@ soma-work가 기본으로 싣는 Claude Code 플러그인 `zworkflow`는 [`src/l
 zworkflow는 어디서든 쓸 수 있게 유지하는 것이 원칙입니다. 세션 작업 카드 호출(`GET_SESSION` / `UPDATE_SESSION`)과
 NEEDS YOU 후속 작업은 두 번째 플러그인 `local`([`src/local-harness/`](../../../src/local-harness/))에 있고, soma-work만
 기본으로 싣고 마켓플레이스에는 올리지 않습니다. zworkflow에 남은 다른 soma-work 전용 호출(`ASK_USER_QUESTION`,
-`CONTINUE_SESSION`, cron)은 #860에서 옮깁니다. 그중 `local:auto-es`가 soma-work 안의 Executive Summary입니다:
+`CONTINUE_SESSION`)은 #860에서 옮깁니다. 크론·기억·개인 스킬용 스킬(`local:cron`, `local:learn`,
+`local:using-user-skills`)도 여기 있습니다. 그중 `local:auto-es`가 soma-work 안의 Executive Summary입니다:
 `zworkflow:es`로 문서를 쓰고 작업 카드를 맞추며, 턴 종료 요약도 이 스킬의 턴 종료 규칙으로 돕니다.
 
 ## ✨ 주요 기능

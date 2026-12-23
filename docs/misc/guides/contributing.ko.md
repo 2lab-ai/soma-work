@@ -36,7 +36,7 @@ src/                                # TypeScript 소스
 ├── sandbox/                        # 실행 샌드박스 게이트
 ├── metrics/                        # 토큰/비용 텔레메트리
 ├── notification-channels/          # Slack · DM · Telegram · Webhook 라우팅
-├── local-harness/                  # soma-work 전용 플러그인 `local` (하네스 스킬: auto-es)
+├── local-harness/                  # soma-work 전용 플러그인 `local` (하네스 스킬: auto-es, cron, learn, using-user-skills)
 └── local/                          # Claude Code SDK 확장 (플러그인 `zworkflow`, 범용 — skills/, agents/, hooks/)
 
 packages/                           # 워크스페이스 패키지

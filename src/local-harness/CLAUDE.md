@@ -7,7 +7,8 @@ It is **not** in `.claude-plugin/marketplace.json` — nobody outside soma-work 
 ## What goes here, what goes to zworkflow
 
 - **Here**: a skill that needs the soma-work harness — the session task card through the model-command MCP
-  (`GET_SESSION`, `UPDATE_SESSION`), the dashboard, the host's turn-end summary.
+  (`GET_SESSION`, `UPDATE_SESSION`), the dashboard, the host's turn-end summary (`auto-es`); the bot's cron MCP
+  (`cron`); its memory (`learn`); its personal-skill store (`using-user-skills`).
 - **zworkflow (`src/local`)**: everything that works in plain Claude Code. It must not teach a harness call
   (`src/plugin/__tests__/harness-plugin.test.ts` fails on `GET_SESSION` / `UPDATE_SESSION` in a zworkflow `.md`).
 - A harness skill wraps the portable one instead of copying it: `local:auto-es` runs `zworkflow:es`, then adds the

@@ -8,7 +8,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { describe, expect, it } from 'vitest';
 
-const SKILL_PATH = path.join(__dirname, '..', 'local', 'skills', 'cron', 'SKILL.md');
+// The skill calls the bot's own cron MCP server, so it ships with the soma-work harness plugin, not with zworkflow.
+const SKILL_PATH = path.join(__dirname, '..', 'local-harness', 'skills', 'cron', 'SKILL.md');
 
 describe('local cron skill', () => {
   it('exists', () => {

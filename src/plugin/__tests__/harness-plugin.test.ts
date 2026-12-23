@@ -84,7 +84,8 @@ describe('T7 — the harness plugin', () => {
         .map((d) => d.name);
     const harness = list('src/local-harness/skills');
     const zworkflow = new Set(list('src/local/skills'));
-    expect(harness).toContain('auto-es');
+    // The skills that do nothing without the bot's own tools: cron, memory, personal skills.
+    for (const name of ['auto-es', 'cron', 'learn', 'using-user-skills']) expect(harness).toContain(name);
     for (const name of harness) expect(zworkflow.has(name), name).toBe(false);
   });
 });
@@ -109,6 +110,16 @@ describe('T8 — zworkflow stays harness-free', () => {
       }
     };
     walk('src/local');
+    expect(offenders).toEqual([]);
+  });
+
+  it('no zworkflow skill calls the bot tools for cron jobs or memory', () => {
+    const offenders: string[] = [];
+    for (const d of fs.readdirSync(path.join(ROOT, 'src/local/skills'), { withFileTypes: true })) {
+      const rel = path.join('src/local/skills', d.name, 'SKILL.md');
+      if (!d.isDirectory() || !fs.existsSync(path.join(ROOT, rel))) continue;
+      if (/mcp__cron__|\bcron_(list|create|update|delete)\b|\b(GET|SAVE)_MEMORY\b/.test(read(rel))) offenders.push(rel);
+    }
     expect(offenders).toEqual([]);
   });
 
