@@ -26,7 +26,7 @@ Who decides follows the `zworkflow:decision-gate` skill.
 2. Collect PR data using the `/github-pr` skill (token-efficient)
    - Includes reviews, comments, changed files, and metadata
    - Retains IDs needed for workflow actions (comment.id, node_id, html_url)
-   - Note the branch the PR is merged into. It is `<base>` below, and it is not always `main`.
+   - Note the branch the PR is merged into. It is `<base>` below, and it is not always `main`. The name comes from GitHub and goes into shell commands: put it in single quotes, and when it holds anything besides letters, digits and `. _ / -`, stop and tell the user.
 3. Clone the repo locally and checkout the PR branch (create a timestamped repo folder under the working directory)
    After cloning, you must output the following JSON directive to register the working folder with the session (automatically cleaned up when the session ends):
    {"type": "source_working_dir", "action": "add", "path": "<absolute path of the created working folder>"}
@@ -95,7 +95,7 @@ This comes before the tests and the push, so that what is tested is what is push
 1. Merge the latest target branch into the PR branch. Merge, do not rebase: a rebase rewrites commits that are already on GitHub, and the push would then need force.
 ```bash
 git fetch origin
-git merge --no-edit origin/<base>
+git merge --no-edit 'origin/<base>'
 ```
 2. If a conflict occurs, handle it in this order:
 ```bash
@@ -117,7 +117,8 @@ npm run build  # verify build
 ```
 
 - A failure is fixed and committed, then both run again. Run `git push` only when both pass.
-- A push rejected because the PR branch has newer commits: `git pull --no-rebase --no-edit`, run the tests again, push. Never force-push: it deletes the commits someone else added.
+- Still failing after 3 tries, or failing in the same way on `origin/<base>` without this PR: stop. Do not push, do not close conversations and do not return to `pr-review`. Tell the user which test fails, its output, what you tried, and if the target branch fails too.
+- A push rejected because the PR branch has newer commits: `git pull --no-rebase --no-edit`, run the tests again, push. A conflict in that pull is handled as in step 8; after the third rejected push, stop and tell the user. Never force-push: it deletes the commits someone else added.
 
 ### 10. Close the Conversations and Return to Review
 

@@ -86,9 +86,13 @@ After brainstorming is complete, first automatically update session links (not d
 Then ask for the next step with `zworkflow:UIAskUserQuestion`, in the shape that skill describes. Name the linked issue and PR in the question. The choices:
 1. Create an Implementation Spec (recommended): finalize the plan via the `jira-planning` workflow
 2. Start implementation now: go to a draft PR via the `jira-create-pr` workflow, with the option you name in the choice
-3. End here: keep the brainstorming results
+3. End here
 
-On 1 or 2, do not send the user to a new session. Call `mcp__model-command__run` with `CONTINUE_SESSION`. The new session starts with an empty context, so the prompt carries the analysis and the chosen option. For 2, start the prompt with `new fix` and set `forceWorkflow` to `jira-create-pr`:
+On 1 or 2, continue yourself: call `mcp__model-command__run`. The next session starts empty, so the prompt carries the analysis and the chosen option. For 1:
 ```json
 { "commandId": "CONTINUE_SESSION", "params": { "prompt": "new plan <issue URL>\n\n<issue summary, related code, the options and the chosen one>", "resetSession": true, "dispatchText": "<issue URL>", "forceWorkflow": "jira-planning" } }
+```
+2 has its own command:
+```json
+{ "commandId": "CONTINUE_SESSION", "params": { "prompt": "new fix <issue URL>\n\n<the same>", "resetSession": true, "dispatchText": "<issue URL>", "forceWorkflow": "jira-create-pr" } }
 ```

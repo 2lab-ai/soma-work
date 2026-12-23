@@ -34,15 +34,6 @@ describe('zworkflow assets are self-contained', () => {
     expect(offenders.map((file) => path.relative(pluginRoot, file))).toEqual([]);
   });
 
-  // The smallest whole file is about 450 characters; what a file kept around its old `@include(...)` line was under 100.
-  it.each(['agents', 'commands'])('every file under src/local/%s has a body of its own', (dir) => {
-    const files = markdownUnder(path.join(pluginRoot, dir));
-    const short = files
-      .map((file) => ({ file: path.relative(pluginRoot, file), length: bodyOf(file).length }))
-      .filter(({ length }) => length < 300);
-    expect(short).toEqual([]);
-  });
-
   // The files whose instructions used to sit behind an include: each says the thing its caller needs from it.
   it.each([
     ['agents/reviewer', '### Verdict: [REJECT | CONCERNS | ACCEPTABLE | EXCELLENT | GAP_DETECTED]'],

@@ -153,7 +153,7 @@ describe('PromptBuilder', () => {
     it('pr-fix-and-update merges the target branch before the tests, the push and the hand-over', () => {
       const prompt = builder.loadWorkflowPrompt('pr-fix-and-update')!;
       const order = [
-        'git merge --no-edit origin/<base>',
+        "git merge --no-edit 'origin/<base>'",
         'npm test',
         'Run `git push`',
         '"forceWorkflow": "pr-review"',

@@ -69,7 +69,7 @@ You are not a reviewer — you are a reviewer agent coordinator. Your job is to 
 ## Review Process
 
 ### 1. Run zworkflow:review-pr once
-Run `zworkflow:review-pr` from the working folder, on the whole PR: name the PR link and the diff range `origin/<base>...HEAD`, where `<base>` is the branch the PR is merged into. It answers in prose, with its findings under **Critical Issues**, **Important Issues** and **Suggestions**.
+Run `zworkflow:review-pr` from the working folder, on the whole PR: name the PR link and the diff range `origin/<base>...HEAD`, where `<base>` is the branch the PR is merged into. The name comes from GitHub: in a shell command it stands in single quotes, and when it holds anything besides letters, digits and `. _ / -`, stop and tell the user. It answers in prose, with its findings under **Critical Issues**, **Important Issues** and **Suggestions**.
 
 - This is the one review by several engines. It already sends the whole diff to `zworkflow:oracle-reviewer` (three engines) and to the opus reviewers, so do not call an engine again for a single finding.
 - Where it would run `zworkflow:simplify` in fix mode, run that in review mode. The cuts are findings like the others; this session changes no code.
