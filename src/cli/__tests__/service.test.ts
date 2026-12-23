@@ -579,6 +579,10 @@ describe('renderLaunchAgentPlist', () => {
     expect(out).toContain(`${HOME}/.local/state/somawork/preview/logs/launchd.err.log`);
   });
 
+  it('runs at interactive priority, so builds on a busy Mac cannot starve the event loop', () => {
+    expect(xml()).toMatch(/<key>ProcessType<\/key>\s*<string>Interactive<\/string>/);
+  });
+
   it('carries only fixed non-secret wiring in EnvironmentVariables', () => {
     const out = xml();
     for (const key of [

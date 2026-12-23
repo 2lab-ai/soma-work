@@ -277,6 +277,11 @@ function xmlEscape(value: string): string {
  * plist a shell program whose arguments are string-interpolated. Here
  * `ProgramArguments` is a literal argv, so there is nothing to quote and
  * nothing to inject, and `WorkingDirectory` replaces the `cd`.
+ *
+ * `ProcessType Interactive`: without it launchd runs the daemon and its
+ * children at priority 20, below every build started from a terminal (31). On a
+ * busy Mac the event loop then waits minutes for CPU and the Slack socket
+ * times out.
  */
 export function renderLaunchAgentPlist(artifacts: ServiceArtifacts): string {
   const argv = [artifacts.nodePath, artifacts.supervisorEntry, artifacts.daemonEntry];
@@ -316,6 +321,9 @@ ${environment}
 
     <key>StandardErrorPath</key>
     <string>${xmlEscape(path.join(artifacts.logDir, 'launchd.err.log'))}</string>
+
+    <key>ProcessType</key>
+    <string>Interactive</string>
 
     <key>ThrottleInterval</key>
     <integer>10</integer>
