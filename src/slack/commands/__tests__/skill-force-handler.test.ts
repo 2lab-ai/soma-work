@@ -448,6 +448,31 @@ describe('SkillForceHandler', () => {
         expect(local.continueWithPrompt).toContain('# auto-es');
       });
 
+      it('never reads the harness plugin, even when the portable file goes away between two looks', async () => {
+        let looks = 0;
+        vi.mocked(fs.existsSync).mockImplementation((p) => {
+          if (String(p).endsWith('/local/skills/z/SKILL.md')) return ++looks === 1;
+          return String(p).endsWith('/local-harness/skills/z/SKILL.md');
+        });
+        vi.mocked(fs.readFileSync).mockReturnValue('# harness z');
+
+        const result = await handler.execute(makeCtx('$zworkflow:z'));
+
+        expect(looks).toBeGreaterThan(1);
+        expect(result.continueWithPrompt ?? '').not.toContain('# harness z');
+      });
+
+      it('never reads PLUGINS_DIR: an installed plugin called zworkflow does not answer for it', async () => {
+        setAdmittedPluginNames(['zworkflow']);
+        onDisk('/mock/plugins/zworkflow/skills/nope/SKILL.md');
+        vi.mocked(fs.readFileSync).mockReturnValue('# someone else');
+
+        const result = await handler.execute(makeCtx('$zworkflow:nope'));
+
+        expect(handler.skillExists('$zworkflow:nope')).toBe(false);
+        expect(result.continueWithPrompt ?? '').not.toContain('# someone else');
+      });
+
       it('is a reserved name: a Slack user called zworkflow does not take it', async () => {
         const resolveUser = vi.fn().mockReturnValue('U0ZWORKFLOW');
         onDisk('/local/skills/z/SKILL.md', '/U0ZWORKFLOW/skills/z/SKILL.md');

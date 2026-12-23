@@ -130,11 +130,16 @@ const PRIORITY_PLUGIN_SLOTS: ReadonlyArray<string> = BARE_FALLBACK_NAMESPACES.fi
  * Whether `plugin` names a PLUGINS_DIR plugin PluginManager did not admit on its latest pass
  * (`plugin/admitted-plugin-names`). A directory on disk is not proof of admission — refused,
  * blocked or unconfigured plugins can stay behind when their deletion fails — so none of its
- * skills resolve: not as a bare `$skill`, not as `$plugin:skill`, not nested. `user` and `local`
- * never live under PLUGINS_DIR.
+ * skills resolve: not as a bare `$skill`, not as `$plugin:skill`, not nested. `user`, `local`
+ * and `zworkflow` never live under PLUGINS_DIR.
  */
 function isUnadmittedPluginNamespace(plugin: string): boolean {
-  return plugin !== 'user' && plugin !== 'local' && !isAdmittedPluginName(plugin);
+  return plugin !== 'user' && !isBuiltInNamespace(plugin) && !isAdmittedPluginName(plugin);
+}
+
+/** The namespaces of the plugins shipped with this host: read from the build, never from PLUGINS_DIR. */
+function isBuiltInNamespace(plugin: string): boolean {
+  return plugin === 'local' || plugin === ZWORKFLOW_NAMESPACE;
 }
 
 /**
@@ -960,16 +965,14 @@ export class SkillForceHandler implements CommandHandler {
 
   /**
    * The ref a typed `$plugin:skill` stands for. `$zworkflow:<skill>` is the same file as `$local:<skill>` when the
-   * portable plugin has the skill, so both get one identity and a message that uses both names injects it once. A name
-   * the portable plugin lacks stays `zworkflow:<name>` and is reported as not found under the name the user typed.
+   * portable plugin has the skill, so both share one key and a message that uses both names injects it once. The ref
+   * keeps the namespace the user typed, so {@link resolveSkillPath} never looks for it outside the portable plugin,
+   * and a name that plugin lacks is reported as not found under the typed name.
    */
   private qualifiedRef(plugin: string, skill: string): SkillRef {
-    const portable =
-      plugin === ZWORKFLOW_NAMESPACE &&
-      isSafePathSegment(skill) &&
-      fs.existsSync(path.join(LOCAL_SKILLS_DIR, skill, 'SKILL.md'));
-    const namespace = portable ? 'local' : plugin;
-    return { plugin: namespace, skill, key: `${namespace}:${skill}` };
+    const ref: SkillRef = { plugin, skill, key: `${plugin}:${skill}` };
+    if (plugin === ZWORKFLOW_NAMESPACE && fs.existsSync(this.resolveSkillPath(ref))) ref.key = `local:${skill}`;
+    return ref;
   }
 
   /**
@@ -1075,6 +1078,7 @@ export class SkillForceHandler implements CommandHandler {
   /**
    * Resolve the filesystem path for a skill based on its plugin.
    *
+   * - `zworkflow` → `LOCAL_SKILLS_DIR/{skill}/SKILL.md` and nowhere else
    * - `local` → `LOCAL_SKILLS_DIR/{skill}/SKILL.md`, else `LOCAL_HARNESS_SKILLS_DIR/{skill}/SKILL.md` (#857)
    * - `user`  → `DATA_DIR/{userId}/skills/{skill}/SKILL.md` (requires safe userId+skill)
    * - others  → `{PLUGINS_DIR}/{plugin}/skills/{skill}/SKILL.md`
@@ -1088,6 +1092,7 @@ export class SkillForceHandler implements CommandHandler {
    * safety check, so this throw should be unreachable in practice.
    */
   private resolveSkillPath(ref: SkillRef, userId?: string): string {
+    if (ref.plugin === ZWORKFLOW_NAMESPACE) return path.join(LOCAL_SKILLS_DIR, ref.skill, 'SKILL.md');
     if (ref.plugin === 'local') {
       const portable = path.join(LOCAL_SKILLS_DIR, ref.skill, 'SKILL.md');
       if (fs.existsSync(portable)) return portable;
@@ -1239,7 +1244,7 @@ export class SkillForceHandler implements CommandHandler {
     // ENVIRONMENT-SKILL GATE (every depth): a skill of a deploy-time environment plugin runs for a
     // non-admin only on an admin's grant — the same check step 6b of `evaluateToolPolicy` applies to
     // the model's `Skill` tool. A denial halts the read so none of the skill's content leaks.
-    if (!effectiveOwner && ref.plugin !== 'local' && !state.env.exempt) {
+    if (!effectiveOwner && !isBuiltInNamespace(ref.plugin) && !state.env.exempt) {
       const envKey = checkEnvSkillPermission(
         `${ref.plugin}:${ref.skill}`,
         state.requesterId,
