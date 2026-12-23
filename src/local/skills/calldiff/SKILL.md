@@ -104,7 +104,7 @@ npx calldiff@0.5.0 diff main HEAD src/agent-runtime
 
 - The base is the PR's base, else the remote's default branch. Name another one with `--base <branch>`. Do not hardcode `main`.
 - It fetches what it needs, also in a shallow clone. What stands after `--base` goes to calldiff: a second ref, `--entry`, a path.
-- When it finds no base or no common commit, it prints `calldiff unavailable: <reason>`. Report that line, and do not
+- When it cannot read the PR's base, or finds no base or no common commit, it prints `calldiff unavailable: <reason>`. Report that line, and do not
   compare with a local `main` or with the newest commit of the base instead: a report against the wrong base is worse than none.
 
 ## `tree` — one call tree, no diff

@@ -20,21 +20,32 @@ if [ "${1:-}" = --base ]; then
   base=${base#origin/}
   shift 2
 fi
-# Each answer is checked for being empty: a failed command in a pipe still ends the pipe with success.
-[ -n "$base" ] || base=$(gh pr view --json baseRefName -q .baseRefName 2>/dev/null)
+if [ -z "$base" ] && command -v gh >/dev/null; then
+  # "No PR" leads on to the default branch. Any other failure does not: the PR may well have another base.
+  if answer=$(gh pr view --json baseRefName -q .baseRefName 2>&1); then
+    base=$answer
+  elif ! printf '%s' "$answer" | grep -qiE 'no pull requests found|no git remotes|known GitHub host'; then
+    unavailable 'the base of the PR could not be read; name it with --base'
+  fi
+fi
+# Checked for being empty: a failed command in a pipe still ends the pipe with success.
 [ -n "$base" ] || base=$(git ls-remote --symref origin HEAD 2>/dev/null | awk '$1 == "ref:" { sub("refs/heads/", "", $2); print $2 }')
 [ -n "$base" ] || base=main
 
-# In a shallow clone the fork point has to come into the history of both sides.
-depth=
-if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
-  depth=--depth=50
-  git fetch -q --deepen=50 origin
-fi
 # The refspec in full: in a clone of one branch `git fetch origin <base>` moves FETCH_HEAD only and makes no origin/<base>.
-git fetch -q ${depth:+"$depth"} origin "+refs/heads/${base}:refs/remotes/origin/${base}" ||
-  unavailable "the base branch ${base} could not be fetched"
-from=$(git merge-base "refs/remotes/origin/${base}" HEAD) ||
-  unavailable "no commit in common with ${base} in the fetched history"
+fetch_base() { git fetch -q "$@" origin "+refs/heads/${base}:refs/remotes/origin/${base}"; }
+fork_point() { git merge-base "refs/remotes/origin/${base}" HEAD; }
+
+if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+  fetch_base --depth=50 || unavailable "the base branch ${base} could not be fetched"
+  # The fork point has to come into the history of both sides: go back in growing steps until it is there.
+  for more in 50 500 5000; do
+    from=$(fork_point) && break
+    git fetch -q --deepen="$more" origin && fetch_base --deepen="$more" || break
+  done
+else
+  fetch_base || unavailable "the base branch ${base} could not be fetched"
+fi
+from=$(fork_point) || unavailable "no commit in common with ${base} in the fetched history"
 
 exec npx calldiff@0.5.0 diff "$from" "$@"

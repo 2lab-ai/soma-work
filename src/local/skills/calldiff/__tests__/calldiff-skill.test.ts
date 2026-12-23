@@ -145,6 +145,8 @@ describe('from-base.sh finds where the branch left its base', () => {
     // An empty home: bash takes a stdin that is a socket, as node gives it, for a remote login and reads ~/.bashrc, which
     // on the CI image puts the real npx in front of the stub.
     HOME: root,
+    GH_SAYS: 'no pull requests found for branch "feat"',
+    GH_EXIT: '1',
     GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_AUTHOR_NAME: 't',
     GIT_AUTHOR_EMAIL: 't@example.com',
@@ -158,7 +160,7 @@ describe('from-base.sh finds where the branch left its base', () => {
   beforeAll(() => {
     mkdirSync(join(root, 'bin'));
     writeFileSync(join(root, 'bin', 'npx'), '#!/bin/sh\necho "$@"\n');
-    writeFileSync(join(root, 'bin', 'gh'), '#!/bin/sh\nexit 1\n');
+    writeFileSync(join(root, 'bin', 'gh'), '#!/bin/sh\necho "$GH_SAYS"; exit "$GH_EXIT"\n');
     for (const f of ['npx', 'gh']) chmodSync(join(root, 'bin', f), 0o755);
     mkdirSync(up);
     git(up, 'init', '-q', '-b', 'develop');
@@ -171,10 +173,10 @@ describe('from-base.sh finds where the branch left its base', () => {
   }, 60_000);
   afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-  const fromBase = (cwd: string, ...args: string[]) =>
+  const fromBase = (cwd: string, args: string[] = [], gh: NodeJS.ProcessEnv = {}) =>
     spawnSync('bash', [join(SKILL_ROOT, 'scripts', 'from-base.sh'), ...args], {
       cwd,
-      env,
+      env: { ...env, ...gh },
       encoding: 'utf8',
       timeout: 30_000,
     });
@@ -193,7 +195,7 @@ describe('from-base.sh finds where the branch left its base', () => {
         [['--base', 'develop', 'HEAD', '--locs'], ' HEAD --locs'],
         [['--base', 'origin/develop'], ''],
       ] as [string[], string][]) {
-        const r = fromBase(dir, ...args);
+        const r = fromBase(dir, args);
         expect(r.status, r.stderr).toBe(0);
         expect(r.stdout.trim()).toBe(`${pin} diff ${fork}${rest}`);
       }
@@ -201,12 +203,33 @@ describe('from-base.sh finds where the branch left its base', () => {
     60_000,
   );
 
+  it('a shallow clone goes back until the fork point is there, further than the first 50 commits', () => {
+    git(up, 'switch', '-q', '-c', 'long', fork);
+    for (let i = 0; i < 60; i++) git(up, 'commit', '-q', '--allow-empty', '-m', `long ${i}`);
+    git(up, 'switch', '-q', 'develop');
+    const dir = join(root, 'long');
+    git(root, 'clone', '-q', '--depth', '1', '--branch', 'long', `file://${up}`, dir);
+    const r = fromBase(dir);
+    expect(r.stdout.trim(), r.stderr).toMatch(new RegExp(` diff ${fork}$`));
+  }, 60_000);
+
+  it('the base of the PR comes first; when it cannot be read, nothing is compared with another base', () => {
+    git(up, 'branch', 'release', 'feat');
+    const dir = join(root, 'pr-base');
+    git(root, 'clone', '-q', '--branch', 'feat', `file://${up}`, dir);
+    const feat = git(up, 'rev-parse', 'feat');
+    expect(fromBase(dir, [], { GH_SAYS: 'release', GH_EXIT: '0' }).stdout.trim()).toMatch(new RegExp(` diff ${feat}$`));
+    const r = fromBase(dir, [], { GH_SAYS: 'HTTP 401: Bad credentials' });
+    expect(r.status).toBe(1);
+    expect(r.stdout.trim()).toMatch(/^calldiff unavailable: .+--base$/);
+  }, 60_000);
+
   it('a base that is not on the remote compares nothing', () => {
     const dir = join(root, 'no-base');
     git(root, 'clone', '-q', '--branch', 'feat', `file://${up}`, dir);
     git(dir, 'remote', 'remove', 'origin');
     for (const args of [[], ['--base', 'gone'], ['--base']]) {
-      const r = fromBase(dir, ...args);
+      const r = fromBase(dir, args);
       expect(r.status).toBe(1);
       expect(r.stdout.trim()).toMatch(/^calldiff unavailable: .+$/);
     }
