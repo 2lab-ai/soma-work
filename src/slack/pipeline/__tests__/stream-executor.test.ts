@@ -2010,7 +2010,8 @@ describe('model-command integration', () => {
         success: true,
         id: 'save_002',
         dir: '.claude/omc/tasks/save/save_002',
-        // No files array — triggers path-based fallback
+        // A file without its content counts as none: the folder is read.
+        files: [{ name: 'context.md' }],
       };
       const say = vi.fn().mockResolvedValue(undefined);
 
@@ -2020,6 +2021,7 @@ describe('model-command integration', () => {
       expect(continuation?.resetSession).toBe(true);
       expect(continuation?.prompt).toMatch(/^This is the saved context of the session before this one:\n<save>\n/);
       expect(continuation?.prompt).toContain('Saved context from file');
+      expect(continuation?.prompt).not.toContain('undefined');
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

@@ -81,10 +81,10 @@ export class RenewHandler implements CommandHandler {
     const savePrompt = `Save this session's context, so that a new session can go on from it.
 
 1. Write \`context.md\` in a new folder \`.claude/omc/tasks/save/<save-id>/\` under the working directory. \`<save-id>\` is the time now: \`date '+%Y%m%d_%H%M%S'\`.
-2. The new session gets this file and nothing else of this conversation. Put into it, without credentials:
-   - the user's instructions that still hold, word for word
+2. The new session gets this file and nothing else of this conversation. Put into it:
+   - the user's instructions that still hold, word for word; in the place of a credential write where it is kept
    - the goal, and what counts as done
-   - what is done, what is left, and the next step
+   - what is done and how it was checked, what is deployed or still running, what is left, and the next step
    - decisions with their reasons, and what was tried and did not work
    - the branch, the PRs and issues with full URLs, the files changed, other paths that matter
    - open questions and blockers

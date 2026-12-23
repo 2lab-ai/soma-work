@@ -7924,7 +7924,9 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       return undefined;
     }
 
-    const { id, files, path, dir } = saveResult;
+    const { id, path, dir } = saveResult;
+    // The session is reset next: a file listed without its content must not stand for the saved context.
+    const files = saveResult.files?.filter((file) => typeof file?.content === 'string' && file.content.trim() !== '');
 
     // Try to get save content from files array or fallback to reading from path
     let saveContent: string;
