@@ -199,8 +199,11 @@ degrades to "unavailable" for a reason that has nothing to do with your change:
 BASE="<the ref you are passing to --base>"        # step 1 above
 git rev-parse -q --verify "origin/$BASE" >/dev/null \
   || git fetch --depth=50 origin "refs/heads/${BASE}:refs/remotes/origin/${BASE}"
-npx calldiff@0.5.0 diff "origin/$BASE" HEAD
+FROM=$(git merge-base "origin/$BASE" HEAD) && npx calldiff@0.5.0 diff "$FROM" HEAD
 ```
+
+It starts from the fork point, as in the completion summary above: against the newest commit of the base, other
+people's merged work shows up as calls you removed. No `$FROM` → write `calldiff unavailable: <reason>`.
 
 **The explicit refspec is not decoration.** `git fetch origin "$BASE"` — the form everyone
 reaches for — only moves `FETCH_HEAD` when the clone's fetch refspec is narrowed, which is

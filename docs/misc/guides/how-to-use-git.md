@@ -15,7 +15,7 @@
 - Issue 관리
 
 ### 제한사항
-- **`.github/workflows/*` 파일 수정 불가** - GitHub App은 `workflows` 권한을 가질 수 없음
+- **`.github/workflows/*` 파일 수정 불가** - 봇의 App에 `workflows` 권한이 없음
 - API rate limit: 5000 requests/hour per installation
 
 ### 사용 예시
@@ -102,22 +102,11 @@ git remote -v
 
 ## GitHub App의 Workflows 권한 제한 (중요)
 
-### GitHub App은 `workflows` 권한을 가질 수 없음
+### 봇의 App에는 `workflows` 권한이 없다
 
-이건 GitHub App 설정 문제가 아니라 **GitHub 정책적 제한**임. GitHub App permissions 목록에 `workflows` scope 자체가 존재하지 않음.
+`workflows`는 Contents와 따로 있는 저장소 권한이다. GitHub App도 받을 수 있지만 봇의 App에는 없어서, workflow 파일이 든 push를 GitHub가 거부한다.
 
-| 권한 | GitHub App | PAT (Personal Access Token) |
-|------|------------|-----|
-| Contents (파일 읽기/쓰기) | ✅ 가능 | ✅ 가능 |
-| Actions (workflow 실행 관리) | ✅ 가능 | ✅ 가능 |
-| **Workflows (workflow 파일 수정)** | ❌ 불가능 | ✅ 가능 |
-
-### 왜 막아놨나?
-
-보안상 의도적으로 차단:
-- `.github/workflows/*` 파일은 CI/CD 파이프라인을 정의
-- 악의적인 앱이 workflow 수정 → secrets 탈취, 악성코드 실행 가능
-- GitHub가 이 공격 벡터를 원천 차단
+그대로 두는 이유: `.github/workflows/*`는 저장소의 secrets를 쓰며 돈다. 그 파일을 바꿀 수 있으면 secrets를 밖으로 보낼 수도 있다. 권한을 더할지는 App의 주인이 정한다.
 
 ### 결론
 
