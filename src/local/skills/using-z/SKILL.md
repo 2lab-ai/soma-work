@@ -91,11 +91,11 @@ z 컨트롤러의 phase 전환 중 **세션 경계**를 넘는 것은 두 지점
 **Prompt-only fields** (host parser가 읽지 않는다 — 수신 세션이 raw `<z-handoff>` 블록에서 직접 복원):
 
 - `## SSOT-LIST` / `## SSOT-TASK-TREE` — `zworkflow:using-ssot` 정의. 보내는 쪽은 항상 넣고, 받는 쪽은 없으면 다시 만든다 (위 SSOT carriage).
-- `## Pipeline Mode` — `interactive` (기본) 또는 `autoz`. `autoz`면 수신 세션은 z 플로우의 interactive gate를 전부 억제한다 (`zworkflow:autoz` Rule 4가 단일 진실원 — approve 질문과 decision-gate user-ask 전부 trinity consult 또는 자율 수행으로 대체).
+- `## Pipeline Mode` — `interactive` (기본) 또는 `autoz`. `autoz`면 수신 세션은 z 플로우의 interactive gate를 전부 억제한다 (`zworkflow:autoz` Rule 4가 단일 진실원 — approve 질문과 decision-gate user-ask 전부 trinity consult 또는 자율 수행으로 대체). 게이트가 없어지는 것은 아니다: 머지 전 리뷰는 autoz Rule 8이(xlarge 미만에서는 유일한 리뷰), 승인과 머지는 Rule 5가 맡는다.
 - `## Analysis Artifact` / `## Analysis Summary` / `## RED Mapping` — autoz Analysis Step carriage (optional; `zworkflow:autoz` §Analysis Step 정의). `Analysis Summary`와 `RED Mapping`은 **Protocol Rule 6의 구현-토큰 금지에서 예외** — 콜스택/파일 수준 토큰이 이 두 섹션 안에서만 허용된다 (SSOT-LIST의 raw-quote 예외와 동일한 논리). 수신 zwork 세션은 이 필드의 RED 테스트를 재사용·확장하고 artifact URL을 PR body에 링크한다.
 - `## Codex Review` — 계획 리뷰의 결과. 리뷰가 돌았으면(xlarge 또는 에픽) `score: <N>/100 — <verdict>`, 돌지 않았으면 `score: none — no plan review (tier=<tier>)`. 돌지 않은 리뷰에 점수를 적지 않는다. host는 이 값을 읽지도 검사하지도 않고, 받는 쪽은 `none`이나 빈 값 때문에 멈추거나 계획을 다시 리뷰하지 않는다.
 
-세 typed-metadata field(`Tier` / `Escape Eligible` / `Issue Required By User`)와 `Pipeline Mode` · `Analysis *` · `RED Mapping` · `Codex Review`는 optional — 누락 시 conservative defaults (tier=null, escapeEligible=false, issueRequiredByUser=true, pipelineMode=interactive, analysis=none, 계획 리뷰=none). 명시할수록 downstream guards가 신뢰할 수 있는 상태를 본다.
+세 typed-metadata field(`Tier` / `Escape Eligible` / `Issue Required By User`)와 `Pipeline Mode` · `Analysis *` · `RED Mapping` · `Codex Review`는 optional — 누락 시 conservative defaults (tier=null, escapeEligible=false, issueRequiredByUser=true, pipelineMode=interactive, analysis=none, 계획 리뷰=none). tier가 없으면 `zwork`는 xlarge로 본다. 명시할수록 downstream guards가 신뢰할 수 있는 상태를 본다.
 
 **새 세션 z phase0 동작**:
 
@@ -110,7 +110,7 @@ z 컨트롤러의 phase 전환 중 **세션 경계**를 넘는 것은 두 지점
 
 **트리거**:
 
-1. zwork가 PR 머지까지 완료
+1. PR이 머지됨 (`z` phase4 step 4)
 2. z phase5 종료 직전
 3. Handoff #1 payload의 `Parent Epic`이 `none`이 아님 (= 에픽의 서브이슈였음)
 
@@ -172,7 +172,7 @@ z 컨트롤러의 phase 전환 중 **세션 경계**를 넘는 것은 두 지점
 ## Invariants (general)
 
 1. 진입 스킬 선택은 **Decision Table**을 따른다.
-2. 크기 판정(`decision-gate` §Sizing)은 **`z` phase0에서 1회만**. using-epic-tasks는 phase0이 전달한 tier를 신뢰 — 재호출 금지 (중복 방지).
+2. 작업을 나누는 크기 판정(`decision-gate` §Sizing)은 **`z` phase0에서 1회만**. using-epic-tasks는 phase0이 전달한 tier를 신뢰 — 재호출 금지 (중복 방지). `zcheck`는 끝난 diff로 리뷰 양만 다시 잰다.
 3. approve/CI 게이트 규칙과 "1 서브이슈 = 1 PR" 같은 작업 단위 규율은 각 스킬이 소유 (여기서 복제 금지).
 4. `using-epic-tasks`가 Case C 판정 시 `z`는 작업 시작 전 중단 후 유저 분해 승인 대기 (phase0 step 5).
 5. Session handoff는 위 **Session Handoff Protocol**을 따른다. z / zwork는 해당 계약을 구현.

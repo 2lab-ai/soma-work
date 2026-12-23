@@ -23,7 +23,7 @@ z is a **controller**. It does not touch code directly — it only handles task 
 ### phase0:
 
 0. **Handoff detection (first)** — scan the incoming user prompt for a `<z-handoff>` sentinel (contract: `zworkflow:using-z` §Session Handoff Protocol):
-   - **0.5** `<z-handoff type="plan-to-work">` present → this session was dispatched by a prior phase1. **Skip steps 1–6 below.** Parse the block: register Task List in the todo tool, **restore SSOT-LIST + SSOT-TASK-TREE from the payload (`zworkflow:using-ssot` Hook 3)**, store Tier, Issue URL and Parent Epic as session-level SSOT for phase2–5, **restore `## Pipeline Mode`** (value `autoz` → suppress all interactive gates for the rest of the session per `zworkflow:autoz` Rule 4; missing → `interactive`), and restore the `## Analysis Artifact` / `## Analysis Summary` / `## RED Mapping` fields for zwork if present. Then jump to **phase2 (Implementation)**.
+   - **0.5** `<z-handoff type="plan-to-work">` present → this session was dispatched by a prior phase1. **Skip steps 1–6 below.** Parse the block: register Task List in the todo tool, **restore SSOT-LIST + SSOT-TASK-TREE from the payload (`zworkflow:using-ssot` Hook 3)**, store Tier, Issue URL and Parent Epic as session-level SSOT for phase2–5, **restore `## Pipeline Mode`** (value `autoz` → `zworkflow:autoz` governs the rest of the session, so read its Rules 4, 5 and 8 now: Rule 4 suppresses every interactive gate, Rule 8 reviews the final diff — below xlarge the only review it gets — and Rule 5 approves and merges; missing → `interactive`), and restore the `## Analysis Artifact` / `## Analysis Summary` / `## RED Mapping` fields for zwork if present. Then jump to **phase2 (Implementation)**.
    - **0.6** `<z-handoff type="work-complete">` present → this session was dispatched by a prior phase5. **Skip steps 1–6 below.** Jump to **phase5.E (Epic Update branch)**.
    - Neither sentinel → proceed to step 1 normally (direct user request).
 
@@ -65,6 +65,8 @@ Steps 1–4 run `zworkflow:using-ssot` **Hook 1** (Initial intake) for the z con
 
 zwork가 **yielded**(사람의 PR이 같은 변경을 담고 있어 양보)를 돌려주면 phase3·phase4를 건너뛴다. 그 사람의 PR에는 zcheck를 돌리지 않는다. phase5 보고에 그 PR 링크를 적는다.
 
+zwork가 **failed**(루프를 다 쓰고도 실패)를 돌려주면 여기서 멈춘다. zcheck도, approve 질문도, 머지도, 에픽으로 넘기는 Handoff #2도 없다. zwork의 실패 보고를 유저에게 출력하고 턴을 끝낸다.
+
 그 외에는 `zworkflow:zcheck`를 구현한 PR URL로 호출한다 (Invoke `zworkflow:zcheck` with the implemented PR URL).
 
 ### phase4: Persuade & Request Approve
@@ -72,6 +74,11 @@ zwork가 **yielded**(사람의 PR이 같은 변경을 담고 있어 양보)를 �
 1. Invoke `zworkflow:ztrace`로 PR 변경사항이 이슈의 각 시나리오에서 어떻게 작동하는지 콜스택 수준으로 추적.
 2. ztrace 결과를 유저에게 출력 — 각 시나리오별 트리거, 콜스택, "왜 작동하는가" 포함.
 3. `zworkflow:UIAskUserQuestion`으로 Approve 요청 ([`../UIAskUserQuestion/templates/z-phase4-pr-approval.json`](../UIAskUserQuestion/templates/z-phase4-pr-approval.json)). context에 ztrace 요약 + PR 링크 + 이슈 링크 포함.
+4. **답을 받은 뒤.** 승인은 3번의 답이거나, 이 질문을 대행한 `zworkflow:zcheck` Step 4의 답이다. autoz에서는 질문이 없고, Rule 8 리뷰가 통과한 커밋을 Rule 5가 아래와 같은 명령으로 머지한다.
+   - **승인** → 리뷰받은 커밋을 머지한다: `gh pr merge <번호> -R <OWNER/REPO> --squash --match-head-commit <SHA>`. 그다음 phase5로 간다. `<SHA>`는 zcheck READY에 적힌 40자 커밋이다. 저장소가 정한 머지 방식이 따로 있으면 `--squash` 대신 그것을 쓴다. 작업 브랜치가 남아 있으면 머지 뒤에 지운다.
+   - **head가 바뀌어 머지가 거절되면** 플래그를 빼거나 SHA만 바꿔 다시 시도하지 않는다. 새 커밋은 리뷰도 승인도 받지 않았다. phase3 `zworkflow:zcheck`로 돌아가 새 diff를 확인하고 다시 승인을 묻는다.
+   - **재작업** → phase2 `zworkflow:zwork`로 돌아가 유저가 짚은 것을 고치고, phase3부터 다시 거친다.
+   - **보류** → PR은 열어 둔 채 phase3의 CI와 리뷰를 한 번 더 돌리고 다시 승인을 묻는다.
 
 ### phase5: After Work Completion
 
@@ -96,11 +103,12 @@ Reachable only from phase0 step 0.6. Do NOT run phase5.E from a direct user prom
 
 ### Turn-End Gate
 
-Ending the turn is allowed in exactly two situations:
+Ending the turn is allowed in exactly three situations:
 
-1. **Waiting on the user** — the phase4 approve question, the Case C split, or a question `zworkflow:decision-gate` §Core Rule allows was asked via `UIAskUserQuestion`, and the turn ends waiting for the decision.
+1. **Waiting on the user** — the phase4 approve question, the Case C split, or a question `zworkflow:decision-gate` §Core Rule allows was asked via `UIAskUserQuestion`, and the turn ends waiting for the decision. Under autoz this one does not exist: nothing is asked.
 2. **Work complete** — all of:
-   - 0 open P0/P1 findings from the pre-merge review (`zworkflow:zcheck` Step 2.5), and for xlarge or epic work also from the plan review, the per-task reviews, `stv:verify` and `zworkflow:review-pr`
-   - the created PR has been merged
+   - 0 open P0/P1 findings from the pre-merge review (`zworkflow:zcheck` Step 2.5; under autoz the Rule 8 gate, which has to have run on the final diff), and for xlarge or epic work also from the plan review, the per-task reviews, `stv:verify` and `zworkflow:review-pr`
+   - the created PR has been merged (phase4 step 4; under autoz by Rule 5, which approves first and leaves the merge only where repository policy forbids it)
+3. **Stopped on a failure** — `zworkflow:zwork` returned **failed**, or under autoz one of its Hard Blockers applies. The turn ends with the report: what failed, the output that shows it, and what was tried.
 
-If neither holds: keep working. CI failures are fixed by you, not delegated — end with a `UIAskUserQuestion` only when resolution genuinely requires the user. Before any approve request, all review comments must be resolved and marked Resolved so the PR is mergeable the moment the user approves.
+If none holds: keep working. CI failures are fixed by you, not delegated — end with a `UIAskUserQuestion` only when resolution genuinely requires the user. Before any approve request, all review comments must be resolved and marked Resolved so the PR is mergeable the moment the user approves.
