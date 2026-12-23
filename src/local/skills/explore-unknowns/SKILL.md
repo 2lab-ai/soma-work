@@ -26,7 +26,7 @@ Two moves apply at every stage:
   decisions table, a copyable sharpened prompt — so their reaction becomes
   their next message with near-zero typing.
 
-## The Quadrant Walk (interactive, default)
+## The Quadrant Walk
 
 Five stages, walked in order, one at a time. **When you enter a stage, read
 its reference file and follow it.** Name the current quadrant as you go — the
@@ -47,6 +47,38 @@ front of you before opening the next.
 When the user moves on to build, review, or merge what the walk mapped, read
 [after the walk](references/after-the-walk.md) — the map lives on past
 planning.
+
+Who answers the open questions depends on how the walk was started: the default
+walk, the interactive walk, or Autonomous Mode.
+
+### Default walk
+
+Walk all five stages in one run, without waiting for the user. A vague request is
+no reason to stop: most of what it leaves open can be read or can be undone.
+
+- **Read first.** Close a question from the territory: the code, the tests, the
+  docs, the history, the earlier conversation.
+- **Can be undone → decide it and write** the decision on the map: what you chose,
+  why, and what changes if the user wants it otherwise.
+- **Ask only two things:** a decision that cannot be undone cheaply
+  (`zworkflow:decision-gate` §Core Rule: data in use, money, permissions and
+  secrets, what people outside see or rely on), and the user's intent when the
+  request, the code and the conversation still leave more than one reading. Ask
+  with your recommendation, and keep walking everything that does not depend on
+  the answer.
+- **The stage files describe the interactive walk.** Where one waits for the
+  user's answer or reaction, decide and record instead. An option or a mock that
+  would help the user react goes on the map, not in front of a stop.
+
+Then hand over the map. If the user asked for the work itself, go on with it from
+the map; an unanswered question holds back only the steps that depend on it.
+
+### Interactive walk
+
+Only when the user called this skill themselves or wants to decide together
+("같이 정하자", "ask me one at a time"). Take the open questions one at a time, as
+the stage files describe, and stop at every stage boundary that needs the user's
+reaction.
 
 ## Autonomous Mode (for no-question pipelines)
 
@@ -87,14 +119,16 @@ gamble visible; it does not stop the pipeline.
   it, then filed on the map under its quadrant — never held back for its
   stage's scheduled turn.
 - Nothing closes off-screen. Any question or judgment call the map records as
-  closed must have been shown to the user first (interactive mode) or logged
-  with its evidence and rationale (autonomous mode) — including ones the
-  territory answered.
+  closed must have been shown to the user first (interactive walk) or logged
+  with its evidence and rationale (default walk, autonomous mode) — including
+  ones the territory answered.
 - Claims about the territory cite real files actually read; invented data is
   labeled as such. A fabricated specific destroys the map's authority.
 - HTML artifacts are self-contained single files: inline CSS/JS, no external
   requests, plausible fake data over lorem ipsum.
-- Interactive mode: stop at every stage boundary that needs the user's
+- Default walk: decide what can be undone and log it; ask only what cannot be
+  undone cheaply or what the user meant.
+- Interactive walk: stop at every stage boundary that needs the user's
   reaction. Never barrel into implementation on unconfirmed guesses —
   implementing is a separate task that begins after the map is delivered.
 - Autonomous mode: never ask; close by territory, trinity consult, or a logged
@@ -105,5 +139,5 @@ gamble visible; it does not stop the pipeline.
 Adapted from [dzhng/skills](https://github.com/dzhng/skills)
 `skills/engineering/explore-unknowns` (MIT License). The stage reference
 files under [references/](references/) are vendored from that source; the
-Autonomous Mode section is a soma-work addition for the autoz pipeline. See
+Default walk and Autonomous Mode sections are soma-work additions. See
 [LICENSES/NOTICE.md](LICENSES/NOTICE.md).
