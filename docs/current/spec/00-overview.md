@@ -150,7 +150,6 @@ Claude Code Slack Bot은 Slack 워크스페이스 내에서 Claude Code SDK를 �
 | skills/ | Skill 구현 (github-pr, decision-gate, UIAskUserQuestion, release-notes) |
 | hooks/ | Git/빌드 훅 |
 | commands/ | 로컬 슬래시 커맨드 |
-| prompts/ | 로컬 프롬프트 |
 
 ## 4. Key Features
 
@@ -303,7 +302,7 @@ soma-work/
 │   ├── persona/                      # 12 bot personas
 │   │
 │   └── local/                        # Claude Code SDK local plugins
-│       ├── agents/, skills/, hooks/, commands/, prompts/
+│       ├── agents/, skills/, hooks/, commands/
 │
 ├── data/                             # Runtime data (auto-generated)
 │   ├── user-settings.json, sessions.json

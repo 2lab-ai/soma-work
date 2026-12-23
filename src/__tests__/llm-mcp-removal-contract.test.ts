@@ -151,7 +151,7 @@ describe('T3 — zworkflow assets no longer call the llm MCP tool or retired age
 });
 
 describe('T3b — the subagent dispatch path is one tool name, wired end to end', () => {
-  const assetFiles = ['skills', 'agents', 'commands', '.commands-body', 'prompts']
+  const assetFiles = ['skills', 'agents', 'commands']
     .flatMap((d) => walk(path.join(pluginRoot, d)))
     .filter((f) => f.endsWith('.md'));
 
@@ -195,34 +195,26 @@ describe('T3b — the subagent dispatch path is one tool name, wired end to end'
 
   it('commands that run local:trinity or spawn subagents allow-list Skill / Agent', () => {
     const cmdDir = path.join(pluginRoot, 'commands');
-    const bodyDir = path.join(pluginRoot, '.commands-body');
     const gaps: string[] = [];
     for (const name of fs.readdirSync(cmdDir).filter((n) => n.endsWith('.md'))) {
       const cmd = fs.readFileSync(path.join(cmdDir, name), 'utf8');
       const fm = cmd.match(/^---\n([\s\S]*?)\n---/)?.[1] ?? '';
       if (!/allowed-tools/.test(fm)) continue;
-      const bodyFile = path.join(bodyDir, name);
-      const body = cmd + (fs.existsSync(bodyFile) ? fs.readFileSync(bodyFile, 'utf8') : '');
       const allows = (tool: string) => new RegExp(`^\\s*- ${tool}\\s*$|"${tool}"`, 'm').test(fm);
-      if (/local:trinity/.test(body) && !allows('Skill'))
+      if (/local:trinity/.test(cmd) && !allows('Skill'))
         gaps.push(`${name}: runs local:trinity but does not allow Skill`);
-      if (/Agent\(\{|subagent/.test(body) && !allows('Agent'))
+      if (/Agent\(\{|subagent/.test(cmd) && !allows('Agent'))
         gaps.push(`${name}: spawns subagents but does not allow Agent`);
     }
     expect(gaps).toEqual([]);
   });
 
-  it('agents whose body (incl. @includes) uses llm-dispatch / TaskStop / SendMessage list the tool', () => {
+  it('agents whose body uses llm-dispatch / TaskStop / SendMessage list the tool', () => {
     const gaps: string[] = [];
     for (const name of fs.readdirSync(agentsDir).filter((n) => n.endsWith('.md'))) {
       const agent = fs.readFileSync(path.join(agentsDir, name), 'utf8');
       const fm = agent.match(/^---\n([\s\S]*?)\n---/)?.[1] ?? '';
       if (!/^tools:/m.test(fm)) continue; // no explicit tool surface → inherits everything
-      const includes = [...agent.matchAll(/@include\(\$\{CLAUDE_PLUGIN_ROOT\}\/([^)]+)\)/g)]
-        .map((m) => path.join(pluginRoot, m[1]))
-        .filter((p) => fs.existsSync(p))
-        .map((p) => fs.readFileSync(p, 'utf8'));
-      const body = [agent, ...includes].join('\n');
       const allows = (tool: string) => new RegExp(`^\\s*- ${tool}\\s*$`, 'm').test(fm);
       const needs: Array<[RegExp, string]> = [
         [/local:llm-dispatch/, 'Skill'],
@@ -230,7 +222,7 @@ describe('T3b — the subagent dispatch path is one tool name, wired end to end'
         [/\bSendMessage\b/, 'SendMessage'],
       ];
       for (const [re, tool] of needs) {
-        if (re.test(body) && !allows(tool)) gaps.push(`${name}: body uses ${tool} but tools: omits it`);
+        if (re.test(agent) && !allows(tool)) gaps.push(`${name}: body uses ${tool} but tools: omits it`);
       }
     }
     expect(gaps).toEqual([]);

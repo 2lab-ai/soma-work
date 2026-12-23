@@ -44,8 +44,7 @@ src/                                # TypeScript source
     ├── agents/                     # Agent definitions
     ├── skills/                     # Skill implementations
     ├── hooks/                      # Git/build hooks
-    ├── commands/                   # Local slash commands
-    └── prompts/                    # Local prompts
+    └── commands/                   # Local slash commands
 
 packages/                           # Workspace packages
 ├── mcp-servers/                    # Internal MCP servers

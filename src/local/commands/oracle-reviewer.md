@@ -1,5 +1,5 @@
 ---
-description: "Use when code needs a review by the trinity panel."
+description: "Use when review-pr or trinity calls it for a code review by the trinity panel. Not for direct requests (review-pr, trinity)."
 argument-hint: "[review task or diff description]"
 allowed-tools:
   - Agent
@@ -14,13 +14,13 @@ allowed-tools:
 
 # Oracle Reviewer — trinity chain
 
-Review code changes via the `local:trinity` chain (trinity 3-agent consensus `astra-zhuge` / `grok-elon` / `fable-zhuge` → single-panelist fallback in that order). External engines are reached only by spawning these subagents — there is no LLM MCP tool.
+Review code changes via the `local:trinity` chain (trinity 3-agent consensus `astra-zhuge` / `grok-elon` / `fable-zhuge` → single-panelist fallback in that order). Each engine is reached by spawning its subagent.
 
 ## Task: "$ARGUMENTS"
 
 ## Execution
 
-**Primary — `local:trinity`.** Assemble the same review payload (Parts 2–4 below) into a
+**Primary — `local:trinity`.** Assemble the same review payload (Parts 2–3 below) into a
 self-contained brief and run the trinity consensus panel per `local:trinity`. The
 unanimous VERDICT + MUST-FIX is the review; log the round log alongside.
 
@@ -29,7 +29,7 @@ unanimous VERDICT + MUST-FIX is the review; log the round log alongside.
 use the **Agent tool** to spawn ONE panelist subagent with the prompt below, in fixed order
 `astra-zhuge` → `grok-elon` → `fable-zhuge` (advance only when the previous agent is
 unusable after one retry: spawn failure, timeout, empty output). Its verdict fills the
-review, labelled `trinity-fallback (<agent>)`. Do NOT answer the review yourself.
+review, labelled `trinity-fallback (<agent>)`. Do not answer the review yourself.
 
 **All three unavailable:** the gate is unfilled — report the raw failures and stop.
 Never approve/merge on an empty review.
@@ -38,7 +38,7 @@ Never approve/merge on an empty review.
 Agent tool parameters:
   subagent_type: "zworkflow:astra-zhuge"        # → "zworkflow:grok-elon" → "zworkflow:fable-zhuge"
   description: "Oracle code review (single panelist)"
-  prompt: <see below — combine the caller's task + oracle persona + review prompt>
+  prompt: <see below — combine the execution instructions + review prompt + caller's task>
 ```
 
 ---
@@ -56,7 +56,7 @@ consensus, if any, is built by the caller's trinity rounds, not inside you.
 Step 1 — Review:
 
 Read the changed files directly with Read/Grep/Glob from the working path below, apply the
-oracle persona + review prompt, and produce the findings in the required output format.
+review prompt, and produce the findings in the required output format.
 
 Working path: <absolute workspace/repo root>   ← critical: read the source from here.
 
@@ -66,17 +66,13 @@ Return the review verbatim in the OUTPUT FORMAT below. Do not summarize, reforma
 commentary outside it.
 
 RULES:
-- READ the actual source at the working path — never judge from the diff summary alone.
-- NEVER output tool calls as text/JSON. Always use the actual tool invocation.
+- Read the actual source at the working path — never judge from the diff summary alone.
+- Never output tool calls as text/JSON. Use the actual tool invocation.
 - If you cannot complete the review (engine error, empty output, unreadable repo), report
   the raw failure and stop — the caller owns the fallback order.
 ```
 
-### Part 2: Oracle Persona
-
-@include(${CLAUDE_PLUGIN_ROOT}/prompts/oracle-persona.md)
-
-### Part 3: Review Prompt
+### Part 2: Review Prompt
 
 ```
 You are acting as a reviewer for a proposed code change made by another engineer.
@@ -164,6 +160,6 @@ Output schema — MUST MATCH exactly
 * Do not generate a PR fix.
 ```
 
-### Part 4: Caller's Task
+### Part 3: Caller's Task
 
 Append the caller's arguments/task description: "$ARGUMENTS"

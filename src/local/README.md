@@ -4,7 +4,7 @@
 
 zworkflow is the Claude Code plugin that soma-work ships by default: an SSOT-driven development
 pipeline (`z` / `zcheck` / `ztrace` / `autoz` / `zwork` / `trinity`) plus `calldiff` call-flow
-summaries, agents, commands, hooks, prompts and skills. This directory, `src/local/`, is the plugin
+summaries, agents, commands, hooks and skills. This directory, `src/local/`, is the plugin
 root: its manifest is [`.claude-plugin/plugin.json`](./.claude-plugin/plugin.json), and the
 repository's marketplace file ([`/.claude-plugin/marketplace.json`](../../.claude-plugin/marketplace.json),
 marketplace name `soma-work`) points the `zworkflow` entry at `./src/local`. soma-work agents
@@ -70,12 +70,8 @@ The plugin registers hooks in [`hooks/hooks.json`](./hooks/hooks.json):
   `HOOKS_PROXY_ENABLED=true` for its own agents, which forwards the events to the local soma-work
   service instead; do not set it in your own install. Every path of `hook-proxy.sh` exits 0 and
   writes nothing to stdout, so these hooks never block a tool call.
-- **Stop** runs `hooks/stop-hook.sh` (Ralph loop) and `hook-proxy.sh cleanup`. The Ralph loop
-  does nothing unless `.claude/ralph-loop.local.md` exists in the project, and this plugin does not
-  create that file. When the file exists, the hook continues the session by design.
+- **Stop** runs `hook-proxy.sh cleanup`. It never keeps the session going.
 - **Requirements:** `jq`. Without it the PreToolUse / PostToolUse hooks do nothing and exit 0.
-  `stop-hook.sh` checks for `jq`, `perl`, `sed` and `awk` at every Stop; if one is missing it
-  prints a warning to stderr and exits 0.
 
 ## Lightweight path: two skills only
 

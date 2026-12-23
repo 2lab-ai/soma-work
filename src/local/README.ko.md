@@ -4,7 +4,7 @@
 
 zworkflow는 soma-work가 기본으로 싣는 Claude Code 플러그인입니다. SSOT 기반 개발 파이프라인
 (`z` / `zcheck` / `ztrace` / `autoz` / `zwork` / `trinity`)과 `calldiff` 호출 흐름 요약, 그리고
-agents·commands·hooks·prompts·skills로 이루어져 있습니다. 이 디렉터리 `src/local/`이 플러그인
+agents·commands·hooks·skills로 이루어져 있습니다. 이 디렉터리 `src/local/`이 플러그인
 루트입니다. 매니페스트는 [`.claude-plugin/plugin.json`](./.claude-plugin/plugin.json)이고, 저장소의
 마켓플레이스 파일([`/.claude-plugin/marketplace.json`](../../.claude-plugin/marketplace.json),
 마켓플레이스 이름 `soma-work`)이 `zworkflow` 항목을 `./src/local`로 가리킵니다. soma-work 에이전트는
@@ -70,12 +70,8 @@ Claude Code를 재시작해야 적용됩니다.
   에이전트에 `HOOKS_PROXY_ENABLED=true`를 넣어 이벤트를 로컬 soma-work 서비스로 보냅니다. 직접 설치할
   때는 이 값을 넣지 마세요. `hook-proxy.sh`는 모든 경로에서 0으로 끝나고 stdout에 아무것도 쓰지
   않으므로, 이 훅은 도구 호출을 막지 않습니다.
-- **Stop**: `hooks/stop-hook.sh`(Ralph loop)와 `hook-proxy.sh cleanup`을 실행합니다. Ralph loop는
-  프로젝트에 `.claude/ralph-loop.local.md`가 있을 때만 동작하고, 이 플러그인은 그 파일을 만들지
-  않습니다. 파일이 있으면 설계대로 세션을 이어 갑니다.
+- **Stop**: `hook-proxy.sh cleanup`을 실행합니다. 세션을 이어 가게 하지 않습니다.
 - **필요한 것**: `jq`. 없으면 PreToolUse / PostToolUse 훅은 아무 일도 하지 않고 0으로 끝납니다.
-  `stop-hook.sh`는 Stop 때마다 `jq`·`perl`·`sed`·`awk`를 확인하고, 하나라도 없으면 stderr에 경고를
-  쓰고 0으로 끝납니다.
 
 ## 가벼운 경로: 스킬 두 개만
 
