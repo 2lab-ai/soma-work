@@ -56,7 +56,7 @@ zexplore는 **결론을 내기 전에 사실을 쌓는** 스킬이다. 의견·�
 
 ### Phase 1: Parallel Investigation (3 streams)
 
-병렬 디스패치 — Agent tool 호출 한 메시지에 여러 서브에이전트 동시 호출(`superpowers:dispatching-parallel-agents` 패턴이 가용하면 사용):
+병렬 디스패치 — Agent tool 호출 한 메시지에 서로 의존하지 않는 서브에이전트를 동시에 호출한다:
 
 - **A. Internal sweep** — `local:explore`로 seed 기반 스캔. 결과는 `{path}:L{line}` 리스트 + "이미 있음 / 부분 / 없음" 분류.
 - **B. Prior art sweep** — `local:librarian`으로 외부 오픈소스·표준·관련 제품 조사. 후보별 (a) official doc URL + (b) source/commit permalink 또는 3rd-party benchmark/issue 최소 1쌍.
@@ -145,8 +145,6 @@ zexplore는 **결론을 내기 전에 사실을 쌓는** 스킬이다. 의견·�
 
 - Phase 1-C background job: per-model timeout 10분. 1회 재실행(새 dispatch) 허용. 둘 다 실패해도 Brief는 A+B만으로 완성되어야 하며 Decision Inputs confidence 상한 M.
 - Phase 4 external lint: 3회 미만에 pass 못하면 lint 실패로 기록. Primary gate 통과 시 Brief 반환 계속. caller가 추가 검토를 결정.
-
-**Authoring constraint (CI / review에서 체크):** SKILL.md ≤ 10KB (user-skill-store.ts 강제 한계). Headroom preferred. Runtime hard rule 아님.
 
 ## Anti-patterns
 

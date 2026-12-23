@@ -90,7 +90,7 @@ Caller MUST invoke `TaskStop({task_id})` **before** any new planning (INV-2 firs
 
 ## Hard Rules
 
-- [ ] Engine reach = the subagent's frontmatter `model` only. No CLI, no MCP chat tool.
+- [ ] Engine reach = the subagent's frontmatter `model` only. A second path would add a second failure mode and split the audit trail.
 - [ ] Every dispatch is exactly one `Agent` call with `run_in_background: true` (or one `SendMessage` when `resume:true`).
 - [ ] The caller's `agent` is passed through verbatim — never substitute; `UNKNOWN_AGENT` / `ENGINE_UNAVAILABLE` go back to the caller, who owns the trinity fallback order.
 - [ ] Artifact purity: `<artifact_path>` holds only the final answer text.
@@ -108,6 +108,3 @@ Caller MUST invoke `TaskStop({task_id})` **before** any new planning (INV-2 firs
 - Reusing a stale `artifact_path` on retry → partial writes indistinguishable from retry output.
 - Merging progress chatter into the artifact → poisons summarization.
 - Retrying a timed-out turn with `resume: true` → resumes a dead context; always fresh dispatch with a NEW `artifact_path`.
-- Reintroducing a CLI or MCP transport "for speed" → two engine paths, two failure modes, one audit trail broken.
-
-**Authoring:** SKILL.md ≤ 10 KB (target <9 KB). Runtime-soft; CI/review enforces.

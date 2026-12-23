@@ -157,7 +157,7 @@ Brief를 반환. caller(`local:zexplore` Phase 1-C 혹은 유저)는 이 brief�
 - [ ] Brief에 7섹션 전부 존재: `Model run / Executive answer / Option table / Failure modes / Open questions / Sources / Model's recommendation`.
 - [ ] URL은 원문(truncation 금지).
 - [ ] `zdeepresearch recommends…` 같은 독자 판단 문장 0개.
-- [ ] 엔진 도달 경로는 서브에이전트뿐 — CLI·MCP chat 툴 금지.
+- [ ] 엔진은 `local:llm-dispatch`가 띄운 서브에이전트로만 부른다.
 
 ## Operating Limits
 
@@ -165,12 +165,10 @@ Brief를 반환. caller(`local:zexplore` Phase 1-C 혹은 유저)는 이 brief�
 - 엔진 불능 시 astra-zhuge → grok-elon 1회 강등만 허용. fable-zhuge는 리서치 워커로 쓰지 않는다 (세션 엔진과 동일 — 외부 시각이 아님).
 - artifact 경로 기록 실패는 non-fatal.
 
-**Authoring constraint:** SKILL.md ≤ 10KB. 목표 <9KB. Runtime hard rule 아님(CI/review에서 체크).
-
 ## Anti-patterns
 
 - foreground 디스패치 → 금지 (`run_in_background:true`는 llm-dispatch가 강제).
 - raw 원문을 그대로 caller에게 dump → 금지. 정규화 필수.
-- 프롬프트 500자 이하 → 얕은 답 유발, 재작성.
+- 프롬프트 800자 미만 → 얕은 답 유발, 재작성 (Phase 0의 최소치).
 - LLM 추천 문장을 Brief의 header에 노출 → `Model's recommendation` 섹션 안으로 격리.
 - 리서치 워커에게 다른 에이전트 스폰 허용 → 격리 계약 위반 (재귀 fan-out).

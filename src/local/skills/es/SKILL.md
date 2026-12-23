@@ -56,7 +56,7 @@ Decision rule (apply top to bottom, first match wins):
 
 1. Determine mode (Path B: read the host header; Path A: run discovery).
 2. Read `reference/templates/<mode>.md` — that is the mode's section spec.
-3. Read the legacy reference `reference/executive-summary-template.md` + `reference/executive-summary-example.md` if more detail is needed for the `epic` tier — they remain as conceptual reference, not as canonical templates.
+3. For `epic`, `reference/executive-summary-template.md` and `reference/executive-summary-example.md` show a longer report with a root cause and a fix history. Take ideas from them; the sections and their order come from step 2.
 4. Collect concrete artifacts from the conversation (links + state + files + commands + commits + outcomes).
 5. Write the summary following the mode template. Respect the language of the conversation.
 
@@ -82,7 +82,7 @@ Violating this is the most common reason an `epic` ES degenerates into a 4-page 
 
 ## Anti-patterns
 
-- Empty Status section at `brief` (codex round 3: empty Status trains readers to skip the top).
+- Empty Status section at `brief` — it trains readers to skip the top.
 - File paths inside `epic` body (HA leak).
 - "Decisions Made" inferred from descriptive language (fabrication).
 - Mode downgrade on a quiet turn (`brief` after `issue` overwriting the prior summary — host stickiness must prevent this, but the LLM must also not request a downgrade).
@@ -93,4 +93,3 @@ Violating this is the most common reason an `epic` ES degenerates into a 4-page 
 - **Path A entry (inside z pipeline)**: z phase3 `local:zcheck` → phase4 `local:ztrace` + approve → phase5 `local:es`. `es` runs **after** `zcheck` has passed at phase3, not before. The `local:zwork` exit → `local:es` direct path only applies when `es` is invoked outside the z pipeline (standalone `$es`).
 - **Path B entry**: `src/slack/pipeline/stream-executor.ts` `onSummaryTimerFire` → `SummaryService.execute` → forked one-shot using this skill's templates inlined in the prompt.
 - **Sister skills**: `using-ssot` (SSOT-TASK-TREE source of truth — every mode renders the tree result), `using-zwriting` (layer discipline and plain writing), `using-epic-tasks` (planning-side Case A/B/C), `decision-gate` (switching-cost tiers).
-- **Legacy references** (kept, not deleted): `reference/executive-summary-template.md`, `reference/executive-summary-example.md`. These cover the previous fixed 8-section format and serve as the conceptual ancestor of the current `epic` template.
