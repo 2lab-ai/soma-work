@@ -28,6 +28,8 @@ const home = mk('home');
 mk('home/.ssh');
 mk('home/.config/llmux.json', true);
 const gitconfig = mk('home/.gitconfig', true);
+const gitToken = mk('home/.soma-work-git-credential', true);
+mk('home/.git-credentials', true);
 const cargoBin = mk('home/.cargo/bin');
 const install = mk('opt/svc/dev');
 const dist = mk('opt/svc/dev/dist');
@@ -80,6 +82,9 @@ describe('tenantReadBoundary', () => {
     expect(allowRead).toEqual(
       expect.arrayContaining([session, userRoot, dist, nodeModules, zwPlugin, ownData, gitconfig, cargoBin, snapshots]),
     );
+    // What git's helper reads for a push: opened without a GH_CONFIG_DIR too. The person's logins are not.
+    expect(tenantReadBoundary(input({ ghConfigDir: undefined })).allowRead).toContain(gitToken);
+    expect(allowRead).not.toContain(path.join(home, '.git-credentials'));
     expect(allowRead).toContain(ghDir);
     for (const closed of [
       otherRoot,
@@ -152,7 +157,7 @@ describe('tenantReadBoundary', () => {
   it("lets the file tools through to the plugins, the speaker's own data and a granted skill, nothing else", () => {
     const { exemptPaths } = tenantReadBoundary(input());
     expect(exemptPaths).toEqual(expect.arrayContaining([dist, zwPlugin, ownData, grantedSkill]));
-    for (const closed of [envPlugin, dataDir, ghDir, home, install, otherRoot, '/']) {
+    for (const closed of [envPlugin, dataDir, ghDir, gitconfig, gitToken, home, install, otherRoot, '/']) {
       expect(exemptPaths, closed).not.toContain(closed);
     }
   });

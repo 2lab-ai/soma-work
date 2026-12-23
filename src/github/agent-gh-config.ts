@@ -2,9 +2,10 @@
  * The GitHub CLI credential of agent shells (#834, epic #831).
  *
  * The agent's env is a copy of the daemon's, taken once per turn, and the App installation token lives an hour. A `gh`
- * that reads `GITHUB_TOKEN` from that copy fails with 401 once it expires — `git` does not, because it re-reads its
- * config, which every refresh rewrites. So every refresh also writes a bot-owned `hosts.yml`, and agent shells get its
- * directory as `GH_CONFIG_DIR` instead of the frozen token (`buildQueryEnv`): `gh` re-reads `hosts.yml` on every call.
+ * that reads `GITHUB_TOKEN` from that copy fails with 401 once it expires — `git` does not, because its helper re-reads
+ * the token file, which every refresh rewrites. So every refresh also writes a bot-owned `hosts.yml`, and agent shells
+ * get its directory as `GH_CONFIG_DIR` instead of the frozen token (`buildQueryEnv`): `gh` re-reads `hosts.yml` on every
+ * call.
  *
  * Pure: no work at module load (src/auth imports it).
  */

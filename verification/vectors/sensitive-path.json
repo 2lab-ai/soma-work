@@ -1,4 +1,4 @@
-{"module":"sensitive-path","generator":"SomaVerify.SensitivePath.Vectors.cases","lean":"4.34.1","count":32033,"cases":[
+{"module":"sensitive-path","generator":"SomaVerify.SensitivePath.Vectors.cases","lean":"4.34.1","count":32037,"cases":[
 {"path":"","isSensitive":false,"reason":null},
 {"path":"<HOME>","isSensitive":false,"reason":null},
 {"path":"~","isSensitive":false,"reason":null},
@@ -27445,6 +27445,10 @@
 {"path":"<HOME>/.claude","isSensitive":false,"reason":null},
 {"path":"<HOME>/.gitconfigx","isSensitive":false,"reason":null},
 {"path":"<HOME>/Library/Keychainsx","isSensitive":false,"reason":null},
+{"path":"<HOME>/.soma-work-git-credential","isSensitive":true,"reason":"Access to <HOME>/.soma-work-git-credential is restricted"},
+{"path":"<HOME>/.soma-work-git-credentials","isSensitive":false,"reason":null},
+{"path":"<HOME>/.SOMA-WORK-GIT-CREDENTIAL","isSensitive":true,"reason":"Access to <HOME>/.SOMA-WORK-GIT-CREDENTIAL is restricted"},
+{"path":"~/.soma-work-git-credential","isSensitive":true,"reason":"Access to <HOME>/.soma-work-git-credential is restricted"},
 {"path":"<HOME>/Library/./Keychains/login.keychain-db","isSensitive":true,"reason":"Access to <HOME>/Library/Keychains/ is restricted"},
 {"path":"<HOME>/.ssh///","isSensitive":true,"reason":"Access to <HOME>/.ssh/ is restricted"},
 {"path":"/app/.env","isSensitive":true,"reason":"File .env matches sensitive pattern"},

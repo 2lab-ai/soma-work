@@ -35,6 +35,7 @@ const SENSITIVE_DIRECTORIES: ReadonlyArray<string> = [
 /** Specific files that are sensitive regardless of directory. */
 const SENSITIVE_EXACT_FILES = new Set<string>([
   path.join(HOME, '.gitconfig'),
+  path.join(HOME, '.soma-work-git-credential'),
   path.join(HOME, '.netrc'),
   path.join(HOME, '.npmrc'),
   path.join(HOME, '.claude', 'credentials.json'),

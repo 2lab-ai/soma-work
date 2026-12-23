@@ -2,7 +2,8 @@
 # chore.test.sh — regression table for scripts/chore.sh (plan v3: trinity design rounds R1–R4 + v4.1, code review round M1–M5 / S1–S6, 2026-10-15;
 # plan v4 Jira rows + the Jira stage, cases 91–112, 2026-10-19; rerun SKIP-changed close reconcile, 113–116, 2026-10-20;
 # v4.3 move-issue rows through the same Jira stage / abort / verify plumbing, 117–124, 2026-10-21; the registry named by
-# CHORE_REPOS_MD is required (no default) and its own work tree is never a target, 125–126, 2026-10-27).
+# CHORE_REPOS_MD is required (no default) and its own work tree is never a target, 125–126, 2026-10-27; a login in the
+# origin address, 127).
 # Every case runs on its own copy of one fixture: a bare origin reached through a fake ssh (the origin URL
 # stays git@github.com:test/repo.git, so identity checks see a real GitHub URL), a gh stub answering from
 # JSON files, and a temp repos.md registry. One ok/FAIL line per case; exits 0 only when every case passes.
@@ -2519,6 +2520,62 @@ need "precondition: the registry is in no work tree" sh -c "! git -C '$C' rev-pa
 rep
 need "registry in no work tree: report rc=$RC $(head -c 200 "$C/rep.err")" rc 0
 need "registry in no work tree: no refusal" hasnt "$C/rep.err" "refusing"
+end
+
+# ---------- a login in the origin address ----------
+# Such an address reaches the engine two ways: the host's git config rewrites https://github.com/ to an address with a
+# token (url.<…>.insteadOf), or the clone's own remote.origin.url holds one. The login must stand in no plan, no JSON, no
+# message; the repo is still the right one. The fetch of the fixture goes to the bare origin: netgit adds a longer (so
+# stronger) rewrite to the ssh form for the commands that use the network, and for no other.
+CRED='ghs_FAKE0123456789'
+mkdir -p "$W/netbin"
+printf '#!%s\nREAL=%s\nCRED=%s\n' "$SH" "$REAL_GIT" "$CRED" > "$W/netbin/git"
+cat >> "$W/netbin/git" <<'NET'
+for a in "$@"; do case "$a" in fetch|push|ls-remote)
+  exec "$REAL" -c 'url.git@github.com:test/.insteadOf=https://github.com/test/' \
+    -c "url.git@github.com:test/.insteadOf=https://x-access-token:$CRED@github.com/test/" "$@" ;; esac; done
+exec "$REAL" "$@"
+NET
+chmod +x "$W/netbin/git"
+nocred() { ! grep -rqF -- "$CRED" "$C/plan.tsv" "$C/plan.json" "$C/rep.out" "$C/rep.err"; }
+netrep() { PATH="$W/netbin:$PATH" rep "$@"; }
+rewrite() { git config --file "$C/gitconfig" "url.https://x-access-token:$CRED@github.com/.insteadOf" https://github.com/; }
+begin "127 an origin address with a login in it (a host rewrite, or in the address itself) → report works, the login is in no plan / JSON / message" std-cred
+cp "$W/gitconfig" "$C/gitconfig"; rewrite
+git -C "$C/work" config remote.origin.url https://github.com/test/repo.git
+GIT_CONFIG_GLOBAL="$C/gitconfig" netrep
+need "precondition: git itself prints the login" sh -c "GIT_CONFIG_GLOBAL='$C/gitconfig' git -C '$C/work' remote get-url origin | grep -qF '$CRED'"
+need "host rewrite: report rc=$RC $(head -c 200 "$C/rep.err")" rc 0
+need "host rewrite: the plan names the address as the clone states it" jtrue '.header.origin == "https://github.com/test/repo.git"'
+need "host rewrite: no login anywhere" nocred
+( export GIT_CONFIG_GLOBAL="$C/gitconfig" PATH="$W/netbin:$PATH"; app --tiers 2 --yes; printf '%s' "$RC" > "$C/app.rc" )
+need "host rewrite: apply rc=$(cat "$C/app.rc") $(head -c 200 "$C/app.err")" test "$(cat "$C/app.rc")" = 0
+need "host rewrite: the merged branch is deleted" bare_lacks feat/merged
+need "host rewrite: no login in the apply output" sh -c "! grep -qF '$CRED' '$C/app.out' '$C/app.err'"
+newcase std-cred-own
+git -C "$C/work" config remote.origin.url "https://x-access-token:$CRED@github.com/test/repo.git"
+netrep
+need "own address: report rc=$RC $(head -c 200 "$C/rep.err")" rc 0
+need "own address: the plan holds it without the login" jtrue '.header.origin == "https://github.com/test/repo.git"'
+need "own address: no login anywhere" nocred
+newcase std-cred-other                                  # the wrong repo: refused, and the refusal does not name the login
+git -C "$C/work" config remote.origin.url "https://x-access-token:$CRED@github.com/test/other.git"
+netrep
+need "another repo: refused rc=$RC" rc 1
+need "another repo: message" has "$C/rep.err" "https://github.com/test/other.git is not test/repo"
+need "another repo: no login in it" sh -c "! grep -qF '$CRED' '$C/rep.err'"
+newcase std-cred-away                                   # a rewrite that leads to another repo is still caught
+cp "$W/gitconfig" "$C/gitconfig"
+git config --file "$C/gitconfig" url.https://github.com/test/other.insteadOf https://github.com/test/repo
+git -C "$C/work" config remote.origin.url https://github.com/test/repo.git
+GIT_CONFIG_GLOBAL="$C/gitconfig" netrep
+need "rewritten to another repo: refused rc=$RC" rc 1
+need "rewritten to another repo: message ($(head -c 200 "$C/rep.err"))" has "$C/rep.err" "https://github.com/test/other.git is not test/repo"
+git config --file "$C/gitconfig" --remove-section url.https://github.com/test/other
+git config --file "$C/gitconfig" url.https://github.com/test/other.pushInsteadOf https://github.com/test/repo
+GIT_CONFIG_GLOBAL="$C/gitconfig" netrep
+need "push rewritten to another repo: refused rc=$RC" rc 1
+need "push rewritten to another repo: message ($(head -c 200 "$C/rep.err"))" has "$C/rep.err" "origin push URL https://github.com/test/other.git is not test/repo"
 end
 
 echo "chore.test: $((n-fail))/$n passed"

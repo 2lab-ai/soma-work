@@ -22,6 +22,7 @@ const HOME_STARTUP = [
   '.bash_login',
   '.profile',
   '.gitconfig',
+  '.soma-work-git-credential',
   '.claude/settings.json',
   '.claude/settings.local.json',
   'Library/LaunchAgents',

@@ -56,7 +56,10 @@ TAB=$(printf '\t')
 LAST_ERR=""
 die() { LAST_ERR="$*"; echo "chore: $*" >&2; exit 1; }
 note() { echo "chore: $*" >&2; }
-redact() { printf '%s' "$1" | sed -E 's#//[^/@]*@#//***@#'; }
+redact() { printf '%s' "$1" | sed -E 's#//[^/]*@#//***@#'; }
+# https addresses without the login that may stand before the host (one per line; every other form as it is). A login
+# is a secret: an address goes through here before it is compared, printed or written to a plan.
+no_login() { printf '%s\n' "$1" | sed -E 's#^([Hh][Tt][Tt][Pp][Ss]?://)[^/]*@#\1#'; }
 
 # Once apply has started acting (APPLY_ACTING=1), any stop before SUMMARY — die, a failed control-file
 # read, a failed batch-boundary recheck, a TERM/INT/HUP — settles every row of this run that got no
@@ -329,16 +332,20 @@ norm_url() { # github ssh/https URL → lowercase owner/repo; anything else → 
 }
 
 check_identity() { # exactly one fetch and one push URL, both = REMOTE; repo id + default from GitHub
-  local urls pushes nu np
+  local own urls pushes nu np
+  # own = the address as the clone states it, the one the plan names. `remote get-url` applies the host's url.*.insteadOf
+  # rewrites: it says where fetch and push really go, so it is what must be REMOTE.
+  own=$(g config --local --get-all remote.origin.url 2>/dev/null) || die "repo has no origin remote"
   urls=$(g remote get-url --all origin 2>/dev/null) || die "repo has no origin remote"
   pushes=$(g remote get-url --push --all origin 2>/dev/null) || die "cannot read the origin push URL"
+  own=$(no_login "$own"); urls=$(no_login "$urls"); pushes=$(no_login "$pushes")
   nu=$(printf '%s\n' "$urls" | awk 'NF { n++ } END { print n + 0 }')
   np=$(printf '%s\n' "$pushes" | awk 'NF { n++ } END { print n + 0 }')
   [ "$nu" = 1 ] || die "origin has $nu fetch URLs — exactly one required"
   [ "$np" = 1 ] || die "origin has $np push URLs — exactly one required"
   [ "$(norm_url "$urls")" = "$REMOTE_LC" ] || die "origin fetch URL $(redact "$urls") is not $REMOTE_LC"
   [ "$(norm_url "$pushes")" = "$REMOTE_LC" ] || die "origin push URL $(redact "$pushes") is not $REMOTE_LC"
-  ORIGIN_URL="$urls"
+  ORIGIN_URL="$own"
   ghq_to "$T/repo.json" repo view "$REMOTE" --json id,defaultBranchRef,hasIssuesEnabled
   REPO_ID=$(jq -r '.id // ""' "$T/repo.json") || die "unreadable repo view answer"
   DEFAULT=$(jq -r '.defaultBranchRef.name // ""' "$T/repo.json") || die "unreadable repo view answer"

@@ -167,7 +167,7 @@ PR — 세션의 PR 링크(현재 + 기록) 중 GitHub URL만, 최대 20. 저장
   - 경계: 세션 폴더 위(유저 폴더 등)는 샌드박스가 쓰지 못한다는 전제다 — 세션 폴더 자신을 옮겼다 되돌리면 제 ctime으로 잡힌다.
 - diff 접두사는 `--src-prefix=a/ --dst-prefix=b/`로 고정(`diff.noprefix` 저장소에서도 패치가 맞음).
 - PR 파일은 데몬의 GitHub App 토큰으로 읽는다. 세션 샌드박스도 같은 토큰으로 git · gh를 쓴다(CLAUDE.md "Git push = 봇 identity만" —
-  `~/.gitconfig`의 `insteadOf`, `$DATA_DIR/gh/hosts.yml`). 그래서 세션 카드의 PR 링크로 읽는 범위는 그 세션이 이미 읽을 수 있는 범위를 넘지
+  `~/.soma-work-git-credential`, `$DATA_DIR/gh/hosts.yml`). 그래서 세션 카드의 PR 링크로 읽는 범위는 그 세션이 이미 읽을 수 있는 범위를 넘지
   않는다. 저장본은 그 세션의 소유자 · 관리자만 읽는다(작업 로그와 같은 규칙).
 - 추적 파일의 stat이 ENOENT · ENOTDIR이 아닌 이유(EACCES · EIO)로 실패하면 삭제가 아니라 줄 수 없는 변경으로 보인다. reflog 시각은 초 단위라
   세션 시작도 초로 내려 비교한다.

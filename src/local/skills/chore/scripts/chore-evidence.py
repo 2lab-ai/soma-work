@@ -199,6 +199,17 @@ def _git(clone, args, what, ok=(0,), data=None):
     return p
 
 
+def _no_login(url):
+    return re.sub(r"^(https?://)[^/]*@", r"\1", url, flags=re.IGNORECASE)
+
+
+def _origin(clone):
+    """클론이 적어 둔 origin 주소(호스트의 url.*.insteadOf를 적용하지 않은 값), https면 호스트 앞의 로그인을 뺀 것 —
+    계획의 origin과 같은 꼴(chore.sh no_login). 로그인은 비밀이라 이 값만 비교하고 적는다."""
+    url = _git(clone, ["config", "--local", "--get", "remote.origin.url"], "config remote.origin.url").stdout.decode().strip()
+    return _no_login(url)
+
+
 def _owner_name(remote):
     parts = remote.split("/") if isinstance(remote, str) else []
     if len(parts) != 2 or not all(parts):
@@ -1613,8 +1624,7 @@ def collect(a):
     clone = Path(a.clone).expanduser()
     if not clone.is_dir():
         raise EvidenceError("--clone 폴더가 없음")
-    url = _git(clone, ["remote", "get-url", "origin"], "remote get-url").stdout.decode().strip()
-    if url != hdr["origin"]:
+    if _origin(clone) != _no_login(hdr["origin"]):  # 예전 chore.sh의 계획에는 로그인이 남아 있을 수 있다
         raise EvidenceError("클론의 origin이 계획의 origin과 다름")
     binding = _binding(a.repos_md, remote)
     ledger = read_ledgers(a.exclude_ledger, binding["project"] if binding else None)

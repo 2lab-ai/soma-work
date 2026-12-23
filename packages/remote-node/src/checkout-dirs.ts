@@ -93,7 +93,7 @@ async function namesItself(dir: string, dotGit: string): Promise<boolean> {
 }
 
 // `https://[user[:token]@]github.com/o/r[.git]` or `git@github.com:o/r[.git]` — read from the raw config value
-// (`git remote get-url` would apply the host's token rewrite).
+// (`git remote get-url` would apply the host's `url.*.insteadOf` rewrites).
 const GITHUB_REMOTE =
   /^(?:https:\/\/(?:[^@/\s]+@)?github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/;
 

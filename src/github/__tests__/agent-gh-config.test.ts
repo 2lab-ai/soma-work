@@ -2,13 +2,14 @@
  * #834 (epic #831) — `gh` in a bot session always has a live App token.
  *
  * The agent's env is a copy of the daemon's, taken once per turn. The App installation token lives an hour, so a `gh`
- * reading `GITHUB_TOKEN` from that copy fails with 401 once it expires — while `git` keeps working, because it re-reads
- * its config (rewritten on every refresh) on every call. That 401 is why bot sessions created PRs with raw REST, which
+ * reading `GITHUB_TOKEN` from that copy fails with 401 once it expires — while `git` keeps working, because its helper
+ * re-reads the token file (rewritten on every refresh) on every call. That 401 is why bot sessions created PRs with raw REST, which
  * the task card could not see.
  *
  *   G1  every credential refresh writes a bot-owned `hosts.yml` (atomic, 0600) and serves its dir as GH_CONFIG_DIR
  *   G2  a token that is not a single safe token is refused (no YAML injection), and the dir is not served
- *   G3  GitCredentialsManager writes hosts.yml next to git's credentials; a failed write stops serving the old one
+ *   G3  GitCredentialsManager writes hosts.yml after git's token file (`git-credentials-manager.test.ts` covers git
+ *       itself); a failed write stops serving the old one
  *   G4  buildQueryEnv: with a served dir, agent shells get GH_CONFIG_DIR and no frozen GITHUB_TOKEN / GH_TOKEN;
  *       the operator's own claude.env still wins; with none (a PAT setup) the env passes through
  *   G5  TokenRefreshScheduler: a failed background refresh keeps retrying (2, 4, 8, then every 10 minutes) — also
@@ -46,7 +47,7 @@ vi.mock('child_process', async (importOriginal) => {
 import { buildQueryEnv, setQueryEnvAdditional } from '../../auth/query-env-builder';
 import type { SlotAuthLease } from '../../credentials-manager';
 import { clearAgentGhConfigDir, getAgentGhConfigDir, writeAgentGhHosts } from '../agent-gh-config';
-import { GhHostsWriteError, GitCredentialsManager } from '../git-credentials-manager';
+import { GhHostsWriteError, GIT_TOKEN_FILE, GitCredentialsManager } from '../git-credentials-manager';
 import { TokenRefreshScheduler } from '../token-refresh-scheduler';
 
 const TOKEN = 'ghs_TESTTOKEN0000000000000000000000000000';
@@ -116,14 +117,14 @@ describe('agent gh config (#834)', () => {
     expect(fs.existsSync(path.join(dir, 'hosts.yml'))).toBe(false);
   });
 
-  it('G3 — GitCredentialsManager writes hosts.yml with git credentials; a failed write stops serving the old token', async () => {
+  it('G3 — GitCredentialsManager writes hosts.yml with git’s token file; a failed write stops serving the old token', async () => {
     const ghDir = path.join(dir, 'gh');
     const manager = new GitCredentialsManager(ghDir);
     await manager.updateCredentials(`${TOKEN}\n`);
     expect(fs.readFileSync(path.join(ghDir, 'hosts.yml'), 'utf8')).toContain(`oauth_token: ${TOKEN}\n`);
     expect(getAgentGhConfigDir()).toBe(ghDir);
-    expect(fs.readFileSync(path.join(HOME, '.git-credentials'), 'utf8')).toBe(
-      `https://x-access-token:${TOKEN}@github.com\n`,
+    expect(fs.readFileSync(path.join(HOME, GIT_TOKEN_FILE), 'utf8')).toBe(
+      `username=x-access-token\npassword=${TOKEN}\n`,
     );
     // The next write fails (the dir is now a file): gh must not keep reading a token that will expire, so the dir is
     // no longer served and new turns fall back to the token just minted in the env — and the failure is reported, so

@@ -337,11 +337,11 @@ export function buildQueryEnv(lease: SlotAuthLease, opts?: QueryEnvOptions): Que
   const env = inheritedAgentEnv(process.env);
 
   // Layer 1b — the GitHub CLI credential (#834). This env is a copy taken once per turn, and the App installation token
-  // lives an hour: a `gh` reading GITHUB_TOKEN from the copy fails with 401 once it expires (git does not — it re-reads
-  // its config, which every refresh rewrites). While a bot-owned hosts.yml holds the live token, agent shells get its
-  // dir instead of the frozen token — gh re-reads hosts.yml on every call. The operator's claude.env (layer 2) still
-  // wins. Without one (a PAT setup, or a hosts.yml that could not be written), the bot's own GitHub token is passed
-  // on: git and gh run as the bot on purpose — the one secret of the bot an agent is meant to use.
+  // lives an hour: a `gh` reading GITHUB_TOKEN from the copy fails with 401 once it expires (git does not — its helper
+  // re-reads the token file, which every refresh rewrites). While a bot-owned hosts.yml holds the live token, agent
+  // shells get its dir instead of the frozen token — gh re-reads hosts.yml on every call. The operator's claude.env
+  // (layer 2) still wins. Without one (a PAT setup, or a hosts.yml that could not be written), the bot's own GitHub
+  // token is passed on: git and gh run as the bot on purpose — the one secret of the bot an agent is meant to use.
   const ghConfigDir = getAgentGhConfigDir();
   if (ghConfigDir) {
     env.GH_CONFIG_DIR = ghConfigDir;

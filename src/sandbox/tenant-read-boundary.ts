@@ -80,11 +80,13 @@ const CODE_ROOT_RUNTIME: readonly string[] = [
 ];
 
 /**
- * Toolchains under the home directory: binaries and their runtimes, no logins and no caches. git
- * cannot start without its global config, so `.gitconfig` is on the list.
+ * Toolchains under the home directory: binaries and their runtimes, no person's logins and no caches. git
+ * cannot start without its global config, so `.gitconfig` is on the list, and it cannot push without the bot's
+ * GitHub token, so the file its credential helper reads is too (`GIT_TOKEN_FILE`, `src/github/git-credentials-manager.ts`).
  */
 export const HOME_TOOLCHAINS: readonly string[] = [
   '.gitconfig',
+  '.soma-work-git-credential',
   '.local/bin',
   '.cargo/bin',
   '.rustup',
