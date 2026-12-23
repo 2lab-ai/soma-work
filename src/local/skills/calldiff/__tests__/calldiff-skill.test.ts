@@ -145,9 +145,11 @@ describe('zworkflow:calldiff skill — contract (T1)', () => {
  */
 describe('the completion summary finds its base', () => {
   const root = mkdtempSync(join(tmpdir(), 'calldiff-base-'));
+  // Nothing else of the caller's environment, and an empty home: bash takes a stdin that is a socket, as node gives it,
+  // for a remote login and reads ~/.bashrc, which on the CI image puts the real npx in front of the stub.
   const env = {
-    ...process.env,
     PATH: `${join(root, 'bin')}:${process.env.PATH}`,
+    HOME: root,
     GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_AUTHOR_NAME: 't',
     GIT_AUTHOR_EMAIL: 't@example.com',
