@@ -32,6 +32,17 @@ describe('dispatch work size (epic switch on small work)', () => {
     expect(prompt).toMatch(/`small` — one task or less[^\n]*about 10 minutes/);
     expect(prompt).toContain('When unsure, choose `large`.');
   });
+
+  // An id the host does not know falls back to `default` with a warning, so a wrong row goes unnoticed.
+  it('the dispatch prompt names only workflows the host accepts', () => {
+    const prompt = fs.readFileSync(path.join(__dirname, '..', 'prompt', 'dispatch.prompt'), 'utf-8');
+    const table = [...prompt.matchAll(/^\|.*\| `([a-z-]+)` \|$/gm)].map((m) => m[1]);
+    const examples = [...prompt.matchAll(/Output: \{"workflow": "([a-z-]+)"/g)].map((m) => m[1]);
+    expect(table.length).toBeGreaterThan(5);
+    expect(examples.length).toBeGreaterThan(5);
+    const svc = getDispatchService() as any;
+    for (const id of [...table, ...examples]) expect(svc.validateWorkflow(id), id).toBe(id);
+  });
 });
 
 describe('decodeSlackEntities', () => {

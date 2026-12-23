@@ -78,6 +78,8 @@ Put it where the work is recorded: the PR body, the issue, or the report.
 ## Sizing
 
 Estimate how many lines the work changes. Size decides two things: how the work is split, and how much review it gets.
+The estimate is made before the code, so `zworkflow:zcheck` sizes the finished diff again. That second size sets the review
+only; the split stays. For the review, an unknown size counts as xlarge.
 
 | Tier   | Lines  | Examples                              | Split (`using-epic-tasks`) | Review |
 |--------|--------|---------------------------------------|---|---|
@@ -85,7 +87,7 @@ Estimate how many lines the work changes. Size decides two things: how the work 
 | small  | ~20    | Single function, single file, local refactor | Case A | same |
 | medium | ~50    | Multiple files, interface changes      | Case A | same |
 | large  | ~100   | Cross-cutting concerns, schema migrations | Case A | same |
-| xlarge | ~500   | Architecture transitions, framework replacements | Case B | adds the RED-coverage consult, the per-task reviewers, `stv:verify` and `zworkflow:review-pr` (`zworkflow:zwork`) |
+| xlarge | ~500   | Architecture transitions, framework replacements | Case B | adds the plan review (`zworkflow:z` phase1), the RED-coverage consult, the per-task reviewers, `stv:verify` and `zworkflow:review-pr` (`zworkflow:zwork`) |
 | xxlarge | ~1000+ | Multi-epic programs, entire subsystem rewrites | Case C: stop and split first | — |
 
 Work inside an epic gets the xlarge review whatever the size of the single sub-issue, because the parts have to fit.
@@ -132,6 +134,7 @@ Use these signals in addition to (not instead of) the line-count heuristic. If l
 This skill is not called directly — it is referenced whenever a decision is needed:
 
 - `zworkflow:z` phase0 — size the request once (§Sizing) and pass the tier to `using-epic-tasks`
+- `zworkflow:zcheck` Step 0 — size the real diff (§Sizing table) to set the review
 - `UIAskUserQuestion` — pass through §Core Rule before creating a question for the user
 - `stv:new-task` — while resolving ambiguity
 - Code review and general work — while choosing an implementation approach

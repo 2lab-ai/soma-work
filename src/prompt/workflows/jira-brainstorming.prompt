@@ -29,7 +29,7 @@ This session is dedicated to **Jira issue analysis and brainstorming**. Actual i
 - Explain specifically how the code would change at the code level
 
 ### 4. Prepare for Next Step Selection
-- Once the analysis is complete, instead of just leaving a "in a new session..." message, use `zworkflow:UIAskUserQuestion` to immediately prompt for the next action.
+- Once the analysis is complete, use `zworkflow:UIAskUserQuestion` to ask for the next action (see "Next Steps"). Do not leave the user with an "in a new session..." message.
 - Include current session link information in the question.
   - Always include the issue link if available
   - Include the linked PR URL if one already exists
@@ -83,28 +83,12 @@ After brainstorming is complete, first automatically update session links (not d
 }
 ```
 
-Then use `zworkflow:UIAskUserQuestion` to prompt for the next step:
+Then ask for the next step with `zworkflow:UIAskUserQuestion`, in the shape that skill describes. Name the linked issue and PR in the question. The choices:
+1. Create an Implementation Spec (recommended): finalize the plan via the `jira-planning` workflow
+2. Start implementation now: go to a draft PR via the `jira-create-pr` workflow, with the option you name in the choice
+3. End here: keep the brainstorming results
+
+On 1 or 2, do not send the user to a new session. Call `mcp__model-command__run` with `CONTINUE_SESSION`. The new session starts with an empty context, so the prompt carries the analysis and the chosen option. For 2, start the prompt with `new fix` and set `forceWorkflow` to `jira-create-pr`:
 ```json
-{
-  "type": "UIAskUserQuestion",
-  "question": "What would you like to do next? (Linked: issue=<Jira URL>, pr=<PR URL or none>)",
-  "recommendedChoiceId": "plan",
-  "options": [
-    {
-      "label": "Create Implementation Spec",
-      "value": "plan",
-      "description": "Finalize the implementation plan via the jira-planning workflow"
-    },
-    {
-      "label": "Start implementation now",
-      "value": "fix",
-      "description": "Create PR/proceed with implementation via the jira-create-pr workflow"
-    },
-    {
-      "label": "End here",
-      "value": "close",
-      "description": "Keep the brainstorming results and close the session"
-    }
-  ]
-}
+{ "commandId": "CONTINUE_SESSION", "params": { "prompt": "new plan <issue URL>\n\n<issue summary, related code, the options and the chosen one>", "resetSession": true, "dispatchText": "<issue URL>", "forceWorkflow": "jira-planning" } }
 ```

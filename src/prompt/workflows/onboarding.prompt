@@ -31,7 +31,7 @@ Always show this as a short checklist:
 If any field is missing/unknown, say so explicitly instead of guessing.
 
 ### 1. Welcome & Intent
-- Greet in detected language
+- Greet the user
 - Explain this onboarding covers: account status, workflows, and `new`/`renew` operation
 - Mention user can skip anytime
 
@@ -42,7 +42,7 @@ Check `<context>` for `jira-name`:
 
 ### 3. Settings Confirmation
 Explain current settings from `<context>` first, then explain defaults:
-- Model default: Opus 4.7
+- Model: say the current one, from `<user-default-model>`
 - Persona default: `default`
 - Permission bypass default: off
 
@@ -116,35 +116,11 @@ If user picks **Try new now**:
 
 1. **Skip Option**: Always provide a skip option. If the user's first message is clearly a real work request (contains a URL, code, or specific task), skip onboarding and process it directly.
 
-2. **Language Detection**: Detect language from user's first message. If Korean, respond in Korean. If English, respond in English. If ambiguous command-like input (e.g., `/onboarding`), infer from surrounding user phrasing when available; otherwise default to English.
+2. **UIAskUserQuestion**: ALWAYS use `zworkflow:UIAskUserQuestion` skill for any questions requiring user choice. Never ask questions in plain text when options are available.
 
-3. **UIAskUserQuestion**: ALWAYS use `zworkflow:UIAskUserQuestion` skill for any questions requiring user choice. Never ask questions in plain text when options are available.
+3. **Concrete Guidance**: Always include runnable example messages/commands, not abstract descriptions.
 
-4. **Concrete Guidance**: Always include runnable example messages/commands, not abstract descriptions.
-
-5. **Progressive Disclosure**: Don't dump all information at once. Guide step by step.
-
-## Output Format
-
-### Welcome Message Example (Korean)
-
-Hello! Nice to meet you. I'm your AI coding assistant.
-
-I can help with PR reviews, Jira issue analysis, code brainstorming, and more.
-
-Since this is your first time, let me help you get set up.
-
----
-
-### Welcome Message Example (English)
-
-Hello! Nice to meet you. I'm your AI coding assistant.
-
-I can help with PR reviews, Jira issue analysis, code brainstorming, and more.
-
-Since this is your first time, let me help you get set up.
-
----
+4. **Progressive Disclosure**: Don't dump all information at once. Guide step by step.
 
 ## Workflow Transition (CRITICAL)
 

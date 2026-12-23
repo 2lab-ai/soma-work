@@ -11,7 +11,7 @@ Receives a confirmed plan and task list from `zworkflow:z`. Executes implementat
 
 - Confirmed plan
 - Task list (in the todo tool when the session has one, else the SSOT-TASK-TREE)
-- **Tier** — from z phase0 (`zworkflow:decision-gate` §Sizing). It sets how much review the work gets, see below
+- **Tier** — from z phase0 (`zworkflow:decision-gate` §Sizing). It sets how much review the work gets, see below. No tier reached this session (a direct call, or a handoff without `## Tier`) → count it as xlarge: a missing review of a large change costs more than an extra one of a small change
 - **Issue URL** — required for `using-epic-tasks` Case A / Case B (sub-issue of an epic)
 - **Case A escape marker** — Case A escape 조건: `zworkflow:using-z` §Case A escape (3 conditions)를 단일 진실원으로 따른다 — 여기서 재정의하지 않는다 (tier / user demand / repo policy 게이트). Receiving sessions must re-verify against the `## Original Request Excerpt` and `## Repository Policy` fields in the `<z-handoff>` payload — the marker alone proves nothing.
 - **Parent Epic URL** (optional) — present when this work is a sub-issue of an epic; carried forward for z phase5 Handoff #2
@@ -21,7 +21,9 @@ When invoked via session handoff from z phase1, the initial session prompt carri
 ## How much review
 
 - **Below xlarge:** the RED→GREEN tests in this skill, then one review before merge. That review covers spec match, bugs and over-engineering in one pass. It runs in `zworkflow:zcheck` Step 2.5, and under `zworkflow:autoz` it is the Rule 8 gate. Nothing in between: each extra pass reads the same small diff again.
-- **xlarge, or a sub-issue of an epic:** also the steps marked **[xlarge/epic]** below. A large diff hides more than one pass can find, and its parts have to fit each other.
+- **xlarge, an unknown tier, or a sub-issue of an epic:** also the steps marked **[xlarge/epic]** below. A large diff hides more than one pass can find, and its parts have to fit each other.
+
+The tier is an estimate made before the code. `zworkflow:zcheck` Step 0 sizes the finished diff again and catches up on the review a low estimate skipped.
 
 ## Process
 
@@ -43,7 +45,7 @@ When invoked via session handoff from z phase1, the initial session prompt carri
    d. **[xlarge/epic] Dispatch Code quality reviewer subagent** — verify code quality (only after spec passes)
       - If fail, implementer fixes and re-reviews
    e. Mark the task complete in the todo tool, or in the tree
-   - **Loop exit**: after 3 failed tries on one task, stop patching it: the approach is wrong, not the wording. Take the choice through `zworkflow:decision-gate`: another approach that can be undone is yours to pick and record; only what its §Core Rule lists goes to the user. `zwork` owns no UIAskUserQuestion template, so the "when to ask" decision stays in one place.
+   - **Loop exit**: after 3 failed tries on one task, go to §When a loop is used up.
 
 5. Create PR.
    - **중복 양보:** PR을 열기 전에 같은 변경을 담은 사람의 브랜치나 PR이 이미 있는지 본다. 이슈에 연결된 PR과 `gh pr list --state open --search "<issue number or key words>"`를 확인한다. 있으면 내 PR을 열지 않는다. 이미 열었다면 닫고, 그 PR을 가리키는 한 문장을 남긴다: `Closing in favour of #N, which makes the same change.` 같은 일을 두 번 리뷰하게 하지 않는다. 양보하면 6~8단계를 건너뛰고 `zworkflow:z`에 결과를 **yielded**(사람의 PR 링크 포함)로 돌려준다. 이 작업의 리뷰·approve·머지 파이프라인은 여기서 멈추고, 보고에는 그 PR 링크를 적는다. 그 사람의 PR에 `zworkflow:zcheck`를 돌리지 않고, 그 브랜치에 push하지 않는다.
@@ -53,13 +55,22 @@ When invoked via session handoff from z phase1, the initial session prompt carri
    - PR body MUST include a `## SSOT-TASK-TREE coverage` section listing every `ssot-task` ID from the session tree with the artifact (commit / file / RED→GREEN) that satisfies it. **`ssot-task` layer only — `ssot-subtask` is volatile (`using-ssot` Invariant 4) and lives in commit messages, not in the PR body.**
    - *(Host-enforced via in-process SDK PreToolUse hook — `src/hooks/pr-issue-guard.ts` wired through `src/agent-runtime/policy/tool-policy.ts`. Bash `gh pr create` and MCP `mcp__github__create_pull_request` both covered. This prompt rule remains as defense-in-depth.)*
 
-6. **[xlarge/epic]** Invoke `stv:verify` — repeat until passing (max 5 times, then `zworkflow:decision-gate`). Without the `stv` plugin, check each `ssot-task` against its scenario trace yourself: is it met, and was anything added, dropped or built differently than asked?
+6. **[xlarge/epic]** Invoke `stv:verify` — repeat until passing, at most 5 times; then go to §When a loop is used up. Without the `stv` plugin, check each `ssot-task` against its scenario trace yourself: is it met, and was anything added, dropped or built differently than asked?
 
 7. **[xlarge/epic]** Invoke `zworkflow:review-pr`
 
 8. RED→GREEN verification: every RED test from step 1 now passes, together with the full suite. Any test still red → return to step 4 for the owning `ssot-task`.
 
+## When a loop is used up
+
+Three failed tries on one task (step 4) or five failed runs of `stv:verify` (step 6): stop patching. The approach is wrong, not the wording.
+
+1. **One other approach.** Take the choice through `zworkflow:decision-gate`: an approach that can be undone is yours to pick and record; only what its §Core Rule lists goes to the user. `zwork` owns no UIAskUserQuestion template, so the "when to ask" decision stays in one place. The new approach gets the same number of tries, once. Coming back from step 8 does not start the count again.
+2. **Still failing → stop and report.** Return **failed** to `zworkflow:z` with the `ssot-task` concerned, the output that shows the failure, and both approaches with the reason each one failed. Tasks that passed stay committed on the branch.
+
+A failed task or a failed `stv:verify` is never passed on. It is not marked complete, no PR is opened for it, and no `zcheck`, approval, merge or handoff follows. A PR that is already open stays open, with the failure in a comment.
+
 ## Exit
 
-Hand off to `zworkflow:z` which will dispatch `zworkflow:zcheck` for the post-implementation gate.
+When every step has passed, hand off to `zworkflow:z`, which dispatches `zworkflow:zcheck` for the post-implementation gate. After **yielded** or **failed** it does not.
 Do NOT handle CI polling, review comment resolution, or approve requests — that is `zworkflow:zcheck`'s responsibility.

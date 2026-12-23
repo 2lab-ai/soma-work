@@ -64,7 +64,7 @@ autoz
    - `zworkflow:decision-gate` user-ask branches (its §Core Rule) → trinity-chain consult instead of `UIAskUserQuestion`; the xxlarge HALT still halts (see Hard Blockers: oversized scope — report the decomposition proposal, never ask).
    Everything else in the z flow runs unmodified.
 
-5. **PR approval via gh CLI.** After CI is green and the Rule 8 gate passes: `gh pr review <number> --approve --body "<short rationale>"`. Do not request user approval or paste an approve URL — execute it. Run `gh pr merge` too unless repo policy (`.github/`, `CLAUDE.md`) forbids it.
+5. **PR approval via gh CLI.** After CI is green and the Rule 8 gate passes: `gh pr review <number> --approve --body "<short rationale>"`. Do not request user approval or paste an approve URL — execute it. Run `gh pr merge <number> --match-head-commit <the commit Rule 8 reviewed>` too unless repo policy (`.github/`, `CLAUDE.md`) forbids it. A head that moved is refused: go back to zcheck and the Rule 8 gate.
 
 6. **SSOT success proof, posted to the issue (after approve).** Render the `zworkflow:using-ssot` Hook 4 mapping — per `ssot-task`: SSOT quote → concrete artifact (PR / commit / file / test) → why the artifact satisfies the requirement — verified by the single ztrace pass Hook 4 mandates. An unmapped `ssot-task` means the run is NOT done; finish it, never write the proof around the gap. Post the proof as a comment on the source issue (`gh issue comment <n> --body-file proof.md`; bot-token 401 → the 5-retry protocol from Hard Blockers). No source issue → append the proof as the final PR-body section. The run is not finished until this evidence is posted.
 
@@ -99,11 +99,12 @@ Runs after Explore, before RED (pipeline step 5); its terminal counterpart runs 
 
 Stop and report — never silently fail — only when:
 
-- Repo/branch literally cannot be accessed (auth, disk, network) **after** the 5-retry protocol: (a) different headers (Bearer↔token), (b) different tokens in env, (c) raw curl bypass, (d) alternative trigger paths (PR close+reopen, empty commit, force push), (e) a real fix attempt. "Permission insufficient" alone never justifies delegating to the user.
+- Repo/branch literally cannot be accessed (auth, disk, network) **after** the 5-retry protocol: (a) different headers (Bearer↔token), (b) different tokens in env, (c) raw curl bypass, (d) alternative trigger paths (rerun the workflow, an empty commit, PR close+reopen), (e) a real fix attempt. Never a force push: it rewrites commits others may already have, and a rerun or an empty commit starts the same run. "Permission insufficient" alone never justifies delegating to the user.
 - The user's intent is genuinely incoherent (mutually contradictory requirements). Present the review-chain's diagnosis as a SSOT-TASK-TREE that cannot be made acyclic, not an open-ended question.
 - A drift instruction retracts already-merged work and the retraction is non-revertible (e.g. a destructive migration already ran in prod) — surface the irreversibility.
 - Any REQUIRED trinity consult cannot be filled — every chain tier failed (trinity panel, then `astra-zhuge`, `grok-elon`, `fable-zhuge` as single panelists). This covers the Rule 1(b) nontrivial decision consult and the Rule 2 high-risk escalation exactly as it covers the Rule 8 review gate: identical failure semantics wherever the chain is required. Report with `⚠️ REVIEW GATE UNAVAILABLE — <which consult> halted. <reason>` — never proceed on an unfilled required consult, never ask.
 - Any REQUIRED trinity consult split twice (Rule 1(b) decision consult or the Rule 8 review gate): a valid panel stayed non-unanimous after max rounds, the MUST-FIX union was adopted/resolved, and the one permitted re-run split again. Report the split axes per `zworkflow:trinity` §종결 — never ask, never proceed on a split.
+- `zworkflow:zwork` returned **failed**: a task or `stv:verify` still fails after its loop and one other approach (`zworkflow:zwork` §When a loop is used up). Report it; a failed task is never approved or merged.
 - **Oversized scope** — `zworkflow:decision-gate` judges the tree xxlarge (Case C). The interactive flow would ask for decomposition approval; autoz cannot ask, so it stops and reports the SSOT-TASK-TREE-based decomposition proposal (epic candidates + the `ssot-task` IDs each covers). The user relaunches per epic; autoz never starts an xxlarge tree on its own.
 
 ## Pipeline Order

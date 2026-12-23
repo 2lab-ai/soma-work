@@ -25,6 +25,7 @@ vi.mock('../user-skill-store', () => ({
   listUserSkills: vi.fn().mockReturnValue([]),
 }));
 
+import { validateModelCommandRunArgs } from 'somalib/model-commands/validator';
 import { PromptBuilder } from '../prompt-builder';
 
 describe('PromptBuilder', () => {
@@ -87,14 +88,122 @@ describe('PromptBuilder', () => {
       expect(prompt).toContain('CONTINUE_SESSION');
     });
 
-    it('should resolve pr-review include of review_prompt.md', () => {
-      // pr-review.prompt has `{{include:./review_prompt.md}}` — since includes are
-      // resolved relative to `promptDir` (src/prompt), this must load the
-      // review_prompt.md content and NOT produce an "Include not found" comment.
-      const prompt = builder.loadWorkflowPrompt('pr-review');
-      expect(prompt).toBeDefined();
-      expect(prompt).not.toContain('Include not found: ./review_prompt.md');
-      expect(prompt).not.toContain('Include blocked: ./review_prompt.md');
+    // review-pr answers in prose with three sections: a critical finding, or one without a level, must not end in an
+    // approval because the prompt turned it into a low priority.
+    it('pr-review never lets a critical or unrated finding end in an approval', () => {
+      const prompt = builder.loadWorkflowPrompt('pr-review')!;
+      expect(prompt).toMatch(/\| Critical Issues[^\n]*\| P0 [^\n]*otherwise P1\. Never lower \|/);
+      expect(prompt).toMatch(/\| Important Issues[^\n]*\| P1 \|/);
+      expect(prompt).toMatch(/A finding with neither: open the code[^\n]*never a reason for a low one[^\n]*→ P1/);
+      expect(prompt).toMatch(/Do not drop or lower a Critical or Important finding/);
+      expect(prompt).toMatch(/\| has a P0 or P1 \| \*\*REQUEST_CHANGES\*\* \|/);
+      expect(prompt).toMatch(
+        /\| was fully reviewed, has no P0 and no P1, and nothing goes to the fix workflow \| \*\*APPROVE\*\* \|/,
+      );
+      expect(prompt).toMatch(/A chosen approach is not a fix/);
+      // The skill returns no JSON, so there is nothing to parse and no second review for a parse error.
+      expect(prompt).not.toMatch(/parsing fails|default it to/);
+    });
+
+    it('the session that wrote a fix does not approve it; the session that approves writes no code', () => {
+      expect(builder.loadWorkflowPrompt('pr-fix-and-update')).toContain('Do not approve the PR.');
+      expect(builder.loadWorkflowPrompt('pr-review')).toContain('It does not edit, commit or push code');
+    });
+
+    it('pr-review approves and merges only the commit it reviewed', () => {
+      const prompt = builder.loadWorkflowPrompt('pr-review')!;
+      expect(prompt).toContain('`mcp__github__create_pull_request_review` with `commit_id` set to `<sha>`');
+      expect(prompt).toMatch(/read the PR head again right before you submit it[^\n]*Moved → submit no approval/);
+      expect(prompt).toContain('gh pr merge <number> --match-head-commit <sha>');
+      expect(prompt).toMatch(/Head moved → do not merge/);
+    });
+
+    // The host gives every session a fresh handoff, so only the prompts end the laps between the two workflows.
+    it('the laps between pr-review and pr-fix-and-update end with the user, never with an approval', () => {
+      const review = builder.loadWorkflowPrompt('pr-review')!;
+      const fix = builder.loadWorkflowPrompt('pr-fix-and-update')!;
+      const stop = review.slice(review.indexOf('## When to Stop'), review.indexOf('## Merge Check'));
+      expect(stop).toMatch(/that round left it unchanged/);
+      expect(stop).toMatch(/3 fix rounds are done and a P0\/P1 or a failed check is still open/);
+      expect(stop).toMatch(/A stop is never an approval/);
+      expect(stop).toContain('zworkflow:UIAskUserQuestion');
+      expect(review).toMatch(/`cancelled` or `timed_out`[^\n]*Rerun it once/);
+      // The round and its results travel in the handoff prompts, both ways.
+      expect(review).toContain('new fix <PR_URL>\\n\\nFix round 1\\n');
+      expect(fix).toContain('Re-review after fix round 1\\n\\n## Fix Results\\n');
+    });
+
+    it('a finding the user deferred is recorded by both PR prompts and left out of the verdict', () => {
+      const review = builder.loadWorkflowPrompt('pr-review')!;
+      expect(review).toMatch(/A finding the user deferred is left out of the verdict and named in the review body/);
+      expect(review).toMatch(/one from another account is not the user's decision/);
+      for (const prompt of [review, builder.loadWorkflowPrompt('pr-fix-and-update')!]) {
+        expect(prompt).toContain('`Deferred by the user: <reason>`');
+      }
+    });
+
+    it('both PR prompts follow the decision-gate skill and review the PR once, not finding by finding', () => {
+      for (const workflow of ['pr-review', 'pr-fix-and-update'] as const) {
+        const prompt = builder.loadWorkflowPrompt(workflow)!;
+        expect(prompt).toContain('`zworkflow:decision-gate` §Decision Algorithm');
+        expect(prompt).not.toMatch(/majority vote|3-agent|switching[ _]cost|tiny\/small|medium\+/i);
+      }
+    });
+
+    it('pr-fix-and-update merges the target branch before the tests, the push and the hand-over', () => {
+      const prompt = builder.loadWorkflowPrompt('pr-fix-and-update')!;
+      const order = [
+        'git merge --no-edit origin/<base>',
+        'npm test',
+        'Run `git push`',
+        '"forceWorkflow": "pr-review"',
+      ].map((step) => prompt.indexOf(step));
+      expect(order).not.toContain(-1);
+      expect(order).toEqual([...order].sort((a, b) => a - b));
+      // A rebase would rewrite pushed commits and need a force push.
+      expect(prompt).not.toMatch(/git rebase|--force/);
+    });
+
+    // UPDATE_SESSION once taught a `links` field the host does not read: accepted, and the issue silently dropped.
+    it('every model command example in the workflow prompts is accepted, and nothing in it is dropped', () => {
+      const fs = require('node:fs') as typeof import('node:fs');
+      const nodePath = require('node:path') as typeof import('node:path');
+      const dir = nodePath.join(__dirname, '..', 'prompt', 'workflows');
+      const examples = fs
+        .readdirSync(dir)
+        .filter((f) => f.endsWith('.prompt'))
+        .flatMap((f) =>
+          [...fs.readFileSync(nodePath.join(dir, f), 'utf-8').matchAll(/```json\n([\s\S]*?)```/g)]
+            .filter((m) => m[1].includes('"commandId"'))
+            .map((m) => ({
+              file: f,
+              call: JSON.parse(m[1]) as { commandId: string; params: Record<string, unknown> },
+            })),
+        );
+      expect(new Set(examples.map((e) => e.call.commandId))).toEqual(new Set(['UPDATE_SESSION', 'CONTINUE_SESSION']));
+      for (const { file, call } of examples) {
+        const result = validateModelCommandRunArgs(call);
+        expect(result.ok, `${file}: ${JSON.stringify(result)}`).toBe(true);
+        if (result.ok) expect(result.request.params, file).toMatchObject(call.params);
+      }
+    });
+
+    // The shape of a question lives in zworkflow:UIAskUserQuestion; a copy here went out of date and was refused.
+    it('no workflow prompt carries its own question payload', () => {
+      for (const workflow of ['pr-review', 'pr-fix-and-update', 'jira-create-pr', 'jira-brainstorming'] as const) {
+        const prompt = builder.loadWorkflowPrompt(workflow)!;
+        expect(prompt, workflow).not.toMatch(/"type": "(UIAskUserQuestion|user_choice(_group)?)"/);
+        expect(prompt, workflow).toContain('zworkflow:UIAskUserQuestion');
+      }
+    });
+
+    it('jira-create-pr goes from the issue to the draft PR without a stop', () => {
+      const prompt = builder.loadWorkflowPrompt('jira-create-pr')!;
+      expect(prompt).toMatch(/If there is none, write a short one/);
+      expect(prompt).toMatch(/Report once, after the Refactor phase/);
+      const asks = prompt.slice(prompt.indexOf('## What Still Asks the User'), prompt.indexOf('## Automatic Steps'));
+      expect(asks).toContain('**Merging the PR.**');
+      expect(asks).toContain('**Writing to Jira what the user did not ask for**');
     });
 
     it('should resolve pr-docs-confluence include of examples/pr-docs-summary.md', () => {
@@ -603,6 +712,8 @@ describe('PromptBuilder', () => {
       expect(prompt!.length).toBeGreaterThan(0);
       expect(prompt).toContain('plan-to-work');
       expect(prompt).toContain('zworkflow:zwork');
+      // Under autoz the interactive gates are off, not the review and the merge that replace them.
+      expect(prompt).toMatch(/the review of the final diff \(Rule 8\), then approve and merge \(Rule 5\)/);
     });
 
     it('should load z-epic-update workflow prompt (#695)', () => {

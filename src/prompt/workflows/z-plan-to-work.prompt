@@ -12,8 +12,9 @@ at the top of this prompt and parsed its typed metadata into
 1. Treat the `<z-handoff type="plan-to-work">` block in this prompt body as the
    session SSOT — the host already verified structural correctness, so there is
    no need to re-validate the required sections.
-2. **Skip `zworkflow:z` phase0 (clarify / new-task / codex review)** — the source
-   session completed those phases and the confirmed plan is authoritative.
+2. **Skip `zworkflow:z` phase0 and phase1 (clarify / new-task / plan review)** — the source
+   session completed them, or skipped the plan review because of the size, and the confirmed
+   plan is authoritative.
 3. Register the block's `## Task List` into your todo list (TodoWrite).
 4. Record the block's `## Issue` URL and `## Parent Epic` URL as session-wide
    SSOT (they will be needed again in phase5 when emitting `<z-handoff type="work-complete">`).
@@ -21,7 +22,8 @@ at the top of this prompt and parsed its typed metadata into
    NOT extract these, so read them yourself:
    - `## Pipeline Mode` — if `autoz`, suppress every interactive gate for the
      rest of this session per `zworkflow:autoz` Rule 4 (no approve question; zcheck
-     returns READY without prompting).
+     returns READY without prompting). What takes their place is this session's work
+     too: the review of the final diff (Rule 8), then approve and merge (Rule 5).
    - `## Analysis Artifact` / `## Analysis Summary` / `## RED Mapping` — hand
      them to `zworkflow:zwork`: reuse+extend the carried RED tests, link the
      artifact in the PR body.
@@ -30,14 +32,16 @@ at the top of this prompt and parsed its typed metadata into
 
 ## Forbidden
 
-- Re-running phase0 clarify or `zworkflow:decision-gate` (the origin session already made
-  those judgments and the tier is preserved in the handoff metadata).
+- Re-running phase0 clarify or the sizing of `zworkflow:decision-gate` (the origin session already made
+  those judgments and the tier is preserved in the handoff metadata). `zworkflow:zcheck`
+  sizing the finished diff is part of its own review step and stays.
 - Re-planning or re-scoping — the block's `## Confirmed Plan` is authoritative.
-- Opening a new issue / PR when the block already carries a `## Issue` URL.
+- Opening a new issue when the block already carries a `## Issue` URL. The PR for
+  that issue is what this session is for: `zworkflow:zwork` opens it.
 - Extending the handoff chain on your own. If this work produces a merged PR
   and `## Parent Epic` is not `none`, you may emit Handoff #2 (`work-complete`)
   at phase5 end — but that is the only outgoing handoff this session can
-  produce (hop budget = 1, enforced by #697 once implemented).
+  produce: the host stops a second one.
 
-See `src/local/skills/using-z/SKILL.md` §Session Handoff Protocol for the full
-contract and §Sentinel Grammar rule 4 for required block fields.
+See `zworkflow:using-z` §Session Handoff Protocol for the full contract and
+§Sentinel Grammar rule 4 for required block fields.
