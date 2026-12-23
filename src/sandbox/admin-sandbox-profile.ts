@@ -114,11 +114,19 @@ export function credentialReadDenyRules(home: string): string[] {
 }
 
 /**
- * The same rules by `~` (review round 1 of #1564): for a CLI on a remote node, whose home this host does not name — the
- * node's CLI expands `~` to its own.
+ * What a turn on a remote node does not read of the node's home, by `~` (review round 1 of #1564): this host does not name
+ * that home, the node's CLI expands `~` to its own. The credential files, and the bot's own GitHub login — a node may
+ * also run the bot. The bot's sessions there read that file because their git needs it (`tenant-read-boundary.ts`); a node
+ * turn's git has a helper of its own (`turn-proxy.ts`), which clears every other one. `~/.gitconfig` is not closed: git
+ * does not start without it, and it holds no token.
  */
+export function nodeCredentialPaths(): string[] {
+  return [...CREDENTIAL_PATHS, '.soma-work-git-credential'].map((p) => `~/${p}`);
+}
+
+/** The `Read` deny rules (they cover Grep and Glob) for {@link nodeCredentialPaths}. */
 export function homeCredentialReadDenyRules(): string[] {
-  return CREDENTIAL_PATHS.flatMap((p) => [`Read(~/${p})`, `Read(~/${p}/**)`]);
+  return nodeCredentialPaths().flatMap((p) => [`Read(${p})`, `Read(${p}/**)`]);
 }
 
 /**

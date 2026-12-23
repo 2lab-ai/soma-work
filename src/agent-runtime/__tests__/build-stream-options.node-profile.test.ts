@@ -163,13 +163,19 @@ describe('buildStreamOptions — the node profile (V4c.1)', () => {
     expect(JSON.stringify(rest)).not.toContain('/');
     expect(Object.keys(filesystem ?? {})).toEqual(['denyRead']);
     expect(filesystem?.denyRead).toEqual(expect.arrayContaining(['~/.config/gh', '~/.aws']));
+    // On a node that also runs the bot, the bot's own GitHub login: the turn's git has a helper of its own.
+    expect(filesystem?.denyRead).toContain('~/.soma-work-git-credential');
     for (const entry of filesystem?.denyRead ?? []) expect(entry).toMatch(/^~\/\.[^/]/);
     // The file tools read none of them either — sandbox on or off. Bot review of #1564 at 83fb8c7d (P1): and the CLI's
     // own file writers write only its working folder (the card's) — held in the writer itself, where the file is opened,
     // not only by the main side's judgment of the node's facts a moment before.
     expect(options.settings).toEqual({
       permissions: {
-        deny: expect.arrayContaining(['Read(~/.config/gh)', 'Read(~/.config/gh/**)']),
+        deny: expect.arrayContaining([
+          'Read(~/.config/gh)',
+          'Read(~/.config/gh/**)',
+          'Read(~/.soma-work-git-credential)',
+        ]),
         blockWritesOutsideWorkingDirectories: true,
       },
     });
@@ -199,7 +205,9 @@ describe('buildStreamOptions — the node profile (V4c.1)', () => {
     expect(TURN_TEMP_ROOTS).toEqual(['/tmp', '/private/tmp']);
     expect(options.sandbox?.filesystem?.denyWrite).toBeUndefined();
     expect(options.sandbox?.filesystem?.disabled).toBeUndefined();
-    expect(options.sandbox?.filesystem?.denyRead).toEqual(expect.arrayContaining(['~/.config/gh', '~/.aws']));
+    expect(options.sandbox?.filesystem?.denyRead).toEqual(
+      expect.arrayContaining(['~/.config/gh', '~/.aws', '~/.soma-work-git-credential']),
+    );
     for (const entry of options.sandbox?.filesystem?.denyRead ?? []) expect(entry).toMatch(/^~\/\.[^/]/);
     // Every domain (the allowlist is off with the sandbox), the node's loopback turn proxy included.
     expect(options.sandbox?.network?.allowedDomains).toEqual(['*']);

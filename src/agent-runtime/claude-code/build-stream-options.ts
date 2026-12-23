@@ -68,6 +68,7 @@ import {
   credentialPaths,
   credentialReadDenyRules,
   homeCredentialReadDenyRules,
+  nodeCredentialPaths,
   protectedWriteDenyRules,
 } from '../../sandbox/admin-sandbox-profile';
 import { extendSandboxWithGrant, loadDeploySandboxGrant } from '../../sandbox/deploy-sandbox-grant';
@@ -1554,8 +1555,9 @@ const NODE_TURN_OPTION_KEYS = [
  * their own turn, turned the allowlist off (review R1 of #1553: never another speaker's switch) — plus the node's
  * loopback turn proxy (its git helper and gh wrapper reach the main side through it); weaker network isolation lets gh
  * check TLS on macOS. Review round 1 of #1564 (D4: as on the main host) — no command reads a login of the node's home
- * (its keys, the gh login, cloud logins: `credentialPaths`, by `~`, which the node's CLI expands); the agent's own home
- * is closed by the node itself (it alone knows where it is — `node-profile.ts`).
+ * (its keys, the gh login, cloud logins, the bot's own GitHub login on a node that also runs it: `nodeCredentialPaths`,
+ * by `~`, which the node's CLI expands); the agent's own home is closed by the node itself (it alone knows where it is —
+ * `node-profile.ts`).
  *
  * Review round 2 of #1564 — the owner's switch (`sandboxOff`, D3 "the owner can turn it off") turns off the card
  * folder as the only place written and the network allowlist, not the OS layer: on the owner's sandbox-off turn the
@@ -1594,7 +1596,7 @@ export function nodeSandboxProfile(options: {
       ...(options.ownerSwitchOff
         ? { allowWrite: [...(options.workRoot ? [options.workRoot] : []), ...NODE_SANDBOX_OFF_WRITE] }
         : {}),
-      denyRead: credentialPaths('~'),
+      denyRead: nodeCredentialPaths(),
     },
     network: {
       ...(options.networkOff || options.ownerSwitchOff
