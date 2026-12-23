@@ -121,7 +121,7 @@ export function credentialReadDenyRules(home: string): string[] {
  * does not start without it, and it holds no token.
  */
 export function nodeCredentialPaths(): string[] {
-  return [...CREDENTIAL_PATHS, '.soma-work-git-credential'].map((p) => `~/${p}`);
+  return [...credentialPaths('~'), '~/.soma-work-git-credential'];
 }
 
 /** The `Read` deny rules (they cover Grep and Glob) for {@link nodeCredentialPaths}. */

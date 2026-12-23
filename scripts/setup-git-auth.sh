@@ -83,9 +83,7 @@ GIT_CREDENTIAL_HELPER='!f() { test "$1" = get || return 0; cat ~/.soma-work-git-
 # Remove the global values of key $1 that match $2. 5 = there is none: never was, or something else on this host (the bot)
 # removed it between our read and our write.
 unset_git_value() {
-    git config --global --unset-all "$1" "$2"
-    local status=$?
-    [ "$status" -eq 0 ] || [ "$status" -eq 5 ]
+    git config --global --unset-all "$1" "$2" || [ "$?" -eq 5 ]
 }
 
 # Give git the token: the file, then the helper, and only then remove what an earlier version of this script or of the

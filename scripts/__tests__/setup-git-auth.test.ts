@@ -83,6 +83,7 @@ describe('scripts/setup-git-auth.sh', () => {
     const config = globalConfig();
     expect(config).not.toMatch(/ghp_|ghs_|\.username=/);
     expect(config).toContain('url.git@github.com:.insteadof=gh:');
+    expect(config).toContain('credential.helper=!false\n');
     expect(config).toContain('url.https://u:p@git.example.com/.insteadof=https://git.example.com/');
     expect(fs.readFileSync(path.join(home, '.git-credentials'), 'utf8')).toBe('https://u:p@git.example.com\n');
     expect(fs.statSync(path.join(home, '.git-credentials')).mode & 0o777).toBe(0o600);
