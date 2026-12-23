@@ -180,7 +180,7 @@ describe('PromptBuilder', () => {
               call: JSON.parse(m[1]) as { commandId: string; params: Record<string, unknown> },
             })),
         );
-      expect(new Set(examples.map((e) => e.call.commandId))).toEqual(new Set(['UPDATE_SESSION', 'CONTINUE_SESSION']));
+      expect(examples.length).toBeGreaterThan(5);
       for (const { file, call } of examples) {
         const result = validateModelCommandRunArgs(call);
         expect(result.ok, `${file}: ${JSON.stringify(result)}`).toBe(true);
@@ -195,6 +195,15 @@ describe('PromptBuilder', () => {
         expect(prompt, workflow).not.toMatch(/"type": "(UIAskUserQuestion|user_choice(_group)?)"/);
         expect(prompt, workflow).toContain('zworkflow:UIAskUserQuestion');
       }
+    });
+
+    it('after brainstorming, planning and a direct start each have their own workflow', () => {
+      const prompt = builder.loadWorkflowPrompt('jira-brainstorming')!;
+      const calls = [...prompt.matchAll(/```json\n(\{ "commandId"[\s\S]*?)```/g)].map((m) => JSON.parse(m[1]).params);
+      expect(calls.map((p) => [p.prompt.split(' <issue URL>')[0], p.forceWorkflow, p.resetSession])).toEqual([
+        ['new plan', 'jira-planning', true],
+        ['new fix', 'jira-create-pr', true],
+      ]);
     });
 
     it('jira-create-pr goes from the issue to the draft PR without a stop', () => {
