@@ -91,12 +91,13 @@ run_step() {
             local repo_url
             repo_url=$(get_state "repo_url")
             if [[ -z "$repo_url" ]]; then
-                repo_url=$(git -C "$REPO_DIR" remote get-url origin 2>/dev/null)
+                # As the clone states it: `git remote get-url` applies the host's address rewrites.
+                repo_url=$(git -C "$REPO_DIR" config --get remote.origin.url 2>/dev/null)
             fi
 
             # Strip embedded tokens from URL for clean clone
             local clean_url
-            clean_url=$(echo "$repo_url" | sed 's|https://[^@]*@|https://|')
+            clean_url=$(echo "$repo_url" | sed -E 's#^(https?://)[^/]*@#\1#')
 
             info "Cloning $clean_url into $dir..."
             git clone "$clean_url" "$dir"
