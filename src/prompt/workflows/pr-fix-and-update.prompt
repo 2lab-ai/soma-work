@@ -64,7 +64,7 @@ Follow `zworkflow:decision-gate` §Decision Algorithm for each item that is not 
 
 ### 5. Fix What Is Decided
 
-Do not wait for the user's answers with this. An item that waits for an answer is not touched until the answer is there: neither its code nor its conversation.
+Fix the items you decided and the ones the prompt lists as decided. An item that goes to the user (step 6) is not touched until the answer is there: neither its code nor its conversation. The other items do not wait for it.
 - Process in order of highest priority first
 - For each item: open the file, fix the relevant lines, update related tests (if needed)
 
@@ -132,13 +132,13 @@ Automatically update the session links (not displayed to the user):
 ```
 If a Jira issue is associated, include `"jira": "URL"` as well.
 
-Then return to `pr-review` yourself: call `mcp__model-command__run` with `CONTINUE_SESSION`. This resets the session, so it is the last step, and the prompt carries what the review needs to know: the round, and for every item one result, `fixed in <commit>`, `answered: <why the code is right>`, `deferred by the user: <reason>` or `not fixed: <reason>`.
+Then return to `pr-review` yourself: call `mcp__model-command__run` with `CONTINUE_SESSION`. This resets the session, so it is the last step, and the prompt carries what the review needs to know: the round, and for every item one result, `fixed in <commit>`, `answered: <why the finding is wrong and the code is right>`, `deferred by the user: <reason>` or `not fixed: <reason>`.
 
 ```json
 {
   "commandId": "CONTINUE_SESSION",
   "params": {
-    "prompt": "new <PR_URL>\n\nRe-review after fix round 1\n\n## Fix Results\n| # | Item | Result |\n|---|------|--------|\n| 1 | [P1] Issue title | fixed in <commit> |",
+    "prompt": "new <PR_URL>\n\nRe-review after fix round <n>\n\n## Fix Results\n| # | Item | Result |\n|---|------|--------|\n| 1 | [P1] Issue title | <one of the four results> |",
     "resetSession": true,
     "dispatchText": "<PR_URL>",
     "forceWorkflow": "pr-review"

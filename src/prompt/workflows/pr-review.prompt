@@ -153,7 +153,7 @@ After the verdict, the following loop **must** be performed.
 {
   "commandId": "CONTINUE_SESSION",
   "params": {
-    "prompt": "new fix <PR_URL>\n\nFix round 1\n\n## Selected Implementation Approach\n| # | Finding | Decided by | Approach |\n|---|---------|------------|----------|\n| 1 | [P1] Issue title | review | What to change, and why this way |",
+    "prompt": "new fix <PR_URL>\n\nFix round <n>\n\n## Selected Implementation Approach\n| # | Finding | Decided by | Approach |\n|---|---------|------------|----------|\n| 1 | [P1] Issue title | review | What to change, and why this way |",
     "resetSession": true,
     "dispatchText": "<PR_URL>",
     "forceWorkflow": "pr-fix-and-update"
@@ -171,7 +171,7 @@ Important rules:
 ## When to Stop
 
 The host does not limit how often the two workflows call each other, so the limit is here. Do not hand over to the fix workflow, but stop, when:
-- a P0/P1 or a failed check that the last fix round had is still open, and that round left it unchanged ("Fix Results" in the prompt): not fixed, answered as wrong although the code says otherwise, or the check fails with the same error
+- a P0/P1 or a failed check that the last fix round had is still open, and that round left it unchanged ("Fix Results" in the prompt): `not fixed`, `answered` although the code shows that the finding is right, or the check fails with the same error
 - 3 fix rounds are done and a P0/P1 or a failed check is still open
 - a part of the review is missing after the second try, or a check cannot be brought to a result (CI Check, step 3)
 
@@ -204,7 +204,7 @@ Then use `zworkflow:UIAskUserQuestion` to present exactly these 3 options.
 - `wait_for_other_review`: Wait for additional reviewer feedback
 
 Post-selection handling rules:
-- `merge_now`: Merge `<sha>`, not whatever the head is by now: `gh pr merge <number> --match-head-commit <sha>` with the repository's merge method (`--merge`, `--squash` or `--rebase`). GitHub refuses it when the head moved. Where `gh` cannot merge, read the PR head and, if it is `<sha>`, call `mcp__github__merge_pull_request` as the very next step; that tool takes no SHA. Head moved → do not merge, continue as with `rerun_review`
+- `merge_now`: Merge `<sha>`, not whatever the head is by now: `gh pr merge <number> --match-head-commit <sha>` with the repository's merge method (`--merge`, `--squash` or `--rebase`). GitHub refuses it when the head moved. Where `gh` cannot merge, read the PR head and, if it is `<sha>`, call `mcp__github__merge_pull_request` as the very next step. That tool takes no SHA, so read the merged PR right after: when its head is not `<sha>`, tell the user at once which commits went in without a review. Head moved → do not merge, continue as with `rerun_review`
 - `rerun_review`: Call `CONTINUE_SESSION` with the payload below to restart `pr-review` for the current PR. If this session's own prompt names a fix round, add that line and the "Fix Results" table to the prompt
 - `wait_for_other_review`: End without merging
 
