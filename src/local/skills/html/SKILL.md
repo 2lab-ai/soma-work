@@ -160,8 +160,9 @@ driver** for this skill, and this step is **not opt-in**: run it on every
 invocation, even when the user says nothing about design, style, or
 references. The user asking for "HTML" IS the request for a designed page — do
 not wait for a design keyword, and do not skip to raw markup because the
-content seems plain. Skip this step only for a report (Step 0), or when the user
-explicitly opts out (e.g. asks for "unstyled/bare HTML"). You are on the critical path of one
+content seems plain. Skip this step only for a report for which the user named no
+design (Step 0), or when the user explicitly opts out (e.g. asks for "unstyled/bare
+HTML"). You are on the critical path of one
 Slack request — *do not ask the user anything* in this step.
 
 **One driver per page.** Resolve the driver in this fixed order:

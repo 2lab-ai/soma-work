@@ -71,8 +71,11 @@ describe('ui-ux: the whole SKILL.md fits one Bash result', () => {
     expect(md).toMatch(/guides\/app-ui\.md/);
   });
 
-  it('every command example is runnable once the first line is set', () => {
-    expect(md).toContain('UIUX="<base directory>"');
+  it('every command block sets the skill folder on its first line (each call is a fresh shell)', () => {
+    const blocks = [...md.matchAll(/^ *```bash\n([\s\S]*?)```/gm)].map((m) => m[1]);
+    const users = blocks.filter((b) => b.includes('$UIUX'));
+    expect(users.length).toBeGreaterThanOrEqual(6);
+    for (const b of users) expect(b.trimStart()).toMatch(/^UIUX="<base directory>"\n/);
     expect(md).not.toMatch(/python3 scripts\//);
   });
 });

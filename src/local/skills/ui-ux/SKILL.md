@@ -18,16 +18,11 @@ Design guide for web and mobile applications: styles, color palettes, font pairi
 ## Skill Root & Paths
 
 All scripts and data ship inside this skill directory. Every Bash call starts a
-fresh shell, so start **every** command below with this line, in the same call:
-
-```bash
-UIUX="<base directory>"   # this skill's own folder
-```
-
-`<base directory>` is the path in this skill's `Base directory for this skill: …`
-header, or the folder you read this file from. The scripts need Python 3 and
-resolve their CSV data relative to their own location, so they work from any
-working directory.
+fresh shell, so every command block below sets `UIUX`, this skill's own folder, on
+its first line. `<base directory>` is the path in this skill's
+`Base directory for this skill: …` header, or the folder you read this file from.
+The scripts need Python 3 and resolve their CSV data relative to their own location,
+so they work from any working directory.
 
 This skill applies when the task changes how a feature **looks, feels, moves, or is
 interacted with**. Backend logic, API or database design, infrastructure and scripts
@@ -91,6 +86,7 @@ reference"*, *"use the `<name>` reference / design"*, or *"design like `<name>`"
 1. **Resolve & read** the file through the index entry's `path` field
    (relative to this skill's root — some references live in another skill):
    ```bash
+   UIUX="<base directory>"
    python3 -c "import json,os,sys; r=next(x for x in json.load(open('$UIUX/references/index.json'))['references'] if x['name']==sys.argv[1]); print(os.path.normpath(os.path.join('$UIUX', r['path'])))" <name> | xargs cat
    ```
    If the entry also has a `tokens` field, load that CSS file too.
@@ -249,6 +245,7 @@ Extract key information from user request:
 **Start with `--design-system`** to get comprehensive recommendations with reasoning. When the product already has a design, skip this step, or use its output only for what that design leaves open:
 
 ```bash
+UIUX="<base directory>"
 python3 "$UIUX/scripts/search.py" "<product_type> <industry> <keywords>" --design-system -p "Project Name"   # -p is optional
 ```
 
@@ -260,6 +257,7 @@ This command:
 
 **Example:**
 ```bash
+UIUX="<base directory>"
 python3 "$UIUX/scripts/search.py" "beauty spa wellness service" --design-system -p "Serenity Spa"
 ```
 
@@ -268,6 +266,7 @@ python3 "$UIUX/scripts/search.py" "beauty spa wellness service" --design-system 
 To save the design system for **hierarchical retrieval across sessions**, add `--persist`:
 
 ```bash
+UIUX="<base directory>"
 python3 "$UIUX/scripts/search.py" "<query>" --design-system --persist -p "Project Name"
 ```
 
@@ -277,6 +276,7 @@ This creates:
 
 **With page-specific override:**
 ```bash
+UIUX="<base directory>"
 python3 "$UIUX/scripts/search.py" "<query>" --design-system --persist -p "Project Name" --page "dashboard"
 ```
 
@@ -302,6 +302,7 @@ Now, generate the code...
 After getting the design system, use domain searches to get additional details:
 
 ```bash
+UIUX="<base directory>"
 python3 "$UIUX/scripts/search.py" "<keyword>" --domain <domain> -n 3   # -n: at most this many results
 ```
 
@@ -328,6 +329,7 @@ Get implementation-specific best practices for the stack you're building in.
 Pass the `--stack` that matches the project's framework:
 
 ```bash
+UIUX="<base directory>"
 python3 "$UIUX/scripts/search.py" "<keyword>" --stack <your-stack>
 # e.g. --stack nextjs | react | shadcn | vue | svelte | astro | swiftui | flutter | react-native
 ```
@@ -382,6 +384,7 @@ Run `ls <skill>/data/stacks/` to see the live set. Shipped stacks:
 The `--design-system` flag supports two output formats:
 
 ```bash
+UIUX="<base directory>"
 # ASCII box (default) - best for terminal display
 python3 "$UIUX/scripts/search.py" "fintech crypto" --design-system
 
