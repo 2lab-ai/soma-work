@@ -187,12 +187,13 @@ describe('CctStore CAS', () => {
       };
     });
 
+    // A save queues when it is called, so this one fails ahead of all the others.
+    const failing = store.save(99, makeV2Snapshot({ revision: 100, slots: [] }));
     const writers = Array.from({ length: 20 }, (_, i) =>
       store.mutate((snap) => {
         snap.state[`k${i}`] = { authState: 'healthy', activeLeases: [] };
       }),
     );
-    const failing = store.save(99, makeV2Snapshot({ revision: 100, slots: [] }));
 
     await expect(failing).rejects.toBeInstanceOf(RevisionConflictError);
     await Promise.all(writers);
@@ -200,6 +201,21 @@ describe('CctStore CAS', () => {
     const final = await store.load();
     expect(Object.keys(final.state)).toHaveLength(20);
     expect(final.revision).toBe(20);
+  });
+
+  it('direct saves are written in call order, even when the first is slow to start', async () => {
+    const store = new CctStore(path.join(tmp, 'cct-store.json'));
+    const realMkdir = fs.mkdir.bind(fs);
+    vi.spyOn(fs, 'mkdir').mockImplementationOnce(async (...args) => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      return realMkdir(...args);
+    });
+
+    const first = store.save(0, makeV2Snapshot({ revision: 1, slots: [] }));
+    const second = store.save(1, makeV2Snapshot({ revision: 2, slots: [] }));
+
+    await expect(Promise.all([first, second])).resolves.toBeDefined();
+    expect((await store.load()).revision).toBe(2);
   });
 });
 

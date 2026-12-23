@@ -255,7 +255,6 @@ export class CctStore {
    *   6. release lock
    */
   async save(expectedRevision: number, next: CctStoreSnapshot): Promise<void> {
-    await this.ensureDir();
     await this.withLock(async (lock) => {
       const actual = (await pathExists(this.filePath)) ? (await readSnapshotRaw(this.filePath)).revision : 0;
       if (actual !== expectedRevision) {
@@ -304,6 +303,7 @@ export class CctStore {
     return this.writes.run(async () => {
       // proper-lockfile (with realpath) locks the *file*, not the .lock path,
       // so the file must exist.
+      await this.ensureDir();
       await this.ensureFileForLock();
       const lock: HeldLock = {};
       let done = false;
