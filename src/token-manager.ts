@@ -57,7 +57,7 @@ import type {
   SlotState,
   UsageSnapshot,
 } from './cct-store';
-import { CctStore, defaultCctStorePath } from './cct-store';
+import { CctStore, defaultCctStorePath, LOCK_STALE_MS } from './cct-store';
 import { config } from './config';
 import { Logger, redactAnthropicSecrets } from './logger';
 import { fetchOAuthProfile, type OAuthProfile, OAuthProfileUnauthorizedError } from './oauth/profile';
@@ -73,6 +73,8 @@ const DEFAULT_LEASE_TTL_MS = 15 * 60 * 1000; // 15 minutes
 const REFRESH_BUFFER_MS = 7 * 60 * 60 * 1000; // 7 hours
 const DEFAULT_COOLDOWN_MS = 60 * 60 * 1000; // 60 minutes
 const DEFAULT_REAPER_INTERVAL_MS = 30 * 1000; // 30 seconds
+// How long init() waits for a store lock left behind by a process that died.
+const LEFTOVER_LOCK_WAIT_MS = LOCK_STALE_MS + 5 * 1000;
 // If a `rateLimitedAt` survives this long with no cooldownUntil to close it,
 // treat it as stale and refresh on the next hint — prevents indefinite
 // stickiness. (Once the length of Anthropic's 5-hour bucket; that bucket is
@@ -445,7 +447,7 @@ export class TokenManager {
     // 2. load() runs legacy-cooldowns migration + v1→v2 AuthKey migration
     //    inside cct-store. Since the file on disk may be empty/missing,
     //    this is safe.
-    const snap = await this.store.load();
+    const snap = await this.waitOutLeftoverLock(() => this.store.load());
 
     // 3. Seed from env if registry is empty and seeding is not disabled
     const envSeedingDisabled = process.env.SOMA_CCT_DISABLE_ENV_SEED === 'true';
@@ -456,18 +458,20 @@ export class TokenManager {
     // 4. If we captured legacy cooldowns before seeding, re-apply them
     //    now that the slots exist.
     if (legacyCooldownsByName.size > 0) {
-      await this.store.mutate((s) => {
-        for (const slot of s.registry.slots) {
-          const until = legacyCooldownsByName.get(slot.name);
-          if (!until) continue;
-          const prev = s.state[slot.keyId] ?? { authState: 'healthy' as AuthState, activeLeases: [] };
-          s.state[slot.keyId] = { ...prev, cooldownUntil: until };
-        }
-      });
+      await this.waitOutLeftoverLock(() =>
+        this.store.mutate((s) => {
+          for (const slot of s.registry.slots) {
+            const until = legacyCooldownsByName.get(slot.name);
+            if (!until) continue;
+            const prev = s.state[slot.keyId] ?? { authState: 'healthy' as AuthState, activeLeases: [] };
+            s.state[slot.keyId] = { ...prev, cooldownUntil: until };
+          }
+        }),
+      );
     }
 
     // 5. Re-read; ensure activeKeyId reflects an actual slot.
-    await this.ensureActiveSlot();
+    await this.waitOutLeftoverLock(() => this.ensureActiveSlot());
 
     // 6. Optional reaper
     if (opts.startReaper) {
@@ -477,6 +481,29 @@ export class TokenManager {
 
     await this.refreshCache();
     this.cooldownsRestoredResolve();
+  }
+
+  /**
+   * Boot only: run a store operation and, while the store lock is taken, run
+   * it again until a lock left by a dead process must have gone stale. The
+   * lock is never deleted here, because the PID lock does not prove that no
+   * other process is booting at the same moment. Each failed attempt already
+   * waited several seconds for the lock, so there is no delay in between.
+   */
+  private async waitOutLeftoverLock<T>(operation: () => Promise<T>): Promise<T> {
+    const deadline = Date.now() + LEFTOVER_LOCK_WAIT_MS;
+    let warned = false;
+    for (;;) {
+      try {
+        return await operation();
+      } catch (err) {
+        if ((err as { code?: unknown } | null)?.code !== 'ELOCKED' || Date.now() >= deadline) throw err;
+        if (!warned) {
+          warned = true;
+          logger.warn(`TokenManager: the store lock is taken — waiting up to ${LEFTOVER_LOCK_WAIT_MS / 1000}s for it`);
+        }
+      }
+    }
   }
 
   /**
@@ -550,14 +577,14 @@ export class TokenManager {
       });
 
       for (const { name, value } of parsed) {
-        await this.addSlot({ name, kind: 'setup_token', value });
+        await this.waitOutLeftoverLock(() => this.addSlot({ name, kind: 'setup_token', value }));
       }
       logger.info(`TokenManager: seeded ${parsed.length} slots from CLAUDE_CODE_OAUTH_TOKEN_LIST`);
       return;
     }
 
     if (single) {
-      await this.addSlot({ name: 'legacy', kind: 'setup_token', value: single });
+      await this.waitOutLeftoverLock(() => this.addSlot({ name: 'legacy', kind: 'setup_token', value: single }));
       logger.info('TokenManager: seeded 1 slot from CLAUDE_CODE_OAUTH_TOKEN');
     }
   }

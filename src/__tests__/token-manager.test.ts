@@ -51,7 +51,7 @@ async function makeTmp(): Promise<string> {
 // removed, a second leftover can recreate the directory and take the same lock
 // path. proper-lockfile tracks held locks per path, so the first release then
 // clears the second holder's entry, and the first holder's mtime-update timer
-// fires 5s later into a missing directory: an uncaught ECOMPROMISED during
+// fires 5s later into a missing directory: a stray lost-lock report during
 // some later test.
 const backgroundWork: Promise<unknown>[] = [];
 
@@ -177,6 +177,50 @@ describe('TokenManager (AuthKey v2, keyId-keyed)', () => {
     for (const open of gateTeardowns.splice(0)) open();
     await settleBackgroundWork();
     await fs.rm(tmp, { recursive: true, force: true });
+  });
+
+  // ── init: a store lock left behind by a crashed process ────
+
+  describe('init with a leftover store lock', () => {
+    /** Run init on a fake clock (file I/O stays real) and report how long it took. */
+    async function initOnFakeClock(whileWaiting?: () => Promise<void>): Promise<{ error?: unknown; waitedMs: number }> {
+      const { mod, storeMod } = await importSut();
+      const filePath = path.join(tmp, 'cct-store.json');
+      const tm = new mod.TokenManager(new storeMod.CctStore(filePath));
+      await fs.mkdir(`${filePath}.lock`);
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now: Date.now() });
+      const startedAt = Date.now();
+      let outcome: { error?: unknown; waitedMs: number } | undefined;
+      const settle = (error?: unknown): void => {
+        outcome = { error, waitedMs: Date.now() - startedAt };
+      };
+      tm.init().then(() => settle(), settle);
+      while (!outcome) {
+        // Step from timer to timer, so slow file I/O while waiting for the lock
+        // does not add fake time.
+        await vi.advanceTimersToNextTimerAsync();
+        await whileWaiting?.();
+        await new Promise((r) => setImmediate(r));
+      }
+      return outcome;
+    }
+
+    it('waits until the lock is stale instead of failing the boot', async () => {
+      const { error, waitedMs } = await initOnFakeClock();
+      expect(error).toBeUndefined();
+      // Not taken before the stale window: the lock is waited out, never deleted.
+      expect(waitedMs).toBeGreaterThan(29_000);
+    });
+
+    it('still fails when a live process keeps the lock fresh', async () => {
+      const lockDir = path.join(tmp, 'cct-store.json.lock');
+      const { error, waitedMs } = await initOnFakeClock(async () => {
+        await fs.utimes(lockDir, new Date(), new Date());
+      });
+      expect(error).toMatchObject({ code: 'ELOCKED' });
+      expect(waitedMs).toBeLessThan(41_000);
+      await expect(fs.stat(lockDir)).resolves.toBeDefined();
+    });
   });
 
   // ── addSlot ────────────────────────────────────────────────
@@ -2465,6 +2509,9 @@ describe('TokenManager (AuthKey v2, keyId-keyed)', () => {
     });
 
     it('preserves oauthAttachment.profile across a successful refresh (v2 card)', async () => {
+      // addSlot and the refresh both sync the profile in the background. Fail
+      // that fetch, or its write lands on top of the profile seeded below.
+      fetchOAuthProfileMock.mockRejectedValue(new Error('no profile sync in this test'));
       const { mod, storeMod } = await importSut();
       const store = new storeMod.CctStore(path.join(tmp, 'cct-store.json'));
       const tm = new mod.TokenManager(store);
@@ -3562,7 +3609,7 @@ describe('TokenManager (AuthKey v2, keyId-keyed)', () => {
       const [a, b, c, d, e] = await addFiveSetupSlots(tm);
 
       // Five sessions race rotateOnRateLimit; each saw slot A rate-limited.
-      // proper-lockfile inside CctStore.mutate serializes them; CAS guard ensures
+      // CctStore.mutate runs them one at a time; the CAS guard ensures
       // only the first matches and advances.
       const results = await Promise.all([
         tm.rotateOnRateLimit('s1', {

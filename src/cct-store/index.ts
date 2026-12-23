@@ -12,7 +12,7 @@ export type {
   OAuthAttachment,
 } from '../auth/auth-key';
 export { isCctSlot } from '../auth/auth-key';
-export { CctStore } from './store';
+export { CctStore, LOCK_STALE_MS } from './store';
 export type {
   AuthState,
   CctRegistry,
