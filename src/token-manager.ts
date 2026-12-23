@@ -486,9 +486,10 @@ export class TokenManager {
   /**
    * Boot only: run a store operation and, while the store lock is taken, run
    * it again until a lock left by a dead process must have gone stale. The
-   * lock is never deleted here, because the PID lock does not prove that no
-   * other process is booting at the same moment. Each failed attempt already
-   * waited several seconds for the lock, so there is no delay in between.
+   * lock is not removed before that, because the PID lock does not prove that
+   * no other process is booting at the same moment. Each failed attempt already
+   * waited several seconds for the lock, so there is no delay in between, and
+   * the last attempt can end that much after the deadline.
    */
   private async waitOutLeftoverLock<T>(operation: () => Promise<T>): Promise<T> {
     const deadline = Date.now() + LEFTOVER_LOCK_WAIT_MS;

@@ -202,9 +202,10 @@ Writes of one `CctStore` instance queue in-process, so only separate
 processes compete for the lock. A lock can still be lost while it is held
 (its refresh came too late and another writer took it for stale). That
 fails the one write with `LockCompromisedError` before anything is written,
-`mutate()` retries it, and the process keeps running. A lock left behind by
-a dead process is never deleted: `TokenManager.init()` waits until it goes
-stale (30 s).
+`mutate()` retries it, and the process keeps running. `mutate()` takes a
+synchronous callback only: one that awaited another `mutate()` of the same
+store would wait for itself. A lock left behind by a dead process is not
+removed early: `TokenManager.init()` waits until it goes stale (30 s).
 
 ## Lease contract
 

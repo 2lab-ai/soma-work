@@ -39,6 +39,9 @@ export class LockCompromisedError extends Error {
   }
 }
 
+/** A change to a snapshot. A callback that returns a promise does not type-check. */
+type SyncChange<T> = (snap: CctStoreSnapshot) => T extends PromiseLike<unknown> ? never : T;
+
 /** One acquisition of the store lock. `lost` is set once the lock is no longer ours. */
 interface HeldLock {
   lost?: Error;
@@ -270,20 +273,20 @@ export class CctStore {
    * reference after `mutate` returns cannot corrupt the store. On
    * `RevisionConflictError` or `LockCompromisedError` (both mean nothing was
    * written) we reload and retry up to 5 times with a short jittered backoff;
-   * other errors propagate. The callback must not call `mutate` on the same
-   * store: that call would wait for this one to finish.
+   * other errors propagate. The callback is synchronous: one that awaited
+   * another `mutate` of this store would wait for itself forever.
    */
-  mutate<T>(fn: (snap: CctStoreSnapshot) => Promise<T> | T): Promise<T> {
+  mutate<T>(fn: SyncChange<T>): Promise<T> {
     return this.mutations.run(() => this.mutateNow(fn));
   }
 
   // ── internals ────────────────────────────────────────────────
 
-  private async mutateNow<T>(fn: (snap: CctStoreSnapshot) => Promise<T> | T): Promise<T> {
+  private async mutateNow<T>(fn: SyncChange<T>): Promise<T> {
     for (let attempt = 0; ; attempt++) {
       const current = await this.load();
       const working = deepClone(current);
-      const result = await fn(working);
+      const result = fn(working) as T;
       working.revision = current.revision + 1;
       try {
         await this.save(current.revision, working);
