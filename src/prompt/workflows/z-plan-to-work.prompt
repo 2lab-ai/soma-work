@@ -12,8 +12,9 @@ at the top of this prompt and parsed its typed metadata into
 1. Treat the `<z-handoff type="plan-to-work">` block in this prompt body as the
    session SSOT — the host already verified structural correctness, so there is
    no need to re-validate the required sections.
-2. **Skip `zworkflow:z` phase0 (clarify / new-task / codex review)** — the source
-   session completed those phases and the confirmed plan is authoritative.
+2. **Skip `zworkflow:z` phase0 and phase1 (clarify / new-task / plan review)** — the source
+   session completed them, or skipped the plan review because of the size, and the confirmed
+   plan is authoritative.
 3. Register the block's `## Task List` into your todo list (TodoWrite).
 4. Record the block's `## Issue` URL and `## Parent Epic` URL as session-wide
    SSOT (they will be needed again in phase5 when emitting `<z-handoff type="work-complete">`).
