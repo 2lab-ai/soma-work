@@ -31,15 +31,19 @@ describe('zworkflow:review-motion skill — RED contract', () => {
     expect(existsSync(SKILL_MD)).toBe(true);
   });
 
-  it('frontmatter has name: review-motion and stays opt-in (disable-model-invocation)', () => {
+  it('frontmatter has name: review-motion, and the model can load it when a motion review is asked for', () => {
     const md = readFileSync(SKILL_MD, 'utf8');
     const fm = parseFrontmatter(md);
     expect(fm.name).toBe('review-motion');
     const desc = (fm.description ?? '').toLowerCase();
     expect(desc).toMatch(/review/);
     expect(desc).toMatch(/animation|motion/);
-    // A specialized reviewer must not auto-fire on every message.
-    expect(fm['disable-model-invocation']).toBe('true');
+    // The description limits it to a motion review somebody asked for, so it does not fire on every message …
+    expect(fm.description).toMatch(/^Use when asked to review animation or motion code/);
+    // … and hiding it would leave that review without its standards: motion-design sends reviews here.
+    expect(fm['disable-model-invocation']).toBeUndefined();
+    const motion = readFileSync(resolve(SKILL_ROOT, '..', 'motion-design', 'SKILL.md'), 'utf8');
+    expect(motion).toMatch(/reviewing motion code \(review-motion\)/);
   });
 
   it('cites the shared motion-standards from motion-design (single source, no duplicate)', () => {

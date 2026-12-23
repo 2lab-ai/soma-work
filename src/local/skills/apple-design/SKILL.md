@@ -1,6 +1,6 @@
 ---
 name: apple-design
-description: "Use when building or reviewing interface work that should feel like Apple: gesture-driven UI, spring motion, drag, swipe and sheet interactions, translucent depth, display typography. Triggers: 'apple design', 'fluid interface', 'ios feel', 'spring animation', '애플 디자인', '애플 감성', '스프링 애니메이션'."
+description: "Use when building or reviewing interface work that should feel like Apple: spring motion, translucent depth, display typography. Triggers: 'apple design', 'fluid interface', 'ios feel', 'spring animation', '애플 디자인', '애플 감성', '스프링 애니메이션'. Not for drag, swipe or sheets (gestures)."
 allowed-tools: Read, Grep, Glob, Edit, Write
 version: 1.0.0
 license: MIT
@@ -63,7 +63,7 @@ Every animation must be interruptible and redirectable at any moment. A user mus
 
 - **Never lock out input during a transition.**
 - **Always animate from the *presentation* (current) value, never the target value.** On interrupt, read the element's live on-screen transform and start the new animation from there. Starting from the logical/target value causes a visible jump.
-- **Avoid CSS transitions and `@keyframes` for anything gesture-driven** — they can't be smoothly grabbed and reversed mid-flight. Springs animate from the current value by default, which is exactly what interruption needs.
+- **Avoid CSS transitions and `@keyframes` for anything gesture-driven** — they can't be smoothly grabbed and reversed mid-flight. Springs animate from the current value by default, which is exactly what interruption needs. *(Local note (soma-work): for drag, swipe and sheets the local `gestures` skill wins: a CSS transition may finish the motion after release, because it retargets from the current position; only `@keyframes` are ruled out.)*
 - **When a gesture reverses, blend velocity — don't hard-cut it.** Replacing one animation with another at a reversal creates a velocity discontinuity, a "brick wall." Spring libraries that carry velocity through a re-target avoid it. (This is what iOS's *additive animations* do natively; on the web, choose a spring library that re-targets from the current velocity.)
 - **Decompose 2D motion into independent X and Y springs.** A single spring on a 2D distance desyncs when X and Y have different velocities.
 

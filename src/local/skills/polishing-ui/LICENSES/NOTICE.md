@@ -24,3 +24,5 @@ in `reference/apple-metrics.md` names its page or selector. Values no source sta
 ## Local changes
 
 - 2026-11-16: first version (SKILL.md, reference/apple-metrics.md, scripts/audit.mjs).
+- Step 7 has an exception that is not Haz's: what opens with a keyboard shortcut or more than 100 times a day stays
+  without motion, as `motion-design` step 1 says.

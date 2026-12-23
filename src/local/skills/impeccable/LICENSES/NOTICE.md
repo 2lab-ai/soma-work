@@ -32,3 +32,5 @@ rendering of `skill/SKILL.src.md` and `skill/reference/`).
 Integration decision: trinity consensus (grok-elon · astra-zhuge · fable-zhuge, round 3/5,
 2026-10-26) — standalone docs-only skill, selected by the `html` skill as `design=impeccable`.
 - 2026-11-12: the frontmatter `description` was rewritten to say only when to use the skill (zworkflow `skill-description` rule). What the skill does stays in the body.
+- The `description` keeps critique, audit and redesign; polishing the details of a working UI goes to `polishing-ui`.
+  The upstream `polish` command still works when the user names it.

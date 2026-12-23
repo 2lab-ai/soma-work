@@ -1,6 +1,6 @@
 ---
 name: motion-design
-description: "Use when building or tuning any UI motion: transitions, drawers, toasts, popovers, drag gestures, easing and durations. Triggers: 'animation', 'motion', 'transition', 'easing', 'make it feel right', '애니메이션', '모션', '트랜지션', '이징'. Not for reviewing existing motion code (review-motion)."
+description: "Use when building or tuning UI motion: transitions, modals, toasts, popovers, easing and durations. Triggers: 'animation', 'motion', 'transition', 'easing', 'make it feel right', '애니메이션', '모션', '트랜지션'. Not for drag, swipe or sheets (gestures), or reviewing motion code (review-motion)."
 allowed-tools: Read, Grep, Glob, Edit, Write
 version: 1.0.0
 ---

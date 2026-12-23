@@ -1,6 +1,6 @@
 ---
 name: impeccable
-description: "Use when the user wants to design, redesign, critique, audit, polish or harden a frontend interface, or capture its design system, or when the html skill is asked for design=impeccable. Triggers: 'impeccable', '임페커블', 'design critique', 'design audit', 'polish this UI', '디자인 비평', '디자인 다듬어줘'. Not for backend-only work."
+description: "Use when a frontend interface needs a design critique, an audit, a redesign or a new visual direction, or its design system captured, or when the html skill is asked for design=impeccable. Triggers: 'impeccable', '임페커블', 'design critique', 'design review', 'design audit', '디자인 비평', '디자인 리뷰'. Not for polishing the details of a working UI (polishing-ui)."
 version: 4.7.1
 user-invocable: true
 argument-hint: "[shape · audit|critique · animate|bolder|colorize|delight|layout|overdrive|quieter|typeset · adapt|clarify|distill · harden|onboard|optimize|polish · init|document|extract|live|generate] [target]"

@@ -64,6 +64,13 @@ describe('zworkflow:lottie skill — RED contract', () => {
     expect(md).toMatch(/\?frame=\d+&paused=1/);
   });
 
+  it('the validate command sets the plugin root itself and carries no optional-argument brackets', () => {
+    const md = readFileSync(SKILL_MD, 'utf8');
+    const block = [...md.matchAll(/```bash\n([\s\S]*?)```/g)].map((m) => m[1]).find((b) => b.includes('validate.mjs'));
+    expect(block).toMatch(/^export CLAUDE_PLUGIN_ROOT="\$\{CLAUDE_PLUGIN_ROOT:-<base directory>\/\.\.\/\.\.\}"/);
+    expect(block).not.toMatch(/\[--/);
+  });
+
   it('validator/validate.mjs exists, uses Playwright, and detects the blank-render gotcha', () => {
     expect(existsSync(VALIDATOR)).toBe(true);
     const src = readFileSync(VALIDATOR, 'utf8');

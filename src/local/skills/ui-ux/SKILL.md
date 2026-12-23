@@ -1,6 +1,6 @@
 ---
 name: ui-ux
-description: "Use when planning, building, reviewing or fixing the UI or UX of a web or mobile interface, or when a named design reference should be applied. Triggers: 'ui ux', 'landing page design', 'dashboard design', 'color palette', 'font pairing', 'use the claude reference', 'UI 디자인', 'UX 개선'."
+description: "Use when planning, building or fixing the UI or UX of a web or mobile interface, or when a named design reference should be applied. Triggers: 'ui ux', 'landing page design', 'dashboard design', 'color palette', 'font pairing', 'use the claude reference', 'UI 디자인', 'UX 개선'. Not for a critique (impeccable) or a detail pass (polishing-ui)."
 allowed-tools: Read, Write, Edit, Bash, Glob, Grep, WebFetch, WebSearch
 version: 2.6.2
 license: MIT

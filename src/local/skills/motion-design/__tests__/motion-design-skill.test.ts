@@ -40,6 +40,19 @@ describe('zworkflow:motion-design skill — RED contract', () => {
     expect(desc).toMatch(/animation|motion/);
   });
 
+  it('one owner per kind of motion: gestures has drag, swipe and sheets; lottie only Lottie files', () => {
+    const of = (name: string) =>
+      parseFrontmatter(readFileSync(resolve(SKILL_ROOT, '..', name, 'SKILL.md'), 'utf8')).description ?? '';
+    const situations = (name: string) => of(name).split('Not for')[0].toLowerCase();
+    expect(situations('gestures')).toMatch(/drag[\s\S]*swipe[\s\S]*sheet/);
+    for (const other of ['motion-design', 'apple-design']) {
+      expect(situations(other), other).not.toMatch(/drag|swipe|sheet|drawer/);
+      expect(of(other), other).toMatch(/\(gestures\)/);
+    }
+    expect(situations('lottie')).not.toMatch(/animate this|add motion|애니메이션 만들어줘|모션 넣어줘/);
+    expect(of('lottie')).toMatch(/\(motion-design\)/);
+  });
+
   it.each(REQUIRED_REFERENCES)('references/%s exists (distilled motion knowledge)', (name) => {
     expect(existsSync(resolve(REFERENCES_DIR, name))).toBe(true);
   });

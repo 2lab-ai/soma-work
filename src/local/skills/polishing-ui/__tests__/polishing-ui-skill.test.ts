@@ -59,6 +59,25 @@ describe('zworkflow:polishing-ui skill — contract', () => {
     expect(md).toMatch(/never 0\.5 px/);
   });
 
+  it('leaves shortcut-driven and very frequent openings without motion, in the step and in the done list', () => {
+    const md = read('SKILL.md');
+    const step7 = md.split('\n').find((l) => l.startsWith('7. **Motion:')) ?? '';
+    expect(step7).toMatch(/keyboard shortcut, or more than 100 times a day, gets no animation/);
+    expect(md).toMatch(/animated both ways, except what step 7 leaves without motion/);
+  });
+
+  it('polishing is this skill, critique and a new direction are impeccable; design keeps to HTML pages', () => {
+    const of = (name: string) => frontmatter(read(`../${name}/SKILL.md`)).description;
+    const claims = (name: string) => of(name).split('Not for')[0];
+    expect(claims('polishing-ui')).toContain("'polish this UI'");
+    expect(claims('impeccable')).toMatch(/design critique[\s\S]*new visual direction/);
+    for (const other of ['impeccable', 'design', 'ui-ux']) expect(claims(other), other).not.toMatch(/polish|다듬/i);
+    for (const other of ['polishing-ui', 'design', 'ui-ux']) {
+      expect(claims(other), other).not.toMatch(/critique|design review/);
+      expect(of(other), other).toMatch(/\(impeccable\)/);
+    }
+  });
+
   it('states the desktop and phone numbers, and the reference cites their sources', () => {
     const md = read('SKILL.md');
     expect(md).toMatch(/28 pt/);
