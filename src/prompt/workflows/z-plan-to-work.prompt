@@ -33,7 +33,8 @@ at the top of this prompt and parsed its typed metadata into
 ## Forbidden
 
 - Re-running phase0 clarify or the sizing of `zworkflow:decision-gate` (the origin session already made
-  those judgments and the tier is preserved in the handoff metadata).
+  those judgments and the tier is preserved in the handoff metadata). `zworkflow:zcheck`
+  sizing the finished diff is part of its own review step and stays.
 - Re-planning or re-scoping — the block's `## Confirmed Plan` is authoritative.
 - Opening a new issue when the block already carries a `## Issue` URL. The PR for
   that issue is what this session is for: `zworkflow:zwork` opens it.
