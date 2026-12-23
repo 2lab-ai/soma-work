@@ -1,6 +1,6 @@
 ---
 name: using-human-readable
-description: "Use when building or republishing a page a person reads to know what happened or what to do next (report, dashboard, status board, QA or deploy result), and before publishing one. Triggers: 'using-human-readable', '사람이 읽을 수 있게', '인포그래픽으로 시작', 'human-readable report'. Not for machine-read payloads, logs or code."
+description: "Use when building or republishing a page, document or PDF a person reads to know what happened or what to do next (report, plan, dashboard, status board, QA or deploy result), and before publishing one. Triggers: 'using-human-readable', '사람이 읽을 수 있게', '인포그래픽으로 시작', 'human-readable report', '보고서', '문서', 'PDF'. Not for machine-read payloads, logs or code."
 ---
 
 # using-human-readable — a page a person understands in one look
@@ -39,6 +39,14 @@ Load `ui-ux` and apply its default reference, `openai`:
 - **Shape and type:** 0px corners and hairline rules. One grotesque sans from a system stack, with tabular numbers.
 - **Dark theme:** the same page inverted (black canvas, white ink), defined as tokens.
 - **Phone width:** no horizontal scroll, and no boxes that scroll inside themselves above the record.
+
+## Other media
+
+The order above holds wherever the result lands. Only the folding and the look change.
+
+- **PDF or print.** Print the page. Page 1 is the first screen: break the page after it, and look at it at full size and at phone width. A PDF cannot unfold, so the record prints opened, still last. Keep page numbers in the footer and the headings as bookmarks.
+- **Document** (a doc, Word, Google Docs, Notion). The top block is the first screen: band, headline, big numbers, marks where the medium allows, the ask. Then the map, the summaries, and the record under one last heading. The look is the medium's own.
+- **Chat reply or message.** No page. Write it by `using-zwriting`: one line first, then the detail. Use this shape only when the reply is itself a report.
 
 ## Before publishing — look at the page
 
