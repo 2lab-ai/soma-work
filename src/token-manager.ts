@@ -470,7 +470,9 @@ export class TokenManager {
       );
     }
 
-    // 5. Re-read; ensure activeKeyId reflects an actual slot.
+    // 5. Re-read; ensure activeKeyId reflects an actual slot. This writes even
+    //    when nothing changes, so no boot gets past a leftover lock without
+    //    waiting for it.
     await this.waitOutLeftoverLock(() => this.ensureActiveSlot());
 
     // 6. Optional reaper
