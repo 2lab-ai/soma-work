@@ -1,6 +1,6 @@
 ---
 name: using-human-readable
-description: "Use when building or republishing a page, document or PDF a person reads to know what happened or what to do next (report, plan, dashboard, status board, QA or deploy result), and before publishing one. Triggers: 'using-human-readable', '사람이 읽을 수 있게', '인포그래픽으로 시작', 'human-readable report', '보고서', '문서', 'PDF'. Not for machine-read payloads, logs or code."
+description: "Use when building or republishing a page, document or PDF a person reads to know what happened or what to do next (report, dashboard, status board, QA or deploy result), and before publishing one. Triggers: 'using-human-readable', '사람이 읽을 수 있게', '인포그래픽으로 시작', 'human-readable report', '문서', 'PDF'. Not for machine-read payloads, logs or code."
 ---
 
 # using-human-readable — a page a person understands in one look
