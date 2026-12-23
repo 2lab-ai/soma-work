@@ -77,7 +77,7 @@ the table is the question and the user's reply is the answer. Never import witho
      path is fixed, or the body instruction that uses the file is changed with it — the body never points at a file
      that is not there; if neither works, the skill is not imported. Record what changed in `## Local changes`;
 3. Checks per file: the frontmatter parses; no home paths (`/Users/`, `/home/`), machine names or credentials; no
-   harness calls; `SKILL.md` under ~25,000 characters, because a longer one is cut when it is read (move bulk into `references/`).
+   harness calls; `SKILL.md` under ~50 KB (move bulk into `references/`).
 4. The plugin version bump and, if the descriptions push the skills listing over it, the prompt budget — both in the
    same commit, as the contract says. Run the target's tests for the new files.
 5. Commit and open the PR. Attribution lines follow the session's or the repository's commit rule. The PR body

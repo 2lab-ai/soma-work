@@ -197,13 +197,18 @@ degrades to "unavailable" for a reason that has nothing to do with your change:
 
 ```sh
 BASE="<the ref you are passing to --base>"        # step 1 above
-git rev-parse -q --verify "origin/$BASE" >/dev/null \
-  || git fetch --depth=50 origin "refs/heads/${BASE}:refs/remotes/origin/${BASE}"
-FROM=$(git merge-base "origin/$BASE" HEAD) && npx calldiff@0.5.0 diff "$FROM" HEAD
+DEPTH=
+if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+  DEPTH=--depth=50
+  git fetch --deepen=50 origin                   # the fork point has to be in the history of both sides
+fi
+git fetch $DEPTH origin "+refs/heads/${BASE}:refs/remotes/origin/${BASE}" &&
+  FROM=$(git merge-base "origin/$BASE" HEAD) &&
+  npx calldiff@0.5.0 diff "$FROM" HEAD
 ```
 
 It starts from the fork point, as in the completion summary above: against the newest commit of the base, other
-people's merged work shows up as calls you removed. No `$FROM` → write `calldiff unavailable: <reason>`.
+people's merged work shows up as calls you removed. When the fetch fails or there is no fork point, write `calldiff unavailable: <reason>`.
 
 **The explicit refspec is not decoration.** `git fetch origin "$BASE"` — the form everyone
 reaches for — only moves `FETCH_HEAD` when the clone's fetch refspec is narrowed, which is
@@ -217,8 +222,6 @@ $ git rev-parse -q --verify origin/deploy/dev   # → MISSING
 
 $ git fetch --depth=50 origin "refs/heads/deploy/dev:refs/remotes/origin/deploy/dev"
 $ git rev-parse -q --verify origin/deploy/dev   # → EXISTS
-$ npx calldiff@0.5.0 diff origin/deploy/dev HEAD
-No callstack changes between origin/deploy/dev and HEAD.
 ```
 
 Without the `src:dst` refspec the next line dies with

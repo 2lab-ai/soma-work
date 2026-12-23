@@ -86,7 +86,7 @@ This skill then only checks and publishes the page:
 - **Look at the page** at desktop and phone width, as that skill says, before
   Step 5. The pictures go to a temporary folder and are only for you. For the
   first screen alone add `--no-full-page --selector none` (no element has that
-  name, so the renderer takes just the viewport):
+  name, so the renderer takes just the viewport and says `selector "none" not found`):
 
   ```bash
   export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-<base directory>/../..}"
@@ -253,7 +253,7 @@ content preservation (real data only, nothing invented).
    export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-<base directory>/../..}"
    python3 "$CLAUDE_PLUGIN_ROOT/skills/ui-ux/scripts/search.py" "<product/content type> <industry> <keywords>" --design-system -f markdown
    ```
-   Derive the keywords from the content + the template chosen in Step 2.
+   Derive the keywords from the content + the template chosen in Step 2 (a report has none: the content alone).
 2. **Apply the resolved reference as the visual North Star.** `cat` the
    `design_md` path printed above. Its palette, typography, layout, and motion
    language **override** the engine's generic output and this skill's default
@@ -306,7 +306,7 @@ Write a one-line HTML comment at the top of the file, e.g.
 `<!-- ui-ux: driver=reference · reference=openai · theme=none · design-system=Dark Mode/Inter · template=data-report -->`,
 `<!-- ui-ux: driver=brand · reference=none · source=<palette|codebase|screenshot> · template=data-report -->`
 or `<!-- ui-ux: driver=impeccable · mode=Read · world=<one line> · template=data-report -->`,
-so the decision is auditable. Do not narrate it in the Slack reply.
+so the decision is auditable. A report has no template: write `template=none`. Do not narrate it in the Slack reply.
 
 This step never blocks and never asks a question — it is a deterministic
 registry lookup + file read. The classifier in Step 2 and the auto-flow are
