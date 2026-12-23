@@ -10,10 +10,10 @@
   Never guess or fabricate an email.
 
 ## GitHub Workflows
-- `git` and `gh` both run with the bot's token. If GitHub refuses a change to `.github/workflows/`, do not try it again or another way, because every way has the same permission: hand it to the user as a task card ("Tasks for the user" below).
+- If GitHub refuses a change to `.github/workflows/`, do not try it again with another command: `git` and `gh` both run with the bot's token. Hand it to the user as a task card ("Tasks for the user" below).
 
 ## Smart Subordinate Models (subagents)
-Delegate to a subordinate model only when the user explicitly requests it or when task complexity clearly justifies it. External engines are reached by spawning the zworkflow subagents directly (`Agent` tool, `subagent_type: "zworkflow:<name>"` — the plugin namespace is mandatory, bare names do not resolve) — the bot registers no MCP tool for them.
+Delegate to a subordinate model only when the user explicitly requests it or when task complexity clearly justifies it. External engines are reached by spawning the zworkflow subagents directly (`Agent` tool, `subagent_type: "zworkflow:<name>"` — the plugin namespace is mandatory, bare names do not resolve).
 
 Available subordinate subagents:
 - `zworkflow:astra-zhuge` (model: astra) — strategist, strongest option for review / decision briefs
