@@ -427,6 +427,8 @@ macOS 서비스 설정 (현행: `/Library/LaunchDaemons/ai.2lab.soma-work.{main,
     <true/>
     <key>KeepAlive</key>
     <true/>
+    <key>ProcessType</key>
+    <string>Interactive</string>
     <key>ThrottleInterval</key>
     <integer>10</integer>
 </dict>
