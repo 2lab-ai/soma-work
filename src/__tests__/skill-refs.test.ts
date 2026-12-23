@@ -15,9 +15,8 @@ const srcPrompt = path.join(repoRoot, 'src', 'prompt');
  *
  *  1. Every `local:<name>` reference resolves to a known skill directory,
  *     command markdown, or agent markdown (or the frontmatter `name:` of one).
- *  2. There are no occurrences of the known-bad namespace typo
- *     `superpower:` (singular, followed by a letter) — the real plugin
- *     namespace is `superpowers:` (plural).
+ *  2. No `superpowers:<name>` reference: the pipeline does not depend on that
+ *     plugin. The singular typo `superpower:` is refused with it.
  *
  * Kept dependency-free (fs/path + regex) to stay in line with existing tests
  * such as `no-duplicate-plugin-assets.test.ts`.
@@ -125,9 +124,7 @@ describe('local: skill references resolve to real assets', () => {
   it('does not reference known-dead asset names', () => {
     // These assets never existed in src/local; references to them have been a
     // recurring source of broken runtime invocations (see PR #1191/#1192).
-    // `superpowers:subagent-driven-development` is a real upstream skill — only
-    // the bare (un-namespaced) form is dead.
-    const deadNames = /(?<!superpowers:)\b(code-simplifier|code-simplify|subagent-driven-development)\b/g;
+    const deadNames = /\b(code-simplifier|code-simplify|subagent-driven-development)\b/g;
     const offenders: { file: string; snippet: string }[] = [];
     for (const file of targets) {
       const text = fs.readFileSync(file, 'utf8');
@@ -139,15 +136,13 @@ describe('local: skill references resolve to real assets', () => {
     expect(offenders, offenders.map((o) => `  ${o.file}: ${o.snippet}`).join('\n')).toEqual([]);
   });
 
-  it('does not contain the known-bad `superpower:` (singular) namespace typo', () => {
-    // Real namespace is `superpowers:` (plural). A bare `superpower:X` reference
-    // has been a recurring copy-paste mistake in prior PRs.
-    const typoRegex = /superpower:[A-Za-z]/g;
+  it('does not depend on the superpowers plugin (nor name it with the singular typo)', () => {
+    const pluginRefRegex = /superpowers?:[A-Za-z]/g;
     const offenders: { file: string; snippet: string }[] = [];
     for (const file of targets) {
       const text = fs.readFileSync(file, 'utf8');
       let match: RegExpExecArray | null;
-      while ((match = typoRegex.exec(text)) !== null) {
+      while ((match = pluginRefRegex.exec(text)) !== null) {
         offenders.push({
           file: path.relative(repoRoot, file),
           snippet: match[0],

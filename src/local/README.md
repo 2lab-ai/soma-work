@@ -43,8 +43,24 @@ Measured on 2026-10-27 with Claude Code 2.1.311 against plugin 2.5.0, in a clean
 | `claude plugin details zworkflow@soma-work` | 59 skills, 16 agents, 3 hooks |
 | Always-on context | about 8,506 tokens added to every session |
 
-These numbers are a dated measurement, not a guarantee. Version 2.6.0 adds one skill,
-`using-intentfirst`. Run `claude plugin details zworkflow@soma-work` for the current figures.
+These numbers are a dated measurement, not a guarantee. Run
+`claude plugin details zworkflow@soma-work` for the current figures.
+
+## The stv plugin
+
+The pipeline calls skills of a second plugin, `stv`: `stv:new-task` for planning, `stv:debug` for debugging,
+`stv:trace` and `stv:verify` for tracing and verification. Install it next to zworkflow:
+
+```
+/plugin marketplace add 2lab-ai/oh-my-claude
+/plugin install stv@oh-my-claude
+```
+
+Without it `z`, `zwork`, `autoz` and `zfix` still run, but planning, debugging and verification lose their written
+method: Claude writes the plan, reproduces the bug and checks the result on its own, as the rules in
+[`z`](./skills/z/SKILL.md) describe. Every other skill works without it. soma-work loads both plugins.
+
+## Names
 
 Plugin skills are namespaced: invoke them as `/zworkflow:using-intentfirst`,
 `/zworkflow:using-ssot`, and so on.

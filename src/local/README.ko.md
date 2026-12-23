@@ -43,8 +43,23 @@ HTTPS 주소도 됩니다: `claude plugin marketplace add https://github.com/2la
 | `claude plugin details zworkflow@soma-work` | 스킬 59, 에이전트 16, 훅 3 |
 | 상시 컨텍스트 | 세션마다 약 8,506 토큰 추가 |
 
-날짜가 붙은 측정값이지 보장값이 아닙니다. 2.6.0은 스킬 하나(`using-intentfirst`)를 더합니다.
-지금 값은 `claude plugin details zworkflow@soma-work`로 확인합니다.
+날짜가 붙은 측정값이지 보장값이 아닙니다. 지금 값은 `claude plugin details zworkflow@soma-work`로 확인합니다.
+
+## stv 플러그인
+
+핵심 흐름은 두 번째 플러그인 `stv`의 스킬을 부릅니다. 계획은 `stv:new-task`, 디버깅은 `stv:debug`, 추적과
+검증은 `stv:trace`와 `stv:verify`입니다. zworkflow와 함께 설치합니다:
+
+```
+/plugin marketplace add 2lab-ai/oh-my-claude
+/plugin install stv@oh-my-claude
+```
+
+없어도 `z`·`zwork`·`autoz`·`zfix`는 돕니다. 대신 계획·디버깅·검증에 정해진 방법이 없어져,
+[`z`](./skills/z/SKILL.md)의 규칙대로 Claude가 계획을 쓰고 버그를 재현하고 결과를 직접 확인합니다. 나머지 스킬은
+`stv` 없이도 그대로입니다. soma-work는 두 플러그인을 모두 싣습니다.
+
+## 이름
 
 플러그인 스킬은 네임스페이스가 붙습니다: `/zworkflow:using-intentfirst`,
 `/zworkflow:using-ssot`처럼 부릅니다.

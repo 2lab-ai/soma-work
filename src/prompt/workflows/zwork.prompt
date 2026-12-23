@@ -15,7 +15,5 @@ Use the `local:zwork` skill. Never skip anything based on your own judgment — 
 - stv:verify
 - local:github-pr
 - local:decision-gate
-- superpowers:using-superpowers
-- superpowers:using-git-worktrees
-- superpowers:subagent-driven-development
-- superpowers:dispatching-parallel-agents
+
+Start independent work in parallel: one `Agent` call per task, all in one message.

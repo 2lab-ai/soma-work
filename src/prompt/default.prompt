@@ -52,7 +52,6 @@ Every PR you open carries this block, and a PR with code changes carries a real 
 
 ## Based on the user's instructions, appropriately determine and invoke the following skills to resolve the task.
 
-- superpowers:using-superpowers
 - stv:new-task
 - stv:debug
 - stv:think

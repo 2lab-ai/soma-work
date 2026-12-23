@@ -34,7 +34,7 @@ Once the gap is detected and written as an issue, zfix is done. Planning, implem
      - ⚠️ Partial — path exists but lacks validation / test / edge case
      - ❌ Blocked — path broken, code unreachable, or dead
 4. **Gap is the set of `ssot-task` classified ⚠️ or ❌**. This set, not the diff line count, is the scope of the fix work.
-5. **Emit gap spec via `stv:new-task`.** The new issue contains:
+5. **Emit gap spec via `stv:new-task`** (without the `stv` plugin, open the issue yourself with the same contents). The new issue contains:
    - The intent SSOT-TASK-TREE (verbatim from step 1)
    - Per-`ssot-task` classification table (✅ / ⚠️ / ❌)
    - For each ⚠️/❌: the exact failing gate + root cause
