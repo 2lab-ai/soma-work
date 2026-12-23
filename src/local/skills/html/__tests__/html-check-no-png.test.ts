@@ -1,5 +1,6 @@
 /**
- * SSOT 2026-11-09 T4 — "Png로 만드는거 스킬에서 삭제해줘": the visual skills make no PNG of their page.
+ * SSOT 2026-11-09 T4 — "Png로 만드는거 스킬에서 삭제해줘": the visual skills deliver no PNG of their page. The author of
+ * a report still looks at it in pictures (html Step 0, using-human-readable), which stay in a temporary folder.
  * The page is still checked before it ships, in a headless browser that writes no image: render.mjs --check
  * prints the fonts lines and a JSON verdict (text present, no horizontal overflow, no overlapping text, no
  * broken image, no uncaught error) and exits 3 when the page fails.
@@ -178,7 +179,7 @@ describe('review gate — the check judges what a reader sees', () => {
 });
 
 describe('the skills check the page with --check and render no PNG', () => {
-  it('html: Step 5–6 check in a headless browser; no PNG is rendered unless the user asks for an image', () => {
+  it('html: Step 5–6 check in a headless browser and write no picture; none is delivered unless the user asks', () => {
     const s = md('html');
     const steps = s.slice(s.indexOf('### 5.'), s.indexOf('### 7.'));
     expect(steps).toContain('--check');

@@ -30,4 +30,8 @@ must-use-real-data constraints encoded in `SKILL.md` originate from
 
 ## Local changes
 
+- `SKILL.md` takes only the layout from the vendored templates; their colours, fonts and
+  emoji rules give way to the design driver. The template files themselves stay as
+  upstream wrote them. Reports do not use a template at all: `using-human-readable`
+  decides their order and look.
 - 2026-11-12: the frontmatter `description` was rewritten to say only when to use the skill (zworkflow `skill-description` rule). What the skill does stays in the body.
