@@ -20,7 +20,7 @@ function threshold(src: string, preset: 'desktop' | 'mobile', key: string): numb
   return hit ? Number(hit[1]) : Number.NaN;
 }
 
-describe('local:polishing-ui skill — contract', () => {
+describe('zworkflow:polishing-ui skill — contract', () => {
   it('ships SKILL.md, the numbers reference, the audit script and the sources note', () => {
     for (const rel of ['SKILL.md', 'reference/apple-metrics.md', 'scripts/audit.mjs', 'LICENSES/NOTICE.md']) {
       expect(existsSync(resolve(SKILL_ROOT, rel)), rel).toBe(true);

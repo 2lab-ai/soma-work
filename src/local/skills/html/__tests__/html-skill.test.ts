@@ -55,7 +55,7 @@ function parseFrontmatter(md: string): Record<string, string> {
   return out;
 }
 
-describe('local:html skill — RED contract', () => {
+describe('zworkflow:html skill — RED contract', () => {
   it('SKILL.md exists', () => {
     expect(existsSync(SKILL_MD)).toBe(true);
   });

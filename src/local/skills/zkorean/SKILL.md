@@ -55,38 +55,6 @@ src/local/agents/
 └── zkorean.md                단일 보수 에이전트 (출력 JSON 스키마 단일 소스)
 ```
 
-## 검증 결과 (PR #822 라운드 1)
-
-이 PR은 z 절차로 외부 LLM 리뷰어(gemini-2.5-flash, codex/gpt-5.5) 라운드 1 검증을 거쳤다.
-
-**측정 데이터**
-- 인간 KR 5편 (5,501자) — 위키 / 한겨레 사설 (2018) / brunch (2017) / 헌법 / 오늘의유머 (2018)
-- AI KR 5편 (5,718자, gemini-2.5-flash 단독, 모델 다양성 깨짐)
-
-**핵심 측정 (이전 detector.py 기준, 현재 폐기)**
-
-| Rule | Hum/1k | AI/1k | 결론 |
-|---|---|---|---|
-| A-7 (light verb) | 0.18 | 0 | 인간 글에서만 매칭 — 위키 백과체 "장점을 가지고 있다" |
-| D-2 (시사 클리셰) | 0.18 | 0 | 인간 글에서만 매칭 — 한겨레 사설 "주목할 만하다" |
-| D-6 (결말 공식) | 0.18 | 0 | 인간 글에서만 매칭 — 한겨레 사설 "지켜야 한다" |
-| C-11 (연결어미+쉼표) | 2.55 | 3.85 | ratio 1.51, 헌법 9건이 인간 매칭 64% — noise/signal 구분 안 됨 |
-| A-19 / H-3 | 0 / 0 | 0.18 / 0.18 | AI-only 1건씩, 표본 부족 |
-
-20 룰 중 6개만 발화, 14개 unvalidated.
-
-**라운드 1 verdict**
-- gemini-2.5-flash: fix-required. 슬롭 시그널: 표면 regex가 의미 추론을 흉내, 임의 임계, placeholder.
-- codex (gpt-5.5): fix-required, 부분 동의. 추가 지적: detector 폐기만으론 부족, LLM 룰 본체도 over-broad, 4-에이전트 아키텍처는 over-engineering.
-
-**적용한 수정 (fix_minimal_plus, 이번 PR 본체)**
-- 폐기: `references/detector.py` (regex 정적 검출), `references/rules/lexicon.md` (16 surface ID), 4 분할 룰북, 3 sub-agent.
-- 통합: `rules.md` 1개 — 모든 ID에 register caveat 적용, 카운트 임계 magic number 제거, 등급 산정 폐기.
-- collapse: main + 3 sub-agent → 단일 보수 에이전트.
-- 폐기 룰 ID는 `rules.md` 각 섹션 하단에 사유와 함께. 살아남은 룰도 같은 표에서 어색해질 조건만 적었다.
-
-라운드 1 산출물(plan, samples, findings, 리뷰어 의견)은 이 PR의 작업 폴더에서 생성됐고 repo에는 commit하지 않았다 (재현 절차는 PR 본문에).
-
 ## 출처
 
 룰 분류 — [`epoko77-ai/im-not-ai`](https://github.com/epoko77-ai/im-not-ai) v2.0 (MIT). 라이선스 원문 [`LICENSE.upstream`](LICENSE.upstream).

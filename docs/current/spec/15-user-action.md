@@ -47,5 +47,5 @@ owner presses ✅ / ❌ ── Slack: UserActionActionHandler · dashboard: POST
 
 ## Where the rule lives
 
-- The model rule: `src/prompt/common.prompt` §Tasks for the user. Skills: `local:auto-es` (a user-only step is a user task, named by title in the follow-up section) and `local:UIAskUserQuestion` (a question, not a task).
+- The model rule: `src/prompt/common.prompt` §Tasks for the user. Skills: `local:auto-es` (a user-only step is a user task, named by title in the follow-up section) and `zworkflow:UIAskUserQuestion` (a question, not a task).
 - Code: `somalib/user-action/user-action.ts` (validation, inspection, list helpers, result parser), `packages/mcp-servers/user-action/`, `src/slack/user-action-{card,host}.ts`, `src/slack/actions/user-action-action-handler.ts`, `sessionToKanban` in `src/conversation/dashboard.ts` (through `restoreUserActions`), the dashboard client (`panelUserActionsHtml`).

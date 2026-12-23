@@ -23,7 +23,7 @@ function parseFrontmatter(md: string): Record<string, string> {
   return out;
 }
 
-describe('local:apple-design skill — RED contract', () => {
+describe('zworkflow:apple-design skill — RED contract', () => {
   it('SKILL.md exists', () => {
     expect(existsSync(SKILL_MD)).toBe(true);
   });

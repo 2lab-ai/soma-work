@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 
 /**
- * Contract for the bundled tools of local:using-dotprd.
+ * Contract for the bundled tools of zworkflow:using-dotprd.
  *
  *  - The SKILL.md reaches every bundled file through
  *    `$CLAUDE_PLUGIN_ROOT/skills/using-dotprd/<path>`, and each such path exists.
@@ -26,7 +26,7 @@ const hasPillow = spawnSync('python3', ['-c', 'import PIL'], { encoding: 'utf8' 
 const scratch = mkdtempSync(join(tmpdir(), 'using-dotprd-'));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
-describe('local:using-dotprd — SKILL.md and its bundled files', () => {
+describe('zworkflow:using-dotprd — SKILL.md and its bundled files', () => {
   it('is named using-dotprd; the description says only when (with Not for), the body carries the args', () => {
     expect(md()).toMatch(/^name: using-dotprd$/m);
     const description = md().match(/^description: "(.*)"$/m)?.[1] ?? '';
@@ -61,7 +61,7 @@ describe('local:using-dotprd — SKILL.md and its bundled files', () => {
   });
 });
 
-describe('local:using-dotprd — loop-lint.py', () => {
+describe('zworkflow:using-dotprd — loop-lint.py', () => {
   it('passes its own fixtures', () => {
     const r = spawnSync('python3', ['-I', LOOP_LINT, '--selftest'], { encoding: 'utf8' });
     expect(r.status, r.stdout + r.stderr).toBe(0);
@@ -72,7 +72,7 @@ describe('local:using-dotprd — loop-lint.py', () => {
   });
 });
 
-describe('local:using-dotprd — parity-sheet.py', () => {
+describe('zworkflow:using-dotprd — parity-sheet.py', () => {
   it.skipIf(!hasPillow)(
     'stacks REF above IMPL at 1800 px wide, with label flags before or after the positionals (needs Pillow; skipped when python3 cannot import PIL)',
     () => {

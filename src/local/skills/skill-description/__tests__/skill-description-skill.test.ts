@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { checkDescription, describedFiles, readDescription, sentences } from '../scripts/check-descriptions.mjs';
 
 /**
- * Contract for local:skill-description and the plugin-wide rule it enforces.
+ * Contract for zworkflow:skill-description and the plugin-wide rule it enforces.
  *
  * SSOT: "스킬 디스크립션 개선하는 스킬 만들고 적용해줘. 스킬 디스크립션에는 언제 사용하는지만 작성해주고
  *        뭘어떻게 하는지는 모두 뺴줘. 이거 모델이 병신처럼 행동하는 원인이랑 토큰 낭비되는 이유임."
@@ -24,7 +24,7 @@ const CHECKER = resolve(SKILL_ROOT, 'scripts', 'check-descriptions.mjs');
 const ZWORKFLOW = resolve(SKILL_ROOT, '..', '..');
 const HARNESS = resolve(ZWORKFLOW, '..', 'local-harness');
 
-describe('local:skill-description — the skill (T1)', () => {
+describe('zworkflow:skill-description — the skill (T1)', () => {
   const md = () => readFileSync(SKILL_MD, 'utf8');
 
   it('ships with a when-only description of its own', () => {

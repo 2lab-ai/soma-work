@@ -11,7 +11,7 @@ One path, one contract:
 - **Continuation** — `SendMessage({ to: <agent-name>, message })` on a prior **completed** turn (context preserved).
 - **Cancellation** — `TaskStop({ task_id: <agent-name or id> })`.
 
-> **Chain position.** This skill is TRANSPORT. Judgment/review/consult gates route through `local:trinity` first (3-agent panel → single-panelist fallback `astra-zhuge` → `grok-elon` → `fable-zhuge`); this skill is how one long-running panelist turn gets executed. Do not use it to bypass that chain.
+> **Chain position.** This skill is TRANSPORT. Judgment/review/consult gates route through `zworkflow:trinity` first (3-agent panel → single-panelist fallback `astra-zhuge` → `grok-elon` → `fable-zhuge`); this skill is how one long-running panelist turn gets executed. Do not use it to bypass that chain.
 
 ## When to use
 
@@ -23,8 +23,8 @@ One path, one contract:
 ## When NOT to use
 
 - Short prompt (< 10s). Call `Agent(...)` in the foreground; no artifact needed.
-- Multi-agent orchestration. Belongs in the caller (e.g. `local:zdeepresearch`, `local:trinity`), which invokes this skill once per agent.
-- Codebase exploration. Use `local:explore` or `local:librarian`.
+- Multi-agent orchestration. Belongs in the caller (e.g. `zworkflow:zdeepresearch`, `zworkflow:trinity`), which invokes this skill once per agent.
+- Codebase exploration. Use `zworkflow:explore` or `zworkflow:librarian`.
 
 ## Preflight gates
 
@@ -90,7 +90,7 @@ Caller MUST invoke `TaskStop({task_id})` **before** any new planning (INV-2 firs
 
 ## Hard Rules
 
-- [ ] Engine reach = the subagent's frontmatter `model` only. No CLI, no MCP chat tool.
+- [ ] Engine reach = the subagent's frontmatter `model` only. A second path would add a second failure mode and split the audit trail.
 - [ ] Every dispatch is exactly one `Agent` call with `run_in_background: true` (or one `SendMessage` when `resume:true`).
 - [ ] The caller's `agent` is passed through verbatim — never substitute; `UNKNOWN_AGENT` / `ENGINE_UNAVAILABLE` go back to the caller, who owns the trinity fallback order.
 - [ ] Artifact purity: `<artifact_path>` holds only the final answer text.
@@ -108,6 +108,3 @@ Caller MUST invoke `TaskStop({task_id})` **before** any new planning (INV-2 firs
 - Reusing a stale `artifact_path` on retry → partial writes indistinguishable from retry output.
 - Merging progress chatter into the artifact → poisons summarization.
 - Retrying a timed-out turn with `resume: true` → resumes a dead context; always fresh dispatch with a NEW `artifact_path`.
-- Reintroducing a CLI or MCP transport "for speed" → two engine paths, two failure modes, one audit trail broken.
-
-**Authoring:** SKILL.md ≤ 10 KB (target <9 KB). Runtime-soft; CI/review enforces.

@@ -18,7 +18,7 @@ https://example.atlassian.net/wiki/spaces/TEAM/pages/123456/ChangeLogs https://g
 
 ### 1. Input Parsing
 - Extract owner, repo, pull_number from the PR URL
-- Extract cloudId, spaceId, parentPageId from the Confluence URL
+- Extract the site and the parent page from the Confluence URL
 
 ### 2. PR Information Gathering
 ```
@@ -27,7 +27,7 @@ gh pr diff <PR_NUM>  # Detailed diff (for code-level analysis)
 ```
 
 ### 3. Stakeholder Classification
-Use `local:UIAskUserQuestion` to confirm the target stakeholder groups for documentation:
+Use `zworkflow:UIAskUserQuestion` to confirm the target stakeholder groups for documentation:
 - **API Consumer**: API users (external developers, frontend team, etc.)
 - **Implementation**: Implementation owners (backend team, code reviewers, etc.)
 - **Business**: Business stakeholders (PM, product planners, etc.)
@@ -58,15 +58,7 @@ Create a Confluence page with sections divided by stakeholder group:
 ```
 
 ### 5. Confluence Page Creation
-```
-mcp__jira__createConfluencePage
-- cloudId: {extracted from URL}
-- spaceId: {extracted from parent page}
-- parentId: {parent page ID}
-- title: "[PR #{number}] {title}"
-- body: {generated content}
-- contentFormat: "markdown"
-```
+Create the page under the parent page with the connected Atlassian tools.
 
 ## Document Template Guide
 
@@ -129,7 +121,7 @@ mcp__jira__createConfluencePage
 - Part 2: {group name} - {summary}
 
 #### Next Steps
-Use `local:UIAskUserQuestion` to confirm additional actions:
+Use `zworkflow:UIAskUserQuestion` to confirm additional actions:
 - Revise documentation
 - Add another stakeholder group
 - Done

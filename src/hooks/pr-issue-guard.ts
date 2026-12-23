@@ -200,7 +200,7 @@ function formatBlockMessage(reason: PrIssueGuardReason, ctx: HandoffContext, too
       case 'no-issue-no-escape':
         return [
           `Cause: this session was started via z handoff but has neither a source issue URL`,
-          `nor a validated Case A escape eligible flag. Per \`local:using-z\` §Session Handoff`,
+          `nor a validated Case A escape eligible flag. Per \`zworkflow:using-z\` §Session Handoff`,
           `Protocol, PRs must close a linked issue.`,
           ``,
           `Fix:`,

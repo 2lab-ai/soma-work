@@ -93,7 +93,7 @@ fixed once the recipe is read (step 0.3). Never a session temp folder — long r
   will see, at full size, yourself.
 
 ## 7. Land — review first, then go live
-- Review the staged change with `local:trinity` (one reviewer if the panel cannot run), with the defects it closes
+- Review the staged change with `zworkflow:trinity` (one reviewer if the panel cannot run), with the defects it closes
   and the scorecard. Reviewers who open the real output catch what checks cannot — never skip the review for a
   "small" change.
 - Repo-backed skill: open the PR. A CI job that fails before any step runs is not a check result: run the gates

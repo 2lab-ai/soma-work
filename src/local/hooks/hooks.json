@@ -1,13 +1,9 @@
 {
-  "description": "ohmyclaude hooks: HTTP proxy to soma-work service + Ralph Wiggum stop hook",
+  "description": "zworkflow hooks: tool-call log, or an HTTP proxy to the soma-work service when HOOKS_PROXY_ENABLED is set",
   "hooks": {
     "Stop": [
       {
         "hooks": [
-          {
-            "type": "command",
-            "command": "${CLAUDE_PLUGIN_ROOT}/hooks/stop-hook.sh"
-          },
           {
             "type": "command",
             "command": "${CLAUDE_PLUGIN_ROOT}/hooks/hook-proxy.sh cleanup"

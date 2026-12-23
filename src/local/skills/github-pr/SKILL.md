@@ -31,25 +31,22 @@ Call these MCP tools in parallel:
 - `mcp__github__get_pull_request_comments` - Line comments
 - `mcp__github__get_pull_request_files` - Changed files
 
-**NEVER READ IT DIRECTLY** only read it after **extract essentail data** from following steps.
+Do not read the raw responses into your context: they are mostly URLs and user objects. Extract the essential data first (next step) and read that.
 
 ### 3. Extract Essential Data
 
-Use the bundled extraction script for large responses:
+Use the bundled extraction script for large responses. `<base directory>` is this skill's base directory, the folder
+that holds this SKILL.md:
 
 ```bash
-node local/skills/github-pr/scripts/extract-pr-data.js pr /path/to/pr.json
-node local/skills/github-pr/scripts/extract-pr-data.js comments /path/to/comments.json
-node local/skills/github-pr/scripts/extract-pr-data.js reviews /path/to/reviews.json
-node local/skills/github-pr/scripts/extract-pr-data.js files /path/to/files.json
+node "<base directory>/scripts/extract-pr-data.js" pr /path/to/pr.json
+node "<base directory>/scripts/extract-pr-data.js" comments /path/to/comments.json
+node "<base directory>/scripts/extract-pr-data.js" reviews /path/to/reviews.json
+node "<base directory>/scripts/extract-pr-data.js" files /path/to/files.json
 ```
 
-Paths are relative to the runtime root. The compiled `.js` is what ships: the
-bundle prunes TypeScript sources, and `tsx` is a devDependency the target never
-installs (`npm ci --omit=dev`), so `npx tsx …/extract-pr-data.ts` fails twice
-over on an installed runtime.
-
-For inline processing, keep only essential fields:
+A plugin install may hold only the TypeScript source (`extract-pr-data.ts`) and not the compiled `.js`. When the `.js`
+is not there, extract the fields below yourself, for example with `jq`:
 
 | Data Type | Keep | Remove |
 |-----------|------|--------|

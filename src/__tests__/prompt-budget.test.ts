@@ -41,14 +41,15 @@ const WORKFLOW_BUDGET: Record<string, number> = {
   'jira-brainstorming': 9_100,
   'jira-create-pr': 10_800,
   'jira-executive-summary': 7_800,
-  'jira-planning': 8_000,
+  // The step into jira-create-pr carries its own payload, so the user does not open a session by hand.
+  'jira-planning': 8_700,
   onboarding: 13_100,
   'pr-docs-confluence': 11_300,
-  'pr-fix-and-update': 14_800,
-  'pr-review': 28_900,
+  // The two hand each other the round and its results, and pr-review says when the laps between them end.
+  'pr-fix-and-update': 16_000,
+  'pr-review': 24_500,
   'z-epic-update': 7_600,
-  'z-plan-to-work': 8_100,
-  zwork: 6_600, // +480 for the turn-waiting rule (2026-11-26); +100 on purpose (2026-11-16): the task card line on the session issue tree (.prd/29).
+  'z-plan-to-work': 8_500, // autoz: the review, approval and merge that replace the suppressed gates
 };
 
 /** Prompts sent whole on their own call: the dispatch classifier, goal evaluation, the restart resume turn. */
@@ -59,7 +60,7 @@ const ONE_OFF_BUDGET: Record<string, number> = {
 };
 
 /** Descriptions the SDK lists on every turn: skills (zworkflow + harness plugins) and commands; subagents. */
-// 2026-11-12: descriptions say only when to use a skill (local:skill-description). Skills 28,916 -> 14,602
+// 2026-11-12: descriptions say only when to use a skill (zworkflow:skill-description). Skills 28,916 -> 14,602
 // chars, agents 10,603 -> 2,359; the budget follows so the saving cannot grow back unnoticed.
 // using-human-readable added: the listing stood at 15,497 of 15,500, so a new skill cannot fit without a raise.
 // Its description is 312 chars; the total is 15,809.

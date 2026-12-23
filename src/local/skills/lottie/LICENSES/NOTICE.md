@@ -1,4 +1,4 @@
-# Third-Party Notices — local:lottie skill
+# Third-Party Notices — zworkflow:lottie skill
 
 ## diffusionstudio/lottie (text-to-lottie)
 

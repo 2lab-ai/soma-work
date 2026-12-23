@@ -38,7 +38,7 @@ function parseFrontmatter(md: string): Record<string, string> {
   return out;
 }
 
-describe('local:calldiff skill — contract (T1)', () => {
+describe('zworkflow:calldiff skill — contract (T1)', () => {
   it('SKILL.md exists', () => {
     expect(existsSync(SKILL_MD)).toBe(true);
   });
@@ -138,9 +138,9 @@ describe('default prompt wires calldiff into task completion (T2)', () => {
     expect(lower).toMatch(/summar|요약/);
   });
 
-  it('the completion rule names the skill in invocable form (local:calldiff)', () => {
+  it('the completion rule names the skill in invocable form (zworkflow:calldiff)', () => {
     const prompt = readFileSync(DEFAULT_PROMPT, 'utf8');
-    expect(prompt).toMatch(/local:calldiff/);
+    expect(prompt).toMatch(/zworkflow:calldiff/);
   });
 
   it('the rule is scoped to turns that actually modified source, not every "coding task"', () => {
@@ -205,7 +205,7 @@ describe('default prompt requires a calldiff report at the top of every PR body 
   it('states the obligation and delegates mechanics to the skill — one source of truth', () => {
     const section = prCreationSection();
     // default.prompt is loaded in EVERY session, so it carries the obligation only.
-    expect(section).toMatch(/local:calldiff/);
+    expect(section).toMatch(/zworkflow:calldiff/);
     expect(section, 'default.prompt must not restate the pinned command — that lives in SKILL.md').not.toMatch(
       /npx calldiff@\d+\.\d+\.\d+/,
     );
@@ -278,7 +278,7 @@ describe('default prompt requires a calldiff report at the top of every PR body 
 /**
  * T5 — the "항상" (always) guarantee only holds if EVERY PR-creating surface in
  * this repo carries the rule. default.prompt is one surface among several: the
- * z/autoz pipeline creates PRs through `local:zwork`, and `local:using-epic-tasks`
+ * z/autoz pipeline creates PRs through `zworkflow:zwork`, and `zworkflow:using-epic-tasks`
  * ships PR body templates that own the `## Summary` slot. A more specific skill
  * contract beats the default prompt, so an un-updated surface is a real hole.
  */

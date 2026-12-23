@@ -52,7 +52,7 @@ function dirSize(dir: string): number {
   return total;
 }
 
-describe('local:ui-ux — oh-my-design reference set (format design-md-v3)', () => {
+describe('zworkflow:ui-ux — oh-my-design reference set (format design-md-v3)', () => {
   it('vendors every archive reference as omd-<id>, generated from one pinned upstream commit', () => {
     const ix = index();
     expect(ix.upstream.repo).toBe('https://github.com/kwakseongjae/oh-my-design');
@@ -114,7 +114,7 @@ describe('local:ui-ux — oh-my-design reference set (format design-md-v3)', () 
   }, 60_000);
 });
 
-describe('local:ui-ux — designmd_tokens.py adapter', () => {
+describe('zworkflow:ui-ux — designmd_tokens.py adapter', () => {
   const run = (rel: string) => {
     const r = spawnSync('python3', [ADAPTER, resolve(OMD, rel), '--format', 'json'], { encoding: 'utf8' });
     expect(r.status, r.stderr).toBe(0);
@@ -184,7 +184,7 @@ print(json.dumps(bad))`;
   });
 });
 
-describe('local:ui-ux — omd sync.py safety', () => {
+describe('zworkflow:ui-ux — omd sync.py safety', () => {
   it('refuses an upstream that would silently drop vendored references, before touching any file', () => {
     const up = mkdtempSync(resolve(tmpdir(), 'omd-up-'));
     try {

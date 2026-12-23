@@ -36,7 +36,7 @@ function readSkill(): string {
   return readFileSync(SKILL_MD, 'utf8');
 }
 
-describe('local:dimensional-drawing-motion skill — RED contract', () => {
+describe('zworkflow:dimensional-drawing-motion skill — RED contract', () => {
   it('SKILL.md exists', () => {
     expect(existsSync(SKILL_MD)).toBe(true);
   });

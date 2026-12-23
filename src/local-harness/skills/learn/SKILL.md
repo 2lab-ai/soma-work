@@ -7,7 +7,7 @@ description: "Use when the conversation should be reflected on so that mistakes 
 
 Inspired by hermes-agent's `flush_memories()` pattern: before a session ends or at any deliberate pause, review what happened, extract value, and persist it.
 
-This is NOT `zreflect` (which only fires on re-instruction). This is a **proactive** skill — triggered explicitly to mine the conversation for durable learnings.
+This is not `zreflect`, which runs only after a correction or a repeated instruction. This is a **proactive** skill — triggered explicitly to mine the conversation for durable learnings.
 
 ## When to Trigger
 

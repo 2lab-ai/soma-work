@@ -50,7 +50,7 @@ function parseFrontmatter(md: string): Record<string, string> {
   return out;
 }
 
-describe('local:explore-unknowns skill — contract (T4)', () => {
+describe('zworkflow:explore-unknowns skill — contract (T4)', () => {
   it('SKILL.md exists', () => {
     expect(existsSync(SKILL_MD)).toBe(true);
   });
@@ -93,7 +93,7 @@ describe('local:explore-unknowns skill — contract (T4)', () => {
 });
 
 describe('autoz wires an Explore phase before RED (T6)', () => {
-  it('autoz SKILL.md references local:explore-unknowns', () => {
+  it('autoz SKILL.md references zworkflow:explore-unknowns', () => {
     const md = readFileSync(AUTOZ_SKILL_MD, 'utf8');
     expect(md).toMatch(/explore-unknowns/);
   });

@@ -24,7 +24,7 @@ function parseFrontmatter(md: string): Record<string, string> {
   return out;
 }
 
-describe('local:lottie skill — RED contract', () => {
+describe('zworkflow:lottie skill — RED contract', () => {
   it('SKILL.md exists with name: lottie and an authoring+embedding description', () => {
     expect(existsSync(SKILL_MD)).toBe(true);
     const fm = parseFrontmatter(readFileSync(SKILL_MD, 'utf8'));

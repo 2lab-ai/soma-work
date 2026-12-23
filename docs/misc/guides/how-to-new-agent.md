@@ -100,8 +100,8 @@ No example values are given for the three credential fields on purpose. **Do not
 credential literals into a config file from a document**, and do not treat this table as a
 recipe: filling it in by hand is the unsupported path described in §4.
 
-Two agent prompt directories exist in the tree today (`src/prompt/jangbi`,
-`src/prompt/gwanu`); the directory listing is the source of truth, not this sentence.
+The tree ships no agent prompt directory: no model reads one until the integration above is
+complete. A configured agent without its own directory resolves to the main bot's prompt.
 
 ## 4. Why additional-agent provisioning is unsupported, and what would unblock it
 

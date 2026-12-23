@@ -398,6 +398,93 @@ describe('SkillForceHandler', () => {
       expect(vi.mocked(fs.existsSync)).toHaveBeenCalledWith(expect.stringContaining('local/skills/z/SKILL.md'));
     });
 
+    // The Skill tool and the skill texts name the portable plugin's skills `zworkflow:<skill>`; `$local:<skill>` keeps working.
+    describe('$zworkflow:<skill> — the plugin name of src/local', () => {
+      const onDisk = (...paths: string[]) =>
+        vi.mocked(fs.existsSync).mockImplementation((p) => paths.some((rel) => String(p).endsWith(rel)));
+
+      it('resolves the skill that $local:<skill> resolves', async () => {
+        onDisk('/local/skills/z/SKILL.md');
+        vi.mocked(fs.readFileSync).mockReturnValue('# Z Skill');
+
+        const result = await handler.execute(makeCtx('$zworkflow:z do it'));
+
+        expect(result.handled).toBe(true);
+        expect(result.continueWithPrompt).toContain('# Z Skill');
+        expect(handler.skillExists('$zworkflow:z')).toBe(true);
+        expect(handler.skillExists('$zworkflow:nope')).toBe(false);
+      });
+
+      it('injects a skill once when a message uses both names', async () => {
+        onDisk('/local/skills/z/SKILL.md');
+        vi.mocked(fs.readFileSync).mockReturnValue('# Z Skill');
+
+        const result = await handler.execute(makeCtx('$local:z and $zworkflow:z'));
+
+        expect((result.continueWithPrompt as string).match(/# Z Skill/g)).toHaveLength(1);
+      });
+
+      it('resolves inside a skill text', async () => {
+        onDisk('/local/skills/deploy-qa/SKILL.md', '/local/skills/qa-issue/SKILL.md');
+        vi.mocked(fs.readFileSync).mockImplementation((p) =>
+          String(p).includes('/deploy-qa/') ? 'For each key run $zworkflow:qa-issue <KEY>.' : '# One issue',
+        );
+
+        const result = await handler.execute(makeCtx('$deploy-qa'));
+
+        expect(result.continueWithPrompt).toContain('# One issue');
+      });
+
+      it('never reads the harness plugin: a harness skill is $local: only', async () => {
+        onDisk('/local-harness/skills/auto-es/SKILL.md');
+        vi.mocked(fs.readFileSync).mockReturnValue('# auto-es');
+
+        await handler.execute(makeCtx('$zworkflow:auto-es'));
+        expect(mockSay).toHaveBeenCalledWith(
+          expect.objectContaining({ text: expect.stringContaining('zworkflow:auto-es') }),
+        );
+
+        const local = await handler.execute(makeCtx('$local:auto-es'));
+        expect(local.continueWithPrompt).toContain('# auto-es');
+      });
+
+      it('never reads the harness plugin, even when the portable file goes away between two looks', async () => {
+        let looks = 0;
+        vi.mocked(fs.existsSync).mockImplementation((p) => {
+          if (String(p).endsWith('/local/skills/z/SKILL.md')) return ++looks === 1;
+          return String(p).endsWith('/local-harness/skills/z/SKILL.md');
+        });
+        vi.mocked(fs.readFileSync).mockReturnValue('# harness z');
+
+        const result = await handler.execute(makeCtx('$zworkflow:z'));
+
+        expect(looks).toBeGreaterThan(1);
+        expect(result.continueWithPrompt ?? '').not.toContain('# harness z');
+      });
+
+      it('never reads PLUGINS_DIR: an installed plugin called zworkflow does not answer for it', async () => {
+        setAdmittedPluginNames(['zworkflow']);
+        onDisk('/mock/plugins/zworkflow/skills/nope/SKILL.md');
+        vi.mocked(fs.readFileSync).mockReturnValue('# someone else');
+
+        const result = await handler.execute(makeCtx('$zworkflow:nope'));
+
+        expect(handler.skillExists('$zworkflow:nope')).toBe(false);
+        expect(result.continueWithPrompt ?? '').not.toContain('# someone else');
+      });
+
+      it('is a reserved name: a Slack user called zworkflow does not take it', async () => {
+        const resolveUser = vi.fn().mockReturnValue('U0ZWORKFLOW');
+        onDisk('/local/skills/z/SKILL.md', '/U0ZWORKFLOW/skills/z/SKILL.md');
+        vi.mocked(fs.readFileSync).mockReturnValue('# Z Skill');
+
+        const result = await new SkillForceHandler(resolveUser).execute(makeCtx('$zworkflow:z'));
+
+        expect(resolveUser).not.toHaveBeenCalled();
+        expect(result.continueWithPrompt).toContain('# Z Skill');
+      });
+    });
+
     it('embeds multiple skills in order', async () => {
       vi.mocked(fs.existsSync).mockReturnValue(true);
       vi.mocked(fs.readFileSync).mockImplementation((filePath) => {

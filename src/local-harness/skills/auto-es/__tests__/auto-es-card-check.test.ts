@@ -134,12 +134,12 @@ describe('C3 — the harness prompts route to local:auto-es', () => {
     const section = common.slice(common.indexOf('## Task card'), common.indexOf('## Slack Output Formatting'));
     expect(section).toMatch(/Executive Summary/);
     expect(section).toMatch(/`local:auto-es`[^\n]*instead of|instead of[^\n]*`local:auto-es`/);
-    expect(section).toMatch(/`es`|`local:es`|`zworkflow:es`/);
+    expect(section).toMatch(/`es`|`zworkflow:es`/);
   });
 
   it('default prompt names local:auto-es for the terminal report', () => {
     expect(defaultPrompt).toContain('`local:auto-es`');
-    expect(defaultPrompt).not.toMatch(/`local:es` renders/);
+    expect(defaultPrompt).not.toMatch(/`zworkflow:es` renders/);
   });
 });
 

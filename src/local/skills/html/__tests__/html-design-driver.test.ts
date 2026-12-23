@@ -17,7 +17,7 @@ function section(text: string, heading: RegExp): string {
   return next === -1 ? rest : rest.slice(0, next);
 }
 
-describe('local:html — deterministic design driver (`design=` input)', () => {
+describe('zworkflow:html — deterministic design driver (`design=` input)', () => {
   it('Inputs table has a `design` row naming default, impeccable and the toss themes', () => {
     const row = md()
       .split('\n')
@@ -100,7 +100,7 @@ describe('local:html — deterministic design driver (`design=` input)', () => {
   });
 });
 
-describe('local:html — the Step 3.4 resolver snippet, executed', () => {
+describe('zworkflow:html — the Step 3.4 resolver snippet, executed', () => {
   const snippet = () => {
     const m = md().match(/<<'RESOLVE'\n([\s\S]*?)\nRESOLVE/);
     expect(m, 'Step 3.4 must carry the RESOLVE heredoc').not.toBeNull();

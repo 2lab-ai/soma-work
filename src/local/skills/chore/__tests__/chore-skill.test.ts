@@ -50,7 +50,7 @@ function engineCalls(): Array<[string, string]> {
   return calls;
 }
 
-describe('local:chore — SKILL.md names a bundled engine that exists', () => {
+describe('zworkflow:chore — SKILL.md names a bundled engine that exists', () => {
   it('frontmatter: name chore and a quoted one-line when-only description; the body carries the args and the registry env', () => {
     const fm = md.match(/^---\n([\s\S]*?)\n---/)?.[1] ?? '';
     expect(fm).toMatch(/^name: chore$/m);
@@ -130,7 +130,7 @@ describe('local:chore — SKILL.md names a bundled engine that exists', () => {
   });
 });
 
-describe('local:chore — the engine parses and checks plans offline', () => {
+describe('zworkflow:chore — the engine parses and checks plans offline', () => {
   const pyFiles = readdirSync(SCRIPTS)
     .filter((f) => f.endsWith('.py'))
     .sort();
@@ -181,7 +181,7 @@ describe('local:chore — the engine parses and checks plans offline', () => {
   });
 });
 
-describe('local:chore — no environment binding in the skill text', () => {
+describe('zworkflow:chore — no environment binding in the skill text', () => {
   // Environment-neutral markers only; private names are kept out of this public file and are caught by
   // the full-history sanitize gate (.github/workflows/sanitize-gate.yml). Character classes keep this
   // file itself clean under the same search.

@@ -17,7 +17,7 @@ z 컨트롤러 계열 스킬의 **진입점 선택 가이드 + 세션 핸드오�
 | `es` | 완료 공지 | `z` phase5 자동 |
 | `using-epic-tasks` | tier 받아 Case A/B/C 라우팅 (이슈·에픽·서브이슈 구조 규율) | `z` phase0/phase1 자동 |
 | `using-zwriting` | 각 산출물 본문의 층 규율 (한 산출물 = 한 층) | using-epic-tasks에서 자동 참조 |
-| `decision-gate` | tier 판정. 유저 질문 vs 자율 판단 gate | `z` phase0 자동 |
+| `decision-gate` | 크기(tier) 판정. 혼자 정할지 유저에게 물을지 gate | `z` phase0 자동, 이후 결정이 생길 때 |
 
 ## Decision Table
 
@@ -35,7 +35,7 @@ z 컨트롤러 계열 스킬의 **진입점 선택 가이드 + 세션 핸드오�
 
 ## Session Handoff Protocol
 
-> **아래 규칙은 prompt-side 계약이며, 일부는 host가 추가로 강제한다.** 어느 항목이 host로 강제되는지는 §Enforcement Status 표 참고 — 본문은 계약만 정의한다.
+> **아래 규칙은 prompt-side 계약이며, 일부는 host가 추가로 강제한다.** 어느 항목이 host로 강제되는지는 §Host가 강제하는 것 표 참고 — 본문은 계약만 정의한다.
 
 z 컨트롤러의 phase 전환 중 **세션 경계**를 넘는 것은 두 지점. `mcp__model-command__run`의 `CONTINUE_SESSION` 명령을 z 자신이 호출해서 새 세션으로 이전한다 — 유저가 "다음 이슈 새로 열어라"를 수동으로 하지 않아도 됨.
 
@@ -51,13 +51,11 @@ z 컨트롤러의 phase 전환 중 **세션 경계**를 넘는 것은 두 지점
 
 ### Handoff #1 — plan → work
 
-> **SSOT carriage (recommended).** payload `<z-handoff>` 블록은 두 섹션 — `## SSOT-LIST` (시간 순 raw 인용)과 `## SSOT-TASK-TREE` (ssot-task 레벨만; ssot-subtask는 휘발성이라 carriage 대상 아님) — 을 **권장**한다. 정의는 `local:using-ssot`. 수신 세션 phase0 step 0.5 / 0.6은 두 섹션이 있으면 복원해서 세션 전역 SSOT로 보관하고, 없으면 `## Original Request Excerpt` + `## Confirmed Plan` + `## Task List`에서 fallback 재구성. drift 발생 시 그 위에서 Hook 2를 돌린다.
+> **SSOT carriage.** 보내는 쪽은 payload `<z-handoff>` 블록에 두 섹션 — `## SSOT-LIST` (시간 순 raw 인용)과 `## SSOT-TASK-TREE` (ssot-task 레벨만; ssot-subtask는 휘발성이라 carriage 대상 아님) — 을 **항상 넣는다**. 정의는 `zworkflow:using-ssot`. 받는 쪽은 phase0 step 0.5 / 0.6에서 두 섹션을 복원해 세션 전역 SSOT로 보관한다. 없으면 멈추지 않고 `## Original Request Excerpt` + `## Confirmed Plan` + `## Task List`에서 다시 만든다 — host는 두 섹션을 검사하지 않으므로 빠진 블록도 그대로 도착한다. drift 발생 시 그 위에서 Hook 2를 돌린다.
 >
 > **Trivial 허용.** tier ∈ {`tiny`, `small`}로 트리가 단 1개 ssot-task인 경우, `## SSOT-TASK-TREE`의 본문은 한 줄 — `- [ ] T1 — trivial (1 ssot-task = ## Confirmed Plan)` — 만으로 충분하다.
->
-> **Host enforcement pending.** 두 섹션 누락은 현재 host parser에서 malformed 처리되지 않는다 (§Sentinel Grammar Rule 4 + §Enforcement Status 참고). 누락 시 fallback 재구성으로 동작 — host parser 업데이트 follow-up이 필요.
 
-**트리거**: z phase1에서 계획이 유저 Approve를 받고, 이슈 생성(또는 Case A escape의 tiny/small에서는 PR 스캐폴드 범위)까지 끝났을 때.
+**트리거**: z phase1에서 (xlarge이거나 에픽이면) 계획이 리뷰를 통과하고, 유저에게 계획을 보여 주고, 이슈 생성(또는 Case A escape의 tiny/small에서는 PR 스캐폴드 범위)까지 끝났을 때. 계획 승인을 기다리지 않는다. 계획에 `zworkflow:decision-gate` §Core Rule이 묻으라고 한 결정이 있으면 그 답을 받은 뒤다.
 
 **선행 검증 (필수)**:
 
@@ -68,7 +66,7 @@ z 컨트롤러의 phase 전환 중 **세션 경계**를 넘는 것은 두 지점
   (c) 레포지토리 정책(`CONTRIBUTING.md`·팀 규율·브랜치 보호 룰·PR 템플릿 등)이 "모든 PR은 연결 이슈 필수"를 **요구하지 않음**.
   한 조건이라도 빠지면 escape 불가 → Issue URL 경로로만 진행. 특히 (c)는 레포가 이슈 정책을 강제하면 유저가 말을 안 해도 escape 차단 — 유저 요청만 보고 판단하지 말 것.
 
-이것이 "이슈 없이 PR" 우회 경로의 **구조적 차단선**. (Host-side 강제 여부는 §Enforcement Status 표 참고.)
+이것이 "이슈 없이 PR" 우회 경로의 **구조적 차단선**이고, handoff로 시작한 세션에서는 host도 PR 생성 시점에 같은 조건을 검사한다.
 
 **Payload**:
 
@@ -76,7 +74,7 @@ z 컨트롤러의 phase 전환 중 **세션 경계**를 넘는 것은 두 지점
 {
   "commandId": "CONTINUE_SESSION",
   "params": {
-    "prompt": "$z phase2 <ISSUE_URL or task-slug>\n\n<z-handoff type=\"plan-to-work\">\n## Issue\n<ISSUE_URL or \"none (Case A escape, tier=tiny|small)\">\n## Parent Epic\n<EPIC_URL or \"none\">\n## Tier\n<tiny|small|medium|large|xlarge>\n## Pipeline Mode\n<interactive|autoz>\n## Escape Eligible\n<true|false>\n## Issue Required By User\n<true|false>\n## Original Request Excerpt\n<원 유저 SSOT instruction 발췌 — 수신 세션이 escape 조건 및 scope를 재검증 가능하게>\n## Repository Policy\n<issue-required: true|false — CONTRIBUTING/policy가 이슈 선행을 요구하는지 여부>\n## SSOT-LIST\n1. <원 유저 raw 메시지 1 — 그대로 인용>\n2. <원 유저 raw 메시지 2 — drift가 있었으면 시간 순>\n## SSOT-TASK-TREE\n- [ ] T1 — <ssot-task, 어느 SSOT 발췌에서 도출되었는지 1줄>\n- [ ] T2 — <ssot-task>\n## Confirmed Plan\n<plan markdown — Goal / Scope / Done>\n## Analysis Artifact\n<problem-analysis HTML URL, or \"none\">\n## Analysis Summary\n<structured trace summary — tier-surface chain + data-store locators; callstack-level tokens allowed HERE only>\n## RED Mapping\n- <RED test id/path> → T<n>[, T<m>]\n## Task List\n- [ ] task 1\n- [ ] task 2\n## Codex Review\nscore: <N>/100 — <verdict>\n</z-handoff>",
+    "prompt": "$z phase2 <ISSUE_URL or task-slug>\n\n<z-handoff type=\"plan-to-work\">\n## Issue\n<ISSUE_URL or \"none (Case A escape, tier=tiny|small)\">\n## Parent Epic\n<EPIC_URL or \"none\">\n## Tier\n<tiny|small|medium|large|xlarge>\n## Pipeline Mode\n<interactive|autoz>\n## Escape Eligible\n<true|false>\n## Issue Required By User\n<true|false>\n## Original Request Excerpt\n<원 유저 SSOT instruction 발췌 — 수신 세션이 escape 조건 및 scope를 재검증 가능하게>\n## Repository Policy\n<issue-required: true|false — CONTRIBUTING/policy가 이슈 선행을 요구하는지 여부>\n## SSOT-LIST\n1. <원 유저 raw 메시지 1 — 그대로 인용>\n2. <원 유저 raw 메시지 2 — drift가 있었으면 시간 순>\n## SSOT-TASK-TREE\n- [ ] T1 — <ssot-task, 어느 SSOT 발췌에서 도출되었는지 1줄>\n- [ ] T2 — <ssot-task>\n## Confirmed Plan\n<plan markdown — Goal / Scope / Done>\n## Analysis Artifact\n<problem-analysis HTML URL, or \"none\">\n## Analysis Summary\n<structured trace summary — tier-surface chain + data-store locators; callstack-level tokens allowed HERE only>\n## RED Mapping\n- <RED test id/path> → T<n>[, T<m>]\n## Task List\n- [ ] task 1\n- [ ] task 2\n## Codex Review\n<score: <N>/100 — <verdict> | score: none — no plan review (tier=<tier>)>\n</z-handoff>",
     "resetSession": true,
     "dispatchText": "<ISSUE_URL or task-slug>",
     "forceWorkflow": "z-plan-to-work"
@@ -89,29 +87,30 @@ z 컨트롤러의 phase 전환 중 **세션 경계**를 넘는 것은 두 지점
 - `## Tier` — `using-epic-tasks` 판정 tier.
 - `## Escape Eligible` — Case A 3-condition validation 통과 여부 (단순 마커 존재가 아닌 검증 통과).
 - `## Issue Required By User` — 유저 원 요청에 선행 이슈 요구 존재 여부.
-- `## SSOT-LIST` / `## SSOT-TASK-TREE` — `local:using-ssot` 정의. **required fields** (Sentinel Grammar §4 참고). 누락 시 malformed.
 
-**Prompt-only fields** (host parser는 아직 모른다 — 수신 세션이 raw `<z-handoff>` 블록에서 직접 복원; host 강제는 §Enforcement Status follow-up):
+**Prompt-only fields** (host parser가 읽지 않는다 — 수신 세션이 raw `<z-handoff>` 블록에서 직접 복원):
 
-- `## Pipeline Mode` — `interactive` (기본) 또는 `autoz`. `autoz`면 수신 세션은 z 플로우의 interactive gate를 전부 억제한다 (`local:autoz` Rule 4가 단일 진실원 — plan confirm/approve 질문/decision-gate user-ask 전부 trinity consult 또는 자율 수행으로 대체).
-- `## Analysis Artifact` / `## Analysis Summary` / `## RED Mapping` — autoz Analysis Step carriage (optional; `local:autoz` §Analysis Step 정의). `Analysis Summary`와 `RED Mapping`은 **Protocol Rule 6의 구현-토큰 금지에서 예외** — 콜스택/파일 수준 토큰이 이 두 섹션 안에서만 허용된다 (SSOT-LIST의 raw-quote 예외와 동일한 논리). 수신 zwork 세션은 이 필드의 RED 테스트를 재사용·확장하고 artifact URL을 PR body에 링크한다.
+- `## SSOT-LIST` / `## SSOT-TASK-TREE` — `zworkflow:using-ssot` 정의. 보내는 쪽은 항상 넣고, 받는 쪽은 없으면 다시 만든다 (위 SSOT carriage).
+- `## Pipeline Mode` — `interactive` (기본) 또는 `autoz`. `autoz`면 수신 세션은 z 플로우의 interactive gate를 전부 억제한다 (`zworkflow:autoz` Rule 4가 단일 진실원 — approve 질문과 decision-gate user-ask 전부 trinity consult 또는 자율 수행으로 대체). 게이트가 없어지는 것은 아니다: 머지 전 리뷰는 autoz Rule 8이(xlarge 미만에서는 유일한 리뷰), 승인과 머지는 Rule 5가 맡는다.
+- `## Analysis Artifact` / `## Analysis Summary` / `## RED Mapping` — autoz Analysis Step carriage (optional; `zworkflow:autoz` §Analysis Step 정의). `Analysis Summary`와 `RED Mapping`은 **Protocol Rule 6의 구현-토큰 금지에서 예외** — 콜스택/파일 수준 토큰이 이 두 섹션 안에서만 허용된다 (SSOT-LIST의 raw-quote 예외와 동일한 논리). 수신 zwork 세션은 이 필드의 RED 테스트를 재사용·확장하고 artifact URL을 PR body에 링크한다.
+- `## Codex Review` — 계획 리뷰의 결과. 리뷰가 돌았으면(xlarge 또는 에픽) `score: <N>/100 — <verdict>`, 돌지 않았으면 `score: none — no plan review (tier=<tier>)`. 돌지 않은 리뷰에 점수를 적지 않는다. host는 이 값을 읽지도 검사하지도 않고, 받는 쪽은 `none`이나 빈 값 때문에 멈추거나 계획을 다시 리뷰하지 않는다.
 
-세 typed-metadata field(`Tier` / `Escape Eligible` / `Issue Required By User`)와 prompt-only field 전부 optional — 누락 시 conservative defaults (tier=null, escapeEligible=false, issueRequiredByUser=true, pipelineMode=interactive, analysis=none). 명시할수록 downstream guards가 신뢰할 수 있는 상태를 본다. SSOT 두 section은 optional이 아니다.
+세 typed-metadata field(`Tier` / `Escape Eligible` / `Issue Required By User`)와 `Pipeline Mode` · `Analysis *` · `RED Mapping` · `Codex Review`는 optional — 누락 시 conservative defaults (tier=null, escapeEligible=false, issueRequiredByUser=true, pipelineMode=interactive, analysis=none, 계획 리뷰=none). tier가 없으면 `zwork`는 xlarge로 본다. 명시할수록 downstream guards가 신뢰할 수 있는 상태를 본다.
 
 **새 세션 z phase0 동작**:
 
 1. prompt에서 `<z-handoff type="plan-to-work">` 탐지
-2. clarify / new-task / trinity 리뷰 단계 **스킵**
-3. Task List를 TodoWrite로 등록
+2. clarify / new-task / 계획 리뷰 단계 **스킵** — 앞 세션이 끝냈거나, 크기 때문에 돌리지 않은 것이다
+3. 할 일 도구가 있으면 Task List를 등록
 4. Issue URL + Parent Epic을 세션 전역 SSOT로 보관 (phase5에서 재사용)
-5. **SSOT-LIST + SSOT-TASK-TREE를 세션 전역 SSOT로 복원** (`local:using-ssot` Hook 3). 이후 drift는 이 트리 위에서 Hook 2로 처리.
-6. phase2 (`local:zwork`) 직행
+5. **SSOT-LIST + SSOT-TASK-TREE를 세션 전역 SSOT로 복원** (`zworkflow:using-ssot` Hook 3). 이후 drift는 이 트리 위에서 Hook 2로 처리.
+6. phase2 (`zworkflow:zwork`) 직행
 
 ### Handoff #2 — work → epic (서브이슈인 경우만)
 
 **트리거**:
 
-1. zwork가 PR 머지까지 완료
+1. PR이 머지됨 (`z` phase4 step 4)
 2. z phase5 종료 직전
 3. Handoff #1 payload의 `Parent Epic`이 `none`이 아님 (= 에픽의 서브이슈였음)
 
@@ -147,39 +146,33 @@ z 컨트롤러의 phase 전환 중 **세션 경계**를 넘는 것은 두 지점
 1. **Exact form.** 여는 태그는 정확히 `<z-handoff type="plan-to-work">` 또는 `<z-handoff type="work-complete">` — 대소문자 구분, 속성은 쌍따옴표 고정. 변형(대소문자·홑따옴표·공백 변형) 불매칭.
 2. **Top-level only.** sentinel은 **dispatched prompt의 최상위 래퍼**로만 인정. 유저가 이슈 코멘트·버그 리포트에 이전 handoff 블록을 **인용**한 경우는 sentinel 아님 — 반드시 handoff 본문이 `$z ...` 커맨드 라인 바로 아래의 최상위 블록이어야 함. 애매하면 sentinel 아님으로 판정 (fall-through to normal phase0).
 3. **Closing tag 필수.** 여는 태그는 있으나 `</z-handoff>`가 없으면 **malformed** → safe-stop + 유저 에러 출력. 조용한 fall-through 금지.
-4. **Required fields 검증.** `type="plan-to-work"`은 `## Issue`, `## Parent Epic`, `## Task List` 세 섹션 필수. `type="work-complete"`은 `## Completed Subissue`, `## PR`, `## Summary`, `## Remaining Epic Checklist` 네 섹션 필수. 누락 시 malformed → safe-stop. `plan-to-work`의 **optional typed-metadata fields** (producer-authoritative, host가 `session.handoffContext`로 persist): `## Tier`, `## Escape Eligible`, `## Issue Required By User`. **Prompt-only optional fields** (host parser 미인지 — 수신 세션이 raw 블록에서 복원): `## Pipeline Mode`, `## Analysis Artifact`, `## Analysis Summary`, `## RED Mapping`. `## SSOT-LIST` 및 `## SSOT-TASK-TREE`는 **prompt-side recommended, host enforcement pending** — host parser (`somalib/model-commands/handoff-parser.ts`) 와 schema (`session-types.ts`)가 두 섹션을 carriage 필드로 가르치기 전까지는 누락도 malformed 처리하지 않는다. producer는 모든 신규 handoff에서 명시 권장. host 강제는 §Enforcement Status 표의 follow-up 항목.
+4. **Required fields 검증.** `type="plan-to-work"`은 `## Issue`, `## Parent Epic`, `## Task List` 세 섹션 필수. `type="work-complete"`은 `## Completed Subissue`, `## PR`, `## Summary`, `## Remaining Epic Checklist` 네 섹션 필수. 누락 시 malformed → safe-stop. `plan-to-work`의 **optional typed-metadata fields** (producer-authoritative, host가 `session.handoffContext`로 persist): `## Tier`, `## Escape Eligible`, `## Issue Required By User`. **Prompt-only fields** (host parser가 읽지 않는다 — 수신 세션이 raw 블록에서 복원): `## SSOT-LIST`, `## SSOT-TASK-TREE`, `## Pipeline Mode`, `## Analysis Artifact`, `## Analysis Summary`, `## RED Mapping`, `## Codex Review`. host는 이 섹션이 없어도 malformed로 보지 않는다.
 5. **Duplicate sentinels.** 한 prompt에 `plan-to-work`와 `work-complete`가 동시 등장하면 **hard error** — 어느 쪽도 선택하지 않고 safe-stop. 같은 type이 두 번 나와도 마찬가지.
 6. **원요청 재검증 가능성.** `plan-to-work` 블록은 `## Original Request Excerpt` 필드로 원본 유저 SSOT instruction을 발췌 carrying — 수신 세션이 Case A escape 조건(또는 기타 계약)을 재검증 가능하게.
 
-### Protocol Rules (host enforcement pending)
+### Protocol Rules
 
 1. **Handoff #1 선행조건 충족 전 호출 금지** — 조건은 §Handoff #1 "선행 검증"이 단일 진실원 (Issue URL, 또는 3-조건 Case A escape). 미충족 시 handoff 중단 + phase1 복귀.
 2. `resetSession: true` 필수. 세션 컨텍스트 누적 금지.
 3. **Handoff 예산 — 세션당 자동 1회**. 한 세션은 자동 handoff를 **최대 1회** 발행할 수 있다. 단, handoff로 시작된 **새 세션은 자신의 수명주기에서 다시 1회**를 발행할 수 있다 (phase2 구현 세션이 phase5에서 Handoff #2를 발행하는 것은 이 예산 안). 금지되는 것은: 한 세션 안에서 두 번 이상 발행, 또는 `work-complete` 수신 세션이 다음 서브이슈를 자동 체인으로 발행하는 것.
 4. `<z-handoff>` sentinel 없는 prompt는 직접 유저 요청이므로 phase0부터 정상 진행.
-5. `forceWorkflow: "z-plan-to-work"` (Handoff #1) 또는 `"z-epic-update"` (Handoff #2) 사용. 이 workflow 타입들은 host-level로 구현되어 — host가 sentinel 존재/유효성/type 매핑을 검증하고 safe-stop (누락/malformed/mismatch 시). 기존 `"default"` 값은 legacy path로만 유효하며 결정적 새 세션 진입 보장이 없음.
+5. `forceWorkflow: "z-plan-to-work"` (Handoff #1) 또는 `"z-epic-update"` (Handoff #2) 사용. host가 이 workflow 타입에서 sentinel 존재/유효성/type 매핑을 검증하고, 누락/malformed/mismatch면 safe-stop한다. `"default"`는 결정적 새 세션 진입을 보장하지 않으므로 handoff에 쓰지 않는다.
 6. payload의 `<z-handoff>` 블록 안에는 **구현 토큰(파일 경로, 함수명, ENV) 금지** — `using-zwriting` 층 규율. Summary / Plan / SSOT-TASK-TREE 노드 라벨은 behavior 레벨. 예외 두 곳: `## SSOT-LIST`(유저 raw text 인용 — 원문 그대로), `## Analysis Summary` + `## RED Mapping`(콜스택 기반 carriage — 이 두 섹션 안에서만 구현 토큰 허용).
 
-### Enforcement Status
+### Host가 강제하는 것
 
-현재 규율 수준과 목표:
-
-| 항목 | 현재 강제 수단 | 목표 강제 수단 |
+| 항목 | host | prompt 계약 |
 |---|---|---|
-| Handoff #1 전 Issue URL 검증 | **구현 완료 (#696)** — `src/hooks/pr-issue-guard.ts` via in-process SDK PreToolUse hook (Bash + MCP) + prompt 계약 (defense-in-depth) | — |
-| 결정적 새 세션 진입 | **구현 완료 (#695)** — 전용 `WorkflowType` (`z-plan-to-work`, `z-epic-update`) + host sentinel 검증 + `session.handoffContext` typed persistence | — |
-| 세션당 handoff 예산 | **구현 완료 (#697)** — `src/slack/handoff-budget.ts` + `slack-handler.onResetSession` 가드; `ConversationSession.autoHandoffBudget` 필드 (default 1, `resetSessionContext`에서 재초기화); 호스트-빌트 continuation (renew/onboarding)은 `Continuation.origin: 'host'` 마커로 제외 | — |
-| 1-hop 재귀 방지 | **구현 완료 (#697)** — 세션 예산 고갈 시 `HandoffBudgetExhaustedError` throw + slack-handler 외부 catch에서 safe-stop (`#695`의 `HandoffAbortError` 패턴과 동일, 단 session terminate는 하지 않음 — 수동 재입력 대기) | — |
-| Dispatch 실패 복구 | **구현 완료 (#698)** — `src/slack/dispatch-abort.ts` + `session-initializer`의 4개 drift site (classifier catch, in-flight wait-timeout, forceWorkflow `transitionToMain` × 2)가 `DispatchAbortError` throw로 전환; `session.handoffContext` 또는 `forcedWorkflowHint` 있을 때만 safe-stop, 일반 Slack 메시지 경로는 기존 default drift 유지; `slack-handler` widened outer catch에서 `terminateSession` + postMessage with handoff metadata | — |
-| `## SSOT-LIST` / `## SSOT-TASK-TREE` carriage 검증 | **pending (#977 prompt-side만)** — host parser (`somalib/model-commands/handoff-parser.ts`)·schema (`session-types.ts`)·테스트가 두 섹션을 SSOT carrier field로 가르치지 않음. 현재는 producer 권장 + receiver fallback (Confirmed Plan + Task List로 재구성). | `handoffContext`에 `ssotList: string[]` + `ssotTaskTree: string` 추가 + parser가 두 섹션 추출 + 누락 시 malformed safe-stop (follow-up PR) |
-| `## Pipeline Mode` / `## Analysis Artifact` / `## Analysis Summary` / `## RED Mapping` carriage | **prompt-side only** — host parser·schema 미인지. 수신 세션이 raw `<z-handoff>` 블록에서 직접 복원 (`z-plan-to-work.prompt`가 지시). | `handoffContext`에 `pipelineMode` + analysis 3종 추가 + parser 추출 (follow-up PR) |
-
-**이 스킬 문서는 핸드오프 계약을 정의한다. 항목별 host-side 강제 진척은 위 표에 단일 진실원으로 기록한다.** 본문에 PR/이슈 번호를 박지 않는다 — 시간이 지나면 노이즈가 되고, 구체 추적은 위 표(또는 그 표가 가리키는 에픽)가 소유한다.
+| handoff로 시작한 세션에서 Issue URL도 유효한 Case A escape도 없는 PR 생성 | `src/hooks/pr-issue-guard.ts`가 막는다 (Bash + MCP) | §Handoff #1 선행 검증 |
+| sentinel의 존재 · 형식 · 필수 섹션 · workflow 짝 | 검증하고, 어긋나면 safe-stop | §Sentinel Grammar |
+| 세션당 자동 handoff 1회 | 예산이 없으면 멈추고 유저 입력을 기다린다 | Protocol Rule 3 |
+| handoff로 연 세션의 dispatch 실패 | 멈추고 handoff 내용과 함께 알린다 | — |
+| `## SSOT-LIST` · `## SSOT-TASK-TREE` · `## Pipeline Mode` · `## Analysis Artifact` · `## Analysis Summary` · `## RED Mapping` · `## Codex Review` | 읽지 않는다 | 보내는 쪽이 넣고, 받는 쪽이 raw 블록에서 복원한다. 없으면 SSOT 두 섹션은 다시 만들고 나머지는 기본값을 쓴다 |
 
 ## Invariants (general)
 
 1. 진입 스킬 선택은 **Decision Table**을 따른다.
-2. `decision-gate` 호출은 **`z` phase0에서 1회만**. using-epic-tasks는 phase0이 전달한 tier를 신뢰 — 재호출 금지 (중복 방지).
+2. 작업을 나누는 크기 판정(`decision-gate` §Sizing)은 **`z` phase0에서 1회만**. using-epic-tasks는 phase0이 전달한 tier를 신뢰 — 재호출 금지 (중복 방지). `zcheck`는 끝난 diff로 리뷰 양만 다시 잰다.
 3. approve/CI 게이트 규칙과 "1 서브이슈 = 1 PR" 같은 작업 단위 규율은 각 스킬이 소유 (여기서 복제 금지).
-4. `using-epic-tasks`가 Case C 판정 시 `z`는 작업 시작 전 중단 후 유저 분해 승인 대기 (phase0.2).
+4. `using-epic-tasks`가 Case C 판정 시 `z`는 작업 시작 전 중단 후 유저 분해 승인 대기 (phase0 step 5).
 5. Session handoff는 위 **Session Handoff Protocol**을 따른다. z / zwork는 해당 계약을 구현.

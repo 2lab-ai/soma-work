@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * HTML page check (and, only on request, HTML → PNG) for the local:html skill.
+ * HTML page check (and, only on request, HTML → PNG) for the zworkflow:html skill.
  *
  * Contract (CLI):
  *   node render.mjs --input <html-path> --check            ← the skills' QA step: no image is written

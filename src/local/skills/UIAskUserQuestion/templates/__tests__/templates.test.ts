@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { UserChoice } from 'somalib/model-commands/session-types';
 import type { AskUserQuestionParams } from 'somalib/model-commands/types';
@@ -6,7 +6,7 @@ import { checkAskUserQuestionQuality, validateModelCommandRunArgs } from 'somali
 import { describe, expect, it } from 'vitest';
 
 /**
- * Defect C — 6 UIAskUserQuestion templates.
+ * Defect C — the UIAskUserQuestion caller templates.
  *
  * Each template must pass BOTH:
  *   1. Hard gate: `validateModelCommandRunArgs({ commandId, params: { payload } })`
@@ -16,17 +16,12 @@ import { describe, expect, it } from 'vitest';
  *      forbidden labels, Recommended marker, non-empty question) are clean.
  *
  * Metadata keys (`_comment`, `$schema`) in each template file are stripped
- * before validation — they document intent and never reach the wire.
+ * before validation — they document intent and never reach the wire. `{tier}` is
+ * filled as a caller fills it: the soft gate reads the size, so an unfilled one
+ * must warn.
  */
 
-const TEMPLATE_NAMES = [
-  'z-phase1-plan-approval',
-  'z-phase2.9-pr-approval',
-  'zcheck-pr-approve',
-  'ztrace-ambiguous-scenario',
-  'zexplore-research-scope',
-  'decision-gate-tier-medium',
-] as const;
+const TEMPLATE_NAMES = ['z-phase4-pr-approval', 'zcheck-pr-approve', 'decision-gate-irreversible'] as const;
 
 type TemplateName = (typeof TEMPLATE_NAMES)[number];
 
@@ -54,11 +49,15 @@ function stripMetadata(raw: RawTemplate): UserChoice {
   return payload as unknown as UserChoice;
 }
 
+function fillTier(payload: UserChoice, tier: string): UserChoice {
+  return { ...payload, question: payload.question.replace('{tier}', tier) };
+}
+
 describe('UIAskUserQuestion caller templates', () => {
   for (const name of TEMPLATE_NAMES) {
     describe(name, () => {
       const raw = loadTemplate(name);
-      const payload = stripMetadata(raw);
+      const payload = fillTier(stripMetadata(raw), 'medium');
 
       it('parses as valid JSON', () => {
         expect(raw).toBeTypeOf('object');
@@ -82,11 +81,30 @@ describe('UIAskUserQuestion caller templates', () => {
         const warnings = checkAskUserQuestionQuality(askParams);
         expect(warnings).toEqual([]);
       });
+
+      // A fixed size is wrong for every change of another size, and nothing would say so.
+      it('leaves the size to the caller: every tier fits, and an unfilled one warns', () => {
+        expect(raw.question.startsWith('[{tier}] ')).toBe(true);
+        for (const tier of ['tiny', 'small ~20 lines', 'large', 'xlarge'])
+          expect(checkAskUserQuestionQuality({ question: fillTier(stripMetadata(raw), tier) }), tier).toEqual([]);
+        expect(checkAskUserQuestionQuality({ question: stripMetadata(raw) })).toEqual([
+          expect.stringContaining('missing tier prefix'),
+        ]);
+      });
     });
   }
 
-  it('exports exactly 6 templates', () => {
-    expect(TEMPLATE_NAMES).toHaveLength(6);
+  it('checks every template in the folder', () => {
+    const onDisk = readdirSync(join(__dirname, '..')).filter((file) => file.endsWith('.json'));
+    expect(onDisk.sort()).toEqual(TEMPLATE_NAMES.map((name) => `${name}.json`).sort());
+  });
+
+  // z shows the plan and goes on, ztrace and zexplore settle scenarios and scope themselves: what is left to ask is a
+  // merge approval or a choice that cannot be undone.
+  it('has no template that confirms a plan, scenarios or a scope; the decision-gate one is for what cannot be undone', () => {
+    expect(TEMPLATE_NAMES.filter((name) => /plan|scenario|scope/.test(name))).toEqual([]);
+    const raw = loadTemplate('decision-gate-irreversible') as RawTemplate & { reversible?: boolean };
+    expect(raw.reversible).toBe(false);
   });
 
   it('zcheck-pr-approve has 4 options (per zcheck/SKILL.md Step 4 spec)', () => {
@@ -96,13 +114,7 @@ describe('UIAskUserQuestion caller templates', () => {
 
   // #917 — every question: 1 = recommended, 2–3 = alternatives, the host's 직접 입력 last.
   it('every other template has 3 options, the recommended one first', () => {
-    const threeOptionTemplates: TemplateName[] = [
-      'z-phase1-plan-approval',
-      'z-phase2.9-pr-approval',
-      'decision-gate-tier-medium',
-      'ztrace-ambiguous-scenario',
-      'zexplore-research-scope',
-    ];
+    const threeOptionTemplates: TemplateName[] = ['z-phase4-pr-approval', 'decision-gate-irreversible'];
     for (const name of threeOptionTemplates) {
       const raw = loadTemplate(name);
       expect(raw.choices, `${name} must have 3 options`).toHaveLength(3);

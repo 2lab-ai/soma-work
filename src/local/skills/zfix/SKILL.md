@@ -7,12 +7,12 @@ description: "Use when an implementation already exists but has gaps against wha
 
 ## What zfix Is (and Isn't)
 
-**zfix is not a new workflow.** It is `local:z` with an added INTAKE step: scenario-trace the gap between user intent and existing implementation, emit a gap-spec issue, then hand off to the standard z pipeline.
+**zfix is not a new workflow.** It is `zworkflow:z` with an added INTAKE step: scenario-trace the gap between user intent and existing implementation, emit a gap-spec issue, then hand off to the standard z pipeline.
 
 - `$z {issue}` — no implementation exists yet.
 - `$zfix {issue} {PR...}` — implementation exists but is broken / incomplete / unreachable / misaligned with intent.
 
-Once the gap is detected and written as an issue, zfix is done. Planning, implementation, review, CI, approve — all of that stays in `local:z` / `local:zwork` / `local:zcheck`. If zfix re-implements any of those phases, it is wrong.
+Once the gap is detected and written as an issue, zfix is done. Planning, implementation, review, CI, approve — all of that stays in `zworkflow:z` / `zworkflow:zwork` / `zworkflow:zcheck`. If zfix re-implements any of those phases, it is wrong.
 
 ## Trigger
 
@@ -25,30 +25,30 @@ Once the gap is detected and written as an issue, zfix is done. Planning, implem
 
 ### Phase INTAKE — Gap Detection (zfix-specific)
 
-1. **Build intent SSOT-TASK-TREE (`local:using-ssot` Hook 1).** Issue title + body + all user comments form the SSOT-LIST. Decompose into `ssot-task` nodes — one per user-facing scenario (happy path, edge case, error path, integration point). Output the tree.
+1. **Build intent SSOT-TASK-TREE (`zworkflow:using-ssot` Hook 1).** Issue title + body + all user comments form the SSOT-LIST. Decompose into `ssot-task` nodes — one per user-facing scenario (happy path, edge case, error path, integration point). Output the tree.
 2. **Build "implemented" tree.** PR body + full diff. For each `ssot-task` from step 1, identify which artifact in the implementation **claims** to cover it. "Function exists" is not evidence — record only artifacts you can trace.
 3. **Compute gap = intent tree − implemented tree.** For every `ssot-task`:
-   - Run `local:ztrace` from entry point to side-effect at callstack depth.
+   - Run `zworkflow:ztrace` from entry point to side-effect at callstack depth.
    - Classify against the trace result:
      - ✅ Works — full path verified, ztrace scenario passes
      - ⚠️ Partial — path exists but lacks validation / test / edge case
      - ❌ Blocked — path broken, code unreachable, or dead
 4. **Gap is the set of `ssot-task` classified ⚠️ or ❌**. This set, not the diff line count, is the scope of the fix work.
-5. **Emit gap spec via `stv:new-task`.** The new issue contains:
+5. **Emit gap spec via `stv:new-task`** (without the `stv` plugin, open the issue yourself with the same contents). The new issue contains:
    - The intent SSOT-TASK-TREE (verbatim from step 1)
    - Per-`ssot-task` classification table (✅ / ⚠️ / ❌)
    - For each ⚠️/❌: the exact failing gate + root cause
    - The coverage dimension that was missed (see Meta-Principle below)
-   - The gap-set `ssot-task` IDs as the explicit work scope for the downstream `local:z` session
+   - The gap-set `ssot-task` IDs as the explicit work scope for the downstream `zworkflow:z` session
 
-### Phase DISPATCH — Hand off to local:z
+### Phase DISPATCH — Hand off to zworkflow:z
 
-Input to `local:z` is the new gap-spec issue.
+Input to `zworkflow:z` is the new gap-spec issue.
 
-- Planning → `local:z` phase1
-- Implementation → `local:zwork`
-- Verification / CI / review resolution → `local:zcheck`
-- Approve request → `local:zcheck`
+- Planning → `zworkflow:z` phase1
+- Implementation → `zworkflow:zwork`
+- Verification / CI / review resolution → `zworkflow:zcheck`
+- Approve request → `zworkflow:zcheck`
 
 zfix writes no code, runs no CI, resolves no review comments. It only detects the gap.
 
@@ -67,7 +67,7 @@ Missing any one of these makes the feature unreachable — the exact shape of "d
 ## Rules
 
 - **Trace at callstack depth.** Reachability from the entry point is the only proof.
-- **Do not build a parallel pipeline.** INTAKE only. Everything else is `local:z`.
+- **Do not build a parallel pipeline.** INTAKE only. Everything else is `zworkflow:z`.
 - **Missing tests are gaps.** Untested reachable code is ⚠️ Partial.
 - **Name the miss pattern.** After fixing, record which coverage dimension was missed — so the next feature does not repeat it.
-- **If you are writing implementation details in zfix, stop.** Dispatch to `local:z`.
+- **If you are writing implementation details in zfix, stop.** Dispatch to `zworkflow:z`.

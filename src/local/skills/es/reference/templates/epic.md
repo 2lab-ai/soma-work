@@ -17,7 +17,7 @@ Concretely: at `epic` mode, **real artifacts are issue links, PR links, statuses
 
 ### 0. SSOT
 - Quote the user's instruction verbatim inside a fenced block. Multiple turns → preserve order + speaker labels.
-- This is **SSOT-LIST** per `local:using-ssot` — append-only.
+- This is **SSOT-LIST** per `zworkflow:using-ssot` — append-only.
 
 ### 1. Status
 - Epic: `{label}: {url} — {state}` plus Done / Remaining counts (`5/7 sub-issues merged`).
@@ -25,7 +25,7 @@ Concretely: at `epic` mode, **real artifacts are issue links, PR links, statuses
 - Child PRs: table with `# | Title | URL | State | Reviewer / Approval`.
 - Session-scoped state transitions: list them ("PR #1462 Open → Merged").
 
-### 2. SSOT-TASK-TREE result (`local:using-ssot` Hook 4)
+### 2. SSOT-TASK-TREE result (`zworkflow:using-ssot` Hook 4)
 - Render the session's final SSOT-TASK-TREE at the **`ssot-task`** layer only (HA discipline — `ssot-subtask` is leaf detail and belongs to the linked sub-issue / PR body).
 - For each `ssot-task`:
   - **Requirement** — quote the SSOT excerpt.
