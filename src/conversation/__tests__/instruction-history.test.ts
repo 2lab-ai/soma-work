@@ -111,6 +111,8 @@ const FIXTURES: Array<[string, ConversationTurn]> = [
   ],
   ['cron fire', user('[cron:daily-report] 오늘 리포트', SYSTEM)],
   ['cron fire without origin', user('[cron:daily-report] 오늘 리포트')],
+  ['renew save, as now', user("Save this session's context, so that a new session can go on from it.\n1. …", PERSON)],
+  ['renew load, as now', user('This is the saved context of the session before this one:\n<save>\nctx\n</save>')],
   ['renew save', user('Follow this exact sequence:\n1. Use skill="local:save" …', PERSON)],
   ['renew load', user("Use 'local:load' skill with this saved context:\n<user-instruction>계속</user-instruction>")],
   ['another host turn', user('host follow-up', SYSTEM)],

@@ -25241,7 +25241,9 @@ function sysTurnInfo(t) {
       : by === 'user' ? '사용자 요청' : '기록 없음 (출처를 저장하기 전의 턴)';
     return { kind: 'compact', label: auto ? '자동 압축' : '압축', line: '', raw: raw, facts: [['실행', who]] };
   }
-  if (head.indexOf('Follow this exact sequence:') === 0 && head.indexOf('skill="local:save"') >= 0) {
+  // The second form of each /renew prompt: turns stored before the prompts carried their own steps.
+  if (head.indexOf("Save this session's context, so that a new session can go on from it.") === 0
+      || (head.indexOf('Follow this exact sequence:') === 0 && head.indexOf('skill="local:save"') >= 0)) {
     return { kind: 'renew', label: '세션 갱신', line: '컨텍스트 저장 (1/2)', raw: raw, facts: [['단계', '저장 — 다음 턴이 새 세션에서 불러옴']] };
   }
   if (by === 'user') return null;
@@ -25290,7 +25292,8 @@ function sysTurnInfo(t) {
     var prompt = head.slice(c[0].length);
     return { kind: 'cron', label: '크론', line: c[1] + (prompt ? ' · ' + sysOneLine(prompt, 80) : ''), raw: raw, facts: [['작업', c[1]]] };
   }
-  if (head.indexOf("Use 'local:load' skill with this saved context:") === 0) {
+  if (head.indexOf('This is the saved context of the session before this one:') === 0
+      || head.indexOf("Use 'local:load' skill with this saved context:") === 0) {
     var instr = sysBetween(raw, '<user-instruction>', '</user-instruction>');
     var lf = [['단계', '불러오기 (2/2)']];
     if (instr) lf.push(['이어서 할 지시', instr]);

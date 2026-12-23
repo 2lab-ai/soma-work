@@ -7907,7 +7907,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         textLength: collectedText.length,
       });
       await say({
-        text: '⚠️ Save did not complete as expected. Renew cancelled.\n_The `/save` skill may not be available or did not output structured result._',
+        text: '⚠️ Save did not complete as expected. Renew cancelled.\n_The model did not hand over the saved context._',
         thread_ts: threadTs,
       });
       session.renewState = null;
@@ -8059,9 +8059,9 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     // Generate the load prompt with optional user instruction
     const userInstruction = userMessage
       ? `\n\nAfter loading the context, execute this user instruction:\n<user-instruction>${userMessage}</user-instruction>`
-      : "\n\nContinue with that context. If unsure what to do next, call 'oracle' agent for guidance.";
+      : '\n\nContinue with that context.';
 
-    const loadPrompt = `Use 'local:load' skill with this saved context:
+    const loadPrompt = `This is the saved context of the session before this one:
 <save>
 ${saveContent}
 </save>
