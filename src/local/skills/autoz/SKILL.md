@@ -27,21 +27,19 @@ autoz
 │       └── local:lottie        — motion layer of the rendered page
 ├── local:using-z               — routing + session handoff protocol
 │   └── local:z                 — controller (phase 0–5)
-│       ├── superpowers:dispatching-parallel-agents — phase0 dispatch wiring
 │       ├── stv:debug                 — phase0.1 bug branch
 │       ├── stv:new-task              — phase1 planning
-│       ├── local:decision-gate       — switching-cost tier judgment
-│       │   ├── zworkflow:oracle-reviewer + subagent (opus) — 3-person majority review voters
+│       ├── local:decision-gate       — who decides, and how big the work is (phase0 step 5)
 │       │   └── local:using-epic-tasks — Case A/B/C issue/epic routing
 │       │       └── local:using-zwriting — layer discipline for artifact bodies
 │       ├── local:zwork               — implementation (RED → subagent-driven GREEN → PR)
-│       │   ├── stv:verify            — spec-compliance verification loop
-│       │   └── local:review-pr       — PR review pass
+│       │   ├── stv:verify            — spec-compliance verification loop (xlarge or epic only)
+│       │   └── local:review-pr       — PR review pass (xlarge or epic only): code-reviewer, reviewer, oracle-reviewer, specialists
 │       ├── local:zcheck              — post-implementation gate (CI + review comments + coverage)
-│       │   ├── local:simplify        — over-engineering pass on the diff
+│       │   ├── local:simplify        — over-engineering pass on the diff (xlarge or epic only)
 │       │   ├── local:github-pr       — token-efficient PR data fetch
 │       │   └── local:ztrace          — scenario callstack trace (single pass, Hook 4)
-│       ├── local:zreflect            — drift handler (using-ssot Hook 2)
+│       ├── local:zreflect            — reflection after a correction or a repeated instruction (runs using-ssot Hook 2 first)
 │       ├── local:UIAskUserQuestion   — interactive gates (SUPPRESSED under autoz, Rule 4)
 │       └── local:es                  — terminal report (using-ssot Hook 4)
 └── local:trinity chain (trinity panel → single-panelist fallback astra-zhuge → grok-elon → fable-zhuge) — decision consult + mandatory review gate
@@ -58,12 +56,12 @@ autoz
    - **Analysis.** Run the Analysis Step (below). Its problem-analysis artifact must exist before RED begins.
    - **RED.** Reproduce the user's intent (or the issue's described behavior) as a failing test derived from the unknowns map + analysis. Bug → the test asserts the missing/broken behavior; feature → the test pins the new behavior. **Confirm RED is actually red** by running the test and reading the output. For pure doc/skill/config changes, the RED is the existence/format/lint command that fails before the artifact exists. Every RED test must map to one or more `ssot-task` IDs.
 
-3. **No user questions — no exceptions.** Never call `ASK_USER_QUESTION` / `UIAskUserQuestion`; never end a turn waiting for clarification. Decision points go through Rule 1(b)'s trinity-chain consult, logged in the PR body. (The former Rule 8 fallback question is gone — the review chain degrades automatically, 2026-07-16 directive.)
+3. **No user questions — no exceptions.** Never call `ASK_USER_QUESTION` / `UIAskUserQuestion`; never end a turn waiting for clarification. A decision that can be undone you take and record in the PR body (`local:decision-gate` decision log). One its §Core Rule lists, or an intent that stays unclear, goes through Rule 1(b)'s trinity-chain consult, logged in the PR body.
 
 4. **Drive the full local:using-z / local:z pipeline, with interactive gates suppressed.** Invoke `using-z` routing first, then `z`. Honor every phase boundary (CONTINUE_SESSION handoffs included). Do not skip `zcheck`, simplify, or reviewer steps the z flow defines at the current scope — except when zwork returns **yielded** (a person's PR already makes the change): then z phase3/phase4 and the Rule 8 gate do not run on that PR, and the terminal report names it. Because the z flow was written for interactive sessions, autoz replaces its user-facing gates:
-   - z phase1 plan confirmation / clarification → resolved via the Rule 1(b) trinity-chain consult, logged in the PR body.
-   - z phase4 / zcheck Step 4 approve question → does not fire. zcheck returns its READY verdict without prompting; the Rule 8 review gate runs; then autoz executes the approve itself (Rule 5).
-   - `local:decision-gate` user-ask branches (≥ medium) → trinity-chain consult instead of `UIAskUserQuestion`; the xxlarge HALT still halts (see Hard Blockers: oversized scope — report the decomposition proposal, never ask).
+   - z phase1 questions (a plan step that cannot be undone, an unclear intent) → resolved via the Rule 1(b) trinity-chain consult, logged in the PR body.
+   - z phase4 / zcheck Step 4 approve question → does not fire. zcheck skips its own pre-merge review (Step 2.5) and returns its READY verdict without prompting; the Rule 8 review gate runs; then autoz executes the approve itself (Rule 5).
+   - `local:decision-gate` user-ask branches (its §Core Rule) → trinity-chain consult instead of `UIAskUserQuestion`; the xxlarge HALT still halts (see Hard Blockers: oversized scope — report the decomposition proposal, never ask).
    Everything else in the z flow runs unmodified.
 
 5. **PR approval via gh CLI.** After CI is green and the Rule 8 gate passes: `gh pr review <number> --approve --body "<short rationale>"`. Do not request user approval or paste an approve URL — execute it. Run `gh pr merge` too unless repo policy (`.github/`, `CLAUDE.md`) forbids it.
@@ -73,18 +71,18 @@ autoz
 7. **Terminal report only.** No mid-run progress check-ins — the only mid-run user-facing output is the SSOT-TASK-TREE (Hook 1/2) and the problem-analysis artifact. Render the terminal report via the `local:es` mode template, adding: PR URL + CI status + approve status + the Rule 6 evidence URL, review-chain verdict/round-log (or transcript) references for every autonomous decision with the tier that produced each, the Hook 4 ztrace result, the Rule 8 review verdict + tier, and the final ES report artifact (Analysis Step, artifact 2).
 
 8. **Mandatory review gate (trinity chain, never empty).** Before `gh pr review --approve`, the final PR diff MUST receive a code review through the `local:trinity` fallback chain. Runs on **every** autoz run — "obvious", "trivial", and security must-fix changes included.
-   - **Primary — `local:trinity`.** Send the full PR diff + SSOT-TASK-TREE + RED→GREEN evidence as a self-contained brief to the trinity panel and require a unanimous verdict (concrete findings, or an explicit "no blocking findings"). Log the verdict + round log in the PR body.
+   - **Primary — `local:trinity`.** Send the full PR diff + SSOT-TASK-TREE + RED→GREEN evidence as a self-contained brief to the trinity panel, ask for spec match, bugs and over-engineering in one pass (`local:zcheck` Step 2.5 lists the questions; below xlarge this is the only review the diff gets), and require a unanimous verdict (concrete findings, or an explicit "no blocking findings"). Log the verdict + round log in the PR body.
    - **Fallback — single panelist (automatic).** Panel cannot field 3 engines (llmux down, panel agents unavailable; 1 retry first) → emit `⚠️ TRINITY DEGRADED → fallback single-panelist(<agent>) — <reason>` and send the **exact same payload** to ONE panelist subagent (`Agent` tool), in fixed order `zworkflow:astra-zhuge` → `zworkflow:grok-elon` → `zworkflow:fable-zhuge` (advance only when the previous one is unusable after one retry: spawn failure, timeout, empty output). Treat its verdict as the review, logged in the PR body labelled `trinity-fallback (<agent>)`. This tier is automatic — no user question.
    - **Fast-fail on total absence.** Panel and all three single panelists failed → DO NOT approve/merge/deploy. Emit: `⚠️ REVIEW GATE UNAVAILABLE — auto-approve halted. <reason>`.
-   - **Split terminal (panel valid but not unanimous after max rounds).** A split is NOT a fallback trigger — the panel stood. Treat the union of all panelists' P0/P1 (or untagged) MUST-FIX items as blocking findings (P2/P3 ones go to the follow-up issue), resolve them, and re-run the gate once; a second split is a Hard Blocker: stop and report the split axes (never ask, never approve on a split).
-   - **Severity decides what blocks.** P0/P1 (or untagged) findings and MUST-FIX items are blocking; P2/P3 are not, even when listed as MUST-FIX. Resolve blocking findings (re-loop GREEN → zcheck → review) before approve. P2/P3 findings go to the PR's one follow-up issue (zcheck Step 2) and never hold the merge — once this gate has passed with 0 P0/P1 and required checks are green, approve and merge (Rule 5).
+   - **Split terminal (panel valid but not unanimous after max rounds).** A split is NOT a fallback trigger — the panel stood. Treat the union of all panelists' P0/P1 (or untagged) MUST-FIX items as blocking findings (P2/P3 ones are fixed in the same batch or declined with a one-sentence reason), resolve them, and re-run the gate once; a second split is a Hard Blocker: stop and report the split axes (never ask, never approve on a split).
+   - **Severity decides what blocks.** P0/P1 (or untagged) findings and MUST-FIX items are blocking; P2/P3 are not, even when listed as MUST-FIX. Resolve blocking findings (re-loop GREEN → zcheck → review) before approve. P2/P3 findings are settled in this PR too, in one batch: fix each one, or decline it with a one-sentence reason in the PR body. No follow-up issue. When that batch changes code, run the gate once more, because the diff that merges must be the diff the gate reviewed; P2/P3 findings of that run are declined with a reason, not fixed, so the loop ends. Once this gate has passed on the final diff with 0 P0/P1 and required checks are green, approve and merge (Rule 5).
 
 ## Analysis Step
 
 Runs after Explore, before RED (pipeline step 5); its terminal counterpart runs at step 15. Purpose: verify how the system actually behaves — code-based, not assumed — and make the analysis visible before touching anything.
 
 1. **Derive the tier surface from the project.** Identify every tier the scenario actually crosses. A chain like `backoffice UI → model → backoffice API → DB → game API → model → front → user` is an example, not a fixed list (예시일 뿐, 고정된 목록이 아니다) — reason from the actual codebase; the real project may have more or fewer tier surfaces. Derive the chain by reading entry points and call paths, never by template.
-2. **Trace with `stv:trace`.** Verify the behavior across the derived tiers at callstack depth, entry point to side effect. For every data store touched, name where the data is actually stored (table / collection / key — derived from code and schema; "the DB" is not an answer) with a concrete example record. The example is **synthesized from the schema or taken from fixtures/redacted samples — never fetched from a live store and never published with live values** (PII, tokens, production data).
+2. **Trace with `stv:trace`** (without the `stv` plugin, `local:ztrace` on the same tiers). Verify the behavior across the derived tiers at callstack depth, entry point to side effect. For every data store touched, name where the data is actually stored (table / collection / key — derived from code and schema; "the DB" is not an answer) with a concrete example record. The example is **synthesized from the schema or taken from fixtures/redacted samples — never fetched from a live store and never published with live values** (PII, tokens, production data).
 3. **Structurize.** Run `local:using-zwriting` (its structure engine) on the trace result — the analysis must be a lossless hierarchy, not a narrative.
 4. **Problem-analysis artifact (HTML, artifact 1 of 2).** Render the structured analysis via `local:html` (design driven by the `ui-ux` skill with the `openai` reference): the tier-surface chain, traced callstacks, data-store locations with real examples, and the problem definition. Ship it to the thread before implementation starts.
 5. **Final ES report artifact (HTML, artifact 2 of 2)** — at the terminal report, whether solved or concluded unsolvable: render the full story starting high-level and descending into every low-level detail, embedding the initial problem analysis, the resolution (or why it cannot be resolved), and the QA checklist. Two artifacts total, always — problem analysis first, final ES report last.
@@ -110,7 +108,7 @@ Stop and report — never silently fail — only when:
 
 ## Pipeline Order
 
-1. **Hook 1 — Intake & tree.** Parse instruction / fetch link / build SSOT-LIST → SSOT-TASK-TREE → output to user → TodoWrite register → review-chain validation (Rule 1b).
+1. **Hook 1 — Intake & tree.** Parse instruction / fetch link / build SSOT-LIST → SSOT-TASK-TREE → output to user → register in the todo tool when the session has one → review-chain validation (Rule 1b).
 2. **Scope consult (trinity chain).** Align acceptance criteria per `ssot-task`. Save verdict/transcript reference.
 3. **Workspace.** Clone / locate working tree. Create branch.
 4. **Explore.** `local:explore-unknowns` Autonomous Mode per Rule 2 — unknowns map into the artifact trail (PR body `<details>`).
@@ -147,6 +145,6 @@ The Skill Tree above shows structure; this table records the contracts that are 
 | `stv:trace` / `local:using-zwriting` / `local:html` | Analysis Step engine — trace, structure, render. `local:html` applies the `ui-ux` skill (`openai` reference) as its design engine. |
 | `local:z` | z phase0 reuses the SSOT-TASK-TREE autoz built — no rebuild. autoz never re-implements z phases. |
 | `local:zcheck` | Runs before approve; blocking findings must be fixed first. Its persuasion step ties findings to `ssot-task` IDs. |
-| `local:decision-gate` | z phase0 runs it for tier selection (tree shape is a tier signal). autoz itself never gates on user input. |
+| `local:decision-gate` | z phase0 step 5 runs it for tier selection (tree shape is a tier signal). Its §Core Rule decides what autoz takes alone and what goes to the trinity consult. autoz itself never gates on user input. |
 | `local:trinity` | Consult channel for would-be user questions + the Rule 8 review gate. Chain = trinity panel (`astra-zhuge` / `grok-elon` / `fable-zhuge`) → single-panelist fallback in that order; the tier that produced the verdict is logged in the PR body. |
-| `astra-zhuge` / `grok-elon` / `fable-zhuge` (subagents) | The panel engines, reached directly via the `Agent` tool (`subagent_type: "zworkflow:<name>"`; frontmatter `model`: astra / grok / fable). Also the ordered single-panelist fallback when the panel cannot field 3 engines — verdict logged as `trinity-fallback (<agent>)`. No LLM MCP tool exists. |
+| `astra-zhuge` / `grok-elon` / `fable-zhuge` (subagents) | The panel engines, reached directly via the `Agent` tool (`subagent_type: "zworkflow:<name>"`; frontmatter `model`: astra / grok / fable). Also the ordered single-panelist fallback when the panel cannot field 3 engines — verdict logged as `trinity-fallback (<agent>)`. |

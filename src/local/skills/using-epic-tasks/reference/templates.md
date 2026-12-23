@@ -168,13 +168,9 @@ Closes #<서브이슈 번호>
 
 각 에픽은 독립 세션에서 Case B로 처리됩니다.
 
-## 3-Person Review Consensus
+## 자문 결과 (trinity 1회)
 
-- self: <의견>
-- oracle-reviewer: <의견>
-- subagent (opus): <의견>
-
-합의: <2/3 또는 3/3 합의 요약>
+<VERDICT + 통합 MUST-FIX, 갈렸으면 갈린 축>
 
 ## 요청
 

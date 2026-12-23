@@ -5,7 +5,8 @@
  * docs/004-prompts.md §Principles. Added to the skills and the common prompt; existing rules are kept as they are.
  * - Reviews are handled by outcome: a fixed and verified finding is resolved with its commit; a declined one gets one
  *   sentence why.
- * - Round trips with automated (bot) reviewers stop after 3 per PR.
+ * - Round trips with automated (bot) reviewers stop after 3 per PR; what is left is settled in one last batch.
+ * - No finding is moved to a follow-up issue: it is fixed in the PR or declined with one sentence why.
  * - When a person's branch or PR already makes the same change, the bot's PR yields to it.
  * - A host-woken turn with nothing to check and nothing for a person to do ends without a message — a user's
  *   instruction always gets a reply.
@@ -30,15 +31,16 @@ describe('review and communication rules (#932)', () => {
 
   it('zcheck stops round trips with bot reviewers after 3 per PR; people have no cap', () => {
     expect(zcheck).toMatch(/PR당 3라운드까지/);
+    expect(zcheck).toMatch(/3라운드 뒤에 남은 P2\/P3·스타일 지적은 마지막 한 묶음으로 끝낸다/);
     expect(zcheck).toMatch(/사람의 지적은 이 상한이 없다/);
   });
 
   it('the bot cap never defers a blocking defect: a P0/P1 is still checked and fixed before READY (#932 review)', () => {
     expect(zcheck).toMatch(/P0\/P1\(정확성·보안·데이터 손실\) 또는 태그 없는 지적은 상한과 무관하게/);
-    expect(zcheck).toMatch(/결함을 후속 이슈로 미루고 READY를 내지 않는다/);
-    // Rounds survive a session change; READY says what the cap deferred (#932 review, fable).
+    expect(zcheck).toMatch(/결함을 남겨 두고 READY를 내지 않는다/);
+    // Rounds survive a session change; READY says what was declined and why (#932 review, fable).
     expect(zcheck).toMatch(/라운드는 PR 타임라인/);
-    expect(zcheck).toMatch(/미룬 봇 지적 수와 그 후속 이슈 링크/);
+    expect(zcheck).toMatch(/받지 않은 봇 지적 수와 이유/);
   });
 
   it("zwork yields to a person's branch or PR that already makes the same change", () => {
@@ -71,7 +73,7 @@ describe('review and communication rules (#932)', () => {
 
   it('the earlier rules are still there (added to, not replaced)', () => {
     expect(zcheck).toContain('fix+commit+push+reply+resolve');
-    expect(zcheck).toContain('PR당 **후속 이슈 하나**');
+    expect(zcheck).toContain('후속 이슈로 넘기지 않는다');
     expect(zcheck).toContain('0 unresolved까지 루프');
     expect(zwork).toContain('PR body MUST include `Closes #<issue>`');
     expect(common).toContain('## Task card');

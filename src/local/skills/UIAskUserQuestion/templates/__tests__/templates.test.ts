@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { UserChoice } from 'somalib/model-commands/session-types';
 import type { AskUserQuestionParams } from 'somalib/model-commands/types';
@@ -6,7 +6,7 @@ import { checkAskUserQuestionQuality, validateModelCommandRunArgs } from 'somali
 import { describe, expect, it } from 'vitest';
 
 /**
- * Defect C — 6 UIAskUserQuestion templates.
+ * Defect C — the UIAskUserQuestion caller templates.
  *
  * Each template must pass BOTH:
  *   1. Hard gate: `validateModelCommandRunArgs({ commandId, params: { payload } })`
@@ -20,12 +20,11 @@ import { describe, expect, it } from 'vitest';
  */
 
 const TEMPLATE_NAMES = [
-  'z-phase1-plan-approval',
-  'z-phase2.9-pr-approval',
+  'z-phase4-pr-approval',
   'zcheck-pr-approve',
   'ztrace-ambiguous-scenario',
   'zexplore-research-scope',
-  'decision-gate-tier-medium',
+  'decision-gate-irreversible',
 ] as const;
 
 type TemplateName = (typeof TEMPLATE_NAMES)[number];
@@ -85,8 +84,16 @@ describe('UIAskUserQuestion caller templates', () => {
     });
   }
 
-  it('exports exactly 6 templates', () => {
-    expect(TEMPLATE_NAMES).toHaveLength(6);
+  it('checks every template in the folder', () => {
+    const onDisk = readdirSync(join(__dirname, '..')).filter((file) => file.endsWith('.json'));
+    expect(onDisk.sort()).toEqual(TEMPLATE_NAMES.map((name) => `${name}.json`).sort());
+  });
+
+  // z shows the plan and goes on; it asks only about a step that cannot be undone, with the decision-gate template.
+  it('has no plan-approval template, and the decision-gate one is for a choice that cannot be undone', () => {
+    expect(TEMPLATE_NAMES.filter((name) => name.includes('plan'))).toEqual([]);
+    const raw = loadTemplate('decision-gate-irreversible') as RawTemplate & { reversible?: boolean };
+    expect(raw.reversible).toBe(false);
   });
 
   it('zcheck-pr-approve has 4 options (per zcheck/SKILL.md Step 4 spec)', () => {
@@ -97,9 +104,8 @@ describe('UIAskUserQuestion caller templates', () => {
   // #917 — every question: 1 = recommended, 2–3 = alternatives, the host's 직접 입력 last.
   it('every other template has 3 options, the recommended one first', () => {
     const threeOptionTemplates: TemplateName[] = [
-      'z-phase1-plan-approval',
-      'z-phase2.9-pr-approval',
-      'decision-gate-tier-medium',
+      'z-phase4-pr-approval',
+      'decision-gate-irreversible',
       'ztrace-ambiguous-scenario',
       'zexplore-research-scope',
     ];

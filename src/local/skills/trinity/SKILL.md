@@ -9,11 +9,11 @@ description: "Use when a code review, plan review, decision or tie-break needs t
 
 - the brief to adjudicate (required): text, a file path, or a PR/diff reference.
 - `--max-rounds N` (optional, default 5).
-- Panel: `astra-zhuge` (astra) / `grok-elon` (grok) / `fable-zhuge` (fable), dispatched directly as subagents — no LLM MCP tool. It degrades to a single panelist (`astra-zhuge` → `grok-elon` → `fable-zhuge`), never by silently skipping the gate.
+- Panel: `astra-zhuge` (astra) / `grok-elon` (grok) / `fable-zhuge` (fable), dispatched directly as subagents. It degrades to a single panelist (`astra-zhuge` → `grok-elon` → `fable-zhuge`), never by silently skipping the gate.
 
 같은 브리프를 서로 다른 엔진의 서브에이전트 3개에 병렬로 주고, **전원 합의(unanimous)** 까지 상호 반박 라운드를 돈다. 최대 라운드 도달 시 분열 보고로 종결 — dispatcher가 조용히 승자를 고르지 않는다.
 
-모든 리뷰·자문 게이트의 **primary**가 이 스킬이다. 외부 엔진(astra·grok)은 `Agent` 툴로 서브에이전트를 직접 스폰해 도달한다 — LLM MCP 툴은 존재하지 않는다 (2026-09-30 제거). 단일 엔진 호출은 이 스킬의 fallback이다 (§Fallback chain).
+모든 리뷰·자문 게이트의 **primary**가 이 스킬이다. 외부 엔진(astra·grok)은 `Agent` 툴로 서브에이전트를 직접 스폰해 도달한다. 단일 엔진 호출은 이 스킬의 fallback이다 (§Fallback chain).
 
 ## Panel (고정 로스터)
 
@@ -36,7 +36,7 @@ description: "Use when a code review, plan review, decision or tie-break needs t
 - 유저 원문은 항상 verbatim 포함 (의역 금지)
 - 코드 리뷰 브리프는 `local:oracle-reviewer`의 리뷰 가이드라인(버그 판정 기준·finding 형식)을 재사용해도 좋다 — 단 출력 계약은 아래 형식이 우선.
 
-브리프 첫머리에 **패널리스트 격리 계약**을 강제한다 (fan-out 위생 — 2026-07-15 재귀 미니-trinity 재발):
+브리프 첫머리에 **패널리스트 격리 계약**을 강제한다 (패널리스트가 다시 패널을 띄우면 한 라운드가 여러 겹으로 불어나고 누구의 판정인지 알 수 없게 된다):
 
 ```
 너는 trinity 패널리스트 1인이다. 다른 에이전트·패널·스킬을 스폰하지 마라.
@@ -115,14 +115,16 @@ Agent({ subagent_type: "zworkflow:fable-zhuge", prompt: <brief>, run_in_backgrou
 - 이 스킬의 산출은 판단/리뷰다 — 합의 결과의 실행(코드 수정·머지·배포)은 caller의 몫.
 - 강등 사유를 지어내서 fallback으로 도망가지 마라 — primary 실패의 원문 에러를 강등 경고에 포함한다.
 - 패널리스트가 서브에이전트/스킬을 스폰한 흔적이 보이면 그 응답은 무효 — 같은 라운드에서 격리 계약을 재강조해 1회 재요청.
-- 엔진 도달 경로는 서브에이전트 frontmatter `model` 하나뿐이다 — 별도 MCP·CLI 경로를 만들지 마라.
+- 엔진 도달 경로는 서브에이전트 frontmatter `model` 하나뿐이다.
 
 ## Call sites (이 체인을 쓰는 게이트)
 
 | Caller | 게이트 |
 |---|---|
 | `local:z` phase1 step 4 | 계획 리뷰 |
-| `local:zwork` step 2 | RED 테스트 커버리지 리뷰 |
+| `local:zwork` step 2 | RED 테스트 커버리지 리뷰 (xlarge 또는 에픽만) |
+| `local:zcheck` Step 2.5 | 머지 전 리뷰 (autoz 밖) |
+| `local:decision-gate` §Core Rule | 되돌릴 수 없는 결정의 자문 1회 |
 | `local:zreflect` step 5 | 자기반성 평가 |
 | `local:zexplore` Phase 4 | secondary lint |
 | `local:autoz` Rule 1(b) | SSOT-shaping 자문 (trivial-skip 유지) |

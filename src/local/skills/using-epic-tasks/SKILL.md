@@ -112,7 +112,7 @@ tier가 `tiny (~5 lines)` 또는 `small (~20 lines)`이면 **이슈 생성 생�
 
 **Flow**:
 1. **작업 시작 금지.** 에픽·이슈 하나도 만들지 않음.
-2. 3명 리뷰(self + `oracle-reviewer` + `subagent (opus)`)로 가능한 분해 구조 초안. **SSOT-TASK-TREE를 분해 제안의 출발점으로 사용** — root 아래 `ssot-task` 그룹화가 곧 에픽 후보. 새로 분해를 발명하지 말고 트리 모양을 우선.
+2. 가능한 분해 구조 초안을 만들고 `local:trinity` 자문을 한 번 받는다. **SSOT-TASK-TREE를 분해 제안의 출발점으로 사용** — root 아래 `ssot-task` 그룹화가 곧 에픽 후보. 새로 분해를 발명하지 말고 트리 모양을 우선.
 3. 유저에게 보고 — "이 요청은 에픽 N개 분량입니다. SSOT-TASK-TREE를 이렇게 쪼개는 것을 제안합니다: [에픽 목록 + 각 에픽이 커버할 ssot-task ID 집합]. 승인하시겠습니까?"
 4. 유저 승인 후 — 각 에픽을 독립 세션에서 Case B로 처리. 각 에픽 세션은 자기 `ssot-task` 부분집합만 SSOT-TASK-TREE의 view로 받는다.
 

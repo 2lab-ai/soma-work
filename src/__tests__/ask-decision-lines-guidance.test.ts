@@ -5,7 +5,8 @@
  *
  *   G1 the UIAskUserQuestion skill names the four fields and says most questions need none — only when the answer
  *      blocks work or the choice cannot be undone (with its reason).
- *   G2 a template that blocks a merge carries the fields and still passes both gates; the rest stay without.
+ *   G2 a template that blocks a merge or asks about a choice that cannot be undone carries the fields and still passes
+ *      both gates; the rest stay without.
  *   G3 the spec (12-ui-ask-user-question.md) lists the fields, the order and the Slack/dashboard rendering.
  */
 
@@ -52,11 +53,12 @@ describe('G1 — the skill teaches when to use decision lines', () => {
   });
 });
 
-describe('G2 — templates: fields only where the answer blocks work', () => {
+describe('G2 — templates: fields only where the answer blocks work or cannot be undone', () => {
   it.each([
-    'z-phase2.9-pr-approval',
+    'z-phase4-pr-approval',
     'zcheck-pr-approve',
-  ])('%s blocks a merge: carries the lines and passes both gates', (name) => {
+    'decision-gate-irreversible',
+  ])('%s blocks work or cannot be undone: carries the lines and passes both gates', (name) => {
     const { $schema: _s, _comment: _c, ...payload } = template(name);
     expect(typeof payload.blockedWork).toBe('string');
     expect(typeof payload.reversible).toBe('boolean');
@@ -65,12 +67,7 @@ describe('G2 — templates: fields only where the answer blocks work', () => {
     expect(checkAskUserQuestionQuality(r.request.params as any)).toEqual([]);
   });
 
-  it.each([
-    'z-phase1-plan-approval',
-    'ztrace-ambiguous-scenario',
-    'zexplore-research-scope',
-    'decision-gate-tier-medium',
-  ])('%s leaves them out', (name) => {
+  it.each(['ztrace-ambiguous-scenario', 'zexplore-research-scope'])('%s leaves them out', (name) => {
     const t = template(name);
     for (const f of ['blockedWork', 'stakes', 'reversible', 'reversibleWhy']) expect(f in t).toBe(false);
   });

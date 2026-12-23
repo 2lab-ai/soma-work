@@ -15,7 +15,7 @@ import { describe, expect, it } from 'vitest';
  *        example, not a fixed list), using-zwriting structure engine + html visualization,
  *        two HTML artifacts (problem analysis / final ES report + QA list).
  *  - T1/T3: logical holes fixed across the referenced skill tree —
- *        decision-gate small..medium gap, zwork dispatch-before-RED
+ *        decision-gate decides by what can be undone, zwork dispatch-before-RED
  *        ordering, z self-flagellation string, typos.
  */
 
@@ -64,12 +64,13 @@ describe('T4 — autoz Analysis step', () => {
 });
 
 describe('T1/T3 — logical holes removed across the z-family tree', () => {
-  it('decision-gate has no undefined band between small and medium', () => {
+  it('decision-gate leaves no decision undefined: what cannot be undone is asked, the rest is decided alone', () => {
     const md = read('decision-gate');
-    // The autonomous branch must cover everything below medium (tiny AND small),
-    // not "< small" which leaves 20–50 lines undefined.
-    expect(md).toMatch(/switching_cost\s*<\s*medium/);
-    expect(md).not.toMatch(/if\s+switching_cost\s*<\s*small/);
+    // The line count sizes the work. It never decides who decides, so no band of lines can fall between two rules.
+    expect(md).toMatch(/Ask the user only when the decision cannot be undone cheaply/);
+    expect(md).toMatch(/Everything else is decided, done and written down/);
+    expect(md).toMatch(/Size never decides\s+who decides/);
+    expect(md).not.toMatch(/switching_cost\s*(<|>=)/);
   });
 
   it('z controller contains no self-flagellation string', () => {
@@ -92,20 +93,23 @@ describe('T1/T3 — logical holes removed across the z-family tree', () => {
     expect(read('using-ssot')).not.toMatch(/psuedo/);
   });
 
-  it('P2/P3 review findings go to one follow-up issue and never hold the merge', () => {
-    // User decision 2026-10-16: required review passed + 0 P0/P1 → P2/P3 move to a
-    // follow-up issue and the PR merges (autoz looped ~12 commits on P2/P3 re-reviews).
+  it('P2/P3 review findings are fixed in the same PR or declined with a reason, and the loop still ends', () => {
+    // No follow-up issue. One batch settles them, and P2/P3 of the run after that batch are declined with a reason, so
+    // autoz does not loop on P2/P3 re-reviews. Only P0/P1 (or untagged) findings block.
     const zcheck = read('zcheck');
-    expect(zcheck).toMatch(/P2\/P3/);
-    expect(zcheck).toMatch(/후속 이슈/);
-    expect(zcheck).toMatch(/코드를 고치지 않는다/);
-    expect(zcheck).toMatch(/후속 이슈 하나/);
-    expect(zcheck).toMatch(/Step 1 재시작을 일으키지 않는다/);
+    expect(zcheck).toMatch(/P2\/P3 태그[^\n]*이 PR에서 고치거나, 받지 않으면 이유 한 문장/);
+    expect(zcheck).toMatch(/후속 이슈로 넘기지 않는다/);
+    expect(zcheck).not.toMatch(/후속 이슈 하나/);
+    expect(zcheck).toMatch(/한 묶음으로 모아 한 번에 push한다/);
     const autoz = read('autoz');
     expect(autoz).toMatch(/P0\/P1[^\n]*blocking/i);
     expect(autoz).not.toMatch(/\*\*Findings are blocking\.\*\*/);
     expect(autoz).toMatch(/P2\/P3 are not, even when listed as MUST-FIX/);
     expect(autoz).toMatch(/P0\/P1 \(or untagged\) MUST-FIX/);
+    expect(autoz).toMatch(/P2\/P3 findings are settled in this PR too, in one batch/);
+    expect(autoz).toMatch(/the diff that merges must be the diff the gate reviewed/);
+    expect(autoz).toMatch(/P2\/P3 findings of that run are declined with a reason, not fixed, so the loop ends/);
+    expect(autoz).not.toMatch(/the PR's one follow-up issue|go to the follow-up issue/);
   });
 });
 
@@ -134,6 +138,10 @@ describe('T5 — gpt-5.6-sol review findings folded in', () => {
     const md = read('decision-gate');
     expect(md).not.toMatch(/switching cost < small/);
     expect(md).not.toMatch(/switching_cost\s*<\s*small/);
+    // The question skill pointed at the same bands: it passes a decision through the Core Rule instead.
+    const ask = read('UIAskUserQuestion');
+    expect(ask).toMatch(/`decision-gate` §Core Rule/);
+    expect(ask).not.toMatch(/tier\s*(<|>=)|switching cost\s*(\*\*)?\s*(<|>=)/i);
   });
 
   it('skill tree includes the transitive dependencies (r1 finding 4 + r2 finding 4)', () => {
@@ -142,7 +150,6 @@ describe('T5 — gpt-5.6-sol review findings folded in', () => {
       'stv:debug',
       'stv:new-task',
       'stv:verify',
-      'superpowers:dispatching-parallel-agents',
       'local:review-pr',
       'local:UIAskUserQuestion',
       'local:using-zwriting',
@@ -151,6 +158,8 @@ describe('T5 — gpt-5.6-sol review findings folded in', () => {
     ]) {
       expect(md, `skill tree must include ${dep}`).toContain(dep);
     }
+    // Parallel dispatch is a rule of z itself, not another plugin's skill.
+    expect(md).not.toMatch(/superpowers:/);
   });
 
   it('pipeline mode + analysis carriage exist in the canonical handoff contract (r2 findings 1–2)', () => {

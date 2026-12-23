@@ -1,6 +1,6 @@
 ---
 name: simplify
-description: "Use when reviewing a diff or PR before approval for over-engineering, or when the user asks what can be cut or complains about bloat, boilerplate or unneeded dependencies. Triggers: 'simplify', '단순화', '간소화', 'is this over-engineered', 'what can we delete', 'yagni'. Not for prose, translation or summaries."
+description: "Use when zcheck or review-pr calls it on a diff, or when the user names it. Triggers: 'simplify', '단순화', '간소화'. Not for a general code review (review-pr), prose, translation or summaries."
 argument-hint: "[review|fix|stance]"
 license: MIT
 ---
