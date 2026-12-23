@@ -33,7 +33,7 @@
 ## Summary
 
 ```
-<zworkflow:calldiff 리포트 — `npx calldiff@0.5.0 diff origin/<base> HEAD` 출력 그대로.
+<zworkflow:calldiff 리포트 — `from-base.sh --base <base> HEAD` 출력 그대로.
  콜플로우가 안 움직였으면 `No callstack changes between ... and ...` 한 줄.
  도구가 못 돌았으면 `calldiff unavailable: <reason>` (PR 생성을 막지 않는다).
  소스 파일이 없는 PR이면 `Call-flow report N/A — no source files in this PR.`>
