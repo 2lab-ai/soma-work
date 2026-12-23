@@ -194,8 +194,7 @@ describe('zworkflow:html — a report is laid out by using-human-readable; html 
   const step0 = md.slice(md.indexOf('### 0. '), md.indexOf('### 1. '));
 
   it('decides that before it picks a template, and skips the template, the design steps and the motion layer', () => {
-    expect(md.indexOf('### 0. ')).toBeGreaterThan(-1);
-    expect(md.indexOf('### 0. ')).toBeLessThan(md.indexOf('### 1. '));
+    expect(md).toMatch(/### 0\. [\s\S]*### 1\. /);
     expect(step0).toContain('skills/using-human-readable/SKILL.md');
     expect(step0).toContain('**Skip Steps 1–3.5 and 3.7:**');
     expect(existsSync(resolve(SKILL_ROOT, '..', 'using-human-readable', 'SKILL.md'))).toBe(true);

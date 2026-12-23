@@ -470,6 +470,9 @@ describe('scripts/service.sh — launchd domain fallback (headless host, no Aqua
     // …through to a service launchd manages again, in the same domain.
     expect(result.status).toBe(0);
     expect(result.stdout).toMatch(/Reinstall completed!/);
+    // The plist every deploy writes. Without this key launchd runs the daemon at
+    // priority 20, below terminal builds (31), and a busy host starves it.
+    expect(readFileSync(plistPath(), 'utf8')).toMatch(/<key>ProcessType<\/key>\s*<string>Interactive<\/string>/);
   }, 60_000);
 
   it('uninstall boots the label out of every domain before removing the plist', () => {

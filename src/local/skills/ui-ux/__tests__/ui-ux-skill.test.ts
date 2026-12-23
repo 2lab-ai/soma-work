@@ -31,11 +31,9 @@ describe('ui-ux: which design applies', () => {
   const order = md.slice(md.indexOf('### Which design applies'), md.indexOf('### Adding a new reference'));
 
   it('the user first, then what the product already uses, the default reference last', () => {
-    const at = ['**What the user said**', '**What the product already uses.**', '**The default reference**'].map((s) =>
-      order.indexOf(s),
+    expect(order).toMatch(
+      /\*\*What the user said\*\*[\s\S]*\*\*What the product already uses\.\*\*[\s\S]*\*\*The default reference\*\*/,
     );
-    for (const i of at) expect(i).toBeGreaterThan(-1);
-    expect([...at].sort((a, b) => a - b)).toEqual(at);
   });
 
   it('nothing else in the file applies the default to every request without a named reference', () => {

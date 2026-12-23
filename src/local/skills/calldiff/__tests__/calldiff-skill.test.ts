@@ -190,7 +190,7 @@ describe('the completion summary finds its base', () => {
     (name, flags) => {
       const dir = join(root, String(name).replace(/\W+/g, '-'));
       git(root, 'clone', '-q', ...(flags as string[]), '--branch', 'feat', `file://${up}`, dir);
-      const r = spawnSync('bash', ['-c', block()], { cwd: dir, env, encoding: 'utf8' });
+      const r = spawnSync('bash', ['-c', block()], { cwd: dir, env, encoding: 'utf8', timeout: 30_000 });
       expect(r.status, r.stderr).toBe(0);
       expect(r.stdout.trim()).toMatch(new RegExp(`^calldiff@\\d+\\.\\d+\\.\\d+ diff ${fork}$`));
     },
@@ -201,7 +201,7 @@ describe('the completion summary finds its base', () => {
     const dir = join(root, 'no-base');
     git(root, 'clone', '-q', '--branch', 'feat', `file://${up}`, dir);
     git(dir, 'remote', 'remove', 'origin');
-    const r = spawnSync('bash', ['-c', block()], { cwd: dir, env, encoding: 'utf8' });
+    const r = spawnSync('bash', ['-c', block()], { cwd: dir, env, encoding: 'utf8', timeout: 30_000 });
     expect(r.status).not.toBe(0);
     expect(r.stdout.trim()).toBe('');
   }, 60_000);
