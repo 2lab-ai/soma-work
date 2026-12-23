@@ -2,6 +2,8 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { WORK_KEYS_MAX } from 'somalib/work-queue/keys';
+import { RUN_ISSUES_MAX } from 'somalib/work-queue/run';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 /**
@@ -25,6 +27,16 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 const SKILLS_DIR = resolve(__dirname, '..', '..');
 const read = (skill: string) => readFileSync(resolve(SKILLS_DIR, skill, 'SKILL.md'), 'utf8');
+
+/** The most characters the dev-tools `gh` tool returns per stream, read from the server's own source. */
+const DEV_TOOLS_GH_MAX_CHARS = Number(
+  readFileSync(
+    resolve(SKILLS_DIR, '..', '..', '..', 'packages', 'mcp-servers', 'dev-tools', 'dev-tools-mcp-server.ts'),
+    'utf8',
+  )
+    .match(/DEV_TOOLS_GH_MAX_CHARS = ([\d_]+);/)?.[1]
+    .replace(/_/g, ''),
+);
 
 const GITHUB_READ = '["api", "-X", "GET", "<path>", "-f", "<key>=<value>", "--jq", "<filter>"]';
 
@@ -77,6 +89,10 @@ describe('post-deploy QA skills read GitHub with gh (the broker is gone, #1214; 
       expect(section).toContain('never after a `?` in the path, so a value may hold a `/`');
       expect(section).toContain('Never percent-encode anything');
       expect(section).toContain('each one shell word (quote the filter in single quotes)');
+      // The cap is the tool's own number, so a read is planned to fit it.
+      expect(section).toContain(
+        `\`mcp__dev-tools__gh\` cuts each of stdout and stderr at ${DEV_TOOLS_GH_MAX_CHARS.toLocaleString('en-US')} characters`,
+      );
       expect(section).toContain('An answer is a command that exits 0');
       expect(section).toContain('`missing: github`');
       expect(section).toContain('`"-f", "per_page=100", "-f", "page=<N>"`');
@@ -363,7 +379,7 @@ describe('deploy-qa precondition gate (step 5.5)', () => {
   });
 
   it('plans every target key with qa-issue --plan and merges one run gate', () => {
-    expect(gate).toMatch(/`\$local:qa-issue <KEY> qa=max env=<profile skill> --plan[^`]*`/);
+    expect(gate).toMatch(/`\$zworkflow:qa-issue <KEY> qa=max env=<profile skill> --plan[^`]*`/);
     expect(gate).toContain('`<lockDir>/gates/<owner/repo with / → ->-<after7>-<startTime>.json`');
     expect(gate).toContain('gate.mjs" merge');
     expect(gate).toContain('one question for the whole run');
@@ -382,7 +398,7 @@ describe('deploy-qa precondition gate (step 5.5)', () => {
     expect(gate).toContain('gate.mjs" decide');
     expect(gate).toContain('--carry');
     expect(md).toMatch(
-      /`\$local:qa-issue <KEY> qa=max env=<profile skill> transition=done mergeShas=[^`]*decisions=<gate file>[^`]*`/,
+      /`\$zworkflow:qa-issue <KEY> qa=max env=<profile skill> transition=done mergeShas=[^`]*decisions=<gate file>[^`]*`/,
     );
   });
 
@@ -474,7 +490,7 @@ describe('deploy-qa $autoz waiver (waive=autoz)', () => {
 
   it('leaves the ask path without the waiver exactly as it was', () => {
     expect(gate).toContain(
-      "Then release the lock only if it is mine, then ask the requester with the session's question tool (`local:UIAskUserQuestion`, one choice group: per key provide it / proceed without it / skip the key). End `deployed, QA incomplete: waiting for precondition confirmation`, with the reference line plus `decisions=<G>`.",
+      "Then release the lock only if it is mine, then ask the requester with the session's question tool (`zworkflow:UIAskUserQuestion`, one choice group: per key provide it / proceed without it / skip the key). End `deployed, QA incomplete: waiting for precondition confirmation`, with the reference line plus `decisions=<G>`.",
     );
     expect(args).toContain('A reply from anyone other than the requester is not an answer.');
   });
@@ -833,6 +849,16 @@ describe('deploy-qa lines up in the work queue', () => {
     expect(queue).toMatch(/host wakes this thread/);
   });
 
+  it('takes at most as many keys as one queue entry holds; the rest stay queued for the next automatic run', () => {
+    expect(RUN_ISSUES_MAX).toBe(WORK_KEYS_MAX);
+    expect(queue).toContain(`at most ${WORK_KEYS_MAX} keys`);
+    expect(queue).toContain('`TOO_MANY_KEYS`');
+    expect(queue).toContain('`TOO_MANY_ISSUES`');
+    expect(queue).toMatch(/oldest first[\s\S]*not recorded[\s\S]*\*\*Queued for the next automatic run\*\*/);
+    // A host without the queue has no such limit.
+    expect(queue).toMatch(/`QUEUE_UNAVAILABLE`[^\n]*every admitted target key/);
+  });
+
   it('running: takes the lock; every exit ends the entry with queue_done', () => {
     expect(queue).toContain('queue_done');
     expect(queue).toMatch(/every exit path/);
@@ -962,7 +988,7 @@ describe('deploy-qa runs a ledger-based QA lane', () => {
 
   it('profile: ledger and autoLimit are optional with defaults; report.mention names the human QA group', () => {
     expect(profile).toContain(
-      "- Optional, with defaults (never a `missing:` answer): `ledger` — the ledger file's absolute path (default `<lockDir>/ledger.json`); `autoLimit` — the most keys one run admits for automatic QA (default: no limit).",
+      "- Optional, with defaults (never a `missing:` answer): `ledger` — the ledger file's absolute path (default `<lockDir>/ledger.json`); `autoLimit` — the most keys one run admits for automatic QA (default: no limit; where the host keeps a work queue, one run still takes at most 50, see Work queue).",
     );
     expect(profile).toContain('`mention` (the human QA group the Manual QA list mentions');
     const pre = md.slice(md.indexOf('## Preflight'), md.indexOf('## Reduced mode'));
@@ -999,7 +1025,7 @@ describe('deploy-qa runs a ledger-based QA lane', () => {
   it('records every attempted key, and only those: an unattempted key stays an automatic target', () => {
     expect(outcomes).toContain('- **In the ledger** (step 7 `ledger record`, for every key this run attempted');
     expect(outcomes).toContain(
-      'A key no run attempted (open PR, in QA in another run, `PR list incomplete`, lock busy, queued, past `autoLimit`, or `not-run` waiting for precondition confirmation with `ask=true`) is not recorded: it stays an automatic target for the next run.',
+      'A key no run attempted (open PR, in QA in another run, `PR list incomplete`, lock busy, queued, past `autoLimit` or the 50 keys of one queue entry, or `not-run` waiting for precondition confirmation with `ask=true`) is not recorded: it stays an automatic target for the next run.',
     );
     expect(step7).toContain("**Ledger record.** As soon as a key's outcome is known, `ledger record` it");
     expect(step7).toContain('so a run cut short keeps what it finished');

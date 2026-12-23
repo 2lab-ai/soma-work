@@ -1,6 +1,17 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { execFileSync, spawnSync } from 'node:child_process';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 /**
  * RED contract for the calldiff skill.
@@ -38,7 +49,7 @@ function parseFrontmatter(md: string): Record<string, string> {
   return out;
 }
 
-describe('local:calldiff skill — contract (T1)', () => {
+describe('zworkflow:calldiff skill — contract (T1)', () => {
   it('SKILL.md exists', () => {
     expect(existsSync(SKILL_MD)).toBe(true);
   });
@@ -128,6 +139,77 @@ describe('local:calldiff skill — contract (T1)', () => {
   });
 });
 
+/**
+ * The completion-summary block, run as written (only `npx` and `gh` are stubs): in a clone that holds one branch at
+ * depth 1 the base came out empty, so nothing or the wrong tree was compared.
+ */
+describe('the completion summary finds its base', () => {
+  const root = mkdtempSync(join(tmpdir(), 'calldiff-base-'));
+  const env = {
+    ...process.env,
+    PATH: `${join(root, 'bin')}:${process.env.PATH}`,
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_AUTHOR_NAME: 't',
+    GIT_AUTHOR_EMAIL: 't@example.com',
+    GIT_COMMITTER_NAME: 't',
+    GIT_COMMITTER_EMAIL: 't@example.com',
+  };
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, env, encoding: 'utf8' }).trim();
+  const up = join(root, 'up');
+  let fork = '';
+
+  beforeAll(() => {
+    mkdirSync(join(root, 'bin'));
+    writeFileSync(join(root, 'bin', 'npx'), '#!/bin/sh\necho "$@"\n');
+    writeFileSync(join(root, 'bin', 'gh'), '#!/bin/sh\nexit 1\n');
+    for (const f of ['npx', 'gh']) chmodSync(join(root, 'bin', f), 0o755);
+    mkdirSync(up);
+    git(up, 'init', '-q', '-b', 'develop');
+    git(up, 'commit', '-q', '--allow-empty', '-m', 'one');
+    fork = git(up, 'rev-parse', 'HEAD');
+    git(up, 'switch', '-q', '-c', 'feat');
+    git(up, 'commit', '-q', '--allow-empty', '-m', 'feat');
+    git(up, 'switch', '-q', 'develop');
+    git(up, 'commit', '-q', '--allow-empty', '-m', 'someone else, later');
+  }, 60_000);
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+  const block = () => {
+    const text = readFileSync(SKILL_MD, 'utf8');
+    const start = text.indexOf('\n', text.indexOf('# branch base vs current work'));
+    return text.slice(start, text.indexOf('# two explicit refs'));
+  };
+
+  it.each([
+    ['one branch at depth 1', ['--depth', '1']],
+    ['a full clone', []],
+  ])(
+    '%s: compares from the fork point with the remote default branch, not `main`',
+    (name, flags) => {
+      const dir = join(root, String(name).replace(/\W+/g, '-'));
+      git(root, 'clone', '-q', ...(flags as string[]), '--branch', 'feat', `file://${up}`, dir);
+      const r = spawnSync('bash', ['-c', block()], { cwd: dir, env, encoding: 'utf8' });
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.stdout.trim()).toMatch(new RegExp(`^calldiff@\\d+\\.\\d+\\.\\d+ diff ${fork}$`));
+    },
+    60_000,
+  );
+
+  it('a base that is not on the remote compares nothing', () => {
+    const dir = join(root, 'no-base');
+    git(root, 'clone', '-q', '--branch', 'feat', `file://${up}`, dir);
+    git(dir, 'remote', 'remove', 'origin');
+    const r = spawnSync('bash', ['-c', block()], { cwd: dir, env, encoding: 'utf8' });
+    expect(r.status).not.toBe(0);
+    expect(r.stdout.trim()).toBe('');
+  }, 60_000);
+
+  it('braces every variable that stands before a colon: zsh reads `$BASE:r…` as a modifier', () => {
+    const sh = [...readFileSync(SKILL_MD, 'utf8').matchAll(/```sh\n([\s\S]*?)```/g)].map((m) => m[1]).join('\n');
+    expect(sh).not.toMatch(/\$[A-Za-z_]+:/);
+  });
+});
+
 describe('default prompt wires calldiff into task completion (T2)', () => {
   it('default.prompt instructs summarizing code changes with the calldiff skill when work completes', () => {
     const prompt = readFileSync(DEFAULT_PROMPT, 'utf8');
@@ -138,9 +220,9 @@ describe('default prompt wires calldiff into task completion (T2)', () => {
     expect(lower).toMatch(/summar|요약/);
   });
 
-  it('the completion rule names the skill in invocable form (local:calldiff)', () => {
+  it('the completion rule names the skill in invocable form (zworkflow:calldiff)', () => {
     const prompt = readFileSync(DEFAULT_PROMPT, 'utf8');
-    expect(prompt).toMatch(/local:calldiff/);
+    expect(prompt).toMatch(/zworkflow:calldiff/);
   });
 
   it('the rule is scoped to turns that actually modified source, not every "coding task"', () => {
@@ -205,7 +287,7 @@ describe('default prompt requires a calldiff report at the top of every PR body 
   it('states the obligation and delegates mechanics to the skill — one source of truth', () => {
     const section = prCreationSection();
     // default.prompt is loaded in EVERY session, so it carries the obligation only.
-    expect(section).toMatch(/local:calldiff/);
+    expect(section).toMatch(/zworkflow:calldiff/);
     expect(section, 'default.prompt must not restate the pinned command — that lives in SKILL.md').not.toMatch(
       /npx calldiff@\d+\.\d+\.\d+/,
     );
@@ -278,7 +360,7 @@ describe('default prompt requires a calldiff report at the top of every PR body 
 /**
  * T5 — the "항상" (always) guarantee only holds if EVERY PR-creating surface in
  * this repo carries the rule. default.prompt is one surface among several: the
- * z/autoz pipeline creates PRs through `local:zwork`, and `local:using-epic-tasks`
+ * z/autoz pipeline creates PRs through `zworkflow:zwork`, and `zworkflow:using-epic-tasks`
  * ships PR body templates that own the `## Summary` slot. A more specific skill
  * contract beats the default prompt, so an un-updated surface is a real hole.
  */

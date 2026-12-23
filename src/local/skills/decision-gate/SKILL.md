@@ -3,161 +3,145 @@ name: decision-gate
 description: "Use when a decision has to be made and it is unclear whether to decide alone, ask the user, or stop and split the work. Also when an implementation request must be sized before using-epic-tasks. Triggers: 'decision-gate', '판단 게이트'."
 ---
 
-# Decision Gate — Autonomous Judgment vs User Question Discriminator
+# Decision Gate — decide alone, or ask
 
-## Core Principle
+Two questions, answered separately: **who decides** (§Core Rule) and **how big is the work** (§Sizing). Size never decides
+who decides: a wide refactor on a branch is undone with one revert, while a one-line change to a retention setting can
+lose data for good.
 
-**Maximize autonomous judgment. Only ask about things that are hard to reverse later.**
+## Core Rule
 
-For every technical decision, estimate "How many lines would I need to change to reverse this later?" (switching cost), then act according to that tier.
+Ask the user only when the decision cannot be undone cheaply:
 
-## Switching Cost Tiers
+- it deletes, rewrites or changes the meaning of stored data that is already in use;
+- it spends or moves money;
+- it changes permissions, security or secrets;
+- people outside will see or rely on it once it is out: a message sent, a public release or production deploy, a published
+  API or wire contract that others already use.
 
-| Tier   | Lines  | Examples                              |
-|--------|--------|---------------------------------------|
-| tiny   | ~5     | Config values, constants, string literals |
-| small  | ~20    | Single function, single file, local refactor |
-| medium | ~50    | Multiple files, interface changes      |
-| large  | ~100   | Cross-cutting concerns, schema migrations |
-| xlarge | ~500   | Architecture transitions, framework replacements |
-| xxlarge | ~1000+ | Multi-epic programs, entire subsystem rewrites — MUST decompose before proceeding |
+Also ask when the user's intent itself is unclear and neither the request, the code nor the earlier conversation settles
+it. That is a question about what they want, not a request for permission.
 
-## SSOT-TASK-TREE shape as a tier signal
+Everything else is decided, done and written down: names, file layout, styling, error text, internal interfaces, library
+choice, a schema on a branch that nobody runs yet.
 
-When line-count estimation is hard, the **shape** of the SSOT-TASK-TREE produced by `local:using-ssot` Hook 1 is a leading indicator. The tier panel above does not stand alone — combine line-count guess with these shape signals.
+A step the user already named in the instruction is decided. Do it; do not ask for it a second time. This does not replace
+an approval another skill asks for by name, such as the merge approval in `zworkflow:z` phase4 or a deploy confirmation.
+
+When no user is available (an unattended run such as `zworkflow:autoz`), an irreversible decision goes to the `zworkflow:trinity`
+consult. It is never silently taken.
+
+## Decision Algorithm
+
+```
+for each decision:
+  1. Is it on the Core Rule list?
+       yes, a user is available → one `zworkflow:trinity` consult on the options, then ask with UIAskUserQuestion
+                                  (template ../UIAskUserQuestion/templates/decision-gate-irreversible.json)
+       yes, no user available   → the `zworkflow:trinity` consult decides; log verdict and tier
+  2. Is the intent unclear after reading the request, the code and the conversation?
+       yes, a user is available → ask with UIAskUserQuestion: the readings you found are the choices.
+                                  No consult: a panel cannot know what the user wants
+       yes, no user available   → the `zworkflow:trinity` consult picks the reading; log it as an assumption
+  3. Otherwise → decide alone, do it, write the decision log below
+```
+
+The consult is one `zworkflow:trinity` run (its own fallback order applies). Do not add another reviewer or a vote on top of
+it: the panel already is three engines.
+
+### Decision log (decided alone)
+
+Put it where the work is recorded: the PR body, the issue, or the report.
+
+```markdown
+### Auto-Decision: [Title]
+- **Decision**: [Chosen option]
+- **Undo**: [How it is undone — revert the commit, rename, drop the branch]
+- **Rationale**: [Why this direction, 1-2 lines]
+```
+
+### Question (asked of the user)
+
+1. **`[tier ~N lines]` prefix** — the size of the change behind the choice; the host's question check expects it
+2. **Current state** — include code snippets
+3. **Why it cannot be undone** — what is lost, who sees it, what it costs. For an unclear intent: which readings are open
+   and what each would produce
+4. **Specific actions for each option** — which files, what changes, workload
+5. **Trade-offs** — pros, cons, risks
+6. **Consult result** — the panel's verdict and recommendation (irreversible decisions only)
+
+```
+"[small ~20 lines] Shorten log retention from 90 to 30 days — older rows are deleted for good"
+"[large ~100 lines] Rename a field in the public API — existing clients break without a second version"
+```
+
+## Sizing
+
+Estimate how many lines the work changes. Size decides two things: how the work is split, and how much review it gets.
+The estimate is made before the code, so `zworkflow:zcheck` sizes the finished diff again. That second size sets the review
+only; the split stays. For the review, an unknown size counts as xlarge.
+
+| Tier   | Lines  | Examples                              | Split (`using-epic-tasks`) | Review |
+|--------|--------|---------------------------------------|---|---|
+| tiny   | ~5     | Config values, constants, string literals | Case A | RED→GREEN, then one review before merge |
+| small  | ~20    | Single function, single file, local refactor | Case A | same |
+| medium | ~50    | Multiple files, interface changes      | Case A | same |
+| large  | ~100   | Cross-cutting concerns, schema migrations | Case A | same |
+| xlarge | ~500   | Architecture transitions, framework replacements | Case B | adds the plan review (`zworkflow:z` phase1), the RED-coverage consult, the per-task reviewers, `stv:verify` and `zworkflow:review-pr` (`zworkflow:zwork`) |
+| xxlarge | ~1000+ | Multi-epic programs, entire subsystem rewrites | Case C: stop and split first | — |
+
+Work inside an epic gets the xlarge review whatever the size of the single sub-issue, because the parts have to fit.
+
+### Stop and split (xxlarge)
+
+- Do not start it as a single work unit: one session cannot design it with a consistent context.
+- Propose a decomposition into N epics (each ≤ xlarge) from the SSOT-TASK-TREE, and have `zworkflow:trinity` review it once.
+- Ask the user to approve the decomposition: which epics exist, and in what order, is their call.
+- On approval, hand each epic to `using-epic-tasks` Case B in its own session.
+- Create no epic, issue or PR before the approval.
+
+### SSOT-TASK-TREE shape as a tier signal
+
+When line-count estimation is hard, the **shape** of the SSOT-TASK-TREE produced by `zworkflow:using-ssot` Hook 1 is a leading indicator. The tier table above does not stand alone — combine the line-count guess with these shape signals.
 
 | Shape signal | Interpretation |
 |---|---|
 | `ssot-task` count ≤ 2, depth ≤ 1, no cross-task dependency | tiny / small candidate. |
 | `ssot-task` count 3–4, depth ≤ 2, ≤ 1 cross-task dependency | medium candidate. |
 | `ssot-task` count 5–7, depth ≤ 2, multiple cross-task dependencies | large / xlarge — strong signal for Case B (epic + sub-issues). |
-| `ssot-task` count ≥ 8 **OR** depth ≥ 3 **OR** an `ssot-task` has > 2 incoming dependencies | xxlarge / Case C — HALT and decompose. The tree is the proposed decomposition. |
+| `ssot-task` count ≥ 8 **OR** depth ≥ 3 **OR** an `ssot-task` has > 2 incoming dependencies | xxlarge / Case C — stop and split. The tree is the proposed decomposition. |
 | Any `ssot-task` cannot be traced to a single SSOT excerpt | The decomposition is wrong, not the tier — return to Hook 1 and re-decompose before judging tier. |
 
 Use these signals in addition to (not instead of) the line-count heuristic. If line-count says `medium` but tree shape says `xlarge`, default up — large/xlarge work pretending to be medium is the more expensive mistake.
 
-## Decision Algorithm
+## Who Decides, by Category
 
-```
-for each decision:
-  1. Estimate switching_cost = how many lines to change if reversing this decision later?
-
-  2. if switching_cost >= xxlarge (~1000+ lines):
-       → HALT — do not attempt as a single work unit
-       → 3-person review proposes decomposition into N epics (each ≤ xlarge)
-       → Ask user for decomposition approval
-       → On approval: hand each epic to using-epic-tasks Case B in independent sessions
-       → Do NOT create any epic/issue/PR before user approval
-
-  3. elif switching_cost >= medium (~50 lines):
-       → Ask the user
-       → Present 3-person review results + recommendation together
-       → [tier ~N lines] notation required in the question
-       → Use UIAskUserQuestion Skill with template
-         [`../UIAskUserQuestion/templates/decision-gate-tier-medium.json`](../UIAskUserQuestion/templates/decision-gate-tier-medium.json)
-         — `{decision_summary}` / `{impact_scope}` / `{rollback_cost}` placeholders
-         already pass the 6-rule soft gate. `local:zwork` delegates here when
-         retries exceed 3; it must not own its own UIAskUserQuestion template.
-
-  4. else — switching_cost < medium (tiny ~5 / small ~20 lines):
-       → Autonomous judgment
-       → 3-person review majority vote (you + oracle-reviewer + subagent (opus))
-       → Proceed in the direction agreed upon by 2/3 or more
-       → Do not ask the user
-```
-
-Branches are evaluated top-down; the bands are exhaustive — every decision lands in exactly one branch (the old `< small` / `>= medium` split left 20–50 lines undefined and made the xxlarge branch unreachable).
-
-## 3-Person Majority Review (MANDATORY)
-
-**Every decision (whether autonomous or a question) must be reviewed by 3 people:**
-
-| Reviewer | Role |
-|----------|------|
-| Yourself | 1 vote — Judgment based on codebase context |
-| `oracle-reviewer` Skill | 1 vote — Review from architecture/pattern perspective (trinity chain: astra-zhuge / grok-elon / fable-zhuge) |
-| `subagent (opus)` | 1 vote — Independent review from an Opus subagent (tiebreaker / alternative perspective) |
-
-**Making decisions or asking questions without review is prohibited.**
-
-### Autonomous Judgment (switching cost < medium)
-
-Proceed immediately in the direction agreed upon by 2 or more out of 3. Leave a decision log:
-
-```markdown
-### Auto-Decision: [Title]
-- **Decision**: [Chosen option]
-- **switching cost**: [tier] (~N lines)
-- **Votes**: Self ✅ / oracle-reviewer ✅ / subagent (opus) ❌ (2/3)
-- **Rationale**: [Why this direction, 1-2 lines]
-```
-
-### User Question (switching cost >= medium)
-
-Include the 3-person review results in the question:
-
-```markdown
-▸ 🤖 Review Consensus (2/3 recommend Option A):
-  - Self: Option A — [reason]
-  - oracle-reviewer: Option A — [reason]
-  - subagent (opus): Option B — [reason]
-```
-
-## Required Elements When Asking the User
-
-1. **`[tier ~N lines]` prefix** — Immediately convey the weight of the decision
-2. **Current state** — Include code snippets
-3. **Problem/reason** — Actual impact (performance? stability? data loss?)
-4. **Specific actions for each option** — Which files, what changes, workload
-5. **Trade-offs** — Pros, cons, risks
-6. **Review consensus** — 3-person vote results + recommendation
-
-```
-"[medium ~50 lines] P1-1: DbUpdateException filter — modify catch pattern in 4 files"
-"[large ~100 lines] Introduce cache layer — Redis vs In-memory"
-"[xlarge ~500 lines] Auth architecture transition — JWT vs Session"
-```
-
-## Reference Table: Default Tier by Category
-
-### Autonomous Judgment Area (switching cost < medium)
-
-| Category | Tier | Why |
-|----------|------|-----|
-| Variable/function names | tiny | Instantly changeable with refactoring tools |
-| File location/structure | small | Easily reorganized |
-| UI styling | tiny | Cosmetic, instantly changeable |
-| Error message text | tiny | String literals |
-| Config values | tiny | Environment variables/config files |
-| Implementation approach within a single function | small | Local refactor |
-
-### User Question Area (switching cost >= medium)
-
-| Category | Tier | Example |
-|----------|------|---------|
-| Data model/schema | large~xlarge | SQL vs NoSQL, table design |
-| Architecture patterns | large~xlarge | Microservices vs monolith |
-| Major library selection | medium~large | ORM A vs B |
-| Security approach | large | OAuth provider, encryption |
-| Deployment model | xlarge | Serverless vs VPS |
-| Interface spanning multiple files | medium | Shared type design |
-| Multi-subsystem rewrite | xxlarge | Full platform migration, service split |
-| New product surface | xxlarge | New auth stack, new billing system, full module replacement |
+| Category | Who | Why |
+|----------|-----|-----|
+| Variable, function and file names, file layout | you | Renamed with a tool |
+| UI styling, error text, config values on a branch | you | One edit |
+| Implementation approach, internal interface, shared type | you | Nobody outside the repository depends on it |
+| Library or architecture pattern inside the repository | you | A revert or a follow-up change undoes it; log the reason |
+| New schema on a branch nobody runs | you | No stored data depends on it yet |
+| Migration, deletion or new meaning of data in use | user | The old value or meaning is gone |
+| Permissions, security approach, secrets | user | A mistake is exposed before it is undone |
+| Purchase, paid plan, payment | user | The money is spent |
+| Published API or wire contract others already use | user | Others break when it changes |
+| Production deploy, public release, message to others | user | It has been seen or relied on once it is out |
 
 ## When to Use
 
-This skill is not called directly — it is **always referenced** when a decision is needed:
+This skill is not called directly — it is referenced whenever a decision is needed:
 
-- `UIAskUserQuestion` — Pass through this gate before creating a question for the user
-- `new-task` Phase 3 — Use this gate for autonomous/question determination during ambiguity resolution
-- Code review — Use this gate for **implementation approach selection** per issue (not Fix/Defer/Skip, but "which approach to use for the fix")
-- General work — Use this gate when choosing an implementation approach
-- `using-epic-tasks` — Route every implementation request: Case A (< xlarge, single issue+PR) / Case B (xlarge, epic+subissues) / Case C (≥ xxlarge, halt+decompose)
+- `zworkflow:z` phase0 — size the request once (§Sizing) and pass the tier to `using-epic-tasks`
+- `zworkflow:zcheck` Step 0 — size the real diff (§Sizing table) to set the review
+- `UIAskUserQuestion` — pass through §Core Rule before creating a question for the user
+- `stv:new-task` — while resolving ambiguity
+- Code review and general work — while choosing an implementation approach
 
-## NEVER
+## Never
 
-- Make decisions without review
-- Ask the user without review
-- Ask the user without tier notation
-- "Just ask" without estimating switching cost
-- Proceed with xxlarge work as a single unit — always decompose into xlarge-or-smaller epics first
+- Take a decision from the Core Rule list without the user, or without the consult when no user is available
+- Ask the user about something you can undo
+- Ask the user without the tier prefix and the reason it cannot be undone
+- Proceed with xxlarge work as a single unit — split it into xlarge-or-smaller epics first

@@ -50,7 +50,7 @@ function parseFrontmatter(md: string): Record<string, string> {
   return out;
 }
 
-describe('local:explore-unknowns skill — contract (T4)', () => {
+describe('zworkflow:explore-unknowns skill — contract (T4)', () => {
   it('SKILL.md exists', () => {
     expect(existsSync(SKILL_MD)).toBe(true);
   });
@@ -75,6 +75,21 @@ describe('local:explore-unknowns skill — contract (T4)', () => {
     }
   });
 
+  it('by default walks without waiting; asks only what cannot be undone or what the user meant', () => {
+    const md = readFileSync(SKILL_MD, 'utf8');
+    const walk = md.slice(md.indexOf('### Default walk'), md.indexOf('### Interactive walk'));
+    expect(walk).toMatch(/without waiting for the user/);
+    expect(walk).toMatch(/cannot be undone cheaply[\s\S]*`zworkflow:decision-gate` §Core Rule/);
+    expect(walk).toMatch(/intent/);
+    expect(walk).toMatch(/decide it and write/);
+    // The one-at-a-time interview needs the user to have asked for it.
+    const interactive = md.slice(md.indexOf('### Interactive walk'), md.search(/## Autonomous [Mm]ode/));
+    expect(interactive).toMatch(/only when the user called this skill themselves or wants to decide together/i);
+    expect(md).not.toMatch(/Quadrant Walk \(interactive, default\)/);
+    const stage2 = readFileSync(resolve(REFERENCES_DIR, 'stage-2-known-unknowns.md'), 'utf8');
+    expect(stage2).toMatch(/Local note[\s\S]*interactive walk/);
+  });
+
   it('carries an explicit autonomous mode for no-question pipelines (autoz)', () => {
     const md = readFileSync(SKILL_MD, 'utf8');
     // The section must exist and must forbid user questions in that mode.
@@ -93,7 +108,7 @@ describe('local:explore-unknowns skill — contract (T4)', () => {
 });
 
 describe('autoz wires an Explore phase before RED (T6)', () => {
-  it('autoz SKILL.md references local:explore-unknowns', () => {
+  it('autoz SKILL.md references zworkflow:explore-unknowns', () => {
     const md = readFileSync(AUTOZ_SKILL_MD, 'utf8');
     expect(md).toMatch(/explore-unknowns/);
   });

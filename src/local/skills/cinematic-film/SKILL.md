@@ -54,7 +54,7 @@ takes (screencast frames + markers)
   → render                 npx remotion render <Comp> out/picture.mp4 --muted --crf=15
   → scripts/mix_audio.py   cue sheet → music + ticks + voice + sfx → -14 LUFS
   → mux                    ffmpeg -i picture.mp4 -i mix.wav -c:v libx264 -crf 18 -c:a aac -b:a 256k -shortest
-  → privacy scan + independent review → fix → re-render → SHIP
+  → privacy scan + one independent review → fix the must-fixes → re-render → check them → deliver
 ```
 
 - **Plate spec** (`templates/remotion/Plate.tsx.template`): `segs` (which clip, from which frame), `vw` (the recording's css
@@ -78,12 +78,19 @@ Opening up the depth of field makes the background readable. Before a film or a 
   view first (one repository, hide cards naming private things) rather than blurring after.
 - Say what was hidden in the caption or report ("private cards hidden"). Don't silently curate.
 
-## Independent review until SHIP
+## One independent review
 
-Get a fresh reviewer (a subagent that did not make the film) for every cut. Give it the film path, the shot list with
-frame ranges, the owner's words, and `references/review-rubric.md`. It extracts frames, scores the cut out of 10 and
-ends with SHIP or FIX and a must-fix list. Fix the must-fixes, re-render, and send the next cut back to review. Stop
-only at SHIP. Report the score history (for example 4 → 5 → 6 → 7.5 → SHIP).
+Get one fresh reviewer (a subagent that did not make the film) for the finished cut. Give it the film path, the shot
+list with frame ranges, the owner's words, and `references/review-rubric.md`. It extracts frames, scores the cut out of
+10 and ends with SHIP or FIX, a must-fix list and the other notes.
+
+Fix only the must-fixes: readable private content, a shot that claims what the footage does not show, broken frames.
+Re-render and check them yourself on extracted frames, both sides of every cut you touched; after a privacy fix, run the
+whole privacy scan again. A film does not go out while one of these three is left.
+
+Then deliver the film with the score and the notes that are still open, so the owner can say which ones matter. Do not
+send it to a second reviewer: a fresh one always finds something new, the score stops moving, and meanwhile the owner
+has no film to look at.
 
 ## License
 

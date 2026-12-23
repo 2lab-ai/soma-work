@@ -28,6 +28,16 @@ describe('using-human-readable SKILL.md', () => {
     expect(description.length).toBeLessThanOrEqual(400);
   });
 
+  it('covers documents, PDFs and chat replies: the same order, only the folding and the look change', () => {
+    const description = frontmatter().match(/^description: "(.*)"$/m)?.[1] ?? '';
+    for (const word of ['document', 'PDF', '문서']) expect(description).toContain(word);
+    const media = body().split('## Other media')[1]?.split('\n## ')[0] ?? '';
+    for (const medium of ['**PDF or print.**', '**Document**', '**Chat reply or message.**'])
+      expect(media).toContain(medium);
+    expect(body().indexOf('## Look')).toBeLessThan(body().indexOf('## Other media'));
+    expect(body().indexOf('## Other media')).toBeLessThan(body().indexOf('## Before publishing'));
+  });
+
   it('ships no script: a reader decides whether the page is readable', () => {
     expect(existsSync(resolve(ROOT, 'scripts'))).toBe(false);
     expect(body()).toContain('No script decides');

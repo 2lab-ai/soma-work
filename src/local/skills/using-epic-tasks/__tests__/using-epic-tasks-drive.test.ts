@@ -89,7 +89,7 @@ function expectAscending(md: string, patterns: RegExp[]): void {
 
 const DRIVE_HEADING = /^## Case B 드라이브/m;
 
-describe('local:using-epic-tasks — Case B drive section in SKILL.md (T1)', () => {
+describe('zworkflow:using-epic-tasks — Case B drive section in SKILL.md (T1)', () => {
   it('sits after the Case B section and before Case C', () => {
     const md = skill();
     expectAscending(md, [/^## Case B — 에픽 \+ 서브이슈$/m, DRIVE_HEADING, /^## Case C/m]);
@@ -115,7 +115,7 @@ describe('local:using-epic-tasks — Case B drive section in SKILL.md (T1)', () 
   });
 });
 
-describe('local:using-epic-tasks — reference/epic-drive.md detail contract (T2)', () => {
+describe('zworkflow:using-epic-tasks — reference/epic-drive.md detail contract (T2)', () => {
   it('has a heading per step, numbered and in the same order', () => {
     expectAscending(
       drive(),
@@ -144,7 +144,7 @@ describe('local:using-epic-tasks — reference/epic-drive.md detail contract (T2
   });
 });
 
-describe('local:using-epic-tasks — contract, not a session log (T3)', () => {
+describe('zworkflow:using-epic-tasks — contract, not a session log (T3)', () => {
   it('the SKILL.md drive section has no absolute date', () => {
     expect(section(skill(), DRIVE_HEADING)).not.toMatch(ABSOLUTE_DATE);
   });
@@ -156,7 +156,7 @@ describe('local:using-epic-tasks — contract, not a session log (T3)', () => {
   });
 });
 
-describe('local:using-epic-tasks — Anti-patterns (T4)', () => {
+describe('zworkflow:using-epic-tasks — Anti-patterns (T4)', () => {
   it('names PR-and-stop', () => {
     expect(section(skill(), /^## Anti-patterns$/m)).toMatch(/^- PR만 올리고 멈추기/m);
   });
@@ -181,7 +181,7 @@ function listItems(md: string): string[] {
     .map((chunk) => flat(chunk.split(/\n\s*\n/)[0]));
 }
 
-describe('local:using-epic-tasks — existing-epic entry and lifted rules (T5)', () => {
+describe('zworkflow:using-epic-tasks — existing-epic entry and lifted rules (T5)', () => {
   it('epic-drive.md has `## 0. 진입` before step 1, with the wrapper marker on the next line', () => {
     const md = drive();
     expectAscending(md, [ENTRY_HEADING, /^## 1\. 목표·계기판 고정/m]);
@@ -246,7 +246,7 @@ const DAILY_TERMS = [
   '그날',
 ];
 
-describe('local:using-epic-tasks — daily report and follow-up PR limit (T6)', () => {
+describe('zworkflow:using-epic-tasks — daily report and follow-up PR limit (T6)', () => {
   it('epic-drive.md has `## 하루 보고` after step 4 and before the 운영 결함 section', () => {
     expectAscending(drive(), [/^## 4\. /m, DAILY_HEADING, /^## 작업 중 발견한 운영 결함$/m]);
   });

@@ -38,7 +38,7 @@ const run = (cmd: string, args: string[], opts: { cwd?: string; env?: NodeJS.Pro
 
 const hasFilterRepo = run('git', ['filter-repo', '--version']).status === 0;
 
-describe('local:chore-open-source — SKILL.md and its engine', () => {
+describe('zworkflow:chore-open-source — SKILL.md and its engine', () => {
   it('frontmatter: name, a when-only description with its trigger and the boundary to chore; the argument in the body', () => {
     const fm = md.match(/^---\n([\s\S]*?)\n---/)?.[1] ?? '';
     expect(fm).toMatch(/^name: chore-open-source$/m);
@@ -327,7 +327,7 @@ esac
   });
 });
 
-describe.skipIf(!hasFilterRepo)('local:chore-open-source — offline run of the whole engine', () => {
+describe.skipIf(!hasFilterRepo)('zworkflow:chore-open-source — offline run of the whole engine', () => {
   // The repository's own gate script is the trusted scanner the fixture runs (W/config/sanitize-scan.sh).
   const TRUSTED_SCAN = resolve(__dirname, '../../../../../scripts/sanitize-scan.sh');
   const W = 'secret-host-a';

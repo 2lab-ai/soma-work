@@ -142,7 +142,7 @@ UIAskUserQuestion은 **모델이 유저에게 “결정이 필요한 질문”�
 기본 시스템 프롬프트는 `src/prompt/default.prompt` → `{{include:./common.prompt}}` 를 통해 `src/prompt/common.prompt` 내용을 포함합니다.
 
 `src/prompt/common.prompt`에는 UIAskUserQuestion 관련 핵심 지시가 포함됩니다:
-- **"ALWAYS use 'local:UIAskUserQuestion', NEVER use 'AskUserQuestion' tool."**
+- **"ALWAYS use 'zworkflow:UIAskUserQuestion', NEVER use 'AskUserQuestion' tool."**
 - 불명확/결정이 필요하면 UIAskUserQuestion 스킬을 통해 유저에게 질문(선택지)로 확인
 
 ### 4.2 스킬 정의(출력 계약)

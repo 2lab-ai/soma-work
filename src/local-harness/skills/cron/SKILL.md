@@ -29,7 +29,7 @@ description: "Use when the user wants to see or change scheduled jobs, including
 
 ### 2. 변경 대상 선택 — UIAskUserQuestion
 
-`local:UIAskUserQuestion` 스킬(= `mcp__model-command__run` ASK_USER_QUESTION)로 **user_choice_group** 하나에 묶어 질문한다:
+`zworkflow:UIAskUserQuestion` 스킬(= `mcp__model-command__run` ASK_USER_QUESTION)로 **user_choice_group** 하나에 묶어 질문한다:
 
 - Q1 "어떤 잡을 변경할까요?" — 잡당 옵션 1개 (label: 잡 이름, description: 현재 모델·출력 대상 요약) + "변경 안 함"
 - Q2 "무엇을 변경할까요?" — `모델 변경` / `출력 대상 변경` / `스케줄·프롬프트 변경` / `삭제`

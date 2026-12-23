@@ -365,7 +365,7 @@ TDS is a mobile system. Pick the layout with this rule [inferred]:
 2. Exactly one primary fill on the screen; every other button is weak or dark.
 3. All copy is 해요체, active, positive; dialog left button says "닫기".
 4. No emoji icons, no Toss logos, icons or illustrations, no invented figures (keep the caller's facts as given).
-5. Render to PNG at 430×932 (mobile) or 1280 wide (wide layout), look at it, fix clipping, overlap and blank areas.
+5. Look at the rendered page at 430×932 (mobile) or 1280 wide (wide layout) and fix clipping, overlap and blank areas. The picture is only for your look; never upload it. When the `html` skill builds the page, its Step 5 check does this instead.
 6. Run `scripts/contrast-check.py` if you changed any colour.
 
 ## Provenance and limits

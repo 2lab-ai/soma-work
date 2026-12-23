@@ -1,8 +1,8 @@
 ---
 name: design
-description: "Use when generated HTML or another visual output needs a deliberate design direction or a design critique, or when the user asks how to make it look good. Triggers: '디자인', '디자인 방향', '스타일 추천', '예쁘게', 'design direction', 'pick a style', 'make it look good', 'design review'."
+description: "Use when a generated HTML page needs a deliberate design direction, or when the html skill reaches its design step. Triggers: '디자인 방향', '스타일 추천', '페이지 예쁘게', 'design direction', 'pick a style'. Not for a design critique or a new direction for an app's interface (impeccable)."
 allowed-tools: Read, Grep, Glob, WebSearch
-version: 0.1.1
+version: 0.2.0
 license: MIT
 ---
 
@@ -23,29 +23,33 @@ for attribution.
 
 ## Two modes
 
-This skill runs in one of two modes. **Pick the right one — they have opposite
-rules about asking the user.**
+This skill runs in one of two modes. Neither waits for the user's approval of a
+look: how a page looks is cheap to change.
 
 ### A. Programmatic mode (consumed by the `html` skill) — DO NOT ask the user
 
 When the `html` skill calls into this skill mid-generation, you are on the
 critical path of a single Slack request. There is **no** back-and-forth.
 
-1. Take the content + chosen `html` template + any brand/context signals you
-   already have.
-2. Run the **deterministic style selector** below to pick exactly **one**
-   design direction.
-3. Apply the **anti-AI-slop hard rules** on top of the template's structural
+1. Take the content + chosen `html` template + the design driver `html` has
+   already resolved. That driver sets the direction; do not pick another one here.
+2. Apply the **anti-AI-slop hard rules** on top of the template's structural
    contract.
-4. Generate. No questions, no "which style do you prefer?", no preamble.
+3. Generate. No questions, no "which style do you prefer?", no preamble.
 
-### B. Interactive mode (standalone design task) — ask, then build
+### B. Standalone mode — read, decide, build, explain
 
 When the user comes to you directly with an open design task ("design me a
-landing page", "make this look good", "what style should I use?"), follow the
-junior-designer workflow in [`references/workflow.md`](./references/workflow.md):
-gather design context first, surface your assumptions, propose a system, get a
-confirm, then build. Asking 5–10 sharp questions up front is correct here.
+landing page", "make this page look good", "what style should I use?"):
+
+1. **Read what is there** — the product's code, brand material, screenshots, the
+   text itself ([`references/design-context.md`](./references/design-context.md)).
+2. **Decide the direction** from it; with no context, from the style library below.
+3. **Build it.**
+4. **Explain** in a few lines: which direction, why, and what is easy to change.
+
+Ask only when you do not know what the page is for or who reads it, and neither
+the request nor the material says so. Ask that once, in one message.
 
 The rest of this file is the shared knowledge both modes draw on.
 
@@ -134,40 +138,11 @@ The library groups 20 named directions into five families:
 | **Experimental** | 13 Lieberman, 14 Raven Kwok, 15 Ash Thorp, 16 Territory | Code-art, parametric, cinematic, FUI |
 | **Eastern philosophy** | 17 Takram, 18 Kenya Hara, 19 Irma Boom, 20 Neo Shen | Emptiness, ink-wash, editorial, tactile |
 
-**For the `html` render path, prefer the HTML-friendly directions** (those marked
+**For static HTML, prefer the HTML-friendly directions** (those marked
 `HTML` in the library's 最佳路径 column): 01 Pentagram, 03 iA, 04 Fathom,
 10 Müller-Brockmann, 11 Build, 17 Takram, 18 Kenya Hara. These rely on precise
 typography and grid, which code renders deterministically. The AI-image-generation
 directions (06/07/12/13/14/15/16/20) are out of scope for static HTML.
-
-## Deterministic style selector (programmatic mode)
-
-Given content, the chosen `html` template, and any brand/context signals, pick
-**one** direction. First match wins; never ask the user.
-
-1. **Brand/context present?** If the user's brand, codebase, or a reference
-   screenshot is available → ignore the library, lift the real system
-   (`references/design-context.md`). The library is the no-context fallback.
-2. **Otherwise map the `html` template → a default HTML-friendly direction:**
-
-   | `html` template | Default design direction |
-   |---|---|
-   | `data-report` | 04 Fathom (scientific data narrative) |
-   | `eng-runbook` | 03 Information Architects (content-first, mono accents) |
-   | `meeting-notes` | 10 Müller-Brockmann (Swiss grid clarity) |
-   | `resume-modern` | 11 Build (luxury whitespace, weight contrast) |
-   | `deck-simple` | 01 Pentagram (type-as-language, one accent) |
-   | `saas-landing` | 11 Build, or 01 Pentagram for a more editorial voice |
-   | `social-x-post-card` | 18 Kenya Hara (one focal point, breathing room) |
-   | `doc-kami-parchment` | 17 Takram (modest, warm, neutral-natural) |
-
-3. **Content tone can override** within the HTML-friendly set: literary/editorial
-   → Pentagram/Takram; dense quantitative → Fathom; extreme restraint requested
-   → Kenya Hara; rationalist/system → Müller-Brockmann.
-
-State the chosen direction in a one-line HTML comment at the top of the file
-with its reasoning (e.g. `<!-- design: 04 Fathom — dense quantitative data, scientific-journal restraint -->`),
-so the decision is auditable. Do not narrate it to the user.
 
 ## Critique (optional, both modes)
 
@@ -186,7 +161,5 @@ common-problems list there doubles as a pre-ship checklist.
   anti-AI-slop blacklist, scale specs, contrast, modern-CSS power features.
 - [`references/critique-guide.md`](./references/critique-guide.md) — 5-dimension
   critique rubric + Top-10 design problems.
-- [`references/workflow.md`](./references/workflow.md) — junior-designer
-  interactive workflow (Mode B): questions → assumptions → system → build.
 - [`LICENSES/huashu-design-MIT.txt`](./LICENSES/huashu-design-MIT.txt) — upstream
   MIT license / attribution (alchaincyf / 花叔).

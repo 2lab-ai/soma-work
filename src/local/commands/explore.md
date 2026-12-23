@@ -4,14 +4,24 @@ argument-hint: "QUESTION"
 allowed-tools:
   - Agent
   - Task
-  - Skill
   - TaskOutput
   - Read
   - Grep
   - Glob
-  - AskUserQuestion
 ---
 
-**Always read commands body** even if you knew it.**
+# /explore
 
-@include(${CLAUDE_PLUGIN_ROOT}/.commands-body/explore.md)
+Start the `explore` agent with the question and report its answer. The agent carries its own instructions.
+
+```
+Agent({
+  subagent_type: "zworkflow:explore",
+  description: "explore: <question slug>",
+  prompt: "$ARGUMENTS" + "Repo root: <absolute path>"
+})
+```
+
+If the agent fails after one retry (spawn error, engine error, empty output), run the exploration yourself with Read,
+Grep and Glob instead of returning nothing. Open that answer with `explore-fallback (session model)` and the reason the
+engine failed.

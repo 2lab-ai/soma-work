@@ -40,12 +40,18 @@ const LOCAL_SKILLS_DIR = path.resolve(__dirname, '..', '..', 'local', 'skills');
 /** #857 — the soma-work harness plugin (`local`): `$local:<skill>` falls back here when zworkflow has no such skill. */
 const LOCAL_HARNESS_SKILLS_DIR = path.resolve(__dirname, '..', '..', 'local-harness', 'skills');
 
+/**
+ * The plugin name of `src/local` (its plugin.json). The SDK's Skill tool and the skill texts say `zworkflow:<skill>`, so
+ * `$zworkflow:<skill>` must resolve too. It names the portable plugin only, never a harness skill.
+ */
+const ZWORKFLOW_NAMESPACE = 'zworkflow';
+
 /** Max recursion depth to prevent infinite loops in skill references. */
 const MAX_DEPTH = 10;
 
 /**
  * Regex to find $plugin:skillname patterns in text.
- * Matches: $local:z, $stv:new-task, $superpowers:brainstorming, etc.
+ * Matches: $zworkflow:z, $local:z, $stv:new-task, $superpowers:brainstorming, etc.
  */
 const SKILL_REF_PATTERN = /\$([\w-]+):([\w-]+)/g;
 
@@ -92,7 +98,7 @@ const MENTION_TOKEN = /^<@([A-Z0-9]+)(?:\|[^>]*)?>$/;
  * parsing `$X:skill` (codex design verdict D1). A coworker whose display name
  * collides with one of these must invoke via uid or mention markup.
  */
-const RESERVED_NAMESPACES: ReadonlySet<string> = new Set(['user', 'local', 'stv', 'superpowers']);
+const RESERVED_NAMESPACES: ReadonlySet<string> = new Set(['user', 'local', ZWORKFLOW_NAMESPACE, 'stv', 'superpowers']);
 
 /**
  * Fallback order for bare `$skill` resolution. Probed sequentially; the first
@@ -124,11 +130,16 @@ const PRIORITY_PLUGIN_SLOTS: ReadonlyArray<string> = BARE_FALLBACK_NAMESPACES.fi
  * Whether `plugin` names a PLUGINS_DIR plugin PluginManager did not admit on its latest pass
  * (`plugin/admitted-plugin-names`). A directory on disk is not proof of admission — refused,
  * blocked or unconfigured plugins can stay behind when their deletion fails — so none of its
- * skills resolve: not as a bare `$skill`, not as `$plugin:skill`, not nested. `user` and `local`
- * never live under PLUGINS_DIR.
+ * skills resolve: not as a bare `$skill`, not as `$plugin:skill`, not nested. `user`, `local`
+ * and `zworkflow` never live under PLUGINS_DIR.
  */
 function isUnadmittedPluginNamespace(plugin: string): boolean {
-  return plugin !== 'user' && plugin !== 'local' && !isAdmittedPluginName(plugin);
+  return plugin !== 'user' && !isBuiltInNamespace(plugin) && !isAdmittedPluginName(plugin);
+}
+
+/** The namespaces of the plugins shipped with this host: read from the build, never from PLUGINS_DIR. */
+function isBuiltInNamespace(plugin: string): boolean {
+  return plugin === 'local' || plugin === ZWORKFLOW_NAMESPACE;
 }
 
 /**
@@ -257,7 +268,8 @@ type BareResolution =
  *
  * Examples:
  *   $z               → first slot of user/local/stv/superpowers/other-plugins owning "z"
- *   $local:z         → reads local/skills/z/SKILL.md, else local-harness/skills/z/SKILL.md (#857 — both are `local:`)
+ *   $zworkflow:z     → reads local/skills/z/SKILL.md (the portable plugin's own name)
+ *   $local:z         → the same file, else local-harness/skills/z/SKILL.md (#857 — both are `local:`)
  *   $user:my-deploy  → reads DATA_DIR/{userId}/skills/my-deploy/SKILL.md
  *   $stv:new-task    → reads plugins/stv/skills/new-task/SKILL.md
  *
@@ -918,10 +930,10 @@ export class SkillForceHandler implements CommandHandler {
         }
       }
 
-      const key = `${plugin}:${skill}`;
-      if (!seen.has(key)) {
-        seen.add(key);
-        refs.push({ plugin, skill, key });
+      const ref = this.qualifiedRef(plugin, skill);
+      if (!seen.has(ref.key)) {
+        seen.add(ref.key);
+        refs.push(ref);
       }
     }
 
@@ -949,6 +961,18 @@ export class SkillForceHandler implements CommandHandler {
     }
 
     return { refs, ambiguous };
+  }
+
+  /**
+   * The ref a typed `$plugin:skill` stands for. `$zworkflow:<skill>` is the same file as `$local:<skill>` when the
+   * portable plugin has the skill, so both share one key and a message that uses both names injects it once. The ref
+   * keeps the namespace the user typed, so {@link resolveSkillPath} never looks for it outside the portable plugin,
+   * and a name that plugin lacks is reported as not found under the typed name.
+   */
+  private qualifiedRef(plugin: string, skill: string): SkillRef {
+    const ref: SkillRef = { plugin, skill, key: `${plugin}:${skill}` };
+    if (plugin === ZWORKFLOW_NAMESPACE && fs.existsSync(this.resolveSkillPath(ref))) ref.key = `local:${skill}`;
+    return ref;
   }
 
   /**
@@ -1054,6 +1078,7 @@ export class SkillForceHandler implements CommandHandler {
   /**
    * Resolve the filesystem path for a skill based on its plugin.
    *
+   * - `zworkflow` → `LOCAL_SKILLS_DIR/{skill}/SKILL.md` and nowhere else
    * - `local` → `LOCAL_SKILLS_DIR/{skill}/SKILL.md`, else `LOCAL_HARNESS_SKILLS_DIR/{skill}/SKILL.md` (#857)
    * - `user`  → `DATA_DIR/{userId}/skills/{skill}/SKILL.md` (requires safe userId+skill)
    * - others  → `{PLUGINS_DIR}/{plugin}/skills/{skill}/SKILL.md`
@@ -1067,6 +1092,7 @@ export class SkillForceHandler implements CommandHandler {
    * safety check, so this throw should be unreachable in practice.
    */
   private resolveSkillPath(ref: SkillRef, userId?: string): string {
+    if (ref.plugin === ZWORKFLOW_NAMESPACE) return path.join(LOCAL_SKILLS_DIR, ref.skill, 'SKILL.md');
     if (ref.plugin === 'local') {
       const portable = path.join(LOCAL_SKILLS_DIR, ref.skill, 'SKILL.md');
       if (fs.existsSync(portable)) return portable;
@@ -1088,7 +1114,7 @@ export class SkillForceHandler implements CommandHandler {
   }
 
   /**
-   * True when `plugin` is a reserved namespace (`user`/`local`/`stv`/
+   * True when `plugin` is a reserved namespace (`user`/`local`/`zworkflow`/`stv`/
    * `superpowers`) or an existing plugin directory under {@link PLUGINS_DIR}.
    * Such prefixes always win over a same-named Slack user (codex verdict D1),
    * so a coworker whose display name collides must use a uid / mention.
@@ -1218,7 +1244,7 @@ export class SkillForceHandler implements CommandHandler {
     // ENVIRONMENT-SKILL GATE (every depth): a skill of a deploy-time environment plugin runs for a
     // non-admin only on an admin's grant — the same check step 6b of `evaluateToolPolicy` applies to
     // the model's `Skill` tool. A denial halts the read so none of the skill's content leaks.
-    if (!effectiveOwner && ref.plugin !== 'local' && !state.env.exempt) {
+    if (!effectiveOwner && !isBuiltInNamespace(ref.plugin) && !state.env.exempt) {
       const envKey = checkEnvSkillPermission(
         `${ref.plugin}:${ref.skill}`,
         state.requesterId,

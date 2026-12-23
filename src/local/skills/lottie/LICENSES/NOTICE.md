@@ -1,4 +1,4 @@
-# Third-Party Notices — local:lottie skill
+# Third-Party Notices — zworkflow:lottie skill
 
 ## diffusionstudio/lottie (text-to-lottie)
 
@@ -44,3 +44,5 @@ SOFTWARE.
 ## Local changes
 
 - 2026-11-12: the frontmatter `description` was rewritten to say only when to use the skill (zworkflow `skill-description` rule). What the skill does stays in the body.
+- The `description` names Lottie only and sends motion of interface elements to `motion-design`; the validator command
+  sets the plugin root itself and takes the full path of the JSON.

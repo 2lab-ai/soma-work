@@ -4,30 +4,34 @@ import { describe, expect, it } from 'vitest';
 
 const repoRoot = path.resolve(__dirname, '..', '..');
 const srcLocal = path.join(repoRoot, 'src', 'local');
+const srcHarness = path.join(repoRoot, 'src', 'local-harness');
 const srcPrompt = path.join(repoRoot, 'src', 'prompt');
 
 /**
- * Reference-integrity lint for the `zworkflow` plugin.
+ * Reference-integrity lint for the bundled plugins.
  *
- * Every `local:<name>` reference in prompts and skill docs must resolve to a
- * real skill / command / agent shipped by the plugin. This test walks the
+ * A skill, command or agent is named by the plugin it lives in, the name the
+ * Skill and Agent tools use: `zworkflow:<name>` for `src/local`, `local:<name>`
+ * for `src/local-harness` (the soma-work harness plugin). This test walks the
  * documented reference surface and asserts that:
  *
- *  1. Every `local:<name>` reference resolves to a known skill directory,
- *     command markdown, or agent markdown (or the frontmatter `name:` of one).
- *  2. There are no occurrences of the known-bad namespace typo
- *     `superpower:` (singular, followed by a letter) — the real plugin
- *     namespace is `superpowers:` (plural).
+ *  1. Every `zworkflow:<name>` and `local:<name>` reference resolves in its own
+ *     plugin: a skill directory, command markdown, or agent markdown (or the
+ *     frontmatter `name:` of a skill).
+ *  2. No `superpowers:<name>` reference: the pipeline does not depend on that
+ *     plugin. The singular typo `superpower:` is refused with it.
  *
  * Kept dependency-free (fs/path + regex) to stay in line with existing tests
  * such as `no-duplicate-plugin-assets.test.ts`.
  */
 
-function listSkillNames(): Set<string> {
-  const names = new Set<string>();
-  // #857 — `local:` resolves zworkflow (src/local) and the soma-work harness plugin (src/local-harness).
-  for (const root of [srcLocal, path.join(repoRoot, 'src', 'local-harness')])
-    addSkillNames(path.join(root, 'skills'), names);
+/** Everything a plugin ships by name: its skills, commands and agents. */
+function listAssetNames(pluginRoot: string): Set<string> {
+  const names = new Set<string>([
+    ...listMarkdownBasenames(path.join(pluginRoot, 'commands')),
+    ...listMarkdownBasenames(path.join(pluginRoot, 'agents')),
+  ]);
+  addSkillNames(path.join(pluginRoot, 'skills'), names);
   return names;
 }
 
@@ -86,48 +90,45 @@ function walkFiles(root: string, predicate: (p: string) => boolean): string[] {
 function collectScanTargets(): string[] {
   const files: string[] = [];
   files.push(...walkFiles(srcPrompt, (p) => p.endsWith('.prompt') || p.endsWith('.md')));
-  files.push(...walkFiles(path.join(srcLocal, 'skills'), (p) => path.basename(p) === 'SKILL.md'));
-  files.push(...walkFiles(path.join(srcLocal, 'commands'), (p) => p.endsWith('.md')));
-  files.push(...walkFiles(path.join(srcLocal, 'agents'), (p) => p.endsWith('.md')));
+  // Skill texts, their reference files and question templates, commands, agents — the tests next to them are not text
+  // a model reads.
+  for (const root of [srcLocal, srcHarness])
+    files.push(...walkFiles(root, (p) => /\.(md|json)$/.test(p) && !p.split(path.sep).includes('__tests__')));
   return files;
 }
 
-describe('local: skill references resolve to real assets', () => {
-  const validNames = new Set<string>([
-    ...listSkillNames(),
-    ...listMarkdownBasenames(path.join(srcLocal, 'commands')),
-    ...listMarkdownBasenames(path.join(srcLocal, 'agents')),
-  ]);
+describe('skill, command and agent references resolve to real assets', () => {
+  const validNames: Record<string, Set<string>> = {
+    zworkflow: listAssetNames(srcLocal),
+    local: listAssetNames(srcHarness),
+  };
 
   const targets = collectScanTargets();
 
   it('collects a non-empty asset inventory', () => {
-    expect(validNames.size).toBeGreaterThan(0);
+    expect(validNames.zworkflow.has('z')).toBe(true);
+    expect(validNames.local.has('auto-es')).toBe(true);
     expect(targets.length).toBeGreaterThan(0);
   });
 
-  it('every `local:<name>` reference resolves to a known skill/command/agent', () => {
-    const refRegex = /local:([A-Za-z0-9_-]+)/g;
+  it('every `zworkflow:<name>` and `local:<name>` reference resolves in the plugin it names', () => {
+    const refRegex = /(?<![\w/-])(zworkflow|local):([A-Za-z0-9_-]+)/g;
     const offenders: { file: string; name: string }[] = [];
     for (const file of targets) {
       const text = fs.readFileSync(file, 'utf8');
       let match: RegExpExecArray | null;
       while ((match = refRegex.exec(text)) !== null) {
-        const name = match[1];
-        if (!validNames.has(name)) {
-          offenders.push({ file: path.relative(repoRoot, file), name });
-        }
+        const [name, plugin, asset] = match;
+        if (!validNames[plugin].has(asset)) offenders.push({ file: path.relative(repoRoot, file), name });
       }
     }
-    expect(offenders, offenders.map((o) => `  ${o.file}: local:${o.name}`).join('\n')).toEqual([]);
+    expect(offenders, offenders.map((o) => `  ${o.file}: ${o.name}`).join('\n')).toEqual([]);
   });
 
   it('does not reference known-dead asset names', () => {
     // These assets never existed in src/local; references to them have been a
     // recurring source of broken runtime invocations (see PR #1191/#1192).
-    // `superpowers:subagent-driven-development` is a real upstream skill — only
-    // the bare (un-namespaced) form is dead.
-    const deadNames = /(?<!superpowers:)\b(code-simplifier|code-simplify|subagent-driven-development)\b/g;
+    const deadNames = /\b(code-simplifier|code-simplify|subagent-driven-development)\b/g;
     const offenders: { file: string; snippet: string }[] = [];
     for (const file of targets) {
       const text = fs.readFileSync(file, 'utf8');
@@ -139,15 +140,13 @@ describe('local: skill references resolve to real assets', () => {
     expect(offenders, offenders.map((o) => `  ${o.file}: ${o.snippet}`).join('\n')).toEqual([]);
   });
 
-  it('does not contain the known-bad `superpower:` (singular) namespace typo', () => {
-    // Real namespace is `superpowers:` (plural). A bare `superpower:X` reference
-    // has been a recurring copy-paste mistake in prior PRs.
-    const typoRegex = /superpower:[A-Za-z]/g;
+  it('does not depend on the superpowers plugin (nor name it with the singular typo)', () => {
+    const pluginRefRegex = /superpowers?:[A-Za-z]/g;
     const offenders: { file: string; snippet: string }[] = [];
     for (const file of targets) {
       const text = fs.readFileSync(file, 'utf8');
       let match: RegExpExecArray | null;
-      while ((match = typoRegex.exec(text)) !== null) {
+      while ((match = pluginRefRegex.exec(text)) !== null) {
         offenders.push({
           file: path.relative(repoRoot, file),
           snippet: match[0],

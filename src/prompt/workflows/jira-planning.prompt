@@ -2,14 +2,14 @@
 
 # Jira Planning Workflow
 
-This session is dedicated to **creating an implementation plan for a Jira issue**. The goal is to draft an Implementation Spec and obtain user approval.
+This session is dedicated to **creating an implementation plan for a Jira issue**. The goal is an Implementation Spec, and one question about what happens with it.
 
 ## Automatic Steps
 1. Extract the issue key from the Jira issue link
 2. Retrieve and analyze issue details
 3. Analyze the relevant repo
 4. Draft the Implementation Spec
-5. Record it in Jira after user approval
+5. Show it and ask once what happens with it
 
 ## Work Process
 
@@ -26,10 +26,14 @@ This session is dedicated to **creating an implementation plan for a Jira issue*
 - Write according to the format below
 - Include the **[DRAFT]** tag
 
-### 4. User Approval Process
-- Present the Spec to the user
-- Incorporate any requested changes
-- Once approved, finalize the record in Jira (remove the Draft tag)
+### 4. Show the Spec and Ask Once
+Present the full Spec, then ask via `zworkflow:UIAskUserQuestion`. The user asked for a plan only, and what is in Jira is read by others:
+1. Implement it now (recommended)
+2. Record the Spec in Jira, then implement it
+3. Record the Spec in Jira and stop
+4. Keep the Spec in this thread and stop
+
+Requested changes: incorporate them, show the Spec and ask again. For Jira, use the comment format below, without the Draft tag.
 
 ## Implementation Spec Format
 
@@ -81,6 +85,9 @@ Date: YYYY-MM-DD
 
 ## 🔄 Next Steps
 
-After the Spec is approved, guide the user on the next steps:
-- **Create PR**: "The Spec has been approved. To create a PR, enter `fix` + the issue link in a new session."
+- **Implement**: do not send the user to a new session. Call `mcp__model-command__run` with `CONTINUE_SESSION`. The new session starts with an empty context, so the prompt carries the whole Spec:
+```json
+{ "commandId": "CONTINUE_SESSION", "params": { "prompt": "new fix <Jira issue URL>\n\n<the Implementation Spec, in full>", "resetSession": true, "dispatchText": "<Jira issue URL>", "forceWorkflow": "jira-create-pr" } }
+```
+- **Stop**: "To create a PR later, enter `fix` + the issue link."
 - If the issue link is not connected to the session: "You can link the issue to the session using the `link issue <url>` command."

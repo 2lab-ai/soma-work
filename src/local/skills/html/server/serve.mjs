@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Local static web server for the local:html skill.
+ * Local static web server for the zworkflow:html skill.
  *
  * Publishes a rendered single-file HTML artifact on a long-lived local web
  * server so the user gets a clickable link (LAN + localhost) in addition to

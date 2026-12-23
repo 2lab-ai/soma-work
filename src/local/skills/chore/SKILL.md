@@ -65,7 +65,7 @@ for the target → stop before any command and say what to provide (that path, t
    Exit 1 "중단 신호를 받음 — 계획과 설명 파일 폴더를 다 쓴 뒤(그대로 둠)" (no `build:` lines) → use those outputs (digest =
    `shasum -a 256 W/final.tsv`; move count = the page's "Jira로 옮기기 n건") or build again with a new `--out` and the next
    PL; "…쓰지 않음" → build again as is. Owner question (a 결정 필요 row whose "확인 안 된 것" says "Jira에서 그 티켓이 있는지
-   확인…", or the breaker below): ask (AskUserQuestion — Slack bot session: `local:UIAskUserQuestion`;
+   확인…", or the breaker below): ask (AskUserQuestion — Slack bot session: `zworkflow:UIAskUserQuestion`;
    `https://<site>/browse/<KEY>`) whether KEY exists in Jira, answer → L. Gone → the next chore's build (new report) gets `--confirmed-deleted KEY`; before approval, build again now with it
    (next PL) — except for "Jira에서 그 티켓이 있는지 확인 — 이 계획의 보고 뒤에 만든 티켓이라 다음 정리(새 report)에서 다시 판단" and
    for a KEY this plan's own run made (its send is in this plan's `<run_id>.journal`): the flag releases neither, so those
@@ -75,7 +75,7 @@ for the target → stop before any command and say what to provide (that path, t
 5. `python3 -I "$ENGINE/chore-render.py" --plan W/final.tsv --json W/plan.json --out W/plan.html --repo-url https://github.com/<owner>/<repo> --payloads PL`
    — its 지문 == `shasum -a 256 W/final.tsv`. Publish it (게시 above). Read the rendered frame before asking, every
    "Jira로 옮기기" card too: its GitHub comment ("이슈에 이미 있는 이관 댓글을 그대로 둠" = none), "Jira 티켓 설명 미리보기", "잘림".
-6. AskUserQuestion (Slack bot session: `local:UIAskUserQuestion`) on that digest — options (description): 전부 실행(추천)
+6. AskUserQuestion (Slack bot session: `zworkflow:UIAskUserQuestion`) on that digest — options (description): 전부 실행(추천)
    ("계획의 모든 실행 행") / 이슈 옮기기 빼고 실행 ("Jira로 옮기기만 빼고 실행" — only when build `move-issue=` > 0) / 저장소만
    ("PR·이슈 닫기·브랜치 삭제만 — Jira 쓰기·이슈 옮기기 없음") / 중단 ("아무것도 실행하지 않음"). Body = the page's `#confirm` line
    (PR 닫기 · 이슈 닫기 · 브랜치 삭제 · Jira → QA · Jira 닫기 · Jira로 옮기기 n건 · 결정 필요 · 로컬 정리 — the move and local parts

@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 /**
- * Contract for local:import-skills — vendors skills from other agent repos into a plugin.
+ * Contract for zworkflow:import-skills — vendors skills from other agent repos into a plugin.
  * Portable: no person, home path or harness call of its own; a dry run writes nothing; every import follows the
  * target plugin's vendoring contract, which src/local/CLAUDE.md now writes down.
  */
@@ -12,7 +12,7 @@ const md = readFileSync(resolve(__dirname, '..', 'SKILL.md'), 'utf8');
 const frontmatter = md.match(/^---\n([\s\S]*?)\n---\n/)?.[1] ?? '';
 const contract = readFileSync(resolve(__dirname, '..', '..', '..', 'CLAUDE.md'), 'utf8');
 
-describe('local:import-skills', () => {
+describe('zworkflow:import-skills', () => {
   it('is named import-skills; the description says only when (one quoted line), the body carries the input and --dry-run', () => {
     expect(frontmatter).toMatch(/^name: import-skills$/m);
     const description = frontmatter.match(/^description: "(.*)"$/m)?.[1] ?? '';

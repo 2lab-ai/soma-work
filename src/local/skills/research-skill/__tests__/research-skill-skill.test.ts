@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 /**
- * Contract for local:research-skill — the portable engine that improves a skill by running it for real.
+ * Contract for zworkflow:research-skill — the portable engine that improves a skill by running it for real.
  * It carries no host, person or domain of its own (those live in the target's `## Research recipe`), never
  * calls a harness command itself, and proves a fix before anything lands.
  */
@@ -12,7 +12,7 @@ const md = readFileSync(resolve(__dirname, '..', 'SKILL.md'), 'utf8');
 const frontmatter = md.match(/^---\n([\s\S]*?)\n---\n/)?.[1] ?? '';
 const body = md.slice(frontmatter.length);
 
-describe('local:research-skill', () => {
+describe('zworkflow:research-skill', () => {
   it('is named research-skill; the description says only when (one quoted line), the body carries the args', () => {
     expect(frontmatter).toMatch(/^name: research-skill$/m);
     const description = frontmatter.match(/^description: "(.*)"$/m)?.[1] ?? '';

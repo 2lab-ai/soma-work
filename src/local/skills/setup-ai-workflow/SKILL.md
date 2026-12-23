@@ -50,8 +50,12 @@ gh label list --repo <repo>
   **repo 기존 히스토리를 보고 맞춘다** (`git log --oneline -20`)
 - 멀티에이전트 격리 (herdr 패턴):
   - 읽기 조사는 공유 체크아웃, 작은 수정은 main 워크트리 허용
-  - 큰 작업은 전용 워크트리 `../<repo>-worktrees/<task-slug>`, 브랜치
-    `issue/<id>-<slug>`
+  - 큰 작업은 전용 워크트리 `<repo>/.worktrees/<브랜치 이름의 /를 -로 바꾼 것>`,
+    브랜치 `issue/<id>-<slug>`. 예: `git worktree add .worktrees/issue-12-login -b issue/12-login`.
+    위치는 이 한 곳뿐이다 — repo 옆 폴더에도 만들면 끝난 작업의 폴더가 흩어져 정리되지 않는다.
+    이미 다른 위치를 정해 둔 repo면 그 규칙을 따른다 (Step 1)
+  - 첫 워크트리를 만들기 전에 git에서 뺀다:
+    `git check-ignore -q .worktrees/ || echo '.worktrees/' >> .gitignore`. 이 줄도 PR에 넣는다
   - 통합은 공유 체크아웃 fast-forward → push; 작업 후 워크트리/브랜치 제거
 
 ## Step 4 — CD 런북 스킬 생성 (배포 포함, llmux 패턴)
@@ -99,8 +103,12 @@ CD 워크플로우가 아예 없으면 llmux preview.yml 패턴(master push → 
 ## Step 7 — Verify + PR
 
 - check 게이트 green 상태로 PR 1개: 진입 문서 + 스킬들 + (승인된 경우)
-  워크플로우 파일. `.github/workflows/`는 bot 토큰으로 push 불가할 수 있다 —
-  gh CLI 사용자 토큰 경로로 우회.
+  워크플로우 파일.
+- 봇이 `.github/workflows/` 파일을 push하다 거절되면 우회하지 않는다. 사람 계정의
+  토큰은 막아 둔 권한을 넘는 길이라 쓰지 않는다. 그 파일을 뺀 나머지로 PR을 열고,
+  워크플로우 파일은 커밋하지 않은 채 준비해 둔 뒤 유저에게 알린다: 파일 경로, 전체 내용
+  (PR 본문에 붙인다), 어느 브랜치에 넣으면 되는지. 사람이 자기 컴퓨터에서 자기 로그인으로
+  이 스킬을 돌릴 때는 평소처럼 push하면 된다.
 - PR 본문: 인터뷰에서 확정한 배포 채널 사실, 설치한 게이트 목록, 남은 수동
   단계 (시크릿 등록, 라벨 생성, 브랜치 보호 규칙).
 - 마지막에 `setup-ai-docs`를 아직 안 돌렸으면 함께 돌릴 것을 제안한다 —

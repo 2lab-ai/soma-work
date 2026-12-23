@@ -15,7 +15,7 @@
 - Issue 관리
 
 ### 제한사항
-- **`.github/workflows/*` 파일 수정 불가** - GitHub App은 `workflows` 권한을 가질 수 없음
+- **`.github/workflows/*` 파일 수정 불가** - 봇의 App에 `workflows` 권한이 없음
 - API rate limit: 5000 requests/hour per installation
 
 ### 사용 예시
@@ -46,7 +46,7 @@ gh auth status
 
 ### 사용 예시
 ```bash
-# PR 생성 (workflow 파일 포함 가능)
+# PR 생성 (workflow 파일은 사람의 터미널에서만 — 봇의 토큰으로는 올라가지 않는다)
 gh pr create --title "title" --body "body"
 
 # API 호출
@@ -112,7 +112,7 @@ git config --get remote.origin.url
 |------|----------|------|
 | 일반 파일 push | Git 로컬 (3) | 자동 인증됨 |
 | PR 생성 (일반 파일) | MCP GitHub (1) | API로 직접 생성 |
-| PR 생성 (workflow 포함) | gh CLI (2) | workflow 권한 필요 |
+| workflow 파일이 든 변경 | 봇: 멈추고 유저에게 알린다 · 사람: 자기 터미널의 git / gh CLI | 봇의 App 토큰은 workflow 파일을 올릴 수 없다 |
 | 파일 내용 읽기 | MCP GitHub (1) | 빠름, rate limit 여유 |
 | 리뷰 코멘트 | MCP GitHub (1) | API 직접 호출 |
 
@@ -120,53 +120,39 @@ git config --get remote.origin.url
 
 ## GitHub App의 Workflows 권한 제한 (중요)
 
-### GitHub App은 `workflows` 권한을 가질 수 없음
+### 봇의 App에는 `workflows` 권한이 없다
 
-이건 GitHub App 설정 문제가 아니라 **GitHub 정책적 제한**임. GitHub App permissions 목록에 `workflows` scope 자체가 존재하지 않음.
+`workflows`는 Contents와 따로 있는 저장소 권한이다. GitHub App도 받을 수 있지만 봇의 App에는 없어서, workflow 파일이 든 push를 GitHub가 거부한다.
 
-| 권한 | GitHub App | PAT (Personal Access Token) |
-|------|------------|-----|
-| Contents (파일 읽기/쓰기) | ✅ 가능 | ✅ 가능 |
-| Actions (workflow 실행 관리) | ✅ 가능 | ✅ 가능 |
-| **Workflows (workflow 파일 수정)** | ❌ 불가능 | ✅ 가능 |
-
-### 왜 막아놨나?
-
-보안상 의도적으로 차단:
-- `.github/workflows/*` 파일은 CI/CD 파이프라인을 정의
-- 악의적인 앱이 workflow 수정 → secrets 탈취, 악성코드 실행 가능
-- GitHub가 이 공격 벡터를 원천 차단
+그대로 두는 이유: `.github/workflows/*`는 저장소의 secrets를 쓰며 돈다. 그 파일을 바꿀 수 있으면 secrets를 밖으로 보낼 수도 있다. 권한을 더할지는 App의 주인이 정한다.
 
 ### 결론
 
-GitHub App에 아무리 권한을 추가해도 workflow 파일은 수정 불가. PAT 또는 gh CLI 사용 필수.
+봇은 workflow 파일을 올리지 않는다. 파일을 준비해 두고 유저에게 넘긴다(아래).
 
 ---
 
 ## Workflow 파일 수정이 필요한 경우
 
-GitHub App 토큰으로는 `.github/workflows/*` 파일을 push할 수 없음. 다음 방법 중 하나 사용:
+GitHub App 토큰으로는 `.github/workflows/*` 파일을 push할 수 없음.
 
-### Option A: gh CLI 사용
-```bash
-# gh auth의 토큰 사용
-cd /path/to/repo
-git remote set-url origin https://github.com/org/repo.git
-gh auth setup-git  # gh 토큰을 git에 연결 (봇이 도는 호스트에서는 다음 갱신 때 봇의 헬퍼로 돌아간다)
-git push origin branch-name
+### 봇 세션: 우회하지 말고 멈춘다
+
+사람 계정의 토큰으로 바꿔 올리지 않는다. 막아 둔 권한을 사람 계정으로 넘는 일이고, 봇의 `gh auth token` 같은 호출은 정책이 거부한다.
+
+1. workflow 파일을 뺀 나머지로 커밋하고 PR을 연다.
+2. workflow 파일은 커밋하지 않은 채 준비해 둔다.
+3. 유저에게 알린다:
+```
+GitHub App 권한 제한으로 workflow 파일을 올리지 못했습니다.
+- 파일: .github/workflows/{name}.yml (전체 내용은 PR 본문에 있습니다)
+- 넣을 브랜치: {branch-name}
 ```
 
-### Option B: 수동 처리 요청
-workflow 파일 변경이 필요한 경우 사용자에게 직접 push 요청:
-```
-GitHub App 권한 제한으로 workflow 파일 push 불가.
-다음 명령어로 직접 push 필요:
-  git push origin {branch-name}
-```
+### 사람: 자기 터미널이나 GitHub Web UI
 
-### Option C: GitHub Web UI
-1. GitHub 웹에서 직접 파일 편집
-2. "Create a new branch" 선택 후 PR 생성
+- 터미널: 브랜치를 받아 파일을 넣고 평소처럼 `git push origin {branch-name}` (로그인한 토큰에 `workflow` scope 필요)
+- Web UI: 그 브랜치에서 파일을 직접 만들거나 고친다
 
 ---
 
@@ -188,7 +174,7 @@ GitHub App 권한 제한으로 workflow 파일 push 불가.
 ! [remote rejected] branch -> branch (refusing to allow a GitHub App to create or update workflow `.github/workflows/xxx.yml` without `workflows` permission)
 ```
 **원인**: GitHub App 토큰으로 workflow 파일 push 시도
-**해결**: gh CLI 또는 수동 push 필요
+**해결**: 봇이면 멈추고 유저에게 알린다([Workflow 파일 수정이 필요한 경우](#workflow-파일-수정이-필요한-경우)). 사람이면 자기 로그인으로 push한다.
 
 ### "Permission denied (publickey)"
 ```

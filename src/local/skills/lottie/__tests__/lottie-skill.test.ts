@@ -24,7 +24,7 @@ function parseFrontmatter(md: string): Record<string, string> {
   return out;
 }
 
-describe('local:lottie skill — RED contract', () => {
+describe('zworkflow:lottie skill — RED contract', () => {
   it('SKILL.md exists with name: lottie and an authoring+embedding description', () => {
     expect(existsSync(SKILL_MD)).toBe(true);
     const fm = parseFrontmatter(readFileSync(SKILL_MD, 'utf8'));
@@ -62,6 +62,13 @@ describe('local:lottie skill — RED contract', () => {
     const md = readFileSync(SKILL_MD, 'utf8');
     expect(md).toMatch(/degit diffusionstudio\/lottie/);
     expect(md).toMatch(/\?frame=\d+&paused=1/);
+  });
+
+  it('the validate command sets the plugin root itself and carries no optional-argument brackets', () => {
+    const md = readFileSync(SKILL_MD, 'utf8');
+    const block = [...md.matchAll(/```bash\n([\s\S]*?)```/g)].map((m) => m[1]).find((b) => b.includes('validate.mjs'));
+    expect(block).toMatch(/^export CLAUDE_PLUGIN_ROOT="\$\{CLAUDE_PLUGIN_ROOT:-<base directory>\/\.\.\/\.\.\}"/);
+    expect(block).not.toMatch(/\[--/);
   });
 
   it('validator/validate.mjs exists, uses Playwright, and detects the blank-render gotcha', () => {

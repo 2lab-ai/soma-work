@@ -9,11 +9,11 @@ description: "Use when a code review, plan review, decision or tie-break needs t
 
 - the brief to adjudicate (required): text, a file path, or a PR/diff reference.
 - `--max-rounds N` (optional, default 5).
-- Panel: `astra-zhuge` (astra) / `grok-elon` (grok) / `fable-zhuge` (fable), dispatched directly as subagents — no LLM MCP tool. It degrades to a single panelist (`astra-zhuge` → `grok-elon` → `fable-zhuge`), never by silently skipping the gate.
+- Panel: `astra-zhuge` (astra) / `grok-elon` (grok) / `fable-zhuge` (fable), dispatched directly as subagents. It degrades to a single panelist (`astra-zhuge` → `grok-elon` → `fable-zhuge`), never by silently skipping the gate.
 
 같은 브리프를 서로 다른 엔진의 서브에이전트 3개에 병렬로 주고, **전원 합의(unanimous)** 까지 상호 반박 라운드를 돈다. 최대 라운드 도달 시 분열 보고로 종결 — dispatcher가 조용히 승자를 고르지 않는다.
 
-모든 리뷰·자문 게이트의 **primary**가 이 스킬이다. 외부 엔진(astra·grok)은 `Agent` 툴로 서브에이전트를 직접 스폰해 도달한다 — LLM MCP 툴은 존재하지 않는다 (2026-09-30 제거). 단일 엔진 호출은 이 스킬의 fallback이다 (§Fallback chain).
+모든 리뷰·자문 게이트의 **primary**가 이 스킬이다. 외부 엔진(astra·grok)은 `Agent` 툴로 서브에이전트를 직접 스폰해 도달한다. 단일 엔진 호출은 이 스킬의 fallback이다 (§Fallback chain).
 
 ## Panel (고정 로스터)
 
@@ -34,9 +34,9 @@ description: "Use when a code review, plan review, decision or tie-break needs t
 - 코드/PR 리뷰 → diff·핵심 파일 발췌를 파일로 덤프하고 절대경로 + 요지 인라인
 - 결정/전략 → 결정 질문, 실측 제약(비용·수치·마감), 선택지 목록을 본문에 직접
 - 유저 원문은 항상 verbatim 포함 (의역 금지)
-- 코드 리뷰 브리프는 `local:oracle-reviewer`의 리뷰 가이드라인(버그 판정 기준·finding 형식)을 재사용해도 좋다 — 단 출력 계약은 아래 형식이 우선.
+- 코드 리뷰 브리프는 `zworkflow:oracle-reviewer`의 리뷰 가이드라인(버그 판정 기준·finding 형식)을 재사용해도 좋다 — 단 출력 계약은 아래 형식이 우선.
 
-브리프 첫머리에 **패널리스트 격리 계약**을 강제한다 (fan-out 위생 — 2026-07-15 재귀 미니-trinity 재발):
+브리프 첫머리에 **패널리스트 격리 계약**을 강제한다 (패널리스트가 다시 패널을 띄우면 한 라운드가 여러 겹으로 불어나고 누구의 판정인지 알 수 없게 된다):
 
 ```
 너는 trinity 패널리스트 1인이다. 다른 에이전트·패널·스킬을 스폰하지 마라.
@@ -106,7 +106,7 @@ Agent({ subagent_type: "zworkflow:fable-zhuge", prompt: <brief>, run_in_backgrou
 
 1. **Primary — trinity 패널.** 패널리스트 하나가 죽거나 형식 위반이면 같은 라운드에서 1회 재요청. 그래도 3-엔진 패널이 성립 불가(예: llmux 다운으로 astra·grok 둘 다 불능)면 ↓
    `⚠️ TRINITY DEGRADED → fallback single-panelist(<agent>) — <이유>` 를 가시 출력하고 강등.
-2. **Fallback — 단일 패널리스트, 고정 순서 `astra-zhuge` → `grok-elon` → `fable-zhuge`.** 동일 브리프 + 동일 답변 계약 (브리프가 점수 등 추가 필드를 요구하면 fallback tier도 그 필드를 반드시 포함한다 — pass/fail 판정 기준은 tier와 무관하게 caller 브리프가 정의한 하나여야 한다). 앞 에이전트가 불능(스폰 실패·타임아웃·빈 출력; 1회 회복 재시도 후)이면 다음 에이전트로. Primary 라운드에서 이미 엔진 불능(스폰 실패·llmux 다운)으로 죽은 에이전트는 재시도 없이 건너뛴다 — astra·grok이 둘 다 llmux 불능이면 곧장 `fable-zhuge`(유일한 non-llmux 엔진)로 간다. 장기 실행이면 `local:llm-dispatch`(background 서브에이전트 디스패치)로 구동. 판정은 `trinity-fallback (<agent>)` 라벨로 기록. 이 tier는 자동이다 — 유저 승인 게이트가 아니다.
+2. **Fallback — 단일 패널리스트, 고정 순서 `astra-zhuge` → `grok-elon` → `fable-zhuge`.** 동일 브리프 + 동일 답변 계약 (브리프가 점수 등 추가 필드를 요구하면 fallback tier도 그 필드를 반드시 포함한다 — pass/fail 판정 기준은 tier와 무관하게 caller 브리프가 정의한 하나여야 한다). 앞 에이전트가 불능(스폰 실패·타임아웃·빈 출력; 1회 회복 재시도 후)이면 다음 에이전트로. Primary 라운드에서 이미 엔진 불능(스폰 실패·llmux 다운)으로 죽은 에이전트는 재시도 없이 건너뛴다 — astra·grok이 둘 다 llmux 불능이면 곧장 `fable-zhuge`(유일한 non-llmux 엔진)로 간다. 장기 실행이면 `zworkflow:llm-dispatch`(background 서브에이전트 디스패치)로 구동. 판정은 `trinity-fallback (<agent>)` 라벨로 기록. 이 tier는 자동이다 — 유저 승인 게이트가 아니다.
 3. **세 패널리스트 전부 실패** → 게이트 미충족. 진행 중단하고 caller/유저에 보고. 리뷰 없는 approve/merge/deploy는 어떤 tier에서도 금지.
 
 ## Guardrails
@@ -115,18 +115,20 @@ Agent({ subagent_type: "zworkflow:fable-zhuge", prompt: <brief>, run_in_backgrou
 - 이 스킬의 산출은 판단/리뷰다 — 합의 결과의 실행(코드 수정·머지·배포)은 caller의 몫.
 - 강등 사유를 지어내서 fallback으로 도망가지 마라 — primary 실패의 원문 에러를 강등 경고에 포함한다.
 - 패널리스트가 서브에이전트/스킬을 스폰한 흔적이 보이면 그 응답은 무효 — 같은 라운드에서 격리 계약을 재강조해 1회 재요청.
-- 엔진 도달 경로는 서브에이전트 frontmatter `model` 하나뿐이다 — 별도 MCP·CLI 경로를 만들지 마라.
+- 엔진 도달 경로는 서브에이전트 frontmatter `model` 하나뿐이다.
 
 ## Call sites (이 체인을 쓰는 게이트)
 
 | Caller | 게이트 |
 |---|---|
-| `local:z` phase1 step 4 | 계획 리뷰 |
-| `local:zwork` step 2 | RED 테스트 커버리지 리뷰 |
-| `local:zreflect` step 5 | 자기반성 평가 |
-| `local:zexplore` Phase 4 | secondary lint |
-| `local:autoz` Rule 1(b) | SSOT-shaping 자문 (trivial-skip 유지) |
-| `local:autoz` Rule 8 | **머지 전 필수 코드리뷰 게이트** |
-| `local:oracle-reviewer` | 코드 리뷰 커맨드 |
-| `local:oracle` | 단독 자문 커맨드 (판단 브리프) |
-| `local:explore-unknowns` Stage 2/4 | 영토가 침묵할 때의 bounded consult |
+| `zworkflow:z` phase1 step 4 | 계획 리뷰 (xlarge 또는 에픽만) |
+| `zworkflow:zwork` step 2 | RED 테스트 커버리지 리뷰 (xlarge 또는 에픽만) |
+| `zworkflow:zcheck` Step 2.5 | 머지 전 리뷰 (autoz 밖) |
+| `zworkflow:decision-gate` §Core Rule | 되돌릴 수 없는 결정의 자문 1회 |
+| `zworkflow:zreflect` step 5 | 자기반성 평가 |
+| `zworkflow:zexplore` Phase 4 | secondary lint |
+| `zworkflow:autoz` Rule 1(b) | SSOT-shaping 자문 (trivial-skip 유지) |
+| `zworkflow:autoz` Rule 8 | **머지 전 필수 코드리뷰 게이트** |
+| `zworkflow:oracle-reviewer` | 코드 리뷰 커맨드 |
+| `zworkflow:oracle` | 단독 자문 커맨드 (판단 브리프) |
+| `zworkflow:explore-unknowns` Stage 2/4 | 영토가 침묵할 때의 bounded consult |

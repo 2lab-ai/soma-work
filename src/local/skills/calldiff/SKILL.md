@@ -79,12 +79,18 @@ working tree; two refs → those two trees.
 # HEAD vs working tree
 npx calldiff@0.5.0 diff
 
-# branch base vs current work (the usual completion summary).
-# Detect the base — do not hardcode `main`. Repos differ (master, develop, a PR base).
-BASE=$(gh pr view --json baseRefName -q .baseRefName 2>/dev/null \
-       || git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null | sed 's|origin/||' \
-       || echo main)
-npx calldiff@0.5.0 diff "$BASE"
+# branch base vs current work (the usual completion summary) — see the notes below
+BASE=$(gh pr view --json baseRefName -q .baseRefName 2>/dev/null)
+[ -n "$BASE" ] || BASE=$(git ls-remote --symref origin HEAD 2>/dev/null | awk '$1 == "ref:" { sub("refs/heads/", "", $2); print $2 }')
+[ -n "$BASE" ] || BASE=main
+DEPTH=
+if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+  DEPTH=--depth=50
+  git fetch --deepen=50 origin
+fi
+git fetch $DEPTH origin "+refs/heads/${BASE}:refs/remotes/origin/${BASE}" &&
+  FROM=$(git merge-base "origin/$BASE" HEAD) &&
+  npx calldiff@0.5.0 diff "$FROM"
 
 # two explicit refs
 npx calldiff@0.5.0 diff abc123 def456
@@ -102,6 +108,19 @@ npx calldiff@0.5.0 diff main HEAD src/agent-runtime
 
 `-` lines existed in *from* and are gone in *to*. `+` lines are new in *to*. With no
 `--entry` / `--file`, calldiff infers the exported functions whose call trees changed.
+
+Why the completion summary finds its base this way:
+
+- **Do not hardcode `main`.** Repos differ (master, develop, a PR base). The PR's base comes first, then the
+  remote's default branch; `main` is only for when both answers are empty. Each answer is checked for being
+  empty, because a failed command in a pipe still ends the pipe with success.
+- **Compare with the remote's branch, not a local one.** A local `main` may be old or missing. The fetch brings
+  the base in even when the clone holds only one branch.
+- **Start from the fork point** (`git merge-base`). The base branch moves on while you work; against its newest
+  commit, other people's merged work would show up as calls you removed.
+- When the fetch fails or the two branches share no commit in the fetched history, nothing is compared: write
+  `calldiff unavailable: <reason>`. A report against the wrong base is worse than none.
+- Write `${BASE}` with braces before a `:`. zsh reads `$BASE:r…` as a modifier and cuts the name.
 
 ## `tree` — one call tree, no diff
 
@@ -178,10 +197,18 @@ degrades to "unavailable" for a reason that has nothing to do with your change:
 
 ```sh
 BASE="<the ref you are passing to --base>"        # step 1 above
-git rev-parse -q --verify "origin/$BASE" >/dev/null \
-  || git fetch --depth=50 origin "refs/heads/$BASE:refs/remotes/origin/$BASE"
-npx calldiff@0.5.0 diff "origin/$BASE" HEAD
+DEPTH=
+if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+  DEPTH=--depth=50
+  git fetch --deepen=50 origin                   # the fork point has to be in the history of both sides
+fi
+git fetch $DEPTH origin "+refs/heads/${BASE}:refs/remotes/origin/${BASE}" &&
+  FROM=$(git merge-base "origin/$BASE" HEAD) &&
+  npx calldiff@0.5.0 diff "$FROM" HEAD
 ```
+
+It starts from the fork point, as in the completion summary above: against the newest commit of the base, other
+people's merged work shows up as calls you removed. When the fetch fails or there is no fork point, write `calldiff unavailable: <reason>`.
 
 **The explicit refspec is not decoration.** `git fetch origin "$BASE"` — the form everyone
 reaches for — only moves `FETCH_HEAD` when the clone's fetch refspec is narrowed, which is
@@ -195,8 +222,6 @@ $ git rev-parse -q --verify origin/deploy/dev   # → MISSING
 
 $ git fetch --depth=50 origin "refs/heads/deploy/dev:refs/remotes/origin/deploy/dev"
 $ git rev-parse -q --verify origin/deploy/dev   # → EXISTS
-$ npx calldiff@0.5.0 diff origin/deploy/dev HEAD
-No callstack changes between origin/deploy/dev and HEAD.
 ```
 
 Without the `src:dst` refspec the next line dies with

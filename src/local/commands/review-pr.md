@@ -1,5 +1,5 @@
 ---
-description: "Use when a PR needs a full review by specialised review agents."
+description: "Use when a PR or a change needs a code review. Not for a decision or a consensus verdict (trinity)."
 argument-hint: "[review-aspects]"
 allowed-tools: ["Bash", "Glob", "Grep", "Read", "Agent", "Task", "TaskOutput", "Skill"]
 ---
@@ -35,15 +35,14 @@ Run a comprehensive pull request review using multiple specialized agents, each 
 4. **Determine Applicable Reviews**
 
    Based on changes:
-   - **Always applicable**: code-reviewer (general quality), `oracle-reviewer` Skill (trinity chain: astra-zhuge / grok-elon / fable-zhuge), `subagent (opus)` reviewer
+   - **Always applicable**: `code-reviewer` (project guidelines, bugs), `oracle-reviewer` command (trinity chain: astra-zhuge / grok-elon / fable-zhuge), `reviewer` agent (opus: simplicity, first principles, gaps against the request)
    - **If test files changed**: pr-test-analyzer
    - **If comments/docs added**: comment-analyzer
    - **If error handling changed**: silent-failure-hunter
    - **If types added/modified**: type-design-analyzer
-   - **After passing review**: `local:simplify` (fix mode — cut over-engineering, polish)
+   - **After passing review**: `zworkflow:simplify` (fix mode — cut over-engineering, polish)
 
-   **IMPORTANT — Oracle reviewers**:
-   Use `oracle-reviewer` Skill (trinity chain) plus a `subagent (opus)` reviewer as the second/tiebreaker reviewer
+   This command is the one entry for a PR review. `code-reviewer`, `reviewer` and `oracle-reviewer` are its parts: start them from here, not on their own.
 
 5. **Launch Review Agents**
 
@@ -94,34 +93,34 @@ Run a comprehensive pull request review using multiple specialized agents, each 
 
 **Full review (default):**
 ```
-/pr-review-toolkit:review-pr
+/zworkflow:review-pr
 ```
 
 **Specific aspects:**
 ```
-/pr-review-toolkit:review-pr tests errors
+/zworkflow:review-pr tests errors
 # Reviews only test coverage and error handling
 
-/pr-review-toolkit:review-pr comments
+/zworkflow:review-pr comments
 # Reviews only code comments
 
-/pr-review-toolkit:review-pr simplify
+/zworkflow:review-pr simplify
 # Simplifies code after passing review
 ```
 
 **Parallel review:**
 ```
-/pr-review-toolkit:review-pr all parallel
+/zworkflow:review-pr all parallel
 # Launches all agents in parallel
 ```
 
 ## Agent Descriptions:
 
-**oracle-reviewer** SKILL(not subagent):
+**oracle-reviewer** (command, run with the Skill tool; not an agent):
 - Reviews general code quality with the trinity chain (astra-zhuge / grok-elon / fable-zhuge)
 
-**subagent (opus)** reviewer:
-- Independent Opus-subagent review — second opinion / tiebreaker (replaces the former gemini reviewer)
+**reviewer** (`zworkflow:reviewer`, opus):
+- Independent second opinion: simplicity, first principles, and whether the change is what was asked
 
 **comment-analyzer**:
 - Verifies comment accuracy vs code
@@ -148,7 +147,7 @@ Run a comprehensive pull request review using multiple specialized agents, each 
 - Detects bugs and issues
 - Reviews general code quality
 
-**local:simplify**:
+**zworkflow:simplify**:
 - Reviews the diff for over-engineering (delete / stdlib / native / yagni / shrink)
 - Applies safe, behavior-preserving cuts in fix mode
 - Preserves functionality; correctness/security routed to normal review
@@ -166,7 +165,7 @@ Run a comprehensive pull request review using multiple specialized agents, each 
 **Before committing:**
 ```
 1. Write code
-2. Run: /pr-review-toolkit:review-pr code errors
+2. Run: /zworkflow:review-pr code errors
 3. Fix any critical issues
 4. Commit
 ```
@@ -174,7 +173,7 @@ Run a comprehensive pull request review using multiple specialized agents, each 
 **Before creating PR:**
 ```
 1. Stage all changes
-2. Run: /pr-review-toolkit:review-pr all
+2. Run: /zworkflow:review-pr all
 3. Address all critical and important issues
 4. Run specific reviews again to verify
 5. Create PR

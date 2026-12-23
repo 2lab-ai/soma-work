@@ -10,7 +10,7 @@ argument-hint: "<org/repo or repo-url> [tracker-base-url | github-issues]"
 `pr-triage <REPO> [TRACKER]`
 - `REPO` — required. `org/repo` or a full GitHub URL (`https://github.com/org/repo` or `.../pulls`). Normalize to `org/repo`.
 - `TRACKER` — optional. Jira base URL (e.g. `https://acme.atlassian.net`) or `github-issues` (default). Used only for issue-linking + spec preservation. If a Jira base is given, link/refresh Jira issues instead of GitHub issues where applicable.
-- If `REPO` is missing or ambiguous, ask once via `local:UIAskUserQuestion`. Otherwise run autonomously to completion — this is bulk janitorial work, not a per-PR approval loop.
+- If `REPO` is missing or ambiguous, ask once via `zworkflow:UIAskUserQuestion`. Otherwise run autonomously to completion — this is bulk janitorial work, not a per-PR approval loop.
 
 ## Goal
 Every open PR ends in exactly ONE of 4 buckets, with an action taken. Be decisive; the owner wants rotted PRs boldly closed but real problems preserved as issues.
@@ -47,9 +47,15 @@ Resolve REPO. Confirm `gh auth status`.
   `{"type": "source_working_dir", "action": "add", "path": "<absolute path of the created working folder>"}`
 - `git log --merges --oneline -60`; note default branch. Ground truth for already-fixed.
 
-### 3. Cluster + parallel investigate
-Group PRs into ~5 clusters by shape; dispatch one general-purpose `Agent` (read-only) per cluster IN PARALLEL (single message, multiple Agent calls). Typical clusters: clean small fixes; docs/skills (does it already exist in tree?); conflicting fixes (KEY: already fixed differently?); each stacked epic chain = its own cluster (was the abstraction ever wired in? `git grep`).
-Each agent gets the clone path, its PR list+titles, the 4-bucket defs, and returns per-PR `#<n> — BUCKET <x> — <reason>` + 2-3 evidence bullets + spec text for bucket-3. Agents only RECOMMEND; the controller decides and executes.
+### 3. Investigate, one agent per PR
+Dispatch one read-only `general-purpose` agent per PR, in parallel waves of 10 (one message, several `Agent` calls). An agent that gets many PRs reads the later ones shallowly, and these verdicts close PRs. The one exception is a stacked chain, PRs that build on each other: one agent reads the whole chain, because no PR in it can be judged alone.
+What to look at depends on the PR's shape; put the matching question in the agent's brief:
+- clean small fix: is it still correct on the current tree?
+- docs or skills: does the content already exist in the tree?
+- conflicting fix: is the same problem already fixed in another way?
+- stacked chain: was its abstraction ever wired in (`git grep`)?
+
+Each agent gets the clone path, its PR (or chain) with titles, the 4-bucket defs, and returns per PR `#<n> — BUCKET <x> — <reason>` + 2-3 evidence bullets + spec text for bucket-3. Agents only RECOMMEND; the controller decides and executes.
 Stacked epic heuristic: if `git grep` for the PR's new abstractions returns zero source hits, the refactor was never integrated → bucket 3 (close chain, keep issues as living spec), or bucket 4 if main solved it another way.
 
 ### 4. Link issues

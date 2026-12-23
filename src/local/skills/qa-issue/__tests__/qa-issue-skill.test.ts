@@ -4,9 +4,11 @@ import { describe, expect, it } from 'vitest';
 
 /**
  * Contract for qa-issue at depth `max`: it covers what a human QA covers
- * (§Coverage matrix) and it asks before it runs when a precondition is missing
- * (§Precondition gate). Personal environment skills point at these two anchors,
- * so renaming them must break CI, not the pointer.
+ * (§Coverage matrix) and it checks what every case needs before any case runs
+ * (§Precondition gate): what can run runs, and a case whose precondition is
+ * missing is blocked with what it needs, never passed. Personal environment
+ * skills point at these two anchors, so renaming them must break CI, not the
+ * pointer.
  */
 
 const md = readFileSync(resolve(__dirname, '..', 'SKILL.md'), 'utf8');
@@ -80,7 +82,7 @@ describe('qa-issue §Coverage matrix — what a human QA checks', () => {
   });
 });
 
-describe('qa-issue §Precondition gate — confirm before QA, never after', () => {
+describe('qa-issue §Precondition gate — checked before QA, never after', () => {
   const s = section('Precondition gate');
 
   it('checks every planned case before any case runs and before any tracker write', () => {
@@ -108,11 +110,26 @@ describe('qa-issue §Precondition gate — confirm before QA, never after', () =
     expect(s).toContain('A waiver never grants a write or overrides a security rule');
   });
 
-  it('asks the requester once, with three choices, and runs nothing before the answer', () => {
-    expect(s).toMatch(/provide it[\s\S]*proceed without it[\s\S]*skip the key/);
-    expect(s).toContain('No case runs and no tracker write happens before the answer');
-    expect(s).toContain('No answer is waiting, never consent');
-    expect(s).toContain('posted gap table is the question');
+  it('standalone: runs what can run without waiting, and reports the rest blocked with what it needs', () => {
+    const run = s.slice(s.indexOf('**Run what can run.**'), s.indexOf('**Ask first'));
+    expect(run).toContain('blocks only the cases that need it');
+    expect(run).toContain('--decision waived --by qa-issue');
+    expect(run).toMatch(/gate\.mjs" decide/);
+    expect(run).toMatch(/`blocked`, never pass/);
+    expect(run).toContain('what each blocked case needs');
+    expect(run).not.toContain('UIAskUserQuestion');
+    const p = section('Procedure');
+    expect(p).toContain('An unanswered gap ends the call here only with `ask=true`');
+  });
+
+  it('asks only with ask=true: once, with three choices, and runs nothing before the answer', () => {
+    expect(md).toMatch(/^argument-hint: "[^"]*\[ask=true\][^"]*"$/m);
+    expect(section('Args')).toContain('- `ask=true`:');
+    const ask = s.slice(s.indexOf('**Ask first (`ask=true`).**'), s.indexOf('**Record the answer.**'));
+    expect(ask).toMatch(/provide it[\s\S]*proceed without it[\s\S]*skip the key/);
+    expect(ask).toContain('No case runs and no tracker write happens before the answer');
+    expect(ask).toContain('No answer is waiting, never consent');
+    expect(ask).toContain('posted gap table is the question');
   });
 
   it('binds consent to the disclosed plan through gate.mjs', () => {
@@ -238,6 +255,11 @@ describe('qa-issue reads a job log with run view, never through api', () => {
     expect(jobLogs).toContain('`["run", "view", "-R", "<owner/repo>", "--job", "<job id>", "--log"]`');
     expect(jobLogs).toContain('`--log-failed`');
     expect(jobLogs).toContain('`repos/<owner/repo>/actions/runs/<run-id>/jobs`');
+  });
+
+  it('reads the failed steps first: the whole log can pass what the tool returns', () => {
+    expect(jobLogs).toMatch(/`--log-failed`[^\n]*first/);
+    expect(jobLogs).toContain('200,000 characters');
   });
 
   it('forbids the api form and says why', () => {

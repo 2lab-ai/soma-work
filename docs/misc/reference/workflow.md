@@ -202,55 +202,53 @@ Slack 채널에서 @제갈량(봇)을 통해 실행하는 주요 워크플로우
 │  Step 2: git clone → 유니크 작업 폴더 생성                   │
 │          $WORKING_DIR/20260101_1532_repo_pr_42/              │
 │                                                              │
-│  Step 3: review-pr 스킬 실행                                 │
-│          (correctness, tests, security 포커스)                │
+│  Step 3: review-pr 스킬을 PR 전체에 한 번 실행               │
+│          여러 엔진의 리뷰는 이것 하나. 코드는 고치지 않는다  │
 │                                                              │
-│  Step 4: 결과 파싱 & 정규화                                  │
-│          • priority 보정 (없으면 P2)                         │
-│          • 중복 제거 (file, line, title 기준)                │
-│                                                              │
-│  Step 5: 이슈 분류 — Priority × Switching Cost               │
+│  Step 4: 지적마다 등급을 정한다                              │
 │  ┌──────────────────────────────────────────────────────┐    │
-│  │  Priority: P0(블로킹) P1(긴급) P2(일반) P3(낮음)    │    │
-│  │  Tier: tiny(~5줄) small(~20줄) medium(~50줄)        │    │
-│  │        large(~100줄) xlarge(~500줄)                  │    │
+│  │ Critical   → P0 또는 P1 (더 낮추지 않는다)           │    │
+│  │ Important  → P1                                      │    │
+│  │ Suggestion → P2 또는 P3                              │    │
+│  │ 등급 없음  → 코드를 읽고 정한다. 모르겠으면 P1       │    │
 │  └──────────────────────────────────────────────────────┘    │
 │                                                              │
-│  Step 6: Decision Gate                                       │
+│  Step 5: 어떻게 고칠지 정한다 (decision-gate 스킬)           │
 │  ┌──────────────────────────────────────────────────────┐    │
-│  │ tiny/small (< ~20줄):                                │    │
-│  │   → 2명 합의 자율 결정 (유저에게 안 물어봄)           │    │
-│  │   → oracle-reviewer 단독                              │    │
-│  │   → 양쪽 동의시 확정                                 │    │
-│  │                                                      │    │
-│  │ medium+ (>= ~50줄):                                  │    │
-│  │   → UIAskUserQuestion으로 개별 질문                   │    │
-│  │   → 2명 리뷰 합의 결과 + 추천안 포함                  │    │
+│  │ 되돌릴 수 있으면 → 혼자 정하고 기록                  │    │
+│  │ 되돌릴 수 없거나 의도가 불분명하면                   │    │
+│  │   → CI 확인 뒤 UIAskUserQuestion으로 한 번에 질문    │    │
 │  └──────────────────────────────────────────────────────┘    │
 │                                                              │
-│  Step 7: GitHub에 리뷰 제출                                  │
-│          mcp__github__create_pull_request_review              │
+│  Step 6: GitHub에 리뷰 제출                                  │
+│          mcp__github__create_pull_request_review             │
 │          • 코드 라인 참조 코멘트                             │
-│          • P0/P1 없으면 → APPROVE                            │
 │          • P0/P1 있으면 → REQUEST_CHANGES                    │
+│          • 끝까지 리뷰했고 고칠 것이 없으면 → APPROVE        │
+│            (CI가 통과하고 PR head가 리뷰한 커밋일 때 낸다)   │
+│          • 덜 끝났거나 P2/P3을 고칠 것이면 → COMMENT         │
 │                                                              │
-│  Step 8: CI 체크 루프                                        │
+│  Step 7: CI 체크 루프                                        │
 │  ┌──────────────────────────────────────────────────────┐    │
 │  │ CI pending → 1분 대기 → 재조회 (반복)                │    │
-│  │ CI failure → 실패 분석 → switching cost 분류          │    │
-│  │   tiny/small → 자율 수정 가능 판단                    │    │
-│  │   medium+   → UIAskUserQuestion                      │    │
-│  │   "이 PR에서 고친다" → CONTINUE_SESSION → pr-fix      │    │
+│  │ CI 취소·시간 초과 → 한 번 다시 돌린다                │    │
+│  │ CI failure → 실패 분석 → Step 5와 같이 정한다        │    │
+│  │ 고칠 것이 있으면 → CONTINUE_SESSION → pr-fix         │    │
+│  │ 멈추고 유저에게 묻는 때:                             │    │
+│  │   • 지난 수정에서 그대로 남은 P0/P1이나 CI 실패      │    │
+│  │   • 수정 3라운드 뒤에도 남은 P0/P1이나 CI 실패       │    │
+│  │   • 두 번 시도해도 빠진 리뷰                         │    │
 │  │ CI success → merge gate로 이동                       │    │
 │  └──────────────────────────────────────────────────────┘    │
 │                                                              │
-│  Step 9: Merge Gate (조건 충족시만)                           │
+│  Step 8: Merge Gate (조건 충족시만)                          │
 │  ┌──────────────────────────────────────────────────────┐    │
-│  │ 조건: unresolved 없음 + approve 확보 + CI 성공        │    │
+│  │ 조건: 이 리뷰가 APPROVE + unresolved 없음            │    │
+│  │       + approve 확보 + CI 성공 + head가 리뷰한 커밋  │    │
 │  │                                                      │    │
 │  │ → AS-IS / TO-BE / 머지 이유 / Approver 정보 안내      │    │
 │  │ → UIAskUserQuestion:                                 │    │
-│  │   [merge_now]          지금 머지                      │    │
+│  │   [merge_now]          리뷰한 커밋만 머지            │    │
 │  │   [rerun_review]       다시 리뷰 (CONTINUE_SESSION)   │    │
 │  │   [wait_for_other]     다른 리뷰어 대기               │    │
 │  └──────────────────────────────────────────────────────┘    │
@@ -274,7 +272,7 @@ CONTINUE_SESSION payload:
 {
   "commandId": "CONTINUE_SESSION",
   "params": {
-    "prompt": "new fix <PR_URL>",
+    "prompt": "new fix <PR_URL> + 라운드 + 고칠 것과 방식",
     "resetSession": true,
     "dispatchText": "<PR_URL>",
     "forceWorkflow": "pr-fix-and-update"
@@ -342,8 +340,8 @@ CONTINUE_SESSION payload:
 ┌──────────────────────────────────────────────────────────────┐
 │ StreamExecutor + jira-create-pr.prompt                        │
 │                                                              │
-│  전제: Jira 이슈에 Implementation Spec이 있어야 함           │
-│        (없으면 jira-planning 먼저 진행하라고 안내)            │
+│  Implementation Spec이 있으면 쓴다                           │
+│  (없으면 짧게 쓰고 승인을 기다리지 않고 바로 구현한다)       │
 │                                                              │
 │  ┌── RED Phase (스캐폴드) ──────────────────────────────┐    │
 │  │ • 실패하는 테스트 먼저 작성                           │    │
@@ -355,13 +353,6 @@ CONTINUE_SESSION payload:
 │  └──────────────────────────┬────────────────────────────┘    │
 │                             │                                │
 │                             ▼                                │
-│  ┌──────────────────────────────────────────────────────┐    │
-│  │ UIAskUserQuestion:                                   │    │
-│  │ "Red phase 완료. Green phase로 계속할까요?"           │    │
-│  │ [Green 진행] [여기서 중단]                            │    │
-│  └───────────┬──────────────────────┬───────────────────┘    │
-│     Green 진행│                     │ 중단 → Draft PR로 종료 │
-│              ▼                                               │
 │  ┌── GREEN Phase (구현 완료) ───────────────────────────┐    │
 │  │ • 실제 로직 구현                                     │    │
 │  │ • 실패 테스트 모두 통과시키기                         │    │
@@ -370,21 +361,16 @@ CONTINUE_SESSION payload:
 │  └──────────────────────────┬────────────────────────────┘    │
 │                             │                                │
 │                             ▼                                │
-│  ┌──────────────────────────────────────────────────────┐    │
-│  │ UIAskUserQuestion:                                   │    │
-│  │ "Green phase 완료. Refactor phase까지 진행할까요?"    │    │
-│  │ [Refactor 진행] [여기서 중단]                         │    │
-│  └───────────┬──────────────────────┬───────────────────┘    │
-│     Refactor │                      │ 중단 → 구현 완료 상태  │
-│              ▼                                               │
 │  ┌── REFACTOR Phase (정리) ─────────────────────────────┐    │
 │  │ • 중복 제거, 네이밍 개선, 구조 정리                   │    │
 │  │ • 테스트 재실행                                      │    │
-│  │ • PR 본문 → "Ready for review" 상태로 갱신            │    │
+│  │ • PR 본문을 최종 상태로 갱신 (PR은 Draft로 둔다)     │    │
 │  │ • git commit + git push                               │    │
 │  └──────────────────────────┬────────────────────────────┘    │
 │                             │                                │
 │                             ▼                                │
+│  한 번 보고: 만든 것 · 스펙의 가정 · 테스트 결과 · PR 링크   │
+│  묻는 것: 머지, 요청하지 않은 Jira 글쓰기                    │
 │  "리뷰를 받으려면 새 세션에서 PR 링크를 입력하세요"          │
 │  → 유저가 PR 링크로 새 세션 시작 → 워크플로우 1 진입         │
 └──────────────────────────────────────────────────────────────┘
@@ -423,46 +409,37 @@ CONTINUE_SESSION payload:
 │          • 이미 해결된 문제 → 자동 resolve + 댓글             │
 │          (해결된 건수만 요약, 내용은 언급 안함)               │
 │                                                              │
-│  Step 4: 남은 피드백 분류 — Priority × Switching Cost         │
+│  Step 4: 남은 피드백을 등급 순으로 세운다                    │
+│          등급이 없으면 코드를 읽고 정한다                    │
+│                                                              │
+│  Step 5: 어떻게 고칠지 정한다 (decision-gate 스킬)           │
 │  ┌──────────────────────────────────────────────────────┐    │
-│  │ # │ 파일      │ 라인│ 피드백     │ P  │ Tier   │~줄│    │
-│  │ 1 │ file.ts   │ 42  │ null체크   │ P1 │ medium │~50│    │
-│  │ 2 │ other.ts  │ 15  │ 오타       │ P2 │ tiny   │ ~5│    │
+│  │ 리뷰가 넘긴 방식이 있으면 그대로 쓴다                │    │
+│  │ 되돌릴 수 있으면 → 혼자 정하고 고친다                │    │
+│  │ 되돌릴 수 없거나 의도가 불분명하면                   │    │
+│  │   → UIAskUserQuestion으로 한 번에 질문               │    │
 │  └──────────────────────────────────────────────────────┘    │
 │                                                              │
-│  Step 5: Decision Gate                                       │
+│  Step 6: 코드 수정 + 테스트 수정 → commit                    │
+│                                                              │
+│  Step 7: PR이 향하는 브랜치를 합치고 정리한다                │
 │  ┌──────────────────────────────────────────────────────┐    │
-│  │ tiny/small (< ~20줄):                                │    │
-│  │   → 2명 합의 자율 수정                                │    │
-│  │   → oracle-reviewer 단독                              │    │
-│  │   → 수정 후 PR conversation에 커멘트 + resolve        │    │
-│  │                                                      │    │
-│  │ medium+ (>= ~50줄):                                  │    │
-│  │   → UIAskUserQuestion (한번에 모든 medium+ 묶어서)    │    │
-│  │   → 각 이슈별 선택지:                                │    │
-│  │     [Fix in this PR] [Defer to followup] [Skip]      │    │
+│  │ git fetch origin && git merge origin/<base>          │    │
+│  │ → 충돌은 해결 (불가능하면 abort + 유저 질문)         │    │
+│  │ → simplify 스킬 (origin/<base>...HEAD diff)          │    │
 │  └──────────────────────────────────────────────────────┘    │
 │                                                              │
-│  Step 6: 코드 수정 실행                                      │
-│          • 자율 수정 건 (이미 완료) + 유저 결정 건 합산       │
-│          • 파일 수정 → 테스트 수정 → npm test + npm build     │
-│                                                              │
-│  Step 7: 코드 정리 (rebase + code-simplify)                  │
-│  ┌──────────────────────────────────────────────────────┐    │
-│  │ git fetch origin && git rebase origin/main            │    │
-│  │ → conflict 발생시 해결 (불가능하면 abort + 유저 질문) │    │
-│  │ → code-simplify agent 실행 (origin/main...HEAD diff)  │    │
-│  │ → 결과 반영 → 테스트 재실행 → commit                  │    │
-│  └──────────────────────────────────────────────────────┘    │
-│                                                              │
-│  Step 8: git push                                            │
+│  Step 8: 테스트 + 빌드 → git push (강제 푸시 없음)           │
+│          → 댓글에 고친 커밋을 적고 resolve                   │
+│          유저가 미룬 것은 "Deferred by the user"로 적는다    │
+│          이 세션은 PR을 승인하지 않는다                      │
 │                                                              │
 │  Step 9: 자동 워크플로우 전환 (push 성공시)                   │
 │  ┌──────────────────────────────────────────────────────┐    │
 │  │ CONTINUE_SESSION → pr-review                         │    │
 │  │ { "commandId": "CONTINUE_SESSION",                   │    │
 │  │   "params": {                                        │    │
-│  │     "prompt": "new <PR_URL>",                        │    │
+│  │     "prompt": "new <PR_URL> + 라운드 + 항목별 결과", │    │
 │  │     "resetSession": true,                            │    │
 │  │     "forceWorkflow": "pr-review"                     │    │
 │  │   }                                                  │    │

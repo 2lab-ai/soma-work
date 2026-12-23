@@ -15,9 +15,11 @@ Vendored files:
 
 Local modifications: the `SKILL.md` body was adapted for the soma-work
 zworkflow plugin (trigger phrasing, Korean trigger aliases) and extended with
-an **Autonomous Mode** section so no-question pipelines (`local:autoz`) can
-run the quadrant walk without user interaction. The vendored reference files
-are unmodified.
+an **Autonomous Mode** section so no-question pipelines (`zworkflow:autoz`) can
+run the quadrant walk without user interaction, and with a **Default walk** that
+decides what can be undone instead of asking at every stage; the upstream walk is
+the **Interactive walk**. The vendored reference files are unmodified, apart from
+one local note in `stage-2-known-unknowns.md` that says when its interview applies.
 
 ## MIT License (dzhng/skills)
 

@@ -32,20 +32,17 @@ src/                                # TypeScript source
 ├── permission/                     # Permission service + Slack UI
 ├── plugin/                         # Plugin system (marketplace, cache)
 ├── prompt/                         # System prompts
-│   ├── workflows/                  # Dispatch workflow prompts
-│   ├── jangbi/                     # Sub-agent: code review specialist
-│   └── gwanu/                      # Sub-agent: DevOps specialist
+│   └── workflows/                  # Dispatch workflow prompts
 ├── persona/                        # Bot personas
 ├── sandbox/                        # Execution sandbox gate
 ├── metrics/                        # Token/cost telemetry
 ├── notification-channels/          # Slack · DM · Telegram · Webhook routing
-├── local-harness/                  # soma-work-only plugin `local` (harness skills: auto-es)
+├── local-harness/                  # soma-work-only plugin `local` (harness skills: auto-es, cron, learn, using-user-skills)
 └── local/                          # Claude Code SDK extensions (plugin `zworkflow`, portable)
     ├── agents/                     # Agent definitions
     ├── skills/                     # Skill implementations
     ├── hooks/                      # Git/build hooks
-    ├── commands/                   # Local slash commands
-    └── prompts/                    # Local prompts
+    └── commands/                   # Local slash commands
 
 packages/                           # Workspace packages
 ├── mcp-servers/                    # Internal MCP servers

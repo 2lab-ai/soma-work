@@ -105,7 +105,7 @@ function contrast(a: string, b: string): number {
   return (x + 0.05) / (y + 0.05);
 }
 
-describe('local:toss-design skill — selectable Toss themes', () => {
+describe('zworkflow:toss-design skill — selectable Toss themes', () => {
   it('SKILL.md frontmatter names the skill and advertises both themes', () => {
     const md = readFileSync(SKILL_MD, 'utf8');
     const fm = parseFrontmatter(md);

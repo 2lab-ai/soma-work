@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Lottie JSON validator for the local:lottie skill.
+ * Lottie JSON validator for the zworkflow:lottie skill.
  *
  * Loads the candidate animation into headless Chromium with pinned
  * lottie-web@5.13.0 (same engine the html skill's artifacts embed) and

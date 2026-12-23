@@ -1,25 +1,25 @@
 ---
 name: zdeepresearch
-description: "Use when a topic needs a long, focused deep dive in the background, standalone or as a worker of local:zexplore. Triggers: 'zdeepresearch', '딥리서치', 'deep research'."
+description: "Use when a topic needs a long, focused deep dive in the background, standalone or as a worker of zworkflow:zexplore. Triggers: 'zdeepresearch', '딥리서치', 'deep research'."
 ---
 
 # zdeepresearch — Background Deep Research Worker
 
-zdeepresearch는 `local:zexplore`의 **워커**다. 외부 엔진 서브에이전트(기본 `astra-zhuge`)에게 백그라운드 롱폼 추론을 맡기고, **정규화 brief**를 돌려준다.
+zdeepresearch는 `zworkflow:zexplore`의 **워커**다. 외부 엔진 서브에이전트(기본 `astra-zhuge`)에게 백그라운드 롱폼 추론을 맡기고, **정규화 brief**를 돌려준다.
 raw 모델 출력은 artifact로 저장하고, 호출자에겐 **요약(정규화 brief)** 만 전달한다. 자체적으로 최종 판단은 내리지 않는다.
 
 ## When to use
 
-- `local:zexplore` Phase 1-C — hypothesis generation이 필요할 때
+- `zworkflow:zexplore` Phase 1-C — hypothesis generation이 필요할 때
 - 특정 라이브러리/프로토콜/업계 관행을 외부 엔진에 시간을 주고 깊게 탐색
 
 ## When NOT to use
 
 - 단답 질의 → `Agent({ subagent_type: "zworkflow:astra-zhuge" })` foreground 직접 호출.
-- 코드베이스 스캔 → `local:explore`.
-- 외부 문서 수집 → `local:librarian`.
-- 리서치 전체 오케스트레이션 → **`local:zexplore`를 쓴다**. 이 스킬은 부품.
-- 리뷰·판정·합의가 필요한 브리프 → `local:trinity` (이 스킬은 단일 엔진 리서치 transport다 — 판정 게이트가 아니다).
+- 코드베이스 스캔 → `zworkflow:explore`.
+- 외부 문서 수집 → `zworkflow:librarian`.
+- 리서치 전체 오케스트레이션 → **`zworkflow:zexplore`를 쓴다**. 이 스킬은 부품.
+- 리뷰·판정·합의가 필요한 브리프 → `zworkflow:trinity` (이 스킬은 단일 엔진 리서치 transport다 — 판정 게이트가 아니다).
 
 ## Input
 
@@ -85,8 +85,8 @@ list ≥3 concrete disconfirming observations.
 
 ### Phase 1: Dispatch
 
-- 서브에이전트 호출은 `local:llm-dispatch`에 위임한다. 이 스킬은 transport(Agent bg / SendMessage / TaskStop)를 직접 다루지 않는다.
-- dispatch 1건을 `local:llm-dispatch`로 보낸다:
+- 서브에이전트 호출은 `zworkflow:llm-dispatch`에 위임한다. 이 스킬은 transport(Agent bg / SendMessage / TaskStop)를 직접 다루지 않는다.
+- dispatch 1건을 `zworkflow:llm-dispatch`로 보낸다:
   ```
   agent:         {Agent}                      # 기본 astra-zhuge
   prompt:        <Phase 0에서 forge한 문자열>
@@ -94,11 +94,11 @@ list ≥3 concrete disconfirming observations.
   artifact_path: .claude/tasks/{sessionId}/zdeepresearch/{topic-slug}__{agent}__{attempt}__{epoch}.raw.md
   ```
 - `artifact_path`는 dispatch마다 고유해야 한다 — `{attempt}`(1/2/…) + `{epoch}`(unix ms) 접미사로 재시도·동시실행 충돌을 방지한다.
-- 프롬프트 원문은 `local:llm-dispatch`가 `{artifact_path%.raw.md}__prompt.md` 로 자동 저장한다. 실패 시 본 스킬에서 fallback write.
+- 프롬프트 원문은 `zworkflow:llm-dispatch`가 `{artifact_path%.raw.md}__prompt.md` 로 자동 저장한다. 실패 시 본 스킬에서 fallback write.
 
 ### Phase 2: Collect
 
-- `local:llm-dispatch`가 돌려주는 completion envelope를 기다린다. 폴링·타임아웃·취소는 전부 그 스킬 책임이다.
+- `zworkflow:llm-dispatch`가 돌려주는 completion envelope를 기다린다. 폴링·타임아웃·취소는 전부 그 스킬 책임이다.
 - envelope.status 별 처리:
   - `completed`: envelope.artifact_path 파일을 `Read`하여 raw로 기록.
   - `failed` (`AGENT_FAILED`): failure로 기록. 재시도하지 않는다 (모델 측 오류이거나 artifact purity 위반이므로 같은 prompt 반복은 무의미).
@@ -146,7 +146,7 @@ raw를 **요약**하여 호출자에게 반환. (raw는 artifact로만 존재.)
 
 ### Phase 4: Return to caller
 
-Brief를 반환. caller(`local:zexplore` Phase 1-C 혹은 유저)는 이 brief를 hypothesis generator 재료로 쓴다.
+Brief를 반환. caller(`zworkflow:zexplore` Phase 1-C 혹은 유저)는 이 brief를 hypothesis generator 재료로 쓴다.
 - Brief에 있는 사실을 zexplore Claim Ledger의 source로 넣지 말 것 (LLM 출력은 source 금지 원칙).
 - URL은 그대로 follow-up 가능한 후보. Ledger의 독립 출처로는 **원문 URL을 실제로 확인한 경우에만** 채택.
 
@@ -157,7 +157,7 @@ Brief를 반환. caller(`local:zexplore` Phase 1-C 혹은 유저)는 이 brief�
 - [ ] Brief에 7섹션 전부 존재: `Model run / Executive answer / Option table / Failure modes / Open questions / Sources / Model's recommendation`.
 - [ ] URL은 원문(truncation 금지).
 - [ ] `zdeepresearch recommends…` 같은 독자 판단 문장 0개.
-- [ ] 엔진 도달 경로는 서브에이전트뿐 — CLI·MCP chat 툴 금지.
+- [ ] 엔진은 `zworkflow:llm-dispatch`가 띄운 서브에이전트로만 부른다.
 
 ## Operating Limits
 
@@ -165,12 +165,10 @@ Brief를 반환. caller(`local:zexplore` Phase 1-C 혹은 유저)는 이 brief�
 - 엔진 불능 시 astra-zhuge → grok-elon 1회 강등만 허용. fable-zhuge는 리서치 워커로 쓰지 않는다 (세션 엔진과 동일 — 외부 시각이 아님).
 - artifact 경로 기록 실패는 non-fatal.
 
-**Authoring constraint:** SKILL.md ≤ 10KB. 목표 <9KB. Runtime hard rule 아님(CI/review에서 체크).
-
 ## Anti-patterns
 
 - foreground 디스패치 → 금지 (`run_in_background:true`는 llm-dispatch가 강제).
 - raw 원문을 그대로 caller에게 dump → 금지. 정규화 필수.
-- 프롬프트 500자 이하 → 얕은 답 유발, 재작성.
+- 프롬프트 800자 미만 → 얕은 답 유발, 재작성 (Phase 0의 최소치).
 - LLM 추천 문장을 Brief의 header에 노출 → `Model's recommendation` 섹션 안으로 격리.
 - 리서치 워커에게 다른 에이전트 스폰 허용 → 격리 계약 위반 (재귀 fan-out).

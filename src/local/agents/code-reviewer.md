@@ -1,6 +1,6 @@
 ---
 name: code-reviewer
-description: "Use when code was just written or changed and should be checked against the project guidelines and best practices, before a commit or a PR. Also when the user asks whether new code looks good."
+description: "Use when review-pr or trinity calls it to check changed code against the project guidelines and best practices. Not for direct requests (review-pr, trinity)."
 model: opus
 color: green
 ---

@@ -2,7 +2,7 @@
 name: architecture-diagram
 description: "Use when the user asks for a drawing of a system architecture or component structure. Triggers: '아키텍처 그려줘', '아키텍쳐 다이어그램', '구조도 그려줘', 'architecture diagram', 'system diagram', 'draw architecture'."
 allowed-tools: Read, Write, Edit, Bash, Glob, Grep
-version: 2.1.0
+version: 2.2.0
 license: MIT
 ---
 
@@ -64,7 +64,7 @@ Then render the plan into JSON in Step 2. The plan is an internal artifact — d
 
 ### 2. Generate `.excalidraw` JSON
 
-Write to `$(pwd)/arch-<slug>-<ts>.excalidraw` where `$(pwd)` is the session working directory (runtime guarantees `/tmp/{slackId}/session_*` — safe for Slack upload).
+Run `pwd` once and keep the answer: `<dir>` below is that absolute path, the session working directory (runtime guarantees `/tmp/{slackId}/session_*` — safe for Slack upload). Write to `<dir>/arch-<slug>-<ts>.excalidraw`, and write the full path out in every later command: each Bash call starts a fresh shell, so a variable set in one call is gone in the next.
 
 Required settings:
 
@@ -86,16 +86,17 @@ Semantic color palette (fill + stroke pair):
 | Message Bus | `#7c2d12` | `#fb923c` (orange-400) |
 | External | `#1e293b` | `#94a3b8` (slate-400) |
 
-Reference: see `references/json-schema.md` and `references/element-templates.md` for concrete element shapes.
+Reference: see `references/color-palette.md` for titles, lines and text inside shapes, and `references/json-schema.md` and `references/element-templates.md` for concrete element shapes.
 
 ### 3. Bootstrap the renderer (first run only)
 
-Idempotent — safe to re-run:
+Idempotent — safe to re-run. Shells usually do not set `CLAUDE_PLUGIN_ROOT`, so every block that uses it sets it on its first line. `<base directory>` is the path in this skill's `Base directory for this skill: …` header (`<plugin root>/skills/architecture-diagram`):
 
 ```bash
-cd "$CLAUDE_PLUGIN_ROOT/skills/architecture-diagram/references"
-uv sync 2>/dev/null
-uv run playwright install chromium 2>/dev/null
+export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-<base directory>/../..}"
+REF="$CLAUDE_PLUGIN_ROOT/skills/architecture-diagram/references"
+uv sync --project "$REF" 2>/dev/null
+uv run --project "$REF" playwright install chromium 2>/dev/null
 ```
 
 ### 4. Pre-flight esm.sh network check
@@ -112,8 +113,9 @@ If this fails, do NOT proceed; report the error and endTurn.
 ### 5. Render to PNG
 
 ```bash
-cd "$CLAUDE_PLUGIN_ROOT/skills/architecture-diagram/references"
-uv run python render_excalidraw.py "$(pwd_of_json)/arch-<slug>-<ts>.excalidraw"
+export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-<base directory>/../..}"
+REF="$CLAUDE_PLUGIN_ROOT/skills/architecture-diagram/references"
+uv run --project "$REF" python "$REF/render_excalidraw.py" "<dir>/arch-<slug>-<ts>.excalidraw"
 ```
 
 The renderer writes PNG next to the input JSON.
@@ -121,7 +123,7 @@ The renderer writes PNG next to the input JSON.
 ### 6. Validate PNG (composite check)
 
 ```bash
-PNG="$(pwd_of_json)/arch-<slug>-<ts>.png"
+PNG="<dir>/arch-<slug>-<ts>.png"
 [ -f "$PNG" ] || { echo "ERROR: PNG not generated"; exit 1; }
 size=$(stat -f%z "$PNG" 2>/dev/null || stat -c%s "$PNG")
 [ "$size" -gt 5120 ] && [ "$size" -lt 10485760 ] || { echo "ERROR: PNG size suspect: $size bytes"; exit 1; }
@@ -181,7 +183,7 @@ mcp__slack-mcp__send_media(
 
 Do not also upload the `.excalidraw` JSON: a second file for the same diagram doubles its entry in the thread and in the dashboard's 산출물. Send it with `mcp__slack-mcp__send_file` only when the user asks for the editable source.
 
-If slack-mcp is unavailable (not a Slack session), the files remain at `$(pwd)` and the skill reports the paths instead of uploading.
+If slack-mcp is unavailable (not a Slack session), the files remain in `<dir>` and the skill reports the paths instead of uploading.
 
 ### 9. End the turn
 
@@ -198,7 +200,7 @@ One-line confirmation. No preamble. No follow-up question unless the input was t
 
 ## References
 
-- `references/color-palette.md` — full semantic mapping
+- `references/color-palette.md` — the same component pairs, plus text, line and marker colors
 - `references/element-templates.md` — copy-paste element JSON + canonical archetype skeletons
 - `references/critic-checklist.md` — 6-item visual self-critique checklist used in Step 6.5
 - `references/json-schema.md` — Excalidraw JSON schema (minimal)

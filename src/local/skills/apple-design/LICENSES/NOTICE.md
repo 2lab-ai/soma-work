@@ -21,3 +21,5 @@ Experiences*), as distilled and translated for the web by the upstream author.
   the local `motion-design` / `review-motion` skills.
 - Body content is otherwise kept verbatim from upstream.
 - 2026-11-12: the frontmatter `description` was rewritten to say only when to use the skill (zworkflow `skill-description` rule). What the skill does stays in the body.
+- The `description` leaves drag, swipe and sheets to `gestures`, and a local note in §3 says that `gestures` wins there
+  (CSS transitions after release are fine, `@keyframes` are not). The upstream sentence is unchanged.

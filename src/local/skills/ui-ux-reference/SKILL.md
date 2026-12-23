@@ -36,13 +36,14 @@ a name the user will have to remember.
 ## Where references live (shared library)
 
 References are stored **inside the `ui-ux` skill**, not here, so one library
-serves both skills. Resolve the target directory:
+serves both skills. Resolve the target directory. Shells usually do not set
+`CLAUDE_PLUGIN_ROOT` and every Bash call starts a fresh shell, so begin each command
+that uses `$REFDIR` with these lines. `<base directory>` is the path in this skill's
+`Base directory for this skill: …` header (`<plugin root>/skills/ui-ux-reference`):
 
 ```bash
-UIUX="$CLAUDE_PLUGIN_ROOT/skills/ui-ux"
-# Fallback for a repo checkout (no plugin root):
-[ -d "$UIUX" ] || UIUX="$(git rev-parse --show-toplevel 2>/dev/null)/src/local/skills/ui-ux"
-REFDIR="$UIUX/references"
+export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-<base directory>/../..}"
+REFDIR="$CLAUDE_PLUGIN_ROOT/skills/ui-ux/references"
 ```
 
 - Reference file:  `$REFDIR/<name>/design.md`
@@ -149,6 +150,8 @@ Append (or update, if `<name>` already exists) an entry in `$REFDIR/index.json`:
 Validate the file still parses as JSON after editing:
 
 ```bash
+export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-<base directory>/../..}"
+REFDIR="$CLAUDE_PLUGIN_ROOT/skills/ui-ux/references"
 python3 -c "import json,sys; json.load(open('$REFDIR/index.json')); print('index.json OK')"
 ```
 

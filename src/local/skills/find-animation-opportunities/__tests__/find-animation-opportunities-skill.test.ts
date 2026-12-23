@@ -23,7 +23,7 @@ function split(md: string): { fm: Record<string, unknown>; body: string } {
   return { fm: (parse(match[1]) ?? {}) as Record<string, unknown>, body: match[2] };
 }
 
-describe('local:find-animation-opportunities skill — vendored contract', () => {
+describe('zworkflow:find-animation-opportunities skill — vendored contract', () => {
   const md = existsSync(SKILL_MD) ? readFileSync(SKILL_MD, 'utf8') : '';
   const { fm, body } = split(md);
   const attribution = body.split('\n').find((l) => l.startsWith('Vendored from ')) ?? '';

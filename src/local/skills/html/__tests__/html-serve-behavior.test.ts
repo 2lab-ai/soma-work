@@ -77,7 +77,7 @@ afterAll(() => {
   }
 });
 
-describe('local:html serve.mjs — behavioral contract (real daemon, real GET)', () => {
+describe('zworkflow:html serve.mjs — behavioral contract (real daemon, real GET)', () => {
   it('health advertises ownership and the served root to loopback callers', async () => {
     const body = await health();
     expect(body).not.toBeNull();
