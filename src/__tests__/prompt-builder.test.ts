@@ -129,8 +129,8 @@ describe('PromptBuilder', () => {
       expect(stop).toContain('zworkflow:UIAskUserQuestion');
       expect(review).toMatch(/`cancelled` or `timed_out`[^\n]*Rerun it once/);
       // The round and its results travel in the handoff prompts, both ways.
-      expect(review).toContain('new fix <PR_URL>\\n\\nFix round 1\\n');
-      expect(fix).toContain('Re-review after fix round 1\\n\\n## Fix Results\\n');
+      expect(review).toContain('new fix <PR_URL>\\n\\nFix round <n>\\n');
+      expect(fix).toContain('Re-review after fix round <n>\\n\\n## Fix Results\\n');
     });
 
     it('a finding the user deferred is recorded by both PR prompts and left out of the verdict', () => {
@@ -153,7 +153,7 @@ describe('PromptBuilder', () => {
     it('pr-fix-and-update merges the target branch before the tests, the push and the hand-over', () => {
       const prompt = builder.loadWorkflowPrompt('pr-fix-and-update')!;
       const order = [
-        'git merge --no-edit origin/<base>',
+        "git merge --no-edit 'origin/<base>'",
         'npm test',
         'Run `git push`',
         '"forceWorkflow": "pr-review"',

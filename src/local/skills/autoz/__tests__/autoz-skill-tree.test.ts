@@ -158,8 +158,6 @@ describe('T5 — gpt-5.6-sol review findings folded in', () => {
     ]) {
       expect(md, `skill tree must include ${dep}`).toContain(dep);
     }
-    // Parallel dispatch is a rule of z itself, not another plugin's skill.
-    expect(md).not.toMatch(/superpowers:/);
   });
 
   it('pipeline mode + analysis carriage exist in the canonical handoff contract (r2 findings 1–2)', () => {

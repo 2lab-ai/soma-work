@@ -43,6 +43,13 @@ describe('dispatch work size (epic switch on small work)', () => {
     const svc = getDispatchService() as any;
     for (const id of [...table, ...examples]) expect(svc.validateWorkflow(id), id).toBe(id);
   });
+
+  it('a request that starts with z goes to the default workflow, in the table and in every example', () => {
+    const prompt = fs.readFileSync(path.join(__dirname, '..', 'prompt', 'dispatch.prompt'), 'utf-8');
+    expect(prompt).toMatch(/^\| Starts with `z` \+ .* \| `default` \|$/m);
+    const examples = [...prompt.matchAll(/- Input: "z [^\n]*\n\s*Output: \{"workflow": "([a-z-]+)"/g)].map((m) => m[1]);
+    expect(examples).toEqual(['default', 'default', 'default']);
+  });
 });
 
 describe('decodeSlackEntities', () => {
