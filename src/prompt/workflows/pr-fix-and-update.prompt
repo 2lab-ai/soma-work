@@ -101,7 +101,7 @@ git merge --no-edit 'origin/<base>'
 ```bash
 git status
 # Fix conflicting files
-git add <resolved_files>
+git add -u  # resolved files
 git commit --no-edit
 ```
 - If resolution is impossible or intent is unclear, run `git merge --abort` and immediately ask the user.
