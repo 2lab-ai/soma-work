@@ -44,8 +44,10 @@ describe('deploy config expectations', () => {
     // `scripts/__tests__/legacy-setup-shims.test.ts`.
     expect(deployDoc).toContain('main 브랜치가 devbox-a와 devbox-b의 `/opt/soma-work/dev`로 배포');
     expect(deployDoc).toContain('deploy/prod 브랜치는 devbox-a의 `/opt/soma-work/main`으로 배포');
-    expect(prFixWorkflow).toContain('git rebase origin/main');
-    expect(prFixWorkflow).toContain('origin/main...HEAD');
+    // The PR's own target branch, whatever its name: a fix never pulls `main` into a PR that targets another branch.
+    expect(prFixWorkflow).toContain('git merge --no-edit origin/<base>');
+    expect(prFixWorkflow).toContain('origin/<base>...HEAD');
+    expect(prFixWorkflow).not.toContain('origin/main');
     expect(versionBump).toContain('deploy/prod');
     expect(versionBump).not.toMatch(/\borigin\/develop\b/);
   });

@@ -45,7 +45,7 @@ const WORKFLOW_BUDGET: Record<string, number> = {
   onboarding: 13_100,
   'pr-docs-confluence': 11_300,
   'pr-fix-and-update': 14_800,
-  'pr-review': 28_900,
+  'pr-review': 22_500,
   'z-epic-update': 7_600,
   'z-plan-to-work': 8_100,
 };
