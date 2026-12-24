@@ -27,15 +27,18 @@ describe('Claude child shutdown cleanup contract', () => {
     expect(successExit).toBeGreaterThan(failureExit);
   });
 
-  it('synchronously kills tracked Claude children from the process exit hook', () => {
+  it('synchronously kills tracked Claude children and server children from the process exit hook', () => {
     const exitHook = source.indexOf("process.on('exit', () => {");
     const exitSection = source.slice(exitHook, source.indexOf('});', exitHook) + 3);
     const kill = exitSection.indexOf("getClaudeChildProcessRegistry().killAllSync('SIGKILL')");
+    const servers = exitSection.indexOf('endServerChildren();');
     const releaseLock = exitSection.indexOf('releasePidLock(DATA_DIR)');
 
     expect(exitHook).toBeGreaterThan(-1);
     expect(kill).toBeGreaterThan(-1);
-    expect(releaseLock).toBeGreaterThan(kill);
+    // The in-process MCP servers' own children (an ssh tunnel) end in the same hook: a server registers none.
+    expect(servers).toBeGreaterThan(kill);
+    expect(releaseLock).toBeGreaterThan(servers);
   });
 
   it('synchronously kills tracked Claude children in both crash handlers before exit', () => {

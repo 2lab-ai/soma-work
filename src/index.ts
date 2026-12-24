@@ -44,6 +44,7 @@ import { App, LogLevel, SocketModeReceiver } from '@slack/bolt';
 import { createCwdReader } from '@soma/common/process-sampler/cwd-reader';
 import { runReadOnly } from '@soma/common/process-sampler/read-only';
 import { SLACK_CLIENT_OPTIONS } from '@soma/common/slack-client-options';
+import { endServerChildren } from '@soma/process-shared/mcp/server-children.js';
 import type { AgentTreeEvent } from '@soma/slack/agent-tree';
 import type { LiveUsageCall } from '@soma/slack/live-usage';
 import * as path from 'path';
@@ -395,6 +396,7 @@ async function start() {
     // the lock file still holds THIS pid (safe no-op otherwise).
     process.on('exit', () => {
       getClaudeChildProcessRegistry().killAllSync('SIGKILL');
+      endServerChildren();
       // Same reasoning as the lock, and the same exit-path coverage: readiness
       // is a claim about a LIVE socket, so it must not survive the process that
       // made it. Synchronous and self-silencing, like `releasePidLock`.

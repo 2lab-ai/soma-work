@@ -27,6 +27,7 @@ import type {
 import { BaseMcpServer } from '@soma/process-shared/mcp/base-mcp-server.js';
 import { ConfigCache } from '@soma/process-shared/mcp/config-cache.js';
 import { type ChildResult, commandFailure, type RunChild, runChild } from '@soma/process-shared/mcp/run-child.js';
+import { endWithBot } from '@soma/process-shared/mcp/server-children.js';
 import { McpServerLogger } from '@soma/process-shared/mcp/server-logger.js';
 import { isSecretRef, resolveSecretRefs, SecretRefError } from '@soma/process-shared/secret-ref.js';
 import { type ChildProcess, spawn } from 'child_process';
@@ -359,14 +360,15 @@ async function withSshTunnel<T>(
     signal?.throwIfAborted();
     // A port somebody else holds must end the call, not send the query to them.
     const forward = ['-o', 'ExitOnForwardFailure=yes', '-L', `${localPort}:${remoteHost}:${remotePort}`];
-    sshTunnel = spawn('ssh', [...forward, sshHost, '-N'], {
-      stdio: 'pipe',
-      cwd: '/',
-      env: childEnv(ctx),
-    });
-    signal?.addEventListener('abort', onAbort, { once: true });
     // The bot stops while a query runs: nothing else would end this ssh.
-    process.once('exit', onAbort);
+    sshTunnel = endWithBot(
+      spawn('ssh', [...forward, sshHost, '-N'], {
+        stdio: 'pipe',
+        cwd: '/',
+        env: childEnv(ctx),
+      }),
+    );
+    signal?.addEventListener('abort', onAbort, { once: true });
 
     await new Promise<void>((resolve, reject) => {
       const timeout = setTimeout(() => {
@@ -399,7 +401,6 @@ async function withSshTunnel<T>(
     return await fn(localPort);
   } finally {
     signal?.removeEventListener('abort', onAbort);
-    process.removeListener('exit', onAbort);
     if (sshTunnel) {
       sshTunnel.kill();
     }
@@ -1375,6 +1376,7 @@ export async function handleSshExec(ctx: ServerToolsContext, args: Record<string
 /** What is used of a mysql2 connection. */
 interface MysqlConnection {
   query(options: { sql: string; timeout: number }): NodeJS.EventEmitter;
+  once(event: 'error', listener: (error: Error) => void): unknown;
   stream: { bytesRead: number; destroy(): void };
 }
 
@@ -1389,6 +1391,8 @@ function firstRows(
     const before = connection.stream.bytesRead;
     let cut = false;
     const done = (truncated: boolean) => resolve({ columns, rows, truncated });
+    // A lost connection is the connection's error alone: the query would wait out its whole timeout.
+    connection.once('error', reject);
     connection
       .query({ sql, timeout: QUERY_TIMEOUT_MS })
       .on('fields', (fields?: Array<{ name: string }>) => {
@@ -1506,6 +1510,8 @@ export async function handleRedisQuery(ctx: ServerToolsContext, args: Record<str
       connectTimeout: 10000,
       commandTimeout: QUERY_TIMEOUT_MS,
       lazyConnect: true,
+      // The connection goes with its tunnel: another try would ask whoever holds the port next.
+      retryStrategy: () => null,
     });
     // The call rejects with the reason; ioredis would also print it, unasked, in the bot's log.
     client.on('error', () => {});

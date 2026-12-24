@@ -8,6 +8,7 @@ import net from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { PassThrough } from 'node:stream';
+import { endServerChildren } from '@soma/process-shared/mcp/server-children.js';
 import mysql from 'mysql2';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { connectInProcess } from '../__fixtures__/in-process-client.js';
@@ -54,6 +55,8 @@ const TABLES: Record<string, { rows: number; width: number }> = {
   events: { rows: 200_000, width: 100 },
   wide: { rows: 500, width: MB },
 };
+/** A query on `stuck`, and Redis `GET`, are never answered; told when one came. */
+let stuckAsked = () => {};
 /** What the last answer had sent before its connection went. */
 let rowsSent = 0;
 let membersSent = 0;
@@ -76,7 +79,9 @@ async function mysqlServer(): Promise<number> {
     });
     conn.on('query', async (sql: string) => {
       rowsSent = 0;
-      const { rows, width } = TABLES[sql.split(' ').pop() as string];
+      const table = sql.split(' ').pop() as string;
+      if (table === 'stuck') return stuckAsked();
+      const { rows, width } = TABLES[table];
       const names = { catalog: 'def', schema: '', table: '', orgTable: '', name: 'v', orgName: '' };
       conn.writeColumns([{ ...names, characterSet: 33, columnLength: 255, columnType: 253, flags: 0, decimals: 0 }]);
       const value = 'x'.repeat(width);
@@ -100,7 +105,8 @@ async function redisServer(): Promise<number> {
     socket.on('data', async (data) => {
       for (const [, word] of data.toString().matchAll(/\*\d+\r\n\$\d+\r\n(\w+)\r\n/g)) {
         const command = word.toUpperCase();
-        if (command === 'INFO') socket.write('$0\r\n\r\n');
+        if (command === 'GET') stuckAsked();
+        else if (command === 'INFO') socket.write('$0\r\n\r\n');
         else if (command === 'LRANGE') socket.write('*2\r\n$1\r\na\r\n$1\r\nb\r\n');
         else if (command === 'SMEMBERS') {
           membersSent = 0;
@@ -182,5 +188,20 @@ describe('what a query may bring into the bot', () => {
     expect(isError).toBe(true);
     expect(text).toMatch(/too large.*SCAN/);
     expect(membersSent).toBeLessThan(MEMBERS);
+  });
+
+  it.each([
+    ['db_query', { database: 'app', query: 'SELECT v FROM stuck' }],
+    ['redis_query', { database: 'cache', command: 'GET', args: ['k'] }],
+  ])("%s still running when the bot exits: the bot's own exit hook ends its tunnel, and the call with it", async (tool, args) => {
+    const listeners = process.listenerCount('exit');
+    const asked = new Promise<void>((resolve) => {
+      stuckAsked = resolve;
+    });
+    const answer = call(tool, args);
+    await asked;
+    expect(process.listenerCount('exit')).toBe(listeners);
+    endServerChildren();
+    expect(await answer).toMatchObject({ isError: true, text: expect.stringMatching(/Connection (lost|is closed)/) });
   });
 });

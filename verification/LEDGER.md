@@ -17,7 +17,7 @@ current file set on every run.
 | Group | Files | T2 | T1 |
 |---|---:|---:|---:|
 | `packages/common/` | 30 | 0 | 30 |
-| `packages/process-shared/` | 40 | 0 | 40 |
+| `packages/process-shared/` | 41 | 0 | 41 |
 | `packages/slack/` | 121 | 1 | 120 |
 | `src/` | 675 | 5 | 670 |
 | `somalib/` | 33 | 0 | 33 |
@@ -28,7 +28,7 @@ current file set on every run.
 | `packages/mcp-servers/` | 24 | 0 | 24 |
 | `scripts/` | 42 | 0 | 42 |
 | other | 1 | 0 | 1 |
-| **total** | **1042** | **6** | **1036** |
+| **total** | **1043** | **6** | **1037** |
 
 ## Files
 
@@ -113,6 +113,7 @@ current file set on every run.
 | `packages/process-shared/src/mcp/base-mcp-server.ts` | `packages/process-shared/` | T1 |
 | `packages/process-shared/src/mcp/config-cache.ts` | `packages/process-shared/` | T1 |
 | `packages/process-shared/src/mcp/run-child.ts` | `packages/process-shared/` | T1 |
+| `packages/process-shared/src/mcp/server-children.ts` | `packages/process-shared/` | T1 |
 | `packages/process-shared/src/mcp/server-logger.ts` | `packages/process-shared/` | T1 |
 | `packages/process-shared/src/mcp/types.ts` | `packages/process-shared/` | T1 |
 | `packages/process-shared/src/model-commands/catalog.ts` | `packages/process-shared/` | T1 |
