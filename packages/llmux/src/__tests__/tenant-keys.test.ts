@@ -128,6 +128,17 @@ describe('llmux tenant keys (per-user metering)', () => {
     expect(persisted.tenants.U1[LOCAL]).toMatchObject({ id: 'k-live', name: 'U1', secret: 'lmk-rotated-secret' });
   });
 
+  it('a person whose key an admin revoked gets no new one, whatever name they carry now', async () => {
+    fetchMock.mockImplementation(async (url: string, init: { method: string }) => {
+      if (init.method === 'GET') {
+        return okResponse({ keys: [{ id: 'k-old', name: 'Old Name (U1)', revoked_at_ms: 1_700_000_000_000 }] });
+      }
+      throw new Error(`asked for a key: ${url}`);
+    });
+    await expect(ensureTenantKey('U1', { name: 'New Name' })).resolves.toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it('rotates an existing key whose display name is stale, ignoring revoked and foreign entries', async () => {
     fetchMock.mockImplementation(async (url: string) => {
       if (url.endsWith('/llmux/keys')) {

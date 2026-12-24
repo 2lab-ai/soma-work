@@ -154,6 +154,9 @@ export interface LlmuxModelEntry {
   input_modalities?: string[];
 }
 
+/** A model as `GET /llmux/models` answers it: an id for certain, the rest as this llmux knows it — not checked. */
+export type LlmuxModelRow = Pick<LlmuxModelEntry, 'id'> & { [K in Exclude<keyof LlmuxModelEntry, 'id'>]?: unknown };
+
 /**
  * One subscription of a pool as `GET /llmux/me` shows it to the key's holder
  * (llmux account-lending trace T4).
@@ -299,16 +302,12 @@ export function createLlmuxClient({ connection, logger }: { connection: LlmuxCon
    * no such array, or with entries and not one usable, throws: read as an empty
    * catalog it would replace the models the caller already knows.
    */
-  async function fetchLlmuxModels(opts?: { baseUrl?: string; timeoutMs?: number }): Promise<LlmuxModelEntry[]> {
+  async function fetchLlmuxModels(opts?: { baseUrl?: string; timeoutMs?: number }): Promise<LlmuxModelRow[]> {
     const payload = await request<{ models?: unknown }>('GET', '/llmux/models', opts);
     const models = payload?.models;
     if (!Array.isArray(models)) throw new LlmuxClientError('llmux GET /llmux/models → 200 without a models list');
     const usable = models.filter(
-      (entry): entry is LlmuxModelEntry =>
-        !!entry &&
-        typeof entry === 'object' &&
-        typeof (entry as { id?: unknown }).id === 'string' &&
-        (entry as { id: string }).id.trim().length > 0,
+      (entry): entry is LlmuxModelRow => isObject(entry) && typeof entry.id === 'string' && entry.id.trim() !== '',
     );
     if (models.length > 0 && usable.length === 0) {
       throw new LlmuxClientError('llmux GET /llmux/models → 200 with no entry that has an id');

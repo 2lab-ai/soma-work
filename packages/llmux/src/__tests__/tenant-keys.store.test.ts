@@ -103,6 +103,22 @@ describe('the tenant key file', () => {
     for (const f of [file, `${file}.bak`]) expect(fs.statSync(f).mode & 0o777).toBe(0o600);
   });
 
+  it('the flat file of the first builds is read and saved in the shape of today', async () => {
+    const { baseUrl: _none, ...nowhere } = record('k-3', 'lmk-cccc-3');
+    const first = { U1: { ...record('k-1', 'lmk-aaaa-1'), baseUrl: `${LOCAL}/` }, U3: nowhere };
+    fs.writeFileSync(file, JSON.stringify({ version: 1, tenants: first }));
+    useTenantKeysFile(file);
+    // Found under the address without its slash: a miss would rotate a key that works.
+    await expect(ensureTenantKey('U1')).resolves.toEqual({ secret: 'lmk-aaaa-1', baseUrl: LOCAL });
+    expect(posts).toEqual([]);
+    // Nobody knows which llmux this one belongs to: it is issued again.
+    await expect(ensureTenantKey('U3')).resolves.toMatchObject({ secret: 'lmk-new1-secret' });
+    expect(saved()).toMatchObject({
+      version: 2,
+      tenants: { U1: { [LOCAL]: { id: 'k-1', baseUrl: LOCAL } }, U3: { [LOCAL]: { id: 'k-new1' } } },
+    });
+  });
+
   describe('a save that fails', () => {
     it('is found before the rotation: the key is left alone, in llmux too', async () => {
       disk.full = true;

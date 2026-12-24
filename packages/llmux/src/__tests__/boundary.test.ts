@@ -20,7 +20,9 @@ function sources(dir: string): string[] {
 
 /** Every module specifier a source loads: `from '…'`, a bare side-effect `import '…'`, `import('…')`, `require('…')`. */
 function specifiers(text: string): string[] {
-  return [...text.matchAll(/(?:\bfrom\s+|\bimport\s+|\bimport\(\s*|\brequire\(\s*)['"]([^'"]+)['"]/g)].map((m) => m[1]);
+  return [
+    ...text.matchAll(/(?:\bfrom\s+|\bimport\s+|\bimport\(\s*|\brequire(?:\.resolve)?\(\s*)['"]([^'"]+)['"]/g),
+  ].map((m) => m[1]);
 }
 
 describe('@soma/llmux boundary', () => {
@@ -34,9 +36,11 @@ describe('@soma/llmux boundary', () => {
           "export * from '../../src/x';",
           "const z = require('dotenv');",
           "void import('node:fs');",
+          "require.resolve('left-pad');",
+          "module.require('pad-left');",
         ].join('\n'),
       ),
-    ).toEqual(['@soma/common/env-paths', './frames', 'ws', '../../src/x', 'dotenv', 'node:fs']);
+    ).toEqual(['@soma/common/env-paths', './frames', 'ws', '../../src/x', 'dotenv', 'node:fs', 'left-pad', 'pad-left']);
   });
 
   it('has sources', () => {

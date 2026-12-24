@@ -132,6 +132,11 @@ function isTenantKeyRecord(value: unknown): value is TenantKeyRecord {
   return !!record && typeof record.id === 'string' && typeof record.secret === 'string' && record.secret !== '';
 }
 
+/** A daemon's address as the store is keyed by it. */
+function normalizedBaseUrl(baseUrl: string): string {
+  return baseUrl.trim().replace(/\/+$/, '');
+}
+
 function remembered(store: TenantKeyStore, userId: string, baseUrl: string, record: TenantKeyRecord): void {
   const byDaemon = store.tenants[userId] ?? {};
   byDaemon[baseUrl] = { ...record, baseUrl };
@@ -248,28 +253,33 @@ export interface TenantKeyLease {
 }
 
 /** Outcome of looking this user up in llmux's key list. */
-type ExistingKeyLookup = { ok: true; key: { id: string; name: string } | null } | { ok: false; reason: string };
+type ExistingKeyLookup =
+  | { ok: true; key: { id: string; name: string } | null; revoked: boolean }
+  | { ok: false; reason: string };
 
-/** The user's live (non-revoked) key on the target daemon, per {@link isUsersKeyName}. */
+/**
+ * The user's live (non-revoked) key on the target daemon, per {@link isUsersKeyName}. `revoked`: they have none, and an
+ * admin took one away.
+ */
 async function findExistingKey(target: ControlPlaneTarget, userId: string): Promise<ExistingKeyLookup> {
   const listed = await llmuxGetKeys(target);
   if (listed.status !== 200 || !Array.isArray(listed.body?.keys)) {
     return { ok: false, reason: `GET /llmux/keys → ${listed.status}` };
   }
-  const match = listed.body.keys.find(
+  const theirs = listed.body.keys.filter(
     (entry) =>
       entry &&
       typeof entry.name === 'string' &&
       isUsersKeyName(entry.name, userId) &&
       // Its secret would go to the person's agents.
-      entry.kind !== 'admin' &&
-      (entry.revoked_at_ms === null || entry.revoked_at_ms === undefined),
+      entry.kind !== 'admin',
   );
+  const match = theirs.find((entry) => entry.revoked_at_ms === null || entry.revoked_at_ms === undefined);
   const id = nonEmptyString(match?.id);
   // Taken for “no key”, it would get a second one beside it.
   if (match && !id) return { ok: false, reason: 'GET /llmux/keys → a key without an id' };
   const name = typeof match?.name === 'string' ? match.name : '';
-  return { ok: true, key: id ? { id, name } : null };
+  return { ok: true, key: id ? { id, name } : null, revoked: !match && theirs.length > 0 };
 }
 
 /**
@@ -459,7 +469,7 @@ export function createTenantKeys({ connection, file, logger }: TenantKeysOptions
         // v1: one flat record per user. Re-nest it under the daemon it names;
         // a record predating that field cannot be attributed to any daemon, and
         // presenting it to the wrong one 401s — so it is dropped and re-issued.
-        const baseUrl = typeof entry.baseUrl === 'string' ? entry.baseUrl.trim() : '';
+        const baseUrl = typeof entry.baseUrl === 'string' ? normalizedBaseUrl(entry.baseUrl) : '';
         if (baseUrl === '') {
           dropped += 1;
           continue;
@@ -469,7 +479,8 @@ export function createTenantKeys({ connection, file, logger }: TenantKeysOptions
         continue;
       }
       for (const [baseUrl, record] of Object.entries(entry as Record<string, unknown>)) {
-        if (baseUrl.trim() !== '' && isTenantKeyRecord(record)) remembered(store, userId, baseUrl, record);
+        const at = normalizedBaseUrl(baseUrl);
+        if (at !== '' && isTenantKeyRecord(record)) remembered(store, userId, at, record);
       }
     }
     const keys = Object.values(store.tenants).reduce((n, byDaemon) => n + Object.keys(byDaemon).length, 0);
@@ -511,7 +522,7 @@ export function createTenantKeys({ connection, file, logger }: TenantKeysOptions
 
   /** Live llmux base URL, trailing slashes stripped — the form stored on records. */
   function currentBaseUrl(): string {
-    return connection.settings().baseUrl.replace(/\/+$/, '');
+    return normalizedBaseUrl(connection.settings().baseUrl);
   }
 
   function leaseOf(userId: string, { secret, baseUrl }: TenantKeyRecord): TenantKeyLease {
@@ -600,6 +611,8 @@ export function createTenantKeys({ connection, file, logger }: TenantKeysOptions
       const existing = await findExistingKey(target, userId);
       if (!existing.ok) return fail(userId, baseUrl, `preflight ${existing.reason}`);
       if (existing.key) return await rotateExisting(userId, existing.key, email, target);
+      // Under a new display name llmux would give out a second key, and the revocation would mean nothing.
+      if (existing.revoked) return fail(userId, baseUrl, 'an admin revoked their key');
 
       const created = await llmuxPost<LlmuxIssuedKey>(target, '/llmux/keys/new', {
         name,

@@ -10,6 +10,7 @@ export {
   type LlmuxMeMember,
   type LlmuxMePool,
   type LlmuxModelEntry,
+  type LlmuxModelRow,
   type LlmuxSaveMode,
   type LlmuxScopedWindow,
   type LlmuxStatus,

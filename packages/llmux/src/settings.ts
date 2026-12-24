@@ -64,8 +64,6 @@ export interface LlmuxSettingsStoreOptions {
   logger: LlmuxLogger;
 }
 
-const LLMUX_CONFIG_KEY_TTL_MS = 60_000;
-
 /**
  * llmux's OWN config file, resolved as llmux does
  * (llmux `src/config/mod.rs`): `$LLMUX_CONFIG`, else
@@ -113,7 +111,6 @@ export function createLlmuxSettings({ file, defaults, logger }: LlmuxSettingsSto
    * Short TTL so an operator who starts/edits llmux does not need a restart,
    * while a per-call key lookup stays free of syscalls.
    */
-  let _llmuxConfigKeyCache: { key: string | null; readAtMs: number } | null = null;
 
   function storePath(): string {
     if (_file === null) _file = file();
@@ -205,8 +202,7 @@ export function createLlmuxSettings({ file, defaults, logger }: LlmuxSettingsSto
    *   2. Otherwise (the operator left {@link LLMUX_PLACEHOLDER_API_KEY}) read the
    *      co-located llmux daemon's own config file and use its legacy
    *      `proxy.api_key`, which llmux resolves to admin. This mirrors llmux's own
-   *      behavior for server-local CLIs, which auto-present that key. Cached for
-   *      60s.
+   *      behavior for server-local CLIs, which auto-present that key.
    *
    *      ONLY when the daemon this credential is about to be SENT TO is loopback.
    *      That file belongs to the llmux running on THIS host, so without the gate
@@ -227,11 +223,7 @@ export function createLlmuxSettings({ file, defaults, logger }: LlmuxSettingsSto
     if (!NO_KEY.has(apiKey.trim())) return apiKey;
     if (!isLoopbackBaseUrl(targetBaseUrl?.trim() || baseUrl)) return apiKey;
 
-    const now = Date.now();
-    if (_llmuxConfigKeyCache === null || now - _llmuxConfigKeyCache.readAtMs >= LLMUX_CONFIG_KEY_TTL_MS) {
-      _llmuxConfigKeyCache = { key: readLlmuxConfigApiKey(), readAtMs: now };
-    }
-    return _llmuxConfigKeyCache.key ?? apiKey;
+    return readLlmuxConfigApiKey() ?? apiKey;
   }
 
   function update(change: { baseUrl?: string; apiKey?: string }): LlmuxSettings {
@@ -255,7 +247,6 @@ export function createLlmuxSettings({ file, defaults, logger }: LlmuxSettingsSto
     reset(): void {
       _state = null;
       _file = null;
-      _llmuxConfigKeyCache = null;
     },
   };
 }

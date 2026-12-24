@@ -36,7 +36,7 @@ import {
   SDK_EFFORT_LEVELS,
   type SdkEffortLevel,
 } from 'soma-lib';
-import type { LlmuxModelEntry } from './auth/llmux-client';
+import type { LlmuxModelRow } from './auth/llmux-client';
 import { DATA_DIR } from './env-paths';
 import { Logger } from './logger';
 
@@ -60,7 +60,7 @@ const FORCE_REFRESH_COOLDOWN_MS = 5_000;
 /** Stale-while-revalidate TTL for `maybeRefreshInBackground`. */
 const REFRESH_TTL_MS = 10 * 60_000;
 
-export type CatalogFetcher = () => Promise<LlmuxModelEntry[]>;
+export type CatalogFetcher = () => Promise<LlmuxModelRow[]>;
 
 export interface RefreshOptions {
   /**
