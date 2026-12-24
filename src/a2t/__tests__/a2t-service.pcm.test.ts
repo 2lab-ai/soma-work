@@ -1,36 +1,20 @@
 /**
  * A2tService.transcribePcm — 받아쓰기 windows through a worker process (epic #737, #739), against a fake worker
- * that speaks the worker's line protocol (services/a2t/worker.py).
+ * that speaks the worker's line protocol (fake-python.ts).
  *
  *   P1  the PCM goes as base64 s16le with the language and prompt; the answer's text comes back
  *   P2  requests wait their turn (the worker answers one at a time) and each gets its own answer
  */
 
-import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { A2tService } from '../a2t-service';
+import { fakePython } from './fake-python';
 
-function fakeWorker(body: string): string {
-  const dir = mkdtempSync(join(tmpdir(), 'a2t-fake-'));
-  const file = join(dir, 'python');
-  writeFileSync(
-    file,
-    `#!/usr/bin/env node
-const rl = require('readline').createInterface({ input: process.stdin });
-const send = (m) => process.stdout.write(JSON.stringify(m) + '\\n');
-send({ type: 'ready', model: 'large-v3-turbo', device: 'mps', backend: 'mlx' });
-rl.on('line', (line) => { const r = JSON.parse(line); ${body} });
-`,
-  );
-  chmodSync(file, 0o755);
-  return file;
-}
+const fakeWorker = (onRequest: string) => fakePython({ onRequest }).path;
 
 let service: A2tService | null = null;
-afterEach(async () => {
-  await service?.shutdown();
+afterEach(() => {
+  service?.shutdown();
   service = null;
 });
 
@@ -42,8 +26,6 @@ describe('A2tService.transcribePcm', () => {
       ),
       minMemoryMb: 1,
     });
-    await service.initialize();
-    expect(service.getStatus()).toMatchObject({ state: 'ready', model: 'large-v3-turbo' });
     const pcm = new Int16Array([1234, -2345, 0, 7]);
     expect(await service.transcribePcm(pcm, { language: 'ko', prompt: '대시보드' })).toBe('8|1234|-2345|ko|대시보드');
     // a view into a larger buffer sends only its own samples
@@ -58,7 +40,6 @@ describe('A2tService.transcribePcm', () => {
       ),
       minMemoryMb: 1,
     });
-    await service.initialize();
     const answers = await Promise.all([1, 2, 3, 4].map((n) => service!.transcribePcm(new Int16Array([n]))));
     expect(answers).toEqual(['n=1', 'n=2', 'n=3', 'n=4']);
   });
@@ -70,7 +51,6 @@ describe('A2tService.transcribePcm', () => {
       ),
       minMemoryMb: 1,
     });
-    await service.initialize();
     await expect(service.transcribePcm(new Int16Array([1]))).rejects.toThrow('bad audio');
     expect(await service.transcribePcm(new Int16Array([2]))).toBe('ok');
   });
@@ -82,7 +62,6 @@ describe('A2tService.transcribePcm', () => {
       ),
       minMemoryMb: 1,
     });
-    await service.initialize();
     const ac = new AbortController();
     const first = service.transcribePcm(new Int16Array([1]));
     const second = service.transcribePcm(new Int16Array([2]), { signal: ac.signal });

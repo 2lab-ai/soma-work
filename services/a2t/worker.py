@@ -2,27 +2,29 @@
 """
 A2T Worker — Whisper v3 Turbo transcription service.
 
-Long-running process. Communicates with Node.js host via stdin/stdout JSON.
-Model loads once on startup; stays in memory for fast subsequent transcriptions.
+Communicates with Node.js host via stdin/stdout JSON. The model loads on startup and stays in memory for the life of
+the process; the host starts it for the first transcription and kills it when none has come for a while.
 
 Protocol:
   → {"type": "transcribe", "path": "/tmp/audio.wav"}
   ← {"type": "result", "text": "...", "language": "en", "language_probability": 0.98, "duration": 3.5}
   → {"type": "transcribe_pcm", "pcm": "<base64 16 kHz mono s16le>", "language": "ko", "prompt": "..."}
   ← {"type": "result", "text": "...", "language": "ko", "duration": 2.5}      (받아쓰기 — one window of a live stream)
-  → {"type": "shutdown"}
-  (process exits)
+  (stdin ends: the process exits)
 
 Startup:
   ← {"type": "ready", "model": "large-v3-turbo", "device": "cpu", "backend": "faster-whisper"}
+  OR
+  ← {"type": "error", "error": "..."}
+
+`worker.py --check` loads nothing: it answers whether a backend is installed, {"type": "ok"} or an error, and exits.
 
 Backend (A2T_BACKEND): "mlx" (mlx-whisper on the Apple GPU), "faster-whisper" (CTranslate2), or "auto" — mlx on
 Apple Silicon when mlx-whisper is installed, faster-whisper otherwise.
-  OR
-  ← {"type": "error", "error": "..."}
 """
 
 import base64
+import importlib.util
 import json
 import os
 import platform
@@ -56,11 +58,29 @@ MLX_MODELS = {
 }
 
 
+def apple_silicon() -> bool:
+    return sys.platform == "darwin" and platform.machine() == "arm64"
+
+
+def check_installed(wanted: str) -> None:
+    """--check: is a backend that pick_backend could choose installed? Found, not imported — an import takes seconds."""
+    if wanted == "mlx":
+        modules = ["mlx_whisper"]
+    elif wanted == "faster-whisper" or not apple_silicon():
+        modules = ["faster_whisper"]
+    else:
+        modules = ["mlx_whisper", "faster_whisper"]
+    if any(importlib.util.find_spec(m) for m in modules):
+        send({"type": "ok"})
+    else:
+        send_error(f"{modules[-1].replace('_', '-')} not installed: No module named '{modules[-1]}'")
+
+
 def pick_backend(wanted: str) -> str:
     """The backend to load: the one asked for, or on "auto" mlx on Apple Silicon when it is installed."""
     if wanted in ("mlx", "faster-whisper"):
         return wanted
-    if sys.platform == "darwin" and platform.machine() == "arm64":
+    if apple_silicon():
         try:
             import mlx_whisper  # noqa: F401
             return "mlx"
@@ -121,6 +141,10 @@ def pcm_audio(b64: str):
 
 
 def main() -> None:
+    if "--check" in sys.argv[1:]:
+        check_installed(os.environ.get("A2T_BACKEND", "auto"))
+        return
+
     model_name = os.environ.get("A2T_MODEL", "large-v3-turbo")
     device = os.environ.get("A2T_DEVICE", "auto")
     compute_type = os.environ.get("A2T_COMPUTE_TYPE", "auto")
@@ -249,9 +273,6 @@ def serve(model, backend: str) -> None:
                         if not (seg.no_speech_prob > 0.6 and seg.avg_logprob < -1.0)
                     ).strip()
                 send({"type": "result", "text": text, "language": language or "", "duration": round(len(audio) / 16000, 2)})
-
-            elif req_type == "shutdown":
-                break
 
             else:
                 send_error(f"Unknown request type: {req_type}")

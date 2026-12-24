@@ -13,12 +13,17 @@ export interface A2tConfig {
   device?: string;
   /** CTranslate2 compute type: 'auto' | 'int8' | 'float16' | 'float32'. Default: 'auto' */
   computeType?: string;
-  /** Minimum FREE memory in MB required to start the service. Default: 16000 (16GB) */
+  /** Minimum FREE memory in MB required to load the model (checked at each load). Default: 16000 (16GB) */
   minMemoryMb?: number;
   /** Path to Python 3 executable. Default: 'python3' */
   pythonPath?: string;
   /** 'auto' (mlx-whisper on Apple Silicon when installed, else faster-whisper) | 'mlx' | 'faster-whisper'. Default: 'auto' */
   backend?: string;
+  /**
+   * The model is loaded for the first request and unloaded after this long without one (ms); the next request loads it
+   * again. 0 keeps it loaded once used. Default: 300000 (5 minutes). Voice notes and dictation each count their own.
+   */
+  idleUnloadMs?: number;
   /** 받아쓰기 (live dictation, a second worker): enabled (default true) and its free-memory floor (default 4000 MB). */
   dictation?: { enabled?: boolean; minMemoryMb?: number };
 }
@@ -34,8 +39,10 @@ export interface TranscriptionResult {
 /** Service lifecycle status */
 export type A2tStatus =
   | { state: 'disabled' }
-  | { state: 'not_initialized' }
+  /** Available, no worker running: the next request loads the model. */
+  | { state: 'unloaded'; model: string }
   | { state: 'initializing'; model: string }
   | { state: 'ready'; model: string; device: string }
+  /** The last start failed; it is tried again after a short wait. */
   | { state: 'error'; error: string }
   | { state: 'shutdown' };
