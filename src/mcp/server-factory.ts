@@ -3,7 +3,9 @@ import { Logger } from '../logger';
 import type { McpServerConfig, McpStdioServerConfig } from './config-loader';
 
 /**
- * Creates and provisions MCP server configurations with authentication
+ * Prepares the MCP servers the operator configured (`config.json#mcpServers`). Nothing is added to them: a server
+ * started through `npx -y` costs every session two Node processes and an npx resolve at each CLI start. What a session
+ * needs without configuration it has already — the native file tools, and the dev-tools `gh` for GitHub.
  */
 export class McpServerFactory {
   private logger = new Logger('McpServerFactory');
@@ -45,122 +47,9 @@ export class McpServerFactory {
   }
 
   /**
-   * Provision default servers based on available authentication
-   */
-  async provisionDefaultServers(
-    existingServers: Record<string, McpServerConfig> = {},
-  ): Promise<Record<string, McpServerConfig>> {
-    const baseDirectory = process.env.BASE_DIRECTORY || '/usercontent';
-    const servers = { ...existingServers };
-
-    if (isGitHubAppConfigured()) {
-      await this.provisionGitHubAppServers(servers, baseDirectory);
-    } else if (process.env.GITHUB_TOKEN) {
-      this.provisionGitHubTokenServers(servers, baseDirectory);
-    } else {
-      this.provisionMinimalServers(servers, baseDirectory);
-    }
-
-    return servers;
-  }
-
-  private async provisionGitHubAppServers(
-    servers: Record<string, McpServerConfig>,
-    baseDirectory: string,
-  ): Promise<void> {
-    const githubAuth = getGitHubAppAuth();
-    if (!githubAuth) return;
-
-    try {
-      const token = await githubAuth.getInstallationToken();
-
-      // Add filesystem server if not already configured
-      if (!servers.filesystem) {
-        servers.filesystem = {
-          command: 'npx',
-          args: ['-y', '@modelcontextprotocol/server-filesystem', baseDirectory],
-        };
-      }
-
-      // Add GitHub server if not already configured
-      if (!servers.github) {
-        servers.github = {
-          command: 'npx',
-          args: ['-y', '@modelcontextprotocol/server-github'],
-          env: {
-            GITHUB_PERSONAL_ACCESS_TOKEN: token,
-          },
-        };
-      }
-
-      this.logger.debug('Added GitHub App-authenticated MCP servers', {
-        servers: Object.keys(servers),
-        baseDirectory,
-      });
-    } catch (error) {
-      this.logger.error('Failed to configure GitHub App MCP servers:', error);
-    }
-  }
-
-  private provisionGitHubTokenServers(servers: Record<string, McpServerConfig>, baseDirectory: string): void {
-    const githubToken = process.env.GITHUB_TOKEN;
-
-    // Add filesystem server if not already configured
-    if (!servers.filesystem) {
-      servers.filesystem = {
-        command: 'npx',
-        args: ['-y', '@modelcontextprotocol/server-filesystem', baseDirectory],
-      };
-    }
-
-    // Add GitHub server if not already configured
-    if (!servers.github) {
-      servers.github = {
-        command: 'npx',
-        args: ['-y', '@modelcontextprotocol/server-github'],
-        env: {
-          GITHUB_PERSONAL_ACCESS_TOKEN: githubToken!,
-        },
-      };
-    }
-
-    this.logger.debug('Added GitHub token-authenticated MCP servers', {
-      servers: Object.keys(servers),
-      baseDirectory,
-    });
-  }
-
-  private provisionMinimalServers(servers: Record<string, McpServerConfig>, baseDirectory: string): void {
-    // Add minimal filesystem server if no GitHub authentication is available
-    if (!servers.filesystem) {
-      servers.filesystem = {
-        command: 'npx',
-        args: ['-y', '@modelcontextprotocol/server-filesystem', baseDirectory],
-      };
-      this.logger.debug('Added filesystem MCP server (no GitHub authentication available)');
-    }
-  }
-
-  /**
-   * Get default allowed tools based on server configuration
+   * The allowed-tools entry of each server
    */
   getDefaultAllowedTools(serverNames: string[]): string[] {
     return serverNames.map((serverName) => `mcp__${serverName}`);
-  }
-
-  /**
-   * Determine which servers will be provisioned based on current environment
-   */
-  getExpectedServerNames(existingServerNames: string[]): string[] {
-    const serverNames = new Set<string>(existingServerNames);
-
-    if (isGitHubAppConfigured() || process.env.GITHUB_TOKEN) {
-      serverNames.add('filesystem');
-      serverNames.add('github');
-    } else {
-      serverNames.add('filesystem');
-    }
-
-    return Array.from(serverNames);
   }
 }

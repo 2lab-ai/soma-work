@@ -15,7 +15,7 @@ export type { McpConfiguration, McpServerConfig };
  *
  * Delegates to:
  * - McpConfigLoader: Loading and validating configuration files
- * - McpServerFactory: Creating and provisioning server configurations
+ * - McpServerFactory: Injecting authentication into the configured servers
  * - McpInfoFormatter: Formatting server information for display
  */
 export class McpManager {
@@ -58,26 +58,21 @@ export class McpManager {
   }
 
   /**
-   * Get complete server configuration with authentication and default servers
+   * The configured servers, with authentication injected; undefined when none is configured
    */
   async getServerConfiguration(): Promise<Record<string, McpServerConfig> | undefined> {
     // Load and inject auth into configured servers
     const rawServers = this.configLoader.getRawServers();
     const authedServers = await this.serverFactory.injectGitHubAuth(rawServers);
 
-    // Provision default servers
-    const allServers = await this.serverFactory.provisionDefaultServers(authedServers);
-
-    return Object.keys(allServers).length > 0 ? allServers : undefined;
+    return Object.keys(authedServers).length > 0 ? authedServers : undefined;
   }
 
   /**
    * Get default allowed tools for all configured servers
    */
   getDefaultAllowedTools(): string[] {
-    const configuredNames = this.configLoader.getConfiguredServerNames();
-    const expectedNames = this.serverFactory.getExpectedServerNames(configuredNames);
-    return this.serverFactory.getDefaultAllowedTools(expectedNames);
+    return this.serverFactory.getDefaultAllowedTools(this.configLoader.getConfiguredServerNames());
   }
 
   /**
