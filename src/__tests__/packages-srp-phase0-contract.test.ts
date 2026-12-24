@@ -98,13 +98,16 @@ describe('packages SRP Phase 0 package contract', () => {
     expect(offenders).toEqual([]);
   });
 
-  it('importing a server package starts nothing: no stdio transport, no signal handler, no process exit', () => {
+  it('a server lives in the bot: no stdio transport, no signal handler, no process exit, no bot env, no blocking child', () => {
     const offenders = listTsFiles(path.join(repoRoot, 'packages/mcp-servers'))
       .concat(listTsFiles(path.join(repoRoot, 'packages/process-shared/src/mcp')))
       .filter((filePath) => !filePath.endsWith('.test.ts') && !filePath.includes(`${path.sep}dist${path.sep}`))
       .flatMap((filePath) => {
         const source = fs.readFileSync(filePath, 'utf8');
-        const matches = source.match(/StdioServerTransport|process\.(?:exit|on|once|env\b)|require\.main/g) ?? [];
+        const matches =
+          source.match(
+            /StdioServerTransport|process\.(?:exit|on|once|env\b)|require\.main|(?:spawn|exec|execFile)Sync\(/g,
+          ) ?? [];
         return matches.map((match) => `${path.relative(repoRoot, filePath)} -> ${match}`);
       })
       // The base class names it to say no server reads it; the logger reads DEBUG, the process's own log level.
