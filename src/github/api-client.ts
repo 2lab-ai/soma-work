@@ -42,8 +42,10 @@ export class GitHubApiClient {
     try {
       const now = Math.floor(Date.now() / 1000);
       const payload = {
+        // Both ends leave a minute for a clock that is off: GitHub refuses an `iat` in its future, and an `exp` more
+        // than 10 minutes ahead of its own clock.
         iat: now - 60,
-        exp: now + 10 * 60,
+        exp: now + 9 * 60,
         iss: this.appId,
       };
 
@@ -72,7 +74,11 @@ export class GitHubApiClient {
       });
 
       if (!response.ok) {
-        throw new Error(`GitHub API error: ${response.status} ${response.statusText}`);
+        // `statusText` is empty over HTTP/2; GitHub's reason is in the body.
+        const reason = ((await response.json().catch(() => null)) as { message?: unknown } | null)?.message;
+        throw new Error(
+          `GitHub API error: ${response.status} ${typeof reason === 'string' ? reason : response.statusText}`,
+        );
       }
 
       const tokenData = (await response.json()) as { token: string; expires_at: string };
