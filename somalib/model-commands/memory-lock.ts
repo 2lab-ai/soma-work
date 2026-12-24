@@ -3,7 +3,7 @@
  * files (SSOT 2026-10-23 T3, design review P1).
  *
  * Writers: the host process (L1 store, semantic pages, the per-turn episodic
- * capture), the model-command MCP subprocess (SAVE_MEMORY / MEMORY), and the
+ * capture), the model-command MCP server in it (SAVE_MEMORY / MEMORY), and the
  * dashboard memory tab. All of them run this module, so taking the lock here
  * is the one protocol they share. A dashboard edit reads a file, checks its
  * revision and replaces it inside the lock — an append from another process
@@ -143,7 +143,7 @@ function processStartedAt(pid: number): number | null {
     const out = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
       encoding: 'utf-8',
       timeout: 1_000,
-      env: { ...process.env, LC_ALL: 'C', LANG: 'C', LC_TIME: 'C' },
+      env: { PATH: process.env.PATH, LC_ALL: 'C', LANG: 'C', LC_TIME: 'C' },
     });
     const t = Date.parse(String(out.stdout || '').trim());
     return Number.isFinite(t) ? t : null;
