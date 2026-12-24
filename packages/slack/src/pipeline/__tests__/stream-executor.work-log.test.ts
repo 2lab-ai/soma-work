@@ -226,6 +226,10 @@ function loggedKinds(): string[] {
   return appendWorkLog.mock.calls.map(([, entry]) => entry.kind);
 }
 
+/** What went to the turn's stream; an answer with a footer goes there as a promise. */
+const shownTexts = (deps: any): Promise<string[]> =>
+  Promise.all(deps.threadPanel.appendText.mock.calls.map((call: unknown[]) => call[1]));
+
 describe('StreamExecutor — work log binding (spec 10 §3.3)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -281,7 +285,7 @@ describe('StreamExecutor — work log binding (spec 10 §3.3)', () => {
       { kind: 'final', text: FINAL, turnId, ts: expect.any(Number) },
     ]);
 
-    const appended = deps.threadPanel.appendText.mock.calls.map((call: unknown[]) => call[1]);
+    const appended = await shownTexts(deps);
     expect(appended).toEqual([FINAL]);
   });
 
@@ -291,7 +295,7 @@ describe('StreamExecutor — work log binding (spec 10 §3.3)', () => {
     await new StreamExecutor(deps).execute(createParams(createSession(getVerbosityFlags('compact'))));
     await settle();
 
-    expect(deps.threadPanel.appendText.mock.calls.map((call: unknown[]) => call[1])).toEqual([NARRATION, FINAL]);
+    expect(await shownTexts(deps)).toEqual([NARRATION, FINAL]);
     expect(loggedKinds()).toEqual(['instruction', 'narration', 'tool', 'tool_result', 'final']);
   });
 
@@ -315,7 +319,7 @@ describe('StreamExecutor — work log binding (spec 10 §3.3)', () => {
     appendWorkLog.mockReset();
 
     expect(result.success).toBe(true);
-    expect(deps.threadPanel.appendText.mock.calls.map((call: unknown[]) => call[1])).toEqual([FINAL]);
+    expect(await shownTexts(deps)).toEqual([FINAL]);
   });
 
   // Compaction notices are conversation-level: compact-hooks records them
@@ -518,7 +522,7 @@ describe('StreamExecutor — a failed model-command call at minimal (spec 10 §3
     expect(result.success).toBe(true);
     const posted = params.say.mock.calls.map((call: Array<{ text?: string }>) => call[0]?.text ?? '');
     expect(posted.filter((text: string) => text.includes('MCP'))).toEqual([]);
-    expect(deps.threadPanel.appendText.mock.calls.map((call: unknown[]) => call[1])).toEqual([FINAL]);
+    expect(await shownTexts(deps)).toEqual([FINAL]);
 
     const turnId = appendWorkLog.mock.calls[0]?.[1].turnId;
     expect(loggedKinds()).toEqual(['instruction', 'tool', 'tool_result', 'error', 'final']);
@@ -561,7 +565,7 @@ describe('StreamExecutor — a leak after narration still reaches the recovery r
         'Prompt is too long (surfaced as turn content): Prompt is too long',
       );
       // The leak itself never reached the thread.
-      const appended = deps.threadPanel.appendText.mock.calls.map((call: unknown[]) => call[1]);
+      const appended = await shownTexts(deps);
       expect(appended).not.toContain('Prompt is too long');
     });
   }
@@ -586,7 +590,7 @@ describe('StreamExecutor — a leak after narration still reaches the recovery r
       expect(String((handleError.mock.calls[0]?.[0] as Error).message)).toBe(
         'Prompt is too long (surfaced as turn content): Prompt is too long',
       );
-      const appended = deps.threadPanel.appendText.mock.calls.map((call: unknown[]) => call[1]);
+      const appended = await shownTexts(deps);
       expect(appended).not.toContain('Prompt is too long');
     });
   }
@@ -614,7 +618,7 @@ describe('StreamExecutor — a leak after narration still reaches the recovery r
     await settle();
 
     expect(handleError).not.toHaveBeenCalled();
-    expect(deps.threadPanel.appendText.mock.calls.map((call: unknown[]) => call[1])).toEqual([DISCUSSION]);
+    expect(await shownTexts(deps)).toEqual([DISCUSSION]);
   });
 });
 
@@ -813,7 +817,7 @@ describe('StreamExecutor — a leak followed by a real answer never triggers rec
 
         expect(handleError).not.toHaveBeenCalled();
         expect(result.success).toBe(true);
-        const appended: string[] = deps.threadPanel.appendText.mock.calls.map((call: unknown[]) => String(call[1]));
+        const appended: string[] = await shownTexts(deps);
         expect(appended.filter((text) => text.startsWith(ANSWER))).toHaveLength(1);
         expect(appended.some((text) => text.includes(LEAK))).toBe(false);
       });
@@ -851,7 +855,7 @@ describe('StreamExecutor — a leak followed by a directive-only ending still re
           'Prompt is too long (surfaced as turn content): Prompt is too long',
         );
         expect(deps.slackApi.postMessage).toHaveBeenCalledTimes(1);
-        const appended: string[] = deps.threadPanel.appendText.mock.calls.map((call: unknown[]) => String(call[1]));
+        const appended: string[] = await shownTexts(deps);
         expect(appended.some((text) => text.includes('Prompt is too long'))).toBe(false);
       });
     }
@@ -911,7 +915,7 @@ describe('StreamExecutor — a final answer that reached Slack means no recovery
 
     expect(handleError).not.toHaveBeenCalled();
     expect(result.success).toBe(true);
-    const appended: string[] = deps.threadPanel.appendText.mock.calls.map((call: unknown[]) => String(call[1]));
+    const appended: string[] = await shownTexts(deps);
     expect(appended.filter((text) => text.startsWith(FINAL))).toHaveLength(1);
   });
 });

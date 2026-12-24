@@ -1,6 +1,6 @@
 /**
  * DispatchService - Routes user messages to appropriate workflows
- * Uses ClaudeHandler.dispatchOneShot for classification (unified auth path)
+ * Uses ClaudeHandler.dispatchOneShot for the title and size (unified auth path)
  */
 
 import { parseSafeguardFlag, type SafeguardFlagInfo, safeguardFlagOf } from '@soma/common/safeguard';
@@ -8,22 +8,23 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { type AuxModel, auxModelFor } from './agent-runtime/aux-model';
 import type { ClaudeHandler } from './claude-handler';
-import { type ComplexityResult, scoreComplexity } from './complexity-scorer';
+import { scoreComplexity } from './complexity-scorer';
 import { decodeSlackEntities, PLACEHOLDER_SESSION_TITLE, sanitizeSessionTitle } from './format/display-title';
 import { Logger } from './logger';
 import type { SessionLinks, WorkflowType } from './types';
 import type { EffortLevel } from './user-settings-store';
+import { classifyWorkflow, extractSessionLinks, parseDeployDirective } from './workflow-table';
 
 // Pure title/text helpers live with the title rules in @soma/common; re-exported
 // here for existing importers.
 export { decodeSlackEntities, sanitizeSessionTitle } from './format/display-title';
 
-// The classifier is a `haiku`-tier aux call (agent-runtime/aux-model.ts): the `haiku` alias for a Claude main
+// The title and size are a `haiku`-tier aux call (agent-runtime/aux-model.ts): the `haiku` alias for a Claude main
 // model, `luna` for Codex, `grok` at effort low for Grok — resolved through the alias table at call time, so a
 // model update needs no change here. The main model is the session's model, else the sender's default model.
 // DEFAULT_DISPATCH_MODEL (operator) overrides it as-is.
 
-// Reasoning effort for the classifier when the tier names none (every provider but Grok). With no effort,
+// Reasoning effort for that call when the tier names none (every provider but Grok). With no effort,
 // Claude Code sends Haiku a fixed 31,999-token thinking budget (max_tokens 32,000); with it the request
 // carries adaptive thinking at this effort.
 const DISPATCH_EFFORT: EffortLevel = 'medium';
@@ -44,56 +45,34 @@ export function parseDispatchWorkSize(raw: unknown): DispatchWorkSize | undefine
   return size === 'small' || size === 'large' ? size : undefined;
 }
 
-/** A deploy directive read off the first line of a message: `repo1,repo2 source -> target`. */
-export interface DeployDirective {
-  repos: string[];
-  source: string;
-  target: string;
-}
-
-const LEADING_USER_MENTIONS_RE = /^(?:\s*<@[A-Za-z0-9]+(?:\|[^>]*)?>)*\s*/;
-const DEPLOY_DIRECTIVE_RE =
-  /^(?:deploy\s+)?([A-Za-z0-9_.-]+(?:\s*,\s*[A-Za-z0-9_.-]+)*)(?:\s*:)?\s+([A-Za-z0-9_./-]+)\s*->\s*([A-Za-z0-9_./-]+)(?:\s+.*)?$/i;
-
-/**
- * The deploy directive the dispatch prompt's deploy row describes, read strictly so it can skip the
- * classifier: the first non-empty line after any leading user mentions (the bot mention may or may not
- * be stripped already) must be `[deploy] repos[:] source -> target`, optionally followed by words after
- * whitespace. The Slack-escaped arrow (`-&gt;`) the message event carries is decoded first.
- */
-export function parseDeployDirective(text: string): DeployDirective | undefined {
-  const body = decodeSlackEntities(text ?? '').replace(LEADING_USER_MENTIONS_RE, '');
-  const line = body.split('\n').find((l) => l.trim() !== '');
-  const match = line?.trim().match(DEPLOY_DIRECTIVE_RE);
-  if (!match) return undefined;
-  const repos = match[1].split(',').map((r) => r.trim());
-  // `deploy develop -> stage` is the keyword with no repo, not a repo named `deploy`.
-  if (repos.length === 1 && repos[0].toLowerCase() === 'deploy') return undefined;
-  return { repos, source: match[2], target: match[3] };
-}
-
-/**
- * Result of dispatch classification
- */
-export interface DispatchResult {
+/** What the message itself says, known the moment it arrives. */
+export interface DispatchDecision {
   workflow: WorkflowType;
+  /** A title to start with: the message's own first words. */
   title: string;
-  /** The work size estimate; missing when the model gave none (or the dispatch fell back). */
+  /** Set only when no model has to be asked: the title and the size are final (a deploy directive). */
   size?: DispatchWorkSize;
   links?: SessionLinks;
-  /** Complexity analysis of the input message (score, tier, signals) */
-  complexity?: ComplexityResult;
+}
+
+/** What a model says about the message, while the turn already runs. Missing → the model gave none. */
+export interface DispatchDescription {
+  title?: string;
+  /** The work size estimate; the dashboard's epic switch is the one reader that waits for it. */
+  size?: DispatchWorkSize;
   /**
-   * The classifier query itself was blocked by Anthropic's safeguards. The
-   * session initializer halts the session (the work would run on the same
-   * blocked content) instead of starting the turn.
+   * The query itself was blocked by Anthropic's safeguards: the work runs on the same blocked content, so the
+   * session initializer halts the session.
    */
   safeguardFlag?: SafeguardFlagInfo;
 }
 
+/** How long the title and size may take before the session keeps the title it started with. */
+const DESCRIBE_TIMEOUT_MS = 30_000;
+
 /**
- * DispatchService classifies user messages and routes to appropriate workflows
- * Now uses ClaudeHandler for unified auth (Claude subscription / Agent SDK)
+ * What a session's first message starts: the workflow is read off the message in code (`workflow-table.ts`), so the
+ * turn starts at once; a small model names the session and estimates the work meanwhile.
  */
 class DispatchService {
   private logger = new Logger('DispatchService');
@@ -124,7 +103,7 @@ class DispatchService {
         this.dispatchPrompt = fs.readFileSync(DISPATCH_PROMPT_PATH, 'utf-8');
         this.logger.debug('Loaded dispatch prompt', { path: DISPATCH_PROMPT_PATH });
       } else {
-        this.logger.warn('Dispatch prompt not found, using default', { path: DISPATCH_PROMPT_PATH });
+        this.logger.warn('Dispatch prompt not found', { path: DISPATCH_PROMPT_PATH });
       }
     } catch (error) {
       this.logger.error('Failed to load dispatch prompt', error);
@@ -136,7 +115,7 @@ class DispatchService {
    */
   private validateConfiguration(): void {
     if (!this.dispatchPrompt) {
-      this.logger.error('DISPATCH CONFIG ERROR: No dispatch prompt loaded. All sessions will use default workflow.', {
+      this.logger.error('DISPATCH CONFIG ERROR: No dispatch prompt loaded. Sessions keep the title they start with.', {
         expectedPath: DISPATCH_PROMPT_PATH,
         modelOverride: this.modelOverride,
       });
@@ -159,156 +138,88 @@ class DispatchService {
     return this.isConfigured && !!this.claudeHandler;
   }
 
-  /**
-   * Classify user message and determine workflow
-   * Uses ClaudeHandler.dispatchOneShot for unified auth
-   * @param userMessage - The user's message to classify
-   * @param abortSignal - Optional AbortSignal for cancellation
-   * @param tenantUserId - The Slack user who sent the message. The
-   *   classification call carries their own llmux key (metered under their tenant);
-   *   absent → the shared key. Their default model is the main model when no
-   *   session model is given.
-   * @param mainModel - The model of the session the message lands in, when it
-   *   exists: the classifier's tier follows its provider.
-   */
-  async dispatch(
-    userMessage: string,
-    abortSignal?: AbortSignal,
-    tenantUserId?: string,
-    mainModel?: string,
-  ): Promise<DispatchResult> {
-    // Score complexity for every dispatch (cheap — pure function, <1ms)
+  /** The workflow, the links and a title to start with, read off the message in code. */
+  classify(userMessage: string): DispatchDecision {
+    const text = decodeSlackEntities(userMessage ?? '');
     const complexity = scoreComplexity(userMessage);
-
-    // A deploy directive needs no classifier: a classifier timeout on a loaded host drifts the session
-    // to `default`, which loses the deploy workflow. Runs before the unconfigured checks for the same reason.
+    const links = extractSessionLinks(text);
     const directive = parseDeployDirective(userMessage);
-    if (directive) {
-      const links = this.extractLinksFromText(userMessage);
-      const result: DispatchResult = {
-        workflow: 'deploy',
-        title: this.sanitizeTitle(`${directive.repos.join(',')} ${directive.source} -> ${directive.target} Deploy`),
-        size: 'small',
-        links: Object.keys(links).length > 0 ? links : undefined,
-        complexity,
-      };
-      this.logger.info(
-        `📍 DISPATCH → [deploy] "${result.title}" (directive fast path) size=small complexity=${complexity.score}/${complexity.tier}`,
-        { workflow: result.workflow, title: result.title, directive },
-      );
-      return result;
-    }
+    const decision: DispatchDecision = {
+      workflow: classifyWorkflow(userMessage),
+      title: directive
+        ? this.sanitizeTitle(`${directive.repos.join(',')} ${directive.source} -> ${directive.target} Deploy`)
+        : this.generateFallbackTitle(text, links),
+      ...(directive ? { size: 'small' as const } : {}),
+      ...(Object.keys(links).length > 0 ? { links } : {}),
+    };
+    this.logger.info(
+      `📍 DISPATCH → [${decision.workflow}] "${decision.title}" complexity=${complexity.score}/${complexity.tier}`,
+      {
+        workflow: decision.workflow,
+        title: decision.title,
+        links: Object.keys(links),
+        complexity: { score: complexity.score, tier: complexity.tier },
+      },
+    );
+    return decision;
+  }
 
-    // Check if service is properly configured (prompt + ClaudeHandler)
-    if (!this.isConfigured || !this.dispatchPrompt) {
-      this.logger.warn(
-        `📍 DISPATCH → [default] (unconfigured - no dispatch prompt) complexity=${complexity.score}/${complexity.tier}`,
-      );
-      return {
-        workflow: 'default',
-        title: this.generateFallbackTitle(userMessage),
-        complexity,
-      };
+  /**
+   * Ask a small model for the session's title and the size of the work. Never rejects; what it did not say is missing.
+   * @param tenantUserId - The Slack user who sent the message. The call carries their own key (metered
+   *   under their tenant); absent → the shared key. Their default model is the main model when no session model is given.
+   * @param mainModel - The model of the session the message lands in, when it exists: the call's tier follows its
+   *   provider.
+   */
+  async describe(userMessage: string, tenantUserId?: string, mainModel?: string): Promise<DispatchDescription> {
+    if (!this.isConfigured || !this.dispatchPrompt || !this.claudeHandler) {
+      this.logger.warn('DISPATCH: no title or size — the service is not configured');
+      return {};
     }
-
-    if (!this.claudeHandler) {
-      this.logger.warn(`📍 DISPATCH → [default] (no ClaudeHandler) complexity=${complexity.score}/${complexity.tier}`);
-      return {
-        workflow: 'default',
-        title: this.generateFallbackTitle(userMessage),
-        complexity,
-      };
-    }
-
     const startTime = Date.now();
     const aux = this.auxModel(tenantUserId, mainModel);
+    const abortController = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        abortController.abort('describe-timeout');
+        reject(new Error(`no answer in ${DESCRIBE_TIMEOUT_MS} ms`));
+      }, DESCRIBE_TIMEOUT_MS);
+    });
     try {
-      this.logger.info('🎯 DISPATCH: Starting classification', {
-        model: aux.model,
-        effort: aux.effort ?? DISPATCH_EFFORT,
-        messageLength: userMessage.length,
-        messagePreview: userMessage.substring(0, 100),
-      });
-
-      // Bridge AbortSignal to AbortController for SDK.
-      // B-2: forward the upstream reason if available so the SDK sees the
-      // same tagged signal we received; otherwise tag `'dispatch-forward'`
-      // (descriptive, non-RequestAbortReason — the dispatch service does
-      // not own the turn surface).
-      const abortController = new AbortController();
-      if (abortSignal) {
-        abortSignal.addEventListener(
-          'abort',
-          () => {
-            const elapsed = Date.now() - startTime;
-            this.logger.warn(`⏱️ DISPATCH: Abort signal received after ${elapsed}ms`);
-            abortController.abort(abortSignal.reason ?? 'dispatch-forward');
-          },
-          { once: true },
-        );
+      const responseText = await Promise.race([
+        this.claudeHandler.dispatchOneShot(
+          userMessage,
+          this.dispatchPrompt,
+          aux.model,
+          abortController,
+          undefined,
+          undefined,
+          aux.effort ?? DISPATCH_EFFORT,
+          { tenantUserId },
+        ),
+        late,
+      ]);
+      const blocked = parseSafeguardFlag(responseText);
+      if (blocked) {
+        this.logger.warn('DISPATCH: title query blocked by Anthropic safeguards', { ...blocked });
+        return { safeguardFlag: blocked };
       }
-
-      const responseText = await this.claudeHandler.dispatchOneShot(
-        userMessage,
-        this.dispatchPrompt,
-        aux.model,
-        abortController,
-        undefined,
-        undefined,
-        aux.effort ?? DISPATCH_EFFORT,
-        { tenantUserId },
-      );
-
-      const elapsed = Date.now() - startTime;
-      this.logger.info(`✅ DISPATCH: Got response in ${elapsed}ms`, {
-        responseLength: responseText.length,
-        responsePreview: responseText.substring(0, 100),
-      });
-
-      const blockedText = parseSafeguardFlag(responseText);
-      if (blockedText) {
-        this.logger.warn('📍 DISPATCH → blocked by Anthropic safeguards', { ...blockedText });
-        return {
-          workflow: 'default',
-          title: this.generateFallbackTitle(userMessage),
-          complexity,
-          safeguardFlag: blockedText,
-        };
-      }
-
-      const result = this.parseResponse(responseText, userMessage);
-
-      // Attach complexity to dispatch result
-      result.complexity = complexity;
-
-      // Workflow dispatch log
+      const description = this.parseResponse(responseText);
       this.logger.info(
-        `📍 DISPATCH → [${result.workflow}] "${result.title}" (${elapsed}ms) size=${result.size ?? '?'} complexity=${complexity.score}/${complexity.tier}`,
-        {
-          workflow: result.workflow,
-          title: result.title,
-          size: result.size,
-          complexity: { score: complexity.score, tier: complexity.tier },
-          rawResponse: responseText.substring(0, 200),
-        },
+        `DISPATCH: titled "${description.title ?? '?'}" size=${description.size ?? '?'} (${Date.now() - startTime}ms)`,
+        { ...description, model: aux.model },
       );
-
-      return result;
+      return description;
     } catch (error) {
-      const elapsed = Date.now() - startTime;
-      // Check if this was an abort
-      if (abortSignal?.aborted) {
-        this.logger.warn(`📍 DISPATCH → [default] (aborted after ${elapsed}ms)`);
-      } else {
-        this.logger.error(`📍 DISPATCH → [default] (error after ${elapsed}ms: ${(error as Error).message})`, error);
-      }
       const blocked = safeguardFlagOf(error);
-      return {
-        workflow: 'default',
-        title: this.generateFallbackTitle(userMessage),
-        complexity,
-        ...(blocked ? { safeguardFlag: blocked } : {}),
-      };
+      this.logger.warn('DISPATCH: no title or size', {
+        elapsedMs: Date.now() - startTime,
+        error: (error as Error)?.message ?? String(error),
+      });
+      return blocked ? { safeguardFlag: blocked } : {};
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -359,232 +270,21 @@ class DispatchService {
     return null;
   }
 
-  /**
-   * Parse dispatch response (JSON format)
-   * @param text - The raw response text from the model
-   * @param userMessage - Original user message for fallback title generation
-   */
-  private parseResponse(text: string, userMessage: string): DispatchResult {
-    // Extract links from the user message (always do this regardless of dispatch response)
-    const extractedLinks = this.extractLinksFromText(userMessage);
-
-    // Try to extract JSON using brace balancing (handles nested objects)
+  /** The title and size of a model answer (JSON); what is missing or odd is left out. */
+  private parseResponse(text: string): DispatchDescription {
     const jsonStr = this.extractJson(text);
-    if (jsonStr) {
-      try {
-        const parsed = JSON.parse(jsonStr);
-        // Validate parsed fields
-        if (typeof parsed.workflow !== 'string') {
-          throw new Error('Invalid workflow field in response');
-        }
-
-        // Merge links from dispatch response with extracted links
-        const dispatchLinks = this.parseDispatchLinks(parsed.links);
-        const links = this.mergeLinks(extractedLinks, dispatchLinks);
-        const size = parseDispatchWorkSize(parsed.size);
-
-        return {
-          workflow: this.validateWorkflow(parsed.workflow),
-          title:
-            typeof parsed.title === 'string'
-              ? this.sanitizeTitle(parsed.title)
-              : this.generateFallbackTitle(userMessage),
-          ...(size ? { size } : {}),
-          links: Object.keys(links).length > 0 ? links : undefined,
-        };
-      } catch (jsonError) {
-        this.logger.debug('JSON parse failed, trying XML fallback', { jsonError });
-      }
-    }
-
-    // Fallback: try to parse legacy XML format
     try {
-      const workflowMatch = text.match(/<workflow>([^<]+)<\/workflow>/);
-      const titleMatch = text.match(/<title>([^<]+)<\/title>/);
-
-      if (workflowMatch) {
-        return {
-          workflow: this.validateWorkflow(workflowMatch[1].trim()),
-          title: titleMatch ? this.sanitizeTitle(titleMatch[1].trim()) : this.generateFallbackTitle(userMessage),
-          links: Object.keys(extractedLinks).length > 0 ? extractedLinks : undefined,
-        };
-      }
-    } catch (xmlError) {
-      this.logger.debug('XML parse failed', { xmlError });
-    }
-
-    // Final fallback
-    this.logger.warn('Failed to parse dispatch response', {
-      textPreview: text.substring(0, 100),
-    });
-    return {
-      workflow: 'default',
-      title: this.generateFallbackTitle(userMessage),
-      links: Object.keys(extractedLinks).length > 0 ? extractedLinks : undefined,
-    };
-  }
-
-  /**
-   * Extract links from user message text using URL patterns
-   */
-  private extractLinksFromText(text: string): SessionLinks {
-    const links: SessionLinks = {};
-
-    this.logger.debug('🔗 extractLinksFromText', {
-      textLength: text.length,
-      textPreview: text.substring(0, 150),
-    });
-
-    // Jira issue: atlassian.net/browse/XXX-123 or selectedIssue=XXX-123
-    const jiraIssueMatch = text.match(/atlassian\.net\/browse\/(\w+-\d+)/) || text.match(/selectedIssue=(\w+-\d+)/);
-    if (jiraIssueMatch) {
-      // Extract the full URL if present
-      const urlMatch = text.match(/(https?:\/\/\S*atlassian\.net\S*(?:browse\/\w+-\d+|selectedIssue=\w+-\d+)\S*)/);
-      links.issue = {
-        url: urlMatch ? urlMatch[1].replace(/[>|].*$/, '') : `https://atlassian.net/browse/${jiraIssueMatch[1]}`,
-        type: 'issue',
-        provider: 'jira',
-        label: jiraIssueMatch[1],
-      };
-    }
-
-    // GitHub PR: github.com/owner/repo/pull/123
-    const ghPrMatch = text.match(/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d+)/);
-    if (ghPrMatch) {
-      const urlMatch = text.match(/(https?:\/\/\S*github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+\S*)/);
-      links.pr = {
-        url: urlMatch
-          ? urlMatch[1].replace(/[>|].*$/, '')
-          : `https://github.com/${ghPrMatch[1]}/${ghPrMatch[2]}/pull/${ghPrMatch[3]}`,
-        type: 'pr',
-        provider: 'github',
-        label: `PR #${ghPrMatch[3]}`,
-      };
-    }
-
-    // GitHub issue: github.com/owner/repo/issues/123 (only if no Jira issue)
-    if (!links.issue) {
-      const ghIssueMatch = text.match(/github\.com\/([\w.-]+)\/([\w.-]+)\/issues\/(\d+)/);
-      if (ghIssueMatch) {
-        const urlMatch = text.match(/(https?:\/\/\S*github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+\S*)/);
-        links.issue = {
-          url: urlMatch
-            ? urlMatch[1].replace(/[>|].*$/, '')
-            : `https://github.com/${ghIssueMatch[1]}/${ghIssueMatch[2]}/issues/${ghIssueMatch[3]}`,
-          type: 'issue',
-          provider: 'github',
-          label: `#${ghIssueMatch[3]}`,
-        };
-      }
-    }
-
-    // Confluence: atlassian.net/wiki/spaces/
-    const confluenceMatch = text.match(/(https?:\/\/\S*atlassian\.net\/wiki\/spaces\/\S+)/);
-    if (confluenceMatch) {
-      links.doc = {
-        url: confluenceMatch[1].replace(/[>|].*$/, ''),
-        type: 'doc',
-        provider: 'confluence',
-        label: 'Confluence',
-      };
-    }
-
-    // Linear issue: linear.app/team/issue/XXX-123
-    if (!links.issue) {
-      const linearMatch = text.match(/linear\.app\/([\w-]+)\/issue\/(\w+-\d+)/);
-      if (linearMatch) {
-        const urlMatch = text.match(/(https?:\/\/\S*linear\.app\/[\w-]+\/issue\/\w+-\d+\S*)/);
-        links.issue = {
-          url: urlMatch
-            ? urlMatch[1].replace(/[>|].*$/, '')
-            : `https://linear.app/${linearMatch[1]}/issue/${linearMatch[2]}`,
-          type: 'issue',
-          provider: 'linear',
-          label: linearMatch[2],
-        };
-      }
-    }
-
-    const linkTypes = Object.keys(links);
-    if (linkTypes.length > 0) {
-      this.logger.info('🔗 extractLinksFromText: found links', {
-        types: linkTypes,
-        pr: links.pr?.url,
-        issue: links.issue?.url,
-        doc: links.doc?.url,
-      });
-    } else {
-      this.logger.debug('🔗 extractLinksFromText: no links found', {
+      const parsed = jsonStr ? JSON.parse(jsonStr) : undefined;
+      const title = typeof parsed?.title === 'string' ? sanitizeSessionTitle(parsed.title) : '';
+      const size = parseDispatchWorkSize(parsed?.size);
+      return { ...(title ? { title } : {}), ...(size ? { size } : {}) };
+    } catch (error) {
+      this.logger.warn('DISPATCH: answer is not JSON', {
         textPreview: text.substring(0, 100),
+        error: (error as Error)?.message ?? String(error),
       });
+      return {};
     }
-
-    return links;
-  }
-
-  /**
-   * Parse links from dispatch response JSON
-   */
-  private parseDispatchLinks(rawLinks: any): SessionLinks {
-    if (!rawLinks || typeof rawLinks !== 'object') return {};
-    const links: SessionLinks = {};
-
-    // Handle simple URL strings from dispatch response
-    if (typeof rawLinks.issue === 'string') {
-      const parsed = this.extractLinksFromText(rawLinks.issue);
-      if (parsed.issue) links.issue = parsed.issue;
-    }
-    if (typeof rawLinks.pr === 'string') {
-      const parsed = this.extractLinksFromText(rawLinks.pr);
-      if (parsed.pr) links.pr = parsed.pr;
-    }
-    if (typeof rawLinks.doc === 'string') {
-      const parsed = this.extractLinksFromText(rawLinks.doc);
-      if (parsed.doc) links.doc = parsed.doc;
-    }
-
-    return links;
-  }
-
-  /**
-   * Merge two SessionLinks objects (dispatch links take priority)
-   */
-  private mergeLinks(extracted: SessionLinks, dispatch: SessionLinks): SessionLinks {
-    return {
-      ...extracted,
-      ...dispatch,
-    };
-  }
-
-  /**
-   * Valid workflow types
-   */
-  private static readonly VALID_WORKFLOWS = new Set<WorkflowType>([
-    'onboarding',
-    'jira-executive-summary',
-    'jira-brainstorming',
-    'jira-planning',
-    'jira-create-pr',
-    'pr-review',
-    'pr-fix-and-update',
-    'pr-docs-confluence',
-    'deploy',
-    'default',
-    // z controller session handoff entrypoints (issue #695).
-    'z-plan-to-work',
-    'z-epic-update',
-  ]);
-
-  /**
-   * Validate workflow type
-   */
-  private validateWorkflow(workflow: string): WorkflowType {
-    if (DispatchService.VALID_WORKFLOWS.has(workflow as WorkflowType)) {
-      return workflow as WorkflowType;
-    }
-
-    this.logger.warn('Invalid workflow, defaulting', { workflow });
-    return 'default';
   }
 
   /**
@@ -595,30 +295,17 @@ class DispatchService {
     return sanitizeSessionTitle(title) || PLACEHOLDER_SESSION_TITLE;
   }
 
-  /**
-   * Generate fallback title from message
-   */
-  private generateFallbackTitle(message: string): string {
-    if (!message) return PLACEHOLDER_SESSION_TITLE;
-
-    // Decode Slack HTML entities before truncating
-    const decoded = decodeSlackEntities(message);
-    // Take first 50 chars, clean up
-    const title = decoded.replace(/\n/g, ' ').replace(/\s+/g, ' ').trim().substring(0, 50);
-
-    return title.length === 50 ? `${title}...` : title || PLACEHOLDER_SESSION_TITLE;
+  /** The message's own first words; for a message that is only links, what they name. */
+  private generateFallbackTitle(message: string, links: SessionLinks = {}): string {
+    const words = sanitizeSessionTitle(message.replace(/<?https?:\/\/[^\s>]+>?/g, ' '));
+    const named = [links.issue, links.pr, links.doc].map((link) => link?.label).filter(Boolean);
+    const title = words || named.join(' · ');
+    return title.length > 50 ? `${title.substring(0, 50)}...` : title || PLACEHOLDER_SESSION_TITLE;
   }
 
-  /** The classifier's model (and grok effort) for this sender / session — see the tier note at the top. */
+  /** The model (and grok effort) for this sender / session — see the tier note at the top. */
   private auxModel(tenantUserId?: string, mainModel?: string): AuxModel {
     return auxModelFor('haiku', { mainModel, userId: tenantUserId, override: this.modelOverride });
-  }
-
-  /**
-   * The model a dispatch for this sender / session runs on (for the "Dispatching… (model)" notice).
-   */
-  getModel(tenantUserId?: string, mainModel?: string): string {
-    return this.auxModel(tenantUserId, mainModel).model;
   }
 }
 

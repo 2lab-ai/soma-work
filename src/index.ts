@@ -3138,6 +3138,10 @@ async function start() {
         logger.error('Error stopping conversation viewer:', error);
       }
 
+      // What the last turns showed is still on its way to Slack — no turn waited for it. Beside the work log, with the
+      // same bound: a Slack that does not answer cannot hold the shutdown.
+      const displayed = slackHandler.flushDisplay(2000);
+
       // Land queued work-log lines before exit; bounded so a stuck disk cannot
       // hold the shutdown.
       {
@@ -3151,6 +3155,7 @@ async function start() {
         clearTimeout(flushTimer);
         if (!flushed) logger.warn('Work log flush timed out during shutdown');
       }
+      if (!(await displayed)) logger.warn('Slack writes were still waiting at shutdown');
 
       // SDK transport.close() escalates with timers, but timers cannot run after
       // process.exit(). Drain host-tracked Claude children first. A surviving

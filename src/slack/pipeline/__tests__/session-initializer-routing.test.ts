@@ -42,7 +42,7 @@ vi.mock('../../../channel-registry', () => ({
 
 vi.mock('../../../dispatch-service', () => ({
   getDispatchService: vi.fn().mockReturnValue({
-    dispatch: vi.fn().mockResolvedValue({
+    classify: vi.fn().mockReturnValue({
       workflow: 'pr-review',
       title: 'PR Review',
       links: {
@@ -54,8 +54,7 @@ vi.mock('../../../dispatch-service', () => ({
         },
       },
     }),
-    getModel: vi.fn().mockReturnValue('test-model'),
-    isReady: vi.fn().mockReturnValue(true),
+    describe: vi.fn().mockResolvedValue({}),
   }),
 }));
 
@@ -212,10 +211,9 @@ describe('SessionInitializer - channel routing advisory', () => {
     expect(mockSlackApi.postEphemeral).not.toHaveBeenCalled();
   });
 
-  // llmux tenant keys: the workflow classification is made for the message's
-  // sender, so the dispatch carries their id (production: a haiku
-  // classification of a user's PR link reached llmux as the shared `local` tenant).
-  it('dispatches the workflow classification for the message sender', async () => {
+  // llmux tenant keys: the title is asked for the message's sender, so the call carries their id (production: a haiku
+  // call about a user's PR link reached llmux as the shared `local` tenant).
+  it('asks for the title for the message sender', async () => {
     const event = {
       user: 'U123',
       channel: 'C123',
@@ -226,20 +224,17 @@ describe('SessionInitializer - channel routing advisory', () => {
 
     await sessionInitializer.initialize(event as any, '/test/dir');
 
-    const dispatch = vi.mocked(getDispatchService)().dispatch as unknown as ReturnType<typeof vi.fn>;
-    expect(dispatch).toHaveBeenCalledWith(
+    expect(vi.mocked(getDispatchService)().describe).toHaveBeenCalledWith(
       'Review PR https://github.com/acme/repo/pull/1',
-      expect.any(AbortSignal),
       'U123',
       // No session in the registry yet → no session model: the sender's default decides the tier.
       undefined,
     );
   });
 
-  // The classifier is the haiku aux tier of the MAIN model: when the session the
-  // message lands in exists, its model picks the provider — for the dispatch and
-  // for the "Dispatching… (model)" notice alike.
-  it("dispatches with the session's model as the main model", async () => {
+  // The title is the haiku aux tier of the MAIN model: when the session the
+  // message lands in exists, its model picks the provider.
+  it("asks for the title with the session's model as the main model", async () => {
     mockClaudeHandler.setActivityState = vi.fn();
     mockClaudeHandler.getSession.mockImplementation(() => ({
       ownerId: 'U123',
@@ -258,14 +253,11 @@ describe('SessionInitializer - channel routing advisory', () => {
 
     await sessionInitializer.initialize(event as any, '/test/dir');
 
-    const service = vi.mocked(getDispatchService)();
-    expect(service.dispatch as unknown as ReturnType<typeof vi.fn>).toHaveBeenCalledWith(
+    expect(vi.mocked(getDispatchService)().describe).toHaveBeenCalledWith(
       'Review PR https://github.com/acme/repo/pull/1',
-      expect.any(AbortSignal),
       'U123',
       'gpt-6.1-sol[1m]',
     );
-    expect(service.getModel as unknown as ReturnType<typeof vi.fn>).toHaveBeenCalledWith('U123', 'gpt-6.1-sol[1m]');
   });
 
   it('advisory userMessage preserves inline-directive raw text (codex review of #1268)', async () => {
@@ -438,7 +430,6 @@ describe('SessionInitializer - channel routing advisory', () => {
     mockSlackApi.postMessage = vi.fn().mockImplementation(async (_c: string, text: string) => {
       if (typeof text === 'string') {
         if (text.includes('작업 로그')) return { ts: 'conv-link-ts' };
-        if (text.includes('_Dispatching...')) return { ts: 'dispatch-ts' };
       }
       return { ts: 'other-bot-ts' };
     });
@@ -602,8 +593,8 @@ describe('SessionInitializer - channel routing advisory', () => {
     expect(mockAssistantStatusManager.bumpEpoch).not.toHaveBeenCalled();
   });
 
-  it('dispatchWorkflow does not write native assistant status directly', async () => {
-    await (sessionInitializer as any).dispatchWorkflow('C123', 'thread123', 'some text', 'C123:thread123');
+  it('runDispatch does not write native assistant status directly', async () => {
+    await sessionInitializer.runDispatch('C123', 'thread123', 'some text');
 
     expect(mockAssistantStatusManager.bumpEpoch).not.toHaveBeenCalled();
     expect(mockAssistantStatusManager.setStatus).not.toHaveBeenCalled();

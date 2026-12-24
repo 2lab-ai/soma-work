@@ -108,7 +108,7 @@ Slack Event (Socket Mode) · 대시보드 지시/새 작업 · 크론
 
 ## Aux model calls
 
-작업 바깥에서 soma-work가 스스로 부르는 모델 호출(디스패치 분류, 세션·턴 요약과 제목, 완료 지시 요약,
+작업 바깥에서 soma-work가 스스로 부르는 모델 호출(디스패치의 제목·작업 크기, 세션·턴 요약과 제목, 완료 지시 요약,
 메모리 dreaming·improve, cron `fast`, goal 판정 fallback, auto 모드 safety classifier)은 모델 id를 박지 않고 **tier**(`haiku` = 싸고 빠름,
 `sonnet` = 중간)만 고른다. 실제 모델은 `src/agent-runtime/aux-model.ts`의 `auxModelFor`가 메인 모델(세션 모델 →
 유저 기본 모델 → `DEFAULT_MODEL`)의 프로바이더로 정한다: Claude → `haiku`/`sonnet`, Codex → `luna`/`terra`,

@@ -4,6 +4,7 @@
  */
 
 import { Logger } from '@soma/common/logger';
+import { SharedLookup } from './shared-lookup';
 
 const logger = new Logger('ChannelDescriptionCache');
 
@@ -30,20 +31,28 @@ type SlackClient = {
   };
 };
 
+const asking = new SharedLookup<string>();
+
 /**
  * Get channel description with caching.
  * Returns combined purpose + topic, or empty string for DMs.
+ *
+ * A known description is answered at once; one older than {@link CACHE_TTL} is
+ * looked up again for whoever asks next — a turn never waits for a text that
+ * changes a few times a year.
  */
 export async function getChannelDescription(client: SlackClient, channelId: string): Promise<string> {
   // Skip DM channels
   if (channelId.startsWith('D')) return '';
 
-  // Check cache
   const cached = cache.get(channelId);
-  if (cached && Date.now() - cached.fetchedAt < CACHE_TTL) {
-    return cached.description;
-  }
+  if (cached && Date.now() - cached.fetchedAt < CACHE_TTL) return cached.description;
+  const fresh = asking.ask(channelId, () => fetchDescription(client, channelId));
+  return cached ? cached.description : fresh;
+}
 
+/** Never rejects: a channel that cannot be read has no description. */
+async function fetchDescription(client: SlackClient, channelId: string): Promise<string> {
   try {
     const result = await client.conversations.info({ channel: channelId });
     const channel = result.channel;

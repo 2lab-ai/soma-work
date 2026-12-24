@@ -137,7 +137,7 @@ asset을 하나씩 지워 실패하는지까지 확인한다. 소스에 파일�
 4. **Append-Only Messages**: Slack 메시지 편집 대신 새 메시지 추가
 5. **Session-Based Context**: 대화별 세션 유지
 6. **Hierarchical CWD**: Thread > Channel > User 우선순위
-7. **Workflow Dispatch**: 입력 분류 → 전문 워크플로우 프롬프트 적용
+7. **Workflow Dispatch**: 입력 분류(코드, `src/workflow-table.ts`) → 전문 워크플로우 프롬프트 적용
 8. **Dependency Injection**: 테스트 용이성을 위한 의존성 주입
 
 ## Testing (TDD Required)

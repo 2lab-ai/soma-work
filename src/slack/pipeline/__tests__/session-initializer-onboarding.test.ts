@@ -63,9 +63,8 @@ vi.mock('../../../channel-registry', () => ({
 
 vi.mock('../../../dispatch-service', () => ({
   getDispatchService: vi.fn().mockReturnValue({
-    dispatch: vi.fn().mockResolvedValue({ workflow: 'default', title: 'Test' }),
-    getModel: vi.fn().mockReturnValue('test-model'),
-    isReady: vi.fn().mockReturnValue(true),
+    classify: vi.fn().mockReturnValue({ workflow: 'default', title: 'Test' }),
+    describe: vi.fn().mockResolvedValue({}),
   }),
 }));
 
@@ -415,7 +414,8 @@ describe('SessionInitializer - Onboarding Detection', () => {
       expect(result.session.threadModel).toBe('bot-initiated');
       expect(result.session.threadRootTs).toBe('msg123');
       // Init clutter is deleted ts-by-ts (Issue #516) — wholesale sweep must not be used.
-      expect(mockSlackApi.deleteMessage).toHaveBeenCalledWith('C123', 'msg123');
+      // Nobody waits for the clean-up.
+      await vi.waitFor(() => expect(mockSlackApi.deleteMessage).toHaveBeenCalledWith('C123', 'msg123'));
       expect(mockSlackApi.deleteThreadBotMessages).not.toHaveBeenCalled();
     });
   });

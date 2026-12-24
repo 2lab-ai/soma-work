@@ -1,27 +1,25 @@
 import * as fs from 'node:fs';
+import { showAside } from '@soma/common/display-lane';
 import { PLACEHOLDER_SESSION_TITLE, SESSION_RESET_TITLE } from '@soma/common/format/display-title';
 import { Logger } from '@soma/common/logger';
+import type { SafeguardFlagInfo } from '@soma/common/safeguard';
 import type { AssistantStatusManager } from '../assistant-status-manager';
 import { EFFORT_LEVELS } from '../command-parser';
 import { type CompactStateSession, isCompactionInProgress, stashUserMessageDuringCompaction } from '../compact-state';
 import type { ContextWindowManager } from '../context-window-manager';
-import {
-  DispatchAbortError,
-  type DispatchAbortReason,
-  type HandoffContext,
-  type WorkflowType,
-} from '../dispatch-abort';
+import { DispatchAbortError, type HandoffContext, type WorkflowType } from '../dispatch-abort';
 import { bumpEpoch, endGoalCapDecision } from '../goal/machine';
 import type { GoalQueueSession } from '../goal/model';
-import { MessageFormatter } from '../message-formatter';
 import type { MessageValidator } from '../message-validator';
+import { displayLaneOf, threadLane } from '../ordered-slack-api';
 import { LOG_DETAIL, OutputFlag, shouldOutput } from '../output-flags';
 import type { ReactionManager } from '../reaction-manager';
 import type { RequestAbortReason, RequestCoordinator } from '../request-coordinator';
-import { buildSafeguardHaltBlocks, SAFEGUARD_ERROR_LABEL, safeguardHaltNoticeText } from '../safeguard';
 import type { SlackApiHelper } from '../slack-api-helper';
 import { ThreadHeaderBuilder } from '../thread-header-builder';
 import type { ThreadPanel } from '../thread-panel';
+import { slackWait } from '../turn-timing';
+import { resolveUserName } from '../user-name-cache';
 import { resolveCronOrigin, skipDispatchTitle } from './cron-origin';
 import type { ConversationSession, MessageEvent, SayFn, SessionInitResult } from './types';
 
@@ -100,15 +98,28 @@ interface RouteCheckResult {
   reason: string;
 }
 
+/** What a small model says about the first message, while the turn already runs. Missing → it gave none. */
+interface DispatchDescription {
+  title?: string;
+  size?: 'small' | 'large';
+  safeguardFlag?: SafeguardFlagInfo;
+}
+
 interface DispatchServiceLike {
-  /** The classifier model for this sender / session (the haiku aux tier of its main model). */
-  getModel(tenantUserId?: string, mainModel?: string): string;
-  isReady(): boolean;
+  /** The workflow, the links and a title to start with, read off the message in code. `size` set → all of it is final. */
+  classify(text: string): { workflow: WorkflowType; title: string; size?: 'small' | 'large'; links?: any };
   /**
-   * `tenantUserId` = the Slack user the classification runs for (their llmux key meters it).
-   * `mainModel` = the session's model: the classifier's tier follows its provider.
+   * The session's title and the size of the work. Never rejects.
+   * `tenantUserId` = the Slack user it is asked for (their llmux key meters it).
+   * `mainModel` = the session's model: the model's tier follows its provider.
    */
-  dispatch(text: string, signal: AbortSignal, tenantUserId?: string, mainModel?: string): Promise<any>;
+  describe(text: string, tenantUserId?: string, mainModel?: string): Promise<DispatchDescription>;
+}
+
+/** A workflow that started under a title of its own making, and the better one on its way. */
+interface StartedWorkflow {
+  title: string;
+  described: Promise<DispatchDescription>;
 }
 
 export interface SessionInitializerProviders {
@@ -117,10 +128,8 @@ export interface SessionInitializerProviders {
   parseHandoff?: (prompt: string) => HandoffParseResult;
   createHandoffAbortError?: (reason: string, detail: string, workflow?: WorkflowType) => Error;
   createDispatchAbortError?: (
-    reason: DispatchAbortReason,
     detail: string,
-    workflow: WorkflowType | undefined,
-    elapsedMs: number | undefined,
+    workflow: WorkflowType,
     handoffContext: HandoffContext | undefined,
   ) => Error;
   getAdminUsers?: () => Set<string>;
@@ -159,8 +168,8 @@ const providers: Required<SessionInitializerProviders> = {
     error.forceWorkflow = workflow;
     return error;
   },
-  createDispatchAbortError: (reason, detail, workflow, elapsedMs, handoffContext) =>
-    new DispatchAbortError(reason, detail, workflow, elapsedMs, handoffContext),
+  createDispatchAbortError: (detail, workflow, handoffContext) =>
+    new DispatchAbortError(detail, workflow, handoffContext),
   getAdminUsers: () => new Set(),
   checkRepoChannelMatch: () => missingProvider('checkRepoChannelMatch'),
   getAllChannels: () => [],
@@ -256,9 +265,6 @@ export function setSessionInitializerProviders(next: SessionInitializerProviders
   if (next.getDefaultUpdateChannel) providers.getDefaultUpdateChannel = next.getDefaultUpdateChannel;
 }
 
-// Timeout for dispatch API call (30 seconds - Agent SDK needs time to start)
-const DISPATCH_TIMEOUT_MS = 30000;
-
 /**
  * Stall heuristic threshold for handleConcurrency.
  *
@@ -280,10 +286,6 @@ const HANDOFF_ENTRY_TITLES: Record<ZHandoffWorkflow, string> = {
   'z-plan-to-work': 'z handoff (plan→work)',
   'z-epic-update': 'z handoff (epic update)',
 };
-
-// Track in-flight dispatch calls to prevent race conditions
-// Maps sessionKey -> Promise that resolves when dispatch completes
-const dispatchInFlight: Map<string, Promise<void>> = new Map();
 
 interface SessionInitializerDeps {
   claudeHandler: any;
@@ -319,6 +321,8 @@ interface SessionInitializerDeps {
  */
 export class SessionInitializer {
   private logger = new Logger('SessionInitializer');
+  /** Session → the last workflow started in it: a session started over is the same object, another conversation. */
+  private readonly lastStarted = new WeakMap<ConversationSession, StartedWorkflow>();
 
   constructor(private deps: SessionInitializerDeps) {}
 
@@ -404,6 +408,16 @@ export class SessionInitializer {
     return this.makeMainFolder(session, owner, channel, threadTs, sessionKey);
   }
 
+  /** Start a display step and go on; its failure is logged. */
+  private show(what: string, sessionKey: string, start: () => unknown): void {
+    showAside(this.logger, what, start, { sessionKey });
+  }
+
+  /** Work that belongs together in one thread, in the thread's line. */
+  private showInThread(channel: string, threadTs: string, what: string, work: () => unknown): void {
+    displayLaneOf(this.deps.slackApi).show(threadLane(channel, threadTs), what, work);
+  }
+
   /**
    * 작업 디렉토리 검증
    */
@@ -427,6 +441,9 @@ export class SessionInitializer {
 
   /**
    * 세션 초기화 및 동시성 제어
+   *
+   * Waits only for what the turn needs: the thread it runs in. Reactions, links and notices are started in order and
+   * go on by themselves.
    * @param event - Slack message event
    * @param workingDirectory - Working directory for the session
    * @param effectiveText - Text to use for dispatch (overrides event.text if provided)
@@ -436,6 +453,25 @@ export class SessionInitializer {
     workingDirectory: string,
     effectiveText?: string,
     forceWorkflow?: WorkflowType,
+  ): Promise<SessionInitResult> {
+    const opening: { started?: StartedWorkflow } = {};
+    // A new session may move to a thread of its own: what a model says about it goes to where it ended up.
+    let sessionKey = this.deps.claudeHandler.getSessionKey(event.channel, event.thread_ts || event.ts);
+    try {
+      const result = await this.open(event, workingDirectory, effectiveText, forceWorkflow, opening);
+      sessionKey = result.sessionKey;
+      return result;
+    } finally {
+      if (opening.started) this.adoptDescription(opening.started, sessionKey);
+    }
+  }
+
+  private async open(
+    event: MessageEvent,
+    workingDirectory: string,
+    effectiveText: string | undefined,
+    forceWorkflow: WorkflowType | undefined,
+    opening: { started?: StartedWorkflow },
   ): Promise<SessionInitResult> {
     const { user, channel, thread_ts, ts, text } = event;
     const threadTs = thread_ts || ts;
@@ -471,34 +507,32 @@ export class SessionInitializer {
     // New sessions always get "new conversation" UX regardless of origin.
     const hasSourceThread = thread_ts !== undefined;
 
-    // Get user's display name
-    const userName = await this.deps.slackApi.getUserName(user);
-
     // Session key is based on channel + thread only
     const sessionKey = this.deps.claudeHandler.getSessionKey(channel, threadTs);
 
+    // The user's display name, from what is known; only the name of someone new is waited for.
+    const userName = await slackWait(
+      'users.info',
+      resolveUserName(this.deps.slackApi, user, providers.getUserSettings(user)?.slackName),
+    );
+
     // Store original message info for status reactions and context window tracking
     this.deps.reactionManager.setOriginalMessage(sessionKey, channel, threadTs);
-    await this.deps.contextWindowManager.setOriginalMessage(sessionKey, channel, threadTs);
+    this.show('context emoji message', sessionKey, () =>
+      this.deps.contextWindowManager.setOriginalMessage(sessionKey, channel, threadTs),
+    );
 
     // Clear lifecycle emojis on any new message (removes stale idle/expired emojis)
-    await this.deps.reactionManager.clearSessionLifecycleEmojis(channel, threadTs);
+    this.show('clear lifecycle emojis', sessionKey, () =>
+      this.deps.reactionManager.clearSessionLifecycleEmojis(channel, threadTs),
+    );
 
     // Clear any existing completion/waiting reaction when new message arrives
-    const currentReaction = this.deps.reactionManager.getCurrentReaction(sessionKey);
-    if (currentReaction === 'white_check_mark' || currentReaction === 'raised_hand') {
-      this.logger.debug('Clearing stale reaction for new message', { sessionKey, reaction: currentReaction });
-      await this.deps.slackApi.removeReaction(channel, threadTs, currentReaction);
-      // Reset reaction state so ReactionManager doesn't think it's still set
-      this.deps.reactionManager.cleanup(sessionKey);
-      this.deps.reactionManager.setOriginalMessage(sessionKey, channel, threadTs);
-    }
+    this.show('clear turn-end reaction', sessionKey, () => this.deps.reactionManager.clearTurnEndReaction(sessionKey));
 
     // Wake sleeping sessions before proceeding
     if (this.deps.claudeHandler.isSleeping(channel, threadTs)) {
       this.deps.claudeHandler.wakeFromSleep(channel, threadTs);
-      // Clear lifecycle emojis (zzz, crescent_moon)
-      await this.deps.reactionManager.clearSessionLifecycleEmojis(channel, threadTs);
       this.logger.info('Woke session from sleep', { sessionKey, user: userName });
     }
 
@@ -634,14 +668,14 @@ export class SessionInitializer {
           ? undefined
           : ThreadHeaderBuilder.resolveDashboardSessionUrl(session.ownerId || user, sessionKey);
         if (dashboardUrl) {
-          const linkResult = await this.deps.slackApi.postMessage(
-            channel,
-            ThreadHeaderBuilder.formatDashboardLink(dashboardUrl),
-            { threadTs },
-          );
-          if (linkResult?.ts) {
-            (session.sourceThreadCleanupTs ??= []).push(linkResult.ts);
-          }
+          this.showInThread(channel, threadTs, 'work log link', async () => {
+            const linkResult = await this.deps.slackApi.postMessage(
+              channel,
+              ThreadHeaderBuilder.formatDashboardLink(dashboardUrl),
+              { threadTs },
+            );
+            if (linkResult?.ts) (session.sourceThreadCleanupTs ??= []).push(linkResult.ts);
+          });
         }
         this.logger.info('Conversation record created', { conversationId, workLogUrl: dashboardUrl ?? null });
       } catch (error) {
@@ -701,7 +735,7 @@ export class SessionInitializer {
       }
     }
     const effectiveWorkingDir = session.sessionWorkingDir || workingDirectory;
-    // The dispatcher's work size estimate, when this call runs the dispatch (the epic switch reads it).
+    // The work size estimate, when it decides what starts (the epic switch).
     let workSize: 'small' | 'large' | undefined;
 
     // Dispatch for new sessions OR stuck sessions (e.g., after server restart)
@@ -749,53 +783,16 @@ export class SessionInitializer {
         );
         if (!ok) {
           throw providers.createDispatchAbortError(
-            'transition-failed',
             'transitionToMain returned false for initialize forceWorkflow branch (session missing or already transitioned)',
             forceWorkflow,
-            undefined,
             session.handoffContext,
           );
         }
       } else {
-        // Check if dispatch is already in flight for this session (race condition prevention)
-        const existingDispatch = dispatchInFlight.get(sessionKey);
-        if (existingDispatch) {
-          this.logger.debug('Dispatch already in progress, waiting for completion', { sessionKey });
-          // Add secondary timeout to prevent infinite hang if existing dispatch never settles
-          let waitTimeoutId: ReturnType<typeof setTimeout> | undefined;
-          const waitTimeoutPromise = new Promise<void>((_, reject) => {
-            waitTimeoutId = setTimeout(() => reject(new Error('Dispatch wait timeout')), DISPATCH_TIMEOUT_MS);
-          });
-          try {
-            await Promise.race([existingDispatch, waitTimeoutPromise]);
-          } catch (err) {
-            this.logger.warn('Timed out waiting for existing dispatch', { sessionKey, error: (err as Error).message });
-            // Issue #698 Site B: if session has declared workflow intent via
-            // handoffContext (#695), drifting to default would silently lose
-            // the handoff. Throw DispatchAbortError instead; otherwise keep
-            // existing default-drift (spec §Done: "일반 dispatch 실패 경로는
-            // 기존과 동일 동작").
-            if (this.deps.claudeHandler.needsDispatch(channel, threadTs)) {
-              if (session.handoffContext !== undefined) {
-                // waitTimeoutId cleared in finally even after throw
-                throw providers.createDispatchAbortError(
-                  'wait-timeout',
-                  (err as Error).message,
-                  undefined,
-                  DISPATCH_TIMEOUT_MS,
-                  session.handoffContext,
-                );
-              }
-              this.deps.claudeHandler.transitionToMain(channel, threadTs, 'default', PLACEHOLDER_SESSION_TITLE);
-            }
-          } finally {
-            if (waitTimeoutId) clearTimeout(waitTimeoutId);
-          }
-        } else if (dispatchText) {
-          workSize = await this.dispatchWorkflow(channel, threadTs, dispatchText, sessionKey, undefined, user);
-        } else {
-          // No text available - use default workflow
-          this.deps.claudeHandler.transitionToMain(channel, threadTs, 'default', PLACEHOLDER_SESSION_TITLE);
+        opening.started = this.startWorkflow(channel, threadTs, dispatchText, user, PLACEHOLDER_SESSION_TITLE);
+        // The epic switch makes an epic only for work larger than one task: the one start that waits for the model.
+        if (isNewSession && event.epicOverride === true && !event.epicChild) {
+          workSize = (await opening.started?.described)?.size;
         }
       }
     } else if (!isNewSession) {
@@ -808,8 +805,8 @@ export class SessionInitializer {
       });
     }
 
-    // The classifier may have locked the THREAD while the session was closed
-    // under this dispatch (review R9, astra P1): the lock went to the thread's
+    // The THREAD may have been locked while the session was closed under this
+    // initialize (review R9, astra P1): the lock went to the thread's
     // tombstone, not to this captured object. Carry it here, so the bot-thread
     // migration below copies it and the executor refuses the turn.
     if (!session.safeguardHalt) {
@@ -851,10 +848,14 @@ export class SessionInitializer {
       // register it on-the-fly via conversations.info before checking repo-channel match.
       if (!providers.getChannel(channel)) {
         this.logger.info('🔀 Channel not in registry, registering on-the-fly', { channel });
-        await providers.registerChannel(this.deps.slackApi.getClient(), channel);
+        await slackWait('conversations.info', providers.registerChannel(this.deps.slackApi.getClient(), channel));
       }
 
       const routeCheck = providers.checkRepoChannelMatch(prUrl, channel);
+      // The advisory's buttons clean up what was posted here: that has to be known first.
+      if (!routeCheck.correct) {
+        await displayLaneOf(this.deps.slackApi).run(threadLane(channel, threadTs), 'posted so far', () => {});
+      }
 
       this.logger.info('🔀 Channel routing result', {
         correct: routeCheck.correct,
@@ -1006,11 +1007,6 @@ export class SessionInitializer {
         if (migrated) {
           return migrated;
         }
-      } else if (onHeaderRoot) {
-        // Already in its header thread: drop the init clutter (dispatch status) the migration
-        // leaves behind in the source thread, so the thread reads as a Slack-started task's.
-        await this.deleteInitClutter(session, channel);
-        session.sourceThreadCleanupTs = undefined;
       }
     }
 
@@ -1199,288 +1195,96 @@ export class SessionInitializer {
       if (!ok) {
         const currentSession = this.deps.claudeHandler.getSession(channel, threadTs);
         throw providers.createDispatchAbortError(
-          'transition-failed',
           'transitionToMain returned false for runDispatch forceWorkflow branch (session missing or already transitioned)',
           forceWorkflow,
-          undefined,
           currentSession?.handoffContext,
         );
       }
       return;
     }
 
-    if (this.deps.claudeHandler.needsDispatch(channel, threadTs) && text) {
-      await this.dispatchWorkflow(channel, threadTs, text, sessionKey);
-    } else if (this.deps.claudeHandler.needsDispatch(channel, threadTs)) {
-      // No text provided - use default workflow
-      this.deps.claudeHandler.transitionToMain(channel, threadTs, 'default', SESSION_RESET_TITLE);
+    if (this.deps.claudeHandler.needsDispatch(channel, threadTs)) {
+      const started = this.startWorkflow(channel, threadTs, text, undefined, SESSION_RESET_TITLE);
+      if (started) this.adoptDescription(started, sessionKey);
     }
   }
 
   /**
-   * Dispatch to determine workflow based on user message
-   * Uses AbortController for proper timeout cancellation
-   * Tracks in-flight dispatch to prevent race conditions
+   * Give a session its workflow, its links and a first title, all read off `text`; without text it is the default
+   * workflow under `emptyTitle`. Returns what a model is asked meanwhile — nothing when nothing is left to ask.
    */
-  private async dispatchWorkflow(
+  private startWorkflow(
     channel: string,
     threadTs: string,
-    text: string,
-    sessionKey: string,
-    forcedWorkflowHint?: WorkflowType,
+    text: string | undefined,
     /** The Slack user who sent `text`; absent (a host continuation) → the session's current initiator / owner. */
-    senderId?: string,
-  ): Promise<'small' | 'large' | undefined> {
-    // Register dispatch in-flight SYNCHRONOUSLY before any async work
-    // This prevents race condition where two messages both pass the check
-    let resolveTracking: () => void;
-    const trackingPromise = new Promise<void>((resolve) => {
-      resolveTracking = resolve;
-    });
-    dispatchInFlight.set(sessionKey, trackingPromise);
-
-    const startTime = Date.now();
-    const abortController = new AbortController();
-    const timeoutId = setTimeout(() => {
-      const elapsed = Date.now() - startTime;
-      this.logger.warn(`⏱️ Dispatch timeout after ${elapsed}ms (limit: ${DISPATCH_TIMEOUT_MS}ms), aborting`, {
-        channel,
-        threadTs,
-        textPreview: text.substring(0, 50),
-      });
-      // B-2: dispatch-level timeout — semantically a stall on this turn,
-      // surface the 🔴 stall card via handleError's existing routing.
-      abortController.abort('stall-timeout');
-    }, DISPATCH_TIMEOUT_MS);
-
-    // Track dispatch status message for updating
-    let dispatchMessageTs: string | undefined;
-    const updateDispatchPanel = async (phase: string, state: 'working' | 'idle'): Promise<void> => {
-      const dispatchSession = this.deps.claudeHandler.getSession(channel, threadTs);
-      if (!dispatchSession) {
-        return;
-      }
-
-      this.deps.claudeHandler.setActivityState(channel, threadTs, state);
-      // Do not create panel during dispatch for fresh sessions.
-      // Rendering starts once SlackHandler calls ensurePanel.
-      if (!dispatchSession.actionPanel?.messageTs) {
-        return;
-      }
-      dispatchSession.actionPanel.agentPhase = phase;
-      dispatchSession.actionPanel.activeTool = state === 'working' ? 'dispatch' : undefined;
-      dispatchSession.actionPanel.statusUpdatedAt = Date.now();
-      await this.deps.threadPanel?.updatePanel(dispatchSession, sessionKey);
-    };
-
-    try {
-      const dispatchService = providers.getDispatchService();
-      // The classification is made for the message's sender: it carries their
-      // own key, so llmux meters it under their tenant. Its model
-      // is the haiku aux tier of the session's model (else the sender's default).
-      const tenantSession = this.deps.claudeHandler.getSession(channel, threadTs);
-      const tenantUserId =
-        senderId || tenantSession?.currentInitiatorId || tenantSession?.ownerId || tenantSession?.userId || undefined;
-      const mainModel = tenantSession?.model || undefined;
-      const model = dispatchService.getModel(tenantUserId, mainModel);
-
-      await updateDispatchPanel('워크플로우 분석 중', 'working');
-
-      // Add dispatching reaction and post status message
-      await this.deps.slackApi.addReaction(channel, threadTs, 'mag'); // 🔍
-      const msgResult = await this.deps.slackApi.postMessage(channel, `🔍 _Dispatching... (${model})_`, {
-        threadTs,
-      });
-      dispatchMessageTs = msgResult?.ts;
-      if (dispatchMessageTs) {
-        // Track for source-thread cleanup on mid-thread migration / channel-route.
-        // Model replies are never tracked here, so they survive migration.
-        const dispatchSessionForTs = this.deps.claudeHandler.getSession(channel, threadTs);
-        if (dispatchSessionForTs) {
-          (dispatchSessionForTs.sourceThreadCleanupTs ??= []).push(dispatchMessageTs);
-        }
-      }
-
-      this.logger.info('🎯 Starting dispatch classification', {
-        channel,
-        threadTs,
-        textLength: text.length,
-        textPreview: text.substring(0, 100),
-        timeoutMs: DISPATCH_TIMEOUT_MS,
-        model,
-        isReady: dispatchService.isReady(),
-      });
-
-      const result = await dispatchService.dispatch(text, abortController.signal, tenantUserId, mainModel);
-
-      // The classifier query itself was blocked by Anthropic's safeguards: the
-      // work would run on the same blocked content. Halt the session here —
-      // the executor refuses to run a halted session's turn — and post the one
-      // "세이프가드 에러" notice with its admin button.
-      if (result.safeguardFlag) {
-        const session = this.deps.claudeHandler.getSession(channel, threadTs);
-        const sessionKey = this.deps.claudeHandler.getSessionKey(channel, threadTs);
-        // Closed while the classifier ran (review R8, astra P1): the thread is
-        // still locked — its tombstone, which the next session there inherits.
-        const registry = this.deps.claudeHandler.getSessionRegistry?.();
-        const alreadyHalted = session
-          ? !!session.safeguardHalt
-          : registry?.getSafeguardHaltByKey?.(sessionKey) !== undefined;
-        if (!alreadyHalted) {
-          const halt = { atMs: Date.now(), ...result.safeguardFlag };
-          if (session) session.safeguardHalt = halt;
-          else registry?.haltSafeguardByKey?.(sessionKey, halt);
-          this.deps.claudeHandler.saveSessions?.();
-          this.logger.warn('Dispatch blocked by Anthropic safeguards — session halted', {
-            channel,
-            threadTs,
-            closedMeanwhile: !session,
-          });
-          try {
-            await this.deps.slackApi.postMessage(channel, safeguardHaltNoticeText(halt), {
-              threadTs,
-              blocks: buildSafeguardHaltBlocks(halt, sessionKey),
-            });
-          } catch (postErr) {
-            this.logger.warn('Safeguard halt notice failed — the next message re-offers the button', {
-              channel,
-              threadTs,
-              error: (postErr as Error)?.message ?? String(postErr),
-            });
-          }
-        }
-        // Applied before any optional Slack update below: a failed status edit
-        // must not drop the lock into the default-workflow fallback.
-        await this.deps.slackApi.removeReaction(channel, threadTs, 'mag').catch(() => undefined);
-        this.deps.claudeHandler.transitionToMain(channel, threadTs, result.workflow, result.title);
-        await updateDispatchPanel(SAFEGUARD_ERROR_LABEL, 'idle').catch(() => undefined);
-        return undefined;
-      }
-
-      const elapsed = Date.now() - startTime;
-      const complexityTag = result.complexity ? ` complexity=${result.complexity.score}/${result.complexity.tier}` : '';
-      this.logger.info(
-        `✅ Session workflow set: [${result.workflow}] "${result.title}" (${elapsed}ms)${complexityTag}`,
-        {
-          channel,
-          threadTs,
-          complexity: result.complexity ? { score: result.complexity.score, tier: result.complexity.tier } : undefined,
-        },
-      );
-
-      // Remove dispatching reaction
-      await this.deps.slackApi.removeReaction(channel, threadTs, 'mag');
-
-      // Update dispatch message with workflow result
-      if (dispatchMessageTs) {
-        await this.deps.slackApi.updateMessage(
-          channel,
-          dispatchMessageTs,
-          `✅ *Workflow:* \`${result.workflow}\` → "${result.title}" _(${elapsed}ms)_`,
-        );
-      }
-
-      // Store extracted links on the session
-      if (result.links && Object.keys(result.links).length > 0) {
-        this.deps.claudeHandler.setSessionLinks(channel, threadTs, result.links);
-        this.logger.info('🔗 Stored session links from dispatch', {
-          channel,
-          threadTs,
-          links: result.links,
-          hasPrLink: !!result.links.pr,
-          prUrl: result.links.pr?.url,
-        });
-
-        providers.scheduleLinkDerivedTitleRefresh(this.deps.claudeHandler, channel, threadTs, 'dispatch-entry');
-      } else {
-        this.logger.info('🔗 No links extracted from dispatch', {
-          channel,
-          threadTs,
-          textPreview: text.substring(0, 100),
-        });
-      }
-
-      // Transition session to MAIN state with determined workflow
-      this.deps.claudeHandler.transitionToMain(channel, threadTs, result.workflow, result.title);
-
-      await updateDispatchPanel('사용자 액션 대기', 'idle');
-      return result.size === 'small' || result.size === 'large' ? result.size : undefined;
-    } catch (error) {
-      const elapsed = Date.now() - startTime;
-      this.logger.error(`❌ Dispatch failed after ${elapsed}ms`, { error });
-
-      // Issue #698 AD-2: activation check — safe-stop when session has
-      // handoffContext (entered via #695 z-handoff) OR caller passed
-      // forcedWorkflowHint. Otherwise preserve existing default-drift
-      // behavior per spec §Done ("일반 dispatch 실패 경로는 기존과 동일 동작").
-      const session = this.deps.claudeHandler.getSession(channel, threadTs);
-      const shouldSafeStop = session?.handoffContext !== undefined || forcedWorkflowHint !== undefined;
-
-      // AD-4.5: best-effort cleanup — inner try/catch so a rejected Slack API
-      // call can't mask the DispatchAbortError throw.
-      const bestEffort = async (label: string, fn: () => Promise<unknown>): Promise<void> => {
-        try {
-          await fn();
-        } catch (cleanupErr) {
-          this.logger.warn(`Dispatch-abort cleanup failed: ${label}`, {
-            channel,
-            threadTs,
-            error: (cleanupErr as Error).message,
-          });
-        }
-      };
-
-      await bestEffort('removeReaction', () => this.deps.slackApi.removeReaction(channel, threadTs, 'mag'));
-
-      // AD-5.1: safe-stop branch uses distinct panel message; default-drift
-      // branch keeps existing text for backward compat.
-      if (dispatchMessageTs) {
-        if (shouldSafeStop) {
-          await bestEffort('updateMessage-safeStop', () =>
-            this.deps.slackApi.updateMessage(
-              channel,
-              dispatchMessageTs!,
-              `🚫 Dispatch 실패 — safe-stop (#698) _(${elapsed}ms)_`,
-            ),
-          );
-        } else {
-          await bestEffort('updateMessage-default', () =>
-            this.deps.slackApi.updateMessage(
-              channel,
-              dispatchMessageTs!,
-              `⚠️ *Workflow:* \`default\` _(dispatch failed after ${elapsed}ms)_`,
-            ),
-          );
-        }
-      }
-
-      if (shouldSafeStop) {
-        // Map AbortError (DISPATCH_TIMEOUT_MS fired) to classifier-timeout;
-        // any other thrown error is classifier-failed.
-        const err = error as Error;
-        const reason = err.name === 'AbortError' ? 'classifier-timeout' : 'classifier-failed';
-        throw providers.createDispatchAbortError(
-          reason as DispatchAbortReason,
-          err.message,
-          forcedWorkflowHint,
-          elapsed,
-          session?.handoffContext,
-        );
-      }
-
-      // Default drift (UNCHANGED behavior per spec §Done "일반 dispatch 실패
-      // 경로는 기존과 동일 동작"). Same transitionToMain + panel update as before.
-      const fallbackTitle = MessageFormatter.generateSessionTitle(text);
-      this.deps.claudeHandler.transitionToMain(channel, threadTs, 'default', fallbackTitle);
-      await updateDispatchPanel('기본 워크플로우로 전환', 'idle');
-      // No estimate: the epic switch keeps the owner's choice.
+    senderId: string | undefined,
+    emptyTitle: string,
+  ): StartedWorkflow | undefined {
+    if (!text) {
+      this.deps.claudeHandler.transitionToMain(channel, threadTs, 'default', emptyTitle);
       return undefined;
-    } finally {
-      clearTimeout(timeoutId);
-      // Clean up the in-flight tracking and resolve waiting promises
-      dispatchInFlight.delete(sessionKey);
-      resolveTracking!();
     }
+    const service = providers.getDispatchService();
+    const decision = service.classify(text);
+    if (decision.links && Object.keys(decision.links).length > 0) {
+      this.deps.claudeHandler.setSessionLinks(channel, threadTs, decision.links);
+      this.logger.info('🔗 Stored session links from dispatch', {
+        channel,
+        threadTs,
+        links: decision.links,
+        hasPrLink: !!decision.links.pr,
+        prUrl: decision.links.pr?.url,
+      });
+      providers.scheduleLinkDerivedTitleRefresh(this.deps.claudeHandler, channel, threadTs, 'dispatch-entry');
+    }
+    const session = this.deps.claudeHandler.getSession(channel, threadTs);
+    this.deps.claudeHandler.transitionToMain(channel, threadTs, decision.workflow, decision.title);
+    if (decision.size) return { title: decision.title, described: Promise.resolve({ size: decision.size }) };
+    // Asked for the message's sender: the call carries their own key, so llmux meters it under their
+    // tenant. Its model is the haiku aux tier of the session's model (else the sender's default).
+    const tenantUserId = senderId || session?.currentInitiatorId || session?.ownerId || session?.userId || undefined;
+    return { title: decision.title, described: service.describe(text, tenantUserId, session?.model || undefined) };
+  }
+
+  /**
+   * The model's answer about a session that already runs. Its title replaces the one the session started with, and only
+   * while that is still the same conversation: one started over or replaced under the same key asks for its own.
+   *
+   * A query Anthropic's safeguards blocked locks the thread, whatever session is live there by then, and stops its
+   * running turn: were the lock the session's, closing it or starting over while the answer is on its way would undo it
+   * (`SessionRegistry.haltSafeguardByKey`).
+   */
+  private adoptDescription(started: StartedWorkflow, sessionKey: string): void {
+    const asked = this.deps.claudeHandler.getSessionByKey?.(sessionKey);
+    if (asked) this.lastStarted.set(asked, started);
+    void started.described
+      .then((described) => {
+        const { claudeHandler, threadPanel } = this.deps;
+        if (described.safeguardFlag) {
+          claudeHandler.reportSafeguardFlag(sessionKey, described.safeguardFlag, {
+            source: 'dispatch',
+            stopRunningTurn: true,
+          });
+          return;
+        }
+        const session = claudeHandler.getSessionByKey?.(sessionKey);
+        if (!described.title || !session || this.lastStarted.get(session) !== started) return;
+        // Someone named it meanwhile.
+        if (session.title !== started.title) return;
+        claudeHandler.updateSessionTitleByKey(sessionKey, described.title);
+        claudeHandler.broadcastSessionUpdate?.();
+        // Before the header is drawn there is nothing to redraw.
+        if (session.actionPanel) {
+          this.show('header title', sessionKey, () => threadPanel?.updatePanel(session, sessionKey));
+        }
+      })
+      .catch((error: unknown) => {
+        this.logger.warn('The session keeps the title it started with', {
+          sessionKey,
+          error: (error as Error)?.message ?? String(error),
+        });
+      });
   }
 
   private resolveDefaultRouteChannel(currentChannel: string): { id: string; name: string } | undefined {
@@ -1530,10 +1334,14 @@ export class SessionInitializer {
       workflow: session.workflow,
     });
 
-    const rootResult = await this.deps.slackApi.postMessage(channel, headerPayload.text, {
-      attachments: headerPayload.attachments,
-      blocks: headerPayload.blocks,
-    });
+    // The one message a new session waits for: its ts is the thread the session lives in.
+    const rootResult = await slackWait(
+      'chat.postMessage',
+      this.deps.slackApi.postMessage(channel, headerPayload.text, {
+        attachments: headerPayload.attachments,
+        blocks: headerPayload.blocks,
+      }),
+    );
 
     if (!rootResult?.ts) {
       this.logger.warn('🧵 Failed to post bot thread root - no ts returned', { channel });
@@ -1608,9 +1416,9 @@ export class SessionInitializer {
       }
     }
 
-    // 1. Clean up only the init clutter we posted (dispatch status, conversation-history link).
+    // 1. Clean up only the init clutter we posted (the work-log link).
     //    The session object is the ORIGINAL session, captured above.
-    await this.deleteInitClutter(session, channel);
+    this.showInThread(channel, threadTs, 'clean up', () => this.deleteInitClutter(session, channel));
 
     // 2. Unified redirect — same UX whether from channel or thread.
     // Previously, thread-originating mentions got a rich retention card (📋) while
@@ -1619,15 +1427,27 @@ export class SessionInitializer {
     // Now all new sessions show consistent redirect. Source thread context is preserved
     // via sourceThread linking — completion summaries still post back on PR merge/close.
     if (shouldOutput(OutputFlag.SYSTEM, session.logVerbosity ?? LOG_DETAIL)) {
-      await this.deps.slackApi.postMessage(channel, '🧵 새 스레드에서 작업을 시작합니다 →', { threadTs });
-      const oldThreadPermalink = await this.deps.slackApi.getPermalink(channel, threadTs);
-      await this.postMigratedContextSummary(channel, rootResult.ts, oldThreadPermalink, session);
+      const newThreadTs = rootResult.ts;
+      this.showInThread(channel, threadTs, 'redirect to the new thread', () =>
+        this.deps.slackApi.postMessage(channel, '🧵 새 스레드에서 작업을 시작합니다 →', { threadTs }),
+      );
+      // The new thread's first message: its place is taken now, the link to the old thread is asked for meanwhile.
+      this.showInThread(channel, newThreadTs, 'context summary', async () =>
+        this.postMigratedContextSummary(
+          channel,
+          newThreadTs,
+          await this.deps.slackApi.getPermalink(channel, threadTs),
+          session,
+        ),
+      );
     }
 
     const newSessionKey = this.deps.claudeHandler.getSessionKey(channel, rootResult.ts);
     const abortController = this.handleConcurrency(newSessionKey, channel, rootResult.ts, user, userName, botSession);
     this.deps.reactionManager.setOriginalMessage(newSessionKey, channel, rootResult.ts);
-    await this.deps.contextWindowManager.setOriginalMessage(newSessionKey, channel, rootResult.ts);
+    this.show('context emoji message', newSessionKey, () =>
+      this.deps.contextWindowManager.setOriginalMessage(newSessionKey, channel, rootResult.ts as string),
+    );
 
     this.logger.info('🧵 Bot-initiated thread created, session migrated', {
       channel,
@@ -1664,7 +1484,7 @@ export class SessionInitializer {
   }
 
   /**
-   * Delete only the init clutter this initializer posted (dispatch status, work-log link) —
+   * Delete only the init clutter this initializer posted (the work-log link) —
    * `sourceThreadCleanupTs` holds exactly those ts. Deleting all bot-authored messages would also
    * wipe prior model replies from an existing thread (#516). A failed delete is left in place.
    */

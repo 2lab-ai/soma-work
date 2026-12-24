@@ -27,6 +27,7 @@ import {
   trackChainPoint,
 } from '@soma/slack/context-anchor';
 import { adoptSdkSessionId } from '@soma/slack/session-usage-math';
+import { currentTurnTiming } from '@soma/slack/turn-timing';
 import * as fs from 'fs';
 import type { HostWriteReceipt } from 'somalib/model-commands/host-receipt';
 import type { ModelCommandContext } from 'somalib/model-commands/types';
@@ -902,7 +903,7 @@ export class ClaudeHandler implements TurnSteeringPort {
   reportSafeguardFlag(
     sessionKey: string,
     flag: SafeguardFlagInfo,
-    opts: { source: 'guardian' | 'incident' | 'summary'; stopRunningTurn: boolean },
+    opts: { source: 'guardian' | 'incident' | 'summary' | 'dispatch'; stopRunningTurn: boolean },
   ): void {
     haltSessionOnSafeguardFlag(
       {
@@ -1926,6 +1927,7 @@ export class ClaudeHandler implements TurnSteeringPort {
         buildInitialUserMessage(prompt, openingUuid, openingAudioBlocks(slackContext?.audioInput)),
       );
       let audioToCharge = (slackContext?.audioInput ?? []).reduce((sum, clip) => sum + clip.bytes, 0);
+      currentTurnTiming()?.asked();
       const activeQuery = query({ prompt: channel, options });
       // An incident attempt is never registered, whatever key reaches here: its
       // only input is the fixed host prompt. Unregistered, `steerTurn` answers

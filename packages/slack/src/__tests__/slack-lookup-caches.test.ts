@@ -1,0 +1,126 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getChannelDescription, invalidateChannelCache } from '../channel-description-cache';
+import { forgetUserNames, resolveUserName } from '../user-name-cache';
+
+const HOUR = 60 * 60 * 1000;
+
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe('resolveUserName — a turn never waits for a name this host knows', () => {
+  const slack = (answer: (id: string) => Promise<string>) => ({ getUserName: vi.fn(answer) });
+
+  beforeEach(() => {
+    forgetUserNames();
+  });
+
+  it('asks once for someone new, then answers from memory for six hours', async () => {
+    const api = slack(async () => 'Ada');
+    await expect(resolveUserName(api, 'U1')).resolves.toBe('Ada');
+    await expect(resolveUserName(api, 'U1')).resolves.toBe('Ada');
+    expect(api.getUserName).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(6 * HOUR);
+    await expect(resolveUserName(api, 'U1')).resolves.toBe('Ada');
+    expect(api.getUserName).toHaveBeenCalledTimes(2);
+  });
+
+  it('a name the host keeps answers at once; Slack’s current one is there for the next message', async () => {
+    let tell: (name: string) => void = () => {};
+    const api = slack(
+      () =>
+        new Promise((resolve) => {
+          tell = resolve;
+        }),
+    );
+    await expect(resolveUserName(api, 'U1', 'Old name')).resolves.toBe('Old name');
+    await vi.advanceTimersByTimeAsync(0);
+    tell('New name');
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(resolveUserName(api, 'U1', 'Old name')).resolves.toBe('New name');
+    expect(api.getUserName).toHaveBeenCalledTimes(1);
+  });
+
+  it('several messages of someone new share one question', async () => {
+    const api = slack(async () => 'Ada');
+    await expect(Promise.all([resolveUserName(api, 'U1'), resolveUserName(api, 'U1')])).resolves.toEqual([
+      'Ada',
+      'Ada',
+    ]);
+    expect(api.getUserName).toHaveBeenCalledTimes(1);
+  });
+
+  it('goes on with the id when Slack fails or does not answer in 5 s, and asks again next time', async () => {
+    await expect(
+      resolveUserName(
+        slack(async () => {
+          throw new Error('ratelimited');
+        }),
+        'U1',
+      ),
+    ).resolves.toBe('U1');
+    // What the helper answers when Slack did not: not a name to keep.
+    await expect(
+      resolveUserName(
+        slack(async (id) => id),
+        'U1',
+      ),
+    ).resolves.toBe('U1');
+
+    // One that nobody answers is asked again later, not waited for by everyone after it.
+    const api = slack(() => new Promise(() => {}));
+    const silent = resolveUserName(api, 'U2');
+    await vi.advanceTimersByTimeAsync(5_000);
+    await expect(silent).resolves.toBe('U2');
+    await vi.advanceTimersByTimeAsync(5_000);
+    void resolveUserName(api, 'U2');
+    expect(api.getUserName).toHaveBeenCalledTimes(2);
+
+    await expect(
+      resolveUserName(
+        slack(async () => 'Ada'),
+        'U1',
+      ),
+    ).resolves.toBe('Ada');
+  });
+});
+
+describe('getChannelDescription — an old answer now beats a fresh one later', () => {
+  const client = (answer: () => Promise<unknown>) => ({ conversations: { info: vi.fn(answer) } }) as never;
+  const infoOf = (c: never) => (c as any).conversations.info as ReturnType<typeof vi.fn>;
+  const channel = (purpose: string) => ({ channel: { purpose: { value: purpose }, topic: {} } });
+
+  beforeEach(() => {
+    invalidateChannelCache('C1');
+  });
+
+  it('waits only the first time; past the TTL it answers what it knows and looks again beside', async () => {
+    const purposes = ['first', 'second'];
+    const c = client(async () => channel(purposes.shift() as string));
+    await expect(getChannelDescription(c, 'C1')).resolves.toContain('first');
+    await expect(getChannelDescription(c, 'C1')).resolves.toContain('first');
+    expect(infoOf(c)).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(24 * HOUR);
+    await expect(getChannelDescription(c, 'C1')).resolves.toContain('first');
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(getChannelDescription(c, 'C1')).resolves.toContain('second');
+    expect(infoOf(c)).toHaveBeenCalledTimes(2);
+  });
+
+  it('two turns that ask at once share one call, and a DM asks nothing', async () => {
+    const c = client(async () => channel('p'));
+    await Promise.all([getChannelDescription(c, 'C1'), getChannelDescription(c, 'C1')]);
+    await expect(getChannelDescription(c, 'D1')).resolves.toBe('');
+    expect(infoOf(c)).toHaveBeenCalledTimes(1);
+  });
+
+  it('a channel that cannot be read has no description', async () => {
+    const c = client(async () => {
+      throw new Error('channel_not_found');
+    });
+    await expect(getChannelDescription(c, 'C1')).resolves.toBe('');
+  });
+});
