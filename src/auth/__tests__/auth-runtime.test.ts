@@ -4,29 +4,19 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Freeze the env-derived defaults so the suite is independent of the host's
-// AUTH_MODE / ANTHROPIC_* environment.
+// ANTHROPIC_* environment.
 vi.mock('../../config', () => ({
   config: {
     auth: {
-      mode: 'ccp',
       llmux: { baseUrl: 'http://localhost:3456', apiKey: 'llmux-local' },
     },
   },
   LLMUX_PLACEHOLDER_API_KEY: 'llmux-local',
 }));
 
-import {
-  getAuthMode,
-  getAuthRuntimeSnapshot,
-  getLlmuxAdminKey,
-  getLlmuxSettings,
-  initAuthRuntimeDefault,
-  resetAuthRuntimeForTests,
-  setAuthMode,
-  setLlmuxSettings,
-} from '../auth-runtime';
+import { getLlmuxAdminKey, getLlmuxSettings, resetAuthRuntimeForTests, setLlmuxSettings } from '../auth-runtime';
 
-describe('auth-runtime (#llmux runtime switch)', () => {
+describe('auth-runtime — the live llmux settings', () => {
   let dir: string;
   let storePath: string;
 
@@ -34,7 +24,6 @@ describe('auth-runtime (#llmux runtime switch)', () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'auth-runtime-'));
     storePath = path.join(dir, 'auth-runtime.json');
     resetAuthRuntimeForTests(storePath);
-    delete process.env.AUTH_MODE;
   });
 
   afterEach(() => {
@@ -43,18 +32,7 @@ describe('auth-runtime (#llmux runtime switch)', () => {
   });
 
   it('defaults to env-config values when no persisted file exists', () => {
-    expect(getAuthMode()).toBe('ccp');
     expect(getLlmuxSettings()).toEqual({ baseUrl: 'http://localhost:3456', apiKey: 'llmux-local' });
-  });
-
-  it('setAuthMode flips the live mode and persists it', () => {
-    setAuthMode('llmux');
-    expect(getAuthMode()).toBe('llmux');
-    const persisted = JSON.parse(fs.readFileSync(storePath, 'utf-8'));
-    expect(persisted.mode).toBe('llmux');
-    // Fresh module state (simulated restart) re-loads the persisted mode.
-    resetAuthRuntimeForTests(storePath);
-    expect(getAuthMode()).toBe('llmux');
   });
 
   it('setLlmuxSettings is partial — blank/omitted fields keep current values', () => {
@@ -67,28 +45,60 @@ describe('auth-runtime (#llmux runtime switch)', () => {
     expect(getLlmuxSettings()).toEqual({ baseUrl: 'http://10.0.0.5:3456', apiKey: 'proxy-key-1' });
   });
 
-  it('persisted file overrides env defaults, and accepts the cct alias', () => {
-    fs.writeFileSync(storePath, JSON.stringify({ mode: 'llmux', llmux: { baseUrl: 'http://x:9' } }));
+  it('the persisted settings win over the environment, field by field, after a restart', () => {
+    setLlmuxSettings({ baseUrl: 'http://x:9' });
     resetAuthRuntimeForTests(storePath);
-    expect(getAuthMode()).toBe('llmux');
-    expect(getLlmuxSettings().baseUrl).toBe('http://x:9');
-    // 'cct' persists as the legacy alias of 'ccp'.
-    fs.writeFileSync(storePath, JSON.stringify({ mode: 'cct' }));
+    expect(getLlmuxSettings()).toEqual({ baseUrl: 'http://x:9', apiKey: 'llmux-local' });
+
+    fs.writeFileSync(storePath, JSON.stringify({ llmux: { apiKey: 'only-a-key' } }));
     resetAuthRuntimeForTests(storePath);
-    expect(getAuthMode()).toBe('ccp');
+    expect(getLlmuxSettings()).toEqual({ baseUrl: 'http://localhost:3456', apiKey: 'only-a-key' });
   });
 
-  it('a corrupt persisted file falls back to env defaults', () => {
-    fs.writeFileSync(storePath, '{not json');
+  // A host updated from an older build still has the mode that build kept.
+  it.each([
+    'llmux',
+    'ccp',
+    'cct',
+    42,
+  ])('a file with `mode: %s` loads its llmux settings; the mode is ignored', (mode) => {
+    const llmux = { baseUrl: 'http://x:9', apiKey: 'k' };
+    fs.writeFileSync(storePath, JSON.stringify({ mode, llmux }));
     resetAuthRuntimeForTests(storePath);
-    expect(getAuthMode()).toBe('ccp');
+    expect(getLlmuxSettings()).toEqual(llmux);
   });
 
-  it('getAuthRuntimeSnapshot returns defensive copies', () => {
-    const snap = getAuthRuntimeSnapshot();
-    snap.mode = 'llmux';
-    snap.llmux.baseUrl = 'http://mutated';
-    expect(getAuthMode()).toBe('ccp');
+  it('a file with a mode and no llmux settings gives the environment ones', () => {
+    fs.writeFileSync(storePath, JSON.stringify({ mode: 'ccp' }));
+    resetAuthRuntimeForTests(storePath);
+    expect(getLlmuxSettings()).toEqual({ baseUrl: 'http://localhost:3456', apiKey: 'llmux-local' });
+  });
+
+  it('a save changes only the llmux settings of the file', () => {
+    fs.writeFileSync(storePath, JSON.stringify({ mode: 'llmux', later: { a: 1 }, llmux: { baseUrl: 'http://x:9' } }));
+    resetAuthRuntimeForTests(storePath);
+    setLlmuxSettings({ apiKey: 'k' });
+    expect(JSON.parse(fs.readFileSync(storePath, 'utf-8'))).toEqual({
+      mode: 'llmux',
+      later: { a: 1 },
+      llmux: { baseUrl: 'http://x:9', apiKey: 'k' },
+    });
+  });
+
+  it.each([
+    '{not json',
+    '[]',
+    'null',
+    '"text"',
+    '{"llmux":"text"}',
+  ])('a corrupt persisted file (%s) falls back to env defaults', (content) => {
+    fs.writeFileSync(storePath, content);
+    resetAuthRuntimeForTests(storePath);
+    expect(getLlmuxSettings()).toEqual({ baseUrl: 'http://localhost:3456', apiKey: 'llmux-local' });
+  });
+
+  it('getLlmuxSettings returns a defensive copy', () => {
+    getLlmuxSettings().baseUrl = 'http://mutated';
     expect(getLlmuxSettings().baseUrl).toBe('http://localhost:3456');
   });
 
@@ -173,45 +183,6 @@ describe('auth-runtime (#llmux runtime switch)', () => {
       setLlmuxSettings({ baseUrl: 'http://10.0.0.5:3456' });
       expect(getLlmuxAdminKey('http://127.0.0.1:3456')).toBe('local-admin-secret');
       expect(getLlmuxAdminKey()).toBe('llmux-local');
-    });
-  });
-
-  describe('initAuthRuntimeDefault (boot probe)', () => {
-    it('defaults to llmux when no persisted file, no AUTH_MODE env, and llmux is up', async () => {
-      const state = await initAuthRuntimeDefault(async () => true);
-      expect(state.mode).toBe('llmux');
-      // Probe result is NOT persisted — restart re-evaluates.
-      expect(fs.existsSync(storePath)).toBe(false);
-    });
-
-    it('stays ccp when llmux is down', async () => {
-      const state = await initAuthRuntimeDefault(async () => false);
-      expect(state.mode).toBe('ccp');
-    });
-
-    it('honors an explicit AUTH_MODE env — no probe', async () => {
-      process.env.AUTH_MODE = 'ccp';
-      const probe = vi.fn(async () => true);
-      const state = await initAuthRuntimeDefault(probe);
-      expect(probe).not.toHaveBeenCalled();
-      expect(state.mode).toBe('ccp');
-      delete process.env.AUTH_MODE;
-    });
-
-    it('honors a persisted choice — no probe', async () => {
-      fs.writeFileSync(storePath, JSON.stringify({ mode: 'ccp' }));
-      resetAuthRuntimeForTests(storePath);
-      const probe = vi.fn(async () => true);
-      const state = await initAuthRuntimeDefault(probe);
-      expect(probe).not.toHaveBeenCalled();
-      expect(state.mode).toBe('ccp');
-    });
-
-    it('a failing probe keeps ccp instead of throwing', async () => {
-      const state = await initAuthRuntimeDefault(async () => {
-        throw new Error('boom');
-      });
-      expect(state.mode).toBe('ccp');
     });
   });
 });

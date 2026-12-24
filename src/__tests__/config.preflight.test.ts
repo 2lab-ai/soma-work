@@ -197,6 +197,16 @@ describe('signing secret contract (Socket Mode)', () => {
       expect(signingEntries(result.warnings)).toEqual([]);
     });
 
+    it('says nothing about models with no llmux setting in the env: the bot starts, a turn answers for llmux', async () => {
+      for (const key of ['ANTHROPIC_BASE_URL', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'AUTH_MODE']) {
+        vi.stubEnv(key, undefined);
+      }
+      const result = await runPreflightChecks();
+      expect(
+        [...result.errors, ...result.warnings].filter((e) => /llmux|anthropic|claude|token pool/i.test(e)),
+      ).toEqual([]);
+    });
+
     it('keeps xoxb- / xapp- prefix validation untouched', async () => {
       vi.stubEnv('SLACK_BOT_TOKEN', 'xoxa-wrong');
       vi.stubEnv('SLACK_APP_TOKEN', 'xoxb-wrong');

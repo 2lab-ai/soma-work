@@ -86,7 +86,7 @@ function lkBulkHtml(b, users, unreadable) {
     return '<div class="lk-banner" role="alert"><span>모든 사람의 키를 한 번 교체하는 작업의 기록 파일을 읽을 수 없어 그 작업을 건너뜁니다 — 데이터 폴더의 .llmux-tenant-keys-rotate-once-2026-12-03-r2.json을 확인하세요.</span></div>';
   }
   if (!b) {
-    return '<div class="lk-banner" role="note"><span>모든 사람의 키를 한 번 교체하는 작업은 아직 안 했습니다 — llmux 모드로 다음에 시작할 때 한 번 돕니다.</span></div>';
+    return '<div class="lk-banner" role="note"><span>모든 사람의 키를 한 번 교체하는 작업은 아직 안 했습니다 — llmux가 켜져 있을 때 봇이 다시 시작하면 한 번 돕니다.</span></div>';
   }
   var nameOf = function(id) {
     var u = (users || []).find(function(x) { return x.id === id; });
@@ -104,9 +104,6 @@ function lkBulkHtml(b, users, unreadable) {
 }
 function lkBanner() {
   var out = '';
-  if (_lk && _lk.authMode !== 'llmux') {
-    out += '<div class="lk-banner" role="note"><span>지금은 llmux 모드가 아니어서 <code>key</code>가 키를 주지 않습니다. 여기서 켜 둔 사람은 llmux 모드로 돌아오면 받을 수 있습니다.</span></div>';
-  }
   if (!adminModeOn()) {
     out += '<div class="lk-banner" role="note"><span>바꾸려면 관리자 모드를 켜세요. 대시보드 막대의 관리자 모드와 같은 스위치입니다.</span>'
       + '<button type="button" class="btn" onclick="lkSetAdminMode(true)">관리자 모드 켜기</button></div>';

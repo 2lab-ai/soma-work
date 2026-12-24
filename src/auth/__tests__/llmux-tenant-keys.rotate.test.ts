@@ -7,14 +7,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../../config', () => ({
   config: {
     auth: {
-      mode: 'ccp',
       llmux: { baseUrl: 'http://localhost:3456', apiKey: 'llmux-local' },
     },
   },
   LLMUX_PLACEHOLDER_API_KEY: 'llmux-local',
 }));
 
-import { resetAuthRuntimeForTests, setAuthMode, setLlmuxSettings } from '../auth-runtime';
+import { resetAuthRuntimeForTests, setLlmuxSettings } from '../auth-runtime';
 import {
   checkTenantKey,
   describeTenantKey,
@@ -63,9 +62,7 @@ describe('llmux tenant keys — `key rotate` and stale-key detection', () => {
     storePath = path.join(dir, 'llmux-tenant-keys.json');
     resetAuthRuntimeForTests(path.join(dir, 'auth-runtime.json'));
     resetLlmuxTenantKeysForTests(storePath);
-    delete process.env.AUTH_MODE;
     setLlmuxSettings({ baseUrl: LOCAL, apiKey: 'admin-key' });
-    setAuthMode('llmux');
     fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
   });
@@ -251,12 +248,6 @@ describe('llmux tenant keys — `key rotate` and stale-key detection', () => {
     await expect(rotateTenantKey('U1')).resolves.toEqual({ ok: false, reason: 'failed' });
   });
 
-  it('fails without any llmux call outside llmux mode', async () => {
-    setAuthMode('ccp');
-    await expect(rotateTenantKey('U1')).resolves.toEqual({ ok: false, reason: 'failed' });
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
   // ===== checkTenantKey =====
 
   it('reports `valid` when llmux still holds the stored secret', async () => {
@@ -299,16 +290,14 @@ describe('llmux tenant keys — `key rotate` and stale-key detection', () => {
   });
   // ===== retireHeldTenantKey (the dashboard switch-off) =====
 
-  it('retireHeldTenantKey rotates the held key in place in any auth mode and stores the new secret', async () => {
+  it('retireHeldTenantKey rotates the held key in place and stores the new secret', async () => {
     await seedIssuedKey();
-    setAuthMode('ccp');
     fetchMock.mockResolvedValue(okResponse(rotatedDoc('k-1', 'lmk-new1-secret')));
 
     await expect(retireHeldTenantKey('U1', { name: 'Zhuge' })).resolves.toBe('rotated');
 
     expect(urlsOf()).toEqual([ROTATE_URL]);
     expect(describeTenantKey('U1')).toMatchObject({ id: 'k-1', keyPrefix: 'lmk-new1' });
-    setAuthMode('llmux');
     await expect(ensureTenantKey('U1')).resolves.toEqual({ secret: 'lmk-new1-secret', baseUrl: LOCAL });
   });
 

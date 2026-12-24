@@ -3,13 +3,13 @@
  * `key` / `key rotate` (Claude Code / Codex on their own machine). Off for everyone — admins included — until an
  * admin turns it on here. Their soma-work work keeps its own per-user key (and per-user metering) either way.
  *
- *   GET  /api/settings/llmux-keys                          → { authMode, users: [LlmuxKeyAccessRow], bulkRotation }
+ *   GET  /api/settings/llmux-keys                          → { users: [LlmuxKeyAccessRow], bulkRotation }
  *   PUT  /api/settings/llmux-keys/:userId                  { access: boolean } → { user, rotation }
  *   GET  /api/settings/llmux-keys/unheld                   → { keys: [{ id, name, rotatedAtMs? }] }
  *   POST /api/settings/llmux-keys/unheld/:keyId/rotate     → { ok, result: 'rotated' } (409 refused, 502 failed/unconfirmed)
  *
- * Turning a person off who was on rotates the key soma-work holds for them (`retireHeldTenantKey`, in any auth mode —
- * llmux keeps accepting the key from other machines whatever mode soma-work is in): the secret they took stops
+ * Turning a person off who was on rotates the key soma-work holds for them (`retireHeldTenantKey` —
+ * llmux accepts the key from any machine): the secret they took stops
  * working, and their soma-work work goes on with the new one, which nobody is sent. `rotation` says what happened:
  * `rotated`, `revoked` (an admin revoked the key in llmux; it stays revoked), `failed` (llmux refused or could not be
  * reached — the old key still works) or `none` (no key held at the current llmux). A `failed` rotation is remembered
@@ -27,7 +27,6 @@
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { isAdminUser } from '../admin-utils';
-import { getAuthMode } from '../auth/auth-runtime';
 import {
   describeTenantKey,
   listUnheldTenantKeys,
@@ -123,7 +122,6 @@ export function registerLlmuxKeyAccessRoutes(
   server.get('/api/settings/llmux-keys', read, async (request, reply) => {
     if (!namedAdmin(request, reply, false, REFUSAL)) return;
     reply.header('Cache-Control', 'no-store').send({
-      authMode: getAuthMode(),
       users: knownUsers().map((u) => rowOf(u.id, u.name)),
       bulkRotation: readLlmuxTenantKeysRotationMarker(DATA_DIR),
       bulkRotationUnreadable: isLlmuxTenantKeysRotationMarkerUnreadable(DATA_DIR),

@@ -3,14 +3,14 @@ import * as path from 'node:path';
 import { atomicWriteJson } from '@soma/common/atomic-write';
 import { DATA_DIR } from '../env-paths';
 import { Logger } from '../logger';
-import { getAuthMode, getLlmuxAdminKey, getLlmuxSettings } from './auth-runtime';
+import { getLlmuxAdminKey, getLlmuxSettings } from './auth-runtime';
 
 const logger = new Logger('LlmuxTenantKeys');
 
 /**
  * Per-Slack-user llmux client keys (`lmk-…`) — multi-tenant metering.
  *
- * In llmux mode every dispatch used to authenticate with ONE shared
+ * Every dispatch used to authenticate with ONE shared
  * `getLlmuxSettings().apiKey`, so llmux attributed every user's tokens to a
  * single tenant. This store issues one llmux client key per Slack user (lazily,
  * on that user's first dispatch) and hands it to `buildQueryEnv` as
@@ -493,7 +493,7 @@ async function issue(
  * {@link TenantKeyLease} (secret + the daemon it belongs to) — or `null` when
  * the caller must fall back to the shared key.
  *
- * `null` (never a throw) for: non-llmux auth mode, a recent issuance failure
+ * `null` (never a throw) for: no user, a recent issuance failure
  * (negative-cached for 10 min so one broken llmux does not add a request per
  * dispatch), or any llmux/network error.
  *
@@ -506,7 +506,6 @@ export async function ensureTenantKey(
   userId: string,
   profile?: { name?: string; email?: string },
 ): Promise<TenantKeyLease | null> {
-  if (getAuthMode() !== 'llmux') return null;
   if (!userId.trim()) return null;
 
   const baseUrl = currentBaseUrl();
@@ -541,7 +540,6 @@ export async function ensureTenantKey(
  * dying secret is not handed out.
  */
 export async function storedTenantKey(userId: string): Promise<TenantKeyLease | null> {
-  if (getAuthMode() !== 'llmux') return null;
   if (!userId.trim()) return null;
   const baseUrl = currentBaseUrl();
   const cacheKey = tenantCacheKey(baseUrl, userId);
@@ -616,7 +614,7 @@ export type RotateTenantKeyResult = { ok: true; lease: TenantKeyLease } | { ok: 
 /**
  * `key rotate`: revoke `userId`'s current llmux secret and issue a new one under
  * the same llmux id, then store it so the user's dispatches use it too. Never
- * throws; on `{ ok: false }` (not in llmux mode, llmux refused, or the key was
+ * throws; on `{ ok: false }` (no user, llmux refused, or the key was
  * revoked by an admin) the stored key is left as it was.
  *
  * An explicit request is not held back by an earlier failed issuance (the
@@ -628,7 +626,7 @@ export async function rotateTenantKey(
   userId: string,
   profile?: { name?: string; email?: string },
 ): Promise<RotateTenantKeyResult> {
-  if (getAuthMode() !== 'llmux' || !userId.trim()) return { ok: false, reason: 'failed' };
+  if (!userId.trim()) return { ok: false, reason: 'failed' };
 
   const baseUrl = currentBaseUrl();
   const target: ControlPlaneTarget = { baseUrl, adminKey: getLlmuxAdminKey(baseUrl) };
@@ -649,9 +647,8 @@ export type RetireHeldTenantKeyResult = 'rotated' | 'revoked' | 'failed' | 'none
 
 /**
  * Kill the secret a person may have taken out with `key`: rotate the key soma-work holds for them at the current
- * daemon and store the new secret — sent to nobody, used for their soma-work work. Unlike {@link rotateTenantKey} it
- * runs in any auth mode: llmux keeps accepting the key from other machines whatever mode soma-work is in. It waits
- * for an issuance or rotation in flight first, so a key being issued right now is the one rotated. Never throws.
+ * daemon and store the new secret — sent to nobody, used for their soma-work work. It waits for an issuance or
+ * rotation in flight first, so a key being issued right now is the one rotated. Never throws.
  */
 export async function retireHeldTenantKey(
   userId: string,
@@ -747,12 +744,11 @@ export interface TenantKeyRotationPlan {
 
 /**
  * Plan a rotation of every key this soma-work holds at the current daemon: one `GET /llmux/keys`. `{ ok: false }`
- * (never a throw) when not in llmux mode or llmux cannot be listed — the caller rotates nothing then.
+ * (never a throw) when llmux cannot be listed — the caller rotates nothing then.
  */
 export async function planTenantKeyRotation(): Promise<
   { ok: true; plan: TenantKeyRotationPlan } | { ok: false; reason: string }
 > {
-  if (getAuthMode() !== 'llmux') return { ok: false, reason: 'not in llmux mode' };
   const baseUrl = currentBaseUrl();
   const tenants = state().tenants;
   const held = Object.keys(tenants)
@@ -808,11 +804,10 @@ const countOf = (value: unknown): number | null =>
 
 /**
  * {@link HeldTenantKeyUsage} at the current daemon: `GET /llmux/keys/usage?window=24h` and `GET /llmux/keys`, both
- * admin. `null` (never a throw) when not in llmux mode, llmux has no usage view (an older llmux) or does not answer, or
+ * admin. `null` (never a throw) when llmux has no usage view (an older llmux) or does not answer, or
  * a held key's count comes in another shape (unknown, never recorded as zero).
  */
 export async function describeHeldTenantKeyUsage(): Promise<HeldTenantKeyUsage | null> {
-  if (getAuthMode() !== 'llmux') return null;
   const baseUrl = currentBaseUrl();
   const tenants = state().tenants;
   const held = Object.keys(tenants).filter((userId) => tenants[userId]?.[baseUrl]);
@@ -968,8 +963,7 @@ export interface UnheldTenantKey {
 /**
  * The live, non-admin llmux keys at the current daemon this soma-work does not hold (hand-issued keys, another
  * soma-work's tenants, a service's key) — what the one-time rotation pass leaves for an admin to decide on, key by
- * key. Ids, names and when an admin last rotated it here. One `GET /llmux/keys`; any auth mode (llmux accepts its keys whatever mode soma-work is
- * in). Never throws.
+ * key. Ids, names and when an admin last rotated it here. One `GET /llmux/keys`. Never throws.
  */
 export async function listUnheldTenantKeys(): Promise<
   { ok: true; keys: UnheldTenantKey[] } | { ok: false; reason: string }

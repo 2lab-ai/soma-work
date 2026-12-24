@@ -14,7 +14,7 @@
  *
  * This module therefore imports NEITHER user-settings-store NOR
  * model-registry. The llmux fetcher is injected (`setFetcher` at boot in
- * `src/index.ts`, llmux auth mode only) rather than imported, so importing
+ * `src/index.ts`, at boot) rather than imported, so importing
  * this module never drags in auth-runtime/config — and unit tests can never
  * hit the network or write a snapshot by accident (no fetcher wired ⇒
  * refresh is a no-op).
@@ -144,7 +144,7 @@ class ModelCatalog {
   }
 
   /**
-   * Inject the llmux fetch implementation (boot-time, llmux auth mode only).
+   * Inject the llmux fetch implementation (boot-time).
    * Without a fetcher every refresh is a safe no-op — the catalog then only
    * serves whatever the on-disk snapshot provided.
    */

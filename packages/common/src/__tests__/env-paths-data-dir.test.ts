@@ -6,7 +6,7 @@
  * root as `~/.local/share/somawork/<profile>`. The service manager puts
  * `SOMA_DATA_DIR=<ProfileReceipt.dataDir>` in the LaunchAgent/headless
  * environment, and `src/index.ts` keeps `process.env.DATA_DIR = DATA_DIR`, so
- * the lazy legacy stores (`cct-store`, `auth-runtime`) converge on the same
+ * the lazy stores (`auth-runtime`) converge on the same
  * canonical directory. These tests prove that convergence rather than asserting
  * it in prose.
  */
@@ -83,8 +83,8 @@ describe('DATA_DIR resolution priority', () => {
   });
 });
 
-describe('legacy lazy runtime stores converge on the profile data directory', () => {
-  it('cct-store and auth-runtime resolve under SOMA_DATA_DIR once index.ts aligns process.env.DATA_DIR', async () => {
+describe('lazy runtime stores converge on the profile data directory', () => {
+  it('auth-runtime resolves under SOMA_DATA_DIR once index.ts aligns process.env.DATA_DIR', async () => {
     const configDir = path.join(home, '.config', 'somawork', 'profiles', 'production');
     const dataDir = path.join(home, '.local', 'share', 'somawork', 'production');
     fs.mkdirSync(configDir, { recursive: true });
@@ -95,16 +95,12 @@ describe('legacy lazy runtime stores converge on the profile data directory', ()
     vi.resetModules();
 
     const { DATA_DIR } = await import('../env-paths');
-    // Exactly what `src/index.ts` does immediately before the token manager and
-    // the auth runtime are first touched.
+    // Exactly what `src/index.ts` does before the llmux settings are first touched.
     process.env.DATA_DIR = DATA_DIR;
-
-    const { defaultCctStorePath } = await import('../../../../src/cct-store');
-    expect(defaultCctStorePath()).toBe(path.join(dataDir, 'cct-store.json'));
 
     const authRuntime = await import('../../../../src/auth/auth-runtime');
     authRuntime.resetAuthRuntimeForTests();
-    authRuntime.setAuthMode('llmux');
+    authRuntime.setLlmuxSettings({ apiKey: 'k' });
     expect(fs.existsSync(path.join(dataDir, 'auth-runtime.json'))).toBe(true);
     authRuntime.resetAuthRuntimeForTests();
   });

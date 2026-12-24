@@ -455,7 +455,6 @@ describe('Dashboard — cron lane + capacity (SSOT 2026-10-23)', () => {
     it('serves the view and caches the llmux read', async () => {
       const fetchStatus = vi.fn().mockResolvedValue(status);
       dashboard.setCapacitySource({
-        enabled: () => ({ ok: true }),
         fetchStatus,
         tiers: () => ({ 'claude:ai7': 'claude-max-20x' }),
       });
@@ -472,25 +471,12 @@ describe('Dashboard — cron lane + capacity (SSOT 2026-10-23)', () => {
 
     it('an llmux failure is a 200 with available:false and the reason — never a 500', async () => {
       dashboard.setCapacitySource({
-        enabled: () => ({ ok: true }),
         fetchStatus: vi.fn().mockRejectedValue(new Error('llmux unreachable at http://localhost:3456')),
         tiers: () => ({}),
       });
       const { capacity } = await get('/api/dashboard/capacity');
       expect(capacity.available).toBe(false);
       expect(capacity.reason).toContain('llmux unreachable');
-    });
-
-    it('not in llmux mode → available:false with the reason', async () => {
-      const fetchStatus = vi.fn();
-      dashboard.setCapacitySource({
-        enabled: () => ({ ok: false, reason: 'auth mode is ccp' }),
-        fetchStatus,
-        tiers: () => ({}),
-      });
-      const { capacity } = await get('/api/dashboard/capacity');
-      expect(capacity).toMatchObject({ available: false, reason: 'auth mode is ccp' });
-      expect(fetchStatus).not.toHaveBeenCalled();
     });
   });
 });

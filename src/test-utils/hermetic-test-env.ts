@@ -4,7 +4,7 @@
  *
  * The suite runs on hosts that also run soma-work: fleet nodes, a developer's
  * `npm start` checkout, and agent sessions spawned by a live bot, whose shell
- * inherits `SOMA_CONFIG_DIR=/opt/soma-work/<env>`, `DATA_DIR`, `AUTH_MODE` and
+ * inherits `SOMA_CONFIG_DIR=/opt/soma-work/<env>`, `DATA_DIR`, `ANTHROPIC_*` and
  * credentials. `env-paths` loads `<SOMA_CONFIG_DIR>/.env` and binds `DATA_DIR`
  * at import time, so an un-isolated run read the live bot's credentials and
  * wrote fixture sessions into its data directory (2026-10-19, dev bot).
@@ -12,7 +12,9 @@
  * Policy is an allowlist, not a denylist: a new deployment knob must not be
  * able to leak in just because nobody added it here. Only generic process and
  * tooling variables survive. Config and data resolution are then pinned to a
- * scratch directory with no `.env`, which is what CI already sees.
+ * scratch directory with no `.env`, which is what CI already sees, and llmux at
+ * an address nothing listens on: a test that forgets to stand llmux in must not
+ * issue keys or run a model on the llmux of the host it runs on.
  */
 import * as path from 'node:path';
 
@@ -65,22 +67,19 @@ export const SCRATCH_ROOT_ENV = 'SOMA_WORK_TEST_SCRATCH_ROOT';
 /**
  * Explicit opt-in for the real-SDK integration suite
  * (`src/__tests__/claude-handler.integration.test.ts`). Only with
- * `SOMA_TEST_REAL_SDK=1` are the credential variables below passed through;
+ * `SOMA_TEST_REAL_SDK=1` are the llmux variables below passed through;
  * config/data resolution stays pinned to scratch either way.
  */
 export const REAL_SDK_OPT_IN_ENV = 'SOMA_TEST_REAL_SDK';
-const REAL_SDK_CREDENTIAL_KEYS = new Set([
-  'AUTH_MODE',
-  'ANTHROPIC_BASE_URL',
-  'ANTHROPIC_API_KEY',
-  'CLAUDE_CODE_OAUTH_TOKEN',
-  'CLAUDE_CONFIG_DIR',
-]);
+const REAL_SDK_LLMUX_KEYS = new Set(['ANTHROPIC_BASE_URL', 'ANTHROPIC_API_KEY', 'CLAUDE_CONFIG_DIR']);
+
+/** Port 1 (tcpmux): a connect is refused at once. */
+export const UNREACHABLE_LLMUX_URL = 'http://127.0.0.1:1';
 
 function isKept(key: string, realSdkOptIn: boolean): boolean {
   if (KEEP_EXACT.has(key) || key === SCRATCH_ROOT_ENV || key === REAL_SDK_OPT_IN_ENV) return true;
   if (KEEP_PREFIXES.some((p) => key.startsWith(p))) return true;
-  return realSdkOptIn && REAL_SDK_CREDENTIAL_KEYS.has(key);
+  return realSdkOptIn && REAL_SDK_LLMUX_KEYS.has(key);
 }
 
 /**
@@ -96,8 +95,13 @@ export function isolateTestEnv(env: NodeJS.ProcessEnv, scratchDir: string): void
   }
   // `env-paths`: ENV_FILE = <dir>/.env (absent → dotenv loads nothing),
   // DATA_DIR = <dir>/data. `DATA_DIR` mirrors what `src/index.ts` does at boot
-  // so the lazy legacy stores (cct-store, auth-runtime) converge on it too.
+  // so the lazy stores (auth-runtime) converge on it too.
   // SOMA_DATA_DIR (which would outrank both) was removed above.
   env.SOMA_CONFIG_DIR = scratchDir;
   env.DATA_DIR = path.join(scratchDir, 'data');
+  if (!realSdkOptIn) {
+    env.ANTHROPIC_BASE_URL = UNREACHABLE_LLMUX_URL;
+    // llmux's own config (its admin key) of this host.
+    env.LLMUX_CONFIG = path.join(scratchDir, 'llmux.json');
+  }
 }

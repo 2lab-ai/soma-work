@@ -74,7 +74,6 @@ describe('Dashboard — llmux save mode', () => {
   let llmuxMode: { until: number | null; active: boolean; held: number };
   let setSaveMode: ReturnType<typeof vi.fn>;
   let fetchStatus: ReturnType<typeof vi.fn>;
-  let enabled: { ok: true } | { ok: false; reason: string };
 
   beforeEach(async () => {
     vi.resetModules();
@@ -83,14 +82,12 @@ describe('Dashboard — llmux save mode', () => {
     stopWebServer = webServer.stopWebServer;
     dashboard = await import('../dashboard');
     llmuxMode = { until: null, active: false, held: 0 };
-    enabled = { ok: true };
     fetchStatus = vi.fn(async () => statusWith(llmuxMode));
     setSaveMode = vi.fn(async (until: number | null) => {
       llmuxMode = { until, active: until !== null, held: until !== null ? 1 : 0 };
       return { ok: true, save_mode: llmuxMode };
     });
     dashboard.setCapacitySource({
-      enabled: () => enabled,
       fetchStatus,
       tiers: () => ({}),
       setSaveMode,
@@ -178,13 +175,6 @@ describe('Dashboard — llmux save mode', () => {
     const res = await put({ until: UNTIL });
     expect(res.statusCode).toBe(502);
     expect(JSON.parse(res.body).error).toBe('llmux unreachable');
-  });
-
-  it('not running on llmux: 409 and llmux is not called', async () => {
-    enabled = { ok: false, reason: 'auth mode is ccp — llmux not in use' };
-    const res = await put({ until: UNTIL });
-    expect(res.statusCode).toBe(409);
-    expect(setSaveMode).not.toHaveBeenCalled();
   });
 
   it('anonymous callers get 401', async () => {

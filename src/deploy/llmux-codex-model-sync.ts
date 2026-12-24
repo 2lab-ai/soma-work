@@ -13,7 +13,7 @@
  * overrun gpt-5.5's real 272k input cap and long sessions would hit hard
  * context-overflow errors before the harness ever compacts.
  *
- * What it does. In llmux auth mode only: read the live pin via an empty
+ * What it does. Read the live pin via an empty
  * partial-update POST to `{baseUrl}/llmux/codex` (all fields optional — an
  * empty body is a read), and if the pin is a stale gpt-5.5-era slug, rewrite
  * it to `GPT_5_6_UPSTREAM_SLUG`. llmux applies the change live and persists

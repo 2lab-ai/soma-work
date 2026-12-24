@@ -4,18 +4,17 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Freeze the env-derived defaults so the suite is independent of the host's
-// AUTH_MODE / ANTHROPIC_* environment (same shape as auth-runtime.test.ts).
+// ANTHROPIC_* environment (same shape as auth-runtime.test.ts).
 vi.mock('../../config', () => ({
   config: {
     auth: {
-      mode: 'ccp',
       llmux: { baseUrl: 'http://localhost:3456', apiKey: 'llmux-local' },
     },
   },
   LLMUX_PLACEHOLDER_API_KEY: 'llmux-local',
 }));
 
-import { resetAuthRuntimeForTests, setAuthMode, setLlmuxSettings } from '../auth-runtime';
+import { resetAuthRuntimeForTests, setLlmuxSettings } from '../auth-runtime';
 import { ensureTenantKey, resetLlmuxTenantKeysForTests } from '../llmux-tenant-keys';
 
 function okResponse(body: unknown, status = 200): Response {
@@ -56,9 +55,7 @@ describe('llmux tenant keys (per-user metering)', () => {
     storePath = path.join(dir, 'llmux-tenant-keys.json');
     resetAuthRuntimeForTests(path.join(dir, 'auth-runtime.json'));
     resetLlmuxTenantKeysForTests(storePath);
-    delete process.env.AUTH_MODE;
     setLlmuxSettings({ baseUrl: LOCAL, apiKey: 'admin-key' });
-    setAuthMode('llmux');
     fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
   });
@@ -249,12 +246,6 @@ describe('llmux tenant keys (per-user metering)', () => {
       baseUrl: LOCAL,
     });
     expect(urlsOf()).toEqual([KEYS_URL, NEW_URL]);
-  });
-
-  it('returns null without any llmux call in ccp mode', async () => {
-    setAuthMode('ccp');
-    await expect(ensureTenantKey('U1', { name: 'Zhuge' })).resolves.toBeNull();
-    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('never throws when llmux is unreachable', async () => {

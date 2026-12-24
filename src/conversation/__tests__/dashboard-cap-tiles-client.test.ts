@@ -521,13 +521,4 @@ describe('the row (#1556)', () => {
     expect(TEMPLATE).toContain('setInterval(loadOtherNodes, 15000);');
     expect(TEMPLATE).toMatch(/visibilitychange[^\n]*\n\s*if \(!document\.hidden\) \{[^\n]*loadOtherNodes\(\); \}/);
   });
-
-  it('a deployment without llmux draws no LLM tile', () => {
-    const api = load();
-    api.__set('_capacityView', { available: false, reason: 'auth mode: oauth' });
-    api.__set('_nodeView', NODE);
-    api.paintCapTiles();
-    expect(doc.getElementById('cap-tile-llm').hidden).toBe(true);
-    expect(doc.getElementById('cap-tile-node').hidden).toBe(false);
-  });
 });

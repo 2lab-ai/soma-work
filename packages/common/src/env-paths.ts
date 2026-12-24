@@ -72,7 +72,7 @@ if (configDir) {
 
 // First priority, applied after both resolution modes so it beats either.
 // `src/index.ts` mirrors the resulting value into `process.env.DATA_DIR`, which
-// is what the lazy legacy stores (`cct-store`, `auth-runtime`) read, so all
+// is what the lazy stores (`auth-runtime`) read, so all
 // three converge on one canonical directory per profile.
 const dataDirOverride = resolveDataDirOverride();
 if (dataDirOverride !== null) {

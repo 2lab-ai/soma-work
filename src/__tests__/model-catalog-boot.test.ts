@@ -1,13 +1,4 @@
-/**
- * bootModelCatalog — llmux model-catalog boot step gated on the RUNTIME auth
- * mode (auth-runtime), not the static `config.auth.mode`.
- *
- * Regression: team-host-class hosts boot with static mode `ccp` (no AUTH_MODE
- * env) and only FLIP to llmux at runtime via `initAuthRuntimeDefault`'s
- * reachability probe. The catalog fetch used to live inside the static
- * `config.auth.mode === 'llmux'` block in index.ts, so those hosts never
- * fetched the catalog → no grok-4.5 in the model list, no snapshot file.
- */
+/** bootModelCatalog — the llmux model catalog is wired and fetched at boot, and an llmux that is down never blocks it. */
 
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -39,47 +30,24 @@ afterEach(() => {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
-describe('bootModelCatalog — runtime auth-mode gate', () => {
-  it('runtime mode llmux → fetches the catalog (grok-4.5 becomes resolvable)', async () => {
-    let calls = 0;
-    const result = await bootModelCatalog('llmux', async () => {
-      calls += 1;
-      return [GROK];
-    });
-    expect(result.attempted).toBe(true);
-    expect(result.ok).toBe(true);
-    expect(result.count).toBe(1);
-    expect(calls).toBe(1);
+describe('bootModelCatalog', () => {
+  it('fetches the catalog (grok-4.5 becomes resolvable)', async () => {
+    const result = await bootModelCatalog(async () => [GROK]);
+    expect(result).toMatchObject({ ok: true, count: 1 });
     expect(modelCatalog.resolveInput('grok')).toBe('grok-4.5');
   });
 
-  it('runtime mode ccp → does NOT fetch at boot, but wires the fetcher for later refreshes', async () => {
-    let calls = 0;
-    const fetcher = async () => {
-      calls += 1;
-      return [GROK];
-    };
-    const result = await bootModelCatalog('ccp', fetcher);
-    expect(result.attempted).toBe(false);
-    expect(calls).toBe(0);
-    expect(modelCatalog.getModels()).toHaveLength(0);
-
-    // The fetcher is wired: a later runtime switch to llmux (auth card /
-    // model-card TTL refresh) can populate the catalog without a restart.
-    const later = await modelCatalog.refresh();
-    expect(later.ok).toBe(true);
-    expect(calls).toBe(1);
-    expect(modelCatalog.resolveInput('grok-4.5')).toBe('grok-4.5');
-  });
-
-  it('fetch failure is fail-soft: attempted but not ok, existing entries preserved', async () => {
+  it('a failed fetch keeps what is known and stays wired: a later refresh fills the catalog', async () => {
     modelCatalog.__testSeed([GROK]);
-    const result = await bootModelCatalog('llmux', async () => {
-      throw new Error('llmux down');
+    let down = true;
+    const result = await bootModelCatalog(async () => {
+      if (down) throw new Error('llmux down');
+      return [GROK, { ...GROK, id: 'grok-4.7', aliases: [] }];
     });
-    expect(result.attempted).toBe(true);
-    expect(result.ok).toBe(false);
-    expect(result.error).toContain('llmux down');
+    expect(result).toMatchObject({ ok: false, error: expect.stringContaining('llmux down') });
     expect(modelCatalog.resolveInput('grok-4.5')).toBe('grok-4.5');
+    down = false;
+    // `force`: not held by the minute between two ordinary attempts.
+    expect(await modelCatalog.refresh(undefined, { force: true })).toMatchObject({ ok: true, count: 2 });
   });
 });

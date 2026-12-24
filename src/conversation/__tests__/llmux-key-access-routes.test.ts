@@ -39,12 +39,6 @@ vi.mock('../../session-archive', () => ({
   getArchiveStore: () => ({ listRecent: () => [] }),
 }));
 
-const authMode = { value: 'llmux' };
-vi.mock('../../auth/auth-runtime', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../auth/auth-runtime')>()),
-  getAuthMode: () => authMode.value,
-}));
-
 const held: Record<string, { id: string; issuedAtMs: number; rotatedAtMs?: number }> = {};
 const retireHeldTenantKey = vi.fn();
 const listUnheldTenantKeys = vi.fn();
@@ -67,7 +61,6 @@ describe('llmux key access routes (Claude Code 키 tab)', () => {
 
   beforeEach(async () => {
     vi.resetModules();
-    authMode.value = 'llmux';
     for (const k of Object.keys(held)) delete held[k];
     held.U_ALICE = { id: 'k-alice', issuedAtMs: 1_000, rotatedAtMs: 2_000 };
     retireHeldTenantKey.mockReset();
@@ -129,7 +122,6 @@ describe('llmux key access routes (Claude Code 키 tab)', () => {
     const res = await call('GET', '/api/settings/llmux-keys', await signIn('U_ADMIN'));
     expect(res.status).toBe(200);
     expect(res.body).toEqual({
-      authMode: 'llmux',
       users: [
         { id: 'U_ADMIN', name: 'Admin', admin: true, access: false, revokePending: false, key: null },
         {
@@ -239,13 +231,6 @@ describe('llmux key access routes (Claude Code 키 tab)', () => {
     });
     await call('PUT', '/api/settings/llmux-keys/U_ALICE', h, { access: false });
     expect(pending.U_ALICE).toBe(false);
-  });
-
-  it('rotates in any auth mode — llmux accepts the key from other machines whatever mode soma-work is in', async () => {
-    const h = { ...(await signIn('U_ADMIN')), 'x-admin-mode': 'on' };
-    access.U_ALICE = true;
-    authMode.value = 'ccp';
-    expect((await call('PUT', '/api/settings/llmux-keys/U_ALICE', h, { access: false })).body.rotation).toBe('rotated');
   });
 
   it('nothing to rotate: off → off with nothing pending touches no key; no key held answers none', async () => {

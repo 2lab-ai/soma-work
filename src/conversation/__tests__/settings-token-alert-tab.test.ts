@@ -135,7 +135,7 @@ describe('토큰 알림 tab — what it draws', () => {
           last: {
             at: AT,
             trigger: 'manual',
-            unavailable: 'auth mode is cct — llmux not in use',
+            unavailable: 'llmux unreachable',
             groups: [],
             posts: [],
           },
@@ -144,7 +144,7 @@ describe('토큰 알림 tab — what it draws', () => {
         },
       }),
     );
-    expect(t.taSummary()).toContain('잴 수 없습니다: auth mode is cct');
+    expect(t.taSummary()).toContain('잴 수 없습니다: llmux unreachable');
   });
 
   it('an unmeasured provider reads 측정 중, never "nothing runs out" (review round 3)', () => {

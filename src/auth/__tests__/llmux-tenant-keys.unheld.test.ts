@@ -11,11 +11,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
  */
 
 vi.mock('../../config', () => ({
-  config: { auth: { mode: 'ccp', llmux: { baseUrl: 'http://localhost:3456', apiKey: 'llmux-local' } } },
+  config: { auth: { llmux: { baseUrl: 'http://localhost:3456', apiKey: 'llmux-local' } } },
   LLMUX_PLACEHOLDER_API_KEY: 'llmux-local',
 }));
 
-import { resetAuthRuntimeForTests, setAuthMode, setLlmuxSettings } from '../auth-runtime';
+import { resetAuthRuntimeForTests, setLlmuxSettings } from '../auth-runtime';
 import {
   ensureTenantKey,
   listUnheldTenantKeys,
@@ -38,9 +38,7 @@ describe('keys this soma-work does not hold', () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'llmux-unheld-'));
     resetAuthRuntimeForTests(path.join(dir, 'auth-runtime.json'));
     resetLlmuxTenantKeysForTests(path.join(dir, 'llmux-tenant-keys.json'));
-    delete process.env.AUTH_MODE;
     setLlmuxSettings({ baseUrl: LOCAL, apiKey: 'admin-key' });
-    setAuthMode('llmux');
     keys = [];
     calls = [];
     rotateReply = null;

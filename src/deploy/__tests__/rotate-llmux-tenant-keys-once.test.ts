@@ -13,14 +13,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../../config', () => ({
   config: {
     auth: {
-      mode: 'ccp',
       llmux: { baseUrl: 'http://localhost:3456', apiKey: 'llmux-local' },
     },
   },
   LLMUX_PLACEHOLDER_API_KEY: 'llmux-local',
 }));
 
-import { resetAuthRuntimeForTests, setAuthMode, setLlmuxSettings } from '../../auth/auth-runtime';
+import { resetAuthRuntimeForTests, setLlmuxSettings } from '../../auth/auth-runtime';
 import {
   describeTenantKey,
   ensureTenantKey,
@@ -140,9 +139,7 @@ describe('rotateLlmuxTenantKeysOnce', () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rotate-llmux-once-'));
     resetAuthRuntimeForTests(path.join(dir, 'auth-runtime.json'));
     resetLlmuxTenantKeysForTests(path.join(dir, 'llmux-tenant-keys.json'));
-    delete process.env.AUTH_MODE;
     setLlmuxSettings({ baseUrl: LOCAL, apiKey: 'admin-key' });
-    setAuthMode('llmux');
     llmux = fakeLlmux([]);
     results = [];
     vi.stubGlobal(
@@ -411,12 +408,6 @@ describe('rotateLlmuxTenantKeysOnce', () => {
 
     expect(readLlmuxTenantKeysRotationMarker(dir)?.usageBefore).toEqual(first);
     expect(llmux.calls.filter((c) => c.startsWith('GET /llmux/keys/usage'))).toEqual([]);
-  });
-
-  it('does nothing outside llmux mode and leaves no marker (a later llmux boot still rotates)', async () => {
-    setAuthMode('ccp');
-    expect((await rotateLlmuxTenantKeysOnce(params())).outcome).toBe('not-llmux');
-    expect(readLlmuxTenantKeysRotationMarker(dir)).toBeNull();
   });
 
   it('llmux unreachable: nothing rotated, no marker — the next boot tries again', async () => {

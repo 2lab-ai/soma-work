@@ -1,13 +1,12 @@
 /**
- * The token burn monitor's production wiring (index.ts calls it once Slack is up): llmux through the live auth
- * runtime, the metrics store for the per-session token events, the release-notes channel and the admins as the
+ * The token burn monitor's production wiring (index.ts calls it once Slack is up): llmux through the live
+ * settings, the metrics store for the per-session token events, the release-notes channel and the admins as the
  * defaults, Slack through the bot's own client. The admin's settings and the monitor are set as the active
  * instances the settings routes read.
  */
 
 import type { WebClient } from '@slack/web-api';
 import { getAdminUsers } from '../admin-utils';
-import { getAuthRuntimeSnapshot } from '../auth/auth-runtime';
 import { fetchLlmuxStatus } from '../auth/llmux-client';
 import { getLlmuxAccountTiers } from '../config';
 import { isPrivateTask, type PrivacyLookup } from '../conversation/task-visibility';
@@ -37,8 +36,6 @@ function unreachableReason(error: unknown): string {
 }
 
 async function readLlmux(): Promise<StatusRead> {
-  const mode = getAuthRuntimeSnapshot().mode;
-  if (mode !== 'llmux') return { ok: false, reason: `auth mode is ${mode} — llmux not in use` };
   try {
     return { ok: true, status: await fetchLlmuxStatus({ timeoutMs: LLMUX_TIMEOUT_MS }) };
   } catch (error) {

@@ -3,7 +3,6 @@ import { parseBgKeepaliveMaxMs } from './agent-runtime/background-keepalive';
 import { type LlmuxTierId, parseLlmuxAccountTiers } from './auth/llmux-tiers';
 import { resolveIncidentEvidenceOrigin } from './incident/evidence';
 import { Logger } from './logger';
-import { DEFAULT_OAUTH_REFRESH_INTERVAL_MS } from './oauth/oauth-refresh-scheduler';
 import { parseReleaseNotesChannels, type ReleaseNotesChannelsConfig } from './release-notes-routes';
 import { normalizeSigningSecret, SIGNING_SECRET_MIN_LENGTH } from './slack-signing-secret';
 
@@ -41,69 +40,6 @@ export function parseBool(raw: string | undefined, fallback: boolean): boolean {
   }
   logger.warn(`boolean env "${raw}" unrecognized; falling back to ${fallback}`);
   return fallback;
-}
-
-/**
- * Defensive parser for positive-integer ENV knobs (#641 M1-S1). Keeps the
- * per-field inline pattern that the rest of this file uses but avoids
- * duplicating the validate-then-warn boilerplate for every usage-scheduler
- * tunable. Runtime consumers should read the already-parsed value via
- * `config.usage.*`; this is exported so `src/config.test.ts` can lock the
- * clamp + fallback semantics — the function is the only barrier against an
- * operator setting `USAGE_REFRESH_INTERVAL_MS=1` (sub-second tick DDoS).
- *
- * `minimum` (default 0) clamps parsed values that are positive but too small
- * to a safe floor. Catches `USAGE_REFRESH_INTERVAL_MS=1` style foot-guns that
- * would otherwise hammer Anthropic (the tick fires below the 2-minute per-slot
- * backoff so it just bounces, but still burns event-loop time every ms).
- *
- * @internal exported for unit tests; runtime consumers should read
- *           `config.usage.*` instead.
- */
-export function parsePositiveIntEnv(name: string, fallback: number, minimum: number = 0): number {
-  const raw = process.env[name];
-  if (raw === undefined || raw === '') return fallback;
-  const n = Number(raw);
-  if (!Number.isInteger(n) || n <= 0) {
-    logger.warn(`${name}="${raw}" invalid (expected positive integer); falling back to ${fallback}`);
-    return fallback;
-  }
-  if (n < minimum) {
-    logger.warn(`${name}="${raw}" below minimum ${minimum}; clamping to ${minimum}`);
-    return minimum;
-  }
-  return n;
-}
-
-/**
- * Defensive parser for unit-interval (0..1) ENV knobs (#737). Fallback when
- * unset / empty / non-numeric / out-of-range. Clamps to `[minimum, maximum]`
- * with a warn so an operator typo (`AUTO_ROTATE_SEVEND_THRESHOLD=90` instead
- * of `0.9`) doesn't silently disable the threshold by always-passing.
- *
- * Inclusive bounds — the spec wording is "≤ 90%", which matches `<=` in the
- * comparator, so 0.9 must remain a valid threshold.
- *
- * @internal exported for unit tests; runtime consumers should read
- *           `config.autoRotate.*` instead.
- */
-export function parseUnitIntervalEnv(name: string, fallback: number, minimum: number = 0, maximum: number = 1): number {
-  const raw = process.env[name];
-  if (raw === undefined || raw === '') return fallback;
-  const n = Number(raw);
-  if (!Number.isFinite(n)) {
-    logger.warn(`${name}="${raw}" invalid (expected number 0..1); falling back to ${fallback}`);
-    return fallback;
-  }
-  if (n < minimum) {
-    logger.warn(`${name}="${raw}" below minimum ${minimum}; clamping to ${minimum}`);
-    return minimum;
-  }
-  if (n > maximum) {
-    logger.warn(`${name}="${raw}" above maximum ${maximum}; clamping to ${maximum}`);
-    return maximum;
-  }
-  return n;
 }
 
 /**
@@ -242,31 +178,6 @@ export function getProcessMonitorNodeId(): string | undefined {
     return undefined;
   }
   return raw;
-}
-
-/**
- * Backend auth backend selector (#llmux). See {@link config.auth}.
- */
-export type AuthMode = 'ccp' | 'llmux';
-
-/**
- * Parse the `AUTH_MODE` knob into a typed {@link AuthMode}.
- *
- *   - unset / empty           → `'ccp'` (default; existing OAuth-lease path)
- *   - `ccp`   (any case)      → `'ccp'`
- *   - `llmux` (any case)      → `'llmux'`
- *   - anything else           → warn + fall back to `'ccp'` so an operator
- *     typo (`AUTH_MODE=lmux`) surfaces instead of silently mis-routing auth.
- *
- * Exported for unit tests.
- */
-export function parseAuthMode(raw: string | undefined): AuthMode {
-  if (raw === undefined) return 'ccp';
-  const normalized = raw.trim().toLowerCase();
-  if (normalized === '') return 'ccp';
-  if (normalized === 'ccp' || normalized === 'llmux') return normalized;
-  logger.warn(`AUTH_MODE="${raw}" unrecognized (expected ccp|llmux); falling back to ccp`);
-  return 'ccp';
 }
 
 /**
@@ -470,8 +381,6 @@ export const config = {
     signingSecret: normalizeSigningSecret(process.env.SLACK_SIGNING_SECRET),
   },
   claude: {
-    useBedrock: process.env.CLAUDE_CODE_USE_BEDROCK === '1',
-    useVertex: process.env.CLAUDE_CODE_USE_VERTEX === '1',
     /**
      * Emergency compaction model. When a non-1M model hard-fails with
      * "Prompt is too long" before the normal threshold checker can schedule
@@ -481,48 +390,18 @@ export const config = {
     autoFallbackCompactModel: process.env.AUTO_FALLBACK_COMPACT_MODEL || 'opus[1m]',
   },
   /**
-   * Backend auth mode (#llmux). Selects how every Claude Agent SDK
-   * subprocess authenticates upstream. Set once at boot; restart required to
-   * change (mirrors `config.json#claude.env` — there is no hot reload).
-   *
-   *   - `'ccp'` (default): Claude Code Pro/Max OAuth via CCT slot leases
-   *     (`CLAUDE_CODE_OAUTH_TOKEN`). Multi-account rotation, usage tracking,
-   *     and the `/z cct` card all operate in this mode. Direct API keys are
-   *     managed through the existing cct token store.
-   *
-   *   - `'llmux'`: point the SDK at a locally-installed llmux proxy
-   *     (https://github.com/2lab-ai/llmux). `buildQueryEnv` injects
-   *     `ANTHROPIC_BASE_URL` + a throwaway `ANTHROPIC_API_KEY` and suppresses
-   *     the OAuth token; llmux owns the real upstream account pool. No CCT
-   *     slot is required — lease acquisition is short-circuited with a
-   *     synthetic lease.
-   *
-   * Configure with:
-   *   AUTH_MODE=llmux
-   *   ANTHROPIC_BASE_URL=http://localhost:3456   # llmux's default port
-   *   ANTHROPIC_API_KEY=<anything>               # llmux ignores the value
+   * llmux (https://github.com/2lab-ai/llmux) owns the provider accounts; every
+   * model call goes to it. These are the boot defaults — an admin's change on
+   * the `auth` card is kept in `data/auth-runtime.json` and wins
+   * (`auth/auth-runtime.ts`).
    */
   auth: {
-    mode: parseAuthMode(process.env.AUTH_MODE),
     llmux: {
-      /**
-       * llmux proxy base URL — `ANTHROPIC_BASE_URL=http://localhost:3456` is
-       * the entire llmux integration contract. Only consulted in `'llmux'`
-       * mode; ignored in `'ccp'` mode.
-       */
+      /** llmux base URL (llmux's own default port). */
       baseUrl: process.env.ANTHROPIC_BASE_URL || 'http://localhost:3456',
-      /**
-       * API key forwarded to llmux. llmux owns the real upstream auth, so any
-       * non-empty placeholder works ("API_KEY 아무거나"); a sentinel is used
-       * when `ANTHROPIC_API_KEY` is unset. Only consulted in `'llmux'` mode.
-       */
+      /** Client key for llmux. On loopback llmux takes any value, so a sentinel stands in when it is unset. */
       apiKey: process.env.ANTHROPIC_API_KEY || LLMUX_PLACEHOLDER_API_KEY,
     },
-  },
-  credentials: {
-    enabled: process.env.ENABLE_LOCAL_FILE_CREDENTIALS_JSON === '1',
-    autoRestore: process.env.AUTOMATIC_RESTORE_CREDENTIAL === '1',
-    alertChannel: process.env.CREDENTIAL_ALERT_CHANNEL || '#backend-general',
   },
   baseDirectory: process.env.BASE_DIRECTORY || '',
   github: {
@@ -593,101 +472,6 @@ export const config = {
     /** Seconds until dashboard JWT expires (default: 7 days) */
     jwtExpiresIn: parseInt(process.env.DASHBOARD_JWT_EXPIRES_IN || '604800', 10),
   },
-  /**
-   * CCT usage-refresh scheduler knobs (#641 M1-S1). Default 5-minute
-   * interval balances freshness against the per-slot 2-minute backoff on
-   * `nextUsageFetchAllowedAt` — shorter intervals just bounce off the
-   * gate, longer intervals let the card go stale.
-   */
-  usage: {
-    /**
-     * Emergency-off: set USAGE_REFRESH_ENABLED=0 to disable the pump.
-     * Any other value (or unset) leaves the scheduler enabled. The default-on
-     * semantics mean an operator with no env flag still gets the pump, which
-     * matches the PR contract — only explicit opt-out kills it.
-     */
-    refreshEnabled: process.env.USAGE_REFRESH_ENABLED !== '0',
-    /**
-     * ms between ticks; default 5min. Floor is 30s — below that the tick just
-     * bounces off each slot's 2-minute `nextUsageFetchAllowedAt` gate, so a
-     * faster interval spins the event loop without producing fresher data.
-     */
-    refreshIntervalMs: parsePositiveIntEnv('USAGE_REFRESH_INTERVAL_MS', 5 * 60_000, 30_000),
-    /** ms deadline for each fan-out; default 2s. */
-    fetchTimeoutMs: parsePositiveIntEnv('USAGE_FETCH_TIMEOUT_MS', 2_000),
-    /**
-     * ms deadline for the Z1 /cct card-open usage fan-out. Default 1500ms —
-     * short enough to fit under Slack's 3s ephemeral-post budget even after
-     * card-rendering overhead, long enough that a healthy pair of OAuth
-     * endpoints return fresh usage in time. Floor 500ms prevents an operator
-     * setting this to a value that effectively disables the fan-out.
-     */
-    cardOpenTimeoutMs: parsePositiveIntEnv('USAGE_ON_OPEN_TIMEOUT_MS', 1_500, 500),
-  },
-  /**
-   * CCT OAuth-token refresh scheduler knobs (#653 M2). Default 1-hour
-   * cadence surfaces stale refreshTokens within an hour rather than
-   * waiting for a dispatch to touch the slot, and keeps the "OAuth
-   * refreshes in X" hint on the card honest.
-   */
-  oauthRefresh: {
-    /**
-     * Emergency-off: set OAUTH_REFRESH_ENABLED=0 to disable the hourly pump.
-     * Default-on: any other value (or unset) leaves the scheduler active,
-     * which is the intended behaviour — operators must explicitly opt out.
-     */
-    enabled: process.env.OAUTH_REFRESH_ENABLED !== '0',
-    /**
-     * ms between ticks; default 1 hour. Floor is 5 minutes — below that,
-     * the scheduler churns refresh endpoints faster than the 8-hour token
-     * TTL warrants, which burns Anthropic-side rate limit for no gain.
-     */
-    intervalMs: parsePositiveIntEnv('OAUTH_REFRESH_INTERVAL_MS', DEFAULT_OAUTH_REFRESH_INTERVAL_MS, 5 * 60_000),
-    /**
-     * ms deadline for each fan-out; default 30s. Per-slot HTTP call has
-     * its own 10s timeout inside `refreshClaudeCredentials`, so 30s is
-     * enough headroom for a ~3-slot fleet. Floor 5s prevents ops setting
-     * this to a value that cancels every refresh before it completes.
-     */
-    fanOutTimeoutMs: parsePositiveIntEnv('OAUTH_REFRESH_TIMEOUT_MS', 30_000, 5_000),
-  },
-  /**
-   * Auto CCT rotation (#737) — runs piggybacked on the OAuth refresh
-   * scheduler's tick. Disabled implicitly when `OAUTH_REFRESH_ENABLED=0`
-   * (the hook never fires); explicitly disable via
-   * `AUTO_ROTATE_ENABLED=0` to keep the refresh tick but skip rotation.
-   *
-   * The operator-facing env knob (`AUTO_ROTATE_SEVEND_THRESHOLD`) is a 0..1
-   * fraction for backwards compatibility; the rotation engine reads percent (store SSOT,
-   * 0..100) — hence the `* 100` boundary multiply (#781). There is no 5-hour
-   * window any more (2026-11-10), so `AUTO_ROTATE_FIVEH_THRESHOLD` is gone: a
-   * value left in an operator `.env` is not read.
-   */
-  autoRotate: {
-    /** Emergency-off knob. Default-on. */
-    enabled: process.env.AUTO_ROTATE_ENABLED !== '0',
-    /**
-     * Dry-run mode: evaluate + log + (optionally) notify, but never call
-     * `applyToken`. Useful when rolling out the feature on a busy bot
-     * to confirm the candidate selection matches expectations before
-     * letting it actually flip the active slot.
-     */
-    dryRun: process.env.AUTO_ROTATE_DRY_RUN === '1',
-    /** 7d utilisation upper bound, percent (0..100). Default 90. */
-    sevenDayMax: parseUnitIntervalEnv('AUTO_ROTATE_SEVEND_THRESHOLD', 0.9) * 100,
-  },
-  /**
-   * CCT slot card v2 (#668 follow-up) — optional GET /api/oauth/profile
-   * fetch that backs the email / rate-limit-tier badge on each slot row.
-   * Disabled-by-flag rather than removed so ops can turn it off without a
-   * redeploy if the endpoint ever regresses.
-   */
-  oauthProfile: {
-    /** Disable with `OAUTH_PROFILE_ENABLED=0`. Default-on. */
-    enabled: process.env.OAUTH_PROFILE_ENABLED !== '0',
-    /** Per-fetch timeout, ms. Default 5s. Floor 500ms. */
-    timeoutMs: parsePositiveIntEnv('OAUTH_PROFILE_TIMEOUT_MS', 5_000, 500),
-  },
 };
 
 export function validateConfig() {
@@ -712,13 +496,6 @@ export function validateConfig() {
         `minimum ${SIGNING_SECRET_MIN_LENGTH}). It is only needed for HTTP signature ` +
         'verification — unset it entirely to run Socket Mode without one.',
     );
-  }
-
-  // Auth is handled exclusively via Agent SDK. The backend depends on AUTH_MODE.
-  if (config.auth.mode === 'llmux') {
-    logger.info(`Auth: llmux proxy (ANTHROPIC_BASE_URL=${config.auth.llmux.baseUrl}, throwaway API key)`);
-  } else {
-    logger.info('Auth: Agent SDK (OAuth via CLAUDE_CODE_OAUTH_TOKEN)');
   }
 }
 
@@ -888,26 +665,7 @@ export async function runPreflightChecks(): Promise<PreflightResult> {
     }
   }
 
-  // ===== 3. Auth backend (AUTH_MODE: ccp | llmux) =====
-  if (config.auth.mode === 'llmux') {
-    // llmux mode: the SDK is pointed at the local proxy. ANTHROPIC_API_KEY is
-    // a throwaway forwarded to llmux (which owns real upstream auth), so its
-    // presence is expected — not the "set but unused" footgun of ccp mode.
-    logger.info(`Auth mode: llmux → ${config.auth.llmux.baseUrl} (throwaway API key, OAuth token suppressed)`);
-    if (!process.env.ANTHROPIC_BASE_URL) {
-      warnings.push(
-        `⚠️ AUTH_MODE=llmux but ANTHROPIC_BASE_URL is unset — defaulting to ${config.auth.llmux.baseUrl}. ` +
-          'Ensure llmux is running there (https://github.com/2lab-ai/llmux).',
-      );
-    }
-  } else {
-    logger.info('Auth mode: ccp (Agent SDK OAuth via CLAUDE_CODE_OAUTH_TOKEN)');
-    if (process.env.ANTHROPIC_API_KEY) {
-      warnings.push('⚠️ ANTHROPIC_API_KEY is set but unused in ccp mode — all auth uses Agent SDK (OAuth)');
-    }
-  }
-
-  // ===== 4. GitHub Configuration =====
+  // ===== 3. GitHub Configuration =====
   const githubAppId = process.env.GITHUB_APP_ID || '';
   const githubPrivateKey = process.env.GITHUB_PRIVATE_KEY || '';
   const githubInstallationId = process.env.GITHUB_INSTALLATION_ID || '';
@@ -945,7 +703,7 @@ export async function runPreflightChecks(): Promise<PreflightResult> {
     warnings.push('⚠️ GitHub: No authentication configured (GitHub features disabled)');
   }
 
-  // ===== 5. Base Directory (REQUIRED) =====
+  // ===== 4. Base Directory (REQUIRED) =====
   const baseDir = process.env.BASE_DIRECTORY || '';
   if (!baseDir) {
     errors.push('❌ BASE_DIRECTORY: Required but not set. Set it in .env file.');
@@ -960,7 +718,7 @@ export async function runPreflightChecks(): Promise<PreflightResult> {
     }
   }
 
-  // ===== 6. Print Summary =====
+  // ===== 5. Print Summary =====
   logger.info('='.repeat(50));
   if (errors.length === 0 && warnings.length === 0) {
     logger.info('All preflight checks passed!');
