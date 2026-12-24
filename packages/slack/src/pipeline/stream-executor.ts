@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { showAside } from '@soma/common/display-lane';
 import { displayLangOf, runWithDisplayLang, stripEchoedDisplayLangTag } from '@soma/common/i18n';
 import { Logger, redactAnthropicSecrets, redactErrorText } from '@soma/common/logger';
 import {
@@ -3427,9 +3428,14 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
 
       // Update action panel with turn summary and latest response permalink
       this.updateActionPanelTurnMeta(session, requestStartedAt, toolStats);
-      // The answer's own post may still be on its way: the link waits for it in the thread's line, the turn does not.
+      // The answer's own post may still be on its way: its ts is known when the thread's line gets here. Asking for the
+      // link needs no place there — it ends in the header — so a slow answer to it does not hold the thread.
       this.showInThread(channel, threadTs, 'link to the answer', () => {
-        if (latestResponseTs) void this.linkLatestResponse(session, sessionKey, channel, latestResponseTs);
+        const answerTs = latestResponseTs;
+        if (!answerTs) return;
+        this.show('link to the answer', sessionKey, () =>
+          this.linkLatestResponse(session, sessionKey, channel, answerTs),
+        );
       });
 
       // Record assistant turn (fire-and-forget, non-blocking)
@@ -6109,17 +6115,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
    * its place in Slack's order (`ordered-slack-api.ts`), and its failure is logged — never the turn's.
    */
   private show(what: string, sessionKey: string, start: () => unknown): void {
-    const failed = (error: unknown) =>
-      this.logger.warn('Display step failed', {
-        what,
-        sessionKey,
-        error: (error as Error)?.message ?? String(error),
-      });
-    try {
-      Promise.resolve(start()).catch(failed);
-    } catch (error) {
-      failed(error);
-    }
+    showAside(this.logger, what, start, { sessionKey });
   }
 
   /** {@link show} for one of the emoji on the thread's first message. */

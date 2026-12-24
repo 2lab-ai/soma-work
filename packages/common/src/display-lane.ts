@@ -121,12 +121,22 @@ export class DisplayLane {
   }
 }
 
-function attempt<T>(work: () => T | Promise<T>): Promise<T> {
-  try {
-    return Promise.resolve(work());
-  } catch (error) {
-    return Promise.reject(error);
-  }
+/** Runs `work` now; a throw is a rejection. */
+const attempt = <T>(work: () => T | Promise<T>): Promise<T> => new Promise<T>((resolve) => resolve(work()));
+
+/**
+ * Start something that is only shown and has no line of its own to stand in: it runs now, nobody waits for it, and its
+ * failure is logged with `about`.
+ */
+export function showAside(
+  logger: { warn(message: string, data?: unknown): void },
+  what: string,
+  work: () => unknown,
+  about: Record<string, unknown> = {},
+): void {
+  attempt(work).catch((error: unknown) => {
+    logger.warn('Display step failed', { what, ...about, error: (error as Error)?.message ?? String(error) });
+  });
 }
 
 /** The end of `work`, however it ends. Attached at once, so a failure nobody asked about is never unhandled. */

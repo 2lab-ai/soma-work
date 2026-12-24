@@ -19,7 +19,7 @@ import type { AgentStreamEvent } from '../agent-stream-types';
 import {
   AgentStreamProcessor,
   classifyProgressSignal,
-  type InterruptFlushOutcome,
+  type InterruptFlushFailure,
   type StreamCallbacks,
   type StreamContext,
 } from '../stream-processor';
@@ -51,9 +51,9 @@ function streamingContext(appendText = vi.fn().mockResolvedValue(true)) {
 
 /**
  * White-box handles on the processor: the rescue is private, but its logging
- * LEVEL and its returned {@link InterruptFlushOutcome} are the contract the A11
+ * LEVEL and its returned {@link InterruptFlushFailure} are the contract the A11
  * tests assert — "the partial answer was lost" has to be observable from
- * outside, both to the operator (warn) and to the caller (`failure`).
+ * outside, both to the operator (warn) and to the caller.
  */
 interface RescueInternals {
   logger: { warn: (message: string, meta?: Record<string, unknown>) => void };
@@ -61,7 +61,7 @@ interface RescueInternals {
     textBuf: string[],
     context: StreamContext,
     abortSignal: AbortSignal,
-  ): Promise<InterruptFlushOutcome>;
+  ): Promise<InterruptFlushFailure | undefined> | undefined;
 }
 
 function internals(processor: AgentStreamProcessor): RescueInternals {
@@ -339,16 +339,25 @@ describe('StreamProcessor — A11 interrupted-text rescue', () => {
     });
   });
 
-  it('gives the text its place in the thread before it returns — the caller closes the turn next', () => {
+  it('gives the text its place in the thread, then ends the stream without waiting for Slack', async () => {
     const appendText = vi.fn(() => new Promise<boolean>(() => {}));
     const { context } = streamingContext(appendText);
     const processor = new AgentStreamProcessor({});
     const abortController = new AbortController();
-    abortController.abort('user-interrupted');
 
-    void internals(processor).flushTextOnExplicitInterrupt(['살아남은 답변'], context, abortController.signal);
+    // Slack never answers: a stream that waited for it would never end here.
+    const result = await processor.process(
+      eventsThen([{ type: 'assistant_delta', text: '살아남은 답변' }], () => abortController.abort('user-interrupted')),
+      context,
+      abortController.signal,
+    );
 
+    expect(result.aborted).toBe(true);
     expect(appendText).toHaveBeenCalledTimes(1);
+    const landed = vi.fn();
+    void result.interruptFlush?.then(landed);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(landed).not.toHaveBeenCalled();
   });
 
   it('tries twice, then reports the loss with the Slack code', async () => {

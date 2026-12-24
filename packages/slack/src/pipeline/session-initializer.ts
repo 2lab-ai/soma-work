@@ -1,4 +1,5 @@
 import * as fs from 'node:fs';
+import { showAside } from '@soma/common/display-lane';
 import { PLACEHOLDER_SESSION_TITLE, SESSION_RESET_TITLE } from '@soma/common/format/display-title';
 import { Logger } from '@soma/common/logger';
 import type { SafeguardFlagInfo } from '@soma/common/safeguard';
@@ -320,6 +321,8 @@ interface SessionInitializerDeps {
  */
 export class SessionInitializer {
   private logger = new Logger('SessionInitializer');
+  /** Session → the last workflow started in it: a session started over is the same object, another conversation. */
+  private readonly lastStarted = new WeakMap<ConversationSession, StartedWorkflow>();
 
   constructor(private deps: SessionInitializerDeps) {}
 
@@ -407,13 +410,7 @@ export class SessionInitializer {
 
   /** Start a display step and go on; its failure is logged. */
   private show(what: string, sessionKey: string, start: () => unknown): void {
-    const failed = (error: unknown) =>
-      this.logger.warn('Display step failed', { what, sessionKey, error: (error as Error)?.message ?? String(error) });
-    try {
-      Promise.resolve(start()).catch(failed);
-    } catch (error) {
-      failed(error);
-    }
+    showAside(this.logger, what, start, { sessionKey });
   }
 
   /** Work that belongs together in one thread, in the thread's line. */
@@ -1251,11 +1248,16 @@ export class SessionInitializer {
   }
 
   /**
-   * The model's answer about a session that already runs. Its title replaces the one the session started with —
-   * nobody else's. A query Anthropic's safeguards blocked halts the session, its running turn included: the turn
-   * works on the same blocked content.
+   * The model's answer about a session that already runs. Its title replaces the one the session started with, and only
+   * while that is still the same conversation: one started over or replaced under the same key asks for its own.
+   *
+   * A query Anthropic's safeguards blocked locks the thread, whatever session is live there by then, and stops its
+   * running turn: were the lock the session's, closing it or starting over while the answer is on its way would undo it
+   * (`SessionRegistry.haltSafeguardByKey`).
    */
   private adoptDescription(started: StartedWorkflow, sessionKey: string): void {
+    const asked = this.deps.claudeHandler.getSessionByKey?.(sessionKey);
+    if (asked) this.lastStarted.set(asked, started);
     void started.described
       .then((described) => {
         const { claudeHandler, threadPanel } = this.deps;
@@ -1267,7 +1269,9 @@ export class SessionInitializer {
           return;
         }
         const session = claudeHandler.getSessionByKey?.(sessionKey);
-        if (!described.title || !session || session.title !== started.title) return;
+        if (!described.title || !session || this.lastStarted.get(session) !== started) return;
+        // Someone named it meanwhile.
+        if (session.title !== started.title) return;
         claudeHandler.updateSessionTitleByKey(sessionKey, described.title);
         claudeHandler.broadcastSessionUpdate?.();
         // Before the header is drawn there is nothing to redraw.

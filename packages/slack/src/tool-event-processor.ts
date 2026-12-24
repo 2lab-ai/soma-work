@@ -3,6 +3,7 @@
  * Extracted from slack-handler.ts tool processing logic.
  */
 
+import { showAside } from '@soma/common/display-lane';
 import { Logger } from '@soma/common/logger';
 import type { AgentStreamEventOf } from './agent-stream-types';
 import type { AssistantStatusManager } from './assistant-status-manager';
@@ -210,7 +211,7 @@ export interface ToolEventContext {
    * Takes the drawing of a result instead of making the stream wait for Slack (`StreamContext.unwaited`): it has its
    * place in the thread when it is handed over. Absent → each one is waited for.
    */
-  unwaited?: (what: string, shown: Promise<unknown>) => void;
+  unwaited?: (what: string, shown: Promise<void>) => void;
 }
 
 /**
@@ -319,13 +320,6 @@ export class ToolEventProcessor {
     this.toolResultSink = sink;
   }
 
-  /** Something only shown: its failure is logged, and nothing here waits for it. */
-  private unwaited(what: string, shown: Promise<unknown> | undefined): void {
-    void Promise.resolve(shown).catch((error: unknown) =>
-      this.logger.warn('Display step failed', { what, error: (error as Error)?.message ?? String(error) }),
-    );
-  }
-
   /**
    * Handle tool use events from assistant message
    * - Track tool use IDs
@@ -377,7 +371,9 @@ export class ToolEventProcessor {
 
     // Set hourglass reaction for MCP pending
     if (this.reactionManager && context.sessionKey) {
-      this.unwaited('MCP pending reaction', this.reactionManager.setMcpPending(context.sessionKey, callId));
+      showAside(this.logger, 'MCP pending reaction', () =>
+        this.reactionManager?.setMcpPending(context.sessionKey, callId),
+      );
     }
 
     const config = {
@@ -554,9 +550,9 @@ export class ToolEventProcessor {
       const duration = this.endMcpTracking(toolResult.toolUseId, context.sessionKey, toolResult.isError === true);
 
       if (this.mcpHealthMonitor && toolResult.toolName?.startsWith('mcp__')) {
-        this.unwaited(
-          'MCP health',
-          this.mcpHealthMonitor.recordResult({
+        const health = this.mcpHealthMonitor;
+        showAside(this.logger, 'MCP health', () =>
+          health.recordResult({
             toolName: toolResult.toolName,
             isError: toolResult.isError,
             channel: context.channel,
@@ -599,7 +595,7 @@ export class ToolEventProcessor {
     // MCP-specific cleanup (reactions)
     if (!this.subagentCallIds.has(callId)) {
       if (this.reactionManager && sessionKey) {
-        this.unwaited('MCP done reaction', this.reactionManager.clearMcpPending(sessionKey, callId));
+        showAside(this.logger, 'MCP done reaction', () => this.reactionManager?.clearMcpPending(sessionKey, callId));
       }
     } else {
       this.subagentCallIds.delete(callId);

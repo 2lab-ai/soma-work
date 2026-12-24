@@ -93,6 +93,8 @@ describe('turn latency', () => {
   let claude: ClaudeHandler;
   /** Method → how a call of it behaves instead of answering after RTT. */
   let broken: Map<string, 'reject' | 'reject once' | 'hang'>;
+  /** Method → how long Slack takes for it instead of RTT. */
+  let slow: Map<string, number>;
   let seq: number;
   /** Each model query: when it started and what it was given. */
   let queries: Array<{ at: number; prompt: string; channel: string; threadTs: string }>;
@@ -120,7 +122,7 @@ describe('turn latency', () => {
         calls.push({ at: Date.now(), method, args });
         const failure = broken.get(method);
         if (failure === 'hang') return new Promise(() => {});
-        await sleep(RTT);
+        await sleep(slow.get(method) ?? RTT);
         if (failure === 'reject once') broken.delete(method);
         if (failure) throw Object.assign(new Error(`${method} refused`), { data: { error: 'fatal_error' } });
         if (method === 'chat.postMessage' || method === 'chat.startStream')
@@ -206,6 +208,7 @@ describe('turn latency', () => {
     vi.setSystemTime(new Date('2030-01-01T00:00:00Z'));
     calls = [];
     broken = new Map();
+    slow = new Map();
     queries = [];
     seq = 0;
     results = [];
@@ -480,6 +483,58 @@ describe('turn latency', () => {
       expect(session?.lastTurnError).toBeUndefined();
     });
 
+    it('a slow answer: the turn is over at once, its stream closes behind the answer, the next one opens behind that', async () => {
+      const threadTs = await existingSession();
+      script = () => answer(queries.length === 1 ? 'first answer' : 'second answer');
+      slow.set('chat.appendStream', 4_000);
+      const first = send(message('one', threadTs));
+      const second = send(message('two', threadTs));
+      await until(() => first.settledAt !== undefined && second.settledAt !== undefined);
+      expect(queries[1].at - results[0]).toBeLessThanOrEqual(200);
+      await settle(20_000);
+      const writes = calls.filter((c) => /^chat\.(start|append|stop)Stream$/.test(c.method));
+      expect(writes.map((c) => c.args.chunks?.[0]?.text ?? c.method)).toEqual([
+        'chat.startStream',
+        'first answer',
+        'chat.stopStream',
+        'chat.startStream',
+        'second answer',
+        'chat.stopStream',
+      ]);
+      // Behind the answer Slack took, not beside it.
+      expect(writes[2].at - writes[1].at).toBeGreaterThanOrEqual(4_000);
+      expect(perThread(calls)[threadTs]).toEqual(['stream', 'stream']);
+    });
+
+    it.each([
+      'hangs',
+      'throws',
+    ])('the link to a posted answer %s: the thread goes on and nothing is unhandled', async (how) => {
+      const threadTs = await existingSession();
+      const warn = vi.spyOn((handler as any).streamExecutor.logger, 'warn');
+      const unhandled = vi.fn();
+      process.on('unhandledRejection', unhandled);
+      broken.set('chat.appendStream', 'reject');
+      if (how === 'hangs') broken.set('chat.getPermalink', 'hang');
+      else
+        (handler as any).slackApi.getPermalink = () => {
+          throw new Error('no permalink');
+        };
+      try {
+        const turn = send(message('one', threadTs));
+        await until(() => turn.settledAt !== undefined);
+        await settle(3_000);
+        // The answer was posted; the turn is closed on screen although its link is not there.
+        expect(perThread(calls)[threadTs]).toEqual(['stream', 'post(the answer)']);
+        expect(at('chat.stopStream')).toBeGreaterThan(at('chat.appendStream'));
+        expect(unhandled).not.toHaveBeenCalled();
+        if (how === 'throws')
+          expect(warn).toHaveBeenCalledWith('Display step failed', expect.objectContaining({ error: 'no permalink' }));
+      } finally {
+        process.off('unhandledRejection', unhandled);
+      }
+    });
+
     it('what the stream does not take is posted instead, in the same order', async () => {
       verbose();
       const threadTs = await existingSession();
@@ -578,6 +633,29 @@ describe('turn latency', () => {
       claude.updateSessionTitle(CHANNEL, queries[0].threadTs, 'My own title');
       await settle(CLASSIFIER_MS + 1_000);
       expect(session()?.title).toBe('My own title');
+    });
+
+    it('the title of a conversation that was started over does not name the one after it', async () => {
+      const titles = ['The old conversation', 'The new conversation'];
+      let asked = 0;
+      (claude as any).dispatchOneShot = async () => {
+        const title = titles[asked++];
+        await sleep(CLASSIFIER_MS);
+        return JSON.stringify({ title, size: 'large' });
+      };
+      const first = send(message('hello there'));
+      await until(() => first.settledAt !== undefined);
+      const { threadTs } = queries[0];
+      // The SDK's own id, which the scripted stream does not store: without one there is nothing to start over from.
+      (session() as { sessionId?: string }).sessionId = 'sdk-first';
+      const again = send(message('new hello there', threadTs));
+      await until(() => queries.length === 2);
+      expect(asked).toBe(2);
+      await until(() => Date.now() - first.sentAt >= CLASSIFIER_MS + 500);
+      expect(session()?.title).toBe('hello there');
+      await until(() => again.settledAt !== undefined);
+      await settle(CLASSIFIER_MS);
+      expect(session()?.title).toBe('The new conversation');
     });
 
     it('a block by the safeguards that comes late stops the running turn and halts the session', async () => {

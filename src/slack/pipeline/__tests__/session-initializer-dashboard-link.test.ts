@@ -183,7 +183,8 @@ describe('source-thread work-log link', () => {
   it('keeps the link init clutter: deleted when the session moves to the bot thread', async () => {
     await sessionInitializer.initialize(mentionEvent() as any, '/test/dir');
 
-    expect(mockSlackApi.deleteMessage).toHaveBeenCalledWith('C123', 'dash-link-ts');
+    // Nobody waits for the clean-up.
+    await vi.waitFor(() => expect(mockSlackApi.deleteMessage).toHaveBeenCalledWith('C123', 'dash-link-ts'));
     expect(mockSlackApi.deleteThreadBotMessages).not.toHaveBeenCalled();
   });
 

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { App } from '@slack/bolt';
+import { showAside } from '@soma/common/display-lane';
 import type { SafeguardHalt } from '@soma/common/safeguard';
 import {
   type AuthDecision,
@@ -2706,13 +2707,7 @@ export class SlackHandler {
    * is logged — never the turn's.
    */
   private show(what: string, start: () => unknown): void {
-    const failed = (error: unknown) =>
-      this.logger.warn('Display step failed', { what, error: (error as Error)?.message ?? String(error) });
-    try {
-      Promise.resolve(start()).catch(failed);
-    } catch (error) {
-      failed(error);
-    }
+    showAside(this.logger, what, start);
   }
 
   /** The emoji that say where a message stands: one goes, one comes. */

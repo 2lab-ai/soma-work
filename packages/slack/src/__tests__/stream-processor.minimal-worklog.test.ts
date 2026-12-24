@@ -139,6 +139,27 @@ describe('minimal verbosity — narration goes to the work log, Slack gets the f
     expect(await h.appendText.mock.calls[0][1]).toBe(FINAL);
   });
 
+  it.each([
+    ['is posted', undefined],
+    ['reaches the host as a failure when the post is refused too', new Error('channel_not_found')],
+  ])('with a host that takes the display over, an answer the stream refused %s', async (_what, refusal) => {
+    const h = harness(LOG_MINIMAL);
+    h.appendText.mockResolvedValue(false);
+    if (refusal) h.say.mockRejectedValue(refusal);
+    const handed: Array<Promise<void>> = [];
+    h.context.unwaited = (_kind, shown) => {
+      shown.catch(() => undefined);
+      handed.push(shown);
+    };
+
+    await run(h, toolTurn());
+
+    expect(handed).toHaveLength(1);
+    if (refusal) await expect(handed[0]).rejects.toBe(refusal);
+    else await expect(handed[0]).resolves.toBeUndefined();
+    expect(h.say).toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringContaining(FINAL) }));
+  });
+
   it('with a host that takes the display over, the stream ends without waiting for Slack or for the footer', async () => {
     const h = harness(LOG_MINIMAL);
     const never = () => new Promise<never>(() => {});

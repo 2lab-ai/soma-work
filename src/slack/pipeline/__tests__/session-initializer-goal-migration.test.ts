@@ -586,6 +586,46 @@ describe('SessionInitializer — bot-thread migration copies goal (#1082)', () =
     vi.mocked(getDispatchService().describe).mockResolvedValue({});
   });
 
+  // One key, another conversation: a title is the conversation's, the safeguards lock is the thread's.
+  it.each([
+    'reset',
+    'replaced',
+  ])('an answer that comes after the session was %s: its title is dropped, its lock is not', async (how) => {
+    const fresh = () =>
+      makeOriginalSession({ threadTs: '111.903', sessionId: undefined, state: 'INITIALIZING', title: 'Session' });
+    let live = fresh();
+    mockClaudeHandler.getSession.mockImplementation(() => live);
+    mockClaudeHandler.getSessionByKey = vi.fn(() => live);
+    mockClaudeHandler.needsDispatch.mockReturnValue(true);
+    mockClaudeHandler.updateSessionTitleByKey = vi.fn();
+    mockClaudeHandler.reportSafeguardFlag = vi.fn();
+    const { getDispatchService } = await import('../../../dispatch-service');
+    const answers: Array<(value: unknown) => void> = [];
+    vi.mocked(getDispatchService().describe).mockImplementation(
+      () => new Promise((resolve) => answers.push(resolve as (value: unknown) => void)),
+    );
+    const ask = () => sessionInitializer.runDispatch('C123', '111.903', 'do it');
+    const settled = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+    await ask();
+    await ask();
+    // The same words again, so both start under the same title.
+    if (how === 'replaced') live = fresh();
+    await ask();
+    const flag = { detail: 'reasoning_extraction', requestId: 'req_old' };
+    answers[0]({ title: 'The old conversation' });
+    answers[1]({ safeguardFlag: flag });
+    await settled();
+    expect(mockClaudeHandler.updateSessionTitleByKey).not.toHaveBeenCalled();
+    // Were it the session's, closing it or starting over while the answer is on its way would undo the lock.
+    expect(mockClaudeHandler.reportSafeguardFlag).toHaveBeenCalledWith('C123:111.903', flag, expect.anything());
+
+    answers[2]({ title: 'The new conversation' });
+    await settled();
+    expect(mockClaudeHandler.updateSessionTitleByKey.mock.calls).toEqual([['C123:111.903', 'The new conversation']]);
+    vi.mocked(getDispatchService().describe).mockResolvedValue({});
+  });
+
   it('a block on the title of a host continuation halts its session the same way', async () => {
     const live = makeOriginalSession({ threadTs: '111.901', sessionId: undefined, state: 'INITIALIZING' });
     mockClaudeHandler.getSession.mockReturnValue(live);

@@ -124,9 +124,9 @@ export interface StreamContext {
   /**
    * Takes what the turn only shows (its text, on its way into the thread in order) instead of making the stream wait
    * for Slack: the reader then keeps the model's pace, and the turn ends when the model does. Absent → each write is
-   * waited for. A write that fails is the host's to report.
+   * waited for. `shown` rejects when neither the stream nor a post took the write; that is the host's to report.
    */
-  unwaited?: (what: string, shown: Promise<unknown>) => void;
+  unwaited?: (what: string, shown: Promise<void>) => void;
 }
 
 /**
