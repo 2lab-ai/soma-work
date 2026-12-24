@@ -25,8 +25,12 @@ const DEPLOY_DIRECTIVE_RE = new RegExp(
 );
 const DEPLOY_WORD_RE = new RegExp(DEPLOY_WORD, 'i');
 const DEPLOY_WORD_ALONE_RE = new RegExp(`^${DEPLOY_WORD}$`, 'i');
-/** `source -> target` with no repo, on a line that says "deploy": the workflow asks which one. */
-const DEPLOY_NO_REPO_RE = new RegExp(`^(?:${DEPLOY_WORD}\\s+)?${REF}\\s*(?:->|→)\\s*${REF}(?:\\s|$)`, 'i');
+/** `source -> target` with no repo, on a line that orders a deploy: the workflow asks which one. */
+const DEPLOY_NO_REPO_RE = new RegExp(
+  `^(?:${DEPLOY_WORD}\\s+${REF}\\s*(?:->|→)\\s*${REF}(?:\\s|$)|${REF}\\s*(?:->|→)\\s*${REF}\\s+(?:.*\\s)?` +
+    '(?:배포\\s*(?:해|하|부탁|ㄱ|[.!]|$)|deploy\\s*(?:please|it\\b|[.!]|$)))',
+  'i',
+);
 
 /** The message without Slack's escapes and the mentions in front of it (the bot's may be stripped already). */
 const bodyOf = (text: string): string => decodeSlackEntities(text ?? '').replace(LEADING_USER_MENTIONS_RE, '');
@@ -40,12 +44,14 @@ const linesOf = (text: string): string[] =>
 /**
  * The deploy directive of a message: `[deploy|배포] repos[:] source -> target`, optionally followed by words after
  * whitespace, on the first non-empty line after any leading user mentions — or on a later line that starts with the
- * word. The Slack-escaped arrow (`-&gt;`) the message event carries is decoded first; `→` reads the same.
+ * word, unless a question stands before it. The Slack-escaped arrow (`-&gt;`) the message event carries is decoded
+ * first; `→` reads the same.
  */
 export function parseDeployDirective(text: string): DeployDirective | undefined {
-  for (const [index, line] of linesOf(text).entries()) {
+  const lines = linesOf(text);
+  for (const [index, line] of lines.entries()) {
     const match = line.match(DEPLOY_DIRECTIVE_RE);
-    if (!match || (index > 0 && !match[1])) continue;
+    if (!match || (index > 0 && (!match[1] || lines.slice(0, index).some((l) => l.includes('?'))))) continue;
     const repos = match[2].split(',').map((r) => r.trim());
     // `deploy develop -> stage` is the keyword with no repo, not a repo named `deploy`.
     if (repos.length === 1 && DEPLOY_WORD_ALONE_RE.test(repos[0])) continue;
@@ -56,11 +62,11 @@ export function parseDeployDirective(text: string): DeployDirective | undefined 
   return undefined;
 }
 
-/** Does the message ask for a deploy: a directive, or its arrow on a first line that says the word? */
+/** Does the message ask for a deploy: a directive, or its arrow on a first line that orders one? */
 function asksForDeploy(text: string): boolean {
   if (parseDeployDirective(text)) return true;
   const [first = ''] = linesOf(text);
-  return DEPLOY_NO_REPO_RE.test(first) && DEPLOY_WORD_RE.test(first);
+  return DEPLOY_NO_REPO_RE.test(first);
 }
 
 const JIRA_ISSUE_RE =
@@ -120,7 +126,7 @@ const KOREAN: Record<Verb, { nouns: string; does: string; verb?: string }> = {
   work: { nouns: '작업|처리|구현|개발|진행', does: '시작해|해' },
 };
 /** Where a clause ends: an order stands there, a mention of one goes on ("수정해서 …", "수정해줘야 …"). */
-const CLAUSE_END = `(?=\\s*(?:[.!~,)\\n]|[ㅋㅎㅠㅜ]|${LINK}|$))`;
+const CLAUSE_END = `(?!\\s*,?\\s*말(?:아|까|지))(?=\\s*(?:[.!~,)\\n]|[ㅋㅎㅠㅜ]|${LINK}|$))`;
 
 /**
  * Does the message order `verb`, not merely say it? What these words start pushes commits or opens a pull request, so
@@ -131,9 +137,11 @@ const CLAUSE_END = `(?=\\s*(?:[.!~,)\\n]|[ㅋㅎㅠㅜ]|${LINK}|$))`;
 function asksFor(verb: Verb, words: string): boolean {
   const { nouns, does, verb: alone } = KOREAN[verb];
   const on = verb === 'work' ? '(?:\\s+on)?' : '';
+  const what = `(?:\\s*:?\\s*${LINK}|\\s+(?:this|it|these)\\b)`;
   const order = '\\s*(?:줘요?|주세요|주십시오|라)?';
   return [
-    `^(?:(?:please|can you|could you)\\s+)*${verb}${on}(?:\\s*:?\\s*${LINK}|\\s+(?:this|it|these)\\b)`,
+    `^(?:please\\s+)?${verb}${on}${what}(?![^.!\\n]*\\?)`,
+    `^(?:please\\s+)?(?:can|could) you\\s+(?:please\\s+)?${verb}${on}${what}`,
     `^please\\s+${verb}\\b`,
     `^${LINKS}\\s*(?:please\\s+)?${verb}${on}(?:\\s+(?:this|it))?\\s*(?:[.!,\\n]|$)`,
     `(?:${nouns})(?:을|를)?\\s*(?:좀\\s*)?(?:(?:${does})${order}|(?:시작)?하자)${CLAUSE_END}`,
@@ -156,7 +164,9 @@ export function classifyWorkflow(text: string): WorkflowType {
 
   const links = extractSessionLinks(body);
   if (!links.issue && !links.pr && !JIRA_BOARD_RE.test(body)) return 'default';
-  const words = body.replace(/<?https?:\/\/[^\s>]+>?/g, LINK);
+  // What a quoted line orders was said to somebody else.
+  const own = body.replace(/^\s*>.*$/gm, '').trim();
+  const words = own.replace(/<?https?:\/\/[^\s>]+>?/g, LINK);
 
   if (links.issue?.provider === 'jira') {
     if (asksFor('plan', words)) return 'jira-planning';

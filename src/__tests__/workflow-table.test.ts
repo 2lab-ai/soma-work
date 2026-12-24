@@ -109,6 +109,10 @@ describe('classifyWorkflow — which workflow a first message starts', () => {
     [`${ISSUE} 지금 작업해도 되는지 봐줘`, 'jira-brainstorming'],
     [`${ISSUE} 개발 시작 전에 분석만 해줘`, 'jira-brainstorming'],
     [`어제 한 작업 ${ISSUE} 봐줘`, 'jira-brainstorming'],
+    // Quoted from somebody else, or asked rather than ordered.
+    [`${PR}\n&gt; 수정해주세요\n위 코멘트 무슨 뜻이야?`, 'pr-review'],
+    [`fix this? ${PR} or is it fine`, 'pr-review'],
+    [`${ISSUE} 수정해, 말아? 의견 줘`, 'jira-brainstorming'],
   ])('starts no push and no pull request nobody asked for: %s → %s', (text, workflow) => {
     expect(classifyWorkflow(text)).toBe(workflow);
   });
@@ -116,6 +120,7 @@ describe('classifyWorkflow — which workflow a first message starts', () => {
   it.each<[string, WorkflowType]>([
     [`fix ${PR}\n픽스 후, 검증해주고 문제 없으면 머지 ㄱ`, 'pr-fix-and-update'],
     [`can you fix ${PR}`, 'pr-fix-and-update'],
+    [`could you please fix ${PR}?`, 'pr-fix-and-update'],
     [`${PR} fix this, it blocks us`, 'pr-fix-and-update'],
     [`${PR} 리뷰 내용 좀 고쳐 주세요.`, 'pr-fix-and-update'],
     [`${PR}\n코멘트 달린 것 수정 부탁드립니다`, 'pr-fix-and-update'],
@@ -151,6 +156,10 @@ describe('classifyWorkflow — which workflow a first message starts', () => {
     ['src/utils.ts foo -> bar 로 바꿔줘', 'default'],
     ['a -> b 로 이름 바꿔줘', 'default'],
     ['로그를 봐줘\nstate idle -> busy', 'default'],
+    // The word in a branch's name, or in a clause that only mentions it.
+    ['main -> deploy/dev 차이 알려줘', 'default'],
+    ['develop -> dev2 배포 전에 변경사항만 정리해줘', 'default'],
+    ['어제 이거 왜 실패했어?\ndeploy projalpha develop -> dev2', 'default'],
   ])('the deploy forms its workflow lists: %s → %s', (text, workflow) => {
     expect(classifyWorkflow(text)).toBe(workflow);
   });
