@@ -121,10 +121,8 @@ class PermissionMCPServer extends BaseMcpServer {
   ): Promise<ToolResult> {
     const { tool_name, input } = params;
 
-    this.log.debug('Received permission prompt request', {
-      tool_name,
-      input,
-    });
+    // The names of what was passed, never the values: this is the bot's log.
+    this.log.debug('Received permission prompt request', { tool_name, input: Object.keys(input ?? {}) });
 
     const { channel, threadTs: thread_ts, user } = this.slackContext;
 
