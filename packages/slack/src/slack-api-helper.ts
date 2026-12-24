@@ -321,9 +321,9 @@ export class SlackApiHelper {
       ...rateLimit,
       retryAfterMs: (error) => {
         const data = (error as { data?: { error?: string; headers?: Record<string, string> } } | undefined)?.data;
-        return data?.error === 'ratelimited'
-          ? Number.parseInt(data.headers?.['retry-after'] || '5', 10) * 1000
-          : undefined;
+        if (data?.error !== 'ratelimited') return undefined;
+        const seconds = Number.parseInt(data.headers?.['retry-after'] ?? '', 10);
+        return (seconds >= 0 ? seconds : 5) * 1000;
       },
       // `data.error` is the evidence shape every caller already reads for "nothing was created" (see
       // `DEFINITIVE_POST_REJECTIONS` in thread-surface.ts): a dropped call provably never ran.
@@ -684,8 +684,7 @@ export class SlackApiHelper {
       payload.unfurl_media = options.unfurlMedia;
     }
 
-    // A reply is in its thread's lane; the messages that open threads in one channel are in one of their own.
-    const lane = `${channel}:${options?.threadTs ?? ''}`;
+    const lane = options?.threadTs ? `${channel}:${options.threadTs}` : undefined;
     // 2026-07-09 incident: an over-limit goal-status section (3000-char cap)
     // made chat.postMessage fail with `invalid_blocks`, the throw crashed
     // the command handler, and the raw command text got hijacked by
@@ -903,7 +902,7 @@ export class SlackApiHelper {
             thread_ts: threadTs,
             blocks,
           }),
-        { lane: `${channel}:${threadTs ?? ''}` },
+        { lane: threadTs ? `${channel}:${threadTs}` : undefined },
       );
       return { ts: (result as any).message_ts || (result as any).ts };
     } catch (error) {

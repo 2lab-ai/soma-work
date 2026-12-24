@@ -151,6 +151,54 @@ describe('SlackApiHelper — one lane per thread', () => {
     expect(client.conversations.info).toHaveBeenCalledTimes(2);
   });
 
+  it('a refusal without a readable retry-after waits the usual five seconds, not forever', async () => {
+    vi.useFakeTimers();
+    try {
+      const { helper, client, order } = harness();
+      client.chat.update.mockImplementationOnce(() =>
+        Promise.reject(
+          Object.assign(new Error('ratelimited'), {
+            data: { error: 'ratelimited', headers: { 'retry-after': 'soon' } },
+          }),
+        ),
+      );
+      const update = helper.updateMessage('C1', '1.0', 'status');
+      await vi.advanceTimersByTimeAsync(4900);
+      expect(order).toEqual([]);
+      await vi.advanceTimersByTimeAsync(200);
+      await update;
+      expect(order).toEqual(['update status']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('messages that each open a thread do not wait for one another', async () => {
+    const { helper, order, hold, letGo } = harness();
+    hold('post one');
+    const one = helper.postMessage('C1', 'one');
+    await helper.postMessage('C1', 'two');
+    expect(order).toEqual(['post one', 'post two']);
+    letGo('post one');
+    await one;
+  });
+
+  it('asks for a user again after five minutes, not before', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const { helper, client } = harness();
+      await helper.getUserName('U1');
+      vi.setSystemTime(Date.now() + 5 * 60 * 1000 - 1);
+      await helper.getUserName('U1');
+      expect(client.users.info).toHaveBeenCalledTimes(1);
+      vi.setSystemTime(Date.now() + 1);
+      await helper.getUserName('U1');
+      expect(client.users.info).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('a lookup that fails late does not throw away the newer answer', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
