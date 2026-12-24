@@ -1,31 +1,24 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createLlmuxClient, LlmuxClientError } from '../client';
 
 // Control-plane calls now authenticate with the ADMIN key (llmux requires one
 // even on loopback since it went multi-tenant), so the client reads
-// `getLlmuxAdminKey()` rather than the data-plane `apiKey`. The real resolver
+// `adminKey()` rather than the data-plane `apiKey`. The real resolver
 // is destination-aware; this double stands in for "loopback target → local
 // admin key, off-host target → placeholder only".
-const { adminKeyMock } = vi.hoisted(() => ({
-  adminKeyMock: vi.fn((target?: string) => {
-    const loopback = target === undefined || target.includes('localhost') || target.includes('127.0.0.1');
-    return loopback ? 'admin-key' : 'llmux-local';
-  }),
-}));
+const adminKeyMock = vi.fn((target?: string) => {
+  const loopback = target === undefined || target.includes('localhost') || target.includes('127.0.0.1');
+  return loopback ? 'admin-key' : 'llmux-local';
+});
 
-vi.mock('../auth-runtime', () => ({
-  getLlmuxSettings: () => ({ baseUrl: 'http://localhost:3456', apiKey: 'llmux-local' }),
-  getLlmuxAdminKey: adminKeyMock,
-}));
-
-import {
-  addLlmuxAccount,
-  fetchLlmuxStatus,
-  fetchMyPools,
-  isLlmuxUp,
-  LlmuxClientError,
-  removeLlmuxAccount,
-  switchLlmuxAccount,
-} from '../llmux-client';
+const { addLlmuxAccount, fetchLlmuxStatus, fetchMyPools, isLlmuxUp, removeLlmuxAccount, switchLlmuxAccount } =
+  createLlmuxClient({
+    connection: {
+      settings: () => ({ baseUrl: 'http://localhost:3456', apiKey: 'llmux-local' }),
+      adminKey: adminKeyMock,
+    },
+    logger: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
+  });
 
 const STATUS_DOC = {
   version: '0.2.11',
@@ -54,7 +47,7 @@ function okResponse(body: unknown): Response {
   return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
 }
 
-describe('llmux-client', () => {
+describe('llmux client', () => {
   let fetchMock: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {

@@ -3,19 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// Freeze the env-derived defaults so the suite is independent of the host's
-// ANTHROPIC_* environment (same shape as auth-runtime.test.ts).
-vi.mock('../../config', () => ({
-  config: {
-    auth: {
-      llmux: { baseUrl: 'http://localhost:3456', apiKey: 'llmux-local' },
-    },
-  },
-  LLMUX_PLACEHOLDER_API_KEY: 'llmux-local',
-}));
-
-import { resetAuthRuntimeForTests, setLlmuxSettings } from '../auth-runtime';
-import { ensureTenantKey, resetLlmuxTenantKeysForTests } from '../llmux-tenant-keys';
+import { ensureTenantKey, setLlmuxSettings, useSettingsFile, useTenantKeysFile } from './harness';
 
 function okResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -53,8 +41,8 @@ describe('llmux tenant keys (per-user metering)', () => {
   beforeEach(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'llmux-tenant-keys-'));
     storePath = path.join(dir, 'llmux-tenant-keys.json');
-    resetAuthRuntimeForTests(path.join(dir, 'auth-runtime.json'));
-    resetLlmuxTenantKeysForTests(storePath);
+    useSettingsFile(path.join(dir, 'auth-runtime.json'));
+    useTenantKeysFile(storePath);
     setLlmuxSettings({ baseUrl: LOCAL, apiKey: 'admin-key' });
     fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
@@ -62,8 +50,6 @@ describe('llmux tenant keys (per-user metering)', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
-    resetAuthRuntimeForTests();
-    resetLlmuxTenantKeysForTests();
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
@@ -263,7 +249,7 @@ describe('llmux tenant keys (per-user metering)', () => {
     const callsAfterIssue = fetchMock.mock.calls.length;
 
     // Fresh module state (simulated restart) against the same store file.
-    resetLlmuxTenantKeysForTests(storePath);
+    useTenantKeysFile(storePath);
     await expect(ensureTenantKey('U1', { name: 'Zhuge' })).resolves.toEqual({
       secret: 'lmk-abcdef-secret',
       baseUrl: LOCAL,
@@ -389,7 +375,7 @@ describe('llmux tenant keys (per-user metering)', () => {
     expect(persisted.tenants.U1[REMOTE]).toMatchObject({ id: 'k-remote', secret: 'lmk-remote-secret' });
 
     // After a restart each daemon still serves its OWN key — no re-issue.
-    resetLlmuxTenantKeysForTests(storePath);
+    useTenantKeysFile(storePath);
     fetchMock.mockClear();
     await expect(ensureTenantKey('U1', { name: 'Zhuge' })).resolves.toEqual({
       secret: 'lmk-remote-secret',
@@ -416,7 +402,7 @@ describe('llmux tenant keys (per-user metering)', () => {
         },
       }),
     );
-    resetLlmuxTenantKeysForTests(storePath);
+    useTenantKeysFile(storePath);
 
     await expect(ensureTenantKey('U1', { name: 'Zhuge' })).resolves.toEqual({
       secret: 'lmk-v1-secret',

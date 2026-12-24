@@ -1,6 +1,7 @@
 import { WebClient } from '@slack/web-api';
-import { parseBgKeepaliveMaxMs } from './agent-runtime/background-keepalive';
+import { LLMUX_PLACEHOLDER_API_KEY } from '@soma/llmux/settings';
 import { type LlmuxTierId, parseLlmuxAccountTiers } from '@soma/llmux/tiers';
+import { parseBgKeepaliveMaxMs } from './agent-runtime/background-keepalive';
 import { resolveIncidentEvidenceOrigin } from './incident/evidence';
 import { Logger } from './logger';
 import { parseReleaseNotesChannels, type ReleaseNotesChannelsConfig } from './release-notes-routes';
@@ -179,16 +180,6 @@ export function getProcessMonitorNodeId(): string | undefined {
   }
   return raw;
 }
-
-/**
- * Sentinel used for `config.auth.llmux.apiKey` when `ANTHROPIC_API_KEY` is
- * unset. It is a placeholder, NOT a credential: llmux accepts any value on the
- * data plane for loopback callers. Its presence therefore means "the operator
- * never configured an llmux key", which `getLlmuxAdminKey()`
- * (auth/auth-runtime.ts) uses to decide whether it may fall back to the
- * co-located llmux config file for a real admin credential.
- */
-export const LLMUX_PLACEHOLDER_API_KEY = 'llmux-local';
 
 /**
  * Server-side trust anchor for the Eagle incident receiver.

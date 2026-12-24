@@ -10,18 +10,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
  * a revoked key, or a key llmux does not list.
  */
 
-vi.mock('../../config', () => ({
-  config: { auth: { llmux: { baseUrl: 'http://localhost:3456', apiKey: 'llmux-local' } } },
-  LLMUX_PLACEHOLDER_API_KEY: 'llmux-local',
-}));
-
-import { resetAuthRuntimeForTests, setLlmuxSettings } from '../auth-runtime';
 import {
   ensureTenantKey,
   listUnheldTenantKeys,
-  resetLlmuxTenantKeysForTests,
   rotateUnheldTenantKey,
-} from '../llmux-tenant-keys';
+  setLlmuxSettings,
+  useSettingsFile,
+  useTenantKeysFile,
+} from './harness';
 
 const LOCAL = 'http://localhost:3456';
 const json = (body: unknown, status = 200) =>
@@ -36,8 +32,8 @@ describe('keys this soma-work does not hold', () => {
 
   beforeEach(async () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'llmux-unheld-'));
-    resetAuthRuntimeForTests(path.join(dir, 'auth-runtime.json'));
-    resetLlmuxTenantKeysForTests(path.join(dir, 'llmux-tenant-keys.json'));
+    useSettingsFile(path.join(dir, 'auth-runtime.json'));
+    useTenantKeysFile(path.join(dir, 'llmux-tenant-keys.json'));
     setLlmuxSettings({ baseUrl: LOCAL, apiKey: 'admin-key' });
     keys = [];
     calls = [];
@@ -75,8 +71,6 @@ describe('keys this soma-work does not hold', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
-    resetAuthRuntimeForTests();
-    resetLlmuxTenantKeysForTests();
     fs.rmSync(dir, { recursive: true, force: true });
   });
 

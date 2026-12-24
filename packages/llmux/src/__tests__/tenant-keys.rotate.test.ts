@@ -3,25 +3,16 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// Same frozen config as llmux-tenant-keys.test.ts — independent of the host env.
-vi.mock('../../config', () => ({
-  config: {
-    auth: {
-      llmux: { baseUrl: 'http://localhost:3456', apiKey: 'llmux-local' },
-    },
-  },
-  LLMUX_PLACEHOLDER_API_KEY: 'llmux-local',
-}));
-
-import { resetAuthRuntimeForTests, setLlmuxSettings } from '../auth-runtime';
 import {
   checkTenantKey,
   describeTenantKey,
   ensureTenantKey,
-  resetLlmuxTenantKeysForTests,
   retireHeldTenantKey,
   rotateTenantKey,
-} from '../llmux-tenant-keys';
+  setLlmuxSettings,
+  useSettingsFile,
+  useTenantKeysFile,
+} from './harness';
 
 function okResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -60,8 +51,8 @@ describe('llmux tenant keys — `key rotate` and stale-key detection', () => {
   beforeEach(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'llmux-tenant-keys-rotate-'));
     storePath = path.join(dir, 'llmux-tenant-keys.json');
-    resetAuthRuntimeForTests(path.join(dir, 'auth-runtime.json'));
-    resetLlmuxTenantKeysForTests(storePath);
+    useSettingsFile(path.join(dir, 'auth-runtime.json'));
+    useTenantKeysFile(storePath);
     setLlmuxSettings({ baseUrl: LOCAL, apiKey: 'admin-key' });
     fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
@@ -69,8 +60,6 @@ describe('llmux tenant keys — `key rotate` and stale-key detection', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
-    resetAuthRuntimeForTests();
-    resetLlmuxTenantKeysForTests();
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
