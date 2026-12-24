@@ -231,11 +231,6 @@ export function translateToCommand(remainder: string): string {
   const cwdSet = trimmed.match(/^cwd\s+set\s+(.+)$/i);
   if (cwdSet) return `cwd ${cwdSet[1]}`;
 
-  // cct set <n> / cct next — current form accepted post-rewrite (#506).
-  // Kept here for readability; falls through to pass-through when no rewrite
-  // is needed. Removed underscore aliases are intentionally not reintroduced.
-  if (/^cct(?:\s+(?:next|set\s+\S+))?$/i.test(trimmed)) return trimmed;
-
   // admin subcommands
   // admin accept <@U> → accept <@U>
   const adminAccept = trimmed.match(/^admin\s+accept\s+(.+)$/i);

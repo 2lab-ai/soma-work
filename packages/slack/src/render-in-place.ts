@@ -1,32 +1,19 @@
 /**
- * `renderInPlace` — surface-aware in-place CCT card update (#803).
+ * `renderInPlace` — surface-aware in-place card update (#803).
  *
- * Why this helper exists:
- *   - Pre-#803, `activate_slot` / `next` / `detach` all called
- *     `respondWithCard(...)` which emits a fresh ephemeral card via
- *     `respond({replace_original: false})`. Result: the user clicks
- *     Activate, the original card stays stale, and a NEW ephemeral
- *     stack-up appears. Three problems:
- *       1. The active marker on the original card is wrong.
- *       2. The user has to scroll up to find the original card or
- *          re-trigger `/cct`.
- *       3. Channels accumulate stale ephemeral cards from each click.
- *   - The fix is the same surface-aware update path that
- *     `refresh_card` already uses: detect `container.type` and either
- *     `chat.update` (message) or `respond({replace_original: true})`
- *     (ephemeral). This helper extracts that decision out of every
- *     handler so each handler stays focused on its mutation.
+ * A card button that answers with a fresh ephemeral card leaves the clicked one
+ * stale and stacks cards in the channel. This helper updates the clicked card
+ * instead: it reads `container.type` and either `chat.update`s it (message) or
+ * replaces it through `respond({replace_original: true})` (ephemeral), so each
+ * handler stays focused on its mutation.
  *
  * The helper is INTENTIONALLY transport-only — it accepts pre-built
- * `messageBlocks` / `ephemeralBlocks` factories so the caller controls
- * the render pipeline (e.g. `refresh_card` calls `renderCctCard` for
- * message surfaces to preserve the trailing `z_setting_cct_cancel`
- * actions row, while ephemerals use the lighter `buildCardFromManager`).
+ * `messageBlocks` / `ephemeralBlocks` factories so the caller controls the
+ * render pipeline.
  *
- * On unknown surface (no container, view-tab, etc.) we LOG-AND-DROP
- * rather than stack a fresh ephemeral card on top — that is exactly the
- * bug we're fixing here. The caller can decide whether to surface a
- * banner separately.
+ * On unknown surface (no container, view-tab, etc.) we LOG-AND-DROP rather than
+ * stack a fresh ephemeral card on top. The caller can decide whether to surface
+ * a banner separately.
  */
 
 import type { WebClient } from '@slack/web-api';
@@ -62,9 +49,7 @@ export interface RenderInPlaceOpts {
   /** Plain-text fallback for non-block clients (Slack contract). */
   text: string;
   /**
-   * Render the card blocks for a `chat.update` (message) surface. The
-   * message-surface branch typically renders heavier (e.g. with the
-   * trailing `z_setting_cct_cancel` row that the `/z cct` topic adds).
+   * Render the card blocks for a `chat.update` (message) surface.
    */
   renderMessageBlocks: () => Promise<Record<string, unknown>[]> | Record<string, unknown>[];
   /**
@@ -73,13 +58,13 @@ export interface RenderInPlaceOpts {
    */
   renderEphemeralBlocks: () => Promise<Record<string, unknown>[]> | Record<string, unknown>[];
   /**
-   * Logger. Defaults to a module-scoped `CctRenderInPlace` logger when
+   * Logger. Defaults to a module-scoped `RenderInPlace` logger when
    * absent so unit tests don't need to plumb one through.
    */
   logger?: Logger;
 }
 
-const defaultLogger = new Logger('CctRenderInPlace');
+const defaultLogger = new Logger('RenderInPlace');
 
 /** Extract `(channel, ts)` with the documented fallback chain. */
 function extractMessageRef(body: RenderInPlaceBody): { channel?: string; ts?: string } {

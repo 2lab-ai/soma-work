@@ -30,7 +30,6 @@ const MODELED = new Map([
   ['src/webhook-url-validator.ts', 'WebhookSsrf'],
   ['src/agent-runtime/policy/tool-policy.ts', 'ToolPolicy'],
   ['src/cli/args.ts', 'CliArgs'],
-  ['packages/slack/src/cct/action-value.ts', 'CctActionValue'],
   ['packages/slack/src/followup-queue-store.ts', 'FollowupSnapshot'],
   ['src/dangerous-command-filter.ts', 'BypassDecision'],
   ['src/sensitive-path-filter.ts', 'SensitivePath'],

@@ -3,7 +3,7 @@ import type { LlmuxAccount, LlmuxStatus } from '../../../auth/llmux-client';
 import { buildAuthCardBlocks } from '../builder';
 
 const nowMs = 1_900_000_000_000;
-const runtime = { mode: 'llmux' as const, llmux: { baseUrl: 'http://localhost:3456', apiKey: 'secret' } };
+const settings = { baseUrl: 'http://localhost:3456', apiKey: 'secret' };
 const window = (utilization: number, seconds = 3600) => ({
   utilization,
   resets_at: nowMs / 1000 + seconds,
@@ -22,7 +22,7 @@ function account(name: string, group: string, extra: Partial<LlmuxAccount> = {})
 }
 function render(accounts: LlmuxAccount[], page = 0, viewerMode: 'admin' | 'readonly' = 'readonly') {
   const status: LlmuxStatus = { current: 'ai1', current_by_group: { claude: 'ai1', codex: 'codex1' }, accounts };
-  return buildAuthCardBlocks({ runtime, llmuxStatus: status, viewerMode, nowMs, page });
+  return buildAuthCardBlocks({ settings, llmuxStatus: status, viewerMode, nowMs, page });
 }
 function text(blocks: unknown[]) {
   return JSON.stringify(blocks);

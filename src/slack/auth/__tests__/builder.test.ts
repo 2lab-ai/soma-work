@@ -1,13 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import type { AuthRuntimeState } from '../../../auth/auth-runtime';
+import type { LlmuxSettings } from '../../../auth/auth-runtime';
 import type { LlmuxAccount, LlmuxStatus } from '../../../auth/llmux-client';
-import { buildAuthCardBlocks, buildAuthModeHeaderBlocks, collectScopedWindows, maskSecret } from '../builder';
+import { buildAuthCardBlocks, collectScopedWindows, maskSecret } from '../builder';
 import { AUTH_ACTION_IDS } from '../views';
 
-const RUNTIME_LLMUX: AuthRuntimeState = {
-  mode: 'llmux',
-  llmux: { baseUrl: 'http://localhost:3456', apiKey: 'proxy-key-xyz1' },
-};
+const SETTINGS: LlmuxSettings = { baseUrl: 'http://localhost:3456', apiKey: 'proxy-key-xyz1' };
 
 const NOW = 1_900_000_000_000; // ms
 
@@ -41,22 +38,23 @@ function allText(blocks: unknown[]): string {
   return JSON.stringify(blocks);
 }
 
-describe('auth card builder (#llmux runtime switch)', () => {
+describe('auth card builder', () => {
   it('maskSecret shows last 4 chars only', () => {
     expect(maskSecret('proxy-key-xyz1')).toBe('••••xyz1');
     expect(maskSecret('abc')).toBe('••••');
   });
 
-  it('admin llmux card: mode buttons, settings line, account names, switch/remove/add buttons', () => {
+  it('admin card: settings line, account names, switch/remove/add buttons', () => {
     const blocks = buildAuthCardBlocks({
-      runtime: RUNTIME_LLMUX,
+      settings: SETTINGS,
       llmuxStatus: STATUS,
       viewerMode: 'admin',
       nowMs: NOW,
     });
     const text = allText(blocks);
-    expect(text).toContain(`${AUTH_ACTION_IDS.mode}_llmux`);
-    expect(text).toContain(`${AUTH_ACTION_IDS.mode}_ccp`);
+    // There is one way to the models: no backend to pick.
+    expect(text).not.toContain('auth_mode_switch');
+    expect(text).not.toContain('cct');
     expect(text).toContain(AUTH_ACTION_IDS.settings);
     expect(text).toContain(AUTH_ACTION_IDS.add);
     expect(text).toContain(AUTH_ACTION_IDS.remove);
@@ -73,7 +71,7 @@ describe('auth card builder (#llmux runtime switch)', () => {
 
   it('readonly llmux card: NO mutating buttons, account info + usage + slot count visible', () => {
     const blocks = buildAuthCardBlocks({
-      runtime: RUNTIME_LLMUX,
+      settings: SETTINGS,
       llmuxStatus: STATUS,
       viewerMode: 'readonly',
       nowMs: NOW,
@@ -81,12 +79,11 @@ describe('auth card builder (#llmux runtime switch)', () => {
     const text = allText(blocks);
     expect(text).toContain('2 slot(s)');
     expect(text).toContain('60%');
-    // No mutating affordances (mode switch / settings / add / remove / switch).
+    // No mutating affordances (settings / add / remove / switch).
     expect(text).not.toContain(AUTH_ACTION_IDS.settings);
     expect(text).not.toContain(AUTH_ACTION_IDS.add);
     expect(text).not.toContain(AUTH_ACTION_IDS.remove);
     expect(text).not.toContain(AUTH_ACTION_IDS.switch);
-    expect(text).not.toContain(`${AUTH_ACTION_IDS.mode}_llmux`);
     // Refresh (read-only fetch) stays available.
     expect(text).toContain(AUTH_ACTION_IDS.refresh);
     // Settings line (base URL) is admin-only.
@@ -95,7 +92,7 @@ describe('auth card builder (#llmux runtime switch)', () => {
 
   it('readonly llmux card: account identity IS visible (names + current slot) to non-admins', () => {
     const blocks = buildAuthCardBlocks({
-      runtime: RUNTIME_LLMUX,
+      settings: SETTINGS,
       llmuxStatus: STATUS,
       viewerMode: 'readonly',
       nowMs: NOW,
@@ -118,7 +115,7 @@ describe('auth card builder (#llmux runtime switch)', () => {
 
   it('unreachable llmux renders the error banner instead of accounts', () => {
     const blocks = buildAuthCardBlocks({
-      runtime: RUNTIME_LLMUX,
+      settings: SETTINGS,
       llmuxStatus: null,
       llmuxError: 'llmux unreachable at http://localhost:3456 (ECONNREFUSED)',
       viewerMode: 'admin',
@@ -127,15 +124,6 @@ describe('auth card builder (#llmux runtime switch)', () => {
     const text = allText(blocks);
     expect(text).toContain('llmux unreachable');
     expect(text).not.toContain('slot(s)');
-  });
-
-  it('ccp mode header labels cct as legacy and exposes mode buttons for admin only', () => {
-    const runtime: AuthRuntimeState = { ...RUNTIME_LLMUX, mode: 'ccp' };
-    const admin = allText(buildAuthModeHeaderBlocks(runtime, 'admin'));
-    expect(admin).toContain('cct (legacy)');
-    expect(admin).toContain(`${AUTH_ACTION_IDS.mode}_llmux`);
-    const readonly = allText(buildAuthModeHeaderBlocks(runtime, 'readonly'));
-    expect(readonly).not.toContain(`${AUTH_ACTION_IDS.mode}_llmux`);
   });
 });
 
@@ -185,7 +173,7 @@ describe('auth card — scoped weekly usage windows (fable)', () => {
       ],
     };
     const text = allText(
-      buildAuthCardBlocks({ runtime: RUNTIME_LLMUX, llmuxStatus: status, viewerMode: 'admin', nowMs: NOW }),
+      buildAuthCardBlocks({ settings: SETTINGS, llmuxStatus: status, viewerMode: 'admin', nowMs: NOW }),
     );
     expect(text).toContain('7d-fable');
     // 0.42 ratio renders as 42%.
@@ -205,7 +193,7 @@ describe('auth card — scoped weekly usage windows (fable)', () => {
       ],
     };
     const text = allText(
-      buildAuthCardBlocks({ runtime: RUNTIME_LLMUX, llmuxStatus: status, viewerMode: 'admin', nowMs: NOW }),
+      buildAuthCardBlocks({ settings: SETTINGS, llmuxStatus: status, viewerMode: 'admin', nowMs: NOW }),
     );
     expect(text).toContain('7d-fable');
     expect(text).toContain('7d-vision');
@@ -213,7 +201,7 @@ describe('auth card — scoped weekly usage windows (fable)', () => {
 
   it('card without scoped data renders exactly as before (no scoped rows)', () => {
     const text = allText(
-      buildAuthCardBlocks({ runtime: RUNTIME_LLMUX, llmuxStatus: STATUS, viewerMode: 'admin', nowMs: NOW }),
+      buildAuthCardBlocks({ settings: SETTINGS, llmuxStatus: STATUS, viewerMode: 'admin', nowMs: NOW }),
     );
     expect(text).not.toContain('7d-fable');
   });

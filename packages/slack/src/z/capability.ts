@@ -14,7 +14,6 @@ export const SLASH_FORBIDDEN: ReadonlySet<string> = new Set<string>([
   'close',
   'renew',
   'context',
-  'restore',
   'link',
   'compact',
   'goal',

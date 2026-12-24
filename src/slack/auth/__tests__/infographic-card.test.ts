@@ -9,13 +9,10 @@ import type { CommandContext } from '../../commands/types';
 
 vi.mock('../../../admin-utils', () => ({ isAdminUser: (id: string) => id === 'U_ADMIN' }));
 vi.mock('../../../auth/auth-runtime', () => ({
-  getAuthRuntimeSnapshot: () => ({ mode: 'llmux', llmux: { baseUrl: 'http://localhost:3456', apiKey: 'test-secret' } }),
-  getAuthMode: () => 'llmux',
-  setAuthMode: vi.fn(),
+  getLlmuxSettings: () => ({ baseUrl: 'http://localhost:3456', apiKey: 'test-secret' }),
   setLlmuxSettings: vi.fn(),
 }));
 vi.mock('../../../auth/llmux-tenant-keys', () => ({ describeTenantKey: vi.fn(), ensureTenantKey: vi.fn() }));
-vi.mock('../../z/topics/cct-topic', () => ({ renderCctCard: vi.fn() }));
 vi.mock('../../../auth/llmux-client', () => ({
   fetchLlmuxStatus: vi.fn(async () => ({
     current: 'claude:ai1@x',
@@ -85,7 +82,7 @@ beforeEach(() => {
 describe('renderAuthCard with an image uploader', () => {
   it('leads with the summary picture and keeps the text card as the fallback', async () => {
     const upload = vi.fn(async () => 'F_SUMMARY');
-    const card = (await renderAuthCard({ userId: 'U_PLAIN', issuedAt: Date.now(), uploadImage: upload })) as Card;
+    const card = (await renderAuthCard({ userId: 'U_PLAIN', uploadImage: upload })) as Card;
     expect(upload).toHaveBeenCalledWith(Buffer.from('summary-png'), expect.stringMatching(/\.png$/));
     const image = imageOf(card.blocks);
     expect(image?.slack_file.id).toBe('F_SUMMARY');
@@ -103,7 +100,7 @@ describe('renderAuthCard with an image uploader', () => {
   it('renders the text card alone when the picture fails', async () => {
     vi.mocked(renderAuthSummaryPng).mockRejectedValueOnce(new Error('font missing'));
     const upload = vi.fn(async () => 'F_SUMMARY');
-    const card = (await renderAuthCard({ userId: 'U_PLAIN', issuedAt: Date.now(), uploadImage: upload })) as Card;
+    const card = (await renderAuthCard({ userId: 'U_PLAIN', uploadImage: upload })) as Card;
     expect(upload).not.toHaveBeenCalled();
     expect(imageOf(card.blocks)).toBeUndefined();
     expect(card.fallbackBlocks).toBeUndefined();
@@ -113,7 +110,6 @@ describe('renderAuthCard with an image uploader', () => {
   it('keeps account controls on the admin card, without the text summary lines', async () => {
     const card = (await renderAuthCard({
       userId: 'U_ADMIN',
-      issuedAt: Date.now(),
       viewerMode: 'admin',
       uploadImage: async () => 'F_SUMMARY',
     })) as Card;

@@ -4,8 +4,8 @@ import { invalidateChannelCache } from '../../channel-description-cache';
 import { getAllChannels, scanChannels } from '../../channel-registry';
 import { ENV_FILE } from '../../env-paths';
 import { redactAnthropicSecrets } from '../../logger';
-import { getTokenManager } from '../../token-manager';
 import { userSettingsStore } from '../../user-settings-store';
+import { ACCOUNTS_IN_LLMUX_LINE } from '../auth/builder';
 import { CommandParser } from '../command-parser';
 import { closeNewUserRequest, type NewUserSlackApi } from '../new-user-decision';
 import type { CommandContext, CommandHandler, CommandResult } from './types';
@@ -34,36 +34,6 @@ function maskSecret(value: string): string {
 function redactForReply(value: string): string {
   const out = redactAnthropicSecrets(value);
   return typeof out === 'string' ? out : value;
-}
-
-/**
- * Parse `CLAUDE_CODE_OAUTH_TOKEN_LIST`-style payloads: `name:value,name2:value2`.
- * Accepts both `name:value` (preferred) and `name=value` (legacy).
- */
-interface ParsedSlotEntry {
-  readonly name: string;
-  readonly value: string;
-}
-function parseTokenListEntries(raw: string): ParsedSlotEntry[] {
-  const entries = raw
-    .split(',')
-    .map((t) => t.trim())
-    .filter((t) => t.length > 0);
-  const out: ParsedSlotEntry[] = [];
-  entries.forEach((entry, i) => {
-    const ci = entry.indexOf(':');
-    const ei = entry.indexOf('=');
-    let sep: number;
-    if (ci === -1) sep = ei;
-    else if (ei === -1) sep = ci;
-    else sep = Math.min(ci, ei);
-    if (sep > 0) {
-      out.push({ name: entry.slice(0, sep), value: entry.slice(sep + 1) });
-    } else {
-      out.push({ name: `cct${i + 1}`, value: entry });
-    }
-  });
-  return out;
 }
 
 /**
@@ -149,11 +119,7 @@ export class AdminHandler implements CommandHandler {
       '• `admin plugins update` — Force re-download all plugins',
       '• `admin plugins add|remove|rollback <ref>` — Manage plugins',
       '',
-      '*Token pool:*',
-      '• `admin cct` — OAuth token pool admin card',
-      '• `admin cct set <name>` / `admin cct next` / `admin cct auto [dry]` — Rotate tokens',
-      '',
-      '_Legacy bare forms (`accept`, `users`, `config`, `show prompt`, `sandbox`, `plugins`, `cct`) still work as aliases._',
+      '_Legacy bare forms (`accept`, `users`, `config`, `show prompt`, `sandbox`, `plugins`) still work as aliases._',
     ];
     await ctx.say({ text: lines.join('\n'), thread_ts: ctx.threadTs });
     return { handled: true };
@@ -331,12 +297,10 @@ export class AdminHandler implements CommandHandler {
       return { handled: true };
     }
 
-    // CLAUDE_CODE_OAUTH_TOKEN_LIST is no longer stored in .env. The CctStore
-    // is the SSOT for CCT slots, so we rewire the admin `config` setter to
-    // route through TokenManager.addSlot() for each parsed entry, skipping
-    // names already present in the registry.
-    if (key === 'CLAUDE_CODE_OAUTH_TOKEN_LIST') {
-      return this.handleTokenListConfig(ctx, value);
+    // A Claude login in .env would be read by nothing: llmux holds the accounts.
+    if (key.startsWith('CLAUDE_CODE_OAUTH_TOKEN')) {
+      await ctx.say({ text: ACCOUNTS_IN_LLMUX_LINE, thread_ts: ctx.threadTs });
+      return { handled: true };
     }
 
     // Step 3: Update process.env
@@ -377,57 +341,6 @@ export class AdminHandler implements CommandHandler {
       });
     }
 
-    return { handled: true };
-  }
-
-  private async handleTokenListConfig(ctx: CommandContext, value: string): Promise<CommandResult> {
-    const parsed = parseTokenListEntries(value);
-    if (parsed.length === 0) {
-      await ctx.say({
-        text: '⚠️ No token entries parsed. Expected: `name1:value1,name2:value2`',
-        thread_ts: ctx.threadTs,
-      });
-      return { handled: true };
-    }
-
-    const tm = getTokenManager();
-    const existingNames = new Set(tm.listTokens().map((s) => s.name));
-    const added: string[] = [];
-    const skipped: string[] = [];
-    const failed: Array<{ name: string; reason: string }> = [];
-
-    for (const entry of parsed) {
-      if (existingNames.has(entry.name)) {
-        skipped.push(entry.name);
-        continue;
-      }
-      try {
-        await tm.addSlot({ name: entry.name, kind: 'setup_token', value: entry.value });
-        added.push(entry.name);
-        existingNames.add(entry.name);
-      } catch (err) {
-        const reason = err instanceof Error ? err.message : String(err);
-        // Treat the CAS name-uniqueness collision the same as a pre-check
-        // skip — another caller landed the name between our `existingNames`
-        // snapshot and our `addSlot` attempt.
-        if (reason.startsWith('NAME_IN_USE:')) {
-          skipped.push(entry.name);
-          continue;
-        }
-        failed.push({ name: entry.name, reason });
-      }
-    }
-
-    const lines: string[] = [];
-    if (added.length > 0) lines.push(`✅ Added ${added.length} slot(s): ${added.join(', ')}`);
-    if (skipped.length > 0) lines.push(`↩️ Skipped existing: ${skipped.join(', ')}`);
-    if (failed.length > 0) {
-      const rendered = failed.map((f) => `${f.name} (${f.reason})`).join(', ');
-      lines.push(`❌ Failed: ${rendered}`);
-    }
-    if (lines.length === 0) lines.push('No changes.');
-
-    await ctx.say({ text: redactForReply(lines.join('\n')), thread_ts: ctx.threadTs });
     return { handled: true };
   }
 }

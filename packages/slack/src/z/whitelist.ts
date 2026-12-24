@@ -20,8 +20,9 @@ import { stripZPrefix } from './strip-z-prefix';
  *    `thinking_summary`.
  *
  * Note: topics in the list (persona, model, verbosity, effort, theme, cwd,
- * email, memory, notify, sandbox, cct, auth, bypass) configure user/session
- * settings and do NOT execute prompts. `persona`/`model`/etc. are explicit
+ * email, memory, notify, sandbox, auth, bypass) configure user/session
+ * settings and do NOT execute prompts (`cct` is retired: it only answers that
+ * llmux manages the accounts). `persona`/`model`/etc. are explicit
  * settings topics surfaced to end users through the docs — keeping them
  * accessible from DM for non-admins is intentional and matches the SSOT:
  * "어드민이 아니면 프롬프트는 안받고 그냥 일반 커맨드만 받음 — 설정 처리나

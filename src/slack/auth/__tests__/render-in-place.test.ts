@@ -10,8 +10,8 @@
  *   - unknown surface refuses to stack a fresh ephemeral
  */
 
+import { classifyRenderInPlaceSurface, renderInPlace } from '@soma/slack/render-in-place';
 import { describe, expect, it, vi } from 'vitest';
-import { classifyRenderInPlaceSurface, renderInPlace } from '../render-in-place';
 
 function makeClient(updateImpl?: (args: any) => Promise<unknown>) {
   return {

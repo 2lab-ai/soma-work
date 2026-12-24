@@ -11,7 +11,6 @@
  */
 
 import type { WebClient } from '@slack/web-api';
-import { getAuthMode } from '../../auth/auth-runtime';
 import { fetchLlmuxStatus, type LlmuxStatus } from '../../auth/llmux-client';
 import { getLlmuxAccountTiers } from '../../config';
 import { buildCapacityView } from '../../conversation/capacity-view';
@@ -99,10 +98,6 @@ export async function postAuthAccountReport(args: {
       : client.chat.postMessage({ channel: target.channel, ...thread, text, blocks: blocks as never });
 
   try {
-    if (getAuthMode() !== 'llmux') {
-      await send([], '📋 계정별 리포트는 llmux 모드에서만 제공됩니다.');
-      return;
-    }
     let status: LlmuxStatus;
     try {
       status = await fetchLlmuxStatus();

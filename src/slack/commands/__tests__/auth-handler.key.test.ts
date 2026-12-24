@@ -2,10 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthHandler } from '../auth-handler';
 import type { CommandContext } from '../types';
 
-// ── auth runtime: llmux mode by default; individual tests flip it ────────────
-const getAuthMode = vi.fn(() => 'llmux');
 vi.mock('../../../auth/auth-runtime', () => ({
-  getAuthMode: () => getAuthMode(),
   getLlmuxAdminKey: () => 'admin-key',
   getLlmuxSettings: () => ({ baseUrl: 'http://localhost:3456', apiKey: 'shared' }),
 }));
@@ -63,7 +60,6 @@ const ME = {
 
 // auth card render is irrelevant here but the module imports it
 vi.mock('../../z/topics/auth-topic', () => ({
-  applyAuthMode: vi.fn(),
   renderAuthCard: vi.fn(async () => ({ text: 'card', blocks: [] })),
 }));
 
@@ -101,7 +97,6 @@ function makeDeps() {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  getAuthMode.mockReturnValue('llmux');
   ensureTenantKey.mockResolvedValue({ secret: 'lmk-secret-1', baseUrl: 'http://localhost:3456' });
   rotateTenantKey.mockResolvedValue({ ok: true, lease: { secret: 'lmk-rotated-2', baseUrl: 'http://localhost:3456' } });
   advertisedLlmuxBaseUrl.mockResolvedValue('http://10.0.0.5:3456');
@@ -155,18 +150,6 @@ describe('AuthHandler — `key` (personal llmux key DM)', () => {
 
     expect(deps.slackApi.postMessage).toHaveBeenCalled();
     expect(ctx.saidTexts).toHaveLength(0);
-  });
-
-  it('reports a clear error when not in llmux mode (no DM attempt)', async () => {
-    getAuthMode.mockReturnValue('ccp');
-    const deps = makeDeps();
-    const handler = new AuthHandler(deps);
-    const ctx = makeCtx();
-
-    await handler.execute(ctx);
-
-    expect(deps.slackApi.openDmChannel).not.toHaveBeenCalled();
-    expect(ctx.saidTexts.join('\n')).toMatch(/llmux/);
   });
 
   it('reports issuance failure without leaking anything (ensureTenantKey → null)', async () => {
@@ -380,17 +363,6 @@ describe('AuthHandler — `key rotate` (revoke the old key, DM a new one)', () =
 
     expect(deps.slackApi.postMessage).not.toHaveBeenCalled();
     expect(ctx.saidTexts.join('\n')).toMatch(/실패/);
-  });
-
-  it('refuses outside llmux mode without touching llmux', async () => {
-    getAuthMode.mockReturnValue('ccp');
-    const deps = makeDeps();
-    const ctx = makeCtx({ text: 'key rotate' });
-
-    await new AuthHandler(deps).execute(ctx);
-
-    expect(rotateTenantKey).not.toHaveBeenCalled();
-    expect(ctx.saidTexts.join('\n')).toMatch(/llmux/);
   });
 
   it('a failed DM after a successful rotation says the old key is gone and `key` fetches the new one — never the secret', async () => {

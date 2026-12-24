@@ -99,10 +99,9 @@ export const DEFAULT_HELP_CATEGORIES: HelpCategory[] = [
   },
   {
     title: '*🧠 Memory & Tools*',
-    description: '기억, CCT 토큰, MCP, 스킬, 플러그인',
+    description: '기억, llmux, MCP, 스킬, 플러그인',
     topics: [
       { id: 'memory', label: 'memory' },
-      { id: 'cct', label: 'cct' },
       { id: 'auth', label: 'auth' },
       { id: 'mcp', label: 'mcp' },
       { id: 'skill', label: 'skill' },

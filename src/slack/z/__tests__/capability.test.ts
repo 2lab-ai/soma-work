@@ -7,7 +7,6 @@ describe('SLASH_FORBIDDEN set', () => {
     expect(SLASH_FORBIDDEN.has('close')).toBe(true);
     expect(SLASH_FORBIDDEN.has('renew')).toBe(true);
     expect(SLASH_FORBIDDEN.has('context')).toBe(true);
-    expect(SLASH_FORBIDDEN.has('restore')).toBe(true);
     expect(SLASH_FORBIDDEN.has('link')).toBe(true);
     expect(SLASH_FORBIDDEN.has('compact')).toBe(true);
     expect(SLASH_FORBIDDEN.has('session:set:model')).toBe(true);
@@ -30,7 +29,6 @@ describe('isSlashForbidden — table-driven', () => {
     { args: ['close'], expected: true },
     { args: ['renew'], expected: true },
     { args: ['context'], expected: true },
-    { args: ['restore'], expected: true },
     { args: ['link'], expected: true },
     { args: ['compact'], expected: true },
     { args: ['session', 'set', 'model'], expected: true },

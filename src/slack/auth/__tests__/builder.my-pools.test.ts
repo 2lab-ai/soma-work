@@ -11,7 +11,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { registerDisplayCatalog, translateText } from '@soma/common/i18n';
 import { describe, expect, it } from 'vitest';
-import type { AuthRuntimeState } from '../../../auth/auth-runtime';
+import type { LlmuxSettings } from '../../../auth/auth-runtime';
 import type { LlmuxMe, LlmuxStatus } from '../../../auth/llmux-client';
 import { buildAuthCardBlocks, buildMyPoolsBlocks, type MyPoolsView, myPoolsDmText } from '../builder';
 
@@ -19,10 +19,7 @@ const CATALOG = join(__dirname, '..', '..', '..', '..', 'packages', 'common', 's
 registerDisplayCatalog('en', JSON.parse(readFileSync(join(CATALOG, 'en-text.json'), 'utf8')));
 const HANGUL = /[ㄱ-ㆎ가-힣]/;
 
-const RUNTIME: AuthRuntimeState = {
-  mode: 'llmux',
-  llmux: { baseUrl: 'http://localhost:3456', apiKey: 'proxy-key-xyz1' },
-};
+const SETTINGS: LlmuxSettings = { baseUrl: 'http://localhost:3456', apiKey: 'proxy-key-xyz1' };
 
 const NOW_MS = 1_900_000_000_000;
 const NOW = NOW_MS / 1000;
@@ -100,7 +97,7 @@ const ME: LlmuxMe = {
 
 function card(myPools: MyPoolsView | undefined, viewerMode: 'admin' | 'readonly' = 'readonly') {
   return buildAuthCardBlocks({
-    runtime: RUNTIME,
+    settings: SETTINGS,
     llmuxStatus: STATUS,
     viewerMode,
     nowMs: NOW_MS,
@@ -231,7 +228,6 @@ describe('auth card — 내 구독 풀 (T5)', () => {
   });
 
   it.each([
-    ['not-llmux', 'llmux 모드가 아니어서 내 구독 풀을 표시하지 않습니다.'],
     ['no-key', '아직 llmux 키가 없습니다 — 첫 작업 때 발급됩니다.'],
     ['dm-only', '내 구독 풀은 봇과의 DM에서 `auth`로 볼 수 있습니다.'],
     ['unsupported', '이 llmux는 풀 보기를 지원하지 않습니다.'],
@@ -271,7 +267,7 @@ describe('auth card — 내 구독 풀 (T5)', () => {
         { kind: 'ok', me: { ...ME, last_served: { at: NOW - 30, group: 'claude', pool_label: 'Z', member: null } } },
         NOW_MS,
       ),
-      ...(['not-llmux', 'no-key', 'unsupported', 'rejected', 'error', 'dm-only'] as const).map((kind) =>
+      ...(['no-key', 'unsupported', 'rejected', 'error', 'dm-only'] as const).map((kind) =>
         myPoolsDmText({ kind }, NOW_MS),
       ),
     ];

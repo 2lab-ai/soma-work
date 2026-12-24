@@ -1,9 +1,8 @@
 /**
- * `auth` Block Kit card builder (#llmux runtime switch).
+ * `auth` Block Kit card builder — the bot's llmux connection.
  *
- * Layout (llmux mode):
- *   ┌ 🔐 Auth — header + current mode
- *   ├ actions: [llmux] [cct (legacy)] mode buttons        (admin only)
+ * Layout:
+ *   ┌ 🔐 Auth — header
  *   ├ context: llmux server line (version · uptime · port, or ❌ unreachable)
  *   ├ context: settings line (base URL · masked key) + ⚙️ Edit  (admin only)
  *   ├ image: summary infographic (when the caller uploaded one — see
@@ -17,22 +16,18 @@
  *   │   each subscription's state / remaining / reset / loan end, and the last
  *   │   request served for them — or one line saying why it is not shown
  *   └ navigation: [Refresh] [📋 계정별 리포트] [Previous/Next] [Admin mode/Overview]
- *       [Add account], settings and backend controls need explicit admin mode
- *
- * Layout (ccp/cct mode): header + mode buttons + hint; the caller appends
- * the existing CCT card blocks below (see `renderAuthCard` in
- * `src/slack/z/topics/auth-topic.ts`).
+ *       [Add account] and settings need explicit admin mode
  *
  * Non-admin ("readonly") rules:
  *   - account identity is fully visible — names and the `current:` account
- *     render the same for every viewer (the CCT card behaves the same, #803).
- *     Non-admins must be able to tell WHICH account is burning the quota.
- *   - no mutating buttons (mode switch / settings / switch / add / remove).
+ *     render the same for every viewer (#803). Non-admins must be able to
+ *     tell WHICH account is burning the quota.
+ *   - no mutating buttons (settings / switch / add / remove).
  *   - the settings line stays admin-only: base URL + API key are infra
  *     secrets, not account info.
  */
 
-import type { AuthRuntimeState } from '../../auth/auth-runtime';
+import type { LlmuxSettings } from '../../auth/auth-runtime';
 import type { LlmuxAccount, LlmuxMe, LlmuxMeMember, LlmuxMePool, LlmuxStatus } from '../../auth/llmux-client';
 import type { MyPoolsView } from '../../auth/user-tenant-key';
 import {
@@ -54,11 +49,15 @@ import { AUTH_ACTION_IDS, AUTH_BLOCK_IDS, AUTH_VIEW_IDS } from './views';
 
 export type AuthCardViewerMode = 'admin' | 'readonly';
 
+/** The whole answer to a command that managed the bot's own Claude logins (`cct`, `auth cct`, `restore`). */
+export const ACCOUNTS_IN_LLMUX_LINE =
+  'Claude 계정은 llmux가 관리합니다 — 계정 추가·전환은 llmux에서 하고, 봇의 llmux 연결은 `auth`로 봅니다.';
+
 export interface AuthCardInput {
-  runtime: AuthRuntimeState;
-  /** null when llmux is unreachable (or ccp mode where we skip the fetch). */
+  settings: LlmuxSettings;
+  /** null when llmux is unreachable. */
   llmuxStatus: LlmuxStatus | null;
-  /** Reachability error detail shown when `llmuxStatus` is null in llmux mode. */
+  /** Reachability error detail shown when `llmuxStatus` is null. */
   llmuxError?: string;
   viewerMode: AuthCardViewerMode;
   canManage?: boolean;
@@ -93,38 +92,6 @@ function formatUptime(uptimeSecs: number | undefined): string {
   const m = Math.floor((uptimeSecs % 3600) / 60);
   if (h >= 24) return `${Math.floor(h / 24)}d ${h % 24}h`;
   return h > 0 ? `${h}h ${m}m` : `${m}m`;
-}
-
-/** Header + mode-switch row shared by BOTH modes. */
-export function buildAuthModeHeaderBlocks(runtime: AuthRuntimeState, viewerMode: AuthCardViewerMode): ZBlock[] {
-  const modeLabel = runtime.mode === 'llmux' ? '🟢 llmux (proxy)' : '🔑 cct (legacy)';
-  const blocks: ZBlock[] = [
-    {
-      type: 'header',
-      text: { type: 'plain_text', text: '🔐 Auth', emoji: true },
-    },
-    {
-      type: 'section',
-      text: {
-        type: 'mrkdwn',
-        text: `*Mode:* ${modeLabel}\n_llmux is the default backend; cct is legacy (direct OAuth token pool)._`,
-      },
-    },
-  ];
-  if (viewerMode === 'admin') {
-    const buttonFor = (mode: 'llmux' | 'ccp', label: string): ZBlock => ({
-      type: 'button',
-      action_id: `${AUTH_ACTION_IDS.mode}_${mode}`,
-      text: { type: 'plain_text', text: label, emoji: true },
-      value: mode,
-      ...(runtime.mode === mode ? { style: 'primary' } : {}),
-    });
-    blocks.push({
-      type: 'actions',
-      elements: [buttonFor('llmux', 'llmux'), buttonFor('ccp', 'cct (legacy)')],
-    });
-  }
-  return blocks;
 }
 
 /** One llmux account section block (+ optional admin accessory). */
@@ -174,12 +141,12 @@ function boundedText(text: string): string {
   return text.length <= 2900 ? text : `${text.slice(0, 2800)}\n… 상세 정보가 길어 일부 생략되었습니다.`;
 }
 
-export function buildAuthNavigationBlocks(
+function buildAuthNavigationBlocks(
   viewerMode: AuthCardViewerMode,
   canManage: boolean,
   page = 0,
   pageCount = 1,
-  /** Offer [📋 계정별 리포트] (llmux pool cards only). */
+  /** Offer [📋 계정별 리포트] (only with a pool to report on). */
   report = false,
 ): ZBlock[] {
   const button = (id: string, label: string, mode: AuthCardViewerMode, targetPage: number): ZBlock => ({
@@ -203,16 +170,14 @@ export function buildAuthNavigationBlocks(
   return [{ type: 'actions', elements }];
 }
 
-/** Full auth card body for llmux mode (header included). */
+/** Full auth card body (header included). */
 export function buildAuthCardBlocks(input: AuthCardInput): ZBlock[] {
-  const { runtime, llmuxStatus, llmuxError, viewerMode, nowMs, summaryImage } = input;
+  const { settings, llmuxStatus, llmuxError, viewerMode, nowMs, summaryImage } = input;
   // The overview picture stands for the account list: nothing to page through.
   const pictureOverview = !!summaryImage && viewerMode !== 'admin';
   const pageCount = pictureOverview ? 1 : Math.max(1, Math.ceil((llmuxStatus?.accounts.length ?? 0) / PAGE_SIZE));
   const page = Math.max(0, Math.min(pageCount - 1, Number.isFinite(input.page) ? Math.floor(input.page ?? 0) : 0));
-  const blocks = buildAuthModeHeaderBlocks(runtime, viewerMode);
-
-  if (runtime.mode !== 'llmux') return blocks;
+  const blocks: ZBlock[] = [{ type: 'header', text: { type: 'plain_text', text: '🔐 Auth', emoji: true } }];
 
   // ── llmux server line ────────────────────────────────────────────
   if (llmuxStatus) {
@@ -241,7 +206,7 @@ export function buildAuthCardBlocks(input: AuthCardInput): ZBlock[] {
       type: 'section',
       text: {
         type: 'mrkdwn',
-        text: `*Settings* — \`ANTHROPIC_BASE_URL\`: \`${runtime.llmux.baseUrl}\` · \`ANTHROPIC_API_KEY\`: \`${maskSecret(runtime.llmux.apiKey)}\``,
+        text: `*Settings* — \`ANTHROPIC_BASE_URL\`: \`${settings.baseUrl}\` · \`ANTHROPIC_API_KEY\`: \`${maskSecret(settings.apiKey)}\``,
       },
       accessory: {
         type: 'button',
@@ -370,7 +335,6 @@ const MEMBER_STATE: Record<string, string> = {
 /** Why there is no pool view — the one plain line shown instead. */
 const MY_POOLS_REASON: Record<Exclude<MyPoolsView['kind'], 'ok'>, string> = {
   'dm-only': '내 구독 풀은 봇과의 DM에서 `auth`로 볼 수 있습니다.',
-  'not-llmux': 'llmux 모드가 아니어서 내 구독 풀을 표시하지 않습니다.',
   'no-key': '아직 llmux 키가 없습니다 — 첫 작업 때 발급됩니다.',
   unsupported: '이 llmux는 풀 보기를 지원하지 않습니다.',
   rejected: 'llmux가 내 키를 받지 않아(폐기·정지·교체) 구독 풀을 표시하지 않습니다.',
@@ -527,7 +491,7 @@ export function buildAccountReportTextBlocks(llmuxStatus: LlmuxStatus, nowMs: nu
  * originating card surface (`{channel, ts}` JSON) so the submit handler can
  * re-render the card in place.
  */
-export function buildLlmuxSettingsModal(runtime: AuthRuntimeState, privateMetadata: string): Record<string, unknown> {
+export function buildLlmuxSettingsModal(settings: LlmuxSettings, privateMetadata: string): Record<string, unknown> {
   return {
     type: 'modal',
     callback_id: AUTH_VIEW_IDS.settings,
@@ -543,7 +507,7 @@ export function buildLlmuxSettingsModal(runtime: AuthRuntimeState, privateMetada
         element: {
           type: 'plain_text_input',
           action_id: 'value',
-          initial_value: runtime.llmux.baseUrl,
+          initial_value: settings.baseUrl,
           placeholder: { type: 'plain_text', text: 'http://localhost:3456' },
         },
       },
@@ -555,7 +519,7 @@ export function buildLlmuxSettingsModal(runtime: AuthRuntimeState, privateMetada
         element: {
           type: 'plain_text_input',
           action_id: 'value',
-          placeholder: { type: 'plain_text', text: `unchanged (${maskSecret(runtime.llmux.apiKey)})` },
+          placeholder: { type: 'plain_text', text: `unchanged (${maskSecret(settings.apiKey)})` },
         },
         hint: {
           type: 'plain_text',

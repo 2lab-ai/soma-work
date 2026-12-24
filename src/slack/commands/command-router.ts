@@ -11,7 +11,6 @@ import { AuthHandler } from './auth-handler';
 import { AutoCompactHandler } from './autocompact-handler';
 import { AutoskillHandler } from './autoskill-handler';
 import { BypassHandler } from './bypass-handler';
-import { CctHandler } from './cct-handler';
 import { CloseHandler } from './close-handler';
 import { CompactHandler } from './compact-handler';
 import { CompactThresholdHandler } from './compact-threshold-handler';
@@ -42,7 +41,6 @@ import { QueueHandler } from './queue-handler';
 import { RateHandler } from './rate-handler';
 import { RenewHandler } from './renew-handler';
 import { ReportHandler } from './report-handler';
-import { RestoreHandler } from './restore-handler';
 import { RollbackHandler } from './rollback-handler';
 import { SandboxHandler } from './sandbox-handler';
 import { SessionCommandHandler } from './session-command-handler';
@@ -66,7 +64,6 @@ setCommandRouterProviders({
     // bare forms) and the `admin <command>` namespace delegation (#1076).
     const promptHandler = new PromptHandler(deps as any);
     const instructionsHandler = new InstructionsHandler(deps as any);
-    const cctHandler = new CctHandler();
     const pluginsHandler = new PluginsHandler(deps as any);
     const sandboxHandler = new SandboxHandler();
     const adminHandler = new AdminHandler(deps as any, [
@@ -74,7 +71,6 @@ setCommandRouterProviders({
       instructionsHandler,
       sandboxHandler,
       pluginsHandler,
-      cctHandler,
     ]);
 
     return {
@@ -89,9 +85,8 @@ setCommandRouterProviders({
         adminHandler,
         promptHandler,
         instructionsHandler,
-        cctHandler,
-        // Auth backend (#llmux runtime switch). Non-admin `auth` renders the
-        // readonly card; mutating arms are admin-gated inside the handler.
+        // llmux card. Non-admin `auth` renders the readonly card; mutating arms
+        // are admin-gated inside the handler.
         // slackApi + userSettingsStore power the `key` personal-key DM path.
         new AuthHandler(deps as any),
         new CwdHandler(deps as any),
@@ -156,7 +151,6 @@ setCommandRouterProviders({
         // E4 ④a-2 — `epictasks on|off`: may this user make epic tasks (per user, off by default).
         new EpicTasksHandler(),
         new WebhookHandler(),
-        new RestoreHandler(),
         newHandler,
         new OnboardingHandler(deps as any),
         new ContextHandler(deps as any),

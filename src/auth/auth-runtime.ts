@@ -52,6 +52,8 @@ export interface AuthRuntimeState {
   };
 }
 
+export type LlmuxSettings = AuthRuntimeState['llmux'];
+
 /** On-disk shape — every field optional so partial/older files still load. */
 interface PersistedAuthRuntime {
   mode?: string;

@@ -128,7 +128,6 @@ describe('ActionHandlers', () => {
         [
           'auth',
           'bypass',
-          'cct',
           'cwd',
           'email',
           'epictasks',

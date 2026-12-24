@@ -235,28 +235,6 @@ describe('CommandParser', () => {
     });
   });
 
-  describe('isRestoreCommand', () => {
-    it('should match "restore"', () => {
-      expect(CommandParser.isRestoreCommand('restore')).toBe(true);
-    });
-
-    it('should match "/restore"', () => {
-      expect(CommandParser.isRestoreCommand('/restore')).toBe(true);
-    });
-
-    it('should NOT match legacy alias "credentials" (#506)', () => {
-      expect(CommandParser.isRestoreCommand('credentials')).toBe(false);
-    });
-
-    it('should NOT match legacy alias "credential" (#506)', () => {
-      expect(CommandParser.isRestoreCommand('credential')).toBe(false);
-    });
-
-    it('should NOT match legacy alias "credentials status" (#506)', () => {
-      expect(CommandParser.isRestoreCommand('credentials status')).toBe(false);
-    });
-  });
-
   describe('isHelpCommand', () => {
     it('should match "help"', () => {
       expect(CommandParser.isHelpCommand('help')).toBe(true);
@@ -531,7 +509,6 @@ describe('CommandParser', () => {
       expect(help).toContain('Permissions');
       expect(help).toContain('Persona');
       expect(help).toContain('Model');
-      expect(help).toContain('Credentials');
       expect(help).toContain('Help');
     });
 
@@ -1440,79 +1417,50 @@ describe('CommandParser', () => {
     });
   });
 
-  // Wave 5 (#569): usage subcommand + forbidden add/rm pass-through.
-  describe('parseCctCommand — Wave 5 grammar', () => {
-    it('parses "cct usage" with no name as usage with undefined target', () => {
-      expect(CommandParser.parseCctCommand('cct usage')).toEqual({ action: 'usage' });
-      expect(CommandParser.parseCctCommand('/cct usage')).toEqual({ action: 'usage' });
+  // The commands that managed the bot's own Claude logins: one answer, by the exact words they took.
+  describe('retired login commands', () => {
+    it.each([
+      'cct',
+      '/cct',
+      'cct next',
+      'cct set cct2',
+      'cct usage',
+      'cct usage team-shared',
+      'cct add foo sk-ant-oat01-xyz',
+      'cct rm foo',
+      'cct remove foo',
+      'cct auto',
+      'cct auto dry',
+      'admin cct',
+      'admin cct next',
+      'auth cct',
+      'auth ccp',
+      'auth llmux',
+      'set auth cct',
+      'restore',
+      '/restore',
+      'restore status',
+    ])('"%s" is answered as retired', (text) => {
+      expect(CommandParser.isAuthCommand(text)).toBe(true);
+      expect(CommandParser.parseAuthCommand(text)).toEqual({ action: 'retired' });
+      expect(CommandParser.isAdminCommand(text)).toBe(false);
     });
 
-    it('parses "cct usage <name>" as usage with target', () => {
-      expect(CommandParser.parseCctCommand('cct usage foo')).toEqual({ action: 'usage', target: 'foo' });
-      expect(CommandParser.parseCctCommand('/cct usage team-shared')).toEqual({
-        action: 'usage',
-        target: 'team-shared',
-      });
+    it.each([
+      'cct 카드가 뭐야',
+      'cct auto force',
+      'restore the backup',
+      'auth login',
+      'credentials',
+    ])('prose or an unknown form stays chat: "%s"', (text) => {
+      expect(CommandParser.isAuthCommand(text)).toBe(false);
     });
 
-    it('recognises "cct usage" via isCctCommand', () => {
-      expect(CommandParser.isCctCommand('cct usage')).toBe(true);
-      expect(CommandParser.isCctCommand('cct usage foo')).toBe(true);
-    });
-
-    it('parses "cct add …" as add-forbidden (handler returns "use card" error)', () => {
-      expect(CommandParser.parseCctCommand('cct add')).toEqual({ action: 'add-forbidden' });
-      expect(CommandParser.parseCctCommand('cct add foo sk-ant-oat01-xyz')).toEqual({ action: 'add-forbidden' });
-      expect(CommandParser.parseCctCommand('/cct add some-slot')).toEqual({ action: 'add-forbidden' });
-    });
-
-    it('parses "cct rm …" and "cct remove …" as rm-forbidden', () => {
-      expect(CommandParser.parseCctCommand('cct rm foo')).toEqual({ action: 'rm-forbidden' });
-      expect(CommandParser.parseCctCommand('cct remove foo')).toEqual({ action: 'rm-forbidden' });
-      expect(CommandParser.parseCctCommand('/cct rm team-shared')).toEqual({ action: 'rm-forbidden' });
-    });
-
-    it('recognises "cct add …" and "cct rm …" via isCctCommand', () => {
-      expect(CommandParser.isCctCommand('cct add foo')).toBe(true);
-      expect(CommandParser.isCctCommand('cct rm foo')).toBe(true);
-      expect(CommandParser.isCctCommand('cct remove foo')).toBe(true);
-    });
-
-    it('preserves existing cct / cct set / cct next parse shapes', () => {
-      expect(CommandParser.parseCctCommand('cct')).toEqual({ action: 'status' });
-      expect(CommandParser.parseCctCommand('cct set cct2')).toEqual({ action: 'set', target: 'cct2' });
-      expect(CommandParser.parseCctCommand('cct next')).toEqual({ action: 'next' });
-    });
-
-    // ── #749: `cct auto` / `cct auto dry` admin trigger ──────────────
-    it('parses "cct auto" as live rotation evaluator (dry=false)', () => {
-      expect(CommandParser.parseCctCommand('cct auto')).toEqual({ action: 'auto', dry: false });
-      expect(CommandParser.parseCctCommand('/cct auto')).toEqual({ action: 'auto', dry: false });
-    });
-
-    it('parses "cct auto dry" as eval-only (dry=true) — longest-match must fire BEFORE bare "cct auto"', () => {
-      expect(CommandParser.parseCctCommand('cct auto dry')).toEqual({ action: 'auto', dry: true });
-      expect(CommandParser.parseCctCommand('/cct auto dry')).toEqual({ action: 'auto', dry: true });
-    });
-
-    it('recognises "cct auto" and "cct auto dry" via isCctCommand', () => {
-      expect(CommandParser.isCctCommand('cct auto')).toBe(true);
-      expect(CommandParser.isCctCommand('cct auto dry')).toBe(true);
-      expect(CommandParser.isCctCommand('/cct auto')).toBe(true);
-      expect(CommandParser.isCctCommand('/cct auto dry')).toBe(true);
-    });
-
-    it('rejects unknown auto-suffix variants via isCctCommand', () => {
-      // No `cct auto force` — that's an explicitly out-of-scope future knob.
-      expect(CommandParser.isCctCommand('cct auto force')).toBe(false);
-      expect(CommandParser.isCctCommand('cct auto unknown')).toBe(false);
-      expect(CommandParser.isCctCommand('cct auto dry extra')).toBe(false);
-    });
-
-    it('help text mentions both `cct auto` and `cct auto dry`', () => {
+    it('the help no longer lists them', () => {
       const help = CommandParser.getHelpMessage();
-      expect(help).toContain('cct auto');
-      expect(help).toContain('cct auto dry');
+      expect(help).not.toContain('`cct');
+      expect(help).not.toContain('`restore`');
+      expect(help).toContain('`auth`');
     });
   });
 
@@ -1619,15 +1567,10 @@ describe('CommandParser', () => {
     });
   });
 
-  describe('auth command (#llmux runtime switch)', () => {
+  describe('auth command', () => {
     it('isAuthCommand matches the documented grammar', () => {
       expect(CommandParser.isAuthCommand('auth')).toBe(true);
       expect(CommandParser.isAuthCommand('/auth')).toBe(true);
-      expect(CommandParser.isAuthCommand('auth llmux')).toBe(true);
-      expect(CommandParser.isAuthCommand('auth cct')).toBe(true);
-      expect(CommandParser.isAuthCommand('auth ccp')).toBe(true);
-      expect(CommandParser.isAuthCommand('set auth llmux')).toBe(true);
-      expect(CommandParser.isAuthCommand('set auth cct')).toBe(true);
       expect(CommandParser.isAuthCommand('auth switch claude:me@example.com')).toBe(true);
       expect(CommandParser.isAuthCommand('auth bogus')).toBe(false);
       expect(CommandParser.isAuthCommand('auth switch')).toBe(false);
@@ -1635,12 +1578,8 @@ describe('CommandParser', () => {
       expect(CommandParser.isAuthCommand('oauth')).toBe(false);
     });
 
-    it('parseAuthCommand maps modes (cct alias -> ccp) and switch targets', () => {
+    it('parseAuthCommand maps the card and switch targets', () => {
       expect(CommandParser.parseAuthCommand('auth')).toEqual({ action: 'status' });
-      expect(CommandParser.parseAuthCommand('auth llmux')).toEqual({ action: 'set-mode', mode: 'llmux' });
-      expect(CommandParser.parseAuthCommand('auth cct')).toEqual({ action: 'set-mode', mode: 'ccp' });
-      expect(CommandParser.parseAuthCommand('auth ccp')).toEqual({ action: 'set-mode', mode: 'ccp' });
-      expect(CommandParser.parseAuthCommand('set auth llmux')).toEqual({ action: 'set-mode', mode: 'llmux' });
       expect(CommandParser.parseAuthCommand('auth switch api-1')).toEqual({ action: 'switch', target: 'api-1' });
     });
 
