@@ -36,12 +36,11 @@ vi.mock('../../../channel-registry', () => ({
   getAllChannels: vi.fn().mockReturnValue([]),
 }));
 
-const dispatchMock = vi.hoisted(() => ({ result: { workflow: 'default', title: 'Test' } as Record<string, unknown> }));
+const dispatchMock = vi.hoisted(() => ({ described: {} as Record<string, unknown> }));
 vi.mock('../../../dispatch-service', () => ({
   getDispatchService: vi.fn().mockReturnValue({
-    dispatch: vi.fn(async () => dispatchMock.result),
-    getModel: vi.fn().mockReturnValue('test-model'),
-    isReady: vi.fn().mockReturnValue(true),
+    classify: vi.fn(() => ({ workflow: 'default', title: 'Test' })),
+    describe: vi.fn(async () => dispatchMock.described),
   }),
 }));
 
@@ -128,7 +127,6 @@ beforeEach(() => {
       if (typeof text === 'string') {
         if (text.includes('작업 로그')) return { ts: 'dash-link-ts' };
         if (text.includes('대화 기록 보기')) return { ts: 'conv-link-ts' };
-        if (text.includes('_Dispatching...')) return { ts: 'dispatch-ts' };
       }
       return { ts: 'other-bot-ts' };
     }),
@@ -247,27 +245,41 @@ describe('the dispatcher’s work size reaches the caller (the epic switch reads
     createdSession.threadTs = ROOT_TS;
   });
   afterEach(() => {
-    dispatchMock.result = { workflow: 'default', title: 'Test' };
+    dispatchMock.described = {};
   });
 
-  it('a new session that ran the dispatch returns its size; none when the model gave none', async () => {
-    dispatchMock.result = { workflow: 'default', title: '오타', size: 'small' };
+  it('a new session behind the epic switch waits for its size; none when the model gave none', async () => {
+    dispatchMock.described = { title: '오타', size: 'small' };
     const small = await sessionInitializer.initialize(dashboardTaskEvent({ epicOverride: true }) as any, '/test/dir');
     expect(small.halted).toBeFalsy();
     expect(small.workSize).toBe('small');
 
-    dispatchMock.result = { workflow: 'default', title: '전부', size: 'large' };
+    dispatchMock.described = { title: '전부', size: 'large' };
     const large = await sessionInitializer.initialize(dashboardTaskEvent({ epicOverride: true }) as any, '/test/dir');
     expect(large.workSize).toBe('large');
 
-    dispatchMock.result = { workflow: 'default', title: 'Test' };
+    dispatchMock.described = {};
     const none = await sessionInitializer.initialize(dashboardTaskEvent({ epicOverride: true }) as any, '/test/dir');
     expect('workSize' in none).toBe(false);
   });
 
+  it('without the epic switch, and for an epic’s child, nothing waits for the model', async () => {
+    dispatchMock.described = new Promise(() => {}) as never;
+    const plain = await sessionInitializer.initialize(dashboardTaskEvent() as any, '/test/dir');
+    expect('workSize' in plain).toBe(false);
+    const child = await sessionInitializer.initialize(
+      dashboardTaskEvent({
+        epicOverride: true,
+        epicChild: { taskId: 't1', parentTaskId: 'p1', planNodeId: 'n1' },
+      }) as any,
+      '/test/dir',
+    );
+    expect('workSize' in child).toBe(false);
+  });
+
   it('no dispatch this call (the session is past it): no size', async () => {
     mockClaudeHandler.needsDispatch.mockReturnValue(false);
-    dispatchMock.result = { workflow: 'default', title: '오타', size: 'small' };
+    dispatchMock.described = { title: '오타', size: 'small' };
     const r = await sessionInitializer.initialize(dashboardTaskEvent() as any, '/test/dir');
     expect('workSize' in r).toBe(false);
   });
@@ -302,9 +314,9 @@ describe('dashboard task on a header root (botThreadRoot) — the Slack thread m
     expect(linkPosts).toEqual([]);
   });
 
-  it('clears the dispatch status from the thread, as the Slack migration does', async () => {
+  it('leaves no init clutter in the thread, as the Slack migration does', async () => {
     await sessionInitializer.initialize(dashboardTaskEvent({ botThreadRoot: true }) as any, '/test/dir');
-    expect(mockSlackApi.deleteMessage).toHaveBeenCalledWith('C123', 'dispatch-ts');
+    expect(mockSlackApi.postMessage).not.toHaveBeenCalled();
     expect(createdSession.sourceThreadCleanupTs ?? []).toEqual([]);
   });
 

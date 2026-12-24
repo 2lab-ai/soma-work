@@ -32,6 +32,43 @@ describe('ReactionManager', () => {
     });
   });
 
+  describe('clearTurnEndReaction', () => {
+    it.each(['white_check_mark', 'raised_hand'])('takes %s off when a new message comes', async (reaction) => {
+      manager.setOriginalMessage('session1', 'C123', '123.456');
+      await manager.updateReaction('session1', reaction);
+      await manager.clearTurnEndReaction('session1');
+      expect(mockSlackApi.removeReaction).toHaveBeenCalledWith('C123', '123.456', reaction);
+      expect(manager.getCurrentReaction('session1')).toBeUndefined();
+    });
+
+    it('leaves the reaction of a turn that runs, and a session without a message', async () => {
+      manager.setOriginalMessage('session1', 'C123', '123.456');
+      await manager.updateReaction('session1', 'gear');
+      await manager.clearTurnEndReaction('session1');
+      await manager.clearTurnEndReaction('unknown');
+      expect(mockSlackApi.removeReaction).not.toHaveBeenCalled();
+      expect(manager.getCurrentReaction('session1')).toBe('gear');
+    });
+
+    it('takes off the last turn’s reaction even when that one is still on its way', async () => {
+      let land: () => void = () => {};
+      mockSlackApi.addReaction.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            land = () => resolve(true);
+          }),
+      );
+      manager.setOriginalMessage('session1', 'C123', '123.456');
+      const last = manager.updateReaction('session1', 'white_check_mark');
+      const cleared = manager.clearTurnEndReaction('session1');
+      const next = manager.updateReaction('session1', 'thinking_face');
+      land();
+      await Promise.all([last, cleared, next]);
+      expect(mockSlackApi.removeReaction.mock.calls.map((c) => c[2])).toEqual(['white_check_mark']);
+      expect(manager.getCurrentReaction('session1')).toBe('thinking_face');
+    });
+  });
+
   describe('updateReaction', () => {
     it('should not update if no original message exists', async () => {
       await manager.updateReaction('unknown', 'thumbsup');

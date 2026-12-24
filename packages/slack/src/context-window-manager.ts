@@ -1,4 +1,5 @@
 import { Logger } from '@soma/common/logger';
+import { displayLaneOf, messageLane } from './ordered-slack-api';
 import type { SlackApiHelper } from './slack-api-helper';
 
 export interface SessionUsage {
@@ -136,6 +137,13 @@ export class ContextWindowManager {
       return;
     }
 
+    // One change at a time per message: what to take off depends on what the last change left there.
+    await displayLaneOf(this.slackApi).run(messageLane(state.channel, state.ts), 'context emoji', () =>
+      this.swapContextEmoji(sessionKey, state, percent),
+    );
+  }
+
+  private async swapContextEmoji(sessionKey: string, state: ContextState, percent: number): Promise<void> {
     const newEmoji = this.getEmojiForPercent(percent);
 
     // Skip if same emoji

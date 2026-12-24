@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { App } from '@slack/bolt';
+import { showAside } from '@soma/common/display-lane';
 import type { SafeguardHalt } from '@soma/common/safeguard';
 import {
   type AuthDecision,
@@ -27,13 +28,14 @@ import { FollowupQueueStore } from '@soma/slack/followup-queue-store';
 import type { GoalBoardRuntime } from '@soma/slack/goal/board';
 import { stopGoal } from '@soma/slack/goal/machine';
 import { phaseOf, slotGoalInFlight, slotHoldOf } from '@soma/slack/goal/read';
+import { displayLaneOf, OrderedSlackApi, threadLane } from '@soma/slack/ordered-slack-api';
 import { OutputFlag } from '@soma/slack/output-flags';
 import { isLocalSlashCommand, shouldForwardAsLocalSlashCommand } from '@soma/slack/pipeline/local-slash-command';
-import { runWithTimeout } from '@soma/slack/pipeline/stream-executor-cleanup-helpers';
 import { isAdmittedReplay } from '@soma/slack/replay-admission';
 import { buildSafeguardRefusalBlocks, decideSafeguardGate, safeguardRefusalNotice } from '@soma/slack/safeguard';
 import { markPersonStop, type ShutdownStamping } from '@soma/slack/session-manager';
 import { sayPostSwitches } from '@soma/slack/stream-processor';
+import { TurnTiming } from '@soma/slack/turn-timing';
 import { HandoffAbortError, isZHandoffWorkflow } from 'somalib/model-commands/handoff-parser';
 import type { SessionLinks } from 'somalib/model-commands/session-types';
 import { keysInText, WORK_KEYS_MAX } from 'somalib/work-queue/keys';
@@ -42,6 +44,7 @@ import { taskDirectoryFor } from './agent-runtime/execution-context';
 import { HOST_LAG_WARN_MS } from './agent-runtime/result-transit';
 import type { ContinuationHandler, TurnRunnerSurface } from './agent-session';
 import { isAwaitingUserChoice, TurnRunner, V1QueryAdapter } from './agent-session';
+import { getChannelDescription } from './channel-description-cache';
 import type { ClaudeHandler } from './claude-handler';
 import { getCrashAutoResume, getFollowupQueueCapacity, getReleaseNotesChannels } from './config';
 import { isClientRef } from './conversation/client-ref';
@@ -118,7 +121,7 @@ import {
   ReactionManager,
   RequestCoordinator,
   SessionUiManager,
-  SlackApiHelper,
+  type SlackApiHelper,
   StatusReporter,
   ThreadPanel,
   TodoDisplayManager,
@@ -186,7 +189,7 @@ import {
   HandoffBudgetExhaustedError,
 } from './slack/handoff-budget';
 import { buildCompactHooks } from './slack/hooks/compact-hooks';
-import { InputProcessor, type MessageEvent, SessionInitializer, StreamExecutor } from './slack/pipeline';
+import { InputProcessor, type MessageEvent, type SayFn, SessionInitializer, StreamExecutor } from './slack/pipeline';
 import { RestartRecovery } from './slack/restart-recovery';
 import { requestSecretUse } from './slack/secret-use-request';
 import {
@@ -585,6 +588,8 @@ export class SlackHandler {
    * (`lastPersonStopAtMs`) is for the next boot.
    */
   private personStopCount = 0;
+  /** Where the time of each run in flight goes, by slot key and turn generation ({@link logTurnTiming}). */
+  private readonly turnTimings = new Map<string, TurnTiming>();
   private readonly personStopOrder = new WeakMap<object, number>();
   /**
    * Files downloaded for a message that was STEERED into a running turn, keyed
@@ -855,7 +860,7 @@ export class SlackHandler {
     this.todoManager = new TodoManager();
 
     // Initialize modular helpers
-    this.slackApi = new SlackApiHelper(app);
+    this.slackApi = new OrderedSlackApi(app);
     // The ONE place a session stop is observed. `beforeAbort` fires
     // synchronously, before the controller lookup, for every stop-class reason
     // (`request-coordinator.ts:64`) — including a stop on an idle session,
@@ -1000,7 +1005,8 @@ export class SlackHandler {
     // closing — the processor treats that as a fallback signal and reverts
     // to legacy `say`, so tool output is never silently dropped.
     this.toolEventProcessor.setToolResultSink(
-      async (turnId, markdown) => (await this.threadPanel?.appendText(turnId, `\n\n${markdown}`)) ?? false,
+      async (turnId, markdown, otherwise) =>
+        (await this.threadPanel?.appendText(turnId, `\n\n${markdown}`, otherwise)) ?? false,
     );
 
     // Shared store for deferred user-instruction writes. The SAME instance
@@ -2697,6 +2703,58 @@ export class SlackHandler {
   }
 
   /**
+   * Start a display step and go on: it takes its place in Slack's order now (`ordered-slack-api.ts`), and its failure
+   * is logged — never the turn's.
+   */
+  private show(what: string, start: () => unknown): void {
+    showAside(this.logger, what, start);
+  }
+
+  /** The emoji that say where a message stands: one goes, one comes. */
+  private mark(channel: string, ts: string, change: { off?: string; on?: string }): void {
+    const { off, on } = change;
+    if (off) this.show(`reaction ${off} off`, () => this.slackApi.removeReaction(channel, ts, off));
+    if (on) this.show(`reaction ${on} on`, () => this.slackApi.addReaction(channel, ts, on));
+  }
+
+  /**
+   * Download what the message carries beside the turn's preparation; settles when the files are here. The line that
+   * names them keeps its place in the thread: what the thread is given after it waits for it, the turn does not.
+   */
+  private processFilesAside(
+    event: MessageEvent,
+    threadTs: string,
+    say: SayFn,
+    /** The same post outside the thread's line, for the line whose place is already held. */
+    post: SayFn,
+  ): ReturnType<InputProcessor['processFiles']> {
+    if (!event.files?.length) return this.inputProcessor.processFiles(event, say);
+    let itsPlace!: () => void;
+    const placed = new Promise<void>((resolve) => {
+      itsPlace = resolve;
+    });
+    let named: Promise<unknown> | undefined;
+    const ready = this.inputProcessor.processFiles(event, async (args) => {
+      named = placed.then(() => post(args));
+      named.catch(() => undefined);
+      return {};
+    });
+    ready.catch(() => undefined);
+    displayLaneOf(this.slackApi).show(threadLane(event.channel, threadTs), 'attached files', async () => {
+      itsPlace();
+      await ready;
+      await named;
+    });
+    return ready;
+  }
+
+  /** The answers the executor waits for before it asks the model, when nothing remembers them yet. */
+  private askSlackAhead(channel: string): void {
+    this.show('ask for the channel', () => getChannelDescription(this.slackApi.getClient(), channel));
+    this.show('ask who the bot is', () => this.slackApi.getBotUserId());
+  }
+
+  /**
    * The message pipeline itself (formerly the body of `handleMessage`).
    *
    * Returns the outcome the dispatcher needs to decide whether the next safe
@@ -2842,8 +2900,11 @@ export class SlackHandler {
       return { result: 'safe' };
     }
 
+    // What the turn asks Slack for is asked now, so that it is there when the turn needs it.
+    this.askSlackAhead(channel);
+
     // Immediately acknowledge the message with eyes emoji
-    await this.slackApi.addReaction(channel, ts, 'eyes');
+    this.mark(channel, ts, { on: 'eyes' });
 
     // A `/z goal` objective re-entering the pipeline: dispatch the user's
     // words as-is — no abort marker, no inline directives, no command routing.
@@ -2867,13 +2928,14 @@ export class SlackHandler {
         // describe state that does not exist.
         const detail = (error as Error)?.message ?? String(error);
         this.logger.error('Stop refused — queue freeze could not be persisted', { sessionKey, detail });
-        await this.slackApi.removeReaction(channel, ts, 'eyes');
-        await this.slackApi.addReaction(channel, ts, 'warning');
-        await this.slackApi.postSystemMessage(
-          channel,
-          `❌ 중단하지 못했습니다 — 큐 상태를 저장할 수 없어 중단을 취소했습니다 (${detail})\n` +
-            '_실행 중인 턴은 그대로이고, 큐도 그대로입니다._',
-          { threadTs: originalThreadTs },
+        this.mark(channel, ts, { off: 'eyes', on: 'warning' });
+        this.show('notice', () =>
+          this.slackApi.postSystemMessage(
+            channel,
+            `❌ 중단하지 못했습니다 — 큐 상태를 저장할 수 없어 중단을 취소했습니다 (${detail})\n` +
+              '_실행 중인 턴은 그대로이고, 큐도 그대로입니다._',
+            { threadTs: originalThreadTs },
+          ),
         );
         return { result: 'blocked', reason: `stop refused: ${detail}` };
       }
@@ -2893,12 +2955,10 @@ export class SlackHandler {
         preparingSinceStop = this.personStopCount;
       } else {
         // "!" only — abort and stop pipeline
-        await this.slackApi.removeReaction(channel, ts, 'eyes');
+        this.mark(channel, ts, { off: 'eyes', on: aborted ? 'octagonal_sign' : 'heavy_multiplication_x' });
         if (aborted) {
-          await this.slackApi.addReaction(channel, ts, 'octagonal_sign');
           this.logger.info('Request aborted by user', { sessionKey, user: event.user });
         } else {
-          await this.slackApi.addReaction(channel, ts, 'heavy_multiplication_x');
           this.logger.debug('Abort requested but no active request', { sessionKey, user: event.user });
         }
         // The freeze already happened inside `abortSession`, BEFORE the abort
@@ -2925,11 +2985,13 @@ export class SlackHandler {
       if (directives) {
         if (directives.remainder === '') {
           // Directive-only message (e.g. bare `%nogoal`) — nothing to run.
-          await this.slackApi.removeReaction(channel, ts, 'eyes');
-          await this.slackApi.postSystemMessage(
-            channel,
-            '💡 Usage: `%nogoal <지시>` / `%model <model> <지시>` — 뒤에 지시가 없어 아무것도 실행하지 않았습니다.',
-            { threadTs: originalThreadTs },
+          this.mark(channel, ts, { off: 'eyes' });
+          this.show('notice', () =>
+            this.slackApi.postSystemMessage(
+              channel,
+              '💡 Usage: `%nogoal <지시>` / `%model <model> <지시>` — 뒤에 지시가 없어 아무것도 실행하지 않았습니다.',
+              { threadTs: originalThreadTs },
+            ),
           );
           return { result: 'blocked', reason: 'directive-only message' };
         }
@@ -2947,9 +3009,8 @@ export class SlackHandler {
               resolution.status === 'rejected'
                 ? `❌ ${resolution.rejectedReason} *Use* \`${resolution.suggestedModel}\` instead.\n지시는 실행되지 않았습니다.`
                 : `❌ Unknown model \`${directives.model}\` — 지시는 실행되지 않았습니다. \`model list\`로 확인 후 다시 보내세요.`;
-            await this.slackApi.removeReaction(channel, ts, 'eyes');
-            await this.slackApi.addReaction(channel, ts, 'warning');
-            await this.slackApi.postSystemMessage(channel, text, { threadTs: originalThreadTs });
+            this.mark(channel, ts, { off: 'eyes', on: 'warning' });
+            this.show('notice', () => this.slackApi.postSystemMessage(channel, text, { threadTs: originalThreadTs }));
             return {
               result: 'blocked',
               reason: `${resolution.status === 'rejected' ? 'refused' : 'unknown'} model ${directives.model}`,
@@ -2967,7 +3028,7 @@ export class SlackHandler {
     }
 
     // Wrap say function
-    const wrappedSay = async (args: any) => {
+    const post = async (args: any) => {
       const result = await say({
         text: args.text,
         thread_ts: args.thread_ts,
@@ -2980,12 +3041,18 @@ export class SlackHandler {
       });
       return { ts: result?.ts };
     };
+    // Behind everything the thread was given before it: nobody waits for that any more.
+    const wrappedSay = (args: any): Promise<{ ts?: string }> =>
+      args.thread_ts
+        ? displayLaneOf(this.slackApi).run(threadLane(channel, args.thread_ts), 'say', () => post(args))
+        : post(args);
 
-    // Step 1: Process files and check for content
-    const { files: processedFiles, shouldContinue } = await this.inputProcessor.processFiles(event, wrappedSay);
-    if (!shouldContinue) {
+    // Step 1: Process files and check for content. With words to go on, the download runs beside the preparation
+    // below and is waited for where the model needs it.
+    const filesReady = this.processFilesAside(event, originalThreadTs, wrappedSay, post);
+    if (!event.text && !(await filesReady).shouldContinue) {
       // Remove eyes emoji if nothing to process
-      await this.slackApi.removeReaction(channel, ts, 'eyes');
+      this.mark(channel, ts, { off: 'eyes' });
       return { result: 'blocked', reason: 'nothing to process' };
     }
 
@@ -2995,7 +3062,7 @@ export class SlackHandler {
       thread_ts,
       ts,
       text: event.text ? event.text.substring(0, 100) + (event.text.length > 100 ? '...' : '') : '[no text]',
-      fileCount: processedFiles.length,
+      fileCount: event.files?.length ?? 0,
     });
 
     // S-autoskill: decide whether a forced `$skill` in THIS message should be
@@ -3043,15 +3110,16 @@ export class SlackHandler {
       // whole contract is that a goal never vanishes silently, so announce
       // the drop instead of swallowing it.
       if (setGoalObjective) {
-        await this.slackApi.postSystemMessage(
-          channel,
-          '⚠️ Goal was NOT set — the rest of the message was consumed by a command that could not start a session. Resend `goal <objective>` (optionally with a valid `$skill`).',
-          { threadTs: originalThreadTs },
+        this.show('notice', () =>
+          this.slackApi.postSystemMessage(
+            channel,
+            '⚠️ Goal was NOT set — the rest of the message was consumed by a command that could not start a session. Resend `goal <objective>` (optionally with a valid `$skill`).',
+            { threadTs: originalThreadTs },
+          ),
         );
       }
       // Command was handled - replace eyes with zap emoji
-      await this.slackApi.removeReaction(channel, ts, 'eyes');
-      await this.slackApi.addReaction(channel, ts, 'zap');
+      this.mark(channel, ts, { off: 'eyes', on: 'zap' });
       if (commandError) {
         // The handler CRASHED while consuming the message (router-caught; the
         // failure notice is already posted). `error`, not `safe`: a drained
@@ -3089,7 +3157,7 @@ export class SlackHandler {
     // non-admin users. Remove the eyes ack before rejecting so the DM looks
     // consistent with the Gate A rejection path.
     if (channel.startsWith('D') && !isAdminUser(event.user) && !handled) {
-      await this.slackApi.removeReaction(channel, ts, 'eyes');
+      this.mark(channel, ts, { off: 'eyes' });
       await this.sendDmNonAdminRejection(event, 'unhandled-after-route');
       return { result: 'blocked', reason: 'dm rejected after routing' };
     }
@@ -3118,8 +3186,7 @@ export class SlackHandler {
     const cwdResult = await this.sessionInitializer.validateWorkingDirectory(event, wrappedSay);
     if (!cwdResult.valid) {
       // CWD validation failed - replace eyes with warning emoji
-      await this.slackApi.removeReaction(channel, ts, 'eyes');
-      await this.slackApi.addReaction(channel, ts, 'warning');
+      this.mark(channel, ts, { off: 'eyes', on: 'warning' });
       return { result: 'blocked', reason: 'working directory invalid' };
     }
     // A queued item carries the directory its author was working in
@@ -3133,12 +3200,13 @@ export class SlackHandler {
     if (!resolvedCwd.ok) {
       // Visible, like every other refusal: the eyes ack must not be left
       // implying a turn is running.
-      await this.slackApi.removeReaction(channel, ts, 'eyes');
-      await this.slackApi.addReaction(channel, ts, 'warning');
-      await this.slackApi.postSystemMessage(
-        channel,
-        `⚠️ ${resolvedCwd.reason}\n_저장할 때의 작업 디렉토리에서만 실행됩니다._`,
-        { threadTs: originalThreadTs },
+      this.mark(channel, ts, { off: 'eyes', on: 'warning' });
+      this.show('notice', () =>
+        this.slackApi.postSystemMessage(
+          channel,
+          `⚠️ ${resolvedCwd.reason}\n_저장할 때의 작업 디렉토리에서만 실행됩니다._`,
+          { threadTs: originalThreadTs },
+        ),
       );
       return { result: 'error', reason: resolvedCwd.reason };
     }
@@ -3159,13 +3227,8 @@ export class SlackHandler {
       const expectedEpoch = setupStatusEpoch;
       setupStatusEpoch = undefined;
       try {
-        // Bound the wait, not the queued clear: a pending initial write must
-        // not block migration or exit, but its eventual clear must stay attached.
-        await runWithTimeout(
-          () => this.assistantStatusManager.clearStatus(channel, originalThreadTs, { expectedEpoch }),
-          3000,
-          { what: `setup assistant status clear for source ${channel}:${originalThreadTs}`, logger: this.logger },
-        );
+        // Nobody waits for it: behind a pending initial write, it still comes.
+        await this.assistantStatusManager.clearStatus(channel, originalThreadTs, { expectedEpoch });
       } catch (error) {
         this.logger.warn('Failed to clear setup assistant status', {
           channelId: channel,
@@ -3218,7 +3281,7 @@ export class SlackHandler {
       if (sessionResult.halted) {
         // Never taken (#853), the compaction stash included: it lives in memory only, and a
         // restart drops it — a plan start counted as taken there could be lost with no way back.
-        await this.slackApi.removeReaction(channel, ts, 'eyes');
+        this.mark(channel, ts, { off: 'eyes' });
         // Halted covers the acceptance gate too (`session-initializer.ts:403-440`)
         // — never a success, so the drain stays shut.
         return { result: 'blocked', reason: 'session initialization halted' };
@@ -3237,17 +3300,17 @@ export class SlackHandler {
         this.logger.info('Epic switch on, but the work is small — an ordinary session', {
           sessionKey: sessionResult.sessionKey,
         });
-        await this.slackApi
-          .postSystemMessage(
+        this.show('notice', () =>
+          this.slackApi.postSystemMessage(
             activeChannel,
             '🧩 작업량이 태스크 하나 이하(약 10분)로 보여 에픽 대신 일반 작업으로 진행합니다.',
             { threadTs: activeThreadTs },
-          )
-          .catch(() => undefined);
+          ),
+        );
       } else if (sessionResult.isNewSession && (event.epicOverride === true || event.epicChild)) {
         const placed = await this.placeInEpicTree(sessionResult.sessionKey, event, activeChannel, activeThreadTs);
         if (!placed) {
-          await this.slackApi.removeReaction(channel, ts, 'eyes');
+          this.mark(channel, ts, { off: 'eyes' });
           return { result: 'blocked', reason: 'epic child could not be bound' };
         }
       }
@@ -3318,7 +3381,7 @@ export class SlackHandler {
       activeChannel = sessionResult.session.channelId || channel;
       activeThreadTs = sessionResult.session.threadRootTs || sessionResult.session.threadTs || originalThreadTs;
       if (activeChannel !== channel || activeThreadTs !== originalThreadTs) {
-        await clearSetupStatus();
+        void clearSetupStatus();
       }
 
       // Inline `%model` — applied right after session init and BEFORE the
@@ -3336,10 +3399,12 @@ export class SlackHandler {
           }
         }
         this.claudeHandler.saveSessions();
-        await this.slackApi.postSystemMessage(
-          activeChannel,
-          `⚡ Session model → *${userSettingsStore.getModelDisplayName(inlineModel)}* (\`${inlineModel}\`)\n_이 세션에만 적용. 유저 기본값은 그대로입니다._`,
-          { threadTs: activeThreadTs },
+        this.show('notice', () =>
+          this.slackApi.postSystemMessage(
+            activeChannel,
+            `⚡ Session model → *${userSettingsStore.getModelDisplayName(inlineModel)}* (\`${inlineModel}\`)\n_이 세션에만 적용. 유저 기본값은 그대로입니다._`,
+            { threadTs: activeThreadTs },
+          ),
         );
       }
 
@@ -3376,17 +3441,21 @@ export class SlackHandler {
           );
           this.claudeHandler.saveSessions();
           if (applied.activated) {
-            await this.slackApi.postSystemMessage(
-              activeChannel,
-              `🎯 Goal set: ${formatGoalObjectiveForSlack(setGoalObjective)}\n_Continuing with goal context._`,
-              { threadTs: activeThreadTs },
+            this.show('notice', () =>
+              this.slackApi.postSystemMessage(
+                activeChannel,
+                `🎯 Goal set: ${formatGoalObjectiveForSlack(setGoalObjective)}\n_Continuing with goal context._`,
+                { threadTs: activeThreadTs },
+              ),
             );
           } else {
-            await this.slackApi.postSystemMessage(
-              activeChannel,
-              `📋 Goal queued at position ${applied.position}: ${formatGoalObjectiveForSlack(setGoalObjective)}\n_It will start automatically when the current goal completes._` +
-                (applied.resumedCurrent ? `\n${formatResumedGoalLine(applied.resumedCurrent)}` : ''),
-              { threadTs: activeThreadTs },
+            this.show('notice', () =>
+              this.slackApi.postSystemMessage(
+                activeChannel,
+                `📋 Goal queued at position ${applied.position}: ${formatGoalObjectiveForSlack(setGoalObjective)}\n_It will start automatically when the current goal completes._` +
+                  (applied.resumedCurrent ? `\n${formatResumedGoalLine(applied.resumedCurrent)}` : ''),
+                { threadTs: activeThreadTs },
+              ),
             );
           }
         } else {
@@ -3474,12 +3543,14 @@ export class SlackHandler {
             // A status notice (spec 10 §3.2-5): posted at compact and above,
             // recorded in the work log at every level.
             const autogoalNotice = `🤖 Autogoal: 이 지시를 goal로 설정했습니다 — ${formatGoalObjectiveForSlack(effectiveText)}`;
-            await announceSessionNotice(
-              fullSession,
-              OutputFlag.STATUS_MESSAGE,
-              autogoalNotice,
-              () => this.slackApi.postSystemMessage(activeChannel, autogoalNotice, { threadTs: activeThreadTs }),
-              { sessionKey: sessionResult.sessionKey },
+            this.show('notice', () =>
+              announceSessionNotice(
+                fullSession,
+                OutputFlag.STATUS_MESSAGE,
+                autogoalNotice,
+                () => this.slackApi.postSystemMessage(activeChannel, autogoalNotice, { threadTs: activeThreadTs }),
+                { sessionKey: sessionResult.sessionKey },
+              ),
             );
           }
         }
@@ -3501,16 +3572,18 @@ export class SlackHandler {
           const fire = buildAutoskillFire(event.user, `<@${event.user}>`);
           if (fire) {
             // Posted at compact and above; recorded in the work log at every level.
-            await announceSessionNotice(
-              sessionResult.session as ConversationSession,
-              OutputFlag.SKILL_INVOCATION,
-              fire.banner.text,
-              () =>
-                this.slackApi.postMessage(activeChannel, fire.banner.text, {
-                  threadTs: activeThreadTs,
-                  blocks: ToolFormatter.skillBannerBlocks(fire.banner.text),
-                }),
-              { sessionKey: sessionResult.sessionKey },
+            this.show('notice', () =>
+              announceSessionNotice(
+                sessionResult.session as ConversationSession,
+                OutputFlag.SKILL_INVOCATION,
+                fire.banner.text,
+                () =>
+                  this.slackApi.postMessage(activeChannel, fire.banner.text, {
+                    threadTs: activeThreadTs,
+                    blocks: ToolFormatter.skillBannerBlocks(fire.banner.text),
+                  }),
+                { sessionKey: sessionResult.sessionKey },
+              ),
             );
             dispatchText = dispatchText ? `${dispatchText}\n\n${fire.invokedBlock}` : fire.invokedBlock;
             this.logger.info('Autoskills force-fired on session start', {
@@ -3536,16 +3609,18 @@ export class SlackHandler {
       // Only the banner is gated: posted at compact and above, recorded in the
       // work log at every level when the session has a conversation.
       if (deferredSkillFire) {
-        await announceSessionNotice(
-          sessionResult.session as ConversationSession,
-          OutputFlag.SKILL_INVOCATION,
-          deferredSkillFire.banner.text,
-          () =>
-            this.slackApi.postMessage(activeChannel, deferredSkillFire.banner.text, {
-              threadTs: activeThreadTs,
-              blocks: ToolFormatter.skillBannerBlocks(deferredSkillFire.banner.text),
-            }),
-          { sessionKey: sessionResult.sessionKey },
+        this.show('notice', () =>
+          announceSessionNotice(
+            sessionResult.session as ConversationSession,
+            OutputFlag.SKILL_INVOCATION,
+            deferredSkillFire.banner.text,
+            () =>
+              this.slackApi.postMessage(activeChannel, deferredSkillFire.banner.text, {
+                threadTs: activeThreadTs,
+                blocks: ToolFormatter.skillBannerBlocks(deferredSkillFire.banner.text),
+              }),
+            { sessionKey: sessionResult.sessionKey },
+          ),
         );
         dispatchText = dispatchText
           ? `${dispatchText}\n\n${deferredSkillFire.invokedBlock}`
@@ -3580,20 +3655,11 @@ export class SlackHandler {
         sessionResult.session.actionPanel.pendingQuestion = undefined;
       }
       if (hasPendingChoice && answersWithWords) {
-        // Its record leaves the session at the call; only the redraw waits.
-        const clearing = this.threadPanel?.clearChoice(sessionResult.sessionKey);
+        // Its record leaves the session at the call; the redraw comes when it comes, and one that fails does not stop
+        // the answer from running (round 15, review-of-legends).
+        this.show('answered question', () => this.threadPanel?.clearChoice(sessionResult.sessionKey));
         // Treat direct user message as completing manual input from choice UI.
         this.claudeHandler.setActivityStateByKey(sessionResult.sessionKey, 'working');
-        // The question is already closed: a redraw that fails must not stop its answer from running (round 15,
-        // review-of-legends).
-        try {
-          await clearing;
-        } catch (error) {
-          this.logger.warn('The answered question’s panel redraw failed — the answer runs', {
-            sessionKey: sessionResult.sessionKey,
-            error: (error as Error)?.message ?? String(error),
-          });
-        }
       }
       // #911 — and the drain the question paused reopens with it.
       if (userWord) {
@@ -3604,14 +3670,11 @@ export class SlackHandler {
       // #917 — the user acts now: the follow-up the last summary left is the next summary's to judge, not asked again.
       if (userWord) consumeFollowUpVerdict(sessionResult.session, Date.now());
 
-      await this.threadPanel?.create(sessionResult.session, sessionResult.sessionKey);
+      this.show('header', () => this.threadPanel?.create(sessionResult.session, sessionResult.sessionKey));
 
       // Replace eyes with brain emoji - message is being sent to model
       // Skip for first message (creates thread) - model adds emoji via reactionManager
-      await this.slackApi.removeReaction(channel, ts, 'eyes');
-      if (thread_ts) {
-        await this.slackApi.addReaction(channel, ts, 'brain');
-      }
+      this.mark(channel, ts, { off: 'eyes', on: thread_ts ? 'brain' : undefined });
 
       // Step 5: Execute via AgentSession (Phase 3c — Issue #87)
       // For the initial mention (thread migration), activeThreadTs differs from originalThreadTs.
@@ -3620,6 +3683,16 @@ export class SlackHandler {
         activeThreadTs !== originalThreadTs ? originalThreadTs : sessionResult.session.sourceThread?.threadTs;
       const sourceChannel = activeChannel !== channel ? channel : sessionResult.session.sourceThread?.channel;
 
+      // What the person attached: the model reads it with the prompt.
+      let processedFiles: ProcessedFile[];
+      try {
+        processedFiles = (await filesReady).files;
+      } catch (error) {
+        this.requestCoordinator.removeController(sessionResult.sessionKey, sessionResult.abortController);
+        this.releaseStoppedPreparation(sessionResult.sessionKey, sessionResult.session as ConversationSession);
+        throw error;
+      }
+
       // The last host-side point before the model sees the prompt. A person stopped the session while this turn
       // was being prepared — before its controller existed, so the stop had nothing to abort (the customer dev host, 2026-11-23:
       // three dashboard stops during a restart resume, the turns ran minutes later anyway). The stop wins.
@@ -3627,7 +3700,7 @@ export class SlackHandler {
       if (this.stoppedWhilePreparing(preparedSession, preparingSinceStop)) {
         this.requestCoordinator.removeController(sessionResult.sessionKey, sessionResult.abortController);
         this.releaseStoppedPreparation(sessionResult.sessionKey, preparedSession);
-        await this.slackApi.removeReaction(channel, ts, 'brain');
+        this.mark(channel, ts, { off: 'brain' });
         this.logger.info('Turn not started — a person stopped the session while it was being prepared', {
           sessionKey: sessionResult.sessionKey,
           user: event.user,
@@ -3635,12 +3708,11 @@ export class SlackHandler {
         return { result: 'interrupted', reason: 'user-stop' };
       }
       // The last host-side point before the model sees the prompt: a goal
-      // deleted or replaced during the awaits above (reactions, session
-      // init, panel) must not have its opening turn run after all.
+      // deleted or replaced during the awaits above (session init, files) must not have its opening turn run after all.
       if (this.isStaleGoalOpening(event, channel, originalThreadTs)) {
         this.requestCoordinator.removeController(sessionResult.sessionKey, sessionResult.abortController);
         if (hasPendingChoice) this.claudeHandler.setActivityStateByKey(sessionResult.sessionKey, 'idle');
-        await this.slackApi.removeReaction(channel, ts, 'brain');
+        this.mark(channel, ts, { off: 'brain' });
         await this.postStaleGoalOpeningNotice(channel, originalThreadTs);
         return { result: 'safe' };
       }
@@ -3830,29 +3902,23 @@ export class SlackHandler {
         return { result: 'blocked', reason: `auto-handoff budget exhausted: ${error.reason}` };
       }
       // Issue #698 — safe-stop on dispatch failure. `session-initializer`
-      // throws `DispatchAbortError` at four drift sites (classifier catch,
-      // in-flight wait-timeout, and two forceWorkflow transitionToMain paths)
-      // when session has declared workflow intent (handoffContext or
-      // forcedWorkflowHint). Hard stop — terminate session (same as
+      // throws `DispatchAbortError` when a session cannot enter the workflow it
+      // was told to run (`forceWorkflow`). Hard stop — terminate session (same as
       // HandoffAbortError #695) but with dispatch-specific message + metadata.
       if (error instanceof DispatchAbortError) {
         this.logger.warn('Dispatch aborted — safe-stop', {
           channelId: activeChannel,
           threadTs: activeThreadTs,
-          reason: error.reason,
           workflow: error.workflow,
           detail: error.detail,
-          elapsedMs: error.elapsedMs,
           chainId: error.handoffContext?.chainId,
         });
         try {
           await this.slackApi.postMessage(
             activeChannel,
             formatDispatchAbortMessage({
-              reason: error.reason,
               workflow: error.workflow,
               detail: error.detail,
-              elapsedMs: error.elapsedMs,
               handoffContext: error.handoffContext,
             }),
             { threadTs: activeThreadTs },
@@ -3872,7 +3938,7 @@ export class SlackHandler {
         // Structural failure — skip auto-retry.
         return {
           result: 'error',
-          reason: refusal ? `dispatch aborted, teardown refused: ${refusal}` : `dispatch aborted: ${error.reason}`,
+          reason: refusal ? `dispatch aborted, teardown refused: ${refusal}` : `dispatch aborted: ${error.detail}`,
         };
       }
       // Auto-retry on recoverable errors (merged from main — auto-retry on error).
@@ -3931,7 +3997,7 @@ export class SlackHandler {
       }
       throw error; // Non-recoverable error — propagate
     } finally {
-      await clearSetupStatus();
+      void clearSetupStatus();
     }
   }
 
@@ -5672,6 +5738,14 @@ export class SlackHandler {
     else this.logger.info('A run settled after its turn ended', fields);
   }
 
+  /** Where one turn's time went (`TurnTiming`), one line per run that asked the model. */
+  private logTurnTiming(report: RunReport): void {
+    const key = `${report.sessionKey}#${report.turnEpoch}`;
+    const line = this.turnTimings.get(key)?.line();
+    this.turnTimings.delete(key);
+    if (line) this.logger.info('Turn timing', { sessionKey: this.canonicalFollowupKey(report.sessionKey), ...line });
+  }
+
   private observeDispatcherNotice(notice: DispatcherNotice): void {
     if (notice.type === 'run-started') this.openChains.delete(this.canonicalFollowupKey(notice.sessionKey));
     if (notice.type === 'run-settled') this.openChains.set(this.canonicalFollowupKey(notice.sessionKey), Date.now());
@@ -5692,6 +5766,7 @@ export class SlackHandler {
       // Anchor for the NEXT drain's wait: the boundary opened here.
       timing.settledAt.set(notice.sessionKey, Date.now());
       this.logRunSettleLag(notice.sessionKey);
+      this.logTurnTiming(notice.report);
       // Only the run that claimed the session clears it — an interrupted
       // victim settles AFTER its successor opened, and must not erase it.
       if (timing.kind.get(notice.sessionKey)?.runId === notice.report.runId) {
@@ -7890,12 +7965,17 @@ export class SlackHandler {
     // pipeline (inline directives, `/z` rewrite) cannot touch queue state.
     const event = request.message as MessageEvent;
     const resumeRun = this.claimFollowupResume(request);
+    // No `await` since the message came in (`handleMessage`), or since the slot opened for a queued one.
+    const timing = new TurnTiming();
+    this.turnTimings.set(`${request.sessionKey}#${request.turnEpoch}`, timing);
     try {
-      return await this.processMessage(event, say, {
-        turnEpoch: request.turnEpoch,
-        workingDirectory: request.context?.workingDirectory,
-        slotKey: request.sessionKey,
-      });
+      return await timing.follow(() =>
+        this.processMessage(event, say, {
+          turnEpoch: request.turnEpoch,
+          workingDirectory: request.context?.workingDirectory,
+          slotKey: request.sessionKey,
+        }),
+      );
     } catch (error) {
       if (request.kind === 'initial') {
         // Preserve the pre-queue contract: a non-recoverable initial dispatch
@@ -8433,9 +8513,9 @@ export class SlackHandler {
         this.forgetSteerBookkeeping(item.id);
         // The row is `queued` again; its message still shows 전달완료 and no
         // controls, which is now a lie about a message nobody ran.
-        await this.syncFollowupReactions(sessionKey, item.id);
+        this.show('queued message', () => this.syncFollowupReactions(sessionKey, item.id));
       }
-      await this.refreshFollowupSurface(sessionKey);
+      this.show('queue', () => this.refreshFollowupSurface(sessionKey));
     } catch (error) {
       // Best effort: a sweep that cannot be recorded must not stop the drain
       // that follows it — the items it would have moved stay visible in the
@@ -8558,7 +8638,7 @@ export class SlackHandler {
           sessionKey,
           `⚠️ 큐 항목을 실행하지 못했습니다 — ${drained.detail}\n_항목은 큐에 그대로 남아 있습니다._`,
         );
-        await this.refreshFollowupSurface(sessionKey);
+        this.show('queue', () => this.refreshFollowupSurface(sessionKey));
         break;
       }
       if (drained.status !== 'dispatched') break;
@@ -8581,7 +8661,7 @@ export class SlackHandler {
         // (`resolved`/`failed`) or it did not move at all. The queue decides
         // which: a resolved row ends on 전달완료, a `failed`/`uncertain` one on
         // the warning, and a row this process cannot read keeps what it has.
-        await this.syncFollowupReactions(sessionKey, drainedItemId);
+        this.show('queued message', () => this.syncFollowupReactions(sessionKey, drainedItemId));
       }
       // The turn this loop just ran could itself have been steered into, and
       // nothing else will sweep it: `drainFollowups` swept BEFORE the loop, and
@@ -8589,7 +8669,7 @@ export class SlackHandler {
       // it at all. A row whose settlement frame never arrived would sit
       // `steered` with no turn left to settle it.
       await this.sweepSteerBucketsIfIdle(sessionKey);
-      await this.refreshFollowupSurface(sessionKey);
+      this.show('queue', () => this.refreshFollowupSurface(sessionKey));
       if (!last.canDrain) break;
     }
     // Also on the way out: the loop can exit on a denial, a halt or a busy slot
@@ -10696,6 +10776,14 @@ export class SlackHandler {
    */
   savePendingForms(): void {
     this.actionHandlers.savePendingForms();
+  }
+
+  /** Wait for what is still on its way to Slack, `timeoutMs` at most (shutdown). False when some of it was left. */
+  async flushDisplay(timeoutMs: number): Promise<boolean> {
+    const until = Date.now() + timeoutMs;
+    // The lane first: its work ends in calls of the queue.
+    const drawn = await displayLaneOf(this.slackApi).flush(timeoutMs);
+    return (await this.slackApi.idle(Math.max(0, until - Date.now()))) && drawn;
   }
 
   /** Expose SlackApiHelper for workspace URL initialization */

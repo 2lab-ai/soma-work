@@ -114,7 +114,7 @@ describe('SlackHandler', () => {
       'migration',
       'halt',
       'initialization error',
-    ] as const)('bounds a hung setup clear to 3000ms on %s and observes a late rejection', async (outcome) => {
+    ] as const)('a setup clear that never answers holds nothing on %s, and its late rejection is observed', async (outcome) => {
       const { handler, internals, status, sessionResult, event, say } = fixture();
       const initializationError = new Error('initialization failed');
       if (outcome === 'migration') {
@@ -158,11 +158,7 @@ describe('SlackHandler', () => {
         expect(internals.sessionInitializer.initialize).toHaveBeenCalledOnce();
         expect(status.setStatus).toHaveBeenCalledWith('C123', '111.222', 'is thinking...', { expectedEpoch: 7 });
         expect(status.clearStatus).toHaveBeenCalledExactlyOnceWith('C123', '111.222', { expectedEpoch: 7 });
-        await vi.advanceTimersByTimeAsync(2999);
-        expect(settled).toBe(false);
-        expect(internals.streamExecutor.execute).not.toHaveBeenCalled();
-
-        await vi.advanceTimersByTimeAsync(1);
+        await vi.advanceTimersByTimeAsync(0);
         expect(settled).toBe(true);
         expect(handlingError).toBe(outcome === 'initialization error' ? initializationError : undefined);
         if (outcome === 'migration') {
@@ -172,16 +168,16 @@ describe('SlackHandler', () => {
         } else {
           expect(internals.streamExecutor.execute).not.toHaveBeenCalled();
         }
-        expect(internals.logger.warn).toHaveBeenCalledWith(
-          expect.stringMatching(/setup.*C123.*111\.222.*did not finish in time/),
-          { timeoutMs: 3000 },
-        );
         expect(status.clearStatus).toHaveBeenCalledOnce();
 
         finishSet();
         rejectClear(lateError);
         await new Promise<void>((resolve) => setImmediate(resolve));
         expect(unhandledRejection).not.toHaveBeenCalled();
+        expect(internals.logger.warn).toHaveBeenCalledWith(
+          'Failed to clear setup assistant status',
+          expect.objectContaining({ error: 'late setup clear failure' }),
+        );
       } finally {
         finishSet();
         rejectClear(lateError);
@@ -1182,8 +1178,8 @@ describe('SlackHandler', () => {
         postEphemeral: vi.fn().mockResolvedValue({ ts: 'eph.1' }),
       };
       handlerAny.inputProcessor = {
-        processFiles: vi.fn().mockResolvedValue({ files: [], shouldContinue: false }),
-        routeCommand: vi.fn(),
+        processFiles: vi.fn().mockResolvedValue({ files: [], shouldContinue: true }),
+        routeCommand: vi.fn().mockResolvedValue({ handled: true }),
       };
       handlerAny.sessionInitializer = {
         validateWorkingDirectory: vi.fn(),
@@ -1318,15 +1314,15 @@ describe('SlackHandler', () => {
         removeReaction: vi.fn().mockResolvedValue(undefined),
         postEphemeral: vi.fn().mockResolvedValue({ ts: 'eph.1' }),
       };
-      // shouldContinue:false lets us stop after processFiles so we don't need
+      // A command that takes the message lets us stop there, so we don't need
       // to stub the whole pipeline — the key assertion is that the
       // *substituted* text reaches the pipeline.
       handlerAny.inputProcessor = {
-        processFiles: vi.fn().mockResolvedValue({ files: [], shouldContinue: false }),
-        routeCommand: vi.fn(),
+        processFiles: vi.fn().mockResolvedValue({ files: [], shouldContinue: true }),
+        routeCommand: vi.fn().mockResolvedValue({ handled: true }),
       };
       handlerAny.sessionInitializer = {
-        validateWorkingDirectory: vi.fn(),
+        validateWorkingDirectory: vi.fn().mockResolvedValue({ valid: false }),
         initialize: vi.fn(),
       };
 
@@ -1386,8 +1382,8 @@ describe('SlackHandler', () => {
         removeReaction: vi.fn().mockResolvedValue(undefined),
       };
       handlerAny.inputProcessor = {
-        processFiles: vi.fn().mockResolvedValue({ files: [], shouldContinue: false }),
-        routeCommand: vi.fn(),
+        processFiles: vi.fn().mockResolvedValue({ files: [], shouldContinue: true }),
+        routeCommand: vi.fn().mockResolvedValue({ handled: true }),
       };
       const cleanup = vi.spyOn(handlerAny, 'handleDmCleanupRequest');
 
@@ -1474,10 +1470,9 @@ describe('SlackHandler', () => {
       handlerAny.slackApi = slackApi;
 
       handlerAny.inputProcessor = {
-        processFiles: vi.fn().mockResolvedValue({ files: [], shouldContinue: false }),
-        routeCommand: vi
-          .fn()
-          .mockResolvedValue(opts.routeCommandResult ?? { handled: false, continueWithPrompt: undefined }),
+        processFiles: vi.fn().mockResolvedValue({ files: [], shouldContinue: true }),
+        // By default a command takes the message: these tests are about what comes before.
+        routeCommand: vi.fn().mockResolvedValue(opts.routeCommandResult ?? { handled: true }),
       };
       handlerAny.sessionInitializer = {
         validateWorkingDirectory: vi.fn(),
@@ -1717,7 +1712,7 @@ describe('SlackHandler', () => {
     });
 
     // T17 — codex P1 R2b followup: admin DM plain text reaches `sessionInitializer.initialize`.
-    // Previously every Issue #553 test stopped at `processFiles({ shouldContinue: false })`,
+    // The other Issue #553 tests stop at command routing,
     // so the acceptance criterion "admin DM 평문 → 인라인 세션 + 프롬프트 응답" was asserted
     // at Gate A only. This test forces the full happy path so a Gate B / session-init
     // regression cannot silently pass.
@@ -2328,7 +2323,7 @@ describe('SlackHandler', () => {
       handlerAny.sessionInitializer = {
         validateWorkingDirectory: vi.fn().mockResolvedValue({ valid: true, workingDirectory: '/tmp' }),
         initialize: vi.fn().mockRejectedValue(
-          new DispatchAbortError('transition-failed', 'transitionToMain returned false', 'pr-review', undefined, {
+          new DispatchAbortError('transitionToMain returned false', 'pr-review', {
             chainId: 'xyz-789',
             sourceIssueUrl: 'https://example.com/issues/42',
             handoffKind: 'plan-to-work',
@@ -2382,7 +2377,7 @@ describe('SlackHandler', () => {
       handlerAny.sessionInitializer = {
         validateWorkingDirectory: vi.fn().mockResolvedValue({ valid: true, workingDirectory: '/tmp' }),
         initialize: vi.fn().mockRejectedValue(
-          new DispatchAbortError('classifier-failed', 'LLM 500', undefined, 2500, {
+          new DispatchAbortError('session missing', 'pr-review', {
             chainId: 'chain-abc',
             sourceIssueUrl: 'https://github.com/owner/repo/issues/777',
             parentEpicUrl: 'https://github.com/owner/repo/issues/100',
@@ -2405,7 +2400,6 @@ describe('SlackHandler', () => {
       expect(String(msgCall![1])).toContain('https://github.com/owner/repo/issues/777');
       expect(String(msgCall![1])).toContain('https://github.com/owner/repo/issues/100');
       expect(String(msgCall![1])).toContain('chain-abc');
-      expect(String(msgCall![1])).toContain('2500ms');
       // Not confused with other error types — distinct header
       expect(String(msgCall![1])).not.toContain('Handoff entrypoint 진입 실패');
       expect(String(msgCall![1])).not.toContain('자동 세션 핸드오프 예산 초과');
@@ -2434,9 +2428,7 @@ describe('SlackHandler', () => {
       };
       handlerAny.sessionInitializer = {
         validateWorkingDirectory: vi.fn().mockResolvedValue({ valid: true, workingDirectory: '/tmp' }),
-        initialize: vi
-          .fn()
-          .mockRejectedValue(new DispatchAbortError('classifier-timeout', 'timeout', undefined, 30000, undefined)),
+        initialize: vi.fn().mockRejectedValue(new DispatchAbortError('session missing', 'deploy', undefined)),
       };
       handlerAny.threadPanel = { create: vi.fn().mockResolvedValue(undefined) };
 

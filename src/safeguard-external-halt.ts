@@ -1,7 +1,8 @@
 /**
  * Halt a session on an Anthropic safeguards block seen OUTSIDE the turn's own
  * stream (#904, review R5): the permission guardian's Claude call about this
- * session's tool call, or an incident attempt whose text the screener replaced.
+ * session's tool call, an incident attempt whose text the screener replaced, or
+ * the question for the session's title and size that runs beside its first turn.
  *
  * The turn's own block goes through the executor's `haltOnSafeguardFlag` rail.
  * These sources never reach that rail, so they lock the session here, in the
@@ -49,7 +50,7 @@ export interface SafeguardExternalHaltDeps {
 
 export interface SafeguardExternalHaltOptions {
   /** Where the block was seen — for the log. */
-  source: 'guardian' | 'incident' | 'summary';
+  source: 'guardian' | 'incident' | 'summary' | 'dispatch';
   /**
    * Stop the session's running turn. The guardian's block arrives while the
    * turn runs; an incident attempt's arrives as the attempt ends, and its host

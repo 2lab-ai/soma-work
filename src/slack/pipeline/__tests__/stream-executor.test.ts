@@ -118,6 +118,9 @@ import type { Continuation } from '../../../types';
 import { userSettingsStore } from '../../../user-settings-store';
 import { type ExecuteResult, StreamExecutor } from '../stream-executor';
 
+/** An error post asks the status page first (3 s at most), and nobody waits for it. */
+const shown = (expected: () => void) => vi.waitFor(expected, { timeout: 4_000 });
+
 describe('Continuation type', () => {
   it('should have correct shape with prompt and resetSession', () => {
     const continuation: Continuation = {
@@ -972,7 +975,7 @@ describe('Abort handling', () => {
     await expect(
       (executor as any).handleError(error, {} as any, 'C123:thread123', 'C123', 'thread123', [], say),
     ).resolves.not.toThrow();
-    expect(say).toHaveBeenCalledTimes(1);
+    await shown(() => expect(say).toHaveBeenCalledTimes(1));
   });
 
   it('clears session for "Could not process image" API 400 errors', async () => {
@@ -986,7 +989,7 @@ describe('Abort handling', () => {
     await (executor as any).handleError(error, {} as any, 'C123:thread123', 'C123', 'thread123', [], say);
 
     expect(deps.claudeHandler.clearSessionId).toHaveBeenCalledWith('C123', 'thread123');
-    expect(say).toHaveBeenCalledTimes(1);
+    await shown(() => expect(say).toHaveBeenCalledTimes(1));
     const payload = say.mock.calls[0][0];
     expect(payload.text).toContain('Session:* 🔄 초기화됨');
   });
@@ -1400,26 +1403,25 @@ describe('Abort handling', () => {
     expect(Array.from(long.lastTurnError?.text ?? '')).toHaveLength(500);
   });
 
-  it('keeps the error even when the status update after it throws', async () => {
+  it('keeps the error even when the status update after it fails, and finishes anyway', async () => {
     const deps = createExecutorDeps();
     deps.threadPanel = { setStatus: vi.fn().mockRejectedValue(new Error('status write failed')) };
     const executor = new StreamExecutor(deps);
     const say = vi.fn().mockResolvedValue(undefined);
     const session = { errorRetryCount: StreamExecutor.MAX_ERROR_RETRIES } as any;
 
-    await expect(
-      (executor as any).handleError(
-        new Error('rate limit exceeded'),
-        session,
-        'C123:thread123',
-        'C123',
-        'thread123',
-        [],
-        say,
-      ),
-    ).rejects.toThrow('status write failed');
+    await (executor as any).handleError(
+      new Error('rate limit exceeded'),
+      session,
+      'C123:thread123',
+      'C123',
+      'thread123',
+      [],
+      say,
+    );
 
     expect(session.lastTurnError?.text).toBe('rate limit exceeded');
+    await shown(() => expect(say).toHaveBeenCalledTimes(1));
   });
 
   // Issue #118: S3 — Existing recoverable errors must still be preserved
@@ -1439,7 +1441,7 @@ describe('Abort handling', () => {
     await (executor as any).handleError(error, {} as any, 'C123:thread123', 'C123', 'thread123', [], say);
 
     expect(deps.claudeHandler.clearSessionId).not.toHaveBeenCalled();
-    expect(say).toHaveBeenCalledTimes(1);
+    await shown(() => expect(say).toHaveBeenCalledTimes(1));
     const payload = say.mock.calls[0][0];
     expect(payload.text).toContain('Session:* ✅ 유지됨');
   });
@@ -3213,7 +3215,7 @@ describe('File access blocked error recovery', () => {
     // Session preserved (no clearSessionId)
     expect(deps.claudeHandler.clearSessionId).not.toHaveBeenCalled();
     // User notice wording — session-scoped with "기본값 설정은 변경되지 않습니다"
-    expect(say).toHaveBeenCalledTimes(1);
+    await shown(() => expect(say).toHaveBeenCalledTimes(1));
     const payload = say.mock.calls[0][0];
     expect(payload.text).toContain('이번 세션 모델');
     expect(payload.text).toContain('기본값 설정은 변경되지 않습니다');
@@ -3271,6 +3273,7 @@ describe('File access blocked error recovery', () => {
     expect(userSettingsStore.setUserDefaultModel).not.toHaveBeenCalled();
     expect(error.oneMFallbackInfo.sessionChanged).toBe(true);
     expect(error.oneMFallbackInfo.bareTarget).toBe('claude-opus-4-7');
+    await shown(() => expect(say).toHaveBeenCalled());
     const payload = say.mock.calls[0][0];
     // Active-pin wording — NOT the defensive "추가 변경 없음".
     expect(payload.text).toContain('이번 세션 모델');
@@ -3355,6 +3358,7 @@ describe('File access blocked error recovery', () => {
 
     await (executor as any).handleError(error, session, 'C123:thread123', 'C123', 'thread123', [], say);
 
+    await shown(() => expect(say).toHaveBeenCalled());
     const payload = say.mock.calls[0][0];
     // Session-scoped wording — no "기본 설정 변경" claim
     expect(payload.text).toContain('이번 세션 모델');
@@ -3395,6 +3399,7 @@ describe('File access blocked error recovery', () => {
     expect(retryAfterMs).toBeUndefined();
     expect(userSettingsStore.setUserDefaultModel).not.toHaveBeenCalled();
     expect(error.oneMFallbackInfo.sessionChanged).toBe(false);
+    await shown(() => expect(say).toHaveBeenCalled());
     const payload = say.mock.calls[0][0];
     expect(payload.text).toContain('추가 변경 없음');
     // Defensive no-op branch must NOT promise a retry that will never happen.
@@ -3419,6 +3424,7 @@ describe('File access blocked error recovery', () => {
 
     expect(session.model).toBe('claude-opus-4-6');
     expect(error.oneMFallbackInfo.bareTarget).toBe('claude-opus-4-6');
+    await shown(() => expect(say).toHaveBeenCalled());
     const payload = say.mock.calls[0][0];
     expect(payload.text).toContain('/z model claude-opus-4-6');
     expect(payload.text).not.toContain('/z model opus');
@@ -3446,6 +3452,7 @@ describe('File access blocked error recovery', () => {
 
     expect(err.oneMFallbackInfo.sessionChanged).toBe(true);
     expect(err.oneMFallbackInfo.kind).toBe('auth');
+    await shown(() => expect(say).toHaveBeenCalled());
     const payload = say.mock.calls[0][0];
     // Auth-kind wording — points to operator, not billing.
     expect(payload.text).toContain('인증 구성');
@@ -6408,32 +6415,24 @@ describe('turn-end surface guarantee — P0 holes', () => {
   // wrappers fails this test.
   // -------------------------------------------------------------------------
 
-  it('C-3 source: threadPanel.beginTurn is wrapped in runWithTimeout (5s)', async () => {
-    const { readFile } = await import('node:fs/promises');
-    const path = await import('node:path');
-    const src = await readFile(
-      path.resolve(__dirname, '../../../../packages/slack/src/pipeline/stream-executor.ts'),
-      'utf8',
+  it('C-4: a status page or an error post that never answers does not hold the error rail', async () => {
+    const deps = createExecutorDeps();
+    const say = vi.fn(() => new Promise<never>(() => {}));
+    const session = {} as any;
+
+    const retryAfterMs = await (new StreamExecutor(deps) as any).handleError(
+      new Error('rate limit exceeded'),
+      session,
+      'C1:t1',
+      'C1',
+      't1',
+      [],
+      say,
     );
 
-    // The pre-fix shape was `await this.deps.threadPanel?.beginTurn(turnContext);` —
-    // that exact unwrapped pattern must NOT reappear.
-    expect(src).not.toMatch(/await\s+this\.deps\.threadPanel\?\.beginTurn\(turnContext\)\s*;/);
-
-    // The new shape calls runWithTimeout with the canonical label.
-    expect(src).toMatch(/what: 'threadPanel\.beginTurn'/);
-    expect(src).toMatch(/runWithTimeout\(/);
-  });
-
-  it('C-4 source: handleError say(errorDetails) is wrapped in runWithTimeout', async () => {
-    const { readFile } = await import('node:fs/promises');
-    const path = await import('node:path');
-    const src = await readFile(
-      path.resolve(__dirname, '../../../../packages/slack/src/pipeline/stream-executor.ts'),
-      'utf8',
-    );
-
-    expect(src).toMatch(/what: 'handleError say\(errorDetails\)'/);
+    expect(retryAfterMs).toBeGreaterThan(0);
+    expect(session.lastTurnError?.text).toBe('rate limit exceeded');
+    await shown(() => expect(say).toHaveBeenCalledTimes(1));
   });
 
   it('C-6 source: summaryService.execute is wrapped in runWithTimeout with abort onTimeout', async () => {
@@ -6608,50 +6607,22 @@ describe('turn-end surface guarantee — P0 holes', () => {
     }
   });
 
-  it('C-5 source: cleanupTempFiles is invoked via cleanupWithTimeout, not awaited directly', async () => {
-    // Codex review [5a/5c]: the prior version of this test counted raw
-    // `await ... cleanupTempFiles(` sites — pre-fix and post-fix both had 2,
-    // so the test was a no-op guard. Updated guard: production code must
-    // have ZERO direct awaits on cleanupTempFiles; every call site must go
-    // through `cleanupWithTimeout` so a hung handler cannot block the
-    // terminal card.
-    const { readFile } = await import('node:fs/promises');
-    const path = await import('node:path');
-    const src = await readFile(
-      path.resolve(__dirname, '../../../../packages/slack/src/pipeline/stream-executor.ts'),
-      'utf8',
+  it('C-5: a file handler that never answers does not hold the error rail', async () => {
+    const deps = createExecutorDeps();
+    deps.fileHandler.cleanupTempFiles = vi.fn(() => new Promise<never>(() => {}));
+    const files = [{ name: 'a.txt', path: '/tmp/a.txt' }];
+
+    await (new StreamExecutor(deps) as any).handleError(
+      new Error('boom'),
+      {} as any,
+      'C1:t1',
+      'C1',
+      't1',
+      files,
+      vi.fn().mockResolvedValue(undefined),
     );
 
-    const directAwaits = Array.from(src.matchAll(/await\s+this\.deps\.fileHandler\.cleanupTempFiles\s*\(/g));
-    expect(directAwaits.length).toBe(0);
-
-    // Require both wrappers: success rail + error rail.
-    const wrapped = Array.from(
-      src.matchAll(/cleanupWithTimeout\s*\(\s*\(\s*\)\s*=>\s*this\.deps\.fileHandler\.cleanupTempFiles\s*\(/g),
-    );
-    expect(wrapped.length).toBeGreaterThanOrEqual(2);
-  });
-
-  it('C-5 source: success-rail cleanup runs AFTER endTurn (in finally), not before', async () => {
-    // Codex review [5a]: lexical-position check. Pre-fix the cleanup was at
-    // ~L1721 — well before the finally's endTurn at ~L1867. Post-fix the
-    // first cleanupWithTimeout wrapper must appear AFTER the endTurn call
-    // for `'completed'` so a hung file handler can't block the B5 terminal
-    // card.
-    const { readFile } = await import('node:fs/promises');
-    const path = await import('node:path');
-    const src = await readFile(
-      path.resolve(__dirname, '../../../../packages/slack/src/pipeline/stream-executor.ts'),
-      'utf8',
-    );
-
-    const endTurnCompletedIdx = src.indexOf(`threadPanel?.endTurn(turnId, 'completed')`);
-    expect(endTurnCompletedIdx).toBeGreaterThan(-1);
-
-    const firstCleanupWrapIdx = src.search(
-      /cleanupWithTimeout\s*\(\s*\(\s*\)\s*=>\s*this\.deps\.fileHandler\.cleanupTempFiles/,
-    );
-    expect(firstCleanupWrapIdx).toBeGreaterThan(endTurnCompletedIdx);
+    expect(deps.fileHandler.cleanupTempFiles).toHaveBeenCalledWith(files);
   });
 });
 

@@ -157,3 +157,16 @@ export async function runWithTimeout<T>(
   if (timerId) clearTimeout(timerId);
   return winner;
 }
+
+/** `work`, or `otherwise` when it took longer than `timeoutMs` or failed. Never rejects. */
+export async function withinTime<T>(work: Promise<T> | T, timeoutMs: number, otherwise: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<T>((resolve) => {
+    timer = setTimeout(() => resolve(otherwise), timeoutMs);
+  });
+  try {
+    return await Promise.race([Promise.resolve(work).catch(() => otherwise), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}

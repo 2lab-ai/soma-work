@@ -121,6 +121,12 @@ export interface StreamContext {
    * posted under it as a fallback answer.
    */
   hostChoicePosted?: () => boolean;
+  /**
+   * Takes what the turn only shows (its text, on its way into the thread in order) instead of making the stream wait
+   * for Slack: the reader then keeps the model's pace, and the turn ends when the model does. Absent → each write is
+   * waited for. `shown` rejects when neither the stream nor a post took the write; that is the host's to report.
+   */
+  unwaited?: (what: string, shown: Promise<void>) => void;
 }
 
 /**
@@ -129,8 +135,11 @@ export interface StreamContext {
  * import cycle with thread-panel → turn-surface → config).
  */
 export interface ThreadPanelFacade {
-  /** Returns `true` when Slack accepted the chunk; `false` signals a transport fallback. */
-  appendText(turnId: string, text: string): Promise<boolean>;
+  /**
+   * Returns `true` when the text is in the thread; `false` signals a transport fallback. A surface that keeps the
+   * thread's order shows `otherwise` itself, in the text's place, when Slack took no chunk.
+   */
+  appendText(turnId: string, text: string | Promise<string>, otherwise?: () => Promise<unknown>): Promise<boolean>;
 }
 
 /**
@@ -779,12 +788,12 @@ export interface StreamResult {
    */
   resultHealthy?: boolean;
   /**
-   * A11 — set ONLY when an explicit interrupt left partial answer text that
-   * Slack refused twice (see {@link InterruptFlushOutcome}). The caller owns
-   * the user-facing consequence: the text the user asked to keep is gone, and
-   * a turn that ends with a silent hole looks like the model simply stopped.
+   * A11 — set when an explicit interrupt left partial answer text: it is on its way into the turn's own stream, and
+   * this settles when it landed (`undefined`) or Slack refused it twice. Nobody waits for it — the interrupted turn is
+   * over. The caller owns the user-facing consequence of a loss: the text the user asked to keep is gone, and a turn
+   * that ends with a silent hole looks like the model simply stopped.
    */
-  interruptFlushFailed?: InterruptFlushFailure;
+  interruptFlush?: Promise<InterruptFlushFailure | undefined>;
 }
 
 /**
@@ -796,17 +805,6 @@ export interface StreamResult {
 export interface InterruptFlushFailure {
   length: number;
   code?: string;
-}
-
-/**
- * A11 — outcome of the interrupted-text rescue. A bare boolean conflated
- * "nothing to rescue" with "the user's answer was destroyed"; `failure` is
- * present only for the second, so the caller can degrade the surface instead
- * of ending the turn with a silent hole.
- */
-export interface InterruptFlushOutcome {
-  delivered: boolean;
-  failure?: InterruptFlushFailure;
 }
 
 export type { EndTurnInfo };
@@ -1240,14 +1238,14 @@ export class AgentStreamProcessor {
           // reader, and closing the stream is how it hears the reader is gone (its held turn settles, the drawn
           // frame's anchor goes) (round 3, astra).
           await this.tryReturnIterator(iterator, this.safeguardFlag ? 'safeguard' : 'abort');
-          const rescue = await this.flushTextOnExplicitInterrupt(textBuf, context, abortSignal);
+          const interruptFlush = this.flushTextOnExplicitInterrupt(textBuf, context, abortSignal);
           this.settleNarration(context);
           this.emitAgentEvent(context, { kind: 'turn_end', ts: Date.now() });
           return {
             success: true,
             messageCount: currentMessages.length,
             aborted: true,
-            ...(rescue.failure ? { interruptFlushFailed: rescue.failure } : {}),
+            ...(interruptFlush ? { interruptFlush } : {}),
             ...this.safeguardFlagResult(),
           };
         }
@@ -1263,14 +1261,14 @@ export class AgentStreamProcessor {
           // any sockets it holds, in case the SDK didn't honor the abort
           // signal on its own. Throws are harmless here.
           await this.tryReturnIterator(iterator, 'abort');
-          const rescue = await this.flushTextOnExplicitInterrupt(textBuf, context, abortSignal);
+          const interruptFlush = this.flushTextOnExplicitInterrupt(textBuf, context, abortSignal);
           this.settleNarration(context);
           this.emitAgentEvent(context, { kind: 'turn_end', ts: Date.now() });
           return {
             success: true,
             messageCount: currentMessages.length,
             aborted: true,
-            ...(rescue.failure ? { interruptFlushFailed: rescue.failure } : {}),
+            ...(interruptFlush ? { interruptFlush } : {}),
             ...this.safeguardFlagResult(),
           };
         }
@@ -2698,16 +2696,29 @@ export class AgentStreamProcessor {
     usage?: UsageData,
     durationMs?: number,
   ): Promise<void> {
-    let footer: string | undefined;
-    if (this.callbacks.buildFinalResponseFooter) {
-      footer = await this.callbacks.buildFinalResponseFooter({
-        context,
-        usage,
-        durationMs,
-      });
+    const buildFooter = this.callbacks.buildFinalResponseFooter;
+    // The footer asks the network how much of the plan is used: the answer keeps its place meanwhile.
+    const withFooter = async (): Promise<string> => {
+      try {
+        const footer = await buildFooter?.({ context, usage, durationMs });
+        if (footer) return `${processedResult}\n\n${footer}`;
+      } catch (error) {
+        // The answer comes without it.
+        this.logger.warn('Final answer footer failed', {
+          sessionKey: context.sessionKey,
+          error: (error as Error)?.message ?? String(error),
+        });
+      }
+      return processedResult;
+    };
+    const asks = UserChoiceHandler.extractUserChoice(processedResult);
+    if (!asks.choice && !asks.choices) {
+      // Final result — convert to Block Kit
+      await this.sayWithBlockKit(buildFooter ? withFooter() : processedResult, context);
+      return;
     }
 
-    const combinedResult = footer ? `${processedResult}\n\n${footer}` : processedResult;
+    const combinedResult = await withFooter();
     const { choice, choices, textWithoutChoice } = UserChoiceHandler.extractUserChoice(combinedResult);
 
     if (choices) {
@@ -2717,7 +2728,6 @@ export class AgentStreamProcessor {
       this._hasUserChoice = true;
       await this.handleSingleChoiceMessage(choice, textWithoutChoice, context);
     } else {
-      // Final result — convert to Block Kit
       await this.sayWithBlockKit(combinedResult, context);
     }
   }
@@ -2752,40 +2762,31 @@ export class AgentStreamProcessor {
    * Any other abort reason (`user-stop`, `supersede`, `stall-timeout`, …)
    * keeps the historical drop behaviour — untouched.
    *
-   * `delivered` is `true` only when rescued text actually landed on the stream.
-   * `failure` is set only in the one case this method exists to prevent — text
-   * existed and Slack would not take it — and is what the caller turns into a
-   * user-visible degradation ("nothing to rescue" carries no `failure`).
+   * Returns nothing when there was nothing to rescue, or what there was must not be shown. Otherwise the text has its
+   * place in the thread when this returns — ahead of the turn's close, which the caller asks for next — and the
+   * promise says whether it was lost: the one case this method exists to prevent, which the caller turns into a
+   * user-visible degradation.
    *
-   * Two ordering rules make the loss real rather than notional:
-   *   - the buffer is cleared ONLY after Slack accepted the append. Clearing
-   *     first and then failing destroys the only copy of the text.
-   *   - a rejected/refused append is RETRIED once. A `Send now` interrupt lands
-   *     on a stream that is being torn down, so the first write is the one most
-   *     likely to hit a transient refusal.
+   * A rejected/refused append is RETRIED once, in the same place. A `Send now` interrupt lands on a stream that is
+   * being torn down, so the first write is the one most likely to hit a transient refusal.
    *
    * A LOST rescue logs at warn (with the Slack error code and the dropped
    * length) rather than debug — the answer the user asked to keep is gone, and
    * nothing else in the abort path reports it.
    */
-  private async flushTextOnExplicitInterrupt(
+  private flushTextOnExplicitInterrupt(
     textBuf: string[],
     context: StreamContext,
     abortSignal: AbortSignal,
-  ): Promise<InterruptFlushOutcome> {
-    if (textBuf.length === 0) return { delivered: false };
+  ): Promise<InterruptFlushFailure | undefined> | undefined {
+    if (textBuf.length === 0) return undefined;
     const interrupted: RequestAbortReason = 'user-interrupted';
-    if (abortSignal.reason !== interrupted) return { delivered: false };
+    if (abortSignal.reason !== interrupted) return undefined;
 
     // #810 — a rescued tail never shows the model's echo of the host's <display-lang> note.
     const pending = stripEchoedDisplayLangTag(textBuf.join(''));
-    // Everything below this line is a DELIBERATE drop (nothing to rescue, or
-    // content that must not be shown), so the buffer is consumed as before.
-    // Only the Slack write defers the clear.
-    if (!pending.trim()) {
-      textBuf.length = 0;
-      return { delivered: false };
-    }
+    textBuf.length = 0;
+    if (!pending.trim()) return undefined;
     // The partial text never reaches handleTextMessage, so it joins the work
     // log here — before the suppressions below, like every other segment.
     if (
@@ -2794,68 +2795,66 @@ export class AgentStreamProcessor {
       textIndicatesCompactionErrorLeak(pending)
     ) {
       this.emitWorkLog(context, { kind: 'error', text: pending });
-      textBuf.length = 0;
-      return { delivered: false };
+      return undefined;
     }
     this.emitWorkLog(context, { kind: 'narration', text: pending });
-    if (!this.shouldOutput(OutputFlag.NARRATION, context)) {
-      // Spec 10 §3.2-3: an interrupted turn has no final answer, so what is
-      // left is narration — kept in the work log, not on Slack, below
-      // `compact`. A deliberate drop, not a lost rescue (no `failure`).
-      textBuf.length = 0;
-      return { delivered: false };
-    }
+    // Spec 10 §3.2-3: an interrupted turn has no final answer, so what is
+    // left is narration — kept in the work log, not on Slack, below
+    // `compact`. A deliberate drop, not a lost rescue.
+    if (!this.shouldOutput(OutputFlag.NARRATION, context)) return undefined;
 
     if (!context.turnId || !context.threadPanel) {
       // Not a failure: by contract the rescue never opens a NEW message, so a
       // turn whose stream is already gone has nowhere to write. Stays debug.
-      textBuf.length = 0;
       this.logger.debug('interrupt flush: no open turn stream — partial text dropped', {
         sessionKey: context.sessionKey,
         length: pending.length,
       });
-      return { delivered: false };
+      return undefined;
     }
+    return this.appendRescuedText(pending, context.turnId, context.threadPanel, context.sessionKey);
+  }
 
-    // Attempt + one retry. `code` carries the LAST Slack reason so the operator
-    // sees why the final attempt failed, not why the first one did.
+  private async appendRescuedText(
+    pending: string,
+    turnId: string,
+    threadPanel: ThreadPanelFacade,
+    sessionKey: string,
+  ): Promise<InterruptFlushFailure | undefined> {
+    // `code` carries the LAST Slack reason so the operator sees why the final attempt failed.
     let code: string | undefined;
-    for (let attempt = 1; attempt <= 2; attempt++) {
+    let tries = 0;
+    const attempt = async (otherwise?: () => Promise<unknown>): Promise<boolean> => {
+      tries += 1;
       try {
-        const delivered = await context.threadPanel.appendText(context.turnId, pending);
-        if (delivered) {
-          textBuf.length = 0;
-          return { delivered: true };
-        }
-        code = undefined;
-        this.logger.warn('interrupt flush: stream rejected the partial text — rescue lost', {
-          sessionKey: context.sessionKey,
-          turnId: context.turnId,
-          length: pending.length,
-          attempt,
-        });
+        return await threadPanel.appendText(turnId, pending, otherwise);
       } catch (err) {
         // Best-effort: the turn is already ending. A failed rescue must not
-        // replace the abort path's outcome with a throw — but it must be visible.
+        // become the caller's error — but it must be visible.
         const slackErr = err as { data?: { error?: string }; code?: string };
-        code = slackErr?.data?.error ?? slackErr?.code;
-        this.logger.warn('interrupt flush threw — rescue lost', {
-          sessionKey: context.sessionKey,
-          turnId: context.turnId,
+        code = slackErr?.data?.error ?? slackErr?.code ?? code;
+        this.logger.warn('interrupt flush threw', {
+          sessionKey,
+          turnId,
           length: pending.length,
-          attempt,
           ...(code ? { code } : {}),
           error: (err as Error)?.message ?? String(err),
         });
+        return false;
       }
-    }
-
-    // Both attempts failed: KEEP the buffer (the text was never handed over)
-    // and hand the loss up so the turn can say so on the surface.
-    return {
-      delivered: false,
-      failure: { length: pending.length, ...(code ? { code } : {}) },
     };
+    // The surface makes the retry in the text's own place; one that does not take it over gets it here.
+    const retry = async () => {
+      if (!(await attempt())) throw new Error('refused twice');
+    };
+    if ((await attempt(retry)) || (tries === 1 && (await attempt()))) return undefined;
+    this.logger.warn('interrupt flush: rescue lost', {
+      sessionKey,
+      turnId,
+      length: pending.length,
+      ...(code ? { code } : {}),
+    });
+    return { length: pending.length, ...(code ? { code } : {}) };
   }
 
   /**
@@ -2896,14 +2895,24 @@ export class AgentStreamProcessor {
    * Send message with Block Kit blocks, with fallback to plain text.
    * Handles overflow messages (content exceeding 45-block limit).
    */
-  private async sayWithBlockKit(text: string, context: StreamContext): Promise<void> {
+  private async sayWithBlockKit(text: string | Promise<string>, context: StreamContext): Promise<void> {
     this.slackTextPosted = true;
-    // The current surface owns the consolidated stream; its transport fallback keeps text visible.
+    const shown = this.showText(text, context);
+    if (context.unwaited) context.unwaited('text', shown);
+    else await shown;
+  }
+
+  /** The current surface owns the consolidated stream; its transport fallback keeps text visible. */
+  private async showText(text: string | Promise<string>, context: StreamContext): Promise<void> {
+    const post = async () => this.postWithBlockKit(await text, context);
     if (context.turnId && context.threadPanel) {
-      const delivered = await context.threadPanel.appendText(context.turnId, text);
+      const delivered = await context.threadPanel.appendText(context.turnId, text, post);
       if (delivered) return;
     }
+    await post();
+  }
 
+  private async postWithBlockKit(text: string, context: StreamContext): Promise<void> {
     const tag = this.vtag(OutputFlag.FINAL_RESULT, context);
     const { blocks, fallbackText, overflow } = markdownToBlocks(text);
 

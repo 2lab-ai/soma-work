@@ -20,8 +20,8 @@ setSessionInitializerProviders({
   isZHandoffWorkflow,
   parseHandoff,
   createHandoffAbortError: (reason, detail, workflow) => new HandoffAbortError(reason as any, detail, workflow as any),
-  createDispatchAbortError: (reason, detail, workflow, elapsedMs, handoffContext) =>
-    new DispatchAbortError(reason, detail, workflow, elapsedMs, handoffContext),
+  createDispatchAbortError: (detail, workflow, handoffContext) =>
+    new DispatchAbortError(detail, workflow, handoffContext),
   getAdminUsers: () => new Set(getAdminUsers()),
   checkRepoChannelMatch: (prUrl, channel) =>
     (channelRegistry as any).checkRepoChannelMatch?.(prUrl, channel) ?? {

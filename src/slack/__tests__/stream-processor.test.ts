@@ -697,7 +697,7 @@ describe('StreamProcessor', () => {
       const processor = new AgentStreamProcessor();
       await processor.process(createMockStream(messages) as any, context, abortController.signal);
 
-      expect(appendText).toHaveBeenCalledWith('C123:thread_ts:1', 'streamed reply');
+      expect(appendText).toHaveBeenCalledWith('C123:thread_ts:1', 'streamed reply', expect.any(Function));
       // Legacy Block Kit path must be bypassed on success.
       expect(mockSay).not.toHaveBeenCalled();
     });
@@ -725,7 +725,7 @@ describe('StreamProcessor', () => {
       const processor = new AgentStreamProcessor();
       await processor.process(createMockStream(messages) as any, context, abortController.signal);
 
-      expect(appendText).toHaveBeenCalledWith('C123:thread_ts:1', 'rescue reply');
+      expect(appendText).toHaveBeenCalledWith('C123:thread_ts:1', 'rescue reply', expect.any(Function));
       // Fallback path: legacy `context.say` carries the reply.
       expect(mockSay).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -754,7 +754,7 @@ describe('StreamProcessor', () => {
       await processor.process(createMockStream(messages) as any, context, abortController.signal);
 
       // The current surface receives the final text directly — and only there (single writer).
-      expect(appendText).toHaveBeenCalledWith('C123:thread_ts:1', 'legacy reply');
+      expect(appendText).toHaveBeenCalledWith('C123:thread_ts:1', 'legacy reply', expect.any(Function));
       expect(mockSay).not.toHaveBeenCalled();
     });
   });

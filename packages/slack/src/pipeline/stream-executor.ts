@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { showAside } from '@soma/common/display-lane';
 import { displayLangOf, runWithDisplayLang, stripEchoedDisplayLangTag } from '@soma/common/i18n';
 import { Logger, redactAnthropicSecrets, redactErrorText } from '@soma/common/logger';
 import {
@@ -46,6 +47,7 @@ import {
   recordLiveUsage,
 } from '../live-usage';
 import { applyPendingModelSwitch, armPendingModelSwitch, settlePendingModelSwitch } from '../model-switch';
+import { displayLaneOf, threadLane } from '../ordered-slack-api';
 import { OutputFlag, resolveVerbosityMask, shouldOutput, verboseTag } from '../output-flags';
 import type { ReactionManager } from '../reaction-manager';
 import {
@@ -98,7 +100,6 @@ import { reportSourceThreadResult } from '../source-thread-summary';
 import type { StatusReporter } from '../status-reporter';
 import {
   AgentStreamProcessor,
-  type InterruptFlushFailure,
   readIdleTimeoutMs,
   type SayFunction,
   type StreamCallbacks,
@@ -121,6 +122,7 @@ import {
   type TurnNotifierNotifyOpts,
 } from '../turn-notifier';
 import type { TurnPanelPort } from '../turn-panel-port';
+import { slackWait, timedStream } from '../turn-timing';
 import type { UserChoice, UserChoices } from '../user-choice-extractor';
 import { UserChoiceHandler } from '../user-choice-handler';
 import type { TurnAttachment } from '../user-media';
@@ -130,7 +132,12 @@ import { type CodeChangesContextInput, uncommittedChangesContext } from './code-
 import { appendDisplayLangTag } from './display-lang-tag';
 import { shouldForwardAsLocalSlashCommand } from './local-slash-command';
 import { SESSION_TITLE_PENDING_NOTICE, shouldInjectSessionTitleNotice } from './session-title-notice';
-import { cleanupWithTimeout, DEFAULT_CLEANUP_TIMEOUT_MS, runWithTimeout } from './stream-executor-cleanup-helpers';
+import {
+  cleanupWithTimeout,
+  DEFAULT_CLEANUP_TIMEOUT_MS,
+  runWithTimeout,
+  withinTime,
+} from './stream-executor-cleanup-helpers';
 import { sanitizeTranscriptEmptyTextBlocks } from './transcript-sanitizer';
 import type { ConversationSession, ProcessedFile, SayFn } from './types';
 
@@ -961,6 +968,9 @@ const USER_INTERRUPTED_TURN_END: TurnEndReason = 'user-interrupted';
  */
 const USER_INTERRUPTED_PHASE = '사용자 요청으로 중단';
 
+/** How long a turn waits for a Slack lookup its prompt or its admission needs. Known answers never wait. */
+const SLACK_LOOKUP_TIMEOUT_MS = 5_000;
+
 /**
  * A11 — appended to {@link USER_INTERRUPTED_PHASE} when the interrupt rescue
  * could not be delivered. Without it the turn reads as a clean interrupt while
@@ -1360,16 +1370,16 @@ export class StreamExecutor {
    * (PR #926, since deleted) was a blunt fail-safe for exactly this hole.
    * Trace: `docs/current/plans/turn-end-surface-guarantee/exhaustive-paths.md` §C-2.
    */
-  private maybeFallbackNotifyAfterTurnSurface(args: {
+  private async maybeFallbackNotifyAfterTurnSurface(args: {
     snapshotResolved: boolean;
     fallbackArgs: TurnCompletionEvent & { sessionKey?: string; turnId?: string };
-  }): void {
+  }): Promise<void> {
     if (args.snapshotResolved) return;
     if (!this.deps.turnNotifier) return;
 
     try {
       const notifyOpts = this.buildCompletionNotifyOpts();
-      this.deps.turnNotifier.notify(args.fallbackArgs, notifyOpts);
+      await this.deps.turnNotifier.notify(args.fallbackArgs, notifyOpts);
     } catch (err: unknown) {
       this.logger.warn('Fallback TurnNotifier.notify threw (turn-surface timeout path)', {
         sessionKey: args.fallbackArgs.sessionKey,
@@ -1596,9 +1606,11 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     // Delete tracked completion messages on new user input
     // Trace: docs/archive/features/turn-summary-lifecycle/trace.md, S7
     if (this.deps.completionMessageTracker) {
+      const tracker = this.deps.completionMessageTracker;
       const threadRootTs = session.threadRootTs;
-      this.deps.completionMessageTracker
-        .deleteAll(
+      // In the thread's line: the last turn's own card may still be on its way there.
+      this.showInThread(channel, threadTs, 'delete completion messages', () =>
+        tracker.deleteAll(
           params.sessionKey,
           async (ch, ts) => {
             // Defense-in-depth: never delete the thread root message (header)
@@ -1615,8 +1627,8 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
             } catch {}
           },
           params.channel,
-        )
-        .catch(() => {});
+        ),
+      );
     }
 
     let toolChoicePending = false;
@@ -1712,15 +1724,11 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       buildCompletionEvent,
       noStream: incidentAttempt,
     };
-    // C-3: bound `beginTurn` so a hung thread-panel implementation cannot
-    // block the outer try-block entry — pre-fix, a `beginTurn` hang meant
-    // catch + finally never ran and the turn vanished with no card.
-    // Proceed on timeout (per codex `9f9d4382` Q3 Option A): beginTurn is
-    // surface setup, not a hard precondition; the rest of the turn can
-    // still run and emit a terminal card via the normal rails.
+    // C-3: `beginTurn` is surface setup, not a precondition: the turn is
+    // registered when the call returns and its stream opens while the prompt
+    // is prepared. Nobody waits for it — a hung Slack cannot hold the turn,
+    // and text the model writes meanwhile goes into the stream once it is open.
     // Trace: docs/current/plans/turn-end-surface-guarantee/exhaustive-paths.md §C-3.
-    // Surface setup runs inside the execution try below so a setup failure
-    // still reaches the turn's terminal cleanup.
 
     // Dashboard v2.1 — turn timer: mark active-leg start and broadcast so
     // the live 1s tick picks up the new leg without waiting for any other
@@ -1797,12 +1805,6 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     // Trace: docs/current/plans/turn-end-surface-guarantee/exhaustive-paths.md §C-1.
     const idleTimeoutMs = readIdleTimeoutMs();
 
-    // A11 — set when the processor could not deliver the text an explicit
-    // interrupt left buffered. Declared OUTSIDE the try because the abort path
-    // leaves through `throw` → catch → handleError, and the header write that
-    // must name the loss lives on the far side of that boundary.
-    let interruptFlushFailed: InterruptFlushFailure | undefined;
-
     // Compact retry loop breaker (field incident 2026-10-22). A `/compact`
     // turn that ends WITHOUT a compact boundary failed — however it ended:
     // a throw (handled in catch), an SDK error result, or a result that never
@@ -1824,12 +1826,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     let compactFailureText: string | undefined;
 
     try {
-      if (this.deps.threadPanel) {
-        await runWithTimeout(() => this.deps.threadPanel!.beginTurn(turnContext), 5_000, {
-          what: 'threadPanel.beginTurn',
-          logger: this.logger,
-        });
-      }
+      this.show('open turn', sessionKey, () => this.deps.threadPanel?.beginTurn(turnContext));
       carriedChoice =
         session.actionPanel?.waitingForChoice === true && session.actionPanel?.pendingChoice !== undefined;
       // The turn works, carried question or not: `working` moves the activity clock an answer's give-back reads, and
@@ -1839,7 +1836,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       // Epoch-scoped like every other status write on this turn (#688): a
       // superseded turn's late working-state write must not overwrite the
       // newer turn's status.
-      await this.updateRuntimeStatus(
+      this.updateRuntimeStatus(
         session,
         sessionKey,
         {
@@ -2133,23 +2130,10 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       const emailUnknown = userSettingsStore.getUserEmail(user) === undefined;
       const identityStale = userSettingsStore.shouldRefreshSlackIdentity(user, SLACK_IDENTITY_TTL_MS);
       if (emailUnknown || identityStale) {
-        try {
-          const profile = await this.deps.slackApi.getUserProfile(user);
-          if (emailUnknown) {
-            // Store email or empty sentinel to prevent re-fetching when scope is missing.
-            // 'slack': this copy follows later Slack email changes; a user's own choice does not.
-            userSettingsStore.setUserEmail(user, profile.email ?? '', 'slack');
-          }
-          // The stored email follows a Slack account email change (the store
-          // keeps a self-set one) — a one-time copy once let a new account that
-          // took the old address sign in as this user (2026-11-13).
-          userSettingsStore.syncSlackAccountEmail?.(user, profile.email);
-          if (profile.displayName && profile.displayName !== user) {
-            userSettingsStore.setUserSlackDisplayName(user, profile.displayName);
-          }
-        } catch (e) {
-          this.logger.debug('Failed to fetch user profile from Slack', { user, error: e });
-        }
+        const refresh = this.refreshSlackIdentity(user, emailUnknown);
+        // The email gate below needs the answer when no address is stored; any other refresh is for the next turns.
+        if (!userSettingsStore.getUserEmail(user))
+          await slackWait('users.info', withinTime(refresh, SLACK_LOOKUP_TIMEOUT_MS, undefined));
       }
 
       // Fast-fail: block model invocation when user email is not configured.
@@ -2209,11 +2193,13 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
             .catch((err: any) => this.logger.warn('B-5 email-fast-fail notification failed', { error: err?.message }));
         } else {
           // Fallback when DI omits the notifier (test harness or misconfig).
-          await say({
-            text: `🔴 ${emailFailMessage}`,
-            blocks: emailFailBlocks,
-            thread_ts: threadTs,
-          });
+          this.show('email missing', sessionKey, () =>
+            say({
+              text: `🔴 ${emailFailMessage}`,
+              blocks: emailFailBlocks,
+              thread_ts: threadTs,
+            }),
+          );
         }
 
         this.logger.warn('Blocked model invocation: user email not configured', { user });
@@ -2223,12 +2209,20 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       // Add thinking reaction + native spinner (gated by verbosity)
       // (Status message removed — progress is now shown in ThreadSurface)
       if (isOutputEnabled(OutputFlag.STATUS_REACTION)) {
-        await this.deps.reactionManager.updateReaction(sessionKey, this.deps.statusReporter.getStatusEmoji('thinking'));
+        this.showReaction(sessionKey, 'thinking');
       }
 
       // Create Slack context for permission prompts + channel description for system prompt
       // A task has no channel to describe (#615 R1).
-      const channelDescription = channel ? await getChannelDescription(this.deps.slackApi.getClient(), channel) : '';
+      const [channelDescription, botUserId] = await Promise.all([
+        channel
+          ? slackWait(
+              'conversations.info',
+              withinTime(getChannelDescription(this.deps.slackApi.getClient(), channel), SLACK_LOOKUP_TIMEOUT_MS, ''),
+            )
+          : '',
+        slackWait('auth.test', withinTime(this.deps.slackApi.getBotUserId(), SLACK_LOOKUP_TIMEOUT_MS, '')),
+      ]);
       // Fetch structured repo info from channel registry (parsed from channel description)
       const channelInfo = getChannel(channel);
       const slackContext = {
@@ -2261,7 +2255,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         get sessionId() {
           return session?.sessionId;
         },
-        botUserId: await this.deps.slackApi.getBotUserId(),
+        botUserId,
         // The current per-turn surface owns stream routing; appendText still returns
         // false when Slack cannot accept a chunk, which preserves the text fallback.
         turnId,
@@ -2271,6 +2265,10 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         // evidence quote against the ACTUAL current user message and refuses
         // on synthetic/continuation turns (fail closed when text is absent).
         currentUserText: text,
+        // The turn ends when the model does, not when Slack has drawn its last word.
+        unwaited: (what, shown) => {
+          shown.catch((error: unknown) => this.reportNotShown(what, sessionKey, threadTs, say, error));
+        },
         isCompactTurn: (isSlashCommand && trimmedText.startsWith('/compact')) || Boolean(session.fallbackCompactActive),
         // A host turn (a goal replay, an epic waking, a child instructed, the goal loop) is
         // soma-work's words, never the person's: it cannot set a goal.
@@ -2391,13 +2389,10 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
           const toolUses = allToolUses.filter((tu) => !tu.parentToolUseId);
           if (toolUses.length === 0) return;
           if (isOutputEnabled(OutputFlag.STATUS_REACTION)) {
-            await this.deps.reactionManager.updateReaction(
-              sessionKey,
-              this.deps.statusReporter.getStatusEmoji('working'),
-            );
+            this.showReaction(sessionKey, 'working');
           }
           const toolName = toolUses[0]?.name;
-          await this.updateRuntimeStatus(
+          this.updateRuntimeStatus(
             session,
             ctx.sessionKey,
             {
@@ -2426,6 +2421,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
             // #664: carry the turnId so tool-event-processor's stream sink
             // can route verbose output into the B1 stream bound to this request.
             turnId,
+            unwaited: ctx.unwaited,
           });
           // Issue #42 S3: observer — 도구 시작 이벤트 수집
           for (const tu of toolUses) {
@@ -2458,7 +2454,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
             toolStats[name].totalDurationMs += duration;
           }
           if (toolResults.length > 0) {
-            await this.updateRuntimeStatus(
+            this.updateRuntimeStatus(
               session,
               ctx.sessionKey,
               {
@@ -2488,6 +2484,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
               // #664: keep the same turnId as the matching tool_use event so
               // sink-side lookups stay on one B1 stream handle.
               turnId,
+              unwaited: ctx.unwaited,
             });
           // The GitHub writes these results propose (#832) — one parser for the card and the metrics.
           let githubEffects: ReturnType<typeof githubEffectsOf> = [];
@@ -2617,21 +2614,23 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         onTodoUpdate: async (input, ctx) => {
           // Task list is part of thread header — always update regardless of verbosity.
           // The TODO_UPDATE flag only gates the legacy standalone message inside handleTodoUpdate.
-          await this.deps.todoDisplayManager.handleTodoUpdate(
-            input,
-            ctx.sessionKey,
-            ctx.sessionId,
-            ctx.channel,
-            ctx.threadTs,
-            ctx.say,
-            getVerbosity(),
-            session as any,
-            turnId,
-            {
-              channelId: turnContext.channelId,
-              threadTs: turnContext.threadTs,
-              sessionKey: turnContext.sessionKey,
-            },
+          this.show('task list', sessionKey, () =>
+            this.deps.todoDisplayManager.handleTodoUpdate(
+              input,
+              ctx.sessionKey,
+              ctx.sessionId,
+              ctx.channel,
+              ctx.threadTs,
+              ctx.say,
+              getVerbosity(),
+              session as any,
+              turnId,
+              {
+                channelId: turnContext.channelId,
+                threadTs: turnContext.threadTs,
+                sessionKey: turnContext.sessionKey,
+              },
+            ),
           );
         },
         onPendingFormCreate: (formId, form) => {
@@ -2808,21 +2807,18 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
           // Update context window emoji
           if (session.usage && isOutputEnabled(OutputFlag.CONTEXT_EMOJI)) {
             const percent = this.deps.contextWindowManager.calculateRemainingPercent(session.usage);
-            await this.deps.contextWindowManager.updateContextEmoji(sessionKey, percent);
+            this.show('context emoji', sessionKey, () =>
+              this.deps.contextWindowManager.updateContextEmoji(sessionKey, percent),
+            );
           }
 
           // Keep action panel context percentage in sync with latest usage.
-          try {
-            await this.deps.threadPanel?.updatePanel(session, sessionKey, { expectedTurnEpoch: turnEpochToken });
-          } catch (error) {
-            this.logger.debug('Failed to update action panel from usage callback', {
-              sessionKey,
-              error: (error as Error).message,
-            });
-          }
+          this.show('header usage', sessionKey, () =>
+            this.deps.threadPanel?.updatePanel(session, sessionKey, { expectedTurnEpoch: turnEpochToken }),
+          );
         },
         onChoiceCreated: async (payload, ctx, sourceMessageTs) => {
-          await this.updateRuntimeStatus(
+          this.updateRuntimeStatus(
             session,
             ctx.sessionKey,
             {
@@ -3042,10 +3038,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
             })();
           } else if (status === 'working') {
             if (isOutputEnabled(OutputFlag.STATUS_REACTION)) {
-              await this.deps.reactionManager.updateReaction(
-                sessionKey,
-                this.deps.statusReporter.getStatusEmoji('working'),
-              );
+              this.showReaction(sessionKey, 'working');
             }
           }
         },
@@ -3086,23 +3079,40 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       // agent-runtime mapper). `claudeHandler` is injected as `any`, so this
       // file imports neither the runtime nor the SDK — the §3.9 boundary holds.
       const streamResult = await processor.process(
-        this.deps.claudeHandler.streamAgentEvents(
-          finalPrompt,
-          session,
-          abortController,
-          workingDirectory,
-          slackContext,
-          // 6th arg: the steering registry key. The handler stamps the uuids it
-          // mints for messages pushed into THIS turn under this key, so the
-          // `steer_lifecycle` frames it emits join back to the host's queue for
-          // the same session.
-          sessionKey,
+        timedStream(
+          this.deps.claudeHandler.streamAgentEvents(
+            finalPrompt,
+            session,
+            abortController,
+            workingDirectory,
+            slackContext,
+            // 6th arg: the steering registry key. The handler stamps the uuids it
+            // mints for messages pushed into THIS turn under this key, so the
+            // `steer_lifecycle` frames it emits join back to the host's queue for
+            // the same session.
+            sessionKey,
+          ),
         ),
         streamContext,
         abortController.signal,
       );
 
-      interruptFlushFailed = streamResult.interruptFlushFailed;
+      // A11 — the text an explicit interrupt left buffered is on its way into the turn's stream. Lost, the header
+      // says so — while it is still this turn's: the next turn's generation refuses the write.
+      void streamResult.interruptFlush?.then((lost) => {
+        if (!lost) return;
+        this.logger.warn('Explicit interrupt lost part of the partial output', { sessionKey, ...lost });
+        this.updateRuntimeStatus(
+          session,
+          sessionKey,
+          {
+            agentPhase: `${USER_INTERRUPTED_PHASE} · ${PARTIAL_OUTPUT_LOST_NOTE}`,
+            activeTool: undefined,
+            waitingForChoice: false,
+          },
+          turnEpochToken,
+        );
+      });
 
       // Safeguards flag (dev, 2026-11-04T00:42Z). Anthropic's safeguards block
       // comes back as the turn's TEXT with a successful result (`end_turn`,
@@ -3381,12 +3391,9 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       let hasPendingChoice = choiceStillOpen();
       const finalStatus = hasSdkError ? 'error' : hasPendingChoice ? 'waiting' : 'completed';
       if (isOutputEnabled(OutputFlag.STATUS_REACTION)) {
-        await this.deps.reactionManager.updateReaction(
-          sessionKey,
-          this.deps.statusReporter.getStatusEmoji(finalStatus),
-        );
+        this.showReaction(sessionKey, finalStatus);
       }
-      // Re-read after the reaction write: an answer can land during that await.
+      // An answer can land with that write.
       hasPendingChoice = choiceStillOpen();
       // Transition activity state
       // Issue #391: Skip idle transition when continuation exists — next turn starts immediately,
@@ -3399,7 +3406,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       const hasContinuation = Boolean(toolContinuation) || workingForCompactReplay;
       if (!hasContinuation) {
         this.setActivity(session, sessionKey, channel, threadTs, hasPendingChoice ? 'waiting' : 'idle');
-        await this.updateRuntimeStatus(
+        this.updateRuntimeStatus(
           session,
           sessionKey,
           {
@@ -3413,16 +3420,23 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
           turnEpochToken,
         );
       }
-      // The turn result is read by the adapter only after this turn's teardown
-      // awaits (endTurn, permalink, …), and TurnRunner.finish / the host's
-      // drain decision consume it. Hand it the live read, not a snapshot, so
-      // an answer landing during teardown is not re-opened.
-      hasPendingChoice = choiceStillOpen();
+      // TurnRunner.finish and the host's drain decision read the turn result
+      // later. Hand them the live read, not a snapshot, so an answer that lands
+      // meanwhile is not re-opened.
       turnCollector.setHasPendingChoice(hasPendingChoice);
       turnCollector.setPendingChoiceProbe?.(choiceStillOpen);
 
       // Update action panel with turn summary and latest response permalink
-      await this.updateActionPanelTurnMeta(session, channel, requestStartedAt, toolStats, latestResponseTs);
+      this.updateActionPanelTurnMeta(session, requestStartedAt, toolStats);
+      // The answer's own post may still be on its way: its ts is known when the thread's line gets here. Asking for the
+      // link needs no place there — it ends in the header — so a slow answer to it does not hold the thread.
+      this.showInThread(channel, threadTs, 'link to the answer', () => {
+        const answerTs = latestResponseTs;
+        if (!answerTs) return;
+        this.show('link to the answer', sessionKey, () =>
+          this.linkLatestResponse(session, sessionKey, channel, answerTs),
+        );
+      });
 
       // Record assistant turn (fire-and-forget, non-blocking)
       if (session.conversationId && streamResult.collectedText) {
@@ -3462,7 +3476,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
           errorLines.push(`> _No error details provided by SDK_`);
         }
         emitWorkLog({ kind: 'error', text: [subtype, ...errors.slice(0, 5)].join(': ') });
-        await say({ text: errorLines.join('\n'), thread_ts: threadTs });
+        this.show('SDK result error', sessionKey, () => say({ text: errorLines.join('\n'), thread_ts: threadTs }));
       }
 
       // Reset error retry counts and error context on success (skip if SDK reported an error)
@@ -3867,10 +3881,12 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
           labels: liveBackground.labels,
           signature: bgDecision.suppressSignature,
         });
-        await say({
-          text: `⚠️ 백그라운드 작업을 턴 안에서 끝내지 못한 채 턴이 ${getBackgroundWaitCap()}회 연속으로 끝나 자동 재개를 멈춥니다. 수동 확인이 필요할 수 있습니다.`,
-          thread_ts: threadTs,
-        });
+        this.show('background wait cap', sessionKey, () =>
+          say({
+            text: `⚠️ 백그라운드 작업을 턴 안에서 끝내지 못한 채 턴이 ${getBackgroundWaitCap()}회 연속으로 끝나 자동 재개를 멈춥니다. 수동 확인이 필요할 수 있습니다.`,
+            thread_ts: threadTs,
+          }),
+        );
       } else if (bgDecision.action === 'reset') {
         // Turn ended with nothing backgrounded — clear the wait chain AND any
         // prior cap suppression so a fresh background launch re-arms the guard.
@@ -3929,33 +3945,21 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         ? `aborted${abortReason ? ` (${abortReason})` : ''}`
         : redactErrorText(String((error as Error)?.message ?? error));
       let scheduledRetryMs: number | undefined;
-      // Close the current stream before handleError posts the error block;
-      // otherwise the stream would linger until finally and race with the
-      // error message rendering.
-      //
-      // Swallow any throw from the cleanup call so the original `error` still
-      // reaches handleError(): losing the error message to the user is worse
-      // than losing the stream-close log line.
-      try {
-        if (requestAborted) {
-          // A11: an explicit `Send now` interrupt closes the turn with its own
-          // literal tag so the surface keeps the partial output marked
-          // `user-interrupted`. Every other abort reason keeps the generic
-          // `'aborted'` tag (unchanged).
-          await this.deps.threadPanel?.endTurn(
-            turnId,
-            abortReason === 'user-interrupted' ? USER_INTERRUPTED_TURN_END : 'aborted',
-          );
-        } else {
-          await this.deps.threadPanel?.failTurn(turnId, error as Error);
-        }
-      } catch (cleanupErr) {
-        this.logger.warn('stream-executor: B1 close after catch failed', {
-          turnId,
-          requestAborted,
-          cleanupError: (cleanupErr as Error)?.message ?? String(cleanupErr),
-        });
-      }
+      // Close the current stream before handleError posts the error block:
+      // both take their place in the thread's line when they are asked for,
+      // so the block lands under the closed stream without anyone waiting.
+      this.show('close turn after an error', sessionKey, () =>
+        requestAborted
+          ? // A11: an explicit `Send now` interrupt closes the turn with its own
+            // literal tag so the surface keeps the partial output marked
+            // `user-interrupted`. Every other abort reason keeps the generic
+            // `'aborted'` tag (unchanged).
+            this.deps.threadPanel?.endTurn(
+              turnId,
+              abortReason === 'user-interrupted' ? USER_INTERRUPTED_TURN_END : 'aborted',
+            )
+          : this.deps.threadPanel?.failTurn(turnId, error as Error),
+      );
       // Dashboard v2.1 — turn timer: fold the active leg into the accumulator
       // on the error path (try/finally cannot guarantee it because we still
       // want the finally branch to be idempotent when the catch branch closes).
@@ -3999,7 +4003,6 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
           activeSlotSnapshot,
           abortReason,
           turnEpochToken,
-          interruptFlushFailed,
         );
         scheduledRetryMs = retryAfterMs;
       } finally {
@@ -4053,42 +4056,35 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       // `.then` rail eventually wins — worst case is one extra card when
       // both rails fail catastrophically, which is preferable to silently
       // dropping every card on a throwing endTurn.
-      let turnEndResult: { snapshotResolved: boolean } = { snapshotResolved: true };
-      try {
-        turnEndResult = (await this.deps.threadPanel?.endTurn(turnId, 'completed')) ?? { snapshotResolved: true };
-      } catch (cleanupErr) {
-        this.logger.warn('stream-executor: B1 close in finally failed', {
-          turnId,
-          cleanupError: (cleanupErr as Error)?.message ?? String(cleanupErr),
-        });
-        // Bias toward posting the fallback — a thrown endTurn means we
-        // CANNOT trust that the terminal card reached the user.
-        turnEndResult = { snapshotResolved: false };
-      }
+      //
+      // Nobody waits for the close: it stands in the thread's line behind the
+      // answer, and the next turn's opening stands behind it.
+      const closing = (async (): Promise<{ snapshotResolved: boolean }> => {
+        try {
+          return (await this.deps.threadPanel?.endTurn(turnId, 'completed')) ?? { snapshotResolved: true };
+        } catch (cleanupErr) {
+          this.logger.warn('stream-executor: B1 close in finally failed', {
+            turnId,
+            cleanupError: (cleanupErr as Error)?.message ?? String(cleanupErr),
+          });
+          // Bias toward posting the fallback — a thrown endTurn means we
+          // CANNOT trust that the terminal card reached the user.
+          return { snapshotResolved: false };
+        }
+      })();
       // §C-2: TurnSurface.end reported the snapshot did NOT land in time
       // (or the builder threw). Post a fallback terminal card so the user
       // sees a 🟢/🟠/🔴 marker on every channel instead of a half-finished
       // thread. Once-guard via `terminalNotified` ensures we don't
       // double-post if the enrichment `.then` later races in.
-      if (!turnEndResult.snapshotResolved && !terminalNotified && fallbackArgsForTurnSurface) {
-        this.maybeFallbackNotifyAfterTurnSurface({
-          snapshotResolved: turnEndResult.snapshotResolved,
-          fallbackArgs: fallbackArgsForTurnSurface,
-        });
+      this.showInThread(channel, threadTs, 'terminal card', async () => {
+        const { snapshotResolved } = await closing;
+        if (snapshotResolved || terminalNotified || !fallbackArgsForTurnSurface) return;
         terminalNotified = true;
-      }
-      // §C-5: temp-file cleanup runs AFTER the terminal-card emit so a
-      // hung file handler can never block the card. Wrapped in
-      // `cleanupWithTimeout` so even a permanent hang resolves within
-      // the bounded window; the inner cleanup keeps running in the
-      // background and any late rejection is logged-and-swallowed.
-      if (processedFiles.length > 0) {
-        await cleanupWithTimeout(
-          () => this.deps.fileHandler.cleanupTempFiles(processedFiles),
-          DEFAULT_CLEANUP_TIMEOUT_MS,
-          this.logger,
-        );
-      }
+        await this.maybeFallbackNotifyAfterTurnSurface({ snapshotResolved, fallbackArgs: fallbackArgsForTurnSurface });
+      });
+      // §C-5: a hung file handler can block neither the card nor the turn's end.
+      this.dropTempFiles(processedFiles);
       // Compact retry loop breaker, non-throwing exits: a `/compact` turn that
       // returned normally (SDK error result, or a result that never compacted)
       // without a compact boundary failed too. Must run BEFORE the threshold
@@ -4178,7 +4174,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       // A28: the LAST write this turn makes, and the one most likely to land
       // after `Send now` has already started a new turn — it carries the
       // captured token.
-      await this.cleanup(session, sessionKey, abortController, turnId, turnEpochToken);
+      this.cleanup(session, sessionKey, abortController, turnId, turnEpochToken);
       // Deferred post-compact re-dispatch (compact re-loop fix). When a
       // compact cycle sealed during THIS turn, `postCompactCompleteIfNeeded`
       // parked the intercepted user message on the session instead of
@@ -4359,6 +4355,27 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
    */
   private static readonly FALLBACK_COMPACT_FAILURE_COOLDOWN_MS = 5 * 60 * 1000;
 
+  /** Copy the user's email and display name from Slack. Never throws. */
+  private async refreshSlackIdentity(user: string, emailUnknown: boolean): Promise<void> {
+    try {
+      const profile = await this.deps.slackApi.getUserProfile(user);
+      if (emailUnknown) {
+        // Store email or empty sentinel to prevent re-fetching when scope is missing.
+        // 'slack': this copy follows later Slack email changes; a user's own choice does not.
+        userSettingsStore.setUserEmail(user, profile.email ?? '', 'slack');
+      }
+      // The stored email follows a Slack account email change (the store
+      // keeps a self-set one) — a one-time copy once let a new account that
+      // took the old address sign in as this user (2026-11-13).
+      userSettingsStore.syncSlackAccountEmail?.(user, profile.email);
+      if (profile.displayName && profile.displayName !== user) {
+        userSettingsStore.setUserSlackDisplayName(user, profile.displayName);
+      }
+    } catch (e) {
+      this.logger.debug('Failed to fetch user profile from Slack', { user, error: e });
+    }
+  }
+
   /** Activity state for this turn's session. */
   private setActivity(
     session: ConversationSession,
@@ -4415,19 +4432,13 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     // astra P2). CAS: only this turn's own controller.
     if (abortController) this.deps.requestCoordinator.removeController(sessionKey, abortController);
     this.setActivity(session, sessionKey, channel, threadTs, 'idle');
-    await this.updateRuntimeStatus(
+    this.updateRuntimeStatus(
       session,
       sessionKey,
       { agentPhase: SAFEGUARD_ERROR_LABEL, activeTool: undefined, waitingForChoice: false },
       expectedTurnEpoch,
     );
-    if (processedFiles.length > 0) {
-      await cleanupWithTimeout(
-        () => this.deps.fileHandler.cleanupTempFiles(processedFiles),
-        DEFAULT_CLEANUP_TIMEOUT_MS,
-        this.logger,
-      );
-    }
+    this.dropTempFiles(processedFiles);
     return { success: false, messageCount: 0, handled: true };
   }
 
@@ -4528,13 +4539,13 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     });
 
     this.setActivity(session, sessionKey, channel, threadTs, 'idle');
-    await this.updateRuntimeStatus(
+    this.updateRuntimeStatus(
       session,
       sessionKey,
       { agentPhase: SAFEGUARD_ERROR_LABEL, activeTool: undefined, waitingForChoice: false },
       expectedTurnEpoch,
     );
-    await this.deps.reactionManager.updateReaction(sessionKey, this.deps.statusReporter.getStatusEmoji('error'));
+    this.showReaction(sessionKey, 'error');
 
     if (this.deps.turnNotifier) {
       this.deps.turnNotifier
@@ -4551,24 +4562,15 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         .catch((err: any) => this.logger.warn('Safeguard notification failed', { error: err?.message }));
     }
 
-    await runWithTimeout(
-      () =>
-        say({
-          text: safeguardHaltNoticeText(halt),
-          blocks: buildSafeguardHaltBlocks(halt, sessionKey),
-          thread_ts: threadTs,
-        }),
-      DEFAULT_CLEANUP_TIMEOUT_MS,
-      { what: 'handleError say(safeguardHalt)', logger: this.logger },
+    this.show('safeguard notice', sessionKey, () =>
+      say({
+        text: safeguardHaltNoticeText(halt),
+        blocks: buildSafeguardHaltBlocks(halt, sessionKey),
+        thread_ts: threadTs,
+      }),
     );
 
-    if (processedFiles.length > 0) {
-      await cleanupWithTimeout(
-        () => this.deps.fileHandler.cleanupTempFiles(processedFiles),
-        DEFAULT_CLEANUP_TIMEOUT_MS,
-        this.logger,
-      );
-    }
+    this.dropTempFiles(processedFiles);
     return undefined;
   }
 
@@ -4598,13 +4600,6 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
      * so they carry the token like every other turn-owned write.
      */
     expectedTurnEpoch?: number,
-    /**
-     * A11 — present only when an explicit interrupt left partial answer text
-     * that Slack refused twice. The abort branch below names it on the turn's
-     * own header: an interrupted turn that silently swallowed the last
-     * paragraph is indistinguishable from a model that just stopped writing.
-     */
-    interruptFlushFailed?: InterruptFlushFailure,
   ): Promise<number | undefined> {
     // ── Safeguards flag (T2/T3/T4): stop at once, lock the session, say so.
     // Runs before the idle transition so the lock is on the session (and on
@@ -4614,13 +4609,13 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     if (abortReason === 'safeguard' && session.safeguardHalt && !safeguardFlagOf(error)) {
       const halt = session.safeguardHalt;
       this.setActivity(session, sessionKey, channel, threadTs, 'idle');
-      await this.updateRuntimeStatus(
+      this.updateRuntimeStatus(
         session,
         sessionKey,
         { agentPhase: SAFEGUARD_ERROR_LABEL, activeTool: undefined, waitingForChoice: false },
         expectedTurnEpoch,
       );
-      await this.deps.reactionManager.updateReaction(sessionKey, this.deps.statusReporter.getStatusEmoji('error'));
+      this.showReaction(sessionKey, 'error');
       // The turn card says what stopped it (T4) — the halt's own notice was posted where it was set.
       if (this.deps.turnNotifier) {
         this.deps.turnNotifier
@@ -4636,13 +4631,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
           })
           .catch((err: any) => this.logger.warn('Safeguard notification failed', { error: err?.message }));
       }
-      if (processedFiles.length > 0) {
-        await cleanupWithTimeout(
-          () => this.deps.fileHandler.cleanupTempFiles(processedFiles),
-          DEFAULT_CLEANUP_TIMEOUT_MS,
-          this.logger,
-        );
-      }
+      this.dropTempFiles(processedFiles);
       return undefined;
     }
 
@@ -4676,7 +4665,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     // original arming is still the active status.
     if ((error as any).compactRetryAfterRepair && session.fallbackCompactActive) {
       this.logger.info('Fallback compact retry scheduled after transcript repair', { sessionKey });
-      await this.deps.reactionManager.updateReaction(sessionKey, this.deps.statusReporter.getStatusEmoji('thinking'));
+      this.showReaction(sessionKey, 'thinking');
       return StreamExecutor.ONE_M_FALLBACK_RETRY_DELAY_MS;
     }
 
@@ -4734,7 +4723,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         reason,
       });
 
-      await this.updateRuntimeStatus(
+      this.updateRuntimeStatus(
         session,
         sessionKey,
         {
@@ -4744,7 +4733,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         },
         expectedTurnEpoch,
       );
-      await this.deps.reactionManager.updateReaction(sessionKey, this.deps.statusReporter.getStatusEmoji('error'));
+      this.showReaction(sessionKey, 'error');
 
       const restoreNote = hadFallback && restoredModel ? ` 모델을 \`${restoredModel}\`로 복원했습니다.` : '';
       const escapedReason = reason
@@ -4760,10 +4749,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
           ? ` 자동 compact는 ${Math.ceil((pausedUntilMs - Date.now()) / 60_000)}분간 중지합니다 (수동 \`/compact\`는 가능).`
           : '';
       const condensed = `🔴 컴팩트 실패 — 대화 요약 중 오류가 발생했습니다.${restoreNote}${sessionResetNote}${pauseNote}\n원인: ${detail}`;
-      await runWithTimeout(() => say({ text: condensed, thread_ts: threadTs }), DEFAULT_CLEANUP_TIMEOUT_MS, {
-        what: 'handleError say(compactTerminalFailure)',
-        logger: this.logger,
-      });
+      this.show('compact failed', sessionKey, () => say({ text: condensed, thread_ts: threadTs }));
       return undefined;
     }
 
@@ -4772,7 +4758,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     // resume succeed). No 🔴 card — the turn will re-run in seconds.
     if ((error as any).transcriptRepairedRetry) {
       this.logger.info('Turn retry scheduled after transcript repair', { sessionKey });
-      await this.deps.reactionManager.updateReaction(sessionKey, this.deps.statusReporter.getStatusEmoji('thinking'));
+      this.showReaction(sessionKey, 'thinking');
       return StreamExecutor.ONE_M_FALLBACK_RETRY_DELAY_MS;
     }
 
@@ -4788,7 +4774,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       if (fallbackCompactApplied) {
         retryAfterMs = StreamExecutor.ONE_M_FALLBACK_RETRY_DELAY_MS;
       }
-      await this.deps.contextWindowManager.handlePromptTooLong(sessionKey);
+      this.show('context emoji', sessionKey, () => this.deps.contextWindowManager.handlePromptTooLong(sessionKey));
     }
 
     const isAbort = requestAborted || this.isAbortLikeError(error);
@@ -4860,14 +4846,9 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       // gap when DI was misconfigured.
       // Trace: docs/current/plans/turn-end-surface-guarantee/exhaustive-paths.md §B-4.
       const fallbackEmoji = notifyCategory === 'Stalled' ? '⚫' : '🔴';
-      try {
-        await say({ text: `${fallbackEmoji} ${abortDisplayMessage}`, thread_ts: threadTs });
-      } catch (sayErr) {
-        this.logger.warn('B-4 abort fallback say() failed', {
-          sessionKey,
-          error: (sayErr as Error)?.message ?? String(sayErr),
-        });
-      }
+      this.show('abort notice', sessionKey, () =>
+        say({ text: `${fallbackEmoji} ${abortDisplayMessage}`, thread_ts: threadTs }),
+      );
     }
 
     if (!isAbort) {
@@ -4884,7 +4865,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       // Trace: docs/current/plans/api-error-status/trace.md, Scenario 5, Section 3a
       const statusPromise = isApiLikeError(error) ? fetchClaudeStatus().catch(() => null) : Promise.resolve(null);
 
-      await this.updateRuntimeStatus(
+      this.updateRuntimeStatus(
         session,
         sessionKey,
         {
@@ -5122,71 +5103,50 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         }
       }
 
-      await this.deps.reactionManager.updateReaction(sessionKey, this.deps.statusReporter.getStatusEmoji('error'));
+      this.showReaction(sessionKey, 'error');
 
       // Notify user with detailed error info + Claude service status
       // Trace: docs/current/plans/api-error-status/trace.md, Scenario 5, Section 3c
-      const statusInfo = await statusPromise;
       const retryAttempt = retryAfterMs
         ? this.isFileAccessBlockedError(error)
           ? (session.fileAccessRetryCount ?? 0)
           : (session.errorRetryCount ?? 0)
         : undefined;
-      const errorDetails = this.formatErrorForUser(error, sessionCleared, statusInfo, retryAttempt, retryAfterMs);
-      // C-4: bound the user-facing error post so a hung Slack API call
-      // cannot block handleError's downstream lifecycle (status clear,
-      // cleanup). The Exception card already fired above via
-      // `turnNotifier.notify`, so a missing detail text is acceptable.
+      // The post keeps its place while the status page answers (3 s at most); neither holds the turn.
       // Trace: docs/current/plans/turn-end-surface-guarantee/exhaustive-paths.md §C-4.
-      await runWithTimeout(() => say({ text: errorDetails, thread_ts: threadTs }), DEFAULT_CLEANUP_TIMEOUT_MS, {
-        what: 'handleError say(errorDetails)',
-        logger: this.logger,
+      const scheduledRetryMs = retryAfterMs;
+      this.showInThread(channel, threadTs, 'error details', async () => {
+        const statusInfo = await statusPromise;
+        await say({
+          text: this.formatErrorForUser(error, sessionCleared, statusInfo, retryAttempt, scheduledRetryMs),
+          thread_ts: threadTs,
+        });
       });
     } else {
       // AbortError - preserve session history for conversation continuity
       this.logger.debug('Request was aborted, preserving session history', { sessionKey });
-      // A11: when the rescue was lost, say so ON THE HEADER the interrupt
-      // already writes. A separate post would land on a turn that just closed
-      // (and, after a `Send now`, under the turn the user just started); the
-      // header is the one surface still owned by the dying turn.
-      const interruptPhase = interruptFlushFailed
-        ? `${USER_INTERRUPTED_PHASE} · ${PARTIAL_OUTPUT_LOST_NOTE}`
-        : USER_INTERRUPTED_PHASE;
-      if (interruptFlushFailed) {
-        this.logger.warn('Explicit interrupt lost part of the partial output', {
-          sessionKey,
-          length: interruptFlushFailed.length,
-          ...(interruptFlushFailed.code ? { code: interruptFlushFailed.code } : {}),
-        });
-      }
-      await this.updateRuntimeStatus(
+      this.updateRuntimeStatus(
         session,
         sessionKey,
         {
           // A11: name the explicit interrupt for what it is. '요청 취소됨' reads as
           // "your request was dropped"; a `Send now` interrupt is a deliberate
           // handoff to the next item, and the partial output stays on the thread.
-          agentPhase: userInterruptedAbort ? interruptPhase : '요청 취소됨',
+          agentPhase: userInterruptedAbort ? USER_INTERRUPTED_PHASE : '요청 취소됨',
           activeTool: undefined,
           waitingForChoice: false,
         },
         expectedTurnEpoch,
       );
 
-      await this.deps.reactionManager.updateReaction(sessionKey, this.deps.statusReporter.getStatusEmoji('cancelled'));
+      this.showReaction(sessionKey, 'cancelled');
     }
 
     // Clean up temporary files. §C-5: bounded so a hung file handler
     // cannot block the error-rail return (`retryAfterMs`) — the caller
     // (V1QueryAdapter) needs that value to decide whether to schedule
     // an auto-resume.
-    if (processedFiles.length > 0) {
-      await cleanupWithTimeout(
-        () => this.deps.fileHandler.cleanupTempFiles(processedFiles),
-        DEFAULT_CLEANUP_TIMEOUT_MS,
-        this.logger,
-      );
-    }
+    this.dropTempFiles(processedFiles);
 
     return retryAfterMs;
   }
@@ -5832,7 +5792,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     }
   }
 
-  private async cleanup(
+  private cleanup(
     session: ConversationSession,
     sessionKey: string,
     abortController?: AbortController,
@@ -5844,7 +5804,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
      * of repainting the new turn with this turn's state.
      */
     expectedTurnEpoch?: number,
-  ): Promise<void> {
+  ): void {
     // Ghost Session Fix #99: CAS guard — only remove if this request's controller is still registered
     this.deps.requestCoordinator.removeController(sessionKey, abortController);
 
@@ -5856,37 +5816,17 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       this.summaryAbortControllers.delete(sessionKey);
     }
 
-    // Issue #794 — `toolEventProcessor.cleanup` is now async because it
-    // awaits `mcpStatusDisplay.flushSession` (final render) and the bg
-    // Task drain (`endMcpTracking`). We `await` it here so the user
-    // sees the final progress line before the rest of cleanup runs;
-    // the try/catch isolates any failure so subsequent cleanup steps
-    // (threadPanel update, todo cleanup) are not skipped — losing the
-    // progress final line is bad, but losing the panel/todo cleanup is
-    // worse (stale UI / leaked timers).
+    // Issue #794 — the turn's tool tracking is swept when this call returns;
+    // the last progress line (`mcpStatusDisplay.flushSession`) is drawn after.
     //
     // `turnId` is threaded through from `execute()` so the cleanup can
     // do a turn-scoped sweep instead of the global one
     // (defends against same-session turn replacement; see
     // `tool-event-processor.ts` `callIdsByTurn` field doc).
-    try {
-      await this.deps.toolEventProcessor.cleanup(sessionKey, turnId);
-    } catch (err) {
-      this.logger.warn('toolEventProcessor.cleanup threw — continuing', {
-        sessionKey,
-        turnId,
-        error: (err as Error)?.message ?? String(err),
-      });
-    }
-
-    try {
-      await this.deps.threadPanel?.updatePanel(session, sessionKey, { expectedTurnEpoch });
-    } catch (error) {
-      this.logger.debug('Failed to update action panel during cleanup', {
-        sessionKey,
-        error: (error as Error).message,
-      });
-    }
+    this.show('tool progress end', sessionKey, () => this.deps.toolEventProcessor.cleanup(sessionKey, turnId));
+    this.show('header after turn', sessionKey, () =>
+      this.deps.threadPanel?.updatePanel(session, sessionKey, { expectedTurnEpoch }),
+    );
 
     // Schedule cleanup for todo tracking. Per session (#598 ④b2): another
     // session's later turn must neither cancel this callback nor have its live
@@ -6148,9 +6088,10 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
    * threaded down explicitly — callers must NOT read the session's current
    * generation here, because a late write's whole problem is that the session
    * has already moved on. `undefined` = ungated (optional callers, hosts without
-   * a follow-up queue).
+   * a follow-up queue). The session's state is written when this returns;
+   * nobody waits for the drawing.
    */
-  private async updateRuntimeStatus(
+  private updateRuntimeStatus(
     session: ConversationSession,
     sessionKey: string,
     patch: {
@@ -6163,8 +6104,54 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       lastSignalAt?: number;
     },
     expectedTurnEpoch?: number,
-  ): Promise<void> {
-    await this.deps.threadPanel?.setStatus(session, sessionKey, patch, { expectedTurnEpoch });
+  ): void {
+    this.show('header status', sessionKey, () =>
+      this.deps.threadPanel?.setStatus(session, sessionKey, patch, { expectedTurnEpoch }),
+    );
+  }
+
+  /**
+   * Start a display step and go on: what it changes on the session is changed when this returns, what it draws takes
+   * its place in Slack's order (`ordered-slack-api.ts`), and its failure is logged — never the turn's.
+   */
+  private show(what: string, sessionKey: string, start: () => unknown): void {
+    showAside(this.logger, what, start, { sessionKey });
+  }
+
+  /** {@link show} for one of the emoji on the thread's first message. */
+  private showReaction(sessionKey: string, status: Parameters<StatusReporter['getStatusEmoji']>[0]): void {
+    this.show(`reaction ${status}`, sessionKey, () =>
+      this.deps.reactionManager.updateReaction(sessionKey, this.deps.statusReporter.getStatusEmoji(status)),
+    );
+  }
+
+  /** Several steps as one in the thread's line (`DisplayLane`): nothing else of the thread comes between them. */
+  private showInThread(channel: string, threadTs: string | undefined, what: string, work: () => unknown): void {
+    displayLaneOf(this.deps.slackApi).show(threadLane(channel, threadTs), what, work);
+  }
+
+  /** Something the turn said did not reach the thread, by the stream or by a post. */
+  private reportNotShown(what: string, sessionKey: string, threadTs: string, say: SayFn, error: unknown): void {
+    const reason = coalesceErrorMessage(error) || 'unknown';
+    if (what !== 'text') {
+      this.logger.warn('Display step failed', { what, sessionKey, error: reason });
+      return;
+    }
+    // The model's own words: say so where the person looks for them.
+    this.logger.error('The turn’s text could not be shown in Slack', { sessionKey, error: reason });
+    this.show('text not shown', sessionKey, () =>
+      say({ text: this.formatErrorForUser(error, false), thread_ts: threadTs }),
+    );
+  }
+
+  /** The files of a turn that is over. Nobody waits for the disk. */
+  private dropTempFiles(processedFiles: ProcessedFile[]): void {
+    if (processedFiles.length === 0) return;
+    void cleanupWithTimeout(
+      () => this.deps.fileHandler.cleanupTempFiles(processedFiles),
+      DEFAULT_CLEANUP_TIMEOUT_MS,
+      this.logger,
+    );
   }
 
   /** `onTurnReachedModel`, once per execution — best effort, never the turn's problem. */
@@ -6203,7 +6190,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     expectedTurnEpoch?: number,
   ): void {
     const panel = session.actionPanel;
-    void this.updateRuntimeStatus(
+    this.updateRuntimeStatus(
       session,
       sessionKey,
       {
@@ -6212,25 +6199,18 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         ...liveness,
       },
       expectedTurnEpoch,
-    ).catch((err) => {
-      this.logger.debug('liveness status write failed — ignored', {
-        sessionKey,
-        error: (err as Error)?.message ?? String(err),
-      });
-    });
+    );
   }
 
   /**
-   * Write turn duration, tool-call count, and latest response permalink into
-   * session.actionPanel so the panel builder can surface them.
+   * Write turn duration and tool-call count into session.actionPanel so the
+   * panel builder can surface them.
    */
-  private async updateActionPanelTurnMeta(
+  private updateActionPanelTurnMeta(
     session: ConversationSession,
-    channel: string,
     requestStartedAt: Date,
     toolStats: RequestToolStats,
-    latestResponseTs: string | undefined,
-  ): Promise<void> {
+  ): void {
     if (!session.actionPanel) return;
 
     const elapsedMs = Date.now() - requestStartedAt.getTime();
@@ -6238,14 +6218,21 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     const elapsedText = this.formatElapsed(elapsedMs);
     session.actionPanel.turnSummary =
       totalToolCalls > 0 ? `⏱ ${elapsedText} · 🛠 ${totalToolCalls}` : `⏱ ${elapsedText}`;
+  }
 
-    if (latestResponseTs) {
-      session.actionPanel.latestResponseTs = latestResponseTs;
-      const permalink = await this.deps.slackApi.getPermalink(channel, latestResponseTs).catch(() => null);
-      if (permalink) {
-        session.actionPanel.latestResponseLink = permalink;
-      }
-    }
+  /** The header's link to the turn's last message, once that message exists. */
+  private async linkLatestResponse(
+    session: ConversationSession,
+    sessionKey: string,
+    channel: string,
+    latestResponseTs: string,
+  ): Promise<void> {
+    if (!session.actionPanel) return;
+    session.actionPanel.latestResponseTs = latestResponseTs;
+    const permalink = await this.deps.slackApi.getPermalink(channel, latestResponseTs).catch(() => null);
+    if (!permalink || session.actionPanel?.latestResponseTs !== latestResponseTs) return;
+    session.actionPanel.latestResponseLink = permalink;
+    this.show('answer link', sessionKey, () => this.deps.threadPanel?.updatePanel(session, sessionKey));
   }
 
   /**
@@ -7476,9 +7463,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     }
     if (wasWaiting) {
       // The runtime status said '입력 대기' for this question.
-      await this.updateRuntimeStatus(session, sessionKey, { agentPhase: undefined, waitingForChoice: false }).catch(
-        () => undefined,
-      );
+      this.updateRuntimeStatus(session, sessionKey, { agentPhase: undefined, waitingForChoice: false });
     }
     try {
       this.deps.claudeHandler.getSessionRegistry?.().persistAndBroadcast?.(sessionKey);
@@ -7538,7 +7523,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     }
 
     this.setActivity(session, context.sessionKey, context.channel, context.threadTs, 'waiting');
-    await this.updateRuntimeStatus(
+    this.updateRuntimeStatus(
       session,
       context.sessionKey,
       {

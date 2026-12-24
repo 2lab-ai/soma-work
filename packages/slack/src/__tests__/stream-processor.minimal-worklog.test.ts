@@ -80,7 +80,7 @@ describe('minimal verbosity — narration goes to the work log, Slack gets the f
     const result = await run(h, toolTurn());
 
     expect(h.appendText).toHaveBeenCalledTimes(1);
-    expect(h.appendText).toHaveBeenCalledWith('C1:T1:turn-1', FINAL);
+    expect(h.appendText).toHaveBeenCalledWith('C1:T1:turn-1', FINAL, expect.any(Function));
     expect(h.say).not.toHaveBeenCalled();
     // The recorder still gets the whole turn.
     expect(result.collectedText).toBe(`${NARRATION}\n${FINAL}`);
@@ -117,7 +117,7 @@ describe('minimal verbosity — narration goes to the work log, Slack gets the f
     await run(h, toolTurn('Draft wording.', FINAL));
 
     expect(h.appendText).toHaveBeenCalledTimes(1);
-    expect(h.appendText).toHaveBeenCalledWith('C1:T1:turn-1', FINAL);
+    expect(h.appendText).toHaveBeenCalledWith('C1:T1:turn-1', FINAL, expect.any(Function));
   });
 
   it('the withheld final goes through the final-answer path (footer appended)', async () => {
@@ -128,7 +128,49 @@ describe('minimal verbosity — narration goes to the work log, Slack gets the f
 
     expect(buildFinalResponseFooter).toHaveBeenCalledTimes(1);
     expect(h.appendText).toHaveBeenCalledTimes(1);
-    expect(h.appendText).toHaveBeenCalledWith('C1:T1:turn-1', `${FINAL}\n\n_footer_`);
+    expect(await h.appendText.mock.calls[0][1]).toBe(`${FINAL}\n\n_footer_`);
+  });
+
+  it('a footer that fails costs the footer, not the answer', async () => {
+    const h = harness(LOG_MINIMAL);
+
+    await run(h, toolTurn(), { buildFinalResponseFooter: vi.fn().mockRejectedValue(new Error('usage page down')) });
+
+    expect(await h.appendText.mock.calls[0][1]).toBe(FINAL);
+  });
+
+  it.each([
+    ['is posted', undefined],
+    ['reaches the host as a failure when the post is refused too', new Error('channel_not_found')],
+  ])('with a host that takes the display over, an answer the stream refused %s', async (_what, refusal) => {
+    const h = harness(LOG_MINIMAL);
+    h.appendText.mockResolvedValue(false);
+    if (refusal) h.say.mockRejectedValue(refusal);
+    const handed: Array<Promise<void>> = [];
+    h.context.unwaited = (_kind, shown) => {
+      shown.catch(() => undefined);
+      handed.push(shown);
+    };
+
+    await run(h, toolTurn());
+
+    expect(handed).toHaveLength(1);
+    if (refusal) await expect(handed[0]).rejects.toBe(refusal);
+    else await expect(handed[0]).resolves.toBeUndefined();
+    expect(h.say).toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringContaining(FINAL) }));
+  });
+
+  it('with a host that takes the display over, the stream ends without waiting for Slack or for the footer', async () => {
+    const h = harness(LOG_MINIMAL);
+    const never = () => new Promise<never>(() => {});
+    h.appendText.mockImplementation(never);
+    const unwaited = vi.fn();
+    h.context.unwaited = unwaited;
+
+    await run(h, toolTurn(), { buildFinalResponseFooter: vi.fn(never) });
+
+    expect(h.appendText).toHaveBeenCalledTimes(1);
+    expect(unwaited).toHaveBeenCalledWith('text', expect.any(Promise));
   });
 
   it('a directive in the final segment is dispatched exactly once, and the cleaned text is posted', async () => {
@@ -139,7 +181,7 @@ describe('minimal verbosity — narration goes to the work log, Slack gets the f
 
     expect(onChannelMessageDetected).toHaveBeenCalledTimes(1);
     expect(h.appendText).toHaveBeenCalledTimes(1);
-    expect(h.appendText).toHaveBeenCalledWith('C1:T1:turn-1', 'Deployed.');
+    expect(h.appendText).toHaveBeenCalledWith('C1:T1:turn-1', 'Deployed.', expect.any(Function));
   });
 
   it('a finalText equal to the CLEANED segment (directive stripped) is still posted once', async () => {
@@ -150,7 +192,7 @@ describe('minimal verbosity — narration goes to the work log, Slack gets the f
 
     expect(onChannelMessageDetected).toHaveBeenCalledTimes(1);
     expect(h.appendText).toHaveBeenCalledTimes(1);
-    expect(h.appendText).toHaveBeenCalledWith('C1:T1:turn-1', 'Deployed.');
+    expect(h.appendText).toHaveBeenCalledWith('C1:T1:turn-1', 'Deployed.', expect.any(Function));
     expect(h.log.filter((e) => e.kind === 'final')).toEqual([expect.objectContaining({ text: 'Deployed.' })]);
   });
 
@@ -216,7 +258,7 @@ describe('minimal verbosity — narration goes to the work log, Slack gets the f
 
     expect(onChannelMessageDetected).toHaveBeenCalledTimes(1);
     expect(h.appendText).toHaveBeenCalledTimes(1);
-    expect(h.appendText).toHaveBeenCalledWith('C1:T1:turn-1', NARRATION);
+    expect(h.appendText).toHaveBeenCalledWith('C1:T1:turn-1', NARRATION, expect.any(Function));
     expect(h.log.filter((e) => e.kind === 'final')).toEqual([expect.objectContaining({ text: NARRATION })]);
   });
 
@@ -253,7 +295,7 @@ describe('minimal verbosity — narration goes to the work log, Slack gets the f
     await run(h, toolTurn('   \n', '   \n'));
 
     expect(h.appendText).toHaveBeenCalledTimes(1);
-    expect(h.appendText).toHaveBeenCalledWith('C1:T1:turn-1', NARRATION);
+    expect(h.appendText).toHaveBeenCalledWith('C1:T1:turn-1', NARRATION, expect.any(Function));
   });
 
   it('a choice form the HOST posted this turn suppresses the fallback (no narration under the form)', async () => {
@@ -339,7 +381,7 @@ describe('minimal verbosity — narration goes to the work log, Slack gets the f
     await run(h, turn);
 
     expect(h.appendText).toHaveBeenCalledTimes(1);
-    expect(h.appendText).toHaveBeenCalledWith('C1:T1:turn-1', FINAL);
+    expect(h.appendText).toHaveBeenCalledWith('C1:T1:turn-1', FINAL, expect.any(Function));
     expect(h.log.filter((e) => e.kind === 'final')).toEqual([expect.objectContaining({ text: FINAL })]);
   });
 
@@ -352,7 +394,7 @@ describe('minimal verbosity — narration goes to the work log, Slack gets the f
     await run(h, [...turn.slice(0, -1), result]);
 
     expect(h.appendText).toHaveBeenCalledTimes(1);
-    expect(h.appendText).toHaveBeenCalledWith('C1:T1:turn-1', FINAL);
+    expect(h.appendText).toHaveBeenCalledWith('C1:T1:turn-1', FINAL, expect.any(Function));
     expect(h.log.filter((e) => e.kind === 'final')).toEqual([expect.objectContaining({ text: FINAL })]);
   });
 
@@ -364,7 +406,7 @@ describe('minimal verbosity — narration goes to the work log, Slack gets the f
     await run(h, turn);
 
     expect(h.appendText).toHaveBeenCalledTimes(1);
-    expect(h.appendText).toHaveBeenCalledWith('C1:T1:turn-1', FINAL);
+    expect(h.appendText).toHaveBeenCalledWith('C1:T1:turn-1', FINAL, expect.any(Function));
     expect(h.log.filter((e) => e.kind === 'final')).toEqual([expect.objectContaining({ text: FINAL })]);
   });
 
@@ -376,7 +418,7 @@ describe('minimal verbosity — narration goes to the work log, Slack gets the f
     await run(h, turn);
 
     expect(h.appendText).toHaveBeenCalledTimes(1);
-    expect(h.appendText).toHaveBeenCalledWith('C1:T1:turn-1', FINAL);
+    expect(h.appendText).toHaveBeenCalledWith('C1:T1:turn-1', FINAL, expect.any(Function));
     expect(h.log.filter((e) => e.kind === 'final')).toEqual([expect.objectContaining({ text: FINAL })]);
   });
 
@@ -405,7 +447,7 @@ describe('minimal verbosity — narration goes to the work log, Slack gets the f
     const result = await new AgentStreamProcessor().process(interrupted(), h.context, controller.signal);
 
     expect(result.aborted).toBe(true);
-    expect(result.interruptFlushFailed).toBeUndefined();
+    expect(await result.interruptFlush).toBeUndefined();
     expect(h.appendText).not.toHaveBeenCalled();
     expect(h.say).not.toHaveBeenCalled();
     expect(h.log).toEqual([expect.objectContaining({ kind: 'narration', text: 'half an answer' })]);
@@ -421,7 +463,7 @@ describe('minimal verbosity — narration goes to the work log, Slack gets the f
 
     expect(result.success).toBe(true);
     expect(h.appendText).toHaveBeenCalledTimes(1);
-    expect(h.appendText).toHaveBeenCalledWith('C1:T1:turn-1', FINAL);
+    expect(h.appendText).toHaveBeenCalledWith('C1:T1:turn-1', FINAL, expect.any(Function));
   });
 
   it('a tool input summary is capped at 200 chars', async () => {

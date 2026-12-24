@@ -40,9 +40,8 @@ vi.mock('../../../channel-registry', () => ({
 
 vi.mock('../../../dispatch-service', () => ({
   getDispatchService: vi.fn().mockReturnValue({
-    dispatch: vi.fn().mockResolvedValue({ workflow: 'default', title: 'Test' }),
-    getModel: vi.fn().mockReturnValue('test-model'),
-    isReady: vi.fn().mockReturnValue(true),
+    classify: vi.fn().mockReturnValue({ workflow: 'default', title: 'Test' }),
+    describe: vi.fn().mockResolvedValue({}),
   }),
 }));
 
@@ -129,7 +128,6 @@ beforeEach(() => {
       if (typeof text === 'string') {
         if (text.includes('작업 로그')) return { ts: 'dash-link-ts' };
         if (text.includes('대화 기록 보기')) return { ts: 'conv-link-ts' };
-        if (text.includes('_Dispatching...')) return { ts: 'dispatch-ts' };
       }
       return { ts: 'other-bot-ts' };
     }),
@@ -185,7 +183,8 @@ describe('source-thread work-log link', () => {
   it('keeps the link init clutter: deleted when the session moves to the bot thread', async () => {
     await sessionInitializer.initialize(mentionEvent() as any, '/test/dir');
 
-    expect(mockSlackApi.deleteMessage).toHaveBeenCalledWith('C123', 'dash-link-ts');
+    // Nobody waits for the clean-up.
+    await vi.waitFor(() => expect(mockSlackApi.deleteMessage).toHaveBeenCalledWith('C123', 'dash-link-ts'));
     expect(mockSlackApi.deleteThreadBotMessages).not.toHaveBeenCalled();
   });
 

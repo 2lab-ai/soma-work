@@ -50,6 +50,8 @@ export class McpHealthMonitor {
 
     const now = Date.now();
     const state = this.getState(serverName);
+    // Before the alert below: nobody waits for that one, and the next result must find this count.
+    this.states.set(serverName, state);
 
     if (args.isError) {
       if (!state.lastErrorAt || now - state.lastErrorAt > this.errorWindowMs) {
@@ -67,8 +69,6 @@ export class McpHealthMonitor {
       state.errorCount = 0;
       state.lastErrorAt = null;
     }
-
-    this.states.set(serverName, state);
   }
 
   private getState(serverName: string): ServerHealthState {

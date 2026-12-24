@@ -209,12 +209,17 @@ export class ThreadPanel {
   /**
    * Append a markdown_text chunk to the active B1 stream.
    *
-   * Returns `true` when Slack accepted the chunk, `false` when it did not
+   * Returns `true` when the text is in the thread, `false` when it is not
    * (empty text, no open stream, or SDK error). Callers use the `false`
-   * return as the transport fallback signal.
+   * return as the transport fallback signal, or hand their fallback over as
+   * `otherwise` so it keeps the text's place in the thread.
    */
-  async appendText(turnId: string, text: string): Promise<boolean> {
-    return this.turnSurface.appendText(turnId, text);
+  async appendText(
+    turnId: string,
+    text: string | Promise<string>,
+    otherwise?: () => Promise<unknown>,
+  ): Promise<boolean> {
+    return this.turnSurface.appendText(turnId, text, otherwise);
   }
 
   /**

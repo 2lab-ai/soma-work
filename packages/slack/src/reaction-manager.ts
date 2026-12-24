@@ -1,4 +1,5 @@
 import { Logger } from '@soma/common/logger';
+import { displayLaneOf, messageLane } from './ordered-slack-api';
 import type { SlackApiHelper } from './slack-api-helper';
 
 export interface ReactionTodo {
@@ -13,6 +14,9 @@ interface OriginalMessage {
 /**
  * 메시지 리액션 상태를 관리하는 클래스
  * 세션별로 원본 메시지와 현재 리액션을 추적
+ *
+ * A change of the reaction is "take the old one off, put the new one on", decided on what is there now. Each change
+ * is one piece of work in the message's display lane, so callers need not wait for one before asking for the next.
  */
 export class ReactionManager {
   private logger = new Logger('ReactionManager');
@@ -39,6 +43,10 @@ export class ReactionManager {
     return this.originalMessages.get(sessionKey);
   }
 
+  private onMessage(message: OriginalMessage, what: string, work: () => Promise<void>): Promise<void> {
+    return displayLaneOf(this.slackApi).run(messageLane(message.channel, message.ts), what, work);
+  }
+
   /**
    * 메시지 리액션 업데이트
    * 이전 리액션을 제거하고 새 리액션 추가
@@ -48,7 +56,12 @@ export class ReactionManager {
     if (!originalMessage) {
       return;
     }
+    await this.onMessage(originalMessage, `reaction ${emoji}`, () =>
+      this.swapReaction(sessionKey, originalMessage, emoji),
+    );
+  }
 
+  private async swapReaction(sessionKey: string, originalMessage: OriginalMessage, emoji: string): Promise<void> {
     // 이미 동일한 리액션이 설정되어 있으면 스킵
     const currentEmoji = this.currentReactions.get(sessionKey);
     if (currentEmoji === emoji) {
@@ -109,6 +122,12 @@ export class ReactionManager {
    * MCP 호출 시작 시 모래시계 이모지 설정
    */
   async setMcpPending(sessionKey: string, callId: string): Promise<void> {
+    const message = this.originalMessages.get(sessionKey);
+    const mark = () => this.markMcpPending(sessionKey, callId);
+    await (message ? this.onMessage(message, 'MCP pending reaction', mark) : mark());
+  }
+
+  private async markMcpPending(sessionKey: string, callId: string): Promise<void> {
     let pending = this.pendingMcpCalls.get(sessionKey);
     if (!pending) {
       pending = new Set();
@@ -133,6 +152,12 @@ export class ReactionManager {
    * MCP 호출 완료 시 모래시계 이모지 제거
    */
   async clearMcpPending(sessionKey: string, callId: string): Promise<void> {
+    const message = this.originalMessages.get(sessionKey);
+    const unmark = () => this.unmarkMcpPending(sessionKey, callId);
+    await (message ? this.onMessage(message, 'MCP done reaction', unmark) : unmark());
+  }
+
+  private async unmarkMcpPending(sessionKey: string, callId: string): Promise<void> {
     const pending = this.pendingMcpCalls.get(sessionKey);
     if (!pending) return;
 
@@ -160,6 +185,22 @@ export class ReactionManager {
     this.pendingMcpCalls.delete(sessionKey);
     this.preMcpReactions.delete(sessionKey);
     this.logger.debug('Cleaned up reaction state', { sessionKey });
+  }
+
+  /**
+   * A new message came: the reaction that said the last turn was over (done, or waiting for an answer) goes. Decided
+   * when it is this message's turn — the last turn's own reaction may still be on its way.
+   */
+  async clearTurnEndReaction(sessionKey: string): Promise<void> {
+    const message = this.originalMessages.get(sessionKey);
+    if (!message) return;
+    await this.onMessage(message, 'clear turn-end reaction', async () => {
+      const current = this.currentReactions.get(sessionKey);
+      if (current !== 'white_check_mark' && current !== 'raised_hand') return;
+      this.logger.debug('Clearing stale reaction for new message', { sessionKey, reaction: current });
+      await this.slackApi.removeReaction(message.channel, message.ts, current);
+      this.currentReactions.delete(sessionKey);
+    });
   }
 
   /**

@@ -146,7 +146,7 @@ describe('a host-started turn that ends on a placeholder ends silently', () => {
     ]);
 
     expect(h.appendText).toHaveBeenCalledTimes(1);
-    expect(h.appendText).toHaveBeenCalledWith('C1:T1:turn-1', answer);
+    expect(h.appendText).toHaveBeenCalledWith('C1:T1:turn-1', answer, expect.any(Function));
     expect(h.log.filter((e) => e.kind === 'final')).toMatchObject([{ text: answer }]);
   });
 
@@ -177,7 +177,7 @@ describe('a host-started turn that ends on a placeholder ends silently', () => {
     await run(h, pollTurn('(no message)', answer));
 
     expect(h.appendText).toHaveBeenCalledTimes(1);
-    expect(h.appendText).toHaveBeenCalledWith('C1:T1:turn-1', answer);
+    expect(h.appendText).toHaveBeenCalledWith('C1:T1:turn-1', answer, expect.any(Function));
     expect(h.log.filter((e) => e.kind === 'final')).toMatchObject([{ text: answer }]);
   });
 
@@ -188,7 +188,7 @@ describe('a host-started turn that ends on a placeholder ends silently', () => {
     await run(h, pollTurn(answer, answer));
 
     expect(h.appendText).toHaveBeenCalledTimes(1);
-    expect(h.appendText).toHaveBeenCalledWith('C1:T1:turn-1', answer);
+    expect(h.appendText).toHaveBeenCalledWith('C1:T1:turn-1', answer, expect.any(Function));
   });
 
   it('text that merely mentions a placeholder is an answer, not silence', async () => {
@@ -197,7 +197,7 @@ describe('a host-started turn that ends on a placeholder ends silently', () => {
 
     await run(h, pollTurn(answer, answer));
 
-    expect(h.appendText).toHaveBeenCalledWith('C1:T1:turn-1', answer);
+    expect(h.appendText).toHaveBeenCalledWith('C1:T1:turn-1', answer, expect.any(Function));
   });
 
   it('short prose around a placeholder (within the length cap) is an answer, not silence', async () => {
@@ -206,7 +206,7 @@ describe('a host-started turn that ends on a placeholder ends silently', () => {
 
     await run(h, pollTurn(answer, answer));
 
-    expect(h.appendText).toHaveBeenCalledWith('C1:T1:turn-1', answer);
+    expect(h.appendText).toHaveBeenCalledWith('C1:T1:turn-1', answer, expect.any(Function));
   });
 });
 
@@ -216,6 +216,6 @@ describe("a user's turn always gets its reply", () => {
 
     await run(h, pollTurn('(no message)', '(no message)'));
 
-    expect(h.appendText).toHaveBeenCalledWith('C1:T1:turn-1', '(no message)');
+    expect(h.appendText).toHaveBeenCalledWith('C1:T1:turn-1', '(no message)', expect.any(Function));
   });
 });
