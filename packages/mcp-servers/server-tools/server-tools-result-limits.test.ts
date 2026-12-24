@@ -1,0 +1,171 @@
+/**
+ * A query's answer is cut while it arrives: server-tools runs in the bot, so a whole table read into memory first would
+ * take every session down with it. Real clients against small servers of ours, through an `ssh` that only forwards.
+ */
+import * as fs from 'node:fs';
+import net from 'node:net';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import mysql from 'mysql2';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { connectInProcess } from '../__fixtures__/in-process-client.js';
+import { ServerToolsMcpServer } from './server-tools-mcp-server.js';
+
+const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'server-tools-limits-'));
+const ENV = {
+  PATH: `${path.join(ROOT, 'bin')}:/usr/bin:/bin`,
+  SOMA_CONFIG_FILE: path.join(ROOT, 'config.json'),
+};
+const SSH = `#!${process.execPath}
+const net = require('net');
+const [local, host, port] = process.argv[process.argv.indexOf('-L') + 1].split(':');
+net.createServer((from) => {
+  const to = net.connect(Number(port), host);
+  from.pipe(to);
+  to.pipe(from);
+  from.on('error', () => to.destroy());
+  to.on('error', () => from.destroy());
+}).listen(Number(local), '127.0.0.1');
+`;
+
+const MB = 1024 * 1024;
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Rows and width of the tables the server knows; `events` is the one nobody should read whole. */
+const TABLES: Record<string, { rows: number; width: number }> = {
+  few: { rows: 3, width: 5 },
+  events: { rows: 200_000, width: 100 },
+  wide: { rows: 500, width: MB },
+};
+/** What the last answer had sent before its connection went. */
+let rowsSent = 0;
+let membersSent = 0;
+const MEMBERS = 400;
+
+const servers: Array<{ close(): unknown }> = [];
+
+async function mysqlServer(): Promise<number> {
+  const server = (mysql as any).createServer();
+  server.on('connection', (conn: any) => {
+    conn.on('error', () => {});
+    conn.serverHandshake({
+      protocolVersion: 10,
+      serverVersion: '8.0.0',
+      connectionId: 1,
+      statusFlags: 2,
+      characterSet: 33,
+      capabilityFlags: 0xffffff,
+      authCallback: (_params: unknown, done: (err: null, result: null) => void) => done(null, null),
+    });
+    conn.on('query', async (sql: string) => {
+      rowsSent = 0;
+      const { rows, width } = TABLES[sql.split(' ').pop() as string];
+      const names = { catalog: 'def', schema: '', table: '', orgTable: '', name: 'v', orgName: '' };
+      conn.writeColumns([{ ...names, characterSet: 33, columnLength: 255, columnType: 253, flags: 0, decimals: 0 }]);
+      const value = 'x'.repeat(width);
+      while (rowsSent < rows && !conn.stream.destroyed) {
+        conn.writeTextRow([value]);
+        rowsSent += 1;
+        if (rowsSent % 50 === 0 || width === MB) await pause(conn.stream.writableLength > MB ? 5 : 0);
+      }
+      if (!conn.stream.destroyed) conn.writeEof();
+    });
+  });
+  servers.push(server);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return server._server.address().port;
+}
+
+/** Answers `INFO` with nothing, a list with two values, a set with one large value after another, the rest with OK. */
+async function redisServer(): Promise<number> {
+  const server = net.createServer((socket) => {
+    socket.on('error', () => {});
+    socket.on('data', async (data) => {
+      for (const [, word] of data.toString().matchAll(/\*\d+\r\n\$\d+\r\n(\w+)\r\n/g)) {
+        const command = word.toUpperCase();
+        if (command === 'INFO') socket.write('$0\r\n\r\n');
+        else if (command === 'LRANGE') socket.write('*2\r\n$1\r\na\r\n$1\r\nb\r\n');
+        else if (command === 'SMEMBERS') {
+          membersSent = 0;
+          socket.write(`*${MEMBERS}\r\n`);
+          while (membersSent < MEMBERS && !socket.destroyed) {
+            if (!socket.write(`$${MB}\r\n${'x'.repeat(MB)}\r\n`)) await pause(2);
+            membersSent += 1;
+          }
+        } else socket.write('+OK\r\n');
+      }
+    });
+  });
+  servers.push(server);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return (server.address() as net.AddressInfo).port;
+}
+
+let call: (name: string, args: Record<string, unknown>) => Promise<{ isError?: boolean; text: string }>;
+
+beforeAll(async () => {
+  fs.mkdirSync(path.join(ROOT, 'bin'));
+  fs.writeFileSync(path.join(ROOT, 'bin', 'ssh'), SSH, { mode: 0o755 });
+  const account = { host: '127.0.0.1', user: 'u', password: '' };
+  fs.writeFileSync(
+    ENV.SOMA_CONFIG_FILE,
+    JSON.stringify({
+      'server-tools': {
+        dev: {
+          ssh: { host: 'dev.example.test' },
+          databases: {
+            app: { type: 'mysql', port: await mysqlServer(), ...account },
+            cache: { type: 'redis', port: await redisServer(), ...account },
+          },
+        },
+      },
+    }),
+  );
+  const client = await connectInProcess(new ServerToolsMcpServer(ENV));
+  call = async (name, args) => {
+    const params = { name, arguments: { server: 'dev', ...args } };
+    const result = (await client.callTool(params, undefined, { timeout: 60_000 })) as {
+      isError?: boolean;
+      content: Array<{ text: string }>;
+    };
+    return { isError: result.isError, text: result.content[0].text };
+  };
+});
+afterAll(() => {
+  for (const server of servers) server.close();
+});
+
+describe('what a query may bring into the bot', () => {
+  const query = (sql: string) => call('db_query', { database: 'app', query: sql });
+
+  it('a small answer comes whole', async () => {
+    const { text } = await query('SELECT v FROM few');
+    expect(JSON.parse(text)).toMatchObject({
+      rowCount: 3,
+      truncated: false,
+      data: { columns: ['v'], rows: [{ v: 'xxxxx' }, { v: 'xxxxx' }, { v: 'xxxxx' }] },
+    });
+  });
+
+  it('a table without a LIMIT stops coming after the rows that are shown', async () => {
+    const { text, isError } = await query('SELECT v FROM events');
+    expect(isError).not.toBe(true);
+    expect(JSON.parse(text)).toMatchObject({ rowCount: 1000, truncated: true });
+    expect(rowsSent).toBeLessThan(TABLES.events.rows);
+  });
+
+  it('few rows of great width stop coming too', async () => {
+    const { isError } = await query('SELECT v FROM wide');
+    expect(isError).not.toBe(true);
+    expect(rowsSent).toBeLessThan(200);
+  });
+
+  it('a Redis key too large to show is refused while it arrives, with what to ask instead', async () => {
+    const list = await call('redis_query', { database: 'cache', command: 'LRANGE', args: ['k', '0', '1'] });
+    expect(JSON.parse(list.text)).toMatchObject({ rowCount: 2, data: ['a', 'b'] });
+    const { text, isError } = await call('redis_query', { database: 'cache', command: 'SMEMBERS', args: ['k'] });
+    expect(isError).toBe(true);
+    expect(text).toMatch(/too large.*SCAN/);
+    expect(membersSent).toBeLessThan(MEMBERS);
+  });
+});

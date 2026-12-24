@@ -54,6 +54,11 @@ const configLogger = new McpServerLogger('server-tools:config');
 
 const MAX_ROWS = 1000;
 const MAX_RESPONSE_BYTES = 1024 * 1024; // 1MB
+/**
+ * What one answer may bring into this process, which is the bot: far more than is shown, far less than its memory. An
+ * answer is cut or refused while it arrives, never after.
+ */
+const MAX_RESULT_BYTES = 32 * 1024 * 1024;
 const QUERY_TIMEOUT_MS = 60000;
 const SSH_TUNNEL_TIMEOUT_MS = 10000;
 const SSH_TUNNEL_WAIT_MS = 1500;
@@ -352,12 +357,16 @@ async function withSshTunnel<T>(
 
   try {
     signal?.throwIfAborted();
-    sshTunnel = spawn('ssh', ['-L', `${localPort}:${remoteHost}:${remotePort}`, sshHost, '-N'], {
+    // A port somebody else holds must end the call, not send the query to them.
+    const forward = ['-o', 'ExitOnForwardFailure=yes', '-L', `${localPort}:${remoteHost}:${remotePort}`];
+    sshTunnel = spawn('ssh', [...forward, sshHost, '-N'], {
       stdio: 'pipe',
       cwd: '/',
       env: childEnv(ctx),
     });
     signal?.addEventListener('abort', onAbort, { once: true });
+    // The bot stops while a query runs: nothing else would end this ssh.
+    process.once('exit', onAbort);
 
     await new Promise<void>((resolve, reject) => {
       const timeout = setTimeout(() => {
@@ -390,6 +399,7 @@ async function withSshTunnel<T>(
     return await fn(localPort);
   } finally {
     signal?.removeEventListener('abort', onAbort);
+    process.removeListener('exit', onAbort);
     if (sshTunnel) {
       sshTunnel.kill();
     }
@@ -1362,6 +1372,42 @@ export async function handleSshExec(ctx: ServerToolsContext, args: Record<string
 
 // ── MySQL Handler ─────────────────────────────────────────
 
+/** What is used of a mysql2 connection. */
+interface MysqlConnection {
+  query(options: { sql: string; timeout: number }): NodeJS.EventEmitter;
+  destroy(): void;
+  stream: { bytesRead: number };
+}
+
+/** The first rows of `sql`'s answer: up to {@link MAX_ROWS} of them and {@link MAX_RESULT_BYTES}; the rest never comes. */
+function firstRows(
+  connection: MysqlConnection,
+  sql: string,
+): Promise<{ columns: string[]; rows: unknown[]; truncated: boolean }> {
+  return new Promise((resolve, reject) => {
+    let columns: string[] = [];
+    const rows: unknown[] = [];
+    const before = connection.stream.bytesRead;
+    const done = (truncated: boolean) => resolve({ columns, rows, truncated });
+    connection
+      .query({ sql, timeout: QUERY_TIMEOUT_MS })
+      .on('fields', (fields?: Array<{ name: string }>) => {
+        columns = fields?.map((field) => field.name) ?? [];
+      })
+      .on('result', (row: unknown) => {
+        if (columns.length === 0) return; // an answer without a table
+        const full = rows.length === MAX_ROWS;
+        if (!full) rows.push(row);
+        if (full || connection.stream.bytesRead - before > MAX_RESULT_BYTES) {
+          connection.destroy();
+          done(true);
+        }
+      })
+      .on('error', reject)
+      .on('end', () => done(false));
+  });
+}
+
 export async function handleDbQuery(ctx: ServerToolsContext, args: Record<string, unknown>, signal?: AbortSignal) {
   const server = args.server as string;
   const database = args.database as string;
@@ -1375,10 +1421,10 @@ export async function handleDbQuery(ctx: ServerToolsContext, args: Record<string
   }
 
   return withSshTunnel(ctx, signal, sshHost, dbConfig.host, dbConfig.port, async (localPort) => {
-    let connection: any = null;
+    let connection: MysqlConnection | undefined;
     try {
       const mysql2 = await import('mysql2/promise');
-      connection = await mysql2.createConnection({
+      const connected = await mysql2.createConnection({
         host: '127.0.0.1',
         port: localPort,
         user: dbConfig.user,
@@ -1389,34 +1435,46 @@ export async function handleDbQuery(ctx: ServerToolsContext, args: Record<string
       });
 
       // A connection that breaks between queries emits `error`: unheard, it would be the bot's uncaught exception.
-      connection.on('error', () => {});
+      connected.on('error', () => {});
+      // The connection under the promises: only it hands rows over one at a time.
+      connection = (connected as unknown as { connection: MysqlConnection }).connection;
 
-      const [rows, fields] = await connection.query({ sql: query, timeout: QUERY_TIMEOUT_MS });
-
-      const columns = (fields as any[])?.map((f: any) => f.name) || [];
-      const rowArray = Array.isArray(rows) ? rows : [];
-      const truncated = rowArray.length > MAX_ROWS;
-      const limitedRows = truncated ? rowArray.slice(0, MAX_ROWS) : rowArray;
-
-      return buildToolResult({
-        backend: 'mysql',
-        data: { columns, rows: limitedRows },
-        rowCount: limitedRows.length,
-        truncated,
-      });
+      const { columns, rows, truncated } = await firstRows(connection, query);
+      return buildToolResult({ backend: 'mysql', data: { columns, rows }, rowCount: rows.length, truncated });
     } finally {
-      if (connection) {
-        try {
-          await connection.end();
-        } catch {
-          /* ignore */
-        }
-      }
+      // Not `end()`: that waits its turn behind the query, and a query cut short is still sending.
+      connection?.destroy();
     }
   });
 }
 
 // ── Redis Handler ─────────────────────────────────────────
+
+/** The reply to `ask`, unless it grows past {@link MAX_RESULT_BYTES}: the connection goes then, and the call fails. */
+async function wholeReply(
+  client: { stream: NodeJS.ReadableStream; disconnect(): void },
+  ask: () => Promise<unknown>,
+): Promise<any> {
+  let received = 0;
+  let refuse: (error: Error) => void = () => {};
+  const tooLarge = new Promise<never>((_, reject) => {
+    refuse = reject;
+  });
+  client.stream.on('data', (chunk: Buffer) => {
+    received += chunk.length;
+    if (received <= MAX_RESULT_BYTES) return;
+    refuse(
+      new Error(
+        `The reply is too large (over ${MAX_RESULT_BYTES / 1024 / 1024} MB). Ask for a part: SCAN/SSCAN/HSCAN/ZSCAN with COUNT, or a smaller range`,
+      ),
+    );
+    client.disconnect();
+  });
+  const reply = ask();
+  // Lost with the connection when the reply is refused; the reason is the size, not that.
+  reply.catch(() => {});
+  return Promise.race([reply, tooLarge]);
+}
 
 export async function handleRedisQuery(ctx: ServerToolsContext, args: Record<string, unknown>, signal?: AbortSignal) {
   const server = args.server as string;
@@ -1452,7 +1510,7 @@ export async function handleRedisQuery(ctx: ServerToolsContext, args: Record<str
 
     try {
       await client.connect();
-      const result = await (client as any).call(command.toUpperCase(), ...commandArgs);
+      const result = await wholeReply(client, () => client.call(command.toUpperCase(), ...commandArgs));
 
       const data = result;
       const isArray = Array.isArray(result);
@@ -1476,6 +1534,22 @@ export async function handleRedisQuery(ctx: ServerToolsContext, args: Record<str
 }
 
 // ── MongoDB Handler ───────────────────────────────────────
+
+/** The documents of `cursor` up to {@link MAX_RESULT_BYTES}; `cut` when more were there. */
+async function firstDocs(
+  cursor: AsyncIterable<Record<string, unknown>> & { close(): Promise<void> },
+): Promise<{ docs: Array<Record<string, unknown>>; cut: boolean }> {
+  const { calculateObjectSize } = (await import('mongodb')).BSON;
+  const docs: Array<Record<string, unknown>> = [];
+  let bytes = 0;
+  // Leaving the loop closes the cursor.
+  for await (const doc of cursor) {
+    docs.push(doc);
+    bytes += calculateObjectSize(doc);
+    if (bytes > MAX_RESULT_BYTES) return { docs, cut: true };
+  }
+  return { docs, cut: false };
+}
 
 export async function handleMongoDBQuery(ctx: ServerToolsContext, args: Record<string, unknown>, signal?: AbortSignal) {
   const server = args.server as string;
@@ -1522,32 +1596,33 @@ export async function handleMongoDBQuery(ctx: ServerToolsContext, args: Record<s
       switch (operation) {
         case 'find': {
           const limit = Math.min(Number(options.limit) || MAX_ROWS, MAX_ROWS);
-          const docs = await db
-            .collection(collection)
-            .find(filter, { maxTimeMS: QUERY_TIMEOUT_MS, allowDiskUse: false } as any)
-            .sort((options.sort as any) || {})
-            .project((options.projection as any) || {})
-            .limit(limit)
-            .toArray();
+          const { docs, cut } = await firstDocs(
+            db
+              .collection(collection)
+              .find(filter, { maxTimeMS: QUERY_TIMEOUT_MS, allowDiskUse: false } as any)
+              .sort((options.sort as any) || {})
+              .project((options.projection as any) || {})
+              .limit(limit),
+          );
           result = docs;
           rowCount = docs.length;
-          truncated = docs.length >= limit && limit === MAX_ROWS;
+          truncated = cut || (docs.length >= limit && limit === MAX_ROWS);
           break;
         }
         case 'aggregate': {
           if (!Array.isArray(pipeline)) {
             throw new Error('pipeline is required for aggregate operation');
           }
-          // Inject $limit if not present at end
-          const hasLimit = pipeline.some((s: any) => '$limit' in s);
-          const safePipeline = hasLimit ? pipeline : [...pipeline, { $limit: MAX_ROWS }];
-          const docs = await db
-            .collection(collection)
-            .aggregate(safePipeline as any[], { maxTimeMS: QUERY_TIMEOUT_MS, allowDiskUse: false })
-            .toArray();
+          // Behind the caller's own `$limit` too: theirs may be larger, or stand before a stage that multiplies.
+          const { docs, cut } = await firstDocs(
+            db.collection(collection).aggregate([...pipeline, { $limit: MAX_ROWS }] as any[], {
+              maxTimeMS: QUERY_TIMEOUT_MS,
+              allowDiskUse: false,
+            }),
+          );
           result = docs;
           rowCount = docs.length;
-          truncated = docs.length >= MAX_ROWS;
+          truncated = cut || docs.length >= MAX_ROWS;
           break;
         }
         case 'countDocuments': {
