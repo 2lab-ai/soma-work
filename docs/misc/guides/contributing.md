@@ -55,6 +55,7 @@ packages/                           # Workspace packages
 │   └── mcp-tool-permission/        # Per-tool permission gating
 ├── remote-node/                    # Remote execution node wire (frames, WebSocket channel, node executor, control frames, node key auth); no main-side deps
 ├── soma-agent/                     # The node agent `soma-agent` (runs on a user's machine; loads only remote-node and ws; the main side never loads it)
+├── llmux/                          # the llmux client (`@soma/llmux`)
 ├── common/ · slack/ · process-shared/ · test-utils/
 
 somalib/                            # Shared soma-family library

@@ -25,7 +25,7 @@ assertLlmuxAnswers()                     llmux가 안 떠 있으면 LlmuxUnavail
 
 | 것 | 곳 |
 |---|---|
-| 주소·키 설정(`data/auth-runtime.json`, 기본값 `ANTHROPIC_BASE_URL` · `ANTHROPIC_API_KEY`) | `src/auth/auth-runtime.ts` — 어드민이 `auth` 카드에서 바꾼다 |
-| 관리 API · 사람별 키 · 플랜 티어 | `src/auth/llmux-*.ts` |
+| llmux 클라이언트: 주소·키 설정, 관리 API, 사람별 키, 플랜 티어 | `packages/llmux` (`@soma/llmux`) — 봇을 모른다. 경로·기본값·로거를 받는다 |
+| 이 봇의 배선: `data/auth-runtime.json`(기본값 `ANTHROPIC_BASE_URL` · `ANTHROPIC_API_KEY`), `data/llmux-tenant-keys.json` | `src/auth/{auth-runtime,llmux-client,llmux-tenant-keys}.ts` — 주소·키는 어드민이 `auth` 카드에서 바꾼다 |
 | CLI env | `src/auth/query-env-builder.ts` |
 | 기동 때 llmux 일 | `src/llmux-boot.ts` — llmux가 안 떠 있어도 봇은 뜬다 |

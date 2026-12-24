@@ -9,6 +9,7 @@ soma-work/
 ├─ src/            ← 얇은 호스트만: 부트스트랩 · Slack 와이어링 · 에이전트 런타임 seam · DI 조립
 ├─ packages/
 │  ├─ common/          ← env-paths · 순수 유틸 · 타입 (다른 패키지가 의존하는 바닥)
+│  ├─ llmux/           ← llmux 클라이언트 (주소·키 · 관리 API · 사람별 키 · 플랜 티어) — common만 의존, 경로·로거는 주입
 │  ├─ process-shared/  ← 프로세스 공유 로직 (permission core · store base · mcp config)
 │  ├─ slack/           ← Slack 도메인 (commands · actions · pipeline · blocks)
 │  ├─ test-utils/      ← mock 팩토리 (단일)

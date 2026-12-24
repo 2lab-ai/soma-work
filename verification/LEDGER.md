@@ -19,15 +19,16 @@ current file set on every run.
 | `packages/common/` | 26 | 0 | 26 |
 | `packages/process-shared/` | 41 | 0 | 41 |
 | `packages/slack/` | 117 | 1 | 116 |
-| `src/` | 692 | 5 | 687 |
+| `src/` | 674 | 5 | 669 |
 | `somalib/` | 33 | 0 | 33 |
 | `packages/test-utils/` | 5 | 0 | 5 |
+| `packages/llmux/` | 7 | 0 | 7 |
 | `packages/remote-node/` | 25 | 0 | 25 |
 | `packages/soma-agent/` | 37 | 0 | 37 |
 | `packages/mcp-servers/` | 24 | 0 | 24 |
 | `scripts/` | 42 | 0 | 42 |
 | other | 1 | 0 | 1 |
-| **total** | **1043** | **6** | **1037** |
+| **total** | **1032** | **6** | **1026** |
 
 ## Files
 
@@ -59,6 +60,13 @@ current file set on every run.
 | `packages/common/src/soma-paths.ts` | `packages/common/` | T1 |
 | `packages/common/src/util/format-rate-limited-at.ts` | `packages/common/` | T1 |
 | `packages/common/src/utils/dir-size.ts` | `packages/common/` | T1 |
+| `packages/llmux/src/advertised-address.ts` | `packages/llmux/` | T1 |
+| `packages/llmux/src/client.ts` | `packages/llmux/` | T1 |
+| `packages/llmux/src/index.ts` | `packages/llmux/` | T1 |
+| `packages/llmux/src/logger.ts` | `packages/llmux/` | T1 |
+| `packages/llmux/src/settings.ts` | `packages/llmux/` | T1 |
+| `packages/llmux/src/tenant-keys.ts` | `packages/llmux/` | T1 |
+| `packages/llmux/src/tiers.ts` | `packages/llmux/` | T1 |
 | `packages/mcp-servers/agent/agent-mcp-server.ts` | `packages/mcp-servers/` | T1 |
 | `packages/mcp-servers/cron/cron-mcp-server.ts` | `packages/mcp-servers/` | T1 |
 | `packages/mcp-servers/dev-tools/dev-tools-mcp-server.ts` | `packages/mcp-servers/` | T1 |
@@ -436,21 +444,14 @@ current file set on every run.
 | `src/agent-session/turn-runner.ts` | `src/` | T1 |
 | `src/agent-session/v1-query-adapter.ts` | `src/` | T1 |
 | `src/audio-input.ts` | `src/` | T1 |
-| `src/auth/auth-key.ts` | `src/` | T1 |
 | `src/auth/auth-runtime.ts` | `src/` | T1 |
 | `src/auth/llmux-client.ts` | `src/` | T1 |
 | `src/auth/llmux-key-helper.ts` | `src/` | T1 |
 | `src/auth/llmux-key-info.ts` | `src/` | T1 |
 | `src/auth/llmux-reachable.ts` | `src/` | T1 |
 | `src/auth/llmux-tenant-keys.ts` | `src/` | T1 |
-| `src/auth/llmux-tiers.ts` | `src/` | T1 |
 | `src/auth/query-env-builder.ts` | `src/` | T1 |
 | `src/auth/user-tenant-key.ts` | `src/` | T1 |
-| `src/cct-store/index.ts` | `src/` | T1 |
-| `src/cct-store/migrate-v2.ts` | `src/` | T1 |
-| `src/cct-store/migrate.ts` | `src/` | T1 |
-| `src/cct-store/store.ts` | `src/` | T1 |
-| `src/cct-store/types.ts` | `src/` | T1 |
 | `src/channel-description-cache.ts` | `src/` | T1 |
 | `src/channel-registry.ts` | `src/` | T1 |
 | `src/claude-handler.ts` | `src/` | T1 |
@@ -579,8 +580,6 @@ current file set on every run.
 | `src/conversation/work-queue-client.ts` | `src/` | T1 |
 | `src/conversation/work-queue-view.ts` | `src/` | T1 |
 | `src/conversation/workers-routes.ts` | `src/` | T1 |
-| `src/credential-alert.ts` | `src/` | T1 |
-| `src/credentials-manager.ts` | `src/` | T1 |
 | `src/cron-condition-vars.ts` | `src/` | T1 |
 | `src/cron-precheck.ts` | `src/` | T1 |
 | `src/cron-run-request-store.ts` | `src/` | T1 |
@@ -632,6 +631,7 @@ current file set on every run.
 | `src/issue-tree/relations.ts` | `src/` | T1 |
 | `src/last-command-channel-store.ts` | `src/` | T1 |
 | `src/link-metadata-fetcher.ts` | `src/` | T1 |
+| `src/llmux-boot.ts` | `src/` | T1 |
 | `src/local/skills/github-pr/scripts/extract-pr-data.ts` | `src/` | T1 |
 | `src/logger.ts` | `src/` | T1 |
 | `src/mailbox/config.ts` | `src/` | T1 |
@@ -679,15 +679,6 @@ current file set on every run.
 | `src/notification-channels/slack-dm-channel.ts` | `src/` | T1 |
 | `src/notification-channels/telegram-channel.ts` | `src/` | T1 |
 | `src/notification-channels/webhook-channel.ts` | `src/` | T1 |
-| `src/oauth/auto-rotate-notifier.ts` | `src/` | T1 |
-| `src/oauth/auto-rotate.ts` | `src/` | T1 |
-| `src/oauth/index.ts` | `src/` | T1 |
-| `src/oauth/oauth-refresh-scheduler.ts` | `src/` | T1 |
-| `src/oauth/profile.ts` | `src/` | T1 |
-| `src/oauth/refresher.ts` | `src/` | T1 |
-| `src/oauth/scope-check.ts` | `src/` | T1 |
-| `src/oauth/usage-scheduler.ts` | `src/` | T1 |
-| `src/oauth/usage.ts` | `src/` | T1 |
 | `src/path-utils.ts` | `src/` | T1 |
 | `src/permission-prompt-response.ts` | `src/` | T1 |
 | `src/phone/audio.ts` | `src/` | T1 |
@@ -1048,7 +1039,6 @@ current file set on every run.
 | `src/token-burn/burn-model.ts` | `src/` | T1 |
 | `src/token-burn/monitor.ts` | `src/` | T1 |
 | `src/token-burn/top-sessions.ts` | `src/` | T1 |
-| `src/token-manager.ts` | `src/` | T1 |
 | `src/turn-notifier.ts` | `src/` | T1 |
 | `src/types.ts` | `src/` | T1 |
 | `src/user-memory-store.ts` | `src/` | T1 |

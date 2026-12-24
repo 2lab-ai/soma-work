@@ -56,7 +56,7 @@ src/
 │   ├── formatters/  # 출력 포맷터
 │   └── z/           # /z 명령어 surface + 비-admin DM 입력 게이트
 ├── agent-runtime/   # Claude Agent SDK 실행 런타임
-├── auth/            # llmux 연결 (주소·키 · 사람별 키 · query env)
+├── auth/            # llmux 연결 — `@soma/llmux`에 이 봇의 경로·설정을 넣고 query env를 만든다
 ├── conversation/    # 대화 기록 및 리플레이
 ├── model-commands/  # 모델 커맨드 카탈로그 & 검증
 ├── mcp/             # MCP 서버 관리
@@ -87,6 +87,7 @@ packages/            # 워크스페이스 패키지
 ├── mcp-servers/     # 내장 MCP 서버 (agent, cron, model-command, user-action, permission, server-tools, ...)
 ├── remote-node/     # 원격 실행 노드의 전선(프레임·WebSocket 채널·노드 실행기 · control 프레임 · 노드 키 인증 · 플러그인 묶음 #1533 · 노드 읽기 모양 #1538 · 재개 가능한 턴 링크 `turn-link.ts` #1676) — 메인과 노드 에이전트가 함께 로드, 메인 의존 없음 (#1526 · #1528). 두 쪽이 같이 도는 git 체크아웃 리더(`checkout-*` · `git-*` · `line-diff` · `path-witness`, #1538)도 여기 — 이 모듈들만 메인 카드 코드가 로드해도 된다(전선은 안 끌어옴, 골든 시험)
 ├── soma-agent/      # 노드 에이전트 `soma-agent`(사용자 기계에서 상주: register · run · install-service · status · uninstall · 턴 루프백 프록시와 git helper #1531 · `mcp-relay <relayId>` 중계 stdio MCP와 턴 폴더 파일 읽기 #1532 · 노드 프로필(플러그인 캐시 · 프로젝트 설정 루트 · 업로드) #1533 · 턴의 프로세스 트리와 일시중지 `turn-processes.ts` #1537 · 카드 폴더 읽기 응답 `node-reads.ts` #1538 · 턴 대화 미러 `turn-mirror.ts` #1539 · 자기 갱신 `self-update.ts` · 다시 띄우기 `restart.ts` #1675 · 끊긴 턴 재부착 `turn-resume.ts` #1676) — `@soma/remote-node`·`@soma/common/process-sampler`·`ws`만 로드, 메인은 이 패키지를 로드하지 않음 (#1528)
+├── llmux/           # `@soma/llmux` — llmux 클라이언트 (주소·키 · 관리 API · 사람별 키 · 플랜 티어). 다른 봇도 쓰게 common만 의존
 ├── common/ · slack/ · process-shared/ · test-utils/
 
 somalib/             # soma 계열 공유 라이브러리 (model-commands, permission, cron)

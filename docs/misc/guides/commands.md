@@ -205,7 +205,7 @@ not shown) is one simple card:
 Spec: [`.prd/12-cron-lane-and-llm-capacity-spec.md`](../../../.prd/12-cron-lane-and-llm-capacity-spec.md).
 
 Wiring: [`src/slack/z/topics/auth-topic.ts`](../../../src/slack/z/topics/auth-topic.ts)
-→ [`src/auth/llmux-client.ts`](../../../src/auth/llmux-client.ts) →
+→ [`packages/llmux/src/client.ts`](../../../packages/llmux/src/client.ts) →
 [`src/slack/auth/capacity.ts`](../../../src/slack/auth/capacity.ts) →
 [`src/slack/auth/builder.ts`](../../../src/slack/auth/builder.ts). The pictures:
 [`src/conversation/capacity-view.ts`](../../../src/conversation/capacity-view.ts) →
