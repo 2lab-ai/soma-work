@@ -89,6 +89,20 @@ def pick_backend(wanted: str) -> str:
     return "faster-whisper"
 
 
+# mlx keeps the buffers it is done with for reuse, on top of the weights, up to its memory limit (most of the machine's)
+# unless told otherwise. They are also dropped after every request, so this bounds what one transcription piles up.
+MLX_CACHE_LIMIT = 128 * 1024 * 1024
+
+
+def mlx_memory(name: str, *args) -> None:
+    """Call one of mlx's memory functions. Older versions have them under mx.metal; one without them goes on as it is."""
+    import mlx.core as mx
+
+    fn = getattr(mx, name, None) or getattr(getattr(mx, "metal", None), name, None)
+    if fn:
+        fn(*args)
+
+
 class MlxModel:
     """mlx-whisper behind the same two calls as faster-whisper's WhisperModel use here."""
 
@@ -99,8 +113,13 @@ class MlxModel:
         self.mlx_whisper = mlx_whisper
         self.np = np
         self.repo = model_name if "/" in model_name else MLX_MODELS.get(model_name, model_name)
+        mlx_memory("set_cache_limit", MLX_CACHE_LIMIT)
         # Load (and compile) once now, so the first dictation does not wait for it.
         self.mlx_whisper.transcribe(np.zeros(16000, dtype=np.float32), path_or_hf_repo=self.repo, language="en")
+        self.free_cache()
+
+    def free_cache(self) -> None:
+        mlx_memory("clear_cache")
 
     def file(self, path: str) -> dict:
         # Load the clip here (mlx-whisper's own ffmpeg loader, 16 kHz mono) so its length is known: mlx-whisper's
@@ -281,6 +300,10 @@ def serve(model, backend: str) -> None:
             send_error(f"Invalid JSON: {e}")
         except Exception as e:
             send_error(f"Transcription failed: {e}")
+        finally:
+            # Answered already: nobody waits for this.
+            if backend == "mlx":
+                model.free_cache()
 
     sys.stderr.write("A2T worker shutting down.\n")
     sys.stderr.flush()
