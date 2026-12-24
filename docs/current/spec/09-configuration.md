@@ -33,9 +33,10 @@
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `ANTHROPIC_BASE_URL` | llmux 주소 | `http://localhost:3456` (llmux의 기본 포트일 뿐, 고정 계약이 아님) |
-| `ANTHROPIC_API_KEY` | llmux 클라이언트 키. 같은 머신(loopback)의 llmux에는 필요 없다 | `llmux-local` |
+| `ANTHROPIC_API_KEY` | llmux 클라이언트 키. 같은 머신(loopback)의 llmux에는 필요 없다. 다른 머신이나 컨테이너 밖의 llmux에는 그 llmux의 admin 키를 넣는다 — 일반 키로는 턴만 되고 사람별 키 발급과 계정 화면이 안 된다 | `llmux-local` |
+| `LLMUX_ADVERTISED_BASE_URL` | `key`로 사람에게 알려 줄 llmux 주소. 봇이 컨테이너 안에서 `host.docker.internal`로 llmux를 부르면 꼭 필요하다 | loopback이면 이 호스트의 LAN IP |
 
-두 값은 부팅 기본값이다. 어드민이 `auth` 카드의 ⚙️ Settings에서 바꾸면 `data/auth-runtime.json`에 남고, 재시작 없이 다음 턴부터 그 값이 env를 이긴다. 예전 빌드가 그 파일에 쓴 `mode`는 읽지 않는다.
+두 값은 부팅 기본값이다. 어드민이 `auth` 카드의 ⚙️ Settings에서 바꾸면 `data/auth-runtime.json`에 남고, 재시작 없이 다음 턴부터 그 값이 env를 이긴다. 저장하지 못하면 카드가 그렇게 말하고 쓰던 값이 유지된다. 예전 빌드가 그 파일에 쓴 `mode`는 읽지 않는다. 그 파일이 깨졌거나 없으면 옆의 `.bak`에서 되살리므로, env 값으로 돌아가려면 둘 다 지운다.
 
 llmux가 답하지 않아도 봇은 뜬다. 그동안의 턴은 주소와 할 일을 적은 한 문장으로 실패한다.
 

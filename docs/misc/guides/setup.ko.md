@@ -176,6 +176,8 @@ npm run build && npm run prod      # 프로덕션
 
 ### 플릿 배포 — Docker
 
+컨테이너는 호스트의 llmux를 부른다. 먼저 그 llmux의 admin 키를 `ANTHROPIC_API_KEY`에, 사람들이 접속할 호스트 주소를 `LLMUX_ADVERTISED_BASE_URL`에 넣는다(까닭은 compose 파일의 주석).
+
 ```bash
 docker compose -f infra/docker/docker-compose.yml up -d
 docker compose -f infra/docker/docker-compose.yml logs -f

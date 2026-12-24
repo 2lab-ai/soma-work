@@ -230,6 +230,8 @@ a setup procedure. Pick by which of the two paths above you are on.
 
 ### Fleet deploy — Docker
 
+The container calls the llmux on the host. First put an admin key of that llmux in `ANTHROPIC_API_KEY`, and the host address people can reach in `LLMUX_ADVERTISED_BASE_URL` (the comments in the compose file say why).
+
 ```bash
 docker compose -f infra/docker/docker-compose.yml up -d
 docker compose -f infra/docker/docker-compose.yml logs -f
