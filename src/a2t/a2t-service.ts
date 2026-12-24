@@ -277,11 +277,14 @@ export class A2tService {
   }
 
   /**
-   * Runs `worker.py --check` unless the model's folder is known and still there (it is in a cache, which people empty).
+   * Runs `worker.py --check` unless the model's folder is known and still there (it is in a cache, which people empty)
+   * and the last start did not fail: a file of it may be gone.
    * Resolves when it has the answer, or has found that it must download: no caller waits for that.
    */
   private async findModel(): Promise<void> {
-    if (this.worker.status().state !== 'stopped' || (this.model && fs.existsSync(this.model.path))) return;
+    const worker = this.worker.status();
+    if (worker.state !== 'stopped') return;
+    if (this.model && !worker.error && fs.existsSync(this.model.path)) return;
     this.finding ??= new Promise<void>((known) => {
       /** Why not; null while it has not said, '' when it never got to say. */
       let failure: string | null = null;

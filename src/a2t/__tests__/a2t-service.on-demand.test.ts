@@ -326,6 +326,22 @@ describe('D8 — the model’s files', () => {
     expect(python.checks()).toHaveLength(1);
   });
 
+  it('a load that failed: the files are checked again before the next one, not taken for complete', async () => {
+    // A worker that finds a file of the model gone, until a check has put it back.
+    const python = fakePython({
+      onCheck: `const file = __filename + '.model/weights'; const first = !require('fs').existsSync(__filename + '.model');
+        found(); if (!first) require('fs').writeFileSync(file, '');`,
+      onStart: `if (require('fs').existsSync(process.env.A2T_MODEL_PATH + '/weights')) send({ type: 'ready' });
+        else { send({ type: 'error', error: 'no weights' }); process.exit(1); }`,
+    });
+    const { service, clock } = setup({ pythonPath: python.path });
+    await expect(service.transcribePcm(PCM)).rejects.toThrow('no weights');
+    expect(python.checks()).toHaveLength(1);
+    clock.advance(30_000);
+    expect(await service.transcribePcm(PCM)).toBe('ok');
+    expect(python.checks()).toHaveLength(2);
+  });
+
   it('missing: check() does not wait for the download; until it is done requests are refused, with why', async () => {
     const python = fakePython({ onCheck: fetching });
     const { service, clock } = setup({ pythonPath: python.path });
