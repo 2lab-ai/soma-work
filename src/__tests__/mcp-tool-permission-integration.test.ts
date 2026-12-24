@@ -324,7 +324,6 @@ describe('PreToolUse permission hook', () => {
   });
 });
 
-import { mcpToolGrantStore } from '../mcp-tool-grant-store';
 // ── checkMcpToolPermission logic tests (Layer 2 runtime enforcement) ──
 // Since checkMcpToolPermission is private, we test the same logic via
 // the exported resolveGatedTool + getRequiredLevel + levelSatisfies chain
@@ -337,7 +336,8 @@ import {
   type McpToolPermissionConfig,
   type PermissionLevel,
   resolveGatedTool,
-} from '../mcp-tool-permission-config';
+} from 'somalib/permission/mcp-tool-permission-config';
+import { mcpToolGrantStore } from '../mcp-tool-grant-store';
 
 /**
  * Reproduces the exact logic of ClaudeHandler.checkMcpToolPermission (claude-handler.ts ~line 732).

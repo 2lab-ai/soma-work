@@ -1,20 +1,9 @@
+import type { WorkflowType } from './dispatch-abort';
 import { getVerbosityName } from './output-flags';
 
 export type ActivityState = 'working' | 'waiting' | 'idle';
 
-export type WorkflowType =
-  | 'onboarding'
-  | 'jira-executive-summary'
-  | 'jira-brainstorming'
-  | 'jira-planning'
-  | 'jira-create-pr'
-  | 'pr-review'
-  | 'pr-fix-and-update'
-  | 'pr-docs-confluence'
-  | 'deploy'
-  | 'default'
-  | 'z-plan-to-work'
-  | 'z-epic-update';
+export type { WorkflowType };
 
 export interface PRStatusInfo {
   state: string; // 'open' | 'closed' | 'merged'

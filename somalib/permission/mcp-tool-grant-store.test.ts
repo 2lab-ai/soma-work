@@ -3,7 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { McpToolGrantStore, type PermissionLevel, parseDuration } from '../mcp-tool-grant-store';
+import { McpToolGrantStore, type PermissionLevel, parseDuration } from './mcp-tool-grant-store';
 
 function makeTempDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'grant-store-test-'));

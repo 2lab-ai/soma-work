@@ -12,7 +12,7 @@ import type { MessageEvent } from './pipeline/types';
  * Scope discipline (U1): NO Slack, network, env or filesystem access lives in
  * this file. Durability is an injected synchronous `save(snapshot)` boundary
  * that U2 implements on top of the repo's atomic temp+rename store pattern
- * (`packages/process-shared/src/mcp-tool-grant-store.ts:121`, `rules/config.md` §3).
+ * (`somalib/permission/mcp-tool-grant-store.ts:121`, `rules/config.md` §3).
  * Persistence is committed BEFORE memory: `save` throwing leaves the queue
  * exactly as it was, so the UI receipt can never claim an item the disk lost.
  *

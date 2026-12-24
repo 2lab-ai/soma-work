@@ -27,6 +27,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { isSdkEffortLevel } from 'soma-lib';
 import type { ModelCommandContext } from 'somalib/model-commands/types';
+import { getPermissionGatedServers, loadMcpToolPermissions } from 'somalib/permission/mcp-tool-permission-config';
 import type { PermissionAdvice } from 'somalib/permission/shared-store';
 import { isAdminUser } from '../../admin-utils';
 import { moveLlmuxKeyToHelper } from '../../auth/llmux-key-helper';
@@ -57,7 +58,6 @@ import { assertIncidentRequest, buildIncidentSdkOptions, type IncidentRequestLik
 import { addUploadRoots } from '../../internal-mcp-servers';
 import { mailboxEnvFor } from '../../mailbox/session-address';
 import type { McpConfig, SlackContext } from '../../mcp-config-builder';
-import { getPermissionGatedServers, loadMcpToolPermissions } from '../../mcp-tool-permission-config';
 import { resolveModelProfile, thinkingOffFor } from '../../metrics/model-profile';
 import { clampEffortToModel, modelCatalog } from '../../model-catalog';
 import { isSafePathSegment, normalizeTmpPath } from '../../path-utils';

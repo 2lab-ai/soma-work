@@ -37,7 +37,7 @@ soma-work/
 같은 class의 위반은 인스턴스 패치가 아니라 한 번에:
 
 1. **분기 사본 우선** — 완료(2026-12-24): 분기된 `process-shared/env-paths.ts`는 쓰는 곳이 없어져 삭제.
-2. **store 삼중복** — `memory-file-store`·`skill-file-store`·`shared-store`·`pending-*-store`·`mcp-tool-grant-store`를 정본 패키지로 모으고 나머지는 재export. (이때 `config.md`의 `atomicWriteJson`도 함께 적용.)
+2. **store 삼중복** — 완료(2026-12-25): `memory-file-store`·`skill-file-store`·`shared-store`·`mcp-tool-grant-store`의 정본은 `somalib/` 한 벌, `@soma/process-shared`는 재export(`no-somalib-duplication.contract.test.ts`가 지킴). 남은 일은 `config.md`의 `atomicWriteJson` 적용.
 3. **test-utils 삼중복** — 완료(2026-10-19): importer가 없던 `src/test-utils/mock-*` 사본을 삭제하고 `@soma/test-utils`만 남김. CLAUDE.md의 mock 경로도 갱신.
 4. **click-classifier 등 잔여 src↔slack 중복** → @soma/slack로.
 5. **somalib 흡수** (위 권고 확정 후).
@@ -45,9 +45,6 @@ soma-work/
 
 ## 현재 위반 (실측 2026-06-27)
 
-- **내용 100% 동일한 src↔packages 사본**(재export로 교체 대상):
-  `src/{mcp-tool-permission-config,mcp-tool-grant-store}.ts` ≈ `@soma/process-shared`.
-- **somalib↔process-shared 삼중복**: `memory-file-store`·`skill-file-store`·`shared-store`(src 기준 스캔엔 안 잡히는 별도 축).
 - `somalib/` packages 밖 · `packages/extensions/` dist-only 잔존 · CLAUDE.md "Module Layout"이 `packages/` 누락.
 - (basename만 매칭하면 각 패키지의 정당한 `types.ts`/`index.ts`까지 잡히니 — 아래 #1은 **내용 유사도**로 거른다.)
 

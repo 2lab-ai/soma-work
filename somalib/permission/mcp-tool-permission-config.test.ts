@@ -1,7 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   getPermissionGatedServers,
   getRequiredLevel,
@@ -9,7 +9,7 @@ import {
   loadMcpToolPermissions,
   type McpToolPermissionConfig,
   resolveGatedTool,
-} from '../mcp-tool-permission-config';
+} from './mcp-tool-permission-config';
 
 function writeTempConfig(content: object): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'perm-config-test-'));
@@ -81,6 +81,20 @@ describe('loadMcpToolPermissions', () => {
     // Invalid level should be excluded
     expect(result['server-tools']?.['db_query']).toBeUndefined();
     expect(result['server-tools']?.['logs']).toBe('read');
+  });
+
+  it('a config that does not parse is reported without its text', () => {
+    const configFile = writeTempConfig({});
+    fs.writeFileSync(configFile, 'db.internal.example {');
+    const written = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    try {
+      expect(loadMcpToolPermissions(configFile)).toEqual({});
+      const log = written.mock.calls.join('\n');
+      expect(log).toContain('SyntaxError');
+      expect(log).not.toContain('db.inter');
+    } finally {
+      written.mockRestore();
+    }
   });
 
   // ── S1: config file missing ──

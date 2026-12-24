@@ -31,6 +31,12 @@ import { currentTurnTiming } from '@soma/slack/turn-timing';
 import * as fs from 'fs';
 import type { HostWriteReceipt } from 'somalib/model-commands/host-receipt';
 import type { ModelCommandContext } from 'somalib/model-commands/types';
+import {
+  getRequiredLevel,
+  levelSatisfies,
+  type loadMcpToolPermissions,
+  resolveGatedTool,
+} from 'somalib/permission/mcp-tool-permission-config';
 import { type AgentRunOptions, type AgentStreamEvent, runAgentStream, runOneShotText } from './agent-runtime';
 import { liveAgentIds, liveNonAgentTaskIds } from './agent-runtime/background-keepalive';
 import { type ClaudeProcessOwner, getClaudeChildProcessRegistry } from './agent-runtime/claude-child-process-registry';
@@ -87,12 +93,6 @@ import { Logger } from './logger';
 import { McpConfigBuilder, type SlackContext } from './mcp-config-builder';
 import type { McpManager } from './mcp-manager';
 import { mcpToolGrantStore } from './mcp-tool-grant-store';
-import {
-  getRequiredLevel,
-  levelSatisfies,
-  type loadMcpToolPermissions,
-  resolveGatedTool,
-} from './mcp-tool-permission-config';
 import { hostPricing } from './metrics/host-pricing-catalog';
 import { thinkingOffFor } from './metrics/model-profile';
 import {

@@ -10,7 +10,16 @@ export interface CommandContext {
   threadTs: string;
   text: string;
   say: SayFn;
+  /**
+   * Slack `trigger_id`, required when opening modals (`views.open`). Populated from `block_actions` / slash-command
+   * payloads; missing where Slack gives none (e.g. `app_home_opened`).
+   */
   triggerId?: string;
+  /**
+   * A message only the requesting user sees (Slack `chat.postEphemeral`), when the channel/user pair is known. For
+   * answers that hold credentials (the `dashboard` SSO link, #716) or are noise to the rest of the channel; callers
+   * fall back to `say`.
+   */
   postEphemeral?: PostEphemeralFn;
   /** #785 — the dashboard send this command came from: a re-dispatch it causes records the ref. */
   dashboardClientRef?: string;
@@ -89,6 +98,7 @@ export interface CommandDependencies {
 export interface CommandResult {
   handled: boolean;
   error?: string;
+  /** If set, continue processing with this prompt after command completes (e.g., /new <prompt>) */
   continueWithPrompt?: string;
   forceWorkflow?: any;
   /**

@@ -17,10 +17,10 @@ current file set on every run.
 | Group | Files | T2 | T1 |
 |---|---:|---:|---:|
 | `packages/common/` | 30 | 0 | 30 |
-| `packages/process-shared/` | 41 | 0 | 41 |
+| `packages/process-shared/` | 40 | 0 | 40 |
 | `packages/slack/` | 121 | 1 | 120 |
-| `src/` | 675 | 5 | 670 |
-| `somalib/` | 33 | 0 | 33 |
+| `src/` | 674 | 5 | 669 |
+| `somalib/` | 35 | 0 | 35 |
 | `packages/test-utils/` | 5 | 0 | 5 |
 | `packages/llmux/` | 9 | 0 | 9 |
 | `packages/remote-node/` | 25 | 0 | 25 |
@@ -108,14 +108,11 @@ current file set on every run.
 | `packages/process-shared/src/env-github/env-github.ts` | `packages/process-shared/` | T1 |
 | `packages/process-shared/src/env-github/env-pr-action.ts` | `packages/process-shared/` | T1 |
 | `packages/process-shared/src/index.ts` | `packages/process-shared/` | T1 |
-| `packages/process-shared/src/mcp-tool-grant-store.ts` | `packages/process-shared/` | T1 |
-| `packages/process-shared/src/mcp-tool-permission-config.ts` | `packages/process-shared/` | T1 |
 | `packages/process-shared/src/mcp/base-mcp-server.ts` | `packages/process-shared/` | T1 |
 | `packages/process-shared/src/mcp/config-cache.ts` | `packages/process-shared/` | T1 |
 | `packages/process-shared/src/mcp/run-child.ts` | `packages/process-shared/` | T1 |
 | `packages/process-shared/src/mcp/server-children.ts` | `packages/process-shared/` | T1 |
 | `packages/process-shared/src/mcp/server-logger.ts` | `packages/process-shared/` | T1 |
-| `packages/process-shared/src/mcp/types.ts` | `packages/process-shared/` | T1 |
 | `packages/process-shared/src/model-commands/catalog.ts` | `packages/process-shared/` | T1 |
 | `packages/process-shared/src/model-commands/hierarchical-memory-store.ts` | `packages/process-shared/` | T1 |
 | `packages/process-shared/src/model-commands/host-receipt.ts` | `packages/process-shared/` | T1 |
@@ -125,6 +122,8 @@ current file set on every run.
 | `packages/process-shared/src/model-commands/types.ts` | `packages/process-shared/` | T1 |
 | `packages/process-shared/src/model-commands/validator.ts` | `packages/process-shared/` | T1 |
 | `packages/process-shared/src/permission/dangerous-rules.ts` | `packages/process-shared/` | T1 |
+| `packages/process-shared/src/permission/mcp-tool-grant-store.ts` | `packages/process-shared/` | T1 |
+| `packages/process-shared/src/permission/mcp-tool-permission-config.ts` | `packages/process-shared/` | T1 |
 | `packages/process-shared/src/permission/shared-store.ts` | `packages/process-shared/` | T1 |
 | `packages/process-shared/src/permission/slack-messenger.ts` | `packages/process-shared/` | T1 |
 | `packages/process-shared/src/secret-ref.ts` | `packages/process-shared/` | T1 |
@@ -389,6 +388,8 @@ current file set on every run.
 | `somalib/model-commands/validator.ts` | `somalib/` | T1 |
 | `somalib/permission/dangerous-rules.ts` | `somalib/` | T1 |
 | `somalib/permission/irreversible.ts` | `somalib/` | T1 |
+| `somalib/permission/mcp-tool-grant-store.ts` | `somalib/` | T1 |
+| `somalib/permission/mcp-tool-permission-config.ts` | `somalib/` | T1 |
 | `somalib/permission/shared-store.ts` | `somalib/` | T1 |
 | `somalib/permission/slack-messenger.ts` | `somalib/` | T1 |
 | `somalib/stderr-logger.ts` | `somalib/` | T1 |
@@ -652,7 +653,6 @@ current file set on every run.
 | `src/mcp-config-builder.ts` | `src/` | T1 |
 | `src/mcp-manager.ts` | `src/` | T1 |
 | `src/mcp-tool-grant-store.ts` | `src/` | T1 |
-| `src/mcp-tool-permission-config.ts` | `src/` | T1 |
 | `src/mcp/config-loader.ts` | `src/` | T1 |
 | `src/mcp/index.ts` | `src/` | T1 |
 | `src/mcp/info-formatter.ts` | `src/` | T1 |

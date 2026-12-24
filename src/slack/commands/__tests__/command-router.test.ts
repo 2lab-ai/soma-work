@@ -43,6 +43,8 @@ vi.mock('../../../env-paths', async (importOriginal) => {
     DATA_DIR: '/mock/data',
   };
 });
+// Opens its store on DATA_DIR when it loads; no command here reads a grant.
+vi.mock('../../../mcp-tool-grant-store', () => ({ mcpToolGrantStore: {} }));
 vi.mock('../../../path-utils', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../path-utils')>();
   return {

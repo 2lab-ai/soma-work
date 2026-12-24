@@ -13,8 +13,8 @@ import type {
   UserChoiceOption,
   UserChoiceQuestion,
   UserChoices,
-  WorkflowType,
 } from './session-types';
+import { isWorkflowType, WORKFLOW_TYPES } from './session-types';
 import type {
   AskUserQuestionParams,
   ContinueSessionParams,
@@ -26,21 +26,6 @@ import type {
 type ValidationResult = { ok: true; request: ModelCommandRunRequest } | { ok: false; error: ModelCommandError };
 
 const RESOURCE_TYPES: SessionResourceType[] = ['issue', 'pr', 'doc'];
-const WORKFLOW_TYPES: WorkflowType[] = [
-  'onboarding',
-  'jira-executive-summary',
-  'jira-brainstorming',
-  'jira-planning',
-  'jira-create-pr',
-  'pr-review',
-  'pr-fix-and-update',
-  'pr-docs-confluence',
-  'deploy',
-  'default',
-  // z controller session handoff entrypoints (issue #695).
-  'z-plan-to-work',
-  'z-epic-update',
-];
 
 /**
  * #1304 — one `$<env>:<skill>` ref, the shape a typed hand-off has (`SKILL_REF_PATTERN` in skill-force-handler):
@@ -1137,7 +1122,7 @@ function parseContinueSessionParams(
 
   const forceWorkflow = raw.forceWorkflow;
   if (forceWorkflow !== undefined) {
-    if (typeof forceWorkflow !== 'string' || !WORKFLOW_TYPES.includes(forceWorkflow as WorkflowType)) {
+    if (!isWorkflowType(forceWorkflow)) {
       return invalidArgs('CONTINUE_SESSION forceWorkflow must be a valid workflow type', {
         allowedWorkflowTypes: WORKFLOW_TYPES,
       });
@@ -1151,7 +1136,7 @@ function parseContinueSessionParams(
     // sentinel in the prompt AND a type attribute matching the workflow.
     // Lightweight regex check here; full structural validation happens at
     // runtime in `SessionInitializer.runDispatch`.
-    if (isZHandoffWorkflow(forceWorkflow as WorkflowType)) {
+    if (isZHandoffWorkflow(forceWorkflow)) {
       const sentinelType = extractSentinelType(prompt);
       if (!sentinelType) {
         return invalidArgs(`CONTINUE_SESSION forceWorkflow '${forceWorkflow}' requires <z-handoff> sentinel in prompt`);
@@ -1171,7 +1156,7 @@ function parseContinueSessionParams(
       prompt,
       resetSession: resetSession === undefined ? false : resetSession,
       dispatchText: toOptionalString(dispatchText),
-      forceWorkflow: forceWorkflow as WorkflowType | undefined,
+      forceWorkflow,
     },
   };
 }

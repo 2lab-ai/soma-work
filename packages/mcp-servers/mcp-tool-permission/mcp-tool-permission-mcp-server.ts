@@ -23,11 +23,11 @@ import {
   McpToolGrantStore,
   type PermissionLevel,
   parseDuration,
-} from '@soma/process-shared/mcp-tool-grant-store.js';
+} from '@soma/process-shared/permission/mcp-tool-grant-store.js';
 import {
   loadMcpToolPermissions,
   type McpToolPermissionConfig,
-} from '@soma/process-shared/mcp-tool-permission-config.js';
+} from '@soma/process-shared/permission/mcp-tool-permission-config.js';
 import {
   MCP_GRANT_KIND,
   type PendingApproval,
