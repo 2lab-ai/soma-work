@@ -1,14 +1,14 @@
 /**
  * Which workflow a session's first message starts, read off the message itself.
  *
- * The table is link kinds and a few verbs, so no model is asked and no turn waits for one: every workflow but
+ * The table is link kinds and a few orders, so no model is asked and no turn waits for one: every workflow but
  * `default` needs a GitHub PR or issue, a Jira, Linear or Confluence link, or a deploy directive. Rows are tried from
  * top to bottom, the first match wins.
  */
 import { decodeSlackEntities } from './format/display-title';
 import type { SessionLink, SessionLinks, WorkflowType } from './types';
 
-/** A deploy directive read off the first line of a message: `repo1,repo2 source -> target`. */
+/** A deploy directive read off a message: `repo1,repo2 source -> target`. */
 export interface DeployDirective {
   repos: string[];
   source: string;
@@ -16,27 +16,57 @@ export interface DeployDirective {
 }
 
 const LEADING_USER_MENTIONS_RE = /^(?:\s*<@[A-Za-z0-9]+(?:\|[^>]*)?>)*\s*/;
-const DEPLOY_DIRECTIVE_RE =
-  /^(?:deploy\s+)?([A-Za-z0-9_.-]+(?:\s*,\s*[A-Za-z0-9_.-]+)*)(?:\s*:)?\s+([A-Za-z0-9_./-]+)\s*->\s*([A-Za-z0-9_./-]+)(?:\s+.*)?$/i;
+const DEPLOY_WORD = '(?:deploy|배포)';
+const REPO = '[A-Za-z0-9_.-]+(?:\\/[A-Za-z0-9_.-]+)?';
+const REF = '[A-Za-z0-9_./-]+';
+const DEPLOY_DIRECTIVE_RE = new RegExp(
+  `^(${DEPLOY_WORD}\\s+)?(${REPO}(?:\\s*,\\s*${REPO})*)(?:\\s*:)?\\s+(${REF})\\s*(?:->|→)\\s*(${REF})(\\s+.*)?$`,
+  'i',
+);
+const DEPLOY_WORD_RE = new RegExp(DEPLOY_WORD, 'i');
+const DEPLOY_WORD_ALONE_RE = new RegExp(`^${DEPLOY_WORD}$`, 'i');
+/** `source -> target` with no repo, on a line that orders a deploy: the workflow asks which one. */
+const DEPLOY_NO_REPO_RE = new RegExp(
+  `^(?:${DEPLOY_WORD}\\s+${REF}\\s*(?:->|→)\\s*${REF}(?:\\s|$)|${REF}\\s*(?:->|→)\\s*${REF}\\s+(?:.*\\s)?` +
+    '(?:배포\\s*(?:해|하|부탁|ㄱ|[.!]|$)|deploy\\s*(?:please|it\\b|[.!]|$)))',
+  'i',
+);
 
 /** The message without Slack's escapes and the mentions in front of it (the bot's may be stripped already). */
 const bodyOf = (text: string): string => decodeSlackEntities(text ?? '').replace(LEADING_USER_MENTIONS_RE, '');
 
+const linesOf = (text: string): string[] =>
+  bodyOf(text)
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line !== '');
+
 /**
- * The deploy directive of a message: the first non-empty line after any leading user mentions must be
- * `[deploy] repos[:] source -> target`, optionally followed by words after whitespace. The Slack-escaped arrow
- * (`-&gt;`) the message event carries is decoded first.
+ * The deploy directive of a message: `[deploy|배포] repos[:] source -> target`, optionally followed by words after
+ * whitespace, on the first non-empty line after any leading user mentions — or on a later line that starts with the
+ * word, unless a question stands before it. The Slack-escaped arrow (`-&gt;`) the message event carries is decoded
+ * first; `→` reads the same.
  */
 export function parseDeployDirective(text: string): DeployDirective | undefined {
-  const line = bodyOf(text)
-    .split('\n')
-    .find((l) => l.trim() !== '');
-  const match = line?.trim().match(DEPLOY_DIRECTIVE_RE);
-  if (!match) return undefined;
-  const repos = match[1].split(',').map((r) => r.trim());
-  // `deploy develop -> stage` is the keyword with no repo, not a repo named `deploy`.
-  if (repos.length === 1 && repos[0].toLowerCase() === 'deploy') return undefined;
-  return { repos, source: match[2], target: match[3] };
+  const lines = linesOf(text);
+  for (const [index, line] of lines.entries()) {
+    const match = line.match(DEPLOY_DIRECTIVE_RE);
+    if (!match || (index > 0 && (!match[1] || lines.slice(0, index).some((l) => l.includes('?'))))) continue;
+    const repos = match[2].split(',').map((r) => r.trim());
+    // `deploy develop -> stage` is the keyword with no repo, not a repo named `deploy`.
+    if (repos.length === 1 && DEPLOY_WORD_ALONE_RE.test(repos[0])) continue;
+    // `src/utils.ts old -> new, please` is a file and a rename: with words after it, an owner needs the word.
+    if (!match[1] && match[5] && repos.some((r) => r.includes('/')) && !DEPLOY_WORD_RE.test(match[5])) continue;
+    return { repos, source: match[3], target: match[4] };
+  }
+  return undefined;
+}
+
+/** Does the message ask for a deploy: a directive, or its arrow on a first line that orders one? */
+function asksForDeploy(text: string): boolean {
+  if (parseDeployDirective(text)) return true;
+  const [first = ''] = linesOf(text);
+  return DEPLOY_NO_REPO_RE.test(first);
 }
 
 const JIRA_ISSUE_RE =
@@ -86,43 +116,57 @@ export function extractSessionLinks(text: string): SessionLinks {
 /** Marks where a link stood, so the words around it can be read without the words inside it. */
 const LINK = '\u0001';
 
+const LINKS = `${LINK}(?:\\s*${LINK})*`;
+
 type Verb = 'plan' | 'fix' | 'work';
-/** Verb → a word that asks for it in Korean by its form alone, and nouns that ask for it with a verb after them. */
-const KOREAN: Record<Verb, { word?: string; nouns: string }> = {
-  plan: { nouns: '계획|플랜' },
-  fix: { word: '고쳐|고치자|고칠', nouns: '수정|픽스|해결' },
-  work: { nouns: '작업|처리|구현|개발|진행' },
+/** Verb → its nouns in Korean, what makes an order of them ("수정" + "해"), and a verb that needs no noun. */
+const KOREAN: Record<Verb, { nouns: string; does: string; verb?: string }> = {
+  plan: { nouns: '계획|플랜', does: '세워|짜|잡아|작성해|만들어|수립해|해' },
+  fix: { nouns: '수정|픽스|해결', does: '해', verb: '고쳐' },
+  work: { nouns: '작업|처리|구현|개발|진행', does: '시작해|해' },
 };
-const KOREAN_ASKS =
-  '\\s*(?:을|를)?\\s*(?:좀\\s*)?(?:해|하자|하고|부탁|시작|세워|세우|짜|잡아|작성|만들|수립|요청|ㄱㄱ)';
+/** Where a clause ends: an order stands there, a mention of one goes on ("수정해서 …", "수정해줘야 …"). */
+const CLAUSE_END = `(?!\\s*,?\\s*말(?:아|까|지))(?=\\s*(?:[.!~,)\\n]|[ㅋㅎㅠㅜ]|${LINK}|$))`;
 
 /**
- * Does the message ask for `verb`, not merely say it ("how does this work?")? In English the verb leads the message
- * or stands next to the link; in Korean it carries an ending that asks, or is a label next to the link.
+ * Does the message order `verb`, not merely say it? What these words start pushes commits or opens a pull request, so
+ * a message that says the work is done, asks about it or quotes a title must not: when in doubt it is read as no
+ * order, and the review or the analysis it then starts offers the work itself. In English the verb leads the message
+ * or follows the link; in Korean it ends its clause as an order, or is the whole message beside the link.
  */
 function asksFor(verb: Verb, words: string): boolean {
-  const { word, nouns } = KOREAN[verb];
+  const { nouns, does, verb: alone } = KOREAN[verb];
   const on = verb === 'work' ? '(?:\\s+on)?' : '';
+  const what = `(?:\\s*:?\\s*${LINK}|\\s+(?:this|it|these)\\b)`;
+  const order = '\\s*(?:줘요?|주세요|주십시오|라)?';
   return [
-    `^(?:please\\s+)?${verb}\\b${on}`,
-    `(?:^|\\s)${verb}${on}\\s*:?\\s*${LINK}`,
-    `${LINK}\\s+(?:please\\s+)?${verb}\\b(?:\\s*[.!]?\\s*$|\\s+(?:this|it)\\b)`,
-    `(?:${nouns})${KOREAN_ASKS}`,
-    `(?:^|\\s)(?:${nouns})\\s*:?\\s*${LINK}`,
-    `${LINK}\\s+(?:${nouns})\\s*[.!]?\\s*$`,
-    ...(word ? [word] : []),
-  ].some((pattern) => new RegExp(pattern, 'im').test(words));
+    `^(?:please\\s+)?${verb}${on}${what}(?![^.!\\n]*\\?)`,
+    `^(?:please\\s+)?(?:can|could) you\\s+(?:please\\s+)?${verb}${on}${what}`,
+    `^please\\s+${verb}\\b`,
+    `^${LINKS}\\s*(?:please\\s+)?${verb}${on}(?:\\s+(?:this|it))?\\s*(?:[.!,\\n]|$)`,
+    `(?:${nouns})(?:을|를)?\\s*(?:좀\\s*)?(?:(?:${does})${order}|(?:시작)?하자)${CLAUSE_END}`,
+    `(?:${nouns})\\s*(?:좀\\s*)?(?:부탁(?:해요?|합니다|드려요|드립니다)?|ㄱ+)${CLAUSE_END}`,
+    `^(?:${nouns})\\s*:?\\s*${LINKS}$`,
+    `^${LINKS}\\s*(?:${nouns})$`,
+    ...(alone ? [`${alone}${order}${CLAUSE_END}`, `고치자${CLAUSE_END}`] : []),
+  ].some((pattern) => new RegExp(pattern, 'i').test(words));
 }
+
+/** A skill the person named (`$z`, `$user:notes`): that is what the turn does, whatever the message links. */
+const NAMED_SKILL_RE = /(?:^|\s)\$[a-z][\w:-]*/;
 
 export function classifyWorkflow(text: string): WorkflowType {
   const body = bodyOf(text).trim();
   // `z …` is the person's own controller, whatever it links.
   if (/^[$/]?z(?:\s|$)/i.test(body)) return 'default';
-  if (parseDeployDirective(text)) return 'deploy';
+  if (asksForDeploy(text)) return 'deploy';
+  if (NAMED_SKILL_RE.test(body)) return 'default';
 
   const links = extractSessionLinks(body);
   if (!links.issue && !links.pr && !JIRA_BOARD_RE.test(body)) return 'default';
-  const words = body.replace(/<?https?:\/\/[^\s>]+>?/g, LINK);
+  // What a quoted line orders was said to somebody else.
+  const own = body.replace(/^\s*>.*$/gm, '').trim();
+  const words = own.replace(/<?https?:\/\/[^\s>]+>?/g, LINK);
 
   if (links.issue?.provider === 'jira') {
     if (asksFor('plan', words)) return 'jira-planning';

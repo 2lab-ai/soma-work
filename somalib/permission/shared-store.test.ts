@@ -89,6 +89,18 @@ describe('sharedStore once-only answers (T2.3)', () => {
     expect(await sharedStore.claimPermissionResponse(id)).toBe(false);
   });
 
+  it('an answer nobody waited for goes with the old claims; one of now stays', async () => {
+    const [old, fresh] = [freshId('late-old'), freshId('late-new')];
+    const fileOf = (id: string) => path.join(os.tmpdir(), 'soma-work-store', 'responses', `${id}.json`);
+    for (const id of [old, fresh]) await sharedStore.storePermissionResponse(id, { behavior: 'allow' });
+    const twoHoursAgo = Date.now() / 1000 - 2 * 60 * 60;
+    fs.utimesSync(fileOf(old), twoHoursAgo, twoHoursAgo);
+    await sharedStore.claimPermissionResponse(freshId('next'));
+    for (let i = 0; i < 400 && fs.existsSync(fileOf(old)); i += 1) await new Promise((r) => setTimeout(r, 5));
+    expect(fs.existsSync(fileOf(old))).toBe(false);
+    expect(fs.existsSync(fileOf(fresh))).toBe(true);
+  });
+
   it('publishes a response atomically — no temp file is left next to it', async () => {
     const id = freshId('atomic');
     await sharedStore.storePermissionResponse(id, { behavior: 'allow', message: 'Approved by user' });

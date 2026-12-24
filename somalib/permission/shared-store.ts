@@ -211,7 +211,7 @@ class SharedStore {
       logger.error('Failed to claim permission response:', error);
       throw error;
     }
-    void this.sweepClaims();
+    void this.sweepAnswered();
     return true;
   }
 
@@ -228,13 +228,16 @@ class SharedStore {
     await fs.promises.unlink(path.join(this.claimDir, `${approvalId}.json`)).catch(() => {});
   }
 
-  private async sweepClaims(): Promise<void> {
+  /** Claims, and answers nobody waited for any more (the turn that asked had ended), once they are old. */
+  private async sweepAnswered(): Promise<void> {
     try {
       const cutoff = Date.now() - CLAIM_TTL_MS;
-      for (const name of await fs.promises.readdir(this.claimDir)) {
-        const filePath = path.join(this.claimDir, name);
-        const stat = await fs.promises.stat(filePath).catch(() => null);
-        if (stat && stat.mtimeMs < cutoff) await fs.promises.unlink(filePath).catch(() => {});
+      for (const dir of [this.claimDir, this.responseDir]) {
+        for (const name of await fs.promises.readdir(dir)) {
+          const filePath = path.join(dir, name);
+          const stat = await fs.promises.stat(filePath).catch(() => null);
+          if (stat && stat.mtimeMs < cutoff) await fs.promises.unlink(filePath).catch(() => {});
+        }
       }
     } catch (error) {
       logger.warn('Failed to sweep permission claims:', error);

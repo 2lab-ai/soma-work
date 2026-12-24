@@ -328,7 +328,7 @@ class ModelCatalog {
    * TEST ONLY — seed entries directly (raw llmux wire shape). Marks the
    * catalog fresh (`fetchedAt = now`) so background refresh stays quiet.
    */
-  __testSeed(entries: Array<Partial<LlmuxModelEntry>>): void {
+  __testSeed(entries: Array<LlmuxModelRow>): void {
     this.setEntries(normalizeEntries(entries));
     this.fetchedAt = Date.now();
   }

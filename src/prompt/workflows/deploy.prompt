@@ -19,10 +19,12 @@ Supported inputs:
 - `projalpha,projbeta develop -> dev2`
 - `owner/projalpha develop -> dev2`
 - `projalpha deploy/develop -> dev2` (`deploy/` prefix automatically removed)
+- `배포 projalpha develop → dev2` (the Korean word and the arrow sign read the same)
+- `develop -> dev2 배포해줘` (no repo named: find it as below, or ask)
 
 ### Parsing Algorithm
 
-1. Split source/target using `->` as the delimiter.
+1. Split source/target using `->` or `→` as the delimiter.
 2. Extract the repo list + source from the left-side tokens.
 3. Parse multiple repos using comma (,) as the delimiter.
 4. If the source starts with `deploy/`, remove the prefix.

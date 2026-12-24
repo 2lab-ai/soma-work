@@ -16,7 +16,7 @@ current file set on every run.
 
 | Group | Files | T2 | T1 |
 |---|---:|---:|---:|
-| `packages/common/` | 29 | 0 | 29 |
+| `packages/common/` | 30 | 0 | 30 |
 | `packages/process-shared/` | 40 | 0 | 40 |
 | `packages/slack/` | 121 | 1 | 120 |
 | `src/` | 675 | 5 | 670 |
@@ -25,10 +25,10 @@ current file set on every run.
 | `packages/llmux/` | 9 | 0 | 9 |
 | `packages/remote-node/` | 25 | 0 | 25 |
 | `packages/soma-agent/` | 37 | 0 | 37 |
-| `packages/mcp-servers/` | 23 | 0 | 23 |
+| `packages/mcp-servers/` | 24 | 0 | 24 |
 | `scripts/` | 42 | 0 | 42 |
 | other | 1 | 0 | 1 |
-| **total** | **1040** | **6** | **1034** |
+| **total** | **1042** | **6** | **1036** |
 
 ## Files
 
@@ -60,6 +60,7 @@ current file set on every run.
 | `packages/common/src/process-sampler/types.ts` | `packages/common/` | T1 |
 | `packages/common/src/rate-limit.ts` | `packages/common/` | T1 |
 | `packages/common/src/safeguard.ts` | `packages/common/` | T1 |
+| `packages/common/src/slack-client-options.ts` | `packages/common/` | T1 |
 | `packages/common/src/soma-paths.ts` | `packages/common/` | T1 |
 | `packages/common/src/util/format-rate-limited-at.ts` | `packages/common/` | T1 |
 | `packages/common/src/utils/dir-size.ts` | `packages/common/` | T1 |
@@ -91,6 +92,7 @@ current file set on every run.
 | `packages/mcp-servers/slack-mcp/helpers/link.ts` | `packages/mcp-servers/` | T1 |
 | `packages/mcp-servers/slack-mcp/helpers/message-formatter.ts` | `packages/mcp-servers/` | T1 |
 | `packages/mcp-servers/slack-mcp/helpers/thread-fetcher.ts` | `packages/mcp-servers/` | T1 |
+| `packages/mcp-servers/slack-mcp/helpers/transfer.ts` | `packages/mcp-servers/` | T1 |
 | `packages/mcp-servers/slack-mcp/slack-mcp-server.ts` | `packages/mcp-servers/` | T1 |
 | `packages/mcp-servers/slack-mcp/types.ts` | `packages/mcp-servers/` | T1 |
 | `packages/mcp-servers/user-action/user-action-mcp-server.ts` | `packages/mcp-servers/` | T1 |
@@ -596,7 +598,6 @@ current file set on every run.
 | `src/deploy/apply-deploy-sandbox.ts` | `src/` | T1 |
 | `src/deploy/apply-env-plugins.ts` | `src/` | T1 |
 | `src/deploy/force-migrate-opus-1m.ts` | `src/` | T1 |
-| `src/deploy/llmux-codex-model-sync.ts` | `src/` | T1 |
 | `src/deploy/main-env-bootstrap.ts` | `src/` | T1 |
 | `src/deploy/migrate-all-users-minimal-once.ts` | `src/` | T1 |
 | `src/deploy/migrate-all-users-opus-once.ts` | `src/` | T1 |
@@ -1036,6 +1037,7 @@ current file set on every run.
 | `src/task-turn/task-stop.ts` | `src/` | T1 |
 | `src/test-utils/fake-sdk-query.ts` | `src/` | T1 |
 | `src/test-utils/hermetic-test-env.ts` | `src/` | T1 |
+| `src/test-utils/slack-files.ts` | `src/` | T1 |
 | `src/test-utils/slack-token-fixtures.ts` | `src/` | T1 |
 | `src/test-utils/vitest-global-setup.ts` | `src/` | T1 |
 | `src/test-utils/vitest-setup.ts` | `src/` | T1 |

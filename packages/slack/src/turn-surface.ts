@@ -602,13 +602,13 @@ export class TurnSurface {
         startArgs.recipient_team_id = ctx.recipientTeamId;
       }
       const result: { ts?: string } = await (client.chat as any).startStream(startArgs);
-      if (this.turns.get(ctx.turnId) !== state) {
-        // Concurrent supersede cleaned up this turn while startStream was in
+      if (this.turns.get(ctx.turnId) !== state || state.closing) {
+        // The turn ended, or a supersede cleaned it up, while startStream was in
         // flight. Slack now holds an open stream handle we've lost track of —
         // close it immediately to avoid a dangling "typing" indicator and a
         // leaked B1 message on the client side.
         if (result?.ts) {
-          this.logger.warn('closing orphaned stream from superseded begin()', {
+          this.logger.warn('closing a stream that opened after its turn', {
             turnId: ctx.turnId,
             streamTs: result.ts,
           });
