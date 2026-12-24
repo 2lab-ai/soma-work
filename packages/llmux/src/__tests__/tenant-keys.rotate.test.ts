@@ -10,6 +10,7 @@ import {
   retireHeldTenantKey,
   rotateTenantKey,
   setLlmuxSettings,
+  storedTenantKey,
   useSettingsFile,
   useTenantKeysFile,
 } from './harness';
@@ -253,6 +254,45 @@ describe('llmux tenant keys — `key rotate` and stale-key detection', () => {
     await expect(ensureTenantKey('U1')).resolves.toBeNull();
   });
 
+  it('a rotation answered without a secret, and a bot that dies before the answer, are rotated again too', async () => {
+    await seedIssuedKey();
+    fetchMock.mockResolvedValue(okResponse({ ok: true, key: { id: 'k-1' } }));
+    await expect(rotateTenantKey('U1')).resolves.toEqual({ ok: false, reason: 'failed' });
+    await expect(ensureTenantKey('U1')).resolves.toBeNull();
+
+    // The answer never comes while the bot lives: what the next one finds is the file as it was when it asked.
+    let asked = '';
+    fetchMock.mockReset();
+    fetchMock.mockImplementation(async () => {
+      asked = fs.readFileSync(storePath, 'utf-8');
+      return okResponse(rotatedDoc('k-1', 'lmk-new1-secret'));
+    });
+    await rotateTenantKey('U1');
+    fs.writeFileSync(storePath, asked);
+    useTenantKeysFile(storePath);
+    fetchMock.mockClear();
+    fetchMock.mockResolvedValue(okResponse(rotatedDoc('k-1', 'lmk-new2-secret')));
+    await expect(ensureTenantKey('U1')).resolves.toMatchObject({ secret: expect.stringMatching(/^lmk-new/) });
+    expect(urlsOf()).toEqual([ROTATE_URL]);
+  });
+
+  it('a surface that only looks is not given such a key', async () => {
+    await seedIssuedKey();
+    fetchMock.mockRejectedValue(new DOMException('The operation timed out', 'TimeoutError'));
+    await rotateTenantKey('U1');
+    await expect(storedTenantKey('U1')).resolves.toBeNull();
+  });
+
+  it('a rotation llmux refused leaves the key as good as it was, on disk too', async () => {
+    await seedIssuedKey();
+    fetchMock.mockResolvedValue(okResponse({ error: { message: 'busy' } }, 500));
+    await expect(rotateTenantKey('U1')).resolves.toEqual({ ok: false, reason: 'failed' });
+    useTenantKeysFile(storePath);
+    fetchMock.mockClear();
+    await expect(ensureTenantKey('U1')).resolves.toEqual({ secret: 'lmk-old1-secret', baseUrl: LOCAL });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('a rotation that never reached llmux leaves the key as good as it was', async () => {
     await seedIssuedKey();
     fetchMock.mockRejectedValue(Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } }));
@@ -271,6 +311,12 @@ describe('llmux tenant keys — `key rotate` and stale-key detection', () => {
       baseUrl: LOCAL,
     });
     expect(urlsOf()).toEqual([KEYS_URL, NEW_URL]);
+  });
+
+  it('a row of the person’s key without an id is not “no key”: none is created beside it', async () => {
+    fetchMock.mockResolvedValue(okResponse({ keys: [{ name: 'Zhuge (U1)', kind: 'default', revoked_at_ms: null }] }));
+    await expect(ensureTenantKey('U1', { name: 'Zhuge' })).resolves.toBeNull();
+    expect(urlsOf()).toEqual([KEYS_URL]);
   });
 
   it('never throws: unreachable llmux → failed', async () => {

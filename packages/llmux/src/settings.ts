@@ -7,6 +7,8 @@ import { isJsonObject, loadStored, saveStored } from './stored-json';
 
 /** The client key that means "none set": llmux ignores a client key on loopback. */
 export const LLMUX_PLACEHOLDER_API_KEY = 'llmux-local';
+/** Keys that mean the same: empty, and what the setup guide told people to write before. */
+const NO_KEY: ReadonlySet<string> = new Set(['', LLMUX_PLACEHOLDER_API_KEY, 'anything']);
 
 export interface LlmuxSettings {
   /** llmux base URL (`ANTHROPIC_BASE_URL` for SDK subprocesses + admin API host). */
@@ -221,7 +223,7 @@ export function createLlmuxSettings({ file, defaults, logger }: LlmuxSettingsSto
    */
   function adminKey(targetBaseUrl?: string): string {
     const { apiKey, baseUrl } = live();
-    if (apiKey.trim() !== '' && apiKey !== LLMUX_PLACEHOLDER_API_KEY) return apiKey;
+    if (!NO_KEY.has(apiKey.trim())) return apiKey;
     if (!isLoopbackBaseUrl(targetBaseUrl?.trim() || baseUrl)) return apiKey;
 
     const now = Date.now();

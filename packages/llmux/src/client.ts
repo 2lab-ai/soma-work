@@ -367,10 +367,10 @@ export function createLlmuxClient({ connection, logger }: { connection: LlmuxCon
       }
       throw err;
     }
-    if (!isObject(payload) || !Array.isArray(payload.order)) {
+    if (!isObject(payload) || !Array.isArray(payload.order) || !payload.order.every(isObject)) {
       throw new LlmuxClientError('llmux GET /llmux/me → 200 without an order list');
     }
-    const order = payload.order.filter(isObject).map((pool) => ({
+    const order = payload.order.map((pool) => ({
       ...pool,
       members: Array.isArray(pool.members) ? pool.members.filter(isObject) : [],
     }));

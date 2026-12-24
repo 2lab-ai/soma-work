@@ -44,7 +44,10 @@ interface TenantKeyRecord {
   email?: string;
   issuedAtMs: number;
   rotatedAtMs?: number;
-  /** A rotation was sent and never answered: llmux may refuse this secret by now. The next use rotates again. */
+  /**
+   * Set before a rotation is asked for, gone with its answer. While it is there llmux may refuse this secret: the next
+   * use rotates again. In the file before the request leaves, so a bot that dies in between knows it too.
+   */
   unanswered?: true;
 }
 
@@ -263,6 +266,8 @@ async function findExistingKey(target: ControlPlaneTarget, userId: string): Prom
       (entry.revoked_at_ms === null || entry.revoked_at_ms === undefined),
   );
   const id = nonEmptyString(match?.id);
+  // Taken for “no key”, it would get a second one beside it.
+  if (match && !id) return { ok: false, reason: 'GET /llmux/keys → a key without an id' };
   const name = typeof match?.name === 'string' ? match.name : '';
   return { ok: true, key: id ? { id, name } : null };
 }
@@ -700,7 +705,7 @@ export function createTenantKeys({ connection, file, logger }: TenantKeysOptions
     const cacheKey = tenantCacheKey(baseUrl, userId);
     for (let pending = pendingFor(cacheKey); pending; pending = pendingFor(cacheKey)) await pending;
     const existing = state().tenants[userId]?.[baseUrl];
-    return existing?.secret ? leaseOf(userId, existing) : null;
+    return existing?.secret && !existing.unanswered ? leaseOf(userId, existing) : null;
   }
 
   /**
@@ -729,17 +734,24 @@ export function createTenantKeys({ connection, file, logger }: TenantKeysOptions
     try {
       const stored = state().tenants[userId]?.[target.baseUrl];
       if (!stored) return await issued();
-      if (!persist()) return failed('the key file cannot be written');
-      let rotated: Awaited<ReturnType<typeof llmuxPost<{ key?: LlmuxIssuedKey }>>>;
-      try {
-        rotated = await llmuxPost<{ key?: LlmuxIssuedKey }>(target, '/llmux/keys/rotate', { id: stored.id });
-      } catch (err) {
-        if (!neverArrived(err)) {
-          remembered(state(), userId, target.baseUrl, { ...stored, unanswered: true });
-          persist();
-        }
-        throw err;
+      const { unanswered: _, ...known } = stored;
+      /** llmux did nothing: the stored secret is what it was before. */
+      const undone = () => {
+        remembered(state(), userId, target.baseUrl, stored);
+        persist();
+      };
+      remembered(state(), userId, target.baseUrl, { ...known, unanswered: true });
+      if (!persist()) {
+        remembered(state(), userId, target.baseUrl, stored);
+        return failed('the key file cannot be written');
       }
+      const rotated = await llmuxPost<{ key?: LlmuxIssuedKey }>(target, '/llmux/keys/rotate', { id: stored.id }).catch(
+        (err: unknown) => {
+          if (neverArrived(err)) undone();
+          throw err;
+        },
+      );
+      if (rotated.status !== 200) undone();
       if (rotated.status === 404) {
         // llmux rotates only non-revoked keys, so 404 means "revoked" or "gone".
         // A revocation is an admin's decision to cut this user off — it must hold,
@@ -760,7 +772,6 @@ export function createTenantKeys({ connection, file, logger }: TenantKeysOptions
         return failed(`POST /llmux/keys/rotate → ${rotated.status}`);
       }
       const email = profile?.email?.trim() || stored.email;
-      const { unanswered: _, ...known } = stored;
       const lease = remember(userId, {
         ...known,
         secret,

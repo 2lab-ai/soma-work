@@ -139,6 +139,14 @@ describe('advertisedLlmuxBaseUrl', () => {
     expect(await advertisedLlmuxBaseUrl('http://localhost:3456', env, NO_ROUTE)).toBe('http://llmux.example.test:3456');
   });
 
+  it('never hands out a login that stands in the address', async () => {
+    const env = { LLMUX_ADVERTISED_BASE_URL: 'https://bot:pass@llmux.example.com/base/?token=t#x' };
+    expect(await advertisedLlmuxBaseUrl('http://localhost:3456', env)).toBe('https://llmux.example.com/base');
+    expect(await advertisedLlmuxBaseUrl('https://bot:pass@llmux.example.com:8443/', {})).toBe(
+      'https://llmux.example.com:8443',
+    );
+  });
+
   it('returns unparseable input unchanged rather than throwing', async () => {
     expect(await advertisedLlmuxBaseUrl('not a url', {}, NO_ROUTE)).toBe('not a url');
   });

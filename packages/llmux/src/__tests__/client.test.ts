@@ -301,6 +301,11 @@ describe('llmux-client fetchMyPools (GET /llmux/me, the user key)', () => {
     expect(adminKeyMock).not.toHaveBeenCalled();
   });
 
+  it('a pool that is none is a malformed answer, not a shorter list', async () => {
+    fetchMock.mockResolvedValue(okResponse({ tenant: 't', order: [null] }));
+    await expect(fetchMyPools('http://localhost:3456', 'lmk-user')).rejects.toThrow(LlmuxClientError);
+  });
+
   it('a 200 without an order list is a malformed answer (LlmuxClientError)', async () => {
     fetchMock.mockImplementation(async () => okResponse({ key: { id: 'k-1', name: 'Z' } }));
     await expect(fetchMyPools('http://localhost:3456', 'lmk-user-1')).rejects.toBeInstanceOf(LlmuxClientError);

@@ -268,6 +268,14 @@ describe('the live llmux settings', () => {
       expect(settings.adminKey()).toBe('admin-from-llmux-config');
     });
 
+    it('falls back to the co-located llmux config key with the value the setup guide used to give, too', () => {
+      const llmuxConfig = path.join(dir, 'llmux.json');
+      fs.writeFileSync(llmuxConfig, JSON.stringify({ proxy: { api_key: 'admin-from-llmux-config' } }));
+      process.env.LLMUX_CONFIG = llmuxConfig;
+      settings.update({ apiKey: 'anything' });
+      expect(settings.adminKey()).toBe('admin-from-llmux-config');
+    });
+
     it('keeps the placeholder when no llmux config file yields a key', () => {
       process.env.LLMUX_CONFIG = path.join(dir, 'does-not-exist.json');
       expect(settings.adminKey()).toBe('llmux-local');
