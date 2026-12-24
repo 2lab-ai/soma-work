@@ -231,6 +231,48 @@ describe('llmux tenant keys — `key rotate` and stale-key detection', () => {
     await expect(lookup).resolves.toEqual({ secret: 'lmk-new9-secret', baseUrl: LOCAL });
   });
 
+  it('a rotation without an answer: the secret may be dead, so the next use rotates again — a restart in between too', async () => {
+    await seedIssuedKey();
+    fetchMock.mockRejectedValue(new DOMException('The operation timed out', 'TimeoutError'));
+    await expect(rotateTenantKey('U1')).resolves.toEqual({ ok: false, reason: 'failed' });
+
+    useTenantKeysFile(storePath);
+    fetchMock.mockReset();
+    fetchMock.mockResolvedValue(okResponse(rotatedDoc('k-1', 'lmk-new1-secret')));
+    await expect(ensureTenantKey('U1')).resolves.toEqual({ secret: 'lmk-new1-secret', baseUrl: LOCAL });
+    expect(urlsOf()).toEqual([ROTATE_URL]);
+    fetchMock.mockClear();
+    await expect(ensureTenantKey('U1')).resolves.toEqual({ secret: 'lmk-new1-secret', baseUrl: LOCAL });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('while such a key cannot be rotated the caller gets none (the shared key), not one that may be dead', async () => {
+    await seedIssuedKey();
+    fetchMock.mockRejectedValue(new DOMException('The operation timed out', 'TimeoutError'));
+    await rotateTenantKey('U1');
+    await expect(ensureTenantKey('U1')).resolves.toBeNull();
+  });
+
+  it('a rotation that never reached llmux leaves the key as good as it was', async () => {
+    await seedIssuedKey();
+    fetchMock.mockRejectedValue(Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } }));
+    await expect(rotateTenantKey('U1')).resolves.toEqual({ ok: false, reason: 'failed' });
+    await expect(ensureTenantKey('U1')).resolves.toEqual({ secret: 'lmk-old1-secret', baseUrl: LOCAL });
+  });
+
+  it('an admin key that carries a person’s id in its name is not taken for theirs', async () => {
+    fetchMock.mockImplementation(async (url: string) =>
+      url === KEYS_URL
+        ? okResponse({ keys: [{ id: 'k-admin', name: 'Zhuge (U1)', kind: 'admin', revoked_at_ms: null }] })
+        : okResponse(ISSUED),
+    );
+    await expect(ensureTenantKey('U1', { name: 'Zhuge' })).resolves.toEqual({
+      secret: 'lmk-old1-secret',
+      baseUrl: LOCAL,
+    });
+    expect(urlsOf()).toEqual([KEYS_URL, NEW_URL]);
+  });
+
   it('never throws: unreachable llmux → failed', async () => {
     await seedIssuedKey();
     fetchMock.mockRejectedValue(new Error('ECONNREFUSED'));

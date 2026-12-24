@@ -44,7 +44,15 @@ interface TenantKeyRecord {
   email?: string;
   issuedAtMs: number;
   rotatedAtMs?: number;
+  /** A rotation was sent and never answered: llmux may refuse this secret by now. The next use rotates again. */
+  unanswered?: true;
 }
+
+/** Whether a request that failed with `err` cannot have reached llmux. */
+const neverArrived = (err: unknown): boolean =>
+  ['ECONNREFUSED', 'ENOTFOUND', 'EHOSTUNREACH', 'ENETUNREACH'].includes(
+    String((err as { cause?: { code?: unknown } })?.cause?.code),
+  );
 
 /**
  * On-disk shape. Keyed `[slackUserId][normalizedBaseUrl]` — a user legitimately
@@ -250,6 +258,8 @@ async function findExistingKey(target: ControlPlaneTarget, userId: string): Prom
       entry &&
       typeof entry.name === 'string' &&
       isUsersKeyName(entry.name, userId) &&
+      // Its secret would go to the person's agents.
+      entry.kind !== 'admin' &&
       (entry.revoked_at_ms === null || entry.revoked_at_ms === undefined),
   );
   const id = nonEmptyString(match?.id);
@@ -660,7 +670,7 @@ export function createTenantKeys({ connection, file, logger }: TenantKeysOptions
     } catch {
       return null; // state() logged why
     }
-    if (existing?.secret) {
+    if (existing?.secret && !existing.unanswered) {
       if (_unsaved.size > 0) persist();
       return leaseOf(userId, existing);
     }
@@ -668,7 +678,10 @@ export function createTenantKeys({ connection, file, logger }: TenantKeysOptions
     const failedAt = _negativeCache.get(cacheKey);
     if (failedAt !== undefined && Date.now() - failedAt < NEGATIVE_CACHE_MS) return null;
 
-    const attempt = issue(userId, target, profile).finally(() => _inFlight.delete(cacheKey));
+    const held = existing;
+    const attempt = (held ? rotatedAgain(userId, held, target, profile) : issue(userId, target, profile)).finally(() =>
+      _inFlight.delete(cacheKey),
+    );
     _inFlight.set(cacheKey, attempt);
     return attempt;
   }
@@ -717,7 +730,16 @@ export function createTenantKeys({ connection, file, logger }: TenantKeysOptions
       const stored = state().tenants[userId]?.[target.baseUrl];
       if (!stored) return await issued();
       if (!persist()) return failed('the key file cannot be written');
-      const rotated = await llmuxPost<{ key?: LlmuxIssuedKey }>(target, '/llmux/keys/rotate', { id: stored.id });
+      let rotated: Awaited<ReturnType<typeof llmuxPost<{ key?: LlmuxIssuedKey }>>>;
+      try {
+        rotated = await llmuxPost<{ key?: LlmuxIssuedKey }>(target, '/llmux/keys/rotate', { id: stored.id });
+      } catch (err) {
+        if (!neverArrived(err)) {
+          remembered(state(), userId, target.baseUrl, { ...stored, unanswered: true });
+          persist();
+        }
+        throw err;
+      }
       if (rotated.status === 404) {
         // llmux rotates only non-revoked keys, so 404 means "revoked" or "gone".
         // A revocation is an admin's decision to cut this user off — it must hold,
@@ -738,8 +760,9 @@ export function createTenantKeys({ connection, file, logger }: TenantKeysOptions
         return failed(`POST /llmux/keys/rotate → ${rotated.status}`);
       }
       const email = profile?.email?.trim() || stored.email;
+      const { unanswered: _, ...known } = stored;
       const lease = remember(userId, {
-        ...stored,
+        ...known,
         secret,
         keyPrefix: nonEmptyString(rotated.body?.key?.key_prefix) ?? '',
         baseUrl: target.baseUrl,
@@ -750,6 +773,21 @@ export function createTenantKeys({ connection, file, logger }: TenantKeysOptions
     } catch (err) {
       return failed((err as Error).message);
     }
+  }
+
+  /**
+   * The key of a rotation that was never answered, rotated once more. One an admin revoked meanwhile stays what it is —
+   * refused — instead of turning into the shared key.
+   */
+  async function rotatedAgain(
+    userId: string,
+    held: TenantKeyRecord,
+    target: ControlPlaneTarget,
+    profile?: { name?: string; email?: string },
+  ): Promise<TenantKeyLease | null> {
+    const result = await rotateStored(userId, target, profile);
+    if (result.ok) return result.lease;
+    return result.reason === 'revoked' ? leaseOf(userId, held) : null;
   }
 
   /**
