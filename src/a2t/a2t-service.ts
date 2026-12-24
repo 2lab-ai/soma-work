@@ -72,7 +72,7 @@ export function initDictationA2tService(config: A2tConfig = {}): A2tService | nu
   if (dictation.enabled === false) return null;
   dictationInstance ??= new A2tService({
     ...config,
-    minMemoryMb: dictation.minMemoryMb ?? DICTATION_MIN_MEMORY_MB,
+    minMemoryMb: dictation.minMemoryMb ?? MIN_MEMORY_MB,
   });
   return dictationInstance;
 }
@@ -98,8 +98,8 @@ const REQUEST_TIMEOUT_MS = 5 * 60 * 1000;
 const INIT_TIMEOUT_MS = 10 * 60 * 1000;
 /** One live-dictation window (a few seconds of audio) — a worker this slow is stuck. */
 const PCM_TIMEOUT_MS = 20 * 1000;
-/** Free memory the live-dictation worker needs to start (Whisper turbo: ~2 GB). */
-const DICTATION_MIN_MEMORY_MB = 4000;
+/** Free memory a worker needs to start: Whisper turbo takes ~2 GB, for as long as it is used. */
+const MIN_MEMORY_MB = 4000;
 const IDLE_UNLOAD_MS = 5 * 60 * 1000;
 /** After a failed start: long enough that one dictation's windows do not each try again. */
 const RETRY_MS = 30 * 1000;
@@ -125,7 +125,7 @@ export class A2tService {
       model: config.model ?? 'large-v3-turbo',
       device: config.device ?? 'auto',
       computeType: config.computeType ?? 'auto',
-      minMemoryMb: config.minMemoryMb ?? 16000,
+      minMemoryMb: config.minMemoryMb ?? MIN_MEMORY_MB,
       pythonPath: config.pythonPath ?? 'python3',
       backend: config.backend ?? 'auto',
       idleUnloadMs: config.idleUnloadMs ?? IDLE_UNLOAD_MS,
@@ -313,10 +313,7 @@ export class A2tService {
     });
   }
 
-  // Memory pre-check: require enough available memory before loading the model.
-  // Whisper large-v3-turbo needs ~2GB; set threshold high (default 16GB)
-  // so A2T only starts on machines with plenty of headroom.
-  // e.g. Mac Mini 16GB → ~8GB available < 16GB → A2T won't start (prevents OOM).
+  /** Loading the model on a machine that has no room for it would push everything else out of memory. */
   private memoryShortage(): string {
     const availableMb = this.availableMb();
     if (availableMb >= this.config.minMemoryMb) return '';

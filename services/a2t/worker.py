@@ -167,7 +167,7 @@ def main() -> None:
     model_name = os.environ.get("A2T_MODEL", "large-v3-turbo")
     device = os.environ.get("A2T_DEVICE", "auto")
     compute_type = os.environ.get("A2T_COMPUTE_TYPE", "auto")
-    min_memory_mb = int(os.environ.get("A2T_MIN_MEMORY_MB", "16000"))
+    min_memory_mb = int(os.environ.get("A2T_MIN_MEMORY_MB", "4000"))
 
     # ── Memory check ──
     has_memory, available_mb = check_memory(min_memory_mb)

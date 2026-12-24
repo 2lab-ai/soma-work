@@ -17,7 +17,7 @@ describe('A2tService — status and config', () => {
     expect(cfg.model).toBe('large-v3-turbo');
     expect(cfg.device).toBe('auto');
     expect(cfg.computeType).toBe('auto');
-    expect(cfg.minMemoryMb).toBe(16000);
+    expect(cfg.minMemoryMb).toBe(4000);
     expect(cfg.pythonPath).toBe('python3');
     expect(cfg.enabled).toBe(true);
     expect(cfg.idleUnloadMs).toBe(300_000);

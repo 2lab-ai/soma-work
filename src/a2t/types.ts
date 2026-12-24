@@ -13,7 +13,7 @@ export interface A2tConfig {
   device?: string;
   /** CTranslate2 compute type: 'auto' | 'int8' | 'float16' | 'float32'. Default: 'auto' */
   computeType?: string;
-  /** Minimum FREE memory in MB required to load the model (checked at each load). Default: 16000 (16GB) */
+  /** Minimum FREE memory in MB required to load the model (checked at each load). Default: 4000 */
   minMemoryMb?: number;
   /** Path to Python 3 executable. Default: 'python3' */
   pythonPath?: string;
