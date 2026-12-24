@@ -71,14 +71,14 @@ export class GitHubApiClient {
           Accept: 'application/vnd.github.v3+json',
           'User-Agent': 'Claude-Code-Slack-Bot/1.0.0',
         },
+        signal: AbortSignal.timeout(15_000),
       });
 
       if (!response.ok) {
         // `statusText` is empty over HTTP/2; GitHub's reason is in the body.
-        const reason = ((await response.json().catch(() => null)) as { message?: unknown } | null)?.message;
-        throw new Error(
-          `GitHub API error: ${response.status} ${typeof reason === 'string' ? reason : response.statusText}`,
-        );
+        const body = (await response.json().catch(() => null)) as { message?: unknown } | null;
+        const reason = typeof body?.message === 'string' ? body.message : response.statusText;
+        throw new Error(`GitHub API error: ${response.status} ${reason}`.trimEnd());
       }
 
       const tokenData = (await response.json()) as { token: string; expires_at: string };
