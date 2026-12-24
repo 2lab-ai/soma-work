@@ -2,15 +2,16 @@
 import { createLlmuxSettings } from '../settings';
 import { createTenantKeys } from '../tenant-keys';
 
-const silent = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
+/** Silent; a test that needs to see a line spies on it. */
+export const log = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
 
 export const DEFAULTS = { baseUrl: 'http://localhost:3456', apiKey: 'llmux-local' };
 
 let _settingsFile = '';
 let _keysFile = '';
 
-export const settings = createLlmuxSettings({ file: () => _settingsFile, defaults: () => DEFAULTS, logger: silent });
-const { reset, ...tenantKeys } = createTenantKeys({ connection: settings, file: () => _keysFile, logger: silent });
+export const settings = createLlmuxSettings({ file: () => _settingsFile, defaults: () => DEFAULTS, logger: log });
+const { reset, ...tenantKeys } = createTenantKeys({ connection: settings, file: () => _keysFile, logger: log });
 
 export const {
   checkTenantKey,

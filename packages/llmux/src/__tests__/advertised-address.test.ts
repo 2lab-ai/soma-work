@@ -43,7 +43,7 @@ describe('primaryLanIpv4', () => {
     expect(primaryLanIpv4(fakeInterfaces({ lo0: ['127.0.0.1'], utun3: ['100.100.7.7'] }))).toBeNull();
   });
 
-  it('is deterministic across interface enumeration order (sorted names + addresses)', () => {
+  it('is deterministic across interface enumeration order (sorted addresses)', () => {
     const a = fakeInterfaces({ en0: ['192.168.77.10'], en5: ['10.9.8.7'] });
     const b = fakeInterfaces({ en5: ['10.9.8.7'], en0: ['192.168.77.10'] });
     expect(primaryLanIpv4(a)).toBe(primaryLanIpv4(b));
@@ -106,6 +106,34 @@ describe('advertisedLlmuxBaseUrl', () => {
     expect(await advertisedLlmuxBaseUrl('http://llmux-box:3456/', {}, NO_ROUTE)).toBe('http://llmux-box:3456');
   });
 
+  // Names a container engine gives its containers for the machine they run on: nobody else can resolve them, and the
+  // container cannot tell that machine's own address.
+  it.each([
+    'http://host.docker.internal:3456',
+    'http://HOST.docker.internal.:3456',
+    'http://gateway.docker.internal:3456',
+    'http://docker.for.mac.host.internal:3456',
+    'http://host.containers.internal:3456',
+    'http://host.lima.internal:3456',
+    'http://host.orb.internal:3456',
+  ])('never hands out %s: null, or the address the operator set', async (baseUrl) => {
+    const probes = { routeProbe: async () => '172.17.0.2', interfaces: TYPICAL };
+    expect(await advertisedLlmuxBaseUrl(baseUrl, {}, probes)).toBeNull();
+    const env = { LLMUX_ADVERTISED_BASE_URL: 'http://192.168.77.10:3456' };
+    expect(await advertisedLlmuxBaseUrl(baseUrl, env, probes)).toBe('http://192.168.77.10:3456');
+  });
+
+  it("passes a company's own .internal name through", async () => {
+    expect(await advertisedLlmuxBaseUrl('http://llmux.corp.internal:3456', {}, NO_ROUTE)).toBe(
+      'http://llmux.corp.internal:3456',
+    );
+  });
+
+  it('a name that only starts like loopback is another machine', async () => {
+    const probe = { routeProbe: async () => '10.9.8.7' };
+    expect(await advertisedLlmuxBaseUrl('http://127.example.com:3456', {}, probe)).toBe('http://127.example.com:3456');
+  });
+
   it('prefers the LLMUX_ADVERTISED_BASE_URL override, normalized', async () => {
     const env = { LLMUX_ADVERTISED_BASE_URL: 'http://llmux.example.test:3456/' };
     expect(await advertisedLlmuxBaseUrl('http://localhost:3456', env, NO_ROUTE)).toBe('http://llmux.example.test:3456');
@@ -115,8 +143,10 @@ describe('advertisedLlmuxBaseUrl', () => {
     expect(await advertisedLlmuxBaseUrl('not a url', {}, NO_ROUTE)).toBe('not a url');
   });
 
-  it('recognizes loopback aliases (trailing-dot FQDN, IPv4-mapped IPv6)', async () => {
+  it('recognizes loopback aliases (trailing-dot FQDN, IPv4-mapped IPv6) and the listen-everywhere addresses', async () => {
     const probe = { routeProbe: async () => '10.9.8.7' };
+    expect(await advertisedLlmuxBaseUrl('http://0.0.0.0:3456', {}, probe)).toBe('http://10.9.8.7:3456');
+    expect(await advertisedLlmuxBaseUrl('http://[::]:3456', {}, probe)).toBe('http://10.9.8.7:3456');
     expect(await advertisedLlmuxBaseUrl('http://localhost.:3456', {}, probe)).toBe('http://10.9.8.7:3456');
     expect(await advertisedLlmuxBaseUrl('http://[::ffff:127.0.0.1]:3456', {}, probe)).toBe('http://10.9.8.7:3456');
   });

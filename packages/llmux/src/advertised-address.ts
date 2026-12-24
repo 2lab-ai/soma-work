@@ -1,23 +1,21 @@
 import { createSocket } from 'node:dgram';
 import * as os from 'node:os';
+import { isLoopbackHost } from './loopback';
 
 /**
  * The llmux address to give a person for their own machine ({@link advertisedLlmuxBaseUrl}). The only I/O is
  * {@link defaultRouteIpv4}'s local routing-table lookup: nothing is sent, and no key is seen.
  */
 
-/** Loopback hosts that are only reachable from the bot machine itself. */
-function isLoopbackHost(host: string): boolean {
-  // Strip brackets (IPv6 URL form), a trailing FQDN dot (`localhost.`), and
-  // the IPv4-mapped IPv6 prefix. WHATWG URL normalizes `[::ffff:127.0.0.1]`
-  // to hex (`[::ffff:7f00:1]`), so match the 127.0.0.0/8 block in both forms.
-  const h = host
-    .replace(/^\[|\]$/g, '')
-    .replace(/\.$/, '')
-    .toLowerCase()
-    .replace(/^::ffff:/, '');
-  return h === 'localhost' || h === '::1' || h === '0.0.0.0' || h.startsWith('127.') || /^7f[0-9a-f]{2}:/.test(h);
-}
+/** The listen-everywhere addresses: as a destination they mean this machine, like loopback. */
+const UNSPECIFIED_HOSTS: ReadonlySet<string> = new Set(['0.0.0.0', '[::]']);
+
+/**
+ * The names container engines give a container for the machine it runs on (Docker, Podman, Lima, OrbStack, …). Only
+ * containers resolve them. Not every `.internal` name: companies use that ending for their own hosts.
+ */
+const CONTAINER_HOST_RE =
+  /(^|\.)docker\.internal\.?$|^docker\.for\.|^host\.(containers|lima|orb|rancher-desktop|minikube|k3d)\.internal\.?$/i;
 
 const LINK_LOCAL_RE = /^169\.254\./;
 /** Carrier-grade NAT 100.64.0.0/10 — what Tailscale assigns. */
@@ -78,8 +76,8 @@ export function defaultRouteIpv4(): Promise<string | null> {
 
 /**
  * Deterministic interface-enumeration fallback: every advertisable IPv4,
- * RFC1918 preferred over the rest, ties broken by sorted interface name and
- * sorted address — same interface set in any enumeration order yields the
+ * RFC1918 preferred over the rest, ties broken by sorted address — same
+ * interface set in any enumeration order yields the
  * same answer. This is a POLICY fallback, not a routing decision; when a host
  * has several private NICs (VM bridges, secondary LANs) the route-aware
  * {@link defaultRouteIpv4} is authoritative and operators with exotic
@@ -90,7 +88,7 @@ export function primaryLanIpv4(
 ): string | null {
   const rfc1918: string[] = [];
   const other: string[] = [];
-  for (const name of Object.keys(interfaces).sort()) {
+  for (const name of Object.keys(interfaces)) {
     for (const info of interfaces[name] ?? []) {
       if (info.family !== 'IPv4' || info.internal) continue;
       if (!isAdvertisableIpv4(info.address)) continue;
@@ -117,8 +115,10 @@ export interface AdvertiseProbes {
  * terminal. Resolution order:
  *   1. `LLMUX_ADVERTISED_BASE_URL` env — operator override per deployment,
  *      normalized (trailing slashes stripped).
- *   2. Non-loopback `baseUrl` — already externally meaningful; passed through.
- *   3. Loopback `baseUrl` — host swapped for the default-route IPv4
+ *   2. A name only the bot's container knows ({@link CONTAINER_HOST_RE}) — `null`: a container cannot tell the
+ *      address of the machine it runs on, so the operator has to set (1).
+ *   3. Non-loopback `baseUrl` — already externally meaningful; passed through.
+ *   4. Loopback `baseUrl` — host swapped for the default-route IPv4
  *      ({@link defaultRouteIpv4}), else the deterministic enumeration pick
  *      ({@link primaryLanIpv4}). Hostnames are NEVER substituted: tailnet/mDNS
  *      host names only resolve for tailscale/mDNS-capable clients, and sending
@@ -136,7 +136,9 @@ export async function advertisedLlmuxBaseUrl(
   if (override) return override.replace(/\/+$/, '');
   try {
     const url = new URL(baseUrl);
-    if (!isLoopbackHost(url.hostname)) return url.toString().replace(/\/+$/, '');
+    if (CONTAINER_HOST_RE.test(url.hostname)) return null;
+    if (!isLoopbackHost(url.hostname) && !UNSPECIFIED_HOSTS.has(url.hostname))
+      return url.toString().replace(/\/+$/, '');
     const ip = (await (probes?.routeProbe ?? defaultRouteIpv4)()) ?? primaryLanIpv4(probes?.interfaces);
     if (!ip) return null;
     url.hostname = ip;

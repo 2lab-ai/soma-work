@@ -22,13 +22,13 @@ current file set on every run.
 | `src/` | 674 | 5 | 669 |
 | `somalib/` | 33 | 0 | 33 |
 | `packages/test-utils/` | 5 | 0 | 5 |
-| `packages/llmux/` | 7 | 0 | 7 |
+| `packages/llmux/` | 8 | 0 | 8 |
 | `packages/remote-node/` | 25 | 0 | 25 |
 | `packages/soma-agent/` | 37 | 0 | 37 |
 | `packages/mcp-servers/` | 24 | 0 | 24 |
 | `scripts/` | 42 | 0 | 42 |
 | other | 1 | 0 | 1 |
-| **total** | **1032** | **6** | **1026** |
+| **total** | **1033** | **6** | **1027** |
 
 ## Files
 
@@ -64,6 +64,7 @@ current file set on every run.
 | `packages/llmux/src/client.ts` | `packages/llmux/` | T1 |
 | `packages/llmux/src/index.ts` | `packages/llmux/` | T1 |
 | `packages/llmux/src/logger.ts` | `packages/llmux/` | T1 |
+| `packages/llmux/src/loopback.ts` | `packages/llmux/` | T1 |
 | `packages/llmux/src/settings.ts` | `packages/llmux/` | T1 |
 | `packages/llmux/src/tenant-keys.ts` | `packages/llmux/` | T1 |
 | `packages/llmux/src/tiers.ts` | `packages/llmux/` | T1 |

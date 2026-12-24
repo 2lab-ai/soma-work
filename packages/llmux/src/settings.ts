@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { LlmuxLogger } from './logger';
+import { isLoopbackHost } from './loopback';
 
 /** The client key that means "none set": llmux ignores a client key on loopback. */
 export const LLMUX_PLACEHOLDER_API_KEY = 'llmux-local';
@@ -58,7 +59,7 @@ export interface LlmuxSettingsStoreOptions {
 const LLMUX_CONFIG_KEY_TTL_MS = 60_000;
 
 /**
- * Candidate paths of llmux's OWN config file, in llmux's resolution order
+ * llmux's OWN config file, resolved as llmux does
  * (llmux `src/config/mod.rs`): `$LLMUX_CONFIG`, else
  * `$XDG_CONFIG_HOME/llmux.json`, else `~/.config/llmux.json`.
  *
@@ -67,13 +68,11 @@ const LLMUX_CONFIG_KEY_TTL_MS = 60_000;
  * llmux's variables, not ours — re-declaring them under a `SOMA_` name would
  * create a second source of truth for someone else's config path.
  */
-function llmuxConfigCandidates(): string[] {
+function llmuxConfigFile(): string {
   const explicit = process.env.LLMUX_CONFIG?.trim();
+  if (explicit) return explicit;
   const xdg = process.env.XDG_CONFIG_HOME?.trim();
-  return [
-    ...(explicit ? [explicit] : []),
-    path.join(xdg && xdg !== '' ? xdg : path.join(os.homedir(), '.config'), 'llmux.json'),
-  ];
+  return path.join(xdg || path.join(os.homedir(), '.config'), 'llmux.json');
 }
 
 /**
@@ -82,9 +81,7 @@ function llmuxConfigCandidates(): string[] {
  */
 function isLoopbackBaseUrl(baseUrl: string): boolean {
   try {
-    // Node keeps IPv6 literals bracketed in `hostname` ("[::1]").
-    const host = new URL(baseUrl).hostname.replace(/^\[|\]$/g, '').toLowerCase();
-    return host === 'localhost' || host === '::1' || host === '127.0.0.1' || host.startsWith('127.');
+    return isLoopbackHost(new URL(baseUrl).hostname);
   } catch {
     return false;
   }
@@ -95,7 +92,7 @@ export function createLlmuxSettings({ file, defaults, logger }: LlmuxSettingsSto
   let _file: string | null = null;
   /**
    * Cached result of the llmux-config file read used by `adminKey`.
-   * `key` is `null` when no candidate file yielded a usable `proxy.api_key`.
+   * `key` is `null` when the file yielded no usable `proxy.api_key`.
    * Short TTL so an operator who starts/edits llmux does not need a restart,
    * while a per-call key lookup stays free of syscalls.
    */
@@ -153,21 +150,19 @@ export function createLlmuxSettings({ file, defaults, logger }: LlmuxSettingsSto
     return { ...state() };
   }
 
-  /** First candidate file with a non-empty `.proxy.api_key`, else null. Never throws. */
+  /** The `.proxy.api_key` of llmux's own config, null when it has none. Never throws. */
   function readLlmuxConfigApiKey(): string | null {
-    for (const candidate of llmuxConfigCandidates()) {
-      try {
-        const parsed = JSON.parse(fs.readFileSync(candidate, 'utf-8')) as { proxy?: { api_key?: unknown } };
-        const key = parsed?.proxy?.api_key;
-        if (typeof key === 'string' && key.trim() !== '') return key.trim();
-      } catch (err) {
-        const code = (err as NodeJS.ErrnoException).code;
-        if (code !== 'ENOENT') {
-          logger.warn(`llmux config ${candidate} unreadable (${(err as Error).message}); no admin key from it`);
-        }
+    const file = llmuxConfigFile();
+    try {
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf-8')) as { proxy?: { api_key?: unknown } };
+      const key = parsed?.proxy?.api_key;
+      return typeof key === 'string' && key.trim() !== '' ? key.trim() : null;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+        logger.warn(`llmux config ${file} unreadable (${(err as Error).message}); no admin key from it`);
       }
+      return null;
     }
-    return null;
   }
 
   /**
