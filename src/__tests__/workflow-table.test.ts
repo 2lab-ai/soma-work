@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { WorkflowType } from '../types';
-import { classifyWorkflow, extractSessionLinks } from '../workflow-table';
+import { classifyWorkflow, extractSessionLinks, parseDeployDirective } from '../workflow-table';
 
 const ISSUE = 'https://acme.atlassian.net/browse/ABC-789';
 const BOARD = 'https://acme.atlassian.net/jira/software/projects/ABC/boards/123';
@@ -90,6 +90,72 @@ describe('classifyWorkflow — which workflow a first message starts', () => {
   });
 
   it.each<[string, WorkflowType]>([
+    // Said about work that is done, asked as a question, or pasted as a title: nobody asked for a push or a draft PR.
+    [`${PR} 수정해서 올렸습니다 리뷰 부탁드려요`, 'pr-review'],
+    [`${PR} 피드백 반영해서 수정하고 푸시했어요. 다시 리뷰해줘`, 'pr-review'],
+    [`컨플릭트 해결하고 올렸습니다 ${PR} 리뷰 부탁`, 'pr-review'],
+    [`${PR} 수정했습니다 리뷰 부탁`, 'pr-review'],
+    [`${PR} 고칠 부분 있는지 봐줘`, 'pr-review'],
+    [`${PR} 고쳐야 할 부분 알려줘`, 'pr-review'],
+    [`${PR} 고쳐줘야 할까?`, 'pr-review'],
+    [`${PR} "수정해줘"라고 했는데 됐는지 확인해줘`, 'pr-review'],
+    [`Fix login timeout ${PR}`, 'pr-review'],
+    [`${PR} 리뷰해줘\nfix(auth): token refresh`, 'pr-review'],
+    [`${PR}\nfix: token refresh`, 'pr-review'],
+    [`does this fix ${ISSUE}?`, 'jira-brainstorming'],
+    [`${ISSUE} 누가 작업하고 있어?`, 'jira-brainstorming'],
+    [`${ISSUE} 이거 어떻게 구현해야 할지 검토해줘`, 'jira-brainstorming'],
+    [`${ISSUE} 어떻게 처리해야 할까?`, 'jira-brainstorming'],
+    [`${ISSUE} 지금 작업해도 되는지 봐줘`, 'jira-brainstorming'],
+    [`${ISSUE} 개발 시작 전에 분석만 해줘`, 'jira-brainstorming'],
+    [`어제 한 작업 ${ISSUE} 봐줘`, 'jira-brainstorming'],
+  ])('starts no push and no pull request nobody asked for: %s → %s', (text, workflow) => {
+    expect(classifyWorkflow(text)).toBe(workflow);
+  });
+
+  it.each<[string, WorkflowType]>([
+    [`fix ${PR}\n픽스 후, 검증해주고 문제 없으면 머지 ㄱ`, 'pr-fix-and-update'],
+    [`can you fix ${PR}`, 'pr-fix-and-update'],
+    [`${PR} fix this, it blocks us`, 'pr-fix-and-update'],
+    [`${PR} 리뷰 내용 좀 고쳐 주세요.`, 'pr-fix-and-update'],
+    [`${PR}\n코멘트 달린 것 수정 부탁드립니다`, 'pr-fix-and-update'],
+    [`이거 해결해줘 <${PR}|PR>`, 'pr-fix-and-update'],
+    [`${ISSUE} 진행 ㄱㄱ`, 'jira-create-pr'],
+    [`${ISSUE}\n작업 시작하자`, 'jira-create-pr'],
+  ])('starts the work that was asked for: %s → %s', (text, workflow) => {
+    expect(classifyWorkflow(text)).toBe(workflow);
+  });
+
+  it.each<[string, WorkflowType]>([
+    // The skill is what the person asked for, whatever the message links.
+    [`${GH_ISSUE} $z ㄱ`, 'default'],
+    [`${PR}\n$using-epic-tasks로 문서 업데이트`, 'default'],
+    [`fix ${ISSUE} $user:fix`, 'default'],
+    ['projalpha develop -> stage $user:notify', 'deploy'],
+    // A shell variable is no skill.
+    [`${PR} $HOME 경로 확인해줘`, 'pr-review'],
+  ])('a named skill goes before the links: %s → %s', (text, workflow) => {
+    expect(classifyWorkflow(text)).toBe(workflow);
+  });
+
+  it.each<[string, WorkflowType]>([
+    ['owner/projalpha develop -> dev2', 'deploy'],
+    ['deploy owner/a,owner/b main -> prod', 'deploy'],
+    ['<@U0BOT> owner/projalpha develop -&gt; dev2', 'deploy'],
+    ['배포 projalpha develop -> dev2', 'deploy'],
+    ['projalpha develop → dev2', 'deploy'],
+    ['안녕하세요\ndeploy projalpha develop -> dev2', 'deploy'],
+    ['deploy develop -> stage', 'deploy'],
+    ['main -&gt; deploy/dev 배포하고 확인해줘', 'deploy'],
+    // An arrow alone is not a deploy.
+    ['src/utils.ts foo -> bar 로 바꿔줘', 'default'],
+    ['a -> b 로 이름 바꿔줘', 'default'],
+    ['로그를 봐줘\nstate idle -> busy', 'default'],
+  ])('the deploy forms its workflow lists: %s → %s', (text, workflow) => {
+    expect(classifyWorkflow(text)).toBe(workflow);
+  });
+
+  it.each<[string, WorkflowType]>([
     [`<@U0BOT> fix <${ISSUE}|ABC-789>`, 'jira-create-pr'],
     [`<@U0BOT> <@U1> z ${PR}`, 'default'],
     [`Z ${PR}`, 'default'],
@@ -121,5 +187,15 @@ describe('extractSessionLinks', () => {
 
   it('finds nothing in plain words', () => {
     expect(extractSessionLinks('no links here')).toEqual({});
+  });
+});
+
+describe('parseDeployDirective', () => {
+  it('reads owners, the Korean word and the arrow sign', () => {
+    const directive = { repos: ['owner/a', 'b'], source: 'develop', target: 'dev2' };
+    expect(parseDeployDirective('owner/a, b develop -> dev2')).toEqual(directive);
+    expect(parseDeployDirective('부탁해요\n배포 owner/a,b: develop → dev2')).toEqual(directive);
+    // The word with no repo names none.
+    expect(parseDeployDirective('배포 develop -> stage')).toBeUndefined();
   });
 });

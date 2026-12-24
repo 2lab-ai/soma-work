@@ -450,6 +450,23 @@ describe('turn latency', () => {
       expect(queries[0].prompt).toContain('a.txt');
       expect(perThread(calls)[threadTs]).toEqual(['post(📎 Processing 1 file(s):)', 'stream']);
     });
+
+    it('files that cannot be read leave no mark of work on the message', async () => {
+      const threadTs = await existingSession();
+      (handler as any).inputProcessor.processFiles = async () => {
+        await sleep(1_000);
+        throw new Error('disk full');
+      };
+      const event = { ...message('read this', threadTs), files: [{ name: 'a.txt' }] };
+      const failed = handler.handleMessage(event as any, say).then(
+        () => undefined,
+        (error: Error) => error.message,
+      );
+      await settle(10_000);
+      expect(await failed).toBe('disk full');
+      expect(queries).toHaveLength(0);
+      expect(reactions(calls, event.ts).filter((r) => r.includes('brain'))).toEqual(['add(brain)', 'remove(brain)']);
+    });
   });
 
   describe('a Slack that refuses or never answers', () => {

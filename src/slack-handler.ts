@@ -3690,6 +3690,7 @@ export class SlackHandler {
       } catch (error) {
         this.requestCoordinator.removeController(sessionResult.sessionKey, sessionResult.abortController);
         this.releaseStoppedPreparation(sessionResult.sessionKey, sessionResult.session as ConversationSession);
+        this.mark(channel, ts, { off: 'brain' });
         throw error;
       }
 
