@@ -69,7 +69,7 @@ export class TurnRunner {
     } catch {
       // fire-and-forget
     }
-    await this.safeSetStatus({ agentPhase: '생각 중', waitingForChoice: false });
+    this.showStatus({ agentPhase: '생각 중', waitingForChoice: false });
   }
 
   /** 턴 정상 종료 — deriveStatus() → finalizeOnEndTurn() */
@@ -78,11 +78,9 @@ export class TurnRunner {
     // Phase 3c에서 TurnRunnerSurface API를 확장하여 finalPhase를 전달할 예정
     const _finalPhase = deriveStatus(result.endTurn, result.hasPendingChoice);
 
-    try {
-      await this.surface?.finalizeOnEndTurn(this.session, this.sessionKey, result.endTurn, result.hasPendingChoice);
-    } catch {
-      // fire-and-forget
-    }
+    this.show(() =>
+      this.surface?.finalizeOnEndTurn(this.session, this.sessionKey, result.endTurn, result.hasPendingChoice),
+    );
     // Forward assistant messages to the optional post-turn hook.
     // Wrapped in its own try/catch so a goal-detector failure
     // can never destabilize the turn pipeline.
@@ -95,18 +93,22 @@ export class TurnRunner {
 
   /** 턴 실패 — '오류' 상태로 전환 */
   async fail(_error: Error): Promise<void> {
-    await this.safeSetStatus({ agentPhase: '오류', waitingForChoice: false });
+    this.showStatus({ agentPhase: '오류', waitingForChoice: false });
   }
 
-  private async safeSetStatus(patch: {
-    agentPhase?: string;
-    activeTool?: string;
-    waitingForChoice?: boolean;
-  }): Promise<void> {
+  private showStatus(patch: { agentPhase?: string; activeTool?: string; waitingForChoice?: boolean }): void {
+    this.show(() => this.surface?.setStatus(this.session, this.sessionKey, patch));
+  }
+
+  /**
+   * The surface writes the session's state at the call; its drawing goes on by itself. The turn neither waits for it
+   * nor fails with it.
+   */
+  private show(start: () => Promise<void> | undefined): void {
     try {
-      await this.surface?.setStatus(this.session, this.sessionKey, patch);
+      start()?.catch(() => undefined);
     } catch {
-      // fire-and-forget — ThreadSurface 에러가 턴 실행을 방해하지 않음
+      // ThreadSurface 에러가 턴 실행을 방해하지 않음
     }
   }
 }

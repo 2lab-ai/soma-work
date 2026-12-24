@@ -206,6 +206,11 @@ export interface ToolEventContext {
    * key a new session in the thread reuses. Absent = never terminated.
    */
   isSessionTerminated?: () => boolean;
+  /**
+   * Takes the drawing of a result instead of making the stream wait for Slack (`StreamContext.unwaited`): it has its
+   * place in the thread when it is handed over. Absent → each one is waited for.
+   */
+  unwaited?: (what: string, shown: Promise<unknown>) => void;
 }
 
 /**
@@ -213,9 +218,10 @@ export interface ToolEventContext {
  */
 export type SayFunction = (message: { text: string; thread_ts: string }) => Promise<{ ts?: string }>;
 
-/** Callback used to absorb formatted tool results into the current stream.
- * A false result uses `context.say` so tool output is never silently dropped. */
-export type ToolResultSink = (turnId: string, markdown: string) => Promise<boolean>;
+/** Callback used to absorb formatted tool results into the current stream. When the stream takes none, a sink that
+ * keeps the thread's order shows `otherwise` in the result's place; a false result makes the processor do it, so tool
+ * output is never silently dropped. */
+export type ToolResultSink = (turnId: string, markdown: string, otherwise: () => Promise<unknown>) => Promise<boolean>;
 
 /**
  * Tool use event from stream
@@ -313,6 +319,13 @@ export class ToolEventProcessor {
     this.toolResultSink = sink;
   }
 
+  /** Something only shown: its failure is logged, and nothing here waits for it. */
+  private unwaited(what: string, shown: Promise<unknown> | undefined): void {
+    void Promise.resolve(shown).catch((error: unknown) =>
+      this.logger.warn('Display step failed', { what, error: (error as Error)?.message ?? String(error) }),
+    );
+  }
+
   /**
    * Handle tool use events from assistant message
    * - Track tool use IDs
@@ -331,7 +344,7 @@ export class ToolEventProcessor {
 
       // Start MCP call tracking for MCP tools
       if (toolUse.name.startsWith('mcp__')) {
-        await this.startMcpTracking(toolUse, context);
+        this.startMcpTracking(toolUse, context);
       }
 
       // Start subagent tracking for Task tools
@@ -352,7 +365,7 @@ export class ToolEventProcessor {
   /**
    * Start MCP call tracking and status display
    */
-  private async startMcpTracking(toolUse: ToolUseEvent, context: ToolEventContext): Promise<void> {
+  private startMcpTracking(toolUse: ToolUseEvent, context: ToolEventContext): void {
     const nameParts = toolUse.name.split('__');
     const serverName = nameParts[1] || 'unknown';
     const actualToolName = nameParts.slice(2).join('__') || toolUse.name;
@@ -364,7 +377,7 @@ export class ToolEventProcessor {
 
     // Set hourglass reaction for MCP pending
     if (this.reactionManager && context.sessionKey) {
-      await this.reactionManager.setMcpPending(context.sessionKey, callId);
+      this.unwaited('MCP pending reaction', this.reactionManager.setMcpPending(context.sessionKey, callId));
     }
 
     const config = {
@@ -538,15 +551,18 @@ export class ToolEventProcessor {
 
       // Issue #816 — propagate isError so the tracker entry flips to
       // `failed` instead of `completed` when the SDK reports a failure.
-      const duration = await this.endMcpTracking(toolResult.toolUseId, context.sessionKey, toolResult.isError === true);
+      const duration = this.endMcpTracking(toolResult.toolUseId, context.sessionKey, toolResult.isError === true);
 
       if (this.mcpHealthMonitor && toolResult.toolName?.startsWith('mcp__')) {
-        await this.mcpHealthMonitor.recordResult({
-          toolName: toolResult.toolName,
-          isError: toolResult.isError,
-          channel: context.channel,
-          threadTs: context.threadTs,
-        });
+        this.unwaited(
+          'MCP health',
+          this.mcpHealthMonitor.recordResult({
+            toolName: toolResult.toolName,
+            isError: toolResult.isError,
+            channel: context.channel,
+            threadTs: context.threadTs,
+          }),
+        );
       }
 
       this.logger.debug('Processing tool result', {
@@ -558,7 +574,9 @@ export class ToolEventProcessor {
       });
 
       // Format and send result
-      await this.sendToolResult(toolResult, duration, context);
+      const shown = this.sendToolResult(toolResult, duration, context);
+      if (context.unwaited) context.unwaited('tool result', shown);
+      else await shown;
     }
   }
 
@@ -568,7 +586,7 @@ export class ToolEventProcessor {
    * #816). Cleanup sweeps in {@link cleanup} call `completeCall` directly
    * without isError — turn-end has no SDK signal to read.
    */
-  private async endMcpTracking(toolUseId: string, sessionKey?: string, isError = false): Promise<number | null> {
+  private endMcpTracking(toolUseId: string, sessionKey?: string, isError = false): number | null {
     const callId = this.toolTracker.getMcpCallId(toolUseId);
     if (!callId) return null;
 
@@ -581,7 +599,7 @@ export class ToolEventProcessor {
     // MCP-specific cleanup (reactions)
     if (!this.subagentCallIds.has(callId)) {
       if (this.reactionManager && sessionKey) {
-        await this.reactionManager.clearMcpPending(sessionKey, callId);
+        this.unwaited('MCP done reaction', this.reactionManager.clearMcpPending(sessionKey, callId));
       }
     } else {
       this.subagentCallIds.delete(callId);
@@ -692,8 +710,9 @@ export class ToolEventProcessor {
 
     // Prefer the current stream when available; a rejected write falls through
     // to a visible text message.
+    const post = () => context.say({ text: formatted, thread_ts: context.threadTs });
     if (this.toolResultSink && context.turnId) {
-      const absorbed = await this.toolResultSink(context.turnId, formatted);
+      const absorbed = await this.toolResultSink(context.turnId, formatted, post);
       if (absorbed) return;
       // Fallthrough: sink refused (no open stream, closing, Slack error).
       // Prefer a legacy bubble over a silent drop.
@@ -703,10 +722,7 @@ export class ToolEventProcessor {
       });
     }
 
-    await context.say({
-      text: formatted,
-      thread_ts: context.threadTs,
-    });
+    await post();
   }
 
   /**
@@ -727,7 +743,7 @@ export class ToolEventProcessor {
    *
    * Drain order:
    *   1. Background Bash counters (#688) — release before display close.
-   *   2. Background Task entries (#794) — endMcpTracking each (parallel)
+   *   2. Background Task entries (#794) — endMcpTracking each
    *      so display entries flip to `completed` before flushSession.
    *   3. Outstanding callId sweep (turn-scoped or global).
    *   4. `flushSession(sessionKey)` for final render + tick teardown.
@@ -830,6 +846,7 @@ export class ToolEventProcessor {
     this.backgroundTaskTracker.drain(sessionKey);
   }
 
+  /** The tracking is swept when this returns; the promise is for the last progress line. */
   async cleanup(sessionKey?: string, turnId?: string): Promise<void> {
     if (sessionKey) {
       const bgEntries = this.backgroundBashRegistry.drain(sessionKey);
@@ -849,25 +866,18 @@ export class ToolEventProcessor {
     }
 
     if (turnId) {
-      const bgTaskEntries = this.backgroundTaskRegistry.drain(turnId);
-      // Parallel — `endMcpTracking` does Slack reaction-clear API calls;
-      // serializing N would multiply turn-end latency by N RTTs. The
-      // shared-state mutations inside (Map ops, completeCall) all run
-      // synchronously between awaits, so concurrency is safe.
-      await Promise.all(
-        bgTaskEntries.map(async (entry) => {
-          try {
-            await this.endMcpTracking(entry.toolUseId, sessionKey);
-          } catch (err) {
-            this.logger.warn('bg Task endMcpTracking threw during cleanup sweep', {
-              sessionKey,
-              turnId,
-              toolUseId: entry.toolUseId,
-              error: (err as Error)?.message ?? String(err),
-            });
-          }
-        }),
-      );
+      for (const entry of this.backgroundTaskRegistry.drain(turnId)) {
+        try {
+          this.endMcpTracking(entry.toolUseId, sessionKey);
+        } catch (err) {
+          this.logger.warn('bg Task endMcpTracking threw during cleanup sweep', {
+            sessionKey,
+            turnId,
+            toolUseId: entry.toolUseId,
+            error: (err as Error)?.message ?? String(err),
+          });
+        }
+      }
     }
 
     if (turnId) {

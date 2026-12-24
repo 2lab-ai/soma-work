@@ -279,11 +279,12 @@ describe('StreamProcessor — A11 interrupted-text rescue', () => {
     internals(processor).logger.warn = warnSpy;
     const abortController = new AbortController();
 
-    await processor.process(
+    const result = await processor.process(
       eventsThen([{ type: 'assistant_delta', text: '잃어버린 답변' }], () => abortController.abort('user-interrupted')),
       context,
       abortController.signal,
     );
+    await result.interruptFlush;
 
     // One attempt + the single retry the rescue owes the user's answer.
     expect(appendText).toHaveBeenCalledTimes(2);
@@ -305,18 +306,19 @@ describe('StreamProcessor — A11 interrupted-text rescue', () => {
     internals(processor).logger.warn = warnSpy;
     const abortController = new AbortController();
 
-    await processor.process(
+    const result = await processor.process(
       eventsThen([{ type: 'assistant_delta', text: '거절된 답변' }], () => abortController.abort('user-interrupted')),
       context,
       abortController.signal,
     );
+    await result.interruptFlush;
 
     const rescueWarn = warnSpy.mock.calls.find((call) => String(call[0]).includes('interrupt flush'));
     expect(rescueWarn).toBeDefined();
     expect(rescueWarn?.[1]).toMatchObject({ turnId: 'C1:T1:turn-1', length: '거절된 답변'.length });
   });
 
-  it('reports delivery to the caller: delivered when the text landed, not when it was lost', async () => {
+  it('tells the caller what was lost: nothing when the text landed', async () => {
     const processor = new AgentStreamProcessor({});
     internals(processor).logger.warn = vi.fn();
     const abortController = new AbortController();
@@ -324,25 +326,32 @@ describe('StreamProcessor — A11 interrupted-text rescue', () => {
     const flush = internals(processor).flushTextOnExplicitInterrupt.bind(processor);
 
     const ok = streamingContext(vi.fn().mockResolvedValue(true));
-    await expect(flush(['살아남은 답변'], ok.context, abortController.signal)).resolves.toEqual({ delivered: true });
+    await expect(flush(['살아남은 답변'], ok.context, abortController.signal)).resolves.toBeUndefined();
 
     const lost = streamingContext(vi.fn().mockRejectedValue(new Error('transport')));
-    await expect(flush(['잃어버린 답변'], lost.context, abortController.signal)).resolves.toMatchObject({
-      delivered: false,
-      failure: { length: '잃어버린 답변'.length },
+    await expect(flush(['잃어버린 답변'], lost.context, abortController.signal)).resolves.toEqual({
+      length: '잃어버린 답변'.length,
     });
 
     const refused = streamingContext(vi.fn().mockResolvedValue(false));
-    await expect(flush(['거절된 답변'], refused.context, abortController.signal)).resolves.toMatchObject({
-      delivered: false,
-      failure: { length: '거절된 답변'.length },
+    await expect(flush(['거절된 답변'], refused.context, abortController.signal)).resolves.toEqual({
+      length: '거절된 답변'.length,
     });
   });
 
-  // The buffer is the ONLY copy of the interrupted answer. Clearing it before
-  // Slack accepted the append means a rejected write destroys the text with no
-  // second chance — and the caller never learns it happened.
-  it('keeps the buffer and reports the loss when BOTH rescue attempts fail', async () => {
+  it('gives the text its place in the thread before it returns — the caller closes the turn next', () => {
+    const appendText = vi.fn(() => new Promise<boolean>(() => {}));
+    const { context } = streamingContext(appendText);
+    const processor = new AgentStreamProcessor({});
+    const abortController = new AbortController();
+    abortController.abort('user-interrupted');
+
+    void internals(processor).flushTextOnExplicitInterrupt(['살아남은 답변'], context, abortController.signal);
+
+    expect(appendText).toHaveBeenCalledTimes(1);
+  });
+
+  it('tries twice, then reports the loss with the Slack code', async () => {
     const slackErr = Object.assign(new Error('slack down'), { data: { error: 'ratelimited' } });
     const appendText = vi.fn().mockRejectedValue(slackErr);
     const { context } = streamingContext(appendText);
@@ -351,16 +360,39 @@ describe('StreamProcessor — A11 interrupted-text rescue', () => {
     const abortController = new AbortController();
     abortController.abort('user-interrupted');
 
-    const textBuf = ['잃어버린 답변'];
-    const outcome = await internals(processor).flushTextOnExplicitInterrupt(textBuf, context, abortController.signal);
+    const lost = await internals(processor).flushTextOnExplicitInterrupt(
+      ['잃어버린 답변'],
+      context,
+      abortController.signal,
+    );
 
     expect(appendText).toHaveBeenCalledTimes(2);
-    expect(outcome).toEqual({ delivered: false, failure: { length: '잃어버린 답변'.length, code: 'ratelimited' } });
-    // Not destroyed on the way out.
-    expect(textBuf).toEqual(['잃어버린 답변']);
+    expect(lost).toEqual({ length: '잃어버린 답변'.length, code: 'ratelimited' });
   });
 
-  it('a rescue that lands on the RETRY clears the buffer and reports no loss', async () => {
+  it('a surface that makes the retry itself is not asked a third time', async () => {
+    const appendText = vi.fn(async (_turnId: string, _text: unknown, otherwise?: () => Promise<unknown>) => {
+      if (!otherwise) return false;
+      await otherwise();
+      return true;
+    });
+    const { context } = streamingContext(appendText);
+    const processor = new AgentStreamProcessor({});
+    internals(processor).logger.warn = vi.fn();
+    const abortController = new AbortController();
+    abortController.abort('user-interrupted');
+
+    const lost = await internals(processor).flushTextOnExplicitInterrupt(
+      ['잃어버린 답변'],
+      context,
+      abortController.signal,
+    );
+
+    expect(appendText).toHaveBeenCalledTimes(2);
+    expect(lost).toEqual({ length: '잃어버린 답변'.length });
+  });
+
+  it('a rescue that lands on the RETRY reports no loss', async () => {
     const appendText = vi.fn().mockRejectedValueOnce(new Error('transport')).mockResolvedValue(true);
     const { context } = streamingContext(appendText);
     const processor = new AgentStreamProcessor({});
@@ -368,12 +400,14 @@ describe('StreamProcessor — A11 interrupted-text rescue', () => {
     const abortController = new AbortController();
     abortController.abort('user-interrupted');
 
-    const textBuf = ['살아남은 답변'];
-    const outcome = await internals(processor).flushTextOnExplicitInterrupt(textBuf, context, abortController.signal);
+    const lost = await internals(processor).flushTextOnExplicitInterrupt(
+      ['살아남은 답변'],
+      context,
+      abortController.signal,
+    );
 
     expect(appendText).toHaveBeenCalledTimes(2);
-    expect(outcome).toEqual({ delivered: true });
-    expect(textBuf).toEqual([]);
+    expect(lost).toBeUndefined();
   });
 
   it('surfaces the lost rescue on the stream result so the caller can degrade the header', async () => {
@@ -390,7 +424,7 @@ describe('StreamProcessor — A11 interrupted-text rescue', () => {
     );
 
     expect(result.aborted).toBe(true);
-    expect(result.interruptFlushFailed).toEqual({ length: '중간 답변'.length, code: 'ratelimited' });
+    expect(await result.interruptFlush).toEqual({ length: '중간 답변'.length, code: 'ratelimited' });
   });
 
   it('leaves the stream result clean when the rescue was delivered', async () => {
@@ -404,7 +438,7 @@ describe('StreamProcessor — A11 interrupted-text rescue', () => {
       abortController.signal,
     );
 
-    expect(result.interruptFlushFailed).toBeUndefined();
+    expect(await result.interruptFlush).toBeUndefined();
   });
 
   it('does not leak a transport-error frame (prompt-too-long) as rescued output', async () => {

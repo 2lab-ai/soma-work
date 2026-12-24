@@ -494,7 +494,7 @@ describe('ToolEventProcessor', () => {
       );
 
       expect(sink).toHaveBeenCalledTimes(1);
-      expect(sink).toHaveBeenCalledWith('session:42:abc', expect.stringContaining('Bash'));
+      expect(sink).toHaveBeenCalledWith('session:42:abc', expect.stringContaining('Bash'), expect.any(Function));
       expect(mockSay).not.toHaveBeenCalled();
     });
 
