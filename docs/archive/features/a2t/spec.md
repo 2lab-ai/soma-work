@@ -23,7 +23,7 @@ Claude에게 텍스트로 전달하는 내부 서비스 모듈.
 - [x] Transcription text, language, and duration are included in the AI prompt
 - [x] When A2T is not loaded, a clear status message is shown instead of transcription
 - [x] Memory check prevents model loading when system memory is insufficient
-- [x] Service reports status: disabled / not_initialized / initializing / ready / error / shutdown
+- [x] Service reports status: disabled / unloaded / initializing / ready / error / shutdown
 - [x] Service initializes and shuts down cleanly with the app lifecycle
 - [x] Config section in config.json controls model, device, memory threshold
 - [x] Python/faster-whisper not installed → graceful degradation (bot runs without A2T)
@@ -73,8 +73,7 @@ Claude prompt includes transcription text
 Host → Worker:  {"type": "transcribe", "path": "/tmp/audio.wav"}
 Worker → Host:  {"type": "result", "text": "...", "language": "en", ...}
 
-Host → Worker:  {"type": "shutdown"}
-(Worker exits)
+(stdin ends → Worker exits)
 
 Startup:
 Worker → Host:  {"type": "ready", "model": "large-v3-turbo", "device": "cpu"}
@@ -83,13 +82,13 @@ Worker → Host:  {"type": "error", "error": "..."}
 ```
 
 ### 5.4 Integration Points
-- `src/index.ts`: Service lifecycle (init on startup, shutdown on exit)
+- `src/index.ts`: Service lifecycle (made and checked on startup, no model loaded; shutdown on exit)
 - `src/unified-config-loader.ts`: Config parsing (a2t section)
 - `src/file-handler.ts`: Audio file download + transcription
 - `config.json`: Configuration
 
 ## 6. Non-Functional Requirements
-- Performance: Model loads once, stays in memory. Transcription is sequential.
+- Performance: The model loads for the first request and is unloaded after `idleUnloadMs` without one (default 5 minutes). Transcription is sequential.
 - Security: Audio files processed locally (no external API calls)
 - Scalability: One request at a time per service instance (sufficient for Slack bot use case)
 - Reliability: Non-critical service — failure doesn't affect bot operation
@@ -109,6 +108,7 @@ None.
 
 ## 9. Spec Changelog
 - 2026-04-14: Initial creation
+- 2026-12-24: The worker runs only while it is used (`packages/common/src/on-demand-worker.ts`): §5.2 lifecycle, §5.4 and §6. Startup only checks that it could run; the `shutdown` message is gone (the host stops the process); status `not_initialized` is now `unloaded`.
 
 ## 10. Setup Requirements
 
@@ -128,7 +128,8 @@ pip install -r services/a2t/requirements.txt
     "device": "auto",
     "computeType": "auto",
     "minMemoryMb": 2000,
-    "pythonPath": "python3"
+    "pythonPath": "python3",
+    "idleUnloadMs": 300000
   }
 }
 ```

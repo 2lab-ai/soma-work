@@ -35,7 +35,8 @@
     "device": "auto",
     "computeType": "auto",
     "minMemoryMb": 16000,
-    "pythonPath": "python3"
+    "pythonPath": "python3",
+    "idleUnloadMs": 300000
   },
   "plugin": {
     "marketplace": [
