@@ -1621,6 +1621,69 @@ describe('W18 — the dev-tools gh tool (`mcp__dev-tools__gh`, an argv) reads li
     ]);
   });
 
+  describe('gh pr create', () => {
+    const CREATE = [{ op: 'create', kind: 'pr', repo: 'o/r', via: 'cli' }];
+    const URL = 'https://github.com/o/r/pull/12';
+
+    it('is a PR creation in that repository, in every spelling and flag order', () => {
+      for (const args of [
+        ['pr', 'create', '-R', 'o/r', '--head', 'feat/x', '--title', 'T', '--body', 'Closes #7'],
+        ['pr', 'create', '--head=feat/x', '--title=T', '--body=Closes #7', '--repo=o/r', '--draft'],
+        ['pr', 'create', '-H', 'feat/x', '-t', "it's T", '-b', 'line 1\nline 2', '-B', 'main', '-R', 'o/r'],
+      ]) {
+        expect(plain(args), args.join(' ')).toEqual(CREATE);
+      }
+    });
+
+    it('a body is text whatever it says and however long it is', () => {
+      const head = ['pr', 'create', '--head', 'feat/x', '--title', 'T'];
+      for (const body of [
+        'see -R x/y for the other half',
+        'see --repo=x/y',
+        'run it with --dry-run or --web',
+        "it's done; gh pr create -R x/y --fill",
+        'word '.repeat(1_000),
+        '한 줄\n'.repeat(9_000),
+        `it's -R x/y ${'long '.repeat(8_000)}`,
+      ]) {
+        for (const args of [
+          [...head, '--body', body, '-R', 'o/r'],
+          [...head, '-R', 'o/r', '--body', body],
+        ]) {
+          // Past the statement limit only the command's start is read: a repository named after the body is then the
+          // URL's own.
+          const [write, ...rest] = plain(args);
+          expect(rest).toEqual([]);
+          expect(write.repo ?? 'o/r', body.slice(0, 40)).toBe('o/r');
+          expect(effectsOf(devTools(args, wrapped(`${URL}\n`))).map(short), body.slice(0, 40)).toEqual([
+            ['create', 'pr', URL],
+          ]);
+        }
+      }
+    });
+
+    it('a Bash gh reads its -R outside quotes too', () => {
+      const command = 'gh pr create --title T --body "see -R x/y" -R "o/r"';
+      expect(githubWritesOf('Bash', { command })).toEqual(CREATE);
+    });
+
+    it('its URL becomes the session link, once gh said it created it', () => {
+      const args = ['pr', 'create', '-R', 'o/r', '--head', 'feat/x', '--title', 'T', '--body', 'Closes #7'];
+      expect(effectsOf(devTools(args, wrapped(`${URL}\n`))).map(short)).toEqual([['create', 'pr', URL]]);
+      // gh refuses a second PR for the branch and prints the first one's URL: nothing was created.
+      const exists = `a pull request for branch "feat/x" into branch "main" already exists:\n${URL}\n`;
+      expect(effectsOf(devTools(args, wrapped('', exists, 1), true))).toEqual([]);
+      expect(effectsOf(devTools(args, 'gh pr create needs --head: …', true))).toEqual([]);
+    });
+
+    it('the receipt is given the head the call names', () => {
+      const args = ['pr', 'create', '-R', 'o/r', '--title', 'T', '--body', "it's --head other", '--head', 'feat/x'];
+      expect(githubWriteInputOf(DEV_TOOLS_GH, { args })).toBe(
+        'gh pr create -R o/r --title T --body "it\'s --head other" --head feat/x',
+      );
+    });
+  });
+
   it('a result that is gh output as it is (not wrapped) is read as it is', () => {
     expect(
       effectsOf(
