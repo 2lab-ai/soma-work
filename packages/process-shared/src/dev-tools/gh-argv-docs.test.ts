@@ -11,7 +11,8 @@ import { classifyGhArgv } from './gh-argv.js';
  * gh-read-argv.test.ts.
  *
  * The docs spell a read in two ways, and this file extracts both:
- *  - an argv as a JSON array `["api", …]` / `["run", …]` (inline code or a fenced line);
+ *  - an argv as a JSON array `["api", …]` / `["run", …]` (inline code or a fenced line) — a whole call,
+ *    `{"args": […]}`, may be a write and is held to the classifier further down;
  *  - prose: an inline-code `repos/…` path, optionally followed by ` with ` / ` and ` and an
  *    inline-code `"-f", "k=v", …` list, and by `filter `<jq>``.
  * Each prose read is classified as `api -X GET <path> [-f k=v …] [--jq <filter>]`, with and without
@@ -65,6 +66,11 @@ const FILL: Record<string, string> = {
   source_sha: FULL_SHA('2'),
   'short sha': SHORT_SHA,
   'comment id': '123456',
+  title: 'Add x',
+  body: 'Closes #7',
+  comment: 'nit: name it',
+  file: 'src/a.ts',
+  line: '12',
   PR_NODE_ID: 'PR_kwDOAAAAAA',
   THREAD_ID: 'PRRT_kwDOAAAAAA',
 };
@@ -90,13 +96,15 @@ interface DocRead {
 }
 
 const ARGV_RE = /\["(?:api|run|pr|issue)"(?:,\s*"[^"]*")*\]/g;
+/** A whole `mcp__dev-tools__gh` input, `{"args": ["…", …]}`, each element a JSON string (escapes included). */
+const DEV_TOOLS_CALL_RE = /\{"args":\s*\[(?:\s*"(?:[^"\\]|\\.)*"\s*,?)*\s*\]\}/g;
 
 /** Every GitHub read the text prescribes. */
 function extractReads(text: string): DocRead[] {
   const reads: DocRead[] = [];
   text.split('\n').forEach((lineText, index) => {
     const line = index + 1;
-    for (const match of lineText.matchAll(ARGV_RE)) {
+    for (const match of lineText.replace(DEV_TOOLS_CALL_RE, '').matchAll(ARGV_RE)) {
       const args = JSON.parse(fill(match[0])) as string[];
       reads.push({ line, source: match[0], path: args[3] ?? '', pairs: [], jq: null, args });
     }
@@ -225,10 +233,13 @@ describe('every GitHub read the deploy and QA docs prescribe classifies as a dev
  * every such call must be one the classifier allows (a doc that teaches a refused argv leaves the
  * step refused in every session that follows it). Writes are allowed here; reads are not required.
  */
-const DEV_TOOLS_DOCS = ['src/local/skills/github-pr/SKILL.md', 'src/local/skills/zcheck/SKILL.md', ...DOCS] as const;
-
-/** `{"args": ["…", …]}` with each element a JSON string (escapes included). */
-const DEV_TOOLS_CALL_RE = /\{"args":\s*\[(?:\s*"(?:[^"\\]|\\.)*"\s*,?)*\s*\]\}/g;
+const DEV_TOOLS_DOCS = [
+  'src/local/skills/github-pr/SKILL.md',
+  'src/local/skills/zcheck/SKILL.md',
+  'src/prompt/workflows/pr-review.prompt',
+  'src/prompt/workflows/jira-create-pr.prompt',
+  ...DOCS,
+] as const;
 
 interface DevToolsCall {
   line: number;
@@ -259,14 +270,68 @@ describe('every mcp__dev-tools__gh call the skills and prompts prescribe is one 
     });
   }
 
-  it('extracts the github-pr reply and resolve-thread calls', () => {
+  it('extracts the github-pr calls: the four PR reads, then reply and resolve-thread', () => {
     const calls = extractDevToolsCalls(readDoc(DEV_TOOLS_DOCS[0]));
-    expect(calls).toHaveLength(3);
+    expect(calls).toHaveLength(7);
     const results = calls.map((call) => classifyGhArgv(call.args));
-    expect(results.map((r) => (r.ok ? r.kind : r.code))).toEqual(['write', 'read', 'write']);
-    expect(calls[0].args).toContain('repos/acme/widgets/pulls/12/comments/123456/replies');
-    expect(calls[2].args).toContain('id=PRRT_kwDOAAAAAA');
-    expect(results[2].ok && results[2].summary).toMatch(/resolveReviewThread/);
+    expect(results.map((r) => (r.ok ? r.kind : r.code))).toEqual([
+      'read',
+      'read',
+      'read',
+      'read',
+      'write',
+      'read',
+      'write',
+    ]);
+    expect(calls.slice(0, 4).map((call) => call.args.find((word) => word.startsWith('repos/')))).toEqual([
+      'repos/acme/widgets/pulls/12',
+      'repos/acme/widgets/pulls/12/reviews',
+      'repos/acme/widgets/pulls/12/comments',
+      'repos/acme/widgets/pulls/12/files',
+    ]);
+    expect(calls[4].args).toContain('repos/acme/widgets/pulls/12/comments/123456/replies');
+    expect(calls[6].args).toContain('id=PRRT_kwDOAAAAAA');
+    expect(results[6].ok && results[6].summary).toMatch(/resolveReviewThread/);
+  });
+
+  it('the workflows that open or review a PR prescribe those calls', () => {
+    const writes = (doc: string) =>
+      extractDevToolsCalls(readDoc(doc)).flatMap((call) => {
+        const result = classifyGhArgv(call.args);
+        return result.ok && result.kind === 'write' ? [call.args] : [];
+      });
+    for (const doc of ['src/prompt/workflows/deploy.prompt', 'src/prompt/workflows/jira-create-pr.prompt']) {
+      expect(
+        writes(doc).map((args) => args.slice(0, 2)),
+        doc,
+      ).toEqual([['pr', 'create']]);
+    }
+    const [review, ...others] = writes('src/prompt/workflows/pr-review.prompt');
+    expect(others).toEqual([]);
+    expect(review).toContain('repos/acme/widgets/pulls/12/reviews');
+    expect(review).toContain(`commit_id=${FULL_SHA('d')}`);
+    // gh reads every -f before every -F, so the fields of one line comment go through one of them (gh api fields.go).
+    const flags = review.flatMap((word, i) => (word.startsWith('comments[]') ? [review[i - 1]] : []));
+    expect(flags.length).toBeGreaterThan(3);
+    expect(new Set(flags)).toEqual(new Set(['-F']));
+  });
+
+  it('the merges the workflows and skills spell as a command are ones the tool allows', () => {
+    const merges = (doc: string) => [...readDoc(doc).matchAll(/`gh (pr merge [^`]*)`/g)].map((m) => m[1]);
+    const argv = (command: string) =>
+      command
+        .replace(/<(?:pr-number|number|번호)>/, '12')
+        .replace(/<(?:owner\/repo|OWNER\/REPO)>/, 'acme/widgets')
+        .replace(/<(?:head_sha|sha|SHA)>/, FULL_SHA('a'))
+        .split(' ');
+    const deploy = merges('src/prompt/workflows/deploy.prompt');
+    const skill = merges('src/local/skills/z/SKILL.md');
+    const review = merges('src/prompt/workflows/pr-review.prompt');
+    expect([deploy.length, skill.length, review.length]).toEqual([1, 1, 1]);
+    // pr-review leaves the repository and its method to the sentence around the command.
+    for (const command of [deploy[0], skill[0], `${review[0]} -R <owner/repo> --squash`]) {
+      expect(classifyGhArgv(argv(command)), command).toMatchObject({ ok: true, kind: 'write' });
+    }
   });
 
   it('fails a doc that prescribes a refused call', () => {

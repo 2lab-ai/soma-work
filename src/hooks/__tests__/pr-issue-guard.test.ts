@@ -246,6 +246,71 @@ describe('pr-issue-guard — MCP path', () => {
   });
 });
 
+describe('pr-issue-guard — dev-tools gh path', () => {
+  const TOOL = 'mcp__dev-tools__gh';
+  const JIRA = 'https://acme.atlassian.net/browse/ABC-42';
+  const create = (...body: string[]) => ['pr', 'create', '-R', 'acme/widgets', '--head', 'x', '--title', 'T', ...body];
+  const run = (args: unknown, handoffContext: HandoffContext) =>
+    handlePrIssuePrecondition({ toolName: TOOL, toolInput: { args }, handoffContext });
+
+  /** Every way the tool takes a body. */
+  const SPELLINGS: Array<[string, (body: string) => string[]]> = [
+    ['--body x', (body) => create('--body', body)],
+    ['--body=x', (body) => create(`--body=${body}`)],
+    ['-b x', (body) => create('-b', body)],
+  ];
+
+  for (const [label, argv] of SPELLINGS) {
+    it(`${label}: the body is held to the source issue as on the other two routes`, () => {
+      const github = makeContext({ sourceIssueUrl: SOURCE });
+      expect(run(argv('no marker'), github)).toMatchObject({ blocked: true, reason: 'missing-closes-issue' });
+      expect(run(argv('Closes #1'), github)).toMatchObject({ blocked: true, reason: 'wrong-issue-number' });
+      expect(run(argv('Summary\n\nCloses #696'), github)).toEqual({ blocked: false });
+      const jira = makeContext({ sourceIssueUrl: JIRA });
+      expect(run(argv('Related: ABC-42'), jira)).toMatchObject({ blocked: true, reason: 'missing-jira-key' });
+      expect(run(argv('Closes ABC-43'), jira)).toMatchObject({ blocked: true, reason: 'wrong-jira-key' });
+      expect(run(argv('Closes ABC-42'), jira)).toEqual({ blocked: false });
+      const caseA = makeContext({ escapeEligible: true });
+      expect(run(argv('x'), caseA)).toMatchObject({ blocked: true, reason: 'missing-escape-marker' });
+      expect(run(argv('Case A escape (tier=tiny, no issue by policy)'), caseA)).toEqual({ blocked: false });
+      expect(run(argv('Closes #696'), makeContext())).toMatchObject({ blocked: true, reason: 'no-issue-no-escape' });
+    });
+  }
+
+  it('reads the body alone: a link in the title or another flag is no link', () => {
+    const ctx = makeContext({ sourceIssueUrl: SOURCE });
+    const base = ['pr', 'create', '-R', 'acme/widgets', '--head', 'x'];
+    expect(run([...base, '--title', 'Closes #696', '--body', 'x'], ctx).reason).toBe('missing-closes-issue');
+    expect(run([...base, '--title', '--body=Closes #696', '--body', 'x'], ctx).reason).toBe('missing-closes-issue');
+    expect(run([...base, '--title', 'T', '--body', 'x', '--label', 'Closes #696'], ctx).reason).toBe(
+      'missing-closes-issue',
+    );
+  });
+
+  it('an argv the tool refuses is blocked too, never passed as something else', () => {
+    const ctx = makeContext({ sourceIssueUrl: SOURCE });
+    expect(run(create('--body-file', 'Closes #696'), ctx).blocked).toBe(true);
+    expect(run(create('--body', 'x', '-b', 'Closes #696'), ctx).blocked).toBe(true);
+    expect(run(['pr', 'create'], ctx).blocked).toBe(true);
+  });
+
+  it('every other dev-tools gh call passes', () => {
+    const ctx = makeContext({ sourceIssueUrl: SOURCE });
+    for (const args of [
+      ['pr', 'view', '5', '-R', 'acme/widgets'],
+      ['pr', 'comment', '5', '-R', 'acme/widgets', '--body', 'gh pr create --body x'],
+      ['issue', 'create', '-R', 'acme/widgets', '--title', 't', '--body', 'b'],
+      undefined,
+      'pr create',
+    ]) {
+      expect(run(args, ctx), JSON.stringify(args)).toEqual({ blocked: false });
+    }
+    expect(handlePrIssuePrecondition({ toolName: TOOL, toolInput: undefined, handoffContext: ctx }).blocked).toBe(
+      false,
+    );
+  });
+});
+
 describe('pr-issue-guard — defensive branches', () => {
   it('T1.22 sourceIssueUrl with malformed URL (no /issues/<n>) → block (malformed-source-issue-url)', () => {
     // Should not happen if parseHandoff did its job, but defense-in-depth.

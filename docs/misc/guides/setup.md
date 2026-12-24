@@ -141,18 +141,19 @@ cp config.example.json config.json
 ```json
 {
   "mcpServers": {
-    "filesystem": {
-      "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/path"]
-    },
-    "github": {
-      "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-github"],
-      "env": { "GITHUB_TOKEN": "..." }
+    "jira": {
+      "type": "http",
+      "url": "https://mcp.atlassian.com/v2/mcp"
     }
   }
 }
 ```
+
+Only the servers listed here start: with an empty section a session has no external MCP server. Files need none (the
+native tools read and write them), and GitHub needs none either — `mcp__dev-tools__gh` runs `gh` as the bot, PR creation
+included. Every server started through `npx -y` costs each session two Node processes, so add one only for what those do
+not cover. A server named `github` gets the GitHub App's token injected, and one named `filesystem` has its `/tmp` roots
+held to the user's own directory.
 
 #### 5. Inject env vars into the Claude Agent SDK (optional)
 

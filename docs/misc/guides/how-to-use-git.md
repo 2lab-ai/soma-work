@@ -2,28 +2,32 @@
 
 이 프로젝트에서 Git/GitHub 작업 시 3가지 인증 방식이 사용됨. 각각의 용도와 제한사항을 명확히 구분해야 함.
 
-## 1. MCP GitHub (GitHub App 인증)
+## 1. dev-tools `gh` (봇 신원, 샌드박스 밖)
 
 ### 인증 방식
-- GitHub App Installation Token (`ghs_*`)
-- `config.json#mcpServers.github`에서 사용
+- 봇의 GitHub App Installation Token (`ghs_*`). App이 없으면 데몬의 `GITHUB_TOKEN`
+- 모든 Slack 세션에 있는 도구 `mcp__dev-tools__gh`. 비어드민 세션의 샌드박스 `gh`는 TLS 검증에 실패하므로 이것을 쓴다
 
 ### 용도
-- PR 생성, 리뷰, 코멘트
-- 파일 읽기/쓰기 (get_file_contents, create_or_update_file)
-- Branch 생성/삭제
+- PR 생성, 리뷰, 코멘트, 머지, 닫기
 - Issue 관리
+- 파일·PR·CI 읽기 (`gh api -X GET …`, `gh pr view`, `gh run view`)
 
 ### 제한사항
+- 체크아웃이 없다: 저장소 명령에는 `-R owner/name`, PR 생성에는 이미 push한 `--head`와 `--title`·`--body`가 필요하다
+- 머지는 확인한 커밋에 고정한다: `--match-head-commit <40자 SHA>`와 `--merge`·`--squash`·`--rebase` 중 하나가 필요하다. `--admin`·`--auto`·`--delete-branch`는 거부하고, 머지 큐가 있는 base는 머지하지 않는다
+- 파일 쓰기·브랜치 생성은 git(3)으로 한다
 - **`.github/workflows/*` 파일 수정 불가** - 봇의 App에 `workflows` 권한이 없음
 - API rate limit: 5000 requests/hour per installation
 
 ### 사용 예시
+```json
+{"args": ["pr", "create", "-R", "owner/repo", "--head", "feature/x", "--base", "main", "--title", "title", "--body", "Closes #1"]}
+{"args": ["api", "-X", "GET", "repos/owner/repo/contents/README.md"]}
 ```
-MCP: github → create_pull_request
-MCP: github → get_file_contents
-MCP: github → create_branch
-```
+
+GitHub MCP 서버(`@modelcontextprotocol/server-github`)는 기본으로 뜨지 않는다. `config.json#mcpServers.github`에 적으면 App 토큰을
+받아 예전처럼 동작한다.
 
 ---
 
@@ -115,10 +119,10 @@ git config --get remote.origin.url
 | 작업 | 권장 방식 | 이유 |
 |------|----------|------|
 | 일반 파일 push | Git 로컬 (3) | 자동 인증됨 |
-| PR 생성 (일반 파일) | MCP GitHub (1) | API로 직접 생성 |
+| PR 생성 (일반 파일) | 어드민 세션: gh CLI (2) · 그 밖: dev-tools `gh` (1) | 비어드민 샌드박스의 `gh`는 TLS에서 실패한다 |
 | workflow 파일이 든 변경 | 봇: 멈추고 유저에게 알린다 · 사람: 자기 터미널의 git / gh CLI | 봇의 App 토큰은 workflow 파일을 올릴 수 없다 |
-| 파일 내용 읽기 | MCP GitHub (1) | 빠름, rate limit 여유 |
-| 리뷰 코멘트 | MCP GitHub (1) | API 직접 호출 |
+| 파일 내용 읽기 | 받은 저장소: 파일 도구 · 아니면 gh (1·2) | 클론 없이 `gh api …/contents/…` |
+| 리뷰 코멘트 | gh (1·2) | `gh api …/pulls/<n>/reviews`에 `commit_id`로 커밋을 고정 |
 
 ---
 
@@ -167,7 +171,8 @@ GitHub App 권한 제한으로 workflow 파일을 올리지 못했습니다.
 | `src/github/git-credentials-manager.ts` | Git 로컬 인증 관리 |
 | `src/github/token-refresh-scheduler.ts` | GitHub App 토큰 자동 갱신 |
 | `src/github/api-client.ts` | GitHub API 클라이언트 |
-| `config.json#mcpServers.github` | MCP GitHub 서버 설정 |
+| `packages/mcp-servers/dev-tools` | dev-tools `gh` 서버 |
+| `config.json#mcpServers.github` | GitHub MCP 서버 설정 (선택) |
 
 ---
 

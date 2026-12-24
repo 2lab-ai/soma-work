@@ -74,8 +74,8 @@ other.
 * `dev-tools-gh`: the only rows whose `ghArgv` (what `classifyGhArgv` gives the dev-tools gh arm of
   step 1b) is not null: a reason and the empty reason, and null for contrast, with every pattern of
   `patterns`, in every mode, for admins and non-admins, without and with an incident context that
-  allow-lists the tool. Each row calls the tool with an argv, an empty input, no input, a non-array
-  `args` and a `command` beside `args`, near misses of its name, Bash and another `mcp__` tool. The
+  allow-lists the tool. Each row calls the tool with a read, a PR create, an empty input, no input, a
+  non-array `args` and a `command` beside `args`, near misses of its name, Bash and another `mcp__` tool. The
   replay fails when the policy asks the classifier about another tool or another argument.
 
 * `node-turn` (#1531): rows with `ctx.nodeTurn` set and no stage, as `nodeTurn`: every pattern of
@@ -685,19 +685,25 @@ def envMcpRows : List Row :=
   patterns.map fun (aborted, handoff, prims) =>
     { mode, isAdmin, aborted, handoff, prims := { prims with envMcpDenied := v }, incident }
 
-/-! ## The dev-tools gh tool (step 1b, phase 9) -/
+/-! ## The dev-tools gh tool (steps 1b and 6, phase 9) -/
+
+/-- An allowed `gh pr create` argv with this body. -/
+def ghPrCreateArgs (body : String) : List String :=
+  ["pr", "create", "-R", "acme/widgets", "--head", "feature/x", "--title", "x", "--body", body]
 
 /-- What `classifyGhArgv` gives on the `dev-tools-gh` rows: an allowed argv, a refusal's reason, the
 empty reason (still a refusal: the arm tests `ok`, not the reason). -/
 def ghArgvValues : List (Option String) :=
   [none, some "gh-reason", some ""]
 
-/-- The dev-tools gh tool with an argv, with an empty input, with no input, with a non-array `args`
+/-- The dev-tools gh tool with a read, with a PR create (step 6 asks the precondition about every call
+of the tool in a handoff session), with an empty input, with no input, with a non-array `args`
 and with a `command` beside `args` (the Bash devops-secret check must not read it); near misses of
 its name (an extension, case, `_` for `-`, a trailing space, a plugin's tool of the same name); and
 Bash and another `mcp__` tool. -/
 def devToolsGhCalls : List Call :=
   [⟨devToolsGhTool, some (.obj [("args", strs ["pr", "view", "5", "-R", "acme/widgets"])])⟩,
+    ⟨devToolsGhTool, some (.obj [("args", strs (ghPrCreateArgs "x"))])⟩,
     ⟨devToolsGhTool, empty⟩, ⟨devToolsGhTool, none⟩,
     ⟨devToolsGhTool, some (.obj [("args", .str "pr view 5")])⟩,
     ⟨devToolsGhTool, some (.obj [("args", strs ["auth", "token"]), ("command", .str "gh auth token")])⟩,
@@ -854,8 +860,8 @@ def ghPrCreateNoMarker : String := "gh pr create --title x --body \"no marker\""
 
 def ghPrCreateCloses : String := "gh pr create --body \"Closes #696\""
 
-def missingClosesMessage : String :=
-  blockMessage "Bash" "missing-closes-issue"
+def missingClosesMessage (tool : String) : String :=
+  blockMessage tool "missing-closes-issue"
     ["Cause: handoff session has `sourceIssueUrl=" ++ issueUrl ++ "` but the PR body does",
       "not contain `Closes #696`.",
       "",
@@ -944,7 +950,7 @@ def concreteCases : List Concrete :=
    { name := "pr-create-bash-blocked-bypass", tool := "Bash", input := bashInput ghPrCreateNoMarker,
      mode := .bypass, handoff := some blockingHandoff,
      prims := { quiet with prIssue := { blocked := true, reason := some "missing-closes-issue",
-                                        message := some missingClosesMessage } },
+                                        message := some (missingClosesMessage "Bash") } },
      pre := bashPre ghPrCreateNoMarker ++ [.handlePrIssuePrecondition] },
    { name := "pr-create-bash-closes-auto", tool := "Bash", input := bashInput ghPrCreateCloses,
      mode := .auto, handoff := some blockingHandoff,
@@ -954,6 +960,23 @@ def concreteCases : List Concrete :=
      prims := { quiet with prIssue := { blocked := true, reason := some "unknown-tool-shape",
                                         message := some unknownShapeMessage } },
      pre := [.handlePrIssuePrecondition] },
+   { name := "pr-create-dev-tools-gh-blocked-nonadmin-auto", tool := devToolsGhTool,
+     input := .obj [("args", strs (ghPrCreateArgs "no marker"))], mode := .auto,
+     handoff := some blockingHandoff,
+     prims := { quiet with prIssue := { blocked := true, reason := some "missing-closes-issue",
+                                        message := some (missingClosesMessage devToolsGhTool) } },
+     pre := [.handlePrIssuePrecondition] },
+   { name := "pr-create-dev-tools-gh-blocked-admin-bypass", tool := devToolsGhTool,
+     input := .obj [("args", strs (ghPrCreateArgs "no marker"))], isAdmin := true, mode := .bypass,
+     handoff := some blockingHandoff,
+     prims := { quiet with prIssue := { blocked := true, reason := some "missing-closes-issue",
+                                        message := some (missingClosesMessage devToolsGhTool) } },
+     pre := [.handlePrIssuePrecondition] },
+   { name := "pr-create-dev-tools-gh-closes-auto", tool := devToolsGhTool,
+     input := .obj [("args", strs (ghPrCreateArgs "Closes #696"))], mode := .auto,
+     handoff := some blockingHandoff, pre := [.handlePrIssuePrecondition] },
+   { name := "pr-create-dev-tools-gh-no-handoff-auto", tool := devToolsGhTool,
+     input := .obj [("args", strs (ghPrCreateArgs "no marker"))], mode := .auto, pre := [] },
    { name := "incident-evidence-tool-legacy", tool := evidenceTool,
      input := .obj [("incident", .str "INC-42")], mode := .legacy, incident := some liveIncident,
      pre := [] },

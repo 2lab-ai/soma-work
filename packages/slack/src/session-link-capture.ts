@@ -749,6 +749,17 @@ function shellStatements(command: string, depth: number, out: Statement[] = [], 
 const GH_CLI = /^[({]*(?:[^\s/]*\/)*gh\s+(pr|issue)\s+(create|merge|close)\b([\s\S]*)/;
 const REPO_FLAG =
   /(?:^|\s)(?:-R|--repo)(?:\s+|=)['"]?(?:https:\/\/)?(?:github\.com\/)?([\w.-]+\/[\w.-]+?)(?:\.git)?['"]?(?=\s|$)/;
+/** A quoted run (a quote left open runs to the end), or a character escaped outside quotes. */
+const QUOTED = /"(?:[^"\\]|\\[\s\S])*(?:"|$)|'[^']*(?:'|$)|\\[\s\S]/g;
+
+/** The repository gh's `-R` / `--repo` names. The flag is read outside quotes: `--body "see -R x/y"` names none. */
+function repoFlagOf(args: string): string | undefined {
+  const masked = args.replace(QUOTED, (quoted) => 'x'.repeat(quoted.length));
+  const at = masked.search(/(?:^|\s)(?:-R|--repo)(?:\s|=)/);
+  const m = at < 0 ? null : args.slice(at).match(REPO_FLAG);
+  return m?.index === 0 ? m[1].toLowerCase() : undefined;
+}
+
 const ISSUE_OR_PR_URL = /https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/(pull|issues)\/(\d+)/;
 
 const GH_CLI_READ = /^[({]*(?:[^\s/]*\/)*gh\s+(pr|issue)\s+([a-z-]+)\b([^\n]*)/;
@@ -757,7 +768,7 @@ const GH_CLI_READ = /^[({]*(?:[^\s/]*\/)*gh\s+(pr|issue)\s+([a-z-]+)\b([^\n]*)/;
 function ghCliRead(command: string): GitHubWrite | undefined {
   const m = command.match(GH_CLI_READ);
   if (!m || /^(?:create|merge|close)$/.test(m[2])) return undefined;
-  const repo = (m[3] ?? '').match(REPO_FLAG)?.[1]?.toLowerCase();
+  const repo = repoFlagOf(m[3] ?? '');
   return { op: 'read', kind: m[1] === 'pr' ? 'pr' : 'issue', ...(repo ? { repo } : {}) };
 }
 
@@ -807,13 +818,13 @@ function ghCliWrite(command: string): GitHubWrite | undefined {
   // Read outside quotes: `--title "add a --dry-run flag"` is a title, not the flag (fable-zhuge, round 18). A character
   // escaped outside quotes is text too: `'it'\''s --help'` is one word, not `--help` (PR #1574 review). A quote left
   // open (a statement cut at its head) runs to the end: what follows it is inside it.
-  const unquoted = (m[3] ?? '').replace(/"(?:[^"\\]|\\[\s\S])*(?:"|$)|'[^']*(?:'|$)|\\[\s\S]/g, '""');
+  const unquoted = (m[3] ?? '').replace(QUOTED, '""');
   if (/(?:^|\s)(?:--help|-h|--dry-run|--web|-w)(?==|\s|$)/.test(unquoted))
     return { op: 'read', kind: m[1] === 'pr' ? 'pr' : 'issue' };
   const kind = m[1] === 'pr' ? 'pr' : 'issue';
   const action = m[2] as 'create' | 'merge' | 'close';
   const args = m[3] ?? '';
-  let repo = args.match(REPO_FLAG)?.[1]?.toLowerCase();
+  let repo = repoFlagOf(args);
   let number: number | undefined;
   if (action !== 'create') {
     const first = args.trim().split(/\s+/)[0] ?? '';

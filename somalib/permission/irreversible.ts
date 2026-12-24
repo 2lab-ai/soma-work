@@ -30,6 +30,9 @@ const TOOL_ACTIONS: ReadonlyMap<string, IrreversibleAction> = new Map([
   ['mcp__github__merge_pull_request', act('pr-merge', 'PR 머지')],
 ]);
 
+/** The dev-tools `gh` tool: gh run with an argv (`{ args: string[] }`) — or, with `account`, an environment's account. */
+const DEV_TOOLS_GH_TOOL = 'mcp__dev-tools__gh';
+
 /** Words that run the next word as the command (`sudo rm …`, `env X=1 npm …`, `npx vercel …`). */
 const PREFIX = new Set(['sudo', 'command', 'exec', 'nohup', 'time', 'env', 'xargs', 'npx', 'bunx', 'nice', 'timeout']);
 /** Prefix options that take the next word as their value (`sudo -u deploy rm …`). */
@@ -175,6 +178,13 @@ function ghAction(words: string[]): IrreversibleAction | null {
   return null;
 }
 
+function devToolsGhAction(input: unknown): IrreversibleAction | null {
+  if (!input || typeof input !== 'object' || Object.getOwnPropertyDescriptor(input, 'account')) return null;
+  const { args } = input as { args?: unknown };
+  if (!Array.isArray(args) || !args.every((arg) => typeof arg === 'string')) return null;
+  return ghAction(['gh', ...args]);
+}
+
 /** npm / yarn / pnpm / bun: publish, unpublish, and `run deploy*` / `run release*` scripts. */
 function packageManagerAction(words: string[]): IrreversibleAction | null {
   const ops = operandsAfter(words.slice(1), PM_VALUE_OPTS);
@@ -276,10 +286,12 @@ const SQL_CLIENT =
  * quotes (`$(…)`, backticks); then the command is split on `&&`, `||`, `;`, `|`,
  * `&`, newlines, parentheses, `$(` and backticks, and each segment is read from
  * its command word (prefixes such as `sudo -u x`, `env X=1`, `timeout 60`
- * skipped); the first match wins. A `--dry-run` changes nothing. Other tools:
- * {@link TOOL_ACTIONS}.
+ * skipped); the first match wins. A `--dry-run` changes nothing. The dev-tools
+ * `gh`: its argv, read as that gh command; a call with `account` has its own
+ * rules and gets no mark here. Other tools: {@link TOOL_ACTIONS}.
  */
 export function irreversibleAction(toolName: string, input: unknown): IrreversibleAction | null {
+  if (toolName === DEV_TOOLS_GH_TOOL) return devToolsGhAction(input);
   if (toolName !== 'Bash') return TOOL_ACTIONS.get(toolName) ?? null;
   const command = input && typeof input === 'object' ? (input as { command?: unknown }).command : undefined;
   if (typeof command !== 'string' || !command.trim()) return null;

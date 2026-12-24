@@ -425,8 +425,8 @@ export class McpConfigBuilder {
       // .prd/36 — lanes (deploy, QA, …) are lined up by keys in one ledger; this thread is the holder.
       internalServers['work-queue'] = this.buildWorkQueueServer(slackContext);
       // gh as the bot, outside the sandbox (a non-admin sandbox cannot run gh) — while the bot has a GitHub identity
-      // to give it, or some server has an environment GitHub account (`account`, #1578). Allowed below for every user,
-      // like the default `github` MCP, which also acts as the bot; the policy's step 4 holds the account calls.
+      // to give it, or some server has an environment GitHub account (`account`, #1578). Allowed below for every user:
+      // it is how a session reads and writes GitHub; the policy's step 4 holds the account calls.
       const devTools = this.buildDevToolsServer(slackContext);
       if (devTools) internalServers['dev-tools'] = devTools;
       // An environment's phone line (`call` · `calls`, .prd/44 §4, #1578 D3) — while some server has a `phone` section.
@@ -492,7 +492,7 @@ export class McpConfigBuilder {
       };
     }
 
-    // Restrict filesystem MCP to user's /tmp/{slackId} directory
+    // Restrict a configured `filesystem` MCP server to the user's /tmp/{slackId} directory
     if (contextUser && config.mcpServers?.filesystem) {
       const userId = contextUser;
       // Defense-in-depth: validate userId has no path traversal characters

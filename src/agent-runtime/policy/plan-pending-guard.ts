@@ -6,7 +6,7 @@
  *
  * An allow-list of research, and nothing else: reading files (Read, Glob, Grep),
  * the web (WebFetch, WebSearch), the two planning skills, the turn's own to-do list, the exact
- * read MCP tools and the plan tool. Everything else is refused — the native
+ * read MCP tools, the reads of the dev-tools `gh` and the plan tool. Everything else is refused — the native
  * write tools, subagents and workflows, any tool a future SDK adds, any MCP
  * tool not on the read list, and **the shell**.
  *
@@ -18,9 +18,18 @@
  * through a symbolic link, `gh … --web=true`. A command classifier has to model
  * every program's every option and the shell's every expansion; a planning turn
  * does not need it. Code to read is reached with Read/Glob/Grep in the folder and
- * the github read tools for a repository; a clone or a build is a step of the plan.
+ * the dev-tools `gh` for a repository; a clone or a build is a step of the plan.
+ * That `gh` is no shell and no such classifier: its argv check (`classifyGhArgv`,
+ * the one its server runs again) allows only commands and flags it spells out and
+ * says which are reads.
  * Pure: no I/O.
  */
+
+import { classifyGhArgv } from '@soma/process-shared/dev-tools/gh-argv.js';
+import { hasAccountKey } from '../../env-tool-scope';
+
+/** The dev-tools `gh` tool (input `{ args: string[], account? }`). */
+const DEV_TOOLS_GH_TOOL = 'mcp__dev-tools__gh';
 
 /**
  * The native tools a planning turn may call: reading, searching, the web, its
@@ -57,7 +66,8 @@ export const PLAN_SKILLS: readonly string[] = ['zworkflow:using-ssot', 'zworkflo
 /**
  * The MCP tools a planning turn may call: the plan tool and tools whose whole contract is a read,
  * by exact name — a read-shaped name proves nothing (`redis_query` takes `GEORADIUS … STORE`, a
- * write; trinity R3, astra P1). Any other MCP tool waits for 시작.
+ * write; trinity R3, astra P1). Any other MCP tool waits for 시작. The `github` and `filesystem`
+ * servers are there only when the operator configured them.
  */
 export const PLAN_READ_MCP_TOOLS: readonly string[] = [
   'mcp__plan__plan_submit',
@@ -97,6 +107,11 @@ export function checkPlanPendingCall(toolName: string, toolInput: Record<string,
   if (toolName === 'Skill') {
     const skill = typeof toolInput.skill === 'string' ? toolInput.skill : '';
     return PLAN_SKILLS.includes(skill) ? null : `the skill ${skill || '(none)'} loads once the plan is started`;
+  }
+  if (toolName === DEV_TOOLS_GH_TOOL) {
+    // `account` acts as an environment's GitHub account: approve or merge, never a read.
+    const verdict = hasAccountKey(toolInput) ? null : classifyGhArgv(toolInput.args);
+    return verdict?.ok && verdict.kind === 'read' ? null : 'only gh reads run before the plan is started';
   }
   if (toolName.startsWith('mcp__')) {
     return PLAN_READ_MCP_TOOLS.includes(toolName) ? null : `${toolName} is not one of the read tools`;
