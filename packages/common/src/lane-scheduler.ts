@@ -11,7 +11,8 @@
  * - `group`: what the service limits together (a method). A call the service refused as too many waits and is tried
  *   again; only its group waits with it.
  *
- * The overall rate is a token bucket. A call runs in its caller's async context.
+ * The overall rate is a token bucket. A call runs in its caller's async context. One that is not answered holds its lane
+ * and its place for `maxHoldMs`; then the next goes on, and its caller still hears a late answer.
  */
 import { AsyncResource } from 'node:async_hooks';
 
@@ -26,6 +27,8 @@ export interface LaneSchedulerOptions {
   maxQueueSize: number;
   /** Calls that may run at once. */
   maxInFlight: number;
+  /** How long a call without an answer keeps others waiting, in ms. */
+  maxHoldMs: number;
   /**
    * Whether a failed call is tried again, in its own place: how long the service asks its group to wait, in ms, when
    * `error` is its "too many calls"; 0 to try again at once; undefined when the call failed.
@@ -61,6 +64,7 @@ const DEFAULTS: LaneSchedulerOptions = {
   minInterval: 0,
   maxQueueSize: 200,
   maxInFlight: 10,
+  maxHoldMs: 30_000,
 };
 
 export class LaneScheduler {
@@ -207,18 +211,26 @@ export class LaneScheduler {
     this.lastStart = Date.now();
     this.inFlight++;
     if (lane !== undefined) this.busyLanes.add(lane);
+    let holds = true;
+    const letGo = () => {
+      if (!holds) return;
+      holds = false;
+      clearTimeout(limit);
+      this.inFlight--;
+      if (lane !== undefined) this.busyLanes.delete(lane);
+      this.pump();
+      if (this.queue.length === 0 && this.inFlight === 0) {
+        for (const done of this.idleWaiters.splice(0)) done();
+      }
+    };
+    const limit = setTimeout(letGo, this.options.maxHoldMs);
     try {
       const value = await waiting.execute();
       for (const caller of waiting.settle) caller.resolve(value);
     } catch (error) {
       this.failed(waiting, error);
     }
-    this.inFlight--;
-    if (lane !== undefined) this.busyLanes.delete(lane);
-    this.pump();
-    if (this.queue.length === 0 && this.inFlight === 0) {
-      for (const done of this.idleWaiters.splice(0)) done();
-    }
+    letGo();
   }
 
   private failed(waiting: Waiting, error: unknown): void {
@@ -237,6 +249,7 @@ export class LaneScheduler {
     if (newer) newer.settle.unshift(...waiting.settle);
     else this.insertAgain(waiting);
     if (waitMs > 0) this.pause(waiting.group, waitMs);
+    else this.pump();
   }
 
   /** A call without a group pauses the calls without one. */

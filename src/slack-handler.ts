@@ -10784,8 +10784,11 @@ export class SlackHandler {
   }
 
   /** Wait for what is still on its way to Slack, `timeoutMs` at most (shutdown). False when some of it was left. */
-  flushDisplay(timeoutMs: number): Promise<boolean> {
-    return displayLaneOf(this.slackApi).flush(timeoutMs);
+  async flushDisplay(timeoutMs: number): Promise<boolean> {
+    const until = Date.now() + timeoutMs;
+    // The lane first: its work ends in calls of the queue.
+    const drawn = await displayLaneOf(this.slackApi).flush(timeoutMs);
+    return (await this.slackApi.idle(Math.max(0, until - Date.now()))) && drawn;
   }
 
   /** Expose SlackApiHelper for workspace URL initialization */

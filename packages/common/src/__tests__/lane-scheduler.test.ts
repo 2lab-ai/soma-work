@@ -312,6 +312,34 @@ describe('LaneScheduler', () => {
     expect(seen).toEqual(['ko', 'en']);
   });
 
+  it('a call that is not answered gives up its lane and its place after maxHoldMs; its caller still gets a late answer', async () => {
+    const scheduler = new LaneScheduler({ ...FREE, maxInFlight: 1, maxHoldMs: 30 });
+    const slow = deferred<string>();
+    const order: string[] = [];
+    const first = scheduler.run(() => slow.promise, { lane: 'a' });
+    const second = deferred();
+    const next = scheduler.run(
+      async () => {
+        order.push('next');
+        await second.promise;
+      },
+      { lane: 'a' },
+    );
+    const third = scheduler.run(async () => void order.push('third'), { lane: 'a' });
+    await tick();
+    expect(order).toEqual([]);
+    await new Promise((resolve) => setTimeout(resolve, 45));
+    expect(order[0]).toBe('next');
+    // The late answer does not let go of a lane that is another call's by now.
+    slow.resolve('late');
+    await expect(first).resolves.toBe('late');
+    expect(order).toEqual(['next']);
+    second.resolve();
+    await Promise.all([next, third]);
+    expect(order).toEqual(['next', 'third']);
+    await expect(scheduler.idle(10)).resolves.toBe(true);
+  });
+
   it('idle() settles once nothing waits or runs, and gives up after its limit', async () => {
     const scheduler = new LaneScheduler(FREE);
     await expect(scheduler.idle(10)).resolves.toBe(true);

@@ -4,12 +4,11 @@
  * takes 300 ms and a model stream that is a script.
  *
  * Time is virtual (fake timers), so a loaded machine changes nothing: only what the pipeline WAITS for counts.
- * `SlackApiHelper`'s own queue is taken out — each call starts when it is issued — so the order asserted here is the
- * order this pipeline issues, per message and per thread.
+ * `SlackApiHelper`'s queue is the real one, with its limits: the times and the order asserted here, per message and per
+ * thread, are what Slack gets.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { SlackApiHelper } from '@soma/slack/slack-api-helper';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentStreamEvent } from '../agent-runtime/stream-types';
 import { ClaudeHandler } from '../claude-handler';
@@ -169,9 +168,13 @@ describe('turn latency', () => {
       await vi.advanceTimersToNextTimerAsync();
     }
   }
+  /** Exactly `ms` later: a timer of its own, or time would jump to whichever comes next. */
   const settle = (ms: number) => {
-    const from = Date.now();
-    return until(() => Date.now() - from >= ms);
+    let over = false;
+    void sleep(ms).then(() => {
+      over = true;
+    });
+    return until(() => over);
   };
 
   function message(text: string, threadTs?: string): any {
@@ -207,8 +210,6 @@ describe('turn latency', () => {
     seq = 0;
     results = [];
     script = () => answer();
-    vi.spyOn(SlackApiHelper.prototype as any, 'enqueue').mockImplementation(((run: () => Promise<unknown>) =>
-      run()) as any);
     if (!userSettingsStore.getUserSettings(USER)) userSettingsStore.createPendingUser(USER, 'Owner');
     userSettingsStore.acceptUser(USER, 'U0ADMIN');
     userSettingsStore.setUserEmail(USER, 'o@example.com', 'slack');
@@ -310,7 +311,8 @@ describe('turn latency', () => {
     it('a new session waits for the one message its thread hangs on', async () => {
       const turn = send(message('hello there'));
       await until(() => turn.settledAt !== undefined);
-      expect(queries[0].at - turn.sentAt).toBeLessThanOrEqual(350);
+      // One round trip, and the 20 ms the queue keeps between the calls that start before it.
+      expect(queries[0].at - turn.sentAt).toBeLessThanOrEqual(RTT + 3 * 20);
       expect((turn.settledAt as number) - last(results)).toBeLessThanOrEqual(200);
       // Not the message's own thread: the new one, whose first message had to exist.
       const root = calls.find((c) => c.method === 'chat.postMessage' && !c.args.thread_ts);

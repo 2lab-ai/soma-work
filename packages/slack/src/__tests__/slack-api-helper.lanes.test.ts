@@ -144,18 +144,6 @@ describe('SlackApiHelper — one lane per thread', () => {
     expect(order).toEqual(['update refused', 'post answer', 'update status']);
   });
 
-  it('asks for a user or a channel once; a failed lookup is asked again', async () => {
-    const { helper, client } = harness();
-    await Promise.all([helper.getUserName('U1'), helper.getUserName('U1')]);
-    await expect(helper.getUserName('U1')).resolves.toBe('name of U1');
-    expect(client.users.info).toHaveBeenCalledTimes(1);
-
-    client.conversations.info.mockRejectedValueOnce(new Error('down'));
-    await expect(helper.getChannelName('C1')).resolves.toBe('C1');
-    await expect(helper.getChannelName('C1')).resolves.toBe('#C1');
-    expect(client.conversations.info).toHaveBeenCalledTimes(2);
-  });
-
   it('a refusal without a readable retry-after waits the usual five seconds, not forever', async () => {
     vi.useFakeTimers();
     try {
@@ -186,41 +174,6 @@ describe('SlackApiHelper — one lane per thread', () => {
     expect(order).toEqual(['post one', 'post two']);
     letGo('post one');
     await one;
-  });
-
-  it('asks for a user again after five minutes, not before', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    try {
-      const { helper, client } = harness();
-      await helper.getUserName('U1');
-      vi.setSystemTime(Date.now() + 5 * 60 * 1000 - 1);
-      await helper.getUserName('U1');
-      expect(client.users.info).toHaveBeenCalledTimes(1);
-      vi.setSystemTime(Date.now() + 1);
-      await helper.getUserName('U1');
-      expect(client.users.info).toHaveBeenCalledTimes(2);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('a lookup that fails late does not throw away the newer answer', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    try {
-      const { helper, client } = harness();
-      let failOld: (error: Error) => void = () => {};
-      client.users.info.mockImplementationOnce(() => new Promise((_resolve, reject) => (failOld = reject)));
-      const old = helper.getUserName('U1');
-      await tick();
-      vi.setSystemTime(Date.now() + 10 * 60 * 1000);
-      await expect(helper.getUserName('U1')).resolves.toBe('name of U1');
-      failOld(new Error('late'));
-      await expect(old).resolves.toBe('U1');
-      await expect(helper.getUserName('U1')).resolves.toBe('name of U1');
-      expect(client.users.info).toHaveBeenCalledTimes(2);
-    } finally {
-      vi.useRealTimers();
-    }
   });
 
   it('idle() waits for the calls nobody waited for', async () => {

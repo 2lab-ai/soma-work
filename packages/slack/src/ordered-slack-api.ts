@@ -6,7 +6,7 @@ import { type EnqueueOptions, type MessageOptions, SlackApiHelper } from './slac
  *
  * `SlackApiHelper` keeps the issue order of its own calls. That is not enough once nobody waits for them: a reaction
  * change is two calls with a decision between them, and a turn's stream is opened and closed through the raw client,
- * which never passes the helper. So every write to a thread or a message takes its place in one {@link DisplayLane}
+ * which never passes the helper. So every post to a thread and every reaction takes its place in one {@link DisplayLane}
  * per Slack connection — the single calls through {@link OrderedSlackApi}, the longer pieces (`TurnSurface`,
  * `ReactionManager`) as one piece of work under the same key.
  */
@@ -26,10 +26,13 @@ export function displayLaneOf(slackApi: unknown): DisplayLane {
 /** Posts into one thread. */
 export const threadLane = (channel: string, threadTs: string | undefined): string =>
   `thread:${channel}:${threadTs ?? ''}`;
-/** Changes to one message: its reactions, its text, its deletion. */
+/** The reactions on one message. */
 export const messageLane = (channel: string, ts: string): string => `message:${channel}:${ts}`;
 
-/** {@link SlackApiHelper} with every write in its lane. A post outside a thread has no order to keep. */
+/**
+ * {@link SlackApiHelper} with posts and reactions in their lanes. A post outside a thread has no order to keep. Edits
+ * and deletions go straight to the helper: its queue keeps their order and sends only the newest of the edits that wait.
+ */
 export class OrderedSlackApi extends SlackApiHelper {
   private readonly lane = displayLaneOf(this);
 
@@ -51,16 +54,6 @@ export class OrderedSlackApi extends SlackApiHelper {
   ): ReturnType<SlackApiHelper['postEphemeral']> {
     const post = () => super.postEphemeral(channel, user, text, threadTs, blocks);
     return threadTs ? this.lane.run(threadLane(channel, threadTs), 'chat.postEphemeral', post) : post();
-  }
-
-  override updateMessage(
-    ...args: Parameters<SlackApiHelper['updateMessage']>
-  ): ReturnType<SlackApiHelper['updateMessage']> {
-    return this.lane.run(messageLane(args[0], args[1]), 'chat.update', () => super.updateMessage(...args));
-  }
-
-  override deleteMessage(channel: string, ts: string): Promise<void> {
-    return this.lane.run(messageLane(channel, ts), 'chat.delete', () => super.deleteMessage(channel, ts));
   }
 
   override addReactionResult(

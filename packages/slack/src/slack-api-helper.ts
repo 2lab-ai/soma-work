@@ -49,9 +49,6 @@ export interface EnqueueOptions {
   priority?: boolean;
 }
 
-/** How long a user's or a channel's looked-up record is used before it is asked for again. */
-const LOOKUP_TTL_MS = 5 * 60 * 1000;
-const LOOKUP_LIMIT = 1000;
 /** Messages whose thread is remembered. */
 const KNOWN_THREADS_LIMIT = 5000;
 
@@ -304,7 +301,6 @@ export class SlackApiHelper {
   private readonly scheduler: LaneScheduler;
   /** `channel:ts` → the thread that message is in: an edit names only the message. */
   private readonly threadOf = new Map<string, string>();
-  private readonly lookups = new Map<string, { at: number; value: Promise<any> }>();
 
   /**
    * The HOST's single thread-post hook. Set by whoever composes the app; kept
@@ -409,27 +405,12 @@ export class SlackApiHelper {
     return `${channel}:${this.threadOf.get(`${channel}:${ts}`) ?? ts}`;
   }
 
-  /** A record asked for once per {@link LOOKUP_TTL_MS}; a failed lookup is not kept. */
-  private lookup<T>(method: string, id: string, execute: () => Promise<T>): Promise<T> {
-    const key = `${method}:${id}`;
-    const known = this.lookups.get(key);
-    if (known && Date.now() - known.at < LOOKUP_TTL_MS) return known.value;
-    const value = this.enqueue(method, execute);
-    const entry = { at: Date.now(), value };
-    this.lookups.delete(key);
-    setBounded(this.lookups, key, entry, LOOKUP_LIMIT);
-    value.catch(() => {
-      if (this.lookups.get(key) === entry) this.lookups.delete(key);
-    });
-    return value;
-  }
-
   /**
    * 사용자 ID로 사용자 이름 조회
    */
   async getUserName(userId: string): Promise<string> {
     try {
-      const result = await this.lookup('users.info', userId, () => this.app.client.users.info({ user: userId }));
+      const result = await this.enqueue('users.info', () => this.app.client.users.info({ user: userId }));
       return result.user?.real_name || result.user?.name || userId;
     } catch (error) {
       this.logger.warn('Failed to get user name', { userId, error });
@@ -446,7 +427,7 @@ export class SlackApiHelper {
     email?: string;
   }> {
     try {
-      const result = await this.lookup('users.info', userId, () => this.app.client.users.info({ user: userId }));
+      const result = await this.enqueue('users.info', () => this.app.client.users.info({ user: userId }));
       const profile = (result.user as any)?.profile;
       return {
         displayName: profile?.display_name || (result.user as any)?.real_name || (result.user as any)?.name || userId,
@@ -467,7 +448,7 @@ export class SlackApiHelper {
       if (channelId.startsWith('D')) {
         return 'DM';
       }
-      const result = await this.lookup('conversations.info', channelId, () =>
+      const result = await this.enqueue('conversations.info', () =>
         this.app.client.conversations.info({ channel: channelId }),
       );
       return `#${(result.channel as any)?.name || channelId}`;
@@ -1016,7 +997,7 @@ export class SlackApiHelper {
    */
   async getChannelInfo(channelId: string): Promise<any> {
     try {
-      const result = await this.lookup('conversations.info', channelId, () =>
+      const result = await this.enqueue('conversations.info', () =>
         this.app.client.conversations.info({ channel: channelId }),
       );
       return result.channel;

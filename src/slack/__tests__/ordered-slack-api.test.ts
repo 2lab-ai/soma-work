@@ -19,9 +19,8 @@ function slack() {
     chat: { postMessage: call('post'), update: call('update'), delete: call('delete'), postEphemeral: call('eph') },
     reactions: { add: call('add'), remove: call('remove') },
   };
-  const api = new OrderedSlackApi({ client } as never);
-  // The helper's own queue is not what is tested here.
-  (api as any).enqueue = (run: () => Promise<unknown>) => run();
+  // The rate is not what is tested here.
+  const api = new OrderedSlackApi({ client } as never, { minInterval: 0, bucketSize: 100 });
   return { api, log, answers };
 }
 
@@ -33,23 +32,23 @@ describe('OrderedSlackApi — what nobody waits for still comes in order', () =>
     vi.useRealTimers();
   });
 
-  it('writes to one message run one after the other, in the order they were issued', async () => {
+  it('the reactions on one message come in order, and so do its edits and its deletion', async () => {
     const { api, log } = slack();
     void api.addReaction('C1', '1.0', 'eyes');
     void api.removeReaction('C1', '1.0', 'eyes');
+    await vi.runAllTimersAsync();
+    expect(log.splice(0)).toEqual(['add eyes', 'add done', 'remove eyes', 'remove done']);
     void api.updateMessage('C1', '1.0', 'new text');
     void api.deleteMessage('C1', '1.0');
     await vi.runAllTimersAsync();
-    expect(log).toEqual([
-      'add eyes',
-      'add done',
-      'remove eyes',
-      'remove done',
-      'update new text',
-      'update done',
-      'delete',
-      'delete done',
-    ]);
+    expect(log).toEqual(['update new text', 'update done', 'delete', 'delete done']);
+  });
+
+  it('of the edits of one message that wait, only the newest is sent', async () => {
+    const { api, log } = slack();
+    for (const text of ['v1', 'v2', 'v3']) void api.updateMessage('C1', '1.0', text);
+    await vi.runAllTimersAsync();
+    expect(log).toEqual(['update v1', 'update done', 'update v3', 'update done']);
   });
 
   it('posts into one thread come in order; another thread, another message and the channel itself do not wait', async () => {
@@ -91,16 +90,23 @@ describe('OrderedSlackApi — what nobody waits for still comes in order', () =>
     expect(log).toContain('add eyes');
   });
 
-  it('a write Slack never answers holds its own message for 30 s, and nothing else', async () => {
+  it.each([
+    ['a post', 'post', (api: OrderedSlackApi) => api.postMessage('C1', 'x', { threadTs: '1.0' })],
+    ['a reaction', 'add', (api: OrderedSlackApi) => api.addReaction('C1', '1.0', 'x')],
+    ['an edit', 'update', (api: OrderedSlackApi) => api.updateMessage('C1', '1.0', 'x')],
+  ])('%s Slack never answers holds the next one of its kind for 30 s, and nothing else', async (_what, method, write) => {
     const { api, log, answers } = slack();
-    answers.set('update', () => new Promise(() => {}));
-    void api.updateMessage('C1', '1.0', 'x');
-    void api.addReaction('C1', '1.0', 'eyes');
+    answers.set(method, () => {
+      answers.delete(method);
+      return new Promise(() => {});
+    });
+    void write(api);
+    void write(api);
     void api.addReaction('C1', '2.0', 'brain');
     await vi.advanceTimersByTimeAsync(29_000);
-    expect(log).toEqual(['update x', 'add brain', 'add done']);
-    await vi.advanceTimersByTimeAsync(1_500);
-    expect(log).toContain('add eyes');
+    expect(log).toEqual([`${method} x`, 'add brain', 'add done']);
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(log.slice(3)).toEqual([`${method} x`, `${method} done`]);
   });
 
   it('one connection has one lane, whoever asks for it', () => {
