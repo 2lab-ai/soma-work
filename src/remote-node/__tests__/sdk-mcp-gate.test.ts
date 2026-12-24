@@ -207,6 +207,19 @@ describe('an in-process MCP server of a node turn (V4b.2)', () => {
     expect(promptsAsked).toHaveLength(0);
   });
 
+  it('after the transport closed, with the turn’s records still there: nothing runs and nobody is asked', async () => {
+    const sides = await connectAll();
+    clearance.clear(PLAN_TOOL, { title: 'p' });
+    clearance.pend(PLAN_TOOL, { title: 'q' });
+    for (const side of Object.values(sides)) side.onclose?.();
+    expect(isError(await submit(sides, { title: 'p' }))).toBe(true);
+    await prompt(sides, PLAN_TOOL, { title: 'q' });
+    expect(planRuns).toHaveLength(0);
+    expect(promptsAsked).toHaveLength(0);
+    // Not used up either: a call that did not run took nothing.
+    expect(clearance.size).toBe(2);
+  });
+
   it('initialize and tools/list pass as they are (the SDK’s own manifest capture)', async () => {
     const sides = await connectAll();
     const init = await deliver(sides.plan, 'initialize', {

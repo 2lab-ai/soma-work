@@ -182,7 +182,7 @@ export function gateTransport(server: string, inner: GateTransport, options: Sdk
       const askedTool = typeof args.tool_name === 'string' ? args.tool_name : '';
       const askedInput = isObject(args.input) ? args.input : {};
       // One prompt per request id: a second one under an id still waiting would take the first one's answer.
-      const pending = prompts.has(call.id) ? undefined : clearance.takePending(askedTool, askedInput);
+      const pending = ended || prompts.has(call.id) ? undefined : clearance.takePending(askedTool, askedInput);
       logger.info('A node turn’s permission prompt', {
         nodeId: options.binding.nodeId,
         sessionKey: options.binding.sessionKey,
@@ -199,7 +199,7 @@ export function gateTransport(server: string, inner: GateTransport, options: Sdk
       outer.onmessage?.(message, extra);
       return;
     }
-    const verdict = judgeAtEndpoint(options.policy, clearance, toolName, args, true);
+    const verdict = judgeAtEndpoint(options.policy, clearance, toolName, args, !ended);
     logger.info('A node turn’s in-process MCP call', {
       nodeId: options.binding.nodeId,
       sessionKey: options.binding.sessionKey,
