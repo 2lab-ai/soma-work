@@ -12,8 +12,10 @@
  *     only `call` uses the section's secrets (`calls` reads the records the daemon keeps).
  *
  * Any other tool: `undefined`, and step 4 is what it was. Pure; the configuration is not read here.
+ * {@link githubMcpToolOf} answers one more question of step 4: whose grant gate a merge or PR create by the bot follows.
  */
 
+import { ghPrCreateBody, ghPrMergeTarget } from '@soma/process-shared/dev-tools/gh-argv.js';
 import { ADMIN_ONLY_SERVER_TOOLS, SERVER_TOOLS_PREFIX } from './server-tools-admin/catalog';
 
 /** The server-tools server section a non-server-tools call uses the secrets of. */
@@ -46,6 +48,17 @@ export const PHONE_CALLS_ADMIN_ONLY = "calls reads an environment line's calls a
  */
 export function hasAccountKey(input: unknown): input is Record<string, unknown> & { account: unknown } {
   return typeof input === 'object' && input !== null && Object.getOwnPropertyDescriptor(input, 'account') !== undefined;
+}
+
+/**
+ * The tool of a `github` MCP server that a dev-tools gh call as the bot does the work of: a PR merge or a PR create.
+ * Where the operator gated that server by grant (`config.json#github.permission`), the gate holds for the same act
+ * through gh. undefined: any other call, one with `account` included (it has its own rules).
+ */
+export function githubMcpToolOf(name: string, input: Record<string, unknown>): string | undefined {
+  if (name !== DEV_TOOLS_GH_TOOL || hasAccountKey(input)) return undefined;
+  if (ghPrMergeTarget(input.args) !== null) return 'mcp__github__merge_pull_request';
+  return ghPrCreateBody(input.args) !== null ? 'mcp__github__create_pull_request' : undefined;
 }
 
 function str(value: unknown): string | undefined {

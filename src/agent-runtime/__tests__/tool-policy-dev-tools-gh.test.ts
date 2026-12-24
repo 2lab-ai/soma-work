@@ -147,6 +147,61 @@ describe('evaluateToolPolicy — dev-tools gh (step 1b)', () => {
     );
   });
 
+  describe('a PR merge pinned to a commit is held as the github MCP merge tool is', () => {
+    const MERGE = ['pr', 'merge', '5', '-R', 'acme/widgets', '--match-head-commit', 'a'.repeat(40), '--squash'];
+    const MCP_MERGE = 'mcp__github__merge_pull_request';
+    /** The decision on the dev-tools merge and on the github MCP one, in the same context. */
+    const both = (ctx: ToolPolicyContext) =>
+      [
+        evaluateToolPolicy(TOOL, { args: MERGE }, ctx),
+        evaluateToolPolicy(MCP_MERGE, { owner: 'acme', repo: 'widgets', pull_number: 5 }, ctx),
+      ].map((r) => r.decision);
+
+    it('no policy opinion on an ordinary turn, in every mode', () => {
+      expect(classifyGhArgv(MERGE)).toMatchObject({ ok: true, kind: 'write' });
+      for (const { label, ctx } of CONTEXTS) expect(both(ctx), label).toEqual(['pass', 'pass']);
+    });
+
+    it('denied while a plan is not started', () => {
+      for (const { label, ctx } of CONTEXTS) {
+        expect(both({ ...ctx, checkPlanPending: checkPlanPendingCall }), label).toEqual(['deny', 'deny']);
+      }
+    });
+
+    it('denied in an incident session: neither is on its evidence list', () => {
+      for (const { label, ctx } of CONTEXTS) {
+        const incident = { ...ctx, incidentReadOnly: { allowedMcpTools: ['mcp__incident__get_incident_evidence'] } };
+        expect(both(incident), label).toEqual(['deny', 'deny']);
+      }
+    });
+
+    it('on a node: asked, or run only with a record of this very call', () => {
+      const cleared: unknown[] = [];
+      for (const { label, ctx } of CONTEXTS) {
+        const node = (stage: NonNullable<NonNullable<ToolPolicyContext['nodeTurn']>['stage']>) =>
+          both({ ...ctx, nodeTurn: { nodeId: 'node_1', stage } });
+        expect(node({ at: 'hook' }), label).toEqual(['ask', 'ask']);
+        expect(node({ at: 'endpoint', turnAlive: true, cleared: () => null }), label).toEqual(['deny', 'deny']);
+        node({
+          at: 'endpoint',
+          turnAlive: true,
+          cleared: (toolName, input) => {
+            cleared.push([toolName, input]);
+            return null;
+          },
+        });
+      }
+      expect(cleared).toContainEqual([TOOL, { args: MERGE }]);
+    });
+
+    it('one without a pinned commit is refused at step 1b, for admins too', () => {
+      const args = ['pr', 'merge', '5', '-R', 'acme/widgets', '--squash'];
+      for (const { label, ctx } of CONTEXTS) {
+        expect(evaluateToolPolicy(TOOL, { args }, ctx).reason, label).toBe(`devops-secret: ${refusalOf(args)}`);
+      }
+    });
+  });
+
   it('leaves near-miss tool names to the other steps', () => {
     const args = ['pr', 'merge', '5', '-R', 'acme/widgets'];
     for (const tool of [

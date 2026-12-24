@@ -143,6 +143,7 @@ describe('checkPlanPendingCall — the dev-tools gh', () => {
     for (const args of [
       ['pr', 'create', ...R, '--head', 'x', '--title', 't', '--body', 'Closes #7'],
       ['pr', 'create', ...R, '-H', 'x', '-t', 't', '--body=Closes #7'],
+      ['pr', 'merge', '12', ...R, '--match-head-commit', 'a'.repeat(40), '--squash'],
       ['pr', 'comment', '12', ...R, '--body', 'x'],
       ['pr', 'close', '12', ...R],
       ['issue', 'create', ...R, '--title', 't', '--body', 'b'],

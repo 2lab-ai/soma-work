@@ -51,7 +51,7 @@ import {
   envSkillRegistry,
   envSkillSandboxDenyRead,
 } from '../../env-skill-registry';
-import { envToolScope } from '../../env-tool-scope';
+import { envToolScope, githubMcpToolOf } from '../../env-tool-scope';
 import { loadEnvironments } from '../../env-users';
 import type { IncidentEvidence, IncidentEvidenceConfig } from '../../incident/evidence';
 import { assertIncidentRequest, buildIncidentSdkOptions, type IncidentRequestLike } from '../../incident/sdk-options';
@@ -547,13 +547,16 @@ export async function buildStreamOptions(
         // Without it, an admin-only tool stays shut (naming the environment, when it is one's server) …
         const scope = envToolScope(name, toolInput);
         const adminOnly = scope?.adminOnly ?? ADMIN_ONLY_SERVER_TOOLS.get(name);
-        // … and an ordinary tool keeps following the server-tools grants, on an environment's server too.
+        // … and an ordinary tool keeps following the server-tools grants, on an environment's server too. A merge or a
+        // PR create through the dev-tools gh follows the grants of the github server's tool as well.
+        const granted = (tool: string | undefined) =>
+          tool !== undefined && gatedServerNames.length > 0
+            ? (deps.checkMcpToolPermission(tool, policyUser, cachedPermConfig, gatedServerNames) ?? null)
+            : null;
         const denied =
           adminOnly !== undefined
             ? (environment ?? adminOnly)
-            : gatedServerNames.length > 0
-              ? (deps.checkMcpToolPermission(name, policyUser, cachedPermConfig, gatedServerNames) ?? null)
-              : null;
+            : (granted(name) ?? granted(githubMcpToolOf(name, toolInput)));
         if (denied === null) return null;
         // One more way in (secret-access WU2, #1338): every secret the call uses is granted to the requester —
         // always, or in this thread. A call that uses no secret (a host command) never opens this way.
