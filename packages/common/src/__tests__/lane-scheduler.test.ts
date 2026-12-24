@@ -340,6 +340,42 @@ describe('LaneScheduler', () => {
     await expect(scheduler.idle(10)).resolves.toBe(true);
   });
 
+  it.each([
+    'still runs',
+    'is over',
+  ])('a `latest` call that outlived maxHoldMs and is refused then is not sent again: a newer one %s', async (newer) => {
+    const scheduler = new LaneScheduler({
+      ...FREE,
+      maxHoldMs: 20,
+      retryAfterMs: (error) => (error as { retry?: number }).retry,
+    });
+    const sent: string[] = [];
+    const answers = { v1: deferred<string>(), v2: deferred<string>() };
+    const edit = (text: 'v1' | 'v2') =>
+      scheduler.run(
+        () => {
+          sent.push(text);
+          return answers[text].promise;
+        },
+        { lane: 'a', latest: 'header' },
+      );
+    const old = edit('v1');
+    const newest = edit('v2');
+    await new Promise((resolve) => setTimeout(resolve, 35));
+    expect(sent).toEqual(['v1', 'v2']);
+    if (newer === 'is over') {
+      answers.v2.resolve('v2');
+      await newest;
+    }
+    answers.v1.reject(Object.assign(new Error('ratelimited'), { retry: 0 }));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(sent).toEqual(['v1', 'v2']);
+    answers.v2.resolve('v2');
+    // Both callers get the answer of the edit that counts, as when the older one still waited.
+    await expect(Promise.all([old, newest])).resolves.toEqual(['v2', 'v2']);
+    await expect(scheduler.idle(100)).resolves.toBe(true);
+  });
+
   it('idle() settles once nothing waits or runs, and gives up after its limit', async () => {
     const scheduler = new LaneScheduler(FREE);
     await expect(scheduler.idle(10)).resolves.toBe(true);

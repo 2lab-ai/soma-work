@@ -5,7 +5,8 @@
  *   calls without one, overlap.
  * - `latest`: a call that makes an older one with the same key pointless (an edit of the same message). An older one that
  *   still waits is not sent: both callers get the newer one's answer. The newer one takes its place in the queue unless
- *   other calls of the lane were asked for in between; then it goes after them.
+ *   other calls of the lane were asked for in between; then it goes after them. An older one that still runs when the
+ *   newer one starts (see `maxHoldMs`) is not sent again either.
  * - `priority`: goes ahead of the ordinary calls, but not without end — while ordinary calls wait, every fourth slot is
  *   theirs. It never overtakes an older call of its own lane: it takes that one along to the front.
  * - `group`: what the service limits together (a method). A call the service refused as too many waits and is tried
@@ -73,6 +74,8 @@ export class LaneScheduler {
   private queue: Waiting[] = [];
   private inFlight = 0;
   private readonly busyLanes = new Set<string>();
+  /** `latest` key → the newest call with it that runs. */
+  private readonly newestRunning = new Map<string, Waiting>();
   /** Group → when its calls may go on. */
   private readonly pausedGroups = new Map<string, number>();
   private tokens: number;
@@ -105,7 +108,10 @@ export class LaneScheduler {
     });
   }
 
-  /** Settles true once nothing waits or runs, or false after `timeoutMs`. */
+  /**
+   * Settles true once nothing waits or runs, or false after `timeoutMs`. A call without an answer for `maxHoldMs` counts
+   * as over: a shutdown does not wait for what nobody has answered that long.
+   */
   idle(timeoutMs: number): Promise<boolean> {
     if (this.queue.length === 0 && this.inFlight === 0) return Promise.resolve(true);
     return new Promise((resolve) => {
@@ -206,7 +212,7 @@ export class LaneScheduler {
   }
 
   private async start(waiting: Waiting): Promise<void> {
-    const { lane } = waiting;
+    const { lane, latest } = waiting;
     this.tokens--;
     this.lastStart = Date.now();
     this.inFlight++;
@@ -224,10 +230,21 @@ export class LaneScheduler {
       }
     };
     const limit = setTimeout(letGo, this.options.maxHoldMs);
+    if (latest !== undefined) {
+      // From here on this one answers for both; left without callers, the older one is over however it ends.
+      const older = this.newestRunning.get(latest);
+      if (older) waiting.settle.unshift(...older.settle.splice(0));
+      this.newestRunning.set(latest, waiting);
+    }
+    const over = () => {
+      if (latest !== undefined && this.newestRunning.get(latest) === waiting) this.newestRunning.delete(latest);
+    };
     try {
       const value = await waiting.execute();
+      over();
       for (const caller of waiting.settle) caller.resolve(value);
     } catch (error) {
+      over();
       this.failed(waiting, error);
     }
     letGo();
@@ -247,7 +264,8 @@ export class LaneScheduler {
     }
     const newer = this.waitingFor(waiting.latest);
     if (newer) newer.settle.unshift(...waiting.settle);
-    else this.insertAgain(waiting);
+    // No caller is left when a newer one has taken over.
+    else if (waiting.settle.length > 0) this.insertAgain(waiting);
     if (waitMs > 0) this.pause(waiting.group, waitMs);
     else this.pump();
   }

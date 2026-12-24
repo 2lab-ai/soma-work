@@ -156,10 +156,13 @@ describe('SlackApiHelper — one lane per thread', () => {
         ),
       );
       const update = helper.updateMessage('C1', '1.0', 'status');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(client.chat.update).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(4900);
-      expect(order).toEqual([]);
+      expect(client.chat.update).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(200);
       await update;
+      expect(client.chat.update).toHaveBeenCalledTimes(2);
       expect(order).toEqual(['update status']);
     } finally {
       vi.useRealTimers();
