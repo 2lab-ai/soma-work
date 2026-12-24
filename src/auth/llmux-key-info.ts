@@ -24,6 +24,8 @@ export interface LlmuxKeyDmInput {
   rotatedAtMs?: number;
   /** Set by `key rotate`: this DM carries a secret that replaced the previous one just now. */
   rotatedNow?: boolean;
+  /** The bot could not save this key (`TenantKeyLease.unsaved`): a restart may end it. */
+  unsaved?: boolean;
   /** The person's pools, already rendered (`myPoolsDmText`, W13) — shown under the key details. */
   poolSummary?: string;
 }
@@ -124,6 +126,12 @@ export function buildLlmuxKeyDmText(input: LlmuxKeyDmInput): string {
 
   return [
     ...header,
+    ...(input.unsaved
+      ? [
+          '',
+          '⚠️ 봇이 이 키를 파일에 저장하지 못했습니다. 지금은 쓸 수 있지만, 저장되기 전에 봇이 다시 시작하면 끊길 수 있습니다 — 그때는 `key rotate`로 새 키를 받으세요. 관리자에게 봇 데이터 폴더의 디스크 공간과 권한을 확인해 달라고 알려 주세요.',
+        ]
+      : []),
     '',
     `• 키: \`${secret}\`${identity.length > 0 ? ` (${identity.join(', ')})` : ''}`,
     `• 서버: \`${rootUrl}\``,

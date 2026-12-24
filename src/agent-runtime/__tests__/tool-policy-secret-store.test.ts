@@ -413,6 +413,7 @@ describe('evaluateToolPolicy — the llmux tenant key store is kept like the sec
       ['Bash', { command: `cd ${DATA_DIR} && cat llmux-tenant-keys.json` }],
       ['Bash', { command: `cd ${DATA_DIR}; cp llmux-tenant-keys.json.bak /tmp/x` }],
       ['Bash', { command: `cd ${DATA_DIR} && cat ./llmux-tenant-keys.json.tmp-4242` }],
+      ['Bash', { command: `cd ${DATA_DIR} && cat .llmux-tenant-keys.json.tmp-4242-0a1b` }],
       ['Bash', { command: `cat ${path.join('..', '..', path.basename(DATA_DIR), 'llmux-tenant-keys.json')}` }],
       ['Read', { file_path: store }],
       ['Grep', { pattern: 'lmk-', path: store }],
@@ -420,6 +421,7 @@ describe('evaluateToolPolicy — the llmux tenant key store is kept like the sec
       ['Read', { file_path: `${store}.bak` }],
       ['Read', { file_path: `${store}.tmp-4242` }],
       ['Grep', { pattern: 'lmk-', path: `${store}.tmp-4242` }],
+      ['Read', { file_path: path.join(DATA_DIR, '.llmux-tenant-keys.json.tmp-4242-0a1b') }],
     ];
     for (const [tool, input] of calls) {
       for (const { label, ctx } of CONTEXTS) {
@@ -432,7 +434,12 @@ describe('evaluateToolPolicy — the llmux tenant key store is kept like the sec
 
   it('is in the CLI deny rules every session gets', () => {
     expect(secretStoreDenyRules()).toEqual(
-      expect.arrayContaining([`Read(/${store})`, `Read(/${store}.*)`, `Edit(/${store}.*)`]),
+      expect.arrayContaining([
+        `Read(/${store})`,
+        `Read(/${store}.*)`,
+        `Edit(/${store}.*)`,
+        `Read(/${path.join(DATA_DIR, '.llmux-tenant-keys.json')}.*)`,
+      ]),
     );
   });
 });

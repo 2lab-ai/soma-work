@@ -84,6 +84,12 @@ describe('Claude Code 키 tab — a person', () => {
     expect(html).toContain('받은 키 없음');
   });
 
+  it('a key file the bot cannot read: says so instead of that they hold no key', () => {
+    const html = r.lkRow(person({ key: null, keyUnreadable: true }), true);
+    expect(html).toContain('키 파일을 읽지 못');
+    expect(html).not.toContain('받은 키 없음');
+  });
+
   it('without admin mode, or while a change is on its way, the switch cannot move', () => {
     expect(r.lkRow(person(), false)).toContain(' disabled');
     expect(r.lkRow(person(), false)).toContain('관리자 모드를 켜야 바꿀 수 있습니다');
@@ -259,6 +265,15 @@ describe('Claude Code 키 tab — switching', () => {
     h.r.setLk({ users: [person({ revokePending: true })] });
     await h.r.lkRetry({ getAttribute: () => 'U_ALICE' });
     expect(h.apiWrite).toHaveBeenCalledWith('PUT', '/api/settings/llmux-keys/U_ALICE', { access: false });
+  });
+
+  it('a rotation the bot could not save is reported as an error: the old key is dead and the new one may be lost', async () => {
+    const h = harness({ write: { ok: true, data: { user: person(), rotation: 'unsaved' } } });
+    h.r.setLk({ users: [person({ access: true })] });
+    await h.r.lkToggle(input(false));
+    expect(last(h.statuses)?.[1]).toBe(true);
+    expect(last(h.statuses)?.[0]).toContain('이전 키는 더는 쓸 수 없습니다');
+    expect(last(h.statuses)?.[0]).toContain('저장하지 못했습니다');
   });
 
   it('a failed rotation is reported as an error; a refused save says why', async () => {

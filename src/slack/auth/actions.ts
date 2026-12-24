@@ -407,12 +407,20 @@ export function registerAuthActions(app: App): void {
       // silently break every llmux dispatch. Unreachable → persist anyway
       // (operator may be pre-configuring), but banner the warning.
       const reachable = await isLlmuxUp(baseUrl);
-      setLlmuxSettings({ baseUrl, apiKey: apiKey || undefined });
+      let notSaved: string | null = null;
+      try {
+        setLlmuxSettings({ baseUrl, apiKey: apiKey || undefined });
+      } catch (err) {
+        notSaved = (err as Error).message;
+      }
       const userId = actorId(body) ?? '';
       const surface = parseSurfaceMetadata((body as { view?: { private_metadata?: string } })?.view?.private_metadata);
-      const banner = reachable
-        ? `⚙️ llmux settings saved — \`${baseUrl}\` reachable ✅`
-        : `⚙️ llmux settings saved — ⚠️ \`${baseUrl}\` is not answering yet`;
+      const banner =
+        notSaved !== null
+          ? `❌ llmux settings not saved, the old ones stay in use — ${notSaved}`
+          : reachable
+            ? `⚙️ llmux settings saved — \`${baseUrl}\` reachable ✅`
+            : `⚙️ llmux settings saved — ⚠️ \`${baseUrl}\` is not answering yet`;
       await rerenderCardAt(client, surface, userId, banner);
     } catch (err) {
       logger.error('auth view_submission settings failed', err);

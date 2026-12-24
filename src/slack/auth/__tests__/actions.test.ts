@@ -174,6 +174,20 @@ describe('settings and remove submissions — T3 authority and feedback boundari
     expect(rendered).not.toContain('synthetic-new-key');
   });
 
+  it('a save that failed is shown as one, with the reason and never the key', async () => {
+    vi.mocked(isLlmuxUp).mockResolvedValueOnce(true);
+    vi.mocked(setLlmuxSettings).mockImplementationOnce(() => {
+      throw new Error("auth-runtime.json could not be written on the bot's host (ENOSPC)");
+    });
+    const { client } = await submit(AUTH_VIEW_IDS.settings, body('U_ADMIN'));
+    expect(client.chat.update).toHaveBeenCalledWith(expect.objectContaining(surface));
+    const rendered = JSON.stringify(client.chat.update.mock.calls);
+    expect(rendered).toContain('settings not saved');
+    expect(rendered).toContain('ENOSPC');
+    expect(rendered).not.toContain('settings saved');
+    expect(rendered).not.toContain('synthetic-new-key');
+  });
+
   it('remove without an account name acks but performs no deletion', async () => {
     const { ack, client } = await submit(AUTH_VIEW_IDS.remove, body('U_ADMIN'));
     expect(ack).toHaveBeenCalledOnce();

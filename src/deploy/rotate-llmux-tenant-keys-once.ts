@@ -63,7 +63,7 @@ export interface LlmuxTenantKeysRotationMarker {
   rotated: string[];
   /** Users whose key an admin had revoked in llmux — left revoked. */
   revoked: string[];
-  /** Users whose key still has its old secret (llmux refused, or not reached this pass). */
+  /** Users whose key is not done: llmux refused, the new secret could not be saved, or not reached this pass. */
   failed: string[];
   /** Tries so far per user whose key is not handled yet — a pass cut short does not count for people it never tried. */
   attempts?: Record<string, number>;
@@ -238,7 +238,9 @@ export async function rotateLlmuxTenantKeysOnce(
       kind = 'rotated';
     } else {
       const result = await rotateTenantKey(userId, params.profileOf(userId));
-      kind = result.ok ? 'rotated' : result.reason === 'revoked' ? 'revoked' : 'failed';
+      if (!result.ok) kind = result.reason === 'revoked' ? 'revoked' : 'failed';
+      // A new secret that was not saved is lost at the next restart: that boot has to rotate this key again.
+      else kind = result.lease.unsaved ? 'failed' : 'rotated';
     }
     if (kind === 'rotated') rotated.push(userId);
     else if (kind === 'revoked') revoked.push(userId);

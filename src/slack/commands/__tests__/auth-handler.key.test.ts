@@ -324,6 +324,32 @@ describe('AuthHandler — `key rotate` (revoke the old key, DM a new one)', () =
     expect(said).not.toContain('lmk-rotated-2');
   });
 
+  it.each([
+    ['key', 'lmk-secret-1'],
+    ['key rotate', 'lmk-rotated-2'],
+  ])('`%s`: a key the bot could not save is still sent — it is the only copy — and both messages say so', async (text, secret) => {
+    const lease = { secret, baseUrl: 'http://localhost:3456', unsaved: true };
+    ensureTenantKey.mockResolvedValue(lease);
+    rotateTenantKey.mockResolvedValue({ ok: true, lease });
+    const deps = makeDeps();
+    const ctx = makeCtx({ text });
+    await new AuthHandler(deps).execute(ctx);
+    const dmText = deps.slackApi.postMessage.mock.calls[0][1];
+    expect(dmText).toContain(secret);
+    expect(dmText).toContain('저장하지 못했습니다');
+    expect(dmText).toContain('`key rotate`로 새 키');
+    const said = ctx.saidTexts.join('\n');
+    expect(said).toContain('저장하지 못했습니다');
+    expect(said).not.toContain(secret);
+  });
+
+  it('a saved key says nothing about saving', async () => {
+    const deps = makeDeps();
+    const ctx = makeCtx({ text: 'key rotate' });
+    await new AuthHandler(deps).execute(ctx);
+    expect(deps.slackApi.postMessage.mock.calls[0][1] + ctx.saidTexts.join('\n')).not.toContain('저장하지 못했');
+  });
+
   it('works for non-admin users (it is their own key)', async () => {
     const deps = makeDeps();
     await new AuthHandler(deps).execute(makeCtx({ text: 'key rotate', user: 'U999' }));

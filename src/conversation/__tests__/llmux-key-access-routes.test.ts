@@ -40,13 +40,18 @@ vi.mock('../../session-archive', () => ({
 }));
 
 const held: Record<string, { id: string; issuedAtMs: number; rotatedAtMs?: number }> = {};
+let keyFileDamaged = false;
 const retireHeldTenantKey = vi.fn();
 const listUnheldTenantKeys = vi.fn();
 const rotateUnheldTenantKey = vi.fn();
 vi.mock('../../auth/llmux-tenant-keys', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../auth/llmux-tenant-keys')>()),
-  describeTenantKey: (userId: string) =>
-    held[userId] ? { ...held[userId], keyPrefix: 'lmk-xxxx', name: userId, baseUrl: 'http://127.0.0.1:3456' } : null,
+  describeTenantKey: (userId: string) => {
+    if (keyFileDamaged) throw new Error('llmux-tenant-keys.json cannot be read: lmk-secret-context');
+    return held[userId]
+      ? { ...held[userId], keyPrefix: 'lmk-xxxx', name: userId, baseUrl: 'http://127.0.0.1:3456' }
+      : null;
+  },
   retireHeldTenantKey: (...args: unknown[]) => retireHeldTenantKey(...args),
   listUnheldTenantKeys: (...args: unknown[]) => listUnheldTenantKeys(...args),
   rotateUnheldTenantKey: (...args: unknown[]) => rotateUnheldTenantKey(...args),
@@ -62,6 +67,7 @@ describe('llmux key access routes (Claude Code 키 tab)', () => {
   beforeEach(async () => {
     vi.resetModules();
     for (const k of Object.keys(held)) delete held[k];
+    keyFileDamaged = false;
     held.U_ALICE = { id: 'k-alice', issuedAtMs: 1_000, rotatedAtMs: 2_000 };
     retireHeldTenantKey.mockReset();
     retireHeldTenantKey.mockImplementation(async (userId: string) => (held[userId] ? 'rotated' : 'none'));
@@ -181,6 +187,22 @@ describe('llmux key access routes (Claude Code 키 tab)', () => {
     expect(res.body).toMatchObject({ rotation: 'rotated', user: { id: 'U_ALICE', access: false } });
     expect(retireHeldTenantKey).toHaveBeenCalledWith('U_ALICE', { name: 'U_ALICE name', email: 'U_ALICE@example.com' });
     expect(pending.U_ALICE).toBe(false);
+  });
+
+  it('a rotation the bot could not save is told apart; the key they took is dead, so nothing stays pending', async () => {
+    access.U_ALICE = true;
+    retireHeldTenantKey.mockResolvedValueOnce('unsaved');
+    const h = { ...(await signIn('U_ADMIN')), 'x-admin-mode': 'on' };
+    const res = await call('PUT', '/api/settings/llmux-keys/U_ALICE', h, { access: false });
+    expect(res.body).toMatchObject({ ok: true, rotation: 'unsaved', user: { access: false, revokePending: false } });
+  });
+
+  it('a key file that cannot be read: the people still show, marked so — not as people without a key', async () => {
+    keyFileDamaged = true;
+    const res = await call('GET', '/api/settings/llmux-keys', await signIn('U_ADMIN'));
+    expect(res.status).toBe(200);
+    expect(res.body.users[1]).toMatchObject({ id: 'U_ALICE', key: null, keyUnreadable: true });
+    expect(JSON.stringify(res.body)).not.toContain('lmk-');
   });
 
   it('a failed rotation keeps the switch off and is remembered; switching off again retries it until it works', async () => {

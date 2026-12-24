@@ -3,6 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { LlmuxLogger } from './logger';
 import { isLoopbackHost } from './loopback';
+import { isJsonObject, loadStored, saveStored } from './stored-json';
 
 /** The client key that means "none set": llmux ignores a client key on loopback. */
 export const LLMUX_PLACEHOLDER_API_KEY = 'llmux-local';
@@ -30,9 +31,10 @@ export interface LlmuxConnection {
  * The live settings: `defaults` until an admin changes them, then the file. A
  * change applies to the next call with no restart.
  *
- * Persistence: one JSON file, written atomically (tmp + rename) on every change
- * and loaded once at first read. Only its `llmux` object is this store's: a
- * save keeps every other field.
+ * Persistence: one JSON file and its `.bak`, 0600, written on every change and
+ * loaded once at first read. Only its `llmux` object is this store's: a save
+ * keeps every other field. A file that cannot be read, with no usable `.bak`,
+ * leaves the defaults in use and is never saved over.
  *
  * Concurrency: single mutation point, plain in-memory object reads — Node's
  * single-threaded event loop makes torn reads impossible. Processes that share
@@ -42,6 +44,10 @@ export interface LlmuxSettingsStore extends LlmuxConnection {
   /**
    * Update the live settings (partial — omitted/blank fields keep their
    * current value, mirroring llmux's own `POST /llmux/settings` contract).
+   *
+   * Throws when the change could not be saved, and the live settings stay as they
+   * were: a change that lived in memory only would be gone after a restart. The
+   * message is for the admin who made it.
    */
   update(change: { baseUrl?: string; apiKey?: string }): LlmuxSettings;
   /** Forget the live state; the next read loads the file again. For tests. */
@@ -87,8 +93,17 @@ function isLoopbackBaseUrl(baseUrl: string): boolean {
   }
 }
 
+/** The settings file's content. Throws when it is not one. */
+function asSettingsFile(value: unknown): Record<string, unknown> {
+  if (!isJsonObject(value) || (value.llmux != null && !isJsonObject(value.llmux)))
+    throw new Error('not a settings file');
+  return value;
+}
+
 export function createLlmuxSettings({ file, defaults, logger }: LlmuxSettingsStoreOptions): LlmuxSettingsStore {
   let _state: LlmuxSettings | null = null;
+  /** The live state is the defaults because the file could not be read. */
+  let _unread = false;
   let _file: string | null = null;
   /**
    * Cached result of the llmux-config file read used by `adminKey`.
@@ -103,41 +118,50 @@ export function createLlmuxSettings({ file, defaults, logger }: LlmuxSettingsSto
     return _file;
   }
 
-  /** The file's own object, or null when there is none to read. Never throws — a corrupt file logs. */
-  function readStored(): Record<string, unknown> | null {
-    try {
-      const parsed: unknown = JSON.parse(fs.readFileSync(storePath(), 'utf-8'));
-      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-        ? (parsed as Record<string, unknown>)
-        : null;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-        logger.warn(`${path.basename(storePath())} unreadable (${(err as Error).message}); using the defaults`);
-      }
-      return null;
-    }
+  /** The file's own object, `{}` when there is none. Throws when it is there and neither it nor its `.bak` is usable. */
+  function readStored(): Record<string, unknown> {
+    return loadStored(storePath(), asSettingsFile) ?? {};
   }
 
   /** Persisted settings over the defaults; a missing or blank field keeps the default. */
   function load(): LlmuxSettings {
     const settings: LlmuxSettings = { ...defaults() };
-    const stored = readStored()?.llmux as { baseUrl?: unknown; apiKey?: unknown } | undefined;
+    let stored: { baseUrl?: unknown; apiKey?: unknown } | null | undefined;
+    try {
+      stored = readStored().llmux as typeof stored;
+      _unread = false;
+    } catch (err) {
+      _unread = true;
+      logger.error(
+        `${path.basename(storePath())} cannot be read; the defaults are used and no change is saved until it is repaired or removed: ${(err as Error).message}`,
+      );
+    }
     if (typeof stored?.baseUrl === 'string' && stored.baseUrl.trim() !== '') settings.baseUrl = stored.baseUrl.trim();
     if (typeof stored?.apiKey === 'string' && stored.apiKey.trim() !== '') settings.apiKey = stored.apiKey.trim();
     logger.info(`llmux settings loaded: baseUrl=${settings.baseUrl}`);
     return settings;
   }
 
-  /** Atomic persist (tmp + rename). Failure logs but never blocks the live change. */
+  /** Throws, in words for the admin, when `settings` could not be saved. */
   function persist(settings: LlmuxSettings): void {
+    const name = path.basename(storePath());
+    let stored: Record<string, unknown>;
     try {
-      const target = storePath();
-      fs.mkdirSync(path.dirname(target), { recursive: true });
-      const tmp = `${target}.tmp-${process.pid}`;
-      fs.writeFileSync(tmp, `${JSON.stringify({ ...readStored(), llmux: settings }, null, 2)}\n`, 'utf-8');
-      fs.renameSync(tmp, target);
+      stored = readStored();
     } catch (err) {
-      logger.error(`Failed to persist llmux settings: ${(err as Error).message}`);
+      logger.error(`llmux settings not saved, ${name} cannot be read: ${(err as Error).message}`);
+      throw new Error(
+        `${name} on the bot's host cannot be read and is not overwritten; repair it, or remove it and its .bak, first`,
+      );
+    }
+    try {
+      saveStored(storePath(), { ...stored, llmux: settings }, logger);
+    } catch (err) {
+      logger.error(`llmux settings not saved: ${(err as Error).message}`);
+      // The error's own message carries the path on the host; its code says as much.
+      throw new Error(
+        `${name} could not be written on the bot's host (${(err as NodeJS.ErrnoException).code ?? (err as Error).name})`,
+      );
     }
   }
 
@@ -208,14 +232,17 @@ export function createLlmuxSettings({ file, defaults, logger }: LlmuxSettingsSto
   }
 
   function update(change: { baseUrl?: string; apiKey?: string }): LlmuxSettings {
-    const s = state();
+    // The defaults only stand in for a file that could not be read; by now an operator may have repaired it.
+    if (_unread) _state = null;
+    const next = live();
     const baseUrl = change.baseUrl?.trim();
     const apiKey = change.apiKey?.trim();
-    if (baseUrl) s.baseUrl = baseUrl.replace(/\/+$/, '');
-    if (apiKey) s.apiKey = apiKey;
-    persist(s);
-    logger.info(`llmux settings updated: baseUrl=${s.baseUrl}`);
-    return { ...s };
+    if (baseUrl) next.baseUrl = baseUrl.replace(/\/+$/, '');
+    if (apiKey) next.apiKey = apiKey;
+    persist(next);
+    _state = next;
+    logger.info(`llmux settings updated: baseUrl=${next.baseUrl}`);
+    return { ...next };
   }
 
   return {

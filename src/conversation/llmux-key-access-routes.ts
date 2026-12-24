@@ -33,6 +33,7 @@ import {
   type RetireHeldTenantKeyResult,
   retireHeldTenantKey,
   rotateUnheldTenantKey,
+  type TenantKeyDescription,
 } from '../auth/llmux-tenant-keys';
 import {
   isLlmuxTenantKeysRotationMarkerUnreadable,
@@ -65,6 +66,8 @@ export interface LlmuxKeyAccessRow {
   revokePending: boolean;
   /** The key soma-work holds for them on the current llmux (non-secret metadata), `null` when none. */
   key: { id: string; issuedAtMs: number; rotatedAtMs?: number } | null;
+  /** The bot's key file cannot be read: `key: null` is then "unknown", not "none". */
+  keyUnreadable?: true;
 }
 
 /** The store the switch reads and writes (the user settings store; a test double in tests). */
@@ -88,7 +91,13 @@ function store(): LlmuxKeyAccessStore {
 }
 
 function rowOf(id: string, name: string): LlmuxKeyAccessRow {
-  const held = describeTenantKey(id);
+  let held: TenantKeyDescription | null = null;
+  let keyUnreadable = false;
+  try {
+    held = describeTenantKey(id);
+  } catch {
+    keyUnreadable = true; // the store logged why
+  }
   return {
     id,
     name,
@@ -102,6 +111,7 @@ function rowOf(id: string, name: string): LlmuxKeyAccessRow {
           ...(held.rotatedAtMs !== undefined ? { rotatedAtMs: held.rotatedAtMs } : {}),
         }
       : null,
+    ...(keyUnreadable ? { keyUnreadable: true as const } : {}),
   };
 }
 
@@ -180,9 +190,10 @@ export function registerLlmuxKeyAccessRoutes(
     const listed = await listUnheldTenantKeys();
     if (!listed.ok) {
       logger.warn('llmux keys soma-work does not hold: listing failed', { reason: listed.reason });
-      reply
-        .status(502)
-        .send({ error: 'llmux에서 키 목록을 읽지 못했습니다 — llmux가 떠 있는지 확인하고 다시 시도하세요' });
+      reply.status(502).send({
+        error:
+          'llmux 키 목록을 만들지 못했습니다 — llmux가 떠 있는지, 봇의 키 파일을 읽을 수 있는지 확인하고 다시 시도하세요',
+      });
       return;
     }
     reply.send({ keys: listed.keys });

@@ -33,7 +33,7 @@ export function getLlmuxAdminKey(targetBaseUrl?: string): string {
   return store.adminKey(targetBaseUrl);
 }
 
-/** Update the live settings; an omitted or blank field keeps its value. */
+/** Update the live settings; an omitted or blank field keeps its value. Throws, changing nothing, when not saved. */
 export function setLlmuxSettings(update: { baseUrl?: string; apiKey?: string }): LlmuxSettings {
   return store.update(update);
 }

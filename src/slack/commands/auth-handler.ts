@@ -228,6 +228,7 @@ export class AuthHandler implements CommandHandler {
       ...(meta?.issuedAtMs ? { issuedAtMs: meta.issuedAtMs } : {}),
       ...(meta?.rotatedAtMs ? { rotatedAtMs: meta.rotatedAtMs } : {}),
       ...(mode === 'rotate' ? { rotatedNow: true } : {}),
+      ...(lease.unsaved ? { unsaved: true } : {}),
       poolSummary: myPoolsDmText(pools, Date.now()),
     });
 
@@ -250,11 +251,12 @@ export class AuthHandler implements CommandHandler {
       // Invoked from a channel → confirm there WITHOUT the secret. Invoked
       // from the DM itself → the key message above IS the response.
       if (!denied && channel !== dmChannel) {
+        const sent =
+          mode === 'rotate'
+            ? '🔑 llmux 키를 새 키로 교체했습니다 — 이전 키는 폐기됐고, 새 키와 사용법을 DM으로 보냈습니다.'
+            : '🔑 llmux 키와 로컬 Claude Code / Codex 사용법을 DM으로 보냈습니다.';
         await say({
-          text:
-            mode === 'rotate'
-              ? '🔑 llmux 키를 새 키로 교체했습니다 — 이전 키는 폐기됐고, 새 키와 사용법을 DM으로 보냈습니다.'
-              : '🔑 llmux 키와 로컬 Claude Code / Codex 사용법을 DM으로 보냈습니다.',
+          text: lease.unsaved ? `${sent} ⚠️ 다만 봇이 이 키를 파일에 저장하지 못했습니다 — DM의 안내를 보세요.` : sent,
           thread_ts: threadTs,
         });
       }

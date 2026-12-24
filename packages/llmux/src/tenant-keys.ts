@@ -1,8 +1,7 @@
-import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { atomicWriteJson } from '@soma/common/atomic-write';
 import type { LlmuxLogger } from './logger';
 import type { LlmuxConnection } from './settings';
+import { isJsonObject, loadStored, saveStored } from './stored-json';
 
 /**
  * Per-person llmux client keys (`lmk-…`) — multi-tenant metering.
@@ -18,10 +17,11 @@ import type { LlmuxConnection } from './settings';
  * user must never lose their dispatch because llmux would not mint a key.
  * {@link ensureTenantKey} therefore NEVER throws.
  *
- * Persistence: the file the bot names, written atomically
- * (tmp + rename) and chmod 0600 — it holds plaintext secrets, which llmux shows
- * exactly once at issuance. Nothing else logs or persists them; logs carry only
- * key ids and prefixes.
+ * Persistence: the file the bot names and its `.bak`, 0600 — they hold plaintext
+ * secrets, which llmux shows exactly once at issuance. Nothing else logs or
+ * persists them; logs carry only key ids and prefixes. While that file cannot be
+ * read and has no usable `.bak`, no key is issued or rotated and the file is not
+ * written: starting empty would replace everyone's key.
  */
 interface TenantKeyRecord {
   /** llmux key id — safe to log. */
@@ -99,6 +99,8 @@ const NEGATIVE_CACHE_MS = 10 * 60 * 1000;
 
 /** How long a key whose admin rotation went unanswered is kept from adoption — far past any POST still in flight. */
 const UNCONFIRMED_QUARANTINE_MS = 60_000;
+/** How long a key file that could not be read is left before it is tried again. */
+const UNREAD_RETRY_MS = 10_000;
 /**
  * Both per-user caches are scoped to the DAEMON as well as the user: a key is
  * only valid at its issuer, so an in-flight issuance against llmux A must not
@@ -227,6 +229,11 @@ export interface TenantKeyLease {
   secret: string;
   /** Normalized baseUrl of the daemon that issued/validated this secret. */
   baseUrl: string;
+  /**
+   * The secret works but could not be saved. Every use tries again; until one
+   * succeeds, a restart of the bot loses it.
+   */
+  unsaved?: true;
 }
 
 /** Outcome of looking this user up in llmux's key list. */
@@ -250,11 +257,17 @@ async function findExistingKey(target: ControlPlaneTarget, userId: string): Prom
   return { ok: true, key: id ? { id, name } : null };
 }
 
-/** Outcome of {@link rotateTenantKey}. `revoked`: an admin revoked the key; it stays revoked. */
+/**
+ * Outcome of {@link rotateTenantKey}. `revoked`: an admin revoked the key; it stays revoked. `failed`: the stored key
+ * is as it was. A rotation llmux made and the bot could not save is `ok` with `lease.unsaved`: the old secret is dead.
+ */
 export type RotateTenantKeyResult = { ok: true; lease: TenantKeyLease } | { ok: false; reason: 'revoked' | 'failed' };
 
-/** Outcome of {@link retireHeldTenantKey}. `none`: no key held for the user at the current daemon. */
-export type RetireHeldTenantKeyResult = 'rotated' | 'revoked' | 'failed' | 'none';
+/**
+ * Outcome of {@link retireHeldTenantKey}. `none`: no key held for the user at the current daemon. `unsaved`: rotated —
+ * the old secret is dead — but the new one is not in the file ({@link TenantKeyLease.unsaved}).
+ */
+export type RetireHeldTenantKeyResult = 'rotated' | 'unsaved' | 'revoked' | 'failed' | 'none';
 
 /**
  * What llmux thinks of a stored secret:
@@ -324,19 +337,23 @@ const countOf = (value: unknown): number | null =>
 
 type UnheldRotations = Record<string, Record<string, number>>;
 
-function parseUnheldRotations(file: string): UnheldRotations {
-  const parsed = JSON.parse(fs.readFileSync(file, 'utf-8')) as { rotations?: unknown };
-  const rotations = parsed?.rotations;
-  if (!rotations || typeof rotations !== 'object' || Array.isArray(rotations)) throw new Error('no rotations object');
-  // Every daemon bucket an object of numbers — anything else is a damaged record, so the caller tries the .bak.
+/** The rotations of an unheld-key record. Throws when it is not one: every daemon bucket is an object of numbers. */
+function asUnheldRotations(value: unknown): UnheldRotations {
+  const rotations = isJsonObject(value) ? value.rotations : undefined;
+  if (!isJsonObject(rotations)) throw new Error('no rotations object');
   for (const bucket of Object.values(rotations)) {
-    if (!bucket || typeof bucket !== 'object' || Array.isArray(bucket)) throw new Error('malformed rotations bucket');
+    if (!isJsonObject(bucket)) throw new Error('malformed rotations bucket');
     if (Object.values(bucket).some((at) => typeof at !== 'number')) throw new Error('malformed rotation time');
   }
   return rotations as UnheldRotations;
 }
 
-const isMissing = (err: unknown): boolean => (err as NodeJS.ErrnoException)?.code === 'ENOENT';
+/** The `tenants` of a key file, any version. Throws when it is not one. */
+function asStoredTenants(value: unknown): Record<string, unknown> {
+  const tenants = isJsonObject(value) ? value.tenants : undefined;
+  if (!isJsonObject(tenants)) throw new Error('no tenants object');
+  return tenants;
+}
 
 /** A live, non-admin row of `GET /llmux/keys` this bot does not hold — `{ id, name }`, or `null`. */
 function unheldRow(entry: LlmuxIssuedKey | null | undefined, held: Set<string>): { id: string; name: string } | null {
@@ -374,6 +391,10 @@ export interface TenantKeysOptions {
 /** The per-person keys of the llmux at `connection`, kept in `file`. */
 export function createTenantKeys({ connection, file, logger }: TenantKeysOptions) {
   let _state: TenantKeyStore | null = null;
+  /** While the file cannot be read: why, and when (epoch ms) to try it again. */
+  let _unread: { error: Error; retryAtMs: number } | null = null;
+  /** {@link tenantCacheKey} of the keys whose secret is in memory only: the save after their issuance failed. */
+  const _unsaved = new Set<string>();
   /** {@link tenantCacheKey} → epoch ms of the last failed issuance (retry suppressed until +TTL). */
   const _negativeCache = new Map<string, number>();
   /**
@@ -410,72 +431,67 @@ export function createTenantKeys({ connection, file, logger }: TenantKeysOptions
     return _inFlight.get(cacheKey) ?? _unheldRotation ?? undefined;
   }
 
-  /** Load persisted keys, migrating v1. Never throws — a corrupt file WARNs and starts empty. */
+  /** Load persisted keys, migrating v1. Throws when the file is there and neither it nor its `.bak` is usable. */
   function load(): TenantKeyStore {
     const store = emptyStore();
-    try {
-      const parsed = JSON.parse(fs.readFileSync(file(), 'utf-8')) as {
-        tenants?: Record<string, unknown>;
-      };
-      let migrated = 0;
-      let dropped = 0;
-      for (const [userId, entry] of Object.entries(parsed?.tenants ?? {})) {
-        if (!entry || typeof entry !== 'object') continue;
-        if (isTenantKeyRecord(entry)) {
-          // v1: one flat record per user. Re-nest it under the daemon it names;
-          // a record predating that field cannot be attributed to any daemon, and
-          // presenting it to the wrong one 401s — so it is dropped and re-issued.
-          const baseUrl = typeof entry.baseUrl === 'string' ? entry.baseUrl.trim() : '';
-          if (baseUrl === '') {
-            dropped += 1;
-            continue;
-          }
-          remembered(store, userId, baseUrl, entry);
-          migrated += 1;
+    const tenants = loadStored(file(), asStoredTenants);
+    if (tenants === null) return store;
+    let migrated = 0;
+    let dropped = 0;
+    for (const [userId, entry] of Object.entries(tenants)) {
+      if (!entry || typeof entry !== 'object') continue;
+      if (isTenantKeyRecord(entry)) {
+        // v1: one flat record per user. Re-nest it under the daemon it names;
+        // a record predating that field cannot be attributed to any daemon, and
+        // presenting it to the wrong one 401s — so it is dropped and re-issued.
+        const baseUrl = typeof entry.baseUrl === 'string' ? entry.baseUrl.trim() : '';
+        if (baseUrl === '') {
+          dropped += 1;
           continue;
         }
-        for (const [baseUrl, record] of Object.entries(entry as Record<string, unknown>)) {
-          if (baseUrl.trim() !== '' && isTenantKeyRecord(record)) remembered(store, userId, baseUrl, record);
-        }
+        remembered(store, userId, baseUrl, entry);
+        migrated += 1;
+        continue;
       }
-      const keys = Object.values(store.tenants).reduce((n, byDaemon) => n + Object.keys(byDaemon).length, 0);
-      logger.info(`Loaded llmux tenant keys: ${keys} key(s) for ${Object.keys(store.tenants).length} user(s)`);
-      if (migrated > 0) logger.info(`Migrated ${migrated} v1 tenant key record(s) to the per-daemon layout`);
-      if (dropped > 0) {
-        logger.warn(`Dropped ${dropped} v1 tenant key record(s) with no daemon attribution; they will be re-issued`);
+      for (const [baseUrl, record] of Object.entries(entry as Record<string, unknown>)) {
+        if (baseUrl.trim() !== '' && isTenantKeyRecord(record)) remembered(store, userId, baseUrl, record);
       }
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException).code;
-      if (code !== 'ENOENT') {
-        logger.warn(`${path.basename(file())} unreadable (${(err as Error).message}); starting empty`);
-      }
+    }
+    const keys = Object.values(store.tenants).reduce((n, byDaemon) => n + Object.keys(byDaemon).length, 0);
+    logger.info(`Loaded llmux tenant keys: ${keys} key(s) for ${Object.keys(store.tenants).length} user(s)`);
+    if (migrated > 0) logger.info(`Migrated ${migrated} v1 tenant key record(s) to the per-daemon layout`);
+    if (dropped > 0) {
+      logger.warn(`Dropped ${dropped} v1 tenant key record(s) with no daemon attribution; they will be re-issued`);
     }
     return store;
   }
 
-  /** Atomic persist (tmp + rename), 0600. Failure logs but never blocks a dispatch. */
-  function persist(store: TenantKeyStore): void {
+  /** Save every key held. False, and logged, when it failed: what changed is then in memory only. */
+  function persist(): boolean {
     try {
-      const target = file();
-      fs.mkdirSync(path.dirname(target), { recursive: true });
-      const tmp = `${target}.tmp-${process.pid}`;
-      fs.writeFileSync(tmp, `${JSON.stringify(store, null, 2)}\n`, { encoding: 'utf-8', mode: 0o600 });
-      fs.renameSync(tmp, target);
-      // Best effort — a pre-existing file keeps its own mode across rename on
-      // some filesystems, and a failure here must not lose the key we just got.
-      try {
-        fs.chmodSync(target, 0o600);
-      } catch {
-        /* mode is advisory here; the key is already durable */
-      }
+      saveStored(file(), state(), logger);
+      _unsaved.clear();
+      return true;
     } catch (err) {
-      logger.error(`Failed to persist llmux tenant keys: ${(err as Error).message}`);
+      logger.error(`Failed to save the llmux tenant keys: ${(err as Error).message}`);
+      return false;
     }
   }
 
+  /** The keys held. Throws while the file cannot be read ({@link load}); it is tried again every few seconds. */
   function state(): TenantKeyStore {
-    if (_state === null) _state = load();
-    return _state;
+    if (_state !== null) return _state;
+    if (_unread !== null && Date.now() < _unread.retryAtMs) throw _unread.error;
+    try {
+      _state = load();
+      _unread = null;
+      return _state;
+    } catch (err) {
+      const error = new Error(`${path.basename(file())} cannot be read: ${(err as Error).message}`);
+      _unread = { error, retryAtMs: Date.now() + UNREAD_RETRY_MS };
+      logger.error(`${error.message}. No llmux tenant key is issued or rotated until it is repaired`);
+      throw error;
+    }
   }
 
   /** Live llmux base URL, trailing slashes stripped — the form stored on records. */
@@ -483,12 +499,15 @@ export function createTenantKeys({ connection, file, logger }: TenantKeysOptions
     return connection.settings().baseUrl.replace(/\/+$/, '');
   }
 
+  function leaseOf(userId: string, { secret, baseUrl }: TenantKeyRecord): TenantKeyLease {
+    return { secret, baseUrl, ...(_unsaved.has(tenantCacheKey(baseUrl, userId)) ? { unsaved: true } : {}) };
+  }
+
   function remember(userId: string, record: TenantKeyRecord): TenantKeyLease {
-    const store = state();
     // Slot is (user, daemon): a concurrent issuance for the same user against a
     // DIFFERENT daemon must survive, whichever finishes last.
-    remembered(store, userId, record.baseUrl, record);
-    persist(store);
+    remembered(state(), userId, record.baseUrl, record);
+    if (!persist()) _unsaved.add(tenantCacheKey(record.baseUrl, userId));
     logger.info('issued llmux tenant key', {
       userId,
       keyId: record.id,
@@ -496,7 +515,7 @@ export function createTenantKeys({ connection, file, logger }: TenantKeysOptions
       baseUrl: record.baseUrl,
       rotated: record.rotatedAtMs !== undefined,
     });
-    return { secret: record.secret, baseUrl: record.baseUrl };
+    return leaseOf(userId, record);
   }
 
   function fail(userId: string, baseUrl: string, reason: string): null {
@@ -607,9 +626,9 @@ export function createTenantKeys({ connection, file, logger }: TenantKeysOptions
    * {@link TenantKeyLease} (secret + the daemon it belongs to) — or `null` when
    * the caller must fall back to the shared key.
    *
-   * `null` (never a throw) for: no user, a recent issuance failure
-   * (negative-cached for 10 min so one broken llmux does not add a request per
-   * dispatch), or any llmux/network error.
+   * `null` (never a throw) for: no user, a key file that cannot be read, a recent
+   * issuance failure (negative-cached for 10 min so one broken llmux does not add
+   * a request per dispatch), or any llmux/network error.
    *
    * The target daemon — its URL AND the admin credential resolved for that URL —
    * is snapshotted ONCE here and threaded through the store lookup, both caches,
@@ -635,8 +654,16 @@ export function createTenantKeys({ connection, file, logger }: TenantKeysOptions
     for (let pending = pendingFor(cacheKey); pending; pending = pendingFor(cacheKey)) await pending;
 
     // Store hit only counts for the daemon that issued the key.
-    const existing = state().tenants[userId]?.[baseUrl];
-    if (existing?.secret) return { secret: existing.secret, baseUrl };
+    let existing: TenantKeyRecord | undefined;
+    try {
+      existing = state().tenants[userId]?.[baseUrl];
+    } catch {
+      return null; // state() logged why
+    }
+    if (existing?.secret) {
+      if (_unsaved.size > 0) persist();
+      return leaseOf(userId, existing);
+    }
 
     const failedAt = _negativeCache.get(cacheKey);
     if (failedAt !== undefined && Date.now() - failedAt < NEGATIVE_CACHE_MS) return null;
@@ -651,7 +678,8 @@ export function createTenantKeys({ connection, file, logger }: TenantKeysOptions
    * issues and never calls llmux. For surfaces that only look at a person's key
    * (the `auth` card's pool view, W13): viewing must not mint one. A `key rotate`
    * or issuance in flight is waited for, as in {@link ensureTenantKey}, so the
-   * dying secret is not handed out.
+   * dying secret is not handed out. Throws while the key file cannot be read:
+   * that is not "no key".
    */
   async function storedTenantKey(userId: string): Promise<TenantKeyLease | null> {
     if (!userId.trim()) return null;
@@ -659,7 +687,7 @@ export function createTenantKeys({ connection, file, logger }: TenantKeysOptions
     const cacheKey = tenantCacheKey(baseUrl, userId);
     for (let pending = pendingFor(cacheKey); pending; pending = pendingFor(cacheKey)) await pending;
     const existing = state().tenants[userId]?.[baseUrl];
-    return existing?.secret ? { secret: existing.secret, baseUrl } : null;
+    return existing?.secret ? leaseOf(userId, existing) : null;
   }
 
   /**
@@ -668,7 +696,8 @@ export function createTenantKeys({ connection, file, logger }: TenantKeysOptions
    * refused from the next request. A stored id an admin revoked is refused
    * (`revoked`); a stored id llmux has no record of falls back to {@link issue},
    * which reclaims the user's live key by name or creates one. Any other refusal
-   * keeps the stored key.
+   * keeps the stored key. So does a key file that cannot be written: llmux is
+   * not asked then, because it would refuse the old secret from there on.
    */
   async function rotateStored(
     userId: string,
@@ -684,9 +713,10 @@ export function createTenantKeys({ connection, file, logger }: TenantKeysOptions
       return { ok: false, reason: 'failed' };
     };
 
-    const stored = state().tenants[userId]?.[target.baseUrl];
-    if (!stored) return issued();
     try {
+      const stored = state().tenants[userId]?.[target.baseUrl];
+      if (!stored) return await issued();
+      if (!persist()) return failed('the key file cannot be written');
       const rotated = await llmuxPost<{ key?: LlmuxIssuedKey }>(target, '/llmux/keys/rotate', { id: stored.id });
       if (rotated.status === 404) {
         // llmux rotates only non-revoked keys, so 404 means "revoked" or "gone".
@@ -768,12 +798,16 @@ export function createTenantKeys({ connection, file, logger }: TenantKeysOptions
     const cacheKey = tenantCacheKey(baseUrl, userId);
     // Same inline wait as ensureTenantKey: nothing awaits between the loop's last empty check and the `_inFlight.set`.
     for (let pending = pendingFor(cacheKey); pending; pending = pendingFor(cacheKey)) await pending;
-    if (!state().tenants[userId]?.[baseUrl]) return 'none';
+    try {
+      if (!state().tenants[userId]?.[baseUrl]) return 'none';
+    } catch {
+      return 'failed'; // state() logged why
+    }
     _negativeCache.delete(cacheKey);
     const attempt = rotateStored(userId, target, profile).finally(() => _inFlight.delete(cacheKey));
     _inFlight.set(cacheKey, attempt);
     const result = await attempt;
-    if (result.ok) return 'rotated';
+    if (result.ok) return result.lease.unsaved ? 'unsaved' : 'rotated';
     return result.reason === 'revoked' ? 'revoked' : 'failed';
   }
 
@@ -784,9 +818,9 @@ export function createTenantKeys({ connection, file, logger }: TenantKeysOptions
    */
   async function checkTenantKey(userId: string): Promise<TenantKeyHealth> {
     const baseUrl = currentBaseUrl();
-    const record = state().tenants[userId]?.[baseUrl];
-    if (!record) return 'unknown';
     try {
+      const record = state().tenants[userId]?.[baseUrl];
+      if (!record) return 'unknown';
       const listed = await llmuxGetKeys({ baseUrl, adminKey: connection.adminKey(baseUrl) });
       if (listed.status !== 200 || !Array.isArray(listed.body?.keys)) return 'unknown';
       const live = listed.body.keys.find((entry) => entry?.id === record.id);
@@ -804,7 +838,7 @@ export function createTenantKeys({ connection, file, logger }: TenantKeysOptions
    * Non-secret metadata of `userId`'s key for the CURRENT daemon, or `null` when
    * none is stored. Never issues — pair with {@link ensureTenantKey}, which is
    * what guarantees a record exists. Used by the `key` command DM to show key
-   * identity next to the secret.
+   * identity next to the secret. Throws while the key file cannot be read.
    */
   function describeTenantKey(userId: string): TenantKeyDescription | null {
     const record = state().tenants[userId]?.[currentBaseUrl()];
@@ -815,18 +849,18 @@ export function createTenantKeys({ connection, file, logger }: TenantKeysOptions
 
   /**
    * Plan a rotation of every key this bot holds at the current daemon: one `GET /llmux/keys`. `{ ok: false }`
-   * (never a throw) when llmux cannot be listed — the caller rotates nothing then.
+   * (never a throw) when llmux cannot be listed or the key file cannot be read — the caller rotates nothing then.
    */
   async function planTenantKeyRotation(): Promise<
     { ok: true; plan: TenantKeyRotationPlan } | { ok: false; reason: string }
   > {
     const baseUrl = currentBaseUrl();
-    const tenants = state().tenants;
-    const held = Object.keys(tenants)
-      .filter((userId) => tenants[userId]?.[baseUrl])
-      .sort();
-    const heldIds = new Set(held.map((userId) => tenants[userId]?.[baseUrl]?.id));
     try {
+      const tenants = state().tenants;
+      const held = Object.keys(tenants)
+        .filter((userId) => tenants[userId]?.[baseUrl])
+        .sort();
+      const heldIds = new Set(held.map((userId) => tenants[userId]?.[baseUrl]?.id));
       const listed = await llmuxGetKeys({ baseUrl, adminKey: connection.adminKey(baseUrl) });
       if (listed.status !== 200 || !Array.isArray(listed.body?.keys)) {
         return { ok: false, reason: `GET /llmux/keys → ${listed.status}` };
@@ -851,11 +885,11 @@ export function createTenantKeys({ connection, file, logger }: TenantKeysOptions
    */
   async function describeHeldTenantKeyUsage(): Promise<HeldTenantKeyUsage | null> {
     const baseUrl = currentBaseUrl();
-    const tenants = state().tenants;
-    const held = Object.keys(tenants).filter((userId) => tenants[userId]?.[baseUrl]);
-    const heldIds = new Set(held.map((userId) => tenants[userId]?.[baseUrl]?.id));
-    const target: ControlPlaneTarget = { baseUrl, adminKey: connection.adminKey(baseUrl) };
     try {
+      const tenants = state().tenants;
+      const held = Object.keys(tenants).filter((userId) => tenants[userId]?.[baseUrl]);
+      const heldIds = new Set(held.map((userId) => tenants[userId]?.[baseUrl]?.id));
+      const target: ControlPlaneTarget = { baseUrl, adminKey: connection.adminKey(baseUrl) };
       const [usage, listed] = await Promise.all([
         llmuxGet<{ tenants?: Array<{ tenant?: unknown; requests?: unknown }> }>(
           target,
@@ -926,20 +960,10 @@ export function createTenantKeys({ connection, file, logger }: TenantKeysOptions
    * neither file exists.
    */
   function readUnheldRotations(): UnheldRotations | null {
-    const file = unheldRotationsPath();
-    let mainError: unknown;
     try {
-      return parseUnheldRotations(file);
+      return loadStored(unheldRotationsPath(), asUnheldRotations) ?? {};
     } catch (err) {
-      mainError = err;
-    }
-    try {
-      const recovered = parseUnheldRotations(`${file}.bak`);
-      logger.warn(`llmux-unheld-key-rotations.json ${isMissing(mainError) ? 'missing' : 'unreadable'}; using its .bak`);
-      return recovered;
-    } catch (bakError) {
-      if (isMissing(mainError) && isMissing(bakError)) return {};
-      logger.error(`llmux-unheld-key-rotations.json unreadable (${(mainError as Error)?.message}) and no usable .bak`);
+      logger.error(`llmux-unheld-key-rotations.json cannot be read: ${(err as Error).message}`);
       return null;
     }
   }
@@ -950,11 +974,7 @@ export function createTenantKeys({ connection, file, logger }: TenantKeysOptions
       // Unreadable: leave the file for an operator rather than replace its history with this one entry.
       if (rotations === null) return;
       rotations[baseUrl] = { ...(rotations[baseUrl] ?? {}), [keyId]: atMs };
-      atomicWriteJson(
-        unheldRotationsPath(),
-        { version: 1, rotations },
-        { mode: 0o600, backup: true, tightenExistingDir: false },
-      );
+      saveStored(unheldRotationsPath(), { version: 1, rotations }, logger);
     } catch (err) {
       // The rotation itself happened; only the tab's "rotated at" is lost.
       logger.error(`Failed to record an llmux unheld key rotation: ${(err as Error).message}`, { keyId });
@@ -1085,6 +1105,8 @@ export function createTenantKeys({ connection, file, logger }: TenantKeysOptions
     /** Forget everything held in memory; the next call loads the file again. For tests. */
     reset(): void {
       _state = null;
+      _unread = null;
+      _unsaved.clear();
       _negativeCache.clear();
       _inFlight.clear();
       _unheldRotation = null;
