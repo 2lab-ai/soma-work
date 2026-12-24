@@ -6,7 +6,7 @@
  *
  *   - **Budget** — what the subscription windows say. Each account's weekly window reports a utilization (0..1), and
  *     an account's 100% is not another's: a Max x5 ($100) holds a quarter of a Max x20 ($200), a Pro $200 0.4 of a
- *     Pro $500. So a change in utilization is weighted by the account's plan (`auth/llmux-tiers.ts`, the dashboard's
+ *     Pro $500. So a change in utilization is weighted by the account's plan (`@soma/llmux/tiers`, the dashboard's
  *     capacity unit "계정분" — the provider's top plan = 1). The group's burn per hour is Σ weight × Δutilization /
  *     hours. Only groups with plan windows (claude, codex) have a budget.
  *   - **Tokens** — llmux's own per-account counters (`totals.input_tokens + output_tokens`), every group. Informational:
@@ -22,8 +22,8 @@
  * until its reset gives back more than it is credited here — the forecast errs early, never late.
  */
 
+import { LLMUX_TIERS, type LlmuxTierId, llmuxAccountLocalName, resolveAccountTier } from '@soma/llmux/tiers';
 import type { LlmuxStatus } from '../auth/llmux-client';
-import { LLMUX_TIERS, type LlmuxTierId, llmuxAccountLocalName, resolveAccountTier } from '../auth/llmux-tiers';
 import { ASSUMED_TIER, type CapacityGroupView } from '../conversation/capacity-view';
 import { accountGroup, groupAccounts, providerName, resetAt } from '../slack/auth/capacity';
 

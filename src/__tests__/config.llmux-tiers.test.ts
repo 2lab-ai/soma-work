@@ -4,8 +4,9 @@
  * explicit bare → upstream → built-in defaults) is not short-circuited by a
  * default merged in as if it were explicit.
  */
+
+import { resolveAccountTier } from '@soma/llmux/tiers';
 import { afterEach, describe, expect, it } from 'vitest';
-import { resolveAccountTier } from '../auth/llmux-tiers';
 import { getLlmuxAccountTiers } from '../config';
 
 describe('getLlmuxAccountTiers', () => {

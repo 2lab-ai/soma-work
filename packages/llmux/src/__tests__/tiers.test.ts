@@ -1,6 +1,6 @@
 /**
  * T10 (SSOT 2026-10-23) — subscription tiers per llmux account.
- * llmux /llmux/status carries no plan tier, so soma-work owns the mapping:
+ * llmux /llmux/status carries no plan tier, so this package owns the mapping:
  * built-in defaults from the operator (codex ai5·ai6 = Pro $500, ai1·ai2 =
  * Pro $200) layered under SOMA_LLMUX_ACCOUNT_TIERS.
  */
@@ -11,7 +11,7 @@ import {
   llmuxAccountLocalName,
   parseLlmuxAccountTiers,
   resolveAccountTier,
-} from '../llmux-tiers';
+} from '../tiers';
 
 describe('tier catalog', () => {
   it('has the four subscription tiers the operator uses, two per provider', () => {

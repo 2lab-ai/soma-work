@@ -1,7 +1,8 @@
+import { advertisedLlmuxBaseUrl } from '@soma/llmux/advertised-address';
 import { isAdminUser } from '../../admin-utils';
 import { getLlmuxSettings } from '../../auth/auth-runtime';
 import { switchLlmuxAccount } from '../../auth/llmux-client';
-import { advertisedLlmuxBaseUrl, buildLlmuxKeyDmText } from '../../auth/llmux-key-info';
+import { buildLlmuxKeyDmText } from '../../auth/llmux-key-info';
 import {
   checkTenantKey,
   describeTenantKey,

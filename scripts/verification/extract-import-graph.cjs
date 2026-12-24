@@ -92,6 +92,7 @@ const GROUPS = [
   ['src/', 'src'],
   ['somalib/', 'somalib'],
   ['packages/test-utils/', 'testUtils'],
+  ['packages/llmux/', 'llmux'],
   ['packages/remote-node/', 'remoteNode'],
   ['packages/soma-agent/', 'somaAgent'],
   ['packages/mcp-servers/', 'mcpServers'],

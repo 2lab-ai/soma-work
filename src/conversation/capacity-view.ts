@@ -30,8 +30,8 @@
  *     carries its own weighted before/after deltas.
  */
 
+import { LLMUX_TIERS, type LlmuxTierId, llmuxAccountLocalName, resolveAccountTier } from '@soma/llmux/tiers';
 import type { LlmuxAccount, LlmuxSaveMode, LlmuxScopedWindow, LlmuxStatus, LlmuxWindow } from '../auth/llmux-client';
-import { LLMUX_TIERS, type LlmuxTierId, llmuxAccountLocalName, resolveAccountTier } from '../auth/llmux-tiers';
 import { accountGroup, groupAccounts, providerName, remaining, resetAt } from '../slack/auth/capacity';
 
 /** Below this share of the group's total, the primary measure reads "low". */

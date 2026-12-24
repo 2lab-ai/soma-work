@@ -21,8 +21,8 @@ vi.mock('../../../auth/llmux-tenant-keys', () => ({
 
 // Advertised address: real DM renderer, controllable address resolution.
 const advertisedLlmuxBaseUrl = vi.fn();
-vi.mock('../../../auth/llmux-key-info', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../../auth/llmux-key-info')>()),
+vi.mock('@soma/llmux/advertised-address', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@soma/llmux/advertised-address')>()),
   advertisedLlmuxBaseUrl: (...args: unknown[]) => advertisedLlmuxBaseUrl(...args),
 }));
 

@@ -6,7 +6,7 @@
  * No ids above the record; a session is a link with its title.
  */
 
-import { LLMUX_TIERS } from '../auth/llmux-tiers';
+import { LLMUX_TIERS } from '@soma/llmux/tiers';
 import { authText } from '../slack/auth/capacity';
 import { mentionMarkup } from './alert-settings';
 import type { BurnMeasurement, GroupBurn, GroupForecast } from './burn-model';

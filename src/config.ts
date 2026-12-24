@@ -1,6 +1,6 @@
 import { WebClient } from '@slack/web-api';
 import { parseBgKeepaliveMaxMs } from './agent-runtime/background-keepalive';
-import { type LlmuxTierId, parseLlmuxAccountTiers } from './auth/llmux-tiers';
+import { type LlmuxTierId, parseLlmuxAccountTiers } from '@soma/llmux/tiers';
 import { resolveIncidentEvidenceOrigin } from './incident/evidence';
 import { Logger } from './logger';
 import { parseReleaseNotesChannels, type ReleaseNotesChannelsConfig } from './release-notes-routes';
@@ -346,7 +346,7 @@ export function getLinkLeakReportConfig(): LinkLeakReportConfig {
 
 /**
  * Typed getter for `SOMA_LLMUX_ACCOUNT_TIERS` (SSOT 2026-10-23 T10; grammar in
- * `auth/llmux-tiers.ts`): the operator's account → subscription tier map for
+ * `@soma/llmux/tiers`): the operator's account → subscription tier map for
  * the dashboard cooldown timeline. Returns the operator's entries only; the
  * built-in defaults are applied last by `resolveAccountTier`. Malformed
  * entries are dropped and logged once per distinct value.

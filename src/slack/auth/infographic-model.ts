@@ -17,8 +17,8 @@
  * clock, the same zone the usage reports use); a picture cannot localise.
  */
 
+import { LLMUX_TIERS, llmuxAccountLocalName } from '@soma/llmux/tiers';
 import type { LlmuxAccount, LlmuxStatus } from '../../auth/llmux-client';
-import { LLMUX_TIERS, llmuxAccountLocalName } from '../../auth/llmux-tiers';
 import type { CapacityGroupView, CapacityUnit, CapacityView } from '../../conversation/capacity-view';
 import { collectScopedWindows, groupAccounts, remaining, resetAt } from './capacity';
 
