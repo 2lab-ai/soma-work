@@ -335,14 +335,14 @@ function readAsset(asset: PackagedAsset | undefined, label: string): string {
  *
  * | key                   | read by                                                   |
  * |-----------------------|-----------------------------------------------------------|
- * | `AUTH_MODE`           | `src/config.ts` `parseAuthMode`                            |
  * | `ANTHROPIC_BASE_URL`  | `src/config.ts` `config.auth.llmux.baseUrl`                 |
  * | `ANTHROPIC_API_KEY`   | `src/config.ts` `config.auth.llmux.apiKey`                  |
  * | `BASE_DIRECTORY`      | `src/config.ts`, `src/mcp/server-factory.ts`               |
  * | `SOMA_BASE_DIRECTORY` | `packages/slack` message-validator                         |
  *
- * The first three are legacy non-`SOMA_` names and are migration debt: they are
- * what the shipped runtime reads today, so setup must emit them.
+ * The two `ANTHROPIC_` names are the CLI's own; `BASE_DIRECTORY` is a legacy
+ * non-`SOMA_` name and migration debt: the shipped runtime reads it today, so
+ * setup must emit it.
  *
  * `ANTHROPIC_BASE_URL` is an *input* ({@link MaterializeProfileInput.llmuxBaseUrl}),
  * not a constant this module owns: the port llmux serves is llmux's fact, and
@@ -350,9 +350,8 @@ function readAsset(asset: PackagedAsset | undefined, label: string): string {
  * hold 3456. New readers
  * must use `SOMA_`-prefixed names (plan global constraints).
  *
- * `DATA_DIR` is deliberately absent even though two modules read it
- * (`src/auth/auth-runtime.ts`, `src/cct-store/index.ts`): under
- * `SOMA_CONFIG_DIR` those readers are first reached *after*
+ * `DATA_DIR` is deliberately absent even though `src/auth/auth-runtime.ts`
+ * reads it: under `SOMA_CONFIG_DIR` that reader is first reached *after*
  * `src/index.ts` overwrites `process.env.DATA_DIR` with the env-paths value,
  * so a line here would state one path while the process uses another. A
  * generated file that disagrees with the running process is a trap, so the
@@ -365,7 +364,6 @@ function readAsset(asset: PackagedAsset | undefined, label: string): string {
  */
 function buildRuntimeEnv(baseDirectory: string, llmuxBaseUrl: string): string {
   const entries: Array<[string, string]> = [
-    ['AUTH_MODE', 'llmux'],
     ['ANTHROPIC_BASE_URL', llmuxBaseUrl],
     ['ANTHROPIC_API_KEY', LLMUX_PLACEHOLDER_API_KEY],
     ['BASE_DIRECTORY', baseDirectory],

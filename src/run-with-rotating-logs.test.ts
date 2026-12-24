@@ -281,9 +281,10 @@ describe('composeProfileEnv', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
+  // The `.env` in `beforeEach` is one an older `somawork setup` wrote: its AUTH_MODE line is accepted.
   it('composes .env then secrets.env and reasserts fixed profile wiring', () => {
     const env = compose();
-    expect(env.AUTH_MODE).toBe('llmux');
+    expect(env.ANTHROPIC_BASE_URL).toBe('http://localhost:3456');
     expect(env.SLACK_BOT_TOKEN).toBe(BOT);
     expect(env.SLACK_APP_TOKEN).toBe(APP);
     expect(env.PRE_EXISTING).toBe('kept');
