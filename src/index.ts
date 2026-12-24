@@ -999,30 +999,23 @@ async function start() {
       logger.error('Plugin initialization failed (non-critical, using fallback)', error);
     }
 
-    // Initialize A2T service (audio-to-text transcription, non-critical)
-    try {
+    // Initialize A2T (audio-to-text, non-critical): one service for voice notes, one for 받아쓰기, the server's Whisper
+    // for live dictation (epic #737, #739). No model is loaded here — each worker starts when it is first used. Whether
+    // they could start is checked in the background, so that is known, and logged, before someone needs it.
+    {
       const a2tConfig = appConfig.a2t || {};
       if (a2tConfig.enabled !== false) {
-        const a2t = await initA2tService(a2tConfig);
-        if (a2t) {
-          timing(`A2T service initialized (${a2t.getStatus().state})`);
-        } else {
-          timing('A2T service unavailable (Python/faster-whisper not installed)');
+        for (const [name, a2t] of [
+          ['A2T', initA2tService(a2tConfig)],
+          ['Dictation A2T', initDictationA2tService(a2tConfig)],
+        ] as const) {
+          void a2t?.check().then((ok) => {
+            if (ok) logger.info(`${name}: ${a2t.getStatusMessage()}`);
+            else logger.warn(`${name} unavailable: ${a2t.getStatusMessage()}`);
+          });
         }
       } else {
         timing('A2T service disabled by configuration');
-      }
-    } catch (error) {
-      logger.warn('Failed to start A2T service (non-critical)', error);
-    }
-    // 받아쓰기 — the server's Whisper for live dictation (epic #737, #739): its own worker, loaded in the background
-    // so startup does not wait for the model.
-    {
-      const a2tConfig = appConfig.a2t || {};
-      if (a2tConfig.enabled !== false && a2tConfig.dictation?.enabled !== false) {
-        void initDictationA2tService(a2tConfig).then((d) => {
-          if (d) logger.info('Dictation A2T ready', { status: d.getStatus().state });
-        });
       }
     }
 
@@ -3315,8 +3308,8 @@ async function start() {
         logger.info('Pending forms saved successfully');
 
         // Stop A2T service
-        await shutdownA2tService();
-        await shutdownDictationA2tService();
+        shutdownA2tService();
+        shutdownDictationA2tService();
 
         // Stop sub-agents (Trace: docs/current/plans/multi-agent/trace.md, S7)
         if (agentManager) {

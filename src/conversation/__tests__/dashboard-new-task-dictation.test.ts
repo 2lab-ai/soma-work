@@ -1705,18 +1705,50 @@ type Srv = {
   };
   stops: number;
   aborts: number;
+  loaded(): void;
 };
-function serverFake() {
+function serverFake(opts: { loading?: boolean } = {}) {
   const made: Srv[] = [];
   const start = vi.fn((cb: Srv['cb']) => {
-    const s: Srv = { cb, stops: 0, aborts: 0 };
+    const waiting: Array<() => void> = [];
+    const s: Srv = { cb, stops: 0, aborts: 0, loaded: () => waiting.splice(0).forEach((fn) => fn()) };
     made.push(s);
-    return { stop: () => s.stops++, abort: () => s.aborts++ };
+    const whenLoaded = { whenLoaded: (fn: () => void) => void waiting.push(fn) };
+    return { stop: () => s.stops++, abort: () => s.aborts++, ...(opts.loading ? whenLoaded : {}) };
   });
   return { start, made };
 }
 
 describe('#739 — 받아쓰기 through the server’s Whisper when this device chose it', () => {
+  it('a stop while the server’s model still loads: the minute for the last words starts when it is loaded', async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = serverFake({ loading: true });
+      const { api, env } = page({ choice: 'server', server: fake.start });
+      await api.ntDictateStart();
+      const s = fake.made[0];
+      s.cb.onReady('large-v3-turbo');
+      api.ntDictateStop(false);
+      vi.advanceTimersByTime(90_000); // a slow load
+      expect(s.aborts).toBe(0);
+      s.loaded();
+      vi.advanceTimersByTime(59_000);
+      expect(s.aborts).toBe(0);
+      s.cb.onText('전부 받아 적었다', '');
+      s.cb.onDone('전부 받아 적었다');
+      expect(env.composer.value).toBe('전부 받아 적었다');
+      // one that never finishes after the load is still let go
+      await api.ntDictateStart();
+      api.ntDictateStop(false);
+      fake.made[1].loaded();
+      vi.advanceTimersByTime(60_000);
+      expect(fake.made[1].aborts).toBe(1);
+      expect(env.errorLine.textContent).toBe('마지막 말이 제때 오지 않아 보이는 글자까지만 남겼습니다');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('streams through the server: ready → the words as they settle → a press finishes → the tool lets go', async () => {
     const fake = serverFake();
     const { api, env } = page({ choice: 'server', server: fake.start, value: '메모: ' });

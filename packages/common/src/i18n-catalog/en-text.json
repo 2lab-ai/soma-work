@@ -1264,6 +1264,8 @@
   "생산성 {0}점 · 활동일 {1}/7{2}\n{3}": "Productivity {0} pts · active days {1}/7{2}\n{3}",
   "생산성 {0}점{1}\n{2}": "Productivity {0} pts{1}\n{2}",
   "생성: {0}Z": "Generated: {0}Z",
+  "서버 위스퍼 모델을 내려받는 중입니다 — 몇 분 뒤에 다시 눌러 주세요": "The server is downloading its Whisper model — press again in a few minutes",
+  "서버 위스퍼 모델을 올리는 데 너무 오래 걸립니다 — 잠시 뒤에 다시 눌러 주세요": "The server Whisper's model is taking too long to load — press again in a moment",
   "서버 위스퍼가 받아쓰기를 따라가지 못합니다 — 잠시 뒤에 다시 눌러 주세요": "The server Whisper cannot keep up — press again in a moment",
   "서버 위스퍼가 받아쓰지 못했습니다 — {0}": "The server Whisper could not transcribe — {0}",
   "서버 위스퍼가 지금 다른 받아쓰기로 바쁩니다 — 잠시 뒤에 다시 눌러 주세요": "The server Whisper is busy with another dictation — press again in a moment",

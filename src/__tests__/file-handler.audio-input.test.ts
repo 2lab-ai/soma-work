@@ -6,12 +6,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const transcribe = vi.fn();
+const isReady = vi.fn(() => true);
+const getStatusMessage = vi.fn(() => 'ready');
 vi.mock('../a2t/a2t-service', () => ({
-  getA2tService: () => ({
-    isReady: () => true,
-    transcribe,
-    getStatusMessage: () => 'ready',
-  }),
+  getA2tService: () => ({ isReady, transcribe, getStatusMessage }),
 }));
 
 import { FileHandler, type ProcessedFile } from '../file-handler';
@@ -55,6 +53,7 @@ beforeEach(() => {
       input_modalities: ['text', 'image'],
     },
   ]);
+  isReady.mockReset().mockReturnValue(true);
   transcribe.mockReset();
   transcribe.mockResolvedValue({
     text: 'the secret word is pineapple',
@@ -112,6 +111,25 @@ describe('FileHandler.planAudioInput + formatFilePrompt', () => {
     const prompt = await handler.formatFilePrompt([file], '');
     expect(prompt).toContain('pineapple');
     expect(prompt).not.toContain('Duration:');
+  });
+
+  it('a worker that cannot start for this clip: the service is unavailable and why, not a failed clip', async () => {
+    // Whisper starts for the clip: the service is ready until that start fails.
+    isReady.mockReturnValueOnce(true).mockReturnValueOnce(false);
+    getStatusMessage.mockReturnValueOnce('A2T service error: Insufficient free memory');
+    transcribe.mockRejectedValueOnce(new Error('Insufficient free memory'));
+    const prompt = await new FileHandler().formatFilePrompt([voice()], '');
+    expect(prompt).toContain(
+      'Note: A2T service not available — A2T service error: Insufficient free memory. Voice content could not be transcribed.',
+    );
+    expect(prompt).not.toContain('Transcription failed');
+  });
+
+  it('a clip the running worker could not transcribe says so', async () => {
+    transcribe.mockRejectedValueOnce(new Error('bad audio'));
+    const prompt = await new FileHandler().formatFilePrompt([voice()], '');
+    expect(prompt).toContain('Note: Transcription failed: bad audio');
+    expect(prompt).not.toContain('not available');
   });
 
   it('a node card keeps the transcript', async () => {

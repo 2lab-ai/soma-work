@@ -34,8 +34,9 @@
     "model": "large-v3-turbo",
     "device": "auto",
     "computeType": "auto",
-    "minMemoryMb": 16000,
-    "pythonPath": "python3"
+    "minMemoryMb": 4000,
+    "pythonPath": "python3",
+    "idleUnloadMs": 300000
   },
   "plugin": {
     "marketplace": [
