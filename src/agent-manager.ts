@@ -3,7 +3,7 @@
  *
  * Responsibilities:
  *  - Start/stop all agents
- *  - Provide agent lookup for agent_chat/agent_reply MCP
+ *  - Look an agent up by name
  *  - Error isolation: one agent failure doesn't affect others
  *
  * Trace: docs/current/plans/multi-agent/trace.md, Scenarios 2, 4, 5, 7

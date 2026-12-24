@@ -653,7 +653,8 @@ const SLICE_MS = 10;
 
 /**
  * {@link redactLogSecrets}, in slices. An output of 1 MB can take a second (output written to be slow, or a busy host),
- * and this runs in the bot: between two slices the event loop serves Slack, the dashboard and the other sessions.
+ * and this runs in the bot: between two slices the event loop serves Slack, the dashboard and the other sessions. A line
+ * is not split — a secret may stand anywhere in it — and one of 1 MB, the most a log tool returns, takes about 50 ms.
  */
 export async function redactLogOutput(text: string): Promise<string> {
   const out: string[] = [];

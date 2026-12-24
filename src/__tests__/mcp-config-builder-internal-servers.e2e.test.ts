@@ -74,15 +74,6 @@ describe('McpConfigBuilder internal MCP servers e2e', () => {
 
   it('wires the main Slack-context MCP capabilities with stable env and allowed-tool contracts', async () => {
     const builder = new McpConfigBuilder(createMockMcpManager());
-    builder.setAgentConfigs({
-      reviewer: {
-        promptDir: '/tmp/prompts',
-        persona: 'reviewer',
-        description: 'Review agent',
-        model: 'sonnet',
-        token: 'must-not-leak',
-      },
-    });
 
     const config = await builder.buildConfig({
       channel: 'C123',
@@ -94,7 +85,6 @@ describe('McpConfigBuilder internal MCP servers e2e', () => {
     });
 
     expect(Object.keys(config.mcpServers ?? {}).sort()).toEqual([
-      'agent',
       'cron',
       'mcp-tool-permission',
       'model-command',
@@ -107,7 +97,6 @@ describe('McpConfigBuilder internal MCP servers e2e', () => {
     expect(config.allowedTools).toEqual(
       expect.arrayContaining([
         'Skill',
-        'mcp__agent',
         'mcp__cron',
         'mcp__mcp-tool-permission',
         'mcp__model-command',
@@ -164,15 +153,6 @@ describe('McpConfigBuilder internal MCP servers e2e', () => {
       sourceThreadTs: '1699999999.000000',
       sourceChannel: 'C999',
     });
-    expect(JSON.parse(settings('agent').SOMA_AGENT_CONFIGS)).toEqual({
-      reviewer: {
-        promptDir: '/tmp/prompts',
-        persona: 'reviewer',
-        description: 'Review agent',
-        model: 'sonnet',
-      },
-    });
-    expect(settings('agent').SOMA_AGENT_CONFIGS).not.toContain('must-not-leak');
   });
 
   it('exposes and invokes permission_prompt immediately through the live in-process MCP server', async () => {

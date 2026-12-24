@@ -941,15 +941,6 @@ export class ClaudeHandler implements TurnSteeringPort {
     return withBundledPlugins(pm?.getPluginPaths() ?? []);
   }
 
-  /**
-   * Set agent configurations for the MCP config builder.
-   * Trace: docs/current/plans/multi-agent/trace.md, Scenario 4
-   */
-  setAgentConfigs(configs: Record<string, any>): void {
-    this.mcpConfigBuilder.setAgentConfigs(configs);
-    this.logger.info('Agent configs set', { agents: Object.keys(configs) });
-  }
-
   // ===== Session Registry Delegation =====
 
   /** Expose SessionRegistry for CronScheduler integration */

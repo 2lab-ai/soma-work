@@ -52,7 +52,6 @@ const BIN = path.join(ROOT, 'bin');
 const SSH_ENV = path.join(ROOT, 'ssh-env');
 
 const ALL = [
-  'agent',
   'cron',
   'dev-tools',
   'mcp-tool-permission',
@@ -75,7 +74,6 @@ const turnOf = (user: string, channel: string, threadTs: string): SlackContext =
 
 async function serversOf(context: SlackContext): Promise<Record<string, any>> {
   const builder = new McpConfigBuilder(manager());
-  builder.setAgentConfigs({ helper: { promptDir: 'x', persona: 'p', description: 'd', model: 'm' } });
   return (await builder.buildConfig(context)).mcpServers ?? {};
 }
 

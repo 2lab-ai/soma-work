@@ -150,7 +150,6 @@ prune_non_runtime_artifacts
 
 require_staged_file dist/deploy/main-env-bootstrap.js
 # The bot imports its MCP servers at startup (`src/internal-mcp-servers.ts`): one missing and it does not start.
-require_staged_file packages/mcp-servers/agent/dist/agent-mcp-server.js
 require_staged_file packages/mcp-servers/cron/dist/cron-mcp-server.js
 require_staged_file packages/mcp-servers/dev-tools/dist/dev-tools-mcp-server.js
 require_staged_file packages/mcp-servers/mcp-tool-permission/dist/mcp-tool-permission-mcp-server.js

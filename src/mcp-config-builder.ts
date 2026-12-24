@@ -81,7 +81,6 @@ export const BUILDER_NON_SECRET_ENV_NAMES: ReadonlySet<string> = new Set([
   'ADMIN_USERS',
   'SLACK_CONTEXT',
   'SLACK_MCP_CONTEXT',
-  'SOMA_AGENT_CONFIGS',
   'SOMA_ARTIFACT_INDEX',
   'SOMA_AUDIT_DIR',
   'SOMA_COMMAND_CONTEXT',
@@ -350,19 +349,10 @@ export class McpConfigBuilder {
   private logger = new Logger('McpConfigBuilder');
   private mcpManager: McpManager;
   /** Agent configs for agent MCP server (Trace: docs/current/plans/multi-agent/trace.md, S4) */
-  private agentConfigs?: Record<string, any>;
   private permissionAdvisor?: PermissionAdvisor;
 
   constructor(mcpManager: McpManager) {
     this.mcpManager = mcpManager;
-  }
-
-  /**
-   * Set agent configurations (called from index.ts after loading config).
-   * Trace: docs/current/plans/multi-agent/trace.md, Scenario 4
-   */
-  setAgentConfigs(configs: Record<string, any>): void {
-    this.agentConfigs = configs;
   }
 
   /** SSOT 2026-11-02 T2 — where every permission prompt gets the AI's advice (set once by ClaudeHandler). */
@@ -420,11 +410,6 @@ export class McpConfigBuilder {
         });
       }
     };
-
-    // Add agent MCP server when agents are configured (Trace: docs/current/plans/multi-agent/trace.md, S4)
-    if (this.agentConfigs && Object.keys(this.agentConfigs).length > 0) {
-      add('agent', this.agentSettings());
-    }
 
     if (slackContext) {
       add('model-command', this.modelCommandSettings(slackContext, modelCommandContext));
@@ -771,28 +756,6 @@ export class McpConfigBuilder {
   }
 
   /**
-   * The agent server's settings: the agent configs, so it can validate agent names.
-   * Trace: docs/current/plans/multi-agent/trace.md, Scenario 4
-   */
-  private agentSettings(): Record<string, string> {
-    // Strip sensitive tokens — only pass metadata needed for MCP tool validation
-    const safeConfigs: Record<string, any> = {};
-    if (this.agentConfigs) {
-      for (const [name, config] of Object.entries(this.agentConfigs)) {
-        safeConfigs[name] = {
-          promptDir: config.promptDir,
-          persona: config.persona,
-          description: config.description,
-          model: config.model,
-        };
-      }
-    }
-    return {
-      SOMA_AGENT_CONFIGS: JSON.stringify(safeConfigs),
-    };
-  }
-
-  /**
    * Build the list of allowed tools.
    * Filters permission-gated MCP servers based on user's active grants.
    * Admin users bypass all permission checks.
@@ -808,11 +771,6 @@ export class McpConfigBuilder {
 
     // Add Skill tool for local plugins
     allowedTools.push('Skill');
-
-    // Allow agent tools when agents are configured
-    if (this.agentConfigs && Object.keys(this.agentConfigs).length > 0) {
-      allowedTools.push('mcp__agent');
-    }
 
     if (slackContext) {
       allowedTools.push('mcp__model-command');

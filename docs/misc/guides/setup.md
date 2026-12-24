@@ -326,7 +326,6 @@ provide are described in the status note:
 | Broken formatting | Markdown → Slack mrkdwn conversion edge cases |
 | Session conflicts | Multiple instances running with same Slack token |
 | Sub-agent not starting | Verify `slackBotToken`/`slackAppToken` format in `config.json` |
-| `agent_chat` "Unknown agent" | Agent name must match `config.json` key (case-sensitive) |
 | Packaged path: anything wrong with a profile | `somawork doctor --profile <p>` — it is the gate the wizard itself runs, and its details carry no filesystem paths, so `doctor --json` is safe to paste into an issue |
 | Packaged path: service not running | `somawork status --profile <p>` — note this one **does** print absolute paths |
 | `brew install somawork` does not resolve | Expected. No formula is published yet; see [Status of the packaged path](#status-of-the-packaged-path) |

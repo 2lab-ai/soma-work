@@ -17,7 +17,6 @@ import type { McpManager } from '../mcp-manager';
 const repoRoot = path.resolve(__dirname, '..', '..');
 
 const internalServers = [
-  { id: 'agent', dir: 'agent', basename: 'agent-mcp-server' },
   { id: 'cron', dir: 'cron', basename: 'cron-mcp-server' },
   { id: 'dev-tools', dir: 'dev-tools', basename: 'dev-tools-mcp-server' },
   { id: 'mcp-tool-permission', dir: 'mcp-tool-permission', basename: 'mcp-tool-permission-mcp-server' },
@@ -120,14 +119,6 @@ describe('packages SRP Phase 0 package contract', () => {
 
   it('builds every internal MCP server as an instance in the bot, none as a command to start', async () => {
     const builder = new McpConfigBuilder(createMockMcpManager());
-    builder.setAgentConfigs({
-      reviewer: {
-        promptDir: '/tmp/prompts',
-        persona: 'reviewer',
-        description: 'Review agent',
-        model: 'sonnet',
-      },
-    });
 
     const config = await builder.buildConfig({
       channel: 'C123',

@@ -1038,10 +1038,6 @@ async function start() {
     const claudeHandler = new ClaudeHandler(mcpManager);
     // Plugin paths are now resolved dynamically via mcpManager.getPluginManager()?.getPluginPaths()
     // inside ClaudeHandler.getEffectivePluginPaths() — no static injection needed.
-    // Inject agent configs into ClaudeHandler's McpConfigBuilder
-    if (appConfig.agents && Object.keys(appConfig.agents).length > 0) {
-      claudeHandler.setAgentConfigs(appConfig.agents);
-    }
     timing('ClaudeHandler initialized');
 
     // Initialize dispatch service with ClaudeHandler for unified auth

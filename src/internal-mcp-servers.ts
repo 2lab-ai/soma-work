@@ -7,7 +7,6 @@
  * reduced environment, which is also all a child process it starts gets. No server reads `process.env`: that is the
  * bot's, with its Slack tokens and its GitHub key.
  */
-import { AgentMCPServer } from '@soma/mcp-server-agent';
 import { CronMcpServer } from '@soma/mcp-server-cron';
 import { DevToolsMcpServer } from '@soma/mcp-server-dev-tools';
 import { McpToolPermissionMcpServer } from '@soma/mcp-server-mcp-tool-permission';
@@ -21,7 +20,6 @@ import type { BaseMcpServer, McpServerEnv } from '@soma/process-shared/mcp/base-
 import { agentChildEnv } from './auth/query-env-builder';
 
 const SERVERS = {
-  agent: AgentMCPServer,
   cron: CronMcpServer,
   'dev-tools': DevToolsMcpServer,
   'mcp-tool-permission': McpToolPermissionMcpServer,
