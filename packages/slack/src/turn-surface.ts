@@ -1,5 +1,7 @@
+import type { DisplayWorkOptions } from '@soma/common/display-lane';
 import { Logger } from '@soma/common/logger';
 import type { AssistantStatusManager } from './assistant-status-manager';
+import { displayLaneOf, threadLane } from './ordered-slack-api';
 import { runWithTimeout } from './pipeline/stream-executor-cleanup-helpers';
 import type { SlackApiHelper } from './slack-api-helper';
 import { TaskListBlockBuilder, type TaskUpdateChunk, type Todo } from './task-list-block-builder';
@@ -29,6 +31,11 @@ import { TurnRenderDebouncer } from './turn-render-debouncer';
  *   Once `chat.appendStream` is called with `chunks: [...]`, the stream is
  *   locked into chunks mode. `chat.stopStream` MUST also pass `chunks: [...]`
  *   — a top-level `markdown_text` raises `streaming_mode_mismatch`.
+ *
+ * **Order without waiting**:
+ *   Every call here takes its place in the thread's display lane at once (`displayLaneOf`), so a caller that does
+ *   not wait still gets the order it issued: the stream opens before the text it was given meanwhile, and a turn is
+ *   closed before the next one of the thread opens. The returned promises are for callers that need the outcome.
  *
  * **Concurrent turn supersede**:
  *   `begin(newTurnId)` on a sessionKey that already has an in-flight turn
@@ -193,8 +200,20 @@ interface TurnState {
   startedAt: number;
   /** Monotonic counter of appended chunks (debug/observability). */
   appendedChunks: number;
-  /** True once `end()` or `fail()` has been entered for this turn. */
+  /** True once the close of this turn runs: nothing more is written to it. */
   closing: boolean;
+  /** `end()` / `fail()` was called: its close waits in the thread's lane, behind what the turn still has to show. */
+  endRequested?: TurnEndReason;
+  /** Stopped: its text that is not on screen yet stays off it, so the stop is not seen after all of it. */
+  stopped?: boolean;
+  /** The native status going off: at the call that ended the turn, not when its close gets its place in the lane. */
+  clearingStatus?: Promise<void>;
+  /** The close itself, once it runs — one per turn, whoever gets to it first. */
+  ending?: Promise<TurnEndResult>;
+  /** The stream is open, or it will not be: settles at the latest {@link STREAM_OPEN_TIMEOUT_MS} after its turn came. */
+  opening?: Promise<unknown>;
+  /** Text handed to this turn, shown or still waiting. */
+  textsGiven: number;
   /**
    * U10a — set once Slack has EXPLICITLY rejected a native task/plan chunk
    * payload on this stream (`invalid_blocks`, unknown chunk type, …). From
@@ -290,6 +309,9 @@ function slackPlatformErrorCode(error: unknown): string | undefined {
   return typeof code === 'string' && code.length > 0 ? code : undefined;
 }
 
+/** How long `chat.startStream` may take before the turn goes on without a stream (its text is posted instead). */
+const STREAM_OPEN_TIMEOUT_MS = 5_000;
+
 /**
  * How many recently-closed turnIds to remember so a late `renderTasks` for an
  * already-finished turn cannot resurrect it as a fresh ad-hoc surface. Bounded
@@ -370,11 +392,22 @@ export class TurnSurface {
       startedAt: Date.now(),
       appendedChunks: 0,
       closing: false,
+      textsGiven: 0,
       formTsList: [],
       nativeTasksUnsupported: false,
       writeChain: Promise.resolve(),
       userInterruptedAttempts: 0,
     };
+  }
+
+  /** Do `work` when its turn comes in the thread `address` names. */
+  private inThread<T>(
+    address: TurnAddress,
+    what: string,
+    work: () => Promise<T>,
+    options?: DisplayWorkOptions,
+  ): Promise<T> {
+    return displayLaneOf(this.deps.slackApi).run(threadLane(address.channelId, address.threadTs), what, work, options);
   }
 
   /**
@@ -438,8 +471,11 @@ export class TurnSurface {
   // Public API (plan v2 §3.2)
   // -------------------------------------------------------------------------
 
-  /** Open a new turn and start its Slack stream. */
-  async begin(ctx: TurnContext): Promise<void> {
+  /**
+   * Open a new turn and start its Slack stream. The turn is registered when this returns to its caller; the promise
+   * settles when the stream is open (or will not be).
+   */
+  begin(ctx: TurnContext): Promise<void> {
     // Duplicate begin() on the same turnId is a contract violation from the
     // caller, but we defend so a stray call can't open a second Slack stream
     // and orphan the first handle.
@@ -447,7 +483,7 @@ export class TurnSurface {
       this.logger.warn('begin() called twice for same turnId — ignored', {
         turnId: ctx.turnId,
       });
-      return;
+      return Promise.resolve();
     }
 
     const previousTurnId = this.activeTurn.get(ctx.sessionKey);
@@ -465,10 +501,29 @@ export class TurnSurface {
     // defensively so a re-used id can still render tasks.
     this.closedTurns.delete(ctx.turnId);
 
+    const opened = this.inThread(
+      ctx,
+      'open turn stream',
+      () =>
+        runWithTimeout(() => this.open(ctx, state, previousTurnId), STREAM_OPEN_TIMEOUT_MS, {
+          what: 'TurnSurface.begin',
+          logger: this.logger,
+        }),
+      { timeoutMs: STREAM_OPEN_TIMEOUT_MS },
+    );
+    state.opening = opened;
+    return opened.then(() => undefined);
+  }
+
+  private async open(ctx: TurnContext, state: TurnState, previousTurnId: string | undefined): Promise<void> {
+    const mgr = this.deps.assistantStatusManager;
     // Close the previous stream before opening this one.
-    if (previousTurnId && previousTurnId !== ctx.turnId) {
+    const previous = previousTurnId ? this.turns.get(previousTurnId) : undefined;
+    if (previousTurnId && previous && previousTurnId !== ctx.turnId) {
       try {
-        await this.fail(previousTurnId, new Error('superseded'));
+        // Ended already, its close waits behind this one: it ends as it was asked to.
+        if (previous.endRequested) await this.close(previousTurnId, previous, previous.endRequested);
+        else await this.fail(previousTurnId, new Error('superseded'));
       } catch (err) {
         this.logger.warn('supersede: fail() on prior turn raised', {
           previousTurnId,
@@ -480,7 +535,11 @@ export class TurnSurface {
 
     // Cleanup may have outlived this turn. Never start a finished or superseded
     // turn, nor mistake a replacement state for this begin()'s registration.
-    if (this.turns.get(ctx.turnId) !== state || state.closing || this.activeTurn.get(ctx.sessionKey) !== ctx.turnId) {
+    if (this.turns.get(ctx.turnId) !== state || state.closing) return;
+    if (state.endRequested) {
+      // Over before its stream opened: only text it still has to show needs one.
+      if (state.textsGiven === 0 || state.stopped) return;
+    } else if (this.activeTurn.get(ctx.sessionKey) !== ctx.turnId) {
       return;
     }
 
@@ -543,8 +602,7 @@ export class TurnSurface {
         startArgs.recipient_team_id = ctx.recipientTeamId;
       }
       const result: { ts?: string } = await (client.chat as any).startStream(startArgs);
-      const state = this.turns.get(ctx.turnId);
-      if (!state) {
+      if (this.turns.get(ctx.turnId) !== state) {
         // Concurrent supersede cleaned up this turn while startStream was in
         // flight. Slack now holds an open stream handle we've lost track of —
         // close it immediately to avoid a dangling "typing" indicator and a
@@ -600,16 +658,42 @@ export class TurnSurface {
     }
   }
 
-  /** Append a markdown chunk to the active stream; false means the caller should use its fallback. */
-  async appendText(turnId: string, text: string): Promise<boolean> {
+  /**
+   * Append a markdown chunk to the active stream, behind everything the thread was given before it. `text` may still
+   * be on its way (a footer that asks the network): its place is kept.
+   *
+   * True when the text is in the thread, or need not be any more (the turn was stopped). When Slack took no chunk, `otherwise` shows it another way in the same
+   * place, and its failure is this call's; without one, false tells the caller to.
+   */
+  appendText(turnId: string, text: string | Promise<string>, otherwise?: () => Promise<unknown>): Promise<boolean> {
     // Reject whitespace-only chunks (matches `handleTextMessage`'s own
     // `!text.trim()` guard at stream-processor.ts) so stray newlines /
     // indentation fragments don't get billed as chunks or rendered as
     // empty blobs in the B1 stream.
-    if (!text || !text.trim()) return false;
+    if (typeof text === 'string' && !text.trim()) return Promise.resolve(false);
 
+    const given = this.turns.get(turnId);
+    if (!given) {
+      this.logger.debug('appendText: unknown or already-closed turn', { turnId });
+      return Promise.resolve(false);
+    }
+    given.textsGiven += 1;
+    // It may fail before its place comes.
+    if (typeof text !== 'string') text.catch(() => undefined);
+    return this.inThread(given.ctx, 'show text', async () => {
+      const chunk = await text;
+      // Nobody has to show it another way either.
+      if (given.stopped) return true;
+      if (await this.append(turnId, chunk)) return true;
+      if (!otherwise) return false;
+      await otherwise();
+      return true;
+    });
+  }
+
+  private async append(turnId: string, text: string): Promise<boolean> {
     const state = this.turns.get(turnId);
-    if (!state || !state.streamTs || state.closing) {
+    if (!text.trim() || !state || !state.streamTs || state.closing) {
       this.logger.debug('appendText: no open stream', {
         turnId,
         hasState: !!state,
@@ -756,6 +840,8 @@ export class TurnSurface {
   ): Promise<void> {
     const state = this.turns.get(turnId);
     if (!state) return;
+    // Until the stream is open nobody knows which surface the list belongs on.
+    await state.opening;
 
     // U10a native-first: when this turn owns an open stream, the task list
     // belongs INSIDE it as `plan_update` / `task_update` chunks. Only an
@@ -883,17 +969,7 @@ export class TurnSurface {
     text: string,
     address: TurnAddress,
   ): Promise<string> {
-    const client = this.deps.slackApi.getClient();
-    const postArgs: Record<string, unknown> = {
-      channel: address.channelId,
-      text,
-      ...builtPayload,
-    };
-    if (address.threadTs) postArgs.thread_ts = address.threadTs;
-    const result: { ts?: string } = await (client.chat as any).postMessage(postArgs);
-    if (!result?.ts) {
-      throw new Error('chat.postMessage returned no ts');
-    }
+    const result = await this.postQuestion(builtPayload, text, address);
     const state = this.turns.get(turnId);
     if (state) state.choiceTs = result.ts;
     this.notifyThreadPost(address, result.ts, 'post', turnId);
@@ -911,17 +987,7 @@ export class TurnSurface {
     text: string,
     address: TurnAddress,
   ): Promise<string> {
-    const client = this.deps.slackApi.getClient();
-    const postArgs: Record<string, unknown> = {
-      channel: address.channelId,
-      text,
-      ...builtPayload,
-    };
-    if (address.threadTs) postArgs.thread_ts = address.threadTs;
-    const result: { ts?: string } = await (client.chat as any).postMessage(postArgs);
-    if (!result?.ts) {
-      throw new Error('chat.postMessage returned no ts');
-    }
+    const result = await this.postQuestion(builtPayload, text, address);
     const state = this.turns.get(turnId);
     if (state) state.formTsList.push(result.ts);
     this.notifyThreadPost(address, result.ts, 'post', turnId);
@@ -931,6 +997,28 @@ export class TurnSurface {
       chunkCount: state?.formTsList.length,
     });
     return result.ts;
+  }
+
+  /** A question goes below everything the turn said before it. */
+  private postQuestion(
+    builtPayload: { blocks?: any[]; attachments?: any[] },
+    text: string,
+    address: TurnAddress,
+  ): Promise<{ ts: string }> {
+    return this.inThread(address, 'post question', async () => {
+      const client = this.deps.slackApi.getClient();
+      const postArgs: Record<string, unknown> = {
+        channel: address.channelId,
+        text,
+        ...builtPayload,
+      };
+      if (address.threadTs) postArgs.thread_ts = address.threadTs;
+      const result: { ts?: string } = await (client.chat as any).postMessage(postArgs);
+      if (!result?.ts) {
+        throw new Error('chat.postMessage returned no ts');
+      }
+      return { ts: result.ts };
+    });
   }
 
   /** Resolve a single-choice message in place. */
@@ -997,21 +1085,35 @@ export class TurnSurface {
     );
   }
 
-  /** Close the B1 stream for this turn. Idempotent and safe when no stream opened. */
-  async end(turnId: string, reason: TurnEndReason): Promise<TurnEndResult> {
+  /**
+   * Close the B1 stream for this turn, behind everything it was given to show. Idempotent and safe when no stream
+   * opened.
+   */
+  end(turnId: string, reason: TurnEndReason): Promise<TurnEndResult> {
     const state = this.turns.get(turnId);
-    // Idempotent: already closing (another end()/fail() in flight) or already
-    // closed (state cleaned up) → no-op. Check-and-set is synchronous so
-    // concurrent callers cannot both pass this gate.
-    if (!state || state.closing) return { snapshotResolved: true };
+    // Idempotent: another end()/fail() was asked for, or the turn is closed
+    // (state cleaned up) → no-op. Check-and-set is synchronous so concurrent
+    // callers cannot both pass this gate.
+    if (!state || state.closing || state.endRequested) return Promise.resolve({ snapshotResolved: true });
+    state.endRequested = reason;
+    // A `user-interrupted` turn keeps what it had to say.
+    if (reason === 'aborted') state.stopped = true;
+    state.clearingStatus = this.clearNativeStatus(state);
+    return this.inThread(state.ctx, 'close turn stream', () => this.close(turnId, state, reason));
+  }
 
-    // Mark closing synchronously FIRST so a concurrent appendText() call
-    // during the debouncer flush / stopStream await is dropped rather than
-    // racing. Any scheduled B2 render still runs during flush — renderTasksNow
+  /** The one close of a turn: a second caller gets the first one's result. */
+  private close(turnId: string, state: TurnState, reason: TurnEndReason): Promise<TurnEndResult> {
+    state.ending ??= this.closeTurn(turnId, state, reason);
+    return state.ending;
+  }
+
+  private async closeTurn(turnId: string, state: TurnState, reason: TurnEndReason): Promise<TurnEndResult> {
+    // Mark closing synchronously FIRST so an append during the debouncer
+    // flush / stopStream await is dropped rather than racing. Any scheduled B2 render still runs during flush — renderTasksNow
     // deliberately does not short-circuit on `closing` so the final plan
     // state can be landed on Slack before cleanup.
     state.closing = true;
-    const clearingStatus = this.clearNativeStatus(state);
 
     // Turn-end surface guarantee §C-2: track whether the snapshot landed
     // so we can return it to the caller after `finally` runs cleanup.
@@ -1096,7 +1198,7 @@ export class TurnSurface {
       });
     } finally {
       try {
-        await clearingStatus;
+        await state.clearingStatus;
 
         // B5 completion marker — success path only. The accessor returns a
         // Promise (`snapshotPromise` owned by stream-executor), so we MUST
@@ -1175,15 +1277,21 @@ export class TurnSurface {
    */
   async fail(turnId: string, error: Error): Promise<void> {
     const state = this.turns.get(turnId);
-    // Idempotent: already closing (another end()/fail() in flight) or already
-    // closed (state cleaned up) → no-op. See end() for the same rationale.
-    if (!state || state.closing) return;
+    // Idempotent, like end().
+    if (!state || state.closing || state.endRequested) return;
+    state.endRequested = 'aborted';
+    state.clearingStatus = this.clearNativeStatus(state);
+    await this.inThread(state.ctx, 'close failed turn', () => {
+      state.ending ??= this.closeFailedTurn(turnId, state, error).then(() => ({ snapshotResolved: true }));
+      return state.ending;
+    });
+  }
 
+  private async closeFailedTurn(turnId: string, state: TurnState, error: Error): Promise<void> {
     // Set closing FIRST (same race-avoidance as end()), THEN drain the B2
     // debouncer so the final plan state lands on Slack before we drop the
     // TurnState. Supersede (begin()→fail(A)) drives this path most often.
     state.closing = true;
-    const clearingStatus = this.clearNativeStatus(state);
 
     try {
       try {
@@ -1201,7 +1309,7 @@ export class TurnSurface {
       }
     } finally {
       try {
-        await clearingStatus;
+        await state.clearingStatus;
       } finally {
         this.cleanupTurn(turnId, state);
       }

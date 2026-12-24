@@ -241,11 +241,12 @@ describe('TurnSurface', () => {
       };
       await surface.begin(ctx);
       const endPromise = surface.end(ctx.turnId, 'completed');
-      // end() has set closing=true and is awaiting stopStream — racing append
-      await surface.appendText(ctx.turnId, 'late chunk');
+      // end() is awaiting stopStream — racing append
+      const late = surface.appendText(ctx.turnId, 'late chunk');
       releaseStop();
       await endPromise;
 
+      expect(await late).toBe(false);
       expect(client.chat.appendStream).not.toHaveBeenCalled();
     });
 
@@ -784,25 +785,183 @@ describe('TurnSurface', () => {
       // Kick off A; don't await — it's still pending on startStream.
       const aPromise = surface.begin(ctxA);
 
-      // B's begin supersedes A (fail(A) runs; A has no streamTs yet → closeStream skipped,
-      // TurnState A removed from the map).
-      await surface.begin(ctxB);
+      // B's begin supersedes A. Its opening waits in the thread's lane behind A's.
+      const bPromise = surface.begin(ctxB);
 
-      // Now A's startStream finally resolves with a ts — but its TurnState is gone.
+      // Now A's startStream finally resolves with a ts.
       resolveAStart({ ts: 'stream-A-orphan' });
       await aPromise;
+      await bPromise;
 
-      // The orphaned stream-A-orphan handle must be closed, else Slack dangles
+      // The stream-A-orphan handle must be closed, else Slack dangles
       // a "typing" indicator and a leaked B1 message.
       expect(client.chat.stopStream).toHaveBeenCalledWith({
         channel: 'C1',
         ts: 'stream-A-orphan',
         chunks: [],
       });
-      // B's stream is still active.
+      // B's stream is still active, and it opened after A's was closed.
       expect(surface._getActiveTurnId(sessionKey)).toBe('C1:t1:B');
+      expect(client.chat.stopStream.mock.invocationCallOrder[0]).toBeLessThan(startStream.mock.invocationCallOrder[1]);
 
       await surface.end(ctxB.turnId, 'completed');
+    });
+
+    it('closes the stream of a superseded turn that Slack opened after everyone stopped waiting for it', async () => {
+      vi.useFakeTimers();
+      try {
+        let resolveAStart: (v: { ts: string }) => void = () => {};
+        const startStream = vi
+          .fn()
+          .mockImplementationOnce(
+            () =>
+              new Promise<{ ts: string }>((resolve) => {
+                resolveAStart = resolve;
+              }),
+          )
+          .mockResolvedValueOnce({ ts: 'stream-B' });
+        const client = makeClient({ startStream });
+        const surface = new TurnSurface({ slackApi: makeSlackApi(client) });
+        const ctx = { channelId: 'C1', threadTs: 't1', sessionKey: 'C1:t1' };
+
+        void surface.begin({ ...ctx, turnId: 'A' });
+        const beginningB = surface.begin({ ...ctx, turnId: 'B' });
+        await vi.advanceTimersByTimeAsync(5_000);
+        await beginningB;
+        expect(surface._getTurnStateSnapshot('B')).toMatchObject({ streamTs: 'stream-B' });
+
+        resolveAStart({ ts: 'stream-A-orphan' });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(client.chat.stopStream).toHaveBeenCalledWith({ channel: 'C1', ts: 'stream-A-orphan', chunks: [] });
+        await surface.end('B', 'completed');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Nobody waits: every call takes its place in the thread's lane when it is made.
+
+  describe('order without waiting', () => {
+    /** Every Slack call of the surface takes a while; `seen` is the order they reach Slack in. */
+    function slowSurface() {
+      const seen: string[] = [];
+      let n = 0;
+      const slow =
+        (what: (args: any) => string) =>
+        async (args: any): Promise<{ ts: string }> => {
+          seen.push(what(args));
+          await new Promise((resolve) => setTimeout(resolve, 300));
+          return { ts: `ts-${++n}` };
+        };
+      const client = makeClient({
+        startStream: vi.fn(slow(() => 'open')),
+        appendStream: vi.fn(slow((args) => `text ${args.chunks[0].text}`)),
+        stopStream: vi.fn(slow((args) => `close ${args.ts}`)),
+        postMessage: vi.fn(slow((args) => `post ${args.text}`)),
+      });
+      return { seen, surface: new TurnSurface({ slackApi: makeSlackApi(client) }) };
+    }
+    const ctx = { channelId: 'C1', threadTs: 't1', sessionKey: 'C1:t1' };
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('a stop closes the turn behind the text on its way, not behind all the text still waiting', async () => {
+      const { seen, surface } = slowSurface();
+      void surface.begin({ ...ctx, turnId: 'A' });
+      const otherwise = vi.fn(async () => undefined);
+      for (const text of ['one', 'two', 'three', 'four']) void surface.appendText('A', text, otherwise);
+      await vi.advanceTimersByTimeAsync(400);
+      expect(seen).toEqual(['open', 'text one']);
+      void surface.end('A', 'aborted');
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(seen).toEqual(['open', 'text one', 'close ts-1']);
+      expect(otherwise).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      'user-interrupted',
+      'completed',
+    ] as const)('a turn that ends as %s shows all it was given', async (reason) => {
+      const { seen, surface } = slowSurface();
+      void surface.begin({ ...ctx, turnId: 'A' });
+      for (const text of ['one', 'two']) void surface.appendText('A', text);
+      await vi.advanceTimersByTimeAsync(100);
+      void surface.end('A', reason);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(seen.slice(0, 3)).toEqual(['open', 'text one', 'text two']);
+      expect(seen).toContain('close ts-1');
+    });
+
+    it('so does a turn that failed', async () => {
+      const { seen, surface } = slowSurface();
+      void surface.begin({ ...ctx, turnId: 'A' });
+      for (const text of ['one', 'two']) void surface.appendText('A', text);
+      await vi.advanceTimersByTimeAsync(100);
+      void surface.fail('A', new Error('boom'));
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(seen.slice(0, 3)).toEqual(['open', 'text one', 'text two']);
+    });
+
+    it('text given before the stream is open goes into it, and the turn closes behind its text', async () => {
+      const { seen, surface } = slowSurface();
+      void surface.begin({ ...ctx, turnId: 'A' });
+      const first = surface.appendText('A', 'one');
+      void surface.appendText('A', 'two');
+      void surface.askUser('A', {}, 'which?', ctx);
+      void surface.end('A', 'completed');
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await first).toBe(true);
+      expect(seen).toEqual(['open', 'text one', 'text two', 'post which?', 'close ts-1']);
+    });
+
+    it('text Slack takes no chunk of is shown the other way in the same place', async () => {
+      const { seen, surface } = slowSurface();
+      void surface.begin({ ...ctx, turnId: 'A', noStream: true });
+      const shown = surface.appendText(
+        'A',
+        new Promise<string>((resolve) => setTimeout(() => resolve('late'), 400)),
+        async () => {
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          seen.push('posted instead');
+        },
+      );
+      void surface.askUser('A', {}, 'which?', ctx);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await shown).toBe(true);
+      expect(seen).toEqual(['posted instead', 'post which?']);
+      await surface.end('A', 'completed');
+    });
+
+    it('the next turn of the thread opens after the last one closed, however quickly it came', async () => {
+      const { seen, surface } = slowSurface();
+      void surface.begin({ ...ctx, turnId: 'A' });
+      void surface.appendText('A', 'answer A');
+      void surface.end('A', 'completed');
+      void surface.begin({ ...ctx, turnId: 'B' });
+      void surface.appendText('B', 'answer B');
+      void surface.end('B', 'completed');
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(seen).toEqual(['open', 'text answer A', 'close ts-1', 'open', 'text answer B', 'close ts-4']);
+      expect(surface._hasActiveTurn(ctx.sessionKey)).toBe(false);
+    });
+
+    it('a turn stopped before its stream opened, with nothing to show, opens none', async () => {
+      const { seen, surface } = slowSurface();
+      void surface.begin({ ...ctx, turnId: 'A' });
+      void surface.appendText('A', 'answer A');
+      void surface.end('A', 'completed');
+      void surface.begin({ ...ctx, turnId: 'B' });
+      void surface.end('B', 'aborted');
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(seen).toEqual(['open', 'text answer A', 'close ts-1']);
+      expect(surface._hasActiveTurn(ctx.sessionKey)).toBe(false);
     });
   });
 
@@ -1555,14 +1714,17 @@ describe('TurnSurface', () => {
         expect.soft(surface._getActiveTurnId(ctx.sessionKey)).toBe('B');
         expect.soft(surface._getTurnStateSnapshot('B')).toMatchObject({ closing: false });
         expect.soft(bumpEpoch).toHaveBeenCalledTimes(1);
-        await vi.advanceTimersByTimeAsync(5_001);
+        await vi.advanceTimersByTimeAsync(4_999);
         expect(beganB).toBe(false);
+        // Nobody waits longer than this for a stream; B goes on without one until A lets go.
+        await vi.advanceTimersByTimeAsync(2);
+        expect(beganB).toBe(true);
         expect(setStatus).not.toHaveBeenCalled();
         expect(client.chat.startStream).not.toHaveBeenCalled();
 
         if (action === 'end') await surface.end('B', 'completed');
         else if (action === 'supersede') await surface.begin({ ...ctx, turnId: 'C' });
-        else await surface.begin({ ...ctx, turnId: 'B' });
+        else await surface.begin({ ...ctx, turnId: 'B' }); // the same turn again
 
         if (action === 'duplicate') {
           expect.soft(setStatus).not.toHaveBeenCalled();
@@ -1722,7 +1884,9 @@ describe('TurnSurface', () => {
       });
       await vi.advanceTimersByTimeAsync(40_000);
       expect.soft(getRemoteStatus()).toBe('');
-      expect.soft(setAssistantStatus.mock.calls.map(([, , status]) => status)).toEqual(['is thinking...', '']);
+      const statuses = setAssistantStatus.mock.calls.map(([, , status]) => status);
+      expect.soft(statuses[statuses.length - 1]).toBe('');
+      expect.soft(new Set(statuses.slice(0, -1))).toEqual(new Set(['is thinking...']));
       releaseStop();
       await closing;
       expect(surface._getTurnStateSnapshot(ctx.turnId)).toBeUndefined();
@@ -1807,7 +1971,9 @@ describe('TurnSurface', () => {
       };
       const beginning = surface.begin(ctx);
       await vi.advanceTimersByTimeAsync(0);
-      await surface.end(ctx.turnId, 'completed');
+      const ending = surface.end(ctx.turnId, 'completed');
+      await vi.advanceTimersByTimeAsync(5_000);
+      await ending;
       expect(surface._getTurnStateSnapshot(ctx.turnId)).toBeUndefined();
       expect(surface._hasActiveTurn(ctx.sessionKey)).toBe(false);
       expect(getRemoteStatus()).toBe('');
