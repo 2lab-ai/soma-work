@@ -94,10 +94,16 @@ describe('evaluateToolPolicy — dev-tools gh with account (step 1b)', () => {
     });
   }
 
-  it('the forms are not the bot classifier’s: the merge form is one it refuses, and it is allowed here', () => {
-    expect(classifyGhArgv(MERGE).ok).toBe(false);
-    const result = evaluateToolPolicy(DEV_TOOLS_GH_TOOL, { account: 'acme-dev2', args: MERGE }, makeCtx());
-    expect(result.decision).toBe('pass');
+  it('the forms are not the bot classifier’s: a merge the bot may make is refused here when it is no form', () => {
+    expect(evaluateToolPolicy(DEV_TOOLS_GH_TOOL, { account: 'acme-dev2', args: MERGE }, makeCtx()).decision).toBe(
+      'pass',
+    );
+    const botOnly = [...MERGE, '--subject', 'Merge it'];
+    expect(classifyGhArgv(botOnly).ok).toBe(true);
+    for (const { label, ctx } of CONTEXTS) {
+      const result = evaluateToolPolicy(DEV_TOOLS_GH_TOOL, { account: 'acme-dev2', args: botOnly }, ctx);
+      expect(result.reason, label).toBe(`devops-secret: ${accountRefusalOf(botOnly)}`);
+    }
   });
 
   for (const [label, args] of OUT_OF_FORM) {
@@ -191,11 +197,10 @@ describe('evaluateToolPolicy — dev-tools gh with account (step 1b)', () => {
   it('only an own `account` key selects the account path, the way the server tells it', () => {
     // An inherited property is not a key of the input: the bot classifier decides, as without account.
     const inherited = Object.create({ account: 'acme-dev2' }) as Record<string, unknown>;
-    inherited.args = MERGE;
-    const result = evaluateToolPolicy(DEV_TOOLS_GH_TOOL, inherited, makeCtx());
-    const botReason = classifyGhArgv(MERGE);
-    expect(botReason.ok).toBe(false);
-    if (botReason.ok) return;
-    expect(result.reason).toBe(`devops-secret: ${botReason.reason}`);
+    // A read: the bot may make it, and it is neither of the account forms.
+    inherited.args = ['pr', 'view', '12', '-R', 'acme/app'];
+    expect(evaluateToolPolicy(DEV_TOOLS_GH_TOOL, inherited, makeCtx()).decision).toBe('pass');
+    const own = { account: 'acme-dev2', args: inherited.args };
+    expect(evaluateToolPolicy(DEV_TOOLS_GH_TOOL, own, makeCtx()).decision).toBe('deny');
   });
 });

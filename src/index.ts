@@ -963,9 +963,8 @@ async function start() {
     timing('llmux model catalog boot evaluated');
 
     // Initialize MCP manager from config.json#mcpServers.
-    // Empty section ⇒ start with no remote MCP servers; default/internal
-    // servers (llm, agent, model-command, …) are still provisioned by
-    // McpServerFactory inside the manager.
+    // Empty section ⇒ no external MCP server; the internal servers (agent,
+    // model-command, dev-tools, …) come from McpConfigBuilder.
     const mcpManager = McpManager.fromParsedServers(appConfig.mcpServers ?? {});
     const mcpConfig = mcpManager.loadConfiguration();
     timing(`MCP config loaded (${mcpConfig ? Object.keys(mcpConfig.mcpServers).length : 0} servers)`);

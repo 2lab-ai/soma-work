@@ -2,7 +2,7 @@
 name: github-pr
 description: "Use when reviewing a GitHub PR, checking its status, or preparing a PR summary. Triggers: 'github-pr', 'PR 상태', 'PR 데이터'."
 argument-hint: <PR_URL or owner/repo#number>
-allowed-tools: Bash, Read, mcp__github__get_pull_request, mcp__github__get_pull_request_reviews, mcp__github__get_pull_request_comments, mcp__github__get_pull_request_files, mcp__dev-tools__gh
+allowed-tools: Bash, Read, mcp__dev-tools__gh
 ---
 
 # GitHub PR Data Extractor
@@ -25,18 +25,24 @@ Extract `owner`, `repo`, and `pr_number` from the input. If ambiguous, ask user 
 
 ### 2. Fetch PR Data (parallel)
 
-Call these MCP tools in parallel:
-- `mcp__github__get_pull_request` - PR metadata
-- `mcp__github__get_pull_request_reviews` - Review status
-- `mcp__github__get_pull_request_comments` - Line comments
-- `mcp__github__get_pull_request_files` - Changed files
+Read with `gh`. In a session whose sandbox `gh` fails TLS (non-admin), call `mcp__dev-tools__gh` with the inputs below;
+in an admin session run the same arguments as `gh` in Bash, the filter in single quotes. Four reads, in parallel —
+metadata, reviews, line comments, changed files:
 
-Do not read the raw responses into your context: they are mostly URLs and user objects. Extract the essential data first (next step) and read that.
+```json
+{"args": ["api", "-X", "GET", "repos/<owner/repo>/pulls/<pr-number>", "--jq", "{number, node_id, title, state, draft, merged, user: .user.login, body, head: .head.ref, head_sha: .head.sha, base: .base.ref, additions, deletions, changed_files, labels: [.labels[].name], created_at, updated_at, html_url}"]}
+{"args": ["api", "-X", "GET", "repos/<owner/repo>/pulls/<pr-number>/reviews", "--paginate", "--jq", ".[] | {id, user: .user.login, state, body, submitted_at, html_url}"]}
+{"args": ["api", "-X", "GET", "repos/<owner/repo>/pulls/<pr-number>/comments", "--paginate", "--jq", ".[] | {id, node_id, path, line, user: .user.login, body, in_reply_to_id, html_url}"]}
+{"args": ["api", "-X", "GET", "repos/<owner/repo>/pulls/<pr-number>/files", "--paginate", "--jq", ".[] | {filename, status, additions, deletions}"]}
+```
+
+The filters keep the raw responses, which are mostly URLs and user objects, out of your context. With them the next
+step is done.
 
 ### 3. Extract Essential Data
 
-Use the bundled extraction script for large responses. `<base directory>` is this skill's base directory, the folder
-that holds this SKILL.md:
+For a response saved whole to a file, use the bundled extraction script. `<base directory>` is this skill's base
+directory, the folder that holds this SKILL.md:
 
 ```bash
 node "<base directory>/scripts/extract-pr-data.js" pr /path/to/pr.json

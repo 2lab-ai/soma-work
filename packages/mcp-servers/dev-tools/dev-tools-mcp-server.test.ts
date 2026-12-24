@@ -253,7 +253,9 @@ describe('dev-tools gh tool definition', () => {
     expect(GH_TOOL.description).toMatch(/refused/);
     // The sets the classifier holds today: run rerun and run cancel are refused, never listed as writes.
     const writes = /Writes: ([^.]*)\./.exec(GH_TOOL.description)?.[1] ?? '';
-    expect(writes).toContain('pr comment/review/edit/close/reopen/ready');
+    expect(writes).toContain('pr create/merge/comment/review/edit/close/reopen/ready');
+    expect(GH_TOOL.description).toMatch(/pr merge needs[^.]*--match-head-commit[^.]*--merge, --squash or --rebase/);
+    expect(GH_TOOL.description).toMatch(/pr create needs --head[^.]*pushed[^.]*--title and --body/);
     expect(writes).toContain('issue create/comment/edit/close/reopen');
     expect(writes).not.toMatch(/\brun\b/);
     expect(GH_TOOL.description).toMatch(/refused[^.]*run rerun\/cancel/);
@@ -267,7 +269,13 @@ describe('dev-tools gh tool definition', () => {
 describe('dev-tools gh: refused argv never spawns gh', () => {
   const refused: Array<[string, unknown]> = [
     ['auth', { args: ['auth', 'token'] }],
-    ['pr merge', { args: ['pr', 'merge', '7', '-R', 'acme/widgets'] }],
+    ['pr merge without a pinned commit', { args: ['pr', 'merge', '7', '-R', 'acme/widgets', '--squash'] }],
+    [
+      'pr merge --admin',
+      {
+        args: ['pr', 'merge', '7', '-R', 'acme/widgets', '--match-head-commit', 'a'.repeat(40), '--squash', '--admin'],
+      },
+    ],
     [
       'a GraphQL mutation off the allowlist',
       {
@@ -275,6 +283,7 @@ describe('dev-tools gh: refused argv never spawns gh', () => {
       },
     ],
     ['--body-file', { args: ['issue', 'create', '-R', 'o/r', '--body-file', '/etc/passwd'] }],
+    ['pr create without --head', { args: ['pr', 'create', '-R', 'acme/widgets', '--title', 't', '--body', 'b'] }],
     ['a leading gh', { args: ['gh', ...VIEW] }],
     ['args that is not an array', { args: 'pr view 7' }],
     ['no args', {}],
@@ -291,6 +300,70 @@ describe('dev-tools gh: refused argv never spawns gh', () => {
     expect(result.isError).toBe(true);
     expect(text(result)).toBe(verdict.reason);
     expect(spawned()).toBe(0);
+  });
+});
+
+describe('dev-tools gh: pr create', () => {
+  it('runs gh with the argv as given, as the bot, in a folder that is not a checkout', async () => {
+    const bin = fakeGh();
+    const args = ['pr', 'create', '-R', 'acme/widgets', '--head', 'feature/x', '--title', "it's x"];
+    args.push('--body', 'Closes #7\n\n- `code` "quoted" $HOME');
+    const result = await tool(botEnv(), bin).call({ args });
+    expect(result.isError).toBe(false);
+    const r = report(result);
+    expect(r.argv).toEqual(args);
+    expect(r.cwdEntries).toEqual(['hosts.yml']);
+    expect(r.cwd.startsWith(root)).toBe(true);
+    expect(r.env.GH_PROMPT_DISABLED).toBe('1');
+    expect(r.env.GH_REPO).toBeUndefined();
+  });
+});
+
+describe('dev-tools gh: pr merge', () => {
+  const SHA = '0123456789abcdef0123456789abcdef01234567';
+  const MERGE = ['pr', 'merge', '7', '-R', 'acme/widgets', '--match-head-commit', SHA, '--squash'];
+  /** A gh that answers the merge-queue read with `queue` (stdout, exit code) and prints its report for the merge. */
+  const ghWithQueue = (stdout: string, code = 0) =>
+    fakeGh(
+      `if (process.argv[2] === 'api') { process.stdout.write(${JSON.stringify(stdout)}); process.exitCode = ${code}; }
+else process.stdout.write(JSON.stringify(report));`,
+    );
+  const merges = () => runs().filter((argv) => argv[0] === 'pr' && argv[1] === 'merge');
+
+  it('runs gh with the argv as given, as the bot, once GitHub says the base has no merge queue', async () => {
+    const result = await tool(botEnv(), ghWithQueue('false\n')).call({ args: MERGE });
+    expect(result.isError).toBe(false);
+    expect(report(result).argv).toEqual(MERGE);
+    const read = runs()[0];
+    expect(read.slice(0, 2)).toEqual(['api', 'graphql']);
+    expect(read).toEqual(expect.arrayContaining(['owner=acme', 'name=widgets', 'number=7']));
+    expect(classifyGhArgv(read)).toMatchObject({ ok: true, kind: 'read' });
+    expect(runs()).toHaveLength(2);
+  });
+
+  it('merges nothing on a base with a merge queue: gh would turn on auto-merge there', async () => {
+    const result = await tool(botEnv(), ghWithQueue('true\n')).call({ args: MERGE });
+    expect(result.isError).toBe(true);
+    expect(text(result)).toMatch(/merge queue.*nothing was merged/i);
+    expect(merges()).toEqual([]);
+  });
+
+  it.each([
+    ['an error', '', 1],
+    ['no answer', '', 0],
+    ['null', 'null\n', 0],
+    ['false from a failed read', 'false\n', 1],
+    ['something else', '{"message":"Not Found"}', 0],
+  ])('merges nothing when the merge-queue read gives %s', async (_label, stdout, code) => {
+    const result = await tool(botEnv(), ghWithQueue(stdout, code)).call({ args: MERGE });
+    expect(result.isError).toBe(true);
+    expect(text(result)).toMatch(/could not check.*nothing was merged/i);
+    expect(merges()).toEqual([]);
+  });
+
+  it('no other call makes the merge-queue read', async () => {
+    await tool(botEnv(), fakeGh()).call({ args: VIEW });
+    expect(runs()).toEqual([VIEW]);
   });
 });
 

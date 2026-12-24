@@ -6,6 +6,7 @@ import { checkEnvironmentToolAccess } from '../env-skill-registry';
 import {
   DEV_TOOLS_GH_ACCOUNT_ADMIN_ONLY,
   envToolScope,
+  githubMcpToolOf,
   PHONE_CALL_ADMIN_ONLY,
   PHONE_CALLS_ADMIN_ONLY,
 } from '../env-tool-scope';
@@ -211,5 +212,26 @@ describe('the secret table reads the section from the scope', () => {
     expect(checkSecretAccess('mcp__phone__calls', { line: 'acme-dev2' }, 'USECSCOPE1', undefined, SECTION)).toEqual({
       kind: 'none',
     });
+  });
+});
+
+describe('githubMcpToolOf — whose grant gate a gh call as the bot follows', () => {
+  const GH = 'mcp__dev-tools__gh';
+  const R = ['-R', 'acme/widgets'];
+  const merge = ['pr', 'merge', '12', ...R, '--match-head-commit', 'a'.repeat(40), '--squash'];
+
+  it('a merge and a PR create are the github server’s tools by another name', () => {
+    expect(githubMcpToolOf(GH, { args: merge })).toBe('mcp__github__merge_pull_request');
+    expect(githubMcpToolOf(GH, { args: ['pr', 'create', ...R, '--head', 'x', '--title', 't', '--body', 'b'] })).toBe(
+      'mcp__github__create_pull_request',
+    );
+  });
+
+  it('nothing else is: another gh call, a call with an account, another tool, no input', () => {
+    expect(githubMcpToolOf(GH, { args: ['pr', 'view', '12', ...R] })).toBeUndefined();
+    expect(githubMcpToolOf(GH, { args: merge, account: 'acme-dev2' })).toBeUndefined();
+    expect(githubMcpToolOf('mcp__dev-tools__gh2', { args: merge })).toBeUndefined();
+    expect(githubMcpToolOf(GH, {})).toBeUndefined();
+    expect(githubMcpToolOf(GH, undefined)).toBeUndefined();
   });
 });

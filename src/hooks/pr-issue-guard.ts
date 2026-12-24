@@ -4,8 +4,8 @@
  * Pure function called by the unified tool policy
  * (`src/agent-runtime/policy/tool-policy.ts`, `evaluateToolPolicy`). Enforces the issue-link precondition documented in
  * `src/local/skills/using-z/SKILL.md` §Session Handoff Protocol on PR-creation
- * tool calls (`Bash gh pr create` and `mcp__github__create_pull_request`)
- * for sessions started via z handoff.
+ * tool calls (`Bash gh pr create`, the dev-tools `gh pr create` and
+ * `mcp__github__create_pull_request`) for sessions started via z handoff.
  *
  * Spec: docs/archive/features/pr-issue-precondition/spec.md (v2.1; #885 adds Jira branch)
  * Trace: docs/archive/features/pr-issue-precondition/trace.md (v2.1)
@@ -23,6 +23,7 @@
  *   scope: only Atlassian Cloud `/browse` is recognized.
  */
 
+import { ghPrCreateBody } from '@soma/process-shared/dev-tools/gh-argv.js';
 import type { HandoffContext } from '../types';
 
 export interface PrIssueGuardInput {
@@ -54,7 +55,11 @@ export interface PrIssueGuardResult {
   message?: string;
 }
 
+/** The tool of a `github` MCP server, where the operator configured one. */
 const PR_CREATE_MCP_TOOL = 'mcp__github__create_pull_request';
+
+/** The dev-tools `gh` tool (input `{ args: string[] }`): its `pr create` is a PR creation. */
+const DEV_TOOLS_GH_TOOL = 'mcp__dev-tools__gh';
 
 /** True iff command contains the literal `gh pr create` invocation. */
 function isPrCreateBashCommand(cmd: string): boolean {
@@ -282,6 +287,8 @@ function formatBlockMessage(reason: PrIssueGuardReason, ctx: HandoffContext, too
  *   - `Bash` with command containing `gh pr create` → extract body from
  *     `--body` flag (after gh segment anchor)
  *   - `mcp__github__create_pull_request` → use structured `toolInput.body`
+ *   - `mcp__dev-tools__gh` with a `pr create` argv → its `--body`, read by the
+ *     parser of the argv check (`ghPrCreateBody`)
  *   - Any other tool / Bash command → `{ blocked: false }`
  *
  * Precedence (per spec AD-8):
@@ -318,6 +325,10 @@ export function handlePrIssuePrecondition(input: PrIssueGuardInput): PrIssueGuar
       };
     }
     bodyContent = body;
+  } else if (toolName === DEV_TOOLS_GH_TOOL) {
+    bodyContent = ghPrCreateBody(toolInput?.args);
+    // null: some other gh command.
+    if (bodyContent === null) return { blocked: false };
   } else {
     // Not a PR-creation tool
     return { blocked: false };

@@ -57,7 +57,10 @@ git push -u origin feature/[ISSUE-KEY]-description
 ```
 
 ### 4. Create PR (Reflecting Red Results)
-Use `gh pr create` or `mcp__github__create_pull_request`, in `Draft` status.
+Use `gh pr create`, in `Draft` status. When the sandbox `gh` fails TLS (non-admin: `x509: OSStatus -26276`), call `mcp__dev-tools__gh` once the branch is pushed:
+```json
+{"args": ["pr", "create", "-R", "<owner/repo>", "--head", "<branch>", "--title", "<title>", "--body", "<body>", "--draft"]}
+```
 
 Automatically update session links immediately after PR creation (not displayed to user):
 ```json

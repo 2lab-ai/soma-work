@@ -182,6 +182,39 @@ describe('irreversibleAction — ordinary calls stay plain', () => {
   });
 });
 
+describe('irreversibleAction — the dev-tools gh', () => {
+  const GH = 'mcp__dev-tools__gh';
+  const merge = ['pr', 'merge', '12', '-R', 'acme/widgets', '--match-head-commit', 'a'.repeat(40), '--squash'];
+
+  it('a PR merge is marked as the github MCP merge tool is', () => {
+    const marked = irreversibleAction('mcp__github__merge_pull_request', {});
+    expect(marked).toEqual({ id: 'pr-merge', label: 'PR 머지' });
+    expect(irreversibleAction(GH, { args: merge })).toEqual(marked);
+    // The mark reads the command, not the check's verdict: an argv the tool would refuse is a merge too.
+    expect(irreversibleAction(GH, { args: ['pr', 'merge', '12', '--admin'] })).toEqual(marked);
+    expect(irreversibleAction(GH, { args: ['-R', 'acme/widgets', 'pr', 'merge', '12'] })).toEqual(marked);
+  });
+
+  it('every other call is not, whatever its text says', () => {
+    for (const args of [
+      ['pr', 'view', '12', '-R', 'acme/widgets'],
+      ['pr', 'create', '-R', 'acme/widgets', '--head', 'x', '--title', 'pr merge', '--body', 'gh pr merge 12'],
+      ['pr', 'comment', '12', '-R', 'acme/widgets', '--body', 'pr merge'],
+      ['issue', 'close', '3', '-R', 'acme/widgets'],
+    ]) {
+      expect(irreversibleAction(GH, { args }), args.join(' ')).toBeNull();
+    }
+  });
+
+  it("an environment account's call keeps its own rules, and a malformed input is no action", () => {
+    expect(irreversibleAction(GH, { account: 'acme-dev2', args: merge })).toBeNull();
+    for (const input of [undefined, null, {}, { args: 'pr merge 12' }, { args: [] }, { args: [1, null] }, 'pr merge']) {
+      expect(irreversibleAction(GH, input), JSON.stringify(input)).toBeNull();
+    }
+    expect(irreversibleAction('mcp__dev-tools__gh2', { args: merge })).toBeNull();
+  });
+});
+
 describe('irreversibleAction — never slows or breaks a prompt (review 3 P1)', () => {
   const fast = (command: string) => {
     const t0 = performance.now();
