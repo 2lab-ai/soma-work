@@ -12,7 +12,7 @@
  *   D7  voice notes and live dictation have a process each
  */
 
-import { rmSync } from 'node:fs';
+import { chmodSync, rmSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   A2tService,
@@ -254,9 +254,42 @@ describe('D6 — check()', () => {
     });
     const { service, clock } = setup({ pythonPath: python.path });
     expect(await service.check()).toBe(false);
-    expect(service.getStatusMessage()).toContain('without an answer');
+    expect(service.getStatusMessage()).toContain('The Whisper check failed (code 0)');
     python.go('fixed');
     clock.advance(30_000);
+    expect(await service.transcribePcm(PCM)).toBe('ok');
+  });
+
+  it('a check that cannot be run, or fails: its reason', async () => {
+    const locked = fakePython();
+    chmodSync(locked.path, 0o644);
+    const denied = setup({ pythonPath: locked.path });
+    expect(await denied.service.check()).toBe(false);
+    expect(denied.service.getStatusMessage()).toContain('EACCES');
+
+    const crashing = fakePython({
+      onCheck: `process.stderr.write('Traceback (most recent call last):\\n  File "x"\\nSyntaxError: invalid syntax\\n', () => process.exit(1));`,
+    });
+    const crashed = setup({ pythonPath: crashing.path });
+    expect(await crashed.service.check()).toBe(false);
+    expect(crashed.service.getStatusMessage()).toContain(
+      'The Whisper check failed (code 1): SyntaxError: invalid syntax',
+    );
+  });
+
+  it('a check that a busy machine never gets to answer says nothing about the service', async () => {
+    const python = fakePython({
+      onCheck: `if (require('fs').existsSync(__filename + '.calm')) found(); else setInterval(() => {}, 1000);`,
+    });
+    const { service, clock } = setup({ pythonPath: python.path });
+    const checked = service.check();
+    const waiting = expect(service.transcribePcm(PCM)).rejects.toThrow('The Whisper check timed out');
+    await vi.waitFor(() => expect(python.checks()).toHaveLength(1), 20_000);
+    clock.advance(10 * 60_000);
+    expect(await checked).toBe(true);
+    await waiting;
+    expect(service.isReady()).toBe(true);
+    python.go('calm');
     expect(await service.transcribePcm(PCM)).toBe('ok');
   });
 

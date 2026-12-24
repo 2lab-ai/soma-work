@@ -273,6 +273,7 @@ export class A2tService {
   private async prepare(): Promise<void> {
     if (this.isReady()) await this.findModel();
     if (!this.isReady()) throw new Error(this.getStatusMessage());
+    if (!this.model) throw new Error('The Whisper check timed out');
   }
 
   /**
@@ -282,7 +283,10 @@ export class A2tService {
   private async findModel(): Promise<void> {
     if (this.worker.status().state !== 'stopped' || (this.model && fs.existsSync(this.model.path))) return;
     this.finding ??= new Promise<void>((known) => {
-      let answer: Record<string, unknown> = { type: 'error', error: 'The Whisper check ended without an answer' };
+      /** Why not; null while it has not said, '' when it never got to say. */
+      let failure: string | null = null;
+      let model: typeof this.model = null;
+      let lastError = '';
       let cancelLimit = () => {};
       let over = false;
       const ended = () => {
@@ -292,24 +296,25 @@ export class A2tService {
         this.finding = null;
         this.findingProcess = null;
         this.downloading = false;
-        if (answer.type === 'ok') {
-          this.model = { path: String(answer.path), backend: String(answer.backend) };
-          logger.info('A2T model files on disk', this.model);
-        } else {
-          this.worker.fail(String(answer.error));
-        }
+        this.model = model;
+        if (model) logger.info('A2T model files on disk', model);
+        else if (failure) this.worker.fail(failure);
         known();
       };
       try {
         const child = this.python(['--check']);
         this.findingProcess = child;
         cancelLimit = this.clock.after(INIT_TIMEOUT_MS, () => {
-          answer = { type: 'error', error: `The Whisper ${this.downloading ? 'model download' : 'check'} timed out` };
+          // One that has not even started a download by now: the machine is busy, which says nothing about Whisper.
+          failure = this.downloading ? 'The Whisper model download timed out' : '';
           child.kill('SIGKILL');
         });
         child.on('error', (e) => {
-          answer = { type: 'error', error: this.spawnError(e) };
+          failure = this.spawnError(e);
           if (child.pid === undefined) ended();
+        });
+        child.stderr?.on('data', (data: Buffer) => {
+          lastError = data.toString().trim().split('\n').pop() || lastError;
         });
         readline.createInterface({ input: child.stdout as NodeJS.ReadableStream }).on('line', (line) => {
           let message: Record<string, unknown>;
@@ -322,13 +327,18 @@ export class A2tService {
             logger.info('A2T model files are missing, downloading them', { model: this.config.model });
             this.downloading = true;
             known();
+          } else if (message.type === 'ok') {
+            model = { path: String(message.path), backend: String(message.backend) };
           } else {
-            answer = message;
+            failure = String(message.error);
           }
         });
-        child.on('close', ended);
+        child.on('close', (code, signal) => {
+          failure ??= `The Whisper check failed (${signal ?? `code ${code}`})${lastError && `: ${lastError}`}`;
+          ended();
+        });
       } catch (e) {
-        answer = { type: 'error', error: this.spawnError(e as Error) };
+        failure = this.spawnError(e as Error);
         ended();
       }
     });
