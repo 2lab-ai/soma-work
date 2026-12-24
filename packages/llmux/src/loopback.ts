@@ -17,9 +17,14 @@ export function isLoopbackHost(hostname: string): boolean {
   return /^::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}$/.test(host);
 }
 
+/** Whether a connection to `hostname` stays on this machine: loopback, or the listen-everywhere address of it. */
+export function isThisMachine(hostname: string): boolean {
+  return isLoopbackHost(hostname) || hostname === '0.0.0.0' || hostname === '[::]';
+}
+
 /**
  * The address alone, for people and logs: a login, a query or a fragment in it is the operator's. What is no URL comes
- * back as it is, less the slashes at its end.
+ * back as it is, less a login and the slashes at its end.
  */
 export function plainAddress(address: string): string {
   let plain = address;
@@ -30,6 +35,7 @@ export function plainAddress(address: string): string {
     plain = `${scheme ? `${url.protocol}//` : ''}${url.host}${url.pathname}`;
   } catch {
     // Shown as the operator wrote it: that is how they see what is wrong.
+    plain = address.replace(/^([a-z][a-z0-9+.-]*:\/\/)?[^/]*@/i, '$1');
   }
   return plain.replace(/\/+$/, '');
 }

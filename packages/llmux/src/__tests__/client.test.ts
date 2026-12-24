@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createLlmuxClient, LlmuxClientError } from '../client';
+import { isLoopbackBaseUrl } from '../settings';
 
 // Control-plane calls now authenticate with the ADMIN key (llmux requires one
 // even on loopback since it went multi-tenant), so the client reads
@@ -7,8 +8,7 @@ import { createLlmuxClient, LlmuxClientError } from '../client';
 // is destination-aware; this double stands in for "loopback target → local
 // admin key, off-host target → placeholder only".
 const adminKeyMock = vi.fn((target?: string) => {
-  const loopback = target === undefined || target.includes('localhost') || target.includes('127.0.0.1');
-  return loopback ? 'admin-key' : 'llmux-local';
+  return target === undefined || isLoopbackBaseUrl(target) ? 'admin-key' : 'llmux-local';
 });
 
 const {
@@ -181,6 +181,12 @@ describe('llmux client', () => {
     });
     await expect(fetchLlmuxStatus()).rejects.toBeInstanceOf(LlmuxClientError);
     await expect(fetchLlmuxStatus()).rejects.toThrowError(/unreachable at http:\/\/localhost:3456/);
+  });
+
+  it('that error does not repeat a login or a query of the address', async () => {
+    fetchMock.mockRejectedValue(new Error('ECONNREFUSED'));
+    const error = await fetchLlmuxStatus({ baseUrl: 'http://bot:s3cret@llmux.example.test:3456' }).catch((e) => e);
+    expect(error.message).toBe('llmux unreachable at http://llmux.example.test:3456 (ECONNREFUSED)');
   });
 
   it('isLlmuxUp returns false instead of throwing', async () => {

@@ -416,7 +416,7 @@ SLACK_APP_TOKEN=xapp-your-app-token
 
 # Models - llmux (https://github.com/2lab-ai/llmux)
 # ANTHROPIC_BASE_URL=http://localhost:3456
-# ANTHROPIC_API_KEY=            # an llmux client key; not needed on the same machine
+# ANTHROPIC_API_KEY=            # the admin key of an llmux on another machine; not needed on the same one
 
 # Optional - Working Directory
 BASE_DIRECTORY=/Users/username/Code/

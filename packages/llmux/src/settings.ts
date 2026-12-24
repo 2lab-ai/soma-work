@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { LlmuxLogger } from './logger';
-import { isLoopbackHost, plainAddress } from './loopback';
+import { isThisMachine, plainAddress } from './loopback';
 import { isJsonObject, loadStored, saveStored } from './stored-json';
 
 /** The client key that means "none set": llmux ignores a client key on loopback. */
@@ -90,7 +90,7 @@ function llmuxConfigFile(): string {
  */
 export function isLoopbackBaseUrl(baseUrl: string): boolean {
   try {
-    return isLoopbackHost(new URL(baseUrl).hostname);
+    return isThisMachine(new URL(baseUrl).hostname);
   } catch {
     return false;
   }

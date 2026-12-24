@@ -1,4 +1,5 @@
 import type { LlmuxLogger } from './logger';
+import { plainAddress } from './loopback';
 import type { LlmuxConnection } from './settings';
 
 /**
@@ -270,7 +271,7 @@ export function createLlmuxClient({ connection, logger }: { connection: LlmuxCon
     } catch (err) {
       if (err instanceof LlmuxClientError) throw err;
       const message = err instanceof Error ? err.message : String(err);
-      throw new LlmuxClientError(`llmux unreachable at ${base} (${message})`);
+      throw new LlmuxClientError(`llmux unreachable at ${plainAddress(base)} (${message})`);
     } finally {
       clearTimeout(timer);
     }

@@ -692,7 +692,9 @@ export function createTenantKeys({ connection, file, logger }: TenantKeysOptions
       return leaseOf(userId, existing);
     }
 
-    const failedAt = _negativeCache.get(cacheKey);
+    // A key whose rotation was not answered is asked about at once: the turn needs llmux in any case, and the shared
+    // key would hide this person's use for as long as the failure is remembered.
+    const failedAt = existing?.unanswered ? undefined : _negativeCache.get(cacheKey);
     if (failedAt !== undefined && Date.now() - failedAt < NEGATIVE_CACHE_MS) return null;
 
     // An address changed while this waited: the admin key read now belongs to the new one.

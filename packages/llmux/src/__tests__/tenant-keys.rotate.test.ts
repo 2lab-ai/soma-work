@@ -252,6 +252,11 @@ describe('llmux tenant keys — `key rotate` and stale-key detection', () => {
     fetchMock.mockRejectedValue(new DOMException('The operation timed out', 'TimeoutError'));
     await rotateTenantKey('U1');
     await expect(ensureTenantKey('U1')).resolves.toBeNull();
+
+    // …and asked again at the next use: the shared key does not outlast the failure.
+    fetchMock.mockReset();
+    fetchMock.mockResolvedValue(okResponse(rotatedDoc('k-1', 'lmk-new1-secret')));
+    await expect(ensureTenantKey('U1')).resolves.toEqual({ secret: 'lmk-new1-secret', baseUrl: LOCAL });
   });
 
   it('a rotation answered without a secret, and a bot that dies before the answer, are rotated again too', async () => {
