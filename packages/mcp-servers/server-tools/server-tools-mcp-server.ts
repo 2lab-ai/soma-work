@@ -1399,8 +1399,8 @@ function firstRows(
         const full = rows.length === MAX_ROWS;
         if (!full) rows.push(row);
         if (full || connection.stream.bytesRead - before > MAX_RESULT_BYTES) {
+          done(true); // first: what the connection says of its end changes nothing any more
           connection.destroy();
-          done(true);
         }
       })
       .on('error', reject)

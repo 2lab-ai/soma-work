@@ -220,6 +220,24 @@ describe('an in-process MCP server of a node turn (V4b.2)', () => {
     expect(clearance.size).toBe(2);
   });
 
+  it('an approval that comes after the transport closed clears nothing', async () => {
+    const sides = await connectAll();
+    clearance.pend(PLAN_TOOL, { title: 'late' });
+    const asked = sides['permission-prompt'];
+    const id = `req-${++nextId}`;
+    const input = { tool_name: PLAN_TOOL, input: { title: 'late' }, tool_use_id: 'toolu_1' };
+    asked.onmessage?.({
+      jsonrpc: '2.0',
+      id,
+      method: 'tools/call',
+      params: { name: 'permission_prompt', arguments: input },
+    });
+    asked.onclose?.();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(promptsAsked).toHaveLength(1);
+    expect(clearance.size).toBe(0);
+  });
+
   it('initialize and tools/list pass as they are (the SDK’s own manifest capture)', async () => {
     const sides = await connectAll();
     const init = await deliver(sides.plan, 'initialize', {

@@ -157,6 +157,8 @@ export function gateTransport(server: string, inner: GateTransport, options: Sdk
     if (ended) return;
     ended = true;
     waiting.clear();
+    // An answer that still comes clears nothing.
+    prompts.clear();
     outer.onclose?.();
   };
   clearance.whenEnded(end);
@@ -191,7 +193,12 @@ export function gateTransport(server: string, inner: GateTransport, options: Sdk
       });
       if (!pending) {
         answer(call.id, {
-          content: [{ type: 'text', text: JSON.stringify({ behavior: 'deny', message: UNASKED_PROMPT_MESSAGE }) }],
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({ behavior: 'deny', message: ended ? TURN_ENDED_MESSAGE : UNASKED_PROMPT_MESSAGE }),
+            },
+          ],
         });
         return;
       }
@@ -231,9 +238,10 @@ export function gateTransport(server: string, inner: GateTransport, options: Sdk
           refuse(call.id, `Blocked: ${error.message}`);
         },
       )
-      .catch((error: Error) =>
-        logger.warn('An allowed call did not reach its server', { tool: toolName, error: error.message }),
-      );
+      .catch((error: Error) => {
+        logger.warn('An allowed call did not reach its server', { tool: toolName, error: error.message });
+        refuse(call.id, 'Failed: the call did not reach its server.');
+      });
   };
   return outer;
 }
