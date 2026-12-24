@@ -118,6 +118,7 @@ describe('PromptBuilder', () => {
       expect(prompt).toMatch(/read the PR head again right before you submit it[^\n]*Moved → submit no approval/);
       expect(prompt).toContain('gh pr merge <number> --match-head-commit <sha>');
       expect(prompt).toMatch(/Head moved → do not merge/);
+      expect(prompt).not.toMatch(/waits for an admin/);
     });
 
     // The host gives every session a fresh handoff, so only the prompts end the laps between the two workflows.
@@ -424,14 +425,11 @@ describe('PromptBuilder', () => {
       expect(section).toMatch(/Never cancel, re-run or re-trigger a deploy run/);
     });
 
-    // A session has no github or filesystem MCP server unless the operator configured one.
-    it('no workflow tells the model to use a tool of a server that is not there by default', () => {
+    // A session has no github or filesystem MCP server unless the operator configured one; gh does all of it.
+    it('no workflow names a tool of a server that is not there by default', () => {
       const workflows = join(__dirname, '..', 'prompt', 'workflows');
       for (const file of readdirSync(workflows).filter((name) => name.endsWith('.prompt'))) {
-        const text = readFileSync(join(workflows, file), 'utf8');
-        for (const line of text.split('\n').filter((l) => /mcp__(?:github|filesystem)__/.test(l))) {
-          expect(line, file).toContain('configured');
-        }
+        expect(readFileSync(join(workflows, file), 'utf8'), file).not.toMatch(/mcp__(?:github|filesystem)__/);
       }
     });
 
@@ -477,9 +475,10 @@ describe('PromptBuilder', () => {
         /\*\*No access\*\*: a repo that `gh` \(in Bash or `mcp__dev-tools__gh`\) does not reach[^\n]*stop that repo/,
       );
       expect(execution).not.toContain('(not an admin');
-      // Writes are gh too. Only the merge has no dev-tools form as the bot, so the prompt says who merges.
-      expect(execution).toContain('**A GitHub write** is `gh` too');
-      expect(execution).toMatch(/`mcp__dev-tools__gh` creates PRs but refuses a merge as the bot/);
+      // Writes are gh too, the merge included.
+      expect(execution).toContain(
+        '**A GitHub write** is `gh` too: the PR create (step 3) and the merge (step 4), pinned to the commit whose checks you read.',
+      );
       expect(execution).toContain("an admin session's sandbox reaches GitHub with the bot's own App identity");
       // git over https still works; it is not rewritten.
       expect(execution).toMatch(/`git` over https[^\n]*keep using it/);
@@ -504,8 +503,8 @@ describe('PromptBuilder', () => {
         '`{"args": ["pr", "create", "-R", "<owner/repo>", "--base", "<target>", "--head", "<branch>", "--title", "<title>", "--body", "<body>"]}`',
       );
       expect(prompt).toContain('`gh pr merge <pr-number> -R <owner/repo> --merge --match-head-commit <head_sha>`');
-      // A session that cannot merge says so and stops; it never reports the deploy as done.
-      expect(prompt).toMatch(/No way to merge here[^\n]*waits for an admin[^\n]*not done/);
+      // Every session merges itself: nothing is left for an admin.
+      expect(prompt).not.toMatch(/waits for an admin/);
       // CI wait: a model-driven loop of GitHub read rounds (MCP cannot be called from Bash), foreground and bounded.
       const ci = prompt.slice(prompt.indexOf('#### How to wait for CI'), prompt.indexOf('## Conflict Handling Policy'));
       expect(ci).not.toContain('```bash');

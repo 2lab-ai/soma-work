@@ -97,7 +97,7 @@ For multiple repos, execute **sequentially** (no concurrent execution).
 - **An answer** is a command that exits 0 (`exitCode` 0, `truncated` false); read its output. Anything else, or a policy refusal, is not an answer. Page a listing with `"-f", "per_page=100", "-f", "page=<N>"` until a page holds fewer than 100 items, or with `--paginate` when the filtered output stays small; paging that stopped early is not an answer.
 - **No access**: a repo that `gh` (in Bash or `mcp__dev-tools__gh`) does not reach, or a read refused for the repo's owner: GitHub access is missing — say so in the thread and stop that repo.
 - A post-deploy profile's `github.server` is ignored: every read is `gh` as above.
-- **A GitHub write** is `gh` too: the PR create (step 3) and the merge (step 4). `mcp__dev-tools__gh` creates PRs but refuses a merge as the bot. Where the sandbox `gh` fails TLS, merge with the `account` its description lists for the target; else with `mcp__github__merge_pull_request`, where a `github` MCP server is configured; else the merge waits for an admin (step 4).
+- **A GitHub write** is `gh` too: the PR create (step 3) and the merge (step 4), pinned to the commit whose checks you read.
 
 `git` over https (clone, fetch, push) is not affected — keep using it.
 
@@ -183,8 +183,7 @@ If CI is still running, you **must wait for it in-turn** and then merge. The mer
 2. Anything still pending after 40 rounds → run the loop again, **in-turn**, until checks resolve — never as a wakeup or a backgrounded watcher.
 
 3. When checks resolve, read every page of the same three lists: each workflow run's and check run's `conclusion`, each status's `state` (`failure` or `error` is a failure; `pending` is still running — keep waiting). A list not read to the end is not green:
-   - **All green** (`success`, `skipped`, or `neutral`) → re-confirm the PR is mergeable (`mergeable` is `true` in `repos/<owner/repo>/pulls/<pr-number>`; `null` means GitHub is still computing it — read again), then merge it **immediately, in this same turn**: `gh pr merge <pr-number> -R <owner/repo> --merge --match-head-commit <head_sha>`, where `<head_sha>` is the commit whose checks you read. GitHub refuses it when the head moved: read the checks of the new head first. The `github` MCP tool takes no SHA: read the head again right before it.
-   - **No way to merge here** → post the PR link and `<head_sha>`: green, it waits for an admin to merge it, the deploy is not done. Then halt.
+   - **All green** (`success`, `skipped`, or `neutral`) → re-confirm the PR is mergeable (`mergeable` is `true` in `repos/<owner/repo>/pulls/<pr-number>`; `null` means GitHub is still computing it — read again), then merge it **immediately, in this same turn**: `gh pr merge <pr-number> -R <owner/repo> --merge --match-head-commit <head_sha>`, where `<head_sha>` is the commit whose checks you read. GitHub refuses it when the head moved: read the checks of the new head first.
    - **Any failure** → do NOT merge. Report the failing check (name + log summary) in the thread and request a user decision via `zworkflow:UIAskUserQuestion`. Halt the merge until a response is received.
 
 Only after the merge actually succeeds may you produce the deployment result / release-notes / completion output.

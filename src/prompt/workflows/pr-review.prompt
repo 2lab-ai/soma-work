@@ -215,7 +215,7 @@ Then use `zworkflow:UIAskUserQuestion` to present exactly these 3 options.
 - `wait_for_other_review`: Wait for additional reviewer feedback
 
 Post-selection handling rules:
-- `merge_now`: Merge `<sha>`, not whatever the head is by now: `gh pr merge <number> --match-head-commit <sha>` with the repository's merge method (`--merge`, `--squash` or `--rebase`). GitHub refuses it when the head moved. `mcp__dev-tools__gh` merges only with an `account` its description lists for this base. Else, where `mcp__github__merge_pull_request` is configured, read the PR head and, if it is `<sha>`, call it as the very next step. It takes no SHA, so read the merged PR right after: when its head is not `<sha>`, tell the user at once which commits went in without a review. Else tell the user that `<sha>` waits for an admin to merge it. Head moved → do not merge, continue as with `rerun_review`
+- `merge_now`: Merge `<sha>`, not whatever the head is by now: `gh pr merge <number> --match-head-commit <sha>` with the repository's merge method (`--merge`, `--squash` or `--rebase`). GitHub refuses it when the head moved. Head moved → do not merge, continue as with `rerun_review`
 - `rerun_review`: Call `CONTINUE_SESSION` with the payload below to restart `pr-review` for the current PR. If this session's own prompt names a fix round, add that line and the "Fix Results" table to the prompt
 - `wait_for_other_review`: End without merging
 

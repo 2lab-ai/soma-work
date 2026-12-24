@@ -316,6 +316,24 @@ describe('every mcp__dev-tools__gh call the skills and prompts prescribe is one 
     expect(new Set(flags)).toEqual(new Set(['-F']));
   });
 
+  it('the merges the workflows and skills spell as a command are ones the tool allows', () => {
+    const merges = (doc: string) => [...readDoc(doc).matchAll(/`gh (pr merge [^`]*)`/g)].map((m) => m[1]);
+    const argv = (command: string) =>
+      command
+        .replace(/<(?:pr-number|number|번호)>/, '12')
+        .replace(/<(?:owner\/repo|OWNER\/REPO)>/, 'acme/widgets')
+        .replace(/<(?:head_sha|sha|SHA)>/, FULL_SHA('a'))
+        .split(' ');
+    const deploy = merges('src/prompt/workflows/deploy.prompt');
+    const skill = merges('src/local/skills/z/SKILL.md');
+    const review = merges('src/prompt/workflows/pr-review.prompt');
+    expect([deploy.length, skill.length, review.length]).toEqual([1, 1, 1]);
+    // pr-review leaves the repository and its method to the sentence around the command.
+    for (const command of [deploy[0], skill[0], `${review[0]} -R <owner/repo> --squash`]) {
+      expect(classifyGhArgv(argv(command)), command).toMatchObject({ ok: true, kind: 'write' });
+    }
+  });
+
   it('fails a doc that prescribes a refused call', () => {
     const refused = (line: string) => extractDevToolsCalls(line).filter((call) => !classifyGhArgv(call.args).ok).length;
     expect(refused('`{"args": ["pr", "merge", "<pr-number>", "-R", "<owner/repo>"]}`')).toBe(1);
