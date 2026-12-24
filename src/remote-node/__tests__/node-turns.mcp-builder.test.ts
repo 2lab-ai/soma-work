@@ -57,6 +57,7 @@ const DB_ENV = {
 const PLACEMENT = { nodeId: 'node_a', workDir: '/Users/owner/soma-work/session-1', repo: 'owner/repo' };
 const MAIN_ENV: Record<string, string> = {
   PATH: '/usr/bin:/bin',
+  ANTHROPIC_BASE_URL: 'http://127.0.0.1:3456',
   ANTHROPIC_API_KEY: 'owner-tenant-key-for-builder-test-1532',
   DISABLE_AUTO_COMPACT: '1',
 };

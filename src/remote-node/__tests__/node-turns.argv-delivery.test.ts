@@ -122,7 +122,11 @@ async function nodeTurnOptions() {
   } as ConversationSession;
   const { options } = await buildStreamOptions(
     {
-      queryEnv: { PATH: '/usr/bin:/bin', ANTHROPIC_API_KEY: 'owner-tenant-key-argv-test' },
+      queryEnv: {
+        PATH: '/usr/bin:/bin',
+        ANTHROPIC_BASE_URL: 'http://127.0.0.1:3456',
+        ANTHROPIC_API_KEY: 'owner-tenant-key-argv-test',
+      },
       session,
       workingDirectory: WORK_DIR,
       slackContext: { user: USER, channel: 'C77', threadTs: '7.7' } as SlackContext,

@@ -79,7 +79,11 @@ describe('C9 — an mcp answer behind the same turn’s backed-up stdout, on a r
       sessionOwner: 'U0OWNER',
       sessionKey: 'work:C9:1.1',
       placement: { nodeId: 'node_c9', workDir: '/Users/owner/soma-work/c9' },
-      mainEnv: { PATH: '/usr/bin:/bin', ANTHROPIC_API_KEY: 'owner-tenant-key-c9' },
+      mainEnv: {
+        PATH: '/usr/bin:/bin',
+        ANTHROPIC_BASE_URL: 'http://127.0.0.1:3456',
+        ANTHROPIC_API_KEY: 'owner-tenant-key-c9',
+      },
       mcpServers: { 'model-command': { command: 'node', args: ['model-command.js'] } },
       policy: (tool, input, stage) =>
         evaluateToolPolicy(tool, input, {

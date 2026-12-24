@@ -32,6 +32,7 @@ const PLACEMENT = { nodeId: 'node_a', workDir: '/Users/owner/soma-work/session-1
 const MAIN_ENV: Record<string, string> = {
   PATH: '/usr/bin:/bin',
   HOME: '/main/home-SECRET',
+  ANTHROPIC_BASE_URL: 'http://127.0.0.1:3456',
   ANTHROPIC_API_KEY: 'owner-tenant-key-SECRET-1532',
   DISABLE_AUTO_COMPACT: '1',
 };
