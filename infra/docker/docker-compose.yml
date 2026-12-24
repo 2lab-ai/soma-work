@@ -17,6 +17,7 @@ services:
       # container is not that: set ANTHROPIC_API_KEY to an ADMIN key of that llmux (`llmux key new --name soma-work
       # --admin` on the host, or the `proxy.api_key` in its llmux.json). With no key every turn is refused; with an
       # ordinary client key turns run, but the bot cannot issue a key per person or show the accounts.
+      # The key stays with the bot: no agent finds it in its environment.
       - ANTHROPIC_BASE_URL=${ANTHROPIC_BASE_URL:-http://host.docker.internal:3456}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       # The address people use for that llmux from their own machines (http://<the host's IP>:3456). The `key` command
