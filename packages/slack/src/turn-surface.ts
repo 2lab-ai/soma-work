@@ -662,8 +662,9 @@ export class TurnSurface {
    * Append a markdown chunk to the active stream, behind everything the thread was given before it. `text` may still
    * be on its way (a footer that asks the network): its place is kept.
    *
-   * True when the text is in the thread, or need not be any more (the turn was stopped). When Slack took no chunk, `otherwise` shows it another way in the same
-   * place, and its failure is this call's; without one, false tells the caller to.
+   * True when the text is in the thread, or need not be any more (the turn was stopped). When Slack took no chunk,
+   * `otherwise` shows it another way in the same place, and its failure is this call's; without one, false tells the
+   * caller to.
    */
   appendText(turnId: string, text: string | Promise<string>, otherwise?: () => Promise<unknown>): Promise<boolean> {
     // Reject whitespace-only chunks (matches `handleTextMessage`'s own
