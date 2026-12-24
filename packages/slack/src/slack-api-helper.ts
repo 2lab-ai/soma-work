@@ -1,5 +1,5 @@
 import type { App } from '@slack/bolt';
-import { type LaneCallOptions, LaneScheduler } from '@soma/common/lane-scheduler';
+import { type LaneCallOptions, LaneScheduler, type LaneSchedulerOptions } from '@soma/common/lane-scheduler';
 import { Logger } from '@soma/common/logger';
 
 export interface SlackAuthContext {
@@ -39,17 +39,6 @@ export interface ThreadPostEvent {
 }
 
 export type ThreadPostListener = (event: ThreadPostEvent) => void;
-
-/**
- * Rate limiting 설정
- */
-interface RateLimitConfig {
-  bucketSize: number; // 최대 버스트 크기
-  refillRate: number; // 초당 리필 토큰 수
-  minInterval: number; // 최소 요청 간격 (ms)
-  maxQueueSize: number; // 최대 큐 크기 (초과 시 oldest drop)
-  maxInFlight: number; // 동시에 나가 있는 요청 수
-}
 
 /** How one call rides the rate-limit queue. Only the queue POSITION is negotiable. */
 export interface EnqueueOptions {
@@ -287,12 +276,12 @@ export function resolveRenderedMessageText(payload: RenderedMessagePayload, apiM
   );
 }
 
-const DEFAULT_RATE_LIMIT: RateLimitConfig = {
+const RATE_LIMIT: Partial<LaneSchedulerOptions> = {
   bucketSize: 10, // 최대 10개 버스트
   refillRate: 3, // 초당 3개 리필
   minInterval: 20, // 최소 20ms 간격
   maxQueueSize: 200, // 최대 큐 크기 (초과 시 oldest drop)
-  maxInFlight: 8,
+  maxInFlight: 10, // 동시에 나가 있는 요청 수
 };
 
 /**
@@ -325,10 +314,10 @@ export class SlackApiHelper {
 
   constructor(
     private app: App,
-    rateLimit?: Partial<RateLimitConfig>,
+    rateLimit?: Partial<LaneSchedulerOptions>,
   ) {
     this.scheduler = new LaneScheduler({
-      ...DEFAULT_RATE_LIMIT,
+      ...RATE_LIMIT,
       ...rateLimit,
       retryAfterMs: (error) => {
         const data = (error as { data?: { error?: string; headers?: Record<string, string> } } | undefined)?.data;
@@ -490,7 +479,7 @@ export class SlackApiHelper {
    */
   async getPermalink(channel: string, messageTs: string): Promise<string | null> {
     try {
-      const result = await this.lookup('chat.getPermalink', `${channel}:${messageTs}`, () =>
+      const result = await this.enqueue('chat.getPermalink', () =>
         this.app.client.chat.getPermalink({
           channel,
           message_ts: messageTs,
@@ -697,26 +686,25 @@ export class SlackApiHelper {
 
     // A reply is in its thread's lane; the messages that open threads in one channel are in one of their own.
     const lane = `${channel}:${options?.threadTs ?? ''}`;
-    try {
-      const result = await this.enqueue('chat.postMessage', () => this.app.client.chat.postMessage(payload), { lane });
-      return this.completePost(channel, options?.threadTs, result);
-    } catch (error) {
-      // 2026-07-09 incident: an over-limit goal-status section (3000-char cap)
-      // made chat.postMessage fail with `invalid_blocks`, the throw crashed
-      // the command handler, and the raw command text got hijacked by
-      // autogoal. Every caller supplies `text` as the notification fallback
-      // for exactly this kind of degradation — so when the BLOCKS are the
-      // problem, strip them and deliver the text instead of throwing.
-      const platformErrorCode = (error as any)?.data?.error;
-      if (platformErrorCode === 'invalid_blocks' && payload.blocks) {
+    // 2026-07-09 incident: an over-limit goal-status section (3000-char cap)
+    // made chat.postMessage fail with `invalid_blocks`, the throw crashed
+    // the command handler, and the raw command text got hijacked by
+    // autogoal. Every caller supplies `text` as the notification fallback
+    // for exactly this kind of degradation — so when the BLOCKS are the
+    // problem, strip them and deliver the text instead of throwing. In the
+    // same call of the lane: the thread's next post must not go out first.
+    const post = async () => {
+      try {
+        return await this.app.client.chat.postMessage(payload);
+      } catch (error) {
+        if ((error as any)?.data?.error !== 'invalid_blocks' || !payload.blocks) throw error;
         this.logger.warn('invalid_blocks — retrying with text-only fallback', { channel, error });
-        const fallback = { ...payload };
-        fallback.blocks = undefined;
-        const result = await this.enqueue('chat.postMessage', () => this.app.client.chat.postMessage(fallback), {
-          lane,
-        });
-        return this.completePost(channel, options?.threadTs, result);
+        return await this.app.client.chat.postMessage({ ...payload, blocks: undefined });
       }
+    };
+    try {
+      return this.completePost(channel, options?.threadTs, await this.enqueue('chat.postMessage', post, { lane }));
+    } catch (error) {
       this.logger.error('Failed to post message', { channel, error });
       throw error;
     }

@@ -146,7 +146,42 @@ describe('LaneScheduler', () => {
     await Promise.all([blocker, middle]);
     await expect(old).resolves.toBe('v2');
     await expect(newest).resolves.toBe('v2');
-    expect(ran).toEqual(['v2', 'reply']);
+    // After the reply, where the newer edit was asked for — not before it, in the older one's place.
+    expect(ran).toEqual(['reply', 'v2']);
+  });
+
+  it('a refused `latest` call gives way to the newer one that already waits', async () => {
+    const scheduler = new LaneScheduler({ ...FREE, retryAfterMs: (error) => (error as { retry?: number }).retry });
+    const ran: string[] = [];
+    const gate = deferred();
+    const edit = (text: string, first?: () => Promise<void>) =>
+      scheduler.run(
+        async () => {
+          await first?.();
+          ran.push(text);
+          return text;
+        },
+        { lane: 'a', latest: 'header' },
+      );
+    const v1 = edit('v1', async () => {
+      await gate.promise;
+      throw Object.assign(new Error('ratelimited'), { retry: 20 });
+    });
+    await tick();
+    const v2 = edit('v2');
+    gate.resolve();
+    await tick();
+    const v3 = edit('v3');
+    await expect(Promise.all([v1, v2, v3])).resolves.toEqual(['v3', 'v3', 'v3']);
+    expect(ran).toEqual(['v3']);
+  });
+
+  it('keeps minInterval between two starts', async () => {
+    const scheduler = new LaneScheduler({ ...FREE, minInterval: 30 });
+    const startedAt: number[] = [];
+    await Promise.all([0, 1, 2].map(() => scheduler.run(async () => startedAt.push(Date.now()))));
+    expect(startedAt[1]! - startedAt[0]!).toBeGreaterThanOrEqual(28);
+    expect(startedAt[2]! - startedAt[1]!).toBeGreaterThanOrEqual(28);
   });
 
   it('a `latest` call already in flight is not replaced: the newer one runs after it', async () => {

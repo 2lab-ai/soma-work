@@ -3,8 +3,9 @@
  *
  * - `lane`: the calls of one lane run one after another, in the order they were asked for. Calls of different lanes, and
  *   calls without one, overlap.
- * - `latest`: a call that makes an older one with the same key pointless (an edit of the same message). While the older
- *   one still waits, the newer one takes its place in the queue and both callers get the newer one's answer.
+ * - `latest`: a call that makes an older one with the same key pointless (an edit of the same message). An older one that
+ *   still waits is not sent: both callers get the newer one's answer. The newer one takes its place in the queue unless
+ *   other calls of the lane were asked for in between; then it goes after them.
  * - `priority`: goes ahead of the ordinary calls, but not without end — while ordinary calls wait, every fourth slot is
  *   theirs. It never overtakes an older call of its own lane: it takes that one along to the front.
  * - `group`: what the service limits together (a method). A call the service refused as too many waits and is tried
@@ -56,7 +57,7 @@ const DEFAULTS: LaneSchedulerOptions = {
   refillRate: 3,
   minInterval: 0,
   maxQueueSize: 200,
-  maxInFlight: 8,
+  maxInFlight: 10,
 };
 
 export class LaneScheduler {
@@ -84,14 +85,15 @@ export class LaneScheduler {
     return new Promise<T>((resolve, reject) => {
       const bound = AsyncResource.bind(execute);
       const caller = { resolve: resolve as (value: unknown) => void, reject };
-      const older = call.latest === undefined ? undefined : this.queue.find((w) => w.latest === call.latest);
-      if (older) {
+      const older = this.waitingFor(call.latest);
+      if (older && !this.queue.slice(this.queue.indexOf(older) + 1).some((w) => w.lane === older.lane)) {
         older.execute = bound;
         older.settle.push(caller);
         return;
       }
-      if (this.queue.length >= this.options.maxQueueSize) this.dropOldest();
-      this.insert({ ...call, execute: bound, settle: [caller] });
+      if (older) this.queue.splice(this.queue.indexOf(older), 1);
+      else if (this.queue.length >= this.options.maxQueueSize) this.dropOldest();
+      this.insert({ ...call, execute: bound, settle: [...(older?.settle ?? []), caller] });
       this.pump();
     });
   }
@@ -110,6 +112,10 @@ export class LaneScheduler {
       }, timeoutMs);
       this.idleWaiters.push(done);
     });
+  }
+
+  private waitingFor(latest: string | undefined): Waiting | undefined {
+    return latest === undefined ? undefined : this.queue.find((waiting) => waiting.latest === latest);
   }
 
   private firstOrdinary(): number {
@@ -224,7 +230,9 @@ export class LaneScheduler {
       for (const caller of waiting.settle) caller.reject(reason);
       return;
     }
-    this.insertAgain(waiting);
+    const newer = this.waitingFor(waiting.latest);
+    if (newer) newer.settle.unshift(...waiting.settle);
+    else this.insertAgain(waiting);
     this.pause(waiting.group, waitMs);
   }
 

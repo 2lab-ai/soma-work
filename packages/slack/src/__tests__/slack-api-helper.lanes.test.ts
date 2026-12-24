@@ -96,6 +96,34 @@ describe('SlackApiHelper — one lane per thread', () => {
     expect(order).toEqual(['update v1', 'update v4']);
   });
 
+  it('an edit asked for after a post does not go out before it', async () => {
+    const { helper, order, hold, letGo } = harness();
+    hold('post first');
+    const all = [
+      helper.postMessage('C1', 'first', { threadTs: '1.0' }),
+      helper.updateMessage('C1', '1.0', 'v1'),
+      helper.postMessage('C1', 'second', { threadTs: '1.0' }),
+      helper.updateMessage('C1', '1.0', 'v2'),
+    ];
+    letGo('post first');
+    await Promise.all(all);
+    expect(order).toEqual(['post first', 'post second', 'update v2']);
+  });
+
+  it('a post whose blocks Slack refuses goes out as text before the next post of its thread', async () => {
+    const { helper, client, order } = harness();
+    client.chat.postMessage.mockImplementationOnce(() => {
+      order.push('post refused');
+      return Promise.reject(Object.assign(new Error('invalid_blocks'), { data: { error: 'invalid_blocks' } }));
+    });
+    const blocks = [{ type: 'section', text: { type: 'mrkdwn', text: 'one' } }];
+    await Promise.all([
+      helper.postMessage('C1', 'one', { threadTs: '1.0', blocks }),
+      helper.postMessage('C1', 'two', { threadTs: '1.0' }),
+    ]);
+    expect(order).toEqual(['post refused', 'post one', 'post two']);
+  });
+
   it('a refused method waits by itself: other methods go on', async () => {
     const { helper, client, order } = harness();
     client.chat.update.mockImplementationOnce(() => {
