@@ -31462,13 +31462,18 @@ function ntDictateStop(hard) {
     if (d.srv) d.srv.stop();
     // The last words arrive with done — behind one transcription in flight and other dictations on the server's one
     // worker (20 s allowed each), or from this browser's WebAssembly, that can take a while: a minute end to end. One
-    // that never answers does not hold the tool for ever, and says what was lost.
-    setTimeout(function () {
-      if (_ntDictation !== d) return;
-      d.hard = true;
-      ntDictationEnd(d, '마지막 말이 제때 오지 않아 보이는 글자까지만 남겼습니다', true);
-      if (d.srv) d.srv.abort();
-    }, 60000);
+    // that never answers does not hold the tool for ever, and says what was lost. The minute starts when the server's
+    // model is loaded: a stop can come before that (the server ends a load that does not finish).
+    var lastWords = function () {
+      setTimeout(function () {
+        if (_ntDictation !== d) return;
+        d.hard = true;
+        ntDictationEnd(d, '마지막 말이 제때 오지 않아 보이는 글자까지만 남겼습니다', true);
+        if (d.srv) d.srv.abort();
+      }, 60000);
+    };
+    if (d.srv && d.srv.whenLoaded) d.srv.whenLoaded(lastWords);
+    else lastWords();
     return;
   }
   if (hard) {

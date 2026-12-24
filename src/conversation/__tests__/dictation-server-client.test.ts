@@ -5,6 +5,7 @@
  *   C2  a dictation: microphone → worklet → socket (start first, audio only once the server is ready) → words → stop
  *   C3  failures say why: a refused or missing microphone, no worklet, a server that is not there, a dropped line
  *   C4  status: the server's answer, or why it could not be asked
+ *   C7  a server whose model is still loading: whenLoaded() runs its callback once it is not
  *   C5  review (PR #751): stop sends what the worklet still holds before stop; done may say why it ended
  */
 
@@ -269,6 +270,41 @@ describe('C2 — a dictation', () => {
     expect(e.sockets[0].readyState).toBe(3);
     e.sockets[0].onclose?.();
     expect(got.errors).toEqual([]);
+  });
+});
+
+describe('C7 — whenLoaded', () => {
+  async function opened(readyMessage: object) {
+    const e = env();
+    const { got, cb } = callbacks();
+    const c = api.dictationServerStart(cb, e.w);
+    await flush();
+    await flush();
+    e.sockets[0].open();
+    e.sockets[0].msg(readyMessage);
+    return { c, ws: e.sockets[0], got };
+  }
+
+  it('still loading at ready: audio goes out all the same, and the callback waits for loaded', async () => {
+    const { c, ws, got } = await opened({ type: 'ready', model: 'm', loading: true });
+    expect(got.ready).toEqual(['m']);
+    const fn = vi.fn();
+    c.stop();
+    c.whenLoaded(fn);
+    expect(fn).not.toHaveBeenCalled();
+    ws.msg({ type: 'loaded' });
+    expect(fn).toHaveBeenCalledTimes(1);
+    ws.msg({ type: 'loaded' });
+    expect(fn).toHaveBeenCalledTimes(1);
+    c.whenLoaded(fn);
+    expect(fn).toHaveBeenCalledTimes(2);
+  });
+
+  it('loaded already, or a stop before the server was ready: at once', async () => {
+    const { c } = await opened({ type: 'ready', model: 'm' });
+    const fn = vi.fn();
+    c.whenLoaded(fn);
+    expect(fn).toHaveBeenCalledTimes(1);
   });
 });
 

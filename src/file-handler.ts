@@ -517,6 +517,8 @@ export class FileHandler {
           // Attempt A2T transcription if file was downloaded (has path)
           if (file.path) {
             const a2t = getA2tService();
+            const unavailable = () =>
+              `Note: A2T service not available — ${a2t?.getStatusMessage() || 'not initialized'}. Voice content could not be transcribed.\n`;
             if (a2t?.isReady()) {
               try {
                 const result = await a2t.transcribe(file.path);
@@ -532,10 +534,11 @@ export class FileHandler {
                 });
               } catch (error) {
                 this.logger.error('Audio transcription failed', { name: file.name, error });
-                prompt += `Note: Transcription failed: ${(error as Error).message}\n`;
+                // The worker starts for the clip: no longer ready means that start failed, not the clip.
+                prompt += a2t.isReady() ? `Note: Transcription failed: ${(error as Error).message}\n` : unavailable();
               }
             } else {
-              prompt += `Note: A2T service not available — ${a2t?.getStatusMessage() || 'not initialized'}. Voice content could not be transcribed.\n`;
+              prompt += unavailable();
             }
           } else {
             const a2t = getA2tService();
