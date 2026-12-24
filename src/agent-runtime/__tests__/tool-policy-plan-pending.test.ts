@@ -54,6 +54,11 @@ describe('evaluateToolPolicy — step 6c, a plan not started', () => {
     }
   });
 
+  it('the message names only tools every session has', () => {
+    expect(PLAN_PENDING_DENY_MESSAGE).toContain('mcp__dev-tools__gh');
+    expect(PLAN_PENDING_DENY_MESSAGE).not.toMatch(/filesystem|github and/);
+  });
+
   it('lets research through to the mode tier as before', () => {
     expect(evaluateToolPolicy('Read', { file_path: FILE }, planning()).decision).toBe('allow');
     expect(evaluateToolPolicy('Grep', { pattern: 'x' }, planning()).decision).toBe('allow');

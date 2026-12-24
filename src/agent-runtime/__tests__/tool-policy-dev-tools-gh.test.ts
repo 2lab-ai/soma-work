@@ -13,7 +13,12 @@ import { describe, expect, it } from 'vitest';
 import type { HandoffContext } from '../../types';
 import type { PermissionMode } from '../policy/permission-mode';
 import { checkPlanPendingCall } from '../policy/plan-pending-guard';
-import { DEV_TOOLS_GH_TOOL, evaluateToolPolicy, type ToolPolicyContext } from '../policy/tool-policy';
+import {
+  DEV_TOOLS_GH_TOOL,
+  evaluateToolPolicy,
+  PLAN_PENDING_DENY_MESSAGE,
+  type ToolPolicyContext,
+} from '../policy/tool-policy';
 
 /** The tool name as the model calls it; `DEV_TOOLS_GH_TOOL` must be exactly this. */
 const TOOL = 'mcp__dev-tools__gh';
@@ -57,13 +62,23 @@ const ALLOWED: string[][] = [
   RESOLVE_THREAD,
 ];
 
+/** An allowed PR create with this body, in each spelling the tool takes. */
+const CREATE_PR = ['pr', 'create', '-R', 'acme/widgets', '--head', 'feature/x', '--title', 't'];
+const createPr = (body: string): string[][] => [
+  [...CREATE_PR, '--body', body],
+  [...CREATE_PR, `--body=${body}`],
+  [...CREATE_PR, '-b', body],
+];
+
 const REFUSED: string[][] = [
   // S2: a mutation outside the allowlist.
   ['api', 'graphql', '-f', 'query=mutation{mergePullRequest(input:{pullRequestId:"x"}){clientMutationId}}'],
   // S3: a body read from a file.
   ['issue', 'create', '-R', 'o/r', '--body-file', '/etc/passwd'],
   ['pr', 'merge', '5', '-R', 'acme/widgets'],
+  // A PR create without --head: gh would read the checkout, and there is none.
   ['pr', 'create', '-R', 'acme/widgets', '--title', 't', '--body', 'b'],
+  ['api', '-X', 'POST', 'repos/acme/widgets/pulls', '-f', 'title=t', '-f', 'head=x', '-f', 'base=main'],
   ['auth', 'token'],
   ['api', '-X', 'PUT', 'repos/acme/widgets/pulls/5/merge'],
 ];
@@ -90,7 +105,7 @@ describe('evaluateToolPolicy — dev-tools gh (step 1b)', () => {
     expect(DEV_TOOLS_GH_TOOL).toBe(TOOL);
   });
 
-  for (const args of ALLOWED) {
+  for (const args of [...ALLOWED, ...createPr('b')]) {
     it(`leaves an allowed argv to the SDK (pass) in every mode: ${args.slice(0, 3).join(' ')}`, () => {
       expect(classifyGhArgv(args).ok).toBe(true);
       for (const { label, ctx } of CONTEXTS) {
@@ -148,19 +163,24 @@ describe('evaluateToolPolicy — dev-tools gh (step 1b)', () => {
     }
   });
 
-  it('keeps the plan gate (6c): an allowed gh call waits while the plan is not started', () => {
+  it('keeps the plan gate (6c): while the plan is not started a gh read runs and a gh write waits', () => {
     for (const { label, ctx } of CONTEXTS) {
       const planning = { ...ctx, checkPlanPending: checkPlanPendingCall };
       const read = evaluateToolPolicy(TOOL, { args: ['pr', 'view', '5', '-R', 'acme/widgets'] }, planning);
-      expect(read.decision, label).toBe('deny');
-      expect(read.reason, label).toMatch(/^plan-pending: /);
+      expect(read.decision, label).toBe('pass');
+      for (const args of [...createPr('Closes #7'), ['pr', 'close', '5', '-R', 'acme/widgets'], RESOLVE_THREAD]) {
+        const write = evaluateToolPolicy(TOOL, { args }, planning);
+        expect(write.decision, label).toBe('deny');
+        expect(write.reason, label).toMatch(/^plan-pending: /);
+        expect(write.denyMessage, label).toBe(PLAN_PENDING_DENY_MESSAGE);
+      }
       // A refused argv is reported by step 1b, which runs first.
       const merge = evaluateToolPolicy(TOOL, { args: ['pr', 'merge', '5', '-R', 'acme/widgets'] }, planning);
       expect(merge.reason, label).toMatch(/^devops-secret: /);
     }
   });
 
-  describe('the PR-issue precondition (step 6) needs no dev-tools case', () => {
+  describe('the PR-issue precondition (step 6)', () => {
     // A handoff that requires a linked source issue: a PR create without `Closes #7` is blocked.
     const HANDOFF: HandoffContext = {
       handoffKind: 'plan-to-work',
@@ -182,11 +202,38 @@ describe('evaluateToolPolicy — dev-tools gh (step 1b)', () => {
       expect(r.reason).toMatch(/^pr-issue: /);
     });
 
-    it('gh pr create through dev-tools is refused by the classifier (step 1b), never reaching step 6', () => {
+    it('gh pr create through dev-tools without the link is denied in every mode, for users and admins', () => {
+      for (const args of [...createPr('no marker'), ...createPr('Closes #8')]) {
+        expect(classifyGhArgv(args).ok, args.join(' ')).toBe(true);
+        for (const { label, ctx } of CONTEXTS) {
+          const r = evaluateToolPolicy(TOOL, { args }, { ...ctx, handoffContext: HANDOFF });
+          expect(r.decision, label).toBe('deny');
+          expect(r.reason, label).toMatch(/^pr-issue: (?:missing-closes-issue|wrong-issue-number)$/);
+          expect(r.denyMessage, label).toContain(`Tool: ${TOOL}`);
+        }
+      }
+    });
+
+    it('gh pr create through dev-tools with the right link runs', () => {
+      for (const args of createPr('Summary\n\nCloses #7')) {
+        for (const { label, ctx } of CONTEXTS) {
+          expect(evaluateToolPolicy(TOOL, { args }, { ...ctx, handoffContext: HANDOFF }).decision, label).toBe('pass');
+        }
+      }
+    });
+
+    it('a session without a handoff is not asked for a link', () => {
+      for (const args of createPr('no marker')) {
+        for (const { label, ctx } of CONTEXTS) {
+          expect(evaluateToolPolicy(TOOL, { args }, ctx).decision, label).toBe('pass');
+        }
+      }
+    });
+
+    it('a refused argv is reported by step 1b, which runs first', () => {
       const args = ['pr', 'create', '-R', 'acme/widgets', '--title', 't', '--body', 'no marker'];
       for (const { label, ctx } of CONTEXTS) {
         const r = evaluateToolPolicy(TOOL, { args }, { ...ctx, handoffContext: HANDOFF });
-        expect(r.decision, label).toBe('deny');
         expect(r.reason, label).toBe(`devops-secret: ${refusalOf(args)}`);
       }
     });

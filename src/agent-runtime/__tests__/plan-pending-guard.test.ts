@@ -120,6 +120,62 @@ describe('checkPlanPendingCall — the tools of a planning turn', () => {
   });
 });
 
+describe('checkPlanPendingCall — the dev-tools gh', () => {
+  const GH = 'mcp__dev-tools__gh';
+  const R = ['-R', 'acme/widgets'];
+
+  it('lets the reads of its argv check run: they are how a planning turn reads a repository on GitHub', () => {
+    for (const args of [
+      ['pr', 'view', '12', ...R, '--json', 'title,body'],
+      ['pr', 'diff', '12', ...R],
+      ['issue', 'view', '3', ...R, '--comments'],
+      ['issue', 'list', ...R, '--search', 'is:open label:bug'],
+      ['search', 'code', 'TODO', ...R],
+      ['run', 'view', '123', ...R, '--log-failed'],
+      ['api', '-X', 'GET', 'repos/acme/widgets/contents/README.md'],
+      ['api', 'graphql', '-f', 'query={viewer{login}}'],
+    ]) {
+      expect(checkPlanPendingCall(GH, { args }), args.join(' ')).toBeNull();
+    }
+  });
+
+  it('refuses every write, a PR create first of all', () => {
+    for (const args of [
+      ['pr', 'create', ...R, '--head', 'x', '--title', 't', '--body', 'Closes #7'],
+      ['pr', 'create', ...R, '-H', 'x', '-t', 't', '--body=Closes #7'],
+      ['pr', 'comment', '12', ...R, '--body', 'x'],
+      ['pr', 'close', '12', ...R],
+      ['issue', 'create', ...R, '--title', 't', '--body', 'b'],
+      ['label', 'edit', 'bug', ...R, '--name', 'x'],
+      ['api', 'repos/acme/widgets/issues/3/comments', '-f', 'body=x'],
+      ['api', 'graphql', '-f', 'query=mutation{addComment(input:{}){clientMutationId}}'],
+    ]) {
+      expect(checkPlanPendingCall(GH, { args }), args.join(' ')).toMatch(/plan is started/);
+    }
+  });
+
+  it('refuses what the argv check refuses, an input without an argv, and an environment account', () => {
+    for (const input of [
+      { args: ['pr', 'merge', '12', ...R] },
+      { args: ['repo', 'view', 'acme/widgets', '--web=true'] },
+      { args: ['auth', 'token'] },
+      { args: 'pr view 12' },
+      {},
+      { args: ['pr', 'view', '12', ...R], account: 'dev' },
+      { args: ['pr', 'view', '12', ...R], account: undefined },
+    ]) {
+      expect(checkPlanPendingCall(GH, input), JSON.stringify(input)).not.toBeNull();
+    }
+  });
+
+  it('a tool of a similar name is not it', () => {
+    const args = ['pr', 'view', '12', ...R];
+    for (const tool of ['mcp__dev-tools__gh2', 'mcp__dev_tools__gh', 'mcp__plugin_x_dev-tools__gh']) {
+      expect(checkPlanPendingCall(tool, { args }), tool).not.toBeNull();
+    }
+  });
+});
+
 describe('checkPlanPendingCall — skills (trinity R5, astra P1)', () => {
   // A skill can run shell lines while it loads (`!` lines) and register command hooks (`hooks:`
   // frontmatter) that run on later, permitted calls — outside the plan check. Only the planning

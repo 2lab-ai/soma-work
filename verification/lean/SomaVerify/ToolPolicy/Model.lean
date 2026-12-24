@@ -2,6 +2,7 @@
 -- models: src/agent-runtime/policy/tool-policy.ts:52 (DEV_TOOLS_GH_TOOL)
 -- models: src/agent-runtime/policy/tool-policy.ts:211-212 (devopsSecretDenyMessage: the dev-tools gh message)
 -- models: src/agent-runtime/policy/tool-policy.ts:259-263 (checkDevopsSecretForTool: the dev-tools gh arm, classifyGhArgv)
+-- models: src/agent-runtime/policy/tool-policy.ts (step 6 for DEV_TOOLS_GH_TOOL: `gh pr create`)
 -- models: src/agent-runtime/policy/tool-policy.ts (NODE_TURN_REFUSED_TOOLS, NODE_TURN_WRITE_DENY_MESSAGE, step 0: #1531)
 -- models: src/agent-runtime/policy/tool-policy.ts (NodeTurnStage, evaluateNodeCard, NODE_CARD_*_MESSAGE: #1532)
 -- models: src/agent-runtime/policy/tool-policy.ts:52-69 (ToolPolicyDecision, ToolPolicyResult)
@@ -650,7 +651,7 @@ is the result. The conformance vectors are its output. -/
 
 /-- `PLAN_PENDING_DENY_MESSAGE` — lines 195-196. -/
 def planPendingDenyMessage : String :=
-  "Blocked: this task's plan is not started yet. While planning, only reading and research run (Read, Glob, Grep, WebFetch, WebSearch, the github and filesystem read tools); the shell and every change wait. Put this step into the plan and submit it with plan_submit; it runs after the owner presses 시작. Do not retry it or work around it."
+  "Blocked: this task's plan is not started yet. While planning, only reading and research run (Read, Glob, Grep, WebFetch, WebSearch, the reads of mcp__dev-tools__gh); the shell and every change wait. Put this step into the plan and submit it with plan_submit; it runs after the owner presses 시작. Do not retry it or work around it."
 
 /-- 6c. Plan mode — lines 321-326: a reason from `ctx.checkPlanPending` denies. -/
 def planGuard : Option (Option String) → Option Result
@@ -877,11 +878,12 @@ the `account` calls are concrete cases, replayed through the real checks.
 
 `evaluateToolPolicySsh` above is the function without the arm and keeps its name, so every theorem
 about it stands. `evaluateToolPolicyGh` is the TS function now: step 1 (Bash only, so silent for this
-tool), the new arm, then `evaluateToolPolicySsh`, whose own step 1b is silent for this tool, which is
-not one of `devopsTools`. `ProofsDevToolsGh.lean` proves that the two agree wherever the arm is
-silent (every other tool, an allowed argv), and that a refused argv is denied with its reason
-whatever the mode, admin flag, abort and handoff state, boundary, plan and incident values. The
-conformance vectors are its output. -/
+tool), the new arm, step 6 for this tool (below), then `evaluateToolPolicySsh`, whose own step 1b is
+silent for this tool, which is not one of `devopsTools`. `ProofsDevToolsGh.lean` proves that the two
+agree wherever both are silent (every other tool, an allowed argv that creates no unlinked PR), that
+a refused argv is denied with its reason whatever the mode, admin flag, abort and handoff state,
+boundary, plan and incident values, and that a handoff session's unlinked PR create is always denied.
+The conformance vectors are its output. -/
 
 /-- `DEV_TOOLS_GH_TOOL`. -/
 def devToolsGhTool : String := "mcp__dev-tools__gh"
@@ -907,14 +909,44 @@ def devToolsGhGuard (i : Input) : Option Result :=
     | none => none
   else none
 
+/-! ### Step 6 for the dev-tools gh tool
+
+The tool creates PRs (`gh pr create`), so step 6, the PR-issue precondition, asks
+`handlePrIssuePrecondition` about its calls too: the TS condition is `ctx.handoffContext && (Bash ||
+PR_CREATE_MCP_TOOL || DEV_TOOLS_GH_TOOL)`. Which of its argvs is a PR create, and what its body says,
+is the primitive's business (`Primitives.prIssue`); every other gh call comes back not blocked.
+
+`prIssueGuard` above is the step for the first two tools and keeps its name, so every theorem about
+it stands. The third is its own guard, and what makes it step 6 is that it fires only when the steps
+between 1b and 6 are silent. For this tool those are steps 3 to 4 (`adminExemptGuardsWith`): the ssh
+ban and the cross-user step are Bash only, and the tool is no native writer. -/
+
+/-- 6. PR-issue precondition, the dev-tools gh tool: a blocked PR create is a deny, unless an earlier
+step denied the call. -/
+def devToolsGhPrGuard (nativeWrite : Option (Option String)) (incident : Option IncidentReadOnly)
+    (i : Input) : Option Result :=
+  if i.toolName = devToolsGhTool ∧ i.handoff = true then
+    match adminExemptGuardsWith nativeWrite incident i with
+    | some _ => none
+    | none =>
+      if i.prims.prIssue.blocked then
+        some { decision := .deny,
+               reason := "pr-issue: " ++ i.prims.prIssue.reason.getD "precondition failed",
+               denyMessage := i.prims.prIssue.message }
+      else none
+  else none
+
 /-- `evaluateToolPolicy` for a turn not on a node (step 0, below, is silent then): step 1, the
-dev-tools gh arm of step 1b, then the steps of `evaluateToolPolicySsh`. -/
+dev-tools gh arm of step 1b, step 6 for that tool, then the steps of `evaluateToolPolicySsh`. -/
 def evaluateToolPolicyGh (nativeWrite : Option (Option String)) (plan : Option (Option String))
     (incident : Option IncidentReadOnly) (i : Input) : Result :=
   match abortGuard i with
   | some r => r
   | none =>
   match devToolsGhGuard i with
+  | some r => r
+  | none =>
+  match devToolsGhPrGuard nativeWrite incident i with
   | some r => r
   | none => evaluateToolPolicySsh nativeWrite plan incident i
 
