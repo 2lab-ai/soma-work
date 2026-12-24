@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Mock user settings store
@@ -112,7 +114,7 @@ describe('PromptBuilder', () => {
 
     it('pr-review approves and merges only the commit it reviewed', () => {
       const prompt = builder.loadWorkflowPrompt('pr-review')!;
-      expect(prompt).toContain('`mcp__github__create_pull_request_review` with `commit_id` set to `<sha>`');
+      expect(prompt).toContain('"commit_id=<sha>"');
       expect(prompt).toMatch(/read the PR head again right before you submit it[^\n]*Moved → submit no approval/);
       expect(prompt).toContain('gh pr merge <number> --match-head-commit <sha>');
       expect(prompt).toMatch(/Head moved → do not merge/);
@@ -422,7 +424,18 @@ describe('PromptBuilder', () => {
       expect(section).toMatch(/Never cancel, re-run or re-trigger a deploy run/);
     });
 
-    it('deploy workflow reads GitHub with gh and writes through the github MCP', () => {
+    // A session has no github or filesystem MCP server unless the operator configured one.
+    it('no workflow tells the model to use a tool of a server that is not there by default', () => {
+      const workflows = join(__dirname, '..', 'prompt', 'workflows');
+      for (const file of readdirSync(workflows).filter((name) => name.endsWith('.prompt'))) {
+        const text = readFileSync(join(workflows, file), 'utf8');
+        for (const line of text.split('\n').filter((l) => /mcp__(?:github|filesystem)__/.test(l))) {
+          expect(line, file).toContain('configured');
+        }
+      }
+    });
+
+    it('deploy workflow reads and writes GitHub with gh', () => {
       const prompt = builder.loadWorkflowPrompt('deploy')!;
       const execution = prompt.slice(prompt.indexOf('## Execution Process'), prompt.indexOf('### 1) Pre-Validation'));
 
@@ -464,10 +477,9 @@ describe('PromptBuilder', () => {
         /\*\*No access\*\*: a repo that `gh` \(in Bash or `mcp__dev-tools__gh`\) does not reach[^\n]*stop that repo/,
       );
       expect(execution).not.toContain('(not an admin');
-      // Writes go through the github MCP server; gh in Bash only outside a sandbox.
-      expect(execution).toContain(
-        '`mcp__github__create_pull_request` (step 3) and `mcp__github__merge_pull_request` (step 4)',
-      );
+      // Writes are gh too. Only the merge has no dev-tools form as the bot, so the prompt says who merges.
+      expect(execution).toContain('**A GitHub write** is `gh` too');
+      expect(execution).toMatch(/`mcp__dev-tools__gh` creates PRs but refuses a merge as the bot/);
       expect(execution).toContain("an admin session's sandbox reaches GitHub with the bot's own App identity");
       // git over https still works; it is not rewritten.
       expect(execution).toMatch(/`git` over https[^\n]*keep using it/);
@@ -475,8 +487,6 @@ describe('PromptBuilder', () => {
       for (const cmd of [
         'gh pr checks',
         'gh pr view',
-        'gh pr create',
-        'gh pr merge',
         'gh run watch',
         'gh run list',
         'gh api',
@@ -489,13 +499,13 @@ describe('PromptBuilder', () => {
         expect(prompt, cmd).not.toContain(cmd);
       }
       expect(prompt).not.toMatch(/`repos\/[^`\s]*\?[^`\s]*`/);
-      // PR create and merge name their github MCP tools and fields.
+      // PR create and merge name their gh commands; the merge is pinned to the commit whose checks were read.
       expect(prompt).toContain(
-        '`mcp__github__create_pull_request` with `owner`, `repo`, `title`, `head`, `base`, `body`',
+        '`{"args": ["pr", "create", "-R", "<owner/repo>", "--base", "<target>", "--head", "<branch>", "--title", "<title>", "--body", "<body>"]}`',
       );
-      expect(prompt).toContain(
-        '`mcp__github__merge_pull_request` with `owner`, `repo`, `pull_number`, and `merge_method` `"merge"`',
-      );
+      expect(prompt).toContain('`gh pr merge <pr-number> -R <owner/repo> --merge --match-head-commit <head_sha>`');
+      // A session that cannot merge says so and stops; it never reports the deploy as done.
+      expect(prompt).toMatch(/No way to merge here[^\n]*waits for an admin[^\n]*not done/);
       // CI wait: a model-driven loop of GitHub read rounds (MCP cannot be called from Bash), foreground and bounded.
       const ci = prompt.slice(prompt.indexOf('#### How to wait for CI'), prompt.indexOf('## Conflict Handling Policy'));
       expect(ci).not.toContain('```bash');

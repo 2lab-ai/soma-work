@@ -221,7 +221,7 @@ Slack 채널에서 @제갈량(봇)을 통해 실행하는 주요 워크플로우
 │  └──────────────────────────────────────────────────────┘    │
 │                                                              │
 │  Step 6: GitHub에 리뷰 제출                                  │
-│          mcp__github__create_pull_request_review             │
+│          gh api …/pulls/<n>/reviews (commit_id 고정)         │
 │          • 코드 라인 참조 코멘트                             │
 │          • P0/P1 있으면 → REQUEST_CHANGES                    │
 │          • 끝까지 리뷰했고 고칠 것이 없으면 → APPROVE        │

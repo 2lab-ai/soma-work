@@ -4,7 +4,8 @@ The `dev-tools` internal MCP server has one tool, `gh` (`mcp__dev-tools__gh`, in
 GitHub CLI with an argv, no shell, outside the sandbox, as the bot. A non-admin session needs it because its sandboxed
 `gh` fails TLS verification (`x509: OSStatus -26276`: only the admin sandbox profile sets `enableWeakerNetworkIsolation`;
 `api.github.com` is on the allowlist, so this is not a domain block), and resolving a review thread is GraphQL-only
-(`resolveReviewThread`), which neither server-tools `gh_pr` nor the default `github` MCP offers.
+(`resolveReviewThread`), which neither server-tools `gh_pr` nor a `github` MCP server offers. No GitHub MCP server starts
+by default (it cost every session two Node processes), so this tool is how a session reads and writes GitHub.
 
 Policy summary and the refused set: [07-permission-system.md §6a-2](./07-permission-system.md) (row "dev-tools `gh`").
 
@@ -15,9 +16,11 @@ Policy summary and the refused set: [07-permission-system.md §6a-2](./07-permis
 | Argv classifier (allowlist; one sentence per refusal) | `packages/process-shared/src/dev-tools/gh-argv.ts` `classifyGhArgv` |
 | Policy step 1b (every mode, admins too) | `src/agent-runtime/policy/tool-policy.ts` `checkDevopsSecretForTool` (`DEV_TOOLS_GH_TOOL` arm), `devopsSecretDenyMessage` |
 | Server: refuse again, identity, run | `packages/mcp-servers/dev-tools/dev-tools-mcp-server.ts` |
+| PR-issue precondition (step 6) | `src/hooks/pr-issue-guard.ts` `handlePrIssuePrecondition`, the body from `ghPrCreateBody` (`gh-argv.ts`) |
+| Plan mode (step 6c) | `src/agent-runtime/policy/plan-pending-guard.ts` `checkPlanPendingCall` |
 | Registration (Slack context + bot GitHub identity) | `src/mcp-config-builder.ts`, `src/internal-mcp-server-resolver.ts` |
 | Link capture | `packages/slack/src/session-link-capture.ts` `githubWritesOf` (argv → quoted `gh …`), `githubEffectsOf` (reads `stdout` then `stderr`) |
-| Model-facing text | `src/prompt/workflows/deploy.prompt` (GitHub access), `src/local/skills/{deploy-qa,qa-issue,github-pr,zcheck}/SKILL.md` |
+| Model-facing text | `src/prompt/workflows/{deploy,pr-review,jira-create-pr}.prompt`, `src/local/skills/{deploy-qa,qa-issue,github-pr,zcheck}/SKILL.md` |
 
 ## S1 — a non-admin session resolves a review thread (happy path)
 
@@ -97,12 +100,35 @@ empty private config dir), no shell and a 5 s limit, and does not wait for it. I
 naming only the two versions. Calls are never blocked: a flag a newer gh adds is already refused by the allowlist; a
 flag it changes needs the tables re-read.
 
+## S7 — a PR (happy and sad)
+
+0. **Client surface.** The model calls
+   `{"args":["pr","create","-R","acme/widgets","--head","feature/x","--title","Add x","--body","Closes #7"]}` after it pushed
+   `feature/x` (`git` over https works in every sandbox).
+1. **Entry.** Step 1b: `classifyGhArgv` allows it (`write`). `-R`, `--head`, `--title` and `--body` are required, `--base`,
+   `--draft`, `--label`, `--assignee` and `--reviewer` optional, in the value forms `pr edit` takes; `--head` may be
+   `user:branch`. With `--head` gh takes the branch as it is on GitHub: it asks no checkout, forks nothing and pushes
+   nothing (gh `pkg/cmd/pr/create`, `skipPushRefs`), and with `--title` and `--body` it never prompts.
+2. **Refused** (`flag-required`, `flag-never-allowed`, `flag-not-allowed`): a missing required flag; `--body-file`,
+   `--template`, `--attach`, `--recover`, `--editor`, `--web`, `--fill*`, `--dry-run`. `gh api` POST `…/pulls` and the GraphQL
+   `createPullRequest` stay refused and name this form, so a PR's body is read in one place.
+3. **Step 6.** In a handoff session `handlePrIssuePrecondition` reads the body with `ghPrCreateBody` — the check's own parser,
+   so `--body x`, `--body=x` and `-b x` are one thing and a link in the title is none. A body without the source issue's
+   link → deny with `pr-issue: <reason>`, in every mode, for admins too (Lean: `devToolsGh_unlinked_pr_denied`).
+4. **Step 6c.** While a plan is not started the call waits (`plan-pending: …`).
+5. **Side effects.** The PR exists, by the bot. gh prints its URL on stdout; `githubEffectsOf` proposes it as the session's PR
+   link, and the GitHub receipt confirms it by the head the argv names.
+6. **Error paths.** A PR already open for the branch, or a head GitHub does not know → gh exits non-zero, `isError`, nothing
+   recorded.
+
 ## Also held
 
-- Plan mode (step 6c): `mcp__dev-tools__gh` is not in `PLAN_READ_MCP_TOOLS`, so a turn whose plan is not started is
-  denied every call of it, reads included (`src/agent-runtime/__tests__/tool-policy-dev-tools-gh.test.ts`).
-- PR-issue precondition (step 6) knows only Bash and `mcp__github__create_pull_request`; `pr create` through dev-tools is
-  refused at step 1b, so it never needs a dev-tools case (same test file).
+- Merging is refused as the bot (`pr merge`, REST, GraphQL): the refusal names the merge path — `gh pr merge` in an admin
+  session, or `account`. A session with neither, and without a configured `github` MCP server, cannot merge; the deploy and
+  review workflows then hand the PR to an admin.
+- Plan mode (step 6c): a turn whose plan is not started may run the calls `classifyGhArgv` classifies as a read, and nothing
+  else of this tool — no write, no `account` (`src/agent-runtime/__tests__/plan-pending-guard.test.ts`,
+  `tool-policy-dev-tools-gh.test.ts`).
 - Link capture: an issue create and a PR or issue close through dev-tools record like Bash `gh` (an argv element is one
   quoted word, so shell syntax inside a body is text); a non-zero `exitCode` proves nothing
   (`packages/slack/src/__tests__/session-link-capture.writes.test.ts`, W18).

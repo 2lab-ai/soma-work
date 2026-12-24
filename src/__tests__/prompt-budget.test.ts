@@ -47,7 +47,9 @@ const WORKFLOW_BUDGET: Record<string, number> = {
   'pr-docs-confluence': 11_300,
   // The two hand each other the round and its results, and pr-review says when the laps between them end.
   'pr-fix-and-update': 16_000,
-  'pr-review': 24_500,
+  // 2026-12-24: + the review and merge calls spelled for `gh` (~800 chars) — no github MCP server, whose tool schemas
+  // used to carry them, starts by default any more.
+  'pr-review': 24_900,
   'z-epic-update': 7_600,
   'z-plan-to-work': 8_500, // autoz: the review, approval and merge that replace the suppressed gates
 };

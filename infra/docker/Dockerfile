@@ -39,10 +39,6 @@ RUN npm ci
 # Install tsx globally
 RUN npm install -g tsx
 
-# Install MCP servers globally for GitHub app integration
-RUN npm install -g @modelcontextprotocol/server-filesystem@latest
-RUN npm install -g @modelcontextprotocol/server-github@latest
-
 # Copy source code
 COPY . .
 

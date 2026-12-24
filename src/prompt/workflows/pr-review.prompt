@@ -8,6 +8,8 @@ Review the whole PR once with several engines, give every finding a priority, de
 
 This session reviews. It does not edit, commit or push code, because a change is approved by a session that did not write it.
 
+**GitHub access.** Run `gh` in Bash. Where the sandbox `gh` fails TLS (non-admin), call `mcp__dev-tools__gh` with the same arguments as an array, plus `-R <owner/repo>`.
+
 Goal: **The user should only need to make one round of decisions before moving to the fix workflow.**
 
 ## Success Criteria
@@ -45,7 +47,7 @@ Goal: **The user should only need to make one round of decisions before moving t
    d. If no issue is found from any of the above: review without one. Say so at the top of the review body and in your reply, so the user can send the link if there is one. Skip "Issue-Based Verification" (step 3) below: there are no acceptance criteria to check against.
 
    e. When an issue is found:
-      - Jira: Query details via `mcp__jira__getJiraIssue` / GitHub: Query via `mcp__github__get_issue`
+      - Jira: Query details via `mcp__jira__getJiraIssue` / GitHub: Query via `gh issue view <number> --comments`
       - Add Acceptance Criteria to the review criteria
       - Register the issue link in the session:
         ```json
@@ -128,7 +130,15 @@ For all findings from steps 2 and 3:
 - A chosen approach is not a fix. A P0/P1 counts until a later review sees it fixed in the code or finds its answer right, or the user defers it.
 
 ### 6. Submit Review on GitHub
-Use `mcp__github__create_pull_request_review` with `commit_id` set to `<sha>`. Submit REQUEST_CHANGES and COMMENT now.
+Submit one review pinned to `<sha>`, its line comments inside it:
+
+```json
+{"args": ["api", "-X", "POST", "repos/<owner/repo>/pulls/<pr-number>/reviews", "-f", "commit_id=<sha>", "-f", "event=COMMENT", "-f", "body=<body>", "-F", "comments[][path]=<file>", "-F", "comments[][line]=<line>", "-F", "comments[][side]=RIGHT", "-F", "comments[][body]=<comment>"]}
+```
+
+Repeat the four `comments[][…]` pairs in this order for each line comment, always with `-F`, never starting a text with `@`. Over 10 comments: the rest go in the body with their `path:line`.
+
+Submit REQUEST_CHANGES and COMMENT now.
 
 An APPROVE waits until CI has passed on `<sha>` (a failed check turns it into a COMMENT). Somebody may push in that time, so read the PR head again right before you submit it. Still `<sha>` → submit. Moved → submit no approval, because nobody has reviewed the new code: restart the review as `rerun_review` under Merge Check does, with the fix round if there is one.
 
@@ -205,7 +215,7 @@ Then use `zworkflow:UIAskUserQuestion` to present exactly these 3 options.
 - `wait_for_other_review`: Wait for additional reviewer feedback
 
 Post-selection handling rules:
-- `merge_now`: Merge `<sha>`, not whatever the head is by now: `gh pr merge <number> --match-head-commit <sha>` with the repository's merge method (`--merge`, `--squash` or `--rebase`). GitHub refuses it when the head moved. Where `gh` cannot merge, read the PR head and, if it is `<sha>`, call `mcp__github__merge_pull_request` as the very next step. That tool takes no SHA, so read the merged PR right after: when its head is not `<sha>`, tell the user at once which commits went in without a review. Head moved → do not merge, continue as with `rerun_review`
+- `merge_now`: Merge `<sha>`, not whatever the head is by now: `gh pr merge <number> --match-head-commit <sha>` with the repository's merge method (`--merge`, `--squash` or `--rebase`). GitHub refuses it when the head moved. `mcp__dev-tools__gh` merges only with an `account` its description lists for this base. Else, where `mcp__github__merge_pull_request` is configured, read the PR head and, if it is `<sha>`, call it as the very next step. It takes no SHA, so read the merged PR right after: when its head is not `<sha>`, tell the user at once which commits went in without a review. Else tell the user that `<sha>` waits for an admin to merge it. Head moved → do not merge, continue as with `rerun_review`
 - `rerun_review`: Call `CONTINUE_SESSION` with the payload below to restart `pr-review` for the current PR. If this session's own prompt names a fix round, add that line and the "Fix Results" table to the prompt
 - `wait_for_other_review`: End without merging
 

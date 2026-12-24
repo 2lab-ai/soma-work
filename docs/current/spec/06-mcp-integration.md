@@ -7,7 +7,7 @@
 
 ## 1. Overview
 
-MCP (Model Context Protocol) 관리자는 외부 MCP 서버를 설정하고 Claude Code SDK에 제공합니다. GitHub, Jira, 파일시스템 등 다양한 외부 도구를 Claude에 연결합니다.
+MCP (Model Context Protocol) 관리자는 운영자가 `config.json#mcpServers`에 적은 외부 MCP 서버를 Claude Code SDK에 제공합니다. 적지 않은 서버는 띄우지 않습니다 — 기본으로 딸려 오는 외부 서버는 없습니다. 파일은 네이티브 도구(`Read`·`Glob`·`Grep`·`Write`·`Edit`)로, GitHub는 내부 서버 `dev-tools`의 `gh`(`mcp__dev-tools__gh`, [dev-tools-gh-trace.md](./dev-tools-gh-trace.md))로 다룹니다.
 
 ## 2. Server Types
 
@@ -205,52 +205,21 @@ reloadConfiguration(): McpConfiguration | null {
 
 ```typescript
 async getServerConfiguration(): Promise<Record<string, McpServerConfig> | undefined> {
-  const baseDirectory = process.env.BASE_DIRECTORY || '/usercontent';
-  const processedServers: Record<string, McpServerConfig> = {};
-
-  // 1. 파일에서 설정 로드
-  const config = this.loadConfiguration();
-  if (config) {
-    for (const [serverName, serverConfig] of Object.entries(config.mcpServers)) {
-      if (serverName === 'github' && isGitHubAppConfigured()) {
-        // GitHub App 토큰으로 대체
-        const token = await githubAuth.getInstallationToken();
-        processedServers[serverName] = {
-          ...serverConfig,
-          env: { ...serverConfig.env, GITHUB_PERSONAL_ACCESS_TOKEN: token }
-        };
-      } else {
-        processedServers[serverName] = serverConfig;
-      }
-    }
-  }
-
-  // 2. GitHub App 설정 시 기본 서버 추가
-  if (isGitHubAppConfigured()) {
-    const token = await githubAuth.getInstallationToken();
-
-    if (!processedServers.filesystem) {
-      processedServers.filesystem = {
-        command: 'npx',
-        args: ['-y', '@modelcontextprotocol/server-filesystem', baseDirectory]
-      };
-    }
-
-    if (!processedServers.github) {
-      processedServers.github = {
-        command: 'npx',
-        args: ['-y', '@modelcontextprotocol/server-github'],
-        env: { GITHUB_PERSONAL_ACCESS_TOKEN: token }
-      };
-    }
-  } else if (process.env.GITHUB_TOKEN) {
-    // 레거시 토큰 인증
-    // ... 비슷한 로직
-  }
-
-  return Object.keys(processedServers).length > 0 ? processedServers : undefined;
+  const rawServers = this.configLoader.getRawServers();
+  const authedServers = await this.serverFactory.injectGitHubAuth(rawServers);
+  return Object.keys(authedServers).length > 0 ? authedServers : undefined;
 }
 ```
+
+- 설정한 서버만 돌려준다. 하나도 없으면 `undefined`.
+- 이름이 `github`인 stdio 서버에는 GitHub App이 설정돼 있을 때 그 턴의 설치 토큰을 `GITHUB_PERSONAL_ACCESS_TOKEN`으로 넣는다
+  (`src/mcp/server-factory.ts` `injectGitHubAuth`). 운영자의 설정 객체는 바꾸지 않는다. 토큰을 못 받으면 설정한 그대로 둔다.
+- 이름이 `filesystem`인 서버는 사용자가 있는 턴에서 `/tmp`로 시작하는 루트가 모두 그 사용자의 디렉터리로 바뀐다
+  (`src/mcp-config-builder.ts` `buildConfig`).
+
+기본 서버를 없앤 까닭: 예전에는 설정이 없어도 `@modelcontextprotocol/server-filesystem`과 `server-github`를 `npx -y`로 띄웠다.
+세션마다 Node 프로세스 넷(npm 래퍼 둘, 서버 둘)이 뜨고 CLI가 시작할 때마다 npx가 패키지를 다시 찾았는데, 하는 일은 네이티브 파일
+도구와 dev-tools `gh`가 이미 한다. 그 서버들이 필요한 운영자는 [§9.2](#92-github)·[§9.3](#93-filesystem)대로 설정에 적는다.
 
 ## 6. Default Allowed Tools
 
@@ -267,26 +236,11 @@ MCP 도구 이름 패턴: `mcp__<serverName>__<toolName>`
 
 ```typescript
 getDefaultAllowedTools(): string[] {
-  const serverNames = new Set<string>();
-
-  // 설정 파일의 서버
-  const config = this.loadConfiguration();
-  if (config) {
-    Object.keys(config.mcpServers).forEach(name => serverNames.add(name));
-  }
-
-  // 프로그래밍 방식 추가 서버
-  if (isGitHubAppConfigured() || process.env.GITHUB_TOKEN) {
-    serverNames.add('filesystem');
-    serverNames.add('github');
-  } else {
-    serverNames.add('filesystem');
-  }
-
-  // 서버명 prefix로 모든 도구 허용
-  return Array.from(serverNames).map(serverName => `mcp__${serverName}`);
+  return this.serverFactory.getDefaultAllowedTools(this.configLoader.getConfiguredServerNames());
 }
 ```
+
+설정한 서버마다 `mcp__<serverName>` 하나 — `getServerConfiguration()`이 돌려주는 서버와 같다. 설정이 없으면 빈 배열이다.
 
 ## 7. MCP Info Display
 
@@ -450,6 +404,8 @@ private saveStats(): void {
 
 ### 9.2 GitHub
 
+기본으로는 없다. 세션은 GitHub를 `mcp__dev-tools__gh`로 읽고 쓴다(PR 생성 포함). 이 서버를 따로 설정하면 예전처럼 동작한다 — GitHub App 토큰 주입, PR-이슈 전제, 계획 모드의 읽기 도구 목록이 그대로 적용된다.
+
 ```json
 {
   "github": {
@@ -469,6 +425,8 @@ private saveStats(): void {
 - `mcp__github__get_file_contents`
 
 ### 9.3 Filesystem
+
+기본으로는 없다. 파일은 네이티브 도구로 다룬다. 설정하면 `/tmp` 아래 루트는 사용자의 디렉터리로 바뀐다.
 
 ```json
 {
