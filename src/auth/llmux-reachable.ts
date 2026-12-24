@@ -9,8 +9,10 @@
  */
 
 import net from 'node:net';
+import { isLoopbackHost } from '@soma/llmux/loopback';
 import { Logger } from '../logger';
 import { getLlmuxSettings } from './auth-runtime';
+import { inheritedAgentEnv } from './query-env-builder';
 
 const logger = new Logger('LlmuxReachable');
 
@@ -44,6 +46,19 @@ const DOWN_CODES: ReadonlySet<string> = new Set([
   'EHOSTDOWN',
 ]);
 
+/** What the CLI reads for a proxy; it uses one for every address. */
+const CLI_PROXY_NAMES = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy'] as const;
+
+/**
+ * Whether the CLI may go to `host` through a proxy: a direct connect then says nothing about what the CLI can reach.
+ * `NO_PROXY` is not weighed — an address it exempts is only asked about by the call itself, as before this check.
+ */
+function mayGoThroughProxy(host: string): boolean {
+  if (isLoopbackHost(host)) return false;
+  const env = inheritedAgentEnv(process.env);
+  return CLI_PROXY_NAMES.some((name) => !!env[name]);
+}
+
 let _lastFailure: { baseUrl: string; atMs: number } | null = null;
 
 /** Null when something listens at `baseUrl` (or is only slow), else why the connect was refused. */
@@ -54,6 +69,7 @@ function refusal(baseUrl: string, timeoutMs: number): Promise<string | null> {
   } catch {
     return Promise.resolve('주소가 URL이 아님');
   }
+  if (mayGoThroughProxy(url.hostname)) return Promise.resolve(null);
   const port = Number(url.port) || (url.protocol === 'https:' ? 443 : 80);
   const host = url.hostname.replace(/^\[|\]$/g, '');
   return new Promise((resolve) => {

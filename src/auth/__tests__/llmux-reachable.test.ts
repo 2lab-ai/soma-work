@@ -83,6 +83,46 @@ describe('assertLlmuxAnswers', () => {
     }
   });
 
+  describe('behind a proxy', () => {
+    const NAMES = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy'];
+    beforeEach(() => {
+      for (const name of NAMES) vi.stubEnv(name, undefined);
+    });
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it.each(NAMES)('%s: a remote llmux only the proxy can reach is not called down', async (name) => {
+      vi.stubEnv(name, 'http://proxy.invalid:3128');
+      const connect = vi.spyOn(net, 'connect');
+      setLlmuxSettings({ baseUrl: 'http://llmux.invalid:3456' });
+      try {
+        await expect(assertLlmuxAnswers({ graceMs: 0 })).resolves.toBeUndefined();
+        expect(connect).not.toHaveBeenCalled();
+      } finally {
+        connect.mockRestore();
+      }
+    });
+
+    it('an llmux on this machine is still asked: no proxy leads there', async () => {
+      vi.stubEnv('HTTP_PROXY', 'http://proxy.invalid:3128');
+      setLlmuxSettings({ baseUrl: `http://127.0.0.1:${await closedPort()}` });
+      await expect(assertLlmuxAnswers({ graceMs: 0 })).rejects.toBeInstanceOf(LlmuxUnavailableError);
+    });
+
+    it('a proxy with a password is not handed to the CLI, so it changes nothing here', async () => {
+      vi.stubEnv('HTTPS_PROXY', 'http://user:fixture@proxy.invalid:3128');
+      const connect = vi.spyOn(net, 'connect').mockReturnValue(new net.Socket());
+      setLlmuxSettings({ baseUrl: 'http://llmux.invalid:3456' });
+      try {
+        await assertLlmuxAnswers({ graceMs: 0, connectTimeoutMs: 30 });
+        expect(connect).toHaveBeenCalled();
+      } finally {
+        connect.mockRestore();
+      }
+    });
+  });
+
   it('names an address that is not a URL', async () => {
     setLlmuxSettings({ baseUrl: 'not a url' });
     await expect(assertLlmuxAnswers({ graceMs: 0 })).rejects.toThrow(/not a url/);
