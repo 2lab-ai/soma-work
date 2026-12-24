@@ -1,6 +1,6 @@
 /**
  * The base env of every CLI a node runs (#1528, .prd/42 §5): the agent's own minimal env (an allowlist — what a
- * process needs to find tools, a home and a locale), then the node's settings, then the LLM slot RN-4a fills. Nothing
+ * process needs to find tools, a home and a locale), then the node's settings. Nothing
  * else of the agent's env reaches the CLI. The session keys the main side sends are merged on top by the executor of
  * `@soma/remote-node`, which drops the forbidden ones again.
  */
@@ -62,14 +62,12 @@ describe('node CLI env', () => {
     for (const key of Object.keys(env)) expect(AGENT_ENV_ALLOWLIST).toContain(key);
   });
 
-  it('adds the node settings, then the LLM slot (endpoint and key) over them', () => {
+  it('adds the node settings over it', () => {
     const env = nodeCliEnv(agentEnv, {
-      cliEnv: { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', ANTHROPIC_BASE_URL: 'http://overridden' },
-      llm: { baseUrl: 'http://127.0.0.1:9999', apiKey: 'sk-node-mock' },
+      cliEnv: { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', LANG: 'ko_KR.UTF-8' },
     });
     expect(env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC).toBe('1');
-    expect(env.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:9999');
-    expect(env.ANTHROPIC_API_KEY).toBe('sk-node-mock');
+    expect(env.LANG).toBe('ko_KR.UTF-8');
     expect(env.AWS_SECRET_ACCESS_KEY).toBeUndefined();
     expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
   });
@@ -80,13 +78,10 @@ describe('node CLI env', () => {
     fs.mkdirSync(paths.home, { recursive: true });
     fs.writeFileSync(
       paths.config,
+      // `llm`: a node's own model key, from an older agent — not read, a turn's model is the main side's llmux.
       JSON.stringify({ cliEnv: { A: '1' }, llm: { baseUrl: 'http://127.0.0.1:1', apiKey: 'k' }, registry: 'http://r' }),
     );
-    expect(readNodeConfig(paths)).toEqual({
-      cliEnv: { A: '1' },
-      llm: { baseUrl: 'http://127.0.0.1:1', apiKey: 'k' },
-      registry: 'http://r',
-    });
+    expect(readNodeConfig(paths)).toEqual({ cliEnv: { A: '1' }, registry: 'http://r' });
   });
 
   it('refuses a config.json it cannot read rather than running with none', () => {

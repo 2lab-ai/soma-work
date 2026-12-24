@@ -2,7 +2,7 @@
  * One turn of the real, pinned Claude Code CLI through the node agent (#1528): the agent dials the stand-in main,
  * authenticates, gets `open-channel` for the SDK version this repository pins, adopts the CLI only after its
  * `--version` is the pinned CLI version, opens the data channel and runs the RN-1 executor — and the CLI answers from a
- * local mock Messages API, reached through the node's LLM slot (RN-4a puts its proxy there). The CLI binary is the
+ * local mock Messages API its env names (a real turn's env names the agent's turn proxy instead). The CLI binary is the
  * platform package from node_modules, linked into the cache in place of a download. Missing = failure, never a skip.
  */
 import * as fs from 'node:fs';
@@ -34,7 +34,7 @@ const PLATFORM_BINARIES: Record<string, () => string> = {
   'linux-arm64': () => nodeRequire.resolve('@anthropic-ai/claude-agent-sdk-linux-arm64/claude'),
 };
 const MODEL = 'claude-sonnet-4-5';
-const NODE_KEY = 'sk-node-own-key-1528';
+const MOCK_KEY = 'sk-mock-key-1528';
 const ANSWER = 'node-agent-turn-1528-ok';
 
 let root: string;
@@ -90,8 +90,9 @@ describe('node agent with the real Claude Code CLI', () => {
             DISABLE_TELEMETRY: '1',
             DISABLE_AUTOUPDATER: '1',
             DISABLE_ERROR_REPORTING: '1',
+            ANTHROPIC_BASE_URL: mock.url,
+            ANTHROPIC_API_KEY: MOCK_KEY,
           },
-          llm: { baseUrl: mock.url, apiKey: NODE_KEY },
         },
       ),
       log: () => undefined,
@@ -134,9 +135,9 @@ describe('node agent with the real Claude Code CLI', () => {
     expect(frames.find((f) => f.type === 'exit')).toEqual({ type: 'exit', code: 0, signal: null, cleared: true });
     const result = JSON.parse(stdout.trim().split('\n').pop() as string);
     expect(result).toMatchObject({ type: 'result', is_error: false, result: ANSWER });
-    // The model was reached with the node's own key, from the node's LLM slot.
+    // The model was reached with the key the CLI was given.
     expect(mock.requests.length).toBeGreaterThan(0);
-    for (const request of mock.requests) expect(request.headers['x-api-key']).toBe(NODE_KEY);
+    for (const request of mock.requests) expect(request.headers['x-api-key']).toBe(MOCK_KEY);
     expect(mock.unexpected).toEqual([]);
     // The adopted CLI is now listed for the next hello.
     expect(createCliCache({ dir: paths.cliCache }).cached()).toEqual([
