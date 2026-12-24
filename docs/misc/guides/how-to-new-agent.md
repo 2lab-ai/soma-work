@@ -71,8 +71,8 @@ falls back to the main bot's, for both the entry prompt and every `{{include:…
 
 **Delegation** is via the `agent` MCP server ([`packages/mcp-servers/agent/`](../../../packages/mcp-servers/agent/)),
 which exposes `chat` and `chat-reply` (surfaced to the model as `mcp__agent__chat` /
-`mcp__agent__chat-reply`). It receives agent metadata through the `SOMA_AGENT_CONFIGS`
-environment variable, with credentials stripped out first (`src/mcp-config-builder.ts`).
+`mcp__agent__chat-reply`). It receives agent metadata through its `SOMA_AGENT_CONFIGS`
+setting, with credentials stripped out first (`src/mcp-config-builder.ts`).
 
 > **Integration is partial.** Sub-agent apps connect and receive events, but @mention/DM
 > handling and the Claude SDK query behind `agent_chat` are still placeholders — see the

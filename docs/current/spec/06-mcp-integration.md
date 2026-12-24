@@ -3,7 +3,7 @@
 ## Version
 - Document Version: 1.0
 - Source File: `src/mcp-manager.ts`, `src/mcp-call-tracker.ts`
-- Last Updated: 2025-12-13
+- Last Updated: 2026-12-24
 
 ## 1. Overview
 
@@ -34,6 +34,8 @@ export type McpStdioServerConfig = {
   }
 }
 ```
+
+soma-work 자신의 서버는 이 형식이 아니다 — 아래 2.4.
 
 ### 2.2 SSE Server
 
@@ -74,6 +76,36 @@ export type McpHttpServerConfig = {
   }
 }
 ```
+
+### 2.4 내부 서버 (봇 프로세스 안)
+
+soma-work 자신의 서버(`packages/mcp-servers/*`: agent · cron · dev-tools · mcp-tool-permission · model-command · phone ·
+server-tools · slack-mcp · user-action · work-queue)는 **봇 프로세스 안에서** 돈다. 세션마다 서버 수만큼 뜨던 Node 프로세스는
+없다. `permission-prompt` · `plan` · `epic`도 같은 방식이다.
+
+```
+McpConfigBuilder.buildConfig            서버마다 자기 설정(누구의 턴 · 어느 스레드 · 어느 파일)을 모은다
+  → createInternalMcpServer(name, settings)      src/internal-mcp-servers.ts — 턴마다 새 인스턴스
+      new XxxMcpServer({ ...agentChildEnv(), ...settings })
+  → { type: 'sdk', name, instance }              Agent SDK가 instance.connect(transport)를 부른다
+  → CLI는 이름만 안다. 호출은 제어 메시지로 봇에 돌아온다
+```
+
+규칙:
+
+- **설정은 생성자로만.** 서버는 `process.env`를 읽지 않는다 — 봇의 것이고 모든 턴에 같다. 턴이 여럿 동시에 돌면 인스턴스도 여럿이다.
+  턴에 속한 값(`SOMA_REQUESTER` · 관리자 표시 · 채널/스레드 · 업로드 폴더)을 모듈 수준에 두지 않는다.
+- **자식 프로세스의 env는 명시한다.** 서버가 띄우는 ssh · gh · `bash -n`이 받는 env는 에이전트의 줄인 env(`agentChildEnv` = `inheritedAgentEnv` + `claude.env`)와 그 서버의 설정뿐이다. 봇의 Slack 토큰 · GitHub 키 · 대시보드 비밀은 없다. 끝까지 도는 명령은 `runChild`(`@soma/process-shared/mcp/run-child`)로 띄운다 — `env`가 필수 인자다.
+- **이벤트 루프를 막지 않는다.** `spawnSync`·`execFileSync` 금지. 긴 계산(로그 가림, 에셋 해시)은 조각으로 나눈다.
+- **수명 = 호출의 `AbortSignal`.** 호출이 취소되거나 턴의 query가 끝나면(SDK가 transport를 닫는다) 신호가 오고, 그 호출이 띄운 자식 · 기다림이
+  멈춘다. 인스턴스가 따로 쥔 것(작업 큐의 SQLite)은 `onClosed()`에서 놓는다. 감사 기록이 시작된 쓰기(`login`·`cf_api`·`gh_pr`)는 끝까지 가서 결과를 남긴다.
+- **도구 안의 예외는 도구 오류다.** `BaseMcpServer`가 답으로 바꾼다. 봇의 unhandled rejection이 되지 않는다.
+- **로그에 인자 값을 쓰지 않는다.** 실패는 도구 이름과 오류 종류만 WARN으로, 나머지는 `DEBUG`일 때만(`McpServerLogger`).
+- 만들 수 없는 서버(예: 봇 토큰이 없는 slack-mcp)는 경고를 남기고 그 턴에서 빠진다.
+
+새 서버: `packages/mcp-servers/<name>/`에 `BaseMcpServer`를 상속한 클래스를 내보내고(`exports["."]`, `bin` 없음),
+`src/internal-mcp-servers.ts`의 표와 `mcp-config-builder.ts`에 더한다. Lean `mcp_servers_never_load_env_paths`의 목록에도 더한다.
+노드 카드에서의 호출 판정은 [architecture.md](../../misc/reference/architecture.md)의 Node MCP 행.
 
 ## 3. Configuration File
 

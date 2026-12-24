@@ -15,7 +15,7 @@ Policy summary and the refused set: [07-permission-system.md §6a-2](./07-permis
 | Argv classifier (allowlist; one sentence per refusal) | `packages/process-shared/src/dev-tools/gh-argv.ts` `classifyGhArgv` |
 | Policy step 1b (every mode, admins too) | `src/agent-runtime/policy/tool-policy.ts` `checkDevopsSecretForTool` (`DEV_TOOLS_GH_TOOL` arm), `devopsSecretDenyMessage` |
 | Server: refuse again, identity, run | `packages/mcp-servers/dev-tools/dev-tools-mcp-server.ts` |
-| Registration (Slack context + bot GitHub identity) | `src/mcp-config-builder.ts`, `src/internal-mcp-server-resolver.ts` |
+| Registration (Slack context + bot GitHub identity) | `src/mcp-config-builder.ts` `devToolsSettings`, `src/internal-mcp-servers.ts` |
 | Link capture | `packages/slack/src/session-link-capture.ts` `githubWritesOf` (argv → quoted `gh …`), `githubEffectsOf` (reads `stdout` then `stderr`) |
 | Model-facing text | `src/prompt/workflows/deploy.prompt` (GitHub access), `src/local/skills/{deploy-qa,qa-issue,github-pr,zcheck}/SKILL.md` |
 
