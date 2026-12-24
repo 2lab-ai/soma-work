@@ -43,14 +43,18 @@ afterEach(async () => {
 
 async function server(
   whisper: DictationWhisper | null,
-  opts: { signedIn?: boolean; startMs?: number; maxMs?: number } = {},
+  opts: { signedIn?: boolean; startMs?: number; maxMs?: number; maxLoadingMs?: number } = {},
 ) {
   app = Fastify();
   await app.register(await import('@fastify/websocket'));
   const auth = vi.fn(async (_req: unknown, reply: { code: (n: number) => { send: (b: unknown) => void } }) => {
     if (opts.signedIn === false) reply.code(401).send({ error: 'Unauthorized' });
   });
-  registerDictationRoutes(app, auth as never, () => whisper, { startMs: opts.startMs, maxMs: opts.maxMs });
+  registerDictationRoutes(app, auth as never, () => whisper, {
+    startMs: opts.startMs,
+    maxMs: opts.maxMs,
+    maxLoadingMs: opts.maxLoadingMs,
+  });
   await app.ready();
   return app;
 }
@@ -423,6 +427,48 @@ describe('R6 — Whisper loads when it is needed', () => {
     c.ws.send(JSON.stringify({ type: 'stop' }));
     await vi.waitFor(() => expect(lastOf(c.msgs)?.type).toBe('done'));
     expect(lastOf(c.msgs)?.final).toBe(Array(sentences).fill('첫 말').join(' '));
+  });
+
+  it('a load that takes too long: no more than so much speech is kept for it, then the stream ends and says so', async () => {
+    const w = unloaded();
+    const a = await server(w, { maxLoadingMs: 3000 });
+    const c = await open(a);
+    c.ws.send(JSON.stringify({ type: 'start' }));
+    for (let i = 0; i < 30; i++) c.ws.send(tone(100, true));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(c.msgs.find((m) => m.type === 'error')).toBeUndefined();
+    c.ws.send(tone(100, true));
+    await vi.waitFor(() =>
+      expect(lastOf(c.msgs)).toEqual({
+        type: 'error',
+        code: 'busy',
+        message: '서버 위스퍼 모델을 올리는 데 너무 오래 걸립니다 — 잠시 뒤에 다시 눌러 주세요',
+      }),
+    );
+    await vi.waitFor(() => expect(c.ws.readyState).toBeGreaterThanOrEqual(2));
+
+    // Loaded in time: what follows does not count.
+    const v = unloaded();
+    await a.close();
+    const b = await server(v, { maxLoadingMs: 1000 });
+    const d = await open(b);
+    d.ws.send(JSON.stringify({ type: 'start' }));
+    for (let i = 0; i < 9; i++) d.ws.send(tone(100, true));
+    await vi.waitFor(() => expect(d.msgs[0]?.type).toBe('ready'));
+    v.load();
+    await vi.waitFor(() => expect(d.msgs[1]).toEqual({ type: 'loaded' }));
+    for (let i = 0; i < 20; i++) d.ws.send(tone(100, true));
+    d.ws.send(JSON.stringify({ type: 'stop' }));
+    await vi.waitFor(() => expect(lastOf(d.msgs)?.type).toBe('done'));
+  });
+
+  it('dictation turned off (no service at all): the socket answers unavailable', async () => {
+    const a = await server(dictationWhisperFromA2t(() => null)());
+    const c = await open(a);
+    await vi.waitFor(() =>
+      expect(c.msgs).toEqual([{ type: 'error', code: 'unavailable', message: '이 서버에는 위스퍼가 없습니다' }]),
+    );
+    await vi.waitFor(() => expect(c.ws.readyState).toBeGreaterThanOrEqual(2));
   });
 
   it('a loaded worker that falls behind is still busy', async () => {

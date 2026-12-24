@@ -55,6 +55,8 @@ export const START_MS = 10 * 1000;
 export const MAX_FRAME_BYTES = 64 * 1024;
 /** Audio may run ahead of the clock by this much (a network stall delivers a burst); more is not a microphone. */
 export const AHEAD_MS = 10 * 1000;
+/** Audio kept for a model that is still loading: a load takes seconds, one that outlasts this much speech is stuck. */
+export const MAX_LOADING_MS = 2 * 60 * 1000;
 /** Transcriptions waiting for one dictation: past this the worker cannot keep up with it. */
 export const MAX_BACKLOG = 8;
 
@@ -81,11 +83,12 @@ export function registerDictationRoutes(
   server: FastifyInstance,
   authMiddleware: Middleware,
   whisper: () => DictationWhisper | null,
-  opts: { extraHosts?: () => string[]; startMs?: number; maxMs?: number } = {},
+  opts: { extraHosts?: () => string[]; startMs?: number; maxMs?: number; maxLoadingMs?: number } = {},
 ): void {
   let open = 0;
   const startMs = opts.startMs ?? START_MS;
   const maxMs = opts.maxMs ?? MAX_DICTATION_MS;
+  const maxLoadingMs = opts.maxLoadingMs ?? MAX_LOADING_MS;
 
   server.get('/api/dictation/status', { preHandler: [authMiddleware] }, async () => {
     const w = whisper();
@@ -147,6 +150,8 @@ export function registerDictationRoutes(
       let received = 0;
       // Of the stream's backlog, what queued up while the model loaded — not the worker falling behind.
       let early = 0;
+      /** Samples received since the model began to load. */
+      let beforeLoad = 0;
       let loaded = false;
       let saidLoading = false;
       const gone = new AbortController();
@@ -176,7 +181,7 @@ export function registerDictationRoutes(
           if (saidLoading) send({ type: 'loaded' });
         },
         (e) => {
-          if (!closed) fail('unavailable', w.why() || (e as Error).message);
+          if (!closed) fail('unavailable', w.why() || `서버 위스퍼를 시작하지 못했습니다 — ${(e as Error).message}`);
         },
       );
       const limit = setTimeout(() => {
@@ -223,6 +228,9 @@ export function registerDictationRoutes(
         // A copy: the frame's buffer is the socket's, and Int16Array wants an aligned offset.
         const pcm = new Int16Array(data.length / 2);
         for (let i = 0; i < pcm.length; i++) pcm[i] = data.readInt16LE(i * 2);
+        beforeLoad = w.loading() ? beforeLoad + pcm.length : 0;
+        if ((beforeLoad * 1000) / RATE > maxLoadingMs)
+          return fail('busy', '서버 위스퍼 모델을 올리는 데 너무 오래 걸립니다 — 잠시 뒤에 다시 눌러 주세요');
         stream.push(pcm);
         early = w.loading() ? stream.backlog : Math.min(early, stream.backlog);
         if (stream.backlog - early > MAX_BACKLOG)
