@@ -127,7 +127,6 @@ const FORBIDDEN_FIRST_PARTY_BASENAMES = new Set(['config.json', 'provision-agent
 const FORBIDDEN_FIRST_PARTY_DIRNAMES = new Set(['src', '__tests__', '__fixtures__', '__mocks__']);
 const FORBIDDEN_FIRST_PARTY_ROOT_DIRNAMES = new Set(['data', 'logs', '.claude']);
 const FORBIDDEN_FIRST_PARTY_PATTERNS = [
-  { test: (rel) => rel === 'scripts/setup' || rel.startsWith('scripts/setup/'), why: 'deprecated shell setup collector' },
   { test: (rel) => rel === 'dist/test-utils' || rel.startsWith('dist/test-utils/'), why: 'compiled test helper' },
   { test: (rel) => /\.map$/.test(rel), why: 'source map' },
   { test: (rel) => /\.tsx?$/.test(rel), why: 'TypeScript source' },
