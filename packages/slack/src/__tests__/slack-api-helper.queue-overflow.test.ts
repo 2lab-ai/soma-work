@@ -27,7 +27,7 @@ describe('SlackApiHelper — a request dropped by the rate-limit queue', () => {
         },
       },
     };
-    const helper = new SlackApiHelper(app as any, { maxQueueSize: 1, minInterval: 0 });
+    const helper = new SlackApiHelper(app as any, { maxQueueSize: 1, minInterval: 0, maxInFlight: 1 });
 
     void helper.postMessage('C1', 'in flight');
     const dropped = helper.postMessage('C1', 'oldest waiting');
