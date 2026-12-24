@@ -74,16 +74,12 @@ describe('buildStreamOptions — the llmux key reaches the CLI through apiKeyHel
     expect(JSON.stringify({ env: options.env, settings: options.settings })).not.toContain('lmk-person-secret');
   });
 
-  it('the CCT (OAuth) path is untouched: no key, no helper', async () => {
-    const { options } = await buildStreamOptions(
-      { queryEnv: { CLAUDE_CODE_OAUTH_TOKEN: 'oauth-token' }, slackContext },
-      deps(),
-    );
+  it('an env with no key gets no helper', async () => {
+    const { options } = await buildStreamOptions({ queryEnv: { PATH: '/usr/bin' }, slackContext }, deps());
     expect((options.settings as { apiKeyHelper?: string }).apiKeyHelper).toBeUndefined();
-    // The folder is denied on this turn too: it may hold earlier llmux turns' keys.
+    // The folder is denied on this turn too: it may hold earlier turns' keys.
     expect((options.settings as { permissions?: { deny?: string[] } }).permissions?.deny).toEqual(
       expect.arrayContaining(llmuxKeyHelperDenyRules()),
     );
-    expect(options.env?.CLAUDE_CODE_OAUTH_TOKEN).toBe('oauth-token');
   });
 });

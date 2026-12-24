@@ -7,9 +7,8 @@
  * drives an `SdkMessageMapper` (P3) over the SDK messages and re-emits the
  * mapped events in order.
  *
- * It deliberately does NOT own lease acquisition / auth / `query()` itself —
- * that stays in `ClaudeHandler.streamQuery`, which already manages the CCT slot
- * lease lifecycle. App wiring composes the two: it passes
+ * It deliberately does NOT own auth / `query()` itself — that stays in
+ * `ClaudeHandler.streamQuery`. App wiring composes the two: it passes
  * `claudeHandler.streamQuery(...)` in as `sdkStream`, so this runner is a pure,
  * testable transport mapper with no SDK-process or credential concerns.
  *

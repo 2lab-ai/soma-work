@@ -23,7 +23,7 @@ export interface ForkDispatchHandler {
     /** The fork never sets a reasoning effort (the SDK default applies). */
     effort?: undefined,
     /**
-     * `tenantUserId` = the user the summary is made for: in llmux mode their own key meters it. `configDir` (RN-8b) =
+     * `tenantUserId` = the user the summary is made for: their own llmux key meters it. `configDir` (RN-8b) =
      * the CLI config folder the resumed session is read from (a node card's staged mirror copy). `ownerTenantOnly`
      * (review R1 of #1680, K2) = a node card's: `tenantUserId`'s own key or no dispatch, never the shared key.
      */

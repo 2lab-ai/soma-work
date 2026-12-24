@@ -16,8 +16,7 @@
  *
  * Files are named by a hash of the key (the name says nothing about it), so a rotation never rewrites a file a running
  * turn reads; owner-only (0600 in a 0700 folder). Every turn rewrites its file (atomically — a running `cat` reads
- * either copy, both the same key), which also marks it in use; a file no turn has used for a week is removed — by
- * any local turn, an OAuth one too. When the file cannot be written the key stays in the env and the turn runs —
+ * either copy, both the same key), which also marks it in use; a file no turn has used for a week is removed. When the file cannot be written the key stays in the env and the turn runs —
  * availability over this defence, said in the log.
  */
 
@@ -66,7 +65,7 @@ const errorCode = (error: unknown): string =>
  * file; a folder that does not exist has nothing to prune. Any other failure is logged: left alone, old tenants' key
  * files would stay on disk unnoticed.
  */
-function pruneUnused(dir: string, keep: string | null, now: number, logger?: HelperLogger): void {
+function pruneUnused(dir: string, keep: string, now: number, logger?: HelperLogger): void {
   let names: string[];
   try {
     names = fs.readdirSync(dir);
@@ -104,7 +103,7 @@ function helperFileFor(secret: string, logger?: HelperLogger): string {
 
 /**
  * Move the llmux key out of `options.env` into an `apiKeyHelper` file (see the module comment). `true` when moved;
- * `false` when there is no key in the env (CCT mode) or the file could not be written (the key then stays in the env).
+ * `false` when there is no key in the env or the file could not be written (the key then stays in the env).
  * Never throws; never logs the key.
  */
 export function moveLlmuxKeyToHelper(options: Options, logger?: HelperLogger): boolean {
@@ -117,15 +116,11 @@ export function moveLlmuxKeyToHelper(options: Options, logger?: HelperLogger): b
     });
     return false;
   }
-  // Every turn — an OAuth (CCT) turn too — gets the deny rules: the folder holds other turns' keys for up to a week.
+  // Every turn gets the deny rules: the folder holds other turns' keys for up to a week.
   const base = options.settings && typeof options.settings === 'object' ? options.settings : {};
   const deny = [...new Set([...(base.permissions?.deny ?? []), ...llmuxKeyHelperDenyRules()])];
   options.settings = { ...base, permissions: { ...(base.permissions ?? {}), deny } };
-  if (!env || !secret) {
-    // No key this turn (CCT mode): still drop files no turn has used for a week, so keys left from llmux days go.
-    pruneUnused(llmuxKeyHelperDir(), null, Date.now(), logger);
-    return false;
-  }
+  if (!env || !secret) return false;
   let file: string;
   try {
     file = helperFileFor(secret, logger);

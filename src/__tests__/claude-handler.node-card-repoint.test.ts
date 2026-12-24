@@ -1,11 +1,8 @@
 /**
- * Review round 2 of #1549 (P1 ⑤): the auth mode flips while a node card's owner key is fetched. The owner's key is
- * asked for in llmux mode; if the mode is `ccp` by the time the turn's env is built, the real env builder takes the
- * CCP path (the lease's OAuth token) — and the node turn's upstream would be the shared slot, not the owner's tenant.
- * A node turn runs only on the exact (URL, key) pair it got with the owner's key; otherwise it is refused before any
- * spawn.
+ * Review round 2 of #1549 (P1 ⑤): llmux is re-pointed while a node card's owner key is fetched. The turn runs on the
+ * exact (URL, key) pair it got with the owner's key — never that key against the new address, never the shared key.
  *
- * Through `ClaudeHandler.streamQuery` with the REAL query-env builder and auth runtime; the tenant issuance, the
+ * Through `ClaudeHandler.streamQuery` with the REAL query-env builder and llmux settings; the tenant issuance, the
  * options builder and the SDK are stood in.
  */
 import * as fs from 'node:fs';
@@ -13,29 +10,18 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { tenantMock, buildStreamOptionsMock, queryMock, flipDuringFetch } = vi.hoisted(() => ({
+const { tenantMock, buildStreamOptionsMock, queryMock, repoint } = vi.hoisted(() => ({
   tenantMock: vi.fn(),
   buildStreamOptionsMock: vi.fn(async (_input: { queryEnv: Record<string, string> }) => ({
     options: { model: 'claude-test' },
     getStderrBuffer: () => '',
   })),
   queryMock: vi.fn(),
-  flipDuringFetch: { to: undefined as 'ccp' | 'llmux' | undefined },
+  repoint: { to: undefined as string | undefined },
 }));
 
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({ query: queryMock }));
-vi.mock('../credentials-manager', () => ({
-  ensureActiveSlotAuth: vi.fn(async () => ({
-    keyId: 'slot-1',
-    accessToken: 'lease-oauth-token-of-the-shared-slot',
-    heartbeat: async () => {},
-    release: async () => {},
-  })),
-  getCredentialStatus: () => ({}),
-  NoHealthySlotError: class NoHealthySlotError extends Error {},
-}));
-vi.mock('../credential-alert', () => ({ sendCredentialAlert: vi.fn(async () => {}) }));
-vi.mock('../token-manager', () => ({ getTokenManager: () => ({}) }));
+vi.mock('../auth/llmux-reachable', () => ({ assertLlmuxAnswers: vi.fn(async () => {}) }));
 vi.mock('../auth/llmux-tenant-keys', () => ({ ensureTenantKey: tenantMock }));
 vi.mock('../agent-runtime/claude-code/build-stream-options', () => ({ buildStreamOptions: buildStreamOptionsMock }));
 // #1534 — the dispatch gate lets this placed card through (its own test: claude-handler.node-dispatch.test.ts).
@@ -44,8 +30,7 @@ vi.mock('../remote-node-dispatch', () => ({
     session?.nodePlacement === undefined ? { kind: 'local' } : { kind: 'node', port: { prepare: () => undefined } },
 }));
 
-import { NodeTurnUnavailableError } from '../agent-runtime/node-placement';
-import { resetAuthRuntimeForTests, setAuthMode } from '../auth/auth-runtime';
+import { resetAuthRuntimeForTests, setLlmuxSettings } from '../auth/auth-runtime';
 import { ClaudeHandler } from '../claude-handler';
 import type { McpManager } from '../mcp-manager';
 import type { ConversationSession } from '../types';
@@ -59,12 +44,12 @@ let dir: string;
 beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'node-card-auth-mode-'));
   resetAuthRuntimeForTests(path.join(dir, 'auth-runtime.json'));
-  setAuthMode('llmux');
-  flipDuringFetch.to = undefined;
+  setLlmuxSettings({ baseUrl: OWNER_TENANT.baseUrl, apiKey: 'shared-key' });
+  repoint.to = undefined;
   tenantMock.mockReset();
   tenantMock.mockImplementation(async () => {
-    // The owner's key is being issued (an await) — and the operator flips the auth mode meanwhile.
-    if (flipDuringFetch.to) setAuthMode(flipDuringFetch.to);
+    // The owner's key is being issued (an await) — and an admin re-points llmux meanwhile.
+    if (repoint.to) setLlmuxSettings({ baseUrl: repoint.to });
     return OWNER_TENANT;
   });
   buildStreamOptionsMock.mockClear();
@@ -108,22 +93,17 @@ async function runTurn(): Promise<Error | undefined> {
   }
 }
 
-describe('a node card’s owner key and the auth mode (P1 ⑤, review round 2 of #1549)', () => {
-  it('the mode stays llmux: the turn’s env carries exactly the owner’s (URL, key) pair', async () => {
+describe('a node card’s owner key and the llmux address (P1 ⑤, review round 2 of #1549)', () => {
+  it.each([
+    ['the address stays', undefined],
+    ['llmux is re-pointed while the key is fetched', 'http://127.0.0.1:9999'],
+  ])('%s: the turn’s env carries exactly the owner’s (URL, key) pair', async (_label, to) => {
+    repoint.to = to;
     expect(await runTurn()).toBeUndefined();
     expect(buildStreamOptionsMock).toHaveBeenCalledTimes(1);
     const env = buildStreamOptionsMock.mock.calls[0][0].queryEnv;
     expect(env.ANTHROPIC_BASE_URL).toBe(OWNER_TENANT.baseUrl);
     expect(env.ANTHROPIC_API_KEY).toBe(OWNER_TENANT.secret);
     expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
-  });
-
-  it('the mode flips to ccp while the owner’s key is fetched: refused before any spawn — never the shared slot', async () => {
-    flipDuringFetch.to = 'ccp';
-    const error = await runTurn();
-    expect(error).toBeInstanceOf(NodeTurnUnavailableError);
-    expect(tenantMock).toHaveBeenCalledTimes(1);
-    expect(buildStreamOptionsMock).not.toHaveBeenCalled();
-    expect(queryMock).not.toHaveBeenCalled();
   });
 });

@@ -17,12 +17,11 @@
 
 import { buildOneShotOptions, runOneShotText } from '../agent-runtime';
 import { auxModelFor } from '../agent-runtime/aux-model';
+import { assertLlmuxAnswers } from '../auth/llmux-reachable';
 import { buildQueryEnv } from '../auth/query-env-builder';
 import { userTenantKey } from '../auth/user-tenant-key';
-import { ensureActiveSlotAuth, NoHealthySlotError, type SlotAuthLease } from '../credentials-manager';
 import { Logger } from '../logger';
 import { computeCompletedUpstreamHash } from '../prompt/user-instructions-block';
-import { getTokenManager } from '../token-manager';
 import type { ConversationSession, SessionInstruction } from '../types';
 
 const logger = new Logger('InstructionsSummarizer');
@@ -32,12 +31,12 @@ const inFlight = new WeakSet<ConversationSession>();
 
 /**
  * Attempt to summarise a set of completed instructions. Returns `null` on
- * any failure (no credentials, model error, parse error) — the caller falls
+ * any failure (llmux down, model error, parse error) — the caller falls
  * back to a `(summary pending…)` placeholder.
  *
  * Kept pure (no session mutation) so it can be unit-tested in isolation.
- * `tenantUserId` = the session's user: in llmux mode the call is metered under
- * their own key (absent → the shared key). The model is the `sonnet` aux tier of
+ * `tenantUserId` = the session's user: the call is metered under their own llmux
+ * key (absent → the shared key). The model is the `sonnet` aux tier of
  * `mainModel` (the session's model), else of that user's default model.
  */
 export async function summarizeCompletedInstructions(
@@ -46,20 +45,8 @@ export async function summarizeCompletedInstructions(
 ): Promise<string | null> {
   if (!items || items.length < 2) return null;
 
-  let lease: SlotAuthLease | null = null;
   try {
-    try {
-      lease = await ensureActiveSlotAuth(getTokenManager(), 'instructions-summarizer');
-    } catch (credErr) {
-      if (credErr instanceof NoHealthySlotError) {
-        logger.warn('Credentials invalid, instructions summarizer disabled', {
-          error: credErr.message,
-        });
-        return null;
-      }
-      throw credErr;
-    }
-
+    await assertLlmuxAnswers();
     const lines = items
       .map((i, idx) => {
         const text = i.text.replace(/\s+/g, ' ').trim();
@@ -74,7 +61,7 @@ export async function summarizeCompletedInstructions(
 Completed instructions:
 ${truncatedLines}`;
 
-    const { env } = buildQueryEnv(lease, { llmuxTenant: await userTenantKey(opts.tenantUserId) });
+    const { env } = buildQueryEnv({ llmuxTenant: await userTenantKey(opts.tenantUserId) });
     const aux = auxModelFor('sonnet', { mainModel: opts.mainModel, userId: opts.tenantUserId });
     const options = buildOneShotOptions({
       model: aux.model,
@@ -98,8 +85,6 @@ ${truncatedLines}`;
   } catch (err) {
     logger.error('Instructions summarisation failed', err);
     return null;
-  } finally {
-    if (lease) await lease.release();
   }
 }
 

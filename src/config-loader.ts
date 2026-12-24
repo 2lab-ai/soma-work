@@ -13,7 +13,7 @@
 import { atomicWriteFile } from '@soma/common/atomic-write';
 import * as fs from 'fs';
 import type { A2tConfig } from './a2t/types';
-import { RESERVED_LEASE_KEYS } from './auth/query-env-builder';
+import { RESERVED_QUERY_ENV_KEYS } from './auth/query-env-builder';
 import { loadDotenvForConfig, substituteEnvVars, warnMissingPlaceholders } from './config-env-substitution';
 import { Logger } from './logger';
 import type { McpServerConfig } from './mcp/config-loader';
@@ -32,7 +32,7 @@ const logger = new Logger('ConfigLoader');
  */
 const ENV_KEY_REGEX = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
-const RESERVED_LEASE_KEYS_SET = new Set<string>(RESERVED_LEASE_KEYS);
+const RESERVED_QUERY_ENV_KEYS_SET = new Set<string>(RESERVED_QUERY_ENV_KEYS);
 
 /**
  * Process-scoped guard so the legacy `llmChat` warning fires at most once.
@@ -193,7 +193,7 @@ export interface Config {
  *   - The whole field must be a plain JSON object. `null`, arrays, strings,
  *     numbers → field ignored entirely with a warn.
  *   - Keys must match `/^[A-Za-z_][A-Za-z0-9_]*$/` → otherwise drop entry.
- *   - Keys in `RESERVED_LEASE_KEYS` → drop entry with a warn ("operator
+ *   - Keys in `RESERVED_QUERY_ENV_KEYS` → drop entry with a warn ("operator
  *     footgun guard"). The lease/auth path owns those slots.
  *   - Values: `string` (verbatim, including empty string for "unset"
  *     intent), `boolean` (→ `"true"` / `"false"`), finite `number`
@@ -219,7 +219,7 @@ export function parseClaudeEnv(raw: unknown): Record<string, string> | undefined
       logger.warn(`Skipping claude.env entry: invalid env key (key=${key})`);
       continue;
     }
-    if (RESERVED_LEASE_KEYS_SET.has(key)) {
+    if (RESERVED_QUERY_ENV_KEYS_SET.has(key)) {
       logger.warn(`Skipping claude.env entry: ${key} is reserved (auth/provider/proxy slot owned by lease)`);
       continue;
     }

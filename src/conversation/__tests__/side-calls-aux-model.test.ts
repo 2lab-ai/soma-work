@@ -16,12 +16,7 @@ const { configMock, queryMock } = vi.hoisted(() => ({
 }));
 
 vi.mock('../../config', () => ({ config: configMock }));
-vi.mock('../../credentials-manager', () => {
-  class FakeNoHealthySlotError extends Error {}
-  const lease = { slotId: 's', accessToken: 't', kind: 'setup_token' as const, release: vi.fn(async () => {}) };
-  return { ensureActiveSlotAuth: vi.fn(async () => lease), NoHealthySlotError: FakeNoHealthySlotError };
-});
-vi.mock('../../token-manager', () => ({ getTokenManager: vi.fn(() => ({})) }));
+vi.mock('../../auth/llmux-reachable', () => ({ assertLlmuxAnswers: vi.fn(async () => {}) }));
 vi.mock('../../auth/llmux-tenant-keys', () => ({ ensureTenantKey: vi.fn(async () => null) }));
 vi.mock('../../auth/query-env-builder', () => ({ buildQueryEnv: vi.fn(() => ({ env: { FAKE: '1' } })) }));
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({ query: queryMock }));

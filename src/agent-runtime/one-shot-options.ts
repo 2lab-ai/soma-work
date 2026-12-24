@@ -10,10 +10,8 @@
  * keep the boundary refactor reviewable; this pass extracts it.
  *
  * Out of scope for this builder:
- *   • Lease acquisition / release. `generateSessionSummaryTitle` reuses one
- *     lease across a Haiku→Sonnet fallback, and each helper has a slightly
- *     different `NoHealthySlotError` failure contract. Codex consult
- *     7d938b68-fb6d-4786-a63c.
+ *   • The llmux check and key. Each helper has its own failure contract when
+ *     llmux does not answer (`assertLlmuxAnswers`).
  *   • The `runOneShotText` call itself. Callers do their own post-processing
  *     (JSON parsing, markdown stripping, slicing) on the returned string.
  */
@@ -43,7 +41,7 @@ export interface BuildOneShotOptionsInput {
   model: string;
   /** System prompt for the run. */
   systemPrompt: string;
-  /** Environment variables forwarded to the SDK child (OAuth lease token). */
+  /** Environment variables forwarded to the SDK child (llmux endpoint and key). */
   env: Record<string, string | undefined>;
   /** Logger used to surface SDK child-process stderr lines. */
   logger: LoggerLike;

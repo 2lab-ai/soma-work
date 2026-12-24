@@ -1,11 +1,6 @@
 /**
- * Integration test for ClaudeHandler with real Claude SDK.
- * Mocks Slack, uses real Claude API.
- *
- * Run: npx vitest run src/claude-handler.integration.test.ts
- *
- * Requires valid Claude credentials on the machine.
- * Skips automatically if credentials are unavailable.
+ * Integration test for ClaudeHandler with the real Claude SDK, through llmux.
+ * Mocks Slack.
  */
 
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
@@ -15,13 +10,12 @@ import type { SlackContext } from '../mcp-config-builder';
 import { McpManager } from '../mcp-manager';
 import type { ConversationSession } from '../types';
 
-// Real-SDK suite: consumes real Claude credentials, so it is explicit opt-in.
-// Run this file alone (not the full suite) from a regular terminal, through
-// llmux — the CCT slot store is always an empty scratch dir under test:
-//   SOMA_TEST_REAL_SDK=1 AUTH_MODE=llmux ANTHROPIC_BASE_URL=http://localhost:3456 \
+// Real-SDK suite: spends real model usage, so it is explicit opt-in.
+// Run this file alone (not the full suite) from a regular terminal:
+//   SOMA_TEST_REAL_SDK=1 ANTHROPIC_BASE_URL=http://localhost:3456 \
 //     npx vitest run src/__tests__/claude-handler.integration.test.ts
 // Only with that flag does the test-env isolation (src/test-utils/hermetic-test-env.ts)
-// pass AUTH_MODE / ANTHROPIC_* / CLAUDE_CODE_OAUTH_TOKEN through. It used to
+// pass ANTHROPIC_* through. It used to
 // auto-enable whenever ~/.claude existed, which ran it (and failed it) on any
 // host with Claude installed, including self-hosted CI runners.
 const isNestedSession = !!process.env.CLAUDECODE; // nested sessions crash

@@ -84,7 +84,7 @@ export interface SafetyChatOptions {
   signal?: AbortSignal;
   /**
    * The Slack user the guardian call is made for (SafetyClassifyRequest.user).
-   * In llmux mode the call carries their own key, so it is metered under their
+   * The call carries their own llmux key, so it is metered under their
    * tenant — not the shared key.
    */
   tenantUserId?: string;

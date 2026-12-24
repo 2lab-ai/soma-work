@@ -81,8 +81,8 @@ export interface GoalEvalCallInput {
   /** The previous `completed=false` verdict, so the evaluator can spot a repeat. */
   previous?: GoalEvalPreviousVerdict;
   /**
-   * The Slack user the eval is made for (the session's initiator / owner). In
-   * llmux mode the eval carries their own key, so it is metered under their
+   * The Slack user the eval is made for (the session's initiator / owner). The
+   * eval carries their own llmux key, so it is metered under their
    * tenant; absent → the shared key.
    */
   tenantUserId?: string;

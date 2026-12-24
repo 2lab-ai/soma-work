@@ -10,28 +10,17 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { leaseMock, tenantMock, buildQueryEnvMock, queryMock } = vi.hoisted(() => ({
-  leaseMock: vi.fn(async () => ({
-    keyId: 'slot-1',
-    heartbeat: async () => {},
-    release: async () => {},
-  })),
+const { tenantMock, buildQueryEnvMock, queryMock } = vi.hoisted(() => ({
   tenantMock: vi.fn(async (_user: string, _profile?: unknown) => ({
     secret: 'lmk-dan',
     baseUrl: 'http://127.0.0.1:3456',
   })),
-  buildQueryEnvMock: vi.fn((_lease: unknown, _opts?: unknown) => ({ env: { ANTHROPIC_API_KEY: 'x' } })),
+  buildQueryEnvMock: vi.fn((_opts?: unknown) => ({ env: { ANTHROPIC_API_KEY: 'x' } })),
   queryMock: vi.fn(),
 }));
 
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({ query: queryMock }));
-vi.mock('../credentials-manager', () => ({
-  ensureActiveSlotAuth: leaseMock,
-  getCredentialStatus: () => ({}),
-  NoHealthySlotError: class NoHealthySlotError extends Error {},
-}));
-vi.mock('../credential-alert', () => ({ sendCredentialAlert: vi.fn(async () => {}) }));
-vi.mock('../token-manager', () => ({ getTokenManager: () => ({}) }));
+vi.mock('../auth/llmux-reachable', () => ({ assertLlmuxAnswers: vi.fn(async () => {}) }));
 vi.mock('../auth/llmux-tenant-keys', () => ({ ensureTenantKey: tenantMock }));
 vi.mock('../auth/query-env-builder', () => ({ buildQueryEnv: buildQueryEnvMock }));
 
@@ -53,7 +42,6 @@ function answer(text: string): void {
 
 describe('ClaudeHandler.dispatchOneShot — llmux tenant key', () => {
   beforeEach(() => {
-    leaseMock.mockClear();
     tenantMock.mockClear();
     buildQueryEnvMock.mockClear();
     queryMock.mockReset();
@@ -76,7 +64,7 @@ describe('ClaudeHandler.dispatchOneShot — llmux tenant key', () => {
     expect(tenantMock).toHaveBeenCalledTimes(1);
     expect(tenantMock).toHaveBeenCalledWith('U_DAN', expect.any(Object));
     expect(buildQueryEnvMock).toHaveBeenCalledTimes(1);
-    expect(buildQueryEnvMock.mock.calls[0][1]).toEqual({
+    expect(buildQueryEnvMock.mock.calls[0][0]).toEqual({
       llmuxTenant: { secret: 'lmk-dan', baseUrl: 'http://127.0.0.1:3456' },
     });
   });
@@ -86,7 +74,7 @@ describe('ClaudeHandler.dispatchOneShot — llmux tenant key', () => {
 
     expect(tenantMock).not.toHaveBeenCalled();
     expect(buildQueryEnvMock).toHaveBeenCalledTimes(1);
-    expect(buildQueryEnvMock.mock.calls[0][1]).toEqual({ llmuxTenant: null });
+    expect(buildQueryEnvMock.mock.calls[0][0]).toEqual({ llmuxTenant: null });
   });
 
   // RN-8b (#1626) — a node card's summary fork resumes its staged mirror copy: the CLI reads it from that config folder.
@@ -125,17 +113,17 @@ describe('ClaudeHandler.dispatchOneShot — llmux tenant key', () => {
       tenantUserId: 'U_OWNER',
       ownerTenantOnly: true,
     });
-    expect(buildQueryEnvMock.mock.calls[0][1]).toEqual({
+    expect(buildQueryEnvMock.mock.calls[0][0]).toEqual({
       llmuxTenant: { secret: 'lmk-dan', baseUrl: 'http://127.0.0.1:3456' },
     });
     expect(queryMock).toHaveBeenCalledTimes(1);
-    // The auth mode flipped while the key was fetched (the env is not the owner's tenant): no query.
+    // An env that is not the owner's tenant: no query.
     await expect(
       newHandler().dispatchOneShot('hi', 'fork', undefined, undefined, 'sid', '/tmp', undefined, {
         tenantUserId: 'U_OWNER',
         ownerTenantOnly: true,
       }),
-    ).rejects.toThrow('llmux 테넌트');
+    ).rejects.toThrow('카드 주인의 llmux 키로');
     expect(queryMock).toHaveBeenCalledTimes(1);
   });
 
@@ -147,7 +135,7 @@ describe('ClaudeHandler.dispatchOneShot — llmux tenant key', () => {
     });
 
     expect(tenantMock).toHaveBeenCalledWith('U_DAN', expect.any(Object));
-    expect(buildQueryEnvMock.mock.calls[0][1]).toEqual({ llmuxTenant: null });
+    expect(buildQueryEnvMock.mock.calls[0][0]).toEqual({ llmuxTenant: null });
   });
 
   it('the guardian (safety classifier) dispatch carries the session user', async () => {
@@ -168,7 +156,7 @@ describe('ClaudeHandler.dispatchOneShot — llmux tenant key', () => {
 
     expect(verdict.verdict).toBe('ask');
     expect(tenantMock).toHaveBeenCalledWith('U_DAN', expect.any(Object));
-    expect(buildQueryEnvMock.mock.calls[0][1]).toEqual({
+    expect(buildQueryEnvMock.mock.calls[0][0]).toEqual({
       llmuxTenant: { secret: 'lmk-dan', baseUrl: 'http://127.0.0.1:3456' },
     });
   });

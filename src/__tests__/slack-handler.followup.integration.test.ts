@@ -10,7 +10,7 @@
  * them, close a steered row while the turn still works (incident 2026-11-10).
  *
  * Run alone, through llmux (prints each scenario's timeline):
- *   SOMA_TEST_REAL_SDK=1 AUTH_MODE=llmux ANTHROPIC_BASE_URL=http://localhost:3456 \
+ *   SOMA_TEST_REAL_SDK=1 ANTHROPIC_BASE_URL=http://localhost:3456 \
  *     npx vitest run src/__tests__/slack-handler.followup.integration.test.ts
  * `VITEST_FOLLOWUP_MODEL=<model id>` picks the model (default: a small one). The queue's behaviour is asserted;
  * whether the model acts on the message it read is printed, not asserted — measured 2026-11-10: Fable 5.2 did

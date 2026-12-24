@@ -9,7 +9,7 @@
  * that nothing the model wrote reaches the consumer on any exit path.
  *
  * So this suite drives the real handler and replaces only what must not run in a
- * test: the Claude SDK `query()` call, the CCT lease/auth boundary, and
+ * test: the Claude SDK `query()` call, the llmux auth boundary, and
  * `fetch`. Everything between them is production code —
  * `buildStreamOptions` → `buildIncidentSdkOptions` → the real in-process MCP
  * server → `collectIncidentEvidence` → `createIncidentEvidenceRegistry` →
@@ -59,33 +59,16 @@ vi.mock('@anthropic-ai/claude-agent-sdk', async (importOriginal) => ({
   },
 }));
 
-vi.mock('../../credentials-manager', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../credentials-manager')>()),
-  ensureActiveSlotAuth: vi.fn(async () => ({
-    heartbeat: vi.fn(async () => undefined),
-    release: vi.fn(async () => undefined),
-  })),
-  getCredentialStatus: vi.fn(() => ({})),
-}));
+vi.mock('../../auth/llmux-reachable', () => ({ assertLlmuxAnswers: vi.fn(async () => {}) }));
 
 vi.mock('../../auth/query-env-builder', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../auth/query-env-builder')>()),
-  buildQueryEnv: vi.fn(() => ({ env: { CLAUDE_CODE_OAUTH_TOKEN: 'test-lease-token' } })),
+  buildQueryEnv: vi.fn(() => ({ env: { ANTHROPIC_API_KEY: 'test-llmux-key' } })),
 }));
 
 vi.mock('../../auth/llmux-tenant-keys', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../auth/llmux-tenant-keys')>()),
   ensureTenantKey: vi.fn(async () => null),
-}));
-
-vi.mock('../../credential-alert', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../credential-alert')>()),
-  sendCredentialAlert: vi.fn(async () => undefined),
-}));
-
-vi.mock('../../token-manager', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../token-manager')>()),
-  getTokenManager: vi.fn(() => ({})),
 }));
 
 import { ClaudeHandler } from '../../claude-handler';

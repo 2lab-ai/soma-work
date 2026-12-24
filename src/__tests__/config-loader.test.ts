@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { RESERVED_LEASE_KEYS } from '../auth/query-env-builder';
+import { RESERVED_QUERY_ENV_KEYS } from '../auth/query-env-builder';
 import { __resetForTests } from '../config-env-substitution';
 import {
   type Config,
@@ -800,7 +800,7 @@ describe('parseClaudeEnv', () => {
     expect(warnSpy).toHaveBeenCalled();
   });
 
-  it.each(RESERVED_LEASE_KEYS.map((k) => [k]))('drops reserved key %s with a warn', (reservedKey: string) => {
+  it.each(RESERVED_QUERY_ENV_KEYS.map((k) => [k]))('drops reserved key %s with a warn', (reservedKey: string) => {
     const out = parseClaudeEnv({ [reservedKey]: 'attempted-override' });
     expect(out).toEqual({});
     const warnText = collectWarnText().join('\n');

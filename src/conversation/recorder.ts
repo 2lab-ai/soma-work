@@ -46,7 +46,7 @@ export interface SessionTitleBridgeSnapshot {
   lastAssistantTurnId?: string;
   summaryTitleLastUpdatedAtMs?: number;
   links?: SessionSummaryTitleLinks;
-  /** The session's user (initiator, else owner): in llmux mode the title call is metered under their own key. */
+  /** The session's user (initiator, else owner): the title call is metered under their own llmux key. */
   tenantUserId?: string;
   /** The session's model: the summary / title aux tiers follow its provider. */
   mainModel?: string;
@@ -448,8 +448,8 @@ async function _recordExecutiveSummaryTurnAsync(
 
 /**
  * Generate summary for an assistant turn and update the record.
- * `ownerId` = the conversation's owner: in llmux mode the summary call is
- * metered under their own key.
+ * `ownerId` = the conversation's owner: the summary call is metered
+ * under their own llmux key.
  */
 async function generateSummary(
   conversationId: string,

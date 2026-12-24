@@ -6,7 +6,7 @@ import { query } from '@anthropic-ai/claude-agent-sdk';
 import { expect, it, vi } from 'vitest';
 
 vi.mock('../../config', () => ({
-  config: { auth: { mode: 'llmux', llmux: { baseUrl: 'http://localhost:3456', apiKey: 'llmux-local' } } },
+  config: { auth: { llmux: { baseUrl: 'http://localhost:3456', apiKey: 'llmux-local' } } },
   LLMUX_PLACEHOLDER_API_KEY: 'llmux-local',
 }));
 
@@ -81,10 +81,7 @@ it.each([
           ? 'x-api-key: fixture-wrong-tenant\nAuthorization: Bearer fixture-header-bearer\nX-Fixture-Trace: retained'
           : 'X-Fixture-Trace: retained',
     });
-    const { env } = buildQueryEnv(
-      { keyId: 'llmux', accessToken: 'unused', kind: 'api_key', release: async () => {}, heartbeat: async () => {} },
-      { llmuxTenant: { baseUrl, secret: 'lmk-fixture-tenant' } },
-    );
+    const { env } = buildQueryEnv({ llmuxTenant: { baseUrl, secret: 'lmk-fixture-tenant' } });
     // Explicit SDK config/cwd isolation; preserve the parent HOME.
     env.CLAUDE_CONFIG_DIR = path.join(tempDir, '.claude');
     env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = '1';

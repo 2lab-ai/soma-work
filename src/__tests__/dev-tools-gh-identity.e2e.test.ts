@@ -31,7 +31,6 @@ vi.mock('../env-paths', async (importOriginal) => {
 });
 
 import { buildQueryEnv, setQueryEnvAdditional } from '../auth/query-env-builder';
-import type { SlotAuthLease } from '../credentials-manager';
 import { clearAgentGhConfigDir } from '../github/agent-gh-config';
 import { McpConfigBuilder } from '../mcp-config-builder';
 import type { McpManager } from '../mcp-manager';
@@ -40,14 +39,6 @@ import type { McpManager } from '../mcp-manager';
 const BOT_FIXTURE = ['ghp', 'BotBotB0'.repeat(5)].join('_');
 const PERSONAL_FIXTURE = ['gho', 'Pers0nal'.repeat(5)].join('_');
 const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
-
-const lease: SlotAuthLease = {
-  keyId: 'k',
-  accessToken: 'oauth',
-  kind: 'cct',
-  async release() {},
-  async heartbeat() {},
-};
 
 const slack = { channel: 'C123', threadTs: '1700000000.000000', user: 'U123' };
 const VIEW = ['pr', 'view', '7', '-R', 'acme/widgets'];
@@ -126,7 +117,7 @@ describe('dev-tools gh identity, builder to gh', () => {
       SOMA_DEV_TOOLS_GH_CONFIG_DIR: personal,
       SOMA_DEV_TOOLS_IDENTITY: 'agent-github-token',
     });
-    const agentEnv = buildQueryEnv(lease).env;
+    const agentEnv = buildQueryEnv().env;
     // The reviewer's reproduction: claude.env (layer 2) overrides the bot's token in the agent environment.
     expect(agentEnv.GITHUB_TOKEN).toBe(PERSONAL_FIXTURE);
 

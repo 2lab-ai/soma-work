@@ -135,27 +135,18 @@ describe('moveLlmuxKeyToHelper', () => {
     expect(JSON.stringify(errors)).not.toContain('lmk-q');
   });
 
-  it("no key in the env (CCT mode, the OAuth path): no helper, but the folder is still denied — it holds other turns' keys", () => {
+  it("no key in the env: no helper, but the folder is still denied — it holds other turns' keys", () => {
     moveLlmuxKeyToHelper(optionsWith({ ANTHROPIC_API_KEY: 'lmk-earlier-turn' }));
-    const options = optionsWith({ CLAUDE_CODE_OAUTH_TOKEN: 'oauth' });
+    const options = optionsWith({ PATH: '/usr/bin' });
     expect(moveLlmuxKeyToHelper(options)).toBe(false);
     const settings = options.settings as { apiKeyHelper?: string; permissions?: { deny?: string[] } };
     expect(settings.apiKeyHelper).toBeUndefined();
     expect(settings.permissions?.deny).toEqual([`Read(/${dir})`, `Read(/${dir}/**)`]);
-    expect(options.env?.CLAUDE_CODE_OAUTH_TOKEN).toBe('oauth');
+    expect(options.env).toEqual({ PATH: '/usr/bin' });
   });
 
-  it('an OAuth-only turn still drops files no turn has used for a week (keys left from llmux days)', () => {
-    moveLlmuxKeyToHelper(optionsWith({ ANTHROPIC_API_KEY: 'lmk-left-over' }));
-    const [old] = fs.readdirSync(dir);
-    const weekAgo = (Date.now() - 8 * 24 * 60 * 60 * 1000) / 1000;
-    fs.utimesSync(path.join(dir, old), weekAgo, weekAgo);
-    moveLlmuxKeyToHelper(optionsWith({ CLAUDE_CODE_OAUTH_TOKEN: 'oauth' }));
-    expect(fs.readdirSync(dir)).toEqual([]);
-  });
-
-  it('an OAuth-only turn with no helper folder yet changes nothing on disk', () => {
-    expect(moveLlmuxKeyToHelper(optionsWith({ CLAUDE_CODE_OAUTH_TOKEN: 'oauth' }))).toBe(false);
+  it('a turn with no key and no helper folder yet changes nothing on disk', () => {
+    expect(moveLlmuxKeyToHelper(optionsWith({ PATH: '/usr/bin' }))).toBe(false);
     expect(fs.existsSync(dir)).toBe(false);
   });
 

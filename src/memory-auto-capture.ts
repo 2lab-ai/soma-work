@@ -18,14 +18,13 @@ import { memoryRoot } from 'somalib/model-commands/hierarchical-memory-store';
 import { runOneShotText } from './agent-runtime';
 import { auxModelFor } from './agent-runtime/aux-model';
 import { buildOneShotOptions } from './agent-runtime/one-shot-options';
+import { assertLlmuxAnswers, LlmuxUnavailableError } from './auth/llmux-reachable';
 import { ensureTenantKey } from './auth/llmux-tenant-keys';
 import { buildQueryEnv } from './auth/query-env-builder';
 import { config } from './config';
-import { ensureActiveSlotAuth, NoHealthySlotError, type SlotAuthLease } from './credentials-manager';
 import { DATA_DIR } from './env-paths';
 import { hierarchicalMemoryStore } from './hierarchical-memory';
 import { Logger } from './logger';
-import { getTokenManager } from './token-manager';
 import * as userMemoryStore from './user-memory-store';
 import { userSettingsStore } from './user-settings-store';
 
@@ -143,30 +142,25 @@ const CONSOLIDATION_SYSTEM_PROMPT = `당신은 Slack AI assistant의 장기기�
 - 새로 배울 게 없으면 기존 엔트리를 그대로 반환한다.`;
 
 async function runConsolidationQuery(prompt: string, userId: string): Promise<string> {
-  let lease: SlotAuthLease | null = null;
-  try {
-    lease = await ensureActiveSlotAuth(getTokenManager(), 'memory-dreaming');
-    // Dreaming is work done ON BEHALF OF one user, so it is metered against
-    // that user's llmux tenant (null → shared key = legacy tenant).
-    const settings = userSettingsStore.getUserSettings(userId);
-    const llmuxTenant = await ensureTenantKey(userId, { name: settings?.slackName, email: settings?.email });
-    const { env } = buildQueryEnv(lease, { llmuxTenant });
-    // Dreaming is per user (not per session): the `sonnet` tier of that user's
-    // default model's provider. SUMMARY_MODEL (operator) still wins.
-    const aux = auxModelFor('sonnet', { userId, override: config.conversation.summaryModel });
-    const options = buildOneShotOptions({
-      model: aux.model,
-      effort: aux.effort,
-      systemPrompt: CONSOLIDATION_SYSTEM_PROMPT,
-      env,
-      logger,
-      stderrLabel: 'MemoryDreaming',
-      disableThinking: false,
-    });
-    return await runOneShotText(prompt, options);
-  } finally {
-    if (lease) await lease.release();
-  }
+  await assertLlmuxAnswers();
+  // Dreaming is work done ON BEHALF OF one user, so it is metered against
+  // that user's llmux tenant (null → shared key = legacy tenant).
+  const settings = userSettingsStore.getUserSettings(userId);
+  const llmuxTenant = await ensureTenantKey(userId, { name: settings?.slackName, email: settings?.email });
+  const { env } = buildQueryEnv({ llmuxTenant });
+  // Dreaming is per user (not per session): the `sonnet` tier of that user's
+  // default model's provider. SUMMARY_MODEL (operator) still wins.
+  const aux = auxModelFor('sonnet', { userId, override: config.conversation.summaryModel });
+  const options = buildOneShotOptions({
+    model: aux.model,
+    effort: aux.effort,
+    systemPrompt: CONSOLIDATION_SYSTEM_PROMPT,
+    env,
+    logger,
+    stderrLabel: 'MemoryDreaming',
+    disableThinking: false,
+  });
+  return runOneShotText(prompt, options);
 }
 
 function parseJsonObject(text: string): { memory?: unknown; user?: unknown } | null {
@@ -297,8 +291,8 @@ export async function consolidateUserMemory(
     });
     return true;
   } catch (err) {
-    if (err instanceof NoHealthySlotError) {
-      logger.debug('dreaming skipped: no healthy auth slot', { userId });
+    if (err instanceof LlmuxUnavailableError) {
+      logger.debug('dreaming skipped: llmux does not answer', { userId });
     } else {
       logger.warn('memory consolidation failed', { userId, error: err instanceof Error ? err.message : String(err) });
     }

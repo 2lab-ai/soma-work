@@ -4,7 +4,7 @@
  * The classifier reuses the EXISTING unified one-shot model path —
  * `ClaudeHandler.dispatchOneShot` — the very same flow that workflow-dispatch
  * and the executive summary use to start a throwaway Claude conversation
- * (unified lease auth, cheap dispatch model). It does NOT open any bespoke API
+ * (the same llmux auth, cheap dispatch model). It does NOT open any bespoke API
  * route. `claude-handler.ts` owns the `ClaudeHandler` instance and injects a
  * thin dispatch adapter here.
  *

@@ -6,30 +6,7 @@ vi.mock('../../config', () => ({
   config: { conversation: { summaryModel: 'claude-haiku-4-5' } },
 }));
 
-vi.mock('../../credentials-manager', () => {
-  class FakeNoHealthySlotError extends Error {
-    constructor(message = 'No healthy CCT slot available') {
-      super(message);
-      this.name = 'NoHealthySlotError';
-    }
-  }
-  const lease = {
-    slotId: 'test-slot',
-    accessToken: 'test-access-token',
-    kind: 'setup_token' as const,
-    release: vi.fn(async () => {}),
-    heartbeat: vi.fn(async () => {}),
-  };
-  return {
-    ensureActiveSlotAuth: vi.fn(async () => lease),
-    NoHealthySlotError: FakeNoHealthySlotError,
-    __mockLease: lease,
-  };
-});
-
-vi.mock('../../token-manager', () => ({
-  getTokenManager: vi.fn(() => ({})),
-}));
+vi.mock('../../auth/llmux-reachable', () => ({ assertLlmuxAnswers: vi.fn(async () => {}) }));
 
 vi.mock('../../auth/query-env-builder', () => ({
   buildQueryEnv: vi.fn(() => ({ env: { FAKE: '1' } })),

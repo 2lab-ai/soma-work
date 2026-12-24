@@ -144,7 +144,6 @@ class DispatchService {
       return;
     }
 
-    // Note: No ANTHROPIC_API_KEY check needed - we use ClaudeHandler's auth (subscription credentials)
     this.isConfigured = true;
     this.logger.debug('Dispatch service configured', {
       modelOverride: this.modelOverride,
@@ -165,8 +164,8 @@ class DispatchService {
    * Uses ClaudeHandler.dispatchOneShot for unified auth
    * @param userMessage - The user's message to classify
    * @param abortSignal - Optional AbortSignal for cancellation
-   * @param tenantUserId - The Slack user who sent the message. In llmux mode the
-   *   classification call carries their own key (metered under their tenant);
+   * @param tenantUserId - The Slack user who sent the message. The
+   *   classification call carries their own llmux key (metered under their tenant);
    *   absent → the shared key. Their default model is the main model when no
    *   session model is given.
    * @param mainModel - The model of the session the message lands in, when it

@@ -3,18 +3,17 @@
  * `ClaudeHandler.streamQuery` (P1 of epic #1023).
  *
  * `streamQuery` historically inlined ~530 lines of `Options` assembly between
- * lease acquisition and the `query({ prompt, options })` loop. This builder
+ * the auth env and the `query({ prompt, options })` loop. This builder
  * extracts that assembly verbatim — same logic, same ordering, same hook
- * composition — so the handler keeps only its lifecycle concerns (lease
- * heartbeat, the streaming loop, error/stderr attach, lease release).
+ * composition — so the handler keeps only its lifecycle concerns (the streaming
+ * loop, error/stderr attach).
  *
  * This file lives in the Claude-Code adapter zone, so (unlike the SDK-agnostic
  * `agent-runtime` port) it is allowed to import the concrete
  * `@anthropic-ai/claude-agent-sdk` `Options` type directly.
  *
  * Out of scope (kept in `streamQuery`):
- *   • Lease acquisition / heartbeat / release (`ensureActiveSlotAuth`).
- *   • The `buildQueryEnv(lease)` call — its `env` is passed *in* as `queryEnv`.
+ *   • The `buildQueryEnv` call — its `env` is passed *in* as `queryEnv`.
  *   • The `query({ prompt, options })` loop, `maybeThrowOneMUnavailable`,
  *     the `session.sessionId = message.session_id` init capture and `yield`.
  *   • The catch block's `error.stderrContent` attach — the builder only

@@ -132,7 +132,6 @@ function make(
   const agents: FakeAgent[] = [];
   const dialogs: SilentDialog[] = [];
   const notices: Array<[string, string]> = [];
-  const released: string[] = [];
   const store = new PhoneCallStore(dir);
   const sdk: KoreaAiTelSdk = {
     createAgent: (o) => {
@@ -157,9 +156,6 @@ function make(
     dialogAuth: async ({ requester }) => ({
       env: {},
       model: `model-for-${requester}`,
-      release: async () => {
-        released.push(String(requester));
-      },
     }),
     openDialog: () => {
       const d = new SilentDialog();
@@ -180,7 +176,7 @@ function make(
     connectTimeoutMs: 30,
     ...over,
   };
-  return { svc: new PhoneService(deps), agents, dialogs, notices, released, store, timers };
+  return { svc: new PhoneService(deps), agents, dialogs, notices, store, timers };
 }
 
 const incoming = (id: string, rejected: string[]): IncomingCallLike => ({
@@ -280,13 +276,12 @@ describe('PhoneService', () => {
     await svc.stop();
   });
 
-  it('a call that ends: the record closes with the server length, the lease goes back, the line frees up', async () => {
-    const { svc, agents, store, released } = make();
+  it('a call that ends: the record closes with the server length, the line frees up', async () => {
+    const { svc, agents, store } = make();
     await svc.start();
     await svc.dial(request() as never);
     await agents[0].handlers.call_failed(fakeCall('CA1', 'outbound', 'no-answer'), 'no-answer');
     expect(store.get('CA1')).toMatchObject({ status: 'ended', endedStatus: 'no-answer', durationSec: 42 });
-    expect(released).toEqual(['U0REQ']);
     expect(await svc.dial(request({ rid: 'zzz999yyy888' }) as never)).toMatchObject({ ok: true });
     await svc.stop();
   });
@@ -332,7 +327,7 @@ describe('PhoneService', () => {
     const { svc, agents } = make(serverTools(), undefined, {
       dialogAuth: async ({ requester }) => {
         await authGate;
-        return { env: {}, model: `m-${requester}`, release: async () => undefined };
+        return { env: {}, model: `m-${requester}` };
       },
     });
     await svc.start();
@@ -349,7 +344,7 @@ describe('PhoneService', () => {
   });
 
   it('an outbound call that never gets a final event is ended by a watchdog', async () => {
-    const { svc, store, released, timers } = make();
+    const { svc, store, timers } = make();
     await svc.start();
     await svc.dial(request() as never);
     // 45 s of ringing + 30 s of grace for the platform's own final event, then the watchdog — not before.
@@ -358,7 +353,6 @@ describe('PhoneService', () => {
     timers.advance(1);
     await new Promise((r) => setTimeout(r, 0));
     expect(store.get('CA1')).toMatchObject({ status: 'ended', endedStatus: 'no-answer' });
-    expect(released).toEqual(['U0REQ']);
     expect(await svc.dial(request({ rid: 'zzz999yyy888' }) as never)).toMatchObject({ ok: true });
     await svc.stop();
   });
@@ -384,17 +378,15 @@ describe('PhoneService', () => {
     await svc.stop();
   });
 
-  it('an inbound call that ends while its run is being made gives its lease back', async () => {
+  it('an inbound call that ends while its run is being made opens no dialog', async () => {
     let letAuthGo!: () => void;
     const authGate = new Promise<void>((r) => {
       letAuthGo = r;
     });
-    const leases: string[] = [];
-    const { svc, agents } = make(serverTools(), undefined, {
+    const { svc, agents, dialogs } = make(serverTools(), undefined, {
       dialogAuth: async () => {
         await authGate;
-        leases.push('taken');
-        return { env: {}, model: 'm', release: async () => void leases.push('released') };
+        return { env: {}, model: 'm' };
       },
     });
     await svc.start();
@@ -404,7 +396,7 @@ describe('PhoneService', () => {
     await agents[0].handlers.call_failed(fakeCall('IN1', 'inbound', 'canceled'), 'canceled');
     letAuthGo();
     await starting;
-    expect(leases).toEqual(['taken', 'released']);
+    expect(dialogs).toHaveLength(0);
     expect(await svc.dial(request() as never)).toMatchObject({ ok: true }); // the line is free
     await svc.stop();
   });
@@ -661,7 +653,7 @@ describe('PhoneService', () => {
         voiceClientFor: () => host.voice,
         dialogAuth: async () => {
           auths.push('taken');
-          return { env: {}, model: 'm', release: async () => undefined };
+          return { env: {}, model: 'm' };
         },
         summarize: async () => {
           summaries++;
@@ -695,7 +687,7 @@ describe('PhoneService', () => {
         voiceClientFor: () => host.voice,
         dialogAuth: async () => {
           authCalls++;
-          return { env: {}, model: 'm', release: async () => undefined };
+          return { env: {}, model: 'm' };
         },
       });
       await svc.start();
@@ -804,7 +796,7 @@ describe('PhoneService', () => {
         voiceClientFor: () => host.voice,
         dialogAuth: async () => {
           await authGate;
-          return { env: {}, model: 'm', release: async () => undefined };
+          return { env: {}, model: 'm' };
         },
       });
       await svc.start();
@@ -934,12 +926,11 @@ describe('PhoneService', () => {
       const authGate = new Promise<void>((r) => {
         letAuthGo = r;
       });
-      const authReleased: string[] = [];
       const { svc, agents, timers } = make(serverTools(), undefined, {
         voiceClientFor: () => host.voice,
         dialogAuth: async () => {
           await authGate;
-          return { env: {}, model: 'm', release: async () => void authReleased.push('auth') };
+          return { env: {}, model: 'm' };
         },
       });
       await svc.start();
@@ -955,7 +946,6 @@ describe('PhoneService', () => {
       letAuthGo();
       expect(await dialing).toMatchObject({ ok: false, error: expect.stringContaining('too long') });
       expect(agents[0].dialed).toHaveLength(0);
-      expect(authReleased).toEqual(['auth']);
       timers.advance(30_000);
       await settleAll();
       expect(host.log.filter((l) => l === 'renew')).toHaveLength(renewed);
@@ -1046,7 +1036,7 @@ describe('PhoneService', () => {
         voiceClientFor: () => host.voice,
         dialogAuth: async () => {
           authCalls++;
-          return { env: {}, model: 'm', release: async () => undefined };
+          return { env: {}, model: 'm' };
         },
       });
       await svc.start();

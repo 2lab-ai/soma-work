@@ -3,49 +3,18 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../../../../config', () => ({
   config: {
     conversation: { summaryModel: 'test-model' },
-    // buildQueryEnv reads config.auth.mode; default to ccp so the OAuth-lease
-    // path is exercised (these tests assert on the lease token, not llmux).
-    auth: { mode: 'ccp', llmux: { baseUrl: 'http://localhost:3456', apiKey: 'llmux-local' } },
+    auth: { llmux: { baseUrl: 'http://localhost:3456', apiKey: 'shared-key' } },
   },
 }));
 
-// Preserve legacy ensureValidCredentials mock for backward compat; the new
-// lease-based path routes through ensureActiveSlotAuth — mocked below.
-// NOTE: vi.mock factories are hoisted to top-of-file — references inside them
-// must be self-contained (no outer lexical captures).
-vi.mock('../../../../credentials-manager', () => {
-  class FakeNoHealthySlotError extends Error {
-    constructor(message = 'No healthy CCT slot available — check /z cct') {
-      super(message);
-      this.name = 'NoHealthySlotError';
-    }
-  }
-  const lease = {
-    slotId: 'test-slot',
-    accessToken: 'test-access-token',
-    kind: 'setup_token' as const,
-    release: vi.fn(async () => {}),
-    heartbeat: vi.fn(async () => {}),
-  };
-  return {
-    ensureValidCredentials: vi.fn(async () => ({ valid: true })),
-    ensureActiveSlotAuth: vi.fn(async () => lease),
-    NoHealthySlotError: FakeNoHealthySlotError,
-    __mockLease: lease,
-  };
-});
-
-vi.mock('../../../../token-manager', () => ({
-  getTokenManager: vi.fn(() => ({})),
-}));
-
-// llmux tenant keys — null by default (the shared key, as in ccp mode), so the
-// lease-token assertions below are unaffected.
-const { tenantMock } = vi.hoisted(() => ({
+// llmux tenant keys — null by default (the shared key).
+const { tenantMock, llmuxMock } = vi.hoisted(() => ({
+  llmuxMock: vi.fn(async () => {}),
   tenantMock: vi.fn(
     async (_user: string, _profile?: unknown): Promise<{ secret: string; baseUrl: string } | null> => null,
   ),
 }));
+vi.mock('../../../../auth/llmux-reachable', () => ({ assertLlmuxAnswers: llmuxMock }));
 vi.mock('../../../../auth/llmux-tenant-keys', () => ({ ensureTenantKey: tenantMock }));
 
 let mockAssistantText: string;
@@ -66,31 +35,12 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
   }),
 }));
 
-import * as credentialsManager from '../../../../credentials-manager';
-import { ensureActiveSlotAuth, ensureValidCredentials, NoHealthySlotError } from '../../../../credentials-manager';
 import { improveAll, improveEntry } from '../memory-improve';
-
-// The mock factory above exposes the shared lease instance under __mockLease.
-const mockLease = (
-  credentialsManager as unknown as {
-    __mockLease: {
-      slotId: string;
-      accessToken: string;
-      kind: 'setup_token';
-      release: ReturnType<typeof vi.fn>;
-      heartbeat: ReturnType<typeof vi.fn>;
-    };
-  }
-).__mockLease;
 
 beforeEach(async () => {
   mockAssistantText = '';
   capturedOptions = null;
   capturedPrompt = null;
-  mockLease.release.mockClear();
-  mockLease.heartbeat.mockClear();
-  vi.mocked(ensureValidCredentials).mockResolvedValue({ valid: true } as any);
-  vi.mocked(ensureActiveSlotAuth).mockResolvedValue(mockLease as any);
   // Reset the SDK query mock to the default capture-and-yield behavior so
   // per-test mockImplementationOnce / mockImplementation overrides don't
   // leak across tests.
@@ -145,30 +95,10 @@ describe('improveEntry', () => {
     expect(result.length).toBe(412);
   });
 
-  it('throws when credentials invalid (NoHealthySlotError propagated from ensureActiveSlotAuth)', async () => {
-    vi.mocked(ensureActiveSlotAuth).mockRejectedValueOnce(new NoHealthySlotError('expired'));
-    await expect(improveEntry('o', 'memory')).rejects.toThrow(/credentials invalid: expired/);
-  });
-
-  it('acquires and releases a lease per runQuery', async () => {
-    mockAssistantText = 'ok';
-    await improveEntry('orig', 'memory');
-    expect(ensureActiveSlotAuth).toHaveBeenCalled();
-    expect(mockLease.release).toHaveBeenCalledTimes(1);
-  });
-
-  it('releases the lease even when the query throws', async () => {
-    vi.mocked(ensureActiveSlotAuth).mockResolvedValueOnce(mockLease as any);
-    // Force the sdk query to throw mid-iteration.
-    const sdk = await import('@anthropic-ai/claude-agent-sdk');
-    const origQuery = vi.mocked(sdk.query);
-    origQuery.mockImplementationOnce((() => {
-      return (async function* () {
-        throw new Error('sdk boom');
-      })();
-    }) as any);
-    await expect(improveEntry('o', 'memory')).rejects.toThrow(/sdk boom/);
-    expect(mockLease.release).toHaveBeenCalledTimes(1);
+  it('llmux down: the edit fails with its message, before the model is called', async () => {
+    llmuxMock.mockRejectedValueOnce(new Error('llmux가 응답하지 않아'));
+    await expect(improveEntry('o', 'memory')).rejects.toThrow('llmux가 응답하지 않아');
+    expect(capturedOptions).toBeNull();
   });
 
   it('collapses newlines to spaces and trims', async () => {
@@ -177,43 +107,29 @@ describe('improveEntry', () => {
     expect(result).toBe('hello world');
   });
 
-  it('forwards lease.accessToken via options.env (not process.env)', async () => {
-    // Regression: previously each caller mutated
-    // process.env.CLAUDE_CODE_OAUTH_TOKEN, which raced across concurrent
-    // spawns. The fix routes the fresh token through options.env so the SDK
-    // merges it onto the child env without touching the parent process.
-    mockAssistantText = 'ok';
-    await improveEntry('o', 'memory');
-    expect(capturedOptions).not.toBeNull();
-    expect(capturedOptions.env).toBeDefined();
-    expect(capturedOptions.env.CLAUDE_CODE_OAUTH_TOKEN).toBe(mockLease.accessToken);
-  });
-
-  it('parallel spawns with distinct lease tokens do not clobber each other', async () => {
-    // Drive two concurrent runQuery() invocations through
-    // ensureActiveSlotAuth with different lease accessTokens and verify the
-    // per-call options.env captured by the SDK mock carries each call's own
-    // token — proving process.env no longer serializes the auth path.
-    const leaseA = { ...mockLease, accessToken: 'tok-A', slotId: 'slot-A' };
-    const leaseB = { ...mockLease, accessToken: 'tok-B', slotId: 'slot-B' };
-
-    vi.mocked(ensureActiveSlotAuth)
-      .mockResolvedValueOnce(leaseA as any)
-      .mockResolvedValueOnce(leaseB as any);
-
-    const seenEnvTokens: string[] = [];
+  it('parallel edits by two people each carry their own llmux key', async () => {
+    tenantMock.mockImplementation(async (user: string) => ({
+      secret: `lmk-${user}`,
+      baseUrl: 'http://localhost:3456',
+    }));
+    const seen: string[] = [];
     const sdk = await import('@anthropic-ai/claude-agent-sdk');
     vi.mocked(sdk.query).mockImplementation((({ options }: { prompt: string; options: any }) => {
-      // Capture the token the SDK sees at invocation time.
-      seenEnvTokens.push(options?.env?.CLAUDE_CODE_OAUTH_TOKEN ?? '<unset>');
+      // Capture the key the SDK sees at invocation time.
+      seen.push(options?.env?.ANTHROPIC_API_KEY ?? '<unset>');
       return (async function* () {
         yield { type: 'assistant', message: { content: [{ type: 'text', text: 'ok' }] } };
       })();
     }) as any);
-
-    await Promise.all([improveEntry('a', 'memory'), improveEntry('b', 'memory')]);
-    expect(seenEnvTokens).toHaveLength(2);
-    expect(new Set(seenEnvTokens)).toEqual(new Set(['tok-A', 'tok-B']));
+    try {
+      await Promise.all([
+        improveEntry('a', 'memory', { tenantUserId: 'U_A' }),
+        improveEntry('b', 'memory', { tenantUserId: 'U_B' }),
+      ]);
+    } finally {
+      tenantMock.mockImplementation(async () => null);
+    }
+    expect(seen.sort()).toEqual(['lmk-U_A', 'lmk-U_B']);
   });
 });
 
