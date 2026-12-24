@@ -149,12 +149,13 @@ interface CallRecordLike {
   [key: string]: unknown;
 }
 
-async function parseRecord(file: string): Promise<CallRecordLike | null> {
+/** The record in `file`; `undefined` = no such file, `null` = one that holds no record. */
+async function parseRecord(file: string): Promise<CallRecordLike | null | undefined> {
   try {
     const v = JSON.parse(await fs.promises.readFile(file, 'utf-8')) as CallRecordLike;
     return v && typeof v === 'object' && typeof v.id === 'string' && typeof v.env === 'string' ? v : null;
-  } catch {
-    return null;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? undefined : null;
   }
 }
 
@@ -170,7 +171,8 @@ async function readRecord(phoneDir: string, id: string): Promise<CallRecordLike 
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(id)) return null;
   const file = path.join(phoneCallsDir(phoneDir), `${id}.json`);
   const live = await parseRecord(file);
-  if (live || !fs.existsSync(file)) return live;
+  // Asked of the read itself: the daemon can write the file while the read is on its way.
+  if (live !== null) return live ?? null;
   const backup = await parseRecord(`${file}.bak`);
   process.stderr.write(
     `[phone] phone call record ${id} is unreadable — ${backup ? 'read from its .bak' : 'and so is its .bak'}\n`,

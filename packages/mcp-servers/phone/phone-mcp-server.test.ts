@@ -301,6 +301,26 @@ describe('calls', () => {
     expect(r.work).toBeUndefined();
   });
 
+  it('a wait nobody waits for any more ends at once', async () => {
+    writeCall('CA7', { status: 'active', endedStatus: undefined });
+    const abort = new AbortController();
+    const started = Date.now();
+    const waiting = handleCalls({ line: 'acme-dev2', call_id: 'CA7', wait_seconds: 50 }, abort.signal);
+    setTimeout(() => abort.abort(new Error('turn over')), 50);
+    await expect(waiting).rejects.toThrow();
+    expect(Date.now() - started).toBeLessThan(20_000);
+  });
+
+  it('a record that appears while it is looked for is read or not there yet, never unreadable', async () => {
+    const read = vi.spyOn(fs.promises, 'readFile').mockImplementationOnce(async () => {
+      writeCall('CA9');
+      throw Object.assign(new Error('no such file'), { code: 'ENOENT' });
+    });
+    await expect(handleCalls({ line: 'acme-dev2', call_id: 'CA9' })).rejects.toThrow(/has no call CA9/);
+    read.mockRestore();
+    expect(text((await handleCalls({ line: 'acme-dev2', call_id: 'CA9' })) as never).id).toBe('CA9');
+  });
+
   it('does not show another person’s call', async () => {
     writeCall('CA8', { requester: 'U999' });
     await expect(handleCalls({ line: 'acme-dev2', call_id: 'CA8' })).rejects.toThrow(/has no call CA8/);

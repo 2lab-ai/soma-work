@@ -1041,15 +1041,20 @@ describe('dev-tools MCP server in the bot’s process', () => {
   });
 
   it('the end of the turn’s query kills a gh still running and leaves no scratch dir', async () => {
+    const scratch = () => fs.readdirSync(root).filter((name) => name.startsWith('soma-dev-tools-gh-'));
+    vi.stubEnv('TMPDIR', root);
     const bin = fakeGh('setInterval(() => {}, 1000);');
     const client = await connect(botEnv(APP_TOKEN, { SOMA_GH_BIN: bin }));
     const call = client.callTool({ name: 'gh', arguments: { args: VIEW } }).catch(() => 'ended');
     await vi.waitFor(() => expect(runs().some((argv) => argv[0] !== '--version')).toBe(true), { timeout: 30_000 });
     const pids = runningPids(bin);
     expect(pids.length).toBeGreaterThan(0);
+    expect(scratch()).not.toEqual([]);
     await client.close();
     expect(await call).toBe('ended');
     await vi.waitFor(() => expect(runningPids(bin)).toEqual([]), { timeout: 30_000 });
+    await vi.waitFor(() => expect(scratch()).toEqual([]), { timeout: 30_000 });
+    vi.unstubAllEnvs();
   });
 });
 
