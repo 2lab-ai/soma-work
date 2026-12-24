@@ -123,6 +123,25 @@ describe('SlackApiHelper — one lane per thread', () => {
     expect(client.conversations.info).toHaveBeenCalledTimes(2);
   });
 
+  it('a lookup that fails late does not throw away the newer answer', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const { helper, client } = harness();
+      let failOld: (error: Error) => void = () => {};
+      client.users.info.mockImplementationOnce(() => new Promise((_resolve, reject) => (failOld = reject)));
+      const old = helper.getUserName('U1');
+      await tick();
+      vi.setSystemTime(Date.now() + 10 * 60 * 1000);
+      await expect(helper.getUserName('U1')).resolves.toBe('name of U1');
+      failOld(new Error('late'));
+      await expect(old).resolves.toBe('U1');
+      await expect(helper.getUserName('U1')).resolves.toBe('name of U1');
+      expect(client.users.info).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('idle() waits for the calls nobody waited for', async () => {
     const { helper, order, hold, letGo } = harness();
     hold('update late');

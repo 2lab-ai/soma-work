@@ -191,6 +191,64 @@ describe('LaneScheduler', () => {
     await expect(survivor).resolves.toBe('survivor');
   });
 
+  it('a priority call does not overtake an older call of its own lane; it takes that one along', async () => {
+    const scheduler = new LaneScheduler({ ...FREE, maxInFlight: 1 });
+    const order: string[] = [];
+    const slow = deferred();
+    const push = (name: string, call = {}) => scheduler.run(async () => void order.push(name), call);
+    const blocker = scheduler.run(() => slow.promise);
+    const all = [push('other'), push('a1', { lane: 'a' }), push('a2 first', { lane: 'a', priority: true })];
+    slow.resolve();
+    await Promise.all([blocker, ...all]);
+    expect(order).toEqual(['a1', 'a2 first', 'other']);
+  });
+
+  it('a call tried again keeps its place before a priority call of its lane', async () => {
+    const order: string[] = [];
+    const scheduler = new LaneScheduler({ ...FREE, retryAfterMs: (error) => (error as { retry?: number }).retry });
+    let attempts = 0;
+    const limited = scheduler.run(
+      async () => {
+        order.push(`limited#${++attempts}`);
+        if (attempts === 1) throw Object.assign(new Error('ratelimited'), { retry: 20 });
+      },
+      { lane: 'a', group: 'update' },
+    );
+    const control = scheduler.run(async () => void order.push('control'), { lane: 'a', group: 'post', priority: true });
+    await Promise.all([limited, control]);
+    expect(order).toEqual(['limited#1', 'limited#2', 'control']);
+  });
+
+  it('two refusals of one group: the group waits for the longer one', async () => {
+    const scheduler = new LaneScheduler({ ...FREE, retryAfterMs: (error) => (error as { retry?: number }).retry });
+    const t0 = Date.now();
+    const again: number[] = [];
+    const refusedFor = (retry: number) => {
+      let attempts = 0;
+      return scheduler.run(
+        async () => {
+          if (++attempts === 1) throw Object.assign(new Error('ratelimited'), { retry });
+          again.push(Date.now() - t0);
+        },
+        { group: 'update' },
+      );
+    };
+    await Promise.all([refusedFor(80), refusedFor(10)]);
+    expect(Math.min(...again)).toBeGreaterThanOrEqual(75);
+  });
+
+  it('a retryAfterMs that throws rejects the call and leaves the lane free', async () => {
+    const scheduler = new LaneScheduler({
+      ...FREE,
+      maxInFlight: 1,
+      retryAfterMs: () => {
+        throw new Error('classifier');
+      },
+    });
+    await expect(scheduler.run(() => Promise.reject(new Error('call')), { lane: 'a' })).rejects.toThrow('classifier');
+    await expect(scheduler.run(async () => 'next', { lane: 'a' })).resolves.toBe('next');
+  });
+
   it("runs each call in its caller's async context", async () => {
     const scheduler = new LaneScheduler({ ...FREE, maxInFlight: 1 });
     const context = new AsyncLocalStorage<string>();

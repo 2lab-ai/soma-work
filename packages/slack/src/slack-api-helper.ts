@@ -409,7 +409,10 @@ export class SlackApiHelper {
     setBounded(this.threadOf, `${channel}:${ts}`, threadTs, KNOWN_THREADS_LIMIT);
   }
 
-  /** The lane of a message: its thread's. A message whose thread is not known is taken for a thread's first message. */
+  /**
+   * The lane of a message: its thread's. A message this process did not see posted (from before a restart) is taken for
+   * a thread's first one: its edits keep their order among themselves, not against the thread's new messages.
+   */
   private laneOfMessage(channel: string, ts: string): string {
     return `${channel}:${this.threadOf.get(`${channel}:${ts}`) ?? ts}`;
   }
@@ -420,9 +423,12 @@ export class SlackApiHelper {
     const known = this.lookups.get(key);
     if (known && Date.now() - known.at < LOOKUP_TTL_MS) return known.value;
     const value = this.enqueue(method, execute);
+    const entry = { at: Date.now(), value };
     this.lookups.delete(key);
-    setBounded(this.lookups, key, { at: Date.now(), value }, LOOKUP_LIMIT);
-    value.catch(() => this.lookups.delete(key));
+    setBounded(this.lookups, key, entry, LOOKUP_LIMIT);
+    value.catch(() => {
+      if (this.lookups.get(key) === entry) this.lookups.delete(key);
+    });
     return value;
   }
 

@@ -6,7 +6,7 @@
  * - `latest`: a call that makes an older one with the same key pointless (an edit of the same message). While the older
  *   one still waits, the newer one takes its place in the queue and both callers get the newer one's answer.
  * - `priority`: goes ahead of the ordinary calls, but not without end — while ordinary calls wait, every fourth slot is
- *   theirs.
+ *   theirs. It never overtakes an older call of its own lane: it takes that one along to the front.
  * - `group`: what the service limits together (a method). A call the service refused as too many waits and is tried
  *   again; only its group waits with it.
  *
@@ -65,7 +65,8 @@ export class LaneScheduler {
   private queue: Waiting[] = [];
   private inFlight = 0;
   private readonly busyLanes = new Set<string>();
-  private readonly pausedGroups = new Set<string>();
+  /** Group → when its calls may go on. */
+  private readonly pausedGroups = new Map<string, number>();
   private tokens: number;
   private refilledAt = Date.now();
   private lastStart = 0;
@@ -116,11 +117,22 @@ export class LaneScheduler {
     return index === -1 ? this.queue.length : index;
   }
 
-  /** `retry`: a call that already had its turn goes to the front of its own part of the queue. */
-  private insert(waiting: Waiting, retry = false): void {
-    const boundary = this.firstOrdinary();
-    const at = waiting.priority ? (retry ? 0 : boundary) : retry ? boundary : this.queue.length;
-    this.queue.splice(at, 0, waiting);
+  private insert(waiting: Waiting): void {
+    if (!waiting.priority) {
+      this.queue.push(waiting);
+      return;
+    }
+    const older = this.queue.filter((w) => !w.priority && w.lane !== undefined && w.lane === waiting.lane);
+    for (const call of older) call.priority = true;
+    this.queue = this.queue.filter((w) => !older.includes(w));
+    this.queue.splice(this.firstOrdinary(), 0, ...older, waiting);
+  }
+
+  /** A call that already had its turn goes to the front: of the priority calls when one of its lane waits there. */
+  private insertAgain(waiting: Waiting): void {
+    const { lane } = waiting;
+    if (lane !== undefined && this.queue.some((w) => w.priority && w.lane === lane)) waiting.priority = true;
+    this.queue.splice(waiting.priority ? 0 : this.firstOrdinary(), 0, waiting);
   }
 
   private dropOldest(): void {
@@ -181,7 +193,7 @@ export class LaneScheduler {
   }
 
   private async start(waiting: Waiting): Promise<void> {
-    const { lane, group } = waiting;
+    const { lane } = waiting;
     this.tokens--;
     this.lastStart = Date.now();
     this.inFlight++;
@@ -190,13 +202,7 @@ export class LaneScheduler {
       const value = await waiting.execute();
       for (const caller of waiting.settle) caller.resolve(value);
     } catch (error) {
-      const waitMs = this.options.retryAfterMs?.(error);
-      if (waitMs === undefined) {
-        for (const caller of waiting.settle) caller.reject(error);
-      } else {
-        this.insert(waiting, true);
-        this.pause(group, waitMs);
-      }
+      this.failed(waiting, error);
     }
     this.inFlight--;
     if (lane !== undefined) this.busyLanes.delete(lane);
@@ -206,12 +212,32 @@ export class LaneScheduler {
     }
   }
 
+  private failed(waiting: Waiting, error: unknown): void {
+    let reason = error;
+    let waitMs: number | undefined;
+    try {
+      waitMs = this.options.retryAfterMs?.(error);
+    } catch (thrown) {
+      reason = thrown;
+    }
+    if (waitMs === undefined) {
+      for (const caller of waiting.settle) caller.reject(reason);
+      return;
+    }
+    this.insertAgain(waiting);
+    this.pause(waiting.group, waitMs);
+  }
+
   /** A call without a group pauses the calls without one. */
   private pause(group: string | undefined, waitMs: number): void {
     const key = group ?? '';
-    this.pausedGroups.add(key);
+    const until = Date.now() + waitMs;
     this.options.onEvent?.({ type: 'rate-limited', group: key, waitMs });
+    if (until < (this.pausedGroups.get(key) ?? 0)) return;
+    this.pausedGroups.set(key, until);
     setTimeout(() => {
+      // A later refusal asked for a longer wait: its own timer ends the pause.
+      if (this.pausedGroups.get(key) !== until) return;
       this.pausedGroups.delete(key);
       this.pump();
     }, waitMs);
