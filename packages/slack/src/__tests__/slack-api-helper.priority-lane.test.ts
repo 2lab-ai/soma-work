@@ -5,16 +5,17 @@ import { SlackApiHelper } from '../slack-api-helper';
  * The queue-control reactions are a CONTROL, and a control that arrives after
  * the thing it controls is gone is not a control.
  *
- * Every Slack call in this helper shares ONE FIFO token-bucket queue, so during
- * a live turn a `reactions.add` used to wait behind 5–8 streaming `chat.update`
- * calls (measured 2026-09-21: `Rate limit: waiting for token
+ * Every Slack call in this helper shares one token bucket. While the bucket was
+ * empty a `reactions.add` used to wait behind 5–8 streaming `chat.update` calls (measured 2026-09-21: `Rate limit: waiting for token
  * {"waitTime":334,"queueLength":7}`). By the time `ui_cancel` appeared on the
  * message the model had already consumed the item, and the user's click could
  * only be refused.
  *
  * The priority lane is the fix: a control reaction still spends a token and
  * still respects `minInterval` (Slack's limits are real), but it is inserted at
- * the FRONT of the queue instead of behind whatever the stream is doing.
+ * the FRONT of the queue instead of behind whatever the stream is doing. The
+ * helpers here run one call at a time (`maxInFlight: 1`) so that a call behind
+ * another one is provably queued.
  */
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {
@@ -56,7 +57,7 @@ describe('SlackApiHelper — the priority lane', () => {
         },
       },
     };
-    const helper = new SlackApiHelper(app as any, { minInterval: 0 });
+    const helper = new SlackApiHelper(app as any, { minInterval: 0, maxInFlight: 1 });
     return { order, blocker, helper };
   }
 
@@ -187,7 +188,7 @@ describe('SlackApiHelper — the priority lane', () => {
     };
     // A fast refill: the retry path empties the bucket on purpose, and this test
     // is about ORDER, not about how long a token takes.
-    const helper = new SlackApiHelper(app as any, { minInterval: 0, refillRate: 1000 });
+    const helper = new SlackApiHelper(app as any, { minInterval: 0, refillRate: 1000, maxInFlight: 1 });
 
     // Runs first and is still in flight when it is rate-limited.
     const ordinary = helper.postMessage('C1', 'update');
@@ -232,7 +233,7 @@ describe('SlackApiHelper — the priority lane', () => {
         },
       },
     };
-    const helper = new SlackApiHelper(app as any, { minInterval: 0, maxQueueSize: 2 });
+    const helper = new SlackApiHelper(app as any, { minInterval: 0, maxQueueSize: 2, maxInFlight: 1 });
 
     const inFlight = helper.postMessage('C1', 'blocker');
     const control = helper.addReactionResult('C1', '111.222', 'ui_cancel', { priority: true });
