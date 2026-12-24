@@ -32,7 +32,13 @@ function holdLockElsewhere(lockDir: string, ms: number): Promise<Worker> {
     fs.writeFileSync(workerData.lockDir + '/owner-W.json', JSON.stringify({ pid: process.pid, token: 'W', at: Date.now() }));
     parentPort.postMessage('locked');
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, workerData.ms);
-    fs.rmSync(workerData.lockDir, { recursive: true, force: true });
+    // As release() does: once the owner file is gone the next owner may already be in, and the directory is theirs.
+    fs.rmSync(workerData.lockDir + '/owner-W.json');
+    try {
+      fs.rmdirSync(workerData.lockDir);
+    } catch (err) {
+      if (err.code !== 'ENOTEMPTY' && err.code !== 'ENOENT') throw err;
+    }
     parentPort.postMessage('released');
   `;
   return new Promise((resolve) => {
