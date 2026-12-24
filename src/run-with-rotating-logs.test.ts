@@ -281,6 +281,12 @@ describe('composeProfileEnv', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
+  it('takes the llmux address for people, which .env.example names', () => {
+    writeEnv('ANTHROPIC_BASE_URL=http://localhost:3456\nLLMUX_ADVERTISED_BASE_URL=http://10.0.0.5:3456\n');
+    fs.chmodSync(envFile, 0o600);
+    expect(compose().LLMUX_ADVERTISED_BASE_URL).toBe('http://10.0.0.5:3456');
+  });
+
   // The `.env` in `beforeEach` is one an older `somawork setup` wrote: its AUTH_MODE line is accepted.
   it('composes .env then secrets.env and reasserts fixed profile wiring', () => {
     const env = compose();

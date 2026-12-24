@@ -51,6 +51,7 @@ import { deliverImageCard, slackImageUploader } from '../slack-file-image';
 import { renderAuthCard } from '../z/topics/auth-topic';
 import { postAuthAccountReport } from './account-report';
 import {
+  ACCOUNTS_IN_LLMUX_LINE,
   type AuthCardViewerMode,
   buildLlmuxAddAccountModal,
   buildLlmuxRemoveAccountModal,
@@ -236,6 +237,15 @@ function viewValue(body: unknown, blockId: string): string | undefined {
 }
 
 export function registerAuthActions(app: App): void {
+  // ── Cards of older builds ───────────────────────────────────────
+  // They stay in Slack with buttons for the bot's own logins: answered in one line, not with Slack's warning sign.
+  app.action(/^(cct_|auth_mode_switch_)/, async ({ ack, respond }) => {
+    await ack();
+    await respond({ text: ACCOUNTS_IN_LLMUX_LINE, response_type: 'ephemeral', replace_original: false }).catch(
+      (err: unknown) => logger.warn('Could not answer a button of an old card', { error: (err as Error).message }),
+    );
+  });
+
   // ── Manual llmux account switch ─────────────────────────────────
   app.action(AUTH_ACTION_IDS.switch, async ({ ack, body, client, respond }) => {
     await ack();

@@ -9,7 +9,8 @@
  */
 
 import net from 'node:net';
-import { isLoopbackHost } from '@soma/llmux/loopback';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { isLoopbackHost, plainAddress } from '@soma/llmux/loopback';
 import { Logger } from '../logger';
 import { getLlmuxSettings } from './auth-runtime';
 import { inheritedAgentEnv } from './query-env-builder';
@@ -27,6 +28,7 @@ const NO_WAIT_AFTER_FAILURE_MS = 60_000;
 export class LlmuxUnavailableError extends Error {
   readonly code = 'LLMUX_UNAVAILABLE';
   constructor(
+    /** Without a login or a query that stands in it: people read this. */
     readonly baseUrl: string,
     reason: string,
   ) {
@@ -95,6 +97,8 @@ export async function assertLlmuxAnswers(opts?: {
   graceMs?: number;
   retryMs?: number;
   connectTimeoutMs?: number;
+  /** Ends the wait: throws its reason. */
+  signal?: AbortSignal;
 }): Promise<void> {
   const startedAt = Date.now();
   let graceMs = opts?.graceMs ?? RESTART_GRACE_MS;
@@ -110,10 +114,13 @@ export async function assertLlmuxAnswers(opts?: {
     if (_lastFailure?.baseUrl === baseUrl && now - _lastFailure.atMs < NO_WAIT_AFTER_FAILURE_MS) graceMs = 0;
     if (now - startedAt >= graceMs) {
       _lastFailure = { baseUrl, atMs: now };
-      logger.error('llmux does not answer; the model call was not made', { baseUrl, reason });
-      throw new LlmuxUnavailableError(baseUrl, reason);
+      const address = plainAddress(baseUrl);
+      logger.error('llmux does not answer; the model call was not made', { baseUrl: address, reason });
+      throw new LlmuxUnavailableError(address, reason);
     }
-    await new Promise<void>((resolve) => setTimeout(resolve, opts?.retryMs ?? RETRY_MS));
+    await sleep(opts?.retryMs ?? RETRY_MS, undefined, { signal: opts?.signal }).catch(() =>
+      opts?.signal?.throwIfAborted(),
+    );
   }
 }
 

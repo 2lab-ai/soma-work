@@ -66,6 +66,15 @@ describe('bootLlmux', () => {
     expect(loggerWarn).not.toHaveBeenCalled();
   });
 
+  it('says once that the logins of the old build still lie there, and leaves the file alone', async () => {
+    const old = path.join(dir, 'cct-store.json');
+    fs.writeFileSync(old, '{"slots":[]}');
+    await bootLlmux({ dataDir: dir });
+    const lines = loggerWarn.mock.calls.map(([line]) => String(line));
+    expect(lines.filter((line) => line.includes('cct-store.json'))).toHaveLength(1);
+    expect(fs.readFileSync(old, 'utf-8')).toBe('{"slots":[]}');
+  });
+
   it('a step that fails on an llmux that answers does not stop the boot', async () => {
     rotateMock.mockRejectedValueOnce(new Error('boom'));
     await expect(bootLlmux({ dataDir: dir })).resolves.toEqual({ answers: true });

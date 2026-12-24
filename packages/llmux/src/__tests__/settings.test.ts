@@ -208,6 +208,16 @@ describe('the live llmux settings', () => {
     expect(settings.settings().baseUrl).toBe('http://localhost:3456');
   });
 
+  it('writes the mode an older build looks for, and keeps one that is there', () => {
+    settings.update({ baseUrl: 'http://localhost:4000' });
+    expect(JSON.parse(fs.readFileSync(storePath, 'utf-8')).mode).toBe('llmux');
+    fs.writeFileSync(storePath, JSON.stringify({ mode: 'ccp', llmux: {} }));
+    fs.rmSync(`${storePath}.bak`, { force: true });
+    useSettingsFile(storePath);
+    settings.update({ baseUrl: 'http://localhost:4001' });
+    expect(JSON.parse(fs.readFileSync(storePath, 'utf-8')).mode).toBe('ccp');
+  });
+
   it('logs the address without the login in it', () => {
     const info = vi.spyOn(log, 'info');
     settings.update({ baseUrl: 'https://bot:pass@llmux.example.com:8443/?token=t' });

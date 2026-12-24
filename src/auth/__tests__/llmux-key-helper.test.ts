@@ -12,6 +12,7 @@ vi.mock('node:fs', async (importOriginal) => {
   return { ...real, readdirSync: vi.fn(real.readdirSync) };
 });
 
+import { resetAuthRuntimeForTests, setLlmuxSettings } from '../auth-runtime';
 import { moveLlmuxKeyToHelper, setLlmuxKeyHelperDirForTests } from '../llmux-key-helper';
 
 /**
@@ -157,6 +158,18 @@ describe('moveLlmuxKeyToHelper', () => {
     expect(moveLlmuxKeyToHelper(options)).toBe(true);
     const helper = (options.settings as { apiKeyHelper: string }).apiKeyHelper;
     expect(execFileSync('/bin/sh', ['-c', helper], { encoding: 'utf8' })).toBe('lmk-quoted');
+  });
+
+  it('the bot’s own key never stays: a turn that cannot hide it does not start', () => {
+    fs.writeFileSync(dir, 'a file where the folder belongs');
+    resetAuthRuntimeForTests(path.join(path.dirname(dir), 'auth-runtime.json'));
+    try {
+      setLlmuxSettings({ baseUrl: 'https://llmux.example.com', apiKey: 'lmk-admin-of-the-bot' });
+      expect(() => moveLlmuxKeyToHelper(optionsWith({ ANTHROPIC_API_KEY: 'lmk-admin-of-the-bot' }))).toThrow(/llmux/);
+      expect(moveLlmuxKeyToHelper(optionsWith({ ANTHROPIC_API_KEY: 'lmk-of-a-person' }))).toBe(false);
+    } finally {
+      resetAuthRuntimeForTests();
+    }
   });
 
   it('when the file cannot be written the key stays in the env (the turn still runs) and it says so', () => {

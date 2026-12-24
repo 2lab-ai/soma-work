@@ -69,7 +69,6 @@ export const DEFAULT_HELP_CATEGORIES: HelpCategory[] = [
       { id: 'close', label: 'close' },
       { id: 'renew', label: 'renew' },
       { id: 'context', label: 'context' },
-      { id: 'restore', label: 'restore' },
       { id: 'link', label: 'link' },
       { id: 'compact', label: 'compact' },
       { id: 'goal', label: 'goal' },

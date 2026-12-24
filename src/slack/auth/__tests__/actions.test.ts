@@ -45,6 +45,7 @@ import { setLlmuxSettings } from '../../../auth/auth-runtime';
 import { addLlmuxAccount, isLlmuxUp, removeLlmuxAccount, switchLlmuxAccount } from '../../../auth/llmux-client';
 import { renderAuthCard } from '../../z/topics/auth-topic';
 import { registerAuthActions } from '../actions';
+import { ACCOUNTS_IN_LLMUX_LINE } from '../builder';
 import { AUTH_ACTION_IDS, AUTH_BLOCK_IDS, AUTH_VIEW_IDS } from '../views';
 
 type Handler = (ctx: Record<string, unknown>) => Promise<void>;
@@ -225,6 +226,24 @@ afterEach(() => {
   if (PREV_ADMIN_USERS === undefined) delete process.env.ADMIN_USERS;
   else process.env.ADMIN_USERS = PREV_ADMIN_USERS;
   resetAdminUsersCache();
+});
+
+describe('a card an older build left in Slack', () => {
+  it.each([
+    'cct_open_add',
+    'cct_next',
+    'auth_mode_switch_ccp',
+  ])('%s is answered in one line, to whoever clicked', async (id) => {
+    const { app, click } = makeApp();
+    registerAuthActions(app);
+    const ctx = makeCtx('U_PLAIN', 'x');
+    await click(id, ctx);
+    expect(ctx.ack).toHaveBeenCalledTimes(1);
+    expect(ctx.respond).toHaveBeenCalledWith(
+      expect.objectContaining({ text: ACCOUNTS_IN_LLMUX_LINE, response_type: 'ephemeral', replace_original: false }),
+    );
+    expect(renderAuthCard).not.toHaveBeenCalled();
+  });
 });
 
 describe('auth_view_mode (viewer toggle) — authorization recheck', () => {

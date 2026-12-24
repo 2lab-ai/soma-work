@@ -157,7 +157,8 @@ export function createLlmuxSettings({ file, defaults, logger }: LlmuxSettingsSto
       );
     }
     try {
-      saveStored(storePath(), { ...stored, llmux: settings }, logger);
+      // `mode` is for an older build this file may meet after a rollback: without one it would look for logins of its own.
+      saveStored(storePath(), { mode: 'llmux', ...stored, llmux: settings }, logger);
     } catch (err) {
       logger.error(`llmux settings not saved: ${(err as Error).message}`);
       // The error's own message carries the path on the host; its code says as much.

@@ -1229,7 +1229,7 @@ export class ClaudeHandler implements TurnSteeringPort {
     effort?: EffortLevel,
     opts?: DispatchOneShotOptions,
   ): Promise<string> {
-    await assertLlmuxAnswers();
+    await assertLlmuxAnswers({ signal: abortController?.signal });
     // The user this dispatch is made for gets it metered under their own llmux
     // key — resolved once here, so every retry below reuses it. No user (or no
     // key: issuance unavailable) → null → the shared key.
@@ -1772,7 +1772,7 @@ export class ClaudeHandler implements TurnSteeringPort {
     try {
       // llmux down: the turn ends here with one message that names the endpoint,
       // not after minutes of the CLI's own connection retries.
-      await assertLlmuxAnswers();
+      await assertLlmuxAnswers({ signal: abortController?.signal });
 
       // Build query options. The per-call env map (from `buildQueryEnv`) carries
       // the llmux endpoint and key via `options.env`, never `process.env`.

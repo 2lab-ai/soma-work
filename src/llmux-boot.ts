@@ -4,6 +4,9 @@
  * (`assertLlmuxAnswers`).
  */
 
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { plainAddress } from '@soma/llmux/loopback';
 import { getLlmuxSettings } from './auth/auth-runtime';
 import { assertLlmuxAnswers } from './auth/llmux-reachable';
 import { rotateLlmuxTenantKeysOnce } from './deploy/rotate-llmux-tenant-keys-once';
@@ -52,10 +55,15 @@ export async function bootLlmux(params: { dataDir: string }): Promise<{ answers:
   } catch (error) {
     answers = false;
     logger.warn(
-      `llmux does not answer at ${getLlmuxSettings().baseUrl} — the bot starts, but every turn fails until it does: ${(error as Error).message}`,
+      `llmux does not answer at ${plainAddress(getLlmuxSettings().baseUrl)} — the bot starts, but every turn fails until it does: ${(error as Error).message}`,
     );
   }
   if (answers) await rotateTenantKeysOnce(params.dataDir);
+  if (fs.existsSync(path.join(params.dataDir, 'cct-store.json'))) {
+    logger.warn(
+      'cct-store.json in the data directory is no longer read. It may still hold Claude logins of an older build: revoke them and delete the file when you do not need to go back',
+    );
+  }
   // With llmux down too: it wires the fetcher that fills the catalog once llmux is back, and reads the last snapshot.
   await bootModelCatalog();
   return { answers };

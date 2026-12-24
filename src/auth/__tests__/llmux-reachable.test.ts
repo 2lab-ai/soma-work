@@ -46,6 +46,24 @@ describe('assertLlmuxAnswers', () => {
     await expect(assertLlmuxAnswers({ graceMs: 0 })).resolves.toBeUndefined();
   });
 
+  it('names the address without a login that stands in it', async () => {
+    const port = await closedPort();
+    setLlmuxSettings({ baseUrl: `http://bot:pass@127.0.0.1:${port}/?token=t` });
+    const error = await assertLlmuxAnswers({ graceMs: 0 }).catch((err) => err);
+    expect(error.message).toContain(`http://127.0.0.1:${port}`);
+    expect(`${error.message} ${error.baseUrl}`).not.toMatch(/pass|token/);
+  });
+
+  it('a stop during the wait ends it at once', async () => {
+    setLlmuxSettings({ baseUrl: `http://127.0.0.1:${await closedPort()}` });
+    const stop = new AbortController();
+    const startedAt = Date.now();
+    const waiting = assertLlmuxAnswers({ graceMs: 30_000, retryMs: 20_000, signal: stop.signal });
+    setTimeout(() => stop.abort(new Error('stopped')), 50);
+    await expect(waiting).rejects.toThrow('stopped');
+    expect(Date.now() - startedAt).toBeLessThan(15_000);
+  });
+
   it('refuses with the endpoint, the reason and both remedies when nothing listens there', async () => {
     const baseUrl = `http://127.0.0.1:${await closedPort()}`;
     setLlmuxSettings({ baseUrl });
