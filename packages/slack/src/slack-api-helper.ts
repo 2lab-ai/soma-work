@@ -1,5 +1,5 @@
-import { AsyncResource } from 'node:async_hooks';
 import type { App } from '@slack/bolt';
+import { type LaneCallOptions, LaneScheduler, type LaneSchedulerOptions } from '@soma/common/lane-scheduler';
 import { Logger } from '@soma/common/logger';
 
 export interface SlackAuthContext {
@@ -40,49 +40,29 @@ export interface ThreadPostEvent {
 
 export type ThreadPostListener = (event: ThreadPostEvent) => void;
 
-/**
- * Rate limiting 설정
- */
-interface RateLimitConfig {
-  bucketSize: number; // 최대 버스트 크기
-  refillRate: number; // 초당 리필 토큰 수
-  minInterval: number; // 최소 요청 간격 (ms)
-  maxQueueSize: number; // 최대 큐 크기 (초과 시 oldest drop)
-}
-
-/**
- * How one call rides the rate-limit queue. Only the queue POSITION is
- * negotiable — see {@link SlackApiHelper.enqueue}.
- */
+/** How one call rides the rate-limit queue. Only the queue POSITION is negotiable. */
 export interface EnqueueOptions {
   /**
-   * Put this call at the front of the queue. For calls a human is waiting on
-   * RIGHT NOW (the queue-control reactions), not for anything a background
-   * loop emits.
+   * Put this call ahead of the ordinary ones. For calls a human is waiting on RIGHT NOW (the queue-control reactions, a
+   * modal), not for anything a background loop emits. Slack's limits still apply.
    */
   priority?: boolean;
 }
 
-/** One waiting call. The queue is a priority PREFIX followed by the ordinary segment. */
-interface QueuedCall {
-  execute: () => Promise<any>;
-  resolve: (value: any) => void;
-  reject: (error: any) => void;
-  /** {@link EnqueueOptions.priority} — carried so the queue can see its own lanes. */
-  priority: boolean;
-}
+/** How long a user's or a channel's looked-up record is used before it is asked for again. */
+const LOOKUP_TTL_MS = 5 * 60 * 1000;
+const LOOKUP_LIMIT = 1000;
+/** Messages whose thread is remembered. */
+const KNOWN_THREADS_LIMIT = 5000;
 
-/**
- * How many priority calls may be served in a row while ordinary ones wait.
- *
- * Strict priority has no progress guarantee, and this lane is fed by something
- * that never goes quiet on a busy session: every queue paint is 1–3 reaction
- * calls. Without a bound, a session that keeps parking messages would hold the
- * streaming `chat.update`s behind it indefinitely. After this many the next
- * slot belongs to the ordinary queue — the control still arrives inside one
- * extra call, which is nothing like the seconds the shared FIFO cost it.
- */
-const PRIORITY_BURST_LIMIT = 3;
+class TryAgainWithoutBlocks extends Error {}
+
+function setBounded<V>(map: Map<string, V>, key: string, value: V, limit: number): void {
+  map.set(key, value);
+  if (map.size <= limit) return;
+  const oldest = map.keys().next().value;
+  if (oldest !== undefined) map.delete(oldest);
+}
 
 interface UpdateMessageOptions {
   unfurlLinks?: boolean;
@@ -298,11 +278,12 @@ export function resolveRenderedMessageText(payload: RenderedMessagePayload, apiM
   );
 }
 
-const DEFAULT_RATE_LIMIT: RateLimitConfig = {
+const RATE_LIMIT: Partial<LaneSchedulerOptions> = {
   bucketSize: 10, // 최대 10개 버스트
   refillRate: 3, // 초당 3개 리필
-  minInterval: 100, // 최소 100ms 간격
+  minInterval: 20, // 최소 20ms 간격
   maxQueueSize: 200, // 최대 큐 크기 (초과 시 oldest drop)
+  maxInFlight: 10, // 동시에 나가 있는 요청 수
 };
 
 /**
@@ -315,19 +296,15 @@ export class SlackApiHelper {
   private botUserId: string | null = null;
   private authContext: SlackAuthContext | null = null;
 
-  // Rate limiting state
-  private tokens: number;
-  private lastRefill: number;
-  private lastRequest: number = 0;
-  private queue: QueuedCall[] = [];
   /**
-   * Priority calls served back-to-back while ordinary ones were waiting. Reset
-   * the moment an ordinary call is served, or whenever none is waiting — it
-   * measures STARVATION, not traffic. See {@link PRIORITY_BURST_LIMIT}.
+   * Every call goes through here. Calls that change one thread's messages run one after another in the order they were
+   * asked for; everything else overlaps. It used to be one call at a time for the whole bot, each waiting for the
+   * round trip of the one before it.
    */
-  private priorityBurst = 0;
-  private processing = false;
-  private rateLimit: RateLimitConfig;
+  private readonly scheduler: LaneScheduler;
+  /** `channel:ts` → the thread that message is in: an edit names only the message. */
+  private readonly threadOf = new Map<string, string>();
+  private readonly lookups = new Map<string, { at: number; value: Promise<any> }>();
 
   /**
    * The HOST's single thread-post hook. Set by whoever composes the app; kept
@@ -339,11 +316,28 @@ export class SlackApiHelper {
 
   constructor(
     private app: App,
-    rateLimit?: Partial<RateLimitConfig>,
+    rateLimit?: Partial<LaneSchedulerOptions>,
   ) {
-    this.rateLimit = { ...DEFAULT_RATE_LIMIT, ...rateLimit };
-    this.tokens = this.rateLimit.bucketSize;
-    this.lastRefill = Date.now();
+    this.scheduler = new LaneScheduler({
+      ...RATE_LIMIT,
+      ...rateLimit,
+      retryAfterMs: (error) => {
+        const data = (error as { data?: { error?: string; headers?: Record<string, string> } } | undefined)?.data;
+        if (error instanceof TryAgainWithoutBlocks) return 0;
+        if (data?.error !== 'ratelimited') return undefined;
+        const seconds = Number.parseInt(data.headers?.['retry-after'] ?? '', 10);
+        return Math.max(1, (seconds >= 0 ? seconds : 5) * 1000);
+      },
+      // `data.error` is the evidence shape every caller already reads for "nothing was created" (see
+      // `DEFINITIVE_POST_REJECTIONS` in thread-surface.ts): a dropped call provably never ran.
+      overflowError: () =>
+        Object.assign(new Error('Queue overflow: dropped oldest request'), { data: { error: 'queue_overflow' } }),
+      onEvent: (event) => {
+        if (event.type === 'waiting-for-token') this.logger.debug('Rate limit: waiting for token', event);
+        else if (event.type === 'rate-limited') this.logger.warn('Slack rate limited, waiting', event);
+        else this.logger.warn('Queue overflow: dropped oldest request', event);
+      },
+    });
   }
 
   /**
@@ -380,6 +374,7 @@ export class SlackApiHelper {
     if (!event.threadTs || !event.ts) {
       return;
     }
+    this.rememberThread(event.channel, event.ts, event.threadTs);
     for (const listener of [this.onThreadPost, ...this.threadPostListeners]) {
       if (!listener) {
         continue;
@@ -392,161 +387,41 @@ export class SlackApiHelper {
     }
   }
 
-  /**
-   * Rate limit 큐에 API 호출 추가
-   *
-   * `priority` is the INTERACTIVE lane (2026-09-21). Everything this helper
-   * sends shares one FIFO queue, so a queue-control reaction used to wait
-   * behind the streaming `chat.update` calls of the turn it is trying to
-   * control — measured at 5–8 deep, seconds of delay, by which time the model
-   * had consumed the item and the user's Cancel could only be refused. A
-   * priority item is inserted at the FRONT instead (FIFO among priority items,
-   * so a control SET still paints in the order it was asked for). It is a
-   * queue-position change only: the token bucket and `minInterval` still apply,
-   * because Slack's limits are not ours to skip — and the lane is bounded
-   * ({@link PRIORITY_BURST_LIMIT}), so ordinary calls keep making progress.
-   */
-  private async enqueue<T>(execute: () => Promise<T>, options?: EnqueueOptions): Promise<T> {
-    const priority = options?.priority === true;
-    return new Promise<T>((resolve, reject) => {
-      // Drop oldest if queue exceeds maxQueueSize
-      if (this.queue.length >= this.rateLimit.maxQueueSize) {
-        // The oldest ORDINARY waiter. Dropping the literal oldest would evict
-        // the priority lane first — it sits at the front — which is the exact
-        // inversion this lane exists to prevent. An all-priority queue falls
-        // back to the front, so the drop always makes room.
-        const boundary = this.priorityPrefixLength();
-        const victim = boundary < this.queue.length ? boundary : 0;
-        const dropped = this.queue.splice(victim, 1)[0]!;
-        // `data.error` is the evidence shape every caller already reads for
-        // "nothing was created" (see `DEFINITIVE_POST_REJECTIONS` in
-        // thread-surface.ts). A dropped item provably never ran `execute()`, so
-        // it deserves that shape — a bare Error is indistinguishable from a
-        // socket reset, which callers must treat as "the message may exist".
-        dropped.reject(
-          Object.assign(new Error('Queue overflow: dropped oldest request'), { data: { error: 'queue_overflow' } }),
-        );
-        this.logger.warn('Queue overflow: dropped oldest request', {
-          queueLength: this.queue.length,
-          maxQueueSize: this.rateLimit.maxQueueSize,
-        });
-      }
+  /** `method` is Slack's name for the call: Slack limits each method by itself. */
+  private enqueue<T>(method: string, execute: () => Promise<T>, call: Omit<LaneCallOptions, 'group'> = {}): Promise<T> {
+    return this.scheduler.run(execute, { ...call, group: method });
+  }
 
-      // A queued call runs in its CALLER's async context, not the drain loop's. The loop is started by whichever call
-      // found the queue idle and every call behind it would otherwise inherit that call's context — the display
-      // language among it (#774): an English user's thread header went out in Korean when a Korean turn had started
-      // the drain, and the other way round.
-      this.insert({ execute: AsyncResource.bind(execute), resolve, reject, priority });
-      this.processQueue();
+  /** Waits until every call asked for so far is answered, at most `timeoutMs`. */
+  idle(timeoutMs: number): Promise<boolean> {
+    return this.scheduler.idle(timeoutMs);
+  }
+
+  private rememberThread(channel: string, ts: string, threadTs: string): void {
+    setBounded(this.threadOf, `${channel}:${ts}`, threadTs, KNOWN_THREADS_LIMIT);
+  }
+
+  /**
+   * The lane of a message: its thread's. A message this process did not see posted (from before a restart) is taken for
+   * a thread's first one: its edits keep their order among themselves, not against the thread's new messages.
+   */
+  private laneOfMessage(channel: string, ts: string): string {
+    return `${channel}:${this.threadOf.get(`${channel}:${ts}`) ?? ts}`;
+  }
+
+  /** A record asked for once per {@link LOOKUP_TTL_MS}; a failed lookup is not kept. */
+  private lookup<T>(method: string, id: string, execute: () => Promise<T>): Promise<T> {
+    const key = `${method}:${id}`;
+    const known = this.lookups.get(key);
+    if (known && Date.now() - known.at < LOOKUP_TTL_MS) return known.value;
+    const value = this.enqueue(method, execute);
+    const entry = { at: Date.now(), value };
+    this.lookups.delete(key);
+    setBounded(this.lookups, key, entry, LOOKUP_LIMIT);
+    value.catch(() => {
+      if (this.lookups.get(key) === entry) this.lookups.delete(key);
     });
-  }
-
-  /** Where the priority prefix ends — also the index of the first ordinary call. */
-  private priorityPrefixLength(): number {
-    const firstOrdinary = this.queue.findIndex((queued) => !queued.priority);
-    return firstOrdinary === -1 ? this.queue.length : firstOrdinary;
-  }
-
-  /**
-   * Put a call in its LANE. The queue invariant lives here and only here: every
-   * priority call sits before every ordinary one, and within each lane the
-   * order is the order they arrived.
-   *
-   * `front` is for a call that is re-entering after a `ratelimited` retry — it
-   * has already waited its turn, so it goes to the head of its own lane rather
-   * than the head of the queue. A plain `unshift` broke the invariant both
-   * ways: an ordinary retry overtook every waiting control, and it left the
-   * prefix out of order for the next insert to read.
-   */
-  private insert(item: QueuedCall, options?: { front?: boolean }): void {
-    const boundary = this.priorityPrefixLength();
-    if (item.priority) {
-      this.queue.splice(options?.front ? 0 : boundary, 0, item);
-      return;
-    }
-    this.queue.splice(options?.front ? boundary : this.queue.length, 0, item);
-  }
-
-  /**
-   * 큐 처리
-   */
-  private async processQueue(): Promise<void> {
-    if (this.processing || this.queue.length === 0) {
-      return;
-    }
-
-    this.processing = true;
-
-    while (this.queue.length > 0) {
-      // 토큰 리필
-      this.refillTokens();
-
-      // 토큰이 없으면 대기
-      if (this.tokens < 1) {
-        const waitTime = Math.ceil(1000 / this.rateLimit.refillRate);
-        this.logger.debug('Rate limit: waiting for token', {
-          waitTime,
-          queueLength: this.queue.length,
-        });
-        await this.sleep(waitTime);
-        continue;
-      }
-
-      // 최소 간격 보장
-      const elapsed = Date.now() - this.lastRequest;
-      if (elapsed < this.rateLimit.minInterval) {
-        await this.sleep(this.rateLimit.minInterval - elapsed);
-      }
-
-      // 요청 실행 — the priority prefix first, UNLESS it has had its burst and
-      // ordinary work is waiting (see PRIORITY_BURST_LIMIT).
-      const boundary = this.priorityPrefixLength();
-      const ordinaryWaiting = boundary < this.queue.length;
-      const servePriority = boundary > 0 && (!ordinaryWaiting || this.priorityBurst < PRIORITY_BURST_LIMIT);
-      const item = this.queue.splice(servePriority ? 0 : boundary, 1)[0]!;
-      // The counter measures an ordinary call being HELD UP: it advances only
-      // while one is waiting, and an ordinary call getting served clears it.
-      this.priorityBurst = ordinaryWaiting && item.priority ? this.priorityBurst + 1 : 0;
-      this.tokens--;
-      this.lastRequest = Date.now();
-
-      try {
-        const result = await item.execute();
-        item.resolve(result);
-      } catch (error: any) {
-        // Rate limit 에러 처리
-        if (error?.data?.error === 'ratelimited') {
-          const retryAfter = parseInt(error?.data?.headers?.['retry-after'] || '5', 10);
-          this.logger.warn('Slack rate limited, waiting', { retryAfter });
-          this.tokens = 0; // 토큰 비우기
-          await this.sleep(retryAfter * 1000);
-          // 다시 큐에 넣기 — at the head of its OWN lane, not of the queue.
-          this.insert(item, { front: true });
-        } else {
-          item.reject(error);
-        }
-      }
-    }
-
-    this.processing = false;
-  }
-
-  /**
-   * 토큰 리필
-   */
-  private refillTokens(): void {
-    const now = Date.now();
-    const elapsed = (now - this.lastRefill) / 1000;
-    const refill = elapsed * this.rateLimit.refillRate;
-
-    if (refill >= 1) {
-      this.tokens = Math.min(this.rateLimit.bucketSize, this.tokens + Math.floor(refill));
-      this.lastRefill = now;
-    }
-  }
-
-  private sleep(ms: number): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, ms));
+    return value;
   }
 
   /**
@@ -554,7 +429,7 @@ export class SlackApiHelper {
    */
   async getUserName(userId: string): Promise<string> {
     try {
-      const result = await this.enqueue(() => this.app.client.users.info({ user: userId }));
+      const result = await this.lookup('users.info', userId, () => this.app.client.users.info({ user: userId }));
       return result.user?.real_name || result.user?.name || userId;
     } catch (error) {
       this.logger.warn('Failed to get user name', { userId, error });
@@ -571,7 +446,7 @@ export class SlackApiHelper {
     email?: string;
   }> {
     try {
-      const result = await this.enqueue(() => this.app.client.users.info({ user: userId }));
+      const result = await this.lookup('users.info', userId, () => this.app.client.users.info({ user: userId }));
       const profile = (result.user as any)?.profile;
       return {
         displayName: profile?.display_name || (result.user as any)?.real_name || (result.user as any)?.name || userId,
@@ -592,7 +467,9 @@ export class SlackApiHelper {
       if (channelId.startsWith('D')) {
         return 'DM';
       }
-      const result = await this.enqueue(() => this.app.client.conversations.info({ channel: channelId }));
+      const result = await this.lookup('conversations.info', channelId, () =>
+        this.app.client.conversations.info({ channel: channelId }),
+      );
       return `#${(result.channel as any)?.name || channelId}`;
     } catch (error) {
       this.logger.warn('Failed to get channel name', { channelId, error });
@@ -605,7 +482,7 @@ export class SlackApiHelper {
    */
   async getPermalink(channel: string, messageTs: string): Promise<string | null> {
     try {
-      const result = await this.enqueue(() =>
+      const result = await this.enqueue('chat.getPermalink', () =>
         this.app.client.chat.getPermalink({
           channel,
           message_ts: messageTs,
@@ -623,7 +500,7 @@ export class SlackApiHelper {
    */
   async getMessage(channel: string, ts: string): Promise<any | null> {
     try {
-      const response = await this.enqueue(() =>
+      const response = await this.enqueue('conversations.history', () =>
         this.app.client.conversations.history({
           channel,
           latest: ts,
@@ -668,7 +545,9 @@ export class SlackApiHelper {
    */
   async getThreadRootState(channel: string, threadTs: string): Promise<'exists' | 'missing' | 'unknown'> {
     try {
-      await this.enqueue(() => this.app.client.conversations.replies({ channel, ts: threadTs, limit: 1 }));
+      await this.enqueue('conversations.replies', () =>
+        this.app.client.conversations.replies({ channel, ts: threadTs, limit: 1 }),
+      );
       return 'exists';
     } catch (error) {
       const platformErrorCode = (error as any)?.data?.error;
@@ -690,7 +569,7 @@ export class SlackApiHelper {
     let cursor: string | undefined;
     try {
       do {
-        const response = await this.enqueue(() =>
+        const response = await this.enqueue('conversations.replies', () =>
           this.app.client.conversations.replies({
             channel,
             ts: threadTs,
@@ -718,7 +597,7 @@ export class SlackApiHelper {
    */
   async getAuthContext(): Promise<SlackAuthContext> {
     if (!this.authContext) {
-      const response = await this.enqueue(() => this.app.client.auth.test());
+      const response = await this.enqueue('auth.test', () => this.app.client.auth.test());
       this.authContext = {
         userId: response.user_id as string,
         teamId: response.team_id as string,
@@ -751,7 +630,9 @@ export class SlackApiHelper {
    * Trace: docs/turn-notification/trace.md, Scenario 2, Section 3b
    */
   async openDmChannel(userId: string): Promise<string> {
-    const result = await this.enqueue(() => this.app.client.conversations.open({ users: userId }));
+    const result = await this.enqueue('conversations.open', () =>
+      this.app.client.conversations.open({ users: userId }),
+    );
     const channelId = result.channel?.id;
     if (!channelId) {
       throw new Error(`Failed to open DM channel for user ${userId}`);
@@ -806,24 +687,27 @@ export class SlackApiHelper {
       payload.unfurl_media = options.unfurlMedia;
     }
 
-    try {
-      const result = await this.enqueue(() => this.app.client.chat.postMessage(payload));
-      return this.completePost(channel, options?.threadTs, result);
-    } catch (error) {
-      // 2026-07-09 incident: an over-limit goal-status section (3000-char cap)
-      // made chat.postMessage fail with `invalid_blocks`, the throw crashed
-      // the command handler, and the raw command text got hijacked by
-      // autogoal. Every caller supplies `text` as the notification fallback
-      // for exactly this kind of degradation — so when the BLOCKS are the
-      // problem, strip them and deliver the text instead of throwing.
-      const platformErrorCode = (error as any)?.data?.error;
-      if (platformErrorCode === 'invalid_blocks' && payload.blocks) {
+    const lane = options?.threadTs ? `${channel}:${options.threadTs}` : undefined;
+    // 2026-07-09 incident: an over-limit goal-status section (3000-char cap)
+    // made chat.postMessage fail with `invalid_blocks`, the throw crashed
+    // the command handler, and the raw command text got hijacked by
+    // autogoal. Every caller supplies `text` as the notification fallback
+    // for exactly this kind of degradation — so when the BLOCKS are the
+    // problem, strip them and deliver the text instead of throwing. Tried
+    // again in its own place: the thread's next post must not go out first.
+    const post = async () => {
+      try {
+        return await this.app.client.chat.postMessage(payload);
+      } catch (error) {
+        if ((error as any)?.data?.error !== 'invalid_blocks' || !payload.blocks) throw error;
         this.logger.warn('invalid_blocks — retrying with text-only fallback', { channel, error });
-        const fallback = { ...payload };
-        fallback.blocks = undefined;
-        const result = await this.enqueue(() => this.app.client.chat.postMessage(fallback));
-        return this.completePost(channel, options?.threadTs, result);
+        payload.blocks = undefined;
+        throw new TryAgainWithoutBlocks();
       }
+    };
+    try {
+      return this.completePost(channel, options?.threadTs, await this.enqueue('chat.postMessage', post, { lane }));
+    } catch (error) {
       this.logger.error('Failed to post message', { channel, error });
       throw error;
     }
@@ -889,7 +773,11 @@ export class SlackApiHelper {
         payload.unfurl_media = options.unfurlMedia;
       }
 
-      await this.enqueue(() => this.app.client.chat.update(payload));
+      // An edit still waiting is pointless once a newer one of the same message is asked for.
+      await this.enqueue('chat.update', () => this.app.client.chat.update(payload), {
+        lane: this.laneOfMessage(channel, ts),
+        latest: `update:${channel}:${ts}`,
+      });
     } catch (error) {
       this.logger.warn('Failed to update message', { channel, ts, error });
       throw error;
@@ -901,7 +789,9 @@ export class SlackApiHelper {
    */
   async deleteMessage(channel: string, ts: string): Promise<void> {
     try {
-      await this.enqueue(() => this.app.client.chat.delete({ channel, ts }));
+      await this.enqueue('chat.delete', () => this.app.client.chat.delete({ channel, ts }), {
+        lane: this.laneOfMessage(channel, ts),
+      });
     } catch (error) {
       this.logger.warn('Failed to delete message', { channel, ts, error });
       throw error;
@@ -935,7 +825,7 @@ export class SlackApiHelper {
     let cursor: string | undefined;
     try {
       do {
-        const response = await this.enqueue(() =>
+        const response = await this.enqueue('conversations.replies', () =>
           this.app.client.conversations.replies({
             channel,
             ts: threadTs,
@@ -1006,14 +896,17 @@ export class SlackApiHelper {
     blocks?: any[],
   ): Promise<{ ts?: string }> {
     try {
-      const result = await this.enqueue(() =>
-        this.app.client.chat.postEphemeral({
-          channel,
-          user,
-          text,
-          thread_ts: threadTs,
-          blocks,
-        }),
+      const result = await this.enqueue(
+        'chat.postEphemeral',
+        () =>
+          this.app.client.chat.postEphemeral({
+            channel,
+            user,
+            text,
+            thread_ts: threadTs,
+            blocks,
+          }),
+        { lane: threadTs ? `${channel}:${threadTs}` : undefined },
       );
       return { ts: (result as any).message_ts || (result as any).ts };
     } catch (error) {
@@ -1052,13 +945,14 @@ export class SlackApiHelper {
   ): Promise<{ ok: boolean; error?: string }> {
     try {
       await this.enqueue(
+        'reactions.add',
         () =>
           this.app.client.reactions.add({
             channel,
             timestamp: ts,
             name: emoji,
           }),
-        options,
+        { lane: `reactions:${channel}:${ts}`, priority: options?.priority === true },
       );
       return { ok: true };
     } catch (error: any) {
@@ -1097,13 +991,14 @@ export class SlackApiHelper {
   ): Promise<{ ok: boolean; error?: string }> {
     try {
       await this.enqueue(
+        'reactions.remove',
         () =>
           this.app.client.reactions.remove({
             channel,
             timestamp: ts,
             name: emoji,
           }),
-        options,
+        { lane: `reactions:${channel}:${ts}`, priority: options?.priority === true },
       );
       return { ok: true };
     } catch (error: any) {
@@ -1121,7 +1016,9 @@ export class SlackApiHelper {
    */
   async getChannelInfo(channelId: string): Promise<any> {
     try {
-      const result = await this.enqueue(() => this.app.client.conversations.info({ channel: channelId }));
+      const result = await this.lookup('conversations.info', channelId, () =>
+        this.app.client.conversations.info({ channel: channelId }),
+      );
       return result.channel;
     } catch (error) {
       this.logger.warn('Failed to get channel info', { channelId, error });
@@ -1134,12 +1031,16 @@ export class SlackApiHelper {
    * Empty legacy loading text does not clear an agent session's processing state.
    */
   async setAssistantStatus(channelId: string, threadTs: string, status: string): Promise<void> {
-    await this.enqueue(() =>
-      this.app.client.apiCall('agents.sessions.setStatus', {
-        channel_id: channelId,
-        thread_ts: threadTs,
-        status: status === '' ? 'active' : 'processing',
-      }),
+    const key = `status:${channelId}:${threadTs}`;
+    await this.enqueue(
+      'agents.sessions.setStatus',
+      () =>
+        this.app.client.apiCall('agents.sessions.setStatus', {
+          channel_id: channelId,
+          thread_ts: threadTs,
+          status: status === '' ? 'active' : 'processing',
+        }),
+      { lane: key, latest: key },
     );
   }
 
@@ -1147,12 +1048,16 @@ export class SlackApiHelper {
    * Assistant thread title 설정 (DM 히스토리용)
    */
   async setAssistantTitle(channelId: string, threadTs: string, title: string): Promise<void> {
-    await this.enqueue(() =>
-      this.app.client.assistant.threads.setTitle({
-        channel_id: channelId,
-        thread_ts: threadTs,
-        title,
-      }),
+    const key = `title:${channelId}:${threadTs}`;
+    await this.enqueue(
+      'assistant.threads.setTitle',
+      () =>
+        this.app.client.assistant.threads.setTitle({
+          channel_id: channelId,
+          thread_ts: threadTs,
+          title,
+        }),
+      { lane: key, latest: key },
     );
   }
 
@@ -1161,11 +1066,15 @@ export class SlackApiHelper {
    */
   async openModal(triggerId: string, view: any): Promise<void> {
     try {
-      await this.enqueue(() =>
-        this.app.client.views.open({
-          trigger_id: triggerId,
-          view,
-        }),
+      // Slack takes a trigger id for three seconds.
+      await this.enqueue(
+        'views.open',
+        () =>
+          this.app.client.views.open({
+            trigger_id: triggerId,
+            view,
+          }),
+        { priority: true },
       );
     } catch (error) {
       this.logger.error('Failed to open modal', { triggerId, error });
