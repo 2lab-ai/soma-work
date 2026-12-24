@@ -1275,8 +1275,8 @@ export class SessionInitializer {
 
     try {
       const dispatchService = providers.getDispatchService();
-      // The classification is made for the message's sender: in llmux mode it
-      // carries their own key, so llmux meters it under their tenant. Its model
+      // The classification is made for the message's sender: it carries their
+      // own key, so llmux meters it under their tenant. Its model
       // is the haiku aux tier of the session's model (else the sender's default).
       const tenantSession = this.deps.claudeHandler.getSession(channel, threadTs);
       const tenantUserId =

@@ -56,10 +56,6 @@ vi.mock('../../../channel-registry', () => ({
   getChannel: vi.fn().mockReturnValue(undefined),
 }));
 
-// W3-B: claude-usage.ts was removed; usage fetching now goes through
-// TokenManager.fetchAndStoreUsage() which is mocked via the token-manager
-// module mock below.
-
 vi.mock('../../../conversation', () => ({
   createConversation: vi.fn().mockReturnValue('conv_1'),
   recordAssistantTurn: vi.fn(),
@@ -80,36 +76,6 @@ vi.mock('../../../metrics/event-emitter', () => ({
 vi.mock('../../../session/compaction-context-builder', () => ({
   buildCompactionContext: vi.fn().mockReturnValue(null),
   snapshotFromSession: vi.fn().mockReturnValue({}),
-}));
-
-// W3-B: token-manager now exposes `getTokenManager()` returning a
-// TokenManager instance with slotId-keyed APIs. We stub only the subset
-// that stream-executor actually calls.
-//
-// rotateOnRateLimit's contract returns `RotateOnRateLimitResult`
-// (`{ rotated, skipReason? }`), so the mock must default to a discriminated
-// no-op rather than a bare `null` — `tryRotateToken` reads `result.rotated`
-// and would NPE on a null return.
-const rotateOnRateLimitMock = vi.fn().mockResolvedValue({
-  rotated: null,
-  skipReason: 'no-eligible',
-});
-const fetchAndStoreUsageMock = vi.fn().mockResolvedValue(null);
-const getActiveTokenMock = vi.fn().mockReturnValue(null);
-const listTokensMock = vi.fn().mockReturnValue([]);
-
-vi.mock('../../../token-manager', () => ({
-  getTokenManager: () => ({
-    getActiveToken: getActiveTokenMock,
-    listTokens: listTokensMock,
-    rotateOnRateLimit: rotateOnRateLimitMock,
-    fetchAndStoreUsage: fetchAndStoreUsageMock,
-  }),
-  // Default to `null` (the production type signature is `Date | null`) so
-  // the new `parsedCooldown !== null` check in tryRotateToken behaves the
-  // same in tests as in production. Individual tests that need a parsed
-  // cooldown override with `vi.mocked(parseCooldownTime).mockReturnValueOnce(...)`.
-  parseCooldownTime: vi.fn().mockReturnValue(null),
 }));
 
 import { getVerbosityFlags, LOG_DETAIL, LOG_MINIMAL, OutputFlag } from '@soma/slack/output-flags';
@@ -441,7 +407,6 @@ describe('Abort handling', () => {
       [],
       say,
       /* requestAborted */ true,
-      /* activeSlotAtQueryStart */ null,
       /* abortReason */ 'supersede',
     );
 
@@ -482,7 +447,6 @@ describe('Abort handling', () => {
       [],
       say,
       /* requestAborted */ true,
-      /* activeSlotAtQueryStart */ null,
       /* abortReason */ 'stall-timeout',
     );
 
@@ -604,7 +568,6 @@ describe('Abort handling', () => {
       [],
       say,
       /* requestAborted */ true,
-      /* activeSlotAtQueryStart */ null,
       /* abortReason */ 'user-stop',
     );
 
@@ -627,7 +590,6 @@ describe('Abort handling', () => {
       [],
       say,
       true,
-      null,
       'session-close',
     );
 
@@ -918,7 +880,6 @@ describe('Abort handling', () => {
       [],
       say,
       false,
-      null,
       undefined,
       7,
     );
@@ -1249,8 +1210,8 @@ describe('Abort handling', () => {
     expect(payload.text).toContain('/reset');
   });
 
-  // "out of extra usage" is treated as rate limit — session preserved + token rotation
-  it('preserves session and triggers token rotation on "out of extra usage" error', async () => {
+  // "out of extra usage" is treated as rate limit — session preserved, turn retried
+  it('preserves the session on "out of extra usage" error', async () => {
     const deps = createExecutorDeps();
     const executor = new StreamExecutor(deps);
     const say = vi.fn().mockResolvedValue(undefined);
@@ -3448,7 +3409,7 @@ describe('File access blocked error recovery', () => {
     expect(err.oneMFallbackInfo.kind).toBe('auth');
     const payload = say.mock.calls[0][0];
     // Auth-kind wording — points to operator, not billing.
-    expect(payload.text).toContain('인증 구성');
+    expect(payload.text).toContain('llmux의 Claude 계정 점검');
     expect(payload.text).toContain('long-context 베타 헤더');
     expect(payload.text).not.toMatch(/extra.usage/i);
     // Session still got pinned → retry still scheduled. Auth-kind only
@@ -4405,235 +4366,6 @@ describe('Email guard in execute()', () => {
     const blockKitCall = say.mock.calls.find((c) => Array.isArray(c[0]?.blocks) && c[0].blocks.length > 0);
     expect(blockKitCall).toBeDefined();
     expect(blockKitCall![0].text).toContain('이메일이 설정되지 않았습니다');
-  });
-});
-
-describe('W3-B rate-limit rotation wiring', () => {
-  function createMinimalDeps() {
-    return {
-      claudeHandler: { setActivityState: vi.fn(), clearSessionId: vi.fn() },
-      fileHandler: { cleanupTempFiles: vi.fn().mockResolvedValue(undefined) },
-      toolEventProcessor: {},
-      statusReporter: {
-        getStatusEmoji: vi.fn().mockReturnValue('stop_button'),
-      },
-      reactionManager: { updateReaction: vi.fn().mockResolvedValue(undefined) },
-      contextWindowManager: { handlePromptTooLong: vi.fn().mockResolvedValue(undefined) },
-      toolTracker: {},
-      todoDisplayManager: {},
-      actionHandlers: {},
-      requestCoordinator: {},
-      slackApi: {},
-      assistantStatusManager: {
-        clearStatus: vi.fn().mockResolvedValue(undefined),
-        setStatus: vi.fn().mockResolvedValue(undefined),
-        bumpEpoch: vi.fn().mockReturnValue(1),
-        getToolStatusText: vi.fn().mockReturnValue('running...'),
-        buildBashStatus: vi.fn().mockReturnValue('is running commands...'),
-        registerBackgroundBashActive: vi.fn().mockReturnValue(() => {}),
-      },
-      threadPanel: undefined,
-    } as any;
-  }
-
-  afterEach(() => {
-    rotateOnRateLimitMock.mockClear();
-    rotateOnRateLimitMock.mockResolvedValue({
-      rotated: null,
-      skipReason: 'no-eligible',
-    });
-    getActiveTokenMock.mockClear();
-    getActiveTokenMock.mockReturnValue(null);
-    listTokensMock.mockClear();
-    listTokensMock.mockReturnValue([]);
-  });
-
-  it('on rate-limit error, rotateOnRateLimit is called with source:"error_string"', async () => {
-    const executor = new StreamExecutor(createMinimalDeps());
-    const say = vi.fn().mockResolvedValue(undefined);
-    const error = new Error("You've hit your limit · resets 8pm (Asia/Seoul). Claude Code process exited with code 1");
-    const activeSlot = { slotId: 'slot_abc', name: 'cct1', kind: 'setup_token' as const };
-
-    await (executor as any).handleError(
-      error,
-      {} as any,
-      'C123:thread123',
-      'C123',
-      'thread123',
-      [],
-      say,
-      false,
-      activeSlot,
-    );
-
-    expect(rotateOnRateLimitMock).toHaveBeenCalledTimes(1);
-    const [reason, opts] = rotateOnRateLimitMock.mock.calls[0];
-    expect(typeof reason).toBe('string');
-    expect(reason).toContain('cct1');
-    expect(opts).toEqual(
-      expect.objectContaining({
-        source: 'error_string',
-        cooldownMinutes: expect.any(Number),
-      }),
-    );
-    expect(opts.cooldownMinutes).toBeGreaterThan(0);
-  });
-
-  it('does not call rotateOnRateLimit when the error is not a rate-limit error', async () => {
-    const executor = new StreamExecutor(createMinimalDeps());
-    const say = vi.fn().mockResolvedValue(undefined);
-    const error = new Error('Unrelated transient failure');
-    const activeSlot = { slotId: 'slot_abc', name: 'cct1', kind: 'setup_token' as const };
-
-    await (executor as any).handleError(
-      error,
-      {} as any,
-      'C123:thread123',
-      'C123',
-      'thread123',
-      [],
-      say,
-      false,
-      activeSlot,
-    );
-
-    expect(rotateOnRateLimitMock).not.toHaveBeenCalled();
-  });
-
-  // #871 — `tryRotateToken` derives cooldownMinutes from the parsed wall-clock
-  // when present, otherwise falls back to a 60-minute default. The former
-  // `knownReset` flag (used by the removed shared-bucket propagation gate) is
-  // no longer plumbed.
-  it('parsed cooldown text → rotateOnRateLimit called with derived cooldownMinutes', async () => {
-    const tokenManagerModule = await import('../../../token-manager');
-    const parseMock = vi.mocked(tokenManagerModule.parseCooldownTime);
-    parseMock.mockReturnValueOnce(new Date(Date.now() + 30 * 60 * 1000));
-
-    const executor = new StreamExecutor(createMinimalDeps());
-    const say = vi.fn().mockResolvedValue(undefined);
-    const error = new Error("You've hit your limit · resets 8pm (Asia/Seoul). Claude Code process exited with code 1");
-    const activeSlot = { slotId: 'slot_abc', name: 'cct1', kind: 'setup_token' as const };
-
-    await (executor as any).handleError(
-      error,
-      {} as any,
-      'C123:thread123',
-      'C123',
-      'thread123',
-      [],
-      say,
-      false,
-      activeSlot,
-    );
-
-    expect(rotateOnRateLimitMock).toHaveBeenCalledTimes(1);
-    const [, opts] = rotateOnRateLimitMock.mock.calls[0];
-    expect(opts).toEqual(
-      expect.objectContaining({
-        source: 'error_string',
-        cooldownMinutes: expect.any(Number),
-      }),
-    );
-    expect(opts).not.toHaveProperty('knownReset');
-    expect(opts.cooldownMinutes).toBeGreaterThan(0);
-  });
-
-  it('unparseable error → rotateOnRateLimit called with cooldownMinutes:60 default', async () => {
-    const tokenManagerModule = await import('../../../token-manager');
-    const parseMock = vi.mocked(tokenManagerModule.parseCooldownTime);
-    parseMock.mockReturnValueOnce(null);
-
-    const executor = new StreamExecutor(createMinimalDeps());
-    const say = vi.fn().mockResolvedValue(undefined);
-    const error = new Error('rate limit exceeded');
-    const activeSlot = { slotId: 'slot_abc', name: 'cct1', kind: 'setup_token' as const };
-
-    await (executor as any).handleError(
-      error,
-      {} as any,
-      'C123:thread123',
-      'C123',
-      'thread123',
-      [],
-      say,
-      false,
-      activeSlot,
-    );
-
-    expect(rotateOnRateLimitMock).toHaveBeenCalledTimes(1);
-    const [, opts] = rotateOnRateLimitMock.mock.calls[0];
-    expect(opts).toEqual(
-      expect.objectContaining({
-        source: 'error_string',
-        cooldownMinutes: 60,
-      }),
-    );
-    expect(opts).not.toHaveProperty('knownReset');
-  });
-
-  // Atomic-rotation regression guard: the query-start snapshot's `keyId` MUST
-  // be forwarded as `expectedFromKeyId` so the token-manager CAS layer can
-  // collapse N concurrent rate-limit calls into a single ring advance. The
-  // pre-fix version of `tryRotateToken` accepted the snapshot but only used
-  // it for log formatting — concurrent sessions would each rotate one step,
-  // looping back to the originally-capped slot for N >= ring length.
-  it('forwards activeSlotAtQueryStart.keyId as expectedFromKeyId (CAS guard wiring)', async () => {
-    const executor = new StreamExecutor(createMinimalDeps());
-    const say = vi.fn().mockResolvedValue(undefined);
-    const error = new Error("You've hit your limit · resets 8pm (Asia/Seoul). Claude Code process exited with code 1");
-    // ActiveTokenInfo's CAS-relevant field is `keyId`, not `slotId`.
-    const activeSlot = { keyId: 'cct_key_A', name: 'cct1', kind: 'setup_token' as const };
-
-    await (executor as any).handleError(
-      error,
-      {} as any,
-      'C123:thread123',
-      'C123',
-      'thread123',
-      [],
-      say,
-      false,
-      activeSlot,
-    );
-
-    expect(rotateOnRateLimitMock).toHaveBeenCalledTimes(1);
-    const [, opts] = rotateOnRateLimitMock.mock.calls[0];
-    expect(opts).toEqual(
-      expect.objectContaining({
-        source: 'error_string',
-        expectedFromKeyId: 'cct_key_A',
-      }),
-    );
-  });
-
-  // The pre-fix `tryRotateToken` did `if (rotated)` against the old
-  // `{ keyId, name } | null` return. With the new `{ rotated, skipReason? }`
-  // shape, a `null` mock return would NPE on `result.rotated`. This test
-  // pins that the mock default and consumer match the contract — protects
-  // against silent regressions where someone reverts the mock shape.
-  it('handles cas-skipped result without throwing (concurrent-rotation no-op)', async () => {
-    rotateOnRateLimitMock.mockResolvedValueOnce({
-      rotated: null,
-      skipReason: 'cas-skipped',
-    });
-    const executor = new StreamExecutor(createMinimalDeps());
-    const say = vi.fn().mockResolvedValue(undefined);
-    const error = new Error('rate limit exceeded');
-    const activeSlot = { keyId: 'cct_key_A', name: 'cct1', kind: 'setup_token' as const };
-
-    await expect(
-      (executor as any).handleError(
-        error,
-        {} as any,
-        'C123:thread123',
-        'C123',
-        'thread123',
-        [],
-        say,
-        false,
-        activeSlot,
-      ),
-    ).resolves.not.toThrow();
   });
 });
 
@@ -5861,7 +5593,7 @@ describe('StreamExecutor — B5 race (issue #720)', () => {
     expect(blockKit.send).not.toHaveBeenCalled();
 
     // Enrichment lands LATE — matches the PR #711 timing where
-    // fetchAndStoreUsage finishes after stopStream.
+    // the usage read finishes after stopStream.
     const evt: TurnCompletionEventT = {
       category: 'WorkflowComplete',
       userId: 'U1',
@@ -6208,7 +5940,6 @@ describe('turn-end surface guarantee — P0 holes', () => {
       [],
       say,
       /* requestAborted */ true,
-      /* activeSlotAtQueryStart */ null,
       /* abortReason */ 'ghost-session',
     );
 
@@ -6276,7 +6007,6 @@ describe('turn-end surface guarantee — P0 holes', () => {
       [],
       say,
       /* requestAborted */ true,
-      /* activeSlotAtQueryStart */ null,
       /* abortReason */ undefined,
     );
 
@@ -6316,7 +6046,6 @@ describe('turn-end surface guarantee — P0 holes', () => {
       [],
       say,
       /* requestAborted */ true,
-      /* activeSlotAtQueryStart */ null,
       /* abortReason */ 'stall-timeout',
     );
 
@@ -6349,7 +6078,6 @@ describe('turn-end surface guarantee — P0 holes', () => {
       [],
       say,
       true,
-      null,
       'ghost-session',
     );
 
@@ -6486,7 +6214,6 @@ describe('turn-end surface guarantee — P0 holes', () => {
       [],
       say,
       true,
-      null,
       'supersede',
     );
 
@@ -7125,39 +6852,27 @@ describe('SET_GOAL host-apply (#1082)', () => {
   });
 });
 
-describe('isRateLimitError (usage-limit detection)', () => {
-  function makeExecutor() {
-    // isRateLimitError is a pure predicate over the error object — it never
-    // touches deps, so a bare instance is sufficient.
-    return new StreamExecutor({} as any);
-  }
+describe('a usage cap is a recoverable error (the turn is retried)', () => {
+  const recoverable = (error: unknown) => (new StreamExecutor({} as any) as any).isRecoverableClaudeSdkError(error);
 
-  it('detects the incident cap notice with a CURLY apostrophe (the rotation regression)', () => {
-    const executor = makeExecutor();
-    // Claude emits a typographic apostrophe (U+2019). The old detector
-    // matched the literal ASCII `you've`, so this returned false and
-    // rotation never fired — the exact bug being fixed.
-    const error = new Error('You\u2019ve hit your limit \u00b7 resets 9pm (Asia/Seoul)');
-    expect((executor as any).isRateLimitError(error)).toBe(true);
+  it('the incident cap notice with a CURLY apostrophe (U+2019), as Claude writes it', () => {
+    expect(recoverable(new Error('You\u2019ve hit your limit \u00b7 resets 9pm (Asia/Seoul)'))).toBe(true);
   });
 
-  it('detects the cap notice in stderrContent (message is just a process-exit)', () => {
-    const executor = makeExecutor();
-    const error = Object.assign(new Error('Claude Code process exited with code 1'), {
+  it('the cap notice in stderrContent (message is just a process-exit)', () => {
+    const error = Object.assign(new Error('Claude Code stopped'), {
       stderrContent: 'You\u2019ve hit your limit \u00b7 resets 10:50pm (Asia/Seoul)',
     });
-    expect((executor as any).isRateLimitError(error)).toBe(true);
+    expect(recoverable(error)).toBe(true);
   });
 
-  it('still detects transient 429 / rate-limit signals on the error path', () => {
-    const executor = makeExecutor();
-    expect((executor as any).isRateLimitError(new Error('HTTP 429 too many requests'))).toBe(true);
-    expect((executor as any).isRateLimitError(new Error('rate limit exceeded'))).toBe(true);
+  it('transient 429 / rate-limit signals on the error path', () => {
+    expect(recoverable(new Error('HTTP 429 too many requests'))).toBe(true);
+    expect(recoverable(new Error('rate limit exceeded'))).toBe(true);
   });
 
   it('does not misfire on unrelated errors', () => {
-    const executor = makeExecutor();
-    expect((executor as any).isRateLimitError(new Error('Prompt is too long'))).toBe(false);
+    expect(recoverable(new Error('Prompt is too long'))).toBe(false);
   });
 });
 
@@ -7194,7 +6909,7 @@ describe('detectPoolRateLimitRetryMs (pool-exhaustion retry-after)', () => {
     expect((executor as any).detectPoolRateLimitRetryMs(error)).toBe(60 * 60 * 1000);
   });
 
-  it('returns null for a per-account cap (rotation class, not a timed retry)', () => {
+  it('returns null for a per-account cap (an ordinary retry, not a timed one)', () => {
     const executor = makeExecutor();
     expect((executor as any).detectPoolRateLimitRetryMs(new Error("You've hit your limit · resets 9pm"))).toBeNull();
     expect((executor as any).detectPoolRateLimitRetryMs(new Error('HTTP 429 too many requests'))).toBeNull();
@@ -7203,34 +6918,19 @@ describe('detectPoolRateLimitRetryMs (pool-exhaustion retry-after)', () => {
 
 /**
  * End-to-end proof that a usage cap delivered AS CONTENT (a successful
- * assistant text turn, not a thrown error) now triggers slot rotation.
+ * assistant text turn, not a thrown error) becomes a retry.
  *
- * This is the exact failure mode from the incident: Claude Code returned
- * "You've hit your limit · resets 9pm" as a normal assistant message + a
- * `result: success` event, so the old executor finished "successfully",
- * never entered handleError, and never rotated. We drive the real
+ * Claude Code returned "You've hit your limit · resets 9pm" as a normal
+ * assistant message + a `result: success` event, so the old executor finished
+ * "successfully" and the notice became the turn's answer. We drive the real
  * `execute()` all the way through `StreamProcessor.process()` with a mock
- * stream that yields the cap text + a success result, then assert the
- * TokenManager's `rotateOnRateLimit` was actually called — i.e. the
- * content→rotation wiring fires without any thrown SDK error.
+ * stream that yields the cap text + a success result: the turn must fail and
+ * ask for a retry, which llmux may serve from another account.
  */
-describe('usage cap delivered as content triggers rotation (incident regression)', () => {
+describe('usage cap delivered as content is retried (incident regression)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.mocked(userSettingsStore.getUserEmail).mockReturnValue('user@example.com');
-    // getActiveToken returns a slot so tryRotateToken passes a CAS key.
-    getActiveTokenMock.mockReturnValue({ keyId: 'key_A', name: 'slotA', kind: 'cct' });
-    rotateOnRateLimitMock.mockResolvedValue({ rotated: { keyId: 'key_B', name: 'slotB' } });
-  });
-
-  afterEach(() => {
-    // Restore the module-level mock defaults so this (last) describe does not
-    // leak rotation state into other suites, mirroring the error-path suite.
-    rotateOnRateLimitMock.mockClear();
-    rotateOnRateLimitMock.mockResolvedValue({ rotated: null, skipReason: 'no-eligible' });
-    getActiveTokenMock.mockClear();
-    getActiveTokenMock.mockReturnValue(null);
-    vi.clearAllMocks();
   });
 
   // Assistant text carrying the cap notice (curly apostrophe + middot, as
@@ -7342,20 +7042,15 @@ describe('usage cap delivered as content triggers rotation (incident regression)
     } as any;
   }
 
-  it('calls rotateOnRateLimit when the cap arrives as a successful content turn', async () => {
+  it('a cap that arrives as a successful content turn fails the turn and asks for a retry', async () => {
     const deps = createCapDeps();
     const executor = new StreamExecutor(deps);
     const say = vi.fn().mockResolvedValue({ ts: 'msg_ts' });
 
     const result = await executor.execute(createCapParams(say));
 
-    // The core regression assertion: rotation fired even though the SDK
-    // reported success (no thrown error). Pre-fix this was 0 calls.
-    expect(rotateOnRateLimitMock).toHaveBeenCalled();
-    const callArgs = rotateOnRateLimitMock.mock.calls[0];
-    expect(callArgs[1]).toEqual(expect.objectContaining({ source: 'error_string' }));
-
-    // Recoverable → executor asks the caller to retry on the rotated slot.
+    // The SDK reported success; the turn is failed anyway and retried once by the caller.
+    expect(result.success).toBe(false);
     expect(result.retryAfterMs).toBeGreaterThan(0);
 
     // The cap notice must NOT have been persisted as the assistant's answer.
@@ -7364,6 +7059,29 @@ describe('usage cap delivered as content triggers rotation (incident regression)
       expect.anything(),
       expect.stringContaining('hit your limit'),
     );
+  });
+
+  // llmux is down: every turn hits this before the model is called (`assertLlmuxAnswers`).
+  it('llmux not answering: one message with its address and what to do, no retry, nothing recorded', async () => {
+    const message =
+      'llmux가 응답하지 않아 작업을 시작하지 못했습니다 (http://127.0.0.1:3456, ECONNREFUSED). `llmux serve`를 확인해 주세요.';
+    const unavailable = Object.assign(new Error(message), { code: 'LLMUX_UNAVAILABLE' });
+    const deps = createCapDeps();
+    const failing = () => {
+      throw unavailable;
+    };
+    deps.claudeHandler.streamQuery.mockImplementation(failing);
+    deps.claudeHandler.streamAgentEvents.mockImplementation(failing);
+    const say = vi.fn().mockResolvedValue({ ts: 'msg_ts' });
+
+    const result = await new StreamExecutor(deps).execute(createCapParams(say));
+
+    expect(result.success).toBe(false);
+    expect(result.retryAfterMs).toBeUndefined();
+    const texts = say.mock.calls.map(([arg]) => String(arg?.text ?? ''));
+    expect(texts.filter((text) => text.includes('llmux'))).toEqual([`❌ ${message}`]);
+    const { recordAssistantTurn } = await import('../../../conversation');
+    expect(vi.mocked(recordAssistantTurn)).not.toHaveBeenCalled();
   });
 });
 
@@ -8027,7 +7745,7 @@ describe('compaction failure delivered as content (transcript repair + unwedge)'
     expect(say.mock.calls[0][0].text).toContain('컴팩트 실패');
   });
 
-  it('routes a usage-limit-phrased compaction failure to the terminal compact rail, not the rotation path', async () => {
+  it('routes a usage-limit-phrased compaction failure to the terminal compact rail, not the retry path', async () => {
     const deps = createRepairDeps("Error: Error during compaction: You've hit your usage limit · resets 9pm");
     const executor = new StreamExecutor(deps);
     const say = vi.fn().mockResolvedValue({ ts: 'msg_ts' });

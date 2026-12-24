@@ -88,16 +88,6 @@ vi.mock('../../../session/compaction-context-builder', () => ({
   snapshotFromSession: vi.fn().mockReturnValue({}),
 }));
 
-vi.mock('../../../token-manager', () => ({
-  getTokenManager: () => ({
-    getActiveToken: () => null,
-    listTokens: () => [],
-    rotateOnRateLimit: async () => ({ rotated: null, skipReason: 'no-eligible' }),
-    fetchAndStoreUsage: async () => null,
-  }),
-  parseCooldownTime: vi.fn().mockReturnValue(null),
-}));
-
 import { stashUserMessageDuringCompaction } from '@soma/slack/compact-state';
 import { postCompactCompleteIfNeeded } from '../../hooks/compact-hooks';
 import { StreamExecutor } from '../stream-executor';

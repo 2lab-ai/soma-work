@@ -35,8 +35,6 @@ function makeRichEvent(overrides: Partial<TurnCompletionEvent> = {}): TurnComple
     contextUsageDelta: -5.6,
     contextUsageTokens: 160300,
     contextWindowSize: 1000000,
-    sevenDayUsage: 55,
-    sevenDayDelta: 2,
     toolStats: {
       Bash: { count: 59, totalDurationMs: 767400 },
       WebFetch: { count: 7, totalDurationMs: 118200 },
@@ -128,46 +126,6 @@ describe('SlackBlockKitChannel — Rich Turn Notification', () => {
   });
 
   // Trace: Scenario 3, Section 3a Line 5
-  describe('7d usage line (no 5-hour window since 2026-11)', () => {
-    it('renders 7d usage when available, and no 5h gauge', async () => {
-      const api = createMockSlackApi();
-      const channel = new SlackBlockKitChannel(api);
-      await channel.send(makeRichEvent());
-
-      const call = api.postMessage.mock.calls[0];
-      const blocks = call[2].attachments[0].blocks;
-      const allText = blocks
-        .map((b: any) => b.elements?.map((e: any) => e.text).join('') ?? b.text?.text ?? '')
-        .join('\n');
-
-      expect(allText).not.toMatch(/5h\s/);
-      expect(allText).toContain('7d');
-      expect(allText).toContain('55%');
-      expect(allText).toContain('+2');
-    });
-
-    // Trace: Scenario 3, Section 5
-    it('omits the 7d gauge when not available', async () => {
-      const api = createMockSlackApi();
-      const channel = new SlackBlockKitChannel(api);
-      await channel.send(
-        makeRichEvent({
-          sevenDayUsage: undefined,
-          sevenDayDelta: undefined,
-        }),
-      );
-
-      const call = api.postMessage.mock.calls[0];
-      const blocks = call[2].attachments[0].blocks;
-      const allText = blocks
-        .map((b: any) => b.elements?.map((e: any) => e.text).join('') ?? b.text?.text ?? '')
-        .join('\n');
-
-      expect(allText).not.toContain('5h');
-      expect(allText).not.toContain('7d');
-    });
-  });
-
   // Trace: Scenario 3, Section 3a Line 6
   describe('Tool stats line', () => {
     it('renders tool stats with durations sorted by duration desc', async () => {
@@ -271,8 +229,6 @@ describe('SlackBlockKitChannel — Rich Turn Notification', () => {
       expect(event.contextUsageDelta).toBe(-5.6);
       expect(event.contextUsageTokens).toBe(160300);
       expect(event.contextWindowSize).toBe(1000000);
-      expect(event.sevenDayUsage).toBe(55);
-      expect(event.sevenDayDelta).toBe(2);
       expect(event.toolStats).toBeDefined();
     });
   });

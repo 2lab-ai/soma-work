@@ -68,7 +68,7 @@ export interface SurfaceFieldConfig {
   format?: string;
   /** Max entries for list-ish fields (links per type, tools shown, tasks). */
   max?: number;
-  /** Gauge-bar styling for bar-rendering fields (contextwindow, sevenday). */
+  /** Gauge-bar styling for bar-rendering fields (contextwindow). */
   bar?: SurfaceBarStyle;
   /** Decimal places for percentage values. */
   decimals?: number;
@@ -135,7 +135,6 @@ export const SURFACE_FIELD_REGISTRY: Record<SurfaceName, readonly string[]> = {
     'startedat',
     'contextwindow',
     'duration',
-    'sevenday',
     'toolstats',
     'separator',
   ],
@@ -306,13 +305,6 @@ export const DEFAULT_UI_SURFACES: UiSurfacesConfig = {
             decimals: 1,
           },
           { field: 'duration', show: true, label: 'Dur' },
-          {
-            field: 'sevenday',
-            show: true,
-            label: '7d',
-            bar: { width: 8, filledChar: '▓', emptyChar: '░' },
-            decimals: 0,
-          },
         ],
       },
       { block: 'context', fields: [{ field: 'toolstats', show: true, max: 5, prefixEmoji: ':wrench:' }] },
@@ -418,16 +410,19 @@ export function resolveSurfaceField(
   return alias?.format ? { field, format: alias.format } : { field };
 }
 
+const RETIRED_TURNEND_FIELDS: ReadonlySet<string> = new Set(['fivehour', 'sevenday']);
+
 function normalizeField(raw: unknown, surface: SurfaceName, warnings: string[]): SurfaceFieldConfig | undefined {
   if (!isPlainObject(raw) || typeof raw.field !== 'string') {
     warnings.push(`ui.${surface}: field entry is not an object with a "field" key — skipped`);
     return undefined;
   }
 
-  // `fivehour` (turnend) was the 5-hour usage gauge — gone since 2026-11, no provider reports a 5-hour window. A
-  // config.json seeded before (config-loader seeds `ui` from config.default.json) still names it: drop it quietly,
-  // the operator did nothing wrong, so no warning.
-  if (surface === 'turnend' && raw.field.toLowerCase() === 'fivehour') return undefined;
+  // `fivehour` and `sevenday` (turnend) were gauges of the bot's own Claude login — gone: no provider reports a 5-hour
+  // window (2026-11), and llmux holds the accounts now (their usage is on the `auth` card). A config.json seeded before
+  // (config-loader seeds `ui` from config.default.json) still names them: drop them quietly, the operator did nothing
+  // wrong, so no warning.
+  if (surface === 'turnend' && RETIRED_TURNEND_FIELDS.has(raw.field.toLowerCase())) return undefined;
   const resolved = resolveSurfaceField(surface, raw.field);
   if (!resolved) {
     warnings.push(

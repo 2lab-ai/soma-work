@@ -243,17 +243,6 @@
               "field": "duration",
               "show": true,
               "label": "Dur"
-            },
-            {
-              "field": "sevenday",
-              "show": true,
-              "label": "7d",
-              "bar": {
-                "width": 8,
-                "filledChar": "▓",
-                "emptyChar": "░"
-              },
-              "decimals": 0
             }
           ]
         },
