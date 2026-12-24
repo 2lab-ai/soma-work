@@ -1,5 +1,3 @@
-#!/usr/bin/env node
-
 /**
  * dev-tools MCP server — general development tools that run outside the model sandbox. One tool for now: `gh`.
  *
@@ -8,7 +6,7 @@
  *
  *   1. the argv check (`classifyGhArgv`, the same one the tool policy uses) — a refused argv spawns nothing;
  *   2. the identity — one source: the bot-owned config dir the host names in `SOMA_DEV_TOOLS_GH_CONFIG_DIR` (its
- *      `hosts.yml` holds the bot's token and is checked on every call). This process also inherits the agent's
+ *      `hosts.yml` holds the bot's token and is checked on every call). The server's settings also carry the agent's
  *      environment, where the operator's claude.env may set `GITHUB_TOKEN`, `GH_TOKEN` or `GH_CONFIG_DIR` to anyone's,
  *      so none of those — nor a HOME login — is ever read, and no token variable reaches gh;
  *   3. gh itself — an absolute path, an argv (no shell), stdin closed, a fresh empty private directory as cwd and HOME
@@ -17,8 +15,8 @@
  * With `account` (.prd/44 §1.4) a call is not gh at all: an environment's GitHub account — the `github` section of the
  * server-tools server of that name — approves or merges one PR. The argv is parsed into that one op
  * (`classifyAccountGhArgv`, the tool policy's check too), and the op runs through server-tools `gh_pr`'s own
- * approve/merge code and audit ledger (`runEnvPrAction`). The environment's token stays in this process: nothing is
- * spawned on that path.
+ * approve/merge code and audit ledger (`runEnvPrAction`). The environment's token stays in the bot: nothing is spawned
+ * on that path.
  */
 
 import { spawn } from 'node:child_process';
@@ -35,12 +33,17 @@ import { classifyGhArgv, GH_ARGV_GH_VERSION } from '@soma/process-shared/dev-too
 import type { EnvGithubConfig, Fetch } from '@soma/process-shared/env-github/env-github.js';
 import { loadEnvGithub } from '@soma/process-shared/env-github/env-github-config.js';
 import { runEnvPrAction } from '@soma/process-shared/env-github/env-pr-action.js';
-import type { ToolDefinition, ToolResult } from '@soma/process-shared/mcp/base-mcp-server.js';
+import type {
+  McpServerEnv,
+  ToolCallContext,
+  ToolDefinition,
+  ToolResult,
+} from '@soma/process-shared/mcp/base-mcp-server.js';
 import { BaseMcpServer } from '@soma/process-shared/mcp/base-mcp-server.js';
+import { McpServerLogger } from '@soma/process-shared/mcp/server-logger.js';
 import { isSecretRef, resolveSecretRefs, SecretRefError } from '@soma/process-shared/secret-ref.js';
-import { StderrLogger } from '@soma/process-shared/stderr-logger.js';
 
-const logger = new StderrLogger('DevToolsMCP');
+const logger = new McpServerLogger('DevToolsMCP');
 
 /** gh is killed after this long. */
 export const DEV_TOOLS_GH_TIMEOUT_MS = 120_000;
@@ -109,10 +112,10 @@ function isExecutableFile(candidate: string): boolean {
 }
 
 /**
- * The absolute path of gh, resolved once at startup: `SOMA_GH_BIN` when set (it must be an absolute path to an
+ * The absolute path of gh, resolved once per server: `SOMA_GH_BIN` when set (it must be an absolute path to an
  * executable), else the first `gh` on the absolute `PATH` entries (a relative entry would resolve from the cwd).
  */
-export function resolveGhBin(env: NodeJS.ProcessEnv): GhBin {
+export function resolveGhBin(env: McpServerEnv): GhBin {
   const override = env.SOMA_GH_BIN;
   if (override !== undefined && override !== '') {
     if (!path.isAbsolute(override))
@@ -198,7 +201,7 @@ export function openSeenRegularFile(file: string, seen: { dev: number; ino: numb
  * runs on the event loop. So `lstat` first (a regular file, not a link), then {@link openSeenRegularFile}.
  */
 export function resolveGhIdentity(
-  env: NodeJS.ProcessEnv,
+  env: McpServerEnv,
 ): { ok: true; identity: GhIdentity } | { ok: false; reason: string } {
   const dir = env.SOMA_DEV_TOOLS_GH_CONFIG_DIR;
   if (dir === undefined || !path.isAbsolute(dir)) return { ok: false, reason: NO_BOT_IDENTITY };
@@ -221,7 +224,7 @@ export function resolveGhIdentity(
 
 // ── environment ───────────────────────────────────────────
 
-/** Passed on from this server's environment when set: locale, time zone, proxy and CA settings. Nothing else is. */
+/** Passed on from this server's settings when set: locale, time zone, proxy and CA settings. Nothing else is. */
 const PASS_THROUGH = [
   'TZ',
   'LANG',
@@ -243,7 +246,7 @@ const PASS_THROUGH = [
  * {@link runGh} pins the bot's hosts.yml; empty for the version probe). No token variable is set — gh would prefer one
  * over hosts.yml. No prompt, pager, browser, editor or update check.
  */
-export function buildGhEnv(env: NodeJS.ProcessEnv, home: string): Record<string, string> {
+export function buildGhEnv(env: McpServerEnv, home: string): Record<string, string> {
   const out: Record<string, string> = {};
   if (env.PATH !== undefined) out.PATH = env.PATH;
   out.HOME = home;
@@ -312,7 +315,7 @@ export interface GhRunResult {
   stdout: string;
   stderr: string;
   truncated: boolean;
-  /** Why there is no exit code: gh could not start, was killed at the time limit, or died of a signal. */
+  /** Why there is no exit code: gh could not start, was killed (the time limit, a cancelled call), or died of a signal. */
   error?: string;
 }
 
@@ -321,8 +324,8 @@ export interface RunGhOptions {
   args: readonly string[];
   /** Its token is pinned in the call's dir and scrubbed from the output. null only for the startup version probe. */
   identity: GhIdentity | null;
-  /** This server's environment; only what {@link buildGhEnv} picks reaches gh. */
-  env: NodeJS.ProcessEnv;
+  /** This server's settings; only what {@link buildGhEnv} picks reaches gh. */
+  env: McpServerEnv;
   /** Where the call's private directory is made. */
   tmpRoot: string;
   timeoutMs: number;
@@ -331,6 +334,8 @@ export interface RunGhOptions {
   removeDir?: (dir: string) => void;
   /** Told gh's pid once it is spawned (a test checks the killed process is gone). */
   onSpawn?: (pid: number) => void;
+  /** The tool call's: aborted, gh is killed. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -392,14 +397,20 @@ export async function runGh(options: RunGhOptions): Promise<GhRunResult> {
     const cwd = dir;
     return await new Promise<GhRunResult>((resolve) => {
       let settled = false;
-      let timedOut = false;
+      /** Why this call killed gh. */
+      let killed: string | undefined;
       const timers: NodeJS.Timeout[] = [];
       const settle = (result: GhRunResult) => {
         if (settled) return;
         settled = true;
         for (const timer of timers) clearTimeout(timer);
+        options.signal?.removeEventListener('abort', onAbort);
         resolve(result);
       };
+      if (options.signal?.aborted) {
+        settle(finish(null, 'gh was not run: the call was cancelled'));
+        return;
+      }
       const child = spawn(options.bin, [...options.args], {
         cwd,
         env: buildGhEnv(options.env, cwd),
@@ -414,25 +425,26 @@ export async function runGh(options: RunGhOptions): Promise<GhRunResult> {
       child.stderr?.on('data', (chunk: string) => stderr.push(chunk));
       child.on('error', (error) => settle(finish(null, `gh could not be run: ${error.message}`)));
       child.on('close', (code, signal) => {
-        if (timedOut) settle(finish(null, `gh timed out after ${options.timeoutMs / 1000} s and was killed`));
+        if (killed !== undefined) settle(finish(null, killed));
         else if (code === null) settle(finish(null, `gh was killed by ${signal ?? 'a signal'}`));
         else settle(finish(code));
       });
+      const kill = (why: string) => {
+        if (killed !== undefined || settled) return;
+        killed = why;
+        child.kill('SIGKILL');
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        // 'close' follows the kill; should it not come, the call still ends.
+        timers.push(setTimeout(() => settle(finish(null, why)), 2_000));
+      };
+      function onAbort(): void {
+        kill('gh was killed: the call was cancelled');
+      }
       timers.push(
-        setTimeout(() => {
-          timedOut = true;
-          child.kill('SIGKILL');
-          child.stdout?.destroy();
-          child.stderr?.destroy();
-          // 'close' follows the kill; should it not come, the call still ends.
-          timers.push(
-            setTimeout(
-              () => settle(finish(null, `gh timed out after ${options.timeoutMs / 1000} s and was killed`)),
-              2_000,
-            ),
-          );
-        }, options.timeoutMs),
+        setTimeout(() => kill(`gh timed out after ${options.timeoutMs / 1000} s and was killed`), options.timeoutMs),
       );
+      options.signal?.addEventListener('abort', onAbort, { once: true });
     });
   } catch (error) {
     return finish(null, `gh could not be run: ${error instanceof Error ? error.message : String(error)}`);
@@ -442,7 +454,7 @@ export async function runGh(options: RunGhOptions): Promise<GhRunResult> {
       try {
         (options.removeDir ?? removeDirDefault)(dir);
       } catch {
-        logger.warn('could not remove the gh scratch dir', { dir });
+        logger.warn(`could not remove the gh scratch dir ${dir}`);
       }
     }
   }
@@ -451,8 +463,8 @@ export async function runGh(options: RunGhOptions): Promise<GhRunResult> {
 // ── tool ──────────────────────────────────────────────────
 
 export interface GhToolDeps {
-  /** This server's environment: the identity is read from it on every call. */
-  env: NodeJS.ProcessEnv;
+  /** This server's settings: the identity is read from them on every call. */
+  env: McpServerEnv;
   ghBin: GhBin;
   tmpRoot?: string;
   timeoutMs?: number;
@@ -475,6 +487,12 @@ function noGithubAccount(name: string): string {
   return `no GitHub account ${name}`;
 }
 
+/** An error by its class and code only: its message may quote the config file. */
+function errorKind(error: unknown): string {
+  const { name = 'Error', code } = (error ?? {}) as NodeJS.ErrnoException;
+  return code === undefined ? name : `${name} ${code}`;
+}
+
 interface AccountGithub {
   /** The server's environment user, for the ledger. */
   envUser?: string;
@@ -489,7 +507,7 @@ interface AccountGithub {
  * caller never quotes the file or names a secret.
  */
 function readAccountGithub(
-  env: NodeJS.ProcessEnv,
+  env: McpServerEnv,
   name: string,
 ): { ok: true; account: AccountGithub } | { ok: false; reason: string } {
   const none = { ok: false as const, reason: noGithubAccount(name) };
@@ -502,7 +520,7 @@ function readAccountGithub(
     const code = (error as NodeJS.ErrnoException).code;
     if (code === 'ENOENT') return none;
     // Never the error itself: a JSON parse error quotes the text around the fault, and this file holds secrets.
-    logger.warn('the config could not be read', { error: (error as Error)?.name ?? 'Error', code });
+    logger.warn(`the config could not be read (${errorKind(error)})`);
     return { ok: false, reason: `${noGithubAccount(name)}: the config could not be read` };
   }
   const servers = (raw as Record<string, unknown> | null)?.['server-tools'];
@@ -553,17 +571,16 @@ function basesOf(when: unknown): string[] {
  * token missing from the store still fails the call, not the list). No config, an unreadable one or none of these: [].
  * Never throws (the tool list depends on it), never logs the file's content.
  */
-export function listGithubAccounts(env: NodeJS.ProcessEnv): GithubAccountSummary[] {
+export function listGithubAccounts(env: McpServerEnv): GithubAccountSummary[] {
   const file = env.SOMA_CONFIG_FILE;
   if (!file) return [];
   let raw: unknown;
   try {
     raw = JSON.parse(fs.readFileSync(file, 'utf8'));
   } catch (error) {
-    const code = (error as NodeJS.ErrnoException | null)?.code;
     // Never the error itself: a JSON parse error quotes the text around the fault, and this file holds secrets.
-    if (code !== 'ENOENT')
-      logger.warn('the config could not be read', { error: (error as Error)?.name ?? 'Error', code });
+    if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT')
+      logger.warn(`the config could not be read (${errorKind(error)})`);
     return [];
   }
   try {
@@ -612,7 +629,7 @@ function accountsSentence(accounts: readonly GithubAccountSummary[]): string {
  * {@link listGithubAccounts} when there are any — read again on every list, so a session sees the config as it is.
  * Without accounts it is {@link GH_TOOL} itself.
  */
-export function ghToolFor(env: NodeJS.ProcessEnv): typeof GH_TOOL {
+export function ghToolFor(env: McpServerEnv): typeof GH_TOOL {
   const accounts = listGithubAccounts(env);
   if (accounts.length === 0) return GH_TOOL;
   return { ...GH_TOOL, description: `${GH_TOOL.description} ${accountsSentence(accounts)}` };
@@ -664,9 +681,9 @@ async function accountCall(deps: GhToolDeps, input: { account?: unknown; args?: 
 }
 
 /** The `gh` tool: argv check, then identity, then gh — or, when the input has an `account` key, the account path. */
-export function createGhTool(deps: GhToolDeps): { call(input: unknown): Promise<ToolResult> } {
+export function createGhTool(deps: GhToolDeps): { call(input: unknown, signal?: AbortSignal): Promise<ToolResult> } {
   return {
-    async call(input: unknown): Promise<ToolResult> {
+    async call(input: unknown, signal?: AbortSignal): Promise<ToolResult> {
       // The key, whatever its value: a call that names an account never falls back to the bot.
       if (typeof input === 'object' && input !== null && Object.hasOwn(input, 'account')) {
         return accountCall(deps, input as { account?: unknown; args?: unknown });
@@ -691,6 +708,7 @@ export function createGhTool(deps: GhToolDeps): { call(input: unknown): Promise<
         maxChars: DEV_TOOLS_GH_MAX_CHARS,
         removeDir: deps.removeDir,
         onSpawn: deps.onSpawn,
+        signal,
       });
       logger.info('gh ran', { kind: verdict.kind, summary: verdict.summary, exitCode: result.exitCode });
       return { content: [{ type: 'text', text: JSON.stringify(result) }], isError: result.exitCode !== 0 };
@@ -700,13 +718,13 @@ export function createGhTool(deps: GhToolDeps): { call(input: unknown): Promise<
 
 // ── gh version ────────────────────────────────────────────
 
-/** The startup `gh --version` is killed after this long. */
+/** The `gh --version` probe is killed after this long. */
 const VERSION_TIMEOUT_MS = 5_000;
 
 export interface GhVersionCheck {
   bin: string;
-  /** This server's environment; only what {@link buildGhEnv} picks reaches gh. */
-  env: NodeJS.ProcessEnv;
+  /** A server's settings; only what {@link buildGhEnv} picks reaches gh. */
+  env: McpServerEnv;
   tmpRoot?: string;
   timeoutMs?: number;
   warn: (message: string, data: Record<string, string>) => void;
@@ -739,39 +757,51 @@ export async function checkGhVersion(check: GhVersionCheck): Promise<string | un
   return found;
 }
 
-class DevToolsMcpServer extends BaseMcpServer {
-  private readonly ghBin = resolveGhBin(process.env);
-  private readonly gh = createGhTool({ env: process.env, ghBin: this.ghBin });
+/**
+ * The gh binaries whose version was looked at, by path, change time and size — a fact of the host, the same for every
+ * session: a server is made for every turn, and a gh that did not change since is not asked again.
+ */
+const checkedGhBins = new Set<string>();
 
-  constructor() {
-    super('dev-tools');
-    if (this.ghBin.ok) {
+/** Whether `bin`, as it is now, still has to be checked; it counts as checked from here on. */
+export function claimGhVersionCheck(bin: string, checked: Set<string> = checkedGhBins): boolean {
+  let key = bin;
+  try {
+    const stat = fs.statSync(bin);
+    key = `${bin}\0${stat.mtimeMs}\0${stat.size}`;
+  } catch {
+    // Gone meanwhile: the probe says so once.
+  }
+  if (checked.has(key)) return false;
+  checked.add(key);
+  return true;
+}
+
+export class DevToolsMcpServer extends BaseMcpServer {
+  private readonly ghBin: GhBin;
+  private readonly gh: ReturnType<typeof createGhTool>;
+
+  constructor(env: McpServerEnv) {
+    super('dev-tools', env);
+    this.ghBin = resolveGhBin(this.env);
+    this.gh = createGhTool({ env: this.env, ghBin: this.ghBin });
+    if (this.ghBin.ok && claimGhVersionCheck(this.ghBin.path)) {
       void checkGhVersion({
         bin: this.ghBin.path,
-        env: process.env,
-        warn: (message, data) => logger.warn(message, data),
+        env: this.env,
+        // Two version strings, nothing of a call: said in the message, which is what the bot's log keeps.
+        warn: (message, data) => logger.warn(`${message} ${JSON.stringify(data)}`),
       }).catch(() => undefined);
     }
   }
 
   /** Called on every `tools/list`: the account list is read then. */
   defineTools(): ToolDefinition[] {
-    return [ghToolFor(process.env)];
+    return [ghToolFor(this.env)];
   }
 
-  async handleTool(name: string, args: Record<string, unknown>): Promise<ToolResult> {
+  async handleTool(name: string, args: Record<string, unknown>, { signal }: ToolCallContext): Promise<ToolResult> {
     if (name !== GH_TOOL.name) throw new Error(`Unknown tool: ${name}`);
-    return this.gh.call(args);
+    return this.gh.call(args, signal);
   }
-}
-
-const invokedDirectly =
-  require.main === module ||
-  ['dev-tools-mcp-server.ts', 'dev-tools-mcp-server.js'].includes(path.basename(process.argv[1] ?? ''));
-
-if (invokedDirectly) {
-  new DevToolsMcpServer().run().catch((error) => {
-    logger.error('dev-tools MCP server error', error);
-    process.stderr.write('', () => process.exit(1));
-  });
 }

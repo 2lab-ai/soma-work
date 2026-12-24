@@ -8,6 +8,7 @@
  * repositories and branches the account entry lists are read; the GitHub token never leaves server-tools.
  */
 
+import { setImmediate } from 'node:timers/promises';
 import { blake3 } from '@noble/hashes/blake3';
 import { CfError, type CfFetch, type CfResponse } from './env-cloudflare.js';
 
@@ -246,24 +247,38 @@ export interface StaticAsset {
   base64: string;
 }
 
+/** Characters of base64 hashed at a time. */
+const HASH_PIECE = 1024 * 1024;
+
+/** BLAKE3 of the base64 text and the extension, a piece at a time: 64 MB in one go would stop the bot for seconds. */
+async function assetHash(base64: string, extension: string): Promise<string> {
+  const hash = blake3.create({});
+  for (let at = 0; at < base64.length; at += HASH_PIECE) {
+    hash.update(Buffer.from(base64.slice(at, at + HASH_PIECE), 'latin1'));
+    await setImmediate();
+  }
+  hash.update(Buffer.from(extension, 'utf8'));
+  return Buffer.from(hash.digest()).toString('hex').slice(0, 32);
+}
+
 /**
  * Static assets as Cloudflare's upload takes them, hashed exactly as wrangler does (deploy-helpers `hashFile`,
  * blake3-wasm): the first 32 hex characters of the BLAKE3 of the file's base64 followed by its extension (no dot).
  * The same hash as wrangler's lets Cloudflare skip files a wrangler deploy already uploaded.
  */
-export function staticAssets(files: SourceFile[]): StaticAsset[] {
-  return files.map(({ path, bytes }) => {
+export async function staticAssets(files: SourceFile[]): Promise<StaticAsset[]> {
+  const assets: StaticAsset[] = [];
+  for (const { path, bytes } of files) {
     const base64 = bytes.toString('base64');
     const dot = path.lastIndexOf('.');
     const extension = dot > path.lastIndexOf('/') && dot >= 0 ? path.slice(dot + 1) : '';
-    return {
+    assets.push({
       path: `/${path}`,
-      hash: Buffer.from(blake3(Buffer.from(base64 + extension, 'utf8')))
-        .toString('hex')
-        .slice(0, 32),
+      hash: await assetHash(base64, extension),
       size: bytes.length,
       type: MEDIA_TYPES[extension.toLowerCase()] ?? 'application/octet-stream',
       base64,
-    };
-  });
+    });
+  }
+  return assets;
 }

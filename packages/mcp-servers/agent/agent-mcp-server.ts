@@ -1,5 +1,3 @@
-#!/usr/bin/env node
-
 /**
  * Agent MCP Server — agent_chat / agent_reply tools.
  *
@@ -7,14 +5,15 @@
  *  - chat: Start a new conversation with a named sub-agent
  *  - chat-reply: Continue an existing agent conversation
  *
- * The server receives agent configurations via SOMA_AGENT_CONFIGS env var
+ * The server receives agent configurations in its settings (`SOMA_AGENT_CONFIGS`)
  * and creates per-agent Claude queries using the agent's system prompt.
  *
  * Trace: docs/multi-agent/trace.md, Scenarios 4, 5
  */
 
-import type { ToolDefinition, ToolResult } from '@soma/process-shared/mcp/base-mcp-server.js';
+import type { McpServerEnv, ToolDefinition, ToolResult } from '@soma/process-shared/mcp/base-mcp-server.js';
 import { BaseMcpServer } from '@soma/process-shared/mcp/base-mcp-server.js';
+import { McpServerLogger } from '@soma/process-shared/mcp/server-logger.js';
 import { randomUUID } from 'crypto';
 
 // ── Types ──────────────────────────────────────────────────
@@ -36,16 +35,14 @@ interface AgentSession {
 
 // ── Config ─────────────────────────────────────────────────
 
-function loadAgentConfigs(): Record<string, AgentConfigEntry> {
-  const raw = process.env.SOMA_AGENT_CONFIGS;
+const logger = new McpServerLogger('agent-mcp-server');
+
+function loadAgentConfigs(raw: string | undefined): Record<string, AgentConfigEntry> {
   if (!raw) return {};
   try {
     return JSON.parse(raw);
   } catch (error) {
-    console.error(
-      '[agent-mcp-server] Failed to parse SOMA_AGENT_CONFIGS:',
-      error instanceof Error ? error.message : String(error),
-    );
+    logger.error('Failed to parse SOMA_AGENT_CONFIGS', error);
     return {};
   }
 }
@@ -56,9 +53,9 @@ export class AgentMCPServer extends BaseMcpServer {
   private agentConfigs: Record<string, AgentConfigEntry>;
   private sessions = new Map<string, AgentSession>();
 
-  constructor() {
-    super('agent-mcp-server');
-    this.agentConfigs = loadAgentConfigs();
+  constructor(env: McpServerEnv) {
+    super('agent-mcp-server', env);
+    this.agentConfigs = loadAgentConfigs(this.env.SOMA_AGENT_CONFIGS);
   }
 
   defineTools(): ToolDefinition[] {
@@ -140,7 +137,7 @@ export class AgentMCPServer extends BaseMcpServer {
     }
 
     const agentConfig = this.agentConfigs[agentName];
-    // No user store / main model reaches this process (only SOMA_AGENT_CONFIGS):
+    // No user store / main model reaches this server (only SOMA_AGENT_CONFIGS):
     // the `sonnet` alias, resolved downstream, instead of a pinned Sonnet id.
     const model = agentConfig.model || 'sonnet';
 
@@ -218,11 +215,3 @@ export class AgentMCPServer extends BaseMcpServer {
     };
   }
 }
-
-// ── Main ───────────────────────────────────────────────────
-
-const server = new AgentMCPServer();
-server.run().catch((error) => {
-  console.error('Failed to start Agent MCP Server', error);
-  process.exit(1);
-});

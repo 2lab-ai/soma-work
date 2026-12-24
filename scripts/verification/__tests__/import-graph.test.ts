@@ -123,36 +123,28 @@ describe('import-graph extractor on this repository', () => {
     expect(graph.unresolved).toEqual([]);
   });
 
-  it('takes as MCP server entries the bin of every MCP server package, which covers every server the daemon launches', () => {
-    // Read off the package.json files: each package's bin, mapped to its source by these
+  it('takes as MCP server entries the main of every MCP server package, which covers every server the daemon runs', () => {
+    // Read off the package.json files: each package's main, mapped to its source by these
     // packages' layout (tsconfig rootDir '.', outDir 'dist').
     const serversDir = path.join(repoRoot, 'packages/mcp-servers');
-    const binSources = new Map<string, string[]>();
+    const mainSources = new Map<string, string>();
     for (const dir of fs.readdirSync(serversDir)) {
       const manifest = path.join(serversDir, dir, 'package.json');
       if (!fs.existsSync(manifest)) continue;
-      const pkg = JSON.parse(fs.readFileSync(manifest, 'utf8')) as {
-        name: string;
-        bin?: string | Record<string, string>;
-      };
-      const targets = typeof pkg.bin === 'string' ? [pkg.bin] : Object.values(pkg.bin ?? {});
-      binSources.set(
+      const pkg = JSON.parse(fs.readFileSync(manifest, 'utf8')) as { name: string; main: string };
+      mainSources.set(
         pkg.name,
-        targets.map((target) =>
-          path.posix.join('packages/mcp-servers', dir, target.replace(/^\.\/dist\//, '').replace(/\.js$/, '.ts')),
-        ),
+        path.posix.join('packages/mcp-servers', dir, pkg.main.replace(/^\.\/dist\//, '').replace(/\.js$/, '.ts')),
       );
     }
     const entries = graph.mcpServerEntries.map((id) => graph.nodes[id].path);
-    expect(entries).toEqual([...binSources.values()].flat().sort());
+    expect(entries).toEqual([...mainSources.values()].sort());
 
-    // src/internal-mcp-server-resolver.ts names each server it spawns by `<package>/bin`.
-    const launcher = fs.readFileSync(path.join(repoRoot, 'src/internal-mcp-server-resolver.ts'), 'utf8');
-    const launched = [...launcher.matchAll(/packageBinSpecifier: '(@soma\/[^']+)\/bin'/g)].map((match) => match[1]);
-    expect(launched.length).toBeGreaterThan(0);
-    for (const name of launched) {
-      expect(binSources.get(name)?.every((source) => entries.includes(source))).toBe(true);
-    }
+    // src/internal-mcp-servers.ts imports each server it runs by its package name.
+    const host = fs.readFileSync(path.join(repoRoot, 'src/internal-mcp-servers.ts'), 'utf8');
+    const imported = [...host.matchAll(/^import \{[^}]+\} from '(@soma\/mcp-server-[^']+)';$/gm)].map((m) => m[1]);
+    expect(imported.length).toBeGreaterThan(0);
+    for (const name of imported) expect(entries).toContain(mainSources.get(name));
   });
 });
 
@@ -200,7 +192,7 @@ describe('import-graph extractor on a complete fixture repository', () => {
     'packages/common/package.json': json({ name: '@soma/common', exports: { './env-paths': './dist/env-paths.js' } }),
     'packages/common/tsconfig.json': json({ compilerOptions: { module: 'commonjs', rootDir: 'src', outDir: 'dist' } }),
     'packages/common/src/env-paths.ts': 'export const commonEnv = 1;\n',
-    'packages/mcp-servers/demo/package.json': json({ name: '@soma/mcp-demo', bin: './dist/demo.js' }),
+    'packages/mcp-servers/demo/package.json': json({ name: '@soma/mcp-demo', main: './dist/demo.js' }),
     'packages/mcp-servers/demo/tsconfig.json': json({
       compilerOptions: { module: 'commonjs', rootDir: '.', outDir: 'dist' },
     }),

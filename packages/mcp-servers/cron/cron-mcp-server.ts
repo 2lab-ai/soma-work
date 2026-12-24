@@ -1,5 +1,3 @@
-#!/usr/bin/env node
-
 /**
  * Cron MCP Server — Exposes cron CRUD tools to the model.
  * Trace: docs/cron-scheduler/trace.md, Scenarios 2-3
@@ -8,9 +6,6 @@
  */
 
 import * as path from 'node:path';
-import { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { checkCronPromptValues, compileCronCondition } from '@soma/process-shared/cron/cron-condition.js';
 import {
   CronStorage,
@@ -18,9 +13,11 @@ import {
   isValidCronExpression,
   isValidCronName,
 } from '@soma/process-shared/cron/cron-storage.js';
-import { StderrLogger } from '@soma/process-shared/stderr-logger.js';
+import type { McpServerEnv, ToolDefinition, ToolResult } from '@soma/process-shared/mcp/base-mcp-server.js';
+import { BaseMcpServer } from '@soma/process-shared/mcp/base-mcp-server.js';
+import { McpServerLogger } from '@soma/process-shared/mcp/server-logger.js';
 
-const logger = new StderrLogger('CronMcpServer');
+const logger = new McpServerLogger('CronMcpServer');
 
 // --- Context parsing ---
 
@@ -580,225 +577,180 @@ export function handleList(context: CronContext, storage: CronStorage): { text: 
 
 // --- Server ---
 
-class CronMcpServer {
-  private server: Server;
-  private context: CronContext;
-  private storage: CronStorage;
+export class CronMcpServer extends BaseMcpServer {
+  private readonly context: CronContext;
+  private readonly storage: CronStorage;
 
-  constructor() {
-    this.context = parseCronContext(process.env.SOMA_CRON_CONTEXT);
-    // Use SOMA_DATA_DIR from parent process to align with CronScheduler's storage path.
-    // Without this, MCP subprocess uses process.cwd() which may differ from the app's DATA_DIR.
-    const dataDir = process.env.SOMA_DATA_DIR;
-    const cronFilePath = dataDir
-      ? path.join(dataDir, 'cron-jobs.json')
-      : path.join(process.cwd(), 'data', 'cron-jobs.json');
-    this.storage = new CronStorage(cronFilePath);
-    this.server = new Server({ name: 'cron', version: '1.0.0' }, { capabilities: { tools: {} } });
-    this.setupHandlers();
+  constructor(env: McpServerEnv) {
+    super('cron', env);
+    this.context = parseCronContext(this.env.SOMA_CRON_CONTEXT);
+    // The host's data directory: the file CronScheduler reads.
+    const dataDir = this.env.SOMA_DATA_DIR || path.join(process.cwd(), 'data');
+    this.storage = new CronStorage(path.join(dataDir, 'cron-jobs.json'));
   }
 
-  private setupHandlers(): void {
-    this.server.setRequestHandler(ListToolsRequestSchema, async () => ({
-      tools: [
-        {
-          name: 'cron_create',
-          description:
-            'Register a recurring cron job. When the cron fires, the prompt is injected as a user message into the target session.',
-          inputSchema: {
-            type: 'object',
-            properties: {
-              name: {
-                type: 'string',
-                description: 'Unique name for the cron job (alphanumeric, hyphens, underscores, 1-64 chars)',
-              },
-              expression: {
-                type: 'string',
-                description: '5-field cron expression: min hour dom mon dow. Example: "0 9 * * 1-5" (weekdays at 9am)',
-              },
-              prompt: { type: 'string', description: 'Message to inject when cron fires (max 4000 chars)' },
-              channel: { type: 'string', description: 'Target Slack channel ID. Defaults to current channel.' },
-              threadTs: {
-                type: 'string',
-                description:
-                  'Thread whose session runs the prompt (target=thread: the thread the prompt is posted in). If omitted, the prompt runs in the session an earlier fire of this job opened when that session is awake, otherwise in a new thread — never in another session of the channel.',
-              },
-              mode: {
-                type: 'string',
-                enum: ['default', 'fastlane'],
-                description:
-                  "Execution mode. default: run in the job's own session (see threadTs), queued while a turn runs there — a session waiting on its user's answer runs the prompt at once and its question stays open. fastlane: always create new thread immediately.",
-              },
-              target: {
-                type: 'string',
-                enum: ['channel', 'thread', 'dm'],
-                description:
-                  "Delivery target. channel (default): the prompt runs as a model turn — in threadTs's session when threadTs is given, else in the job's own thread. thread: posts the prompt TEXT as a reply in threadTs and nothing runs it (a reminder, not a task) — to have the model run the prompt and report in a thread, keep target channel and pass threadTs. dm: sends the prompt text to the owner as a DM; nothing runs it.",
-              },
-              condition: CONDITION_SCHEMA,
-              run_on: RUN_ON_SCHEMA,
-              model_type: {
-                type: 'string',
-                enum: ['default', 'opus', 'fable', 'fast', 'custom'],
-                description:
-                  "Model selection. default: use the creator's current default model at fire time. opus / fable: the latest opus / fable (1M), resolved at fire time. fast: the sonnet tier of the creator's current default model, resolved at fire time (Claude → sonnet, Codex → terra, Grok → grok). custom: specify model_name.",
-              },
-              model_name: {
-                type: 'string',
-                description: 'Model identifier when model_type=custom (e.g. "claude-sonnet-4-20250514")',
-              },
+  defineTools(): ToolDefinition[] {
+    return [
+      {
+        name: 'cron_create',
+        description:
+          'Register a recurring cron job. When the cron fires, the prompt is injected as a user message into the target session.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            name: {
+              type: 'string',
+              description: 'Unique name for the cron job (alphanumeric, hyphens, underscores, 1-64 chars)',
             },
-            required: ['name', 'expression', 'prompt'],
-          },
-        },
-        {
-          name: 'cron_update',
-          description:
-            'Update fields of an existing cron job (partial update — omitted fields stay unchanged). ' +
-            "Model: model_type 'default' clears the override so the job uses the creator's current default model at fire time; 'opus' / 'fable' use the latest opus / fable (1M) resolved at fire time; 'fast' uses the sonnet tier of the creator's current default model (Claude → sonnet, Codex → terra, Grok → grok), resolved at fire time; 'custom' requires model_name. " +
-            "Output: target 'channel' posts a new channel message (clears thread anchor); 'thread' replies in a thread (requires threadTs); 'dm' messages the job owner. " +
-            "Admins may pass owner to update another user's job.",
-          inputSchema: {
-            type: 'object',
-            properties: {
-              name: { type: 'string', description: 'Name of the cron job to update' },
-              owner: {
-                type: 'string',
-                description: "Job owner's Slack user ID. Admin only — required to update another user's job.",
-              },
-              expression: { type: 'string', description: 'New 5-field cron expression: min hour dom mon dow' },
-              prompt: { type: 'string', description: 'New prompt (max 4000 chars)' },
-              channel: { type: 'string', description: 'New target Slack channel ID' },
-              threadTs: { type: 'string', description: 'New thread timestamp (for target=thread)' },
-              clear_threadTs: { type: 'boolean', description: 'Clear the stored thread anchor' },
-              mode: {
-                type: 'string',
-                enum: ['default', 'fastlane'],
-                description: 'Execution mode. default clears the fastlane override.',
-              },
-              target: {
-                type: 'string',
-                enum: ['channel', 'thread', 'dm'],
-                description:
-                  'Delivery target. channel: new message in channel. thread: reply in thread (requires threadTs). dm: direct message to job owner.',
-              },
-              condition: CONDITION_SCHEMA,
-              run_on: RUN_ON_SCHEMA,
-              model_type: {
-                type: 'string',
-                enum: ['default', 'opus', 'fable', 'fast', 'custom'],
-                description:
-                  "Model selection. default: use the creator's current default model at fire time. opus / fable: the latest opus / fable (1M), resolved at fire time. fast: the sonnet tier of the creator's current default model, resolved at fire time (Claude → sonnet, Codex → terra, Grok → grok). custom: specify model_name.",
-              },
-              model_name: {
-                type: 'string',
-                description: 'Model identifier when model_type=custom (e.g. "claude-sonnet-4-20250514")',
-              },
+            expression: {
+              type: 'string',
+              description: '5-field cron expression: min hour dom mon dow. Example: "0 9 * * 1-5" (weekdays at 9am)',
             },
-            required: ['name'],
-          },
-        },
-        {
-          name: 'cron_delete',
-          description: "Delete a registered cron job by name. Admins may pass owner to delete another user's job.",
-          inputSchema: {
-            type: 'object',
-            properties: {
-              name: { type: 'string', description: 'Name of the cron job to delete' },
-              owner: {
-                type: 'string',
-                description: "Job owner's Slack user ID. Admin only — required to delete another user's job.",
-              },
+            prompt: { type: 'string', description: 'Message to inject when cron fires (max 4000 chars)' },
+            channel: { type: 'string', description: 'Target Slack channel ID. Defaults to current channel.' },
+            threadTs: {
+              type: 'string',
+              description:
+                'Thread whose session runs the prompt (target=thread: the thread the prompt is posted in). If omitted, the prompt runs in the session an earlier fire of this job opened when that session is awake, otherwise in a new thread — never in another session of the channel.',
             },
-            required: ['name'],
-          },
-        },
-        {
-          name: 'cron_list',
-          description:
-            "List registered cron jobs with schedule, model, and output target. Non-admins see their own jobs; admins see all users' jobs with the owner shown.",
-          inputSchema: {
-            type: 'object',
-            properties: {},
-          },
-        },
-        {
-          name: 'cron_history',
-          description:
-            'Show execution history for cron jobs. Shows when jobs ran, whether they succeeded or failed, and the execution path (idle inject, busy queue, new thread).',
-          inputSchema: {
-            type: 'object',
-            properties: {
-              name: { type: 'string', description: 'Filter by cron job name. Omit for all jobs.' },
-              limit: { type: 'number', description: 'Max records to return (default: 10)' },
+            mode: {
+              type: 'string',
+              enum: ['default', 'fastlane'],
+              description:
+                "Execution mode. default: run in the job's own session (see threadTs), queued while a turn runs there — a session waiting on its user's answer runs the prompt at once and its question stays open. fastlane: always create new thread immediately.",
+            },
+            target: {
+              type: 'string',
+              enum: ['channel', 'thread', 'dm'],
+              description:
+                "Delivery target. channel (default): the prompt runs as a model turn — in threadTs's session when threadTs is given, else in the job's own thread. thread: posts the prompt TEXT as a reply in threadTs and nothing runs it (a reminder, not a task) — to have the model run the prompt and report in a thread, keep target channel and pass threadTs. dm: sends the prompt text to the owner as a DM; nothing runs it.",
+            },
+            condition: CONDITION_SCHEMA,
+            run_on: RUN_ON_SCHEMA,
+            model_type: {
+              type: 'string',
+              enum: ['default', 'opus', 'fable', 'fast', 'custom'],
+              description:
+                "Model selection. default: use the creator's current default model at fire time. opus / fable: the latest opus / fable (1M), resolved at fire time. fast: the sonnet tier of the creator's current default model, resolved at fire time (Claude → sonnet, Codex → terra, Grok → grok). custom: specify model_name.",
+            },
+            model_name: {
+              type: 'string',
+              description: 'Model identifier when model_type=custom (e.g. "claude-sonnet-4-20250514")',
             },
           },
+          required: ['name', 'expression', 'prompt'],
         },
-      ],
-    }));
-
-    this.server.setRequestHandler(CallToolRequestSchema, async (request: any) => {
-      const toolName = request.params.name;
-      const args = request.params.arguments || {};
-
-      let result: { text: string; isError: boolean };
-
-      switch (toolName) {
-        case 'cron_create':
-          result = handleCreate(args, this.context, this.storage);
-          break;
-        case 'cron_update':
-          result = handleUpdate(args, this.context, this.storage);
-          break;
-        case 'cron_delete':
-          result = handleDelete(args, this.context, this.storage);
-          break;
-        case 'cron_list':
-          result = handleList(this.context, this.storage);
-          break;
-        case 'cron_history':
-          result = handleHistory(args, this.context, this.storage);
-          break;
-        default:
-          throw new Error(`Unknown tool: ${toolName}`);
-      }
-
-      return {
-        content: [{ type: 'text', text: result.text }],
-        isError: result.isError,
-      };
-    });
+      },
+      {
+        name: 'cron_update',
+        description:
+          'Update fields of an existing cron job (partial update — omitted fields stay unchanged). ' +
+          "Model: model_type 'default' clears the override so the job uses the creator's current default model at fire time; 'opus' / 'fable' use the latest opus / fable (1M) resolved at fire time; 'fast' uses the sonnet tier of the creator's current default model (Claude → sonnet, Codex → terra, Grok → grok), resolved at fire time; 'custom' requires model_name. " +
+          "Output: target 'channel' posts a new channel message (clears thread anchor); 'thread' replies in a thread (requires threadTs); 'dm' messages the job owner. " +
+          "Admins may pass owner to update another user's job.",
+        inputSchema: {
+          type: 'object',
+          properties: {
+            name: { type: 'string', description: 'Name of the cron job to update' },
+            owner: {
+              type: 'string',
+              description: "Job owner's Slack user ID. Admin only — required to update another user's job.",
+            },
+            expression: { type: 'string', description: 'New 5-field cron expression: min hour dom mon dow' },
+            prompt: { type: 'string', description: 'New prompt (max 4000 chars)' },
+            channel: { type: 'string', description: 'New target Slack channel ID' },
+            threadTs: { type: 'string', description: 'New thread timestamp (for target=thread)' },
+            clear_threadTs: { type: 'boolean', description: 'Clear the stored thread anchor' },
+            mode: {
+              type: 'string',
+              enum: ['default', 'fastlane'],
+              description: 'Execution mode. default clears the fastlane override.',
+            },
+            target: {
+              type: 'string',
+              enum: ['channel', 'thread', 'dm'],
+              description:
+                'Delivery target. channel: new message in channel. thread: reply in thread (requires threadTs). dm: direct message to job owner.',
+            },
+            condition: CONDITION_SCHEMA,
+            run_on: RUN_ON_SCHEMA,
+            model_type: {
+              type: 'string',
+              enum: ['default', 'opus', 'fable', 'fast', 'custom'],
+              description:
+                "Model selection. default: use the creator's current default model at fire time. opus / fable: the latest opus / fable (1M), resolved at fire time. fast: the sonnet tier of the creator's current default model, resolved at fire time (Claude → sonnet, Codex → terra, Grok → grok). custom: specify model_name.",
+            },
+            model_name: {
+              type: 'string',
+              description: 'Model identifier when model_type=custom (e.g. "claude-sonnet-4-20250514")',
+            },
+          },
+          required: ['name'],
+        },
+      },
+      {
+        name: 'cron_delete',
+        description: "Delete a registered cron job by name. Admins may pass owner to delete another user's job.",
+        inputSchema: {
+          type: 'object',
+          properties: {
+            name: { type: 'string', description: 'Name of the cron job to delete' },
+            owner: {
+              type: 'string',
+              description: "Job owner's Slack user ID. Admin only — required to delete another user's job.",
+            },
+          },
+          required: ['name'],
+        },
+      },
+      {
+        name: 'cron_list',
+        description:
+          "List registered cron jobs with schedule, model, and output target. Non-admins see their own jobs; admins see all users' jobs with the owner shown.",
+        inputSchema: {
+          type: 'object',
+          properties: {},
+        },
+      },
+      {
+        name: 'cron_history',
+        description:
+          'Show execution history for cron jobs. Shows when jobs ran, whether they succeeded or failed, and the execution path (idle inject, busy queue, new thread).',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            name: { type: 'string', description: 'Filter by cron job name. Omit for all jobs.' },
+            limit: { type: 'number', description: 'Max records to return (default: 10)' },
+          },
+        },
+      },
+    ];
   }
 
-  async run(): Promise<void> {
-    const transport = new StdioServerTransport();
-    await this.server.connect(transport);
-    logger.debug('Cron MCP server started');
+  async handleTool(name: string, args: Record<string, unknown>): Promise<ToolResult> {
+    const { text, isError } = this.call(name, args ?? {});
+    return { content: [{ type: 'text', text }], isError };
   }
-}
 
-// Singleton pattern
-let serverInstance: CronMcpServer | null = null;
-
-export function getCronServer(): CronMcpServer {
-  if (!serverInstance) {
-    serverInstance = new CronMcpServer();
+  /** A tool answers its own errors; anything thrown is a protocol error, not a tool's answer. */
+  protected override formatError(_toolName: string, error: unknown): never {
+    throw error;
   }
-  return serverInstance;
-}
 
-const invokedDirectly =
-  require.main === module ||
-  ['cron-mcp-server.ts', 'cron-mcp-server.js'].includes(path.basename(process.argv[1] ?? ''));
-
-async function main(): Promise<void> {
-  await getCronServer().run();
-}
-
-// Direct execution entry point
-if (invokedDirectly) {
-  main().catch((error) => {
-    logger.error('Cron MCP server error', error);
-    process.stderr.write('', () => process.exit(1));
-  });
+  private call(name: string, args: Record<string, any>): { text: string; isError: boolean } {
+    switch (name) {
+      case 'cron_create':
+        return handleCreate(args, this.context, this.storage);
+      case 'cron_update':
+        return handleUpdate(args, this.context, this.storage);
+      case 'cron_delete':
+        return handleDelete(args, this.context, this.storage);
+      case 'cron_list':
+        return handleList(this.context, this.storage);
+      case 'cron_history':
+        return handleHistory(args, this.context, this.storage);
+      default:
+        throw new Error(`Unknown tool: ${name}`);
+    }
+  }
 }

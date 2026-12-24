@@ -1,5 +1,5 @@
 /**
- * The ledger database `DATA_DIR/work-queues.sqlite3` (.prd/37 §2.3). Every MCP process (one per session) and the host
+ * The ledger database `DATA_DIR/work-queues.sqlite3` (.prd/37 §2.3). Every work-queue MCP server (one per turn) and the host
  * read and change the same ledger, so it lives in SQLite (`node:sqlite`, as the metrics store does):
  *
  * - `mutate(fn)`: one `BEGIN IMMEDIATE` transaction — read the ledger, apply `fn` (a pure transition from

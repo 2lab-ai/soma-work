@@ -1,4 +1,8 @@
-#!/usr/bin/env node
+/**
+ * server-tools MCP server — an environment's hosts, databases, GitHub, Cloudflare and web logins, outside every model
+ * sandbox. One instance per turn, in the bot's process: every handler takes the instance's {@link ServerToolsContext},
+ * which says for whom the turn runs and where its files are. Nothing of a turn is kept at module level.
+ */
 
 import { createHash } from 'node:crypto';
 import { ACCOUNT_GH_FORMS } from '@soma/process-shared/dev-tools/gh-account-argv.js';
@@ -14,12 +18,18 @@ import {
 } from '@soma/process-shared/env-github/env-github.js';
 import { loadEnvGithub } from '@soma/process-shared/env-github/env-github-config.js';
 import { runEnvPrAction } from '@soma/process-shared/env-github/env-pr-action.js';
-import type { ToolDefinition, ToolResult } from '@soma/process-shared/mcp/base-mcp-server.js';
+import type {
+  McpServerEnv,
+  ToolCallContext,
+  ToolDefinition,
+  ToolResult,
+} from '@soma/process-shared/mcp/base-mcp-server.js';
 import { BaseMcpServer } from '@soma/process-shared/mcp/base-mcp-server.js';
 import { ConfigCache } from '@soma/process-shared/mcp/config-cache.js';
+import { type ChildResult, commandFailure, type RunChild, runChild } from '@soma/process-shared/mcp/run-child.js';
+import { McpServerLogger } from '@soma/process-shared/mcp/server-logger.js';
 import { isSecretRef, resolveSecretRefs, SecretRefError } from '@soma/process-shared/secret-ref.js';
-import { StderrLogger } from '@soma/process-shared/stderr-logger.js';
-import { type ChildProcess, execFileSync, type SpawnSyncReturns, spawn, spawnSync } from 'child_process';
+import { type ChildProcess, spawn } from 'child_process';
 import { sourceCommit, sourceDir, sourceFile, sourcePath, sourceRef, staticAssets } from './env-cf-sources.js';
 import {
   type CfAccountConfig,
@@ -36,9 +46,9 @@ import {
   type EnvCloudflareConfig,
 } from './env-cloudflare.js';
 import { defaultLoginFetch, LoginError, type LoginFetch, login, loginSpec } from './env-login.js';
-import { redactLogSecrets } from './redact-logs.js';
+import { redactLogOutput } from './redact-logs.js';
 
-const configLogger = new StderrLogger('server-tools:config');
+const configLogger = new McpServerLogger('server-tools:config');
 
 // ── Constants ─────────────────────────────────────────────
 
@@ -116,22 +126,44 @@ type ServerToolsConfig = Record<string, ServerConfig>;
 
 // ── Config Loading (via ConfigCache) ───────────────────────
 
-const configCache = new ConfigCache<ServerToolsConfig>(
-  {},
-  {
-    section: 'server-tools',
-    loader: (raw: any) => {
-      if (raw && typeof raw === 'object') {
-        // Exclude "permission" reserved key — it's tool-level permission config, not a server entry
-        const { permission, ...servers } = raw;
-        return resolveServerSecrets(servers);
-      }
-      return {} as ServerToolsConfig; // Section removed/invalid → clear config
-    },
-    // A secret added or replaced from the dashboard's 비밀 tab is resolved on the next call (secret-access WU1).
-    watchDir: () => process.env.SOMA_SECRETS_DIR,
-  },
-);
+/** One server instance: what its handlers know. */
+export interface ServerToolsContext {
+  /**
+   * The instance's settings (`SOMA_CONFIG_FILE`, `SOMA_SECRETS_DIR`, `SOMA_AUDIT_DIR`, `SOMA_REQUESTER`) and, beside
+   * them, the whole environment its ssh children get.
+   */
+  readonly env: McpServerEnv;
+  readonly config: ConfigCache<ServerToolsConfig>;
+  /** Runs ssh to its end; tests put their own in. */
+  readonly run: RunChild;
+  /** Reaches GitHub and Cloudflare. Its own function: what was proven through it is remembered per fetch. */
+  readonly fetch: typeof globalThis.fetch;
+}
+
+export function createServerToolsContext(env: McpServerEnv, run: RunChild = runChild): ServerToolsContext {
+  return {
+    env,
+    config: new ConfigCache<ServerToolsConfig>(
+      {},
+      {
+        file: () => env.SOMA_CONFIG_FILE,
+        section: 'server-tools',
+        loader: (raw: any) => {
+          if (raw && typeof raw === 'object') {
+            // Exclude "permission" reserved key — it's tool-level permission config, not a server entry
+            const { permission, ...servers } = raw;
+            return resolveServerSecrets(servers, env.SOMA_SECRETS_DIR);
+          }
+          return {} as ServerToolsConfig; // Section removed/invalid → clear config
+        },
+        // A secret added or replaced from the dashboard's 비밀 tab is resolved on the next call (secret-access WU1).
+        watchDir: () => env.SOMA_SECRETS_DIR,
+      },
+    ),
+    run,
+    fetch: (input, init) => globalThis.fetch(input, init),
+  };
+}
 
 /**
  * Each server with its `{"$secret": name}` references replaced from the secret store the bot names in
@@ -177,7 +209,7 @@ const PHONE_KEY_HELD_BY_DAEMON = '(held by the phone service)';
  * resolved on its own: one whose token is not a reference, or whose secret is missing, is left out alone — the server
  * and its other accounts and tools stay.
  */
-function withSecretCloudflare(name: string, server: unknown): unknown {
+function withSecretCloudflare(name: string, server: unknown, secretsDir: string | undefined): unknown {
   const cloudflare = (server as { cloudflare?: unknown } | null)?.cloudflare;
   if (!cloudflare || typeof cloudflare !== 'object') return server;
   const { cloudflare: _section, ...rest } = server as Record<string, unknown>;
@@ -202,7 +234,7 @@ function withSecretCloudflare(name: string, server: unknown): unknown {
       continue;
     }
     try {
-      kept[account] = resolveSecretRefs(entry, process.env.SOMA_SECRETS_DIR);
+      kept[account] = resolveSecretRefs(entry, secretsDir);
     } catch (error) {
       if (!(error instanceof SecretRefError)) throw error;
       configLogger.warn(`server "${name}": cloudflare account "${account}" left out: ${error.message}`);
@@ -219,7 +251,7 @@ function withSecretCloudflare(name: string, server: unknown): unknown {
   return { ...rest, cloudflare: { accounts: kept } };
 }
 
-function resolveServerSecrets(servers: Record<string, unknown>): ServerToolsConfig {
+function resolveServerSecrets(servers: Record<string, unknown>, secretsDir: string | undefined): ServerToolsConfig {
   const out: ServerToolsConfig = {};
   for (const [name, entry] of Object.entries(servers)) {
     let server = entry;
@@ -230,7 +262,7 @@ function resolveServerSecrets(servers: Record<string, unknown>): ServerToolsConf
       const { github: _dropped, ...rest } = entry as Record<string, unknown>;
       server = rest;
     }
-    server = withSecretCloudflare(name, server);
+    server = withSecretCloudflare(name, server, secretsDir);
     // The phone line's API key too (.prd/30 D9). server-tools never uses it — the daemon holds the line — so it is
     // not resolved here: a key not yet in the store must not take the environment's other tools with it.
     const phone = (server as { phone?: { apiKey?: unknown } } | null)?.phone;
@@ -245,7 +277,7 @@ function resolveServerSecrets(servers: Record<string, unknown>): ServerToolsConf
     }
     server = withSecretLogins(name, server);
     try {
-      out[name] = resolveSecretRefs(server, process.env.SOMA_SECRETS_DIR) as ServerConfig;
+      out[name] = resolveSecretRefs(server, secretsDir) as ServerConfig;
     } catch (error) {
       if (!(error instanceof SecretRefError)) throw error;
       configLogger.warn(`server "${name}" left out: ${error.message}`);
@@ -254,12 +286,8 @@ function resolveServerSecrets(servers: Record<string, unknown>): ServerToolsConf
   return out;
 }
 
-export function loadConfig(): ServerToolsConfig {
-  return configCache.get();
-}
-
-export function resetConfigCache(): void {
-  configCache.reset();
+export function loadConfig(ctx: ServerToolsContext): ServerToolsConfig {
+  return ctx.config.get();
 }
 
 /** The host a shell-based tool reaches on `server` — an environment with only a phone line has none. */
@@ -300,9 +328,18 @@ function buildToolResult(response: QueryResponse): ToolResult {
   return { content: [{ type: 'text' as const, text }] };
 }
 
+// ── Children ──────────────────────────────────────────────
+
+/** An ssh child's environment: the instance's settings, never the bot's own environment. */
+function childEnv(ctx: ServerToolsContext): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(ctx.env).filter(([, value]) => value !== undefined));
+}
+
 // ── SSH Tunnel Helper ─────────────────────────────────────
 
 async function withSshTunnel<T>(
+  ctx: ServerToolsContext,
+  signal: AbortSignal | undefined,
   sshHost: string,
   remoteHost: string,
   remotePort: number,
@@ -310,15 +347,26 @@ async function withSshTunnel<T>(
 ): Promise<T> {
   const localPort = Math.floor(Math.random() * 16000) + 49152;
   let sshTunnel: ChildProcess | null = null;
+  // The call was cancelled or the turn ended: the tunnel goes, and with it whatever `fn` still waits for.
+  const onAbort = () => sshTunnel?.kill();
 
   try {
-    sshTunnel = spawn('ssh', ['-L', `${localPort}:${remoteHost}:${remotePort}`, sshHost, '-N'], { stdio: 'pipe' });
+    signal?.throwIfAborted();
+    sshTunnel = spawn('ssh', ['-L', `${localPort}:${remoteHost}:${remotePort}`, sshHost, '-N'], {
+      stdio: 'pipe',
+      cwd: '/',
+      env: childEnv(ctx),
+    });
+    signal?.addEventListener('abort', onAbort, { once: true });
 
     await new Promise<void>((resolve, reject) => {
       const timeout = setTimeout(() => {
         reject(new Error('SSH tunnel timeout'));
       }, SSH_TUNNEL_TIMEOUT_MS);
 
+      // Drained, so ssh never blocks on a full pipe; a pipe's own error is ssh's end, not the bot's.
+      for (const stream of [sshTunnel!.stdin, sshTunnel!.stdout, sshTunnel!.stderr]) stream?.on('error', () => {});
+      sshTunnel!.stdout!.on('data', () => {});
       sshTunnel!.stderr!.on('data', () => {});
 
       setTimeout(() => {
@@ -338,8 +386,10 @@ async function withSshTunnel<T>(
       });
     });
 
+    signal?.throwIfAborted();
     return await fn(localPort);
   } finally {
+    signal?.removeEventListener('abort', onAbort);
     if (sshTunnel) {
       sshTunnel.kill();
     }
@@ -348,8 +398,12 @@ async function withSshTunnel<T>(
 
 // ── Server/DB Config Resolution ───────────────────────────
 
-function resolveServerAndDb(server: string, database: string): { sshHost: string; dbConfig: DatabaseConfig } {
-  const config = loadConfig();
+function resolveServerAndDb(
+  ctx: ServerToolsContext,
+  server: string,
+  database: string,
+): { sshHost: string; dbConfig: DatabaseConfig } {
+  const config = loadConfig(ctx);
 
   if (!config[server]) {
     throw new Error(`Unknown server: ${server}`);
@@ -606,8 +660,8 @@ function envApis(srv: ServerConfig): Record<string, unknown> {
   return out;
 }
 
-export function handleList() {
-  const config = loadConfig();
+export function handleList(ctx: ServerToolsContext) {
+  const config = loadConfig(ctx);
   const servers = Object.entries(config).map(([name, srv]) => ({
     name,
     ssh_host: srv.ssh?.host ?? null,
@@ -628,12 +682,11 @@ function readStderr(err: unknown): string {
   if (err && typeof err === 'object' && 'stderr' in err) {
     const v = (err as { stderr?: unknown }).stderr;
     if (typeof v === 'string') return v;
-    if (Buffer.isBuffer(v)) return v.toString('utf-8');
   }
   return '';
 }
 
-// `cause: err` preserves execFileSync exit code / signal / stderr through the rewrite.
+// `cause: err` preserves the exit code / signal / stderr through the rewrite.
 function rethrowAsSwarmError(err: unknown, server: string): never {
   if (NOT_SWARM_MANAGER_RE.test(readStderr(err))) {
     throw new Error(`Server '${server}' is not a Docker Swarm manager`, { cause: err });
@@ -656,18 +709,24 @@ function parseNdjson(output: string, source: string): unknown[] {
     });
 }
 
-function runSshDocker(sshHost: string, dockerArgs: string[], server: string): string {
-  try {
-    return execFileSync('ssh', [sshHost, ...dockerArgs], { timeout: 30000, encoding: 'utf-8' });
-  } catch (err) {
-    rethrowAsSwarmError(err, server);
-  }
+async function runSshDocker(
+  ctx: ServerToolsContext,
+  sshHost: string,
+  dockerArgs: string[],
+  server: string,
+  signal?: AbortSignal,
+): Promise<string> {
+  const args = [sshHost, ...dockerArgs];
+  const result = await ctx.run('ssh', args, { timeout: 30000, env: ctx.env, signal });
+  const err = commandFailure('ssh', args, result);
+  if (err) rethrowAsSwarmError(err, server);
+  return result.stdout;
 }
 
-export function handleListService(args: Record<string, unknown>) {
+export async function handleListService(ctx: ServerToolsContext, args: Record<string, unknown>, signal?: AbortSignal) {
   const server = args.server as string;
   const stack = args.stack as string | undefined;
-  const config = loadConfig();
+  const config = loadConfig(ctx);
 
   if (!config[server]) {
     throw new Error(`Unknown server: ${server}`);
@@ -686,7 +745,7 @@ export function handleListService(args: Record<string, unknown>) {
     source = 'docker ps';
   }
 
-  const output = runSshDocker(sshHost, dockerArgs, server);
+  const output = await runSshDocker(ctx, sshHost, dockerArgs, server, signal);
   const services = parseNdjson(output, source);
 
   return {
@@ -694,16 +753,16 @@ export function handleListService(args: Record<string, unknown>) {
   };
 }
 
-export function handleListStack(args: Record<string, unknown>) {
+export async function handleListStack(ctx: ServerToolsContext, args: Record<string, unknown>, signal?: AbortSignal) {
   const server = args.server as string;
-  const config = loadConfig();
+  const config = loadConfig(ctx);
 
   if (!config[server]) {
     throw new Error(`Unknown server: ${server}`);
   }
 
   const sshHost = hostOf(config, server);
-  const output = runSshDocker(sshHost, ['docker', 'stack', 'ls', '--format', 'json'], server);
+  const output = await runSshDocker(ctx, sshHost, ['docker', 'stack', 'ls', '--format', 'json'], server, signal);
   const stacks = parseNdjson(output, 'docker stack ls');
 
   return {
@@ -714,16 +773,17 @@ export function handleListStack(args: Record<string, unknown>) {
 // ── Logs ──────────────────────────────────────────────────
 
 const LOGS_TIMEOUT_MS = 30000;
-/** spawnSync applies this to stdout and stderr separately, so a reply can carry up to 1 MB of each. */
+/** Applied to stdout and stderr separately, so a reply can carry up to 1 MB of each. */
 const LOGS_MAX_BUFFER = 1024 * 1024;
 /** Redacted stderr a failure message carries at most. */
 const LOGS_ERROR_DETAIL_CHARS = 2000;
 const LOGS_STDERR_SEPARATOR = '----- stderr -----';
 
 /** Why a `logs` run failed, from fields that hold no output. */
-function logsFailureReason(result: SpawnSyncReturns<string>, timeoutMs = LOGS_TIMEOUT_MS): string {
+function logsFailureReason(result: ChildResult, timeoutMs = LOGS_TIMEOUT_MS): string {
   const code = (result.error as NodeJS.ErrnoException | undefined)?.code;
   if (code === 'ETIMEDOUT') return `timed out after ${timeoutMs / 1000}s`;
+  if (code === 'ABORT_ERR') return 'the call was cancelled';
   if (code === 'ENOBUFS') {
     return `output exceeded ${LOGS_MAX_BUFFER / (1024 * 1024)} MB on one stream; narrow the window with since/until or lower tail`;
   }
@@ -737,22 +797,22 @@ function logsFailureReason(result: SpawnSyncReturns<string>, timeoutMs = LOGS_TI
  * child's streams are never thrown — base-mcp-server returns the message to the model and the stderr logger
  * spreads the error's own properties, so raw `stdout`/`stderr` on it would reach both.
  */
-function logsFailure(
-  result: SpawnSyncReturns<string>,
+async function logsFailure(
+  result: ChildResult,
   command: string,
   server: string,
   timeoutMs = LOGS_TIMEOUT_MS,
-): Error {
+): Promise<Error> {
   let stderr = result.stderr ?? '';
   // A killed child can stop mid-line, and a secret cut short no longer matches its shape: keep whole lines only.
   if (result.error || result.signal) stderr = stderr.slice(0, stderr.lastIndexOf('\n') + 1);
-  let detail = redactLogSecrets(stderr).trimEnd();
+  let detail = (await redactLogOutput(stderr)).trimEnd();
   if (detail.length > LOGS_ERROR_DETAIL_CHARS) detail = `${detail.slice(0, LOGS_ERROR_DETAIL_CHARS)} [truncated]`;
   const head = `${command} failed on ${server}: ${logsFailureReason(result, timeoutMs)}`;
   return new Error(detail.length > 0 ? `${head}\n${detail}` : head);
 }
 
-export function handleLogs(args: Record<string, unknown>) {
+export async function handleLogs(ctx: ServerToolsContext, args: Record<string, unknown>, signal?: AbortSignal) {
   const server = args.server as string;
   const service = args.service as string;
   const stack = args.stack as string | undefined;
@@ -766,7 +826,7 @@ export function handleLogs(args: Record<string, unknown>) {
   }
   const timestamps = args.timestamps as boolean | undefined;
 
-  const config = loadConfig();
+  const config = loadConfig(ctx);
 
   if (!config[server]) {
     throw new Error(`Unknown server: ${server}`);
@@ -801,24 +861,23 @@ export function handleLogs(args: Record<string, unknown>) {
 
   sshArgs.push(service);
 
-  // Both streams are piped: the container's stderr comes back to the caller (redacted) instead of passing
-  // through to this process's own stderr.
-  const result = spawnSync('ssh', sshArgs, {
+  // Both streams come back to the caller (redacted): neither passes through to the bot's own stderr.
+  const result = await ctx.run('ssh', sshArgs, {
     timeout: LOGS_TIMEOUT_MS,
     maxBuffer: LOGS_MAX_BUFFER,
-    encoding: 'utf-8',
-    stdio: ['ignore', 'pipe', 'pipe'],
+    env: ctx.env,
+    signal,
   });
   if (result.error || result.status !== 0) {
-    throw logsFailure(result, stack !== undefined ? 'docker service logs' : 'docker logs', server);
+    throw await logsFailure(result, stack !== undefined ? 'docker service logs' : 'docker logs', server);
   }
 
-  const stdout = redactLogSecrets(result.stdout ?? '');
+  const stdout = await redactLogOutput(result.stdout ?? '');
   const stderr = result.stderr ?? '';
   const text =
     stderr.length === 0
       ? stdout
-      : `${stdout}${stdout === '' || stdout.endsWith('\n') ? '' : '\n'}${LOGS_STDERR_SEPARATOR}\n${redactLogSecrets(stderr)}`;
+      : `${stdout}${stdout === '' || stdout.endsWith('\n') ? '' : '\n'}${LOGS_STDERR_SEPARATOR}\n${await redactLogOutput(stderr)}`;
 
   return {
     content: [{ type: 'text' as const, text }],
@@ -828,7 +887,7 @@ export function handleLogs(args: Record<string, unknown>) {
 // ── ssh_exec (env-access WU2, #1210) ─────────────────────
 
 /**
- * Host commands run here, outside every model sandbox, with this process's ssh keys — no model reads
+ * Host commands run here, outside every model sandbox, with the bot's ssh keys — no model reads
  * a key or runs Bash ssh. The model sees the command's output, redacted for secret shapes. Admins
  * only: policy step 4 denies `ssh_exec` to everyone else (`build-stream-options.ts`).
  */
@@ -847,8 +906,11 @@ const GH_PR_VIEW_NOTICE =
   'gh_pr is going away: use mcp__dev-tools__gh {"args": ["pr", "view", "<n>", "-R", "<owner>/<repo>", "--json", "…"]}.';
 const GH_PR_WRITE_NOTICE = `gh_pr is going away: approve and merge with mcp__dev-tools__gh and account "<server>" — ${ACCOUNT_GH_FORMS}`;
 
-function envGithub(server: unknown): { name: string; config: ServerConfig; github: EnvGithubConfig } {
-  const config = loadConfig();
+function envGithub(
+  ctx: ServerToolsContext,
+  server: unknown,
+): { name: string; config: ServerConfig; github: EnvGithubConfig } {
+  const config = loadConfig(ctx);
   if (typeof server !== 'string' || !Object.keys(config).includes(server)) throw new Error(`Unknown server: ${server}`);
   return { name: server, config: config[server], github: loadEnvGithub(server, config[server]) };
 }
@@ -858,10 +920,11 @@ function envGithub(server: unknown): { name: string; config: ServerConfig; githu
  * confirmation and QA. Only the parts `repoReadPath` allows; nothing is written, so nothing is audited.
  */
 export async function handleGhRead(
+  ctx: ServerToolsContext,
   args: Record<string, unknown>,
-  fetchImpl: Fetch = globalThis.fetch as unknown as Fetch,
+  fetchImpl: Fetch = ctx.fetch as unknown as Fetch,
 ) {
-  const env = envGithub(args.server);
+  const env = envGithub(ctx, args.server);
   try {
     const answer = await repoRead(fetchImpl, env.github, args.path, args.query, args.fields);
     return {
@@ -879,10 +942,11 @@ export async function handleGhRead(
 // ── cf_api: an environment's Cloudflare calls (env-access WU6, #1214) ──
 
 function envCloudflare(
+  ctx: ServerToolsContext,
   server: unknown,
   accountArg: unknown,
 ): { name: string; config: ServerConfig; account: string; cloudflare: CfAccountConfig } {
-  const config = loadConfig();
+  const config = loadConfig(ctx);
   if (typeof server !== 'string' || !Object.keys(config).includes(server)) throw new Error(`Unknown server: ${server}`);
   const accounts = cloudflareAccounts(config[server].cloudflare);
   const names = Object.keys(accounts);
@@ -1021,7 +1085,7 @@ async function readSources(
     }
     const dir = sourcePath(assetsArg.dir);
     assets = {
-      files: staticAssets(await sourceDir(fetchImpl, token, ref.repo, commit, dir)),
+      files: await staticAssets(await sourceDir(fetchImpl, token, ref.repo, commit, dir)),
       ...(config ? { config: config as Record<string, unknown> } : {}),
     };
     delete out.assets;
@@ -1035,10 +1099,11 @@ async function readSources(
  * after (a write with no answer is recorded `unknown`). `fetchImpl` is for tests.
  */
 export async function handleCfApi(
+  ctx: ServerToolsContext,
   args: Record<string, unknown>,
-  fetchImpl: CfFetch = globalThis.fetch as unknown as CfFetch,
+  fetchImpl: CfFetch = ctx.fetch as unknown as CfFetch,
 ) {
-  const env = envCloudflare(args.server, args.account);
+  const env = envCloudflare(ctx, args.server, args.account);
   try {
     // The call is checked as asked before anything is read from GitHub; then again with what was read.
     cfRequest(env.account, env.cloudflare, { ...args, form: undefined, assets: undefined });
@@ -1050,7 +1115,7 @@ export async function handleCfApi(
       const answer = await cfCall(fetchImpl, env.cloudflare, request);
       return { content: [{ type: 'text' as const, text: JSON.stringify(answer) }] };
     }
-    const requester = process.env.SOMA_REQUESTER;
+    const requester = ctx.env.SOMA_REQUESTER;
     if (!requester) throw new CfError('not sent: the session has no requester to record');
     const audit = {
       server: env.name,
@@ -1081,7 +1146,7 @@ export async function handleCfApi(
         : {}),
     };
     try {
-      appendAudit(process.env.SOMA_AUDIT_DIR, { ...audit, phase: 'intent', detail });
+      appendAudit(ctx.env.SOMA_AUDIT_DIR, { ...audit, phase: 'intent', detail });
     } catch (err) {
       throw new CfError(`not sent: ${(err as Error).message}`);
     }
@@ -1092,14 +1157,14 @@ export async function handleCfApi(
       const phase = err instanceof CfOutcomeUnknownError ? 'unknown' : 'failed';
       const message = err instanceof CfError ? err.message : `cf_api failed on ${env.name}`;
       try {
-        appendAudit(process.env.SOMA_AUDIT_DIR, { ...audit, phase, detail: { ...detail, error: message } });
+        appendAudit(ctx.env.SOMA_AUDIT_DIR, { ...audit, phase, detail: { ...detail, error: message } });
       } catch (auditErr) {
         throw new CfError(`${message}; the audit ledger could not record it (${(auditErr as Error).message})`);
       }
       throw new CfError(message);
     }
     try {
-      appendAudit(process.env.SOMA_AUDIT_DIR, {
+      appendAudit(ctx.env.SOMA_AUDIT_DIR, {
         ...audit,
         phase: 'done',
         detail: { ...detail, status: answer.status },
@@ -1123,14 +1188,15 @@ export async function handleCfApi(
  * is for tests.
  */
 export async function handleGhPr(
+  ctx: ServerToolsContext,
   args: Record<string, unknown>,
-  fetchImpl: Fetch = globalThis.fetch as unknown as Fetch,
+  fetchImpl: Fetch = ctx.fetch as unknown as Fetch,
 ) {
   const action = args.action;
   if (typeof action !== 'string' || !(GH_PR_ACTIONS as readonly string[]).includes(action)) {
     throw new Error(`Invalid action: one of ${GH_PR_ACTIONS.join(', ')}`);
   }
-  const env = envGithub(args.server);
+  const env = envGithub(ctx, args.server);
   if (action === 'view') {
     try {
       const repo = allowedRepo(env.github, args.repo);
@@ -1155,8 +1221,8 @@ export async function handleGhPr(
     fetch: fetchImpl,
     auditTool: 'gh_pr',
     label: 'gh_pr',
-    requester: process.env.SOMA_REQUESTER,
-    auditDir: process.env.SOMA_AUDIT_DIR,
+    requester: ctx.env.SOMA_REQUESTER,
+    auditDir: ctx.env.SOMA_AUDIT_DIR,
   });
   return {
     content: [
@@ -1173,10 +1239,14 @@ export async function handleGhPr(
  * the person the bot names (`SOMA_REQUESTER`) and is written to the audit ledger before and after, without the
  * session. `fetchImpl` is for tests.
  */
-export async function handleLogin(args: Record<string, unknown>, fetchImpl: LoginFetch = defaultLoginFetch) {
+export async function handleLogin(
+  ctx: ServerToolsContext,
+  args: Record<string, unknown>,
+  fetchImpl: LoginFetch = defaultLoginFetch,
+) {
   const server = args.server;
   const account = args.account;
-  const config = loadConfig();
+  const config = loadConfig(ctx);
   if (typeof server !== 'string' || !Object.keys(config).includes(server)) throw new Error(`Unknown server: ${server}`);
   if (typeof account !== 'string' || account === '') throw new Error('account is required');
   const logins = config[server].web?.logins;
@@ -1186,7 +1256,7 @@ export async function handleLogin(args: Record<string, unknown>, fetchImpl: Logi
   const env = config[server];
   try {
     const spec = loginSpec(logins[account], account);
-    const requester = process.env.SOMA_REQUESTER;
+    const requester = ctx.env.SOMA_REQUESTER;
     if (!requester) throw new LoginError('not logged in: the session has no requester to record');
     const audit = {
       server,
@@ -1197,7 +1267,7 @@ export async function handleLogin(args: Record<string, unknown>, fetchImpl: Logi
     };
     const detail = { account, host: new URL(spec.url).host };
     try {
-      appendAudit(process.env.SOMA_AUDIT_DIR, { ...audit, phase: 'intent', detail });
+      appendAudit(ctx.env.SOMA_AUDIT_DIR, { ...audit, phase: 'intent', detail });
     } catch (err) {
       throw new LoginError(`not logged in: ${(err as Error).message}`);
     }
@@ -1207,7 +1277,7 @@ export async function handleLogin(args: Record<string, unknown>, fetchImpl: Logi
     } catch (err) {
       const message = err instanceof LoginError ? err.message : `login failed on ${server}`;
       try {
-        appendAudit(process.env.SOMA_AUDIT_DIR, { ...audit, phase: 'failed', detail: { ...detail, error: message } });
+        appendAudit(ctx.env.SOMA_AUDIT_DIR, { ...audit, phase: 'failed', detail: { ...detail, error: message } });
       } catch (auditErr) {
         throw new LoginError(
           `${message}; the audit ledger could not record the failure (${(auditErr as Error).message})`,
@@ -1216,7 +1286,7 @@ export async function handleLogin(args: Record<string, unknown>, fetchImpl: Logi
       throw new LoginError(message);
     }
     try {
-      appendAudit(process.env.SOMA_AUDIT_DIR, { ...audit, phase: 'done', detail: { ...detail, kind: session.kind } });
+      appendAudit(ctx.env.SOMA_AUDIT_DIR, { ...audit, phase: 'done', detail: { ...detail, kind: session.kind } });
     } catch (err) {
       throw new LoginError(
         `logged in to ${detail.host} as ${account}, but the audit ledger could not record it (${(err as Error).message}); the session was not handed out`,
@@ -1235,12 +1305,12 @@ const SSH_EXEC_TIMEOUT_NOTE =
   'Only the local ssh client was stopped: the remote command may still be running and its outcome is unknown. ' +
   'Check the host before running it again.';
 
-export function handleSshExec(args: Record<string, unknown>) {
+export async function handleSshExec(ctx: ServerToolsContext, args: Record<string, unknown>, signal?: AbortSignal) {
   const server = args.server as string;
   const command = args.command;
   const timeoutS = args.timeout_s ?? SSH_EXEC_DEFAULT_TIMEOUT_S;
 
-  const config = loadConfig();
+  const config = loadConfig(ctx);
   // Own keys only: `__proto__` or `toString` is not a server.
   if (typeof server !== 'string' || !Object.keys(config).includes(server)) {
     throw new Error(`Unknown server: ${server}`);
@@ -1260,35 +1330,31 @@ export function handleSshExec(args: Record<string, unknown>) {
   // BatchMode: never prompt for a password or a host key. `--` ends ssh's options before the host: OpenSSH
   // parses options again after the host otherwise, and a command such as `-oProxyCommand=…` would run on
   // this host, as the bot, outside every sandbox. The remote shell runs `command` as one string.
-  const result = spawnSync(
+  const result = await ctx.run(
     'ssh',
     ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '--', hostOf(config, server), command],
-    {
-      timeout: timeoutS * 1000,
-      maxBuffer: LOGS_MAX_BUFFER,
-      encoding: 'utf-8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-    },
+    { timeout: timeoutS * 1000, maxBuffer: LOGS_MAX_BUFFER, env: ctx.env, signal },
   );
   if (result.error || result.signal) {
     // Same failure shape as `logs`: a fresh error from redacted, capped stderr, never the raw output.
-    const failure = logsFailure(result, 'ssh_exec', server, timeoutS * 1000);
+    const failure = await logsFailure(result, 'ssh_exec', server, timeoutS * 1000);
     const code = (result.error as NodeJS.ErrnoException | undefined)?.code;
-    // ssh ran and was stopped here (the timeout, output over the buffer, a signal): only the local client
+    // ssh ran and was stopped here (the timeout, output over the buffer, a cancelled call, a signal): only the local client
     // stopped, and a remote command with no terminal keeps running (review-of-legends R4, trinity R4). Say so,
     // so a retry does not repeat a deploy that is still going. An ssh that never started ran nothing.
-    const stoppedLocally = code === 'ETIMEDOUT' || code === 'ENOBUFS' || (!result.error && result.signal);
+    const stoppedLocally =
+      code === 'ETIMEDOUT' || code === 'ENOBUFS' || code === 'ABORT_ERR' || (!result.error && result.signal);
     if (!stoppedLocally) throw failure;
     const [head, ...detail] = failure.message.split('\n');
     throw new Error([head, SSH_EXEC_TIMEOUT_NOTE, ...detail].join('\n'));
   }
 
-  const stdout = redactLogSecrets(result.stdout ?? '');
+  const stdout = await redactLogOutput(result.stdout ?? '');
   const stderr = result.stderr ?? '';
   const body =
     stderr.length === 0
       ? stdout
-      : `${stdout}${stdout === '' || stdout.endsWith('\n') ? '' : '\n'}${LOGS_STDERR_SEPARATOR}\n${redactLogSecrets(stderr)}`;
+      : `${stdout}${stdout === '' || stdout.endsWith('\n') ? '' : '\n'}${LOGS_STDERR_SEPARATOR}\n${await redactLogOutput(stderr)}`;
   return {
     content: [{ type: 'text' as const, text: `exit ${result.status}\n${body}` }],
   };
@@ -1296,19 +1362,19 @@ export function handleSshExec(args: Record<string, unknown>) {
 
 // ── MySQL Handler ─────────────────────────────────────────
 
-export async function handleDbQuery(args: Record<string, unknown>) {
+export async function handleDbQuery(ctx: ServerToolsContext, args: Record<string, unknown>, signal?: AbortSignal) {
   const server = args.server as string;
   const database = args.database as string;
   const query = args.query as string;
 
-  const { sshHost, dbConfig } = resolveServerAndDb(server, database);
+  const { sshHost, dbConfig } = resolveServerAndDb(ctx, server, database);
   assertDbType<MySQLConfig>(dbConfig, 'mysql', database);
 
   if (!validateReadOnlyQuery(query)) {
     throw new Error('Only read-only queries are allowed (SELECT, SHOW, DESCRIBE, EXPLAIN, DESC)');
   }
 
-  return withSshTunnel(sshHost, dbConfig.host, dbConfig.port, async (localPort) => {
+  return withSshTunnel(ctx, signal, sshHost, dbConfig.host, dbConfig.port, async (localPort) => {
     let connection: any = null;
     try {
       const mysql2 = await import('mysql2/promise');
@@ -1321,6 +1387,9 @@ export async function handleDbQuery(args: Record<string, unknown>) {
         connectTimeout: 10000,
         multipleStatements: false,
       });
+
+      // A connection that breaks between queries emits `error`: unheard, it would be the bot's uncaught exception.
+      connection.on('error', () => {});
 
       const [rows, fields] = await connection.query({ sql: query, timeout: QUERY_TIMEOUT_MS });
 
@@ -1349,7 +1418,7 @@ export async function handleDbQuery(args: Record<string, unknown>) {
 
 // ── Redis Handler ─────────────────────────────────────────
 
-export async function handleRedisQuery(args: Record<string, unknown>) {
+export async function handleRedisQuery(ctx: ServerToolsContext, args: Record<string, unknown>, signal?: AbortSignal) {
   const server = args.server as string;
   const database = args.database as string;
   const command = args.command as string;
@@ -1362,12 +1431,12 @@ export async function handleRedisQuery(args: Record<string, unknown>) {
     throw new Error('Redis args must be an array of strings');
   }
 
-  const { sshHost, dbConfig } = resolveServerAndDb(server, database);
+  const { sshHost, dbConfig } = resolveServerAndDb(ctx, server, database);
   assertDbType<RedisConfig>(dbConfig, 'redis', database);
 
   validateRedisCommand(command, commandArgs);
 
-  return withSshTunnel(sshHost, dbConfig.host, dbConfig.port, async (localPort) => {
+  return withSshTunnel(ctx, signal, sshHost, dbConfig.host, dbConfig.port, async (localPort) => {
     const Redis = (await import('ioredis')).default;
     const client = new Redis({
       host: '127.0.0.1',
@@ -1378,6 +1447,8 @@ export async function handleRedisQuery(args: Record<string, unknown>) {
       commandTimeout: QUERY_TIMEOUT_MS,
       lazyConnect: true,
     });
+    // The call rejects with the reason; ioredis would also print it, unasked, in the bot's log.
+    client.on('error', () => {});
 
     try {
       await client.connect();
@@ -1406,7 +1477,7 @@ export async function handleRedisQuery(args: Record<string, unknown>) {
 
 // ── MongoDB Handler ───────────────────────────────────────
 
-export async function handleMongoDBQuery(args: Record<string, unknown>) {
+export async function handleMongoDBQuery(ctx: ServerToolsContext, args: Record<string, unknown>, signal?: AbortSignal) {
   const server = args.server as string;
   const database = args.database as string;
   const collection = args.collection as string;
@@ -1419,7 +1490,7 @@ export async function handleMongoDBQuery(args: Record<string, unknown>) {
     throw new Error('MongoDB operation is required');
   }
 
-  const { sshHost, dbConfig } = resolveServerAndDb(server, database);
+  const { sshHost, dbConfig } = resolveServerAndDb(ctx, server, database);
   assertDbType<MongoDBConfig>(dbConfig, 'mongodb', database);
 
   validateMongoOperation(operation);
@@ -1428,7 +1499,7 @@ export async function handleMongoDBQuery(args: Record<string, unknown>) {
 
   const dbName = dbConfig.database || database;
 
-  return withSshTunnel(sshHost, dbConfig.host, dbConfig.port, async (localPort) => {
+  return withSshTunnel(ctx, signal, sshHost, dbConfig.host, dbConfig.port, async (localPort) => {
     const { MongoClient } = await import('mongodb');
 
     let authPart = '';
@@ -1535,12 +1606,16 @@ export async function handleMongoDBQuery(args: Record<string, unknown>) {
 
 // ── ClickHouse Handler ────────────────────────────────────
 
-export async function handleClickHouseQuery(args: Record<string, unknown>) {
+export async function handleClickHouseQuery(
+  ctx: ServerToolsContext,
+  args: Record<string, unknown>,
+  signal?: AbortSignal,
+) {
   const server = args.server as string;
   const database = args.database as string;
   const query = args.query as string;
 
-  const { sshHost, dbConfig } = resolveServerAndDb(server, database);
+  const { sshHost, dbConfig } = resolveServerAndDb(ctx, server, database);
   assertDbType<ClickHouseConfig>(dbConfig, 'clickhouse', database);
 
   if (!validateClickHouseQuery(query)) {
@@ -1549,7 +1624,7 @@ export async function handleClickHouseQuery(args: Record<string, unknown>) {
 
   const chDatabase = dbConfig.database || database;
 
-  return withSshTunnel(sshHost, dbConfig.host, dbConfig.port, async (localPort) => {
+  return withSshTunnel(ctx, signal, sshHost, dbConfig.host, dbConfig.port, async (localPort) => {
     const { createClient } = await import('@clickhouse/client');
     const client = createClient({
       url: `http://127.0.0.1:${localPort}`,
@@ -1590,9 +1665,12 @@ export async function handleClickHouseQuery(args: Record<string, unknown>) {
 
 // ── MCP Server ─────────────────────────────────────────────
 
-export class ServerToolsMCPServer extends BaseMcpServer {
-  constructor() {
-    super('server-tools-mcp-server');
+export class ServerToolsMcpServer extends BaseMcpServer {
+  private readonly ctx: ServerToolsContext;
+
+  constructor(env: McpServerEnv) {
+    super('server-tools-mcp-server', env);
+    this.ctx = createServerToolsContext(this.env);
   }
 
   defineTools(): ToolDefinition[] {
@@ -1887,42 +1965,39 @@ export class ServerToolsMCPServer extends BaseMcpServer {
     ];
   }
 
-  async handleTool(name: string, args: Record<string, unknown>): Promise<ToolResult> {
+  async handleTool(name: string, args: Record<string, unknown>, { signal }: ToolCallContext): Promise<ToolResult> {
+    const { ctx } = this;
     switch (name) {
       case 'list':
-        return handleList();
+        return handleList(ctx);
       case 'list_service':
-        return handleListService(args);
+        return await handleListService(ctx, args, signal);
       case 'list_stack':
-        return handleListStack(args);
+        return await handleListStack(ctx, args, signal);
       case 'logs':
-        return handleLogs(args);
+        return await handleLogs(ctx, args, signal);
       case 'ssh_exec':
-        return handleSshExec(args);
+        return await handleSshExec(ctx, args, signal);
+      // A write that is audited runs to its recorded end (each has its own time limit): a cancelled call must not leave
+      // an intent on the ledger with no outcome.
       case 'login':
-        return await handleLogin(args);
+        return await handleLogin(ctx, args);
       case 'cf_api':
-        return await handleCfApi(args);
+        return await handleCfApi(ctx, args);
       case 'gh_read':
-        return await handleGhRead(args);
+        return await handleGhRead(ctx, args);
       case 'gh_pr':
-        return await handleGhPr(args);
+        return await handleGhPr(ctx, args);
       case 'db_query':
-        return await handleDbQuery(args);
+        return await handleDbQuery(ctx, args, signal);
       case 'redis_query':
-        return await handleRedisQuery(args);
+        return await handleRedisQuery(ctx, args, signal);
       case 'mongodb_query':
-        return await handleMongoDBQuery(args);
+        return await handleMongoDBQuery(ctx, args, signal);
       case 'clickhouse_query':
-        return await handleClickHouseQuery(args);
+        return await handleClickHouseQuery(ctx, args, signal);
       default:
         throw new Error(`Unknown tool: ${name}`);
     }
   }
 }
-
-const serverInstance = new ServerToolsMCPServer();
-serverInstance.run().catch((error) => {
-  console.error('Failed to start Server Tools MCP Server', error);
-  process.exit(1);
-});

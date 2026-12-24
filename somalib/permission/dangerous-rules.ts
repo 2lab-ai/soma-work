@@ -6,7 +6,7 @@
  * of the soma ⊕ soma-work convergence roadmap (soma-lib docs/ROADMAP.md).
  * This file stays as a thin re-export so every existing import path —
  * `somalib/permission/dangerous-rules` from `src/` and
- * `@soma/process-shared/permission/dangerous-rules` from the MCP children —
+ * `@soma/process-shared/permission/dangerous-rules` from the MCP servers —
  * keeps working unchanged.
  *
  * Rule changes now happen in soma-lib (release a new tag, bump the tarball

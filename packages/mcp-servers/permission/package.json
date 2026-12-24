@@ -5,11 +5,7 @@
   "main": "./dist/permission-mcp-server.js",
   "types": "./dist/permission-mcp-server.d.ts",
   "exports": {
-    ".": "./dist/permission-mcp-server.js",
-    "./bin": "./dist/permission-mcp-server.js"
-  },
-  "bin": {
-    "permission-mcp-server": "./dist/permission-mcp-server.js"
+    ".": "./dist/permission-mcp-server.js"
   },
   "files": ["dist"],
   "scripts": {

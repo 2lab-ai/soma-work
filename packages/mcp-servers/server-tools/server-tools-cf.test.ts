@@ -7,30 +7,13 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-
-vi.mock('@modelcontextprotocol/sdk/server/index.js', () => ({
-  Server: class {
-    setRequestHandler() {}
-    connect() {}
-  },
-}));
-vi.mock('@modelcontextprotocol/sdk/server/stdio.js', () => ({ StdioServerTransport: class {} }));
-vi.mock('@modelcontextprotocol/sdk/types.js', () => ({
-  CallToolRequestSchema: Symbol('CallToolRequestSchema'),
-  ListToolsRequestSchema: Symbol('ListToolsRequestSchema'),
-}));
-vi.mock('@soma/process-shared/stderr-logger.js', () => ({
-  StderrLogger: class {
-    debug() {}
-    info() {}
-    warn() {}
-    error() {}
-  },
-}));
-
+import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { serverToolsFor } from './__fixtures__/bound-tools.js';
 import type { CfFetch } from './env-cloudflare.js';
-import { handleCfApi, loadConfig, resetConfigCache } from './server-tools-mcp-server.js';
+
+/** The settings the bot gives this server. */
+const ENV: Record<string, string | undefined> = {};
+const { handleCfApi, loadConfig, resetConfigCache } = serverToolsFor(ENV);
 
 const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'server-tools-cf-'));
 const CONFIG_FILE = path.join(ROOT, 'config.json');
@@ -39,7 +22,6 @@ const AUDIT = path.join(ROOT, 'data', 'env-audit');
 const TOKEN = 'cf-scoped-token-5e9';
 const ZONE = '0123456789abcdef0123456789abcdef';
 const OTHER_ZONE = 'ffffffffffffffffffffffffffffffff';
-const saved = { ...process.env };
 
 afterAll(() => fs.rmSync(ROOT, { recursive: true, force: true }));
 
@@ -61,15 +43,15 @@ function writeConfig(cloudflare: Record<string, unknown>) {
 beforeEach(() => {
   fs.mkdirSync(SECRETS, { recursive: true, mode: 0o700 });
   fs.writeFileSync(path.join(SECRETS, 'cf-dev2'), `${TOKEN}\n`, { mode: 0o600 });
-  process.env.SOMA_CONFIG_FILE = CONFIG_FILE;
-  process.env.SOMA_SECRETS_DIR = SECRETS;
-  process.env.SOMA_AUDIT_DIR = AUDIT;
-  process.env.SOMA_REQUESTER = 'U123';
+  ENV.SOMA_CONFIG_FILE = CONFIG_FILE;
+  ENV.SOMA_SECRETS_DIR = SECRETS;
+  ENV.SOMA_AUDIT_DIR = AUDIT;
+  ENV.SOMA_REQUESTER = 'U123';
   writeConfig({ token: { $secret: 'cf-dev2' }, zones: { 'dev2.example': ZONE }, write: true });
 });
 
 afterEach(() => {
-  process.env = { ...saved };
+  for (const key of Object.keys(ENV)) delete ENV[key];
   fs.rmSync(path.join(ROOT, 'data'), { recursive: true, force: true });
 });
 
@@ -247,7 +229,7 @@ describe('cf_api', () => {
     await expect(handleCfApi({ server: 'plain', method: 'GET', path: `/zones/${ZONE}` }, fetch)).rejects.toThrow(
       /no cloudflare/,
     );
-    delete process.env.SOMA_REQUESTER;
+    delete ENV.SOMA_REQUESTER;
     await expect(refuse(`/zones/${ZONE}/dns_records`, 'POST', { body: {} })).rejects.toThrow(/no requester/);
     expect(calls).toEqual([]);
   });

@@ -27,11 +27,13 @@
  * prepared and again at the spawn, and the node's agent must work in checkouts (`hub.worksInCheckouts`, 0.4.0 — an older
  * one is never sent the frame); the node checks the checkout once more on its own disk before the CLI starts.
  *
- * MCP (#1532, R4 – R6): the turn's MCP servers are split (`splitNodeMcpServers`) — the main side's own, those it
- * fills an env or a header of, and (#1552) those whose arguments or URL carry a credential are relayed (the node gets
- * `soma-agent mcp-relay <relayId>`), in-process servers are gated (`sdk-mcp-gate.ts`), the rest go as they are — every
- * stdio one, relays included, started from `/` (review round 4 of #1564: not the card's folder) — and every call that reaches the main side is judged by the turn's policy at the endpoint stage, against the turn's
- * clearance records (`call-clearance.ts`), which its hook writes.
+ * MCP (#1532, R4 – R6): the turn's MCP servers are split (`splitNodeMcpServers`) — in-process servers, every one of the
+ * main side's own among them, are gated (`sdk-mcp-gate.ts`: the node's CLI is told their names only), external ones the
+ * main side fills an env or a header of and (#1552) those whose arguments or URL carry a credential are relayed (the
+ * node gets `soma-agent mcp-relay <relayId>`), the rest go as they are — every stdio one, relays included, started from
+ * `/` (review round 4 of #1564: not the card's folder) — and every call that reaches the main side is judged by the
+ * turn's policy at the endpoint stage, against the turn's clearance records (`call-clearance.ts`), which its hook
+ * writes. When the turn's powers end its in-process servers stop with its records.
  *
  * Before the node gets the turn (#1534, RN-5): the placed node's owner must be the session's owner — checked when the
  * turn is prepared and again at the spawn (V5.5); every turn is recorded with its speaker and node (`record`); a turn
@@ -72,6 +74,7 @@ import {
 } from '../agent-runtime/node-placement';
 import { createRemoteProcessFactory } from '../agent-runtime/remote/remote-claude-process';
 import { buildRemoteQueryEnv, upstreamSecretValues } from '../auth/query-env-builder';
+import { addUploadRoots, internalServerSettings } from '../internal-mcp-servers';
 import { Logger } from '../logger';
 import {
   argumentCredentials,
@@ -83,7 +86,7 @@ import { modelCatalog } from '../model-catalog';
 import { noteNodeOfflineBeforeSpawn } from '../remote-node-placement';
 import { CallClearance } from './call-clearance';
 import type { ConversationMirror, MirrorTurn } from './conversation-mirror';
-import { FileBridge, withUploadRoot } from './file-bridge';
+import { BRIDGED_FILE_TOOLS, FileBridge } from './file-bridge';
 import { GitCredentialRefusedError, type GitCredentials } from './git-credentials';
 import type { ChannelRequest } from './hub';
 import { createApiEndpoint } from './llm-proxy';
@@ -115,8 +118,9 @@ function stringValues(value: unknown): Record<string, string> {
 const AUTH_SCHEME = /^[A-Za-z][A-Za-z0-9!#$%&'*+.^_`|~-]*\s+(\S.*)$/;
 
 /**
- * #1532 — what of a relayed server's config must never reach the node (the wire guard refuses a spawn frame — env,
- * args, `--mcp-config` — with any of it): every value of its `headers` (a header on an MCP server is how it is
+ * #1532 — what of the config of a server that runs on the main side (a relayed one, or one of its own with its settings
+ * as the `env`) must never reach the node (the wire guard refuses a spawn frame — env, args, `--mcp-config` — with any
+ * of it): every value of its `headers` (a header on an MCP server is how it is
  * authenticated) and a header's credential after its scheme, and every value of its `env` — deny by default, a
  * credential under any name (`DATABASE_URL` with its password, an unknown name) included — except under the names the
  * builder emits for identifiers, paths and contexts (`BUILDER_NON_SECRET_ENV_NAMES`): searched for as secrets, the
@@ -432,17 +436,40 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
           servers: mcpSplit.turnedOff,
         });
       }
+      /** The live spawn's file bridge: a call that sends a file of the node's brings it over that connection. */
+      let filesLive: FileBridge | undefined;
       const mcpServers = policy
         ? gateSdkMcpServers(mcpSplit.servers, {
             binding: { nodeId: placement.nodeId, sessionKey },
             clearance,
             policy,
             ...(request.permissionPromptToolName ? { permissionPromptTool: request.permissionPromptToolName } : {}),
+            files: {
+              // The node's file a call names, over the live connection; the server that sends it may upload the copy.
+              prepare: async (server, tool, args) => {
+                if (!BRIDGED_FILE_TOOLS[server]?.[tool]) return args;
+                if (!filesLive) throw new Error('the turn has no connection to its node');
+                const bridge = filesLive;
+                const prepared = await bridge.prepare(server, tool, args);
+                if (prepared !== args) {
+                  addUploadRoots(
+                    mcpSplit.servers[server],
+                    [bridge.stagingDir()],
+                    ['SOMA_UPLOAD_ROOTS', 'SOMA_UPLOAD_EXTRA_ROOTS'],
+                  );
+                }
+                return prepared;
+              },
+            },
           })
         : {};
-      // The relayed servers' credentials stay here: the wire guard refuses a spawn frame — env, args, `--mcp-config` —
-      // with any of them (`relayedValues`: header values, every env value but the builder's identifiers).
-      const relayedSecrets = mcpSplit.relays.flatMap((relay) => relayedValues(relay.config));
+      // The credentials of the servers that stay here — the relayed ones, the main side's own in this process — stay
+      // here: the wire guard refuses a spawn frame — env, args, `--mcp-config` — with any of them (`relayedValues`:
+      // header values, every env value but the builder's identifiers).
+      const serverSecrets = [
+        ...mcpSplit.relays.map((relay) => relay.config),
+        ...Object.values(mcpSplit.servers).map((server) => ({ env: internalServerSettings(server) })),
+      ].flatMap(relayedValues);
       const connect = (options.connectRelay ?? connectRelayedServer)(request.mainEnv);
       const turnTokens = new Map<string, string>();
       /** RN-8 — each spawn's mirror record, from its frame to its connection. */
@@ -506,7 +533,7 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
             }
           : {}),
         // The cut env the SDK holds names no main credential any more: the guard checks against what it was cut from.
-        secretValues: [...secretValuesOf(request.mainEnv), ...upstreamSecretValues(upstream), ...relayedSecrets],
+        secretValues: [...secretValuesOf(request.mainEnv), ...upstreamSecretValues(upstream), ...serverSecrets],
         mainPaths: mainPathsOf(request.mainEnv),
         // Review round 3 of #1564 — a sandbox-off turn's settings name the node's work root: the node's path.
         nodePaths: [row.workRoot],
@@ -754,6 +781,7 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
             read: ({ path: file, offset, length }) =>
               callNode('file-read', { path: file, offset: String(offset), length: String(length) }),
           });
+          filesLive = files;
           const mcp = policy
             ? createMcpRelayEndpoint({
                 binding,
@@ -762,8 +790,7 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
                 policy,
                 tokens: options.tokens,
                 send: (frame) => split.sendTurnFrame(frame),
-                connect: (relay) => connect(withUploadRoot(relay, () => files.stagingDir())),
-                files,
+                connect,
               })
             : undefined;
           split.onTurnFrame((frame) => {
@@ -786,6 +813,7 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
             options.tokens.revokeTurn(binding);
             clearance.end();
             mcp?.close();
+            if (filesLive === files) filesLive = undefined;
             files.dispose();
             for (const opening of openUploads.values()) {
               void opening.then((fd) => uploadIo.close(fd)).catch(() => undefined);

@@ -5,10 +5,7 @@
   "main": "./dist/dev-tools-mcp-server.js",
   "types": "./dist/dev-tools-mcp-server.d.ts",
   "exports": {
-    "./bin": "./dist/dev-tools-mcp-server.js"
-  },
-  "bin": {
-    "dev-tools-mcp-server": "./dist/dev-tools-mcp-server.js"
+    ".": "./dist/dev-tools-mcp-server.js"
   },
   "files": ["dist"],
   "scripts": {

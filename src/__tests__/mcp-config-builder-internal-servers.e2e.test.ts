@@ -33,6 +33,7 @@ vi.mock('../env-paths', async (importOriginal) => {
 
 import { isAdminUser, resetAdminUsersCache } from '../admin-utils';
 import { clearAgentGhConfigDir, getAgentGhConfigDir, writeAgentGhHosts } from '../github/agent-gh-config';
+import { internalServerSettings } from '../internal-mcp-servers';
 import { Logger } from '../logger';
 import { McpConfigBuilder } from '../mcp-config-builder';
 
@@ -47,10 +48,7 @@ function createMockMcpManager(): McpManager {
   } as unknown as McpManager;
 }
 
-function executablePath(server: { args?: string[] }): string {
-  const args = server.args ?? [];
-  return args[args.length - 1] ?? '';
-}
+process.env.SLACK_BOT_TOKEN = 'xoxb-internal-servers-e2e';
 
 describe('McpConfigBuilder internal MCP servers e2e', () => {
   it("hands the permission server who the admins are: the agent's environment carries none of the bot's", async () => {
@@ -64,7 +62,9 @@ describe('McpConfigBuilder internal MCP servers e2e', () => {
         threadTs: '1700000000.000000',
         user: 'U123',
       });
-      expect(config.mcpServers?.['mcp-tool-permission'].env.ADMIN_USERS).toBe('UADMIN0001,UADMIN0002');
+      expect(internalServerSettings(config.mcpServers?.['mcp-tool-permission'])?.ADMIN_USERS).toBe(
+        'UADMIN0001,UADMIN0002',
+      );
     } finally {
       if (saved === undefined) delete process.env.ADMIN_USERS;
       else process.env.ADMIN_USERS = saved;
@@ -125,50 +125,46 @@ describe('McpConfigBuilder internal MCP servers e2e', () => {
     if (!servers) {
       throw new Error('Expected internal MCP servers to be configured');
     }
-    expect(path.basename(executablePath(servers.agent))).toMatch(/^agent-mcp-server\.(ts|js)$/);
-    expect(path.basename(executablePath(servers.cron))).toMatch(/^cron-mcp-server\.(ts|js)$/);
-    expect(path.basename(executablePath(servers['model-command']))).toMatch(/^model-command-mcp-server\.(ts|js)$/);
-    expect(path.basename(executablePath(servers['slack-mcp']))).toMatch(/^slack-mcp-server\.(ts|js)$/);
-    expect(path.basename(executablePath(servers['user-action']))).toMatch(/^user-action-mcp-server\.(ts|js)$/);
+    // Every one is an instance in this process: nothing here is a command to start.
+    for (const [name, server] of Object.entries(servers)) {
+      expect(server, name).toMatchObject({ type: 'sdk', name, instance: expect.any(Object) });
+      expect(server, name).not.toHaveProperty('command');
+    }
+    const settings = (name: string): Record<string, string> => internalServerSettings(servers[name]) ?? {};
     // .prd/37 §3 — the work-queue server knows the thread it lines up for (the model cannot name another one).
-    expect(path.basename(executablePath(servers['work-queue']))).toMatch(/^work-queue-mcp-server\.(ts|js)$/);
-    expect(JSON.parse(servers['work-queue'].env.SOMA_WORK_QUEUE_CONTEXT)).toEqual({
+    expect(JSON.parse(settings('work-queue').SOMA_WORK_QUEUE_CONTEXT)).toEqual({
       user: 'U123',
       channel: 'C123',
       threadTs: '1700000000.000000',
     });
-    expect(servers['work-queue'].env.SOMA_DATA_DIR).toEqual(expect.any(String));
-    expect(servers['work-queue'].env.SOMA_CONFIG_FILE).toEqual(expect.any(String));
+    expect(settings('work-queue').SOMA_DATA_DIR).toEqual(expect.any(String));
+    expect(settings('work-queue').SOMA_CONFIG_FILE).toEqual(expect.any(String));
     expect(servers['permission-prompt']).toMatchObject({
       type: 'sdk',
       name: 'permission-prompt',
       instance: expect.any(Object),
     });
-    expect(path.basename(executablePath(servers['mcp-tool-permission']))).toMatch(
-      /^mcp-tool-permission-mcp-server\.(ts|js)$/,
-    );
-
-    expect(JSON.parse(servers['model-command'].env.SOMA_COMMAND_CONTEXT)).toEqual({
+    expect(JSON.parse(settings('model-command').SOMA_COMMAND_CONTEXT)).toEqual({
       channel: 'C123',
       threadTs: '1700000000.000000',
       user: 'U123',
     });
     // One grants file: the child writes where the main process reads (#621).
-    expect(servers['mcp-tool-permission'].env.SOMA_DATA_DIR).toBe(E2E_DATA_DIR);
-    expect(JSON.parse(servers.cron.env.SOMA_CRON_CONTEXT)).toEqual({
+    expect(settings('mcp-tool-permission').SOMA_DATA_DIR).toBe(E2E_DATA_DIR);
+    expect(JSON.parse(settings('cron').SOMA_CRON_CONTEXT)).toEqual({
       channel: 'C123',
       threadTs: '1700000000.000000',
       user: 'U123',
       isAdmin: false,
     });
-    expect(JSON.parse(servers['slack-mcp'].env.SLACK_MCP_CONTEXT)).toEqual({
+    expect(JSON.parse(settings('slack-mcp').SLACK_MCP_CONTEXT)).toEqual({
       channel: 'C123',
       threadTs: '1700000000.000000',
       mentionTs: '1700000010.000000',
       sourceThreadTs: '1699999999.000000',
       sourceChannel: 'C999',
     });
-    expect(JSON.parse(servers.agent.env.SOMA_AGENT_CONFIGS)).toEqual({
+    expect(JSON.parse(settings('agent').SOMA_AGENT_CONFIGS)).toEqual({
       reviewer: {
         promptDir: '/tmp/prompts',
         persona: 'reviewer',
@@ -176,7 +172,7 @@ describe('McpConfigBuilder internal MCP servers e2e', () => {
         model: 'sonnet',
       },
     });
-    expect(servers.agent.env.SOMA_AGENT_CONFIGS).not.toContain('must-not-leak');
+    expect(settings('agent').SOMA_AGENT_CONFIGS).not.toContain('must-not-leak');
   });
 
   it('exposes and invokes permission_prompt immediately through the live in-process MCP server', async () => {
@@ -544,15 +540,10 @@ describe('McpConfigBuilder internal MCP servers e2e', () => {
       return dir;
     }
 
-    /**
-     * The SDK hands every MCP server config to the CLI on its command line (`--mcp-config <json>`), where other
-     * processes can read it: no server's env or args may carry the GitHub token, or anything token-shaped.
-     */
-    function expectNoGithubTokenInServerConfigs(config: {
-      mcpServers?: Record<string, { env?: unknown; args?: unknown }>;
-    }): void {
+    /** No server is handed the GitHub token, or anything token-shaped: dev-tools reads it where it is kept. */
+    function expectNoGithubTokenInServerConfigs(config: { mcpServers?: Record<string, unknown> }): void {
       for (const [name, server] of Object.entries(config.mcpServers ?? {})) {
-        const visible = JSON.stringify({ env: server.env ?? {}, args: server.args ?? [] });
+        const visible = JSON.stringify(internalServerSettings(server) ?? {});
         expect(visible, name).not.toContain(BOT_APP_TOKEN);
         expect(visible, name).not.toMatch(/gh[opsur]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}/);
       }
@@ -566,9 +557,8 @@ describe('McpConfigBuilder internal MCP servers e2e', () => {
       expect(isAdminUser(slack.user)).toBe(false);
       const config = await new McpConfigBuilder(createMockMcpManager()).buildConfig(slack);
       const server = config.mcpServers?.['dev-tools'];
-      expect(server).toBeDefined();
-      expect(path.basename(executablePath(server))).toMatch(/^dev-tools-mcp-server\.(ts|js)$/);
-      expect(server.env).toEqual({ SOMA_DEV_TOOLS_GH_CONFIG_DIR: dir });
+      expect(server).toMatchObject({ type: 'sdk', name: 'dev-tools' });
+      expect(internalServerSettings(server)).toEqual({ SOMA_DEV_TOOLS_GH_CONFIG_DIR: dir });
       expect(config.allowedTools).toContain('mcp__dev-tools');
       expectNoGithubTokenInServerConfigs(config);
       // The served dir is used as is: nothing is written for dev-tools.
@@ -585,7 +575,9 @@ describe('McpConfigBuilder internal MCP servers e2e', () => {
       process.env.GH_CONFIG_DIR = '/tmp/someone-elses-gh';
       const config = await new McpConfigBuilder(createMockMcpManager()).buildConfig(slack);
       // One identity source for the server: a directory. The token itself is in no server's config.
-      expect(config.mcpServers?.['dev-tools'].env).toEqual({ SOMA_DEV_TOOLS_GH_CONFIG_DIR: devToolsDir() });
+      expect(internalServerSettings(config.mcpServers?.['dev-tools'])).toEqual({
+        SOMA_DEV_TOOLS_GH_CONFIG_DIR: devToolsDir(),
+      });
       expect(config.allowedTools).toContain('mcp__dev-tools');
       expectNoGithubTokenInServerConfigs(config);
       const file = path.join(devToolsDir(), 'hosts.yml');

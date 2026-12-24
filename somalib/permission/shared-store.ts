@@ -260,12 +260,14 @@ class SharedStore {
   }
 
   /**
-   * Wait for a permission response with polling
+   * Wait for a permission response with polling. `signal` ends the wait (it rejects) and withdraws the request — with
+   * `keepPending` it stays, for an answer that no longer has anyone waiting but still counts (an access grant).
    */
   async waitForPermissionResponse(
     approvalId: string,
     timeoutMs: number = 5 * 60 * 1000,
     signal?: AbortSignal,
+    options: { keepPending?: boolean } = {},
   ): Promise<PermissionResponse> {
     const filePath = path.join(this.responseDir, `${approvalId}.json`);
     const startTime = Date.now();
@@ -285,7 +287,8 @@ class SharedStore {
         if (settled) return;
         const reason = signal?.reason ?? new DOMException('The operation was aborted', 'AbortError');
         finish();
-        void this.cleanup(approvalId).finally(() => reject(reason));
+        if (options.keepPending) reject(reason);
+        else void this.cleanup(approvalId).finally(() => reject(reason));
       };
 
       const poll = async () => {
@@ -394,19 +397,6 @@ class SharedStore {
     }
 
     return cleaned;
-  }
-
-  /**
-   * Get count of pending approvals
-   */
-  async getPendingCount(): Promise<number> {
-    try {
-      const files = await fs.promises.readdir(this.pendingDir);
-      return files.filter((f) => f.endsWith('.json')).length;
-    } catch (error) {
-      logger.error('Failed to get pending count:', error);
-      return 0;
-    }
   }
 
   /**

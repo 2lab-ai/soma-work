@@ -540,7 +540,7 @@ async function start() {
     // 2026-09-28 one-time cron rewrite: every job's model → `{type:'opus'}`
     // (resolved to the latest opus at fire time). Same presence-only,
     // marker-first contract as above. Runs here — BEFORE `app.start()` — so no
-    // Slack event can have spawned a session whose cron MCP subprocess writes
+    // Slack event can have started a session whose cron MCP server writes
     // cron-jobs.json concurrently. Own try/catch: a failure never blocks boot.
     try {
       const cronOpus = migrateCronOpusOnce({ cronFile: path.join(DATA_DIR, 'cron-jobs.json'), dataDir: DATA_DIR });

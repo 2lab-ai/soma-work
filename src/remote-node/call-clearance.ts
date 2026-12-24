@@ -59,6 +59,7 @@ export interface PendingApproval {
 export class CallClearance implements NodeTurnClearances {
   /** In insertion order: a lookup finds the oldest record of a call first. */
   private readonly records = new Map<string, ClearanceRecord>();
+  private readonly onEnded = new Set<() => void>();
   private live = true;
 
   /** The turn has not ended. */
@@ -118,10 +119,19 @@ export class CallClearance implements NodeTurnClearances {
     this.add('cleared', pending.tool, approvedInput);
   }
 
+  /** `listener` runs once, when the turn ends — at once if it has. */
+  whenEnded(listener: () => void): void {
+    if (this.live) this.onEnded.add(listener);
+    else listener();
+  }
+
   /** The turn is over: every record goes, and none comes any more. */
   end(): void {
     this.live = false;
     this.records.clear();
+    const listeners = [...this.onEnded];
+    this.onEnded.clear();
+    for (const listener of listeners) listener();
   }
 
   private add(kind: ClearanceRecord['kind'], tool: string, input: Record<string, unknown> | undefined): void {
@@ -145,6 +155,9 @@ export interface EndpointVerdict {
 /** Surfaced when a decision named a clearance that a concurrent replay consumed first. */
 export const CLEARANCE_USED_MESSAGE =
   'Blocked: the clearance of this call was already used — a call runs once per clearance. Do not retry it the same way.';
+
+/** What a call whose turn ended while it waited answers (it ran nothing). */
+export const TURN_ENDED_MESSAGE = 'Blocked: the turn ended before the call could run — it ran nothing.';
 
 /**
  * A node endpoint's part (#1532, .prd/42 §4.1): ask the policy at the endpoint stage, and carry its decision out — an

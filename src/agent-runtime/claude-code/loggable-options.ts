@@ -6,7 +6,8 @@
  * from config), and a server's arguments or URL can carry a key too. The log redactor knows a few credential shapes,
  * not every secret, so the debug log of a turn's options once wrote the GitHub App's private key and the Slack signing
  * secret in clear. Here an environment and a header map are reduced to their names, a server's arguments to their
- * count and its URL to its origin; everything else is logged as it was. The options themselves are not touched.
+ * count and its URL to its origin, and an in-process server's instance — which holds the server's settings, a token
+ * among them — to the fact that there is one; everything else is logged as it was. The options themselves are not touched.
  */
 
 import type { Options } from '@anthropic-ai/claude-agent-sdk';
@@ -30,9 +31,10 @@ function origin(url: unknown): unknown {
 
 function loggableServer(server: unknown): unknown {
   if (!server || typeof server !== 'object') return server;
-  const { env, headers, args, url, ...rest } = server as Loggable;
+  const { env, headers, args, url, instance, ...rest } = server as Loggable;
   return {
     ...rest,
+    ...(instance !== undefined ? { instance: 'in-process' } : {}),
     ...(env !== undefined ? { env: names(env) } : {}),
     ...(headers !== undefined ? { headers: names(headers) } : {}),
     // An argument may be a key (`--api-key …`, a configured `${VAR}`): the count only.

@@ -5,10 +5,7 @@
   "main": "./dist/agent-mcp-server.js",
   "types": "./dist/agent-mcp-server.d.ts",
   "exports": {
-    "./bin": "./dist/agent-mcp-server.js"
-  },
-  "bin": {
-    "agent-mcp-server": "./dist/agent-mcp-server.js"
+    ".": "./dist/agent-mcp-server.js"
   },
   "files": ["dist"],
   "scripts": {

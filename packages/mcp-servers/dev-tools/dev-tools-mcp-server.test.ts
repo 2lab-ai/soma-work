@@ -13,16 +13,18 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import tls from 'node:tls';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import type { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { classifyGhArgv, GH_ARGV_GH_VERSION } from '@soma/process-shared/dev-tools/gh-argv.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { connectInProcess } from '../__fixtures__/in-process-client.js';
 import {
   buildGhEnv,
   checkGhVersion,
+  claimGhVersionCheck,
   createGhTool,
   DEV_TOOLS_GH_MAX_CHARS,
   DEV_TOOLS_GH_TIMEOUT_MS,
+  DevToolsMcpServer,
   GH_TOOL,
   NO_BOT_IDENTITY,
   openSeenRegularFile,
@@ -869,29 +871,35 @@ describe('dev-tools gh: the gh binary', () => {
   });
 });
 
-describe('dev-tools MCP server process', () => {
-  const wrapper = path.resolve(__dirname, '../fixtures/mcp-server-wrapper.cjs');
-  const transports: StdioClientTransport[] = [];
+describe('dev-tools MCP server in the bot’s process', () => {
+  const clients: Client[] = [];
+  let stderr = '';
+  let bot: Record<string, string | undefined>;
+  beforeEach(() => {
+    stderr = '';
+    vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+      stderr += chunk.toString();
+      return true;
+    });
+    // The process the server runs in is the bot: its own environment holds what no child of a server may see.
+    bot = { SLACK_BOT_TOKEN: 'xoxb-the-bots-own', GITHUB_TOKEN: PERSONAL, GH_TOKEN: PERSONAL };
+    for (const [key, value] of Object.entries(bot)) {
+      bot[key] = process.env[key];
+      process.env[key] = value;
+    }
+  });
   afterEach(async () => {
-    await Promise.allSettled(transports.splice(0).map((transport) => transport.close()));
+    await Promise.allSettled(clients.splice(0).map((client) => client.close()));
+    for (const [key, value] of Object.entries(bot)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    vi.restoreAllMocks();
   });
 
-  let stderr = '';
   async function connect(env: NodeJS.ProcessEnv): Promise<Client> {
-    stderr = '';
-    const transport = new StdioClientTransport({
-      command: process.execPath,
-      args: ['--import', 'tsx', wrapper],
-      cwd: path.resolve(__dirname, '../../..'),
-      env: { ...env, MCP_ENTRYPOINT_TARGET: 'dev-tools' } as Record<string, string>,
-      stderr: 'pipe',
-    });
-    transport.stderr?.on('data', (chunk) => {
-      stderr += chunk.toString();
-    });
-    transports.push(transport);
-    const client = new Client({ name: 'dev-tools-entrypoint-test', version: '1.0.0' });
-    await client.connect(transport, { timeout: 30_000 });
+    const client = await connectInProcess(new DevToolsMcpServer(env));
+    clients.push(client);
     return client;
   }
 
@@ -915,6 +923,7 @@ describe('dev-tools MCP server process', () => {
     expect(r.env.GH_CONFIG_DIR).not.toBe(path.join(root, 'bot-gh'));
     expect(JSON.stringify(r)).not.toContain(OAUTH);
     expect(JSON.stringify(r)).not.toContain(PERSONAL);
+    expect(JSON.stringify(r)).not.toContain('xoxb-the-bots-own');
   });
 
   it('without the config dir the live server refuses before gh runs, whatever token variables it inherits', async () => {
@@ -936,7 +945,7 @@ describe('dev-tools MCP server process', () => {
     expect(spawned()).toBe(0);
   });
 
-  it('at startup the live server runs `gh --version` once and warns when gh drifted, without blocking calls', async () => {
+  it('a gh is asked for its version once in the bot’s life, not once per turn, and a drifted one is warned about', async () => {
     const bin = fakeGh(
       `if (process.argv[2] === '--version') { process.stdout.write('gh version 9.8.7 (2030-01-02)\\n'); process.exit(0); }` +
         'process.stdout.write(JSON.stringify(report));',
@@ -949,6 +958,30 @@ describe('dev-tools MCP server process', () => {
     await vi.waitFor(() => expect(stderr).toContain('9.8.7'), { timeout: 30_000 });
     expect(stderr).toContain(GH_ARGV_GH_VERSION);
     expect(stderr).not.toContain(APP_TOKEN);
+    // The next turns' servers find it checked; another gh (replaced on disk) is asked again.
+    await connect(botEnv(APP_TOKEN, { SOMA_GH_BIN: bin }));
+    await connect(botEnv(APP_TOKEN, { SOMA_GH_BIN: bin }));
+    expect(claimGhVersionCheck(bin)).toBe(false);
     expect(runs().filter((argv) => argv[0] === '--version')).toHaveLength(1);
+    fs.utimesSync(bin, new Date(0), new Date(0));
+    expect(claimGhVersionCheck(bin)).toBe(true);
+  });
+
+  it('the end of the turn’s query kills a gh still running and leaves no scratch dir', async () => {
+    const bin = fakeGh('setInterval(() => {}, 1000);');
+    const client = await connect(botEnv(APP_TOKEN, { SOMA_GH_BIN: bin }));
+    const call = client.callTool({ name: 'gh', arguments: { args: VIEW } }).catch(() => 'ended');
+    await vi.waitFor(() => expect(runs().some((argv) => argv[0] !== '--version')).toBe(true), { timeout: 30_000 });
+    const pids = runningPids(bin);
+    expect(pids.length).toBeGreaterThan(0);
+    await client.close();
+    expect(await call).toBe('ended');
+    await vi.waitFor(() => expect(runningPids(bin)).toEqual([]), { timeout: 30_000 });
   });
 });
+
+/** The processes running `bin`, as the host lists them. */
+function runningPids(bin: string): string[] {
+  const listed = spawnSync('pgrep', ['-f', bin], { encoding: 'utf8' });
+  return listed.stdout.split('\n').filter(Boolean);
+}

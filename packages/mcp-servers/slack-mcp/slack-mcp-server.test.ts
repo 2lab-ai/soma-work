@@ -4,9 +4,8 @@ import { isImageFile, isMediaFile, isNonVisualMedia } from './helpers/file-valid
 /**
  * Unit tests for slack-mcp-server.ts logic.
  *
- * The media predicates are the real exports of helpers/file-validator.ts. The server class
- * itself is not exported and starts on import, so the remaining blocks below still check
- * local restatements of its inline logic (host allow-list, filename sanitisation, error
+ * The media predicates are the real exports of helpers/file-validator.ts. The remaining
+ * blocks below check local restatements of the server class's inline logic (host allow-list, filename sanitisation, error
  * classification, has_more heuristic).
  */
 

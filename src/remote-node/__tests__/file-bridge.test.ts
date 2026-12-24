@@ -9,13 +9,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { MAX_FRAME_DATA_BYTES, toWireData } from '@soma/remote-node/frames';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import {
-  FileBridge,
-  FileBridgeRefusedError,
-  insideFolder,
-  MAX_BRIDGED_FILE_BYTES,
-  withUploadRoot,
-} from '../file-bridge';
+import { FileBridge, FileBridgeRefusedError, insideFolder, MAX_BRIDGED_FILE_BYTES } from '../file-bridge';
 
 const WORK = '/Users/owner/soma-work/session-1';
 
@@ -132,18 +126,6 @@ describe('the file bridge (V4b.4)', () => {
     await expect(b.prepare('slack-mcp', 'send_file', { file_path: '/etc/hosts' })).rejects.toBeInstanceOf(
       FileBridgeRefusedError,
     );
-  });
-
-  it('adds the staging folder to the upload roots of the server the copies go to', () => {
-    const relay = { server: 'slack-mcp', config: { env: { SOMA_UPLOAD_ROOTS: JSON.stringify(['/tmp/U1']) } } };
-    const added = withUploadRoot(relay, () => '/staging/dir');
-    expect(JSON.parse((added.config.env as Record<string, string>).SOMA_UPLOAD_ROOTS)).toEqual([
-      '/tmp/U1',
-      '/staging/dir',
-    ]);
-    expect(relay.config.env.SOMA_UPLOAD_ROOTS).toBe(JSON.stringify(['/tmp/U1']));
-    const other = { server: 'model-command', config: { env: { SOMA_UPLOAD_ROOTS: '[]' } } };
-    expect(withUploadRoot(other, () => '/x')).toBe(other);
   });
 
   it('insideFolder: normalised paths strictly inside the folder', () => {

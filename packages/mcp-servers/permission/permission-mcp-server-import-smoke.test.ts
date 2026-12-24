@@ -1,17 +1,13 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 describe('permission-mcp-server import smoke', () => {
-  afterEach(() => {
-    vi.unstubAllEnvs();
-  });
-
   it('resolves SlackPermissionMessenger from process-shared/permission and constructs the server', async () => {
-    vi.stubEnv('SLACK_BOT_TOKEN', 'xoxb-smoke-test-token');
-    const { getPermissionServer } = await import('./permission-mcp-server.js');
-    const server = getPermissionServer();
-    expect(typeof server.defineTools).toBe('function');
-    const tools = server.defineTools();
-    expect(tools.map((t) => t.name)).toContain('permission_prompt');
+    const { createPermissionPromptHandler } = await import('./permission-mcp-server.js');
+    const handler = createPermissionPromptHandler({
+      slackToken: 'xoxb-smoke-test-token',
+      slackContext: { channel: 'C1', user: 'U1' },
+    });
+    expect(typeof handler.handleTool).toBe('function');
   });
 
   it('exposes PermissionRuleSummary-shaped overridableRules path on buildRequestBlocks', async () => {

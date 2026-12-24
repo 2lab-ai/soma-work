@@ -9,8 +9,6 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import {
   ACCOUNT_GH_FORMS,
   ACCOUNT_NAME_REASON,
@@ -18,7 +16,8 @@ import {
 } from '@soma/process-shared/dev-tools/gh-account-argv.js';
 import type { Fetch, HttpResponse } from '@soma/process-shared/env-github/env-github.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createGhTool, GH_TOOL, NO_BOT_IDENTITY } from './dev-tools-mcp-server';
+import { connectInProcess } from '../__fixtures__/in-process-client.js';
+import { createGhTool, DevToolsMcpServer, GH_TOOL, NO_BOT_IDENTITY } from './dev-tools-mcp-server';
 
 // The fake gh and the live-server test start real node processes; on a loaded host one start can take seconds.
 vi.setConfig({ testTimeout: 45_000 });
@@ -441,28 +440,10 @@ describe('dev-tools gh without account: the bot path', () => {
   });
 });
 
-describe('dev-tools gh account: the server process', () => {
-  const wrapper = path.resolve(__dirname, '../fixtures/mcp-server-wrapper.cjs');
-  const transports: StdioClientTransport[] = [];
-  afterEach(async () => {
-    await Promise.allSettled(transports.splice(0).map((transport) => transport.close()));
-  });
-
+describe('dev-tools gh account: the server', () => {
   it('starts without a bot config dir, lists account in the schema, and refuses an unknown account', async () => {
     const bin = fakeGh();
-    const transport = new StdioClientTransport({
-      command: process.execPath,
-      args: ['--import', 'tsx', wrapper],
-      cwd: path.resolve(__dirname, '../../..'),
-      env: { ...serverEnv({ SOMA_GH_BIN: bin, HOME: root }), MCP_ENTRYPOINT_TARGET: 'dev-tools' } as Record<
-        string,
-        string
-      >,
-      stderr: 'pipe',
-    });
-    transports.push(transport);
-    const client = new Client({ name: 'dev-tools-account-test', version: '1.0.0' });
-    await client.connect(transport, { timeout: 30_000 });
+    const client = await connectInProcess(new DevToolsMcpServer(serverEnv({ SOMA_GH_BIN: bin, HOME: root })));
     const listed = await client.listTools(undefined, { timeout: 30_000 });
     expect(Object.keys(listed.tools[0].inputSchema.properties ?? {})).toEqual(['args', 'account']);
     const result = (await client.callTool(

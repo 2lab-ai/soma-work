@@ -236,7 +236,7 @@ export class HierarchicalMemoryFileStore {
 
   /**
    * Every write holds the user's memory lock (`memory-lock`) — the host
-   * process, the model-command MCP subprocess and the dashboard all run this
+   * process, the model-command MCP server in it and the dashboard all run this
    * class, so an edit and an append can never interleave (SSOT 2026-10-23 T3).
    */
   private locked<T>(user: string, fn: () => T): T {

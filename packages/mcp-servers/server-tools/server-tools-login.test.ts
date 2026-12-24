@@ -6,37 +6,19 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-
-vi.mock('@modelcontextprotocol/sdk/server/index.js', () => ({
-  Server: class {
-    setRequestHandler() {}
-    connect() {}
-  },
-}));
-vi.mock('@modelcontextprotocol/sdk/server/stdio.js', () => ({ StdioServerTransport: class {} }));
-vi.mock('@modelcontextprotocol/sdk/types.js', () => ({
-  CallToolRequestSchema: Symbol('CallToolRequestSchema'),
-  ListToolsRequestSchema: Symbol('ListToolsRequestSchema'),
-}));
-vi.mock('@soma/process-shared/stderr-logger.js', () => ({
-  StderrLogger: class {
-    debug() {}
-    info() {}
-    warn() {}
-    error() {}
-  },
-}));
-
+import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { serverToolsFor } from './__fixtures__/bound-tools.js';
 import type { LoginFetch } from './env-login.js';
-import { handleLogin, loadConfig, resetConfigCache } from './server-tools-mcp-server.js';
+
+/** The settings the bot gives this server. */
+const ENV: Record<string, string | undefined> = {};
+const { handleLogin, loadConfig, resetConfigCache } = serverToolsFor(ENV);
 
 const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'server-tools-login-'));
 const CONFIG_FILE = path.join(ROOT, 'config.json');
 const SECRETS = path.join(ROOT, 'secrets');
 const AUDIT = path.join(ROOT, 'data', 'env-audit');
 const PASSWORD = 'pw-from-store-9f2';
-const saved = { ...process.env };
 
 afterAll(() => fs.rmSync(ROOT, { recursive: true, force: true }));
 
@@ -57,10 +39,10 @@ function writeConfig(logins: Record<string, unknown>) {
 beforeEach(() => {
   fs.mkdirSync(SECRETS, { recursive: true, mode: 0o700 });
   fs.writeFileSync(path.join(SECRETS, 'dev2-player'), `${PASSWORD}\n`, { mode: 0o600 });
-  process.env.SOMA_CONFIG_FILE = CONFIG_FILE;
-  process.env.SOMA_SECRETS_DIR = SECRETS;
-  process.env.SOMA_AUDIT_DIR = AUDIT;
-  process.env.SOMA_REQUESTER = 'U123';
+  ENV.SOMA_CONFIG_FILE = CONFIG_FILE;
+  ENV.SOMA_SECRETS_DIR = SECRETS;
+  ENV.SOMA_AUDIT_DIR = AUDIT;
+  ENV.SOMA_REQUESTER = 'U123';
   writeConfig({
     player: {
       url: 'https://app.example.test/api/login',
@@ -77,7 +59,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  process.env = { ...saved };
+  for (const key of Object.keys(ENV)) delete ENV[key];
   fs.rmSync(path.join(ROOT, 'data'), { recursive: true, force: true });
 });
 
@@ -393,7 +375,7 @@ describe('login', () => {
     await expect(handleLogin({ server: 'dev2', account: 'plain' }, fetch)).rejects.toThrow(/https/);
     await expect(handleLogin({ server: 'dev2', account: 'nobody' }, fetch)).rejects.toThrow(/no login named nobody/);
     await expect(handleLogin({ server: 'noweb', account: 'player' }, fetch)).rejects.toThrow(/no web logins/);
-    delete process.env.SOMA_REQUESTER;
+    delete ENV.SOMA_REQUESTER;
     await expect(handleLogin({ server: 'dev2', account: 'player' }, fetch)).rejects.toThrow(/no requester/);
     expect(calls).toEqual([]);
   });

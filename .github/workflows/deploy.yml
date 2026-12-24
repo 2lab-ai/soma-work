@@ -165,9 +165,6 @@ jobs:
       - name: Build
         run: npm run build
 
-      - name: Smoke MCP bin package exports
-        run: npm run smoke:mcp-bins
-
       - name: Smoke package assets
         run: npm run smoke:assets
 

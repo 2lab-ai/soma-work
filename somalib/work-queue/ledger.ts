@@ -1,6 +1,6 @@
 /**
  * The lane ledger (.prd/36 v2, .prd/37 §2) — who runs in which lane, who waits, what left. Pure: every function takes
- * the ledger and `now` and returns a new ledger (the same object when nothing changed), so the MCP processes and the
+ * the ledger and `now` and returns a new ledger (the same object when nothing changed), so the MCP servers and the
  * host apply the same rules inside one transaction ({@link WorkQueueStore.mutate}).
  *
  * A lane is the one-at-a-time case of the shared line (`line.ts`), which a person's queue uses too:

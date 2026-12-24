@@ -15,6 +15,9 @@
       ],
       "env-github/*": [
         "dist/env-github/*"
+      ],
+      "mcp/*": [
+        "dist/mcp/*"
       ]
     }
   },

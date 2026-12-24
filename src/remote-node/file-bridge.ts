@@ -1,7 +1,7 @@
 /**
- * The file bridge of a node turn (#1532, .prd/42 §3 `rpc` · §4, R9): a relayed tool that sends a file to Slack
- * (slack-mcp `send_file` · `send_media`) names a path on the node — the session's folder there — while the server runs
- * on the main side. Before the call runs, the bridge brings that file over the turn's data connection (`rpc`
+ * The file bridge of a node turn (#1532, .prd/42 §3 `rpc` · §4, R9): a tool that sends a file to Slack (slack-mcp
+ * `send_file` · `send_media`) names a path on the node — the session's folder there — while the server runs in the bot,
+ * on the main side. Before the call runs (`sdk-mcp-gate.ts`), the bridge brings that file over the turn's data connection (`rpc`
  * `file-read`, one piece at a time) into the turn's staging folder here, and the call gets that copy's path instead.
  *
  * Refused, and nothing read: a path outside the session's folder on the node, a turn that has ended (checked before
@@ -13,12 +13,11 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fromWireData, MAX_FRAME_DATA_BYTES } from '@soma/remote-node/frames';
-import type { RelayCallPreparer } from './mcp-relay';
 
 /** The largest file the bridge brings over: slack-mcp's own upload cap (1 GiB, R9). */
 export const MAX_BRIDGED_FILE_BYTES = 1_073_741_824;
 
-/** The relayed tools that take a file from the node, and the argument that names it. */
+/** The tools that take a file from the node, and the argument that names it. */
 export const BRIDGED_FILE_TOOLS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   'slack-mcp': { send_file: 'file_path', send_media: 'file_path' },
 };
@@ -55,7 +54,7 @@ export function insideFolder(root: string, candidate: string): string | undefine
   return normal;
 }
 
-export class FileBridge implements RelayCallPreparer {
+export class FileBridge {
   private staging: string | undefined;
   private readonly maxBytes: number;
 
@@ -63,7 +62,7 @@ export class FileBridge implements RelayCallPreparer {
     this.maxBytes = options.maxBytes ?? MAX_BRIDGED_FILE_BYTES;
   }
 
-  /** The folder the copies go to (made on first use) — a relayed server's upload root. */
+  /** The folder the copies go to (made on first use) — an upload root of the server that sends them. */
   stagingDir(): string {
     if (!this.staging) {
       const root = this.options.stagingRoot ?? os.tmpdir();
@@ -74,6 +73,7 @@ export class FileBridge implements RelayCallPreparer {
     return this.staging;
   }
 
+  /** `args` as the tool can use them here: with the copy's path in place of the node's, for a tool that takes a file. */
   async prepare(server: string, tool: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
     const key = BRIDGED_FILE_TOOLS[server]?.[tool];
     if (!key || typeof args[key] !== 'string') return args;
@@ -122,31 +122,4 @@ export class FileBridge implements RelayCallPreparer {
     if (this.staging) fs.rmSync(this.staging, { recursive: true, force: true });
     this.staging = undefined;
   }
-}
-
-/**
- * `relay` with `dir` among its server's upload roots, when it is a server the bridge brings files for (slack-mcp reads
- * `SOMA_UPLOAD_ROOTS`, or `SOMA_UPLOAD_EXTRA_ROOTS` when it runs unconfined): the copies are uploaded from there.
- */
-export function withUploadRoot<
-  T extends { readonly server: string; readonly config: Readonly<Record<string, unknown>> },
->(relay: T, dir: () => string): T {
-  if (!BRIDGED_FILE_TOOLS[relay.server]) return relay;
-  const env = (relay.config.env ?? {}) as Record<string, unknown>;
-  const key =
-    typeof env.SOMA_UPLOAD_ROOTS === 'string'
-      ? 'SOMA_UPLOAD_ROOTS'
-      : typeof env.SOMA_UPLOAD_EXTRA_ROOTS === 'string'
-        ? 'SOMA_UPLOAD_EXTRA_ROOTS'
-        : undefined;
-  // No root list at all: the server confines nothing, the copy's path is enough.
-  if (!key) return relay;
-  let roots: unknown;
-  try {
-    roots = JSON.parse(env[key] as string);
-  } catch {
-    return relay;
-  }
-  if (!Array.isArray(roots)) return relay;
-  return { ...relay, config: { ...relay.config, env: { ...env, [key]: JSON.stringify([...roots, dir()]) } } };
 }

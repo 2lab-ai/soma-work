@@ -1,19 +1,21 @@
-#!/usr/bin/env node
-
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { ToolDefinition, ToolResult } from '@soma/process-shared/mcp/base-mcp-server.js';
+import { setTimeout as sleep } from 'node:timers/promises';
+import type {
+  McpServerEnv,
+  ToolCallContext,
+  ToolDefinition,
+  ToolResult,
+} from '@soma/process-shared/mcp/base-mcp-server.js';
 import { BaseMcpServer } from '@soma/process-shared/mcp/base-mcp-server.js';
+import { McpServerLogger } from '@soma/process-shared/mcp/server-logger.js';
 import type { WorkflowType } from '@soma/process-shared/mcp/types.js';
 import {
   getDefaultSessionSnapshot,
   listModelCommands,
+  type ModelCommandStores,
   normalizeSessionSnapshot,
-  registerHierarchicalMemoryStore,
-  registerMemoryStore,
-  registerRatingStore,
-  registerSkillStore,
   runModelCommand,
 } from '@soma/process-shared/model-commands/catalog.js';
 import { HierarchicalMemoryFileStore } from '@soma/process-shared/model-commands/hierarchical-memory-store.js';
@@ -26,9 +28,8 @@ import type {
   ModelCommandRunResponse,
 } from '@soma/process-shared/model-commands/types.js';
 import { validateModelCommandRunArgs } from '@soma/process-shared/model-commands/validator.js';
-import { StderrLogger } from '@soma/process-shared/stderr-logger.js';
 
-const logger = new StderrLogger('ModelCommandMCP');
+const logger = new McpServerLogger('ModelCommandMCP');
 
 function createDefaultContext(): ModelCommandContext {
   return {
@@ -75,7 +76,12 @@ export function buildModelCommandListResponse(context: ModelCommandContext): Mod
 
 let receiptCounter = 0;
 
-export function buildModelCommandRunResponse(args: unknown, context: ModelCommandContext): ModelCommandRunResponse {
+/** `stores`: what the memory, skill and rating commands run on — the calling server's own. */
+export function buildModelCommandRunResponse(
+  args: unknown,
+  context: ModelCommandContext,
+  stores: ModelCommandStores = {},
+): ModelCommandRunResponse {
   const validated = validateModelCommandRunArgs(args);
   if (!validated.ok) {
     return {
@@ -99,11 +105,11 @@ export function buildModelCommandRunResponse(args: unknown, context: ModelComman
     };
   }
 
-  const result = runModelCommand(validated.request, context);
+  const result = runModelCommand(validated.request, context, stores);
   if (result.ok && result.commandId === 'UPDATE_SESSION') {
     context.session = result.payload.session;
     // #846 — name the write so GET_SESSION can tell whether the host has handled it.
-    // Unique across servers (each turn spawns its own process): time, a counter and a random tail.
+    // Unique across servers (each turn has its own): time, a counter and a random tail.
     const receiptId = `r_${Date.now().toString(36)}_${(++receiptCounter).toString(36)}_${randomBytes(4).toString('hex')}`;
     context.lastReceiptId = receiptId;
     result.payload.receiptId = receiptId;
@@ -158,10 +164,11 @@ export async function runModelCommandAwaitingHost(
   args: unknown,
   context: ModelCommandContext,
   // A monotonic clock: a wall-clock step back must not stretch the wait past its bound (astra · fable R1 P3).
-  clock: { now: () => number; sleep: (ms: number) => Promise<void> } = {
+  clock: { now: () => number; sleep: (ms: number) => Promise<unknown> } = {
     now: () => performance.now(),
-    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    sleep: (ms) => sleep(ms),
   },
+  stores: ModelCommandStores = {},
 ): Promise<ModelCommandRunResponse> {
   const validated = validateModelCommandRunArgs(args);
   const waitMs =
@@ -180,7 +187,7 @@ export async function runModelCommandAwaitingHost(
     }
     waited = clock.now() - started;
   }
-  const result = buildModelCommandRunResponse(args, context);
+  const result = buildModelCommandRunResponse(args, context, stores);
   if (waited !== undefined && result.ok && result.commandId === 'GET_SESSION') result.payload.hostWaitedMs = waited;
   return result;
 }
@@ -226,48 +233,52 @@ export function modelCommandToolDefinitions(): ToolDefinition[] {
   ];
 }
 
-class ModelCommandMcpServer extends BaseMcpServer {
-  private context: ModelCommandContext;
+/** The memory, skill and rating stores under one data directory. A server without one has none. */
+function storesOf(dataDir: string | undefined): ModelCommandStores {
+  if (!dataDir) return {};
+  return {
+    memory: new MemoryFileStore(dataDir),
+    hierarchicalMemory: new HierarchicalMemoryFileStore(dataDir),
+    skill: new SkillFileStore(dataDir),
+    rating: {
+      getUserRating(userId: string): number {
+        try {
+          const settingsPath = path.join(dataDir, 'user-settings.json');
+          const data = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+          const rating = data[userId]?.rating;
+          return typeof rating === 'number' ? Math.max(0, Math.min(10, rating)) : 5;
+        } catch {
+          return 5;
+        }
+      },
+    },
+  };
+}
 
-  constructor() {
-    super('model-command');
-    this.context = parseModelCommandContext(process.env.SOMA_COMMAND_CONTEXT);
+export class ModelCommandMcpServer extends BaseMcpServer {
+  private readonly context: ModelCommandContext;
+  /** This server's own: the bot has stores of its own in the same process (`register…Store`), with other rules. */
+  private readonly stores: ModelCommandStores;
 
-    // Register memory + skill stores so commands work in this process
-    if (process.env.SOMA_DATA_DIR) {
-      registerMemoryStore(new MemoryFileStore(process.env.SOMA_DATA_DIR));
-      registerHierarchicalMemoryStore(new HierarchicalMemoryFileStore(process.env.SOMA_DATA_DIR));
-      registerSkillStore(new SkillFileStore(process.env.SOMA_DATA_DIR));
-
-      // Register rating store so RATE command works in this process
-      const dataDir = process.env.SOMA_DATA_DIR;
-      registerRatingStore({
-        getUserRating(userId: string): number {
-          try {
-            const settingsPath = path.join(dataDir, 'user-settings.json');
-            const data = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
-            const rating = data[userId]?.rating;
-            return typeof rating === 'number' ? Math.max(0, Math.min(10, rating)) : 5;
-          } catch {
-            return 5;
-          }
-        },
-      });
-    }
+  constructor(env: McpServerEnv) {
+    super('model-command', env);
+    this.context = parseModelCommandContext(this.env.SOMA_COMMAND_CONTEXT);
+    this.stores = storesOf(this.env.SOMA_DATA_DIR);
   }
 
   defineTools(): ToolDefinition[] {
     return modelCommandToolDefinitions();
   }
 
-  async handleTool(name: string, args: Record<string, unknown>): Promise<ToolResult> {
+  async handleTool(name: string, args: Record<string, unknown>, { signal }: ToolCallContext): Promise<ToolResult> {
     if (name === 'list') {
       const payload = buildModelCommandListResponse(this.context);
       return { content: [{ type: 'text', text: JSON.stringify(payload) }] };
     }
 
     if (name === 'run') {
-      const payload = await runModelCommandAwaitingHost(args, this.context);
+      const clock = { now: () => performance.now(), sleep: (ms: number) => sleep(ms, undefined, { signal }) };
+      const payload = await runModelCommandAwaitingHost(args, this.context, clock, this.stores);
       return {
         content: [{ type: 'text', text: JSON.stringify(payload) }],
         isError: !payload.ok,
@@ -276,30 +287,6 @@ class ModelCommandMcpServer extends BaseMcpServer {
 
     throw new Error(`Unknown tool: ${name}`);
   }
-}
-
-let serverInstance: ModelCommandMcpServer | null = null;
-
-function getModelCommandServer(): ModelCommandMcpServer {
-  if (!serverInstance) {
-    serverInstance = new ModelCommandMcpServer();
-  }
-  return serverInstance;
-}
-
-const invokedDirectly =
-  require.main === module ||
-  ['model-command-mcp-server.ts', 'model-command-mcp-server.js'].includes(path.basename(process.argv[1] ?? ''));
-
-async function main(): Promise<void> {
-  await getModelCommandServer().run();
-}
-
-if (invokedDirectly) {
-  main().catch((error) => {
-    logger.error('Model-command MCP server error', error);
-    process.stderr.write('', () => process.exit(1));
-  });
 }
 
 function isRecord(value: unknown): value is Record<string, any> {

@@ -5,10 +5,7 @@
   "main": "./dist/model-command-mcp-server.js",
   "types": "./dist/model-command-mcp-server.d.ts",
   "exports": {
-    "./bin": "./dist/model-command-mcp-server.js"
-  },
-  "bin": {
-    "model-command-mcp-server": "./dist/model-command-mcp-server.js"
+    ".": "./dist/model-command-mcp-server.js"
   },
   "files": ["dist"],
   "scripts": {

@@ -12,24 +12,23 @@ vi.mock('@modelcontextprotocol/sdk/server/index.js', () => ({
     connect() {}
   },
 }));
-vi.mock('@modelcontextprotocol/sdk/server/stdio.js', () => ({
-  StdioServerTransport: class {},
-}));
 vi.mock('@modelcontextprotocol/sdk/types.js', () => ({
   CallToolRequestSchema: 'CallToolRequestSchema',
   ListToolsRequestSchema: 'ListToolsRequestSchema',
 }));
 
-// Set agent configs via env before import
-process.env.SOMA_AGENT_CONFIGS = JSON.stringify({
-  jangbi: {
-    promptDir: 'src/prompt/jangbi',
-    persona: 'default',
-    description: 'Code reviewer',
-    model: 'claude-sonnet-4',
-  },
-  gwanu: { promptDir: 'src/prompt/gwanu', persona: 'default', description: 'Infra agent' },
-});
+// The settings the bot gives the server
+const ENV = {
+  SOMA_AGENT_CONFIGS: JSON.stringify({
+    jangbi: {
+      promptDir: 'src/prompt/jangbi',
+      persona: 'default',
+      description: 'Code reviewer',
+      model: 'claude-sonnet-4',
+    },
+    gwanu: { promptDir: 'src/prompt/gwanu', persona: 'default', description: 'Infra agent' },
+  }),
+};
 
 import { AgentMCPServer } from './agent-mcp-server.js';
 
@@ -39,7 +38,7 @@ describe('S4 — agent_chat MCP Tool', () => {
   let server: AgentMCPServer;
 
   beforeEach(() => {
-    server = new AgentMCPServer();
+    server = new AgentMCPServer(ENV);
   });
 
   // Trace: S4, Section 3 — full flow
@@ -117,7 +116,7 @@ describe('S5 — agent_reply MCP Tool', () => {
   let server: AgentMCPServer;
 
   beforeEach(() => {
-    server = new AgentMCPServer();
+    server = new AgentMCPServer(ENV);
   });
 
   // Trace: S5, Section 3 — full reply flow
@@ -191,7 +190,7 @@ describe('Agent MCP Server — Edge Cases', () => {
   let server: AgentMCPServer;
 
   beforeEach(() => {
-    server = new AgentMCPServer();
+    server = new AgentMCPServer(ENV);
   });
 
   // Codex review: unknown tool name
@@ -235,7 +234,7 @@ describe('Agent MCP Server — Edge Cases', () => {
 
 describe('Agent MCP Server — Tool Definitions', () => {
   it('defineTools — exposes chat and chat-reply tools', () => {
-    const server = new AgentMCPServer();
+    const server = new AgentMCPServer(ENV);
     const tools = server.defineTools();
 
     expect(tools).toHaveLength(2);

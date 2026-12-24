@@ -68,9 +68,9 @@ const DEFAULT_LEAN_OUT = 'verification/lean/SomaVerify/ImportGraph/Generated.lea
 const CLI_ROOT = 'src/cli/index.ts';
 
 /**
- * Where the MCP server packages live. The daemon spawns each one's `bin` with `node`
- * (src/internal-mcp-server-resolver.ts) and speaks MCP with it over the child's stdio, so every
- * `bin` target of a workspace package in here is a stdio MCP server entry.
+ * Where the MCP server packages live. The daemon imports each one by its package name
+ * (src/internal-mcp-servers.ts, src/mcp-config-builder.ts) and runs it in its own process, so the
+ * `main` of every workspace package in here is an MCP server entry.
  */
 const MCP_SERVERS_DIR = 'packages/mcp-servers/';
 
@@ -716,25 +716,23 @@ function emitAll(repoRoot, files, resolve) {
 }
 
 /**
- * The stdio MCP server entries: the `bin` targets of every workspace package under
- * MCP_SERVERS_DIR, as production sources, in path order. A package in there without a `bin`, or
- * a `bin` without a production source, is fatal: an entry left out would be a server no theorem
- * covers.
+ * The MCP server entries: the `main` of every workspace package under MCP_SERVERS_DIR, as
+ * production sources, in path order. A package in there without a `main`, or a `main` without a
+ * production source, is fatal: an entry left out would be a server no theorem covers.
  */
 function listMcpServerEntries(repoRoot, workspaces, packageFile) {
   const entries = new Set();
   for (const pkg of workspaces.values()) {
     if (!`${toPosix(path.relative(repoRoot, pkg.dir))}/`.startsWith(MCP_SERVERS_DIR)) continue;
-    const { bin } = pkg.pkg;
-    const targets = typeof bin === 'string' ? [bin] : Object.values(bin || {});
-    if (targets.length === 0) fail([`extract-import-graph: ${pkg.name} is under ${MCP_SERVERS_DIR} but has no bin`]);
-    for (const target of targets) {
-      const hit = packageFile(pkg, target);
-      if (!hit || hit.kind !== 'node') {
-        fail([`extract-import-graph: bin ${target} of ${pkg.name} has no production source`]);
-      }
-      entries.add(hit.target);
+    const { main } = pkg.pkg;
+    if (typeof main !== 'string') {
+      fail([`extract-import-graph: ${pkg.name} is under ${MCP_SERVERS_DIR} but has no main`]);
     }
+    const hit = packageFile(pkg, main);
+    if (!hit || hit.kind !== 'node') {
+      fail([`extract-import-graph: main ${main} of ${pkg.name} has no production source`]);
+    }
+    entries.add(hit.target);
   }
   if (entries.size === 0) fail([`extract-import-graph: no workspace package under ${MCP_SERVERS_DIR}`]);
   return [...entries].sort(byString);
@@ -914,7 +912,7 @@ function renderLean(graph) {
     leanRows(graph.closure.map(String), 20),
     ']',
     '',
-    `/-- Node ids of the stdio MCP server entries: the \`bin\` target of every package under`,
+    `/-- Node ids of the MCP server entries: the \`main\` of every package under`,
     `\`${MCP_SERVERS_DIR}\`, as its source file. -/`,
     `def mcpServerEntries : List Nat := [${graph.mcpServerEntries.join(', ')}]`,
     '',

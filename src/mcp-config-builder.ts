@@ -5,7 +5,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import type { McpSdkServerConfigWithInstance, McpStdioServerConfig } from '@anthropic-ai/claude-agent-sdk';
+import type { McpSdkServerConfigWithInstance } from '@anthropic-ai/claude-agent-sdk';
 import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import {
   createPermissionPromptHandler,
@@ -25,13 +25,10 @@ import { isEnvironmentUser } from './env-users';
 import { getAgentGhConfigDir, writeGhHostsFile } from './github/agent-gh-config';
 import { NATIVE_BYPASS_TOOLS } from './hooks/bypass-permission-guard';
 import {
-  type InternalMcpServerCommand,
+  createInternalMcpServer,
+  type InternalMcpServerConfig,
   type InternalMcpServerName,
-  isInternalMcpServerName,
-  NODE_MCP_RELAY_COMMAND,
-  NODE_MCP_RELAY_SUBCOMMAND,
-  resolveInternalMcpServerCommand,
-} from './internal-mcp-server-resolver';
+} from './internal-mcp-servers';
 import { Logger } from './logger';
 import type { McpManager } from './mcp-manager';
 import { mcpToolGrantStore } from './mcp-tool-grant-store';
@@ -72,9 +69,10 @@ function sessionRequester(slackContext?: { user?: string }): string | undefined 
 }
 
 /**
- * #1532 — the env names this builder fills with identifiers, paths and contexts — never a credential. Of a node
- * card's relayed servers, every other env value is a secret of the spawn frame (deny by default: a credential under any
- * name — `DATABASE_URL`, an unknown one — is searched for and refused, `relayedValues` in `remote-node/node-turns.ts`).
+ * #1532 — the settings this builder fills with identifiers, paths and contexts — never a credential. Of a node card's
+ * servers that run on the main side — its own in the bot's process, the relayed ones — every other setting's value is a
+ * secret of the spawn frame (deny by default: a credential under any name — `DATABASE_URL`, an unknown one — is searched
+ * for and refused, `relayedValues` in `remote-node/node-turns.ts`).
  * A new env name the builder emits for something that is not a credential goes here, or every Slack node turn whose
  * frame happens to carry that value (server-tools' `SOMA_REQUESTER` is the speaker's id, also in `/tmp/<id>`) is
  * refused. `node-turns.mcp-builder.test.ts` holds the builder's output to this list.
@@ -101,6 +99,13 @@ export const BUILDER_NON_SECRET_ENV_NAMES: ReadonlySet<string> = new Set([
   'SOMA_WORK_QUEUE_CONTEXT',
   'SSH_AUTH_SOCK',
 ]);
+
+/**
+ * #1532 (R6) — the command a node CLI starts a relayed MCP server with: `soma-agent mcp-relay <relayId>`. The node
+ * agent puts `soma-agent` on the turn's PATH; the server itself runs on the main side.
+ */
+export const NODE_MCP_RELAY_COMMAND = 'soma-agent';
+export const NODE_MCP_RELAY_SUBCOMMAND = 'mcp-relay';
 
 /** #1532 — one MCP server of a node card that runs on the main side, reached through a relay. */
 export interface NodeMcpRelay {
@@ -211,12 +216,12 @@ export function carriesArgumentCredentials(config: Readonly<Record<string, unkno
 }
 
 /**
- * #1532 (R6, .prd/42 §2) — a node card's MCP config. soma-work's own stdio servers, every server whose `env` or
- * `headers` the main side fills (a token, a context) and (#1552) every server whose arguments or URL carry a credential
- * (`argumentCredentials`) stay on the main side: the node CLI gets
- * `soma-agent mcp-relay <relayId>` in their place, so nothing of theirs crosses the wire. In-process (SDK) servers stay
- * — their calls come back to the main side as control messages, and the node-turn port gates them. A server with
- * neither (an external server the node can start itself) goes to the node.
+ * #1532 (R6, .prd/42 §2) — a node card's MCP config. In-process (SDK) servers — every one of soma-work's own — stay: the
+ * CLI is told their name only, their calls come back to the main side as control messages, and the node-turn port gates
+ * them (`remote-node/sdk-mcp-gate.ts`). An external server whose `env` or `headers` the main side fills (a token, a
+ * context) or (#1552) whose arguments or URL carry a credential (`argumentCredentials`) stays on the main side too: the
+ * node CLI gets `soma-agent mcp-relay <relayId>` in its place, so nothing of it crosses the wire. A server with neither
+ * (one the node can start itself) goes to the node.
  *
  * Review round 4 of #1564 — the node's CLI starts every stdio server outside the sandbox: each one the node gets (an
  * external server, a relay) starts from `/` (`launchedFrom`), as on the main host, not from the card's folder the turn
@@ -236,12 +241,7 @@ export function splitNodeMcpServers(
       out[name] = config;
       continue;
     }
-    if (
-      isInternalMcpServerName(name) ||
-      hasEntries(fields.env) ||
-      hasEntries(fields.headers) ||
-      carriesArgumentCredentials(fields)
-    ) {
+    if (hasEntries(fields.env) || hasEntries(fields.headers) || carriesArgumentCredentials(fields)) {
       const relayId = newRelayId();
       relays.push({ relayId, server: name, config: fields });
       out[name] = launchFrom(MCP_LAUNCH_DIR, {
@@ -351,7 +351,6 @@ export class McpConfigBuilder {
   private mcpManager: McpManager;
   /** Agent configs for agent MCP server (Trace: docs/current/plans/multi-agent/trace.md, S4) */
   private agentConfigs?: Record<string, any>;
-  private serverCommandRegistry = new Map<InternalMcpServerName, InternalMcpServerCommand>();
   private permissionAdvisor?: PermissionAdvisor;
 
   constructor(mcpManager: McpManager) {
@@ -410,50 +409,61 @@ export class McpConfigBuilder {
     // Get base MCP server configuration
     const mcpServers = await this.mcpManager.getServerConfiguration();
     const internalServers: Record<string, any> = {};
+    /** One of soma-work's own servers, made for this turn. One that cannot be made is left out; the turn goes on. */
+    const add = (name: InternalMcpServerName, settings: Record<string, string>): void => {
+      try {
+        internalServers[name] = createInternalMcpServer(name, settings) satisfies InternalMcpServerConfig;
+      } catch (error) {
+        this.logger.warn('An internal MCP server could not be made; this turn runs without it', {
+          server: name,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    };
 
     // Add agent MCP server when agents are configured (Trace: docs/current/plans/multi-agent/trace.md, S4)
     if (this.agentConfigs && Object.keys(this.agentConfigs).length > 0) {
-      internalServers['agent'] = this.buildAgentServer();
+      add('agent', this.agentSettings());
     }
 
     if (slackContext) {
-      internalServers['model-command'] = this.buildModelCommandServer(slackContext, modelCommandContext);
+      add('model-command', this.modelCommandSettings(slackContext, modelCommandContext));
       // Tasks the agent hands the human (a short script + the machine it runs on), checked like the agent's
       // own Bash and shown in their own Slack card and dashboard section — never a question (ASK_USER_QUESTION).
-      const { command, args } = this.getInternalServerCommand('user-action');
-      internalServers['user-action'] = { command, args };
+      // Stateless — it validates and inspects; the host stores and shows the record.
+      add('user-action', {});
       // .prd/36 — lanes (deploy, QA, …) are lined up by keys in one ledger; this thread is the holder.
-      internalServers['work-queue'] = this.buildWorkQueueServer(slackContext);
+      add('work-queue', this.workQueueSettings(slackContext));
       // gh as the bot, outside the sandbox (a non-admin sandbox cannot run gh) — while the bot has a GitHub identity
       // to give it, or some server has an environment GitHub account (`account`, #1578). Allowed below for every user,
       // like the default `github` MCP, which also acts as the bot; the policy's step 4 holds the account calls.
-      const devTools = this.buildDevToolsServer(slackContext);
-      if (devTools) internalServers['dev-tools'] = devTools;
+      const devTools = this.devToolsSettings(slackContext);
+      if (devTools) add('dev-tools', devTools);
       // An environment's phone line (`call` · `calls`, .prd/44 §4, #1578 D3) — while some server has a `phone` section.
       // Allowed below for every user; the policy's step 4 holds the calls (an admin's, or the line's environment's).
       // Only with a Slack context: both tools refuse a session that has no requester.
-      if (this.hasServerToolsPhone()) internalServers.phone = this.buildPhoneServer(slackContext);
+      if (this.hasServerToolsPhone()) add('phone', this.phoneSettings(slackContext));
     }
 
     // slack-mcp on every Slack turn with a thread (hasSlackThread): its file and link tools feed 산출물.
     if (hasSlackThread(slackContext)) {
-      internalServers['slack-mcp'] = this.buildSlackMcpServer(slackContext!);
+      add('slack-mcp', this.slackMcpSettings(slackContext!));
     }
 
     // Add cron MCP server for cron CRUD (Trace: docs/archive/features/cron-scheduler/trace.md, S2-S3)
     if (slackContext) {
-      internalServers['cron'] = this.buildCronServer(slackContext);
+      add('cron', this.cronSettings(slackContext));
     }
 
     // Conditionally add server-tools when config.json has server-tools section
     if (this.hasServerToolsConfig()) {
-      internalServers['server-tools'] = this.buildServerToolsServer(slackContext);
+      add('server-tools', this.serverToolsSettings(slackContext));
     }
 
     // Add mcp-tool-permission server for permission request/check/revoke
     // Trace: docs/current/plans/mcp-tool-permission/trace.md, S4/S7/S8
     if (slackContext) {
-      internalServers['mcp-tool-permission'] = this.buildMcpToolPermissionServer(slackContext);
+      add('mcp-tool-permission', this.mcpToolPermissionSettings(slackContext));
     }
 
     // E4 ④a (.prd/19 D3) — the epic's host tools, on an epic's own turn only (never a
@@ -565,8 +575,7 @@ export class McpConfigBuilder {
   /**
    * Build the permission prompt as an in-process SDK MCP server.
    *
-   * The handler remains owned by @soma/mcp-server-permission so the SDK and
-   * stdio entrypoints share the same Slack approval semantics.
+   * The handler — its Slack approval semantics — is @soma/mcp-server-permission's.
    */
   private buildPermissionServer(
     slackContext: SlackContext,
@@ -613,77 +622,62 @@ export class McpConfigBuilder {
     };
   }
 
-  /**
-   * Build model-command MCP server configuration
-   */
-  private buildModelCommandServer(
+  /** model-command's settings: the context its commands run in (a Slack thread's). */
+  private modelCommandSettings(
     slackContext: SlackContext,
     modelCommandContext?: ModelCommandContext,
-  ): Record<string, any> {
-    return this.modelCommandServerFor(
-      modelCommandContext || {
-        channel: slackContext.channel,
-        threadTs: slackContext.threadTs,
-        user: slackContext.user,
-      },
-    );
+  ): Record<string, string> {
+    const context: ModelCommandContext = modelCommandContext || {
+      channel: slackContext.channel,
+      threadTs: slackContext.threadTs,
+      user: slackContext.user,
+    };
+    return { SOMA_COMMAND_CONTEXT: JSON.stringify(context), SOMA_DATA_DIR: DATA_DIR };
   }
 
   /**
-   * The work-queue server (.prd/37 §3): it changes the shared ledger (`DATA_DIR/work-queues.sqlite3`) for this thread
+   * The work-queue server's settings (.prd/37 §3): it changes the shared ledger (`DATA_DIR/work-queues.sqlite3`) for this thread
    * and reads the lanes `config.json#workQueues` pins (a lane itself needs no configuration). The thread is set here,
-   * in the parent — the model cannot line up (or end an entry) for another thread.
+   * by the host — the model cannot line up (or end an entry) for another thread.
    */
-  private buildWorkQueueServer(slackContext: SlackContext): Record<string, any> {
-    const command = this.getInternalServerCommand('work-queue');
+  private workQueueSettings(slackContext: SlackContext): Record<string, string> {
     return {
-      command: command.command,
-      args: command.args,
-      env: {
-        SOMA_WORK_QUEUE_CONTEXT: JSON.stringify({
-          user: slackContext.user,
-          channel: slackContext.channel,
-          threadTs: slackContext.threadTs ?? '',
-        }),
-        SOMA_DATA_DIR: DATA_DIR,
-        SOMA_CONFIG_FILE: CONFIG_FILE,
-      },
+      SOMA_WORK_QUEUE_CONTEXT: JSON.stringify({
+        user: slackContext.user,
+        channel: slackContext.channel,
+        threadTs: slackContext.threadTs ?? '',
+      }),
+      SOMA_DATA_DIR: DATA_DIR,
+      SOMA_CONFIG_FILE: CONFIG_FILE,
     };
   }
 
   /**
-   * The dev-tools server (`gh` as the bot, and an environment's GitHub account with `account`), or none when the bot
-   * has no GitHub identity and no server has a `github` section. The bot path has one identity source: a bot-owned
-   * config dir, named in its own `env` (spread over the agent environment it inherits, where the operator's claude.env
-   * may set GITHUB_TOKEN, GH_TOKEN or GH_CONFIG_DIR to anyone's — so it reads none of those). The dir is the served App
+   * The dev-tools server's settings (`gh` as the bot, and an environment's GitHub account with `account`), or none when
+   * the bot has no GitHub identity and no server has a `github` section. The bot path has one identity source: a
+   * bot-owned config dir, named in its own settings (over the agent's environment, where the operator's claude.env may
+   * set GITHUB_TOKEN, GH_TOKEN or GH_CONFIG_DIR to anyone's — so it reads none of those). The dir is the served App
    * dir when there is one (rewritten on every token refresh), else {@link devToolsGhDir}; without one the bot path
    * refuses ("no bot GitHub identity"). When some server has a `github` section (.prd/44 §1.5) the server is also told
    * what server-tools is told for the same section: the config file, the secret store it resolves that section's
-   * `$secret`s from, the audit ledger and the requester. Only paths and ids go in the config: the SDK puts every
-   * server config on the CLI's command line (`--mcp-config`).
+   * `$secret`s from, the audit ledger and the requester. Paths and ids only: the server reads a credential where it is
+   * kept, when it needs it.
    */
-  private buildDevToolsServer(
-    slackContext: SlackContext,
-  ): { command: string; args: string[]; env: Record<string, string> } | undefined {
+  private devToolsSettings(slackContext: SlackContext): Record<string, string> | undefined {
     const configDir = getAgentGhConfigDir() ?? this.devToolsGhDir();
     const accounts = this.hasServerToolsGithub();
     if (!configDir && !accounts) return undefined;
     const requester = sessionRequester(slackContext);
-    const command = this.getInternalServerCommand('dev-tools');
     return {
-      command: command.command,
-      args: command.args,
-      env: {
-        ...(configDir ? { SOMA_DEV_TOOLS_GH_CONFIG_DIR: configDir } : {}),
-        ...(accounts
-          ? {
-              SOMA_CONFIG_FILE: CONFIG_FILE,
-              SOMA_SECRETS_DIR: SECRETS_DIR,
-              SOMA_AUDIT_DIR: path.join(DATA_DIR, 'env-audit'),
-              ...(requester ? { SOMA_REQUESTER: requester } : {}),
-            }
-          : {}),
-      },
+      ...(configDir ? { SOMA_DEV_TOOLS_GH_CONFIG_DIR: configDir } : {}),
+      ...(accounts
+        ? {
+            SOMA_CONFIG_FILE: CONFIG_FILE,
+            SOMA_SECRETS_DIR: SECRETS_DIR,
+            SOMA_AUDIT_DIR: path.join(DATA_DIR, 'env-audit'),
+            ...(requester ? { SOMA_REQUESTER: requester } : {}),
+          }
+        : {}),
     };
   }
 
@@ -708,51 +702,31 @@ export class McpConfigBuilder {
     }
   }
 
-  /** The user-action server: stateless — it validates and inspects; the host stores and shows the record. */
-  /** The model-command server process for `context` (a Slack thread's). */
-  private modelCommandServerFor(context: ModelCommandContext): Record<string, any> {
-    const command = this.getInternalServerCommand('model-command');
-    return {
-      command: command.command,
-      args: command.args,
-      env: {
-        SOMA_COMMAND_CONTEXT: JSON.stringify(context),
-        SOMA_DATA_DIR: DATA_DIR,
-      },
-    };
-  }
-
   /**
-   * Build cron MCP server configuration.
+   * The cron server's settings.
    * Trace: docs/archive/features/cron-scheduler/trace.md, Scenarios 2-3
    */
-  private buildCronServer(slackContext: SlackContext): Record<string, any> {
-    const command = this.getInternalServerCommand('cron');
+  private cronSettings(slackContext: SlackContext): Record<string, string> {
     const context = {
       user: slackContext.user,
       channel: slackContext.channel,
       threadTs: slackContext.threadTs,
-      // Trusted admin flag — computed here (parent process, ADMIN_USERS env),
+      // Trusted admin flag — computed here (by the host, from ADMIN_USERS),
       // so the model-facing cron MCP server can scope list/update/delete
       // without being forgeable from the model side.
       isAdmin: isAdminUser(slackContext.user),
     };
 
     return {
-      command: command.command,
-      args: command.args,
-      env: {
-        SOMA_CRON_CONTEXT: JSON.stringify(context),
-        SOMA_DATA_DIR: DATA_DIR,
-      },
+      SOMA_CRON_CONTEXT: JSON.stringify(context),
+      SOMA_DATA_DIR: DATA_DIR,
     };
   }
 
   /**
-   * Build slack-mcp server configuration (thread context + file upload)
+   * The slack-mcp server's settings (thread context + file upload)
    */
-  private buildSlackMcpServer(slackContext: SlackContext): Record<string, any> {
-    const command = this.getInternalServerCommand('slack-mcp');
+  private slackMcpSettings(slackContext: SlackContext): Record<string, string> {
     if (!slackContext.threadTs) {
       throw new Error('Cannot build slack-mcp server without threadTs');
     }
@@ -781,32 +755,26 @@ export class McpConfigBuilder {
     // nothing outside its work area and its own part of the data directory (`src/sandbox/tenant-read-boundary.ts`).
     const uploads = userUploadsDir(DATA_DIR, slackContext.user);
     return {
-      command: command.command,
-      args: command.args,
-      env: {
-        SLACK_BOT_TOKEN: process.env.SLACK_BOT_TOKEN || '',
-        SLACK_MCP_CONTEXT: JSON.stringify(threadContext),
-        SOMA_DISPLAY_LANG: userSettingsStore.getUserDisplayLanguage(slackContext.user),
-        ...(artifactIndex ? { SOMA_ARTIFACT_INDEX: artifactIndex } : {}),
-        ...(uploads ? { SOMA_DOWNLOAD_DIR: path.join(uploads, 'thread-files') } : {}),
-        // A sandboxed session — admin or not — uploads only from its own root and its uploads directory, as it reads
-        // only there; one running without the sandbox (an admin who turned it off) may also send on what it downloaded.
-        ...(uploads && !sandboxOffFor(slackContext.user) && isSafePathSegment(slackContext.user)
-          ? { SOMA_UPLOAD_ROOTS: JSON.stringify([normalizeTmpPath(path.join('/tmp', slackContext.user)), uploads]) }
-          : uploads
-            ? { SOMA_UPLOAD_EXTRA_ROOTS: JSON.stringify([uploads]) }
-            : {}),
-      },
+      SLACK_BOT_TOKEN: process.env.SLACK_BOT_TOKEN || '',
+      SLACK_MCP_CONTEXT: JSON.stringify(threadContext),
+      SOMA_DISPLAY_LANG: userSettingsStore.getUserDisplayLanguage(slackContext.user),
+      ...(artifactIndex ? { SOMA_ARTIFACT_INDEX: artifactIndex } : {}),
+      ...(uploads ? { SOMA_DOWNLOAD_DIR: path.join(uploads, 'thread-files') } : {}),
+      // A sandboxed session — admin or not — uploads only from its own root and its uploads directory, as it reads
+      // only there; one running without the sandbox (an admin who turned it off) may also send on what it downloaded.
+      ...(uploads && !sandboxOffFor(slackContext.user) && isSafePathSegment(slackContext.user)
+        ? { SOMA_UPLOAD_ROOTS: JSON.stringify([normalizeTmpPath(path.join('/tmp', slackContext.user)), uploads]) }
+        : uploads
+          ? { SOMA_UPLOAD_EXTRA_ROOTS: JSON.stringify([uploads]) }
+          : {}),
     };
   }
 
   /**
-   * Build agent MCP server configuration.
-   * Passes agent configs via env so the MCP server can validate agent names.
+   * The agent server's settings: the agent configs, so it can validate agent names.
    * Trace: docs/current/plans/multi-agent/trace.md, Scenario 4
    */
-  private buildAgentServer(): Record<string, any> {
-    const command = this.getInternalServerCommand('agent');
+  private agentSettings(): Record<string, string> {
     // Strip sensitive tokens — only pass metadata needed for MCP tool validation
     const safeConfigs: Record<string, any> = {};
     if (this.agentConfigs) {
@@ -820,11 +788,7 @@ export class McpConfigBuilder {
       }
     }
     return {
-      command: command.command,
-      args: command.args,
-      env: {
-        SOMA_AGENT_CONFIGS: JSON.stringify(safeConfigs),
-      },
+      SOMA_AGENT_CONFIGS: JSON.stringify(safeConfigs),
     };
   }
 
@@ -1085,93 +1049,64 @@ export class McpConfigBuilder {
   }
 
   /**
-   * The phone server (`call` · `calls` on an environment's line, .prd/44 §4, #1578 D3). Told what server-tools was told
+   * The phone server's settings (`call` · `calls` on an environment's line, .prd/44 §4, #1578 D3). Told what server-tools was told
    * for the line: the config file (the `phone` sections), the audit ledger, the line's request and call files, where a
-   * call's card goes and for whom the session runs. Never the secret store: the line's key is the daemon's. Only paths
-   * and ids go in the config: the SDK puts every server config on the CLI's command line (`--mcp-config`).
+   * call's card goes and for whom the session runs. Never the secret store: the line's key is the daemon's.
    */
-  private buildPhoneServer(slackContext: SlackContext): {
-    command: string;
-    args: string[];
-    env: Record<string, string>;
-  } {
-    const command = this.getInternalServerCommand('phone');
+  private phoneSettings(slackContext: SlackContext): Record<string, string> {
     const requester = sessionRequester(slackContext);
     return {
-      command: command.command,
-      args: command.args,
-      env: {
-        SOMA_CONFIG_FILE: CONFIG_FILE,
-        // A call is audited before and after (.prd/30 D9), in the ledger server-tools writes. Under DATA_DIR, which
-        // no model session writes.
-        SOMA_AUDIT_DIR: path.join(DATA_DIR, 'env-audit'),
-        // The line's request and call files (.prd/31-phone-calls-architecture.md §4.2) — the daemon holds the line;
-        // `call` hands it a request here. Under DATA_DIR, which no model session writes.
-        SOMA_PHONE_DIR: path.join(DATA_DIR, 'phone'),
-        // Where a call's card goes: this session's thread and conversation.
-        SOMA_PHONE_CONTEXT: JSON.stringify({
-          channel: slackContext.channel,
-          ...(slackContext.threadTs ? { threadTs: slackContext.threadTs } : {}),
-          ...(slackContext.conversationId ? { conversationId: slackContext.conversationId } : {}),
-        }),
-        ...(requester ? { SOMA_REQUESTER: requester } : {}),
-      },
+      SOMA_CONFIG_FILE: CONFIG_FILE,
+      // A call is audited before and after (.prd/30 D9), in the ledger server-tools writes. Under DATA_DIR, which
+      // no model session writes.
+      SOMA_AUDIT_DIR: path.join(DATA_DIR, 'env-audit'),
+      // The line's request and call files (.prd/31-phone-calls-architecture.md §4.2) — the daemon holds the line;
+      // `call` hands it a request here. Under DATA_DIR, which no model session writes.
+      SOMA_PHONE_DIR: path.join(DATA_DIR, 'phone'),
+      // Where a call's card goes: this session's thread and conversation.
+      SOMA_PHONE_CONTEXT: JSON.stringify({
+        channel: slackContext.channel,
+        ...(slackContext.threadTs ? { threadTs: slackContext.threadTs } : {}),
+        ...(slackContext.conversationId ? { conversationId: slackContext.conversationId } : {}),
+      }),
+      ...(requester ? { SOMA_REQUESTER: requester } : {}),
     };
   }
 
   /**
-   * Build server-tools MCP server configuration
+   * The server-tools server's settings
    */
-  private buildServerToolsServer(slackContext?: SlackContext): Record<string, any> {
-    const command = this.getInternalServerCommand('server-tools');
+  private serverToolsSettings(slackContext?: SlackContext): Record<string, string> {
     const requester = sessionRequester(slackContext);
     return {
-      command: command.command,
-      args: command.args,
-      env: {
-        SOMA_CONFIG_FILE: CONFIG_FILE,
-        // The secret store its `{"$secret": name}` references resolve from (.prd/25 §2). The server
-        // runs outside every model sandbox; the models are denied this directory.
-        SOMA_SECRETS_DIR: SECRETS_DIR,
-        // Where an environment user's writes (gh_pr approve/merge) are audited (env-access WU3, #1211). Under
-        // DATA_DIR, which no model session writes.
-        SOMA_AUDIT_DIR: path.join(DATA_DIR, 'env-audit'),
-        ...(requester ? { SOMA_REQUESTER: requester } : {}),
-        // Its host commands run outside every sandbox: a host key held only by the agent reaches them here, since
-        // the agent's own environment (which this server inherits) no longer carries the agent socket.
-        ...(process.env.SSH_AUTH_SOCK ? { SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK } : {}),
-      },
+      SOMA_CONFIG_FILE: CONFIG_FILE,
+      // The secret store its `{"$secret": name}` references resolve from (.prd/25 §2). The server
+      // runs outside every model sandbox; the models are denied this directory.
+      SOMA_SECRETS_DIR: SECRETS_DIR,
+      // Where an environment user's writes (gh_pr approve/merge) are audited (env-access WU3, #1211). Under
+      // DATA_DIR, which no model session writes.
+      SOMA_AUDIT_DIR: path.join(DATA_DIR, 'env-audit'),
+      ...(requester ? { SOMA_REQUESTER: requester } : {}),
+      // Its host commands run outside every sandbox: a host key held only by the agent reaches them here, since
+      // the agent's own environment (which its children get) carries no agent socket.
+      ...(process.env.SSH_AUTH_SOCK ? { SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK } : {}),
     };
   }
 
   /**
-   * Build mcp-tool-permission MCP server configuration.
-   * Provides tools for requesting, checking, and revoking MCP tool permissions.
+   * The mcp-tool-permission server's settings.
+   * It provides tools for requesting, checking, and revoking MCP tool permissions.
    * Trace: docs/current/plans/mcp-tool-permission/trace.md, S4/S7/S8
    */
-  private buildMcpToolPermissionServer(slackContext: SlackContext): Record<string, any> {
-    const command = this.getInternalServerCommand('mcp-tool-permission');
+  private mcpToolPermissionSettings(slackContext: SlackContext): Record<string, string> {
     return {
-      command: command.command,
-      args: command.args,
-      env: {
-        SLACK_BOT_TOKEN: process.env.SLACK_BOT_TOKEN || '',
-        SLACK_CONTEXT: JSON.stringify(slackContext),
-        SOMA_CONFIG_FILE: CONFIG_FILE,
-        // One grants file: the child resolves DATA_DIR from SOMA_DATA_DIR, like cron and model-command.
-        SOMA_DATA_DIR: DATA_DIR,
-        // Who may grant: the agent's environment, which the server inherits, carries none of the bot's own.
-        ADMIN_USERS: [...getAdminUsers()].join(','),
-      },
+      SLACK_BOT_TOKEN: process.env.SLACK_BOT_TOKEN || '',
+      SLACK_CONTEXT: JSON.stringify(slackContext),
+      SOMA_CONFIG_FILE: CONFIG_FILE,
+      // One grants file, the host's: the server keeps it where it is told, like cron and model-command.
+      SOMA_DATA_DIR: DATA_DIR,
+      // Who may grant: the server sees nothing of the bot's environment.
+      ADMIN_USERS: [...getAdminUsers()].join(','),
     };
-  }
-
-  private getInternalServerCommand(serverName: InternalMcpServerName): InternalMcpServerCommand {
-    const cached = this.serverCommandRegistry.get(serverName);
-    if (cached) return cached;
-
-    const command = resolveInternalMcpServerCommand(serverName);
-    this.serverCommandRegistry.set(serverName, command);
-    return command;
   }
 }
