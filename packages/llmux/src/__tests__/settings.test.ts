@@ -208,6 +208,17 @@ describe('the live llmux settings', () => {
     expect(settings.settings().baseUrl).toBe('http://localhost:3456');
   });
 
+  it('logs the address without the login in it', () => {
+    const info = vi.spyOn(log, 'info');
+    settings.update({ baseUrl: 'https://bot:pass@llmux.example.com:8443/?token=t' });
+    useSettingsFile(storePath);
+    settings.settings();
+    const lines = info.mock.calls.map(([line]) => String(line));
+    expect(lines.filter((line) => line.includes('baseUrl=https://llmux.example.com:8443'))).toHaveLength(2);
+    expect(lines.join()).not.toMatch(/pass|token/);
+    info.mockRestore();
+  });
+
   describe('adminKey (control-plane credential)', () => {
     let originalLlmuxConfig: string | undefined;
     let originalXdg: string | undefined;

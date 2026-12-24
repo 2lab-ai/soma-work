@@ -147,6 +147,13 @@ describe('advertisedLlmuxBaseUrl', () => {
     );
   });
 
+  it('a probe that throws is one without an answer: the interfaces are asked, never the loopback address given', async () => {
+    const routeProbe = async () => {
+      throw new Error('out of sockets');
+    };
+    expect(await advertisedLlmuxBaseUrl('http://localhost:3456', {}, { routeProbe, interfaces: {} })).toBeNull();
+  });
+
   it('returns unparseable input unchanged rather than throwing', async () => {
     expect(await advertisedLlmuxBaseUrl('not a url', {}, NO_ROUTE)).toBe('not a url');
   });

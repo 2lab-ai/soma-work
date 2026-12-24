@@ -16,3 +16,18 @@ export function isLoopbackHost(hostname: string): boolean {
   // `[::ffff:127.0.0.1]`, which `URL` writes in hex.
   return /^::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}$/.test(host);
 }
+
+/**
+ * The address alone, for people and logs: a login, a query or a fragment in it is the operator's. What is no URL comes
+ * back as it is, less the slashes at its end.
+ */
+export function plainAddress(address: string): string {
+  let plain = address;
+  try {
+    const url = new URL(address);
+    plain = url.origin + url.pathname;
+  } catch {
+    // Shown as the operator wrote it: that is how they see what is wrong.
+  }
+  return plain.replace(/\/+$/, '');
+}

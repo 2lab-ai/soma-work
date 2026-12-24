@@ -49,5 +49,6 @@ export function saveStored(file: string, value: unknown, logger: LlmuxLogger): v
     atomicWriteJson(`${target}.bak`, value, options);
   } catch (err) {
     logger.warn(`${path.basename(file)} is saved, but its .bak is not: ${(err as Error).message}`);
+    fs.rmSync(`${target}.bak`, { force: true });
   }
 }

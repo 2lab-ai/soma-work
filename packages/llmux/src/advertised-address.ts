@@ -1,6 +1,6 @@
 import { createSocket } from 'node:dgram';
 import * as os from 'node:os';
-import { isLoopbackHost } from './loopback';
+import { isLoopbackHost, plainAddress } from './loopback';
 
 /**
  * The llmux address to give a person for their own machine ({@link advertisedLlmuxBaseUrl}). The only I/O is
@@ -100,9 +100,6 @@ export function primaryLanIpv4(
   return rfc1918[0] ?? other[0] ?? null;
 }
 
-/** The address alone: a login, a query or a fragment in it is the operator's, not for whoever gets the address. */
-const plainAddress = (url: URL): string => `${url.protocol}//${url.host}${url.pathname}`.replace(/\/+$/, '');
-
 /** Test seam for {@link advertisedLlmuxBaseUrl}'s two IP sources. */
 export interface AdvertiseProbes {
   routeProbe?: () => Promise<string | null>;
@@ -136,16 +133,18 @@ export async function advertisedLlmuxBaseUrl(
   probes?: AdvertiseProbes,
 ): Promise<string | null> {
   const override = env.LLMUX_ADVERTISED_BASE_URL?.trim();
+  if (override) return plainAddress(override);
+  let url: URL;
   try {
-    if (override) return plainAddress(new URL(override));
-    const url = new URL(baseUrl);
-    if (CONTAINER_HOST_RE.test(url.hostname)) return null;
-    if (!isLoopbackHost(url.hostname) && !UNSPECIFIED_HOSTS.has(url.hostname)) return plainAddress(url);
-    const ip = (await (probes?.routeProbe ?? defaultRouteIpv4)()) ?? primaryLanIpv4(probes?.interfaces);
-    if (!ip) return null;
-    url.hostname = ip;
-    return plainAddress(url);
+    url = new URL(baseUrl);
   } catch {
-    return override?.replace(/\/+$/, '') || baseUrl;
+    return baseUrl;
   }
+  if (CONTAINER_HOST_RE.test(url.hostname)) return null;
+  if (!isLoopbackHost(url.hostname) && !UNSPECIFIED_HOSTS.has(url.hostname)) return plainAddress(baseUrl);
+  const route = await (probes?.routeProbe ?? defaultRouteIpv4)().catch(() => null);
+  const ip = route ?? primaryLanIpv4(probes?.interfaces);
+  if (!ip) return null;
+  url.hostname = ip;
+  return plainAddress(url.href);
 }

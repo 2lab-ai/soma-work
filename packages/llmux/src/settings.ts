@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { LlmuxLogger } from './logger';
-import { isLoopbackHost } from './loopback';
+import { isLoopbackHost, plainAddress } from './loopback';
 import { isJsonObject, loadStored, saveStored } from './stored-json';
 
 /** The client key that means "none set": llmux ignores a client key on loopback. */
@@ -140,7 +140,7 @@ export function createLlmuxSettings({ file, defaults, logger }: LlmuxSettingsSto
     }
     if (typeof stored?.baseUrl === 'string' && stored.baseUrl.trim() !== '') settings.baseUrl = stored.baseUrl.trim();
     if (typeof stored?.apiKey === 'string' && stored.apiKey.trim() !== '') settings.apiKey = stored.apiKey.trim();
-    logger.info(`llmux settings loaded: baseUrl=${settings.baseUrl}`);
+    logger.info(`llmux settings loaded: baseUrl=${plainAddress(settings.baseUrl)}`);
     return settings;
   }
 
@@ -243,7 +243,7 @@ export function createLlmuxSettings({ file, defaults, logger }: LlmuxSettingsSto
     if (apiKey) next.apiKey = apiKey;
     persist(next);
     _state = next;
-    logger.info(`llmux settings updated: baseUrl=${next.baseUrl}`);
+    logger.info(`llmux settings updated: baseUrl=${plainAddress(next.baseUrl)}`);
     return { ...next };
   }
 
