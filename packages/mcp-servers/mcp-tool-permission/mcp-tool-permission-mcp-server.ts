@@ -10,6 +10,7 @@
  */
 
 import { WebClient } from '@slack/web-api';
+import { SLACK_CLIENT_OPTIONS } from '@soma/common/slack-client-options';
 import type {
   McpServerEnv,
   ToolCallContext,
@@ -52,7 +53,7 @@ export class McpToolPermissionMcpServer extends BaseMcpServer {
   constructor(env: McpServerEnv) {
     super('mcp-tool-permission', env);
     if (!this.env.SOMA_DATA_DIR) throw new Error('SOMA_DATA_DIR is required: the grants file lies there');
-    this.slack = new WebClient(this.env.SLACK_BOT_TOKEN);
+    this.slack = new WebClient(this.env.SLACK_BOT_TOKEN, SLACK_CLIENT_OPTIONS);
     this.slackContext = JSON.parse(this.env.SLACK_CONTEXT || '{}');
     this.admins = new Set(
       (this.env.ADMIN_USERS || '')
@@ -295,9 +296,9 @@ export class McpToolPermissionMcpServer extends BaseMcpServer {
     });
     // Every admin copy ends without buttons, whoever answered (or nobody, on a timeout). Not awaited:
     // the result does not wait on Slack.
-    void closePrompts(this.slack, prompts, response, (error) =>
+    closePrompts(this.slack, prompts, response, (error) =>
       this.logger.warn('Failed to close an admin prompt', { requestId, error }),
-    );
+    ).catch((error: unknown) => this.logger.warn('Failed to close the admin prompts', { requestId, error }));
 
     if (response.behavior === 'allow') {
       // The answering side (a Slack click, the dashboard) wrote the grant: it is the only writer, so a revoke that

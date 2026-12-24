@@ -43,6 +43,7 @@ import '@soma/common/i18n-en';
 import { App, LogLevel, SocketModeReceiver } from '@slack/bolt';
 import { createCwdReader } from '@soma/common/process-sampler/cwd-reader';
 import { runReadOnly } from '@soma/common/process-sampler/read-only';
+import { SLACK_CLIENT_OPTIONS } from '@soma/common/slack-client-options';
 import type { AgentTreeEvent } from '@soma/slack/agent-tree';
 import type { LiveUsageCall } from '@soma/slack/live-usage';
 import * as path from 'path';
@@ -605,6 +606,7 @@ async function start() {
       clientPingTimeout: 30_000,
       pingPongLoggingEnabled: true,
       logLevel: slackLogLevel,
+      installerOptions: { clientOptions: SLACK_CLIENT_OPTIONS },
     });
     // `signingSecret` is spread in only when configured: Socket Mode verifies
     // no request signature (that is an HTTP-receiver concern). Bolt would
@@ -615,6 +617,7 @@ async function start() {
       ...signingSecretOption(config.slack.signingSecret),
       receiver: slackReceiver,
       logLevel: slackLogLevel,
+      clientOptions: SLACK_CLIENT_OPTIONS,
     });
 
     // Diagnostic lifecycle observer (PR #990). Surfaces wss transitions

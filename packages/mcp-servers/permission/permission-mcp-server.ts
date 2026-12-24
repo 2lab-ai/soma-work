@@ -1,4 +1,5 @@
 import { WebClient } from '@slack/web-api';
+import { SLACK_CLIENT_OPTIONS } from '@soma/common/slack-client-options';
 import type { ToolDefinition, ToolResult } from '@soma/process-shared/mcp/base-mcp-server.js';
 import { BaseMcpServer } from '@soma/process-shared/mcp/base-mcp-server.js';
 import { overridableMatchedRuleIds, overridableRulesByIds } from '@soma/process-shared/permission/dangerous-rules.js';
@@ -65,7 +66,7 @@ class PermissionMCPServer extends BaseMcpServer {
 
   constructor(options: PermissionMCPServerOptions) {
     super('permission-prompt');
-    this.slack = new WebClient(options.slackToken);
+    this.slack = new WebClient(options.slackToken, SLACK_CLIENT_OPTIONS);
     this.messenger = new SlackPermissionMessenger(this.slack);
     this.slackContext = options.slackContext;
     this.resolveAdvice = options.resolveAdvice;

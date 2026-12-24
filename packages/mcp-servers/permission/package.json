@@ -7,13 +7,16 @@
   "exports": {
     ".": "./dist/permission-mcp-server.js"
   },
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.27.0",
     "@slack/web-api": "^7.15.1",
+    "@soma/common": "*",
     "@soma/process-shared": "*"
   }
 }

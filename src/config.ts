@@ -1,4 +1,5 @@
 import { WebClient } from '@slack/web-api';
+import { SLACK_CLIENT_OPTIONS } from '@soma/common/slack-client-options';
 import { LLMUX_PLACEHOLDER_API_KEY } from '@soma/llmux/settings';
 import { type LlmuxTierId, parseLlmuxAccountTiers } from '@soma/llmux/tiers';
 import { parseBgKeepaliveMaxMs } from './agent-runtime/background-keepalive';
@@ -547,7 +548,7 @@ export async function probeSlackApi(
   let lastErrorMessage = 'unknown error';
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
-      const client = new WebClient(token);
+      const client = new WebClient(token, SLACK_CLIENT_OPTIONS);
       const authResult = await client.auth.test();
       if (authResult.ok) {
         return {

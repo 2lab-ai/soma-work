@@ -24,9 +24,16 @@
  *   - SOMA_UPLOAD_EXTRA_ROOTS: JSON array of roots an admin may upload from beside /tmp (its uploads directory)
  */
 
-import { WebClient } from '@slack/web-api';
-import type { McpServerEnv, ToolDefinition, ToolResult } from '@soma/process-shared/mcp/base-mcp-server.js';
+import { retryPolicies, WebClient } from '@slack/web-api';
+import { SLACK_CLIENT_OPTIONS } from '@soma/common/slack-client-options';
+import type {
+  McpServerEnv,
+  ToolCallContext,
+  ToolDefinition,
+  ToolResult,
+} from '@soma/process-shared/mcp/base-mcp-server.js';
 import { BaseMcpServer } from '@soma/process-shared/mcp/base-mcp-server.js';
+import { AsyncLocalStorage } from 'async_hooks';
 import * as fs from 'fs/promises';
 
 import { markdownToBlocks as libMarkdownToBlocks } from 'markdown-to-slack-blocks';
@@ -53,12 +60,16 @@ import {
 import { type LinkClient, postLink, validateLinkUrl } from './helpers/link.js';
 import { formatSingleMessage } from './helpers/message-formatter.js';
 import { fetchMessagesAfter, fetchMessagesBefore, fetchThreadSlice, getTotalCount } from './helpers/thread-fetcher.js';
+import { saveBody, type Upload, uploadFile } from './helpers/transfer.js';
 import type { GetThreadMessagesResult, SlackMcpContext } from './types.js';
 
 // ── Constants ────────────────────────────────────────────
 
 /** Allowed Slack file URL hosts — prevents token exfiltration to attacker-controlled domains */
 const ALLOWED_FILE_HOSTS = new Set(['files.slack.com', 'files-pri.slack.com', 'files-tmb.slack.com']);
+
+/** The signal of the call that runs: a request it sent to Slack ends with it, not with the answer. */
+const callSignal = new AsyncLocalStorage<AbortSignal | undefined>();
 
 /** `raw` as a JSON array of absolute paths; undefined when unset. A value that is set but not one closes. */
 function rootsFrom(raw: string | undefined): string[] | undefined {
@@ -119,7 +130,11 @@ export class SlackMcpServer extends BaseMcpServer {
       throw new Error('SLACK_MCP_CONTEXT is required');
     }
 
-    this.slack = new WebClient(token);
+    this.slack = new WebClient(token, {
+      ...SLACK_CLIENT_OPTIONS,
+      retryConfig: retryPolicies.fiveRetriesInFiveMinutes,
+      requestInterceptor: (request) => Object.assign(request, { signal: callSignal.getStore() }),
+    });
     this.token = token;
     try {
       this.context = JSON.parse(contextStr);
@@ -298,7 +313,11 @@ export class SlackMcpServer extends BaseMcpServer {
     ];
   }
 
-  async handleTool(name: string, args: Record<string, unknown>): Promise<ToolResult> {
+  async handleTool(name: string, args: Record<string, unknown>, context?: ToolCallContext): Promise<ToolResult> {
+    return callSignal.run(context?.signal, () => this.callTool(name, args));
+  }
+
+  private async callTool(name: string, args: Record<string, unknown>): Promise<ToolResult> {
     switch (name) {
       case 'get_thread_messages':
         return await this.handleGetThreadMessages(args as any);
@@ -786,19 +805,19 @@ export class SlackMcpServer extends BaseMcpServer {
       );
     }
 
-    const response = await fetch(file_url, { headers: { Authorization: `Bearer ${this.token}` } });
+    const signal = callSignal.getStore();
+    const response = await fetch(file_url, { headers: { Authorization: `Bearer ${this.token}` }, signal });
     if (!response.ok) throw new Error(`File download failed: ${response.status} ${response.statusText}`);
 
-    const buffer = Buffer.from(await response.arrayBuffer());
     // The daemon names the speaker's download directory (SOMA_DOWNLOAD_DIR); downloads older than a week go.
     const tempDir = this.env.SOMA_DOWNLOAD_DIR || path.join(os.tmpdir(), 'slack-mcp-files');
     await fs.mkdir(tempDir, { recursive: true, mode: 0o700 });
     await pruneOldDownloads(tempDir);
     const safeName = path.basename(file_name).replace(/[^a-zA-Z0-9._-]/g, '_');
     const tempPath = path.join(tempDir, `${Date.now()}_${safeName}`);
-    await fs.writeFile(tempPath, buffer);
+    const size = await saveBody(response, tempPath, signal);
 
-    this.logger.info('Downloaded file', { name: file_name, path: tempPath, size: buffer.length });
+    this.logger.info('Downloaded file', { name: file_name, path: tempPath, size });
 
     return {
       content: [
@@ -807,7 +826,7 @@ export class SlackMcpServer extends BaseMcpServer {
           text: JSON.stringify({
             path: tempPath,
             name: file_name,
-            size: buffer.length,
+            size,
             hint: 'Use the Read tool to examine this file. Claude can read both text files and images natively.',
           }),
         },
@@ -844,20 +863,17 @@ export class SlackMcpServer extends BaseMcpServer {
     displayName: string,
     artifactKey: unknown,
     initialComment: string | undefined,
-    uploadArgs: Record<string, unknown>,
-  ): Promise<{ version: UploadVersion | null; uploadedFile: any; result: unknown }> {
+    uploadArgs: Upload,
+  ): Promise<{ version: UploadVersion | null; uploadedFile: any }> {
     return this.uploadVersions.serialize(uploadKey(displayName, artifactKey), async () => {
       const version = await this.uploadVersion(file, displayName, artifactKey);
       const comment = commentWithVersion(version?.note ?? '', initialComment);
       if (comment) uploadArgs.initial_comment = comment;
-      // The bytes, not the path: given a path the Slack client reads the whole file (up to 1 GB) with `readFileSync`,
-      // and no session of the bot would move meanwhile.
-      const result = await this.slack.filesUploadV2({ ...uploadArgs, file: await fs.readFile(file) } as any);
-      const uploadedFile = (result as any).files?.[0]?.files?.[0] || (result as any).files?.[0] || null;
+      const uploadedFile = await uploadFile(this.slack, file, uploadArgs, callSignal.getStore());
       // Not a new version when unchanged: the daemon keeps the version it has.
       if (version && version.changed !== false && uploadedFile?.id)
         this.uploadVersions.remember(uploadedFile.id, version);
-      return { version, uploadedFile, result };
+      return { version, uploadedFile };
     });
   }
 
@@ -887,13 +903,13 @@ export class SlackMcpServer extends BaseMcpServer {
         thread: args.thread || 'work',
       });
 
-      const uploadArgs: any = {
+      const uploadArgs: Upload = {
         filename: displayName,
         channel_id: resolved.channel,
         thread_ts: resolved.threadTs,
       };
       if (args.title) uploadArgs.title = args.title;
-      const { version, uploadedFile, result } = await this.uploadVersioned(
+      const { version, uploadedFile } = await this.uploadVersioned(
         resolvedPath,
         displayName,
         args.artifact_key,
@@ -902,13 +918,7 @@ export class SlackMcpServer extends BaseMcpServer {
       );
 
       if (!uploadedFile?.id) {
-        this.logger.error('Slack filesUploadV2 returned unexpected response shape', {
-          name: displayName,
-          resultKeys: Object.keys(result || {}),
-        });
-        throw new Error(
-          `File upload succeeded but Slack returned no file metadata. Response keys: ${Object.keys(result || {}).join(', ')}`,
-        );
+        throw new Error('File upload succeeded but Slack returned no file metadata');
       }
 
       this.logger.info('File uploaded', { name: displayName, size, file_id: uploadedFile.id });
@@ -968,14 +978,14 @@ export class SlackMcpServer extends BaseMcpServer {
         thread: args.thread || 'work',
       });
 
-      const uploadArgs: any = {
+      const uploadArgs: Upload = {
         filename: displayName,
         channel_id: resolved.channel,
         thread_ts: resolved.threadTs,
       };
       if (args.title) uploadArgs.title = args.title;
       if (args.alt_text) uploadArgs.alt_text = args.alt_text;
-      const { version, uploadedFile, result } = await this.uploadVersioned(
+      const { version, uploadedFile } = await this.uploadVersioned(
         resolvedPath,
         displayName,
         args.artifact_key,
@@ -984,14 +994,7 @@ export class SlackMcpServer extends BaseMcpServer {
       );
 
       if (!uploadedFile?.id) {
-        this.logger.error('Slack filesUploadV2 returned unexpected response shape', {
-          name: displayName,
-          media_type,
-          resultKeys: Object.keys(result || {}),
-        });
-        throw new Error(
-          `Media upload succeeded but Slack returned no file metadata. Response keys: ${Object.keys(result || {}).join(', ')}`,
-        );
+        throw new Error('Media upload succeeded but Slack returned no file metadata');
       }
 
       this.logger.info('Media uploaded', { name: displayName, size, file_id: uploadedFile.id, media_type });

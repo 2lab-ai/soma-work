@@ -421,8 +421,8 @@ export async function runGh(options: RunGhOptions): Promise<GhRunResult> {
         windowsHide: true,
       });
       if (child.pid !== undefined) options.onSpawn?.(child.pid);
-      child.stdout?.setEncoding('utf8');
-      child.stderr?.setEncoding('utf8');
+      // A pipe's own error is gh's end, not the bot's.
+      for (const pipe of [child.stdout, child.stderr]) pipe?.setEncoding('utf8').on('error', () => {});
       child.stdout?.on('data', (chunk: string) => stdout.push(chunk));
       child.stderr?.on('data', (chunk: string) => stderr.push(chunk));
       child.on('error', (error) => settle(finish(null, `gh could not be run: ${error.message}`)));

@@ -7,13 +7,16 @@
   "exports": {
     ".": "./dist/slack-mcp-server.js"
   },
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.27.0",
     "@slack/web-api": "^7.15.1",
+    "@soma/common": "*",
     "@soma/process-shared": "*",
     "markdown-to-slack-blocks": "^1.4.1"
   }

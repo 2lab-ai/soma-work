@@ -21,6 +21,7 @@ import { evaluateToolPolicy } from '../../agent-runtime/policy/tool-policy';
 import { RemoteSpawnRefusedError } from '../../agent-runtime/remote/remote-claude-process';
 import { createInternalMcpServer } from '../../internal-mcp-servers';
 import { LAUNCH_SCRIPT } from '../../sandbox/mcp-launch-dir';
+import { slackFiles } from '../../test-utils/slack-files';
 import { channelPair, type RecordingChannel } from '../__fixtures__/channel-pair';
 import { type CallClearance, TURN_ENDED_MESSAGE } from '../call-clearance';
 import { GitCredentials } from '../git-credentials';
@@ -409,22 +410,16 @@ describe('a node turn’s relay and file bridge on the data connection (V4b.1 ·
   }
 
   /** slack-mcp, connected as the SDK connects it, with a Slack that writes down what it is sent. */
-  function slackSide(prepared: { mcpServers: Record<string, unknown> }) {
+  async function slackSide(prepared: { mcpServers: Record<string, unknown> }) {
     const { instance } = prepared.mcpServers['slack-mcp'] as {
       instance: {
         connect(t: GateTransport): Promise<void>;
-        slack: { filesUploadV2: unknown };
+        slack: { files: unknown };
         env: Record<string, string>;
       };
     };
-    const uploads: Array<Record<string, unknown>> = [];
-    instance.slack.filesUploadV2 = async (upload: Record<string, unknown>) => {
-      uploads.push(upload);
-      return {
-        ok: true,
-        files: [{ ok: true, files: [{ id: 'F1', name: 'report.txt', permalink: 'https://x.test/F1' }] }],
-      };
-    };
+    const { files, taken: uploads } = await slackFiles();
+    instance.slack.files = files;
     const side = new SdkSide();
     void instance.connect(side);
     return { side, uploads, instance };
@@ -436,7 +431,7 @@ describe('a node turn’s relay and file bridge on the data connection (V4b.1 ·
     const args = { file_path: nodeFile, title: 'report' };
     clearance.clear('mcp__slack-mcp__send_file', args);
     serveFile(turn, nodeFile, spawn.turnToken);
-    const { side, uploads, instance } = slackSide(prepared);
+    const { side, uploads, instance } = await slackSide(prepared);
     const answer = await side.call('send_file', args);
     expect(answer, JSON.stringify(answer)).not.toMatchObject({ isError: true });
     // The real server took the copy — its folder is among the ones this turn may upload from — and sent the bytes.
@@ -460,7 +455,7 @@ describe('a node turn’s relay and file bridge on the data connection (V4b.1 ·
     const nodeFile = `${PLACEMENT.workDir}/out/report.txt`;
     clearance.clear('mcp__slack-mcp__send_file', { file_path: nodeFile });
     serveFile(turn, nodeFile, spawn.turnToken, () => clearance.end());
-    const { side, uploads } = slackSide(prepared);
+    const { side, uploads } = await slackSide(prepared);
     const answer = await side.call('send_file', { file_path: nodeFile });
     expect(answer).toMatchObject({ isError: true, content: [{ text: TURN_ENDED_MESSAGE }] });
     expect(uploads).toHaveLength(0);
@@ -468,7 +463,7 @@ describe('a node turn’s relay and file bridge on the data connection (V4b.1 ·
 
   it('one of the main side’s own servers runs nothing nobody cleared', async () => {
     const { prepared } = await startTurn();
-    const { side, uploads } = slackSide(prepared);
+    const { side, uploads } = await slackSide(prepared);
     expect(await side.call('send_file', { file_path: `${PLACEMENT.workDir}/a` })).toMatchObject({ isError: true });
     expect(uploads).toHaveLength(0);
   });

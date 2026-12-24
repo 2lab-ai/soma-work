@@ -6,6 +6,7 @@
  */
 
 import { WebClient } from '@slack/web-api';
+import { SLACK_CLIENT_OPTIONS } from '@soma/common/slack-client-options';
 import { Logger } from '../logger';
 import { DirectoryLookupMisconfigured, OAUTH_DIRECTORY_LOOKUP_TIMEOUT_MS, type OAuthDirectoryLookupFn } from './oauth';
 
@@ -76,6 +77,7 @@ export function createSlackDirectoryLookup(
   options: { slackApiUrl?: string } = {},
 ): OAuthDirectoryLookupFn {
   const client = new WebClient(token, {
+    ...SLACK_CLIENT_OPTIONS,
     rejectRateLimitedCalls: true,
     retryConfig: { retries: 0 },
     timeout: OAUTH_DIRECTORY_LOOKUP_TIMEOUT_MS,

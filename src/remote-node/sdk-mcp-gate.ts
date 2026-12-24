@@ -216,19 +216,24 @@ export function gateTransport(server: string, inner: GateTransport, options: Sdk
       return;
     }
     waiting.add(call.id);
-    void options.files.prepare(server, tool, args).then(
-      (prepared) => {
-        if (ended) return refuse(call.id, TURN_ENDED_MESSAGE);
-        if (!waiting.delete(call.id)) return;
-        const request =
-          prepared === args ? message : { jsonrpc: '2.0', id, method, params: { ...params, arguments: prepared } };
-        outer.onmessage?.(request, extra);
-      },
-      (error: Error) => {
-        waiting.delete(call.id);
-        refuse(call.id, `Blocked: ${error.message}`);
-      },
-    );
+    void options.files
+      .prepare(server, tool, args)
+      .then(
+        (prepared) => {
+          if (ended) return refuse(call.id, TURN_ENDED_MESSAGE);
+          if (!waiting.delete(call.id)) return;
+          const request =
+            prepared === args ? message : { jsonrpc: '2.0', id, method, params: { ...params, arguments: prepared } };
+          outer.onmessage?.(request, extra);
+        },
+        (error: Error) => {
+          waiting.delete(call.id);
+          refuse(call.id, `Blocked: ${error.message}`);
+        },
+      )
+      .catch((error: Error) =>
+        logger.warn('An allowed call did not reach its server', { tool: toolName, error: error.message }),
+      );
   };
   return outer;
 }

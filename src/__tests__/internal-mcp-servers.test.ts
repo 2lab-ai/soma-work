@@ -35,6 +35,7 @@ import { setQueryEnvAdditional } from '../auth/query-env-builder';
 import { addUploadRoots, internalServerSettings } from '../internal-mcp-servers';
 import { McpConfigBuilder, type SlackContext } from '../mcp-config-builder';
 import type { McpManager } from '../mcp-manager';
+import { slackFiles } from '../test-utils/slack-files';
 
 const ADMIN = 'U0ADMIN1';
 const ALICE = 'U0ALICE1';
@@ -236,14 +237,8 @@ describe('two turns at once', () => {
         fs.writeFileSync(path.join(work(user), 'note.txt'), `by ${user}`);
         const server = (await serversOf(turnOf(user, `C-${user}`, `${user}.1`)))['slack-mcp'];
         addUploadRoots(server, [work(user)]);
-        const sent: Array<Record<string, unknown>> = [];
-        server.instance.slack.filesUploadV2 = async (upload: Record<string, unknown>) => {
-          sent.push(upload);
-          return {
-            ok: true,
-            files: [{ ok: true, files: [{ id: 'F1', name: 'note.txt', permalink: 'https://x.test' }] }],
-          };
-        };
+        const { files, taken: sent } = await slackFiles();
+        server.instance.slack.files = files;
         return { user, sent, client: await connectInProcess(server.instance) };
       }),
     );
