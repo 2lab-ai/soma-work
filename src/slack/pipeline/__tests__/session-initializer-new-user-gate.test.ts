@@ -35,7 +35,7 @@ vi.mock('../../../channel-registry', () => ({
 
 vi.mock('../../../dispatch-service', () => ({
   getDispatchService: vi.fn().mockReturnValue({
-    dispatch: vi.fn().mockResolvedValue({
+    classify: vi.fn().mockReturnValue({
       workflow: 'pr-review',
       title: 'PR Review',
       links: {
@@ -47,8 +47,7 @@ vi.mock('../../../dispatch-service', () => ({
         },
       },
     }),
-    getModel: vi.fn().mockReturnValue('test-model'),
-    isReady: vi.fn().mockReturnValue(true),
+    describe: vi.fn().mockResolvedValue({}),
   }),
 }));
 
@@ -89,6 +88,11 @@ describe('SessionInitializer - new-user gate teardown', () => {
   const mockCheckRepoChannelMatch = vi.mocked(channelRegistry.checkRepoChannelMatch);
   const mockGetAllChannels = vi.mocked(channelRegistry.getAllChannels);
   const originalDefaultUpdateChannel = process.env.DEFAULT_UPDATE_CHANNEL;
+
+  afterEach(async () => {
+    const { userSettingsStore } = await import('../../../user-settings-store');
+    vi.mocked(userSettingsStore.getUserSettings).mockReturnValue(undefined);
+  });
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -224,7 +228,7 @@ describe('SessionInitializer - new-user gate teardown', () => {
    */
   it('a user still pending is told to wait, the session closed, the turn halted', async () => {
     const { userSettingsStore } = await import('../../../user-settings-store');
-    vi.mocked(userSettingsStore.getUserSettings).mockReturnValueOnce({ accepted: false } as any);
+    vi.mocked(userSettingsStore.getUserSettings).mockReturnValue({ accepted: false } as any);
     const result = await sessionInitializer.initialize(
       { user: 'U123', channel: 'C123', thread_ts: undefined, ts: 'thread123', text: 'hello' } as any,
       '/test/dir',
@@ -243,7 +247,7 @@ describe('SessionInitializer - new-user gate teardown', () => {
 
   it('…and when telling them fails, the error propagates and the session is not closed', async () => {
     const { userSettingsStore } = await import('../../../user-settings-store');
-    vi.mocked(userSettingsStore.getUserSettings).mockReturnValueOnce({ accepted: false } as any);
+    vi.mocked(userSettingsStore.getUserSettings).mockReturnValue({ accepted: false } as any);
     mockSlackApi.postMessage.mockImplementation(async (_c: string, text: string) => {
       if (text.startsWith('⏳')) throw new Error('channel_not_found');
       return { ts: 'msg123' };

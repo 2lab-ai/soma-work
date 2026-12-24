@@ -63,9 +63,8 @@ vi.mock('../../../channel-registry', () => ({
 
 vi.mock('../../../dispatch-service', () => ({
   getDispatchService: vi.fn().mockReturnValue({
-    dispatch: vi.fn().mockResolvedValue({ workflow: 'default', title: 'Test' }),
-    getModel: vi.fn().mockReturnValue('test-model'),
-    isReady: vi.fn().mockReturnValue(true),
+    classify: vi.fn().mockReturnValue({ workflow: 'default', title: 'Test' }),
+    describe: vi.fn().mockResolvedValue({}),
   }),
 }));
 

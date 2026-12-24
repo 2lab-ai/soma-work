@@ -1,14 +1,9 @@
 /**
  * Integration tests for safe-stop on dispatch failure (#698).
  *
- * Trace: docs/archive/features/dispatch-safe-stop/trace.md (v3) §S2 — 8 tests covering
- * 4 drift sites + cleanup robustness + activation predicate.
- *
- * Focuses on the surfaces that can be tested without a full dispatch-service
- * mock: Site C (runDispatch forceWorkflow), Site D (initialize forceWorkflow).
- * Sites A (dispatchWorkflow catch) and B (in-flight wait-timeout) are
- * structurally tested via the DispatchAbortError surface at the error class
- * level (handoff-budget.ts pattern).
+ * Trace: docs/archive/features/dispatch-safe-stop/trace.md (v3) §S2 — Site C
+ * (runDispatch forceWorkflow). Sites A and B were the model classifier's
+ * failures; the workflow is read off the message in code now.
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -86,7 +81,7 @@ describe('runDispatch forceWorkflow — Site C (#698)', () => {
     ).resolves.not.toThrow();
   });
 
-  it('T2.8 forceWorkflow="pr-review" + transitionToMain returns false → DispatchAbortError (reason=transition-failed, workflow=pr-review)', async () => {
+  it('T2.8 forceWorkflow="pr-review" + transitionToMain returns false → DispatchAbortError (workflow=pr-review)', async () => {
     const { sessionInitializer, primeSession } = buildInitializer({ transitionReturns: false });
     primeSession('C1', 't2', { handoffContext: { chainId: 'abc', handoffKind: 'plan-to-work' } as any });
 
@@ -99,7 +94,6 @@ describe('runDispatch forceWorkflow — Site C (#698)', () => {
     } catch (err) {
       expect(err).toBeInstanceOf(DispatchAbortError);
       const e = err as DispatchAbortError;
-      expect(e.reason).toBe('transition-failed');
       expect(e.workflow).toBe('pr-review');
       expect(e.handoffContext?.chainId).toBe('abc');
     }
@@ -116,39 +110,5 @@ describe('runDispatch forceWorkflow — Site C (#698)', () => {
       expect(err).toBeInstanceOf(DispatchAbortError);
       expect((err as DispatchAbortError).workflow).toBe('onboarding');
     }
-  });
-});
-
-describe('DispatchAbortError activation predicate — AD-2 semantic regression', () => {
-  // These tests verify the predicate logic without exercising the full
-  // dispatchWorkflow pipeline. The predicate is:
-  //   shouldSafeStop = session.handoffContext !== undefined || forcedWorkflowHint !== undefined
-
-  it('T2.10 session with handoffContext set → predicate returns true (would safe-stop)', () => {
-    const session: any = { handoffContext: { chainId: 'abc' } };
-    const forcedWorkflowHint: string | undefined = undefined;
-    const shouldSafeStop = session?.handoffContext !== undefined || forcedWorkflowHint !== undefined;
-    expect(shouldSafeStop).toBe(true);
-  });
-
-  it('T2.11 session without handoffContext + no hint → predicate returns false (would drift to default)', () => {
-    const session: any = {};
-    const forcedWorkflowHint: string | undefined = undefined;
-    const shouldSafeStop = session?.handoffContext !== undefined || forcedWorkflowHint !== undefined;
-    expect(shouldSafeStop).toBe(false);
-  });
-
-  it('T2.12 session without handoffContext + forcedWorkflowHint set → predicate returns true (would safe-stop)', () => {
-    const session: any = {};
-    const forcedWorkflowHint: string | undefined = 'pr-review';
-    const shouldSafeStop = session?.handoffContext !== undefined || forcedWorkflowHint !== undefined;
-    expect(shouldSafeStop).toBe(true);
-  });
-
-  it('T2.13 session undefined + no hint → predicate returns false (safe — no session to protect)', () => {
-    const session: any = undefined;
-    const forcedWorkflowHint: string | undefined = undefined;
-    const shouldSafeStop = session?.handoffContext !== undefined || forcedWorkflowHint !== undefined;
-    expect(shouldSafeStop).toBe(false);
   });
 });

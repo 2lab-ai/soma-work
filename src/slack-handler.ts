@@ -3830,29 +3830,23 @@ export class SlackHandler {
         return { result: 'blocked', reason: `auto-handoff budget exhausted: ${error.reason}` };
       }
       // Issue #698 — safe-stop on dispatch failure. `session-initializer`
-      // throws `DispatchAbortError` at four drift sites (classifier catch,
-      // in-flight wait-timeout, and two forceWorkflow transitionToMain paths)
-      // when session has declared workflow intent (handoffContext or
-      // forcedWorkflowHint). Hard stop — terminate session (same as
+      // throws `DispatchAbortError` when a session cannot enter the workflow it
+      // was told to run (`forceWorkflow`). Hard stop — terminate session (same as
       // HandoffAbortError #695) but with dispatch-specific message + metadata.
       if (error instanceof DispatchAbortError) {
         this.logger.warn('Dispatch aborted — safe-stop', {
           channelId: activeChannel,
           threadTs: activeThreadTs,
-          reason: error.reason,
           workflow: error.workflow,
           detail: error.detail,
-          elapsedMs: error.elapsedMs,
           chainId: error.handoffContext?.chainId,
         });
         try {
           await this.slackApi.postMessage(
             activeChannel,
             formatDispatchAbortMessage({
-              reason: error.reason,
               workflow: error.workflow,
               detail: error.detail,
-              elapsedMs: error.elapsedMs,
               handoffContext: error.handoffContext,
             }),
             { threadTs: activeThreadTs },
@@ -3872,7 +3866,7 @@ export class SlackHandler {
         // Structural failure — skip auto-retry.
         return {
           result: 'error',
-          reason: refusal ? `dispatch aborted, teardown refused: ${refusal}` : `dispatch aborted: ${error.reason}`,
+          reason: refusal ? `dispatch aborted, teardown refused: ${refusal}` : `dispatch aborted: ${error.detail}`,
         };
       }
       // Auto-retry on recoverable errors (merged from main — auto-retry on error).

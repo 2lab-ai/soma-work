@@ -40,9 +40,8 @@ vi.mock('../../../channel-registry', () => ({
 
 vi.mock('../../../dispatch-service', () => ({
   getDispatchService: vi.fn().mockReturnValue({
-    dispatch: vi.fn().mockResolvedValue({ workflow: 'default', title: 'Test' }),
-    getModel: vi.fn().mockReturnValue('test-model'),
-    isReady: vi.fn().mockReturnValue(true),
+    classify: vi.fn().mockReturnValue({ workflow: 'default', title: 'Test' }),
+    describe: vi.fn().mockResolvedValue({}),
   }),
 }));
 
@@ -129,7 +128,6 @@ beforeEach(() => {
       if (typeof text === 'string') {
         if (text.includes('작업 로그')) return { ts: 'dash-link-ts' };
         if (text.includes('대화 기록 보기')) return { ts: 'conv-link-ts' };
-        if (text.includes('_Dispatching...')) return { ts: 'dispatch-ts' };
       }
       return { ts: 'other-bot-ts' };
     }),

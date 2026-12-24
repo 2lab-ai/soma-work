@@ -48,9 +48,8 @@ vi.mock('../../../channel-registry', () => ({
 
 vi.mock('../../../dispatch-service', () => ({
   getDispatchService: vi.fn().mockReturnValue({
-    dispatch: vi.fn().mockResolvedValue({ workflow: 'default', title: 'Session' }),
-    getModel: vi.fn().mockReturnValue('test-model'),
-    isReady: vi.fn().mockReturnValue(true),
+    classify: vi.fn().mockReturnValue({ workflow: 'default', title: 'Session' }),
+    describe: vi.fn().mockResolvedValue({}),
   }),
 }));
 
@@ -525,79 +524,85 @@ describe('SessionInitializer — bot-thread migration copies goal (#1082)', () =
     expect(botSession.safeguardHalt).toEqual({ atMs: 7, detail: 'reasoning_extraction' });
   });
 
-  // Review gate round 4 (astra-zhuge P1 #2, PR #906): the lock is applied
-  // before the optional dispatch-status edit, so a failed edit cannot drop it.
-  it('halts on a classifier blocked by safeguards even when the status edit fails', async () => {
-    const live = makeOriginalSession({ threadTs: '111.900', sessionId: undefined, state: 'INITIALIZING' });
-    mockClaudeHandler.getSession.mockReturnValue(live);
-    mockClaudeHandler.setActivityState = vi.fn();
-    mockClaudeHandler.transitionToMain = vi.fn().mockReturnValue(true);
-    mockClaudeHandler.saveSessions = vi.fn();
+  // The title is asked for beside the turn: a block on it arrives after the session moved to its own thread, and has to
+  // lock the session that runs — its turn works on the same content (review gate rounds 4 and 9, PR #906).
+  it('a title query blocked by the safeguards halts the session it runs in now, its turn included', async () => {
+    mockClaudeHandler.needsDispatch.mockReturnValue(true);
+    mockClaudeHandler.getSession.mockReturnValue(undefined);
+    mockClaudeHandler.reportSafeguardFlag = vi.fn();
     const { getDispatchService } = await import('../../../dispatch-service');
-    vi.mocked(getDispatchService().dispatch).mockResolvedValueOnce({
-      workflow: 'default',
-      title: 'Session',
-      safeguardFlag: { detail: 'reasoning_extraction', requestId: 'req_r4' },
-    } as any);
-    (sessionInitializer as any).deps.slackApi.postMessage = vi.fn().mockResolvedValue({ ts: 'dispatch-msg' });
-    (sessionInitializer as any).deps.slackApi.updateMessage = vi.fn().mockRejectedValue(new Error('message_not_found'));
+    const flag = { detail: 'reasoning_extraction', requestId: 'req_r9' };
+    let answer: (value: unknown) => void = () => {};
+    vi.mocked(getDispatchService().describe).mockReturnValueOnce(
+      new Promise((resolve) => {
+        answer = resolve as typeof answer;
+      }),
+    );
 
-    await (sessionInitializer as any).dispatchWorkflow('C123', '111.900', 'do it', 'C123:111.900');
+    const result = await sessionInitializer.initialize(
+      { user: 'U123', channel: 'C123', ts: '222.100', text: 'do it' } as any,
+      '/test/dir',
+    );
+    expect(result.sessionKey).not.toBe('C123:222.100');
+    expect(mockClaudeHandler.reportSafeguardFlag).not.toHaveBeenCalled();
 
-    expect(live.safeguardHalt).toEqual(expect.objectContaining({ requestId: 'req_r4' }));
+    answer({ safeguardFlag: flag });
+    await vi.waitFor(() =>
+      expect(mockClaudeHandler.reportSafeguardFlag).toHaveBeenCalledWith(result.sessionKey, flag, {
+        source: 'dispatch',
+        stopRunningTurn: true,
+      }),
+    );
   });
 
-  // Review gate round 9 (astra-zhuge P1, PR #906): the whole initialize() path —
-  // the session closed while its classifier ran and the classifier was blocked.
-  // The thread's tombstone holds the lock; the session initialize() carries on
-  // with (and migrates into a bot thread) must carry it too.
-  it('initialize(): a classifier block after a close locks the session it migrates', async () => {
-    const tombstones: Record<string, unknown> = {};
-    let closed = false;
-    let created: any;
-    mockClaudeHandler.createSession.mockImplementation(
-      (user: string, userName: string, channel: string, threadTs: string) => {
-        const s = {
-          ownerId: user,
-          ownerName: userName,
-          userId: user,
-          channelId: channel,
-          threadTs,
-          isActive: true,
-          lastActivity: new Date(),
-          activityState: 'idle',
-        };
-        if (!created) created = s;
-        botSession = s;
-        return s;
-      },
-    );
-    mockClaudeHandler.getSession.mockImplementation(() => (closed ? undefined : created));
-    mockClaudeHandler.needsDispatch.mockReturnValue(true);
-    mockClaudeHandler.setActivityState = vi.fn();
-    mockClaudeHandler.getSessionRegistry = vi.fn(() => ({
-      getSafeguardHaltByKey: (key: string) => tombstones[key],
-      haltSafeguardByKey: (key: string, halt: unknown) => {
-        tombstones[key] = halt;
-      },
-    }));
-    const { getDispatchService } = await import('../../../dispatch-service');
-    vi.mocked(getDispatchService().dispatch).mockImplementationOnce(async () => {
-      closed = true; // the owner closed the session while the classifier ran
-      return {
-        workflow: 'default',
-        title: 'Session',
-        safeguardFlag: { detail: 'reasoning_extraction', requestId: 'req_r9' },
-      } as any;
+  it('the title a model gives goes to the session that runs now, and the header is drawn with it', async () => {
+    const live = makeOriginalSession({
+      threadTs: '111.902',
+      sessionId: undefined,
+      state: 'INITIALIZING',
+      title: 'Session',
+      actionPanel: { messageTs: '1.0' },
     });
+    mockClaudeHandler.getSession.mockReturnValue(live);
+    mockClaudeHandler.getSessionByKey = vi.fn(() => live);
+    mockClaudeHandler.needsDispatch.mockReturnValue(true);
+    mockClaudeHandler.updateSessionTitleByKey = vi.fn();
+    const updatePanel = vi.fn().mockResolvedValue(undefined);
+    (sessionInitializer as any).deps.threadPanel = { updatePanel };
+    const { getDispatchService } = await import('../../../dispatch-service');
+    vi.mocked(getDispatchService().describe).mockResolvedValue({ title: 'Better title' });
 
-    await sessionInitializer
-      .initialize({ user: 'U123', channel: 'C123', ts: '222.100', text: 'do it' } as any, '/test/dir')
-      .catch(() => undefined);
+    await sessionInitializer.runDispatch('C123', '111.902', 'do it');
+    await vi.waitFor(() =>
+      expect(mockClaudeHandler.updateSessionTitleByKey).toHaveBeenCalledWith('C123:111.902', 'Better title'),
+    );
+    expect(updatePanel).toHaveBeenCalledWith(live, 'C123:111.902');
 
-    expect(tombstones['C123:222.100']).toEqual(expect.objectContaining({ requestId: 'req_r9' }));
-    expect(created.safeguardHalt).toEqual(expect.objectContaining({ requestId: 'req_r9' }));
-    expect(botSession.safeguardHalt).toEqual(expect.objectContaining({ requestId: 'req_r9' }));
+    // Someone named it meanwhile: theirs stays.
+    live.title = 'Named by hand';
+    await sessionInitializer.runDispatch('C123', '111.902', 'do it');
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(mockClaudeHandler.updateSessionTitleByKey).toHaveBeenCalledTimes(1);
+    vi.mocked(getDispatchService().describe).mockResolvedValue({});
+  });
+
+  it('a block on the title of a host continuation halts its session the same way', async () => {
+    const live = makeOriginalSession({ threadTs: '111.901', sessionId: undefined, state: 'INITIALIZING' });
+    mockClaudeHandler.getSession.mockReturnValue(live);
+    mockClaudeHandler.needsDispatch.mockReturnValue(true);
+    mockClaudeHandler.reportSafeguardFlag = vi.fn();
+    const { getDispatchService } = await import('../../../dispatch-service');
+    const flag = { detail: 'reasoning_extraction', requestId: 'req_r8' };
+    vi.mocked(getDispatchService().describe).mockResolvedValueOnce({ safeguardFlag: flag });
+
+    await sessionInitializer.runDispatch('C123', '111.901', 'do it');
+
+    await vi.waitFor(() =>
+      expect(mockClaudeHandler.reportSafeguardFlag).toHaveBeenCalledWith('C123:111.901', flag, {
+        source: 'dispatch',
+        stopRunningTurn: true,
+      }),
+    );
   });
 
   // Review gate round 10 (astra-zhuge P1, PR #906): a session locked during its
@@ -620,10 +625,10 @@ describe('SessionInitializer — bot-thread migration copies goal (#1082)', () =
       getSafeguardHaltByKey: (key: string) => tombstones[key],
     }));
     const { getDispatchService } = await import('../../../dispatch-service');
-    vi.mocked(getDispatchService().dispatch).mockImplementationOnce(async () => {
+    vi.mocked(getDispatchService().classify).mockImplementationOnce(() => {
       // A late goal eval of the thread's earlier session locked the thread meanwhile.
       tombstones['C123:222.200'] = { atMs: 5, detail: 'cyber' };
-      return { workflow: 'default', title: 'Session' } as any;
+      return { workflow: 'default', title: 'Session' };
     });
 
     const result = await sessionInitializer.initialize(
@@ -649,37 +654,5 @@ describe('SessionInitializer — bot-thread migration copies goal (#1082)', () =
     await migrate(original);
 
     expect(botSession.safeguardHalt).toEqual({ atMs: 6, detail: 'bio' });
-  });
-
-  // Review gate round 8 (astra-zhuge P1, PR #906): the owner closed the session
-  // while the classifier ran — the thread is still locked (its tombstone).
-  it('a classifier block after the session closed leaves the thread a tombstone and the notice', async () => {
-    mockClaudeHandler.getSession.mockReturnValue(undefined);
-    mockClaudeHandler.setActivityState = vi.fn();
-    mockClaudeHandler.transitionToMain = vi.fn().mockReturnValue(false);
-    mockClaudeHandler.saveSessions = vi.fn();
-    const haltSafeguardByKey = vi.fn();
-    mockClaudeHandler.getSessionRegistry = vi.fn(() => ({
-      getSafeguardHaltByKey: () => undefined,
-      haltSafeguardByKey,
-    }));
-    const { getDispatchService } = await import('../../../dispatch-service');
-    vi.mocked(getDispatchService().dispatch).mockResolvedValueOnce({
-      workflow: 'default',
-      title: 'Session',
-      safeguardFlag: { detail: 'reasoning_extraction', requestId: 'req_r8' },
-    } as any);
-    const postMessage = vi.fn().mockResolvedValue({ ts: 'dispatch-msg' });
-    (sessionInitializer as any).deps.slackApi.postMessage = postMessage;
-    (sessionInitializer as any).deps.slackApi.updateMessage = vi.fn().mockResolvedValue(undefined);
-
-    await (sessionInitializer as any).dispatchWorkflow('C123', '111.901', 'do it', 'C123:111.901');
-
-    expect(haltSafeguardByKey).toHaveBeenCalledWith(
-      expect.any(String),
-      expect.objectContaining({ requestId: 'req_r8' }),
-    );
-    expect(mockClaudeHandler.saveSessions).toHaveBeenCalled();
-    expect(postMessage.mock.calls.map((c: any[]) => String(c[1])).join('\n')).toContain('세이프가드 에러');
   });
 });

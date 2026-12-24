@@ -62,9 +62,8 @@ vi.mock('../../../channel-registry', () => ({
 
 vi.mock('../../../dispatch-service', () => ({
   getDispatchService: vi.fn().mockReturnValue({
-    dispatch: vi.fn().mockResolvedValue({ workflow: 'default', title: 'Test' }),
-    getModel: vi.fn().mockReturnValue('test-model'),
-    isReady: vi.fn().mockReturnValue(true),
+    classify: vi.fn().mockReturnValue({ workflow: 'default', title: 'Test' }),
+    describe: vi.fn().mockResolvedValue({}),
   }),
 }));
 
@@ -130,12 +129,11 @@ beforeEach(() => {
   mockSlackApi = {
     getUserName: vi.fn().mockResolvedValue('Test User'),
     // Distinct ts per call tags the sender site so we can prove only
-    // init-clutter (conversation link / dispatch status) is deleted — model replies
+    // init-clutter (the work-log link) is deleted — model replies
     // (which would have their own ts) must never be touched. See Issue #516.
     postMessage: vi.fn().mockImplementation(async (_channel: string, text: string) => {
       if (typeof text === 'string') {
         if (text.includes('작업 로그')) return { ts: 'conv-link-ts' };
-        if (text.includes('_Dispatching...')) return { ts: 'dispatch-ts' };
         if (text.includes('🧵')) return { ts: 'redirect-ts' };
       }
       return { ts: 'other-bot-ts' };
@@ -215,6 +213,9 @@ const ACCEPTED_USER_SETTINGS = {
  * Scenarios 1-3 (session-initializer scope)
  */
 
+/** What is only shown is not waited for: let it land. */
+const shown = () => new Promise<void>((resolve) => setImmediate(resolve));
+
 // ============================================================
 // Scenario 1 — Mid-thread: unified redirect UX (no more retention 📋)
 // Fix: thread-originating mentions now get same redirect 🧵 as channel mentions.
@@ -237,6 +238,7 @@ describe('Scenario 1: mid-thread mention — unified redirect UX', () => {
     };
 
     await sessionInitializer.initialize(event as any, '/test/dir');
+    await shown();
 
     // New behavior: only tracked init-clutter ts is deleted individually,
     // never the wholesale "all bot messages in thread" delete (Issue #516).
@@ -254,6 +256,7 @@ describe('Scenario 1: mid-thread mention — unified redirect UX', () => {
     };
 
     await sessionInitializer.initialize(event as any, '/test/dir');
+    await shown();
 
     const sourceThreadMessages = mockSlackApi.postMessage.mock.calls.filter(
       (call: any[]) => call[2]?.threadTs === '1711234567.000100',
@@ -364,7 +367,6 @@ describe('Scenario 3 (v2): mid-thread delete-then-redirect ordering', () => {
           return { ts: 'redirect-ts' };
         }
         if (text.includes('작업 로그')) return { ts: 'conv-link-ts' };
-        if (text.includes('_Dispatching...')) return { ts: 'dispatch-ts' };
       }
       return { ts: 'other-bot-ts' };
     });
@@ -378,6 +380,7 @@ describe('Scenario 3 (v2): mid-thread delete-then-redirect ordering', () => {
     };
 
     await sessionInitializer.initialize(event as any, '/test/dir');
+    await shown();
 
     // Contract: delete MUST happen before redirect post
     const deleteIdx = callOrder.indexOf('delete');
@@ -398,6 +401,7 @@ describe('Scenario 3 (v2): mid-thread delete-then-redirect ordering', () => {
     };
 
     await sessionInitializer.initialize(event as any, '/test/dir');
+    await shown();
 
     expect(mockSlackApi.deleteMessage).toHaveBeenCalled();
     // The redirect 🧵 ts must NOT be deleted — it was posted AFTER cleanup
@@ -434,6 +438,7 @@ describe('Scenario 4 (v2): top-level delete + redirect preserved', () => {
     };
 
     await sessionInitializer.initialize(event as any, '/test/dir');
+    await shown();
 
     // Delete is called for tracked init clutter only (Issue #516)
     expect(mockSlackApi.deleteMessage).toHaveBeenCalledWith('C123', 'conv-link-ts');
@@ -457,6 +462,7 @@ describe('Scenario 4 (v2): top-level delete + redirect preserved', () => {
     };
 
     await sessionInitializer.initialize(event as any, '/test/dir');
+    await shown();
 
     const retentionMessages = mockSlackApi.postMessage.mock.calls.filter(
       (call: any[]) => call[2]?.threadTs === 'thread123' && typeof call[1] === 'string' && isRetentionCard(call[1]),
@@ -467,7 +473,7 @@ describe('Scenario 4 (v2): top-level delete + redirect preserved', () => {
 
 // ============================================================
 // Scenario 6 (Issue #516) — model replies survive mid-thread migration
-// Fix: only tracked init clutter (conversation link / dispatch status) is
+// Fix: only tracked init clutter (the work-log link) is
 // deleted on migration; model replies that pre-exist in the source thread
 // must NEVER be touched by cleanup.
 // ============================================================
@@ -504,12 +510,12 @@ describe('Scenario 6 (#516): model replies preserved across mid-thread migration
     };
 
     await sessionInitializer.initialize(event as any, '/test/dir');
+    await shown();
 
     // Only tracked init-clutter ts may be deleted.
     const deletedTs = mockSlackApi.deleteMessage.mock.calls.map((call: any[]) => call[1]);
     for (const ts of deletedTs) {
-      // Allowed: conv-link-ts, dispatch-ts. Anything else is a regression.
-      expect(['conv-link-ts', 'dispatch-ts']).toContain(ts);
+      expect(ts).toBe('conv-link-ts');
     }
 
     // A pretend prior model-reply ts — proves we never do wholesale deletion.

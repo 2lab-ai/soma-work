@@ -1,7 +1,7 @@
 /**
  * Unit tests for safe-stop on dispatch failure (#698).
  *
- * Trace: docs/archive/features/dispatch-safe-stop/trace.md (v3) §S1 — 6 tests covering
+ * Trace: docs/archive/features/dispatch-safe-stop/trace.md (v3) §S1 —
  * DispatchAbortError construction + formatDispatchAbortMessage branch matrix.
  */
 
@@ -24,33 +24,24 @@ function makeHandoffContext(overrides: Partial<HandoffContext> = {}): HandoffCon
 }
 
 describe('DispatchAbortError', () => {
-  it('T1.1 carries reason/detail/workflow/elapsedMs/handoffContext; name stable; extends Error', () => {
+  it('T1.1 carries detail/workflow/handoffContext; name stable; extends Error', () => {
     const ctx = makeHandoffContext();
-    const err = new DispatchAbortError('classifier-failed', 'LLM timeout', 'z-plan-to-work', 1234, ctx);
+    const err = new DispatchAbortError('already transitioned', 'z-plan-to-work', ctx);
     expect(err).toBeInstanceOf(Error);
     expect(err.name).toBe('DispatchAbortError');
-    expect(err.reason).toBe('classifier-failed');
-    expect(err.detail).toBe('LLM timeout');
+    expect(err.detail).toBe('already transitioned');
     expect(err.workflow).toBe('z-plan-to-work');
-    expect(err.elapsedMs).toBe(1234);
     expect(err.handoffContext).toBe(ctx);
-  });
-
-  it('T1.2 message includes reason + workflow + detail', () => {
-    const err = new DispatchAbortError('wait-timeout', 'timeout after 30s', undefined, 30000, undefined);
-    expect(err.message).toContain('wait-timeout');
-    expect(err.message).toContain('classifier'); // workflow=undefined → "classifier" label
-    expect(err.message).toContain('timeout after 30s');
+    expect(err.message).toContain('z-plan-to-work');
+    expect(err.message).toContain('already transitioned');
   });
 });
 
 describe('formatDispatchAbortMessage', () => {
-  it('T1.3 reason=classifier-failed with handoffContext → includes sourceIssueUrl + chainId + parentEpicUrl', () => {
+  it('T1.3 with handoffContext → includes sourceIssueUrl + chainId + parentEpicUrl', () => {
     const msg = formatDispatchAbortMessage({
-      reason: 'classifier-failed',
-      workflow: undefined,
-      detail: 'LLM 500',
-      elapsedMs: 1500,
+      workflow: 'pr-review',
+      detail: 'session missing',
       handoffContext: makeHandoffContext({
         sourceIssueUrl: 'https://github.com/owner/repo/issues/99',
         parentEpicUrl: 'https://github.com/owner/repo/issues/50',
@@ -58,51 +49,22 @@ describe('formatDispatchAbortMessage', () => {
       }),
     });
     expect(msg).toContain('Dispatch 실패 — safe-stop');
-    expect(msg).toContain('classifier-failed');
-    expect(msg).toContain('LLM 500');
+    expect(msg).toContain('transition-failed');
+    expect(msg).toContain('session missing');
     expect(msg).toContain('https://github.com/owner/repo/issues/99');
     expect(msg).toContain('https://github.com/owner/repo/issues/50');
     expect(msg).toContain('abc-def-123');
-    expect(msg).toContain('1500ms');
   });
 
-  it('T1.4 reason=wait-timeout without handoffContext → Chain shows "N/A — direct session"; Issue shows "N/A"', () => {
+  it('T1.4 without handoffContext → Chain shows "N/A — direct session"; Issue shows "N/A"', () => {
     const msg = formatDispatchAbortMessage({
-      reason: 'wait-timeout',
-      workflow: undefined,
-      detail: 'Dispatch wait timeout',
-      elapsedMs: 30000,
+      workflow: 'deploy',
+      detail: 'session already transitioned',
       handoffContext: undefined,
     });
-    expect(msg).toContain('wait-timeout');
+    expect(msg).toContain('`deploy`');
     expect(msg).toContain('N/A — direct session');
     expect(msg).toContain('Issue: N/A');
     expect(msg).toContain('Epic: N/A');
-    // classifier label used when workflow is undefined
-    expect(msg).toContain('`classifier`');
-  });
-
-  it('T1.5 reason=transition-failed with workflow="deploy" → workflow label is "deploy" not "classifier"', () => {
-    const msg = formatDispatchAbortMessage({
-      reason: 'transition-failed',
-      workflow: 'deploy',
-      detail: 'session already transitioned',
-      elapsedMs: undefined,
-      handoffContext: undefined,
-    });
-    expect(msg).toContain('transition-failed');
-    expect(msg).toContain('`deploy`');
-    expect(msg).not.toContain('`classifier`');
-  });
-
-  it('T1.6 elapsedMs undefined → "Elapsed: unknown"', () => {
-    const msg = formatDispatchAbortMessage({
-      reason: 'transition-failed',
-      workflow: 'pr-review',
-      detail: 'failed',
-      elapsedMs: undefined,
-      handoffContext: undefined,
-    });
-    expect(msg).toContain('Elapsed: unknown');
   });
 });

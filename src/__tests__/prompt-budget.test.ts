@@ -52,9 +52,9 @@ const WORKFLOW_BUDGET: Record<string, number> = {
   'z-plan-to-work': 8_500, // autoz: the review, approval and merge that replace the suppressed gates
 };
 
-/** Prompts sent whole on their own call: the dispatch classifier, goal evaluation, the restart resume turn. */
+/** Prompts sent whole on their own call: a session's title and size, goal evaluation, the restart resume turn. */
 const ONE_OFF_BUDGET: Record<string, number> = {
-  'dispatch.prompt': 5_800,
+  'dispatch.prompt': 1_850,
   'goal-eval.prompt': 2_500,
   'restart.prompt': 1_850,
 };

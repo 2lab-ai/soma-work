@@ -37,18 +37,14 @@ Slack 채널에서 @제갈량(봇)을 통해 실행하는 주요 워크플로우
 │     │ Yes                                                  │     │
 │     ▼                                                      │     │
 │  ┌──────────────────────────────────────────────────────┐  │     │
-│  │  DispatchService.dispatch(text)                      │  │     │
-│  │  (src/dispatch-service.ts)                           │  │     │
+│  │  DispatchService.classify(text) — 코드, 모델 없음    │  │     │
+│  │  (src/dispatch-service.ts, src/workflow-table.ts)    │  │     │
 │  │                                                      │  │     │
 │  │  ┌────────────────────────────────────────────────┐  │  │     │
-│  │  │ Model: haiku tier of the main model (aux)     │  │  │     │
-│  │  │ System: dispatch.prompt (분류 규칙)            │  │  │     │
-│  │  │ User: "{text}" (유저 원문)                     │  │  │     │
-│  │  │                                                │  │  │     │
 │  │  │ → 패턴 우선순위 매칭:                          │  │  │     │
 │  │  │   1. deploy 패턴       → deploy                │  │  │     │
 │  │  │   2. "plan" + Jira     → jira-planning         │  │  │     │
-│  │  │   3. "fix" + Jira      → jira-create-pr        │  │  │     │
+│  │  │   3. "fix"/"work"+Jira → jira-create-pr        │  │  │     │
 │  │  │   4. "fix" + PR        → pr-fix-and-update  ★  │  │  │     │
 │  │  │   5. Confluence + PR   → pr-docs-confluence    │  │  │     │
 │  │  │   6. Jira issue        → jira-brainstorming ★  │  │  │     │
@@ -59,10 +55,11 @@ Slack 채널에서 @제갈량(봇)을 통해 실행하는 주요 워크플로우
 │  │  │  11. 그 외             → default               │  │  │     │
 │  │  └────────────────────────────────────────────────┘  │  │     │
 │  │                                                      │  │     │
-│  │  Output (JSON):                                      │  │     │
-│  │  { "workflow": "pr-review",                          │  │     │
-│  │    "title": "PR #42 리뷰",                           │  │     │
-│  │    "links": { "pr": "https://..." } }                │  │     │
+│  │  workflow·links는 바로 정해지고 턴이 시작된다.       │  │     │
+│  │  제목은 메시지의 첫 말로 시작한다. describe(text)가  │  │     │
+│  │  제목과 작업 크기를 haiku tier에 나란히 묻고         │  │     │
+│  │  (dispatch.prompt), 답이 오면 제목을 바꾼다.         │  │     │
+│  │  크기를 기다리는 곳은 에픽 스위치뿐이다.             │  │     │
 │  └──────────────────────────────────────────────────────┘  │     │
 │     │                                                      │     │
 │     └──────────────────────────────────────────────────────┘     │
@@ -166,7 +163,7 @@ Slack 채널에서 @제갈량(봇)을 통해 실행하는 주요 워크플로우
 ## 1. PR 코드 리뷰 워크플로우
 
 **트리거**: `@제갈량 {pr_link}`
-**디스패치**: `dispatch.prompt` → pattern #10 (GitHub PR URL) → `pr-review`
+**디스패치**: `src/workflow-table.ts` → pattern #10 (GitHub PR URL) → `pr-review`
 **프롬프트**: `src/prompt/workflows/pr-review.prompt` + `common.prompt`
 
 ```
@@ -174,7 +171,7 @@ Slack 채널에서 @제갈량(봇)을 통해 실행하는 주요 워크플로우
  │
  ▼
 ┌──────────────────────────────────────────────────────────────┐
-│ Dispatch (Haiku 4.5)                                         │
+│ Dispatch (workflow-table.ts)                                 │
 │ → { "workflow": "pr-review", "title": "PR #42 리뷰",        │
 │     "links": { "pr": "https://...pull/42" } }               │
 └───────────────────────┬──────────────────────────────────────┘
@@ -285,7 +282,7 @@ CONTINUE_SESSION payload:
 ## 2. 이슈 → 구현 → PR (반자동 워크플로우)
 
 **트리거**: `@제갈량 {jira_or_github_issue_link}`
-**디스패치**: `dispatch.prompt` → pattern #6/#7/#8 (이슈 URL) → `jira-brainstorming`
+**디스패치**: `src/workflow-table.ts` → pattern #6/#7/#8 (이슈 URL) → `jira-brainstorming`
 **프롬프트**: `src/prompt/workflows/jira-brainstorming.prompt` + `common.prompt`
 
 ```
@@ -293,7 +290,7 @@ CONTINUE_SESSION payload:
  │
  ▼
 ┌──────────────────────────────────────────────────────────────┐
-│ Dispatch (Haiku 4.5)                                         │
+│ Dispatch (workflow-table.ts)                                 │
 │ → { "workflow": "jira-brainstorming", "title": "PROJ-123...", │
 │     "links": { "issue": "https://...PROJ-123" } }            │
 └───────────────────────┬──────────────────────────────────────┘
@@ -381,7 +378,7 @@ CONTINUE_SESSION payload:
 ## 3. PR 픽스 워크플로우
 
 **트리거**: `@제갈량 fix {pr_link}`
-**디스패치**: `dispatch.prompt` → pattern #4 ("fix" + GitHub PR) → `pr-fix-and-update`
+**디스패치**: `src/workflow-table.ts` → pattern #4 ("fix" + GitHub PR) → `pr-fix-and-update`
 **프롬프트**: `src/prompt/workflows/pr-fix-and-update.prompt` + `common.prompt`
 
 ```
@@ -389,7 +386,7 @@ CONTINUE_SESSION payload:
  │
  ▼
 ┌──────────────────────────────────────────────────────────────┐
-│ Dispatch (Haiku 4.5)                                         │
+│ Dispatch (workflow-table.ts)                                 │
 │ → { "workflow": "pr-fix-and-update", "title": "PR #42 Fix", │
 │     "links": { "pr": "https://...pull/42" } }               │
 └───────────────────────┬──────────────────────────────────────┘
@@ -464,7 +461,6 @@ CONTINUE_SESSION payload:
               │ {pr_url}  │ │ {issue}  │ │ fix {pr_url} │
               └─────┬─────┘ └────┬─────┘ └──────┬───────┘
                     │            │              │
-         Haiku 4.5 │  Haiku 4.5 │    Haiku 4.5 │
           dispatch  │  dispatch  │    dispatch   │
                     │            │              │
                     ▼            ▼              ▼
@@ -524,14 +520,15 @@ CONTINUE_SESSION payload:
 
 | 파일 | 역할 |
 |------|------|
-| `src/prompt/dispatch.prompt` | 워크플로우 분류 규칙 (Haiku에게 전달) |
+| `src/prompt/dispatch.prompt` | 세션 제목과 작업 크기를 묻는 프롬프트 (haiku tier) |
+| `src/workflow-table.ts` | 워크플로우 분류 규칙 — 메시지의 링크와 동사를 코드로 읽는다 |
 | `src/prompt/common.prompt` | 모든 워크플로우 공통 베이스 프롬프트 |
 | `src/prompt/workflows/pr-review.prompt` | PR 리뷰 워크플로우 상세 지시 |
 | `src/prompt/workflows/pr-fix-and-update.prompt` | PR 수정 워크플로우 상세 지시 |
 | `src/prompt/workflows/jira-brainstorming.prompt` | 이슈 분석 워크플로우 |
 | `src/prompt/workflows/jira-create-pr.prompt` | TDD 기반 구현 워크플로우 (Red→Green→Refactor) |
 | `src/prompt/workflows/jira-planning.prompt` | Implementation Spec 작성 워크플로우 |
-| `src/dispatch-service.ts` | 디스패치 서비스 (Haiku 호출 + JSON 파싱) |
+| `src/dispatch-service.ts` | 디스패치 서비스 (분류 + 제목·크기 호출) |
 | `src/prompt-builder.ts` | 시스템 프롬프트 조립 (include + variable + persona) |
 | `src/__tests__/prompt-budget.test.ts` | 매 턴 고정 텍스트 크기 예산 — 워크플로우별 시스템 프롬프트, dispatch·goal-eval·restart 프롬프트, 스킬·에이전트 설명. 넘으면 큰 부분을 출력하고 실패한다. 예산 상향은 이 파일의 숫자를 같은 PR에서 고친다 (#931) |
 | `src/slack/pipeline/input-processor.ts` | 입력 전처리 (파일 + 커맨드) |

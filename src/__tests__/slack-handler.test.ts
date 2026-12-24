@@ -2328,7 +2328,7 @@ describe('SlackHandler', () => {
       handlerAny.sessionInitializer = {
         validateWorkingDirectory: vi.fn().mockResolvedValue({ valid: true, workingDirectory: '/tmp' }),
         initialize: vi.fn().mockRejectedValue(
-          new DispatchAbortError('transition-failed', 'transitionToMain returned false', 'pr-review', undefined, {
+          new DispatchAbortError('transitionToMain returned false', 'pr-review', {
             chainId: 'xyz-789',
             sourceIssueUrl: 'https://example.com/issues/42',
             handoffKind: 'plan-to-work',
@@ -2382,7 +2382,7 @@ describe('SlackHandler', () => {
       handlerAny.sessionInitializer = {
         validateWorkingDirectory: vi.fn().mockResolvedValue({ valid: true, workingDirectory: '/tmp' }),
         initialize: vi.fn().mockRejectedValue(
-          new DispatchAbortError('classifier-failed', 'LLM 500', undefined, 2500, {
+          new DispatchAbortError('session missing', 'pr-review', {
             chainId: 'chain-abc',
             sourceIssueUrl: 'https://github.com/owner/repo/issues/777',
             parentEpicUrl: 'https://github.com/owner/repo/issues/100',
@@ -2405,7 +2405,6 @@ describe('SlackHandler', () => {
       expect(String(msgCall![1])).toContain('https://github.com/owner/repo/issues/777');
       expect(String(msgCall![1])).toContain('https://github.com/owner/repo/issues/100');
       expect(String(msgCall![1])).toContain('chain-abc');
-      expect(String(msgCall![1])).toContain('2500ms');
       // Not confused with other error types — distinct header
       expect(String(msgCall![1])).not.toContain('Handoff entrypoint 진입 실패');
       expect(String(msgCall![1])).not.toContain('자동 세션 핸드오프 예산 초과');
@@ -2436,7 +2435,7 @@ describe('SlackHandler', () => {
         validateWorkingDirectory: vi.fn().mockResolvedValue({ valid: true, workingDirectory: '/tmp' }),
         initialize: vi
           .fn()
-          .mockRejectedValue(new DispatchAbortError('classifier-timeout', 'timeout', undefined, 30000, undefined)),
+          .mockRejectedValue(new DispatchAbortError('session missing', 'deploy', undefined)),
       };
       handlerAny.threadPanel = { create: vi.fn().mockResolvedValue(undefined) };
 
