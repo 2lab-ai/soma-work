@@ -20,9 +20,9 @@ import type { LlmuxConnection } from './settings';
  * exception is `/llmux/me` ({@link fetchMyPools}), which a person's own issued
  * key may read and which must never be asked with the admin key.
  *
- * Every method takes an optional `baseUrl` override (the Settings modal
- * validates a *candidate* URL before persisting); default is the live
- * runtime setting.
+ * What reads takes an optional `baseUrl` (the Settings modal tries a
+ * *candidate* URL before saving it); what changes llmux always goes to the
+ * live address.
  */
 
 /** One `seven_day` window from `/llmux/status`. */
@@ -295,18 +295,25 @@ export function createLlmuxClient({ connection, logger }: { connection: LlmuxCon
   /**
    * `GET /llmux/models` — the model catalog llmux is willing to serve.
    * Returns the `.models` array; entries lacking a non-empty string `id` are
-   * dropped (defensive — the consumer keys everything off `id`).
+   * dropped (defensive — the consumer keys everything off `id`). An answer with
+   * no such array, or with entries and not one usable, throws: read as an empty
+   * catalog it would replace the models the caller already knows.
    */
   async function fetchLlmuxModels(opts?: { baseUrl?: string; timeoutMs?: number }): Promise<LlmuxModelEntry[]> {
     const payload = await request<{ models?: unknown }>('GET', '/llmux/models', opts);
-    const models = Array.isArray(payload?.models) ? payload.models : [];
-    return models.filter(
+    const models = payload?.models;
+    if (!Array.isArray(models)) throw new LlmuxClientError('llmux GET /llmux/models → 200 without a models list');
+    const usable = models.filter(
       (entry): entry is LlmuxModelEntry =>
         !!entry &&
         typeof entry === 'object' &&
         typeof (entry as { id?: unknown }).id === 'string' &&
         (entry as { id: string }).id.trim().length > 0,
     );
+    if (models.length > 0 && usable.length === 0) {
+      throw new LlmuxClientError('llmux GET /llmux/models → 200 with no entry that has an id');
+    }
+    return usable;
   }
 
   /** `POST /llmux/switch` — manual account switch. 409 → LlmuxClientError with the scheduler's refusal reason. */

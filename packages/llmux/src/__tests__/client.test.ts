@@ -11,14 +11,22 @@ const adminKeyMock = vi.fn((target?: string) => {
   return loopback ? 'admin-key' : 'llmux-local';
 });
 
-const { addLlmuxAccount, fetchLlmuxStatus, fetchMyPools, isLlmuxUp, removeLlmuxAccount, switchLlmuxAccount } =
-  createLlmuxClient({
-    connection: {
-      settings: () => ({ baseUrl: 'http://localhost:3456', apiKey: 'llmux-local' }),
-      adminKey: adminKeyMock,
-    },
-    logger: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
-  });
+const {
+  addLlmuxAccount,
+  fetchLlmuxModels,
+  fetchLlmuxStatus,
+  fetchMyPools,
+  isLlmuxUp,
+  removeLlmuxAccount,
+  setLlmuxSaveMode,
+  switchLlmuxAccount,
+} = createLlmuxClient({
+  connection: {
+    settings: () => ({ baseUrl: 'http://localhost:3456', apiKey: 'llmux-local' }),
+    adminKey: adminKeyMock,
+  },
+  logger: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
+});
 
 const STATUS_DOC = {
   version: '0.2.11',
@@ -127,6 +135,44 @@ describe('llmux client', () => {
     fetchMock.mockResolvedValue(okResponse({ ok: true }));
     await removeLlmuxAccount('api-1');
     expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ name: 'api-1', confirm: true });
+  });
+
+  it('setLlmuxSaveMode POSTs the cutoff, or null for off, and returns the mode llmux answers with', async () => {
+    const on = { ok: true, save_mode: { active: true, until: 1_900_000_000 } };
+    fetchMock.mockImplementation(async () => okResponse(on));
+    await expect(setLlmuxSaveMode(1_900_000_000)).resolves.toEqual(on);
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      'http://localhost:3456/llmux/save-mode',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ until: 1_900_000_000 }) }),
+    );
+    await setLlmuxSaveMode(null);
+    expect(JSON.parse(fetchMock.mock.lastCall?.[1].body)).toEqual({ until: null });
+  });
+
+  describe('fetchLlmuxModels', () => {
+    it('GETs /llmux/models and drops the entries without an id', async () => {
+      const models = [{ id: 'm-1' }, { id: ' ' }, { name: 'no id' }, null, 'm-2', { id: 'm-3', extra: 1 }];
+      fetchMock.mockImplementation(async () => okResponse({ models }));
+      await expect(fetchLlmuxModels()).resolves.toEqual([{ id: 'm-1' }, { id: 'm-3', extra: 1 }]);
+      expect(fetchMock.mock.calls[0][0]).toBe('http://localhost:3456/llmux/models');
+    });
+
+    it('an empty list is an empty catalog', async () => {
+      fetchMock.mockImplementation(async () => okResponse({ models: [] }));
+      await expect(fetchLlmuxModels()).resolves.toEqual([]);
+    });
+
+    it.each([
+      [{}],
+      [null],
+      [[]],
+      [{ models: null }],
+      [{ models: { 'm-1': {} } }],
+      [{ models: [{ name: 'no id' }, null] }],
+    ])('a 200 that is not a catalog (%j) is an error, not an empty one', async (body) => {
+      fetchMock.mockImplementation(async () => okResponse(body));
+      await expect(fetchLlmuxModels()).rejects.toBeInstanceOf(LlmuxClientError);
+    });
   });
 
   it('network failure surfaces as LlmuxClientError with the base URL', async () => {
