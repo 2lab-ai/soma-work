@@ -54,11 +54,12 @@ function dictationMicError(e) {
 }
 
 // One dictation through the server's Whisper. cb: onReady(model) · onText(final, interim) · onError(code, message) ·
-// onDone(final, why — set when the server ended it, e.g. the time limit). Returns { stop() — finish: the server finalizes what it heard, abort() — drop everything now }.
+// onDone(final, why — set when the server ended it, e.g. the time limit). Returns { stop() — finish: the server finalizes what it heard, abort() — drop everything now,
+// whenLoaded(fn) — runs fn once the server's model is loaded (at once when it is): what is said before that is written down only then }.
 // env (tests): { navigator, WebSocket, AudioContext, AudioWorkletNode, URL, Blob, location }.
 function dictationServerStart(cb, env) {
   var w = env || window;
-  var c = { ws: null, ctx: null, stream: null, node: null, url: '', ended: false, ready: false, stopping: false };
+  var c = { ws: null, ctx: null, stream: null, node: null, url: '', ended: false, ready: false, stopping: false, loading: false, waiting: [] };
   function release() {
     if (c.stream) try { c.stream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) {}
     if (c.node) try { c.node.port.onmessage = null; c.node.disconnect(); } catch (e) {}
@@ -79,7 +80,7 @@ function dictationServerStart(cb, env) {
   var nav = w.navigator;
   if (!nav || !nav.mediaDevices || typeof nav.mediaDevices.getUserMedia !== 'function' || !w.WebSocket || !w.AudioContext) {
     setTimeout(function () { end('error', 'unsupported', '이 브라우저는 서버 위스퍼를 쓸 수 없습니다 (마이크 스트리밍 미지원)'); }, 0);
-    return { stop: function () {}, abort: function () {} };
+    return { stop: function () {}, abort: function () {}, whenLoaded: function (fn) { fn(); } };
   }
   nav.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } }).then(
     function (stream) {
@@ -118,7 +119,11 @@ function dictationServerStart(cb, env) {
           if (!m) return;
           if (m.type === 'ready') {
             c.ready = true;
+            c.loading = !!m.loading;
             cb.onReady && cb.onReady(m.model || '');
+          } else if (m.type === 'loaded') {
+            c.loading = false;
+            c.waiting.splice(0).forEach(function (fn) { fn(); });
           } else if (m.type === 'text') {
             cb.onText && cb.onText(String(m.final || ''), String(m.interim || ''));
           } else if (m.type === 'done') {
@@ -166,6 +171,10 @@ function dictationServerStart(cb, env) {
       // A worklet that never answers (a suspended context) does not hold the stop; a merely busy one answers well
       // within a second (one render quantum is 3 ms).
       setTimeout(send, 1000);
+    },
+    whenLoaded: function (fn) {
+      if (c.loading) c.waiting.push(fn);
+      else fn();
     },
     // Drop everything now.
     abort: function () {

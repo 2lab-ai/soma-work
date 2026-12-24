@@ -8,7 +8,8 @@
  *   → {"type":"start","lang":"ko-KR"}                     first
  *   → binary frames: 16 kHz mono s16le PCM                 the microphone, as it comes
  *   → {"type":"stop"}                                      finish: the open segment is finalized
- *   ← {"type":"ready","model":"large-v3-turbo"}            send audio; the model may still be loading (words wait for it)
+ *   ← {"type":"ready","model":"large-v3-turbo"}            send audio; with "loading":true the words wait for the model,
+ *   ← {"type":"loaded"}                                    and this follows once it is loaded
  *   ← {"type":"text","final":"…","interim":"…"}            as words settle (DictationStream)
  *   ← {"type":"done","final":"…"}                          after stop; the server closes
  *   ← {"type":"done","final":"…","message":"…"}            at the time limit: finalized, and why it stopped
@@ -29,7 +30,10 @@ type Middleware = (request: FastifyRequest, reply: FastifyReply) => Promise<void
 export interface DictationWhisper {
   ready(): boolean;
   model(): string;
-  /** Makes ready() and why() current without loading the model (a worker that could not start may work by now). */
+  /**
+   * Makes ready() and why() current without loading the model (a worker that could not start may work by now). Files the
+   * model still needs are fetched, but not waited for.
+   */
   check(): Promise<unknown>;
   /** Loads the model ahead of the first window; rejects when it cannot. */
   warmUp(): Promise<void>;
@@ -143,6 +147,8 @@ export function registerDictationRoutes(
       let received = 0;
       // Of the stream's backlog, what queued up while the model loaded — not the worker falling behind.
       let early = 0;
+      let loaded = false;
+      let saidLoading = false;
       const gone = new AbortController();
       // Ended with an error: the stream is dropped (what the browser already shows stays there).
       const fail = (code: string, message: string) => {
@@ -164,9 +170,15 @@ export function registerDictationRoutes(
       }, startMs);
       unstarted.unref?.();
       // Loaded while the person starts to speak, not when the first window is due.
-      w.warmUp().catch((e) => {
-        if (!closed) fail('unavailable', w.why() || (e as Error).message);
-      });
+      w.warmUp().then(
+        () => {
+          loaded = true;
+          if (saidLoading) send({ type: 'loaded' });
+        },
+        (e) => {
+          if (!closed) fail('unavailable', w.why() || (e as Error).message);
+        },
+      );
       const limit = setTimeout(() => {
         if (!stream) return fail('bad-request', 'start first');
         void finish('받아쓰기는 한 번에 10분까지입니다 — 다시 누르면 이어서 받아씁니다');
@@ -196,7 +208,8 @@ export function registerDictationRoutes(
                 fail('failed', `서버 위스퍼가 받아쓰지 못했습니다 — ${message}`);
               },
             });
-            send({ type: 'ready', model: w.model() });
+            saidLoading = !loaded;
+            send({ type: 'ready', model: w.model(), ...(saidLoading ? { loading: true } : {}) });
           } else if (m.type === 'stop') {
             void finish();
           }
@@ -254,6 +267,7 @@ export function dictationWhisperFromA2t(
       why: () => {
         if (a.isReady()) return '';
         const status = a.getStatus();
+        if (status.state === 'downloading') return '서버 위스퍼 모델을 내려받는 중입니다 — 몇 분 뒤에 다시 눌러 주세요';
         return status.state === 'error'
           ? `서버 위스퍼를 시작하지 못했습니다 — ${status.error}`
           : `서버 위스퍼를 쓸 수 없습니다 — ${a.getStatusMessage()}`;

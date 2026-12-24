@@ -407,7 +407,8 @@ describe('R6 — Whisper loads when it is needed', () => {
     const a = await server(w);
     const c = await open(a);
     c.ws.send(JSON.stringify({ type: 'start' }));
-    await vi.waitFor(() => expect(c.msgs[0]).toEqual({ type: 'ready', model: 'large-v3-turbo' }));
+    // Told that it still loads, and when it has: the page's wait for the last words counts from there.
+    await vi.waitFor(() => expect(c.msgs[0]).toEqual({ type: 'ready', model: 'large-v3-turbo', loading: true }));
     // More sentences than a loaded worker may fall behind by (0.9 s each: under AHEAD_MS in all).
     const sentences = MAX_BACKLOG + 2;
     for (let k = 0; k < sentences; k++) {
@@ -417,6 +418,7 @@ describe('R6 — Whisper loads when it is needed', () => {
     await new Promise((r) => setTimeout(r, 100));
     expect(c.msgs.find((m) => m.type === 'error')).toBeUndefined();
     w.load();
+    await vi.waitFor(() => expect(c.msgs[1]).toEqual({ type: 'loaded' }));
     c.ws.send(tone(100, false));
     c.ws.send(JSON.stringify({ type: 'stop' }));
     await vi.waitFor(() => expect(lastOf(c.msgs)?.type).toBe('done'));
@@ -468,7 +470,7 @@ describe('dictationWhisperFromA2t — the A2T service as the routes see it', () 
   const seen = (status: A2tStatus) => {
     const a2t = {
       getStatus: () => status,
-      isReady: () => !['disabled', 'error', 'shutdown'].includes(status.state),
+      isReady: () => !['disabled', 'downloading', 'error', 'shutdown'].includes(status.state),
       getStatusMessage: () => `status: ${status.state}`,
     } as unknown as A2tService;
     const w = dictationWhisperFromA2t(() => a2t)();
@@ -483,6 +485,13 @@ describe('dictationWhisperFromA2t — the A2T service as the routes see it', () 
       model: 'm',
       why: '',
       loading: false,
+    });
+  });
+
+  it('fetching the model’s files: not available yet, in plain words', () => {
+    expect(seen({ state: 'downloading', model: 'm' })).toMatchObject({
+      ready: false,
+      why: '서버 위스퍼 모델을 내려받는 중입니다 — 몇 분 뒤에 다시 눌러 주세요',
     });
   });
 

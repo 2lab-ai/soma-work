@@ -626,6 +626,46 @@ return { dicTestStart, __peek: function (k) { return eval(k); } };`;
   });
 });
 
+describe('D6d — a server test that stops while the model still loads', () => {
+  it('waits for the load, then a minute for the last words', () => {
+    vi.useFakeTimers();
+    const doc = fakeDoc();
+    let cb: Record<string, AnyFn> = {};
+    let loaded: AnyFn = () => {};
+    const srv = { stop: vi.fn(), abort: vi.fn(), whenLoaded: (fn: AnyFn) => (loaded = fn) };
+    const win = {
+      navigator: { userAgent: UA.macChrome },
+      localStorage: memStore({ [DICTATION_ENGINE_KEY]: 'server' }),
+    };
+    const body = `var window = __w, document = __d;
+function esc(s) { return String(s); }
+${DICTATION_PREF_JS}
+var dictationServerStart = function (c) { __cb(c); return __srv; };
+${DICTATION_CLIENT_JS}
+return { dicTestStart, __peek: function (k) { return eval(k); } };`;
+    const api = new Function('__w', '__d', '__cb', '__srv', body)(
+      win,
+      doc,
+      (c: Record<string, AnyFn>) => (cb = c),
+      srv,
+    ) as Api;
+    api.__peek("_dicInfo = { path: 'chrome', secure: true, langs: {}, server: { ok: true, model: 'large-v3-turbo' } }");
+    api.dicTestStart();
+    cb.onReady('large-v3-turbo');
+    vi.advanceTimersByTime(8000);
+    expect(srv.stop).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(90_000);
+    expect(api.__peek('_dicTest')).not.toBeNull();
+    loaded();
+    vi.advanceTimersByTime(59_000);
+    expect(api.__peek('_dicTest')).not.toBeNull();
+    vi.advanceTimersByTime(1000);
+    expect(api.__peek('_dicTest')).toBeNull();
+    expect(srv.abort).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
+  });
+});
+
 describe('D7 — the settings page carries the tab', () => {
   it('lists 받아쓰기 and renders its panel, three engines and the script', () => {
     expect(SETTINGS_TABS.map((t) => t.id)).toContain('dictation');
