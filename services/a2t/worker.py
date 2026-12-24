@@ -17,7 +17,11 @@ Startup:
   OR
   ← {"type": "error", "error": "..."}
 
-`worker.py --check` loads nothing: it answers whether a backend is installed, {"type": "ok"} or an error, and exits.
+`worker.py --check` loads nothing and exits. It says whether a worker could start: a backend is installed and the
+model's files are on disk — it fetches them if they are not, which can take minutes:
+  ← {"type": "downloading"}                                      (only when files are missing)
+  ← {"type": "ok", "backend": "mlx", "path": "<the model's folder>"}   OR   {"type": "error", "error": "..."}
+The host passes both on to the worker it starts (A2T_BACKEND, A2T_MODEL_PATH), so that a load never waits for the network.
 
 Backend (A2T_BACKEND): "mlx" (mlx-whisper on the Apple GPU), "faster-whisper" (CTranslate2), or "auto" — mlx on
 Apple Silicon when mlx-whisper is installed, faster-whisper otherwise.
@@ -62,31 +66,71 @@ def apple_silicon() -> bool:
     return sys.platform == "darwin" and platform.machine() == "arm64"
 
 
-def check_installed(wanted: str) -> None:
-    """--check: is a backend that pick_backend could choose installed? Found, not imported — an import takes seconds."""
-    if wanted == "mlx":
-        modules = ["mlx_whisper"]
-    elif wanted == "faster-whisper" or not apple_silicon():
-        modules = ["faster_whisper"]
-    else:
-        modules = ["mlx_whisper", "faster_whisper"]
-    if any(importlib.util.find_spec(m) for m in modules):
-        send({"type": "ok"})
-    else:
-        send_error(f"{modules[-1].replace('_', '-')} not installed: No module named '{modules[-1]}'")
-
-
 def pick_backend(wanted: str) -> str:
-    """The backend to load: the one asked for, or on "auto" mlx on Apple Silicon when it is installed."""
+    """The backend to use: the one asked for, or on "auto" mlx on Apple Silicon when it works, faster-whisper otherwise."""
     if wanted in ("mlx", "faster-whisper"):
         return wanted
-    if apple_silicon():
+    if apple_silicon() and importlib.util.find_spec("mlx_whisper"):
         try:
-            import mlx_whisper  # noqa: F401
+            import mlx.core  # noqa: F401
             return "mlx"
         except ImportError:
             pass
     return "faster-whisper"
+
+
+def mlx_repo(model_name: str) -> str:
+    return model_name if "/" in model_name else MLX_MODELS.get(model_name, model_name)
+
+
+# The file that holds the weights. A folder without one is a download that was cut off.
+WEIGHTS = {"mlx": ("weights.safetensors", "weights.npz"), "faster-whisper": ("model.bin",)}
+
+
+def model_folder(backend: str, model_name: str, download: bool) -> str:
+    """The folder with the model's files, by the same calls the backends make. Without download only the disk is asked."""
+    if os.path.isdir(model_name):
+        folder = model_name
+    elif backend == "mlx":
+        from huggingface_hub import snapshot_download
+
+        folder = snapshot_download(repo_id=mlx_repo(model_name), local_files_only=not download)
+    else:
+        from faster_whisper import download_model
+
+        folder = download_model(model_name, local_files_only=not download)
+
+    def there(name: str) -> bool:
+        return os.path.exists(os.path.join(folder, name))
+
+    if not (there("config.json") and any(there(name) for name in WEIGHTS[backend])):
+        raise FileNotFoundError("its files are incomplete")
+    return folder
+
+
+def check(wanted: str, model_name: str) -> None:
+    """--check: could a worker start here? The model's files are fetched if they are missing; it is never loaded."""
+    backend = pick_backend(wanted)
+    package = backend if backend == "faster-whisper" else "mlx-whisper"
+    module = package.replace("-", "_")
+    if not importlib.util.find_spec(module):
+        send_error(f"{package} not installed: No module named '{module}'")
+        return
+    try:
+        try:
+            folder = model_folder(backend, model_name, download=False)
+        except ImportError:
+            raise
+        except Exception:
+            send({"type": "downloading"})
+            folder = model_folder(backend, model_name, download=True)
+    except ImportError as e:
+        send_error(f"{package} not installed: {e}")
+    except Exception as e:
+        reason = (str(e).splitlines() or [type(e).__name__])[0]
+        send_error(f"Could not download the Whisper model '{model_name}': {reason}")
+    else:
+        send({"type": "ok", "backend": backend, "path": folder})
 
 
 # mlx keeps the buffers it is done with for reuse, on top of the weights, up to its memory limit (most of the machine's)
@@ -106,13 +150,13 @@ def mlx_memory(name: str, *args) -> None:
 class MlxModel:
     """mlx-whisper behind the same two calls as faster-whisper's WhisperModel use here."""
 
-    def __init__(self, model_name: str):
+    def __init__(self, model: str):
         import mlx_whisper
         import numpy as np
 
         self.mlx_whisper = mlx_whisper
         self.np = np
-        self.repo = model_name if "/" in model_name else MLX_MODELS.get(model_name, model_name)
+        self.repo = mlx_repo(model)
         mlx_memory("set_cache_limit", MLX_CACHE_LIMIT)
         # Load (and compile) once now, so the first dictation does not wait for it.
         self.mlx_whisper.transcribe(np.zeros(16000, dtype=np.float32), path_or_hf_repo=self.repo, language="en")
@@ -160,11 +204,13 @@ def pcm_audio(b64: str):
 
 
 def main() -> None:
+    model_name = os.environ.get("A2T_MODEL", "large-v3-turbo")
     if "--check" in sys.argv[1:]:
-        check_installed(os.environ.get("A2T_BACKEND", "auto"))
+        check(os.environ.get("A2T_BACKEND", "auto"), model_name)
         return
 
-    model_name = os.environ.get("A2T_MODEL", "large-v3-turbo")
+    # What to load: the folder --check found; by name when run by hand.
+    source = os.environ.get("A2T_MODEL_PATH") or model_name
     device = os.environ.get("A2T_DEVICE", "auto")
     compute_type = os.environ.get("A2T_COMPUTE_TYPE", "auto")
     min_memory_mb = int(os.environ.get("A2T_MIN_MEMORY_MB", "4000"))
@@ -185,7 +231,7 @@ def main() -> None:
         try:
             sys.stderr.write(f"Loading Whisper model '{model_name}' with mlx-whisper...\n")
             sys.stderr.flush()
-            model = MlxModel(model_name)
+            model = MlxModel(source)
             send({"type": "ready", "model": model_name, "device": "mps", "backend": "mlx"})
         except ImportError as e:
             send_error(f"mlx-whisper not installed: {e}")
@@ -219,7 +265,7 @@ def main() -> None:
         )
         sys.stderr.flush()
 
-        model = WhisperModel(model_name, device=actual_device, compute_type=actual_compute)
+        model = WhisperModel(source, device=actual_device, compute_type=actual_compute)
 
         send({"type": "ready", "model": model_name, "device": actual_device, "backend": "faster-whisper"})
 

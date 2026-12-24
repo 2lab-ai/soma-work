@@ -41,6 +41,8 @@ export type A2tStatus =
   | { state: 'disabled' }
   /** Available, no worker running: the next request loads the model. */
   | { state: 'unloaded'; model: string }
+  /** The model's files are being fetched to disk (minutes): nothing is taken until they are here. */
+  | { state: 'downloading'; model: string }
   | { state: 'initializing'; model: string }
   | { state: 'ready'; model: string; device: string }
   /** The last start failed; it is tried again after a short wait. */

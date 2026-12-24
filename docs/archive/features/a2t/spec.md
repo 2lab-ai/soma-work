@@ -23,7 +23,7 @@ Claude에게 텍스트로 전달하는 내부 서비스 모듈.
 - [x] Transcription text, language, and duration are included in the AI prompt
 - [x] When A2T is not loaded, a clear status message is shown instead of transcription
 - [x] Memory check prevents model loading when system memory is insufficient
-- [x] Service reports status: disabled / unloaded / initializing / ready / error / shutdown
+- [x] Service reports status: disabled / unloaded / downloading / initializing / ready / error / shutdown
 - [x] Service initializes and shuts down cleanly with the app lifecycle
 - [x] Config section in config.json controls model, device, memory threshold
 - [x] Python/faster-whisper not installed → graceful degradation (bot runs without A2T)
@@ -108,7 +108,7 @@ None.
 
 ## 9. Spec Changelog
 - 2026-04-14: Initial creation
-- 2026-12-24: The worker runs only while it is used (`packages/common/src/on-demand-worker.ts`): §5.2 lifecycle, §5.4 and §6. Startup only checks that it could run; the `shutdown` message is gone (the host stops the process); status `not_initialized` is now `unloaded`.
+- 2026-12-24: The worker runs only while it is used (`packages/common/src/on-demand-worker.ts`): §5.2 lifecycle, §5.4 and §6. Startup only checks that it could run (`worker.py --check`), and fetches the model's files if they are not on disk — status `downloading`; the `shutdown` message is gone (the host stops the process); status `not_initialized` is now `unloaded`.
 
 ## 10. Setup Requirements
 
@@ -116,7 +116,7 @@ None.
 # Install Python dependencies (on the host or in Docker)
 pip install -r services/a2t/requirements.txt
 
-# First run downloads the model automatically (~1.5GB for large-v3-turbo)
+# The first startup downloads the model automatically (~1.6GB for large-v3-turbo)
 ```
 
 ### Config example (config.json)

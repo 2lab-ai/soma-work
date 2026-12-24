@@ -53,7 +53,7 @@ export interface OnDemandWorkerOptions {
 const MAX_DELAY_MS = 2 ** 31 - 1;
 
 /** Its timers never keep the host process alive. */
-const SYSTEM_CLOCK: WorkerClock = {
+export const SYSTEM_CLOCK: WorkerClock = {
   now: () => Date.now(),
   after: (ms, fn) => {
     const timer = setTimeout(fn, Math.min(ms, MAX_DELAY_MS));

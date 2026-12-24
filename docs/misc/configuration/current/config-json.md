@@ -7,7 +7,7 @@ The single configuration file for soma-work. It carries:
 - `agents` — multi-tenant Slack agent registrations (tokens, persona, prompt dir)
 - `claude.env` — operator-controlled env vars injected into every Claude SDK subprocess
 - `plugin` — marketplace + plugin enablement
-- `a2t` — audio-to-text settings (every key: `A2tConfig` in `src/a2t/types.ts`). Whisper is loaded for the first voice note or dictation and unloaded after `idleUnloadMs` without one (default 300000 = 5 minutes, 0 = keep it loaded), so an idle bot runs no Whisper process. `minMemoryMb` is checked at each load.
+- `a2t` — audio-to-text settings (every key: `A2tConfig` in `src/a2t/types.ts`). Whisper is loaded for the first voice note or dictation and unloaded after `idleUnloadMs` without one (default 300000 = 5 minutes, 0 = keep it loaded), so an idle bot runs no Whisper process. `minMemoryMb` is checked at each load. The model's files are fetched at startup if they are not on disk (about 1.6 GB for `large-v3-turbo`); until they are, voice notes and dictation say that the model is downloading.
 
 This page covers two things:
 

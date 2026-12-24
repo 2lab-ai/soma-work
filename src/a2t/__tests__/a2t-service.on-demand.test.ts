@@ -7,9 +7,12 @@
  *   D4  a start that fails: the reason, isReady() false, no second try on every window, then tried again
  *   D5  a crash or a shutdown at any point leaves no process behind
  *   D6  check(): cheap, loads nothing, says why it could not start here
+ *   D8  the model's files are fetched by the check, never by a load: until they are here nothing is accepted that would
+ *       have to wait for them, and a fetch that fails is made again
  *   D7  voice notes and live dictation have a process each
  */
 
+import { rmSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   A2tService,
@@ -111,16 +114,15 @@ describe('D2 — idle', () => {
 
 describe('D3 — warm-up', () => {
   it('a window sent while the model loads waits for it, past the window’s own time limit', async () => {
-    // Ready only once a file next to the program appears.
     const python = fakePython({
-      onStart: `const t = setInterval(() => { if (require('fs').existsSync(__filename + '.go')) { clearInterval(t); send({ type: 'ready', model: 'm', device: 'd' }); } }, 5);`,
+      onStart: `when('loaded', () => send({ type: 'ready', model: 'm', device: 'd' }));`,
     });
     const { service, clock } = setup({ pythonPath: python.path });
     const warm = service.warmUp();
     const text = service.transcribePcm(PCM);
+    await vi.waitFor(() => expect(python.workers()).toHaveLength(1), 20_000);
     clock.advance(60_000);
-    const { writeFileSync } = await import('node:fs');
-    writeFileSync(`${python.path}.go`, '');
+    python.go('loaded');
     await warm;
     expect(await text).toBe('ok');
     expect(python.workers()).toHaveLength(1);
@@ -230,7 +232,7 @@ describe('D6 — check()', () => {
     expect(await none.service.check()).toBe(false);
     expect(none.service.getStatusMessage()).toContain('Python not found');
 
-    const low = setup({ pythonPath: python.path, minMemoryMb: 4000 }, { availableMb: () => 1 });
+    const low = setup({ pythonPath: fakePython().path, minMemoryMb: 4000 }, { availableMb: () => 1 });
     expect(await low.service.check()).toBe(false);
     expect(low.service.getStatusMessage()).toContain('Insufficient free memory');
   });
@@ -246,9 +248,16 @@ describe('D6 — check()', () => {
     expect(python.checks()).toHaveLength(2);
   });
 
-  it('a check with no clear answer does not turn the service off', async () => {
-    const { service } = setup({ pythonPath: fakePython({ onCheck: `process.stdout.write('?');` }).path });
-    expect(await service.check()).toBe(true);
+  it('a check that ends without an answer is a failure like any other: known, and made again', async () => {
+    const python = fakePython({
+      onCheck: `if (require('fs').existsSync(__filename + '.fixed')) found(); else process.stdout.write('?');`,
+    });
+    const { service, clock } = setup({ pythonPath: python.path });
+    expect(await service.check()).toBe(false);
+    expect(service.getStatusMessage()).toContain('without an answer');
+    python.go('fixed');
+    clock.advance(30_000);
+    expect(await service.transcribePcm(PCM)).toBe('ok');
   });
 
   it('a pythonPath that is not a path is a reason, not a rejection', async () => {
@@ -265,6 +274,105 @@ describe('D6 — check()', () => {
     closed.service.shutdown();
     expect(await closed.service.check()).toBe(false);
     expect(python.checks()).toEqual([]);
+  });
+});
+
+describe('D8 — the model’s files', () => {
+  /** A check that has to fetch them, until go('fetched') or go('failed'). */
+  const fetching = `send({ type: 'downloading' });
+    when('fetched', () => { found(); process.exit(); });
+    when('failed', () => { send({ type: 'error', error: 'Could not download the Whisper model: no network' }); process.exit(); });`;
+
+  it('on disk: the worker loads the folder the check found, with its backend', async () => {
+    const python = fakePython({
+      onStart: `send({ type: 'ready', model: process.env.A2T_MODEL_PATH, device: process.env.A2T_BACKEND });`,
+    });
+    const { service } = setup({ pythonPath: python.path });
+    await service.warmUp();
+    expect(service.getStatus()).toEqual({ state: 'ready', model: python.model, device: 'mlx' });
+    expect(python.checks()).toHaveLength(1);
+  });
+
+  it('missing: check() does not wait for the download; until it is done requests are refused, with why', async () => {
+    const python = fakePython({ onCheck: fetching });
+    const { service, clock } = setup({ pythonPath: python.path });
+    expect(await service.check()).toBe(false);
+    expect(service.isReady()).toBe(false);
+    expect(service.getStatus()).toEqual({ state: 'downloading', model: 'large-v3-turbo' });
+    expect(service.getStatusMessage()).toContain('downloading');
+    expect(await service.check()).toBe(false);
+    await expect(service.warmUp()).rejects.toThrow('downloading');
+    await expect(service.transcribePcm(PCM)).rejects.toThrow('downloading');
+    expect(python.workers()).toEqual([]);
+
+    clock.advance(9 * 60_000);
+    python.go('fetched');
+    await vi.waitFor(() => expect(service.isReady()).toBe(true), 20_000);
+    expect(await service.transcribePcm(PCM)).toBe('ok');
+    expect(python.checks()).toHaveLength(1);
+  });
+
+  it('a request that comes before the check has an answer is not kept waiting for a download', async () => {
+    const python = fakePython({ onCheck: `when('asked', () => { ${fetching} });` });
+    const { service } = setup({ pythonPath: python.path });
+    void service.check();
+    const early = [service.warmUp(), service.transcribePcm(PCM)].map((p) => expect(p).rejects.toThrow('downloading'));
+    expect(service.isReady()).toBe(true);
+    python.go('asked');
+    await Promise.all(early);
+    expect(python.checks()).toHaveLength(1);
+    expect(python.workers()).toEqual([]);
+  });
+
+  it('a download that fails: why, and it is made again on a later check', async () => {
+    const python = fakePython({ onCheck: fetching });
+    const { service, clock } = setup({ pythonPath: python.path });
+    await service.check();
+    python.go('failed');
+    await vi.waitFor(() => expect(service.getStatus().state).toBe('error'), 20_000);
+    expect(service.getStatusMessage()).toContain('no network');
+    expect(await service.check()).toBe(false);
+    expect(python.checks()).toHaveLength(1);
+
+    rmSync(`${python.path}.failed`);
+    clock.advance(30_000);
+    expect(await service.check()).toBe(false);
+    expect(service.getStatus().state).toBe('downloading');
+    python.go('fetched');
+    await vi.waitFor(() => expect(service.isReady()).toBe(true), 20_000);
+    expect(python.checks()).toHaveLength(2);
+  });
+
+  it('a download that takes more than ten minutes is stopped, and is not the end of it', async () => {
+    const python = fakePython({ onCheck: fetching });
+    const { service, clock } = setup({ pythonPath: python.path });
+    await service.check();
+    clock.advance(10 * 60_000);
+    await gone(python.checks()[0]);
+    await vi.waitFor(() => expect(service.getStatus().state).toBe('error'), 20_000);
+    expect(service.getStatusMessage()).toContain('timed out');
+    clock.advance(30_000);
+    expect(service.isReady()).toBe(true);
+  });
+
+  it('shutdown during a download stops it', async () => {
+    const python = fakePython({ onCheck: fetching });
+    const { service } = setup({ pythonPath: python.path });
+    await service.check();
+    service.shutdown();
+    await gone(python.checks()[0]);
+    expect(service.getStatus().state).toBe('shutdown');
+  });
+
+  it('files deleted later: the next start looks for them again before it loads', async () => {
+    const python = fakePython();
+    const { service, clock } = setup({ pythonPath: python.path });
+    await service.transcribePcm(PCM);
+    clock.advance(5 * 60_000);
+    rmSync(python.model, { recursive: true });
+    expect(await service.transcribePcm(PCM)).toBe('ok');
+    expect(python.checks()).toHaveLength(2);
+    expect(python.workers()).toHaveLength(2);
   });
 });
 

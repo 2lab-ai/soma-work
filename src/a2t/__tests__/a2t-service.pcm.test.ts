@@ -6,9 +6,12 @@
  *   P2  requests wait their turn (the worker answers one at a time) and each gets its own answer
  */
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { A2tService } from '../a2t-service';
 import { fakePython } from './fake-python';
+
+// Each test starts two real (small) processes, the check and the worker.
+vi.setConfig({ testTimeout: 30_000 });
 
 const fakeWorker = (onRequest: string) => fakePython({ onRequest }).path;
 

@@ -102,6 +102,8 @@ With 서버 위스퍼 chosen, the browser streams its microphone to the server a
 - On Apple Silicon the worker uses mlx-whisper on the GPU. On an M5 Max it transcribes a 9–12 second window in about 0.2 seconds (measured), so re-transcribing every half second keeps up.
 - Live dictation has its own worker, so a voice note being transcribed never holds up a stream. It needs about 4 GB of free memory to start (`a2t.dictation.minMemoryMb`), not the voice note's 16 GB.
 - The worker runs only while it is used (since 24 December 2026). It starts when a dictation's socket opens, so the model loads while the person starts to speak; what is said meanwhile waits for it. After `a2t.idleUnloadMs` without a request (5 minutes) it is stopped.
+- The model's files are fetched at startup, without loading them, when they are not on disk. Until they are, the server says it is downloading its model and takes no dictation. A load reads the disk only.
+- The page waits a minute for the last words after a stop. If the model was still loading at the stop, the minute starts when it is loaded.
 
 Checked end to end on 2 November 2026: the real dashboard page in Google Chrome 156 (its AudioWorklet and WebSocket), this server, and the real worker (mlx). A Korean sentence fed as the microphone grew in the field every half second, settled at the pause, and a press finished it.
 
