@@ -5,10 +5,7 @@
   "main": "./dist/cron-mcp-server.js",
   "types": "./dist/cron-mcp-server.d.ts",
   "exports": {
-    "./bin": "./dist/cron-mcp-server.js"
-  },
-  "bin": {
-    "cron-mcp-server": "./dist/cron-mcp-server.js"
+    ".": "./dist/cron-mcp-server.js"
   },
   "files": ["dist"],
   "scripts": {

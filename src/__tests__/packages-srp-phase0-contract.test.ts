@@ -11,14 +11,12 @@ vi.mock('../env-paths', async (importOriginal) => {
   };
 });
 
-import { type InternalMcpServerName, resolveInternalMcpServerCommand } from '../internal-mcp-server-resolver';
 import { McpConfigBuilder } from '../mcp-config-builder';
 import type { McpManager } from '../mcp-manager';
 
 const repoRoot = path.resolve(__dirname, '..', '..');
 
 const internalServers = [
-  { id: 'agent', dir: 'agent', basename: 'agent-mcp-server' },
   { id: 'cron', dir: 'cron', basename: 'cron-mcp-server' },
   { id: 'dev-tools', dir: 'dev-tools', basename: 'dev-tools-mcp-server' },
   { id: 'mcp-tool-permission', dir: 'mcp-tool-permission', basename: 'mcp-tool-permission-mcp-server' },
@@ -65,13 +63,8 @@ function listTsFiles(dir: string): string[] {
   return result;
 }
 
-function executablePath(server: { args?: string[] }): string {
-  const args = server.args ?? [];
-  return args[args.length - 1] ?? '';
-}
-
 describe('packages SRP Phase 0 package contract', () => {
-  it('declares process-shared and every internal MCP server as workspace packages with bin exports', () => {
+  it('declares process-shared and every internal MCP server as workspace packages the bot imports', () => {
     const rootPackage = readJson(path.join(repoRoot, 'package.json'));
     expect(rootPackage.workspaces).toEqual(expect.arrayContaining(['packages/*', 'packages/mcp-servers/*']));
 
@@ -86,10 +79,9 @@ describe('packages SRP Phase 0 package contract', () => {
     for (const server of internalServers) {
       const packageJson = readJson(path.join(repoRoot, 'packages/mcp-servers', server.dir, 'package.json'));
       expect(packageJson.name).toBe(`@soma/mcp-server-${server.id}`);
-      expect(packageJson.exports).toMatchObject({
-        './bin': `./dist/${server.basename}.js`,
-      });
-      expect(Object.values(packageJson.bin ?? {})).toContain(`./dist/${server.basename}.js`);
+      // One entry, imported by the bot. No `bin`: nothing starts a server as a process of its own.
+      expect(packageJson.exports).toEqual({ '.': `./dist/${server.basename}.js` });
+      expect(packageJson.bin).toBeUndefined();
       expect(packageJson.dependencies).toHaveProperty('@soma/process-shared');
     }
   });
@@ -105,30 +97,28 @@ describe('packages SRP Phase 0 package contract', () => {
     expect(offenders).toEqual([]);
   });
 
-  it('resolves package-mode internal MCP bins to built dist entrypoints', () => {
-    for (const server of internalServers) {
-      const command = resolveInternalMcpServerCommand(server.id as InternalMcpServerName, { mode: 'package' });
-
-      expect(command.command).toBe('node');
-      expect(command.args).toHaveLength(1);
-      expect(command.resolvedPath).toBe(command.args[0]);
-      expect(command.resolvedPath.split(path.sep).join('/')).toMatch(
-        new RegExp(`/packages/mcp-servers/${server.dir}/dist/${server.basename}\\.js$`),
+  it('a server lives in the bot: no stdio transport, no signal handler, no process exit, no bot env, no blocking child', () => {
+    const offenders = listTsFiles(path.join(repoRoot, 'packages/mcp-servers'))
+      .concat(listTsFiles(path.join(repoRoot, 'packages/process-shared/src/mcp')))
+      .filter((filePath) => !filePath.endsWith('.test.ts') && !filePath.includes(`${path.sep}dist${path.sep}`))
+      .flatMap((filePath) => {
+        const source = fs.readFileSync(filePath, 'utf8');
+        const matches =
+          source.match(
+            /StdioServerTransport|process\.(?:exit|on|once|env\b)|require\.main|(?:spawn|exec|execFile)Sync\(/g,
+          ) ?? [];
+        return matches.map((match) => `${path.relative(repoRoot, filePath)} -> ${match}`);
+      })
+      // The base class names it to say no server reads it; the logger reads DEBUG, the process's own log level.
+      .filter(
+        (o) => !/^packages\/process-shared\/src\/mcp\/(base-mcp-server|server-logger)\.ts -> process\.env$/.test(o),
       );
-      expect(fs.existsSync(command.resolvedPath)).toBe(true);
-    }
+
+    expect(offenders).toEqual([]);
   });
 
-  it('builds internal MCP server configs from package paths instead of the legacy root mcp-servers tree', async () => {
+  it('builds every internal MCP server as an instance in the bot, none as a command to start', async () => {
     const builder = new McpConfigBuilder(createMockMcpManager());
-    builder.setAgentConfigs({
-      reviewer: {
-        promptDir: '/tmp/prompts',
-        persona: 'reviewer',
-        description: 'Review agent',
-        model: 'sonnet',
-      },
-    });
 
     const config = await builder.buildConfig({
       channel: 'C123',
@@ -137,15 +127,11 @@ describe('packages SRP Phase 0 package contract', () => {
       user: 'U123',
     });
 
-    for (const [name, server] of Object.entries(config.mcpServers ?? {})) {
-      if (name === 'filesystem') continue;
-      if (name === 'permission-prompt') {
-        expect(server).toMatchObject({ type: 'sdk', name: 'permission-prompt', instance: expect.any(Object) });
-        continue;
-      }
-      const serverPath = executablePath(server);
-      expect(serverPath).toContain(`${path.sep}packages${path.sep}mcp-servers${path.sep}`);
-      expect(serverPath).not.toContain(`${repoRoot}${path.sep}mcp-servers${path.sep}`);
+    const servers = Object.entries(config.mcpServers ?? {});
+    expect(servers.length).toBeGreaterThan(5);
+    for (const [name, server] of servers) {
+      expect(server, name).toMatchObject({ type: 'sdk', name, instance: expect.any(Object) });
+      expect(server, name).not.toHaveProperty('command');
     }
   });
 });

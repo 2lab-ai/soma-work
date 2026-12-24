@@ -1,6 +1,3 @@
-#!/usr/bin/env node
-
-import path from 'node:path';
 import { WebClient } from '@slack/web-api';
 import type { ToolDefinition, ToolResult } from '@soma/process-shared/mcp/base-mcp-server.js';
 import { BaseMcpServer } from '@soma/process-shared/mcp/base-mcp-server.js';
@@ -13,6 +10,7 @@ import {
   sharedStore,
 } from '@soma/process-shared/permission/shared-store.js';
 import { SlackPermissionMessenger } from '@soma/process-shared/permission/slack-messenger.js';
+import { StderrLogger } from '@soma/process-shared/stderr-logger.js';
 
 interface PermissionRequest {
   tool_name: string;
@@ -48,8 +46,8 @@ export type PermissionAdviceResolver = (req: PermissionAdviceRequest) => Promise
 
 export interface PermissionMCPServerOptions {
   slackToken?: string;
-  slackContext?: PermissionSlackContext;
-  /** No resolver (the stdio entry point) → every prompt says the AI gave no advice. */
+  slackContext: PermissionSlackContext;
+  /** No resolver → every prompt says the AI gave no advice. */
   resolveAdvice?: PermissionAdviceResolver;
 }
 
@@ -60,12 +58,14 @@ export interface PermissionRequestContext {
 class PermissionMCPServer extends BaseMcpServer {
   private slack: WebClient;
   private messenger: SlackPermissionMessenger;
-  private slackContext?: PermissionSlackContext;
+  private slackContext: PermissionSlackContext;
   private resolveAdvice?: PermissionAdviceResolver;
+  /** A prompt that failed is the bot's own failure (its Slack call, its store): said in full. */
+  private readonly log = new StderrLogger('permission-prompt');
 
-  constructor(options: PermissionMCPServerOptions = {}) {
+  constructor(options: PermissionMCPServerOptions) {
     super('permission-prompt');
-    this.slack = new WebClient(options.slackToken ?? process.env.SLACK_BOT_TOKEN);
+    this.slack = new WebClient(options.slackToken);
     this.messenger = new SlackPermissionMessenger(this.slack);
     this.slackContext = options.slackContext;
     this.resolveAdvice = options.resolveAdvice;
@@ -120,14 +120,12 @@ class PermissionMCPServer extends BaseMcpServer {
   ): Promise<ToolResult> {
     const { tool_name, input } = params;
 
-    this.logger.debug('Received permission prompt request', {
+    this.log.debug('Received permission prompt request', {
       tool_name,
       input,
     });
 
-    const slackContextStr = process.env.SLACK_CONTEXT;
-    const slackContext = this.slackContext ?? (slackContextStr ? JSON.parse(slackContextStr) : {});
-    const { channel, threadTs: thread_ts, user } = slackContext;
+    const { channel, threadTs: thread_ts, user } = this.slackContext;
 
     const approvalId = `approval_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
 
@@ -138,7 +136,7 @@ class PermissionMCPServer extends BaseMcpServer {
     // empty and no extra button is rendered.
     const ruleIds = this.deriveRuleIds(tool_name, input);
     // overridableRulesByIds (subset semantics) instead of full-catalog rulesByIds:
-    // even if a stale lockdown id reaches the MCP child via a pending approval
+    // even if a stale lockdown id reaches this server via a pending approval
     // payload, the Slack UI must not render it as silencable. See
     // @soma/process-shared/permission/dangerous-rules.ts for the lockdown isolation invariant.
     const overridableRules = overridableRulesByIds(ruleIds);
@@ -199,7 +197,7 @@ class PermissionMCPServer extends BaseMcpServer {
         throw error;
       }
 
-      this.logger.error('Error handling permission prompt:', error);
+      this.log.error('Error handling permission prompt:', error);
 
       const response: PermissionResponse = {
         behavior: 'deny',
@@ -216,13 +214,13 @@ class PermissionMCPServer extends BaseMcpServer {
     try {
       return (await this.resolveAdvice(req)) ?? null;
     } catch (error) {
-      this.logger.warn('Permission advice failed; the prompt goes out without it', error);
+      this.log.warn('Permission advice failed; the prompt goes out without it', error);
       return null;
     }
   }
 
   private async waitForApproval(approvalId: string, signal?: AbortSignal): Promise<PermissionResponse> {
-    this.logger.debug('Waiting for approval using shared store', {
+    this.log.debug('Waiting for approval using shared store', {
       approvalId,
     });
     return await sharedStore.waitForPermissionResponse(approvalId, 5 * 60 * 1000, signal);
@@ -236,35 +234,8 @@ class PermissionMCPServer extends BaseMcpServer {
         ts: message.ts,
       });
     } catch (deleteError) {
-      this.logger.warn('Failed to delete permission message:', deleteError);
+      this.log.warn('Failed to delete permission message:', deleteError);
     }
-  }
-
-  public async resolveApproval(approvalId: string, approved: boolean, updatedInput?: any) {
-    this.logger.debug('Resolving approval via shared store', {
-      approvalId,
-      approved,
-    });
-
-    const response: PermissionResponse = {
-      behavior: approved ? 'allow' : 'deny',
-      updatedInput,
-      message: approved ? 'Approved by user' : 'Denied by user',
-    };
-
-    await sharedStore.storePermissionResponse(approvalId, response);
-    this.logger.debug('Permission resolved via shared store', {
-      approvalId,
-      behavior: response.behavior,
-    });
-  }
-
-  public async getPendingApprovalCount(): Promise<number> {
-    return await sharedStore.getPendingCount();
-  }
-
-  public async clearExpiredApprovals(): Promise<number> {
-    return await sharedStore.cleanupExpired();
   }
 
   /**
@@ -281,34 +252,10 @@ class PermissionMCPServer extends BaseMcpServer {
   }
 }
 
-let serverInstance: PermissionMCPServer | null = null;
-
 export interface PermissionPromptHandler {
   handleTool(name: string, args: Record<string, unknown>, context?: PermissionRequestContext): Promise<ToolResult>;
 }
 
-export function createPermissionPromptHandler(options: PermissionMCPServerOptions = {}): PermissionPromptHandler {
+export function createPermissionPromptHandler(options: PermissionMCPServerOptions): PermissionPromptHandler {
   return new PermissionMCPServer(options);
-}
-
-export function getPermissionServer(): PermissionMCPServer {
-  if (!serverInstance) {
-    serverInstance = new PermissionMCPServer();
-  }
-  return serverInstance;
-}
-
-const invokedDirectly =
-  require.main === module ||
-  ['permission-mcp-server.ts', 'permission-mcp-server.js'].includes(path.basename(process.argv[1] ?? ''));
-
-async function main(): Promise<void> {
-  await getPermissionServer().run();
-}
-
-if (invokedDirectly) {
-  main().catch((error) => {
-    console.error('Permission MCP server error:', error);
-    process.stderr.write('', () => process.exit(1));
-  });
 }

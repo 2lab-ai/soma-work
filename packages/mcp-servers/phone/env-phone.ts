@@ -2,13 +2,14 @@
  * `call` · `calls` — an environment's phone line (.prd/30-phone-calls-spec.md §3.1, .prd/31 §1; the phone MCP since
  * #1578 D3, .prd/44 §4 — before, server-tools `phone_call` · `phone_calls`).
  *
- * The line itself lives in the daemon: the platform keeps one connection per number, and this stdio server lives
- * only as long as one session. So `call` writes a request file into `<phone dir>/requests/` (a directory no
+ * The line itself is the daemon's own service: the platform keeps one connection per number, and this server lives only
+ * as long as one turn. So `call` writes a request file into `<phone dir>/requests/` (a directory no
  * model can write) and waits for the daemon's answer file; `calls` reads the daemon's call records.
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import {
   DEFAULT_MAX_MINUTES,
   newRequestId,
@@ -87,11 +88,10 @@ export function phoneCallArgs(cfg: PhoneEnvConfig, args: Record<string, unknown>
   };
 }
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
 /**
  * Hand the call to the daemon and wait for its answer. Throws {@link PhoneToolError} when the daemon refused or did
- * not answer (the request is then withdrawn, so a late daemon does not dial a call nobody waits for).
+ * not answer (the request is then withdrawn, so a late daemon does not dial a call nobody waits for). A cancelled tool
+ * call does not cut this short: a call may be ringing already, and its answer (at most 20 s away) closes the ledger.
  */
 export async function requestCall(
   phoneDir: string,
@@ -149,12 +149,13 @@ interface CallRecordLike {
   [key: string]: unknown;
 }
 
-function parseRecord(file: string): CallRecordLike | null {
+/** The record in `file`; `undefined` = no such file, `null` = one that holds no record. */
+async function parseRecord(file: string): Promise<CallRecordLike | null | undefined> {
   try {
-    const v = JSON.parse(fs.readFileSync(file, 'utf-8')) as CallRecordLike;
+    const v = JSON.parse(await fs.promises.readFile(file, 'utf-8')) as CallRecordLike;
     return v && typeof v === 'object' && typeof v.id === 'string' && typeof v.env === 'string' ? v : null;
-  } catch {
-    return null;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? undefined : null;
   }
 }
 
@@ -166,12 +167,13 @@ const UNREADABLE = Symbol('unreadable');
  * store's atomic writes) with a warning — a torn file must not make a call vanish from `calls`. `null` = no
  * such call; {@link UNREADABLE} = the call exists but neither copy can be read.
  */
-function readRecord(phoneDir: string, id: string): CallRecordLike | null | typeof UNREADABLE {
+async function readRecord(phoneDir: string, id: string): Promise<CallRecordLike | null | typeof UNREADABLE> {
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(id)) return null;
   const file = path.join(phoneCallsDir(phoneDir), `${id}.json`);
-  const live = parseRecord(file);
-  if (live || !fs.existsSync(file)) return live;
-  const backup = parseRecord(`${file}.bak`);
+  const live = await parseRecord(file);
+  // Asked of the read itself: the daemon can write the file while the read is on its way.
+  if (live !== null) return live ?? null;
+  const backup = await parseRecord(`${file}.bak`);
   process.stderr.write(
     `[phone] phone call record ${id} is unreadable — ${backup ? 'read from its .bak' : 'and so is its .bak'}\n`,
   );
@@ -189,13 +191,17 @@ export function callView(r: CallRecordLike): Record<string, unknown> {
   };
 }
 
-/** The env's recent calls (newest first), or one call — waiting up to `waitSeconds` for it to end. */
+/**
+ * The env's recent calls (newest first), or one call — waiting up to `waitSeconds` for it to end, or until `signal`
+ * says nobody waits any more.
+ */
 export async function readCalls(
   phoneDir: string,
   server: string,
   args: Record<string, unknown>,
   requester: string | undefined,
   isAdmin: boolean,
+  signal?: AbortSignal,
 ): Promise<unknown> {
   // A call's words are its requester's: a session with no requester reads nothing (fail closed).
   if (!requester && !isAdmin) throw new PhoneToolError('calls: the session has no requester, so no call is visible');
@@ -204,15 +210,15 @@ export async function readCalls(
     const id = args.call_id;
     const wait = typeof args.wait_seconds === 'number' ? Math.max(0, Math.min(args.wait_seconds, MAX_WAIT_S)) : 0;
     const deadline = Date.now() + wait * 1000;
-    const read = () => {
-      const r = readRecord(phoneDir, id);
+    const read = async () => {
+      const r = await readRecord(phoneDir, id);
       if (r === UNREADABLE) throw new PhoneToolError(`calls: call ${id} exists but its record is unreadable`);
       return r;
     };
-    let rec = read();
+    let rec = await read();
     while (rec && visible(rec) && rec.status !== 'ended' && Date.now() < deadline) {
-      await sleep(1000);
-      rec = read() ?? rec;
+      await sleep(1000, undefined, { signal });
+      rec = (await read()) ?? rec;
     }
     if (!rec || !visible(rec)) throw new PhoneToolError(`Server ${server} has no call ${id}`);
     return callView(rec);
@@ -225,7 +231,9 @@ export async function readCalls(
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { calls: [] };
     throw new PhoneToolError(`calls: the call records are unreadable (${(err as NodeJS.ErrnoException).code})`);
   }
-  const read = names.map((n) => readRecord(phoneDir, n.slice(0, -5)));
+  // One at a time: a long history is read between the bot's other work, not in one piece.
+  const read: Array<Awaited<ReturnType<typeof readRecord>>> = [];
+  for (const n of names) read.push(await readRecord(phoneDir, n.slice(0, -5)));
   // An unreadable record's owner cannot be known: it is counted, never listed or hidden as if absent.
   const unreadable = read.filter((r) => r === UNREADABLE).length;
   const calls = read

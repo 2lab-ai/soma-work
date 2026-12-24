@@ -1,14 +1,14 @@
 /**
- * Dangerous Command Filter — parent-process surface.
+ * Dangerous Command Filter — the host's surface.
  *
  * The full rule catalog (`DANGEROUS_RULES`) and the matcher helpers
  * (`overridableMatchedRuleIds`, `overridableRulesByIds`,
  * `isCrossUserAccess`, `isSshCommand`) live in
- * `somalib/permission/dangerous-rules.ts` so the permission MCP child can
+ * `somalib/permission/dangerous-rules.ts` so the permission MCP server can
  * import them without duplicating the catalog. This file re-exports them; its
  * production importer is `src/agent-runtime/policy/tool-policy.ts`.
  *
- * Parent-only logic that stays here:
+ * Host-only logic that stays here:
  *   - `bypassBashPermissionDecision` — the dangerous-rule check that
  *     `evaluateToolPolicy` runs on Bash commands in auto mode. Lives outside
  *     somalib because it consults `SessionRegistry`-style `isRuleDisabled`
@@ -38,7 +38,7 @@ export {
  * `matchedRuleIds`: overridable rules that are currently *active* (not session-disabled).
  * Empty when decision is 'allow', non-empty when it is 'ask'. The safety classifier
  * receives them as context; the Slack permission prompt re-derives its own ids in
- * the permission MCP child.
+ * the permission MCP server.
  */
 export interface BypassBashPermissionResult {
   readonly decision: 'allow' | 'ask';

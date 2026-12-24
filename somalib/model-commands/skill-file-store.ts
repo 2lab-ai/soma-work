@@ -1,7 +1,7 @@
 /**
  * Standalone SkillStore implementation using file I/O.
  * No dependency on app-level modules (Logger, env-paths, etc.).
- * Used by MCP servers that run as separate processes.
+ * Used by the model-command MCP server, which is told its data directory.
  * Mirrors memory-file-store.ts pattern.
  */
 import { randomUUID } from 'node:crypto';

@@ -10,25 +10,24 @@ current file set on every run.
 | Status | Meaning |
 |---|---|
 | `T2:<Module>` | Semantically modeled. `verification/lean/SomaVerify/<Module>/` proves properties of a Lean model of the file, and conformance vectors replayed against its real exports tie the model to the code. |
-| `T1` | Structural only. The file is a node of the ImportGraph theorems: rules/packaging.md rule 4 layering, neither the controller CLI nor any stdio MCP server ever loading env-paths, and coverage of every production file. Nothing about its behavior is proven. |
+| `T1` | Structural only. The file is a node of the ImportGraph theorems: rules/packaging.md rule 4 layering, neither the controller CLI nor any MCP server ever loading env-paths, and coverage of every production file. Nothing about its behavior is proven. |
 
 ## Summary
 
 | Group | Files | T2 | T1 |
 |---|---:|---:|---:|
 | `packages/common/` | 26 | 0 | 26 |
-| `packages/process-shared/` | 41 | 0 | 41 |
-| `packages/slack/` | 117 | 1 | 116 |
-| `src/` | 674 | 5 | 669 |
+| `packages/process-shared/` | 40 | 0 | 40 |
+| `packages/slack/` | 119 | 2 | 117 |
+| `src/` | 700 | 5 | 695 |
 | `somalib/` | 33 | 0 | 33 |
 | `packages/test-utils/` | 5 | 0 | 5 |
-| `packages/llmux/` | 9 | 0 | 9 |
 | `packages/remote-node/` | 25 | 0 | 25 |
 | `packages/soma-agent/` | 37 | 0 | 37 |
 | `packages/mcp-servers/` | 24 | 0 | 24 |
 | `scripts/` | 42 | 0 | 42 |
 | other | 1 | 0 | 1 |
-| **total** | **1034** | **6** | **1028** |
+| **total** | **1052** | **7** | **1045** |
 
 ## Files
 
@@ -60,15 +59,6 @@ current file set on every run.
 | `packages/common/src/soma-paths.ts` | `packages/common/` | T1 |
 | `packages/common/src/util/format-rate-limited-at.ts` | `packages/common/` | T1 |
 | `packages/common/src/utils/dir-size.ts` | `packages/common/` | T1 |
-| `packages/llmux/src/advertised-address.ts` | `packages/llmux/` | T1 |
-| `packages/llmux/src/client.ts` | `packages/llmux/` | T1 |
-| `packages/llmux/src/index.ts` | `packages/llmux/` | T1 |
-| `packages/llmux/src/logger.ts` | `packages/llmux/` | T1 |
-| `packages/llmux/src/loopback.ts` | `packages/llmux/` | T1 |
-| `packages/llmux/src/settings.ts` | `packages/llmux/` | T1 |
-| `packages/llmux/src/stored-json.ts` | `packages/llmux/` | T1 |
-| `packages/llmux/src/tenant-keys.ts` | `packages/llmux/` | T1 |
-| `packages/llmux/src/tiers.ts` | `packages/llmux/` | T1 |
 | `packages/mcp-servers/agent/agent-mcp-server.ts` | `packages/mcp-servers/` | T1 |
 | `packages/mcp-servers/cron/cron-mcp-server.ts` | `packages/mcp-servers/` | T1 |
 | `packages/mcp-servers/dev-tools/dev-tools-mcp-server.ts` | `packages/mcp-servers/` | T1 |
@@ -93,7 +83,6 @@ current file set on every run.
 | `packages/mcp-servers/slack-mcp/types.ts` | `packages/mcp-servers/` | T1 |
 | `packages/mcp-servers/user-action/user-action-mcp-server.ts` | `packages/mcp-servers/` | T1 |
 | `packages/mcp-servers/work-queue/work-queue-mcp-server.ts` | `packages/mcp-servers/` | T1 |
-| `packages/process-shared/src/admin-utils.ts` | `packages/process-shared/` | T1 |
 | `packages/process-shared/src/artifacts/artifact-version.ts` | `packages/process-shared/` | T1 |
 | `packages/process-shared/src/artifacts/upload-version.ts` | `packages/process-shared/` | T1 |
 | `packages/process-shared/src/cron/cron-condition.ts` | `packages/process-shared/` | T1 |
@@ -104,13 +93,13 @@ current file set on every run.
 | `packages/process-shared/src/env-github/env-github-config.ts` | `packages/process-shared/` | T1 |
 | `packages/process-shared/src/env-github/env-github.ts` | `packages/process-shared/` | T1 |
 | `packages/process-shared/src/env-github/env-pr-action.ts` | `packages/process-shared/` | T1 |
-| `packages/process-shared/src/env-paths.ts` | `packages/process-shared/` | T1 |
 | `packages/process-shared/src/index.ts` | `packages/process-shared/` | T1 |
-| `packages/process-shared/src/logger.ts` | `packages/process-shared/` | T1 |
 | `packages/process-shared/src/mcp-tool-grant-store.ts` | `packages/process-shared/` | T1 |
 | `packages/process-shared/src/mcp-tool-permission-config.ts` | `packages/process-shared/` | T1 |
 | `packages/process-shared/src/mcp/base-mcp-server.ts` | `packages/process-shared/` | T1 |
 | `packages/process-shared/src/mcp/config-cache.ts` | `packages/process-shared/` | T1 |
+| `packages/process-shared/src/mcp/run-child.ts` | `packages/process-shared/` | T1 |
+| `packages/process-shared/src/mcp/server-logger.ts` | `packages/process-shared/` | T1 |
 | `packages/process-shared/src/mcp/types.ts` | `packages/process-shared/` | T1 |
 | `packages/process-shared/src/model-commands/catalog.ts` | `packages/process-shared/` | T1 |
 | `packages/process-shared/src/model-commands/hierarchical-memory-store.ts` | `packages/process-shared/` | T1 |
@@ -169,6 +158,9 @@ current file set on every run.
 | `packages/slack/src/agent-tree.ts` | `packages/slack/` | T1 |
 | `packages/slack/src/assistant-container.ts` | `packages/slack/` | T1 |
 | `packages/slack/src/assistant-status-manager.ts` | `packages/slack/` | T1 |
+| `packages/slack/src/cct/action-value.ts` | `packages/slack/` | T2:CctActionValue |
+| `packages/slack/src/cct/render-in-place.ts` | `packages/slack/` | T1 |
+| `packages/slack/src/cct/views.ts` | `packages/slack/` | T1 |
 | `packages/slack/src/channel-description-cache.ts` | `packages/slack/` | T1 |
 | `packages/slack/src/channel-registry.ts` | `packages/slack/` | T1 |
 | `packages/slack/src/choice-message-builder.ts` | `packages/slack/` | T1 |
@@ -230,7 +222,6 @@ current file set on every run.
 | `packages/slack/src/release-notes-poster.ts` | `packages/slack/` | T1 |
 | `packages/slack/src/release-notes.ts` | `packages/slack/` | T1 |
 | `packages/slack/src/release-notifier.ts` | `packages/slack/` | T1 |
-| `packages/slack/src/render-in-place.ts` | `packages/slack/` | T1 |
 | `packages/slack/src/replay-admission.ts` | `packages/slack/` | T1 |
 | `packages/slack/src/request-coordinator.ts` | `packages/slack/` | T1 |
 | `packages/slack/src/safeguard.ts` | `packages/slack/` | T1 |
@@ -446,14 +437,20 @@ current file set on every run.
 | `src/agent-session/turn-runner.ts` | `src/` | T1 |
 | `src/agent-session/v1-query-adapter.ts` | `src/` | T1 |
 | `src/audio-input.ts` | `src/` | T1 |
+| `src/auth/auth-key.ts` | `src/` | T1 |
 | `src/auth/auth-runtime.ts` | `src/` | T1 |
 | `src/auth/llmux-client.ts` | `src/` | T1 |
 | `src/auth/llmux-key-helper.ts` | `src/` | T1 |
 | `src/auth/llmux-key-info.ts` | `src/` | T1 |
-| `src/auth/llmux-reachable.ts` | `src/` | T1 |
 | `src/auth/llmux-tenant-keys.ts` | `src/` | T1 |
+| `src/auth/llmux-tiers.ts` | `src/` | T1 |
 | `src/auth/query-env-builder.ts` | `src/` | T1 |
 | `src/auth/user-tenant-key.ts` | `src/` | T1 |
+| `src/cct-store/index.ts` | `src/` | T1 |
+| `src/cct-store/migrate-v2.ts` | `src/` | T1 |
+| `src/cct-store/migrate.ts` | `src/` | T1 |
+| `src/cct-store/store.ts` | `src/` | T1 |
+| `src/cct-store/types.ts` | `src/` | T1 |
 | `src/channel-description-cache.ts` | `src/` | T1 |
 | `src/channel-registry.ts` | `src/` | T1 |
 | `src/claude-handler.ts` | `src/` | T1 |
@@ -582,6 +579,8 @@ current file set on every run.
 | `src/conversation/work-queue-client.ts` | `src/` | T1 |
 | `src/conversation/work-queue-view.ts` | `src/` | T1 |
 | `src/conversation/workers-routes.ts` | `src/` | T1 |
+| `src/credential-alert.ts` | `src/` | T1 |
+| `src/credentials-manager.ts` | `src/` | T1 |
 | `src/cron-condition-vars.ts` | `src/` | T1 |
 | `src/cron-precheck.ts` | `src/` | T1 |
 | `src/cron-run-request-store.ts` | `src/` | T1 |
@@ -629,11 +628,10 @@ current file set on every run.
 | `src/incident/sdk-options.ts` | `src/` | T1 |
 | `src/index.ts` | `src/` | T1 |
 | `src/instruction-approval.ts` | `src/` | T1 |
-| `src/internal-mcp-server-resolver.ts` | `src/` | T1 |
+| `src/internal-mcp-servers.ts` | `src/` | T1 |
 | `src/issue-tree/relations.ts` | `src/` | T1 |
 | `src/last-command-channel-store.ts` | `src/` | T1 |
 | `src/link-metadata-fetcher.ts` | `src/` | T1 |
-| `src/llmux-boot.ts` | `src/` | T1 |
 | `src/local/skills/github-pr/scripts/extract-pr-data.ts` | `src/` | T1 |
 | `src/logger.ts` | `src/` | T1 |
 | `src/mailbox/config.ts` | `src/` | T1 |
@@ -681,6 +679,15 @@ current file set on every run.
 | `src/notification-channels/slack-dm-channel.ts` | `src/` | T1 |
 | `src/notification-channels/telegram-channel.ts` | `src/` | T1 |
 | `src/notification-channels/webhook-channel.ts` | `src/` | T1 |
+| `src/oauth/auto-rotate-notifier.ts` | `src/` | T1 |
+| `src/oauth/auto-rotate.ts` | `src/` | T1 |
+| `src/oauth/index.ts` | `src/` | T1 |
+| `src/oauth/oauth-refresh-scheduler.ts` | `src/` | T1 |
+| `src/oauth/profile.ts` | `src/` | T1 |
+| `src/oauth/refresher.ts` | `src/` | T1 |
+| `src/oauth/scope-check.ts` | `src/` | T1 |
+| `src/oauth/usage-scheduler.ts` | `src/` | T1 |
+| `src/oauth/usage.ts` | `src/` | T1 |
 | `src/path-utils.ts` | `src/` | T1 |
 | `src/permission-prompt-response.ts` | `src/` | T1 |
 | `src/phone/audio.ts` | `src/` | T1 |
@@ -857,6 +864,12 @@ current file set on every run.
 | `src/slack/autoskill-fire.ts` | `src/` | T1 |
 | `src/slack/boot-recovery.ts` | `src/` | T1 |
 | `src/slack/bot-delete-decision.ts` | `src/` | T1 |
+| `src/slack/cct/action-value.ts` | `src/` | T1 |
+| `src/slack/cct/actions.ts` | `src/` | T1 |
+| `src/slack/cct/auth-origin.ts` | `src/` | T1 |
+| `src/slack/cct/builder.ts` | `src/` | T1 |
+| `src/slack/cct/render-in-place.ts` | `src/` | T1 |
+| `src/slack/cct/views.ts` | `src/` | T1 |
 | `src/slack/choice-message-builder.ts` | `src/` | T1 |
 | `src/slack/command-parser.ts` | `src/` | T1 |
 | `src/slack/commands/admin-handler.ts` | `src/` | T1 |
@@ -867,6 +880,7 @@ current file set on every run.
 | `src/slack/commands/autocompact-handler.ts` | `src/` | T1 |
 | `src/slack/commands/autoskill-handler.ts` | `src/` | T1 |
 | `src/slack/commands/bypass-handler.ts` | `src/` | T1 |
+| `src/slack/commands/cct-handler.ts` | `src/` | T1 |
 | `src/slack/commands/close-handler.ts` | `src/` | T1 |
 | `src/slack/commands/command-router.ts` | `src/` | T1 |
 | `src/slack/commands/compact-handler.ts` | `src/` | T1 |
@@ -899,6 +913,7 @@ current file set on every run.
 | `src/slack/commands/rate-handler.ts` | `src/` | T1 |
 | `src/slack/commands/renew-handler.ts` | `src/` | T1 |
 | `src/slack/commands/report-handler.ts` | `src/` | T1 |
+| `src/slack/commands/restore-handler.ts` | `src/` | T1 |
 | `src/slack/commands/rollback-handler.ts` | `src/` | T1 |
 | `src/slack/commands/sandbox-handler.ts` | `src/` | T1 |
 | `src/slack/commands/session-command-handler.ts` | `src/` | T1 |
@@ -997,6 +1012,7 @@ current file set on every run.
 | `src/slack/z/respond.ts` | `src/` | T1 |
 | `src/slack/z/topics/auth-topic.ts` | `src/` | T1 |
 | `src/slack/z/topics/bypass-topic.ts` | `src/` | T1 |
+| `src/slack/z/topics/cct-topic.ts` | `src/` | T1 |
 | `src/slack/z/topics/cwd-topic.ts` | `src/` | T1 |
 | `src/slack/z/topics/email-topic.ts` | `src/` | T1 |
 | `src/slack/z/topics/epictasks-topic.ts` | `src/` | T1 |
@@ -1041,6 +1057,7 @@ current file set on every run.
 | `src/token-burn/burn-model.ts` | `src/` | T1 |
 | `src/token-burn/monitor.ts` | `src/` | T1 |
 | `src/token-burn/top-sessions.ts` | `src/` | T1 |
+| `src/token-manager.ts` | `src/` | T1 |
 | `src/turn-notifier.ts` | `src/` | T1 |
 | `src/types.ts` | `src/` | T1 |
 | `src/user-memory-store.ts` | `src/` | T1 |

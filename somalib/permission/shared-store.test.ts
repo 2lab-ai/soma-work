@@ -31,6 +31,33 @@ describe('sharedStore permission response waits', () => {
       vi.useRealTimers();
     }
   });
+
+  // An MCP access request (mcp-tool-permission) outlives the turn that made it: an admin may still answer it, and the
+  // answering side writes the grant. The turn's end only stops the wait, as the end of the server's process did.
+  it('with keepPending an aborted wait stops its timer and leaves the request to be answered', async () => {
+    vi.useFakeTimers();
+    const approvalId = `abort_keep_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+    const controller = new AbortController();
+    try {
+      await sharedStore.storePendingApproval(approvalId, {
+        tool_name: 'request_permission',
+        input: { server: 'server-tools' },
+        created_at: Date.now(),
+        expires_at: Date.now() + 5 * 60 * 1000,
+      });
+      const wait = sharedStore.waitForPermissionResponse(approvalId, 5 * 60 * 1000, controller.signal, {
+        keepPending: true,
+      });
+      await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1));
+      controller.abort(new Error('the turn ended'));
+      await expect(wait).rejects.toThrow('the turn ended');
+      expect(await sharedStore.getPendingApproval(approvalId)).not.toBeNull();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      await sharedStore.cleanup(approvalId);
+      vi.useRealTimers();
+    }
+  });
 });
 
 // SSOT 2026-10-24 T2.3 — a permission prompt is answered at most once, by

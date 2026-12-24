@@ -1,5 +1,5 @@
 /**
- * The ledger database (.prd/37 §2.3): one SQLite file shared by every MCP process and the host. Every change is one
+ * The ledger database (.prd/37 §2.3): one SQLite file shared by every work-queue MCP server and the host. Every change is one
  * `BEGIN IMMEDIATE` transaction — SQLite's own file locks (released by the OS when a process dies) serialize writers,
  * so there is no lock file, no stale-lock takeover and no backup file to get wrong.
  */

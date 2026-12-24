@@ -1,7 +1,7 @@
 /**
  * The host side of the work queue (.prd/36, .prd/37 §4).
  *
- * The MCP processes line threads up in the ledger file and hand the lane on when an entry ends (`somalib/work-queue`).
+ * The MCP servers line threads up in the ledger file and hand the lane on when an entry ends (`somalib/work-queue`).
  * What only the host can do lives here:
  *
  * - **Wake** — an entry that was promoted to `running` and whose thread has not been told (`notifiedAt` unset) gets

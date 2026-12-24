@@ -90,17 +90,14 @@ theorem repo_covered : Covers Generated.graph Generated.productionFileCount := b
   unfold Covers
   decide +kernel
 
-/-- No stdio MCP server loads env-paths: `mcpServerEntries` are these eleven server entry files,
-and no chain of runtime loads from any of them reaches `src/env-paths.ts` or
-`packages/common/src/env-paths.ts`, whose load-time banner would be written to the server's
-stdout, its JSON-RPC channel. A new server fails the first conjunct until it is added to this
-list, so the list is the reviewed set. The mcp-tool-permission server does load
-`packages/process-shared/src/env-paths.ts`, which prints nothing: turning that file into a
-re-export of `@soma/common/env-paths`, as rules/packaging.md:38 plans, fails this theorem. -/
+/-- No MCP server loads env-paths: `mcpServerEntries` are these ten server entry files, and no
+chain of runtime loads from any of them reaches `src/env-paths.ts` or
+`packages/common/src/env-paths.ts`. A server that did could take a file location from the bot's
+process instead of from the turn that made it. A new server fails the first conjunct until it is
+added to this list, so the list is the reviewed set. -/
 theorem mcp_servers_never_load_env_paths :
     Generated.mcpServerEntries.map (Generated.paths[·]?) =
-        [some "packages/mcp-servers/agent/agent-mcp-server.ts",
-          some "packages/mcp-servers/cron/cron-mcp-server.ts",
+        [some "packages/mcp-servers/cron/cron-mcp-server.ts",
           some "packages/mcp-servers/dev-tools/dev-tools-mcp-server.ts",
           some "packages/mcp-servers/mcp-tool-permission/mcp-tool-permission-mcp-server.ts",
           some "packages/mcp-servers/model-command/model-command-mcp-server.ts",

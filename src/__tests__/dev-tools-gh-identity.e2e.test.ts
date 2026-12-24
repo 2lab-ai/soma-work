@@ -1,17 +1,16 @@
 /**
  * dev-tools `gh` runs as the bot even when the operator's `config.json#claude.env` names another GitHub identity.
  *
- * The whole path, with the real parts: the daemon's own GITHUB_TOKEN (the bot's) → `McpConfigBuilder` emits the
- * dev-tools server config → the agent environment `buildQueryEnv` builds, where layer 2 (claude.env) overrides
- * GITHUB_TOKEN with a personal token → the real dev-tools server process, started with that environment plus its
- * config env (the CLI spreads a server's own `env` last) → `resolveGhIdentity` → a fake gh reporting the token gh would
- * use. It must be the bot's and never the personal one.
+ * The whole path, with the real parts: the daemon's own GITHUB_TOKEN (the bot's) → `McpConfigBuilder` makes the
+ * dev-tools server over the agent's environment (`agentChildEnv`), where claude.env names a personal token → the server,
+ * called over MCP → `resolveGhIdentity` → a fake gh reporting the token gh would use. It must be the bot's and never the
+ * personal one.
  */
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { ROOT } = vi.hoisted(() => {
@@ -32,6 +31,7 @@ vi.mock('../env-paths', async (importOriginal) => {
 
 import { buildQueryEnv, setQueryEnvAdditional } from '../auth/query-env-builder';
 import { clearAgentGhConfigDir } from '../github/agent-gh-config';
+import { type InternalMcpServerConfig, internalServerSettings } from '../internal-mcp-servers';
 import { McpConfigBuilder } from '../mcp-config-builder';
 import type { McpManager } from '../mcp-manager';
 
@@ -86,15 +86,13 @@ function personalGhDir(): string {
 }
 
 const saved = { GITHUB_TOKEN: process.env.GITHUB_TOKEN, GH_TOKEN: process.env.GH_TOKEN };
-const transports: StdioClientTransport[] = [];
 
 beforeEach(() => {
   clearAgentGhConfigDir();
   delete process.env.GH_TOKEN;
   setQueryEnvAdditional({});
 });
-afterEach(async () => {
-  await Promise.allSettled(transports.splice(0).map((transport) => transport.close()));
+afterEach(() => {
   for (const [key, value] of Object.entries(saved)) {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
@@ -116,35 +114,25 @@ describe('dev-tools gh identity, builder to gh', () => {
       // Names the server reads, or once read: an operator value must not win over the builder's.
       SOMA_DEV_TOOLS_GH_CONFIG_DIR: personal,
       SOMA_DEV_TOOLS_IDENTITY: 'agent-github-token',
+      SOMA_GH_BIN: fakeGh(),
     });
     const agentEnv = buildQueryEnv().env;
     // The reviewer's reproduction: claude.env (layer 2) overrides the bot's token in the agent environment.
     expect(agentEnv.GITHUB_TOKEN).toBe(PERSONAL_FIXTURE);
 
     const config = await new McpConfigBuilder(createMockMcpManager()).buildConfig(slack);
-    const server = config.mcpServers?.['dev-tools'] as { args: string[]; env: Record<string, string> };
-    expect(server).toBeDefined();
     for (const [name, entry] of Object.entries(config.mcpServers ?? {})) {
-      const visible = JSON.stringify({
-        env: (entry as { env?: unknown }).env ?? {},
-        args: (entry as { args?: unknown }).args ?? [],
-      });
+      const visible = JSON.stringify(internalServerSettings(entry) ?? {});
       expect(visible, name).not.toContain(BOT_FIXTURE);
       expect(visible, name).not.toContain(PERSONAL_FIXTURE);
     }
 
-    // The CLI starts a stdio server with its inherited env and the server's own `env` spread last.
-    const entry = server.args[server.args.length - 1];
-    const transport = new StdioClientTransport({
-      command: process.execPath,
-      args: ['--import', 'tsx', entry],
-      cwd: path.resolve(__dirname, '..', '..'),
-      env: { ...agentEnv, ...server.env, SOMA_GH_BIN: fakeGh() },
-      stderr: 'pipe',
-    });
-    transports.push(transport);
+    const { instance } = config.mcpServers?.['dev-tools'] as InternalMcpServerConfig;
+    // It does hold the operator's personal token, among what a child of an agent's tool gets.
+    expect(instance.env.GITHUB_TOKEN).toBe(PERSONAL_FIXTURE);
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
     const client = new Client({ name: 'dev-tools-identity-e2e', version: '1.0.0' });
-    await client.connect(transport, { timeout: 15_000 });
+    await Promise.all([instance.connect(serverSide), client.connect(clientSide)]);
     const result = (await client.callTool({ name: 'gh', arguments: { args: VIEW } }, undefined, {
       timeout: 15_000,
     })) as { content: Array<{ type: string; text?: string }>; isError?: boolean };
@@ -161,5 +149,6 @@ describe('dev-tools gh identity, builder to gh', () => {
     expect(seen.envKeys).not.toContain('GITHUB_TOKEN');
     expect(seen.envKeys).not.toContain('GH_TOKEN');
     expect(text).not.toContain(PERSONAL_FIXTURE);
+    await client.close();
   }, 30_000);
 });

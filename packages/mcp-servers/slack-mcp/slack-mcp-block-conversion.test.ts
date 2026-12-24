@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest';
  * to produce native table/header/rich_text blocks, with proper sanitization,
  * message splitting (1 table per message, 45-block cap), and fallback handling.
  *
- * Since SlackMcpServer is not exported, we:
+ * The conversion is a private method of SlackMcpServer, so we:
  * 1. Verify source-code structure (grep-based)
  * 2. Test the library integration directly
  * 3. Re-implement convertMarkdownToBlocks logic for behavioral testing

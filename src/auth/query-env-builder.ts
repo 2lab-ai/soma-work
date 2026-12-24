@@ -101,8 +101,9 @@ export function getQueryEnvAdditional(): Record<string, string> {
  * Nothing else. The bot's environment also holds its `.env` — the Slack app's tokens and signing secret, the GitHub
  * App's private key, the dashboard's signing key — and an agent's shell, its hooks and its
  * stdio MCP servers all inherit `options.env` whole: a copy of `process.env` handed every one of them to the model.
- * The servers soma-work starts get what they need in their own `env` (`mcp-config-builder.ts`). A variable an agent's
- * tools need and this list lacks belongs in `config.json#claude.env` (layer 2), where the operator names it.
+ * soma-work's own servers run in the bot, where the same rule holds for the children they start ({@link agentChildEnv});
+ * what a server itself needs is given to it (`mcp-config-builder.ts`). A variable an agent's tools need and this list
+ * lacks belongs in `config.json#claude.env` (layer 2), where the operator names it.
  */
 const INHERITED_ENV_NAMES: ReadonlySet<string> = new Set([
   // The OS session.
@@ -190,6 +191,15 @@ export function inheritedAgentEnv(source: NodeJS.ProcessEnv): Record<string, str
     }
   }
   return env;
+}
+
+/**
+ * The environment of a child process an in-process MCP server starts (ssh, gh, `bash -n` …): what such a server used to
+ * inherit from the agent when it was a process of its own — the allow-listed part of the bot's environment and the
+ * operator's `claude.env` — without the model's credentials, which no server needs. Never `process.env` itself.
+ */
+export function agentChildEnv(): Record<string, string> {
+  return { ...inheritedAgentEnv(process.env), ..._additionalEnv };
 }
 
 /** Provider credentials and selectors recognized by the pinned SDK; llmux owns routing instead. */

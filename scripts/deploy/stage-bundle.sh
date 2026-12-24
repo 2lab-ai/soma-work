@@ -119,7 +119,6 @@ mkdir -p "$STAGE_DIR"
 copy_file package.json
 copy_file package-lock.json
 copy_file scripts/service.sh
-copy_file scripts/smoke/mcp-bins.js
 copy_file scripts/smoke/resvg-native.js
 copy_file scripts/deploy/sync-bundle.sh
 copy_file scripts/deploy/install-target.sh
@@ -147,7 +146,17 @@ done < <(find packages -mindepth 2 -maxdepth 3 -name package.json -type f -not -
 prune_non_runtime_artifacts
 
 require_staged_file dist/deploy/main-env-bootstrap.js
+# The bot imports its MCP servers at startup (`src/internal-mcp-servers.ts`): one missing and it does not start.
+require_staged_file packages/mcp-servers/cron/dist/cron-mcp-server.js
+require_staged_file packages/mcp-servers/dev-tools/dist/dev-tools-mcp-server.js
+require_staged_file packages/mcp-servers/mcp-tool-permission/dist/mcp-tool-permission-mcp-server.js
+require_staged_file packages/mcp-servers/model-command/dist/model-command-mcp-server.js
 require_staged_file packages/mcp-servers/permission/dist/permission-mcp-server.js
+require_staged_file packages/mcp-servers/phone/dist/phone-mcp-server.js
+require_staged_file packages/mcp-servers/server-tools/dist/server-tools-mcp-server.js
+require_staged_file packages/mcp-servers/slack-mcp/dist/slack-mcp-server.js
+require_staged_file packages/mcp-servers/user-action/dist/user-action-mcp-server.js
+require_staged_file packages/mcp-servers/work-queue/dist/work-queue-mcp-server.js
 
 # The stable runtime layout, listed explicitly rather than globbed so a rename
 # surfaces here as a failing stage instead of as a bundle that quietly ships one

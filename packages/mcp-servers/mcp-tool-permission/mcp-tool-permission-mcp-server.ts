@@ -1,5 +1,3 @@
-#!/usr/bin/env node
-
 /**
  * MCP Tool Permission Server — Request, check, and revoke MCP tool access grants.
  *
@@ -12,8 +10,12 @@
  */
 
 import { WebClient } from '@slack/web-api';
-import { getAdminUsers, isAdminUser } from '@soma/process-shared/admin-utils.js';
-import type { ToolDefinition, ToolResult } from '@soma/process-shared/mcp/base-mcp-server.js';
+import type {
+  McpServerEnv,
+  ToolCallContext,
+  ToolDefinition,
+  ToolResult,
+} from '@soma/process-shared/mcp/base-mcp-server.js';
 import { BaseMcpServer } from '@soma/process-shared/mcp/base-mcp-server.js';
 import {
   MAX_GRANT_DURATION_MS,
@@ -39,19 +41,27 @@ interface SlackContext {
   user: string;
 }
 
-class McpToolPermissionMCPServer extends BaseMcpServer {
+export class McpToolPermissionMcpServer extends BaseMcpServer {
   private slack: WebClient;
   private slackContext: SlackContext;
   private grantStore: McpToolGrantStore;
   private permConfig: McpToolPermissionConfig;
+  /** Who may grant, as the bot said it for this turn (`ADMIN_USERS`, comma-separated Slack user IDs). */
+  private readonly admins: ReadonlySet<string>;
 
-  constructor() {
-    super('mcp-tool-permission');
-    this.slack = new WebClient(process.env.SLACK_BOT_TOKEN);
-    this.slackContext = JSON.parse(process.env.SLACK_CONTEXT || '{}');
-    this.grantStore = new McpToolGrantStore();
-    const configFile = process.env.SOMA_CONFIG_FILE || '';
-    this.permConfig = loadMcpToolPermissions(configFile);
+  constructor(env: McpServerEnv) {
+    super('mcp-tool-permission', env);
+    if (!this.env.SOMA_DATA_DIR) throw new Error('SOMA_DATA_DIR is required: the grants file lies there');
+    this.slack = new WebClient(this.env.SLACK_BOT_TOKEN);
+    this.slackContext = JSON.parse(this.env.SLACK_CONTEXT || '{}');
+    this.admins = new Set(
+      (this.env.ADMIN_USERS || '')
+        .split(',')
+        .map((id) => id.trim())
+        .filter((id) => id.length > 0),
+    );
+    this.grantStore = new McpToolGrantStore(this.env.SOMA_DATA_DIR);
+    this.permConfig = loadMcpToolPermissions(this.env.SOMA_CONFIG_FILE || '');
   }
 
   defineTools(): ToolDefinition[] {
@@ -122,10 +132,10 @@ class McpToolPermissionMCPServer extends BaseMcpServer {
     ];
   }
 
-  async handleTool(name: string, args: Record<string, unknown>): Promise<ToolResult> {
+  async handleTool(name: string, args: Record<string, unknown>, { signal }: ToolCallContext): Promise<ToolResult> {
     switch (name) {
       case 'request_permission':
-        return await this.handleRequestPermission(args);
+        return await this.handleRequestPermission(args, signal);
       case 'check_permission':
         return await this.handleCheckPermission(args);
       case 'revoke_permission':
@@ -135,14 +145,14 @@ class McpToolPermissionMCPServer extends BaseMcpServer {
     }
   }
 
-  private async handleRequestPermission(args: Record<string, unknown>): Promise<ToolResult> {
+  private async handleRequestPermission(args: Record<string, unknown>, signal: AbortSignal): Promise<ToolResult> {
     const server = args.server as string;
     const level = args.level as PermissionLevel;
     const duration = args.duration as string;
     const userId = this.slackContext.user;
 
     // Validate: admin doesn't need to request
-    if (isAdminUser(userId)) {
+    if (this.admins.has(userId)) {
       return this.textResult(
         JSON.stringify({
           status: 'unnecessary',
@@ -176,7 +186,6 @@ class McpToolPermissionMCPServer extends BaseMcpServer {
     const requestId = `grant_req_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
 
     // Send approval request to admins
-    const adminUsers = getAdminUsers();
     const approvalText =
       `🔐 *MCP Tool Permission Request*\n` +
       `• *User*: <@${userId}>\n` +
@@ -218,7 +227,7 @@ class McpToolPermissionMCPServer extends BaseMcpServer {
     const pending: PendingApproval = {
       kind: MCP_GRANT_KIND,
       // Which instance asked: co-hosted instances share this store (os.tmpdir()).
-      ...(process.env.SOMA_DATA_DIR ? { owner: process.env.SOMA_DATA_DIR } : {}),
+      ...(this.env.SOMA_DATA_DIR ? { owner: this.env.SOMA_DATA_DIR } : {}),
       tool_name: 'request_permission',
       input: { server, level, duration, estimatedExpiry },
       channel: this.slackContext.channel,
@@ -232,7 +241,7 @@ class McpToolPermissionMCPServer extends BaseMcpServer {
     // DM each admin — track delivery count to fail fast if none reached
     let deliveredCount = 0;
     const prompts: Array<{ channel: string; ts: string }> = [];
-    for (const adminId of adminUsers) {
+    for (const adminId of this.admins) {
       try {
         const posted = await this.slack.chat.postMessage({
           channel: adminId,
@@ -279,8 +288,11 @@ class McpToolPermissionMCPServer extends BaseMcpServer {
       }
     }
 
-    // Wait for admin response
-    const response = await sharedStore.waitForPermissionResponse(requestId, 5 * 60 * 1000);
+    // Wait for admin response. A cancelled call or an ended turn stops the wait, not the request: an admin may still
+    // answer it, and the answering side writes the grant.
+    const response = await sharedStore.waitForPermissionResponse(requestId, 5 * 60 * 1000, signal, {
+      keepPending: true,
+    });
     // Every admin copy ends without buttons, whoever answered (or nobody, on a timeout). Not awaited:
     // the result does not wait on Slack.
     void closePrompts(this.slack, prompts, response, (error) =>
@@ -288,8 +300,8 @@ class McpToolPermissionMCPServer extends BaseMcpServer {
     );
 
     if (response.behavior === 'allow') {
-      // The answering (main) process wrote the grant: it is the only writer, so a revoke that lands
-      // after the answer is never undone by a second write from here.
+      // The answering side (a Slack click, the dashboard) wrote the grant: it is the only writer, so a revoke that
+      // lands after the answer is never undone by a second write from here.
       const grantInfo = response.updatedInput || { expiresAt: estimatedExpiry, grantedBy: 'admin' };
       return this.textResult(
         JSON.stringify({
@@ -314,7 +326,7 @@ class McpToolPermissionMCPServer extends BaseMcpServer {
     const server = args.server as string | undefined;
     const userId = this.slackContext.user;
 
-    // The main process writes grants: read the file as it is now, not the map loaded at start.
+    // Others write grants too: read the file as it is now, not the map loaded at start.
     this.grantStore.reload();
     const allGrants = this.grantStore.getGrants(userId);
     const now = Date.now();
@@ -344,7 +356,7 @@ class McpToolPermissionMCPServer extends BaseMcpServer {
     return this.textResult(
       JSON.stringify({
         userId,
-        isAdmin: isAdminUser(userId),
+        isAdmin: this.admins.has(userId),
         grants: grantsStatus,
         toolPermissions: server ? { [server]: this.permConfig[server] } : this.permConfig,
       }),
@@ -358,7 +370,7 @@ class McpToolPermissionMCPServer extends BaseMcpServer {
     const callerId = this.slackContext.user;
 
     // Only admins can revoke
-    if (!isAdminUser(callerId)) {
+    if (!this.admins.has(callerId)) {
       throw new Error('Only admin users can revoke permissions.');
     }
 
@@ -378,9 +390,3 @@ class McpToolPermissionMCPServer extends BaseMcpServer {
     return { content: [{ type: 'text', text }] };
   }
 }
-
-const serverInstance = new McpToolPermissionMCPServer();
-serverInstance.run().catch((error) => {
-  console.error('Failed to start MCP Tool Permission Server', error);
-  process.exit(1);
-});

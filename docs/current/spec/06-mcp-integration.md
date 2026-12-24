@@ -3,11 +3,11 @@
 ## Version
 - Document Version: 1.0
 - Source File: `src/mcp-manager.ts`, `src/mcp-call-tracker.ts`
-- Last Updated: 2025-12-13
+- Last Updated: 2026-12-24
 
 ## 1. Overview
 
-MCP (Model Context Protocol) 관리자는 외부 MCP 서버를 설정하고 Claude Code SDK에 제공합니다. GitHub, Jira, 파일시스템 등 다양한 외부 도구를 Claude에 연결합니다.
+MCP (Model Context Protocol) 관리자는 운영자가 `config.json#mcpServers`에 적은 외부 MCP 서버를 Claude Code SDK에 제공합니다. 적지 않은 서버는 띄우지 않습니다 — 기본으로 딸려 오는 외부 서버는 없습니다. 파일은 네이티브 도구(`Read`·`Glob`·`Grep`·`Write`·`Edit`)로, GitHub는 내부 서버 `dev-tools`의 `gh`(`mcp__dev-tools__gh`, [dev-tools-gh-trace.md](./dev-tools-gh-trace.md))로 다룹니다.
 
 ## 2. Server Types
 
@@ -34,6 +34,8 @@ export type McpStdioServerConfig = {
   }
 }
 ```
+
+soma-work 자신의 서버는 이 형식이 아니다 — 아래 2.4.
 
 ### 2.2 SSE Server
 
@@ -74,6 +76,36 @@ export type McpHttpServerConfig = {
   }
 }
 ```
+
+### 2.4 내부 서버 (봇 프로세스 안)
+
+soma-work 자신의 서버(`packages/mcp-servers/*`: agent · cron · dev-tools · mcp-tool-permission · model-command · phone ·
+server-tools · slack-mcp · user-action · work-queue)는 **봇 프로세스 안에서** 돈다. 세션마다 서버 수만큼 뜨던 Node 프로세스는
+없다. `permission-prompt` · `plan` · `epic`도 같은 방식이다.
+
+```
+McpConfigBuilder.buildConfig            서버마다 자기 설정(누구의 턴 · 어느 스레드 · 어느 파일)을 모은다
+  → createInternalMcpServer(name, settings)      src/internal-mcp-servers.ts — 턴마다 새 인스턴스
+      new XxxMcpServer({ ...agentChildEnv(), ...settings })
+  → { type: 'sdk', name, instance }              Agent SDK가 instance.connect(transport)를 부른다
+  → CLI는 이름만 안다. 호출은 제어 메시지로 봇에 돌아온다
+```
+
+규칙:
+
+- **설정은 생성자로만.** 서버는 `process.env`를 읽지 않는다 — 봇의 것이고 모든 턴에 같다. 턴이 여럿 동시에 돌면 인스턴스도 여럿이다.
+  턴에 속한 값(`SOMA_REQUESTER` · 관리자 표시 · 채널/스레드 · 업로드 폴더)을 모듈 수준에 두지 않는다.
+- **자식 프로세스의 env는 명시한다.** 서버가 띄우는 ssh · gh · `bash -n`이 받는 env는 에이전트의 줄인 env(`agentChildEnv` = `inheritedAgentEnv` + `claude.env`)와 그 서버의 설정뿐이다. 봇의 Slack 토큰 · GitHub 키 · 대시보드 비밀은 없다. 끝까지 도는 명령은 `runChild`(`@soma/process-shared/mcp/run-child`)로 띄운다 — `env`가 필수 인자다.
+- **이벤트 루프를 막지 않는다.** `spawnSync`·`execFileSync` 금지. 긴 계산(로그 가림, 에셋 해시)은 조각으로 나눈다.
+- **수명 = 호출의 `AbortSignal`.** 호출이 취소되거나 턴의 query가 끝나면(SDK가 transport를 닫는다) 신호가 오고, 그 호출이 띄운 자식 · 기다림이
+  멈춘다. 인스턴스가 따로 쥔 것(작업 큐의 SQLite)은 `onClosed()`에서 놓는다. 감사 기록이 시작된 쓰기(`login`·`cf_api`·`gh_pr`)는 끝까지 가서 결과를 남긴다.
+- **도구 안의 예외는 도구 오류다.** `BaseMcpServer`가 답으로 바꾼다. 봇의 unhandled rejection이 되지 않는다.
+- **로그에 인자 값을 쓰지 않는다.** 실패는 도구 이름과 오류 종류만 WARN으로, 나머지는 `DEBUG`일 때만(`McpServerLogger`).
+- 만들 수 없는 서버(예: 봇 토큰이 없는 slack-mcp)는 경고를 남기고 그 턴에서 빠진다.
+
+새 서버: `packages/mcp-servers/<name>/`에 `BaseMcpServer`를 상속한 클래스를 내보내고(`exports["."]`, `bin` 없음),
+`src/internal-mcp-servers.ts`의 표와 `mcp-config-builder.ts`에 더한다. Lean `mcp_servers_never_load_env_paths`의 목록에도 더한다.
+노드 카드에서의 호출 판정은 [architecture.md](../../misc/reference/architecture.md)의 Node MCP 행.
 
 ## 3. Configuration File
 
@@ -205,52 +237,21 @@ reloadConfiguration(): McpConfiguration | null {
 
 ```typescript
 async getServerConfiguration(): Promise<Record<string, McpServerConfig> | undefined> {
-  const baseDirectory = process.env.BASE_DIRECTORY || '/usercontent';
-  const processedServers: Record<string, McpServerConfig> = {};
-
-  // 1. 파일에서 설정 로드
-  const config = this.loadConfiguration();
-  if (config) {
-    for (const [serverName, serverConfig] of Object.entries(config.mcpServers)) {
-      if (serverName === 'github' && isGitHubAppConfigured()) {
-        // GitHub App 토큰으로 대체
-        const token = await githubAuth.getInstallationToken();
-        processedServers[serverName] = {
-          ...serverConfig,
-          env: { ...serverConfig.env, GITHUB_PERSONAL_ACCESS_TOKEN: token }
-        };
-      } else {
-        processedServers[serverName] = serverConfig;
-      }
-    }
-  }
-
-  // 2. GitHub App 설정 시 기본 서버 추가
-  if (isGitHubAppConfigured()) {
-    const token = await githubAuth.getInstallationToken();
-
-    if (!processedServers.filesystem) {
-      processedServers.filesystem = {
-        command: 'npx',
-        args: ['-y', '@modelcontextprotocol/server-filesystem', baseDirectory]
-      };
-    }
-
-    if (!processedServers.github) {
-      processedServers.github = {
-        command: 'npx',
-        args: ['-y', '@modelcontextprotocol/server-github'],
-        env: { GITHUB_PERSONAL_ACCESS_TOKEN: token }
-      };
-    }
-  } else if (process.env.GITHUB_TOKEN) {
-    // 레거시 토큰 인증
-    // ... 비슷한 로직
-  }
-
-  return Object.keys(processedServers).length > 0 ? processedServers : undefined;
+  const rawServers = this.configLoader.getRawServers();
+  const authedServers = await this.serverFactory.injectGitHubAuth(rawServers);
+  return Object.keys(authedServers).length > 0 ? authedServers : undefined;
 }
 ```
+
+- 설정한 서버만 돌려준다. 하나도 없으면 `undefined`.
+- 이름이 `github`인 stdio 서버에는 GitHub App이 설정돼 있을 때 그 턴의 설치 토큰을 `GITHUB_PERSONAL_ACCESS_TOKEN`으로 넣는다
+  (`src/mcp/server-factory.ts` `injectGitHubAuth`). 운영자의 설정 객체는 바꾸지 않는다. 토큰을 못 받으면 설정한 그대로 둔다.
+- 이름이 `filesystem`인 서버는 사용자가 있는 턴에서 `/tmp`로 시작하는 루트가 모두 그 사용자의 디렉터리로 바뀐다
+  (`src/mcp-config-builder.ts` `buildConfig`).
+
+기본 서버를 없앤 까닭: 예전에는 설정이 없어도 `@modelcontextprotocol/server-filesystem`과 `server-github`를 `npx -y`로 띄웠다.
+세션마다 Node 프로세스 넷(npm 래퍼 둘, 서버 둘)이 뜨고 CLI가 시작할 때마다 npx가 패키지를 다시 찾았는데, 하는 일은 네이티브 파일
+도구와 dev-tools `gh`가 이미 한다. 그 서버들이 필요한 운영자는 [§9.2](#92-github)·[§9.3](#93-filesystem)대로 설정에 적는다.
 
 ## 6. Default Allowed Tools
 
@@ -267,26 +268,11 @@ MCP 도구 이름 패턴: `mcp__<serverName>__<toolName>`
 
 ```typescript
 getDefaultAllowedTools(): string[] {
-  const serverNames = new Set<string>();
-
-  // 설정 파일의 서버
-  const config = this.loadConfiguration();
-  if (config) {
-    Object.keys(config.mcpServers).forEach(name => serverNames.add(name));
-  }
-
-  // 프로그래밍 방식 추가 서버
-  if (isGitHubAppConfigured() || process.env.GITHUB_TOKEN) {
-    serverNames.add('filesystem');
-    serverNames.add('github');
-  } else {
-    serverNames.add('filesystem');
-  }
-
-  // 서버명 prefix로 모든 도구 허용
-  return Array.from(serverNames).map(serverName => `mcp__${serverName}`);
+  return this.serverFactory.getDefaultAllowedTools(this.configLoader.getConfiguredServerNames());
 }
 ```
+
+설정한 서버마다 `mcp__<serverName>` 하나 — `getServerConfiguration()`이 돌려주는 서버와 같다. 설정이 없으면 빈 배열이다.
 
 ## 7. MCP Info Display
 
@@ -450,6 +436,8 @@ private saveStats(): void {
 
 ### 9.2 GitHub
 
+기본으로는 없다. 세션은 GitHub를 `mcp__dev-tools__gh`로 읽고 쓴다(PR 생성 포함). 이 서버를 따로 설정하면 예전처럼 동작한다 — GitHub App 토큰 주입, PR-이슈 전제, 계획 모드의 읽기 도구 목록이 그대로 적용된다.
+
 ```json
 {
   "github": {
@@ -469,6 +457,8 @@ private saveStats(): void {
 - `mcp__github__get_file_contents`
 
 ### 9.3 Filesystem
+
+기본으로는 없다. 파일은 네이티브 도구로 다룬다. 설정하면 `/tmp` 아래 루트는 사용자의 디렉터리로 바뀐다.
 
 ```json
 {

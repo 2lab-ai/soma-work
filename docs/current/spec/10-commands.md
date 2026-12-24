@@ -152,17 +152,15 @@ mcp
 • **jira** (http)
   URL: `https://mcp.atlassian.com/v2/mcp`
 
-• **github** (stdio) (GitHub App)
-  Command: `npx`
-  Args: `-y @modelcontextprotocol/server-github`
-
-• **filesystem** (stdio)
-  Command: `npx`
-  Args: `-y @modelcontextprotocol/server-filesystem /usercontent`
+• **codex** (stdio)
+  Command: `codex`
+  Args: `mcp-server`
 
 Available tools follow the pattern: `mcp__serverName__toolName`
 All MCP tools are allowed by default.
 ```
+
+`config.json#mcpServers`에 적은 서버만 나온다. 하나도 없으면 `No MCP servers configured.`
 
 ### 4.2 Reload MCP Configuration
 

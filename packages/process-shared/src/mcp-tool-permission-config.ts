@@ -14,9 +14,9 @@
  */
 
 import * as fs from 'fs';
-import { Logger } from './logger';
+import { McpServerLogger } from './mcp/server-logger';
 
-const logger = new Logger('McpToolPermissionConfig');
+const logger = new McpServerLogger('McpToolPermissionConfig');
 
 export type PermissionLevel = 'read' | 'write';
 

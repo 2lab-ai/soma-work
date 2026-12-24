@@ -331,7 +331,7 @@ let watchBusy = false;
 
 /**
  * Re-read every kind each `intervalMs` and notify when anything changed. The
- * stores are written from other paths (a Slack click, an MCP child process),
+ * stores are written from other paths (a Slack click, a turn's MCP server),
  * so the watch is what makes a request appear on, or leave, the dashboard.
  */
 export function startAdminApprovalWatch(intervalMs = 1000): void {

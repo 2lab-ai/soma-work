@@ -9,30 +9,13 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { blake3 } from '@noble/hashes/blake3';
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-
-vi.mock('@modelcontextprotocol/sdk/server/index.js', () => ({
-  Server: class {
-    setRequestHandler() {}
-    connect() {}
-  },
-}));
-vi.mock('@modelcontextprotocol/sdk/server/stdio.js', () => ({ StdioServerTransport: class {} }));
-vi.mock('@modelcontextprotocol/sdk/types.js', () => ({
-  CallToolRequestSchema: Symbol('CallToolRequestSchema'),
-  ListToolsRequestSchema: Symbol('ListToolsRequestSchema'),
-}));
-vi.mock('@soma/process-shared/stderr-logger.js', () => ({
-  StderrLogger: class {
-    debug() {}
-    info() {}
-    warn() {}
-    error() {}
-  },
-}));
-
+import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { serverToolsFor } from './__fixtures__/bound-tools.js';
 import type { CfFetch } from './env-cloudflare.js';
-import { handleCfApi, handleList, loadConfig, resetConfigCache } from './server-tools-mcp-server.js';
+
+/** The settings the bot gives this server. */
+const ENV: Record<string, string | undefined> = {};
+const { handleCfApi, handleList, loadConfig, resetConfigCache } = serverToolsFor(ENV);
 
 const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'server-tools-cf-sources-'));
 const CONFIG_FILE = path.join(ROOT, 'config.json');
@@ -46,7 +29,6 @@ const CF = 'https://api.cloudflare.com/client/v4';
 const GH = 'https://api.github.com';
 const WRANGLER_INDEX_HASH = '9a43f62b308ef20fc63d0b5eab6dbd1a';
 const SCRIPT = `/accounts/${HQ}/workers/scripts/site`;
-const saved = { ...process.env };
 
 afterAll(() => fs.rmSync(ROOT, { recursive: true, force: true }));
 
@@ -84,15 +66,15 @@ beforeEach(() => {
   fs.mkdirSync(SECRETS, { recursive: true, mode: 0o700 });
   fs.writeFileSync(path.join(SECRETS, 'cf-hq'), `${CF_TOKEN}\n`, { mode: 0o600 });
   fs.writeFileSync(path.join(SECRETS, 'gh'), `${GH_TOKEN}\n`, { mode: 0o600 });
-  process.env.SOMA_CONFIG_FILE = CONFIG_FILE;
-  process.env.SOMA_SECRETS_DIR = SECRETS;
-  process.env.SOMA_AUDIT_DIR = AUDIT;
-  process.env.SOMA_REQUESTER = 'U123';
+  ENV.SOMA_CONFIG_FILE = CONFIG_FILE;
+  ENV.SOMA_SECRETS_DIR = SECRETS;
+  ENV.SOMA_AUDIT_DIR = AUDIT;
+  ENV.SOMA_REQUESTER = 'U123';
   writeConfig();
 });
 
 afterEach(() => {
-  process.env = { ...saved };
+  for (const key of Object.keys(ENV)) delete ENV[key];
   fs.rmSync(path.join(ROOT, 'data'), { recursive: true, force: true });
 });
 

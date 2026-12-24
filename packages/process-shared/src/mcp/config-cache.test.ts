@@ -26,47 +26,51 @@ import { ConfigCache } from './config-cache.js';
 // ── Tests for ConfigCache ──────────────────────────────────
 // Trace: Scenario 2 — ConfigCache extraction
 
-describe('ConfigCache', () => {
-  const originalEnv = process.env;
+/** The config file of the instance a cache belongs to. */
+let configFile: string | undefined;
+const file = () => configFile;
 
+describe('ConfigCache', () => {
   beforeEach(() => {
-    process.env = { ...originalEnv };
+    configFile = undefined;
     vi.mocked(fs.statSync).mockClear();
     vi.mocked(fs.readFileSync).mockClear();
   });
 
   afterEach(() => {
-    process.env = originalEnv;
+    delete process.env.SOMA_CONFIG_FILE;
     vi.restoreAllMocks();
   });
 
   // Trace: Scenario 2, Section 3a — returns default when no file
-  it('returns default value when SOMA_CONFIG_FILE is not set', () => {
-    delete process.env.SOMA_CONFIG_FILE;
+  it('returns default value when its owner has no config file — never the process’s SOMA_CONFIG_FILE', () => {
+    process.env.SOMA_CONFIG_FILE = '/tmp/the-bots-config.json';
+    vi.mocked(fs.statSync).mockReturnValue({ mtimeMs: 1000, size: 100 } as fs.Stats);
+    vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ test: { fallback: false } }));
 
-    const cache = new ConfigCache({ fallback: true }, { section: 'test', loader: (raw: any) => raw || null });
+    const cache = new ConfigCache({ fallback: true }, { file, section: 'test', loader: (raw: any) => raw || null });
 
     expect(cache.get()).toEqual({ fallback: true });
   });
 
   // Trace: Scenario 2, Section 3a — loads from file on first call
   it('loads config from file on first get()', () => {
-    process.env.SOMA_CONFIG_FILE = '/tmp/test-config.json';
+    configFile = '/tmp/test-config.json';
     vi.mocked(fs.statSync).mockReturnValue({ mtimeMs: 1000, size: 100 } as fs.Stats);
     vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ test: { loaded: true } }));
 
-    const cache = new ConfigCache({ loaded: false }, { section: 'test', loader: (raw: any) => raw || null });
+    const cache = new ConfigCache({ loaded: false }, { file, section: 'test', loader: (raw: any) => raw || null });
 
     expect(cache.get()).toEqual({ loaded: true });
   });
 
   // Trace: Scenario 2, Section 3a — caches by mtime
   it('does not re-read file when mtime is unchanged', () => {
-    process.env.SOMA_CONFIG_FILE = '/tmp/test-config.json';
+    configFile = '/tmp/test-config.json';
     vi.mocked(fs.statSync).mockReturnValue({ mtimeMs: 2000, size: 200 } as fs.Stats);
     vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ test: { value: 1 } }));
 
-    const cache = new ConfigCache({ value: 0 }, { section: 'test', loader: (raw: any) => raw || null });
+    const cache = new ConfigCache({ value: 0 }, { file, section: 'test', loader: (raw: any) => raw || null });
 
     cache.get(); // first read
     cache.get(); // should be cached
@@ -75,11 +79,11 @@ describe('ConfigCache', () => {
 
   // Trace: Scenario 2, Section 3a — reloads on mtime change
   it('re-reads file when mtime changes', () => {
-    process.env.SOMA_CONFIG_FILE = '/tmp/test-config.json';
+    configFile = '/tmp/test-config.json';
     vi.mocked(fs.statSync).mockReturnValue({ mtimeMs: 3000, size: 200 } as fs.Stats);
     vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ test: { v: 1 } }));
 
-    const cache = new ConfigCache({ v: 0 }, { section: 'test', loader: (raw: any) => raw || null });
+    const cache = new ConfigCache({ v: 0 }, { file, section: 'test', loader: (raw: any) => raw || null });
 
     cache.get();
     expect(fs.readFileSync).toHaveBeenCalledTimes(1);
@@ -95,11 +99,11 @@ describe('ConfigCache', () => {
 
   // Trace: Scenario 2, Section 3a — reset clears cache
   it('reset() forces re-read on next get()', () => {
-    process.env.SOMA_CONFIG_FILE = '/tmp/test-config.json';
+    configFile = '/tmp/test-config.json';
     vi.mocked(fs.statSync).mockReturnValue({ mtimeMs: 5000, size: 300 } as fs.Stats);
     vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ test: { x: 1 } }));
 
-    const cache = new ConfigCache({ x: 0 }, { section: 'test', loader: (raw: any) => raw || null });
+    const cache = new ConfigCache({ x: 0 }, { file, section: 'test', loader: (raw: any) => raw || null });
 
     cache.get();
     expect(fs.readFileSync).toHaveBeenCalledTimes(1);
@@ -113,11 +117,11 @@ describe('ConfigCache', () => {
 
   // Trace: Scenario 2, Section 5 — survives invalid JSON
   it('returns cached value when config file contains invalid JSON', () => {
-    process.env.SOMA_CONFIG_FILE = '/tmp/test-config.json';
+    configFile = '/tmp/test-config.json';
     vi.mocked(fs.statSync).mockReturnValue({ mtimeMs: 6000, size: 10 } as fs.Stats);
     vi.mocked(fs.readFileSync).mockReturnValue('not valid json!!!');
 
-    const cache = new ConfigCache({ safe: true }, { section: 'test', loader: (raw: any) => raw || null });
+    const cache = new ConfigCache({ safe: true }, { file, section: 'test', loader: (raw: any) => raw || null });
 
     expect(cache.get()).toEqual({ safe: true });
   });
@@ -126,14 +130,10 @@ describe('ConfigCache', () => {
 // secret-access WU1 (#1337): a loader that resolves {"$secret"} references must re-run when the secret store
 // changes, not only when config.json does — the dashboard adds a secret without touching the config.
 describe('ConfigCache — watched directory', () => {
-  const originalEnv = process.env;
   beforeEach(() => {
-    process.env = { ...originalEnv, SOMA_CONFIG_FILE: '/cfg/config.json' };
+    configFile = '/cfg/config.json';
     vi.mocked(fs.statSync).mockReset();
     vi.mocked(fs.readFileSync).mockReset();
-  });
-  afterEach(() => {
-    process.env = originalEnv;
   });
 
   it('reloads when the watched directory changes while the file stays the same', () => {
@@ -142,7 +142,7 @@ describe('ConfigCache — watched directory', () => {
       p === '/cfg/secrets' ? { mtimeMs: dirMtime, size: 0 } : { mtimeMs: 1, size: 10 }) as never);
     vi.mocked(fs.readFileSync).mockReturnValue('{"s":{"v":1}}');
     const loader = vi.fn((raw: any) => raw);
-    const cache = new ConfigCache({}, { section: 's', loader, watchDir: () => '/cfg/secrets' });
+    const cache = new ConfigCache({}, { file, section: 's', loader, watchDir: () => '/cfg/secrets' });
     cache.get();
     cache.get();
     expect(loader).toHaveBeenCalledTimes(1);
@@ -157,7 +157,10 @@ describe('ConfigCache — watched directory', () => {
       return { mtimeMs: 1, size: 10 };
     }) as never);
     vi.mocked(fs.readFileSync).mockReturnValue('{"s":{"v":1}}');
-    const cache = new ConfigCache({}, { section: 's', loader: (raw: any) => raw, watchDir: () => '/cfg/secrets' });
+    const cache = new ConfigCache(
+      {},
+      { file, section: 's', loader: (raw: any) => raw, watchDir: () => '/cfg/secrets' },
+    );
     expect(cache.get()).toEqual({ v: 1 });
   });
 });

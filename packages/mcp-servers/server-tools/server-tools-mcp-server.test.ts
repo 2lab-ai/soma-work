@@ -1,48 +1,24 @@
-import * as child_process from 'child_process';
+import type { ChildResult, RunChild } from '@soma/process-shared/mcp/run-child.js';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-
-// Mock child_process BEFORE importing the module under test
-vi.mock('child_process', async () => {
-  const actual = await vi.importActual<typeof import('child_process')>('child_process');
-  return {
-    ...actual,
-    execFileSync: vi.fn(),
-    spawn: vi.fn(),
-    spawnSync: vi.fn(),
-  };
-});
-
-// Mock the MCP SDK so the server doesn't actually start
-vi.mock('@modelcontextprotocol/sdk/server/index.js', () => ({
-  Server: class {
-    setRequestHandler() {}
-    connect() {}
-  },
-}));
-
-vi.mock('@modelcontextprotocol/sdk/server/stdio.js', () => ({
-  StdioServerTransport: class {},
-}));
-
-vi.mock('@modelcontextprotocol/sdk/types.js', () => ({
-  CallToolRequestSchema: Symbol('CallToolRequestSchema'),
-  ListToolsRequestSchema: Symbol('ListToolsRequestSchema'),
-}));
-
-// Mock stderr-logger
-vi.mock('@soma/process-shared/stderr-logger.js', () => ({
-  StderrLogger: class {
-    debug() {}
-    info() {}
-    warn() {}
-    error() {}
-  },
-}));
-
+import { serverToolsFor } from './__fixtures__/bound-tools.js';
 import {
+  validateClickHouseQuery,
+  validateDockerName,
+  validateMongoOperation,
+  validateMongoQuery,
+  validateReadOnlyQuery,
+  validateRedisCommand,
+  validateTimestamp,
+} from './server-tools-mcp-server.js';
+
+/** The settings the bot gives this server. */
+const ENV: Record<string, string | undefined> = {};
+/** ssh, as each test has it answer. */
+const run = vi.fn<RunChild>();
+const {
   handleClickHouseQuery,
   handleDbQuery,
   handleList,
@@ -54,14 +30,7 @@ import {
   handleSshExec,
   loadConfig,
   resetConfigCache,
-  validateClickHouseQuery,
-  validateDockerName,
-  validateMongoOperation,
-  validateMongoQuery,
-  validateReadOnlyQuery,
-  validateRedisCommand,
-  validateTimestamp,
-} from './server-tools-mcp-server.js';
+} = serverToolsFor(ENV, run);
 
 // ── Helper: real temp config file ───────────────────────────
 // ConfigCache comes from the compiled `@soma/process-shared` dist (CJS), whose
@@ -81,7 +50,7 @@ function writeConfig(data: Record<string, any>, mtimeMs: number) {
 }
 
 function mockConfig(data: Record<string, any>, mtimeMs = Date.now()) {
-  process.env.SOMA_CONFIG_FILE = CONFIG_FILE;
+  ENV.SOMA_CONFIG_FILE = CONFIG_FILE;
   writeConfig(data, mtimeMs);
   resetConfigCache();
   loadConfig();
@@ -589,16 +558,13 @@ describe('validateTimestamp', () => {
 // ══════════════════════════════════════════════════════════════
 
 describe('Config loading', () => {
-  const originalEnv = process.env;
-
   beforeEach(() => {
-    process.env = { ...originalEnv };
     resetConfigCache();
   });
 
   afterEach(() => {
-    process.env = originalEnv;
-    vi.restoreAllMocks();
+    for (const key of Object.keys(ENV)) delete ENV[key];
+    run.mockReset();
   });
 
   it('loads server-tools section from config file', () => {
@@ -624,7 +590,7 @@ describe('Config loading', () => {
     const secrets = path.join(CONFIG_DIR, 'secrets');
     fs.mkdirSync(secrets, { recursive: true });
     fs.writeFileSync(path.join(secrets, 'prod-db-app'), 'from-store\n', { mode: 0o600 });
-    process.env.SOMA_SECRETS_DIR = secrets;
+    ENV.SOMA_SECRETS_DIR = secrets;
     mockConfig(
       {
         'server-tools': {
@@ -648,7 +614,7 @@ describe('Config loading', () => {
   });
 
   it('drops a server whose secret does not resolve, and keeps the others (fail closed)', () => {
-    process.env.SOMA_SECRETS_DIR = path.join(CONFIG_DIR, 'secrets-missing');
+    ENV.SOMA_SECRETS_DIR = path.join(CONFIG_DIR, 'secrets-missing');
     mockConfig(
       {
         'server-tools': {
@@ -667,7 +633,7 @@ describe('Config loading', () => {
   });
 
   it('returns empty config when server-tools section is missing', () => {
-    process.env.SOMA_CONFIG_FILE = CONFIG_FILE;
+    ENV.SOMA_CONFIG_FILE = CONFIG_FILE;
     writeConfig({ other: {} }, 2000);
     resetConfigCache();
 
@@ -676,7 +642,7 @@ describe('Config loading', () => {
   });
 
   it('uses mtime cache and does not re-read unchanged file', () => {
-    process.env.SOMA_CONFIG_FILE = CONFIG_FILE;
+    ENV.SOMA_CONFIG_FILE = CONFIG_FILE;
     // Same byte length for both hosts, so only the mtime differs between writes.
     const withHost = (host: string) => ({ 'server-tools': { staging: { ssh: { host } } } });
 
@@ -699,16 +665,13 @@ describe('Config loading', () => {
 // ══════════════════════════════════════════════════════════════
 
 describe('handleList', () => {
-  const originalEnv = process.env;
-
   beforeEach(() => {
-    process.env = { ...originalEnv };
     resetConfigCache();
   });
 
   afterEach(() => {
-    process.env = originalEnv;
-    vi.restoreAllMocks();
+    for (const key of Object.keys(ENV)) delete ENV[key];
+    run.mockReset();
   });
 
   it('returns configured servers with databases and types', () => {
@@ -733,7 +696,7 @@ describe('handleList', () => {
   });
 
   it('returns empty array when no config', () => {
-    delete process.env.SOMA_CONFIG_FILE;
+    delete ENV.SOMA_CONFIG_FILE;
     resetConfigCache();
 
     const result = handleList();
@@ -747,81 +710,78 @@ describe('handleList', () => {
 // ══════════════════════════════════════════════════════════════
 
 describe('handleListService', () => {
-  const originalEnv = process.env;
-
   beforeEach(() => {
-    process.env = { ...originalEnv };
     resetConfigCache();
   });
 
   afterEach(() => {
-    process.env = originalEnv;
-    vi.restoreAllMocks();
+    for (const key of Object.keys(ENV)) delete ENV[key];
+    run.mockReset();
   });
 
-  it('calls SSH with correct args and parses JSON output', () => {
+  it('calls SSH with correct args and parses JSON output', async () => {
     mockConfig(PROD_CONFIG, 6000);
 
     const dockerOutput = '{"Names":"nginx","Status":"Up 2 hours"}\n{"Names":"redis","Status":"Up 3 hours"}\n';
-    vi.mocked(child_process.execFileSync).mockReturnValue(dockerOutput);
+    run.mockResolvedValue(spawnResult({ stdout: dockerOutput }));
 
-    const result = handleListService({ server: 'prod' });
+    const result = await handleListService({ server: 'prod' });
     const containers = JSON.parse(result.content[0].text);
 
-    expect(child_process.execFileSync).toHaveBeenCalledWith(
+    expect(run).toHaveBeenCalledWith(
       'ssh',
       ['prod.example.com', 'docker', 'ps', '--format', 'json'],
-      expect.objectContaining({ timeout: 30000 }),
+      expect.objectContaining({ timeout: 30000, env: ENV }),
     );
     expect(containers).toHaveLength(2);
     expect(containers[0].Names).toBe('nginx');
   });
 
-  it('throws for unknown server', () => {
+  it('throws for unknown server', async () => {
     mockConfig(PROD_CONFIG, 7000);
-    expect(() => handleListService({ server: 'nonexistent' })).toThrow('Unknown server: nonexistent');
+    await expect(handleListService({ server: 'nonexistent' })).rejects.toThrow('Unknown server: nonexistent');
   });
 
   describe('with stack option', () => {
-    it('calls SSH with docker stack services and parses NDJSON output', () => {
+    it('calls SSH with docker stack services and parses NDJSON output', async () => {
       mockConfig(PROD_CONFIG, 7100);
 
       const stackOutput = '{"Name":"mystack_web","Replicas":"3/3"}\n{"Name":"mystack_api","Replicas":"2/2"}\n';
-      vi.mocked(child_process.execFileSync).mockReturnValue(stackOutput);
+      run.mockResolvedValue(spawnResult({ stdout: stackOutput }));
 
-      const result = handleListService({ server: 'prod', stack: 'mystack' });
+      const result = await handleListService({ server: 'prod', stack: 'mystack' });
       const services = JSON.parse(result.content[0].text);
 
-      expect(child_process.execFileSync).toHaveBeenCalledWith(
+      expect(run).toHaveBeenCalledWith(
         'ssh',
         ['prod.example.com', 'docker', 'stack', 'services', 'mystack', '--format', 'json'],
-        expect.objectContaining({ timeout: 30000 }),
+        expect.objectContaining({ timeout: 30000, env: ENV }),
       );
       expect(services).toHaveLength(2);
       expect(services[0].Name).toBe('mystack_web');
     });
 
-    it('rejects invalid stack name (shell metacharacters)', () => {
+    it('rejects invalid stack name (shell metacharacters)', async () => {
       mockConfig(PROD_CONFIG, 7200);
-      expect(() => handleListService({ server: 'prod', stack: 'mystack;rm -rf /' })).toThrow(/invalid.*stack/i);
-      expect(() => handleListService({ server: 'prod', stack: 'mystack$(whoami)' })).toThrow(/invalid.*stack/i);
+      await expect(handleListService({ server: 'prod', stack: 'mystack;rm -rf /' })).rejects.toThrow(/invalid.*stack/i);
+      await expect(handleListService({ server: 'prod', stack: 'mystack$(whoami)' })).rejects.toThrow(/invalid.*stack/i);
     });
 
-    it('throws typed error when host is not a swarm manager', () => {
+    it('throws typed error when host is not a swarm manager', async () => {
       mockConfig(PROD_CONFIG, 7300);
 
-      const err: any = new Error('Command failed');
-      err.stderr = Buffer.from('Error response from daemon: This node is not a swarm manager.');
-      vi.mocked(child_process.execFileSync).mockImplementation(() => {
-        throw err;
-      });
+      run.mockResolvedValue(
+        spawnResult({ status: 1, stderr: 'Error response from daemon: This node is not a swarm manager.' }),
+      );
 
-      expect(() => handleListService({ server: 'prod', stack: 'mystack' })).toThrow(/not a Docker Swarm manager/i);
+      await expect(handleListService({ server: 'prod', stack: 'mystack' })).rejects.toThrow(
+        /not a Docker Swarm manager/i,
+      );
     });
 
-    it('throws for unknown server even when stack is set', () => {
+    it('throws for unknown server even when stack is set', async () => {
       mockConfig(PROD_CONFIG, 7400);
-      expect(() => handleListService({ server: 'nope', stack: 'mystack' })).toThrow('Unknown server: nope');
+      await expect(handleListService({ server: 'nope', stack: 'mystack' })).rejects.toThrow('Unknown server: nope');
     });
   });
 });
@@ -831,92 +791,86 @@ describe('handleListService', () => {
 // ══════════════════════════════════════════════════════════════
 
 describe('handleListStack', () => {
-  const originalEnv = process.env;
-
   beforeEach(() => {
-    process.env = { ...originalEnv };
     resetConfigCache();
   });
 
   afterEach(() => {
-    process.env = originalEnv;
-    vi.restoreAllMocks();
+    for (const key of Object.keys(ENV)) delete ENV[key];
+    run.mockReset();
   });
 
-  it('calls SSH with docker stack ls --format json and parses NDJSON output', () => {
+  it('calls SSH with docker stack ls --format json and parses NDJSON output', async () => {
     mockConfig(PROD_CONFIG, 7500);
 
     const stackLsOutput = '{"Name":"mystack","Services":"3"}\n{"Name":"otherstack","Services":"1"}\n';
-    vi.mocked(child_process.execFileSync).mockReturnValue(stackLsOutput);
+    run.mockResolvedValue(spawnResult({ stdout: stackLsOutput }));
 
-    const result = handleListStack({ server: 'prod' });
+    const result = await handleListStack({ server: 'prod' });
     const stacks = JSON.parse(result.content[0].text);
 
-    expect(child_process.execFileSync).toHaveBeenCalledWith(
+    expect(run).toHaveBeenCalledWith(
       'ssh',
       ['prod.example.com', 'docker', 'stack', 'ls', '--format', 'json'],
-      expect.objectContaining({ timeout: 30000 }),
+      expect.objectContaining({ timeout: 30000, env: ENV }),
     );
     expect(stacks).toHaveLength(2);
     expect(stacks[0].Name).toBe('mystack');
     expect(stacks[1].Name).toBe('otherstack');
   });
 
-  it('returns empty array when no stacks deployed', () => {
+  it('returns empty array when no stacks deployed', async () => {
     mockConfig(PROD_CONFIG, 7600);
-    vi.mocked(child_process.execFileSync).mockReturnValue('');
+    run.mockResolvedValue(spawnResult({ stdout: '' }));
 
-    const result = handleListStack({ server: 'prod' });
+    const result = await handleListStack({ server: 'prod' });
     const stacks = JSON.parse(result.content[0].text);
     expect(stacks).toEqual([]);
   });
 
-  it('throws for unknown server', () => {
+  it('throws for unknown server', async () => {
     mockConfig(PROD_CONFIG, 7700);
-    expect(() => handleListStack({ server: 'nonexistent' })).toThrow('Unknown server: nonexistent');
+    await expect(handleListStack({ server: 'nonexistent' })).rejects.toThrow('Unknown server: nonexistent');
   });
 
-  it('throws typed error when host is not a swarm manager', () => {
+  it('throws typed error when host is not a swarm manager', async () => {
     mockConfig(PROD_CONFIG, 7800);
 
-    const err: any = new Error('Command failed');
-    err.stderr = Buffer.from('Error response from daemon: This node is not a swarm manager.');
-    vi.mocked(child_process.execFileSync).mockImplementation(() => {
-      throw err;
-    });
+    run.mockResolvedValue(
+      spawnResult({ status: 1, stderr: 'Error response from daemon: This node is not a swarm manager.' }),
+    );
 
-    expect(() => handleListStack({ server: 'prod' })).toThrow(/not a Docker Swarm manager/i);
+    await expect(handleListStack({ server: 'prod' })).rejects.toThrow(/not a Docker Swarm manager/i);
   });
 
-  it('rethrows non-swarm errors unchanged', () => {
+  it('rethrows non-swarm errors unchanged', async () => {
     mockConfig(PROD_CONFIG, 7900);
 
-    const err: any = new Error('ssh: connect to host prod.example.com port 22: Connection refused');
-    err.stderr = Buffer.from('ssh: connect to host prod.example.com port 22: Connection refused');
-    vi.mocked(child_process.execFileSync).mockImplementation(() => {
-      throw err;
-    });
+    const stderr = 'ssh: connect to host prod.example.com port 22: Connection refused';
+    run.mockResolvedValue(spawnResult({ status: 255, stderr }));
 
-    expect(() => handleListStack({ server: 'prod' })).toThrow(/Connection refused/i);
+    const err = await thrownBy(() => handleListStack({ server: 'prod' }));
+    // The words execFileSync had for it, which the model has always been given.
+    expect(err.message).toBe(`Command failed: ssh prod.example.com docker stack ls --format json\n${stderr}`);
+    expect(err).toMatchObject({ status: 255, signal: null, stderr });
   });
 
-  it('handles string-typed stderr in swarm error mapping', () => {
+  it('keeps the exit code and stderr of a swarm error as its cause', async () => {
     mockConfig(PROD_CONFIG, 7950);
 
-    const err: any = new Error('Command failed');
-    err.stderr = 'Error response from daemon: This node is not a swarm manager.';
-    vi.mocked(child_process.execFileSync).mockImplementation(() => {
-      throw err;
-    });
+    const stderr = 'Error response from daemon: This node is not a swarm manager.';
+    run.mockResolvedValue(spawnResult({ status: 1, stderr }));
 
-    expect(() => handleListStack({ server: 'prod' })).toThrow(/not a Docker Swarm manager/i);
+    const err = await thrownBy(() => handleListStack({ server: 'prod' }));
+    expect(err.message).toMatch(/not a Docker Swarm manager/i);
+    expect(err.cause).toMatchObject({ status: 1, stderr });
   });
 
-  it('throws labeled NDJSON parse error on malformed output', () => {
+  it('throws labeled NDJSON parse error on malformed output', async () => {
     mockConfig(PROD_CONFIG, 7980);
-    vi.mocked(child_process.execFileSync).mockReturnValue('{"Name":"good"}\nthis is not json\n');
+    run.mockResolvedValue(spawnResult({ stdout: '{"Name":"good"}\nthis is not json\n' }));
 
-    expect(() => handleListStack({ server: 'prod' })).toThrow(/Invalid NDJSON from docker stack ls/);
+    await expect(handleListStack({ server: 'prod' })).rejects.toThrow(/Invalid NDJSON from docker stack ls/);
   });
 });
 
@@ -924,11 +878,9 @@ describe('handleListStack', () => {
 // handleLogs
 // ══════════════════════════════════════════════════════════════
 
-// handleLogs runs ssh with spawnSync so both streams come back. `stdout` alone is the old execFileSync shape.
-function spawnResult(fields: Partial<child_process.SpawnSyncReturns<string>>): child_process.SpawnSyncReturns<string> {
+/** An ssh that ran, by default to a quiet success. */
+function spawnResult(fields: Partial<ChildResult>): ChildResult {
   return {
-    pid: 4242,
-    output: [null, fields.stdout ?? '', fields.stderr ?? ''],
     stdout: '',
     stderr: '',
     status: 0,
@@ -938,18 +890,18 @@ function spawnResult(fields: Partial<child_process.SpawnSyncReturns<string>>): c
 }
 
 function mockLogsRun(stdout: string, stderr = '') {
-  vi.mocked(child_process.spawnSync).mockReturnValue(spawnResult({ stdout, stderr }));
+  run.mockResolvedValue(spawnResult({ stdout, stderr }));
 }
 
-/** A spawnSync error as Node builds it: an errno code and no output on the error itself. */
+/** A spawn error as `runChild` (and Node's spawnSync) builds it: an errno code and no output on the error itself. */
 function spawnError(code: string): Error {
   return Object.assign(new Error(`spawnSync ssh ${code}`), { code, errno: -1, syscall: 'spawnSync ssh' });
 }
 
 /** The thrown error, which must not carry the child's raw output for base-mcp-server or the logger to publish. */
-function thrownBy(fn: () => unknown): Error {
+async function thrownBy(fn: () => Promise<unknown>): Promise<Error> {
   try {
-    fn();
+    await fn();
   } catch (err) {
     return err as Error;
   }
@@ -957,23 +909,20 @@ function thrownBy(fn: () => unknown): Error {
 }
 
 describe('handleLogs', () => {
-  const originalEnv = process.env;
-
   beforeEach(() => {
-    process.env = { ...originalEnv };
     resetConfigCache();
   });
 
   afterEach(() => {
-    process.env = originalEnv;
-    vi.restoreAllMocks();
+    for (const key of Object.keys(ENV)) delete ENV[key];
+    run.mockReset();
   });
 
-  it('calls SSH with all options', () => {
+  it('calls SSH with all options', async () => {
     mockConfig(PROD_CONFIG, 8000);
     mockLogsRun('log output');
 
-    handleLogs({
+    await handleLogs({
       server: 'prod',
       service: 'nginx',
       tail: 50,
@@ -982,7 +931,7 @@ describe('handleLogs', () => {
       timestamps: true,
     });
 
-    expect(child_process.spawnSync).toHaveBeenCalledWith(
+    expect(run).toHaveBeenCalledWith(
       'ssh',
       [
         'prod.example.com',
@@ -997,31 +946,32 @@ describe('handleLogs', () => {
         '--timestamps',
         'nginx',
       ],
-      expect.objectContaining({ timeout: 30000, maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }),
+      expect.objectContaining({ timeout: 30000, maxBuffer: 1024 * 1024, env: ENV }),
     );
   });
 
-  it('defaults tail to 100 when omitted', () => {
+  it('defaults tail to 100 when omitted', async () => {
     mockConfig(PROD_CONFIG, 9000);
     mockLogsRun('output');
 
-    handleLogs({ server: 'prod', service: 'nginx' });
+    await handleLogs({ server: 'prod', service: 'nginx' });
 
-    expect(child_process.spawnSync).toHaveBeenCalledWith(
-      'ssh',
-      expect.arrayContaining(['--tail', '100']),
-      expect.any(Object),
-    );
+    expect(run).toHaveBeenCalledWith('ssh', expect.arrayContaining(['--tail', '100']), expect.any(Object));
   });
 
   // docker applies --tail before --since/--until, so a default tail would empty every window older than its lines.
-  it('sends no --tail when since is set and tail is not', () => {
+  it('sends no --tail when since is set and tail is not', async () => {
     mockConfig(PROD_CONFIG, 9010);
     mockLogsRun('output');
 
-    handleLogs({ server: 'prod', service: 'web-1', since: '2026-01-01T00:00:00Z', until: '2026-01-01T00:10:00.5Z' });
+    await handleLogs({
+      server: 'prod',
+      service: 'web-1',
+      since: '2026-01-01T00:00:00Z',
+      until: '2026-01-01T00:10:00.5Z',
+    });
 
-    expect(child_process.spawnSync).toHaveBeenCalledWith(
+    expect(run).toHaveBeenCalledWith(
       'ssh',
       [
         'prod.example.com',
@@ -1037,107 +987,107 @@ describe('handleLogs', () => {
     );
   });
 
-  it('keeps an explicit tail alongside since', () => {
+  it('keeps an explicit tail alongside since', async () => {
     mockConfig(PROD_CONFIG, 9020);
     mockLogsRun('output');
 
-    handleLogs({ server: 'prod', service: 'web-1', tail: 500, since: '2026-01-01T00:00:00+09:00' });
+    await handleLogs({ server: 'prod', service: 'web-1', tail: 500, since: '2026-01-01T00:00:00+09:00' });
 
-    expect(child_process.spawnSync).toHaveBeenCalledWith(
+    expect(run).toHaveBeenCalledWith(
       'ssh',
       ['prod.example.com', 'docker', 'logs', '--tail', '500', '--since', '2026-01-01T00:00:00+09:00', 'web-1'],
       expect.any(Object),
     );
   });
 
-  it('still validates an explicit tail when since is set', () => {
+  it('still validates an explicit tail when since is set', async () => {
     mockConfig(PROD_CONFIG, 9030);
-    expect(() => handleLogs({ server: 'prod', service: 'web-1', tail: -1, since: '10m' })).toThrow(/invalid tail/i);
+    await expect(handleLogs({ server: 'prod', service: 'web-1', tail: -1, since: '10m' })).rejects.toThrow(
+      /invalid tail/i,
+    );
   });
 
   // Go's duration parser, which docker uses for --since/--until, has no day unit.
-  it('sends day durations to docker as hours', () => {
+  it('sends day durations to docker as hours', async () => {
     mockConfig(PROD_CONFIG, 9040);
     mockLogsRun('output');
 
-    handleLogs({ server: 'prod', service: 'web-1', since: '2d', until: '1d' });
+    await handleLogs({ server: 'prod', service: 'web-1', since: '2d', until: '1d' });
 
-    expect(child_process.spawnSync).toHaveBeenCalledWith(
+    expect(run).toHaveBeenCalledWith(
       'ssh',
       ['prod.example.com', 'docker', 'logs', '--since', '48h', '--until', '24h', 'web-1'],
       expect.any(Object),
     );
   });
 
-  it('passes other durations and timestamps through unchanged', () => {
+  it('passes other durations and timestamps through unchanged', async () => {
     mockConfig(PROD_CONFIG, 9050);
     mockLogsRun('output');
 
-    handleLogs({ server: 'prod', service: 'web-1', since: '36h', until: '2026-01-01T00:00:00Z' });
+    await handleLogs({ server: 'prod', service: 'web-1', since: '36h', until: '2026-01-01T00:00:00Z' });
 
-    expect(child_process.spawnSync).toHaveBeenCalledWith(
+    expect(run).toHaveBeenCalledWith(
       'ssh',
       ['prod.example.com', 'docker', 'logs', '--since', '36h', '--until', '2026-01-01T00:00:00Z', 'web-1'],
       expect.any(Object),
     );
   });
 
-  it('passes tail=0 as "0", not "100"', () => {
+  it('passes tail=0 as "0", not "100"', async () => {
     mockConfig(PROD_CONFIG, 9100);
     mockLogsRun('output');
 
-    handleLogs({ server: 'prod', service: 'nginx', tail: 0 });
+    await handleLogs({ server: 'prod', service: 'nginx', tail: 0 });
 
-    expect(child_process.spawnSync).toHaveBeenCalledWith(
-      'ssh',
-      expect.arrayContaining(['--tail', '0']),
-      expect.any(Object),
-    );
+    expect(run).toHaveBeenCalledWith('ssh', expect.arrayContaining(['--tail', '0']), expect.any(Object));
   });
 
-  it('rejects negative tail values', () => {
+  it('rejects negative tail values', async () => {
     mockConfig(PROD_CONFIG, 9200);
-    expect(() => handleLogs({ server: 'prod', service: 'nginx', tail: -1 })).toThrow(/invalid tail/i);
+    await expect(handleLogs({ server: 'prod', service: 'nginx', tail: -1 })).rejects.toThrow(/invalid tail/i);
   });
 
-  it('rejects excessively large tail values', () => {
+  it('rejects excessively large tail values', async () => {
     mockConfig(PROD_CONFIG, 9300);
-    expect(() => handleLogs({ server: 'prod', service: 'nginx', tail: 999999 })).toThrow(/invalid tail/i);
+    await expect(handleLogs({ server: 'prod', service: 'nginx', tail: 999999 })).rejects.toThrow(/invalid tail/i);
   });
 
-  it('rejects non-integer tail values', () => {
+  it('rejects non-integer tail values', async () => {
     mockConfig(PROD_CONFIG, 9400);
-    expect(() => handleLogs({ server: 'prod', service: 'nginx', tail: 1.5 })).toThrow(/invalid tail/i);
+    await expect(handleLogs({ server: 'prod', service: 'nginx', tail: 1.5 })).rejects.toThrow(/invalid tail/i);
   });
 
-  it('throws for unknown server', () => {
+  it('throws for unknown server', async () => {
     mockConfig(PROD_CONFIG, 10000);
-    expect(() => handleLogs({ server: 'unknown', service: 'nginx' })).toThrow('Unknown server: unknown');
+    await expect(handleLogs({ server: 'unknown', service: 'nginx' })).rejects.toThrow('Unknown server: unknown');
   });
 
-  it('rejects service names with shell metacharacters', () => {
+  it('rejects service names with shell metacharacters', async () => {
     mockConfig(PROD_CONFIG, 10100);
-    expect(() => handleLogs({ server: 'prod', service: 'nginx; rm -rf /' })).toThrow(/invalid.*service/i);
-    expect(() => handleLogs({ server: 'prod', service: 'nginx$(whoami)' })).toThrow(/invalid.*service/i);
+    await expect(handleLogs({ server: 'prod', service: 'nginx; rm -rf /' })).rejects.toThrow(/invalid.*service/i);
+    await expect(handleLogs({ server: 'prod', service: 'nginx$(whoami)' })).rejects.toThrow(/invalid.*service/i);
   });
 
-  it('rejects since/until with shell metacharacters', () => {
+  it('rejects since/until with shell metacharacters', async () => {
     mockConfig(PROD_CONFIG, 10200);
-    expect(() => handleLogs({ server: 'prod', service: 'nginx', since: '1h; rm -rf /' })).toThrow(/invalid.*since/i);
-    expect(() => handleLogs({ server: 'prod', service: 'nginx', until: '$(date)' })).toThrow(/invalid.*until/i);
+    await expect(handleLogs({ server: 'prod', service: 'nginx', since: '1h; rm -rf /' })).rejects.toThrow(
+      /invalid.*since/i,
+    );
+    await expect(handleLogs({ server: 'prod', service: 'nginx', until: '$(date)' })).rejects.toThrow(/invalid.*until/i);
   });
 
-  it('returns log output as text content', () => {
+  it('returns log output as text content', async () => {
     mockConfig(PROD_CONFIG, 10300);
     mockLogsRun('line1\nline2\nline3\n');
 
-    const result = handleLogs({ server: 'prod', service: 'nginx', tail: 3 });
+    const result = await handleLogs({ server: 'prod', service: 'nginx', tail: 3 });
 
     expect(result.content[0].text).toBe('line1\nline2\nline3\n');
     expect(result.content[0].type).toBe('text');
   });
 
-  it('redacts secrets in the returned log text, keeping the rest of each line', () => {
+  it('redacts secrets in the returned log text, keeping the rest of each line', async () => {
     mockConfig(PROD_CONFIG, 10350);
     // Assembled at run time: a complete credential-shaped literal in source is refused by push protection.
     const sid = ['A', 'C', 'f00dfeed'.repeat(4)].join('');
@@ -1151,7 +1101,7 @@ describe('handleLogs', () => {
       ].join('\n'),
     );
 
-    const result = handleLogs({ server: 'prod', service: 'nginx' });
+    const result = await handleLogs({ server: 'prod', service: 'nginx' });
 
     expect(result.content[0].text).toBe(
       [
@@ -1168,45 +1118,45 @@ describe('handleLogs', () => {
     const sid = ['A', 'C', 'f00dfeed'.repeat(4)].join('');
     const authToken = 'cafebabe'.repeat(4);
 
-    it('returns stderr after a separator line, redacted like stdout', () => {
+    it('returns stderr after a separator line, redacted like stdout', async () => {
       mockConfig(PROD_CONFIG, 11000);
       mockLogsRun('GET /health 200\n', `client init {"AccountSid":"${sid}","AuthToken":"${authToken}"}\nwarn: slow\n`);
 
-      const result = handleLogs({ server: 'prod', service: 'nginx' });
+      const result = await handleLogs({ server: 'prod', service: 'nginx' });
 
       expect(result.content[0].text).toBe(
         'GET /health 200\n----- stderr -----\nclient init {"AccountSid":"<redacted>","AuthToken":"<redacted>"}\nwarn: slow\n',
       );
     });
 
-    it('starts the separator on its own line when stdout has no trailing newline', () => {
+    it('starts the separator on its own line when stdout has no trailing newline', async () => {
       mockConfig(PROD_CONFIG, 11100);
       mockLogsRun('last line', 'password=hunter2\n');
 
-      expect(handleLogs({ server: 'prod', service: 'nginx' }).content[0].text).toBe(
+      expect((await handleLogs({ server: 'prod', service: 'nginx' })).content[0].text).toBe(
         'last line\n----- stderr -----\npassword=<redacted>\n',
       );
     });
 
-    it('returns stderr alone under the separator when stdout is empty', () => {
+    it('returns stderr alone under the separator when stdout is empty', async () => {
       mockConfig(PROD_CONFIG, 11150);
       mockLogsRun('', 'only stderr\n');
 
-      expect(handleLogs({ server: 'prod', service: 'nginx' }).content[0].text).toBe(
+      expect((await handleLogs({ server: 'prod', service: 'nginx' })).content[0].text).toBe(
         '----- stderr -----\nonly stderr\n',
       );
     });
 
-    it('adds no separator when stderr is empty', () => {
+    it('adds no separator when stderr is empty', async () => {
       mockConfig(PROD_CONFIG, 11200);
       mockLogsRun('line1\nline2\n', '');
 
-      expect(handleLogs({ server: 'prod', service: 'nginx' }).content[0].text).toBe('line1\nline2\n');
+      expect((await handleLogs({ server: 'prod', service: 'nginx' })).content[0].text).toBe('line1\nline2\n');
     });
 
-    it('on a non-zero exit throws a redacted message with the status and no raw output', () => {
+    it('on a non-zero exit throws a redacted message with the status and no raw output', async () => {
       mockConfig(PROD_CONFIG, 11300);
-      vi.mocked(child_process.spawnSync).mockReturnValue(
+      run.mockResolvedValue(
         spawnResult({
           stdout: `stdout {"AuthToken":"${authToken}"}\n`,
           stderr: `Error: auth failed {"AccountSid":"${sid}","AuthToken":"${authToken}"}\n`,
@@ -1214,7 +1164,7 @@ describe('handleLogs', () => {
         }),
       );
 
-      const err = thrownBy(() => handleLogs({ server: 'prod', service: 'nginx' }));
+      const err = await thrownBy(() => handleLogs({ server: 'prod', service: 'nginx' }));
 
       expect(err.message).toBe(
         'docker logs failed on prod: exit status 1\nError: auth failed {"AccountSid":"<redacted>","AuthToken":"<redacted>"}',
@@ -1228,9 +1178,9 @@ describe('handleLogs', () => {
       expect({ ...err }).toEqual({});
     });
 
-    it('on a timeout names it and drops the cut-off last stderr line', () => {
+    it('on a timeout names it and drops the cut-off last stderr line', async () => {
       mockConfig(PROD_CONFIG, 11400);
-      vi.mocked(child_process.spawnSync).mockReturnValue(
+      run.mockResolvedValue(
         spawnResult({
           stdout: 'partial stdout',
           stderr: 'connecting\nAuthorization: Bearer abc.def-ghi\ncut off mid ghp_AAAA',
@@ -1240,7 +1190,7 @@ describe('handleLogs', () => {
         }),
       );
 
-      const err = thrownBy(() => handleLogs({ server: 'prod', stack: 'mystack', service: 'mystack_web' }));
+      const err = await thrownBy(() => handleLogs({ server: 'prod', stack: 'mystack', service: 'mystack_web' }));
 
       expect(err.message).toBe(
         'docker service logs failed on prod: timed out after 30s\nconnecting\nAuthorization: Bearer <redacted>',
@@ -1248,13 +1198,13 @@ describe('handleLogs', () => {
       expect({ ...err }).toEqual({});
     });
 
-    it('on a buffer overflow names the per-stream cap and asks for a narrower window', () => {
+    it('on a buffer overflow names the per-stream cap and asks for a narrower window', async () => {
       mockConfig(PROD_CONFIG, 11500);
-      vi.mocked(child_process.spawnSync).mockReturnValue(
+      run.mockResolvedValue(
         spawnResult({ stdout: 'x'.repeat(4096), status: null, signal: 'SIGTERM', error: spawnError('ENOBUFS') }),
       );
 
-      const err = thrownBy(() => handleLogs({ server: 'prod', service: 'nginx' }));
+      const err = await thrownBy(() => handleLogs({ server: 'prod', service: 'nginx' }));
 
       expect(err.message).toBe(
         'docker logs failed on prod: output exceeded 1 MB on one stream; narrow the window with since/until or lower tail',
@@ -1262,24 +1212,20 @@ describe('handleLogs', () => {
       expect({ ...err }).toEqual({});
     });
 
-    it('on a spawn error names its code only', () => {
+    it('on a spawn error names its code only', async () => {
       mockConfig(PROD_CONFIG, 11600);
-      vi.mocked(child_process.spawnSync).mockReturnValue(
-        spawnResult({ status: null, signal: null, error: spawnError('ENOENT') }),
-      );
+      run.mockResolvedValue(spawnResult({ status: null, signal: null, error: spawnError('ENOENT') }));
 
-      expect(thrownBy(() => handleLogs({ server: 'prod', service: 'nginx' })).message).toBe(
+      expect((await thrownBy(() => handleLogs({ server: 'prod', service: 'nginx' }))).message).toBe(
         'docker logs failed on prod: ssh could not run (ENOENT)',
       );
     });
 
-    it('on a kill by signal names the signal', () => {
+    it('on a kill by signal names the signal', async () => {
       mockConfig(PROD_CONFIG, 11700);
-      vi.mocked(child_process.spawnSync).mockReturnValue(
-        spawnResult({ stderr: 'bye\n', status: null, signal: 'SIGKILL' }),
-      );
+      run.mockResolvedValue(spawnResult({ stderr: 'bye\n', status: null, signal: 'SIGKILL' }));
 
-      expect(thrownBy(() => handleLogs({ server: 'prod', service: 'nginx' })).message).toBe(
+      expect((await thrownBy(() => handleLogs({ server: 'prod', service: 'nginx' }))).message).toBe(
         'docker logs failed on prod: killed by SIGKILL\nbye',
       );
     });
@@ -1312,31 +1258,31 @@ describe('handleLogs', () => {
       'region: us1',
     ];
 
-    it('redacts shapes, key blocks and YAML lists after a waiting key in stdout', () => {
+    it('redacts shapes, key blocks and YAML lists after a waiting key in stdout', async () => {
       mockConfig(PROD_CONFIG, 11750);
       mockLogsRun(waitingKeyLog);
 
-      expect(handleLogs({ server: 'prod', service: 'nginx' }).content[0].text).toBe(
+      expect((await handleLogs({ server: 'prod', service: 'nginx' })).content[0].text).toBe(
         `${waitingKeyRedacted.join('\n')}\n`,
       );
     });
 
-    it('redacts the same forms in the stderr a failure message carries', () => {
+    it('redacts the same forms in the stderr a failure message carries', async () => {
       mockConfig(PROD_CONFIG, 11760);
-      vi.mocked(child_process.spawnSync).mockReturnValue(spawnResult({ stderr: waitingKeyLog, status: 1 }));
+      run.mockResolvedValue(spawnResult({ stderr: waitingKeyLog, status: 1 }));
 
-      const err = thrownBy(() => handleLogs({ server: 'prod', service: 'nginx' }));
+      const err = await thrownBy(() => handleLogs({ server: 'prod', service: 'nginx' }));
 
       expect(err.message).toBe(`docker logs failed on prod: exit status 1\n${waitingKeyRedacted.join('\n')}`);
       expect(err.message).not.toContain('opaque-credential');
       expect(err.message).not.toContain(keyBody);
     });
 
-    it('caps the stderr carried by a failure message at 2,000 characters', () => {
+    it('caps the stderr carried by a failure message at 2,000 characters', async () => {
       mockConfig(PROD_CONFIG, 11800);
-      vi.mocked(child_process.spawnSync).mockReturnValue(spawnResult({ stderr: `${'e'.repeat(10_000)}\n`, status: 2 }));
+      run.mockResolvedValue(spawnResult({ stderr: `${'e'.repeat(10_000)}\n`, status: 2 }));
 
-      const err = thrownBy(() => handleLogs({ server: 'prod', service: 'nginx' }));
+      const err = await thrownBy(() => handleLogs({ server: 'prod', service: 'nginx' }));
       const [head, detail] = err.message.split('\n');
 
       expect(head).toBe('docker logs failed on prod: exit status 2');
@@ -1345,11 +1291,11 @@ describe('handleLogs', () => {
   });
 
   describe('with stack option', () => {
-    it('calls SSH with docker service logs (Swarm mode)', () => {
+    it('calls SSH with docker service logs (Swarm mode)', async () => {
       mockConfig(PROD_CONFIG, 10400);
       mockLogsRun('swarm log output');
 
-      handleLogs({
+      await handleLogs({
         server: 'prod',
         stack: 'mystack',
         service: 'mystack_web',
@@ -1358,7 +1304,7 @@ describe('handleLogs', () => {
         timestamps: true,
       });
 
-      expect(child_process.spawnSync).toHaveBeenCalledWith(
+      expect(run).toHaveBeenCalledWith(
         'ssh',
         [
           'prod.example.com',
@@ -1372,81 +1318,81 @@ describe('handleLogs', () => {
           '--timestamps',
           'mystack_web',
         ],
-        expect.objectContaining({ timeout: 30000, maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }),
+        expect.objectContaining({ timeout: 30000, maxBuffer: 1024 * 1024, env: ENV }),
       );
     });
 
-    it('defaults tail to 100 in stack mode when omitted', () => {
+    it('defaults tail to 100 in stack mode when omitted', async () => {
       mockConfig(PROD_CONFIG, 10500);
       mockLogsRun('output');
 
-      handleLogs({ server: 'prod', stack: 'mystack', service: 'mystack_web' });
+      await handleLogs({ server: 'prod', stack: 'mystack', service: 'mystack_web' });
 
-      expect(child_process.spawnSync).toHaveBeenCalledWith(
+      expect(run).toHaveBeenCalledWith(
         'ssh',
         expect.arrayContaining(['service', 'logs', '--tail', '100']),
         expect.any(Object),
       );
     });
 
-    it('sends no --tail in stack mode when since is set and tail is not', () => {
+    it('sends no --tail in stack mode when since is set and tail is not', async () => {
       mockConfig(PROD_CONFIG, 10550);
       mockLogsRun('output');
 
-      handleLogs({ server: 'prod', stack: 'mystack', service: 'mystack_web', since: '2026-01-01T00:00:00Z' });
+      await handleLogs({ server: 'prod', stack: 'mystack', service: 'mystack_web', since: '2026-01-01T00:00:00Z' });
 
-      expect(child_process.spawnSync).toHaveBeenCalledWith(
+      expect(run).toHaveBeenCalledWith(
         'ssh',
         ['prod.example.com', 'docker', 'service', 'logs', '--since', '2026-01-01T00:00:00Z', 'mystack_web'],
         expect.any(Object),
       );
     });
 
-    it('sends a day duration as hours in stack mode', () => {
+    it('sends a day duration as hours in stack mode', async () => {
       mockConfig(PROD_CONFIG, 10560);
       mockLogsRun('output');
 
-      handleLogs({ server: 'prod', stack: 'mystack', service: 'mystack_web', since: '7d' });
+      await handleLogs({ server: 'prod', stack: 'mystack', service: 'mystack_web', since: '7d' });
 
-      expect(child_process.spawnSync).toHaveBeenCalledWith(
+      expect(run).toHaveBeenCalledWith(
         'ssh',
         ['prod.example.com', 'docker', 'service', 'logs', '--since', '168h', 'mystack_web'],
         expect.any(Object),
       );
     });
 
-    it('rejects --until when stack is set', () => {
+    it('rejects --until when stack is set', async () => {
       mockConfig(PROD_CONFIG, 10600);
-      expect(() =>
+      await expect(
         handleLogs({
           server: 'prod',
           stack: 'mystack',
           service: 'mystack_web',
           until: '2024-01-01',
         }),
-      ).toThrow(/--until.*not supported.*stack/i);
+      ).rejects.toThrow(/--until.*not supported.*stack/i);
     });
 
-    it('rejects invalid stack name', () => {
+    it('rejects invalid stack name', async () => {
       mockConfig(PROD_CONFIG, 10700);
-      expect(() => handleLogs({ server: 'prod', stack: 'mystack;rm', service: 'mystack_web' })).toThrow(
+      await expect(handleLogs({ server: 'prod', stack: 'mystack;rm', service: 'mystack_web' })).rejects.toThrow(
         /invalid.*stack/i,
       );
-      expect(() => handleLogs({ server: 'prod', stack: 'mystack$(whoami)', service: 'mystack_web' })).toThrow(
+      await expect(handleLogs({ server: 'prod', stack: 'mystack$(whoami)', service: 'mystack_web' })).rejects.toThrow(
         /invalid.*stack/i,
       );
     });
 
-    it('still validates service name when stack is set', () => {
+    it('still validates service name when stack is set', async () => {
       mockConfig(PROD_CONFIG, 10800);
-      expect(() => handleLogs({ server: 'prod', stack: 'mystack', service: 'mystack_web; rm -rf /' })).toThrow(
+      await expect(handleLogs({ server: 'prod', stack: 'mystack', service: 'mystack_web; rm -rf /' })).rejects.toThrow(
         /invalid.*service/i,
       );
     });
 
-    it('throws for unknown server in stack mode', () => {
+    it('throws for unknown server in stack mode', async () => {
       mockConfig(PROD_CONFIG, 10900);
-      expect(() => handleLogs({ server: 'nope', stack: 'mystack', service: 'mystack_web' })).toThrow(
+      await expect(handleLogs({ server: 'nope', stack: 'mystack', service: 'mystack_web' })).rejects.toThrow(
         'Unknown server: nope',
       );
     });
@@ -1458,16 +1404,13 @@ describe('handleLogs', () => {
 // ══════════════════════════════════════════════════════════════
 
 describe('handleDbQuery', () => {
-  const originalEnv = process.env;
-
   beforeEach(() => {
-    process.env = { ...originalEnv };
     resetConfigCache();
   });
 
   afterEach(() => {
-    process.env = originalEnv;
-    vi.restoreAllMocks();
+    for (const key of Object.keys(ENV)) delete ENV[key];
+    run.mockReset();
   });
 
   it('throws for unknown server', async () => {
@@ -1518,16 +1461,13 @@ describe('handleDbQuery', () => {
 // ══════════════════════════════════════════════════════════════
 
 describe('handleRedisQuery', () => {
-  const originalEnv = process.env;
-
   beforeEach(() => {
-    process.env = { ...originalEnv };
     resetConfigCache();
   });
 
   afterEach(() => {
-    process.env = originalEnv;
-    vi.restoreAllMocks();
+    for (const key of Object.keys(ENV)) delete ENV[key];
+    run.mockReset();
   });
 
   it('throws for unknown server', async () => {
@@ -1585,16 +1525,13 @@ describe('handleRedisQuery', () => {
 // ══════════════════════════════════════════════════════════════
 
 describe('handleMongoDBQuery', () => {
-  const originalEnv = process.env;
-
   beforeEach(() => {
-    process.env = { ...originalEnv };
     resetConfigCache();
   });
 
   afterEach(() => {
-    process.env = originalEnv;
-    vi.restoreAllMocks();
+    for (const key of Object.keys(ENV)) delete ENV[key];
+    run.mockReset();
   });
 
   it('throws for unknown server', async () => {
@@ -1664,16 +1601,13 @@ describe('handleMongoDBQuery', () => {
 // ══════════════════════════════════════════════════════════════
 
 describe('handleClickHouseQuery', () => {
-  const originalEnv = process.env;
-
   beforeEach(() => {
-    process.env = { ...originalEnv };
     resetConfigCache();
   });
 
   afterEach(() => {
-    process.env = originalEnv;
-    vi.restoreAllMocks();
+    for (const key of Object.keys(ENV)) delete ENV[key];
+    run.mockReset();
   });
 
   it('throws for unknown server', async () => {
@@ -1728,36 +1662,33 @@ describe('handleClickHouseQuery', () => {
 // ══════════════════════════════════════════════════════════════
 
 describe('handleSshExec', () => {
-  const originalEnv = process.env;
-
   beforeEach(() => {
-    process.env = { ...originalEnv };
     resetConfigCache();
   });
 
   afterEach(() => {
-    process.env = originalEnv;
-    vi.restoreAllMocks();
+    for (const key of Object.keys(ENV)) delete ENV[key];
+    run.mockReset();
   });
 
-  it("runs one command on the server's ssh host, non-interactively, with both streams piped", () => {
+  it("runs one command on the server's ssh host, non-interactively, with both streams piped", async () => {
     mockConfig(PROD_CONFIG, 8100);
     mockLogsRun('up 3 days\n');
-    const result = handleSshExec({ server: 'prod', command: 'uptime' });
-    expect(child_process.spawnSync).toHaveBeenCalledWith(
+    const result = await handleSshExec({ server: 'prod', command: 'uptime' });
+    expect(run).toHaveBeenCalledWith(
       'ssh',
       ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '--', 'prod.example.com', 'uptime'],
-      expect.objectContaining({ timeout: 60000, maxBuffer: 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] }),
+      expect.objectContaining({ timeout: 60000, maxBuffer: 1024 * 1024, env: ENV }),
     );
     expect(result.content[0].text).toBe('exit 0\nup 3 days\n');
   });
 
-  it("returns a failing command's exit status and its stderr, redacted, instead of throwing", () => {
+  it("returns a failing command's exit status and its stderr, redacted, instead of throwing", async () => {
     mockConfig(PROD_CONFIG, 8101);
-    vi.mocked(child_process.spawnSync).mockReturnValue(
+    run.mockResolvedValue(
       spawnResult({ status: 2, stdout: 'partial\n', stderr: 'ls: cannot access x\npassword=hunter2xyz\n' }),
     );
-    const text = handleSshExec({ server: 'prod', command: 'ls x' }).content[0].text;
+    const text = (await handleSshExec({ server: 'prod', command: 'ls x' })).content[0].text;
     expect(text.startsWith('exit 2\n')).toBe(true);
     expect(text).toContain('partial');
     expect(text).toContain('----- stderr -----');
@@ -1765,23 +1696,19 @@ describe('handleSshExec', () => {
     expect(text).not.toContain('hunter2xyz');
   });
 
-  it('honours a timeout between 1 and 600 seconds and refuses anything else', () => {
+  it('honours a timeout between 1 and 600 seconds and refuses anything else', async () => {
     mockConfig(PROD_CONFIG, 8102);
     mockLogsRun('');
-    handleSshExec({ server: 'prod', command: 'sleep 1', timeout_s: 300 });
-    expect(child_process.spawnSync).toHaveBeenCalledWith(
-      'ssh',
-      expect.any(Array),
-      expect.objectContaining({ timeout: 300000 }),
-    );
+    await handleSshExec({ server: 'prod', command: 'sleep 1', timeout_s: 300 });
+    expect(run).toHaveBeenCalledWith('ssh', expect.any(Array), expect.objectContaining({ timeout: 300000 }));
     for (const timeout_s of [0, 601, 1.5, -3]) {
-      expect(() => handleSshExec({ server: 'prod', command: 'true', timeout_s })).toThrow(/timeout_s/);
+      await expect(handleSshExec({ server: 'prod', command: 'true', timeout_s })).rejects.toThrow(/timeout_s/);
     }
   });
 
-  it("throws on a timeout or an ssh that cannot run, without the child's raw output", () => {
+  it("throws on a timeout or an ssh that cannot run, without the child's raw output", async () => {
     mockConfig(PROD_CONFIG, 8103);
-    vi.mocked(child_process.spawnSync).mockReturnValue(
+    run.mockResolvedValue(
       spawnResult({
         status: null,
         signal: 'SIGTERM',
@@ -1790,7 +1717,7 @@ describe('handleSshExec', () => {
         stderr: 'STDERR-MARK password=hunter2xyz\n',
       }),
     );
-    const err = thrownBy(() => handleSshExec({ server: 'prod', command: 'sleep 999' }));
+    const err = await thrownBy(() => handleSshExec({ server: 'prod', command: 'sleep 999' }));
     expect(err.message).toContain('timed out');
     expect(err.message).not.toContain('secret-ish');
     expect(err.message).not.toContain('hunter2xyz');
@@ -1799,68 +1726,64 @@ describe('handleSshExec', () => {
     expect(JSON.stringify(err, Object.getOwnPropertyNames(err))).not.toMatch(/STDOUT-MARK|hunter2xyz/);
   });
 
-  it('says a timed-out remote command may still be running: only the local ssh client is stopped (review-of-legends R4)', () => {
+  it('says a timed-out remote command may still be running: only the local ssh client is stopped (review-of-legends R4)', async () => {
     mockConfig(PROD_CONFIG, 8106);
-    vi.mocked(child_process.spawnSync).mockReturnValue(
+    run.mockResolvedValue(
       spawnResult({ status: null, signal: 'SIGTERM', error: spawnError('ETIMEDOUT'), stdout: '', stderr: '' }),
     );
-    const err = thrownBy(() => handleSshExec({ server: 'prod', command: 'sleep 30; touch /tmp/done', timeout_s: 5 }));
+    const err = await thrownBy(() =>
+      handleSshExec({ server: 'prod', command: 'sleep 30; touch /tmp/done', timeout_s: 5 }),
+    );
     expect(err.message.split('\n')[0]).toBe('ssh_exec failed on prod: timed out after 5s');
     expect(err.message).toContain('may still be running');
     expect(err.message).toContain('before running it again');
   });
 
-  it('says the same when ssh was stopped for output over 1 MB, but not when ssh could not start (trinity R4)', () => {
+  it('says the same when ssh was stopped for output over 1 MB, but not when ssh could not start (trinity R4)', async () => {
     mockConfig(PROD_CONFIG, 8108);
-    vi.mocked(child_process.spawnSync).mockReturnValue(
+    run.mockResolvedValue(
       spawnResult({ status: null, signal: 'SIGTERM', error: spawnError('ENOBUFS'), stdout: '', stderr: '' }),
     );
-    const overflow = thrownBy(() => handleSshExec({ server: 'prod', command: 'cat /var/log/big.log' }));
+    const overflow = await thrownBy(() => handleSshExec({ server: 'prod', command: 'cat /var/log/big.log' }));
     expect(overflow.message).toContain('may still be running');
-    vi.mocked(child_process.spawnSync).mockReturnValue(
-      spawnResult({ status: null, error: spawnError('ENOENT'), stdout: '', stderr: '' }),
-    );
-    const notStarted = thrownBy(() => handleSshExec({ server: 'prod', command: 'uptime' }));
+    run.mockResolvedValue(spawnResult({ status: null, error: spawnError('ENOENT'), stdout: '', stderr: '' }));
+    const notStarted = await thrownBy(() => handleSshExec({ server: 'prod', command: 'uptime' }));
     expect(notStarted.message).toContain('ssh could not run');
     expect(notStarted.message).not.toContain('may still be running');
     // Killed by a signal with no spawn error (fable R4): ssh ran, so the remote command may too.
-    vi.mocked(child_process.spawnSync).mockReturnValue(
-      spawnResult({ status: null, signal: 'SIGKILL', stdout: '', stderr: '' }),
-    );
-    const killed = thrownBy(() => handleSshExec({ server: 'prod', command: 'deploy.sh' }));
+    run.mockResolvedValue(spawnResult({ status: null, signal: 'SIGKILL', stdout: '', stderr: '' }));
+    const killed = await thrownBy(() => handleSshExec({ server: 'prod', command: 'deploy.sh' }));
     expect(killed.message.split('\n')[0]).toBe('ssh_exec failed on prod: killed by SIGKILL');
     expect(killed.message).toContain('may still be running');
   });
 
-  it("redacts secret shapes in a successful command's stdout and keeps the rest (review-of-legends R4)", () => {
+  it("redacts secret shapes in a successful command's stdout and keeps the rest (review-of-legends R4)", async () => {
     mockConfig(PROD_CONFIG, 8107);
-    vi.mocked(child_process.spawnSync).mockReturnValue(
-      spawnResult({ status: 0, stdout: 'ready\npassword=hunter2xyz\n', stderr: '' }),
-    );
-    const text = handleSshExec({ server: 'prod', command: 'cat app.env' }).content[0].text;
+    run.mockResolvedValue(spawnResult({ status: 0, stdout: 'ready\npassword=hunter2xyz\n', stderr: '' }));
+    const text = (await handleSshExec({ server: 'prod', command: 'cat app.env' })).content[0].text;
     expect(text.startsWith('exit 0\nready\n')).toBe(true);
     expect(text).not.toContain('hunter2xyz');
     expect(text).not.toContain('----- stderr -----');
   });
 
-  it('ends ssh options before the host, so a command that looks like an option stays the remote command (fable R1 P1)', () => {
+  it('ends ssh options before the host, so a command that looks like an option stays the remote command (fable R1 P1)', async () => {
     mockConfig(PROD_CONFIG, 8105);
     mockLogsRun('');
     // OpenSSH parses options again after the host unless `--` came first: `-oProxyCommand=…` would run a
     // local command as the bot, outside every sandbox.
-    handleSshExec({ server: 'prod', command: '-oProxyCommand=touch /tmp/pwned' });
-    const argv = vi.mocked(child_process.spawnSync).mock.calls.at(-1)?.[1] as string[];
+    await handleSshExec({ server: 'prod', command: '-oProxyCommand=touch /tmp/pwned' });
+    const argv = run.mock.calls.at(-1)?.[1] as string[];
     expect(argv.indexOf('--')).toBeGreaterThan(-1);
     expect(argv.indexOf('--')).toBeLessThan(argv.indexOf('prod.example.com'));
     expect(argv.at(-1)).toBe('-oProxyCommand=touch /tmp/pwned');
   });
 
-  it('refuses an unknown server, an empty command and one over 8 KB, before running ssh', () => {
+  it('refuses an unknown server, an empty command and one over 8 KB, before running ssh', async () => {
     mockConfig(PROD_CONFIG, 8104);
-    vi.mocked(child_process.spawnSync).mockClear();
-    expect(() => handleSshExec({ server: 'nope', command: 'uptime' })).toThrow(/Unknown server/);
-    expect(() => handleSshExec({ server: 'prod', command: '   ' })).toThrow(/command/);
-    expect(() => handleSshExec({ server: 'prod', command: 'x'.repeat(8193) })).toThrow(/command/);
-    expect(child_process.spawnSync).not.toHaveBeenCalled();
+    run.mockClear();
+    await expect(handleSshExec({ server: 'nope', command: 'uptime' })).rejects.toThrow(/Unknown server/);
+    await expect(handleSshExec({ server: 'prod', command: '   ' })).rejects.toThrow(/command/);
+    await expect(handleSshExec({ server: 'prod', command: 'x'.repeat(8193) })).rejects.toThrow(/command/);
+    expect(run).not.toHaveBeenCalled();
   });
 });

@@ -1,19 +1,18 @@
 /**
- * .prd/43 S9 through the built server, over stdio as the agent's CLI reaches it, with only the env the bot gives it
+ * .prd/43 S9 through the server itself, over MCP as the agent's CLI reaches it, with only the settings the bot gives it
  * (`buildPhoneServer`): `tools/list` is `call` · `calls` on a `line`; `call` hands a fake daemon a request file and
- * returns its call id, audited as `phone.call`; `calls` waits for the call to end and returns its transcript. Runs
- * against `dist/` — `npm run build:packages` first. No real call: the daemon here is a loop over the request files.
+ * returns its call id, audited as `phone.call`; `calls` waits for the call to end and returns its transcript. No real
+ * call: the daemon here is a loop over the request files.
  */
 
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { connectInProcess } from '../__fixtures__/in-process-client.js';
+import { PhoneMcpServer } from './phone-mcp-server.js';
 
-const BIN = path.join(__dirname, 'dist', 'phone-mcp-server.js');
-const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'phone-mcp-stdio-'));
+const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'phone-mcp-protocol-'));
 const CONFIG_FILE = path.join(ROOT, 'config.json');
 const AUDIT = path.join(ROOT, 'data', 'env-audit');
 const PHONE = path.join(ROOT, 'data', 'phone');
@@ -37,7 +36,7 @@ fs.writeFileSync(
   }),
 );
 
-/** The env `buildPhoneServer` gives the server — nothing else (no secret store). */
+/** The settings `buildPhoneServer` gives the server — nothing else (no secret store). */
 const ENV = {
   SOMA_CONFIG_FILE: CONFIG_FILE,
   SOMA_AUDIT_DIR: AUDIT,
@@ -52,17 +51,11 @@ afterEach(() => {
   daemon = undefined;
 });
 
-async function connect(): Promise<Client> {
-  const client = new Client({ name: 'phone-stdio-test', version: '1.0.0' });
-  await client.connect(
-    new StdioClientTransport({ command: process.execPath, args: [BIN], env: ENV, stderr: 'ignore' }),
-  );
-  return client;
-}
+const connect = () => connectInProcess(new PhoneMcpServer(ENV));
 
 const text = (r: unknown) => (r as { content: Array<{ text: string }> }).content[0].text;
 
-describe('phone MCP over stdio', () => {
+describe('phone MCP over the protocol', () => {
   it('tools/list: call and calls, each on a line', async () => {
     const client = await connect();
     try {

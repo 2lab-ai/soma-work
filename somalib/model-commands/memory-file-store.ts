@@ -1,7 +1,7 @@
 /**
  * Standalone MemoryStore implementation using file I/O.
  * No dependency on app-level modules (Logger, env-paths, etc.).
- * Used by MCP servers that run as separate processes.
+ * Used by the model-command MCP server, which is told its data directory.
  */
 import * as fs from 'fs';
 import * as path from 'path';

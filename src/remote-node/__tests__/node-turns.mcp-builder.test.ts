@@ -1,11 +1,12 @@
 /**
  * A node turn's MCP with the real config builder (#1532 review rounds 2–3, P1). The secrets the wire guard looks for in
- * the spawn frame are deny-by-default: every env value of a relayed server, except under the names the builder emits
- * for identifiers, paths and contexts (`BUILDER_NON_SECRET_ENV_NAMES` — the runtime's list, imported here), and every
- * header value (and a header's credential). So a normal Slack turn with server-tools starts — the speaker's Slack id is
- * server-tools' `SOMA_REQUESTER` and part of the filesystem server's `/tmp/<userId>`, the model is on `--model` — while
- * a credential under any name (`DATABASE_URL`, `DB_PASSWORD`, an unknown one) or a real Authorization header value
- * copied into another server's args is refused before the channel opens.
+ * the spawn frame are deny-by-default: every setting of the main side's own servers and every env value of a relayed
+ * one, except under the names the builder emits for identifiers, paths and contexts (`BUILDER_NON_SECRET_ENV_NAMES` —
+ * the runtime's list, imported here), and every header value (and a header's credential). So a normal Slack turn with
+ * server-tools starts — the speaker's Slack id is server-tools' `SOMA_REQUESTER` and part of the filesystem server's
+ * `/tmp/<userId>`, the model is on `--model` — while a credential under any name (`DATABASE_URL`, `DB_PASSWORD`, an
+ * unknown one) or a real Authorization header value copied into another server's args is refused before the channel
+ * opens.
  */
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -38,6 +39,7 @@ vi.mock('../../env-paths', () => {
 import type { NodeTurnPolicy } from '../../agent-runtime/node-placement';
 import { evaluateToolPolicy } from '../../agent-runtime/policy/tool-policy';
 import { RemoteSpawnRefusedError } from '../../agent-runtime/remote/remote-claude-process';
+import { internalServerSettings } from '../../internal-mcp-servers';
 import { BUILDER_NON_SECRET_ENV_NAMES, McpConfigBuilder } from '../../mcp-config-builder';
 import { channelPair, type RecordingChannel } from '../__fixtures__/channel-pair';
 import { GitCredentials } from '../git-credentials';
@@ -54,6 +56,7 @@ const DB_ENV = {
   DB_PASSWORD: 'db-password-only-SECRET-1532',
   UPSTREAM_OPAQUE: 'an-opaque-value-under-an-unknown-name-1532',
 };
+const SLACK_TOKEN = 'xoxb-bot-token-for-builder-test-1532';
 const PLACEMENT = { nodeId: 'node_a', workDir: '/Users/owner/soma-work/session-1', repo: 'owner/repo' };
 const MAIN_ENV: Record<string, string> = {
   PATH: '/usr/bin:/bin',
@@ -83,9 +86,11 @@ beforeEach(() => {
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'node-mcp-builder-git-'));
   tokens = new TurnTokens();
   opened = [];
+  vi.stubEnv('SLACK_BOT_TOKEN', SLACK_TOKEN);
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   fs.rmSync(dataDir, { recursive: true, force: true });
 });
 
@@ -147,12 +152,11 @@ function spawnOptions(env: Record<string, string>, args: string[]): SpawnOptions
   return { command: '/main/only/claude', args, cwd: PLACEMENT.workDir, env, signal: new AbortController().signal };
 }
 
-describe('the spawn frame’s secrets: every relayed env value but the builder’s listed identifiers, and every header value (review rounds 2–3, P1)', () => {
+describe('the spawn frame’s secrets: every env value of a server that stays here but the builder’s listed identifiers, and every header value (review rounds 2–3, P1)', () => {
   it('the real builder’s Slack turn with server-tools and the filesystem server starts; a copied header value does not', async () => {
     const servers = await builtServers();
     // What the reviewer saw: the speaker's id is server-tools' requester and part of the filesystem server's args.
-    const serverTools = servers['server-tools'] as { env: Record<string, string> };
-    expect(serverTools.env.SOMA_REQUESTER).toBe(USER);
+    expect(internalServerSettings(servers['server-tools'])?.SOMA_REQUESTER).toBe(USER);
     expect(JSON.stringify((servers.filesystem as { args: string[] }).args)).toContain(USER);
 
     const prepared = nodeTurns().prepare({
@@ -190,9 +194,9 @@ describe('the spawn frame’s secrets: every relayed env value but the builder�
     expect(opened).toHaveLength(0);
   });
 
-  it('a credential under any name is refused when copied into another server — DATABASE_URL, DB_PASSWORD, an unknown name (review round 3, P1)', async () => {
+  it('a credential under any name is refused when copied into another server — DATABASE_URL, DB_PASSWORD, an unknown name, the Slack token the main side’s own servers hold (review round 3, P1)', async () => {
     const servers = await builtServers();
-    for (const [name, value] of Object.entries(DB_ENV)) {
+    for (const [name, value] of Object.entries({ ...DB_ENV, SLACK_BOT_TOKEN: SLACK_TOKEN })) {
       const prepared = nodeTurns().prepare({
         sessionOwner: 'U0OWNER',
         sessionKey: `work:C0123ABCD:1700000000.000100`,
@@ -215,7 +219,10 @@ describe('the spawn frame’s secrets: every relayed env value but the builder�
     const servers = await builtServers();
     const names = Object.entries(servers)
       .filter(([server]) => server !== 'db')
-      .flatMap(([, config]) => Object.keys(((config as { env?: Record<string, string> }).env ?? {}) as object));
+      .flatMap(([, config]) =>
+        Object.keys(internalServerSettings(config) ?? (config as { env?: Record<string, string> }).env ?? {}),
+      );
+    expect(names).toContain('SLACK_BOT_TOKEN');
     expect(names).toContain('SOMA_REQUESTER');
     expect(BUILDER_NON_SECRET_ENV_NAMES.has('SOMA_REQUESTER')).toBe(true);
     for (const name of names) {

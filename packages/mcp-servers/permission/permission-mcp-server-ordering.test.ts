@@ -9,18 +9,18 @@
 
 import { sharedStore } from '@soma/process-shared/permission/shared-store.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createPermissionPromptHandler } from './permission-mcp-server.js';
 
 describe('permission_prompt ordering', () => {
   afterEach(() => {
     vi.restoreAllMocks();
-    vi.unstubAllEnvs();
   });
 
   it('stores the pending approval before posting the prompt, and cleans up if posting fails', async () => {
-    vi.stubEnv('SLACK_BOT_TOKEN', 'xoxb-ordering-test');
-    vi.stubEnv('SLACK_CONTEXT', JSON.stringify({ channel: 'C1', threadTs: '1.000', user: 'U1' }));
-    const { getPermissionServer } = await import('./permission-mcp-server.js');
-    const server = getPermissionServer();
+    const server = createPermissionPromptHandler({
+      slackToken: 'xoxb-ordering-test',
+      slackContext: { channel: 'C1', threadTs: '1.000', user: 'U1' },
+    });
 
     const calls: string[] = [];
     vi.spyOn(sharedStore, 'storePendingApproval').mockImplementation(async () => {
@@ -46,10 +46,10 @@ describe('permission_prompt ordering', () => {
   // records this server wrote. mcp-tool-permission grant requests share the
   // pending directory and must stay unanswerable by their own requester.
   it('stamps its pending approval as a permission prompt', async () => {
-    vi.stubEnv('SLACK_BOT_TOKEN', 'xoxb-ordering-test');
-    vi.stubEnv('SLACK_CONTEXT', JSON.stringify({ channel: 'C1', threadTs: '1.000', user: 'U1' }));
-    const { getPermissionServer } = await import('./permission-mcp-server.js');
-    const server = getPermissionServer();
+    const server = createPermissionPromptHandler({
+      slackToken: 'xoxb-ordering-test',
+      slackContext: { channel: 'C1', threadTs: '1.000', user: 'U1' },
+    });
 
     const stored: unknown[] = [];
     vi.spyOn(sharedStore, 'storePendingApproval').mockImplementation(async (_id, approval) => {

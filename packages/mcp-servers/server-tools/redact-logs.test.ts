@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { REDACTED, redactLogSecrets } from './redact-logs.js';
+import { REDACTED, redactLogOutput, redactLogSecrets } from './redact-logs.js';
 
 // ── Fixtures ────────────────────────────────────────────────
 // Every complete credential shape is assembled at load time from parts that mean nothing on their own:
@@ -642,6 +642,27 @@ describe('redactLogSecrets: properties', () => {
   it('is idempotent', () => {
     const once = redactLogSecrets(CORPUS);
     expect(redactLogSecrets(once)).toBe(once);
+  });
+
+  it('redactLogOutput answers the same, letting the bot work in between', async () => {
+    for (const text of [CORPUS, '', 'token:\n  abc\n', 'a\r\nsecret=xyzxyz\r\n']) {
+      expect(await redactLogOutput(text)).toBe(redactLogSecrets(text));
+    }
+    // Two seconds' worth of someone's log must not be two seconds without Slack, the dashboard or another session.
+    const long = '"token":\n'.repeat(20_000);
+    let turns = 0;
+    let done = false;
+    const others = (async () => {
+      while (!done) {
+        await new Promise((resolve) => setImmediate(resolve));
+        turns += 1;
+      }
+    })();
+    const answer = await redactLogOutput(long);
+    done = true;
+    await others;
+    expect(answer).toBe(redactLogSecrets(long));
+    expect(turns).toBeGreaterThan(3);
   });
 
   it('stays linear on adversarial 1 MB single lines', () => {

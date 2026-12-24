@@ -21,6 +21,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CONFIG_FILE, DATA_DIR, SECRETS_DIR } from '../../env-paths';
+import { createInternalMcpServer } from '../../internal-mcp-servers';
 import type { McpConfig, SlackContext } from '../../mcp-config-builder';
 import { credentialPaths } from '../../sandbox/admin-sandbox-profile';
 import { DEV_DOMAIN_ALLOWLIST } from '../../sandbox/dev-domain-allowlist';
@@ -246,6 +247,36 @@ describe('buildStreamOptions — option parity (epic #1023 P1)', () => {
     it('without a registry or environment plugins in config.json, gates nothing', async () => {
       const run = await mcpHook(makeDeps());
       expect(await run(TOOL)).toEqual({ continue: true });
+    });
+
+    // The dev-tools gh merges and opens PRs as the github MCP server does: a grant gate the operator put on that
+    // server's tool holds for the same act through gh.
+    it('holds a dev-tools gh merge and PR create to the grants of the github server, when it is gated', async () => {
+      fs.writeFileSync(
+        CONFIG_FILE,
+        JSON.stringify({ github: { permission: { merge_pull_request: 'write', create_pull_request: 'write' } } }),
+        'utf8',
+      );
+      const GH = 'mcp__dev-tools__gh';
+      const R = ['-R', 'acme/widgets'];
+      const merge = { args: ['pr', 'merge', '5', ...R, '--match-head-commit', 'a'.repeat(40), '--squash'] };
+      const create = { args: ['pr', 'create', ...R, '--head', 'x', '--title', 't', '--body', 'b'] };
+      const closed = vi.fn((name: string) => (name.startsWith('mcp__github__') ? 'no write grant' : null));
+      const run = await mcpHook(makeDeps({ checkMcpToolPermission: closed }), '1700000000.0781');
+      expect((await run(GH, merge)).hookSpecificOutput?.permissionDecision).toBe('deny');
+      expect((await run(GH, create)).hookSpecificOutput?.permissionDecision).toBe('deny');
+      expect(await run(GH, { args: ['pr', 'view', '5', ...R] })).toEqual({ continue: true });
+      expect(await run(GH, { args: ['pr', 'comment', '5', ...R, '--body', 'pr merge'] })).toEqual({ continue: true });
+      const open = await mcpHook(makeDeps({ checkMcpToolPermission: vi.fn(() => null) }), '1700000000.0782');
+      expect(await open(GH, merge)).toEqual({ continue: true });
+    });
+
+    it('without a gate on the github server a dev-tools gh merge asks no grant', async () => {
+      const checkMcpToolPermission = vi.fn(() => null);
+      const run = await mcpHook(makeDeps({ checkMcpToolPermission }), '1700000000.0783');
+      const args = ['pr', 'merge', '5', '-R', 'acme/widgets', '--match-head-commit', 'a'.repeat(40), '--squash'];
+      expect(await run('mcp__dev-tools__gh', { args })).toEqual({ continue: true });
+      expect(checkMcpToolPermission).not.toHaveBeenCalled();
     });
 
     // env-access WU2 (#1210): host commands are an admin's, whatever the server-tools grants say.
@@ -989,24 +1020,25 @@ describe('sandbox: admin profile and write protection (env-access WU2, #1210)', 
     });
 
     it('in a shared thread the speaker may attach files from the session folder it works in', async () => {
+      const slackMcp = createInternalMcpServer('slack-mcp', {
+        SLACK_BOT_TOKEN: 'xoxb-upload-roots-test',
+        SLACK_MCP_CONTEXT: JSON.stringify({ channel: 'C1', threadTs: '1.1' }),
+        SOMA_UPLOAD_ROOTS: JSON.stringify([path.join('/tmp', SAFE_USER)]),
+      });
       const deps = makeDeps({
         mcpConfigBuilder: {
           buildConfig: vi.fn(async () =>
             makeMcpConfig({
               mcpServers: {
-                'slack-mcp': {
-                  type: 'stdio',
-                  command: 'slack-mcp',
-                  env: { SOMA_UPLOAD_ROOTS: JSON.stringify([path.join('/tmp', SAFE_USER)]) },
-                },
+                'slack-mcp': slackMcp,
               },
             }),
           ),
         },
       });
       const { options } = await withSettings(false, () => build(SAFE_USER, deps));
-      const env = (options.mcpServers?.['slack-mcp'] as { env?: Record<string, string> }).env;
-      const roots = JSON.parse(env?.SOMA_UPLOAD_ROOTS ?? '[]') as string[];
+      expect(options.mcpServers?.['slack-mcp']).toBe(slackMcp);
+      const roots = JSON.parse(slackMcp.instance.env.SOMA_UPLOAD_ROOTS ?? '[]') as string[];
       // The roots built for the speaker, then the session folder (and the CLI temp directory once the user's root
       // exists on this host).
       expect(roots.slice(0, 2)).toEqual([path.join('/tmp', SAFE_USER), WORK_DIR]);

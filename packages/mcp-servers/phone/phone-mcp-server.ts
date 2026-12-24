@@ -1,29 +1,31 @@
-#!/usr/bin/env node
-
 /**
  * phone MCP server — an environment's phone line (.prd/43 A4 · S9, .prd/44 §4; #1578 D3). Two tools, moved from
  * server-tools `phone_call` · `phone_calls` with their inputs, words and ledger: `call` dials a number, `calls` reads
  * the calls placed. `line` names the line: the server-tools server whose `phone` section it is — the configuration
  * stays where it was (.prd/43 decision 11), so the environment's grants, secret grants and cards carry over by name.
  *
- * The line itself is the daemon's (`src/phone/`): this stdio server lives as long as one session, so `call` hands the
- * daemon a request file and waits for its answer (`env-phone.ts`). Its key is the daemon's too — this server is given
- * no secret store and resolves no `{"$secret"}`: a section whose key is not such a reference is left out, as
- * server-tools leaves it out. Env: `SOMA_CONFIG_FILE`, `SOMA_AUDIT_DIR`, `SOMA_PHONE_DIR`, `SOMA_PHONE_CONTEXT`,
+ * The line itself is the daemon's (`src/phone/`), one for everyone, and this server is one turn's: `call` hands the line
+ * a request file and waits for its answer (`env-phone.ts`). Its key is the line's too — this server is given no secret
+ * store and resolves no `{"$secret"}`: a section whose key is not such a reference is left out, as server-tools leaves
+ * it out. Settings: `SOMA_CONFIG_FILE`, `SOMA_AUDIT_DIR`, `SOMA_PHONE_DIR`, `SOMA_PHONE_CONTEXT`,
  * `SOMA_REQUESTER` (`src/mcp-config-builder.ts` `buildPhoneServer`).
  */
 
 import { createHash } from 'node:crypto';
-import path from 'node:path';
 import { appendAudit } from '@soma/process-shared/env-github/env-audit.js';
-import type { ToolDefinition, ToolResult } from '@soma/process-shared/mcp/base-mcp-server.js';
+import type {
+  McpServerEnv,
+  ToolCallContext,
+  ToolDefinition,
+  ToolResult,
+} from '@soma/process-shared/mcp/base-mcp-server.js';
 import { BaseMcpServer } from '@soma/process-shared/mcp/base-mcp-server.js';
 import { ConfigCache } from '@soma/process-shared/mcp/config-cache.js';
+import { McpServerLogger } from '@soma/process-shared/mcp/server-logger.js';
 import { isSecretRef } from '@soma/process-shared/secret-ref.js';
-import { StderrLogger } from '@soma/process-shared/stderr-logger.js';
 import { envPhone, PhoneToolError, phoneCallArgs, phoneContextFromEnv, readCalls, requestCall } from './env-phone.js';
 
-const configLogger = new StderrLogger('phone:config');
+const configLogger = new McpServerLogger('phone:config');
 
 // ── Config: the `phone` sections of the server-tools servers ──
 
@@ -60,118 +62,128 @@ function loadLines(raw: unknown): Map<string, PhoneLine> {
   return lines;
 }
 
-const configCache = new ConfigCache<Map<string, PhoneLine>>(new Map(), {
-  section: 'server-tools',
-  // Section removed or invalid → no lines.
-  loader: (raw: unknown) => loadLines(raw),
-});
+type TextResult = { content: Array<{ type: 'text'; text: string }> };
 
-export function loadConfig(): Map<string, PhoneLine> {
-  return configCache.get();
+/** The two tools for one session: `env` says whose it is and where its files are. */
+export interface PhoneTools {
+  loadConfig(): Map<string, PhoneLine>;
+  resetConfigCache(): void;
+  call(args: Record<string, unknown>): Promise<TextResult>;
+  calls(args: Record<string, unknown>, signal?: AbortSignal): Promise<TextResult>;
 }
 
-export function resetConfigCache(): void {
-  configCache.reset();
-}
+export function createPhoneTools(env: McpServerEnv): PhoneTools {
+  const configCache = new ConfigCache<Map<string, PhoneLine>>(new Map(), {
+    file: () => env.SOMA_CONFIG_FILE,
+    section: 'server-tools',
+    // Section removed or invalid → no lines.
+    loader: (raw: unknown) => loadLines(raw),
+  });
+  const loadConfig = () => configCache.get();
 
-/** The server `line` names, as server-tools found the server its `server` named: `Unknown server` when none. */
-function phoneServer(line: unknown): { name: string; config: PhoneLine } {
-  const config = typeof line === 'string' ? loadConfig().get(line) : undefined;
-  if (typeof line !== 'string' || !config) throw new Error(`Unknown server: ${line}`);
-  return { name: line, config };
-}
+  /** The server `line` names, as server-tools found the server its `server` named: `Unknown server` when none. */
+  function phoneServer(line: unknown): { name: string; config: PhoneLine } {
+    const config = typeof line === 'string' ? loadConfig().get(line) : undefined;
+    if (typeof line !== 'string' || !config) throw new Error(`Unknown server: ${line}`);
+    return { name: line, config };
+  }
 
-// ── call · calls ──
+  // ── call · calls ──
 
-/**
- * Dial a number on the environment's line. The daemon holds the line, so this hands it a request file and waits
- * for the call id. A real call costs money and reaches a person: it needs a requester and is audited before and
- * after, like the other environment writes. `phoneDir` is for tests.
- */
-export async function handleCall(args: Record<string, unknown>, phoneDir = process.env.SOMA_PHONE_DIR) {
-  const env = phoneServer(args.line);
-  let audit: Omit<Parameters<typeof appendAudit>[1], 'phase'> | undefined;
-  let detail: Record<string, unknown> = {};
-  try {
-    const cfg = envPhone(env.name, env.config.phone);
-    const call = phoneCallArgs(cfg, args);
-    if (!phoneDir) throw new PhoneToolError('not dialed: the phone service is not configured (SOMA_PHONE_DIR)');
-    const requester = process.env.SOMA_REQUESTER;
-    if (!requester) throw new PhoneToolError('not dialed: the session has no requester to record');
-    audit = {
-      server: env.name,
-      ...(env.config.envUser ? { envUser: env.config.envUser } : {}),
-      requester,
-      tool: 'phone.call',
-      action: 'dial',
-    };
-    detail = {
-      to: call.to,
-      title: call.title,
-      maxMinutes: call.maxMinutes,
-      purposeSha256: createHash('sha256').update(call.purpose).digest('hex'),
-    };
+  /**
+   * Dial a number on the environment's line. The daemon holds the line, so this hands it a request file and waits
+   * for the call id. A real call costs money and reaches a person: it needs a requester and is audited before and
+   * after, like the other environment writes.
+   */
+  async function call(args: Record<string, unknown>): Promise<TextResult> {
+    const line = phoneServer(args.line);
+    const phoneDir = env.SOMA_PHONE_DIR;
+    let audit: Omit<Parameters<typeof appendAudit>[1], 'phase'> | undefined;
+    let detail: Record<string, unknown> = {};
     try {
-      appendAudit(process.env.SOMA_AUDIT_DIR, { ...audit, phase: 'intent', detail });
-    } catch (err) {
-      audit = undefined;
-      throw new PhoneToolError(`not dialed: ${(err as Error).message}`);
-    }
-    const placed = await requestCall(phoneDir, {
-      env: env.name,
-      ...call,
-      requester,
-      context: phoneContextFromEnv(process.env.SOMA_PHONE_CONTEXT),
-    });
-    // The call is placed: from here on nothing may turn it into a failure (a retry would dial a second call).
-    let warning: string | undefined;
-    try {
-      appendAudit(process.env.SOMA_AUDIT_DIR, {
-        ...audit,
-        phase: 'done',
-        detail: { ...detail, callId: placed.callId },
-      });
-    } catch (err) {
-      warning = `the call is placed, but its audit line was not written: ${(err as Error).message}`;
-      configLogger.warn('call: closing audit line not written', { callId: placed.callId, error: warning });
-    }
-    audit = undefined;
-    const answer = {
-      callId: placed.callId,
-      status: 'dialing',
-      to: call.to,
-      title: call.title,
-      maxMinutes: call.maxMinutes,
-      next: 'The call runs on its own. Follow it with calls {line, call_id, wait_seconds}; it ends with a transcript.',
-      ...(placed.notice ? { notice: placed.notice } : {}),
-      ...(warning ? { warning } : {}),
-    };
-    return { content: [{ type: 'text' as const, text: JSON.stringify(answer) }] };
-  } catch (err) {
-    const message = err instanceof PhoneToolError ? err.message : `call failed on ${env.name}`;
-    if (audit) {
+      const cfg = envPhone(line.name, line.config.phone);
+      const asked = phoneCallArgs(cfg, args);
+      if (!phoneDir) throw new PhoneToolError('not dialed: the phone service is not configured (SOMA_PHONE_DIR)');
+      const requester = env.SOMA_REQUESTER;
+      if (!requester) throw new PhoneToolError('not dialed: the session has no requester to record');
+      audit = {
+        server: line.name,
+        ...(line.config.envUser ? { envUser: line.config.envUser } : {}),
+        requester,
+        tool: 'phone.call',
+        action: 'dial',
+      };
+      detail = {
+        to: asked.to,
+        title: asked.title,
+        maxMinutes: asked.maxMinutes,
+        purposeSha256: createHash('sha256').update(asked.purpose).digest('hex'),
+      };
       try {
-        appendAudit(process.env.SOMA_AUDIT_DIR, { ...audit, phase: 'failed', detail: { ...detail, error: message } });
-      } catch {
-        // The intent is on the ledger; the failure is reported to the caller either way.
+        appendAudit(env.SOMA_AUDIT_DIR, { ...audit, phase: 'intent', detail });
+      } catch (err) {
+        audit = undefined;
+        throw new PhoneToolError(`not dialed: ${(err as Error).message}`);
       }
+      const placed = await requestCall(phoneDir, {
+        env: line.name,
+        ...asked,
+        requester,
+        context: phoneContextFromEnv(env.SOMA_PHONE_CONTEXT),
+      });
+      // The call is placed: from here on nothing may turn it into a failure (a retry would dial a second call).
+      let warning: string | undefined;
+      try {
+        appendAudit(env.SOMA_AUDIT_DIR, {
+          ...audit,
+          phase: 'done',
+          detail: { ...detail, callId: placed.callId },
+        });
+      } catch (err) {
+        warning = `the call is placed, but its audit line was not written: ${(err as Error).message}`;
+        configLogger.warn('call: closing audit line not written', { callId: placed.callId, error: warning });
+      }
+      audit = undefined;
+      const answer = {
+        callId: placed.callId,
+        status: 'dialing',
+        to: asked.to,
+        title: asked.title,
+        maxMinutes: asked.maxMinutes,
+        next: 'The call runs on its own. Follow it with calls {line, call_id, wait_seconds}; it ends with a transcript.',
+        ...(placed.notice ? { notice: placed.notice } : {}),
+        ...(warning ? { warning } : {}),
+      };
+      return { content: [{ type: 'text' as const, text: JSON.stringify(answer) }] };
+    } catch (err) {
+      const message = err instanceof PhoneToolError ? err.message : `call failed on ${line.name}`;
+      if (audit) {
+        try {
+          appendAudit(env.SOMA_AUDIT_DIR, { ...audit, phase: 'failed', detail: { ...detail, error: message } });
+        } catch {
+          // The intent is on the ledger; the failure is reported to the caller either way.
+        }
+      }
+      throw new Error(message);
     }
-    throw new Error(message);
   }
-}
 
-/** The environment's recent calls, or one call with its transcript (optionally waiting for it to end). */
-export async function handleCalls(args: Record<string, unknown>, phoneDir = process.env.SOMA_PHONE_DIR) {
-  const env = phoneServer(args.line);
-  try {
-    envPhone(env.name, env.config.phone);
-    if (!phoneDir) throw new PhoneToolError('the phone service is not configured (SOMA_PHONE_DIR)');
-    const answer = await readCalls(phoneDir, env.name, args, process.env.SOMA_REQUESTER, false);
-    return { content: [{ type: 'text' as const, text: JSON.stringify(answer) }] };
-  } catch (err) {
-    if (err instanceof PhoneToolError) throw new Error(err.message);
-    throw new Error(`calls failed on ${env.name}`);
+  /** The environment's recent calls, or one call with its transcript (optionally waiting for it to end). */
+  async function calls(args: Record<string, unknown>, signal?: AbortSignal): Promise<TextResult> {
+    const line = phoneServer(args.line);
+    const phoneDir = env.SOMA_PHONE_DIR;
+    try {
+      envPhone(line.name, line.config.phone);
+      if (!phoneDir) throw new PhoneToolError('the phone service is not configured (SOMA_PHONE_DIR)');
+      const answer = await readCalls(phoneDir, line.name, args, env.SOMA_REQUESTER, false, signal);
+      return { content: [{ type: 'text' as const, text: JSON.stringify(answer) }] };
+    } catch (err) {
+      if (err instanceof PhoneToolError) throw new Error(err.message);
+      throw new Error(`calls failed on ${line.name}`);
+    }
   }
+
+  return { loadConfig, resetConfigCache: () => configCache.reset(), call, calls };
 }
 
 // ── Server ──
@@ -228,34 +240,26 @@ const PHONE_TOOLS: ToolDefinition[] = [
   },
 ];
 
-class PhoneMcpServer extends BaseMcpServer {
-  constructor() {
-    super('phone');
+export class PhoneMcpServer extends BaseMcpServer {
+  private readonly tools: PhoneTools;
+
+  constructor(env: McpServerEnv) {
+    super('phone', env);
+    this.tools = createPhoneTools(this.env);
   }
 
   defineTools(): ToolDefinition[] {
     return PHONE_TOOLS;
   }
 
-  async handleTool(name: string, args: Record<string, unknown>): Promise<ToolResult> {
+  async handleTool(name: string, args: Record<string, unknown>, { signal }: ToolCallContext): Promise<ToolResult> {
     switch (name) {
       case 'call':
-        return await handleCall(args);
+        return await this.tools.call(args);
       case 'calls':
-        return await handleCalls(args);
+        return await this.tools.calls(args, signal);
       default:
         throw new Error(`Unknown tool: ${name}`);
     }
   }
-}
-
-const invokedDirectly =
-  require.main === module ||
-  ['phone-mcp-server.ts', 'phone-mcp-server.js'].includes(path.basename(process.argv[1] ?? ''));
-
-if (invokedDirectly) {
-  new PhoneMcpServer().run().catch((error) => {
-    console.error('Failed to start Phone MCP Server', error);
-    process.exit(1);
-  });
 }

@@ -5,10 +5,7 @@
   "main": "./dist/mcp-tool-permission-mcp-server.js",
   "types": "./dist/mcp-tool-permission-mcp-server.d.ts",
   "exports": {
-    "./bin": "./dist/mcp-tool-permission-mcp-server.js"
-  },
-  "bin": {
-    "mcp-tool-permission-mcp-server": "./dist/mcp-tool-permission-mcp-server.js"
+    ".": "./dist/mcp-tool-permission-mcp-server.js"
   },
   "files": ["dist"],
   "scripts": {

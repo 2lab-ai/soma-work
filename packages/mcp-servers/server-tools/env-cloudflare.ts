@@ -600,7 +600,7 @@ function headers(account: CfAccountConfig, json: boolean): Record<string, string
 }
 
 /**
- * Zone proofs per fetch (one per process in production), by account and zone: a proof in flight is shared by
+ * Zone proofs per fetch (one per server instance — a turn — in production), by account and zone: a proof in flight is shared by
  * concurrent calls; a failed one is forgotten, so the next call asks again.
  */
 const provenZones = new WeakMap<CfFetch, Map<string, Promise<void>>>();

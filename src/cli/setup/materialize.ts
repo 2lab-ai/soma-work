@@ -337,7 +337,7 @@ function readAsset(asset: PackagedAsset | undefined, label: string): string {
  * |-----------------------|-----------------------------------------------------------|
  * | `ANTHROPIC_BASE_URL`  | `src/config.ts` `config.auth.llmux.baseUrl`                 |
  * | `ANTHROPIC_API_KEY`   | `src/config.ts` `config.auth.llmux.apiKey`                  |
- * | `BASE_DIRECTORY`      | `src/config.ts`, `src/mcp/server-factory.ts`               |
+ * | `BASE_DIRECTORY`      | `src/config.ts`                                            |
  * | `SOMA_BASE_DIRECTORY` | `packages/slack` message-validator                         |
  *
  * The two `ANTHROPIC_` names are the CLI's own; `BASE_DIRECTORY` is a legacy

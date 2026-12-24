@@ -5,10 +5,7 @@
   "main": "./dist/phone-mcp-server.js",
   "types": "./dist/phone-mcp-server.d.ts",
   "exports": {
-    "./bin": "./dist/phone-mcp-server.js"
-  },
-  "bin": {
-    "phone-mcp-server": "./dist/phone-mcp-server.js"
+    ".": "./dist/phone-mcp-server.js"
   },
   "files": ["dist"],
   "scripts": {

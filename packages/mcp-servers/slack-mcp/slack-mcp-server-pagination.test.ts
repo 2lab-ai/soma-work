@@ -13,7 +13,7 @@ import { describe, expect, it } from 'vitest';
  */
 
 // ── Extract testable logic from the source ────────────────────
-// Since the server class is not exported and auto-starts on import,
+// The core logic is in private methods of the server class:
 // we extract and test the core logic in isolation by reading the source
 // and validating the interface contract + behavioral expectations.
 

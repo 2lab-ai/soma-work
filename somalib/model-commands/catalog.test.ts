@@ -3,6 +3,7 @@ import {
   applyInstructionOperations,
   getDefaultSessionSnapshot,
   listModelCommands,
+  type ModelCommandStores,
   registerSkillStore,
   runModelCommand,
   type SkillStore,
@@ -381,6 +382,23 @@ describe('MANAGE_SKILL share dispatcher', () => {
       },
     });
     void originalStore; // explicit ignore — kept for symmetry with beforeEach
+  });
+
+  // The bot registers its own stores once, for the process; a model-command server is one turn's, in the same process.
+  it('runs on the stores its caller passes and never touches the registered ones (nor another caller’s)', () => {
+    registerSkillStore(makeStubStore({ listSkills: () => [{ name: 'the-hosts', description: '' }] }));
+    const list = (stores?: ModelCommandStores) => {
+      const request = { commandId: 'MANAGE_SKILL', params: { action: 'list' } } as ModelCommandRunRequest;
+      const result = runModelCommand(request, shareCtx(), stores);
+      return result.ok
+        ? (result.payload as { skills: Array<{ name: string }> }).skills.map((s) => s.name)
+        : result.error;
+    };
+    const a = { skill: makeStubStore({ listSkills: () => [{ name: 'a', description: '' }] }) };
+    const b = { skill: makeStubStore({ listSkills: () => [{ name: 'b', description: '' }] }) };
+    expect([list(a), list(b), list(), list(a)]).toEqual([['a'], ['b'], ['the-hosts'], ['a']]);
+    // A caller without a store has none: it does not fall back to the process's.
+    expect(() => list({})).toThrow('Skill store not registered');
   });
 
   it('happy path — under cap returns ok=true with name + content in payload', () => {

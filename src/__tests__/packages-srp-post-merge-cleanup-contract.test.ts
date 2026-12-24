@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 //
 //   - The original mcp-servers directory at the repo root is no longer a
 //     workspace and is no longer referenced by src/mcp-config-builder.ts or
-//     src/internal-mcp-server-resolver.ts. Phase 0 already outlaws it for
+//     src/internal-mcp-servers.ts. Phase 0 already outlaws it for
 //     production paths, but vitest.config.ts still collects its dead test
 //     files, producing a false-green CI signal.
 //   - biome.json and package.json lint commands omit packages-star, leaving

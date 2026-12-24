@@ -5,10 +5,7 @@
   "main": "./dist/slack-mcp-server.js",
   "types": "./dist/slack-mcp-server.d.ts",
   "exports": {
-    "./bin": "./dist/slack-mcp-server.js"
-  },
-  "bin": {
-    "slack-mcp-server": "./dist/slack-mcp-server.js"
+    ".": "./dist/slack-mcp-server.js"
   },
   "files": ["dist"],
   "scripts": {

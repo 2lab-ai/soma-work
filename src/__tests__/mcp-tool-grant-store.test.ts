@@ -114,7 +114,7 @@ describe('McpToolGrantStore', () => {
 
   // ── S4: atomic write (file survives reload) ──
   it("two processes writing the same file: a write never drops the other one's grant (#621)", () => {
-    // The MCP child and the main process each hold a store over one file; each loaded it at start.
+    // The MCP server and the main process each hold a store over one file; each loaded it at start.
     const other = new McpToolGrantStore(dir);
     const expiresAt = new Date(Date.now() + 86400000).toISOString();
     store.setGrant('U_B', 'server-tools', 'read', expiresAt, 'U_ADMIN');
@@ -161,7 +161,7 @@ describe('McpToolGrantStore', () => {
     const earlier = store.setGrant('U_A', 'github', 'write', expiresAt, 'U_ADMIN0');
     const change = store.setGrant('U_A', 'github', 'write', expiresAt, 'U_ADMIN1');
     expect(earlier.written).toEqual(change.replaced);
-    // Another admin revokes meanwhile (in the MCP child).
+    // Another admin revokes meanwhile (in the MCP server).
     new McpToolGrantStore(dir).revokeGrant('U_A', 'github', 'all');
     expect(store.restoreGrant('U_A', 'github', 'write', change)).toBe(false);
     expect(new McpToolGrantStore(dir).getActiveGrant('U_A', 'github')).toBeNull();
@@ -172,7 +172,7 @@ describe('McpToolGrantStore', () => {
     const lock = `${file}.lock`;
     const expiresAt = new Date(Date.now() + 86400000).toISOString();
     store.setGrant('U_REVOKED', 'github', 'write', expiresAt, 'U_ADMIN');
-    // The "MCP child": takes the lock, revokes U_REVOKED a moment later, releases.
+    // The "MCP server": takes the lock, revokes U_REVOKED a moment later, releases.
     const child = spawn(process.execPath, [
       '-e',
       `const fs=require('fs');fs.writeFileSync(${JSON.stringify(lock)},'child',{flag:'wx'});` +

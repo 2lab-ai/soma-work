@@ -173,7 +173,7 @@ describe('rule catalog', () => {
 /**
  * Lockdown isolation invariants — guards the catalog/somalib re-export refactor
  * (#768). The full catalog now lives in `somalib/permission/dangerous-rules.ts`,
- * which means the MCP child can in principle import lockdown rules. These
+ * which means the MCP server can in principle import lockdown rules. These
  * invariants prove that:
  *   1. The overridable surface (`overridableRulesByIds`) silently drops lockdown
  *      ids — naive `rulesByIds` would have leaked them.

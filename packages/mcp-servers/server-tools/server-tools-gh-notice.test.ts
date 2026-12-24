@@ -7,44 +7,21 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-
-vi.mock('@modelcontextprotocol/sdk/server/index.js', () => ({
-  Server: class {
-    setRequestHandler() {}
-    connect() {}
-  },
-}));
-vi.mock('@modelcontextprotocol/sdk/server/stdio.js', () => ({ StdioServerTransport: class {} }));
-vi.mock('@modelcontextprotocol/sdk/types.js', () => ({
-  CallToolRequestSchema: Symbol('CallToolRequestSchema'),
-  ListToolsRequestSchema: Symbol('ListToolsRequestSchema'),
-}));
-vi.mock('@soma/process-shared/stderr-logger.js', () => ({
-  StderrLogger: class {
-    debug() {}
-    info() {}
-    warn() {}
-    error() {}
-  },
-}));
-
 import { ACCOUNT_GH_FORMS } from '@soma/process-shared/dev-tools/gh-account-argv.js';
 import type { Fetch } from '@soma/process-shared/env-github/env-github.js';
-import {
-  handleGhPr,
-  handleGhRead,
-  loadConfig,
-  resetConfigCache,
-  ServerToolsMCPServer,
-} from './server-tools-mcp-server.js';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { serverToolsFor } from './__fixtures__/bound-tools.js';
+import { ServerToolsMcpServer } from './server-tools-mcp-server.js';
+
+/** The settings the bot gives this server. */
+const ENV: Record<string, string | undefined> = {};
+const { handleGhPr, handleGhRead, loadConfig, resetConfigCache } = serverToolsFor(ENV);
 
 const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'server-tools-gh-notice-'));
 const CONFIG_FILE = path.join(ROOT, 'config.json');
 const SECRETS = path.join(ROOT, 'secrets');
 const AUDIT = path.join(ROOT, 'data', 'env-audit');
 const SHA = 'a'.repeat(40);
-const saved = { ...process.env };
 
 const READ_NOTICE =
   'gh_read is going away: read with mcp__dev-tools__gh (the bot reads the same repositories), e.g. ' +
@@ -85,16 +62,16 @@ beforeEach(() => {
       },
     }),
   );
-  process.env.SOMA_CONFIG_FILE = CONFIG_FILE;
-  process.env.SOMA_SECRETS_DIR = SECRETS;
-  process.env.SOMA_AUDIT_DIR = AUDIT;
-  process.env.SOMA_REQUESTER = 'U123';
+  ENV.SOMA_CONFIG_FILE = CONFIG_FILE;
+  ENV.SOMA_SECRETS_DIR = SECRETS;
+  ENV.SOMA_AUDIT_DIR = AUDIT;
+  ENV.SOMA_REQUESTER = 'U123';
   resetConfigCache();
   loadConfig();
 });
 
 afterEach(() => {
-  process.env = { ...saved };
+  for (const key of Object.keys(ENV)) delete ENV[key];
   vi.unstubAllGlobals();
   fs.rmSync(path.join(ROOT, 'data'), { recursive: true, force: true });
 });
@@ -155,12 +132,19 @@ describe('gh_read and gh_pr: the answer is unchanged, with a notice after it (S8
   });
 });
 
+/** What the protocol hands a call beside its arguments. */
+const CALL = { signal: new AbortController().signal };
+
 describe("through the server's tool dispatch", () => {
-  const server = new ServerToolsMCPServer();
+  /** As the bot makes it once the settings are there. */
+  let server: ServerToolsMcpServer;
+  beforeEach(() => {
+    server = new ServerToolsMcpServer(ENV);
+  });
 
   it('answers with both blocks', async () => {
     vi.stubGlobal('fetch', github());
-    const out = await server.handleTool('gh_read', { server: 'dev2', path: 'repos/acme/app/pulls/7' });
+    const out = await server.handleTool('gh_read', { server: 'dev2', path: 'repos/acme/app/pulls/7' }, CALL);
     expect(out).toEqual({ content: [text(READ_ANSWER), text(READ_NOTICE)] });
   });
 
@@ -168,9 +152,9 @@ describe("through the server's tool dispatch", () => {
   it('throws today’s errors unchanged', async () => {
     vi.stubGlobal('fetch', github({ user: { login: 'someone' } }));
     await expect(
-      server.handleTool('gh_pr', { server: 'dev2', action: 'approve', repo: 'acme/app', pr: 7, sha: SHA }),
+      server.handleTool('gh_pr', { server: 'dev2', action: 'approve', repo: 'acme/app', pr: 7, sha: SHA }, CALL),
     ).rejects.toThrow(/^not approved: author someone/);
-    await expect(server.handleTool('gh_read', { server: 'dev2', path: 'repos/acme/app/hooks' })).rejects.toThrow(
+    await expect(server.handleTool('gh_read', { server: 'dev2', path: 'repos/acme/app/hooks' }, CALL)).rejects.toThrow(
       'hooks is not a part gh_read reads',
     );
   });
@@ -191,7 +175,7 @@ describe('the tool descriptions say the tools are going away', () => {
     'are audited. Admins only.';
 
   it('prefixes gh_read and gh_pr, and leaves the rest of each description as it was', async () => {
-    const tools = new ServerToolsMCPServer().defineTools();
+    const tools = new ServerToolsMcpServer(ENV).defineTools();
     const description = (name: string) => tools.find((t) => t.name === name)?.description;
     expect(description('gh_read')).toBe(
       `Going away — use mcp__dev-tools__gh (the bot reads the same repositories). ${GH_READ_TODAY}`,

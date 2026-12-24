@@ -386,7 +386,7 @@ export const ENV_PLUGIN_MCP_DENY_MESSAGE =
  * researches and submits the plan; the change itself goes into the plan.
  */
 export const PLAN_PENDING_DENY_MESSAGE =
-  "Blocked: this task's plan is not started yet. While planning, only reading and research run (Read, Glob, Grep, WebFetch, WebSearch, the github and filesystem read tools); the shell and every change wait. Put this step into the plan and submit it with plan_submit; it runs after the owner presses 시작. Do not retry it or work around it.";
+  "Blocked: this task's plan is not started yet. While planning, only reading and research run (Read, Glob, Grep, WebFetch, WebSearch, the reads of mcp__dev-tools__gh); the shell and every change wait. Put this step into the plan and submit it with plan_submit; it runs after the owner presses 시작. Do not retry it or work around it.";
 
 /**
  * Devops-secret check dispatch — Bash→command, Read/Edit/Write→file_path, Grep→path,
@@ -621,9 +621,13 @@ function evaluateTiers(
   }
 
   // 6. PR-issue precondition (#696) — handoff sessions must link a source issue
-  //    before creating a PR. deny here wins over the bypass allow below (the
-  //    prior code relied on SDK deny>allow merge; the ordering here encodes it).
-  if (ctx.handoffContext && (toolName === 'Bash' || toolName === PR_CREATE_MCP_TOOL)) {
+  //    before creating a PR, whichever tool creates it. deny here wins over the
+  //    bypass allow below (the prior code relied on SDK deny>allow merge; the
+  //    ordering here encodes it).
+  if (
+    ctx.handoffContext &&
+    (toolName === 'Bash' || toolName === PR_CREATE_MCP_TOOL || toolName === DEV_TOOLS_GH_TOOL)
+  ) {
     const result = handlePrIssuePrecondition({ toolName, toolInput: input, handoffContext: ctx.handoffContext });
     if (result.blocked) {
       return {

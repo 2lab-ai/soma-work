@@ -17,8 +17,8 @@
  *      the caller), never a later replay over choices made in between.
  *
  * Writes go through `CronStorage.updateJob`, the same load → patch → tmp +
- * rename path the cron MCP subprocess uses. `src/index.ts` runs this before
- * `app.start()`, so no Slack event can have spawned such a subprocess yet.
+ * rename path the cron MCP server uses. `src/index.ts` runs this before
+ * `app.start()`, so no Slack event can have started a turn with one yet.
  * Bookkeeping fields (`lastRunMinute` etc.) are preserved by `updateJob`.
  */
 

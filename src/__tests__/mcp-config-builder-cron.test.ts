@@ -4,6 +4,7 @@
  * is pinned in mcp-config-builder.test.ts (`McpConfigBuilder disallowedTools`).
  */
 import { describe, expect, it, vi } from 'vitest';
+import { internalServerSettings } from '../internal-mcp-servers';
 
 function createMockMcpManager() {
   return {
@@ -24,12 +25,12 @@ describe('McpConfigBuilder — cron context isAdmin', () => {
 
       const builder = new McpConfigBuilder(createMockMcpManager());
       const adminConfig = await builder.buildConfig({ channel: 'C123', threadTs: 't1', user: 'U_ADMIN1' });
-      const adminCtx = JSON.parse(adminConfig.mcpServers!.cron.env.SOMA_CRON_CONTEXT);
+      const adminCtx = JSON.parse(internalServerSettings(adminConfig.mcpServers?.cron)?.SOMA_CRON_CONTEXT ?? 'null');
       expect(adminCtx.isAdmin).toBe(true);
       expect(adminCtx.user).toBe('U_ADMIN1');
 
       const userConfig = await builder.buildConfig({ channel: 'C123', threadTs: 't1', user: 'U_PLAIN' });
-      const userCtx = JSON.parse(userConfig.mcpServers!.cron.env.SOMA_CRON_CONTEXT);
+      const userCtx = JSON.parse(internalServerSettings(userConfig.mcpServers?.cron)?.SOMA_CRON_CONTEXT ?? 'null');
       expect(userCtx.isAdmin).toBe(false);
     } finally {
       if (prev === undefined) delete process.env.ADMIN_USERS;

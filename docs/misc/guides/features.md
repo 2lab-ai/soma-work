@@ -288,11 +288,11 @@ Run multiple independent AI agents within a single process. Each sub-agent is a 
 ```
 
 - **Direct mention** *(pending)*: sub-agent apps connect via Socket Mode and receive @mentions/DMs, but handling is not yet wired (see TODO in `src/agent-instance.ts`)
-- **Delegation** *(partial)*: main bot reaches agents via the `agent_chat` MCP tool; Claude SDK query integration is still a placeholder
+- **Delegation** *(not built)*: the main bot has no tool to hand work to a sub-agent
 - **Zero-config scaling**: Add agents by editing `config.json` — no code changes needed
 - **Error isolation**: One agent crashing doesn't affect others
 
-> **Note**: multi-agent integration is partial. The agent MCP server ([`packages/mcp-servers/agent/`](../../../packages/mcp-servers/agent/)) exposes `agent_chat`/`agent_reply` and routes to configured agents, but the actual Claude SDK query integration is still a placeholder (see TODO in `agent-mcp-server.ts`). Direct @mention/DM handling on sub-agent apps is likewise pending full `SlackHandler` integration (see TODO in `src/agent-instance.ts`).
+> **Note**: multi-agent integration is partial. Direct @mention/DM handling on sub-agent apps is pending full `SlackHandler` integration (see TODO in `src/agent-instance.ts`).
 
 Status and architecture note: [Sub-Agents](../../../docs/misc/guides/how-to-new-agent.md). It is **not** setup instructions — there is no supported path for provisioning an additional sub-agent today, and `somawork setup` creates the profile's primary Slack app only.
 

@@ -522,7 +522,7 @@ async function start() {
     // 2026-09-28 one-time cron rewrite: every job's model → `{type:'opus'}`
     // (resolved to the latest opus at fire time). Same presence-only,
     // marker-first contract as above. Runs here — BEFORE `app.start()` — so no
-    // Slack event can have spawned a session whose cron MCP subprocess writes
+    // Slack event can have started a session whose cron MCP server writes
     // cron-jobs.json concurrently. Own try/catch: a failure never blocks boot.
     try {
       const cronOpus = migrateCronOpusOnce({ cronFile: path.join(DATA_DIR, 'cron-jobs.json'), dataDir: DATA_DIR });
@@ -782,9 +782,8 @@ async function start() {
     timing(`llmux boot steps evaluated (llmux ${llmux.answers ? 'answers' : 'does not answer'})`);
 
     // Initialize MCP manager from config.json#mcpServers.
-    // Empty section ⇒ start with no remote MCP servers; default/internal
-    // servers (llm, agent, model-command, …) are still provisioned by
-    // McpServerFactory inside the manager.
+    // Empty section ⇒ no external MCP server; the internal servers (agent,
+    // model-command, dev-tools, …) come from McpConfigBuilder.
     const mcpManager = McpManager.fromParsedServers(appConfig.mcpServers ?? {});
     const mcpConfig = mcpManager.loadConfiguration();
     timing(`MCP config loaded (${mcpConfig ? Object.keys(mcpConfig.mcpServers).length : 0} servers)`);
@@ -850,10 +849,6 @@ async function start() {
     const claudeHandler = new ClaudeHandler(mcpManager);
     // Plugin paths are now resolved dynamically via mcpManager.getPluginManager()?.getPluginPaths()
     // inside ClaudeHandler.getEffectivePluginPaths() — no static injection needed.
-    // Inject agent configs into ClaudeHandler's McpConfigBuilder
-    if (appConfig.agents && Object.keys(appConfig.agents).length > 0) {
-      claudeHandler.setAgentConfigs(appConfig.agents);
-    }
     timing('ClaudeHandler initialized');
 
     // Initialize dispatch service with ClaudeHandler for unified auth

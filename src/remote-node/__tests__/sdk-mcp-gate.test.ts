@@ -10,8 +10,8 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import type { NodeTurnPolicy } from '../../agent-runtime/node-placement';
 import { evaluateToolPolicy, type ToolPolicyContext } from '../../agent-runtime/policy/tool-policy';
-import { CallClearance } from '../call-clearance';
-import { type GateTransport, gateSdkMcpServers, UNASKED_PROMPT_MESSAGE } from '../sdk-mcp-gate';
+import { CallClearance, TURN_ENDED_MESSAGE } from '../call-clearance';
+import { type GateTransport, gateSdkMcpServers, type NodeFiles, UNASKED_PROMPT_MESSAGE } from '../sdk-mcp-gate';
 
 const PROMPT_TOOL = 'mcp__permission-prompt__permission_prompt';
 const PLAN_TOOL = 'mcp__plan__plan_submit';
@@ -217,5 +217,132 @@ describe('an in-process MCP server of a node turn (V4b.2)', () => {
     expect(init.result).toBeDefined();
     const list = await deliver(sides.plan, 'tools/list', {});
     expect((list.result as { tools: Array<{ name: string }> }).tools.map((t) => t.name)).toEqual(['plan_submit']);
+  });
+});
+
+/** One server with one tool, gated: what it was called with, and whether its running call was told to stop. */
+async function connectOne(name: string, toolName: string, options: { files?: NodeFiles; hold?: boolean } = {}) {
+  const runs: unknown[] = [];
+  let stopped = 0;
+  const server = createSdkMcpServer({
+    name,
+    tools: [
+      tool(toolName, 'one', { file_path: z.string().optional() }, async (args, extra) => {
+        runs.push(args);
+        if (options.hold) {
+          await new Promise<void>((resolve) =>
+            (extra as { signal: AbortSignal }).signal.addEventListener('abort', () => resolve(), { once: true }),
+          );
+          stopped += 1;
+        }
+        return { content: [{ type: 'text', text: 'ran' }] };
+      }),
+    ],
+  });
+  const gated = gateSdkMcpServers(
+    { [name]: server },
+    {
+      binding: { nodeId: 'node_a', sessionKey: 'work:C1:1.1' },
+      clearance,
+      policy,
+      ...(options.files ? { files: options.files } : {}),
+    },
+  );
+  const side = new SdkSide();
+  await (gated[name] as { instance: { connect(t: GateTransport): Promise<void> } }).instance.connect(side);
+  return { side, runs, stopped: () => stopped };
+}
+
+const settled = () => new Promise((r) => setTimeout(r, 20));
+
+describe('one of the main side’s own servers on a node turn', () => {
+  it('lists only the tools the policy does not deny for the turn', async () => {
+    ctx = { checkMcpToolPermission: (name) => (name === 'mcp__server-tools__db_query' ? 'no grant' : null) };
+    const denied = await connectOne('server-tools', 'db_query');
+    const allowed = await connectOne('cron', 'cron_list');
+    const names = async (side: SdkSide) =>
+      ((await deliver(side, 'tools/list', {})).result as { tools: Array<{ name: string }> }).tools.map((t) => t.name);
+    expect(await names(denied.side)).toEqual([]);
+    expect(await names(allowed.side)).toEqual(['cron_list']);
+  });
+
+  const TOOL = 'mcp__slack-mcp__send_file';
+  const NODE_ARGS = { file_path: '/node/work/a.txt' };
+
+  it('a tool that sends a file of the node’s is called with the copy brought here', async () => {
+    const asked: unknown[] = [];
+    const { side, runs } = await connectOne('slack-mcp', 'send_file', {
+      files: {
+        prepare: async (...call) => {
+          asked.push(call);
+          return { file_path: '/main/copy/a.txt' };
+        },
+      },
+    });
+    clearance.clear(TOOL, NODE_ARGS);
+    const answer = await deliver(side, 'tools/call', { name: 'send_file', arguments: NODE_ARGS });
+    expect(isError(answer)).toBe(false);
+    expect(asked).toEqual([['slack-mcp', 'send_file', NODE_ARGS]]);
+    expect(runs).toEqual([{ file_path: '/main/copy/a.txt' }]);
+  });
+
+  it('no file is asked for a call nobody cleared, and one that cannot be brought is the call’s error', async () => {
+    let asked = 0;
+    const { side, runs } = await connectOne('slack-mcp', 'send_file', {
+      files: {
+        prepare: async () => {
+          asked += 1;
+          throw new Error('/node/work/a.txt is not inside this task’s folder');
+        },
+      },
+    });
+    expect(isError(await deliver(side, 'tools/call', { name: 'send_file', arguments: NODE_ARGS }))).toBe(true);
+    expect(asked).toBe(0);
+    clearance.clear(TOOL, NODE_ARGS);
+    const answer = await deliver(side, 'tools/call', { name: 'send_file', arguments: NODE_ARGS });
+    expect(JSON.stringify(answer)).toContain('Blocked: /node/work/a.txt is not inside');
+    expect(runs).toHaveLength(0);
+  });
+
+  // Review round 1 of #1564, P1 — a wait may outlive the turn, or the call.
+  it.each([
+    ['the turn ends', () => clearance.end(), true],
+    [
+      'the CLI cancels the call',
+      (side: SdkSide) =>
+        side.onmessage?.({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 'waiting' } }),
+      false,
+    ],
+  ] as const)('%s while the node’s file comes over: the server runs nothing', async (_what, happen, answers) => {
+    let bring!: () => void;
+    const { side, runs } = await connectOne('slack-mcp', 'send_file', {
+      files: { prepare: () => new Promise((resolve) => (bring = () => resolve({ file_path: '/copy' }))) },
+    });
+    clearance.clear(TOOL, NODE_ARGS);
+    side.onmessage?.({
+      jsonrpc: '2.0',
+      id: 'waiting',
+      method: 'tools/call',
+      params: { name: 'send_file', arguments: NODE_ARGS },
+    });
+    happen(side);
+    bring();
+    await settled();
+    expect(runs).toHaveLength(0);
+    expect(side.answers.map((a) => JSON.stringify(a).includes(TURN_ENDED_MESSAGE))).toEqual(answers ? [true] : []);
+  });
+
+  it('a call still running when the turn’s records end is stopped, and nothing runs after it', async () => {
+    const { side, runs, stopped } = await connectOne('cron', 'cron_list', { hold: true });
+    clearance.clear('mcp__cron__cron_list', {});
+    side.onmessage?.({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'cron_list', arguments: {} } });
+    await settled();
+    expect(runs).toHaveLength(1);
+    expect(stopped()).toBe(0);
+    clearance.end();
+    await settled();
+    expect(stopped()).toBe(1);
+    expect(isError(await deliver(side, 'tools/call', { name: 'cron_list', arguments: {} }))).toBe(true);
+    expect(runs).toHaveLength(1);
   });
 });

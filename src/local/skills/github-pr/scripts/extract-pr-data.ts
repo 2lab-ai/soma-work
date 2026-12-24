@@ -2,7 +2,7 @@
 /**
  * Extract PR Data Script
  *
- * Processes GitHub MCP result files and extracts only necessary fields
+ * Processes saved GitHub API responses (REST JSON) and extracts only necessary fields
  * to reduce token usage when feeding PR data to AI models.
  *
  * Supports two input formats:
@@ -32,7 +32,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 // ============================================================================
-// Type Definitions - Input (from GitHub MCP)
+// Type Definitions - Input (GitHub REST JSON)
 // ============================================================================
 
 interface McpTextResult {
@@ -485,7 +485,7 @@ function processData(type: DataType, content: string): unknown {
 
 function printUsage(): void {
   console.log(`
-Extract PR Data - Reduce GitHub MCP result tokens
+Extract PR Data - Reduce the tokens of GitHub API responses
 
 Usage:
   node local/skills/github-pr/scripts/extract-pr-data.js <type> <input> [output]

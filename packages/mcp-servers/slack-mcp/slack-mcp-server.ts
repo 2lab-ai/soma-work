@@ -1,5 +1,3 @@
-#!/usr/bin/env node
-
 /**
  * Slack MCP Server
  *
@@ -16,7 +14,7 @@
  * What send_file / send_media / send_link send is recorded by the daemon as the
  * session's artifacts (the dashboard's 산출물) — src/conversation/artifact-capture.ts.
  *
- * Environment variables (set by McpConfigBuilder):
+ * Settings (from McpConfigBuilder; one server per turn, in the bot's process):
  *   - SLACK_BOT_TOKEN: Bot token for Slack API calls
  *   - SLACK_MCP_CONTEXT: JSON { channel, threadTs, mentionTs }
  *   - SOMA_ARTIFACT_INDEX: the session's artifact index (read only) — an upload's version (#1074)
@@ -27,7 +25,7 @@
  */
 
 import { WebClient } from '@slack/web-api';
-import type { ToolDefinition, ToolResult } from '@soma/process-shared/mcp/base-mcp-server.js';
+import type { McpServerEnv, ToolDefinition, ToolResult } from '@soma/process-shared/mcp/base-mcp-server.js';
 import { BaseMcpServer } from '@soma/process-shared/mcp/base-mcp-server.js';
 import * as fs from 'fs/promises';
 
@@ -62,9 +60,8 @@ import type { GetThreadMessagesResult, SlackMcpContext } from './types.js';
 /** Allowed Slack file URL hosts — prevents token exfiltration to attacker-controlled domains */
 const ALLOWED_FILE_HOSTS = new Set(['files.slack.com', 'files-pri.slack.com', 'files-tmb.slack.com']);
 
-/** A JSON array of absolute paths from `name`; undefined when unset. A value that is set but not one closes. */
-function rootsFromEnv(name: string): string[] | undefined {
-  const raw = process.env[name];
+/** `raw` as a JSON array of absolute paths; undefined when unset. A value that is set but not one closes. */
+function rootsFrom(raw: string | undefined): string[] | undefined {
   if (raw === undefined) return undefined;
   try {
     const roots: unknown = JSON.parse(raw);
@@ -86,8 +83,8 @@ function rootsFromEnv(name: string): string[] | undefined {
  * admin: the uploads directory beside /tmp). A value that is set but malformed closes uploads rather than opening
  * them.
  */
-function uploadRoots(): { own: string[]; extra: string[] } {
-  return { own: rootsFromEnv('SOMA_UPLOAD_ROOTS') ?? [], extra: rootsFromEnv('SOMA_UPLOAD_EXTRA_ROOTS') ?? [] };
+function uploadRoots(env: McpServerEnv): { own: string[]; extra: string[] } {
+  return { own: rootsFrom(env.SOMA_UPLOAD_ROOTS) ?? [], extra: rootsFrom(env.SOMA_UPLOAD_EXTRA_ROOTS) ?? [] };
 }
 
 /** #1074 — how an upload becomes a new version of an earlier one. */
@@ -102,24 +99,24 @@ const ARTIFACT_KEY_PARAM =
 
 // ── Server ───────────────────────────────────────────────
 
-class SlackMcpServer extends BaseMcpServer {
-  /** #1074 — one upload of a key at a time, and the versions this process sent before the daemon records them. */
+export class SlackMcpServer extends BaseMcpServer {
+  /** #1074 — one upload of a key at a time, and the versions this server sent before the daemon records them. */
   private readonly uploadVersions = new UploadVersions();
   private slack: WebClient;
   private token: string;
   private context: SlackMcpContext;
 
-  constructor() {
-    super('slack-mcp', '4.0.0');
+  constructor(env: McpServerEnv) {
+    super('slack-mcp', env, '4.0.0');
 
-    const token = process.env.SLACK_BOT_TOKEN;
+    const token = this.env.SLACK_BOT_TOKEN;
     if (!token) {
-      throw new Error('SLACK_BOT_TOKEN environment variable is required');
+      throw new Error('SLACK_BOT_TOKEN is required');
     }
 
-    const contextStr = process.env.SLACK_MCP_CONTEXT;
+    const contextStr = this.env.SLACK_MCP_CONTEXT;
     if (!contextStr) {
-      throw new Error('SLACK_MCP_CONTEXT environment variable is required');
+      throw new Error('SLACK_MCP_CONTEXT is required');
     }
 
     this.slack = new WebClient(token);
@@ -324,7 +321,7 @@ class SlackMcpServer extends BaseMcpServer {
    * Override formatError for enriched Slack error responses.
    */
   protected override formatError(toolName: string, error: unknown): ToolResult {
-    this.logger.error(`Tool ${toolName} failed`, error);
+    this.logger.failure(toolName, error);
 
     const slackErrorCode = (error as any)?.data?.error as string | undefined;
     const isRateLimited = (error as any)?.status === 429 || slackErrorCode === 'ratelimited';
@@ -794,7 +791,7 @@ class SlackMcpServer extends BaseMcpServer {
 
     const buffer = Buffer.from(await response.arrayBuffer());
     // The daemon names the speaker's download directory (SOMA_DOWNLOAD_DIR); downloads older than a week go.
-    const tempDir = process.env.SOMA_DOWNLOAD_DIR || path.join(os.tmpdir(), 'slack-mcp-files');
+    const tempDir = this.env.SOMA_DOWNLOAD_DIR || path.join(os.tmpdir(), 'slack-mcp-files');
     await fs.mkdir(tempDir, { recursive: true, mode: 0o700 });
     await pruneOldDownloads(tempDir);
     const safeName = path.basename(file_name).replace(/[^a-zA-Z0-9._-]/g, '_');
@@ -823,9 +820,9 @@ class SlackMcpServer extends BaseMcpServer {
   /** The version this upload is; null when the daemon gave no index or it cannot be read (never blocks the upload). */
   private async uploadVersion(file: string, displayName: string, artifactKey: unknown): Promise<UploadVersion | null> {
     try {
-      const lang: VersionLang = process.env.SOMA_DISPLAY_LANG === 'en' ? 'en' : 'ko';
+      const lang: VersionLang = this.env.SOMA_DISPLAY_LANG === 'en' ? 'en' : 'ko';
       return await planUploadVersion({
-        indexPath: process.env.SOMA_ARTIFACT_INDEX || undefined,
+        indexPath: this.env.SOMA_ARTIFACT_INDEX || undefined,
         filePath: file,
         displayName,
         artifactKey,
@@ -853,7 +850,9 @@ class SlackMcpServer extends BaseMcpServer {
       const version = await this.uploadVersion(file, displayName, artifactKey);
       const comment = commentWithVersion(version?.note ?? '', initialComment);
       if (comment) uploadArgs.initial_comment = comment;
-      const result = await this.slack.filesUploadV2(uploadArgs as any);
+      // The bytes, not the path: given a path the Slack client reads the whole file (up to 1 GB) with `readFileSync`,
+      // and no session of the bot would move meanwhile.
+      const result = await this.slack.filesUploadV2({ ...uploadArgs, file: await fs.readFile(file) } as any);
       const uploadedFile = (result as any).files?.[0]?.files?.[0] || (result as any).files?.[0] || null;
       // Not a new version when unchanged: the daemon keeps the version it has.
       if (version && version.changed !== false && uploadedFile?.id)
@@ -874,11 +873,8 @@ class SlackMcpServer extends BaseMcpServer {
     artifact_key?: string;
   }): Promise<ToolResult> {
     // A non-admin's file is uploaded from a snapshot the bot took of the file it checked, never re-read by path.
-    const { resolvedPath, size, cleanup } = await validateFilePath(
-      args.file_path,
-      uploadRoots().own,
-      uploadRoots().extra,
-    );
+    const roots = uploadRoots(this.env);
+    const { resolvedPath, size, cleanup } = await validateFilePath(args.file_path, roots.own, roots.extra);
     try {
       const displayName = args.filename || path.basename(resolvedPath);
       const resolved = this.resolveThread(args.thread);
@@ -892,7 +888,6 @@ class SlackMcpServer extends BaseMcpServer {
       });
 
       const uploadArgs: any = {
-        file: resolvedPath,
         filename: displayName,
         channel_id: resolved.channel,
         thread_ts: resolved.threadTs,
@@ -953,11 +948,8 @@ class SlackMcpServer extends BaseMcpServer {
     artifact_key?: string;
   }): Promise<ToolResult> {
     // A non-admin's file is uploaded from a snapshot the bot took of the file it checked, never re-read by path.
-    const { resolvedPath, size, cleanup } = await validateFilePath(
-      args.file_path,
-      uploadRoots().own,
-      uploadRoots().extra,
-    );
+    const roots = uploadRoots(this.env);
+    const { resolvedPath, size, cleanup } = await validateFilePath(args.file_path, roots.own, roots.extra);
     try {
       const displayName = args.filename || path.basename(resolvedPath);
       const resolved = this.resolveThread(args.thread);
@@ -977,7 +969,6 @@ class SlackMcpServer extends BaseMcpServer {
       });
 
       const uploadArgs: any = {
-        file: resolvedPath,
         filename: displayName,
         channel_id: resolved.channel,
         thread_ts: resolved.threadTs,
@@ -1042,11 +1033,3 @@ class SlackMcpServer extends BaseMcpServer {
     return { content: [{ type: 'text' as const, text: JSON.stringify(reply) }] };
   }
 }
-
-// ── Main ─────────────────────────────────────────────────
-
-const server = new SlackMcpServer();
-server.run().catch((err) => {
-  console.error('Failed to start SlackMCP server', err);
-  process.exit(1);
-});

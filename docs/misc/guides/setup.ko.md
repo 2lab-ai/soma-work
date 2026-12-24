@@ -135,18 +135,18 @@ cp config.example.json config.json
 ```json
 {
   "mcpServers": {
-    "filesystem": {
-      "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/path"]
-    },
-    "github": {
-      "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-github"],
-      "env": { "GITHUB_TOKEN": "..." }
+    "jira": {
+      "type": "http",
+      "url": "https://mcp.atlassian.com/v2/mcp"
     }
   }
 }
 ```
+
+여기 적은 서버만 뜹니다. 비어 있으면 세션에는 외부 MCP 서버가 없습니다. 파일은 네이티브 도구가 읽고 쓰고, GitHub는
+`mcp__dev-tools__gh`가 봇으로 `gh`를 실행하므로(PR 생성 포함) 둘 다 서버가 필요 없습니다. `npx -y`로 띄우는 서버는 세션마다 Node
+프로세스 둘을 쓰니, 이 둘로 안 되는 일에만 더하세요. `github`라는 이름의 서버에는 GitHub App 토큰이 들어가고, `filesystem`이라는
+이름의 서버는 `/tmp` 아래 루트가 사용자의 디렉터리로 바뀝니다.
 
 `config.json`의 최상위 `ui` 키로 스레드 헤더·턴 종료 카드·대시보드 카드
 헤더의 표시 항목을 커스터마이즈할 수 있습니다. 기본값은 저장소 루트의

@@ -79,7 +79,7 @@ Claude Code Slack Bot은 Slack 워크스페이스 내에서 Claude Code SDK를 �
 | Working Directory Manager | `working-directory-manager.ts` | 작업 디렉토리 설정 및 해석 |
 | File Handler | `file-handler.ts` | 파일 업로드 처리 및 변환 |
 | MCP Manager | `mcp-manager.ts` | MCP 서버 설정 및 관리 |
-| Permission MCP Server | `permission-mcp-server.ts` | Slack 기반 권한 승인 |
+| Permission MCP Server | `packages/mcp-servers/permission/` | Slack 기반 권한 승인 |
 | User Settings Store | `user-settings-store.ts` | 사용자 설정 영속화 |
 | Todo Manager | `todo-manager.ts` | 태스크 목록 관리 |
 | GitHub Auth | `github-auth.ts` | GitHub App 인증 (facade) |
@@ -87,7 +87,7 @@ Claude Code Slack Bot은 Slack 워크스페이스 내에서 Claude Code SDK를 �
 | MCP Call Tracker | `mcp-call-tracker.ts` | MCP 호출 추적 및 예측 |
 | Channel Registry | `channel-registry.ts` | 채널 관리 및 라우팅 |
 | Link Metadata Fetcher | `link-metadata-fetcher.ts` | 링크 프리뷰 메타데이터 |
-| Model Command MCP Server | `model-command-mcp-server.ts` | 모델 전환 MCP |
+| Model Command MCP Server | `packages/mcp-servers/model-command/` (봇 프로세스 안) | 모델 전환 MCP |
 | Release Notifier | `release-notifier.ts` | 릴리스 알림 |
 
 ### 3.5 Modular Subdirectories
@@ -248,7 +248,7 @@ soma-work/
 │   ├── channel-registry.ts           # Channel management
 │   ├── claude-usage.ts               # Token usage tracking
 │   ├── link-metadata-fetcher.ts      # Link preview
-│   ├── model-command-mcp-server.ts   # Model switching MCP
+│   ├── internal-mcp-servers.ts       # soma-work's own MCP servers, one instance per turn
 │   ├── release-notifier.ts           # Release notifications
 │   ├── [other utilities]
 │   │

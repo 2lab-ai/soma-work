@@ -12,6 +12,5 @@ cd "$TARGET"
 # are also installed. Without it, --workspaces installs only workspaces and
 # dist/index.js fails to start. See PR #960 review (P1 finding #1).
 npm ci --omit=dev --workspaces --include-workspace-root --no-audit --no-fund
-node scripts/smoke/mcp-bins.js
 node scripts/smoke/resvg-native.js "$TARGET_NAME"
 bash scripts/service.sh "$ENV_NAME" install

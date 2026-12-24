@@ -2,6 +2,8 @@
 
 > STV Trace | Created: 2026-03-30
 > Spec: docs/current/plans/multi-agent/spec.md
+>
+> The `agent` MCP server described here (`agent_chat`, `agent_reply`) was a stub that never asked a model. It was removed on 2026-12-24.
 
 ## Table of Contents
 1. [Scenario 1 — Agent Config Parsing](#scenario-1--agent-config-parsing)
