@@ -19,6 +19,8 @@ const ENV = {
   SOMA_CONFIG_FILE: path.join(ROOT, 'config.json'),
 };
 
+/** Told each time a tunnel is asked to end. */
+const tunnelKilled = vi.hoisted(() => vi.fn());
 /** An `ssh -L` of this process: it forwards at once, whatever the load of the machine, and ends when it is killed. */
 vi.mock('child_process', async (importOriginal) => {
   const real = await importOriginal<typeof import('child_process')>();
@@ -33,12 +35,18 @@ vi.mock('child_process', async (importOriginal) => {
     });
     listener.listen(Number(local), '127.0.0.1');
     const pipes = { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() };
+    const child = new EventEmitter();
+    let ended = false;
     const kill = () => {
+      tunnelKilled();
+      if (ended) return false;
+      ended = true;
       listener.close();
       for (const socket of sockets) socket.destroy();
+      setImmediate(() => child.emit('exit', null, 'SIGTERM'));
       return true;
     };
-    return Object.assign(new EventEmitter(), pipes, { kill });
+    return Object.assign(child, pipes, { kill });
   };
   return {
     ...real,
@@ -166,6 +174,15 @@ describe('what a query may bring into the bot', () => {
       truncated: false,
       data: { columns: ['v'], rows: [{ v: 'xxxxx' }, { v: 'xxxxx' }, { v: 'xxxxx' }] },
     });
+  });
+
+  it('a call that is over leaves no tunnel for the bot to end', async () => {
+    tunnelKilled.mockClear();
+    await query('SELECT v FROM few');
+    await pause(0);
+    expect(tunnelKilled).toHaveBeenCalledTimes(1);
+    endServerChildren();
+    expect(tunnelKilled).toHaveBeenCalledTimes(1);
   });
 
   it('a table without a LIMIT stops coming after the rows that are shown', async () => {
