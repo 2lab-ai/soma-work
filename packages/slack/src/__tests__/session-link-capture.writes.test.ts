@@ -1684,6 +1684,33 @@ describe('W18 — the dev-tools gh tool (`mcp__dev-tools__gh`, an argv) reads li
     });
   });
 
+  describe('gh pr merge', () => {
+    const PIN = ['--match-head-commit', 'a'.repeat(40), '--squash'];
+    const MERGED = '✓ Squashed and merged pull request o/r#12 (feat: x)\n';
+    const URL = 'https://github.com/o/r/pull/12';
+
+    it('is that PR merged, wherever the number stands and whatever the body says', () => {
+      for (const args of [
+        ['pr', 'merge', '12', '-R', 'o/r', ...PIN],
+        ['pr', 'merge', '-R', 'o/r', ...PIN, '12'],
+        ['pr', 'merge', URL, '-R', 'o/r', ...PIN],
+        ['pr', 'merge', '12', '-R', 'o/r', ...PIN, '--subject', 'feat: x (#12)', '--body', 'after #9 -R x/y'],
+        ['pr', 'merge', ...PIN, '--body', "it's 9 -R x/y", '-R', 'o/r', '12'],
+      ]) {
+        expect(effectsOf(devTools(args, wrapped('', MERGED))).map(short), args.join(' ')).toEqual([
+          ['merge', 'pr', URL],
+        ]);
+      }
+    });
+
+    it('nothing is recorded when gh merged nothing', () => {
+      const args = ['pr', 'merge', '12', '-R', 'o/r', ...PIN];
+      expect(effectsOf(devTools(args, wrapped('', '! Pull request o/r#12 was already merged\n')))).toEqual([]);
+      expect(effectsOf(devTools(args, wrapped('', 'X Pull request o/r#12 is not mergeable\n', 1), true))).toEqual([]);
+      expect(effectsOf(devTools(args, 'the base branch has a merge queue; nothing was merged', true))).toEqual([]);
+    });
+  });
+
   it('a result that is gh output as it is (not wrapped) is read as it is', () => {
     expect(
       effectsOf(

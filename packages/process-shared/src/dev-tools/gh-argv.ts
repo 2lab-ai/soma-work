@@ -70,7 +70,7 @@ const INSTEAD = {
   cancel:
     'cancelling a run can leave a deploy half done, so run it where the permission prompt asks first (a Bash gh in an admin session)',
   merge:
-    'merge through the existing merge path (gh pr merge in an admin session, or account where one merges into that base)',
+    'merge with gh pr merge (the PR number, -R, --match-head-commit <full SHA> and one of --merge, --squash, --rebase)',
   createPr: 'open the PR with gh pr create (-R, --head, --title and --body)',
 } as const;
 
@@ -240,6 +240,16 @@ function checkHead(value: string): Check {
   return invalid('must be a branch name or user:branch');
 }
 
+/** A PR on github.com by its URL, nothing after the number. */
+const PULL_URL_RE = /^https:\/\/github\.com\/([A-Za-z0-9-]+\/[A-Za-z0-9._-]+)\/pull\/([1-9][0-9]{0,15})$/;
+
+/** A PR by number or URL. gh follows a URL and ignores -R, so the two must name one repository (`classify`). */
+function checkPull(value: string): Check {
+  return /^[1-9][0-9]{0,15}$/.test(value) || PULL_URL_RE.test(value)
+    ? OK
+    : invalid('must be a PR number or https://github.com/owner/name/pull/<number>');
+}
+
 function checkTag(value: string): Check {
   if (!/^[A-Za-z0-9._+-]{1,128}$/.test(value) || value.startsWith('-') || value.includes('..')) {
     return invalid('must be a tag name');
@@ -293,6 +303,8 @@ const V = {
   labels: listOf(checkLine, 'labels'),
   branch: checkBranch,
   head: checkHead,
+  pull: checkPull,
+  fullSha: pattern(/^[0-9a-f]{40}$/, 'the full 40-character lowercase commit SHA'),
   sha: pattern(/^[0-9a-f]{7,40}$/, 'a commit SHA'),
   tag: checkTag,
   jq: checkJq,
@@ -469,6 +481,8 @@ export interface GhSubcommandSpec {
   positionalOrFlag?: { flag: string; reason: string };
   /** Flags the call must hold, each with why: without one, gh prompts or falls back to local git. */
   requiredFlags?: ReadonlyArray<{ flag: string; reason: string }>;
+  /** Exactly one of these boolean flags, on. */
+  oneFlagOf?: readonly string[];
 }
 
 function f(long: string, short: string | undefined, value: ValueCheck | null): GhFlagSpec {
@@ -570,6 +584,24 @@ export const GH_COMMAND_TABLE: Readonly<Record<string, Readonly<Record<string, G
         { flag: 'title', reason: 'gh would prompt for it' },
         { flag: 'body', reason: 'gh would prompt for it' },
       ],
+    },
+    // gh pr/merge: with a method gh never prompts, and with a PR and -R it asks no checkout. GitHub refuses the merge when
+    // the head is not --match-head-commit's. Left out: --admin (branch protection), --auto and --disable-auto (a merge
+    // later, of whatever the head is then), --delete-branch, --author-email. On a base with a merge queue gh turns on
+    // auto-merge by itself, so the server asks GitHub first and refuses there (`ghPrMergeTarget`).
+    merge: {
+      ...spec('write', 'repo', { min: 1, max: 1, value: V.pull }, [
+        f('match-head-commit', undefined, V.fullSha),
+        f('merge', 'm', null),
+        f('squash', 's', null),
+        f('rebase', 'r', null),
+        f('subject', 't', V.line),
+        f('body', 'b', V.text),
+      ]),
+      requiredFlags: [
+        { flag: 'match-head-commit', reason: 'the full SHA of the head whose checks and review you checked' },
+      ],
+      oneFlagOf: ['merge', 'squash', 'rebase'],
     },
     comment: spec('write', 'repo', ONE_NUMBER, [f('body', 'b', V.text)]),
     review: spec('write', 'repo', ONE_NUMBER, [
@@ -860,13 +892,7 @@ const NEVER_SUBCOMMANDS = new Map<string, Map<string, string>>([
       ]),
     ).set('download', NOT_HERE('release', 'download', ': it writes files; read release details with gh release view')),
   ],
-  [
-    'pr',
-    new Map([
-      ['checkout', NOT_HERE('pr', 'checkout', ': there is no local checkout')],
-      ['merge', NOT_HERE('pr', 'merge', `: ${INSTEAD.merge}`)],
-    ]),
-  ],
+  ['pr', new Map([['checkout', NOT_HERE('pr', 'checkout', ': there is no local checkout')]])],
   [
     'workflow',
     new Map([
@@ -1055,8 +1081,9 @@ function matchRule(rule: GhRestWriteRule, method: string, segments: readonly str
 }
 
 /**
- * The REST writes that have one place to go: merges, PR creation, workflow dispatches and releases. PR creation has one
- * form (`gh pr create`), so the PR-issue precondition reads one kind of body.
+ * The REST writes that have one place to go: merges, PR creation, workflow dispatches and releases. A merge has one form
+ * (`gh pr merge`), pinned to a commit; so has PR creation (`gh pr create`), so the PR-issue precondition reads one kind
+ * of body.
  */
 function restAlternative(method: string, segments: readonly string[]): string | null {
   if (segments[0] !== 'repos' || segments.length < 4) return null;
@@ -1444,8 +1471,20 @@ function classify(args: unknown): GhArgvResult {
   if (problem !== null) return deny('repo-required', problem);
   const missing = sub.requiredFlags?.find(({ flag }) => !parsed.flags.has(flag));
   if (missing !== undefined) return deny('flag-required', `${where} needs --${missing.flag}: ${missing.reason}.`);
+  if (sub.oneFlagOf !== undefined) {
+    const given = sub.oneFlagOf.filter((flag) => parsed.flags.has(flag));
+    if (given.length !== 1 || parsed.flags.get(given[0])?.[0] !== 'true') {
+      return deny('flag-required', `${where} needs exactly one of --${sub.oneFlagOf.join(', --')}.`);
+    }
+  }
 
   const repo = sub.scope === 'positional-repo' ? positionals[0] : parsed.flags.get('repo')?.[0];
+  if (value === V.pull) {
+    const url = PULL_URL_RE.exec(positionals[0]);
+    if (url !== null && url[1].toLowerCase() !== repo?.toLowerCase()) {
+      return deny('positional-invalid', `${where} argument ${show(positionals[0])} names another repository than -R.`);
+    }
+  }
   const org = parsed.flags.get('org')?.[0];
   const target = repo !== undefined ? ` ${repo}` : org !== undefined ? ` --org ${org}` : '';
   return { ok: true, kind: sub.kind, summary: `${where}${target}` };
@@ -1474,4 +1513,17 @@ export function ghPrCreateBody(args: unknown): string | null {
   if (!classifyGhArgv(args).ok) return '';
   const parsed = parseArgs(args.slice(2), GH_COMMAND_TABLE.pr.create.flags, 'command', 'gh pr create');
   return parsed.ok ? (parsed.flags.get('body')?.[0] ?? '') : '';
+}
+
+/**
+ * The PR an allowed `gh pr merge` argv merges; null when the check refuses the argv or it is no `pr merge`. The dev-tools
+ * server reads it to ask about a merge queue before gh runs.
+ */
+export function ghPrMergeTarget(args: unknown): { owner: string; name: string; number: number } | null {
+  if (!Array.isArray(args) || args[0] !== 'pr' || args[1] !== 'merge' || !classifyGhArgv(args).ok) return null;
+  const parsed = parseArgs(args.slice(2), GH_COMMAND_TABLE.pr.merge.flags, 'command', 'gh pr merge');
+  const repo = parsed.ok ? parsed.flags.get('repo')?.[0] : undefined;
+  if (!parsed.ok || repo === undefined) return null;
+  const [owner, name] = repo.split('/');
+  return { owner, name, number: Number(PULL_URL_RE.exec(parsed.positionals[0])?.[2] ?? parsed.positionals[0]) };
 }

@@ -8,6 +8,7 @@ import {
   GH_REST_WRITE_RULES,
   type GhArgvResult,
   ghPrCreateBody,
+  ghPrMergeTarget,
 } from './gh-argv.js';
 
 // Table tests for the dev-tools `gh` argv allowlist (spec decision 5). The base corpus is the deleted
@@ -61,7 +62,7 @@ describe('gh-argv: spec trace scenarios', () => {
     if (result.ok) expect(result.summary).toContain('resolveReviewThread');
   });
 
-  it('S2: mergePullRequest through gh api graphql is refused and points at the merge path', () => {
+  it('S2: mergePullRequest through gh api graphql is refused and points at gh pr merge', () => {
     check(
       ['api', 'graphql', '-f', 'query=mutation{mergePullRequest(input:{pullRequestId:"x"}){clientMutationId}}'],
       'deny:graphql-mutation-not-allowlisted',
@@ -73,7 +74,7 @@ describe('gh-argv: spec trace scenarios', () => {
         '-f',
         'query=mutation{mergePullRequest(input:{pullRequestId:"x"}){clientMutationId}}',
       ]),
-    ).toMatch(/mergePullRequest.*merge path/);
+    ).toMatch(/mergePullRequest.*gh pr merge.*--match-head-commit/);
   });
 
   it('S3: --body-file is refused', () => {
@@ -118,6 +119,7 @@ describe('gh-argv: the allowlist is exactly spec decision 5', () => {
   ];
   const WRITE = [
     'pr create',
+    'pr merge',
     'pr comment',
     'pr review',
     'pr edit',
@@ -324,6 +326,7 @@ describe('gh-argv: one allowed row per subcommand', () => {
     [['variable', 'list', ...R, '--env', 'production'], 'read'],
     [['variable', 'get', 'APP_MODE', '--org', 'acme'], 'read'],
     [['pr', 'create', ...R, '--head', 'feature/x', '--title', 'Add x', '--body', 'Closes #7'], 'write'],
+    [['pr', 'merge', '12', ...R, '--match-head-commit', 'a'.repeat(40), '--squash'], 'write'],
     [['pr', 'comment', '12', ...R, '--body', '@alice please take a look\n- item'], 'write'],
     [['pr', 'review', '12', ...R, '--approve', '--body', 'LGTM'], 'write'],
     [['pr', 'review', '12', ...R, '--comment', '--body', 'see inline'], 'write'],
@@ -404,7 +407,7 @@ describe('gh-argv: commands that are never allowed', () => {
     [['pr', 'checkout', '1', ...R], 'deny:subcommand-not-allowed'],
     // gh's alias of `pr create`: the table names each subcommand once.
     [['pr', 'new', ...R, '--title', 't', '--body', 'b', '--head', 'feature/x'], 'deny:subcommand-not-allowed'],
-    [['pr', 'merge', '12', ...R, '--squash'], 'deny:subcommand-not-allowed'],
+    [['pr', 'merge', '12', ...R, '--squash'], 'deny:flag-required'],
     [['workflow', 'run', 'ci.yml', ...R, '--ref', 'main'], 'deny:subcommand-not-allowed'],
     [['workflow', 'enable', 'ci.yml', ...R], 'deny:subcommand-not-allowed'],
     [['workflow', 'disable', 'ci.yml', ...R], 'deny:subcommand-not-allowed'],
@@ -555,6 +558,129 @@ describe('gh-argv: pr create', () => {
         { 0: 'pr', 1: 'create', length: 2 },
       ]) {
         expect(ghPrCreateBody(args), JSON.stringify(args)).toBeNull();
+      }
+    });
+  });
+});
+
+// ── pr merge ─────────────────────────────────────────────
+
+describe('gh-argv: pr merge', () => {
+  const SHA = '0123456789abcdef0123456789abcdef01234567';
+  const PIN = ['--match-head-commit', SHA];
+  const FULL = ['pr', 'merge', '12', ...R, ...PIN, '--merge'];
+
+  it('allows one PR, pinned to a full SHA, with one merge method', () => {
+    for (const method of ['--merge', '--squash', '--rebase', '-m', '-s', '-r', '--squash=true']) {
+      check(['pr', 'merge', '12', ...R, ...PIN, method], 'write');
+    }
+    check(['pr', 'merge', ...R, `--match-head-commit=${SHA}`, '--squash', '12'], 'write');
+    check([...FULL, '--subject', 'Merge x (#12)', '--body', 'line 1\nline 2'], 'write');
+    check([...FULL, '-t', 'Merge x', '-b', ''], 'write');
+    const result = classifyGhArgv(FULL);
+    expect(result.ok && result.summary).toBe('gh pr merge acme/widgets');
+  });
+
+  it('takes the PR as a URL only when it is in the -R repository: gh follows the URL and ignores -R', () => {
+    const url = (value: string) => ['pr', 'merge', value, ...R, ...PIN, '--merge'];
+    check(url('https://github.com/acme/widgets/pull/12'), 'write');
+    check(url('https://github.com/Acme/Widgets/pull/12'), 'write');
+    for (const other of [
+      'https://github.com/acme/other/pull/12',
+      'https://github.com/evil/widgets/pull/12',
+      'https://github.com/acme/widgets/pull/12/files',
+      'https://github.com/acme/widgets/pull/12?x=1',
+      'https://github.com/acme/widgets/issues/12',
+      'http://github.com/acme/widgets/pull/12',
+      'https://ghe.example.test/acme/widgets/pull/12',
+      'https://github.com/acme/widgets/pull/0',
+      'feature/x',
+      '#12',
+      '0',
+    ]) {
+      check(url(other), 'deny:positional-invalid');
+    }
+    expect(reasonOf(url('https://github.com/acme/other/pull/12'))).toMatch(/-R/);
+  });
+
+  it('needs the PR, -R, the SHA and the method', () => {
+    check(['pr', 'merge', ...R, ...PIN, '--merge'], 'deny:positional-count');
+    check(['pr', 'merge', '12', '13', ...R, ...PIN, '--merge'], 'deny:positional-count');
+    check(['pr', 'merge', '12', ...PIN, '--merge'], 'deny:repo-required');
+    check(['pr', 'merge', '12', ...R, '--merge'], 'deny:flag-required');
+    expect(reasonOf(['pr', 'merge', '12', ...R, '--merge'])).toMatch(/--match-head-commit.*checked/);
+    check(['pr', 'merge', '12', ...R, ...PIN], 'deny:flag-required');
+    expect(reasonOf(['pr', 'merge', '12', ...R, ...PIN])).toMatch(/exactly one of --merge, --squash, --rebase/);
+  });
+
+  it('takes the full lowercase SHA only: a short one is no pin', () => {
+    for (const sha of [
+      SHA.slice(0, 7),
+      SHA.slice(0, 39),
+      `${SHA}0`,
+      SHA.toUpperCase(),
+      'HEAD',
+      'main',
+      '',
+      'g'.repeat(40),
+    ]) {
+      check(['pr', 'merge', '12', ...R, `--match-head-commit=${sha}`, '--merge'], 'deny:flag-value-invalid');
+    }
+    expect(reasonOf(['pr', 'merge', '12', ...R, '--match-head-commit', SHA.slice(0, 7), '--merge'])).toMatch(
+      /full 40-character/,
+    );
+  });
+
+  it('takes one method, on', () => {
+    check(['pr', 'merge', '12', ...R, ...PIN, '--merge', '--squash'], 'deny:flag-required');
+    check(['pr', 'merge', '12', ...R, ...PIN, '--merge', '--squash=false'], 'deny:flag-required');
+    check(['pr', 'merge', '12', ...R, ...PIN, '--merge=false'], 'deny:flag-required');
+    check(['pr', 'merge', '12', ...R, ...PIN, '--merge', '--merge'], 'deny:flag-duplicate');
+  });
+
+  const refused: Array<[string, string[], Expect]> = [
+    ['--admin (bypasses branch protection)', ['--admin'], 'deny:flag-not-allowed'],
+    ['--admin=false', ['--admin=false'], 'deny:flag-not-allowed'],
+    ['--auto', ['--auto'], 'deny:flag-not-allowed'],
+    ['--disable-auto', ['--disable-auto'], 'deny:flag-not-allowed'],
+    ['--delete-branch', ['--delete-branch'], 'deny:flag-not-allowed'],
+    ['-d', ['-d'], 'deny:flag-not-allowed'],
+    ['--body-file', ['--body-file', 'body.md'], 'deny:flag-never-allowed'],
+    ['-F', ['-F', 'body.md'], 'deny:flag-never-allowed'],
+    ['--author-email', ['--author-email', 'x@example.com'], 'deny:flag-not-allowed'],
+    ['-A', ['-A', 'x@example.com'], 'deny:flag-not-allowed'],
+    ['--help', ['--help'], 'deny:flag-not-allowed'],
+    ['a flag gh does not have today', ['--force'], 'deny:flag-not-allowed'],
+    ['a body from stdin', ['--body', '-'], 'deny:stdin-not-allowed'],
+    ['a second SHA', ['--match-head-commit', 'f'.repeat(40)], 'deny:flag-duplicate'],
+    ['a two-line subject', ['--subject', 'a\nb'], 'deny:flag-value-invalid'],
+    ['a second repository', ['--repo', 'acme/other'], 'deny:flag-duplicate'],
+  ];
+  it.each(refused)('refuses %s', (_label, extra, expected) => {
+    check([...FULL, ...extra], expected);
+  });
+
+  describe('ghPrMergeTarget: the PR the call would merge', () => {
+    const TARGET = { owner: 'acme', name: 'widgets', number: 12 };
+    it('is the same for a number and a URL, wherever it stands', () => {
+      expect(ghPrMergeTarget(FULL)).toEqual(TARGET);
+      expect(ghPrMergeTarget(['pr', 'merge', ...R, ...PIN, '--merge', '--subject', '99', '12'])).toEqual(TARGET);
+      expect(
+        ghPrMergeTarget(['pr', 'merge', 'https://github.com/acme/widgets/pull/12', ...R, ...PIN, '--rebase']),
+      ).toEqual(TARGET);
+    });
+
+    it('is null for a refused merge and for every other call', () => {
+      for (const args of [
+        ['pr', 'merge', '12', ...R, '--merge'],
+        [...FULL, '--auto'],
+        ['pr', 'view', '12', ...R],
+        ['pr', 'comment', '12', ...R, '--body', 'gh pr merge 12'],
+        [],
+        undefined,
+        'pr merge',
+      ]) {
+        expect(ghPrMergeTarget(args), JSON.stringify(args)).toBeNull();
       }
     });
   });
@@ -1349,7 +1475,7 @@ describe('gh-argv: a refusal with one place to go names it, on every surface', (
   const RELEASE =
     "a release change can't be undone, so run it where the permission prompt asks first (a Bash gh in an admin session)";
   const MERGE =
-    'merge through the existing merge path (gh pr merge in an admin session, or account where one merges into that base)';
+    'merge with gh pr merge (the PR number, -R, --match-head-commit <full SHA> and one of --merge, --squash, --rebase)';
   const CREATE_PR = 'open the PR with gh pr create (-R, --head, --title and --body)';
   const RERUN = 'can redeploy, so run it where the permission prompt asks first (a Bash gh in an admin session)';
   const CANCEL =
@@ -1376,7 +1502,6 @@ describe('gh-argv: a refusal with one place to go names it, on every surface', (
     expect(reasonOf(['workflow', 'run', 'ci.yml', ...R, '--ref', 'main'])).toBe(
       `gh workflow run is not available here: ${DISPATCH}.`,
     );
-    expect(reasonOf(['pr', 'merge', '12', ...R, '--squash'])).toBe(`gh pr merge is not available here: ${MERGE}.`);
     for (const sub of ['create', 'upload', 'edit', 'delete', 'delete-asset']) {
       expect(reasonOf(['release', sub, 'v1', ...R])).toBe(`gh release ${sub} is not available here: ${RELEASE}.`);
     }
@@ -1404,8 +1529,7 @@ describe('gh-argv: a refusal with one place to go names it, on every surface', (
     expectOnly(['api', '-X', 'DELETE', 'repos/acme/widgets/releases/assets/2'], RELEASE);
   });
 
-  it('merges: the command, REST and GraphQL', () => {
-    expectOnly(['pr', 'merge', '12', ...R], MERGE);
+  it('merges: REST and GraphQL point at the command', () => {
     expectOnly(['api', '-X', 'PUT', 'repos/acme/widgets/pulls/1/merge', '-f', 'merge_method=squash'], MERGE);
     expectOnly(['api', 'repos/acme/widgets/merges', '-f', 'base=main', '-f', 'head=feature'], MERGE);
     for (const field of ['mergePullRequest', 'enablePullRequestAutoMerge', 'mergeBranch', 'enqueuePullRequest']) {

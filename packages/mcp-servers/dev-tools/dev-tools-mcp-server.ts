@@ -31,7 +31,7 @@ import {
   classifyAccountGhArgv,
   isAccountName,
 } from '@soma/process-shared/dev-tools/gh-account-argv.js';
-import { classifyGhArgv, GH_ARGV_GH_VERSION } from '@soma/process-shared/dev-tools/gh-argv.js';
+import { classifyGhArgv, GH_ARGV_GH_VERSION, ghPrMergeTarget } from '@soma/process-shared/dev-tools/gh-argv.js';
 import type { EnvGithubConfig, Fetch } from '@soma/process-shared/env-github/env-github.js';
 import { loadEnvGithub } from '@soma/process-shared/env-github/env-github-config.js';
 import { runEnvPrAction } from '@soma/process-shared/env-github/env-pr-action.js';
@@ -65,11 +65,12 @@ export const GH_TOOL: ToolDefinition & {
     '["pr","view","12","-R","octo-org/app"]); no shell runs, so quote nothing. There is no checkout: every ' +
     'repository command needs -R owner/name. Reads: views and lists of pr, issue, repo, run, workflow, release, ' +
     'label, cache, ruleset and variable, search, and gh api GET outside credential areas. Writes: pr ' +
-    'create/comment/review/edit/close/reopen/ready, issue create/comment/edit/close/reopen, label create/edit, and ' +
-    'the allowlisted gh api REST writes and GraphQL mutations (review threads, comments, reviews, reactions, labels, ' +
-    'reviewers). pr create needs --head (a branch you already pushed), --title and --body. Everything else is ' +
-    'refused, with a reply that says what to use instead — among them auth, config, secrets, keys, gists, ' +
-    'codespaces, repo writes, pr merge, run rerun/cancel, workflow run, release writes and --web. A -f key=value ' +
+    'create/merge/comment/review/edit/close/reopen/ready, issue create/comment/edit/close/reopen, label create/edit, ' +
+    'and the allowlisted gh api REST writes and GraphQL mutations (review threads, comments, reviews, reactions, ' +
+    'labels, reviewers). pr create needs --head (a branch you already pushed), --title and --body. pr merge needs the ' +
+    'PR number, --match-head-commit (the full SHA you checked) and one of --merge, --squash or --rebase. Everything ' +
+    'else is refused, with a reply that says what to use instead — among them auth, config, secrets, keys, gists, ' +
+    'codespaces, repo writes, run rerun/cancel, workflow run, release writes and --web. A -f key=value ' +
     'value is literal text (it may start with @); file inputs are refused (-F key=@file, --body-file, --input, - for ' +
     'stdin). Returns {exitCode, stdout, stderr, truncated}; a non-zero exit is an error result. With account, gh ' +
     "instead approves or merges one PR as that environment's GitHub account (see account).",
@@ -664,7 +665,43 @@ async function accountCall(deps: GhToolDeps, input: { account?: unknown; args?: 
   }
 }
 
-/** The `gh` tool: argv check, then identity, then gh — or, when the input has an `account` key, the account path. */
+/** Whether a PR's base branch has a merge queue: one GraphQL read, `true` or `false` on stdout. */
+const MERGE_QUEUE_QUERY =
+  'query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name)' +
+  '{pullRequest(number:$number){isMergeQueueEnabled}}}';
+
+/**
+ * Why a `gh pr merge` must not run, or undefined. On a base branch with a merge queue gh turns on auto-merge instead of
+ * merging — without `--auto`, and later commits would merge with it — so the merge runs only when GitHub answers that
+ * the base has none. Any other answer, a failed read included, is a refusal.
+ */
+async function mergeQueueProblem(
+  target: { owner: string; name: string; number: number },
+  run: (args: string[]) => Promise<GhRunResult>,
+): Promise<string | undefined> {
+  const { owner, name, number } = target;
+  const fields = ['-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `number=${number}`];
+  const jq = '.data.repository.pullRequest.isMergeQueueEnabled';
+  const read = await run(['api', 'graphql', '-f', `query=${MERGE_QUEUE_QUERY}`, ...fields, '--jq', jq]);
+  const answer = read.exitCode === 0 ? read.stdout.trim() : '';
+  if (answer === 'false') return undefined;
+  if (answer === 'true') {
+    return (
+      `${owner}/${name}#${number}: its base branch has a merge queue, where gh pr merge turns on auto-merge instead of ` +
+      'merging this commit. Nothing was merged: a person adds it to the queue on GitHub.'
+    );
+  }
+  const detail = (read.error ?? read.stderr).trim().slice(0, 500);
+  return (
+    `Could not check whether the base branch of ${owner}/${name}#${number} has a merge queue, so nothing was merged` +
+    `${detail === '' ? '' : `: ${detail}`}`
+  );
+}
+
+/**
+ * The `gh` tool: argv check, then identity, then gh (a merge only after {@link mergeQueueProblem}) — or, when the input
+ * has an `account` key, the account path.
+ */
 export function createGhTool(deps: GhToolDeps): { call(input: unknown): Promise<ToolResult> } {
   return {
     async call(input: unknown): Promise<ToolResult> {
@@ -681,18 +718,27 @@ export function createGhTool(deps: GhToolDeps): { call(input: unknown): Promise<
       const identity = resolveGhIdentity(deps.env);
       if (!identity.ok) return errorResult(identity.reason);
       if (!deps.ghBin.ok) return errorResult(deps.ghBin.reason);
-      const result = await runGh({
-        bin: deps.ghBin.path,
-        // classifyGhArgv accepted it: an array of strings.
-        args: [...(args as string[])],
-        identity: identity.identity,
-        env: deps.env,
-        tmpRoot: deps.tmpRoot ?? os.tmpdir(),
-        timeoutMs: deps.timeoutMs ?? DEV_TOOLS_GH_TIMEOUT_MS,
-        maxChars: DEV_TOOLS_GH_MAX_CHARS,
-        removeDir: deps.removeDir,
-        onSpawn: deps.onSpawn,
-      });
+      const bin = deps.ghBin.path;
+      const run = (argv: string[]) =>
+        runGh({
+          bin,
+          args: argv,
+          identity: identity.identity,
+          env: deps.env,
+          tmpRoot: deps.tmpRoot ?? os.tmpdir(),
+          timeoutMs: deps.timeoutMs ?? DEV_TOOLS_GH_TIMEOUT_MS,
+          maxChars: DEV_TOOLS_GH_MAX_CHARS,
+          removeDir: deps.removeDir,
+          onSpawn: deps.onSpawn,
+        });
+      const merge = ghPrMergeTarget(args);
+      const problem = merge === null ? undefined : await mergeQueueProblem(merge, run);
+      if (problem !== undefined) {
+        logger.info('gh merge not run', { summary: verdict.summary });
+        return errorResult(problem);
+      }
+      // classifyGhArgv accepted it: an array of strings.
+      const result = await run([...(args as string[])]);
       logger.info('gh ran', { kind: verdict.kind, summary: verdict.summary, exitCode: result.exitCode });
       return { content: [{ type: 'text', text: JSON.stringify(result) }], isError: result.exitCode !== 0 };
     },

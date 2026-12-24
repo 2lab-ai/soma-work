@@ -55,7 +55,7 @@ Policy summary and the refused set: [07-permission-system.md §6a-2](./07-permis
 `{"args":["api","graphql","-f","query=mutation{mergePullRequest(input:{pullRequestId:\"x\"}){clientMutationId}}"]}`:
 `classifyGhArgv` refuses (`graphql-mutation-not-allowlisted`). Step 1b denies in every permission mode, for admins too,
 with reason `devops-secret: <sentence>` and the message `Blocked: <sentence>`; had the hook decision been lost, the
-server refuses the same argv before spawning. Merging stays on the existing merge paths.
+server refuses the same argv before spawning. A merge has one form, `gh pr merge` pinned to a commit (S8).
 
 ## S3 — a body read from a file (sad)
 
@@ -121,11 +121,37 @@ flag it changes needs the tables re-read.
 6. **Error paths.** A PR already open for the branch, or a head GitHub does not know → gh exits non-zero, `isError`, nothing
    recorded.
 
+## S8 — a merge (happy and sad)
+
+0. **Client surface.** The model calls
+   `{"args":["pr","merge","12","-R","acme/widgets","--match-head-commit","<40-hex SHA>","--squash"]}` with the SHA whose checks
+   and review it read. It does what the `github` MCP server's `merge_pull_request` did for every session — the same bot
+   identity, the repositories the App can write — and holds one thing more: the commit.
+1. **Entry.** Step 1b: `classifyGhArgv` allows it (`write`) with the PR (a number, or a URL in the `-R` repository — gh
+   follows a URL and ignores `-R`), `-R`, the full lowercase SHA and exactly one of `--merge`, `--squash`, `--rebase`;
+   `--subject` and `--body` are optional. With a method gh never prompts, and with a PR and `-R` it asks no checkout
+   (gh `pkg/cmd/pr/merge`).
+2. **Refused**: a missing or short SHA, no method or two, `--admin` (it bypasses branch protection), `--auto` and
+   `--disable-auto`, `--delete-branch`, `--body-file`, `--author-email`. REST `PUT …/merge` and the GraphQL merge mutations
+   stay refused and name this form.
+3. **Server.** On a base branch with a merge queue gh turns on auto-merge by itself, without `--auto`, and later commits
+   would merge with it. So the server first reads `isMergeQueueEnabled` for the PR (one GraphQL query through the same gh) and
+   runs the merge only on the answer `false`; `true`, a failed read or any other answer → `isError`, nothing merged.
+4. **Policy.** No opinion on an ordinary turn, as for the MCP tool. Where the operator gated the `github` server by grant
+   (`config.json#github.permission`), step 4 holds this call to the grant of its `merge_pull_request` (and a PR create to
+   `create_pull_request`; `githubMcpToolOf`). Denied while a plan is not started (6c), denied in an
+   incident session (its list holds the evidence tool only), and on a node asked or run on a clearance of that very call. Where
+   a prompt is raised, its Approve asks twice (`somalib/permission/irreversible.ts`, `pr-merge`).
+5. **Side effects.** The PR is merged, by the bot. gh prints `✓ Squashed and merged pull request acme/widgets#12 (…)`;
+   `githubEffectsOf` records the merge on the session's card once the GitHub receipt confirms it.
+6. **Error paths.** Another head than the pinned one, a base that blocks or is ahead, conflicts → gh exits non-zero, `isError`.
+   A PR merged before → exit 0, `was already merged`, nothing recorded.
+
+A call with `account` is not this one: an environment's GitHub account merges under its own conditions and ledger
+(`gh-account-argv.ts`, `runEnvPrAction`).
+
 ## Also held
 
-- Merging is refused as the bot (`pr merge`, REST, GraphQL): the refusal names the merge path — `gh pr merge` in an admin
-  session, or `account`. A session with neither, and without a configured `github` MCP server, cannot merge; the deploy and
-  review workflows then hand the PR to an admin.
 - Plan mode (step 6c): a turn whose plan is not started may run the calls `classifyGhArgv` classifies as a read, and nothing
   else of this tool — no write, no `account` (`src/agent-runtime/__tests__/plan-pending-guard.test.ts`,
   `tool-policy-dev-tools-gh.test.ts`).

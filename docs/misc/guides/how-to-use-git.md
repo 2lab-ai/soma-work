@@ -9,13 +9,14 @@
 - 모든 Slack 세션에 있는 도구 `mcp__dev-tools__gh`. 비어드민 세션의 샌드박스 `gh`는 TLS 검증에 실패하므로 이것을 쓴다
 
 ### 용도
-- PR 생성, 리뷰, 코멘트, 닫기
+- PR 생성, 리뷰, 코멘트, 머지, 닫기
 - Issue 관리
 - 파일·PR·CI 읽기 (`gh api -X GET …`, `gh pr view`, `gh run view`)
 
 ### 제한사항
 - 체크아웃이 없다: 저장소 명령에는 `-R owner/name`, PR 생성에는 이미 push한 `--head`와 `--title`·`--body`가 필요하다
-- 머지는 거부한다(환경 계정 `account`의 정해진 형태만 예외). 파일 쓰기·브랜치 생성은 git(3)으로 한다
+- 머지는 확인한 커밋에 고정한다: `--match-head-commit <40자 SHA>`와 `--merge`·`--squash`·`--rebase` 중 하나가 필요하다. `--admin`·`--auto`·`--delete-branch`는 거부하고, 머지 큐가 있는 base는 머지하지 않는다
+- 파일 쓰기·브랜치 생성은 git(3)으로 한다
 - **`.github/workflows/*` 파일 수정 불가** - 봇의 App에 `workflows` 권한이 없음
 - API rate limit: 5000 requests/hour per installation
 
