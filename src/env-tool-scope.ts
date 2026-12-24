@@ -55,10 +55,10 @@ export function hasAccountKey(input: unknown): input is Record<string, unknown> 
  * Where the operator gated that server by grant (`config.json#github.permission`), the gate holds for the same act
  * through gh. undefined: any other call, one with `account` included (it has its own rules).
  */
-export function githubMcpToolOf(name: string, input: Record<string, unknown>): string | undefined {
+export function githubMcpToolOf(name: string, input: Record<string, unknown> | undefined): string | undefined {
   if (name !== DEV_TOOLS_GH_TOOL || hasAccountKey(input)) return undefined;
-  if (ghPrMergeTarget(input.args) !== null) return 'mcp__github__merge_pull_request';
-  return ghPrCreateBody(input.args) !== null ? 'mcp__github__create_pull_request' : undefined;
+  if (ghPrMergeTarget(input?.args) !== null) return 'mcp__github__merge_pull_request';
+  return ghPrCreateBody(input?.args) !== null ? 'mcp__github__create_pull_request' : undefined;
 }
 
 function str(value: unknown): string | undefined {
