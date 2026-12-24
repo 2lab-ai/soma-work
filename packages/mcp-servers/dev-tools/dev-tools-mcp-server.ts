@@ -65,13 +65,14 @@ export const GH_TOOL: ToolDefinition & {
     '["pr","view","12","-R","octo-org/app"]); no shell runs, so quote nothing. There is no checkout: every ' +
     'repository command needs -R owner/name. Reads: views and lists of pr, issue, repo, run, workflow, release, ' +
     'label, cache, ruleset and variable, search, and gh api GET outside credential areas. Writes: pr ' +
-    'comment/review/edit/close/reopen/ready, issue create/comment/edit/close/reopen, label create/edit, and the ' +
-    'allowlisted gh api REST writes and GraphQL mutations (review threads, comments, reviews, reactions, labels, ' +
-    'reviewers). Everything else is refused, with a reply that says what to use instead — among them auth, config, ' +
-    'secrets, keys, gists, codespaces, repo writes, pr create/merge, run rerun/cancel, workflow run, release writes ' +
-    'and --web. A -f key=value value is literal text (it may start with @); file inputs are refused (-F key=@file, ' +
-    '--body-file, --input, - for stdin). Returns {exitCode, stdout, stderr, truncated}; a non-zero exit is an error ' +
-    "result. With account, gh instead approves or merges one PR as that environment's GitHub account (see account).",
+    'create/comment/review/edit/close/reopen/ready, issue create/comment/edit/close/reopen, label create/edit, and ' +
+    'the allowlisted gh api REST writes and GraphQL mutations (review threads, comments, reviews, reactions, labels, ' +
+    'reviewers). pr create needs --head (a branch you already pushed), --title and --body. Everything else is ' +
+    'refused, with a reply that says what to use instead — among them auth, config, secrets, keys, gists, ' +
+    'codespaces, repo writes, pr merge, run rerun/cancel, workflow run, release writes and --web. A -f key=value ' +
+    'value is literal text (it may start with @); file inputs are refused (-F key=@file, --body-file, --input, - for ' +
+    'stdin). Returns {exitCode, stdout, stderr, truncated}; a non-zero exit is an error result. With account, gh ' +
+    "instead approves or merges one PR as that environment's GitHub account (see account).",
   inputSchema: {
     type: 'object',
     properties: {

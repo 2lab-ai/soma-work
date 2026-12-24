@@ -251,10 +251,11 @@ describe('dev-tools gh tool definition', () => {
     expect(GH_TOOL.description).toMatch(/refused/);
     // The sets the classifier holds today: run rerun and run cancel are refused, never listed as writes.
     const writes = /Writes: ([^.]*)\./.exec(GH_TOOL.description)?.[1] ?? '';
-    expect(writes).toContain('pr comment/review/edit/close/reopen/ready');
+    expect(writes).toContain('pr create/comment/review/edit/close/reopen/ready');
+    expect(GH_TOOL.description).toMatch(/pr create needs --head[^.]*pushed[^.]*--title and --body/);
     expect(writes).toContain('issue create/comment/edit/close/reopen');
     expect(writes).not.toMatch(/\brun\b/);
-    expect(GH_TOOL.description).toMatch(/refused[^.]*run rerun\/cancel/);
+    expect(GH_TOOL.description).toMatch(/refused[^.]*pr merge[^.]*run rerun\/cancel/);
     expect(GH_TOOL.description).toContain('file inputs are refused');
     expect(GH_TOOL.description).toMatch(/-f key=value[^.;]*may start with @/);
     expect(DEV_TOOLS_GH_TIMEOUT_MS).toBe(120_000);
@@ -273,6 +274,7 @@ describe('dev-tools gh: refused argv never spawns gh', () => {
       },
     ],
     ['--body-file', { args: ['issue', 'create', '-R', 'o/r', '--body-file', '/etc/passwd'] }],
+    ['pr create without --head', { args: ['pr', 'create', '-R', 'acme/widgets', '--title', 't', '--body', 'b'] }],
     ['a leading gh', { args: ['gh', ...VIEW] }],
     ['args that is not an array', { args: 'pr view 7' }],
     ['no args', {}],
@@ -289,6 +291,22 @@ describe('dev-tools gh: refused argv never spawns gh', () => {
     expect(result.isError).toBe(true);
     expect(text(result)).toBe(verdict.reason);
     expect(spawned()).toBe(0);
+  });
+});
+
+describe('dev-tools gh: pr create', () => {
+  it('runs gh with the argv as given, as the bot, in a folder that is not a checkout', async () => {
+    const bin = fakeGh();
+    const args = ['pr', 'create', '-R', 'acme/widgets', '--head', 'feature/x', '--title', "it's x"];
+    args.push('--body', 'Closes #7\n\n- `code` "quoted" $HOME');
+    const result = await tool(botEnv(), bin).call({ args });
+    expect(result.isError).toBe(false);
+    const r = report(result);
+    expect(r.argv).toEqual(args);
+    expect(r.cwdEntries).toEqual(['hosts.yml']);
+    expect(r.cwd.startsWith(root)).toBe(true);
+    expect(r.env.GH_PROMPT_DISABLED).toBe('1');
+    expect(r.env.GH_REPO).toBeUndefined();
   });
 });
 

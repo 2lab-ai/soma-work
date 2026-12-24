@@ -22,6 +22,7 @@ export type GhArgvDenyCode =
   | 'flag-duplicate'
   | 'flag-value-missing'
   | 'flag-value-invalid'
+  | 'flag-required'
   | 'stdin-not-allowed'
   | 'field-file-not-allowed'
   | 'header-not-allowed'
@@ -68,8 +69,9 @@ const INSTEAD = {
     're-running a run can redeploy, so run it where the permission prompt asks first (a Bash gh in an admin session)',
   cancel:
     'cancelling a run can leave a deploy half done, so run it where the permission prompt asks first (a Bash gh in an admin session)',
-  merge: 'merge through the existing merge path (the PR merge tool or an admin session)',
-  createPr: 'open the PR with mcp__github__create_pull_request',
+  merge:
+    'merge through the existing merge path (gh pr merge in an admin session, or account where one merges into that base)',
+  createPr: 'open the PR with gh pr create (-R, --head, --title and --body)',
 } as const;
 
 function hasOwn(object: object, key: string): boolean {
@@ -230,6 +232,14 @@ function checkBranch(value: string): Check {
   return OK;
 }
 
+/** A PR's head: a branch, or gh's `user:branch` for a fork's (a branch name holds no colon). */
+function checkHead(value: string): Check {
+  const colon = value.indexOf(':');
+  const owner = colon < 0 ? undefined : value.slice(0, colon);
+  if ((owner === undefined || LOGIN_RE.test(owner)) && checkBranch(value.slice(colon + 1)).ok) return OK;
+  return invalid('must be a branch name or user:branch');
+}
+
 function checkTag(value: string): Check {
   if (!/^[A-Za-z0-9._+-]{1,128}$/.test(value) || value.startsWith('-') || value.includes('..')) {
     return invalid('must be a tag name');
@@ -282,6 +292,7 @@ const V = {
   line: checkLine,
   labels: listOf(checkLine, 'labels'),
   branch: checkBranch,
+  head: checkHead,
   sha: pattern(/^[0-9a-f]{7,40}$/, 'a commit SHA'),
   tag: checkTag,
   jq: checkJq,
@@ -456,6 +467,8 @@ export interface GhSubcommandSpec {
   flags: readonly GhFlagSpec[];
   /** Exactly one of a positional or this boolean flag set to true; with neither, gh falls back to local git. */
   positionalOrFlag?: { flag: string; reason: string };
+  /** Flags the call must hold, each with why: without one, gh prompts or falls back to local git. */
+  requiredFlags?: ReadonlyArray<{ flag: string; reason: string }>;
 }
 
 function f(long: string, short: string | undefined, value: ValueCheck | null): GhFlagSpec {
@@ -539,6 +552,25 @@ export const GH_COMMAND_TABLE: Readonly<Record<string, Readonly<Record<string, G
     diff: spec('read', 'repo', ONE_NUMBER, [f('name-only', undefined, null), f('patch', undefined, null)]),
     checks: spec('read', 'repo', ONE_NUMBER, [f('required', undefined, null), ...OUTPUT]),
     status: spec('read', 'repo', NO_POSITIONAL, [f('conflict-status', 'c', null), ...OUTPUT]),
+    // gh pr/create: with --head gh takes the branch as it is on GitHub — it never asks local git, forks or pushes; with
+    // --title and --body it never prompts. The policy checks the body (`ghPrCreateBody`).
+    create: {
+      ...spec('write', 'repo', NO_POSITIONAL, [
+        f('title', 't', V.line),
+        f('body', 'b', V.text),
+        f('base', 'B', V.branch),
+        f('head', 'H', V.head),
+        f('draft', 'd', null),
+        f('label', 'l', V.labels),
+        f('assignee', 'a', V.logins),
+        f('reviewer', 'r', V.reviewers),
+      ]),
+      requiredFlags: [
+        { flag: 'head', reason: 'there is no local checkout, so name the branch you pushed' },
+        { flag: 'title', reason: 'gh would prompt for it' },
+        { flag: 'body', reason: 'gh would prompt for it' },
+      ],
+    },
     comment: spec('write', 'repo', ONE_NUMBER, [f('body', 'b', V.text)]),
     review: spec('write', 'repo', ONE_NUMBER, [
       f('approve', 'a', null),
@@ -832,7 +864,6 @@ const NEVER_SUBCOMMANDS = new Map<string, Map<string, string>>([
     'pr',
     new Map([
       ['checkout', NOT_HERE('pr', 'checkout', ': there is no local checkout')],
-      ['create', NOT_HERE('pr', 'create', `: ${INSTEAD.createPr}`)],
       ['merge', NOT_HERE('pr', 'merge', `: ${INSTEAD.merge}`)],
     ]),
   ],
@@ -1023,7 +1054,10 @@ function matchRule(rule: GhRestWriteRule, method: string, segments: readonly str
   });
 }
 
-/** The REST writes that have one place to go: merges, PR creation, workflow dispatches and releases. */
+/**
+ * The REST writes that have one place to go: merges, PR creation, workflow dispatches and releases. PR creation has one
+ * form (`gh pr create`), so the PR-issue precondition reads one kind of body.
+ */
 function restAlternative(method: string, segments: readonly string[]): string | null {
   if (segments[0] !== 'repos' || segments.length < 4) return null;
   const area = segments[3];
@@ -1408,6 +1442,8 @@ function classify(args: unknown): GhArgvResult {
   }
   const problem = scopeProblem(sub.scope, parsed.flags, where);
   if (problem !== null) return deny('repo-required', problem);
+  const missing = sub.requiredFlags?.find(({ flag }) => !parsed.flags.has(flag));
+  if (missing !== undefined) return deny('flag-required', `${where} needs --${missing.flag}: ${missing.reason}.`);
 
   const repo = sub.scope === 'positional-repo' ? positionals[0] : parsed.flags.get('repo')?.[0];
   const org = parsed.flags.get('org')?.[0];
@@ -1426,4 +1462,16 @@ export function classifyGhArgv(args: unknown): GhArgvResult {
   } catch {
     return deny('internal-error', 'The gh argument check failed on this input, so the call is refused.');
   }
+}
+
+/**
+ * The body a `gh pr create` argv sends, read by the parser of the check itself, so `--body x`, `--body=x` and `-b x`
+ * are one thing: '' when it sends none or the check refuses the argv (it never runs), null when the argv is no
+ * `pr create`. The PR-issue precondition reads it (`src/hooks/pr-issue-guard.ts`). Never throws.
+ */
+export function ghPrCreateBody(args: unknown): string | null {
+  if (!Array.isArray(args) || args[0] !== 'pr' || args[1] !== 'create') return null;
+  if (!classifyGhArgv(args).ok) return '';
+  const parsed = parseArgs(args.slice(2), GH_COMMAND_TABLE.pr.create.flags, 'command', 'gh pr create');
+  return parsed.ok ? (parsed.flags.get('body')?.[0] ?? '') : '';
 }
