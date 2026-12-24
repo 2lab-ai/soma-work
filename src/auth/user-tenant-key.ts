@@ -1,13 +1,13 @@
 /**
  * The llmux credential a model call made on behalf of a Slack user carries.
  *
- * In llmux auth mode every SDK call made for a user — their turns AND the side
- * calls around them (workflow classification, goal eval, the guardian, titles,
- * summaries, memory edits) — authenticates with that user's own issued key, so
- * llmux meters it under their tenant instead of the shared key (`local`).
+ * Every SDK call made for a user — their turns AND the side calls around them
+ * (workflow classification, goal eval, the guardian, titles, summaries, memory
+ * edits) — authenticates with that user's own issued key, so llmux meters it
+ * under their tenant instead of the shared key (`local`).
  *
- * `null` means the shared key (legacy tenant), unchanged: no user, a non-llmux
- * auth mode, or issuance unavailable (`ensureTenantKey` never throws).
+ * `null` means the shared key (legacy tenant), unchanged: no user, or issuance
+ * unavailable (`ensureTenantKey` never throws).
  *
  * Also here: what that key is served from — the user's own pools, read from
  * `GET /llmux/me` with their key, never the admin key (llmux account-lending
@@ -42,7 +42,6 @@ export async function userTenantKey(userId: string | undefined): Promise<TenantK
  * What the surfaces show for a person's pools.
  *   - `ok`          — the pools, from llmux.
  *   - `dm-only`     — not shown here: the card is not in the person's own DM with the bot.
- *   - `not-llmux`   — the bot is in legacy cct mode; there are no llmux pools.
  *   - `no-key`      — this person has no key yet (issued with their first task).
  *   - `unsupported` — the daemon has no `/llmux/me` (an older llmux).
  *   - `rejected`    — llmux refused the key: revoked or suspended (401), or a
@@ -51,7 +50,7 @@ export async function userTenantKey(userId: string | undefined): Promise<TenantK
  */
 export type MyPoolsView =
   | { kind: 'ok'; me: LlmuxMe }
-  | { kind: 'dm-only' | 'not-llmux' | 'no-key' | 'unsupported' | 'rejected' | 'error' };
+  | { kind: 'dm-only' | 'no-key' | 'unsupported' | 'rejected' | 'error' };
 
 /**
  * The pools `lease` is served from, asked at the daemon that issued it. Never

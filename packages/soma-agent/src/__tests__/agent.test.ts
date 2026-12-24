@@ -90,10 +90,7 @@ function start(timing: Partial<AgentTiming> = FAST, random = () => 1, registryUr
     cliCache: createCliCache({ dir: paths.cliCache, registry: registryUrl }),
     cliEnv: nodeCliEnv(
       { PATH: process.env.PATH, HOME: userHome, AWS_SECRET_ACCESS_KEY: 'agent-own-secret' },
-      {
-        cliEnv: { NODE_SETTING: 'from-node-config' },
-        llm: { baseUrl: 'http://127.0.0.1:9/mock-llm', apiKey: 'sk-node' },
-      },
+      { cliEnv: { NODE_SETTING: 'from-node-config' } },
     ),
     timing,
     random,
@@ -236,7 +233,7 @@ describe('node agent against a main host', { timeout: 60_000 }, () => {
     });
   });
 
-  it('gives the CLI the node env: its own minimal env, its settings, the LLM slot, the allowed session keys only', async () => {
+  it('gives the CLI the node env: its own minimal env, its settings, the allowed session keys only', async () => {
     start();
     await main.waitFor('hello');
     const channel = await main.openChannel(credentials.nodeId, { sdkVersion: SDK, cliVersion: CLI });
@@ -256,8 +253,8 @@ describe('node agent against a main host', { timeout: 60_000 }, () => {
     expect(report.argv).toEqual(['--flag']);
     expect(report.env.HOME).toBe(userHome);
     expect(report.env.NODE_SETTING).toBe('from-node-config');
-    expect(report.env.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:9/mock-llm');
-    expect(report.env.ANTHROPIC_API_KEY).toBe('sk-node');
+    expect(report.env.ANTHROPIC_BASE_URL).toBeUndefined();
+    expect(report.env.ANTHROPIC_API_KEY).toBeUndefined();
     expect(report.env.DISABLE_AUTO_COMPACT).toBe('1');
     expect(report.env.AWS_SECRET_ACCESS_KEY).toBeUndefined();
     expect(JSON.stringify(report.env)).not.toContain('main-secret-key');

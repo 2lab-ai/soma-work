@@ -54,10 +54,6 @@ vi.mock('../../../channel-registry', () => ({
   getChannel: vi.fn().mockReturnValue(undefined),
 }));
 
-// W3-B: claude-usage.ts was removed; usage fetching now goes through
-// TokenManager.fetchAndStoreUsage() which is mocked via the token-manager
-// module mock below.
-
 const { order, ATTACHMENTS } = vi.hoisted(() => ({
   order: [] as string[],
   ATTACHMENTS: [
@@ -89,36 +85,6 @@ vi.mock('../../../metrics/event-emitter', () => ({
 vi.mock('../../../session/compaction-context-builder', () => ({
   buildCompactionContext: vi.fn().mockReturnValue(null),
   snapshotFromSession: vi.fn().mockReturnValue({}),
-}));
-
-// W3-B: token-manager now exposes `getTokenManager()` returning a
-// TokenManager instance with slotId-keyed APIs. We stub only the subset
-// that stream-executor actually calls.
-//
-// rotateOnRateLimit's contract returns `RotateOnRateLimitResult`
-// (`{ rotated, skipReason? }`), so the mock must default to a discriminated
-// no-op rather than a bare `null` — `tryRotateToken` reads `result.rotated`
-// and would NPE on a null return.
-const rotateOnRateLimitMock = vi.fn().mockResolvedValue({
-  rotated: null,
-  skipReason: 'no-eligible',
-});
-const fetchAndStoreUsageMock = vi.fn().mockResolvedValue(null);
-const getActiveTokenMock = vi.fn().mockReturnValue(null);
-const listTokensMock = vi.fn().mockReturnValue([]);
-
-vi.mock('../../../token-manager', () => ({
-  getTokenManager: () => ({
-    getActiveToken: getActiveTokenMock,
-    listTokens: listTokensMock,
-    rotateOnRateLimit: rotateOnRateLimitMock,
-    fetchAndStoreUsage: fetchAndStoreUsageMock,
-  }),
-  // Default to `null` (the production type signature is `Date | null`) so
-  // the new `parsedCooldown !== null` check in tryRotateToken behaves the
-  // same in tests as in production. Individual tests that need a parsed
-  // cooldown override with `vi.mocked(parseCooldownTime).mockReturnValueOnce(...)`.
-  parseCooldownTime: vi.fn().mockReturnValue(null),
 }));
 
 import { LOG_DETAIL } from '@soma/slack/output-flags';

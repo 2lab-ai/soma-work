@@ -221,7 +221,7 @@ export function serviceArtifacts(input: ServiceArtifactsInput): ServiceArtifacts
     PATH: [path.dirname(nodePath), ...SERVICE_PATH_TAIL].join(':'),
     SOMA_CONFIG_DIR: receipt.configDir,
     // The first-priority override that pins `@soma/common/env-paths` (and, via
-    // `src/index.ts`, the lazy cct/auth stores) to the canonical profile data
+    // `src/index.ts`, the lazy auth store) to the canonical profile data
     // root instead of `<configDir>/data`.
     SOMA_DATA_DIR: receipt.dataDir,
     SOMA_BASE_DIRECTORY: receipt.baseDirectory,
@@ -661,7 +661,7 @@ export class ServiceManager {
    *
    * `acquirePidLock` creates a missing data root with a bare recursive
    * `mkdirSync` — 0755 under the default umask — and readiness publication
-   * deliberately no longer tightens it. That directory holds `cct-store.json`,
+   * deliberately no longer tightens it. That directory holds the llmux keys,
    * so an operator who deletes it gets it back world-readable from the daemon
    * itself. Creation belongs to the materializer and reporting to the doctor;
    * the service's job is to refuse to activate over it, before it mutates

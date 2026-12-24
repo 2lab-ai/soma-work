@@ -3,10 +3,8 @@ import { registerAdminApprovalAdapter } from '../../admin-approvals';
 import { isAdminUser } from '../../admin-utils';
 import { getInstructionApprovals } from '../../instruction-approval';
 import { Logger } from '../../logger';
-import { getTokenManager } from '../../token-manager';
 import { registerAuthActions } from '../auth/actions';
 import { botDeleteAdminApprovalAdapter, reconcileBotDeletes } from '../bot-delete-decision';
-import { registerCctActions } from '../cct/actions';
 import { defaultTabCache } from '../commands/usage-carousel-cache';
 import { envSkillAdminApprovalAdapter } from '../env-skill-admin-approval';
 import { mcpGrantAdminApprovalAdapter } from '../mcp-grant-decision';
@@ -241,7 +239,6 @@ setActionHandlersProviders({
         registry: zTopicRegistry,
       }),
       zTopicRegistry,
-      registerCctActions: (app) => registerCctActions(app as any, getTokenManager()),
       registerAuthActions: (app) => registerAuthActions(app as any),
     };
   },

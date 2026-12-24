@@ -8,11 +8,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// Not under test here; both pull the legacy CCT stack.
-vi.mock('../cct-topic', () => ({ renderCctCard: vi.fn() }));
-vi.mock('../../../../token-manager', () => ({ getTokenManager: vi.fn() }));
-
-import { resetAuthRuntimeForTests, setAuthMode, setLlmuxSettings } from '../../../../auth/auth-runtime';
+import { resetAuthRuntimeForTests, setLlmuxSettings } from '../../../../auth/auth-runtime';
 import { resetLlmuxTenantKeysForTests } from '../../../../auth/llmux-tenant-keys';
 import { renderAuthCard } from '../auth-topic';
 
@@ -66,7 +62,6 @@ describe('auth card — viewing never issues a key (W13)', () => {
     resetAuthRuntimeForTests(path.join(dir, 'auth-runtime.json'));
     resetLlmuxTenantKeysForTests(storePath);
     setLlmuxSettings({ baseUrl: LOCAL, apiKey: 'admin-key' });
-    setAuthMode('llmux');
     fetchMock = vi.fn(async (url: string) => {
       if (url === `${LOCAL}/llmux/status`) return ok(STATUS);
       if (url === `${LOCAL}/llmux/me`) return ok(ME);
@@ -85,7 +80,7 @@ describe('auth card — viewing never issues a key (W13)', () => {
   const urls = () => fetchMock.mock.calls.map((call) => String(call[0]));
 
   it('a person with no key yet: their DM card asks llmux only for the status — no /llmux/keys/new', async () => {
-    const card = await renderAuthCard({ userId: 'U0NEW', issuedAt: Date.now(), channel: 'D0NEW' });
+    const card = await renderAuthCard({ userId: 'U0NEW', channel: 'D0NEW' });
     expect(urls()).toEqual([`${LOCAL}/llmux/status`]);
     expect(urls().some((url) => url.includes('/llmux/keys'))).toBe(false);
     expect(fs.existsSync(storePath)).toBe(false);
@@ -112,7 +107,7 @@ describe('auth card — viewing never issues a key (W13)', () => {
       }),
     );
     resetLlmuxTenantKeysForTests(storePath);
-    const card = await renderAuthCard({ userId: 'U0HAS', issuedAt: Date.now(), channel: 'D0HAS' });
+    const card = await renderAuthCard({ userId: 'U0HAS', channel: 'D0HAS' });
     expect(urls().sort()).toEqual([`${LOCAL}/llmux/me`, `${LOCAL}/llmux/status`]);
     const me = fetchMock.mock.calls.find((call) => String(call[0]).endsWith('/llmux/me'));
     expect((me?.[1] as RequestInit).headers).toMatchObject({ 'x-api-key': 'lmk-stored-1' });

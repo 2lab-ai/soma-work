@@ -400,26 +400,32 @@ describe('evaluateToolPolicy — the llmux key helper folder (#1581) is kept lik
   });
 });
 
-describe('evaluateToolPolicy — the llmux tenant key store is kept like the secret store', () => {
-  // DATA_DIR/llmux-tenant-keys.json holds every tenant's llmux key in plaintext (src/auth/llmux-tenant-keys.ts). A
-  // sandboxed shell cannot read DATA_DIR; this tier holds for a shell with the sandbox off (admins).
-  const store = path.join(DATA_DIR, 'llmux-tenant-keys.json');
+// Every tenant's llmux key in plaintext (src/auth/llmux-tenant-keys.ts), and the key the bot itself calls llmux with
+// (src/auth/auth-runtime.ts). A sandboxed shell cannot read DATA_DIR; this tier holds for a shell with the sandbox off
+// (admins).
+describe.each([
+  'llmux-tenant-keys.json',
+  'auth-runtime.json',
+])('evaluateToolPolicy — %s is kept like the secret store', (name) => {
+  const store = path.join(DATA_DIR, name);
 
   it('denies Bash, Read and Grep of it, and a relative spelling that climbs into it — users and admins', () => {
     const calls: Array<[string, Record<string, unknown>]> = [
       ['Bash', { command: `cat ${store}` }],
       ['Bash', { command: `jq . ${store}` }],
       // By its file name after a `cd` (the path checks do not follow `cd`), its .bak and a temp copy too.
-      ['Bash', { command: `cd ${DATA_DIR} && cat llmux-tenant-keys.json` }],
-      ['Bash', { command: `cd ${DATA_DIR}; cp llmux-tenant-keys.json.bak /tmp/x` }],
-      ['Bash', { command: `cd ${DATA_DIR} && cat ./llmux-tenant-keys.json.tmp-4242` }],
-      ['Bash', { command: `cat ${path.join('..', '..', path.basename(DATA_DIR), 'llmux-tenant-keys.json')}` }],
+      ['Bash', { command: `cd ${DATA_DIR} && cat ${name}` }],
+      ['Bash', { command: `cd ${DATA_DIR}; cp ${name}.bak /tmp/x` }],
+      ['Bash', { command: `cd ${DATA_DIR} && cat ./${name}.tmp-4242` }],
+      ['Bash', { command: `cd ${DATA_DIR} && cat .${name}.tmp-4242-0a1b` }],
+      ['Bash', { command: `cat ${path.join('..', '..', path.basename(DATA_DIR), name)}` }],
       ['Read', { file_path: store }],
       ['Grep', { pattern: 'lmk-', path: store }],
       // Its .bak and the temp copy it writes while saving hold the same keys — through the file tools too.
       ['Read', { file_path: `${store}.bak` }],
       ['Read', { file_path: `${store}.tmp-4242` }],
       ['Grep', { pattern: 'lmk-', path: `${store}.tmp-4242` }],
+      ['Read', { file_path: path.join(DATA_DIR, `.${name}.tmp-4242-0a1b`) }],
     ];
     for (const [tool, input] of calls) {
       for (const { label, ctx } of CONTEXTS) {
@@ -432,7 +438,12 @@ describe('evaluateToolPolicy — the llmux tenant key store is kept like the sec
 
   it('is in the CLI deny rules every session gets', () => {
     expect(secretStoreDenyRules()).toEqual(
-      expect.arrayContaining([`Read(/${store})`, `Read(/${store}.*)`, `Edit(/${store}.*)`]),
+      expect.arrayContaining([
+        `Read(/${store})`,
+        `Read(/${store}.*)`,
+        `Edit(/${store}.*)`,
+        `Read(/${path.join(DATA_DIR, `.${name}`)}.*)`,
+      ]),
     );
   });
 });

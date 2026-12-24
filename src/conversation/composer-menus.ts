@@ -399,13 +399,6 @@ export const COMPOSER_COMMANDS: readonly ComposerCommand[] = [
     admin: true,
   },
   {
-    value: '/cct',
-    description: 'OAuth 토큰 풀 상태 · 전환',
-    example: '/cct usage',
-    group: ADMIN,
-    admin: true,
-  },
-  {
     value: '/all_sessions',
     description: '모든 사용자의 활성 세션',
     example: '/all_sessions',

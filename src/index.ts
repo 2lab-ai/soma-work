@@ -41,9 +41,10 @@ registerSkillStore({
 // #771 — the English display catalogs (dashboard pages, Slack text): loading registers them.
 import '@soma/common/i18n-en';
 import { App, LogLevel, SocketModeReceiver } from '@slack/bolt';
-import type { WebClient } from '@slack/web-api';
 import { createCwdReader } from '@soma/common/process-sampler/cwd-reader';
 import { runReadOnly } from '@soma/common/process-sampler/read-only';
+import { SLACK_CLIENT_OPTIONS } from '@soma/common/slack-client-options';
+import { endServerChildren } from '@soma/process-shared/mcp/server-children.js';
 import type { AgentTreeEvent } from '@soma/slack/agent-tree';
 import type { LiveUsageCall } from '@soma/slack/live-usage';
 import * as path from 'path';
@@ -59,8 +60,6 @@ import {
 import { isAdminUser } from './admin-utils';
 import { auxModelFor } from './agent-runtime/aux-model';
 import { getClaudeChildProcessRegistry } from './agent-runtime/claude-child-process-registry';
-import { initAuthRuntimeDefault } from './auth/auth-runtime';
-import { isLlmuxUp } from './auth/llmux-client';
 import { setQueryEnvAdditional } from './auth/query-env-builder';
 import { getAllChannels, getChannel, scanChannels } from './channel-registry';
 import { ClaudeHandler } from './claude-handler';
@@ -155,14 +154,12 @@ import { setWorkerNodeSource } from './conversation/workers-routes';
 import { CronScheduler, type SyntheticMessageEvent, setActiveCronScheduler } from './cron-scheduler';
 import { injectedRouteContext } from './dashboard-inject-route';
 import { forceMigrateOpus1m } from './deploy/force-migrate-opus-1m';
-import { GPT_5_6_UPSTREAM_SLUG, syncLlmuxCodexModel } from './deploy/llmux-codex-model-sync';
 import { migrateAllUsersMinimalOnce } from './deploy/migrate-all-users-minimal-once';
 import { migrateAllUsersOpusOnce } from './deploy/migrate-all-users-opus-once';
 import { migrateAtlassianMcpV2 } from './deploy/migrate-atlassian-mcp-v2';
 import { migrateCronOpusOnce } from './deploy/migrate-cron-opus-once';
 import { migrateDefaultGptToOpusOnce } from './deploy/migrate-default-gpt-to-opus-once';
 import { migrateThreadHeaderDashboardLinkOnce } from './deploy/migrate-threadheader-dashboard-link-once';
-import { rotateLlmuxTenantKeysOnce } from './deploy/rotate-llmux-tenant-keys-once';
 import { initializeDispatchService } from './dispatch-service';
 import { CONFIG_FILE, DATA_DIR, PLUGINS_DIR } from './env-paths';
 import { envSkillRegistry } from './env-skill-registry';
@@ -177,6 +174,7 @@ import {
   fetchGitHubPullsForHead,
   fetchGitHubReceiptObject,
 } from './link-metadata-fetcher';
+import { bootLlmux } from './llmux-boot';
 import { Logger } from './logger';
 import { parseMailboxConfig } from './mailbox/config';
 import { createMailboxPoller } from './mailbox/host';
@@ -189,15 +187,6 @@ import { creatorDays, creatorsOf, fetchBotItems } from './metrics/link-leak-repo
 import { calculateTokenCost, hasModelPricing } from './metrics/model-registry';
 import { ReportPublisher } from './metrics/report-publisher';
 import { clampEffortToModel } from './model-catalog';
-import { bootModelCatalog } from './model-catalog-boot';
-import {
-  evaluateAndMaybeRotate,
-  notifyAutoRotation,
-  type OAuthRefreshScheduler,
-  startOAuthRefreshScheduler,
-  startUsageRefreshScheduler,
-  type UsageRefreshScheduler,
-} from './oauth';
 import { answerPermissionPrompt } from './permission-prompt-response';
 import { startPhoneService } from './phone';
 import { summarizeCall } from './phone/call-store';
@@ -335,7 +324,6 @@ import type { TaskPlanDoc } from './task-turn/task-plan';
 import { createSlackPlanDecider } from './task-turn/task-plan-decision';
 import { createDashboardStopHandler } from './task-turn/task-stop';
 import { startTokenBurnMonitor, stopTokenBurnMonitor } from './token-burn/boot';
-import { getTokenManager } from './token-manager';
 import { buildThreadPermalink } from './turn-notifier';
 import type { ConversationSession } from './types';
 import { productionSettingsRegistry } from './user-settings-registry-production';
@@ -408,6 +396,7 @@ async function start() {
     // the lock file still holds THIS pid (safe no-op otherwise).
     process.on('exit', () => {
       getClaudeChildProcessRegistry().killAllSync('SIGKILL');
+      endServerChildren();
       // Same reasoning as the lock, and the same exit-path coverage: readiness
       // is a claim about a LIVE socket, so it must not survive the process that
       // made it. Synchronous and self-silencing, like `releasePidLock`.
@@ -415,13 +404,9 @@ async function start() {
       releasePidLock(DATA_DIR);
     });
 
-    // Initialize token manager (before preflight — tokens may be needed for API calls)
-    // Align DATA_DIR so getTokenManager()'s singleton resolves the same cct-store.json
-    // path as env-paths computed above (branch detection + dotenv already ran).
+    // Everything that reads `DATA_DIR` from the environment (the agents' env, lazy stores) gets the path env-paths
+    // computed above (branch detection + dotenv already ran).
     process.env.DATA_DIR = DATA_DIR;
-    const tokenManager = getTokenManager();
-    await tokenManager.init({ startReaper: true });
-    timing('TokenManager initialized');
 
     // One-shot OPUS-FAMILY migration: user defaults on any `claude-opus-*`
     // generation (bare or `[1m]`) are rewritten to `claude-opus-5-5[1m]`. Every
@@ -540,7 +525,7 @@ async function start() {
     // 2026-09-28 one-time cron rewrite: every job's model → `{type:'opus'}`
     // (resolved to the latest opus at fire time). Same presence-only,
     // marker-first contract as above. Runs here — BEFORE `app.start()` — so no
-    // Slack event can have spawned a session whose cron MCP subprocess writes
+    // Slack event can have started a session whose cron MCP server writes
     // cron-jobs.json concurrently. Own try/catch: a failure never blocks boot.
     try {
       const cronOpus = migrateCronOpusOnce({ cronFile: path.join(DATA_DIR, 'cron-jobs.json'), dataDir: DATA_DIR });
@@ -595,12 +580,6 @@ async function start() {
     }
     timing('Atlassian MCP v2 migration evaluated');
 
-    // llmux-dependent boot steps (codex pin sync + model-catalog fetch) run
-    // AFTER initAuthRuntimeDefault below — gating them on the static
-    // `config.auth.mode` missed hosts that boot as ccp and only flip to
-    // llmux via the runtime reachability probe (team-host dev: no grok in the
-    // model list because the catalog was never fetched).
-
     // Run preflight checks
     const preflight = await runPreflightChecks();
     timing('Preflight checks completed');
@@ -610,27 +589,7 @@ async function start() {
       process.exit(1);
     }
 
-    // Start CCT usage refresh scheduler (#641 M1-S1).
-    // Periodically pumps TokenManager.fetchUsageForAllAttached — the tick
-    // MUST NOT pass { force: true } (see src/oauth/usage-scheduler.ts).
-    // Null is returned when USAGE_REFRESH_ENABLED=0 kills the feature flag.
-    const usageRefreshScheduler: UsageRefreshScheduler | null = startUsageRefreshScheduler(tokenManager, {
-      intervalMs: config.usage.refreshIntervalMs,
-      timeoutMs: config.usage.fetchTimeoutMs,
-      enabled: config.usage.refreshEnabled,
-    });
-    timing('Usage refresh scheduler wired');
-
-    // OAuth refresh + auto-rotation scheduler is wired AFTER `new App`
-    // below (#737 P0 hygiene fix) so we can pass `app.client` directly
-    // to the rotation notifier — no late-binding closure required.
-    let oauthRefreshScheduler: OAuthRefreshScheduler | null = null;
-
-    logger.info('Starting Claude Code Slack bot', {
-      debug: config.debug,
-      useBedrock: config.claude.useBedrock,
-      useVertex: config.claude.useVertex,
-    });
+    logger.info('Starting Claude Code Slack bot', { debug: config.debug });
 
     // Construct the SocketMode receiver explicitly (instead of `App({
     // socketMode: true })`) for three reasons:
@@ -649,6 +608,7 @@ async function start() {
       clientPingTimeout: 30_000,
       pingPongLoggingEnabled: true,
       logLevel: slackLogLevel,
+      installerOptions: { clientOptions: SLACK_CLIENT_OPTIONS },
     });
     // `signingSecret` is spread in only when configured: Socket Mode verifies
     // no request signature (that is an HTTP-receiver concern). Bolt would
@@ -659,6 +619,7 @@ async function start() {
       ...signingSecretOption(config.slack.signingSecret),
       receiver: slackReceiver,
       logLevel: slackLogLevel,
+      clientOptions: SLACK_CLIENT_OPTIONS,
     });
 
     // Diagnostic lifecycle observer (PR #990). Surfaces wss transitions
@@ -693,67 +654,6 @@ async function start() {
       }
       logger.info('[socket-mode-diag] lifecycle listeners attached');
     }
-
-    // #653 M2 — Start CCT OAuth-token refresh scheduler. Hourly fan-out
-    // force-refreshes every attached slot's access_token via
-    // `TokenManager.refreshAllAttachedOAuthTokens`. Surfaces stale
-    // refreshTokens as `refresh_failed` within 1h and keeps the card's
-    // "OAuth refreshes in X" hint honest. Null when OAUTH_REFRESH_ENABLED=0.
-    //
-    // #737 — onAfterTick wires auto CCT rotation. Wired after `new App`
-    // so we pass `app.client` directly (no late-binding closure). The
-    // CAS commit primitive `applyTokenIfActiveMatches` re-validates the
-    // active slot's lease count + target slot's eligibility inside the
-    // same store.mutate that flips activeKeyId — preventing a TOCTOU
-    // window between the evaluator's snapshot read and the commit.
-    const slackClient: WebClient = app.client;
-    oauthRefreshScheduler = startOAuthRefreshScheduler(tokenManager, {
-      intervalMs: config.oauthRefresh.intervalMs,
-      timeoutMs: config.oauthRefresh.fanOutTimeoutMs,
-      enabled: config.oauthRefresh.enabled,
-      onAfterTick: async () => {
-        const outcome = await evaluateAndMaybeRotate(
-          {
-            loadSnapshot: () => tokenManager.getSnapshot(),
-            applyTokenIfActiveMatches: (target, expected, precond) =>
-              tokenManager.applyTokenIfActiveMatches(target, expected, precond),
-          },
-          {
-            enabled: config.autoRotate.enabled,
-            dryRun: config.autoRotate.dryRun,
-            thresholds: {
-              sevenDayMax: config.autoRotate.sevenDayMax,
-            },
-            // Reject candidates whose usage snapshot is older than 2× the
-            // usage refresh interval. A stuck poller can't pin the rotation
-            // decision on a stale resetsAt that has already elapsed upstream.
-            usageMaxAgeMs: 2 * config.usage.refreshIntervalMs,
-          },
-        );
-        if (outcome.kind === 'rotated') {
-          logger.info('Auto CCT rotated', {
-            from: outcome.from?.name,
-            to: outcome.to.name,
-            sevenDayResetsAt: outcome.to.sevenDayResetsAt,
-          });
-          await notifyAutoRotation(slackClient, { from: outcome.from, to: outcome.to });
-        } else if (outcome.kind === 'noop') {
-          logger.debug('Auto CCT rotation no-op', {
-            reason: outcome.reason,
-            active: outcome.active?.name,
-          });
-        } else if (outcome.kind === 'skipped') {
-          logger.info('Auto CCT rotation skipped', { reason: outcome.reason });
-        } else if (outcome.kind === 'dry-run') {
-          logger.info('Auto CCT rotation dry-run', {
-            would: outcome.would,
-            from: outcome.from?.name,
-            to: outcome.to?.name,
-          });
-        }
-      },
-    });
-    timing('OAuth refresh scheduler wired');
 
     // #774 — the bot's Slack text in each user's display language: every
     // Web API call and respond() is translated on the way out, in the language
@@ -872,9 +772,7 @@ async function start() {
 
     // Install operator-controlled additional env (config.json#claude.env)
     // BEFORE any ClaudeHandler / SDK consumers are constructed, so every
-    // subsequent buildQueryEnv() call across all 7 callsites in the repo
-    // (claude-handler ×2, conversation/* ×3, slack/z/topics/*) sees the
-    // installed env. Hot reload is intentionally not supported — operators
+    // subsequent buildQueryEnv() call sees the installed env. Hot reload is intentionally not supported — operators
     // must restart after editing config.json#claude.env.
     const claudeEnv = appConfig['claude.env'] ?? {};
     setQueryEnvAdditional(claudeEnv);
@@ -884,83 +782,9 @@ async function start() {
       timing(`claude.env applied (${claudeEnvKeys.length} vars): [${claudeEnvKeys.join(', ')}]`);
     }
 
-    // Resolve the runtime auth backend (#llmux runtime switch) BEFORE any
-    // dispatch: persisted data/auth-runtime.json > AUTH_MODE env > llmux
-    // boot probe (reachable -> llmux default; down -> legacy ccp). The mode
-    // stays runtime-mutable afterwards via the `auth` command / card.
-    const authState = await initAuthRuntimeDefault((baseUrl) => isLlmuxUp(baseUrl));
-    timing(
-      authState.mode === 'llmux'
-        ? `Auth runtime: llmux -> ${authState.llmux.baseUrl} (runtime-switchable via \`auth\`)`
-        : 'Auth runtime: ccp (legacy CCT slot leases; runtime-switchable via `auth`)',
-    );
-
-    // llmux-dependent boot steps — gated on the RUNTIME auth mode resolved
-    // above (NOT the static config.auth.mode, which is `ccp` on hosts that
-    // rely on the boot probe to default to llmux). Both are fail-soft.
-    if (authState.mode === 'llmux') {
-      // Align the local llmux codex pin with gpt-5.6-sol (the `gpt` alias
-      // target; it was the default model until 2026-11-19). gpt-* ids only
-      // ROUTE via llmux; the upstream slug is pinned in llmux's own config,
-      // which deploys never touch. A stale gpt-5.5 pin would serve a
-      // 272k-input model under soma-work's 372k window math.
-      const llmuxSync = await syncLlmuxCodexModel({ baseUrl: authState.llmux.baseUrl });
-      if (llmuxSync.status === 'failed') {
-        logger.warn(
-          `llmux codex pin sync FAILED (${llmuxSync.error}) — verify codex.default_model is ${GPT_5_6_UPSTREAM_SLUG} in the llmux config, or gpt-5.6 sessions will overrun the upstream window`,
-        );
-      } else {
-        logger.info(
-          `llmux codex pin sync: ${llmuxSync.status}${llmuxSync.before ? ` (before=${llmuxSync.before}${llmuxSync.after ? `, after=${llmuxSync.after}` : ''})` : ''}`,
-        );
-      }
-      timing('llmux codex pin sync evaluated');
-
-      // 2026-12-03 one-time pass: rotate every person's llmux key once, now that `key` hands keys out only to people
-      // an admin turned on. The copies people took home die; the new secrets are stored for their soma-work work
-      // (per-person metering continues) and sent to nobody. Before Slack starts, so no turn runs on an old secret.
-      // Fail-soft: llmux trouble leaves the marker unwritten (or partial) and the next boot retries.
-      try {
-        const rotation = await rotateLlmuxTenantKeysOnce({
-          dataDir: DATA_DIR,
-          profileOf: (userId) => {
-            const settings = userSettingsStore.getUserSettings(userId);
-            return { name: settings?.slackName, email: settings?.email };
-          },
-          // A key llmux refused stays a pending revocation on the Claude Code 키 tab (다시 교체), for someone switched
-          // off; a rotated or revoked key leaves nothing pending.
-          onResult: (userId, result) => {
-            if (result !== 'failed') userSettingsStore.setLlmuxKeyRevokePending(userId, false);
-            else if (!userSettingsStore.getLlmuxKeyAccess(userId))
-              userSettingsStore.setLlmuxKeyRevokePending(userId, true);
-          },
-        });
-        const summary = `llmux tenant key one-time rotation: ${rotation.outcome} (rotated ${rotation.rotated.length}, revoked ${rotation.revoked.length}, failed ${rotation.failed.length}${rotation.failed.length ? ` [${rotation.failed.join(', ')}]` : ''}, untouched llmux keys ${rotation.untouched.length}${rotation.untouched.length ? ` [${rotation.untouched.map((k) => `${k.id} ${k.name}`).join('; ')}]` : ''}${rotation.reason ? `, reason=${rotation.reason}` : ''}, marker=${rotation.markerFile})`;
-        if (
-          rotation.outcome === 'partial' ||
-          rotation.outcome === 'gave-up' ||
-          rotation.outcome === 'llmux-unreachable' ||
-          rotation.outcome === 'marker-unreadable'
-        ) {
-          logger.warn(summary);
-        } else {
-          logger.info(summary);
-        }
-      } catch (error) {
-        logger.warn(
-          `llmux tenant key one-time rotation: failed (non-fatal, retried next boot): ${(error as Error).message}`,
-        );
-      }
-      timing('llmux tenant key one-time rotation evaluated');
-    }
-
-    // Fetch the llmux model catalog (GET /llmux/models) so catalog models
-    // (grok-4.5 et al) are selectable from the first turn. Always wires the
-    // fetcher (live runtime settings) so a later runtime switch to llmux
-    // can populate the catalog via TTL background refreshes; the boot fetch
-    // itself runs only in llmux mode. Fail-soft — boot never blocks.
-    await bootModelCatalog(authState.mode);
-    timing('llmux model catalog boot evaluated');
+    // Before any dispatch. Never throws: with llmux down the bot still starts, and each turn says so.
+    const llmux = await bootLlmux({ dataDir: DATA_DIR });
+    timing(`llmux boot steps evaluated (llmux ${llmux.answers ? 'answers' : 'does not answer'})`);
 
     // Initialize MCP manager from config.json#mcpServers.
     // Empty section ⇒ no external MCP server; the internal servers (agent,
@@ -1030,10 +854,6 @@ async function start() {
     const claudeHandler = new ClaudeHandler(mcpManager);
     // Plugin paths are now resolved dynamically via mcpManager.getPluginManager()?.getPluginPaths()
     // inside ClaudeHandler.getEffectivePluginPaths() — no static injection needed.
-    // Inject agent configs into ClaudeHandler's McpConfigBuilder
-    if (appConfig.agents && Object.keys(appConfig.agents).length > 0) {
-      claudeHandler.setAgentConfigs(appConfig.agents);
-    }
     timing('ClaudeHandler initialized');
 
     // Initialize dispatch service with ClaudeHandler for unified auth
@@ -3278,23 +3098,6 @@ async function start() {
         prWatchDelivery?.stop();
         envSkillDelivery.stop();
 
-        // Stop CCT usage refresh scheduler before TM so no pump fires mid-teardown
-        if (usageRefreshScheduler) {
-          usageRefreshScheduler.stop();
-        }
-
-        // Stop CCT OAuth refresh scheduler before TM for the same reason —
-        // a tick firing mid-teardown could end up refreshing into a store
-        // whose handles have already been released. Must come before the
-        // token-manager teardown call immediately below (invariant locked
-        // by `oauth-refresh-scheduler.test.ts`).
-        if (oauthRefreshScheduler) {
-          oauthRefreshScheduler.stop();
-        }
-
-        // Stop TokenManager lease reaper
-        tokenManager.stop();
-
         // Notify all active sessions about shutdown
         await slackHandler.notifyShutdown();
 
@@ -3424,9 +3227,6 @@ async function start() {
     }, SESSION_SAVE_INTERVAL);
 
     logger.info('Configuration:', {
-      usingBedrock: config.claude.useBedrock,
-      usingVertex: config.claude.useVertex,
-      usingAnthropicAPI: !config.claude.useBedrock && !config.claude.useVertex,
       debugMode: config.debug,
       baseDirectory: config.baseDirectory || 'not set',
       mcpServers: mcpConfig ? Object.keys(mcpConfig.mcpServers).length : 0,

@@ -351,11 +351,11 @@ describe('StreamExecutor — the context it hands the processor carries the inci
  * After the stream ends, the executor reads the turn's collected text for
  * transport errors that arrived disguised as content (rate limits, a usage cap,
  * an overflow, a poisoned transcript) and converts each into a thrown error, so
- * `handleError` rotates the credential and/or schedules a retry.
+ * `handleError` reports it and/or schedules a retry.
  *
  * An incident turn's collected text is the host conclusion echoing the model's
- * summary, so a summary that merely QUOTES one of those phrases used to rotate a
- * credential and re-run an unattended attempt. Each case below must leave the
+ * summary, so a summary that merely QUOTES one of those phrases used to
+ * re-run an unattended attempt. Each case below must leave the
  * turn alone on an incident session — and, as the control, still trip the guard
  * on an ordinary session with the very same text.
  */
@@ -363,7 +363,7 @@ interface GuardedTurn {
   readonly shape: string;
   readonly turnText: string;
   /** What the guard costs on an ORDINARY session — the control pins it down. */
-  readonly ordinary: { readonly rotates: boolean; readonly retries: boolean; readonly fallbackCompact: boolean };
+  readonly ordinary: { readonly retries: boolean; readonly fallbackCompact: boolean };
 }
 
 const GUARDED_TURNS: readonly GuardedTurn[] = [
@@ -371,19 +371,19 @@ const GUARDED_TURNS: readonly GuardedTurn[] = [
     // A cap notice from `packages/common/src/rate-limit.ts` CAP_NOTICE_PATTERNS.
     shape: 'a usage-cap notice',
     turnText: hostOutputWithSummary('Claude usage limit reached on the build runner at 10:30Z'),
-    ordinary: { rotates: true, retries: true, fallbackCompact: false },
+    ordinary: { retries: true, fallbackCompact: false },
   },
   {
     shape: 'a pool rate-limit rejection',
     turnText: hostOutputWithSummary(
       'Request rejected (429) · All 3 eligible accounts are rate-limited right now; retry in 5s',
     ),
-    ordinary: { rotates: false, retries: true, fallbackCompact: false },
+    ordinary: { retries: true, fallbackCompact: false },
   },
   {
     shape: 'an empty-text-block 400',
     turnText: hostOutputWithSummary('API Error: 400 messages: text content blocks must be non-empty'),
-    ordinary: { rotates: false, retries: false, fallbackCompact: false },
+    ordinary: { retries: false, fallbackCompact: false },
   },
   {
     // That guard only reads texts of at most 160 chars, and a host conclusion is
@@ -391,7 +391,7 @@ const GUARDED_TURNS: readonly GuardedTurn[] = [
     // decision, not that the real conclusion could reach it.
     shape: 'a prompt-too-long phrase',
     turnText: 'Prompt is too long',
-    ordinary: { rotates: false, retries: true, fallbackCompact: true },
+    ordinary: { retries: true, fallbackCompact: true },
   },
 ];
 
@@ -404,32 +404,28 @@ describe('StreamExecutor — an incident turn is never read as a disguised trans
     const deps = createDeps(turnText);
     const executor = new StreamExecutor(deps);
     const handleError = vi.spyOn(executor as any, 'handleError');
-    // Never touch real credentials, in either arm.
-    const tryRotateToken = vi.spyOn(executor as any, 'tryRotateToken').mockResolvedValue(undefined);
     // A recent repair stamp keeps the empty-block guard off the transcript files.
     const session = createSession(incidentRequest, { transcriptRepairAttemptedAtMs: Date.now() });
     const result = await executor.execute(createParams(session));
     await settle();
-    return { deps, result, handleError, tryRotateToken };
+    return { deps, result, handleError };
   }
 
   for (const { shape, turnText, ordinary } of GUARDED_TURNS) {
-    it(`does not throw, rotate or schedule a retry for ${shape}`, async () => {
-      const { result, handleError, tryRotateToken } = await runTurn(turnText, REQUEST);
+    it(`does not throw or schedule a retry for ${shape}`, async () => {
+      const { result, handleError } = await runTurn(turnText, REQUEST);
 
       expect(handleError).not.toHaveBeenCalled();
-      expect(tryRotateToken).not.toHaveBeenCalled();
       expect(result.success).toBe(true);
       expect(result.retryAfterMs).toBeUndefined();
       expect(result.fallbackCompact).toBeFalsy();
     });
 
     it(`control: an ordinary session still trips the guard for ${shape}`, async () => {
-      const { result, handleError, tryRotateToken } = await runTurn(turnText);
+      const { result, handleError } = await runTurn(turnText);
 
       expect(handleError).toHaveBeenCalledTimes(1);
       expect(String((handleError.mock.calls[0][0] as Error).message)).toMatch(/surfaced as turn content/);
-      expect(tryRotateToken.mock.calls.length > 0).toBe(ordinary.rotates);
       expect(result.retryAfterMs !== undefined).toBe(ordinary.retries);
       expect(Boolean(result.fallbackCompact)).toBe(ordinary.fallbackCompact);
     });

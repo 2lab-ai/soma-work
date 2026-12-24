@@ -7,7 +7,7 @@
  * the tool's result say the version the daemon will record.
  *
  * The daemon records an upload only when its result reaches the work log, so the index lags this process's own
- * uploads. `UploadVersions` closes that gap for one slack-mcp process: uploads of one key run one at a time, and
+ * uploads. `UploadVersions` closes that gap for one slack-mcp server (one turn's): uploads of one key run one at a time, and
  * the ones it already sent count until the index has them (matched by Slack file id). Two processes uploading one
  * key at the same moment (not one session's turn) can still announce the same version; the daemon's record wins.
  */
@@ -23,7 +23,7 @@ import {
 
 export type VersionLang = 'ko' | 'en';
 
-/** The comment line, per display language (the slack-mcp process has no text catalog). */
+/** The comment line, per display language (the slack-mcp server has no text catalog). */
 const NOTE: Record<
   VersionLang,
   { changed(v: number): string; unchanged(v: number): string; plain(v: number): string }
@@ -89,7 +89,7 @@ function withSent(rows: ArtifactVersionRow[], sent: readonly SentRow[] | undefin
   return [...rows, ...sent.filter((s) => !known.has(s.slackFileId))];
 }
 
-/** Per slack-mcp process: one upload of a key at a time, and the versions it sent (see the header). */
+/** Per slack-mcp server (one turn's): one upload of a key at a time, and the versions it sent (see the header). */
 export class UploadVersions {
   private readonly chains = new Map<string, Promise<unknown>>();
   private readonly rows: SentRow[] = [];

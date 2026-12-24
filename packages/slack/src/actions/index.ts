@@ -198,8 +198,7 @@ export interface ActionHandlerDelegates {
   };
   zSettingsHandler: { register(app: App): void };
   zTopicRegistry: ZTopicRegistryLike;
-  registerCctActions(app: App): void;
-  /** Auth card actions (#llmux runtime switch). Optional for older delegate providers. */
+  /** llmux (`auth`) card actions. Optional for older delegate providers. */
   registerAuthActions?(app: App): void;
 }
 
@@ -626,7 +625,6 @@ export class ActionHandlers {
     });
 
     this.delegates.zSettingsHandler.register(app);
-    this.delegates.registerCctActions(app);
     this.delegates.registerAuthActions?.(app);
   }
 

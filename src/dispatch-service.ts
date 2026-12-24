@@ -123,7 +123,6 @@ class DispatchService {
       return;
     }
 
-    // Note: No ANTHROPIC_API_KEY check needed - we use ClaudeHandler's auth (subscription credentials)
     this.isConfigured = true;
     this.logger.debug('Dispatch service configured', {
       modelOverride: this.modelOverride,
@@ -167,7 +166,7 @@ class DispatchService {
 
   /**
    * Ask a small model for the session's title and the size of the work. Never rejects; what it did not say is missing.
-   * @param tenantUserId - The Slack user who sent the message. In llmux mode the call carries their own key (metered
+   * @param tenantUserId - The Slack user who sent the message. The call carries their own key (metered
    *   under their tenant); absent → the shared key. Their default model is the main model when no session model is given.
    * @param mainModel - The model of the session the message lands in, when it exists: the call's tier follows its
    *   provider.

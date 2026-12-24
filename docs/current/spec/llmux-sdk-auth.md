@@ -2,24 +2,23 @@
 
 ## Acceptance and client surface
 
-Slack conversations and helper requests keep using the Claude Agent SDK Messages
-transport against the installed llmux. Selecting llmux owns the downstream URL
-and tenant key; inherited provider authentication must not replace that identity.
-There is no change to Slack commands, CCT behavior, model selection or tool policy.
+Slack conversations and helper requests use the Claude Agent SDK Messages transport
+against llmux, the only way to a model. llmux's URL and the tenant key are the call's
+identity; provider authentication inherited from the host must not replace it.
 
 ## Vertical trace
 
-1. **Entry/auth**: a conversation acquires its existing slot lease; llmux mode
-   acquires `ensureTenantKey(userId)` or uses the existing shared-key fallback.
+1. **Entry/auth**: a call first checks that llmux answers (`assertLlmuxAnswers`), then
+   takes `ensureTenantKey(userId)`, or the shared key when the person has none.
    Helper one-shots made for a user — workflow classification, goal eval, the
    guardian, the executive summary, titles/summaries, memory edits — acquire the
    same user's key through `userTenantKey(userId)`; only a call with no user
    (or no issued key) stays on the shared key.
-2. **Input**: inherited environment + operator `claude.env` + live auth mode +
-   optional `{baseUrl, secret}` tenant lease. The lease is an atomic endpoint/key pair.
+2. **Input**: inherited environment + operator `claude.env` + the live llmux
+   settings + an optional `{baseUrl, secret}` tenant key, an atomic endpoint/key pair.
 3. **Flow**: `buildQueryEnv` copies the environment, applies the operator overlay,
    removes competing credentials/provider selectors and filters credential custom
-   headers in llmux mode, with `tenant.baseUrl → ANTHROPIC_BASE_URL` and
+   headers, with `tenant.baseUrl → ANTHROPIC_BASE_URL` and
    `tenant.secret → ANTHROPIC_API_KEY`. Unrelated custom headers survive.
    The pinned SDK copies `options.env` as the complete child environment,
    rather than merging the parent environment again. Deleted values remain absent.
@@ -37,13 +36,13 @@ There is no change to Slack commands, CCT behavior, model selection or tool poli
    node-card turns keep it on the main side (`llmUpstreamOf`).
 4. **Effects**: only the new per-call map changes; no process-global env writes,
    persisted settings changes, key rotation, Slack sends or tool-policy changes.
-5. **Errors**: SDK/daemon errors use existing callers' handling. Auth selection
-   does not silently switch endpoints or tenants on failure. CCT remains unchanged.
+5. **Errors**: llmux not answering is `LlmuxUnavailableError` — one message with the
+   address and what to do, no retry. SDK/daemon errors use the callers' handling.
+   Nothing switches endpoints or tenants on failure.
 6. **Output**: SDK messages/results flow through the existing stream processor;
    llmux attributes usage to the presented tenant key.
 7. **Verification**: actual pinned SDK against a local HTTP fixture captures
-   request headers; unit tests cover overlay, provider flags, concurrency and
-   unchanged CCT/env behavior. Deployment is outside this specification's
+   request headers; unit tests cover overlay, provider flags and concurrency. Deployment is outside this specification's
    verification boundary.
 
 ## File map / status
@@ -62,7 +61,7 @@ Codex Responses frontend is an additional llmux ingress, not a required migratio
 Without the credential/selector removal and header filtering, the actual SDK bearer
 and custom-header wire cases fail (reproduced 2026-10-08 against SDK 0.3.284):
 inherited bearer auth adds an Authorization header; a custom `x-api-key` replaces
-the intended tenant key. The OAuth-only case passes either way because llmux mode
+the intended tenant key. The OAuth-only case passes either way because the builder
 also deletes `CLAUDE_CODE_OAUTH_TOKEN`; it is compatibility coverage, not a
 reproduced defect. In that case the fixture leaves the bearer variable absent
 rather than setting it to an empty string (an empty bearer token also creates an

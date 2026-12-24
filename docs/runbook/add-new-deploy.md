@@ -87,7 +87,7 @@
 | macOS 서버 | SSH 접속 가능한 물리/가상 macOS 머신 |
 | GitHub 계정 | 레포 `2lab-ai/soma-work`에 admin 또는 write 접근 |
 | Slack 워크스페이스 | 앱을 설치할 워크스페이스의 admin 권한 |
-| Anthropic API | Claude Code 구독 또는 `ANTHROPIC_API_KEY` |
+| llmux | 그 머신에서 도는 [llmux](https://github.com/2lab-ai/llmux)에 모델 계정이 로그인돼 있어야 한다 |
 
 ### 2.2 결정 사항
 
@@ -374,9 +374,8 @@ chmod 600 "${DEPLOY_DIR}/.env"
 echo ">>> .env 생성됨. 토큰 값을 직접 입력하세요."
 ```
 
-선택 항목(`ANTHROPIC_API_KEY`, `GITHUB_APP_ID` / `GITHUB_PRIVATE_KEY` / `GITHUB_INSTALLATION_ID`,
-`GITHUB_TOKEN`, `JIRA_*`, `DEFAULT_UPDATE_CHANNEL`, `DEBUG`, `DISPATCH_MODEL`, Bedrock/Vertex
-플래그)의 목록과 의미는 `docs/misc/guides/setup.md`의 소스 개발 경로 §3에 있다 — 여기에 복붙해 두면 두 곳이
+선택 항목(`ANTHROPIC_BASE_URL` · `ANTHROPIC_API_KEY`(llmux 주소·키), `GITHUB_APP_ID` / `GITHUB_PRIVATE_KEY` / `GITHUB_INSTALLATION_ID`,
+`GITHUB_TOKEN`, `JIRA_*`, `DEFAULT_UPDATE_CHANNEL`, `DEBUG`, `DISPATCH_MODEL`)의 목록과 의미는 `docs/misc/guides/setup.md`의 소스 개발 경로 §3에 있다 — 여기에 복붙해 두면 두 곳이
 어긋난다.
 
 `SLACK_SIGNING_SECRET`은 넣지 않는다 (§7 참조).

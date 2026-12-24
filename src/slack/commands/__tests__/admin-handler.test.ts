@@ -39,21 +39,10 @@ vi.mock('../../../env-paths', () => ({
   DATA_DIR: '/mock/data',
 }));
 
-const mockAddSlot = vi.fn();
-const mockListTokens = vi.fn();
-
-vi.mock('../../../token-manager', () => ({
-  getTokenManager: vi.fn(() => ({
-    addSlot: mockAddSlot,
-    listTokens: mockListTokens,
-  })),
-}));
-
 vi.mock('fs');
 
 import fs from 'fs';
 import { isAdminUser, resetAdminUsersCache } from '../../../admin-utils';
-import { getTokenManager } from '../../../token-manager';
 import { userSettingsStore } from '../../../user-settings-store';
 import { AdminHandler } from '../admin-handler';
 import type { CommandContext } from '../types';
@@ -75,10 +64,6 @@ describe('AdminHandler', () => {
   beforeEach(() => {
     handler = new AdminHandler();
     vi.mocked(isAdminUser).mockReturnValue(true);
-    mockAddSlot.mockReset();
-    mockListTokens.mockReset();
-    mockListTokens.mockReturnValue([]);
-    mockAddSlot.mockResolvedValue({ slotId: 'SLOT1', name: 'cct1', kind: 'setup_token', createdAt: '' });
   });
 
   afterEach(() => {
@@ -290,7 +275,6 @@ describe('AdminHandler', () => {
       delete process.env.DEBUG;
       delete process.env.NEW_VAR;
       delete process.env.ADMIN_USERS;
-      delete process.env.CLAUDE_CODE_OAUTH_TOKEN_LIST;
     });
 
     it('updates .env file - replaces existing key', async () => {
@@ -320,41 +304,19 @@ describe('AdminHandler', () => {
       expect(resetAdminUsersCache).toHaveBeenCalled();
     });
 
-    it('routes CLAUDE_CODE_OAUTH_TOKEN_LIST through TokenManager.addSlot (no .env write)', async () => {
-      const ctx = makeCtx({
-        text: 'config CLAUDE_CODE_OAUTH_TOKEN_LIST=a:sk-ant-oat01-aaaaAAAA,b:sk-ant-oat01-bbbbBBBB',
-      });
+    it.each([
+      'CLAUDE_CODE_OAUTH_TOKEN_LIST=a:sk-ant-oat01-aaaaAAAA',
+      'CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-aaaaAAAA',
+    ])('keeps a Claude login out of .env: %s is answered with "accounts are in llmux"', async (assignment) => {
+      const ctx = makeCtx({ text: `config ${assignment}` });
       await handler.execute(ctx);
 
-      expect(getTokenManager).toHaveBeenCalled();
-      expect(mockAddSlot).toHaveBeenCalledTimes(2);
-      expect(mockAddSlot).toHaveBeenCalledWith(
-        expect.objectContaining({ name: 'a', kind: 'setup_token', value: 'sk-ant-oat01-aaaaAAAA' }),
-      );
-      expect(mockAddSlot).toHaveBeenCalledWith(
-        expect.objectContaining({ name: 'b', kind: 'setup_token', value: 'sk-ant-oat01-bbbbBBBB' }),
-      );
-      // .env must NOT be written for token list
       expect(fs.writeFileSync).not.toHaveBeenCalled();
-    });
-
-    it('skips already-existing slot names via listTokens pre-check', async () => {
-      mockListTokens.mockReturnValue([{ slotId: 'EXISTING', name: 'a', kind: 'setup_token', status: 'healthy' }]);
-      const ctx = makeCtx({ text: 'config CLAUDE_CODE_OAUTH_TOKEN_LIST=a:sk-ant-oat01-aaaa,b:sk-ant-oat01-bbbb' });
-      await handler.execute(ctx);
-
-      // only 'b' should be added
-      expect(mockAddSlot).toHaveBeenCalledTimes(1);
-      expect(mockAddSlot).toHaveBeenCalledWith(expect.objectContaining({ name: 'b' }));
-    });
-
-    it('redacts echoed token values (no sk-ant-… in reply)', async () => {
-      const ctx = makeCtx({ text: 'config CLAUDE_CODE_OAUTH_TOKEN_LIST=a:sk-ant-oat01-SUPERSECRETTOKEN1234' });
-      await handler.execute(ctx);
-
+      expect(process.env.CLAUDE_CODE_OAUTH_TOKEN_LIST).toBeUndefined();
+      expect(process.env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
       const reply = (vi.mocked(ctx.say).mock.calls[0][0] as any).text as string;
-      expect(reply).not.toContain('sk-ant-oat01-SUPERSECRETTOKEN1234');
-      expect(reply).not.toMatch(/sk-ant-oat01-[A-Za-z0-9_-]+/);
+      expect(reply).toContain('llmux가 관리합니다');
+      expect(reply).not.toContain('sk-ant-');
     });
 
     it('rejects non-admin', async () => {
@@ -422,7 +384,6 @@ describe('AdminHandler', () => {
       'admin show instructions',
       'admin sandbox on',
       'admin plugins update',
-      'admin cct next',
     ])('recognizes "%s"', (text) => {
       expect(handler.canHandle(text)).toBe(true);
     });
@@ -431,7 +392,8 @@ describe('AdminHandler', () => {
       'hello',
       'accept', // no target
       'config', // no subcommand
-      'cct', // handled by CctHandler
+      'cct', // retired: AuthHandler answers
+      'admin cct next',
       'administrator', // not the admin command
       'admin 페이지 만들어줘', // prose starting with "admin" must reach the model
       'admin please do something', // unknown sub-root → not a command
@@ -455,7 +417,6 @@ describe('AdminHandler', () => {
       expect(reply).toContain('admin show prompt');
       expect(reply).toContain('admin sandbox');
       expect(reply).toContain('admin plugins update');
-      expect(reply).toContain('admin cct');
     });
 
     it('rejects non-admin', async () => {

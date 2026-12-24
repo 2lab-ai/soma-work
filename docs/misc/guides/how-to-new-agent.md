@@ -69,14 +69,10 @@ request signature is ever exchanged.
 **Prompt resolution** (`src/prompt-builder.ts`) tries the agent's own directory first and
 falls back to the main bot's, for both the entry prompt and every `{{include:…}}`.
 
-**Delegation** is via the `agent` MCP server ([`packages/mcp-servers/agent/`](../../../packages/mcp-servers/agent/)),
-which exposes `chat` and `chat-reply` (surfaced to the model as `mcp__agent__chat` /
-`mcp__agent__chat-reply`). It receives agent metadata through the `SOMA_AGENT_CONFIGS`
-environment variable, with credentials stripped out first (`src/mcp-config-builder.ts`).
+**Delegation** does not exist: the main bot has no tool to hand work to a sub-agent.
 
 > **Integration is partial.** Sub-agent apps connect and receive events, but @mention/DM
-> handling and the Claude SDK query behind `agent_chat` are still placeholders — see the
-> TODOs in `src/agent-instance.ts` and `packages/mcp-servers/agent/agent-mcp-server.ts`.
+> handling is still a placeholder — see the TODO in `src/agent-instance.ts`.
 > The Multi-Agent Architecture section of [features.md](features.md#-multi-agent-architecture) states the same limitation.
 
 ### Config schema (conceptual)
@@ -133,4 +129,3 @@ accordingly: it is not committed (it is git-ignored), it is not synced, and it i
 | "Skipping agent" in logs | The warning names the failing field — see the validation rules in §3 |
 | Agent uses the main bot's prompt | Its own `default.prompt` was not found under `promptDir` |
 | Duplicate Socket Mode connections | More than one instance running with the same tokens; check the PID lock |
-| `agent_chat` → "Unknown agent" | The name must match the config key exactly (case-sensitive) |

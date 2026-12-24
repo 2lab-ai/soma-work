@@ -12,8 +12,8 @@
  *   tool_result mcp__slack-mcp__send_link              raw = { sent, url, title, ts, permalink } — the reply alone
  *                                                       carries the link, so its call needs no pairing
  *
- * The slack-mcp server runs as a grandchild stdio process, so this is the one
- * place the daemon sees both halves of an upload. A call and its result carry
+ * The slack-mcp server answers the CLI, not the daemon's stream, so this is the
+ * one place the daemon sees both halves of an upload. A call and its result carry
  * the same `toolUseId`; the bytes are snapshotted when the call arrives — the
  * file the model asked to upload, before /tmp cleanup can take it — and kept
  * only if the result reports `uploaded: true`.

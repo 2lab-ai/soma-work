@@ -62,10 +62,6 @@ vi.mock('../../../channel-registry', () => ({
   getChannel: vi.fn().mockReturnValue(undefined),
 }));
 
-// W3-B: claude-usage.ts was removed; usage fetching now goes through
-// TokenManager.fetchAndStoreUsage() which is mocked via the token-manager
-// module mock below.
-
 vi.mock('../../../conversation', () => ({
   createConversation: vi.fn().mockReturnValue('conv_1'),
   recordAssistantTurn: vi.fn(),
@@ -86,36 +82,6 @@ vi.mock('../../../metrics/event-emitter', () => ({
 vi.mock('../../../session/compaction-context-builder', () => ({
   buildCompactionContext: vi.fn().mockReturnValue(null),
   snapshotFromSession: vi.fn().mockReturnValue({}),
-}));
-
-// W3-B: token-manager now exposes `getTokenManager()` returning a
-// TokenManager instance with slotId-keyed APIs. We stub only the subset
-// that stream-executor actually calls.
-//
-// rotateOnRateLimit's contract returns `RotateOnRateLimitResult`
-// (`{ rotated, skipReason? }`), so the mock must default to a discriminated
-// no-op rather than a bare `null` — `tryRotateToken` reads `result.rotated`
-// and would NPE on a null return.
-const rotateOnRateLimitMock = vi.fn().mockResolvedValue({
-  rotated: null,
-  skipReason: 'no-eligible',
-});
-const fetchAndStoreUsageMock = vi.fn().mockResolvedValue(null);
-const getActiveTokenMock = vi.fn().mockReturnValue(null);
-const listTokensMock = vi.fn().mockReturnValue([]);
-
-vi.mock('../../../token-manager', () => ({
-  getTokenManager: () => ({
-    getActiveToken: getActiveTokenMock,
-    listTokens: listTokensMock,
-    rotateOnRateLimit: rotateOnRateLimitMock,
-    fetchAndStoreUsage: fetchAndStoreUsageMock,
-  }),
-  // Default to `null` (the production type signature is `Date | null`) so
-  // the new `parsedCooldown !== null` check in tryRotateToken behaves the
-  // same in tests as in production. Individual tests that need a parsed
-  // cooldown override with `vi.mocked(parseCooldownTime).mockReturnValueOnce(...)`.
-  parseCooldownTime: vi.fn().mockReturnValue(null),
 }));
 
 import { getVerbosityFlags, LOG_DETAIL, LOG_MINIMAL, OutputFlag } from '@soma/slack/output-flags';
@@ -279,7 +245,6 @@ describe.each([
     expect(result.retryAfterMs).toBeUndefined();
     expect(session.errorRetryCount).toBe(0);
     expect(session.lastErrorContext).toBeUndefined();
-    expect(rotateOnRateLimitMock).not.toHaveBeenCalled();
   });
 
   it('T2 · T3 — locks the session: safeguardHalt carries the model, Details code and request id', async () => {

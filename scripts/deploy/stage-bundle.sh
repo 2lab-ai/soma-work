@@ -29,10 +29,8 @@
 #
 # Deliberately NOT staged: `node_modules` (installed on the target), `.env` /
 # `secrets.env` / `config.json` / profile state (per-instance — and the setup
-# design keeps profile state outside the immutable runtime root entirely),
-# `scripts/setup/*.sh` (the deprecated manual credential collector: unreachable
-# since the wizard entry points became `somawork setup` shims, and pending
-# deletion on the clean-machine receipt), tests, source maps, TypeScript source.
+# design keeps profile state outside the immutable runtime root entirely), tests,
+# source maps, TypeScript source.
 set -euo pipefail
 
 copy_file() {
@@ -58,8 +56,7 @@ prune_non_runtime_artifacts() {
 
   # Pruning `__tests__` alone left the tests' *inputs* behind: compiled fixtures
   # and mock factories that nothing outside a test imports (verified — the only
-  # importers of `src/cct-store/__fixtures__` and `src/test-utils` are
-  # `__tests__` files), one of which carries a credential-shaped literal.
+  # importers of `src/test-utils` are `__tests__` files).
   find "$STAGE_DIR" -type d \( -name __fixtures__ -o -name __mocks__ \) -prune -exec rm -rf {} +
   # The app's own compiled test helpers. `packages/test-utils` stays: the target
   # runs `npm ci --workspaces`, which needs every workspace manifest present.
@@ -122,7 +119,6 @@ mkdir -p "$STAGE_DIR"
 copy_file package.json
 copy_file package-lock.json
 copy_file scripts/service.sh
-copy_file scripts/smoke/mcp-bins.js
 copy_file scripts/smoke/resvg-native.js
 copy_file scripts/deploy/sync-bundle.sh
 copy_file scripts/deploy/install-target.sh
@@ -150,7 +146,17 @@ done < <(find packages -mindepth 2 -maxdepth 3 -name package.json -type f -not -
 prune_non_runtime_artifacts
 
 require_staged_file dist/deploy/main-env-bootstrap.js
+# The bot imports its MCP servers at startup (`src/internal-mcp-servers.ts`): one missing and it does not start.
+require_staged_file packages/mcp-servers/cron/dist/cron-mcp-server.js
+require_staged_file packages/mcp-servers/dev-tools/dist/dev-tools-mcp-server.js
+require_staged_file packages/mcp-servers/mcp-tool-permission/dist/mcp-tool-permission-mcp-server.js
+require_staged_file packages/mcp-servers/model-command/dist/model-command-mcp-server.js
 require_staged_file packages/mcp-servers/permission/dist/permission-mcp-server.js
+require_staged_file packages/mcp-servers/phone/dist/phone-mcp-server.js
+require_staged_file packages/mcp-servers/server-tools/dist/server-tools-mcp-server.js
+require_staged_file packages/mcp-servers/slack-mcp/dist/slack-mcp-server.js
+require_staged_file packages/mcp-servers/user-action/dist/user-action-mcp-server.js
+require_staged_file packages/mcp-servers/work-queue/dist/work-queue-mcp-server.js
 
 # The stable runtime layout, listed explicitly rather than globbed so a rename
 # surfaces here as a failing stage instead of as a bundle that quietly ships one

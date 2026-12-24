@@ -12,12 +12,12 @@
  * workspace name their keys alike, so a name is no proof of ownership), hand-issued keys, a second key under a held
  * user's name — listed as `untouched` in the log, the marker and the Claude Code 키 tab; admin and revoked keys.
  *
- * Runs at boot in llmux mode, before Slack starts, so no turn is running on an old secret. Per DATA_DIR once: the
+ * Runs at boot, before Slack starts, so no turn is running on an old secret. Per DATA_DIR once: the
  * marker (`.llmux-tenant-keys-rotate-once-2026-12-03-r2.json`, round 2 — see the constant) records who was rotated. A key llmux refused to rotate
  * keeps its old secret, is reported through `onResult` (the daemon marks the person's switch-off pending, so the tab
  * offers 다시 교체), and is retried on the next boot (only the ones left) — three tries per person, people never tried
  * first. After three failures in a row in one pass the rest wait for the next boot instead of holding up startup;
- * their tries are not counted, so nobody untried is written off. llmux unreachable or not in llmux mode: nothing is written, the next boot
+ * their tries are not counted, so nobody untried is written off. llmux unreachable: nothing is written, the next boot
  * tries again. A marker that exists but cannot be read skips the pass (never rotates everyone again). Never throws
  * for llmux trouble; the marker holds only user ids, key ids and names — no secret.
  */
@@ -25,7 +25,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { atomicWriteJson } from '@soma/common/atomic-write';
-import { getAuthMode } from '../auth/auth-runtime';
 import {
   describeHeldTenantKeyUsage,
   describeTenantKey,
@@ -64,7 +63,7 @@ export interface LlmuxTenantKeysRotationMarker {
   rotated: string[];
   /** Users whose key an admin had revoked in llmux — left revoked. */
   revoked: string[];
-  /** Users whose key still has its old secret (llmux refused, or not reached this pass). */
+  /** Users whose key is not done: llmux refused, the new secret could not be saved, or not reached this pass. */
   failed: string[];
   /** Tries so far per user whose key is not handled yet — a pass cut short does not count for people it never tried. */
   attempts?: Record<string, number>;
@@ -87,7 +86,6 @@ export type RotateLlmuxTenantKeysOutcome =
   | 'marker-present'
   /** The marker exists but cannot be read: the pass is skipped rather than run again for everyone. */
   | 'marker-unreadable'
-  | 'not-llmux'
   /** llmux could not be listed: nothing rotated, nothing written. */
   | 'llmux-unreachable';
 
@@ -173,7 +171,6 @@ export async function rotateLlmuxTenantKeysOnce(
   if (read.state === 'unreadable') return { outcome: 'marker-unreadable', ...empty };
   const previous = read.state === 'ok' ? read.marker : null;
   if (previous?.done) return { outcome: 'marker-present', ...empty };
-  if (getAuthMode() !== 'llmux') return { outcome: 'not-llmux', ...empty };
 
   const planned = await planTenantKeyRotation();
   if (!planned.ok) return { outcome: 'llmux-unreachable', ...empty, reason: planned.reason };
@@ -241,7 +238,9 @@ export async function rotateLlmuxTenantKeysOnce(
       kind = 'rotated';
     } else {
       const result = await rotateTenantKey(userId, params.profileOf(userId));
-      kind = result.ok ? 'rotated' : result.reason === 'revoked' ? 'revoked' : 'failed';
+      if (!result.ok) kind = result.reason === 'revoked' ? 'revoked' : 'failed';
+      // A new secret that was not saved is lost at the next restart: that boot has to rotate this key again.
+      else kind = result.lease.unsaved ? 'failed' : 'rotated';
     }
     if (kind === 'rotated') rotated.push(userId);
     else if (kind === 'revoked') revoked.push(userId);

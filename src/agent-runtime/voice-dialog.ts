@@ -4,7 +4,7 @@
  * The call's turns arrive as a stream of user messages (the other party's transcribed words, and the call
  * system's own `[시스템: …]` cues); the replies stream back as text deltas so the phone can start speaking at the
  * end of the first sentence. One CLI process lives for the whole call, so a turn pays no spawn cost. Auth is the
- * caller's: it passes `env` from `buildQueryEnv(lease, { llmuxTenant })` — the same path every soma-work model
+ * caller's: it passes `env` from `buildQueryEnv({ llmuxTenant })` — the same path every soma-work model
  * call takes (rules/auth.md).
  *
  * The call agent's only tools are the ones the phone gives it (`hang_up`, `send_dtmf`), served in process.

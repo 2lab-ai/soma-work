@@ -5,10 +5,7 @@
   "main": "./dist/user-action-mcp-server.js",
   "types": "./dist/user-action-mcp-server.d.ts",
   "exports": {
-    "./bin": "./dist/user-action-mcp-server.js"
-  },
-  "bin": {
-    "user-action-mcp-server": "./dist/user-action-mcp-server.js"
+    ".": "./dist/user-action-mcp-server.js"
   },
   "files": ["dist"],
   "scripts": {

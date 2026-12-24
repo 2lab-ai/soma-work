@@ -3,18 +3,17 @@
  * `ClaudeHandler.streamQuery` (P1 of epic #1023).
  *
  * `streamQuery` historically inlined ~530 lines of `Options` assembly between
- * lease acquisition and the `query({ prompt, options })` loop. This builder
+ * the auth env and the `query({ prompt, options })` loop. This builder
  * extracts that assembly verbatim — same logic, same ordering, same hook
- * composition — so the handler keeps only its lifecycle concerns (lease
- * heartbeat, the streaming loop, error/stderr attach, lease release).
+ * composition — so the handler keeps only its lifecycle concerns (the streaming
+ * loop, error/stderr attach).
  *
  * This file lives in the Claude-Code adapter zone, so (unlike the SDK-agnostic
  * `agent-runtime` port) it is allowed to import the concrete
  * `@anthropic-ai/claude-agent-sdk` `Options` type directly.
  *
  * Out of scope (kept in `streamQuery`):
- *   • Lease acquisition / heartbeat / release (`ensureActiveSlotAuth`).
- *   • The `buildQueryEnv(lease)` call — its `env` is passed *in* as `queryEnv`.
+ *   • The `buildQueryEnv` call — its `env` is passed *in* as `queryEnv`.
  *   • The `query({ prompt, options })` loop, `maybeThrowOneMUnavailable`,
  *     the `session.sessionId = message.session_id` init capture and `yield`.
  *   • The catch block's `error.stderrContent` attach — the builder only
@@ -55,6 +54,7 @@ import { envToolScope, githubMcpToolOf } from '../../env-tool-scope';
 import { loadEnvironments } from '../../env-users';
 import type { IncidentEvidence, IncidentEvidenceConfig } from '../../incident/evidence';
 import { assertIncidentRequest, buildIncidentSdkOptions, type IncidentRequestLike } from '../../incident/sdk-options';
+import { addUploadRoots } from '../../internal-mcp-servers';
 import { mailboxEnvFor } from '../../mailbox/session-address';
 import type { McpConfig, SlackContext } from '../../mcp-config-builder';
 import { getPermissionGatedServers, loadMcpToolPermissions } from '../../mcp-tool-permission-config';
@@ -1342,8 +1342,10 @@ export async function buildStreamOptions(
       logger,
     );
   }
+  // A shared thread's session folder lies in the owner's root: a non-admin speaker may still attach what it made
+  // there, and what its commands wrote to the CLI temp directory.
   if (contextUser && !sandboxDisabled) {
-    addUploadRoots(options, [workingDirectory, options.env?.CLAUDE_CODE_TMPDIR]);
+    addUploadRoots(options.mcpServers?.['slack-mcp'], [workingDirectory, options.env?.CLAUDE_CODE_TMPDIR]);
   }
 
   // #1581 — the llmux key leaves the agent env (the shell, hooks and stdio MCP servers inherit it): the CLI reads it
@@ -1477,24 +1479,6 @@ function applyTenantReadBoundary(
 
 /** Certificate bundles a TLS client reads from the environment (passed on by `inheritedAgentEnv`). */
 const TLS_BUNDLE_ENV = ['SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS', 'REQUESTS_CA_BUNDLE', 'CURL_CA_BUNDLE'];
-
-/**
- * A shared thread's session folder lies in the owner's root: a non-admin speaker may still attach what it made
- * there, and what its commands wrote to the CLI temp directory. Sandbox on or off.
- */
-function addUploadRoots(options: Options, dirs: readonly (string | undefined)[]): void {
-  const slackMcp = options.mcpServers?.['slack-mcp'] as { env?: Record<string, string> } | undefined;
-  if (!slackMcp?.env?.SOMA_UPLOAD_ROOTS) return;
-  try {
-    const roots = JSON.parse(slackMcp.env.SOMA_UPLOAD_ROOTS) as string[];
-    for (const dir of dirs) {
-      if (dir && !roots.includes(dir)) roots.push(dir);
-    }
-    slackMcp.env.SOMA_UPLOAD_ROOTS = JSON.stringify(roots);
-  } catch {
-    // Left as built: the server then closes uploads rather than opening them.
-  }
-}
 
 /**
  * Capture Claude process stderr for debugging exit code 1 etc. Buffer every

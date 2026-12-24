@@ -31,7 +31,7 @@ soma-work (Slack ⇄ Claude Code SDK 에이전트 호스트)
 │
 ├─ [3] 도메인/서비스  (src/*)
 │   ├─ conversation/ · model-commands/ · prompt/ (9) · persona/ (12)
-│   ├─ github/ (App auth) · mcp/ · plugin/ (zworkflow 번들) · cct-store/ · metrics/
+│   ├─ github/ (App auth) · mcp/ · plugin/ (zworkflow 번들) · auth/ (llmux) · metrics/
 │   └─ hooks/ ─ bypass-permission-guard · hook-policy · hook-state   ◆ 권한 결정의 또 다른 일부
 │
 ├─ [4] 공유 라이브러리  (workspaces)

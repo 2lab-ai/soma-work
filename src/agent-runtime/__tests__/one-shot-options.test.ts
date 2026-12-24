@@ -9,11 +9,9 @@
  * block. The builder centralizes that shape so helpers state only their
  * own deltas (model, systemPrompt, env, logger label, opt-out of thinking).
  *
- * IMPORTANT: this builder does NOT own lease acquisition. Callers retain
- * the `ensureActiveSlotAuth` / `release` lifecycle — `generateSessionSummaryTitle`
- * intentionally reuses a single lease across Haiku → Sonnet fallback, and
- * each helper has a slightly different `NoHealthySlotError` failure contract
- * (some return null, one rethrows). Codex consult 7d938b68-fb6d-4786-a63c.
+ * IMPORTANT: this builder does NOT resolve the llmux key or check that llmux
+ * answers. Callers do (`assertLlmuxAnswers` + `buildQueryEnv`), because each
+ * helper has its own failure contract (some return null, one rethrows).
  */
 
 import { describe, expect, it, vi } from 'vitest';
@@ -21,7 +19,7 @@ import { buildOneShotOptions } from '../one-shot-options';
 
 describe('buildOneShotOptions', () => {
   it('produces the canonical one-shot AgentRunOptions shape', () => {
-    const env = { CLAUDE_CODE_OAUTH_TOKEN: 'lease-token' };
+    const env = { ANTHROPIC_API_KEY: 'lmk-person' };
     const logger = { warn: vi.fn() };
     const opts = buildOneShotOptions({
       model: 'claude-haiku-4-5',

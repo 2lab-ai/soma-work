@@ -7,36 +7,18 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-
-vi.mock('@modelcontextprotocol/sdk/server/index.js', () => ({
-  Server: class {
-    setRequestHandler() {}
-    connect() {}
-  },
-}));
-vi.mock('@modelcontextprotocol/sdk/server/stdio.js', () => ({ StdioServerTransport: class {} }));
-vi.mock('@modelcontextprotocol/sdk/types.js', () => ({
-  CallToolRequestSchema: Symbol('CallToolRequestSchema'),
-  ListToolsRequestSchema: Symbol('ListToolsRequestSchema'),
-}));
-vi.mock('@soma/process-shared/stderr-logger.js', () => ({
-  StderrLogger: class {
-    debug() {}
-    info() {}
-    warn() {}
-    error() {}
-  },
-}));
-
 import type { Fetch } from '@soma/process-shared/env-github/env-github.js';
-import { handleGhRead, loadConfig, resetConfigCache } from './server-tools-mcp-server.js';
+import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { serverToolsFor } from './__fixtures__/bound-tools.js';
+
+/** The settings the bot gives this server. */
+const ENV: Record<string, string | undefined> = {};
+const { handleGhRead, loadConfig, resetConfigCache } = serverToolsFor(ENV);
 
 const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'server-tools-gh-read-'));
 const CONFIG_FILE = path.join(ROOT, 'config.json');
 const SECRETS = path.join(ROOT, 'secrets');
 const TOKEN = 'tok-from-store-7c1';
-const saved = { ...process.env };
 
 afterAll(() => fs.rmSync(ROOT, { recursive: true, force: true }));
 
@@ -52,14 +34,14 @@ beforeEach(() => {
       },
     }),
   );
-  process.env.SOMA_CONFIG_FILE = CONFIG_FILE;
-  process.env.SOMA_SECRETS_DIR = SECRETS;
+  ENV.SOMA_CONFIG_FILE = CONFIG_FILE;
+  ENV.SOMA_SECRETS_DIR = SECRETS;
   resetConfigCache();
   loadConfig();
 });
 
 afterEach(() => {
-  process.env = { ...saved };
+  for (const key of Object.keys(ENV)) delete ENV[key];
 });
 
 function github(answer: { status?: number; json?: unknown } = {}) {

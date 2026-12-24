@@ -7,29 +7,20 @@
 // menu lists them runs (the setters check the model).
 export const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'] as const;
 
-export type CctAction =
-  | { action: 'status' }
-  | { action: 'set'; target: string }
-  | { action: 'next' }
-  | { action: 'usage'; target?: string }
-  | { action: 'add-forbidden' }
-  | { action: 'rm-forbidden' }
-  | { action: 'auto'; dry: boolean };
-
 /**
- * Auth backend command (#llmux runtime switch).
- *   - `auth`                        → { action: 'status' }  (mode card)
- *   - `auth llmux` / `auth cct|ccp` → { action: 'set-mode', mode }
- *   - `set auth llmux|cct|ccp`      → same (legacy `set auth` form)
+ * llmux connection command.
+ *   - `auth`                        → { action: 'status' }  (llmux card)
  *   - `auth switch <name>`          → { action: 'switch', target } (llmux manual switch)
  *   - `auth key` / bare `key`       → { action: 'key' } (DM the caller their
  *     personal llmux client key + local Claude Code setup; non-admin allowed)
  *   - `auth key rotate` / `key rotate` → { action: 'key-rotate' } (replace the
  *     caller's key: the old secret stops working, the new one is DMed; non-admin allowed)
+ *   - `cct …`, `auth llmux|cct|ccp`, `restore` → { action: 'retired' } (they managed the bot's own
+ *     Claude logins; the answer is one line that says llmux does now)
  */
 export type AuthCommandAction =
   | { action: 'status' }
-  | { action: 'set-mode'; mode: 'llmux' | 'ccp' }
+  | { action: 'retired' }
   | { action: 'switch'; target: string }
   | { action: 'key' }
   | { action: 'key-rotate' };
@@ -134,9 +125,22 @@ export type AdminAction =
  * known roots keeps prose like "admin 페이지 만들어줘" out of the command
  * router (it falls through to the model instead).
  */
-const ADMIN_DELEGATE_ROOTS = ['show', 'sandbox', 'plugins', 'cct'] as const;
+const ADMIN_DELEGATE_ROOTS = ['show', 'sandbox', 'plugins'] as const;
 const ADMIN_SUB_ROOTS = ['setup', 'users', 'accept', 'deny', 'config', ...ADMIN_DELEGATE_ROOTS] as const;
 const ADMIN_COMMAND_RE = new RegExp(`^\\/?admin(?:\\s+(?:${ADMIN_SUB_ROOTS.join('|')})\\b[\\s\\S]*)?$`, 'i');
+
+/**
+ * Commands that managed the bot's own Claude logins, by the exact words they took — prose that only starts with one
+ * of them ("cct 카드가 뭐야") stays chat.
+ */
+const RETIRED_LOGIN_COMMAND_RE = new RegExp(
+  '^\\/?(?:' +
+    '(?:admin\\s+)?cct(?:\\s+(?:next|set\\s+\\S+|usage(?:\\s+\\S+)?|(?:add|rm|remove)(?:\\s+.*)?|auto(?:\\s+dry)?))?' +
+    '|(?:set\\s+)?auth\\s+(?:llmux|cct|ccp)' +
+    '|restore(?:\\s+(?:restore|status))?' +
+    ')$',
+  'i',
+);
 
 export class CommandParser {
   /**
@@ -223,17 +227,17 @@ export class CommandParser {
   }
 
   /**
-   * Check if text is an auth command (#llmux runtime switch).
+   * Check if text is an auth command.
    *
-   * Accepted: `auth`, `auth llmux`, `auth cct`, `auth ccp`,
-   * `set auth llmux|cct|ccp`, `auth switch <name>`, `auth key [rotate]`, and the
-   * bare `key [rotate]` shorthand (exact words only — prose starting with "key"
-   * stays chat).
+   * Accepted: `auth`, `auth switch <name>`, `auth key [rotate]`, the bare
+   * `key [rotate]` shorthand (exact words only — prose starting with "key"
+   * stays chat), and the retired login commands ({@link AuthCommandAction}).
    */
   static isAuthCommand(text: string): boolean {
     const trimmed = text.trim();
+    if (RETIRED_LOGIN_COMMAND_RE.test(trimmed)) return true;
     if (/^\/?key(?:\s+rotate)?$/i.test(trimmed)) return true;
-    return /^\/?(?:set\s+)?auth(?:\s+(?:llmux|cct|ccp|key(?:\s+rotate)?|switch\s+\S+))?$/i.test(trimmed);
+    return /^\/?(?:set\s+)?auth(?:\s+(?:key(?:\s+rotate)?|switch\s+\S+))?$/i.test(trimmed);
   }
 
   /** Parse an auth command. See {@link AuthCommandAction}. */
@@ -245,80 +249,10 @@ export class CommandParser {
     if (/^\/?key$/i.test(trimmed) || /^\/?(?:set\s+)?auth\s+key$/i.test(trimmed)) {
       return { action: 'key' };
     }
-    const modeMatch = trimmed.match(/^\/?(?:set\s+)?auth\s+(llmux|cct|ccp)$/i);
-    if (modeMatch) {
-      const raw = modeMatch[1].toLowerCase();
-      return { action: 'set-mode', mode: raw === 'llmux' ? 'llmux' : 'ccp' };
-    }
+    if (RETIRED_LOGIN_COMMAND_RE.test(trimmed)) return { action: 'retired' };
     const switchMatch = trimmed.match(/^\/?auth\s+switch\s+(\S+)$/i);
     if (switchMatch) {
       return { action: 'switch', target: switchMatch[1] };
-    }
-    return { action: 'status' };
-  }
-
-  /**
-   * Check if text is a cct command.
-   *
-   * `/z` refactor (#506): only the canonical `cct` / `cct set <n>` / `cct next`
-   * forms are accepted. Removed underscore aliases are intentionally rejected;
-   * the ZRouter normalizes `/z` input before we reach here.
-   *
-   * Wave 5 (#569): the text grammar is now READ-ONLY for write operations.
-   * `cct usage [<name>]` is accepted; `cct add …` and `cct rm …` are matched
-   * so the handler can emit a "use the card" error — token mutation via text
-   * is disabled in favour of the `/z cct` Block Kit modal buttons.
-   */
-  static isCctCommand(text: string): boolean {
-    return /^\/?cct(?:\s+(?:next|set\s+\S+|usage(?:\s+\S+)?|add(?:\s+.*)?|rm(?:\s+.*)?|remove(?:\s+.*)?|auto(?:\s+dry)?))?$/i.test(
-      text.trim(),
-    );
-  }
-
-  /**
-   * Parse cct command.
-   *
-   * Accepted forms:
-   *   - `cct`                          → { action: 'status' }
-   *   - `cct set <name>`               → { action: 'set', target }
-   *   - `cct next`                     → { action: 'next' }
-   *   - `cct usage`                    → { action: 'usage' }
-   *   - `cct usage <name>`             → { action: 'usage', target }
-   *   - `cct add …`                    → { action: 'add-forbidden' } (handler emits error)
-   *   - `cct rm …` / `cct remove …`    → { action: 'rm-forbidden' } (handler emits error)
-   */
-  static parseCctCommand(text: string): CctAction {
-    const trimmed = text.trim();
-    if (/^\/?cct\s+next$/i.test(trimmed)) {
-      return { action: 'next' };
-    }
-    const setMatch = trimmed.match(/^\/?cct\s+set\s+(\S+)$/i);
-    if (setMatch) {
-      return { action: 'set', target: setMatch[1] };
-    }
-    // usage with optional name
-    const usageMatch = trimmed.match(/^\/?cct\s+usage(?:\s+(\S+))?$/i);
-    if (usageMatch) {
-      const target = usageMatch[1];
-      return target ? { action: 'usage', target } : { action: 'usage' };
-    }
-    // auto — manual admin trigger of #737 auto-rotate. Longest-match first:
-    // `cct auto dry` (eval-only) MUST be tested before `cct auto` (live rotate)
-    // so the bare form is not greedy-matched first. Force-on at the handler:
-    // the AUTO_ROTATE_ENABLED env knob gates the *hourly* tick only — `cct auto`
-    // is an explicit operator request and must always evaluate.
-    if (/^\/?cct\s+auto\s+dry$/i.test(trimmed)) {
-      return { action: 'auto', dry: true };
-    }
-    if (/^\/?cct\s+auto$/i.test(trimmed)) {
-      return { action: 'auto', dry: false };
-    }
-    // add / rm / remove — forbidden via text; handler returns error referencing the card.
-    if (/^\/?cct\s+add\b/i.test(trimmed)) {
-      return { action: 'add-forbidden' };
-    }
-    if (/^\/?cct\s+(?:rm|remove)\b/i.test(trimmed)) {
-      return { action: 'rm-forbidden' };
     }
     return { action: 'status' };
   }
@@ -610,17 +544,6 @@ export class CommandParser {
       return { action: 'set', level: match[1] };
     }
     return { action: 'status' };
-  }
-
-  /**
-   * Check if text is a restore credentials command.
-   *
-   * `/z` refactor (#506): legacy `credentials` / `credentials status` aliases
-   * are removed — only `restore` / `restore status` / `restore restore` forms
-   * are accepted; a removed alias falls through as an unhandled command.
-   */
-  static isRestoreCommand(text: string): boolean {
-    return /^\/?restore(?:\s+(?:restore|status))?$/i.test(text.trim());
   }
 
   /**
@@ -1258,7 +1181,6 @@ export class CommandParser {
    * `/z` refactor (#506) — removed aliases (they fall through unhandled, #530):
    *  - `set_cct`, `nextcct` — underscore form
    *  - `servers` — use `mcp [list|reload]`
-   *  - `credentials` — use `restore`
    *  - `commands`, `command`, `?` — use `help`
    *  - `kill`, `end` — use `terminate`
    *  - `플러그인` — use `plugins` / `plugin`
@@ -1270,9 +1192,7 @@ export class CommandParser {
     'deny',
     'users',
     'config',
-    // Token management
-    'cct',
-    // Auth backend (#llmux runtime switch)
+    // llmux connection
     'auth',
     // Working directory
     'cwd',
@@ -1303,8 +1223,6 @@ export class CommandParser {
     'goal',
     'close',
     'link',
-    // Credentials
-    'restore',
     // Help
     'help',
     // Token usage
@@ -1541,22 +1459,9 @@ export class CommandParser {
       '• `show prompt` - Show the system prompt used in this session',
       '• `show instructions` - Show user instructions stored in this session',
       '',
-      '*Auth Backend:*',
-      '• `auth` - Show auth backend card: current mode (llmux/cct), llmux pool usage, settings',
-      '• `auth llmux` / `auth cct` - Switch auth backend at runtime (Admin only; llmux is default, cct is legacy)',
+      '*llmux:*',
+      '• `auth` - Show the llmux card: connection, pool usage, settings',
       '• `auth switch <name>` - Manually switch the llmux account (Admin only)',
-      '',
-      '*Token Management (Admin):*',
-      '• `cct` - Show OAuth token pool status (Block Kit card)',
-      '• `cct set <name>` - Switch active token (e.g., `cct set cct2`)',
-      '• `cct next` - Rotate to next available token',
-      '• `cct usage [<name>]` - Show usage snapshot (7d/7d-sonnet) for a slot; defaults to active',
-      '• `cct auto` - Run auto-rotation evaluation now (ignores `AUTO_ROTATE_ENABLED`; rotates if a better slot wins)',
-      '• `cct auto dry` - Same evaluation, but only reports what *would* happen (no rotation)',
-      '• _Note: token add/remove via text is disabled — use the *Add* / *Remove* buttons on the `/z cct` card._',
-      '',
-      '*Credentials:*',
-      '• `restore` or `/restore` - Restore Claude credentials from backup',
       '',
       '*Token Usage:*',
       "• `usage` or `/usage` - Show today's token usage and rankings",

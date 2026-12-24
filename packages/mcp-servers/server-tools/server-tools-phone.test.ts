@@ -8,36 +8,18 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { serverToolsFor } from './__fixtures__/bound-tools.js';
 
-vi.mock('@modelcontextprotocol/sdk/server/index.js', () => ({
-  Server: class {
-    setRequestHandler() {}
-    connect() {}
-  },
-}));
-vi.mock('@modelcontextprotocol/sdk/server/stdio.js', () => ({ StdioServerTransport: class {} }));
-vi.mock('@modelcontextprotocol/sdk/types.js', () => ({
-  CallToolRequestSchema: Symbol('CallToolRequestSchema'),
-  ListToolsRequestSchema: Symbol('ListToolsRequestSchema'),
-}));
-vi.mock('@soma/process-shared/stderr-logger.js', () => ({
-  StderrLogger: class {
-    debug() {}
-    info() {}
-    warn() {}
-    error() {}
-  },
-}));
-
-import { handleList, handleSshExec, loadConfig, resetConfigCache } from './server-tools-mcp-server.js';
+/** The settings the bot gives this server. */
+const ENV: Record<string, string | undefined> = {};
+const { handleList, handleSshExec, loadConfig, resetConfigCache } = serverToolsFor(ENV);
 
 const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'server-tools-phone-'));
 const CONFIG_FILE = path.join(ROOT, 'config.json');
 const SECRETS = path.join(ROOT, 'secrets');
 const AUDIT = path.join(ROOT, 'data', 'env-audit');
 const PHONE = path.join(ROOT, 'data', 'phone');
-const saved = { ...process.env };
 
 afterAll(() => fs.rmSync(ROOT, { recursive: true, force: true }));
 
@@ -68,16 +50,16 @@ function writeConfig(extra: Record<string, unknown> = {}) {
 beforeEach(() => {
   fs.mkdirSync(SECRETS, { recursive: true, mode: 0o700 });
   fs.writeFileSync(path.join(SECRETS, 'koreaaitel-test'), 'sk_test_key\n', { mode: 0o600 });
-  process.env.SOMA_CONFIG_FILE = CONFIG_FILE;
-  process.env.SOMA_SECRETS_DIR = SECRETS;
-  process.env.SOMA_AUDIT_DIR = AUDIT;
-  process.env.SOMA_PHONE_DIR = PHONE;
-  process.env.SOMA_REQUESTER = 'U123';
-  process.env.SOMA_PHONE_CONTEXT = JSON.stringify({ channel: 'C1', threadTs: '1.2', conversationId: 'conv-1' });
+  ENV.SOMA_CONFIG_FILE = CONFIG_FILE;
+  ENV.SOMA_SECRETS_DIR = SECRETS;
+  ENV.SOMA_AUDIT_DIR = AUDIT;
+  ENV.SOMA_PHONE_DIR = PHONE;
+  ENV.SOMA_REQUESTER = 'U123';
+  ENV.SOMA_PHONE_CONTEXT = JSON.stringify({ channel: 'C1', threadTs: '1.2', conversationId: 'conv-1' });
   writeConfig();
 });
 afterEach(() => {
-  process.env = { ...saved };
+  for (const key of Object.keys(ENV)) delete ENV[key];
   fs.rmSync(path.join(ROOT, 'data'), { recursive: true, force: true });
 });
 
@@ -107,7 +89,7 @@ describe('config', () => {
     expect(JSON.stringify(loadConfig()['2lab-ai-dev'])).not.toContain('sk_test_key');
   });
 
-  it('a host tool on a phone-only environment says there is no host', () => {
-    expect(() => handleSshExec({ server: '2lab-ai-dev', command: 'uptime' })).toThrow(/no host to reach/);
+  it('a host tool on a phone-only environment says there is no host', async () => {
+    await expect(handleSshExec({ server: '2lab-ai-dev', command: 'uptime' })).rejects.toThrow(/no host to reach/);
   });
 });

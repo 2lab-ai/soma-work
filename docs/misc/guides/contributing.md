@@ -24,7 +24,7 @@ src/                                # TypeScript source
 │   ├── directives/                 # Channel/session link directives
 │   ├── formatters/                 # Output formatters
 │   └── z/                          # /z command surface + non-admin DM input gate
-├── auth/                           # CCT lease + query env injection
+├── auth/                           # the llmux connection (address, keys, query env)
 ├── conversation/                   # Conversation recording & replay
 ├── model-commands/                 # Model command catalog & validation
 ├── mcp/                            # MCP server management
@@ -46,7 +46,6 @@ src/                                # TypeScript source
 
 packages/                           # Workspace packages
 ├── mcp-servers/                    # Internal MCP servers
-│   ├── agent/                      # agent_chat / agent_reply tools
 │   ├── model-command/              # Session/UI model commands
 │   ├── slack-mcp/                  # Thread context + file upload
 │   ├── cron/                       # Cron job management
@@ -55,6 +54,7 @@ packages/                           # Workspace packages
 │   └── mcp-tool-permission/        # Per-tool permission gating
 ├── remote-node/                    # Remote execution node wire (frames, WebSocket channel, node executor, control frames, node key auth); no main-side deps
 ├── soma-agent/                     # The node agent `soma-agent` (runs on a user's machine; loads only remote-node and ws; the main side never loads it)
+├── llmux/                          # the llmux client (`@soma/llmux`)
 ├── common/ · slack/ · process-shared/ · test-utils/
 
 somalib/                            # Shared soma-family library

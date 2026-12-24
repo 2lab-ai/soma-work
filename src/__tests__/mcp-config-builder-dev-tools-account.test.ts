@@ -26,6 +26,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { CONFIG_FILE, DATA_DIR, SECRETS_DIR } from '../env-paths';
 import { clearAgentGhConfigDir, writeAgentGhHosts } from '../github/agent-gh-config';
+import { internalServerSettings } from '../internal-mcp-servers';
 import { McpConfigBuilder } from '../mcp-config-builder';
 import type { McpManager } from '../mcp-manager';
 
@@ -98,7 +99,7 @@ describe('dev-tools wiring for gh with account', () => {
     const config = await new McpConfigBuilder(mcpManager()).buildConfig(slack);
     const server = config.mcpServers?.['dev-tools'];
     expect(server).toBeDefined();
-    expect(server.env).toEqual({ ...ACCOUNT_ENV, SOMA_REQUESTER: 'U1' });
+    expect(internalServerSettings(server)).toEqual({ ...ACCOUNT_ENV, SOMA_REQUESTER: 'U1' });
     expect(config.allowedTools).toContain('mcp__dev-tools');
   });
 
@@ -106,7 +107,7 @@ describe('dev-tools wiring for gh with account', () => {
     const dir = await serveBotGhConfig();
     writeConfig(WITH_GITHUB);
     const config = await new McpConfigBuilder(mcpManager()).buildConfig(slack);
-    expect(config.mcpServers?.['dev-tools'].env).toEqual({
+    expect(internalServerSettings(config.mcpServers?.['dev-tools'])).toEqual({
       SOMA_DEV_TOOLS_GH_CONFIG_DIR: dir,
       ...ACCOUNT_ENV,
       SOMA_REQUESTER: 'U1',
@@ -125,9 +126,9 @@ describe('dev-tools wiring for gh with account', () => {
       ['u1', undefined],
     ] as const) {
       const config = await builder.buildConfig({ ...slack, user });
-      expect(config.mcpServers?.['dev-tools'].env.SOMA_REQUESTER, user).toBe(expected);
-      expect(config.mcpServers?.['dev-tools'].env.SOMA_REQUESTER, user).toBe(
-        config.mcpServers?.['server-tools'].env.SOMA_REQUESTER,
+      expect(internalServerSettings(config.mcpServers?.['dev-tools'])?.SOMA_REQUESTER, user).toBe(expected);
+      expect(internalServerSettings(config.mcpServers?.['dev-tools'])?.SOMA_REQUESTER, user).toBe(
+        internalServerSettings(config.mcpServers?.['server-tools'])?.SOMA_REQUESTER,
       );
     }
   });
@@ -135,8 +136,8 @@ describe('dev-tools wiring for gh with account', () => {
   it('writes to the same audit ledger, config and secret store as server-tools (gh_pr and gh account rows land together)', async () => {
     writeConfig(WITH_GITHUB);
     const config = await new McpConfigBuilder(mcpManager()).buildConfig({ ...slack, user: 'U1' });
-    const devTools = config.mcpServers?.['dev-tools'].env;
-    const serverTools = config.mcpServers?.['server-tools'].env;
+    const devTools = internalServerSettings(config.mcpServers?.['dev-tools']);
+    const serverTools = internalServerSettings(config.mcpServers?.['server-tools']);
     for (const key of ['SOMA_AUDIT_DIR', 'SOMA_CONFIG_FILE', 'SOMA_SECRETS_DIR'] as const) {
       expect(devTools?.[key], key).toBeTruthy();
       expect(devTools?.[key], key).toBe(serverTools?.[key]);
@@ -148,7 +149,9 @@ describe('dev-tools wiring for gh with account', () => {
     writeConfig(WITH_GITHUB);
     const config = await new McpConfigBuilder(mcpManager()).buildConfig(slack);
     for (const [name, server] of Object.entries(config.mcpServers ?? {})) {
-      const visible = JSON.stringify({ env: server.env ?? {}, args: server.args ?? [] });
+      const visible = JSON.stringify(
+        internalServerSettings(server) ?? { env: server.env ?? {}, args: server.args ?? [] },
+      );
       expect(visible, name).not.toContain(ENV_TOKEN_VALUE);
       expect(visible, name).not.toContain(PLAIN_TOKEN);
       expect(visible, name).not.toContain(BOT_TOKEN);
@@ -162,7 +165,7 @@ describe('dev-tools wiring for gh with account', () => {
     expect(none.allowedTools).not.toContain('mcp__dev-tools');
     const dir = await serveBotGhConfig();
     const bot = await new McpConfigBuilder(mcpManager()).buildConfig(slack);
-    expect(bot.mcpServers?.['dev-tools'].env).toEqual({ SOMA_DEV_TOOLS_GH_CONFIG_DIR: dir });
+    expect(internalServerSettings(bot.mcpServers?.['dev-tools'])).toEqual({ SOMA_DEV_TOOLS_GH_CONFIG_DIR: dir });
   });
 
   it('a github under the reserved permission key, or one that is not an object, is no github section', async () => {

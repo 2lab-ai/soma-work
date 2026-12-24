@@ -45,19 +45,11 @@ vi.mock('child_process', async (importOriginal) => {
 });
 
 import { buildQueryEnv, setQueryEnvAdditional } from '../../auth/query-env-builder';
-import type { SlotAuthLease } from '../../credentials-manager';
 import { clearAgentGhConfigDir, getAgentGhConfigDir, writeAgentGhHosts } from '../agent-gh-config';
 import { GhHostsWriteError, GIT_TOKEN_FILE, GitCredentialsManager } from '../git-credentials-manager';
 import { TokenRefreshScheduler } from '../token-refresh-scheduler';
 
 const TOKEN = 'ghs_TESTTOKEN0000000000000000000000000000';
-const lease: SlotAuthLease = {
-  keyId: 'k',
-  accessToken: 'oauth',
-  kind: 'cct',
-  async release() {},
-  async heartbeat() {},
-};
 
 let dir: string;
 beforeEach(() => {
@@ -156,7 +148,7 @@ describe('agent gh config (#834)', () => {
 
     it('serves GH_CONFIG_DIR and drops the frozen tokens when the App token is written', async () => {
       await writeAgentGhHosts(dir, TOKEN);
-      const { env } = buildQueryEnv(lease);
+      const { env } = buildQueryEnv();
       expect(env.GH_CONFIG_DIR).toBe(dir);
       expect(env.GITHUB_TOKEN).toBeUndefined();
       expect(env.GH_TOKEN).toBeUndefined();
@@ -167,11 +159,11 @@ describe('agent gh config (#834)', () => {
     it("the operator's claude.env still wins", async () => {
       await writeAgentGhHosts(dir, TOKEN);
       setQueryEnvAdditional({ GH_TOKEN: 'ghp_operator' });
-      expect(buildQueryEnv(lease).env.GH_TOKEN).toBe('ghp_operator');
+      expect(buildQueryEnv().env.GH_TOKEN).toBe('ghp_operator');
     });
 
     it('with no served dir (a PAT setup) the env passes through', () => {
-      const { env } = buildQueryEnv(lease);
+      const { env } = buildQueryEnv();
       expect(env.GITHUB_TOKEN).toBe('ghs_FROZEN_COPY');
       expect(env.GH_CONFIG_DIR).toBeUndefined();
     });

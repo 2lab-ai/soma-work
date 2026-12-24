@@ -22,6 +22,7 @@ vi.mock('../env-paths', async (importOriginal) => {
 
 import path from 'node:path';
 import { CONFIG_FILE, DATA_DIR, SECRETS_DIR } from '../env-paths';
+import { internalServerSettings } from '../internal-mcp-servers';
 import { McpConfigBuilder } from '../mcp-config-builder';
 import type { McpManager } from '../mcp-manager';
 
@@ -46,7 +47,7 @@ describe('server-tools wiring — secret store', () => {
       }),
     );
     const config = await new McpConfigBuilder(mcpManager()).buildConfig({ channel: 'C1', user: 'U1' });
-    const env = config.mcpServers?.['server-tools']?.env as Record<string, string> | undefined;
+    const env = internalServerSettings(config.mcpServers?.['server-tools']);
     expect(env).toEqual({
       SOMA_CONFIG_FILE: CONFIG_FILE,
       SOMA_SECRETS_DIR: SECRETS_DIR,
@@ -64,21 +65,21 @@ describe('server-tools wiring — secret store', () => {
   it('passes a configured environment user as the requester', async () => {
     fs.writeFileSync(CONFIG_FILE, JSON.stringify({ 'server-tools': { dev2: { envUser: 'env:acme-dev2' } } }));
     const config = await new McpConfigBuilder(mcpManager()).buildConfig({ channel: 'C1', user: 'env:acme-dev2' });
-    const env = config.mcpServers?.['server-tools']?.env as Record<string, string> | undefined;
+    const env = internalServerSettings(config.mcpServers?.['server-tools']);
     expect(env?.SOMA_REQUESTER).toBe('env:acme-dev2');
   });
 
   it('passes no requester for an env: name this host does not configure', async () => {
     fs.writeFileSync(CONFIG_FILE, JSON.stringify({ 'server-tools': { dev2: { envUser: 'env:acme-dev2' } } }));
     const config = await new McpConfigBuilder(mcpManager()).buildConfig({ channel: 'C1', user: 'env:other' });
-    const env = config.mcpServers?.['server-tools']?.env as Record<string, string> | undefined;
+    const env = internalServerSettings(config.mcpServers?.['server-tools']);
     expect(env?.SOMA_REQUESTER).toBeUndefined();
   });
 
   it('passes no requester that is not a Slack user ID', async () => {
     fs.writeFileSync(CONFIG_FILE, JSON.stringify({ 'server-tools': { dev2: { ssh: { host: 'dev2' } } } }));
     const config = await new McpConfigBuilder(mcpManager()).buildConfig({ channel: 'C1', user: 'U1\nforged' });
-    const env = config.mcpServers?.['server-tools']?.env as Record<string, string> | undefined;
+    const env = internalServerSettings(config.mcpServers?.['server-tools']);
     expect(env?.SOMA_REQUESTER).toBeUndefined();
     expect(env?.SOMA_AUDIT_DIR).toBe(path.join(DATA_DIR, 'env-audit'));
   });

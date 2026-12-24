@@ -49,6 +49,7 @@
 import { randomBytes } from 'node:crypto';
 import { type ChatPostMessageArguments, LogLevel, WebClient, type WebClientOptions } from '@slack/web-api';
 import { atomicWriteJson, readJsonWithBackup } from '@soma/common/atomic-json';
+import { SLACK_CLIENT_OPTIONS } from '@soma/common/slack-client-options';
 import type { LaneThreadConfig } from 'somalib/work-queue/config';
 import { laneRunKey } from 'somalib/work-queue/lane-thread-file';
 import type { WorkQueueEntry, WorkQueueLedger } from 'somalib/work-queue/ledger';
@@ -1003,6 +1004,7 @@ export class LaneThreads {
  */
 export function laneThreadPostClient(token: string, extra: Pick<WebClientOptions, 'adapter'> = {}): WebClient {
   return new WebClient(token, {
+    ...SLACK_CLIENT_OPTIONS,
     retryConfig: { retries: 0 },
     rejectRateLimitedCalls: true,
     timeout: 30_000,

@@ -1,7 +1,7 @@
--- models: scripts/verification/extract-import-graph.cjs:759-828 (extractGraph: nodes, edges, roots, certificates)
--- models: scripts/verification/extract-import-graph.cjs:571-659 (collectLoads: an edge is a `require` in the emit)
--- models: scripts/verification/extract-import-graph.cjs:722-739 (listMcpServerEntries: the MCP server roots)
--- models: scripts/verification/extract-import-graph.cjs:84-116 (GROUPS, layerOf: the layer of each node)
+-- models: scripts/verification/extract-import-graph.cjs:758-828 (extractGraph: nodes, edges, roots, certificates)
+-- models: scripts/verification/extract-import-graph.cjs:559-661 (collectLoads: an edge is a `require` in the emit)
+-- models: scripts/verification/extract-import-graph.cjs:718-739 (listMcpServerEntries: the MCP server roots)
+-- models: scripts/verification/extract-import-graph.cjs:84-118 (GROUPS, layerOf: the layer of each node)
 -- models: rules/packaging.md:26 (rule 4's order, as `Layer.rank`)
 
 /-!
@@ -34,6 +34,8 @@ inductive Layer where
   | somalib
   /-- `packages/test-utils/` -/
   | testUtils
+  /-- `packages/llmux/`: the client of llmux, the proxy that owns the model accounts. -/
+  | llmux
   /-- `packages/remote-node/`: the remote execution node's wire, loaded by the daemon and by the node agent. -/
   | remoteNode
   /-- `packages/soma-agent/`: the node agent, run on a user's machine; nothing of the daemon loads it. -/

@@ -1,6 +1,5 @@
-import type { SlotAuthLease } from '../credentials-manager';
 import { getAgentGhConfigDir } from '../github/agent-gh-config';
-import { getAuthMode, getLlmuxSettings } from './auth-runtime';
+import { getLlmuxSettings } from './auth-runtime';
 import type { TenantKeyLease } from './llmux-tenant-keys';
 
 /**
@@ -8,9 +7,8 @@ import type { TenantKeyLease } from './llmux-tenant-keys';
  * Agent SDK `query()` call's `options.env`.
  *
  * The map is a **standalone copy** — mutating it has no effect on
- * `process.env`, and two results from distinct leases do not share object
- * identity, so concurrent dispatches cannot interfere with each other's
- * credentials.
+ * `process.env`, and two results do not share object identity, so concurrent
+ * dispatches cannot interfere with each other's credentials.
  */
 export interface QueryEnvResult {
   env: Record<string, string>;
@@ -20,7 +18,7 @@ export interface QueryEnvResult {
 export interface QueryEnvOptions {
   /**
    * Per-user llmux credential from `ensureTenantKey` — the secret AND the
-   * daemon it is valid at; llmux mode only. `null`/omitted → the shared key
+   * daemon it is valid at. `null`/omitted → the shared key
    * against the live daemon (legacy tenant).
    */
   llmuxTenant?: TenantKeyLease | null;
@@ -30,9 +28,9 @@ export interface QueryEnvOptions {
  * Reserved env keys that operators MUST NOT set via `config.json#claude.env`.
  *
  * Two reasons a key lands here:
- *   1. **Auth ownership** — `CLAUDE_CODE_OAUTH_TOKEN` is owned by the lease;
- *      `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` would silently re-route
- *      auth to a different provider/path.
+ *   1. **Auth ownership** — llmux owns the provider accounts and the turn's key
+ *      is set here; any of `CLAUDE_CODE_OAUTH_TOKEN` / `ANTHROPIC_API_KEY` /
+ *      `ANTHROPIC_AUTH_TOKEN` would silently re-route auth to a provider.
  *   2. **Subprocess integrity** — `CLAUDE_CONFIG_DIR` redirects credential
  *      state, `CLAUDE_CODE_USE_BEDROCK`/`USE_VERTEX` re-route traffic to a
  *      different provider, and `HTTP_PROXY` / `HTTPS_PROXY` /
@@ -40,11 +38,11 @@ export interface QueryEnvOptions {
  *
  * Single source of truth — consumed by:
  *   - {@link setQueryEnvAdditional} / {@link buildQueryEnv} (build-time
- *     defense in depth: lease token override happens last)
+ *     defense in depth: the llmux endpoint and key are set last)
  *   - `parseClaudeEnv()` in `config-loader.ts` (load-time drop with
  *     warn so operators learn about the conflict)
  */
-export const RESERVED_LEASE_KEYS: readonly string[] = Object.freeze([
+export const RESERVED_QUERY_ENV_KEYS: readonly string[] = Object.freeze([
   'CLAUDE_CODE_OAUTH_TOKEN',
   'ANTHROPIC_API_KEY',
   'ANTHROPIC_AUTH_TOKEN',
@@ -60,8 +58,7 @@ export const RESERVED_LEASE_KEYS: readonly string[] = Object.freeze([
  * Module-level state for operator-controlled additional env (config.json#claude.env).
  *
  * Set ONCE at boot from `index.ts` via {@link setQueryEnvAdditional}; read
- * concurrently by every {@link buildQueryEnv} call across all 7 SDK call
- * sites in the repo (claude-handler ×2, conversation/* ×3, slack/z/topics/*).
+ * concurrently by every {@link buildQueryEnv} call.
  *
  * Mutability scope:
  *   - Single mutation point at process startup → no read/write races in steady
@@ -102,10 +99,11 @@ export function getQueryEnvAdditional(): Record<string, string> {
  * soma-work's non-secret locations (its config directory, the CLI's, the data directory, the hook port, log knobs).
  *
  * Nothing else. The bot's environment also holds its `.env` — the Slack app's tokens and signing secret, the GitHub
- * App's private key, the subscription tokens, the dashboard's signing key — and an agent's shell, its hooks and its
+ * App's private key, the dashboard's signing key — and an agent's shell, its hooks and its
  * stdio MCP servers all inherit `options.env` whole: a copy of `process.env` handed every one of them to the model.
- * The servers soma-work starts get what they need in their own `env` (`mcp-config-builder.ts`). A variable an agent's
- * tools need and this list lacks belongs in `config.json#claude.env` (layer 2), where the operator names it.
+ * soma-work's own servers run in the bot, where the same rule holds for the children they start ({@link agentChildEnv});
+ * what a server itself needs is given to it (`mcp-config-builder.ts`). A variable an agent's tools need and this list
+ * lacks belongs in `config.json#claude.env` (layer 2), where the operator names it.
  */
 const INHERITED_ENV_NAMES: ReadonlySet<string> = new Set([
   // The OS session.
@@ -180,60 +178,6 @@ function carriesCredentials(proxy: string): boolean {
   }
 }
 
-/**
- * Bedrock and Vertex: the CLI's own credentials when one of them is selected (ccp mode only — llmux owns routing).
- * Passed on only with the selector, as the lease's OAuth token is: the CLI cannot run without them. Bedrock takes every
- * `AWS_*` variable — the AWS credential chain reads static keys, profiles and their files, web identity (IRSA) and the
- * container credential endpoint (ECS) from them. Vertex takes Google's credential locators by name, never the
- * `GOOGLE_*` family as a whole: that holds the bot's own OAuth client secret.
- */
-const PROVIDER_ENV: ReadonlyArray<{ selector: string; names: readonly string[]; prefixes: readonly string[] }> = [
-  {
-    selector: 'CLAUDE_CODE_USE_BEDROCK',
-    names: ['ANTHROPIC_BEDROCK_BASE_URL', 'CLAUDE_CODE_SKIP_BEDROCK_AUTH'],
-    prefixes: ['AWS_'],
-  },
-  {
-    selector: 'CLAUDE_CODE_USE_VERTEX',
-    names: [
-      'CLOUD_ML_REGION',
-      'GOOGLE_APPLICATION_CREDENTIALS',
-      'GOOGLE_CLOUD_PROJECT',
-      'GCLOUD_PROJECT',
-      'CLOUDSDK_CONFIG',
-      'CLAUDE_CODE_SKIP_VERTEX_AUTH',
-    ],
-    prefixes: ['ANTHROPIC_VERTEX_', 'VERTEX_REGION_'],
-  },
-];
-
-function selects(value: string | undefined): boolean {
-  return value !== undefined && value !== '' && value !== '0' && value.toLowerCase() !== 'false';
-}
-
-/**
- * The selected provider's variables from `source`; none when no provider is selected. The selector counts where the
- * CLI will see it — the host environment or the operator's `claude.env` (`overlay`) — and the operator's value wins.
- */
-export function providerEnv(source: NodeJS.ProcessEnv, overlay: Record<string, string> = {}): Record<string, string> {
-  const env: Record<string, string> = {};
-  for (const provider of PROVIDER_ENV) {
-    const selector = overlay[provider.selector] ?? source[provider.selector];
-    if (!selects(selector)) continue;
-    for (const [key, value] of Object.entries(source)) {
-      if (typeof value !== 'string') continue;
-      if (
-        key === provider.selector ||
-        provider.names.includes(key) ||
-        provider.prefixes.some((prefix) => key.startsWith(prefix))
-      ) {
-        env[key] = value;
-      }
-    }
-  }
-  return env;
-}
-
 /** The part of `source` (the bot's environment) an agent inherits: {@link INHERITED_ENV_NAMES}, `LC_*`, proxies. */
 export function inheritedAgentEnv(source: NodeJS.ProcessEnv): Record<string, string> {
   const env: Record<string, string> = {};
@@ -249,7 +193,16 @@ export function inheritedAgentEnv(source: NodeJS.ProcessEnv): Record<string, str
   return env;
 }
 
-/** Provider selectors recognized by the pinned SDK; llmux owns routing instead. */
+/**
+ * The environment of a child process an in-process MCP server starts (ssh, gh, `bash -n` …): what such a server used to
+ * inherit from the agent when it was a process of its own — the allow-listed part of the bot's environment and the
+ * operator's `claude.env` — without the model's credentials, which no server needs. Never `process.env` itself.
+ */
+export function agentChildEnv(): Record<string, string> {
+  return { ...inheritedAgentEnv(process.env), ..._additionalEnv };
+}
+
+/** Provider credentials and selectors recognized by the pinned SDK; llmux owns routing instead. */
 const LLMUX_COMPETING_ENV_KEYS = [
   'CLAUDE_CODE_OAUTH_TOKEN',
   'ANTHROPIC_AUTH_TOKEN',
@@ -280,16 +233,9 @@ function isolateLlmuxAuth(env: Record<string, string>): void {
 }
 
 /**
- * Build a per-call env map that carries the lease's fresh access token to the
- * Claude Agent SDK via `options.env`.
- *
- * Why this exists:
- *   Prior to this seam, `TokenManager.mirrorToEnv()` mutated
- *   `process.env.CLAUDE_CODE_OAUTH_TOKEN` as a shared global. Two concurrent
- *   `query()` calls holding leases on different CCT slots would race each
- *   other — whichever wrote last won, leaking one tenant's token into the
- *   other tenant's subprocess. `buildQueryEnv()` replaces that with a
- *   per-spawn env map, scoped to a single `query()` invocation.
+ * Build a per-call env map that points the Claude Agent SDK at llmux via
+ * `options.env`. A map per spawn, never `process.env`: concurrent `query()`
+ * calls made for different users carry different keys.
  *
  * Layering (last write wins):
  *   1. The allow-listed part of `process.env` ({@link inheritedAgentEnv}: PATH, HOME, the locale, config
@@ -297,41 +243,27 @@ function isolateLlmuxAuth(env: Record<string, string>): void {
  *   2. Operator-controlled additional env from `config.json#claude.env`,
  *      installed via {@link setQueryEnvAdditional}. Operator intent overrides
  *      the inherited shell environment.
- *   3. Auth backend (`config.auth.mode`):
- *        - `'ccp'` (default): `CLAUDE_CODE_OAUTH_TOKEN = lease.accessToken`.
- *          ALWAYS last — defense in depth even if the load-time denylist in
- *          `parseClaudeEnv` is bypassed, the lease's fresh token cannot be
- *          overridden by config.
- *        - `'llmux'`: set `ANTHROPIC_BASE_URL` + `ANTHROPIC_API_KEY` and remove
- *          competing credentials/provider selectors so llmux owns upstream auth.
- *          The lease token is unused in this mode. When the dispatch has a user
- *          identity, BOTH values come from `opts.llmuxTenant` — the
- *          triggering user's own llmux client key and the daemon that issued
- *          it, taken as an atomic pair so a mid-dispatch daemon flip can never
- *          combine one daemon's key with another's URL (the flip applies from
- *          the next dispatch, matching auth-runtime's "in-flight calls keep the
- *          env they were built with" contract). Without a tenant lease the live
- *          settings + shared key are used — what identity-less system
- *          dispatches run on (the legacy tenant).
+ *   3. llmux: `ANTHROPIC_BASE_URL` + `ANTHROPIC_API_KEY`, and competing
+ *      credentials/provider selectors removed, so llmux owns upstream auth.
+ *      When the dispatch has a user identity, BOTH values come from
+ *      `opts.llmuxTenant` — the triggering user's own llmux client key and the
+ *      daemon that issued it, taken as an atomic pair so a mid-dispatch daemon
+ *      flip can never combine one daemon's key with another's URL (the flip
+ *      applies from the next dispatch: in-flight calls keep the env they were
+ *      built with). Without a tenant lease the live settings + shared key are
+ *      used — what identity-less system dispatches run on (the legacy tenant).
  *
  * Contract:
  *   - NEVER mutates `process.env`.
  *   - Returns a new object each call; callers hold no aliases to a shared
  *     map, so parallel calls are trivially isolated.
- *   - In ccp mode, `CLAUDE_CODE_OAUTH_TOKEN` is set to `lease.accessToken`.
- *     For both current lease kinds (`setup_token`, `oauth_credentials`) this
- *     is the value the Agent SDK hands to the Claude CLI over OAuth.
- *   - In llmux mode, the `LLMUX_COMPETING_ENV_KEYS` credentials/provider
- *     selectors are removed after both layers, and `authorization` /
- *     `x-api-key` lines are filtered out of `ANTHROPIC_CUSTOM_HEADERS`.
+ *   - The `LLMUX_COMPETING_ENV_KEYS` credentials/provider selectors are removed
+ *     after both layers, and `authorization` / `x-api-key` lines are filtered
+ *     out of `ANTHROPIC_CUSTOM_HEADERS`.
  *   - No other `process.env` variable is copied: the operator-controlled
  *     additional env is the only way to hand an agent another one.
- *
- * Non-goals for this module (tracked in #575 PR-2 / v2.1):
- *   - `api_key` lease kind + `ANTHROPIC_API_KEY` env var.
- *   - `CLAUDE_CONFIG_DIR` credential-directory isolation.
  */
-export function buildQueryEnv(lease: SlotAuthLease, opts?: QueryEnvOptions): QueryEnvResult {
+export function buildQueryEnv(opts?: QueryEnvOptions): QueryEnvResult {
   // Layer 1 — the part of the bot's environment an agent may have (never its secrets): a fresh record, so the
   // caller's map and process.env stay apart.
   const env = inheritedAgentEnv(process.env);
@@ -351,10 +283,6 @@ export function buildQueryEnv(lease: SlotAuthLease, opts?: QueryEnvOptions): Que
     env.GITHUB_TOKEN = process.env.GITHUB_TOKEN;
   }
 
-  // Layer 1c — a host that selected Bedrock or Vertex hands the CLI that provider's own settings (ccp mode: llmux owns
-  // routing and removes the selectors below).
-  if (getAuthMode() !== 'llmux') Object.assign(env, providerEnv(process.env, _additionalEnv));
-
   // Layer 2 — operator-controlled additional env. Already validated +
   // denylist-filtered by `parseClaudeEnv` at load time; values are guaranteed
   // strings. Overlays the inherited process.env.
@@ -367,40 +295,20 @@ export function buildQueryEnv(lease: SlotAuthLease, opts?: QueryEnvOptions): Que
   // so external Claude Code installs work without a localhost service. soma-work
   // DOES run the Fastify hook service, so it opts spawned agents into the HTTP
   // proxy here. Only defaults when unset — an explicit process.env / operator
-  // value (layers 1–2) still wins, e.g. for local debugging. Set before the
-  // auth-backend branch so both llmux and ccp dispatches carry it.
+  // value (layers 1–2) still wins, e.g. for local debugging.
   if (env.HOOKS_PROXY_ENABLED === undefined) {
     env.HOOKS_PROXY_ENABLED = 'true';
   }
 
-  // Layer 3 — auth backend. Read from the RUNTIME state (auth-runtime.ts),
-  // not static config: `auth llmux|cct` flips the mode live and the flip must
-  // apply to the next dispatch without a restart. AUTH_MODE env remains the
-  // boot-time default only.
-  if (getAuthMode() === 'llmux') {
-    // llmux mode: the local proxy (https://github.com/2lab-ai/llmux) owns the
-    // real upstream account pool. Point the SDK at it with the caller's llmux
-    // key and remove competing credentials/provider selectors from the child
-    // environment. `lease.accessToken` is intentionally
-    // unused here; the synthetic llmux lease carries the placeholder key for
-    // symmetry only.
-    // Per-user tenant credential when the dispatch knows who triggered it (so
-    // llmux meters that user separately), else the live shared settings. URL
-    // and key ALWAYS come from the same source — mixing a tenant key with a
-    // different daemon's URL 401s instead of degrading to the shared key.
-    const llmux = getLlmuxSettings();
-    const tenant = opts?.llmuxTenant;
-    env.ANTHROPIC_BASE_URL = tenant ? tenant.baseUrl : llmux.baseUrl;
-    env.ANTHROPIC_API_KEY = tenant ? tenant.secret : llmux.apiKey;
-    isolateLlmuxAuth(env);
-    return { env };
-  }
-
-  // ccp mode (default) — lease token override. ALWAYS last. Defense in depth:
-  // even if a future code path forgets to deny `CLAUDE_CODE_OAUTH_TOKEN` at
-  // load time, the lease's fresh token wins here. process.env is never touched.
-  env.CLAUDE_CODE_OAUTH_TOKEN = lease.accessToken;
-
+  // Layer 3 — llmux. The settings are the live ones (auth-runtime.ts): an admin's
+  // change applies to the next dispatch without a restart. URL and key ALWAYS
+  // come from the same source — mixing a tenant key with a different daemon's
+  // URL 401s instead of degrading to the shared key.
+  const llmux = getLlmuxSettings();
+  const tenant = opts?.llmuxTenant;
+  env.ANTHROPIC_BASE_URL = tenant ? tenant.baseUrl : llmux.baseUrl;
+  env.ANTHROPIC_API_KEY = tenant ? tenant.secret : llmux.apiKey;
+  isolateLlmuxAuth(env);
   return { env };
 }
 
@@ -408,7 +316,7 @@ export function buildQueryEnv(lease: SlotAuthLease, opts?: QueryEnvOptions): Que
 
 /**
  * Where the main side's LLM proxy sends a node turn's calls, and with what credential: the turn's own upstream,
- * read from the env the main side built for it (the card owner's llmux tenant, or the lease) and fixed for the turn.
+ * read from the env the main side built for it (the card owner's llmux tenant) and fixed for the turn.
  * The node never holds any of it.
  */
 export interface LlmUpstream {
@@ -416,8 +324,6 @@ export interface LlmUpstream {
   readonly baseUrl: string;
   /** The credential headers the main side attaches, last. */
   readonly headers: Readonly<Record<string, string>>;
-  /** `anthropic-beta` values the credential needs (an OAuth token needs its beta). */
-  readonly betas?: readonly string[];
 }
 
 /** llmux's per-request effort header (llmux #349): how a Claude Code client names an effort `--effort` cannot carry. */
@@ -450,17 +356,16 @@ export function upstreamSecretValues(upstream: LlmUpstream): string[] {
     .map(([, value]) => value);
 }
 
-const ANTHROPIC_API_ORIGIN = 'https://api.anthropic.com';
-const OAUTH_BETA = 'oauth-2025-04-20';
-
 /**
- * The upstream a turn's env points at, as the CLI would use it: `ANTHROPIC_API_KEY` → `x-api-key` (llmux: the tenant
- * key), else `ANTHROPIC_AUTH_TOKEN` → bearer, else the lease's `CLAUDE_CODE_OAUTH_TOKEN` → bearer with the OAuth beta.
- * `ANTHROPIC_BASE_URL` or Anthropic's API. The operator's `ANTHROPIC_CUSTOM_HEADERS` ride along (never an auth header:
- * the credential above is the one). Throws when the env holds no credential.
+ * The upstream a turn's env points at, as the CLI would use it: llmux at `ANTHROPIC_BASE_URL` with the tenant key in
+ * `ANTHROPIC_API_KEY`. The operator's `ANTHROPIC_CUSTOM_HEADERS` ride along (never an auth header: the key is the one
+ * credential). Throws when the env names no llmux.
  */
 export function llmUpstreamOf(env: Readonly<Record<string, string | undefined>>): LlmUpstream {
-  const baseUrl = (env.ANTHROPIC_BASE_URL?.trim() || ANTHROPIC_API_ORIGIN).replace(/\/+$/, '');
+  const baseUrl = env.ANTHROPIC_BASE_URL?.trim().replace(/\/+$/, '');
+  if (!baseUrl || !env.ANTHROPIC_API_KEY) {
+    throw new Error('the turn env holds no llmux address and key: a node turn cannot be served');
+  }
   const headers: Record<string, string> = {};
   for (const line of (env.ANTHROPIC_CUSTOM_HEADERS ?? '').split(/\r?\n/)) {
     const at = line.indexOf(':');
@@ -470,18 +375,7 @@ export function llmUpstreamOf(env: Readonly<Record<string, string | undefined>>)
     if (!name || name === 'authorization' || name === 'x-api-key' || !/^[!#$%&'*+.^_`|~0-9a-z-]+$/.test(name)) continue;
     headers[name] = value;
   }
-  if (env.ANTHROPIC_API_KEY) return { baseUrl, headers: { 'x-api-key': env.ANTHROPIC_API_KEY, ...headers } };
-  if (env.ANTHROPIC_AUTH_TOKEN) {
-    return { baseUrl, headers: { authorization: `Bearer ${env.ANTHROPIC_AUTH_TOKEN}`, ...headers } };
-  }
-  if (env.CLAUDE_CODE_OAUTH_TOKEN) {
-    return {
-      baseUrl,
-      headers: { authorization: `Bearer ${env.CLAUDE_CODE_OAUTH_TOKEN}`, ...headers },
-      betas: [OAUTH_BETA],
-    };
-  }
-  throw new Error('the turn env holds no LLM credential: a node turn cannot be served');
+  return { baseUrl, headers: { 'x-api-key': env.ANTHROPIC_API_KEY, ...headers } };
 }
 
 /**

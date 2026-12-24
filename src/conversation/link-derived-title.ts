@@ -245,8 +245,8 @@ async function maybeWriteSessionTitle(
  * to `${issue} · ${pr}` (clamped) when the LLM call returns null or throws.
  *
  * Exported so unit tests can target the issue+PR branch directly.
- * `tenantUserId` = the session's user: in llmux mode the call is metered under
- * their own key (absent → the shared key). `mainModel` = the session's model:
+ * `tenantUserId` = the session's user: the call is metered under their own
+ * llmux key (absent → the shared key). `mainModel` = the session's model:
  * the tiers follow its provider (absent → the user's default model).
  */
 export async function summarizeIssueAndPrTitles(

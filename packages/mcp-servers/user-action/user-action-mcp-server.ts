@@ -1,5 +1,3 @@
-#!/usr/bin/env node
-
 /**
  * user-action MCP server — the one way the agent hands the human a task.
  *
@@ -10,12 +8,15 @@
  * host (stream-executor) shows it in its own Slack card and dashboard section.
  */
 
-import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import path from 'node:path';
-import type { ToolDefinition, ToolResult } from '@soma/process-shared/mcp/base-mcp-server.js';
+import type {
+  McpServerEnv,
+  ToolCallContext,
+  ToolDefinition,
+  ToolResult,
+} from '@soma/process-shared/mcp/base-mcp-server.js';
 import { BaseMcpServer } from '@soma/process-shared/mcp/base-mcp-server.js';
-import { StderrLogger } from '@soma/process-shared/stderr-logger.js';
+import { runChild } from '@soma/process-shared/mcp/run-child.js';
 import {
   inspectUserActionScript,
   USER_ACTION_LIMITS,
@@ -25,8 +26,6 @@ import {
   type UserActionSyntaxCheck,
   validateInstructUserArgs,
 } from '@soma/process-shared/user-action/user-action.js';
-
-const logger = new StderrLogger('UserActionMCP');
 
 export const INSTRUCT_USER_TOOL: ToolDefinition & {
   inputSchema: { type: 'object'; required: string[] } & Record<string, unknown>;
@@ -83,16 +82,21 @@ const SYNTAX_CHECKERS: Record<UserActionShell, string> = { bash: 'bash', zsh: 'z
  * Parse the script with `<shell> -n` (read from stdin): the shell reads every
  * command and runs none. A missing shell is reported as unchecked, not passed.
  */
-export function checkScriptSyntax(
+export async function checkScriptSyntax(
   script: string,
   shell: UserActionShell,
-  /** The checker per shell; a test points one at a missing binary. */
-  checkers: Record<UserActionShell, string> = SYNTAX_CHECKERS,
-): UserActionSyntaxCheck {
-  const bin = checkers[shell];
+  run: {
+    /** The shell's whole environment (the server's settings: never the bot's own environment). */
+    env: McpServerEnv;
+    signal?: AbortSignal;
+    /** The checker per shell; a test points one at a missing binary. */
+    checkers?: Record<UserActionShell, string>;
+  },
+): Promise<UserActionSyntaxCheck> {
+  const bin = (run.checkers ?? SYNTAX_CHECKERS)[shell];
   if (!bin) return { checked: false, ok: false, message: `${shell} 구문 검사기가 없다` };
   const tool = `${bin} -n`;
-  const r = spawnSync(bin, ['-n'], { input: script, encoding: 'utf8', timeout: 3000, cwd: '/' });
+  const r = await runChild(bin, ['-n'], { input: script, timeout: 3000, env: run.env, signal: run.signal });
   if (r.error) {
     return { checked: false, ok: false, tool, message: `${bin}을 실행하지 못했다` };
   }
@@ -111,7 +115,7 @@ export function checkScriptSyntax(
 }
 
 export interface InstructUserDeps {
-  checkSyntax: (script: string, shell: UserActionShell) => UserActionSyntaxCheck;
+  checkSyntax: (script: string, shell: UserActionShell) => UserActionSyntaxCheck | Promise<UserActionSyntaxCheck>;
   now: () => number;
   newId: () => string;
 }
@@ -120,17 +124,11 @@ export type InstructUserResponse =
   | { type: 'user_action'; ok: true; action: UserActionRecord; note: string }
   | { type: 'user_action'; ok: false; error: { code: string; message: string } };
 
-const defaultDeps: InstructUserDeps = {
-  checkSyntax: checkScriptSyntax,
-  now: () => Date.now(),
-  newId: () => `ua_${Date.now().toString(36)}_${randomBytes(4).toString('hex')}`,
-};
-
-export function buildInstructUserResponse(args: unknown, deps: InstructUserDeps = defaultDeps): InstructUserResponse {
+export async function buildInstructUserResponse(args: unknown, deps: InstructUserDeps): Promise<InstructUserResponse> {
   const v = validateInstructUserArgs(args);
   if (!v.ok) return { type: 'user_action', ok: false, error: v.error };
   const { request } = v;
-  const syntax = deps.checkSyntax(request.script, request.shell);
+  const syntax = await deps.checkSyntax(request.script, request.shell);
   if (syntax.checked && !syntax.ok) {
     return {
       type: 'user_action',
@@ -152,29 +150,22 @@ export function buildInstructUserResponse(args: unknown, deps: InstructUserDeps 
   };
 }
 
-class UserActionMcpServer extends BaseMcpServer {
-  constructor() {
-    super('user-action');
+export class UserActionMcpServer extends BaseMcpServer {
+  constructor(env: McpServerEnv) {
+    super('user-action', env);
   }
 
   defineTools(): ToolDefinition[] {
     return [INSTRUCT_USER_TOOL];
   }
 
-  async handleTool(name: string, args: Record<string, unknown>): Promise<ToolResult> {
+  async handleTool(name: string, args: Record<string, unknown>, { signal }: ToolCallContext): Promise<ToolResult> {
     if (name !== INSTRUCT_USER_TOOL.name) throw new Error(`Unknown tool: ${name}`);
-    const payload = buildInstructUserResponse(args);
+    const payload = await buildInstructUserResponse(args, {
+      checkSyntax: (script, shell) => checkScriptSyntax(script, shell, { env: this.env, signal }),
+      now: () => Date.now(),
+      newId: () => `ua_${Date.now().toString(36)}_${randomBytes(4).toString('hex')}`,
+    });
     return { content: [{ type: 'text', text: JSON.stringify(payload) }], isError: !payload.ok };
   }
-}
-
-const invokedDirectly =
-  require.main === module ||
-  ['user-action-mcp-server.ts', 'user-action-mcp-server.js'].includes(path.basename(process.argv[1] ?? ''));
-
-if (invokedDirectly) {
-  new UserActionMcpServer().run().catch((error) => {
-    logger.error('user-action MCP server error', error);
-    process.stderr.write('', () => process.exit(1));
-  });
 }

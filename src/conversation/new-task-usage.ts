@@ -1,23 +1,17 @@
 /**
- * Dashboard "New task" — inputs for the quota battery and the channel list
- * (SSOT 2026-10-23 T3/T5), normalised from the two account pools soma-work can
- * run on, plus two small TTL caches so opening the composer does not hammer
- * llmux or Slack.
+ * Dashboard "New task" — inputs for the quota battery (SSOT 2026-10-23 T3/T5),
+ * plus a small TTL cache so opening the composer does not hammer llmux or Slack.
  *
- *   - llmux mode: `/llmux/status` accounts (utilization 0..1, model-scoped
- *     weekly windows). Read through the same helpers the `auth` card uses
- *     (`src/slack/auth/capacity.ts`), so the dashboard and Slack agree.
- *   - CCT mode: TokenManager slots (utilization 0..100, 7d / 7d-sonnet).
- *
- * There is no 5-hour window (2026-11): a `five_hour` an older llmux still sends,
- * or a `fiveHour` left in a stored CCT snapshot, is not read.
+ * The battery reads the `/llmux/status` accounts (utilization 0..1, model-scoped
+ * weekly windows) through the same helpers the `auth` card uses
+ * (`src/slack/auth/capacity.ts`), so the dashboard and Slack agree. There is no
+ * 5-hour window (2026-11): a `five_hour` an older llmux still sends is not read.
  *
  * Only routable accounts count: blocked, auth-failed and API-key accounts are
  * left out of the battery.
  */
 
 import type { LlmuxAccount } from '../auth/llmux-client';
-import type { SlotState } from '../cct-store/types';
 import { accountGroup, collectScopedWindows, remaining, resetAt } from '../slack/auth/capacity';
 import type { UsageAccountView, UsageWindowView } from './new-task';
 
@@ -43,30 +37,6 @@ export function llmuxAccountsToUsage(accounts: LlmuxAccount[], nowMs: number): U
       unavailable:
         a.status === 'cooldown' || (Number.isFinite(a.cooldown_until) && (a.cooldown_until ?? 0) > nowMs / 1000),
     }));
-}
-
-function cctWindow(label: string, window: { utilization: number; resetsAt: string } | undefined): UsageWindowView {
-  const view: UsageWindowView = { label };
-  if (window && Number.isFinite(window.utilization)) {
-    view.remaining = Math.max(0, Math.min(1, 1 - window.utilization / 100));
-    const at = Date.parse(window.resetsAt);
-    if (Number.isFinite(at)) view.resetsAt = Math.floor(at / 1000);
-  }
-  return view;
-}
-
-/** CCT slots (TokenManager snapshot state) → battery inputs. All CCT slots serve Claude models. */
-export function cctSlotsToUsage(slots: SlotState[], nowMs: number): UsageAccountView[] {
-  return slots
-    .filter((s) => !s.tombstoned && s.authState === 'healthy')
-    .map((s) => {
-      const cooldown = s.cooldownUntil ? Date.parse(s.cooldownUntil) : Number.NaN;
-      return {
-        group: 'claude',
-        windows: [cctWindow('7d', s.usage?.sevenDay), cctWindow('7d-sonnet', s.usage?.sevenDaySonnet)],
-        unavailable: Number.isFinite(cooldown) && cooldown > nowMs,
-      };
-    });
 }
 
 /**

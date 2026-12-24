@@ -1,5 +1,3 @@
-#!/usr/bin/env node
-
 /**
  * work-queue MCP server (.prd/36 v2 §4.1, .prd/37 §3) — the one way a model lines up for a lane. A deploy batch names
  * its deploy at enter and reports its progress (`queue_progress`), from which the host keeps the lane's channel
@@ -12,14 +10,14 @@
  * transaction on the shared ledger (`DATA_DIR/work-queues.sqlite3`, `@soma/process-shared/work-queue`) and is
  * answered on the spot — a conflict comes back in the same call, so the model never waits to learn it.
  *
- * The thread (holder) comes from `SOMA_WORK_QUEUE_CONTEXT`, which the host writes when it starts this process — the
- * model cannot name another thread.
+ * The thread (holder) comes from `SOMA_WORK_QUEUE_CONTEXT`, which the host sets when it makes this server — the model
+ * cannot name another thread.
  */
 
 import path from 'node:path';
-import type { ToolDefinition, ToolResult } from '@soma/process-shared/mcp/base-mcp-server.js';
+import type { McpServerEnv, ToolDefinition, ToolResult } from '@soma/process-shared/mcp/base-mcp-server.js';
 import { BaseMcpServer } from '@soma/process-shared/mcp/base-mcp-server.js';
-import { StderrLogger } from '@soma/process-shared/stderr-logger.js';
+import { McpServerLogger } from '@soma/process-shared/mcp/server-logger.js';
 import { normalizeQueueName, readPinnedQueuesFromConfigFile } from '@soma/process-shared/work-queue/config.js';
 import {
   LANE_THREADS_FILE,
@@ -40,7 +38,7 @@ import {
 import { RUN_ISSUE_STATUSES, RUN_ISSUES_MAX, RUN_NOTIFY_MAX } from '@soma/process-shared/work-queue/run.js';
 import { WORK_QUEUE_FILE, WorkQueueStore, workQueueStoreAvailable } from '@soma/process-shared/work-queue/store.js';
 
-const logger = new StderrLogger('WorkQueueMCP');
+const logger = new McpServerLogger('WorkQueueMCP');
 
 const NOT_A_PERSON =
   'Never poll the queue, sleep, arm a cron or ask the user about the wait — waiting in line is not a question.';
@@ -394,16 +392,18 @@ function parseContext(raw: string | undefined): WorkQueueHolder | undefined {
   }
 }
 
-class WorkQueueMcpServer extends BaseMcpServer {
+export class WorkQueueMcpServer extends BaseMcpServer {
   private readonly tools: ReturnType<typeof createWorkQueueTools>;
+  private readonly store: WorkQueueStore;
 
-  constructor() {
-    super('work-queue');
-    const dataDir = process.env.SOMA_DATA_DIR || path.join(process.cwd(), 'data');
+  constructor(env: McpServerEnv) {
+    super('work-queue', env);
+    const dataDir = this.env.SOMA_DATA_DIR || path.join(process.cwd(), 'data');
+    this.store = new WorkQueueStore(path.join(dataDir, WORK_QUEUE_FILE));
     this.tools = createWorkQueueTools({
-      store: new WorkQueueStore(path.join(dataDir, WORK_QUEUE_FILE)),
-      pinned: readPinnedQueuesFromConfigFile(process.env.SOMA_CONFIG_FILE, (message) => logger.warn(message)),
-      context: parseContext(process.env.SOMA_WORK_QUEUE_CONTEXT),
+      store: this.store,
+      pinned: readPinnedQueuesFromConfigFile(this.env.SOMA_CONFIG_FILE, (message) => logger.warn(message)),
+      context: parseContext(this.env.SOMA_WORK_QUEUE_CONTEXT),
       now: () => Date.now(),
       available: workQueueStoreAvailable,
       threadOf: (entry, run) => readLaneThreadRef(path.join(dataDir, LANE_THREADS_FILE), entry, run),
@@ -418,15 +418,9 @@ class WorkQueueMcpServer extends BaseMcpServer {
     const answer = this.tools.call(name, args ?? {});
     return { content: [{ type: 'text', text: JSON.stringify(answer) }], isError: !answer.ok };
   }
-}
 
-const invokedDirectly =
-  require.main === module ||
-  ['work-queue-mcp-server.ts', 'work-queue-mcp-server.js'].includes(path.basename(process.argv[1] ?? ''));
-
-if (invokedDirectly) {
-  new WorkQueueMcpServer().run().catch((error) => {
-    logger.error('work-queue MCP server error', error);
-    process.stderr.write('', () => process.exit(1));
-  });
+  /** The ledger's database handle, opened by the first call that needed it: the bot must not gather one per turn. */
+  protected override onClosed(): void {
+    this.store.close();
+  }
 }

@@ -20,9 +20,7 @@
     "./commands/command-router": "./dist/commands/command-router.js",
     "./completion-message-tracker": "./dist/completion-message-tracker.js",
     "./create-fork-executor": "./dist/create-fork-executor.js",
-    "./cct/action-value": "./dist/cct/action-value.js",
-    "./cct/render-in-place": "./dist/cct/render-in-place.js",
-    "./cct/views": "./dist/cct/views.js",
+    "./render-in-place": "./dist/render-in-place.js",
     "./directives": "./dist/directives/index.js",
     "./directives/channel-message-directive": "./dist/directives/channel-message-directive.js",
     "./directives/release-notes-directive": "./dist/directives/release-notes-directive.js",
@@ -145,14 +143,8 @@
       "commands/command-router": [
         "dist/commands/command-router.d.ts"
       ],
-      "cct/action-value": [
-        "dist/cct/action-value.d.ts"
-      ],
-      "cct/render-in-place": [
-        "dist/cct/render-in-place.d.ts"
-      ],
-      "cct/views": [
-        "dist/cct/views.d.ts"
+      "render-in-place": [
+        "dist/render-in-place.d.ts"
       ],
       "context-window-manager": [
         "dist/context-window-manager.d.ts"

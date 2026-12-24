@@ -11,8 +11,7 @@
  *     re-render the ADMIN card after success AND failure (the actor was
  *     admin-gated, so the post-mutation surface stays in admin mode).
  *
- * The topic renderer is mocked (same pattern as `cct/__tests__/actions.test.ts`
- * mocking `renderCctCard`) — these tests pin the routing/authorization
+ * The topic renderer is mocked — these tests pin the routing/authorization
  * contract, not the card markup (builder tests own that).
  */
 
@@ -23,14 +22,10 @@ vi.mock('../../z/topics/auth-topic', () => ({
     text: '🔐 Auth',
     blocks: [{ type: 'section', text: { type: 'mrkdwn', text: 'auth card body' } }],
   })),
-  applyAuthMode: vi.fn(async () => ({ ok: true, summary: '🔐 Auth mode → *llmux*' })),
 }));
 
 vi.mock('../../../auth/auth-runtime', () => ({
-  getAuthRuntimeSnapshot: vi.fn(() => ({
-    mode: 'llmux',
-    llmux: { baseUrl: 'http://localhost:3456', apiKey: 'proxy-key-xyz1' },
-  })),
+  getLlmuxSettings: vi.fn(() => ({ baseUrl: 'http://localhost:3456', apiKey: 'proxy-key-xyz1' })),
   setLlmuxSettings: vi.fn(),
 }));
 
@@ -48,8 +43,9 @@ vi.mock('../../../auth/llmux-client', () => {
 import { resetAdminUsersCache } from '../../../admin-utils';
 import { setLlmuxSettings } from '../../../auth/auth-runtime';
 import { addLlmuxAccount, isLlmuxUp, removeLlmuxAccount, switchLlmuxAccount } from '../../../auth/llmux-client';
-import { applyAuthMode, renderAuthCard } from '../../z/topics/auth-topic';
+import { renderAuthCard } from '../../z/topics/auth-topic';
 import { registerAuthActions } from '../actions';
+import { ACCOUNTS_IN_LLMUX_LINE } from '../builder';
 import { AUTH_ACTION_IDS, AUTH_BLOCK_IDS, AUTH_VIEW_IDS } from '../views';
 
 type Handler = (ctx: Record<string, unknown>) => Promise<void>;
@@ -179,6 +175,20 @@ describe('settings and remove submissions — T3 authority and feedback boundari
     expect(rendered).not.toContain('synthetic-new-key');
   });
 
+  it('a save that failed is shown as one, with the reason and never the key', async () => {
+    vi.mocked(isLlmuxUp).mockResolvedValueOnce(true);
+    vi.mocked(setLlmuxSettings).mockImplementationOnce(() => {
+      throw new Error("auth-runtime.json could not be written on the bot's host (ENOSPC)");
+    });
+    const { client } = await submit(AUTH_VIEW_IDS.settings, body('U_ADMIN'));
+    expect(client.chat.update).toHaveBeenCalledWith(expect.objectContaining(surface));
+    const rendered = JSON.stringify(client.chat.update.mock.calls);
+    expect(rendered).toContain('settings not saved');
+    expect(rendered).toContain('ENOSPC');
+    expect(rendered).not.toContain('settings saved');
+    expect(rendered).not.toContain('synthetic-new-key');
+  });
+
   it('remove without an account name acks but performs no deletion', async () => {
     const { ack, client } = await submit(AUTH_VIEW_IDS.remove, body('U_ADMIN'));
     expect(ack).toHaveBeenCalledOnce();
@@ -205,7 +215,6 @@ beforeEach(() => {
   process.env.ADMIN_USERS = 'U_ADMIN';
   resetAdminUsersCache();
   vi.mocked(renderAuthCard).mockClear();
-  vi.mocked(applyAuthMode).mockClear();
   vi.mocked(switchLlmuxAccount).mockClear();
   vi.mocked(addLlmuxAccount).mockClear();
   vi.mocked(isLlmuxUp).mockClear();
@@ -217,6 +226,24 @@ afterEach(() => {
   if (PREV_ADMIN_USERS === undefined) delete process.env.ADMIN_USERS;
   else process.env.ADMIN_USERS = PREV_ADMIN_USERS;
   resetAdminUsersCache();
+});
+
+describe('a card an older build left in Slack', () => {
+  it.each([
+    'cct_open_add',
+    'cct_next',
+    'auth_mode_switch_ccp',
+  ])('%s is answered in one line, to whoever clicked', async (id) => {
+    const { app, click } = makeApp();
+    registerAuthActions(app);
+    const ctx = makeCtx('U_PLAIN', 'x');
+    await click(id, ctx);
+    expect(ctx.ack).toHaveBeenCalledTimes(1);
+    expect(ctx.respond).toHaveBeenCalledWith(
+      expect.objectContaining({ text: ACCOUNTS_IN_LLMUX_LINE, response_type: 'ephemeral', replace_original: false }),
+    );
+    expect(renderAuthCard).not.toHaveBeenCalled();
+  });
 });
 
 describe('auth_view_mode (viewer toggle) — authorization recheck', () => {
@@ -404,25 +431,6 @@ describe('auth_refresh — retains encoded mode, rechecks actor', () => {
 });
 
 describe('existing mutating actions stay admin-gated and re-render ADMIN mode', () => {
-  it('mode switch by non-admin → applyAuthMode NOT called', async () => {
-    const { app, click } = makeApp();
-    registerAuthActions(app);
-    const ctx = makeCtx('U_PLAIN', 'llmux');
-    await click(`${AUTH_ACTION_IDS.mode}_llmux`, ctx);
-    expect(applyAuthMode).not.toHaveBeenCalled();
-    expect(ctx.ack).toHaveBeenCalled();
-  });
-
-  it('mode switch by admin → applyAuthMode called, admin card re-rendered (success)', async () => {
-    const { app, click } = makeApp();
-    registerAuthActions(app);
-    const ctx = makeCtx('U_ADMIN', 'llmux');
-    await click(`${AUTH_ACTION_IDS.mode}_llmux`, ctx);
-    expect(applyAuthMode).toHaveBeenCalledWith({ userId: 'U_ADMIN', mode: 'llmux' });
-    expect(renderAuthCard).toHaveBeenCalledWith(expect.objectContaining({ userId: 'U_ADMIN', viewerMode: 'admin' }));
-    expect(ctx.client.chat.update).toHaveBeenCalledTimes(1);
-  });
-
   it('llmux account switch failure → banner + admin card re-rendered (failure path)', async () => {
     const { app, click } = makeApp();
     registerAuthActions(app);

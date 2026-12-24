@@ -275,7 +275,7 @@ In short: every hour soma-work measures how fast each provider (Claude, Codex, �
 - **The forecast.** Usable-now remaining divided by the pace, plus every weekly reset or block lift planned before then (credited as the capacity view computes it, so the forecast errs early, not late). An already empty provider alerts without a pace.
 - **The alert.** One channel message with the conclusion and the mentions; in its thread the state, the numbers with a bar, what to do, one row per provider, the top 3 sessions with their dashboard links, and last the record (every account's change and the method). While the forecast stays under the threshold, each hourly check posts fresh numbers in the same thread without calling anyone again; when it clears, the thread says so.
 - **Settings › 토큰 알림 (admins).** The current state and an hourly bar per provider; the channel (default: the release-notes channel, `DEFAULT_UPDATE_CHANNEL`), whom to mention (`@name`, user ids, user-group ids, `@here`; default: every admin in `ADMIN_USERS`), the threshold (0.5–24 h, default 3) and an off switch. Changing them or **지금 확인** (check now) needs admin mode. The bot must be in the channel.
-- **Where it lives.** `src/token-burn/` (llmux mode only); state in `DATA_DIR/token-burn-state.json`, the setting in `DATA_DIR/token-alert-settings.json` (both atomic, `.bak`).
+- **Where it lives.** `src/token-burn/`; state in `DATA_DIR/token-burn-state.json`, the setting in `DATA_DIR/token-alert-settings.json` (both atomic, `.bak`).
 
 ### 🤖 Multi-Agent Architecture
 
@@ -288,11 +288,11 @@ Run multiple independent AI agents within a single process. Each sub-agent is a 
 ```
 
 - **Direct mention** *(pending)*: sub-agent apps connect via Socket Mode and receive @mentions/DMs, but handling is not yet wired (see TODO in `src/agent-instance.ts`)
-- **Delegation** *(partial)*: main bot reaches agents via the `agent_chat` MCP tool; Claude SDK query integration is still a placeholder
+- **Delegation** *(not built)*: the main bot has no tool to hand work to a sub-agent
 - **Zero-config scaling**: Add agents by editing `config.json` — no code changes needed
 - **Error isolation**: One agent crashing doesn't affect others
 
-> **Note**: multi-agent integration is partial. The agent MCP server ([`packages/mcp-servers/agent/`](../../../packages/mcp-servers/agent/)) exposes `agent_chat`/`agent_reply` and routes to configured agents, but the actual Claude SDK query integration is still a placeholder (see TODO in `agent-mcp-server.ts`). Direct @mention/DM handling on sub-agent apps is likewise pending full `SlackHandler` integration (see TODO in `src/agent-instance.ts`).
+> **Note**: multi-agent integration is partial. Direct @mention/DM handling on sub-agent apps is pending full `SlackHandler` integration (see TODO in `src/agent-instance.ts`).
 
 Status and architecture note: [Sub-Agents](../../../docs/misc/guides/how-to-new-agent.md). It is **not** setup instructions — there is no supported path for provisioning an additional sub-agent today, and `somawork setup` creates the profile's primary Slack app only.
 

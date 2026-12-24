@@ -2,19 +2,19 @@
  * McpToolGrantStore — File-based storage for MCP tool permission grants.
  *
  * Stores time-limited grants that allow users to access permission-gated MCP tools.
- * Uses atomic file writes (unique tmp + rename) and a cross-process lock around
- * every read-modify-write: the main process and the MCP child both write it.
+ * Uses atomic file writes (unique tmp + rename) and a lock file around every
+ * read-modify-write: the bot's own store and each turn's mcp-tool-permission
+ * server both write it (and so may another process on the same data directory).
  *
  * Grant hierarchy: write implies read.
  */
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { DATA_DIR as ENV_DATA_DIR } from './env-paths';
-import { Logger } from './logger';
+import { McpServerLogger } from './mcp/server-logger';
 import type { PermissionLevel } from './mcp-tool-permission-config';
 
-const logger = new Logger('McpToolGrantStore');
+const logger = new McpServerLogger('McpToolGrantStore');
 
 /** How long a writer waits for the grants file lock, and when a held lock counts as abandoned. */
 const GRANT_LOCK_WAIT_MS = 5_000;
@@ -71,20 +71,19 @@ export class McpToolGrantStore {
   private lastMtimeMs: number = 0;
 
   constructor(
-    dataDir?: string,
+    dataDir: string,
     private readonly lockWaitMs: number = GRANT_LOCK_WAIT_MS,
   ) {
-    const dir = dataDir || ENV_DATA_DIR;
-    if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true });
+    if (!fs.existsSync(dataDir)) {
+      fs.mkdirSync(dataDir, { recursive: true });
     }
-    this.grantsFile = path.join(dir, 'mcp-tool-grants.json');
+    this.grantsFile = path.join(dataDir, 'mcp-tool-grants.json');
     this.loadGrants();
   }
 
   /**
    * Reload grants from disk if file has been modified since last load.
-   * Solves cross-process stale cache: MCP child writes, main process reads.
+   * Solves a stale cache: one store writes (a turn's MCP server), another reads (the bot's).
    * (Fix Issue 2)
    */
   reload(): void {
@@ -121,7 +120,7 @@ export class McpToolGrantStore {
 
   /**
    * Run one read-modify-write of the grants file under a cross-process lock.
-   * Two processes write this file (the main process grants; the MCP child
+   * More than one store writes this file (the bot's grants; a turn's MCP server
    * revokes), so the read, the change and the write are one transaction: no
    * writer can save over another's change. A lock left by a crashed holder is
    * broken after {@link GRANT_LOCK_STALE_MS}.
@@ -292,7 +291,7 @@ export class McpToolGrantStore {
 
   /**
    * Every live grant on `serverName`, by user (secret-access WU3: the 서버 도구 tab lists them). Reloads first, so a
-   * grant the MCP child revoked is not shown.
+   * grant a turn's MCP server revoked is not shown.
    */
   listServerGrants(serverName: string): Array<{ userId: string; level: PermissionLevel; entry: GrantEntry }> {
     this.reload();
@@ -326,6 +325,3 @@ export class McpToolGrantStore {
     if (revoked) logger.info('Grant revoked', { userId, serverName, level });
   }
 }
-
-// Singleton instance
-export const mcpToolGrantStore = new McpToolGrantStore();

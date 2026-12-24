@@ -19,26 +19,15 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { queryMock, releaseMock } = vi.hoisted(() => ({
+const { queryMock } = vi.hoisted(() => ({
   queryMock: vi.fn(),
-  releaseMock: vi.fn(async () => {}),
 }));
 
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
   query: queryMock,
 }));
 
-vi.mock('../credentials-manager', () => ({
-  ensureActiveSlotAuth: vi.fn(async () => ({
-    heartbeat: async () => {},
-    release: releaseMock,
-  })),
-  getCredentialStatus: () => ({}),
-  NoHealthySlotError: class NoHealthySlotError extends Error {},
-}));
-
-vi.mock('../credential-alert', () => ({ sendCredentialAlert: vi.fn(async () => {}) }));
-vi.mock('../token-manager', () => ({ getTokenManager: () => ({}) }));
+vi.mock('../auth/llmux-reachable', () => ({ assertLlmuxAnswers: vi.fn(async () => {}) }));
 vi.mock('../auth/llmux-tenant-keys', () => ({ ensureTenantKey: vi.fn(async () => null) }));
 vi.mock('../auth/query-env-builder', () => ({ buildQueryEnv: () => ({ env: {} }) }));
 vi.mock('../agent-runtime/claude-code/build-stream-options', () => ({
@@ -234,7 +223,6 @@ async function runSteeredTurn(uuids: string[]): Promise<unknown[]> {
 describe('ClaudeHandler streaming-input turn (user-steering WU1)', () => {
   beforeEach(() => {
     queryMock.mockReset();
-    releaseMock.mockClear();
     installFakeQuery();
   });
 
@@ -321,7 +309,6 @@ describe('ClaudeHandler streaming-input turn (user-steering WU1)', () => {
     expect(typeof handler.steerPushedAt('u-1')).toBe('number');
     expect(handler.steerPushedAt('u-2')).toBeUndefined();
     expect(await handler.interruptTurn(SESSION_KEY)).toBeUndefined();
-    expect(releaseMock).toHaveBeenCalled();
   });
 
   it('interruptTurn calls Query.interrupt() and returns the receipt without aborting', async () => {
@@ -668,7 +655,6 @@ const resultFor = (uuid: unknown, extra: Record<string, unknown> = {}) => ({
 describe('ClaudeHandler acts on a frame when it arrives, not when the consumer reads it', () => {
   beforeEach(() => {
     queryMock.mockReset();
-    releaseMock.mockClear();
   });
 
   it('reports a steered message as read the moment the CLI hands it to the model', async () => {
@@ -973,7 +959,6 @@ describe('ClaudeHandler acts on a frame when it arrives, not when the consumer r
 describe('ClaudeHandler steer settlement (spec §6 item 6)', () => {
   beforeEach(() => {
     queryMock.mockReset();
-    releaseMock.mockClear();
   });
 
   it('interrupts on queued_turn_count > 0 and settles survivors as discarded', async () => {

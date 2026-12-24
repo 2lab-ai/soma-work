@@ -6,7 +6,7 @@
 ## 절대 규칙
 
 1. **`process.env.*` 를 도메인 코드에서 직접 읽지 않는다.** 모든 env 접근은 단일 설정 모듈을 거친다. 새 env 변수는 거기에 타입드 getter로 1회만 선언한다.
-2. **경로 해석은 `@soma/common/env-paths` 한 곳만.** `DATA_DIR`/`CONFIG_FILE`/`ENV_FILE` 등은 여기서만 계산한다. 두 번째 구현 금지(현재 `@soma/process-shared/src/env-paths.ts`가 **분기된 사본** — 제거 대상).
+2. **경로 해석은 `@soma/common/env-paths` 한 곳만.** `DATA_DIR`/`CONFIG_FILE`/`ENV_FILE` 등은 여기서만 계산한다. 두 번째 구현 금지.
 3. **JSON 상태 저장은 원자적이어야 한다.** 라이브 파일에 `writeFileSync` 직접 금지. 공용 `atomicWriteJson`(temp write → `renameSync`)만 사용한다.
 4. **로드 실패를 조용히 빈값으로 떨어뜨리지 않는다.** `JSON.parse` catch는 최소 WARN 로그 + `.bak` 폴백. "조용히 0 반환"은 데이터 전손이다.
 5. **env 변수 이름은 `SOMA_` 프리픽스로 통일.** 신규 변수에 비프리픽스명 금지(`BASE_DIRECTORY` vs `SOMA_BASE_DIRECTORY` 류 충돌 재발 방지).
@@ -39,7 +39,6 @@ SOMA_* 변수          ─┘   (경로·dotenv·branch)      (타입·검증·�
 
 ## 현재 위반 (마이그레이션 대상)
 
-- `@soma/process-shared/src/env-paths.ts` — common과 **다른** DATA_DIR 로직. common 재export로 교체.
 - `process.env.*` 직접 읽기가 도메인 전반에 산재 — 설정 모듈로 흡수 (현재 수치는 아래 §검증).
 - `writeFileSync`가 여러 곳 비원자적 (`session-registry.ts:1901`, `user-skill-grants-store.ts:66`, `user-settings-store.ts:393` 등) — `atomicWriteJson` 도입 후 일괄 교체.
 

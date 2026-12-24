@@ -14,6 +14,8 @@
 // key block's markers around it); anything else there is redacted whole. Brackets and quotes outrank indentation:
 // indentation decides only YAML-style content.
 
+import { setImmediate } from 'node:timers/promises';
+
 export const REDACTED = '<redacted>';
 
 /**
@@ -632,10 +634,40 @@ export function redactLogSecrets(text: string): string {
   return text
     .split('\n')
     .map((raw) => {
-      const cr = raw.endsWith('\r') ? '\r' : '';
-      const line = redactLine(cr ? raw.slice(0, -1) : raw, state);
+      const line = redactRawLine(raw, state);
       state = line.next;
-      return line.text + cr;
+      return line.text;
     })
     .join('\n');
+}
+
+/** One line as it was split off: a `\r` before the break is kept. */
+function redactRawLine(raw: string, state: LineState): Redacted {
+  const cr = raw.endsWith('\r') ? '\r' : '';
+  const line = redactLine(cr ? raw.slice(0, -1) : raw, state);
+  return { text: line.text + cr, next: line.next };
+}
+
+/** How long the output's lines are worked on before everything else in the bot gets its turn. */
+const SLICE_MS = 10;
+
+/**
+ * {@link redactLogSecrets}, in slices. An output of 1 MB can take a second (output written to be slow, or a busy host),
+ * and this runs in the bot: between two slices the event loop serves Slack, the dashboard and the other sessions. A line
+ * is not split — a secret may stand anywhere in it — and one of 1 MB, the most a log tool returns, takes about 50 ms.
+ */
+export async function redactLogOutput(text: string): Promise<string> {
+  const out: string[] = [];
+  let state: LineState = NONE;
+  let sliceEnd = performance.now() + SLICE_MS;
+  for (const raw of text.split('\n')) {
+    const line = redactRawLine(raw, state);
+    state = line.next;
+    out.push(line.text);
+    if (performance.now() > sliceEnd) {
+      await setImmediate();
+      sliceEnd = performance.now() + SLICE_MS;
+    }
+  }
+  return out.join('\n');
 }

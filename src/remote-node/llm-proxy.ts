@@ -134,11 +134,6 @@ export function createApiEndpoint(
     for (const [name, value] of Object.entries(exchange.headers)) {
       if (passRequestHeader(name.toLowerCase())) headers[name.toLowerCase()] = value;
     }
-    const betas = [
-      ...(headers['anthropic-beta'] ?? '').split(',').map((b) => b.trim()),
-      ...(turn.upstream.betas ?? []),
-    ].filter(Boolean);
-    if (betas.length > 0) headers['anthropic-beta'] = [...new Set(betas)].join(',');
     // The main side's credential last: nothing the node sent can replace it.
     for (const [name, value] of Object.entries(turn.upstream.headers)) headers[name.toLowerCase()] = value;
     const controller = new AbortController();

@@ -14,19 +14,13 @@ const { tenantMock, buildQueryEnvMock, buildStreamOptionsMock, queryMock } = vi.
     secret: `lmk-${user}`,
     baseUrl: 'http://127.0.0.1:3456',
   })),
-  buildQueryEnvMock: vi.fn((_lease: unknown, _opts?: unknown) => ({ env: { ANTHROPIC_API_KEY: 'x' } })),
+  buildQueryEnvMock: vi.fn((_opts?: unknown) => ({ env: { ANTHROPIC_API_KEY: 'x' } })),
   buildStreamOptionsMock: vi.fn(async () => ({ options: { model: 'claude-test' }, getStderrBuffer: () => '' })),
   queryMock: vi.fn(),
 }));
 
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({ query: queryMock }));
-vi.mock('../credentials-manager', () => ({
-  ensureActiveSlotAuth: vi.fn(async () => ({ keyId: 'slot-1', heartbeat: async () => {}, release: async () => {} })),
-  getCredentialStatus: () => ({}),
-  NoHealthySlotError: class NoHealthySlotError extends Error {},
-}));
-vi.mock('../credential-alert', () => ({ sendCredentialAlert: vi.fn(async () => {}) }));
-vi.mock('../token-manager', () => ({ getTokenManager: () => ({}) }));
+vi.mock('../auth/llmux-reachable', () => ({ assertLlmuxAnswers: vi.fn(async () => {}) }));
 vi.mock('../auth/llmux-tenant-keys', () => ({ ensureTenantKey: tenantMock }));
 vi.mock('../auth/query-env-builder', () => ({ buildQueryEnv: buildQueryEnvMock }));
 vi.mock('../agent-runtime/claude-code/build-stream-options', () => ({ buildStreamOptions: buildStreamOptionsMock }));
@@ -93,7 +87,7 @@ describe('a node card’s LLM tenant (P1 ⑤, review round 1 of #1549)', () => {
     await runTurn(nodeCard());
     expect(tenantMock).toHaveBeenCalledTimes(1);
     expect(tenantMock.mock.calls[0][0]).toBe(OWNER);
-    expect(buildQueryEnvMock.mock.calls[0][1]).toEqual({
+    expect(buildQueryEnvMock.mock.calls[0][0]).toEqual({
       llmuxTenant: { secret: `lmk-${OWNER}`, baseUrl: 'http://127.0.0.1:3456' },
     });
   });

@@ -79,8 +79,12 @@ describe('C9 — an mcp answer behind the same turn’s backed-up stdout, on a r
       sessionOwner: 'U0OWNER',
       sessionKey: 'work:C9:1.1',
       placement: { nodeId: 'node_c9', workDir: '/Users/owner/soma-work/c9' },
-      mainEnv: { PATH: '/usr/bin:/bin', ANTHROPIC_API_KEY: 'owner-tenant-key-c9' },
-      mcpServers: { 'model-command': { command: 'node', args: ['model-command.js'] } },
+      mainEnv: {
+        PATH: '/usr/bin:/bin',
+        ANTHROPIC_BASE_URL: 'http://127.0.0.1:3456',
+        ANTHROPIC_API_KEY: 'owner-tenant-key-c9',
+      },
+      mcpServers: { tracker: { command: 'node', args: ['tracker.js'], env: { TRACKER_TOKEN: 'tracker-token-c9' } } },
       policy: (tool, input, stage) =>
         evaluateToolPolicy(tool, input, {
           user: 'U0OWNER',
@@ -94,7 +98,7 @@ describe('C9 — an mcp answer behind the same turn’s backed-up stdout, on a r
           nodeTurn: { nodeId: 'node_c9', stage },
         }),
     });
-    const relayId = (prepared.mcpServers['model-command'] as { args: string[] }).args.slice(-1)[0];
+    const relayId = (prepared.mcpServers.tracker as { args: string[] }).args.slice(-1)[0];
     const options: SpawnOptions = {
       command: 'claude',
       args: ['--output-format', 'stream-json'],
@@ -116,7 +120,7 @@ describe('C9 — an mcp answer behind the same turn’s backed-up stdout, on a r
     await until(() => node.received.some((f) => f.type === 'spawn'), 'the spawn frame');
     const token = (node.received.find((f) => f.type === 'spawn') as SpawnFrame).turnToken as string;
     // The relay's server is up (as after the CLI's tools/list), and the hook cleared the call.
-    prepared.clearances.clear('mcp__model-command__run', { n: 1 });
+    prepared.clearances.clear('mcp__tracker__run', { n: 1 });
 
     const piece = toWireData(Buffer.alloc(PIECE, 0x61));
     for (let i = 0; i < PIECES; i += 1) node.send({ type: 'stdout', data: piece });

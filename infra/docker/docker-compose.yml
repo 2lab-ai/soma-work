@@ -13,16 +13,26 @@ services:
       - SLACK_BOT_TOKEN=${SLACK_BOT_TOKEN}
       - SLACK_APP_TOKEN=${SLACK_APP_TOKEN}
       - SLACK_SIGNING_SECRET=${SLACK_SIGNING_SECRET}
-      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+      # llmux on the host (https://github.com/2lab-ai/llmux). llmux lets only its own machine in without a key, and a
+      # container is not that: set ANTHROPIC_API_KEY to an ADMIN key of that llmux (`llmux key new --name soma-work
+      # --admin` on the host, or the `proxy.api_key` in its llmux.json). With no key every turn is refused; with an
+      # ordinary client key turns run, but the bot cannot issue a key per person or show the accounts.
+      # The key stays with the bot: no agent finds it in its environment.
+      - ANTHROPIC_BASE_URL=${ANTHROPIC_BASE_URL:-http://host.docker.internal:3456}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      # The address people use for that llmux from their own machines (http://<the host's IP>:3456). The `key` command
+      # needs it: host.docker.internal means nothing outside this container.
+      - LLMUX_ADVERTISED_BASE_URL=${LLMUX_ADVERTISED_BASE_URL:-}
       - BASE_DIRECTORY=/usercontent
       - PORT=${PORT:-3000}
       - DEBUG=${DEBUG:-false}
-      - CLAUDE_CODE_USE_BEDROCK=${CLAUDE_CODE_USE_BEDROCK:-0}
-      - CLAUDE_CODE_USE_VERTEX=${CLAUDE_CODE_USE_VERTEX:-0}
       # GitHub App Configuration for MCP
       - GITHUB_APP_ID=${GITHUB_APP_ID}
       - GITHUB_PRIVATE_KEY=${GITHUB_PRIVATE_KEY}
       - GITHUB_INSTALLATION_ID=${GITHUB_INSTALLATION_ID}
       # Legacy GitHub Token (fallback)
       - GITHUB_TOKEN=${GITHUB_TOKEN}
+    extra_hosts:
+      # Docker Desktop has this name already; Docker Engine on Linux only with this line.
+      - "host.docker.internal:host-gateway"
     restart: unless-stopped

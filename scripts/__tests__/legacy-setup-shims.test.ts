@@ -1,6 +1,4 @@
-import { spawnSync } from 'child_process';
 import * as fs from 'fs';
-import * as os from 'os';
 import * as path from 'path';
 import { describe, expect, it } from 'vitest';
 
@@ -82,72 +80,5 @@ describe('legacy setup entrypoints', () => {
     for (const relative of ALL_SHIMS) {
       expect(read(relative).split('\n').length, relative).toBeLessThan(80);
     }
-  });
-});
-
-describe('scripts/setup — the repository address', () => {
-  /**
-   * Run the lines of a step between two markers (never the whole step: the rest touches services and /opt) in a
-   * scratch repository whose origin is `address`, on a host that rewrites github.com to an address with a token.
-   */
-  function runLines(file: string, from: string, to: string, address: string, stubs: string, after = ''): string {
-    const body = read(file);
-    expect(body.indexOf(from), from).toBeGreaterThan(0);
-    const lines = body.slice(body.indexOf(from), body.indexOf(to, body.indexOf(from)));
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'setup-address-'));
-    try {
-      const env = {
-        PATH: process.env.PATH,
-        HOME: root,
-        GIT_CONFIG_GLOBAL: path.join(root, '.gitconfig'),
-        GIT_CONFIG_NOSYSTEM: '1',
-        REPO_DIR: path.join(root, 'repo'),
-      };
-      for (const args of [
-        ['init', '-q', env.REPO_DIR],
-        ['-C', env.REPO_DIR, 'config', 'remote.origin.url', address],
-        ['config', '--global', 'url.https://x-access-token:ghs_HOST@github.com/.insteadOf', 'https://github.com/'],
-      ]) {
-        expect(spawnSync('git', args, { env }).status).toBe(0);
-      }
-      const script = `${stubs}\nf() {\n${lines}\n${after}\n}\nf`;
-      const r = spawnSync('bash', ['-c', script], { env, encoding: 'utf8', cwd: root });
-      return r.stdout + r.stderr;
-    } finally {
-      fs.rmSync(root, { recursive: true, force: true });
-    }
-  }
-
-  it.each([
-    'https://github.com/acme/fork.git',
-    'https://x-access-token:ghs_OWN@github.com/acme/fork.git',
-  ])('00-welcome.sh prints and stores the address the clone states, without a login (%s)', (address) => {
-    const out = runLines(
-      'scripts/setup/00-welcome.sh',
-      'local remote_url',
-      '# --- Legacy service cleanup ---',
-      address,
-      'error() { echo "$@"; }; success() { echo "$@"; }; set_state() { echo "state:$1=$2"; }',
-    );
-    expect(out).toContain('Repository: https://github.com/acme/fork.git');
-    expect(out).toContain('state:repo_url=https://github.com/acme/fork.git\n');
-    expect(out).toContain('state:owner_repo=acme/fork\n');
-    expect(out).not.toContain('ghs_');
-  });
-
-  it.each([
-    ['from the clone', '', 'https://x-access-token:ghs_OWN@github.com/acme/fork.git'],
-    ['from the clone, rewritten by the host', '', 'https://github.com/acme/fork.git'],
-    ['stored by an older run', 'https://x-access-token:ghs_STATE@github.com/acme/fork.git', 'https://github.com/x/y'],
-  ])('07-deploy-dirs.sh clones from an address without a login (%s)', (_what, stored, address) => {
-    const out = runLines(
-      'scripts/setup/07-deploy-dirs.sh',
-      'local repo_url',
-      'git clone "$clean_url"',
-      address,
-      `get_state() { echo "${stored}"; }; info() { :; }; dir=x`,
-      'echo "clone:$clean_url"; case "$repo_url" in *ghs_HOST*) echo "rewritten by the host" ;; esac',
-    );
-    expect(out).toBe('clone:https://github.com/acme/fork.git\n');
   });
 });

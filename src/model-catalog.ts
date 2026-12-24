@@ -14,7 +14,7 @@
  *
  * This module therefore imports NEITHER user-settings-store NOR
  * model-registry. The llmux fetcher is injected (`setFetcher` at boot in
- * `src/index.ts`, llmux auth mode only) rather than imported, so importing
+ * `src/index.ts`, at boot) rather than imported, so importing
  * this module never drags in auth-runtime/config — and unit tests can never
  * hit the network or write a snapshot by accident (no fetcher wired ⇒
  * refresh is a no-op).
@@ -36,7 +36,7 @@ import {
   SDK_EFFORT_LEVELS,
   type SdkEffortLevel,
 } from 'soma-lib';
-import type { LlmuxModelEntry } from './auth/llmux-client';
+import type { LlmuxModelRow } from './auth/llmux-client';
 import { DATA_DIR } from './env-paths';
 import { Logger } from './logger';
 
@@ -60,7 +60,7 @@ const FORCE_REFRESH_COOLDOWN_MS = 5_000;
 /** Stale-while-revalidate TTL for `maybeRefreshInBackground`. */
 const REFRESH_TTL_MS = 10 * 60_000;
 
-export type CatalogFetcher = () => Promise<LlmuxModelEntry[]>;
+export type CatalogFetcher = () => Promise<LlmuxModelRow[]>;
 
 export interface RefreshOptions {
   /**
@@ -144,7 +144,7 @@ class ModelCatalog {
   }
 
   /**
-   * Inject the llmux fetch implementation (boot-time, llmux auth mode only).
+   * Inject the llmux fetch implementation (boot-time).
    * Without a fetcher every refresh is a safe no-op — the catalog then only
    * serves whatever the on-disk snapshot provided.
    */
@@ -328,7 +328,7 @@ class ModelCatalog {
    * TEST ONLY — seed entries directly (raw llmux wire shape). Marks the
    * catalog fresh (`fetchedAt = now`) so background refresh stays quiet.
    */
-  __testSeed(entries: Array<Partial<LlmuxModelEntry>>): void {
+  __testSeed(entries: Array<LlmuxModelRow>): void {
     this.setEntries(normalizeEntries(entries));
     this.fetchedAt = Date.now();
   }

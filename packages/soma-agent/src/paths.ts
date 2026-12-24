@@ -3,7 +3,7 @@
  * `SOMA_AGENT_HOME` names another (read once, by the command entry — no module reads the environment itself):
  *
  *   credentials.json   node id, main origin, key pair, work root — 0600
- *   config.json        the node's own settings (CLI env, the LLM slot RN-4a fills, npm registry) — optional
+ *   config.json        the node's own settings (CLI env, npm registry) — optional
  *   state.json         what the running agent reports: connection, since, channels
  *   cli/<sdkVersion>/claude   the Claude Code CLI cache
  *   run/               one record per turn (`turn-<runId>.json`: written before its data connection opens, then with

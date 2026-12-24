@@ -21,6 +21,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CONFIG_FILE, DATA_DIR, SECRETS_DIR } from '../../env-paths';
+import { createInternalMcpServer } from '../../internal-mcp-servers';
 import type { McpConfig, SlackContext } from '../../mcp-config-builder';
 import { credentialPaths } from '../../sandbox/admin-sandbox-profile';
 import { DEV_DOMAIN_ALLOWLIST } from '../../sandbox/dev-domain-allowlist';
@@ -1019,24 +1020,25 @@ describe('sandbox: admin profile and write protection (env-access WU2, #1210)', 
     });
 
     it('in a shared thread the speaker may attach files from the session folder it works in', async () => {
+      const slackMcp = createInternalMcpServer('slack-mcp', {
+        SLACK_BOT_TOKEN: 'xoxb-upload-roots-test',
+        SLACK_MCP_CONTEXT: JSON.stringify({ channel: 'C1', threadTs: '1.1' }),
+        SOMA_UPLOAD_ROOTS: JSON.stringify([path.join('/tmp', SAFE_USER)]),
+      });
       const deps = makeDeps({
         mcpConfigBuilder: {
           buildConfig: vi.fn(async () =>
             makeMcpConfig({
               mcpServers: {
-                'slack-mcp': {
-                  type: 'stdio',
-                  command: 'slack-mcp',
-                  env: { SOMA_UPLOAD_ROOTS: JSON.stringify([path.join('/tmp', SAFE_USER)]) },
-                },
+                'slack-mcp': slackMcp,
               },
             }),
           ),
         },
       });
       const { options } = await withSettings(false, () => build(SAFE_USER, deps));
-      const env = (options.mcpServers?.['slack-mcp'] as { env?: Record<string, string> }).env;
-      const roots = JSON.parse(env?.SOMA_UPLOAD_ROOTS ?? '[]') as string[];
+      expect(options.mcpServers?.['slack-mcp']).toBe(slackMcp);
+      const roots = JSON.parse(slackMcp.instance.env.SOMA_UPLOAD_ROOTS ?? '[]') as string[];
       // The roots built for the speaker, then the session folder (and the CLI temp directory once the user's root
       // exists on this host).
       expect(roots.slice(0, 2)).toEqual([path.join('/tmp', SAFE_USER), WORK_DIR]);

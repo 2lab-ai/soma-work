@@ -1,7 +1,9 @@
 import * as fs from 'fs';
-import { StderrLogger } from '../stderr-logger.js';
+import { McpServerLogger } from './server-logger.js';
 
 export interface ConfigCacheOptions<T> {
+  /** The JSON config file of the instance the cache belongs to (its `SOMA_CONFIG_FILE`); none: the default value. */
+  file: () => string | undefined;
   /** JSON key in config file (e.g. 'llmChat', 'server-tools') */
   section: string;
   /** Parse the raw section value into T. Return null to keep previous cache. */
@@ -15,10 +17,9 @@ export interface ConfigCacheOptions<T> {
 }
 
 /**
- * Generic mtime-based config cache.
+ * Generic mtime-based config cache of one server instance.
  *
- * Reads a section from the JSON file at SOMA_CONFIG_FILE env var.
- * Only re-reads when the file's mtime or size changes.
+ * Reads a section from its owner's config file. Only re-reads when the file's mtime or size changes.
  */
 export class ConfigCache<T> {
   private cached: T;
@@ -27,20 +28,20 @@ export class ConfigCache<T> {
   private size = 0;
   private dirMtimeMs = 0;
   private options: ConfigCacheOptions<T>;
-  private logger: StderrLogger;
+  private logger: McpServerLogger;
 
   constructor(defaultValue: T, options: ConfigCacheOptions<T>) {
     this.cached = defaultValue;
     this.defaultValue = defaultValue;
     this.options = options;
-    this.logger = new StderrLogger(`ConfigCache:${options.section}`);
+    this.logger = new McpServerLogger(`ConfigCache:${options.section}`);
   }
 
   /**
    * Get the cached config, reloading from disk if mtime changed.
    */
   get(): T {
-    const configFile = process.env.SOMA_CONFIG_FILE || '';
+    const configFile = this.options.file() || '';
     if (!configFile) return this.cached;
 
     try {

@@ -6,37 +6,19 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-
-vi.mock('@modelcontextprotocol/sdk/server/index.js', () => ({
-  Server: class {
-    setRequestHandler() {}
-    connect() {}
-  },
-}));
-vi.mock('@modelcontextprotocol/sdk/server/stdio.js', () => ({ StdioServerTransport: class {} }));
-vi.mock('@modelcontextprotocol/sdk/types.js', () => ({
-  CallToolRequestSchema: Symbol('CallToolRequestSchema'),
-  ListToolsRequestSchema: Symbol('ListToolsRequestSchema'),
-}));
-vi.mock('@soma/process-shared/stderr-logger.js', () => ({
-  StderrLogger: class {
-    debug() {}
-    info() {}
-    warn() {}
-    error() {}
-  },
-}));
-
 import type { Fetch } from '@soma/process-shared/env-github/env-github.js';
-import { handleGhPr, loadConfig, resetConfigCache } from './server-tools-mcp-server.js';
+import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { serverToolsFor } from './__fixtures__/bound-tools.js';
+
+/** The settings the bot gives this server. */
+const ENV: Record<string, string | undefined> = {};
+const { handleGhPr, loadConfig, resetConfigCache } = serverToolsFor(ENV);
 
 const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'server-tools-gh-pr-'));
 const CONFIG_FILE = path.join(ROOT, 'config.json');
 const SECRETS = path.join(ROOT, 'secrets');
 const AUDIT = path.join(ROOT, 'data', 'env-audit');
 const SHA = 'a'.repeat(40);
-const saved = { ...process.env };
 
 afterAll(() => fs.rmSync(ROOT, { recursive: true, force: true }));
 
@@ -64,16 +46,16 @@ beforeEach(() => {
       },
     }),
   );
-  process.env.SOMA_CONFIG_FILE = CONFIG_FILE;
-  process.env.SOMA_SECRETS_DIR = SECRETS;
-  process.env.SOMA_AUDIT_DIR = AUDIT;
-  process.env.SOMA_REQUESTER = 'U123';
+  ENV.SOMA_CONFIG_FILE = CONFIG_FILE;
+  ENV.SOMA_SECRETS_DIR = SECRETS;
+  ENV.SOMA_AUDIT_DIR = AUDIT;
+  ENV.SOMA_REQUESTER = 'U123';
   resetConfigCache();
   loadConfig();
 });
 
 afterEach(() => {
-  process.env = { ...saved };
+  for (const key of Object.keys(ENV)) delete ENV[key];
   fs.rmSync(path.join(ROOT, 'data'), { recursive: true, force: true });
 });
 
@@ -150,7 +132,7 @@ describe('gh_pr', () => {
   });
 
   it('refuses the write when the ledger cannot be written', async () => {
-    delete process.env.SOMA_AUDIT_DIR;
+    delete ENV.SOMA_AUDIT_DIR;
     const { fetch, calls } = github();
     await expect(
       handleGhPr({ server: 'dev2', action: 'merge', repo: 'acme/app', pr: 7, sha: SHA }, fetch),
@@ -243,7 +225,7 @@ describe('gh_pr', () => {
 
   // trinity R1 (fable): every write names the person it was made for.
   it('refuses a write when the session has no requester', async () => {
-    delete process.env.SOMA_REQUESTER;
+    delete ENV.SOMA_REQUESTER;
     const { fetch, calls } = github();
     await expect(
       handleGhPr({ server: 'dev2', action: 'approve', repo: 'acme/app', pr: 7, sha: SHA }, fetch),

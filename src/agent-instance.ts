@@ -10,6 +10,7 @@
  */
 
 import { App } from '@slack/bolt';
+import { SLACK_CLIENT_OPTIONS } from '@soma/common/slack-client-options';
 import { Logger } from './logger';
 import type { McpManager } from './mcp-manager';
 import { PromptBuilder } from './prompt-builder';
@@ -92,6 +93,7 @@ export class AgentInstance {
       ...signingSecretOption(this.config.signingSecret),
       socketMode: true,
       appToken: this.config.slackAppToken,
+      clientOptions: SLACK_CLIENT_OPTIONS,
     });
 
     // TODO: Wire up SlackHandler for this agent's App instance

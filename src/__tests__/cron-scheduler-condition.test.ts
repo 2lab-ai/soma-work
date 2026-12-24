@@ -417,11 +417,11 @@ describe('cron variables — the values a fire reads', () => {
   it('llmux unavailable or failing → not ok, with a de-identified reason', async () => {
     const off = await readCronVariables(['claude.subscriptions'], new Date(), async () => ({
       available: false,
-      reason: 'auth mode is cct — llmux not in use',
+      reason: 'llmux unreachable',
       fetchedAtMs: 0,
       groups: [],
     }));
-    expect(off).toEqual({ ok: false, reason: 'could not read LLM capacity: auth mode is cct — llmux not in use' });
+    expect(off).toEqual({ ok: false, reason: 'could not read LLM capacity: llmux unreachable' });
     const refused = await readCronVariables(['claude.week'], new Date(), async () => {
       throw Object.assign(new Error('llmux GET /llmux/status → 403: secret detail http://host'), { status: 403 });
     });

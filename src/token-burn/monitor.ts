@@ -16,8 +16,8 @@
 
 import * as path from 'node:path';
 import { atomicWriteJson, readJsonWithBackup } from '@soma/common/atomic-json';
+import type { LlmuxTierId } from '@soma/llmux/tiers';
 import type { LlmuxStatus } from '../auth/llmux-client';
-import type { LlmuxTierId } from '../auth/llmux-tiers';
 import { buildCapacityView, type CapacityView } from '../conversation/capacity-view';
 import { Logger } from '../logger';
 import type { MetricsEvent } from '../metrics/types';

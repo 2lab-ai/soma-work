@@ -1454,7 +1454,7 @@ describe('bootout postcondition (N-B3)', () => {
 /**
  * `acquirePidLock` creates a missing `dataDir` with a bare recursive `mkdirSync`
  * — 0755 under the default umask — and readiness publication deliberately no
- * longer tightens it (N4). That directory holds `cct-store.json`. So an
+ * longer tightens it (N4). That directory holds the llmux keys. So an
  * operator who deletes `~/.local/share/somawork/<profile>` gets it recreated
  * world-readable by the daemon. The materializer owns creation and the doctor
  * owns reporting; the service's job is to refuse to activate over it.

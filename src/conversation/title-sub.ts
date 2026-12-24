@@ -61,7 +61,7 @@ function generateOnce(record: ConversationRecord, source: string, mainModel?: st
   // A rejection (e.g. a credential error generateTitle rethrows) is a failed
   // generation like a null result — so it gets the same cooldown.
   // The subtitle is derived from the owner's conversation, whoever asked for
-  // it: in llmux mode the call is metered under the owner's own key.
+  // it: the call is metered under the owner's own llmux key.
   const call = generateTitle(source, { tenantUserId: record.ownerId || undefined, mainModel })
     .catch((error) => {
       logger.warn('Title generation threw', { conversationId, error: String(error) });

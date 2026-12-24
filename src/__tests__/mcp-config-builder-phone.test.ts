@@ -24,10 +24,9 @@ vi.mock('../env-paths', async (importOriginal) => {
 
 import path from 'node:path';
 import { CONFIG_FILE, DATA_DIR } from '../env-paths';
-import { isInternalMcpServerName, NODE_MCP_RELAY_COMMAND } from '../internal-mcp-server-resolver';
+import { internalServerSettings } from '../internal-mcp-servers';
 import { BUILDER_NON_SECRET_ENV_NAMES, McpConfigBuilder, splitNodeMcpServers } from '../mcp-config-builder';
 import type { McpManager } from '../mcp-manager';
-import { launchedFrom, MCP_LAUNCH_DIR } from '../sandbox/mcp-launch-dir';
 
 function mcpManager(): McpManager {
   return {
@@ -44,21 +43,15 @@ function writeConfig(serverTools: Record<string, unknown>): void {
 
 const LINE = { apiKey: { $secret: 'phone-key' }, accountId: 'ACtest0000', number: '070-0000-0000' };
 
-function executablePath(server: { args?: string[] }): string {
-  const args = server.args ?? [];
-  return args[args.length - 1] ?? '';
-}
-
 describe('phone server wiring', () => {
   beforeEach(() => fs.rmSync(CONFIG_FILE, { force: true }));
 
   it('starts when a server has a phone section, with exactly the five env names and mcp__phone allowed', async () => {
     writeConfig({ 'acme-dev2': { envUser: 'env:acme-dev2', phone: LINE }, 'acme-ops': { ssh: { host: 'ops' } } });
     const config = await new McpConfigBuilder(mcpManager()).buildConfig(slack);
-    const phone = config.mcpServers?.phone as { command: string; args: string[]; env: Record<string, string> };
-    expect(phone).toBeDefined();
-    expect(path.basename(executablePath(phone))).toMatch(/^phone-mcp-server\.(ts|js)$/);
-    expect(phone.env).toEqual({
+    expect(config.mcpServers?.phone).toMatchObject({ type: 'sdk', name: 'phone' });
+    const settings = internalServerSettings(config.mcpServers?.phone) ?? {};
+    expect(settings).toEqual({
       SOMA_CONFIG_FILE: CONFIG_FILE,
       SOMA_AUDIT_DIR: path.join(DATA_DIR, 'env-audit'),
       SOMA_PHONE_DIR: path.join(DATA_DIR, 'phone'),
@@ -66,32 +59,25 @@ describe('phone server wiring', () => {
       SOMA_REQUESTER: 'U1',
     });
     // No secret store: the line's key is the daemon's, never this server's.
-    expect(phone.env).not.toHaveProperty('SOMA_SECRETS_DIR');
-    // A node card relays the server's env as is: every name is one the wire guard knows is not a credential.
-    for (const name of Object.keys(phone.env)) expect(BUILDER_NON_SECRET_ENV_NAMES.has(name), name).toBe(true);
+    expect(settings).not.toHaveProperty('SOMA_SECRETS_DIR');
+    // On a node card the wire guard looks for a server's settings: every name is one it knows is not a credential.
+    for (const name of Object.keys(settings)) expect(BUILDER_NON_SECRET_ENV_NAMES.has(name), name).toBe(true);
     expect(config.allowedTools).toContain('mcp__phone');
   });
 
-  it('on a node card it is relayed: it runs on the main side, its env never goes to the node (.prd/44 §7)', async () => {
+  it('on a node card it runs on the main side: the node is told its name, never its settings (.prd/44 §7)', async () => {
     writeConfig({ 'acme-dev2': { envUser: 'env:acme-dev2', phone: LINE } });
     const config = await new McpConfigBuilder(mcpManager()).buildConfig(slack);
-    expect(isInternalMcpServerName('phone')).toBe(true);
     const split = splitNodeMcpServers(config.mcpServers ?? {}, () => 'relay-phone');
-    // The relay the node's CLI starts, started from `/` like every stdio server a node card gets (#1534 review round 4).
-    expect(split.servers.phone).toEqual(
-      launchedFrom(MCP_LAUNCH_DIR, {
-        type: 'stdio',
-        command: NODE_MCP_RELAY_COMMAND,
-        args: ['mcp-relay', 'relay-phone'],
-      }),
-    );
-    expect(split.relays.find((r) => r.server === 'phone')?.config).toEqual(config.mcpServers?.phone);
+    // In the bot's process on a node card too: the SDK sends the CLI `{ type, name }` and keeps the instance.
+    expect(split.servers.phone).toBe(config.mcpServers?.phone);
+    expect(split.relays).toEqual([]);
   });
 
   it('server-tools no longer gets the phone env', async () => {
     writeConfig({ 'acme-dev2': { envUser: 'env:acme-dev2', phone: LINE } });
     const config = await new McpConfigBuilder(mcpManager()).buildConfig(slack);
-    const env = config.mcpServers?.['server-tools']?.env as Record<string, string>;
+    const env = internalServerSettings(config.mcpServers?.['server-tools']) as Record<string, string>;
     expect(env).toBeDefined();
     expect(Object.keys(env).filter((name) => name.startsWith('SOMA_PHONE_'))).toEqual([]);
   });
@@ -99,9 +85,9 @@ describe('phone server wiring', () => {
   it('an environment user session is the requester, as for server-tools', async () => {
     writeConfig({ 'acme-dev2': { envUser: 'env:acme-dev2', phone: LINE } });
     const config = await new McpConfigBuilder(mcpManager()).buildConfig({ ...slack, user: 'env:acme-dev2' });
-    expect(config.mcpServers?.phone?.env?.SOMA_REQUESTER).toBe('env:acme-dev2');
+    expect(internalServerSettings(config.mcpServers?.phone)?.SOMA_REQUESTER).toBe('env:acme-dev2');
     const forged = await new McpConfigBuilder(mcpManager()).buildConfig({ ...slack, user: 'U1\nforged' });
-    expect(forged.mcpServers?.phone?.env).not.toHaveProperty('SOMA_REQUESTER');
+    expect(internalServerSettings(forged.mcpServers?.phone)).not.toHaveProperty('SOMA_REQUESTER');
   });
 
   it.each([

@@ -16,7 +16,7 @@
  *
  * These have no ACP equivalent (`thinking`, `settingSources`, `plugins`,
  * `stderr`) or are protocol-level rather than agent-input (`env` is how we
- * smuggle the OAuth lease token to the child SDK process). They live in a
+ * hand the llmux key to the child SDK process). They live in a
  * named bag so callers explicitly declare their dependency on the Claude
  * Code backend.
  *
@@ -24,7 +24,7 @@
  * bag (e.g. `extensions.acp`). The port itself never grows backend fields.
  */
 export interface ClaudeCodeExtensionOptions {
-  /** Environment variables forwarded to the SDK child process (OAuth token, etc.). */
+  /** Environment variables forwarded to the SDK child process (llmux endpoint, key, etc.). */
   env?: Record<string, string | undefined>;
   /**
    * Adaptive-thinking config; see `buildThinkingOption` in `claude-handler.ts`.

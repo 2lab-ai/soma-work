@@ -20,18 +20,16 @@ export interface MemoryStore {
   ): { entries: string[]; charLimit: number; totalChars: number; percentUsed: number };
 }
 
-let _memoryStore: MemoryStore | null = null;
-
 /** Register the memory store implementation. Must be called before SAVE_MEMORY/GET_MEMORY commands. */
 export function registerMemoryStore(store: MemoryStore): void {
-  _memoryStore = store;
+  registered.memory = store;
 }
 
-function getMemoryStore(): MemoryStore {
-  if (!_memoryStore) {
+function getMemoryStore(stores: ModelCommandStores): MemoryStore {
+  if (!stores.memory) {
     throw new Error('Memory store not registered. Call registerMemoryStore() before using SAVE_MEMORY/GET_MEMORY.');
   }
-  return _memoryStore;
+  return stores.memory;
 }
 
 // Hierarchical (taxonomy-based) memory store — injected by the host app.
@@ -50,18 +48,16 @@ export interface HierarchicalMemoryStore {
   search(user: string, query: string): MemoryIndexEntry[];
 }
 
-let _hierMemoryStore: HierarchicalMemoryStore | null = null;
-
 /** Register the hierarchical memory store implementation. Required for the MEMORY command. */
 export function registerHierarchicalMemoryStore(store: HierarchicalMemoryStore): void {
-  _hierMemoryStore = store;
+  registered.hierarchicalMemory = store;
 }
 
-function getHierarchicalMemoryStore(): HierarchicalMemoryStore {
-  if (!_hierMemoryStore) {
+function getHierarchicalMemoryStore(stores: ModelCommandStores): HierarchicalMemoryStore {
+  if (!stores.hierarchicalMemory) {
     throw new Error('Hierarchical memory store not registered. Call registerHierarchicalMemoryStore() before MEMORY.');
   }
-  return _hierMemoryStore;
+  return stores.hierarchicalMemory;
 }
 
 // Skill store interface — injected by the host app via registerSkillStore().
@@ -120,36 +116,37 @@ export interface SkillStore {
   copySkill(user: string, sourceUser: string, name: string, newName?: string): { ok: boolean; message: string };
 }
 
-let _skillStore: SkillStore | null = null;
-
 /** Register the skill store implementation. Must be called before MANAGE_SKILL commands. */
 export function registerSkillStore(store: SkillStore): void {
-  _skillStore = store;
+  registered.skill = store;
 }
 
-function getSkillStore(): SkillStore {
-  if (!_skillStore) {
+function getSkillStore(stores: ModelCommandStores): SkillStore {
+  if (!stores.skill) {
     throw new Error('Skill store not registered. Call registerSkillStore() before using MANAGE_SKILL.');
   }
-  return _skillStore;
+  return stores.skill;
 }
 
-// Rating store interface — injected by the host app via registerRatingStore().
-// Returns user's current model rating (0-10, default 5).
+// Rating store interface — passed by the caller. Returns user's current model rating (0-10, default 5).
 export interface RatingStore {
   getUserRating(userId: string): number;
 }
 
-let _ratingStore: RatingStore | null = null;
-
-/** Register the rating store implementation. Must be called before RATE command. */
-export function registerRatingStore(store: RatingStore): void {
-  _ratingStore = store;
+/**
+ * The stores a command runs on. The model-command server passes its own (one server per turn, all in the bot's
+ * process); a caller that passes none runs on the process's registered ones. Never both: a store missing from what a
+ * caller passed is missing.
+ */
+export interface ModelCommandStores {
+  memory?: MemoryStore;
+  hierarchicalMemory?: HierarchicalMemoryStore;
+  skill?: SkillStore;
+  rating?: RatingStore;
 }
 
-function getRatingStore(): RatingStore | null {
-  return _ratingStore;
-}
+/** What the `register…Store` functions set, for the whole process. */
+const registered: ModelCommandStores = {};
 
 import { attachCommandHelp } from './command-help';
 import { applyIssueTreeOperations, issueTreeFromLinks, issueTreeFromView, issueTreeView } from './issue-tree';
@@ -947,6 +944,7 @@ function applySessionUpdateToSnapshot(
 export function runModelCommand(
   request: ModelCommandRunRequest,
   context: ModelCommandContext,
+  stores: ModelCommandStores = registered,
 ): ModelCommandRunResponse {
   const session = normalizeSessionSnapshot(context.session);
 
@@ -1031,7 +1029,7 @@ export function runModelCommand(
       if (!params.content) {
         return toRunError('SAVE_MEMORY', { code: 'INVALID_ARGS', message: 'content is required for add' });
       }
-      result = getMemoryStore().addMemory(context.user, params.target, params.content);
+      result = getMemoryStore(stores).addMemory(context.user, params.target, params.content);
     } else if (params.action === 'replace') {
       if (!params.old_text || !params.content) {
         return toRunError('SAVE_MEMORY', {
@@ -1039,12 +1037,12 @@ export function runModelCommand(
           message: 'old_text and content are required for replace',
         });
       }
-      result = getMemoryStore().replaceMemory(context.user, params.target, params.old_text, params.content);
+      result = getMemoryStore(stores).replaceMemory(context.user, params.target, params.old_text, params.content);
     } else if (params.action === 'remove') {
       if (!params.old_text) {
         return toRunError('SAVE_MEMORY', { code: 'INVALID_ARGS', message: 'old_text is required for remove' });
       }
-      result = getMemoryStore().removeMemory(context.user, params.target, params.old_text);
+      result = getMemoryStore(stores).removeMemory(context.user, params.target, params.old_text);
     } else {
       return toRunError('SAVE_MEMORY', { code: 'INVALID_ARGS', message: `Unknown action: ${params.action}` });
     }
@@ -1060,7 +1058,7 @@ export function runModelCommand(
     if (!context.user) {
       return toRunError('GET_MEMORY', { code: 'CONTEXT_ERROR', message: 'No user context available' });
     }
-    const store = getMemoryStore();
+    const store = getMemoryStore(stores);
     const mem = store.loadMemory(context.user, 'memory');
     const usr = store.loadMemory(context.user, 'user');
     return {
@@ -1083,7 +1081,7 @@ export function runModelCommand(
       return toRunError('MEMORY', { code: 'CONTEXT_ERROR', message: 'No user context available' });
     }
     const params = request.params as MemoryParams;
-    const store = getHierarchicalMemoryStore();
+    const store = getHierarchicalMemoryStore(stores);
     const user = context.user;
 
     /**
@@ -1229,7 +1227,7 @@ export function runModelCommand(
       return toRunError('MANAGE_SKILL', { code: 'CONTEXT_ERROR', message: 'No user context available' });
     }
     const params = request.params as ManageSkillParams;
-    const store = getSkillStore();
+    const store = getSkillStore(stores);
 
     if (params.action === 'list') {
       const skills = store.listSkills(context.user);
@@ -1421,8 +1419,7 @@ export function runModelCommand(
     if (!context.user) {
       return toRunError('RATE', { code: 'CONTEXT_ERROR', message: 'No user context available' });
     }
-    const store = getRatingStore();
-    const rating = store ? store.getUserRating(context.user) : 5;
+    const rating = stores.rating ? stores.rating.getUserRating(context.user) : 5;
     return {
       type: 'model_command_result',
       commandId: 'RATE',

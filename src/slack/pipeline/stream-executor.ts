@@ -32,7 +32,6 @@ import {
 import { interceptToolResults } from '../../metrics/tool-result-interceptor';
 import { checkAndSchedulePendingCompact } from '../../session/compact-threshold-checker';
 import { buildCompactionContext, snapshotFromSession } from '../../session/compaction-context-builder';
-import { getTokenManager, parseCooldownTime } from '../../token-manager';
 import { coerceToAvailableModel, MODEL_ALIASES, userSettingsStore } from '../../user-settings-store';
 import { postCompactCompleteIfNeeded, postCompactStartingIfNeeded } from '../hooks/compact-hooks';
 import { captureUserActionToolResults } from '../user-action-host';
@@ -79,8 +78,6 @@ setStreamExecutorProviders({
   checkAndSchedulePendingCompact,
   buildCompactionContext,
   snapshotFromSession: (session) => snapshotFromSession(session as any),
-  getTokenManager,
-  parseCooldownTime,
   coerceToAvailableModel,
   userSettingsStore,
   // Auto fallback compact model (default `opus[1m]`). Aliases are resolved

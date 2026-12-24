@@ -1452,7 +1452,7 @@ report_llmux_key_rotation() {
         outcome="${line#*one-time rotation: }"
         outcome="${outcome%% *}"
         case "$outcome" in
-            done|partial|gave-up|marker-present|marker-unreadable|not-llmux|llmux-unreachable|failed) ;;
+            done|partial|gave-up|marker-present|marker-unreadable|llmux-unreachable|failed) ;;
             *) outcome="unrecognized" ;;
         esac
         echo "  llmux key rotation (this boot): $outcome"
@@ -1461,7 +1461,7 @@ report_llmux_key_rotation() {
     fi
     marker="$(report_data_dir)/$LLMUX_ROTATION_MARKER"
     if [[ ! -f "$marker" ]]; then
-        echo "  llmux key rotation (marker): none (not in llmux mode, or the pass has not finished a run)"
+        echo "  llmux key rotation (marker): none (llmux was not reachable, or the pass has not finished a run)"
     elif ! node_bin="$(report_node_bin)"; then
         echo "  llmux key rotation (marker): present, but no node found to read it"
     elif summary="$("$node_bin" -e '

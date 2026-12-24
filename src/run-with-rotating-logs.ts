@@ -257,7 +257,9 @@ export function runWithRotatingLogs(options: RunOptions): RunHandle {
 /**
  * Non-secret keys a profile `.env` may set.
  *
- * Exactly the set `somawork setup` generates. An unknown key is a bug or an
+ * The set `somawork setup` generates, plus `AUTH_MODE`: a `.env` an older setup
+ * wrote still has that line, nothing reads it, and refusing it would stop an
+ * updated bot from starting. An unknown key is a bug or an
  * injection attempt, not something to forward "just in case" — and forwarding
  * one would be the difference between a file that configures the daemon and a
  * file that reconfigures its whole environment.
@@ -266,6 +268,7 @@ export const PROFILE_RUNTIME_ENV_KEYS = [
   'AUTH_MODE',
   'ANTHROPIC_BASE_URL',
   'ANTHROPIC_API_KEY',
+  'LLMUX_ADVERTISED_BASE_URL',
   'BASE_DIRECTORY',
   'SOMA_BASE_DIRECTORY',
 ] as const;

@@ -15,14 +15,10 @@ describe('assertNodeTurnTenantEnv', () => {
 
   it.each([
     ['no owner key at all', EXACT, null],
-    [
-      'the CCP path (the lease’s OAuth token, no owner pair)',
-      { PATH: '/usr/bin', CLAUDE_CODE_OAUTH_TOKEN: 'lease' },
-      OWNER,
-    ],
+    ['a Claude login and no owner pair', { PATH: '/usr/bin', CLAUDE_CODE_OAUTH_TOKEN: 'oauth' }, OWNER],
     ['another daemon’s URL', { ...EXACT, ANTHROPIC_BASE_URL: 'http://127.0.0.1:9999' }, OWNER],
     ['the shared key on the owner’s URL', { ...EXACT, ANTHROPIC_API_KEY: 'shared-llmux-key' }, OWNER],
-    ['the pair and an OAuth token beside it', { ...EXACT, CLAUDE_CODE_OAUTH_TOKEN: 'lease' }, OWNER],
+    ['the pair and an OAuth token beside it', { ...EXACT, CLAUDE_CODE_OAUTH_TOKEN: 'oauth' }, OWNER],
     ['the pair and an auth token beside it', { ...EXACT, ANTHROPIC_AUTH_TOKEN: 'other' }, OWNER],
   ])('%s: refused', (_label, env, tenant) => {
     expect(() => assertNodeTurnTenantEnv(env as Record<string, string>, tenant)).toThrow(NodeTurnUnavailableError);

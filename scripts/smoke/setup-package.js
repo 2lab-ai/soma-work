@@ -198,16 +198,8 @@ const FORBIDDEN_DIRNAMES = new Set(['node_modules', 'src', '__tests__', '__fixtu
  */
 const FORBIDDEN_ROOT_DIRNAMES = new Set(['data', 'logs', '.claude', '.worktrees', '.deploy-bundle']);
 
-/**
- * Never in the bundle: path shapes.
- *
- * `scripts/setup/` is the deprecated shell collector (`04-env-config.sh` still
- * prompts for tokens on a terminal). It is unreachable — the three wizard
- * entry points are deprecation shims that `exec somawork setup` — but a bundle
- * that shipped it would still be advertising a manual credential path.
- */
+/** Never in the bundle: path shapes. */
 const FORBIDDEN_PATTERNS = [
-  { test: (rel) => rel === 'scripts/setup' || rel.startsWith('scripts/setup/'), why: 'deprecated shell setup collector' },
   // The app's own compiled test helpers. `packages/test-utils` is deliberately
   // NOT covered: the target runs `npm ci --workspaces`, which needs every
   // workspace manifest present.
@@ -1420,13 +1412,12 @@ function checkMutations(harness) {
     ['secrets.env', 'SLACK_BOT_TOKEN=xoxb-not-a-real-token\n'],
     ['config.json', '{}\n'],
     ['.env', 'X=1\n'],
-    ['scripts/setup/04-env-config.sh', '#!/bin/bash\n'],
     ['dist/cli/index.js.map', '{}\n'],
     ['dist/cli/index.ts', 'export {};\n'],
     ['ai.2lab.somawork.preview.plist', '<plist/>\n'],
     // A forbidden *directory* is reported by its own path, so the expected
     // fragment is the directory rather than the file that reintroduced it.
-    ['dist/cct-store/__fixtures__/snapshots.js', 'module.exports = {};\n', 'dist/cct-store/__fixtures__'],
+    ['dist/conversation/__fixtures__/snapshots.js', 'module.exports = {};\n', 'dist/conversation/__fixtures__'],
     ['dist/test-utils/mock-slack-api.js', 'module.exports = {};\n'],
   ];
   for (const [rel, body, expected] of forbidden) {

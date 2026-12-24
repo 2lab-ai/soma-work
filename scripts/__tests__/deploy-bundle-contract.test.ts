@@ -26,7 +26,6 @@ describe('deploy bundle contract', () => {
   it('keeps deploy workflow on script-based bundle sync instead of legacy split rsync', () => {
     const workflow = read('.github/workflows/deploy.yml');
 
-    expect(workflow).toContain('npm run smoke:mcp-bins');
     expect(workflow).toContain('npm run smoke:assets');
     expect(workflow).toContain('bash scripts/deploy/stage-bundle.sh');
     expect(workflow).toContain('npm run smoke:deploy-bundle');
@@ -42,7 +41,6 @@ describe('deploy bundle contract', () => {
       'scripts/deploy/stage-bundle.sh',
       'scripts/deploy/sync-bundle.sh',
       'scripts/deploy/install-target.sh',
-      'scripts/smoke/mcp-bins.js',
       'scripts/smoke/deploy-bundle.js',
     ];
 

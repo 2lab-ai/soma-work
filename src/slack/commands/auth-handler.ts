@@ -1,7 +1,8 @@
+import { advertisedLlmuxBaseUrl } from '@soma/llmux/advertised-address';
 import { isAdminUser } from '../../admin-utils';
-import { getAuthMode, getLlmuxSettings } from '../../auth/auth-runtime';
+import { getLlmuxSettings } from '../../auth/auth-runtime';
 import { switchLlmuxAccount } from '../../auth/llmux-client';
-import { advertisedLlmuxBaseUrl, buildLlmuxKeyDmText } from '../../auth/llmux-key-info';
+import { buildLlmuxKeyDmText } from '../../auth/llmux-key-info';
 import {
   checkTenantKey,
   describeTenantKey,
@@ -10,10 +11,10 @@ import {
   type TenantKeyLease,
 } from '../../auth/llmux-tenant-keys';
 import { myPoolsForLease } from '../../auth/user-tenant-key';
-import { myPoolsDmText } from '../auth/builder';
+import { ACCOUNTS_IN_LLMUX_LINE, myPoolsDmText } from '../auth/builder';
 import { CommandParser } from '../command-parser';
 import { deliverImageCard, type FilesUploadClient, slackImageUploader } from '../slack-file-image';
-import { applyAuthMode, renderAuthCard } from '../z/topics/auth-topic';
+import { renderAuthCard } from '../z/topics/auth-topic';
 import type { CommandContext, CommandHandler, CommandResult } from './types';
 
 /** How long the `key` DM waits for the person's pools before sending without them. */
@@ -38,13 +39,10 @@ export interface AuthHandlerDeps {
 }
 
 /**
- * Handles auth backend commands (#llmux runtime switch):
- *   - `auth`                     — show the auth card (mode + llmux pool /
- *                                  legacy cct card). Everyone starts with
+ * Handles the llmux connection commands:
+ *   - `auth`                     — show the llmux card. Everyone starts with
  *                                  the readonly overview; admins can open
  *                                  management controls via Admin mode.
- *   - `auth llmux` / `auth cct`  — flip the runtime auth mode (admin only).
- *     (`set auth llmux|cct` is an accepted alias.)
  *   - `auth switch <name>`       — llmux manual account switch (admin only).
  *   - `auth key` / bare `key`    — DM the caller their personal llmux client
  *                                  key + local Claude Code / Codex setup (their
@@ -53,6 +51,8 @@ export interface AuthHandlerDeps {
  *                                  dashboard settings "Claude Code 키" tab).
  *   - `auth key rotate` / `key rotate` — revoke the caller's current secret and
  *                                  DM a new one (same key access, own key only).
+ *   - `cct …`, `auth cct|llmux`, `restore` — retired with the bot's own Claude
+ *                                  logins: one line says llmux manages them.
  *
  * llmux settings (`ANTHROPIC_BASE_URL`/`ANTHROPIC_API_KEY`) and account
  * add/remove are card-modal only — secrets must not transit chat text. The
@@ -77,21 +77,16 @@ export class AuthHandler implements CommandHandler {
       return this.executeKey(ctx, 'rotate');
     }
 
-    const denyNonAdmin = async (): Promise<CommandResult> => {
-      await say({ text: '⛔ Admin only command', thread_ts: threadTs });
-      return { handled: true };
-    };
-
-    if (action.action === 'set-mode') {
-      if (!isAdminUser(user)) return denyNonAdmin();
-      const result = await applyAuthMode({ userId: user, mode: action.mode });
-      const detail = result.description ? `\n${result.description}` : '';
-      await say({ text: `${result.summary}${detail}`, thread_ts: threadTs });
+    if (action.action === 'retired') {
+      await say({ text: ACCOUNTS_IN_LLMUX_LINE, thread_ts: threadTs });
       return { handled: true };
     }
 
     if (action.action === 'switch') {
-      if (!isAdminUser(user)) return denyNonAdmin();
+      if (!isAdminUser(user)) {
+        await say({ text: '⛔ Admin only command', thread_ts: threadTs });
+        return { handled: true };
+      }
       try {
         const result = await switchLlmuxAccount(action.target);
         await say({ text: `🔀 llmux account → *${result.current}*`, thread_ts: threadTs });
@@ -108,7 +103,6 @@ export class AuthHandler implements CommandHandler {
     const client = this.deps?.slackApi?.getClient?.();
     const card = await renderAuthCard({
       userId: user,
-      issuedAt: Date.now(),
       // The card goes to this channel: the sender's pools show only in their own bot DM (W13).
       channel: ctx.channel,
       ...(client ? { uploadImage: slackImageUploader(client) } : {}),
@@ -139,14 +133,6 @@ export class AuthHandler implements CommandHandler {
    */
   private async executeKey(ctx: CommandContext, mode: 'show' | 'rotate'): Promise<CommandResult> {
     const { user, channel, threadTs, say } = ctx;
-
-    if (getAuthMode() !== 'llmux') {
-      await say({
-        text: '❌ 지금은 llmux 모드가 아닙니다 — 클라이언트 키는 `auth llmux` 상태에서만 발급됩니다.',
-        thread_ts: threadTs,
-      });
-      return { handled: true };
-    }
 
     // Key access (off by default, admins included): who may take their key out of soma-work to run Claude Code /
     // Codex on their own machine. Their soma-work work keeps its per-user key either way. No store wired = no.
@@ -200,6 +186,7 @@ export class AuthHandler implements CommandHandler {
     } else {
       lease = await ensureTenantKey(user, profile);
       if (!lease) {
+        if ((await checkTenantKey(user)) === 'revoked') return revokedByAdmin();
         await say({
           text: '❌ llmux 키 발급에 실패했습니다 — 데몬 상태를 확인해주세요 (`auth` 카드). 잠시 후 다시 시도하면 재발급을 시도합니다.',
           thread_ts: threadTs,
@@ -242,6 +229,7 @@ export class AuthHandler implements CommandHandler {
       ...(meta?.issuedAtMs ? { issuedAtMs: meta.issuedAtMs } : {}),
       ...(meta?.rotatedAtMs ? { rotatedAtMs: meta.rotatedAtMs } : {}),
       ...(mode === 'rotate' ? { rotatedNow: true } : {}),
+      ...(lease.unsaved ? { unsaved: true } : {}),
       poolSummary: myPoolsDmText(pools, Date.now()),
     });
 
@@ -264,11 +252,12 @@ export class AuthHandler implements CommandHandler {
       // Invoked from a channel → confirm there WITHOUT the secret. Invoked
       // from the DM itself → the key message above IS the response.
       if (!denied && channel !== dmChannel) {
+        const sent =
+          mode === 'rotate'
+            ? '🔑 llmux 키를 새 키로 교체했습니다 — 이전 키는 폐기됐고, 새 키와 사용법을 DM으로 보냈습니다.'
+            : '🔑 llmux 키와 로컬 Claude Code / Codex 사용법을 DM으로 보냈습니다.';
         await say({
-          text:
-            mode === 'rotate'
-              ? '🔑 llmux 키를 새 키로 교체했습니다 — 이전 키는 폐기됐고, 새 키와 사용법을 DM으로 보냈습니다.'
-              : '🔑 llmux 키와 로컬 Claude Code / Codex 사용법을 DM으로 보냈습니다.',
+          text: lease.unsaved ? `${sent} ⚠️ 다만 봇이 이 키를 파일에 저장하지 못했습니다 — DM의 안내를 보세요.` : sent,
           thread_ts: threadTs,
         });
       }

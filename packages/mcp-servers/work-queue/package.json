@@ -5,10 +5,7 @@
   "main": "./dist/work-queue-mcp-server.js",
   "types": "./dist/work-queue-mcp-server.d.ts",
   "exports": {
-    "./bin": "./dist/work-queue-mcp-server.js"
-  },
-  "bin": {
-    "work-queue-mcp-server": "./dist/work-queue-mcp-server.js"
+    ".": "./dist/work-queue-mcp-server.js"
   },
   "files": ["dist"],
   "scripts": {

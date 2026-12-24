@@ -7,7 +7,7 @@
  *   channels                      ChannelRegistry (repo mapping) ∩ the user's
  *                                 Slack memberships (`users.conversations`)
  *   default channel               LastCommandChannelStore, then the user's sessions
- *   battery                       llmux `/llmux/status` or the CCT TokenManager
+ *   battery                       llmux `/llmux/status`
  *
  * Membership is cached for a few minutes for the composer and re-read
  * (`fresh`) when a task is submitted. If it cannot be read, no channel is
@@ -15,7 +15,6 @@
  */
 
 import type { WebClient } from '@slack/web-api';
-import { getAuthMode } from '../auth/auth-runtime';
 import { fetchLlmuxStatus } from '../auth/llmux-client';
 import {
   findChannelsForRepo,
@@ -32,7 +31,6 @@ import { Logger } from '../logger';
 import { allowedEffortsFor } from '../session/effort-menu';
 import { productionModelCatalogDeps } from '../session/model-catalog-deps';
 import { listRepresentativeModels } from '../session/model-switch';
-import { getTokenManager } from '../token-manager';
 import { EFFORT_LEVELS, userSettingsStore } from '../user-settings-store';
 import type { DashboardNewTaskProvider } from './dashboard';
 import {
@@ -50,7 +48,7 @@ import {
   type SlackEventFile,
   slackEventFileFrom,
 } from './new-task-launcher';
-import { cctSlotsToUsage, createTtlCache, llmuxAccountsToUsage } from './new-task-usage';
+import { createTtlCache, llmuxAccountsToUsage } from './new-task-usage';
 import { createSteerUploader, type SteerUploaderOptions } from './steer-uploads';
 
 const logger = new Logger('DashboardNewTask');
@@ -182,12 +180,8 @@ async function memberChannelIds(client: WebClient, userId: string): Promise<Set<
 
 async function loadUsage(): Promise<{ accounts: UsageAccountView[]; source: string; fetchedAt: number }> {
   const now = Date.now();
-  if (getAuthMode() === 'llmux') {
-    const status = await fetchLlmuxStatus({ timeoutMs: 3_000 });
-    return { accounts: llmuxAccountsToUsage(status.accounts ?? [], now), source: 'llmux', fetchedAt: now };
-  }
-  const snapshot = await getTokenManager().getSnapshot();
-  return { accounts: cctSlotsToUsage(Object.values(snapshot.state ?? {}), now), source: 'cct', fetchedAt: now };
+  const status = await fetchLlmuxStatus({ timeoutMs: 3_000 });
+  return { accounts: llmuxAccountsToUsage(status.accounts ?? [], now), source: 'llmux', fetchedAt: now };
 }
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));

@@ -5,8 +5,7 @@ import { fetchMessagesBefore, fetchThreadSlice, getTotalCount } from './helpers/
  * Integration tests for get_thread_messages with a mocked Slack API.
  *
  * getTotalCount, fetchThreadSlice and fetchMessagesBefore are the real exports of
- * helpers/thread-fetcher.ts. SlackMcpServer itself is not exported and starts on import, so
- * handleArrayMode below restates its offset/limit clamping and has_more arithmetic on top of the
+ * helpers/thread-fetcher.ts. handleArrayMode below restates SlackMcpServer's offset/limit clamping and has_more arithmetic on top of the
  * real helpers.
  *
  * Covers:

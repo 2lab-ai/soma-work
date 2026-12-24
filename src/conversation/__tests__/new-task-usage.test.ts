@@ -1,11 +1,11 @@
 /**
- * Dashboard "New task" (SSOT 2026-10-23 T3) — battery inputs from both pools,
- * and the TTL cache the context provider reads them (and channel membership)
+ * Dashboard "New task" (SSOT 2026-10-23 T3) — battery inputs from the
+ * llmux pool, and the TTL cache the context provider reads them (and channel membership)
  * through.
  */
 import { describe, expect, it, vi } from 'vitest';
 import { computeModelBattery } from '../new-task';
-import { cctSlotsToUsage, createTtlCache, llmuxAccountsToUsage } from '../new-task-usage';
+import { createTtlCache, llmuxAccountsToUsage } from '../new-task-usage';
 
 const NOW_MS = 1_800_000_000_000;
 const NOW_S = NOW_MS / 1000;
@@ -58,42 +58,6 @@ describe('llmuxAccountsToUsage', () => {
   it('a window without data stays unmeasured', () => {
     const [view] = llmuxAccountsToUsage([account({ seven_day: null, scoped_limits: [] })], NOW_MS);
     expect(view.windows.every((x) => x.remaining === undefined)).toBe(true);
-  });
-});
-
-describe('cctSlotsToUsage', () => {
-  const slot = (over: Record<string, unknown> = {}) =>
-    ({
-      authState: 'healthy',
-      activeLeases: [],
-      usage: {
-        fetchedAt: new Date(NOW_MS).toISOString(),
-        sevenDay: { utilization: 60, resetsAt: new Date(NOW_MS + 86_400_000).toISOString() },
-        sevenDaySonnet: { utilization: 10, resetsAt: new Date(NOW_MS + 86_400_000).toISOString() },
-      },
-      ...over,
-    }) as any;
-
-  it('turns percent utilization into remaining ratios for the Claude pool', () => {
-    const [view] = cctSlotsToUsage([slot()], NOW_MS);
-    expect(view.group).toBe('claude');
-    expect(view.windows).toEqual([
-      { label: '7d', remaining: 0.4, resetsAt: NOW_S + 86_400 },
-      { label: '7d-sonnet', remaining: 0.9, resetsAt: NOW_S + 86_400 },
-    ]);
-  });
-
-  it('skips tombstoned / unhealthy slots and marks a cooling slot unavailable', () => {
-    const views = cctSlotsToUsage(
-      [
-        slot({ tombstoned: true }),
-        slot({ authState: 'revoked' }),
-        slot({ cooldownUntil: new Date(NOW_MS + 60_000).toISOString() }),
-      ],
-      NOW_MS,
-    );
-    expect(views).toHaveLength(1);
-    expect(views[0].unavailable).toBe(true);
   });
 });
 

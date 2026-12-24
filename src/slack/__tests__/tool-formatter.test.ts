@@ -505,13 +505,13 @@ describe('ToolFormatter', () => {
         {
           type: 'tool_use',
           id: 'id1',
-          name: 'mcp__agent__chat',
+          name: 'mcp__tracker__chat',
           input: { model: 'opus' },
         },
       ];
       const result = ToolFormatter.formatToolUseCompact(content);
       expect(result).toContain('⏳');
-      expect(result).toContain('MCP: agent → chat');
+      expect(result).toContain('MCP: tracker → chat');
       expect(result).toContain('model: opus');
     });
 
@@ -556,8 +556,8 @@ describe('ToolFormatter', () => {
 
   describe('formatOneLineToolUse — MCP params', () => {
     it('should include params for MCP tools', () => {
-      const result = ToolFormatter.formatOneLineToolUse('mcp__agent__chat', { model: 'opus', prompt: 'hello world' });
-      expect(result).toContain('MCP: agent → chat');
+      const result = ToolFormatter.formatOneLineToolUse('mcp__tracker__chat', { model: 'opus', prompt: 'hello world' });
+      expect(result).toContain('MCP: tracker → chat');
       expect(result).toContain('model: opus');
     });
 

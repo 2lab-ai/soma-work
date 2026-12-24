@@ -1,12 +1,11 @@
 import { buildOneShotOptions, runOneShotText } from '../agent-runtime';
 import { type AuxModel, type AuxTier, auxModelFor } from '../agent-runtime/aux-model';
+import { assertLlmuxAnswers } from '../auth/llmux-reachable';
 import type { TenantKeyLease } from '../auth/llmux-tenant-keys';
 import { buildQueryEnv } from '../auth/query-env-builder';
 import { userTenantKey } from '../auth/user-tenant-key';
 import { config } from '../config';
-import { ensureActiveSlotAuth, NoHealthySlotError, type SlotAuthLease } from '../credentials-manager';
 import { Logger } from '../logger';
-import { getTokenManager } from '../token-manager';
 
 const logger = new Logger('Summarizer');
 
@@ -20,8 +19,8 @@ export interface SummaryResult {
 
 /**
  * Per-call options of the summarizers. `tenantUserId` = the user the summary is
- * made for (the conversation's / session's user): in llmux mode the call carries
- * their own key, so it is metered under their tenant; absent → the shared key.
+ * made for (the conversation's / session's user): the call carries their own
+ * llmux key, so it is metered under their tenant; absent → the shared key.
  * `mainModel` = the session's model when the summary is made for a live session.
  * The model is an aux tier of the main model — `mainModel`, else the user's
  * default model (`agent-runtime/aux-model.ts`).
@@ -38,38 +37,25 @@ function auxFor(tier: AuxTier, opts: SummarizerCallOptions, override?: string): 
 
 /**
  * Summarize assistant response into a title and body.
- * Uses Agent SDK (OAuth) — same auth path as all other Claude calls.
  * Returns null on failure (graceful degradation).
  */
 export async function summarizeResponse(
   content: string,
   opts: SummarizerCallOptions = {},
 ): Promise<SummaryResult | null> {
-  let lease: SlotAuthLease | null = null;
-  try {
-    try {
-      lease = await ensureActiveSlotAuth(getTokenManager(), 'summarizer');
-    } catch (credErr) {
-      if (credErr instanceof NoHealthySlotError) {
-        logger.warn('Credentials invalid, summarization disabled', { error: credErr.message });
-        return null;
-      }
-      throw credErr;
-    }
+  // Truncate very long content to save tokens
+  const maxContentLength = 8000;
+  const truncatedContent =
+    content.length > maxContentLength ? `${content.substring(0, maxContentLength)}\n...[truncated]` : content;
 
-    // Truncate very long content to save tokens
-    const maxContentLength = 8000;
-    const truncatedContent =
-      content.length > maxContentLength ? `${content.substring(0, maxContentLength)}\n...[truncated]` : content;
-
-    const prompt = `Summarize this AI assistant response. Output ONLY a JSON object with "title" (1 short line, max 60 chars) and "body" (3 concise lines separated by \\n). No markdown, no code blocks, just raw JSON.
+  const prompt = `Summarize this AI assistant response. Output ONLY a JSON object with "title" (1 short line, max 60 chars) and "body" (3 concise lines separated by \\n). No markdown, no code blocks, just raw JSON.
 
 Response to summarize:
 ${truncatedContent}`;
 
-    // Use options.env (not process.env) so concurrent leases don't
-    // clobber the shared CLAUDE_CODE_OAUTH_TOKEN.
-    const { env } = buildQueryEnv(lease, { llmuxTenant: await userTenantKey(opts.tenantUserId) });
+  try {
+    await assertLlmuxAnswers();
+    const { env } = buildQueryEnv({ llmuxTenant: await userTenantKey(opts.tenantUserId) });
     // The `sonnet` tier of the main model; SUMMARY_MODEL (operator) overrides it.
     const aux = auxFor('sonnet', opts, config.conversation.summaryModel);
     const options = buildOneShotOptions({
@@ -80,33 +66,28 @@ ${truncatedContent}`;
       logger,
       stderrLabel: 'Summarizer',
     });
+    const assistantText = await runOneShotText(prompt, options);
 
-    try {
-      const assistantText = await runOneShotText(prompt, options);
-
-      // Strip markdown code block wrappers (LLMs frequently add them despite instructions)
-      let cleanText = assistantText.trim();
-      if (cleanText.startsWith('```')) {
-        cleanText = cleanText.replace(/^```(?:json)?\n?/, '').replace(/\n?```$/, '');
-      }
-
-      // Parse JSON response
-      const parsed = JSON.parse(cleanText);
-      if (parsed.title && parsed.body) {
-        return {
-          title: String(parsed.title).substring(0, 100),
-          body: String(parsed.body).substring(0, 500),
-        };
-      }
-
-      logger.warn('Summarizer returned unexpected format', { text: assistantText.substring(0, 200) });
-      return null;
-    } catch (error) {
-      logger.error('Summarization failed', error);
-      return null;
+    // Strip markdown code block wrappers (LLMs frequently add them despite instructions)
+    let cleanText = assistantText.trim();
+    if (cleanText.startsWith('```')) {
+      cleanText = cleanText.replace(/^```(?:json)?\n?/, '').replace(/\n?```$/, '');
     }
-  } finally {
-    if (lease) await lease.release();
+
+    // Parse JSON response
+    const parsed = JSON.parse(cleanText);
+    if (parsed.title && parsed.body) {
+      return {
+        title: String(parsed.title).substring(0, 100),
+        body: String(parsed.body).substring(0, 500),
+      };
+    }
+
+    logger.warn('Summarizer returned unexpected format', { text: assistantText.substring(0, 200) });
+    return null;
+  } catch (error) {
+    logger.error('Summarization failed', error);
+    return null;
   }
 }
 
@@ -181,10 +162,9 @@ async function runTitleQuery(
   aux: AuxModel,
   system: string,
   prompt: string,
-  lease: SlotAuthLease,
   llmuxTenant: TenantKeyLease | null,
 ): Promise<string | null> {
-  const { env } = buildQueryEnv(lease, { llmuxTenant });
+  const { env } = buildQueryEnv({ llmuxTenant });
   const options = buildOneShotOptions({
     model: aux.model,
     effort: aux.effort,
@@ -222,24 +202,14 @@ export async function generateSessionSummaryTitle(
   opts: SummarizerCallOptions = {},
 ): Promise<SessionSummaryTitleResult | null> {
   if (!userMessages || userMessages.length === 0) return null;
-  let lease: SlotAuthLease | null = null;
   try {
-    try {
-      lease = await ensureActiveSlotAuth(getTokenManager(), 'session-summary-title');
-    } catch (credErr) {
-      if (credErr instanceof NoHealthySlotError) {
-        logger.warn('Credentials invalid, session summary title disabled', { error: credErr.message });
-        return null;
-      }
-      throw credErr;
-    }
-
+    await assertLlmuxAnswers();
     const { system, prompt } = buildPromptParts(userMessages, sessionLinks);
     // Resolved once: the Sonnet fallback below runs for the same user.
     const llmuxTenant = await userTenantKey(opts.tenantUserId);
 
     // The haiku tier first — cheap default.
-    let title = await runTitleQuery(auxFor('haiku', opts), system, prompt, lease, llmuxTenant);
+    let title = await runTitleQuery(auxFor('haiku', opts), system, prompt, llmuxTenant);
     if (title && titlePassesQuality(title)) {
       return { title, model: 'haiku' };
     }
@@ -247,7 +217,7 @@ export async function generateSessionSummaryTitle(
       preview: title?.slice(0, 40),
     });
 
-    title = await runTitleQuery(auxFor('sonnet', opts), system, prompt, lease, llmuxTenant);
+    title = await runTitleQuery(auxFor('sonnet', opts), system, prompt, llmuxTenant);
     if (title && titlePassesQuality(title)) {
       return { title, model: 'sonnet' };
     }
@@ -258,7 +228,5 @@ export async function generateSessionSummaryTitle(
   } catch (err) {
     logger.error('SessionSummaryTitle failed', err);
     return null;
-  } finally {
-    if (lease) await lease.release();
   }
 }

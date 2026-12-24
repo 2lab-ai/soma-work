@@ -129,7 +129,11 @@ async function pushRefusalFor(placement: NodePlacement): Promise<string> {
   } as ConversationSession;
   const { options } = await buildStreamOptions(
     {
-      queryEnv: { PATH: '/usr/bin:/bin', ANTHROPIC_API_KEY: 'owner-tenant-key' },
+      queryEnv: {
+        PATH: '/usr/bin:/bin',
+        ANTHROPIC_BASE_URL: 'http://127.0.0.1:3456',
+        ANTHROPIC_API_KEY: 'owner-tenant-key',
+      },
       session,
       workingDirectory: path.join(tmpRoot, 'no-main-folder'),
       slackContext: { user: OWNER, channel: 'C1646', threadTs: '1700000000.0003' } as SlackContext,

@@ -25,7 +25,6 @@
     "test:release": "vitest run --pool=forks --isolate --maxWorkers=1 --testTimeout=30000 --hookTimeout=120000",
     "test:watch": "vitest",
     "verify:lean": "bash scripts/verification/lean-verify.sh",
-    "smoke:mcp-bins": "node scripts/smoke/mcp-bins.js",
     "smoke:assets": "npm run smoke:assets --workspaces --if-present",
     "smoke:deploy-bundle": "node scripts/smoke/deploy-bundle.js",
     "smoke:setup-package": "node scripts/smoke/setup-package.js",
@@ -48,7 +47,6 @@
   "devDependencies": {
     "@biomejs/biome": "^2.4.10",
     "@types/node": "=24.0.4",
-    "@types/proper-lockfile": "^4.1.4",
     "@types/ws": "^8.18.1",
     "esbuild": "0.25.5",
     "happy-dom": "20.0.11",
@@ -77,7 +75,6 @@
     "jsonwebtoken": "=9.0.2",
     "node-fetch": "=3.3.2",
     "playwright": "^1.60.0",
-    "proper-lockfile": "^4.1.2",
     "rotating-file-stream": "^3.2.9",
     "soma-lib": "https://github.com/2lab-ai/soma-lib/releases/download/v0.9.0/soma-lib-0.9.0.tgz",
     "ulid": "^3.0.2",

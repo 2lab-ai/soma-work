@@ -18,7 +18,7 @@ Policy summary and the refused set: [07-permission-system.md §6a-2](./07-permis
 | Server: refuse again, identity, run | `packages/mcp-servers/dev-tools/dev-tools-mcp-server.ts` |
 | PR-issue precondition (step 6) | `src/hooks/pr-issue-guard.ts` `handlePrIssuePrecondition`, the body from `ghPrCreateBody` (`gh-argv.ts`) |
 | Plan mode (step 6c) | `src/agent-runtime/policy/plan-pending-guard.ts` `checkPlanPendingCall` |
-| Registration (Slack context + bot GitHub identity) | `src/mcp-config-builder.ts`, `src/internal-mcp-server-resolver.ts` |
+| Registration (Slack context + bot GitHub identity) | `src/mcp-config-builder.ts` `devToolsSettings`, `src/internal-mcp-servers.ts` |
 | Link capture | `packages/slack/src/session-link-capture.ts` `githubWritesOf` (argv → quoted `gh …`), `githubEffectsOf` (reads `stdout` then `stderr`) |
 | Model-facing text | `src/prompt/workflows/{deploy,pr-review,jira-create-pr}.prompt`, `src/local/skills/{deploy-qa,qa-issue,github-pr,zcheck}/SKILL.md` |
 

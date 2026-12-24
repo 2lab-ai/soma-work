@@ -217,11 +217,11 @@ describe('TokenBurnMonitor', () => {
     expect(posts).toEqual([]);
   });
 
-  it('says why when llmux is not in use, and posts nothing', async () => {
+  it('says why when llmux could not be read, and posts nothing', async () => {
     const m = monitor();
-    status = { ok: false, reason: 'auth mode is cct — llmux not in use' };
+    status = { ok: false, reason: 'llmux unreachable' };
     const r = await m.check('manual');
-    expect(r.unavailable).toMatch(/llmux not in use/);
+    expect(r.unavailable).toMatch(/llmux unreachable/);
     expect(posts).toEqual([]);
   });
 

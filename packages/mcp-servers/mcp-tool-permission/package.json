@@ -5,18 +5,18 @@
   "main": "./dist/mcp-tool-permission-mcp-server.js",
   "types": "./dist/mcp-tool-permission-mcp-server.d.ts",
   "exports": {
-    "./bin": "./dist/mcp-tool-permission-mcp-server.js"
+    ".": "./dist/mcp-tool-permission-mcp-server.js"
   },
-  "bin": {
-    "mcp-tool-permission-mcp-server": "./dist/mcp-tool-permission-mcp-server.js"
-  },
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.json"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.27.0",
     "@slack/web-api": "^7.15.1",
+    "@soma/common": "*",
     "@soma/process-shared": "*"
   }
 }

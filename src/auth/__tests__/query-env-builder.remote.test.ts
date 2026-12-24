@@ -80,29 +80,22 @@ describe('llmUpstreamOf — the turn’s own tenant, read from the credentials t
     });
   });
 
-  it('a subscription lease: Anthropic’s API with the OAuth token and its beta', () => {
-    expect(llmUpstreamOf({ CLAUDE_CODE_OAUTH_TOKEN: 'o' })).toEqual({
-      baseUrl: 'https://api.anthropic.com',
-      headers: { authorization: 'Bearer o' },
-      betas: ['oauth-2025-04-20'],
-    });
-  });
-
-  it('an auth token: bearer', () => {
-    expect(llmUpstreamOf({ ANTHROPIC_AUTH_TOKEN: 't', ANTHROPIC_BASE_URL: 'https://gw.example' })).toEqual({
-      baseUrl: 'https://gw.example',
-      headers: { authorization: 'Bearer t' },
-    });
-  });
-
   it('the operator’s custom headers ride with the main side’s request', () => {
     expect(
-      llmUpstreamOf({ ANTHROPIC_API_KEY: 'k', ANTHROPIC_CUSTOM_HEADERS: 'X-Tenant: acme\nx-api-key: nope\nbad line' }),
-    ).toEqual({ baseUrl: 'https://api.anthropic.com', headers: { 'x-api-key': 'k', 'x-tenant': 'acme' } });
+      llmUpstreamOf({
+        ANTHROPIC_BASE_URL: 'http://llmux.example:9000',
+        ANTHROPIC_API_KEY: 'k',
+        ANTHROPIC_CUSTOM_HEADERS: 'X-Tenant: acme\nx-api-key: nope\nbad line',
+      }),
+    ).toEqual({ baseUrl: 'http://llmux.example:9000', headers: { 'x-api-key': 'k', 'x-tenant': 'acme' } });
   });
 
-  it('no credential: no upstream (the turn cannot be served)', () => {
-    expect(() => llmUpstreamOf({ PATH: '/usr/bin' })).toThrow(/credential/);
+  it.each([
+    ['no key', { ANTHROPIC_BASE_URL: 'http://llmux.example:9000' }],
+    ['no address: never a provider’s own', { ANTHROPIC_API_KEY: 'k' }],
+    ['a provider login only', { CLAUDE_CODE_OAUTH_TOKEN: 'o', ANTHROPIC_AUTH_TOKEN: 't' }],
+  ])('%s: no upstream (the turn cannot be served)', (_label, env) => {
+    expect(() => llmUpstreamOf(env)).toThrow(/llmux/);
   });
 });
 

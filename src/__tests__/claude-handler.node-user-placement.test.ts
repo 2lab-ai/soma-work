@@ -20,18 +20,12 @@ const { buildStreamOptionsMock, queryMock, PORT } = vi.hoisted(() => ({
 }));
 
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({ query: queryMock }));
-vi.mock('../credentials-manager', () => ({
-  ensureActiveSlotAuth: vi.fn(async () => ({ keyId: 'slot-1', heartbeat: async () => {}, release: async () => {} })),
-  getCredentialStatus: () => ({}),
-  NoHealthySlotError: class NoHealthySlotError extends Error {},
-}));
-vi.mock('../credential-alert', () => ({ sendCredentialAlert: vi.fn(async () => {}) }));
-vi.mock('../token-manager', () => ({ getTokenManager: () => ({}) }));
+vi.mock('../auth/llmux-reachable', () => ({ assertLlmuxAnswers: vi.fn(async () => {}) }));
 vi.mock('../auth/llmux-tenant-keys', () => ({
   ensureTenantKey: vi.fn(async (user: string) => ({ secret: `lmk-${user}`, baseUrl: 'http://127.0.0.1:3456' })),
 }));
 vi.mock('../auth/query-env-builder', () => ({
-  buildQueryEnv: vi.fn((_lease: unknown, opts: { llmuxTenant?: { baseUrl: string; secret: string } }) => ({
+  buildQueryEnv: vi.fn((opts: { llmuxTenant?: { baseUrl: string; secret: string } }) => ({
     env: { ANTHROPIC_BASE_URL: opts.llmuxTenant?.baseUrl, ANTHROPIC_API_KEY: opts.llmuxTenant?.secret },
   })),
 }));

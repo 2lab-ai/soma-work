@@ -58,15 +58,6 @@ vi.mock('../../../session/compaction-context-builder', () => ({
   buildCompactionContext: vi.fn().mockReturnValue(null),
   snapshotFromSession: vi.fn().mockReturnValue({}),
 }));
-vi.mock('../../../token-manager', () => ({
-  getTokenManager: () => ({
-    getActiveToken: vi.fn().mockReturnValue(null),
-    listTokens: vi.fn().mockReturnValue([]),
-    rotateOnRateLimit: vi.fn().mockResolvedValue({ rotated: null, skipReason: 'no-eligible' }),
-    fetchAndStoreUsage: vi.fn().mockResolvedValue(null),
-  }),
-  parseCooldownTime: vi.fn().mockReturnValue(null),
-}));
 
 import { createRequire } from 'node:module';
 import { LOG_DETAIL } from '@soma/slack/output-flags';

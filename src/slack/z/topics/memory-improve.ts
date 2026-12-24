@@ -1,11 +1,10 @@
 import { buildOneShotOptions, runOneShotText } from '../../../agent-runtime';
 import { auxModelFor } from '../../../agent-runtime/aux-model';
+import { assertLlmuxAnswers } from '../../../auth/llmux-reachable';
 import { buildQueryEnv } from '../../../auth/query-env-builder';
 import { userTenantKey } from '../../../auth/user-tenant-key';
 import { config } from '../../../config';
-import { ensureActiveSlotAuth, NoHealthySlotError, type SlotAuthLease } from '../../../credentials-manager';
 import { Logger } from '../../../logger';
-import { getTokenManager } from '../../../token-manager';
 import { getPerEntryCap } from '../../../user-memory-store';
 
 const logger = new Logger('MemoryImprove');
@@ -21,49 +20,34 @@ const USER_ALL_PROMPT =
 
 /**
  * Per-call options. `tenantUserId` = the user whose memory is being edited (the
- * one who clicked improve): in llmux mode the call carries their own key, so it
- * is metered under their tenant; absent → the shared key.
+ * one who clicked improve): the call carries their own llmux key, so it is
+ * metered under their tenant; absent → the shared key.
  */
 export interface MemoryImproveOptions {
   tenantUserId?: string;
 }
 
 async function runQuery(prompt: string, systemPrompt: string, opts: MemoryImproveOptions): Promise<string> {
-  let lease: SlotAuthLease | null = null;
-  try {
-    try {
-      lease = await ensureActiveSlotAuth(getTokenManager(), 'memory-improve');
-    } catch (credErr) {
-      if (credErr instanceof NoHealthySlotError) {
-        throw new Error(`credentials invalid: ${credErr.message}`);
-      }
-      throw credErr;
-    }
+  await assertLlmuxAnswers();
+  const { env } = buildQueryEnv({ llmuxTenant: await userTenantKey(opts.tenantUserId) });
+  // `disableThinking: false` preserves the pre-refactor behaviour —
+  // memory-improve is the only one-shot helper that does NOT pass
+  // `thinking: { type: 'disabled' }` and lets the SDK default apply.
+  // The explicit flag surfaces the divergence; a separate behaviour PR
+  // can decide whether this is intentional or a latent #762-class risk.
+  // The `sonnet` tier of the user's default model; SUMMARY_MODEL (operator) overrides it.
+  const aux = auxModelFor('sonnet', { userId: opts.tenantUserId, override: config.conversation.summaryModel });
+  const options = buildOneShotOptions({
+    model: aux.model,
+    effort: aux.effort,
+    systemPrompt,
+    env,
+    logger,
+    stderrLabel: 'MemoryImprove',
+    disableThinking: false,
+  });
 
-    // Use options.env (not process.env) so concurrent leases don't
-    // clobber the shared CLAUDE_CODE_OAUTH_TOKEN.
-    const { env } = buildQueryEnv(lease, { llmuxTenant: await userTenantKey(opts.tenantUserId) });
-    // `disableThinking: false` preserves the pre-refactor behaviour —
-    // memory-improve is the only one-shot helper that does NOT pass
-    // `thinking: { type: 'disabled' }` and lets the SDK default apply.
-    // The explicit flag surfaces the divergence; a separate behaviour PR
-    // can decide whether this is intentional or a latent #762-class risk.
-    // The `sonnet` tier of the user's default model; SUMMARY_MODEL (operator) overrides it.
-    const aux = auxModelFor('sonnet', { userId: opts.tenantUserId, override: config.conversation.summaryModel });
-    const options = buildOneShotOptions({
-      model: aux.model,
-      effort: aux.effort,
-      systemPrompt,
-      env,
-      logger,
-      stderrLabel: 'MemoryImprove',
-      disableThinking: false,
-    });
-
-    return await runOneShotText(prompt, options);
-  } finally {
-    if (lease) await lease.release();
-  }
+  return runOneShotText(prompt, options);
 }
 
 export async function improveEntry(

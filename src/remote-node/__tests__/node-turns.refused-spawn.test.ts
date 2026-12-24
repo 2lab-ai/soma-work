@@ -29,7 +29,11 @@ import { deferredChannel } from '../turn-channel';
 
 const PLACEMENT = { nodeId: 'node_0123456789abcdef', workDir: '/Users/owner/soma-work/s1', repo: 'owner/repo' };
 const SESSION = 'work:C1549:1.1';
-const MAIN_ENV = { PATH: '/usr/bin:/bin', ANTHROPIC_API_KEY: 'owner-tenant-key-SECRET-1549' };
+const MAIN_ENV = {
+  PATH: '/usr/bin:/bin',
+  ANTHROPIC_BASE_URL: 'http://127.0.0.1:3456',
+  ANTHROPIC_API_KEY: 'owner-tenant-key-SECRET-1549',
+};
 
 let dataDir: string;
 let services: RemoteNodeServices;

@@ -57,9 +57,6 @@ describe('packages-srp Phase 2 slack contract', () => {
       './commands/command-router': './dist/commands/command-router.js',
       './completion-message-tracker': './dist/completion-message-tracker.js',
       './create-fork-executor': './dist/create-fork-executor.js',
-      './cct/action-value': './dist/cct/action-value.js',
-      './cct/render-in-place': './dist/cct/render-in-place.js',
-      './cct/views': './dist/cct/views.js',
       './context-window-manager': './dist/context-window-manager.js',
       './directives': './dist/directives/index.js',
       './directives/channel-message-directive': './dist/directives/channel-message-directive.js',
@@ -85,6 +82,7 @@ describe('packages-srp Phase 2 slack contract', () => {
       './pipeline/local-slash-command': './dist/pipeline/local-slash-command.js',
       './pipeline/types': './dist/pipeline/types.js',
       './reaction-manager': './dist/reaction-manager.js',
+      './render-in-place': './dist/render-in-place.js',
       './release-notifier': './dist/release-notifier.js',
       './request-coordinator': './dist/request-coordinator.js',
       './session-manager': './dist/session-manager.js',
@@ -142,9 +140,6 @@ describe('packages-srp Phase 2 slack contract', () => {
       'commands/command-router',
       'completion-message-tracker',
       'create-fork-executor',
-      'cct/action-value',
-      'cct/render-in-place',
-      'cct/views',
       'context-window-manager',
       'dispatch-abort',
       'event-router',
@@ -215,7 +210,7 @@ describe('packages-srp Phase 2 slack contract', () => {
       expect(legacyText, legacySource).toContain(`@soma/slack/${moduleName}`);
       expect(legacyText, legacySource).toMatch(/\bexport\s/);
       expect(legacyText, legacySource).not.toMatch(
-        /function escapeSlackMrkdwn|const VERBOSITY_MAP|const TOMBSTONE_HINTS|SLASH_BUTTON_VALUE_MAX|class ActionHandlers|class ActionPanelBuilder|class AssistantStatusManager|class ChannelEphemeralZRespond|class ChoiceMessageBuilder|class CommandParser|class CommandRouter|class DirectoryFormatter|class DispatchAbortError|class DmZRespond|class EventRouter|class HandoffBudgetExhaustedError|class InputProcessor|class MessageFormatter|class MessageValidator|class McpHealthMonitor|class McpStatusDisplay|class SessionInitializer|class SessionUiManager|class SlashCommandAdapter|class SlashZRespond|class StreamExecutor|class StreamProcessor|class SummaryService|class SummaryTimer|class CompletionMessageTracker|class ThreadHeaderBuilder|class ThreadPanel|class ThreadSurface|class TodoDisplayManager|class ToolEventProcessor|class ToolFormatter|class TurnNotifier|class TurnRenderDebouncer|class TurnSurface|class ZRouter|class ChannelMessageDirectiveHandler|class SessionLinkDirectiveHandler|class SourceWorkingDirDirectiveHandler|class ContextWindowManager|class ReactionManager|class RequestCoordinator|class SlackApiHelper|class StatusReporter|class TaskListBlockBuilder|class ToolTracker|class UserChoiceExtractor|class UserChoiceHandler|function buildAssistantConfig|function buildInstructionConfirmBlocks|function buildMarkerBlocks|function buildRequestCompleteBlocks|function buildRequestStartBlocks|function checkAndConsumeBudget|function checkRepoChannelMatch|function classifyClick|function consumePendingSkillUpload|function createAssistantContainer|function createForkExecutor|function determineTurnCategory|function extractTaskIdFromResult|function formatDispatchAbortMessage|function getChannelDescription|function markdownToBlocks|function normalizeUtilizationToPercent|function notifyRelease|function notifyStartup|function parseTopic|function registerChannel|function renderInPlace|function scanChannels|function setSlackWorkspaceUrl|function translateToCommand|function uploadSkillFile/,
+        /function escapeSlackMrkdwn|const VERBOSITY_MAP|const TOMBSTONE_HINTS|SLASH_BUTTON_VALUE_MAX|class ActionHandlers|class ActionPanelBuilder|class AssistantStatusManager|class ChannelEphemeralZRespond|class ChoiceMessageBuilder|class CommandParser|class CommandRouter|class DirectoryFormatter|class DispatchAbortError|class DmZRespond|class EventRouter|class HandoffBudgetExhaustedError|class InputProcessor|class MessageFormatter|class MessageValidator|class McpHealthMonitor|class McpStatusDisplay|class SessionInitializer|class SessionUiManager|class SlashCommandAdapter|class SlashZRespond|class StreamExecutor|class StreamProcessor|class SummaryService|class SummaryTimer|class CompletionMessageTracker|class ThreadHeaderBuilder|class ThreadPanel|class ThreadSurface|class TodoDisplayManager|class ToolEventProcessor|class ToolFormatter|class TurnNotifier|class TurnRenderDebouncer|class TurnSurface|class ZRouter|class ChannelMessageDirectiveHandler|class SessionLinkDirectiveHandler|class SourceWorkingDirDirectiveHandler|class ContextWindowManager|class ReactionManager|class RequestCoordinator|class SlackApiHelper|class StatusReporter|class TaskListBlockBuilder|class ToolTracker|class UserChoiceExtractor|class UserChoiceHandler|function buildAssistantConfig|function buildInstructionConfirmBlocks|function buildMarkerBlocks|function buildRequestCompleteBlocks|function buildRequestStartBlocks|function checkAndConsumeBudget|function checkRepoChannelMatch|function classifyClick|function consumePendingSkillUpload|function createAssistantContainer|function createForkExecutor|function determineTurnCategory|function extractTaskIdFromResult|function formatDispatchAbortMessage|function getChannelDescription|function markdownToBlocks|function notifyRelease|function notifyStartup|function parseTopic|function registerChannel|function renderInPlace|function scanChannels|function setSlackWorkspaceUrl|function translateToCommand|function uploadSkillFile/,
       );
     }
 

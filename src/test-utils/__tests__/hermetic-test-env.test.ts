@@ -14,7 +14,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { isolateTestEnv } from '../hermetic-test-env';
+import { isolateTestEnv, UNREACHABLE_LLMUX_URL } from '../hermetic-test-env';
 
 const scratchDirs: string[] = [];
 
@@ -75,7 +75,6 @@ describe('isolateTestEnv', () => {
       'SOMAWORK_HOME',
       'SOMA_HOME',
       'AUTH_MODE',
-      'ANTHROPIC_BASE_URL',
       'ANTHROPIC_API_KEY',
       'CLAUDE_CODE_OAUTH_TOKEN',
       'CLAUDE_CONFIG_DIR',
@@ -100,6 +99,15 @@ describe('isolateTestEnv', () => {
     expect(env.DATA_DIR).toBe(path.join(scratch, 'data'));
     // No .env in the scratch dir → env-paths' dotenv.config() loads nothing.
     expect(fs.existsSync(path.join(scratch, '.env'))).toBe(false);
+  });
+
+  it('points at no llmux: a test cannot reach the one of this host, nor read its admin key', () => {
+    const scratch = makeScratch();
+    const env = deploymentShellEnv();
+    isolateTestEnv(env, scratch);
+    expect(env.ANTHROPIC_BASE_URL).toBe(UNREACHABLE_LLMUX_URL);
+    expect(env.LLMUX_CONFIG).toBe(path.join(scratch, 'llmux.json'));
+    expect(fs.existsSync(env.LLMUX_CONFIG as string)).toBe(false);
   });
 
   it('keeps generic process and tooling variables', () => {
@@ -138,19 +146,18 @@ describe('isolateTestEnv — npm config and the real-SDK opt-in', () => {
     expect(env).not.toHaveProperty('AUTH_MODE');
   });
 
-  it('with SOMA_TEST_REAL_SDK=1 keeps auth variables but still pins config/data and drops the rest', () => {
+  it('with SOMA_TEST_REAL_SDK=1 keeps the llmux variables but still pins config/data and drops the rest', () => {
     const scratch = makeScratch();
     const env = { ...deploymentShellEnv(), SOMA_TEST_REAL_SDK: '1' };
     isolateTestEnv(env, scratch);
     expect(env).toMatchObject({
       SOMA_TEST_REAL_SDK: '1',
-      AUTH_MODE: 'llmux',
       ANTHROPIC_BASE_URL: 'http://localhost:3456',
       ANTHROPIC_API_KEY: 'sk-live',
-      CLAUDE_CODE_OAUTH_TOKEN: 'sk-ant-oat01-live',
       SOMA_CONFIG_DIR: scratch,
       DATA_DIR: path.join(scratch, 'data'),
     });
+    expect(env).not.toHaveProperty('CLAUDE_CODE_OAUTH_TOKEN');
     expect(env).not.toHaveProperty('SOMA_DATA_DIR');
     expect(env).not.toHaveProperty('SLACK_BOT_TOKEN');
     expect(env).not.toHaveProperty('GITHUB_PRIVATE_KEY');
@@ -163,7 +170,7 @@ describe('vitest wiring (this process)', () => {
     expect(configDir, 'setupFiles must pin SOMA_CONFIG_DIR').toBeTruthy();
     expect(path.basename(configDir as string)).toMatch(/^soma-work-test-/);
     expect(process.env.DATA_DIR).toBe(path.join(configDir as string, 'data'));
-    expect(process.env.AUTH_MODE).toBeUndefined();
+    expect(process.env.ANTHROPIC_BASE_URL).toBe(UNREACHABLE_LLMUX_URL);
     expect(process.env.SLACK_BOT_TOKEN).toBeUndefined();
 
     const envPaths = await import('../../env-paths');

@@ -11,6 +11,9 @@ const args = {
   effects: '페이지 하나를 연다. 파일은 바꾸지 않는다.',
 };
 
+/** What the shell may see: here, only where to find itself. */
+const ENV = { PATH: process.env.PATH };
+
 const deps = {
   checkSyntax: () => ({ checked: true, ok: true, tool: 'bash -n' }),
   now: () => 1_700_000_000_000,
@@ -23,8 +26,8 @@ describe('user-action MCP server', () => {
     expect(INSTRUCT_USER_TOOL.inputSchema.required).toEqual(['title', 'host', 'why', 'script', 'expect', 'effects']);
   });
 
-  it('returns a pending record carrying the inspection', () => {
-    const res = buildInstructUserResponse(args, deps);
+  it('returns a pending record carrying the inspection', async () => {
+    const res = await buildInstructUserResponse(args, deps);
     expect(res.ok).toBe(true);
     if (!res.ok) return;
     expect(res.action).toMatchObject({
@@ -39,8 +42,8 @@ describe('user-action MCP server', () => {
     expect(res.action.inspection.syntax).toEqual({ checked: true, ok: true, tool: 'bash -n' });
   });
 
-  it('refuses a script that does not parse, with the checker message, so the model fixes it first', () => {
-    const res = buildInstructUserResponse(
+  it('refuses a script that does not parse, with the checker message, so the model fixes it first', async () => {
+    const res = await buildInstructUserResponse(
       { ...args, script: 'if true; then echo' },
       { ...deps, checkSyntax: () => ({ checked: true, ok: false, tool: 'bash -n', message: 'syntax error' }) },
     );
@@ -50,41 +53,44 @@ describe('user-action MCP server', () => {
     expect(res.error.message).toContain('syntax error');
   });
 
-  it('passes validation errors through', () => {
-    const res = buildInstructUserResponse({ ...args, host: '' }, deps);
+  it('passes validation errors through', async () => {
+    const res = await buildInstructUserResponse({ ...args, host: '' }, deps);
     expect(res.ok).toBe(false);
     if (res.ok) return;
     expect(res.error.code).toBe('INVALID_ARGS');
   });
 
-  it('checkScriptSyntax parses with bash -n and never runs the script', () => {
-    const ok = checkScriptSyntax('echo hi && touch /tmp/should-not-exist-user-action-test', 'bash');
+  it('checkScriptSyntax parses with bash -n and never runs the script', async () => {
+    const ok = await checkScriptSyntax('echo hi && touch /tmp/should-not-exist-user-action-test', 'bash', { env: ENV });
     expect(ok).toMatchObject({ checked: true, ok: true, tool: 'bash -n' });
     expect(fs.existsSync('/tmp/should-not-exist-user-action-test')).toBe(false);
-    const bad = checkScriptSyntax('if true; then echo', 'bash');
+    const bad = await checkScriptSyntax('if true; then echo', 'bash', { env: ENV });
     expect(bad.checked).toBe(true);
     expect(bad.ok).toBe(false);
     expect(bad.message).toBeTruthy();
   });
 
-  it('an unclosed heredoc is a syntax error, though bash -n passes it: pasted, it would swallow what follows', () => {
+  it('an unclosed heredoc is a syntax error, though bash -n passes it: pasted, it would swallow what follows', async () => {
     for (const script of ['cat <<EOF\nhello', 'cat <<EOF', "cat <<'EOF' > /tmp/x\nhello\nEO"]) {
-      const res = buildInstructUserResponse({ ...args, script }, deps);
+      const res = await buildInstructUserResponse({ ...args, script }, deps);
       expect(res.ok).toBe(false);
       if (res.ok) continue;
       expect(res.error.code).toBe('SYNTAX_ERROR');
       expect(res.error.message).toMatch(/here-document/);
     }
-    expect(buildInstructUserResponse({ ...args, script: 'cat <<EOF\nhello\nEOF' }, deps).ok).toBe(true);
+    expect((await buildInstructUserResponse({ ...args, script: 'cat <<EOF\nhello\nEOF' }, deps)).ok).toBe(true);
   });
 
-  it('checkScriptSyntax reports a missing shell as unchecked instead of pretending it passed', () => {
-    const r = checkScriptSyntax('date', 'zsh', { bash: 'bash', zsh: 'no-such-shell-user-action-test', sh: 'sh' });
+  it('checkScriptSyntax reports a missing shell as unchecked instead of pretending it passed', async () => {
+    const r = await checkScriptSyntax('date', 'zsh', {
+      env: ENV,
+      checkers: { bash: 'bash', zsh: 'no-such-shell-user-action-test', sh: 'sh' },
+    });
     expect(r).toMatchObject({ checked: false, ok: false });
   });
 
-  it('a script with an unchecked syntax is handed over, but its verdict is caution', () => {
-    const res = buildInstructUserResponse(args, { ...deps, checkSyntax: () => ({ checked: false, ok: false }) });
+  it('a script with an unchecked syntax is handed over, but its verdict is caution', async () => {
+    const res = await buildInstructUserResponse(args, { ...deps, checkSyntax: () => ({ checked: false, ok: false }) });
     expect(res.ok).toBe(true);
     if (!res.ok) return;
     expect(res.action.inspection.verdict).toBe('caution');

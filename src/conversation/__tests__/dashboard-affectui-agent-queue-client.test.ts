@@ -792,7 +792,7 @@ describe('wiring — the lane’s job boxes, the paint, the fold, the drawer', (
     expect(early.data).toEqual({ a: 1 });
   });
 
-  it('paintCapacity: the tiles first; the LLM view hidden on an auth-mode deployment or while its tile is closed, else unfolded', () => {
+  it('paintCapacity: the tiles first; the LLM view hidden while its tile is closed, else unfolded', () => {
     const els: Record<string, any> = { capacity: { hidden: true }, 'capacity-aq': {} };
     const paints: unknown[] = [];
     let tiles = 0;
@@ -813,18 +813,15 @@ describe('wiring — the lane’s job boxes, the paint, the fold, the drawer', (
         () => tiles++,
         () => open,
       );
-    expect(mk({ available: false, reason: 'auth mode — no llmux', groups: [] }, 'llm')).toBe(null);
-    expect(els.capacity.hidden).toBe(true);
-    expect(paints).toEqual([]);
-    expect(tiles).toBe(1);
     // A closed LLM tile (or the node tile open) draws no LLM view.
     expect(mk({ available: true, groups: [] }, 'node')).toBe(null);
     expect(els.capacity.hidden).toBe(true);
     expect(paints).toEqual([]);
+    expect(tiles).toBe(1);
     expect(mk({ available: true, groups: [] }, 'llm')).toBe(false);
     expect(els.capacity.hidden).toBe(false);
     expect(paints).toEqual([{ mapped: true, collapsible: false, collapsed: { capacity: false } }]);
-    expect(tiles).toBe(3);
+    expect(tiles).toBe(2);
     // the loader only fetches and paints: selection, focus and announcements are the element's
     const loader = clientFn('loadCapacity');
     expect(loader).toContain('_capacityView = data.capacity || null;');

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { showAside } from '@soma/common/display-lane';
 import { displayLangOf, runWithDisplayLang, stripEchoedDisplayLangTag } from '@soma/common/i18n';
-import { Logger, redactAnthropicSecrets, redactErrorText } from '@soma/common/logger';
+import { Logger, redactErrorText } from '@soma/common/logger';
 import {
   boundRateLimitDelayMs,
   parseRetryAfterMs,
@@ -149,18 +149,6 @@ type ModelCommandResult = any;
 type SaveContextResultPayload = any;
 type SessionResourceUpdateRequest = any;
 type SessionUsage = any;
-
-/** The slot's usage read. There is no 5-hour window (2026-11); a stored `fiveHour` is not read. */
-interface UsageSnapshot {
-  sevenDay?: { utilization?: number };
-}
-
-interface ActiveTokenInfo {
-  slotId?: string;
-  tokenLabel?: string;
-  provider?: string;
-  [key: string]: any;
-}
 
 type OneMUnavailableKind = 'entitlement' | 'auth' | 'none';
 
@@ -345,8 +333,6 @@ export interface StreamExecutorProviders {
   checkAndSchedulePendingCompact?: (args: any) => Promise<unknown>;
   buildCompactionContext?: (snapshot: any) => any;
   snapshotFromSession?: (session: ConversationSession) => any;
-  getTokenManager?: () => any;
-  parseCooldownTime?: (text: string) => Date | null;
   coerceToAvailableModel?: (model: string) => string;
   userSettingsStore?: any;
   /**
@@ -450,13 +436,6 @@ let streamExecutorProviders: Required<StreamExecutorProviders> = {
   checkAndSchedulePendingCompact: async () => undefined,
   buildCompactionContext: () => null,
   snapshotFromSession: () => ({}),
-  getTokenManager: () => ({
-    getActiveToken: () => null,
-    listTokens: () => [],
-    rotateOnRateLimit: async () => ({ rotated: null, skipReason: 'no-eligible' }),
-    fetchAndStoreUsage: async () => null,
-  }),
-  parseCooldownTime: () => null,
   coerceToAvailableModel: (model) => model,
   userSettingsStore: defaultUserSettingsStore,
   getAutoFallbackCompactModel: () => process.env.AUTO_FALLBACK_COMPACT_MODEL || 'opus[1m]',
@@ -650,8 +629,6 @@ const interceptToolResults = (...args: any[]) => streamExecutorProviders.interce
 const checkAndSchedulePendingCompact = (args: any) => streamExecutorProviders.checkAndSchedulePendingCompact(args);
 const buildCompactionContext = (snapshot: any) => streamExecutorProviders.buildCompactionContext(snapshot);
 const snapshotFromSession = (session: ConversationSession) => streamExecutorProviders.snapshotFromSession(session);
-const getTokenManager = () => streamExecutorProviders.getTokenManager();
-const parseCooldownTime = (text: string) => streamExecutorProviders.parseCooldownTime(text);
 const coerceToAvailableModel = (model: string) => streamExecutorProviders.coerceToAvailableModel(model);
 const getAutoFallbackCompactModel = () => streamExecutorProviders.getAutoFallbackCompactModel();
 const postCompactCompleteIfNeeded = (...args: any[]) => streamExecutorProviders.postCompactCompleteIfNeeded(...args);
@@ -871,15 +848,9 @@ interface StreamExecuteParams {
   clientRef?: string;
 }
 
-/**
- * Narrow per-window percent view (0..100) used by this file's footer and
- * turn-notifier rendering. Derived from {@link UsageSnapshot} by
- * {@link toUsagePercentSnapshot}. Kept local to decouple rendering from
- * the wire-format `UsageSnapshot` (which carries `resetsAt` and utilization
- * as raw API percent 0..100 per #685).
- */
-interface UsagePercentSnapshot {
-  sevenDay?: number;
+/** The turn was refused before the model call because llmux does not answer (`LlmuxUnavailableError` in `src/`). */
+function isLlmuxUnavailable(error: unknown): error is Error {
+  return error instanceof Error && (error as { code?: unknown }).code === 'LLMUX_UNAVAILABLE';
 }
 
 interface FinalFooterData {
@@ -887,36 +858,7 @@ interface FinalFooterData {
   durationMs?: number;
   contextUsagePercentBefore?: number;
   contextUsagePercentAfter?: number;
-  usageBefore?: UsagePercentSnapshot | null;
-  usageAfter?: UsagePercentSnapshot | null;
   toolStats?: RequestToolStats;
-}
-
-/**
- * Normalize a UsageWindow's utilization to a 0..100 percent, matching the
- * legacy `ClaudeUsageSnapshot` contract that the footer/notifier expect.
- *
- * #701 — Anthropic's `/api/oauth/usage` endpoint sends raw integer
- * percent. The pre-#701 dual-form split at `raw <= 1.5` silently
- * misinterpreted server value `1` (= 1%) as `100%` (fraction form 1.0).
- * Dropped in favour of a single percent-only path that matches
- * `utilToPctInt` / `isUtilizationFull` in `src/slack/cct/builder.ts`.
- */
-export function normalizeUtilizationToPercent(raw: number | undefined): number | undefined {
-  if (typeof raw !== 'number' || !Number.isFinite(raw)) return undefined;
-  const clamped = Math.max(0, Math.min(100, raw));
-  return Math.round(clamped * 10) / 10;
-}
-
-/**
- * Map slot-keyed {@link UsageSnapshot} to the narrow 0..100-percent shape
- * the Slack footer / turn-notifier already know how to render. Returns
- * `null` when the snapshot has no weekly window.
- */
-function toUsagePercentSnapshot(snap: UsageSnapshot | null | undefined): UsagePercentSnapshot | null {
-  if (!snap) return null;
-  const sevenDay = normalizeUtilizationToPercent(snap.sevenDay?.utilization);
-  return sevenDay === undefined ? null : { sevenDay };
 }
 
 /**
@@ -1649,15 +1591,6 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     let toolContinuation: Continuation | undefined;
     const requestStartedAt = new Date();
     const contextUsagePercentBefore = this.getCurrentContextUsagePercent(session.usage);
-    // W3-B: slot-keyed usage fetch — identify the active slot at query-start
-    // so the keyId stays stable even if another session rotates mid-turn.
-    const activeSlotSnapshot = getTokenManager().getActiveToken();
-    const usageBeforePromise: Promise<UsagePercentSnapshot | null> = activeSlotSnapshot
-      ? getTokenManager()
-          .fetchAndStoreUsage(activeSlotSnapshot.keyId)
-          .then((snap: UsageSnapshot | null | undefined) => toUsagePercentSnapshot(snap))
-          .catch(() => null)
-      : Promise.resolve(null);
 
     // Compute the per-turn identity before entering try/catch so the finally
     // block can close it even if prompt/query setup throws. TurnSurface.end is
@@ -1742,10 +1675,6 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         error: (err as Error)?.message ?? String(err),
       });
     }
-
-    // W3-B: `activeSlotSnapshot` above captured the slot at query-start, so
-    // rate-limit rotation on error can use the stable keyId/name even if
-    // another session has already rotated the active slot.
 
     // Issue #42 S3: TurnResultCollector — 턴 결과 구조화 수집
     const turnCollector = streamExecutorProviders.createTurnResultCollector();
@@ -3045,14 +2974,6 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         buildFinalResponseFooter: async ({ usage, durationMs }) => {
           if (!isOutputEnabled(OutputFlag.SESSION_FOOTER)) return undefined;
 
-          const usageAfter = activeSlotSnapshot
-            ? await getTokenManager()
-                .fetchAndStoreUsage(activeSlotSnapshot.keyId)
-                .then((snap: UsageSnapshot | null | undefined) => toUsagePercentSnapshot(snap))
-                .catch(() => null)
-            : null;
-          const usageBefore = await usageBeforePromise;
-
           const footer = this.buildFinalResponseFooter({
             startedAt: requestStartedAt,
             durationMs,
@@ -3061,8 +2982,6 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
               usage,
               session.usage?.contextWindow ?? FALLBACK_CONTEXT_WINDOW,
             ),
-            usageBefore,
-            usageAfter,
             toolStats: Object.keys(toolStats).length > 0 ? toolStats : undefined,
           });
           const tag = vtag(OutputFlag.SESSION_FOOTER);
@@ -3163,12 +3082,11 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       }
 
       // The five content guards below read the turn's text as a transport
-      // error in disguise and throw, so `handleError` rotates the credential
-      // and/or schedules a retry. An incident turn's text is never SDK output:
+      // error in disguise and throw, so `handleError` schedules a retry. An incident turn's text is never SDK output:
       // it is the host's conclusion, which already turns a real transport
       // failure into a host-authored result, and which echoes the model's
       // validated summary. Read as content, a summary QUOTING a cap notice
-      // rotated a credential and re-ran an unattended attempt. One decision,
+      // re-ran an unattended attempt. One decision,
       // so none of the five applies to it.
       const textMayBeTransportError = !toolContinuation && !incidentAttempt;
       // What the guards read (`StreamResult.guardText`): the leak the turn
@@ -3247,12 +3165,11 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       // "Request rejected (429) · All N eligible accounts are rate-limited
       // right now; retry in Ns" as a SUCCESSFUL assistant turn (nothing
       // throws). Like the usage-limit guard below, that shape used to leak as
-      // the turn's answer. But unlike a per-account cap, rotation cannot help
-      // (every slot is capped) — the cure is to WAIT the advertised window and
-      // retry the same pool. Convert to a thrown error carrying the parsed
+      // the turn's answer. But unlike a per-account cap, every account is
+      // capped — the cure is to WAIT the advertised window and retry the same
+      // pool. Convert to a thrown error carrying the parsed
       // delay so `handleError` schedules the timed retry. Checked BEFORE the
-      // usage-limit guard so the retry-after hint is honored rather than
-      // triggering a futile rotation.
+      // usage-limit guard so the retry-after hint is honored.
       if (textMayBeTransportError && textIndicatesRetryableRateLimit(guardText)) {
         const notice = guardNoticeLine(guardText, textIndicatesRetryableRateLimit, 200);
         // The wait is the notice's own, read from the WHOLE line that carries
@@ -3276,27 +3193,23 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       // Usage-limit-as-content guard.
       //
       // Claude Code surfaces a subscription usage cap two ways: as a thrown
-      // SDK error (handled in the catch → handleError → tryRotateToken), OR
-      // as an ordinary assistant *text* message followed by a *successful*
-      // result event ("You've hit your limit · resets 9pm"). The second
-      // shape used to slip through entirely: the turn "succeeds", so
-      // handleError never runs, rotation never fires, and the cap notice
-      // leaks as the turn's answer (and into the goal-eval JSON parser).
+      // SDK error (handled in the catch → handleError), OR as an ordinary
+      // assistant *text* message followed by a *successful* result event
+      // ("You've hit your limit · resets 9pm"). The second shape used to slip
+      // through entirely: the turn "succeeds", so the cap notice leaks as the
+      // turn's answer (and into the goal-eval JSON parser).
       //
-      // Convert that case into the existing thrown-error rotation path by
-      // throwing here, BEFORE the cap text is recorded as an assistant turn
-      // or posted. handleError will then rotate to a healthy slot
-      // (isRateLimitError → tryRotateToken) and schedule a retry
-      // (isRecoverableClaudeSdkError), so the next attempt runs on a fresh
-      // credential instead of replaying the cap notice to the user.
+      // Convert that case into the thrown-error path BEFORE the cap text is
+      // recorded as an assistant turn or posted: handleError schedules a retry
+      // (isRecoverableClaudeSdkError), and llmux may serve it from another
+      // account.
       if (textMayBeTransportError && textIndicatesUsageLimit(guardText)) {
         const notice = guardNoticeLine(guardText, textIndicatesUsageLimit, 200);
-        this.logger.warn('Usage limit surfaced as turn content — converting to rotation path', {
+        this.logger.warn('Usage limit surfaced as turn content — converting to retry path', {
           sessionKey,
           preview: notice,
         });
         const capError = new Error(`Claude usage limit hit (surfaced as turn content): ${notice}`);
-        (capError as { usageLimitFromContent?: boolean }).usageLimitFromContent = true;
         throw capError;
       }
 
@@ -3547,15 +3460,8 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       const durationMs = Date.now() - requestStartedAt.getTime();
 
       // Build the enriched event. Returns the event on success; throws on
-      // any failure inside the enrichment pipeline (usage HTTP, etc.).
+      // any failure inside the enrichment pipeline.
       const enrichAndResolve = async (): Promise<TurnCompletionEvent> => {
-        const usageBefore = await usageBeforePromise;
-        const usageAfter = activeSlotSnapshot
-          ? await getTokenManager()
-              .fetchAndStoreUsage(activeSlotSnapshot.keyId)
-              .then((snap: UsageSnapshot | null | undefined) => toUsagePercentSnapshot(snap))
-              .catch(() => null)
-          : null;
         const contextWindow = session.usage?.contextWindow ?? FALLBACK_CONTEXT_WINDOW;
         const contextUsagePercentAfter = this.getCurrentContextUsagePercent(session.usage);
         const contextUsageTokens = session.usage
@@ -3589,11 +3495,6 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
               : undefined,
           contextUsageTokens,
           contextWindowSize: contextWindow,
-          sevenDayUsage: usageAfter?.sevenDay,
-          sevenDayDelta:
-            typeof usageAfter?.sevenDay === 'number' && typeof usageBefore?.sevenDay === 'number'
-              ? Math.round(usageAfter.sevenDay - usageBefore.sevenDay)
-              : undefined,
           toolStats: Object.keys(toolStats).length > 0 ? toolStats : undefined,
         };
 
@@ -3606,9 +3507,8 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       //     its own try/catch so a notifier throw stays on the enrich-
       //     success side — it cannot propagate into the outer `.catch` and
       //     produce a second resolveSnapshot call that races the first.
-      //   `.catch` — enrichment failures (usageBefore / fetchAndStoreUsage
-      //     HTTP failures, property reads on a partially-hydrated session,
-      //     etc.). Hands off to `handleEnrichmentFailure` which builds a
+      //   `.catch` — enrichment failures (property reads on a
+      //     partially-hydrated session, etc.). Hands off to `handleEnrichmentFailure` which builds a
       //     degraded-but-valid TurnCompletionEvent: snapshot resolves with
       //     it (so TurnSurface.end emits the completion marker) and
       //     turnNotifier fires so non-Block-Kit channels also surface the
@@ -4000,7 +3900,6 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
           processedFiles,
           say,
           requestAborted,
-          activeSlotSnapshot,
           abortReason,
           turnEpochToken,
         );
@@ -4587,7 +4486,6 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     processedFiles: ProcessedFile[],
     say: SayFn,
     requestAborted: boolean = false,
-    activeSlotAtQueryStart: ActiveTokenInfo | null = null,
     // B-2: callers now pass the {@link CoercedAbortReason} (known
     // RequestAbortReason | `'__unknown'` sentinel) rather than just a
     // `RequestAbortReason | undefined`. `undefined` is preserved for the
@@ -5016,7 +4914,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       } else {
         const isRecoverable = this.isRecoverableClaudeSdkError(error);
         // Set when the pool-rate-limit branch below owns the retry decision,
-        // so the generic rotation + recoverable-retry rails are skipped.
+        // so the generic recoverable-retry rail is skipped.
         let poolRateLimitHandled = false;
         this.logger.warn(
           isRecoverable
@@ -5035,8 +4933,8 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         session.fileAccessRetryCount = 0;
 
         // Pool-exhaustion rate limit ("All N eligible accounts are
-        // rate-limited; retry in Ns"): every slot is capped, so rotation is
-        // futile — the gateway told us exactly how long to wait. Honor the
+        // rate-limited; retry in Ns"): every account is capped, and the
+        // gateway told us exactly how long to wait. Honor the
         // advertised window as the retry delay (bounded) instead of the fixed
         // 30s recoverable backoff, which would just re-hit the same wall and
         // burn the budget in ~90s. `poolRateLimitRetryMs` is stashed by the
@@ -5064,14 +4962,8 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
             this.logger.warn('Pool-rate-limit retry budget exhausted', { sessionKey, retryCount });
             session.errorRetryCount = 0;
           }
-          // Skip the rotation + generic recoverable branch below — this class
-          // is handled.
+          // Skip the generic recoverable branch below — this class is handled.
           poolRateLimitHandled = true;
-        }
-
-        // Auto-rotate token on rate limit (pass query-start slot for CAS safety)
-        if (!poolRateLimitHandled && this.isRateLimitError(error)) {
-          await this.tryRotateToken(error, activeSlotAtQueryStart);
         }
 
         // Auto-retry only for known recoverable errors.
@@ -5436,13 +5328,11 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     const stderr = String(error?.stderrContent || '').toLowerCase();
     const combined = `${message} ${stderr}`;
 
-    // Usage / rate caps are recoverable: after rotating to a healthy slot the
-    // turn should auto-retry. Delegated to the shared detector so the
-    // apostrophe-folding + cap phrasings stay in lock-step with
-    // isRateLimitError. Without this, a curly-apostrophe cap ("You've…",
-    // U+2019) would rotate (isRateLimitError is now apostrophe-robust) but
-    // NOT be classified recoverable here, so the retry that lands the turn on
-    // the rotated slot would never be scheduled.
+    // Usage / rate caps are recoverable: llmux may serve the retry from
+    // another account. Delegated to the shared detector, which folds
+    // typographic apostrophes: Claude emits "You've…" with U+2019.
+    // `includeTransient` is on because this is an error/stderr payload —
+    // transient 429 / rate-limit signals are trustworthy in that context.
     if (textIndicatesUsageLimit(combined, { includeTransient: true })) {
       return true;
     }
@@ -5465,30 +5355,14 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     return recoverablePatterns.some((pattern) => combined.includes(pattern));
   }
 
-  private isRateLimitError(error: any): boolean {
-    // Check both error.message AND stderr content (rate limit text often
-    // appears in stderr while error.message is just "process exited with code 1").
-    //
-    // Detection is delegated to the shared `textIndicatesUsageLimit` so the
-    // error path and the content paths (turn result + goal-eval dispatch)
-    // can never diverge. `includeTransient` is on here because this is an
-    // error/stderr payload — transient 429 / rate-limit signals are
-    // trustworthy in that context. The shared detector also folds
-    // typographic apostrophes, so "You've" (the curly form Claude actually
-    // emits) matches the literal `you've` pattern — a mismatch that would
-    // otherwise silently defeat detection.
-    const combined = `${String(error?.message || '')} ${String(error?.stderrContent || '')}`;
-    return textIndicatesUsageLimit(combined, { includeTransient: true });
-  }
-
   /**
    * Detect a POOL-exhaustion rate limit that carries an explicit retry-after
    * hint, and return the bounded delay (ms) the caller should wait before
    * retrying — or `null` when this is not that error class.
    *
-   * Distinct from {@link isRateLimitError} (a per-account cap that rotation
-   * can cure): here every eligible account is capped, so the only cure is to
-   * WAIT the advertised window and retry the same pool. Prefers the delay the
+   * Distinct from a per-account cap (a retry may land on another account): here
+   * every eligible account is capped, so the only cure is to WAIT the
+   * advertised window and retry the same pool. Prefers the delay the
    * content-guard stashed on `error.poolRateLimitRetryMs`; otherwise parses it
    * from message + stderr. The gateway advertises seconds; the delay is
    * clamped to a sane ceiling so a malformed hint can never pin a turn.
@@ -5501,83 +5375,6 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     const combined = `${String(error?.message || '')} ${String(error?.stderrContent || '')}`;
     if (!textIndicatesRetryableRateLimit(combined)) return null;
     return boundRateLimitDelayMs(parseRetryAfterMs(combined));
-  }
-
-  /**
-   * Attempt to rotate to the next available slot on rate limit.
-   *
-   * Uses the CCT-store's CAS-guarded `rotateOnRateLimit`: we pass
-   * `expectedFromKeyId = activeSlotAtQueryStart.keyId` so concurrent sessions
-   * that all hit the limit on the SAME slot collapse to a single rotation.
-   * Without this guard, N parallel error returns would walk the ring N steps
-   * and eventually loop back to the original capped slot — stamping bogus
-   * cooldowns on uninvolved siblings on the way.
-   *
-   * NOTE: This is the FALLBACK path — triggered only by stderr/error-string
-   * pattern match (`isRateLimitError`). The Claude CLI spawns a subprocess
-   * and the SDK surfaces only its stdout/stderr here, so this file has no
-   * access to the raw HTTP response headers of the Anthropic API call. The
-   * primary `parseRateLimitHeaders` path runs inside `oauth/usage.ts` +
-   * TokenManager.fetchAndStoreUsage, which persist hints on the slot.
-   *
-   * TODO: when the Claude Code SDK exposes response headers from the
-   * streaming API call back to embedders, wire `parseRateLimitHeaders`
-   * here and trigger rotation with `source: 'response_header'` BEFORE
-   * the string-match catch-block sees the error.
-   *
-   * @param error The error object (may contain stderrContent with rate limit details)
-   * @param activeSlotAtQueryStart Slot captured at query-start; supplied as
-   *   the CAS expected-from key so concurrent sessions don't multi-rotate.
-   */
-  private async tryRotateToken(error: any, activeSlotAtQueryStart: ActiveTokenInfo | null): Promise<void> {
-    // Parse cooldown from both error message and stderr content. If parsing
-    // yields a future wall-clock we use it as the cooldown duration; otherwise
-    // we fall back to the 60-minute default. A parsed reset that is already in
-    // the past is treated as the fallback case (it'd otherwise be clamped to
-    // a 1-minute cooldown, which produces a useless near-immediate retry).
-    const errorText = `${error?.message || ''} ${error?.stderrContent || ''}`;
-    const parsedCooldown = parseCooldownTime(errorText);
-    const now = Date.now();
-    const hasFutureReset = parsedCooldown !== null && parsedCooldown.getTime() > now;
-    const cooldownMinutes = hasFutureReset ? Math.max(1, Math.round((parsedCooldown.getTime() - now) / 60_000)) : 60; // default 1 hour
-
-    const reason = `stream-executor rate-limit${
-      activeSlotAtQueryStart ? ` on slot=${activeSlotAtQueryStart.name}` : ''
-    }`;
-
-    const result = await getTokenManager().rotateOnRateLimit(reason, {
-      source: 'error_string',
-      cooldownMinutes,
-      // CAS guard: only rotate if the active slot is still the one this
-      // session observed rate-limited. Concurrent sessions that already
-      // saw a rotation race ahead of us will land on `skipReason:
-      // 'cas-skipped'` and not re-advance the ring.
-      expectedFromKeyId: activeSlotAtQueryStart?.keyId,
-    });
-
-    if (result.rotated) {
-      this.logger.info(
-        'CCT slot auto-rotated',
-        redactAnthropicSecrets({
-          newSlot: result.rotated.name,
-          newKeyId: result.rotated.keyId,
-        }) as Record<string, unknown>,
-      );
-    } else if (result.skipReason === 'cas-skipped') {
-      // Expected during concurrent-rate-limit cascades — another session
-      // already rotated us off the capped slot, so this is a healthy no-op.
-      // Logging at `info` (not `warn`) so it doesn't pollute the alert path.
-      this.logger.info('CCT rotateOnRateLimit: skipped (another session already rotated)', {
-        rateLimitedSlot: activeSlotAtQueryStart?.name,
-        cooldownMinutes,
-      });
-    } else {
-      this.logger.warn('CCT rotateOnRateLimit: no eligible replacement slot', {
-        rateLimitedSlot: activeSlotAtQueryStart?.name,
-        cooldownMinutes,
-        skipReason: result.skipReason,
-      });
-    }
   }
 
   private isInvalidResumeSessionError(error: any): boolean {
@@ -5921,6 +5718,10 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     retryAttempt?: number,
     scheduledRetryMs?: number,
   ): string {
+    // llmux does not answer (`src/auth/llmux-reachable.ts`): its message is the whole answer — the address and what to
+    // do. No session advice, no Claude status page: neither is about this.
+    if (isLlmuxUnavailable(error)) return `❌ ${error.message}`;
+
     if ((error as any).fallbackCompactInfo) {
       const info = (error as any).fallbackCompactInfo as { compactModel?: string; originalModel?: string };
       const lines: string[] = [`ℹ️ *[Prompt too long]* 1M 모델로 자동 컴팩트를 수행합니다.`, ''];
@@ -5974,7 +5775,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       // Remediation hint — match the error class so we don't send
       // auth-mode failures to billing.
       if (kind === 'auth') {
-        lines.push(`> _\`[1m]\` 변형을 계속 쓰려면 운영자에게 인증 구성(토큰 종류/CCT 슬롯) 점검을 요청하세요._`);
+        lines.push(`> _\`[1m]\` 변형을 계속 쓰려면 운영자에게 llmux의 Claude 계정 점검을 요청하세요._`);
       } else {
         lines.push(`> _\`[1m]\` 변형을 계속 쓰려면 Claude Extra Usage를 활성화하거나 요금제를 업그레이드하세요._`);
       }
@@ -6041,20 +5842,6 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
 
     // Issue #122: Append SDK stderr details so users can see the actual error cause
     this.appendSdkDetails(lines, error);
-
-    // Append slot rotation info if rate limit triggered rotation. A
-    // pool-exhaustion rate limit deliberately does NOT rotate (all slots
-    // capped), so suppress the "auto-rotated" line for that class.
-    if (
-      this.isRateLimitError(error) &&
-      this.detectPoolRateLimitRetryMs(error) === null &&
-      getTokenManager().listTokens().length > 1
-    ) {
-      const active = getTokenManager().getActiveToken();
-      if (active) {
-        lines.push(`> 🔄 Token auto-rotated → *${active.name}*`);
-      }
-    }
 
     // Append auto-retry info. Prefer the ACTUAL scheduled delay (e.g. a
     // pool-rate-limit "retry in Ns" window, which can be minutes) over the
@@ -6327,17 +6114,6 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       lines.push(`Ctx ${this.renderBar(contextAfter)} ${contextAfter.toFixed(1)}%${contextDeltaSuffix}`);
     }
 
-    const sevenDay = data.usageAfter?.sevenDay;
-    const sevenDayDelta =
-      typeof sevenDay === 'number' && typeof data.usageBefore?.sevenDay === 'number'
-        ? Math.round(sevenDay - data.usageBefore.sevenDay)
-        : undefined;
-
-    const sevenDayPercent = this.formatPercent(sevenDay);
-    const sevenDayDeltaText = this.formatSignedDelta(sevenDayDelta, 0) ?? '--';
-
-    lines.push(`7d ${this.renderBar(sevenDay ?? 0, 8)} ${sevenDayPercent} ${sevenDayDeltaText}`);
-
     // Per-request tool statistics
     if (data.toolStats) {
       const toolLine = this.formatToolStats(data.toolStats);
@@ -6373,14 +6149,6 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     const clamped = Math.max(0, Math.min(100, percent));
     const filled = Math.round((clamped / 100) * width);
     return '▓'.repeat(filled) + '░'.repeat(width - filled);
-  }
-
-  private formatPercent(percent?: number): string {
-    if (typeof percent !== 'number' || !Number.isFinite(percent)) {
-      return '--%';
-    }
-
-    return `${String(Math.round(percent)).padStart(3)}%`;
   }
 
   /** Format per-request tool stats as compact line: "🛠 Edit×3 Bash×2 Read×5" */

@@ -61,18 +61,12 @@ import {
 import { classifyTurnResult, isTurnProgressFrame } from './agent-runtime/turn-result-attribution';
 import { isHealthyTurnResult } from './agent-runtime/turn-result-health';
 import { chargeAudio, openingAudioBlocks } from './audio-input';
+import { assertLlmuxAnswers } from './auth/llmux-reachable';
 import type { TenantKeyLease } from './auth/llmux-tenant-keys';
 import { buildQueryEnv } from './auth/query-env-builder';
 import { userTenantKey } from './auth/user-tenant-key';
 import { getBgKeepaliveMaxMs, getIncidentEvidenceConfig } from './config';
 import { markRewoundTurns } from './conversation/recorder';
-import { sendCredentialAlert } from './credential-alert';
-import {
-  ensureActiveSlotAuth,
-  getCredentialStatus,
-  NoHealthySlotError,
-  type SlotAuthLease,
-} from './credentials-manager';
 import {
   DISPATCH_OVERLOADED_MAX_RETRIES,
   DISPATCH_RATE_LIMIT_MAX_RETRIES,
@@ -128,7 +122,6 @@ import {
   SessionExpiryCallbacks,
   SessionRegistry,
 } from './session-registry';
-import { getTokenManager } from './token-manager';
 import type {
   ActivityState,
   ConversationSession,
@@ -141,24 +134,20 @@ import type {
 } from './types';
 import { DEFAULT_SHOW_THINKING, type EffortLevel } from './user-settings-store';
 
-/** Heartbeat interval for long-running Claude CLI calls. */
-const CLAUDE_LEASE_HEARTBEAT_MS = 5 * 60 * 1000;
-
 /**
- * Max one-shot dispatch attempts when the active slot returns a usage cap
- * AS CONTENT (the cap notice arrives as a successful assistant message, not
- * a thrown error). Attempt 1 on the original slot, attempt 2 after rotating
- * to a healthy slot.
+ * Max one-shot dispatch attempts when the answer is a usage cap AS CONTENT (the
+ * cap notice arrives as a successful assistant message, not a thrown error).
+ * llmux picks the account of every request, so attempt 2 can land on another one.
  */
 const DISPATCH_USAGE_LIMIT_MAX_ATTEMPTS = 2;
 
 /**
  * Thrown when a one-shot dispatch (e.g. the goal-completion eval) keeps
- * hitting a usage cap even after rotation. Callers (goal-loop-controller)
- * treat any thrown dispatcher error as a dispatch failure and clear the
- * pending eval — which is the correct outcome here: it stops the cap notice
- * ("You've hit your limit · resets 9pm") from being parsed as the eval's
- * JSON verdict (the original `Unexpected token 'Y', "You've hit"` failure).
+ * hitting a usage cap. Callers (goal-loop-controller) treat any thrown
+ * dispatcher error as a dispatch failure and clear the pending eval — which is
+ * the correct outcome here: it stops the cap notice ("You've hit your limit ·
+ * resets 9pm") from being parsed as the eval's JSON verdict (the original
+ * `Unexpected token 'Y', "You've hit"` failure).
  */
 class UsageLimitDispatchError extends Error {
   constructor(public readonly capNotice: string) {
@@ -194,8 +183,8 @@ export { getAvailablePersonas, SessionExpiryCallbacks };
 export interface DispatchOneShotOptions {
   /**
    * The Slack user this one-shot is made for (the message's sender, the
-   * session's initiator/owner, the guardian's session user). In llmux mode the
-   * call carries that user's own key, so llmux meters it under their tenant.
+   * session's initiator/owner, the guardian's session user). The call
+   * carries that user's own key, so llmux meters it under their tenant.
    * Absent → the shared key (legacy tenant), as before.
    */
   tenantUserId?: string;
@@ -535,7 +524,7 @@ const PREVIOUS_REMOTE_CLI_KILL_WAIT_MS = 20_000;
 /**
  * #1531 — the llmux tenant key a node card's turn is metered to: its owner's own (R7). The LLM proxy fixes the turn's
  * upstream from it, so there is no shared-key fallback here — a card with no owner, or an owner whose key cannot be had
- * (issuance unavailable, an auth mode without tenants), does not start (review round 1 of #1549).
+ * (issuance unavailable), does not start (review round 1 of #1549).
  */
 async function nodeCardTenantKey(ownerId: string | undefined): Promise<TenantKeyLease> {
   if (!ownerId) throw new NodeTurnUnavailableError('카드 주인이 없어 노드 턴의 사용량을 계량할 테넌트가 없습니다');
@@ -942,15 +931,6 @@ export class ClaudeHandler implements TurnSteeringPort {
     return withBundledPlugins(pm?.getPluginPaths() ?? []);
   }
 
-  /**
-   * Set agent configurations for the MCP config builder.
-   * Trace: docs/current/plans/multi-agent/trace.md, Scenario 4
-   */
-  setAgentConfigs(configs: Record<string, any>): void {
-    this.mcpConfigBuilder.setAgentConfigs(configs);
-    this.logger.info('Agent configs set', { agents: Object.keys(configs) });
-  }
-
   // ===== Session Registry Delegation =====
 
   /** Expose SessionRegistry for CronScheduler integration */
@@ -1237,7 +1217,7 @@ export class ClaudeHandler implements TurnSteeringPort {
   /**
    * One-shot dispatch classification query.
    * Uses Agent SDK with no tools, no session persistence, and maxTurns=1.
-   * Reuses the same credential validation as streamQuery.
+   * Reuses the same llmux reachability check as streamQuery.
    */
   async dispatchOneShot(
     userMessage: string,
@@ -1249,9 +1229,10 @@ export class ClaudeHandler implements TurnSteeringPort {
     effort?: EffortLevel,
     opts?: DispatchOneShotOptions,
   ): Promise<string> {
+    await assertLlmuxAnswers({ signal: abortController?.signal });
     // The user this dispatch is made for gets it metered under their own llmux
     // key — resolved once here, so every retry below reuses it. No user (or no
-    // key: non-llmux mode, issuance unavailable) → null → the shared key.
+    // key: issuance unavailable) → null → the shared key.
     const llmuxTenant = opts?.ownerTenantOnly
       ? await nodeCardTenantKey(opts.tenantUserId)
       : await userTenantKey(opts?.tenantUserId);
@@ -1261,8 +1242,8 @@ export class ClaudeHandler implements TurnSteeringPort {
     // 9pm"), NOT a thrown error — so `dispatchOneShotInner` happily returns
     // the cap notice as its result string. The goal evaluator then tried to
     // `JSON.parse` that notice and failed (`Unexpected token 'Y', "You've
-    // hit"`). Detect that here, rotate to a healthy slot, and retry on a
-    // fresh lease so the eval runs on a working credential.
+    // hit"`). Detect that here and ask once more: llmux may serve the retry
+    // from another account.
     //
     // Two further transient classes get the streaming path's recovery ported
     // over (see dispatch-recovery.ts): overloaded/529 → 30s wait + retry
@@ -1275,174 +1256,117 @@ export class ClaudeHandler implements TurnSteeringPort {
     let overflowFallbackUsed = false;
     let effectiveModel = model;
     while (true) {
-      // Acquire a lease on the active CCT slot. Held for the lifetime of one
-      // Claude CLI dispatch attempt, released in the per-attempt finally.
-      let lease: SlotAuthLease | null = null;
-      let heartbeatTimer: NodeJS.Timeout | null = null;
       let pendingRetry: DispatchRetryDecision | null = null;
+      // Built per attempt: an admin may re-point llmux between retries. The env
+      // map goes to `query()` via `options.env` and never touches
+      // `process.env`. A dispatch made for a user (workflow classification, goal
+      // eval, guardian, executive summary) carries that user's llmux key
+      // (`opts.tenantUserId`, resolved above); one with no user stays on the
+      // shared key = legacy tenant.
+      const { env } = buildQueryEnv({ llmuxTenant });
+      if (opts?.ownerTenantOnly) assertNodeTurnTenantEnv(env, llmuxTenant);
+      if (opts?.configDir) env.CLAUDE_CONFIG_DIR = opts.configDir;
+      let result: string;
       try {
-        try {
-          lease = await ensureActiveSlotAuth(getTokenManager(), 'claude-handler:dispatchOneShot');
-        } catch (credErr) {
-          if (credErr instanceof NoHealthySlotError) {
-            this.logger.error('Claude credentials invalid for dispatch', {
-              error: credErr.message,
-              status: getCredentialStatus(),
-            });
-            await sendCredentialAlert(credErr.message);
-            throw new Error(
-              `Claude credentials missing: ${credErr.message}\n` +
-                'Please log in to Claude manually or enable automatic credential restore.',
-            );
-          }
-          throw credErr;
+        result = await this.dispatchOneShotInner(
+          userMessage,
+          dispatchPrompt,
+          env,
+          effectiveModel,
+          abortController,
+          resumeSessionId,
+          cwd,
+          effort,
+        );
+        // Prompt-too-long-as-content guard (same field bug class as #1200:
+        // the overflow arrives as a successful assistant text turn, nothing
+        // throws). Convert the content shape into a thrown error so the
+        // recovery classifier below sees it.
+        if (textIndicatesPromptTooLongContent(result)) {
+          throw new Error(`Prompt is too long (surfaced as dispatch content): ${result.slice(0, 200)}`);
         }
-
-        heartbeatTimer = setInterval(() => {
-          lease?.heartbeat().catch((err) => this.logger.debug('lease heartbeat failed', err));
-        }, CLAUDE_LEASE_HEARTBEAT_MS);
-        if (typeof heartbeatTimer.unref === 'function') heartbeatTimer.unref();
-
-        // Build a per-call env map (containing the lease's fresh token) and
-        // thread it through to `query()` via `options.env`. This never mutates
-        // `process.env`, so concurrent dispatches on different slots are
-        // isolated by construction. A dispatch made for a user (workflow
-        // classification, goal eval, guardian, executive summary) carries that
-        // user's llmux key (`opts.tenantUserId`, resolved above); one with no
-        // user stays on the shared key = legacy tenant.
-        const { env } = buildQueryEnv(lease, { llmuxTenant });
-        if (opts?.ownerTenantOnly) assertNodeTurnTenantEnv(env, llmuxTenant);
-        if (opts?.configDir) env.CLAUDE_CONFIG_DIR = opts.configDir;
-        let result: string;
-        try {
-          result = await this.dispatchOneShotInner(
-            userMessage,
-            dispatchPrompt,
-            env,
-            effectiveModel,
-            abortController,
-            resumeSessionId,
-            cwd,
-            effort,
+        // Pool-rate-limit-as-content guard. The account-pool gateway rejects
+        // with "Request rejected (429) · All N eligible accounts are
+        // rate-limited; retry in Ns" as a SUCCESSFUL assistant turn (nothing
+        // throws), so `dispatchOneShotInner` returns it verbatim — which the
+        // goal-completion eval then tried to `JSON.parse` (the original
+        // `Unexpected token 'A', "API Error:"` crash). Convert the content
+        // shape into a thrown error so the recovery classifier below waits
+        // the advertised window and retries instead of leaking the notice.
+        if (textIndicatesRetryableRateLimit(result)) {
+          // Parse the "retry in Ns" window from the FULL content and stash it
+          // on the thrown error so `decideDispatchRetry` honors it even if
+          // the hint sits past the 200-char message preview below.
+          const rlErr = new Error(`Claude pool rate-limited (surfaced as dispatch content): ${result.slice(0, 200)}`);
+          (rlErr as { poolRateLimitRetryMs?: number }).poolRateLimitRetryMs = boundRateLimitDelayMs(
+            parseRetryAfterMs(result),
           );
-          // Prompt-too-long-as-content guard (same field bug class as #1200:
-          // the overflow arrives as a successful assistant text turn, nothing
-          // throws). Convert the content shape into a thrown error so the
-          // recovery classifier below sees it.
-          if (textIndicatesPromptTooLongContent(result)) {
-            throw new Error(`Prompt is too long (surfaced as dispatch content): ${result.slice(0, 200)}`);
-          }
-          // Pool-rate-limit-as-content guard. The account-pool gateway rejects
-          // with "Request rejected (429) · All N eligible accounts are
-          // rate-limited; retry in Ns" as a SUCCESSFUL assistant turn (nothing
-          // throws), so `dispatchOneShotInner` returns it verbatim — which the
-          // goal-completion eval then tried to `JSON.parse` (the original
-          // `Unexpected token 'A', "API Error:"` crash). Convert the content
-          // shape into a thrown error so the recovery classifier below waits
-          // the advertised window and retries instead of leaking the notice.
-          if (textIndicatesRetryableRateLimit(result)) {
-            // Parse the "retry in Ns" window from the FULL content and stash it
-            // on the thrown error so `decideDispatchRetry` honors it even if
-            // the hint sits past the 200-char message preview below.
-            const rlErr = new Error(`Claude pool rate-limited (surfaced as dispatch content): ${result.slice(0, 200)}`);
-            (rlErr as { poolRateLimitRetryMs?: number }).poolRateLimitRetryMs = boundRateLimitDelayMs(
-              parseRetryAfterMs(result),
-            );
-            throw rlErr;
-          }
-        } catch (attemptErr) {
-          const decision = decideDispatchRetry(attemptErr, {
-            overloadedRetries,
-            rateLimitRetries,
-            overflowFallbackUsed,
-            model: effectiveModel,
-            aborted: abortController?.signal.aborted ?? false,
-          });
-          if (decision.kind === 'rethrow') throw attemptErr;
-          const errPreview = String((attemptErr as Error)?.message ?? attemptErr).slice(0, 200);
-          if (decision.kind === 'overloaded-wait') {
-            overloadedRetries++;
-            this.logger.warn('DISPATCH: overloaded/529 — retrying after delay', {
-              attempt: overloadedRetries,
-              maxRetries: DISPATCH_OVERLOADED_MAX_RETRIES,
-              delayMs: decision.delayMs,
-              error: errPreview,
-            });
-          } else if (decision.kind === 'rate-limit-wait') {
-            rateLimitRetries++;
-            this.logger.warn('DISPATCH: pool rate-limited — waiting advertised window before retry', {
-              attempt: rateLimitRetries,
-              maxRetries: DISPATCH_RATE_LIMIT_MAX_RETRIES,
-              delayMs: decision.delayMs,
-              error: errPreview,
-            });
-          } else {
-            overflowFallbackUsed = true;
-            this.logger.warn('DISPATCH: prompt too long — retrying on 1M fallback model', {
-              from: effectiveModel || '(sdk default)',
-              fallbackModel: decision.fallbackModel,
-              error: errPreview,
-            });
-            effectiveModel = decision.fallbackModel;
-          }
-          pendingRetry = decision;
-          // Fall through → finally releases the lease, then the loop bottom
-          // sleeps (overloaded) and re-enters on a fresh lease.
-          result = '';
+          throw rlErr;
         }
-        if (pendingRetry === null) {
-          // Cap-as-content guard. Default (content-safe) detector — never
-          // includeTransient here, since the eval/work output could legitimately
-          // mention "rate limit" or "429" in prose.
-          if (!textIndicatesUsageLimit(result)) {
-            return result;
-          }
-
-          usageLimitAttempts++;
-          const cappedKeyId = lease.keyId;
-          this.logger.warn('DISPATCH: usage limit surfaced as content', {
-            attempt: usageLimitAttempts,
-            maxAttempts: DISPATCH_USAGE_LIMIT_MAX_ATTEMPTS,
-            cappedKeyId,
-            preview: result.slice(0, 120),
+      } catch (attemptErr) {
+        const decision = decideDispatchRetry(attemptErr, {
+          overloadedRetries,
+          rateLimitRetries,
+          overflowFallbackUsed,
+          model: effectiveModel,
+          aborted: abortController?.signal.aborted ?? false,
+        });
+        if (decision.kind === 'rethrow') throw attemptErr;
+        const errPreview = String((attemptErr as Error)?.message ?? attemptErr).slice(0, 200);
+        if (decision.kind === 'overloaded-wait') {
+          overloadedRetries++;
+          this.logger.warn('DISPATCH: overloaded/529 — retrying after delay', {
+            attempt: overloadedRetries,
+            maxRetries: DISPATCH_OVERLOADED_MAX_RETRIES,
+            delayMs: decision.delayMs,
+            error: errPreview,
           });
-
-          if (usageLimitAttempts >= DISPATCH_USAGE_LIMIT_MAX_ATTEMPTS) {
-            // Out of attempts — surface a typed error so the caller treats this
-            // as a dispatch failure rather than parsing the cap notice as a
-            // verdict.
-            throw new UsageLimitDispatchError(result);
-          }
-
-          // Rotate to a healthy slot before the next attempt. CAS-guard on the
-          // capped slot so concurrent dispatches collapse to a single rotation.
-          const rotation = await getTokenManager().rotateOnRateLimit(
-            'claude-handler:dispatchOneShot usage-limit (content)',
-            { source: 'error_string', cooldownMinutes: 60, expectedFromKeyId: cappedKeyId },
-          );
-          if (!rotation.rotated && rotation.skipReason !== 'cas-skipped') {
-            // No eligible replacement slot — retrying would just hit the same
-            // cap, so fail fast with the typed error.
-            this.logger.warn('DISPATCH: no eligible slot to rotate to on usage limit', {
-              skipReason: rotation.skipReason,
-            });
-            throw new UsageLimitDispatchError(result);
-          }
-          this.logger.info('DISPATCH: rotated slot on usage limit, retrying', {
-            newSlot: rotation.rotated?.name,
-            newKeyId: rotation.rotated?.keyId,
+        } else if (decision.kind === 'rate-limit-wait') {
+          rateLimitRetries++;
+          this.logger.warn('DISPATCH: pool rate-limited — waiting advertised window before retry', {
+            attempt: rateLimitRetries,
+            maxRetries: DISPATCH_RATE_LIMIT_MAX_RETRIES,
+            delayMs: decision.delayMs,
+            error: errPreview,
           });
-          // Loop continues → fresh lease on the now-active slot.
+        } else {
+          overflowFallbackUsed = true;
+          this.logger.warn('DISPATCH: prompt too long — retrying on 1M fallback model', {
+            from: effectiveModel || '(sdk default)',
+            fallbackModel: decision.fallbackModel,
+            error: errPreview,
+          });
+          effectiveModel = decision.fallbackModel;
         }
-      } finally {
-        if (heartbeatTimer) clearInterval(heartbeatTimer);
-        if (lease) await lease.release();
+        pendingRetry = decision;
+        // Fall through → the loop bottom sleeps (overloaded / rate limit) and re-enters.
+        result = '';
+      }
+      if (pendingRetry === null) {
+        // Cap-as-content guard. Default (content-safe) detector — never
+        // includeTransient here, since the eval/work output could legitimately
+        // mention "rate limit" or "429" in prose.
+        if (!textIndicatesUsageLimit(result)) {
+          return result;
+        }
+
+        usageLimitAttempts++;
+        this.logger.warn('DISPATCH: usage limit surfaced as content', {
+          attempt: usageLimitAttempts,
+          maxAttempts: DISPATCH_USAGE_LIMIT_MAX_ATTEMPTS,
+          preview: result.slice(0, 120),
+        });
+
+        if (usageLimitAttempts >= DISPATCH_USAGE_LIMIT_MAX_ATTEMPTS) {
+          // Out of attempts — surface a typed error so the caller treats this
+          // as a dispatch failure rather than parsing the cap notice as a
+          // verdict.
+          throw new UsageLimitDispatchError(result);
+        }
       }
 
-      // Overloaded/529 AND pool-rate-limit backoff happen AFTER the lease is
-      // released so a slot is never pinned for the wait. The sleep resolves
-      // early on abort; surface the abort as an error instead of burning
-      // another attempt.
+      // Overloaded/529 AND pool-rate-limit backoff. The sleep resolves early on
+      // abort; surface the abort as an error instead of burning another attempt.
       if (pendingRetry?.kind === 'overloaded-wait') {
         await sleepWithAbort(pendingRetry.delayMs, abortController?.signal);
         if (abortController?.signal.aborted) {
@@ -1498,7 +1422,7 @@ export class ClaudeHandler implements TurnSteeringPort {
     // EVERY one-shot model call funnels through `claude-code-runner`'s single
     // `query()` loop. Claude-Code-specific knobs (env/effort/cwd/abort/resume/
     // forkSession) ride in the named `claudeCode` extension bag; `env` carries
-    // the lease's fresh OAuth token without ever touching `process.env`.
+    // the llmux endpoint and key without ever touching `process.env`.
     const runOptions: AgentRunOptions = {
       maxTurns: 1,
       systemPrompt: dispatchPrompt,
@@ -1697,7 +1621,7 @@ export class ClaudeHandler implements TurnSteeringPort {
     run: RunHandle,
   ): AsyncGenerator<SDKMessage, void, unknown> {
     // #597 (.prd/17 D2): a turn runs only under a context the server vouches
-    // for — the Slack event's user. Refused here, before a slot lease or the
+    // for — the Slack event's user. Refused here, before llmux or the
     // SDK; never the old "no Slack context → bypass" options. (Incident attempts
     // run on their own isolated, deny-by-default options.)
     if (!slackContext?.user) {
@@ -1815,12 +1739,12 @@ export class ClaudeHandler implements TurnSteeringPort {
   }
 
   /**
-   * The ordinary SDK streaming call — lease, options, `query()` loop.
+   * The ordinary SDK streaming call — options, `query()` loop.
    *
    * `incident` is set ONLY by `streamIncidentAttempt`; it carries the evidence
    * wiring the isolated option surface needs (`build-stream-options.ts` consults
    * both deps solely on the incident branch) and suppresses the options debug
-   * dump, which would otherwise print `options.env` — the lease's access token —
+   * dump, which would otherwise print `options.env` — the llmux key —
    * for an unattended machine-to-machine turn. It also takes the attempt out of
    * the turn machinery that assumes a person on the other end: no steering
    * registration and no background-agent keepalive (see the two `incident`
@@ -1840,47 +1764,22 @@ export class ClaudeHandler implements TurnSteeringPort {
     // #1473 — this query's own owner object in the process registry: the CLI it spawns, and only that one, is the one
     // its bounded close signals (`closeQuery`).
     const processOwner: ClaudeProcessOwner | undefined = sessionKey ? { sessionKey } : undefined;
-    // Acquire a lease on the active CCT slot. Held for the lifetime of the
-    // Claude CLI streaming call, released in the outer finally below.
-    let lease: SlotAuthLease | null = null;
-    let heartbeatTimer: NodeJS.Timeout | null = null;
     // A rollback this turn applies, until the CLI opens the turn (system/init): the spans to stamp then, and what
     // to put back if it never does — a refused `resumeSessionAt` fails while the CLI loads the transcript, before
     // it opens the turn, so the context did not move and nothing may be stamped later.
     let rewindStamps: ContextRewindRecord[] | undefined;
     let rewindUndo: { spans: ContextRewindRecord[] | undefined; anchor: string | undefined } | undefined;
     try {
-      try {
-        lease = await ensureActiveSlotAuth(getTokenManager(), 'claude-handler:streamQuery');
-      } catch (credErr) {
-        if (credErr instanceof NoHealthySlotError) {
-          this.logger.error('Claude credentials invalid', {
-            error: credErr.message,
-            status: getCredentialStatus(),
-          });
-          await sendCredentialAlert(credErr.message);
-          throw new Error(
-            `Claude credentials missing: ${credErr.message}\n` +
-              'Please log in to Claude manually or enable automatic credential restore.',
-          );
-        }
-        throw credErr;
-      }
+      // llmux down: the turn ends here with one message that names the endpoint,
+      // not after minutes of the CLI's own connection retries.
+      await assertLlmuxAnswers({ signal: abortController?.signal });
 
-      heartbeatTimer = setInterval(() => {
-        lease?.heartbeat().catch((err) => this.logger.debug('lease heartbeat failed', err));
-      }, CLAUDE_LEASE_HEARTBEAT_MS);
-      if (typeof heartbeatTimer.unref === 'function') heartbeatTimer.unref();
-
-      // Build query options. The per-call env map (from `buildQueryEnv`)
-      // carries the lease's fresh access token via `options.env`, so it
-      // never crosses the shared `process.env.CLAUDE_CODE_OAUTH_TOKEN`
-      // variable — concurrent streams holding leases on different slots
-      // therefore cannot clobber each other's auth.
+      // Build query options. The per-call env map (from `buildQueryEnv`) carries
+      // the llmux endpoint and key via `options.env`, never `process.env`.
       //
       // Per-user llmux tenant credential (multi-tenant metering): attribute
       // this stream's tokens to the triggering Slack user. Null (issuance
-      // unavailable / ccp mode) falls back to the shared key = legacy tenant.
+      // unavailable) falls back to the shared key = legacy tenant.
       // The lease carries the daemon it belongs to, so an llmux switch during
       // issuance cannot pair this key with a different daemon's URL.
       // #1531 — a node card's calls are metered to the card's owner, whoever spoke this turn (R7), and never to the
@@ -1926,9 +1825,8 @@ export class ClaudeHandler implements TurnSteeringPort {
         session?.nodePlacement !== undefined
           ? await nodeCardTenantKey(session.ownerId)
           : await userTenantKey(session?.currentInitiatorId || session?.userId || slackContext?.user);
-      const { env: queryEnv } = buildQueryEnv(lease, { llmuxTenant });
-      // The auth mode can flip while the owner's key is fetched: the builder re-reads it and may take the CCP path (the
-      // lease's slot). A node turn runs on exactly the pair it got with the owner's key, or not at all.
+      const { env: queryEnv } = buildQueryEnv({ llmuxTenant });
+      // A node turn runs on exactly the pair it got with the owner's key, or not at all.
       if (session?.nodePlacement !== undefined) assertNodeTurnTenantEnv(queryEnv, llmuxTenant);
       const { options, getStderrBuffer } = await buildStreamOptions(
         {
@@ -2003,8 +1901,8 @@ export class ClaudeHandler implements TurnSteeringPort {
       }
 
       if (incident) {
-        // Never the whole options object: it carries `env` (the lease's access
-        // token) and the attempt's system prompt. Identity and budget only.
+        // Never the whole options object: it carries `env` (the llmux key) and
+        // the attempt's system prompt. Identity and budget only.
         this.logger.info('Incident attempt options built', {
           incident_id: incident.request.incident_id,
           attempt_id: incident.request.attempt_id,
@@ -2686,7 +2584,7 @@ export class ClaudeHandler implements TurnSteeringPort {
               if (settlement) yield settlement;
               yield result;
               // #1473 — the turn's end: nothing reads past it (the renderer finalizes on `result`), so the loop ends
-              // here and the CLI and the lease go now, not when the renderer gets this far.
+              // here and the CLI and the slot go now, not when the renderer gets this far.
               return;
             }
             held = {
@@ -2890,8 +2788,6 @@ export class ClaudeHandler implements TurnSteeringPort {
         if (steerKey) this.turnLoopEndedAt.set(steerKey, Date.now());
       }
     } finally {
-      if (heartbeatTimer) clearInterval(heartbeatTimer);
-      if (lease) await lease.release();
       // The CLI never opened the turn: the rollback did not run — its span and the moved anchor go back.
       if (session && rewindUndo) {
         session.contextRewinds = rewindUndo.spans;
@@ -3327,7 +3223,7 @@ export class ClaudeHandler implements TurnSteeringPort {
    * Wraps {@link streamQuery}'s SDK message stream through the agent-runtime
    * mapper (`runAgentStream`) so `packages/slack` consumes neutral
    * `AgentStreamEvent`s and never imports the Claude SDK (§3.9 contract 1). The
-   * lease / auth / `query()` lifecycle stays inside `streamQuery`; this method
+   * auth / `query()` lifecycle stays inside `streamQuery`; this method
    * only relocates the SDK→event mapping behind the seam.
    */
   streamAgentEvents(

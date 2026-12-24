@@ -3,13 +3,10 @@ import type { CommandContext } from '../../commands/types';
 
 vi.mock('../../../admin-utils', () => ({ isAdminUser: (id: string) => id === 'U_ADMIN' }));
 vi.mock('../../../auth/auth-runtime', () => ({
-  getAuthRuntimeSnapshot: () => ({ mode: 'llmux', llmux: { baseUrl: 'http://localhost:3456', apiKey: 'test-secret' } }),
-  getAuthMode: () => 'llmux',
-  setAuthMode: vi.fn(),
+  getLlmuxSettings: () => ({ baseUrl: 'http://localhost:3456', apiKey: 'test-secret' }),
   setLlmuxSettings: vi.fn(),
 }));
 vi.mock('../../../auth/llmux-tenant-keys', () => ({ describeTenantKey: vi.fn(), ensureTenantKey: vi.fn() }));
-vi.mock('../../z/topics/cct-topic', () => ({ renderCctCard: vi.fn() }));
 vi.mock('../../../auth/llmux-client', () => ({
   fetchLlmuxStatus: vi.fn(async () => ({
     current: 'ai1',

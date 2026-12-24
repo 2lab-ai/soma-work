@@ -1,8 +1,7 @@
 /**
- * Auth card block_action / view_submission handlers (#llmux runtime switch).
+ * Auth card block_action / view_submission handlers.
  *
  * Registered routes:
- *   action  auth_mode_switch_(llmux|ccp)  → flip runtime auth mode + re-render
  *   action  auth_llmux_switch_account     → POST /llmux/switch + re-render
  *   action  auth_llmux_open_add           → open Add-account modal
  *   action  auth_llmux_open_remove        → open Remove confirm modal
@@ -29,16 +28,17 @@
  * side). Mutating routes always re-render the ADMIN card (the actor just
  * passed `requireAdmin`, and mutations only exist on the admin surface).
  *
- * Card re-render: button actions go through `renderInPlace` (same surface-
- * aware update path as the CCT card, #803). Modal submissions carry the
+ * Card re-render: button actions go through `renderInPlace` (surface-aware
+ * update, #803). Modal submissions carry the
  * originating card surface in `private_metadata` (`{channel, ts}`) and
  * `chat.update` it directly — Slack gives view submissions no `respond`.
  */
 
 import type { App } from '@slack/bolt';
 import type { WebClient } from '@slack/web-api';
+import { classifyRenderInPlaceSurface, renderInPlace } from '@soma/slack/render-in-place';
 import { isAdminUser } from '../../admin-utils';
-import { getAuthRuntimeSnapshot, setLlmuxSettings } from '../../auth/auth-runtime';
+import { getLlmuxSettings, setLlmuxSettings } from '../../auth/auth-runtime';
 import {
   addLlmuxAccount,
   isLlmuxUp,
@@ -47,11 +47,11 @@ import {
   switchLlmuxAccount,
 } from '../../auth/llmux-client';
 import { Logger } from '../../logger';
-import { classifyRenderInPlaceSurface, renderInPlace } from '../cct/render-in-place';
 import { deliverImageCard, slackImageUploader } from '../slack-file-image';
-import { applyAuthMode, renderAuthCard } from '../z/topics/auth-topic';
+import { renderAuthCard } from '../z/topics/auth-topic';
 import { postAuthAccountReport } from './account-report';
 import {
+  ACCOUNTS_IN_LLMUX_LINE,
   type AuthCardViewerMode,
   buildLlmuxAddAccountModal,
   buildLlmuxRemoveAccountModal,
@@ -138,7 +138,6 @@ async function rerenderCard(args: {
   /** EFFECTIVE (post-authorization) viewer mode to render. */
   viewerMode: AuthCardViewerMode;
   page?: number;
-  refreshUsage?: boolean;
   banner?: string;
 }): Promise<void> {
   // The picture goes only where a refusal is visible: `chat.update` on a posted
@@ -149,10 +148,8 @@ async function rerenderCard(args: {
   const channel = cardSurface(args.body).channel;
   const card = await renderAuthCard({
     userId: args.userId,
-    issuedAt: Date.now(),
     viewerMode: args.viewerMode,
     page: args.page,
-    refreshUsage: args.refreshUsage,
     // The clicker's pools show only when this card sits in their own bot DM (W13).
     ...(channel ? { channel } : {}),
     ...(pictureSurface ? { uploadImage: slackImageUploader(args.client) } : {}),
@@ -202,7 +199,6 @@ async function rerenderCardAt(
   try {
     const card = await renderAuthCard({
       userId,
-      issuedAt: Date.now(),
       viewerMode: 'admin',
       uploadImage: slackImageUploader(client),
     });
@@ -241,26 +237,14 @@ function viewValue(body: unknown, blockId: string): string | undefined {
 }
 
 export function registerAuthActions(app: App): void {
-  // ── Mode switch (llmux | ccp) ────────────────────────────────────
-  app.action(new RegExp(`^${AUTH_ACTION_IDS.mode}_(llmux|ccp)$`), async ({ ack, body, client, respond }) => {
+  // ── Cards of older builds ───────────────────────────────────────
+  // They stay in Slack with buttons for the bot's own logins: answered in one line, not with Slack's warning sign.
+  app.action(/^(cct_|auth_mode_switch_)/, async ({ ack, respond }) => {
     await ack();
-    try {
-      const userId = actorId(body);
-      if (!userId || !requireAdmin(body)) return;
-      const raw = (body as { actions?: Array<{ value?: string }> })?.actions?.[0]?.value;
-      const mode = raw === 'llmux' ? 'llmux' : 'ccp';
-      const result = await applyAuthMode({ userId, mode });
-      await rerenderCard({
-        body,
-        client,
-        respond: respond as (msg: Record<string, unknown>) => Promise<unknown>,
-        userId,
-        viewerMode: 'admin',
-        banner: result.ok ? result.summary : `${result.summary}${result.description ? `\n${result.description}` : ''}`,
-      });
-    } catch (err) {
-      logger.error('auth_mode_switch failed', err);
-    }
+    // A button in a window of an older build has nowhere to answer.
+    await respond?.({ text: ACCOUNTS_IN_LLMUX_LINE, response_type: 'ephemeral', replace_original: false }).catch(
+      (err: unknown) => logger.warn('Could not answer a button of an old card', { error: (err as Error).message }),
+    );
   });
 
   // ── Manual llmux account switch ─────────────────────────────────
@@ -322,7 +306,6 @@ export function registerAuthActions(app: App): void {
           userId,
           viewerMode: effectiveViewerMode(state.viewerMode, userId),
           page: state.page,
-          refreshUsage: label === AUTH_ACTION_IDS.refresh,
         });
       } catch (err) {
         logger.error(`${label} failed`, err);
@@ -377,7 +360,7 @@ export function registerAuthActions(app: App): void {
       const metadata = JSON.stringify(cardSurface(body));
       await client.views.open({
         trigger_id: triggerId,
-        view: buildLlmuxSettingsModal(getAuthRuntimeSnapshot(), metadata) as never,
+        view: buildLlmuxSettingsModal(getLlmuxSettings(), metadata) as never,
       });
     } catch (err) {
       logger.error('auth_llmux_open_settings failed', err);
@@ -435,12 +418,20 @@ export function registerAuthActions(app: App): void {
       // silently break every llmux dispatch. Unreachable → persist anyway
       // (operator may be pre-configuring), but banner the warning.
       const reachable = await isLlmuxUp(baseUrl);
-      setLlmuxSettings({ baseUrl, apiKey: apiKey || undefined });
+      let notSaved: string | null = null;
+      try {
+        setLlmuxSettings({ baseUrl, apiKey: apiKey || undefined });
+      } catch (err) {
+        notSaved = (err as Error).message;
+      }
       const userId = actorId(body) ?? '';
       const surface = parseSurfaceMetadata((body as { view?: { private_metadata?: string } })?.view?.private_metadata);
-      const banner = reachable
-        ? `⚙️ llmux settings saved — \`${baseUrl}\` reachable ✅`
-        : `⚙️ llmux settings saved — ⚠️ \`${baseUrl}\` is not answering yet`;
+      const banner =
+        notSaved !== null
+          ? `❌ llmux settings not saved, the old ones stay in use — ${notSaved}`
+          : reachable
+            ? `⚙️ llmux settings saved — \`${baseUrl}\` reachable ✅`
+            : `⚙️ llmux settings saved — ⚠️ \`${baseUrl}\` is not answering yet`;
       await rerenderCardAt(client, surface, userId, banner);
     } catch (err) {
       logger.error('auth view_submission settings failed', err);

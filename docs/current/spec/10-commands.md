@@ -14,7 +14,7 @@
 
 - 아키텍처: `docs/current/spec/01-slack-integration.md` §10
 - `/soma`, `/session`, `/new`는 현재 `/z` 안내만 반환합니다.
-- 제거된 별칭(#506): `set_cct` → `cct set`, `nextcct` → `cct next`, `플러그인 업데이트` → `plugin update`, `show_prompt` → `show prompt`, `show_instructions` → `show instructions`, `servers` → `mcp list`, `credentials` → `restore`, `commands`/`?`·`commands?` → `help`, `kill`/`end` → `terminate`, `report help` → `/z help`.
+- 제거된 별칭(#506): `플러그인 업데이트` → `plugin update`, `show_prompt` → `show prompt`, `show_instructions` → `show instructions`, `servers` → `mcp list`, `commands`/`?`·`commands?` → `help`, `kill`/`end` → `terminate`, `report help` → `/z help`.
 
 ## 2. Working Directory Commands
 
@@ -399,12 +399,11 @@ https://yoursite.atlassian.net/wiki/spaces/SPACE/pages/123456789
 | `renew` | 세션 갱신 (설정 유지, 대화 리셋) | ✅ |
 | `close` | 현재 스레드 세션 종료 | ✅ |
 | `context` | 컨텍스트 윈도우 상태 확인 | ✅ |
-| `restore` | 세션 복원 | ✅ |
 | `link [url]` | 세션에 이슈/PR/문서 링크 첨부 | ✅ |
 | `onboarding` | 온보딩 워크플로우 실행 | ✅ |
 | `help` | 도움말 표시 | ✅ |
 | `admin` | 관리자 명령 (accept/deny/users/config) | ✅ |
-| `cct [set <name> \| next]` | CCT 토큰 상태 / 수동 전환 / 다음 토큰으로 회전 | ✅ |
+| `auth` | llmux 용량 카드. 어드민은 Admin mode에서 llmux 주소·키와 계정을 바꾼다. 예전 `cct` · `restore` · `auth cct\|llmux`는 "계정은 llmux가 관리합니다" 한 줄로 답한다 | ✅ |
 | `marketplace` | 플러그인 마켓플레이스 | ✅ |
 | `plugin[s]` | 설치된 플러그인 관리 (`add`/`remove`/`update`/`rollback`/`backups`) | ✅ |
 | `%` / `%model` / `%verbosity` | 세션 전용 설정 (비영속). `$` 접두는 deprecation grace period 동안만 허용되며 경고 메시지와 함께 실행됨. `$`는 강제 스킬 발동 전용. | ✅ |

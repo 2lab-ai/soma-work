@@ -241,41 +241,6 @@ describe('a turn that ends while a relayed call waits (review round 1, P1)', () 
   } as const;
 
   for (const [ending, endTurn] of Object.entries(endings)) {
-    it(`while the node's file comes over — ${ending}: the server runs nothing and no client is left`, async () => {
-      const file = gate<Record<string, unknown>>();
-      let prepared = 0;
-      const ep = createMcpRelayEndpoint({
-        binding: BINDING,
-        relays: new Map([[RELAY.relayId, RELAY]]),
-        clearance,
-        policy: policy(),
-        tokens,
-        send: (frame) => Boolean(sent.push(frame)),
-        connect: async () => {
-          connects += 1;
-          return fakeServer;
-        },
-        files: {
-          prepare: () => {
-            prepared += 1;
-            return file.promise;
-          },
-        },
-      });
-      clearance.clear(TOOL, { n: 1 });
-      const answer = callTool(ep, { n: 1 });
-      for (let i = 0; i < 200 && prepared === 0; i += 1) await new Promise((r) => setTimeout(r, 2));
-      expect(prepared).toBe(1);
-      endTurn(ep);
-      file.open({ n: 1 });
-      expect(ran(await answer)).toBe(false);
-      // Whatever ended it, nothing of the turn is left running — without a further close.
-      await new Promise((r) => setTimeout(r, 10));
-      expect(calls).toHaveLength(0);
-      // No server is started for a call whose turn is over.
-      expect(connects).toBe(0);
-    });
-
     it(`while the real server starts — ${ending}: the server runs nothing and the new client is closed`, async () => {
       const started = gate<RelayedServerClient>();
       const ep = createMcpRelayEndpoint({

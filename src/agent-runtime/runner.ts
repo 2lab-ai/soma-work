@@ -34,7 +34,7 @@ export async function runOneShotText(prompt: string, options: AgentRunOptions): 
  * selection (`SOMA_AGENT_BACKEND`) moves here — callers keep depending on this
  * neutral surface, not on a backend.
  *
- * The SDK message stream is passed in (rather than created here) so lease/auth
+ * The SDK message stream is passed in (rather than created here) so auth
  * stays in `ClaudeHandler.streamQuery`; see `claude-code/stream-runner.ts`.
  */
 export function runAgentStream(

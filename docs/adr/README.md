@@ -27,7 +27,6 @@ ADR은 repo 전반에 영향을 주고 되돌리기 어려운 결정을 기록�
 |------|------|
 | Facade/SRP/pipeline architecture | [../architecture.md](../misc/reference/architecture.md), [../workflow.md](../misc/reference/workflow.md) |
 | Slack Block Kit/API guardrails | [../slack-block-kit.md](../misc/reference/slack-block-kit.md) |
-| CCT/AuthKey token rotation | [../cct-redesign/spec.md](../stale-plans/review-needed/cct-redesign/spec.md), [../cct-token-rotation/spec.md](../current/plans/cct-token-rotation/spec.md) |
 | Handoff entrypoints/budget/safe-stop | [../archive/features/handoff-entrypoints/spec.md](../archive/features/handoff-entrypoints/spec.md), [../archive/features/handoff-budget/spec.md](../archive/features/handoff-budget/spec.md), [../archive/features/dispatch-safe-stop/spec.md](../archive/features/dispatch-safe-stop/spec.md) |
 | PR issue precondition guard | [../archive/features/pr-issue-precondition/spec.md](../archive/features/pr-issue-precondition/spec.md) |
 | Turn end surface guarantee | [../turn-end-surface-guarantee/trace.md](../current/plans/turn-end-surface-guarantee/trace.md) |

@@ -64,7 +64,6 @@ export interface DialogAuth {
   env: Record<string, string | undefined>;
   model: string;
   effort?: string;
-  release(): Promise<void>;
 }
 
 export interface PhoneServiceDeps {
@@ -109,8 +108,6 @@ interface PhoneLine {
   greeting?: { text: string; frames: Buffer[] };
   /** Phrases synthesized when the line opens (the reply opener "네."), said without waiting for the engine. */
   phrases: Map<string, Buffer[]>;
-  /** Lease of each call's dialog, released when the call ends. */
-  auths: Map<string, DialogAuth>;
   /**
    * Leases on the voice host (it does one job at a time), renewed until given back: by call id, and an outbound call
    * still being set up by `setup:<request id>`. Teardown gives back every one, also those of a setup still pending.
@@ -239,7 +236,6 @@ export class PhoneService {
     } catch {
       // The line is dropped either way.
     }
-    for (const auth of line.auths.values()) await auth.release().catch(() => undefined);
     for (const callId of [...line.voiceLeases.keys()]) await this.dropLease(line, callId);
     this.deps.log('info', `phone: ${env} closed (configuration changed)`);
   }
@@ -270,7 +266,6 @@ export class PhoneService {
       } catch {
         // Shutting down: a line that does not close cleanly is dropped either way.
       }
-      for (const auth of line.auths.values()) await auth.release().catch(() => undefined);
       for (const callId of [...line.voiceLeases.keys()]) await this.dropLease(line, callId);
     }
     this.deps.store.flushAll();
@@ -286,7 +281,6 @@ export class PhoneService {
       env,
       cfg,
       voice,
-      auths: new Map(),
       voiceLeases: new Map(),
       preparing: false,
       unprepared: new Set(),
@@ -431,7 +425,6 @@ export class PhoneService {
         return { ok: false, error: `no model credentials for the call: ${(err as Error).message}` };
       }
       if (abandoned()) {
-        await auth.release().catch(() => undefined);
         return { ok: false, error: 'call setup took too long (or the line closed): not dialed' };
       }
     }
@@ -439,13 +432,11 @@ export class PhoneService {
     try {
       call = await line.agent.call(req.to, { timeout: DIAL_TIMEOUT_S });
     } catch (err) {
-      await auth?.release().catch(() => undefined);
       await this.dropLease(line, setupKey);
       return { ok: false, error: `dial failed: ${(err as Error).message}` };
     }
     // Late: the setup lost its lease, or the platform already ended the call. Nothing is set up on it.
     if (abandoned() || this.finished.has(call.callId)) {
-      await auth?.release().catch(() => undefined);
       await this.dropLease(line, setupKey);
       void call.hangup().catch(() => undefined);
       return { ok: false, error: `call ${call.callId} was put down: its setup took too long or it ended at once` };
@@ -491,7 +482,6 @@ export class PhoneService {
       });
       record.work.push({ kind: 'instruction', at: record.createdAt, text: systemPrompt });
       this.deps.store.create(record);
-      line.auths.set(call.callId, dialogAuth);
       run = this.makeRun(
         line,
         { callId: call.callId, direction: 'outbound', maxMinutes, model: dialogAuth.model },
@@ -675,7 +665,6 @@ export class PhoneService {
     }
     if (this.finished.has(callId)) {
       // The caller hung up while the run was being made.
-      await auth.release().catch(() => undefined);
       await this.dropLease(line, callId);
       return null;
     }
@@ -706,7 +695,6 @@ export class PhoneService {
       transcript: [],
       work: [{ kind: 'instruction', at: now, text: systemPrompt }],
     });
-    line.auths.set(callId, auth);
     const run = this.makeRun(
       line,
       { callId, direction: 'inbound', maxMinutes: line.cfg.outbound.maxMinutes, greeting, model: auth.model },
@@ -857,9 +845,6 @@ export class PhoneService {
     line.watchdogs.delete(call.callId);
     this.releaseHold(line, call.callId);
     line.session.end(call.callId);
-    const auth = line.auths.get(call.callId);
-    line.auths.delete(call.callId);
-    if (auth) await auth.release().catch(() => undefined);
     await this.dropLease(line, call.callId);
     if (!first) return; // the record, the summary and the owner's notice: once per call
     const now = Date.now();

@@ -324,21 +324,14 @@ if (userInfo) {
 </user-context>
 ```
 
-## 8. Credential Validation
+## 8. llmux
 
-### 8.1 Pre-Query Validation
+모든 호출은 llmux를 지난다 (`rules/auth.md`, [llmux-sdk-auth.md](./llmux-sdk-auth.md)).
 
 ```typescript
-const credentialResult = await ensureValidCredentials();
-
-if (!credentialResult.valid) {
-  await sendCredentialAlert(credentialResult.error);
-  throw new Error(`Claude credentials missing: ${credentialResult.error}`);
-}
-
-if (credentialResult.restored) {
-  this.logger.info('Credentials were restored from backup');
-}
+await assertLlmuxAnswers();                          // 안 떠 있으면 LlmuxUnavailableError
+const llmuxTenant = await userTenantKey(userId);     // 그 사람의 키, 없으면 공유 키
+const { env } = buildQueryEnv({ llmuxTenant });
 ```
 
 ## 9. Permission Mode
@@ -435,27 +428,4 @@ for await (const message of this.claudeHandler.streamQuery(...)) {
     // 최종 결과 처리
   }
 }
-```
-
-## 13. API Providers
-
-### 13.1 Provider Selection
-
-환경변수로 API 제공자 선택:
-
-| Provider | Environment Variable |
-|----------|---------------------|
-| Anthropic API | `ANTHROPIC_API_KEY` |
-| AWS Bedrock | `CLAUDE_CODE_USE_BEDROCK=1` |
-| Google Vertex | `CLAUDE_CODE_USE_VERTEX=1` |
-| Claude Subscription | (기본값, API 키 없을 때) |
-
-### 13.2 Logging
-
-```typescript
-logger.info('Configuration:', {
-  usingBedrock: config.claude.useBedrock,
-  usingVertex: config.claude.useVertex,
-  usingAnthropicAPI: !config.claude.useBedrock && !config.claude.useVertex,
-});
 ```

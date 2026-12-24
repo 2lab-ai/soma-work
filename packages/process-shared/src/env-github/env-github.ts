@@ -408,7 +408,7 @@ export function shasToProve(rest: string[], query: unknown): string[] {
   return out;
 }
 
-/** Per fetch (one per process in production): the default branch of each repository, and the SHAs proven on it. */
+/** Per fetch (one per server instance — a turn — in production): the default branch of each repository, and the SHAs proven on it. */
 const defaultBranches = new WeakMap<Fetch, Map<string, string>>();
 const proven = new WeakMap<Fetch, Set<string>>();
 

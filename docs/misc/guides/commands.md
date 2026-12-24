@@ -41,8 +41,7 @@ Grammar: `/z <topic> [verb] [args...]`. See `docs/current/spec/01-slack-integrat
 | `/z link <type> <url>` | Attach issue/PR/doc links |
 | `/z onboarding` | Run onboarding workflow |
 | `/z admin [accept\|deny\|users\|config\|llmchat\|session list]` | Admin commands |
-| `/z cct [set <name>\|next]` | CCT token status / manual switch |
-| `/z auth [llmux\|cct\|switch <name>\|key [rotate]]` | Auth backend card: read-only capacity overview by provider (see [Auth capacity overview](#auth-capacity-overview)) + runtime mode switch (llmux default / cct legacy) and account switch/add/remove behind explicit Admin mode; `key` DMs your personal llmux client key, `key rotate` replaces it |
+| `/z auth [switch <name>\|key [rotate]]` | llmux card: read-only capacity overview by provider (see [Auth capacity overview](#auth-capacity-overview)) + the llmux address and key, and account switch/add/remove, behind explicit Admin mode; `key` DMs your personal llmux client key, `key rotate` replaces it |
 | `/z marketplace [add <x>]` | Plugin marketplace |
 | `/z plugin [add\|update\|remove\|rollback\|backups]` | Manage installed plugins |
 | `/z skill [list\|download]` | Skills directory |
@@ -60,7 +59,7 @@ that choice; unrelated custom headers remain available. See the [SDK authenticat
 
 ### Auth capacity overview
 
-In llmux mode the `auth` card is first and foremost a **read-only capacity
+The `auth` card is first and foremost a **read-only capacity
 overview** of the llmux account pool (`GET /llmux/status`), rendered the same
 for everyone — admins included:
 
@@ -136,17 +135,15 @@ for everyone — admins included:
   time to reset, a ▶ on the one in use, and the loan end when lent; last, which
   pool and subscription served your latest request and when. In a channel (or
   anywhere the card is not your DM) one line points to the DM instead, and
-  nothing about your pools is read. Not in llmux mode, no key yet, or an llmux
-  without that endpoint: one line says why. Admin mode does not show it.
+  nothing about your pools is read. No key yet, or an llmux without that endpoint:
+  one line says why. Admin mode does not show it.
 - **Admin is explicit opt-in** — every entry point renders readonly; eligible
-  admins get an [Admin mode] button, and only that opens the mode switch /
-  settings / add / remove / switch controls. A forged or stale admin click
+  admins get an [Admin mode] button, and only that opens the settings / add /
+  remove / switch controls. A forged or stale admin click
   from a non-admin is demoted to readonly server-side.
 - **Pagination** — on the text card and in Admin mode, large pools page at a
   fixed size with prev/next buttons so every account is reachable; Refresh and paging preserve the chosen view and
-  page. The legacy CCT view embedded in `auth` also pages slots; its management
-  buttons and modal submissions return to the same auth view and page. The
-  separate `cct` command keeps its existing behavior.
+  page.
 
 ### Dashboard capacity
 
@@ -203,13 +200,12 @@ not shown) is one simple card:
   so — `티어 미지정 15(x20 가정)` on the card, `⚠ x20 가정 15` on the folded chip — so a
   host without the map still shows its pool (2026-10-26). An unmapped
   Codex account stays out of the totals (`제외 1(티어 미지정)`).
-- Not routed through llmux (`ccp` mode) → the section is hidden; llmux
-  unreachable → the section says so with a fixed reason.
+- llmux unreachable → the section says so with a fixed reason.
 
 Spec: [`.prd/12-cron-lane-and-llm-capacity-spec.md`](../../../.prd/12-cron-lane-and-llm-capacity-spec.md).
 
 Wiring: [`src/slack/z/topics/auth-topic.ts`](../../../src/slack/z/topics/auth-topic.ts)
-→ [`src/auth/llmux-client.ts`](../../../src/auth/llmux-client.ts) →
+→ [`packages/llmux/src/client.ts`](../../../packages/llmux/src/client.ts) →
 [`src/slack/auth/capacity.ts`](../../../src/slack/auth/capacity.ts) →
 [`src/slack/auth/builder.ts`](../../../src/slack/auth/builder.ts). The pictures:
 [`src/conversation/capacity-view.ts`](../../../src/conversation/capacity-view.ts) →
@@ -379,7 +375,7 @@ Nested `$plugin:skill` references inside skill content are resolved recursively 
 
 ### naked — bare-text compatibility
 
-Bare (no-prefix) `[cmd] [args]` forms run through the same command handlers as their `/z` counterparts. The source of truth is the handler chain of [`CommandRouter`](../../../packages/slack/src/commands/command-router.ts) and its `CommandParser.is*Command` matchers (including operational cards such as `auth`, `cct`). In a DM, a non-admin may send only the inputs [`isDmAllowedForNonAdmin`](../../../packages/slack/src/z/whitelist.ts) accepts. Common forms:
+Bare (no-prefix) `[cmd] [args]` forms run through the same command handlers as their `/z` counterparts. The source of truth is the handler chain of [`CommandRouter`](../../../packages/slack/src/commands/command-router.ts) and its `CommandParser.is*Command` matchers (including operational cards such as `auth`). In a DM, a non-admin may send only the inputs [`isDmAllowedForNonAdmin`](../../../packages/slack/src/z/whitelist.ts) accepts. Common forms:
 
 | Form | Notes |
 |------|-------|
@@ -389,14 +385,13 @@ Bare (no-prefix) `[cmd] [args]` forms run through the same command handlers as t
 | `theme` · `theme <name>` · `theme set <name>` · `theme=<name>` | Theme get/set (both `set`-prefixed and bare-value forms accepted) |
 | `sessions theme [<name>]` · `sessions theme=<name>` | Session-scoped theme |
 | `new [<prompt>]` · `renew [<prompt>]` | Reset / renew session, optional prompt carries over |
-| `auth` · `auth llmux\|cct` · `set auth <mode>` · `auth switch <name>` | Auth backend card / runtime mode switch (#1189; defaults to the read-only [capacity overview](#auth-capacity-overview) for everyone, mutations admin-only behind Admin mode) |
+| `auth` · `auth switch <name>` | llmux card (defaults to the read-only [capacity overview](#auth-capacity-overview) for everyone, mutations admin-only behind Admin mode) |
 | `key` · `auth key` | DM yourself your personal llmux client key + local Claude Code (`ANTHROPIC_BASE_URL`/`ANTHROPIC_API_KEY`) and Codex (`OPENAI_BASE_URL`/`OPENAI_API_KEY`) setup. Same user always gets the same key; llmux meters bot + local usage as one tenant. Only for a user an admin turned on in the dashboard settings **Claude Code 키** tab — off for everyone by default, admins included; anyone else is told so and gets nothing. Your work in soma-work runs on your own key (metered per person) either way. Under the key the DM lists your pools — the same summary as the `auth` card's 내 구독 풀. Every key was rotated once when this shipped (the copies people took stopped working); someone turned on gets the new key with `key`. llmux keys soma-work does not hold (issued by hand, another bot's, a service's) are listed at the bottom of the same tab, and an admin rotates them one at a time — the new secret goes to nobody |
 | `key rotate` · `auth key rotate` | Replace your llmux client key: the old secret is refused from the next request and the new one is DMed with the same setup. Same llmux id, so your usage history stays one tenant; the bot's own dispatches switch to the new key too. Use it when a key leaks or your local client gets `401 Invalid proxy API key`. If an admin rotated the key directly in llmux (`llmux key rotate`), plain `key` no longer sends the stored, now-dead key — it tells you to run `key rotate`. Needs the same key access as `key` |
 | `agent install` | Register your own Mac or Linux machine as a remote execution node (#1529, #1610). Exists only while the host's `config.json` `remoteNodes.registration` is on (off, the words are not a command). Answers one line, only to you where Slack allows: `curl -fsSL <publicUrl>/agent/install.sh \| SOMA_AGENT_TOKEN='<token>' bash` — paste it in a terminal on that machine (the token rides in the environment, not on a command line other users of the machine see in `ps`; an older line with `--token` still works, with a warning). The token is bound to you (the node is yours, whoever runs the line), works once and for one hour; five an hour per person. The installer runs on macOS and Linux and may be run again: it installs only what is missing (macOS: Homebrew, git, gh, Node.js 20+; Linux: git, curl, ca-certificates, bubblewrap, socat, gh, Node.js 20+ — with apt-get, dnf or pacman), takes root rights from a `sudo` that needs no password or — when run in a terminal — asks for the sudo password once there, saying why (never from the pipe); with neither it prints the exact command to run once and stops before registering, so the token is not spent, checks the agent's sha256, skips registration on a machine that is registered already (no token needed then), and starts `soma-agent` as a service of your user — launchd (the `user/<uid>` domain over a remote login), or on Linux a `systemd --user` unit (else an `@reboot` crontab line). A failure after registering keeps the registration: run the same line again. On a machine that is complete it says `already installed, service running` and changes nothing. Your nodes are listed (and deleted) in the dashboard settings **노드** tab. From agent 0.5.0 on a node updates itself when the host serves a newer agent (between turns, checked by size and sha256, rolled back if it does not come up — #1675), so a node at 0.5.0 or later never needs the line again; an older one runs it once more. A non-admin may send it in a DM |
 | `agent place <node> [owner/repo]` | Run this thread's card on your own registered node (#1534, RN-5) — admins only, and only while the host's `config.json` has `remoteNodes.dispatch` on as well as `registration` (off, the words are not a command). Only your own card, only onto your own node (never someone else's card onto a personal node), only a card not already on a node and not mid-turn. The card's next turn runs on that node in `<work root>/<session>` and starts a new conversation there (the main host's transcript does not travel); `owner/repo` is the repository its git token is held to. Recorded in the remote-node audit ledger. The node's sandbox is on; its owner's switch (RN-3) frees the owner's own turns to write the whole work root and the temp folder beyond the card's folder, and lifts the network allowlist — their commands stay sandboxed, the node key and login files stay unreadable, and the home outside the work root stays read-only. Users' own placements are `node` (below, RN-3) |
 | `agent release` | Free this thread's session when its node never confirmed the end of a turn (#1546) — admins only, only while `remoteNodes.dispatch` is on. The main host holds a session until the node reports its CLI gone; a node gone for good never does, and the card cannot start another turn. Recorded in the remote-node audit ledger (`session.release`) before anything is released. The node's CLI may still run there; a confirmation the node sends later is ignored |
 | `node` · `node run [<node>]` · `node default <node>\|main` · `node sandbox on\|off [<node>]` | Your own nodes and where your cards run (#1535, RN-3) — only while the host has both `remoteNodes.registration` and `remoteNodes.dispatch` on (off, the words are not a command). `node` (or `node list`) shows your nodes (online, sandbox), your default run location and where this thread's card runs. `node run` takes this thread's card **waiting in your queue** out of the line and starts it on your node now ("내 맥에서 실행" — once, even if the queue starts it in the same moment), outside your task-queue limit; with several nodes name one, else your first online node is taken. A card that already started is not moved — the run location is chosen before the first turn. `node default <node>` makes your new cards start on your node from their first turn (`node default main` goes back); a node that is offline then makes the card a main card, the thread is told and the main limit applies. Scheduled jobs stay on the main host: a new card a cron fire opens runs on main whatever your default run location is (#1665 — a node card's git token covers only its channel's repository, and a node has no main-host files), unless that job was created or updated with `run_on: node` (`cron_create` / `cron_update`; `cron_list` shows `run-on:node`); a fire into a card that already exists runs where that card runs. `node sandbox off\|on` switches your node's sandbox (the owner only — it applies to your own turns; a turn an admin starts runs with the default sandbox). If you turned the sandbox off on the main host (`sandbox off`), your own turns run with it off on every node of yours too (either one turns it off). The permission mode follows the main host too: in auto or bypass your own node turns run MCP and skill calls unasked (legacy, and a turn an admin starts, still ask). Only your own card, only your own node — an admin neither runs someone else's card on a node nor a card on someone else's node. A card on your own node is outside the task-queue limit and the CPU cap (D5); once its first node turn ran it stays on that node — while the node is offline its turns are refused, never run on the main host instead |
-| `cct` · `cct set <n>` · `cct next` · `cct usage [<n>]` · `cct auto [dry]` | CCT token status / rotation; `auto` = admin-only manual auto-rotate (token mutation is card-only since #569) |
 | `cron` · `schedule` (also `크론` · `스케줄`) | Interactive cron card — per-job model/output-target dropdowns + delete button; routed as a command so autogoal can never swallow it; admins see all users' jobs with the owner shown. On a host with remote nodes a job's new card runs on the main host even when your default run location is your node; the model's `cron_create` / `cron_update` take `run_on: node` to have it follow your default run location instead (#1665, `main` is the default) |
 | `cron model <name> <default\|opus\|fable\|fast\|model>` · `cron target <name> <channel\|dm\|thread>` · `cron delete <name>` | Change a job's model (`default` = creator's current model at fire time; `opus`/`fable` = latest opus/fable resolved at fire time; `fast` = the sonnet tier of the creator's current model at fire time — `sonnet` / `terra` / `grok` at medium effort for a Claude / Codex / Grok model) / delivery target / delete; admins address another user's job by appending `<@owner>` |
 | `$` · `$model <v>` · `$verbosity <v>` · `$effort <v>` · `$thinking <v>` · `$thinking_summary <v>` | **Legacy** session prefix during deprecation grace period (emits one-line notice, use `%` going forward) |

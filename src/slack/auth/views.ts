@@ -1,14 +1,11 @@
 /**
- * Auth card action / block / view ids (#llmux runtime switch).
+ * Auth card action / block / view ids.
  *
  * ⚠️ STABILITY: ids MUST NOT change across `views.update` calls — Slack
- * preserves typed `state.values` only when keys are stable (same contract
- * as `src/slack/cct/views.ts`).
+ * preserves typed `state.values` only when keys are stable.
  */
 
 export const AUTH_ACTION_IDS = {
-  /** Mode-switch button. Value: 'llmux' | 'ccp'. */
-  mode: 'auth_mode_switch',
   /** llmux manual account switch. Value: account name. */
   switch: 'auth_llmux_switch_account',
   /** Open the Add-account modal (llmux api-key account). */

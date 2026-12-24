@@ -75,14 +75,13 @@ export const INCIDENT_MAX_TURNS = 4;
 
 /**
  * Wall-clock ceiling for one attempt. `maxTurns` bounds *conversation*, not
- * time: a turn stuck on a hung read would otherwise hold the CCT lease
- * indefinitely.
+ * time: a turn stuck on a hung read would otherwise run indefinitely.
  *
  * The value lives here; **arming it does not**. A timer started by this builder
  * would have no owner to clear it on a normal finish, and would then abort a
  * controller the caller may have moved on to. The stream owner
  * (`ClaudeHandler.streamQuery`) arms it against the same `abortController` and
- * clears it in the `finally` that already releases the lease.
+ * clears it in its `finally`.
  */
 export const INCIDENT_MAX_WALL_CLOCK_MS = 10 * 60 * 1000;
 
@@ -239,7 +238,7 @@ interface IncidentLogger {
 export interface IncidentSdkOptionsInput {
   /** The accepted v1 request this attempt answers. Its identity is captured, not re-derived. */
   request: IncidentRequestLike;
-  /** Per-call auth/env map from `buildQueryEnv(lease)`. Passed by reference, as the ordinary path does. */
+  /** Per-call auth/env map from `buildQueryEnv`. Passed by reference, as the ordinary path does. */
   queryEnv: Record<string, string | undefined>;
   /** Model id already resolved by the caller (session model → user default). No model policy lives here. */
   model?: string;
@@ -278,7 +277,7 @@ export interface IncidentSdkOptionsDeps {
  *
  * Throws `IncidentOptionsError` when the attempt cannot be built safely. Every
  * throw here happens at wiring time, before any model call — an incident-time
- * failure would have already burned a turn and a lease.
+ * failure would have already burned a turn.
  */
 export function buildIncidentSdkOptions(input: IncidentSdkOptionsInput, deps: IncidentSdkOptionsDeps): Options {
   const { request, queryEnv, model, abortController } = input;

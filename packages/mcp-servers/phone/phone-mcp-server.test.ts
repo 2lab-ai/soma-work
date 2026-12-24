@@ -9,17 +9,6 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('@modelcontextprotocol/sdk/server/index.js', () => ({
-  Server: class {
-    setRequestHandler() {}
-    connect() {}
-  },
-}));
-vi.mock('@modelcontextprotocol/sdk/server/stdio.js', () => ({ StdioServerTransport: class {} }));
-vi.mock('@modelcontextprotocol/sdk/types.js', () => ({
-  CallToolRequestSchema: Symbol('CallToolRequestSchema'),
-  ListToolsRequestSchema: Symbol('ListToolsRequestSchema'),
-}));
 vi.mock('@soma/process-shared/stderr-logger.js', () => ({
   StderrLogger: class {
     debug() {}
@@ -30,13 +19,15 @@ vi.mock('@soma/process-shared/stderr-logger.js', () => ({
 }));
 
 import { requestCall } from './env-phone.js';
-import { handleCall, handleCalls, loadConfig, resetConfigCache } from './phone-mcp-server.js';
+import { createPhoneTools } from './phone-mcp-server.js';
 
 const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'phone-mcp-'));
 const CONFIG_FILE = path.join(ROOT, 'config.json');
 const AUDIT = path.join(ROOT, 'data', 'env-audit');
 const PHONE = path.join(ROOT, 'data', 'phone');
-const saved = { ...process.env };
+/** The settings the bot gives this server; the tools read them on every call. */
+const ENV: Record<string, string | undefined> = {};
+const { call: handleCall, calls: handleCalls, loadConfig, resetConfigCache } = createPhoneTools(ENV);
 
 afterAll(() => fs.rmSync(ROOT, { recursive: true, force: true }));
 
@@ -88,20 +79,18 @@ function startDaemon(answer: (req: Record<string, unknown>) => Record<string, un
 }
 
 beforeEach(() => {
-  process.env.SOMA_CONFIG_FILE = CONFIG_FILE;
-  // The env the bot gives this server (.prd/44 §4) — and no secret store: the line's key is the daemon's.
-  delete process.env.SOMA_SECRETS_DIR;
-  process.env.SOMA_AUDIT_DIR = AUDIT;
-  process.env.SOMA_PHONE_DIR = PHONE;
-  process.env.SOMA_REQUESTER = 'U123';
-  process.env.SOMA_PHONE_CONTEXT = JSON.stringify({ channel: 'C1', threadTs: '1.2', conversationId: 'conv-1' });
+  // What the bot gives this server (.prd/44 §4) — no secret store: the line's key is the daemon's.
+  ENV.SOMA_CONFIG_FILE = CONFIG_FILE;
+  ENV.SOMA_AUDIT_DIR = AUDIT;
+  ENV.SOMA_PHONE_DIR = PHONE;
+  ENV.SOMA_REQUESTER = 'U123';
+  ENV.SOMA_PHONE_CONTEXT = JSON.stringify({ channel: 'C1', threadTs: '1.2', conversationId: 'conv-1' });
   seen = [];
   writeConfig();
 });
 afterEach(() => {
   if (daemon) clearInterval(daemon);
   daemon = undefined;
-  process.env = { ...saved };
   fs.rmSync(path.join(ROOT, 'data'), { recursive: true, force: true });
 });
 
@@ -166,9 +155,9 @@ describe('call', () => {
   });
 
   it('refuses before anything is written: no requester, bad number, no purpose, allowTo, no phone section', async () => {
-    delete process.env.SOMA_REQUESTER;
+    delete ENV.SOMA_REQUESTER;
     await expect(handleCall({ line: 'acme-dev2', to: '01000000000', purpose: 'p' })).rejects.toThrow(/no requester/);
-    process.env.SOMA_REQUESTER = 'U123';
+    ENV.SOMA_REQUESTER = 'U123';
     await expect(handleCall({ line: 'acme-dev2', to: '911', purpose: 'p' })).rejects.toThrow(/Korean phone number/);
     await expect(handleCall({ line: 'acme-dev2', to: '01000000000', purpose: ' ' })).rejects.toThrow(
       /purpose is required/,
@@ -312,6 +301,26 @@ describe('calls', () => {
     expect(r.work).toBeUndefined();
   });
 
+  it('a wait nobody waits for any more ends at once', async () => {
+    writeCall('CA7', { status: 'active', endedStatus: undefined });
+    const abort = new AbortController();
+    const started = Date.now();
+    const waiting = handleCalls({ line: 'acme-dev2', call_id: 'CA7', wait_seconds: 50 }, abort.signal);
+    setTimeout(() => abort.abort(new Error('turn over')), 50);
+    await expect(waiting).rejects.toThrow();
+    expect(Date.now() - started).toBeLessThan(20_000);
+  });
+
+  it('a record that appears while it is looked for is read or not there yet, never unreadable', async () => {
+    const read = vi.spyOn(fs.promises, 'readFile').mockImplementationOnce(async () => {
+      writeCall('CA9');
+      throw Object.assign(new Error('no such file'), { code: 'ENOENT' });
+    });
+    await expect(handleCalls({ line: 'acme-dev2', call_id: 'CA9' })).rejects.toThrow(/has no call CA9/);
+    read.mockRestore();
+    expect(text((await handleCalls({ line: 'acme-dev2', call_id: 'CA9' })) as never).id).toBe('CA9');
+  });
+
   it('does not show another person’s call', async () => {
     writeCall('CA8', { requester: 'U999' });
     await expect(handleCalls({ line: 'acme-dev2', call_id: 'CA8' })).rejects.toThrow(/has no call CA8/);
@@ -339,7 +348,7 @@ describe('calls', () => {
 
   it('a session with no requester reads no calls at all', async () => {
     writeCall('CA1');
-    delete process.env.SOMA_REQUESTER;
+    delete ENV.SOMA_REQUESTER;
     await expect(handleCalls({ line: 'acme-dev2' })).rejects.toThrow(/no requester/);
     await expect(handleCalls({ line: 'acme-dev2', call_id: 'CA1' })).rejects.toThrow(/no requester/);
   });

@@ -11,7 +11,10 @@ vi.mock('../env-paths', async (importOriginal) => {
   };
 });
 
+import { internalServerSettings } from '../internal-mcp-servers';
 import { isMidThreadMention, type McpConfig, McpConfigBuilder } from '../mcp-config-builder';
+
+process.env.SLACK_BOT_TOKEN = 'xoxb-builder-test';
 
 describe('McpConfigBuilder disallowedTools', () => {
   function createMockMcpManager() {
@@ -75,7 +78,7 @@ describe('McpConfigBuilder slack-mcp server', () => {
     expect(config.allowedTools).toContain('mcp__slack-mcp');
 
     // Verify SLACK_MCP_CONTEXT env is set with correct structure
-    const contextStr = config.mcpServers?.['slack-mcp']?.env?.SLACK_MCP_CONTEXT;
+    const contextStr = internalServerSettings(config.mcpServers?.['slack-mcp'])?.SLACK_MCP_CONTEXT;
     const ctx = JSON.parse(contextStr || '{}');
     expect(ctx.channel).toBe('C123');
     expect(ctx.threadTs).toBe('1700000000.000000');
@@ -91,7 +94,7 @@ describe('McpConfigBuilder slack-mcp server', () => {
       mentionTs: '1700000010.000000',
       user: 'U123',
     });
-    expect(config.mcpServers?.['slack-mcp']?.env?.SOMA_DOWNLOAD_DIR).toBe(
+    expect(internalServerSettings(config.mcpServers?.['slack-mcp'])?.SOMA_DOWNLOAD_DIR).toBe(
       path.join(DATA_DIR, 'U123', 'uploads', 'thread-files'),
     );
   });
@@ -105,7 +108,7 @@ describe('McpConfigBuilder slack-mcp server', () => {
       user: 'U123',
     });
     const { DATA_DIR } = await import('../env-paths');
-    const roots = JSON.parse(config.mcpServers?.['slack-mcp']?.env?.SOMA_UPLOAD_ROOTS ?? '[]');
+    const roots = JSON.parse(internalServerSettings(config.mcpServers?.['slack-mcp'])?.SOMA_UPLOAD_ROOTS ?? '[]');
     // Its own root, and its uploads directory, so a downloaded thread file can be sent on.
     expect(roots).toEqual([path.join('/tmp', 'U123'), path.join(DATA_DIR, 'U123', 'uploads')]);
   });
@@ -119,13 +122,15 @@ describe('McpConfigBuilder slack-mcp server', () => {
     resetAdminUsersCache();
     const off = vi.spyOn(userSettingsStore, 'getUserSandboxDisabled');
     const build = async () =>
-      (
-        await new McpConfigBuilder(createMockMcpManager()).buildConfig({
-          channel: 'C123',
-          threadTs: '1700000000.000000',
-          user: 'UADMIN0001',
-        })
-      ).mcpServers?.['slack-mcp']?.env ?? {};
+      internalServerSettings(
+        (
+          await new McpConfigBuilder(createMockMcpManager()).buildConfig({
+            channel: 'C123',
+            threadTs: '1700000000.000000',
+            user: 'UADMIN0001',
+          })
+        ).mcpServers?.['slack-mcp'],
+      ) ?? {};
     const ownRoots = [path.join('/tmp', 'UADMIN0001'), path.join(DATA_DIR, 'UADMIN0001', 'uploads')];
     try {
       // Sandboxed: its reads stop at its own area, so do its uploads.
@@ -166,7 +171,7 @@ describe('McpConfigBuilder slack-mcp server', () => {
 
     expect(config.mcpServers?.['slack-mcp']).toBeDefined();
 
-    const contextStr = config.mcpServers?.['slack-mcp']?.env?.SLACK_MCP_CONTEXT;
+    const contextStr = internalServerSettings(config.mcpServers?.['slack-mcp'])?.SLACK_MCP_CONTEXT;
     const ctx = JSON.parse(contextStr || '{}');
     // Work thread is primary (channel + threadTs)
     expect(ctx.channel).toBe('C_NEW');
@@ -191,7 +196,7 @@ describe('McpConfigBuilder slack-mcp server', () => {
 
     expect(config.mcpServers?.['slack-mcp']).toBeDefined();
     expect(config.allowedTools).toContain('mcp__slack-mcp');
-    const ctx = JSON.parse(config.mcpServers?.['slack-mcp']?.env?.SLACK_MCP_CONTEXT || '{}');
+    const ctx = JSON.parse(internalServerSettings(config.mcpServers?.['slack-mcp'])?.SLACK_MCP_CONTEXT || '{}');
     expect(ctx).toMatchObject({ channel: 'C123', threadTs: '1700000000.000000', mentionTs: '1700000000.000000' });
   });
 
@@ -221,19 +226,19 @@ describe('McpConfigBuilder slack-mcp server', () => {
     expect(isMidThreadMention({ threadTs: '1.0' })).toBe(false);
   });
 
-  it('sets SLACK_BOT_TOKEN in slack-mcp server env (empty string fallback)', async () => {
-    const builder = new McpConfigBuilder(createMockMcpManager());
-    const config = await builder.buildConfig({
-      channel: 'C123',
-      threadTs: '1700000000.000000',
-      mentionTs: '1700000010.000000',
-      user: 'U123',
-    });
+  it('gives slack-mcp the bot token, and leaves the server out of the turn when the bot has none', async () => {
+    const context = { channel: 'C123', threadTs: '1700000000.000000', mentionTs: '1700000010.000000', user: 'U123' };
+    const config = await new McpConfigBuilder(createMockMcpManager()).buildConfig(context);
+    expect(internalServerSettings(config.mcpServers?.['slack-mcp'])?.SLACK_BOT_TOKEN).toBe('xoxb-builder-test');
 
-    const env = config.mcpServers?.['slack-mcp']?.env;
-    expect(env).toHaveProperty('SLACK_BOT_TOKEN');
-    // Should be empty string fallback when env var is not set, not undefined
-    expect(typeof env?.SLACK_BOT_TOKEN).toBe('string');
+    vi.stubEnv('SLACK_BOT_TOKEN', '');
+    try {
+      const without = await new McpConfigBuilder(createMockMcpManager()).buildConfig(context);
+      expect(without.mcpServers?.['slack-mcp']).toBeUndefined();
+      expect(without.mcpServers?.cron).toBeDefined();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
 
@@ -255,7 +260,7 @@ describe('#1074 — slack-mcp knows the session artifact index and the display l
         user: 'U123',
         conversationId: 'conv-1074',
       });
-      const env = config.mcpServers?.['slack-mcp']?.env;
+      const env = internalServerSettings(config.mcpServers?.['slack-mcp']);
       expect(env?.SOMA_ARTIFACT_INDEX).toMatch(/[/\\]artifacts[/\\]conv-1074[/\\]index\.json$/);
       expect(env?.SOMA_DISPLAY_LANG).toBe('en');
       expect(spy).toHaveBeenCalledWith('U123');
@@ -273,7 +278,7 @@ describe('#1074 — slack-mcp knows the session artifact index and the display l
         user: 'U123',
         ...(conversationId ? { conversationId } : {}),
       });
-      expect(config.mcpServers?.['slack-mcp']?.env).not.toHaveProperty('SOMA_ARTIFACT_INDEX');
+      expect(internalServerSettings(config.mcpServers?.['slack-mcp'])).not.toHaveProperty('SOMA_ARTIFACT_INDEX');
     }
   });
 });
@@ -351,7 +356,7 @@ describe('McpConfigBuilder', () => {
     expect(config.mcpServers?.['model-command']).toBeDefined();
     expect(config.allowedTools).toContain('mcp__model-command');
 
-    const rawContext = config.mcpServers?.['model-command']?.env?.SOMA_COMMAND_CONTEXT;
+    const rawContext = internalServerSettings(config.mcpServers?.['model-command'])?.SOMA_COMMAND_CONTEXT;
     const parsedContext = JSON.parse(rawContext || '{}');
     expect(parsedContext.channel).toBe('C123');
     expect(parsedContext.session?.sequence).toBe(7);

@@ -5,6 +5,21 @@ export interface LoggerInterface {
   error(message: string, error?: any): void;
 }
 
+/**
+ * What a log says of an error. Never all it carries: an HTTP client's error holds the request it failed on, with the
+ * token that was sent.
+ */
+function describeError(error: Error): Record<string, unknown> {
+  const { code, data } = error as Error & { code?: unknown; data?: { error?: unknown } };
+  return { name: error.name, code, reason: data?.error, errorMessage: error.message };
+}
+
+/** A `JSON.stringify` replacer: every error in the data as {@link describeError} says it. */
+function errorsAsText(this: any, key: string, value: unknown): unknown {
+  const raw = this[key]; // `value` is what the error's own `toJSON` made of it
+  return raw instanceof Error ? describeError(raw) : value;
+}
+
 export class StderrLogger implements LoggerInterface {
   private context: string;
 
@@ -17,7 +32,7 @@ export class StderrLogger implements LoggerInterface {
     const prefix = `[${timestamp}] [${level}] [${this.context}]`;
 
     if (data) {
-      return `${prefix} ${message}\n${JSON.stringify(data, null, 2)}`;
+      return `${prefix} ${message}\n${JSON.stringify(data, errorsAsText, 2)}`;
     }
     return `${prefix} ${message}`;
   }
@@ -41,9 +56,8 @@ export class StderrLogger implements LoggerInterface {
     const errorData =
       error instanceof Error
         ? {
-            errorMessage: error.message,
+            ...describeError(error),
             stack: error.stack,
-            ...error,
           }
         : error;
     process.stderr.write(this.formatMessage('ERROR', message, errorData) + '\n');

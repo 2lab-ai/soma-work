@@ -1,16 +1,16 @@
 /**
- * The base env of every CLI this node runs (#1528, .prd/42 §5). Three layers, later ones winning:
+ * The base env of every CLI this node runs (#1528, .prd/42 §5). Two layers, the later one winning:
  *
  *   1. the agent's own env, allowlisted to what a process needs to find its tools, a home and a locale
  *      ({@link AGENT_ENV_ALLOWLIST}) — nothing else the agent was started with (a token in the user's shell, a
  *      NODE_OPTIONS) reaches the CLI;
- *   2. the node's settings (`config.json` `cliEnv`);
- *   3. the LLM slot (`config.json` `llm`) — the endpoint and key the CLI talks to when a turn brings no turn token.
- *      A turn that does (#1531) gets the agent's loopback proxy and its turn token instead (`turn-proxy.ts`, merged by
- *      the executor's `spawnEnv` over this env).
+ *   2. the node's settings (`config.json` `cliEnv`).
+ *
+ * A node holds no LLM key: each turn gets the agent's loopback proxy and its turn token (`turn-proxy.ts`, merged by the
+ * executor's `spawnEnv` over this env), and the main side answers with the owner's llmux (#1531).
  *
  * The executor of `@soma/remote-node` then merges the session keys the main side sent over this, minus every forbidden
- * key — so nothing from the main side replaces the node's endpoint, key, home or PATH.
+ * key — so nothing from the main side replaces the node's home or PATH.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -34,8 +34,6 @@ export const AGENT_ENV_ALLOWLIST: readonly string[] = [
 export interface NodeConfig {
   /** Extra env for every CLI on this node. */
   readonly cliEnv?: Readonly<Record<string, string>>;
-  /** The CLI's LLM endpoint and key (RN-4a: the agent's proxy and the turn token). */
-  readonly llm?: { readonly baseUrl?: string; readonly apiKey?: string };
   /** The npm registry the CLI cache downloads from (default https://registry.npmjs.org). */
   readonly registry?: string;
 }
@@ -71,13 +69,8 @@ export function readNodeConfig(paths: AgentPaths): NodeConfig {
     throw new NodeConfigError(`the node config ${paths.config} must be an object`);
   }
   const record = value as Record<string, unknown>;
-  const config: { cliEnv?: Record<string, string>; llm?: { baseUrl?: string; apiKey?: string }; registry?: string } =
-    {};
+  const config: { cliEnv?: Record<string, string>; registry?: string } = {};
   if (record.cliEnv !== undefined) config.cliEnv = stringMap(record.cliEnv, 'cliEnv');
-  if (record.llm !== undefined) {
-    const llm = stringMap(record.llm, 'llm');
-    config.llm = { ...(llm.baseUrl ? { baseUrl: llm.baseUrl } : {}), ...(llm.apiKey ? { apiKey: llm.apiKey } : {}) };
-  }
   if (record.registry !== undefined) {
     if (typeof record.registry !== 'string') throw new NodeConfigError('registry must be a string');
     config.registry = record.registry;
@@ -95,8 +88,6 @@ export function nodeCliEnv(
     if (value !== undefined && value !== '') env[key] = value;
   }
   Object.assign(env, config.cliEnv ?? {});
-  if (config.llm?.baseUrl) env.ANTHROPIC_BASE_URL = config.llm.baseUrl;
-  if (config.llm?.apiKey) env.ANTHROPIC_API_KEY = config.llm.apiKey;
   return env;
 }
 

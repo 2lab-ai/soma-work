@@ -22,7 +22,6 @@ const SKIP_DIRS = new Set(['__tests__', '__fixtures__', '__mocks__', 'node_modul
 const SHIPPED_FILES = [
   'package.json',
   'scripts/service.sh',
-  'scripts/smoke/mcp-bins.js',
   'scripts/smoke/resvg-native.js',
   'scripts/deploy/sync-bundle.sh',
   'scripts/deploy/install-target.sh',

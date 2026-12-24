@@ -514,8 +514,8 @@ export interface SummarySessionInfo {
   sessionId?: string;
   /**
    * Who the summary is made for — the user who drove the turn, else the owner
-   * (legacy `userId` last). In llmux mode the summary query carries their own
-   * key, so it is metered under their tenant; none → the shared key.
+   * (legacy `userId` last). The summary query carries their own llmux key, so
+   * it is metered under their tenant; none → the shared key.
    */
   currentInitiatorId?: string;
   ownerId?: string;

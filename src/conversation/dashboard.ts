@@ -72,7 +72,7 @@ import { isAdminUser } from '../admin-utils';
 import { type NodeCardFeature, nodeCardUnsupported } from '../agent-runtime/node-placement';
 import { NodeCardMirrorUnprovenError, nodeCardMirrorInstalled } from '../remote-node-transcripts';
 import type { LlmuxStatus } from '../auth/llmux-client';
-import type { LlmuxTierId } from '../auth/llmux-tiers';
+import type { LlmuxTierId } from '@soma/llmux/tiers';
 import { config } from '../config';
 import { displayTitle } from '../format/display-title';
 import type { DashboardInstructionApproval, InstructionApprovals } from '../instruction-approval';
@@ -1350,9 +1350,8 @@ export function setCronRunAnswerWaitMs(ms: number | undefined): void {
   _cronRunAnswerWaitMs = ms ?? CRON_RUN_ANSWER_WAIT_MS;
 }
 
-/** Where the capacity view reads llmux from. Null = the live auth runtime. */
+/** Where the capacity view reads llmux from. Null = the live llmux settings. */
 export interface CapacitySource {
-  enabled(): { ok: true } | { ok: false; reason: string };
   fetchStatus(): Promise<LlmuxStatus>;
   tiers(): Record<string, LlmuxTierId>;
   /** llmux save mode on until `until` (epoch seconds) or off (`null`) — `POST /llmux/save-mode`. */
@@ -1644,18 +1643,13 @@ export function setCapacitySource(source: CapacitySource | null): void {
 }
 
 async function defaultCapacitySource(): Promise<CapacitySource> {
-  // Loaded on first use, so the dashboard module stays free of auth-runtime
-  // and config side effects at import.
-  const [{ getAuthRuntimeSnapshot }, { fetchLlmuxStatus, setLlmuxSaveMode }, { getLlmuxAccountTiers }] = await Promise.all([
-    import('../auth/auth-runtime'),
+  // Loaded on first use, so the dashboard module stays free of auth and config
+  // side effects at import.
+  const [{ fetchLlmuxStatus, setLlmuxSaveMode }, { getLlmuxAccountTiers }] = await Promise.all([
     import('../auth/llmux-client'),
     import('../config'),
   ]);
   return {
-    enabled: () => {
-      const mode = getAuthRuntimeSnapshot().mode;
-      return mode === 'llmux' ? { ok: true } : { ok: false, reason: `auth mode is ${mode} — llmux not in use` };
-    },
     fetchStatus: () => fetchLlmuxStatus({ timeoutMs: 3_000 }),
     tiers: () => getLlmuxAccountTiers(),
     setSaveMode: (until) => setLlmuxSaveMode(until),
@@ -1681,13 +1675,7 @@ async function readCapacity(): Promise<CapacityView> {
     let view: CapacityView;
     try {
       const source = _capacitySource ?? (await defaultCapacitySource());
-      const gate = source.enabled();
-      if (!gate.ok) {
-        view = { available: false, reason: gate.reason, fetchedAtMs: Date.now(), groups: [] };
-      } else {
-        const status = await source.fetchStatus();
-        view = buildCapacityView(status, source.tiers(), Date.now());
-      }
+      view = buildCapacityView(await source.fetchStatus(), source.tiers(), Date.now());
     } catch (err) {
       logger.warn('Capacity view: llmux status read failed', { error: (err as Error)?.message });
       view = { available: false, reason: capacityFailureReason(err), fetchedAtMs: Date.now(), groups: [] };
@@ -5017,11 +5005,6 @@ export async function registerDashboardRoutes(
         return;
       }
       const source = _capacitySource ?? (await defaultCapacitySource());
-      const gate = source.enabled();
-      if (!gate.ok) {
-        reply.status(409).send({ error: gate.reason });
-        return;
-      }
       let ack: unknown;
       try {
         ack = await source.setSaveMode(until);
@@ -28220,11 +28203,9 @@ function capData(v) {
 function paintCapacity() {
   var el = document.getElementById('capacity');
   if (!el || !_capacityView || document.hidden) return;
-  // A deployment that does not route through llmux shows no LLM tile at all.
-  var off = !_capacityView.available && /^auth mode/.test(_capacityView.reason || '');
   paintCapTiles();
   // The capacity element is the LLM tile's wide view (#1556): drawn unfolded, and only while that tile is open.
-  el.hidden = off || capOpenTile() !== 'llm';
+  el.hidden = capOpenTile() !== 'llm';
   if (el.hidden) return;
   _capFoldApplied = false;
   var d = capData(_capacityView);
@@ -28392,9 +28373,8 @@ function paintCapTiles() {
   var other = document.getElementById('cap-tile-other');
   var detail = document.getElementById('cap-detail');
   if (!llm || !node || !detail) return;
-  var llmOff = !!_capacityView && !_capacityView.available && /^auth mode/.test(_capacityView.reason || '');
-  llm.hidden = llmOff;
-  if (!llmOff) llm.innerHTML = capLlmTileHtml(_capacityView);
+  llm.hidden = false;
+  llm.innerHTML = capLlmTileHtml(_capacityView);
   node.hidden = false;
   node.innerHTML = capNodeTileHtml(_nodeView, typeof _nodeViewError === 'string' ? _nodeViewError : '');
   node.classList.toggle('is-warn', !!(_nodeView && _nodeView.leftovers && _nodeView.leftovers.cpuPercent >= 10));
@@ -28411,7 +28391,6 @@ function paintCapTiles() {
     other.setAttribute('aria-label', hasNodes ? '기타 노드 가용량' : '기타 노드 가용량 — 연결된 노드 없음');
   }
   var open = capOpenTile();
-  if (open === 'llm' && llmOff) open = '';
   llm.setAttribute('aria-expanded', open === 'llm' ? 'true' : 'false');
   node.setAttribute('aria-expanded', open === 'node' ? 'true' : 'false');
   detail.hidden = !open;
@@ -31547,7 +31526,7 @@ function ntRenderBattery() {
   ntEl('nt-battery').data = { value: v.value, low: 0.2, high: 0.5, label: '모델 잔여량' };
   var usage = _ntCtx.usage || {};
   var extra = [];
-  if (usage.source) extra.push(usage.source === 'llmux' ? 'llmux 계정 풀' : 'CCT 슬롯');
+  if (usage.source) extra.push('llmux 계정 풀');
   if (usage.fetchedAt) {
     var min = Math.max(0, Math.round((Date.now() - usage.fetchedAt) / 60000));
     extra.push(min < 1 ? '방금 측정' : min + '분 전 측정');

@@ -857,15 +857,14 @@ export function isOneMContextUnavailableSignal(text: string): boolean {
  * Classify the root cause of a 1M-context unavailability signal. The fallback
  * (strip `[1m]`, retry bare) is the same for all kinds, but the USER-facing
  * remediation is not: entitlement errors point to Claude Extra Usage /
- * subscription upgrade, while auth errors need the operator to reconfigure
- * the authentication mode.
+ * subscription upgrade, while auth errors need another account in llmux.
  *
  * - `entitlement`: account-level 1M usage not enabled. 429 "Extra usage is
  *   required for 1M context" or 400 "not yet available for this subscription".
  * - `auth`: the current auth style cannot carry the long-context beta header.
  *   400 "This authentication style is incompatible with the long context
- *   beta header." No amount of Extra Usage will help — the fix is to change
- *   how the bot authenticates (CCT slot / token type).
+ *   beta header." No amount of Extra Usage will help — the fix is in the
+ *   account llmux served the turn from.
  * - `none`: text does not match any known 1M-unavailable signal.
  *
  * Narrowing note: the "long context beta" substring is intentionally scoped

@@ -1,8 +1,9 @@
 /**
  * The main side's end of a node turn's MCP relays (#1532, .prd/42 §2 · §3 `mcp` · §4.1, R4 · R6).
  *
- * The node CLI starts `soma-agent mcp-relay <relayId>` for each server the main side keeps (soma-work's own, and every
- * server whose env or headers the main side fills); the relay hands each JSON-RPC message to the node agent, which
+ * The node CLI starts `soma-agent mcp-relay <relayId>` for each external server the main side keeps (one whose env or
+ * headers the main side fills, or whose arguments carry a credential — soma-work's own servers run in the bot's process
+ * and are gated in `sdk-mcp-gate.ts`); the relay hands each JSON-RPC message to the node agent, which
  * sends it here as an `mcp` frame on the turn's data connection (C11). This end is an MCP server toward the node and a
  * client of the real server, which runs here, as the session's — with the config the session's turn built:
  *
@@ -16,9 +17,8 @@
  *   anything else              method not found
  *
  * Every frame must carry the turn's token (the node's relay read it from the CLI's env) and name a relay of this turn:
- * a call presented on another turn's connection, or after the turn, reaches nothing. A call waits (for the node's file,
- * for its server to start): the turn is looked at again after every wait, and a call whose turn ended meanwhile runs
- * nothing — the servers it started are closed. An answer too large for one `mcp` frame is not sent: the node gets an
+ * a call presented on another turn's connection, or after the turn, reaches nothing. A call waits for its server to
+ * start: the turn is looked at again after the wait, and a call whose turn ended meanwhile runs nothing — the servers it started are closed. An answer too large for one `mcp` frame is not sent: the node gets an
  * error instead (a tool error for `tools/call`). Nothing here makes an allow.
  */
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -29,7 +29,7 @@ import { MAX_MCP_MESSAGE, type McpRequestFrame, type McpResponseFrame } from '@s
 import type { NodeTurnPolicy } from '../agent-runtime/node-placement';
 import { Logger } from '../logger';
 import type { NodeMcpRelay } from '../mcp-config-builder';
-import { type CallClearance, judgeAtEndpoint } from './call-clearance';
+import { type CallClearance, judgeAtEndpoint, TURN_ENDED_MESSAGE } from './call-clearance';
 import type { TurnBinding } from './turn-tokens';
 
 const logger = new Logger('RemoteNodeMcpRelay');
@@ -48,11 +48,6 @@ export interface RelayedServerClient {
 /** Start (connect to) the real server of a relay — once per relay and turn. */
 export type ConnectRelayedServer = (relay: NodeMcpRelay) => Promise<RelayedServerClient>;
 
-/** What a relayed call may need before it runs: a file the node holds, brought here (the file bridge). */
-export interface RelayCallPreparer {
-  prepare(server: string, tool: string, args: Record<string, unknown>): Promise<Record<string, unknown>>;
-}
-
 export interface McpRelayEndpointOptions {
   readonly binding: TurnBinding;
   readonly relays: ReadonlyMap<string, NodeMcpRelay>;
@@ -61,7 +56,6 @@ export interface McpRelayEndpointOptions {
   readonly tokens: { check(token: string, binding: TurnBinding): { ok: boolean } };
   readonly send: (frame: McpResponseFrame) => boolean;
   readonly connect: ConnectRelayedServer;
-  readonly files?: RelayCallPreparer;
 }
 
 export interface McpRelayEndpoint {
@@ -88,9 +82,6 @@ function rpcResult(id: JsonRpcId, result: unknown): string {
 function refusal(text: string): Record<string, unknown> {
   return { content: [{ type: 'text', text }], isError: true };
 }
-
-/** What a call whose turn ended while it waited answers (it ran nothing). */
-export const TURN_ENDED_MESSAGE = 'Blocked: the turn ended before the call could run — it ran nothing.';
 
 /**
  * `text` when one `mcp` frame can carry it (at most {@link MAX_MCP_MESSAGE} bytes — the node refuses a longer message,
@@ -126,7 +117,7 @@ export function createMcpRelayEndpoint(options: McpRelayEndpointOptions): McpRel
     clients.clear();
   };
 
-  /** True — and every server closed — when the turn is over (looked at after each wait). */
+  /** True — and every server closed — when the turn is over (looked at after a wait). */
   const endedMeanwhile = (): boolean => {
     if (!turnOver()) return false;
     closeAll();
@@ -159,20 +150,10 @@ export function createMcpRelayEndpoint(options: McpRelayEndpointOptions): McpRel
       reason: verdict.reason,
     });
     if (!verdict.runs) return refusal(verdict.message ?? 'Blocked');
-    let callArgs = args;
-    if (options.files) {
-      try {
-        callArgs = await options.files.prepare(relay.server, name, args);
-      } catch (error) {
-        return refusal(`Blocked: ${(error as Error).message}`);
-      }
-    }
-    // Each wait (the node's file coming over, the server starting) may outlive the turn: the call goes on, and at last
-    // runs, only if the turn is still live after it.
-    if (endedMeanwhile()) return refusal(TURN_ENDED_MESSAGE);
+    // The server's start may outlive the turn: the call runs only if the turn is still live after it.
     const client = await clientOf(relay);
     if (endedMeanwhile()) return refusal(TURN_ENDED_MESSAGE);
-    return client.callTool(name, callArgs);
+    return client.callTool(name, args);
   };
 
   const answer = async (frame: McpRequestFrame): Promise<string | undefined> => {

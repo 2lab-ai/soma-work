@@ -28,26 +28,15 @@
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { queryMock, releaseMock } = vi.hoisted(() => ({
+const { queryMock } = vi.hoisted(() => ({
   queryMock: vi.fn(),
-  releaseMock: vi.fn(async () => {}),
 }));
 
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
   query: queryMock,
 }));
 
-vi.mock('../credentials-manager', () => ({
-  ensureActiveSlotAuth: vi.fn(async () => ({
-    heartbeat: async () => {},
-    release: releaseMock,
-  })),
-  getCredentialStatus: () => ({}),
-  NoHealthySlotError: class NoHealthySlotError extends Error {},
-}));
-
-vi.mock('../credential-alert', () => ({ sendCredentialAlert: vi.fn(async () => {}) }));
-vi.mock('../token-manager', () => ({ getTokenManager: () => ({}) }));
+vi.mock('../auth/llmux-reachable', () => ({ assertLlmuxAnswers: vi.fn(async () => {}) }));
 vi.mock('../auth/llmux-tenant-keys', () => ({ ensureTenantKey: vi.fn(async () => null) }));
 vi.mock('../auth/query-env-builder', () => ({ buildQueryEnv: () => ({ env: {} }) }));
 vi.mock('../agent-runtime/claude-code/build-stream-options', () => ({
@@ -337,7 +326,6 @@ const resultsOf = (frames: unknown[]) => frames.filter((f) => typeOf(f) === 'res
 describe('ClaudeHandler background-agent keepalive (#257)', () => {
   beforeEach(() => {
     queryMock.mockReset();
-    releaseMock.mockClear();
   });
 
   afterEach(() => {
@@ -2434,7 +2422,6 @@ describe('ClaudeHandler background-agent keepalive (#257)', () => {
 describe('ClaudeHandler: a late result does not cut a notification turn of a background shell (#997)', () => {
   beforeEach(() => {
     queryMock.mockReset();
-    releaseMock.mockClear();
   });
 
   afterEach(() => {
@@ -2758,7 +2745,6 @@ describe('ClaudeHandler: a late result does not cut a notification turn of a bac
 describe('ClaudeHandler keepalive cap measures silence, not age (#1039)', () => {
   beforeEach(() => {
     queryMock.mockReset();
-    releaseMock.mockClear();
   });
 
   afterEach(() => {
@@ -3548,7 +3534,6 @@ describe('ClaudeHandler — a held run yields to a waiting command (#1472)', () 
 
   beforeEach(() => {
     queryMock.mockReset();
-    releaseMock.mockClear();
   });
 
   afterEach(() => {

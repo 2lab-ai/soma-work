@@ -16,9 +16,9 @@
  *
  * Files are named by a hash of the key (the name says nothing about it), so a rotation never rewrites a file a running
  * turn reads; owner-only (0600 in a 0700 folder). Every turn rewrites its file (atomically — a running `cat` reads
- * either copy, both the same key), which also marks it in use; a file no turn has used for a week is removed — by
- * any local turn, an OAuth one too. When the file cannot be written the key stays in the env and the turn runs —
- * availability over this defence, said in the log.
+ * either copy, both the same key), which also marks it in use; a file no turn has used for a week is removed. When the file cannot be written a person's
+ * own key stays in the env and the turn runs — availability over this defence, said in the log. The bot's own key, which
+ * a turn without a person's carries and which is an admin's for a remote llmux, never stays: that turn does not start.
  */
 
 import { createHash } from 'node:crypto';
@@ -26,7 +26,9 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Options } from '@anthropic-ai/claude-agent-sdk';
 import { atomicWriteFile } from '@soma/common/atomic-write';
+import { isRealKey } from '@soma/llmux/settings';
 import { DATA_DIR } from '../env-paths';
+import { getLlmuxSettings } from './auth-runtime';
 
 /** Also named in `agent-runtime/policy/devops-secret-guard.ts` (pinned equal by `tool-policy-secret-store.test.ts`). */
 export const LLMUX_KEY_HELPER_DIRNAME = 'llmux-key-helper';
@@ -66,7 +68,7 @@ const errorCode = (error: unknown): string =>
  * file; a folder that does not exist has nothing to prune. Any other failure is logged: left alone, old tenants' key
  * files would stay on disk unnoticed.
  */
-function pruneUnused(dir: string, keep: string | null, now: number, logger?: HelperLogger): void {
+function pruneUnused(dir: string, keep: string, now: number, logger?: HelperLogger): void {
   let names: string[];
   try {
     names = fs.readdirSync(dir);
@@ -104,8 +106,8 @@ function helperFileFor(secret: string, logger?: HelperLogger): string {
 
 /**
  * Move the llmux key out of `options.env` into an `apiKeyHelper` file (see the module comment). `true` when moved;
- * `false` when there is no key in the env (CCT mode) or the file could not be written (the key then stays in the env).
- * Never throws; never logs the key.
+ * `false` when there is no key in the env or the file could not be written (the key then stays in the env).
+ * Never logs the key. Throws only when it is the bot's own key that would have stayed.
  */
 export function moveLlmuxKeyToHelper(options: Options, logger?: HelperLogger): boolean {
   const env = options.env as Record<string, string | undefined> | undefined;
@@ -117,19 +119,20 @@ export function moveLlmuxKeyToHelper(options: Options, logger?: HelperLogger): b
     });
     return false;
   }
-  // Every turn — an OAuth (CCT) turn too — gets the deny rules: the folder holds other turns' keys for up to a week.
+  // Every turn gets the deny rules: the folder holds other turns' keys for up to a week.
   const base = options.settings && typeof options.settings === 'object' ? options.settings : {};
   const deny = [...new Set([...(base.permissions?.deny ?? []), ...llmuxKeyHelperDenyRules()])];
   options.settings = { ...base, permissions: { ...(base.permissions ?? {}), deny } };
-  if (!env || !secret) {
-    // No key this turn (CCT mode): still drop files no turn has used for a week, so keys left from llmux days go.
-    pruneUnused(llmuxKeyHelperDir(), null, Date.now(), logger);
-    return false;
-  }
+  if (!env || !secret) return false;
   let file: string;
   try {
     file = helperFileFor(secret, logger);
   } catch (error) {
+    if (secret === getLlmuxSettings().apiKey && isRealKey(secret)) {
+      throw new Error(
+        `봇의 llmux 키를 숨길 파일을 쓰지 못해 요청을 시작하지 않았습니다 (${errorCode(error)}). 관리자에게 봇 데이터 폴더의 남은 공간과 쓰기 권한을 확인해 달라고 전해 주세요.`,
+      );
+    }
     logger?.error('llmux key helper file not written; the key stays in the agent env this turn', {
       error: errorCode(error),
     });

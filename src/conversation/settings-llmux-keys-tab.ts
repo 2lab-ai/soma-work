@@ -77,7 +77,7 @@ function lkRow(u, editable) {
   return '<li class="lk-row" data-user="' + escAttr(u.id) + '"><div class="lk-who">'
     + '<span class="lk-name">' + esc(name) + (u.admin ? ' <span class="ui-chip is-sm">관리자</span>' : '') + '</span>'
     + '<span class="lk-sub">' + esc(u.id) + '</span>'
-    + '<span class="lk-sub">' + esc(lkKeyText(u.key)) + '</span>' + pending + '</div>' + sw + '</li>';
+    + '<span class="lk-sub">' + esc(u.keyUnreadable ? '봇의 키 파일을 읽지 못해 가진 키를 알 수 없습니다' : lkKeyText(u.key)) + '</span>' + pending + '</div>' + sw + '</li>';
 }
 // The one-time pass that rotated everyone's key (its marker): when, how many, who still has the old key, and the
 // llmux keys it did not touch (not this soma-work's people) — by name.
@@ -86,7 +86,7 @@ function lkBulkHtml(b, users, unreadable) {
     return '<div class="lk-banner" role="alert"><span>모든 사람의 키를 한 번 교체하는 작업의 기록 파일을 읽을 수 없어 그 작업을 건너뜁니다 — 데이터 폴더의 .llmux-tenant-keys-rotate-once-2026-12-03-r2.json을 확인하세요.</span></div>';
   }
   if (!b) {
-    return '<div class="lk-banner" role="note"><span>모든 사람의 키를 한 번 교체하는 작업은 아직 안 했습니다 — llmux 모드로 다음에 시작할 때 한 번 돕니다.</span></div>';
+    return '<div class="lk-banner" role="note"><span>모든 사람의 키를 한 번 교체하는 작업은 아직 안 했습니다 — llmux가 켜져 있을 때 봇이 다시 시작하면 한 번 돕니다.</span></div>';
   }
   var nameOf = function(id) {
     var u = (users || []).find(function(x) { return x.id === id; });
@@ -104,9 +104,6 @@ function lkBulkHtml(b, users, unreadable) {
 }
 function lkBanner() {
   var out = '';
-  if (_lk && _lk.authMode !== 'llmux') {
-    out += '<div class="lk-banner" role="note"><span>지금은 llmux 모드가 아니어서 <code>key</code>가 키를 주지 않습니다. 여기서 켜 둔 사람은 llmux 모드로 돌아오면 받을 수 있습니다.</span></div>';
-  }
   if (!adminModeOn()) {
     out += '<div class="lk-banner" role="note"><span>바꾸려면 관리자 모드를 켜세요. 대시보드 막대의 관리자 모드와 같은 스위치입니다.</span>'
       + '<button type="button" class="btn" onclick="lkSetAdminMode(true)">관리자 모드 켜기</button></div>';
@@ -226,6 +223,7 @@ function lkUser(id) {
 // What the save did to the person's key, in words. wasOn: the person was on before this save.
 function lkRotationText(rotation, wasOn) {
   if (rotation === 'rotated') return ' — 가진 키를 교체했습니다(이전 키는 더는 쓸 수 없습니다)';
+  if (rotation === 'unsaved') return ' — 가진 키를 교체했습니다(이전 키는 더는 쓸 수 없습니다). 다만 봇이 새 키를 파일에 저장하지 못했습니다 — 그대로 다시 시작하면 이 사람의 작업이 실패할 수 있으니 봇 데이터 폴더의 디스크 공간과 권한을 확인하세요';
   if (rotation === 'revoked') return ' — 키는 llmux에서 이미 폐기된 상태입니다';
   if (rotation === 'failed') return ' — 다만 키 교체에 실패해 이전 키가 아직 쓰입니다. 줄의 다시 교체로 다시 시도하세요';
   if (wasOn) return ' — soma-work가 이 llmux에서 가진 키가 없어 교체할 키가 없습니다';
@@ -283,6 +281,6 @@ async function lkSave(id, access, who, wasOn) {
     return;
   }
   var rotation = r.data && r.data.rotation;
-  lkStatus(who + ': ' + (access ? 'key로 Claude Code 키를 받을 수 있습니다' : 'key로 Claude Code 키를 받을 수 없습니다') + lkRotationText(rotation, !access && wasOn), rotation === 'failed');
+  lkStatus(who + ': ' + (access ? 'key로 Claude Code 키를 받을 수 있습니다' : 'key로 Claude Code 키를 받을 수 없습니다') + lkRotationText(rotation, !access && wasOn), rotation === 'failed' || rotation === 'unsaved');
 }
 `;

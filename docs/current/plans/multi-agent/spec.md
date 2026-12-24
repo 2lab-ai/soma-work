@@ -1,6 +1,8 @@
 # Multi-Agent Architecture — Spec
 
 > STV Spec | Created: 2026-03-30 | Issue: [#25](https://github.com/2lab-ai/soma-work/issues/25)
+>
+> The `agent` MCP server described here (`agent_chat`, `agent_reply`) was a stub that never asked a model. It was removed on 2026-12-24.
 
 ## 1. Overview
 

@@ -395,7 +395,7 @@ try {
 
 1. **normalize** (`normalize.ts`) — `/z` 엔트리 text → `ZInvocation` (`/z` prefix 제거한 `remainder`).
 2. **whitelist** (`whitelist.ts`) — `isDmAllowedForNonAdmin`: 비-admin DM에서 받는 입력(안전한 `/z` topic, `help`/`sessions`/`theme`/`key`/`key rotate`, `%…`/`$…`).
-3. **capability** (`capability.ts`) — slash 엔트리에서 스레드 컨텍스트가 필요한 명령 (`new`, `close`, `renew`, `context`, `restore`, `link`, `compact`, `session:set:*`) 차단.
+3. **capability** (`capability.ts`) — slash 엔트리에서 스레드 컨텍스트가 필요한 명령 (`new`, `close`, `renew`, `context`, `link`, `compact`, `session:set:*`) 차단.
 4. **router** (`router.ts`) — `/z <topic> <verb> …`를 `CommandRouter`가 처리하는 현재 명령 형태로 변환해 dispatch한다.
 5. **ui-builder** (`ui-builder.ts`) — `buildHelpCard` (결정적 `block_id = z_<topic>_<issuedAt>_<idx>`), `buildSettingCard`, `buildConfirmationCard`.
 
@@ -408,7 +408,7 @@ try {
 
 Slack 슬래시 커맨드는 스레드 컨텍스트가 없으므로 다음은 rejection 메시지로 거절한다 (`SLASH_FORBIDDEN_MESSAGE`):
 
-`new`, `close`, `renew`, `context`, `restore`, `link`, `compact`, `session:set:model`, `session:set:verbosity`, `session:set:effort`, `session:set:thinking`, `session:set:thinking_summary`
+`new`, `close`, `renew`, `context`, `link`, `compact`, `session:set:model`, `session:set:verbosity`, `session:set:effort`, `session:set:thinking`, `session:set:thinking_summary`
 
 DM / 채널-멘션에서는 문제 없이 동작.
 

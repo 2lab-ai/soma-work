@@ -1,0 +1,31 @@
+{
+  "name": "@soma/llmux",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Client of llmux, the local proxy that owns the model provider accounts: live address and key, admin API, a key per person, plan tiers, the address to hand out.",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": "./dist/index.js",
+    "./*": "./dist/*.js"
+  },
+  "typesVersions": {
+    "*": {
+      "dist/*": [
+        "dist/*"
+      ],
+      "*": [
+        "dist/*"
+      ]
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "@soma/common": "*"
+  }
+}

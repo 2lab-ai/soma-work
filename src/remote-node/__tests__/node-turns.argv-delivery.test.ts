@@ -12,10 +12,11 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { type Options, query } from '@anthropic-ai/claude-agent-sdk';
 import type { FrameChannel } from '@soma/remote-node/channel';
-import type { SpawnFrame } from '@soma/remote-node/frames';
+import { fromWireData, type SpawnFrame } from '@soma/remote-node/frames';
 import { inspectSpawnFrame } from '@soma/remote-node/wire-guard';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type BuildStreamOptionsDeps, buildStreamOptions } from '../../agent-runtime/claude-code/build-stream-options';
+import { createInternalMcpServer } from '../../internal-mcp-servers';
 import type { McpConfig, SlackContext } from '../../mcp-config-builder';
 import type { ConversationSession } from '../../types';
 import { channelPair, type RecordingChannel } from '../__fixtures__/channel-pair';
@@ -35,7 +36,9 @@ afterAll(() => {
 
 const PLACEMENT = { nodeId: 'node_argv', workDir: '/Users/owner/soma-work/s7', repo: 'owner/repo' };
 /** A server the node turn relays: the frame must carry its relay, on argv. */
-const MODEL_COMMAND = { command: 'node', args: ['/main/app/model-command.js'] };
+const TRACKER = { command: 'node', args: ['/main/app/tracker.js'], env: { TRACKER_TOKEN: 'tracker-token-argv-test' } };
+/** What one of the main side's own servers — an instance in the bot — is given: none of it may be in the frame. */
+const SLACK_TOKEN = 'xoxb-argv-delivery-test-0001';
 
 let dataDir: string;
 let opened: Array<{ node: RecordingChannel }>;
@@ -77,7 +80,13 @@ function makeDeps(nodeTurnsPort: BuildStreamOptionsDeps['nodeTurns']): BuildStre
     userBypass: true,
     somaPermissionMode: 'bypass',
     allowDangerouslySkipPermissions: true,
-    mcpServers: { 'model-command': MODEL_COMMAND },
+    mcpServers: {
+      tracker: TRACKER,
+      'slack-mcp': createInternalMcpServer('slack-mcp', {
+        SLACK_BOT_TOKEN: SLACK_TOKEN,
+        SLACK_MCP_CONTEXT: JSON.stringify({ channel: 'C77', threadTs: '7.7' }),
+      }),
+    },
   } as unknown as McpConfig;
   return {
     logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -122,7 +131,11 @@ async function nodeTurnOptions() {
   } as ConversationSession;
   const { options } = await buildStreamOptions(
     {
-      queryEnv: { PATH: '/usr/bin:/bin', ANTHROPIC_API_KEY: 'owner-tenant-key-argv-test' },
+      queryEnv: {
+        PATH: '/usr/bin:/bin',
+        ANTHROPIC_BASE_URL: 'http://127.0.0.1:3456',
+        ANTHROPIC_API_KEY: 'owner-tenant-key-argv-test',
+      },
       session,
       workingDirectory: WORK_DIR,
       slackContext: { user: USER, channel: 'C77', threadTs: '7.7' } as SlackContext,
@@ -159,9 +172,12 @@ describe('a node turn’s spawn frame keeps --mcp-config and --settings on argv'
     expect(mcpAt, 'the frame carries --mcp-config').toBeGreaterThanOrEqual(0);
     const mcp = JSON.parse(spawn.args[mcpAt + 1]) as { mcpServers: Record<string, { args?: string[] }> };
     // The relay the node starts for the main side's server — on argv, where the guard reads it.
-    expect(mcp.mcpServers['model-command'].args).toEqual(
+    expect(mcp.mcpServers.tracker.args).toEqual(
       expect.arrayContaining(['soma-agent', 'mcp-relay', expect.stringMatching(/^[A-Za-z0-9_-]{16}$/)]),
     );
+    // Its own server is no command on argv: the SDK tells the CLI its name on stdin.
+    expect(mcp.mcpServers).not.toHaveProperty('slack-mcp');
+    expect(JSON.stringify(spawn)).not.toContain(SLACK_TOKEN);
 
     const settingsAt = spawn.args.indexOf('--settings');
     expect(settingsAt, 'the frame carries --settings').toBeGreaterThanOrEqual(0);
@@ -180,6 +196,30 @@ describe('a node turn’s spawn frame keeps --mcp-config and --settings on argv'
     const args = [...spawn.args];
     args[mcpAt + 1] = JSON.stringify(plantedConfig);
     expect(inspectSpawnFrame({ ...spawn, args }, { secretValues: ['SECRET-ARGV-0123456789'] })).not.toEqual([]);
+  });
+
+  it('of the main side’s own server the node gets the name — in no frame of the turn anything the instance holds', async () => {
+    const { options, abortController } = await nodeTurnOptions();
+    const q = query({ prompt: 'hello', options });
+    const drained = q.next().catch(() => undefined);
+    try {
+      const { node } = await waitFor(() => opened[0], 'the turn’s channel');
+      const stdin = () =>
+        node.received
+          .flatMap((frame) => (frame.type === 'stdin' ? [fromWireData(frame.data).toString('utf8')] : []))
+          .join('');
+      await waitFor(() => stdin().includes('"initialize"'), 'the initialize request');
+      expect(stdin()).toContain('"slack-mcp"');
+      for (const text of [stdin(), JSON.stringify(node.received)]) {
+        expect(text).not.toContain(SLACK_TOKEN);
+        expect(text).not.toContain('SLACK_MCP_CONTEXT');
+        expect(text).not.toContain('SLACK_BOT_TOKEN');
+      }
+    } finally {
+      abortController.abort();
+      q.close();
+      await drained;
+    }
   });
 
   it('why the pin: with the SDK 0.3.354 default (initialize) the MCP configs leave the frame’s args', async () => {

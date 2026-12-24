@@ -10,7 +10,6 @@ const requiredRootFiles = [
   'package.json',
   'package-lock.json',
   'scripts/service.sh',
-  'scripts/smoke/mcp-bins.js',
   'scripts/smoke/resvg-native.js',
   'scripts/deploy/sync-bundle.sh',
   'scripts/deploy/install-target.sh',
@@ -162,21 +161,13 @@ if (!fs.existsSync(bundleRoot)) {
     }
 
     if (manifest.name?.startsWith('@soma/mcp-server-')) {
-      const binExport = manifest.exports?.['./bin'];
-      if (typeof binExport !== 'string') {
-        fail(`MCP package missing exports["./bin"]: ${manifest.name}`);
-      } else if (!fs.existsSync(path.join(packageDir, binExport))) {
-        fail(`MCP package bin export target missing for ${manifest.name}: ${binExport}`);
-      }
-
-      const binTargets = Object.values(manifest.bin || {});
-      if (binTargets.length !== 1) {
-        fail(`MCP package must define exactly one bin target: ${manifest.name}`);
-      }
-      for (const binTarget of binTargets) {
-        if (!fs.existsSync(path.join(packageDir, binTarget))) {
-          fail(`MCP package bin target missing for ${manifest.name}: ${binTarget}`);
-        }
+      // The bot imports it at startup (src/internal-mcp-servers.ts): a target that is missing is a bot that does not
+      // start.
+      const entry = manifest.exports?.['.'];
+      if (typeof entry !== 'string') {
+        fail(`MCP package missing exports["."]: ${manifest.name}`);
+      } else if (!fs.existsSync(path.join(packageDir, entry))) {
+        fail(`MCP package export target missing for ${manifest.name}: ${entry}`);
       }
     }
   }

@@ -7,10 +7,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { GH_TOOL, ghToolFor, listGithubAccounts } from './dev-tools-mcp-server';
+import { connectInProcess } from '../__fixtures__/in-process-client.js';
+import { DevToolsMcpServer, GH_TOOL, ghToolFor, listGithubAccounts } from './dev-tools-mcp-server';
 
 // The live-server test starts a real node process; on a loaded host one start can take seconds.
 vi.setConfig({ testTimeout: 45_000 });
@@ -190,12 +189,8 @@ describe('the gh tool description', () => {
   });
 });
 
-describe('dev-tools gh account list: the server process', () => {
-  const wrapper = path.resolve(__dirname, '../fixtures/mcp-server-wrapper.cjs');
-  const transports: StdioClientTransport[] = [];
-  afterEach(async () => {
-    await Promise.allSettled(transports.splice(0).map((transport) => transport.close()));
-  });
+describe('dev-tools gh account list: the server', () => {
+  afterEach(() => vi.restoreAllMocks());
 
   /** A fake gh that only answers the startup version probe. */
   function fakeGh(): string {
@@ -211,22 +206,11 @@ describe('dev-tools gh account list: the server process', () => {
   it('answers tools/list with the accounts the config holds at that moment', async () => {
     writeConfig(twoAccounts());
     let stderr = '';
-    const transport = new StdioClientTransport({
-      command: process.execPath,
-      args: ['--import', 'tsx', wrapper],
-      cwd: path.resolve(__dirname, '../../..'),
-      env: { ...env({ SOMA_GH_BIN: fakeGh(), HOME: root }), MCP_ENTRYPOINT_TARGET: 'dev-tools' } as Record<
-        string,
-        string
-      >,
-      stderr: 'pipe',
-    });
-    transport.stderr?.on('data', (chunk) => {
+    vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
       stderr += chunk.toString();
+      return true;
     });
-    transports.push(transport);
-    const client = new Client({ name: 'dev-tools-account-list-test', version: '1.0.0' });
-    await client.connect(transport, { timeout: 30_000 });
+    const client = await connectInProcess(new DevToolsMcpServer(env({ SOMA_GH_BIN: fakeGh(), HOME: root })));
     const description = async () => {
       const listed = await client.listTools(undefined, { timeout: 30_000 });
       expect(listed.tools.map((t) => t.name)).toEqual(['gh']);

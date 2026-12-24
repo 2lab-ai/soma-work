@@ -1,7 +1,7 @@
 /**
  * #621 — an MCP tool access request (mcp-tool-permission → request_permission)
  * as ONE decision on two surfaces: the admins' DM buttons and the dashboard's
- * admin approvals. The real file store the MCP child waits on; the grant store
+ * admin approvals. The real file store the MCP server waits on; the grant store
  * is observed.
  */
 
@@ -274,7 +274,7 @@ describe('MCP grant requests as one decision, Slack + dashboard (#621)', () => {
     expect(new actual.McpToolGrantStore(DATA_DIR).hasActiveGrant('U1', 'server-tools', 'write')).toBe(false);
   });
 
-  it('the MCP child timed out between the read and the claim: not found, nothing granted', async () => {
+  it('the MCP server timed out between the read and the claim: not found, nothing granted', async () => {
     const id = await makeRequest();
     const claim = sharedStore.claimPermissionResponse.bind(sharedStore);
     const spy = vi.spyOn(sharedStore, 'claimPermissionResponse').mockImplementationOnce(async (rid) => {

@@ -21,26 +21,15 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { queryMock, releaseMock } = vi.hoisted(() => ({
+const { queryMock } = vi.hoisted(() => ({
   queryMock: vi.fn(),
-  releaseMock: vi.fn(async () => {}),
 }));
 
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
   query: queryMock,
 }));
 
-vi.mock('../credentials-manager', () => ({
-  ensureActiveSlotAuth: vi.fn(async () => ({
-    heartbeat: async () => {},
-    release: releaseMock,
-  })),
-  getCredentialStatus: () => ({}),
-  NoHealthySlotError: class NoHealthySlotError extends Error {},
-}));
-
-vi.mock('../credential-alert', () => ({ sendCredentialAlert: vi.fn(async () => {}) }));
-vi.mock('../token-manager', () => ({ getTokenManager: () => ({}) }));
+vi.mock('../auth/llmux-reachable', () => ({ assertLlmuxAnswers: vi.fn(async () => {}) }));
 vi.mock('../auth/llmux-tenant-keys', () => ({ ensureTenantKey: vi.fn(async () => null) }));
 vi.mock('../auth/query-env-builder', () => ({ buildQueryEnv: () => ({ env: {} }) }));
 vi.mock('../agent-runtime/claude-code/build-stream-options', () => ({
@@ -314,7 +303,6 @@ const skipTimeoutWarnings = (warn: { mock: { calls: unknown[][] } }) =>
 describe('ClaudeHandler turn-result attribution (#257)', () => {
   beforeEach(() => {
     queryMock.mockReset();
-    releaseMock.mockClear();
   });
 
   afterEach(() => {

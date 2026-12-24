@@ -69,13 +69,6 @@ describe('Scenario 2: send_file tool', () => {
     expect(source).toMatch(/send_file[\s\S]*?required.*file_path/);
   });
 
-  // Trace: Scenario 2, Section 3b — filesUploadV2 call
-  it('send_file calls filesUploadV2', async () => {
-    const serverPath = path.resolve(__dirname, 'slack-mcp-server.ts');
-    const source = await fs.readFile(serverPath, 'utf-8');
-    expect(source).toContain('filesUploadV2');
-  });
-
   // Trace: Scenario 2, Section 3a — default filename
   it('send_file uses basename as default filename', async () => {
     const serverPath = path.resolve(__dirname, 'slack-mcp-server.ts');

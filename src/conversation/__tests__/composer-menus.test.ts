@@ -128,8 +128,7 @@ describe('composerCommandItems — who sees what, where', () => {
     const admin = composerCommandItems({ where: 'session', admin: true }).map((i) => i.value);
     expect(session).toContain('/compact --yes');
     expect(session).toContain('/help');
-    expect(session).not.toContain('/cct');
-    expect(admin).toContain('/cct');
+    expect(admin).not.toContain('/cct');
     expect(admin.length).toBeGreaterThan(session.length);
   });
 

@@ -13,14 +13,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../../config', () => ({
   config: {
     auth: {
-      mode: 'ccp',
       llmux: { baseUrl: 'http://localhost:3456', apiKey: 'llmux-local' },
     },
   },
   LLMUX_PLACEHOLDER_API_KEY: 'llmux-local',
 }));
 
-import { resetAuthRuntimeForTests, setAuthMode, setLlmuxSettings } from '../../auth/auth-runtime';
+import { resetAuthRuntimeForTests, setLlmuxSettings } from '../../auth/auth-runtime';
 import {
   describeTenantKey,
   ensureTenantKey,
@@ -140,9 +139,7 @@ describe('rotateLlmuxTenantKeysOnce', () => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rotate-llmux-once-'));
     resetAuthRuntimeForTests(path.join(dir, 'auth-runtime.json'));
     resetLlmuxTenantKeysForTests(path.join(dir, 'llmux-tenant-keys.json'));
-    delete process.env.AUTH_MODE;
     setLlmuxSettings({ baseUrl: LOCAL, apiKey: 'admin-key' });
-    setAuthMode('llmux');
     llmux = fakeLlmux([]);
     results = [];
     vi.stubGlobal(
@@ -210,6 +207,47 @@ describe('rotateLlmuxTenantKeysOnce', () => {
     llmux.calls.length = 0;
     expect((await rotateLlmuxTenantKeysOnce(params())).outcome).toBe('marker-present');
     expect(llmux.calls).toEqual([]);
+  });
+
+  it('a rotation the bot could not save does not count as done: the next boot rotates that key again', async () => {
+    const file = path.join(dir, 'llmux-tenant-keys.json');
+    await ensureTenantKey('U1', { name: 'Ann' });
+    const onDisk = fs.readFileSync(file, 'utf8');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        // Nothing can be renamed over a folder: from here on the bot cannot save its keys.
+        if (url.endsWith('/rotate')) {
+          fs.rmSync(file);
+          fs.mkdirSync(file);
+        }
+        return llmux.handler(url, init);
+      }),
+    );
+    const first = await rotateLlmuxTenantKeysOnce(params());
+    expect(first).toMatchObject({ outcome: 'partial', rotated: [], failed: ['U1'] });
+
+    // The restart finds the key file as it last was, with the secret llmux now refuses.
+    fs.rmdirSync(file);
+    fs.writeFileSync(file, onDisk);
+    resetLlmuxTenantKeysForTests(file);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string, init?: RequestInit) => llmux.handler(url, init)),
+    );
+    await expect(rotateLlmuxTenantKeysOnce(params())).resolves.toMatchObject({ outcome: 'done', rotated: ['U1'] });
+    expect(fs.readFileSync(file, 'utf8')).toContain(llmux.keys[0].secret);
+  });
+
+  it('a key file that cannot be read: nothing is rotated and no marker is written, so the next boot tries again', async () => {
+    const file = path.join(dir, 'llmux-tenant-keys.json');
+    fs.writeFileSync(file, '{"version":2,"tenants":{"U1"');
+    resetLlmuxTenantKeysForTests(file);
+    const result = await rotateLlmuxTenantKeysOnce(params());
+    expect(result).toMatchObject({ outcome: 'llmux-unreachable', rotated: [] });
+    expect(result.reason).toContain('llmux-tenant-keys.json');
+    expect(llmux.calls).toEqual([]);
+    expect(readLlmuxTenantKeysRotationMarker(dir)).toBeNull();
   });
 
   it('round 2: a host that finished round 1 — when the key was still in the agent env (#1581) — rotates everyone once more', async () => {
@@ -411,12 +449,6 @@ describe('rotateLlmuxTenantKeysOnce', () => {
 
     expect(readLlmuxTenantKeysRotationMarker(dir)?.usageBefore).toEqual(first);
     expect(llmux.calls.filter((c) => c.startsWith('GET /llmux/keys/usage'))).toEqual([]);
-  });
-
-  it('does nothing outside llmux mode and leaves no marker (a later llmux boot still rotates)', async () => {
-    setAuthMode('ccp');
-    expect((await rotateLlmuxTenantKeysOnce(params())).outcome).toBe('not-llmux');
-    expect(readLlmuxTenantKeysRotationMarker(dir)).toBeNull();
   });
 
   it('llmux unreachable: nothing rotated, no marker — the next boot tries again', async () => {

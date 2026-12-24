@@ -80,7 +80,7 @@ Write your next instruction in the card's message box. It goes into the same Sla
 You run it on your own machine. From source, today (Node.js 20+):
 
 1. Create a Slack app from [`infra/slack/slack-app-manifest.json`](infra/slack/slack-app-manifest.json) and install it. Copy the bot token (`xoxb-`) and an app-level token with `connections:write` (`xapp-`).
-2. Give it Claude: an [llmux](https://github.com/2lab-ai/llmux) on the same machine (found at start; ▶ [what llmux shows, 48 s](https://github.com/2lab-ai/llmux/releases/download/v0.2.26/llmux-intro-en.mp4)), or `CLAUDE_CODE_OAUTH_TOKEN` in `.env` (from `claude setup-token`).
+2. Give it models: run [llmux](https://github.com/2lab-ai/llmux) on the same machine and log in to your accounts there (▶ [what llmux shows, 48 s](https://github.com/2lab-ai/llmux/releases/download/v0.2.26/llmux-intro-en.mp4)). soma-work uses it at `http://localhost:3456`; for another address set `ANTHROPIC_BASE_URL` in `.env`.
 3. Build and start:
 
 ```bash

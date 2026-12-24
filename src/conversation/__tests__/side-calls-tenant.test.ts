@@ -11,24 +11,12 @@ vi.mock('../../config', () => ({
   config: { conversation: { summaryModel: 'claude-haiku-4-5' } },
 }));
 
-vi.mock('../../credentials-manager', () => {
-  class FakeNoHealthySlotError extends Error {}
-  const lease = {
-    slotId: 'test-slot',
-    accessToken: 'test-access-token',
-    kind: 'setup_token' as const,
-    release: vi.fn(async () => {}),
-    heartbeat: vi.fn(async () => {}),
-  };
-  return { ensureActiveSlotAuth: vi.fn(async () => lease), NoHealthySlotError: FakeNoHealthySlotError };
-});
-
-vi.mock('../../token-manager', () => ({ getTokenManager: vi.fn(() => ({})) }));
+vi.mock('../../auth/llmux-reachable', () => ({ assertLlmuxAnswers: vi.fn(async () => {}) }));
 
 const { queryMock, tenantMock, buildQueryEnvMock } = vi.hoisted(() => ({
   queryMock: vi.fn(),
   tenantMock: vi.fn(async (user: string, _profile?: unknown) => ({ secret: `lmk-${user}`, baseUrl: 'http://llmux' })),
-  buildQueryEnvMock: vi.fn((_lease: unknown, _opts?: unknown) => ({ env: { FAKE: '1' } })),
+  buildQueryEnvMock: vi.fn((_opts?: unknown) => ({ env: { FAKE: '1' } })),
 }));
 
 vi.mock('../../auth/llmux-tenant-keys', () => ({ ensureTenantKey: tenantMock }));
@@ -55,7 +43,7 @@ function answer(text: string): void {
 
 /** The `llmuxTenant` each `buildQueryEnv` call got, in call order. */
 function tenantsBuilt(): unknown[] {
-  return buildQueryEnvMock.mock.calls.map((c) => (c[1] as { llmuxTenant?: unknown } | undefined)?.llmuxTenant);
+  return buildQueryEnvMock.mock.calls.map((c) => (c[0] as { llmuxTenant?: unknown } | undefined)?.llmuxTenant);
 }
 
 const DAN_KEY = { secret: 'lmk-U_DAN', baseUrl: 'http://llmux' };

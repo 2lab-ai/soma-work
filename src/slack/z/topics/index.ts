@@ -12,7 +12,6 @@
 import { ZTopicRegistry } from '../../actions/z-settings-actions';
 import { createAuthTopicBinding } from './auth-topic';
 import { createBypassTopicBinding } from './bypass-topic';
-import { createCctTopicBinding } from './cct-topic';
 import { createCwdTopicBinding } from './cwd-topic';
 import { createEmailTopicBinding } from './email-topic';
 import { createEpicTasksTopicBinding } from './epictasks-topic';
@@ -36,7 +35,6 @@ import { createVerbosityTopicBinding } from './verbosity-topic';
 export function registerAllTopics(registry: ZTopicRegistry): void {
   registry.register(createAuthTopicBinding());
   registry.register(createBypassTopicBinding());
-  registry.register(createCctTopicBinding());
   registry.register(createCwdTopicBinding());
   registry.register(createEmailTopicBinding());
   registry.register(createGoalTopicBinding());

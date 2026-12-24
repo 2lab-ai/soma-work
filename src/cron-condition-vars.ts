@@ -10,11 +10,10 @@
  *   unmeasured, untiered — the view's `unknown`) has no capacity value: asking for one is a read that failed, so a
  *   condition on it does not fire (fail closed) instead of reading 0.
  *
- * llmux is read only when a capacity variable is asked for, once per call. A read that fails (llmux not in use,
+ * llmux is read only when a capacity variable is asked for, once per call. A read that fails (llmux
  * unreachable, refused) is an outcome, not a throw: the caller does not fire on a value it could not read.
  */
 
-import { getAuthRuntimeSnapshot } from './auth/auth-runtime';
 import { fetchLlmuxStatus } from './auth/llmux-client';
 import { getLlmuxAccountTiers } from './config';
 import { buildCapacityView, type CapacityView } from './conversation/capacity-view';
@@ -30,10 +29,6 @@ const CAPACITY_GROUPS = ['claude', 'codex'] as const;
 export type CapacityReader = () => Promise<CapacityView>;
 
 async function readLlmuxCapacity(): Promise<CapacityView> {
-  const mode = getAuthRuntimeSnapshot().mode;
-  if (mode !== 'llmux') {
-    return { available: false, reason: `auth mode is ${mode} — llmux not in use`, fetchedAtMs: Date.now(), groups: [] };
-  }
   const status = await fetchLlmuxStatus({ timeoutMs: LLMUX_TIMEOUT_MS });
   return buildCapacityView(status, getLlmuxAccountTiers(), Date.now());
 }

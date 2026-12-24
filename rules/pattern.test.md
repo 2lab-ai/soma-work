@@ -21,7 +21,7 @@ their own layout. This rule governs `src/**` only.
   — e.g. `event-store.test.ts` covers everything exported from `event-store.ts`.
 - **Multiple suites per source file**: `<source>.<aspect>.test.ts`
   — e.g. `assistant-status-manager.heartbeat.test.ts`,
-  `token-manager.refresh-diagnostics.test.ts`.
+  `llmux-tenant-keys.rotate.test.ts`.
 
 The aspect suffix is a short kebab-case noun describing what the suite
 covers. It is mandatory only when there would otherwise be a filename

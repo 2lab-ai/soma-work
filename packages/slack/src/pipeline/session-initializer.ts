@@ -1241,7 +1241,7 @@ export class SessionInitializer {
     const session = this.deps.claudeHandler.getSession(channel, threadTs);
     this.deps.claudeHandler.transitionToMain(channel, threadTs, decision.workflow, decision.title);
     if (decision.size) return { title: decision.title, described: Promise.resolve({ size: decision.size }) };
-    // Asked for the message's sender: in llmux mode the call carries their own key, so llmux meters it under their
+    // Asked for the message's sender: the call carries their own key, so llmux meters it under their
     // tenant. Its model is the haiku aux tier of the session's model (else the sender's default).
     const tenantUserId = senderId || session?.currentInitiatorId || session?.ownerId || session?.userId || undefined;
     return { title: decision.title, described: service.describe(text, tenantUserId, session?.model || undefined) };

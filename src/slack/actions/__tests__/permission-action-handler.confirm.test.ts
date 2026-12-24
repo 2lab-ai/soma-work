@@ -99,7 +99,6 @@ describe('ActionHandlers — the confirm button is wired', () => {
         ({
           permissionHandler,
           zSettingsHandler: { register: vi.fn() },
-          registerCctActions: vi.fn(),
         }) as never,
     });
     const handlers = new ActionHandlers({} as never);

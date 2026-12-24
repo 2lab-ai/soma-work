@@ -60,7 +60,7 @@ const HEADER_TEXT_MAX_CHARS = 150;
  * value-specific, e.g. "Ctx ▓▓▓░░ …" puts the label before the bar).
  * The generic decorator must NOT prefix the label again for these.
  */
-const LABEL_CONSUMING_FIELDS = new Set(['contextwindow', 'duration', 'sevenday', 'separator']);
+const LABEL_CONSUMING_FIELDS = new Set(['contextwindow', 'duration', 'separator']);
 
 /**
  * Fields whose renderer consumes `field.truncate` itself (errorbody applies
@@ -397,8 +397,6 @@ export class SlackBlockKitChannel implements NotificationChannel {
         return this.renderContextWindow(field, event);
       case 'duration':
         return event.durationMs ? `${field.label ? `${field.label} ` : ''}${this.formatElapsed(event.durationMs)}` : '';
-      case 'sevenday':
-        return this.renderUsageGauge(field, event.sevenDayUsage, event.sevenDayDelta, 8);
       case 'toolstats':
         return this.renderToolStats(field, event);
       case 'separator':
@@ -529,25 +527,6 @@ export class SlackBlockKitChannel implements NotificationChannel {
     const deltaStr = this.formatSignedDelta(event.contextUsageDelta, decimals);
     const deltaSuffix = deltaStr ? ` ${deltaStr}` : '';
     return `${labelPrefix}${bar} ${tokensStr}(${event.contextUsagePercent.toFixed(decimals)}% used)${deltaSuffix}`;
-  }
-
-  /**
-   * `sevenday` — `${label} ${bar} ${pct}%${delta}` gauge with
-   * config-driven bar width (default 8 for historical parity).
-   */
-  private renderUsageGauge(
-    field: SurfaceFieldConfig,
-    usage: number | undefined,
-    delta: number | undefined,
-    defaultWidth: number,
-  ): string {
-    if (typeof usage !== 'number') return '';
-    const decimals = field.decimals ?? 0;
-    const bar = this.renderBar(usage, field.bar?.width ?? defaultWidth, field.bar?.filledChar, field.bar?.emptyChar);
-    const pct = decimals > 0 ? usage.toFixed(decimals) : String(Math.round(usage));
-    const deltaStr = this.formatSignedDelta(delta, decimals);
-    const labelPrefix = field.label ? `${field.label} ` : '';
-    return `${labelPrefix}${bar} ${pct}%${deltaStr ? ` ${deltaStr}` : ''}`;
   }
 
   /**

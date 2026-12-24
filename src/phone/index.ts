@@ -8,13 +8,12 @@ import * as fs from 'node:fs';
 import { buildOneShotOptions, runOneShotText } from '../agent-runtime';
 import { auxModelFor } from '../agent-runtime/aux-model';
 import { openVoiceDialog } from '../agent-runtime/voice-dialog';
+import { assertLlmuxAnswers } from '../auth/llmux-reachable';
 import { buildQueryEnv } from '../auth/query-env-builder';
 import { userTenantKey } from '../auth/user-tenant-key';
 import { substituteEnvVars } from '../config-env-substitution';
-import { ensureActiveSlotAuth } from '../credentials-manager';
 import { CONFIG_FILE, SECRETS_DIR } from '../env-paths';
 import { Logger } from '../logger';
-import { getTokenManager } from '../token-manager';
 import { userSettingsStore } from '../user-settings-store';
 import type { PhoneCallRecord } from './call-store';
 import { loadKoreaAiTelSdk } from './koreaaitel';
@@ -49,31 +48,18 @@ function resolveSecrets<T>(value: T): T {
 }
 
 async function dialogAuth(input: { requester?: string; model?: string }): Promise<DialogAuth> {
-  const lease = await ensureActiveSlotAuth(getTokenManager(), 'phone-call');
-  try {
-    const { env } = buildQueryEnv(lease, { llmuxTenant: await userTenantKey(input.requester) });
-    let model: string;
-    let effort: string | undefined;
-    if (input.model) {
-      model = userSettingsStore.resolveModelInput(input.model) ?? input.model;
-    } else {
-      const aux = auxModelFor('sonnet', { userId: input.requester });
-      model = aux.model;
-      effort = aux.effort;
-    }
-    return { env, model, effort, release: () => lease.release() };
-  } catch (err) {
-    await lease.release();
-    throw err;
-  }
+  await assertLlmuxAnswers();
+  const { env } = buildQueryEnv({ llmuxTenant: await userTenantKey(input.requester) });
+  if (input.model) return { env, model: userSettingsStore.resolveModelInput(input.model) ?? input.model };
+  const aux = auxModelFor('sonnet', { userId: input.requester });
+  return { env, model: aux.model, effort: aux.effort };
 }
 
 /** Two or three sentences on how the call went — the card's and the owner notice's summary line. */
 async function summarize(record: PhoneCallRecord): Promise<string | null> {
-  const lease = await ensureActiveSlotAuth(getTokenManager(), 'phone-summary').catch(() => null);
-  if (!lease) return null;
   try {
-    const { env } = buildQueryEnv(lease, { llmuxTenant: await userTenantKey(record.requester) });
+    await assertLlmuxAnswers();
+    const { env } = buildQueryEnv({ llmuxTenant: await userTenantKey(record.requester) });
     const aux = auxModelFor('haiku', { userId: record.requester });
     const prompt = callSummaryPrompt({
       title: record.title,
@@ -95,8 +81,6 @@ async function summarize(record: PhoneCallRecord): Promise<string | null> {
   } catch (err) {
     logger.warn('phone: summary failed', { error: (err as Error).message });
     return null;
-  } finally {
-    await lease.release();
   }
 }
 

@@ -3,7 +3,7 @@
  * ONE decision with two surfaces — the admins' Slack DM buttons and the
  * dashboard's admin approvals (#621).
  *
- * The request lives in the shared file store, written by the MCP child that
+ * The request lives in the shared file store, written by the MCP server that
  * waits for the answer. {@link decideMcpGrant} is the only way it is answered:
  *
  *   - only an admin, only a live MCP grant request, at most once — the atomic
@@ -14,7 +14,7 @@
  *   - every admin's DM copy is rewritten with the outcome.
  *
  * Who answered and how is kept in memory for the dashboard's resolved row
- * (the store record is removed by the MCP child once it reads the answer).
+ * (the store record is removed by the MCP server once it reads the answer).
  */
 
 import * as path from 'node:path';
@@ -131,7 +131,7 @@ export async function decideMcpGrant(args: DecideMcpGrantArgs): Promise<McpGrant
     return { ok: false, reason: 'invalid', message: '❌ 요청 기록이 손상되어 처리할 수 없습니다.' };
   }
 
-  // Claim first, then the side effects, then the response the MCP child waits on.
+  // Claim first, then the side effects, then the response the MCP server waits on.
   if (!(await sharedStore.claimPermissionResponse(requestId))) {
     return {
       ok: false,
@@ -139,7 +139,7 @@ export async function decideMcpGrant(args: DecideMcpGrantArgs): Promise<McpGrant
       message: '⚠️ This request has already been handled by another admin.',
     };
   }
-  // The MCP child may have timed out between the read and the claim; the claim stays.
+  // The MCP server may have timed out between the read and the claim; the claim stays.
   const current = await sharedStore.getPendingApproval(requestId);
   if (!current) {
     // Nobody can answer it any more; the claim would only make a retry read "already handled".

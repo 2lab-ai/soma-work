@@ -13,30 +13,6 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-// Mock the MCP SDK so importing the module under test does not pull in real
-// stdio plumbing. The `if (require.main === module)` guard already prevents
-// auto-start, but the imports themselves still need to resolve.
-const mcpHandlers = vi.hoisted(() => new Map<string, (request?: any) => Promise<any>>());
-
-vi.mock('@modelcontextprotocol/sdk/server/index.js', () => ({
-  Server: class MockServer {
-    constructor(_info: any, _opts?: any) {}
-    setRequestHandler(schema: any, handler: any) {
-      mcpHandlers.set(schema, handler);
-    }
-    connect() {}
-  },
-}));
-
-vi.mock('@modelcontextprotocol/sdk/server/stdio.js', () => ({
-  StdioServerTransport: class {},
-}));
-
-vi.mock('@modelcontextprotocol/sdk/types.js', () => ({
-  CallToolRequestSchema: 'CallToolRequestSchema',
-  ListToolsRequestSchema: 'ListToolsRequestSchema',
-}));
-
 vi.mock('@soma/process-shared/stderr-logger.js', () => ({
   StderrLogger: class {
     debug() {}
@@ -47,7 +23,10 @@ vi.mock('@soma/process-shared/stderr-logger.js', () => ({
 }));
 
 import { CronStorage } from '@soma/process-shared/cron/cron-storage';
-import { getCronServer, handleCreate } from './cron-mcp-server';
+import { CronMcpServer, handleCreate } from './cron-mcp-server';
+
+/** The tools the server advertises. */
+const advertised = () => new CronMcpServer({ SOMA_DATA_DIR: os.tmpdir() }).defineTools() as any[];
 
 const baseContext = { user: 'U_TEST', channel: 'C_DEFAULT' };
 
@@ -767,11 +746,7 @@ describe('advertised tool schema', () => {
   // effort or fast-mode channel, so `reasoning_effort` / `fast_mode` were
   // accepted, stored, and silently ignored.
   async function toolSchemas(): Promise<Map<string, Record<string, unknown>>> {
-    getCronServer();
-    const list = mcpHandlers.get('ListToolsRequestSchema');
-    if (!list) throw new Error('ListTools handler was not registered');
-    const { tools } = await list();
-    return new Map(tools.map((t: any) => [t.name, t.inputSchema.properties]));
+    return new Map(advertised().map((t) => [t.name, t.inputSchema.properties]));
   }
 
   it.each(['cron_create', 'cron_update'])('%s offers no reasoning_effort / fast_mode', async (tool) => {
@@ -926,10 +901,8 @@ describe('condition and prompt values', () => {
   });
 
   it('both tool schemas advertise condition', async () => {
-    getCronServer();
-    const list = await mcpHandlers.get('ListToolsRequestSchema')!();
     for (const name of ['cron_create', 'cron_update']) {
-      const tool = list.tools.find((t: { name: string }) => t.name === name);
+      const tool = advertised().find((t) => t.name === name);
       expect(tool.inputSchema.properties.condition.description).toContain('claude.subscriptions');
     }
   });
@@ -1000,10 +973,8 @@ describe('run_on (#1665)', () => {
   });
 
   it('both tool schemas advertise run_on (main | node)', async () => {
-    getCronServer();
-    const list = await mcpHandlers.get('ListToolsRequestSchema')!();
     for (const name of ['cron_create', 'cron_update']) {
-      const tool = list.tools.find((t: { name: string }) => t.name === name);
+      const tool = advertised().find((t) => t.name === name);
       expect(tool.inputSchema.properties.run_on.enum).toEqual(['main', 'node']);
       expect(tool.inputSchema.properties.run_on.description).toContain('default run location');
     }

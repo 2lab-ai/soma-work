@@ -26,7 +26,7 @@ export type { NodePlacement };
 export interface NodeTurnRequest {
   readonly sessionKey: string;
   readonly placement: NodePlacement;
-  /** The turn's env as the main side built it (its lease or tenant credential included): the port decides what crosses. */
+  /** The turn's env as the main side built it (its tenant credential included): the port decides what crosses. */
   readonly mainEnv: Readonly<Record<string, string | undefined>>;
   /** The turn's model: on the LLM proxy's list for this turn. */
   readonly model?: string;
@@ -295,9 +295,8 @@ export function checkoutGitGuards(placement: Pick<NodePlacement, 'checkout'>): s
 
 /**
  * A node card's query env names exactly its owner's llmux (URL, key) pair and no other LLM credential (#1531, review
- * round 2 of #1549): the LLM proxy fixes the turn's upstream from it, so an env built on another path — the auth mode
- * flipped to CCP while the owner's key was fetched, and the builder took the lease's slot — would meter the turn to
- * the shared slot. Throws {@link NodeTurnUnavailableError} (before any spawn) otherwise.
+ * round 2 of #1549): the LLM proxy fixes the turn's upstream from it, so an env built any other way would meter the
+ * turn to the shared key. Throws {@link NodeTurnUnavailableError} (before any spawn) otherwise.
  */
 export function assertNodeTurnTenantEnv(
   env: Readonly<Record<string, string | undefined>>,
@@ -310,7 +309,7 @@ export function assertNodeTurnTenantEnv(
     env.ANTHROPIC_AUTH_TOKEN === undefined &&
     env.CLAUDE_CODE_OAUTH_TOKEN === undefined;
   if (!exact) {
-    throw new NodeTurnUnavailableError('인증 모드가 바뀌어 카드 주인의 llmux 테넌트로 노드 턴을 계량할 수 없습니다');
+    throw new NodeTurnUnavailableError('카드 주인의 llmux 키로 노드 턴을 계량할 수 없습니다');
   }
 }
 
