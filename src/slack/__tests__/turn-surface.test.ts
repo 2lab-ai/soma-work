@@ -838,6 +838,43 @@ describe('TurnSurface', () => {
         vi.useRealTimers();
       }
     });
+
+    it('closes a stream Slack opened while its turn was already past closing one', async () => {
+      vi.useFakeTimers();
+      try {
+        let resolveStart: (v: { ts: string }) => void = () => {};
+        const startStream = vi.fn(
+          () =>
+            new Promise<{ ts: string }>((resolve) => {
+              resolveStart = resolve;
+            }),
+        );
+        const client = makeClient({ startStream });
+        // The end of the turn waits here, with nothing left to do about a stream.
+        const assistantStatusManager = {
+          bumpEpoch: () => 1,
+          setStatus: vi.fn().mockResolvedValue(undefined),
+          clearStatus: vi.fn(() => new Promise<void>(() => {})),
+        };
+        const surface = new TurnSurface({
+          slackApi: makeSlackApi(client),
+          assistantStatusManager: assistantStatusManager as never,
+        });
+        const ctx = { channelId: 'C1', threadTs: 't1', sessionKey: 'C1:t1', turnId: 'A' };
+
+        void surface.begin(ctx);
+        await vi.advanceTimersByTimeAsync(5_000);
+        const ended = surface.end('A', 'completed');
+        await vi.advanceTimersByTimeAsync(1_000);
+        resolveStart({ ts: 'stream-late' });
+        await vi.advanceTimersByTimeAsync(5_000);
+        await ended;
+        expect(client.chat.stopStream).toHaveBeenCalledTimes(1);
+        expect(client.chat.stopStream).toHaveBeenCalledWith({ channel: 'C1', ts: 'stream-late', chunks: [] });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   // -------------------------------------------------------------------------
