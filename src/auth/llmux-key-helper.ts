@@ -26,7 +26,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Options } from '@anthropic-ai/claude-agent-sdk';
 import { atomicWriteFile } from '@soma/common/atomic-write';
-import { LLMUX_PLACEHOLDER_API_KEY } from '@soma/llmux/settings';
+import { isRealKey } from '@soma/llmux/settings';
 import { DATA_DIR } from '../env-paths';
 import { getLlmuxSettings } from './auth-runtime';
 
@@ -128,8 +128,10 @@ export function moveLlmuxKeyToHelper(options: Options, logger?: HelperLogger): b
   try {
     file = helperFileFor(secret, logger);
   } catch (error) {
-    if (secret === getLlmuxSettings().apiKey && secret !== LLMUX_PLACEHOLDER_API_KEY) {
-      throw new Error(`봇의 llmux 키를 숨길 파일을 쓰지 못해 요청을 시작하지 않았습니다 (${errorCode(error)}).`);
+    if (secret === getLlmuxSettings().apiKey && isRealKey(secret)) {
+      throw new Error(
+        `봇의 llmux 키를 숨길 파일을 쓰지 못해 요청을 시작하지 않았습니다 (${errorCode(error)}). 관리자에게 봇 데이터 폴더의 남은 공간과 쓰기 권한을 확인해 달라고 전해 주세요.`,
+      );
     }
     logger?.error('llmux key helper file not written; the key stays in the agent env this turn', {
       error: errorCode(error),

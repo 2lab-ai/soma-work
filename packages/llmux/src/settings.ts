@@ -10,6 +10,9 @@ export const LLMUX_PLACEHOLDER_API_KEY = 'llmux-local';
 /** Keys that mean the same: empty, and what the setup guide told people to write before. */
 const NO_KEY: ReadonlySet<string> = new Set(['', LLMUX_PLACEHOLDER_API_KEY, 'anything']);
 
+/** Whether `apiKey` is a key at all, not a placeholder. */
+export const isRealKey = (apiKey: string): boolean => !NO_KEY.has(apiKey.trim());
+
 export interface LlmuxSettings {
   /** llmux base URL (`ANTHROPIC_BASE_URL` for SDK subprocesses + admin API host). */
   baseUrl: string;
@@ -85,7 +88,7 @@ function llmuxConfigFile(): string {
  * Whether `baseUrl` addresses a daemon on THIS host. Unparseable input is NOT
  * loopback — an unrecognized URL must never unlock the local-credential path.
  */
-function isLoopbackBaseUrl(baseUrl: string): boolean {
+export function isLoopbackBaseUrl(baseUrl: string): boolean {
   try {
     return isLoopbackHost(new URL(baseUrl).hostname);
   } catch {
@@ -105,12 +108,6 @@ export function createLlmuxSettings({ file, defaults, logger }: LlmuxSettingsSto
   /** The live state is the defaults because the file could not be read. */
   let _unread = false;
   let _file: string | null = null;
-  /**
-   * Cached result of the llmux-config file read used by `adminKey`.
-   * `key` is `null` when the file yielded no usable `proxy.api_key`.
-   * Short TTL so an operator who starts/edits llmux does not need a restart,
-   * while a per-call key lookup stays free of syscalls.
-   */
 
   function storePath(): string {
     if (_file === null) _file = file();
@@ -220,7 +217,7 @@ export function createLlmuxSettings({ file, defaults, logger }: LlmuxSettingsSto
    */
   function adminKey(targetBaseUrl?: string): string {
     const { apiKey, baseUrl } = live();
-    if (!NO_KEY.has(apiKey.trim())) return apiKey;
+    if (isRealKey(apiKey)) return apiKey;
     if (!isLoopbackBaseUrl(targetBaseUrl?.trim() || baseUrl)) return apiKey;
 
     return readLlmuxConfigApiKey() ?? apiKey;

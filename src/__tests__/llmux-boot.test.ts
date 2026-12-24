@@ -66,6 +66,16 @@ describe('bootLlmux', () => {
     expect(loggerWarn).not.toHaveBeenCalled();
   });
 
+  it('says what of the old settings no longer works: AUTH_MODE=ccp, and a remote llmux without a key', async () => {
+    vi.stubEnv('AUTH_MODE', 'ccp');
+    setLlmuxSettings({ baseUrl: 'http://llmux.invalid:3456', apiKey: 'llmux-local' });
+    await bootLlmux({ dataDir: dir });
+    vi.unstubAllEnvs();
+    const lines = loggerWarn.mock.calls.map(([line]) => String(line));
+    expect(lines.filter((line) => line.includes('AUTH_MODE=ccp'))).toHaveLength(1);
+    expect(lines.filter((line) => line.includes('no key is set'))).toHaveLength(1);
+  });
+
   it('says once that the logins of the old build still lie there, and leaves the file alone', async () => {
     const old = path.join(dir, 'cct-store.json');
     fs.writeFileSync(old, '{"slots":[]}');

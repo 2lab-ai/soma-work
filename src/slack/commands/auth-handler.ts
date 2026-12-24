@@ -186,6 +186,7 @@ export class AuthHandler implements CommandHandler {
     } else {
       lease = await ensureTenantKey(user, profile);
       if (!lease) {
+        if ((await checkTenantKey(user)) === 'revoked') return revokedByAdmin();
         await say({
           text: '❌ llmux 키 발급에 실패했습니다 — 데몬 상태를 확인해주세요 (`auth` 카드). 잠시 후 다시 시도하면 재발급을 시도합니다.',
           thread_ts: threadTs,

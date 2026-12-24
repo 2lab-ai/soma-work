@@ -133,7 +133,12 @@ export class SlackMcpServer extends BaseMcpServer {
     this.slack = new WebClient(token, {
       ...SLACK_CLIENT_OPTIONS,
       retryConfig: retryPolicies.fiveRetriesInFiveMinutes,
-      requestInterceptor: (request) => Object.assign(request, { signal: callSignal.getStore() }),
+      requestInterceptor: (request) => {
+        const signal = callSignal.getStore();
+        // The client tries again after any error but a TypeError: a call that is over must not go on for minutes.
+        if (signal?.aborted) throw new TypeError('The call was cancelled');
+        return Object.assign(request, { signal });
+      },
     });
     this.token = token;
     try {

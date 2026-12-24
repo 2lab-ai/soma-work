@@ -301,7 +301,7 @@ export type RetireHeldTenantKeyResult = 'rotated' | 'unsaved' | 'revoked' | 'fai
  *               outside the bot (`llmux key rotate`). The stored secret now
  *               401s from any non-loopback client; only a rotation recovers it,
  *               because llmux shows a secret once.
- * - `revoked` — an admin revoked the id. `key rotate` will not undo that.
+ * - `revoked` — an admin revoked the id, or with nothing stored every key of theirs. `key rotate` will not undo that.
  * - `unknown` — nothing stored, or llmux could not be asked.
  */
 export type TenantKeyHealth = 'valid' | 'stale' | 'revoked' | 'unknown';
@@ -659,9 +659,9 @@ export function createTenantKeys({ connection, file, logger }: TenantKeysOptions
    * a request per dispatch), or any llmux/network error.
    *
    * The target daemon — its URL AND the admin credential resolved for that URL —
-   * is snapshotted ONCE here and threaded through the store lookup, both caches,
-   * every HTTP call and the returned lease, so the result is always internally
-   * coherent even if the live settings change meanwhile.
+   * is one pair, threaded through both caches, every HTTP call and the returned
+   * lease, so the result is always internally coherent even if the live settings
+   * change meanwhile.
    */
   async function ensureTenantKey(
     userId: string,
@@ -670,7 +670,6 @@ export function createTenantKeys({ connection, file, logger }: TenantKeysOptions
     if (!userId.trim()) return null;
 
     const baseUrl = currentBaseUrl();
-    const target: ControlPlaneTarget = { baseUrl, adminKey: connection.adminKey(baseUrl) };
     const cacheKey = tenantCacheKey(baseUrl, userId);
 
     // A `key rotate` in flight is about to kill the stored secret: wait for it
@@ -695,6 +694,11 @@ export function createTenantKeys({ connection, file, logger }: TenantKeysOptions
 
     const failedAt = _negativeCache.get(cacheKey);
     if (failedAt !== undefined && Date.now() - failedAt < NEGATIVE_CACHE_MS) return null;
+
+    // An address changed while this waited: the admin key read now belongs to the new one.
+    if (currentBaseUrl() !== baseUrl) return ensureTenantKey(userId, profile);
+    // Only here, where llmux is asked: a stored key is every turn's way, and this may read llmux's own config.
+    const target: ControlPlaneTarget = { baseUrl, adminKey: connection.adminKey(baseUrl) };
 
     const held = existing;
     const attempt = (held ? rotatedAgain(userId, held, target, profile) : issue(userId, target, profile)).finally(() =>
@@ -882,8 +886,12 @@ export function createTenantKeys({ connection, file, logger }: TenantKeysOptions
     const baseUrl = currentBaseUrl();
     try {
       const record = state().tenants[userId]?.[baseUrl];
-      if (!record) return 'unknown';
-      const listed = await llmuxGetKeys({ baseUrl, adminKey: connection.adminKey(baseUrl) });
+      const target = { baseUrl, adminKey: connection.adminKey(baseUrl) };
+      if (!record) {
+        const theirs = await findExistingKey(target, userId);
+        return theirs.ok && theirs.revoked ? 'revoked' : 'unknown';
+      }
+      const listed = await llmuxGetKeys(target);
       if (listed.status !== 200 || !Array.isArray(listed.body?.keys)) return 'unknown';
       const live = listed.body.keys.find((entry) => entry?.id === record.id);
       if (!live) return 'stale';

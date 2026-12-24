@@ -58,7 +58,7 @@ const MAX_RESPONSE_BYTES = 1024 * 1024; // 1MB
  * What one answer may bring into this process, which is the bot: far more than is shown, far less than its memory. An
  * answer is cut or refused while it arrives, never after.
  */
-const MAX_RESULT_BYTES = 32 * 1024 * 1024;
+const MAX_RESULT_BYTES = 8 * 1024 * 1024;
 const QUERY_TIMEOUT_MS = 60000;
 const SSH_TUNNEL_TIMEOUT_MS = 10000;
 const SSH_TUNNEL_WAIT_MS = 1500;
@@ -1375,8 +1375,7 @@ export async function handleSshExec(ctx: ServerToolsContext, args: Record<string
 /** What is used of a mysql2 connection. */
 interface MysqlConnection {
   query(options: { sql: string; timeout: number }): NodeJS.EventEmitter;
-  destroy(): void;
-  stream: { bytesRead: number };
+  stream: { bytesRead: number; destroy(): void };
 }
 
 /** The first rows of `sql`'s answer: up to {@link MAX_ROWS} of them and {@link MAX_RESULT_BYTES}; the rest never comes. */
@@ -1388,6 +1387,7 @@ function firstRows(
     let columns: string[] = [];
     const rows: unknown[] = [];
     const before = connection.stream.bytesRead;
+    let cut = false;
     const done = (truncated: boolean) => resolve({ columns, rows, truncated });
     connection
       .query({ sql, timeout: QUERY_TIMEOUT_MS })
@@ -1395,12 +1395,13 @@ function firstRows(
         columns = fields?.map((field) => field.name) ?? [];
       })
       .on('result', (row: unknown) => {
-        if (columns.length === 0) return; // an answer without a table
+        if (cut || columns.length === 0) return; // rows already read off the wire, or an answer without a table
         const full = rows.length === MAX_ROWS;
         if (!full) rows.push(row);
         if (full || connection.stream.bytesRead - before > MAX_RESULT_BYTES) {
+          cut = true;
           done(true); // first: what the connection says of its end changes nothing any more
-          connection.destroy();
+          connection.stream.destroy(); // the client's own `destroy()` only stops writing
         }
       })
       .on('error', reject)
@@ -1443,7 +1444,7 @@ export async function handleDbQuery(ctx: ServerToolsContext, args: Record<string
       return buildToolResult({ backend: 'mysql', data: { columns, rows }, rowCount: rows.length, truncated });
     } finally {
       // Not `end()`: that waits its turn behind the query, and a query cut short is still sending.
-      connection?.destroy();
+      connection?.stream.destroy();
     }
   });
 }
@@ -1461,8 +1462,9 @@ async function wholeReply(
     refuse = reject;
   });
   client.stream.on('data', (chunk: Buffer) => {
+    const over = received > MAX_RESULT_BYTES;
     received += chunk.length;
-    if (received <= MAX_RESULT_BYTES) return;
+    if (over || received <= MAX_RESULT_BYTES) return;
     refuse(
       new Error(
         `The reply is too large (over ${MAX_RESULT_BYTES / 1024 / 1024} MB). Ask for a part: SCAN/SSCAN/HSCAN/ZSCAN with COUNT, or a smaller range`,

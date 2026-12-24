@@ -7,6 +7,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { plainAddress } from '@soma/llmux/loopback';
+import { isLoopbackBaseUrl, isRealKey } from '@soma/llmux/settings';
 import { getLlmuxSettings } from './auth/auth-runtime';
 import { assertLlmuxAnswers } from './auth/llmux-reachable';
 import { rotateLlmuxTenantKeysOnce } from './deploy/rotate-llmux-tenant-keys-once';
@@ -59,6 +60,15 @@ export async function bootLlmux(params: { dataDir: string }): Promise<{ answers:
     );
   }
   if (answers) await rotateTenantKeysOnce(params.dataDir);
+  if (process.env.AUTH_MODE?.trim().toLowerCase() === 'ccp') {
+    logger.warn('AUTH_MODE=ccp is no longer read: every model call goes through llmux. Remove the line');
+  }
+  const { baseUrl, apiKey } = getLlmuxSettings();
+  if (!isLoopbackBaseUrl(baseUrl) && !isRealKey(apiKey)) {
+    logger.warn(
+      `llmux at ${plainAddress(baseUrl)} is on another machine and no key is set (ANTHROPIC_API_KEY): it refuses every turn`,
+    );
+  }
   if (fs.existsSync(path.join(params.dataDir, 'cct-store.json'))) {
     logger.warn(
       'cct-store.json in the data directory is no longer read. It may still hold Claude logins of an older build: revoke them and delete the file when you do not need to go back',

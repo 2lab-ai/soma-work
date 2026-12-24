@@ -3,7 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ensureTenantKey, setLlmuxSettings, useSettingsFile, useTenantKeysFile } from './harness';
+import { checkTenantKey, ensureTenantKey, setLlmuxSettings, useSettingsFile, useTenantKeysFile } from './harness';
 
 function okResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
@@ -137,6 +137,8 @@ describe('llmux tenant keys (per-user metering)', () => {
     });
     await expect(ensureTenantKey('U1', { name: 'New Name' })).resolves.toBeNull();
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    // And the `key` command can say why.
+    await expect(checkTenantKey('U1')).resolves.toBe('revoked');
   });
 
   it('rotates an existing key whose display name is stale, ignoring revoked and foreign entries', async () => {

@@ -2,31 +2,48 @@
  * A query's answer is cut while it arrives: server-tools runs in the bot, so a whole table read into memory first would
  * take every session down with it. Real clients against small servers of ours, through an `ssh` that only forwards.
  */
+import { EventEmitter } from 'node:events';
 import * as fs from 'node:fs';
 import net from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { PassThrough } from 'node:stream';
 import mysql from 'mysql2';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { connectInProcess } from '../__fixtures__/in-process-client.js';
 import { ServerToolsMcpServer } from './server-tools-mcp-server.js';
 
 const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'server-tools-limits-'));
 const ENV = {
-  PATH: `${path.join(ROOT, 'bin')}:/usr/bin:/bin`,
   SOMA_CONFIG_FILE: path.join(ROOT, 'config.json'),
 };
-const SSH = `#!${process.execPath}
-const net = require('net');
-const [local, host, port] = process.argv[process.argv.indexOf('-L') + 1].split(':');
-net.createServer((from) => {
-  const to = net.connect(Number(port), host);
-  from.pipe(to);
-  to.pipe(from);
-  from.on('error', () => to.destroy());
-  to.on('error', () => from.destroy());
-}).listen(Number(local), '127.0.0.1');
-`;
+
+/** An `ssh -L` of this process: it forwards at once, whatever the load of the machine, and ends when it is killed. */
+vi.mock('child_process', async (importOriginal) => {
+  const real = await importOriginal<typeof import('child_process')>();
+  const forward = (args: string[]) => {
+    const [local, host, port] = args[args.indexOf('-L') + 1].split(':');
+    const sockets = new Set<net.Socket>();
+    const listener = net.createServer((from) => {
+      const to = net.connect(Number(port), host);
+      for (const socket of [from, to]) sockets.add(socket.on('error', () => {}));
+      from.pipe(to);
+      to.pipe(from);
+    });
+    listener.listen(Number(local), '127.0.0.1');
+    const pipes = { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() };
+    const kill = () => {
+      listener.close();
+      for (const socket of sockets) socket.destroy();
+      return true;
+    };
+    return Object.assign(new EventEmitter(), pipes, { kill });
+  };
+  return {
+    ...real,
+    spawn: (command: string, args: string[]) => (command === 'ssh' ? forward(args) : real.spawn(command, args)),
+  };
+});
 
 const MB = 1024 * 1024;
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -104,8 +121,6 @@ async function redisServer(): Promise<number> {
 let call: (name: string, args: Record<string, unknown>) => Promise<{ isError?: boolean; text: string }>;
 
 beforeAll(async () => {
-  fs.mkdirSync(path.join(ROOT, 'bin'));
-  fs.writeFileSync(path.join(ROOT, 'bin', 'ssh'), SSH, { mode: 0o755 });
   const account = { host: '127.0.0.1', user: 'u', password: '' };
   fs.writeFileSync(
     ENV.SOMA_CONFIG_FILE,

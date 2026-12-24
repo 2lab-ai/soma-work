@@ -241,7 +241,8 @@ export function registerAuthActions(app: App): void {
   // They stay in Slack with buttons for the bot's own logins: answered in one line, not with Slack's warning sign.
   app.action(/^(cct_|auth_mode_switch_)/, async ({ ack, respond }) => {
     await ack();
-    await respond({ text: ACCOUNTS_IN_LLMUX_LINE, response_type: 'ephemeral', replace_original: false }).catch(
+    // A button in a window of an older build has nowhere to answer.
+    await respond?.({ text: ACCOUNTS_IN_LLMUX_LINE, response_type: 'ephemeral', replace_original: false }).catch(
       (err: unknown) => logger.warn('Could not answer a button of an old card', { error: (err as Error).message }),
     );
   });

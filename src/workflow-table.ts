@@ -16,7 +16,7 @@ export interface DeployDirective {
 }
 
 const LEADING_USER_MENTIONS_RE = /^(?:\s*<@[A-Za-z0-9]+(?:\|[^>]*)?>)*\s*/;
-const DEPLOY_WORD = '(?:deploy|배포)';
+const DEPLOY_WORD = '(?:\\bdeploy\\b|배포)';
 const REPO = '[A-Za-z0-9_.-]+(?:\\/[A-Za-z0-9_.-]+)?';
 const REF = '[A-Za-z0-9_./-]+';
 const DEPLOY_DIRECTIVE_RE = new RegExp(
@@ -24,11 +24,12 @@ const DEPLOY_DIRECTIVE_RE = new RegExp(
   'i',
 );
 const DEPLOY_WORD_RE = new RegExp(DEPLOY_WORD, 'i');
-const DEPLOY_WORD_ALONE_RE = new RegExp(`^${DEPLOY_WORD}$`, 'i');
+/** `foo -> bar` under these words is a rename in the code. */
+const RENAME_RE = /바꿔|바꾸|변경|교체|이름|\b(?:rename|replace|change)\b/i;
 /** `source -> target` with no repo, on a line that orders a deploy: the workflow asks which one. */
 const DEPLOY_NO_REPO_RE = new RegExp(
   `^(?:${DEPLOY_WORD}\\s+${REF}\\s*(?:->|→)\\s*${REF}(?:\\s|$)|${REF}\\s*(?:->|→)\\s*${REF}\\s+(?:.*\\s)?` +
-    '(?:배포\\s*(?:해|하|부탁|ㄱ|[.!]|$)|deploy\\s*(?:please|it\\b|[.!]|$)))',
+    '(?:배포\\s*(?:해(?!도|야|서|선)|하자|하고|부탁|ㄱ|[.!]|$)|\\bdeploy\\s*(?:please|it\\b|[.!]|$)))',
   'i',
 );
 
@@ -41,6 +42,9 @@ const linesOf = (text: string): string[] =>
     .map((line) => line.trim())
     .filter((line) => line !== '');
 
+/** A question stands before line `index`: a directive under it is what the question is about. */
+const askedBefore = (lines: string[], index: number): boolean => lines.slice(0, index).some((l) => l.includes('?'));
+
 /**
  * The deploy directive of a message: `[deploy|배포] repos[:] source -> target`, optionally followed by words after
  * whitespace, on the first non-empty line after any leading user mentions — or on a later line that starts with the
@@ -51,22 +55,25 @@ export function parseDeployDirective(text: string): DeployDirective | undefined 
   const lines = linesOf(text);
   for (const [index, line] of lines.entries()) {
     const match = line.match(DEPLOY_DIRECTIVE_RE);
-    if (!match || (index > 0 && (!match[1] || lines.slice(0, index).some((l) => l.includes('?'))))) continue;
+    if (!match || (index > 0 && (!match[1] || askedBefore(lines, index)))) continue;
     const repos = match[2].split(',').map((r) => r.trim());
     // `deploy develop -> stage` is the keyword with no repo, not a repo named `deploy`.
-    if (repos.length === 1 && DEPLOY_WORD_ALONE_RE.test(repos[0])) continue;
-    // `src/utils.ts old -> new, please` is a file and a rename: with words after it, an owner needs the word.
-    if (!match[1] && match[5] && repos.some((r) => r.includes('/')) && !DEPLOY_WORD_RE.test(match[5])) continue;
+    if (repos.length === 1 && /^(?:deploy|배포)$/i.test(repos[0])) continue;
+    // `src/utils.ts old -> new` and "rename it", there or on the next line.
+    if (!match[1] && !DEPLOY_WORD_RE.test(match[5] ?? '') && RENAME_RE.test(lines.join('\n'))) continue;
     return { repos, source: match[3], target: match[4] };
   }
   return undefined;
 }
 
-/** Does the message ask for a deploy: a directive, or its arrow on a first line that orders one? */
+/** Does the message ask for a deploy: a directive, or its arrow on a line that orders one? */
 function asksForDeploy(text: string): boolean {
   if (parseDeployDirective(text)) return true;
-  const [first = ''] = linesOf(text);
-  return DEPLOY_NO_REPO_RE.test(first);
+  const lines = linesOf(text);
+  return lines.some(
+    (line, index) =>
+      DEPLOY_NO_REPO_RE.test(line) && (index === 0 || (/^(?:deploy|배포)\s/i.test(line) && !askedBefore(lines, index))),
+  );
 }
 
 const JIRA_ISSUE_RE =
@@ -118,6 +125,11 @@ const LINK = '\u0001';
 
 const LINKS = `${LINK}(?:\\s*${LINK})*`;
 
+/** What a person orders fixed by its kind, as no title does: "fix the PR", "fix all review comments". */
+const OBJECT =
+  '(?:the|this|that|these|all|my|our)\\s+(?:(?:the|open|review|failing|remaining|unresolved)\\s+)*' +
+  '(?:prs?|pull requests?|issues?|tickets?|comments?|reviews?|findings|tests?|ci|build|conflicts?)\\b';
+
 type Verb = 'plan' | 'fix' | 'work';
 /** Verb → its nouns in Korean, what makes an order of them ("수정" + "해"), and a verb that needs no noun. */
 const KOREAN: Record<Verb, { nouns: string; does: string; verb?: string }> = {
@@ -137,8 +149,9 @@ const CLAUSE_END = `(?!\\s*,?\\s*말(?:아|까|지))(?=\\s*(?:[.!~,)\\n]|[ㅋㅎ
 function asksFor(verb: Verb, words: string): boolean {
   const { nouns, does, verb: alone } = KOREAN[verb];
   const on = verb === 'work' ? '(?:\\s+on)?' : '';
-  const what = `(?:\\s*:?\\s*${LINK}|\\s+(?:this|it|these)\\b)`;
-  const order = '\\s*(?:줘요?|주세요|주십시오|라)?';
+  const what = `(?:\\s*:?\\s*${LINK}|\\s+(?:this|it|these)\\b|\\s+${OBJECT})`;
+  const order =
+    '\\s*(?:줘요?|주세요|주십시오|라|(?:줄래요?|주실래요?|주시겠어요|(?:줄|주실)\\s*수\\s*있(?:어요?|나요|을까요?))\\s*\\??)?';
   return [
     `^(?:please\\s+)?${verb}${on}${what}(?![^.!\\n]*\\?)`,
     `^(?:please\\s+)?(?:can|could) you\\s+(?:please\\s+)?${verb}${on}${what}`,
@@ -160,12 +173,12 @@ export function classifyWorkflow(text: string): WorkflowType {
   // `z …` is the person's own controller, whatever it links.
   if (/^[$/]?z(?:\s|$)/i.test(body)) return 'default';
   if (asksForDeploy(text)) return 'deploy';
-  if (NAMED_SKILL_RE.test(body)) return 'default';
+  // What a quoted line orders was said to somebody else.
+  const own = body.replace(/^\s*>.*$/gm, '').trim();
+  if (NAMED_SKILL_RE.test(own)) return 'default';
 
   const links = extractSessionLinks(body);
   if (!links.issue && !links.pr && !JIRA_BOARD_RE.test(body)) return 'default';
-  // What a quoted line orders was said to somebody else.
-  const own = body.replace(/^\s*>.*$/gm, '').trim();
   const words = own.replace(/<?https?:\/\/[^\s>]+>?/g, LINK);
 
   if (links.issue?.provider === 'jira') {

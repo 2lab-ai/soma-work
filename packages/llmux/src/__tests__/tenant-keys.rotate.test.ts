@@ -356,8 +356,10 @@ describe('llmux tenant keys — `key rotate` and stale-key detection', () => {
   });
 
   it('reports `unknown` when it cannot tell (no stored key, listing error, network error)', async () => {
+    // Nothing stored: llmux is asked only whether an admin took their key away.
+    fetchMock.mockResolvedValueOnce(okResponse({ keys: [] }));
     await expect(checkTenantKey('U1')).resolves.toBe('unknown');
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(urlsOf()).toEqual([KEYS_URL]);
 
     await seedIssuedKey();
     fetchMock.mockResolvedValueOnce(okResponse({ error: 'forbidden' }, 403));
