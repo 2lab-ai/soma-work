@@ -21,7 +21,7 @@ export interface A2tConfig {
   backend?: string;
   /**
    * The model is loaded for the first request and unloaded after this long without one (ms); the next request loads it
-   * again. 0 keeps it loaded once used. Default: 300000 (5 minutes). Voice notes and dictation each count their own.
+   * again. 0 (or more than 24 days) keeps it loaded once used. Default: 300000 (5 minutes). Voice notes and dictation each count their own.
    */
   idleUnloadMs?: number;
   /** 받아쓰기 (live dictation, a second worker): enabled (default true) and its free-memory floor (default 4000 MB). */

@@ -21,6 +21,11 @@ class FakeProcess extends EventEmitter {
   stdin = new PassThrough();
   stdout = new PassThrough();
   alive = true;
+  pid = 1;
+  exitCode: number | null = null;
+  signalCode: string | null = null;
+  /** Killed, but still there until exit() is called: a process takes a moment to give its memory back. */
+  slowToDie = false;
   /** What was written to it, one message per line. */
   got: Message[] = [];
 
@@ -36,12 +41,15 @@ class FakeProcess extends EventEmitter {
   exit(code: number | null, signal: string | null = null): void {
     if (!this.alive) return;
     this.alive = false;
+    this.exitCode = code;
+    this.signalCode = signal;
     this.emit('exit', code, signal);
     // Like Node: 'close' comes after what was left in the pipes.
     this.stdout.end(() => setImmediate(() => this.emit('close', code, signal)));
   }
   kill(signal: string): boolean {
     if (!this.alive) return false;
+    if (this.slowToDie) return true;
     setImmediate(() => this.exit(null, signal));
     return true;
   }
@@ -257,7 +265,15 @@ describe('W3 — stopped when idle', () => {
     expect(p.alive).toBe(true);
   });
 
-  it('the default clock’s timers do not keep the host process alive, and a huge delay does not fire at once', async () => {
+  it('idleMs longer than a timer can run (24.8 days) keeps it running, instead of stopping it early', async () => {
+    const { clock, up } = setup({ idleMs: 40 * 24 * 3600 * 1000 });
+    const p = await up();
+    clock.advance(41 * 24 * 3600 * 1000);
+    await settle();
+    expect(p.alive).toBe(true);
+  });
+
+  it('the default clock’s timers do not keep the host process alive', async () => {
     const timers: NodeJS.Timeout[] = [];
     const real = globalThis.setTimeout;
     const spy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms?: number) => {
@@ -265,13 +281,11 @@ describe('W3 — stopped when idle', () => {
       timers.push(t);
       return t;
     }) as typeof setTimeout);
-    const { up, worker } = setup({ clock: undefined, idleMs: 40 * 24 * 3600 * 1000 });
-    const p = await up();
+    const { up, worker } = setup({ clock: undefined });
+    await up();
     spy.mockRestore();
     expect(timers.length).toBeGreaterThan(0);
     expect(timers.some((t) => t.hasRef())).toBe(false);
-    await new Promise((r) => real(r, 20));
-    expect(p.alive).toBe(true);
     worker.close();
   });
 });
@@ -415,14 +429,64 @@ describe('W5 — it dies, hangs or is closed', () => {
     expect(await second).toEqual({ ok: 2 });
   });
 
-  it('writing to a process that has just died does not throw into the host', async () => {
-    const { worker, up } = setup();
+  it('a request that cannot be written (EPIPE) fails at once, and the process is replaced', async () => {
+    const { worker, procs, up } = setup();
     const p = await up();
-    const failed = expect(worker.request({ n: 1 }, T)).rejects.toThrow('Worker exited');
+    const failed = expect(worker.request({ n: 1 }, T)).rejects.toThrow('write EPIPE');
+    // No exit and no time passing: a process may close its stdin and stay.
     p.stdin.destroy(new Error('write EPIPE'));
-    await settle();
-    p.exit(1);
     await failed;
+    await settle();
+    expect(p.alive).toBe(false);
+    const next = worker.request({ n: 2 }, T);
+    await settle();
+    procs[1].say({ type: 'ready' });
+    await settle();
+    procs[1].say({ ok: 2 });
+    expect(await next).toEqual({ ok: 2 });
+  });
+
+  it('the next process starts only after the last one is gone: its memory is needed', async () => {
+    const { worker, procs, clock, up } = setup();
+    const p = await up();
+    p.slowToDie = true;
+    clock.advance(IDLE_MS);
+    const answer = worker.request({ n: 1 }, T);
+    await settle();
+    expect(worker.status()).toEqual({ state: 'starting' });
+    expect(procs).toHaveLength(1);
+    p.exit(null, 'SIGKILL');
+    await settle();
+    expect(procs).toHaveLength(2);
+    procs[1].say({ type: 'ready' });
+    await settle();
+    procs[1].say({ ok: 1 });
+    expect(await answer).toEqual({ ok: 1 });
+  });
+
+  it('a last process that does not die: the start fails when its time is up; close() ends the wait', async () => {
+    const s = setup();
+    const p = await s.up();
+    p.slowToDie = true;
+    s.clock.advance(IDLE_MS);
+    const failed = expect(s.worker.start()).rejects.toThrow('Start timed out');
+    await settle();
+    s.clock.advance(START_MS);
+    await failed;
+    expect(s.procs).toHaveLength(1);
+
+    const c = setup();
+    const q = await c.up();
+    q.slowToDie = true;
+    c.clock.advance(IDLE_MS);
+    const closed = expect(c.worker.request({ n: 1 }, T)).rejects.toThrow('Worker is closed');
+    await settle();
+    c.worker.close();
+    await closed;
+    q.exit(null, 'SIGKILL');
+    await settle();
+    expect(c.procs).toHaveLength(1);
+    expect(c.clock.timers.size).toBe(0);
   });
 
   it('a request without an answer in time: the process is killed, so its late answer is never another’s', async () => {

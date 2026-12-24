@@ -40,7 +40,7 @@ export interface OnDemandWorkerOptions {
   spawnError?: (error: Error) => string;
   /** Longest wait for its "ready". */
   startTimeoutMs: number;
-  /** Stopped after this long without a request; 0 keeps it running. */
+  /** Stopped after this long without a request; 0, or longer than a timer can run (24.8 days), keeps it running. */
   idleMs: number;
   /** After a failed start, requests get its error for this long; the one after that tries again. */
   retryMs: number;
@@ -49,14 +49,14 @@ export interface OnDemandWorkerOptions {
   clock?: WorkerClock;
 }
 
-/** setTimeout's longest delay; it fires at once for anything longer. */
+/** setTimeout's longest delay. */
 const MAX_DELAY_MS = 2 ** 31 - 1;
 
 /** Its timers never keep the host process alive. */
 export const SYSTEM_CLOCK: WorkerClock = {
   now: () => Date.now(),
   after: (ms, fn) => {
-    const timer = setTimeout(fn, Math.min(ms, MAX_DELAY_MS));
+    const timer = setTimeout(fn, ms);
     timer.unref();
     return () => clearTimeout(timer);
   },
@@ -70,6 +70,8 @@ export class OnDemandWorker {
   private ready: WorkerMessage | null = null;
   private starting: Promise<void> | null = null;
   private failure: { error: string; retryAt: number } | null = null;
+  /** A process that was killed and is not gone yet. */
+  private leaving: ChildProcess | null = null;
   /** Whoever waits for the process's next line: its start, or the request it is working on. */
   private waiter: { resolve(message: WorkerMessage): void; reject(error: Error): void; cancel(): void } | null = null;
   /** Requests wait their turn. */
@@ -125,11 +127,10 @@ export class OnDemandWorker {
         cancelled();
         await this.start();
         cancelled();
-        const child = this.child;
-        if (!child) throw new Error('Worker is not running');
-        child.stdin?.write(`${JSON.stringify(message)}\n`);
+        if (!this.child) throw new Error('Worker is not running');
+        this.child.stdin?.write(`${JSON.stringify(message)}\n`);
         // One that never answers is killed: its next line could be this answer, taken for the next request's.
-        return this.nextLine(child, opts.timeoutMs, 'Request timed out');
+        return this.wait(opts.timeoutMs, 'Request timed out');
       })
       .finally(() => {
         this.open--;
@@ -147,84 +148,111 @@ export class OnDemandWorker {
   /** Stops it for good. Whoever still waits is told. */
   close(): void {
     this.closed = true;
-    if (this.child) this.drop(this.child, 'Worker is closed');
+    this.drop('Worker is closed');
   }
 
   private async launch(): Promise<void> {
-    const startedAt = this.clock.now();
     try {
+      if (this.leaving) await this.lastOneGone(this.leaving);
+      const startedAt = this.clock.now();
       const child = this.options.spawn();
       this.child = child;
-      child.on('error', (e) => this.drop(child, this.options.spawnError?.(e) ?? e.message));
-      // A write to a process that has just died: its exit tells the request.
-      child.stdin?.on('error', () => {});
-      if (child.stdout) createInterface({ input: child.stdout }).on('line', (line) => this.read(child, line));
+      // Whatever ends it counts only while it is the one in use.
+      const lost = (reason: string) => {
+        if (this.child === child) this.drop(reason);
+      };
+      child.on('error', (e) => lost(this.options.spawnError?.(e) ?? e.message));
+      // It does not take requests any more, whether or not it has exited.
+      child.stdin?.on('error', (e) => lost(`Worker takes no more requests (${e.message})`));
+      if (child.stdout) {
+        createInterface({ input: child.stdout }).on('line', (line) => {
+          if (this.child === child) this.read(line);
+        });
+      }
       const exited = (code: number | null, signal: string | null) =>
-        this.drop(child, `Worker exited (${signal ?? `code ${code}`})`);
+        lost(`Worker exited (${signal ?? `code ${code}`})`);
       // While it starts, why it cannot may still be in the pipe at its exit; 'close' comes after that line.
       child.on('exit', (code, signal) => {
         if (this.ready) exited(code, signal);
       });
       child.on('close', exited);
-      const first = await this.nextLine(child, this.options.startTimeoutMs, 'Start timed out');
+      const first = await this.wait(this.options.startTimeoutMs, 'Start timed out');
       if (first.type !== 'ready') throw new Error(`Unexpected first message: ${JSON.stringify(first)}`);
       this.ready = first;
       this.failure = null;
       this.options.log?.(`ready after ${this.clock.now() - startedAt} ms ${JSON.stringify(first)}`);
     } catch (e) {
       const { message } = e as Error;
-      if (this.child) this.drop(this.child, message);
+      this.drop(message);
       this.fail(message);
       throw e;
     }
   }
 
-  private nextLine(child: ChildProcess, timeoutMs: number, late: string): Promise<WorkerMessage> {
+  /** The next process needs the memory the last one holds until it is gone. */
+  private async lastOneGone(last: ChildProcess): Promise<void> {
+    const gone = this.wait(this.options.startTimeoutMs, 'Start timed out');
+    const { waiter } = this;
+    last.once('exit', () => {
+      if (this.waiter === waiter) this.settle({});
+    });
+    await gone;
+  }
+
+  /** Waits for settle(), or until drop() — which the time limit calls. */
+  private wait(timeoutMs: number, late: string): Promise<WorkerMessage> {
     return new Promise((resolve, reject) => {
-      this.waiter = { resolve, reject, cancel: this.clock.after(timeoutMs, () => this.drop(child, late)) };
+      this.waiter = { resolve, reject, cancel: this.clock.after(timeoutMs, () => this.drop(late)) };
     });
   }
 
-  private read(child: ChildProcess, line: string): void {
-    // Nobody asked, or it is from a process already given up on.
-    if (this.child !== child || !this.waiter) return;
+  private settle(answer: WorkerMessage | Error): void {
+    const { waiter } = this;
+    this.waiter = null;
+    waiter?.cancel();
+    if (answer instanceof Error) waiter?.reject(answer);
+    else waiter?.resolve(answer);
+  }
+
+  private read(line: string): void {
+    if (!this.waiter) return; // nobody asked
     let message: WorkerMessage | null = null;
     try {
       message = JSON.parse(line);
     } catch {
       /* below */
     }
-    // Out of step with its requests: not to be trusted with the next one.
     if (!message || typeof message !== 'object') {
-      this.drop(child, `Invalid worker response: ${line}`);
+      // Out of step with its requests: not to be trusted with the next one.
+      this.drop(`Invalid worker response: ${line}`);
       return;
     }
-    const { waiter } = this;
-    this.waiter = null;
-    waiter.cancel();
-    if (message.type === 'error') waiter.reject(new Error(String(message.error)));
-    else waiter.resolve(message);
+    this.settle(message.type === 'error' ? new Error(String(message.error)) : message);
   }
 
-  /** Lets the process go, for whatever reason: killed if it still runs; whoever waits for it gets the reason. */
-  private drop(child: ChildProcess, reason: string): void {
-    if (this.child !== child) return;
+  /** Lets the process go, for whatever reason: killed if it still runs; whoever waits for something gets the reason. */
+  private drop(reason: string): void {
+    const { child } = this;
     this.child = null;
     this.ready = null;
     this.cancelIdle();
-    child.kill('SIGKILL');
-    this.options.log?.(`stopped: ${reason}`);
-    const { waiter } = this;
-    this.waiter = null;
-    waiter?.cancel();
-    waiter?.reject(new Error(reason));
+    if (child) {
+      if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
+        this.leaving = child;
+        child.once('exit', () => {
+          this.leaving = null;
+        });
+        child.kill('SIGKILL');
+      }
+      this.options.log?.(`stopped: ${reason}`);
+    }
+    this.settle(new Error(reason));
   }
 
   private countIdle(): void {
     this.cancelIdle();
-    const { child } = this;
     const { idleMs } = this.options;
-    if (!child || !this.ready || this.open > 0 || !(idleMs > 0)) return;
-    this.cancelIdle = this.clock.after(idleMs, () => this.drop(child, `idle for ${Math.round(idleMs / 1000)} s`));
+    if (!this.ready || this.open > 0 || !(idleMs > 0 && idleMs <= MAX_DELAY_MS)) return;
+    this.cancelIdle = this.clock.after(idleMs, () => this.drop(`idle for ${Math.round(idleMs / 1000)} s`));
   }
 }
