@@ -597,9 +597,13 @@ function dicTestStop() {
 
 // The end may never come (Edge can go silent after a stop or an error; a server that never answers done): the test
 // lets go after a moment — longer for Whisper, whose last words may wait behind other dictations (the server) or on
-// a slow WebAssembly run (this browser).
+// a slow WebAssembly run (this browser). A server that is still loading its model is given that time once it is loaded.
 function dicTestSettle(t) {
-  setTimeout(function () { dicTestDone(t); }, t.srv ? DIC_SETTLE_WHISPER_MS : DIC_SETTLE_MS);
+  function settle() {
+    setTimeout(function () { dicTestDone(t); }, t.srv ? DIC_SETTLE_WHISPER_MS : DIC_SETTLE_MS);
+  }
+  if (t.srv && t.srv.whenLoaded) t.srv.whenLoaded(settle);
+  else settle();
 }
 
 function dicTestDone(t) {
