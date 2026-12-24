@@ -275,7 +275,7 @@ In short: every hour soma-work measures how fast each provider (Claude, Codex, �
 - **The forecast.** Usable-now remaining divided by the pace, plus every weekly reset or block lift planned before then (credited as the capacity view computes it, so the forecast errs early, not late). An already empty provider alerts without a pace.
 - **The alert.** One channel message with the conclusion and the mentions; in its thread the state, the numbers with a bar, what to do, one row per provider, the top 3 sessions with their dashboard links, and last the record (every account's change and the method). While the forecast stays under the threshold, each hourly check posts fresh numbers in the same thread without calling anyone again; when it clears, the thread says so.
 - **Settings › 토큰 알림 (admins).** The current state and an hourly bar per provider; the channel (default: the release-notes channel, `DEFAULT_UPDATE_CHANNEL`), whom to mention (`@name`, user ids, user-group ids, `@here`; default: every admin in `ADMIN_USERS`), the threshold (0.5–24 h, default 3) and an off switch. Changing them or **지금 확인** (check now) needs admin mode. The bot must be in the channel.
-- **Where it lives.** `src/token-burn/` (llmux mode only); state in `DATA_DIR/token-burn-state.json`, the setting in `DATA_DIR/token-alert-settings.json` (both atomic, `.bak`).
+- **Where it lives.** `src/token-burn/`; state in `DATA_DIR/token-burn-state.json`, the setting in `DATA_DIR/token-alert-settings.json` (both atomic, `.bak`).
 
 ### 🤖 Multi-Agent Architecture
 

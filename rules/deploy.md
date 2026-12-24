@@ -21,8 +21,7 @@ GITHUB_APP_ID=123456
 GITHUB_PRIVATE_KEY="-----BEGIN RSA..."
 GITHUB_INSTALLATION_ID=12345678
 GITHUB_TOKEN=ghp_...            # PAT 폴백
-CLAUDE_CODE_USE_BEDROCK=1
-CLAUDE_CODE_USE_VERTEX=1
+ANTHROPIC_BASE_URL=http://localhost:3456   # llmux (기본값). 모델 계정은 llmux에만 있다 — rules/auth.md
 DEBUG=true
 ```
 

@@ -1,5 +1,7 @@
 # CCT Refresh Error Surface
 
+> **Status (2026-12): archived.** The token slots, OAuth refresh and rotation described here were deleted: llmux owns the provider accounts (`rules/auth.md`).
+
 ## Problem
 
 The `/cct` card in Slack shows OAuth-attached slots as `:large_green_circle: Healthy` + "OAuth refreshes in Xh Ym" even when the most recent OAuth refresh attempt failed. In the reported screenshot 5 of 6 slots show the healthy/cooldown badge with the refresh hint, but only one slot (`dev1`) renders a usage panel — the rest are silently stuck. Operators have no signal that refresh is broken.

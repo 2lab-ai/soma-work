@@ -114,7 +114,8 @@ SLACK_APP_TOKEN=xapp-...
 BASE_DIRECTORY=/path/to/code/
 
 # Optional
-ANTHROPIC_API_KEY=...              # Only needed without Claude Code subscription
+ANTHROPIC_BASE_URL=http://localhost:3456  # llmux (this is the default). Every model call goes through it; log in to the providers there
+ANTHROPIC_API_KEY=...              # An llmux client key; not needed for an llmux on this machine
 GITHUB_APP_ID=123456
 GITHUB_PRIVATE_KEY="-----BEGIN RSA..."
 GITHUB_INSTALLATION_ID=12345678
@@ -122,8 +123,6 @@ GITHUB_TOKEN=ghp_...               # Fallback when GitHub App not configured
 SOMA_PR_WATCH=off                  # Stop watching session PRs after the turn (default on: merge/close reach the card and thread)
 SOMA_PR_WATCH_BOTS=coderabbitai[bot]  # Review bots whose PR reviews may wake the session (default none; members always can)
 SOMA_CRASH_AUTORESUME=1            # Resume cut sessions after an unclean exit across a host boot too (default off: after a host panic/power loss they wait for a person)
-CLAUDE_CODE_USE_BEDROCK=1          # Use AWS Bedrock
-CLAUDE_CODE_USE_VERTEX=1           # Use Google Vertex AI
 DEBUG=true
 SOMA_RELEASE_NOTES_CHANNELS=acme/app@deploy/dev2=C0123456789,*=session  # Where deploy release notes go
 SOMA_LINK_LEAK_REPORT_CHANNEL=C0123456789  # Daily task-card link leak report post (off when unset); `report leaks` works without it
@@ -176,20 +175,17 @@ This is equivalent to running `ENABLE_CLAUDEAI_MCP_SERVERS=false claude ...`
 as a shell prefix — the values are forwarded to every Claude Agent SDK
 `query()` call across the app. Internals: `setQueryEnvAdditional` in
 `src/auth/query-env-builder.ts` installs the map at boot; `buildQueryEnv`
-overlays it between the inherited `process.env` and the per-lease
-`CLAUDE_CODE_OAUTH_TOKEN` override.
+overlays it between the inherited `process.env` and the llmux address and key.
 
 **Value coercion.** `boolean` and finite `number` JSON values are
 `String()`-coerced before injection (env-var values must be strings). Empty
 string is allowed — it's the explicit "clear an inherited var" form.
 
 **Reserved keys (denylist).** The following are dropped on load with a
-warning. They are owned by the lease/auth path and operator overrides
-would either re-route auth, redirect credential storage, or widen the TLS
-trust surface:
+warning. They would take a call around llmux, redirect credential storage, or widen
+the TLS trust surface:
 
-- `CLAUDE_CODE_OAUTH_TOKEN` (lease token wins)
-- `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`
+- `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`
 - `CLAUDE_CONFIG_DIR`
 - `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`
 - `HTTP_PROXY`, `HTTPS_PROXY`, `NODE_EXTRA_CA_CERTS`

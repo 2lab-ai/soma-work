@@ -1,5 +1,7 @@
 # Trace — CCT Refresh Error Surface
 
+> **Status (2026-12): archived.** The token slots, OAuth refresh and rotation described here were deleted: llmux owns the provider accounts (`rules/auth.md`).
+
 ## Implementation Status
 
 | # | Scenario | Tier | Status |

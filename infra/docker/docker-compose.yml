@@ -13,12 +13,12 @@ services:
       - SLACK_BOT_TOKEN=${SLACK_BOT_TOKEN}
       - SLACK_APP_TOKEN=${SLACK_APP_TOKEN}
       - SLACK_SIGNING_SECRET=${SLACK_SIGNING_SECRET}
-      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+      # llmux on the host: https://github.com/2lab-ai/llmux
+      - ANTHROPIC_BASE_URL=${ANTHROPIC_BASE_URL:-http://host.docker.internal:3456}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - BASE_DIRECTORY=/usercontent
       - PORT=${PORT:-3000}
       - DEBUG=${DEBUG:-false}
-      - CLAUDE_CODE_USE_BEDROCK=${CLAUDE_CODE_USE_BEDROCK:-0}
-      - CLAUDE_CODE_USE_VERTEX=${CLAUDE_CODE_USE_VERTEX:-0}
       # GitHub App Configuration for MCP
       - GITHUB_APP_ID=${GITHUB_APP_ID}
       - GITHUB_PRIVATE_KEY=${GITHUB_PRIVATE_KEY}

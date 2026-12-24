@@ -1,5 +1,7 @@
 # CCT Slot Scheduling Strategy: Consume-Soonest-Expiring-First
 
+> **Status (2026-12): archived.** The token slots, OAuth refresh and rotation described here were deleted: llmux owns the provider accounts (`rules/auth.md`).
+
 > **DESIGN ONLY — NOT YET IMPLEMENTED.** This document reserves the
 > scheduling approach for future work. See the PR that introduced this
 > file (#668 follow-up) for the UI-level budget visualization (the

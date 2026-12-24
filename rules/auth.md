@@ -1,35 +1,31 @@
-# 인증 규칙 — 단일 경로 원칙
+# 인증 규칙 — 모든 모델 호출은 llmux로
 
-## 절대 규칙
+프로바이더 계정(Claude · Codex · Grok …)은 [llmux](https://github.com/2lab-ai/llmux)가 갖는다. 봇은 llmux 주소와
+llmux 클라이언트 키만 안다. **봇은 프로바이더 자격증명을 갖지 않는다** — OAuth 토큰, 프로바이더 API 키, 토큰 갱신·교대,
+다른 백엔드(Bedrock · Vertex) 선택, llmux가 안 될 때의 우회 경로를 만들지 마라.
 
-**모든 Claude API 호출은 Agent SDK (`@anthropic-ai/claude-agent-sdk`) 의 `query()` 함수만 사용한다.**
+## 호출하는 법
 
-- `@anthropic-ai/sdk` (Anthropic SDK 직접 호출) 금지
-- `ANTHROPIC_API_KEY` 기반 인증 코드 신규 생성 금지
-- `new Anthropic(...)` 클라이언트 생성 금지
-
-## 인증 흐름
+모든 호출은 Agent SDK(`@anthropic-ai/claude-agent-sdk`)의 `query()`를 지난다. `@anthropic-ai/sdk`로 직접 부르거나
+`new Anthropic(...)`을 만들지 않는다.
 
 ```
-OAuth (CLAUDE_CODE_OAUTH_TOKEN)
-  └─> credentials-manager.ts (검증/복구)
-       └─> @anthropic-ai/claude-agent-sdk query() (유일한 호출 경로)
+assertLlmuxAnswers()                     llmux가 안 떠 있으면 LlmuxUnavailableError (주소와 할 일이 든 한 문장)
+  └─> userTenantKey(userId)              그 사람의 llmux 키 {secret, baseUrl} — 없으면 공유 키
+       └─> buildQueryEnv({ llmuxTenant }) CLI의 env 전체. 다른 프로바이더 자격증명은 지운다
+            └─> query({ prompt, options: { env } })
 ```
 
-## 적용 범위
+- **새 one-shot**(제목 · 요약 · 판정): 위 순서 그대로, 호출은 `runOneShotText`로. 본보기 = `src/conversation/title-generator.ts`.
+- **키는 부른 사람 것**: 사람을 위해 하는 호출은 그 사람 키로 간다. `{secret, baseUrl}`은 한 쌍이다 — 섞지 않는다.
+- **실패**: `LlmuxUnavailableError`는 다시 시도하지 않고 그 문장을 그대로 보인다. llmux가 답한 거절(계정 풀 대기,
+  사용량 한도, 키 오류)은 `stream-executor`와 `claude-handler`가 이미 다룬다.
 
-| 용도 | 방식 | 비고 |
-|------|------|------|
-| 메인 대화 (streamQuery) | Agent SDK `query()` | claude-handler.ts |
-| 디스패치 분류 | Agent SDK `query()` | claude-handler.ts `dispatchOneShot` |
-| 요약 (summarizer) | Agent SDK `query()` | conversation/summarizer.ts |
-| 제목 생성 (title-generator) | Agent SDK `query()` | conversation/title-generator.ts |
+## 어디에 있나
 
-## 새 기능 추가 시
-
-LLM 호출이 필요하면:
-1. `ensureValidCredentials()` 로 자격증명 검증
-2. `query({ prompt, options })` 로 호출
-3. `Options.maxTurns = 1`, `tools = []` 로 one-shot 구성
-
-**절대로 별도의 Anthropic SDK 클라이언트를 만들지 마라.**
+| 것 | 곳 |
+|---|---|
+| 주소·키 설정(`data/auth-runtime.json`, 기본값 `ANTHROPIC_BASE_URL` · `ANTHROPIC_API_KEY`) | `src/auth/auth-runtime.ts` — 어드민이 `auth` 카드에서 바꾼다 |
+| 관리 API · 사람별 키 · 플랜 티어 | `src/auth/llmux-*.ts` |
+| CLI env | `src/auth/query-env-builder.ts` |
+| 기동 때 llmux 일 | `src/llmux-boot.ts` — llmux가 안 떠 있어도 봇은 뜬다 |

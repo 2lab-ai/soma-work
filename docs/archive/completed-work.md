@@ -104,7 +104,7 @@ or the document is still an authoritative current reference.
 
 | Work | Status | Evidence |
 |------|--------|----------|
-| AuthKey v2 / CCT token rotation | Authoritative current trace | [cct-token-rotation/trace-v2.md](../current/plans/cct-token-rotation/trace-v2.md), [spec.md](../current/plans/cct-token-rotation/spec.md) |
+| AuthKey v2 / CCT token rotation | Deleted 2026-12 (llmux owns the accounts) | [cct-token-rotation/trace-v2.md](./plans/cct-token-rotation/trace-v2.md), [spec.md](./plans/cct-token-rotation/spec.md) |
 
 ## Partial Completion Evidence
 

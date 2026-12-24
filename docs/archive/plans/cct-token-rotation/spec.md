@@ -1,5 +1,7 @@
 # CCT Token Rotation Spec — AuthKey v2
 
+> **Status (2026-12): archived.** The token slots, OAuth refresh and rotation described here were deleted: llmux owns the provider accounts (`rules/auth.md`).
+
 > Updated: 2026-04-19 — AuthKey v2 foundation (#575 PR-A). Supersedes the
 > 2026-04-18 Wave 5 spec, which described the v1 `TokenSlot` union. The
 > v1 spec is retained as `trace.md` (with a DEPRECATED banner) for

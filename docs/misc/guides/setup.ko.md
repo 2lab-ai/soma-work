@@ -112,7 +112,8 @@ SLACK_APP_TOKEN=xapp-...
 BASE_DIRECTORY=/path/to/code/
 
 # 선택
-ANTHROPIC_API_KEY=...              # Claude Code 구독 없을 때만 필요
+ANTHROPIC_BASE_URL=http://localhost:3456  # llmux (이 값이 기본). 모든 모델 호출이 지나간다 — 계정 로그인은 llmux에서
+ANTHROPIC_API_KEY=...              # llmux 클라이언트 키. 같은 컴퓨터의 llmux에는 필요 없음
 GITHUB_APP_ID=123456
 GITHUB_PRIVATE_KEY="-----BEGIN RSA..."
 GITHUB_INSTALLATION_ID=12345678
@@ -120,8 +121,6 @@ GITHUB_TOKEN=ghp_...               # GitHub App 미설정 시 폴백
 SOMA_PR_WATCH=off                  # 턴이 끝난 뒤 세션 PR 감시 끄기 (기본 켜짐: 머지·닫힘이 카드와 스레드에 반영)
 SOMA_PR_WATCH_BOTS=coderabbitai[bot]  # PR 리뷰로 세션을 깨워도 되는 리뷰 봇 (기본 없음; 레포 멤버는 항상 됨)
 SOMA_CRASH_AUTORESUME=1            # 호스트 재부팅을 낀 비정상 종료 뒤에도 끊긴 세션 자동 재개 (기본 꺼짐: 호스트 패닉·전원 차단 뒤에는 사람을 기다림)
-CLAUDE_CODE_USE_BEDROCK=1          # AWS Bedrock 사용
-CLAUDE_CODE_USE_VERTEX=1           # Google Vertex AI 사용
 DEBUG=true
 ```
 

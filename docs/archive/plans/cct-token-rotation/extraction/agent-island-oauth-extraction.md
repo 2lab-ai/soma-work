@@ -1,5 +1,7 @@
 # OAuth HTTP Contract — agent-island extraction
 
+> **Status (2026-12): archived.** The token slots, OAuth refresh and rotation described here were deleted: llmux owns the provider accounts (`rules/auth.md`).
+
 > This file documents the OAuth HTTP contract used by soma-work's CCT
 > subsystem, extracted from the `agent-island` reference implementation.
 > It is a reference for reviewers working on CCT token rotation and for

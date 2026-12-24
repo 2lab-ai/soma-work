@@ -80,7 +80,7 @@
 내 컴퓨터에서 직접 띄웁니다. 지금은 소스에서 실행합니다(Node.js 20 이상).
 
 1. [`infra/slack/slack-app-manifest.json`](infra/slack/slack-app-manifest.json)으로 슬랙 앱을 만들고 설치합니다. 봇 토큰(`xoxb-`)과 `connections:write` 권한의 앱 토큰(`xapp-`)을 복사합니다.
-2. Claude를 연결합니다. 같은 컴퓨터에 [llmux](https://github.com/2lab-ai/llmux)가 떠 있으면 시작할 때 알아서 찾고(▶ [llmux 소개 영상, 48초](https://github.com/2lab-ai/llmux/releases/download/v0.2.26/llmux-intro-ko.mp4)), 아니면 `.env`에 `CLAUDE_CODE_OAUTH_TOKEN`(`claude setup-token`으로 발급)을 넣습니다.
+2. 모델을 연결합니다. 같은 컴퓨터에 [llmux](https://github.com/2lab-ai/llmux)를 띄우고 거기서 계정에 로그인합니다(▶ [llmux 소개 영상, 48초](https://github.com/2lab-ai/llmux/releases/download/v0.2.26/llmux-intro-ko.mp4)). soma-work는 `http://localhost:3456`의 llmux를 씁니다. 주소가 다르면 `.env`의 `ANTHROPIC_BASE_URL`에 적습니다.
 3. 빌드하고 띄웁니다.
 
 ```bash

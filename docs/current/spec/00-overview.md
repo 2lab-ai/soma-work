@@ -83,11 +83,9 @@ Claude Code Slack Bot은 Slack 워크스페이스 내에서 Claude Code SDK를 �
 | User Settings Store | `user-settings-store.ts` | 사용자 설정 영속화 |
 | Todo Manager | `todo-manager.ts` | 태스크 목록 관리 |
 | GitHub Auth | `github-auth.ts` | GitHub App 인증 (facade) |
-| Credentials Manager | `credentials-manager.ts` | Claude 인증 관리 |
+| llmux 연결 | `auth/` | 모델 호출의 주소·키 (`rules/auth.md`) |
 | MCP Call Tracker | `mcp-call-tracker.ts` | MCP 호출 추적 및 예측 |
 | Channel Registry | `channel-registry.ts` | 채널 관리 및 라우팅 |
-| Claude Usage | `claude-usage.ts` | 토큰 사용량 추적 |
-| Credential Alert | `credential-alert.ts` | 자격증명 경고 |
 | Link Metadata Fetcher | `link-metadata-fetcher.ts` | 링크 프리뷰 메타데이터 |
 | Model Command MCP Server | `model-command-mcp-server.ts` | 모델 전환 MCP |
 | Release Notifier | `release-notifier.ts` | 릴리스 알림 |

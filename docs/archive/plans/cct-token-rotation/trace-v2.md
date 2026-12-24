@@ -1,5 +1,7 @@
 # CCT Token Rotation — Trace v2 (AuthKey + schema v2)
 
+> **Status (2026-12): archived.** The token slots, OAuth refresh and rotation described here were deleted: llmux owns the provider accounts (`rules/auth.md`).
+
 > Status: **authoritative** for the AuthKey refactor (#575). Supersedes
 > `trace.md`, which is retained for history as a snapshot of the
 > pre-v2 store shape.

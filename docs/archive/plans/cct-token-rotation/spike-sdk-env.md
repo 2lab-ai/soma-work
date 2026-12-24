@@ -1,5 +1,7 @@
 # Spike: per-query `env` propagation through `@anthropic-ai/claude-agent-sdk`
 
+> **Status (2026-12): archived.** The token slots, OAuth refresh and rotation described here were deleted: llmux owns the provider accounts (`rules/auth.md`).
+
 > Status: **spike write-up** — capturing the concrete code paths inside
 > the SDK that PR-B relies on to inject a per-lease `CLAUDE_CODE_OAUTH_TOKEN`
 > *without* mutating `process.env`. Written during PR-A so PR-B's design

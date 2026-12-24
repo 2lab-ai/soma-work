@@ -1,5 +1,7 @@
 # CCT 카드 / Add·Attach / 구독 OAuth 사용량 UI 재설계
 
+> **Status (2026-12): archived.** The token slots, OAuth refresh and rotation described here were deleted: llmux owns the provider accounts (`rules/auth.md`).
+
 > Issue: https://github.com/2lab-ai/soma-work/issues/641
 > Scope of this commit: **PR#1 = M1-S1 ~ M1-S4** (P0 긴급)
 > Full roadmap (M1~M3, 15 scenarios, 5 PRs) captured in trace.md for future work.

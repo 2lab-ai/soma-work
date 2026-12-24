@@ -1,5 +1,7 @@
 # CCT Redesign — Vertical Trace
 
+> **Status (2026-12): archived.** The token slots, OAuth refresh and rotation described here were deleted: llmux owns the provider accounts (`rules/auth.md`).
+
 > Source: https://github.com/2lab-ai/soma-work/issues/641
 > This commit's PR scope: **M1-S1 ~ M1-S4** (marked Ready).
 > M1-S5, M2, M3 scenarios are captured here for future PRs (marked Backlog).

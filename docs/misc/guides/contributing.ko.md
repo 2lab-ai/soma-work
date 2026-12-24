@@ -24,7 +24,7 @@ src/                                # TypeScript 소스
 │   ├── directives/                 # 채널/세션 링크 디렉티브
 │   ├── formatters/                 # 출력 포맷터
 │   └── z/                          # /z 명령어 surface + 비-admin DM 입력 게이트
-├── auth/                           # CCT lease + query env 주입
+├── auth/                           # llmux 연결 (주소·키, query env)
 ├── conversation/                   # 대화 기록 & 리플레이
 ├── model-commands/                 # 모델 커맨드 카탈로그 & 검증
 ├── mcp/                            # MCP 서버 관리

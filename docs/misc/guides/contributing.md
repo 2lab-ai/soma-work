@@ -24,7 +24,7 @@ src/                                # TypeScript source
 │   ├── directives/                 # Channel/session link directives
 │   ├── formatters/                 # Output formatters
 │   └── z/                          # /z command surface + non-admin DM input gate
-├── auth/                           # CCT lease + query env injection
+├── auth/                           # the llmux connection (address, keys, query env)
 ├── conversation/                   # Conversation recording & replay
 ├── model-commands/                 # Model command catalog & validation
 ├── mcp/                            # MCP server management

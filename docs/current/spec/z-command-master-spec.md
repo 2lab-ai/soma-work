@@ -118,7 +118,7 @@ Slack slash command는 thread 실행 불가. 다음 topic×verb는 slash에서�
 
 ```ts
 const SLASH_FORBIDDEN = new Set<string>([
-  'new', 'close', 'renew', 'context', 'restore', 'link', 'compact',
+  'new', 'close', 'renew', 'context', 'link', 'compact',
   'session:set:model',
   'session:set:verbosity',
   'session:set:effort',
@@ -181,7 +181,7 @@ if (isDm && !isCleanup) {
 | `marketplace add/remove` | `/z marketplace` / `/z marketplace add <x>` | ❌ 절단 |
 | `skills list/download` | `/z skill` / `/z skill list` / `/z skill download` | ❌ 절단 |
 | `cwd` / `set directory <p>` | `/z cwd` / `/z cwd set <p>` | ❌ 절단 |
-| `cct` / `set_cct <n>` / `nextcct` | `/z cct` / `/z cct set <n>` / `/z cct next` | ❌ 절단 |
+| `cct` / `restore` / `auth cct\|llmux` | **제거** — 계정은 llmux가 관리한다는 한 줄로 답함 | ❌ |
 | `accept @U` / `deny @U` / `users` | `/z admin accept <@U>` / `/z admin deny <@U>` / `/z admin users` | ❌ 절단 |
 | `config show` / `config KEY=VAL` | `/z admin config` / `/z admin config set <KEY> <VAL>` | ❌ 절단 |
 | `onboarding [prompt]` | `/z onboarding [prompt]` | ❌ 절단 |
@@ -191,7 +191,6 @@ if (isDm && !isCleanup) {
 | `close` | `/z close` | ❌ 절단 |
 | `report [today\|daily\|weekly]` | `/z report` / `/z report today\|daily\|weekly` | ❌ 절단 |
 | `report help` | **제거** | ❌ |
-| `restore` / `credentials` | `/z restore` (credentials 제거) | ❌ 절단 |
 | `all_sessions` | `/z admin session list` | ❌ 절단 |
 | **`new [prompt]`** | `/z new [prompt]` | ✅ **유지** |
 | **`renew [prompt]`** | `/z renew [prompt]` | ✅ **유지** |
@@ -267,7 +266,7 @@ Action ID: `z_setting_<topic>_set_<value>`, `z_setting_<topic>_cancel`, `z_help_
 | 12 | session-dependent slash 차단 | SLASH_FORBIDDEN 테이블로 일관 처리 |
 | 13 | 피드백 방식 혼재 | ZRespond 인터페이스 일원화 |
 | 14 | model alias 모호 | `/z model set <n>`만 |
-| 15 | `new`/`restore` 인자 | 각자 문법 명시 |
+| 15 | `new` 인자 | 문법 명시 |
 | 16 | COMMAND_KEYWORDS 오염 | 재작성 (실제 핸들러만 등록) |
 | 17 | 파일 prefix 스타일 | 공백만 |
 | 18 | `$` vs non-`$` | **병행** (유저 수정) |
@@ -319,7 +318,7 @@ throw err;
 - `isDmAllowedForNonAdmin`: 안전한 `/z` topic, `help`/`sessions`/`theme`/`key`/`key rotate`, `%…`/`$…` 허용; prose와 `new`/`renew` 거부
 
 ### 11-4. slash forbidden capability
-- slash × (new, close, renew, context, restore, link, compact, session set model, session set verbosity, session set effort, session set thinking, session set thinking_summary) → denied
+- slash × (new, close, renew, context, link, compact, session set model, session set verbosity, session set effort, session set thinking, session set thinking_summary) → denied
 
 ### 11-5. 각 topic handler
 - 33개 topic × (default=show, list, set, invalid) × (slash/channel/dm) → 상태 변화 + block 구조

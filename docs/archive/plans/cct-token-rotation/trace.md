@@ -1,5 +1,7 @@
 # CCT Token Rotation — Vertical Traces
 
+> **Status (2026-12): archived.** The token slots, OAuth refresh and rotation described here were deleted: llmux owns the provider accounts (`rules/auth.md`).
+
 > **DEPRECATED (2026-04-19, PR-A #575).** This document describes the v1
 > `TokenSlot` union (`setup_token | oauth_credentials` with a flat
 > `slotId` / `activeSlotId`) which no longer exists in `src/`. It is
