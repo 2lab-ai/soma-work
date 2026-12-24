@@ -26,7 +26,10 @@ export interface LaneSchedulerOptions {
   maxQueueSize: number;
   /** Calls that may run at once. */
   maxInFlight: number;
-  /** How long the service asks to wait, in ms, when `error` is its "too many calls"; undefined for any other error. */
+  /**
+   * Whether a failed call is tried again, in its own place: how long the service asks its group to wait, in ms, when
+   * `error` is its "too many calls"; 0 to try again at once; undefined when the call failed.
+   */
   retryAfterMs?: (error: unknown) => number | undefined;
   /** What a dropped call is rejected with. */
   overflowError?: () => Error;
@@ -233,7 +236,7 @@ export class LaneScheduler {
     const newer = this.waitingFor(waiting.latest);
     if (newer) newer.settle.unshift(...waiting.settle);
     else this.insertAgain(waiting);
-    this.pause(waiting.group, waitMs);
+    if (waitMs > 0) this.pause(waiting.group, waitMs);
   }
 
   /** A call without a group pauses the calls without one. */

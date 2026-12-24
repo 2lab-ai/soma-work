@@ -95,10 +95,10 @@ describe('LaneScheduler', () => {
     const startedAt: number[] = [];
     const t0 = Date.now();
     await Promise.all([0, 1, 2, 3].map(() => scheduler.run(async () => startedAt.push(Date.now() - t0))));
-    expect(startedAt[1]).toBeLessThan(40);
-    // 20 per second: the third has to wait for a token (50 ms), the fourth for another.
-    expect(startedAt[2]).toBeGreaterThanOrEqual(40);
-    expect(startedAt[3]! - startedAt[2]!).toBeGreaterThanOrEqual(40);
+    // 20 per second: the third call has to wait for a token (50 ms), the fourth for another. A late timer only adds.
+    expect(startedAt[1]).toBeLessThan(startedAt[2]!);
+    expect(startedAt[2]).toBeGreaterThanOrEqual(48);
+    expect(startedAt[3]).toBeGreaterThanOrEqual(98);
   });
 
   it('a rate-limited call waits and is tried again; other groups and lanes go on, its own lane keeps its order', async () => {
@@ -270,6 +270,22 @@ describe('LaneScheduler', () => {
     };
     await Promise.all([refusedFor(80), refusedFor(10)]);
     expect(Math.min(...again)).toBeGreaterThanOrEqual(75);
+  });
+
+  it('a call to be tried again at once keeps its place and does not pause its group', async () => {
+    const order: string[] = [];
+    const scheduler = new LaneScheduler({ ...FREE, retryAfterMs: () => 0 });
+    let attempts = 0;
+    const first = scheduler.run(
+      async () => {
+        order.push(`first#${++attempts}`);
+        if (attempts === 1) throw new Error('again');
+      },
+      { lane: 'a', group: 'post' },
+    );
+    const second = scheduler.run(async () => void order.push('second'), { lane: 'a', group: 'post' });
+    await Promise.all([first, second]);
+    expect(order).toEqual(['first#1', 'first#2', 'second']);
   });
 
   it('a retryAfterMs that throws rejects the call and leaves the lane free', async () => {

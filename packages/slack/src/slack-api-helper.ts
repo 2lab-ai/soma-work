@@ -55,6 +55,8 @@ const LOOKUP_LIMIT = 1000;
 /** Messages whose thread is remembered. */
 const KNOWN_THREADS_LIMIT = 5000;
 
+class TryAgainWithoutBlocks extends Error {}
+
 function setBounded<V>(map: Map<string, V>, key: string, value: V, limit: number): void {
   map.set(key, value);
   if (map.size <= limit) return;
@@ -321,9 +323,10 @@ export class SlackApiHelper {
       ...rateLimit,
       retryAfterMs: (error) => {
         const data = (error as { data?: { error?: string; headers?: Record<string, string> } } | undefined)?.data;
+        if (error instanceof TryAgainWithoutBlocks) return 0;
         if (data?.error !== 'ratelimited') return undefined;
         const seconds = Number.parseInt(data.headers?.['retry-after'] ?? '', 10);
-        return (seconds >= 0 ? seconds : 5) * 1000;
+        return Math.max(1, (seconds >= 0 ? seconds : 5) * 1000);
       },
       // `data.error` is the evidence shape every caller already reads for "nothing was created" (see
       // `DEFINITIVE_POST_REJECTIONS` in thread-surface.ts): a dropped call provably never ran.
@@ -690,15 +693,16 @@ export class SlackApiHelper {
     // the command handler, and the raw command text got hijacked by
     // autogoal. Every caller supplies `text` as the notification fallback
     // for exactly this kind of degradation — so when the BLOCKS are the
-    // problem, strip them and deliver the text instead of throwing. In the
-    // same call of the lane: the thread's next post must not go out first.
+    // problem, strip them and deliver the text instead of throwing. Tried
+    // again in its own place: the thread's next post must not go out first.
     const post = async () => {
       try {
         return await this.app.client.chat.postMessage(payload);
       } catch (error) {
         if ((error as any)?.data?.error !== 'invalid_blocks' || !payload.blocks) throw error;
         this.logger.warn('invalid_blocks — retrying with text-only fallback', { channel, error });
-        return await this.app.client.chat.postMessage({ ...payload, blocks: undefined });
+        payload.blocks = undefined;
+        throw new TryAgainWithoutBlocks();
       }
     };
     try {

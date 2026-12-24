@@ -110,8 +110,8 @@ describe('SlackApiHelper — one lane per thread', () => {
     expect(order).toEqual(['post first', 'post second', 'update v2']);
   });
 
-  it('a post whose blocks Slack refuses goes out as text before the next post of its thread', async () => {
-    const { helper, client, order } = harness();
+  it('a post whose blocks Slack refuses goes out as text, as a call of its own, before the next post of its thread', async () => {
+    const { helper, client, order } = harness({ bucketSize: 3, refillRate: 0.001 });
     client.chat.postMessage.mockImplementationOnce(() => {
       order.push('post refused');
       return Promise.reject(Object.assign(new Error('invalid_blocks'), { data: { error: 'invalid_blocks' } }));
@@ -122,6 +122,11 @@ describe('SlackApiHelper — one lane per thread', () => {
       helper.postMessage('C1', 'two', { threadTs: '1.0' }),
     ]);
     expect(order).toEqual(['post refused', 'post one', 'post two']);
+    expect(client.chat.postMessage.mock.calls[1]![0]).toMatchObject({ text: 'one', blocks: undefined });
+    // Three calls went out and three tokens are gone: a fourth has to wait.
+    void helper.addReaction('C1', '1.0', 'eyes');
+    await tick();
+    expect(order).toHaveLength(3);
   });
 
   it('a refused method waits by itself: other methods go on', async () => {
