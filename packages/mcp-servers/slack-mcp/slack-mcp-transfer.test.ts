@@ -6,6 +6,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { connectInProcess } from '../__fixtures__/in-process-client.js';
+import { uploadFile } from './helpers/transfer.js';
 import { SlackMcpServer } from './slack-mcp-server.js';
 
 const ROOT = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'slack-mcp-transfer-')));
@@ -26,6 +27,7 @@ const until = async (probe: () => boolean, what: string) => {
 /** Where files are sent to and come from; `/api/…` is Slack's API and does not answer. */
 let base: string;
 let received = Buffer.alloc(0);
+let counted = 0;
 let waiting = 0;
 let gone = 0;
 const server = http.createServer((req, res) => {
@@ -35,6 +37,18 @@ const server = http.createServer((req, res) => {
     res.on('close', () => {
       gone += 1;
     });
+    return;
+  }
+  if (req.url === '/count') {
+    counted = 0;
+    req.on('data', (part) => {
+      counted += part.length;
+    });
+    req.on('end', () => res.end('OK'));
+    return;
+  }
+  if (req.url === '/refuses') {
+    res.writeHead(500).end();
     return;
   }
   if (req.method === 'POST') {
@@ -92,6 +106,35 @@ describe('slack-mcp files', () => {
     ]);
     await client.close();
   });
+
+  it('a large file is never in memory whole, whether it arrives or is refused', async () => {
+    const size = 256 * 1024 * 1024;
+    const file = path.join(ROOT, 'large.bin');
+    fs.closeSync(fs.openSync(file, 'w'));
+    fs.truncateSync(file, size);
+    const to = (route: string) => ({
+      files: {
+        getUploadURLExternal: async () => ({ ok: true, upload_url: `${base}${route}`, file_id: 'F1' }),
+        completeUploadExternal: async () => ({ ok: true, files: [{ id: 'F1' }] }),
+      },
+    });
+    const where = { filename: 'large.bin', channel_id: 'C1', thread_ts: '1.1' };
+    const held = () => process.memoryUsage().arrayBuffers;
+    const before = held();
+    let peak = 0;
+    const watch = setInterval(() => {
+      peak = Math.max(peak, held() - before);
+    }, 5);
+    try {
+      await expect(uploadFile(to('/count'), file, where)).resolves.toEqual({ id: 'F1' });
+      expect(counted).toBe(size);
+      await expect(uploadFile(to('/refuses'), file, where)).rejects.toThrow(/File upload failed|fetch failed/);
+    } finally {
+      clearInterval(watch);
+    }
+    expect(peak).toBeGreaterThan(0);
+    expect(peak).toBeLessThan(size / 2);
+  }, 60_000);
 
   it('saves a download as it comes, and leaves nothing of one that broke off', async () => {
     const client = await connectInProcess(new SlackMcpServer(ENV));
