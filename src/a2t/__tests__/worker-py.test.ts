@@ -241,7 +241,7 @@ describe('H1 — A2tService runs it', () => {
           .find((n) => n.startsWith('pid '))
           ?.split(' ')[1],
       );
-      expect(notes().at(-2)).toMatch(/^transcribe .*cached$/);
+      expect(notes().slice(-2)[0]).toMatch(/^transcribe .*cached$/);
       expect(isRunning(pid)).toBe(true);
       service.shutdown();
       await vi.waitFor(() => expect(isRunning(pid)).toBe(false), 20_000);
