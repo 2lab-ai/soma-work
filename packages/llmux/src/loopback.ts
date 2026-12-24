@@ -24,8 +24,10 @@ export function isLoopbackHost(hostname: string): boolean {
 export function plainAddress(address: string): string {
   let plain = address;
   try {
-    const url = new URL(address);
-    plain = url.origin + url.pathname;
+    // `llmux-box:3456` is an address without a scheme; `URL` alone would take `llmux-box:` for one.
+    const scheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(address);
+    const url = new URL(scheme ? address : `http://${address}`);
+    plain = `${scheme ? `${url.protocol}//` : ''}${url.host}${url.pathname}`;
   } catch {
     // Shown as the operator wrote it: that is how they see what is wrong.
   }

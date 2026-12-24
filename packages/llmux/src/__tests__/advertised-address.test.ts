@@ -142,6 +142,12 @@ describe('advertisedLlmuxBaseUrl', () => {
   it('never hands out a login that stands in the address', async () => {
     const env = { LLMUX_ADVERTISED_BASE_URL: 'https://bot:pass@llmux.example.com/base/?token=t#x' };
     expect(await advertisedLlmuxBaseUrl('http://localhost:3456', env)).toBe('https://llmux.example.com/base');
+    // Without a scheme too, which `URL` reads as one: `llmux-box:3456`.
+    for (const written of ['llmux-box:3456/', 'bot:pass@llmux-box:3456']) {
+      expect(await advertisedLlmuxBaseUrl('http://localhost:3456', { LLMUX_ADVERTISED_BASE_URL: written })).toBe(
+        'llmux-box:3456',
+      );
+    }
     expect(await advertisedLlmuxBaseUrl('https://bot:pass@llmux.example.com:8443/', {})).toBe(
       'https://llmux.example.com:8443',
     );
