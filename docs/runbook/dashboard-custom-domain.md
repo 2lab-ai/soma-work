@@ -75,16 +75,16 @@ security control — the instance id on `/health` is readable by anyone who can 
 
 ## Before you expose it: authentication
 
-A domain makes the dashboard reachable from the whole network. Check that the instance has
-dashboard authentication before you add the proxy. At least one of these must be set:
+A domain makes the dashboard reachable from the whole network. The dashboard always asks for a
+sign-in, on an instance with none of the settings below too: `dashboard` typed to the bot in Slack
+answers with a sign-in link, and the `ADMIN_USERS` are its admins. What you may set:
 
-- `DASHBOARD_JWT_SECRET` (Slack `dashboard` sign-in links)
-- `CONVERSATION_VIEWER_TOKEN` (admin bearer token)
-- `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` or the Microsoft pair (OAuth)
-
-With none of them set the server runs without authentication (`Authentication disabled` in the
-startup log), and anyone who can reach the domain can read and act on every session. Generate a
-secret with `openssl rand -hex 32`.
+- `DASHBOARD_JWT_SECRET` signs the sign-ins. Unset, `CONVERSATION_VIEWER_TOKEN` signs them, and
+  without that a key the instance makes once and keeps in its secret store
+  (`secrets/.dashboard-session-key`; delete the file and restart to sign everyone out). Generate a
+  secret with `openssl rand -hex 32`.
+- `CONVERSATION_VIEWER_TOKEN` is an admin bearer token: whoever has it is an admin.
+- `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` or the Microsoft pair add an OAuth sign-in.
 
 ## DNS
 

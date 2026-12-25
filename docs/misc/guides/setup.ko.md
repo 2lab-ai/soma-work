@@ -112,6 +112,7 @@ SLACK_APP_TOKEN=xapp-...
 BASE_DIRECTORY=/path/to/code/
 
 # 선택
+ADMIN_USERS=U0123456789            # 어드민의 Slack 유저 ID (쉼표로 구분). 비워 두면 대시보드에서도 아무도 어드민이 아니다
 ANTHROPIC_BASE_URL=http://localhost:3456  # llmux (이 값이 기본). 모든 모델 호출이 지나간다 — 계정 로그인은 llmux에서
 ANTHROPIC_API_KEY=...              # llmux 클라이언트 키. 같은 컴퓨터의 llmux에는 필요 없음
 GITHUB_APP_ID=123456

@@ -79,17 +79,11 @@ const logger = new Logger('ConversationWebServer');
 
 /**
  * Build AuthContext from request credentials.
- * Returns null if authentication fails entirely.
- * Auth precedence: bearer_header > oauth_jwt > bearer_cookie > none
+ * Returns null if authentication fails: with no login configured too, a visitor is nobody until they sign in.
+ * Auth precedence: bearer_header > oauth_jwt > bearer_cookie
  */
 function buildAuthContext(request: FastifyRequest): AuthContext | null {
   const viewerToken = config.conversation.viewerToken;
-  const hasOAuth = !!(config.oauth.google.clientId || config.oauth.microsoft.clientId || config.oauth.jwtSecret);
-
-  // If no auth is configured at all, allow everyone
-  if (!viewerToken && !hasOAuth) {
-    return { mode: 'none', isAdmin: true };
-  }
 
   // 1. Check Authorization header (Bearer token) — admin API access
   const authHeader = request.headers.authorization;
@@ -135,11 +129,6 @@ function buildAuthContext(request: FastifyRequest): AuthContext | null {
     }
   }
 
-  // 3. If no viewer token configured but OAuth is, still reject
-  if (!viewerToken && hasOAuth) return null;
-  // If viewer token is set but nothing matched
-  if (viewerToken) return null;
-
   return null;
 }
 
@@ -172,8 +161,6 @@ function maybeRotateJwt(request: FastifyRequest, reply: FastifyReply): void {
   // Rotate if within refresh window
   const timeUntilExpiry = payload.exp - now;
   if (timeUntilExpiry > 0 && timeUntilExpiry <= refreshWindow) {
-    const secret = getJwtSecret();
-    if (!secret) return;
     const newPayload = {
       sub: payload.sub,
       email: payload.email,
@@ -181,7 +168,7 @@ function maybeRotateJwt(request: FastifyRequest, reply: FastifyReply): void {
       provider: (payload as any).provider,
       originalIat,
     };
-    const newToken = jwt.sign(newPayload, secret, { expiresIn });
+    const newToken = jwt.sign(newPayload, getJwtSecret(), { expiresIn });
     const secure = isSecureViewerOrigin();
     reply.header(
       'Set-Cookie',
@@ -245,7 +232,7 @@ async function csrfMiddleware(request: FastifyRequest, reply: FastifyReply): Pro
   if (!authContext) return; // Will be caught by authMiddleware
 
   // Skip CSRF for bearer_header (API clients with Authorization header)
-  if (authContext.mode === 'bearer_header' || authContext.mode === 'none') return;
+  if (authContext.mode === 'bearer_header') return;
 
   const csrfHeader = (request.headers['x-csrf-token'] || '') as string;
   const cookieHeader = request.headers.cookie || '';
@@ -392,22 +379,17 @@ function getPort(): number {
  * so the link must resolve to the *host*, not the viewer's own machine.
  *
  * Priority:
- *   1. `config.conversation.viewerHost` when it's an externally meaningful
- *      bind address (not `127.0.0.1` / `localhost` / `0.0.0.0` which are
- *      bind-only tokens, not reachable hostnames).
- *   2. `os.hostname()` — the OS-reported short hostname, resolvable on the
- *      local network via DNS/mDNS.
- *   3. `localhost` as a last resort (matches prior behaviour for single-box
- *      dev where hostname resolution isn't available).
+ *   1. `config.conversation.viewerHost`, the bind address, when it is one. A
+ *      loopback bind (the default) answers on this machine alone, so its own
+ *      name is the only link that opens; the hostname would open nothing.
+ *   2. `os.hostname()` for `0.0.0.0` — the OS-reported short hostname,
+ *      resolvable on the local network via DNS/mDNS.
+ *   3. `localhost` as a last resort.
  */
 function _resolveViewerHost(): string {
   const bound = config.conversation.viewerHost;
-  if (bound && bound !== '127.0.0.1' && bound !== '0.0.0.0' && bound !== 'localhost') {
-    return bound;
-  }
-  const hn = os.hostname();
-  if (hn && hn !== 'localhost') return hn;
-  return 'localhost';
+  if (bound && bound !== '0.0.0.0') return bound;
+  return os.hostname() || 'localhost';
 }
 
 /**
@@ -834,11 +816,7 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
       listening = true;
       logger.info(`Conversation viewer started on ${host}:${port}`);
       logger.info(`View at: ${getViewerBaseUrl()}/conversations`);
-      if (config.conversation.viewerToken) {
-        logger.info('Authentication enabled (CONVERSATION_VIEWER_TOKEN set)');
-      } else {
-        logger.warn('Authentication disabled (CONVERSATION_VIEWER_TOKEN not set)');
-      }
+      logger.info('Sign in: type `dashboard` to the bot in Slack; admins are the ADMIN_USERS');
 
       // #814 Multi-instance discovery: write a heartbeat so other soma-work
       // instances on this host can find us. Resolve `instanceName` here

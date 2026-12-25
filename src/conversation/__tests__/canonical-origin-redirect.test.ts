@@ -65,6 +65,8 @@ describe('ConversationWebServer canonical-origin redirect', () => {
   const CANONICAL = 'https://bot.example.ts.net:8443';
   const PROXY_HOST = 'bot.example.ts.net:8443';
   const OLD_HOST = 'old-host:33000';
+  const VIEWER_TOKEN = 'canonical-origin-test-token';
+  const AUTH = { authorization: `Bearer ${VIEWER_TOKEN}` };
 
   let started = false;
 
@@ -111,7 +113,7 @@ describe('ConversationWebServer canonical-origin redirect', () => {
   }
 
   const rawGet = (target: string, host = OLD_HOST) =>
-    `GET ${target} HTTP/1.1\r\nHost: ${host}\r\nConnection: close\r\n\r\n`;
+    `GET ${target} HTTP/1.1\r\nHost: ${host}\r\nAuthorization: ${AUTH.authorization}\r\nConnection: close\r\n\r\n`;
 
   /** A redirect may only ever point at the configured origin. */
   function expectCanonicalLocation(location: string | undefined) {
@@ -122,10 +124,9 @@ describe('ConversationWebServer canonical-origin redirect', () => {
   beforeEach(() => {
     vi.resetModules();
     fastifyInstances.length = 0;
-    // No auth configured → every route answers without credentials, so the
-    // status code reflects routing alone.
-    mockConfig.conversation.viewerToken = '';
-    mockConfig.oauth.jwtSecret = '';
+    // Every request below carries this token, so the status code reflects
+    // routing alone.
+    mockConfig.conversation.viewerToken = VIEWER_TOKEN;
   });
 
   afterEach(async () => {
@@ -144,7 +145,7 @@ describe('ConversationWebServer canonical-origin redirect', () => {
       const response = await web.injectWebServer({
         method: 'GET',
         url: '/dashboard/U123?session=abc%2Fdef&x=1',
-        headers: { host: OLD_HOST },
+        headers: { ...AUTH, host: OLD_HOST },
       });
 
       expect(response.statusCode).toBe(302);
@@ -157,7 +158,7 @@ describe('ConversationWebServer canonical-origin redirect', () => {
       const response = await web.injectWebServer({
         method: 'HEAD',
         url: '/dashboard',
-        headers: { host: OLD_HOST },
+        headers: { ...AUTH, host: OLD_HOST },
       });
 
       expect(response.statusCode).toBe(302);
@@ -170,7 +171,7 @@ describe('ConversationWebServer canonical-origin redirect', () => {
       const response = await web.injectWebServer({
         method: 'GET',
         url: '/conversations',
-        headers: { host: OLD_HOST },
+        headers: { ...AUTH, host: OLD_HOST },
       });
 
       expect(response.statusCode).toBe(302);
@@ -183,7 +184,7 @@ describe('ConversationWebServer canonical-origin redirect', () => {
       const response = await web.injectWebServer({
         method: 'GET',
         url: '/api/conversations',
-        headers: { host: PROXY_HOST, 'x-forwarded-host': PROXY_HOST, 'x-forwarded-proto': 'https' },
+        headers: { ...AUTH, host: PROXY_HOST, 'x-forwarded-host': PROXY_HOST, 'x-forwarded-proto': 'https' },
       });
 
       expect(response.statusCode).toBe(200);
@@ -196,7 +197,7 @@ describe('ConversationWebServer canonical-origin redirect', () => {
       const response = await web.injectWebServer({
         method: 'GET',
         url: '/api/conversations',
-        headers: { host: 'BOT.Example.TS.net:8443' },
+        headers: { ...AUTH, host: 'BOT.Example.TS.net:8443' },
       });
 
       expect(response.statusCode).toBe(200);
@@ -209,7 +210,7 @@ describe('ConversationWebServer canonical-origin redirect', () => {
         const response = await web.injectWebServer({
           method: 'GET',
           url: '/api/conversations',
-          headers: { host },
+          headers: { ...AUTH, host },
         });
         expect(response.statusCode, host).toBe(200);
       }
@@ -217,7 +218,7 @@ describe('ConversationWebServer canonical-origin redirect', () => {
       const wrongPort = await web.injectWebServer({
         method: 'GET',
         url: '/api/conversations',
-        headers: { host: 'bot.example.ts.net:33000' },
+        headers: { ...AUTH, host: 'bot.example.ts.net:33000' },
       });
       expect(wrongPort.statusCode).toBe(302);
       expect(wrongPort.headers.location).toBe('https://bot.example.ts.net/api/conversations');
@@ -237,7 +238,7 @@ describe('ConversationWebServer canonical-origin redirect', () => {
       const response = await web.injectWebServer({
         method: 'GET',
         url: '/api/conversations',
-        headers: { host },
+        headers: { ...AUTH, host },
       });
 
       expect(response.statusCode).toBe(200);
@@ -250,7 +251,7 @@ describe('ConversationWebServer canonical-origin redirect', () => {
       const response = await web.injectWebServer({
         method: 'GET',
         url: '/health',
-        headers: { host: OLD_HOST },
+        headers: { ...AUTH, host: OLD_HOST },
       });
 
       expect(response.statusCode).toBe(200);
@@ -263,7 +264,7 @@ describe('ConversationWebServer canonical-origin redirect', () => {
       const response = await web.injectWebServer({
         method: 'POST',
         url: '/api/conversations/missing/export',
-        headers: { host: OLD_HOST, 'content-type': 'application/json' },
+        headers: { ...AUTH, host: OLD_HOST, 'content-type': 'application/json' },
         payload: { turnIds: [] },
       });
 
@@ -277,7 +278,7 @@ describe('ConversationWebServer canonical-origin redirect', () => {
 
       // injectWS hands headers to the route as-is, so the key must be lowercase
       // for request.headers.host to see it.
-      const ws = await web.injectWebServerWS('/ws/dashboard', { headers: { host: OLD_HOST } });
+      const ws = await web.injectWebServerWS('/ws/dashboard', { headers: { ...AUTH, host: OLD_HOST } });
       ws.terminate();
     });
   });
@@ -308,7 +309,7 @@ describe('ConversationWebServer canonical-origin redirect', () => {
     ])('redirects a foreign Host (%s) to the configured origin, not to that Host', async (host) => {
       const web = await start(CANONICAL);
 
-      const response = await web.injectWebServer({ method: 'GET', url: '/dashboard', headers: { host } });
+      const response = await web.injectWebServer({ method: 'GET', url: '/dashboard', headers: { ...AUTH, host } });
 
       expect(response.statusCode).toBe(302);
       expectCanonicalLocation(response.headers.location as string);
@@ -322,7 +323,7 @@ describe('ConversationWebServer canonical-origin redirect', () => {
       const response = await web.injectWebServer({
         method: 'GET',
         url: '/api/conversations',
-        headers: { host: 'Bot.EXAMPLE.ts.NET:8443' },
+        headers: { ...AUTH, host: 'Bot.EXAMPLE.ts.NET:8443' },
       });
 
       expect(response.statusCode).toBe(200);
@@ -338,7 +339,7 @@ describe('ConversationWebServer canonical-origin redirect', () => {
       const response = await web.injectWebServer({
         method: 'GET',
         url: '/dashboard?session=s1',
-        headers: { host: 'bot.example.ts.net.:8443' },
+        headers: { ...AUTH, host: 'bot.example.ts.net.:8443' },
       });
 
       expect(response.statusCode).toBe(302);
@@ -351,7 +352,7 @@ describe('ConversationWebServer canonical-origin redirect', () => {
 
       // HTTP/1.1 requires Host (Node answers 400 itself); HTTP/1.0 does not,
       // so this reaches the hook with request.headers.host undefined.
-      const response = await sendRaw('GET /api/conversations HTTP/1.0\r\n\r\n');
+      const response = await sendRaw(`GET /api/conversations HTTP/1.0\r\nAuthorization: ${AUTH.authorization}\r\n\r\n`);
 
       expect(response.status).toBe(200);
       expect(response.headers.location).toBeUndefined();
@@ -381,7 +382,7 @@ describe('ConversationWebServer canonical-origin redirect', () => {
       const response = await web.injectWebServer({
         method: 'GET',
         url: '/api/conversations',
-        headers: { host: OLD_HOST },
+        headers: { ...AUTH, host: OLD_HOST },
       });
 
       expect(response.statusCode).toBe(200);

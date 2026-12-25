@@ -265,11 +265,11 @@ updates inside its terminal-cleanup boundary, including setup failures.
   양식에 무손실로 담기지 않는 지식 페이지는 `PUT /api/memory/page/raw`(원문 markdown, revision 조건부)로만 고친다(`getPageWithRevision().representable`).
   `SLACK_MEMORY_COVERAGE` 계약 테스트가 Slack 메모리 쓰기 전수와 대조
 - 공유 프로젝트 메모리: `src/project-memory-store.ts`(`DATA_DIR/project-memory.json`, 키 `owner/repo`, revision 조건부, atomicWriteJson) ←
-  `src/conversation/project-memory-routes.ts` `/api/project-memory`(읽기: 로그인 사용자, 쓰기: `requireWriteAccess(req, reply, undefined)` 관리자 게이트 + CSRF, 인증 미설정(`mode:none`)은 쓰기 403).
+  `src/conversation/project-memory-routes.ts` `/api/project-memory`(읽기: 로그인 사용자, 쓰기: `requireWriteAccess(req, reply, undefined)` 관리자 게이트 + CSRF).
   프롬프트 주입: `build-stream-options.ts`가 `<channel-repository>` 뒤에 `projectMemoryPromptBlock(slackContext.repos)`.
   `src/index.ts`가 채널 레지스트리(`getAllChannels`)를 저장소 목록 소스로, 변경 훅을 `SessionRegistry.invalidateSystemPromptWhere`(해당 저장소 채널 세션)로 연결
 - 스킬(설정 페이지 "스킬" 탭, #1079): `src/conversation/skills-routes.ts` `/api/skills*` → 내 스킬 `user-skill-store`(`listUserSkills`·`getUserSkill`·`updateUserSkill`, 본인만, 저장은 `computeContentHash` 조건부 409) ·
-  실행 권한 `user-skill-grants-store`(`grantSkill`·`grantAllSkills`·`revokeSkill`·`revokeAllSkills`, 내 스킬은 owner = 로그인 본인, 환경 스킬은 `ENV_SKILL_GRANT_OWNER` + `requireWriteAccess(req, reply, undefined)` 관리자 게이트, 인증 미설정은 403) ·
+  실행 권한 `user-skill-grants-store`(`grantSkill`·`grantAllSkills`·`revokeSkill`·`revokeAllSkills`, 내 스킬은 owner = 로그인 본인, 환경 스킬은 `ENV_SKILL_GRANT_OWNER` + `requireWriteAccess(req, reply, undefined)` 관리자 게이트) ·
   환경 스킬 목록 `setSkillsEnvRegistrySource`(`src/index.ts`: `envSkillRegistry(mcpManager.getPluginManager())`, 미연결이면 `config.json`) · 시스템 스킬 `listInstalledSkills({ excludePlugins: 환경 플러그인 })`(`src/skill-locator.ts`).
   환경 스킬 설명·내용은 관리자 또는 `isEnvSkillUseAllowed(key, userId)`(스레드 범위 없이)만, 허용 목록은 관리자만. 파일은 디렉터리 목록의 항목에서만 읽고 쓴다.
   환경 스킬 내용 편집 `PUT /api/skills/env/:key`(1.b): 권한과 같은 관리자 게이트 + CSRF, `computeContentHash` 조건부 409, 256KB 제한, 임시 파일 후 rename. 고친 파일은 플러그인 캐시가 유지되는 동안 남는다(`marketplace-fetcher` 원격 SHA가 같으면 다시 받지 않음, 배포는 `plugins/`를 보호) — 저장소에 새 커밋이 생기거나 강제 업데이트하면 저장소의 내용으로 바뀐다

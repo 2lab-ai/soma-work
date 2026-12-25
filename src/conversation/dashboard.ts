@@ -2590,8 +2590,8 @@ function isSlackAdmin(auth: { mode?: string; userId?: string; isAdmin?: boolean 
 
 /**
  * When a dashboard socket's sign-in stops being valid: a session JWT's expiry,
- * or its absolute lifetime if that comes first. Viewer-token and no-auth
- * sockets carry no expiring credential (`undefined`).
+ * or its absolute lifetime if that comes first. A viewer-token socket carries
+ * no expiring credential (`undefined`).
  */
 export function wsAuthDeadline(mode: string | undefined, cookieHeader: string | undefined): number | undefined {
   if (mode !== 'oauth_jwt') return undefined;

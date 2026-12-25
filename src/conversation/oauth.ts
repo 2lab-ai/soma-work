@@ -31,6 +31,7 @@ import { config } from '../config';
 import { Logger } from '../logger';
 import { loginErrorMessage, renderLoginPage, renderSsoConfirmPage } from './auth-pages';
 import { effectiveViewerUrl, isSecureViewerOrigin } from './public-url';
+import { generatedSessionSecret } from './session-secret';
 
 const logger = new Logger('OAuth');
 
@@ -53,7 +54,7 @@ export interface DashboardUser {
   provider: DashboardProvider;
 }
 
-export type AuthMode = 'oauth_jwt' | 'bearer_header' | 'bearer_cookie' | 'none';
+export type AuthMode = 'oauth_jwt' | 'bearer_header' | 'bearer_cookie';
 
 export interface AuthContext {
   mode: AuthMode;
@@ -377,23 +378,9 @@ async function matchedSlackUserOrRedirect(
 
 // ── JWT helpers ──
 
-let _ephemeralSecret: string | null = null;
-
+/** Never empty: a dashboard nobody configured still asks who is there (the Slack `dashboard` link signs in). */
 export function getJwtSecret(): string {
-  if (config.oauth.jwtSecret) return config.oauth.jwtSecret;
-  if (config.conversation.viewerToken) return config.conversation.viewerToken;
-
-  // When OAuth is configured but no explicit secret — generate ephemeral
-  if (isOAuthConfigured('google') || isOAuthConfigured('microsoft')) {
-    if (!_ephemeralSecret) {
-      _ephemeralSecret = crypto.randomBytes(32).toString('hex');
-      logger.warn('No DASHBOARD_JWT_SECRET configured — using ephemeral secret. Sessions will not survive restarts.');
-    }
-    return _ephemeralSecret;
-  }
-
-  // No auth configured at all — return empty (auth disabled)
-  return '';
+  return config.oauth.jwtSecret || config.conversation.viewerToken || generatedSessionSecret();
 }
 
 function issueToken(user: DashboardUser, originalIat?: number): string {
@@ -475,9 +462,7 @@ export function issueSlackToken(params: { slackUserId: string; email: string; na
  */
 export function verifySsoExchangeToken(token: string): (JwtPayload & { jti: string; exp: number }) | null {
   try {
-    const secret = getJwtSecret();
-    if (!secret) return null;
-    const payload = jwt.verify(token, secret) as JwtPayload;
+    const payload = jwt.verify(token, getJwtSecret()) as JwtPayload;
     if (payload.type !== 'sso_exchange') return null;
     if (!payload.jti || !payload.exp) return null;
     return payload as JwtPayload & { jti: string; exp: number };
@@ -500,9 +485,7 @@ export function exceedsAbsoluteSessionLifetime(payload: { iat?: number; original
 /** Verify JWT and return raw payload (for JWT rotation logic). */
 export function verifyDashboardTokenRaw(token: string): (JwtPayload & { iat: number; exp: number }) | null {
   try {
-    const secret = getJwtSecret();
-    if (!secret) return null;
-    const payload = jwt.verify(token, secret) as JwtPayload & { iat: number; exp: number };
+    const payload = jwt.verify(token, getJwtSecret()) as JwtPayload & { iat: number; exp: number };
     // Same exchange-token guard as verifyDashboardToken — keeps
     // buildAuthContext / maybeRotateJwt from treating an exchange token
     // as a session.
@@ -707,17 +690,14 @@ function takeLoginReturnPath(request: FastifyRequest, reply: FastifyReply): stri
 // ── CSRF helpers ──
 
 export function generateCsrfToken(userId: string, exp: number): string {
-  const secret = getJwtSecret();
-  if (!secret) return '';
-  return crypto.createHmac('sha256', secret).update(`${userId}:${exp}`).digest('hex').slice(0, 32);
+  return crypto.createHmac('sha256', getJwtSecret()).update(`${userId}:${exp}`).digest('hex').slice(0, 32);
 }
 
 export function generateCsrfTokenForAdmin(): string {
-  const secret = getJwtSecret();
   const viewerToken = config.conversation.viewerToken;
-  if (!secret || !viewerToken) return '';
+  if (!viewerToken) return '';
   return crypto
-    .createHmac('sha256', secret)
+    .createHmac('sha256', getJwtSecret())
     .update(`csrf:admin:${viewerToken.slice(-8)}`)
     .digest('hex')
     .slice(0, 32);

@@ -90,7 +90,7 @@ cp .env.example .env    # SLACK_BOT_TOKEN, SLACK_APP_TOKEN, BASE_DIRECTORY
 npm run dev
 ```
 
-The dashboard is at `http://127.0.0.1:3000/dashboard` (port 33000 off `main`). Full guide: [Running soma-work](docs/misc/guides/setup.md).
+The dashboard is at `http://127.0.0.1:3000/dashboard` (port 33000 off `main`). To sign in, type `dashboard` to the bot in Slack and open the link it sends. Full guide: [Running soma-work](docs/misc/guides/setup.md).
 
 ## Only the workflow
 

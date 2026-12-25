@@ -1,4 +1,4 @@
-import { getJwtSecret, issueSlackToken } from '../../conversation/oauth';
+import { issueSlackToken } from '../../conversation/oauth';
 import { getViewerBaseUrl } from '../../conversation/web-server';
 import { Logger } from '../../logger';
 import { userSettingsStore } from '../../user-settings-store';
@@ -12,13 +12,10 @@ const logger = new Logger('DashboardHandler');
  *
  * Flow:
  *   1. User types `dashboard` in any thread where the bot is present.
- *   2. We verify that dashboard auth is actually configured (signing key
- *      available). If not, we refuse with an admin-facing message instead
- *      of emitting an unsigned/degenerate URL.
- *   3. We look up the requesting Slack user's display name and email from
+ *   2. We look up the requesting Slack user's display name and email from
  *      `UserSettingsStore` (auto-populated from `users.info`). The Slack
  *      event pipeline has already verified the user id upstream.
- *   4. We mint a JWT via `issueSlackToken` and reply with
+ *   3. We mint a JWT via `issueSlackToken` and reply with
  *      `${viewerBaseUrl}/auth/sso?token=<jwt>`.
  *
  * Why no admin gating:
@@ -47,19 +44,6 @@ export class DashboardHandler implements CommandHandler {
         await say({ text, thread_ts: threadTs });
       }
     };
-
-    // Refuse to mint a token when no signing key is configured. Without a
-    // secret `issueSlackToken` would either sign with an ephemeral key that
-    // dies on restart, or with an empty key that `verifyDashboardToken` can
-    // never accept — both of which would silently break auth. Failing fast
-    // with an actionable message is safer than handing out a broken URL.
-    if (!getJwtSecret()) {
-      await reply(
-        '❌ Dashboard authentication is not configured on this server.\n' +
-          'Ask an admin to set `DASHBOARD_JWT_SECRET` or `CONVERSATION_VIEWER_TOKEN` in `.env`.',
-      );
-      return { handled: true };
-    }
 
     // Pull identity from UserSettingsStore. `ensureUserExists` returns
     // existing settings if present, otherwise creates a default record —

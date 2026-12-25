@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Mock modules before imports. The handler touches:
 //   - web-server.getViewerBaseUrl (static base URL)
-//   - oauth.issueSlackToken + oauth.getJwtSecret
+//   - oauth.issueSlackToken
 //   - userSettingsStore.ensureUserExists
 // Each is stubbed so the test stays unit-scoped (no Fastify, no fs).
 
@@ -11,10 +11,8 @@ vi.mock('../../../conversation/web-server', () => ({
 }));
 
 const mockIssueSlackToken = vi.fn();
-const mockGetJwtSecret = vi.fn();
 vi.mock('../../../conversation/oauth', () => ({
   issueSlackToken: (...args: any[]) => mockIssueSlackToken(...args),
-  getJwtSecret: () => mockGetJwtSecret(),
 }));
 
 const mockEnsureUserExists = vi.fn();
@@ -44,7 +42,6 @@ describe('DashboardHandler (#704)', () => {
   beforeEach(() => {
     handler = new DashboardHandler();
     mockIssueSlackToken.mockReset();
-    mockGetJwtSecret.mockReset();
     mockEnsureUserExists.mockReset();
   });
 
@@ -71,24 +68,7 @@ describe('DashboardHandler (#704)', () => {
   });
 
   describe('execute', () => {
-    it('refuses when no signing key is configured (ephemeral fallback)', async () => {
-      mockGetJwtSecret.mockReturnValue('');
-      const ctx = makeCtx();
-
-      const result = await handler.execute(ctx);
-
-      expect(result.handled).toBe(true);
-      expect(mockIssueSlackToken).not.toHaveBeenCalled();
-      expect(ctx.say).toHaveBeenCalledWith(
-        expect.objectContaining({
-          text: expect.stringContaining('Dashboard authentication is not configured'),
-          thread_ts: 'thread1',
-        }),
-      );
-    });
-
     it('issues a token keyed on Slack user id and replies with SSO URL', async () => {
-      mockGetJwtSecret.mockReturnValue('some-secret');
       mockEnsureUserExists.mockReturnValue({
         userId: 'U_USER1',
         slackName: 'Alice',
@@ -115,7 +95,6 @@ describe('DashboardHandler (#704)', () => {
     });
 
     it('falls back to placeholder email/name when settings are sparse', async () => {
-      mockGetJwtSecret.mockReturnValue('some-secret');
       mockEnsureUserExists.mockReturnValue({
         userId: 'U_USER1',
         // slackName missing
@@ -134,7 +113,6 @@ describe('DashboardHandler (#704)', () => {
     });
 
     it('reports failure without leaking the exception', async () => {
-      mockGetJwtSecret.mockReturnValue('some-secret');
       mockEnsureUserExists.mockReturnValue({ userId: 'U_USER1' });
       mockIssueSlackToken.mockImplementation(() => {
         throw new Error('signing exploded');
@@ -153,7 +131,6 @@ describe('DashboardHandler (#704)', () => {
     // handler MUST use it and MUST NOT fall back to say (which posts to
     // the public thread).
     it('uses postEphemeral when available and never calls say', async () => {
-      mockGetJwtSecret.mockReturnValue('some-secret');
       mockEnsureUserExists.mockReturnValue({ userId: 'U_USER1', slackName: 'Alice', email: 'a@x' });
       mockIssueSlackToken.mockReturnValue('signed.jwt');
       const postEphemeral = vi.fn().mockResolvedValue(undefined);
@@ -165,21 +142,6 @@ describe('DashboardHandler (#704)', () => {
       const arg = postEphemeral.mock.calls[0][0];
       expect(arg.text).toContain('Dashboard login link');
       expect(arg.text).toContain('http://devbox-a:33000/auth/sso?token=signed.jwt');
-      expect(ctx.say).not.toHaveBeenCalled();
-    });
-
-    it('uses postEphemeral on the no-secret refusal path too', async () => {
-      mockGetJwtSecret.mockReturnValue('');
-      const postEphemeral = vi.fn().mockResolvedValue(undefined);
-      const ctx = makeCtx({ postEphemeral });
-
-      await handler.execute(ctx);
-
-      expect(postEphemeral).toHaveBeenCalledWith(
-        expect.objectContaining({
-          text: expect.stringContaining('Dashboard authentication is not configured'),
-        }),
-      );
       expect(ctx.say).not.toHaveBeenCalled();
     });
   });
