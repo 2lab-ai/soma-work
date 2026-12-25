@@ -166,7 +166,7 @@ describe('a damaged sessions.json', () => {
   });
 
   it('so does one whose halt cannot be read either', () => {
-    for (const safeguardHalt of [{}, { atMs: 'x' }, 'flagged', []]) {
+    for (const safeguardHalt of [{}, { atMs: 'x' }, 'flagged', [], '', 0, false, null]) {
       fs.writeFileSync(FILE, pretty([rec(0), rec(1, { safeguardHalt, sourceWorkingDirs: { not: 'a list' } })]));
       for (const { registry } of [boot(), boot()]) {
         const halt = registry.createSession('U1', 'User', 'C1', '1001.1').safeguardHalt;
@@ -177,8 +177,11 @@ describe('a damaged sessions.json', () => {
     }
   });
 
-  it('an incident thread whose record cannot be restored is locked, not opened without its restrictions', () => {
-    const incident = { incidentRequest: { attempt_id: 'A1' }, sourceWorkingDirs: { not: 'a list' } };
+  it.each([
+    [{ attempt_id: 'A1' }],
+    [false],
+  ])('an incident thread whose record cannot be restored is locked, not opened without its restrictions (%j)', (incidentRequest) => {
+    const incident = { incidentRequest, sourceWorkingDirs: { not: 'a list' } };
     fs.writeFileSync(FILE, pretty([rec(0), rec(1, incident)]));
     const { registry, loaded } = boot();
     const { registry: afterRestart } = boot();
@@ -191,6 +194,7 @@ describe('a damaged sessions.json', () => {
     ['lastActivity', { lastActivity: '2026-12-2\uFFFDT00:00:00Z' }],
     ['no lastActivity', { lastActivity: undefined }],
     ['sleepStartedAt', { state: 'SLEEPING', sleepStartedAt: 'x' }],
+    ['an empty sleepStartedAt', { state: 'SLEEPING', sleepStartedAt: '' }],
   ])('a date that does not parse (%s) stops no later save', (_name, damage) => {
     fs.writeFileSync(FILE, pretty([rec(0), rec(1, damage), rec(2)]));
     const { registry, loaded } = boot();
@@ -240,6 +244,8 @@ describe('a damaged sessions.json', () => {
   it.each([
     ['lastActivity', { lastActivity: '2026-12-2\uFFFDT00:00:00Z' }],
     ['sleepStartedAt', { state: 'SLEEPING', sleepStartedAt: 'x' }],
+    ['an empty sleepStartedAt', { state: 'SLEEPING', sleepStartedAt: '' }],
+    ['a null sleepStartedAt', { state: 'SLEEPING', sleepStartedAt: null }],
   ])('nor from a file with a date that does not parse (%s), which is kept as it was', (_name, damage) => {
     const text = pretty([rec(0, { activityState: 'working' }), rec(1, damage)]);
     fs.writeFileSync(FILE, text);
@@ -367,6 +373,24 @@ describe('a damaged sessions.json', () => {
     fs.rmSync(`${FILE}.bak`, { recursive: true });
     registry.saveSessions();
     registry.saveSessions();
-    expect(disk.saves).toEqual([true, false, false]);
+    expect(disk.saves).toEqual([true, true, false]);
+  });
+
+  // A whole file is read without a look at its backup: one from before the backup would bring the session back.
+  it('is flushed with its backup, so a power loss never leaves an older one beside it', () => {
+    fs.writeFileSync(FILE, pretty(many(3)));
+    const { registry } = boot();
+    disk.saves = [];
+    registry.saveSessions();
+    registry.terminateSession('C1-1001.1');
+    registry.saveSessions();
+    expect(disk.saves).toEqual([false, true, false]);
+
+    fs.rmSync(FILE);
+    fs.mkdirSync(path.join(FILE, 'in the way'), { recursive: true });
+    registry.terminateSession('C1-1002.1'); // the backup is written, the file is not
+    fs.rmSync(FILE, { recursive: true });
+    registry.saveSessions();
+    expect(disk.saves).toEqual([false, true, false, true]);
   });
 });

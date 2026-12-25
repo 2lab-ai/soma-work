@@ -4233,8 +4233,8 @@ export class SessionRegistry {
       // Write a temp file beside it, then rename over it: a write that fails
       // halfway (a full disk) leaves the saved sessions exactly as they were
       // (#612 R4). A power loss may still tear this file: what survives it is
-      // the flushed backup (session/sessions-file.ts), or this file flushed
-      // when that backup could not be written. Not the shared helpers: atomic-json's
+      // the backup (session/sessions-file.ts), flushed when it is due, and this
+      // file with it. Not the shared helpers: atomic-json's
       // atomicWriteJson reads, validates and backs up the previous file on every
       // call, and atomic-write's atomicWriteFile always fsyncs the file and the
       // directory and key-sorts the whole value — per save, on the event loop,
@@ -4251,10 +4251,11 @@ export class SessionRegistry {
         // Tombstones first: a crash between the two writes must never leave
         // the lock of a just-removed halted session in neither file.
         this.writeSafeguardTombstones();
-        const backedUp = this.sessionsFileBackup.renew(text, mode, this.mustKeepOf(sessionsArray));
-        if (backedUp) fs.renameSync(tempFile, SESSIONS_FILE);
-        else replaceFlushed(tempFile, SESSIONS_FILE);
+        const flush = this.sessionsFileBackup.renew(text, mode, this.mustKeepOf(sessionsArray));
+        if (flush) replaceFlushed(tempFile, SESSIONS_FILE);
+        else fs.renameSync(tempFile, SESSIONS_FILE);
       } catch (writeError) {
+        this.sessionsFileBackup.saveFailed();
         try {
           fs.rmSync(tempFile, { force: true });
         } catch {
@@ -4622,7 +4623,7 @@ export class SessionRegistry {
           else this.unarchivedDashboardTasks.push(serialized);
           return;
         }
-        let sleepStartedAt = serialized.sleepStartedAt ? dateOf(serialized.sleepStartedAt) : undefined;
+        let sleepStartedAt = serialized.sleepStartedAt === undefined ? undefined : dateOf(serialized.sleepStartedAt);
         // Set when an active session went idle past the policy limit while the
         // process was down: it loads asleep, as the sweep would leave it.
         let sleptOnLoad = false;
@@ -5172,9 +5173,11 @@ export class SessionRegistry {
    */
   private keepLockOfUnusableRecord(serialized: SerializedSession): void {
     const { safeguardHalt, incidentRequest } = serialized;
-    const unread = safeguardHalt
-      ? 'safeguard lock unreadable'
-      : incidentRequest && 'incident session record unreadable';
+    // Present is enough, whatever it holds: a save leaves the field out when there is none.
+    const unread =
+      safeguardHalt !== undefined
+        ? 'safeguard lock unreadable'
+        : incidentRequest !== undefined && 'incident session record unreadable';
     const halt = restoreSafeguardHalt(safeguardHalt) ?? (unread ? { atMs: Date.now(), detail: unread } : undefined);
     if (!halt) return;
     let key: unknown;

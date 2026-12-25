@@ -99,9 +99,10 @@ describe('generatedSessionSecret', () => {
   });
 
   it.each([
-    ['has not saved its own yet', undefined],
-    ['has just saved its own', 'ab'.repeat(32)],
-  ])('the other process moves the damaged file away first, and %s: both use the key that is kept', async (_, other) => {
+    ['the other process moves the damaged file away first, and has not saved its own yet', 'other', undefined],
+    ['the other process moves the damaged file away first, and has just saved its own', 'other', 'ab'.repeat(32)],
+    ['this process moves it away, and the other one saves its own right after', 'this', 'ab'.repeat(32)],
+  ])('%s: both use the key that is kept', async (_, mover, other) => {
     fs.mkdirSync(SECRETS_DIR, { recursive: true });
     fs.writeFileSync(FILE, 'abc');
     vi.doMock('node:fs', async (original) => {
@@ -111,7 +112,7 @@ describe('generatedSessionSecret', () => {
         renameSync: (from: string, to: string) => {
           if (from !== FILE || moved) return real.renameSync(from, to);
           moved = true;
-          real.rmSync(FILE);
+          if (mover === 'other') real.rmSync(FILE);
           try {
             real.renameSync(from, to);
           } finally {

@@ -178,16 +178,25 @@ export class SessionsFileBackup {
   /**
    * `text` is the live file, or is about to be: the backup goes first, so that a live file torn by a power loss never
    * stands beside an older one. `mustKeep` is what a restore from an older backup would get wrong at a cost: a lock
-   * gone, an ended session alive again. False when it was due and could not be written: the next call tries again, and
-   * until then the live file is the only copy, so it has to be flushed itself.
+   * gone, an ended session alive again.
+   *
+   * True when it was due: the live file has to be flushed too. Written, an older live file must not outlive a power
+   * loss beside it: a whole one is read without a look at the backup. Not written (the next call tries again), the
+   * live file is the only copy.
    */
   renew(text: string, mode: number, mustKeep: string, now: number = Date.now()): boolean {
     const age = this.writtenAt === undefined ? Number.POSITIVE_INFINITY : now - this.writtenAt;
-    if (age >= 0 && age < this.intervalMs && mustKeep === this.mustKeep) return true;
-    if (!writeText(`${this.file}.bak`, text, mode)) return false;
-    this.writtenAt = now;
-    this.mustKeep = mustKeep;
+    if (age >= 0 && age < this.intervalMs && mustKeep === this.mustKeep) return false;
+    if (writeText(`${this.file}.bak`, text, mode)) {
+      this.writtenAt = now;
+      this.mustKeep = mustKeep;
+    }
     return true;
+  }
+
+  /** The save it was renewed for failed after it: due at the next one, which is flushed again. */
+  saveFailed(): void {
+    this.writtenAt = undefined;
   }
 }
 
