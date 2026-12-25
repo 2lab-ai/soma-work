@@ -1677,12 +1677,12 @@ export class ClaudeHandler implements TurnSteeringPort {
   }
 
   /**
-   * #1473 — before a turn's query starts: an abandoned run of the session ends (its loop settles and closes its query,
+   * #1473 — before a turn's query starts, or the session's transcript is rewritten: an abandoned run of the session ends (its loop settles and closes its query,
    * `runsEnding`), and the session's previous CLI exits. Both bounded; a Stop of this turn ends the wait. A previous
    * CLI still alive at the bound is killed; one that survives the kill fails this turn (never two CLIs on one
    * transcript).
    */
-  private async awaitPreviousRunEnd(sessionKey: string, signal: AbortSignal | undefined): Promise<void> {
+  async awaitPreviousRunEnd(sessionKey: string, signal?: AbortSignal): Promise<void> {
     const startedAt = Date.now();
     const previous = this.runsEnding.get(sessionKey);
     if (previous) {

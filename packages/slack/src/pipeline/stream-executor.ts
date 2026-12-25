@@ -1753,9 +1753,6 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         (session.usage.currentCacheCreateTokens || 0)
       : 0;
     let compactFailureText: string | undefined;
-    // The model's CLI is gone (`StreamResult.closed`). A turn that ends well does not wait for it — the session's next
-    // turn does, before it starts its own; a turn that fails does, because its recovery may rewrite the transcript.
-    let cliClosed: Promise<void> | undefined;
 
     try {
       this.show('open turn', sessionKey, () => this.deps.threadPanel?.beginTurn(turnContext));
@@ -3018,9 +3015,6 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         streamContext,
         abortController.signal,
       );
-      cliClosed = streamResult.closed;
-      // An incident attempt runs under no session key: no later turn waits for its CLI.
-      if (incidentAttempt) await cliClosed;
 
       // A11 — the text an explicit interrupt left buffered is on its way into the turn's stream. Lost, the header
       // says so — while it is still this turn's: the next turn's generation refuses the write.
@@ -3144,8 +3138,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
 
         if (emptyBlock400 && session.sessionId && !repairRecentlyAttempted) {
           session.transcriptRepairAttemptedAtMs = Date.now();
-          await cliClosed;
-          const repair = sanitizeTranscriptEmptyTextBlocks(session.sessionId);
+          const repair = await this.repairTranscript(session.sessionId, sessionKey);
           this.logger.warn('Compaction failed on empty text content block — transcript repair attempted', {
             sessionKey,
             transcriptPath: repair.transcriptPath,
@@ -3259,8 +3252,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         let repairedBlocks = 0;
         if (session.sessionId && !repairRecentlyAttempted) {
           session.transcriptRepairAttemptedAtMs = Date.now();
-          await cliClosed;
-          const repair = sanitizeTranscriptEmptyTextBlocks(session.sessionId);
+          const repair = await this.repairTranscript(session.sessionId, sessionKey);
           repairedBlocks = repair.repairedBlocks;
           this.logger.warn('Empty-text-block 400 surfaced as turn content — transcript repair attempted', {
             sessionKey,
@@ -3899,7 +3891,6 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       }
       let retryAfterMs: number | undefined;
       try {
-        await cliClosed;
         retryAfterMs = await this.handleError(
           error,
           session,
@@ -4677,7 +4668,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     // temporarily retry on a configurable 1M compact model with `/compact`.
     // The original user text is stashed and re-dispatched after compact completes.
     if (this.isContextOverflowError(error)) {
-      fallbackCompactApplied = this.applyAutoFallbackCompact(session, channel, threadTs, error);
+      fallbackCompactApplied = await this.applyAutoFallbackCompact(session, sessionKey, channel, threadTs, error);
       if (fallbackCompactApplied) {
         retryAfterMs = StreamExecutor.ONE_M_FALLBACK_RETRY_DELAY_MS;
       }
@@ -5139,6 +5130,24 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
   }
 
   /**
+   * Rewrite the session's transcript without its empty text blocks — once the CLI that writes it is gone: an answered
+   * turn ends before its CLI exits. The handler ends a CLI that does not exit; one that outlives even that throws, and
+   * the transcript stays as it is.
+   */
+  private async repairTranscript(sessionId: string, sessionKey: string) {
+    try {
+      await this.deps.claudeHandler.awaitPreviousRunEnd?.(sessionKey);
+    } catch (error) {
+      this.logger.warn('Transcript repair skipped: the CLI that writes it still runs', {
+        sessionKey,
+        error: (error as Error)?.message ?? String(error),
+      });
+      return { transcriptPath: null, repairedBlocks: 0 };
+    }
+    return sanitizeTranscriptEmptyTextBlocks(sessionId);
+  }
+
+  /**
    * Prompt-too-long emergency recovery ("auto fallback compact").
    *
    * The turn-end threshold checker (#617) usually schedules `/compact` before
@@ -5157,12 +5166,13 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
    * expected); `false` when not applicable (already on a 1M-window model,
    * fallback already active, or the configured model is unusable).
    */
-  private applyAutoFallbackCompact(
+  private async applyAutoFallbackCompact(
     session: ConversationSession,
+    sessionKey: string,
     channel: string,
     threadTs: string,
     error: any,
-  ): boolean {
+  ): Promise<boolean> {
     if (session.fallbackCompactActive) return false;
 
     // Terminal-failure cooldown: the last fallback compact on this session
@@ -5223,7 +5233,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     if (typeof session.sessionId === 'string' && session.sessionId) {
       try {
         session.transcriptRepairAttemptedAtMs = Date.now();
-        const repair = sanitizeTranscriptEmptyTextBlocks(session.sessionId);
+        const repair = await this.repairTranscript(session.sessionId, sessionKey);
         if (repair.repairedBlocks > 0) {
           this.logger.warn('Auto fallback compact: repaired empty text blocks before /compact', {
             channel,

@@ -154,11 +154,9 @@ describe('getChannelDescription — an old answer now beats a fresh one later', 
         ),
       },
     } as never;
-    const scan = scanChannels(slack);
-    await vi.advanceTimersByTimeAsync(100);
+    const scan = scanChannels(slack); // the clock stands still: it cannot tell which was asked first
     const c = client(async () => channel('new'));
     await expect(getChannelDescription(c, 'C1')).resolves.toBe('new');
-    await vi.advanceTimersByTimeAsync(100);
     answerScan('old');
     await scan;
     await expect(getChannelDescription(c, 'C1')).resolves.toBe('new');

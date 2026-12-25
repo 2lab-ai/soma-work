@@ -357,7 +357,10 @@ describe('StreamProcessor — result is the turn-terminal signal (C-7)', () => {
     expect(returnSpy).toHaveBeenCalledTimes(1);
   });
 
-  it('does not wait for the close: the turn ends with the answer, `closed` tells when the CLI is gone', async () => {
+  it.each([
+    ['a turn ends with its answer, not with the close', false, true],
+    ['an incident attempt waits: no later turn could wait for its CLI', true, false],
+  ])('%s', async (_label, incidentAttempt, endsAtOnce) => {
     let exited: () => void = () => {};
     let sent = false;
     const stream: AsyncIterable<any> = {
@@ -376,22 +379,14 @@ describe('StreamProcessor — result is the turn-terminal signal (C-7)', () => {
       },
     };
     const processor = new AgentStreamProcessor({}, { idleTimeoutMs: 60_000 });
-    let ended: { closed?: Promise<void> } | undefined;
-    void processor.process(stream, baseContext(), new AbortController().signal).then((r) => {
-      ended = r;
-    });
-    await vi.advanceTimersByTimeAsync(0);
-    expect(ended).toBeDefined();
-
-    let closed = false;
-    void ended?.closed?.then(() => {
-      closed = true;
-    });
+    const context = { ...baseContext(), incidentAttempt };
+    const ended = vi.fn();
+    void processor.process(stream, context, new AbortController().signal).then(ended);
     await vi.advanceTimersByTimeAsync(500);
-    expect(closed).toBe(false);
+    expect(ended).toHaveBeenCalledTimes(endsAtOnce ? 1 : 0);
     exited();
     await vi.advanceTimersByTimeAsync(0);
-    expect(closed).toBe(true);
+    expect(ended).toHaveBeenCalledTimes(1);
   });
 
   it('a turn whose last answer cannot be handled fails only once the CLI is gone', async () => {

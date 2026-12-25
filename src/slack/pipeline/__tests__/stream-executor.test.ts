@@ -7513,29 +7513,28 @@ describe('compaction failure delivered as content (transcript repair + unwedge)'
   it('rewrites the transcript only once the CLI that writes it is gone', async () => {
     const deps = createRepairDeps(EMPTY_BLOCK_400_TEXT);
     let exited: () => void = () => {};
-    const closing = vi.fn(() => new Promise<void>((resolve) => (exited = resolve)));
-    deps.claudeHandler.streamAgentEvents.mockImplementation(() => {
-      const events = toAgentEvents(contentTurnStream(EMPTY_BLOCK_400_TEXT))[Symbol.asyncIterator]();
-      return {
-        [Symbol.asyncIterator]: () => ({
-          next: () => events.next(),
-          return: async () => {
-            await closing();
-            return { value: undefined, done: true };
-          },
-        }),
-      };
-    });
+    deps.claudeHandler.awaitPreviousRunEnd = vi.fn(() => new Promise<void>((resolve) => (exited = resolve)));
     const executor = new StreamExecutor(deps);
     const say = vi.fn().mockResolvedValue({ ts: 'msg_ts' });
 
     const turn = executor.execute(executeParams(fallbackCompactSession(), say, '/compact'));
-    await vi.waitFor(() => expect(closing).toHaveBeenCalledTimes(1));
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await vi.waitFor(() => expect(deps.claudeHandler.awaitPreviousRunEnd).toHaveBeenCalledWith('C555:t555'));
+    await new Promise((resolve) => setTimeout(resolve, 20));
     expect(transcriptStillPoisoned()).toBe(true);
     exited();
     expect((await turn).retryAfterMs).toBe(500);
     expect(transcriptStillPoisoned()).toBe(false);
+  });
+
+  it('leaves the transcript alone when that CLI cannot be ended', async () => {
+    const deps = createRepairDeps(EMPTY_BLOCK_400_TEXT);
+    deps.claudeHandler.awaitPreviousRunEnd = vi.fn().mockRejectedValue(new Error('still running'));
+    const executor = new StreamExecutor(deps);
+    const say = vi.fn().mockResolvedValue({ ts: 'msg_ts' });
+
+    const result = await executor.execute(executeParams(fallbackCompactSession(), say, '/compact'));
+    expect(result.retryAfterMs).toBeUndefined(); // nothing was repaired: no /compact retry
+    expect(transcriptStillPoisoned()).toBe(true);
   });
 
   it('fails terminally when repair was already attempted: restores model, clears state, resets session, posts ONE condensed notice', async () => {

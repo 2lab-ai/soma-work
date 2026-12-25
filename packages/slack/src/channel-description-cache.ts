@@ -9,6 +9,8 @@ import { SharedLookup } from './shared-lookup';
 const logger = new Logger('ChannelDescriptionCache');
 
 interface CachedDescription {
+  /** Which question to Slack this answers ({@link nextQuestion}). */
+  question: number;
   description: string;
   purpose: string;
   topic: string;
@@ -33,6 +35,12 @@ type SlackClient = {
 
 const asking = new SharedLookup<string>();
 
+let questions = 0;
+/** Questions about channels are numbered as they are asked: an answer to an older one never replaces a newer one's. */
+export function nextQuestion(): number {
+  return ++questions;
+}
+
 /**
  * Get channel description with caching.
  * Returns combined purpose + topic, or empty string for DMs.
@@ -53,16 +61,16 @@ export async function getChannelDescription(client: SlackClient, channelId: stri
 
 /**
  * Keep what is known of a channel's purpose and topic: the next turn there asks Slack nothing. Returns the description.
- * `askedAt`: when Slack was asked. An answer to an older question never replaces what was learned after it was asked.
+ * `question`: the one this answers; without it, what the caller knows now.
  */
 export function noteChannelDescription(
   channelId: string,
   purpose: string,
   topic: string,
-  askedAt: number = Date.now(),
+  question: number = nextQuestion(),
 ): string {
   const known = cache.get(channelId);
-  if (known && known.fetchedAt > askedAt) return known.description;
+  if (known && known.question > question) return known.description;
 
   // Combine purpose and topic
   const parts: string[] = [];
@@ -72,16 +80,16 @@ export function noteChannelDescription(
   // Truncate and sanitize
   const description = sanitize(parts.join('\n').trim()).substring(0, MAX_DESCRIPTION_LENGTH);
 
-  cache.set(channelId, { description, purpose, topic, fetchedAt: Date.now() });
+  cache.set(channelId, { question, description, purpose, topic, fetchedAt: Date.now() });
   return description;
 }
 
 /** Never rejects: a channel that cannot be read has no description. */
 async function fetchDescription(client: SlackClient, channelId: string): Promise<string> {
-  const askedAt = Date.now();
+  const question = nextQuestion();
   try {
     const { channel } = await client.conversations.info({ channel: channelId });
-    return noteChannelDescription(channelId, channel?.purpose?.value || '', channel?.topic?.value || '', askedAt);
+    return noteChannelDescription(channelId, channel?.purpose?.value || '', channel?.topic?.value || '', question);
   } catch (error) {
     logger.debug('Failed to fetch channel description', {
       channelId,
