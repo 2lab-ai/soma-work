@@ -10,7 +10,6 @@ import type {
 } from '@soma/process-shared/mcp/base-mcp-server.js';
 import { BaseMcpServer } from '@soma/process-shared/mcp/base-mcp-server.js';
 import { McpServerLogger } from '@soma/process-shared/mcp/server-logger.js';
-import type { WorkflowType } from '@soma/process-shared/mcp/types.js';
 import {
   getDefaultSessionSnapshot,
   listModelCommands,
@@ -21,6 +20,7 @@ import {
 import { HierarchicalMemoryFileStore } from '@soma/process-shared/model-commands/hierarchical-memory-store.js';
 import { readHostReceipt } from '@soma/process-shared/model-commands/host-receipt.js';
 import { MemoryFileStore } from '@soma/process-shared/model-commands/memory-file-store.js';
+import { isWorkflowType } from '@soma/process-shared/model-commands/session-types.js';
 import { SkillFileStore } from '@soma/process-shared/model-commands/skill-file-store.js';
 import type {
   ModelCommandContext,
@@ -53,7 +53,7 @@ export function parseModelCommandContext(rawContext: string | undefined): ModelC
       channel: typeof parsed.channel === 'string' ? parsed.channel : undefined,
       threadTs: typeof parsed.threadTs === 'string' ? parsed.threadTs : undefined,
       user: typeof parsed.user === 'string' ? parsed.user : undefined,
-      workflow: parseWorkflowType(parsed.workflow),
+      workflow: isWorkflowType(parsed.workflow) ? parsed.workflow : undefined,
       renewState:
         parsed.renewState === 'pending_save' || parsed.renewState === 'pending_load' ? parsed.renewState : null,
       session: normalizeSessionSnapshot(isRecord(parsed.session) ? (parsed.session as any) : undefined),
@@ -291,22 +291,4 @@ export class ModelCommandMcpServer extends BaseMcpServer {
 
 function isRecord(value: unknown): value is Record<string, any> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function parseWorkflowType(raw: unknown): WorkflowType | undefined {
-  if (
-    raw === 'onboarding' ||
-    raw === 'jira-executive-summary' ||
-    raw === 'jira-brainstorming' ||
-    raw === 'jira-planning' ||
-    raw === 'jira-create-pr' ||
-    raw === 'pr-review' ||
-    raw === 'pr-fix-and-update' ||
-    raw === 'pr-docs-confluence' ||
-    raw === 'deploy' ||
-    raw === 'default'
-  ) {
-    return raw;
-  }
-  return undefined;
 }

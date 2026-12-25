@@ -13,6 +13,13 @@ import {
   type PermissionRequestContext,
 } from '@soma/mcp-server-permission';
 import type { ModelCommandContext } from 'somalib/model-commands/types';
+import {
+  getPermissionGatedServers,
+  levelSatisfies,
+  loadMcpToolPermissions,
+  type McpToolPermissionConfig,
+  type PermissionLevel,
+} from 'somalib/permission/mcp-tool-permission-config';
 import type { PermissionAdvice } from 'somalib/permission/shared-store';
 import { z } from 'zod';
 import { getAdminUsers, isAdminUser } from './admin-utils';
@@ -32,13 +39,6 @@ import {
 import { Logger } from './logger';
 import type { McpManager } from './mcp-manager';
 import { mcpToolGrantStore } from './mcp-tool-grant-store';
-import {
-  getPermissionGatedServers,
-  levelSatisfies,
-  loadMcpToolPermissions,
-  type McpToolPermissionConfig,
-  type PermissionLevel,
-} from './mcp-tool-permission-config';
 import { isSafePathSegment, normalizeTmpPath } from './path-utils';
 import { launchedFrom, launchFrom, MCP_LAUNCH_DIR } from './sandbox/mcp-launch-dir';
 import { sandboxOffFor } from './sandbox/sandbox-state';

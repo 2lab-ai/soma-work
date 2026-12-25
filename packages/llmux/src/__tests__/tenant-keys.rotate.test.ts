@@ -252,6 +252,15 @@ describe('llmux tenant keys — `key rotate` and stale-key detection', () => {
     fetchMock.mockRejectedValue(new DOMException('The operation timed out', 'TimeoutError'));
     await rotateTenantKey('U1');
     await expect(ensureTenantKey('U1')).resolves.toBeNull();
+
+    // Turns do not each ask a llmux that is down, and the shared key does not long outlast the failure.
+    fetchMock.mockReset();
+    fetchMock.mockResolvedValue(okResponse(rotatedDoc('k-1', 'lmk-new1-secret')));
+    await expect(ensureTenantKey('U1')).resolves.toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31_000);
+    await expect(ensureTenantKey('U1')).resolves.toEqual({ secret: 'lmk-new1-secret', baseUrl: LOCAL });
+    now.mockRestore();
   });
 
   it('a rotation answered without a secret, and a bot that dies before the answer, are rotated again too', async () => {
@@ -274,6 +283,21 @@ describe('llmux tenant keys — `key rotate` and stale-key detection', () => {
     fetchMock.mockResolvedValue(okResponse(rotatedDoc('k-1', 'lmk-new2-secret')));
     await expect(ensureTenantKey('U1')).resolves.toMatchObject({ secret: expect.stringMatching(/^lmk-new/) });
     expect(urlsOf()).toEqual([ROTATE_URL]);
+  });
+
+  it('one an admin revoked meanwhile stays refused: its owner is not moved to the shared key', async () => {
+    await seedIssuedKey();
+    fetchMock.mockRejectedValue(new DOMException('The operation timed out', 'TimeoutError'));
+    await rotateTenantKey('U1');
+    useTenantKeysFile(storePath);
+    fetchMock.mockReset();
+    fetchMock.mockImplementation(async (url: string) =>
+      url === KEYS_URL
+        ? okResponse({ keys: [{ id: 'k-1', name: 'Zhuge (U1)', revoked_at_ms: 1 }] })
+        : okResponse({ error: { message: 'no such key' } }, 404),
+    );
+    await expect(ensureTenantKey('U1')).resolves.toEqual({ secret: 'lmk-old1-secret', baseUrl: LOCAL });
+    expect(urlsOf()).toEqual([ROTATE_URL, KEYS_URL]);
   });
 
   it('a surface that only looks is not given such a key', async () => {

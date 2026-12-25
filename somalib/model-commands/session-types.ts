@@ -1,23 +1,28 @@
-/**
- * Workflow types for session routing
- */
-export type WorkflowType =
-  | 'onboarding'
-  | 'jira-executive-summary'
-  | 'jira-brainstorming'
-  | 'jira-planning'
-  | 'jira-create-pr'
-  | 'pr-review'
-  | 'pr-fix-and-update'
-  | 'pr-docs-confluence'
-  | 'deploy'
-  | 'default'
+/** The workflows a session is routed to. */
+export const WORKFLOW_TYPES = [
+  'onboarding',
+  'jira-executive-summary',
+  'jira-brainstorming',
+  'jira-planning',
+  'jira-create-pr',
+  'pr-review',
+  'pr-fix-and-update',
+  'pr-docs-confluence',
+  'deploy',
+  'default',
   // z controller session handoff entrypoints (issue #695, epic #694).
   // Host-level enforced: CONTINUE_SESSION.forceWorkflow → SessionInitializer.runDispatch
   // validates the <z-handoff> sentinel and parses typed metadata into
   // ConversationSession.handoffContext before deterministic workflow entry.
-  | 'z-plan-to-work'
-  | 'z-epic-update';
+  'z-plan-to-work',
+  'z-epic-update',
+] as const;
+
+export type WorkflowType = (typeof WORKFLOW_TYPES)[number];
+
+export function isWorkflowType(value: unknown): value is WorkflowType {
+  return (WORKFLOW_TYPES as readonly unknown[]).includes(value);
+}
 
 // ===============================================================
 // Session handoff (issue #695) — typed metadata persistence

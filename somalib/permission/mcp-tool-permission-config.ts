@@ -14,9 +14,9 @@
  */
 
 import * as fs from 'fs';
-import { Logger } from './logger';
+import { StderrLogger } from '../stderr-logger';
 
-const logger = new Logger('McpToolPermissionConfig');
+const logger = new StderrLogger('McpToolPermissionConfig');
 
 export type PermissionLevel = 'read' | 'write';
 
@@ -62,7 +62,8 @@ export function loadMcpToolPermissions(configFile: string): McpToolPermissionCon
 
     return result;
   } catch (error) {
-    logger.error('Failed to load MCP tool permissions', error);
+    // A JSON error quotes the text it failed on, and this file names hosts and accounts: its kind is all the log gets.
+    logger.error('Failed to load MCP tool permissions', { kind: error instanceof Error ? error.name : typeof error });
     return {};
   }
 }

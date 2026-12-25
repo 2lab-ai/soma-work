@@ -1,14 +1,11 @@
 import { createSocket } from 'node:dgram';
 import * as os from 'node:os';
-import { isLoopbackHost, plainAddress } from './loopback';
+import { isLoopbackHost, isThisMachine, plainAddress } from './loopback';
 
 /**
  * The llmux address to give a person for their own machine ({@link advertisedLlmuxBaseUrl}). The only I/O is
  * {@link defaultRouteIpv4}'s local routing-table lookup: nothing is sent, and no key is seen.
  */
-
-/** The listen-everywhere addresses: as a destination they mean this machine, like loopback. */
-const UNSPECIFIED_HOSTS: ReadonlySet<string> = new Set(['0.0.0.0', '[::]']);
 
 /**
  * The names container engines give a container for the machine it runs on (Docker, Podman, Lima, OrbStack, …). Only
@@ -30,7 +27,7 @@ const RFC1918_RE = /^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/;
  * tailnet handles don't resolve for everyone).
  */
 function isAdvertisableIpv4(address: string): boolean {
-  return !address.startsWith('127.') && !LINK_LOCAL_RE.test(address) && !CGNAT_RE.test(address);
+  return !isLoopbackHost(address) && !LINK_LOCAL_RE.test(address) && !CGNAT_RE.test(address);
 }
 
 /**
@@ -124,7 +121,7 @@ export interface AdvertiseProbes {
  *      host names only resolve for tailscale/mDNS-capable clients, and sending
  *      one would ship instructions that fail on a plain office network. No IP →
  *      `null`; the caller reports a configuration error instead of a card.
- * Unparseable input is returned unchanged — the DM degrades to showing what
+ * Unparseable input is returned unchanged, less a login — the DM degrades to showing what
  * the operator configured instead of throwing away the whole card.
  */
 export async function advertisedLlmuxBaseUrl(
@@ -138,10 +135,10 @@ export async function advertisedLlmuxBaseUrl(
   try {
     url = new URL(baseUrl);
   } catch {
-    return baseUrl;
+    return plainAddress(baseUrl);
   }
   if (CONTAINER_HOST_RE.test(url.hostname)) return null;
-  if (!isLoopbackHost(url.hostname) && !UNSPECIFIED_HOSTS.has(url.hostname)) return plainAddress(baseUrl);
+  if (!isThisMachine(url.hostname)) return plainAddress(baseUrl);
   const route = await (probes?.routeProbe ?? defaultRouteIpv4)().catch(() => null);
   const ip = route ?? primaryLanIpv4(probes?.interfaces);
   if (!ip) return null;

@@ -6,7 +6,7 @@
  *   4. 로드 실패를 조용히 빈값으로 떨어뜨리지 않는다 (WARN + `.bak` 폴백).
  *
  * The pattern is the one already proven in
- * `packages/process-shared/src/mcp-tool-grant-store.ts:119-121` (temp +
+ * `somalib/permission/mcp-tool-grant-store.ts:119-121` (temp +
  * rename), with three differences that the rule asks for and that store does
  * not provide: a shared entry point, a `.bak` generation of the last
  * *validated* content, and a loader that refuses to report an empty store when

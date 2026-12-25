@@ -11,10 +11,10 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import { McpServerLogger } from './mcp/server-logger';
+import { StderrLogger } from '../stderr-logger';
 import type { PermissionLevel } from './mcp-tool-permission-config';
 
-const logger = new McpServerLogger('McpToolGrantStore');
+const logger = new StderrLogger('McpToolGrantStore');
 
 /** How long a writer waits for the grants file lock, and when a held lock counts as abandoned. */
 const GRANT_LOCK_WAIT_MS = 5_000;

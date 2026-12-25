@@ -158,6 +158,10 @@ describe('the live llmux settings', () => {
       fs.symlinkSync(path.join(dir, 'elsewhere.json'), storePath);
       useSettingsFile(storePath);
       expect(settings.settings()).toEqual(OLD.llmux);
+      setLlmuxSettings({ apiKey: 'k3' });
+      expect(fs.lstatSync(storePath).isSymbolicLink()).toBe(true);
+      const kept = JSON.parse(fs.readFileSync(path.join(dir, 'elsewhere.json'), 'utf-8'));
+      expect(kept.llmux).toEqual({ ...OLD.llmux, apiKey: 'k3' });
     });
   });
 
@@ -324,6 +328,7 @@ describe('the live llmux settings', () => {
         'http://[::1]:3456',
         'http://localhost.:3456',
         'http://[::ffff:127.0.0.1]:3456',
+        'http://0.0.0.0:3456',
       ]) {
         setLlmuxSettings({ baseUrl });
         expect(settings.adminKey()).toBe('local-admin-secret');
@@ -332,6 +337,15 @@ describe('the live llmux settings', () => {
       // An unparseable baseUrl is NOT loopback.
       setLlmuxSettings({ baseUrl: 'not a url' });
       expect(settings.adminKey()).toBe('llmux-local');
+    });
+
+    it("an operator's own key goes to a remote llmux, never this machine's", () => {
+      const llmuxConfig = path.join(dir, 'llmux.json');
+      fs.writeFileSync(llmuxConfig, JSON.stringify({ proxy: { api_key: 'local-admin-secret' } }));
+      process.env.LLMUX_CONFIG = llmuxConfig;
+      setLlmuxSettings({ baseUrl: 'http://10.0.0.5:3456', apiKey: 'their-admin-key' });
+      expect(settings.adminKey()).toBe('their-admin-key');
+      expect(settings.adminKey('http://10.0.0.5:3456')).toBe('their-admin-key');
     });
 
     it('gates on the REQUEST destination, not the persisted setting', () => {

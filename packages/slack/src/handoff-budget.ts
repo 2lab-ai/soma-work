@@ -18,30 +18,9 @@
  *     fail CLOSED with reason `'no-session'`.
  */
 
-export type WorkflowType =
-  | 'onboarding'
-  | 'jira-executive-summary'
-  | 'jira-brainstorming'
-  | 'jira-planning'
-  | 'jira-create-pr'
-  | 'pr-review'
-  | 'pr-fix-and-update'
-  | 'pr-docs-confluence'
-  | 'deploy'
-  | 'default'
-  | 'z-plan-to-work'
-  | 'z-epic-update';
+import type { HandoffContext, WorkflowType } from './dispatch-abort';
 
-export interface HandoffContext {
-  handoffKind: 'plan-to-work' | 'work-complete';
-  sourceIssueUrl: string | null;
-  escapeEligible: boolean;
-  tier: 'tiny' | 'small' | 'medium' | 'large' | 'xlarge' | null;
-  issueRequiredByUser: boolean;
-  parentEpicUrl: string | null;
-  chainId: string;
-  hopBudget: number;
-}
+export type { HandoffContext, WorkflowType };
 
 export interface ConversationSession {
   autoHandoffBudget?: number;
