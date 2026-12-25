@@ -150,33 +150,35 @@ describe('readSessionsFile', () => {
 describe('SessionsFileBackup', () => {
   it('writes the first saved text, then waits for the interval', () => {
     const backup = new SessionsFileBackup(file, 1000);
-    backup.saved('[1]', 0o600, '', 10_000);
-    backup.saved('[2]', 0o600, '', 10_500);
+    backup.renew('[1]', 0o600, '', 10_000);
+    backup.renew('[2]', 0o600, '', 10_500);
     expect(fs.readFileSync(`${file}.bak`, 'utf-8')).toBe('[1]');
-    backup.saved('[3]', 0o600, '', 11_000);
+    backup.renew('[3]', 0o600, '', 11_000);
     expect(fs.readFileSync(`${file}.bak`, 'utf-8')).toBe('[3]');
     expect(fs.statSync(`${file}.bak`).mode & 0o777).toBe(0o600);
   });
 
-  it('is on disk under its name when it is reported as written', () => {
+  it('is flushed under its name', () => {
+    let flushed = '';
     vi.mocked(fsyncDir).mockImplementationOnce(() => {
-      expect(fs.readFileSync(`${file}.bak`, 'utf-8')).toBe('[1]');
+      flushed = fs.readFileSync(`${file}.bak`, 'utf-8');
     });
-    expect(new SessionsFileBackup(file, 1000).saved('[1]', 0o600, '', 10_000)).toBe(true);
+    new SessionsFileBackup(file, 1000).renew('[1]', 0o600, '', 10_000);
+    expect(flushed).toBe('[1]');
     expect(fsyncDir).toHaveBeenLastCalledWith(dir);
   });
 
   it('does not wait when what must be kept changed', () => {
     const backup = new SessionsFileBackup(file, 1000);
-    backup.saved('[1]', 0o600, '', 10_000);
-    backup.saved('[2]', 0o600, 'C1:1.1', 10_001);
+    backup.renew('[1]', 0o600, '', 10_000);
+    backup.renew('[2]', 0o600, 'C1:1.1', 10_001);
     expect(fs.readFileSync(`${file}.bak`, 'utf-8')).toBe('[2]');
   });
 
   it('a clock that went back does not stop the backups', () => {
     const backup = new SessionsFileBackup(file, 1000);
-    backup.saved('[1]', 0o600, '', 10_000);
-    backup.saved('[2]', 0o600, '', 1_000);
+    backup.renew('[1]', 0o600, '', 10_000);
+    backup.renew('[2]', 0o600, '', 1_000);
     expect(fs.readFileSync(`${file}.bak`, 'utf-8')).toBe('[2]');
   });
 
@@ -184,10 +186,11 @@ describe('SessionsFileBackup', () => {
     fs.mkdirSync(`${file}.bak`);
     fs.writeFileSync(path.join(`${file}.bak`, 'x'), '');
     const backup = new SessionsFileBackup(file, 1000);
-    expect(backup.saved('[1]', 0o600, '', 10_000)).toBe(false);
+    backup.renew('[1]', 0o600, '', 10_000);
     expect(fs.readdirSync(dir)).toEqual(['sessions.json.bak']);
     // The next save writes it, however soon.
     fs.rmSync(`${file}.bak`, { recursive: true });
-    expect(backup.saved('[2]', 0o600, '', 10_001)).toBe(true);
+    backup.renew('[2]', 0o600, '', 10_001);
+    expect(fs.readFileSync(`${file}.bak`, 'utf-8')).toBe('[2]');
   });
 });

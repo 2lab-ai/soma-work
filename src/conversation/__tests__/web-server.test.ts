@@ -118,6 +118,10 @@ describe('ConversationWebServer Authentication', () => {
       try {
         expect(await isAdmin('U_OTHER')).toBe(false);
         expect(await isAdmin('U_ADMIN')).toBe(true);
+        // No admin named is nobody, not everybody.
+        vi.stubEnv('ADMIN_USERS', '');
+        resetAdminUsersCache();
+        expect(await isAdmin('U_ADMIN')).toBe(false);
       } finally {
         vi.unstubAllEnvs();
         resetAdminUsersCache();

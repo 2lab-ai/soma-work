@@ -12,6 +12,26 @@ const { TEST_DATA_DIR } = vi.hoisted(() => {
 });
 vi.mock('../env-paths', () => ({ DATA_DIR: TEST_DATA_DIR }));
 
+/** While on, no copy of a damaged file can be made; everything else still writes. */
+const noCopies = vi.hoisted(() => ({ on: false }));
+vi.mock('node:fs', async (original) => {
+  const real = await original<typeof import('node:fs')>();
+  const refuse = (target: unknown) => {
+    if (noCopies.on && String(target).includes('.damaged-')) throw new Error('EIO');
+  };
+  const guarded = {
+    linkSync: (from: fs.PathLike, to: fs.PathLike) => {
+      refuse(to);
+      real.linkSync(from, to);
+    },
+    renameSync: (from: fs.PathLike, to: fs.PathLike) => {
+      refuse(to);
+      real.renameSync(from, to);
+    },
+  };
+  return { ...real, ...guarded, default: { ...real, ...guarded } };
+});
+
 // Its writes land in DATA_DIR after the test that caused them.
 vi.mock('../metrics/event-emitter', () => ({
   getMetricsEmitter: () => new Proxy({}, { get: () => async () => undefined }),
@@ -54,7 +74,33 @@ describe('a damaged sessions.json', () => {
     fs.rmSync(TEST_DATA_DIR, { recursive: true, force: true });
     fs.mkdirSync(TEST_DATA_DIR, { recursive: true });
   });
-  afterEach(() => fs.rmSync(TEST_DATA_DIR, { recursive: true, force: true }));
+  afterEach(() => {
+    noCopies.on = false;
+    fs.rmSync(TEST_DATA_DIR, { recursive: true, force: true });
+  });
+
+  it('is not written over while no copy of it can be kept', () => {
+    const text = pretty(many(5)).slice(0, -20);
+    fs.writeFileSync(FILE, text);
+    noCopies.on = true;
+    const { registry, loaded } = boot();
+    expect(loaded).toBe(4);
+    expect(() => registry.saveSessionsOrThrow()).toThrow('no copy');
+    expect(fs.readFileSync(FILE, 'utf-8')).toBe(text);
+
+    noCopies.on = false;
+    registry.saveSessionsOrThrow();
+    expect(onDisk()).toHaveLength(4);
+    expect(fs.readFileSync(path.join(TEST_DATA_DIR, damagedCopies()[0]), 'utf-8')).toBe(text);
+  });
+
+  it('nor is one whose text is whole but holds a damaged record', () => {
+    const text = pretty([rec(0), rec(1, { sourceWorkingDirs: { not: 'a list' } })]);
+    fs.writeFileSync(FILE, text);
+    noCopies.on = true;
+    boot();
+    expect(fs.readFileSync(FILE, 'utf-8')).toBe(text);
+  });
 
   it('cut at the end, with no backup yet: only the cut record is lost, and the file is kept', () => {
     const text = pretty(many(50)).slice(0, -20);
@@ -257,6 +303,19 @@ describe('a damaged sessions.json', () => {
     const { registry } = boot();
     registry.terminateSession('C1-1001.1');
     fs.writeFileSync(FILE, fs.readFileSync(FILE, 'utf-8').slice(0, -20));
+    const { registry: next, loaded } = boot();
+    expect(loaded).toBe(2);
+    expect(next.getSession('C1', '1001.1')).toBeUndefined();
+  });
+
+  it('nor when the machine went down before the save that ended it was on disk', () => {
+    fs.writeFileSync(FILE, pretty(many(3)));
+    const { registry } = boot();
+    fs.rmSync(FILE);
+    fs.mkdirSync(path.join(FILE, 'in the way'), { recursive: true }); // the save gets as far as its last step
+    registry.terminateSession('C1-1001.1');
+    fs.rmSync(FILE, { recursive: true });
+    fs.writeFileSync(FILE, '');
     const { registry: next, loaded } = boot();
     expect(loaded).toBe(2);
     expect(next.getSession('C1', '1001.1')).toBeUndefined();

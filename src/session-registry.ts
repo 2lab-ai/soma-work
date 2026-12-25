@@ -69,7 +69,7 @@ import {
 } from './session/agent-registry';
 import { resolveEffectiveAutoCompact } from './session/autocompact-policy';
 import { sanitizeCronJob } from './session/cron-job';
-import { keepDamagedFile, readSessionsFile, SessionsFileBackup } from './session/sessions-file';
+import { keepDamagedFile, readSessionsFile, SessionsFileBackup, stillUnkept } from './session/sessions-file';
 import { closeTaskList, sanitizeTaskLedger } from './session/task-ledger';
 import { type ArchivedSession, getArchiveStore, type SessionLifecycleOutcome } from './session-archive';
 import { buildLegacySessionKey, buildWorkSessionKey, normalizeSessionKey } from './session-identity';
@@ -853,6 +853,8 @@ export class SessionRegistry {
   private _crashRecoveredSessions: CrashRecoveredSession[] = [];
   private _resumeHeldAfterUncleanExit = false;
   private readonly sessionsFileBackup = new SessionsFileBackup(SESSIONS_FILE);
+  /** Damaged files the load could not keep a copy of: no save writes over them until it can. */
+  private unkeptFiles: string[] = [];
   private _incidentResultsOwed: IncidentResultOwed[] = [];
 
   /**
@@ -4013,6 +4015,10 @@ export class SessionRegistry {
       if (!fs.existsSync(DATA_DIR)) {
         fs.mkdirSync(DATA_DIR, { recursive: true });
       }
+      this.unkeptFiles = stillUnkept(this.unkeptFiles);
+      if (this.unkeptFiles.length > 0) {
+        throw new Error(`not saved: no copy of the damaged ${this.unkeptFiles.join(', ')} could be kept`);
+      }
 
       // #855 — a dashboard task the load could not archive stays, as it was, for the next load.
       const sessionsArray: SerializedSession[] = [...this.unarchivedDashboardTasks];
@@ -4243,6 +4249,7 @@ export class SessionRegistry {
         // Tombstones first: a crash between the two writes must never leave
         // the lock of a just-removed halted session in neither file.
         this.writeSafeguardTombstones();
+        this.sessionsFileBackup.renew(text, mode, this.mustKeepOf(sessionsArray));
         fs.renameSync(tempFile, SESSIONS_FILE);
       } catch (writeError) {
         try {
@@ -4252,7 +4259,6 @@ export class SessionRegistry {
         }
         throw writeError;
       }
-      this.sessionsFileBackup.saved(text, mode, this.mustKeepOf(sessionsArray));
       this.logger.info(`Saved ${sessionsArray.length} sessions to file`);
     }
   }
@@ -4560,6 +4566,7 @@ export class SessionRegistry {
         this.logger.debug('No sessions file found');
         return 0;
       }
+      this.unkeptFiles = file.unkept;
       const sessionsArray = file.records as SerializedSession[];
       /** The file, or a record in it, is not what was saved. */
       let damaged = file.damaged;
@@ -5067,7 +5074,13 @@ export class SessionRegistry {
           this.keepLockOfUnusableRecord(serialized);
         }
       }
-      if (damaged && file.text !== undefined) keepDamagedFile(SESSIONS_FILE, file.text, 'a record in it is damaged');
+      if (
+        damaged &&
+        file.text !== undefined &&
+        !keepDamagedFile(SESSIONS_FILE, file.text, 'a record in it is damaged')
+      ) {
+        this.unkeptFiles = [SESSIONS_FILE];
+      }
 
       // A damaged file does not say what ran last (a backup record is minutes old, a lost one may have been the turn
       // that took over): no turn starts from it either.
@@ -5138,7 +5151,7 @@ export class SessionRegistry {
       } else if (file.text !== undefined) {
         // The backup on disk may be missing, broken, or older than this file: a write of it that failed is only
         // tried again by the process it failed in.
-        this.sessionsFileBackup.saved(file.text, sessionsFileMode(), this.mustKeepOf(sessionsArray));
+        this.sessionsFileBackup.renew(file.text, sessionsFileMode(), this.mustKeepOf(sessionsArray));
       }
 
       return loaded;

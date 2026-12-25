@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import Fastify from 'fastify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SECRETS_DIR } from '../../env-paths';
 import { listSecrets } from '../../secrets/secret-admin-store';
@@ -66,6 +67,20 @@ describe('generatedSessionSecret', () => {
     }
   });
 
+  it('is flushed under its own name, not only under the temporary one', async () => {
+    const flushed: string[][] = [];
+    vi.doMock('@soma/common/atomic-write', async (original) => {
+      const real = await original<typeof import('@soma/common/atomic-write')>();
+      return { ...real, fsyncDir: (dir: string) => void flushed.push(fs.readdirSync(dir)) };
+    });
+    try {
+      (await fresh())();
+      expect(flushed[flushed.length - 1]).toContain('.dashboard-session-key');
+    } finally {
+      vi.doUnmock('@soma/common/atomic-write');
+    }
+  });
+
   it('a store that cannot be written still gives one key for this run', async () => {
     fs.writeFileSync(SECRETS_DIR, 'not a folder');
     const secret = await fresh();
@@ -80,6 +95,34 @@ describe('generatedSessionSecret', () => {
 });
 
 describe('the sign-in cookie of an install that set no key', () => {
+  it('still signs its owner in after a restart', async () => {
+    vi.stubEnv('CONVERSATION_VIEWER_TOKEN', '');
+    vi.stubEnv('DASHBOARD_JWT_SECRET', '');
+    const boot = async () => {
+      vi.resetModules();
+      const oauth = await import('../oauth');
+      const server = Fastify();
+      await oauth.registerOAuthRoutes(server);
+      return { server, oauth };
+    };
+    try {
+      const before = await boot();
+      const token = before.oauth.issueSlackToken({ slackUserId: 'U1', email: 'a@x.com', name: 'A' });
+      const login = await before.server.inject({ url: `/auth/sso?token=${encodeURIComponent(token)}` });
+      const cookie = String(login.headers['set-cookie']).split(';')[0];
+      const me = (server: typeof before.server) => server.inject({ url: '/auth/me', headers: { cookie } });
+
+      expect((await me((await boot()).server)).json()).toMatchObject({ user: { slackUserId: 'U1' } });
+
+      // The key is what it hangs on: without it nobody is signed in.
+      fs.rmSync(SECRETS_DIR, { recursive: true, force: true });
+      expect((await me((await boot()).server)).statusCode).toBe(401);
+    } finally {
+      vi.unstubAllEnvs();
+      fs.rmSync(SECRETS_DIR, { recursive: true, force: true });
+    }
+  });
+
   it('is its own: a second install on the same machine does not replace it', async () => {
     vi.stubEnv('CONVERSATION_VIEWER_TOKEN', '');
     vi.stubEnv('DASHBOARD_JWT_SECRET', '');

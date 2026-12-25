@@ -8,7 +8,7 @@
  *
  * Not the shared `atomicWriteJson` helpers: they read, check and back up the previous file, and fsync, on every call,
  * for a file of megabytes that is saved many times a minute on the event loop. The backup here is written at most once
- * per interval, from the text that was just saved, and it is the copy that is flushed to disk.
+ * per interval, from the text that is about to be saved, and it is the copy that is flushed to disk.
  */
 import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -29,18 +29,24 @@ export interface SessionsFileRead {
   text?: string;
   /** The live file was missing beside a backup, unreadable, or not a whole list of records. */
   damaged: boolean;
+  /** Damaged files that could not be kept beside themselves: nothing may be written over them yet. */
+  unkept: string[];
 }
 
 type Copy =
   | { state: 'missing' }
   | { state: 'whole'; records: object[]; text: string }
-  | { state: 'damaged'; records: object[] };
+  | { state: 'damaged'; records: object[]; kept: boolean };
 
 export function readSessionsFile(file: string): SessionsFileRead {
   const live = readCopy(file);
-  if (live.state === 'whole') return { records: live.records, text: live.text, found: true, damaged: false };
-  const backup = readCopy(`${file}.bak`);
-  if (live.state === 'missing' && backup.state === 'missing') return { records: [], found: false, damaged: false };
+  if (live.state === 'whole')
+    return { records: live.records, text: live.text, found: true, damaged: false, unkept: [] };
+  const backupFile = `${file}.bak`;
+  const backup = readCopy(backupFile);
+  if (live.state === 'missing' && backup.state === 'missing') {
+    return { records: [], found: false, damaged: false, unkept: [] };
+  }
 
   const salvaged = live.state === 'missing' ? [] : live.records;
   const known = new Set(salvaged.flatMap(identitiesOf));
@@ -50,7 +56,11 @@ export function readSessionsFile(file: string): SessionsFileRead {
     `${file} is ${live.state === 'missing' ? 'missing' : 'damaged'} — ${salvaged.length} session(s) read from it, ` +
       `${missing.length} more from its backup`,
   );
-  return { records: [...salvaged, ...missing], found: true, damaged: true };
+  const unkept = [
+    live.state === 'damaged' && !live.kept && file,
+    backup.state === 'damaged' && !backup.kept && backupFile,
+  ];
+  return { records: [...salvaged, ...missing], found: true, damaged: true, unkept: unkept.filter((f) => f !== false) };
 }
 
 function readCopy(file: string): Copy {
@@ -59,25 +69,22 @@ function readCopy(file: string): Copy {
     text = fs.readFileSync(file, 'utf-8');
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { state: 'missing' };
-    keepDamagedFile(file, undefined, error);
-    return { state: 'damaged', records: [] };
+    return { state: 'damaged', records: [], kept: keepDamagedFile(file, undefined, error) };
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
   } catch {
     // Not the parser's message: it quotes the text.
-    keepDamagedFile(file, text, 'not valid JSON');
-    return { state: 'damaged', records: salvageRecords(text) };
+    return { state: 'damaged', records: salvageRecords(text), kept: keepDamagedFile(file, text, 'not valid JSON') };
   }
   if (!Array.isArray(parsed)) {
-    keepDamagedFile(file, text, 'not a list of sessions');
-    return { state: 'damaged', records: [] };
+    return { state: 'damaged', records: [], kept: keepDamagedFile(file, text, 'not a list of sessions') };
   }
   const records = parsed.filter(isRecord);
   if (records.length === parsed.length) return { state: 'whole', records, text };
-  keepDamagedFile(file, text, `${parsed.length - records.length} of its records are not sessions`);
-  return { state: 'damaged', records };
+  const why = `${parsed.length - records.length} of its records are not sessions`;
+  return { state: 'damaged', records, kept: keepDamagedFile(file, text, why) };
 }
 
 const isRecord = (value: unknown): value is object =>
@@ -117,8 +124,9 @@ export function salvageRecords(text: string): object[] {
 /**
  * Keep `file` as it is now under a name no save writes to. The name is the content's hash, so the same damage read on
  * every boot is kept once. A link, not a copy: a later save replaces the live name and leaves the kept file alone.
+ * False when it could not be kept: it is then the only copy.
  */
-export function keepDamagedFile(file: string, text: string | undefined, why: unknown): void {
+export function keepDamagedFile(file: string, text: string | undefined, why: unknown): boolean {
   const id =
     text === undefined ? `unreadable-${Date.now()}` : createHash('sha256').update(text).digest('hex').slice(0, 16);
   const kept = `${file}.damaged-${id}`;
@@ -129,13 +137,28 @@ export function keepDamagedFile(file: string, text: string | undefined, why: unk
       else fs.linkSync(file, kept);
     }
     logger.error(`${file} cannot be used (${reason}) — kept as ${kept}`);
+    return true;
   } catch (error) {
     if (text !== undefined && writeText(kept, text, 0o600)) {
       logger.error(`${file} cannot be used (${reason}) — copied to ${kept}`);
-      return;
+      return true;
     }
     logger.error(`${file} cannot be used (${reason}) and could not be kept beside itself`, error);
+    return false;
   }
+}
+
+/** The files of `unkept` that still cannot be kept: tried again before each save, which must not write over them. */
+export function stillUnkept(unkept: readonly string[]): string[] {
+  return unkept.filter((file) => {
+    let text: string | undefined;
+    try {
+      text = fs.readFileSync(file, 'utf-8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; // moved away by a person
+    }
+    return !keepDamagedFile(file, text, 'damaged when it was read at the start');
+  });
 }
 
 /** `<file>.bak`: the saved text, written at most once per interval — at once when what a restore must not lose changed. */
@@ -149,16 +172,16 @@ export class SessionsFileBackup {
   ) {}
 
   /**
-   * `text` is now the live file. `mustKeep` is what a restore from an older backup would get wrong at a cost: a lock
-   * gone, an ended session alive again. True when the backup was written; a failure is logged only, the save itself has succeeded.
+   * `text` is the live file, or is about to be: the backup goes first, so that a live file torn by a power loss never
+   * stands beside an older one. `mustKeep` is what a restore from an older backup would get wrong at a cost: a lock
+   * gone, an ended session alive again. A failure is logged only, and the next call tries again.
    */
-  saved(text: string, mode: number, mustKeep: string, now: number = Date.now()): boolean {
+  renew(text: string, mode: number, mustKeep: string, now: number = Date.now()): void {
     const age = this.writtenAt === undefined ? Number.POSITIVE_INFINITY : now - this.writtenAt;
-    if (age >= 0 && age < this.intervalMs && mustKeep === this.mustKeep) return false;
-    if (!writeText(`${this.file}.bak`, text, mode)) return false;
+    if (age >= 0 && age < this.intervalMs && mustKeep === this.mustKeep) return;
+    if (!writeText(`${this.file}.bak`, text, mode)) return;
     this.writtenAt = now;
     this.mustKeep = mustKeep;
-    return true;
   }
 }
 

@@ -7,7 +7,7 @@
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { atomicWriteFile } from '@soma/common/atomic-write';
+import { atomicWriteFile, fsyncDir } from '@soma/common/atomic-write';
 import { SECRETS_DIR } from '../env-paths';
 import { Logger } from '../logger';
 
@@ -50,6 +50,7 @@ function saveFirst(file: string, created: string): string {
   try {
     // Unlike a rename, a link does not replace a file that is there.
     fs.linkSync(own, file);
+    fsyncDir(path.dirname(file));
   } catch (error) {
     const first = readKey(file);
     if (!first) throw error;
