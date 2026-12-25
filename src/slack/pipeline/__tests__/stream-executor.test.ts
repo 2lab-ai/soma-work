@@ -7560,19 +7560,34 @@ describe('compaction failure delivered as content (transcript repair + unwedge)'
       ['a poisoned turn', 'API Error: 400 messages: text content blocks must be non-empty', '질문', plainSession],
       ['an overflowed turn', 'Prompt is too long', '아주 긴 메시지', plainSession],
     ])('%s', async (_name, turnText, text, makeSession) => {
-      for (const when of ['while it waits for its CLI', 'before it gets there'] as const) {
+      const next = new AbortController();
+      const takenBy = (deps: any) => {
+        deps.requestCoordinator.getController = vi.fn().mockReturnValue(next);
+      };
+      const cases: Record<string, (deps: any, own: AbortController) => void> = {
+        // The next turn runs its CLI already: a wait for "the session's CLI" would end that one.
+        'before it gets there': (deps) => takenBy(deps),
+        'stopped while it waits': (deps, own) => {
+          deps.claudeHandler.awaitPreviousRunEnd = vi.fn(async () => own.abort('supersede'));
+        },
+        'taken while it waits, without a stop': (deps) => {
+          deps.claudeHandler.awaitPreviousRunEnd = vi.fn(async () => takenBy(deps));
+        },
+        'taken while it waits for a CLI that cannot be ended': (deps) => {
+          deps.claudeHandler.awaitPreviousRunEnd = vi.fn(async () => {
+            takenBy(deps);
+            throw new Error('still running');
+          });
+        },
+      };
+      for (const [when, arrange] of Object.entries(cases)) {
         const deps = createRepairDeps(turnText);
         const executor = new StreamExecutor(deps);
         const say = vi.fn().mockResolvedValue({ ts: 'msg_ts' });
         const session = makeSession();
         const model = session.model;
         const params = executeParams(session, say, text);
-        if (when === 'before it gets there') {
-          // The next turn runs its CLI already: a wait for "the session's CLI" would end that one.
-          deps.requestCoordinator.getController = vi.fn().mockReturnValue(new AbortController());
-        } else {
-          deps.claudeHandler.awaitPreviousRunEnd = vi.fn(async () => params.abortController.abort('supersede'));
-        }
+        arrange(deps, params.abortController);
 
         const result = await executor.execute(params);
 

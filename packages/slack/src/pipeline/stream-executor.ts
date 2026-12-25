@@ -5150,16 +5150,18 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     turn: AbortController | undefined,
   ) {
     this.endIfSuperseded(sessionKey, turn);
+    let cliGone = true;
     try {
       await this.deps.claudeHandler.awaitPreviousRunEnd(sessionKey, turn?.signal);
     } catch (error) {
+      cliGone = false;
       this.logger.warn('Transcript repair skipped: the CLI that writes it still runs', {
         sessionKey,
         error: (error as Error)?.message ?? String(error),
       });
-      return { transcriptPath: null, repairedBlocks: 0 };
     }
-    this.endIfSuperseded(sessionKey, turn);
+    this.endIfSuperseded(sessionKey, turn); // however the wait ended
+    if (!cliGone) return { transcriptPath: null, repairedBlocks: 0 };
     session.transcriptRepairAttemptedAtMs = Date.now();
     return sanitizeTranscriptEmptyTextBlocks(sessionId);
   }
