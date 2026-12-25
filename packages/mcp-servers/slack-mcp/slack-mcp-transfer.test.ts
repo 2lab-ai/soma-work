@@ -1,4 +1,5 @@
 /** Files go through the bot, not into it: sent from the disk, saved as they come, stopped with the call. */
+import dns from 'node:dns';
 import * as fs from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
@@ -163,6 +164,25 @@ describe('slack-mcp files', () => {
     await expect(uploadFile(to('/count'), zeros('empty.bin', 0), where)).resolves.toEqual({ id: 'F1' });
     expect(counted).toBe(0);
   });
+
+  it('a connection that takes long is waited for', async () => {
+    const lookup = dns.lookup;
+    const slow = vi.spyOn(dns, 'lookup').mockImplementation(((...args: Parameters<typeof lookup>) => {
+      setTimeout(() => lookup(...args), 6_000);
+    }) as never);
+    try {
+      const slack = to('/count');
+      const address = slack.files.getUploadURLExternal;
+      slack.files.getUploadURLExternal = async () => {
+        const given = await address();
+        return { ...given, upload_url: given.upload_url.replace('127.0.0.1', 'localhost') };
+      };
+      await expect(uploadFile(slack, zeros('slow.bin', 1024), where)).resolves.toEqual({ id: 'F1' });
+      expect(slow).toHaveBeenCalled();
+    } finally {
+      slow.mockRestore();
+    }
+  }, 20_000);
 
   it('the end of the call ends an upload nobody answers', async () => {
     const stop = new AbortController();

@@ -91,7 +91,7 @@ describe('loadMcpToolPermissions', () => {
       expect(loadMcpToolPermissions(configFile)).toEqual({});
       const log = written.mock.calls.join('\n');
       expect(log).toContain('SyntaxError');
-      expect(log).not.toContain('db.inter');
+      for (const word of ['db.', 'internal', 'example']) expect(log).not.toContain(word);
     } finally {
       written.mockRestore();
     }

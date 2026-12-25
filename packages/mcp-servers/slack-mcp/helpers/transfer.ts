@@ -34,9 +34,10 @@ async function sendBytes(url: string, source: FileHandle, size: number, signal?:
   const request = (url.startsWith('http:') ? http : https).request(url, {
     method: 'POST',
     headers: { 'content-length': size },
+    timeout: STILL_MS, // Here, not by `setTimeout`: until it is connected Node's own 5 s would hold.
     signal,
   });
-  request.setTimeout(STILL_MS, () => request.destroy(new Error('File upload failed: Slack stopped taking the file')));
+  request.on('timeout', () => request.destroy(new Error('File upload failed: Slack stopped taking the file')));
   const answered = once(request, 'response') as Promise<[http.IncomingMessage]>;
   const bytes = size > 0 ? source.createReadStream({ end: size - 1, autoClose: false }) : Readable.from([]);
   const allOf = async function* (parts: AsyncIterable<Buffer>) {
