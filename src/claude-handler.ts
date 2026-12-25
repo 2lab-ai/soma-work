@@ -1677,12 +1677,12 @@ export class ClaudeHandler implements TurnSteeringPort {
   }
 
   /**
-   * #1473 — before a turn's query starts: an abandoned run of the session ends (its loop settles and closes its query,
+   * #1473 — before a turn's query starts, or the session's transcript is rewritten: an abandoned run of the session ends (its loop settles and closes its query,
    * `runsEnding`), and the session's previous CLI exits. Both bounded; a Stop of this turn ends the wait. A previous
    * CLI still alive at the bound is killed; one that survives the kill fails this turn (never two CLIs on one
    * transcript).
    */
-  private async awaitPreviousRunEnd(sessionKey: string, signal: AbortSignal | undefined): Promise<void> {
+  async awaitPreviousRunEnd(sessionKey: string, signal?: AbortSignal): Promise<void> {
     const startedAt = Date.now();
     const previous = this.runsEnding.get(sessionKey);
     if (previous) {
@@ -2778,14 +2778,15 @@ export class ClaudeHandler implements TurnSteeringPort {
         const transit = resultTransit.summary();
         if (transit) this.logger.info('Turn results handled by the host', { ...transit, sessionKey: steerKey });
         channel.close();
-        // #1473 — the frames left the query open for the held turn's settlement, done above. Close it now — one owner,
-        // whatever ended the loop (a result, a stop, a failure) — bounded, so a wedged CLI cannot hold the loop's end.
-        await this.closeQuery(activeQuery, processOwner);
+        // Before the close: the host does not wait for the CLI to exit, and by then the slot may be the next turn's.
         if (steerKey && this.activeQueries.get(steerKey)?.query === activeQuery) {
           this.activeQueries.delete(steerKey);
         }
         // #1473 — the host reads this when the run settles: how long the slot was held after the turn had ended.
         if (steerKey) this.turnLoopEndedAt.set(steerKey, Date.now());
+        // #1473 — the frames left the query open for the held turn's settlement, done above. Close it now — one owner,
+        // whatever ended the loop (a result, a stop, a failure) — bounded, so a wedged CLI cannot hold the loop's end.
+        await this.closeQuery(activeQuery, processOwner);
       }
     } finally {
       // The CLI never opened the turn: the rollback did not run — its span and the moved anchor go back.
@@ -3248,7 +3249,7 @@ export class ClaudeHandler implements TurnSteeringPort {
   private readonly turnLoopEndedAt = new Map<string, number>();
 
   /**
-   * #1473 — when the turn loop of `sessionKey`'s last run ended (its CLI gone, its verdicts decided), once: the
+   * #1473 — when the turn loop of `sessionKey`'s last run ended (its verdicts decided), once: the
    * reading forgets it. The host reads it as the run settles; the gap is what the run's slot waited for after that.
    */
   takeTurnLoopEndedAt(sessionKey: string): number | undefined {

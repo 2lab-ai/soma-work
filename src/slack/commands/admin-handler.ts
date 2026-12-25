@@ -1,6 +1,5 @@
 import fs from 'fs';
 import { getAdminUsers, isAdminUser, resetAdminUsersCache } from '../../admin-utils';
-import { invalidateChannelCache } from '../../channel-description-cache';
 import { getAllChannels, scanChannels } from '../../channel-registry';
 import { ENV_FILE } from '../../env-paths';
 import { redactAnthropicSecrets } from '../../logger';
@@ -137,7 +136,6 @@ export class AdminHandler implements CommandHandler {
       try {
         const total = await scanChannels(this.deps.slackApi.getClient() as never);
         const channels = getAllChannels();
-        for (const ch of channels) invalidateChannelCache(ch.id);
         const mapped = channels.filter((c) => c.repos.length > 0);
         lines.push(`✅ Channel scan: ${total} channel(s), ${mapped.length} with repo mappings`);
         for (const ch of mapped) {

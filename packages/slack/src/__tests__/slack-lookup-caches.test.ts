@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getChannelDescription, invalidateChannelCache } from '../channel-description-cache';
+import { registerChannel, scanChannels, unregisterChannel, upsertChannel } from '../channel-registry';
 import { forgetUserNames, resolveUserName } from '../user-name-cache';
 
 const HOUR = 60 * 60 * 1000;
@@ -115,6 +116,125 @@ describe('getChannelDescription — an old answer now beats a fresh one later', 
     await Promise.all([getChannelDescription(c, 'C1'), getChannelDescription(c, 'C1')]);
     await expect(getChannelDescription(c, 'D1')).resolves.toBe('');
     expect(infoOf(c)).toHaveBeenCalledTimes(1);
+  });
+
+  it('a channel the start-up scan, a join or the bot itself described is asked about by no turn', async () => {
+    const said = (id: string, purpose: string) => ({ id, is_member: true, purpose: { value: purpose }, topic: {} });
+    const slack = {
+      conversations: {
+        list: vi.fn(async () => ({ channels: [said('C1', 'scanned'), said('C2', '')], response_metadata: {} })),
+        info: vi.fn(async () => ({ channel: said('C3', 'joined') })),
+      },
+    } as never;
+    await scanChannels(slack);
+    await registerChannel(slack, 'C3');
+    upsertChannel({ id: 'C4', name: 'made', purpose: 'made here' });
+
+    const c = client(async () => channel('asked'));
+    await expect(getChannelDescription(c, 'C1')).resolves.toBe('scanned');
+    await expect(getChannelDescription(c, 'C2')).resolves.toBe('');
+    await expect(getChannelDescription(c, 'C3')).resolves.toBe('joined');
+    await expect(getChannelDescription(c, 'C4')).resolves.toBe('made here');
+    expect(infoOf(c)).not.toHaveBeenCalled();
+  });
+
+  it('a scan asked before a turn’s own look, and answered after it, does not put the old description back', async () => {
+    let answerScan: (purpose: string) => void = () => {};
+    const slack = {
+      conversations: {
+        list: vi.fn(
+          () =>
+            new Promise((resolve) => {
+              answerScan = (purpose) =>
+                resolve({
+                  channels: [{ id: 'C1', is_member: true, purpose: { value: purpose }, topic: {} }],
+                  response_metadata: {},
+                });
+            }),
+        ),
+      },
+    } as never;
+    const scan = scanChannels(slack); // the clock stands still: it cannot tell which was asked first
+    const c = client(async () => channel('new'));
+    await expect(getChannelDescription(c, 'C1')).resolves.toBe('new');
+    answerScan('old');
+    await scan;
+    await expect(getChannelDescription(c, 'C1')).resolves.toBe('new');
+
+    // A scan asked after it is the newer word.
+    const again = scanChannels(slack);
+    answerScan('newer');
+    await again;
+    await expect(getChannelDescription(c, 'C1')).resolves.toBe('newer');
+    expect(infoOf(c)).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    'a join',
+    'the re-read after the bot’s own write',
+  ])('%s asked before a turn’s own look, and answered after it, does not put the old description back', async (reader) => {
+    let answer: (purpose: string) => void = () => {};
+    const info = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          answer = (purpose) => resolve({ channel: { id: 'C5', purpose: { value: purpose }, topic: {} } });
+        }),
+    );
+    const slack = { conversations: { info } } as never;
+    if (reader === 'a join') {
+      void registerChannel(slack, 'C5');
+    } else {
+      upsertChannel({ id: 'C5', name: 'made', purpose: 'repo: acme/widget' });
+      const join = registerChannel(slack, 'C5');
+      answer('no repo yet'); // Slack's stale word is kept out, and read once more when the window ends
+      await join;
+      await vi.advanceTimersByTimeAsync(2 * 60_000 + 1_000);
+      expect(info).toHaveBeenCalledTimes(2);
+    }
+    invalidateChannelCache('C5');
+    const c = client(async () => channel('new'));
+    await expect(getChannelDescription(c, 'C5')).resolves.toBe('new');
+    answer('old');
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(getChannelDescription(c, 'C5')).resolves.toBe('new');
+    expect(infoOf(c)).toHaveBeenCalledTimes(1);
+    unregisterChannel('C5');
+  });
+
+  it('the re-read after the bot’s own write is what the next turn reads', async () => {
+    const purposes = ['no repo yet', 'said by Slack'];
+    const slack = { conversations: { info: vi.fn(async () => channel(purposes.shift() as string)) } } as never;
+    upsertChannel({ id: 'C5', name: 'made', purpose: 'repo: acme/widget' });
+    await registerChannel(slack, 'C5');
+    const c = client(async () => channel('asked'));
+    await expect(getChannelDescription(c, 'C5')).resolves.toBe('repo: acme/widget');
+    await vi.advanceTimersByTimeAsync(2 * 60_000 + 1_000);
+    await expect(getChannelDescription(c, 'C5')).resolves.toBe('said by Slack');
+    expect(infoOf(c)).not.toHaveBeenCalled();
+    unregisterChannel('C5');
+  });
+
+  it.each([
+    'a scan',
+    'a join',
+    'the bot itself',
+  ])('a look that fails answers what %s told meanwhile', async (teller) => {
+    let fail: () => void = () => {};
+    const c = client(() => new Promise((_resolve, reject) => (fail = () => reject(new Error('ratelimited')))));
+    const asked = getChannelDescription(c, 'C1');
+    await vi.advanceTimersByTimeAsync(0);
+    const told = { id: 'C1', is_member: true, purpose: { value: 'told meanwhile' }, topic: {} };
+    const slack = {
+      conversations: {
+        list: async () => ({ channels: [told], response_metadata: {} }),
+        info: async () => ({ channel: told }),
+      },
+    } as never;
+    if (teller === 'a scan') await scanChannels(slack);
+    else if (teller === 'a join') await registerChannel(slack, 'C1');
+    else upsertChannel({ id: 'C1', name: 'made', purpose: 'told meanwhile' });
+    fail();
+    await expect(asked).resolves.toBe('told meanwhile');
   });
 
   it('a channel that cannot be read has no description', async () => {

@@ -7401,6 +7401,7 @@ describe('compaction failure delivered as content (transcript repair + unwedge)'
         setActivityState: vi.fn(),
         clearSessionId: vi.fn(),
         streamAgentEvents: vi.fn().mockImplementation(() => toAgentEvents(contentTurnStream(turnText))),
+        awaitPreviousRunEnd: vi.fn().mockResolvedValue(undefined),
         getSessionRegistry: vi.fn().mockReturnValue({
           beginTurn: vi.fn(),
           endTurn: vi.fn(),
@@ -7508,6 +7509,102 @@ describe('compaction failure delivered as content (transcript repair + unwedge)'
     expect(say).not.toHaveBeenCalled();
     expect(deps.turnNotifier.notify).not.toHaveBeenCalled();
     expect(deps.claudeHandler.clearSessionId).not.toHaveBeenCalled();
+  });
+
+  it('rewrites the transcript only once the CLI that writes it is gone', async () => {
+    const deps = createRepairDeps(EMPTY_BLOCK_400_TEXT);
+    let exited: () => void = () => {};
+    deps.claudeHandler.awaitPreviousRunEnd = vi.fn(() => new Promise<void>((resolve) => (exited = resolve)));
+    const executor = new StreamExecutor(deps);
+    const say = vi.fn().mockResolvedValue({ ts: 'msg_ts' });
+    const params = executeParams(fallbackCompactSession(), say, '/compact');
+
+    const turn = executor.execute(params);
+    await vi.waitFor(() =>
+      // The turn's own Stop ends the wait.
+      expect(deps.claudeHandler.awaitPreviousRunEnd).toHaveBeenCalledWith('C555:t555', params.abortController.signal),
+    );
+    expect(transcriptStillPoisoned()).toBe(true);
+    exited();
+    expect((await turn).retryAfterMs).toBe(500);
+    expect(transcriptStillPoisoned()).toBe(false);
+  });
+
+  it('leaves the transcript alone when that CLI cannot be ended, for a later turn to repair', async () => {
+    const deps = createRepairDeps(EMPTY_BLOCK_400_TEXT);
+    deps.claudeHandler.awaitPreviousRunEnd = vi.fn().mockRejectedValue(new Error('still running'));
+    const executor = new StreamExecutor(deps);
+    const say = vi.fn().mockResolvedValue({ ts: 'msg_ts' });
+    const session = fallbackCompactSession();
+
+    const result = await executor.execute(executeParams(session, say, '/compact'));
+    expect(deps.claudeHandler.awaitPreviousRunEnd).toHaveBeenCalledTimes(1);
+    expect(result.retryAfterMs).toBeUndefined(); // nothing was repaired: no /compact retry
+    expect(transcriptStillPoisoned()).toBe(true);
+    expect(session.transcriptRepairAttemptedAtMs).toBeUndefined();
+  });
+
+  describe('a message sent before the repair has the session: its CLI and transcript are left alone', () => {
+    const plainSession = () =>
+      ({
+        sessionId: SESSION_UUID,
+        ownerId: 'U_TEST',
+        logVerbosity: LOG_DETAIL,
+        usage: {},
+        terminated: false,
+        model: 'gpt-5.5',
+      }) as any;
+
+    it.each([
+      ['a failed compaction', EMPTY_BLOCK_400_TEXT, '/compact', fallbackCompactSession],
+      ['a poisoned turn', 'API Error: 400 messages: text content blocks must be non-empty', '질문', plainSession],
+      ['an overflowed turn', 'Prompt is too long', '아주 긴 메시지', plainSession],
+    ])('%s', async (_name, turnText, text, makeSession) => {
+      const next = new AbortController();
+      const takenBy = (deps: any) => {
+        deps.requestCoordinator.getController = vi.fn().mockReturnValue(next);
+      };
+      const cases: Record<string, (deps: any, own: AbortController) => void> = {
+        // The next turn runs its CLI already: a wait for "the session's CLI" would end that one.
+        'before it gets there': (deps) => takenBy(deps),
+        'stopped while it waits': (deps, own) => {
+          deps.claudeHandler.awaitPreviousRunEnd = vi.fn(async () => own.abort('supersede'));
+        },
+        'taken while it waits, without a stop': (deps) => {
+          deps.claudeHandler.awaitPreviousRunEnd = vi.fn(async () => takenBy(deps));
+        },
+        'taken while it waits for a CLI that cannot be ended': (deps) => {
+          deps.claudeHandler.awaitPreviousRunEnd = vi.fn(async () => {
+            takenBy(deps);
+            throw new Error('still running');
+          });
+        },
+      };
+      for (const [when, arrange] of Object.entries(cases)) {
+        const deps = createRepairDeps(turnText);
+        const executor = new StreamExecutor(deps);
+        const say = vi.fn().mockResolvedValue({ ts: 'msg_ts' });
+        const session = makeSession();
+        const model = session.model;
+        const params = executeParams(session, say, text);
+        arrange(deps, params.abortController);
+
+        const result = await executor.execute(params);
+
+        expect(deps.claudeHandler.awaitPreviousRunEnd).toHaveBeenCalledTimes(when === 'before it gets there' ? 0 : 1);
+        expect(transcriptStillPoisoned()).toBe(true);
+        // It ends as superseded: no retry, no notice, and the session is the next turn's.
+        expect(result.retryAfterMs).toBeUndefined();
+        expect(deps.claudeHandler.clearSessionId).not.toHaveBeenCalled();
+        expect(session.model).toBe(model);
+        expect(session.fallbackCompactPendingUserText).toBe(makeSession().fallbackCompactPendingUserText);
+        expect(session.transcriptRepairAttemptedAtMs).toBeUndefined();
+        await new Promise((resolve) => setImmediate(resolve)); // what it shows is shown beside it
+        expect(deps.contextWindowManager.handlePromptTooLong).not.toHaveBeenCalled();
+        expect(deps.turnNotifier.notify).not.toHaveBeenCalled();
+        expect(say).not.toHaveBeenCalled();
+      }
+    });
   });
 
   it('fails terminally when repair was already attempted: restores model, clears state, resets session, posts ONE condensed notice', async () => {

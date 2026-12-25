@@ -512,6 +512,44 @@ describe('ClaudeHandler background-agent keepalive (#257)', () => {
     await secondFrame.catch(() => undefined);
   });
 
+  // The renderer does not wait for the CLI of an answered turn to exit: the session's next turn does.
+  it('starts the next turn’s query only after the answered turn before it closed its query', async () => {
+    const cli = newFakeCli();
+    const closeGate = deferred();
+    installScriptedQuery(cli, async function* (inputs) {
+      await readOpening(inputs, cli);
+      yield INIT;
+      yield successResult({ num_turns: 1, result: 'done', user_message_uuid: cli.opening?.uuid });
+    });
+    const handler = newHandler();
+    const first = startTurn(handler);
+    await first.next();
+    const query = queryMock.mock.results[0].value as { return: (v?: unknown) => Promise<unknown> };
+    const close = query.return.bind(query);
+    query.return = vi.fn(async (v?: unknown) => {
+      await closeGate.promise; // a CLI slow to exit
+      return close(v);
+    });
+    expect(typeOf((await first.next()).value)).toBe('result');
+
+    void first.return!(undefined); // the renderer goes on
+    await hostCaughtUp();
+    expect(query.return).toHaveBeenCalledTimes(1);
+    // The turn is over for the host: its end is stamped, and no control reaches its closing query.
+    expect(handler.takeTurnLoopEndedAt(SESSION_KEY)).toEqual(expect.any(Number));
+    expect((handler as any).activeQueries.has(SESSION_KEY)).toBe(false);
+
+    const second = startTurn(handler);
+    const secondFrame = second.next();
+    await hostCaughtUp();
+    expect(queryMock).toHaveBeenCalledTimes(1);
+
+    closeGate.resolve();
+    await vi.waitFor(() => expect(queryMock).toHaveBeenCalledTimes(2));
+    await secondFrame;
+    await second.return!(undefined);
+  });
+
   // #1473 round 4/5 (grok): a close that failed did not close — the CLI still running for the session is stopped,
   // through the process registry (the turn's controller and its reason are the turn's).
   it('stops the session’s CLI when the abandoned query’s close fails', async () => {
