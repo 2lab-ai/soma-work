@@ -5,7 +5,8 @@
  *   - the model's call reaches the server here and its answer reaches the model;
  *   - the CLI has no process for any of them. The one external server of the config is there, so the look is not blind;
  *   - a turn stopped while a tool's child process runs takes that child with it;
- *   - a server elsewhere that is slow holds no turn, and its tool is there for a turn that needs it.
+ *   - a server elsewhere that is slow holds no turn, and its tool is there for a turn that needs it. Its login reaches
+ *     it, and is not on the CLI's command line.
  */
 import { execFileSync, spawn } from 'node:child_process';
 import * as fs from 'node:fs';
@@ -30,6 +31,7 @@ vi.mock('../env-paths', async (importOriginal) => ({
 }));
 
 import { STREAM_TURN_ENV } from '../agent-runtime/claude-code/build-stream-options';
+import { MAIN_TURN_DELIVERY } from '../agent-runtime/claude-code/cli-delivery';
 import {
   lastToolResults,
   type MockMessagesApi,
@@ -95,7 +97,7 @@ function alive(pid: number): boolean {
 /** A turn's options on the builder's real config: the CLI's own pid is told to `onSpawn`. */
 async function turnOptions(
   user: string,
-  onSpawn: (pid: number) => void,
+  onSpawn: (pid: number, args: string[]) => void,
   configured: Record<string, unknown> = {
     probe: {
       command: process.execPath,
@@ -112,6 +114,7 @@ async function turnOptions(
   const cwd = path.join(ROOT, 'work');
   fs.mkdirSync(cwd, { recursive: true });
   return {
+    ...MAIN_TURN_DELIVERY,
     model: MODEL,
     cwd,
     settingSources: [],
@@ -134,7 +137,7 @@ async function turnOptions(
     },
     spawnClaudeCodeProcess: ({ command, args, cwd: dir, env, signal }) => {
       const child = spawn(command, args, { cwd: dir, env, signal, stdio: ['pipe', 'pipe', 'ignore'] });
-      onSpawn(child.pid as number);
+      onSpawn(child.pid as number, args);
       return child as never;
     },
   };
@@ -229,7 +232,10 @@ describe('the bot’s own MCP servers on a real turn', () => {
       asked = resolve;
     });
     let isAsked = false;
+    const login = 'Bearer far-login-fixture';
+    const logins = new Set<string | undefined>();
     const far = http.createServer((req, res) => {
+      logins.add(req.headers.authorization);
       const parts: Buffer[] = [];
       req.on('data', (part) => parts.push(part));
       req.on('end', async () => {
@@ -267,9 +273,20 @@ describe('the bot’s own MCP servers on a real turn', () => {
         if (result) answers.push(result.text);
         return answers.length === 1 ? toolUse('toolu_far', 'mcp__far__look', {}) : text('done');
       });
-      const options = await turnOptions(USER, () => {}, {
-        far: { type: 'http', url: `http://127.0.0.1:${(far.address() as AddressInfo).port}/mcp` },
-      });
+      let commandLine = '';
+      const options = await turnOptions(
+        USER,
+        (_pid, args) => {
+          commandLine = args.join(' ');
+        },
+        {
+          far: {
+            type: 'http',
+            url: `http://127.0.0.1:${(far.address() as AddressInfo).port}/mcp`,
+            headers: { Authorization: login },
+          },
+        },
+      );
       const states: Record<string, string> = {};
       let end: string | undefined;
       for await (const message of query({ prompt: 'look far away', options })) {
@@ -283,6 +300,9 @@ describe('the bot’s own MCP servers on a real turn', () => {
       expect(states).toMatchObject({ far: 'pending', cron: 'connected', 'slack-mcp': 'connected' });
       expect(first).toContain('mcp__cron__cron_create');
       expect(answers[answers.length - 1]).toContain('seen from far away');
+      expect([...logins]).toEqual([login]);
+      expect(commandLine).toContain('--permission-mode');
+      expect(commandLine).not.toContain('far-login-fixture');
     } finally {
       far.closeAllConnections();
       far.close();

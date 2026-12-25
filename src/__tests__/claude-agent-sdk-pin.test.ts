@@ -13,9 +13,9 @@
  * needs >= 2.1.251.
  * 0.3.321 -> 0.3.354 changes soma-work must keep answering (research audit
  * 2026-12-22): 0.3.333 moved `mcpServersDelivery` to `'initialize'` and 0.3.345
- * deprecated an unset `settingsDelivery` — every query pins both to `'argv'`
- * (`agent-runtime/claude-code/cli-delivery.ts`) so the remote-node wire guard
- * still reads a node turn's `--mcp-config` and `--settings`. Probes re-run on
+ * deprecated an unset `settingsDelivery` — every query pins both
+ * (`agent-runtime/claude-code/cli-delivery.ts`), a node turn to `'argv'` so the
+ * remote-node wire guard still reads its `--mcp-config` and `--settings`. Probes re-run on
  * 2.1.354 (2026-12-22, from a sandboxed session): MCP launch dir and deny-before-
  * hooks hold; the project-config root holds, but what the CLI leaves in it was
  * not re-measured (its sandbox could not start there) — see the probes' headers.
@@ -25,7 +25,7 @@
  * model round trip through llmux yet — run one before deploying.
  * Use an exact version: a previous 0.2.140 upgrade was rolled back after
  * mid-turn halts. Further upgrades require behavioral validation, not just tsc.
- * build-stream-options preserves TodoWrite and blocking MCP initialization.
+ * build-stream-options preserves TodoWrite, and the first turn's wait for the bot's own MCP servers.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';

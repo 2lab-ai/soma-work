@@ -1,7 +1,7 @@
 /**
- * `buildStreamOptions` pins `mcpServersDelivery` and `settingsDelivery` to `'argv'` on a main turn and on a node turn
- * (Agent SDK 0.3.354 — `cli-delivery.ts`). A node turn is the one that matters most: the wire guard (#1532) reads the
- * spawn frame's args, so `--mcp-config` and `--settings` must stay there (the frame itself:
+ * `buildStreamOptions` pins how the CLI gets its MCP servers and settings (Agent SDK 0.3.354 — `cli-delivery.ts`): a
+ * main turn's servers over stdin, since their logins would show on the command line. A node turn's on argv: the wire
+ * guard (#1532) reads the spawn frame's args, so `--mcp-config` and `--settings` must stay there (the frame itself:
  * `remote-node/__tests__/node-turns.argv-delivery.test.ts`).
  */
 import * as fs from 'node:fs';
@@ -24,6 +24,7 @@ afterAll(() => {
 });
 
 const ARGV = { mcpServersDelivery: 'argv', settingsDelivery: 'argv' };
+const STDIN = { mcpServersDelivery: 'initialize', settingsDelivery: 'argv' };
 const PLACEMENT = { nodeId: 'node_argv_0123456789', workDir: '/Users/owner/soma-work/s1', repo: 'owner/repo' };
 
 function makeDeps(overrides: Partial<BuildStreamOptionsDeps> = {}): BuildStreamOptionsDeps {
@@ -83,19 +84,19 @@ const port: NodeTurnsPort = {
   }),
 };
 
-describe('buildStreamOptions — MCP servers and settings reach the CLI on argv', () => {
+describe('buildStreamOptions — how MCP servers and settings reach the CLI', () => {
   it('a main turn', async () => {
     const { options } = await buildStreamOptions(
       { queryEnv: {}, session: session(), workingDirectory: WORK_DIR, slackContext },
       makeDeps(),
     );
     expect(options.mcpServers).toBeDefined();
-    expect(options).toMatchObject(ARGV);
+    expect(options).toMatchObject(STDIN);
   });
 
   it('a main turn with no execution context (no tools)', async () => {
     const { options } = await buildStreamOptions({ queryEnv: {}, session: session() }, makeDeps());
-    expect(options).toMatchObject(ARGV);
+    expect(options).toMatchObject(STDIN);
   });
 
   it('a node turn', async () => {

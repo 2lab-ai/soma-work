@@ -121,7 +121,7 @@ import {
   TOOL_POLICY_MATCHERS,
   type ToolPolicyContext,
 } from '../policy/tool-policy';
-import { CLI_ARGV_DELIVERY } from './cli-delivery';
+import { CLI_ARGV_DELIVERY, MAIN_TURN_DELIVERY } from './cli-delivery';
 
 /** The llmux catalog group whose streams report each call's usage on `message_start`. */
 const CLAUDE_GROUP = 'claude';
@@ -394,8 +394,8 @@ export async function buildStreamOptions(
   Object.assign(queryEnv, mailboxEnvFor(slackContext, session?.ownerId ?? slackContext?.user));
 
   const options: Options = {
-    // MCP servers and `--settings` on the CLI's argv, as every query (`cli-delivery.ts`).
-    ...CLI_ARGV_DELIVERY,
+    // MCP servers over stdin: their logins stay off the command line (`cli-delivery.ts`).
+    ...MAIN_TURN_DELIVERY,
     // Load settings from filesystem for backward compatibility (Agent SDK v0.1.0 breaking change)
     settingSources: ['project'],
     // Load plugins from PluginManager or fallback to local directory
