@@ -101,6 +101,17 @@ describe('a damaged sessions.json', () => {
     expect(registry.createSession('U1', 'User', 'C1', '1001.1').safeguardHalt).toBeTruthy();
   });
 
+  it('so does one whose halt cannot be read either', () => {
+    for (const safeguardHalt of [{}, { atMs: 'x' }, 'flagged', []]) {
+      fs.writeFileSync(FILE, pretty([rec(0), rec(1, { safeguardHalt, sourceWorkingDirs: { not: 'a list' } })]));
+      const { registry } = boot();
+      const halt = registry.createSession('U1', 'User', 'C1', '1001.1').safeguardHalt;
+      expect(halt, JSON.stringify(safeguardHalt)).toMatchObject({ detail: expect.stringContaining('unreadable') });
+      fs.rmSync(TEST_DATA_DIR, { recursive: true, force: true });
+      fs.mkdirSync(TEST_DATA_DIR);
+    }
+  });
+
   it('an incident thread whose record cannot be restored is locked, not opened without its restrictions', () => {
     const incident = { incidentRequest: { attempt_id: 'A1' }, sourceWorkingDirs: { not: 'a list' } };
     fs.writeFileSync(FILE, pretty([rec(0), rec(1, incident)]));
@@ -187,6 +198,16 @@ describe('a damaged sessions.json', () => {
     const idle = { shutdownNotificationSent: true, wasWorkingAtShutdown: false, activityState: 'idle' };
     fs.writeFileSync(FILE, pretty([rec(0, idle), rec(1, idle), rec(2, idle)]).slice(0, -20));
     expect(boot().registry.getCrashRecoveredSessions()).toEqual([]);
+  });
+
+  it('a file whose mode cannot be read is saved all the same, for its owner alone', () => {
+    fs.writeFileSync(FILE, pretty(many(2)));
+    const { registry } = boot();
+    fs.rmSync(FILE);
+    fs.symlinkSync(FILE, FILE); // ELOOP, not ENOENT
+    expect(() => registry.saveSessionsOrThrow()).not.toThrow();
+    expect(onDisk()).toHaveLength(2);
+    expect(fs.statSync(FILE).mode & 0o777).toBe(0o600);
   });
 
   it('a whole file still resumes its cut turn, and keeps no damaged copy', () => {

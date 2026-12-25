@@ -772,9 +772,13 @@ function finiteStamp(v: unknown): number | undefined {
   return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
 }
 
-/** The live sessions file's access mode; owner-only for a first save. */
+/** The live sessions file's access mode; owner-only for a first save and when it cannot be read. */
 function sessionsFileMode(): number {
-  return (fs.statSync(SESSIONS_FILE, { throwIfNoEntry: false })?.mode ?? 0o600) & 0o777;
+  try {
+    return fs.statSync(SESSIONS_FILE).mode & 0o777;
+  } catch {
+    return 0o600;
+  }
 }
 
 function validDate(v: string | undefined): Date | undefined {
@@ -5145,13 +5149,16 @@ export class SessionRegistry {
   }
 
   /**
-   * A record that cannot be restored leaves its safeguards lock on its thread, as an ended session does. An incident
-   * one is locked the same way: the next session on that thread would not have its restrictions.
+   * A record that cannot be restored leaves its safeguards lock on its thread, as an ended session does; a lock that
+   * cannot be read either is still one there. An incident one is locked the same way: the next session on that thread
+   * would not have its restrictions.
    */
   private keepLockOfUnusableRecord(serialized: SerializedSession): void {
-    const halt =
-      restoreSafeguardHalt(serialized.safeguardHalt) ??
-      (serialized.incidentRequest ? { atMs: Date.now(), detail: 'incident session record unreadable' } : undefined);
+    const { safeguardHalt, incidentRequest } = serialized;
+    const unread = safeguardHalt
+      ? 'safeguard lock unreadable'
+      : incidentRequest && 'incident session record unreadable';
+    const halt = restoreSafeguardHalt(safeguardHalt) ?? (unread ? { atMs: Date.now(), detail: unread } : undefined);
     if (!halt) return;
     let key: unknown;
     try {

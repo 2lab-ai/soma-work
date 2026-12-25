@@ -1,5 +1,6 @@
 /** The key that signs dashboard sign-ins when the operator set none. */
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SECRETS_DIR } from '../../env-paths';
@@ -28,6 +29,41 @@ describe('generatedSessionSecret', () => {
     fs.writeFileSync(FILE, 'abc');
     expect((await fresh())()).toMatch(/^[0-9a-f]{64}$/);
     expect(fs.readFileSync(FILE, 'utf-8').trim()).toHaveLength(64);
+  });
+
+  it('is kept in a store that is reached through a link', async () => {
+    const real = fs.mkdtempSync(path.join(os.tmpdir(), 'linked-store-'));
+    fs.symlinkSync(real, SECRETS_DIR);
+    try {
+      const first = (await fresh())();
+      expect(fs.readdirSync(real)).toEqual(['.dashboard-session-key']);
+      expect((await fresh())()).toBe(first);
+    } finally {
+      fs.rmSync(real, { recursive: true, force: true });
+    }
+  });
+
+  it('two processes that start together use the key of the one that saved first', async () => {
+    const other = 'ab'.repeat(32);
+    fs.mkdirSync(SECRETS_DIR, { recursive: true });
+    vi.doMock('@soma/common/atomic-write', async (original) => {
+      const real = await original<typeof import('@soma/common/atomic-write')>();
+      return {
+        ...real,
+        // The other one looked too, found nothing, and saves its own while this one is still writing.
+        atomicWriteFile: (...args: Parameters<typeof real.atomicWriteFile>) => {
+          real.atomicWriteFile(...args);
+          fs.writeFileSync(FILE, `${other}\n`);
+        },
+      };
+    });
+    try {
+      expect((await fresh())()).toBe(other);
+      expect(fs.readFileSync(FILE, 'utf-8').trim()).toBe(other);
+      expect(fs.readdirSync(SECRETS_DIR)).toEqual(['.dashboard-session-key']);
+    } finally {
+      vi.doUnmock('@soma/common/atomic-write');
+    }
   });
 
   it('a store that cannot be written still gives one key for this run', async () => {

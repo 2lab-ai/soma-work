@@ -152,6 +152,18 @@ describe('ConversationWebServer canonical-origin redirect', () => {
       expect(response.headers.location).toBe(`${CANONICAL}/dashboard/U123?session=abc%2Fdef&x=1`);
     });
 
+    it('redirects before it asks who is there: a person who is not signed in signs in on the canonical origin', async () => {
+      const web = await start(CANONICAL);
+
+      const away = await web.injectWebServer({ method: 'GET', url: '/dashboard', headers: { host: OLD_HOST } });
+      expect(away.statusCode).toBe(302);
+      expect(away.headers.location).toBe(`${CANONICAL}/dashboard`);
+
+      const there = await web.injectWebServer({ method: 'GET', url: '/dashboard', headers: { host: PROXY_HOST } });
+      expect(there.statusCode).toBe(302);
+      expect(there.headers.location).toMatch(/^\/login/);
+    });
+
     it('redirects an old-host HEAD as well', async () => {
       const web = await start(CANONICAL);
 
