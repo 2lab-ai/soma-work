@@ -1,0 +1,1161 @@
+// @vitest-environment happy-dom
+/**
+ * The project page's client in a DOM (.prd/49): the page as it is sent, with a server and a socket the test holds.
+ *
+ *   A command reaches its thread once: one request at a time, the same request (id, address, body) when it goes again,
+ *   also after a reload, and a new id after a refusal.
+ *   A view that arrives never takes away an open editor, the focus or what is written; a save over something newer asks.
+ *   The keyboard goes on from where it pressed, and nothing written is dropped without asking.
+ *   What people and tasks wrote shows as text, and only web addresses become links.
+ */
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { renderProjectPage, renderProjectsPage } from '../projects-page';
+
+/** The bits of happy-dom's globals these tests touch (the project's tsconfig has no DOM lib). */
+interface El {
+  innerHTML: string;
+  textContent: string;
+  value: string;
+  hidden: boolean;
+  disabled: boolean;
+  readOnly: boolean;
+  open: boolean;
+  isConnected: boolean;
+  selectionStart: number;
+  data: { items: Array<{ value: string; danger?: boolean }> };
+  options: ArrayLike<{ value: string; text: string }>;
+  children: ArrayLike<El>;
+  parentElement: El;
+  classList: { contains(name: string): boolean };
+  getAttribute(name: string): string | null;
+  querySelector(sel: string): El | null;
+  querySelectorAll(sel: string): ArrayLike<El>;
+  contains(el: unknown): boolean;
+  dispatchEvent(e: unknown): boolean;
+  setSelectionRange(from: number, to: number): void;
+  focus(): void;
+  blur(): void;
+  click(): void;
+  close(returnValue?: string): void;
+  scrollIntoView(options?: object): void;
+}
+type Listener = (e: unknown) => void;
+interface Target {
+  addEventListener(type: string, fn: Listener): void;
+  removeEventListener(type: string, fn: Listener): void;
+  dispatchEvent(e: unknown): boolean;
+}
+const dom = globalThis as unknown as {
+  window: Target;
+  document: Target & { body: El; activeElement: El; title: string; querySelector(sel: string): El | null };
+  localStorage: {
+    clear(): void;
+    getItem(key: string): string | null;
+    setItem(key: string, value: string): void;
+    removeItem(key: string): void;
+  };
+  Event: new (type: string, init?: object) => object;
+  CustomEvent: new (type: string, init: object) => object;
+  KeyboardEvent: new (type: string, init: object) => unknown;
+};
+const $ = (sel: string) => {
+  const el = dom.document.querySelector(sel);
+  if (!el) throw new Error(`nothing at ${sel}`);
+  return el;
+};
+const all = (sel: string) => Array.from($('body').querySelectorAll(sel));
+const texts = (sel: string) => all(sel).map((el) => el.textContent.replace(/\s+/g, ' ').trim());
+/** An attribute as a browser reads it: happy-dom decodes only `&quot;` and `&amp;` there. */
+const attr = (sel: string, name: string) =>
+  $(sel).getAttribute(name)?.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#39;/g, "'");
+const shown = (sel: string) => !$(sel).hidden;
+const type = (sel: string, value: string) => {
+  $(sel).value = value;
+  $(sel).dispatchEvent(new dom.Event('input', { bubbles: true }));
+};
+const pick = (sel: string, value: string) => {
+  $(sel).value = value;
+  $(sel).dispatchEvent(new dom.Event('change', { bubbles: true }));
+};
+const press = (sel: string, key: string, init: object = {}) =>
+  $(sel).dispatchEvent(new dom.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init }));
+/** A browser takes the focus from a control that is disabled; happy-dom keeps it there. */
+const dropIfDisabled = (el: El) => {
+  if (!el.disabled) return;
+  el.disabled = false;
+  el.blur();
+  el.disabled = true;
+};
+/** A press with the keyboard. */
+const pressOn = (sel: string) => {
+  const el = $(sel);
+  el.focus();
+  el.click();
+  dropIfDisabled(el);
+  return el;
+};
+const focused = () => {
+  const el = dom.document.activeElement;
+  return el === dom.document.body ? 'the page' : (el.getAttribute('data-fk') ?? el.getAttribute('id'));
+};
+/** An event the page may refuse: true when it did. */
+const refused = (target: { dispatchEvent(e: unknown): boolean }, name: string) =>
+  !target.dispatchEvent(new dom.Event(name, { cancelable: true }));
+const submit = (sel: string) => $(sel).dispatchEvent(new dom.Event('submit', { bubbles: true, cancelable: true }));
+const flush = async () => {
+  for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
+};
+
+// ── The server the page talks to ──
+
+type Json = Record<string, unknown>;
+interface Write {
+  method: string;
+  url: string;
+  body: Json;
+  answer(status: number, body: Json): Promise<void>;
+  lose(): Promise<void>;
+}
+
+const ID = 'prj_1';
+const CONTEXT = {
+  channels: [
+    { id: 'C0PRIVATE', name: 'acme-web', repos: ['acme/web'] },
+    { id: 'C0OPEN', name: 'general', repos: [], public: true },
+  ],
+  defaultChannelId: 'C0OPEN',
+  models: [
+    { nickname: 'opus', label: 'Opus', effortLevels: ['low', 'medium', 'high', 'max'] },
+    { nickname: 'haiku', label: 'Haiku', effortLevels: ['low', 'medium'] },
+  ],
+  efforts: ['low', 'medium', 'high', 'max'],
+  defaultModel: 'opus',
+  defaultEffort: 'high',
+  autogoalDefault: true,
+};
+const PROJECT = {
+  id: ID,
+  ownerId: 'U0OWNER',
+  name: 'Checkout',
+  goal: '',
+  instructions: 'Ship small.',
+  channelId: 'C0PRIVATE',
+  rev: 1,
+  status: 'active',
+};
+const task = (taskId: string, group: string, more: Json = {}) => ({
+  taskId,
+  title: `Task ${taskId}`,
+  request: `Do ${taskId}`,
+  links: [],
+  costUsd: 1.5,
+  joinedAt: 1,
+  lastActivityAt: 1,
+  group,
+  sessionKey: `C0PRIVATE-${taskId}`,
+  ...more,
+});
+const viewOf = (tasks: Json[] = [], project: Json = {}, more: Json = {}) => ({
+  project: { ...PROJECT, ...project },
+  tasks,
+  counts: {},
+  costUsd: 12.3,
+  projects: [],
+  memoryRev: 1,
+  ...more,
+});
+const item = (id: string, more: Json = {}) => ({
+  id,
+  kind: 'decision',
+  title: `Title ${id}`,
+  body: `Body ${id}`,
+  pinned: false,
+  rev: 1,
+  at: 1,
+  createdAt: 1,
+  author: { type: 'user' },
+  earlier: [],
+  ...more,
+});
+const memoryOf = (items: Json[] = [], more: Json = {}) => ({
+  rev: 1,
+  items,
+  deleted: [],
+  proposals: [],
+  usage: { chars: 100, limit: 8000, near: false },
+  ...more,
+});
+
+/** What GET answers now; a test changes it and says so through the socket. */
+let server: { view: Json | null; memory: Json | null; context: Json; reads: string[] };
+let writes: Write[];
+let said: Json[];
+let push: (message: Json) => Promise<void>;
+let close: (() => void) | undefined;
+
+const answerOf = (status: number, body: unknown) => ({
+  ok: status >= 200 && status < 300,
+  status,
+  json: async () => JSON.parse(JSON.stringify(body)),
+});
+
+function fetchFn(url: string, init: { method?: string; body?: string } = {}) {
+  if (init.method && init.method !== 'GET') {
+    return new Promise((resolve, reject) => {
+      writes.push({
+        method: init.method as string,
+        url,
+        body: init.body ? JSON.parse(init.body) : undefined,
+        answer(status, body) {
+          resolve(answerOf(status, body));
+          return flush();
+        },
+        lose() {
+          reject(new Error('network'));
+          return flush();
+        },
+      });
+    });
+  }
+  server.reads.push(url);
+  if (url === '/auth/me') return Promise.resolve(answerOf(200, { user: { name: 'Owner' }, csrfToken: 'csrf' }));
+  if (url.endsWith('/new-task/context')) return Promise.resolve(answerOf(200, { ok: true, context: server.context }));
+  if (url.endsWith('/memory')) return Promise.resolve(answerOf(200, server.memory));
+  const [, id] = /\/memory\/([^/]+)$/.exec(url) ?? [];
+  if (id) return Promise.resolve(answerOf(200, { item: (server.memory?.items as Json[]).find((it) => it.id === id) }));
+  if (!server.view) return Promise.resolve(answerOf(404, { error: 'gone' }));
+  return Promise.resolve(answerOf(200, server.view));
+}
+
+/** Loads a page as the browser would. What the last one hung on the document and the window goes with it. */
+async function openPage(html: string, pathname: string): Promise<void> {
+  close?.();
+  const hung: Array<[Target, string, Listener]> = [];
+  const targets = [dom.window, dom.document];
+  const real = targets.map((target) => target.addEventListener);
+  targets.forEach((target, i) => {
+    target.addEventListener = (name, fn) => {
+      hung.push([target, name, fn]);
+      real[i].call(target, name, fn);
+    };
+  });
+  close = () => {
+    targets.forEach((target, i) => {
+      target.addEventListener = real[i];
+    });
+    for (const [target, name, fn] of hung) target.removeEventListener(name, fn);
+  };
+
+  dom.document.body.innerHTML = html.slice(html.indexOf('\n<body>\n') + 8, html.indexOf('\n<script>'));
+  const sockets: Socket[] = [];
+  class Socket {
+    onmessage?: (e: { data: string }) => void;
+    constructor() {
+      sockets.push(this);
+    }
+    close() {}
+  }
+  Object.assign($('#pj-toaster'), { show: (toast: Json) => said.push(toast) });
+  const js = /\n<script>([\s\S]*?)<\/script>/.exec(html)?.[1] as string;
+  const globals: Record<string, unknown> = {
+    fetch: fetchFn,
+    WebSocket: Socket,
+    location: { pathname, hash: '', protocol: 'https:', host: 'bot.example', href: '' },
+    setInterval: () => 0,
+    somaThemeNow: () => ({}),
+    SOMA_DESIGNS: [],
+  };
+  new Function(...Object.keys(globals), js)(...Object.values(globals));
+  push = async (message) => {
+    sockets[0].onmessage?.({ data: JSON.stringify(message) });
+    await flush();
+  };
+  await flush();
+}
+const open = (view: Json = viewOf(), memory: Json = memoryOf()) => {
+  server = { view, memory, context: CONTEXT, reads: [] };
+  writes = [];
+  said = [];
+  return openPage(renderProjectPage(), `/dashboard/projects/${ID}`);
+};
+const reload = () => openPage(renderProjectPage(), `/dashboard/projects/${ID}`);
+const newView = (view: Json) => {
+  server.view = view;
+  return push({ type: 'view', view });
+};
+const last = () => writes[writes.length - 1];
+
+afterEach(() => {
+  close?.();
+  close = undefined;
+  dom.localStorage.clear();
+});
+
+describe('a command reaches its thread once', () => {
+  it('a new task: the project, its channel and the defaults; nothing else goes while it is being sent', async () => {
+    await open();
+    type('#cb-text', '  Fix the login  ');
+    submit('#cb');
+    submit('#cb');
+    press('#cb-text', 'Enter', { ctrlKey: true });
+    expect(writes).toHaveLength(1);
+    expect($('#cb-send').disabled).toBe(true);
+    expect($('#cb-text').readOnly).toBe(true);
+    const { url, body } = last();
+    expect(url).toBe('/api/dashboard/new-task');
+    expect(body).toEqual({
+      requestId: expect.stringMatching(/^[A-Za-z0-9_-]{8,64}$/),
+      prompt: 'Fix the login',
+      model: 'opus',
+      effort: 'high',
+      channelId: 'C0PRIVATE',
+      autogoal: true,
+      autoz: false,
+      plan: false,
+      attachments: [],
+      projectId: ID,
+    });
+
+    await last().answer(200, { ok: true, sessionKey: 'C0PRIVATE-9' });
+    expect($('#cb-text').value).toBe('');
+    // Shown as starting until the view lists it.
+    expect(texts('#pg-running-rows .pt-title')).toEqual(['Fix the login']);
+    await newView(viewOf([task('9', 'running')]));
+    expect(texts('#pg-running-rows .pt-title')).toEqual(['Task 9']);
+  });
+
+  it('no answer: the text stays, and 다시 보내기 is the same request, also after a reload', async () => {
+    await open();
+    type('#cb-text', 'Fix the login');
+    submit('#cb');
+    const first = last();
+    await first.lose();
+    expect($('#cb-text').value).toBe('Fix the login');
+    expect(writes).toHaveLength(1); // never by itself
+    // The way out is 다시 보내기 or 고쳐 쓰기: the plain send is away, and the destination stays.
+    expect(shown('#cb-send')).toBe(false);
+    submit('#cb');
+    expect(writes).toHaveLength(1);
+    expect($('#cb-dest').disabled).toBe(true);
+
+    await reload();
+    expect($('#cb-text').value).toBe('Fix the login');
+    $('[data-act="cbAgain"]').click();
+    expect(last().url).toBe(first.url);
+    expect(last().body).toEqual(first.body);
+    await last().answer(502, {});
+    $('[data-act="cbAgain"]').click();
+    expect(writes).toHaveLength(3);
+    expect(last().body).toEqual(first.body);
+    await last().answer(200, { ok: true, sessionKey: 'C0PRIVATE-9' });
+    expect($('#cb-text').value).toBe('');
+    expect(all('[data-act="cbAgain"]')).toEqual([]);
+    expect(dom.localStorage.getItem(`soma-project-draft:${ID}`)).toBeNull();
+  });
+
+  it('a refusal: the text stays with what the server said, and the next one has a new id', async () => {
+    await open();
+    type('#cb-text', 'Fix the login');
+    submit('#cb');
+    const first = last();
+    await first.answer(400, { error: 'No such channel' });
+    expect($('#cb-text').value).toBe('Fix the login');
+    expect($('#cb-note').textContent).toContain('No such channel');
+    expect(all('[data-act="cbAgain"]')).toEqual([]);
+    submit('#cb');
+    expect(writes).toHaveLength(2);
+    expect(last().body.requestId).not.toBe(first.body.requestId);
+  });
+
+  it('고쳐 쓰기 after a lost answer makes it a new command', async () => {
+    await open();
+    type('#cb-text', 'Fix the login');
+    submit('#cb');
+    const first = last();
+    await first.lose();
+    $('[data-act="cbRewrite"]').click();
+    expect($('#cb-text').readOnly).toBe(false);
+    type('#cb-text', 'Fix the logout');
+    submit('#cb');
+    expect(last().body.prompt).toBe('Fix the logout');
+    expect(last().body.requestId).not.toBe(first.body.requestId);
+  });
+
+  it('another tab of the project says it is being sent, and that no answer came only when none did', async () => {
+    const key = `soma-project-draft:${ID}`;
+    await open();
+    type('#cb-text', 'Fix the login');
+    submit('#cb');
+    const sending = dom.localStorage.getItem(key) as string;
+    await last().lose();
+    const lost = dom.localStorage.getItem(key) as string;
+
+    dom.localStorage.clear();
+    await open(viewOf([task('1', 'running')]));
+    const other = (value: string | null) => {
+      if (value === null) dom.localStorage.removeItem(key);
+      else dom.localStorage.setItem(key, value);
+      dom.window.dispatchEvent(Object.assign(new dom.Event('storage'), { key }));
+    };
+    other(sending);
+    expect($('#cb-text').value).toBe('Fix the login');
+    expect($('#cb-text').readOnly).toBe(true);
+    expect(all('[data-act="cbAgain"]')).toEqual([]);
+    expect($('#cb-send').textContent).toBe('보내는 중');
+    other(lost);
+    expect(all('[data-act="cbAgain"]')).toHaveLength(1);
+    other(null);
+    expect($('#cb-text').value).toBe('');
+    expect($('#cb-text').readOnly).toBe(false);
+    expect($('#cb-send').textContent).toBe('보내기');
+
+    // The same with the focus in the field, where nothing can be written meanwhile.
+    other(sending);
+    $('#cb-text').focus();
+    $('[data-act="ppPick"]').click();
+    expect($('#cb-note').textContent).toContain('답을 기다리고 있습니다');
+    other(null);
+    expect($('#cb-text').value).toBe('');
+    expect($('#cb-text').readOnly).toBe(false);
+    expect($('#cb-note').textContent).toBe('');
+    // What is being written here stays.
+    type('#cb-text', 'Mine');
+    other(JSON.stringify({ text: 'Theirs' }));
+    expect($('#cb-text').value).toBe('Mine');
+    $('#cb-text').blur();
+
+    // The tab that sent it is gone without a word: the wait is over at some time.
+    other(sending);
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 91_000);
+    await newView(viewOf([task('1', 'running')]));
+    clock.mockRestore();
+    expect(all('[data-act="cbAgain"]')).toHaveLength(1);
+  });
+
+  it('a page that is left while it sends asks right after the reload', async () => {
+    await open();
+    type('#cb-text', 'Fix the login');
+    submit('#cb');
+    dom.window.dispatchEvent(new dom.Event('pagehide'));
+    await reload();
+    expect(all('[data-act="cbAgain"]')).toHaveLength(1);
+  });
+
+  it('sending it again promises no more than the server can keep', async () => {
+    await open();
+    type('#cb-text', 'Fix the login');
+    submit('#cb');
+    await last().lose();
+    expect($('#cb-again').textContent).toContain(
+      '그사이 서버가 다시 시작하지 않았다면 다시 보내도 한 번만 들어갑니다.',
+    );
+    expect($('#cb-again').textContent).toContain('스레드를 먼저 확인해 주세요');
+  });
+
+  it('to a task that runs: its own address and body, and the destination stays for the next one', async () => {
+    await open(viewOf([task('1', 'running')]));
+    $('[data-act="ppPick"]').click();
+    expect(dom.document.activeElement).toBe($('#cb-text'));
+    expect($('#cb-dest').value).toBe('C0PRIVATE-1');
+    expect(shown('#cb-start')).toBe(false);
+    type('#cb-text', 'And the tests');
+    press('#cb-text', 'Enter', { metaKey: true });
+    expect(writes).toHaveLength(1);
+    expect(last().url).toBe('/api/dashboard/session/C0PRIVATE-1/command');
+    expect(last().body).toEqual({ message: 'And the tests', requestId: expect.any(String) });
+    await last().answer(200, { ok: true });
+    expect($('#cb-dest').value).toBe('C0PRIVATE-1');
+  });
+
+  it('nothing goes out empty, over the limit, or to a task that ended', async () => {
+    await open(viewOf([task('1', 'running')]));
+    submit('#cb');
+    type('#cb-text', 'x'.repeat(12_001));
+    submit('#cb');
+    expect($('#cb-note').textContent).toContain('12,000');
+    $('[data-act="ppPick"]').click();
+    type('#cb-text', 'And the tests');
+    await newView(viewOf([task('1', 'done')]));
+    submit('#cb');
+    expect(writes).toEqual([]);
+    expect($('#cb-text').value).toBe('And the tests');
+  });
+});
+
+describe('where a command goes and what a task starts with', () => {
+  it('a new task first, then the open tasks as they are grouped; none that ended or has no session', async () => {
+    await open(
+      viewOf([
+        task('rest', 'resting'),
+        task('run', 'running'),
+        task('ask', 'answer'),
+        task('over', 'done'),
+        task('line', 'running', { sessionKey: undefined }),
+      ]),
+    );
+    expect(Array.from($('#cb-dest').options).map((option) => option.value)).toEqual([
+      '',
+      'C0PRIVATE-ask',
+      'C0PRIVATE-run',
+      'C0PRIVATE-rest',
+    ]);
+    expect(all('#cb-dest optgroup').map((group) => group.getAttribute('label'))).toEqual([
+      '내 답이 필요함',
+      '진행 중',
+      '쉬는 중',
+    ]);
+    expect(all('[data-act="ppPick"]').map((button) => button.getAttribute('data-key'))).toEqual([
+      'C0PRIVATE-ask',
+      'C0PRIVATE-run',
+      'C0PRIVATE-rest',
+    ]);
+  });
+
+  it('saved defaults that are not offered any more: what is used instead, one line each', async () => {
+    await open(viewOf([], { channelId: 'C0GONE', model: 'retired', effort: 'max' }));
+    expect($('#cb-channel').value).toBe('C0OPEN');
+    expect($('#cb-model').value).toBe('opus');
+    expect($('#cb-effort').value).toBe('max');
+    const notes = texts('#cb-about p');
+    expect(notes[0]).toContain('#general');
+    expect(notes[1]).toContain('Opus');
+    // And who reads the answers there.
+    expect(notes[2]).toBe('공개 채널입니다. 작업 답변은 채널에 있는 사람들이 볼 수 있습니다.');
+    pick('#cb-channel', 'C0PRIVATE');
+    expect(texts('#cb-about p')).toHaveLength(1);
+  });
+
+  it('only the levels of the chosen model are offered', async () => {
+    await open();
+    pick('#cb-model', 'haiku');
+    expect(Array.from($('#cb-effort').options).map((option) => option.value)).toEqual(['low', 'medium']);
+    expect($('#cb-effort').value).toBe('medium');
+  });
+});
+
+describe('the tasks', () => {
+  it('five groups in order with counts, the empty ones away; what ended shows five until asked', async () => {
+    const over = Array.from({ length: 7 }, (_, i) => task(`d${i}`, 'done'));
+    await open(viewOf([...over, task('1', 'running'), task('2', 'answer', { note: 'question' }), task('3', 'review')]));
+    const groups = () =>
+      all('#pp-groups > section')
+        .filter((group) => !group.hidden)
+        .map((group) => group.querySelector('h2')?.textContent.trim());
+    expect(groups()).toEqual(['내 답이 필요함 1', '검토할 것 1', '진행 중 1', '끝난 작업 7']);
+    expect(all('#pg-done-rows > li')).toHaveLength(5);
+    $('#pg-done-all').click();
+    expect(all('#pg-done-rows > li')).toHaveLength(7);
+    await newView(viewOf([task('1', 'done')]));
+    expect(groups()).toEqual(['끝난 작업 1']);
+    expect(shown('#pg-done-all')).toBe(false);
+  });
+
+  it('a title opens the card, else the conversation, else the thread, else nothing', async () => {
+    const threadUrl = 'https://acme.slack.com/archives/C0PRIVATE/p1';
+    await open(
+      viewOf([
+        task('1', 'running'),
+        task('2', 'done', { sessionKey: undefined, conversationId: 'c-2', threadUrl }),
+        task('3', 'done', { sessionKey: undefined, threadUrl }),
+        task('4', 'done', { sessionKey: undefined }),
+      ]),
+    );
+    expect(all('.pt-title').map((title) => title.getAttribute('href'))).toEqual([
+      '/dashboard/U0OWNER?session=C0PRIVATE-1',
+      '/conversations/c-2',
+      threadUrl,
+      null,
+    ]);
+  });
+
+  it('a task that failed says why, as text; another task shows its result', async () => {
+    const error = 'API Error: 529 <b>overloaded</b>';
+    await open(
+      viewOf([
+        task('1', 'answer', { note: 'failed', error, result: 'Found the cause' }),
+        task('2', 'answer', { note: 'failed', result: 'Found the cause' }),
+        task('3', 'running', { error, result: 'Found the cause' }),
+      ]),
+    );
+    expect(texts('.pt-say')).toEqual([error, 'Found the cause', 'Found the cause']);
+    expect(attr('.pt-say', 'title')).toBe(error);
+  });
+
+  it('what people and tasks wrote is text, and only a web address becomes a link', async () => {
+    const evil = '<img src=x onerror=alert(1)>"\'';
+    const evilUrl = 'javascript:alert(1)';
+    await open(
+      viewOf(
+        [
+          task('1', 'running', {
+            title: evil,
+            result: evil,
+            links: [
+              { kind: 'pr', url: evilUrl, label: 'bad' },
+              { kind: 'pr', url: 'https://example.com/pr/1', label: evil, state: 'open' },
+            ],
+            threadUrl: evilUrl,
+          }),
+          task('2', 'done', { title: evil, sessionKey: undefined, threadUrl: evilUrl }),
+        ],
+        { name: evil, goal: evil, instructions: evil },
+        { projects: [{ id: evil, name: evil, counts: {}, lastActivityAt: 1 }] },
+      ),
+      memoryOf([item('a', { title: evil, body: evil, source: { taskId: '1' } })], {
+        deleted: [item('b', { title: evil, deleted: true })],
+        proposals: [
+          { id: 'p', target: { itemId: 'a' }, action: 'replace', text: evil, reason: evil, taskId: '1', at: 1 },
+        ],
+      }),
+    );
+    $('[data-act="meEdit"]').click();
+    expect(all('img')).toEqual([]);
+    expect(all('[onerror]')).toEqual([]);
+    expect(all('[href]').filter((link) => /^javascript/i.test(link.getAttribute('href') ?? ''))).toEqual([]);
+    expect($('#pp-name').textContent).toBe(evil);
+    expect(attr('.pt-title', 'title')).toBe(evil);
+    expect($('.pt-say').textContent).toBe(evil);
+    expect(texts('.pt-link')).toEqual([`PR ${evil} 열림`]);
+    expect(attr('#mm-decision [data-f="title"]', 'value')).toBe(evil);
+    // A browser drops the line break a textarea starts with.
+    expect($('#mm-decision [data-f="body"]').value.trim()).toBe(evil);
+    expect($('.ask-why').textContent).toBe(evil);
+  });
+});
+
+describe('views that arrive while the person writes', () => {
+  it('an open editor keeps its element, its text, the focus and the selection; the rows around it are drawn again', async () => {
+    await open(viewOf([task('1', 'running')]), memoryOf([item('a'), item('b')]));
+    $('[data-k="a"] [data-act="meEdit"]').click();
+    const field = $('#mm-decision [data-f="body"]');
+    field.value = 'My longer body';
+    field.focus();
+    field.setSelectionRange(3, 9);
+    type('#cb-text', 'half a command');
+    field.focus();
+
+    server.memory = memoryOf([item('a', { title: 'Changed', rev: 2 }), item('b', { title: 'Changed too', rev: 2 })], {
+      rev: 2,
+    });
+    await newView(viewOf([task('1', 'answer'), task('2', 'running')], {}, { memoryRev: 2 }));
+    expect($('#mm-decision [data-f="body"]')).toBe(field);
+    expect(field.value).toBe('My longer body');
+    expect(dom.document.activeElement).toBe(field);
+    expect(field.selectionStart).toBe(3);
+    expect($('#cb-text').value).toBe('half a command');
+    expect($('[data-k="b"] .mi-title').textContent).toBe('Changed too');
+    expect(texts('#pg-answer-rows .pt-title')).toEqual(['Task 1']);
+  });
+
+  it('a row that did not change is not drawn again, and the memory is read again only when it changed', async () => {
+    await open(viewOf([task('1', 'running')]));
+    const row = $('[data-k="1"]');
+    const title = $('.pt-title');
+    const reads = () => server.reads.filter((url) => url.endsWith('/memory')).length;
+    const before = reads();
+    await newView(viewOf([task('2', 'running'), task('1', 'running')]));
+    expect($('[data-k="1"]')).toBe(row);
+    expect(title.isConnected).toBe(true);
+    expect(reads()).toBe(before);
+    await newView(viewOf([], {}, { memoryRev: 2 }));
+    expect(reads()).toBe(before + 1);
+  });
+
+  it('gone: the page says so with the way to the list, and stops asking', async () => {
+    await open();
+    await push({ type: 'gone' });
+    expect(shown('#pp')).toBe(false);
+    expect(shown('#pj-gone')).toBe(true);
+    expect($('#pj-gone a').getAttribute('href')).toBe('/dashboard/projects');
+  });
+});
+
+describe('a save over something newer', () => {
+  const latest = item('a', { body: 'Theirs', rev: 5 });
+  async function conflict() {
+    await open(viewOf(), memoryOf([item('a')]));
+    $('[data-act="meEdit"]').click();
+    $('#mm-decision [data-f="body"]').value = 'Mine';
+    submit('#mm-decision .me');
+    expect(last()).toMatchObject({ method: 'PATCH', body: { rev: 1, body: 'Mine' } });
+    server.memory = memoryOf([latest]);
+    await last().answer(409, { error: 'changed', reason: 'conflict', item: latest });
+    expect($('#mm-decision [data-f="body"]').value).toBe('Mine');
+    expect($('.pj-latest').textContent).toContain('Theirs');
+  }
+
+  it('내 내용으로 저장 sends it again with the latest revision', async () => {
+    await conflict();
+    $('[data-act="meMine"]').click();
+    expect(last().body).toEqual({ rev: 5, body: 'Mine' });
+    server.memory = memoryOf([item('a', { body: 'Mine', rev: 6 })]);
+    await last().answer(200, { ok: true, item: item('a', { body: 'Mine', rev: 6 }) });
+    expect(all('.me')).toEqual([]);
+    expect($('.mi-body').textContent).toBe('Mine');
+  });
+
+  it('최신 내용 쓰기 puts the latest into the editor and sends nothing', async () => {
+    await conflict();
+    const sent = writes.length;
+    $('[data-act="meTheirs"]').click();
+    expect($('#mm-decision [data-f="body"]').value).toBe('Theirs');
+    expect(writes).toHaveLength(sent);
+    submit('#mm-decision .me'); // nothing was changed since: it just closes
+    expect(writes).toHaveLength(sent);
+    expect(all('.me')).toEqual([]);
+  });
+
+  it('a pin from elsewhere is no conflict for the text: it is saved on top', async () => {
+    await open(viewOf(), memoryOf([item('a')]));
+    $('[data-act="meEdit"]').click();
+    $('#mm-decision [data-f="body"]').value = 'Mine';
+    submit('#mm-decision .me');
+    await last().answer(409, { error: 'changed', reason: 'conflict', item: item('a', { pinned: true, rev: 2 }) });
+    expect(writes).toHaveLength(2);
+    expect(last().body).toEqual({ rev: 2, body: 'Mine' });
+  });
+
+  it('the instructions: the same two ways, and what was masked is said', async () => {
+    await open();
+    $('#in-edit-btn').click();
+    type('#in-f-instructions', 'Mine');
+    submit('#in-form');
+    expect(last()).toMatchObject({ method: 'PATCH', body: { rev: 1, patch: { instructions: 'Mine' } } });
+    const project = { ...PROJECT, instructions: 'Theirs', rev: 4 };
+    await last().answer(409, { error: 'changed', reason: 'conflict', project });
+    expect($('#in-f-instructions').value).toBe('Mine');
+    expect($('#in-note').textContent).toContain('Theirs');
+    pressOn('[data-act="inMine"]');
+    expect(last().body).toEqual({ rev: 4, patch: { instructions: 'Mine' } });
+    // Refused after that: the button that was pressed is gone, and the focus stays in the form.
+    await last().answer(500, { error: 'No luck' });
+    expect(focused()).toBe('in-save');
+    submit('#in-form');
+    await last().answer(409, { error: 'changed', reason: 'conflict', project });
+    $('[data-act="inMine"]').click();
+    await last().answer(200, { ok: true, project: { ...project, instructions: 'Mine', rev: 5 }, redacted: true });
+    expect(shown('#in-form')).toBe(false);
+    expect($('#in-text').textContent).toBe('Mine');
+    expect(said).toEqual([expect.objectContaining({ title: '비밀값으로 보이는 부분은 가리고 저장했습니다' })]);
+  });
+
+  it('최신 내용 쓰기 in the instructions takes only what changed there: what was written beside it stays', async () => {
+    await open();
+    $('#in-edit-btn').click();
+    type('#in-f-goal', 'My goal');
+    type('#in-f-instructions', 'My instructions');
+    submit('#in-form');
+    const project = { ...PROJECT, goal: 'Their goal', rev: 4 };
+    await last().answer(409, { error: 'changed', reason: 'conflict', project });
+    expect(texts('#in-note .pj-latest')).toEqual(['목표 Their goal']);
+    $('[data-act="inTheirs"]').click();
+    expect($('#in-f-goal').value).toBe('Their goal');
+    expect($('#in-f-instructions').value).toBe('My instructions');
+    submit('#in-form');
+    expect(last().body).toEqual({ rev: 4, patch: { instructions: 'My instructions' } });
+  });
+
+  it('the notice over the instructions names only what someone changed there', async () => {
+    await open();
+    $('#in-edit-btn').click();
+    type('#in-f-goal', 'My goal');
+    type('#in-f-instructions', 'My instructions');
+    submit('#in-form');
+    const project = { ...PROJECT, instructions: 'Theirs', rev: 4 };
+    await last().answer(409, { error: 'changed', reason: 'conflict', project });
+    expect(texts('#in-note .pj-latest')).toEqual(['지침 Theirs']);
+  });
+
+  it('최신 내용 쓰기 in the settings takes only what changed there', async () => {
+    await open();
+    $('#pp-settings').click();
+    await flush();
+    type('#pf-name', 'My name');
+    type('#pf-goal', 'My long goal');
+    submit('#pf');
+    await last().answer(409, {
+      error: 'changed',
+      reason: 'conflict',
+      project: { ...PROJECT, name: 'Their name', model: 'haiku', rev: 4 },
+    });
+    expect(texts('#pf-note dt')).toEqual(['이름']);
+    $('[data-act="pfTheirs"]').click();
+    expect($('#pf-name').value).toBe('Their name');
+    expect($('#pf-model').value).toBe('haiku');
+    expect($('#pf-goal').value).toBe('My long goal');
+    submit('#pf');
+    expect(last().body).toEqual({ rev: 4, patch: { goal: 'My long goal' } });
+  });
+
+  it('최신 내용 쓰기 on an item takes only what changed there', async () => {
+    await open(viewOf(), memoryOf([item('a')]));
+    $('[data-act="meEdit"]').click();
+    $('#mm-decision [data-f="title"]').value = 'My title';
+    $('#mm-decision [data-f="body"]').value = 'My body';
+    submit('#mm-decision .me');
+    const theirs = item('a', { title: 'Their title', rev: 5 });
+    await last().answer(409, { error: 'changed', reason: 'conflict', item: theirs });
+    $('[data-act="meTheirs"]').click();
+    expect($('#mm-decision [data-f="title"]').value).toBe('Their title');
+    expect($('#mm-decision [data-f="body"]').value).toBe('My body');
+    submit('#mm-decision .me');
+    expect(last().body).toEqual({ rev: 5, body: 'My body' });
+  });
+
+  it('a full memory: the text stays in the editor and the longest items are listed', async () => {
+    await open(viewOf(), memoryOf([item('a', { chars: 24 }), item('b', { chars: 1263 })]));
+    expect(shown('#mm-tidy')).toBe(false);
+    $('#mm-fact-add').click();
+    $('#mm-fact [data-f="title"]').value = 'One more';
+    submit('#mm-fact .me');
+    expect(last()).toMatchObject({ method: 'POST', body: { kind: 'fact', title: 'One more', body: '' } });
+    // The list comes above the editor and moves it down: only then is why it was refused brought into view.
+    const listed: boolean[] = [];
+    $('#mm-fact .me [aria-live]').scrollIntoView = () => listed.push(shown('#mm-tidy'));
+    await last().answer(400, { error: 'The memory is full', reason: 'over-limit' });
+    expect(listed).toEqual([true]);
+    expect($('#mm-fact [data-f="title"]').value).toBe('One more');
+    expect($('#mm-fact .me').textContent).toContain('The memory is full');
+    // With what each takes of the limit, as the server counted it.
+    expect(texts('.mm-tidy-row')).toEqual(['Title b1,263자', 'Title a24자']);
+  });
+
+  it('a proposal goes with the revision of what it changes', async () => {
+    const proposal = { action: 'replace', text: 'New', taskId: '1', at: 1 };
+    await open(
+      viewOf([], { rev: 7 }),
+      memoryOf([item('a', { rev: 3 })], {
+        proposals: [
+          { ...proposal, id: 'p1', target: 'instructions' },
+          { ...proposal, id: 'p2', target: { itemId: 'a' } },
+        ],
+      }),
+    );
+    expect(texts('.ask-head strong')).toEqual(['지침', 'Title a']);
+    const [accept] = all('[data-k="p1"] [data-act="mmAccept"]');
+    const [refuse] = all('[data-k="p2"] [data-act="mmRefuse"]');
+    accept.click();
+    expect(last()).toMatchObject({ url: `/api/projects/${ID}/proposals/p1`, body: { accept: true, rev: 7 } });
+    refuse.click();
+    expect(last()).toMatchObject({ url: `/api/projects/${ID}/proposals/p2`, body: { accept: false, rev: 3 } });
+  });
+});
+
+describe('the keyboard goes on from where it pressed', () => {
+  const proposal = (id: string) => ({ id, target: 'instructions', action: 'append', text: 'New', taskId: '1', at: 1 });
+
+  it('a pin keeps its button, which takes no second press while the first is being saved', async () => {
+    await open(viewOf(), memoryOf([item('a'), item('b')]));
+    const button = pressOn('[data-k="a"] [data-act="mmPin"]');
+    button.click();
+    expect(writes).toHaveLength(1);
+    server.memory = memoryOf([item('a', { pinned: true, rev: 2 }), item('b')]);
+    await last().answer(200, { ok: true, item: item('a', { pinned: true, rev: 2 }) });
+    expect(focused()).toBe('mmPin:a');
+  });
+
+  it('an answered proposal hands it to the next one, and the last one to the instructions', async () => {
+    const proposals = ['p1', 'p2', 'p3'].map(proposal);
+    await open(viewOf(), memoryOf([], { proposals }));
+    pressOn('[data-k="p1"] [data-act="mmRefuse"]');
+    server.memory = memoryOf([], { proposals: proposals.slice(1) });
+    await last().answer(200, { ok: true });
+    expect(focused()).toBe('no:p2');
+
+    // A refusal by the server leaves it there.
+    pressOn('[data-k="p2"] [data-act="mmAccept"]');
+    await last().answer(409, { error: 'changed', reason: 'conflict' });
+    expect(focused()).toBe('yes:p2');
+
+    // The memory is read again later than the answer comes: the answered row is gone by then.
+    pressOn('[data-k="p2"] [data-act="mmAccept"]');
+    server.memory = memoryOf([], { proposals: proposals.slice(2) });
+    await last().answer(200, { ok: true });
+    expect(focused()).toBe('yes:p3');
+    pressOn('[data-k="p3"] [data-act="mmAccept"]');
+    server.memory = memoryOf([]);
+    await last().answer(200, { ok: true });
+    expect(focused()).toBe('in-edit-btn');
+  });
+
+  it('what is brought back: on its row', async () => {
+    const earlier = [{ rev: 1, title: 'Old', body: 'Old', at: 1 }];
+    const gone = item('b', { deleted: true, rev: 2, earlier });
+    await open(viewOf(), memoryOf([item('a', { rev: 2, earlier })], { deleted: [gone] }));
+    $('[data-act="mmOld"]').click();
+    await flush();
+    pressOn('[data-act="mmRestore"]');
+    server.memory = memoryOf([item('a', { rev: 3, earlier })], { deleted: [gone] });
+    await last().answer(200, { ok: true, item: item('a', { rev: 3, earlier }) });
+    expect(focused()).toBe('mmOld:a');
+
+    pressOn('[data-act="mmUndelete"]');
+    server.memory = memoryOf([item('a', { rev: 3, earlier }), item('b', { rev: 3, earlier })]);
+    await last().answer(200, { ok: true, item: item('b', { rev: 3, earlier }) });
+    expect(focused()).toBe('mmOld:b');
+  });
+
+  it('a save that is refused keeps its button; an item saved as a new one goes to its list', async () => {
+    await open(viewOf(), memoryOf([item('a')]));
+    $('#in-edit-btn').click();
+    type('#in-f-instructions', 'Mine');
+    pressOn('#in-save');
+    submit('#in-form');
+    dropIfDisabled($('#in-save'));
+    await last().answer(500, { error: 'No luck' });
+    expect(focused()).toBe('in-save');
+
+    $('[data-act="meEdit"]').click();
+    $('#mm-decision [data-f="body"]').value = 'Mine';
+    submit('#mm-decision .me');
+    server.memory = memoryOf([]);
+    await last().answer(404, { error: 'gone', reason: 'missing' });
+    pressOn('[data-act="meAsNew"]');
+    server.memory = memoryOf([item('c', { body: 'Mine' })]);
+    await last().answer(200, { ok: true, item: item('c', { body: 'Mine' }) });
+    expect(focused()).toBe('mm-decision-add');
+  });
+
+  it('a link in a row that is drawn again', async () => {
+    const more = {
+      threadUrl: 'https://acme.slack.com/archives/C0PRIVATE/p1',
+      links: [{ kind: 'pr', url: 'https://example.com/pr/1', label: '#1' }],
+    };
+    const memory = (title: string, rev: number) =>
+      memoryOf([item('a', { title, rev, source: { taskId: '1' } })], { rev });
+    await open(viewOf([task('1', 'running', more)]), memory('One', 1));
+    let n = 1;
+    for (const [sel, text] of [
+      ['.pt-link', 'PR #1'],
+      ['.pt-foot > a:not(.pt-link)', 'Slack 스레드'],
+      ['.mi-from a', 'Task 1'],
+    ]) {
+      const link = $(sel);
+      link.focus();
+      n += 1;
+      server.memory = memory(`Title ${n}`, n);
+      await newView(viewOf([task('1', 'running', { ...more, costUsd: n })], {}, { memoryRev: n }));
+      expect(link.isConnected, text).toBe(false);
+      expect(dom.document.activeElement.textContent.trim(), text).toBe(text);
+    }
+  });
+
+  it('why a save was refused comes into view, for the button may be below what the person sees', async () => {
+    await open();
+    $('#in-edit-btn').click();
+    type('#in-f-instructions', 'Mine');
+    const note = $('#in-note');
+    const seen: unknown[] = [];
+    note.scrollIntoView = (options) => seen.push([note.textContent, options]);
+    press('#in-f-instructions', 'Enter', { ctrlKey: true });
+    expect(seen).toEqual([]);
+    await last().answer(400, { error: 'No luck' });
+    expect(seen).toEqual([['No luck', { block: 'nearest' }]]);
+  });
+});
+
+describe('nothing written is dropped without asking', () => {
+  it('a changed form asks on Esc, on 취소 and when the page is left; an untouched one just closes', async () => {
+    await open();
+    $('#pp-settings').click();
+    await flush();
+    expect(refused(dom.window, 'beforeunload')).toBe(false);
+    refused($('#project-form'), 'cancel');
+    expect($('#project-form').open).toBe(false);
+
+    $('#pp-settings').click();
+    await flush();
+    type('#pf-goal', 'My long goal');
+    expect(refused(dom.window, 'beforeunload')).toBe(true);
+    expect(refused($('#project-form'), 'cancel')).toBe(true);
+    expect($('#confirm').open).toBe(true);
+    $('#confirm').close('cancel');
+    await flush();
+    expect($('#project-form').open).toBe(true);
+    expect($('#pf-goal').value).toBe('My long goal');
+
+    $('#project-form [data-act="pfClose"]').click();
+    $('#confirm').close('ok');
+    await flush();
+    expect($('#project-form').open).toBe(false);
+    expect(refused(dom.window, 'beforeunload')).toBe(false);
+  });
+
+  // A browser closes a dialog on the Esc after a refused one without asking the page, so the key itself is refused.
+  it('Esc pressed again and again in a changed form never closes it without an answer', async () => {
+    await open();
+    $('#pp-settings').click();
+    await flush();
+    type('#pf-goal', 'My long goal');
+    for (let i = 0; i < 3; i++) {
+      expect(press('#pf-goal', 'Escape'), 'the browser does not close it').toBe(false);
+      expect($('#confirm').open).toBe(true);
+      $('#confirm').close('cancel');
+      await flush();
+    }
+    // Nor the question over it, which it would close together with the form: there the key answers no.
+    press('#pf-goal', 'Escape');
+    expect(press('#confirm-cancel', 'Escape', { repeat: true }), 'the key is still held').toBe(false);
+    expect($('#confirm').open).toBe(true);
+    expect(press('#confirm-cancel', 'Escape')).toBe(false);
+    await flush();
+    expect($('#confirm').open).toBe(false);
+    press('#pf-goal', 'Escape', { repeat: true });
+    expect($('#confirm').open).toBe(false);
+    expect($('#project-form').open).toBe(true);
+    expect($('#pf-goal').value).toBe('My long goal');
+    // An Esc that takes back a half typed syllable is not one for the form.
+    expect(press('#pf-goal', 'Escape', { isComposing: true })).toBe(true);
+    expect($('#confirm').open).toBe(false);
+    expect($('#project-form').open).toBe(true);
+  });
+
+  it('a new project: what the page filled in by itself is nothing written, and a made one does not ask', async () => {
+    server = {
+      view: { projects: [] },
+      memory: null,
+      context: { ...CONTEXT, defaultChannelId: 'C0PRIVATE' },
+      reads: [],
+    };
+    writes = [];
+    said = [];
+    await openPage(renderProjectsPage(), '/dashboard/projects');
+    $('#pl-new').click();
+    await flush();
+    expect($('#pf-repo').value).toBe('acme/web');
+    refused($('#project-form'), 'cancel');
+    expect($('#project-form').open).toBe(false);
+
+    $('#pl-new').click();
+    await flush();
+    type('#pf-name', 'Three');
+    expect(refused(dom.window, 'beforeunload')).toBe(true);
+    refused($('#project-form'), 'cancel');
+    expect($('#confirm').open).toBe(true);
+    $('#confirm').close('cancel');
+    await flush();
+    submit('#pf');
+    await last().answer(200, { ok: true, project: { ...PROJECT, name: 'Three' } });
+    expect($('#project-form').open).toBe(false);
+    expect(refused(dom.window, 'beforeunload')).toBe(false);
+  });
+
+  it('the sign-in ran out: it is renewed in another tab, and what is open here can be saved then', async () => {
+    await open();
+    $('#in-edit-btn').click();
+    type('#in-f-instructions', 'Mine');
+    submit('#in-form');
+    await last().answer(401, { error: 'Unauthorized' });
+    expect($('#pj-trouble a').getAttribute('target')).toBe('_blank');
+    expect($('#pj-trouble a').getAttribute('rel')).toBe('noopener');
+    dom.document.dispatchEvent(new dom.Event('visibilitychange'));
+    await flush();
+    expect(all('#pj-trouble a')).toEqual([]);
+    expect($('#in-f-instructions').value).toBe('Mine');
+  });
+});
+
+describe('archiving, deleting, settings', () => {
+  /** A row of the 더 보기 menu was chosen, as <ui-menu> says it. */
+  const choose = (value: string) => {
+    $('#pp-menu').dispatchEvent(new dom.CustomEvent('ui-select', { detail: { value, kind: 'item', checked: false } }));
+    return flush();
+  };
+  it('an archived project: the way back and nothing to change', async () => {
+    await open(viewOf([task('1', 'resting')], { status: 'archived' }), memoryOf([item('a')]));
+    expect($('#pp-banner').textContent).toContain('보관한 프로젝트입니다');
+    for (const sel of ['#cb', '#pp-settings', '#in-edit-btn', '#mm-decision-add', '#mm-fact-add'])
+      expect(shown(sel), sel).toBe(false);
+    // Spelled as the kit reads it: any other spelling opens the menu over the column beside it.
+    expect($('#pp-menu').getAttribute('placement')).toBe('bottom-end');
+    expect($('#pp-menu').data.items.map((row) => row.value)).toEqual(['ppDelete']);
+    expect(all('[data-act="ppPick"], .mi-acts')).toEqual([]);
+    $('[data-act="ppRevive"]').click();
+    expect(last()).toMatchObject({ url: `/api/projects/${ID}/archive`, body: { archived: false } });
+    await last().answer(200, { ok: true, project: { ...PROJECT, rev: 2 } });
+    expect(shown('#cb')).toBe(true);
+    expect($('#pp-menu').data.items.map((row) => row.value)).toEqual(['ppArchive', 'ppDelete']);
+  });
+
+  it('archiving asks first', async () => {
+    await open();
+    await choose('ppArchive');
+    expect(writes).toEqual([]);
+    $('#confirm').close('ok');
+    await flush();
+    expect(last()).toMatchObject({ url: `/api/projects/${ID}/archive`, body: { archived: true } });
+  });
+
+  it('delete is open only on the exact name', async () => {
+    await open();
+    await choose('ppDelete');
+    expect($('#pp-del').open).toBe(true);
+    for (const name of ['', 'Check', 'checkout', 'Checkout ']) {
+      type('#pp-del-name', name);
+      expect($('#pp-del-ok').disabled, name).toBe(true);
+      submit('#pp-del-form');
+    }
+    expect(writes).toEqual([]);
+    type('#pp-del-name', 'Checkout');
+    expect($('#pp-del-ok').disabled).toBe(false);
+    submit('#pp-del-form');
+    expect(last()).toMatchObject({ method: 'DELETE', url: `/api/projects/${ID}`, body: { name: 'Checkout' } });
+  });
+
+  it('settings send what changed; a cleared default goes as null', async () => {
+    await open(viewOf([], { model: 'opus', effort: 'low' }));
+    $('#pp-settings').click();
+    await flush();
+    pick('#pf-model', '');
+    submit('#pf');
+    expect(last()).toMatchObject({ method: 'PATCH', body: { rev: 1, patch: { model: null } } });
+    expect(Object.keys(last().body.patch as Json)).toEqual(['model']);
+  });
+});
+
+describe('the list page', () => {
+  it('the open projects and the archived ones apart; a new one takes the only repository of its channel', async () => {
+    server = {
+      view: {
+        projects: [
+          {
+            id: 'p1',
+            name: '<b>One</b>',
+            goal: 'First line\nsecond',
+            counts: { answer: 2 },
+            costUsd: 3,
+            lastActivityAt: 1,
+          },
+          { id: 'p2', name: 'Two', counts: {}, costUsd: 0, lastActivityAt: 1, status: 'archived' },
+        ],
+      },
+      memory: null,
+      context: CONTEXT,
+      reads: [],
+    };
+    writes = [];
+    said = [];
+    await openPage(renderProjectsPage(), '/dashboard/projects');
+    expect(texts('#pl-live strong')).toEqual(['<b>One</b>']);
+    expect(texts('#pl-live .pj-card-goal')).toEqual(['First line']);
+    expect($('#pl-live a').getAttribute('href')).toBe('/dashboard/projects/p1');
+    expect(texts('#pl-shelved strong')).toEqual(['Two']);
+
+    $('#pl-new').click();
+    await flush();
+    submit('#pf');
+    expect(writes).toEqual([]); // no name yet
+    type('#pf-name', 'Three');
+    pick('#pf-channel', 'C0PRIVATE');
+    expect($('#pf-repo').value).toBe('acme/web');
+    pick('#pf-channel', 'C0OPEN');
+    expect($('#pf-channel-note').textContent).toContain('공개 채널입니다');
+    submit('#pf');
+    expect(last()).toMatchObject({ method: 'POST', url: '/api/projects' });
+    expect(last().body).toEqual({ name: 'Three', channelId: 'C0OPEN' });
+
+    await newView({ projects: [] });
+    expect(shown('#pl-empty')).toBe(true);
+  });
+});

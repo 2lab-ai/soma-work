@@ -15,6 +15,7 @@ import { join } from 'node:path';
 import { registerPageCatalog, scanPage, translatePage } from '@soma/common/i18n-page';
 import { describe, expect, it } from 'vitest';
 import { renderDashboardPage } from '../dashboard';
+import { renderNoProjectPage, renderProjectPage, renderProjectsPage } from '../projects-page';
 import { renderSettingsPage } from '../settings-page';
 import { renderConversationListPage } from '../viewer';
 
@@ -49,6 +50,15 @@ describe('every Korean display string on a served page has its English (#1569)',
   });
   it('the settings page', () => {
     expect(uncovered(renderSettingsPage())).toEqual([]);
+  });
+  it('the project list', () => {
+    expect(uncovered(renderProjectsPage())).toEqual([]);
+  });
+  it('one project', () => {
+    expect(uncovered(renderProjectPage())).toEqual([]);
+  });
+  it('the answer for a project that is not there', () => {
+    expect(uncovered(renderNoProjectPage())).toEqual([]);
   });
   it('the conversation list', () => {
     expect(uncovered(renderConversationListPage([]))).toEqual([]);

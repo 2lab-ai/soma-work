@@ -17,6 +17,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
+import { renderNoProjectPage, renderProjectPage, renderProjectsPage } from '../projects-page';
 import { renderSettingsPage } from '../settings-page';
 import { renderConversationListPage } from '../viewer';
 
@@ -283,5 +284,11 @@ describe('T4 — keep-all on every page body', () => {
     const html = renderSettingsPage();
     expect(html).toContain('<html lang="ko">');
     expect(html).toContain(RULE);
+  });
+  it('the project pages (a long name breaks in every language)', () => {
+    for (const html of [renderProjectsPage(), renderProjectPage(), renderNoProjectPage()]) {
+      expect(html).toContain('<html lang="ko">');
+      expect(html).toContain('body { overflow-wrap: anywhere; }\nhtml:lang(ko) body { word-break: keep-all; }');
+    }
   });
 });

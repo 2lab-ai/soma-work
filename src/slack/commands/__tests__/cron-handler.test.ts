@@ -138,6 +138,34 @@ describe('canHandle', () => {
   });
 });
 
+describe('whose job it is after a command', () => {
+  it.each([
+    'prompt daily-report new words',
+    'rename daily-report renamed',
+    'channel daily-report <#C999|general>',
+    'target daily-report dm',
+    'mode daily-report fastlane',
+  ])('`cron %s`: the owner’s own leaves it theirs, an admin’s marks it', async (command) => {
+    seed();
+    await handler.execute(makeCtx({ text: `cron ${command}` }));
+    expect(storage.getAll()[0].editedByOther).toBeUndefined();
+
+    storage.removeJob('U_ALICE', storage.getAll()[0].name);
+    seed();
+    await handler.execute(makeCtx({ user: 'U_ADMIN', text: `cron ${command} <@U_ALICE>` }));
+    expect(storage.getAll()[0].editedByOther).toBe(true);
+  });
+
+  it.each([
+    'schedule daily-report 0 8 * * *',
+    'model daily-report opus',
+  ])('`cron %s` says nothing of its words, whoever sends it', async (command) => {
+    seed();
+    await handler.execute(makeCtx({ user: 'U_ADMIN', text: `cron ${command} <@U_ALICE>` }));
+    expect(storage.getAll()[0].editedByOther).toBeUndefined();
+  });
+});
+
 describe('list', () => {
   it('bare `cron` renders an interactive card with per-job selects', async () => {
     seed();

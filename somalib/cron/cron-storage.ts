@@ -100,7 +100,16 @@ export interface CronJob {
    * precheck it runs no code, so the owner sets it (cron tools, the dashboard). Absent = always fire.
    */
   condition?: string;
+  /**
+   * Someone other than the owner last set what the job says or where it goes. It still fires as its owner, but a
+   * project's task takes its owner's words only, so the scheduler keeps such a job out of one. The owner saving the
+   * prompt makes it theirs again. Absent = the owner's, as in every job stored before the field.
+   */
+  editedByOther?: true;
 }
+
+/** What a fire says (its text starts with the name) and what decides the session it says it in. */
+const WORDS_AND_DESTINATION = ['name', 'prompt', 'channel', 'threadTs', 'target', 'mode'] as const;
 
 /**
  * A job's precheck as one line (`<path> <args…>`) for read-only listings, or undefined when it has none. The jobs
@@ -252,7 +261,10 @@ export class CronStorage {
    * (see {@link CronPrecheck}), and callers pass tool arguments through here.
    */
   addJob(
-    input: Omit<CronJob, 'id' | 'createdAt' | 'lastRunAt' | 'lastRunMinute' | 'lastRunDate' | 'precheck'>,
+    input: Omit<
+      CronJob,
+      'id' | 'createdAt' | 'lastRunAt' | 'lastRunMinute' | 'lastRunDate' | 'precheck' | 'editedByOther'
+    >,
   ): CronJob {
     const { precheck: _hostOnly, ...job } = input as typeof input & { precheck?: unknown };
     const data = this.load();
@@ -298,12 +310,20 @@ export class CronStorage {
    * untouched; `null` clears optional overrides (see CronJobPatch).
    * Bookkeeping fields (id, createdAt, lastRunAt, lastRunMinute, lastRunDate)
    * are always preserved. Returns the updated job, or null if not found.
+   *
+   * `actor` is the user who makes the change (undefined: nobody known, the viewer token), so that the job can say
+   * whose words it carries (`editedByOther`).
    */
-  updateJob(owner: string, name: string, patch: CronJobPatch): CronJob | null {
+  updateJob(owner: string, name: string, patch: CronJobPatch, actor: string | undefined): CronJob | null {
     const data = this.load();
     const job = data.jobs.find((j) => j.owner === owner && j.name === name);
     if (!job) return null;
 
+    if (actor === job.owner) {
+      if (patch.prompt !== undefined) delete job.editedByOther;
+    } else if (WORDS_AND_DESTINATION.some((k) => patch[k] !== undefined && (patch[k] ?? null) !== (job[k] ?? null))) {
+      job.editedByOther = true;
+    }
     if (patch.name !== undefined && patch.name !== job.name) {
       const clash = data.jobs.some((j) => j.owner === owner && j.name === patch.name);
       if (clash) {

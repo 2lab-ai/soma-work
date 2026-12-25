@@ -25,6 +25,7 @@
 import { DICTATION_BROWSER_JS } from './dictation-browser-client';
 import { DICTATION_PREF_JS } from './dictation-pref';
 import { DICTATION_SERVER_JS } from './dictation-server-client';
+import { PROJECTS_LINK_JS } from './projects-link-client';
 import { DICTATION_CLIENT_JS, DICTATION_TAB_CSS, DICTATION_TAB_HTML } from './settings-dictation-tab';
 import { LAYOUT_CLIENT_JS, LAYOUT_TAB_CSS, LAYOUT_TAB_HTML } from './settings-layout-tab';
 import { LLMUX_KEYS_CLIENT_JS, LLMUX_KEYS_TAB_CSS, LLMUX_KEYS_TAB_HTML } from './settings-llmux-keys-tab';
@@ -55,7 +56,7 @@ export interface SettingsPageTab {
 export const SETTINGS_TABS: SettingsPageTab[] = [
   { id: 'preferences', label: '개인 설정', icon: 'gear' },
   { id: 'memory', label: '기억', icon: 'brain' },
-  { id: 'project', label: '프로젝트 메모리', icon: 'file-text' },
+  { id: 'project', label: '저장소 공용 메모리', icon: 'file-text' },
   // 스킬 (#1079): my skills, the host's environment skills and the installed ones — and who may run them.
   { id: 'skills', label: '스킬', icon: 'file-code' },
   // 비밀 (secret-access WU1, #1337): the host's secret store — names only, admins only.
@@ -275,6 +276,7 @@ async function refreshCsrfToken() {
         // The address may name an admin-only tab that was held back until now.
         if (typeof showTab === 'function' && showTab.current) showTab(location.hash.slice(1) || showTab.current);
       }
+      if (typeof listProjects === 'function') listProjects(data.projects === true);
       if (data.user && data.user.name) {
         _appBarAccount = { name: data.user.name, href: '/login' };
         if (data.isAdmin) _appBarAccount.role = '관리자';
@@ -550,6 +552,7 @@ async function saveSetting(key, value) {
   repaintRow(key);
   // The default effort follows the default model (its value and the levels it offers): read that row back.
   if (key === 'defaultModel') await refreshRow('defaultEffort');
+  if (key === 'projects') { listProjects(r.data.setting.value === true); paintAppBar(); }
   return true;
 }
 // One row read back from the server after another row's save changed it.
@@ -834,7 +837,7 @@ ${DICTATION_TAB_HTML}
     </div>
   </form>
 </dialog>
-<script>${MEMORY_CLIENT_JS}${PROJECT_CLIENT_JS}${SKILLS_CLIENT_JS}${SECRETS_CLIENT_JS}${SERVER_TOOLS_CLIENT_JS}${TASK_QUEUE_CLIENT_JS}${WORKERS_CLIENT_JS}${LLMUX_KEYS_CLIENT_JS}${TOKEN_ALERT_CLIENT_JS}${nodes ? NODES_CLIENT_JS : ''}${VIEW_LAYOUT_CLIENT_JS}${LAYOUT_CLIENT_JS}${DICTATION_PREF_JS}${DICTATION_SERVER_JS}${DICTATION_BROWSER_JS}${DICTATION_CLIENT_JS}${TAB_HOOKS_JS}${SETTINGS_CLIENT_JS}</script>
+<script>${MEMORY_CLIENT_JS}${PROJECT_CLIENT_JS}${SKILLS_CLIENT_JS}${SECRETS_CLIENT_JS}${SERVER_TOOLS_CLIENT_JS}${TASK_QUEUE_CLIENT_JS}${WORKERS_CLIENT_JS}${LLMUX_KEYS_CLIENT_JS}${TOKEN_ALERT_CLIENT_JS}${nodes ? NODES_CLIENT_JS : ''}${VIEW_LAYOUT_CLIENT_JS}${LAYOUT_CLIENT_JS}${DICTATION_PREF_JS}${DICTATION_SERVER_JS}${DICTATION_BROWSER_JS}${DICTATION_CLIENT_JS}${TAB_HOOKS_JS}${PROJECTS_LINK_JS}${SETTINGS_CLIENT_JS}</script>
 <script type="module" src="/dashboard/ui/app-bar.js?v=${UI_LIB_VERSION}"></script>
 <script type="module" src="/dashboard/ui/setting-row.js?v=${UI_LIB_VERSION}"></script>
 <!-- <ui-settings-nav> and the library's own row filter (applySettingsFilter) for the page script's applyFilter. -->

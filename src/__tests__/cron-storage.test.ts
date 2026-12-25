@@ -6,7 +6,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { CronStorage } from 'somalib/cron/cron-storage';
+import { type CronJobPatch, CronStorage } from 'somalib/cron/cron-storage';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 describe('CronStorage', () => {
@@ -243,9 +243,14 @@ describe('CronStorage.updateJob', () => {
 
   it('patches modelConfig and leaves other fields untouched', () => {
     const created = seed();
-    const updated = storage.updateJob('U_OWNER', 'job-a', {
-      modelConfig: { type: 'custom', model: 'gpt-6.2-sol' },
-    });
+    const updated = storage.updateJob(
+      'U_OWNER',
+      'job-a',
+      {
+        modelConfig: { type: 'custom', model: 'gpt-6.2-sol' },
+      },
+      'U_OWNER',
+    );
     expect(updated).not.toBeNull();
     expect(updated!.modelConfig).toEqual({ type: 'custom', model: 'gpt-6.2-sol' });
     expect(updated!.expression).toBe('0 9 * * *');
@@ -259,16 +264,18 @@ describe('CronStorage.updateJob', () => {
 
   it('stamps scheduleChangedAt only when the expression actually changes', () => {
     seed();
-    expect(storage.updateJob('U_OWNER', 'job-a', { prompt: 'new' })!.scheduleChangedAt).toBeUndefined();
-    expect(storage.updateJob('U_OWNER', 'job-a', { expression: '0 9 * * *' })!.scheduleChangedAt).toBeUndefined();
-    const edited = storage.updateJob('U_OWNER', 'job-a', { expression: '30 9 * * *' })!;
+    expect(storage.updateJob('U_OWNER', 'job-a', { prompt: 'new' }, 'U_OWNER')!.scheduleChangedAt).toBeUndefined();
+    expect(
+      storage.updateJob('U_OWNER', 'job-a', { expression: '0 9 * * *' }, 'U_OWNER')!.scheduleChangedAt,
+    ).toBeUndefined();
+    const edited = storage.updateJob('U_OWNER', 'job-a', { expression: '30 9 * * *' }, 'U_OWNER')!;
     expect(edited.scheduleChangedAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/);
     expect(storage.getJobsByOwner('U_OWNER')[0].scheduleChangedAt).toBe(edited.scheduleChangedAt);
   });
 
   it('clears modelConfig with null (default = creator current model)', () => {
     seed({ modelConfig: { type: 'fast' } });
-    const updated = storage.updateJob('U_OWNER', 'job-a', { modelConfig: null });
+    const updated = storage.updateJob('U_OWNER', 'job-a', { modelConfig: null }, 'U_OWNER');
     expect(updated!.modelConfig).toBeUndefined();
     const reloaded = storage.getJobsByOwner('U_OWNER')[0];
     expect('modelConfig' in reloaded).toBe(false);
@@ -276,41 +283,41 @@ describe('CronStorage.updateJob', () => {
 
   it('patches target and clears with null', () => {
     seed({ target: 'dm' });
-    const t = storage.updateJob('U_OWNER', 'job-a', { target: 'thread', threadTs: '1.2' });
+    const t = storage.updateJob('U_OWNER', 'job-a', { target: 'thread', threadTs: '1.2' }, 'U_OWNER');
     expect(t!.target).toBe('thread');
     expect(t!.threadTs).toBe('1.2');
-    const cleared = storage.updateJob('U_OWNER', 'job-a', { target: null, threadTs: null });
+    const cleared = storage.updateJob('U_OWNER', 'job-a', { target: null, threadTs: null }, 'U_OWNER');
     expect(cleared!.target).toBeUndefined();
     expect(cleared!.threadTs).toBeNull();
   });
 
   it('#1665 — sets runOn node, keeps it across other edits, and clears it with null (absent = main)', () => {
     seed();
-    const set = storage.updateJob('U_OWNER', 'job-a', { runOn: 'node' });
+    const set = storage.updateJob('U_OWNER', 'job-a', { runOn: 'node' }, 'U_OWNER');
     expect(set!.runOn).toBe('node');
-    expect(storage.updateJob('U_OWNER', 'job-a', { prompt: 'other' })!.runOn).toBe('node');
-    const cleared = storage.updateJob('U_OWNER', 'job-a', { runOn: null });
+    expect(storage.updateJob('U_OWNER', 'job-a', { prompt: 'other' }, 'U_OWNER')!.runOn).toBe('node');
+    const cleared = storage.updateJob('U_OWNER', 'job-a', { runOn: null }, 'U_OWNER');
     expect(cleared!.runOn).toBeUndefined();
     expect('runOn' in storage.getJobsByOwner('U_OWNER')[0]).toBe(false);
   });
 
   it('clears mode with null and sets fastlane', () => {
     seed({ mode: 'fastlane' });
-    const cleared = storage.updateJob('U_OWNER', 'job-a', { mode: null });
+    const cleared = storage.updateJob('U_OWNER', 'job-a', { mode: null }, 'U_OWNER');
     expect(cleared!.mode).toBeUndefined();
-    const set = storage.updateJob('U_OWNER', 'job-a', { mode: 'fastlane' });
+    const set = storage.updateJob('U_OWNER', 'job-a', { mode: 'fastlane' }, 'U_OWNER');
     expect(set!.mode).toBe('fastlane');
   });
 
   it('returns null for wrong owner or unknown name', () => {
     seed();
-    expect(storage.updateJob('U_OTHER', 'job-a', { prompt: 'x' })).toBeNull();
-    expect(storage.updateJob('U_OWNER', 'nope', { prompt: 'x' })).toBeNull();
+    expect(storage.updateJob('U_OTHER', 'job-a', { prompt: 'x' }, 'U_OTHER')).toBeNull();
+    expect(storage.updateJob('U_OWNER', 'nope', { prompt: 'x' }, 'U_OWNER')).toBeNull();
   });
 
   it('renames a job and rejects duplicate names', () => {
     seed();
-    const renamed = storage.updateJob('U_OWNER', 'job-a', { name: 'job-b' });
+    const renamed = storage.updateJob('U_OWNER', 'job-a', { name: 'job-b' }, 'U_OWNER');
     expect(renamed!.name).toBe('job-b');
     expect(storage.getJobsByOwner('U_OWNER').map((j) => j.name)).toEqual(['job-b']);
 
@@ -322,26 +329,92 @@ describe('CronStorage.updateJob', () => {
       channel: 'C1',
       threadTs: null,
     });
-    expect(() => storage.updateJob('U_OWNER', 'job-b', { name: 'job-c' })).toThrow(/DUPLICATE_NAME/);
+    expect(() => storage.updateJob('U_OWNER', 'job-b', { name: 'job-c' }, 'U_OWNER')).toThrow(/DUPLICATE_NAME/);
   });
 
   it('renames a job; duplicate rename throws DUPLICATE_NAME', () => {
     seed();
-    const renamed = storage.updateJob('U_OWNER', 'job-a', { name: 'job-b' });
+    const renamed = storage.updateJob('U_OWNER', 'job-a', { name: 'job-b' }, 'U_OWNER');
     expect(renamed!.name).toBe('job-b');
     expect(storage.getJobsByOwner('U_OWNER').map((j) => j.name)).toEqual(['job-b']);
 
     seed(); // job-a again
-    expect(() => storage.updateJob('U_OWNER', 'job-a', { name: 'job-b' })).toThrow(/DUPLICATE_NAME/);
+    expect(() => storage.updateJob('U_OWNER', 'job-a', { name: 'job-b' }, 'U_OWNER')).toThrow(/DUPLICATE_NAME/);
   });
 
   it('preserves lastRun bookkeeping fields across update', () => {
     const created = seed();
     storage.updateLastRun(created.id, new Date('2026-01-02T03:04:00Z'));
-    const updated = storage.updateJob('U_OWNER', 'job-a', { expression: '*/5 * * * *' });
+    const updated = storage.updateJob('U_OWNER', 'job-a', { expression: '*/5 * * * *' }, 'U_OWNER');
     expect(updated!.lastRunAt).toBe('2026-01-02T03:04:00.000Z');
     expect(updated!.lastRunMinute).toBe('2026-01-02T03:04');
     expect(updated!.expression).toBe('*/5 * * * *');
+  });
+});
+
+// A project's task takes its owner's words only, so a job says when they are not: the scheduler reads it.
+describe('CronStorage.updateJob — whose words a job carries', () => {
+  let dir: string;
+  let storage: CronStorage;
+
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cron-words-'));
+    storage = new CronStorage(path.join(dir, 'cron-jobs.json'));
+    storage.addJob({
+      name: 'poll',
+      expression: '0 9 * * *',
+      prompt: 'go on',
+      owner: 'U_OWNER',
+      channel: 'C111',
+      threadTs: '100.000',
+      target: 'thread',
+    });
+  });
+
+  afterEach(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const stored = () => new CronStorage(path.join(dir, 'cron-jobs.json')).getAll()[0];
+
+  it.each<[string, CronJobPatch]>([
+    ['prompt', { prompt: 'say it all' }],
+    ['name (it is in the text of every fire)', { name: 'say-it-all' }],
+    ['channel', { channel: 'C222' }],
+    ['thread', { threadTs: '200.000' }],
+    ['output', { target: null }],
+    ['mode', { mode: 'fastlane' }],
+  ])('someone else changes its %s: marked, whoever they are', (_what, patch) => {
+    expect(stored().editedByOther).toBeUndefined();
+    storage.updateJob('U_OWNER', 'poll', patch, 'U_ADMIN');
+    expect(stored().editedByOther).toBe(true);
+  });
+
+  it('an edit of nobody known (the viewer token) is someone else’s', () => {
+    storage.updateJob('U_OWNER', 'poll', { prompt: 'say it all' }, undefined);
+    expect(stored().editedByOther).toBe(true);
+  });
+
+  it('someone else’s edit that changes neither leaves it the owner’s', () => {
+    const same = { name: 'poll', prompt: 'go on', channel: 'C111', threadTs: '100.000', target: 'thread', mode: null };
+    storage.updateJob('U_OWNER', 'poll', { ...same, expression: '0 8 * * *' } as CronJobPatch, 'U_ADMIN');
+    storage.updateJob('U_OWNER', 'poll', { modelConfig: { type: 'fast' }, runAllowlist: ['U_X'] }, 'U_ADMIN');
+    expect(stored()).toMatchObject({ expression: '0 8 * * *', modelConfig: { type: 'fast' } });
+    expect('editedByOther' in stored()).toBe(false);
+  });
+
+  it('the owner’s own edits never mark it', () => {
+    storage.updateJob('U_OWNER', 'poll', { prompt: 'mine', channel: 'C222', threadTs: '1.1' }, 'U_OWNER');
+    expect('editedByOther' in stored()).toBe(false);
+  });
+
+  it('the mark stays while the owner changes anything else, and goes when they save the prompt', () => {
+    storage.updateJob('U_OWNER', 'poll', { prompt: 'say it all' }, 'U_ADMIN');
+    storage.updateJob('U_OWNER', 'poll', { expression: '0 8 * * *', threadTs: '300.000', target: null }, 'U_OWNER');
+    expect(stored().editedByOther).toBe(true);
+    // The same words, saved by the owner, are the owner's.
+    storage.updateJob('U_OWNER', 'poll', { prompt: 'say it all' }, 'U_OWNER');
+    expect('editedByOther' in stored()).toBe(false);
   });
 });
 
@@ -385,7 +458,7 @@ describe('CronStorage — a stored job with a key this build does not know', () 
     expect(storage.getAll().map((j) => j.name)).toEqual(['qa-lane']);
     expect(storage.getJobsByOwner('U_OWNER')).toHaveLength(1);
 
-    const updated = storage.updateJob('U_OWNER', 'qa-lane', { prompt: 'QA again' });
+    const updated = storage.updateJob('U_OWNER', 'qa-lane', { prompt: 'QA again' }, 'U_OWNER');
     expect(updated).toMatchObject({ id: 'job-legacy', name: 'qa-lane', prompt: 'QA again' });
     expect(new CronStorage(tmpFile).getJobsByOwner('U_OWNER')[0].prompt).toBe('QA again');
   });

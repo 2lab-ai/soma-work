@@ -16,6 +16,7 @@
  * Client scripts: String.raw, no `${…}` and no backticks (they ship byte for byte); the page data is JSON.
  */
 
+import { PROJECTS_LINK_JS } from './projects-link-client';
 import { soundClientJs } from './sound-client';
 import { themeClientJs } from './theme-client';
 import type { ConversationMeta, ConversationRecord, ConversationTurn } from './types';
@@ -146,6 +147,7 @@ async function refreshCsrfToken() {
     if (res.ok) {
       var data = await res.json();
       _csrfToken = data.csrfToken || '';
+      if (typeof listProjects === 'function') listProjects(data.projects === true);
       if (data.user && data.user.name) {
         _appBarAccount = { name: data.user.name, href: '/login' };
         if (data.isAdmin) _appBarAccount.role = '관리자';
@@ -183,7 +185,7 @@ ${uiLibTokensCss()}
 <body data-view="${opts.view}"${opts.solo ? ' class="vw-solo"' : ''}>
 <header class="vw-top"><ui-app-bar id="app-bar" lang="ko"></ui-app-bar></header>
 ${opts.body}
-<script>${VIEWER_SHELL_JS}</script>
+<script>${PROJECTS_LINK_JS}${VIEWER_SHELL_JS}</script>
 ${opts.scripts}
 <script type="module" src="/dashboard/ui/app-bar.js?v=${UI_LIB_VERSION}"></script>
 <script type="module" src="/dashboard/ui/elapsed.js?v=${UI_LIB_VERSION}"></script>

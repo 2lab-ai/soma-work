@@ -526,6 +526,21 @@ describe('createNewTaskGate — idempotent submission + per-user limits', () => 
     expect(launches).toBe(1);
   });
 
+  it('the result is kept for ten minutes after the launch ended, however long it took', async () => {
+    let now = 0;
+    const gate = createNewTaskGate({ now: () => now });
+    let release!: () => void;
+    const first = gate.run('U1', 'req-a', () => new Promise((r) => (release = () => r('first'))));
+    await Promise.resolve();
+    now = 30 * 60_000;
+    release();
+    await expect(first).resolves.toBe('first');
+    now = 39 * 60_000;
+    await expect(gate.run('U1', 'req-a', async () => 'second')).resolves.toBe('first');
+    now = 41 * 60_000;
+    await expect(gate.run('U1', 'req-a', async () => 'second')).resolves.toBe('second');
+  });
+
   it('a second, different request from the same user while one is in flight is refused', async () => {
     const gate = createNewTaskGate();
     let release!: () => void;

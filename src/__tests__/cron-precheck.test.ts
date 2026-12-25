@@ -418,7 +418,7 @@ describe('CronStorage — precheck is host-only', () => {
     });
     setPrecheck(jobsFile, job.id, { path: '/srv/prechecks/work-due.sh', args: ['deploy/staging'] });
     const patch = { prompt: 'y', precheck: { path: '/tmp/other.sh' } };
-    storage.updateJob('U123', 'nightly-check', patch as Parameters<CronStorage['updateJob']>[2]);
+    storage.updateJob('U123', 'nightly-check', patch as Parameters<CronStorage['updateJob']>[2], 'U123');
     expect(storage.getAll()[0]).toMatchObject({
       prompt: 'y',
       precheck: { path: '/srv/prechecks/work-due.sh', args: ['deploy/staging'] },

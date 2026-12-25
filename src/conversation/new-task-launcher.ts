@@ -88,6 +88,8 @@ export interface NewTaskEvent {
   planModeOverride?: true;
   /** #854 — the epic switch: the new session is an epic. */
   epicOverride?: true;
+  /** The project the new session belongs to. */
+  projectId?: string;
   /** The thread root is the task's header: the new session is bot-initiated on it (absent for answer-only). */
   botThreadRoot?: true;
   routeContext: { skipAutoBotThread: true };
@@ -273,6 +275,7 @@ export async function launchNewTask(
     autoGoalOverride: submission.autogoal,
     ...(submission.plan === true ? { planModeOverride: true as const } : {}),
     ...(submission.epic === true ? { epicOverride: true as const } : {}),
+    ...(submission.projectId ? { projectId: submission.projectId } : {}),
     ...(onHeader ? { botThreadRoot: true as const } : {}),
     routeContext: { skipAutoBotThread: true },
   };

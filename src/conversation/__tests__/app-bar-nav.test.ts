@@ -7,7 +7,8 @@
 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { PROJECTS_LINK_JS } from '../projects-link-client';
 
 const SRC = (file: string) => readFileSync(join(__dirname, '..', file), 'utf-8');
 
@@ -52,5 +53,113 @@ describe('the app bar — one list of page links on every page', () => {
       expect(src).toContain('<script data-sound>${soundClientJs(UI_LIB_VERSION)}</script>');
       expect(src).toContain("sound: typeof _somaOn !== 'undefined' && !!_somaOn");
     }
+  });
+});
+
+describe('프로젝트 joins the list for a person who turned projects on', () => {
+  function cut(file: string, from: string, to: string): string {
+    const src = SRC(file);
+    const start = src.indexOf(`\n${from}`);
+    if (start < 0) throw new Error(`${file}: ${from} not found`);
+    return src.slice(start + 1, src.indexOf(to, start) + to.length);
+  }
+  const clientFn = (file: string, name: string) =>
+    cut(file, `${SRC(file).includes(`\nasync function ${name}(`) ? 'async ' : ''}function ${name}(`, '\n}\n');
+  const nav = (file: string) => `${cut(file, 'var APP_BAR_NAV = [', '];\n')}\n${PROJECTS_LINK_JS}`;
+  const IDS = ['dashboard', 'conversations', 'settings', 'memory'];
+
+  it('the same fifth link on every page, last, once, and gone again when they are off', () => {
+    const { list, link } = new Function(
+      `${nav('dashboard.ts')}\nreturn { link: PROJECTS_LINK, list: function (on) { listProjects(on); return APP_BAR_NAV.map(function (l) { return l.id; }); } };`,
+    )() as { list(on: boolean): string[]; link: Link };
+    expect(list(false)).toEqual(IDS);
+    expect(list(true)).toEqual([...IDS, 'projects']);
+    expect(list(true)).toEqual([...IDS, 'projects']);
+    expect(list(false)).toEqual(IDS);
+    expect(link).toMatchObject({ id: 'projects', label: '프로젝트', href: '/dashboard/projects' });
+    expect(link.title.length).toBeGreaterThan(0);
+    for (const file of [...PAGES.map((p) => p.file), 'projects-page.ts']) {
+      expect(SRC(file).split('${PROJECTS_LINK_JS}'), file).toHaveLength(2);
+    }
+    // The project pages have it as their own current one, after the same four.
+    const own = new Function(
+      `${nav('projects-page.ts')}\n${cut('projects-page.ts', 'PROJECTS_LINK.current = ', ';')}\nreturn { nav: APP_BAR_NAV, link: PROJECTS_LINK };`,
+    )() as { nav: Link[]; link: Link };
+    expect(own.link).toEqual({ ...link, current: true });
+    expect(own.nav).toEqual(navOf('viewer.ts').map(({ current: _c, ...l }) => l));
+  });
+
+  it('settings and conversations: /auth/me says so, and the bar is painted with it', async () => {
+    for (const file of ['settings-page.ts', 'viewer.ts']) {
+      for (const projects of [true, undefined]) {
+        const bars: string[][] = [];
+        const page = new Function(
+          'fetch',
+          'painted',
+          `var _csrfToken = '', _viewerIsAdmin = false, _appBarAccount = null;\n${nav(file)}
+           function paintAppBar() { painted(APP_BAR_NAV.map(function (l) { return l.id; })); }
+           ${clientFn(file, 'refreshCsrfToken')}\nreturn refreshCsrfToken;`,
+        )(
+          async () => ({
+            ok: true,
+            json: async () => ({
+              user: { name: 'Owner' },
+              isAdmin: false,
+              csrfToken: 'c',
+              ...(projects ? { projects } : {}),
+            }),
+          }),
+          (ids: string[]) => bars.push(ids),
+        ) as () => Promise<void>;
+        await page();
+        expect(bars[bars.length - 1], file).toEqual(projects ? [...IDS, 'projects'] : IDS);
+      }
+    }
+  });
+
+  it('the dashboard: the bar and the phone dock both have it, and 보드 stays first in the dock', () => {
+    const dock: { data?: { items: Array<{ id: string; href: string }> } } = {};
+    const paintAppBar = vi.fn();
+    const pill = new Function(
+      'document',
+      'paintAppBar',
+      `var currentUserId = '', _dockNeeds = 0, _appBarAccount = null, STRINGS = {};
+       ${nav('dashboard.ts')}\n${clientFn('dashboard.ts', 'paintPhoneDock')}\n${clientFn('dashboard.ts', '_applyUserPill')}
+       return _applyUserPill;`,
+    )({ getElementById: (id: string) => (id === 'phone-dock' ? dock : null) }, paintAppBar) as (data: unknown) => void;
+    const items = () => dock.data?.items.map((i) => i.id);
+    // An account with no name stops after the bar and the dock are painted.
+    pill({ user: { name: '' }, isAdmin: false, projects: true });
+    expect(items()).toEqual(['board', 'conversations', 'settings', 'memory', 'projects']);
+    expect(dock.data?.items[4]?.href).toBe('/dashboard/projects');
+    expect(paintAppBar).toHaveBeenCalledTimes(1);
+    pill({ user: { name: '' }, isAdmin: false });
+    expect(items()).toEqual(['board', 'conversations', 'settings', 'memory']);
+  });
+
+  it('switched in 개인 설정, the link comes and goes at once', async () => {
+    const setting = (value: boolean) => ({ key: 'projects', value });
+    const bars: string[][] = [];
+    const save = new Function(
+      'painted',
+      'apiWrite',
+      `var _rowStatus = {}, _snapshot = { settings: [] };\n${nav('settings-page.ts')}
+       function findRow() { return null; } function needsConfirm() { return null; }
+       function paintRowData() {} function repaintRow() {} function valueText() { return ''; }
+       function paintAppBar() { painted(APP_BAR_NAV.map(function (l) { return l.id; })); }
+       ${clientFn('settings-page.ts', 'saveSetting')}\nreturn saveSetting;`,
+    )(
+      (ids: string[]) => bars.push(ids),
+      async (_method: string, url: string, body: { value: boolean }) =>
+        url === '/api/settings/projects'
+          ? { ok: true, data: { setting: setting(body.value) } }
+          : { ok: true, data: { setting: { key: 'other', value: body.value } } },
+    ) as (key: string, value: boolean) => Promise<boolean>;
+    expect(await save('projects', true)).toBe(true);
+    expect(bars).toEqual([[...IDS, 'projects']]);
+    await save('projects', false);
+    expect(bars[bars.length - 1]).toEqual(IDS);
+    await save('other', true); // no other setting touches the bar
+    expect(bars).toHaveLength(2);
   });
 });

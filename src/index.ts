@@ -57,6 +57,7 @@ import {
   shutdownA2tService,
   shutdownDictationA2tService,
 } from './a2t/a2t-service';
+import { acceptedOrSettled } from './accepted-or-settled';
 import { isAdminUser } from './admin-utils';
 import { auxModelFor } from './agent-runtime/aux-model';
 import { getClaudeChildProcessRegistry } from './agent-runtime/claude-child-process-registry';
@@ -89,7 +90,6 @@ import {
   getViewerBaseUrl,
   initRecorder,
   matchSlackUsersByEmail,
-  recordExecutiveSummaryTurn,
   scheduleLiveSessionUpdate,
   setDashboardBotName,
   setDashboardChoiceAnswerHandler,
@@ -177,7 +177,7 @@ import {
 import { bootLlmux } from './llmux-boot';
 import { Logger } from './logger';
 import { parseMailboxConfig } from './mailbox/config';
-import { createMailboxPoller } from './mailbox/host';
+import { createMailboxPoller, mailSessionOwner } from './mailbox/host';
 import type { MailboxPoller } from './mailbox/poller';
 import { McpManager } from './mcp-manager';
 import { startLinkLeakReport, startReportScheduler, stopLinkLeakReport, stopReportScheduler } from './metrics';
@@ -202,6 +202,8 @@ import { LEFTOVERS_FILE, LeftoverBook } from './process-monitor/leftovers';
 import { taskBaseDirs } from './process-monitor/stray-scan';
 import { setActiveWorkerNicknames, WorkerNicknames } from './process-monitor/worker-nicknames';
 import { getProjectMemoryStore, normalizeProjectSlug } from './project-memory-store';
+import { setTaskSessions } from './projects/lifecycle';
+import { recordProjectTask } from './projects/task';
 import { getVersionInfo, notifyRelease } from './release-notifier';
 import {
   nodeOwnerNoticeText,
@@ -290,14 +292,17 @@ import {
 } from './slack/goal-cap-decision';
 import { GoalLoopController } from './slack/goal-loop-controller';
 import { setGoalLoopResumeHandler, setHostGoalActionHandler } from './slack/goal-loop-resume';
-import { type StreamExecutorProviders, setStreamExecutorProviders } from './slack/pipeline/stream-executor';
+import {
+  recordExecutiveSummary,
+  type StreamExecutorProviders,
+  setStreamExecutorProviders,
+} from './slack/pipeline/stream-executor';
 import {
   enqueueOrActivateGoal,
   restoreGoalState,
   setGoalCapDecisionRetirer,
   snapshotGoalState,
 } from './slack/session-goal';
-import { composeExecutiveSummaryMarkdown, parseExecutiveSummary } from './slack/summary-service';
 import { setUiSurfacesConfig } from './slack/surface-config';
 import { threadCardProviders } from './slack/thread-card-data';
 import { setThreadHeaderProviders } from './slack/thread-header-builder';
@@ -1032,6 +1037,16 @@ async function start() {
       }),
     );
 
+    // An archived or deleted project stops its tasks.
+    setTaskSessions({
+      keyOf: (taskId) => {
+        const registry = claudeHandler.getSessionRegistry();
+        const session = registry.getSessionByTaskId(taskId);
+        return session?.channelId ? registry.getSessionKey(session.channelId, session.threadTs) : undefined;
+      },
+      halt: (key) => slackHandler.haltTask(key),
+    });
+
     // Connect dashboard: close handler (terminate session). An epic's close stops its running
     // children first (#854); a child's close is its epic's event.
     setDashboardCloseHandler(
@@ -1221,17 +1236,17 @@ async function start() {
       });
       return { channel: session.channelId, ts };
     };
-    setDashboardCommandHandler(async (sessionKey, message, attachments, actorUserId, clientRef, opts) => {
-      await injectDashboardMessage(
-        sessionKey,
-        message,
-        undefined,
-        attachments,
-        actorUserId,
-        clientRef,
-        opts?.adminMode ? { adminMode: true } : {},
-      );
-    });
+    // The page hears once its message is taken, not once the turn it started has ended.
+    setDashboardCommandHandler((sessionKey, message, attachments, actorUserId, clientRef, opts) =>
+      acceptedOrSettled(
+        (onAccepted) =>
+          injectDashboardMessage(sessionKey, message, undefined, attachments, actorUserId, clientRef, {
+            onAccepted,
+            ...(opts?.adminMode ? { adminMode: true as const } : {}),
+          }),
+        (error) => logger.error('Dashboard command: failed after it was taken', { sessionKey, error }),
+      ),
+    );
     // A command the panel sends that only answers (`/help`, `/model opus` …): the route tells the panel its answer
     // is in the Slack thread (the composer's `/` menu offers them — 2026-11-04).
     setDashboardCommandClassifier((text, user) => slackHandler.classifyInstruction(text, user));
@@ -1657,6 +1672,7 @@ async function start() {
     slackHandler.setChainSettledListener((key, outcome) => {
       const session = epicRegistry.getSessionByKey(key);
       if (!session) return;
+      recordProjectTask(session, key);
       if (session.parentTaskId) {
         const end = chainEndOf(outcome);
         if (end) {
@@ -1872,21 +1888,13 @@ async function start() {
         t: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheCreateTokens: number },
       ) => number;
     } = {
-      // SSOT 2026-11-02 T7 — an Executive Summary landed: the whole document goes in the dashboard's
-      // chat (지시와 답변), and the card is pushed — the session now holds its TL;DR (esTldr).
-      recordExecutiveSummary: (sessionKey: string, conversationId: string | undefined, text: string) => {
-        if (conversationId) {
-          recordExecutiveSummaryTurn(
-            conversationId,
-            composeExecutiveSummaryMarkdown(text),
-            parseExecutiveSummary(text).tldr,
-          );
-        }
-        scheduleLiveSessionUpdate(sessionKey);
-        // #829 — the summary may have moved the card between DONE and NEEDS YOU (its ⚠️ follow-up): a card
-        // patch keeps the card in its column, so the board is pushed too.
-        broadcastSessionUpdate();
-      },
+      recordExecutiveSummary: (sessionKey: string, conversationId: string | undefined, text: string) =>
+        recordExecutiveSummary(
+          claudeHandler.getSessionRegistry().getSessionByKey(sessionKey),
+          sessionKey,
+          conversationId,
+          text,
+        ),
       // SSOT 2026-10-22 T1/T2 — a running turn made another API call: push the
       // card (≤ 1/s per session) so its token / cost totals grow live.
       // 2026-10-29 T5: the call also counts on the tasks in progress — tokens
@@ -2364,9 +2372,9 @@ async function start() {
         listHistory: () => cronStorage.getExecutionHistory(),
         // The cron drawer's 내용 보기 / 편집 (#1080) address a job by its id; the storage changes it by (owner, name).
         getJob: (id) => cronStorage.getAll().find((j) => j.id === id),
-        updateJob: (id, patch) => {
+        updateJob: (id, patch, actor) => {
           const job = cronStorage.getAll().find((j) => j.id === id);
-          return job ? cronStorage.updateJob(job.owner, job.name, patch) : null;
+          return job ? cronStorage.updateJob(job.owner, job.name, patch, actor) : null;
         },
         // 지금 실행 fires through the scheduler started below (the Slack card's ▶ path), as the job's owner.
         runJob: (id, triggeredBy) => {
@@ -2524,6 +2532,11 @@ async function start() {
       );
     } else if (mailboxParsed?.ok) {
       const mailboxRegistry = claudeHandler.getSessionRegistry();
+      const mailOwnerOf = (channel: string, threadTs: string) =>
+        mailSessionOwner(
+          mailboxRegistry.getSession(channel, threadTs),
+          mailboxRegistry.getSessionKey(channel, threadTs),
+        );
       try {
         mailboxPoller = createMailboxPoller({
           config: mailboxParsed.config,
@@ -2544,7 +2557,7 @@ async function start() {
             envSkillWakeState(mailboxRegistry.getSession(channel, threadTs), (c, t) =>
               slackHandler.isHostTurnFree(c, t),
             ),
-          sessionOwner: (channel, threadTs) => mailboxRegistry.getSession(channel, threadTs)?.ownerId,
+          sessionOwner: mailOwnerOf,
           // Resolves when the host TOOK the turn (#966 — `handleMessage` returning is not running it: the dispatch may
           // not open, the fence may hold it, a gate may drop it), not when the turn ends. Only a taken turn acks the mail.
           inject: ({ user, channel, threadTs, text }) =>
@@ -2570,7 +2583,7 @@ async function start() {
             }),
         });
         mailboxPoller.start();
-        setMailboxRoutesSessionOwner((channel, threadTs) => mailboxRegistry.getSession(channel, threadTs)?.ownerId);
+        setMailboxRoutesSessionOwner(mailOwnerOf);
         timing('Mailbox poller started');
       } catch (error) {
         logger.warn('Mailbox poller not started', { error: (error as Error)?.message });

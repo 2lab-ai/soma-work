@@ -65,6 +65,8 @@ export interface VisibleCard {
   epic?: { children?: VisibleCard[] } | null;
   /** #1535 — a waiting card's owner's personal nodes (내 맥에서 실행): the owner's alone ({@link cardForViewer}). */
   nodes?: unknown;
+  /** The project it is a task of: the owner's alone, as `nodes`. */
+  project?: unknown;
 }
 
 /** The viewer is the card's owner (signed in as them) — not an admin, not the viewer token. */
@@ -81,14 +83,14 @@ export function canViewCard(viewer: TaskViewer | undefined, card: VisibleCard): 
  * The card as this viewer may see it, or null when they may not. An epic's children are filtered the same way, and a
  * card that did not say whether it is private says it is (the key on its face). A waiting card's `nodes` — its owner's
  * personal node list — goes to its owner only: anyone else, an admin and the viewer token too, gets the card without
- * it, public card or not (#1535, review round 1 of #1571).
+ * it, public card or not (#1535, review round 1 of #1571). So does the name of the project it belongs to.
  */
 export function cardForViewer<C extends VisibleCard>(card: C, viewer: TaskViewer | undefined): C | null {
   if (!canViewCard(viewer, card)) return null;
   let out: C = card;
   if (card.privateTask !== true && card.privateTask !== false) out = { ...out, privateTask: true };
-  if (card.nodes !== undefined && !viewerOwns(viewer, card.ownerId)) {
-    const { nodes: _owners, ...rest } = out;
+  if ((card.nodes !== undefined || card.project !== undefined) && !viewerOwns(viewer, card.ownerId)) {
+    const { nodes: _nodes, project: _project, ...rest } = out;
     out = rest as C;
   }
   const kids = card.epic?.children;

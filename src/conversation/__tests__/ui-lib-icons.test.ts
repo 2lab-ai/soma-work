@@ -39,4 +39,12 @@ describe('uiIcon — the library glyph table, read as data', () => {
     for (const n of ['play', 'pause', 'ban', 'bot', 'gear']) expect(names).not.toContain(n);
     for (const n of names) expect(uiIcon(n), n).not.toBe('');
   });
+
+  it('every icon slot the project pages name is in the installed set', () => {
+    const files = ['projects-page.ts', 'projects-client.ts', 'projects-tasks-client.ts', 'projects-memory-client.ts'];
+    const src = files.map((file) => readFileSync(join(__dirname, '..', file), 'utf8')).join('\n');
+    const names = new Set(Array.from(src.matchAll(/data-ui-icon="([a-z][a-z0-9-]*)"/g), (m) => m[1]));
+    expect(names.size).toBeGreaterThan(0);
+    for (const n of names) expect(uiIcon(n), n).not.toBe('');
+  });
 });

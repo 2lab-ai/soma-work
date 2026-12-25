@@ -105,7 +105,7 @@ export function migrateCronOpusOnce(params: MigrateCronOpusOnceParams): MigrateC
   const storage = new CronStorage(params.cronFile);
   let migrated = 0;
   for (const job of pending) {
-    if (storage.updateJob(job.owner, job.name, { modelConfig: { type: 'opus' } })) migrated += 1;
+    if (storage.updateJob(job.owner, job.name, { modelConfig: { type: 'opus' } }, job.owner)) migrated += 1;
   }
 
   return { status: 'applied', markerFile, migrated, total: jobs.length };

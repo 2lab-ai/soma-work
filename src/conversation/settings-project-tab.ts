@@ -1,5 +1,5 @@
 /**
- * The settings page "프로젝트 메모리" tab (SSOT 2026-10-23 T4) — shared notes per
+ * The settings page "저장소 공용 메모리" tab (SSOT 2026-10-23 T4) — shared notes per
  * repo (`owner/repo`). Everyone reads; only admins edit.
  *
  * UI decisions (research, SSOT T5 — GitHub / Notion permission patterns, NN/g
@@ -14,13 +14,13 @@
  */
 
 export const PROJECT_TAB_HTML = `<div slot="project" data-tab="project" class="page" hidden>
-  <aside class="side" aria-label="프로젝트 목록">
-    <input type="search" id="pm-filter" placeholder="프로젝트 검색" aria-label="프로젝트 검색" oninput="paintProjectList()">
+  <aside class="side" aria-label="저장소 목록">
+    <input type="search" id="pm-filter" placeholder="저장소 검색" aria-label="저장소 검색" oninput="paintProjectList()">
     <nav id="pm-list"></nav>
     <div id="pm-new-box"></div>
   </aside>
   <main>
-    <p class="intro">공유 프로젝트 메모리는 저장소(owner/repo)마다 하나입니다. 그 저장소에 연결된 채널의 모든 세션 프롬프트에 들어가므로 모든 사용자에게 적용됩니다. 기억 탭의 "내 프로젝트 페이지"는 나만의 기록이고, 이것과 다릅니다.</p>
+    <p class="intro">저장소 공용 메모리는 저장소(owner/repo)마다 하나입니다. 그 저장소에 연결된 채널의 모든 세션 프롬프트에 들어가므로 모든 사용자에게 적용됩니다. 기억 탭의 "내 프로젝트 페이지"는 나만의 기록이고, 이것과 다릅니다.</p>
     <div id="pm-banner"></div>
     <div id="pm-status" class="status" role="status" aria-live="polite"></div>
     <section class="group" id="pm-detail" aria-live="polite"><div class="notice">불러오는 중…</div></section>
@@ -68,7 +68,7 @@ async function loadProjects() {
   var data = null;
   try { data = await res.json(); } catch (_e) {}
   if (!res.ok) {
-    document.getElementById('pm-detail').innerHTML = '<div class="notice is-error" role="alert">' + esc((data && data.error) || ('프로젝트 메모리를 불러오지 못했습니다 (HTTP ' + res.status + ')')) + '</div>';
+    document.getElementById('pm-detail').innerHTML = '<div class="notice is-error" role="alert">' + esc((data && data.error) || ('저장소 공용 메모리를 불러오지 못했습니다 (HTTP ' + res.status + ')')) + '</div>';
     return;
   }
   _pm = data;
@@ -96,7 +96,7 @@ function paintProjectBanner() {
   el.innerHTML = html;
   var box = document.getElementById('pm-new-box');
   box.innerHTML = pmCanEdit()
-    ? '<div class="line"><input type="text" id="pm-new-slug" placeholder="owner/repo" aria-label="새 프로젝트 (owner/repo)"><button type="button" class="btn" onclick="pmNewProject()">추가</button></div>'
+    ? '<div class="line"><input type="text" id="pm-new-slug" placeholder="owner/repo" aria-label="새 저장소 (owner/repo)"><button type="button" class="btn" onclick="pmNewProject()">추가</button></div>'
     : '';
 }
 function setAdminModeHere(on) {
@@ -115,7 +115,7 @@ function paintProjectList() {
     html += '<button type="button" class="pm-item" data-slug="' + escAttr(p.slug) + '" aria-current="' + (p.slug === _pmSlug ? 'true' : 'false') + '" onclick="openProject(this.getAttribute(\'data-slug\'))">'
       + esc(p.slug) + ' <span class="lock">' + (p.entries.length ? p.entries.length + '개 항목' : '비어 있음') + ((p.channels || []).length ? ' · #' + esc(p.channels.join(', #')) : '') + '</span></button>';
   }
-  document.getElementById('pm-list').innerHTML = html || '<p class="lock">' + (q ? '맞는 프로젝트가 없습니다.' : '저장소에 연결된 채널이 아직 없습니다.') + '</p>';
+  document.getElementById('pm-list').innerHTML = html || '<p class="lock">' + (q ? '맞는 저장소가 없습니다.' : '저장소에 연결된 채널이 아직 없습니다.') + '</p>';
 }
 function openProject(slug) {
   _pmSlug = slug;
@@ -126,9 +126,9 @@ function openProject(slug) {
 function renderProjectDetail() {
   var el = document.getElementById('pm-detail');
   var p = pmProject();
-  if (!p) { el.innerHTML = '<p class="lock">왼쪽에서 프로젝트를 고르세요.</p>'; return; }
+  if (!p) { el.innerHTML = '<p class="lock">왼쪽에서 저장소를 고르세요.</p>'; return; }
   var edit = pmCanEdit();
-  var html = '<h2>공유 프로젝트 메모리 · ' + esc(p.slug) + '</h2>'
+  var html = '<h2>저장소 공용 메모리 · ' + esc(p.slug) + '</h2>'
     + '<div class="meta">' + ((p.channels || []).length ? '채널 #' + esc(p.channels.join(', #')) + ' · ' : '') + fmtNum(p.totalChars) + ' / 4,000자'
     + (p.updatedAt ? ' · 마지막 수정 ' + esc(p.updatedAt.slice(0, 16).replace('T', ' ')) + ' UTC' + (p.updatedBy ? ' (' + esc(p.updatedBy) + ')' : '') : '') + '</div>';
   if (!p.entries.length) html += '<p class="lock">아직 항목이 없습니다.' + (edit ? ' 아래에서 추가하세요.' : '') + '</p>';
