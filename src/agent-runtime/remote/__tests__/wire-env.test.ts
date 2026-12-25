@@ -4,6 +4,7 @@
  */
 import { FORBIDDEN_WIRE_ENV_KEYS, isForbiddenWireEnvKey } from '@soma/remote-node/wire-env';
 import { describe, expect, it } from 'vitest';
+import { STREAM_TURN_ENV } from '../../claude-code/build-stream-options';
 import { WIRE_ENV_ALLOWLIST, wireEnv } from '../wire-env';
 
 describe('wireEnv', () => {
@@ -25,6 +26,10 @@ describe('wireEnv', () => {
       CLAUDE_CODE_ENTRYPOINT: 'sdk-ts',
       CLAUDE_AGENT_SDK_VERSION: '0.3.321',
     });
+  });
+
+  it('takes what every turn sets for its CLI to the node whole', () => {
+    expect(wireEnv(STREAM_TURN_ENV)).toEqual(STREAM_TURN_ENV);
   });
 
   it.each([
