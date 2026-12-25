@@ -9930,9 +9930,9 @@ export class SlackHandler {
   /** Floor for an error auto-retry re-armed at startup, so startup settles first (ms, #351) */
   private static readonly MIN_REARM_DELAY_MS = 5000;
 
-  /** 재개 대기 (2026-12-01) — a session this boot did not resume after an unclean end across a host boot. */
+  /** 재개 대기 (2026-12-01) — a session this boot did not resume: an unclean end across a host boot, or a damaged sessions.json. */
   private static readonly RESUME_HELD_NOTICE =
-    '⚠️ 호스트 재부팅으로 서비스가 비정상 종료된 뒤 다시 시작되어 이 세션은 *재개 대기* 중입니다. ' +
+    '⚠️ 서비스가 비정상 종료된 뒤 다시 시작되어 이 세션은 *재개 대기* 중입니다. ' +
     '같은 작업이 다시 돌다 또 멈추지 않도록 자동으로 재개하지 않았습니다. 이어서 하려면 이 스레드에 메시지를 보내 주세요.';
 
   /**

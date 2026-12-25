@@ -1,0 +1,165 @@
+/**
+ * Reading a damaged sessions.json: nothing on disk is lost, and "unreadable" is never "empty".
+ */
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { readSessionsFile, SessionsFileBackup, salvageRecords } from '../sessions-file';
+
+const rec = (i: number, extra: Record<string, unknown> = {}) => ({
+  key: `C1:${i}.1`,
+  channelId: 'C1',
+  threadTs: `${i}.1`,
+  taskId: `t${i}`,
+  sessionId: `s${i}`,
+  // Text that looks like the end of a record: it is inside a string, so its newline is escaped.
+  title: `title ${i}\n  },\n  {`,
+  ...extra,
+});
+const many = (n: number) => Array.from({ length: n }, (_, i) => rec(i));
+const pretty = (value: unknown) => JSON.stringify(value, null, 2);
+
+let dir: string;
+let file: string;
+const keysOf = (records: unknown[]) => records.map((r) => (r as { key: string }).key);
+const kept = () => fs.readdirSync(dir).filter((name) => name.includes('.damaged-'));
+
+beforeEach(() => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sessions-file-'));
+  file = path.join(dir, 'sessions.json');
+});
+afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+describe('salvageRecords', () => {
+  it('returns every whole record before the cut', () => {
+    const text = pretty(many(5));
+    expect(keysOf(salvageRecords(text.slice(0, -20)))).toEqual(['C1:0.1', 'C1:1.1', 'C1:2.1', 'C1:3.1']);
+  });
+
+  it('returns nothing from text that is not a list of records', () => {
+    expect(salvageRecords('')).toEqual([]);
+    expect(salvageRecords('\0\0\0\0')).toEqual([]);
+    expect(salvageRecords(pretty({ a: { b: 1 } }))).toEqual([]);
+  });
+
+  it('leaves out a record damaged in the middle and keeps the ones after it', () => {
+    const text = pretty(many(4)).replace('"taskId": "t1"', '"taskId": "t1');
+    expect(keysOf(salvageRecords(text))).toEqual(['C1:0.1', 'C1:2.1', 'C1:3.1']);
+  });
+});
+
+describe('readSessionsFile', () => {
+  it('no file and no backup is a new store', () => {
+    expect(readSessionsFile(file)).toMatchObject({ records: [], damaged: false, found: false });
+  });
+
+  it('a whole file is read as it is, and keeps no copy', () => {
+    fs.writeFileSync(file, pretty(many(3)));
+    const read = readSessionsFile(file);
+    expect(read).toMatchObject({ damaged: false, found: true });
+    expect(keysOf(read.records)).toEqual(['C1:0.1', 'C1:1.1', 'C1:2.1']);
+    expect(kept()).toEqual([]);
+  });
+
+  it('an empty list is a whole file: the backup does not bring ended sessions back', () => {
+    fs.writeFileSync(file, '[]');
+    fs.writeFileSync(`${file}.bak`, pretty(many(3)));
+    expect(readSessionsFile(file)).toMatchObject({ records: [], damaged: false });
+  });
+
+  it('a cut file: its whole records, and from the backup only the sessions it no longer names', () => {
+    fs.writeFileSync(`${file}.bak`, pretty([rec(1, { title: 'old' }), rec(3), rec(9)]));
+    fs.writeFileSync(file, pretty(many(4)).slice(0, -20));
+    const read = readSessionsFile(file);
+    expect(read.damaged).toBe(true);
+    expect(keysOf(read.records)).toEqual(['C1:0.1', 'C1:1.1', 'C1:2.1', 'C1:3.1', 'C1:9.1']);
+    expect((read.records[1] as { title: string }).title).toBe(rec(1).title);
+    expect(read.salvaged).toBe(3);
+    expect(read.fromBackup).toBe(2);
+  });
+
+  it('a backup record of a session that moved to another thread since is not a second session', () => {
+    fs.writeFileSync(`${file}.bak`, pretty([rec(1, { key: 'C1:old', threadTs: 'old' })]));
+    fs.writeFileSync(file, `${pretty(many(2)).slice(0, -2)},`);
+    expect(keysOf(readSessionsFile(file).records)).toEqual(['C1:0.1', 'C1:1.1']);
+  });
+
+  it.each([
+    ['empty', ''],
+    ['zeroed', '\0'.repeat(64)],
+    ['not a list', '{"a":1}'],
+  ])('a file that is %s falls back to the backup and is kept beside it', (_name, text) => {
+    fs.writeFileSync(`${file}.bak`, pretty(many(2)));
+    fs.writeFileSync(file, text);
+    const read = readSessionsFile(file);
+    expect(read.damaged).toBe(true);
+    expect(keysOf(read.records)).toEqual(['C1:0.1', 'C1:1.1']);
+    expect(kept()).toHaveLength(1);
+    expect(fs.readFileSync(path.join(dir, kept()[0]), 'utf-8')).toBe(text);
+  });
+
+  it('a missing file with a backup is read from the backup', () => {
+    fs.writeFileSync(`${file}.bak`, pretty(many(2)));
+    const read = readSessionsFile(file);
+    expect(read).toMatchObject({ damaged: true, found: true, fromBackup: 2 });
+  });
+
+  it('keeps one copy of the same damage, however many times it is read', () => {
+    fs.writeFileSync(file, 'broken');
+    readSessionsFile(file);
+    readSessionsFile(file);
+    expect(kept()).toHaveLength(1);
+  });
+
+  it('a damaged backup is kept too, and its whole records are used', () => {
+    fs.writeFileSync(file, 'broken');
+    fs.writeFileSync(`${file}.bak`, pretty(many(3)).slice(0, -20));
+    const read = readSessionsFile(file);
+    expect(keysOf(read.records)).toEqual(['C1:0.1', 'C1:1.1']);
+    expect(kept()).toHaveLength(2);
+  });
+
+  it('a file that cannot be read at all is kept, not taken for an empty one', () => {
+    fs.mkdirSync(file); // reading a directory fails with EISDIR, for root too
+    fs.writeFileSync(`${file}.bak`, pretty(many(2)));
+    const read = readSessionsFile(file);
+    expect(read.damaged).toBe(true);
+    expect(read.records).toHaveLength(2);
+    expect(kept()).toHaveLength(1);
+  });
+});
+
+describe('SessionsFileBackup', () => {
+  it('writes the first saved text, then waits for the interval', () => {
+    const backup = new SessionsFileBackup(file, 1000);
+    backup.saved('[1]', 0o600, '', 10_000);
+    backup.saved('[2]', 0o600, '', 10_500);
+    expect(fs.readFileSync(`${file}.bak`, 'utf-8')).toBe('[1]');
+    backup.saved('[3]', 0o600, '', 11_000);
+    expect(fs.readFileSync(`${file}.bak`, 'utf-8')).toBe('[3]');
+    expect(fs.statSync(`${file}.bak`).mode & 0o777).toBe(0o600);
+  });
+
+  it('does not wait when the sessions under a lock changed', () => {
+    const backup = new SessionsFileBackup(file, 1000);
+    backup.saved('[1]', 0o600, '', 10_000);
+    backup.saved('[2]', 0o600, 'C1:1.1', 10_001);
+    expect(fs.readFileSync(`${file}.bak`, 'utf-8')).toBe('[2]');
+  });
+
+  it('a clock that went back does not stop the backups', () => {
+    const backup = new SessionsFileBackup(file, 1000);
+    backup.saved('[1]', 0o600, '', 10_000);
+    backup.saved('[2]', 0o600, '', 1_000);
+    expect(fs.readFileSync(`${file}.bak`, 'utf-8')).toBe('[2]');
+  });
+
+  it('a failed backup is not an error of the save, and leaves no temp file', () => {
+    fs.mkdirSync(`${file}.bak`);
+    fs.writeFileSync(path.join(`${file}.bak`, 'x'), '');
+    const backup = new SessionsFileBackup(file, 1000);
+    expect(backup.saved('[1]', 0o600, '', 10_000)).toBe(false);
+    expect(fs.readdirSync(dir)).toEqual(['sessions.json.bak']);
+  });
+});

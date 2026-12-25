@@ -1,0 +1,190 @@
+/**
+ * What is on disk behind `sessions.json`: reading it when it is damaged, and its backup.
+ *
+ * Every live session is in this one file, so a load failure must cost the damaged part only and must never be read as
+ * "no sessions" — the next save would write that over the file (rules/config.md §4). A damaged file is first kept
+ * beside itself (`sessions.json.damaged-<hash>`); then its whole records are used, and the sessions it no longer names
+ * come from `sessions.json.bak`.
+ *
+ * Not the shared `atomicWriteJson` helpers: they read, check and back up the previous file, and fsync, on every call,
+ * for a file of megabytes that is saved many times a minute on the event loop. The backup here is written at most once
+ * per interval, from the text that was just saved, and it is the copy that is flushed to disk.
+ */
+import { createHash, randomUUID } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { Logger } from '../logger';
+
+const logger = new Logger('SessionsFile');
+
+export const SESSIONS_BACKUP_INTERVAL_MS = 5 * 60_000;
+
+export interface SessionsFileRead {
+  /** The records as they are on disk — any JSON value: the caller checks each one. */
+  records: unknown[];
+  /** The file, or a backup of it, was there. */
+  found: boolean;
+  /** The live file's text, when it is whole. */
+  text?: string;
+  /** The live file was missing beside a backup, unreadable, or not a whole list. */
+  damaged: boolean;
+  /** Of `records`, when damaged: whole records of the live file, and records only the backup had. */
+  salvaged: number;
+  fromBackup: number;
+}
+
+type Copy =
+  | { state: 'missing' }
+  | { state: 'whole'; records: unknown[]; text: string }
+  | { state: 'damaged'; records: unknown[] };
+
+export function readSessionsFile(file: string): SessionsFileRead {
+  const live = readCopy(file);
+  if (live.state === 'whole') {
+    return { records: live.records, text: live.text, found: true, damaged: false, salvaged: 0, fromBackup: 0 };
+  }
+  const backup = readCopy(`${file}.bak`);
+  if (live.state === 'missing' && backup.state === 'missing') {
+    return { records: [], found: false, damaged: false, salvaged: 0, fromBackup: 0 };
+  }
+
+  const salvaged = live.state === 'missing' ? [] : live.records;
+  const known = new Set(salvaged.flatMap(identitiesOf));
+  const older = backup.state === 'missing' ? [] : backup.records;
+  const missing = older.filter((record) => !identitiesOf(record).some((id) => known.has(id)));
+  logger.error(
+    `${file} is ${live.state === 'missing' ? 'missing' : 'damaged'} — ${salvaged.length} session(s) read from it, ` +
+      `${missing.length} more from its backup`,
+  );
+  return {
+    records: [...salvaged, ...missing],
+    found: true,
+    damaged: true,
+    salvaged: salvaged.length,
+    fromBackup: missing.length,
+  };
+}
+
+function readCopy(file: string): Copy {
+  let text: string;
+  try {
+    text = fs.readFileSync(file, 'utf-8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { state: 'missing' };
+    keepDamagedFile(file, undefined, error);
+    return { state: 'damaged', records: [] };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    // Not the parser's message: it quotes the text.
+    keepDamagedFile(file, text, 'not valid JSON');
+    return { state: 'damaged', records: salvageRecords(text) };
+  }
+  if (Array.isArray(parsed)) return { state: 'whole', records: parsed, text };
+  keepDamagedFile(file, text, 'not a list of sessions');
+  return { state: 'damaged', records: [] };
+}
+
+/** What a session is known by across a save: its thread, its task and its model session. */
+function identitiesOf(record: unknown): string[] {
+  if (!record || typeof record !== 'object') return [];
+  const { key, taskId, sessionId } = record as Record<string, unknown>;
+  return Object.entries({ key, taskId, sessionId })
+    .filter(([, value]) => typeof value === 'string' && value !== '')
+    .map(([name, value]) => `${name}\0${value}`);
+}
+
+/**
+ * The whole records of a list that does not parse. `JSON.stringify(list, null, 2)` puts a record's braces alone on
+ * their lines at an indent of two, and a line break inside a string is escaped, so those lines are the records' edges.
+ */
+export function salvageRecords(text: string): unknown[] {
+  if (!text.startsWith('[\n')) return [];
+  const records: unknown[] = [];
+  let start = -1;
+  const lines = text.split('\n');
+  for (const [index, line] of lines.entries()) {
+    if (line === '  {') {
+      start = index;
+    } else if (start >= 0 && (line === '  }' || line === '  },')) {
+      try {
+        records.push(JSON.parse(`${lines.slice(start, index).join('\n')}\n}`));
+      } catch {
+        // Damaged inside: this record is only in the kept file.
+      }
+      start = -1;
+    }
+  }
+  return records;
+}
+
+/**
+ * Keep `file` as it is now under a name no save writes to. The name is the content's hash, so the same damage read on
+ * every boot is kept once. A link, not a copy: a later save replaces the live name and leaves the kept file alone.
+ */
+export function keepDamagedFile(file: string, text: string | undefined, why: unknown): void {
+  const id =
+    text === undefined ? `unreadable-${Date.now()}` : createHash('sha256').update(text).digest('hex').slice(0, 16);
+  const kept = `${file}.damaged-${id}`;
+  const reason = why instanceof Error ? why.message : String(why);
+  try {
+    if (!fs.existsSync(kept)) {
+      if (text === undefined) fs.renameSync(file, kept);
+      else fs.linkSync(file, kept);
+    }
+    logger.error(`${file} cannot be used (${reason}) — kept as ${kept}`);
+  } catch (error) {
+    if (text !== undefined && writeText(kept, text, 0o600)) {
+      logger.error(`${file} cannot be used (${reason}) — copied to ${kept}`);
+      return;
+    }
+    logger.error(`${file} cannot be used (${reason}) and could not be kept beside itself`, error);
+  }
+}
+
+/** `<file>.bak`: the saved text, written at most once per interval — at once when the locked sessions changed. */
+export class SessionsFileBackup {
+  private writtenAt: number | undefined;
+  private locked = '';
+
+  constructor(
+    private readonly file: string,
+    private readonly intervalMs: number = SESSIONS_BACKUP_INTERVAL_MS,
+  ) {}
+
+  /**
+   * `text` is now the live file. `locked` names the sessions a restore must not bring back unlocked. True when the
+   * backup was written; a failure is logged only, the save itself has succeeded.
+   */
+  saved(text: string, mode: number, locked: string, now: number = Date.now()): boolean {
+    const age = this.writtenAt === undefined ? Number.POSITIVE_INFINITY : now - this.writtenAt;
+    if (age >= 0 && age < this.intervalMs && locked === this.locked) return false;
+    if (!writeText(`${this.file}.bak`, text, mode)) return false;
+    this.writtenAt = now;
+    this.locked = locked;
+    return true;
+  }
+}
+
+/** Temp file, flushed, then renamed over `target`. The `.tmp` name is one the registry's orphan sweep removes. */
+function writeText(target: string, text: string, mode: number): boolean {
+  const temp = path.join(path.dirname(target), `${path.basename(target)}.${process.pid}.${randomUUID()}.tmp`);
+  try {
+    const fd = fs.openSync(temp, 'wx', mode);
+    try {
+      fs.writeFileSync(fd, text);
+      fs.fchmodSync(fd, mode);
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(temp, target);
+    return true;
+  } catch (error) {
+    fs.rmSync(temp, { force: true });
+    logger.error(`Could not write ${target}`, error);
+    return false;
+  }
+}

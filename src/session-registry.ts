@@ -69,6 +69,7 @@ import {
 } from './session/agent-registry';
 import { resolveEffectiveAutoCompact } from './session/autocompact-policy';
 import { sanitizeCronJob } from './session/cron-job';
+import { keepDamagedFile, readSessionsFile, SessionsFileBackup } from './session/sessions-file';
 import { closeTaskList, sanitizeTaskLedger } from './session/task-ledger';
 import { type ArchivedSession, getArchiveStore, type SessionLifecycleOutcome } from './session-archive';
 import { buildLegacySessionKey, buildWorkSessionKey, normalizeSessionKey } from './session-identity';
@@ -837,6 +838,7 @@ export class SessionRegistry {
   private beforeSessionDelete?: BeforeSessionDeleteCallback;
   private _crashRecoveredSessions: CrashRecoveredSession[] = [];
   private _resumeHeldAfterUncleanExit = false;
+  private readonly sessionsFileBackup = new SessionsFileBackup(SESSIONS_FILE);
   private _incidentResultsOwed: IncidentResultOwed[] = [];
 
   /**
@@ -4208,8 +4210,8 @@ export class SessionRegistry {
 
       // Write a temp file beside it, then rename over it: a write that fails
       // halfway (a full disk) leaves the saved sessions exactly as they were
-      // (#612 R4). Durability on power loss is unchanged — the old direct write
-      // had no fsync either. Not the shared helpers: atomic-json's
+      // (#612 R4). A power loss may still tear this file: what survives it is
+      // the flushed backup (session/sessions-file.ts). Not the shared helpers: atomic-json's
       // atomicWriteJson reads, validates and backs up the previous file on every
       // call, and atomic-write's atomicWriteFile always fsyncs the file and the
       // directory and key-sorts the whole value — per save, on the event loop,
@@ -4224,8 +4226,9 @@ export class SessionRegistry {
       } catch {
         // First save: no file yet.
       }
+      const text = JSON.stringify(sessionsArray, null, 2);
       try {
-        fs.writeFileSync(tempFile, JSON.stringify(sessionsArray, null, 2), { mode });
+        fs.writeFileSync(tempFile, text, { mode });
         fs.chmodSync(tempFile, mode); // writeFileSync's mode is masked by the umask
         // Tombstones first: a crash between the two writes must never leave
         // the lock of a just-removed halted session in neither file.
@@ -4239,6 +4242,8 @@ export class SessionRegistry {
         }
         throw writeError;
       }
+      const locked = sessionsArray.filter((s) => s.safeguardHalt || s.incidentRequest).map((s) => s.key);
+      this.sessionsFileBackup.saved(text, mode, locked.sort().join('\n'));
       this.logger.info(`Saved ${sessionsArray.length} sessions to file`);
     }
   }
@@ -4519,13 +4524,16 @@ export class SessionRegistry {
     this.loadSafeguardTombstones();
     this._resumeHeldAfterUncleanExit = false;
     try {
-      if (!fs.existsSync(SESSIONS_FILE)) {
+      const file = readSessionsFile(SESSIONS_FILE);
+      if (!file.found) {
         this.logger.debug('No sessions file found');
         return 0;
       }
-
-      const data = fs.readFileSync(SESSIONS_FILE, 'utf-8');
-      const sessionsArray: SerializedSession[] = JSON.parse(data);
+      const sessionsArray = file.records.filter(
+        (record): record is SerializedSession =>
+          record !== null && typeof record === 'object' && !Array.isArray(record),
+      );
+      let unusableRecords = file.records.length - sessionsArray.length;
 
       let loaded = 0;
       const now = Date.now();
@@ -4540,7 +4548,7 @@ export class SessionRegistry {
       let archivedDashboardTasks = 0;
       this.unarchivedDashboardTasks = [];
       /** E4 ⑦ (D10 a) — epic trees kept from the load-time archive (decided over the whole file). */
-      const epicTreeExempt = exemptEpicTreeTaskIds(Array.isArray(sessionsArray) ? sessionsArray : []);
+      const epicTreeExempt = exemptEpicTreeTaskIds(sessionsArray);
       this._crashRecoveredSessions = [];
       this._incidentResultsOwed = [];
       // 2026-12-01 — a host panicked from builds its sessions ran; after each reboot the boot resumed the same
@@ -4548,13 +4556,16 @@ export class SessionRegistry {
       // process ended uncleanly: nothing is resumed on its own, each session waits for a person.
       // Only across a host boot: a process-only unclean end (watchdog exit, uncaught exception, SIGKILL) on a
       // host that stayed up starts no such loop, and resumes as before.
-      const anySession = Array.isArray(sessionsArray) && sessionsArray.length > 0;
-      const gracefulStop = anySession && sessionsArray.some((s) => s?.shutdownNotificationSent === true);
+      const anySession = sessionsArray.length > 0;
+      const gracefulStop = anySession && sessionsArray.some((s) => s.shutdownNotificationSent === true);
       const uncleanReboot = anySession && !gracefulStop && opts.hostRebooted === true;
-      const holdResume = uncleanReboot && opts.autoResumeAfterUncleanExit !== true;
+      // A damaged file does not say what ran last (a backup record is minutes old): no turn starts from it either.
+      const holdResume = (anySession && file.damaged) || (uncleanReboot && opts.autoResumeAfterUncleanExit !== true);
       this._resumeHeldAfterUncleanExit = holdResume;
       let heldCutTurns = 0;
-      if (anySession && !gracefulStop) {
+      if (anySession && file.damaged) {
+        this.logger.warn('Sessions restored from a damaged file — this boot resumes no session on its own (재개 대기)');
+      } else if (anySession && !gracefulStop) {
         this.logger.warn(
           holdResume
             ? 'Previous process ended without a graceful shutdown and the host booted since — this boot resumes no session on its own (재개 대기; SOMA_CRASH_AUTORESUME=1 resumes them)'
@@ -4564,7 +4575,7 @@ export class SessionRegistry {
         );
       }
 
-      for (const serialized of sessionsArray) {
+      const restoreRecord = (serialized: SerializedSession): void => {
         const lastActivity = new Date(serialized.lastActivity);
         // #855 — one kind of work session: a dashboard task (a record with no Slack thread) is
         // archived at load — its card stays readable in CLOSED — and never loaded. Its folder is
@@ -4574,7 +4585,7 @@ export class SessionRegistry {
           // Not archived (the disk said no): the record stays in the file as it was, and the next
           // load tries again — a dashboard task is never dropped without its archive (review #885 astra).
           else this.unarchivedDashboardTasks.push(serialized);
-          continue;
+          return;
         }
         let sleepStartedAt = serialized.sleepStartedAt ? new Date(serialized.sleepStartedAt) : undefined;
         // Set when an active session went idle past the policy limit while the
@@ -4601,7 +4612,7 @@ export class SessionRegistry {
             // Archive expired session before discarding (#401)
             this.archiveSerializedOnLoad(serialized, lastActivity, 'sleep_expired');
             serialized.sourceWorkingDirs?.forEach((dir) => this.safeRemoveSourceDir(dir));
-            continue;
+            return;
           }
         } else if (applyLifecycle) {
           // Active session idle past the policy limit while the process was down:
@@ -4911,22 +4922,8 @@ export class SessionRegistry {
         // sessions.json written before the shared-identity format switch
         // migrates automatically (and idempotently) on this load.
         //
-        // Per-record containment: the shared identity builder throws on
-        // empty/separator-bearing segments, so one corrupt record must
-        // quarantine itself instead of aborting every record after it
-        // (the enclosing catch spans the whole loop).
-        let derivedKey: string;
-        try {
-          derivedKey = this.getSessionKey(serialized.channelId, serialized.threadTs);
-        } catch (keyError) {
-          this.logger.warn('Skipped session with underivable key on load', {
-            key: serialized.key,
-            channelId: serialized.channelId,
-            threadTs: serialized.threadTs,
-            error: (keyError as Error)?.message,
-          });
-          continue;
-        }
+        // The identity builder throws on an empty or separator-bearing segment: that record is left out (below).
+        const derivedKey = this.getSessionKey(serialized.channelId, serialized.threadTs);
         const restored = this.restoredTaskId(serialized.taskId, this.sessions.get(derivedKey));
         session.taskId = restored.taskId;
         if (restored.minted) mintedTaskIdCount++;
@@ -4972,6 +4969,13 @@ export class SessionRegistry {
         // A session that went to sleep while the process was down is not resumed:
         // it still gets the restart notice it was promised (symmetry), never an auto-resume.
         if (serialized.shutdownNotificationSent) {
+          const cutTurn = !sleptOnLoad && serialized.wasWorkingAtShutdown === true && !personStopped;
+          // Only a damaged file holds a stamped record: a whole one with a stamp ended gracefully.
+          const held = cutTurn && holdResume;
+          if (held) {
+            session.resumeHeldAt ??= now;
+            heldCutTurns++;
+          }
           this._crashRecoveredSessions.push({
             channelId: serialized.channelId,
             threadTs: serialized.threadTs,
@@ -4981,8 +4985,8 @@ export class SessionRegistry {
             sessionKey: derivedKey,
             title: serialized.title,
             workflow: serialized.workflow,
-            shouldAutoResume: (resumeOnBoot =
-              !sleptOnLoad && serialized.wasWorkingAtShutdown === true && !personStopped),
+            shouldAutoResume: (resumeOnBoot = cutTurn && !held),
+            ...(held ? { resumeHeld: true as const } : {}),
             ...(stoppedAgents.length > 0 ? { stoppedAgents } : {}),
           });
         } else if (
@@ -5023,6 +5027,20 @@ export class SessionRegistry {
           resumePending: resumeOnBoot && !session.incidentRequest && !session.safeguardHalt,
           questionOpen: SessionOccupancy.ownerQuestionOpen(session),
         });
+      };
+
+      // One record that cannot be restored costs that record: the original file is kept, the others load.
+      for (const serialized of sessionsArray) {
+        try {
+          restoreRecord(serialized);
+        } catch (recordError) {
+          unusableRecords++;
+          this.logger.error('A saved session could not be restored', { key: serialized.key, error: recordError });
+          this.keepLockOfUnusableRecord(serialized);
+        }
+      }
+      if (unusableRecords > 0 && file.text !== undefined) {
+        keepDamagedFile(SESSIONS_FILE, file.text, `${unusableRecords} unusable record(s)`);
       }
 
       this.logger.info(`Loaded ${loaded} sessions from file (${sessionsArray.length - loaded} expired)`);
@@ -5065,6 +5083,7 @@ export class SessionRegistry {
         }
       }
       if (
+        file.damaged ||
         sleptOnLoadCount > 0 ||
         mintedTaskIdCount > 0 ||
         archivedDashboardTasks > 0 ||
@@ -5078,8 +5097,21 @@ export class SessionRegistry {
       return loaded;
     } catch (error) {
       this.logger.error('Failed to load sessions', error);
-      return 0;
+      return this.sessions.size;
     }
+  }
+
+  /** A record that cannot be restored leaves its safeguards lock on its thread, as an ended session does. */
+  private keepLockOfUnusableRecord(serialized: SerializedSession): void {
+    const halt = restoreSafeguardHalt(serialized.safeguardHalt);
+    if (!halt) return;
+    let key: unknown;
+    try {
+      key = this.getSessionKey(serialized.channelId, serialized.threadTs);
+    } catch {
+      key = serialized.key;
+    }
+    if (typeof key === 'string' && key) this.haltSafeguardByKey(key, halt);
   }
 
   /**

@@ -1,0 +1,144 @@
+/**
+ * A damaged sessions.json costs the damaged part, not every session (stage 0 of the projects work).
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const { TEST_DATA_DIR } = vi.hoisted(() => {
+  const os2 = require('node:os');
+  const path2 = require('node:path');
+  return { TEST_DATA_DIR: path2.join(os2.tmpdir(), `soma-work-registry-damaged-test-${process.pid}`) };
+});
+vi.mock('../env-paths', () => ({ DATA_DIR: TEST_DATA_DIR }));
+
+import { SessionRegistry } from '../session-registry';
+
+const FILE = path.join(TEST_DATA_DIR, 'sessions.json');
+const rec = (i: number, extra: Record<string, unknown> = {}) => ({
+  key: `C1-${1000 + i}.1`,
+  ownerId: 'U1',
+  userId: 'U1',
+  channelId: 'C1',
+  threadTs: `${1000 + i}.1`,
+  sessionId: `sid${i}`,
+  taskId: `task-${i}`,
+  isActive: true,
+  lastActivity: new Date().toISOString(),
+  state: 'MAIN',
+  workflow: 'default',
+  title: `t${i}`,
+  ...extra,
+});
+const many = (n: number) => Array.from({ length: n }, (_, i) => rec(i));
+const pretty = (value: unknown) => JSON.stringify(value, null, 2);
+const onDisk = () => JSON.parse(fs.readFileSync(FILE, 'utf-8')) as Array<{ key: string }>;
+const damagedCopies = () => fs.readdirSync(TEST_DATA_DIR).filter((name) => name.includes('.damaged-'));
+
+function boot(opts = {}) {
+  const registry = new SessionRegistry();
+  const loaded = registry.loadSessions(opts);
+  registry.saveSessions();
+  return { registry, loaded };
+}
+
+describe('a damaged sessions.json', () => {
+  beforeEach(() => {
+    fs.rmSync(TEST_DATA_DIR, { recursive: true, force: true });
+    fs.mkdirSync(TEST_DATA_DIR, { recursive: true });
+  });
+  afterEach(() => fs.rmSync(TEST_DATA_DIR, { recursive: true, force: true }));
+
+  it('cut at the end, with no backup yet: only the cut record is lost, and the file is kept', () => {
+    const text = pretty(many(50)).slice(0, -20);
+    fs.writeFileSync(FILE, text);
+    const { loaded } = boot();
+    expect(loaded).toBe(49);
+    expect(onDisk()).toHaveLength(49);
+    expect(damagedCopies()).toHaveLength(1);
+    expect(fs.readFileSync(path.join(TEST_DATA_DIR, damagedCopies()[0]), 'utf-8')).toBe(text);
+  });
+
+  it('emptied after a save: every session comes back from the backup', () => {
+    fs.writeFileSync(FILE, pretty(many(50)));
+    boot();
+    fs.writeFileSync(FILE, '');
+    const { loaded } = boot();
+    expect(loaded).toBe(50);
+    expect(onDisk()).toHaveLength(50);
+  });
+
+  it('one null record costs nothing else, and the original is kept', () => {
+    const records: unknown[] = many(50);
+    records.splice(10, 0, null);
+    fs.writeFileSync(FILE, pretty(records));
+    const { loaded } = boot();
+    expect(loaded).toBe(50);
+    expect(damagedCopies()).toHaveLength(1);
+  });
+
+  it('one record whose restore throws is left out, the ones after it load', () => {
+    const records = many(5);
+    records[2] = rec(2, { sourceWorkingDirs: { not: 'a list' } });
+    fs.writeFileSync(FILE, pretty(records));
+    const { loaded, registry } = boot();
+    expect(loaded).toBe(4);
+    expect(registry.getSession('C1', '1004.1')?.title).toBe('t4');
+    expect(damagedCopies()).toHaveLength(1);
+  });
+
+  it('a halted session whose record cannot be restored stays locked', () => {
+    const halt = { atMs: Date.now(), reason: 'flagged', category: 'cyber' };
+    fs.writeFileSync(FILE, pretty([rec(0), rec(1, { safeguardHalt: halt, sourceWorkingDirs: { not: 'a list' } })]));
+    const { registry } = boot();
+    expect(registry.createSession('U1', 'User', 'C1', '1001.1').safeguardHalt).toBeTruthy();
+  });
+
+  it('starts no turn on its own from a damaged file: a cut turn waits for a person', () => {
+    fs.writeFileSync(FILE, pretty([rec(0, { activityState: 'working' }), rec(1), rec(2)]).slice(0, -20));
+    const { registry } = boot({ autoResumeAfterUncleanExit: true });
+    expect(registry.isResumeHeldAfterUncleanExit()).toBe(true);
+    expect(registry.getCrashRecoveredSessions()).toEqual([
+      expect.objectContaining({
+        sessionKey: expect.stringContaining('1000.1'),
+        shouldAutoResume: false,
+        resumeHeld: true,
+      }),
+    ]);
+  });
+
+  it('nor from a backup that was written at a graceful stop', () => {
+    const stamped = { shutdownNotificationSent: true, wasWorkingAtShutdown: true, activityState: 'working' };
+    fs.writeFileSync(`${FILE}.bak`, pretty([rec(0, stamped)]));
+    fs.writeFileSync(FILE, '');
+    const { registry } = boot();
+    expect(registry.getCrashRecoveredSessions()).toEqual([
+      expect.objectContaining({ shouldAutoResume: false, resumeHeld: true }),
+    ]);
+  });
+
+  it('a whole file still resumes its cut turn, and keeps no damaged copy', () => {
+    fs.writeFileSync(FILE, pretty([rec(0, { activityState: 'working' })]));
+    const { registry } = boot();
+    expect(registry.isResumeHeldAfterUncleanExit()).toBe(false);
+    expect(registry.getCrashRecoveredSessions()[0].shouldAutoResume).toBe(true);
+    expect(damagedCopies()).toEqual([]);
+  });
+
+  it('keeps a backup of what was saved', () => {
+    fs.writeFileSync(FILE, pretty(many(3)));
+    boot();
+    expect(JSON.parse(fs.readFileSync(`${FILE}.bak`, 'utf-8'))).toHaveLength(3);
+  });
+
+  it('locking a session renews the backup at once', () => {
+    fs.writeFileSync(FILE, pretty(many(2)));
+    const { registry } = boot();
+    const session = registry.getSession('C1', '1000.1');
+    if (!session) throw new Error('not loaded');
+    session.safeguardHalt = { atMs: Date.now(), reason: 'flagged', category: 'cyber' } as never;
+    registry.saveSessions();
+    const backup = JSON.parse(fs.readFileSync(`${FILE}.bak`, 'utf-8')) as Array<{ safeguardHalt?: unknown }>;
+    expect(backup.filter((r) => r.safeguardHalt)).toHaveLength(1);
+  });
+});
