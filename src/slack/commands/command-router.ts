@@ -36,6 +36,7 @@ import { NotifyHandler } from './notify-handler';
 import { OnboardingHandler } from './onboarding-handler';
 import { PersonaHandler } from './persona-handler';
 import { PluginsHandler } from './plugins-handler';
+import { ProjectsHandler } from './projects-handler';
 import { PromptHandler } from './prompt-handler';
 import { QueueHandler } from './queue-handler';
 import { RateHandler } from './rate-handler';
@@ -137,7 +138,7 @@ setCommandRouterProviders({
         new RateHandler(),
         new PersonaHandler(),
         new SkillsHandler(),
-        new MemoryHandler(),
+        new MemoryHandler(deps as any),
         // Cron manage command — `cron`/`schedule` must be a routed command,
         // not plain text: plain text reaches the dispatch path where autogoal
         // can promote it to a session goal before the model sees it.
@@ -150,6 +151,8 @@ setCommandRouterProviders({
         new LangHandler(),
         // E4 ④a-2 — `epictasks on|off`: may this user make epic tasks (per user, off by default).
         new EpicTasksHandler(),
+        // `projects on|off`: the dashboard's projects (per user, off by default).
+        new ProjectsHandler(),
         new WebhookHandler(),
         newHandler,
         new OnboardingHandler(deps as any),

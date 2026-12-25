@@ -422,6 +422,49 @@ describe('WorkQueueHost — an admin manages a lane (.prd/36 v2 D13)', () => {
   });
 });
 
+describe('WorkQueueHost.dropHolder — a thread that was stopped for good leaves its lanes', () => {
+  const enterIn = (queue: string, holder: WorkQueueHolder, key: string) =>
+    store.mutate((l) => enterQueue(l, { queue, keys: [key], holder }, 1_000_000));
+
+  it('its running and its waiting entries end, the next in line is woken, and its thread is told nothing', () => {
+    const h = harness();
+    enterIn('qa-dev2', A, 'ABC-1');
+    enterIn('qa-dev2', B, 'ABC-2');
+    enterIn('deploy-dev', C, 'ABC-3');
+    enterIn('deploy-dev', A, 'ABC-4');
+    h.host.dropHolder('C1', '1.1');
+    expect(store.read().entries.map((e) => [e.id, e.state])).toEqual([
+      ['wq-2', 'running'],
+      ['wq-3', 'running'],
+    ]);
+    expect(store.read().records.map((r) => [r.id, r.end, r.reason])).toEqual([
+      ['wq-1', 'released', 'holder-gone'],
+      ['wq-4', 'released', 'holder-gone'],
+    ]);
+    expect(h.delivered.map((d) => d.holder)).toEqual([B]);
+    expect(h.posted).toEqual([]);
+  });
+
+  it('a wake already on its way to it is dropped', () => {
+    const h = harness();
+    h.enter(A, ['ABC-1']);
+    h.enter(B, ['ABC-2']);
+    h.done(A, 'wq-1');
+    h.host.tick();
+    expect(h.delivered[0].current()).toBe(true);
+    h.host.dropHolder('C1', '2.2');
+    expect(h.delivered[0].current()).toBe(false);
+  });
+
+  it('a thread in no lane changes nothing', () => {
+    const h = harness();
+    h.enter(A, ['ABC-1']);
+    const before = store.stamp();
+    h.host.dropHolder('C1', '2.2');
+    expect(store.stamp()).toBe(before);
+  });
+});
+
 describe('WorkQueueHost — views', () => {
   it('lists the pinned lanes and every lane in use, with what runs, waits and left', () => {
     const h = harness();

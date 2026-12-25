@@ -1250,6 +1250,8 @@ export class CommandParser {
     'language',
     // Epic tasks on the dashboard (E4 ④a-2)
     'epictasks',
+    // Projects on the dashboard
+    'projects',
     // Report
     'report',
     // Skills
@@ -1384,6 +1386,9 @@ export class CommandParser {
       '',
       '*Epic Tasks:*',
       '• `epictasks on|off` - Allow making epic tasks on the dashboard (per user, off by default)',
+      '',
+      '*Projects:*',
+      '• `projects on|off` - Projects on the dashboard, each with its own instructions and memory (per user, off by default)',
       '',
       '*MCP Servers:*',
       '• `mcp` or `/mcp` - Show MCP server status',

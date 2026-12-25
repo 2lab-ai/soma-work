@@ -102,6 +102,7 @@ import {
 } from './metrics/model-registry';
 import { withBundledPlugins } from './plugin/bundled';
 import type { SdkPluginPath } from './plugin/types';
+import { projectMembershipOf } from './projects/turn';
 import { getAvailablePersonas, PromptBuilder } from './prompt-builder';
 import { resolveNodeDispatch } from './remote-node-dispatch';
 import {
@@ -3419,6 +3420,7 @@ export class ClaudeHandler implements TurnSteeringPort {
     if (!slackContext) return undefined;
 
     this.sessionRegistry.writeModelCommandReceipt(slackContext.channel, slackContext.threadTs);
+    const membership = projectMembershipOf(session?.taskId);
     return {
       channel: slackContext.channel,
       threadTs: slackContext.threadTs,
@@ -3428,6 +3430,15 @@ export class ClaudeHandler implements TurnSteeringPort {
       session: this.sessionRegistry.getSessionResourceSnapshot(slackContext.channel, slackContext.threadTs),
       sessionTitle: session?.title,
       receiptFile: this.sessionRegistry.modelCommandReceiptFile(slackContext.channel, slackContext.threadTs),
+      // One that cannot be told is passed too: the server then opens neither the project's memory nor the personal one.
+      ...(membership && session?.taskId
+        ? {
+            project: {
+              id: membership.kind === 'project' ? membership.project.id : membership.projectId,
+              taskId: session.taskId,
+            },
+          }
+        : {}),
     };
   }
 }

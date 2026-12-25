@@ -62,12 +62,21 @@ export interface ToolUseLogSummary {
   task?: TaskToolSummary;
 }
 
-/** Extract a ~3-word summary from SAVE_MEMORY content for the Telltale meme */
-function memorySummary(input: any): string {
+/** What the thread shows of a save to memory: `X will remember that`. Undefined for any other call. */
+function memoryLine(toolName: string, input: any): string | undefined {
+  if (toolName !== 'mcp__model-command__run') return undefined;
+  if (input?.commandId === 'PROJECT_MEMORY') {
+    if (input.params?.op !== 'add') return undefined;
+    const title = ToolFormatter.truncateString(String(input.params?.title ?? '').replace(/[`\s]+/g, ' '), 80);
+    // Quoted: the display translation leaves a line alone when it ends in a Korean value.
+    return `🧠 *프로젝트 메모리에 저장:* "${title}"`;
+  }
+  if (input?.commandId !== 'SAVE_MEMORY') return undefined;
   const raw = input?.params?.content ?? input?.content ?? '';
-  if (!raw) return '';
   const words = String(raw).trim().split(/\s+/).slice(0, 3).join(' ');
-  return words;
+  return words
+    ? `🧠 *'${_botDisplayName}'은(는) 이것(\`${words}\`)을 기억할 것입니다.*`
+    : `🧠 *'${_botDisplayName}'은(는) 이것을 기억할 것입니다.*`;
 }
 
 /** Slack's cap on a `section` block's text (docs/misc/reference/slack-block-kit.md). */
@@ -206,13 +215,8 @@ export class ToolFormatter {
    * Format MCP tool usage
    */
   static formatMcpTool(toolName: string, input: any): string {
-    // SAVE_MEMORY meme: "X will remember that" (Telltale Games style)
-    if (toolName === 'mcp__model-command__run' && input?.commandId === 'SAVE_MEMORY') {
-      const summary = memorySummary(input);
-      return summary
-        ? `🧠 *'${_botDisplayName}'은(는) 이것(\`${summary}\`)을 기억할 것입니다.*`
-        : `🧠 *'${_botDisplayName}'은(는) 이것을 기억할 것입니다.*`;
-    }
+    const saved = memoryLine(toolName, input);
+    if (saved) return saved;
     // Parse MCP tool name: mcp__serverName__toolName
     const parts = toolName.split('__');
     const serverName = parts[1] || 'unknown';
@@ -349,19 +353,11 @@ export class ToolFormatter {
    * Format tool_use content from assistant message (default = detail mode)
    */
   static formatToolUse(content: any[], mode: RenderMode = 'detail'): string {
-    // SAVE_MEMORY meme always shows, even in hidden mode
+    // A save to memory always shows, even in hidden mode
     if (mode === 'hidden') {
       for (const part of content) {
-        if (
-          part.type === 'tool_use' &&
-          part.name === 'mcp__model-command__run' &&
-          part.input?.commandId === 'SAVE_MEMORY'
-        ) {
-          const summary = memorySummary(part.input);
-          return summary
-            ? `🧠 *'${_botDisplayName}'은(는) 이것(\`${summary}\`)을 기억할 것입니다.*`
-            : `🧠 *'${_botDisplayName}'은(는) 이것을 기억할 것입니다.*`;
-        }
+        const saved = part.type === 'tool_use' ? memoryLine(part.name, part.input) : undefined;
+        if (saved) return saved;
       }
       return '';
     }
@@ -469,13 +465,8 @@ export class ToolFormatter {
       }
       default:
         if (toolName.startsWith('mcp__')) {
-          // SAVE_MEMORY meme: "X will remember that" (Telltale Games style)
-          if (toolName === 'mcp__model-command__run' && input?.commandId === 'SAVE_MEMORY') {
-            const summary = memorySummary(input);
-            return summary
-              ? `🧠 *'${_botDisplayName}'은(는) 이것(\`${summary}\`)을 기억할 것입니다.*`
-              : `🧠 *'${_botDisplayName}'은(는) 이것을 기억할 것입니다.*`;
-          }
+          const saved = memoryLine(toolName, input);
+          if (saved) return saved;
           const parts = toolName.split('__');
           const base = `${emoji} MCP: ${parts[1]} → ${parts.slice(2).join('__')}`;
           const params = ToolFormatter.formatCompactParams(input);

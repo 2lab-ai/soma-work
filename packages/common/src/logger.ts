@@ -161,6 +161,31 @@ export function redactAnthropicSecrets(input: unknown): unknown {
 }
 
 /**
+ * Token shapes a person or a tool output writes into prose, which a memory must not keep. Beside the shapes
+ * {@link redactSecrets} knows; looser than a log sink's (any 40+ hex run goes, a commit SHA too).
+ */
+const MEMORY_SECRET_RES: readonly RegExp[] = [
+  /\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}\b/g, // OpenAI-style keys
+  /\bgh[oprsu]_[A-Za-z0-9]{20,}\b/g, // GitHub tokens
+  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, // GitHub fine-grained tokens
+  /\bAKIA[0-9A-Z]{16}\b/g, // AWS access key id
+  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, // JWT
+  /\b[Bb]earer\s+[A-Za-z0-9._-]{20,}\b/g, // Bearer tokens
+  /\b[A-Fa-f0-9]{40,}\b/g, // long hex secrets (sha/api)
+];
+
+/**
+ * Text as it may be kept in a memory (the personal episodic log, a project's memory, instructions and task records):
+ * {@link redactSecrets} and the shapes above. Run it on the whole text, before any cut: a token cut short no longer
+ * looks like one. Not a security boundary; it keeps the common shapes out of files that later turns read.
+ */
+export function redactMemoryText(text: string): string {
+  let out = redactSecrets(text) as string;
+  for (const re of MEMORY_SECRET_RES) out = out.replace(re, '[REDACTED]');
+  return out;
+}
+
+/**
  * An error's text as it may be shown to people (a Slack post, a lane thread):
  * {@link redactSecrets}, after the looser shapes an SDK error or its stderr
  * carries — a private key block, a quoted JSON credential (to its closing

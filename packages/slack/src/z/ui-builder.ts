@@ -75,6 +75,7 @@ export const DEFAULT_HELP_CATEGORIES: HelpCategory[] = [
       { id: 'queue', label: 'queue' },
       { id: 'session', label: 'session' },
       { id: 'epictasks', label: 'epictasks' },
+      { id: 'projects', label: 'projects' },
       { id: 'theme', label: 'theme' },
     ],
   },

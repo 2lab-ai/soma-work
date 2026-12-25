@@ -314,6 +314,17 @@ interface SessionInitializerDeps {
    * forgotten (its placement, just above, used it — or nothing will). Absent → nothing to forget.
    */
   forgetPendingCheckout?(sessionKey: string): void;
+  /**
+   * A new card's project, decided before anything of it runs: the one it was started in (`event.projectId`, host-only)
+   * or the one whose task ran in this thread before. The sentence for the thread when the card may not start; undefined
+   * when it may. Absent → no card is a project's here.
+   */
+  joinProject?(session: ConversationSession, sessionKey: string, event: MessageEvent): string | undefined;
+  /**
+   * The task moved to another session (a bot thread): it stays in its project. False: it could not, and the session
+   * must not run. Absent → nothing to keep.
+   */
+  keepInProject?(fromTaskId: string | undefined, session: ConversationSession, sessionKey: string): boolean;
 }
 
 /**
@@ -406,6 +417,20 @@ export class SessionInitializer {
     const threadTs = session.threadTs;
     if (!owner || !channel || !threadTs) return false;
     return this.makeMainFolder(session, owner, channel, threadTs, sessionKey);
+  }
+
+  /** A card made just now that may not start: its thread reads why, and it is closed before anything of it runs. */
+  private async haltNewCard(
+    notice: string,
+    card: Pick<SessionInitResult, 'session' | 'sessionKey' | 'userName' | 'workingDirectory'> & {
+      channel: string;
+      threadTs: string;
+    },
+  ): Promise<SessionInitResult> {
+    const { channel, threadTs, ...result } = card;
+    await this.deps.slackApi.postMessage(channel, notice, { threadTs }).catch(() => undefined);
+    this.deps.claudeHandler.terminateSession(card.sessionKey);
+    return { ...result, isNewSession: true, abortController: new AbortController(), halted: true };
   }
 
   /** Start a display step and go on; its failure is logged. */
@@ -578,6 +603,14 @@ export class SessionInitializer {
       });
     }
 
+    // A project's card is one before its first turn: the prompt, the memory and the closed folders all follow from it.
+    const projectRefusal = isNewSession ? this.deps.joinProject?.(session, sessionKey, event) : undefined;
+    if (projectRefusal) {
+      this.logger.warn('New card not started — its project does not take it', { sessionKey });
+      this.deps.forgetPendingCheckout?.(sessionKey);
+      return this.haltNewCard(projectRefusal, { session, sessionKey, userName, workingDirectory, channel, threadTs });
+    }
+
     // #1535 (RN-3, R17) — the placement is decided before the first turn: a new card the ingress planned onto its
     // owner's node (`routeContext.nodeRun`, host-only — a Slack event's is dropped at the door) is placed there now,
     // before anything can start its turn. An incident or an epic child is never planned there.
@@ -595,23 +628,10 @@ export class SessionInitializer {
       // Bot review of #1571 — the gate admitted it outside the owner's limit as a node card: it never runs on the main
       // host instead. Not started; sent again, it is gated as any new card.
       if (!placed) {
-        await this.deps.slackApi
-          .postMessage(
-            channel,
-            '⚠️ 이 카드를 내 노드에 배치하지 못해 시작하지 않았습니다 — 다시 보내면 메인에서 시작합니다(메인 작업 한도 적용).',
-            { threadTs },
-          )
-          .catch(() => undefined);
-        this.deps.claudeHandler.terminateSession(sessionKey);
-        return {
-          session,
-          sessionKey,
-          isNewSession,
-          userName,
-          workingDirectory,
-          abortController: new AbortController(),
-          halted: true,
-        };
+        return this.haltNewCard(
+          '⚠️ 이 카드를 내 노드에 배치하지 못해 시작하지 않았습니다 — 다시 보내면 메인에서 시작합니다(메인 작업 한도 적용).',
+          { session, sessionKey, userName, workingDirectory, channel, threadTs },
+        );
       }
     }
 
@@ -1406,14 +1426,18 @@ export class SessionInitializer {
 
     const origSessionKey = this.deps.claudeHandler.getSessionKey(channel, threadTs);
     this.deps.claudeHandler.terminateSession(origSessionKey);
+    const botKey = this.deps.claudeHandler.getSessionKey(channel, rootResult.ts);
     if (inheritedTaskId) {
-      const adopted = this.deps.claudeHandler.adoptTaskId(
-        this.deps.claudeHandler.getSessionKey(channel, rootResult.ts),
-        inheritedTaskId,
-      );
+      const adopted = this.deps.claudeHandler.adoptTaskId(botKey, inheritedTaskId);
       if (!adopted) {
         this.logger.warn('🧵 Task id not moved to the bot-thread session', { channel, taskId: inheritedTaskId });
       }
+    }
+    if (this.deps.keepInProject?.(inheritedTaskId, botSession, botKey) === false) {
+      return this.haltNewCard(
+        '⛔ 이 작업을 프로젝트에 둔 채 새 스레드로 옮기지 못해 시작하지 않았습니다. 다시 보내 주세요.',
+        { session: botSession, sessionKey: botKey, userName, workingDirectory, channel, threadTs: rootResult.ts },
+      );
     }
 
     // 1. Clean up only the init clutter we posted (the work-log link).
@@ -1442,7 +1466,7 @@ export class SessionInitializer {
       );
     }
 
-    const newSessionKey = this.deps.claudeHandler.getSessionKey(channel, rootResult.ts);
+    const newSessionKey = botKey;
     const abortController = this.handleConcurrency(newSessionKey, channel, rootResult.ts, user, userName, botSession);
     this.deps.reactionManager.setOriginalMessage(newSessionKey, channel, rootResult.ts);
     this.show('context emoji message', newSessionKey, () =>

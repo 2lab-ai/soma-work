@@ -32,6 +32,7 @@ import { atomicWriteJson, readJsonWithBackup } from '@soma/common/atomic-json';
 import { getAdminUsers } from './admin-utils';
 import { isEnvironmentUser } from './env-users';
 import { Logger } from './logger';
+import { projectMembershipOf } from './projects/turn';
 import {
   buildInstructionApprovalDm,
   buildInstructionApprovalEndedDm,
@@ -121,6 +122,7 @@ export interface DashboardInstructionApproval {
 
 /** The session fields the gate reads. */
 export interface InstructionGateSession {
+  taskId?: string;
   ownerId?: string;
   approvedInstructors?: string[];
   channelId?: string;
@@ -334,6 +336,8 @@ export class InstructionApprovals {
     // No owner on record (or no sender): nobody to ask, nobody to protect from.
     if (!ownerId || !senderId) return true;
     if (senderId === ownerId) return true;
+    // A project's task takes its owner's words only: no approval and no admin mode lets another's in.
+    if (projectMembershipOf(session.taskId)) return false;
     // An environment user's session belongs to its admins: they speak in it without asking.
     if (isEnvironmentUser(ownerId) && getAdminUsers().has(senderId)) return true;
     // Z 2026-11-27 ("관리자 모드 키면 … 권한 물어볼필요 없이 다른 사람의 세션에 직접 지시"): an admin in 관리자 모드

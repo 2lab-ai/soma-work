@@ -28,6 +28,7 @@ import type { WorkQueueEntry, WorkQueueHolder, WorkQueueHolderError, WorkQueueLe
 import {
   emptyLedger,
   endEntry,
+  entriesOfHolder,
   forgetQueue,
   markNotified,
   putFirst,
@@ -229,6 +230,12 @@ export function releasedText(entry: Pick<WorkQueueEntry, 'queue' | 'id'>, reason
 /** A turn the host gives back: why, and the model error its session was stopped on (if any). */
 type HostRelease = { id: string; reason: string; detail?: string };
 
+/** A session that went (asleep, closed) says nothing more: the error last stamped on its turn is what stopped it. */
+function goneRelease(e: WorkQueueEntry): HostRelease {
+  const detail = storedErrorText(e.holderError);
+  return { id: e.id, reason: 'holder-gone', ...(detail ? { detail } : {}) };
+}
+
 /** What an admin does to an entry from the board or the settings page. */
 export type ManageAction = 'cancel' | 'first' | 'release';
 export type ManageResult = { ok: true } | { ok: false; code: 'UNKNOWN_ENTRY' | 'NOT_WAITING' | 'NOT_RUNNING' };
@@ -384,6 +391,16 @@ export class WorkQueueHost {
   }
 
   /**
+   * A thread that was stopped for good (its project was archived) holds and waits for nothing any more: no wake starts
+   * it again, and the next in line does not wait for the idle grace. Throws when the ledger cannot be written.
+   */
+  dropHolder(channel: string, threadTs: string): void {
+    this.refresh(true);
+    const mine = entriesOfHolder(this.ledger, { channel, threadTs });
+    if (mine.length > 0) this.releaseAndTell(mine.map(goneRelease));
+  }
+
+  /**
    * Settles once the thread holds no entry and no turn of it works (a woken turn that called `queue_done` is still
    * writing its end) — at once when that holds now.
    */
@@ -420,9 +437,7 @@ export class WorkQueueHost {
     for (const e of this.ledger.entries) {
       const probe = this.safeProbe(e.holder);
       if (!probe.exists) {
-        // A session that went (asleep, closed) says nothing more: the error last stamped on its turn is what stopped it.
-        const detail = storedErrorText(e.holderError);
-        releases.push({ id: e.id, reason: 'holder-gone', ...(detail ? { detail } : {}) });
+        releases.push(goneRelease(e));
         continue;
       }
       if (e.state !== 'running') continue;

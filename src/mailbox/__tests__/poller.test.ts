@@ -1,4 +1,8 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setProjectVault } from '../../projects/vault';
+import { openTestVault, type TestVault } from '../../test-utils/project-vault';
+import type { ConversationSession } from '../../types';
+import { mailSessionOwner } from '../host';
 import {
   MAX_TAKE_ATTEMPTS,
   MAX_TURNS_PER_CONVERSATION,
@@ -480,6 +484,101 @@ describe('MailboxPoller — routing', () => {
     await t.poller.tick();
     expect(t.getMain()).toBeDefined();
     expect(t.acked).toEqual(['o1']);
+  });
+});
+
+describe('MailboxPoller — a project’s task takes no mail, as only its owner’s words run there', () => {
+  let test: TestVault;
+  /** The live sessions, as the registry keeps them. */
+  const sessions = new Map<string, ConversationSession>();
+  const open = (key: string, taskId: string) =>
+    sessions.set(key, { taskId, ownerId: 'U0OWNER' } as unknown as ConversationSession);
+
+  beforeEach(() => {
+    test = openTestVault();
+    sessions.clear();
+    open('C0MAIN-1111.000', 't-main');
+    open('C0OTHER-2222.000', 't-other');
+  });
+
+  afterEach(() => test.close());
+
+  function setupLive() {
+    const t = setup({
+      sessionOwner: (channel, threadTs) =>
+        mailSessionOwner(sessions.get(`${channel}-${threadTs}`), `${channel}-${threadTs}`),
+      sessionState: (channel, threadTs) => (sessions.has(`${channel}-${threadTs}`) ? 'ready' : 'gone'),
+    });
+    t.setMain({ channel: 'C0MAIN', threadTs: '1111.000' });
+    return t;
+  }
+  const join = (key: string, taskId: string) =>
+    test.join(test.project('U0OWNER', { name: taskId }), taskId, { sessionKey: key });
+
+  it('an ordinary task takes the mail addressed to it, as before', async () => {
+    const t = setupLive();
+    join('C0ELSE-3333.000', 't-else');
+    t.setUnread([mail('p1', { rcpt: `${BASE}/${OTHER_TAG}` })]);
+    await t.poller.tick();
+    expect(t.injected).toEqual([expect.objectContaining(OTHER)]);
+  });
+
+  it('mail addressed to a project’s task goes to the main session', async () => {
+    const t = setupLive();
+    join('C0OTHER-2222.000', 't-other');
+    t.setUnread([mail('p2', { rcpt: `${BASE}/${OTHER_TAG}` })]);
+    await t.poller.tick();
+    expect(t.injected).toEqual([expect.objectContaining({ channel: 'C0MAIN', threadTs: '1111.000' })]);
+  });
+
+  it('a main session put into a project is replaced by a new thread', async () => {
+    const t = setupLive();
+    join('C0MAIN-1111.000', 't-main');
+    t.setUnread([mail('p3')]);
+    await t.poller.tick();
+    expect(t.injected).toEqual([expect.objectContaining({ channel: 'D0DM', threadTs: '100.000' })]);
+    expect(t.getMain()).toEqual({ channel: 'D0DM', threadTs: '100.000' });
+  });
+
+  it.each([
+    ['still open', true],
+    ['closed since', false],
+  ])('so is one the poller opened itself: %s', async (_when, live) => {
+    const t = setupLive();
+    sessions.delete('C0MAIN-1111.000');
+    t.setMain({ channel: 'C0OLD', threadTs: '9999.000' });
+    t.setUnread([mail('p4')]);
+    await t.poller.tick();
+    expect(t.getMain()).toEqual({ channel: 'D0DM', threadTs: '100.000' });
+
+    open('D0DM-100.000', 't-opened');
+    join('D0DM-100.000', 't-opened');
+    if (!live) sessions.delete('D0DM-100.000');
+    t.setUnread([mail('p5')]);
+    await t.poller.tick();
+    expect(t.injected.map((turn) => turn.threadTs)).toEqual(['100.000', '101.000']);
+    expect(t.getMain()).toEqual({ channel: 'D0DM', threadTs: '101.000' });
+  });
+
+  it('nothing goes into a task of a deleted project', () => {
+    const project = test.project('U0OWNER');
+    test.join(project, 't-other', { sessionKey: 'C0OTHER-2222.000' });
+    expect(test.vault.delete(project.id)).toBeTruthy();
+    expect(mailSessionOwner(sessions.get('C0OTHER-2222.000'), 'C0OTHER-2222.000')).toBe('');
+  });
+
+  it('while no project can be read, no turn could run: the mail waits, and the main session stays', async () => {
+    const t = setupLive();
+    t.setUnread([mail('p6'), mail('p7', { rcpt: `${BASE}/${OTHER_TAG}` })]);
+    test.breakVault();
+    for (let i = 0; i < 5; i++) await expect(t.poller.tick()).rejects.toThrow();
+    expect(t.opened).toEqual([]);
+    expect(t.acked).toEqual([]);
+    expect(t.getMain()).toEqual({ channel: 'C0MAIN', threadTs: '1111.000' });
+
+    setProjectVault(test.vault);
+    await t.poller.tick();
+    expect(t.injected.map((turn) => turn.threadTs)).toEqual(['1111.000', '2222.000']);
   });
 });
 

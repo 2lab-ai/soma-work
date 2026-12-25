@@ -1,0 +1,256 @@
+/**
+ * A task in its project: how it gets in, how it stays in when its thread or its id changes, and what the project keeps
+ * of it. The host alone decides the project — from the launcher's choice or from the thread the task goes on in —
+ * and never the model.
+ */
+
+import { redactMemoryText } from '@soma/common/logger';
+import { type CardLink, cardLinksOf } from '../conversation/card-links';
+import { displayTitle, isPlaceholderSessionTitle } from '../format/display-title';
+import { Logger } from '../logger';
+import { sessionCostUsd } from '../task-turn/epic-cost';
+import type { ConversationSession } from '../types';
+import {
+  type ProjectTurnRefusal,
+  projectMembershipOf,
+  projectRefusal,
+  projectSandboxRefusal,
+  projectTurnOf,
+} from './turn';
+import { ARCHIVED_TEXT, type Project, type ProjectTask, type ProjectTaskLink, projectVault } from './vault';
+
+const logger = new Logger('ProjectTask');
+
+const REQUEST_MAX = 300;
+const RESULT_MAX = 300;
+
+/** Quote, list, heading and table marks at the start of a line. `#12` is not a heading. */
+const LINE_MARKS = /^(?:[\s>|]|#{1,6}\s|[-*+]\s)+/;
+/** Emphasis and code marks; a `_` or `*` inside a name (`user_id`, `a__b`, `src/*.ts`) is part of it. */
+const TEXT_MARKS =
+  /`+|~~|\*{2,}|(?<=[\p{L}\p{N}])\*|\*(?=[\p{L}\p{N}])|(?<![\p{L}\p{N}_])_+|(?<!_)_+(?![\p{L}\p{N}_])/gu;
+
+/** The first line that says something, without its markdown marks. */
+export function firstLineOf(text: string | undefined, max: number): string {
+  // Secrets go first: a token cut short, or without its marks, no longer looks like one.
+  for (const raw of redactMemoryText(text ?? '').split('\n')) {
+    if (/^\s*(?:```|~~~)[\w+-]*\s*$/.test(raw)) continue;
+    const line = raw.replace(LINE_MARKS, '').replace(TEXT_MARKS, '').replace(/\s+/g, ' ').trim();
+    if (!/[^\s=*_~`|>#+-]/.test(line)) continue;
+    // Not in the middle of an emoji.
+    return line.length > max ? `${line.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, '')}…` : line;
+  }
+  return '';
+}
+
+const NO_TITLE = displayTitle({});
+
+/** The title, or nothing when it is one of the host's stand-ins, which say nothing of the work. */
+export function ownTitle(title: string | undefined): string {
+  return !title || title === NO_TITLE || isPlaceholderSessionTitle(title) ? '' : title;
+}
+
+const LINK_KIND = { pr: 'pr', issue: 'issue', wiki: 'doc' } as const;
+
+/** A card's links as the project keeps and shows them. */
+export function projectLinksOf(links: readonly CardLink[]): ProjectTaskLink[] {
+  return links.map(({ kind, url, text, state }) => ({
+    kind: LINK_KIND[kind],
+    url,
+    label: text,
+    ...(state ? { state } : {}),
+  }));
+}
+
+/** What the project keeps of the task, as the session stands now. */
+export function taskRecordOf(
+  session: ConversationSession,
+  sessionKey: string,
+): Omit<ProjectTask, 'joinedAt' | 'taskId' | 'joinedLate'> {
+  const instructed = session.initialInstruction || session.instructions?.[0]?.text;
+  return {
+    sessionKey,
+    channelId: session.channelId,
+    ...(session.threadTs ? { threadTs: session.threadTs } : {}),
+    ...(session.conversationId ? { conversationId: session.conversationId } : {}),
+    title: ownTitle(displayTitle(session)),
+    request: firstLineOf(instructed, REQUEST_MAX),
+    result: firstLineOf(session.executiveSummary?.tldr?.[0], RESULT_MAX),
+    lastActivityAt: session.lastActivity instanceof Date ? session.lastActivity.getTime() : Date.now(),
+    costUsd: sessionCostUsd(session),
+    links: projectLinksOf(cardLinksOf(session)),
+  };
+}
+
+/** Bring the project's record of the task up to date; an ordinary task has none. Never throws into a turn. */
+export function recordProjectTask(
+  session: ConversationSession | undefined,
+  sessionKey: string,
+  extra: { result?: string; ended?: boolean } = {},
+): void {
+  if (!session?.taskId || !projectMembershipOf(session.taskId)) return;
+  try {
+    const record = taskRecordOf(session, sessionKey);
+    projectVault().record(session.taskId, {
+      ...record,
+      result: record.result || firstLineOf(extra.result, RESULT_MAX),
+      // A turn that was still running when its session was closed reports once more: the task stays ended.
+      ...(session.terminated && !extra.ended ? {} : { endedAt: extra.ended ? Date.now() : undefined }),
+    });
+  } catch (error) {
+    logger.warn('A project task’s record was not saved', { sessionKey, error });
+  }
+}
+
+export interface NewCard {
+  /** The launcher's project (`event.projectId`, host-only). */
+  projectId?: unknown;
+  /** Who sent the first message. */
+  speaker: string;
+  /** Its words. */
+  request?: string;
+  /** An epic, an epic's child or an incident: none of them is a project's task. */
+  special?: boolean;
+}
+
+/**
+ * A new card's project, before anything of it runs: the launcher's, or the one whose task ran in this thread before,
+ * when its owner writes there again. Undefined: it is an ordinary card, or it is in its project now and may start.
+ */
+export function joinNewCard(
+  session: ConversationSession,
+  sessionKey: string,
+  card: NewCard,
+): ProjectTurnRefusal | undefined {
+  const chosen = card.projectId !== undefined;
+  let project: Project | undefined;
+  try {
+    if (chosen) {
+      project = typeof card.projectId === 'string' ? projectVault().get(card.projectId) : undefined;
+    } else if (!card.special) {
+      const before = projectVault().projectOfThread(sessionKey);
+      if (before?.ownerId === session.ownerId && before.ownerId === card.speaker) project = before;
+    }
+  } catch (error) {
+    logger.error('The project vault cannot be read — the card does not start', error);
+    return projectRefusal('unreadable');
+  }
+  if (!project) return chosen ? projectRefusal('deleted') : undefined;
+  if (project.ownerId !== card.speaker || session.ownerId !== project.ownerId) return projectRefusal('not-owner');
+  if (project.status === 'archived') return projectRefusal('archived');
+  if (card.special) return projectRefusal('special');
+  // Asked before it is in: a card that cannot run is no task of the project.
+  const held = projectSandboxRefusal(card.speaker);
+  if (held) return held;
+  if (!session.taskId) return projectRefusal('unreadable');
+  try {
+    const joined = projectVault().join(project.id, {
+      ...taskRecordOf(session, sessionKey),
+      taskId: session.taskId,
+      request: firstLineOf(card.request, REQUEST_MAX),
+    });
+    if (!joined.ok) {
+      logger.warn('A new card was not put into its project', {
+        sessionKey,
+        projectId: project.id,
+        reason: joined.reason,
+      });
+      return projectRefusal(joined.reason === 'archived' ? 'archived' : 'unreadable');
+    }
+  } catch (error) {
+    logger.error('A new card’s project record was not saved — the card does not start', { sessionKey, error });
+    return projectRefusal('unreadable');
+  }
+  logger.info('A new card is a project’s task', { sessionKey, projectId: project.id });
+  return undefined;
+}
+
+/**
+ * The same task under another session: its thread moved, or it came back from disk. Under a new task id the new one is
+ * in the same project. False: that could not be saved, and the session must not run (as an ordinary task it would mix
+ * the project's conversation with its owner's personal memory).
+ */
+export function carryProjectTask(
+  fromTaskId: string | undefined,
+  session: ConversationSession,
+  sessionKey: string,
+): boolean {
+  if (!fromTaskId || !projectMembershipOf(fromTaskId)) return true;
+  if (!session.taskId) return false;
+  try {
+    if (session.taskId !== fromTaskId) {
+      projectVault().carry(fromTaskId, { ...taskRecordOf(session, sessionKey), taskId: session.taskId });
+    }
+  } catch (error) {
+    logger.error('A moved project task was not kept in its project', { sessionKey, error });
+    return false;
+  }
+  recordProjectTask(session, sessionKey);
+  return true;
+}
+
+/**
+ * 프로젝트에 넣기 — an ordinary task that runs already, for good: from its next turn on it reads and saves the project's
+ * memory. What it had read before stays in its conversation.
+ */
+export function putIntoProject(
+  session: ConversationSession,
+  sessionKey: string,
+  projectId: string,
+  by: string,
+): { ok: true } | { ok: false; status: 404 | 409; message: string } {
+  const refuse = (status: 404 | 409, message: string) => ({ ok: false as const, status, message });
+  const project = projectVault().get(projectId);
+  if (!project || project.ownerId !== by || session.ownerId !== by) return refuse(404, '프로젝트를 찾을 수 없습니다');
+  if (project.status === 'archived') return refuse(409, ARCHIVED_TEXT);
+  if (projectMembershipOf(session.taskId)) return refuse(409, '이미 프로젝트에 속한 작업입니다');
+  if (session.incidentRequest || session.kind === 'epic' || session.parentTaskId) {
+    return refuse(409, '에픽과 장애 대응 작업은 아직 프로젝트에 넣을 수 없습니다');
+  }
+  if (session.nodePlacement !== undefined) {
+    return refuse(
+      409,
+      '원격 노드에 배치된 작업은 프로젝트에 넣을 수 없습니다. 프로젝트 작업은 봇 서버에서만 실행합니다',
+    );
+  }
+  if (!session.taskId) return refuse(409, '작업 번호가 없는 오래된 작업이라 넣을 수 없습니다');
+  // It could not go on in there, and there is no way back out.
+  const held = projectSandboxRefusal(by);
+  if (held) return refuse(409, held.text);
+  const joined = projectVault().join(projectId, {
+    ...taskRecordOf(session, sessionKey),
+    taskId: session.taskId,
+    joinedLate: true,
+  });
+  return joined.ok ? { ok: true } : refuse(409, joined.message);
+}
+
+/**
+ * The project a card's work goes on in when the host starts it anew in another thread: its task's, or, when its session
+ * is gone, the thread's. A refusal: it has one nothing can be told of, so the work may not go on as an ordinary task.
+ */
+export function projectOfCard(
+  session: ConversationSession | undefined,
+  sessionKey: string,
+): Project | ProjectTurnRefusal | undefined {
+  if (session) {
+    const membership = projectMembershipOf(session.taskId);
+    if (!membership) return undefined;
+    return membership.kind === 'project' ? membership.project : projectRefusal(membership.kind);
+  }
+  try {
+    return projectVault().projectOfThread(sessionKey);
+  } catch (error) {
+    logger.error('The project vault cannot be read — the card does not go on elsewhere', error);
+    return projectRefusal('unreadable');
+  }
+}
+
+/** The refusal of a turn that may not run, or undefined (an ordinary task too). */
+export function projectTurnRefusalOf(
+  session: ConversationSession | undefined,
+  speaker: string | undefined,
+): ProjectTurnRefusal | undefined {
+  const turn = projectTurnOf(session, speaker);
+  return turn && 'refused' in turn ? turn : undefined;
+}

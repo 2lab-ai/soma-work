@@ -455,17 +455,13 @@ export function editMemoryAt(
 /**
  * Format memory block for system prompt injection (hermes-agent style)
  */
-export function formatMemoryForPrompt(userId: string): string {
-  const mem = loadMemory(userId, 'memory');
+export function formatMemoryForPrompt(userId: string, options: { profileOnly?: boolean } = {}): string {
+  const mem = options.profileOnly ? undefined : loadMemory(userId, 'memory');
   const usr = loadMemory(userId, 'user');
-
-  if (mem.entries.length === 0 && usr.entries.length === 0) {
-    return '';
-  }
 
   const parts: string[] = [];
 
-  if (mem.entries.length > 0) {
+  if (mem && mem.entries.length > 0) {
     parts.push(
       [
         '══════════════════════════════════════════════',

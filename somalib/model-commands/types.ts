@@ -19,6 +19,7 @@ export type ModelCommandId =
   | 'SAVE_MEMORY'
   | 'GET_MEMORY'
   | 'MEMORY'
+  | 'PROJECT_MEMORY'
   | 'MANAGE_SKILL'
   | 'RATE'
   | 'SET_GOAL'
@@ -37,6 +38,11 @@ export interface ModelCommandContext {
   receiptFile?: string;
   /** #846 — the `receiptId` of this server's last UPDATE_SESSION, to tell whether the host handled it yet. */
   lastReceiptId?: string;
+  /**
+   * The project this task belongs to, as the host decided. With one, PROJECT_MEMORY works on that project's memory and
+   * the owner's personal memory is closed (their profile stays readable). An id nothing is stored under closes both.
+   */
+  project?: { id: string; taskId: string };
 }
 
 export interface ModelCommandDescriptor {
@@ -110,6 +116,44 @@ export interface MemoryParams {
   date?: string;
   /** Keyword for search. */
   query?: string;
+}
+
+export interface ProjectMemoryParams {
+  op: 'list' | 'get' | 'add' | 'update' | 'remove' | 'propose';
+  id?: string;
+  /** The item's revision as the caller read it (update, remove). */
+  rev?: number;
+  kind?: 'decision' | 'fact';
+  title?: string;
+  body?: string;
+  /** propose. */
+  target?: 'goal' | 'instructions';
+  mode?: 'append' | 'replace';
+  text?: string;
+  reason?: string;
+}
+
+export interface ProjectMemoryItem {
+  id: string;
+  rev: number;
+  kind: 'decision' | 'fact';
+  title: string;
+  body?: string;
+  pinned?: true;
+  by: 'owner' | 'task';
+  savedAt: string;
+}
+
+export interface ProjectMemoryPayload {
+  ok: boolean;
+  message: string;
+  /** list. */
+  items?: ProjectMemoryItem[];
+  /** list: what waits for the owner's answer — not to be proposed again. */
+  openProposals?: { id: string; target: string; action: string }[];
+  /** get and every change; the present item when a change was refused because of it. */
+  item?: ProjectMemoryItem;
+  usage?: { chars: number; limit: number };
 }
 
 export interface ManageSkillParams {
@@ -199,6 +243,7 @@ export interface ModelCommandParamsMap {
   SAVE_MEMORY: SaveMemoryParams;
   GET_MEMORY: undefined;
   MEMORY: MemoryParams;
+  PROJECT_MEMORY: ProjectMemoryParams;
   MANAGE_SKILL: ManageSkillParams;
   RATE: undefined;
   SET_GOAL: SetGoalParams;
@@ -280,6 +325,7 @@ export interface ModelCommandPayloadMap {
     /** Host invalidation signal for mutating ops (page_upsert / page_remove). */
     mutated?: { kind: 'memory'; user: string };
   };
+  PROJECT_MEMORY: ProjectMemoryPayload;
   MANAGE_SKILL: {
     ok: boolean;
     message: string;

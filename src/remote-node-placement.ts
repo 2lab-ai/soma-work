@@ -30,6 +30,7 @@
  * the daemon behind the switch).
  */
 import * as path from 'node:path';
+import { goesOnInProject } from './projects/vault';
 import { isNodeDispatchOn } from './remote-nodes-config';
 import type { NodePlacement } from './types';
 import type { UserTaskQueue } from './user-task-queue/user-task-queue';
@@ -681,12 +682,26 @@ export function hostTurnPlace(
   return hasRunOnNode(session) ? 'wait' : 'main';
 }
 
-/** A queued message that may not run on a node: an epic's child (its epic's folder), a placed folder, an incident. */
-export function mainOnlyMessage(message: PlanEvent | Record<string, unknown> | undefined): boolean {
+/**
+ * A new card's first message that may not run on a node: an epic's child (its epic's folder), a placed folder, an
+ * incident, and a project's task (its memory is kept apart by this host's sandbox) — one started in a project, or one
+ * its owner starts again in the thread of an earlier task of it.
+ */
+export function mainOnlyMessage(
+  message: PlanEvent | Record<string, unknown> | undefined,
+  card: { sessionKey: string; userId: string },
+): boolean {
   const m = message as
-    | { epicChild?: unknown; workingDirectoryOverride?: unknown; routeContext?: { incidentRequest?: unknown } }
+    | {
+        epicChild?: unknown;
+        workingDirectoryOverride?: unknown;
+        projectId?: unknown;
+        routeContext?: { incidentRequest?: unknown };
+      }
     | undefined;
-  return !!m && (m.epicChild !== undefined || !!m.workingDirectoryOverride || !!m.routeContext?.incidentRequest);
+  if (!m) return false;
+  if (m.epicChild !== undefined || !!m.workingDirectoryOverride || !!m.routeContext?.incidentRequest) return true;
+  return m.projectId !== undefined || goesOnInProject(card.sessionKey, card.userId);
 }
 
 /** The parts of a message the plan reads (`MessageEvent`). */
@@ -872,7 +887,7 @@ export function createNodeRunPlanner(deps: NodeRunPlannerDeps): NodeRunPlanner {
       // A new card's first turn. An epic's child works in its epic's folder, an incident runs restricted on the main
       // host: neither goes to a node.
       const event = input.event;
-      if (mainOnlyMessage(event)) {
+      if (mainOnlyMessage(event, input)) {
         // A claimed one (내 맥에서 실행) had a node-only admission: it is gated again as a main request.
         return event.routeContext?.nodeRun ? { ...main, claimLost: true } : main;
       }
@@ -983,11 +998,11 @@ export function runWaitingCardOnNode(args: {
       reason: '🚫 자기 카드만 내 노드에서 실행할 수 있습니다 — 남의 카드는 노드로 보낼 수 없습니다.',
     };
   }
-  if (mainOnlyMessage(entry.message)) {
+  if (mainOnlyMessage(entry.message, entry)) {
     return {
       ok: false,
       status: 409,
-      reason: '이 카드는 노드에서 돌 수 없습니다 (에픽 자식 · 정해진 폴더 · 장애 대응 카드).',
+      reason: '이 카드는 노드에서 돌 수 없습니다 (에픽 자식 · 정해진 폴더 · 장애 대응 · 프로젝트 작업).',
     };
   }
   if (entry.kind !== 'request' || entry.state !== 'waiting') {

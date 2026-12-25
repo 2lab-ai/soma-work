@@ -61,6 +61,10 @@ function memoryStore(): SettingsStoreLike & { data: Record<string, any> } {
     setUserEpicTasks: (id, v) => {
       u(id).epicTasks = v;
     },
+    getUserProjects: (id) => !!u(id).projects,
+    setUserProjects: (id, v) => {
+      u(id).projects = v;
+    },
     getUserSandboxDisabled: (id) => !!u(id).sandboxOff,
     getUserNetworkDisabled: (id) => !!u(id).networkOff,
     getUserDashboardMode: (id) => u(id).dashboardMode ?? 'minimal',
@@ -179,6 +183,7 @@ describe('settings registry — read', () => {
       'rating',
       'workingDirectory',
       'epicTasks',
+      'projects',
       'permissionMode',
       'sandbox',
       'sandboxNetwork',
@@ -306,6 +311,16 @@ describe('settings registry — write', () => {
     expect(store.data.U1.epicTasks).toBe(true);
     expect(v).toMatchObject({ value: true, modified: true });
     await refused(registry.write('U1', 'epicTasks', 'on'), 400);
+  });
+
+  it('projects: off by default, a toggle in account, written through the store setter', async () => {
+    const { registry, store } = setup();
+    const row = registry.read('U1').settings.find((s) => s.key === 'projects')!;
+    expect(row).toMatchObject({ kind: 'toggle', group: 'account', value: false, modified: false, editable: true });
+    expect(row.slackCommand).toBe('projects on|off');
+    expect(await registry.write('U1', 'projects', true)).toMatchObject({ value: true, modified: true });
+    expect(store.data.U1.projects).toBe(true);
+    await refused(registry.write('U1', 'projects', 'on'), 400);
   });
 
   it('displayLanguage (#772): ko by default, ko or en, the same setting as `lang ko|en` and the dashboard toggle', async () => {

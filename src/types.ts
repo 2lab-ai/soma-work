@@ -721,6 +721,8 @@ export interface ConversationSession {
   // System prompt snapshot: the fully-built system prompt used for this session's current query.
   // Stored for admin debugging via "show prompt" command. NOT persisted to disk.
   systemPrompt?: string;
+  /** A project's task: what its prompt says of the project, kept until the owner changes it. NOT persisted to disk. */
+  projectPrompt?: { userRevision: string; text: string };
   // User instruction SSOT: stores the original user instruction and follow-ups.
   // Used by the bot to self-verify instruction compliance. NOT persisted to disk.
   initialInstruction?: string;
