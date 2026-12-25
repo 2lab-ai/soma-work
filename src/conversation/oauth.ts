@@ -35,7 +35,6 @@ import { generatedSessionSecret } from './session-secret';
 
 const logger = new Logger('OAuth');
 
-const COOKIE_NAME = 'soma_dash_token';
 const GOOGLE_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
 const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const GOOGLE_USERINFO_URL = 'https://www.googleapis.com/oauth2/v2/userinfo';
@@ -189,13 +188,12 @@ function _isSameOriginRequest(request: FastifyRequest): boolean {
 type CurrentSession = { kind: 'jwt'; user: DashboardUser } | { kind: 'bearer' };
 
 function _getCurrentSession(request: FastifyRequest): CurrentSession | null {
-  const cookieHeader = request.headers.cookie || '';
-  const match = cookieHeader.match(new RegExp(`${COOKIE_NAME}=([^;]+)`));
-  if (!match) return null;
+  const cookie = readSessionCookie(request.headers.cookie);
+  if (!cookie) return null;
   // A malformed cookie is no session — /login must still render for it.
   let cookieVal: string;
   try {
-    cookieVal = decodeURIComponent(match[1]);
+    cookieVal = decodeURIComponent(cookie);
   } catch {
     return null;
   }
@@ -383,6 +381,20 @@ export function getJwtSecret(): string {
   return config.oauth.jwtSecret || config.conversation.viewerToken || generatedSessionSecret();
 }
 
+/**
+ * Browsers keep cookies per host, not per port: under one name, two installs on one machine that each made their own
+ * key would replace each other's sign-in. With a key the operator set the name is the plain one.
+ */
+export function sessionCookieName(): string {
+  if (config.oauth.jwtSecret || config.conversation.viewerToken) return 'soma_dash_token';
+  return `soma_dash_token_${crypto.createHash('sha256').update(generatedSessionSecret()).digest('hex').slice(0, 8)}`;
+}
+
+/** The sign-in cookie's value in a Cookie header, still URL-encoded. */
+export function readSessionCookie(cookieHeader: string | undefined): string | undefined {
+  return cookieHeader?.match(new RegExp(`${sessionCookieName()}=([^;]+)`))?.[1];
+}
+
 function issueToken(user: DashboardUser, originalIat?: number): string {
   const now = Math.floor(Date.now() / 1000);
   const payload: JwtPayload = {
@@ -498,10 +510,9 @@ export function verifyDashboardTokenRaw(token: string): (JwtPayload & { iat: num
 
 /** Extract dashboard user from request cookie. */
 export function getDashboardUser(request: FastifyRequest): DashboardUser | null {
-  const cookieHeader = request.headers.cookie || '';
-  const match = cookieHeader.match(new RegExp(`${COOKIE_NAME}=([^;]+)`));
-  if (!match) return null;
-  return verifyDashboardToken(decodeURIComponent(match[1]));
+  const cookie = readSessionCookie(request.headers.cookie);
+  if (!cookie) return null;
+  return verifyDashboardToken(decodeURIComponent(cookie));
 }
 
 // ── OAuth helpers ──
@@ -613,13 +624,13 @@ function setCookieAndRedirect(reply: FastifyReply, token: string, redirectTo: st
   const secure = isSecureViewerOrigin();
   reply.header(
     'Set-Cookie',
-    `${COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure ? '; Secure' : ''}`,
+    `${sessionCookieName()}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure ? '; Secure' : ''}`,
   );
   reply.redirect(redirectTo);
 }
 
 function clearCookieAndRedirect(reply: FastifyReply, redirectTo: string): void {
-  reply.header('Set-Cookie', `${COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
+  reply.header('Set-Cookie', `${sessionCookieName()}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
   reply.redirect(redirectTo);
 }
 
@@ -1055,7 +1066,7 @@ export async function registerOAuthRoutes(server: FastifyInstance): Promise<void
     const secure = isSecureViewerOrigin();
     reply.header(
       'Set-Cookie',
-      `${COOKIE_NAME}=${encodeURIComponent(sessionToken)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure ? '; Secure' : ''}`,
+      `${sessionCookieName()}=${encodeURIComponent(sessionToken)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure ? '; Secure' : ''}`,
     );
     reply.redirect(takeLoginReturnPath(request, reply) ?? `/dashboard/${payload.sub}`, 303);
   });
@@ -1065,10 +1076,9 @@ export async function registerOAuthRoutes(server: FastifyInstance): Promise<void
     const user = getDashboardUser(request);
     if (!user) {
       // For bearer_cookie users, return admin context with CSRF
-      const cookieHeader = request.headers.cookie || '';
-      const cookieMatch = cookieHeader.match(/soma_dash_token=([^;]+)/);
-      if (cookieMatch) {
-        const cookieVal = decodeURIComponent(cookieMatch[1]);
+      const cookie = readSessionCookie(request.headers.cookie);
+      if (cookie) {
+        const cookieVal = decodeURIComponent(cookie);
         if (
           cookieVal.startsWith('bearer:') &&
           config.conversation.viewerToken &&
@@ -1082,11 +1092,10 @@ export async function registerOAuthRoutes(server: FastifyInstance): Promise<void
       return;
     }
     // For OAuth JWT users, derive CSRF token from JWT claims
-    const cookieHeader = request.headers.cookie || '';
-    const cookieMatch = cookieHeader.match(/soma_dash_token=([^;]+)/);
+    const cookie = readSessionCookie(request.headers.cookie);
     let csrfToken = '';
-    if (cookieMatch) {
-      const payload = verifyDashboardTokenRaw(decodeURIComponent(cookieMatch[1]));
+    if (cookie) {
+      const payload = verifyDashboardTokenRaw(decodeURIComponent(cookie));
       if (payload?.sub && payload?.exp) {
         csrfToken = generateCsrfToken(payload.sub, payload.exp);
       }

@@ -86,7 +86,7 @@ You run it on your own machine. From source, today (Node.js 20+):
 ```bash
 git clone https://github.com/2lab-ai/soma-work.git && cd soma-work
 npm install && npm run build
-cp .env.example .env    # SLACK_BOT_TOKEN, SLACK_APP_TOKEN, BASE_DIRECTORY
+cp .env.example .env    # SLACK_BOT_TOKEN, SLACK_APP_TOKEN, BASE_DIRECTORY, ADMIN_USERS (your Slack user id)
 npm run dev
 ```
 

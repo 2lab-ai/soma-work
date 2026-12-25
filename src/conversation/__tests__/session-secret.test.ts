@@ -42,3 +42,26 @@ describe('generatedSessionSecret', () => {
     expect(listSecrets(SECRETS_DIR)).toEqual([]);
   });
 });
+
+describe('the sign-in cookie of an install that set no key', () => {
+  it('is its own: a second install on the same machine does not replace it', async () => {
+    vi.stubEnv('CONVERSATION_VIEWER_TOKEN', '');
+    vi.stubEnv('DASHBOARD_JWT_SECRET', '');
+    const install = async () => {
+      vi.resetModules();
+      return import('../oauth');
+    };
+    try {
+      const first = await install();
+      expect((await install()).sessionCookieName()).toBe(first.sessionCookieName());
+      fs.rmSync(SECRETS_DIR, { recursive: true, force: true });
+      const second = await install();
+      expect(second.sessionCookieName()).not.toBe(first.sessionCookieName());
+      const jar = `${first.sessionCookieName()}=one; ${second.sessionCookieName()}=two`;
+      expect([first.readSessionCookie(jar), second.readSessionCookie(jar)]).toEqual(['one', 'two']);
+    } finally {
+      vi.unstubAllEnvs();
+      fs.rmSync(SECRETS_DIR, { recursive: true, force: true });
+    }
+  });
+});

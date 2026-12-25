@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 // Mock modules before imports. The handler touches:
 //   - web-server.getViewerBaseUrl (static base URL)
 //   - oauth.issueSlackToken
-//   - userSettingsStore.ensureUserExists
+//   - userSettingsStore.getUserSettings
 // Each is stubbed so the test stays unit-scoped (no Fastify, no fs).
 
 vi.mock('../../../conversation/web-server', () => ({
@@ -15,14 +15,16 @@ vi.mock('../../../conversation/oauth', () => ({
   issueSlackToken: (...args: any[]) => mockIssueSlackToken(...args),
 }));
 
-const mockEnsureUserExists = vi.fn();
+const mockGetUserSettings = vi.fn();
 vi.mock('../../../user-settings-store', () => ({
   userSettingsStore: {
-    ensureUserExists: (...args: any[]) => mockEnsureUserExists(...args),
+    getUserSettings: (...args: any[]) => mockGetUserSettings(...args),
   },
 }));
 
-import { DashboardHandler } from '../dashboard-handler';
+import { USER_STILL_PENDING_TEXT } from '@soma/slack/pipeline/session-initializer';
+import { resetAdminUsersCache } from '../../../admin-utils';
+import { DashboardHandler, NOT_APPROVED_TEXT } from '../dashboard-handler';
 import type { CommandContext } from '../types';
 
 function makeCtx(overrides: Partial<CommandContext> = {}): CommandContext {
@@ -41,8 +43,10 @@ describe('DashboardHandler (#704)', () => {
 
   beforeEach(() => {
     handler = new DashboardHandler();
+    process.env.ADMIN_USERS = 'U_ADMIN';
+    resetAdminUsersCache();
     mockIssueSlackToken.mockReset();
-    mockEnsureUserExists.mockReset();
+    mockGetUserSettings.mockReset();
   });
 
   describe('canHandle', () => {
@@ -69,8 +73,9 @@ describe('DashboardHandler (#704)', () => {
 
   describe('execute', () => {
     it('issues a token keyed on Slack user id and replies with SSO URL', async () => {
-      mockEnsureUserExists.mockReturnValue({
+      mockGetUserSettings.mockReturnValue({
         userId: 'U_USER1',
+        accepted: true,
         slackName: 'Alice',
         email: 'alice@corp.com',
       });
@@ -80,7 +85,7 @@ describe('DashboardHandler (#704)', () => {
       const result = await handler.execute(ctx);
 
       expect(result.handled).toBe(true);
-      expect(mockEnsureUserExists).toHaveBeenCalledWith('U_USER1');
+      expect(mockGetUserSettings).toHaveBeenCalledWith('U_USER1');
       expect(mockIssueSlackToken).toHaveBeenCalledWith({
         slackUserId: 'U_USER1',
         email: 'alice@corp.com',
@@ -95,8 +100,9 @@ describe('DashboardHandler (#704)', () => {
     });
 
     it('falls back to placeholder email/name when settings are sparse', async () => {
-      mockEnsureUserExists.mockReturnValue({
+      mockGetUserSettings.mockReturnValue({
         userId: 'U_USER1',
+        accepted: true,
         // slackName missing
         // email missing
       });
@@ -113,7 +119,7 @@ describe('DashboardHandler (#704)', () => {
     });
 
     it('reports failure without leaking the exception', async () => {
-      mockEnsureUserExists.mockReturnValue({ userId: 'U_USER1' });
+      mockGetUserSettings.mockReturnValue({ userId: 'U_USER1', accepted: true });
       mockIssueSlackToken.mockImplementation(() => {
         throw new Error('signing exploded');
       });
@@ -131,7 +137,7 @@ describe('DashboardHandler (#704)', () => {
     // handler MUST use it and MUST NOT fall back to say (which posts to
     // the public thread).
     it('uses postEphemeral when available and never calls say', async () => {
-      mockEnsureUserExists.mockReturnValue({ userId: 'U_USER1', slackName: 'Alice', email: 'a@x' });
+      mockGetUserSettings.mockReturnValue({ userId: 'U_USER1', accepted: true, slackName: 'Alice', email: 'a@x' });
       mockIssueSlackToken.mockReturnValue('signed.jwt');
       const postEphemeral = vi.fn().mockResolvedValue(undefined);
       const ctx = makeCtx({ postEphemeral });
@@ -143,6 +149,32 @@ describe('DashboardHandler (#704)', () => {
       expect(arg.text).toContain('Dashboard login link');
       expect(arg.text).toContain('http://devbox-a:33000/auth/sso?token=signed.jwt');
       expect(ctx.say).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('who gets a link', () => {
+    const linkFor = async (user: string, settings: unknown, admins = 'U_ADMIN') => {
+      process.env.ADMIN_USERS = admins;
+      resetAdminUsersCache();
+      mockGetUserSettings.mockReturnValue(settings);
+      mockIssueSlackToken.mockReturnValue('signed.jwt');
+      const ctx = makeCtx({ user });
+      await handler.execute(ctx);
+      return (ctx.say as any).mock.calls[0][0].text as string;
+    };
+
+    it('an admin with no settings record yet does', async () => {
+      expect(await linkFor('U_ADMIN', undefined)).toContain('/auth/sso?token=');
+    });
+
+    it('a user the admin has not approved does not', async () => {
+      expect(await linkFor('U_NEW', undefined)).toBe(NOT_APPROVED_TEXT);
+      expect(await linkFor('U_NEW', { accepted: false })).toBe(USER_STILL_PENDING_TEXT);
+      expect(mockIssueSlackToken).not.toHaveBeenCalled();
+    });
+
+    it('anyone does while the install names no admin: nobody could approve them', async () => {
+      expect(await linkFor('U_NEW', undefined, '')).toContain('/auth/sso?token=');
     });
   });
 });

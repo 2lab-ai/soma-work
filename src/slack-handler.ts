@@ -9403,6 +9403,7 @@ export class SlackHandler {
       'DM에서는 관리자만 평문 프롬프트를 사용할 수 있습니다.\n' +
       '사용 가능한 명령어:\n' +
       '• `/z help` — 전체 도움말\n' +
+      '• `dashboard` — 대시보드 로그인 링크\n' +
       '• `sessions` / `sessions public` — 세션 목록\n' +
       '• `theme set <name>` — 테마 설정\n' +
       '• `%model <v>`, `%verbosity <v>`, `%effort <v>` — 세션 설정\n' +

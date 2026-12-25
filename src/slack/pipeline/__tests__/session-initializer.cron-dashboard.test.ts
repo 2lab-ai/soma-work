@@ -96,12 +96,17 @@ const { setThreadHeaderProviders } = createRequire(__filename)(
 ) as typeof import('@soma/slack/thread-header-builder');
 
 const JOB = 'dev2-qa-lane';
+const VIEWER_TOKEN = 'test-token';
 const ROOT_TS = '1792728682.496489';
 
 describe('cron fire → session → dashboard, end to end', () => {
   const registry = new SessionRegistry();
   const storage = new CronStorage(path.join(os.tmpdir(), `cron-e2e-${process.pid}-${Date.now()}`, 'cron-jobs.json'));
-  let inject: (req: { method: 'GET'; url: string }) => Promise<{ statusCode: number; body: string }>;
+  let inject: (req: {
+    method: 'GET';
+    url: string;
+    headers: Record<string, string>;
+  }) => Promise<{ statusCode: number; body: string }>;
   let stop: () => Promise<void>;
 
   // ClaudeHandler's session methods delegate one-to-one to SessionRegistry.
@@ -210,6 +215,8 @@ describe('cron fire → session → dashboard, end to end', () => {
       getJob: (id) => storage.getAll().find((j) => j.id === id),
       updateJob: () => null,
     });
+    const { config } = await import('../../../config');
+    config.conversation.viewerToken = VIEWER_TOKEN;
     const ws = await import('../../../conversation/web-server');
     await ws.startWebServer({ listen: false });
     inject = (req) => ws.injectWebServer(req as any) as any;
@@ -221,7 +228,7 @@ describe('cron fire → session → dashboard, end to end', () => {
   });
 
   async function get(url: string) {
-    const res = await inject({ method: 'GET', url });
+    const res = await inject({ method: 'GET', url, headers: { authorization: `Bearer ${VIEWER_TOKEN}` } });
     expect(res.statusCode).toBe(200);
     return JSON.parse(res.body);
   }

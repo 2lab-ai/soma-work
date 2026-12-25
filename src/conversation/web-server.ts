@@ -46,7 +46,9 @@ import {
   getJwtSecret,
   hasOAuthStateCookie,
   loginReturnCookieFor,
+  readSessionCookie,
   registerOAuthRoutes,
+  sessionCookieName,
   validateCsrfToken,
   verifyDashboardTokenRaw,
 } from './oauth';
@@ -95,10 +97,9 @@ function buildAuthContext(request: FastifyRequest): AuthContext | null {
   }
 
   // 2. Check JWT cookie (OAuth session)
-  const cookieHeader = request.headers.cookie || '';
-  const cookieMatch = cookieHeader.match(/soma_dash_token=([^;]+)/);
-  if (cookieMatch) {
-    const cookieVal = decodeURIComponent(cookieMatch[1]);
+  const cookie = readSessionCookie(request.headers.cookie);
+  if (cookie) {
+    const cookieVal = decodeURIComponent(cookie);
 
     // 2a. Bearer-prefix cookie (token-based browser login)
     if (cookieVal.startsWith('bearer:') && viewerToken && cookieVal.slice(7) === viewerToken) {
@@ -132,19 +133,16 @@ function buildAuthContext(request: FastifyRequest): AuthContext | null {
   return null;
 }
 
-const COOKIE_NAME = 'soma_dash_token';
-
 /**
  * Check if JWT needs rotation and set refreshed cookie if so.
  * Rotation window: last 15% of configured expiry, capped at 24h.
  * Absolute max lifetime: 4x configured expiry, minimum 30 days.
  */
 function maybeRotateJwt(request: FastifyRequest, reply: FastifyReply): void {
-  const cookieHeader = request.headers.cookie || '';
-  const cookieMatch = cookieHeader.match(/soma_dash_token=([^;]+)/);
-  if (!cookieMatch) return;
+  const cookie = readSessionCookie(request.headers.cookie);
+  if (!cookie) return;
 
-  const cookieVal = decodeURIComponent(cookieMatch[1]);
+  const cookieVal = decodeURIComponent(cookie);
   if (cookieVal.startsWith('bearer:')) return; // Not a JWT
 
   const payload = verifyDashboardTokenRaw(cookieVal);
@@ -172,7 +170,7 @@ function maybeRotateJwt(request: FastifyRequest, reply: FastifyReply): void {
     const secure = isSecureViewerOrigin();
     reply.header(
       'Set-Cookie',
-      `${COOKIE_NAME}=${encodeURIComponent(newToken)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${expiresIn}${secure ? '; Secure' : ''}`,
+      `${sessionCookieName()}=${encodeURIComponent(newToken)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${expiresIn}${secure ? '; Secure' : ''}`,
     );
     logger.debug('JWT rotated', { userId: payload.sub });
   }
@@ -235,12 +233,11 @@ async function csrfMiddleware(request: FastifyRequest, reply: FastifyReply): Pro
   if (authContext.mode === 'bearer_header') return;
 
   const csrfHeader = (request.headers['x-csrf-token'] || '') as string;
-  const cookieHeader = request.headers.cookie || '';
-  const cookieMatch = cookieHeader.match(/soma_dash_token=([^;]+)/);
+  const cookie = readSessionCookie(request.headers.cookie);
 
   let isValid = false;
   if (authContext.mode === 'oauth_jwt' && authContext.userId) {
-    const payload = cookieMatch ? verifyDashboardTokenRaw(decodeURIComponent(cookieMatch[1])) : null;
+    const payload = cookie ? verifyDashboardTokenRaw(decodeURIComponent(cookie)) : null;
     isValid = validateCsrfToken(csrfHeader, authContext.userId, payload?.exp, false);
   } else if (authContext.mode === 'bearer_cookie') {
     isValid = validateCsrfToken(csrfHeader, undefined, undefined, true);
@@ -382,13 +379,13 @@ function getPort(): number {
  *   1. `config.conversation.viewerHost`, the bind address, when it is one. A
  *      loopback bind (the default) answers on this machine alone, so its own
  *      name is the only link that opens; the hostname would open nothing.
- *   2. `os.hostname()` for `0.0.0.0` — the OS-reported short hostname,
+ *   2. `os.hostname()` for `0.0.0.0` and `::` — the OS-reported short hostname,
  *      resolvable on the local network via DNS/mDNS.
  *   3. `localhost` as a last resort.
  */
 function _resolveViewerHost(): string {
   const bound = config.conversation.viewerHost;
-  if (bound && bound !== '0.0.0.0') return bound;
+  if (bound && bound !== '0.0.0.0' && bound !== '::') return bound.includes(':') ? `[${bound}]` : bound;
   return os.hostname() || 'localhost';
 }
 

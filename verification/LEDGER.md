@@ -19,16 +19,16 @@ current file set on every run.
 | `packages/common/` | 30 | 0 | 30 |
 | `packages/process-shared/` | 40 | 0 | 40 |
 | `packages/slack/` | 121 | 1 | 120 |
-| `src/` | 674 | 5 | 669 |
+| `src/` | 676 | 5 | 671 |
 | `somalib/` | 35 | 0 | 35 |
 | `packages/test-utils/` | 5 | 0 | 5 |
 | `packages/llmux/` | 9 | 0 | 9 |
 | `packages/remote-node/` | 25 | 0 | 25 |
 | `packages/soma-agent/` | 37 | 0 | 37 |
 | `packages/mcp-servers/` | 24 | 0 | 24 |
-| `scripts/` | 42 | 0 | 42 |
+| `scripts/` | 43 | 0 | 43 |
 | other | 1 | 0 | 1 |
-| **total** | **1043** | **6** | **1037** |
+| **total** | **1046** | **6** | **1040** |
 
 ## Files
 
@@ -357,6 +357,7 @@ current file set on every run.
 | `scripts/screenshot-permission-prompt.ts` | `scripts/` | T1 |
 | `scripts/screenshot-processes.ts` | `scripts/` | T1 |
 | `scripts/screenshot-responsive.ts` | `scripts/` | T1 |
+| `scripts/screenshot-sign-in.ts` | `scripts/` | T1 |
 | `scripts/screenshot-status-wave.ts` | `scripts/` | T1 |
 | `scripts/screenshot-steering-dock.ts` | `scripts/` | T1 |
 | `scripts/screenshot-stop-goal.ts` | `scripts/` | T1 |
@@ -551,6 +552,7 @@ current file set on every run.
 | `src/conversation/recorder.ts` | `src/` | T1 |
 | `src/conversation/secrets-routes.ts` | `src/` | T1 |
 | `src/conversation/server-tools-routes.ts` | `src/` | T1 |
+| `src/conversation/session-secret.ts` | `src/` | T1 |
 | `src/conversation/session-work-log.ts` | `src/` | T1 |
 | `src/conversation/settings-dictation-tab.ts` | `src/` | T1 |
 | `src/conversation/settings-layout-tab.ts` | `src/` | T1 |
@@ -798,6 +800,7 @@ current file set on every run.
 | `src/session/effort-switch.ts` | `src/` | T1 |
 | `src/session/model-catalog-deps.ts` | `src/` | T1 |
 | `src/session/model-switch.ts` | `src/` | T1 |
+| `src/session/sessions-file.ts` | `src/` | T1 |
 | `src/session/task-ledger.ts` | `src/` | T1 |
 | `src/session/task-usage-reconcile.ts` | `src/` | T1 |
 | `src/skill-locator.ts` | `src/` | T1 |

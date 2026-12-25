@@ -86,7 +86,7 @@
 ```bash
 git clone https://github.com/2lab-ai/soma-work.git && cd soma-work
 npm install && npm run build
-cp .env.example .env    # SLACK_BOT_TOKEN, SLACK_APP_TOKEN, BASE_DIRECTORY
+cp .env.example .env    # SLACK_BOT_TOKEN, SLACK_APP_TOKEN, BASE_DIRECTORY, ADMIN_USERS(내 슬랙 유저 ID)
 npm run dev
 ```
 

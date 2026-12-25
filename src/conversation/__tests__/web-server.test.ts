@@ -495,10 +495,22 @@ describe('ConversationWebServer Authentication', () => {
     it('falls back to os.hostname() when it is bound to every interface', async () => {
       mockConfig.conversation.viewerUrl = '';
       mockConfig.conversation.viewerPort = 33000;
-      mockConfig.conversation.viewerHost = '0.0.0.0';
       const os = await import('node:os');
       const { getViewerBaseUrl } = await import('../web-server');
-      expect(getViewerBaseUrl()).toBe(`http://${os.hostname() || 'localhost'}:33000`);
+      for (const bind of ['0.0.0.0', '::']) {
+        mockConfig.conversation.viewerHost = bind;
+        expect(getViewerBaseUrl()).toBe(`http://${os.hostname() || 'localhost'}:33000`);
+      }
+      mockConfig.conversation.viewerHost = '127.0.0.1';
+      mockConfig.conversation.viewerPort = 0;
+    });
+
+    it('puts an IPv6 bind in brackets', async () => {
+      mockConfig.conversation.viewerUrl = '';
+      mockConfig.conversation.viewerPort = 33000;
+      mockConfig.conversation.viewerHost = '::1';
+      const { getViewerBaseUrl } = await import('../web-server');
+      expect(getViewerBaseUrl()).toBe('http://[::1]:33000');
       mockConfig.conversation.viewerHost = '127.0.0.1';
       mockConfig.conversation.viewerPort = 0;
     });
