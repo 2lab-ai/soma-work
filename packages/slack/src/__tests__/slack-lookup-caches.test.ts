@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getChannelDescription, invalidateChannelCache } from '../channel-description-cache';
-import { registerChannel, scanChannels, upsertChannel } from '../channel-registry';
+import { registerChannel, scanChannels, unregisterChannel, upsertChannel } from '../channel-registry';
 import { forgetUserNames, resolveUserName } from '../user-name-cache';
 
 const HOUR = 60 * 60 * 1000;
@@ -167,6 +167,61 @@ describe('getChannelDescription — an old answer now beats a fresh one later', 
     await again;
     await expect(getChannelDescription(c, 'C1')).resolves.toBe('newer');
     expect(infoOf(c)).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    'a join',
+    'the re-read after the bot’s own write',
+  ])('%s asked before a turn’s own look, and answered after it, does not put the old description back', async (reader) => {
+    let answer: (purpose: string) => void = () => {};
+    const info = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          answer = (purpose) => resolve({ channel: { id: 'C5', purpose: { value: purpose }, topic: {} } });
+        }),
+    );
+    const slack = { conversations: { info } } as never;
+    if (reader === 'a join') {
+      void registerChannel(slack, 'C5');
+    } else {
+      upsertChannel({ id: 'C5', name: 'made', purpose: 'repo: acme/widget' });
+      const join = registerChannel(slack, 'C5');
+      answer('no repo yet'); // Slack's stale word is kept out, and read once more when the window ends
+      await join;
+      await vi.advanceTimersByTimeAsync(2 * 60_000 + 1_000);
+      expect(info).toHaveBeenCalledTimes(2);
+    }
+    invalidateChannelCache('C5');
+    const c = client(async () => channel('new'));
+    await expect(getChannelDescription(c, 'C5')).resolves.toBe('new');
+    answer('old');
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(getChannelDescription(c, 'C5')).resolves.toBe('new');
+    expect(infoOf(c)).toHaveBeenCalledTimes(1);
+    unregisterChannel('C5');
+  });
+
+  it('the re-read after the bot’s own write is what the next turn reads', async () => {
+    const purposes = ['no repo yet', 'said by Slack'];
+    const slack = { conversations: { info: vi.fn(async () => channel(purposes.shift() as string)) } } as never;
+    upsertChannel({ id: 'C5', name: 'made', purpose: 'repo: acme/widget' });
+    await registerChannel(slack, 'C5');
+    const c = client(async () => channel('asked'));
+    await expect(getChannelDescription(c, 'C5')).resolves.toBe('repo: acme/widget');
+    await vi.advanceTimersByTimeAsync(2 * 60_000 + 1_000);
+    await expect(getChannelDescription(c, 'C5')).resolves.toBe('said by Slack');
+    expect(infoOf(c)).not.toHaveBeenCalled();
+    unregisterChannel('C5');
+  });
+
+  it('a look that fails answers what a scan or a join told meanwhile', async () => {
+    let fail: () => void = () => {};
+    const c = client(() => new Promise((_resolve, reject) => (fail = () => reject(new Error('ratelimited')))));
+    const asked = getChannelDescription(c, 'C1');
+    await vi.advanceTimersByTimeAsync(0);
+    upsertChannel({ id: 'C1', name: 'made', purpose: 'told meanwhile' });
+    fail();
+    await expect(asked).resolves.toBe('told meanwhile');
   });
 
   it('a channel that cannot be read has no description', async () => {

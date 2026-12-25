@@ -3137,8 +3137,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
           Date.now() - session.transcriptRepairAttemptedAtMs < StreamExecutor.TRANSCRIPT_REPAIR_COOLDOWN_MS;
 
         if (emptyBlock400 && session.sessionId && !repairRecentlyAttempted) {
-          session.transcriptRepairAttemptedAtMs = Date.now();
-          const repair = await this.repairTranscript(session.sessionId, sessionKey);
+          const repair = await this.repairTranscript(session.sessionId, session, sessionKey, abortController);
           this.logger.warn('Compaction failed on empty text content block — transcript repair attempted', {
             sessionKey,
             transcriptPath: repair.transcriptPath,
@@ -3251,8 +3250,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
           Date.now() - session.transcriptRepairAttemptedAtMs < StreamExecutor.TRANSCRIPT_REPAIR_COOLDOWN_MS;
         let repairedBlocks = 0;
         if (session.sessionId && !repairRecentlyAttempted) {
-          session.transcriptRepairAttemptedAtMs = Date.now();
-          const repair = await this.repairTranscript(session.sessionId, sessionKey);
+          const repair = await this.repairTranscript(session.sessionId, session, sessionKey, abortController);
           repairedBlocks = repair.repairedBlocks;
           this.logger.warn('Empty-text-block 400 surfaced as turn content — transcript repair attempted', {
             sessionKey,
@@ -3902,6 +3900,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
           requestAborted,
           abortReason,
           turnEpochToken,
+          abortController,
         );
         scheduledRetryMs = retryAfterMs;
       } finally {
@@ -4498,6 +4497,8 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
      * so they carry the token like every other turn-owned write.
      */
     expectedTurnEpoch?: number,
+    /** The turn's own controller: what tells whether the session is still this turn's after a wait. */
+    turn?: AbortController,
   ): Promise<number | undefined> {
     // ── Safeguards flag (T2/T3/T4): stop at once, lock the session, say so.
     // Runs before the idle transition so the lock is on the session (and on
@@ -4668,9 +4669,13 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     // temporarily retry on a configurable 1M compact model with `/compact`.
     // The original user text is stashed and re-dispatched after compact completes.
     if (this.isContextOverflowError(error)) {
-      fallbackCompactApplied = await this.applyAutoFallbackCompact(session, sessionKey, channel, threadTs, error);
+      fallbackCompactApplied = await this.applyAutoFallbackCompact(session, sessionKey, channel, threadTs, error, turn);
       if (fallbackCompactApplied) {
         retryAfterMs = StreamExecutor.ONE_M_FALLBACK_RETRY_DELAY_MS;
+      } else if (turn?.signal.aborted) {
+        // A message sent while this turn's CLI ended has the session: the rest is an abort's, not an overflow's.
+        requestAborted = true;
+        abortReason = coerceAbortReason(turn.signal.reason);
       }
       this.show('context emoji', sessionKey, () => this.deps.contextWindowManager.handlePromptTooLong(sessionKey));
     }
@@ -5130,13 +5135,23 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
   }
 
   /**
-   * Rewrite the session's transcript without its empty text blocks — once the CLI that writes it is gone: an answered
-   * turn ends before its CLI exits. The handler ends a CLI that does not exit; one that outlives even that throws, and
-   * the transcript stays as it is.
+   * Rewrite the session's transcript without its empty text blocks — once the CLI that writes it is gone (an answered
+   * turn ends before its CLI exits), and only while `turn` has the session. A message sent meanwhile takes the session
+   * before its CLI starts, so past the check below the only CLI to wait for, or to kill, is this turn's own; and
+   * nothing awaits between the last check and the rewrite. A turn that lost the session ends here, as superseded.
+   *
+   * The handler ends a CLI that does not exit. One that outlives even that keeps the transcript as it is, for a later
+   * turn to repair.
    */
-  private async repairTranscript(sessionId: string, sessionKey: string) {
+  private async repairTranscript(
+    sessionId: string,
+    session: ConversationSession,
+    sessionKey: string,
+    turn: AbortController | undefined,
+  ) {
+    this.endIfSuperseded(sessionKey, turn);
     try {
-      await this.deps.claudeHandler.awaitPreviousRunEnd?.(sessionKey);
+      await this.deps.claudeHandler.awaitPreviousRunEnd(sessionKey, turn?.signal);
     } catch (error) {
       this.logger.warn('Transcript repair skipped: the CLI that writes it still runs', {
         sessionKey,
@@ -5144,7 +5159,21 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       });
       return { transcriptPath: null, repairedBlocks: 0 };
     }
+    this.endIfSuperseded(sessionKey, turn);
+    session.transcriptRepairAttemptedAtMs = Date.now();
     return sanitizeTranscriptEmptyTextBlocks(sessionId);
+  }
+
+  /** Throws the abort of a turn that was stopped, or whose session another turn has taken. */
+  private endIfSuperseded(sessionKey: string, turn: AbortController | undefined): void {
+    if (!turn) return;
+    const holder = this.deps.requestCoordinator.getController?.(sessionKey);
+    // Taken without a stop (its sender may not interrupt this one): the end is the same.
+    if (holder && holder !== turn) turn.abort('supersede' satisfies RequestAbortReason);
+    if (!turn.signal.aborted) return;
+    const superseded = new Error('Request was aborted');
+    superseded.name = 'AbortError';
+    throw superseded;
   }
 
   /**
@@ -5164,7 +5193,8 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
    *
    * Returns `true` when the fallback was armed (session mutated, retry
    * expected); `false` when not applicable (already on a 1M-window model,
-   * fallback already active, or the configured model is unusable).
+   * fallback already active, or the configured model is unusable) or when
+   * another turn has the session by now (`turn` is aborted then).
    */
   private async applyAutoFallbackCompact(
     session: ConversationSession,
@@ -5172,6 +5202,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     channel: string,
     threadTs: string,
     error: any,
+    turn: AbortController | undefined,
   ): Promise<boolean> {
     if (session.fallbackCompactActive) return false;
 
@@ -5232,8 +5263,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     // compacting. Cheap single-file scan; no-op on clean transcripts.
     if (typeof session.sessionId === 'string' && session.sessionId) {
       try {
-        session.transcriptRepairAttemptedAtMs = Date.now();
-        const repair = await this.repairTranscript(session.sessionId, sessionKey);
+        const repair = await this.repairTranscript(session.sessionId, session, sessionKey, turn);
         if (repair.repairedBlocks > 0) {
           this.logger.warn('Auto fallback compact: repaired empty text blocks before /compact', {
             channel,
@@ -5243,6 +5273,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
           });
         }
       } catch (repairErr) {
+        if (turn?.signal.aborted) return false; // the session is another turn's: arm nothing on it
         this.logger.warn('Auto fallback compact: transcript pre-repair failed (continuing)', {
           channel,
           threadTs,

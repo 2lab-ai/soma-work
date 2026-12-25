@@ -95,7 +95,7 @@ async function fetchDescription(client: SlackClient, channelId: string): Promise
       channelId,
       error: (error as Error).message,
     });
-    return '';
+    return cache.get(channelId)?.description ?? ''; // a scan or a join may have told it meanwhile
   }
 }
 
