@@ -138,6 +138,39 @@ describe('getChannelDescription — an old answer now beats a fresh one later', 
     expect(infoOf(c)).not.toHaveBeenCalled();
   });
 
+  it('a scan asked before a turn’s own look, and answered after it, does not put the old description back', async () => {
+    let answerScan: (purpose: string) => void = () => {};
+    const slack = {
+      conversations: {
+        list: vi.fn(
+          () =>
+            new Promise((resolve) => {
+              answerScan = (purpose) =>
+                resolve({
+                  channels: [{ id: 'C1', is_member: true, purpose: { value: purpose }, topic: {} }],
+                  response_metadata: {},
+                });
+            }),
+        ),
+      },
+    } as never;
+    const scan = scanChannels(slack);
+    await vi.advanceTimersByTimeAsync(100);
+    const c = client(async () => channel('new'));
+    await expect(getChannelDescription(c, 'C1')).resolves.toBe('new');
+    await vi.advanceTimersByTimeAsync(100);
+    answerScan('old');
+    await scan;
+    await expect(getChannelDescription(c, 'C1')).resolves.toBe('new');
+
+    // A scan asked after it is the newer word.
+    const again = scanChannels(slack);
+    answerScan('newer');
+    await again;
+    await expect(getChannelDescription(c, 'C1')).resolves.toBe('newer');
+    expect(infoOf(c)).toHaveBeenCalledTimes(1);
+  });
+
   it('a channel that cannot be read has no description', async () => {
     const c = client(async () => {
       throw new Error('channel_not_found');

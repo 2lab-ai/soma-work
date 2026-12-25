@@ -394,6 +394,35 @@ describe('StreamProcessor — result is the turn-terminal signal (C-7)', () => {
     expect(closed).toBe(true);
   });
 
+  it('a turn whose last answer cannot be handled fails only once the CLI is gone', async () => {
+    let exited: () => void = () => {};
+    let sent = false;
+    const stream: AsyncIterable<any> = {
+      [Symbol.asyncIterator]() {
+        return {
+          next() {
+            if (sent) return new Promise<IteratorResult<any>>(() => {});
+            sent = true;
+            return Promise.resolve({ value: { ...resultMsg(), finalText: 'the answer' }, done: false });
+          },
+          return: () =>
+            new Promise<IteratorResult<any>>((resolve) => {
+              exited = () => resolve({ value: undefined, done: true });
+            }),
+        };
+      },
+    };
+    const processor = new AgentStreamProcessor({}, { idleTimeoutMs: 60_000 });
+    vi.spyOn(processor as any, 'handleFinalResult').mockRejectedValue(new Error('cannot be handled'));
+    const failed = vi.fn();
+    void processor.process(stream, baseContext(), new AbortController().signal).catch(failed);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(failed).not.toHaveBeenCalled();
+    exited();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(failed).toHaveBeenCalledWith(expect.objectContaining({ message: 'cannot be handled' }));
+  });
+
   it('result followed by a cooperative done:true still finalizes (break-on-result wins; done never read)', async () => {
     const onIdleTimeout = vi.fn();
     const onUsageUpdate = vi.fn();

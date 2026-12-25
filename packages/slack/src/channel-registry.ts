@@ -49,9 +49,9 @@ const MAKER_ENTRY_MS = 2 * 60_000;
 const makerEntryUntil = new Map<string, number>();
 
 /** The entry of a channel, and its description for the turns there: the first one after a start asks Slack nothing. */
-function setEntry(info: ChannelInfo): void {
+function setEntry(info: ChannelInfo, askedAt?: number): void {
   channels.set(info.id, info);
-  noteChannelDescription(info.id, info.purpose, info.topic);
+  noteChannelDescription(info.id, info.purpose, info.topic, askedAt);
 }
 
 /**
@@ -59,7 +59,7 @@ function setEntry(info: ChannelInfo): void {
  * that has one (#970) keeps that entry's description — purpose, topic, repos, wiki — and takes everything else
  * from the read (name, private, archived: those are as fresh as the read is). Returns the entry stored.
  */
-function storeRead(info: ChannelInfo, client?: WebClient): ChannelInfo {
+function storeRead(info: ChannelInfo, askedAt: number, client?: WebClient): ChannelInfo {
   const held = channels.get(info.id);
   const until = makerEntryUntil.get(info.id) ?? 0;
   if (held && Date.now() < until && held.repos.length > 0 && info.repos.length === 0) {
@@ -76,10 +76,10 @@ function storeRead(info: ChannelInfo, client?: WebClient): ChannelInfo {
       channelId: info.id,
       repos: held.repos,
     });
-    setEntry(merged);
+    setEntry(merged, askedAt);
     return merged;
   }
-  setEntry(info);
+  setEntry(info, askedAt);
   return info;
 }
 
@@ -127,6 +127,7 @@ function scheduleRecheck(client: WebClient, channelId: string, until: number, at
     recheckTimers.delete(channelId);
     if (!current()) return;
     let channel: any;
+    const askedAt = Date.now();
     try {
       channel = (await client.conversations.info({ channel: channelId })).channel;
     } catch (error) {
@@ -138,7 +139,7 @@ function scheduleRecheck(client: WebClient, channelId: string, until: number, at
       return;
     }
     makerEntryUntil.delete(channelId);
-    setEntry(channelInfoFrom(channelId, channel));
+    setEntry(channelInfoFrom(channelId, channel), askedAt);
     rebuildRepoIndex();
     logger.info('🔁 Re-read a channel after the maker’s window', { channelId, repos: channels.get(channelId)?.repos });
   }, delay);
@@ -174,6 +175,7 @@ export async function scanChannels(client: WebClient): Promise<number> {
     logger.info('🔍 Starting channel scan for repo mapping');
 
     do {
+      const askedAt = Date.now();
       const result = await client.conversations.list({
         types: 'public_channel,private_channel',
         limit: 200,
@@ -210,7 +212,7 @@ export async function scanChannels(client: WebClient): Promise<number> {
           });
         }
 
-        storeRead(info, client);
+        storeRead(info, askedAt, client);
         totalChannels++;
       }
 
@@ -241,6 +243,7 @@ export async function scanChannels(client: WebClient): Promise<number> {
 export async function registerChannel(client: WebClient, channelId: string): Promise<ChannelInfo | null> {
   try {
     logger.info('📝 Registering channel', { channelId });
+    const askedAt = Date.now();
     const result = await client.conversations.info({ channel: channelId });
     const channel = result.channel as any;
     if (!channel) {
@@ -249,7 +252,7 @@ export async function registerChannel(client: WebClient, channelId: string): Pro
     }
 
     const info = channelInfoFrom(channelId, channel);
-    const stored = storeRead(info, client);
+    const stored = storeRead(info, askedAt, client);
     rebuildRepoIndex();
     if (stored !== info) return stored;
 
