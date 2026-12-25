@@ -1,3 +1,4 @@
+import { WORKFLOW_TYPES } from '@soma/process-shared/model-commands/session-types.js';
 import { validateModelCommandRunArgs } from '@soma/process-shared/model-commands/validator.js';
 import { describe, expect, it } from 'vitest';
 import {
@@ -18,6 +19,13 @@ describe('model-command MCP server helpers', () => {
     );
     expect(continued.ok).toBe(true);
     expect(buildModelCommandListResponse(context).commands.map((c) => c.id)).toContain('ASK_USER_QUESTION');
+  });
+
+  it('takes every workflow a session can have from SOMA_COMMAND_CONTEXT, and nothing else', () => {
+    const read = (workflow: unknown) => parseModelCommandContext(JSON.stringify({ workflow })).workflow;
+    expect(WORKFLOW_TYPES).toEqual(expect.arrayContaining(['z-plan-to-work', 'z-epic-update']));
+    expect(WORKFLOW_TYPES.map(read)).toEqual([...WORKFLOW_TYPES]);
+    expect(['z-unknown', '', 1, null].map(read)).toEqual([undefined, undefined, undefined, undefined]);
   });
 
   it('returns safe defaults when SOMA_COMMAND_CONTEXT is invalid', () => {

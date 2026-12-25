@@ -253,10 +253,14 @@ describe('llmux tenant keys — `key rotate` and stale-key detection', () => {
     await rotateTenantKey('U1');
     await expect(ensureTenantKey('U1')).resolves.toBeNull();
 
-    // …and asked again at the next use: the shared key does not outlast the failure.
+    // Turns do not each ask a llmux that is down, and the shared key does not long outlast the failure.
     fetchMock.mockReset();
     fetchMock.mockResolvedValue(okResponse(rotatedDoc('k-1', 'lmk-new1-secret')));
+    await expect(ensureTenantKey('U1')).resolves.toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31_000);
     await expect(ensureTenantKey('U1')).resolves.toEqual({ secret: 'lmk-new1-secret', baseUrl: LOCAL });
+    now.mockRestore();
   });
 
   it('a rotation answered without a secret, and a bot that dies before the answer, are rotated again too', async () => {

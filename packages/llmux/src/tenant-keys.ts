@@ -107,6 +107,8 @@ interface LlmuxIssuedKey {
 const REQUEST_TIMEOUT_MS = 5_000;
 /** How long a failed issuance suppresses retries for that user. */
 const NEGATIVE_CACHE_MS = 10 * 60 * 1000;
+/** The same for a key whose rotation was not answered: its owner is on the shared key only until llmux is back. */
+const UNANSWERED_RETRY_MS = 30_000;
 
 /** How long a key whose admin rotation went unanswered is kept from adoption — far past any POST still in flight. */
 const UNCONFIRMED_QUARANTINE_MS = 60_000;
@@ -655,8 +657,8 @@ export function createTenantKeys({ connection, file, logger }: TenantKeysOptions
    * the caller must fall back to the shared key.
    *
    * `null` (never a throw) for: no user, a key file that cannot be read, a recent
-   * issuance failure (negative-cached for 10 min so one broken llmux does not add
-   * a request per dispatch), or any llmux/network error.
+   * issuance failure (negative-cached — {@link NEGATIVE_CACHE_MS} — so one broken llmux
+   * does not add a request per dispatch), or any llmux/network error.
    *
    * The target daemon — its URL AND the admin credential resolved for that URL —
    * is one pair, threaded through both caches, every HTTP call and the returned
@@ -692,10 +694,9 @@ export function createTenantKeys({ connection, file, logger }: TenantKeysOptions
       return leaseOf(userId, existing);
     }
 
-    // A key whose rotation was not answered is asked about at once: the turn needs llmux in any case, and the shared
-    // key would hide this person's use for as long as the failure is remembered.
-    const failedAt = existing?.unanswered ? undefined : _negativeCache.get(cacheKey);
-    if (failedAt !== undefined && Date.now() - failedAt < NEGATIVE_CACHE_MS) return null;
+    const failedAt = _negativeCache.get(cacheKey);
+    const wait = existing?.unanswered ? UNANSWERED_RETRY_MS : NEGATIVE_CACHE_MS;
+    if (failedAt !== undefined && Date.now() - failedAt < wait) return null;
 
     // An address changed while this waited: the admin key read now belongs to the new one.
     if (currentBaseUrl() !== baseUrl) return ensureTenantKey(userId, profile);

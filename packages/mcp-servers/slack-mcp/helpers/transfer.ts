@@ -3,8 +3,11 @@
  * stand in memory whole (the Slack client's own `filesUploadV2` reads them into one buffer).
  */
 import type { WebClient } from '@slack/web-api';
+import { once } from 'events';
 import { createWriteStream } from 'fs';
-import { open, stat, unlink } from 'fs/promises';
+import { type FileHandle, open, stat, unlink } from 'fs/promises';
+import * as http from 'http';
+import * as https from 'https';
 import { Readable } from 'stream';
 import { pipeline } from 'stream/promises';
 
@@ -17,6 +20,37 @@ export interface Upload {
   channel_id: string;
   thread_ts: string;
   initial_comment?: string;
+}
+
+/** How long an upload may stand still: while Slack has it to take, and once Slack has said yes to it. */
+const STILL_MS = 5 * 60_000;
+const STILL_AFTER_YES_MS = 3_000;
+
+/**
+ * POST the first `size` bytes of `source` to `url`; resolves once all of them are sent and Slack has said yes. Not
+ * `fetch`: Node 20's reads a body to its end ahead of the network, a stream too, and none says when the body is sent.
+ */
+async function sendBytes(url: string, source: FileHandle, size: number, signal?: AbortSignal): Promise<void> {
+  const request = (url.startsWith('http:') ? http : https).request(url, {
+    method: 'POST',
+    headers: { 'content-length': size },
+    signal,
+  });
+  request.setTimeout(STILL_MS, () => request.destroy(new Error('File upload failed: Slack stopped taking the file')));
+  const answered = once(request, 'response') as Promise<[http.IncomingMessage]>;
+  const sent = pipeline(size > 0 ? source.createReadStream({ end: size - 1, autoClose: false }) : [], request);
+  sent.catch(() => {}); // Awaited below; a refusal comes first.
+  try {
+    const [{ statusCode = 0, statusMessage }] = await answered;
+    if (statusCode < 200 || statusCode > 299) throw new Error(`File upload failed: ${statusCode} ${statusMessage}`);
+    // A yes to half a file is none.
+    request.setTimeout(STILL_AFTER_YES_MS);
+    await sent;
+  } finally {
+    // Nothing may read the file after this.
+    request.destroy();
+    await sent.catch(() => {});
+  }
 }
 
 /** Upload `file` into a thread; resolves with what Slack says of it (undefined when it says nothing). */
@@ -35,16 +69,7 @@ export async function uploadFile(
       ...(alt_text ? { alt_text } : {}),
     });
     if (!upload_url || !file_id) throw new Error('File upload failed: Slack gave no address to send the file to');
-    const sent = await fetch(upload_url, {
-      method: 'POST',
-      // A stream, not a Blob of the file: `fetch` holds all it has read of a Blob until the request is over.
-      body: size > 0 ? Readable.toWeb(source.createReadStream({ end: size - 1, autoClose: false })) : '',
-      duplex: 'half',
-      headers: { 'content-length': String(size) },
-      signal,
-    } as RequestInit);
-    await sent.body?.cancel();
-    if (!sent.ok) throw new Error(`File upload failed: ${sent.status} ${sent.statusText}`);
+    await sendBytes(upload_url, source, size, signal);
     const done = await slack.files.completeUploadExternal({
       files: [{ id: file_id, title: title ?? filename }],
       ...where,

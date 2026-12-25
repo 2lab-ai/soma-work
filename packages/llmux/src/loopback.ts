@@ -35,7 +35,7 @@ export function plainAddress(address: string): string {
     plain = `${scheme ? `${url.protocol}//` : ''}${url.host}${url.pathname}`;
   } catch {
     // Shown as the operator wrote it: that is how they see what is wrong.
-    plain = address.replace(/^([a-z][a-z0-9+.-]*:\/\/)?[^/]*@/i, '$1');
+    plain = address.replace(/^([a-z][a-z0-9+.-]*:(?=\/))?(\/*).*@/i, '$1$2');
   }
   return plain.replace(/\/+$/, '');
 }

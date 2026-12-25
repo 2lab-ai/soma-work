@@ -1,7 +1,7 @@
 /** Files go through the bot, not into it: sent from the disk, saved as they come, stopped with the call. */
 import * as fs from 'node:fs';
 import http from 'node:http';
-import type { AddressInfo } from 'node:net';
+import type { AddressInfo, Socket } from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -28,6 +28,7 @@ const until = async (probe: () => boolean, what: string) => {
 let base: string;
 let received = Buffer.alloc(0);
 let counted = 0;
+let taken: Socket | undefined;
 let waiting = 0;
 let gone = 0;
 const server = http.createServer((req, res) => {
@@ -45,6 +46,19 @@ const server = http.createServer((req, res) => {
       counted += part.length;
     });
     req.on('end', () => res.end('OK'));
+    return;
+  }
+  if (req.url === '/answers-first') {
+    // Says yes and reads no further.
+    req.once('data', () => {
+      req.pause();
+      res.writeHead(200).end('OK');
+    });
+    return;
+  }
+  if (req.url === '/says-nothing') {
+    taken = req.socket;
+    req.resume();
     return;
   }
   if (req.url === '/refuses') {
@@ -107,18 +121,48 @@ describe('slack-mcp files', () => {
     await client.close();
   });
 
-  it('a large file is never in memory whole, whether it arrives or is refused', async () => {
-    const size = 256 * 1024 * 1024;
-    const file = path.join(ROOT, 'large.bin');
+  const where = { filename: 'large.bin', channel_id: 'C1', thread_ts: '1.1' };
+  const to = (route: string, completed: () => void = () => {}) => ({
+    files: {
+      getUploadURLExternal: async () => ({ ok: true, upload_url: `${base}${route}`, file_id: 'F1' }),
+      completeUploadExternal: async () => {
+        completed();
+        return { ok: true, files: [{ id: 'F1' }] };
+      },
+    },
+  });
+  const zeros = (name: string, size: number) => {
+    const file = path.join(ROOT, name);
     fs.closeSync(fs.openSync(file, 'w'));
     fs.truncateSync(file, size);
-    const to = (route: string) => ({
-      files: {
-        getUploadURLExternal: async () => ({ ok: true, upload_url: `${base}${route}`, file_id: 'F1' }),
-        completeUploadExternal: async () => ({ ok: true, files: [{ id: 'F1' }] }),
-      },
-    });
-    const where = { filename: 'large.bin', channel_id: 'C1', thread_ts: '1.1' };
+    return file;
+  };
+
+  it('a yes to half a file does not put half a file in the thread', async () => {
+    const completed = vi.fn();
+    const upload = uploadFile(to('/answers-first', completed), zeros('half.bin', 24 * 1024 * 1024), where);
+    await expect(upload).rejects.toThrow('File upload failed: Slack stopped taking the file');
+    expect(completed).not.toHaveBeenCalled();
+  }, 20_000);
+
+  it('an empty file arrives too', async () => {
+    counted = -1;
+    await expect(uploadFile(to('/count'), zeros('empty.bin', 0), where)).resolves.toEqual({ id: 'F1' });
+    expect(counted).toBe(0);
+  });
+
+  it('the end of the call ends an upload nobody answers', async () => {
+    const stop = new AbortController();
+    const upload = uploadFile(to('/says-nothing'), zeros('stuck.bin', 1024), where, stop.signal);
+    await until(() => taken !== undefined, 'the request');
+    stop.abort();
+    await expect(upload).rejects.toThrow(/abort/i);
+    await until(() => taken?.destroyed === true, 'the end of its connection');
+  });
+
+  it('a large file is never in memory whole, whether it arrives or is refused', async () => {
+    const size = 256 * 1024 * 1024;
+    const file = zeros('large.bin', size);
     const held = () => process.memoryUsage().arrayBuffers;
     const before = held();
     let peak = 0;
@@ -128,7 +172,7 @@ describe('slack-mcp files', () => {
     try {
       await expect(uploadFile(to('/count'), file, where)).resolves.toEqual({ id: 'F1' });
       expect(counted).toBe(size);
-      await expect(uploadFile(to('/refuses'), file, where)).rejects.toThrow(/File upload failed|fetch failed/);
+      await expect(uploadFile(to('/refuses'), file, where)).rejects.toThrow(/File upload failed: 500|EPIPE|ECONNRESET/);
     } finally {
       clearInterval(watch);
     }

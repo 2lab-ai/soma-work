@@ -58,6 +58,10 @@ describe('plainAddress', () => {
     // No URL, so shown as written, but never the login.
     ['http://bot:s3cret@', 'http://'],
     ['http://bot:s3cret@llmux box:3456', 'http://llmux box:3456'],
+    ['http://bot:s3/cr@et@llmux box:3456', 'http://llmux box:3456'],
+    ['//bot:s3cret@llmux.example.test:3456', 'llmux.example.test:3456'],
+    ['//bot:s3cret@llmux box:3456', '//llmux box:3456'],
+    ['bot:s3cret@llmux box:3456', 'llmux box:3456'],
     ['not a url', 'not a url'],
   ])('%s → %s', (address, plain) => {
     expect(plainAddress(address)).toBe(plain.replace(/\/+$/, ''));
