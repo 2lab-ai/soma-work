@@ -533,9 +533,9 @@ export class McpConfigBuilder {
     // A configured server that is named here holds the first turn for up to two seconds while it connects. Under
     // `bypassPermissions` the name buys nothing: the policy hook, not this list, checks the grants.
     if (userBypass) {
-      const named = Object.keys(mcpServers ?? {}).filter((name) => !internalServers[name]);
+      const configured = Object.keys(mcpServers ?? {}).map((name) => `mcp__${name}`);
       config.allowedTools = config.allowedTools.filter(
-        (tool) => !named.some((name) => tool === `mcp__${name}` || tool.startsWith(`mcp__${name}__`)),
+        (tool) => !configured.some((name) => tool === name || tool.startsWith(`${name}__`)),
       );
     }
 
