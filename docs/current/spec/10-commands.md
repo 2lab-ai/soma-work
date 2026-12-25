@@ -394,6 +394,7 @@ https://yoursite.atlassian.net/wiki/spaces/SPACE/pages/123456789
 | `persona` / `persona <name>` | 페르소나 목록/변경 | ✅ |
 | `model` / `model <name>` | 모델 목록/변경 (sonnet/opus/haiku) | ✅ |
 | `verbosity` / `verbosity <level>` | 출력 상세도 설정 | ✅ |
+| `projects` / `projects on/off` | 대시보드의 프로젝트 상태/켜기/끄기 (실험, 기본 꺼짐) | ✅ |
 | `sessions` / `all_sessions` | 내 세션/전체 세션 목록 | ✅ |
 | `new` | 세션 초기화 (새 세션 시작) | ✅ |
 | `renew` | 세션 갱신 (설정 유지, 대화 리셋) | ✅ |

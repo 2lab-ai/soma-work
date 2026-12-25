@@ -152,6 +152,16 @@ canInterrupt(
 }
 ```
 
+### 5.3 A project's task
+
+세션의 `taskId`가 프로젝트의 작업 기록에 있으면 그 세션은 프로젝트 작업이다([ADR 0005](../../adr/0005-projects-own-memory.md)). 소속은 세션에
+저장하지 않는다 — 언제나 `projectMembershipOf(session.taskId)`로 묻는다.
+
+- 턴은 소유자의 말로만 돈다(`projectTurnOf`). 위 인터럽트 권한이나 지시 승인이 이것을 넓히지 않는다.
+- 새 스레드로 옮겨도 같은 `taskId`라 그대로 남는다. 복원하면서 `taskId`가 새로 생기면 같은 프로젝트에 기록을 먼저 만들고(`carryProjectTask`), 만들지 못하면 세션을 되살리지 않는다.
+- 닫힌 프로젝트 작업의 스레드에 소유자가 다시 쓰면 새 세션도 그 프로젝트의 작업이 된다(`joinNewCard`).
+- 종료와 수면 만료 때 제목 · 결과 · 링크 · 비용을 프로젝트에 남긴다(`recordProjectTask`). 보관하거나 삭제한 프로젝트의 작업은 아카이브에서 되살리지 않는다.
+
 ## 6. Session Expiry
 
 ### 6.1 Lifecycle policy

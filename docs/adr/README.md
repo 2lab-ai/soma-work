@@ -18,6 +18,7 @@ ADR은 repo 전반에 영향을 주고 되돌리기 어려운 결정을 기록�
 | [0002](./0002-agent-runtime-port-pass1.md) | Accepted | 2026-05-26 | `src/agent-runtime/`에 Claude Code SDK 호출 포트를 두고, one-shot 헬퍼는 포트만 의존. ACP 마이그레이션 다중-패스 1단계. |
 | [0003](./0003-session-process-monitor.md) | Accepted | 2026-11-23 | 세션의 Claude Code 프로세스 트리를 SDK spawn 훅에서 세션에 묶고, 노드 단위 스냅샷(`ProcessHost`)으로 보고한다 — 워커 노드 분배의 입력. |
 | [0004](./0004-remote-execution-node.md) | Proposed | 2026-11-30 | 작업 카드의 Claude Code CLI 프로세스를 소유자의 맥(노드)에서 돌리고 판단·권한·기록은 메인에 둔다. 노드는 비신뢰 — 메인에 닿는 통로는 메인 끝에서 강제, 노드는 메인의 장기 자격증명을 받지 않는다. RN-1 실측 뒤 Accepted. |
+| [0005](./0005-projects-own-memory.md) | Accepted | 2026-12-25 | 사용자의 프로젝트는 봇만 여는 저장소(`DATA_DIR/project-vault`)에 자기 메모리를 갖는다. 어느 작업이 어느 프로젝트의 것인지는 기록 파일의 이름이 정하고 바뀌지 않으며, 읽지 못하면 작업을 돌리지 않는다. 프로젝트 작업에는 소유자의 개인 메모리를 닫고, 소유자의 말로만 메인 호스트의 샌드박스 안에서 돈다. |
 
 ## Embedded Decision Sources
 
