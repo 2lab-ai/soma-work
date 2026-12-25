@@ -67,6 +67,35 @@ describe('generatedSessionSecret', () => {
     }
   });
 
+  it.each([
+    ['nothing was there', undefined, 1],
+    ['a damaged file was there', 'abc', 1],
+    ['a damaged file was there at the second look too', 'abc', 2],
+  ])('a key the other process saves right after a look is never deleted: %s', async (_, before, looks) => {
+    const other = 'ab'.repeat(32);
+    fs.mkdirSync(SECRETS_DIR, { recursive: true });
+    if (before) fs.writeFileSync(FILE, before);
+    let looked = 0;
+    vi.doMock('node:fs', async (original) => {
+      const real = await original<typeof import('node:fs')>();
+      const thenSaved = <T>(target: unknown, answer: T): T => {
+        if (target === FILE && ++looked === looks) real.writeFileSync(FILE, `${other}\n`);
+        return answer;
+      };
+      const watched = before
+        ? { readFileSync: (file: string, options: 'utf-8') => thenSaved(file, real.readFileSync(file, options)) }
+        : { existsSync: (file: string) => thenSaved(file, real.existsSync(file)) };
+      return { ...real, ...watched, default: { ...real, ...watched } };
+    });
+    try {
+      expect((await fresh())()).toBe(other);
+      expect(fs.readFileSync(FILE, 'utf-8').trim()).toBe(other);
+      expect(fs.readdirSync(SECRETS_DIR)).toEqual(['.dashboard-session-key']);
+    } finally {
+      vi.doUnmock('node:fs');
+    }
+  });
+
   it('is flushed under its own name, not only under the temporary one', async () => {
     const flushed: string[][] = [];
     vi.doMock('@soma/common/atomic-write', async (original) => {

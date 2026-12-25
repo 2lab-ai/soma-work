@@ -107,7 +107,7 @@ describe('a damaged sessions.json', () => {
     fs.writeFileSync(FILE, text);
     const { loaded } = boot();
     expect(loaded).toBe(49);
-    expect(onDisk()).toHaveLength(49);
+    expect(onDisk().map((s) => s.key)).toEqual(many(49).map((s) => s.key));
     expect(damagedCopies()).toHaveLength(1);
     expect(fs.readFileSync(path.join(TEST_DATA_DIR, damagedCopies()[0]), 'utf-8')).toBe(text);
   });

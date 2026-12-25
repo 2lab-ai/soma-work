@@ -23,9 +23,7 @@ const SESSIONS_BACKUP_INTERVAL_MS = 5 * 60_000;
 export interface SessionsFileRead {
   /** Objects as they are on disk, nothing in them checked: the caller restores each one. */
   records: object[];
-  /** The file, or a backup of it, was there. */
-  found: boolean;
-  /** The live file's text, when it is whole. */
+  /** The live file's text, when it is whole. Neither this nor `damaged`: there is no file and no backup. */
   text?: string;
   /** The live file was missing beside a backup, unreadable, or not a whole list of records. */
   damaged: boolean;
@@ -40,12 +38,11 @@ type Copy =
 
 export function readSessionsFile(file: string): SessionsFileRead {
   const live = readCopy(file);
-  if (live.state === 'whole')
-    return { records: live.records, text: live.text, found: true, damaged: false, unkept: [] };
+  if (live.state === 'whole') return { records: live.records, text: live.text, damaged: false, unkept: [] };
   const backupFile = `${file}.bak`;
   const backup = readCopy(backupFile);
   if (live.state === 'missing' && backup.state === 'missing') {
-    return { records: [], found: false, damaged: false, unkept: [] };
+    return { records: [], damaged: false, unkept: [] };
   }
 
   const salvaged = live.state === 'missing' ? [] : live.records;
@@ -60,7 +57,7 @@ export function readSessionsFile(file: string): SessionsFileRead {
     live.state === 'damaged' && !live.kept && file,
     backup.state === 'damaged' && !backup.kept && backupFile,
   ];
-  return { records: [...salvaged, ...missing], found: true, damaged: true, unkept: unkept.filter((f) => f !== false) };
+  return { records: [...salvaged, ...missing], damaged: true, unkept: unkept.filter((f) => f !== false) };
 }
 
 function readCopy(file: string): Copy {

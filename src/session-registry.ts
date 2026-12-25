@@ -4562,7 +4562,7 @@ export class SessionRegistry {
     this._resumeHeldAfterUncleanExit = false;
     try {
       const file = readSessionsFile(SESSIONS_FILE);
-      if (!file.found) {
+      if (file.text === undefined && !file.damaged) {
         this.logger.debug('No sessions file found');
         return 0;
       }

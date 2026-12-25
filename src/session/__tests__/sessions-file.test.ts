@@ -60,13 +60,13 @@ describe('salvageRecords', () => {
 
 describe('readSessionsFile', () => {
   it('no file and no backup is a new store', () => {
-    expect(readSessionsFile(file)).toMatchObject({ records: [], damaged: false, found: false });
+    expect(readSessionsFile(file)).toEqual({ records: [], damaged: false, unkept: [] });
   });
 
   it('a whole file is read as it is, and keeps no copy', () => {
     fs.writeFileSync(file, pretty(many(3)));
     const read = readSessionsFile(file);
-    expect(read).toMatchObject({ damaged: false, found: true });
+    expect(read).toMatchObject({ damaged: false });
     expect(keysOf(read.records)).toEqual(['C1:0.1', 'C1:1.1', 'C1:2.1']);
     expect(kept()).toEqual([]);
   });
@@ -118,7 +118,7 @@ describe('readSessionsFile', () => {
   it('a missing file with a backup is read from the backup', () => {
     fs.writeFileSync(`${file}.bak`, pretty(many(2)));
     const read = readSessionsFile(file);
-    expect(read).toMatchObject({ damaged: true, found: true });
+    expect(read).toMatchObject({ damaged: true });
     expect(keysOf(read.records)).toEqual(['C1:0.1', 'C1:1.1']);
   });
 
