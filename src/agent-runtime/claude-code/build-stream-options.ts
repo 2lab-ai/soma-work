@@ -812,6 +812,8 @@ export async function buildStreamOptions(
       PreToolUse: (planPending ? INCIDENT_TOOL_POLICY_MATCHERS : TOOL_POLICY_MATCHERS).map((matcher) => ({
         ...(matcher === undefined ? {} : { matcher }),
         hooks: [policyHook],
+        // A judgment that failed is not a yes: by default the SDK reports a throwing hook and runs the call.
+        onFailure: 'block' as const,
       })),
     };
 

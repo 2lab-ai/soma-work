@@ -185,6 +185,11 @@ describe('buildStreamOptions — option parity (epic #1023 P1)', () => {
     expect(matchers.some((m) => m.includes('Write') && m.includes('Read'))).toBe(true);
   });
 
+  it('hooks: a policy hook that fails blocks the call (the SDK lets it run by default)', async () => {
+    const { options } = await buildStreamOptions({ queryEnv: {}, slackContext: makeSlackContext() }, makeDeps());
+    for (const entry of options.hooks?.PreToolUse ?? []) expect(entry.onFailure).toBe('block');
+  });
+
   describe('environment plugin MCP gate (policy step 6d) in the hook', () => {
     const TOOL = 'mcp__plugin_acme-env_browser__probe';
     const envRegistry = () => ({ pluginNames: new Set(['acme-env']), pluginsDir: '/nonexistent-plugins' });

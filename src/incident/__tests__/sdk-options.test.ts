@@ -103,6 +103,8 @@ function preToolUseHook(options: ReturnType<typeof build>) {
   const entries = options.hooks?.PreToolUse ?? [];
   expect(entries).toHaveLength(1);
   expect((entries[0] as { matcher?: string }).matcher).toBeUndefined();
+  // A hook that fails denies too: by default the SDK would let the call run.
+  expect(entries[0].onFailure).toBe('block');
   return entries[0].hooks[0];
 }
 
