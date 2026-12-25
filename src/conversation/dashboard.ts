@@ -2595,7 +2595,7 @@ function isSlackAdmin(auth: { mode?: string; userId?: string; isAdmin?: boolean 
 export function wsAuthDeadline(mode: string | undefined, cookieHeader: string | undefined): number | undefined {
   if (mode !== 'oauth_jwt') return undefined;
   const cookie = readSessionCookie(cookieHeader);
-  const payload = cookie ? verifyDashboardTokenRaw(decodeURIComponent(cookie)) : null;
+  const payload = cookie ? verifyDashboardTokenRaw(cookie) : null;
   if (!payload) return Date.now();
   const originalIat = (payload as { originalIat?: number }).originalIat || payload.iat || 0;
   const absoluteEnd = (originalIat + Math.max(config.oauth.jwtExpiresIn * 4, 30 * 86400)) * 1000;

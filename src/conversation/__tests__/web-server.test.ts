@@ -43,6 +43,7 @@ describe('ConversationWebServer Authentication', () => {
   beforeEach(() => {
     vi.resetModules();
     mockConfig.conversation.viewerToken = '';
+    mockConfig.oauth.jwtSecret = '';
   });
 
   afterEach(async () => {
@@ -69,6 +70,18 @@ describe('ConversationWebServer Authentication', () => {
       const page = await inject({ method: 'GET', url: '/dashboard', headers: { accept: 'text/html' } });
       expect(page.statusCode).toBe(302);
       expect(page.headers.location).toBe('/login');
+    });
+
+    it('a sign-in cookie that does not decode is no sign-in, not an error', async () => {
+      const inject = await boot();
+      const { sessionCookieName } = await import('../oauth');
+      const cookie = `${sessionCookieName()}=%E0%A4%A`;
+      const get = (url: string, accept = 'application/json') =>
+        inject({ method: 'GET', url, headers: { cookie, accept } }).then((r: { statusCode: number }) => r.statusCode);
+      expect(await get('/api/conversations')).toBe(401);
+      expect(await get('/auth/me')).toBe(401);
+      expect(await get('/dashboard', 'text/html')).toBe(302);
+      expect(await get('/login', 'text/html')).toBe(200);
     });
 
     it('the board’s live updates need a sign-in too', async () => {

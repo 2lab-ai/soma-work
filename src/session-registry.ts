@@ -772,6 +772,11 @@ function finiteStamp(v: unknown): number | undefined {
   return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
 }
 
+/** The live sessions file's access mode; owner-only for a first save. */
+function sessionsFileMode(): number {
+  return (fs.statSync(SESSIONS_FILE, { throwIfNoEntry: false })?.mode ?? 0o600) & 0o777;
+}
+
 function validDate(v: string | undefined): Date | undefined {
   const date = new Date(v ?? '');
   return Number.isNaN(date.getTime()) ? undefined : date;
@@ -4223,15 +4228,10 @@ export class SessionRegistry {
       // directory and key-sorts the whole value — per save, on the event loop,
       // for a file of megabytes saved many times a minute.
       const tempFile = `${SESSIONS_FILE}.${process.pid}.${randomUUID()}.tmp`;
-      // The replace keeps the live file's access mode (a first save is
-      // owner-only); it is set on the temp file BEFORE the rename, or the
-      // umask default would widen a 0600 file (#612 R5).
-      let mode = 0o600;
-      try {
-        mode = fs.statSync(SESSIONS_FILE).mode & 0o777;
-      } catch {
-        // First save: no file yet.
-      }
+      // The replace keeps the live file's access mode; it is set on the temp
+      // file BEFORE the rename, or the umask default would widen a 0600 file
+      // (#612 R5).
+      const mode = sessionsFileMode();
       const text = JSON.stringify(sessionsArray, null, 2);
       try {
         fs.writeFileSync(tempFile, text, { mode });
@@ -4557,7 +4557,8 @@ export class SessionRegistry {
         return 0;
       }
       const sessionsArray = file.records as SerializedSession[];
-      let unusableRecords = 0;
+      /** The file, or a record in it, is not what was saved. */
+      let damaged = file.damaged;
 
       let loaded = 0;
       const now = Date.now();
@@ -4587,9 +4588,15 @@ export class SessionRegistry {
       /** What each restored session is told, and whether its cut turn resumes: decided when every record was read. */
       const recoveries: Array<(holdResume: boolean) => void> = [];
 
+      /** A saved date. One that does not parse is read as now: kept as it is, it would make every later save throw. */
+      const dateOf = (saved: string | undefined): Date => {
+        const date = validDate(saved);
+        if (!date) damaged = true;
+        return date ?? new Date(now);
+      };
+
       const restoreRecord = (serialized: SerializedSession): void => {
-        // A date that does not parse would load and then make every save throw, for all sessions.
-        const lastActivity = validDate(serialized.lastActivity) ?? new Date(now);
+        const lastActivity = dateOf(serialized.lastActivity);
         // #855 — one kind of work session: a dashboard task (a record with no Slack thread) is
         // archived at load — its card stays readable in CLOSED — and never loaded. Its folder is
         // the owner's: nothing on disk is removed.
@@ -4600,9 +4607,7 @@ export class SessionRegistry {
           else this.unarchivedDashboardTasks.push(serialized);
           return;
         }
-        let sleepStartedAt = serialized.sleepStartedAt
-          ? (validDate(serialized.sleepStartedAt) ?? new Date(now))
-          : undefined;
+        let sleepStartedAt = serialized.sleepStartedAt ? dateOf(serialized.sleepStartedAt) : undefined;
         // Set when an active session went idle past the policy limit while the
         // process was down: it loads asleep, as the sweep would leave it.
         let sleptOnLoad = false;
@@ -5053,18 +5058,15 @@ export class SessionRegistry {
         try {
           restoreRecord(serialized);
         } catch (recordError) {
-          unusableRecords++;
+          damaged = true;
           this.logger.error('A saved session could not be restored', { key: serialized.key, error: recordError });
           this.keepLockOfUnusableRecord(serialized);
         }
       }
-      if (unusableRecords > 0 && file.text !== undefined) {
-        keepDamagedFile(SESSIONS_FILE, file.text, `${unusableRecords} unusable record(s)`);
-      }
+      if (damaged && file.text !== undefined) keepDamagedFile(SESSIONS_FILE, file.text, 'a record in it is damaged');
 
       // A damaged file does not say what ran last (a backup record is minutes old, a lost one may have been the turn
       // that took over): no turn starts from it either.
-      const damaged = file.damaged || unusableRecords > 0;
       const holdResume = (anySession && damaged) || (uncleanReboot && opts.autoResumeAfterUncleanExit !== true);
       this._resumeHeldAfterUncleanExit = holdResume;
       if (anySession && damaged) {
@@ -5121,7 +5123,6 @@ export class SessionRegistry {
       }
       if (
         damaged ||
-        !fs.existsSync(`${SESSIONS_FILE}.bak`) || // the first boot that keeps one: not without it until the next save
         sleptOnLoadCount > 0 ||
         mintedTaskIdCount > 0 ||
         archivedDashboardTasks > 0 ||
@@ -5130,6 +5131,10 @@ export class SessionRegistry {
         heldCutTurns > 0
       ) {
         this.saveSessions();
+      } else if (file.text !== undefined) {
+        // The backup on disk may be missing, broken, or older than this file: a write of it that failed is only
+        // tried again by the process it failed in.
+        this.sessionsFileBackup.saved(file.text, sessionsFileMode(), this.mustKeepOf(sessionsArray));
       }
 
       return loaded;

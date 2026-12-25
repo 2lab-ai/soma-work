@@ -159,6 +159,20 @@ describe('a damaged sessions.json', () => {
     expect(onDisk().map((record) => record.key)).toEqual(['C1-1000.1', 'C1-1002.1']);
   });
 
+  it.each([
+    ['lastActivity', { lastActivity: '2026-12-2\uFFFDT00:00:00Z' }],
+    ['sleepStartedAt', { state: 'SLEEPING', sleepStartedAt: 'x' }],
+  ])('nor from a file with a date that does not parse (%s), which is kept as it was', (_name, damage) => {
+    const text = pretty([rec(0, { activityState: 'working' }), rec(1, damage)]);
+    fs.writeFileSync(FILE, text);
+    const { registry } = boot();
+    expect(registry.isResumeHeldAfterUncleanExit()).toBe(true);
+    expect(registry.getCrashRecoveredSessions()).toEqual([
+      expect.objectContaining({ sessionKey: expect.stringContaining('1000.1'), shouldAutoResume: false }),
+    ]);
+    expect(fs.readFileSync(path.join(TEST_DATA_DIR, damagedCopies()[0]), 'utf-8')).toBe(text);
+  });
+
   it('nor from a backup that was written at a graceful stop', () => {
     const stamped = { shutdownNotificationSent: true, wasWorkingAtShutdown: true, activityState: 'working' };
     fs.writeFileSync(`${FILE}.bak`, pretty([rec(0, stamped)]));
@@ -183,7 +197,13 @@ describe('a damaged sessions.json', () => {
     expect(damagedCopies()).toEqual([]);
   });
 
-  it('has a backup from its first load on, before anything else is saved', () => {
+  // The process that could not write it, or was not there to see it break, is gone.
+  it.each([
+    ['none yet', undefined],
+    ['one older than the file', pretty(many(1))],
+    ['a broken one', pretty(many(3)).slice(0, -20)],
+  ])('a load leaves a backup of the file it read, before anything else is saved (there was %s)', (_name, before) => {
+    if (before !== undefined) fs.writeFileSync(`${FILE}.bak`, before);
     fs.writeFileSync(FILE, pretty(many(3)));
     new SessionRegistry().loadSessions();
     expect(JSON.parse(fs.readFileSync(`${FILE}.bak`, 'utf-8'))).toHaveLength(3);

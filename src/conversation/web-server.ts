@@ -99,15 +99,13 @@ function buildAuthContext(request: FastifyRequest): AuthContext | null {
   // 2. Check JWT cookie (OAuth session)
   const cookie = readSessionCookie(request.headers.cookie);
   if (cookie) {
-    const cookieVal = decodeURIComponent(cookie);
-
     // 2a. Bearer-prefix cookie (token-based browser login)
-    if (cookieVal.startsWith('bearer:') && viewerToken && cookieVal.slice(7) === viewerToken) {
+    if (cookie.startsWith('bearer:') && viewerToken && cookie.slice(7) === viewerToken) {
       return { mode: 'bearer_cookie', isAdmin: true };
     }
 
     // 2b. JWT cookie (OAuth session)
-    const payload = verifyDashboardTokenRaw(cookieVal);
+    const payload = verifyDashboardTokenRaw(cookie);
     if (payload) {
       // Enforce absolute max lifetime — reject sessions that exceeded 4x expiry (min 30 days)
       if (exceedsAbsoluteSessionLifetime(payload)) {
@@ -141,11 +139,9 @@ function buildAuthContext(request: FastifyRequest): AuthContext | null {
 function maybeRotateJwt(request: FastifyRequest, reply: FastifyReply): void {
   const cookie = readSessionCookie(request.headers.cookie);
   if (!cookie) return;
+  if (cookie.startsWith('bearer:')) return; // Not a JWT
 
-  const cookieVal = decodeURIComponent(cookie);
-  if (cookieVal.startsWith('bearer:')) return; // Not a JWT
-
-  const payload = verifyDashboardTokenRaw(cookieVal);
+  const payload = verifyDashboardTokenRaw(cookie);
   if (!payload || !payload.iat || !payload.exp) return;
 
   const now = Math.floor(Date.now() / 1000);
@@ -237,7 +233,7 @@ async function csrfMiddleware(request: FastifyRequest, reply: FastifyReply): Pro
 
   let isValid = false;
   if (authContext.mode === 'oauth_jwt' && authContext.userId) {
-    const payload = cookie ? verifyDashboardTokenRaw(decodeURIComponent(cookie)) : null;
+    const payload = cookie ? verifyDashboardTokenRaw(cookie) : null;
     isValid = validateCsrfToken(csrfHeader, authContext.userId, payload?.exp, false);
   } else if (authContext.mode === 'bearer_cookie') {
     isValid = validateCsrfToken(csrfHeader, undefined, undefined, true);

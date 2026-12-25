@@ -13,6 +13,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { fsyncDir } from '@soma/common/atomic-write';
 import { Logger } from '../logger';
 
 const logger = new Logger('SessionsFile');
@@ -161,7 +162,7 @@ export class SessionsFileBackup {
   }
 }
 
-/** Temp file, flushed, then renamed over `target`. The `.tmp` name is one the registry's orphan sweep removes. */
+/** Temp file, flushed, then renamed over `target`, and the rename flushed too. The `.tmp` name is one the registry's orphan sweep removes. */
 function writeText(target: string, text: string, mode: number): boolean {
   const temp = path.join(path.dirname(target), `${path.basename(target)}.${process.pid}.${randomUUID()}.tmp`);
   try {
@@ -174,6 +175,7 @@ function writeText(target: string, text: string, mode: number): boolean {
       fs.closeSync(fd);
     }
     fs.renameSync(temp, target);
+    fsyncDir(path.dirname(target));
     return true;
   } catch (error) {
     fs.rmSync(temp, { force: true });

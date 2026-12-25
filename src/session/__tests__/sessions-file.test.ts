@@ -4,8 +4,11 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { fsyncDir } from '@soma/common/atomic-write';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readSessionsFile, SessionsFileBackup, salvageRecords } from '../sessions-file';
+
+vi.mock('@soma/common/atomic-write', () => ({ fsyncDir: vi.fn() }));
 
 const rec = (i: number, extra: Record<string, unknown> = {}) => ({
   key: `C1:${i}.1`,
@@ -153,6 +156,14 @@ describe('SessionsFileBackup', () => {
     backup.saved('[3]', 0o600, '', 11_000);
     expect(fs.readFileSync(`${file}.bak`, 'utf-8')).toBe('[3]');
     expect(fs.statSync(`${file}.bak`).mode & 0o777).toBe(0o600);
+  });
+
+  it('is on disk under its name when it is reported as written', () => {
+    vi.mocked(fsyncDir).mockImplementationOnce(() => {
+      expect(fs.readFileSync(`${file}.bak`, 'utf-8')).toBe('[1]');
+    });
+    expect(new SessionsFileBackup(file, 1000).saved('[1]', 0o600, '', 10_000)).toBe(true);
+    expect(fsyncDir).toHaveBeenLastCalledWith(dir);
   });
 
   it('does not wait when what must be kept changed', () => {

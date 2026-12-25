@@ -190,23 +190,16 @@ type CurrentSession = { kind: 'jwt'; user: DashboardUser } | { kind: 'bearer' };
 function _getCurrentSession(request: FastifyRequest): CurrentSession | null {
   const cookie = readSessionCookie(request.headers.cookie);
   if (!cookie) return null;
-  // A malformed cookie is no session — /login must still render for it.
-  let cookieVal: string;
-  try {
-    cookieVal = decodeURIComponent(cookie);
-  } catch {
-    return null;
-  }
   if (
-    cookieVal.startsWith('bearer:') &&
+    cookie.startsWith('bearer:') &&
     config.conversation.viewerToken &&
-    cookieVal.slice(7) === config.conversation.viewerToken
+    cookie.slice(7) === config.conversation.viewerToken
   ) {
     return { kind: 'bearer' };
   }
   // A JWT past its absolute lifetime is no session: `buildAuthContext`
   // refuses it, so it must not be reported as one either.
-  const payload = verifyDashboardTokenRaw(cookieVal);
+  const payload = verifyDashboardTokenRaw(cookie);
   if (!payload || exceedsAbsoluteSessionLifetime(payload)) return null;
   return {
     kind: 'jwt',
@@ -390,9 +383,14 @@ export function sessionCookieName(): string {
   return `soma_dash_token_${crypto.createHash('sha256').update(generatedSessionSecret()).digest('hex').slice(0, 8)}`;
 }
 
-/** The sign-in cookie's value in a Cookie header, still URL-encoded. */
+/** The sign-in cookie's value in a Cookie header. One that does not decode is no sign-in: every page must still answer. */
 export function readSessionCookie(cookieHeader: string | undefined): string | undefined {
-  return cookieHeader?.match(new RegExp(`${sessionCookieName()}=([^;]+)`))?.[1];
+  const value = cookieHeader?.match(new RegExp(`${sessionCookieName()}=([^;]+)`))?.[1];
+  try {
+    return value && decodeURIComponent(value);
+  } catch {
+    return undefined;
+  }
 }
 
 function issueToken(user: DashboardUser, originalIat?: number): string {
@@ -512,7 +510,7 @@ export function verifyDashboardTokenRaw(token: string): (JwtPayload & { iat: num
 export function getDashboardUser(request: FastifyRequest): DashboardUser | null {
   const cookie = readSessionCookie(request.headers.cookie);
   if (!cookie) return null;
-  return verifyDashboardToken(decodeURIComponent(cookie));
+  return verifyDashboardToken(cookie);
 }
 
 // ── OAuth helpers ──
@@ -1077,16 +1075,13 @@ export async function registerOAuthRoutes(server: FastifyInstance): Promise<void
     if (!user) {
       // For bearer_cookie users, return admin context with CSRF
       const cookie = readSessionCookie(request.headers.cookie);
-      if (cookie) {
-        const cookieVal = decodeURIComponent(cookie);
-        if (
-          cookieVal.startsWith('bearer:') &&
-          config.conversation.viewerToken &&
-          cookieVal.slice(7) === config.conversation.viewerToken
-        ) {
-          reply.send({ user: null, isAdmin: true, csrfToken: generateCsrfTokenForAdmin() });
-          return;
-        }
+      if (
+        cookie?.startsWith('bearer:') &&
+        config.conversation.viewerToken &&
+        cookie.slice(7) === config.conversation.viewerToken
+      ) {
+        reply.send({ user: null, isAdmin: true, csrfToken: generateCsrfTokenForAdmin() });
+        return;
       }
       reply.status(401).send({ error: 'Not authenticated' });
       return;
@@ -1095,7 +1090,7 @@ export async function registerOAuthRoutes(server: FastifyInstance): Promise<void
     const cookie = readSessionCookie(request.headers.cookie);
     let csrfToken = '';
     if (cookie) {
-      const payload = verifyDashboardTokenRaw(decodeURIComponent(cookie));
+      const payload = verifyDashboardTokenRaw(cookie);
       if (payload?.sub && payload?.exp) {
         csrfToken = generateCsrfToken(payload.sub, payload.exp);
       }
