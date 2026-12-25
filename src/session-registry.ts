@@ -69,13 +69,7 @@ import {
 } from './session/agent-registry';
 import { resolveEffectiveAutoCompact } from './session/autocompact-policy';
 import { sanitizeCronJob } from './session/cron-job';
-import {
-  keepDamagedFile,
-  readSessionsFile,
-  replaceFlushed,
-  SessionsFileBackup,
-  stillUnkept,
-} from './session/sessions-file';
+import { keepDamagedFile, readSessionsFile, SessionsFileBackup, stillUnkept } from './session/sessions-file';
 import { closeTaskList, sanitizeTaskLedger } from './session/task-ledger';
 import { type ArchivedSession, getArchiveStore, type SessionLifecycleOutcome } from './session-archive';
 import { buildLegacySessionKey, buildWorkSessionKey, normalizeSessionKey } from './session-identity';
@@ -4233,8 +4227,8 @@ export class SessionRegistry {
       // Write a temp file beside it, then rename over it: a write that fails
       // halfway (a full disk) leaves the saved sessions exactly as they were
       // (#612 R4). A power loss may still tear this file: what survives it is
-      // the backup (session/sessions-file.ts), flushed when it is due, and this
-      // file with it. Not the shared helpers: atomic-json's
+      // the backup, which is flushed when it is due, and this file with it
+      // (session/sessions-file.ts). Not the shared helpers: atomic-json's
       // atomicWriteJson reads, validates and backs up the previous file on every
       // call, and atomic-write's atomicWriteFile always fsyncs the file and the
       // directory and key-sorts the whole value — per save, on the event loop,
@@ -4251,11 +4245,8 @@ export class SessionRegistry {
         // Tombstones first: a crash between the two writes must never leave
         // the lock of a just-removed halted session in neither file.
         this.writeSafeguardTombstones();
-        const flush = this.sessionsFileBackup.renew(text, mode, this.mustKeepOf(sessionsArray));
-        if (flush) replaceFlushed(tempFile, SESSIONS_FILE);
-        else fs.renameSync(tempFile, SESSIONS_FILE);
+        this.sessionsFileBackup.save(tempFile, text, mode, this.mustKeepOf(sessionsArray));
       } catch (writeError) {
-        this.sessionsFileBackup.saveFailed();
         try {
           fs.rmSync(tempFile, { force: true });
         } catch {
@@ -4604,8 +4595,8 @@ export class SessionRegistry {
       const recoveries: Array<(holdResume: boolean) => void> = [];
 
       /** A saved date. One that does not parse is read as now: kept as it is, it would make every later save throw. */
-      const dateOf = (saved: string | undefined): Date => {
-        const date = new Date(saved ?? '');
+      const dateOf = (saved: unknown): Date => {
+        const date = new Date(typeof saved === 'string' ? saved : ''); // `new Date(false)` is a day in 1970
         if (!Number.isNaN(date.getTime())) return date;
         damaged = true;
         return new Date(now);
@@ -4985,6 +4976,29 @@ export class SessionRegistry {
         const questionOpen = SessionOccupancy.ownerQuestionOpen(session);
         recoveries.push((holdResume) => {
           let resumeOnBoot = false;
+          const recordRecovery = (cutTurn: boolean): void => {
+            const held = cutTurn && holdResume;
+            if (held) {
+              // Saved below, so the disk no longer reads `working`: a later restart (this host staying up) would
+              // otherwise resume the cut turn from the stale state.
+              session.resumeHeldAt ??= now;
+              heldCutTurns++;
+            }
+            resumeOnBoot = cutTurn && !held;
+            this._crashRecoveredSessions.push({
+              channelId: serialized.channelId,
+              threadTs: serialized.threadTs,
+              ownerId: serialized.ownerId || serialized.userId,
+              ownerName: serialized.ownerName,
+              activityState: serialized.activityState || 'idle',
+              sessionKey: derivedKey,
+              title: serialized.title,
+              workflow: serialized.workflow,
+              shouldAutoResume: resumeOnBoot,
+              ...(held ? { resumeHeld: true as const } : {}),
+              ...(stoppedAgents.length > 0 ? { stoppedAgents } : {}),
+            });
+          };
           // Decide whether to enqueue this session for restart/crash recovery.
           //
           // Priority 1 — graceful-shutdown marker (`shutdownNotificationSent`).
@@ -5010,24 +5024,7 @@ export class SessionRegistry {
           // A stamped record in a held boot comes from a damaged file (a whole one with a stamp ended gracefully). Only
           // one whose turn was cut is recorded: such a boot posts to every record, and idle sessions are stamped too.
           if (serialized.shutdownNotificationSent && (cutAtShutdown || !holdResume)) {
-            const held = cutAtShutdown && holdResume;
-            if (held) {
-              session.resumeHeldAt ??= now;
-              heldCutTurns++;
-            }
-            this._crashRecoveredSessions.push({
-              channelId: serialized.channelId,
-              threadTs: serialized.threadTs,
-              ownerId: serialized.ownerId || serialized.userId,
-              ownerName: serialized.ownerName,
-              activityState: serialized.activityState || 'idle',
-              sessionKey: derivedKey,
-              title: serialized.title,
-              workflow: serialized.workflow,
-              shouldAutoResume: (resumeOnBoot = cutAtShutdown && !held),
-              ...(held ? { resumeHeld: true as const } : {}),
-              ...(stoppedAgents.length > 0 ? { stoppedAgents } : {}),
-            });
+            recordRecovery(cutAtShutdown);
           } else if (
             !sleptOnLoad &&
             ((serialized.activityState && serialized.activityState !== 'idle') ||
@@ -5037,26 +5034,7 @@ export class SessionRegistry {
             const cutTurn =
               (serialized.activityState === 'working' && !stoppedByPerson) ||
               (holdResume && typeof serialized.resumeHeldAt === 'number' && !personStopped);
-            const held = cutTurn && holdResume;
-            if (held) {
-              // Saved below, so the disk no longer reads `working`: a later restart (this host staying up) would
-              // otherwise resume the cut turn from the stale state.
-              session.resumeHeldAt ??= now;
-              heldCutTurns++;
-            }
-            this._crashRecoveredSessions.push({
-              channelId: serialized.channelId,
-              threadTs: serialized.threadTs,
-              ownerId: serialized.ownerId || serialized.userId,
-              ownerName: serialized.ownerName,
-              activityState: serialized.activityState || 'idle',
-              sessionKey: derivedKey,
-              title: serialized.title,
-              workflow: serialized.workflow,
-              shouldAutoResume: (resumeOnBoot = cutTurn && !held),
-              ...(held ? { resumeHeld: true as const } : {}),
-              ...(stoppedAgents.length > 0 ? { stoppedAgents } : {}),
-            });
+            recordRecovery(cutTurn);
           }
           // .prd/39 S5 · D3 · D16 — the recovery record above keeps the disk's word; the display comes from the record.
           // A session the boot resumes reads working (cron and the user-task queue stay off it until its resume turn

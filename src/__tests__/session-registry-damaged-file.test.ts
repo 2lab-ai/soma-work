@@ -19,6 +19,8 @@ const disk = vi.hoisted(() => ({
   opened: new Map<number, string>(),
   flushed: new Set<string>(),
   saves: [] as boolean[],
+  /** While true, no save can take the live name. */
+  full: false,
 }));
 vi.mock('node:fs', async (original) => {
   const real = await original<typeof import('node:fs')>();
@@ -32,8 +34,10 @@ vi.mock('node:fs', async (original) => {
     },
     renameSync: (from: fs.PathLike, to: fs.PathLike) => {
       refuse(to);
+      const save = path.basename(String(to)) === 'sessions.json';
+      if (save && disk.full) throw new Error('ENOSPC');
       real.renameSync(from, to);
-      if (path.basename(String(to)) === 'sessions.json') disk.saves.push(disk.flushed.has(String(from)));
+      if (save) disk.saves.push(disk.flushed.has(String(from)));
     },
     openSync: (file: fs.PathLike, ...rest: [fs.OpenMode, fs.Mode?]) => {
       const fd = real.openSync(file, ...rest);
@@ -92,6 +96,7 @@ describe('a damaged sessions.json', () => {
   });
   afterEach(() => {
     noCopies.on = false;
+    disk.full = false;
     fs.rmSync(TEST_DATA_DIR, { recursive: true, force: true });
   });
 
@@ -246,6 +251,9 @@ describe('a damaged sessions.json', () => {
     ['sleepStartedAt', { state: 'SLEEPING', sleepStartedAt: 'x' }],
     ['an empty sleepStartedAt', { state: 'SLEEPING', sleepStartedAt: '' }],
     ['a null sleepStartedAt', { state: 'SLEEPING', sleepStartedAt: null }],
+    // What `new Date` takes for a day in 1970, long expired.
+    ['a sleepStartedAt that is false', { state: 'SLEEPING', sleepStartedAt: false }],
+    ['a lastActivity that is 0', { lastActivity: 0 }],
   ])('nor from a file with a date that does not parse (%s), which is kept as it was', (_name, damage) => {
     const text = pretty([rec(0, { activityState: 'working' }), rec(1, damage)]);
     fs.writeFileSync(FILE, text);
@@ -254,6 +262,7 @@ describe('a damaged sessions.json', () => {
     expect(registry.getCrashRecoveredSessions()).toEqual([
       expect.objectContaining({ sessionKey: expect.stringContaining('1000.1'), shouldAutoResume: false }),
     ]);
+    expect(onDisk()).toHaveLength(2);
     expect(fs.readFileSync(path.join(TEST_DATA_DIR, damagedCopies()[0]), 'utf-8')).toBe(text);
   });
 
@@ -309,9 +318,18 @@ describe('a damaged sessions.json', () => {
     session.nodePlacement = { nodeId: 'n1' } as ConversationSession['nodePlacement'];
   };
   const pin = (_registry: SessionRegistry, session: ConversationSession) => pinNodePlacement(session, 1);
+  const incident = { incidentRequest: { attempt_id: 'A1' } };
+  const mark =
+    (name: 'incidentAttemptFinishedId' | 'incidentAttemptPublishedId' | 'incidentResultOwedId') =>
+    (_registry: SessionRegistry, session: ConversationSession) => {
+      session[name] = 'A2'; // the load itself marks A1 finished and owed
+    };
   it.each([
+    ['a finished incident attempt', incident, mark('incidentAttemptFinishedId'), { incidentAttemptFinishedId: 'A2' }],
+    ['a published one', incident, mark('incidentAttemptPublishedId'), { incidentAttemptPublishedId: 'A2' }],
+    ['one whose result is owed', incident, mark('incidentResultOwedId'), { incidentResultOwedId: 'A2' }],
     ['a halt', {}, halt, { safeguardHalt: { atMs: 1 } }],
-    ['a halt on an incident thread', { incidentRequest: { attempt_id: 'A1' } }, halt, { safeguardHalt: { atMs: 1 } }],
+    ['a halt on an incident thread', incident, halt, { safeguardHalt: { atMs: 1 } }],
     ['a node placement', {}, place, { nodePlacement: { nodeId: 'n1' } }],
     ['a node pin', { nodePlacement: { nodeId: 'n1' } }, pin, { nodePlacement: { nodeId: 'n1', pinnedAt: 1 } }],
   ])('%s is in the backup with the save that follows it', (_name, before, change, after) => {
@@ -347,19 +365,6 @@ describe('a damaged sessions.json', () => {
     expect(registry.getSession('C1', '1001.1')).toBeUndefined();
   });
 
-  it('nor when the machine went down before the save that ended it was on disk', () => {
-    fs.writeFileSync(FILE, pretty(many(3)));
-    const { registry } = boot();
-    fs.rmSync(FILE);
-    fs.mkdirSync(path.join(FILE, 'in the way'), { recursive: true }); // the save gets as far as its last step
-    registry.terminateSession('C1-1001.1');
-    fs.rmSync(FILE, { recursive: true });
-    fs.writeFileSync(FILE, '');
-    const { registry: next, loaded } = boot();
-    expect(loaded).toBe(2);
-    expect(next.getSession('C1', '1001.1')).toBeUndefined();
-  });
-
   // A power loss can tear only a file that was not flushed: with no backup to fall back on, this one is.
   it('is flushed itself before it is saved while its backup cannot be written', () => {
     fs.mkdirSync(path.join(`${FILE}.bak`, 'in the way'), { recursive: true });
@@ -376,8 +381,8 @@ describe('a damaged sessions.json', () => {
     expect(disk.saves).toEqual([true, true, false]);
   });
 
-  // A whole file is read without a look at its backup: one from before the backup would bring the session back.
-  it('is flushed with its backup, so a power loss never leaves an older one beside it', () => {
+  // A whole file is read without a look at its backup: an older one left by a power loss would bring the session back.
+  it('is flushed when its backup is renewed, and only then', () => {
     fs.writeFileSync(FILE, pretty(many(3)));
     const { registry } = boot();
     disk.saves = [];
@@ -385,12 +390,20 @@ describe('a damaged sessions.json', () => {
     registry.terminateSession('C1-1001.1');
     registry.saveSessions();
     expect(disk.saves).toEqual([false, true, false]);
+  });
 
-    fs.rmSync(FILE);
-    fs.mkdirSync(path.join(FILE, 'in the way'), { recursive: true });
-    registry.terminateSession('C1-1002.1'); // the backup is written, the file is not
-    fs.rmSync(FILE, { recursive: true });
+  it('a save that fails leaves the file and its backup at the last one that did not, and the next is flushed', () => {
+    fs.writeFileSync(FILE, pretty(many(3)));
+    const { registry } = boot();
+    const both = () => [FILE, `${FILE}.bak`].map((file) => fs.readFileSync(file, 'utf-8'));
+    const before = both();
+    disk.full = true;
+    registry.terminateSession('C1-1001.1');
+    expect(both()).toEqual(before);
+    disk.full = false;
+    disk.saves = [];
     registry.saveSessions();
-    expect(disk.saves).toEqual([false, true, false, true]);
+    expect(disk.saves).toEqual([true]);
+    expect(both().map((text) => JSON.parse(text).length)).toEqual([2, 2]);
   });
 });

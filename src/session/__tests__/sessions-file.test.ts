@@ -190,9 +190,8 @@ describe('SessionsFileBackup', () => {
 
   it('does not wait when what must be kept changed', () => {
     const backup = new SessionsFileBackup(file, 1000);
-    expect(backup.renew('[1]', 0o600, '', 10_000)).toBe(true);
-    expect(backup.renew('[1]', 0o600, '', 10_001)).toBe(false);
-    expect(backup.renew('[2]', 0o600, 'C1:1.1', 10_001)).toBe(true);
+    backup.renew('[1]', 0o600, '', 10_000);
+    backup.renew('[2]', 0o600, 'C1:1.1', 10_001);
     expect(fs.readFileSync(`${file}.bak`, 'utf-8')).toBe('[2]');
   });
 
@@ -207,11 +206,11 @@ describe('SessionsFileBackup', () => {
     fs.mkdirSync(`${file}.bak`);
     fs.writeFileSync(path.join(`${file}.bak`, 'x'), '');
     const backup = new SessionsFileBackup(file, 1000);
-    expect(backup.renew('[1]', 0o600, '', 10_000)).toBe(true);
+    backup.renew('[1]', 0o600, '', 10_000);
     expect(fs.readdirSync(dir)).toEqual(['sessions.json.bak']);
     // The next save writes it, however soon.
     fs.rmSync(`${file}.bak`, { recursive: true });
-    expect(backup.renew('[2]', 0o600, '', 10_001)).toBe(true);
+    backup.renew('[2]', 0o600, '', 10_001);
     expect(fs.readFileSync(`${file}.bak`, 'utf-8')).toBe('[2]');
   });
 });

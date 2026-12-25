@@ -8,7 +8,7 @@
  *
  * Not the shared `atomicWriteJson` helpers: they read, check and back up the previous file, and fsync, on every call,
  * for a file of megabytes that is saved many times a minute on the event loop. The backup here is written at most once
- * per interval, from the text that is about to be saved, and it is the copy that is flushed to disk.
+ * per interval, from the text that was just saved, and only the save that renews it is flushed to disk.
  */
 import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -165,7 +165,12 @@ export function stillUnkept(unkept: readonly string[]): string[] {
   });
 }
 
-/** `<file>.bak`: the saved text, written at most once per interval — at once when what a restore must not lose changed. */
+/**
+ * `<file>.bak`: the saved text, written at most once per interval — at once when what a restore must not lose changed.
+ *
+ * `mustKeep` is that: what a restore from an older backup would get wrong at a cost, a lock gone or an ended session
+ * alive again.
+ */
 export class SessionsFileBackup {
   private writtenAt: number | undefined;
   private mustKeep = '';
@@ -176,32 +181,36 @@ export class SessionsFileBackup {
   ) {}
 
   /**
-   * `text` is the live file, or is about to be: the backup goes first, so that a live file torn by a power loss never
-   * stands beside an older one. `mustKeep` is what a restore from an older backup would get wrong at a cost: a lock
-   * gone, an ended session alive again.
+   * A save: `temp`, which holds `text`, becomes the live file, and then the backup when that is due.
    *
-   * True when it was due: the live file has to be flushed too. Written, an older live file must not outlive a power
-   * loss beside it: a whole one is read without a look at the backup. Not written (the next call tries again), the
-   * live file is the only copy.
+   * Only a save that finds the backup recent enough is not flushed, so a live file that a power loss tears always has
+   * that backup to fall back on. The live file goes first: a save that fails leaves both files at the last one that did not.
    */
-  renew(text: string, mode: number, mustKeep: string, now: number = Date.now()): boolean {
-    const age = this.writtenAt === undefined ? Number.POSITIVE_INFINITY : now - this.writtenAt;
-    if (age >= 0 && age < this.intervalMs && mustKeep === this.mustKeep) return false;
-    if (writeText(`${this.file}.bak`, text, mode)) {
-      this.writtenAt = now;
-      this.mustKeep = mustKeep;
+  save(temp: string, text: string, mode: number, mustKeep: string): void {
+    if (!this.isDue(mustKeep, Date.now())) {
+      fs.renameSync(temp, this.file);
+      return;
     }
-    return true;
+    replaceFlushed(temp, this.file);
+    this.renew(text, mode, mustKeep);
   }
 
-  /** The save it was renewed for failed after it: due at the next one, which is flushed again. */
-  saveFailed(): void {
-    this.writtenAt = undefined;
+  /** `text` is the live file. A backup that could not be written stays due. */
+  renew(text: string, mode: number, mustKeep: string, now: number = Date.now()): void {
+    if (!this.isDue(mustKeep, now) || !writeText(`${this.file}.bak`, text, mode)) return;
+    this.writtenAt = now;
+    this.mustKeep = mustKeep;
+  }
+
+  private isDue(mustKeep: string, now: number): boolean {
+    if (this.writtenAt === undefined || mustKeep !== this.mustKeep) return true;
+    const age = now - this.writtenAt;
+    return age < 0 || age >= this.intervalMs;
   }
 }
 
 /** Rename `temp` over `target`, the text flushed before it and the rename after it: no power loss tears `target`. */
-export function replaceFlushed(temp: string, target: string): void {
+function replaceFlushed(temp: string, target: string): void {
   const fd = fs.openSync(temp, 'r'); // the file's mode may be read-only
   try {
     fs.fsyncSync(fd);
