@@ -105,10 +105,10 @@ describe('buildStreamOptions — option parity (epic #1023 P1)', () => {
     expect(options.plugins).toEqual([{ type: 'local', path: '/plugins/demo' }]);
   });
 
-  it('preserves TodoWrite snapshots and first-turn MCP readiness on SDK 0.3', async () => {
+  it('keeps TodoWrite snapshots, and holds no turn for an MCP server elsewhere', async () => {
     const { options } = await buildStreamOptions({ queryEnv: {} }, makeDeps());
     expect(options.env?.CLAUDE_CODE_ENABLE_TASKS).toBe('false');
-    expect(options.env?.MCP_CONNECTION_NONBLOCKING).toBe('0');
+    expect(options.env?.CLAUDE_CODE_MCP_STARTUP_WAIT_MS).toBe('0');
   });
 
   it('MCP set: copies permissionMode / servers / allowed / disallowed / promptTool / skipPerms', async () => {

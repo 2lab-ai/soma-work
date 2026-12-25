@@ -316,6 +316,18 @@ export interface BuildStreamOptionsResult {
 }
 
 /**
+ * SDK 0.3 child-process env of every streaming turn.
+ *   - The Slack adapter consumes TodoWrite snapshots, not SDK 0.3 task deltas.
+ *   - The first turn waits for the bot's own MCP servers only: they run in this process, and the CLI waits for them
+ *     whatever is set here (an incident attempt has its evidence tool). A server elsewhere connects while the turn
+ *     runs. The model is told so, and its ToolSearch waits for that server.
+ */
+export const STREAM_TURN_ENV = {
+  CLAUDE_CODE_ENABLE_TASKS: 'false',
+  CLAUDE_CODE_MCP_STARTUP_WAIT_MS: '0',
+} as const;
+
+/**
  * Assemble the streaming `Options` object. Async because MCP config building
  * (`mcpConfigBuilder.buildConfig`) is async.
  *
@@ -353,15 +365,9 @@ export async function buildStreamOptions(
   // the node's owner (the MCP list applies on their turns only) and where the node's path facts come from (D7).
   let nodePrepared: { readonly ownerTurn: boolean; readonly workspace: NodeTurnWorkspace } | undefined;
 
-  // SDK 0.3 child-process env, set BEFORE the incident branch on purpose: both
-  // flags remove behaviour rather than grant capability, and the incident path
-  // shares this `queryEnv` by reference, so it needs them too.
-  //   - The Slack adapter consumes TodoWrite snapshots, not SDK 0.3 task deltas.
-  //   - First-turn tool/approval availability: an incident attempt is usually a
-  //     single turn against an in-process MCP evidence tool, so a non-blocking
-  //     connect would let that turn run with no evidence tool at all.
-  queryEnv.CLAUDE_CODE_ENABLE_TASKS = 'false';
-  queryEnv.MCP_CONNECTION_NONBLOCKING = '0';
+  // Set BEFORE the incident branch on purpose: both flags remove behaviour rather than grant capability, and the
+  // incident path shares this `queryEnv` by reference, so it needs them too.
+  Object.assign(queryEnv, STREAM_TURN_ENV);
 
   // Incident receiver sessions take a separate, minimal option surface and the
   // ordinary assembly below never runs — no MCP servers, no plugins, no
