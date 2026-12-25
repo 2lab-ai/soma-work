@@ -5725,7 +5725,7 @@ export class SlackHandler {
 
   /** Dispatcher notices that carry facts the committed snapshot cannot show. */
   /**
-   * #1473 — how long a run held its slot after its turn's loop had ended (the CLI gone, the verdicts decided): the
+   * #1473 — how long a run held its slot after its turn's loop had ended (the verdicts decided): the
    * render backlog and the turn-end work, all waiting on Slack. One line per run, so a p95 can be read across runs —
    * the number that decides whether settling leaves the render path too (the #1473 follow-up).
    */

@@ -11,7 +11,7 @@
 
 import type { WebClient } from '@slack/web-api';
 import { Logger } from '@soma/common/logger';
-import { invalidateChannelCache } from './channel-description-cache';
+import { invalidateChannelCache, noteChannelDescription } from './channel-description-cache';
 
 const logger = new Logger('ChannelRegistry');
 
@@ -48,6 +48,12 @@ const repoToChannels = new Map<string, string[]>(); // repo → channel IDs
 const MAKER_ENTRY_MS = 2 * 60_000;
 const makerEntryUntil = new Map<string, number>();
 
+/** The entry of a channel, and its description for the turns there: the first one after a start asks Slack nothing. */
+function setEntry(info: ChannelInfo): void {
+  channels.set(info.id, info);
+  noteChannelDescription(info.id, info.purpose, info.topic);
+}
+
 /**
  * Store what a Slack read says about a channel. A read with no repo landing on an entry the bot wrote moments ago
  * that has one (#970) keeps that entry's description — purpose, topic, repos, wiki — and takes everything else
@@ -70,10 +76,10 @@ function storeRead(info: ChannelInfo, client?: WebClient): ChannelInfo {
       channelId: info.id,
       repos: held.repos,
     });
-    channels.set(info.id, merged);
+    setEntry(merged);
     return merged;
   }
-  channels.set(info.id, info);
+  setEntry(info);
   return info;
 }
 
@@ -132,9 +138,8 @@ function scheduleRecheck(client: WebClient, channelId: string, until: number, at
       return;
     }
     makerEntryUntil.delete(channelId);
-    channels.set(channelId, channelInfoFrom(channelId, channel));
+    setEntry(channelInfoFrom(channelId, channel));
     rebuildRepoIndex();
-    invalidateChannelCache(channelId);
     logger.info('🔁 Re-read a channel after the maker’s window', { channelId, repos: channels.get(channelId)?.repos });
   }, delay);
   (timer as { unref?: () => void }).unref?.();
@@ -246,7 +251,6 @@ export async function registerChannel(client: WebClient, channelId: string): Pro
     const info = channelInfoFrom(channelId, channel);
     const stored = storeRead(info, client);
     rebuildRepoIndex();
-    invalidateChannelCache(channelId);
     if (stored !== info) return stored;
 
     logger.info('✅ Channel registered', {
@@ -295,12 +299,11 @@ export function upsertChannel(input: {
   const rawText = `${info.purpose}\n${info.topic}`;
   info.repos = parseRepos(rawText);
   info.confluenceUrl = parseConfluenceUrl(rawText);
-  channels.set(info.id, info);
+  setEntry(info);
   makerEntryUntil.set(info.id, Date.now() + MAKER_ENTRY_MS);
   bumpGeneration(info.id);
   clearRecheck(info.id);
   rebuildRepoIndex();
-  invalidateChannelCache(info.id);
   logger.info('✅ Channel upserted', { channelId: info.id, name: info.name, repos: info.repos });
   return info;
 }

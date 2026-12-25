@@ -51,32 +51,25 @@ export async function getChannelDescription(client: SlackClient, channelId: stri
   return cached ? cached.description : fresh;
 }
 
+/** Keep what is known of a channel's purpose and topic: the next turn there asks Slack nothing. Returns the description. */
+export function noteChannelDescription(channelId: string, purpose: string, topic: string): string {
+  // Combine purpose and topic
+  const parts: string[] = [];
+  if (purpose) parts.push(purpose);
+  if (topic && topic !== purpose) parts.push(topic);
+
+  // Truncate and sanitize
+  const description = sanitize(parts.join('\n').trim()).substring(0, MAX_DESCRIPTION_LENGTH);
+
+  cache.set(channelId, { description, purpose, topic, fetchedAt: Date.now() });
+  return description;
+}
+
 /** Never rejects: a channel that cannot be read has no description. */
 async function fetchDescription(client: SlackClient, channelId: string): Promise<string> {
   try {
-    const result = await client.conversations.info({ channel: channelId });
-    const channel = result.channel;
-
-    const purpose = channel?.purpose?.value || '';
-    const topic = channel?.topic?.value || '';
-
-    // Combine purpose and topic
-    const parts: string[] = [];
-    if (purpose) parts.push(purpose);
-    if (topic && topic !== purpose) parts.push(topic);
-    const raw = parts.join('\n').trim();
-
-    // Truncate and sanitize
-    const description = sanitize(raw).substring(0, MAX_DESCRIPTION_LENGTH);
-
-    cache.set(channelId, {
-      description,
-      purpose,
-      topic,
-      fetchedAt: Date.now(),
-    });
-
-    return description;
+    const { channel } = await client.conversations.info({ channel: channelId });
+    return noteChannelDescription(channelId, channel?.purpose?.value || '', channel?.topic?.value || '');
   } catch (error) {
     logger.debug('Failed to fetch channel description', {
       channelId,

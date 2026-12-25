@@ -794,6 +794,11 @@ export interface StreamResult {
    * that ends with a silent hole looks like the model simply stopped.
    */
   interruptFlush?: Promise<InterruptFlushFailure | undefined>;
+  /**
+   * The model's CLI is closed, or did not close within {@link ITERATOR_RETURN_BOUND_MS}. Never rejects. The answer does
+   * not wait for it; whoever touches the transcript the CLI writes does.
+   */
+  closed?: Promise<void>;
 }
 
 /**
@@ -1165,6 +1170,7 @@ export class AgentStreamProcessor {
     const currentMessages: string[] = [];
     let lastUsage: UsageData | undefined;
     let sawResult = false;
+    let closed: Promise<void> | undefined;
     let resultHealthy = false;
     this._hasUserChoice = false;
     this.segments.clear();
@@ -1494,12 +1500,13 @@ export class AgentStreamProcessor {
             // and cost all live on it. Finalize NOW instead of looping back to
             // `.next()`: the underlying transport does not reliably emit a
             // terminal `done` on long turns (prod hang 2026-05-29), and nothing
-            // is consumed after `result`. Best-effort bounded close, then break
-            // to post-loop finalization.
+            // is consumed after `result`. Best-effort bounded close, not waited
+            // for (the CLI takes half a second to exit), then break to post-loop
+            // finalization.
             sawResult = true;
             resultHealthy = !event.error && event.unhealthy !== true;
             lastUsage = await this.handleResultEvent(event, context, currentMessages, lastUsage);
-            await this.tryReturnIterator(iterator, 'result');
+            closed = this.tryReturnIterator(iterator, 'result');
             break;
           }
           default:
@@ -1549,6 +1556,7 @@ export class AgentStreamProcessor {
         endTurnInfo: this._endTurnInfo,
         sdkResultError: this._sdkResultError,
         resultHealthy,
+        ...(closed ? { closed } : {}),
       };
     } catch (error: any) {
       // #1473 — the turn's loop runs ahead of this reader: a reader that fails stops it (bounded), or the loop would

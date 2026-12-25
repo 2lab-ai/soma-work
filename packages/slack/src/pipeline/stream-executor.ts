@@ -1753,6 +1753,9 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         (session.usage.currentCacheCreateTokens || 0)
       : 0;
     let compactFailureText: string | undefined;
+    // The model's CLI is gone (`StreamResult.closed`). A turn that ends well does not wait for it — the session's next
+    // turn does, before it starts its own; a turn that fails does, because its recovery may rewrite the transcript.
+    let cliClosed: Promise<void> | undefined;
 
     try {
       this.show('open turn', sessionKey, () => this.deps.threadPanel?.beginTurn(turnContext));
@@ -3015,6 +3018,9 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         streamContext,
         abortController.signal,
       );
+      cliClosed = streamResult.closed;
+      // An incident attempt runs under no session key: no later turn waits for its CLI.
+      if (incidentAttempt) await cliClosed;
 
       // A11 — the text an explicit interrupt left buffered is on its way into the turn's stream. Lost, the header
       // says so — while it is still this turn's: the next turn's generation refuses the write.
@@ -3138,6 +3144,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
 
         if (emptyBlock400 && session.sessionId && !repairRecentlyAttempted) {
           session.transcriptRepairAttemptedAtMs = Date.now();
+          await cliClosed;
           const repair = sanitizeTranscriptEmptyTextBlocks(session.sessionId);
           this.logger.warn('Compaction failed on empty text content block — transcript repair attempted', {
             sessionKey,
@@ -3252,6 +3259,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         let repairedBlocks = 0;
         if (session.sessionId && !repairRecentlyAttempted) {
           session.transcriptRepairAttemptedAtMs = Date.now();
+          await cliClosed;
           const repair = sanitizeTranscriptEmptyTextBlocks(session.sessionId);
           repairedBlocks = repair.repairedBlocks;
           this.logger.warn('Empty-text-block 400 surfaced as turn content — transcript repair attempted', {
@@ -3891,6 +3899,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       }
       let retryAfterMs: number | undefined;
       try {
+        await cliClosed;
         retryAfterMs = await this.handleError(
           error,
           session,

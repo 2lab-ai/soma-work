@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getChannelDescription, invalidateChannelCache } from '../channel-description-cache';
+import { registerChannel, scanChannels, upsertChannel } from '../channel-registry';
 import { forgetUserNames, resolveUserName } from '../user-name-cache';
 
 const HOUR = 60 * 60 * 1000;
@@ -115,6 +116,26 @@ describe('getChannelDescription — an old answer now beats a fresh one later', 
     await Promise.all([getChannelDescription(c, 'C1'), getChannelDescription(c, 'C1')]);
     await expect(getChannelDescription(c, 'D1')).resolves.toBe('');
     expect(infoOf(c)).toHaveBeenCalledTimes(1);
+  });
+
+  it('a channel the start-up scan, a join or the bot itself described is asked about by no turn', async () => {
+    const said = (id: string, purpose: string) => ({ id, is_member: true, purpose: { value: purpose }, topic: {} });
+    const slack = {
+      conversations: {
+        list: vi.fn(async () => ({ channels: [said('C1', 'scanned'), said('C2', '')], response_metadata: {} })),
+        info: vi.fn(async () => ({ channel: said('C3', 'joined') })),
+      },
+    } as never;
+    await scanChannels(slack);
+    await registerChannel(slack, 'C3');
+    upsertChannel({ id: 'C4', name: 'made', purpose: 'made here' });
+
+    const c = client(async () => channel('asked'));
+    await expect(getChannelDescription(c, 'C1')).resolves.toBe('scanned');
+    await expect(getChannelDescription(c, 'C2')).resolves.toBe('');
+    await expect(getChannelDescription(c, 'C3')).resolves.toBe('joined');
+    await expect(getChannelDescription(c, 'C4')).resolves.toBe('made here');
+    expect(infoOf(c)).not.toHaveBeenCalled();
   });
 
   it('a channel that cannot be read has no description', async () => {

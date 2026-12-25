@@ -7510,6 +7510,34 @@ describe('compaction failure delivered as content (transcript repair + unwedge)'
     expect(deps.claudeHandler.clearSessionId).not.toHaveBeenCalled();
   });
 
+  it('rewrites the transcript only once the CLI that writes it is gone', async () => {
+    const deps = createRepairDeps(EMPTY_BLOCK_400_TEXT);
+    let exited: () => void = () => {};
+    const closing = vi.fn(() => new Promise<void>((resolve) => (exited = resolve)));
+    deps.claudeHandler.streamAgentEvents.mockImplementation(() => {
+      const events = toAgentEvents(contentTurnStream(EMPTY_BLOCK_400_TEXT))[Symbol.asyncIterator]();
+      return {
+        [Symbol.asyncIterator]: () => ({
+          next: () => events.next(),
+          return: async () => {
+            await closing();
+            return { value: undefined, done: true };
+          },
+        }),
+      };
+    });
+    const executor = new StreamExecutor(deps);
+    const say = vi.fn().mockResolvedValue({ ts: 'msg_ts' });
+
+    const turn = executor.execute(executeParams(fallbackCompactSession(), say, '/compact'));
+    await vi.waitFor(() => expect(closing).toHaveBeenCalledTimes(1));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(transcriptStillPoisoned()).toBe(true);
+    exited();
+    expect((await turn).retryAfterMs).toBe(500);
+    expect(transcriptStillPoisoned()).toBe(false);
+  });
+
   it('fails terminally when repair was already attempted: restores model, clears state, resets session, posts ONE condensed notice', async () => {
     const deps = createRepairDeps(EMPTY_BLOCK_400_TEXT);
     const executor = new StreamExecutor(deps);

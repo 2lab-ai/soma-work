@@ -14,11 +14,6 @@ vi.mock('../../../channel-registry', () => ({
   getAllChannels: (...args: unknown[]) => mockGetAllChannels(...args),
 }));
 
-const mockInvalidateChannelCache = vi.fn();
-vi.mock('../../../channel-description-cache', () => ({
-  invalidateChannelCache: (...args: unknown[]) => mockInvalidateChannelCache(...args),
-}));
-
 vi.mock('../../../user-settings-store', () => ({
   userSettingsStore: {
     getUserSettings: vi.fn(),
@@ -447,7 +442,6 @@ describe('AdminHandler', () => {
         { id: 'C1', name: 'workspace-soma-work', repos: ['2lab-ai/soma-work'] },
         { id: 'C2', name: 'random', repos: [] },
       ]);
-      mockInvalidateChannelCache.mockReset();
       mockGetClient.mockClear();
       mockReloadConfiguration.mockReset().mockReturnValue({ mcpServers: { jira: {}, github: {} } });
     });
@@ -462,14 +456,6 @@ describe('AdminHandler', () => {
       const reply = (vi.mocked(ctx.say).mock.calls[0][0] as any).text as string;
       expect(reply).toContain('Channel scan: 4 channel(s), 1 with repo mappings');
       expect(reply).toContain('#workspace-soma-work → 2lab-ai/soma-work');
-    });
-
-    it('invalidates the description cache for every scanned channel', async () => {
-      const setupHandler = makeSetupHandler();
-      await setupHandler.execute(makeCtx({ text: 'admin setup' }));
-
-      expect(mockInvalidateChannelCache).toHaveBeenCalledWith('C1');
-      expect(mockInvalidateChannelCache).toHaveBeenCalledWith('C2');
     });
 
     it('reloads MCP configuration and refreshes admin cache', async () => {

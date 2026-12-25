@@ -357,6 +357,43 @@ describe('StreamProcessor — result is the turn-terminal signal (C-7)', () => {
     expect(returnSpy).toHaveBeenCalledTimes(1);
   });
 
+  it('does not wait for the close: the turn ends with the answer, `closed` tells when the CLI is gone', async () => {
+    let exited: () => void = () => {};
+    let sent = false;
+    const stream: AsyncIterable<any> = {
+      [Symbol.asyncIterator]() {
+        return {
+          next() {
+            if (sent) return new Promise<IteratorResult<any>>(() => {});
+            sent = true;
+            return Promise.resolve({ value: resultMsg(), done: false });
+          },
+          return: () =>
+            new Promise<IteratorResult<any>>((resolve) => {
+              exited = () => resolve({ value: undefined, done: true });
+            }),
+        };
+      },
+    };
+    const processor = new AgentStreamProcessor({}, { idleTimeoutMs: 60_000 });
+    let ended: { closed?: Promise<void> } | undefined;
+    void processor.process(stream, baseContext(), new AbortController().signal).then((r) => {
+      ended = r;
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ended).toBeDefined();
+
+    let closed = false;
+    void ended?.closed?.then(() => {
+      closed = true;
+    });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(closed).toBe(false);
+    exited();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(closed).toBe(true);
+  });
+
   it('result followed by a cooperative done:true still finalizes (break-on-result wins; done never read)', async () => {
     const onIdleTimeout = vi.fn();
     const onUsageUpdate = vi.fn();
