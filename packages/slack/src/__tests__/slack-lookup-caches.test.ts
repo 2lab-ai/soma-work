@@ -214,12 +214,25 @@ describe('getChannelDescription — an old answer now beats a fresh one later', 
     unregisterChannel('C5');
   });
 
-  it('a look that fails answers what a scan or a join told meanwhile', async () => {
+  it.each([
+    'a scan',
+    'a join',
+    'the bot itself',
+  ])('a look that fails answers what %s told meanwhile', async (teller) => {
     let fail: () => void = () => {};
     const c = client(() => new Promise((_resolve, reject) => (fail = () => reject(new Error('ratelimited')))));
     const asked = getChannelDescription(c, 'C1');
     await vi.advanceTimersByTimeAsync(0);
-    upsertChannel({ id: 'C1', name: 'made', purpose: 'told meanwhile' });
+    const told = { id: 'C1', is_member: true, purpose: { value: 'told meanwhile' }, topic: {} };
+    const slack = {
+      conversations: {
+        list: async () => ({ channels: [told], response_metadata: {} }),
+        info: async () => ({ channel: told }),
+      },
+    } as never;
+    if (teller === 'a scan') await scanChannels(slack);
+    else if (teller === 'a join') await registerChannel(slack, 'C1');
+    else upsertChannel({ id: 'C1', name: 'made', purpose: 'told meanwhile' });
     fail();
     await expect(asked).resolves.toBe('told meanwhile');
   });

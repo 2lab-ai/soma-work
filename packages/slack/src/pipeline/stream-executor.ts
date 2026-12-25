@@ -4677,7 +4677,9 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         requestAborted = true;
         abortReason = coerceAbortReason(turn.signal.reason);
       }
-      this.show('context emoji', sessionKey, () => this.deps.contextWindowManager.handlePromptTooLong(sessionKey));
+      if (!turn?.signal.aborted) {
+        this.show('context emoji', sessionKey, () => this.deps.contextWindowManager.handlePromptTooLong(sessionKey));
+      }
     }
 
     const isAbort = requestAborted || this.isAbortLikeError(error);

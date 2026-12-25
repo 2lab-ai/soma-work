@@ -7599,6 +7599,8 @@ describe('compaction failure delivered as content (transcript repair + unwedge)'
         expect(session.model).toBe(model);
         expect(session.fallbackCompactPendingUserText).toBe(makeSession().fallbackCompactPendingUserText);
         expect(session.transcriptRepairAttemptedAtMs).toBeUndefined();
+        await new Promise((resolve) => setImmediate(resolve)); // what it shows is shown beside it
+        expect(deps.contextWindowManager.handlePromptTooLong).not.toHaveBeenCalled();
         expect(deps.turnNotifier.notify).not.toHaveBeenCalled();
         expect(say).not.toHaveBeenCalled();
       }
