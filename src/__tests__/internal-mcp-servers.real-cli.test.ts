@@ -102,7 +102,7 @@ async function turnOptions(
     probe: {
       command: process.execPath,
       args: [PROBE_SERVER],
-      env: { PROBE_CALLS_FILE: path.join(ROOT, 'probe-calls') },
+      env: { PROBE_CALLS_FILE: path.join(ROOT, 'probe-calls'), PROBE_LOGIN: 'probe-login-fixture' },
     },
   },
 ): Promise<Options> {
@@ -190,8 +190,10 @@ describe('the bot’s own MCP servers on a real turn', () => {
       below = descendantsOf(cli);
       return text('done');
     });
-    const options = await turnOptions(USER, (pid) => {
+    let commandLine = '';
+    const options = await turnOptions(USER, (pid, args) => {
       cli = pid;
+      commandLine = args.join(' ');
     });
     const internal = Object.entries(options.mcpServers ?? {})
       .filter(([, server]) => (server as { type?: string }).type === 'sdk')
@@ -217,6 +219,10 @@ describe('the bot’s own MCP servers on a real turn', () => {
     expect(answer?.text).toContain('real-cli-job');
     const { jobs } = JSON.parse(fs.readFileSync(path.join(ROOT, 'data', 'cron-jobs.json'), 'utf8'));
     expect(jobs).toEqual([expect.objectContaining({ name: 'real-cli-job', owner: USER, channel: 'C0REAL' })]);
+
+    // Neither is the external server's `env` on the CLI's command line.
+    expect(commandLine).toContain('--permission-mode');
+    expect(commandLine).not.toContain('probe-login-fixture');
 
     // One MCP server process: the external one.
     const servers = below.filter((command) => /mcp/i.test(command));

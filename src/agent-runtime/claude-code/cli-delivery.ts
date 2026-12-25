@@ -23,6 +23,6 @@ export const CLI_ARGV_DELIVERY: Readonly<Required<Pick<Options, 'mcpServersDeliv
   });
 
 export const MAIN_TURN_DELIVERY: typeof CLI_ARGV_DELIVERY = Object.freeze({
+  ...CLI_ARGV_DELIVERY,
   mcpServersDelivery: 'initialize',
-  settingsDelivery: 'argv',
 });
