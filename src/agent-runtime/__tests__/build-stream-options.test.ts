@@ -187,7 +187,8 @@ describe('buildStreamOptions — option parity (epic #1023 P1)', () => {
 
   it('hooks: a policy hook that fails blocks the call (the SDK lets it run by default)', async () => {
     const { options } = await buildStreamOptions({ queryEnv: {}, slackContext: makeSlackContext() }, makeDeps());
-    for (const entry of options.hooks?.PreToolUse ?? []) expect(entry.onFailure).toBe('block');
+    const onFailure = (options.hooks?.PreToolUse ?? []).map((entry) => entry.onFailure);
+    expect(onFailure).toEqual(['block', 'block', 'block', 'block', 'block']);
   });
 
   describe('environment plugin MCP gate (policy step 6d) in the hook', () => {

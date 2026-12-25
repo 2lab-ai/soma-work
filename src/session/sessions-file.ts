@@ -17,36 +17,29 @@ import { Logger } from '../logger';
 
 const logger = new Logger('SessionsFile');
 
-export const SESSIONS_BACKUP_INTERVAL_MS = 5 * 60_000;
+const SESSIONS_BACKUP_INTERVAL_MS = 5 * 60_000;
 
 export interface SessionsFileRead {
-  /** The records as they are on disk — any JSON value: the caller checks each one. */
-  records: unknown[];
+  /** Objects as they are on disk, nothing in them checked: the caller restores each one. */
+  records: object[];
   /** The file, or a backup of it, was there. */
   found: boolean;
   /** The live file's text, when it is whole. */
   text?: string;
-  /** The live file was missing beside a backup, unreadable, or not a whole list. */
+  /** The live file was missing beside a backup, unreadable, or not a whole list of records. */
   damaged: boolean;
-  /** Of `records`, when damaged: whole records of the live file, and records only the backup had. */
-  salvaged: number;
-  fromBackup: number;
 }
 
 type Copy =
   | { state: 'missing' }
-  | { state: 'whole'; records: unknown[]; text: string }
-  | { state: 'damaged'; records: unknown[] };
+  | { state: 'whole'; records: object[]; text: string }
+  | { state: 'damaged'; records: object[] };
 
 export function readSessionsFile(file: string): SessionsFileRead {
   const live = readCopy(file);
-  if (live.state === 'whole') {
-    return { records: live.records, text: live.text, found: true, damaged: false, salvaged: 0, fromBackup: 0 };
-  }
+  if (live.state === 'whole') return { records: live.records, text: live.text, found: true, damaged: false };
   const backup = readCopy(`${file}.bak`);
-  if (live.state === 'missing' && backup.state === 'missing') {
-    return { records: [], found: false, damaged: false, salvaged: 0, fromBackup: 0 };
-  }
+  if (live.state === 'missing' && backup.state === 'missing') return { records: [], found: false, damaged: false };
 
   const salvaged = live.state === 'missing' ? [] : live.records;
   const known = new Set(salvaged.flatMap(identitiesOf));
@@ -56,13 +49,7 @@ export function readSessionsFile(file: string): SessionsFileRead {
     `${file} is ${live.state === 'missing' ? 'missing' : 'damaged'} — ${salvaged.length} session(s) read from it, ` +
       `${missing.length} more from its backup`,
   );
-  return {
-    records: [...salvaged, ...missing],
-    found: true,
-    damaged: true,
-    salvaged: salvaged.length,
-    fromBackup: missing.length,
-  };
+  return { records: [...salvaged, ...missing], found: true, damaged: true };
 }
 
 function readCopy(file: string): Copy {
@@ -82,14 +69,21 @@ function readCopy(file: string): Copy {
     keepDamagedFile(file, text, 'not valid JSON');
     return { state: 'damaged', records: salvageRecords(text) };
   }
-  if (Array.isArray(parsed)) return { state: 'whole', records: parsed, text };
-  keepDamagedFile(file, text, 'not a list of sessions');
-  return { state: 'damaged', records: [] };
+  if (!Array.isArray(parsed)) {
+    keepDamagedFile(file, text, 'not a list of sessions');
+    return { state: 'damaged', records: [] };
+  }
+  const records = parsed.filter(isRecord);
+  if (records.length === parsed.length) return { state: 'whole', records, text };
+  keepDamagedFile(file, text, `${parsed.length - records.length} of its records are not sessions`);
+  return { state: 'damaged', records };
 }
 
+const isRecord = (value: unknown): value is object =>
+  value !== null && typeof value === 'object' && !Array.isArray(value);
+
 /** What a session is known by across a save: its thread, its task and its model session. */
-function identitiesOf(record: unknown): string[] {
-  if (!record || typeof record !== 'object') return [];
+function identitiesOf(record: object): string[] {
   const { key, taskId, sessionId } = record as Record<string, unknown>;
   return Object.entries({ key, taskId, sessionId })
     .filter(([, value]) => typeof value === 'string' && value !== '')
@@ -100,8 +94,8 @@ function identitiesOf(record: unknown): string[] {
  * The whole records of a list that does not parse. `JSON.stringify(list, null, 2)` puts a record's braces alone on
  * their lines at an indent of two, and a line break inside a string is escaped, so those lines are the records' edges.
  */
-export function salvageRecords(text: string): unknown[] {
-  const records: unknown[] = [];
+export function salvageRecords(text: string): object[] {
+  const records: object[] = [];
   let start = -1;
   const lines = text.split('\n');
   for (const [index, line] of lines.entries()) {

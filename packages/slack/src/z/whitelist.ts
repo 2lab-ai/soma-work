@@ -5,6 +5,7 @@
  * this module only decides which inputs a NON-ADMIN may send in a DM.
  */
 
+import { CommandParser } from '../command-parser';
 import { stripZPrefix } from './strip-z-prefix';
 
 /**
@@ -38,9 +39,6 @@ const LANG_COMMAND = /^\/?(?:lang|language)(?:\s+(?:set\s+)?\S+)?$/;
 const SAFE_Z_TOPICS =
   /^(?:help|sessions?|theme|persona|model|verbosity|effort|cwd|email|memory|notify|sandbox|cct|auth|bypass)(?:\s+.*)?$/;
 
-/** CommandParser.isDashboardCommand's grammar: the sign-in link, for its sender only. The only way into a new install's dashboard. */
-const DASHBOARD_COMMAND = /^\/?dashboard$/;
-
 /**
  * Non-admin DM policy gate (Issue #553).
  *
@@ -63,13 +61,14 @@ export function isDmAllowedForNonAdmin(text: string): boolean {
     if (!t) return true; // bare `/z` → help card
     // Display language (#772): exactly the LangHandler grammar, nothing after the language.
     if (/^(?:lang|language)\b/.test(t)) return LANG_COMMAND.test(t);
-    return SAFE_Z_TOPICS.test(t) || DASHBOARD_COMMAND.test(t);
+    return SAFE_Z_TOPICS.test(t) || CommandParser.isDashboardCommand(t);
   }
 
   // Naked surface — help / dashboard / sessions / theme / key / %…$… only.
   const lower = raw.toLowerCase();
   if (/^help$/.test(lower)) return true;
-  if (DASHBOARD_COMMAND.test(lower)) return true;
+  // The sign-in link, for its sender only. The only way into a new install's dashboard.
+  if (CommandParser.isDashboardCommand(lower)) return true;
   // Personal llmux client key — DM is the PRIMARY surface for this command
   // (the response carries a secret, delivered by DM). Grammar mirrors
   // CommandParser.isAuthCommand's `key` arm exactly: bare word, optional

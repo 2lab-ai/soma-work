@@ -71,6 +71,23 @@ describe('ConversationWebServer Authentication', () => {
       expect(page.headers.location).toBe('/login');
     });
 
+    it('the board’s live updates need a sign-in too', async () => {
+      const inject = await boot();
+      const { injectWebServerWS } = await import('../web-server');
+      const { issueSlackToken } = await import('../oauth');
+      const first = (headers: Record<string, string>) =>
+        new Promise<unknown>((resolve, reject) => {
+          injectWebServerWS('/ws/dashboard', { headers }, (ws) => {
+            ws.on('message', (data) => resolve(JSON.parse(String(data))));
+          }).catch(reject);
+        });
+      await expect(first({})).rejects.toThrow('Unexpected server response');
+      const token = issueSlackToken({ slackUserId: 'U_OTHER', email: 'a@x.com', name: 'A' });
+      const login = await inject({ method: 'GET', url: `/auth/sso?token=${encodeURIComponent(token)}` });
+      const cookie = String(login.headers['set-cookie']).split(';')[0];
+      expect(await first({ cookie })).toMatchObject({ type: 'hello' });
+    });
+
     it('the Slack `dashboard` link signs in with no login configured, as an admin only when ADMIN_USERS says so', async () => {
       const inject = await boot();
       const { issueSlackToken } = await import('../oauth');

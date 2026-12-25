@@ -4556,11 +4556,8 @@ export class SessionRegistry {
         this.logger.debug('No sessions file found');
         return 0;
       }
-      const sessionsArray = file.records.filter(
-        (record): record is SerializedSession =>
-          record !== null && typeof record === 'object' && !Array.isArray(record),
-      );
-      let unusableRecords = file.records.length - sessionsArray.length;
+      const sessionsArray = file.records as SerializedSession[];
+      let unusableRecords = 0;
 
       let loaded = 0;
       const now = Date.now();
@@ -4586,21 +4583,9 @@ export class SessionRegistry {
       const anySession = sessionsArray.length > 0;
       const gracefulStop = anySession && sessionsArray.some((s) => s.shutdownNotificationSent === true);
       const uncleanReboot = anySession && !gracefulStop && opts.hostRebooted === true;
-      // A damaged file does not say what ran last (a backup record is minutes old): no turn starts from it either.
-      const holdResume = (anySession && file.damaged) || (uncleanReboot && opts.autoResumeAfterUncleanExit !== true);
-      this._resumeHeldAfterUncleanExit = holdResume;
       let heldCutTurns = 0;
-      if (anySession && file.damaged) {
-        this.logger.warn('Sessions restored from a damaged file — this boot resumes no session on its own (재개 대기)');
-      } else if (anySession && !gracefulStop) {
-        this.logger.warn(
-          holdResume
-            ? 'Previous process ended without a graceful shutdown and the host booted since — this boot resumes no session on its own (재개 대기; SOMA_CRASH_AUTORESUME=1 resumes them)'
-            : uncleanReboot
-              ? 'Previous process ended without a graceful shutdown and the host booted since — SOMA_CRASH_AUTORESUME is on: cut turns resume'
-              : 'Previous process ended without a graceful shutdown on a host that stayed up — cut turns resume',
-        );
-      }
+      /** What each restored session is told, and whether its cut turn resumes: decided when every record was read. */
+      const recoveries: Array<(holdResume: boolean) => void> = [];
 
       const restoreRecord = (serialized: SerializedSession): void => {
         // A date that does not parse would load and then make every save throw, for all sessions.
@@ -4976,87 +4961,90 @@ export class SessionRegistry {
           }
         }
 
-        let resumeOnBoot = false;
-        // Decide whether to enqueue this session for restart/crash recovery.
-        //
-        // Priority 1 — graceful-shutdown marker (`shutdownNotificationSent`).
-        //   notifyShutdown stamped this on every session that was successfully
-        //   told the service was going down. We MUST send a matching restart
-        //   notification to the same set — that's the user-visible symmetry
-        //   contract. The auto-resume decision uses `wasWorkingAtShutdown`,
-        //   which is authoritative (captured from in-memory state at shutdown,
-        //   independent of whatever stale `activityState` is on disk).
-        //
-        // Priority 2 — uncaughtException / hard-crash fallback.
-        //   No marker means the process died without running notifyShutdown
-        //   (uncaughtException path saves but doesn't notify). Fall back to
-        //   the persisted `activityState`: if non-idle, the session was
-        //   actively processing and the user is still waiting for output.
-        //   When the whole file carries no marker (`holdResume`), the previous
-        //   process ended uncleanly: the cut turn is not resumed — it waits for
-        //   a person (`resumeHeld`, 재개 대기). In a graceful boot a record the
-        //   shutdown could not reach still resumes as before.
-        // A session that went to sleep while the process was down is not resumed:
-        // it still gets the restart notice it was promised (symmetry), never an auto-resume.
-        const cutAtShutdown = !sleptOnLoad && serialized.wasWorkingAtShutdown === true && !personStopped;
-        // A stamped record in a held boot comes from a damaged file (a whole one with a stamp ended gracefully). Only
-        // one whose turn was cut is recorded: such a boot posts to every record, and idle sessions are stamped too.
-        if (serialized.shutdownNotificationSent && (cutAtShutdown || !holdResume)) {
-          const held = cutAtShutdown && holdResume;
-          if (held) {
-            session.resumeHeldAt ??= now;
-            heldCutTurns++;
+        const questionOpen = SessionOccupancy.ownerQuestionOpen(session);
+        recoveries.push((holdResume) => {
+          let resumeOnBoot = false;
+          // Decide whether to enqueue this session for restart/crash recovery.
+          //
+          // Priority 1 — graceful-shutdown marker (`shutdownNotificationSent`).
+          //   notifyShutdown stamped this on every session that was successfully
+          //   told the service was going down. We MUST send a matching restart
+          //   notification to the same set — that's the user-visible symmetry
+          //   contract. The auto-resume decision uses `wasWorkingAtShutdown`,
+          //   which is authoritative (captured from in-memory state at shutdown,
+          //   independent of whatever stale `activityState` is on disk).
+          //
+          // Priority 2 — uncaughtException / hard-crash fallback.
+          //   No marker means the process died without running notifyShutdown
+          //   (uncaughtException path saves but doesn't notify). Fall back to
+          //   the persisted `activityState`: if non-idle, the session was
+          //   actively processing and the user is still waiting for output.
+          //   When the whole file carries no marker (`holdResume`), the previous
+          //   process ended uncleanly: the cut turn is not resumed — it waits for
+          //   a person (`resumeHeld`, 재개 대기). In a graceful boot a record the
+          //   shutdown could not reach still resumes as before.
+          // A session that went to sleep while the process was down is not resumed:
+          // it still gets the restart notice it was promised (symmetry), never an auto-resume.
+          const cutAtShutdown = !sleptOnLoad && serialized.wasWorkingAtShutdown === true && !personStopped;
+          // A stamped record in a held boot comes from a damaged file (a whole one with a stamp ended gracefully). Only
+          // one whose turn was cut is recorded: such a boot posts to every record, and idle sessions are stamped too.
+          if (serialized.shutdownNotificationSent && (cutAtShutdown || !holdResume)) {
+            const held = cutAtShutdown && holdResume;
+            if (held) {
+              session.resumeHeldAt ??= now;
+              heldCutTurns++;
+            }
+            this._crashRecoveredSessions.push({
+              channelId: serialized.channelId,
+              threadTs: serialized.threadTs,
+              ownerId: serialized.ownerId || serialized.userId,
+              ownerName: serialized.ownerName,
+              activityState: serialized.activityState || 'idle',
+              sessionKey: derivedKey,
+              title: serialized.title,
+              workflow: serialized.workflow,
+              shouldAutoResume: (resumeOnBoot = cutAtShutdown && !held),
+              ...(held ? { resumeHeld: true as const } : {}),
+              ...(stoppedAgents.length > 0 ? { stoppedAgents } : {}),
+            });
+          } else if (
+            !sleptOnLoad &&
+            ((serialized.activityState && serialized.activityState !== 'idle') ||
+              // A held boot that died after saving its holds and before telling them: this one tells them.
+              (holdResume && typeof serialized.resumeHeldAt === 'number' && !personStopped))
+          ) {
+            const cutTurn =
+              (serialized.activityState === 'working' && !stoppedByPerson) ||
+              (holdResume && typeof serialized.resumeHeldAt === 'number' && !personStopped);
+            const held = cutTurn && holdResume;
+            if (held) {
+              // Saved below, so the disk no longer reads `working`: a later restart (this host staying up) would
+              // otherwise resume the cut turn from the stale state.
+              session.resumeHeldAt ??= now;
+              heldCutTurns++;
+            }
+            this._crashRecoveredSessions.push({
+              channelId: serialized.channelId,
+              threadTs: serialized.threadTs,
+              ownerId: serialized.ownerId || serialized.userId,
+              ownerName: serialized.ownerName,
+              activityState: serialized.activityState || 'idle',
+              sessionKey: derivedKey,
+              title: serialized.title,
+              workflow: serialized.workflow,
+              shouldAutoResume: (resumeOnBoot = cutTurn && !held),
+              ...(held ? { resumeHeld: true as const } : {}),
+              ...(stoppedAgents.length > 0 ? { stoppedAgents } : {}),
+            });
           }
-          this._crashRecoveredSessions.push({
-            channelId: serialized.channelId,
-            threadTs: serialized.threadTs,
-            ownerId: serialized.ownerId || serialized.userId,
-            ownerName: serialized.ownerName,
-            activityState: serialized.activityState || 'idle',
-            sessionKey: derivedKey,
-            title: serialized.title,
-            workflow: serialized.workflow,
-            shouldAutoResume: (resumeOnBoot = cutAtShutdown && !held),
-            ...(held ? { resumeHeld: true as const } : {}),
-            ...(stoppedAgents.length > 0 ? { stoppedAgents } : {}),
+          // .prd/39 S5 · D3 · D16 — the recovery record above keeps the disk's word; the display comes from the record.
+          // A session the boot resumes reads working (cron and the user-task queue stay off it until its resume turn
+          // takes over); a session whose question is open reads waiting; every other one reads idle. Crash recovery
+          // resumes neither an incident thread nor a safeguards-halted one. No goal or loop code reads this word.
+          session.activityState = loadedActivityState({
+            resumePending: resumeOnBoot && !session.incidentRequest && !session.safeguardHalt,
+            questionOpen,
           });
-        } else if (
-          !sleptOnLoad &&
-          ((serialized.activityState && serialized.activityState !== 'idle') ||
-            // A held boot that died after saving its holds and before telling them: this one tells them.
-            (holdResume && typeof serialized.resumeHeldAt === 'number' && !personStopped))
-        ) {
-          const cutTurn =
-            (serialized.activityState === 'working' && !stoppedByPerson) ||
-            (holdResume && typeof serialized.resumeHeldAt === 'number' && !personStopped);
-          const held = cutTurn && holdResume;
-          if (held) {
-            // Saved below, so the disk no longer reads `working`: a later restart (this host staying up) would
-            // otherwise resume the cut turn from the stale state.
-            session.resumeHeldAt ??= now;
-            heldCutTurns++;
-          }
-          this._crashRecoveredSessions.push({
-            channelId: serialized.channelId,
-            threadTs: serialized.threadTs,
-            ownerId: serialized.ownerId || serialized.userId,
-            ownerName: serialized.ownerName,
-            activityState: serialized.activityState || 'idle',
-            sessionKey: derivedKey,
-            title: serialized.title,
-            workflow: serialized.workflow,
-            shouldAutoResume: (resumeOnBoot = cutTurn && !held),
-            ...(held ? { resumeHeld: true as const } : {}),
-            ...(stoppedAgents.length > 0 ? { stoppedAgents } : {}),
-          });
-        }
-        // .prd/39 S5 · D3 · D16 — the recovery record above keeps the disk's word; the display comes from the record.
-        // A session the boot resumes reads working (cron and the user-task queue stay off it until its resume turn
-        // takes over); a session whose question is open reads waiting; every other one reads idle. Crash recovery
-        // resumes neither an incident thread nor a safeguards-halted one. No goal or loop code reads this word.
-        session.activityState = loadedActivityState({
-          resumePending: resumeOnBoot && !session.incidentRequest && !session.safeguardHalt,
-          questionOpen: SessionOccupancy.ownerQuestionOpen(session),
         });
       };
 
@@ -5073,6 +5061,24 @@ export class SessionRegistry {
       if (unusableRecords > 0 && file.text !== undefined) {
         keepDamagedFile(SESSIONS_FILE, file.text, `${unusableRecords} unusable record(s)`);
       }
+
+      // A damaged file does not say what ran last (a backup record is minutes old, a lost one may have been the turn
+      // that took over): no turn starts from it either.
+      const damaged = file.damaged || unusableRecords > 0;
+      const holdResume = (anySession && damaged) || (uncleanReboot && opts.autoResumeAfterUncleanExit !== true);
+      this._resumeHeldAfterUncleanExit = holdResume;
+      if (anySession && damaged) {
+        this.logger.warn('Sessions restored from a damaged file — this boot resumes no session on its own (재개 대기)');
+      } else if (anySession && !gracefulStop) {
+        this.logger.warn(
+          holdResume
+            ? 'Previous process ended without a graceful shutdown and the host booted since — this boot resumes no session on its own (재개 대기; SOMA_CRASH_AUTORESUME=1 resumes them)'
+            : uncleanReboot
+              ? 'Previous process ended without a graceful shutdown and the host booted since — SOMA_CRASH_AUTORESUME is on: cut turns resume'
+              : 'Previous process ended without a graceful shutdown on a host that stayed up — cut turns resume',
+        );
+      }
+      for (const recover of recoveries) recover(holdResume);
 
       this.logger.info(`Loaded ${loaded} sessions from file (${sessionsArray.length - loaded} expired)`);
       // Persist sessions put to sleep on load now, as the sweep does: otherwise a
@@ -5114,7 +5120,8 @@ export class SessionRegistry {
         }
       }
       if (
-        file.damaged ||
+        damaged ||
+        !fs.existsSync(`${SESSIONS_FILE}.bak`) || // the first boot that keeps one: not without it until the next save
         sleptOnLoadCount > 0 ||
         mintedTaskIdCount > 0 ||
         archivedDashboardTasks > 0 ||

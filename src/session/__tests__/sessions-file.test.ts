@@ -81,8 +81,6 @@ describe('readSessionsFile', () => {
     expect(read.damaged).toBe(true);
     expect(keysOf(read.records)).toEqual(['C1:0.1', 'C1:1.1', 'C1:2.1', 'C1:3.1', 'C1:9.1']);
     expect((read.records[1] as { title: string }).title).toBe(rec(1).title);
-    expect(read.salvaged).toBe(3);
-    expect(read.fromBackup).toBe(2);
   });
 
   it('a backup record of a session that moved to another thread since is not a second session', () => {
@@ -105,10 +103,20 @@ describe('readSessionsFile', () => {
     expect(fs.readFileSync(path.join(dir, kept()[0]), 'utf-8')).toBe(text);
   });
 
+  it('a list with something that is no record in it is damaged: the backup has what that was', () => {
+    fs.writeFileSync(`${file}.bak`, pretty(many(3)));
+    fs.writeFileSync(file, pretty([rec(0), null, 7, [], rec(2)]));
+    const read = readSessionsFile(file);
+    expect(read.damaged).toBe(true);
+    expect(keysOf(read.records)).toEqual(['C1:0.1', 'C1:2.1', 'C1:1.1']);
+    expect(kept()).toHaveLength(1);
+  });
+
   it('a missing file with a backup is read from the backup', () => {
     fs.writeFileSync(`${file}.bak`, pretty(many(2)));
     const read = readSessionsFile(file);
-    expect(read).toMatchObject({ damaged: true, found: true, fromBackup: 2 });
+    expect(read).toMatchObject({ damaged: true, found: true });
+    expect(keysOf(read.records)).toEqual(['C1:0.1', 'C1:1.1']);
   });
 
   it('keeps one copy of the same damage, however many times it is read', () => {
@@ -167,5 +175,8 @@ describe('SessionsFileBackup', () => {
     const backup = new SessionsFileBackup(file, 1000);
     expect(backup.saved('[1]', 0o600, '', 10_000)).toBe(false);
     expect(fs.readdirSync(dir)).toEqual(['sessions.json.bak']);
+    // The next save writes it, however soon.
+    fs.rmSync(`${file}.bak`, { recursive: true });
+    expect(backup.saved('[2]', 0o600, '', 10_001)).toBe(true);
   });
 });

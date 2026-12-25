@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Mock modules before imports. The handler touches:
 //   - web-server.getViewerBaseUrl (static base URL)
@@ -43,10 +43,15 @@ describe('DashboardHandler (#704)', () => {
 
   beforeEach(() => {
     handler = new DashboardHandler();
-    process.env.ADMIN_USERS = 'U_ADMIN';
+    vi.stubEnv('ADMIN_USERS', 'U_ADMIN');
     resetAdminUsersCache();
     mockIssueSlackToken.mockReset();
     mockGetUserSettings.mockReset();
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    resetAdminUsersCache();
   });
 
   describe('canHandle', () => {
@@ -154,7 +159,7 @@ describe('DashboardHandler (#704)', () => {
 
   describe('who gets a link', () => {
     const linkFor = async (user: string, settings: unknown, admins = 'U_ADMIN') => {
-      process.env.ADMIN_USERS = admins;
+      vi.stubEnv('ADMIN_USERS', admins);
       resetAdminUsersCache();
       mockGetUserSettings.mockReturnValue(settings);
       mockIssueSlackToken.mockReturnValue('signed.jwt');

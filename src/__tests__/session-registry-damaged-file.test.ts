@@ -17,7 +17,9 @@ vi.mock('../metrics/event-emitter', () => ({
   getMetricsEmitter: () => new Proxy({}, { get: () => async () => undefined }),
 }));
 
+import { pinNodePlacement } from '../remote-node-placement';
 import { SessionRegistry } from '../session-registry';
+import type { ConversationSession } from '../types';
 
 const FILE = path.join(TEST_DATA_DIR, 'sessions.json');
 const rec = (i: number, extra: Record<string, unknown> = {}) => ({
@@ -132,6 +134,31 @@ describe('a damaged sessions.json', () => {
     ]);
   });
 
+  // A whole list with one bad record in it: that record may be the turn that was cut, or one that took over from it.
+  it.each([
+    ['null', null],
+    ['one whose restore throws', rec(1, { sourceWorkingDirs: { not: 'a list' } })],
+  ])('nor from a file with a record that is of no use (%s), which is rewritten without it at once', (_name, bad) => {
+    const stopped = { shutdownNotificationSent: true, wasWorkingAtShutdown: false, activityState: 'idle' };
+    const cut = { ...stopped, wasWorkingAtShutdown: true, activityState: 'working' };
+    fs.writeFileSync(FILE, pretty([rec(0, cut), bad, rec(2, stopped)]));
+    const registry = new SessionRegistry();
+    expect(registry.loadSessions()).toBe(2);
+    expect(registry.isResumeHeldAfterUncleanExit()).toBe(true);
+    expect(registry.getCrashRecoveredSessions()).toEqual([
+      expect.objectContaining({
+        sessionKey: expect.stringContaining('1000.1'),
+        shouldAutoResume: false,
+        resumeHeld: true,
+      }),
+    ]);
+    expect(registry.getSession('C1', '1000.1')).toMatchObject({
+      activityState: 'idle',
+      resumeHeldAt: expect.any(Number),
+    });
+    expect(onDisk().map((record) => record.key)).toEqual(['C1-1000.1', 'C1-1002.1']);
+  });
+
   it('nor from a backup that was written at a graceful stop', () => {
     const stamped = { shutdownNotificationSent: true, wasWorkingAtShutdown: true, activityState: 'working' };
     fs.writeFileSync(`${FILE}.bak`, pretty([rec(0, stamped)]));
@@ -156,21 +183,29 @@ describe('a damaged sessions.json', () => {
     expect(damagedCopies()).toEqual([]);
   });
 
-  it('keeps a backup of what was saved', () => {
+  it('has a backup from its first load on, before anything else is saved', () => {
     fs.writeFileSync(FILE, pretty(many(3)));
-    boot();
+    new SessionRegistry().loadSessions();
     expect(JSON.parse(fs.readFileSync(`${FILE}.bak`, 'utf-8'))).toHaveLength(3);
   });
 
+  // Each change is made by the code that makes it, which leaves the save to its caller.
+  const halt = (registry: SessionRegistry) => registry.haltSafeguardByKey('C1-1000.1', { atMs: 1 });
+  const place = (_registry: SessionRegistry, session: ConversationSession) => {
+    session.nodePlacement = { nodeId: 'n1' } as ConversationSession['nodePlacement'];
+  };
+  const pin = (_registry: SessionRegistry, session: ConversationSession) => pinNodePlacement(session, 1);
   it.each([
-    ['a halt', {}, { safeguardHalt: { atMs: 1 } }],
-    ['a halt on an incident thread', { incidentRequest: { attempt_id: 'A1' } }, { safeguardHalt: { atMs: 1 } }],
-    ['a node placement', {}, { nodePlacement: { nodeId: 'n1' } }],
-    ['a node pin', { nodePlacement: { nodeId: 'n1' } }, { nodePlacement: { nodeId: 'n1', pinnedAt: 1 } }],
-  ])('%s is in the backup at once', (_name, before, after) => {
+    ['a halt', {}, halt, { safeguardHalt: { atMs: 1 } }],
+    ['a halt on an incident thread', { incidentRequest: { attempt_id: 'A1' } }, halt, { safeguardHalt: { atMs: 1 } }],
+    ['a node placement', {}, place, { nodePlacement: { nodeId: 'n1' } }],
+    ['a node pin', { nodePlacement: { nodeId: 'n1' } }, pin, { nodePlacement: { nodeId: 'n1', pinnedAt: 1 } }],
+  ])('%s is in the backup with the save that follows it', (_name, before, change, after) => {
     fs.writeFileSync(FILE, pretty([rec(0, before), rec(1)]));
     const { registry } = boot();
-    Object.assign(registry.getSession('C1', '1000.1') ?? {}, after);
+    const session = registry.getSession('C1', '1000.1');
+    if (!session) throw new Error('not loaded');
+    change(registry, session);
     registry.saveSessions();
     const backup = JSON.parse(fs.readFileSync(`${FILE}.bak`, 'utf-8')) as unknown[];
     expect(backup).toContainEqual(expect.objectContaining(after));
