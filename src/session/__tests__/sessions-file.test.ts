@@ -43,6 +43,12 @@ describe('salvageRecords', () => {
     expect(salvageRecords(pretty({ a: { b: 1 } }))).toEqual([]);
   });
 
+  it('returns the whole records after a damaged start', () => {
+    const text = pretty(many(4));
+    const cut = text.indexOf('"key": "C1:1.1"');
+    expect(keysOf(salvageRecords('\0'.repeat(cut) + text.slice(cut)))).toEqual(['C1:2.1', 'C1:3.1']);
+  });
+
   it('leaves out a record damaged in the middle and keeps the ones after it', () => {
     const text = pretty(many(4)).replace('"taskId": "t1"', '"taskId": "t1');
     expect(keysOf(salvageRecords(text))).toEqual(['C1:0.1', 'C1:2.1', 'C1:3.1']);
@@ -141,7 +147,7 @@ describe('SessionsFileBackup', () => {
     expect(fs.statSync(`${file}.bak`).mode & 0o777).toBe(0o600);
   });
 
-  it('does not wait when the sessions under a lock changed', () => {
+  it('does not wait when what must be kept changed', () => {
     const backup = new SessionsFileBackup(file, 1000);
     backup.saved('[1]', 0o600, '', 10_000);
     backup.saved('[2]', 0o600, 'C1:1.1', 10_001);

@@ -12,6 +12,11 @@ const { TEST_DATA_DIR } = vi.hoisted(() => {
 });
 vi.mock('../env-paths', () => ({ DATA_DIR: TEST_DATA_DIR }));
 
+// Its writes land in DATA_DIR after the test that caused them.
+vi.mock('../metrics/event-emitter', () => ({
+  getMetricsEmitter: () => new Proxy({}, { get: () => async () => undefined }),
+}));
+
 import { SessionRegistry } from '../session-registry';
 
 const FILE = path.join(TEST_DATA_DIR, 'sessions.json');
@@ -94,6 +99,26 @@ describe('a damaged sessions.json', () => {
     expect(registry.createSession('U1', 'User', 'C1', '1001.1').safeguardHalt).toBeTruthy();
   });
 
+  it('an incident thread whose record cannot be restored is locked, not opened without its restrictions', () => {
+    const incident = { incidentRequest: { attempt_id: 'A1' }, sourceWorkingDirs: { not: 'a list' } };
+    fs.writeFileSync(FILE, pretty([rec(0), rec(1, incident)]));
+    const { registry, loaded } = boot();
+    expect(loaded).toBe(1);
+    expect(registry.createSession('U1', 'User', 'C1', '1001.1').safeguardHalt).toBeTruthy();
+  });
+
+  it.each([
+    ['lastActivity', { lastActivity: '2026-12-2\uFFFDT00:00:00Z' }],
+    ['no lastActivity', { lastActivity: undefined }],
+    ['sleepStartedAt', { state: 'SLEEPING', sleepStartedAt: 'x' }],
+  ])('a date that does not parse (%s) stops no later save', (_name, damage) => {
+    fs.writeFileSync(FILE, pretty([rec(0), rec(1, damage), rec(2)]));
+    const { registry, loaded } = boot();
+    expect(loaded).toBe(3);
+    expect(() => registry.saveSessionsOrThrow()).not.toThrow();
+    expect(onDisk()).toHaveLength(3);
+  });
+
   it('starts no turn on its own from a damaged file: a cut turn waits for a person', () => {
     fs.writeFileSync(FILE, pretty([rec(0, { activityState: 'working' }), rec(1), rec(2)]).slice(0, -20));
     const { registry } = boot({ autoResumeAfterUncleanExit: true });
@@ -117,6 +142,12 @@ describe('a damaged sessions.json', () => {
     ]);
   });
 
+  it('an idle session stamped by that stop is not told it waits for a person', () => {
+    const idle = { shutdownNotificationSent: true, wasWorkingAtShutdown: false, activityState: 'idle' };
+    fs.writeFileSync(FILE, pretty([rec(0, idle), rec(1, idle), rec(2, idle)]).slice(0, -20));
+    expect(boot().registry.getCrashRecoveredSessions()).toEqual([]);
+  });
+
   it('a whole file still resumes its cut turn, and keeps no damaged copy', () => {
     fs.writeFileSync(FILE, pretty([rec(0, { activityState: 'working' })]));
     const { registry } = boot();
@@ -131,14 +162,27 @@ describe('a damaged sessions.json', () => {
     expect(JSON.parse(fs.readFileSync(`${FILE}.bak`, 'utf-8'))).toHaveLength(3);
   });
 
-  it('locking a session renews the backup at once', () => {
-    fs.writeFileSync(FILE, pretty(many(2)));
+  it.each([
+    ['a halt', {}, { safeguardHalt: { atMs: 1 } }],
+    ['a halt on an incident thread', { incidentRequest: { attempt_id: 'A1' } }, { safeguardHalt: { atMs: 1 } }],
+    ['a node placement', {}, { nodePlacement: { nodeId: 'n1' } }],
+    ['a node pin', { nodePlacement: { nodeId: 'n1' } }, { nodePlacement: { nodeId: 'n1', pinnedAt: 1 } }],
+  ])('%s is in the backup at once', (_name, before, after) => {
+    fs.writeFileSync(FILE, pretty([rec(0, before), rec(1)]));
     const { registry } = boot();
-    const session = registry.getSession('C1', '1000.1');
-    if (!session) throw new Error('not loaded');
-    session.safeguardHalt = { atMs: Date.now(), reason: 'flagged', category: 'cyber' } as never;
+    Object.assign(registry.getSession('C1', '1000.1') ?? {}, after);
     registry.saveSessions();
-    const backup = JSON.parse(fs.readFileSync(`${FILE}.bak`, 'utf-8')) as Array<{ safeguardHalt?: unknown }>;
-    expect(backup.filter((r) => r.safeguardHalt)).toHaveLength(1);
+    const backup = JSON.parse(fs.readFileSync(`${FILE}.bak`, 'utf-8')) as unknown[];
+    expect(backup).toContainEqual(expect.objectContaining(after));
+  });
+
+  it('a session a person ended does not come back from the backup', () => {
+    fs.writeFileSync(FILE, pretty(many(3)));
+    const { registry } = boot();
+    registry.terminateSession('C1-1001.1');
+    fs.writeFileSync(FILE, fs.readFileSync(FILE, 'utf-8').slice(0, -20));
+    const { registry: next, loaded } = boot();
+    expect(loaded).toBe(2);
+    expect(next.getSession('C1', '1001.1')).toBeUndefined();
   });
 });

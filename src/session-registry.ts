@@ -772,6 +772,11 @@ function finiteStamp(v: unknown): number | undefined {
   return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
 }
 
+function validDate(v: string | undefined): Date | undefined {
+  const date = new Date(v ?? '');
+  return Number.isNaN(date.getTime()) ? undefined : date;
+}
+
 /** #767 — a saved session approval list: user ids only, deduplicated; anything else reads as none. */
 function sanitizeApprovedInstructors(v: unknown): string[] | undefined {
   if (!Array.isArray(v)) return undefined;
@@ -1311,6 +1316,7 @@ export class SessionRegistry {
       if (session.safeguardHalt.atMs !== 0) this.safeguardLiftedWhileUnreadable.delete(key);
     }
     this.sessions.delete(key);
+    this.endedSessions++;
     if (session) this.unindexTask(session);
     // #846 — the model-command receipt goes with the session (a later session under the key writes its own).
     try {
@@ -4242,11 +4248,32 @@ export class SessionRegistry {
         }
         throw writeError;
       }
-      const locked = sessionsArray.filter((s) => s.safeguardHalt || s.incidentRequest).map((s) => s.key);
-      this.sessionsFileBackup.saved(text, mode, locked.sort().join('\n'));
+      this.sessionsFileBackup.saved(text, mode, this.mustKeepOf(sessionsArray));
       this.logger.info(`Saved ${sessionsArray.length} sessions to file`);
     }
   }
+
+  /**
+   * What the backup is renewed for at once: which sessions are halted, bound to an incident attempt (and how far it
+   * got) or placed on a node, and how many sessions ended — an older backup would bring them back without it.
+   */
+  private mustKeepOf(sessions: readonly SerializedSession[]): string {
+    const held = sessions
+      .filter((s) => s.safeguardHalt || s.incidentRequest || s.nodePlacement)
+      .map((s) => [
+        s.key,
+        s.safeguardHalt?.atMs,
+        s.incidentRequest?.attempt_id,
+        s.incidentAttemptFinishedId,
+        s.incidentAttemptPublishedId,
+        s.incidentResultOwedId,
+        s.nodePlacement,
+      ]);
+    return JSON.stringify([this.endedSessions, held]);
+  }
+
+  /** Sessions removed by this process ({@link mustKeepOf}). */
+  private endedSessions = 0;
 
   /**
    * #855 — dashboard tasks the load could not archive: written back to sessions.json as they were
@@ -4576,7 +4603,8 @@ export class SessionRegistry {
       }
 
       const restoreRecord = (serialized: SerializedSession): void => {
-        const lastActivity = new Date(serialized.lastActivity);
+        // A date that does not parse would load and then make every save throw, for all sessions.
+        const lastActivity = validDate(serialized.lastActivity) ?? new Date(now);
         // #855 — one kind of work session: a dashboard task (a record with no Slack thread) is
         // archived at load — its card stays readable in CLOSED — and never loaded. Its folder is
         // the owner's: nothing on disk is removed.
@@ -4587,7 +4615,9 @@ export class SessionRegistry {
           else this.unarchivedDashboardTasks.push(serialized);
           return;
         }
-        let sleepStartedAt = serialized.sleepStartedAt ? new Date(serialized.sleepStartedAt) : undefined;
+        let sleepStartedAt = serialized.sleepStartedAt
+          ? (validDate(serialized.sleepStartedAt) ?? new Date(now))
+          : undefined;
         // Set when an active session went idle past the policy limit while the
         // process was down: it loads asleep, as the sweep would leave it.
         let sleptOnLoad = false;
@@ -4968,10 +4998,11 @@ export class SessionRegistry {
         //   shutdown could not reach still resumes as before.
         // A session that went to sleep while the process was down is not resumed:
         // it still gets the restart notice it was promised (symmetry), never an auto-resume.
-        if (serialized.shutdownNotificationSent) {
-          const cutTurn = !sleptOnLoad && serialized.wasWorkingAtShutdown === true && !personStopped;
-          // Only a damaged file holds a stamped record: a whole one with a stamp ended gracefully.
-          const held = cutTurn && holdResume;
+        const cutAtShutdown = !sleptOnLoad && serialized.wasWorkingAtShutdown === true && !personStopped;
+        // A stamped record in a held boot comes from a damaged file (a whole one with a stamp ended gracefully). Only
+        // one whose turn was cut is recorded: such a boot posts to every record, and idle sessions are stamped too.
+        if (serialized.shutdownNotificationSent && (cutAtShutdown || !holdResume)) {
+          const held = cutAtShutdown && holdResume;
           if (held) {
             session.resumeHeldAt ??= now;
             heldCutTurns++;
@@ -4985,7 +5016,7 @@ export class SessionRegistry {
             sessionKey: derivedKey,
             title: serialized.title,
             workflow: serialized.workflow,
-            shouldAutoResume: (resumeOnBoot = cutTurn && !held),
+            shouldAutoResume: (resumeOnBoot = cutAtShutdown && !held),
             ...(held ? { resumeHeld: true as const } : {}),
             ...(stoppedAgents.length > 0 ? { stoppedAgents } : {}),
           });
@@ -5101,9 +5132,14 @@ export class SessionRegistry {
     }
   }
 
-  /** A record that cannot be restored leaves its safeguards lock on its thread, as an ended session does. */
+  /**
+   * A record that cannot be restored leaves its safeguards lock on its thread, as an ended session does. An incident
+   * one is locked the same way: the next session on that thread would not have its restrictions.
+   */
   private keepLockOfUnusableRecord(serialized: SerializedSession): void {
-    const halt = restoreSafeguardHalt(serialized.safeguardHalt);
+    const halt =
+      restoreSafeguardHalt(serialized.safeguardHalt) ??
+      (serialized.incidentRequest ? { atMs: Date.now(), detail: 'incident session record unreadable' } : undefined);
     if (!halt) return;
     let key: unknown;
     try {

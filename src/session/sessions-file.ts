@@ -101,7 +101,6 @@ function identitiesOf(record: unknown): string[] {
  * their lines at an indent of two, and a line break inside a string is escaped, so those lines are the records' edges.
  */
 export function salvageRecords(text: string): unknown[] {
-  if (!text.startsWith('[\n')) return [];
   const records: unknown[] = [];
   let start = -1;
   const lines = text.split('\n');
@@ -144,10 +143,10 @@ export function keepDamagedFile(file: string, text: string | undefined, why: unk
   }
 }
 
-/** `<file>.bak`: the saved text, written at most once per interval — at once when the locked sessions changed. */
+/** `<file>.bak`: the saved text, written at most once per interval — at once when what a restore must not lose changed. */
 export class SessionsFileBackup {
   private writtenAt: number | undefined;
-  private locked = '';
+  private mustKeep = '';
 
   constructor(
     private readonly file: string,
@@ -155,15 +154,15 @@ export class SessionsFileBackup {
   ) {}
 
   /**
-   * `text` is now the live file. `locked` names the sessions a restore must not bring back unlocked. True when the
-   * backup was written; a failure is logged only, the save itself has succeeded.
+   * `text` is now the live file. `mustKeep` is what a restore from an older backup would get wrong at a cost: a lock
+   * gone, an ended session alive again. True when the backup was written; a failure is logged only, the save itself has succeeded.
    */
-  saved(text: string, mode: number, locked: string, now: number = Date.now()): boolean {
+  saved(text: string, mode: number, mustKeep: string, now: number = Date.now()): boolean {
     const age = this.writtenAt === undefined ? Number.POSITIVE_INFINITY : now - this.writtenAt;
-    if (age >= 0 && age < this.intervalMs && locked === this.locked) return false;
+    if (age >= 0 && age < this.intervalMs && mustKeep === this.mustKeep) return false;
     if (!writeText(`${this.file}.bak`, text, mode)) return false;
     this.writtenAt = now;
-    this.locked = locked;
+    this.mustKeep = mustKeep;
     return true;
   }
 }
