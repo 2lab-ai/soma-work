@@ -129,10 +129,8 @@ export function keepDamagedFile(file: string, text: string | undefined, why: unk
   const kept = `${file}.damaged-${id}`;
   const reason = why instanceof Error ? why.message : String(why);
   try {
-    if (!fs.existsSync(kept)) {
-      if (text === undefined) fs.renameSync(file, kept);
-      else fs.linkSync(file, kept);
-    }
+    if (text === undefined) fs.renameSync(file, kept);
+    else if (!holds(kept, text)) fs.linkSync(file, kept);
     logger.error(`${file} cannot be used (${reason}) — kept as ${kept}`);
     return true;
   } catch (error) {
@@ -141,6 +139,15 @@ export function keepDamagedFile(file: string, text: string | undefined, why: unk
       return true;
     }
     logger.error(`${file} cannot be used (${reason}) and could not be kept beside itself`, error);
+    return false;
+  }
+}
+
+/** Whether `kept` is that copy already: something else may be under its name. */
+function holds(kept: string, text: string): boolean {
+  try {
+    return fs.readFileSync(kept, 'utf-8') === text;
+  } catch {
     return false;
   }
 }
@@ -171,18 +178,32 @@ export class SessionsFileBackup {
   /**
    * `text` is the live file, or is about to be: the backup goes first, so that a live file torn by a power loss never
    * stands beside an older one. `mustKeep` is what a restore from an older backup would get wrong at a cost: a lock
-   * gone, an ended session alive again. A failure is logged only, and the next call tries again.
+   * gone, an ended session alive again. False when it was due and could not be written: the next call tries again, and
+   * until then the live file is the only copy, so it has to be flushed itself.
    */
-  renew(text: string, mode: number, mustKeep: string, now: number = Date.now()): void {
+  renew(text: string, mode: number, mustKeep: string, now: number = Date.now()): boolean {
     const age = this.writtenAt === undefined ? Number.POSITIVE_INFINITY : now - this.writtenAt;
-    if (age >= 0 && age < this.intervalMs && mustKeep === this.mustKeep) return;
-    if (!writeText(`${this.file}.bak`, text, mode)) return;
+    if (age >= 0 && age < this.intervalMs && mustKeep === this.mustKeep) return true;
+    if (!writeText(`${this.file}.bak`, text, mode)) return false;
     this.writtenAt = now;
     this.mustKeep = mustKeep;
+    return true;
   }
 }
 
-/** Temp file, flushed, then renamed over `target`, and the rename flushed too. The `.tmp` name is one the registry's orphan sweep removes. */
+/** Rename `temp` over `target`, the text flushed before it and the rename after it: no power loss tears `target`. */
+export function replaceFlushed(temp: string, target: string): void {
+  const fd = fs.openSync(temp, 'r'); // the file's mode may be read-only
+  try {
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
+  fs.renameSync(temp, target);
+  fsyncDir(path.dirname(target));
+}
+
+/** Temp file, then {@link replaceFlushed}. The `.tmp` name is one the registry's orphan sweep removes. */
 function writeText(target: string, text: string, mode: number): boolean {
   const temp = path.join(path.dirname(target), `${path.basename(target)}.${process.pid}.${randomUUID()}.tmp`);
   try {
@@ -190,12 +211,10 @@ function writeText(target: string, text: string, mode: number): boolean {
     try {
       fs.writeFileSync(fd, text);
       fs.fchmodSync(fd, mode);
-      fs.fsyncSync(fd);
     } finally {
       fs.closeSync(fd);
     }
-    fs.renameSync(temp, target);
-    fsyncDir(path.dirname(target));
+    replaceFlushed(temp, target);
     return true;
   } catch (error) {
     fs.rmSync(temp, { force: true });

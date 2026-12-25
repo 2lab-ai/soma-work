@@ -172,6 +172,10 @@ describe('DashboardHandler (#704)', () => {
       expect(await linkFor('U_ADMIN', undefined)).toContain('/auth/sso?token=');
     });
 
+    it('so does one whose record still waits for approval', async () => {
+      expect(await linkFor('U_ADMIN', { accepted: false })).toContain('/auth/sso?token=');
+    });
+
     it('a user the admin has not approved does not', async () => {
       expect(await linkFor('U_NEW', undefined)).toBe(NOT_APPROVED_TEXT);
       expect(await linkFor('U_NEW', { accepted: false })).toBe(USER_STILL_PENDING_TEXT);

@@ -78,18 +78,53 @@ describe('generatedSessionSecret', () => {
     let looked = 0;
     vi.doMock('node:fs', async (original) => {
       const real = await original<typeof import('node:fs')>();
-      const thenSaved = <T>(target: unknown, answer: T): T => {
-        if (target === FILE && ++looked === looks) real.writeFileSync(FILE, `${other}\n`);
-        return answer;
+      const watched = {
+        readFileSync: (file: string, options: 'utf-8') => {
+          try {
+            return real.readFileSync(file, options);
+          } finally {
+            if (file === FILE && ++looked === looks) real.writeFileSync(FILE, `${other}\n`);
+          }
+        },
       };
-      const watched = before
-        ? { readFileSync: (file: string, options: 'utf-8') => thenSaved(file, real.readFileSync(file, options)) }
-        : { existsSync: (file: string) => thenSaved(file, real.existsSync(file)) };
       return { ...real, ...watched, default: { ...real, ...watched } };
     });
     try {
       expect((await fresh())()).toBe(other);
       expect(fs.readFileSync(FILE, 'utf-8').trim()).toBe(other);
+      expect(fs.readdirSync(SECRETS_DIR)).toEqual(['.dashboard-session-key']);
+    } finally {
+      vi.doUnmock('node:fs');
+    }
+  });
+
+  it.each([
+    ['has not saved its own yet', undefined],
+    ['has just saved its own', 'ab'.repeat(32)],
+  ])('the other process moves the damaged file away first, and %s: both use the key that is kept', async (_, other) => {
+    fs.mkdirSync(SECRETS_DIR, { recursive: true });
+    fs.writeFileSync(FILE, 'abc');
+    vi.doMock('node:fs', async (original) => {
+      const real = await original<typeof import('node:fs')>();
+      let moved = false;
+      const watched = {
+        renameSync: (from: string, to: string) => {
+          if (from !== FILE || moved) return real.renameSync(from, to);
+          moved = true;
+          real.rmSync(FILE);
+          try {
+            real.renameSync(from, to);
+          } finally {
+            if (other) real.writeFileSync(FILE, `${other}\n`);
+          }
+        },
+      };
+      return { ...real, ...watched, default: { ...real, ...watched } };
+    });
+    try {
+      const secret = (await fresh())();
+      expect(fs.readFileSync(FILE, 'utf-8').trim()).toBe(secret);
+      if (other) expect(secret).toBe(other);
       expect(fs.readdirSync(SECRETS_DIR)).toEqual(['.dashboard-session-key']);
     } finally {
       vi.doUnmock('node:fs');

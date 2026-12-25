@@ -129,6 +129,21 @@ describe('readSessionsFile', () => {
     expect(kept()).toHaveLength(1);
   });
 
+  it('something else under the name of the kept copy is not taken for it', () => {
+    fs.writeFileSync(file, 'broken');
+    readSessionsFile(file);
+    const copy = path.join(dir, kept()[0]);
+    fs.rmSync(copy);
+
+    fs.writeFileSync(copy, 'other');
+    expect(readSessionsFile(file).unkept).toEqual([]);
+    expect(fs.readFileSync(copy, 'utf-8')).toBe('broken');
+
+    fs.rmSync(copy);
+    fs.mkdirSync(copy);
+    expect(readSessionsFile(file).unkept).toEqual([file]);
+  });
+
   it('a damaged backup is kept too, and its whole records are used', () => {
     fs.writeFileSync(file, 'broken');
     fs.writeFileSync(`${file}.bak`, pretty(many(3)).slice(0, -20));
@@ -168,6 +183,11 @@ describe('SessionsFileBackup', () => {
     expect(fsyncDir).toHaveBeenLastCalledWith(dir);
   });
 
+  it('is written for a file that is read-only too', () => {
+    expect(new SessionsFileBackup(file, 1000).renew('[1]', 0o400, '', 10_000)).toBe(true);
+    expect(fs.statSync(`${file}.bak`).mode & 0o777).toBe(0o400);
+  });
+
   it('does not wait when what must be kept changed', () => {
     const backup = new SessionsFileBackup(file, 1000);
     backup.renew('[1]', 0o600, '', 10_000);
@@ -186,11 +206,11 @@ describe('SessionsFileBackup', () => {
     fs.mkdirSync(`${file}.bak`);
     fs.writeFileSync(path.join(`${file}.bak`, 'x'), '');
     const backup = new SessionsFileBackup(file, 1000);
-    backup.renew('[1]', 0o600, '', 10_000);
+    expect(backup.renew('[1]', 0o600, '', 10_000)).toBe(false);
     expect(fs.readdirSync(dir)).toEqual(['sessions.json.bak']);
     // The next save writes it, however soon.
     fs.rmSync(`${file}.bak`, { recursive: true });
-    backup.renew('[2]', 0o600, '', 10_001);
+    expect(backup.renew('[2]', 0o600, '', 10_001)).toBe(true);
     expect(fs.readFileSync(`${file}.bak`, 'utf-8')).toBe('[2]');
   });
 });

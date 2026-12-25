@@ -14,6 +14,12 @@ vi.mock('../env-paths', () => ({ DATA_DIR: TEST_DATA_DIR }));
 
 /** While on, no copy of a damaged file can be made; everything else still writes. */
 const noCopies = vi.hoisted(() => ({ on: false }));
+/** Which files were flushed to disk before each save took the live name. */
+const disk = vi.hoisted(() => ({
+  opened: new Map<number, string>(),
+  flushed: new Set<string>(),
+  saves: [] as boolean[],
+}));
 vi.mock('node:fs', async (original) => {
   const real = await original<typeof import('node:fs')>();
   const refuse = (target: unknown) => {
@@ -27,6 +33,16 @@ vi.mock('node:fs', async (original) => {
     renameSync: (from: fs.PathLike, to: fs.PathLike) => {
       refuse(to);
       real.renameSync(from, to);
+      if (path.basename(String(to)) === 'sessions.json') disk.saves.push(disk.flushed.has(String(from)));
+    },
+    openSync: (file: fs.PathLike, ...rest: [fs.OpenMode, fs.Mode?]) => {
+      const fd = real.openSync(file, ...rest);
+      disk.opened.set(fd, String(file));
+      return fd;
+    },
+    fsyncSync: (fd: number) => {
+      real.fsyncSync(fd);
+      disk.flushed.add(disk.opened.get(fd) ?? '');
     },
   };
   return { ...real, ...guarded, default: { ...real, ...guarded } };
@@ -144,15 +160,18 @@ describe('a damaged sessions.json', () => {
     const halt = { atMs: Date.now(), reason: 'flagged', category: 'cyber' };
     fs.writeFileSync(FILE, pretty([rec(0), rec(1, { safeguardHalt: halt, sourceWorkingDirs: { not: 'a list' } })]));
     const { registry } = boot();
+    const { registry: afterRestart } = boot();
     expect(registry.createSession('U1', 'User', 'C1', '1001.1').safeguardHalt).toBeTruthy();
+    expect(afterRestart.createSession('U1', 'User', 'C1', '1001.1').safeguardHalt).toBeTruthy();
   });
 
   it('so does one whose halt cannot be read either', () => {
     for (const safeguardHalt of [{}, { atMs: 'x' }, 'flagged', []]) {
       fs.writeFileSync(FILE, pretty([rec(0), rec(1, { safeguardHalt, sourceWorkingDirs: { not: 'a list' } })]));
-      const { registry } = boot();
-      const halt = registry.createSession('U1', 'User', 'C1', '1001.1').safeguardHalt;
-      expect(halt, JSON.stringify(safeguardHalt)).toMatchObject({ detail: expect.stringContaining('unreadable') });
+      for (const { registry } of [boot(), boot()]) {
+        const halt = registry.createSession('U1', 'User', 'C1', '1001.1').safeguardHalt;
+        expect(halt, JSON.stringify(safeguardHalt)).toMatchObject({ detail: expect.stringContaining('unreadable') });
+      }
       fs.rmSync(TEST_DATA_DIR, { recursive: true, force: true });
       fs.mkdirSync(TEST_DATA_DIR);
     }
@@ -162,8 +181,10 @@ describe('a damaged sessions.json', () => {
     const incident = { incidentRequest: { attempt_id: 'A1' }, sourceWorkingDirs: { not: 'a list' } };
     fs.writeFileSync(FILE, pretty([rec(0), rec(1, incident)]));
     const { registry, loaded } = boot();
+    const { registry: afterRestart } = boot();
     expect(loaded).toBe(1);
     expect(registry.createSession('U1', 'User', 'C1', '1001.1').safeguardHalt).toBeTruthy();
+    expect(afterRestart.createSession('U1', 'User', 'C1', '1001.1').safeguardHalt).toBeTruthy();
   });
 
   it.each([
@@ -308,6 +329,18 @@ describe('a damaged sessions.json', () => {
     expect(next.getSession('C1', '1001.1')).toBeUndefined();
   });
 
+  it('nor one that expired while the bot was down, though the backup still has it', () => {
+    const expired = rec(1, { state: 'SLEEPING', sleepStartedAt: '2020-01-01T00:00:00Z' });
+    fs.writeFileSync(FILE, pretty([rec(0), expired, rec(2)]));
+    boot();
+    expect(onDisk()).toHaveLength(2);
+    fs.writeFileSync(`${FILE}.bak`, pretty([rec(0), expired, rec(2)]));
+    fs.writeFileSync(FILE, '');
+    const { registry, loaded } = boot();
+    expect(loaded).toBe(2);
+    expect(registry.getSession('C1', '1001.1')).toBeUndefined();
+  });
+
   it('nor when the machine went down before the save that ended it was on disk', () => {
     fs.writeFileSync(FILE, pretty(many(3)));
     const { registry } = boot();
@@ -319,5 +352,21 @@ describe('a damaged sessions.json', () => {
     const { registry: next, loaded } = boot();
     expect(loaded).toBe(2);
     expect(next.getSession('C1', '1001.1')).toBeUndefined();
+  });
+
+  // A power loss can tear only a file that was not flushed: with no backup to fall back on, this one is.
+  it('is flushed itself before it is saved while its backup cannot be written', () => {
+    fs.mkdirSync(path.join(`${FILE}.bak`, 'in the way'), { recursive: true });
+    fs.writeFileSync(FILE, pretty(many(2)));
+    const { registry } = boot();
+    disk.saves = [];
+    registry.terminateSession('C1-1001.1');
+    expect(onDisk()).toHaveLength(1);
+    expect(disk.saves).toEqual([true]);
+
+    fs.rmSync(`${FILE}.bak`, { recursive: true });
+    registry.saveSessions();
+    registry.saveSessions();
+    expect(disk.saves).toEqual([true, false, false]);
   });
 });

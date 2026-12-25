@@ -36,8 +36,13 @@ function loadOrCreate(): string {
 }
 
 function readKey(file: string): string | undefined {
-  const kept = fs.existsSync(file) ? fs.readFileSync(file, 'utf-8').trim() : '';
-  return KEY_RE.test(kept) ? kept : undefined;
+  try {
+    const kept = fs.readFileSync(file, 'utf-8').trim();
+    return KEY_RE.test(kept) ? kept : undefined;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw error;
+  }
 }
 
 /**
@@ -49,18 +54,29 @@ function save(file: string, created: string): string {
   const aside = `${own}.aside`;
   try {
     atomicWriteFile(own, `${created}\n`);
-    if (link(own, file)) return created;
-    const first = readKey(file);
-    if (first) return first;
-    // Not a key when it was read. By now it may be one: look at what was moved, and put a key back.
-    fs.renameSync(file, aside);
-    link(readKey(aside) ? aside : own, file);
-    const saved = readKey(file);
-    if (!saved) throw new Error('the key file is damaged and could not be replaced');
-    return saved;
+    // Again after a damaged file was moved away, by this process or by the other one.
+    for (let look = 0; look < 5; look++) {
+      if (link(own, file)) return created;
+      const first = readKey(file);
+      if (first) return first;
+      // Not a key when it was read. By now it may be one: look at what was moved, and put a key back.
+      if (move(file, aside) && readKey(aside)) link(aside, file);
+    }
+    throw new Error('the key file is damaged and could not be replaced');
   } finally {
     fs.rmSync(own, { force: true });
     fs.rmSync(aside, { force: true });
+  }
+}
+
+/** False when there is nothing at `from`: the other process moved it first. */
+function move(from: string, to: string): boolean {
+  try {
+    fs.renameSync(from, to);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
   }
 }
 

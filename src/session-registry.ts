@@ -69,7 +69,13 @@ import {
 } from './session/agent-registry';
 import { resolveEffectiveAutoCompact } from './session/autocompact-policy';
 import { sanitizeCronJob } from './session/cron-job';
-import { keepDamagedFile, readSessionsFile, SessionsFileBackup, stillUnkept } from './session/sessions-file';
+import {
+  keepDamagedFile,
+  readSessionsFile,
+  replaceFlushed,
+  SessionsFileBackup,
+  stillUnkept,
+} from './session/sessions-file';
 import { closeTaskList, sanitizeTaskLedger } from './session/task-ledger';
 import { type ArchivedSession, getArchiveStore, type SessionLifecycleOutcome } from './session-archive';
 import { buildLegacySessionKey, buildWorkSessionKey, normalizeSessionKey } from './session-identity';
@@ -779,11 +785,6 @@ function sessionsFileMode(): number {
   } catch {
     return 0o600;
   }
-}
-
-function validDate(v: string | undefined): Date | undefined {
-  const date = new Date(v ?? '');
-  return Number.isNaN(date.getTime()) ? undefined : date;
 }
 
 /** #767 — a saved session approval list: user ids only, deduplicated; anything else reads as none. */
@@ -4232,7 +4233,8 @@ export class SessionRegistry {
       // Write a temp file beside it, then rename over it: a write that fails
       // halfway (a full disk) leaves the saved sessions exactly as they were
       // (#612 R4). A power loss may still tear this file: what survives it is
-      // the flushed backup (session/sessions-file.ts). Not the shared helpers: atomic-json's
+      // the flushed backup (session/sessions-file.ts), or this file flushed
+      // when that backup could not be written. Not the shared helpers: atomic-json's
       // atomicWriteJson reads, validates and backs up the previous file on every
       // call, and atomic-write's atomicWriteFile always fsyncs the file and the
       // directory and key-sorts the whole value — per save, on the event loop,
@@ -4249,8 +4251,9 @@ export class SessionRegistry {
         // Tombstones first: a crash between the two writes must never leave
         // the lock of a just-removed halted session in neither file.
         this.writeSafeguardTombstones();
-        this.sessionsFileBackup.renew(text, mode, this.mustKeepOf(sessionsArray));
-        fs.renameSync(tempFile, SESSIONS_FILE);
+        const backedUp = this.sessionsFileBackup.renew(text, mode, this.mustKeepOf(sessionsArray));
+        if (backedUp) fs.renameSync(tempFile, SESSIONS_FILE);
+        else replaceFlushed(tempFile, SESSIONS_FILE);
       } catch (writeError) {
         try {
           fs.rmSync(tempFile, { force: true });
@@ -4601,9 +4604,10 @@ export class SessionRegistry {
 
       /** A saved date. One that does not parse is read as now: kept as it is, it would make every later save throw. */
       const dateOf = (saved: string | undefined): Date => {
-        const date = validDate(saved);
-        if (!date) damaged = true;
-        return date ?? new Date(now);
+        const date = new Date(saved ?? '');
+        if (!Number.isNaN(date.getTime())) return date;
+        damaged = true;
+        return new Date(now);
       };
 
       const restoreRecord = (serialized: SerializedSession): void => {
