@@ -1,9 +1,10 @@
 /**
- * Every SDK query soma-work builds hands its MCP servers and inline settings to the CLI on argv (Agent SDK 0.3.354).
+ * The SDK queries that are no main turn hand their MCP servers and inline settings to the CLI on argv (Agent SDK
+ * 0.3.354); a main turn sends its servers over stdin.
  *
  * SDK 0.3.333 made `mcpServersDelivery: 'initialize'` the default (the configs go over stdin, not `--mcp-config`), and
  * 0.3.345 deprecated an unset `settingsDelivery` ahead of the same move for `--settings`. The remote-node wire guard
- * (#1532) only reads a spawn frame's args, env and cwd, so every builder pins both to `'argv'` explicitly
+ * (#1532) only reads a spawn frame's args, env and cwd, so they pin both to `'argv'` explicitly
  * (`CLI_ARGV_DELIVERY`). This file covers the builders outside `buildStreamOptions` (one-shots, the voice dialog, an
  * incident attempt); `build-stream-options.argv-delivery.test.ts` covers main and node turns, and
  * `remote-node/__tests__/node-turns.argv-delivery.test.ts` the node turn's spawn frame.

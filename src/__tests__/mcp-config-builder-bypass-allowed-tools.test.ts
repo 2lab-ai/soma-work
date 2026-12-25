@@ -86,6 +86,23 @@ describe('McpConfigBuilder — bypass allowedTools coverage', () => {
     }
   });
 
+  it('names a configured server only where the name approves its tools: a named server holds the first turn', async () => {
+    const namesOf = async (mode: string) => {
+      bypassMock.mockReturnValue(mode);
+      const manager = createMockMcpManager();
+      manager.getServerConfiguration.mockResolvedValue({
+        jira: { type: 'http', url: 'https://jira.example.test/mcp' },
+      });
+      manager.getDefaultAllowedTools.mockReturnValue(['mcp__jira', 'mcp__jira__search', 'mcp__jirabot']);
+      const config = await new McpConfigBuilder(manager).buildConfig({ channel: 'C001', user: 'U_SELF' });
+      expect(config.mcpServers).toHaveProperty('jira');
+      return config.allowedTools?.filter((tool) => /^mcp__(jira|cron)/.test(tool));
+    };
+    expect(await namesOf('bypass')).toEqual(['mcp__jirabot', 'mcp__cron']);
+    expect(await namesOf('auto')).toEqual(['mcp__jirabot', 'mcp__cron']);
+    expect(await namesOf('legacy')).toEqual(['mcp__jira', 'mcp__jira__search', 'mcp__jirabot', 'mcp__cron']);
+  });
+
   it('keeps EnterPlanMode/ExitPlanMode/Skill listed alongside the bypass native set', async () => {
     bypassMock.mockReturnValue('bypass');
     const builder = new McpConfigBuilder(createMockMcpManager());

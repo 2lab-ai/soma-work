@@ -530,6 +530,14 @@ export class McpConfigBuilder {
     if (internalServers[PLAN_SERVER]) config.allowedTools.push(`mcp__${PLAN_SERVER}`);
     if (internalServers['dev-tools']) config.allowedTools.push('mcp__dev-tools');
     if (internalServers.phone) config.allowedTools.push('mcp__phone');
+    // A configured server that is named here holds the first turn for up to two seconds while it connects. Under
+    // `bypassPermissions` the name buys nothing: the policy hook, not this list, checks the grants.
+    if (userBypass) {
+      const configured = Object.keys(mcpServers ?? {}).map((name) => `mcp__${name}`);
+      config.allowedTools = config.allowedTools.filter(
+        (tool) => !configured.some((name) => tool === name || tool.startsWith(`${name}__`)),
+      );
+    }
 
     this.logger.debug('Added MCP configuration', {
       serverCount: Object.keys(config.mcpServers ?? {}).length,
