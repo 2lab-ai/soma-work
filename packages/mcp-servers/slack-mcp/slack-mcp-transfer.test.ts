@@ -145,6 +145,19 @@ describe('slack-mcp files', () => {
     expect(completed).not.toHaveBeenCalled();
   }, 20_000);
 
+  it('a file that becomes shorter on the way does not arrive as a part of itself', async () => {
+    const completed = vi.fn();
+    const file = zeros('shrinks.bin', 1024);
+    const slack = to('/count', completed);
+    const address = slack.files.getUploadURLExternal;
+    slack.files.getUploadURLExternal = () => {
+      fs.truncateSync(file, 100);
+      return address();
+    };
+    await expect(uploadFile(slack, file, where)).rejects.toThrow('the file became shorter');
+    expect(completed).not.toHaveBeenCalled();
+  });
+
   it('an empty file arrives too', async () => {
     counted = -1;
     await expect(uploadFile(to('/count'), zeros('empty.bin', 0), where)).resolves.toEqual({ id: 'F1' });

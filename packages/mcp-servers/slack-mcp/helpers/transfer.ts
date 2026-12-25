@@ -38,7 +38,16 @@ async function sendBytes(url: string, source: FileHandle, size: number, signal?:
   });
   request.setTimeout(STILL_MS, () => request.destroy(new Error('File upload failed: Slack stopped taking the file')));
   const answered = once(request, 'response') as Promise<[http.IncomingMessage]>;
-  const sent = pipeline(size > 0 ? source.createReadStream({ end: size - 1, autoClose: false }) : [], request);
+  const bytes = size > 0 ? source.createReadStream({ end: size - 1, autoClose: false }) : Readable.from([]);
+  const allOf = async function* (parts: AsyncIterable<Buffer>) {
+    let left = size;
+    for await (const part of parts) {
+      left -= part.length;
+      yield part;
+    }
+    if (left > 0) request.destroy(new Error('File upload failed: the file became shorter while it was read'));
+  };
+  const sent = pipeline(bytes, allOf, request);
   sent.catch(() => {}); // Awaited below; a refusal comes first.
   try {
     const [{ statusCode = 0, statusMessage }] = await answered;
