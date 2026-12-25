@@ -118,7 +118,7 @@ describe('a damaged sessions.json', () => {
     fs.writeFileSync(FILE, '');
     const { loaded } = boot();
     expect(loaded).toBe(50);
-    expect(onDisk()).toHaveLength(50);
+    expect(onDisk().map((s) => s.key)).toEqual(many(50).map((s) => s.key));
   });
 
   it('one null record costs nothing else, and the original is kept', () => {
