@@ -1,8 +1,8 @@
 /**
  * macOS checks a whole executable the first time it runs from a new file. The Claude Code CLI is about 340 MB and every
- * install writes a new one, so its first run takes 2–5 s and the next ones about 0.02 s. The bot takes that first run
- * itself, at boot and in the background, so the first person to write after a deploy does not wait for it. A remote
- * node needs none of this: `soma-agent` runs `--version` when it installs its CLI.
+ * install writes a new one: measured on one Mac, the first run of a new file took 2.4–4.4 s and the next ones 0.02 s.
+ * The bot takes that first run itself, at boot and in the background, so the first person to write after a deploy does
+ * not wait for it. A remote node needs none of this: `soma-agent` runs `--version` when it installs its CLI.
  */
 import { execFile } from 'node:child_process';
 import { Logger } from '../logger';
