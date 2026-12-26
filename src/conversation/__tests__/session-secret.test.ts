@@ -8,6 +8,8 @@ import { SECRETS_DIR } from '../../env-paths';
 import { listSecrets } from '../../secrets/secret-admin-store';
 
 const FILE = path.join(SECRETS_DIR, '.dashboard-session-key');
+/** By its name: the code uses the real path, and a macOS temp folder is behind a link. */
+const isKeyFile = (file: string) => path.basename(file) === path.basename(FILE);
 
 async function fresh() {
   vi.resetModules();
@@ -83,7 +85,7 @@ describe('generatedSessionSecret', () => {
           try {
             return real.readFileSync(file, options);
           } finally {
-            if (file === FILE && ++looked === looks) real.writeFileSync(FILE, `${other}\n`);
+            if (isKeyFile(file) && ++looked === looks) real.writeFileSync(FILE, `${other}\n`);
           }
         },
       };
@@ -110,7 +112,7 @@ describe('generatedSessionSecret', () => {
       let moved = false;
       const watched = {
         renameSync: (from: string, to: string) => {
-          if (from !== FILE || moved) return real.renameSync(from, to);
+          if (!isKeyFile(from) || moved) return real.renameSync(from, to);
           moved = true;
           if (mover === 'other') real.rmSync(FILE);
           try {
@@ -140,7 +142,7 @@ describe('generatedSessionSecret', () => {
       const real = await original<typeof import('node:fs')>();
       const failing = {
         renameSync: (from: string, to: string) => {
-          if (from === FILE) real.writeFileSync(FILE, `${other}\n`); // saved right before the move
+          if (isKeyFile(from)) real.writeFileSync(FILE, `${other}\n`); // saved right before the move
           real.renameSync(from, to);
         },
         linkSync: (from: string, to: string) => {
