@@ -4556,7 +4556,7 @@ export class SessionRegistry {
     this.loadSafeguardTombstones();
     this._resumeHeldAfterUncleanExit = false;
     try {
-      const file = readSessionsFile(SESSIONS_FILE);
+      const file = readSessionsFile(SESSIONS_FILE, (record) => this.isArchivedSince(record as SerializedSession));
       if (file.text === undefined && !file.damaged) {
         this.logger.debug('No sessions file found');
         return 0;
@@ -5141,6 +5141,16 @@ export class SessionRegistry {
     } catch (error) {
       this.logger.error('Failed to load sessions', error);
       return this.sessions.size;
+    }
+  }
+
+  /** Whether the session ended after this record of it was saved: each one that ends is archived, a revive is activity. */
+  private isArchivedSince(saved: SerializedSession): boolean {
+    try {
+      const last = getArchiveStore().latest(this.getSessionKey(saved.channelId, saved.threadTs));
+      return last !== null && last.archivedAt >= Date.parse(saved.lastActivity);
+    } catch {
+      return false; // no thread to look up: the load decides
     }
   }
 

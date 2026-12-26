@@ -92,7 +92,7 @@ function boot(opts = {}) {
 describe('a damaged sessions.json', () => {
   beforeEach(() => {
     fs.rmSync(TEST_DATA_DIR, { recursive: true, force: true });
-    fs.mkdirSync(TEST_DATA_DIR, { recursive: true });
+    fs.mkdirSync(path.join(TEST_DATA_DIR, 'archives'), { recursive: true }); // the archive store makes it once per process
   });
   afterEach(() => {
     noCopies.on = false;
@@ -364,6 +364,23 @@ describe('a damaged sessions.json', () => {
     const { registry, loaded } = boot();
     expect(loaded).toBe(2);
     expect(registry.getSession('C1', '1001.1')).toBeUndefined();
+  });
+
+  it('nor from one that could not be renewed when it ended, unless it was revived since', () => {
+    fs.writeFileSync(FILE, pretty(many(3)));
+    const { registry } = boot();
+    const stale = fs.readFileSync(`${FILE}.bak`, 'utf-8');
+    registry.terminateSession('C1-1001.1');
+    fs.writeFileSync(`${FILE}.bak`, stale);
+    fs.writeFileSync(FILE, '');
+    const { registry: next, loaded } = boot();
+    expect(loaded).toBe(2);
+    expect(next.getSession('C1', '1001.1')).toBeUndefined();
+
+    const revived = rec(1, { lastActivity: new Date(Date.now() + 1000).toISOString() });
+    fs.writeFileSync(`${FILE}.bak`, pretty([rec(0), revived]));
+    fs.writeFileSync(FILE, '');
+    expect(boot().loaded).toBe(2);
   });
 
   // A power loss can tear only a file that was not flushed: with no backup to fall back on, this one is.

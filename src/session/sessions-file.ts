@@ -36,7 +36,8 @@ type Copy =
   | { state: 'whole'; records: object[]; text: string }
   | { state: 'damaged'; records: object[]; kept: boolean };
 
-export function readSessionsFile(file: string): SessionsFileRead {
+/** `ended`: whether a session in the backup has ended since that was written, which the backup cannot tell. */
+export function readSessionsFile(file: string, ended: (record: object) => boolean = () => false): SessionsFileRead {
   const live = readCopy(file);
   if (live.state === 'whole') return { records: live.records, text: live.text, damaged: false, unkept: [] };
   const backupFile = `${file}.bak`;
@@ -48,7 +49,7 @@ export function readSessionsFile(file: string): SessionsFileRead {
   const salvaged = live.state === 'missing' ? [] : live.records;
   const known = new Set(salvaged.flatMap(identitiesOf));
   const older = backup.state === 'missing' ? [] : backup.records;
-  const missing = older.filter((record) => !identitiesOf(record).some((id) => known.has(id)));
+  const missing = older.filter((record) => !identitiesOf(record).some((id) => known.has(id)) && !ended(record));
   logger.error(
     `${file} is ${live.state === 'missing' ? 'missing' : 'damaged'} — ${salvaged.length} session(s) read from it, ` +
       `${missing.length} more from its backup`,
@@ -79,8 +80,9 @@ function readCopy(file: string): Copy {
     return { state: 'damaged', records: [], kept: keepDamagedFile(file, text, 'not a list of sessions') };
   }
   const records = parsed.filter(isRecord);
-  if (records.length === parsed.length) return { state: 'whole', records, text };
-  const why = `${parsed.length - records.length} of its records are not sessions`;
+  const strays = parsed.length - records.filter((record) => identitiesOf(record).length > 0).length;
+  if (strays === 0) return { state: 'whole', records, text };
+  const why = `${strays} of its records are not sessions`;
   return { state: 'damaged', records, kept: keepDamagedFile(file, text, why) };
 }
 

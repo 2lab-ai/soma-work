@@ -184,6 +184,7 @@ describe('DashboardHandler (#704)', () => {
 
     it('anyone does while the install names no admin: nobody could approve them', async () => {
       expect(await linkFor('U_NEW', undefined, '')).toContain('/auth/sso?token=');
+      expect(await linkFor('U_NEW', { accepted: false }, '')).toContain('/auth/sso?token=');
     });
   });
 });

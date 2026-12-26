@@ -165,6 +165,15 @@ describe('readSessionsFile', () => {
     expect(kept()).toHaveLength(1);
   });
 
+  it('so is one whose record names no session', () => {
+    fs.writeFileSync(`${file}.bak`, pretty(many(2)));
+    fs.writeFileSync(file, pretty([{}]));
+    const read = readSessionsFile(file);
+    expect(read.damaged).toBe(true);
+    expect(read.records).toEqual([{}, ...many(2)]);
+    expect(kept()).toHaveLength(1);
+  });
+
   it('a missing file with a backup is read from the backup', () => {
     fs.writeFileSync(`${file}.bak`, pretty(many(2)));
     const read = readSessionsFile(file);
