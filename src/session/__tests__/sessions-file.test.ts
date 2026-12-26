@@ -144,6 +144,16 @@ describe('readSessionsFile', () => {
     expect(readSessionsFile(file).unkept).toEqual([file]);
   });
 
+  it('a file that is a link: the text is kept, not another link to it', () => {
+    const target = path.join(dir, 'elsewhere.json');
+    fs.writeFileSync(target, 'damaged');
+    fs.symlinkSync(target, file);
+    expect(readSessionsFile(file).unkept).toEqual([]);
+    fs.rmSync(target);
+    expect(kept()).toHaveLength(1);
+    expect(fs.readFileSync(path.join(dir, kept()[0]), 'utf-8')).toBe('damaged');
+  });
+
   it('a damaged backup is kept too, and its whole records are used', () => {
     fs.writeFileSync(file, 'broken');
     fs.writeFileSync(`${file}.bak`, pretty(many(3)).slice(0, -20));

@@ -130,7 +130,7 @@ export function keepDamagedFile(file: string, text: string | undefined, why: unk
   const reason = why instanceof Error ? why.message : String(why);
   try {
     if (text === undefined) fs.renameSync(file, kept);
-    else if (!holds(kept, text)) fs.linkSync(file, kept);
+    else if (!holds(kept, text)) fs.linkSync(fs.realpathSync(file), kept);
     logger.error(`${file} cannot be used (${reason}) — kept as ${kept}`);
     return true;
   } catch (error) {

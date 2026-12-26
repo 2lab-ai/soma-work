@@ -146,11 +146,15 @@ describe('generatedSessionSecret', () => {
     }
   });
 
-  it('a store that cannot be written still gives one key for this run', async () => {
+  it('a store that cannot be written still gives one key for this run, and another for the next', async () => {
     fs.writeFileSync(SECRETS_DIR, 'not a folder');
     const secret = await fresh();
     expect(secret()).toMatch(/^[0-9a-f]{64}$/);
     expect(secret()).toBe(secret());
+
+    const next = (await fresh())();
+    expect(next).toMatch(/^[0-9a-f]{64}$/);
+    expect(next).not.toBe(secret());
   });
 
   it('is not one of the secrets an admin manages', async () => {
