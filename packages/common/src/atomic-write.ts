@@ -233,7 +233,7 @@ export function ensureDirectory(dir: string, mode: number = DEFAULT_DIR_MODE): v
 }
 
 /** Best-effort durability for the rename itself. Failures are non-fatal. */
-function fsyncDir(dir: string): void {
+export function fsyncDir(dir: string): void {
   let fd: number | undefined;
   try {
     fd = fs.openSync(dir, fs.constants.O_RDONLY);

@@ -1,4 +1,6 @@
-import { getJwtSecret, issueSlackToken } from '../../conversation/oauth';
+import { USER_STILL_PENDING_TEXT } from '@soma/slack/pipeline/session-initializer';
+import { getAdminUsers, isAdminUser } from '../../admin-utils';
+import { issueSlackToken } from '../../conversation/oauth';
 import { getViewerBaseUrl } from '../../conversation/web-server';
 import { Logger } from '../../logger';
 import { userSettingsStore } from '../../user-settings-store';
@@ -7,25 +9,25 @@ import type { CommandContext, CommandHandler, CommandResult } from './types';
 
 const logger = new Logger('DashboardHandler');
 
+export const NOT_APPROVED_TEXT =
+  '⛔ 아직 승인되지 않은 계정이라 대시보드에 로그인할 수 없습니다. 채널에서 봇을 멘션해 말을 걸면 관리자에게 승인 요청이 전달됩니다.';
+
 /**
  * Handles the `dashboard` Slack command (issue #704).
  *
  * Flow:
  *   1. User types `dashboard` in any thread where the bot is present.
- *   2. We verify that dashboard auth is actually configured (signing key
- *      available). If not, we refuse with an admin-facing message instead
- *      of emitting an unsigned/degenerate URL.
- *   3. We look up the requesting Slack user's display name and email from
+ *   2. We look up the requesting Slack user's display name and email from
  *      `UserSettingsStore` (auto-populated from `users.info`). The Slack
  *      event pipeline has already verified the user id upstream.
- *   4. We mint a JWT via `issueSlackToken` and reply with
+ *   3. We mint a JWT via `issueSlackToken` and reply with
  *      `${viewerBaseUrl}/auth/sso?token=<jwt>`.
  *
- * Why no admin gating:
- *   every Slack user who is accepted and reaches this handler is already
- *   allowed to see *their own* dashboard (the OAuth callback does the same).
- *   The URL is one-click, not a credential handout — it only logs in as the
- *   sender, never as someone else, because `sub` is bound to `ctx.user`.
+ * Who gets a link: an admin or an accepted user — or anyone while the install
+ * names no admin, because then nobody can approve and nobody could ever sign in.
+ * A command runs before the new-user gate, so the check is here. The URL is
+ * one-click, not a credential handout — it only logs in as the sender, never as
+ * someone else, because `sub` is bound to `ctx.user`.
  */
 export class DashboardHandler implements CommandHandler {
   canHandle(text: string): boolean {
@@ -48,31 +50,19 @@ export class DashboardHandler implements CommandHandler {
       }
     };
 
-    // Refuse to mint a token when no signing key is configured. Without a
-    // secret `issueSlackToken` would either sign with an ephemeral key that
-    // dies on restart, or with an empty key that `verifyDashboardToken` can
-    // never accept — both of which would silently break auth. Failing fast
-    // with an actionable message is safer than handing out a broken URL.
-    if (!getJwtSecret()) {
-      await reply(
-        '❌ Dashboard authentication is not configured on this server.\n' +
-          'Ask an admin to set `DASHBOARD_JWT_SECRET` or `CONVERSATION_VIEWER_TOKEN` in `.env`.',
-      );
+    // Read only: a record made here (`ensureUserExists`) would be an accepted one.
+    const settings = userSettingsStore.getUserSettings(user);
+    if (!settings?.accepted && !isAdminUser(user) && getAdminUsers().size > 0) {
+      await reply(settings ? USER_STILL_PENDING_TEXT : NOT_APPROVED_TEXT);
       return { handled: true };
     }
-
-    // Pull identity from UserSettingsStore. `ensureUserExists` returns
-    // existing settings if present, otherwise creates a default record —
-    // so new users who never finished onboarding still get a working link
-    // (they'll already have been gated by the accept/deny flow upstream).
-    const settings = userSettingsStore.ensureUserExists(user);
-    const slackName = settings.slackName || user;
+    const slackName = settings?.slackName || user;
     // Email is only used for display in the dashboard header. A placeholder
     // keeps the JWT payload schema stable when Slack hasn't returned an
     // email yet (no `users:read.email` scope, bot DM before first mention,
     // etc.). Dashboard authorization keys on `sub` (Slack user id), never
     // email, so this is safe.
-    const email = settings.email || `${user}@slack.local`;
+    const email = settings?.email || `${user}@slack.local`;
 
     let token: string;
     try {

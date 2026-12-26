@@ -22,6 +22,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { type Browser, type BrowserContext, chromium, type Page, webkit } from 'playwright';
+import { signedIn } from './screenshot-sign-in';
 
 const OUT = process.argv[2] || path.join(__dirname, '..', 'screenshots', 'new-task-paste');
 fs.mkdirSync(OUT, { recursive: true });
@@ -279,7 +280,7 @@ async function main() {
   ];
   try {
     for (const [name, type] of engines) {
-      const browser = await type.launch({ headless: true });
+      const browser = signedIn(await type.launch({ headless: true }));
       try {
         await run(browser, name);
       } finally {

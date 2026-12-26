@@ -84,9 +84,7 @@ function paintProjectBanner() {
   var html = _pm && _pm.storeError
     ? '<div class="notice is-error" role="alert">' + esc(_pm.storeError) + '</div>'
     : '';
-  if (!pmIsAdmin() && _pm && _pm.readOnlyReason === 'anonymous') {
-    html += '<div class="pm-banner is-locked" role="note"><span>읽기 전용 — 이 대시보드는 인증이 설정되지 않아 아무도 수정할 수 없습니다. 관리자 로그인을 설정하세요.</span></div>';
-  } else if (!pmIsAdmin()) {
+  if (!pmIsAdmin()) {
     html += '<div class="pm-banner is-locked" role="note"><span>읽기 전용 — 관리자만 수정할 수 있습니다.</span></div>';
   } else if (!adminModeOn()) {
     html += '<div class="pm-banner is-admin" role="note"><span>관리자입니다. 수정하려면 관리자 모드를 켜세요.</span>'

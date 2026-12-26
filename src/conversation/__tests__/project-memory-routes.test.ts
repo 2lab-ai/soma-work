@@ -204,29 +204,25 @@ describe('project memory routes (SSOT 2026-10-23 T4)', () => {
     expect(JSON.parse(res.body).project.updatedBy).toBe('viewer-token');
   });
 
-  it('a dashboard with no credentials configured cannot write: the notes reach every session prompt (#380 review)', async () => {
+  it('a dashboard with no login configured shows and takes nothing without a sign-in: the notes reach every session prompt (#380 review)', async () => {
     const saved = mockConfig.conversation.viewerToken;
     mockConfig.conversation.viewerToken = '';
     try {
       const anon = { 'content-type': 'application/json', 'x-admin-mode': 'on' };
-      const r = await list(anon);
-      expect(r.status).toBe(200); // reading stays open, like the rest of an unauthenticated dashboard
-      expect(r.body.isAdmin).toBe(false);
-      expect(r.body.readOnlyReason).toBe('anonymous');
-      const rev = r.body.projects[1].revision;
+      expect((await list(anon)).status).toBe(401);
       for (const [method, url, payload] of [
-        ['POST', '/api/project-memory/entries', { project: '2lab-ai/soma-work', text: 'anon', revision: rev }],
-        ['PUT', '/api/project-memory/entries/0', { project: '2lab-ai/soma-work', text: 'anon', revision: rev }],
-        ['DELETE', '/api/project-memory/entries/0', { project: '2lab-ai/soma-work', revision: rev }],
-        ['DELETE', '/api/project-memory', { project: '2lab-ai/soma-work', revision: rev }],
+        ['POST', '/api/project-memory/entries', { project: '2lab-ai/soma-work', text: 'anon', revision: 'r' }],
+        ['PUT', '/api/project-memory/entries/0', { project: '2lab-ai/soma-work', text: 'anon', revision: 'r' }],
+        ['DELETE', '/api/project-memory/entries/0', { project: '2lab-ai/soma-work', revision: 'r' }],
+        ['DELETE', '/api/project-memory', { project: '2lab-ai/soma-work', revision: 'r' }],
       ] as const) {
         const res = await inject({ method, url, headers: anon, payload });
-        expect(res.statusCode).toBe(403);
+        expect(res.statusCode).toBe(401);
       }
-      expect((await list(anon)).body.projects[1].entries).toEqual([]);
     } finally {
       mockConfig.conversation.viewerToken = saved;
     }
+    expect((await list({ authorization: `Bearer ${saved}` })).body.projects[1].entries).toEqual([]);
   });
 
   it('every write verb refuses a non-admin and an admin without a CSRF token', async () => {

@@ -439,9 +439,9 @@ describe('dashboard admin approvals (#620)', () => {
     }
   });
 
-  it('only a session JWT expires a socket: a viewer token or no auth has no deadline', () => {
+  it('only a session JWT expires a socket: a viewer token has no deadline', () => {
     expect(dashboard.wsAuthDeadline('bearer_header', undefined)).toBeUndefined();
-    expect(dashboard.wsAuthDeadline('none', undefined)).toBeUndefined();
+    expect(dashboard.wsAuthDeadline('bearer_cookie', undefined)).toBeUndefined();
     // An unreadable session cookie is already over.
     expect(dashboard.wsAuthDeadline('oauth_jwt', 'soma_dash_token=garbage')).toBeLessThanOrEqual(Date.now());
   });

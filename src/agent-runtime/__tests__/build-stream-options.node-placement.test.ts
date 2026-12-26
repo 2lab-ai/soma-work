@@ -262,9 +262,10 @@ describe('buildStreamOptions — a card placed on a node', () => {
       },
       makeDeps({ nodeTurns: port }),
     );
-    const entries = (options.hooks?.PreToolUse ?? []) as Array<{ timeout?: number }>;
+    const entries = options.hooks?.PreToolUse ?? [];
     expect(entries.length).toBeGreaterThan(0);
     for (const entry of entries) {
+      expect(entry.onFailure).toBe('block');
       expect(entry.timeout).toBe(NODE_TURN_HOOK_TIMEOUT_S);
       expect(entry.timeout).toBeGreaterThan(RESUME_WINDOW_MS / 1000 + 60);
     }

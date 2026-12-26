@@ -272,6 +272,8 @@ Slack 앱 설정 템플릿:
 ]
 ```
 
+`sessions.json`이 망가지면(잘림 · 빈 파일 · 없어짐) 원본을 `sessions.json.damaged-<해시>`로 남기고, 읽을 수 있는 기록과 `sessions.json.bak`(최대 5분 전 사본)으로 세션을 되살린다. 모든 세션을 일부러 비우려면 봇을 멈춘 뒤 `sessions.json`과 `sessions.json.bak`을 함께 지운다.
+
 ### 5.3 MCP Call Stats (`data/mcp-call-stats.json`)
 
 MCP 호출 통계:

@@ -22,6 +22,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { type Browser, type BrowserType, chromium, type Page, webkit } from 'playwright';
+import { signedIn } from './screenshot-sign-in';
 
 type WsState = 'connecting' | 'live' | 'admin' | 'long-korean';
 type Pointer = 'fine' | 'coarse';
@@ -305,7 +306,7 @@ async function runBrowserAssertions(
 
   let browser: Browser;
   try {
-    browser = await type.launch({ headless: true });
+    browser = signedIn(await type.launch({ headless: true }));
   } catch (err) {
     console.warn(`[topbar] ${name} unavailable, skipping: ${(err as Error).message}`);
     return { failures, total };
@@ -398,7 +399,7 @@ async function runOverflowAssertions(
 }
 
 async function captureLegacyScreenshots(baseUrl: string, outputDir: string) {
-  const browser = await chromium.launch({ headless: true });
+  const browser = signedIn(await chromium.launch({ headless: true }));
   try {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const page = await context.newPage();
@@ -451,7 +452,7 @@ async function main() {
 
   const { startWebServer, stopWebServer, getViewerBaseUrl } = await import('../src/conversation/web-server');
 
-  // Start real HTTP server (auth disabled when no CONVERSATION_VIEWER_TOKEN is set)
+  // Start real HTTP server (the browsers sign in with the viewer token: screenshot-sign-in.ts)
   await startWebServer({ listen: true });
   const baseUrl = getViewerBaseUrl();
   console.log(`Server started at ${baseUrl}`);

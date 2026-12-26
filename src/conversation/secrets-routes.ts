@@ -7,8 +7,8 @@
  *   POST   /api/secrets/:name/grants   { userId, allow } — who may have their tools use it (secret-access WU2)
  *
  * Only an admin signed in with Slack (`oauth_jwt`, `ADMIN_USERS`, not an environment user) reads or changes it;
- * a change needs admin mode (`X-Admin-Mode: on`) and CSRF. The viewer token and a dashboard without sign-in are
- * refused even for reading: every change is written to the audit ledger under a person's id (.prd/32 D9).
+ * a change needs admin mode (`X-Admin-Mode: on`) and CSRF. The viewer token is refused even for
+ * reading: every change is written to the audit ledger under a person's id (.prd/32 D9).
  *
  * A value travels one way — in the PUT body, to the file. No answer, log line or ledger line carries it; the
  * web server's logger is off, and nothing here logs a body.

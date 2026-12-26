@@ -36,6 +36,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { chromium, type Page } from 'playwright';
+import { signedIn } from './screenshot-sign-in';
 
 const OUT = process.argv[2] || path.join(__dirname, '..', 'screenshots', 'three-surfaces');
 fs.mkdirSync(OUT, { recursive: true });
@@ -1002,7 +1003,7 @@ async function main() {
   const ws = await import('../src/conversation/web-server');
   await ws.startWebServer({ listen: true });
   log(`server ${BASE_URL}`);
-  const browser = await chromium.launch({ headless: true });
+  const browser = signedIn(await chromium.launch({ headless: true }));
   try {
     for (const theme of ['light', 'dark'] as const) {
       for (const width of [1280, 820, 390]) await scenario(browser, theme, width);

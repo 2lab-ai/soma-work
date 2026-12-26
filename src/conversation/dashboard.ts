@@ -186,7 +186,7 @@ import {
 import type { RepoChannelResult } from './new-task-channel';
 import type { NewTaskLaunchResult } from './new-task-launcher';
 import { nextActionsOfTurn } from './next-actions';
-import { verifyDashboardTokenRaw } from './oauth';
+import { readSessionCookie, verifyDashboardTokenRaw } from './oauth';
 import {
   type DashboardPermissionRequest,
   pendingPermissionsFor,
@@ -2580,9 +2580,8 @@ export function stopDashboardPermissionWatch(): void {
 // ── Admin approvals (#620) — the admins' Slack DM requests, as approval cards ──
 
 /**
- * Who may see the admin approvals: a Slack-signed-in admin. A viewer token or
- * a deployment without auth reads as `isAdmin` elsewhere, but carries no
- * identity — the requests (who asked, where, which skill) are not shown there.
+ * Who may see the admin approvals: a Slack-signed-in admin. A viewer token reads as `isAdmin` elsewhere, but carries
+ * no identity — the requests (who asked, where, which skill) are not shown there.
  */
 function isSlackAdmin(auth: { mode?: string; userId?: string; isAdmin?: boolean } | undefined): boolean {
   return !!auth && auth.mode === 'oauth_jwt' && !!auth.userId && auth.isAdmin === true && isAdminUser(auth.userId);
@@ -2590,13 +2589,13 @@ function isSlackAdmin(auth: { mode?: string; userId?: string; isAdmin?: boolean 
 
 /**
  * When a dashboard socket's sign-in stops being valid: a session JWT's expiry,
- * or its absolute lifetime if that comes first. Viewer-token and no-auth
- * sockets carry no expiring credential (`undefined`).
+ * or its absolute lifetime if that comes first. A viewer-token socket carries
+ * no expiring credential (`undefined`).
  */
 export function wsAuthDeadline(mode: string | undefined, cookieHeader: string | undefined): number | undefined {
   if (mode !== 'oauth_jwt') return undefined;
-  const m = (cookieHeader || '').match(/soma_dash_token=([^;]+)/);
-  const payload = m ? verifyDashboardTokenRaw(decodeURIComponent(m[1])) : null;
+  const cookie = readSessionCookie(cookieHeader);
+  const payload = cookie ? verifyDashboardTokenRaw(cookie) : null;
   if (!payload) return Date.now();
   const originalIat = (payload as { originalIat?: number }).originalIat || payload.iat || 0;
   const absoluteEnd = (originalIat + Math.max(config.oauth.jwtExpiresIn * 4, 30 * 86400)) * 1000;

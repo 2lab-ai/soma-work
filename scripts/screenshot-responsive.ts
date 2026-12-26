@@ -36,6 +36,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { type Browser, type BrowserType, chromium, type Page, webkit } from 'playwright';
+import { signedIn } from './screenshot-sign-in';
 
 type Posture = { device: string; w: number; h: number };
 const POSTURES: Posture[] = [
@@ -554,7 +555,7 @@ async function checkOpen(page: Page, touch: boolean): Promise<Check[]> {
 async function sweepBrowser(name: string, type: BrowserType, baseUrl: string, outDir: string, failures: string[]) {
   let browser: Browser;
   try {
-    browser = await type.launch({ headless: true });
+    browser = signedIn(await type.launch({ headless: true }));
   } catch (err) {
     console.warn(`[responsive] ${name} unavailable, skipping: ${(err as Error).message}`);
     return;
@@ -650,7 +651,7 @@ async function transitions(
   failures: string[],
   sessions: Map<string, Record<string, unknown>>,
 ) {
-  const browser = await chromium.launch({ headless: true });
+  const browser = signedIn(await chromium.launch({ headless: true }));
   const expect = (ok: boolean, msg: string) => {
     if (ok) console.log(`[ok] transition: ${msg}`);
     else {

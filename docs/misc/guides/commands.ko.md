@@ -55,4 +55,5 @@
 - 제공자가 compact 요청을 거절하면 실패 안내에 인증정보를 가린 오류 상세를 표시한다. Slack 표시 길이를 넘으면 생략 사실을 알리며, 서버 로그에는 가림 처리한 전체 원인을 남긴다. 실패 안내는 압축 성공을 뜻하지 않는다.
 - 전체 명령어 표와 마이그레이션 히스토리(#506, #508)는 [영문 명령어 문서](commands.md#commands)를 참고하세요.
 - naked(bare `[cmd] [args]`) 명령의 source of truth: [`CommandRouter`](../../../packages/slack/src/commands/command-router.ts) 핸들러 체인. 비-admin DM에서 받는 입력은 [`isDmAllowedForNonAdmin`](../../../packages/slack/src/z/whitelist.ts)이 정한다. `persona linus` 같은 bare 형태는 그대로 실행된다 — #506 Phase 1의 tombstone 힌트는 #531에서 제거됐다.
+- `dashboard`: 대시보드에 로그인하는 일회용 링크를 보낸 사람에게만 보여 준다. 어드민과 승인된 유저에게 준다. `ADMIN_USERS`가 비어 있는 설치에서는 누구에게나 준다. 비-어드민도 DM에서 쓸 수 있다.
 - `$model` 등 legacy `$` 세션 설정은 deprecation grace period 동안만 허용 (경고 후 `%` 사용 안내)

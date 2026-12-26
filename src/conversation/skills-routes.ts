@@ -19,8 +19,7 @@
  *     from a non-admin's shell unless an admin granted all environment skills. Everyone signed in sees their
  *     names and their own access; the description and the content only an admin or a user granted that skill
  *     (who may run it, so the model reads it anyway); who has access only an admin. Changing access
- *     takes the dashboard's admin gate (admin mode, or the viewer token) and an identified caller: a
- *     dashboard without credentials reads them as a non-admin and cannot change them. An admin edits the
+ *     takes the dashboard's admin gate (admin mode, or the viewer token). An admin edits the
  *     content under the same gate. The edit is the file on this host: PluginManager keeps a plugin's cached
  *     copy while its repo's commit is unchanged (marketplace-fetcher: cache current → no download) and deploys
  *     keep `plugins/` (deploy/protected-paths.txt), so it lasts until the plugin's repo gets a new commit (or an
@@ -103,20 +102,17 @@ function envRegistry(): EnvSkillRegistry {
 
 interface Viewer {
   userId?: string;
-  /** An admin principal: an ADMIN_USERS member or the viewer token — never a dashboard without credentials. */
+  /** An admin principal: an ADMIN_USERS member or the viewer token. */
   isAdmin: boolean;
-  anonymous: boolean;
   actor: string;
 }
 
 function viewerOf(request: FastifyRequest): Viewer {
   const auth = (request as { authContext?: { userId?: string; isAdmin?: boolean; mode?: string } }).authContext ?? {};
-  const anonymous = auth.mode === 'none';
   const bearer = auth.mode === 'bearer_header' || auth.mode === 'bearer_cookie';
   return {
     userId: auth.userId,
-    isAdmin: !!auth.isAdmin && !anonymous,
-    anonymous,
+    isAdmin: !!auth.isAdmin,
     actor: auth.userId || (bearer ? 'viewer-token' : 'unknown'),
   };
 }
@@ -372,12 +368,6 @@ export function registerSkillsRoutes(
     write,
     async (request, reply) => {
       const viewer = viewerOf(request);
-      if (viewer.anonymous) {
-        reply.status(403).send({
-          error: '환경 스킬은 로그인한 관리자만 고칩니다 — 이 대시보드는 인증이 설정되지 않았습니다',
-        });
-        return;
-      }
       if (!requireAdminWrite(request, reply)) return;
       const { content, hash } = request.body || {};
       if (typeof content !== 'string' || typeof hash !== 'string') {
@@ -467,12 +457,6 @@ export function registerSkillsRoutes(
         if (!self) return;
         owner = self;
       } else {
-        if (viewer.anonymous) {
-          reply.status(403).send({
-            error: '환경 스킬 권한은 로그인한 관리자만 바꿉니다 — 이 대시보드는 인증이 설정되지 않았습니다',
-          });
-          return;
-        }
         if (!requireAdminWrite(request, reply)) return;
         owner = ENV_SKILL_GRANT_OWNER;
       }

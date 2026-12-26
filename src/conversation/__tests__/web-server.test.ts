@@ -43,6 +43,7 @@ describe('ConversationWebServer Authentication', () => {
   beforeEach(() => {
     vi.resetModules();
     mockConfig.conversation.viewerToken = '';
+    mockConfig.oauth.jwtSecret = '';
   });
 
   afterEach(async () => {
@@ -54,21 +55,79 @@ describe('ConversationWebServer Authentication', () => {
   });
 
   describe('when CONVERSATION_VIEWER_TOKEN is not set', () => {
-    it('should allow unauthenticated access to /api/conversations', async () => {
-      mockConfig.conversation.viewerToken = '';
-
-      const { startWebServer, injectWebServer } = await import('../web-server');
-      await startWebServer({ listen: false });
+    async function boot() {
+      const web = await import('../web-server');
+      await web.startWebServer({ listen: false });
       server = true;
+      return web.injectWebServer;
+    }
 
-      const response = await injectWebServer({
-        method: 'GET',
-        url: '/api/conversations',
-      });
+    it('nobody is an admin by default: the API is 401 and a page goes to the login page', async () => {
+      const inject = await boot();
+      for (const headers of [{}, { authorization: 'Bearer ' }, { 'x-admin-mode': 'on' }]) {
+        expect((await inject({ method: 'GET', url: '/api/conversations', headers })).statusCode).toBe(401);
+      }
+      const page = await inject({ method: 'GET', url: '/dashboard', headers: { accept: 'text/html' } });
+      expect(page.statusCode).toBe(302);
+      expect(page.headers.location).toBe('/login');
+    });
 
-      expect(response.statusCode).toBe(200);
-      const data = JSON.parse(response.body) as any;
-      expect(data).toHaveProperty('conversations');
+    it('a sign-in cookie that does not decode is no sign-in, not an error', async () => {
+      const inject = await boot();
+      const { sessionCookieName } = await import('../oauth');
+      const cookie = `${sessionCookieName()}=%E0%A4%A`;
+      const get = (url: string, accept = 'application/json') =>
+        inject({ method: 'GET', url, headers: { cookie, accept } }).then((r: { statusCode: number }) => r.statusCode);
+      expect(await get('/api/conversations')).toBe(401);
+      expect(await get('/auth/me')).toBe(401);
+      expect(await get('/dashboard', 'text/html')).toBe(302);
+      expect(await get('/login', 'text/html')).toBe(200);
+    });
+
+    it('the board’s live updates need a sign-in too', async () => {
+      const inject = await boot();
+      const { injectWebServerWS } = await import('../web-server');
+      const { issueSlackToken } = await import('../oauth');
+      const first = (headers: Record<string, string>) =>
+        new Promise<unknown>((resolve, reject) => {
+          injectWebServerWS('/ws/dashboard', { headers }, (ws) => {
+            ws.on('message', (data) => resolve(JSON.parse(String(data))));
+          }).catch(reject);
+        });
+      await expect(first({})).rejects.toThrow('Unexpected server response');
+      const token = issueSlackToken({ slackUserId: 'U_OTHER', email: 'a@x.com', name: 'A' });
+      const login = await inject({ method: 'GET', url: `/auth/sso?token=${encodeURIComponent(token)}` });
+      const cookie = String(login.headers['set-cookie']).split(';')[0];
+      expect(await first({ cookie })).toMatchObject({ type: 'hello' });
+      const { wsAuthDeadline } = await import('../dashboard');
+      expect(wsAuthDeadline('oauth_jwt', cookie)).toBeGreaterThan(Date.now());
+    });
+
+    it('the Slack `dashboard` link signs in with no login configured, as an admin only when ADMIN_USERS says so', async () => {
+      const inject = await boot();
+      const { issueSlackToken } = await import('../oauth');
+      const { resetAdminUsersCache } = await import('../../admin-utils');
+      vi.stubEnv('ADMIN_USERS', 'U_ADMIN');
+      resetAdminUsersCache();
+      const isAdmin = async (slackUserId: string) => {
+        const token = issueSlackToken({ slackUserId, email: 'a@x.com', name: 'A' });
+        const login = await inject({ method: 'GET', url: `/auth/sso?token=${encodeURIComponent(token)}` });
+        const cookie = String(login.headers['set-cookie']).split(';')[0];
+        expect((await inject({ method: 'GET', url: '/api/conversations', headers: { cookie } })).statusCode).toBe(200);
+        const me = await inject({ method: 'GET', url: '/auth/me', headers: { cookie } });
+        return (JSON.parse(me.body) as { isAdmin: boolean }).isAdmin;
+      };
+      try {
+        expect(await isAdmin('U_OTHER')).toBe(false);
+        expect(await isAdmin('U_ADMIN')).toBe(true);
+        // No admin named is nobody, not everybody.
+        vi.stubEnv('ADMIN_USERS', '');
+        resetAdminUsersCache();
+        expect(await isAdmin('U_ADMIN')).toBe(false);
+      } finally {
+        vi.unstubAllEnvs();
+        resetAdminUsersCache();
+      }
     });
 
     it('should allow unauthenticated access to /health', async () => {
@@ -457,28 +516,37 @@ describe('ConversationWebServer Authentication', () => {
       mockConfig.conversation.viewerPort = 0;
     });
 
-    it('falls back to os.hostname() when viewerHost is a bind-only token', async () => {
+    it('a dashboard bound to this machine alone is linked at the address it answers on', async () => {
       mockConfig.conversation.viewerUrl = '';
       mockConfig.conversation.viewerPort = 33000;
-      mockConfig.conversation.viewerHost = '127.0.0.1';
-      const os = await import('node:os');
-      const expected = os.hostname() && os.hostname() !== 'localhost' ? os.hostname() : 'localhost';
       const { getViewerBaseUrl } = await import('../web-server');
-      expect(getViewerBaseUrl()).toBe(`http://${expected}:33000`);
+      for (const bind of ['127.0.0.1', 'localhost']) {
+        mockConfig.conversation.viewerHost = bind;
+        expect(getViewerBaseUrl()).toBe(`http://${bind}:33000`);
+      }
+      mockConfig.conversation.viewerHost = '127.0.0.1';
       mockConfig.conversation.viewerPort = 0;
     });
 
-    it('treats 0.0.0.0 and localhost bind values the same as 127.0.0.1', async () => {
+    it('falls back to os.hostname() when it is bound to every interface', async () => {
       mockConfig.conversation.viewerUrl = '';
       mockConfig.conversation.viewerPort = 33000;
-      for (const bind of ['0.0.0.0', 'localhost']) {
+      const os = await import('node:os');
+      const { getViewerBaseUrl } = await import('../web-server');
+      for (const bind of ['0.0.0.0', '::']) {
         mockConfig.conversation.viewerHost = bind;
-        vi.resetModules();
-        const { getViewerBaseUrl } = await import('../web-server');
-        const url = getViewerBaseUrl();
-        expect(url).not.toContain('0.0.0.0');
-        expect(url).toMatch(/^http:\/\/[^:]+:33000$/);
+        expect(getViewerBaseUrl()).toBe(`http://${os.hostname() || 'localhost'}:33000`);
       }
+      mockConfig.conversation.viewerHost = '127.0.0.1';
+      mockConfig.conversation.viewerPort = 0;
+    });
+
+    it('puts an IPv6 bind in brackets', async () => {
+      mockConfig.conversation.viewerUrl = '';
+      mockConfig.conversation.viewerPort = 33000;
+      mockConfig.conversation.viewerHost = '::1';
+      const { getViewerBaseUrl } = await import('../web-server');
+      expect(getViewerBaseUrl()).toBe('http://[::1]:33000');
       mockConfig.conversation.viewerHost = '127.0.0.1';
       mockConfig.conversation.viewerPort = 0;
     });

@@ -21,14 +21,14 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { type Browser, chromium, type Page } from 'playwright';
+import { signedIn } from './screenshot-sign-in';
 
 const OUT = process.argv[2] || path.join(__dirname, '..', 'screenshots', 'cron-capacity');
 fs.mkdirSync(OUT, { recursive: true });
 const PORT = process.env.CONVERSATION_VIEWER_PORT || '33918';
 process.env.CONVERSATION_VIEWER_PORT = PORT;
-// Hermetic: a shell that carries the deployment's viewer auth (token, OAuth,
-// JWT secret) would send every page to /login. This receipt runs auth-less.
-for (const k of ['CONVERSATION_VIEWER_TOKEN', 'DASHBOARD_JWT_SECRET', 'GOOGLE_CLIENT_ID', 'MICROSOFT_CLIENT_ID']) {
+// Hermetic: a shell may carry the deployment's own sign-in (OAuth, JWT secret).
+for (const k of ['DASHBOARD_JWT_SECRET', 'GOOGLE_CLIENT_ID', 'MICROSOFT_CLIENT_ID']) {
   process.env[k] = '';
 }
 const BASE_URL = `http://127.0.0.1:${PORT}`;
@@ -430,7 +430,7 @@ async function main() {
   dashboard.setDashboardSessionAccessor(() => new Map());
   const ws = await import('../src/conversation/web-server');
   await ws.startWebServer({ listen: true });
-  const browser = await chromium.launch({ headless: true });
+  const browser = signedIn(await chromium.launch({ headless: true }));
   try {
     await layout(browser);
     await drawer(browser);
