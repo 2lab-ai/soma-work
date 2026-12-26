@@ -313,7 +313,9 @@ export class ProjectMemory {
     const closed = this.closed();
     if (closed) return closed;
     const data = this.load();
-    const checked = checkedContent({ kind: input.kind, title: input.title ?? '', body: input.body ?? '' });
+    // Only what is left out has a default: null is no text and no kind, and is refused.
+    const { kind = 'fact', title = '', body = '' } = input;
+    const checked = checkedContent({ kind, title, body });
     if ('reason' in checked) return checked;
     const at = this.now();
     data.rev += 1;
@@ -338,11 +340,8 @@ export class ProjectMemory {
     const found = this.writable(id, rev);
     if ('reason' in found) return found;
     const { data, item } = found;
-    const checked = checkedContent({
-      kind: input.kind ?? item.kind,
-      title: input.title ?? item.title,
-      body: input.body ?? item.body,
-    });
+    const { kind = item.kind, title = item.title, body = item.body } = input;
+    const checked = checkedContent({ kind, title, body });
     if ('reason' in checked) return checked;
     if (by.type === 'task' && isOwnersItem(item)) {
       return this.keepProposal(data, by.taskId, {
@@ -545,12 +544,12 @@ export class ProjectMemory {
 }
 
 function checkedContent(input: {
-  kind?: ItemKind;
+  kind: ItemKind;
   title: string;
   body: string;
 }): { kind: ItemKind; title: string; body: string; redacted: boolean } | Refusal {
   const invalid = (message: string): Refusal => ({ ok: false, reason: 'invalid', message });
-  const kind = input.kind ?? 'fact';
+  const { kind } = input;
   if (kind !== 'decision' && kind !== 'fact') return invalid('kind is decision or fact');
   if (typeof input.title !== 'string' || typeof input.body !== 'string') return invalid('title and body are text');
   const title = oneLine(redactMemoryText(input.title));

@@ -88,6 +88,7 @@ describe('SessionInitializer — a project’s card', () => {
       },
       placeNewCardOnNode: vi.fn(() => true),
       forgetPendingCheckout: vi.fn(),
+      newCardRefused: vi.fn(),
       joinProject: vi.fn(
         (session: any, sessionKey: string, event: any) =>
           joinNewCard(session, sessionKey, {
@@ -130,8 +131,11 @@ describe('SessionInitializer — a project’s card', () => {
   const said = () => slackApi.postMessage.mock.calls.map(([channel, text, at]) => [channel, text, at?.threadTs]);
   const keyOf = (threadTs: string) => registry.getSessionKey(CHANNEL, threadTs);
 
-  /** Nothing of the card started and nothing is left of it; the thread reads the sentence once. */
-  async function expectRefused(event: Record<string, unknown>, sentence: string) {
+  /**
+   * Nothing of the card started; the thread reads the sentence once. `kept`: the project keeps the start it refused, as
+   * a task that ended with that sentence; else nothing is left of the card.
+   */
+  async function expectRefused(event: Record<string, unknown>, sentence: string, { kept = false } = {}) {
     const workflow = vi.spyOn(registry, 'transitionToMain');
     const result = await open(event);
     expect(result.halted).toBe(true);
@@ -140,7 +144,11 @@ describe('SessionInitializer — a project’s card', () => {
     expect(workflow).not.toHaveBeenCalled();
     expect(deps.requestCoordinator.setController).not.toHaveBeenCalled();
     expect(deps.workingDirManager.createSessionBaseDir).not.toHaveBeenCalled();
-    expect(projectMembershipOf(result.session.taskId)).toBeUndefined();
+    expect(deps.newCardRefused.mock.calls).toEqual([[keyOf(HEADER), sentence]]);
+    const record = vault.vault.tasks(project.id).find((task) => task.taskId === result.session.taskId);
+    if (kept)
+      expect(record).toMatchObject({ sessionKey: keyOf(HEADER), result: sentence, endedAt: expect.any(Number) });
+    else expect(projectMembershipOf(result.session.taskId)).toBeUndefined();
     return result;
   }
 
@@ -156,6 +164,7 @@ describe('SessionInitializer — a project’s card', () => {
 
       expect(result.halted).toBeFalsy();
       expect(whenStarted).toMatchObject({ kind: 'project', project: { id: project.id } });
+      expect(deps.newCardRefused).not.toHaveBeenCalled();
       expect(vault.vault.tasks(project.id)).toEqual([
         expect.objectContaining({
           taskId: result.session.taskId,
@@ -181,16 +190,33 @@ describe('SessionInitializer — a project’s card', () => {
       expect(vault.vault.tasks(project.id)).toEqual([]);
     });
 
-    it('does not start in an archived project', async () => {
+    it('does not start in an archived project, which keeps what was asked and why it did not run', async () => {
       vault.vault.setArchived(project.id, true);
-      await expectRefused(launched(), projectRefusal('archived').text);
-      expect(vault.vault.tasks(project.id)).toEqual([]);
+      await expectRefused(launched(), projectRefusal('archived').text, { kept: true });
+      expect(vault.vault.tasks(project.id)).toMatchObject([{ request: 'Draft the notes for the next release' }]);
+    });
+
+    it('its thread is the project’s all the same: a message there is refused too, and runs in the project once it can', async () => {
+      vault.vault.setArchived(project.id, true);
+      await expectRefused(launched(), projectRefusal('archived').text, { kept: true });
+      const again = () => {
+        slackApi.postMessage.mockClear();
+        deps.newCardRefused.mockClear();
+      };
+      again();
+      await expectRefused(written(), projectRefusal('archived').text);
+      vault.vault.setArchived(project.id, false);
+      again();
+      const result = await open(written({ ts: '900.0020' }));
+      expect(result.halted).toBeFalsy();
+      expect(projectMembershipOf(result.session.taskId)).toMatchObject({ project: { id: project.id } });
     });
 
     it('does not start in a project that was deleted meanwhile, nor under an id that is none', async () => {
       vault.vault.delete(project.id);
       await expectRefused(launched(), projectRefusal('deleted').text);
       slackApi.postMessage.mockClear();
+      deps.newCardRefused.mockClear();
       await expectRefused(launched({ projectId: 42 }), projectRefusal('deleted').text);
     });
 
@@ -202,6 +228,7 @@ describe('SessionInitializer — a project’s card', () => {
     it('does not start as an epic or as an epic’s child', async () => {
       await expectRefused(launched({ epicOverride: true }), projectRefusal('special').text);
       slackApi.postMessage.mockClear();
+      deps.newCardRefused.mockClear();
       await expectRefused(
         launched({ epicChild: { epicTaskId: 'task_epic', childTaskId: 'task_child', planNodeId: 'a' } }),
         projectRefusal('special').text,
@@ -220,6 +247,7 @@ describe('SessionInitializer — a project’s card', () => {
       await expectRefused(
         launched({ routeContext: { skipAutoBotThread: true, nodeRun: 'node_mine' } }),
         projectRefusal('archived').text,
+        { kept: true },
       );
       expect(deps.forgetPendingCheckout).toHaveBeenCalledWith(keyOf(HEADER));
       expect(deps.placeNewCardOnNode).not.toHaveBeenCalled();
@@ -238,6 +266,9 @@ describe('SessionInitializer — a project’s card', () => {
       for (const told of [keyOf(HEADER), projectRefusal('archived').text, 'channel_not_found']) {
         expect(lines[0]).toContain(told);
       }
+      expect(deps.newCardRefused.mock.calls).toEqual([[keyOf(HEADER), projectRefusal('archived').text]]);
+      // The reason is not lost with the post: the project keeps it.
+      expect(vault.vault.tasks(project.id)).toMatchObject([{ result: projectRefusal('archived').text }]);
     });
 
     it('is closed while its sentence is still on the way: Slack’s client tries a failed post again for long', async () => {
@@ -252,6 +283,8 @@ describe('SessionInitializer — a project’s card', () => {
       const opening = open(launched());
       await vi.waitFor(() => expect(slackApi.postMessage).toHaveBeenCalled());
       expect(registry.getSession(CHANNEL, HEADER)).toBeUndefined();
+      // Whoever waits for the start hears it now, not when Slack has taken the post.
+      expect(deps.newCardRefused.mock.calls).toEqual([[keyOf(HEADER), projectRefusal('archived').text]]);
       post();
       expect((await opening).halted).toBe(true);
     });

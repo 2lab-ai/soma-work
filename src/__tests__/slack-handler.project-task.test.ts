@@ -48,6 +48,7 @@ describe('SlackHandler — a project’s task', () => {
   let dir: string;
   let handler: SlackHandler;
   let inner: any;
+  let initializerDeps: any;
   let session: any;
   let approvals: InstructionApprovals;
   let turn: ReturnType<typeof vi.fn>;
@@ -115,6 +116,7 @@ describe('SlackHandler — a project’s task', () => {
     inner.messageValidator = {
       validateWorkingDirectory: vi.fn().mockReturnValue({ valid: true, workingDirectory: '/tmp/work' }),
     };
+    initializerDeps = inner.sessionInitializer.deps;
     inner.sessionInitializer = {
       validateWorkingDirectory: vi.fn().mockResolvedValue({ valid: true, workingDirectory: '/tmp/work' }),
       initialize: vi.fn(async () => ({
@@ -336,6 +338,34 @@ describe('SlackHandler — a project’s task', () => {
     await handler.handleMessage(message({ user: OTHER, ts: '900.018' }), say);
     expect(approvals.pendingFor(KEY)).toHaveLength(1);
     expect(projectMembershipOf('task_plain')).toBeUndefined();
+  });
+
+  describe('a new card that may not start', () => {
+    /** What the handler gives the initializer, which this file replaces. */
+    const refuse = (sessionKey: string, notice: string) => initializerDeps.newCardRefused(sessionKey, notice);
+
+    it('its sentence reaches who waits for that start, once', () => {
+      const mine = vi.fn();
+      const another = vi.fn();
+      handler.onStartRefused(KEY, mine);
+      handler.onStartRefused(`${CHANNEL}:900.099`, another);
+      refuse(KEY, 'not started');
+      refuse(KEY, 'not started again');
+      expect(mine.mock.calls).toEqual([['not started']]);
+      expect(another).not.toHaveBeenCalled();
+    });
+
+    it('nobody waits, or no longer: nothing happens; one that throws keeps nothing from going on', () => {
+      expect(() => refuse(KEY, 'not started')).not.toThrow();
+      const gone = vi.fn();
+      handler.onStartRefused(KEY, gone)();
+      refuse(KEY, 'not started');
+      expect(gone).not.toHaveBeenCalled();
+      handler.onStartRefused(KEY, () => {
+        throw new Error('the page is gone');
+      });
+      expect(() => refuse(KEY, 'not started')).not.toThrow();
+    });
   });
 
   describe('stopped with its project (haltTask)', () => {

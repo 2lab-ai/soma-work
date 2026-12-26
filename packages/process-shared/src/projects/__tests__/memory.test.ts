@@ -493,6 +493,10 @@ describe('what is written down', () => {
     ['an unknown kind', { title: 'x', kind: 'rule' as never }],
     ['a title that is no text', { title: { toString: () => 'x' } as never }],
     ['a body that is no text', { title: 'x', body: 7 as never }],
+    // Nothing is what a field left out says; null says something else, and is not taken for it.
+    ['a kind that is null', { title: 'x', kind: null as never }],
+    ['a title that is null', { title: null as never, body: 'x' }],
+    ['a text that is null', { title: 'x', body: null as never }],
   ])('refuses %s, for the owner too', (_what, input) => {
     expect(refusal(memory.add(OWNER, input)).reason).toBe('invalid');
     const item = saved(memory.add(OWNER, fact('one', 'body')));

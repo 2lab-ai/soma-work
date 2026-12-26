@@ -423,11 +423,14 @@ export class ProjectVault {
       .sort((a, b) => b.lastActivityAt - a.lastActivityAt);
   }
 
-  /** One check and one write, with nothing between: a task is in one project, for good. */
+  /**
+   * One check and one write, with nothing between: a task is in one project, for good. An archived project takes only
+   * one that is over already: a start it refused.
+   */
   join(projectId: string, record: Omit<ProjectTask, 'joinedAt'>): { ok: true } | ProjectRefusal {
     const project = this.get(projectId);
     if (!project) return refuse('missing', '프로젝트를 찾을 수 없습니다');
-    if (project.status === 'archived') return refuse('archived', ARCHIVED_TEXT);
+    if (project.status === 'archived' && record.endedAt === undefined) return refuse('archived', ARCHIVED_TEXT);
     const held = this.members.get(record.taskId);
     if (held === projectId) return { ok: true };
     if (held) return refuse('invalid', '이미 다른 프로젝트에 속한 작업입니다');

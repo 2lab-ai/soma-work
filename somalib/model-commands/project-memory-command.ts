@@ -146,7 +146,7 @@ export function parseProjectMemoryParams(params: unknown): ProjectMemoryParams |
     return 'update needs `title`, `body` or `kind`';
   }
   const target = raw.target;
-  const mode = raw.mode ?? 'append';
+  const mode = raw.mode === undefined ? 'append' : raw.mode;
   if (op === 'propose') {
     if (target !== 'goal' && target !== 'instructions') return 'propose needs `target`: goal or instructions';
     if (mode !== 'append' && mode !== 'replace') return 'mode must be append or replace';

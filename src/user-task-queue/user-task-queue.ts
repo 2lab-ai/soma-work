@@ -165,6 +165,14 @@ export interface UserTaskQueueNotifier {
   refused?(thread: UserTaskThread & { userId: string }, claims: KeyClaim[], token: string): void;
 }
 
+export interface UnstartedRequest extends UserTaskThread {
+  userId: string;
+  /** The message as it arrived. */
+  message?: Record<string, unknown>;
+  /** `person` — 대기 취소; `closed` — its thread was closed while it waited; `same-work`. */
+  why: 'person' | 'closed' | 'same-work';
+}
+
 export interface UserTaskQueueDeps {
   store: { load(): UserTaskLedger | undefined; save(ledger: UserTaskLedger): void };
   /** How many tasks the person may run at once ({@link UNLIMITED} = no limit). */
@@ -183,6 +191,8 @@ export interface UserTaskQueueDeps {
    */
   interrupt(task: RunningTask): StopOutcome;
   notify?: UserTaskQueueNotifier;
+  /** A person's request that did not start: it left the line, or it was refused as work another of their tasks does. */
+  notStarted?(request: UnstartedRequest): void;
   /** Send a message through the ingress again (그래도 시작 on a refused request). */
   resend?(message: Record<string, unknown>): void;
   /** The queue changed (the dashboard repaints). */
@@ -608,6 +618,7 @@ export class UserTaskQueue {
     this.rememberLeft(entry);
     // RN-9 (#1540, review K10) — a checkout chosen for this waiting card goes with it.
     forgetPendingCheckoutOfEntry(entry.id);
+    this.safe(() => this.deps.notStarted?.({ ...entry, why: 'person' }));
     this.safe(() => this.deps.notify?.cancelled(entry, 'person'));
     this.release(entry.userId);
     return { ok: true };
@@ -627,6 +638,7 @@ export class UserTaskQueue {
     this.commit(this.withRecords(next, ...gone.map((e) => recordOf(e, 'cancelled', now, { reason: 'closed' }))));
     for (const e of gone) this.rememberLeft(e);
     for (const e of gone) forgetPendingCheckoutOfEntry(e.id);
+    for (const e of gone) this.safe(() => this.deps.notStarted?.({ ...e, why: 'closed' }));
     for (const e of gone) this.safe(() => this.deps.notify?.cancelled(e, 'closed'));
     for (const user of new Set(gone.map((e) => e.userId))) this.release(user);
     return gone.length;
@@ -815,6 +827,7 @@ export class UserTaskQueue {
     // A late Slack retry of the refused message is not a new request either.
     const key = messageKeyOf(input.sessionKey, input.message);
     if (key) this.recentlyLeft.set(key, now);
+    this.safe(() => this.deps.notStarted?.({ ...input, why: 'same-work' }));
     this.safe(() =>
       this.deps.notify?.refused?.(
         { userId: input.userId, sessionKey: input.sessionKey, channel: input.channel, threadTs: input.threadTs },

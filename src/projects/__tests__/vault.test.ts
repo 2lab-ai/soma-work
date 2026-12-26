@@ -271,6 +271,15 @@ describe('archiving and deleting', () => {
     expect(fs.readFileSync(memoryFile(dataDir, one.id), 'utf-8')).toBe(memory);
   });
 
+  it('an archived project keeps a start it refused: one that is over already', () => {
+    const one = make();
+    vault.setArchived(one.id, true);
+    expect(vault.join(one.id, { ...record('t-1'), endedAt: 5_000 })).toEqual({ ok: true });
+    const again = open();
+    expect(again.membershipOf('t-1')).toMatchObject({ kind: 'project', project: { id: one.id } });
+    expect(again.tasks(one.id)).toMatchObject([{ taskId: 't-1', endedAt: 5_000 }]);
+  });
+
   it('a deleted project leaves its mark and that its tasks were its, and no word of them', () => {
     const one = make({ name: 'Secret plan', goal: 'moon' });
     vault.join(one.id, record('t-1', { title: 'Build the moon' }));

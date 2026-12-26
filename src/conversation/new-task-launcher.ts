@@ -109,6 +109,11 @@ export interface NewTaskLaunchDeps {
   getPermalink(channel: string, ts: string): Promise<string | undefined>;
   getSessionKey(channel: string, threadTs: string): string;
   hasSession(sessionKey: string): boolean;
+  /**
+   * Hear that the pipeline refuses to start `sessionKey`, with the sentence its thread gets (an archived project, …).
+   * Returns the unregister.
+   */
+  onStartRefused(sessionKey: string, refused: (notice: string) => void): () => void;
   handleMessage(event: NewTaskEvent, say: NewTaskSay): Promise<unknown>;
   makeSay(channel: string, threadTs: string): NewTaskSay;
   sleep?(ms: number): Promise<void>;
@@ -282,6 +287,12 @@ export async function launchNewTask(
   if (files.length > 0) event.files = files;
   const sessionKey = deps.getSessionKey(channel, rootTs);
 
+  // No session ever comes of a refused start: whoever asked is told so instead of waiting for it.
+  let refused: string | undefined;
+  const stopListening = deps.onStartRefused(sessionKey, (notice) => {
+    refused = notice;
+  });
+
   let failure: { error: unknown } | undefined;
   let accepted = false;
   const run = Promise.resolve()
@@ -299,6 +310,7 @@ export async function launchNewTask(
 
   // 4a. A command that only answers: wait for it to be handled (no session comes), then say where the answer is.
   if (submission.answerOnly === true) {
+    stopListening();
     let handled = false;
     void run.then(() => {
       handled = true;
@@ -335,9 +347,16 @@ export async function launchNewTask(
   // Let the pipeline's first synchronous steps (session creation, an early throw) settle.
   const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
   await settle();
-  while (!failure && !deps.hasSession(sessionKey) && polls-- > 0 && Date.now() <= deadline) {
+  const waiting = () => refused === undefined && !failure && !deps.hasSession(sessionKey);
+  while (waiting() && polls-- > 0 && Date.now() <= deadline) {
     await sleep(POLL_MS);
     await settle();
+  }
+  stopListening();
+  if (refused !== undefined) {
+    // The pipeline puts the same sentence in the thread itself.
+    logger.warn('New task: the pipeline refused the start', { channel, rootTs, userId });
+    throw new NewTaskError(409, refused);
   }
   if (failure && !deps.hasSession(sessionKey)) {
     await deps

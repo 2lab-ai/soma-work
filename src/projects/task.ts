@@ -4,12 +4,14 @@
  * and never the model.
  */
 
+import { randomUUID } from 'node:crypto';
 import { redactMemoryText } from '@soma/common/logger';
 import { type CardLink, cardLinksOf } from '../conversation/card-links';
 import { displayTitle, isPlaceholderSessionTitle } from '../format/display-title';
 import { Logger } from '../logger';
 import { sessionCostUsd } from '../task-turn/epic-cost';
 import type { ConversationSession } from '../types';
+import type { UnstartedRequest } from '../user-task-queue/user-task-queue';
 import {
   type ProjectTurnRefusal,
   projectMembershipOf,
@@ -114,6 +116,65 @@ export interface NewCard {
 }
 
 /**
+ * A start its own project does not take now stays there as a task that is over, with the reason: its owner can read it
+ * on the project's page, and its thread is the project's. What they write there next asks the project again; as an
+ * ordinary task it would mix the project's work with their personal memory.
+ */
+function keepRefusedStart(
+  project: Project,
+  session: ConversationSession,
+  sessionKey: string,
+  request: string | undefined,
+  refusal: ProjectTurnRefusal,
+): void {
+  try {
+    if (!session.taskId) throw new Error('the card has no task id');
+    const kept = projectVault().join(project.id, {
+      ...taskRecordOf(session, sessionKey),
+      taskId: session.taskId,
+      request: firstLineOf(request, REQUEST_MAX),
+      result: firstLineOf(refusal.text, RESULT_MAX),
+      endedAt: Date.now(),
+    });
+    if (!kept.ok) throw new Error(kept.message);
+  } catch (error) {
+    logger.error('A refused start was not kept in its project', { sessionKey, projectId: project.id, error });
+  }
+}
+
+const ARCHIVED_WAITING = '차례를 기다리는 동안 프로젝트가 보관되어서 시작하지 않았습니다.';
+const UNSTARTED: Record<UnstartedRequest['why'], string> = {
+  person: '차례를 기다리다 대기를 취소해서 시작하지 않았습니다.',
+  closed: '차례를 기다리는 동안 대기열에서 빠져서 시작하지 않았습니다.',
+  'same-work': '같은 작업이 이미 진행 중이거나 차례를 기다리고 있어서 시작하지 않았습니다.',
+};
+
+/** The same for a new task that did not get as far as a card: it never left its owner's line, or never got into it. */
+export function keepUnstartedTask({ why, message, ...at }: UnstartedRequest): void {
+  if (typeof message?.projectId !== 'string') return;
+  try {
+    const project = projectVault().get(message.projectId);
+    if (project?.ownerId !== at.userId || projectVault().projectOfThread(at.sessionKey)?.id === project.id) return;
+    const kept = projectVault().join(project.id, {
+      taskId: randomUUID(),
+      sessionKey: at.sessionKey,
+      channelId: at.channel,
+      threadTs: at.threadTs,
+      title: '',
+      request: firstLineOf(typeof message.text === 'string' ? message.text : '', REQUEST_MAX),
+      result: why === 'closed' && project.status === 'archived' ? ARCHIVED_WAITING : UNSTARTED[why],
+      lastActivityAt: Date.now(),
+      endedAt: Date.now(),
+      costUsd: 0,
+      links: [],
+    });
+    if (!kept.ok) throw new Error(kept.message);
+  } catch (error) {
+    logger.error('A task that did not start was not kept in its project', { sessionKey: at.sessionKey, error });
+  }
+}
+
+/**
  * A new card's project, before anything of it runs: the launcher's, or the one whose task ran in this thread before,
  * when its owner writes there again. Undefined: it is an ordinary card, or it is in its project now and may start.
  */
@@ -137,11 +198,14 @@ export function joinNewCard(
   }
   if (!project) return chosen ? projectRefusal('deleted') : undefined;
   if (project.ownerId !== card.speaker || session.ownerId !== project.ownerId) return projectRefusal('not-owner');
-  if (project.status === 'archived') return projectRefusal('archived');
-  if (card.special) return projectRefusal('special');
-  // Asked before it is in: a card that cannot run is no task of the project.
-  const held = projectSandboxRefusal(card.speaker);
-  if (held) return held;
+  const archived = project.status === 'archived' ? projectRefusal('archived') : undefined;
+  if (card.special) return archived ?? projectRefusal('special');
+  const held = archived ?? projectSandboxRefusal(card.speaker);
+  if (held) {
+    // A card in a thread of the project needs no record of its own: the thread is the project's already.
+    if (chosen) keepRefusedStart(project, session, sessionKey, card.request, held);
+    return held;
+  }
   if (!session.taskId) return projectRefusal('unreadable');
   try {
     const joined = projectVault().join(project.id, {

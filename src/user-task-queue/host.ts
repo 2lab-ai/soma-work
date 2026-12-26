@@ -14,6 +14,7 @@
  *   is tried again until it lands. Nothing starts while the host shuts down.
  */
 import { Logger } from '../logger';
+import { keepUnstartedTask } from '../projects/task';
 import type { UserTaskEntry } from './ledger';
 import { RESUME_PROMPT } from './slack-notice';
 import { createUserTaskSlackNotifier, type UserTaskSlackApi } from './slack-surface';
@@ -178,6 +179,7 @@ export function createUserTaskQueueHost(deps: UserTaskQueueHostDeps): UserTaskQu
       return 'pending';
     },
     notify,
+    notStarted: keepUnstartedTask,
     // 그래도 시작: the refused request goes through the ingress again (gated on the limit, not on the same work).
     resend: (message) => run(message),
     onChange: () => deps.onChange(),

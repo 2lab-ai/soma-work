@@ -524,7 +524,9 @@ describe('work-log raw — the full tool input and result behind each one-line e
       ...call('tu_2', 'GET_SESSION', { op: 'get' }),
       { type: 'result', stopReason: 'end_turn' },
     ]);
-    const [memory, answered, other, otherAnswered] = h.log.filter((e) => e.kind === 'tool' || e.kind === 'tool_result');
+    const logged = h.log.filter((e) => e.kind === 'tool' || e.kind === 'tool_result');
+    expect(logged).toHaveLength(4);
+    const [memory, answered, other, otherAnswered] = logged;
     expect(memory).toMatchObject({ kind: 'tool', text: 'mcp__model-command__run PROJECT_MEMORY add' });
     expect(answered).toMatchObject({ kind: 'tool_result', ok: true });
     expect(JSON.stringify([memory, answered])).not.toContain('the owner only');

@@ -422,6 +422,8 @@ describe('a refusal the model can act on', () => {
     ['propose without a target', { op: 'propose', text: 'x' }, 'needs `target`'],
     ['propose for an item', { op: 'propose', target: 'm-1', text: 'x' }, 'needs `target`'],
     ['propose in another way', { op: 'propose', target: 'goal', mode: 'prepend', text: 'x' }, 'mode must be'],
+    ['propose in no way', { op: 'propose', target: 'goal', mode: null, text: 'x' }, 'mode must be'],
+    ['save as no kind', { op: 'update', id: 'm-1', rev: 1, title: 'x', kind: null }, 'kind must be'],
     ['propose without words', { op: 'propose', target: 'goal', text: ' ' }, 'needs `text`'],
     // What a save would leave out while it says "Saved".
     ['a text that is a number', { op: 'add', kind: 'fact', title: 'x', body: 7 }, '`body` must be text'],

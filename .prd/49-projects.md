@@ -82,7 +82,7 @@ Status: in-progress — 1단계(프로젝트와 메모리) · Date: 2026-12-25
 
 | 번호 | 요구사항 | 어디서 |
 |---|---|---|
-| C1 | 화면에서 새 작업이나 기존 작업에 명령한다. 한 번만 들어간다 | 대시보드의 길을 그대로 쓴다: `POST /api/dashboard/new-task`(`projectId` · `requestId`), `/session/:key/command`(`requestId` — `once-per-request.ts`, 10분, 메모리). 화면은 답을 받을 때까지 요청을 그대로 갖고 있다가 같은 번호로 다시 보낸다. 답은 봇이 말을 받아들였을 때 오고(`src/accepted-or-settled.ts`), 작업이 끝날 때까지 기다리지 않는다. 받아들인 뒤의 실패는 스레드에 보인다 |
+| C1 | 화면에서 새 작업이나 기존 작업에 명령한다. 한 번만 들어간다 | 대시보드의 길을 그대로 쓴다: `POST /api/dashboard/new-task`(`projectId` · `requestId`), `/session/:key/command`(`requestId` — `once-per-request.ts`, 10분, 메모리). 화면은 답을 받을 때까지 요청을 그대로 갖고 있다가 같은 번호로 다시 보낸다. 답은 봇이 말을 받아들였을 때 오고(`src/accepted-or-settled.ts`), 작업이 끝날 때까지 기다리지 않는다. 받아들인 뒤의 실패는 스레드에 보인다. 새 작업이 시작 직전에 거절되면(그 사이 보관한 프로젝트 등) 화면이 그 이유를 답으로 받고 쓴 글은 남는다(`new-task-launcher.ts` `onStartRefused`). 프로젝트에는 그 이유가 적힌 끝난 작업이 남고, 그 스레드에 다시 쓴 말은 프로젝트에서 이어진다(`task.ts` `keepRefusedStart`). 차례를 기다리다 취소되거나 프로젝트가 보관된 새 작업, 같은 작업이라 시작하지 않은 것도 같다(`keepUnstartedTask`) |
 | C2 | 새 작업은 프로젝트의 채널 · 저장소 · 모델 · 추론 강도를 기본값으로 쓴다 | 채널 · 모델 · 추론 강도는 화면이 요청에 채운다(`projects-tasks-client.ts` `cbPlan` — 지금 쓸 수 없는 기본값은 대신 쓰는 것을 알린다). 저장소는 서버가 프롬프트와 `<channel-repository>`의 첫 줄에 넣는다 |
 | C3 | 답변 · 중지 · 승인은 기존 작업 화면을 쓴다 | `board.ts`가 `dashboard.ts` `liveCardOf`(보드가 놓은 칸)를 그대로 읽는다 |
 | C4 | 만든 사람만 지시한다 | `projectTurnOf`(말한 사람 = 소유자) · `instruction-approval.ts` `allows`(승인 · 관리자 모드로도 열리지 않음) · 대시보드 `refuseProjectOutsider`. 스레드에 온 남의 말은 승인을 묻지 않고 거절한다 |

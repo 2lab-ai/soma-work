@@ -15,6 +15,7 @@ async function launchedEvent(projectId?: string) {
     getPermalink: async () => 'https://slack.example/p1',
     getSessionKey: (channel: string, threadTs: string) => `${channel}:${threadTs}`,
     hasSession: () => handleMessage.mock.calls.length > 0,
+    onStartRefused: () => () => {},
     handleMessage,
     makeSay: () => async () => ({ ts: 'say' }),
     sleep: async () => {},

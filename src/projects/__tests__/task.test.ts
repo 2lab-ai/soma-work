@@ -196,16 +196,67 @@ describe('joinNewCard', () => {
     expect(joinNewCard(session({ ownerId: OTHER }), KEY, card)).toMatchObject({ refused: 'not-owner' });
   });
 
-  it('archived, deleted, or without a sure sandbox: refused, and in no project', () => {
-    const card = { projectId: project.id, speaker: OWNER };
-    process.env.SOMA_SANDBOX_ALLOW_UNAVAILABLE = 'true';
-    expect(joinNewCard(session(), KEY, card)).toMatchObject({ refused: 'sandbox-off' });
-    delete process.env.SOMA_SANDBOX_ALLOW_UNAVAILABLE;
-    vault.setArchived(project.id, true);
-    expect(joinNewCard(session(), KEY, card)).toMatchObject({ refused: 'archived' });
-    expect(nothingKept()).toBe(false);
+  it('deleted meanwhile: refused, and in no project', () => {
     vault.delete(project.id);
-    expect(joinNewCard(session(), KEY, card)).toMatchObject({ refused: 'deleted' });
+    expect(joinNewCard(session(), KEY, { projectId: project.id, speaker: OWNER })).toMatchObject({
+      refused: 'deleted',
+    });
+    expect(vault.membershipOf('task-1')).toBeUndefined();
+  });
+
+  describe('its own project does not take it now (archived, or without a sure sandbox)', () => {
+    const card = { speaker: OWNER, request: 'Draft the notes' };
+    const next = () => session({ taskId: 'task-2' });
+    it.each([
+      ['archived', () => vault.setArchived(project.id, true), () => vault.setArchived(project.id, false)],
+      [
+        'sandbox-off',
+        () => {
+          process.env.SOMA_SANDBOX_ALLOW_UNAVAILABLE = 'true';
+        },
+        () => {
+          delete process.env.SOMA_SANDBOX_ALLOW_UNAVAILABLE;
+        },
+      ],
+    ])('%s: refused and kept with the reason, and its thread stays the project’s', (refused, close, open) => {
+      close();
+      const refusal = joinNewCard(session(), KEY, { ...card, projectId: project.id });
+      expect(refusal).toMatchObject({ refused });
+      reopen();
+      expect(vault.tasks(project.id)).toEqual([
+        expect.objectContaining({
+          taskId: 'task-1',
+          sessionKey: KEY,
+          request: 'Draft the notes',
+          result: refusal?.text.replace(/`/g, ''),
+          endedAt: expect.any(Number),
+        }),
+      ]);
+      // Asked again in that thread: refused for the same reason, without another record.
+      expect(joinNewCard(next(), KEY, card)).toEqual(refusal);
+      expect(vault.membershipOf('task-2')).toBeUndefined();
+      open();
+      expect(joinNewCard(next(), KEY, card)).toBeUndefined();
+      expect(vault.membershipOf('task-2')).toMatchObject({ project: { id: project.id } });
+    });
+
+    it('that it cannot be kept changes nothing of the refusal', () => {
+      vault.setArchived(project.id, true);
+      fs.writeFileSync(path.join(projectDir(dataDir, project.id), 'tasks'), 'not a folder');
+      expect(joinNewCard(session(), KEY, { ...card, projectId: project.id })).toMatchObject({ refused: 'archived' });
+      expect(joinNewCard(session({ taskId: undefined }), KEY, { ...card, projectId: project.id })).toMatchObject({
+        refused: 'archived',
+      });
+      expect(vault.membershipOf('task-1')).toBeUndefined();
+    });
+
+    it('an epic is none of its tasks, whatever state it is in', () => {
+      vault.setArchived(project.id, true);
+      expect(joinNewCard(session(), KEY, { ...card, projectId: project.id, special: true })).toMatchObject({
+        refused: 'archived',
+      });
+      expect(vault.membershipOf('task-1')).toBeUndefined();
+    });
   });
 
   it('a card without a task id, one that cannot be saved, and an unreadable vault do not start', () => {

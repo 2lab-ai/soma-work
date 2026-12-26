@@ -325,6 +325,11 @@ interface SessionInitializerDeps {
    * must not run. Absent → nothing to keep.
    */
   keepInProject?(fromTaskId: string | undefined, session: ConversationSession, sessionKey: string): boolean;
+  /**
+   * A new card may not start, and why: for whoever asked for it from outside Slack and waits for it to begin. Said as
+   * soon as the card is closed, before the thread is told (that post can fail). Absent → nobody waits.
+   */
+  newCardRefused?(sessionKey: string, notice: string): void;
 }
 
 /**
@@ -419,7 +424,11 @@ export class SessionInitializer {
     return this.makeMainFolder(session, owner, channel, threadTs, sessionKey);
   }
 
-  /** A card made just now that may not start: its thread reads why, and it is closed before anything of it runs. */
+  /**
+   * A card made just now that may not start: it is closed before anything of it runs, and its thread reads why. That
+   * post can fail, so the reason does not hang on it: the dashboard's launch hears it itself (`newCardRefused`), and a
+   * project keeps the start it refused (`joinProject`).
+   */
   private async haltNewCard(
     notice: string,
     card: Pick<SessionInitResult, 'session' | 'sessionKey' | 'userName' | 'workingDirectory'> & {
@@ -430,6 +439,7 @@ export class SessionInitializer {
     const { channel, threadTs, ...result } = card;
     // Closed first: Slack's client tries a failed post again for up to half an hour, and nothing may start meanwhile.
     this.deps.claudeHandler.terminateSession(card.sessionKey);
+    this.deps.newCardRefused?.(card.sessionKey, notice);
     try {
       await this.deps.slackApi.postMessage(channel, notice, { threadTs });
     } catch (error) {

@@ -11,7 +11,7 @@ import type { UserTaskEntry } from '../../user-task-queue/ledger';
 import { type RunningTask, UserTaskQueue } from '../../user-task-queue/user-task-queue';
 import { waitingInLine } from '../board';
 import { archiveProject, deleteProject, sessionKeyOfTask, setTaskSessions } from '../lifecycle';
-import { joinNewCard } from '../task';
+import { joinNewCard, keepUnstartedTask } from '../task';
 import { projectTurnOf } from '../turn';
 import { type Project, ProjectVault, setProjectVault } from '../vault';
 
@@ -88,6 +88,7 @@ function line(waiting: Array<{ key: string; projectId?: string; userId?: string 
         events.push(`${entry.sessionKey} ${reason} (${refusalOf('t1') ?? 'open'})`);
       },
     },
+    notStarted: keepUnstartedTask,
     now: () => 1_000 + seq,
     newId: () => `e${++seq}`,
   });
@@ -158,6 +159,19 @@ describe('archiveProject', () => {
     expect(h.started).toEqual([]);
     const back = vault.setArchived(project.id, false);
     expect(back.ok && waitingInLine(back.project)).toEqual([]);
+    // They stay in the project with the reason, and so do their threads: what is written there is no ordinary task.
+    const kept = vault.tasks(project.id).filter((task) => task.taskId !== 't1');
+    expect(kept.map((task) => [task.sessionKey, task.request]).sort()).toEqual([
+      ['1.1', 'work of 1.1'],
+      ['1.4', 'work of 1.4'],
+    ]);
+    for (const task of kept)
+      expect(task).toMatchObject({ endedAt: expect.any(Number), result: expect.stringContaining('보관') });
+    expect(['1.1', '1.2', '1.4'].map((key) => vault.projectOfThread(key)?.id)).toEqual([
+      project.id,
+      undefined,
+      project.id,
+    ]);
   });
 
   it('a message to a closed task that waits in the line leaves it too, and does not start once the project is back', () => {
@@ -199,6 +213,7 @@ describe('deleteProject', () => {
     expect(whenHalted).toEqual(['deleted']);
     expect(h.left()).toEqual(['1.2']);
     expect(vault.get(project.id)).toBeUndefined();
+    expect(vault.projectOfThread('1.1')).toBeUndefined();
     expect(deleteProject(project.id)).toEqual({ deleted: false, notStopped: 0 });
     expect(deleteProject('__proto__')).toEqual({ deleted: false, notStopped: 0 });
     expect(halted).toEqual(['C0-t1']);

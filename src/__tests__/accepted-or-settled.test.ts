@@ -36,15 +36,18 @@ describe('acceptedOrSettled', () => {
   });
 
   it('a message that is not taken: done when the send ends, not before', async () => {
-    const turn = held();
-    let done = false;
-    const answer = acceptedOrSettled(() => turn.run, vi.fn()).then(() => {
-      done = true;
-    });
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(done).toBe(false);
-    turn.end();
-    await answer;
+    vi.useFakeTimers();
+    try {
+      const turn = held();
+      const done = vi.fn();
+      const answer = acceptedOrSettled(() => turn.run, vi.fn()).then(done);
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      expect(done).not.toHaveBeenCalled();
+      turn.end();
+      await answer;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('a failure before it was taken is the caller’s', async () => {

@@ -1082,6 +1082,7 @@ export class SlackHandler {
         })?.text,
       keepInProject: (fromTaskId, session, sessionKey) =>
         carryProjectTask(fromTaskId, session as ConversationSession, sessionKey),
+      newCardRefused: (sessionKey, notice) => this.noteStartRefused(sessionKey, notice),
     });
 
     // Wire turn completion notification channels. `slackBlockKitChannel`
@@ -4316,6 +4317,35 @@ export class SlackHandler {
       waiter();
     } catch (error) {
       this.logger.warn('A turn-acceptance waiter raised', { key, error: (error as Error)?.message ?? String(error) });
+    }
+  }
+
+  /**
+   * Hear that the card `sessionKey`, one a host starts through `handleMessage`, may not start, and the sentence its
+   * thread gets for it. Told at once, whether or not Slack takes that post. Returns the unregister (call it once the
+   * card exists or `handleMessage` settled).
+   */
+  onStartRefused(sessionKey: string, refused: (notice: string) => void): () => void {
+    this.startRefusalWaiters.set(sessionKey, refused);
+    return () => {
+      if (this.startRefusalWaiters.get(sessionKey) === refused) this.startRefusalWaiters.delete(sessionKey);
+    };
+  }
+
+  private readonly startRefusalWaiters = new Map<string, (notice: string) => void>();
+
+  /** The new card `sessionKey` may not start (see {@link onStartRefused}): its waiter, once. Never throws. */
+  private noteStartRefused(sessionKey: string, notice: string): void {
+    const waiter = this.startRefusalWaiters.get(sessionKey);
+    if (!waiter) return;
+    this.startRefusalWaiters.delete(sessionKey);
+    try {
+      waiter(notice);
+    } catch (error) {
+      this.logger.warn('A start-refusal waiter raised', {
+        sessionKey,
+        error: (error as Error)?.message ?? String(error),
+      });
     }
   }
 

@@ -1403,6 +1403,7 @@ async function start() {
         hasSession: (sessionKey) =>
           !!claudeHandler.getSessionRegistry().getSessionByKey(sessionKey) ||
           !!getActiveUserTaskQueue()?.queue.waitingEntryFor(sessionKey),
+        onStartRefused: (sessionKey, refused) => slackHandler.onStartRefused(sessionKey, refused),
         listUserSessions: (userId) => {
           const out: Array<{ channelId: string; lastActivity: number }> = [];
           for (const session of claudeHandler.getAllSessions().values()) {
