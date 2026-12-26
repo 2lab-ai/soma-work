@@ -132,6 +132,34 @@ describe('generatedSessionSecret', () => {
     }
   });
 
+  it('a key of the other process that was moved away and cannot be put back stays on disk', async () => {
+    const other = 'ab'.repeat(32);
+    fs.mkdirSync(SECRETS_DIR, { recursive: true });
+    fs.writeFileSync(FILE, 'abc');
+    vi.doMock('node:fs', async (original) => {
+      const real = await original<typeof import('node:fs')>();
+      const failing = {
+        renameSync: (from: string, to: string) => {
+          if (from === FILE) real.writeFileSync(FILE, `${other}\n`); // saved right before the move
+          real.renameSync(from, to);
+        },
+        linkSync: (from: string, to: string) => {
+          if (from.endsWith('.aside')) throw Object.assign(new Error('EIO'), { code: 'EIO' });
+          real.linkSync(from, to);
+        },
+      };
+      return { ...real, ...failing, default: { ...real, ...failing } };
+    });
+    try {
+      expect((await fresh())()).toMatch(/^[0-9a-f]{64}$/);
+      const left = fs.readdirSync(SECRETS_DIR);
+      expect(left).toHaveLength(1);
+      expect(fs.readFileSync(path.join(SECRETS_DIR, left[0]), 'utf-8').trim()).toBe(other);
+    } finally {
+      vi.doUnmock('node:fs');
+    }
+  });
+
   it('is flushed under its own name, not only under the temporary one', async () => {
     const flushed: string[][] = [];
     vi.doMock('@soma/common/atomic-write', async (original) => {

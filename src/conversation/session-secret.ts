@@ -60,12 +60,13 @@ function save(file: string, created: string): string {
       const first = readKey(file);
       if (first) return first;
       // Not a key when it was read. By now it may be one: look at what was moved, and put a key back.
-      if (move(file, aside) && readKey(aside)) link(aside, file);
+      if (!move(file, aside)) continue;
+      if (readKey(aside)) link(aside, file);
+      fs.rmSync(aside, { force: true }); // not in `finally`: a key that could not be put back is only here
     }
     throw new Error('the key file is damaged and could not be replaced');
   } finally {
     fs.rmSync(own, { force: true });
-    fs.rmSync(aside, { force: true });
   }
 }
 

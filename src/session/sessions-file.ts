@@ -96,27 +96,25 @@ function identitiesOf(record: object): string[] {
 }
 
 /**
- * The whole records of a list that does not parse. `JSON.stringify(list, null, 2)` puts a record's braces alone on
- * their lines at an indent of two, and a line break inside a string is escaped, so those lines are the records' edges.
- * A lost line break leaves the end of one record, or the start of the list, on the line where the next one starts.
+ * The whole records of a list that does not parse. `JSON.stringify(list, null, 2)` puts a record's braces on lines of
+ * their own at an indent of two and everything in it deeper, and a line break inside a string is escaped. So a brace at
+ * an indent of two or less is a record's edge, also where a lost line break left it behind the edge before it.
  */
 export function salvageRecords(text: string): object[] {
-  const records: object[] = [];
-  let start = -1;
-  const lines = text.split('\n');
-  for (const [index, line] of lines.entries()) {
-    const ends = line.startsWith('  }');
-    if (ends && start >= 0) {
-      try {
-        records.push(JSON.parse(`{\n${lines.slice(start + 1, index).join('\n')}\n}`));
-      } catch {
-        // Damaged inside: this record is only in the kept file.
-      }
-      start = -1;
+  const starts = [...text.matchAll(/(?:^|\n)(?: {0,2}|(?:\[| {0,2}\})[^\n]*?)\{/g)].map(
+    (m) => m.index + m[0].length - 1,
+  );
+  return starts.flatMap((start, i) => {
+    const part = text.slice(start, starts[i + 1]);
+    const edge = /\n {0,2}\}/.exec(part);
+    const end = edge ? edge.index + edge[0].length : part.lastIndexOf('}') + 1;
+    try {
+      const record = JSON.parse(part.slice(0, end));
+      return 'key' in record ? [record] : []; // Its first field: without it, this is only a part of a record.
+    } catch {
+      return []; // Damaged inside: this record is only in the kept file.
     }
-    if (line === '  {' || (line.endsWith('  {') && (ends || index === 0))) start = index;
-  }
-  return records;
+  });
 }
 
 /**

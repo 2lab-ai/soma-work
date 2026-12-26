@@ -16,12 +16,21 @@ const rec = (i: number, extra: Record<string, unknown> = {}) => ({
   threadTs: `${i}.1`,
   taskId: `t${i}`,
   sessionId: `s${i}`,
-  // Text that looks like the end of a record: it is inside a string, so its newline is escaped.
-  title: `title ${i}\n  },\n  {`,
+  // Text that looks like the edge of a record: inside a string a line break is escaped, and U+2028 is not one.
+  title: `title ${i}\n  },\n  {\u2028  {`,
+  halt: { atMs: i, tools: [{ name: 'a' }, {}] },
   ...extra,
 });
 const many = (n: number) => Array.from({ length: n }, (_, i) => rec(i));
 const pretty = (value: unknown) => JSON.stringify(value, null, 2);
+const parses = (text: string) => {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+};
 
 let dir: string;
 let file: string;
@@ -59,16 +68,43 @@ describe('salvageRecords', () => {
 
   it.each([
     ['lost', ''],
-    ['another character', '#'],
-  ])('the line break between two records is %s: both are whole', (_, broken) => {
-    const text = pretty(many(4));
-    const second = text.indexOf('\n  },\n  {') + '\n  },'.length;
-    const cut = text.slice(0, second) + broken + text.slice(second + 1);
-    expect(keysOf(salvageRecords(cut))).toEqual(['C1:0.1', 'C1:1.1', 'C1:2.1', 'C1:3.1']);
+    ['a #', '#'],
+    ['a line break', '\n'],
+    ['a quote', '"'],
+    ['an opening brace', '{'],
+    ['a closing brace', '}'],
+  ])('any one character %s costs one record at most, and changes none', (_, instead) => {
+    const text = pretty(many(3));
+    const whole = many(3).map(pretty);
+    for (let at = 0; at < text.length; at++) {
+      const damaged = text.slice(0, at) + instead + text.slice(at + 1);
+      if (parses(damaged)) continue;
+      const read = salvageRecords(damaged).map(pretty);
+      expect(whole, `character ${at}`).toEqual(expect.arrayContaining(read));
+      expect(new Set(read).size, `character ${at}`).toBeGreaterThanOrEqual(2);
+    }
   });
 
-  it('the line break before the first record is lost: it is whole', () => {
-    expect(keysOf(salvageRecords(pretty(many(2)).replace('[\n', '[').slice(0, -1)))).toEqual(['C1:0.1', 'C1:1.1']);
+  it('a line break or a space of the indent lost costs no record, even when the file is cut too', () => {
+    const text = pretty(many(4)).slice(0, -20);
+    for (const { index } of text.matchAll(/\n/g)) {
+      for (const at of text[index + 1] === ' ' ? [index, index + 1] : [index]) {
+        const read = salvageRecords(text.slice(0, at) + text.slice(at + 1));
+        expect(keysOf(read), `character ${at}`).toEqual(['C1:0.1', 'C1:1.1', 'C1:2.1']);
+      }
+    }
+  });
+
+  it('a line break between two records, or before the first, that became something else costs none', () => {
+    const text = pretty(many(3));
+    for (const [edge, broken] of [
+      ['\n  },\n  {', '\n  },#  {'],
+      ['\n  },\n  {', '\n  },{'],
+      ['[\n  {', '[#  {'],
+      ['[\n  {', '[{'],
+    ]) {
+      expect(keysOf(salvageRecords(text.replace(edge, broken))), broken).toEqual(['C1:0.1', 'C1:1.1', 'C1:2.1']);
+    }
   });
 });
 

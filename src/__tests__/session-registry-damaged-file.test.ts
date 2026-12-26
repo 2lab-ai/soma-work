@@ -148,6 +148,7 @@ describe('a damaged sessions.json', () => {
     fs.writeFileSync(FILE, pretty(records));
     const { loaded } = boot();
     expect(loaded).toBe(50);
+    expect(onDisk().map((s) => s.key)).toEqual(many(50).map((s) => s.key));
     expect(damagedCopies()).toHaveLength(1);
   });
 
