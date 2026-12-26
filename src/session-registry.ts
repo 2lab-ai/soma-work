@@ -5148,7 +5148,8 @@ export class SessionRegistry {
   private isArchivedSince(saved: SerializedSession): boolean {
     try {
       const last = getArchiveStore().latest(this.getSessionKey(saved.channelId, saved.threadTs));
-      return last !== null && last.archivedAt >= Date.parse(saved.lastActivity);
+      // Not `>=`: with a time that cannot be read it stays out, where its archive can still be revived.
+      return last !== null && !(last.archivedAt < Date.parse(saved.lastActivity));
     } catch {
       return false; // no thread to look up: the load decides
     }

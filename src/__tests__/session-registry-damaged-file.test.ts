@@ -171,6 +171,13 @@ describe('a damaged sessions.json', () => {
     expect(afterRestart.createSession('U1', 'User', 'C1', '1001.1').safeguardHalt).toBeTruthy();
   });
 
+  it('so does one whose thread cannot be read, by the key it was saved under', () => {
+    fs.writeFileSync(FILE, pretty([rec(0), rec(1, { safeguardHalt: { atMs: 1 }, channelId: '' })]));
+    for (const { registry } of [boot(), boot()]) {
+      expect(registry.createSession('U1', 'User', 'C1', '1001.1').safeguardHalt).toMatchObject({ atMs: 1 });
+    }
+  });
+
   it('so does one whose halt cannot be read either', () => {
     for (const safeguardHalt of [{}, { atMs: 'x' }, 'flagged', [], '', 0, false, null]) {
       fs.writeFileSync(FILE, pretty([rec(0), rec(1, { safeguardHalt, sourceWorkingDirs: { not: 'a list' } })]));
@@ -368,14 +375,16 @@ describe('a damaged sessions.json', () => {
 
   it('nor from one that could not be renewed when it ended, unless it was revived since', () => {
     fs.writeFileSync(FILE, pretty(many(3)));
-    const { registry } = boot();
-    const stale = fs.readFileSync(`${FILE}.bak`, 'utf-8');
-    registry.terminateSession('C1-1001.1');
-    fs.writeFileSync(`${FILE}.bak`, stale);
-    fs.writeFileSync(FILE, '');
-    const { registry: next, loaded } = boot();
-    expect(loaded).toBe(2);
-    expect(next.getSession('C1', '1001.1')).toBeUndefined();
+    const { lastActivity } = rec(1);
+    boot().registry.terminateSession('C1-1001.1');
+    // With a time that cannot be read it is left out too: its archive has it, and can be revived.
+    for (const stale of [{ lastActivity }, { lastActivity: 'x' }]) {
+      fs.writeFileSync(`${FILE}.bak`, pretty([rec(0), rec(1, stale), rec(2)]));
+      fs.writeFileSync(FILE, '');
+      const { registry, loaded } = boot();
+      expect(loaded).toBe(2);
+      expect(registry.getSession('C1', '1001.1')).toBeUndefined();
+    }
 
     const revived = rec(1, { lastActivity: new Date(Date.now() + 1000).toISOString() });
     fs.writeFileSync(`${FILE}.bak`, pretty([rec(0), revived]));

@@ -192,9 +192,14 @@ describe('generatedSessionSecret', () => {
 });
 
 describe('the sign-in cookie of an install that set no key', () => {
-  it('still signs its owner in after a restart', async () => {
+  it.each([
+    ['no login configured', ''],
+    ['a Google login', 'configured'],
+  ])('still signs its owner in after a restart (%s)', async (_name, google) => {
     vi.stubEnv('CONVERSATION_VIEWER_TOKEN', '');
     vi.stubEnv('DASHBOARD_JWT_SECRET', '');
+    vi.stubEnv('GOOGLE_CLIENT_ID', google);
+    vi.stubEnv('GOOGLE_CLIENT_SECRET', google);
     const boot = async () => {
       vi.resetModules();
       const oauth = await import('../oauth');

@@ -99,6 +99,8 @@ describe('ConversationWebServer Authentication', () => {
       const login = await inject({ method: 'GET', url: `/auth/sso?token=${encodeURIComponent(token)}` });
       const cookie = String(login.headers['set-cookie']).split(';')[0];
       expect(await first({ cookie })).toMatchObject({ type: 'hello' });
+      const { wsAuthDeadline } = await import('../dashboard');
+      expect(wsAuthDeadline('oauth_jwt', cookie)).toBeGreaterThan(Date.now());
     });
 
     it('the Slack `dashboard` link signs in with no login configured, as an admin only when ADMIN_USERS says so', async () => {
