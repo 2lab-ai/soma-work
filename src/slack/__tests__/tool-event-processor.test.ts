@@ -575,6 +575,51 @@ describe('ToolEventProcessor', () => {
       expect(sink).not.toHaveBeenCalled();
       expect(mockSay).not.toHaveBeenCalled();
     });
+
+    describe('a save to a project’s memory that was refused', () => {
+      const RUN = 'mcp__model-command__run';
+      const LINE = '⚠️ *프로젝트 메모리에 저장하지 못했습니다*';
+      const say = () => (mockSay as unknown as ReturnType<typeof vi.fn>).mock.calls.map(([message]) => message.text);
+      const answer = (body: object) => [
+        { type: 'text', text: JSON.stringify({ type: 'model_command_result', commandId: 'PROJECT_MEMORY', ...body }) },
+      ];
+      const REFUSED = answer({ ok: true, payload: { ok: false, message: 'Not saved: SECRET WORDS' } });
+      const SAVED = answer({
+        ok: true,
+        payload: { ok: true, message: 'Saved.', item: { title: '"payload":{"ok":false' } },
+      });
+
+      /** One call and its answer, in a mode; what the thread was then told. */
+      async function told(op: string, result: unknown, logVerbosity: number, isError = false): Promise<string[]> {
+        (mockSay as unknown as ReturnType<typeof vi.fn>).mockClear();
+        const context: ToolEventContext = { ...makeContextWithTurn(undefined), logVerbosity };
+        const input = { commandId: 'PROJECT_MEMORY', params: { op, kind: 'fact', title: 'SECRET WORDS' } };
+        await processor.handleToolUse([{ id: 'tu_save', name: RUN, input }], context);
+        await processor.handleToolResult([{ toolUseId: 'tu_save', toolName: RUN, result, isError }], context);
+        return say();
+      }
+
+      it.each([
+        'minimal',
+        'compact',
+        'detail',
+        'verbose',
+      ] as const)('%s: the thread, which was told of the save, is told that it did not happen, in one line without its words', async (mode) => {
+        const mask = getVerbosityFlags(mode);
+        expect(await told('add', REFUSED, mask)).toEqual([LINE]);
+        // The command itself failed: no project, a memory that cannot be read, parameters it does not take.
+        expect(await told('add', answer({ ok: false, error: { code: 'CONTEXT_ERROR' } }), mask, true)).toEqual([LINE]);
+      });
+
+      it('a save that was made, and another call that was refused, get no such line', async () => {
+        for (const mode of ['minimal', 'compact', 'detail', 'verbose'] as const) {
+          const mask = getVerbosityFlags(mode);
+          expect((await told('add', SAVED, mask)).join(), mode).not.toContain(LINE);
+          expect((await told('update', REFUSED, mask)).join(), mode).not.toContain(LINE);
+        }
+        expect(await told('update', REFUSED, 0)).toEqual([]);
+      });
+    });
   });
 
   describe('cleanup', () => {

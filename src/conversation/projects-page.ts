@@ -1,0 +1,620 @@
+/**
+ * The project pages: the list (`/dashboard/projects`), one project (`/dashboard/projects/:id`), and what a person sees
+ * when there is none. Separate pages, not views inside `dashboard.ts`, built the way the settings page is: the same
+ * tokens, kit, app bar and scripts in the head.
+ *
+ * Each is a static shell with no one's data in it. The client reads the project's id from the address and gets the rest
+ * as JSON (routes and answers: `projects-routes.ts`): projects-client.ts is what both pages share and the list,
+ * projects-tasks-client.ts the project's work, projects-memory-client.ts what its tasks always read.
+ */
+
+import { PROJECTS_COMMON_JS, PROJECTS_LIST_JS } from './projects-client';
+import { PROJECTS_LINK_JS } from './projects-link-client';
+import { PROJECT_MEMORY_JS } from './projects-memory-client';
+import { PROJECT_TASKS_JS } from './projects-tasks-client';
+import { soundClientJs } from './sound-client';
+import { themeClientJs } from './theme-client';
+import { fillUiIcons, pageTokenAliases, UI_LIB_VERSION, uiLibKitCss, uiLibTokensCss } from './ui-lib';
+
+/** The library has no pin. Drawn on its 16-grid with its stroke. */
+const PIN_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" focusable="false" aria-hidden="true"><path d="M6 2.5h4M6.6 2.5v4L4.5 9.2h7L9.4 6.5v-4M8 9.2v4.3"/></svg>';
+
+const PAGE_CSS = `
+* { margin: 0; padding: 0; box-sizing: border-box; }
+:root {
+  /* Status words: 70% of the status toward the ink, at least 4.5:1 on the page's surfaces in light and dark. */
+  --tint-wait-fg: color-mix(in srgb, var(--st-wait) calc(70% * var(--chroma, 1)), var(--text));
+  --tint-run-fg: color-mix(in srgb, var(--st-run) calc(70% * var(--chroma, 1)), var(--text));
+  --tint-done-fg: color-mix(in srgb, var(--st-done) calc(70% * var(--chroma, 1)), var(--text));
+  --tint-fail-fg: color-mix(in srgb, var(--st-fail-text) calc(70% * var(--chroma, 1)), var(--text));
+  --scrim: rgba(20, 20, 22, 0.32);
+  --topbar-h: 56px;
+}
+[data-theme="dark"] { --scrim: rgba(0, 0, 0, 0.56); }
+[hidden] { display: none !important; }
+/* What the page scrolls to stops under the bar, which stays at the top. */
+html { scroll-padding-top: calc(var(--topbar-h) + 12px); }
+html, body { background: var(--bg); color: var(--text); font-family: var(--font); font-size: 14px; line-height: 1.45; letter-spacing: 0; -webkit-font-smoothing: antialiased; }
+/* Korean breaks between words; a name without a space still never leaves its box. */
+body { overflow-wrap: anywhere; }
+html:lang(ko) body { word-break: keep-all; }
+/* @2lab.ai/ui elements draw with these tokens, set on a wrapper of theirs (as on the settings page). */
+.ui-tok {
+  --ui-bg: var(--bg); --ui-surface: var(--surface); --ui-surface-raised: var(--surface-raised);
+  --ui-border: var(--border); --ui-border-focus: var(--border-focus); --ui-text: var(--text);
+  --ui-text-secondary: var(--text-secondary); --ui-text-tertiary: var(--text-tertiary); --ui-accent: var(--accent);
+  --ui-font: var(--font); --ui-mono: var(--mono);
+}
+a { color: var(--accent); text-underline-offset: 2px; }
+:is(a, button, summary, select, [tabindex]):focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; border-radius: 6px; }
+ul { list-style: none; }
+.topbar { position: sticky; top: 0; z-index: 20; min-width: 0; }
+ui-app-bar:not(:defined) { display: block; height: var(--topbar-h); }
+#pj-trouble:not(:empty) { max-width: 1440px; margin: 0 auto; padding: 16px 20px 0; }
+.ui-notice .pj-notice-in { flex: 1 1 auto; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+.pj-notice-in > div:first-child { flex: 1 1 220px; min-width: 0; }
+.pj-notice-in p { margin-top: 2px; }
+.ui-notice a.ui-btn { color: var(--ib-text); text-decoration: none; }
+.pj-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.pj-field { display: grid; gap: 5px; }
+.pj-field > label { font-size: 12.5px; font-weight: 600; color: var(--text-secondary); }
+.pj-field .ui-input { width: 100%; }
+.pj-field small, .pj-count-n { font-size: 12px; color: var(--ib-muted); }
+.pj-count-n.is-over { color: var(--tint-fail-fg); font-weight: 600; }
+.pj-count-n:empty { display: none; }
+.pj-count-n { justify-self: end; font-variant-numeric: tabular-nums; }
+textarea.ui-input { resize: vertical; line-height: 1.5; padding-top: 8px; padding-bottom: 8px; field-sizing: content; }
+/* Long text: cut to some lines, its button shows only while something is cut (pjMeasureClamps). */
+.is-clamped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: var(--lines, 4); overflow: hidden; }
+.ui-btn.pj-more { justify-self: start; min-height: 24px; margin-left: -10px; color: var(--text-secondary); }
+.pj-latest { max-height: 220px; overflow: auto; margin-top: 8px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); font-size: 13px; white-space: pre-wrap; }
+/* 내 답 필요 · 검토 · 진행 중: a number that wants something has its status colour. */
+.pj-counts { display: inline-flex; flex-wrap: wrap; gap: 2px 10px; font-size: 12px; color: var(--ib-muted); font-variant-numeric: tabular-nums; }
+.pj-count b { font-weight: 600; }
+.pj-count[data-tone="wait"] { color: var(--tint-wait-fg); }
+.pj-count[data-tone="done"] { color: var(--tint-done-fg); }
+.pj-count[data-tone="run"] { color: var(--tint-run-fg); }
+details > summary { cursor: pointer; }
+/* ── Nothing here ── */
+.pj-none { max-width: 520px; margin: 12vh auto 0; padding: 0 20px; display: grid; justify-items: center; gap: 10px; text-align: center; }
+.pj-none > svg { width: 28px; height: 28px; color: var(--ib-muted); }
+.pj-none h1, .pj-none h2 { font-size: 18px; font-weight: 650; letter-spacing: -0.01em; }
+.pj-none h2:focus { outline: 0; }
+.pj-none p { color: var(--text-secondary); }
+.pj-none code { font-family: var(--mono); font-size: 12.5px; }
+.pj-none .ui-btn { margin-top: 6px; text-decoration: none; }
+/* ── Dialogs: the settings page's (a raised card; it and its scrim fade) ── */
+dialog { margin: auto; border: 1px solid var(--border); border-radius: 16px; background: var(--surface); color: var(--text); padding: 20px; max-width: 440px; width: calc(100% - 32px); max-height: calc(100dvh - 32px); overflow: auto; box-shadow: var(--ib-shadow-raised); opacity: 0; transform: scale(0.97); transition: opacity var(--dur-fade) var(--ease-out), transform var(--dur-fade) var(--ease-out), overlay var(--dur-fade) allow-discrete, display var(--dur-fade) allow-discrete; }
+dialog[open] { opacity: 1; transform: none; transition-duration: var(--dur-expand); }
+@starting-style { dialog[open] { opacity: 0; transform: scale(0.97); } }
+dialog::backdrop { background: var(--scrim); opacity: 0; transition: opacity var(--dur-fade) var(--ease-out), overlay var(--dur-fade) allow-discrete, display var(--dur-fade) allow-discrete; }
+dialog[open]::backdrop { opacity: 1; }
+@starting-style { dialog[open]::backdrop { opacity: 0; } }
+dialog h3 { font-size: 16px; font-weight: 650; letter-spacing: -0.01em; }
+dialog form { display: grid; gap: 14px; }
+dialog p { font-size: 13px; color: var(--text-secondary); }
+dialog summary { font-size: 13px; font-weight: 600; color: var(--text-secondary); padding: 4px 0; }
+dialog details[open] > summary { margin-bottom: 10px; }
+.pf-grid { display: grid; gap: 14px; }
+.pf-two { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 14px 12px; }
+#project-form { max-width: 520px; }
+#pf-channel-note:empty { display: none; }
+#pf-goal { min-height: 64px; max-height: 200px; }
+.pp-del-list { display: grid; gap: 6px; font-size: 13px; color: var(--text-secondary); }
+.pp-del-list strong { display: block; color: var(--text); }
+@media (pointer: coarse) {
+  /* 16px text, so iOS does not zoom into a focused field; 44px targets. */
+  .ui-input, input, select, textarea { font-size: 16px !important; }
+  details > summary { padding-block: 12px !important; }
+  .ui-btn.pj-more { min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+`;
+
+const LIST_CSS = `
+.pl { max-width: 1080px; margin: 0 auto; padding: 28px 20px 64px; }
+.pl-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 18px; }
+.pl-head h1 { font-size: 20px; font-weight: 650; letter-spacing: -0.02em; }
+.pl-head .ui-btn { margin-left: auto; }
+.pl ul { display: grid; gap: 8px; }
+.pj-card { display: grid; grid-template-columns: minmax(0, 1fr) auto 150px; align-items: center; gap: 6px 24px; padding: 14px 16px; border: 1px solid var(--ib-card-border); border-radius: 12px; background: var(--ib-card); box-shadow: var(--ib-shadow); color: var(--text); text-decoration: none; transition: border-color 150ms ease, transform var(--dur-press) var(--ease-out); }
+.pj-card:active { transform: scale(0.995); }
+.pj-card:focus-visible { border-radius: 12px; }
+.pj-card-main { display: grid; gap: 2px; min-width: 0; }
+.pj-card strong { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
+.pj-card-goal { font-size: 13px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pj-card-end { display: flex; justify-content: space-between; gap: 12px; font-size: 12.5px; color: var(--ib-muted); font-variant-numeric: tabular-nums; }
+.pl-shelf { margin-top: 28px; }
+.pl-shelf > summary { width: fit-content; font-size: 13px; font-weight: 600; color: var(--text-secondary); padding: 4px 0; margin-bottom: 8px; }
+.pl-shelf .pj-card { box-shadow: none; }
+.pl .ui-skeleton { height: 72px; border-radius: 12px; }
+.pl-empty { display: grid; justify-items: center; gap: 8px; padding: 56px 20px; border: 1px dashed var(--ib-card-border); border-radius: 16px; text-align: center; }
+.pl-empty > svg { width: 24px; height: 24px; color: var(--ib-muted); }
+.pl-empty h2 { font-size: 16px; font-weight: 650; }
+.pl-empty p { max-width: 460px; color: var(--text-secondary); }
+.pl-empty .ui-btn { margin-top: 8px; }
+@media (hover: hover) and (pointer: fine) { .pj-card:hover { border-color: var(--ib-muted); } }
+@media (max-width: 759px) {
+  .pl { padding: 18px 12px 48px; }
+  .pj-card { grid-template-columns: minmax(0, 1fr); }
+  .pj-card-goal { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+  .pj-card-end { justify-content: flex-start; }
+}
+`;
+
+const PROJECT_CSS = `
+.pp { display: grid; grid-template-columns: 236px minmax(0, 1fr) minmax(340px, 392px); align-items: start; gap: 28px; max-width: 1480px; margin: 0 auto; padding: 20px 20px 64px; }
+/* The list and the memory stay in place while the tasks scroll, each with its own scroll. */
+.pp-rail, .pp-side { position: sticky; top: calc(var(--topbar-h) + 12px); max-height: calc(100dvh - var(--topbar-h) - 24px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--ib-card-border) transparent; }
+.pp-rail { padding: 4px; margin: -4px; }
+.pp-rail-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 0 8px 10px; font-size: 13px; font-weight: 650; }
+.pp-rail-head a { color: inherit; text-decoration: none; }
+.pp-rail ul { display: grid; gap: 2px; }
+.pp-rail-row { display: grid; gap: 3px; padding: 8px 10px; border-radius: 10px; color: var(--text); text-decoration: none; transition: background-color 150ms ease; }
+.pp-rail-row strong { font-size: 13.5px; font-weight: 600; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.pp-rail-row .pj-counts { font-size: 11.5px; gap: 1px 8px; }
+.pp-rail-row[aria-current="page"] { background: var(--ib-pill); }
+.pp-rail-ago { font-size: 11.5px; color: var(--ib-muted); }
+.pp-rail-shelf { margin-top: 12px; }
+.pp-rail-shelf > summary { font-size: 12.5px; font-weight: 600; color: var(--text-secondary); padding: 6px 10px; }
+/* ── Header ── */
+.pp-mid { min-width: 0; display: grid; gap: 16px; }
+.pp-head { display: grid; grid-template: "name cost acts" auto "goal goal goal" auto / minmax(0, 1fr) auto auto; align-items: start; gap: 4px 12px; }
+.pp-back { display: none; grid-area: back; justify-self: start; align-items: center; gap: 4px; margin-left: -3px; font-size: 13px; color: var(--text-secondary); text-decoration: none; }
+.pp-back svg { width: 13px; height: 13px; }
+.pp-head h1 { grid-area: name; font-size: 20px; font-weight: 650; line-height: 1.3; letter-spacing: -0.02em; }
+.pp-goal-box { grid-area: goal; display: grid; justify-items: start; }
+#pp-goal { --lines: 2; max-width: 72ch; color: var(--text-secondary); white-space: pre-line; }
+.pp-head-end { grid-area: acts; display: flex; align-items: center; gap: 8px; }
+#pp-cost { grid-area: cost; font-size: 13px; line-height: 34px; color: var(--text-secondary); white-space: nowrap; font-variant-numeric: tabular-nums; }
+#pp-cost b { color: var(--text); font-weight: 600; }
+#pp-banner:empty { display: none; }
+/* ── Command box ── */
+.cb { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--ib-card-border); border-radius: 14px; background: var(--ib-card); box-shadow: var(--ib-shadow); }
+.cb:focus-within { border-color: var(--ib-muted); }
+textarea#cb-text { min-height: 72px; max-height: 40vh; width: 100%; padding: 4px 4px 0; border: 0; background: transparent; box-shadow: none; font: inherit; font-size: 14.5px; resize: none; }
+textarea#cb-text:focus-visible { outline: 0; }
+.cb-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.cb-row .ui-select-chip { min-width: 0; max-width: 100%; }
+.cb-row .ui-select-chip select { min-width: 0; max-width: 220px; text-overflow: ellipsis; }
+.cb-start { display: contents; }
+.cb-end { display: flex; align-items: center; gap: 10px; margin-left: auto; }
+.cb-end .ui-btn { min-width: 82px; }
+#cb-about { display: grid; gap: 4px; font-size: 12.5px; color: var(--text-secondary); }
+#cb-about:empty, #cb-note:empty, #cb-again:empty { display: none; }
+/* ── Tasks ── */
+.pp-tabs { display: none; }
+.pg:not([hidden]) ~ .pg { margin-top: 18px; }
+.pg h2 { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 13px; font-weight: 650; }
+.pg-rows { border: 1px solid var(--ib-card-border); border-radius: 12px; background: var(--ib-card); box-shadow: var(--ib-shadow); }
+.pt { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 10px; padding: 11px 14px; }
+.pt + .pt { border-top: 1px solid var(--ib-card-border); }
+.pt-mark { display: grid; place-items: center; height: 20px; color: var(--ib-muted); }
+.pt-mark svg { width: 14px; height: 14px; }
+#pg-answer .pt-mark { color: var(--st-wait); }
+#pg-review .pt-mark { color: var(--st-done); }
+#pg-running .pt-mark { --ui-tone: var(--st-run); }
+.pt-main { min-width: 0; display: grid; gap: 3px; }
+.pt-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.pt-title { min-width: 0; max-width: 100%; font-weight: 600; color: var(--text); text-decoration: none; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.pt-line .ui-status.is-pill { flex: none; height: 20px; padding: 0 8px 0 7px; font-size: 11.5px; }
+.pt-say { font-size: 13px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The whole text for a press on it, and for the keyboard while it is in the row. A mouse press on a button must not
+   move the row under it, so :focus-within alone would be wrong. */
+.pt-say.is-open, .pt:has(:focus-visible) .pt-say { white-space: pre-line; }
+.pt-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-height: 28px; font-size: 12.5px; color: var(--ib-muted); font-variant-numeric: tabular-nums; }
+.pt-foot a { color: var(--text-secondary); }
+.pt-link { display: inline-flex; gap: 4px; }
+.pt-link b { font-weight: 600; }
+.pt-link[data-state="open"] b { color: var(--tint-done-fg); }
+.pt-link[data-state="merged"] b { color: var(--tint-run-fg); }
+.pt-link[data-state="closed"] b { color: var(--tint-fail-fg); }
+.pt-foot .pt-more { margin-left: auto; }
+#pg-done-all { margin-top: 8px; }
+.pp-none { padding: 40px 20px; border: 1px dashed var(--ib-card-border); border-radius: 14px; text-align: center; color: var(--text-secondary); }
+.pp-tasks .ui-skeleton + .ui-skeleton { margin-top: 10px; }
+/* ── What the tasks always read ── */
+.pp-side { display: grid; gap: 14px; padding: 4px; margin: -4px; }
+.pp-side > .ui-card { min-width: 0; }
+.pp-side .ui-card > header { display: flex; align-items: center; gap: 8px; min-height: 52px; padding: 10px 10px 10px 16px; }
+.pp-side .ui-card > header > .is-end { margin-left: auto; }
+.pp-side .ui-card > .is-body { display: grid; gap: 12px; }
+.in-part { display: grid; justify-items: start; }
+.in-part h3, .mi-old h4, .ask-diff dt { font-size: 12px; font-weight: 600; color: var(--ib-muted); }
+.in-part div { --lines: 10; width: 100%; white-space: pre-wrap; font-size: 13.5px; }
+.in-form { display: grid; gap: 12px; }
+#in-f-goal { min-height: 60px; max-height: 160px; }
+#in-f-instructions { min-height: 180px; max-height: 50vh; }
+#in-note:empty, #in-earlier:empty { display: none; }
+#in-earlier { font-size: 13px; }
+#in-earlier li + li { border-top: 1px solid var(--border); }
+#in-earlier summary { padding: 6px 0; }
+#in-earlier summary > span { color: var(--ib-muted); margin-right: 8px; }
+#in-earlier summary > b { font-weight: 500; }
+#in-earlier .ui-btn { margin: 8px 0 10px; }
+.mm-usage-line { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; color: var(--text-secondary); }
+.mm-usage-line b { font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
+.mm-bar { height: 6px; margin-top: 6px; border-radius: 999px; background: var(--ib-pill); overflow: hidden; }
+.mm-bar i { display: block; height: 100%; border-radius: inherit; background: var(--st-run); }
+.mm-bar[data-tone="wait"] i { background: var(--st-wait); }
+.mm-bar[data-tone="fail"] i { background: var(--st-fail); }
+.mm-near { margin-top: 6px; font-size: 12.5px; color: var(--tint-wait-fg); }
+.mm-about { font-size: 12.5px; color: var(--ib-muted); }
+.mm-tidy { padding: 10px 12px; border: 1px solid var(--ib-card-border); border-radius: 10px; font-size: 13px; }
+.mm-tidy p { margin: 2px 0 6px; font-size: 12.5px; color: var(--text-secondary); }
+.mm-tidy-row { display: flex; justify-content: space-between; gap: 12px; width: 100%; padding: 5px 0; border: 0; background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.mm-tidy-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mm-tidy-row b { flex: none; font-weight: 500; color: var(--ib-muted); font-variant-numeric: tabular-nums; }
+.mm-kind + .mm-kind, .mm-gone { margin-top: 14px; }
+.mm-kind > header { display: flex; align-items: center; gap: 8px; }
+.mm-kind > header h3 { font-size: 13.5px; font-weight: 650; }
+.mm-kind > header .ui-btn { margin-left: auto; }
+.mm-none { padding: 6px 0; font-size: 13px; color: var(--ib-muted); }
+.mi { padding: 10px 0; display: grid; gap: 4px; }
+.mi + .mi { border-top: 1px solid var(--border); }
+/* Its line stays in the mono pair, where the wash is gone. */
+.mi.is-lit { --lit: color-mix(in srgb, var(--st-wait) calc(14% * var(--chroma, 1)), var(--ib-card)); background: var(--lit); box-shadow: 0 0 0 6px var(--lit), 0 0 0 7px color-mix(in srgb, var(--st-wait) 40%, var(--border)); border-radius: 4px; }
+.mi-top { display: flex; align-items: flex-start; gap: 8px; }
+.mi-title { flex: 1 1 auto; min-width: 0; font-size: 13.5px; font-weight: 600; }
+.mi-pin { flex: none; }
+.mi-body { font-size: 13px; color: var(--text-secondary); white-space: pre-wrap; }
+.mi-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 2px 10px; font-size: 12px; color: var(--ib-muted); }
+.mi-from { flex: 1 1 150px; min-width: 0; display: flex; flex-wrap: wrap; gap: 0 10px; }
+.mi-from a { color: inherit; }
+.mi-acts { display: inline-flex; margin-right: -7px; }
+.mi-acts [data-on] { color: var(--text); }
+.mi-old { margin-top: 4px; padding: 8px 10px; border-radius: 10px; background: var(--ib-pill); font-size: 13px; }
+.mi-old li { display: grid; gap: 4px; justify-items: start; padding: 8px 0; }
+.mi-old li + li { border-top: 1px solid var(--border); }
+.mi-old-head { display: flex; justify-content: space-between; gap: 10px; width: 100%; }
+.mi-old-head strong { font-weight: 600; }
+.mi-old-head span { flex: none; font-size: 12px; color: var(--text-secondary); }
+.mi-old-body { white-space: pre-wrap; color: var(--text-secondary); }
+.me { display: grid; gap: 10px; }
+.me textarea { min-height: 84px; max-height: 40vh; }
+[id^="me-note"]:empty, #mm-trouble:empty, #mm-usage:empty { display: none; }
+.mm-gone > summary { font-size: 12.5px; font-weight: 600; color: var(--text-secondary); }
+.mm-gone .mi-title { font-weight: 500; color: var(--text-secondary); }
+.pp-side #mm-asks-rows { gap: 0; }
+.ask { display: grid; gap: 6px; padding: 14px 0; }
+.ask:first-child { padding-top: 0; }
+.ask:last-child { padding-bottom: 0; }
+.ask + .ask { border-top: 1px solid var(--border); }
+.ask-head { display: flex; align-items: flex-start; gap: 8px; font-size: 13.5px; }
+.ask-head .ui-chip { flex: none; }
+.ask-why { font-size: 13px; color: var(--text-secondary); }
+.ask-diff { display: grid; gap: 8px; }
+.ask-diff > div { display: grid; padding: 8px 10px; border-radius: 10px; background: var(--ib-pill); font-size: 13px; }
+.ask-diff > .is-next { background: color-mix(in srgb, var(--st-done) calc(10% * var(--chroma, 1)), var(--ib-card)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--st-done) calc(30% * var(--chroma, 1)), var(--ib-card-border)); }
+.ask-diff dd { --lines: 6; white-space: pre-wrap; }
+@media (hover: hover) and (pointer: fine) {
+  .pp-rail-row:hover { background: var(--ib-pill); }
+  .pp-back:hover { color: var(--text); text-decoration: underline; }
+  .pt-title:is(a):hover, .mm-tidy-row:hover span { text-decoration: underline; text-underline-offset: 2px; }
+}
+@media (max-width: 1099px) {
+  .pp { grid-template-columns: minmax(0, 1fr) minmax(300px, 372px); gap: 24px; }
+  .pp-rail { display: none; }
+  .pp-head { grid-template: "back back back" auto "name cost acts" auto "goal goal goal" auto / minmax(0, 1fr) auto auto; }
+  .pp-back { display: inline-flex; margin-bottom: 4px; }
+}
+/* Phones: one column, the command box over the two tabs. */
+@media (max-width: 759px) {
+  .pp { grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 14px 12px 48px; }
+  .pp-mid { gap: 14px; }
+  .pp-side { position: static; max-height: none; overflow: visible; }
+  .pp-head { grid-template: "back acts" auto "name name" auto "goal goal" auto "cost cost" auto / minmax(0, 1fr) auto; }
+  .pp-back { align-self: center; min-height: 34px; margin-bottom: 0; }
+  #pp-cost { line-height: inherit; }
+  .pp-tabs { display: grid; grid-template-columns: 1fr 1fr; padding: 3px; gap: 2px; border-radius: 10px; background: var(--ib-seg); }
+  .pp-tabs button { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 40px; border: 0; border-radius: 8px; background: none; color: var(--ib-text-2); font: inherit; font-weight: 500; cursor: pointer; }
+  .pp-tabs button[aria-selected="true"] { background: var(--ib-seg-on); color: var(--ib-text); font-weight: 600; box-shadow: var(--ib-shadow); }
+  .pp[data-tab="tasks"] .pp-side, .pp[data-tab="memory"] .pp-tasks { display: none; }
+  textarea#cb-text { min-height: 56px; }
+  .cb-row .cb-dest { flex: 1 1 100%; }
+  .cb-row .ui-select-chip select { flex: 1 1 auto; max-width: none; }
+  /* Channel, model and effort in one row: the word over the value, the select under both, so a tap anywhere opens it. */
+  .cb-start { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.15fr); gap: 8px; flex: 1 1 100%; }
+  .cb-start .ui-select-chip { position: relative; padding: 0; }
+  .cb-start .ui-select-chip > span { position: absolute; top: 6px; left: 10px; pointer-events: none; }
+  .cb-start .ui-select-chip > select { width: 100%; height: 50px; padding: 20px 22px 2px 10px; background-position: calc(100% - 13px) 68%, calc(100% - 9px) 68%; }
+  .cb-end { flex: 1 1 100%; justify-content: flex-end; }
+  .cb-end .ui-btn { flex: 1 1 auto; }
+  .cb-end .ui-kbd { display: none; }
+}
+@media (pointer: coarse) {
+  .mm-tidy-row { min-height: 44px; align-items: center; }
+  .pt-foot a { padding: 10px 0; }
+}
+`;
+
+// The app bar: the links every page has (app-bar-nav.test.ts compares the lists), and 프로젝트, which these pages are.
+const APP_BAR_JS = `
+var APP_BAR_NAV = [
+  { id: 'dashboard', label: '대시보드', href: '/dashboard', icon: 'board', title: '에이전트 인박스 — 작업 카드 보드' },
+  { id: 'conversations', label: '대화', href: '/conversations', icon: 'chat', title: '지난 대화를 모두 봅니다' },
+  { id: 'settings', label: '설정', href: '/dashboard/settings', icon: 'gear', title: 'Slack 명령으로 바꾸던 설정을 여기서 확인하고 바꿉니다' },
+  { id: 'memory', label: '기억', href: '/dashboard/settings#memory', icon: 'brain', title: '에이전트가 기억하는 개인 메모리와 관찰 기록을 보고 고칩니다' },
+];
+${PROJECTS_LINK_JS}
+PROJECTS_LINK.current = true;
+var _projectsHere = true; // off while the page has not heard whether the viewer has projects on (renderNoProjectPage)
+var _appBarAccount = null; // { name, href, role? } once /auth/me answers
+function paintAppBar() {
+  var bar = document.getElementById('app-bar');
+  if (!bar) return;
+  var data = {
+    brand: { label: 'soma-work', mark: true, href: '/dashboard' },
+    nav: _projectsHere ? APP_BAR_NAV.concat([PROJECTS_LINK]) : APP_BAR_NAV,
+    navLabel: '주 메뉴',
+    // The head's theme script answers the bar's ui-theme-change, its sound script the speaker.
+    theme: somaThemeNow().theme,
+    palette: somaThemeNow().palette,
+    design: somaThemeNow().design,
+    designs: SOMA_DESIGNS,
+    sound: typeof _somaOn !== 'undefined' && !!_somaOn,
+  };
+  if (_appBarAccount) data.account = _appBarAccount;
+  bar.data = data;
+}
+`;
+
+function shell(options: {
+  title: string;
+  css: string;
+  body: string;
+  js: string;
+  elements?: readonly string[];
+}): string {
+  const html = `<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>${options.title}</title>
+<script data-fouc>${themeClientJs()}</script>
+<script data-sound>${soundClientJs(UI_LIB_VERSION)}</script>
+<style id="ui-kit">
+${uiLibKitCss()}
+</style>
+<style>${PAGE_CSS}${options.css}</style>
+<style id="ui-tokens">
+${uiLibTokensCss()}
+${pageTokenAliases()}
+</style>
+</head>
+<body>
+<header class="topbar" id="topbar"><ui-app-bar id="app-bar" lang="ko"></ui-app-bar></header>
+${options.body}
+<script>${APP_BAR_JS}${options.js}</script>
+${['app-bar', ...(options.elements ?? [])].map((name) => `<script type="module" src="/dashboard/ui/${name}.js?v=${UI_LIB_VERSION}"></script>`).join('\n')}
+</body>
+</html>`;
+  return fillUiIcons(html).replace(/<i data-pj-pin><\/i>/g, PIN_SVG);
+}
+
+/** The dialogs both pages open, and where their toasts appear. */
+const DIALOGS = `<dialog id="confirm" aria-labelledby="confirm-title" aria-describedby="confirm-body">
+  <form method="dialog">
+    <h3 id="confirm-title"></h3>
+    <p id="confirm-body"></p>
+    <div class="pj-actions">
+      <button type="submit" class="ui-btn" id="confirm-cancel" value="cancel">취소</button>
+      <button type="submit" class="ui-btn is-primary" id="confirm-ok" value="ok"></button>
+    </div>
+  </form>
+</dialog>
+<dialog id="project-form" aria-labelledby="pf-title">
+  <form id="pf" novalidate>
+    <h3 id="pf-title">새 프로젝트</h3>
+    <div class="pj-field"><label for="pf-name">이름</label><input class="ui-input" type="text" id="pf-name" autocomplete="off" maxlength="80" aria-required="true"></div>
+    <div class="pj-field"><label for="pf-channel">기본 Slack 채널</label><select class="ui-input" id="pf-channel" aria-describedby="pf-channel-note"></select><small id="pf-channel-note" role="status"></small></div>
+    <details id="pf-more">
+      <summary>더 정하기</summary>
+      <div class="pf-grid">
+        <div class="pj-field"><label for="pf-goal">목표</label><textarea class="ui-input" id="pf-goal" rows="2" maxlength="2000" placeholder="이 프로젝트로 이루려는 것"></textarea></div>
+        <div class="pj-field"><label for="pf-repo">저장소</label><input class="ui-input" type="text" id="pf-repo" autocomplete="off" spellcheck="false" placeholder="owner/repo"></div>
+        <div class="pf-two">
+          <div class="pj-field"><label for="pf-model">모델</label><select class="ui-input" id="pf-model"></select></div>
+          <div class="pj-field"><label for="pf-effort">추론 강도</label><select class="ui-input" id="pf-effort"></select></div>
+        </div>
+      </div>
+    </details>
+    <div id="pf-note" aria-live="polite"></div>
+    <div class="pj-actions">
+      <button type="button" class="ui-btn" data-act="pfClose">취소</button>
+      <button type="submit" class="ui-btn is-primary" id="pf-save">만들기</button>
+    </div>
+  </form>
+</dialog>
+<div class="ui-tok"><ui-toaster id="pj-toaster" lang="ko"></ui-toaster></div>`;
+
+const LIST_BODY = `<div id="pj-trouble" aria-live="polite"></div>
+<main class="pl" id="pl-main">
+  <header class="pl-head"><h1>프로젝트</h1><button type="button" class="ui-btn is-primary" id="pl-new" data-act="newProject" data-ui-sound="press" hidden><i data-ui-icon="plus"></i>새 프로젝트</button></header>
+  <div id="pl-loading" role="status"><span class="ui-sr-only">불러오는 중…</span><div class="ui-skeleton"></div></div>
+  <ul id="pl-live" hidden></ul>
+  <section class="pl-empty" id="pl-empty" hidden>
+    <i data-ui-icon="target"></i>
+    <h2>아직 프로젝트가 없습니다</h2>
+    <p>프로젝트는 같은 목표로 하는 작업을 한곳에 모읍니다. 지침과 메모리를 한 번 적어 두면 그 프로젝트의 모든 작업이 읽고 시작합니다.</p>
+    <button type="button" class="ui-btn is-primary" data-act="newProject" data-ui-sound="press"><i data-ui-icon="plus"></i>새 프로젝트</button>
+  </section>
+  <details class="pl-shelf" id="pl-shelf" hidden><summary>보관한 프로젝트 <span id="pl-shelf-count"></span></summary><ul id="pl-shelved"></ul></details>
+</main>
+<section class="pj-none" id="pj-gone" hidden>
+  <h2>프로젝트를 볼 수 없습니다</h2>
+  <p>프로젝트 기능이 꺼졌습니다. Slack에서 <code>projects on</code>으로 켜거나 대시보드 설정의 프로젝트 (실험)을 켜면 다시 보입니다.</p>
+  <a class="ui-btn" href="/dashboard/settings">설정 열기</a>
+</section>
+${DIALOGS}`;
+
+const GROUPS = [
+  { id: 'answer', label: '내 답이 필요함', tone: 'wait' },
+  { id: 'review', label: '검토할 것', tone: 'done' },
+  { id: 'running', label: '진행 중', tone: 'run' },
+  { id: 'resting', label: '쉬는 중', tone: '' },
+  { id: 'done', label: '끝난 작업', tone: '' },
+] as const;
+
+const groupHtml = ({ id, label, tone }: (typeof GROUPS)[number]) =>
+  `<section class="pg" id="pg-${id}" data-label="${label}" aria-labelledby="pg-${id}-h" hidden><h2 id="pg-${id}-h">${label} <span class="ui-count" id="pg-${id}-n"${tone ? ` data-tone="${tone}"` : ''}></span></h2><ul class="pg-rows" id="pg-${id}-rows"></ul>${id === 'done' ? '<button type="button" class="ui-btn is-sm" id="pg-done-all" data-act="ppDoneAll" aria-expanded="false" hidden></button>' : ''}</section>`;
+
+const kindHtml = (id: string, label: string, none: string) =>
+  `<section class="mm-kind"><header><h3>${label}</h3><span class="ui-count" id="mm-${id}-n"></span><button type="button" class="ui-btn is-sm" id="mm-${id}-add" data-act="meAdd" data-kind="${id}" aria-label="${label} 추가"><i data-ui-icon="plus"></i>추가</button></header><ul id="mm-${id}"></ul><p class="mm-none" id="mm-${id}-none" hidden>${none}</p></section>`;
+
+const PROJECT_BODY = `<div id="pj-trouble" aria-live="polite"></div>
+<section class="pj-none" id="pj-gone" hidden>
+  <h2 id="pj-gone-title" tabindex="-1">프로젝트를 찾을 수 없습니다</h2>
+  <p>다른 곳에서 삭제했거나 프로젝트 기능을 껐습니다.</p>
+  <a class="ui-btn" href="/dashboard/projects">프로젝트 목록</a>
+</section>
+<div class="pp" id="pp" data-tab="tasks">
+  <nav class="pp-rail" aria-label="프로젝트 목록">
+    <div class="pp-rail-head"><a href="/dashboard/projects">프로젝트</a><button type="button" class="ui-btn is-sm" data-act="newProject"><i data-ui-icon="plus"></i>새 프로젝트</button></div>
+    <ul id="pp-rail-live"></ul>
+    <details class="pp-rail-shelf" id="pp-rail-shelf" hidden><summary>보관한 프로젝트 <span id="pp-rail-shelf-n"></span></summary><ul id="pp-rail-shelved"></ul></details>
+  </nav>
+  <main class="pp-mid">
+    <header class="pp-head" id="pp-head" hidden>
+      <a class="pp-back" href="/dashboard/projects"><i data-ui-icon="chevron-left"></i>프로젝트 목록</a>
+      <h1 id="pp-name"></h1>
+      <span id="pp-cost"></span>
+      <div class="pp-head-end">
+        <button type="button" class="ui-btn" id="pp-settings" data-act="ppSettings"><i data-ui-icon="gear"></i>설정</button>
+        <ui-menu id="pp-menu" lang="ko" placement="bottom-end"><button type="button" slot="trigger" class="ui-icon-btn is-bordered" id="pp-menu-btn" aria-label="더 보기" title="더 보기"><i data-ui-icon="more"></i></button></ui-menu>
+      </div>
+      <div class="pp-goal-box"><p id="pp-goal" class="is-clamped" data-clamp="pp-goal-more"></p><button type="button" class="ui-btn is-quiet is-sm pj-more" id="pp-goal-more" data-act="clamp" aria-expanded="false" hidden>펼치기</button></div>
+    </header>
+    <div id="pp-banner"></div>
+    <form class="cb" id="cb" aria-label="명령 보내기" novalidate hidden>
+      <label class="ui-sr-only" for="cb-text">명령</label>
+      <textarea class="ui-input" id="cb-text" rows="3" placeholder="이 프로젝트에 시킬 일을 적어 주세요" aria-describedby="cb-about"></textarea>
+      <div class="cb-row">
+        <label class="ui-select-chip cb-dest"><span>보낼 곳</span><select id="cb-dest" data-ui-sound="select"></select></label>
+        <span class="cb-start" id="cb-start" hidden>
+          <label class="ui-select-chip"><span>채널</span><select id="cb-channel" data-ui-sound="select"></select></label>
+          <label class="ui-select-chip"><span>모델</span><select id="cb-model" data-ui-sound="select"></select></label>
+          <label class="ui-select-chip"><span>추론 강도</span><select id="cb-effort" data-ui-sound="select"></select></label>
+        </span>
+        <span class="cb-end"><span class="pj-count-n" id="cb-count"></span><kbd class="ui-kbd" id="cb-keys" aria-hidden="true"></kbd><button type="submit" class="ui-btn is-primary" id="cb-send" aria-keyshortcuts="Control+Enter Meta+Enter" data-ui-sound="press">보내기</button></span>
+      </div>
+      <div id="cb-about"></div>
+      <div id="cb-again" aria-live="assertive"></div>
+      <div id="cb-note" role="status"></div>
+    </form>
+    <div class="pp-tabs" id="pp-tabs" role="tablist" aria-label="보기">
+      <button type="button" role="tab" id="pp-tab-tasks" data-act="ppTab" data-tab="tasks" aria-controls="pp-tasks" aria-selected="true">작업</button>
+      <button type="button" role="tab" id="pp-tab-memory" data-act="ppTab" data-tab="memory" aria-controls="pp-side" aria-selected="false" tabindex="-1">메모리 <span class="ui-count" id="pp-tab-asks" data-tone="wait" hidden></span></button>
+    </div>
+    <section class="pp-tasks" id="pp-tasks" aria-label="작업">
+      <div id="pp-loading" role="status"><span class="ui-sr-only">불러오는 중…</span><div class="ui-skeleton is-block"></div><div class="ui-skeleton is-block"></div></div>
+      <div id="pp-groups">${GROUPS.map(groupHtml).join('')}</div>
+      <p class="pp-none" id="pp-none" hidden></p>
+    </section>
+  </main>
+  <aside class="pp-side" id="pp-side" aria-label="지침과 메모리">
+    <section class="ui-card" id="mm-asks" aria-labelledby="mm-asks-h" hidden>
+      <header><h2 id="mm-asks-h">확인할 제안</h2><span class="ui-count" id="mm-asks-n" data-tone="wait"></span></header>
+      <ul class="is-body" id="mm-asks-rows"></ul>
+    </section>
+    <section class="ui-card" aria-labelledby="in-h">
+      <header><h2 id="in-h">지침</h2><button type="button" class="ui-btn is-sm is-end" id="in-edit-btn" data-act="inEdit" hidden><i data-ui-icon="edit"></i>고치기</button></header>
+      <div class="is-body" id="in-view">
+        <div class="in-part" id="in-goal-part" hidden><h3>목표</h3><div id="in-goal" class="is-clamped" data-clamp="in-goal-more"></div><button type="button" class="ui-btn is-quiet is-sm pj-more" id="in-goal-more" data-act="clamp" aria-expanded="false" hidden>펼치기</button></div>
+        <div class="in-part"><h3>지침</h3><div id="in-text" class="is-clamped" data-clamp="in-text-more" hidden></div><button type="button" class="ui-btn is-quiet is-sm pj-more" id="in-text-more" data-act="clamp" aria-expanded="false" hidden>펼치기</button><p class="mm-none" id="in-none" hidden></p></div>
+      </div>
+      <form class="is-body in-form" id="in-form" novalidate hidden>
+        <div class="pj-field"><label for="in-f-goal">목표</label><textarea class="ui-input" id="in-f-goal" rows="2" data-max="2000"></textarea><span class="pj-count-n" id="in-f-goal-n"></span></div>
+        <div class="pj-field"><label for="in-f-instructions">지침</label><textarea class="ui-input" id="in-f-instructions" rows="8" data-max="16000"></textarea><span class="pj-count-n" id="in-f-instructions-n"></span></div>
+        <div id="in-note" aria-live="polite"></div>
+        <div class="pj-actions"><button type="button" class="ui-btn is-sm" id="in-earlier-btn" data-act="inEarlier" aria-expanded="false" aria-controls="in-earlier" style="margin-right:auto">이전 내용</button><button type="button" class="ui-btn is-sm" data-act="inCancel">취소</button><button type="submit" class="ui-btn is-primary is-sm" id="in-save">저장</button></div>
+        <div id="in-earlier"></div>
+      </form>
+    </section>
+    <section class="ui-card" aria-labelledby="mm-h">
+      <header><h2 id="mm-h">메모리</h2></header>
+      <div class="is-body">
+        <div id="mm-trouble" aria-live="polite"></div>
+        <div id="mm-loading" role="status"><span class="ui-sr-only">불러오는 중…</span><div class="ui-skeleton is-block"></div></div>
+        <div id="mm-usage"></div>
+        <p class="mm-about">결정은 모든 작업이 전문을 읽고, 사실은 제목만 읽고 필요할 때 엽니다.</p>
+        <div class="mm-tidy" id="mm-tidy" hidden></div>
+        <div id="mm-in" hidden>
+          ${kindHtml('decision', '결정', '정한 것이 아직 없습니다.')}
+          ${kindHtml('fact', '사실', '알아낸 것이 아직 없습니다.')}
+          <details class="mm-gone" id="mm-gone" hidden><summary>지운 항목 <span id="mm-gone-n"></span></summary><ul id="mm-gone-rows"></ul></details>
+        </div>
+      </div>
+    </section>
+  </aside>
+</div>
+<dialog id="pp-del" aria-labelledby="pp-del-h">
+  <form id="pp-del-form" novalidate>
+    <h3 id="pp-del-h">프로젝트를 삭제할까요?</h3>
+    <div class="pp-del-list">
+      <p><strong>지워지는 것</strong>프로젝트, 지침, 메모리, 작업 목록. 되돌릴 수 없습니다.</p>
+      <p><strong>남는 것</strong>Slack 스레드, PR, 작업 대화. 진행 중인 작업은 멈춥니다.</p>
+    </div>
+    <div class="pj-field"><label for="pp-del-name">삭제하려면 프로젝트 이름을 그대로 써 주세요: <span id="pp-del-what"></span></label><input class="ui-input" type="text" id="pp-del-name" autocomplete="off" spellcheck="false"></div>
+    <div id="pp-del-note" aria-live="polite"></div>
+    <div class="pj-actions"><button type="button" class="ui-btn" data-act="ppDelClose">취소</button><button type="submit" class="ui-btn is-primary is-danger" id="pp-del-ok" disabled>삭제</button></div>
+  </form>
+</dialog>
+${DIALOGS}`;
+
+const NO_PROJECT_BODY = `<main class="pj-none">
+  <i data-ui-icon="target"></i>
+  <h1>프로젝트를 찾을 수 없습니다</h1>
+  <p>주소가 잘못되었거나 프로젝트가 삭제되었을 수 있습니다. 프로젝트 기능이 꺼져 있으면 Slack에서 <code>projects on</code>을 보내거나 대시보드 설정의 프로젝트 (실험)을 켜 주세요.</p>
+  <p>Slack으로 대시보드에 로그인해야 프로젝트를 볼 수 있습니다.</p>
+  <a class="ui-btn" href="/dashboard">대시보드로 가기</a>
+</main>`;
+
+// Whoever has projects on gets the link to their list; the page itself is none of the bar's links.
+const NO_PROJECT_JS = `
+_projectsHere = false;
+delete PROJECTS_LINK.current;
+paintAppBar();
+fetch('/auth/me').then(function (res) { return res.ok ? res.json() : null; }).then(function (me) {
+  if (!me) return;
+  _projectsHere = me.projects === true;
+  if (me.user && me.user.name) _appBarAccount = { name: me.user.name, href: '/login' };
+  paintAppBar();
+}).catch(function () {});
+`;
+
+/** `/dashboard/projects`. */
+export function renderProjectsPage(): string {
+  return shell({
+    title: '프로젝트 · soma-work',
+    css: LIST_CSS,
+    body: LIST_BODY,
+    js: PROJECTS_COMMON_JS + PROJECTS_LIST_JS,
+    elements: ['toaster', 'elapsed'],
+  });
+}
+
+/** `/dashboard/projects/:id`. */
+export function renderProjectPage(): string {
+  return shell({
+    title: '프로젝트 · soma-work',
+    css: PROJECT_CSS,
+    body: PROJECT_BODY,
+    js: PROJECTS_COMMON_JS + PROJECT_MEMORY_JS + PROJECT_TASKS_JS,
+    elements: ['toaster', 'elapsed', 'menu'],
+  });
+}
+
+/** What the pages' addresses show to a person who has no such project, or has projects off. */
+export function renderNoProjectPage(): string {
+  return shell({
+    title: '프로젝트 · soma-work',
+    css: '',
+    body: NO_PROJECT_BODY,
+    js: NO_PROJECT_JS,
+  });
+}

@@ -211,7 +211,7 @@ export class CronCommandHandler implements CommandHandler {
       desc = `custom(${modelId})`;
     }
 
-    const updated = this.storage().updateJob(resolved.owner, name, patch);
+    const updated = this.storage().updateJob(resolved.owner, name, patch, ctx.user);
     if (!updated) {
       await ctx.say({ text: `❌ 크론잡 \`${name}\` 을 찾을 수 없습니다.`, thread_ts: ctx.threadTs });
       return;
@@ -270,7 +270,7 @@ export class CronCommandHandler implements CommandHandler {
       desc = `thread(ts:${ts}) — 해당 스레드에 답글`;
     }
 
-    const updated = this.storage().updateJob(resolved.owner, name, patch);
+    const updated = this.storage().updateJob(resolved.owner, name, patch, ctx.user);
     if (!updated) {
       await ctx.say({ text: `❌ 크론잡 \`${name}\` 을 찾을 수 없습니다.`, thread_ts: ctx.threadTs });
       return;
@@ -295,9 +295,8 @@ export class CronCommandHandler implements CommandHandler {
       await ctx.say({ text: resolved.error, thread_ts: ctx.threadTs });
       return;
     }
-    const updated = this.storage().updateJob(resolved.owner, name, {
-      mode: value === 'default' ? null : 'fastlane',
-    });
+    const patch: CronJobPatch = { mode: value === 'default' ? null : 'fastlane' };
+    const updated = this.storage().updateJob(resolved.owner, name, patch, ctx.user);
     await ctx.say({
       text: updated
         ? `✅ *${name}* 실행 모드 → ${value === 'fastlane' ? '⚡fastlane (항상 새 스레드 즉시)' : 'default (대기열)'}${ownerSuffix(ctx, resolved.owner)}`
@@ -322,7 +321,7 @@ export class CronCommandHandler implements CommandHandler {
       return;
     }
     try {
-      const updated = this.storage().updateJob(resolved.owner, name, { name: newName });
+      const updated = this.storage().updateJob(resolved.owner, name, { name: newName }, ctx.user);
       await ctx.say({
         text: updated
           ? `✅ *${name}* → *${newName}* 이름 변경${ownerSuffix(ctx, resolved.owner)}`
@@ -350,7 +349,7 @@ export class CronCommandHandler implements CommandHandler {
       await ctx.say({ text: resolved.error, thread_ts: ctx.threadTs });
       return;
     }
-    const updated = this.storage().updateJob(resolved.owner, name, { prompt });
+    const updated = this.storage().updateJob(resolved.owner, name, { prompt }, ctx.user);
     await ctx.say({
       text: updated
         ? `✅ *${name}* 프롬프트 변경 → ${prompt.substring(0, 120)}${ownerSuffix(ctx, resolved.owner)}`
@@ -383,7 +382,7 @@ export class CronCommandHandler implements CommandHandler {
       patch.threadTs = null;
       anchorNote = ' (이전 채널의 thread anchor 해제 → 채널 새 메시지)';
     }
-    const updated = this.storage().updateJob(resolved.owner, name, patch);
+    const updated = this.storage().updateJob(resolved.owner, name, patch, ctx.user);
     await ctx.say({
       text: updated
         ? `✅ *${name}* 출력 채널 → <#${channel}>${anchorNote}${ownerSuffix(ctx, resolved.owner)}`
@@ -407,7 +406,7 @@ export class CronCommandHandler implements CommandHandler {
       await ctx.say({ text: resolved.error, thread_ts: ctx.threadTs });
       return;
     }
-    const updated = this.storage().updateJob(resolved.owner, name, { expression });
+    const updated = this.storage().updateJob(resolved.owner, name, { expression }, ctx.user);
     await ctx.say({
       text: updated
         ? `✅ *${name}* 스케줄 → \`${expression}\` (UTC)${ownerSuffix(ctx, resolved.owner)}`

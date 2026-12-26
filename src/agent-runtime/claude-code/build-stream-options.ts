@@ -22,6 +22,7 @@
 
 import type { HookInput, HookJSONOutput, Options } from '@anthropic-ai/claude-agent-sdk';
 import { type SafeguardFlagInfo, safeguardFlagOf } from '@soma/common/safeguard';
+import { projectVaultDir } from '@soma/process-shared/projects/memory.js';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -63,6 +64,7 @@ import { clampEffortToModel, modelCatalog } from '../../model-catalog';
 import { isSafePathSegment, normalizeTmpPath } from '../../path-utils';
 import type { SdkPluginPath } from '../../plugin/types';
 import { getProjectMemoryStore, projectMemoryPromptBlock } from '../../project-memory-store';
+import { ProjectTurnRefusedError, projectPromptOfTurn, projectTurnOf } from '../../projects/turn';
 import {
   adminSandboxProfile,
   credentialPaths,
@@ -78,6 +80,7 @@ import { projectConfigRoot } from '../../sandbox/project-config-root';
 import { sandboxOffFor } from '../../sandbox/sandbox-state';
 import {
   ensureClaudeTmpDir,
+  projectTaskOwnData,
   tenantReadBoundary,
   throughLink,
   userUploadsDir,
@@ -186,7 +189,12 @@ export interface BuildStreamOptionsDeps {
   };
   compactHookBuilder?: CompactHookBuilder;
   promptBuilder: {
-    buildSystemPrompt(userId?: string, workflow?: WorkflowType, session?: ConversationSession): string | undefined;
+    buildSystemPrompt(
+      userId?: string,
+      workflow?: WorkflowType,
+      session?: ConversationSession,
+      options?: { profileOnly?: boolean },
+    ): string | undefined;
   };
   sessionRegistry: SessionRegistry;
   checkMcpToolPermission: (
@@ -341,6 +349,11 @@ export async function buildStreamOptions(
 ): Promise<BuildStreamOptionsResult> {
   const { queryEnv, session, abortController, slackContext, processOwner } = input;
   const { logger } = deps;
+
+  // A project's task runs with its project's memory instead of its owner's personal one, for its owner, in the sandbox,
+  // on this host — or not at all (`projects/turn.ts`): never as an ordinary task.
+  const projectTurn = projectTurnOf(session, slackContext?.user);
+  if (projectTurn && 'refused' in projectTurn) throw new ProjectTurnRefusedError(projectTurn);
 
   // #1531 — a card placed on a node runs there or not at all: any placement present is checked (a damaged one is
   // refused), and a host without the node-turn port does not start the turn — never on the main host instead.
@@ -1018,9 +1031,12 @@ export async function buildStreamOptions(
     // policy step 1b covers the native tools.
     // And (WU2, #1210) no model reads an ssh key or a login: host commands go through `ssh_exec`.
     sandboxConfig.filesystem = {
-      denyRead: [SECRETS_DIR, ...homeSpellings().flatMap(credentialPaths)],
-      denyWrite: [SECRETS_DIR, ...approvalRecordPaths()],
+      denyRead: [SECRETS_DIR, projectVaultDir(DATA_DIR), ...homeSpellings().flatMap(credentialPaths)],
+      denyWrite: [SECRETS_DIR, projectVaultDir(DATA_DIR), ...approvalRecordPaths()],
     };
+    if (projectTurn && contextUser) {
+      sandboxConfig.filesystem.denyRead?.push(...projectTaskOwnData(DATA_DIR, contextUser).closed);
+    }
     // Mount only the user's /tmp/{userId} directory for writes.
     if (sandboxUserDir) {
       sandboxConfig.filesystem.allowWrite = [sandboxUserDir];
@@ -1104,6 +1120,9 @@ export async function buildStreamOptions(
     const deny = [
       ...(base.permissions?.deny ?? []),
       ...secretStoreDenyRules(),
+      ...(projectTurn && contextUser
+        ? projectTaskOwnData(DATA_DIR, contextUser).closed.flatMap((p) => [`Read(/${p})`, `Read(/${p}/**)`])
+        : []),
       ...homeSpellings().flatMap(credentialReadDenyRules),
       ...homeSpellings().flatMap((home) =>
         protectedWriteDenyRules({
@@ -1120,6 +1139,8 @@ export async function buildStreamOptions(
       // when the deployment holds that directory. Every session keeps its plans in the working
       // directory (the SDK requires a path within the project root).
       ...(contextUser ? { plansDirectory: '.claude/plans' } : {}),
+      // The CLI's own memory is per working directory, beside the project's: a project task saves to one place.
+      ...(projectTurn ? { autoMemoryEnabled: false } : {}),
       permissions: { ...(base.permissions ?? {}), deny, ...(allow.length > 0 ? { allow } : {}) },
     };
   }
@@ -1143,14 +1164,29 @@ export async function buildStreamOptions(
   // on change so the next turn lands on branch (c) and rebuilds.
   const workflow = session?.workflow || 'default';
   const promptUserId = session?.ownerId || contextUser;
-  const shouldRebuild = !session || !session.systemPrompt || session.compactionOccurred === true || !session.sessionId;
+  // What the task knows of its project is kept until the owner changes the project: a rebuild for another reason brings
+  // the same text, so what other tasks save meanwhile does not change a prompt that is already in use.
+  // (The cached prompt is compared by its end: a goal's undo puts an older one back.)
+  if (session && projectTurn) {
+    const now = projectPromptOfTurn(projectTurn);
+    if (session.projectPrompt?.userRevision !== now.userRevision) session.projectPrompt = now;
+  }
+  const projectBlock = projectTurn ? session?.projectPrompt?.text : undefined;
+  const shouldRebuild =
+    !session ||
+    !session.systemPrompt ||
+    session.compactionOccurred === true ||
+    !session.sessionId ||
+    (projectBlock !== undefined && !session.systemPrompt.endsWith(projectBlock));
 
   // The channel's context: the Slack turn's.
   const channelContext = slackContext;
 
   let builtSystemPrompt: string | undefined;
   if (shouldRebuild) {
-    builtSystemPrompt = deps.promptBuilder.buildSystemPrompt(promptUserId, workflow, session);
+    builtSystemPrompt = projectTurn
+      ? deps.promptBuilder.buildSystemPrompt(promptUserId, workflow, session, { profileOnly: true })
+      : deps.promptBuilder.buildSystemPrompt(promptUserId, workflow, session);
 
     // Inject channel description as additional context
     if (builtSystemPrompt && channelContext?.channelDescription) {
@@ -1160,19 +1196,27 @@ export async function buildStreamOptions(
     // Inject structured repository context from channel registry.
     // This provides explicit repo identification so the model doesn't
     // have to guess from raw description.
-    const hasRepos = channelContext?.repos && channelContext.repos.length > 0;
-    const hasConfluence = !!channelContext?.confluenceUrl;
-    if (builtSystemPrompt && (hasRepos || hasConfluence)) {
-      builtSystemPrompt = `${builtSystemPrompt}\n\n${buildRepoContextBlock(channelContext!.repos || [], channelContext!.confluenceUrl)}`;
+    // A project's own repository first: its tasks work there whatever channel they run in.
+    const ownRepo = projectTurn?.project.repo;
+    const channelRepos = channelContext?.repos ?? [];
+    const repos = ownRepo
+      ? [ownRepo, ...channelRepos.filter((repo) => repo.toLowerCase() !== ownRepo.toLowerCase())]
+      : channelRepos;
+    const hasRepos = repos.length > 0;
+    if (builtSystemPrompt && (hasRepos || channelContext?.confluenceUrl)) {
+      builtSystemPrompt = `${builtSystemPrompt}\n\n${buildRepoContextBlock(repos, channelContext?.confluenceUrl)}`;
     }
 
     // Shared project memory of the channel's repos (SSOT 2026-10-23 T4) —
     // admin-curated notes, read-only for the model; a change clears the cached
     // prompt of the sessions in those channels (src/index.ts).
     if (builtSystemPrompt && hasRepos) {
-      const projectBlock = projectMemoryPromptBlock(getProjectMemoryStore(), channelContext!.repos || []);
-      if (projectBlock) builtSystemPrompt = `${builtSystemPrompt}\n\n${projectBlock}`;
+      const repoNotes = projectMemoryPromptBlock(getProjectMemoryStore(), repos);
+      if (repoNotes) builtSystemPrompt = `${builtSystemPrompt}\n\n${repoNotes}`;
     }
+
+    // Last, and there even without a base prompt.
+    if (projectBlock) builtSystemPrompt = [builtSystemPrompt, projectBlock].filter(Boolean).join('\n\n');
 
     // Cache the freshly-built prompt on the session so subsequent turns
     // skip the rebuild until the next reset / SSOT change.
@@ -1186,7 +1230,11 @@ export async function buildStreamOptions(
     builtSystemPrompt = session!.systemPrompt;
   }
   if (builtSystemPrompt) {
-    options.systemPrompt = builtSystemPrompt;
+    // The CLI records a conversation's first system prompt and resumes with the record, whatever is sent later: a
+    // project's owner is told that a change holds from the next turn, so there the prompt is sent as it is now.
+    options.systemPrompt = projectTurn
+      ? { type: 'custom', prompt: builtSystemPrompt, snapshot: false }
+      : builtSystemPrompt;
     logger.info(`\uD83D\uDE80 STARTING QUERY with workflow: [${workflow}]`, {
       workflow,
       sessionId: session?.sessionId,
@@ -1346,6 +1394,7 @@ export async function buildStreamOptions(
         grantedSkillDirs: envSkillReadableSkillDirs(envRegistry, contextUser, scope),
         claudeTmpRoot: deps.claudeTmpRoot,
         nativeWriteRoots,
+        projectTask: projectTurn !== undefined,
       },
       logger,
     );
@@ -1380,6 +1429,8 @@ function applyTenantReadBoundary(
     claudeTmpRoot?: string;
     /** The native write check's roots: the temp directory and an empty cwd made here are the session's too. */
     nativeWriteRoots?: string[];
+    /** A project's task: the owner's personal memory stays closed. */
+    projectTask?: boolean;
   },
   logger: BuildStreamOptionsDeps['logger'],
 ): void {
@@ -1447,7 +1498,7 @@ function applyTenantReadBoundary(
     installDir: path.dirname(CONFIG_FILE),
     codeRoot: path.resolve(__dirname, '..', '..', '..'),
     dataDir: DATA_DIR,
-    ownDataDir: path.join(DATA_DIR, input.user),
+    ownDataDirs: input.projectTask ? projectTaskOwnData(DATA_DIR, input.user).open : [path.join(DATA_DIR, input.user)],
     claudeConfigDir,
     ghConfigDir: input.queryEnv.GH_CONFIG_DIR,
     pluginPaths: (options.plugins ?? []).map((plugin) => plugin.path),

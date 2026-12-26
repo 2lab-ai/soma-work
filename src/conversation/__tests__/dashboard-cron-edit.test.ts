@@ -125,9 +125,9 @@ describe('Dashboard cron editor API (#1080)', () => {
       listJobs: () => storage.getAll(),
       listHistory: () => storage.getExecutionHistory(),
       getJob: (id: string) => storage.getAll().find((j) => j.id === id),
-      updateJob: (id: string, patch: any) => {
+      updateJob: (id: string, patch: any, actor: string | undefined) => {
         const job = storage.getAll().find((j) => j.id === id);
-        return job ? storage.updateJob(job.owner, job.name, patch) : null;
+        return job ? storage.updateJob(job.owner, job.name, patch, actor) : null;
       },
       runJob,
       deleteJob: (id: string) => {
@@ -317,6 +317,22 @@ describe('Dashboard cron editor API (#1080)', () => {
       const noCsrf = await patch(nightly.id, { prompt: 'no csrf' }, { cookie });
       expect(noCsrf.statusCode).toBe(403);
       expect(stored(nightly.id).prompt).toBe('by token');
+    });
+
+    it('the job says whose words it carries: an admin’s and the viewer token’s mark it, the owner’s do not', async () => {
+      const mark = () => stored(nightly.id).editedByOther;
+      const owner = await signIn('U_OWNER');
+      const asOwner = { cookie: owner.cookie, 'x-csrf-token': owner.csrfToken };
+      await patch(nightly.id, { prompt: 'by me' }, asOwner);
+      expect([stored(nightly.id).prompt, mark()]).toEqual(['by me', undefined]);
+      await patch(nightly.id, { prompt: 'by token' });
+      expect([stored(nightly.id).prompt, mark()]).toEqual(['by token', true]);
+      await patch(nightly.id, { prompt: 'by me again' }, asOwner);
+      expect(mark()).toBeUndefined();
+      const admin = await asAdmin();
+      const asAdminNow = { cookie: admin.cookie, 'x-csrf-token': admin.csrfToken, 'x-admin-mode': 'on' };
+      await patch(nightly.id, { prompt: 'by admin' }, asAdminNow);
+      expect([stored(nightly.id).prompt, mark()]).toEqual(['by admin', true]);
     });
 
     it('a bad value is 400 naming the field, and nothing changes', async () => {

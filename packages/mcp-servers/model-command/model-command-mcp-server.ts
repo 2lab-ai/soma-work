@@ -28,6 +28,7 @@ import type {
   ModelCommandRunResponse,
 } from '@soma/process-shared/model-commands/types.js';
 import { validateModelCommandRunArgs } from '@soma/process-shared/model-commands/validator.js';
+import { isProjectId, ProjectMemory } from '@soma/process-shared/projects/memory.js';
 
 const logger = new McpServerLogger('ModelCommandMCP');
 
@@ -58,6 +59,8 @@ export function parseModelCommandContext(rawContext: string | undefined): ModelC
         parsed.renewState === 'pending_save' || parsed.renewState === 'pending_load' ? parsed.renewState : null,
       session: normalizeSessionSnapshot(isRecord(parsed.session) ? (parsed.session as any) : undefined),
       ...(typeof parsed.receiptFile === 'string' && parsed.receiptFile ? { receiptFile: parsed.receiptFile } : {}),
+      // A project that cannot be told is still one: personal memory stays closed.
+      ...(parsed.project !== undefined ? { project: projectOf(parsed.project) } : {}),
     };
   } catch (error) {
     logger.warn('Failed to parse SOMA_COMMAND_CONTEXT, using default context', {
@@ -65,6 +68,12 @@ export function parseModelCommandContext(rawContext: string | undefined): ModelC
     });
     return createDefaultContext();
   }
+}
+
+/** Whole or not at all: an item saved without the task it came from could not be traced. */
+function projectOf(raw: unknown): { id: string; taskId: string } {
+  const { id, taskId } = isRecord(raw) ? raw : { id: '', taskId: '' };
+  return typeof id === 'string' && typeof taskId === 'string' && taskId ? { id, taskId } : { id: '', taskId: '' };
 }
 
 export function buildModelCommandListResponse(context: ModelCommandContext): ModelCommandListResponse {
@@ -217,6 +226,8 @@ export function modelCommandToolDefinitions(): ToolDefinition[] {
               'SAVE_MEMORY',
               'GET_MEMORY',
               'MEMORY',
+              // Only in a project's task: that project's own memory.
+              'PROJECT_MEMORY',
               'MANAGE_SKILL',
               'RATE',
               // Issue #1082 T2: model-initiated session goal (set-only).
@@ -234,9 +245,10 @@ export function modelCommandToolDefinitions(): ToolDefinition[] {
 }
 
 /** The memory, skill and rating stores under one data directory. A server without one has none. */
-function storesOf(dataDir: string | undefined): ModelCommandStores {
+function storesOf(dataDir: string | undefined, projectId: string | undefined): ModelCommandStores {
   if (!dataDir) return {};
   return {
+    ...(isProjectId(projectId) ? { projectMemory: new ProjectMemory(dataDir, projectId) } : {}),
     memory: new MemoryFileStore(dataDir),
     hierarchicalMemory: new HierarchicalMemoryFileStore(dataDir),
     skill: new SkillFileStore(dataDir),
@@ -263,7 +275,7 @@ export class ModelCommandMcpServer extends BaseMcpServer {
   constructor(env: McpServerEnv) {
     super('model-command', env);
     this.context = parseModelCommandContext(this.env.SOMA_COMMAND_CONTEXT);
-    this.stores = storesOf(this.env.SOMA_DATA_DIR);
+    this.stores = storesOf(this.env.SOMA_DATA_DIR, this.context.project?.id);
   }
 
   defineTools(): ToolDefinition[] {

@@ -21,6 +21,7 @@ export interface UserSettings {
   persona: string;             // 페르소나 파일명 (.md 확장자 제외)
   defaultModel: ModelId;       // 기본 모델 (sonnet/opus/haiku)
   defaultLogVerbosity?: LogVerbosity; // 기본 로그 상세도
+  projects?: boolean;          // 대시보드의 프로젝트를 씀 (실험, 없으면 꺼짐)
   lastUpdated: string;         // ISO 날짜 문자열
 
   // Jira 통합

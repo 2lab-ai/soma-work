@@ -16,6 +16,7 @@
 import * as path from 'node:path';
 import { isAdminUser } from '../../admin-utils';
 import { Logger } from '../../logger';
+import { projectMembershipOf } from '../../projects/turn';
 import { nodeFolderName } from '../../remote-node-placement';
 import { isNodeDispatchOn } from '../../remote-nodes-config';
 import type { ConversationSession } from '../../types';
@@ -153,6 +154,9 @@ export class AgentPlaceHandler implements CommandHandler {
     }
     if (session.nodePlacement !== undefined) {
       return { refusal: '이 카드는 이미 노드에 배치되어 있습니다. 한 번 배치한 카드는 그 노드에 고정됩니다.' };
+    }
+    if (projectMembershipOf(session.taskId)) {
+      return { refusal: '프로젝트 작업은 봇 서버에서만 실행합니다. 노드에 배치할 수 없습니다.' };
     }
     if (session.activityState === 'working') {
       return { refusal: '턴이 도는 중에는 배치할 수 없습니다. 턴이 끝난 뒤 다시 해 보세요.' };

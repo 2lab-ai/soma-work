@@ -10,7 +10,7 @@
  *   - 시스템 스킬: every installed built-in and plugin skill, read-only, grouped by source.
  *
  * The server (`skills-routes.ts`) decides and enforces all of this; the page draws what it is sent.
- * Same layout as the 프로젝트 메모리 tab: a section list with a filter on the left, the list or one
+ * Same layout as the 저장소 공용 메모리 tab: a section list with a filter on the left, the list or one
  * skill on the right.
  *
  * Client script: String.raw, no `${…}` and no backticks (ships byte for byte).

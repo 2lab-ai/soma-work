@@ -13,7 +13,7 @@
  *   keys and other data are left out, as are the pages' own source (big code
  *   or HTML templates — the page set covers them).
  * - page — every Korean string of the rendered pages (dashboard, settings,
- *   conversation viewer, sign-in), as `scanPage` finds them.
+ *   projects, conversation viewer, sign-in), as `scanPage` finds them.
  *
  * Each missing key comes with where it was found and the line around it, so a
  * translator sees the context.
@@ -225,6 +225,7 @@ export function extractTextKeys(): Map<string, Found> {
 export async function renderPages(): Promise<Record<string, string>> {
   const { renderDashboardPage } = await import('../../src/conversation/dashboard');
   const { renderSettingsPage, settingsTabs } = await import('../../src/conversation/settings-page');
+  const projects = await import('../../src/conversation/projects-page');
   const viewer = await import('../../src/conversation/viewer');
   const auth = await import('../../src/conversation/auth-pages');
   const now = Date.UTC(2026, 10, 2);
@@ -247,6 +248,9 @@ export async function renderPages(): Promise<Record<string, string>> {
     dashboard: renderDashboardPage(),
     // Every tab, the ones a switch shows included (노드, #1529).
     settings: renderSettingsPage(settingsTabs({ remoteNodes: true })),
+    projects: projects.renderProjectsPage(),
+    project: projects.renderProjectPage(),
+    noProject: projects.renderNoProjectPage(),
     list: viewer.renderConversationListPage([
       { id: 'c1', ownerName: 'owner', title: 'title', createdAt: now, updatedAt: now, turnCount: 0 } as never,
     ]),

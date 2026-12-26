@@ -17,18 +17,18 @@ current file set on every run.
 | Group | Files | T2 | T1 |
 |---|---:|---:|---:|
 | `packages/common/` | 30 | 0 | 30 |
-| `packages/process-shared/` | 40 | 0 | 40 |
+| `packages/process-shared/` | 41 | 0 | 41 |
 | `packages/slack/` | 121 | 1 | 120 |
-| `src/` | 676 | 5 | 671 |
-| `somalib/` | 35 | 0 | 35 |
+| `src/` | 694 | 5 | 689 |
+| `somalib/` | 36 | 0 | 36 |
 | `packages/test-utils/` | 5 | 0 | 5 |
 | `packages/llmux/` | 9 | 0 | 9 |
 | `packages/remote-node/` | 25 | 0 | 25 |
 | `packages/soma-agent/` | 37 | 0 | 37 |
 | `packages/mcp-servers/` | 24 | 0 | 24 |
-| `scripts/` | 43 | 0 | 43 |
+| `scripts/` | 44 | 0 | 44 |
 | other | 1 | 0 | 1 |
-| **total** | **1046** | **6** | **1040** |
+| **total** | **1067** | **6** | **1061** |
 
 ## Files
 
@@ -126,6 +126,7 @@ current file set on every run.
 | `packages/process-shared/src/permission/mcp-tool-permission-config.ts` | `packages/process-shared/` | T1 |
 | `packages/process-shared/src/permission/shared-store.ts` | `packages/process-shared/` | T1 |
 | `packages/process-shared/src/permission/slack-messenger.ts` | `packages/process-shared/` | T1 |
+| `packages/process-shared/src/projects/memory.ts` | `packages/process-shared/` | T1 |
 | `packages/process-shared/src/secret-ref.ts` | `packages/process-shared/` | T1 |
 | `packages/process-shared/src/stderr-logger.ts` | `packages/process-shared/` | T1 |
 | `packages/process-shared/src/user-action/user-action.ts` | `packages/process-shared/` | T1 |
@@ -328,6 +329,7 @@ current file set on every run.
 | `scripts/gen-usage-card-fixture.ts` | `scripts/` | T1 |
 | `scripts/i18n/extract.ts` | `scripts/` | T1 |
 | `scripts/plan-mode-browser-server.ts` | `scripts/` | T1 |
+| `scripts/projects-page-server.ts` | `scripts/` | T1 |
 | `scripts/provision-agent.ts` | `scripts/` | T1 |
 | `scripts/release/render-manifest.ts` | `scripts/` | T1 |
 | `scripts/screenshot-agent-inbox.ts` | `scripts/` | T1 |
@@ -381,6 +383,7 @@ current file set on every run.
 | `somalib/model-commands/memory-file-store.ts` | `somalib/` | T1 |
 | `somalib/model-commands/memory-lock.ts` | `somalib/` | T1 |
 | `somalib/model-commands/memory-page-id.ts` | `somalib/` | T1 |
+| `somalib/model-commands/project-memory-command.ts` | `somalib/` | T1 |
 | `somalib/model-commands/result-parser.ts` | `somalib/` | T1 |
 | `somalib/model-commands/session-types.ts` | `somalib/` | T1 |
 | `somalib/model-commands/skill-file-store.ts` | `somalib/` | T1 |
@@ -406,6 +409,7 @@ current file set on every run.
 | `src/a2t/a2t-service.ts` | `src/` | T1 |
 | `src/a2t/dictation-stream.ts` | `src/` | T1 |
 | `src/a2t/types.ts` | `src/` | T1 |
+| `src/accepted-or-settled.ts` | `src/` | T1 |
 | `src/admin-approvals.ts` | `src/` | T1 |
 | `src/admin-request-store.ts` | `src/` | T1 |
 | `src/admin-utils.ts` | `src/` | T1 |
@@ -545,9 +549,16 @@ current file set on every run.
 | `src/conversation/next-actions.ts` | `src/` | T1 |
 | `src/conversation/node-process-routes.ts` | `src/` | T1 |
 | `src/conversation/oauth.ts` | `src/` | T1 |
+| `src/conversation/once-per-request.ts` | `src/` | T1 |
 | `src/conversation/permission-prompts.ts` | `src/` | T1 |
 | `src/conversation/phone-routes.ts` | `src/` | T1 |
 | `src/conversation/project-memory-routes.ts` | `src/` | T1 |
+| `src/conversation/projects-client.ts` | `src/` | T1 |
+| `src/conversation/projects-link-client.ts` | `src/` | T1 |
+| `src/conversation/projects-memory-client.ts` | `src/` | T1 |
+| `src/conversation/projects-page.ts` | `src/` | T1 |
+| `src/conversation/projects-routes.ts` | `src/` | T1 |
+| `src/conversation/projects-tasks-client.ts` | `src/` | T1 |
 | `src/conversation/public-url.ts` | `src/` | T1 |
 | `src/conversation/recorder.ts` | `src/` | T1 |
 | `src/conversation/secrets-routes.ts` | `src/` | T1 |
@@ -727,6 +738,13 @@ current file set on every run.
 | `src/process-monitor/worker-nicknames.ts` | `src/` | T1 |
 | `src/profile-env-vars.ts` | `src/` | T1 |
 | `src/project-memory-store.ts` | `src/` | T1 |
+| `src/projects/access.ts` | `src/` | T1 |
+| `src/projects/board.ts` | `src/` | T1 |
+| `src/projects/lifecycle.ts` | `src/` | T1 |
+| `src/projects/prompt.ts` | `src/` | T1 |
+| `src/projects/task.ts` | `src/` | T1 |
+| `src/projects/turn.ts` | `src/` | T1 |
+| `src/projects/vault.ts` | `src/` | T1 |
 | `src/prompt-builder.ts` | `src/` | T1 |
 | `src/prompt-cache-invalidation.ts` | `src/` | T1 |
 | `src/prompt/session-goal-block.ts` | `src/` | T1 |
@@ -904,6 +922,7 @@ current file set on every run.
 | `src/slack/commands/onboarding-handler.ts` | `src/` | T1 |
 | `src/slack/commands/persona-handler.ts` | `src/` | T1 |
 | `src/slack/commands/plugins-handler.ts` | `src/` | T1 |
+| `src/slack/commands/projects-handler.ts` | `src/` | T1 |
 | `src/slack/commands/prompt-handler.ts` | `src/` | T1 |
 | `src/slack/commands/queue-handler.ts` | `src/` | T1 |
 | `src/slack/commands/rate-handler.ts` | `src/` | T1 |
@@ -1018,6 +1037,7 @@ current file set on every run.
 | `src/slack/z/topics/model-topic.ts` | `src/` | T1 |
 | `src/slack/z/topics/notify-topic.ts` | `src/` | T1 |
 | `src/slack/z/topics/persona-topic.ts` | `src/` | T1 |
+| `src/slack/z/topics/projects-topic.ts` | `src/` | T1 |
 | `src/slack/z/topics/sandbox-topic.ts` | `src/` | T1 |
 | `src/slack/z/topics/theme-topic.ts` | `src/` | T1 |
 | `src/slack/z/topics/usage-topic.ts` | `src/` | T1 |
@@ -1041,6 +1061,7 @@ current file set on every run.
 | `src/task-turn/task-stop.ts` | `src/` | T1 |
 | `src/test-utils/fake-sdk-query.ts` | `src/` | T1 |
 | `src/test-utils/hermetic-test-env.ts` | `src/` | T1 |
+| `src/test-utils/project-vault.ts` | `src/` | T1 |
 | `src/test-utils/slack-files.ts` | `src/` | T1 |
 | `src/test-utils/slack-token-fixtures.ts` | `src/` | T1 |
 | `src/test-utils/vitest-global-setup.ts` | `src/` | T1 |

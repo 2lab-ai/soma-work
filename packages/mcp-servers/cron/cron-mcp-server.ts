@@ -489,7 +489,7 @@ export function handleUpdate(
     return { text: patchResult.errorText, isError: true };
   }
 
-  const updated = storage.updateJob(ownerResult.owner, name, patchResult.patch);
+  const updated = storage.updateJob(ownerResult.owner, name, patchResult.patch, context.user);
   if (!updated) {
     return { text: `Error: Cron job '${name}' not found`, isError: true };
   }

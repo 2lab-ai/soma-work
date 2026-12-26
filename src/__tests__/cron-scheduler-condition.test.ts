@@ -138,7 +138,7 @@ describe('CronScheduler — condition gate', () => {
   });
 
   it('a job with neither a condition nor prompt values never reads llmux', async () => {
-    storage.updateJob('U123', 'rtw-daily', { condition: null, prompt: 'plain ${HOME} prompt' });
+    storage.updateJob('U123', 'rtw-daily', { condition: null, prompt: 'plain ${HOME} prompt' }, 'U123');
     const run = await tickOnce(() => capacity(9));
     expect(run.readVariables).not.toHaveBeenCalled();
     expect(run.injected[0].text).toBe('[cron:rtw-daily] plain ${HOME} prompt');
@@ -199,7 +199,7 @@ describe('CronScheduler — a queued fire runs with the values its fire read (th
     await run.scheduler.tick();
     await run.scheduler.settled();
     expect(run.scheduler.getPendingQueueSize(buildWorkSessionKey('C456', 'thread-1'))).toBe(2);
-    storage.updateJob('U123', 'queued-a', { prompt: 'now ${ claude.week }' });
+    storage.updateJob('U123', 'queued-a', { prompt: 'now ${ claude.week }' }, 'U123');
     registry.setActivityState('C456', 'thread-1', 'idle');
     expect(run.injected.map((e) => e.text)).toEqual(['[cron:queued-b] second']);
     expect(storage.getExecutionHistory('queued-a')[0]).toMatchObject({
@@ -214,7 +214,7 @@ describe('CronScheduler — a queued fire runs with the values its fire read (th
     const { storage, run, registry } = busySetup('n=${ claude.subscriptions }', () => reading, false);
     await run.scheduler.tick();
     await run.scheduler.settled();
-    storage.updateJob('U123', 'queued-a', { condition: 'claude.subscriptions > 5' });
+    storage.updateJob('U123', 'queued-a', { condition: 'claude.subscriptions > 5' }, 'U123');
     // A later reading would pass the new condition; the fire holds the one it read (3).
     reading = capacity(9);
     registry.setActivityState('C456', 'thread-1', 'idle');
@@ -228,7 +228,7 @@ describe('CronScheduler — a queued fire runs with the values its fire read (th
     const { storage, run, registry } = busySetup('plain', () => capacity(3));
     const result = await run.scheduler.runJobNow('U123', 'queued-a', { triggeredBy: 'U_OTHER' });
     expect(result.ok).toBe(true);
-    storage.updateJob('U123', 'queued-a', { prompt: 'x ${ claude.total }' });
+    storage.updateJob('U123', 'queued-a', { prompt: 'x ${ claude.total }' }, 'U123');
     registry.setActivityState('C456', 'thread-1', 'idle');
     expect(run.injected).toHaveLength(0);
     expect(storage.getExecutionHistory('queued-a')[0]).toMatchObject({
@@ -262,7 +262,7 @@ describe('CronScheduler — races and gaps the review found', () => {
     const run = schedulerFor(storage, () => {
       if (first) {
         first = false;
-        storage.updateJob('U123', 'r', { condition: 'claude.subscriptions > 100' });
+        storage.updateJob('U123', 'r', { condition: 'claude.subscriptions > 100' }, 'U123');
       }
       return capacity(9);
     });
@@ -277,7 +277,7 @@ describe('CronScheduler — races and gaps the review found', () => {
     let reads = 0;
     const run = schedulerFor(storage, () => {
       reads++;
-      if (reads === 1) storage.updateJob('U123', 'r', { condition: 'claude.subscriptions > 2' });
+      if (reads === 1) storage.updateJob('U123', 'r', { condition: 'claude.subscriptions > 2' }, 'U123');
       if (reads === 2) storage.updateLastRun(storage.getAll()[0].id, new Date(Date.now() + 60_000));
       return capacity(9);
     });
@@ -291,7 +291,7 @@ describe('CronScheduler — races and gaps the review found', () => {
   it('a condition added while the prompt values were read decides, on the values that fire read', async () => {
     const { storage } = oneJob({ prompt: 'n=${ claude.subscriptions }' });
     const run = schedulerFor(storage, () => {
-      storage.updateJob('U123', 'r', { condition: 'claude.subscriptions > 100' });
+      storage.updateJob('U123', 'r', { condition: 'claude.subscriptions > 100' }, 'U123');
       return capacity(9);
     });
     await run.scheduler.tick();

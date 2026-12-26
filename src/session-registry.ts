@@ -60,6 +60,8 @@ import { repriceBaseline } from './metrics/host-pricing';
 import { hostPricing } from './metrics/host-pricing-catalog';
 import { resolveContextWindow } from './metrics/model-registry';
 import { normalizeTmpPath, parkedRemovalName } from './path-utils';
+import { carryProjectTask, recordProjectTask } from './projects/task';
+import { projectMembershipOf } from './projects/turn';
 import { pinIfRanOnNode } from './remote-node-placement';
 import {
   loseRunningAgents,
@@ -1579,6 +1581,8 @@ export class SessionRegistry {
       );
     }
     if (child.ownerId !== epic.ownerId) return no('other-owner', `${childTaskId} is not this epic owner's task`);
+    if (projectMembershipOf(child.taskId))
+      return no('in-a-project', `${childTaskId} is a project's task — it stays there`);
     const holder = this.getChildTasks(epicTaskId).find(
       (c) => c.planNodeId === planNodeId && c.ownerId === epic.ownerId && !c.terminated,
     );
@@ -2194,6 +2198,11 @@ export class SessionRegistry {
       return this.reviveSession(key);
     }
 
+    const closedProject = projectMembershipOf(archived.taskId);
+    if (closedProject && (closedProject.kind !== 'project' || closedProject.project.status === 'archived')) {
+      return { ok: false, code: 'conflict', message: '이 작업의 프로젝트가 보관됐거나 삭제되어 되살릴 수 없어요' };
+    }
+
     const restoredTask = this.restoredTaskId(archived.taskId);
     const model = archived.model === undefined ? undefined : coerceToAvailableModel(archived.model);
     const doneAt = finiteStamp(archived.doneAt);
@@ -2292,6 +2301,10 @@ export class SessionRegistry {
       pendingEventContext: null,
     };
     settleCompletedSlot(session); // .prd/39 D5 — a completed goal lives in the history only
+    // A project's task comes back as that project's, or not at all.
+    if (!carryProjectTask(archived.taskId, session, key)) {
+      return { ok: false, code: 'conflict', message: '이 작업을 프로젝트에 둔 채 되살리지 못했어요' };
+    }
     this.putSession(key, session);
     this.logger.info('Archived session restored from the dashboard', {
       sessionKey: key,
@@ -3483,6 +3496,7 @@ export class SessionRegistry {
 
     // Clear in-memory debugging fields (system prompt snapshot, user instruction SSOT)
     session.systemPrompt = undefined;
+    session.projectPrompt = undefined;
     session.initialInstruction = undefined;
     session.followUpInstructions = undefined;
     // Clear any pending rejection flag — runtime-only, must not leak across
@@ -3755,6 +3769,7 @@ export class SessionRegistry {
 
     // Archive session metadata to disk before deletion (#401)
     getArchiveStore().archive(session, sessionKey, 'terminated');
+    recordProjectTask(session, sessionKey, { ended: true });
 
     this.cleanupSourceWorkingDirs(session);
     this.clearOnIdleCallbacks(sessionKey); // Clean up any pending cron callbacks
@@ -3832,6 +3847,7 @@ export class SessionRegistry {
           }
           // Archive session metadata to disk before deletion (#401)
           getArchiveStore().archive(session, key, 'sleep_expired');
+          recordProjectTask(session, key, { ended: true });
 
           this.cleanupSourceWorkingDirs(session);
           this.clearOnIdleCallbacks(key); // Clean up any pending cron callbacks
@@ -4423,7 +4439,12 @@ export class SessionRegistry {
         incidentResultOwedId:
           typeof serialized.incidentResultOwedId === 'string' ? serialized.incidentResultOwedId : undefined,
       };
-      return getArchiveStore().archive(session, key, reason, dashboardTask ? { slackless: true } : undefined) !== false;
+      const archived =
+        getArchiveStore().archive(session, key, reason, dashboardTask ? { slackless: true } : undefined) !== false;
+      if (!dashboardTask) {
+        recordProjectTask(session, this.getSessionKey(serialized.channelId, serialized.threadTs), { ended: true });
+      }
+      return archived;
     } catch (err) {
       // #855 — a dashboard task's archive is its only copy once the load drops it: say so.
       this.logger[dashboardTask ? 'warn' : 'debug']('Failed to archive session during load', { key, error: err });
@@ -4953,7 +4974,12 @@ export class SessionRegistry {
         const derivedKey = this.getSessionKey(serialized.channelId, serialized.threadTs);
         const restored = this.restoredTaskId(serialized.taskId, this.sessions.get(derivedKey));
         session.taskId = restored.taskId;
-        if (restored.minted) mintedTaskIdCount++;
+        if (restored.minted) {
+          mintedTaskIdCount++;
+          if (!carryProjectTask(serialized.taskId, session, derivedKey)) {
+            throw new Error('a project’s task under a new id was not kept in its project');
+          }
+        }
         settleCompletedSlot(session); // .prd/39 D5 — a completed goal lives in the history only
         this.putSession(derivedKey, session);
         loaded++;

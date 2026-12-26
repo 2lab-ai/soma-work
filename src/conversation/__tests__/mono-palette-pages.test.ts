@@ -1,9 +1,9 @@
 /**
  * The mono pair on the pages' own sheets (soma-work 830). @2lab.ai/ui ≥ 0.25.0 puts `--ui-chroma` on <html> (1 in
  * light / dark, 0 under data-palette="mono"), aliased here as `--chroma`. In mono a task state shows its colour on a
- * mark only (icon, dot, bar, border) — so in the dashboard's, the settings page's and the task plan's own CSS a state
- * colour mixed into a FILL or a TEXT at a fixed percentage is a bug, and so is a state colour as plain text. Mixes
- * into a border / ring / outline are marks and stay.
+ * mark only (icon, dot, bar, border) — so in the dashboard's, the project pages', the settings page's and the task
+ * plan's own CSS a state colour mixed into a FILL or a TEXT at a fixed percentage is a bug, and so is a state colour
+ * as plain text. Mixes into a border / ring / outline are marks and stay.
  */
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -12,6 +12,7 @@ import { describe, expect, it } from 'vitest';
 const SRC = (f: string) => readFileSync(join(__dirname, '..', f), 'utf8');
 const PAGES = [
   'dashboard.ts',
+  'projects-page.ts',
   'settings-page.ts',
   'settings-dictation-tab.ts',
   'settings-layout-tab.ts',

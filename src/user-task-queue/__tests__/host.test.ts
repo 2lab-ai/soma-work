@@ -2,6 +2,9 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { joinNewCard } from '../../projects/task';
+import { ProjectVault, setProjectVault } from '../../projects/vault';
+import type { ConversationSession } from '../../types';
 import { createUserTaskQueueHost, replayEvent, resumeEvent, USER_TASK_QUEUE_BOOT_GRACE_MS } from '../host';
 import type { UserTaskEntry } from '../ledger';
 import type { RunningTask } from '../user-task-queue';
@@ -317,5 +320,84 @@ describe('createUserTaskQueueHost', () => {
     down = false;
     h.release('U1');
     expect(handleMessage).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('a project’s new task that leaves the line without starting', () => {
+  let vault: ProjectVault;
+  let projectId: string;
+  beforeEach(() => {
+    vault = new ProjectVault(dir);
+    setProjectVault(vault);
+    const made = vault.create('U1', { name: 'Rocket' });
+    if (!made.ok) throw new Error(made.message);
+    projectId = made.project.id;
+  });
+  afterEach(() => setProjectVault(undefined));
+
+  /** What the dashboard's launch from the project's page sends to the ingress, while the person's one slot is taken. */
+  function sent(h: ReturnType<typeof host>, text: string, over: Record<string, unknown> = { projectId }) {
+    h.running.set('U1', [{ sessionKey: 'C1:1.0', channel: 'C1', threadTs: '1.0', keys: ['ABC-1'] }]);
+    const input = gateInput('C1:2.0', '2.0');
+    return h.h.queue.gate({ ...input, text, message: { ...input.message, text, ...over } });
+  }
+  /** What its owner writes in that thread next: a person's message names no project. */
+  function writtenThere() {
+    const session = { ownerId: 'U1', userId: 'U1', channelId: 'C1', threadTs: '2.0', taskId: 'next' };
+    const refusal = joinNewCard(session as ConversationSession, 'C1:2.0', { speaker: 'U1', request: 'again' });
+    const membership = vault.membershipOf('next');
+    return { refusal, projectId: membership?.kind === 'project' ? membership.project.id : undefined };
+  }
+
+  it('cancelled by its owner: the project keeps it as over, with the reason, and what is written there is its own', () => {
+    const h = host();
+    const queued = sent(h, 'draw the plan');
+    if (queued.action !== 'queued') throw new Error('expected queued');
+    expect(vault.tasks(projectId)).toEqual([]);
+    expect(h.h.queue.cancel(queued.entry.id, 'U1')).toEqual({ ok: true });
+    expect(vault.tasks(projectId)).toEqual([
+      expect.objectContaining({
+        sessionKey: 'C1:2.0',
+        channelId: 'C1',
+        threadTs: '2.0',
+        request: 'draw the plan',
+        result: expect.stringContaining('시작하지 않았습니다'),
+        endedAt: expect.any(Number),
+      }),
+    ]);
+    expect(writtenThere()).toEqual({ refusal: undefined, projectId });
+  });
+
+  it('refused as work another of their tasks does: the same', () => {
+    expect(sent(host(), 'look at ABC-1').action).toBe('same-work');
+    expect(vault.tasks(projectId)).toEqual([
+      expect.objectContaining({ request: 'look at ABC-1', result: expect.stringContaining('같은 작업') }),
+    ]);
+    expect(writtenThere()).toEqual({ refusal: undefined, projectId });
+  });
+
+  it('a message to a task the project has leaves no second record, and an ordinary request none at all', () => {
+    const session = { ownerId: 'U1', userId: 'U1', channelId: 'C1', threadTs: '2.0', taskId: 'first' };
+    expect(joinNewCard(session as ConversationSession, 'C1:2.0', { projectId, speaker: 'U1' })).toBeUndefined();
+    for (const over of [{ projectId }, {}]) {
+      const h = host({ dataDir: fs.mkdtempSync(path.join(dir, 'q-')) });
+      const queued = sent(h, 'go on', over);
+      if (queued.action !== 'queued') throw new Error('expected queued');
+      h.h.queue.cancel(queued.entry.id, 'U1');
+    }
+    expect(vault.tasks(projectId).map((task) => task.taskId)).toEqual(['first']);
+  });
+
+  it('a project that is not there, or not the person’s, keeps nothing, and the entry leaves all the same', () => {
+    const other = vault.create('U2', { name: 'Theirs' });
+    if (!other.ok) throw new Error(other.message);
+    for (const id of ['p-0000000000000000', other.project.id, 7]) {
+      const h = host({ dataDir: fs.mkdtempSync(path.join(dir, 'q-')) });
+      const queued = sent(h, 'go on', { projectId: id });
+      if (queued.action !== 'queued') throw new Error('expected queued');
+      expect(h.h.queue.cancel(queued.entry.id, 'U1')).toEqual({ ok: true });
+    }
+    expect(vault.tasks(other.project.id)).toEqual([]);
+    expect(writtenThere()).toEqual({ refusal: undefined, projectId: undefined });
   });
 });

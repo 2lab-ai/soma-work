@@ -18,6 +18,9 @@
       ],
       "mcp/*": [
         "dist/mcp/*"
+      ],
+      "projects/*": [
+        "dist/projects/*"
       ]
     }
   },
@@ -30,6 +33,7 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.27.0",
     "@slack/web-api": "^7.15.1",
+    "@soma/common": "*",
     "graphql": "^16.15.0"
   }
 }

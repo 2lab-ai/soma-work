@@ -14,6 +14,7 @@
  */
 
 import { clampEffortToSupported } from 'soma-lib';
+import { createOncePerRequest, isRequestId } from './once-per-request';
 
 /** Upload / text limits. The client enforces them before sending; the server again after decoding. */
 export const NEW_TASK_LIMITS = Object.freeze({
@@ -327,11 +328,12 @@ export interface NewTaskSubmission {
    * awaited (none comes) and the launch says where the answer is (`status: 'answered'`).
    */
   answerOnly?: true;
+  /** Set by the route, once it is the person's own and may take a task: the new session is this project's. */
+  projectId?: string;
 }
 
 export type NewTaskParseResult = { ok: true; value: NewTaskSubmission } | { ok: false; error: string };
 
-const REQUEST_ID = /^[A-Za-z0-9_-]{8,64}$/;
 const MIMETYPE = /^[A-Za-z0-9][A-Za-z0-9.+-]*\/[A-Za-z0-9][A-Za-z0-9.+-]*$/;
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 
@@ -393,7 +395,7 @@ export function parseNewTaskSubmission(body: unknown, ctx: NewTaskContext): NewT
   if (!body || typeof body !== 'object' || Array.isArray(body)) return { ok: false, error: 'body must be an object' };
   const b = body as Record<string, unknown>;
 
-  if (typeof b.requestId !== 'string' || !REQUEST_ID.test(b.requestId)) {
+  if (!isRequestId(b.requestId)) {
     return { ok: false, error: 'requestId must be 8–64 characters of [A-Za-z0-9_-]' };
   }
   if (typeof b.prompt !== 'string') return { ok: false, error: 'prompt must be a string' };
@@ -651,8 +653,6 @@ export class NewTaskError extends Error {
 }
 
 export interface NewTaskGateOptions {
-  /** How long a finished launch is remembered for its request id. */
-  ttlMs?: number;
   maxPerWindow?: number;
   windowMs?: number;
   now?: () => number;
@@ -664,52 +664,37 @@ export interface NewTaskGate {
 
 /**
  * One launch per (user, request id): a retried request gets the first
- * launch's result instead of a second thread. A user has at most one launch
- * in flight and a bounded number per window. A failed launch is forgotten so
- * the same request id may be retried.
+ * launch's result instead of a second thread (`createOncePerRequest`; a failed
+ * launch is forgotten, so its request id may be retried). A user has at most
+ * one launch in flight and a bounded number per window.
  */
 export function createNewTaskGate(options: NewTaskGateOptions = {}): NewTaskGate {
-  const ttlMs = options.ttlMs ?? 10 * 60_000;
   const maxPerWindow = options.maxPerWindow ?? 10;
   const windowMs = options.windowMs ?? 10 * 60_000;
   const now = options.now ?? Date.now;
-  const results = new Map<string, { promise: Promise<unknown>; at: number }>();
-  const inFlight = new Map<string, string>();
+  const once = createOncePerRequest(now);
+  const inFlight = new Set<string>();
   const launches = new Map<string, number[]>();
 
   return {
-    run<T>(userId: string, requestId: string, launch: () => Promise<T>): Promise<T> {
-      const t = now();
-      for (const [key, entry] of results) if (t - entry.at > ttlMs) results.delete(key);
-      const key = `${userId}\u0000${requestId}`;
-      const known = results.get(key);
-      if (known) return known.promise as Promise<T>;
-
-      const running = inFlight.get(userId);
-      if (running !== undefined && running !== requestId) {
-        return Promise.reject(new NewTaskError(429, '이미 다른 작업을 시작하는 중입니다 — 잠시 후 다시 시도하세요'));
-      }
-      const recent = (launches.get(userId) ?? []).filter((at) => t - at < windowMs);
-      if (recent.length >= maxPerWindow) {
+    run: (userId, requestId, launch) =>
+      once([userId, requestId], async () => {
+        if (inFlight.has(userId)) {
+          throw new NewTaskError(429, '이미 다른 작업을 시작하는 중입니다 — 잠시 후 다시 시도하세요');
+        }
+        const t = now();
+        const recent = (launches.get(userId) ?? []).filter((at) => t - at < windowMs);
         launches.set(userId, recent);
-        return Promise.reject(new NewTaskError(429, '새 작업을 너무 자주 시작했습니다 — 잠시 후 다시 시도하세요'));
-      }
-      recent.push(t);
-      launches.set(userId, recent);
-      inFlight.set(userId, requestId);
-
-      const promise = (async () => {
+        if (recent.length >= maxPerWindow) {
+          throw new NewTaskError(429, '새 작업을 너무 자주 시작했습니다 — 잠시 후 다시 시도하세요');
+        }
+        recent.push(t);
+        inFlight.add(userId);
         try {
           return await launch();
-        } catch (error) {
-          results.delete(key);
-          throw error;
         } finally {
-          if (inFlight.get(userId) === requestId) inFlight.delete(userId);
+          inFlight.delete(userId);
         }
-      })();
-      results.set(key, { promise, at: t });
-      return promise;
-    },
+      }),
   };
 }

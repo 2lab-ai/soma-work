@@ -9,6 +9,7 @@
 
 import type { ClaudeHandler } from '../../claude-handler';
 import { Logger } from '../../logger';
+import { projectOfCard } from '../../projects/task';
 import type { SessionLink, SessionLinks } from '../../types';
 import { userSettingsStore } from '../../user-settings-store';
 import { MessageFormatter } from '../message-formatter';
@@ -77,6 +78,9 @@ export class ChannelRouteActionHandler {
         return;
       }
 
+      const project = await this.projectOf(value, sessionThreadTs, respond);
+      if (!project) return;
+
       const advisoryTs = value.advisoryTs;
       if (!isEphemeralAdvisory && advisoryTs) {
         // Delete the advisory message
@@ -124,7 +128,14 @@ export class ChannelRouteActionHandler {
         this.deps.claudeHandler.terminateSession(origKey);
       }
 
-      await this.routeToChannel(value, userId, value.targetChannel, value.targetChannelName, originalThreadTs);
+      await this.routeToChannel(
+        value,
+        userId,
+        value.targetChannel,
+        value.targetChannelName,
+        originalThreadTs,
+        project.id,
+      );
     } catch (error) {
       logger.error('🔀 handleMove FAILED', error);
       try {
@@ -163,6 +174,9 @@ export class ChannelRouteActionHandler {
         logger.warn('🔀 handleStay: Invalid action value', { value, userId });
         return;
       }
+
+      const project = await this.projectOf(value, sessionThreadTs, respond);
+      if (!project) return;
 
       const advisoryTs = value.advisoryTs;
       if (!isEphemeralAdvisory && advisoryTs) {
@@ -208,7 +222,7 @@ export class ChannelRouteActionHandler {
         this.deps.claudeHandler.terminateSession(origKey);
       }
 
-      await this.routeToChannel(value, userId, value.originalChannel, 'current', originalThreadTs);
+      await this.routeToChannel(value, userId, value.originalChannel, 'current', originalThreadTs, project.id);
     } catch (error) {
       logger.error('🔀 handleStay FAILED', error);
       try {
@@ -276,6 +290,23 @@ export class ChannelRouteActionHandler {
     return true;
   }
 
+  /**
+   * The project the work stays in, asked before anything of the thread is removed or ended. Undefined: it may not go on
+   * in another thread, and the person was told why.
+   */
+  private async projectOf(
+    value: RouteActionValue,
+    sessionThreadTs: string,
+    respond: any,
+  ): Promise<{ id?: string } | undefined> {
+    const sessionKey = this.deps.claudeHandler.getSessionKey(value.originalChannel, sessionThreadTs);
+    const project = projectOfCard(this.deps.claudeHandler.getSessionByKey(sessionKey), sessionKey);
+    if (!project) return {};
+    if (!('refused' in project)) return { id: project.id };
+    await respond({ text: project.text, response_type: 'ephemeral', replace_original: false });
+    return undefined;
+  }
+
   private buildLinks(prUrl?: string): SessionLinks | undefined {
     if (!prUrl) return undefined;
     const provider: SessionLink['provider'] = prUrl.includes('github.com') ? 'github' : 'unknown';
@@ -298,6 +329,7 @@ export class ChannelRouteActionHandler {
     targetChannel: string,
     targetChannelName: string,
     originalThreadTs?: string,
+    projectId?: string,
   ): Promise<void> {
     const threadRootText = value.prUrl ? `<@${userId}> 님의 작업 요청 — ${value.prUrl}` : `<@${userId}> 님의 작업 요청`;
 
@@ -345,6 +377,7 @@ export class ChannelRouteActionHandler {
       channel: targetChannel,
       ts: `synthetic_${Date.now()}`,
       thread_ts: postResult.ts,
+      ...(projectId ? { projectId } : {}),
       routeContext: {
         skipAutoBotThread: true,
         sourceChannel: value.originalChannel,

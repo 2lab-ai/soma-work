@@ -314,10 +314,19 @@ export interface StreamExecutorProviders {
    */
   appendWorkLog?: (conversationId: string, entry: WorkLogInput) => void;
   /**
-   * Append a per-turn episodic breadcrumb to the user's hierarchical memory.
+   * Append a per-turn episodic breadcrumb to the user's hierarchical memory — a project's task leaves it in its
+   * project instead (the host tells by the session). `assistantText` is all of the turn's text, `lastShownText` what
+   * it ended on (`StreamResult.lastShownText`).
    * Fire-and-forget; must never throw or block the reply. No-op by default.
    */
-  captureMemoryTurn?: (userId: string, userText: string, assistantText: string) => void;
+  captureMemoryTurn?: (
+    userId: string,
+    userText: string,
+    assistantText: string,
+    session: ConversationSession,
+    sessionKey: string,
+    lastShownText?: string,
+  ) => void;
   scheduleLinkDerivedTitleRefresh?: (claudeHandler: any, channel: string, threadTs: string, reason: string) => void;
   isMidThreadMention?: (input: { threadTs?: string; mentionTs?: string }) => boolean;
   getMetricsEmitter?: () => {
@@ -613,8 +622,8 @@ export function recordConversationCompact(conversationId: string, result: Compac
     });
   }
 }
-const captureMemoryTurn = (userId: string, userText: string, assistantText: string) =>
-  streamExecutorProviders.captureMemoryTurn(userId, userText, assistantText);
+const captureMemoryTurn: Required<StreamExecutorProviders>['captureMemoryTurn'] = (...turn) =>
+  streamExecutorProviders.captureMemoryTurn(...turn);
 const scheduleLinkDerivedTitleRefresh = (claudeHandler: any, channel: string, threadTs: string, reason: string) =>
   streamExecutorProviders.scheduleLinkDerivedTitleRefresh(claudeHandler, channel, threadTs, reason);
 const isMidThreadMention = (input: { threadTs?: string; mentionTs?: string }) =>
@@ -851,6 +860,11 @@ interface StreamExecuteParams {
 /** The turn was refused before the model call because llmux does not answer (`LlmuxUnavailableError` in `src/`). */
 function isLlmuxUnavailable(error: unknown): error is Error {
   return error instanceof Error && (error as { code?: unknown }).code === 'LLMUX_UNAVAILABLE';
+}
+
+/** A project's task whose turn may not run (`ProjectTurnRefusedError` in `src/`): its message says why. */
+function isProjectTurnRefused(error: unknown): error is Error {
+  return error instanceof Error && (error as { code?: unknown }).code === 'PROJECT_TURN_REFUSED';
 }
 
 interface FinalFooterData {
@@ -3361,7 +3375,14 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         const memUser = session.ownerId || user;
         if (memUser) {
           try {
-            captureMemoryTurn(memUser, stripEchoedDisplayLangTag(finalPrompt), streamResult.collectedText);
+            captureMemoryTurn(
+              memUser,
+              stripEchoedDisplayLangTag(finalPrompt),
+              streamResult.collectedText,
+              session,
+              sessionKey,
+              streamResult.lastShownText,
+            );
           } catch {
             /* memory capture must never break the turn */
           }
@@ -5775,6 +5796,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     // llmux does not answer (`src/auth/llmux-reachable.ts`): its message is the whole answer — the address and what to
     // do. No session advice, no Claude status page: neither is about this.
     if (isLlmuxUnavailable(error)) return `❌ ${error.message}`;
+    if (isProjectTurnRefused(error)) return error.message;
 
     if ((error as any).fallbackCompactInfo) {
       const info = (error as any).fallbackCompactInfo as { compactModel?: string; originalModel?: string };

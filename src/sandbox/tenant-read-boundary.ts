@@ -115,6 +115,18 @@ export function userUploadsDir(dataDir: string, userId: string | undefined): str
 }
 
 /**
+ * A project's task works from its project's memory, not from its owner's personal one: of the owner's part of the data
+ * directory it reads the uploads and the owner's skills, and the personal memory is denied by name.
+ */
+export function projectTaskOwnData(dataDir: string, userId: string): { open: string[]; closed: string[] } {
+  const own = path.join(dataDir, userId);
+  return {
+    open: [path.join(own, 'uploads'), path.join(own, 'skills')],
+    closed: [path.join(own, 'memory'), path.join(own, 'MEMORY.md'), path.join(own, 'USER.md')],
+  };
+}
+
+/**
  * The parent of every non-admin session's CLI temp directory (`CLAUDE_CODE_TMPDIR`): made and kept by the bot,
  * writable by no session, so a session can write inside its own directory but never replace that directory. Short,
  * because the CLI puts sockets in it.
@@ -134,8 +146,11 @@ export interface TenantReadBoundaryInput {
   /** The root of the code the bot runs (the deployment): its code directories are readable, the rest is not. */
   codeRoot: string;
   dataDir: string;
-  /** The speaker's own directory in the data directory: memory, own skills, uploads. */
-  ownDataDir?: string;
+  /**
+   * The speaker's own part of the data directory: all of it (memory, own skills, uploads), or for a project's task the
+   * folders of it such a task may read (`projectTaskOwnData`).
+   */
+  ownDataDirs?: readonly string[];
   /** The CLI's config directory (`CLAUDE_CONFIG_DIR`, else `~/.claude`): every session's transcripts. */
   claudeConfigDir: string;
   /** `GH_CONFIG_DIR` of the turn: gh in the session's shell reads its login there. Shell only. */
@@ -238,11 +253,7 @@ export function tenantReadBoundary(input: TenantReadBoundaryInput): TenantReadBo
   // The session may write its roots, so it may also have replaced one with a link since the last turn.
   const redirected = input.writeRoots.filter((p) => throughLink(p, input.platform, fsx));
   const ownArea = input.writeRoots.filter((p) => !redirected.includes(p));
-  const resources = [
-    path.join(input.codeRoot, 'dist'),
-    ...input.pluginPaths,
-    ...(input.ownDataDir ? [input.ownDataDir] : []),
-  ];
+  const resources = [path.join(input.codeRoot, 'dist'), ...input.pluginPaths, ...(input.ownDataDirs ?? [])];
   const allowRead = unique(
     [
       ...ownArea,

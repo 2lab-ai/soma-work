@@ -26,6 +26,7 @@ import { getCronPrecheckDir } from './config';
 import { type CronVariablesRead, readCronVariables } from './cron-condition-vars';
 import { type CronPrecheckOutcome, runCronPrecheck } from './cron-precheck';
 import { Logger } from './logger';
+import { projectMembershipOf } from './projects/turn';
 import { buildWorkSessionKey } from './session-identity';
 import type { SessionRegistry } from './session-registry';
 import type { ConversationSession } from './types';
@@ -208,6 +209,17 @@ function openedByJob(session: ConversationSession, job: CronJob): boolean {
   if (!stamp) return false;
   return stamp.id ? stamp.id === job.id : stamp.name === job.name;
 }
+
+/**
+ * A project's task takes its owner's words only, and every fire speaks as the job's owner: a job someone else last
+ * worded or moved stays out of one. Asked wherever a fire is about to go into a session.
+ */
+function keptOut(job: CronJob, session: ConversationSession): boolean {
+  return !!job.editedByOther && projectMembershipOf(session.taskId) !== undefined;
+}
+
+const KEPT_OUT_DETAIL =
+  '다른 사람이 고친 잡이라 프로젝트 작업에서 실행하지 않습니다. 잡의 주인이 프롬프트를 고쳐 저장하면 다시 실행합니다';
 
 function activityMs(session: ConversationSession): number {
   const t =
@@ -760,8 +772,10 @@ export class CronScheduler {
     const session = this.findSession(job);
 
     if (!session) {
-      // Scenario 6: No session → create new thread
-      return { ok: await this.executeWithNewThread(job, now, triggeredBy), detail: 'new_thread' };
+      // Scenario 6: No session → create new thread. When only {@link keptOut} left it none, the run says so.
+      const keptOutOfTask = job.editedByOther && this.findSession({ ...job, editedByOther: undefined });
+      const why = keptOutOfTask ? KEPT_OUT_DETAIL : undefined;
+      return { ok: await this.executeWithNewThread(job, now, triggeredBy, why), detail: 'new_thread' };
     }
     if (session.activityState === 'idle' || session.activityState === 'waiting') {
       // Scenario 4: Idle → inject immediately. #1292 — so does a session waiting on its user's answer: it runs no
@@ -782,13 +796,14 @@ export class CronScheduler {
    * active first. Never another of the owner's sessions in the channel: a job
    * with no thread used to land in whichever one the registry listed first, so
    * a daily job ran inside an unrelated old session and the dashboard linked
-   * the run to that session's card.
+   * the run to that session's card. Nor a project's task when the job is not its owner's words ({@link keptOut}).
    * Trace: docs/archive/features/cron-scheduler/trace.md, Scenario 4, Section 3b
    */
   private findSession(job: CronJob): ConversationSession | undefined {
     let own: ConversationSession | undefined;
     for (const [, session] of this.deps.sessionRegistry.getAllSessions()) {
       if (session.ownerId !== job.owner || session.channelId !== job.channel || !isAwake(session)) continue;
+      if (keptOut(job, session)) continue;
       if (job.threadTs) {
         if (session.threadTs === job.threadTs) return session;
       } else if (openedByJob(session, job) && (!own || activityMs(session) > activityMs(own))) {
@@ -920,8 +935,11 @@ export class CronScheduler {
       return;
     }
 
-    // Its condition (when it changed while waiting) and its prompt values, from what its fire read — no await.
-    const ready = this.readyQueuedFire(entry, job);
+    // Whose words it carries by now, its condition (when it changed while waiting) and its prompt values, from what
+    // its fire read — no await.
+    const ready = keptOut(job, session)
+      ? ({ ok: false, status: 'skipped', detail: KEPT_OUT_DETAIL } as const)
+      : this.readyQueuedFire(entry, job);
     if (!ready.ok) {
       const stop = ready.status === 'skipped' ? ready.detail : ready.error;
       logger.warn(`Queued cron not run: ${stop}`, { name: job.name, sessionKey });
@@ -982,7 +1000,7 @@ export class CronScheduler {
    * Create a new bot-initiated thread and inject the cron message.
    * Trace: docs/archive/features/cron-scheduler/trace.md, Scenario 6, Section 3b-3c
    */
-  private async executeWithNewThread(job: CronJob, now: Date, triggeredBy?: string): Promise<boolean> {
+  private async executeWithNewThread(job: CronJob, now: Date, triggeredBy?: string, detail?: string): Promise<boolean> {
     logger.info('No session found, creating new thread', { name: job.name, channel: job.channel });
 
     let openedTs: string | undefined;
@@ -999,7 +1017,7 @@ export class CronScheduler {
       this.deps.storage.updateLastRun(job.id, now);
       // The session this fire opened, in the same shape idle_inject records —
       // the dashboard's run history links the run to it (SSOT 2026-10-23 T5).
-      this.recordExecution(job, 'success', 'new_thread', `${job.channel}-${rootTs}`, undefined, triggeredBy);
+      this.recordExecution(job, 'success', 'new_thread', `${job.channel}-${rootTs}`, undefined, triggeredBy, detail);
       return true;
     } catch (error: any) {
       logger.error('New thread creation failed', { name: job.name, error: error?.message });

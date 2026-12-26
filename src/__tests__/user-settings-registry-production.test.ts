@@ -10,7 +10,8 @@ describe('production settings registry', () => {
     userSettingsStore.ensureUserExists('UREGPROD1', 'Prod One');
     const snap = registry.read('UREGPROD1');
     // 22: #777's trusted instructors and #772's display language, both on main; #855 removed taskentry.
-    expect(snap.settings).toHaveLength(22);
+    // 23: projects (ADR 0005).
+    expect(snap.settings).toHaveLength(23);
     expect(snap.settings.find((s) => s.key === 'persona')!.options!.map((o) => o.value)).toContain('default');
 
     const row = await registry.write('UREGPROD1', 'defaultEffort', 'low');

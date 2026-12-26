@@ -17,7 +17,7 @@ import {
 } from './pipeline/background-task-tracker';
 import type { ReactionManager } from './reaction-manager';
 import { extractTaskIdFromResult } from './stream-processor';
-import { ToolFormatter, type ToolResult } from './tool-formatter';
+import { isProjectSave, isRefusedSave, PROJECT_SAVE_REFUSED, ToolFormatter, type ToolResult } from './tool-formatter';
 import type { ToolTracker } from './tool-tracker';
 
 export interface McpCallStats {
@@ -258,6 +258,8 @@ export class ToolEventProcessor {
   private assistantStatusManager: AssistantStatusManager | null;
   private mcpHealthMonitor: McpHealthMonitor | null = null;
   private subagentCallIds: Set<string> = new Set();
+  /** Calls that save to a project's memory, until they are answered (one cut off in the middle leaves its id). */
+  private readonly projectSaves = new Set<string>();
   /**
    * Issue #688 — registry of live `Bash({run_in_background:true})` calls.
    * Populated by `startBackgroundBashTracking`, drained by
@@ -335,6 +337,7 @@ export class ToolEventProcessor {
 
       // Track tool use ID to name mapping
       this.toolTracker.trackToolUse(toolUse.id, toolUse.name, context.sessionKey);
+      if (isProjectSave(toolUse.name, toolUse.input)) this.projectSaves.add(toolUse.id);
 
       // Start MCP call tracking for MCP tools
       if (toolUse.name.startsWith('mcp__')) {
@@ -690,9 +693,11 @@ export class ToolEventProcessor {
     duration: number | null,
     context: ToolEventContext,
   ): Promise<void> {
+    // Every mode showed the save when it was called, so every mode shows that it was refused.
+    const refusedSave = this.projectSaves.delete(toolResult.toolUseId) && isRefusedSave(toolResult);
     // In compact mode, results are handled via in-place updates — skip separate messages
     const resultMode = getToolResultRenderMode(resolveVerbosityMask(context.logVerbosity));
-    if (resultMode === 'compact' || resultMode === 'hidden') return;
+    if (!refusedSave && (resultMode === 'compact' || resultMode === 'hidden')) return;
 
     const result: ToolResult = {
       toolName: toolResult.toolName,
@@ -701,7 +706,9 @@ export class ToolEventProcessor {
       isError: toolResult.isError,
     };
 
-    const formatted = ToolFormatter.formatToolResult(result, duration, this.mcpCallTracker);
+    const formatted = refusedSave
+      ? PROJECT_SAVE_REFUSED
+      : ToolFormatter.formatToolResult(result, duration, this.mcpCallTracker);
     if (!formatted) return;
 
     // Prefer the current stream when available; a rejected write falls through

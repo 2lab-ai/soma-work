@@ -17,6 +17,7 @@
 import type { RunReport } from '@soma/slack/followup-dispatcher';
 import type { WorkLogEntry, WorkLogPage } from '../conversation/work-log';
 import { displayTitle } from '../format/display-title';
+import { projectMembershipOf } from '../projects/turn';
 import { type SessionTheme, ThreadHeaderBuilder } from '../slack/thread-header-builder';
 import type { ConversationSession, EpicPlan, TurnOutcomeRecord } from '../types';
 import {
@@ -218,6 +219,8 @@ export function findEpicTasks(
   for (const s of sessions) {
     if (s === epic || (!!s.taskId && s.taskId === epic.taskId)) continue;
     if (s.ownerId !== epic.ownerId || s.terminated || s.trashed) continue;
+    // A project's tasks are not told of outside it, not even by their titles.
+    if (projectMembershipOf(s.taskId)) continue;
     // The plan node it is adopted under carries this title: it fits a node's.
     const title = displayTitle(s).slice(0, EPIC_NODE_TITLE_MAX);
     const lower = title.toLowerCase();

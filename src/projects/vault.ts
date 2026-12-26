@@ -1,0 +1,544 @@
+/**
+ * Projects: what a person's tasks belong to. Each has its goal and instructions, its own memory
+ * (`@soma/process-shared/projects/memory`) and its own list of tasks, under `DATA_DIR/project-vault/<projectId>/`:
+ *
+ *   project.json          name, owner, goal, instructions, defaults, state
+ *   memory.json           decisions, facts, proposals
+ *   tasks/<taskId>.json   one record per task: what it was asked, how it ended, its thread, links and cost
+ *
+ * Which project a task belongs to is the NAME of its record. A task once in a project never runs as an ordinary one
+ * again, so that answer must not hang on a file's content: a damaged record costs its text, not the membership, and a
+ * damaged project stops its tasks (`projectTurnOf`) instead of letting them loose on the owner's personal memory. For
+ * the same reason a deleted project leaves its folder, with the empty records of its tasks and nothing else.
+ *
+ * Nothing here is in `sessions.json`, and no path holds a user's name: a project has an id and an owner.
+ *
+ * The bot's process is the only writer and every call is synchronous. Projects and records are held in memory and
+ * written through; the memory file is read from disk each time (a turn's model-command server writes it too).
+ */
+
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { atomicWriteJson, readJsonWithBackup } from '@soma/common/atomic-json';
+import { redactMemoryText } from '@soma/common/logger';
+import {
+  isProjectId,
+  newProjectId,
+  PROJECT_GOAL_MAX,
+  PROJECT_INSTRUCTIONS_MAX,
+  ProjectMemory,
+  projectDir,
+  projectFile,
+  projectVaultDir,
+} from '@soma/process-shared/projects/memory.js';
+import { DATA_DIR } from '../env-paths';
+import { Logger } from '../logger';
+
+const logger = new Logger('ProjectVault');
+
+export const PROJECT_NAME_MAX = 80;
+export { PROJECT_GOAL_MAX, PROJECT_INSTRUCTIONS_MAX };
+export const PROJECTS_PER_OWNER_MAX = 100;
+const EARLIER_TEXTS_MAX = 10;
+
+/** What a deleted project keeps of a task: that it was the project's. (`atomicWriteJson` writes `{}` as this.) */
+const EMPTY_RECORD = '{}\n';
+const TASK_ID = /^[A-Za-z0-9_-]{1,80}$/;
+const TASK_RECORD = /^([A-Za-z0-9_-]{1,80})\.json(?:\.bak)?$/;
+
+/** What a project starts a new task with, unless the task is given its own. */
+export interface ProjectDefaults {
+  channelId?: string;
+  /** `owner/repo`. */
+  repo?: string;
+  /** The model's nickname, as the new-task form names it. */
+  model?: string;
+  effort?: string;
+}
+
+export interface Project extends ProjectDefaults {
+  id: string;
+  ownerId: string;
+  name: string;
+  goal: string;
+  instructions: string;
+  status: 'active' | 'archived';
+  rev: number;
+  createdAt: number;
+  updatedAt: number;
+  archivedAt?: number;
+  /** The goal and instructions before each change of them. Newest last. */
+  earlier: { rev: number; at: number; goal: string; instructions: string }[];
+}
+
+export interface ProjectTaskLink {
+  kind: 'pr' | 'issue' | 'doc';
+  url: string;
+  label?: string;
+  state?: 'open' | 'draft' | 'merged' | 'closed';
+}
+
+export interface ProjectTask {
+  taskId: string;
+  /** The task's thread, `channel-threadTs` as the registry keys it. It moves when the task moves to a new thread. */
+  sessionKey: string;
+  channelId: string;
+  threadTs?: string;
+  conversationId?: string;
+  title: string;
+  /** The first request, one line. */
+  request: string;
+  /** How it stands or ended, one line. */
+  result: string;
+  joinedAt: number;
+  /** Put into the project after it had started as an ordinary task. */
+  joinedLate?: true;
+  lastActivityAt: number;
+  endedAt?: number;
+  costUsd: number;
+  links: ProjectTaskLink[];
+  /** The record's file cannot be read: only its membership is known. */
+  damaged?: true;
+}
+
+export type ProjectRefusalReason = 'conflict' | 'missing' | 'invalid' | 'archived' | 'too-many';
+export interface ProjectRefusal {
+  ok: false;
+  reason: ProjectRefusalReason;
+  /** Korean, for the person who asked. */
+  message: string;
+  project?: Project;
+}
+export type ProjectResult = { ok: true; project: Project; redacted: boolean } | ProjectRefusal;
+
+export type ProjectPatch = Partial<Pick<Project, 'name' | 'goal' | 'instructions'>> & {
+  [K in keyof ProjectDefaults]?: string | null;
+};
+
+/** What the vault knows of a task's project. `unreadable`: it has one, and nothing about it can be told. */
+export type Membership =
+  | { kind: 'project'; project: Project }
+  | { kind: 'deleted'; projectId: string }
+  | { kind: 'unreadable'; projectId: string };
+
+interface Entry {
+  id: string;
+  state: 'ok' | 'deleted' | 'unreadable';
+  project?: Project;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+const refuse = (reason: ProjectRefusalReason, message: string, project?: Project): ProjectRefusal => ({
+  ok: false,
+  reason,
+  message,
+  ...(project ? { project } : {}),
+});
+
+/** A project file, or `deleted` for the mark a deleted one leaves; anything else throws. */
+function validProject(raw: unknown): Project | 'deleted' {
+  if (!isRecord(raw) || !isProjectId(raw.id)) throw new Error('not a project');
+  if (raw.status === 'deleted') return 'deleted';
+  if (raw.status !== 'active' && raw.status !== 'archived') throw new Error('no state');
+  for (const key of ['ownerId', 'name', 'goal', 'instructions'] as const) {
+    if (typeof raw[key] !== 'string') throw new Error(`no ${key}`);
+  }
+  if (!raw.ownerId || typeof raw.rev !== 'number' || !Array.isArray(raw.earlier)) throw new Error('not a project');
+  return raw as unknown as Project;
+}
+
+function validTask(raw: unknown): ProjectTask {
+  if (!isRecord(raw) || typeof raw.taskId !== 'string' || typeof raw.sessionKey !== 'string') {
+    throw new Error('not a task record');
+  }
+  for (const key of ['title', 'request', 'result', 'channelId'] as const) {
+    if (typeof raw[key] !== 'string') throw new Error(`no ${key}`);
+  }
+  if (typeof raw.costUsd !== 'number' || !Array.isArray(raw.links)) throw new Error('not a task record');
+  return raw as unknown as ProjectTask;
+}
+
+export class ProjectVault {
+  private entries: Map<string, Entry> | undefined;
+  /** taskId → projectId: the names of the record files. */
+  private readonly members = new Map<string, string>();
+  private readonly records = new Map<string, ProjectTask>();
+
+  constructor(
+    private readonly dataDir: string = DATA_DIR,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  /** Read once, at the first question. A vault folder that cannot be listed throws: no task may pass as ordinary. */
+  private loaded(): Map<string, Entry> {
+    if (this.entries) return this.entries;
+    const entries = new Map<string, Entry>();
+    let names: string[] = [];
+    try {
+      names = fs.readdirSync(projectVaultDir(this.dataDir));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+    this.members.clear();
+    this.records.clear();
+    for (const id of names.filter(isProjectId)) {
+      const entry = this.readEntry(id);
+      entries.set(id, entry);
+      for (const name of this.recordNames(id)) {
+        const taskId = TASK_RECORD.exec(name)?.[1];
+        if (!taskId || this.members.has(taskId)) continue;
+        this.members.set(taskId, id);
+        if (entry.state !== 'deleted') this.records.set(taskId, this.readRecord(id, taskId));
+      }
+      if (entry.state === 'deleted') {
+        try {
+          this.clearDeleted(id);
+        } catch (error) {
+          // It is known as deleted all the same: that is no reason to hold every other task.
+          logger.error('A deleted project’s files were not all removed', { projectId: id, error });
+        }
+      }
+    }
+    this.entries = entries;
+    return entries;
+  }
+
+  private readEntry(id: string): Entry {
+    try {
+      const read = readJsonWithBackup(projectFile(this.dataDir, id), validProject);
+      if (read === 'deleted') return { id, state: 'deleted' };
+      if (read) return { id, state: 'ok', project: read };
+      logger.error('A project folder without its project file — its tasks do not run', { projectId: id });
+    } catch (error) {
+      logger.error('A project cannot be read — its tasks do not run', { projectId: id, error });
+    }
+    return { id, state: 'unreadable' };
+  }
+
+  private recordNames(id: string): string[] {
+    try {
+      return fs.readdirSync(this.tasksDir(id));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      throw error;
+    }
+  }
+
+  private readRecord(projectId: string, taskId: string): ProjectTask {
+    try {
+      const read = readJsonWithBackup(this.taskFile(projectId, taskId), validTask);
+      if (read) return read;
+    } catch (error) {
+      logger.warn('A project task’s record cannot be read — the task stays in its project', {
+        projectId,
+        taskId,
+        error,
+      });
+    }
+    return {
+      taskId,
+      sessionKey: '',
+      channelId: '',
+      title: '',
+      request: '',
+      result: '',
+      joinedAt: 0,
+      lastActivityAt: 0,
+      costUsd: 0,
+      links: [],
+      damaged: true,
+    };
+  }
+
+  private tasksDir(projectId: string): string {
+    return path.join(projectDir(this.dataDir, projectId), 'tasks');
+  }
+
+  private taskFile(projectId: string, taskId: string): string {
+    if (!TASK_ID.test(taskId)) throw new Error('not a task id');
+    return path.join(this.tasksDir(projectId), `${taskId}.json`);
+  }
+
+  private saveProject(project: Project): void {
+    atomicWriteJson(
+      projectFile(this.dataDir, project.id),
+      { version: 1, ...project },
+      {
+        validatePrevious: (parsed) => validProject(parsed) !== 'deleted',
+      },
+    );
+    this.loaded().set(project.id, { id: project.id, state: 'ok', project });
+  }
+
+  // ── projects ──────────────────────────────────────────────────────────────────────────────────────────────────
+
+  create(ownerId: string, input: ProjectPatch): ProjectResult {
+    if (!ownerId) return refuse('invalid', '로그인한 사용자만 프로젝트를 만들 수 있습니다');
+    if (this.ofOwner(ownerId).length >= PROJECTS_PER_OWNER_MAX) {
+      return refuse('too-many', `프로젝트는 ${PROJECTS_PER_OWNER_MAX}개까지 만들 수 있습니다`);
+    }
+    const at = this.now();
+    const blank: Project = {
+      id: newProjectId(),
+      ownerId,
+      name: '',
+      goal: '',
+      instructions: '',
+      status: 'active',
+      rev: 1,
+      createdAt: at,
+      updatedAt: at,
+      earlier: [],
+    };
+    const next = patched(blank, input);
+    if ('reason' in next) return next;
+    // Its memory first: a crash between the two leaves a folder that is no project, not a project without its memory.
+    this.memory(next.project.id).start();
+    this.saveProject(next.project);
+    return { ok: true, ...next };
+  }
+
+  /** The project, when it is there and readable. */
+  get(projectId: string): Project | undefined {
+    return this.loaded().get(projectId)?.project;
+  }
+
+  /** The owner's projects, archived ones too, in no particular order. */
+  ofOwner(ownerId: string): Project[] {
+    return [...this.loaded().values()].flatMap((entry) => (entry.project?.ownerId === ownerId ? [entry.project] : []));
+  }
+
+  update(projectId: string, rev: number, patch: ProjectPatch): ProjectResult {
+    const project = this.get(projectId);
+    if (!project) return refuse('missing', '프로젝트를 찾을 수 없습니다');
+    if (project.status === 'archived') return refuse('archived', ARCHIVED_TEXT, project);
+    if (project.rev !== rev) return refuse('conflict', '다른 곳에서 먼저 바뀌었습니다', project);
+    const next = patched(project, patch);
+    if ('reason' in next) return { ...next, project };
+    const changedText = next.project.goal !== project.goal || next.project.instructions !== project.instructions;
+    const saved: Project = {
+      ...next.project,
+      rev: project.rev + 1,
+      updatedAt: this.now(),
+      earlier: changedText
+        ? [
+            ...project.earlier,
+            { rev: project.rev, at: project.updatedAt, goal: project.goal, instructions: project.instructions },
+          ].slice(-EARLIER_TEXTS_MAX)
+        : project.earlier,
+    };
+    this.saveProject(saved);
+    return { ok: true, project: saved, redacted: next.redacted };
+  }
+
+  setArchived(projectId: string, archived: boolean): ProjectResult {
+    const project = this.get(projectId);
+    if (!project) return refuse('missing', '프로젝트를 찾을 수 없습니다');
+    if ((project.status === 'archived') === archived) return { ok: true, project, redacted: false };
+    const { archivedAt: _was, ...rest } = project;
+    const at = this.now();
+    const saved: Project = {
+      ...rest,
+      status: archived ? 'archived' : 'active',
+      ...(archived ? { archivedAt: at } : {}),
+      rev: project.rev + 1,
+      updatedAt: at,
+    };
+    this.saveProject(saved);
+    return { ok: true, project: saved, redacted: false };
+  }
+
+  /**
+   * The project, its memory and its records are gone; its tasks stay known as a deleted project's. The mark is written
+   * first: a crash after it leaves files that the next start clears, never a project without its memory.
+   */
+  delete(projectId: string): boolean {
+    const entry = this.loaded().get(projectId);
+    if (!entry || entry.state === 'deleted') return false;
+    const file = projectFile(this.dataDir, projectId);
+    atomicWriteJson(file, { version: 1, id: projectId, status: 'deleted' });
+    this.loaded().set(projectId, { id: projectId, state: 'deleted' });
+    this.clearDeleted(projectId);
+    return true;
+  }
+
+  private clearDeleted(projectId: string): void {
+    const dir = projectDir(this.dataDir, projectId);
+    const mark = projectFile(this.dataDir, projectId);
+    for (const name of fs.readdirSync(dir)) {
+      const at = path.join(dir, name);
+      if (at !== mark && name !== 'tasks') fs.rmSync(at, { recursive: true, force: true });
+    }
+    for (const [taskId, id] of this.members) {
+      if (id !== projectId) continue;
+      this.records.delete(taskId);
+      const file = this.taskFile(projectId, taskId);
+      if (!fs.existsSync(file) || fs.statSync(file).size > EMPTY_RECORD.length) {
+        atomicWriteJson(file, {});
+      }
+    }
+    for (const name of this.recordNames(projectId)) {
+      if (!name.endsWith('.json')) fs.rmSync(path.join(this.tasksDir(projectId), name), { force: true });
+    }
+  }
+
+  memory(projectId: string): ProjectMemory {
+    return new ProjectMemory(this.dataDir, projectId, this.now);
+  }
+
+  // ── tasks ─────────────────────────────────────────────────────────────────────────────────────────────────────
+
+  membershipOf(taskId: string | undefined): Membership | undefined {
+    const entries = this.loaded();
+    const projectId = taskId ? this.members.get(taskId) : undefined;
+    if (!projectId) return undefined;
+    const entry = entries.get(projectId);
+    if (entry?.project) return { kind: 'project', project: entry.project };
+    return { kind: entry?.state === 'deleted' ? 'deleted' : 'unreadable', projectId };
+  }
+
+  /**
+   * The project whose task ran in this thread last (a message to a closed task's thread goes on in its project). Throws
+   * when that project cannot be read: its owner is not known then, and a new task there must not pass as ordinary.
+   */
+  projectOfThread(sessionKey: string): Project | undefined {
+    this.loaded();
+    let last: ProjectTask | undefined;
+    for (const record of this.records.values()) {
+      if (record.sessionKey === sessionKey && (!last || record.joinedAt >= last.joinedAt)) last = record;
+    }
+    const membership = last && this.membershipOf(last.taskId);
+    if (membership?.kind === 'unreadable') throw new Error(`project ${membership.projectId} cannot be read`);
+    return membership?.kind === 'project' ? membership.project : undefined;
+  }
+
+  /** The project's tasks, the last active first. */
+  tasks(projectId: string): ProjectTask[] {
+    this.loaded();
+    return [...this.records.values()]
+      .filter((record) => this.members.get(record.taskId) === projectId)
+      .sort((a, b) => b.lastActivityAt - a.lastActivityAt);
+  }
+
+  /**
+   * One check and one write, with nothing between: a task is in one project, for good. An archived project takes only
+   * one that is over already: a start it refused.
+   */
+  join(projectId: string, record: Omit<ProjectTask, 'joinedAt'>): { ok: true } | ProjectRefusal {
+    const project = this.get(projectId);
+    if (!project) return refuse('missing', '프로젝트를 찾을 수 없습니다');
+    if (project.status === 'archived' && record.endedAt === undefined) return refuse('archived', ARCHIVED_TEXT);
+    const held = this.members.get(record.taskId);
+    if (held === projectId) return { ok: true };
+    if (held) return refuse('invalid', '이미 다른 프로젝트에 속한 작업입니다');
+    this.saveRecord(projectId, { ...record, joinedAt: this.now() });
+    this.members.set(record.taskId, projectId);
+    return { ok: true };
+  }
+
+  /** A task that goes on under a new id stays in its project, whatever state the project is in. */
+  carry(fromTaskId: string, record: Omit<ProjectTask, 'joinedAt'>): void {
+    const entries = this.loaded();
+    const projectId = this.members.get(fromTaskId);
+    if (!projectId || this.members.has(record.taskId)) return;
+    if (entries.get(projectId)?.state === 'ok') this.saveRecord(projectId, { ...record, joinedAt: this.now() });
+    else atomicWriteJson(this.taskFile(projectId, record.taskId), {});
+    this.members.set(record.taskId, projectId);
+  }
+
+  /** Bring a task's record up to date. A task in no readable project, or a deleted one, records nothing. */
+  record(taskId: string | undefined, change: Partial<Omit<ProjectTask, 'taskId' | 'joinedAt'>>): void {
+    const membership = this.membershipOf(taskId);
+    const before = taskId ? this.records.get(taskId) : undefined;
+    if (membership?.kind !== 'project' || !before) return;
+    const { damaged: _was, ...known } = before;
+    this.saveRecord(membership.project.id, {
+      ...known,
+      ...change,
+      // A summary that went away (the next request wipes it) does not take the last known result with it.
+      title: change.title || before.title,
+      request: before.request || change.request || '',
+      result: change.result || before.result,
+      sessionKey: change.sessionKey || before.sessionKey,
+    });
+  }
+
+  private saveRecord(projectId: string, record: ProjectTask): void {
+    const kept: ProjectTask = {
+      ...record,
+      title: redactMemoryText(record.title),
+      request: redactMemoryText(record.request),
+      result: redactMemoryText(record.result),
+    };
+    if (kept.endedAt === undefined) delete kept.endedAt;
+    atomicWriteJson(this.taskFile(projectId, record.taskId), kept, {
+      validatePrevious: (parsed) => {
+        validTask(parsed);
+        return true;
+      },
+    });
+    this.records.set(record.taskId, kept);
+  }
+}
+
+export const ARCHIVED_TEXT = '보관한 프로젝트입니다. 먼저 되살려 주세요';
+
+/** `project` with the patch's fields checked and applied, or why not. */
+function patched(project: Project, patch: ProjectPatch): { project: Project; redacted: boolean } | ProjectRefusal {
+  const next: Project = { ...project };
+  let redacted = false;
+  const text = (value: string) => {
+    const kept = redactMemoryText(value);
+    if (kept !== value) redacted = true;
+    return kept;
+  };
+  for (const key of Object.keys(patch) as (keyof ProjectPatch)[]) {
+    const value = patch[key];
+    if (value === undefined) continue;
+    if (value !== null && typeof value !== 'string') return refuse('invalid', '잘못된 값입니다');
+    // In one Unicode form: the owner types the name again to delete the project.
+    if (key === 'name') next.name = text((value ?? '').normalize('NFC').replace(/\s+/g, ' ').trim());
+    else if (key === 'goal' || key === 'instructions') next[key] = text((value ?? '').replace(/\r\n?/g, '\n').trim());
+    else if (value?.trim()) next[key] = value.trim();
+    else delete next[key];
+  }
+  if (!next.name) return refuse('invalid', '프로젝트 이름을 써 주세요');
+  if (next.name.length > PROJECT_NAME_MAX) return refuse('invalid', `이름은 ${PROJECT_NAME_MAX}자까지 쓸 수 있습니다`);
+  if (next.goal.length > PROJECT_GOAL_MAX) return refuse('invalid', `목표는 ${PROJECT_GOAL_MAX}자까지 쓸 수 있습니다`);
+  if (next.instructions.length > PROJECT_INSTRUCTIONS_MAX) {
+    return refuse('invalid', `지침은 ${PROJECT_INSTRUCTIONS_MAX}자까지 쓸 수 있습니다`);
+  }
+  for (const key of ['channelId', 'model', 'effort'] as const) {
+    if (next[key] !== undefined && !/^[\w.:[\]-]{1,100}$/.test(next[key])) return refuse('invalid', '잘못된 값입니다');
+  }
+  if (next.repo && (!/^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(next.repo) || /(?:^|\/)\.+(?:\/|$)/.test(next.repo))) {
+    return refuse('invalid', '저장소는 owner/repo 형식으로 써 주세요');
+  }
+  return { project: next, redacted };
+}
+
+let vault: ProjectVault | undefined;
+
+/** The bot's one vault. */
+export function projectVault(): ProjectVault {
+  vault ??= new ProjectVault();
+  return vault;
+}
+
+/** Test seam: another vault, or the default one read anew. */
+export function setProjectVault(next: ProjectVault | undefined): void {
+  vault = next;
+}
+
+/** Whether a new card of this person in this thread would go on in a project (`joinNewCard`). */
+export function goesOnInProject(sessionKey: string, userId: string): boolean {
+  try {
+    return projectVault().projectOfThread(sessionKey)?.ownerId === userId;
+  } catch {
+    // The card does not start anywhere until the vault can be read (`joinNewCard`).
+    return true;
+  }
+}

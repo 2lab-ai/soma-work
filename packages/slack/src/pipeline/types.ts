@@ -188,6 +188,8 @@ export interface MessageEvent {
    * Slack events (`HOST_ONLY_EVENT_FIELDS`).
    */
   sourceThreadLink?: { channel: string; threadTs: string };
+  /** Host-only: the project the dashboard started this new task in. */
+  projectId?: string;
   /**
    * #854 — the first message of an epic's child, in its own new thread: the new session takes
    * the id its epic reserved, and its place under the epic (`SessionRegistry.bindEpicChild`).

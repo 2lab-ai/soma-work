@@ -29,6 +29,7 @@ import * as jwt from 'jsonwebtoken';
 import { isAdminUser } from '../admin-utils';
 import { config } from '../config';
 import { Logger } from '../logger';
+import { projectsOn } from '../projects/access';
 import { loginErrorMessage, renderLoginPage, renderSsoConfirmPage } from './auth-pages';
 import { effectiveViewerUrl, isSecureViewerOrigin } from './public-url';
 import { generatedSessionSecret } from './session-secret';
@@ -1099,7 +1100,9 @@ export async function registerOAuthRoutes(server: FastifyInstance): Promise<void
     // the admin-mode toggle. Non-admin sessions get isAdmin:false; the
     // server still re-checks isAdminUser(sub) on every write request,
     // so flipping this flag client-side does not grant privileges.
-    reply.send({ user, isAdmin: isAdminUser(user.slackUserId), csrfToken });
+    // `projects`: the pages show 프로젝트 to a person who turned it on, and nothing of it to anyone else.
+    const projects = projectsOn(user.slackUserId) ? { projects: true } : {};
+    reply.send({ user, isAdmin: isAdminUser(user.slackUserId), csrfToken, ...projects });
   });
 
   if (anyEnabled) {

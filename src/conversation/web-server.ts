@@ -54,6 +54,7 @@ import {
 } from './oauth';
 import { registerPhoneRoutes } from './phone-routes';
 import { registerProjectMemoryRoutes } from './project-memory-routes';
+import { registerProjectsRoutes } from './projects-routes';
 import {
   effectiveViewerUrl,
   getInstanceId,
@@ -775,6 +776,10 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
       csrfMiddleware,
     });
   }
+
+  // Projects (per-user `projects`, off by default): the pages, their JSON and their socket — after the dashboard's
+  // routes, which register the websocket plugin.
+  registerProjectsRoutes(server, authMiddleware, csrfMiddleware);
 
   // Health check
   server.get('/health', async (_request, reply) => {

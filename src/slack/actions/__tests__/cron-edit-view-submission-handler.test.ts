@@ -184,6 +184,25 @@ describe('CronEditViewSubmissionHandler', () => {
     expect(storage.getJobsByOwner('U_ALICE')[0].prompt).toBe('brand new prompt');
   });
 
+  it('the job says whose words it carries, by what the person changed in the form', async () => {
+    seed();
+    const save = (over: Parameters<typeof submitBody>[0]) => handler.handleSubmit(vi.fn() as any, submitBody(over));
+    const mark = () => storage.getAll()[0].editedByOther;
+    // The form sends every field: an admin who changed the schedule alone said nothing.
+    await save({ user: 'U_ADMIN', expr: '0 8 * * *' });
+    expect(mark()).toBeUndefined();
+    await save({ user: 'U_ALICE', prompt: 'my words' });
+    expect(mark()).toBeUndefined();
+    await save({ user: 'U_ADMIN', prompt: 'an admin’s words' });
+    expect(mark()).toBe(true);
+    // The owner changed the schedule under words they did not write: still not theirs.
+    await save({ user: 'U_ALICE', expr: '0 7 * * *', prompt: 'an admin’s words' });
+    expect(storage.getAll()[0]).toMatchObject({ expression: '0 7 * * *', prompt: 'an admin’s words' });
+    expect(mark()).toBe(true);
+    await save({ user: 'U_ALICE', prompt: 'my words again' });
+    expect(mark()).toBeUndefined();
+  });
+
   it('admin can edit another user job via the modal', async () => {
     seed();
     const ack = vi.fn();

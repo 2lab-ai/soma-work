@@ -17,6 +17,7 @@ import { normalizeDecisionFields } from 'somalib/model-commands/validator';
 import type { AdminApproval, AdminApprovalAdapter, AdminApprovalResolution } from '../admin-approvals';
 import { isAdminUser } from '../admin-utils';
 import { Logger } from '../logger';
+import { projectMembershipOf } from '../projects/turn';
 import type { ConversationSession, UserChoice } from '../types';
 import { isAnswerableFromDashboard } from './actions/choice-action-handler';
 
@@ -46,6 +47,8 @@ export interface SessionQuestionDeps {
 
 /** The question asked for admins that the session is waiting on, if any. */
 function adminQuestion(session: ConversationSession): UserChoice | undefined {
+  // A project's task answers to its owner alone.
+  if (projectMembershipOf(session.taskId)) return undefined;
   const q = session.actionPanel?.pendingQuestion;
   if (q?.type !== 'user_choice' || q.audience !== 'admins') return undefined;
   return isAnswerableFromDashboard(session, 'user_choice') ? q : undefined;

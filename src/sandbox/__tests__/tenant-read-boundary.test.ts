@@ -61,7 +61,7 @@ function input(overrides: Partial<TenantReadBoundaryInput> = {}): TenantReadBoun
     installDir: install,
     codeRoot: install,
     dataDir,
-    ownDataDir: ownData,
+    ownDataDirs: [ownData],
     claudeConfigDir: claudeDir,
     ghConfigDir: ghDir,
     pluginPaths: [zwPlugin, envPlugin],
@@ -177,7 +177,7 @@ describe('tenantReadBoundary', () => {
 
   it('skips what is not there', () => {
     const { allowRead, exemptPaths } = tenantReadBoundary(
-      input({ ownDataDir: path.join(dataDir, 'U-none'), ghConfigDir: path.join(ROOT, 'nope') }),
+      input({ ownDataDirs: [path.join(dataDir, 'U-none')], ghConfigDir: path.join(ROOT, 'nope') }),
     );
     expect(allowRead).not.toContain(path.join(dataDir, 'U-none'));
     expect(exemptPaths).not.toContain(path.join(dataDir, 'U-none'));
@@ -198,7 +198,7 @@ describe('tenantReadBoundary', () => {
       installDir: '/opt/svc/dev',
       codeRoot: '/opt/svc/dev',
       dataDir: '/opt/svc/dev/data',
-      ownDataDir: '/opt/svc/dev/data/U1',
+      ownDataDirs: ['/opt/svc/dev/data/U1'],
       claudeConfigDir: '/opt/svc/dev/.claude',
       pluginPaths: ['/tmp/U1/plugin-copy'],
       grantedSkillDirs: [],

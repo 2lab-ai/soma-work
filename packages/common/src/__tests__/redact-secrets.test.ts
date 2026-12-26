@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { redactAnthropicSecrets, redactErrorText, redactSecrets } from '../logger';
+import { redactAnthropicSecrets, redactErrorText, redactMemoryText, redactSecrets } from '../logger';
 
 const S = (v: unknown) => v as string;
 
@@ -247,6 +247,38 @@ describe('redactSecrets — PEM private keys', () => {
   it('leaves a public key alone', () => {
     const pub = pem('PUBLIC KEY', 'MIIBIjANpublicfixture');
     expect(S(redactSecrets(pub))).toBe(pub);
+  });
+});
+
+describe('redactMemoryText — text as a memory may keep it', () => {
+  // Joined at load time, like the Slack tokens above.
+  const run = 'a1B2'.repeat(10);
+  it.each([
+    ...['sk', 'pk', 'rk'].map((kind) => [`${kind}- key`, `${kind}-${run}`]),
+    ...['ghp', 'gho', 'ghu', 'ghs', 'ghr'].map((kind) => [`${kind}_ token`, `${kind}_${run}`]),
+    ['GitHub fine-grained token', `github_pat_${run}_${run}`],
+    ['AWS access key id', `AKIA${'A1'.repeat(8)}`],
+    ['temporary AWS access key id', `ASIA${'A1'.repeat(8)}`],
+    ['JWT', ['eyJhbGciOiJIUzI1', 'eyJzdWIiOiIxMjM0', 'c2lnbmF0dXJlX2hlcmU'].join('.')],
+    ['Bearer value', `Bearer ${run}`],
+    ['bearer value', `bearer ${run}`],
+    ['long hex run', 'a1b2c3d4'.repeat(5)],
+  ])('leaves a %s out, and keeps the words around it', (_what, secret) => {
+    expect(redactMemoryText(`before ${secret} after`)).toBe('before [REDACTED] after');
+    expect(redactMemoryText(`${secret}\n${secret}`)).toBe('[REDACTED]\n[REDACTED]');
+  });
+
+  it('leaves out what redactSecrets knows too', () => {
+    expect(redactMemoryText(`use ${BOT_TOKEN}`)).not.toContain('1234567890123');
+  });
+
+  it.each([
+    'the bearer of good news',
+    'sk-learn and pk-id are names',
+    'commit a1b2c3d4 of release/gh_pages',
+    '결정: 배포는 main에서만 한다',
+  ])('keeps %s', (text) => {
+    expect(redactMemoryText(text)).toBe(text);
   });
 });
 

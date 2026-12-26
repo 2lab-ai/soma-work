@@ -70,6 +70,9 @@ import {
 } from '../admin-approvals';
 import { isAdminUser } from '../admin-utils';
 import { type NodeCardFeature, nodeCardUnsupported } from '../agent-runtime/node-placement';
+import { newTaskRefusal, projectsOn } from '../projects/access';
+import { projectTurnRefusalOf } from '../projects/task';
+import { projectMembershipOf } from '../projects/turn';
 import { NodeCardMirrorUnprovenError, nodeCardMirrorInstalled } from '../remote-node-transcripts';
 import type { LlmuxStatus } from '../auth/llmux-client';
 import type { LlmuxTierId } from '@soma/llmux/tiers';
@@ -163,6 +166,7 @@ import { type CardLink, cardLinksOf, followupLinksOf, settledLinkUrlsOf } from '
 import { cardFields, cardPushMessage, type SentCards, WS_RESYNC } from './card-push';
 import { archivedCardClocks, cardWhereOf, liveCardClocks } from './card-where';
 import { isClientRef } from './client-ref';
+import { createOncePerRequest, isRequestId } from './once-per-request';
 import { type InstructionProgress, instructionStagesOf, noteInstructionStage } from './instruction-progress';
 import { type ComposerMenuWhere, type ComposerTriggerRow, composerTriggers } from './composer-menus';
 import { buildCronEditPatch, cronJobDetail } from './cron-edit';
@@ -197,6 +201,7 @@ import {
 } from './permission-prompts';
 import { registerInstructionHistoryRoute } from './instruction-history';
 import { INSTRUCTION_HISTORY_CLIENT_JS, INSTRUCTION_HISTORY_CSS } from './instruction-history-client';
+import { PROJECTS_LINK_JS } from './projects-link-client';
 import { getConversation, resummarizeTurn } from './recorder';
 import { soundClientJs } from './sound-client';
 import { bootScreenCss, withBootScreen } from './boot-screen';
@@ -313,6 +318,11 @@ export interface KanbanSession {
    */
   channelName?: string;
   repo?: string;
+  /**
+   * The project it is a task of; null: it is in none and may be put into one (프로젝트에 넣기). Its owner alone gets
+   * this field (task-visibility.ts), and only while they have projects on.
+   */
+  project?: { id: string; name: string } | null;
   /** The channel is private (card-where.ts): no name and no channel-mapped repo go to the board's viewers. */
   channelPrivate?: true;
   /**
@@ -1096,7 +1106,7 @@ function composeSessionKey(originalKey: string): string {
  *     409 with a redirect hint, not silently pass through and 403/no-op.
  *   - **`self::raw`**: strip and return `raw`.
  */
-function stripSelfInstancePrefix(wireKey: string): string | null {
+export function stripSelfInstancePrefix(wireKey: string): string | null {
   if (!_selfInstanceEnv) return wireKey;
   // Only treat as composite when `::` is present — bare keys remain
   // backward-compatible for clients that pre-date the composite wire format.
@@ -1145,7 +1155,8 @@ function resolveSelfActionKey(wireKey: string, reply: any): string | null {
 function resolveSelfActionKeyAndOwner(
   request: any,
   reply: any,
-  opts: { instruct?: boolean; stop?: boolean } = {},
+  /** `ends`: the action ends or stops work and starts none — on a project's task too, an admin may take it. */
+  opts: { instruct?: boolean; stop?: boolean; ends?: boolean } = {},
 ): { wireKey: string; originalKey: string } | null {
   const wireKey: string = request.params?.key ?? '';
   const originalKey = resolveSelfActionKey(wireKey, reply);
@@ -1160,7 +1171,26 @@ function resolveSelfActionKeyAndOwner(
       ? requireStopAccess(request, reply, originalKey)
       : requireSessionOwner(request, reply, originalKey);
   if (!allowed) return null;
+  if (!opts.stop && !opts.ends && refuseProjectOutsider(request, reply, originalKey)) return null;
   return { wireKey, originalKey };
+}
+
+/**
+ * A project's task takes its work from the person who made the project, signed in as themselves: not from an admin in
+ * admin mode, and not over a viewer token (it names nobody). True when it answered.
+ */
+function refuseProjectOutsider(
+  request: any,
+  reply: any,
+  sessionKey: string,
+  /** An archived task has no live session to read. */
+  session: { taskId?: string; ownerId?: string } | undefined = liveSessionOf(sessionKey),
+): boolean {
+  if (!projectMembershipOf(session?.taskId)) return false;
+  const actor = signedInUserId(request);
+  if (actor && actor === session?.ownerId) return false;
+  reply.status(403).send({ error: '프로젝트 작업은 만든 사람만 지시할 수 있습니다', code: 'project_owner_only' });
+  return true;
 }
 
 /**
@@ -1240,7 +1270,7 @@ function resolveLifecycleTarget(
   if (local === null) return null;
   const card = parseArchivedCardKey(local);
   if (!card) {
-    if (!requireSessionOwner(request, reply, local)) return null;
+    if (!requireSessionOwner(request, reply, local) || refuseProjectOutsider(request, reply, local)) return null;
     return { kind: 'live', originalKey: local };
   }
   const archived = getArchiveStore().load(card.sessionKey, card.archivedAt);
@@ -1254,6 +1284,7 @@ function resolveLifecycleTarget(
     });
     return null;
   }
+  if (refuseProjectOutsider(request, reply, local, archived)) return null;
   return { kind: 'archived', archived };
 }
 
@@ -1270,6 +1301,12 @@ export function setDashboardSessionAccessor(fn: SessionAccessor): void {
 function getAllSessions(): Map<string, any> {
   if (!_getSessionsFn) return new Map();
   return _getSessionsFn();
+}
+
+/** The live session a key names. An older key form (`<channel>-<thread>`) names it too, as in the registry's lookups. */
+function liveSessionOf(sessionKey: string): any {
+  const sessions = getAllSessions();
+  return sessions.get(sessionKey) ?? sessions.get(normalizeSessionKey(sessionKey));
 }
 
 /** The model of the live session recording `conversationId`, if it is still live. */
@@ -1327,8 +1364,11 @@ export interface DashboardCronSource {
   listHistory(): CronExecutionRecord[];
   /** One job by its id (#1080 — the cron drawer's 내용 보기 and 편집). */
   getJob(id: string): CronJob | undefined;
-  /** Apply a patch to the job with this id; null when it is gone. Throws DUPLICATE_NAME like CronStorage.updateJob. */
-  updateJob(id: string, patch: CronJobPatch): CronJob | null;
+  /**
+   * Apply a patch to the job with this id, as `actor` (undefined: the viewer token, nobody known); null when it is
+   * gone. Throws DUPLICATE_NAME like CronStorage.updateJob.
+   */
+  updateJob(id: string, patch: CronJobPatch, actor: string | undefined): CronJob | null;
   /**
    * The drawer's 지금 실행: fire the job with this id now, through the scheduler — the path a scheduled fire takes,
    * as the job's owner — attributing the fire to `triggeredBy`. Resolves when the scheduler is done with it (a turn
@@ -1804,7 +1844,7 @@ function _hasWriteAccess(request: any, ownerId: string | undefined): boolean {
 }
 
 /** The signed-in Slack user sending the request — a user identity, never a bearer token (which names nobody). */
-function signedInUserId(request: any): string | undefined {
+export function signedInUserId(request: any): string | undefined {
   const authContext = request.authContext;
   if (!authContext || authContext.mode !== 'oauth_jwt') return undefined;
   return typeof authContext.userId === 'string' && authContext.userId ? authContext.userId : undefined;
@@ -1942,8 +1982,7 @@ async function gatedTaskOf(
     if (local === null) return undefined;
     const card = parseArchivedCardKey(local);
     if (card) return getArchiveStore().load(card.sessionKey, card.archivedAt) ?? UNRESOLVED_TASK;
-    const sessions = getAllSessions();
-    return sessions.get(local) ?? sessions.get(normalizeSessionKey(local)) ?? UNRESOLVED_TASK;
+    return liveSessionOf(local) ?? UNRESOLVED_TASK;
   }
   const id =
     typeof params.conversationId === 'string' ? params.conversationId : typeof params.id === 'string' ? params.id : '';
@@ -2077,6 +2116,7 @@ type TrashHandler = (sessionKey: string) => Promise<void>;
  * A Slack session's instruction from the panel. `actorUserId` — the signed-in
  * user who sent it: the message enters the thread as theirs, as if they had
  * typed it there (SSOT 2026-11-02). None (a viewer token) is the owner's.
+ * Resolves once the message is taken, not with the turn it starts.
  */
 type CommandHandler = (
   sessionKey: string,
@@ -2104,6 +2144,17 @@ export function setDashboardTrashHandler(fn: TrashHandler): void {
 }
 export function setDashboardCommandHandler(fn: CommandHandler): void {
   _commandHandlerFn = fn;
+}
+
+/** An instruction that was not sent, with the status its answer has. */
+class InstructionRefusedError extends Error {
+  constructor(
+    readonly statusCode: 404 | 409,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'InstructionRefusedError';
+  }
 }
 
 /**
@@ -2710,6 +2761,7 @@ export interface DashboardNewTaskProvider {
 }
 let _newTaskProvider: DashboardNewTaskProvider | null = null;
 const _newTaskGate = createNewTaskGate();
+const _onceCommands = createOncePerRequest();
 
 export function setDashboardNewTaskProvider(provider: DashboardNewTaskProvider | null): void {
   _newTaskProvider = provider;
@@ -3447,6 +3499,7 @@ function sessionToKanban(key: string, s: any): KanbanSession {
     channelId: s.channelId,
     threadTs: s.threadTs,
     ...cardWhereOf(s),
+    ...liveCardProject(s),
     privateTask: isPrivateTask(s.channelId),
     ...liveCardClocks(s),
     activityState,
@@ -3668,6 +3721,7 @@ function archivedToKanban(archived: ArchivedSession): KanbanSession {
     channelId: archived.channelId,
     threadTs: archived.threadTs,
     ...cardWhereOf(archived),
+    ...cardProject(archived.taskId),
     privateTask: isPrivateTask(archived.channelId),
     ...archivedCardClocks(archived),
     activityState: 'idle', // Archived sessions are not active
@@ -3835,6 +3889,34 @@ function placeOnBoard(board: KanbanBoard, kanban: KanbanSession, session: { stat
       else board.idle.push(kanban);
       break;
   }
+}
+
+/** A live session as the board shows it — its card and the card's column — for the project pages. */
+export function liveCardOf(
+  sessionKey: string,
+): { session: ConversationSession; card: KanbanSession; column: keyof KanbanBoard } | undefined {
+  const session = getAllSessions().get(sessionKey);
+  if (!session || session.terminated) return undefined;
+  const card = sessionToKanban(sessionKey, session);
+  const placed: KanbanBoard = { working: [], waiting: [], idle: [], closed: [] };
+  placeOnBoard(placed, card, session);
+  const column = (Object.keys(placed) as Array<keyof KanbanBoard>).find((name) => placed[name]?.length);
+  return { session, card, column: column ?? 'idle' };
+}
+
+/** The project a task belongs to, on its card: for its owner alone (`cardForViewer`), while they have projects on. */
+function cardProject(taskId: string | undefined): Pick<KanbanSession, 'project'> {
+  const membership = projectMembershipOf(taskId);
+  if (membership?.kind !== 'project' || !projectsOn(membership.project.ownerId)) return {};
+  return { project: { id: membership.project.id, name: membership.project.name } };
+}
+
+/** The same for a live card, which may also be one that 프로젝트에 넣기 takes: what `putIntoProject` refuses is not. */
+function liveCardProject(s: ConversationSession): Pick<KanbanSession, 'project'> {
+  if (!projectsOn(s.ownerId) || !s.taskId) return {};
+  if (projectMembershipOf(s.taskId)) return cardProject(s.taskId);
+  const special = s.incidentRequest || s.kind === 'epic' || s.parentTaskId || s.nodePlacement !== undefined;
+  return special ? {} : { project: null };
 }
 
 /**
@@ -4333,11 +4415,12 @@ const wsClients = new Set<WsClient>();
  */
 function sessionUpdatePayloads(board: KanbanBoard): (client: WsClient) => string {
   const privateOwners = new Set<string>();
-  // #1535 (review round 1 of #1571) — owners of a waiting card with their node list: theirs alone, so their own view.
+  // #1535 (review round 1 of #1571) — owners of a waiting card with their node list, or of a project's task with the
+  // project's name: theirs alone, so their own view.
   const nodeOwners = new Set<string>();
   const note = (card: VisibleCard): void => {
     if (card.privateTask !== false && card.ownerId) privateOwners.add(card.ownerId);
-    if (card.nodes !== undefined && card.ownerId) nodeOwners.add(card.ownerId);
+    if ((card.nodes !== undefined || card.project !== undefined) && card.ownerId) nodeOwners.add(card.ownerId);
     for (const kid of card.epic?.children ?? []) note(kid);
   };
   for (const column of Object.values(board) as KanbanSession[][]) for (const card of column) note(card);
@@ -4387,8 +4470,27 @@ function liveTaskOfConversation(conversationId: string): { channelId?: unknown; 
   return undefined;
 }
 
+const boardChangeListeners = new Set<() => void>();
+
+/** Hear of every change the board's sockets are told of, whether or not one is open. Returns the way out. */
+export function onBoardChange(listener: () => void): () => void {
+  boardChangeListeners.add(listener);
+  return () => boardChangeListeners.delete(listener);
+}
+
+function boardChanged(): void {
+  for (const listener of boardChangeListeners) {
+    try {
+      listener();
+    } catch (error) {
+      logger.error('A listener of board changes failed', error);
+    }
+  }
+}
+
 /** Broadcast session state update to all connected WebSocket clients — each its own view (#1315). */
 export function broadcastSessionUpdate(): void {
+  boardChanged();
   if (wsClients.size === 0) return;
   try {
     const payloadFor = sessionUpdatePayloads(buildKanbanBoard());
@@ -4604,6 +4706,7 @@ export function broadcastSummaryTitleChanged(sessionKey: string, summaryTitle: s
  * would otherwise emit a malformed event the client would silently ignore.
  */
 export function broadcastSingleSessionUpdate(sessionKey: string): void {
+  boardChanged();
   if (wsClients.size === 0) return;
   try {
     const session = _getSessionsFn?.().get(sessionKey);
@@ -4879,7 +4982,7 @@ export async function registerDashboardRoutes(
       }
       let updated: CronJob | null;
       try {
-        updated = _cronSource.updateJob(job.id, built.patch);
+        updated = _cronSource.updateJob(job.id, built.patch, signedInUserId(request));
       } catch (err) {
         if ((err as Error)?.message?.startsWith('DUPLICATE_NAME')) {
           reply.status(409).send({ error: tr`같은 이름의 잡이 이미 있어요: ${built.patch.name}`, field: 'name' });
@@ -5501,7 +5604,7 @@ export async function registerDashboardRoutes(
         reply.status(400).send({ error: 'pid must be a process id and startToken the start time the tab showed' });
         return;
       }
-      const resolved = resolveSelfActionKeyAndOwner(request, reply);
+      const resolved = resolveSelfActionKeyAndOwner(request, reply, { ends: true });
       if (!resolved) return;
       if (refuseNodeCardProcesses(reply, resolved.originalKey)) return;
       // RN-6 (V6.1) — a node card's pause goes to its node with the pid and the start time; the node checks both
@@ -5767,7 +5870,7 @@ export async function registerDashboardRoutes(
     '/api/dashboard/session/:key/close',
     { preHandler: [authMiddleware, ...(csrfMiddleware ? [csrfMiddleware] : [])] },
     async (request, reply) => {
-      const resolved = resolveSelfActionKeyAndOwner(request, reply);
+      const resolved = resolveSelfActionKeyAndOwner(request, reply, { ends: true });
       if (!resolved) return;
       const { wireKey: key, originalKey } = resolved;
       // Who may see the task, read before the close (it may take the session away).
@@ -5796,7 +5899,7 @@ export async function registerDashboardRoutes(
     '/api/dashboard/session/:key/trash',
     { preHandler: [authMiddleware, ...(csrfMiddleware ? [csrfMiddleware] : [])] },
     async (request, reply) => {
-      const resolved = resolveSelfActionKeyAndOwner(request, reply);
+      const resolved = resolveSelfActionKeyAndOwner(request, reply, { ends: true });
       if (!resolved) return;
       const { wireKey: key, originalKey } = resolved;
       // A starred session is pinned on top of the board; hiding it would
@@ -5917,13 +6020,21 @@ export async function registerDashboardRoutes(
   // with the images, files and voice notes the user added — base64 in JSON like
   // a new task's, under the same limits (and the same body limit, so a phone
   // photo fits). A files-only instruction is allowed.
-  server.post<{ Params: { key: string }; Body: { message?: string; attachments?: unknown; clientRef?: unknown } }>(
+  // `requestId` (optional): the same instruction sent again with it is taken once (once-per-request.ts).
+  server.post<{
+    Params: { key: string };
+    Body: { message?: string; attachments?: unknown; clientRef?: unknown; requestId?: unknown };
+  }>(
     '/api/dashboard/session/:key/command',
     { bodyLimit: NEW_TASK_BODY_LIMIT, preHandler: [authMiddleware, ...(csrfMiddleware ? [csrfMiddleware] : [])] },
     async (request, reply) => {
-      const { message = '', attachments, clientRef } = request.body || {};
+      const { message = '', attachments, clientRef, requestId } = request.body || {};
       if (typeof message !== 'string') {
         reply.status(400).send({ error: 'message must be a string' });
+        return;
+      }
+      if (requestId !== undefined && !isRequestId(requestId)) {
+        reply.status(400).send({ error: 'requestId must be 8–64 characters of [A-Za-z0-9_-]' });
         return;
       }
       // #785: the panel's ref for its pending copy. Not one → dropped (the panel falls back to the words).
@@ -5945,17 +6056,27 @@ export async function registerDashboardRoutes(
         reply.status(400).send({ error: files.error });
         return;
       }
-      try {
-        // #767 — someone else's instruction goes into the thread, where the gate holds it for the owner.
-        // Z 2026-11-27 — an admin in 관리자 모드: it runs at once (the message carries the mode to the gate).
-        const sender = signedInUserId(request);
+      // #767 — someone else's instruction goes into the thread, where the gate holds it for the owner.
+      // Z 2026-11-27 — an admin in 관리자 모드: it runs at once (the message carries the mode to the gate).
+      const sender = signedInUserId(request);
+      const instruct = async () => {
+        const session = liveSessionOf(originalKey);
+        if (!session) throw new InstructionRefusedError(404, '작업을 찾을 수 없습니다');
+        // A command that only answers (`/help`, `/model opus`): its answer is a Slack thread message — say so.
+        // Classified as whoever it runs as (the sender, else the owner — injectDashboardMessage's actor).
+        const words = message.trim();
+        const onlyAnswers = !!words && classifyCommand(words, sender || session.ownerId) === 'control';
+        // A project's turn the thread would refuse: said here, or the page would call it sent. What starts no turn goes
+        // on, `sandbox on` for one, and a bare `!`, which is a stop.
+        const refused = onlyAnswers || words === '!' ? undefined : projectTurnRefusalOf(session, sender);
+        if (refused) throw new InstructionRefusedError(409, refused.text);
         const admin = adminModeOpts(request);
         const waits =
           !!sender &&
           !!_instructionApprovals &&
           !_instructionApprovals.allows({
             sessionKey: originalKey,
-            session: _getSessionsFn?.()?.get(originalKey),
+            session,
             senderId: sender,
             ...(admin ? { adminMode: true } : {}),
           });
@@ -5967,12 +6088,16 @@ export async function registerDashboardRoutes(
           else if (ref) await _commandHandlerFn(originalKey, message, files.value, sender, ref);
           else await _commandHandlerFn(originalKey, message, files.value, sender);
         }
-        // A command that only answers (`/help`, `/model opus`): its answer is a Slack thread message — say so.
-        // Classified as whoever it runs as (the sender, else the owner — injectDashboardMessage's actor).
-        const runsAs = sender || _getSessionsFn?.()?.get(originalKey)?.ownerId;
-        const answersInThread = !waits && !!message.trim() && classifyCommand(message.trim(), runsAs) === 'control';
-        reply.send(waits ? { ok: true, pendingApproval: true } : answersInThread ? { ok: true, answer: 'thread' } : { ok: true });
+        return waits ? { ok: true, pendingApproval: true } : onlyAnswers ? { ok: true, answer: 'thread' } : { ok: true };
+      };
+      try {
+        // The refusals are asked inside the one run: an instruction that went in is not refused when it is sent again.
+        reply.send(await (requestId ? _onceCommands([sender ?? '', originalKey, requestId], instruct) : instruct()));
       } catch (error) {
+        if (error instanceof InstructionRefusedError) {
+          reply.status(error.statusCode).send({ error: error.message });
+          return;
+        }
         logger.error('Error sending command to session', error);
         reply.status(500).send({ error: 'Internal Server Error' });
       }
@@ -6140,7 +6265,9 @@ export async function registerDashboardRoutes(
         reply.status(400).send({ error: "action must be 'add', 'delete', 'pause', 'resume', 'move' or 'edit'" });
         return;
       }
-      const resolved = resolveSelfActionKeyAndOwner(request, reply);
+      const resolved = resolveSelfActionKeyAndOwner(request, reply, {
+        ends: action.action === 'pause' || action.action === 'delete',
+      });
       if (!resolved) return;
       const { originalKey } = resolved;
       if (action.action === 'add' && Array.isArray(rawAttachments) && rawAttachments.length) {
@@ -6646,6 +6773,8 @@ export async function registerDashboardRoutes(
       // creator can differ from the session owner), so only the instance is resolved here.
       const originalKey = resolveSelfActionKey(String(request.params?.key ?? ''), reply);
       if (originalKey === null) return;
+      // Going on gives a project's task work; ending the goal does not.
+      if (decision === 'continue' && refuseProjectOutsider(request, reply, originalKey)) return;
       const resolved = { originalKey };
       if (!_goalDecisionHandlerFn) {
         reply.status(501).send({ error: 'Goal decision handler not configured' });
@@ -6705,6 +6834,7 @@ export async function registerDashboardRoutes(
       // resolved here.
       const originalKey = resolveSelfActionKey(String(request.params?.key ?? ''), reply);
       if (originalKey === null) return;
+      if (decision !== 'deny' && refuseProjectOutsider(request, reply, originalKey)) return;
       if (!_instructionApprovals) {
         reply.status(501).send({ error: 'Instruction approvals not configured' });
         return;
@@ -6830,7 +6960,11 @@ export async function registerDashboardRoutes(
       // #854 — one kind of work session: no dashboard-task destination (no task folders offered).
       // E4 ⑨b — whether this user may make an epic (their flag): the composer offers "에픽" then.
       const epicTasks = epicTasksFor(userId);
-      reply.send({ context: epicTasks ? { ...context, epicTasks: true } : context });
+      // A project's page starts tasks with this form: it says of a public channel that others will read them.
+      const channels = projectsOn(signedInUserId(request))
+        ? context.channels.map((c) => (isPrivateTask(c.id) ? c : { ...c, public: true as const }))
+        : context.channels;
+      reply.send({ context: { ...context, channels, ...(epicTasks ? { epicTasks: true } : {}) } });
     } catch (error) {
       logger.error('Error building the new-task context', error);
       reply.status(500).send({ error: 'Internal Server Error' });
@@ -6891,6 +7025,16 @@ export async function registerDashboardRoutes(
           // channel is made: a refused launch changes nothing in Slack.
           if (parsed.value.epic === true && !epicTasksFor(userId)) {
             throw new NewTaskError(403, '에픽은 꺼져 있습니다 — `/z epictasks on`으로 켜세요');
+          }
+          const projectId = (request.body as { projectId?: unknown }).projectId;
+          if (projectId !== undefined) {
+            const refused = newTaskRefusal(signedInUserId(request), projectId, parsed.value);
+            if (refused) throw new NewTaskError(refused.status, refused.message);
+            // A command makes no session: nothing it does would be the project's.
+            if (classifyCommand(parsed.value.prompt.trim(), signedInUserId(request)) === 'control') {
+              throw new NewTaskError(400, '프로젝트의 새 작업에는 명령 대신 할 일을 적어 주세요');
+            }
+            parsed.value.projectId = projectId as string;
           }
           // 2026-11-05 — a new repo channel first (an admin's; the context offered it): the task goes there.
           let channel: RepoChannelResult | undefined;
@@ -7094,6 +7238,8 @@ export async function registerDashboardRoutes(
       reply.status(404).send({ error: 'Permission request not found or expired' });
       return null;
     }
+    // What a project's task asks to run is its owner's to read and to answer: not an admin's in 관리자 모드.
+    if (refuseProjectOutsider(request, reply, originalKey)) return null;
     const actor = request.authContext?.userId;
     const requester = !!actor && !!pending.user && actor === pending.user;
     if (!requester && !adminModeActor(request)) {
@@ -7733,6 +7879,14 @@ ui-breadcrumbs.crumbs { flex: 1 1 160px; min-width: 0; }
   background: var(--ib-card-dim, var(--ib-pill)); font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere;
   max-height: 240px; overflow-y: auto; }
 .rollback-dialog .rb-quote.rb-under { color: var(--ib-muted); max-height: 120px; }
+.project-put-list { display: flex; flex-direction: column; gap: 6px; max-height: 280px; overflow-y: auto; margin: 0; padding: 2px; border: 0; }
+.project-put-list label { display: flex; align-items: flex-start; gap: 8px; min-height: 24px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; font-size: 13.5px; cursor: pointer; }
+.project-put-list label:has(:checked) { border-color: var(--border-focus); }
+.project-put-list label:has(:focus-visible) { outline: 2px solid var(--border-focus); outline-offset: 1px; }
+.project-put-list input { flex: none; margin: 3px 0 0; accent-color: var(--ib-text); }
+.project-put-list .pp-words { min-width: 0; overflow-wrap: anywhere; }
+.project-put-list .pp-goal { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; margin-top: 2px; font-size: 12px; color: var(--ib-muted); }
+.project-put-dialog .ui-status-line:not(:empty) { margin-top: 10px; }
 .rb-entry { display: flex; justify-content: flex-end; margin: 0 0 6px; }
 .rb-entry-btn { font-size: 12px; }
 .lifecycle-dialog label { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 4px 8px; font-size: 13px; margin-bottom: 10px; }
@@ -7740,7 +7894,7 @@ ui-breadcrumbs.crumbs { flex: 1 1 160px; min-width: 0; }
 .lifecycle-dialog .lc-unit { color: var(--ib-muted); font-size: 12px; }
 /* The save line is the kit's status line (.ui-status-line; data-tone="fail" when a save is refused). */
 .lifecycle-dialog .lc-status { margin: 4px 0 8px; }
-.lifecycle-dialog .lc-actions { display: flex; justify-content: flex-end; gap: 8px; }
+:is(.lifecycle-dialog, .rollback-dialog) .lc-actions { display: flex; justify-content: flex-end; gap: 8px; }
 
 /* The board: @2lab.ai/ui <ui-agent-inbox> (re-agent-inbox) — its columns, cards, day groups, skeletons
    and narrow / list layouts are the element's, drawn with the dashboard tokens through .ui-tok (#inbox).
@@ -8268,6 +8422,9 @@ body:not([data-detail~="sections"]):not([data-detail~="logtab"]) .panel-sections
 /* The title bar's items after the time (detail.head — panelHeadMetricsHtml), one row with the status bar's own. */
 .ps-metrics { display: inline-flex; flex-wrap: wrap; align-items: center; min-width: 0; font-size: 12px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 .ps-m { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.ps-m-project { color: inherit; text-decoration: none; }
+.ps-m-project > span { max-width: 14em; overflow: hidden; text-overflow: ellipsis; }
+.ps-m-project:hover > span, .ps-m-project:focus-visible > span { color: var(--text); text-decoration: underline; }
 .ps-m + .ps-m::before { content: ''; width: 1px; height: 11px; margin: 0 7px; background: var(--border); }
 .ps-mk { width: 8px; height: 8px; border-radius: 50%; background: var(--mk, var(--text-tertiary)); flex: none; }
 .ps-m.is-warn { color: color-mix(in srgb, var(--st-wait) calc(100% * var(--chroma, 1)), var(--text)); }
@@ -9468,6 +9625,12 @@ ${INSTRUCTION_HISTORY_CSS}
         <div id="stop-goal-body"></div>
         <div slot="footer" class="lc-actions"><button type="button" class="ui-btn" onclick="closeStopGoalDialog()">취소</button><button type="button" class="ui-btn is-danger" id="stop-goal-confirm" onclick="confirmStopGoal()">goal 일시정지하고 중지</button></div>
       </ui-dialog>
+      <!-- 프로젝트에 넣기: one of the owner's projects takes this task, for good (projectPutOpen → projectPutSend). -->
+      <ui-dialog id="project-put-dialog" class="rollback-dialog project-put-dialog" heading="프로젝트에 넣기" size="sm" lang="ko">
+        <div id="project-put-body"></div>
+        <p class="ui-status-line" id="project-put-status" role="status"></p>
+        <div slot="footer" class="lc-actions"><button type="button" class="ui-btn" onclick="projectPutClose()">취소</button><button type="button" class="ui-btn is-primary" id="project-put-confirm" onclick="projectPutSend()" disabled>넣기</button></div>
+      </ui-dialog>
       <!-- 작업 큐 — 차례 끝내기 · 대기에서 빼기 ask first (2026-11-26, owner: "물어보지도 않고 작업이 사라졌음"): the work, its lane
            and what follows (wqAsk → wqAskConfirm, work-queue-client.ts). 먼저 진행 removes nothing and does not ask. -->
       <ui-dialog id="wq-dialog" class="rollback-dialog wq-dialog" heading="작업 큐" size="sm" lang="ko">
@@ -9959,6 +10122,7 @@ var APP_BAR_NAV = [
   { id: 'settings', label: '설정', href: '/dashboard/settings', icon: 'gear', title: 'Slack 명령으로 바꾸던 설정을 여기서 확인하고 바꿉니다' },
   { id: 'memory', label: '기억', href: '/dashboard/settings#memory', icon: 'brain', title: '에이전트가 기억하는 개인 메모리와 관찰 기록을 보고 고칩니다' },
 ];
+${PROJECTS_LINK_JS}
 // The scope group takes the bar's row under it below this bar width (it may also when the bar would overflow).
 var APP_BAR_TOOLBAR_AT = 1280;
 var _appBarStatus = { tone: 'run', label: STRINGS.wsConnecting, live: true, description: STRINGS.wsAbout };
@@ -12906,6 +13070,7 @@ function _applyUserPill(data) {
   }
   // The app bar's account pill: initials, the name (ellipsis past 160px), a link to the account page.
   _appBarAccount = label ? { name: label, href: '/login' } : null;
+  if (typeof listProjects === 'function') { listProjects(!!data && data.projects === true); paintPhoneDock(); }
   paintAppBar();
   if (!label) return;
 
@@ -14394,6 +14559,7 @@ function placeCard(s, col, host, drawn) {
   _cardCol[s.key] = col;
   if (drawn) {
     _cardData[s.key] = viewCardOf(s, col);
+    if (s.project) projectOnFace(_cardData[s.key], s);
     _cardDrawn[s.key] = true;
     // A collapsed card paints no approval card, but the requester's input is
     // fetched as the card's would be (acPermissionData), so opening it shows it at once.
@@ -14824,6 +14990,11 @@ function wireInbox(host) {
     else if (act === 'uq-cancel') uqAct(item, 'cancel');
     else if (act.indexOf('uq-node:') === 0) uqRunOnNode(item, act.slice('uq-node:'.length));
   });
+  // Before the element hears the press: it would toggle the card.
+  if (typeof projectChipLook === 'function') {
+    projectChipLook(host);
+    host.addEventListener('click', projectChipPress, true);
+  }
   // The face's star (SSOT 2026-11-01): the same write as the open card's ☆ 즐겨찾기; the card does not toggle.
   host.addEventListener('ui-star', function(e) {
     if (e.target !== host || !e.detail) return;
@@ -14952,6 +15123,7 @@ function refreshCard(key) {
   if (!host || !s) return;
   if (_cardDrawn[key]) {
     var c = viewCardOf(s, _cardCol[key] || 'idle');
+    if (s.project) projectOnFace(c, s);
     if (JSON.stringify(c) !== JSON.stringify(_cardData[key])) {
       _cardData[key] = c;
       inboxPaint(host);
@@ -17619,7 +17791,9 @@ function panelHeadData(s, col) {
   if (s.slackThreadUrl) d.link = { id: 'slack', href: String(s.slackThreadUrl), label: 'Slack' };
   // Plan mode — 시작 · 취소 lead the bar while a plan waits (the bottom bar has them too, with 직접 입력).
   // The star is not the bar's (SSOT 2026-11-10 T2): it sits right of the title, as on the board card (renderPanelStar).
-  d.actions = planHeadActions(s).concat(sessionActionsOf(s, col).filter(function(a) { return a.id !== 'star'; }).map(function(a) {
+  // 프로젝트에 넣기 is the panel head's alone, as 되돌리기 모드: a press on it is for good.
+  var put = typeof canPutInProject === 'function' && canPutInProject(s) ? [{ id: 'project-put', label: '프로젝트에 넣기' }] : [];
+  d.actions = planHeadActions(s).concat(put, sessionActionsOf(s, col).filter(function(a) { return a.id !== 'star'; }).map(function(a) {
     var x = { id: a.id, label: a.label };
     if (SESSION_ACTION_ARIA[a.id] && !a.sibling) x.ariaLabel = SESSION_ACTION_ARIA[a.id];
     if (a.id === 'stop' && !a.sibling) { x.tone = 'danger'; x.icon = 'stop'; }
@@ -17690,6 +17864,9 @@ function panelHeadMetricsOf(s, col, head, now) {
     }
     if (m) out.push(m);
   }
+  // The card's project comes last, whatever the layout picked: the link to its page.
+  var project = s.project ? cardProjectOf(s) : null;
+  if (project) out.push({ id: 'project', text: project.text, title: project.title, href: project.href });
   return out;
 }
 function panelHeadMetricsHtml(list) {
@@ -17699,7 +17876,8 @@ function panelHeadMetricsHtml(list) {
     var m = list[i];
     // The mark's colour is this page's own constant (MODEL_MAKER_COLOR), never session text.
     var mark = m.id === 'model' ? '<span class="ps-mk" aria-hidden="true"' + (m.mark ? ' style="--mk:' + m.mark + '"' : '') + '></span>' : '';
-    html += '<span class="ps-m ps-m-' + m.id + (m.tone ? ' is-' + m.tone : '') + '" title="' + escAttr(m.title) + '">' + mark + esc(m.text) + '</span>';
+    if (m.href) html += '<a class="ps-m ps-m-' + m.id + '" href="' + escAttr(m.href) + '" title="' + escAttr(m.title) + '"><span>' + esc(m.text) + '</span></a>';
+    else html += '<span class="ps-m ps-m-' + m.id + (m.tone ? ' is-' + m.tone : '') + '" title="' + escAttr(m.title) + '">' + mark + esc(m.text) + '</span>';
   }
   return '<span class="ps-metrics">' + html + '</span>';
 }
@@ -17825,6 +18003,7 @@ function onPanelHeadAction(e) {
   else if (id === 'revive') doRevive(key);
   else if (id === 'rollback') rbToggle(key);
   else if (id === 'redo') rbRedo(key);
+  else if (id === 'project-put') projectPutOpen(key);
   else if (id === 'stop' || id === 'close' || id === 'trash') doAction(key, id);
 }
 
@@ -21335,6 +21514,45 @@ function cardChannelOf(s) {
   if (!id) return { key: 'web', text: '대시보드', title: '채널: 없음 — 대시보드에서만 진행' };
   return { key: 'c:' + id, text: '#' + id, title: '채널: ' + id };
 }
+// The project of the viewer's own card (the server sends nobody else's): its name and its page.
+var PROJECT_CHIP = '프로젝트: ';
+function cardProjectOf(s) {
+  var p = s && s.project;
+  if (!p || !p.id || !p.name) return null;
+  return { text: String(p.name), title: PROJECT_CHIP + p.name, href: '/dashboard/projects/' + encodeURIComponent(p.id) };
+}
+// The project leads the face's where-chips (레포 · 채널), whatever foot the layout picked.
+function projectOnFace(face, s) {
+  var project = cardProjectOf(s);
+  if (project) face.metrics = [{ text: project.text, title: project.title, label: project.title }].concat(face.metrics || []);
+}
+// The element draws a foot metric as plain words: the project's looks like a link and is cut at one line's worth.
+function projectChipLook(host) {
+  var root = host.shadowRoot;
+  if (!root && window.customElements) customElements.whenDefined('ui-agent-inbox').then(function() { if (host.shadowRoot) projectChipLook(host); });
+  if (!root || !root.adoptedStyleSheets) return;
+  var chip = '.ib-metric.is-host[aria-label^="' + PROJECT_CHIP + '"]';
+  var sheet = new CSSStyleSheet();
+  sheet.replaceSync(chip + ' { display: inline-block; max-width: 14em; overflow: hidden; text-overflow: ellipsis; cursor: pointer; }'
+    + '@media (hover: hover) { ' + chip + ':hover { color: var(--ib-text); text-decoration: underline; } }');
+  root.adoptedStyleSheets = [].concat(Array.from(root.adoptedStyleSheets), sheet);
+}
+// A press on it opens the project instead of the card. Without a mouse the open card's head has the same link.
+function projectChipPress(e) {
+  var chip = null, key = null;
+  var path = e.composedPath();
+  for (var i = 0; i < path.length && key === null; i++) {
+    if (!path[i] || !path[i].getAttribute) continue;
+    if (!chip && path[i].classList.contains('ib-metric')) chip = path[i];
+    key = path[i].getAttribute('data-card');
+  }
+  var project = chip && key !== null ? cardProjectOf(_sessionCache[key]) : null;
+  if (!project || chip.getAttribute('aria-label') !== project.title) return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (e.metaKey || e.ctrlKey) window.open(project.href, '_blank', 'noopener');
+  else location.href = project.href;
+}
 // The states of the PRs the card links (open · merged · closed), or none — from the face's links (their tone says the
 // state in any language), else the active PR.
 function cardPrStates(s) {
@@ -21375,7 +21593,7 @@ function cardProgressAt(s) {
 // What the search reads of a card (lower case): its title and summary, its owner, its repo and channel, its links.
 function cardSearchText(s) {
   // The channel as the face shows it (#dev · DM · 대시보드), so "#dev" finds it too.
-  var parts = [s.displayHeadline, s.summaryTitle, s.title, s.ownerName, s.ownerId, s.repo, cardChannelOf(s).text, s.issueTitle, s.prTitle];
+  var parts = [s.displayHeadline, s.summaryTitle, s.title, s.ownerName, s.ownerId, s.repo, cardChannelOf(s).text, s.project && s.project.name, s.issueTitle, s.prTitle];
   // What the face's summary and TL;DR say: the question it asks, its plan's conclusion, the Executive Summary's lines.
   var q = s.pendingQuestion;
   if (q) parts.push(q.question, q.title);
@@ -22520,6 +22738,100 @@ function confirmStopGoal() {
   var pick = _stopGoalPick;
   closeStopGoalDialog();
   if (pick) doAction(pick.key, 'stop', { pauseGoalId: pick.goalId });
+}
+
+// ── 프로젝트에 넣기 ──
+// The owner's own task, of this instance, that a project may take: the server says which, while they have projects on
+// (project is null on the card).
+function canPutInProject(s) {
+  return !!s && s.project === null && viewerOwns(s) && s.terminated !== true && !isSiblingSession(s);
+}
+var _projectPut = null; // { key, projects (once read), busy } — the task the open dialog is for
+var PROJECT_PUT_NOTE = '<p class="rb-note">한 번 넣으면 빼거나 다른 프로젝트로 옮길 수 없습니다. 다음 턴부터 프로젝트의 지침과 메모리를 읽고, 개인 메모리는 읽지 않습니다.</p>';
+// Pure: the dialog's body once the projects are read.
+function projectPutHtml(projects) {
+  if (!projects.length) {
+    return '<p class="rb-lead">진행 중인 프로젝트가 없습니다. <a href="/dashboard/projects">프로젝트 화면</a>에서 먼저 만들어 주세요.</p>';
+  }
+  var html = '<fieldset class="project-put-list" aria-label="프로젝트">';
+  for (var i = 0; i < projects.length; i++) {
+    var p = projects[i];
+    html += '<label><input type="radio" name="project-put" value="' + escAttr(p.id) + '"' + (projects.length === 1 ? ' checked' : '') + '>'
+      + '<span class="pp-words">' + esc(p.name) + (p.goal ? '<span class="pp-goal">' + esc(p.goal) + '</span>' : '') + '</span></label>';
+  }
+  return html + '</fieldset>' + PROJECT_PUT_NOTE;
+}
+function projectPutPicked() {
+  var input = document.querySelector('#project-put-body input[name="project-put"]:checked');
+  return input ? input.value : '';
+}
+function projectPutStatus(text, isError) {
+  var el = document.getElementById('project-put-status');
+  if (!el) return;
+  el.textContent = text || '';
+  if (isError) el.setAttribute('data-tone', 'fail'); else el.removeAttribute('data-tone');
+}
+function projectPutReady() {
+  var go = document.getElementById('project-put-confirm');
+  if (go) go.disabled = !_projectPut || !!_projectPut.busy || !projectPutPicked();
+}
+async function projectPutOpen(key) {
+  var dlg = document.getElementById('project-put-dialog');
+  var body = document.getElementById('project-put-body');
+  if (!dlg || !body || typeof dlg.show !== 'function') return;
+  var pick = _projectPut = { key: key, projects: null, busy: false };
+  body.innerHTML = '';
+  body.onchange = projectPutReady;
+  projectPutStatus('프로젝트를 불러오는 중…', false);
+  projectPutReady();
+  dlg.show();
+  var error = '프로젝트를 불러오지 못했습니다. 창을 닫고 다시 열어 주세요.';
+  try {
+    var res = await fetch('/api/projects');
+    var data = await res.json().catch(function() { return null; });
+    if (res.ok && data && Array.isArray(data.projects)) pick.projects = data.projects.filter(function(p) { return p.status === 'active'; });
+    else if (data && typeof data.error === 'string') error = data.error;
+  } catch (_e) {}
+  if (_projectPut !== pick) return; // closed, or opened for another card
+  projectPutStatus(pick.projects ? '' : error, !pick.projects);
+  if (pick.projects) body.innerHTML = projectPutHtml(pick.projects);
+  projectPutReady();
+}
+function projectPutClose() {
+  _projectPut = null;
+  var dlg = document.getElementById('project-put-dialog');
+  if (dlg && typeof dlg.hide === 'function') dlg.hide();
+}
+async function projectPutSend() {
+  var pick = _projectPut;
+  var id = projectPutPicked();
+  if (!pick || pick.busy || !id) return;
+  pick.busy = true;
+  projectPutStatus('넣는 중…', false);
+  projectPutReady();
+  var error = '';
+  try {
+    var res = await acPost('/api/projects/' + encodeURIComponent(id) + '/tasks', JSON.stringify({ sessionKey: pick.key }));
+    if (!res.ok) {
+      var data = await res.json().catch(function() { return null; });
+      error = data && typeof data.error === 'string' ? data.error : '프로젝트에 넣지 못했습니다 (HTTP ' + res.status + ')';
+    }
+  } catch (_e) {
+    error = '서버에 연결하지 못했습니다. 잠시 뒤 다시 시도해 주세요.';
+  }
+  pick.busy = false;
+  var dlg = document.getElementById('project-put-dialog');
+  var shown = _projectPut === pick && !!dlg && dlg.open !== false; // not closed meanwhile
+  if (error) {
+    if (shown) { projectPutStatus(error, true); projectPutReady(); }
+    else dashToast({ title: '프로젝트에 넣지 못했습니다', description: error, tone: 'error' });
+    return;
+  }
+  if (shown) projectPutClose();
+  var project = (pick.projects || []).find(function(p) { return p.id === id; });
+  dashToast({ title: '프로젝트에 넣었습니다', description: project ? project.name : undefined, tone: 'success',
+    link: { label: '프로젝트 열기', href: location.origin + '/dashboard/projects/' + encodeURIComponent(id) } });
+  loadSessions();
 }
 
 // ── Action handler (with CSRF retry on 403 after JWT rotation) ──

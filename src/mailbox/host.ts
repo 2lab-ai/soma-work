@@ -4,6 +4,9 @@
  */
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { projectOfCard } from '../projects/task';
+import { projectVault } from '../projects/vault';
+import type { ConversationSession } from '../types';
 import { DEFAULT_CLIENT_FILE, type MailboxConfig, readClientSettings } from './config';
 import { createMainSessionStore } from './main-session';
 import { type MailboxClient, MailboxPoller, type MailboxPollerDeps } from './poller';
@@ -46,6 +49,18 @@ export function createMailboxClient(clientFile: string, fetchImpl: typeof fetch 
       await call('POST', (a) => `/v1/mailboxes/${a}/ack`, { ids }, 15_000);
     },
   };
+}
+
+/**
+ * Who owns the session a mail would run in (undefined: no such session). A project's task takes its owner's words only,
+ * so it is nobody's here: its mail goes to the main session, and it is never the main session itself. The same for a
+ * thread whose closed task was a project's: the next task there goes on in the project.
+ *
+ * Throws while the project vault cannot be read: no turn runs then, so the pass ends and the mail waits for the next.
+ */
+export function mailSessionOwner(session: ConversationSession | undefined, sessionKey: string): string | undefined {
+  if (projectVault().membershipOf(session?.taskId)) return '';
+  return !session && projectOfCard(undefined, sessionKey) ? '' : session?.ownerId;
 }
 
 export interface MailboxHostDeps {

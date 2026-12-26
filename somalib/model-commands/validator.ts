@@ -1,6 +1,7 @@
 import { attachCommandHelp } from './command-help';
 import { expectedHandoffKind, extractSentinelType, isZHandoffWorkflow } from './handoff-parser';
 import { GET_SESSION_MAX_WAIT_MS } from './host-receipt';
+import { parseProjectMemoryParams } from './project-memory-command';
 import type {
   DecisionFields,
   SaveContextResultPayload,
@@ -112,6 +113,7 @@ export function validateModelCommandRunArgs(args: unknown): ValidationResult {
     commandId !== 'SAVE_MEMORY' &&
     commandId !== 'GET_MEMORY' &&
     commandId !== 'MEMORY' &&
+    commandId !== 'PROJECT_MEMORY' &&
     commandId !== 'MANAGE_SKILL' &&
     commandId !== 'RATE' &&
     commandId !== 'SET_GOAL' &&
@@ -297,6 +299,12 @@ export function validateModelCommandRunArgs(args: unknown): ValidationResult {
         },
       },
     };
+  }
+
+  if (commandId === 'PROJECT_MEMORY') {
+    const parsed = parseProjectMemoryParams(params);
+    if (typeof parsed === 'string') return invalidArgsFor('PROJECT_MEMORY', `PROJECT_MEMORY: ${parsed}`);
+    return { ok: true, request: { commandId: 'PROJECT_MEMORY', params: parsed } };
   }
 
   if (commandId === 'MANAGE_SKILL') {

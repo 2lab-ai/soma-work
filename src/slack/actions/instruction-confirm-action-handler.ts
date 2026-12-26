@@ -14,7 +14,8 @@
 
 import type { ClaudeHandler } from '../../claude-handler';
 import { Logger } from '../../logger';
-import type { SessionResourceUpdateRequest } from '../../types';
+import { projectMembershipOf } from '../../projects/turn';
+import type { ConversationSession, SessionResourceUpdateRequest } from '../../types';
 import {
   buildInstructionAppliedBlocks,
   buildInstructionRejectedBlocks,
@@ -80,7 +81,7 @@ export class InstructionConfirmActionHandler {
     // a newer initiator would otherwise be able to approve a proposal
     // raised during someone else's turn.
     const clicker = body?.user?.id;
-    if (clicker && session.ownerId !== clicker && entry.requesterId !== clicker) {
+    if (clicker && !mayAnswer(clicker, session, entry.requesterId)) {
       this.logger.info('instr_confirm_y: non-owner click ignored', {
         clicker,
         ownerId: session.ownerId,
@@ -145,7 +146,7 @@ export class InstructionConfirmActionHandler {
     if (session) {
       // Owner guard — same snapshot rule as handleYes.
       const clicker = body?.user?.id;
-      if (clicker && session.ownerId !== clicker && entry.requesterId !== clicker) {
+      if (clicker && !mayAnswer(clicker, session, entry.requesterId)) {
         this.logger.info('instr_confirm_n: non-owner click ignored', {
           clicker,
           ownerId: session.ownerId,
@@ -179,6 +180,12 @@ export class InstructionConfirmActionHandler {
   /** Action ID prefixes — exposed for the ActionRouter. */
   static readonly ACTION_ID_YES_PREFIX = `${INSTRUCTION_CONFIRM_YES_ACTION}:`;
   static readonly ACTION_ID_NO_PREFIX = `${INSTRUCTION_CONFIRM_NO_ACTION}:`;
+}
+
+/** The session's owner, or the person whose turn proposed the write — in a project's task the owner alone. */
+function mayAnswer(clicker: string, session: ConversationSession, requesterId: string): boolean {
+  if (session.ownerId === clicker) return true;
+  return requesterId === clicker && !projectMembershipOf(session.taskId);
 }
 
 /**
