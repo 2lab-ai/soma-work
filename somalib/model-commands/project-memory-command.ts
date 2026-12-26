@@ -5,7 +5,10 @@
  * The store is `@soma/process-shared/projects/memory`; this file knows only the shape it needs of it.
  */
 
+import { StderrLogger } from '../stderr-logger';
 import type { ModelCommandError, ProjectMemoryItem, ProjectMemoryParams, ProjectMemoryPayload } from './types';
+
+const logger = new StderrLogger('ProjectMemoryCommand');
 
 interface StoredItem {
   id: string;
@@ -141,17 +144,18 @@ export function parseProjectMemoryParams(params: unknown): ProjectMemoryParams |
   };
 }
 
-function shown(item: StoredItem, withBody: boolean): ProjectMemoryItem {
+/** `list` names an item, the answer to a change adds where it comes from, and `get` its text too. */
+function shown(item: StoredItem, as: 'named' | 'changed' | 'whole'): ProjectMemoryItem {
   return {
     id: item.id,
     rev: item.rev,
     kind: item.kind,
     title: item.title,
-    ...(withBody ? { body: item.body } : {}),
+    ...(as === 'whole' ? { body: item.body } : {}),
     ...(item.pinned ? { pinned: true } : {}),
     by: item.author.type === 'user' ? 'owner' : 'task',
     savedAt: new Date(item.at).toISOString(),
-    ...(withBody && item.source
+    ...(as !== 'named' && item.source
       ? { source: { taskId: item.source.taskId, at: new Date(item.source.at).toISOString() } }
       : {}),
   };
@@ -176,7 +180,7 @@ function answer(result: StoreResult, done: string): ProjectMemoryPayload {
         ? 'Not changed: the item is its owner’s. Your change was kept as a proposal for them. Go on with your task.'
         : refusalText(result),
       // Not a removed item's words: they were taken away.
-      ...(result.item && result.reason === 'conflict' ? { item: shown(result.item, true) } : {}),
+      ...(result.item && result.reason === 'conflict' ? { item: shown(result.item, 'whole') } : {}),
       ...(usage ? { usage } : {}),
     };
   }
@@ -187,7 +191,7 @@ function answer(result: StoreResult, done: string): ProjectMemoryPayload {
   return {
     ok: true,
     message: [done, ...notes].join(' '),
-    item: shown(result.item, false),
+    item: shown(result.item, 'changed'),
     ...(usage ? { usage } : {}),
   };
 }
@@ -200,11 +204,11 @@ export function runProjectMemoryCommand(
   if (!project) {
     return { code: 'CONTEXT_ERROR', message: 'This task belongs to no project. Personal memory: MEMORY, SAVE_MEMORY.' };
   }
-  const unreadable: ModelCommandError = {
-    code: 'CONTEXT_ERROR',
-    message: 'The project’s memory cannot be read now. Nothing was saved.',
+  const failed = (error: unknown): ModelCommandError => {
+    logger.error('A project’s memory was not read or written', { projectId: project.id, op: params.op, error });
+    return { code: 'CONTEXT_ERROR', message: 'The project’s memory cannot be read or written now. Nothing was saved.' };
   };
-  if (!store) return unreadable;
+  if (!store) return failed('this server has no memory of the project');
   const by: StoreAuthor = { type: 'task', taskId: project.taskId };
   try {
     // A deleted project's memory reads as an empty one, which would say that nothing was ever kept.
@@ -217,7 +221,7 @@ export function runProjectMemoryCommand(
         return {
           ok: true,
           message: `${items.length} items`,
-          items: items.map((item) => shown(item, false)),
+          items: items.map((item) => shown(item, 'named')),
           ...(proposals.length > 0
             ? {
                 openProposals: proposals.map((p) => ({
@@ -233,7 +237,7 @@ export function runProjectMemoryCommand(
       case 'get': {
         const item = store.get(params.id ?? '');
         if (!item) return { ok: false, message: `There is no item ${params.id}. \`list\` names those there are.` };
-        return { ok: true, message: item.title, item: shown(item, true) };
+        return { ok: true, message: item.title, item: shown(item, 'whole') };
       }
       case 'add':
         return answer(store.add(by, params), 'Saved for the project’s next tasks.');
@@ -256,7 +260,7 @@ export function runProjectMemoryCommand(
           : { ok: false, message: refusalText(kept) };
       }
     }
-  } catch {
-    return unreadable;
+  } catch (error) {
+    return failed(error);
   }
 }

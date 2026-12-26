@@ -493,7 +493,7 @@ export class ToolFormatter {
           if (saved) return saved;
           const parts = toolName.split('__');
           const base = `${emoji} MCP: ${parts[1]} → ${parts.slice(2).join('__')}`;
-          const params = ToolFormatter.formatCompactParams(input);
+          const params = ToolFormatter.formatCompactParams(withoutProjectMemory(toolName, input));
           return params ? `${base} ${params}` : base;
         }
         {

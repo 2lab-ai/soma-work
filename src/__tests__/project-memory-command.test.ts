@@ -11,7 +11,7 @@ import * as path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { CORE_MEMORY_LIMIT, memoryFile } from '@soma/process-shared/projects/memory.js';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createInternalMcpServer } from '../internal-mcp-servers';
 import type { Project } from '../projects/vault';
 import { openTestVault, type TestVault } from '../test-utils/project-vault';
@@ -167,6 +167,17 @@ describe('every operation', () => {
       source: { taskId: TASK },
       earlier: [{ title: 'Old', source: { taskId: 't-before' } }],
     });
+  });
+
+  it('the answer to a change says which task the item now comes from, and when', async () => {
+    const t = await turn();
+    const source = { taskId: TASK, at: expect.any(String) };
+    const { item: saved } = await t.memory({ op: 'add', kind: 'fact', title: 'New' });
+    expect(saved.source).toEqual(source);
+    const before = added(memory().add({ type: 'task', taskId: 't-before' }, { kind: 'fact', title: 'Old' }));
+    const { item: updated } = await t.memory({ op: 'update', id: before.id, rev: before.rev, title: 'Newer' });
+    expect(updated.source).toEqual(source);
+    expect(updated.source.at).toBe(new Date(memory().get(before.id)?.source?.at ?? 0).toISOString());
   });
 
   it('get: the owner’s correction of a task’s item still says which task it came from, and when', async () => {
@@ -348,6 +359,36 @@ describe('a refusal the model can act on', () => {
       });
     }
     expect(fs.readFileSync(memoryFile(test.dir, project.id), 'utf8')).toBe('{broken');
+  });
+
+  it('a memory that cannot be read or written says so in the bot’s log, with the project and the operation', async () => {
+    const log = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    const logged = () => log.mock.calls.map(([line]) => String(line)).filter((line) => line.includes('[ERROR]'));
+    try {
+      const t = await turn();
+      await t.memory({ op: 'add', kind: 'fact', title: 'first' });
+      expect(logged()).toEqual([]);
+
+      // A folder where the copy goes: the memory reads, and does not take a change.
+      const file = memoryFile(test.dir, project.id);
+      fs.rmSync(`${file}.bak`, { force: true });
+      fs.mkdirSync(path.join(`${file}.bak`, 'x'), { recursive: true });
+      expect(await t.memory({ op: 'list' })).toMatchObject({ message: '1 items' });
+      const refused = { ok: false, error: { code: 'CONTEXT_ERROR' } };
+      expect(await t.run('PROJECT_MEMORY', { op: 'add', kind: 'fact', title: 'second' })).toMatchObject(refused);
+      expect(logged()).toHaveLength(1);
+      expect(logged()[0]).toContain(project.id);
+      expect(logged()[0]).toContain('"op": "add"');
+      expect(logged()[0]).toContain('failed to write');
+      expect(logged()[0]).not.toContain('second');
+
+      fs.writeFileSync(file, '{broken');
+      expect(await t.run('PROJECT_MEMORY', { op: 'list' })).toMatchObject(refused);
+      expect(logged()).toHaveLength(2);
+      expect(logged()[1]).toContain('"op": "list"');
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it.each([

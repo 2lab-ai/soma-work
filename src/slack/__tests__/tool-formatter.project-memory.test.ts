@@ -80,6 +80,12 @@ describe('ToolFormatter — a save to a project’s memory', () => {
       expect(shown[1]).toMatch(/PROJECT_MEMORY.*"op": "propose".*"target": "goal"/s);
       expect(shown.join('\n')).not.toContain('WORDS');
     }
+    // One line each: the parameters are left out. A call whose parameters came as text (the command refuses it) too.
+    for (const params of [{ op: 'propose', ...words }, '{"text":"WORDS"}']) {
+      const shown = ToolFormatter.formatToolUse(toolUse({ commandId: 'PROJECT_MEMORY', params }), 'compact');
+      expect(shown).toContain('PROJECT_MEMORY');
+      expect(shown).not.toContain('WORDS');
+    }
     const answer = (commandId: string) => ({
       toolName: RUN,
       toolUseId: 'tu_1',
