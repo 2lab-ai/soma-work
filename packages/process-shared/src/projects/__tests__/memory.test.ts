@@ -3,7 +3,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   type Author,
   CORE_MEMORY_LIMIT,
@@ -44,6 +44,7 @@ beforeEach(() => {
   clock = 1_000;
   setStatus('active');
   memory = new ProjectMemory(dataDir, id, () => clock);
+  memory.start();
 });
 afterEach(() => {
   fs.rmSync(dataDir, { recursive: true, force: true });
@@ -531,6 +532,7 @@ describe('a project that takes no writes', () => {
   });
 
   it('deleted or never made: refused, and no folder or file appears', () => {
+    const before = onDisk();
     setStatus('deleted');
     const never = newProjectId();
     for (const [target, reason] of [
@@ -543,14 +545,15 @@ describe('a project that takes no writes', () => {
       }
       expect(target.settleProposal('r-1')).toBeUndefined();
     }
-    expect(fs.existsSync(memoryFile(dataDir, id))).toBe(false);
+    expect(onDisk()).toBe(before);
     expect(fs.readdirSync(projectVaultDir(dataDir))).toEqual([id]);
   });
 
   it('a project file that cannot be read: the write throws instead of passing for either', () => {
+    const before = onDisk();
     fs.writeFileSync(projectFile(dataDir, id), '{"status":');
     expect(() => memory.add(OWNER, fact('x'))).toThrow(/unusable/);
-    expect(fs.existsSync(memoryFile(dataDir, id))).toBe(false);
+    expect(onDisk()).toBe(before);
     expect(() => projectStatus(dataDir, id)).toThrow();
   });
 });
@@ -625,12 +628,63 @@ describe('a damaged memory file', () => {
     expect(onDisk()).toBe('{');
   });
 
+  it('damaged after its first save: it throws, for the empty memory before that save is no copy to read', () => {
+    saved(memory.add(OWNER, fact('one')));
+    fs.writeFileSync(memoryFile(dataDir, id), '{');
+    expect(() => memory.view()).toThrow(/unusable/);
+    expect(() => memory.add(OWNER, fact('two'))).toThrow(/unusable/);
+    expect(onDisk()).toBe('{');
+  });
+
+  it.each([1, 2])('its files are gone after %i saves: it is a lost memory, not an empty one', (saves) => {
+    const items = Array.from({ length: saves }, (_, n) => saved(memory.add(TASK_A, fact(`item ${n}`))));
+    const { proposal } = refusal(memory.edit(TASK_A, saved(memory.add(OWNER, fact('mine'))).id, saves + 1, fact('x')));
+    for (const file of [memoryFile(dataDir, id), `${memoryFile(dataDir, id)}.bak`]) fs.rmSync(file, { force: true });
+    for (const use of [
+      () => memory.view(),
+      () => memory.get(items[0].id),
+      ...[OWNER, TASK_A].map((by) => () => memory.add(by, fact('two'))),
+      () => memory.edit(TASK_A, items[0].id, items[0].rev, { title: 'two' }),
+      () => memory.remove(OWNER, items[0].id, items[0].rev),
+      () => memory.propose('task-a', { target: 'goal', action: 'append', text: 'x' }),
+      () => memory.accept(proposal?.id ?? '', saves + 1, 'U0OWNER'),
+      () => memory.settleProposal(proposal?.id ?? ''),
+    ]) {
+      expect(use).toThrow(/lost/);
+    }
+    expect(fs.existsSync(memoryFile(dataDir, id))).toBe(false);
+  });
+
   it('a write that fails leaves the memory as it was', () => {
     const one = saved(memory.add(OWNER, fact('one')));
     fs.mkdirSync(`${memoryFile(dataDir, id)}.bak`);
     expect(() => memory.add(OWNER, fact('two'))).toThrow(/failed to write/);
     expect(memory.view().items).toEqual([one]);
     expect(fs.readdirSync(projectDir(dataDir, id)).filter((name) => name.endsWith('.tmp'))).toEqual([]);
+  });
+});
+
+describe('a new project’s memory', () => {
+  it('is an empty one on the disk, and starting it again takes nothing away', () => {
+    expect(memory.view()).toMatchObject({ items: [], deleted: [], proposals: [], rev: 0, userRev: 0 });
+    expect(fs.statSync(memoryFile(dataDir, id)).mode & 0o777).toBe(0o600);
+    const one = saved(memory.add(OWNER, fact('one')));
+    memory.start();
+    expect(memory.view().items).toEqual([one]);
+  });
+
+  it('takes its first save without a word in the log: nothing is wrong with the empty one it replaces', () => {
+    const log = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      saved(memory.add(OWNER, fact('one')));
+      expect(log.mock.calls).toEqual([]);
+      expect(fs.readdirSync(projectDir(dataDir, id)).sort()).toEqual(['memory.json', 'project.json']);
+      saved(memory.add(OWNER, fact('two')));
+      expect(log.mock.calls).toEqual([]);
+      expect(fs.existsSync(`${memoryFile(dataDir, id)}.bak`)).toBe(true);
+    } finally {
+      log.mockRestore();
+    }
   });
 });
 

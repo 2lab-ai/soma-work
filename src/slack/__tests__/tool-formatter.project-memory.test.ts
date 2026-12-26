@@ -35,6 +35,22 @@ describe('ToolFormatter — a save to a project’s memory', () => {
     expect(shown.length).toBeLessThan(120);
   });
 
+  it('calls nobody and links nowhere: a title or a note is shown as it is written', () => {
+    const words = '<!channel> <@U0OTHER> <https://example.com|a & b>';
+    const plain = '&lt;!channel&gt; &lt;@U0OTHER&gt; &lt;https://example.com|a &amp; b&gt;';
+    const personal = { commandId: 'SAVE_MEMORY', params: { action: 'add', content: '<!here> <@U0OTHER> x' } };
+    for (const mode of ['detail', 'verbose', 'compact', 'hidden'] as const) {
+      const shown = ToolFormatter.formatToolUse(toolUse(save(words)), mode);
+      expect(shown, mode).toContain(`"${plain}"`);
+      expect(shown, mode).not.toMatch(/<[!@h]/);
+      expect(ToolFormatter.formatToolUse(toolUse(personal), mode), mode).toContain(
+        '`&lt;!here&gt; &lt;@U0OTHER&gt; x`',
+      );
+    }
+    // The cut is made before: it leaves no half of an escape.
+    expect(ToolFormatter.formatMcpTool(RUN, save(`${'x'.repeat(79)}<!here>`))).toContain(`${'x'.repeat(79)}&lt;..."`);
+  });
+
   it('is English for a person who reads English, a Korean title too', () => {
     const line = ToolFormatter.formatMcpTool(RUN, save('main에서만 배포한다'));
     expect(translateText(line, 'en')).toBe('🧠 *Saved to project memory:* "main에서만 배포한다"');

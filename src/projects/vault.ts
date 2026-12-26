@@ -295,6 +295,8 @@ export class ProjectVault {
     };
     const next = patched(blank, input);
     if ('reason' in next) return next;
+    // Its memory first: a crash between the two leaves a folder that is no project, not a project without its memory.
+    this.memory(next.project.id).start();
     this.saveProject(next.project);
     return { ok: true, ...next };
   }

@@ -99,6 +99,20 @@ export const PROJECT_MEMORY_SCHEMA = {
   required: ['op'],
 };
 
+/**
+ * What each operation takes. Another field is refused, and so is a text that is none: a save that leaves words out would
+ * say "Saved" all the same.
+ */
+const FIELDS: Record<(typeof PROJECT_MEMORY_OPS)[number], readonly string[]> = {
+  list: [],
+  get: ['id'],
+  add: ['kind', 'title', 'body'],
+  update: ['id', 'rev', 'kind', 'title', 'body', 'reason'],
+  remove: ['id', 'rev', 'reason'],
+  propose: ['target', 'mode', 'text', 'reason'],
+};
+const TEXT_FIELDS = ['id', 'title', 'body', 'text', 'reason'];
+
 /** The params, or what is wrong with them. */
 export function parseProjectMemoryParams(params: unknown): ProjectMemoryParams | string {
   if (typeof params !== 'object' || params === null || Array.isArray(params))
@@ -106,6 +120,14 @@ export function parseProjectMemoryParams(params: unknown): ProjectMemoryParams |
   const raw = params as Record<string, unknown>;
   const op = PROJECT_MEMORY_OPS.find((known) => known === raw.op);
   if (!op) return `op must be one of ${PROJECT_MEMORY_OPS.join(', ')}, got: ${String(raw.op)}`;
+  for (const [key, value] of Object.entries(raw)) {
+    if (key === 'op' || value === undefined) continue;
+    if (!FIELDS[op].includes(key)) {
+      const takes = FIELDS[op].map((field) => `\`${field}\``).join(', ') || 'nothing but `op`';
+      return `${op} does not take \`${key}\`: it takes ${takes}`;
+    }
+    if (TEXT_FIELDS.includes(key) && typeof value !== 'string') return `\`${key}\` must be text`;
+  }
   const text = (key: string): string | undefined => (typeof raw[key] === 'string' ? (raw[key] as string) : undefined);
   const id = text('id')?.trim();
   if ((op === 'get' || op === 'update' || op === 'remove') && !id) return `${op} needs \`id\``;
@@ -211,7 +233,7 @@ export function runProjectMemoryCommand(
   if (!store) return failed('this server has no memory of the project');
   const by: StoreAuthor = { type: 'task', taskId: project.taskId };
   try {
-    // A deleted project's memory reads as an empty one, which would say that nothing was ever kept.
+    // A deleted project's memory is not there any more: that is no fault to report, and not an empty memory either.
     if ((params.op === 'list' || params.op === 'get') && store.status() === 'gone') {
       return { ok: false, message: 'The project was deleted, and its memory with it. Go on with your task.' };
     }

@@ -7,7 +7,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { ProjectMemory, projectVaultDir } from '@soma/process-shared/projects/memory.js';
+import { memoryFile, projectVaultDir } from '@soma/process-shared/projects/memory.js';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ClaudeHandler } from '../../claude-handler';
 import { DATA_DIR } from '../../env-paths';
@@ -601,7 +601,7 @@ describe('a phrase that only project A holds', () => {
     projectVault().delete(a.id);
     expect(filesWith(PHRASE)).toEqual([]);
     expect(await askEveryCommand(inA, OWNER, ids)).not.toContain(PHRASE);
-    expect(new ProjectMemory(DATA_DIR, a.id).view().items).toEqual([]);
+    expect(fs.existsSync(memoryFile(DATA_DIR, a.id))).toBe(false);
   });
 
   function within(p: string, root: string): boolean {

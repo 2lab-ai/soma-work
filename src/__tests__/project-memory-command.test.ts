@@ -93,7 +93,7 @@ describe('where it is offered', () => {
     expect(refused.error.message).toMatch(/belongs to no project.*SAVE_MEMORY/);
   });
 
-  it('no parameter names a project: the schema has none, and one passed anyway changes nothing', async () => {
+  it('no parameter names a project: the schema has none, and one passed anyway is refused', async () => {
     const other = test.project(OWNER, { name: 'Another' });
     const t = await turn();
     const command = (await t.commands()).find((c) => c.id === 'PROJECT_MEMORY');
@@ -101,15 +101,17 @@ describe('where it is offered', () => {
       Object.keys(command?.paramsSchema.properties ?? { projectId: 1 }).filter((key) => /project/i.test(key)),
     ).toEqual([]);
 
-    const saved = await t.memory({
-      op: 'add',
-      kind: 'fact',
-      title: 'Stays here',
-      projectId: other.id,
-      project: { id: other.id, taskId: 't-other' },
-      taskId: 't-other',
-    });
-    expect(saved.ok).toBe(true);
+    for (const named of [
+      { projectId: other.id },
+      { project: { id: other.id, taskId: 't-other' } },
+      { taskId: 't-other' },
+    ]) {
+      const refused = await t.run('PROJECT_MEMORY', { op: 'add', kind: 'fact', title: 'Stays here', ...named });
+      expect(refused).toMatchObject({ ok: false, error: { code: 'INVALID_ARGS' } });
+      expect(refused.error.message).toContain(`add does not take \`${Object.keys(named)[0]}\``);
+    }
+    expect(memory().view().items).toEqual([]);
+    expect(await t.memory({ op: 'add', kind: 'fact', title: 'Stays here' })).toMatchObject({ ok: true });
     expect(test.vault.memory(other.id).view().items).toEqual([]);
     expect(memory().view().items).toMatchObject([
       { title: 'Stays here', author: { type: 'task', taskId: TASK }, source: { taskId: TASK } },
@@ -349,6 +351,20 @@ describe('a refusal the model can act on', () => {
     }
   });
 
+  it('a memory whose files are gone is an error too, and a save does not start a new one over the loss', async () => {
+    const t = await turn();
+    await t.memory({ op: 'add', kind: 'decision', title: 'Kept for weeks' });
+    const file = memoryFile(test.dir, project.id);
+    for (const gone of [file, `${file}.bak`]) fs.rmSync(gone, { force: true });
+    for (const params of [{ op: 'list' }, { op: 'add', kind: 'fact', title: 'x' }]) {
+      expect(await t.run('PROJECT_MEMORY', params)).toMatchObject({
+        ok: false,
+        error: { code: 'CONTEXT_ERROR', message: expect.stringContaining('cannot be read') },
+      });
+    }
+    expect(fs.existsSync(file)).toBe(false);
+  });
+
   it('a memory that cannot be read is an error, never an empty one', async () => {
     fs.writeFileSync(memoryFile(test.dir, project.id), '{broken');
     const t = await turn();
@@ -407,6 +423,16 @@ describe('a refusal the model can act on', () => {
     ['propose for an item', { op: 'propose', target: 'm-1', text: 'x' }, 'needs `target`'],
     ['propose in another way', { op: 'propose', target: 'goal', mode: 'prepend', text: 'x' }, 'mode must be'],
     ['propose without words', { op: 'propose', target: 'goal', text: ' ' }, 'needs `text`'],
+    // What a save would leave out while it says "Saved".
+    ['a text that is a number', { op: 'add', kind: 'fact', title: 'x', body: 7 }, '`body` must be text'],
+    ['a text that is a list', { op: 'update', id: 'm-1', rev: 1, title: 'x', body: ['a'] }, '`body` must be text'],
+    ['a text that is null', { op: 'update', id: 'm-1', rev: 1, title: 'x', body: null }, '`body` must be text'],
+    ['a title that is a number', { op: 'add', kind: 'fact', title: 7 }, '`title` must be text'],
+    ['a reason that is no text', { op: 'remove', id: 'm-1', rev: 1, reason: {} }, '`reason` must be text'],
+    ['an id that is a number', { op: 'get', id: 1 }, '`id` must be text'],
+    ['the text under another name', { op: 'add', kind: 'fact', title: 'x', content: 'y' }, 'does not take `content`'],
+    ['another operation’s text', { op: 'add', kind: 'fact', title: 'x', text: 'y' }, 'does not take `text`'],
+    ['a filter there is not', { op: 'list', kind: 'fact' }, 'list does not take `kind`'],
   ])('%s: what is wrong, with examples of the command', async (_name, params, says) => {
     const refused = await (await turn()).run('PROJECT_MEMORY', params);
     expect(refused).toMatchObject({ ok: false, error: { code: 'INVALID_ARGS' } });

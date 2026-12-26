@@ -568,6 +568,14 @@ describe('a task', () => {
     expect(goesOnInProject('C0-1.1', OTHER)).toBe(false);
   });
 
+  it('a new project has its memory on the disk, and one whose memory is lost is not taken for a new one', () => {
+    const one = make();
+    expect(vault.memory(one.id).view().items).toEqual([]);
+    expect(everything(projectDir(dataDir, one.id))).toEqual(['memory.json', 'project.json']);
+    fs.rmSync(memoryFile(dataDir, one.id));
+    for (const from of [vault, open()]) expect(() => from.memory(one.id).view()).toThrow(/lost/);
+  });
+
   it('the memory it reads is the file itself: another writer’s item is there at once', () => {
     const one = make();
     const view = () =>

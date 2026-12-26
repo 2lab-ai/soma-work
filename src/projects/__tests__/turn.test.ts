@@ -170,10 +170,13 @@ describe('projectTurnOf', () => {
 });
 
 describe('projectPromptOfTurn', () => {
-  it('a memory that cannot be read stops the turn with a sentence, and is never an empty one', () => {
+  it.each([
+    ['cannot be read', () => fs.writeFileSync(memoryFile(dataDir, project.id), '{')],
+    ['is lost', () => fs.rmSync(memoryFile(dataDir, project.id))],
+  ])('a memory that %s stops the turn with a sentence, and is never an empty one', (_how, damage) => {
     const turn = { project, taskId: 'task-1' };
     expect(projectPromptOfTurn(turn).text).toContain('moon');
-    fs.writeFileSync(memoryFile(dataDir, project.id), '{');
+    damage();
     let thrown: unknown;
     try {
       projectPromptOfTurn(turn);

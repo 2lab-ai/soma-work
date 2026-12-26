@@ -255,24 +255,28 @@ export class ProjectMemory {
     private readonly now: () => number = Date.now,
   ) {}
 
+  /** The empty memory of a new project. From then on a file that is not there is a lost one, never an empty one. */
+  start(): void {
+    if (this.read()) return;
+    this.save({ version: 1, rev: 0, userRev: 0, items: [], proposals: [] });
+  }
+
+  private read(): MemoryData | undefined {
+    return readJsonWithBackup(memoryFile(this.dataDir, this.projectId), validData);
+  }
+
   private load(): MemoryData {
-    return (
-      readJsonWithBackup(memoryFile(this.dataDir, this.projectId), validData) ?? {
-        version: 1,
-        rev: 0,
-        userRev: 0,
-        items: [],
-        proposals: [],
-      }
-    );
+    const data = this.read();
+    if (!data) throw new Error(`the memory of project ${this.projectId} is lost: its file and the copy are not there`);
+    return data;
   }
 
   private save(data: MemoryData): void {
     atomicWriteJson(memoryFile(this.dataDir, this.projectId), data, {
-      validatePrevious: (parsed) => {
-        validData(parsed);
-        return true;
-      },
+      // The empty memory a project starts with makes no copy: beside a damaged file it would say nothing was ever kept.
+      validatePrevious: (parsed) => validData(parsed).rev > 0,
+      // The first save replaces that one, and there is nothing to warn of.
+      ...(data.rev === 1 ? { warn: () => undefined } : {}),
     });
   }
 
@@ -425,6 +429,8 @@ export class ProjectMemory {
    * proposed them their source. One write: the proposal leaves the list with it, or stays with a refusal.
    */
   accept(proposalId: string, rev: number, userId: string): ItemResult {
+    const closed = this.closed();
+    if (closed) return closed;
     const proposal = this.load().proposals.find((p) => p.id === proposalId);
     if (!proposal || typeof proposal.target === 'string') {
       return { ok: false, reason: 'missing', message: 'there is no such proposal for an item' };
@@ -449,9 +455,10 @@ export class ProjectMemory {
 
   /** The proposal, taken off the list: answered by the owner (who applies it, or not). */
   settleProposal(proposalId: string): Proposal | undefined {
+    if (this.closed()) return undefined;
     const data = this.load();
     const proposal = data.proposals.find((p) => p.id === proposalId);
-    if (!proposal || this.closed()) return undefined;
+    if (!proposal) return undefined;
     data.proposals = data.proposals.filter((p) => p !== proposal);
     data.rev += 1;
     this.save(data);

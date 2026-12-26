@@ -2,6 +2,7 @@
  * Tool formatting utilities for Slack bot
  */
 import { redactMemoryText } from '@soma/common/logger';
+import { escapeSlackMrkdwn } from './mrkdwn-escape';
 import type { RenderMode } from './output-flags';
 
 export interface McpCallStats {
@@ -68,7 +69,7 @@ const MODEL_COMMAND = 'mcp__model-command__run';
 /**
  * What the thread shows of a save to memory: `X will remember that`. Undefined for any other call. The memory leaves
  * secrets out of what it keeps, but this is the call itself: they go before the cut, which leaves half a token no
- * pattern knows.
+ * pattern knows. The words are a model's: after the cut they are escaped, so that none of them calls a channel.
  */
 function memoryLine(toolName: string, input: any): string | undefined {
   if (toolName !== MODEL_COMMAND) return undefined;
@@ -76,11 +77,11 @@ function memoryLine(toolName: string, input: any): string | undefined {
     if (input.params?.op !== 'add') return undefined;
     const title = redactMemoryText(String(input.params?.title ?? '')).replace(/[`\s]+/g, ' ');
     // Quoted: the display translation leaves a line alone when it ends in a Korean value.
-    return `🧠 *프로젝트 메모리에 저장:* "${ToolFormatter.truncateString(title, 80)}"`;
+    return `🧠 *프로젝트 메모리에 저장:* "${escapeSlackMrkdwn(ToolFormatter.truncateString(title, 80))}"`;
   }
   if (input?.commandId !== 'SAVE_MEMORY') return undefined;
   const raw = redactMemoryText(String(input?.params?.content ?? input?.content ?? ''));
-  const words = raw.trim().split(/\s+/).slice(0, 3).join(' ');
+  const words = escapeSlackMrkdwn(raw.trim().split(/\s+/).slice(0, 3).join(' '));
   return words
     ? `🧠 *'${_botDisplayName}'은(는) 이것(\`${words}\`)을 기억할 것입니다.*`
     : `🧠 *'${_botDisplayName}'은(는) 이것을 기억할 것입니다.*`;
