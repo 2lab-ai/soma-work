@@ -11,14 +11,13 @@ beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'first-cli-run-'));
 });
 afterEach(() => {
-  vi.unstubAllEnvs();
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-/** A CLI that writes down how it was run. */
-function fakeCli(exitCode = 0): string {
+/** A CLI that writes down each run, then does `last`. */
+function fakeCli(last = 'exit 0'): string {
   const file = path.join(dir, 'claude');
-  fs.writeFileSync(file, `#!/bin/sh\necho "$@" > "${dir}/args"\n/usr/bin/env > "${dir}/env"\nexit ${exitCode}\n`, {
+  fs.writeFileSync(file, `#!/bin/sh\necho "$@" >> "${dir}/runs"\n/usr/bin/env > "${dir}/env"\n${last}\n`, {
     mode: 0o755,
   });
   return file;
@@ -26,19 +25,22 @@ function fakeCli(exitCode = 0): string {
 
 describe('the first run of the CLI', () => {
   it('runs the CLI once with --version and hands it none of the bot’s environment', async () => {
-    vi.stubEnv('SLACK_BOT_TOKEN', 'not-for-the-cli');
     const cli = fakeCli();
 
     await expect(takeFirstCliRun({ platform: 'darwin', cliPath: () => cli })).resolves.toBe(true);
 
-    expect(fs.readFileSync(path.join(dir, 'args'), 'utf8').trim()).toBe('--version');
-    expect(fs.readFileSync(path.join(dir, 'env'), 'utf8')).not.toContain('SLACK_BOT_TOKEN');
+    expect(fs.readFileSync(path.join(dir, 'runs'), 'utf8')).toBe('--version\n');
+    // What `sh` sets by itself, and nothing else.
+    const names = fs.readFileSync(path.join(dir, 'env'), 'utf8').match(/^\w+(?==)/gm) ?? [];
+    expect(names.filter((name) => !['PWD', 'OLDPWD', 'SHLVL', '_'].includes(name))).toEqual([]);
   });
 
-  it('does not reject when the CLI fails, is not there, or has no package', async () => {
-    const failing = fakeCli(3);
+  it('does not reject when the CLI fails, hangs, is not there, or has no package', async () => {
+    const failing = fakeCli('exit 3');
     await expect(takeFirstCliRun({ platform: 'darwin', cliPath: () => failing })).resolves.toBe(false);
     await expect(takeFirstCliRun({ platform: 'darwin', cliPath: () => path.join(dir, 'none') })).resolves.toBe(false);
+    const hanging = fakeCli('exec /bin/sleep 60');
+    await expect(takeFirstCliRun({ platform: 'darwin', cliPath: () => hanging, timeoutMs: 500 })).resolves.toBe(false);
     const noPackage = () => {
       throw new Error('Cannot find module');
     };
@@ -62,8 +64,10 @@ describe('the first run of the CLI', () => {
 
   it('is taken at boot by the process that holds the lock, and boot does not wait for it', () => {
     const source = fs.readFileSync(path.join(REPO_ROOT, 'src', 'index.ts'), 'utf8');
-    const call = source.indexOf('void takeFirstCliRun();');
-    expect(call).toBeGreaterThan(source.indexOf('if (!acquirePidLock(DATA_DIR))'));
-    expect(call).toBeLessThan(source.indexOf('await app.start();'));
+    const order = ['if (!acquirePidLock(DATA_DIR))', 'void takeFirstCliRun();', 'await app.start();'].map((line) =>
+      source.indexOf(`    ${line}`),
+    );
+    expect(order).not.toContain(-1);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
   });
 });

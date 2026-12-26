@@ -5,6 +5,7 @@
  * not wait for it. A remote node needs none of this: `soma-agent` runs `--version` when it installs its CLI.
  */
 import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { Logger } from '../logger';
 
 const logger = new Logger('FirstCliRun');
@@ -20,15 +21,13 @@ export function macCliPath(): string {
  * cannot run fails the first turn with the SDK's own message. Resolves true when the run was made and went well.
  */
 export async function takeFirstCliRun(
-  options: { platform?: NodeJS.Platform; cliPath?: () => string } = {},
+  options: { platform?: NodeJS.Platform; cliPath?: () => string; timeoutMs?: number } = {},
 ): Promise<boolean> {
   if ((options.platform ?? process.platform) !== 'darwin') return false;
   const startedAt = Date.now();
   try {
     const cli = (options.cliPath ?? macCliPath)();
-    await new Promise<void>((resolve, reject) => {
-      execFile(cli, ['--version'], { env: {}, timeout: TIMEOUT_MS }, (error) => (error ? reject(error) : resolve()));
-    });
+    await promisify(execFile)(cli, ['--version'], { env: {}, timeout: options.timeoutMs ?? TIMEOUT_MS });
     logger.info('Claude Code CLI ran once', { ms: Date.now() - startedAt });
     return true;
   } catch (error) {
