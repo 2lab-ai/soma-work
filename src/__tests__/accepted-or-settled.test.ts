@@ -3,10 +3,8 @@
  * without being taken (a command that only answers, words held for the owner) answers too, and one that fails before it
  * was taken is still a failure.
  */
-import * as fs from 'node:fs';
-import * as path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { acceptedOrSettled } from '../accepted-or-settled';
+import { acceptedOrSettled, type DashboardInject, dashboardCommand } from '../accepted-or-settled';
 
 function held() {
   let end!: () => void;
@@ -70,11 +68,35 @@ describe('acceptedOrSettled', () => {
   });
 });
 
-// Importing index.ts would boot the bot.
-it('index.ts: the dashboard’s command handler answers this way', () => {
-  const source = fs.readFileSync(path.join(__dirname, '..', 'index.ts'), 'utf8');
-  const start = source.indexOf('setDashboardCommandHandler((');
-  const handler = source.slice(start, source.indexOf('setDashboardCommandClassifier(', start));
-  expect(start).toBeGreaterThan(-1);
-  expect(handler).toMatch(/acceptedOrSettled\(\s*\(onAccepted\) =>\s*injectDashboardMessage\([\s\S]*\bonAccepted,/);
+describe('dashboardCommand — what the dashboard’s command route calls', () => {
+  const files = [{ name: 'a.txt' }] as never;
+
+  it('sends what the page sent, as its sender, and answers while the turn it became still runs', async () => {
+    const turn = held();
+    const inject = vi.fn((...args: Parameters<DashboardInject>) => {
+      args[6].onAccepted();
+      return turn.run;
+    });
+    const late = vi.fn();
+    const command = dashboardCommand(inject, late);
+    await command('C1:1.1', 'go on', files, 'U0SENDER', 'ref-1', { adminMode: true });
+    await command('C1:1.1', 'and this', []);
+    expect(inject.mock.calls).toEqual([
+      ['C1:1.1', 'go on', undefined, files, 'U0SENDER', 'ref-1', { onAccepted: expect.any(Function), adminMode: true }],
+      ['C1:1.1', 'and this', undefined, [], undefined, undefined, { onAccepted: expect.any(Function) }],
+    ]);
+    const error = new Error('the turn broke');
+    turn.fail(error);
+    await vi.waitFor(() =>
+      expect(late.mock.calls).toEqual([
+        ['C1:1.1', error],
+        ['C1:1.1', error],
+      ]),
+    );
+  });
+
+  it('fails when the message could not be sent', async () => {
+    const command = dashboardCommand(async () => Promise.reject(new Error('Slack is down')), vi.fn());
+    await expect(command('C1:1.1', 'go on', [])).rejects.toThrow('Slack is down');
+  });
 });

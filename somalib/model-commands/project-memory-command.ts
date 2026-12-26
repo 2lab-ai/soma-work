@@ -16,6 +16,7 @@ interface StoredItem {
   body: string;
   pinned: boolean;
   author: { type: string };
+  source?: { taskId: string; at: number };
 }
 
 interface StoredProposal {
@@ -60,7 +61,7 @@ export const PROJECT_MEMORY_OPS = ['list', 'get', 'add', 'update', 'remove', 'pr
 
 export const PROJECT_MEMORY_DESCRIPTION =
   'The memory of the project this task belongs to, shared by its tasks and its owner, and by nothing else. ' +
-  'list: every item (id, kind, title, rev); get: one item with its text and `rev`; ' +
+  'list: every item (id, kind, title, rev); get: one item with its text, its `rev` and the task it came from; ' +
   'add: save a decision or a fact; update / remove: change an item, with the `rev` you read (a change made since is ' +
   'refused, with the item as it is now); propose: suggest a change of the project’s goal or instructions, which only ' +
   'the owner makes. An item the owner wrote or pinned is not changed either: your update or remove is kept as a ' +
@@ -150,6 +151,9 @@ function shown(item: StoredItem, withBody: boolean): ProjectMemoryItem {
     ...(item.pinned ? { pinned: true } : {}),
     by: item.author.type === 'user' ? 'owner' : 'task',
     savedAt: new Date(item.at).toISOString(),
+    ...(withBody && item.source
+      ? { source: { taskId: item.source.taskId, at: new Date(item.source.at).toISOString() } }
+      : {}),
   };
 }
 

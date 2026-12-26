@@ -57,7 +57,7 @@ import {
   shutdownA2tService,
   shutdownDictationA2tService,
 } from './a2t/a2t-service';
-import { acceptedOrSettled } from './accepted-or-settled';
+import { dashboardCommand } from './accepted-or-settled';
 import { isAdminUser } from './admin-utils';
 import { auxModelFor } from './agent-runtime/aux-model';
 import { getClaudeChildProcessRegistry } from './agent-runtime/claude-child-process-registry';
@@ -1236,15 +1236,9 @@ async function start() {
       });
       return { channel: session.channelId, ts };
     };
-    // The page hears once its message is taken, not once the turn it started has ended.
-    setDashboardCommandHandler((sessionKey, message, attachments, actorUserId, clientRef, opts) =>
-      acceptedOrSettled(
-        (onAccepted) =>
-          injectDashboardMessage(sessionKey, message, undefined, attachments, actorUserId, clientRef, {
-            onAccepted,
-            ...(opts?.adminMode ? { adminMode: true as const } : {}),
-          }),
-        (error) => logger.error('Dashboard command: failed after it was taken', { sessionKey, error }),
+    setDashboardCommandHandler(
+      dashboardCommand(injectDashboardMessage, (sessionKey, error) =>
+        logger.error('Dashboard command: failed after it was taken', { sessionKey, error }),
       ),
     );
     // A command the panel sends that only answers (`/help`, `/model opus` …): the route tells the panel its answer

@@ -225,12 +225,35 @@ describe('SessionInitializer — a project’s card', () => {
       expect(deps.placeNewCardOnNode).not.toHaveBeenCalled();
     });
 
-    it('a sentence Slack does not take still leaves nothing running', async () => {
+    it('a sentence Slack does not take still leaves nothing running, and is not lost unsaid', async () => {
       vault.vault.setArchived(project.id, true);
       slackApi.postMessage.mockRejectedValue(new Error('channel_not_found'));
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
       const result = await open(launched());
       expect(result.halted).toBe(true);
       expect(registry.getSession(CHANNEL, HEADER)).toBeUndefined();
+      const lines = logged.mock.calls.map(String).filter((line) => line.includes('not told why'));
+      logged.mockRestore();
+      expect(lines).toHaveLength(1);
+      for (const told of [keyOf(HEADER), projectRefusal('archived').text, 'channel_not_found']) {
+        expect(lines[0]).toContain(told);
+      }
+    });
+
+    it('is closed while its sentence is still on the way: Slack’s client tries a failed post again for long', async () => {
+      vault.vault.setArchived(project.id, true);
+      let post!: () => void;
+      slackApi.postMessage.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            post = () => resolve({ ts: '1.1' });
+          }),
+      );
+      const opening = open(launched());
+      await vi.waitFor(() => expect(slackApi.postMessage).toHaveBeenCalled());
+      expect(registry.getSession(CHANNEL, HEADER)).toBeUndefined();
+      post();
+      expect((await opening).halted).toBe(true);
     });
   });
 

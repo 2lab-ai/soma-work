@@ -140,8 +140,11 @@ export interface ProjectMemoryItem {
   title: string;
   body?: string;
   pinned?: true;
+  /** Who wrote it as it reads now, and when. */
   by: 'owner' | 'task';
   savedAt: string;
+  /** get and every change: the task it came from, and when; an owner's edit keeps it. */
+  source?: { taskId: string; at: string };
 }
 
 export interface ProjectMemoryPayload {

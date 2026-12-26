@@ -555,13 +555,53 @@ describe('a project that takes no writes', () => {
   });
 });
 
+const VERSION = { rev: 1, at: 1_000, author: OWNER, kind: 'fact', title: 't', body: 'b', pinned: false };
+/** The file with these fields of its last item changed; `undefined` leaves one out. */
+const inItem = (fields: Record<string, unknown>) => (text: string) => {
+  const data = JSON.parse(text);
+  Object.assign(data.items[data.items.length - 1], fields);
+  return JSON.stringify(data);
+};
+/** The file with one proposal, good but for these fields. */
+const withProposal = (fields: Record<string, unknown>) => (text: string) => {
+  const good = { id: 'r-1', at: 1_000, taskId: 'task-a', target: 'goal', action: 'append', text: 'x' };
+  return JSON.stringify({ ...JSON.parse(text), proposals: [{ ...good, ...fields }] });
+};
+
 describe('a damaged memory file', () => {
+  it('what the damaged ones below are made of is good before the damage', () => {
+    saved(memory.add(OWNER, fact('one')));
+    const whole = { pinned: true, deleted: true, earlier: [VERSION], source: { taskId: 'task-a', at: 1_000 } };
+    const item = { itemId: 'm-1' };
+    const proposed = withProposal({ target: item, action: 'replace', title: 't', kind: 'fact', reason: 'r' });
+    fs.writeFileSync(memoryFile(dataDir, id), proposed(inItem(whole)(onDisk())));
+    expect(memory.view()).toMatchObject({ items: [], deleted: [whole], proposals: [{ target: item }] });
+  });
+
   it.each([
     ['cut short', (text: string) => text.slice(0, text.length / 2)],
     ['empty', () => ''],
     ['another shape', () => '{"version":2}'],
     ['a bad item', (text: string) => text.replace('"earlier"', '"later"')],
     ['a proposal that is none', (text: string) => text.replace('"proposals": []', '"proposals": [null]')],
+    ['no author', inItem({ author: undefined })],
+    ['an author of no kind', inItem({ author: { type: 'admin', userId: 'U0OWNER' } })],
+    ['a task without its id as the author', inItem({ author: { type: 'task' } })],
+    ['a source without its time', inItem({ source: { taskId: 'task-a' } })],
+    ['another kind', inItem({ kind: 'note' })],
+    ['a revision that is text', inItem({ rev: '2' })],
+    ['no time', inItem({ at: undefined })],
+    ['no creation time', inItem({ createdAt: undefined })],
+    ['a pin that is text', inItem({ pinned: 'false' })],
+    ['a removal that is none', inItem({ deleted: false })],
+    ['an earlier version that is none', inItem({ earlier: [null] })],
+    ['an earlier version without its text', inItem({ earlier: [{ ...VERSION, body: undefined }] })],
+    ['a proposal without its text', withProposal({ text: undefined })],
+    ['a proposal without its task', withProposal({ taskId: undefined })],
+    ['a proposal for nothing', withProposal({ target: 'model' })],
+    ['a proposal for an item without its id', withProposal({ target: {} })],
+    ['a proposal to do something else', withProposal({ action: 'delete' })],
+    ['a proposal of another kind', withProposal({ kind: 'note' })],
   ])('%s: the last good copy is read, and a write goes on from it', (_what, damage) => {
     const one = saved(memory.add(OWNER, fact('one')));
     saved(memory.add(OWNER, fact('two')));

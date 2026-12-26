@@ -56,6 +56,52 @@ describe('ToolFormatter — a save to a project’s memory', () => {
     expect(ToolFormatter.formatToolUse(toolUse(save('x'), 'mcp__other__run'), 'hidden')).toBe('');
   });
 
+  it('shows no secret of a title, whole or cut short: the memory takes it out only when it saves', () => {
+    // Shaped like a token, and put together here so that no file holds one.
+    const token = `ghp_${'a1B2'.repeat(6)}`;
+    expect(ToolFormatter.formatMcpTool(RUN, save(`Deploy with ${token}`))).toBe(
+      '🧠 *프로젝트 메모리에 저장:* "Deploy with [REDACTED]"',
+    );
+    const personal = { commandId: 'SAVE_MEMORY', params: { action: 'add', content: `${token} is the key` } };
+    for (const input of [save(`${'x'.repeat(65)} ${token}`), personal]) {
+      for (const mode of ['detail', 'verbose', 'compact', 'hidden'] as const) {
+        expect(ToolFormatter.formatToolUse(toolUse(input), mode), `${input.commandId} ${mode}`).not.toContain('ghp_');
+      }
+    }
+  });
+
+  it('shows of any other call which it is, and none of its words nor of its answer: others may read the thread', () => {
+    const words = { title: 'WORDS', body: 'WORDS', text: 'WORDS', reason: 'WORDS' };
+    for (const mode of ['detail', 'verbose'] as const) {
+      const update = { commandId: 'PROJECT_MEMORY', params: { op: 'update', id: 'm-1', rev: 1, ...words } };
+      const propose = { commandId: 'PROJECT_MEMORY', params: { op: 'propose', target: 'goal', ...words } };
+      const shown = [update, propose].map((input) => ToolFormatter.formatToolUse(toolUse(input), mode));
+      expect(shown[0]).toMatch(/PROJECT_MEMORY.*"op": "update".*"id": "m-1"/s);
+      expect(shown[1]).toMatch(/PROJECT_MEMORY.*"op": "propose".*"target": "goal"/s);
+      expect(shown.join('\n')).not.toContain('WORDS');
+    }
+    const answer = (commandId: string) => ({
+      toolName: RUN,
+      toolUseId: 'tu_1',
+      result: [
+        {
+          type: 'text',
+          text: JSON.stringify({ type: 'model_command_result', commandId, ok: true, payload: { message: 'WORDS' } }),
+        },
+      ],
+    });
+    const mine = ToolFormatter.formatToolResult(answer('PROJECT_MEMORY'), 1200);
+    expect(mine).toContain('🟢 *MCP Result: model-command → run* (1.2s)');
+    expect(mine).not.toContain('WORDS');
+    expect(ToolFormatter.formatToolResult(answer('GET_SESSION'), 1200)).toContain('WORDS');
+  });
+
+  it('another call shows its parameters as they are', () => {
+    const sha = 'a1b2c3d4'.repeat(5);
+    const input = { commandId: 'GET_SESSION', params: { sha } };
+    expect(ToolFormatter.formatToolUse(toolUse(input), 'verbose')).toContain(sha);
+  });
+
   it('a save to personal memory reads as before', () => {
     const personal = { commandId: 'SAVE_MEMORY', params: { action: 'add', content: 'likes short answers a lot' } };
     expect(ToolFormatter.formatToolUse(toolUse(personal), 'hidden')).toMatch(/`likes short answers`.*기억할 것입니다/);

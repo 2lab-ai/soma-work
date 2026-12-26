@@ -1,6 +1,7 @@
 /**
  * Tool formatting utilities for Slack bot
  */
+import { redactMemoryText } from '@soma/common/logger';
 import type { RenderMode } from './output-flags';
 
 export interface McpCallStats {
@@ -62,21 +63,44 @@ export interface ToolUseLogSummary {
   task?: TaskToolSummary;
 }
 
-/** What the thread shows of a save to memory: `X will remember that`. Undefined for any other call. */
+const MODEL_COMMAND = 'mcp__model-command__run';
+
+/**
+ * What the thread shows of a save to memory: `X will remember that`. Undefined for any other call. The memory leaves
+ * secrets out of what it keeps, but this is the call itself: they go before the cut, which leaves half a token no
+ * pattern knows.
+ */
 function memoryLine(toolName: string, input: any): string | undefined {
-  if (toolName !== 'mcp__model-command__run') return undefined;
+  if (toolName !== MODEL_COMMAND) return undefined;
   if (input?.commandId === 'PROJECT_MEMORY') {
     if (input.params?.op !== 'add') return undefined;
-    const title = ToolFormatter.truncateString(String(input.params?.title ?? '').replace(/[`\s]+/g, ' '), 80);
+    const title = redactMemoryText(String(input.params?.title ?? '')).replace(/[`\s]+/g, ' ');
     // Quoted: the display translation leaves a line alone when it ends in a Korean value.
-    return `🧠 *프로젝트 메모리에 저장:* "${title}"`;
+    return `🧠 *프로젝트 메모리에 저장:* "${ToolFormatter.truncateString(title, 80)}"`;
   }
   if (input?.commandId !== 'SAVE_MEMORY') return undefined;
-  const raw = input?.params?.content ?? input?.content ?? '';
-  const words = String(raw).trim().split(/\s+/).slice(0, 3).join(' ');
+  const raw = redactMemoryText(String(input?.params?.content ?? input?.content ?? ''));
+  const words = raw.trim().split(/\s+/).slice(0, 3).join(' ');
   return words
     ? `🧠 *'${_botDisplayName}'은(는) 이것(\`${words}\`)을 기억할 것입니다.*`
     : `🧠 *'${_botDisplayName}'은(는) 이것을 기억할 것입니다.*`;
+}
+
+/**
+ * A call of a project's memory without its words. That memory is its owner's alone and others may read the thread, so
+ * the thread gets the title of what was saved ({@link memoryLine}) and no more, like the work log.
+ */
+function withoutProjectMemory(toolName: string, input: any): any {
+  if (toolName !== MODEL_COMMAND || input?.commandId !== 'PROJECT_MEMORY') return input;
+  const { op, id, target } = input.params ?? {};
+  return { commandId: input.commandId, params: { op, id, target } };
+}
+
+/** Whether a tool's answer is a project memory's: `{"type":"model_command_result","commandId":"PROJECT_MEMORY",…`. */
+function isProjectMemoryAnswer(toolName: string | undefined, result: unknown): boolean {
+  if (toolName !== MODEL_COMMAND) return false;
+  const texts = Array.isArray(result) ? result.map((part) => part?.text) : [result];
+  return texts.some((text) => typeof text === 'string' && /^\s*\{[^{]*"commandId":\s*"PROJECT_MEMORY"/.test(text));
 }
 
 /** Slack's cap on a `section` block's text (docs/misc/reference/slack-block-kit.md). */
@@ -225,7 +249,7 @@ export class ToolFormatter {
     let result = `🔌 *MCP: ${serverName} → ${actualToolName}*\n`;
 
     if (input && typeof input === 'object') {
-      const inputStr = ToolFormatter.formatMcpInput(input);
+      const inputStr = ToolFormatter.formatMcpInput(withoutProjectMemory(toolName, input));
       if (inputStr) {
         result += inputStr;
       }
@@ -773,7 +797,7 @@ export class ToolFormatter {
     }
     formatted += '\n';
 
-    if (result) {
+    if (result && !isProjectMemoryAnswer(toolName, result)) {
       if (typeof result === 'string') {
         const truncated = result.length > 1000 ? result.substring(0, 1000) + '...' : result;
 

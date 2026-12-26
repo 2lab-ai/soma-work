@@ -147,7 +147,7 @@ describe('every operation', () => {
     expect(listed).not.toHaveProperty('openProposals');
 
     const got = await t.memory({ op: 'get', id: fact.item.id });
-    expect(got.item).toMatchObject({ body: 'At 04:00 UTC.', rev: fact.item.rev, by: 'task' });
+    expect(got.item).toMatchObject({ body: 'At 04:00 UTC.', rev: fact.item.rev, by: 'task', source: { taskId: TASK } });
     // The next turn, a server of its own, reads the same.
     expect((await (await turn()).memory({ op: 'list' })).items).toEqual(listed.items);
     expect(memory().get(decision.item.id)).toMatchObject({
@@ -167,6 +167,19 @@ describe('every operation', () => {
       source: { taskId: TASK },
       earlier: [{ title: 'Old', source: { taskId: 't-before' } }],
     });
+  });
+
+  it('get: the owner’s correction of a task’s item still says which task it came from, and when', async () => {
+    const before = added(memory().add({ type: 'task', taskId: 't-before' }, { kind: 'fact', title: 'Old' }));
+    const now = added(memory().edit(owner, before.id, before.rev, { title: 'New' }));
+    const t = await turn();
+    const { item } = await t.memory({ op: 'get', id: before.id });
+    expect(item).toMatchObject({ title: 'New', by: 'owner', savedAt: new Date(now.at).toISOString() });
+    expect(item.source).toEqual({ taskId: 't-before', at: new Date(before.at).toISOString() });
+    // One the owner wrote came from no task; a list keeps to what names the item.
+    const own = added(memory().add(owner, { kind: 'fact', title: 'Mine' }));
+    expect((await t.memory({ op: 'get', id: own.id })).item).not.toHaveProperty('source');
+    expect((await t.memory({ op: 'list' })).items[0]).not.toHaveProperty('source');
   });
 
   it('a revision sent as text is one', async () => {

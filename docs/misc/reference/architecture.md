@@ -227,7 +227,7 @@ updates inside its terminal-cleanup boundary, including setup failures.
 사용자가 자기 작업을 묶는 단위(실험, 사람마다 켬 — `UserSettings.projects`). 결정과 이유는 [ADR 0005](../../adr/0005-projects-own-memory.md), 요구사항과 한도는
 [`.prd/49-projects.md`](../../../.prd/49-projects.md).
 - **저장소** `vault.ts`(`ProjectVault`, `DATA_DIR/project-vault/<projectId>/`): 프로젝트와 작업 기록은 메모리에 들고 쓰기는 바로 디스크로. 작업의 소속은 기록 파일의 이름이다.
-  메모리 파일은 `packages/process-shared/src/projects/memory.ts`(`ProjectMemory`)가 호출마다 디스크에서 읽는다 — 대시보드 · 프롬프트 · 턴마다의 model-command 서버가 같은 파일을 쓴다. 저장 전에 `redactMemoryText`가 비밀로 보이는 값을 가린다.
+  메모리 파일은 `packages/process-shared/src/projects/memory.ts`(`ProjectMemory`)가 호출마다 디스크에서 읽는다 — 대시보드 · 프롬프트 · 턴마다의 model-command 서버가 같은 파일을 쓴다. 저장 전에 `redactMemoryText`가 비밀로 보이는 값을 가린다. 스레드에는 저장한 항목의 제목만(같은 방법으로 가려서) 보이고, 다른 호출은 이름과 항목 id만, 답은 보이지 않는다(`ToolFormatter`). 모든 필드의 모양이 맞지 않는 `memory.json`은 읽지 않고 `.bak`을 읽는다.
 - **소속 정하기** `task.ts`: 새 카드는 `SessionInitializer`가 첫 턴 전에 `joinNewCard`(새 작업 요청의 `projectId` — 호스트 전용 필드, 또는 그 스레드에서 마지막으로 돈 프로젝트 작업), 돌던 작업은 `putIntoProject`(프로젝트에 넣기),
   작업 번호가 바뀌는 복원은 `carryProjectTask`. 저장하지 못하면 카드가 시작하지 않는다.
 - **턴 묻기** `turn.ts` `projectTurnOf(session, 말한 사람)`: 일반 작업 · 프로젝트 턴 · 거절(읽을 수 없음 · 삭제 · 보관 · 소유자 아님 · 샌드박스 꺼짐 · 원격 노드) 중 하나. 묻는 곳: `SlackHandler.applyProjectGate`(메시지 파이프라인),

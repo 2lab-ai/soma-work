@@ -167,16 +167,55 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+const isKind = (value: unknown): value is ItemKind => value === 'decision' || value === 'fact';
+const isAuthor = (value: unknown): boolean =>
+  isRecord(value) &&
+  ((value.type === 'user' && typeof value.userId === 'string') ||
+    (value.type === 'task' && typeof value.taskId === 'string'));
+const isSource = (value: unknown): boolean =>
+  isRecord(value) && typeof value.taskId === 'string' && typeof value.at === 'number';
+
+function isVersion(value: unknown): value is Record<string, unknown> {
+  return (
+    isRecord(value) &&
+    typeof value.rev === 'number' &&
+    typeof value.at === 'number' &&
+    isAuthor(value.author) &&
+    (value.source === undefined || isSource(value.source)) &&
+    isKind(value.kind) &&
+    typeof value.title === 'string' &&
+    typeof value.body === 'string' &&
+    typeof value.pinned === 'boolean' &&
+    (value.deleted === undefined || value.deleted === true)
+  );
+}
+
+function isItem(value: unknown): boolean {
+  if (!isVersion(value) || typeof value.id !== 'string' || typeof value.createdAt !== 'number') return false;
+  return Array.isArray(value.earlier) && value.earlier.every(isVersion);
+}
+
+function isProposal(value: unknown): boolean {
+  if (!isRecord(value) || typeof value.id !== 'string' || typeof value.at !== 'number') return false;
+  const { target, action } = value;
+  return (
+    (target === 'goal' || target === 'instructions' || (isRecord(target) && typeof target.itemId === 'string')) &&
+    (action === 'replace' || action === 'append' || action === 'remove') &&
+    typeof value.taskId === 'string' &&
+    typeof value.text === 'string' &&
+    (value.title === undefined || typeof value.title === 'string') &&
+    (value.kind === undefined || isKind(value.kind)) &&
+    (value.reason === undefined || typeof value.reason === 'string')
+  );
+}
+
 /** The file as this module wrote it, or a throw: a memory that cannot be read is never shown as an empty one. */
 function validData(raw: unknown): MemoryData {
   if (!isRecord(raw) || raw.version !== 1 || !Array.isArray(raw.items) || !Array.isArray(raw.proposals)) {
     throw new Error('not a project memory');
   }
-  for (const item of raw.items) {
-    if (!isRecord(item) || typeof item.id !== 'string' || typeof item.title !== 'string') throw new Error('a bad item');
-    if (typeof item.body !== 'string' || !Array.isArray(item.earlier)) throw new Error('a bad item');
-  }
-  if (!raw.proposals.every(isRecord)) throw new Error('a bad proposal');
+  if (!raw.items.every(isItem)) throw new Error('a bad item');
+  if (!raw.proposals.every(isProposal)) throw new Error('a bad proposal');
   if (typeof raw.rev !== 'number' || typeof raw.userRev !== 'number') throw new Error('no revision');
   return raw as unknown as MemoryData;
 }

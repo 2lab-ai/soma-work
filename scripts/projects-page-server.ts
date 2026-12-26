@@ -2,7 +2,6 @@
  * The project pages on a real dashboard server, for looking at them in a browser and for screenshots: the real web
  * server, routes, session registry and project vault (scratch data directory), with a person whose project has a task
  * in every group. Sending a command or starting a task is a stub that answers and moves the board.
- * PROJECTS_PAGE_FULL=1 adds a project at its limits: the longest name, 100 tasks, a memory that is nearly full.
  *
  * Run from the repo root (it prints `READY {…}` with a sign-in URL and the ids once it listens):
  *   SOMA_CONFIG_DIR=$TMP/cfg DATA_DIR=$TMP/data CONVERSATION_VIEWER_PORT=33991 CONVERSATION_VIEWER_TOKEN=tok \
@@ -67,12 +66,7 @@ async function main() {
   const registry = new SessionRegistry();
   dashboard.setDashboardSessionAccessor(() => registry.getAllSessions());
   let n = 0;
-  const task = (
-    title: string,
-    set: (session: ReturnType<typeof registry.createSession>) => void,
-    hoursAgo = 1,
-    projectId = project.id,
-  ) => {
+  const task = (title: string, set: (session: ReturnType<typeof registry.createSession>) => void, hoursAgo = 1) => {
     n += 1;
     const channel = 'C0PAYMENTS';
     const threadTs = `1760000${String(n).padStart(3, '0')}.000100`;
@@ -85,7 +79,7 @@ async function main() {
     session.activityState = 'idle';
     session.usage = { totalCostUsd: 0.4 * n } as never;
     const refused = joinNewCard(session, key, {
-      projectId,
+      projectId: project.id,
       speaker: OWNER,
       request: session.initialInstruction,
     });
@@ -223,43 +217,6 @@ async function main() {
     reason: '카드사마다 규칙이 다르고 자주 바뀐다',
   });
 
-  let full: ReturnType<typeof make> | undefined;
-  if (process.env.PROJECTS_PAGE_FULL) {
-    full = make({
-      name: '결제와정산과환불과쿠폰과포인트를하나의화면에서끝내는아주긴이름의프로젝트 payments-settlement-refund-coupon-pointsx'.slice(
-        0,
-        80,
-      ),
-      goal: Array.from({ length: 12 }, (_, i) => `${i + 1}번째 목표를 적은 긴 줄입니다.`).join('\n'),
-      instructions: Array.from({ length: 40 }, (_, i) => `- ${i + 1}번째 지침: 바꾸기 전에 테스트를 먼저 쓴다.`).join(
-        '\n',
-      ),
-      channelId: 'C0GONE',
-      model: 'retired',
-      effort: 'max',
-    });
-    for (let i = 0; i < 100; i += 1) {
-      const made = task(
-        `${i + 1}번째 작업 ${'아주 긴 제목 '.repeat((i % 7) * 2)}`.trim(),
-        (s) => {
-          if (i % 9 === 0) s.activityState = 'working';
-          if (i % 7 === 0) s.links = pr(200 + i, i % 2 ? 'draft' : 'merged') as never;
-          s.executiveSummary = { tldr: [`${i + 1}번째 결과입니다. ${'긴 결과 '.repeat(i % 40)}`] } as never;
-        },
-        i,
-        full.id,
-      );
-      if (i % 3 === 1) registry.terminateSession(made.key);
-    }
-    const many = vault.memory(full.id);
-    for (let i = 0; i < 9; i += 1) {
-      many.add(
-        { type: 'user', userId: OWNER },
-        { kind: 'decision', title: `${i + 1}번째 결정`, body: '정한 내용입니다. '.repeat(75) },
-      );
-    }
-  }
-
   setTaskSessions({
     keyOf: (taskId) => {
       const session = registry.getSessionByTaskId(taskId);
@@ -329,7 +286,6 @@ async function main() {
       project: `${base}/dashboard/projects/${project.id}`,
       empty: `${base}/dashboard/projects/${empty.id}`,
       archived: `${base}/dashboard/projects/${shelved.id}`,
-      ...(full ? { full: `${base}/dashboard/projects/${full.id}` } : {}),
     })}`,
   );
 }

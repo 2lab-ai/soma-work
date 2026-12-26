@@ -428,8 +428,17 @@ export class SessionInitializer {
     },
   ): Promise<SessionInitResult> {
     const { channel, threadTs, ...result } = card;
-    await this.deps.slackApi.postMessage(channel, notice, { threadTs }).catch(() => undefined);
+    // Closed first: Slack's client tries a failed post again for up to half an hour, and nothing may start meanwhile.
     this.deps.claudeHandler.terminateSession(card.sessionKey);
+    try {
+      await this.deps.slackApi.postMessage(channel, notice, { threadTs });
+    } catch (error) {
+      this.logger.error('A new card may not start, and its thread was not told why', {
+        sessionKey: card.sessionKey,
+        notice,
+        error: (error as Error)?.message ?? String(error),
+      });
+    }
     return { ...result, isNewSession: true, abortController: new AbortController(), halted: true };
   }
 
