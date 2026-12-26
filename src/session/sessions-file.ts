@@ -98,22 +98,23 @@ function identitiesOf(record: object): string[] {
 /**
  * The whole records of a list that does not parse. `JSON.stringify(list, null, 2)` puts a record's braces alone on
  * their lines at an indent of two, and a line break inside a string is escaped, so those lines are the records' edges.
+ * A lost line break leaves the end of one record, or the start of the list, on the line where the next one starts.
  */
 export function salvageRecords(text: string): object[] {
   const records: object[] = [];
   let start = -1;
   const lines = text.split('\n');
   for (const [index, line] of lines.entries()) {
-    if (line === '  {') {
-      start = index;
-    } else if (start >= 0 && (line === '  }' || line === '  },')) {
+    const ends = line.startsWith('  }');
+    if (ends && start >= 0) {
       try {
-        records.push(JSON.parse(`${lines.slice(start, index).join('\n')}\n}`));
+        records.push(JSON.parse(`{\n${lines.slice(start + 1, index).join('\n')}\n}`));
       } catch {
         // Damaged inside: this record is only in the kept file.
       }
       start = -1;
     }
+    if (line === '  {' || (line.endsWith('  {') && (ends || index === 0))) start = index;
   }
   return records;
 }

@@ -4264,7 +4264,7 @@ export class SessionRegistry {
    */
   private mustKeepOf(sessions: readonly SerializedSession[]): string {
     const held = sessions
-      .filter((s) => s.safeguardHalt || s.incidentRequest || s.nodePlacement)
+      .filter((s) => s.safeguardHalt !== undefined || s.incidentRequest !== undefined || s.nodePlacement !== undefined)
       .map((s) => [
         s.key,
         s.safeguardHalt?.atMs,

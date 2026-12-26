@@ -56,6 +56,20 @@ describe('salvageRecords', () => {
     const text = pretty(many(4)).replace('"taskId": "t1"', '"taskId": "t1');
     expect(keysOf(salvageRecords(text))).toEqual(['C1:0.1', 'C1:2.1', 'C1:3.1']);
   });
+
+  it.each([
+    ['lost', ''],
+    ['another character', '#'],
+  ])('the line break between two records is %s: both are whole', (_, broken) => {
+    const text = pretty(many(4));
+    const second = text.indexOf('\n  },\n  {') + '\n  },'.length;
+    const cut = text.slice(0, second) + broken + text.slice(second + 1);
+    expect(keysOf(salvageRecords(cut))).toEqual(['C1:0.1', 'C1:1.1', 'C1:2.1', 'C1:3.1']);
+  });
+
+  it('the line break before the first record is lost: it is whole', () => {
+    expect(keysOf(salvageRecords(pretty(many(2)).replace('[\n', '[').slice(0, -1)))).toEqual(['C1:0.1', 'C1:1.1']);
+  });
 });
 
 describe('readSessionsFile', () => {
