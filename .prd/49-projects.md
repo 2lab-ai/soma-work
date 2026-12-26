@@ -61,7 +61,7 @@ Status: in-progress — 1단계(프로젝트와 메모리) · Date: 2026-12-25
 | P1 | 로그인한 사용자가 만들고 이름 · 목표 · 지침 · 채널 · 저장소 · 모델 · 추론 강도를 바꾼다. 재시작해도 남는다 | `src/projects/vault.ts` `create` · `update` · `patched` ← `POST`·`PATCH /api/projects` (`src/conversation/projects-routes.ts`) |
 | P2 | 만든 사람만 본다. 다른 사용자와 관리자에게는 404 | `src/projects/access.ts` `ownProject`(Slack 로그인 · 스위치 켬 · 소유자 셋 다) · 보드 카드의 프로젝트 이름은 `task-visibility.ts` `cardForViewer`가 소유자 말고 모두에게서 뺀다 |
 | P3 | 작업은 한 프로젝트에만, 옮기거나 빼지 않는다 | `vault.ts` `join`(이미 속한 작업은 거절) · `src/projects/task.ts` `putIntoProject` |
-| P4 | 보관하면 도는 작업을 멈추고 새 명령을 막는다. 되살려도 저절로 돌지 않는다 | `src/projects/lifecycle.ts` `archiveProject` → `SlackHandler.haltTask`(턴 중단 · goal 멈춤 · 재시도 취소 · 줄과 레인에서 빠짐), 줄에서 기다리던 새 작업과, 이미 있는 작업에 보낸 말도 줄에서 뺀다 · `src/projects/turn.ts` `projectTurnOf`의 `archived` |
+| P4 | 보관하면 도는 작업을 멈추고 새 명령을 막는다. 되살려도 저절로 돌지 않는다 | `src/projects/lifecycle.ts` `archiveProject` → `SlackHandler.haltTask`(턴 중단 · goal 멈춤 · 재시도 취소 · 줄과 레인에서 빠짐 — 일하던 레인은 끊은 턴과 맡긴 환경 작업이 실제로 끝난 뒤에 다음 차례로 넘어간다, `src/work-queue/host.ts` `dropHolder`), 줄에서 기다리던 새 작업과, 이미 있는 작업에 보낸 말도 줄에서 뺀다 · `src/projects/turn.ts` `projectTurnOf`의 `archived` |
 | P5 | 끝난 작업도 제목 · 결과 · 링크로 남는다 | `task.ts` `recordProjectTask`(턴 끝 · 요약 도착 · 종료 · 수면 만료) → `tasks/<taskId>.json`. 결과는 턴이 마지막에 보인 글의 첫 줄이고, 몇 분 뒤 호스트의 요약(TL;DR)이 나오면 그 첫 줄로 바뀐다 |
 | P6 | 삭제는 이름을 다시 쓴다. 프로젝트와 메모리는 지우고 Slack 스레드와 PR은 남긴다 | `DELETE /api/projects/:id { name }` → `lifecycle.ts`(도는 작업과 줄에서 기다리던 작업은 보관할 때처럼 멈추고 뺀다) → `vault.ts` `delete`(삭제 표식 먼저, 그다음 파일) |
 | P7 | 프로젝트 비용 = 끝난 작업을 포함한 작업 비용의 합 | `src/projects/board.ts` `projectBoard` |

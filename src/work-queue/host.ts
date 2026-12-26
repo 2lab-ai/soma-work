@@ -61,6 +61,8 @@ export interface HolderProbe {
   exists: boolean;
   activity?: 'working' | 'waiting' | 'idle';
   activityChangedAt?: number;
+  /** A turn of it still holds its request: a cut turn does until it has ended, whatever `activity` reads. */
+  turnRunning?: boolean;
   /** An environment hand-off this thread asked for is still running. */
   handoffActive?: boolean;
   /**
@@ -236,6 +238,11 @@ function goneRelease(e: WorkQueueEntry): HostRelease {
   return { id: e.id, reason: 'holder-gone', ...(detail ? { detail } : {}) };
 }
 
+/** Something of the thread still works: a turn of it, or an environment hand-off it asked for. */
+function atWork(probe: HolderProbe): boolean {
+  return probe.exists && (probe.activity === 'working' || !!probe.turnRunning || !!probe.handoffActive);
+}
+
 /** What an admin does to an entry from the board or the settings page. */
 export type ManageAction = 'cancel' | 'first' | 'release';
 export type ManageResult = { ok: true } | { ok: false; code: 'UNKNOWN_ENTRY' | 'NOT_WAITING' | 'NOT_RUNNING' };
@@ -250,6 +257,11 @@ export class WorkQueueHost {
   private readonly startedAt: number;
   /** Entries whose wake is on its way (never sent twice). */
   private readonly waking = new Set<string>();
+  /**
+   * Threads that were stopped for good ({@link dropHolder}) and still work, by `channel\u0000threadTs`, and since when.
+   * In memory: after a restart nothing of them runs, and what they held goes back after the idle grace.
+   */
+  private readonly stopped = new Map<string, number>();
   private readonly freeWaiters = new Map<string, Array<() => void>>();
   private lastSweep = 0;
   /** The ledger stamp the lane threads last saw (`null` = never) and when. */
@@ -277,6 +289,7 @@ export class WorkQueueHost {
   tick(): void {
     try {
       this.refresh();
+      this.releaseStopped();
       this.wake();
       if (this.now() - this.lastSweep >= WORK_QUEUE_SWEEP_MS) this.sweep();
       this.settleFree();
@@ -391,13 +404,36 @@ export class WorkQueueHost {
   }
 
   /**
-   * A thread that was stopped for good (its project was archived) holds and waits for nothing any more: no wake starts
-   * it again, and the next in line does not wait for the idle grace. Throws when the ledger cannot be written.
+   * A thread that was stopped for good (its project was archived or deleted) waits in no lane any more, and nothing
+   * wakes it. A lane it runs in goes to the next in line once nothing of the thread works there: at once when it is at
+   * rest, else on the tick after its cut turn and the environment hand-off it asked for have ended — without the idle
+   * grace. Throws when the ledger cannot be written (the next tick tries again).
    */
   dropHolder(channel: string, threadTs: string): void {
     this.refresh(true);
-    const mine = entriesOfHolder(this.ledger, { channel, threadTs });
-    if (mine.length > 0) this.releaseAndTell(mine.map(goneRelease));
+    this.stopped.set(`${channel}\u0000${threadTs}`, this.now());
+    this.releaseStopped();
+  }
+
+  /** Take the stopped threads out of their lanes, as far as nothing of them works there ({@link dropHolder}). */
+  private releaseStopped(): void {
+    for (const [key, at] of [...this.stopped]) {
+      const [channel, threadTs] = key.split('\u0000');
+      const probe = this.safeProbe({ user: '', channel, threadTs });
+      // A turn that began after the stop: the thread is told to work again, and is a holder like any other.
+      if (probe.activity === 'working' && (Number(probe.activityChangedAt) || 0) > at) {
+        this.stopped.delete(key);
+        continue;
+      }
+      const busy = atWork(probe);
+      const over = entriesOfHolder(this.ledger, { channel, threadTs }).filter((e) => !busy || e.state === 'waiting');
+      if (over.length > 0) this.releaseAndTell(over.map(goneRelease));
+      if (!busy) this.stopped.delete(key);
+    }
+  }
+
+  private isStopped(holder: WorkQueueHolder): boolean {
+    return this.stopped.has(`${holder.channel}\u0000${holder.threadTs}`);
   }
 
   /**
@@ -524,6 +560,7 @@ export class WorkQueueHost {
   private wake(): void {
     for (const e of this.ledger.entries) {
       if (e.state !== 'running' || e.notifiedAt !== undefined || this.waking.has(e.id)) continue;
+      if (this.isStopped(e.holder)) continue;
       this.waking.add(e.id);
       this.logger.info('Work queue turn came — waking the holder', { entry: e.id, queue: e.queue });
       let settled = false;
@@ -552,10 +589,11 @@ export class WorkQueueHost {
     }
   }
 
-  /** The entry still runs and its thread has not been told: its wake is still due. */
+  /** The entry still runs and its thread, which nobody stopped, has not been told: its wake is still due. */
   private due(id: string): boolean {
     this.refresh();
-    return this.ledger.entries.some((x) => x.id === id && x.state === 'running' && x.notifiedAt === undefined);
+    const e = this.ledger.entries.find((x) => x.id === id);
+    return e?.state === 'running' && e.notifiedAt === undefined && !this.isStopped(e.holder);
   }
 
   private settleFree(): void {

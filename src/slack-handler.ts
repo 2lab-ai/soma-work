@@ -12214,8 +12214,9 @@ export class SlackHandler {
   }
 
   /**
-   * The task's project was archived: its turn stops here, and nothing of it starts by itself any more — its goal, a
-   * retry it waits for, its place in its owner's line and in the lanes. Throws when one of them cannot be stopped.
+   * The task's project was archived or deleted: its turn is cut here, and nothing of it starts by itself any more — its
+   * goal, a retry it waits for, its place in its owner's line and in the lanes. A lane it works in stays its own until
+   * the cut turn and its environment hand-off have ended. Throws when one of them cannot be stopped.
    */
   haltTask(sessionKey: string): void {
     const session = this.claudeHandler.getSessionByKey?.(sessionKey);

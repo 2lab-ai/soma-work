@@ -2627,6 +2627,9 @@ async function start() {
               Number(s.activityStateChangedAt) || 0,
               envHandoffRuns.lastEndedAt(holder.channel, holder.threadTs) ?? 0,
             ),
+            turnRunning: slackHandler
+              .getRequestCoordinator()
+              .isRequestActive(envWakeRegistry.getSessionKey(holder.channel, holder.threadTs)),
             handoffActive: envHandoffRuns.isRunning(holder.channel, holder.threadTs),
             // The error it is stopped on (its last turn's error, with when its auto-retry armed for this run
             // fires): the lane thread shows it.
