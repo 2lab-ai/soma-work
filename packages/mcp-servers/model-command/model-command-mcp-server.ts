@@ -70,9 +70,10 @@ export function parseModelCommandContext(rawContext: string | undefined): ModelC
   }
 }
 
+/** Whole or not at all: an item saved without the task it came from could not be traced. */
 function projectOf(raw: unknown): { id: string; taskId: string } {
-  const text = (value: unknown) => (typeof value === 'string' ? value : '');
-  return isRecord(raw) ? { id: text(raw.id), taskId: text(raw.taskId) } : { id: '', taskId: '' };
+  const { id, taskId } = isRecord(raw) ? raw : { id: '', taskId: '' };
+  return typeof id === 'string' && typeof taskId === 'string' && taskId ? { id, taskId } : { id: '', taskId: '' };
 }
 
 export function buildModelCommandListResponse(context: ModelCommandContext): ModelCommandListResponse {

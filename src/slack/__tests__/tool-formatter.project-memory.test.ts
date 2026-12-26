@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { registerDisplayCatalog, translateText } from '@soma/common/i18n';
-import { ToolFormatter } from '@soma/slack/tool-formatter';
+import { PROJECT_SAVE_REFUSED, ToolFormatter } from '@soma/slack/tool-formatter';
 import { describe, expect, it } from 'vitest';
 
 // The English catalog src/index.ts loads (`@soma/common/i18n-en`).
@@ -54,6 +54,7 @@ describe('ToolFormatter — a save to a project’s memory', () => {
   it('is English for a person who reads English, a Korean title too', () => {
     const line = ToolFormatter.formatMcpTool(RUN, save('main에서만 배포한다'));
     expect(translateText(line, 'en')).toBe('🧠 *Saved to project memory:* "main에서만 배포한다"');
+    expect(translateText(PROJECT_SAVE_REFUSED, 'en')).toBe('⚠️ *Could not save to project memory*');
   });
 
   it('a title that is no text breaks nothing', () => {

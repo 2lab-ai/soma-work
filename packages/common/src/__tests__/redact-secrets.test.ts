@@ -258,6 +258,7 @@ describe('redactMemoryText — text as a memory may keep it', () => {
     ...['ghp', 'gho', 'ghu', 'ghs', 'ghr'].map((kind) => [`${kind}_ token`, `${kind}_${run}`]),
     ['GitHub fine-grained token', `github_pat_${run}_${run}`],
     ['AWS access key id', `AKIA${'A1'.repeat(8)}`],
+    ['temporary AWS access key id', `ASIA${'A1'.repeat(8)}`],
     ['JWT', ['eyJhbGciOiJIUzI1', 'eyJzdWIiOiIxMjM0', 'c2lnbmF0dXJlX2hlcmU'].join('.')],
     ['Bearer value', `Bearer ${run}`],
     ['bearer value', `bearer ${run}`],

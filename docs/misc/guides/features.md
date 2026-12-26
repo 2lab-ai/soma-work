@@ -180,7 +180,7 @@ A project keeps the tasks of one piece of work under one goal, one set of instru
 
   A closed task keeps its title, result, links and cost. The project's cost counts closed tasks too.
 - **What a task reads**: the goal, the instructions and every decision in full, the titles of the saved facts (it opens the text when it needs it), your user profile and the shared repository memory. Your personal notes stay closed to it, and it saves nothing to them.
-- **What a task saves**: decisions and facts, without being told to. The thread shows one line per save (`🧠 프로젝트 메모리에 저장: …`), and each item names the task and the time it came from.
+- **What a task saves**: decisions and facts, without being told to. The thread shows one line per save (`🧠 프로젝트 메모리에 저장: …`), and another when the memory did not take it (`⚠️ 프로젝트 메모리에 저장하지 못했습니다`); each item names the task and the time it came from.
 - **You have the last word**: add, edit, delete or pin an item, or bring back an earlier version; a deleted item comes back with its text and its source. A task cannot change the goal, the instructions, or an item you wrote or pinned. It leaves a proposal, which you accept (**받아들이기**) or decline (**거절**). Your changes reach running tasks from their next turn; what a task saves reaches the tasks that start after it.
 - **Limits**: instructions 16,000 characters, decisions and fact titles 8,000 together. A save over the limit is refused with the reason.
 - **Archive and delete**: archiving stops the running tasks and takes no new instruction until you bring the project back; nothing starts again by itself then. Deleting asks for the project's name. The project and its memory go and its tasks cannot go on; their Slack threads and pull requests stay.

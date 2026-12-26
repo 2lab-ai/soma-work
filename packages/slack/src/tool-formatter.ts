@@ -73,8 +73,7 @@ const MODEL_COMMAND = 'mcp__model-command__run';
  */
 function memoryLine(toolName: string, input: any): string | undefined {
   if (toolName !== MODEL_COMMAND) return undefined;
-  if (input?.commandId === 'PROJECT_MEMORY') {
-    if (input.params?.op !== 'add') return undefined;
+  if (isProjectSave(toolName, input)) {
     const title = redactMemoryText(String(input.params?.title ?? '')).replace(/[`\s]+/g, ' ');
     // Quoted: the display translation leaves a line alone when it ends in a Korean value.
     return `🧠 *프로젝트 메모리에 저장:* "${escapeSlackMrkdwn(ToolFormatter.truncateString(title, 80))}"`;
@@ -85,6 +84,19 @@ function memoryLine(toolName: string, input: any): string | undefined {
   return words
     ? `🧠 *'${_botDisplayName}'은(는) 이것(\`${words}\`)을 기억할 것입니다.*`
     : `🧠 *'${_botDisplayName}'은(는) 이것을 기억할 것입니다.*`;
+}
+
+/** What the thread is told, after {@link memoryLine} said a save was made, when the memory did not take it. */
+export const PROJECT_SAVE_REFUSED = '⚠️ *프로젝트 메모리에 저장하지 못했습니다*';
+
+/** Whether a call saves to a project's memory: one that {@link memoryLine} tells the thread of. */
+export function isProjectSave(toolName: string, input: any): boolean {
+  return toolName === MODEL_COMMAND && input?.commandId === 'PROJECT_MEMORY' && input.params?.op === 'add';
+}
+
+/** Whether the answer to such a save says that nothing was saved. The command answers `ok` to a refusal of the memory. */
+export function isRefusedSave({ result, isError }: Pick<ToolResult, 'result' | 'isError'>): boolean {
+  return isError === true || textsOf(result).some((text) => /"payload":\s*\{\s*"ok":\s*false/.test(text));
 }
 
 /**
@@ -100,8 +112,13 @@ function withoutProjectMemory(toolName: string, input: any): any {
 /** Whether a tool's answer is a project memory's: `{"type":"model_command_result","commandId":"PROJECT_MEMORY",…`. */
 function isProjectMemoryAnswer(toolName: string | undefined, result: unknown): boolean {
   if (toolName !== MODEL_COMMAND) return false;
+  return textsOf(result).some((text) => /^\s*\{[^{]*"commandId":\s*"PROJECT_MEMORY"/.test(text));
+}
+
+/** The texts of a tool's answer: one string, or a list of parts. */
+function textsOf(result: unknown): string[] {
   const texts = Array.isArray(result) ? result.map((part) => part?.text) : [result];
-  return texts.some((text) => typeof text === 'string' && /^\s*\{[^{]*"commandId":\s*"PROJECT_MEMORY"/.test(text));
+  return texts.filter((text): text is string => typeof text === 'string');
 }
 
 /** Slack's cap on a `section` block's text (docs/misc/reference/slack-block-kit.md). */

@@ -315,7 +315,7 @@ export class ProjectMemory {
     const data = this.load();
     // Only what is left out has a default: null is no text and no kind, and is refused.
     const { kind = 'fact', title = '', body = '' } = input;
-    const checked = checkedContent({ kind, title, body });
+    const checked = checkedContent({ kind, title, body, pinned: input.pinned });
     if ('reason' in checked) return checked;
     const at = this.now();
     data.rev += 1;
@@ -341,7 +341,7 @@ export class ProjectMemory {
     if ('reason' in found) return found;
     const { data, item } = found;
     const { kind = item.kind, title = item.title, body = item.body } = input;
-    const checked = checkedContent({ kind, title, body });
+    const checked = checkedContent({ kind, title, body, pinned: input.pinned });
     if ('reason' in checked) return checked;
     if (by.type === 'task' && isOwnersItem(item)) {
       return this.keepProposal(data, by.taskId, {
@@ -369,6 +369,7 @@ export class ProjectMemory {
     const found = this.writable(id, rev);
     if ('reason' in found) return found;
     const { data, item } = found;
+    if (typeof pinned !== 'boolean') return { ok: false, reason: 'invalid', message: NO_PIN };
     this.advance(data, item, item.author, { pinned });
     return this.commit(data, item, { type: 'user', userId: '' }, false);
   }
@@ -543,15 +544,20 @@ export class ProjectMemory {
   }
 }
 
+/** A pin of another kind would be written, and the file would not read again. */
+const NO_PIN = 'pinned is true or false';
+
 function checkedContent(input: {
   kind: ItemKind;
   title: string;
   body: string;
+  pinned: boolean | undefined;
 }): { kind: ItemKind; title: string; body: string; redacted: boolean } | Refusal {
   const invalid = (message: string): Refusal => ({ ok: false, reason: 'invalid', message });
   const { kind } = input;
   if (kind !== 'decision' && kind !== 'fact') return invalid('kind is decision or fact');
   if (typeof input.title !== 'string' || typeof input.body !== 'string') return invalid('title and body are text');
+  if (input.pinned !== undefined && typeof input.pinned !== 'boolean') return invalid(NO_PIN);
   const title = oneLine(redactMemoryText(input.title));
   const body = redactMemoryText(input.body).replace(/\r\n?/g, '\n').trim();
   if (!title) return invalid('the item has no title');
@@ -567,7 +573,12 @@ function checkedContent(input: {
  */
 export function projectStatus(dataDir: string, projectId: string): 'active' | 'archived' | 'gone' {
   const file = projectFile(dataDir, projectId);
-  if (!fs.existsSync(path.dirname(file))) return 'gone';
+  try {
+    fs.statSync(path.dirname(file));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'gone';
+    throw error;
+  }
   const status = readJsonWithBackup(file, (raw) => {
     const value = isRecord(raw) ? raw.status : undefined;
     if (value !== 'active' && value !== 'archived' && value !== 'deleted') throw new Error('not a project');

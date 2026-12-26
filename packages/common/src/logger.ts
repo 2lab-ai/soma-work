@@ -168,7 +168,7 @@ const MEMORY_SECRET_RES: readonly RegExp[] = [
   /\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}\b/g, // OpenAI-style keys
   /\bgh[oprsu]_[A-Za-z0-9]{20,}\b/g, // GitHub tokens
   /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, // GitHub fine-grained tokens
-  /\bAKIA[0-9A-Z]{16}\b/g, // AWS access key id
+  /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, // AWS access key id, a temporary one too
   /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, // JWT
   /\b[Bb]earer\s+[A-Za-z0-9._-]{20,}\b/g, // Bearer tokens
   /\b[A-Fa-f0-9]{40,}\b/g, // long hex secrets (sha/api)

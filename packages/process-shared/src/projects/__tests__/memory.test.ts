@@ -131,6 +131,20 @@ describe('what a write keeps', () => {
     expect(second).toMatchObject({ author: TASK_B, source: { taskId: 'task-b', at: 2_000 } });
   });
 
+  it('a pin that is neither on nor off is refused, and the memory still reads', () => {
+    const item = saved(memory.add(OWNER, fact('Kept')));
+    for (const pinned of [null, 'yes', 1] as unknown as boolean[]) {
+      for (const result of [
+        memory.add(OWNER, { ...fact('x'), pinned }),
+        memory.edit(OWNER, item.id, item.rev, { title: 'x', pinned }),
+        memory.pin(item.id, item.rev, pinned),
+      ]) {
+        expect(result, String(pinned)).toMatchObject({ ok: false, reason: 'invalid' });
+      }
+    }
+    expect(memory.view().items).toEqual([item]);
+  });
+
   it('pinning changes neither the words nor who wrote them', () => {
     const first = saved(memory.add(TASK_A, fact('one', 'body')));
     clock = 2_000;
@@ -539,13 +553,9 @@ describe('a project that takes no writes', () => {
     const before = onDisk();
     setStatus('deleted');
     const never = newProjectId();
-    for (const [target, reason] of [
-      [memory, 'gone'],
-      [new ProjectMemory(dataDir, never), 'gone'],
-    ] as const) {
+    for (const target of [memory, new ProjectMemory(dataDir, never)]) {
       for (const result of writes(target, { id: 'm-1', rev: 1 }, 'r-1')) {
-        expect(result.ok).toBe(false);
-        if (!result.ok) expect(['missing', reason]).toContain(result.reason);
+        expect(result).toMatchObject({ ok: false, reason: 'gone' });
       }
       expect(target.settleProposal('r-1')).toBeUndefined();
     }
@@ -559,6 +569,15 @@ describe('a project that takes no writes', () => {
     expect(() => memory.add(OWNER, fact('x'))).toThrow(/unusable/);
     expect(onDisk()).toBe(before);
     expect(() => projectStatus(dataDir, id)).toThrow();
+  });
+
+  it('a project folder that cannot be looked at: it throws, and is not told as deleted', () => {
+    const vault = projectVaultDir(dataDir);
+    fs.renameSync(vault, `${vault}.away`);
+    // No folder on the way to it: the look fails, which is not the same as finding nothing there.
+    fs.writeFileSync(vault, '');
+    expect(() => projectStatus(dataDir, id)).toThrow(/ENOTDIR/);
+    expect(() => memory.add(OWNER, fact('x'))).toThrow(/ENOTDIR/);
   });
 });
 

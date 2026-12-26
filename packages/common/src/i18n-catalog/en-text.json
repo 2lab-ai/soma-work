@@ -2840,6 +2840,7 @@
   "Claude 계정은 llmux가 관리합니다 — 계정 추가·전환은 llmux에서 하고, 봇의 llmux 연결은 `auth`로 봅니다.": "Claude accounts are managed in llmux — add and switch accounts there; `auth` shows the bot's llmux connection.",
   "⛔ 이 작업을 프로젝트에 둔 채 새 스레드로 옮기지 못해 시작하지 않았습니다. 다시 보내 주세요.": "⛔ This task did not start: it could not be moved to a new thread and stay in its project. Please send it again.",
   "🧠 *프로젝트 메모리에 저장:* \"{0}\"": "🧠 *Saved to project memory:* \"{0}\"",
+  "⚠️ *프로젝트 메모리에 저장하지 못했습니다*": "⚠️ *Could not save to project memory*",
   "대시보드에서 프로젝트 쓰기 (실험)": "Use projects on the dashboard (experimental)",
   "프로젝트 작업은 만든 사람만 지시할 수 있습니다": "Only the person who made the project can instruct its tasks",
   "프로젝트의 새 작업에는 명령 대신 할 일을 적어 주세요": "Write what to do, not a bot command, to start a task in a project",

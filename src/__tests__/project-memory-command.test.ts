@@ -482,17 +482,20 @@ describe('the owner’s personal memory in a project’s task', () => {
   it.each([
     ['a project there is no longer', { id: 'p-0123456789abcdef', taskId: TASK }],
     ['a project that cannot be told', { id: '', taskId: TASK }],
+    ['a project without which task of it this is', () => ({ id: project.id })],
+    ['a project with an empty task', () => ({ id: project.id, taskId: '' })],
     ['nonsense', 'p-1'],
     ['null', null],
     ['an id with a path in it', { id: '../../U0OWNER1', taskId: TASK }],
   ])('%s: neither memory opens', async (_name, told) => {
     await personal();
-    const t = await turn({ project: told });
+    const t = await turn({ project: typeof told === 'function' ? told() : told });
     expect(await t.ids()).not.toContain('SAVE_MEMORY');
     expect((await t.run('SAVE_MEMORY', { action: 'add', target: 'memory', content: 'x' })).ok).toBe(false);
     expect((await t.run('GET_MEMORY')).payload.memory).toEqual([]);
     const add = await t.run('PROJECT_MEMORY', { op: 'add', kind: 'fact', title: 'x' });
     expect(add.ok === false || add.payload.ok === false).toBe(true);
+    expect(memory().view().items).toEqual([]);
     expect(fs.readdirSync(path.join(test.dir, 'project-vault'))).toEqual([project.id]);
   });
 });
