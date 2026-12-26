@@ -60,6 +60,7 @@ import {
 import { isAdminUser } from './admin-utils';
 import { auxModelFor } from './agent-runtime/aux-model';
 import { getClaudeChildProcessRegistry } from './agent-runtime/claude-child-process-registry';
+import { takeFirstCliRun } from './agent-runtime/first-cli-run';
 import { setQueryEnvAdditional } from './auth/query-env-builder';
 import { getAllChannels, getChannel, scanChannels } from './channel-registry';
 import { ClaudeHandler } from './claude-handler';
@@ -372,6 +373,8 @@ async function start() {
       process.exit(1);
     }
     timing('PID lock acquired');
+    // Not awaited: boot goes on while macOS checks the CLI a deploy has just written.
+    void takeFirstCliRun();
     // 2026-12-01 — read the host boot time the previous process recorded, then record this one (under the lock, so
     // no second start overwrites it first). An unclean end across a host boot holds the sessions for a person.
     const hostRebooted = noteHostBoot(DATA_DIR);
