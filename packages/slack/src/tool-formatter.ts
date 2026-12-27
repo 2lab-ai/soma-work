@@ -94,8 +94,8 @@ export function isProjectSave(toolName: string, input: any): boolean {
   return toolName === MODEL_COMMAND && input?.commandId === 'PROJECT_MEMORY' && input.params?.op === 'add';
 }
 
-/** Whether the answer to such a save says that nothing was saved. The command answers `ok` to a refusal of the memory. */
-export function isRefusedSave({ result, isError }: Pick<ToolResult, 'result' | 'isError'>): boolean {
+/** Whether an answer of a project's memory says that nothing changed. The command answers `ok` to a refusal of the memory. */
+export function isRefusedByMemory({ result, isError }: Pick<ToolResult, 'result' | 'isError'>): boolean {
   return isError === true || textsOf(result).some((text) => /"payload":\s*\{\s*"ok":\s*false/.test(text));
 }
 
@@ -789,7 +789,8 @@ export class ToolFormatter {
     duration?: number | null,
     mcpCallTracker?: McpCallStatsReader,
   ): string | null {
-    const { toolName, result, isError } = toolResult;
+    const { toolName, result } = toolResult;
+    const ofProjectMemory = isProjectMemoryAnswer(toolName, result);
 
     let serverName = 'unknown';
     let actualToolName = 'unknown';
@@ -800,7 +801,7 @@ export class ToolFormatter {
       actualToolName = parts.slice(2).join('__') || toolName;
     }
 
-    const statusIcon = isError ? '🔴' : '🟢';
+    const statusIcon = toolResult.isError || (ofProjectMemory && isRefusedByMemory(toolResult)) ? '🔴' : '🟢';
     let formatted = `${statusIcon} *MCP Result: ${serverName} → ${actualToolName}*`;
 
     if (duration !== null && duration !== undefined) {
@@ -815,7 +816,7 @@ export class ToolFormatter {
     }
     formatted += '\n';
 
-    if (result && !isProjectMemoryAnswer(toolName, result)) {
+    if (result && !ofProjectMemory) {
       if (typeof result === 'string') {
         const truncated = result.length > 1000 ? result.substring(0, 1000) + '...' : result;
 

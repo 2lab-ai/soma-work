@@ -119,6 +119,21 @@ describe('ToolFormatter — a save to a project’s memory', () => {
     expect(ToolFormatter.formatToolResult(answer('GET_SESSION'), 1200)).toContain('WORDS');
   });
 
+  it('a change the memory refused is not shown as done, nor why it was refused', () => {
+    const answer = (commandId: string, payload: object) => ({
+      toolName: RUN,
+      toolUseId: 'tu_1',
+      result: [{ type: 'text', text: JSON.stringify({ type: 'model_command_result', commandId, ok: true, payload }) }],
+    });
+    const refused = ToolFormatter.formatToolResult(answer('PROJECT_MEMORY', { ok: false, message: 'WORDS' }), 1200);
+    expect(refused).toContain('🔴 *MCP Result: model-command → run* (1.2s)');
+    expect(refused).not.toContain('WORDS');
+    const done = ToolFormatter.formatToolResult(answer('PROJECT_MEMORY', { ok: true, message: 'WORDS' }), 1200);
+    expect(done).toContain('🟢 *MCP Result: model-command → run* (1.2s)');
+    // Only the project memory's answers are read this way.
+    expect(ToolFormatter.formatToolResult(answer('GET_SESSION', { ok: false }), 1200)).toContain('🟢');
+  });
+
   it('another call shows its parameters as they are', () => {
     const sha = 'a1b2c3d4'.repeat(5);
     const input = { commandId: 'GET_SESSION', params: { sha } };

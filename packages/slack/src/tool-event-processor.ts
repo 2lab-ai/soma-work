@@ -17,7 +17,13 @@ import {
 } from './pipeline/background-task-tracker';
 import type { ReactionManager } from './reaction-manager';
 import { extractTaskIdFromResult } from './stream-processor';
-import { isProjectSave, isRefusedSave, PROJECT_SAVE_REFUSED, ToolFormatter, type ToolResult } from './tool-formatter';
+import {
+  isProjectSave,
+  isRefusedByMemory,
+  PROJECT_SAVE_REFUSED,
+  ToolFormatter,
+  type ToolResult,
+} from './tool-formatter';
 import type { ToolTracker } from './tool-tracker';
 
 export interface McpCallStats {
@@ -694,7 +700,7 @@ export class ToolEventProcessor {
     context: ToolEventContext,
   ): Promise<void> {
     // Every mode showed the save when it was called, so every mode shows that it was refused.
-    const refusedSave = this.projectSaves.delete(toolResult.toolUseId) && isRefusedSave(toolResult);
+    const refusedSave = this.projectSaves.delete(toolResult.toolUseId) && isRefusedByMemory(toolResult);
     // In compact mode, results are handled via in-place updates — skip separate messages
     const resultMode = getToolResultRenderMode(resolveVerbosityMask(context.logVerbosity));
     if (!refusedSave && (resultMode === 'compact' || resultMode === 'hidden')) return;
