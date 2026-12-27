@@ -165,17 +165,29 @@ const BUNDLES_SEARCHED = 20;
 
 const sha256 = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex');
 
+/** When `file` last changed, or 0 when that cannot be read. */
+function changedAt(file: string): number {
+  try {
+    return fs.lstatSync(file).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
+
 /** The newest bundles this node keeps, the newest first (it is the likeliest to hold a file of the next). */
 function cachedBundles(pluginsDir: string): string[] {
   try {
-    return fs
-      .readdirSync(pluginsDir)
-      .filter((name) => PLUGIN_BUNDLE_HASH.test(name))
-      .map((name) => path.join(pluginsDir, name))
-      .map((dir) => ({ dir, at: fs.lstatSync(dir).mtimeMs }))
-      .sort((a, b) => b.at - a.at)
-      .slice(0, BUNDLES_SEARCHED)
-      .map(({ dir }) => dir);
+    return (
+      fs
+        .readdirSync(pluginsDir)
+        .filter((name) => PLUGIN_BUNDLE_HASH.test(name))
+        .map((name) => path.join(pluginsDir, name))
+        // One that is gone by now, or cannot be looked at, goes last: the others still serve.
+        .map((dir) => ({ dir, at: changedAt(dir) }))
+        .sort((a, b) => b.at - a.at)
+        .slice(0, BUNDLES_SEARCHED)
+        .map(({ dir }) => dir)
+    );
   } catch {
     return [];
   }
@@ -239,9 +251,11 @@ async function fetchMissing(input: MaterializeInput, hash: string): Promise<Buff
       const { at, length } = pieces[next++];
       try {
         const { data } = await input.read('plugin', hash, at, length);
-        if (data.length !== length) throw new NodeProfileError(`the main side sent plugin ${hash.slice(0, 12)} short`);
-        data.copy(bytes, at);
+        if (data.length === length) data.copy(bytes, at);
+        // An index of a larger bundle asks past the end of this one: the hash below will not match.
+        else next = pieces.length;
       } catch (error) {
+        // The turn is refused now. A read already sent ends by its own time limit or with the turn's connection.
         next = pieces.length;
         throw error;
       }

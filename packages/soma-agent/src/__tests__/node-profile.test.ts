@@ -9,10 +9,11 @@
  * other turn; an upload is written through the turn's folder held open, never by a path looked at before the fetch.
  */
 import * as fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { packPluginBundle, pluginBundleIndex } from '@soma/remote-node/plugin-bundle';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { materializeProfile, NodeProfileError, type ProfileRead, programFolders } from '../node-profile';
 import { agentHomeOf, agentPaths } from '../paths';
 
@@ -163,6 +164,9 @@ describe('materializeProfile', () => {
     const sentBytes = (main: ReturnType<typeof mainSide>) =>
       main.calls.filter((call) => call.kind === 'plugin').reduce((sum, call) => sum + call.length, 0);
 
+    /** Its last file ends far past the end of any other version here. */
+    const larger = () => version('larger', { 'z.bin': Buffer.alloc(300_000, 'z') });
+
     it('only the files no bundle here holds are fetched, and the copy is the whole new version', async () => {
       const n = node('update');
       const one = version('update-1');
@@ -245,7 +249,9 @@ describe('materializeProfile', () => {
     it.each([
       ['a main side that has no index', null, 'no index: '],
       ['an index that is not one', () => Buffer.from('not an index'), 'no index: a bundle index is not readable'],
+      ['an index that comes empty', () => Buffer.alloc(0), 'no index: a bundle index is not readable'],
       ['an index of another plugin', () => pluginBundleIndex(bundle.bytes), 'its index is not of this bundle'],
+      ['an index of a larger plugin', () => pluginBundleIndex(larger().bytes), 'its index is not of this bundle'],
     ])('%s: the bundle comes whole, and the log says why', async (name, index, why) => {
       const n = node(`whole-${name.length}`);
       const one = version(`whole-${name.length}-1`);
@@ -256,25 +262,65 @@ describe('materializeProfile', () => {
       expect(lines.join('\n')).toContain(`fetched whole (${why}`);
     });
 
-    it('a piece that fails, or comes short, refuses the turn and leaves no copy', async () => {
+    it('a piece that fails refuses the turn and leaves no copy', async () => {
+      const n = node('broken');
       const one = version('broken-1');
-      for (const [name, answer] of [
-        ['broken-fail', () => Promise.reject(new Error('the turn ended'))],
-        ['broken-short', () => Promise.resolve({ size: one.bytes.length, data: Buffer.alloc(3) })],
-      ] as const) {
-        const n = node(name);
-        const main = mainSide({ plugins: { [one.hash]: one.bytes } });
-        let asked = 0;
-        let broken = 0;
-        const read: ProfileRead = (kind, id, offset, length) => {
-          asked++;
-          return kind === 'plugin' && offset > 0 && !broken++ ? answer() : main.read(kind, id, offset, length);
-        };
-        await expect(make(n, { ...main, read }, one.hash)).rejects.toThrow(/the turn ended|short/);
-        expect(fs.existsSync(path.join(n.pluginsDir, one.hash))).toBe(false);
-        // One piece failed: the other reads stop too (the bundle has 19), nothing keeps asking for a refused turn.
-        await new Promise((resolve) => setTimeout(resolve, 20));
-        expect(asked).toBeLessThan(10);
+      const main = mainSide({ plugins: { [one.hash]: one.bytes } });
+      let asked = 0;
+      let broken = 0;
+      const read: ProfileRead = (kind, id, offset, length) => {
+        asked++;
+        return kind === 'plugin' && offset > 0 && !broken++
+          ? Promise.reject(new Error('the turn ended'))
+          : main.read(kind, id, offset, length);
+      };
+      await expect(make(n, { ...main, read }, one.hash)).rejects.toThrow('the turn ended');
+      expect(fs.existsSync(path.join(n.pluginsDir, one.hash))).toBe(false);
+      // One piece failed: the other reads stop too (the bundle has 19), nothing keeps asking for a refused turn.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(asked).toBeLessThan(10);
+    });
+
+    it.each(['the index', 'a piece'])('%s that comes short: the bundle is fetched whole', async (what) => {
+      const n = node(`short-${what.length}`);
+      const one = version(`short-${what.length}-1`);
+      const main = mainSide({ plugins: { [one.hash]: one.bytes } });
+      let cut = 0;
+      const read: ProfileRead = async (kind, id, offset, length) => {
+        const answer = await main.read(kind, id, offset, length);
+        if (what === 'the index') return kind === 'plugin-index' ? { ...answer, data: Buffer.alloc(0) } : answer;
+        return kind === 'plugin' && !cut++ ? { ...answer, data: answer.data.subarray(0, 3) } : answer;
+      };
+      const lines = await make(n, { ...main, read }, one.hash);
+      expect(packPluginBundle(path.join(n.pluginsDir, one.hash)).hash).toBe(one.hash);
+      expect(lines.join('\n')).toContain(
+        what === 'the index' ? 'fetched whole (no index: the main side sent' : 'fetched whole (its index is not',
+      );
+    });
+
+    it('a bundle that cannot be looked at does not hide the others', async () => {
+      const n = node('gone');
+      const one = version('gone-1');
+      const two = version('gone-2', { 'README.md': Buffer.from('read me too\n') });
+      await make(n, mainSide({ plugins: { [one.hash]: one.bytes } }), one.hash);
+      const lost = path.join(n.pluginsDir, 'f'.repeat(64));
+      const lstat = fs.lstatSync;
+      const spy = vi.spyOn(fs.default, 'lstatSync').mockImplementation(((
+        file: fs.PathLike,
+        options?: fs.StatSyncOptions,
+      ) => {
+        if (file === lost) throw new Error('EIO');
+        return lstat(file, options);
+      }) as typeof fs.lstatSync);
+      syncBuiltinESMExports();
+      try {
+        fs.mkdirSync(lost);
+        const main = mainSide({ plugins: { [two.hash]: two.bytes } });
+        await make(n, main, two.hash);
+        expect(sentBytes(main)).toBe(12);
+      } finally {
+        spy.mockRestore();
+        syncBuiltinESMExports();
       }
     });
   });
