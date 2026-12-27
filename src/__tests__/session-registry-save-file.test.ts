@@ -1,0 +1,97 @@
+/**
+ * How sessions.json is written: record by record into a temp file that then replaces it (#612 R4).
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const TEST_DIR = '/tmp/soma-work-session-save-file-test';
+const FILE = path.join(TEST_DIR, 'sessions.json');
+
+vi.mock(import('../env-paths'), async (importOriginal) => {
+  const actual = await importOriginal();
+  return { ...actual, DATA_DIR: '/tmp/soma-work-session-save-file-test' };
+});
+
+import { SessionRegistry } from '../session-registry';
+
+beforeEach(() => {
+  fs.rmSync(TEST_DIR, { recursive: true, force: true });
+  fs.mkdirSync(TEST_DIR, { recursive: true });
+});
+
+afterEach(() => {
+  fs.rmSync(TEST_DIR, { recursive: true, force: true });
+});
+
+function registryOf(count: number): SessionRegistry {
+  const registry = new SessionRegistry();
+  for (let i = 1; i <= count; i++) {
+    const session = registry.createSession('U1', 'Tester', 'C1', `17${i}.001`);
+    session.sessionId = `sess-${i}`;
+    session.title = `세션 ${i} 😀 "따옴표"`;
+    session.links = { issue: LINK };
+    session.instructions = [{ text: '첫 줄\n둘째 줄' }] as never;
+    session.starred = true;
+  }
+  return registry;
+}
+
+const LINK = { type: 'issue', url: 'https://example.com/issues/1', label: '#1' } as never;
+
+const tempFiles = () => fs.readdirSync(TEST_DIR).filter((name) => name.endsWith('.tmp'));
+
+describe('sessions.json', () => {
+  it('holds every session, reads back the same, and keeps its access mode', () => {
+    const registry = registryOf(300);
+    registry.saveSessions();
+    expect(fs.statSync(FILE).mode & 0o777).toBe(0o600);
+    fs.chmodSync(FILE, 0o640);
+    const stringify = vi.spyOn(JSON, 'stringify');
+    registry.saveSessions();
+    const lists = stringify.mock.calls.filter(([value]) => Array.isArray(value) && value.length >= 300);
+    stringify.mockRestore();
+    expect(lists, 'one string of every session').toEqual([]);
+
+    const saved = JSON.parse(fs.readFileSync(FILE, 'utf8'));
+    expect(saved).toHaveLength(300);
+    for (const [i, record] of saved.entries()) {
+      expect(record).toMatchObject({
+        ownerId: 'U1',
+        ownerName: 'Tester',
+        channelId: 'C1',
+        threadTs: `17${i + 1}.001`,
+        sessionId: `sess-${i + 1}`,
+        title: `세션 ${i + 1} 😀 "따옴표"`,
+        links: { issue: LINK },
+        instructions: [{ text: '첫 줄\n둘째 줄' }],
+        starred: true,
+        displayLangTold: false,
+      });
+    }
+    expect(fs.statSync(FILE).mode & 0o777).toBe(0o640);
+    expect(tempFiles()).toEqual([]);
+    expect(new SessionRegistry().loadSessions()).toBe(300);
+  });
+
+  it('is an empty list when no session is kept', () => {
+    new SessionRegistry().saveSessions();
+    expect(JSON.parse(fs.readFileSync(FILE, 'utf8'))).toEqual([]);
+  });
+
+  it('stays as it was when a save fails after some records were written', () => {
+    const registry = registryOf(300);
+    registry.saveSessionsOrThrow();
+    const before = fs.readFileSync(FILE, 'utf8');
+
+    const last = registry.getSession('C1', '17300.001');
+    if (!last) throw new Error('setup failed');
+    const loop: Record<string, unknown> = {};
+    loop.self = loop;
+    (last as unknown as Record<string, unknown>).lastErrorContext = loop;
+
+    expect(() => registry.saveSessionsOrThrow()).toThrow(/circular/i);
+    expect(fs.readFileSync(FILE, 'utf8')).toBe(before);
+    expect(tempFiles()).toEqual([]);
+  });
+});

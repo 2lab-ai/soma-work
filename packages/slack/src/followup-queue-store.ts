@@ -1,5 +1,5 @@
 import * as path from 'node:path';
-import { atomicWriteJson, readJsonWithBackup, type WarnFn } from '@soma/common/atomic-json';
+import { atomicWriteJsonPieces, jsonArrayPieces, readJsonWithBackup, type WarnFn } from '@soma/common/atomic-json';
 import { DATA_DIR } from '@soma/common/env-paths';
 import { Logger } from '@soma/common/logger';
 import type { FollowupItemState, FollowupQueueSnapshot } from './followup-queue';
@@ -20,7 +20,7 @@ import type { FollowupItemState, FollowupQueueSnapshot } from './followup-queue'
  *
  * The atomic write / `.bak` fallback machinery is NOT reimplemented here — it
  * is `@soma/common/atomic-json` (`rules/config.md` §절대규칙 3–4). The same
- * schema gate is passed to `atomicWriteJson` as `validatePrevious`, so a
+ * schema gate is passed to `atomicWriteJsonPieces` as `validatePrevious`, so a
  * corrupt live file can never be promoted over a healthy backup.
  *
  * Explicitly out of scope: recovery. `load()` returns what the file says, with
@@ -268,19 +268,39 @@ function validateSession(value: unknown, where: string): string {
 /**
  * Schema gate for persisted queue state. Throws on anything unusable; returns
  * the input unchanged on success so no field is lost in translation.
+ *
+ * `passed` holds the sessions a writer had checked before. The queue commits
+ * frozen sessions and hands the same object over again until it changes, so a
+ * save checks the one that did.
  */
-export function parseFollowupQueueSnapshot(raw: unknown): FollowupQueueSnapshot {
+export function parseFollowupQueueSnapshot(raw: unknown, passed?: WeakMap<object, string>): FollowupQueueSnapshot {
   const snapshot = record(raw, 'snapshot');
   if (snapshot.version !== 1) fail('snapshot.version', 'is not 1');
 
   const keys = new Set<string>();
   for (const [index, entry] of array(snapshot.sessions, 'snapshot.sessions').entries()) {
-    const sessionKey = validateSession(entry, `snapshot.sessions[${index}]`);
+    const known = passed && typeof entry === 'object' && entry !== null ? passed.get(entry) : undefined;
+    const sessionKey = known ?? validateSession(entry, `snapshot.sessions[${index}]`);
     if (keys.has(sessionKey)) fail(`snapshot.sessions[${index}].sessionKey`, `is a duplicate (${sessionKey})`);
     keys.add(sessionKey);
+    // Only what cannot change is worth remembering.
+    if (passed && known === undefined && isDeeplyFrozen(entry)) passed.set(entry as object, sessionKey);
   }
 
   return snapshot as unknown as FollowupQueueSnapshot;
+}
+
+function isDeeplyFrozen(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) return true;
+  return Object.isFrozen(value) && Object.values(value).every(isDeeplyFrozen);
+}
+
+/** The snapshot as JSON text, a session a line, so that no string holds the whole file. */
+function* snapshotPieces(snapshot: FollowupQueueSnapshot): Generator<string> {
+  const { sessions, ...rest } = snapshot;
+  yield `${JSON.stringify(rest).slice(0, -1)},"sessions":`;
+  yield* jsonArrayPieces(sessions);
+  yield '}\n';
 }
 
 function isFollowupQueueSnapshot(raw: unknown): boolean {
@@ -292,6 +312,8 @@ export class FollowupQueueStore {
   readonly path: string;
   private readonly warn: WarnFn;
   private lastLoadWarning?: string;
+  /** Sessions this store has checked, by identity, with their key ({@link parseFollowupQueueSnapshot}). */
+  private readonly passed = new WeakMap<object, string>();
 
   constructor(options: FollowupQueueStoreOptions = {}) {
     this.path = options.path ?? path.join(DATA_DIR, FOLLOWUP_QUEUE_STORE_FILENAME);
@@ -344,7 +366,10 @@ export class FollowupQueueStore {
    * throw here must abort the caller's state change.
    */
   save(snapshot: FollowupQueueSnapshot): void {
-    parseFollowupQueueSnapshot(snapshot);
-    atomicWriteJson(this.path, snapshot, { validatePrevious: isFollowupQueueSnapshot, warn: this.warn });
+    parseFollowupQueueSnapshot(snapshot, this.passed);
+    atomicWriteJsonPieces(this.path, snapshotPieces(snapshot), {
+      validatePrevious: isFollowupQueueSnapshot,
+      warn: this.warn,
+    });
   }
 }

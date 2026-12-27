@@ -737,9 +737,11 @@ export class SlackHandler {
    * session's queue shows — the dashboard pushes that session's panel
    * ({@link setFollowupChangeListener}). `followupShown` is the last signature
    * per session, so an unrelated session's write announces nothing.
+   * `followupAnnounced` holds the committed sessions already compared.
    */
   private followupChangeListener?: (sessionKey: string) => void;
   private followupShown?: Map<string, string>;
+  private followupAnnounced?: WeakSet<object>;
   /**
    * Live bot-thread migrations. A first mention opens its dispatch slot under
    * the SOURCE thread key, and the pipeline then moves the session into a new
@@ -759,9 +761,11 @@ export class SlackHandler {
    * Last COMMITTED item states, per session — the baseline the observability
    * delta is taken against. Written only from the save sink, i.e. only after
    * the store accepted the snapshot, so an observation can never describe a
-   * transition the disk rejected.
+   * transition the disk rejected. `followupSeen` holds the committed sessions
+   * already read.
    */
   private followupObserved?: Map<string, Map<string, string>>;
+  private followupSeen?: WeakSet<object>;
   /**
    * Set by {@link prepareFollowupShutdown} while the shutdown records its
    * state. Admission gate only — it stops NEW work from entering the host; it
@@ -4882,8 +4886,12 @@ export class SlackHandler {
     const listener = this.followupChangeListener;
     if (!listener) return;
     const shown = (this.followupShown ??= new Map());
+    const announced = (this.followupAnnounced ??= new WeakSet());
     const changed: string[] = [];
     for (const session of snapshot.sessions) {
+      // The queue hands an unchanged session over as the same object.
+      if (announced.has(session)) continue;
+      announced.add(session);
       // Delivery evidence moves no epoch (`markDelivered`), and it is what takes a
       // note off the panel's waiting list — so it is part of what was shown.
       const signature = `${session.turnEpoch}|${session.freeze?.at ?? ''}|${session.items
@@ -5733,6 +5741,7 @@ export class SlackHandler {
   private primeFollowupObservation(snapshot?: FollowupQueueSnapshot): void {
     const observed = (this.followupObserved ??= new Map());
     observed.clear();
+    this.followupSeen = new WeakSet();
     for (const session of snapshot?.sessions ?? []) {
       observed.set(session.sessionKey, new Map(session.items.map((item) => [item.id, item.state])));
     }
@@ -5754,7 +5763,11 @@ export class SlackHandler {
   private observeCommittedQueue(snapshot: FollowupQueueSnapshot): void {
     try {
       const observed = (this.followupObserved ??= new Map());
+      const seen = (this.followupSeen ??= new WeakSet());
       for (const session of snapshot.sessions) {
+        // The queue hands an unchanged session over as the same object.
+        if (seen.has(session)) continue;
+        seen.add(session);
         const previous = observed.get(session.sessionKey) ?? new Map<string, string>();
         const current = new Map(session.items.map((item) => [item.id, item.state]));
         observed.set(session.sessionKey, current);
