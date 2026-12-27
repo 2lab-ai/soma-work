@@ -38,4 +38,15 @@ describe('McpConfigBuilder — cron context isAdmin', () => {
       resetAdminUsersCache();
     }
   });
+
+  it('names the project a job made in this turn works for, and only when there is one', async () => {
+    const { McpConfigBuilder } = await import('../mcp-config-builder');
+    const builder = new McpConfigBuilder(createMockMcpManager());
+    const contextOf = async (over: object) => {
+      const { mcpServers } = await builder.buildConfig({ channel: 'C123', threadTs: 't1', user: 'U_PLAIN', ...over });
+      return JSON.parse(internalServerSettings(mcpServers?.cron)?.SOMA_CRON_CONTEXT ?? 'null');
+    };
+    expect(await contextOf({ cronProjectId: 'p-1' })).toMatchObject({ user: 'U_PLAIN', projectId: 'p-1' });
+    expect(await contextOf({})).not.toHaveProperty('projectId');
+  });
 });

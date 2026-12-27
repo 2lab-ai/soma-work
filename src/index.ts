@@ -2389,6 +2389,10 @@ async function start() {
           const job = cronStorage.getAll().find((j) => j.id === id);
           return job ? cronStorage.removeJob(job.owner, job.name) : false;
         },
+        addJob: (job) => cronStorage.addJob(job),
+        setLetIn: (id, by) => cronStorage.setLetIn(id, by),
+        removeOfProject: (projectId) => cronStorage.removeOfProject(projectId),
+        notify: (userId, text) => dmSender(userId, text),
       });
 
       const threadCreator = async (channel: string, text: string): Promise<string | undefined> => {

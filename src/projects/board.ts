@@ -14,12 +14,13 @@
 import { linkStateKey } from '../conversation/card-links';
 import type { KanbanBoard, KanbanSession } from '../conversation/dashboard';
 import { peekLinkMetadata, warmLinkMetadata } from '../link-metadata-fetcher';
-import { sessionCostUsd } from '../task-turn/epic-cost';
+import { sessionCostUsd, sessionTokens } from '../task-turn/epic-cost';
 import { buildThreadPermalink } from '../turn-notifier';
 import type { ConversationSession } from '../types';
 import { getActiveUserTaskQueue } from '../user-task-queue/active';
 import type { UserTaskEntry } from '../user-task-queue/ledger';
 import { ownTitle, projectLinksOf } from './task';
+import { type ProjectUsage, taskWorkOf, usageOf } from './usage';
 import { type Project, type ProjectTask, type ProjectTaskLink, projectVault } from './vault';
 
 export type TaskGroup = 'answer' | 'review' | 'running' | 'resting' | 'done';
@@ -30,7 +31,10 @@ export type TaskNote = 'question' | 'permission' | 'failed' | 'queued';
 export interface LiveTask {
   /** The registry's key of its session. */
   key: string;
-  session: Pick<ConversationSession, 'lastTurnError' | 'taskUsage' | 'usage' | 'liveUsage' | 'model' | 'trashed'>;
+  session: Pick<
+    ConversationSession,
+    'lastTurnError' | 'taskUsage' | 'usage' | 'liveUsage' | 'model' | 'trashed' | 'codeChanges' | 'conversationId'
+  >;
   card: Pick<
     KanbanSession,
     'displayHeadline' | 'cardLinks' | 'userQueue' | 'awaitingArchive' | 'pendingPermissions' | 'lastActivity'
@@ -47,6 +51,8 @@ export interface ProjectTaskView
     | 'result'
     | 'links'
     | 'costUsd'
+    | 'tokens'
+    | 'work'
     | 'joinedAt'
     | 'joinedLate'
     | 'lastActivityAt'
@@ -72,6 +78,7 @@ export interface ProjectBoard {
   tasks: ProjectTaskView[];
   counts: Record<TaskGroup, number>;
   costUsd: number;
+  usage: ProjectUsage;
 }
 
 const ERROR_MAX = 500;
@@ -118,6 +125,7 @@ function taskView(project: Project, record: ProjectTask, live: LiveTask | undefi
   const error = place.note === 'failed' ? live?.session.lastTurnError?.text.slice(0, ERROR_MAX) : undefined;
   const lastActivityAt = Math.max(record.lastActivityAt, live ? Date.parse(live.card.lastActivity) || 0 : 0);
   const threadUrl = record.threadTs ? buildThreadPermalink(record.channelId, record.threadTs) : undefined;
+  const { tokens, work } = live ? { tokens: sessionTokens(live.session), work: taskWorkOf(live.session) } : record;
   return {
     taskId: record.taskId,
     title: ownTitle(live?.card.displayHeadline) || record.title || record.request || live?.card.displayHeadline || '',
@@ -125,6 +133,8 @@ function taskView(project: Project, record: ProjectTask, live: LiveTask | undefi
     result: record.result,
     links,
     costUsd: live ? sessionCostUsd(live.session) : record.costUsd,
+    ...(tokens ? { tokens } : {}),
+    ...(work ? { work } : {}),
     joinedAt: record.joinedAt,
     lastActivityAt,
     ...place,
@@ -193,7 +203,7 @@ function summed(tasks: ProjectTaskView[]): ProjectBoard {
     counts[task.group] += 1;
     costUsd += task.costUsd;
   }
-  return { tasks, counts, costUsd };
+  return { tasks, counts, costUsd, usage: usageOf(tasks) };
 }
 
 /** The board of someone who may not see every task of it: what is left out is not counted either. */

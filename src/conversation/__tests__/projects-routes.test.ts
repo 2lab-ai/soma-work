@@ -58,13 +58,18 @@ const ROUTES: Array<[Method, string, object?]> = [
   ['POST', '/people', { userId: ADMIN }],
   ['DELETE', '/people/U0OTHER1', {}],
   ['POST', '/asks/iap_1', { decision: 'approve' }],
+  ['POST', '/crons', { prompt: 'Look again', expression: '0 0 * * *', channel: 'C0WORK' }],
+  ['PATCH', '/crons/j-1', { prompt: 'Look twice' }],
+  ['DELETE', '/crons/j-1', {}],
+  ['POST', '/crons/j-1/run', {}],
+  ['POST', '/crons/j-1/let-in', { rev: 'x' }],
   // Last: with the right name it takes the project away.
   ['DELETE', '', { name: 'Release notes' }],
 ];
 /** What everyone signed in gets of a project that is not theirs; the rest is refused with 403. */
-const ANYONE = ['GET ', 'POST /tasks'];
+const ANYONE = ['GET ', 'POST /tasks', 'POST /crons', 'PATCH /crons/j-1', 'DELETE /crons/j-1', 'POST /crons/j-1/run'];
 /** What an admin in 관리자 모드 may do besides: let people in and out, and answer those who wait. */
-const ADMINS = ['GET /people', 'POST /people', 'DELETE /people/U0OTHER1', 'POST /asks/iap_1'];
+const ADMINS = ['GET /people', 'POST /people', 'DELETE /people/U0OTHER1', 'POST /asks/iap_1', 'POST /crons/j-1/let-in'];
 /** What those let in read besides, and everyone once its owner shows all of it. */
 const INSIDE = ['GET /memory', 'GET /memory/m-1'];
 

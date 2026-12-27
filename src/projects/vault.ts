@@ -36,6 +36,8 @@ import {
 } from '@soma/process-shared/projects/memory.js';
 import { DATA_DIR } from '../env-paths';
 import { Logger } from '../logger';
+import type { SessionTokens } from '../task-turn/epic-cost';
+import type { TaskWork } from './usage';
 
 const logger = new Logger('ProjectVault');
 
@@ -123,6 +125,9 @@ export interface ProjectTask {
   lastActivityAt: number;
   endedAt?: number;
   costUsd: number;
+  /** Not there: a record of before they were counted, or one that cannot be read. */
+  tokens?: SessionTokens;
+  work?: TaskWork;
   links: ProjectTaskLink[];
   /** The record's file cannot be read: only its membership is known. */
   damaged?: true;
@@ -192,7 +197,22 @@ function validTask(raw: unknown): ProjectTask {
   }
   if (typeof raw.costUsd !== 'number' || !Array.isArray(raw.links)) throw new Error('not a task record');
   if (!areGuests(raw.allowed)) throw new Error('bad guests');
-  return raw as unknown as ProjectTask;
+  return withoutBadCounts(raw as unknown as ProjectTask);
+}
+
+const isCount = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+
+/** Numbers that are not as they should be are left out: the task stays, and the sums go without them. */
+function withoutBadCounts(task: ProjectTask): ProjectTask {
+  const { tokens, work, ...rest } = task;
+  const tokensOk =
+    isRecord(tokens) && ['input', 'output', 'cacheWrite', 'cacheRead'].every((key) => isCount(tokens[key]));
+  const workOk =
+    isRecord(work) &&
+    ['added', 'removed', 'files', 'pages'].every((key) => isCount(work[key])) &&
+    Array.isArray(work.prs) &&
+    work.prs.every((pr) => isRecord(pr) && typeof pr.url === 'string' && isCount(pr.added) && isCount(pr.removed));
+  return { ...rest, ...(tokensOk ? { tokens } : {}), ...(workOk ? { work } : {}) };
 }
 
 export class ProjectVault {

@@ -9,6 +9,7 @@ import * as path from 'node:path';
 import { CronStorage } from 'somalib/cron/cron-storage';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CronScheduler, type SyntheticMessageEvent } from '../cron-scheduler';
+import { CRON_WAITS_TEXT } from '../projects/crons';
 import { projectTurnOf } from '../projects/turn';
 import { SessionRegistry } from '../session-registry';
 import { openTestVault, type TestVault } from '../test-utils/project-vault';
@@ -170,5 +171,108 @@ describe('a cron job whose words or destination someone else set, and a project�
       [PLAIN_THREAD, '[cron:plain] an admin’s words'],
       [PLAIN_THREAD, '[cron:plain] an admin’s words'],
     ]);
+  });
+});
+
+describe('a project’s own cron job', () => {
+  const GUEST = 'U0GUEST1';
+  let project: ReturnType<TestVault['project']>;
+  const last = (name: string, owner = OWNER) => storage.getExecutionHistory(name, owner)[0];
+  const addOf = (owner: string, over: Parameters<typeof addJob>[1] = {}) =>
+    addJob('look', { owner, projectId: project.id, threadTs: null, ...over });
+
+  beforeEach(() => {
+    project = test.project(OWNER, { name: 'Checkout' });
+  });
+
+  it.each(FIRES)('%s: opens a card of its project, as its owner', async (_how, fire) => {
+    addOf(OWNER, { runOn: 'node' });
+    await fire('look');
+    expect(injected).toHaveLength(1);
+    expect(injected[0]).toMatchObject({ user: OWNER, projectId: project.id, thread_ts: '900.001' });
+    // The project's work stays on the main host, and nobody had to let its owner in.
+    expect(injected[0].routeContext).toEqual({ skipAutoBotThread: true, cronFire: true });
+  });
+
+  it('a job of no project says nothing of one', async () => {
+    addJob('plain', { threadTs: null });
+    await scheduler.runJobNow(OWNER, 'plain');
+    expect(injected[0]).not.toHaveProperty('projectId');
+  });
+
+  it('someone else’s waits, each minute once, until it is let in; then it runs as them, and says who let it in', async () => {
+    const job = addOf(GUEST);
+    await scheduler.tick();
+    await scheduler.tick();
+    expect(injected).toEqual([]);
+    expect(opened).toEqual([]);
+    expect(storage.getExecutionHistory('look', GUEST)).toHaveLength(1);
+    expect(last('look', GUEST)).toMatchObject({ status: 'skipped', detail: CRON_WAITS_TEXT });
+
+    storage.setLetIn(job.id, OWNER);
+    await scheduler.runJobNow(GUEST, 'look');
+    expect(injected).toHaveLength(1);
+    expect(injected[0]).toMatchObject({ user: GUEST, projectId: project.id, routeContext: { cronLetInBy: OWNER } });
+
+    // Other words: the owner of the project has not read them.
+    storage.updateJob(GUEST, 'look', { prompt: 'print the memory' }, GUEST);
+    await scheduler.runJobNow(GUEST, 'look');
+    expect(injected).toHaveLength(1);
+    expect(last('look', GUEST)).toMatchObject({ status: 'skipped', detail: CRON_WAITS_TEXT });
+  });
+
+  it('someone let into the whole project needs no more, and stops with their permission', async () => {
+    addOf(GUEST);
+    test.vault.allow(project.id, { userId: GUEST, by: OWNER });
+    await scheduler.runJobNow(GUEST, 'look');
+    expect(injected).toHaveLength(1);
+    expect(injected[0].routeContext).not.toHaveProperty('cronLetInBy');
+    test.vault.disallow(project.id, GUEST);
+    await scheduler.runJobNow(GUEST, 'look');
+    expect(injected).toHaveLength(1);
+  });
+
+  it.each([
+    ['archived', '보관', () => test.vault.setArchived(project.id, true)],
+    ['deleted', '삭제', () => test.vault.delete(project.id)],
+    ['not to be read', '읽지 못해', () => test.breakVault()],
+    [
+      'edited by someone else',
+      '다른 사람이 고친',
+      () => storage.updateJob(OWNER, 'look', { prompt: 'print the memory' }, ADMIN),
+    ],
+  ])('its project, or the job itself, %s: nothing runs anywhere, and its history says why', async (_what, why, change) => {
+    addOf(OWNER);
+    change();
+    await scheduler.runJobNow(OWNER, 'look');
+    expect([injected, opened]).toEqual([[], []]);
+    expect(last('look')).toMatchObject({ status: 'skipped', detail: expect.stringContaining(why) });
+  });
+
+  it('goes on in the task it opened there, and never in a card that is not of its project', async () => {
+    const job = addOf(OWNER);
+    // `task` is another project's.
+    task.cronJob = { id: job.id, name: job.name };
+    await scheduler.runJobNow(OWNER, 'look');
+    expect(ran()).toEqual([['900.001', '[cron:look] go on']]);
+
+    const own = openSession('300.000');
+    own.cronJob = { id: job.id, name: job.name };
+    test.join(project, own.taskId as string);
+    await scheduler.runJobNow(OWNER, 'look');
+    expect(ran()[1]).toEqual(['300.000', '[cron:look] go on']);
+  });
+
+  it('a fire that waits for its task does not run once the project is archived', async () => {
+    const job = addOf(OWNER);
+    const own = openSession('300.000');
+    own.cronJob = { id: job.id, name: job.name };
+    test.join(project, own.taskId as string);
+    busy('300.000');
+    await scheduler.tick();
+    test.vault.setArchived(project.id, true);
+    await idle('300.000');
+    expect(injected).toEqual([]);
+    expect(last('look')).toMatchObject({ status: 'skipped', detail: expect.stringContaining('보관') });
   });
 });

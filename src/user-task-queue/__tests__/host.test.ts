@@ -388,7 +388,7 @@ describe('a project’s new task that leaves the line without starting', () => {
     expect(vault.tasks(projectId).map((task) => task.taskId)).toEqual(['first']);
   });
 
-  it('a project that is not there, or not the person’s, keeps nothing, and the entry leaves all the same', () => {
+  it('a project that is not there keeps nothing, and the entry leaves all the same; someone else’s keeps whose it was', () => {
     const other = vault.create('U2', { name: 'Theirs' });
     if (!other.ok) throw new Error(other.message);
     for (const id of ['p-0000000000000000', other.project.id, 7]) {
@@ -397,7 +397,9 @@ describe('a project’s new task that leaves the line without starting', () => {
       if (queued.action !== 'queued') throw new Error('expected queued');
       expect(h.h.queue.cancel(queued.entry.id, 'U1')).toEqual({ ok: true });
     }
-    expect(vault.tasks(other.project.id)).toEqual([]);
-    expect(writtenThere()).toEqual({ refusal: undefined, projectId: undefined });
+    expect(vault.tasks(projectId)).toEqual([]);
+    expect(vault.tasks(other.project.id)).toEqual([
+      expect.objectContaining({ ownerId: 'U1', request: 'go on', result: expect.stringContaining('취소') }),
+    ]);
   });
 });

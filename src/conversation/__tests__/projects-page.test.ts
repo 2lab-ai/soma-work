@@ -6,14 +6,33 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { PROJECTS_COMMON_JS, PROJECTS_LIST_JS } from '../projects-client';
+import { PROJECT_CRONS_JS } from '../projects-crons-client';
 import { PROJECT_MEMORY_JS } from '../projects-memory-client';
 import { renderNoProjectPage, renderProjectPage, renderProjectsPage } from '../projects-page';
+import { PROJECT_PEOPLE_JS } from '../projects-people-client';
 import { PROJECT_TASKS_JS } from '../projects-tasks-client';
+import { PROJECT_USAGE_JS } from '../projects-usage-client';
 import { UI_LIB_VERSION, uiLibDistDir } from '../ui-lib';
 
 const PAGES = { list: renderProjectsPage, project: renderProjectPage, none: renderNoProjectPage };
-const CLIENTS = { PROJECTS_COMMON_JS, PROJECTS_LIST_JS, PROJECT_MEMORY_JS, PROJECT_TASKS_JS };
-const FILES = ['projects-page.ts', 'projects-client.ts', 'projects-tasks-client.ts', 'projects-memory-client.ts'];
+const CLIENTS = {
+  PROJECTS_COMMON_JS,
+  PROJECTS_LIST_JS,
+  PROJECT_MEMORY_JS,
+  PROJECT_PEOPLE_JS,
+  PROJECT_CRONS_JS,
+  PROJECT_USAGE_JS,
+  PROJECT_TASKS_JS,
+};
+const FILES = [
+  'projects-page.ts',
+  'projects-client.ts',
+  'projects-tasks-client.ts',
+  'projects-memory-client.ts',
+  'projects-people-client.ts',
+  'projects-crons-client.ts',
+  'projects-usage-client.ts',
+];
 const src = (file: string) => readFileSync(join(__dirname, '..', file), 'utf8');
 const scriptOf = (html: string) => /<script>([\s\S]*?)<\/script>/.exec(html)?.[1] ?? '';
 const bodyOf = (html: string) => html.slice(html.indexOf('\n<body>\n'), html.indexOf('\n<script>'));
@@ -138,10 +157,12 @@ describe('the client source', () => {
     expect(PROJECTS_COMMON_JS).toContain("h['X-CSRF-Token'] = _csrfToken");
   });
 
-  it('colours come from the tokens', () => {
+  it('colours come from the tokens, but for the four of the usage chart, which are tokens of the page’s own', () => {
     for (const file of FILES) {
       const lines = src(file).split('\n');
-      const hard = lines.filter((line) => /[:\s]#[0-9a-f]{3,8}\b|rgba?\(/i.test(line) && !line.includes('--scrim:'));
+      const hard = lines.filter(
+        (line) => /[:\s]#[0-9a-f]{3,8}\b|rgba?\(/i.test(line) && !/--(scrim|us-input):/.test(line),
+      );
       expect(hard, file).toEqual([]);
     }
   });

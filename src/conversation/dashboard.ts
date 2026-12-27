@@ -47,7 +47,7 @@ import { livePendingModelSwitch } from '@soma/slack/model-switch';
 import { plainTldrLine } from '@soma/slack/summary-service';
 import type { FastifyInstance } from 'fastify';
 import { SDK_EFFORT_LEVELS } from 'soma-lib';
-import type { CronExecutionRecord, CronJob, CronJobPatch } from 'somalib/cron/cron-storage';
+import type { CronExecutionRecord, CronJob, CronJobPatch, CronStorage } from 'somalib/cron/cron-storage';
 import { issueTreeFromLinks, issueTreeView, sanitizeIssueTree } from 'somalib/model-commands/issue-tree';
 import type {
   DecisionFields,
@@ -149,7 +149,7 @@ import { type HostGoalAction, HostGoalActionError, type HostGoalActionResult } f
 import { isInstructionApprovalDecision } from '../slack/instruction-approval-blocks';
 import { getSurfaceLines } from '../slack/surface-config';
 import { type EpicBoardView, epicBoardView } from '../task-turn/epic-board';
-import { sessionCostUsd } from '../task-turn/epic-cost';
+import { sessionCostUsd, sessionTokens } from '../task-turn/epic-cost';
 import type { PlanDecision, TaskPlanGate, TaskPlanState } from '../task-turn/task-plan';
 import { buildThreadPermalink } from '../turn-notifier';
 import { getActiveUserTaskQueue } from '../user-task-queue/active';
@@ -1404,17 +1404,38 @@ export interface DashboardCronSource {
   runJob?(id: string, triggeredBy: string): Promise<{ ok: boolean; message: string }> | null;
   /** The drawer's 삭제: remove the job with this id; false when it is already gone. */
   deleteJob?(id: string): boolean;
+  /** A project's page adds a job of the project (project-crons.ts), and its owner lets one in or takes that back. */
+  addJob?(job: Parameters<CronStorage['addJob']>[0]): CronJob;
+  setLetIn?(id: string, by: string | null): CronJob | null;
+  removeOfProject?(projectId: string): number;
+  /** A DM of the bot. */
+  notify?(userId: string, text: string): Promise<void>;
 }
 let _cronSource: DashboardCronSource | null = null;
 export function setDashboardCronSource(source: DashboardCronSource | null): void {
   _cronSource = source;
 }
+export const dashboardCronSource = (): DashboardCronSource | null => _cronSource;
 /** How long 지금 실행 waits for the scheduler's answer before it says the fire started (a turn can run for hours). */
 const CRON_RUN_ANSWER_WAIT_MS = 4000;
 let _cronRunAnswerWaitMs = CRON_RUN_ANSWER_WAIT_MS;
 /** Test seam: the wait above; undefined restores it. */
 export function setCronRunAnswerWaitMs(ms: number | undefined): void {
   _cronRunAnswerWaitMs = ms ?? CRON_RUN_ANSWER_WAIT_MS;
+}
+
+/** What the scheduler said of a fire within a few seconds; null: it goes on (a fire that opens a thread ends with its turn). */
+export async function cronRunAnswer(
+  fire: Promise<{ ok: boolean; message: string }>,
+): Promise<{ ok: boolean; message: string } | null> {
+  const settled = fire.catch((err: unknown) => ({ ok: false, message: (err as Error)?.message || String(err) }));
+  let timer: NodeJS.Timeout | undefined;
+  const waited = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), _cronRunAnswerWaitMs);
+  });
+  const answer = await Promise.race([settled, waited]);
+  clearTimeout(timer);
+  return answer;
 }
 
 /** Where the capacity view reads llmux from. Null = the live llmux settings. */
@@ -2798,6 +2819,10 @@ let _newTaskProvider: DashboardNewTaskProvider | null = null;
 const _newTaskGate = createNewTaskGate();
 const _onceCommands = createOncePerRequest();
 
+/** The channels the person may start a task in, as the composer offers them. */
+export async function offeredChannelsOf(userId: string): Promise<string[]> {
+  return (await _newTaskProvider?.context(userId))?.channels.map((channel) => channel.id) ?? [];
+}
 export function setDashboardNewTaskProvider(provider: DashboardNewTaskProvider | null): void {
   _newTaskProvider = provider;
 }
@@ -3155,30 +3180,16 @@ export function sessionOutputTokensOf(s: any): number | undefined {
  * context gauge stays the live window's.
  */
 function tokenUsageOf(s: any): KanbanSession['tokenUsage'] {
-  const live = sumLiveUsage(s.liveUsage);
-  const liveTokens = live.inputTokens + live.outputTokens + live.cacheReadTokens + live.cacheCreateTokens;
+  const tokens = sessionTokens(s);
   const task = s.taskUsage;
-  if (!task && !s.usage && liveTokens === 0) return undefined;
+  if (!task && !s.usage && !Object.values(tokens).some(Boolean)) return undefined;
   const u = s.usage || {};
-  const base = task
-    ? {
-        input: task.inputTokens || 0,
-        output: task.outputTokens || 0,
-        cacheRead: task.cacheReadTokens || 0,
-        cacheCreate: task.cacheCreateTokens || 0,
-      }
-    : {
-        input: u.totalInputTokens || 0,
-        output: u.totalOutputTokens || 0,
-        cacheRead: u.totalCacheReadTokens || 0,
-        cacheCreate: u.totalCacheCreateTokens || 0,
-      };
   return {
     ...(task?.partialSince ? { partialSince: task.partialSince } : {}),
-    totalInputTokens: base.input + live.inputTokens,
-    totalOutputTokens: base.output + live.outputTokens,
-    totalCacheReadTokens: base.cacheRead + live.cacheReadTokens,
-    totalCacheCreateTokens: base.cacheCreate + live.cacheCreateTokens,
+    totalInputTokens: tokens.input,
+    totalOutputTokens: tokens.output,
+    totalCacheReadTokens: tokens.cacheRead,
+    totalCacheCreateTokens: tokens.cacheWrite,
     // E4 ③ — one spend formula, shared with the epic tree's cost cap.
     totalCostUsd: sessionCostUsd(s),
     contextUsagePercent: u.contextWindow
@@ -5069,25 +5080,17 @@ export async function registerDashboardRoutes(
       const run = { jobId: job.id, name: job.name, owner: job.owner, actor };
       if (actor === job.owner) logger.info('Cron job fired from the dashboard', run);
       else logger.warn('Cron job fired from the dashboard by someone other than its owner', run);
-      const settled = fire.then(
-        (result) => ({ result }),
-        (err: unknown) => ({ result: { ok: false, message: (err as Error)?.message || String(err) } }),
-      );
-      settled.then(({ result }) => {
+      const settled = fire.catch((err: unknown) => ({ ok: false, message: (err as Error)?.message || String(err) }));
+      settled.then((result) => {
         if (!result.ok) logger.warn('Cron job fired from the dashboard failed', { ...run, error: result.message });
       });
-      let timer: NodeJS.Timeout | undefined;
-      const waited = new Promise<null>((resolve) => {
-        timer = setTimeout(() => resolve(null), _cronRunAnswerWaitMs);
-      });
-      const answer = await Promise.race([settled, waited]);
-      clearTimeout(timer);
+      const answer = await cronRunAnswer(settled);
       if (!answer) {
         reply.status(202).send({ ok: true, started: true });
         return;
       }
-      if (answer.result.ok) reply.send({ ok: true, detail: answer.result.message });
-      else reply.status(502).send({ error: answer.result.message || t('크론 잡을 실행하지 못했어요') });
+      if (answer.ok) reply.send({ ok: true, detail: answer.message });
+      else reply.status(502).send({ error: answer.message || t('크론 잡을 실행하지 못했어요') });
     },
   );
 

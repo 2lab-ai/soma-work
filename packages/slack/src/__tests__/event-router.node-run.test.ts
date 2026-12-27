@@ -34,4 +34,9 @@ describe('withoutHostOnlyFields — nodeRun', () => {
     expect(clean.routeContext).toEqual({ cronFire: true });
     expect(event.routeContext.cronRunsOnNode).toBe(true);
   });
+
+  it('drops a Slack event’s claim that a project’s owner let a cron job in (cronLetInBy)', () => {
+    const event = { user: 'U1', channel: 'C1', ts: '1.1', text: 'hi', routeContext: { cronLetInBy: 'U2' } };
+    expect((withoutHostOnlyFields(event) as Record<string, any>).routeContext).not.toHaveProperty('cronLetInBy');
+  });
 });

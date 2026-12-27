@@ -4565,6 +4565,8 @@ export class SlackHandler {
 
   /** Who let this new task of someone else's project start: the person who answered the ask, or an admin in 관리자 모드. */
   private letNewTaskInBy(event: MessageEvent): string | undefined {
+    const route = event.routeContext as { cronFire?: boolean; cronLetInBy?: string } | undefined;
+    if (event.synthetic && route?.cronFire && route.cronLetInBy) return route.cronLetInBy;
     if (isAdminModeRoute(event) && getAdminUsers().has(event.user)) return event.user;
     return this.instructionApprovals?.letNewTaskIn({
       approvalId: (event.routeContext as { instructionApprovalId?: string } | undefined)?.instructionApprovalId,

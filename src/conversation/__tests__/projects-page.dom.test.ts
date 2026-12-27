@@ -1281,6 +1281,177 @@ describe('someone else’s project', () => {
   });
 });
 
+describe('the project’s cron jobs', () => {
+  const cron = (id: string, more: Json = {}) => ({
+    id,
+    title: `Look ${id}`,
+    prompt: `Look ${id}\nand say so`,
+    rev: `r-${id}`,
+    ownerName: 'Kim',
+    mine: true,
+    expression: '0 0 1 * *',
+    mode: 'fastlane',
+    channel: 'C0PRIVATE',
+    nextRunAt: 1,
+    runs: [],
+    ...more,
+  });
+  const theirs = (id: string, more: Json = {}) =>
+    cron(id, { mine: undefined, ownerName: 'Lee', waits: true, nextRunAt: null, ...more });
+  const act = (name: string, id: string) => $(`[data-act="${name}"][data-id="${id}"]`);
+
+  it('adds one: the project’s channel, a schedule in the person’s own time, once', async () => {
+    await open();
+    expect(shown('#cr-none')).toBe(true);
+    $('#cr-add').click();
+    await flush();
+    expect($('#cr-form').open).toBe(true);
+    expect($('#cr-channel').value).toBe('C0PRIVATE');
+    submit('#cr-in');
+    expect(writes).toEqual([]);
+    expect($('#cr-note').textContent).toContain('시킬 일을 적어 주세요');
+    type('#cr-prompt', '  Look again  ');
+    pick('#cr-kind', 'hourly');
+    expect([shown('#cr-minute-in'), shown('#cr-time-in'), shown('#cr-day-in')]).toEqual([true, false, false]);
+    $('#cr-minute').value = '15';
+    submit('#cr-in');
+    submit('#cr-in');
+    expect(writes).toHaveLength(1);
+    expect(last()).toMatchObject({
+      method: 'POST',
+      url: `/api/projects/${ID}/crons`,
+      body: {
+        prompt: 'Look again',
+        expression: expect.stringMatching(/^\d+ \* \* \* \*$/),
+        channel: 'C0PRIVATE',
+        mode: 'fastlane',
+      },
+    });
+    await last().answer(400, { error: '고를 수 없는 채널입니다' });
+    expect($('#cr-note').textContent).toContain('고를 수 없는 채널입니다');
+    submit('#cr-in');
+    await last().answer(200, { ok: true, waits: false });
+    expect($('#cr-form').open).toBe(false);
+    expect(said.map((toast) => toast.title)).toContain('크론잡을 더했습니다');
+  });
+
+  it('a row says when, how and what came of it; its words are text', async () => {
+    const runs = [
+      { at: 1, status: 'failed', taskId: 't1', why: '<b>away</b>' },
+      { at: 0, status: 'skipped' },
+    ];
+    await open(viewOf([task('t1', 'done')], {}, { crons: [cron('j1', { title: '<i>x</i>', runs })] }));
+    expect($('#pp-tab-crons-n').textContent).toBe('1');
+    expect($('#cr-rows').querySelector('i, b')).toBe(null);
+    const row = $('#cr-rows').textContent;
+    for (const part of ['<i>x</i>', 'cron 0 0 1 * * (UTC)', '다음 실행', '매번 새 작업', '#acme-web', '<b>away</b>']) {
+      expect(row).toContain(part);
+    }
+    expect(texts('.cr-run')).toEqual(['실패', '실행 안 함']);
+    expect(all('.cr-run a')).toHaveLength(1);
+  });
+
+  it('changed: only what changed goes, and closing it half written asks', async () => {
+    await open(viewOf([], {}, { crons: [cron('j1')] }));
+    act('crEdit', 'j1').click();
+    await flush();
+    expect($('#cr-prompt').value).toBe('Look j1\nand say so');
+    expect([$('#cr-kind').value, $('#cr-custom').value]).toEqual(['custom', '0 0 1 * *']);
+    type('#cr-prompt', 'Other words');
+    press('#cr-form', 'Escape');
+    await flush();
+    expect($('#cr-form').open).toBe(true);
+    submit('#cr-in');
+    expect(last()).toMatchObject({
+      method: 'PATCH',
+      url: `/api/projects/${ID}/crons/j1`,
+      body: { prompt: 'Other words' },
+    });
+  });
+
+  it('someone else’s that waits: its owner reads all of it and answers for those words', async () => {
+    await open(viewOf([], {}, { crons: [theirs('j1'), cron('j2')] }));
+    // The count is what waits for an answer.
+    expect($('#pp-tab-crons-n').textContent).toBe('1');
+    expect(attr('#pp-tab-crons-n', 'data-tone')).toBe('wait');
+    expect($('.pa-say').textContent).toBe('Look j1\nand say so');
+    expect(all('[data-act="crRun"]')).toHaveLength(1);
+    act('crAllow', 'j1').click();
+    expect(last()).toMatchObject({
+      method: 'POST',
+      url: `/api/projects/${ID}/crons/j1/let-in`,
+      body: { rev: 'r-j1', whole: false },
+    });
+    await last().answer(200, { ok: true });
+    act('crAllowWhole', 'j1').click();
+    expect(last().body).toEqual({ rev: 'r-j1', whole: true });
+  });
+
+  it('someone who may not instruct is told before and after that it waits, and answers nothing', async () => {
+    await open(
+      guestView([], { crons: [cron('j1', { waits: true, nextRunAt: null }), theirs('j2', { prompt: undefined })] }),
+    );
+    expect(all('[data-act="crAllow"], [data-act="crAllowWhole"], [data-act="crRun"]')).toEqual([]);
+    expect(all('[data-act="crDelete"]')).toHaveLength(1);
+    $('#cr-add').click();
+    await flush();
+    expect($('#cr-about').textContent).toContain('Kim님이 허락한 뒤부터');
+    type('#cr-prompt', 'Look again');
+    pick('#cr-channel', 'C0OPEN');
+    submit('#cr-in');
+    await last().answer(200, { ok: true, waits: true });
+    expect(said[said.length - 1].title).toBe('Kim님의 허락을 기다립니다');
+  });
+});
+
+describe('what the project used', () => {
+  const tokens = (n: number) => ({ input: n, output: n, cacheWrite: 2 * n, cacheRead: 6 * n });
+
+  it('the tokens by kind, what was made, and each task’s part, the most first', async () => {
+    const usage = { tokens: tokens(1000), prs: 2, added: 23456, removed: 953, files: 2, pages: 4 };
+    await open(
+      viewOf(
+        [
+          task('t1', 'done', { tokens: tokens(250), work: { prs: [], added: 0, removed: 0, files: 2, pages: 0 } }),
+          task('t2', 'running', {
+            tokens: tokens(750),
+            links: [{ kind: 'pr', url: 'https://github.com/acme/web/pull/7', label: '#7' }],
+          }),
+          task('t3', 'done'),
+          { ...task('t4', 'running', { note: 'queued' }), threadKey: 'C0PRIVATE-9.9' },
+        ],
+        {},
+        { usage },
+      ),
+    );
+    expect(texts('.us-tile')).toEqual(['풀 리퀘스트2', '코드 변경+2.3만 −953', '아티팩트4', '파일2']);
+    expect($('#us-total').textContent).toBe('1만');
+    expect($('#us-cost').textContent).toBe('비용 $12.30');
+    expect(texts('#us-legend li')).toEqual(['입력 1천', '출력 1천', '캐시 쓰기 2천', '캐시 읽기 6천']);
+    expect(all('#us-bar i').map((el) => el.getAttribute('title'))).toEqual([
+      '입력 1,000 (10%)',
+      '출력 1,000 (10%)',
+      '캐시 쓰기 2,000 (20%)',
+      '캐시 읽기 6,000 (60%)',
+    ]);
+    expect(texts('#us-rows tr').map((row) => row.replace(/\s/g, ''))).toEqual([
+      'Taskt2PR#77.5천$1.5075%',
+      'Taskt1파일22.5천$1.5025%',
+      'Taskt3——$1.50—',
+    ]);
+    expect(shown('#us-mine')).toBe(false);
+  });
+
+  it('someone else is told that it counts what they see; nothing used is no bar', async () => {
+    const none = { tokens: tokens(0), prs: 0, added: 0, removed: 0, files: 0, pages: 0 };
+    await open(guestView([], { usage: none }));
+    expect(shown('#us-mine')).toBe(true);
+    expect(shown('#us-none')).toBe(true);
+    expect(all('#us-bar i')).toEqual([]);
+    expect($('#us-total').textContent).toBe('0');
+  });
+});
+
 describe('the list page', () => {
   it('the open projects and the archived ones apart; a new one takes the only repository of its channel', async () => {
     server = {

@@ -51,6 +51,16 @@ describe('handleCreate', () => {
     } catch {}
   });
 
+  it('a job made in a project’s task is the project’s: the host says which, never the model', () => {
+    const args = { name: 'a', expression: '0 9 * * *', prompt: 'hi', projectId: 'p-forged', project_id: 'p-forged' };
+    handleCreate(args, baseContext, storage);
+    handleCreate({ ...args, name: 'b' }, { ...baseContext, projectId: 'p-1' }, storage);
+    expect(storage.getAll().map((job) => [job.name, job.projectId])).toEqual([
+      ['a', undefined],
+      ['b', 'p-1'],
+    ]);
+  });
+
   // --- Validation: required args ---
 
   it('rejects missing name', () => {

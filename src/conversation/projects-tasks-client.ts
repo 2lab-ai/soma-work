@@ -70,6 +70,8 @@ function ppPaint() {
     mmPaint();
   }
   pePaint();
+  crPaint();
+  usPaint();
   pjMeasureClamps();
 }
 
@@ -584,7 +586,7 @@ async function ppDelete() {
 }
 
 // ── The tabs. What the tasks always read has one on phones alone: beside them it is always there ──
-var PP_TABS = ['tasks', 'people', 'memory'];
+var PP_TABS = ['tasks', 'crons', 'usage', 'people', 'memory'];
 function ppTab(id, focus) {
   pjEl('pp').setAttribute('data-tab', id);
   var tabs = pjEl('pp-tabs').querySelectorAll('[role="tab"]');
@@ -614,6 +616,7 @@ function ppInit() {
   cbInit();
   mmInit();
   peInit();
+  crInit();
   // Once the menu has closed and given the focus back to its button: there the dialog gives it back in turn.
   pjEl('pp-menu').addEventListener('ui-select', function (e) { setTimeout(PJ_ACTS[e.detail.value], 0); });
   pjEl('pp-tabs').addEventListener('keydown', function (e) {
@@ -624,7 +627,7 @@ function ppInit() {
   pjEl('pp-del-name').addEventListener('input', function () { pjEl('pp-del-ok').disabled = !ppSameName(); });
   pjEl('pp-del-form').addEventListener('submit', function (e) { e.preventDefault(); ppDelete(); });
   window.addEventListener('resize', pjMeasureClamps);
-  pjContext().then(cbPaint);
+  pjContext().then(function () { cbPaint(); crPaint(); });
   pjLive({
     url: pjUrl(_pp.id),
     ws: '/ws/projects?id=' + encodeURIComponent(_pp.id),

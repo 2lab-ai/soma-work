@@ -26,7 +26,9 @@ import { getCronPrecheckDir } from './config';
 import { type CronVariablesRead, readCronVariables } from './cron-condition-vars';
 import { type CronPrecheckOutcome, runCronPrecheck } from './cron-precheck';
 import { Logger } from './logger';
+import { projectStopOf } from './projects/crons';
 import { projectMembershipOf } from './projects/turn';
+import { projectVault } from './projects/vault';
 import { buildWorkSessionKey } from './session-identity';
 import type { SessionRegistry } from './session-registry';
 import type { ConversationSession } from './types';
@@ -63,6 +65,8 @@ export interface SyntheticMessageEvent {
    * is named after it and filed under it on the dashboard.
    */
   cron?: { jobId: string; jobName: string };
+  /** The project the card this fire opens belongs to (`CronJob.projectId`). Host-only. */
+  projectId?: string;
   /**
    * Slack files the turn carries (a goal's files on the first turn the loop runs for it — the pipeline downloads them
    * like a person's attachments).
@@ -78,6 +82,8 @@ export interface SyntheticMessageEvent {
      * run location. Without it the planner keeps a cron fire's new card on the main host. Host-only.
      */
     cronRunsOnNode?: boolean;
+    /** Who let this one job work in its project (`CronJob.letIn`): the task it opens is let in by them. Host-only. */
+    cronLetInBy?: string;
     /** The text goes to the model as-is: no command routing, no `!`/`%` parsing (a host turn's own words). */
     verbatimPrompt?: boolean;
     /** A host turn, never the user's answer. */
@@ -231,8 +237,27 @@ function activityMs(session: ConversationSession): number {
  * The route every injected fire carries. #1665 — only a job that opted into the node (`runOn: 'node'`, read strictly)
  * carries `cronRunsOnNode`; the planner keeps any other fire's new card on the main host.
  */
-function cronRoute(job: Pick<CronJob, 'runOn'>): NonNullable<SyntheticMessageEvent['routeContext']> {
-  return { skipAutoBotThread: true, cronFire: true, ...(job.runOn === 'node' ? { cronRunsOnNode: true } : {}) };
+function cronRoute(
+  job: Pick<CronJob, 'runOn' | 'projectId' | 'letIn'>,
+): NonNullable<SyntheticMessageEvent['routeContext']> {
+  return {
+    skipAutoBotThread: true,
+    cronFire: true,
+    // A project's task runs on the main host.
+    ...(job.runOn === 'node' && !job.projectId ? { cronRunsOnNode: true } : {}),
+    ...(job.projectId && job.letIn ? { cronLetInBy: job.letIn.by } : {}),
+  };
+}
+
+/** Whether a session is of the project the job works for; a job of no project takes any of its owner's. */
+function ofItsProject(job: CronJob, session: ConversationSession): boolean {
+  if (!job.projectId) return true;
+  const membership = projectMembershipOf(session.taskId);
+  return (
+    membership?.kind === 'project' &&
+    membership.project.id === job.projectId &&
+    projectVault().mayInstruct(membership.project, job.owner, session.taskId)
+  );
 }
 
 /** The text a fire injects / posts. */
@@ -695,6 +720,18 @@ export class CronScheduler {
     triggeredBy?: string,
     vars?: Record<string, number>,
   ): Promise<{ ok: boolean; detail: string; reason?: string }> {
+    // Its project first: a job that may not work there now does nothing at all.
+    const stopped = projectStopOf(job);
+    if (stopped) {
+      logger.info('A project’s cron job did not run', { name: job.name, owner: job.owner, stopped });
+      if (triggeredBy === undefined) {
+        try {
+          this.deps.storage.markMinuteHandled(job.id, now);
+        } catch {}
+      }
+      this.recordExecution(job, 'skipped', 'condition', undefined, undefined, triggeredBy, stopped);
+      return { ok: false, detail: 'skipped', reason: stopped };
+    }
     // Prompt values first: a value that cannot be computed stops the fire before anything is posted or queued.
     // A prompt with none (every job written before them) takes no await here, as before.
     const values = checkCronPromptValues(job.prompt);
@@ -803,7 +840,7 @@ export class CronScheduler {
     let own: ConversationSession | undefined;
     for (const [, session] of this.deps.sessionRegistry.getAllSessions()) {
       if (session.ownerId !== job.owner || session.channelId !== job.channel || !isAwake(session)) continue;
-      if (keptOut(job, session)) continue;
+      if (keptOut(job, session) || !ofItsProject(job, session)) continue;
       if (job.threadTs) {
         if (session.threadTs === job.threadTs) return session;
       } else if (openedByJob(session, job) && (!own || activityMs(session) > activityMs(own))) {
@@ -937,8 +974,9 @@ export class CronScheduler {
 
     // Whose words it carries by now, its condition (when it changed while waiting) and its prompt values, from what
     // its fire read — no await.
-    const ready = keptOut(job, session)
-      ? ({ ok: false, status: 'skipped', detail: KEPT_OUT_DETAIL } as const)
+    const stopped = projectStopOf(job) ?? (keptOut(job, session) ? KEPT_OUT_DETAIL : undefined);
+    const ready = stopped
+      ? ({ ok: false, status: 'skipped', detail: stopped } as const)
       : this.readyQueuedFire(entry, job);
     if (!ready.ok) {
       const stop = ready.status === 'skipped' ? ready.detail : ready.error;
@@ -1064,6 +1102,7 @@ export class CronScheduler {
       modelOverride: resolveModelOverride(job.modelConfig, job.owner),
       effortOverride: resolveEffortOverride(job.modelConfig, job.owner),
       cron: cronOrigin(job),
+      ...(job.projectId ? { projectId: job.projectId } : {}),
       routeContext: cronRoute(job),
     };
 

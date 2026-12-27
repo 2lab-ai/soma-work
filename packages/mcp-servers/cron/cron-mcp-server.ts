@@ -27,6 +27,8 @@ interface CronContext {
   threadTs?: string;
   /** Computed by the parent process (ADMIN_USERS) — cannot be forged by the model. */
   isAdmin?: boolean;
+  /** The project the turn works in (the host's word): a job made in it works there too. */
+  projectId?: string;
 }
 
 function parseCronContext(raw?: string): CronContext {
@@ -269,6 +271,7 @@ export function handleCreate(
       target: effectiveTarget === 'channel' ? undefined : effectiveTarget,
       ...(condition ? { condition } : {}),
       ...(runOn ? { runOn } : {}),
+      ...(context.projectId ? { projectId: context.projectId } : {}),
     });
     const conditionLine = condition ? `\nCondition: ${condition}` : '';
     return {

@@ -118,7 +118,13 @@ describe('taskRecordOf', () => {
         summaryTitle: '쿠폰 합치기',
         initialInstruction: '# 쿠폰을 합쳐줘\n자세히',
         executiveSummary: { tldr: ['**PR**을 열었습니다', '둘째'], at: 1 },
-        taskUsage: { costUsd: 1.25 } as never,
+        taskUsage: {
+          costUsd: 1.25,
+          inputTokens: 5,
+          outputTokens: 6,
+          cacheCreateTokens: 7,
+          cacheReadTokens: 8,
+        } as never,
         linkHistory: {
           issues: [
             { url: 'https://jira.acme.test/browse/ABC-1', type: 'issue', provider: 'jira', status: 'In Progress' },
@@ -143,6 +149,8 @@ describe('taskRecordOf', () => {
       result: 'PR을 열었습니다',
       lastActivityAt: 5_000,
       costUsd: 1.25,
+      tokens: { input: 5, output: 6, cacheWrite: 7, cacheRead: 8 },
+      work: { prs: [], added: 0, removed: 0, files: 0, pages: 0 },
       links: [
         { kind: 'issue', url: 'https://jira.acme.test/browse/ABC-1', label: 'ABC-1' },
         { kind: 'pr', url: 'https://github.com/acme/a/pull/2', label: '#2', state: 'merged' },

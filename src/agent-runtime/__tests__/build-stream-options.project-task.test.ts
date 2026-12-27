@@ -657,3 +657,22 @@ describe('a phrase of the owner’s personal memory', () => {
     }
   });
 });
+
+describe('a cron job made in a project’s task', () => {
+  const cronProjectOf = async (target: ConversationSession, user: string) => {
+    const deps = makeDeps();
+    await build(target, { user, deps });
+    return vi.mocked(deps.mcpConfigBuilder.buildConfig).mock.calls[0][0]?.cronProjectId;
+  };
+
+  it('is the project’s for its owner and whoever may instruct all of it; not for someone let into this task alone', async () => {
+    const target = project();
+    const task = taskOf(target);
+    expect(await cronProjectOf(task, OWNER)).toBe(target.id);
+    projectVault().allow(target.id, { userId: OTHER, by: OWNER }, 'task_a');
+    expect(await cronProjectOf(task, OTHER)).toBeUndefined();
+    projectVault().allow(target.id, { userId: OTHER, by: OWNER });
+    expect(await cronProjectOf(task, OTHER)).toBe(target.id);
+    expect(await cronProjectOf(session(), OWNER)).toBeUndefined();
+  });
+});

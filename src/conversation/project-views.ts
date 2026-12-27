@@ -13,6 +13,7 @@ import { sessionKeyOfTask } from '../projects/lifecycle';
 import { type Project, projectVault } from '../projects/vault';
 import { userSettingsStore } from '../user-settings-store';
 import { liveCardOf, ownerNameOf } from './dashboard';
+import { cronsOf, cronsWaiting } from './project-crons';
 import { canViewTask, isPrivateTask } from './task-visibility';
 
 /** A project's whole board. */
@@ -66,7 +67,7 @@ export function projectRows(viewer: ProjectViewer, boardOf: BoardOf = boardsOnce
     .map((seen) => {
       const { project } = seen;
       const board = boardFor(viewer, seen, boardOf);
-      const asks = asksOf(viewer, seen).filter((ask) => !ask.mine).length;
+      const asks = seen.isOwner ? asksOf(viewer, seen).filter((ask) => !ask.mine).length + cronsWaiting(project) : 0;
       return {
         id: project.id,
         name: project.name,
@@ -80,7 +81,7 @@ export function projectRows(viewer: ProjectViewer, boardOf: BoardOf = boardsOnce
         costUsd: board.costUsd,
         lastActivityAt: activityOf(project, board),
         now: project.status === 'archived' ? [] : nowOf(board),
-        ...(seen.isOwner && asks ? { asks } : {}),
+        ...(asks ? { asks } : {}),
       };
     })
     .sort((a, b) => b.lastActivityAt - a.lastActivityAt);
@@ -213,6 +214,10 @@ export function projectView(viewer: ProjectViewer, seen: SeenProject, boardOf: B
     ...(inside ? { memoryRev: memoryRevOf(project.id) } : {}),
     ...(manages ? { people: peopleOf(project, (taskId) => titles.get(taskId)) } : {}),
     asks: asksOf(viewer, seen),
+    crons: cronsOf(viewer, seen, (sessionKey) => {
+      const taskId = vault.lastOfThread(sessionKey)?.record.taskId;
+      return board.tasks.some((task) => task.taskId === taskId) ? taskId : undefined;
+    }),
     /** The list beside the project. */
     projects: projectRows(viewer, boardOf),
   };

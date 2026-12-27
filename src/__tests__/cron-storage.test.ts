@@ -463,3 +463,66 @@ describe('CronStorage — a stored job with a key this build does not know', () 
     expect(new CronStorage(tmpFile).getJobsByOwner('U_OWNER')[0].prompt).toBe('QA again');
   });
 });
+
+describe('CronStorage — a job of a project', () => {
+  let dir: string;
+  let storage: CronStorage;
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cron-project-store-'));
+    storage = new CronStorage(path.join(dir, 'cron-jobs.json'));
+  });
+  afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const add = (name: string, over: object = {}) =>
+    storage.addJob({
+      name,
+      expression: '0 9 * * *',
+      prompt: 'Look again',
+      owner: 'U1',
+      channel: 'C1',
+      threadTs: null,
+      projectId: 'p-1',
+      ...over,
+    });
+  const saved = (id: string) => new CronStorage(path.join(dir, 'cron-jobs.json')).getAll().find((job) => job.id === id);
+
+  it('keeps its project; let in is for the words, the schedule and the place that were read', () => {
+    const { id } = add('a');
+    expect(saved(id)).toMatchObject({ projectId: 'p-1' });
+    const letIn = () => storage.setLetIn(id, 'U2');
+    expect(letIn()).toMatchObject({ letIn: { by: 'U2', at: expect.any(Number) } });
+    expect(saved(id)?.letIn).toMatchObject({ by: 'U2' });
+    // The same words saved again are the words that were read.
+    storage.updateJob('U1', 'a', { prompt: 'Look again', expression: '0 9 * * *', modelConfig: null }, 'U1');
+    expect(saved(id)?.letIn).toBeDefined();
+    const changes: CronJobPatch[] = [
+      { prompt: 'x' },
+      { expression: '* * * * *' },
+      { channel: 'C2' },
+      { mode: 'fastlane' },
+    ];
+    for (const change of changes) {
+      letIn();
+      storage.updateJob('U1', 'a', change, 'U1');
+      expect(saved(id)?.letIn, JSON.stringify(change)).toBeUndefined();
+    }
+    letIn();
+    expect(storage.setLetIn(id, null)).not.toHaveProperty('letIn');
+    expect(saved(id)).not.toHaveProperty('letIn');
+  });
+
+  it('a job of no project, or one that is gone, cannot be let in', () => {
+    const { id } = add('plain', { projectId: undefined });
+    expect(storage.setLetIn(id, 'U2')).toBeNull();
+    expect(storage.setLetIn('nope', 'U2')).toBeNull();
+  });
+
+  it('a project’s jobs go together, and nobody else’s with them', () => {
+    add('a');
+    add('b', { owner: 'U2' });
+    add('c', { projectId: 'p-2' });
+    add('d', { projectId: undefined });
+    expect(storage.removeOfProject('p-1')).toBe(2);
+    expect(storage.removeOfProject('p-1')).toBe(0);
+    expect(storage.getAll().map((job) => job.name)).toEqual(['c', 'd']);
+  });
+});

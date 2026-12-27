@@ -9,7 +9,7 @@ import { redactMemoryText } from '@soma/common/logger';
 import { type CardLink, cardLinksOf } from '../conversation/card-links';
 import { displayTitle, isPlaceholderSessionTitle } from '../format/display-title';
 import { Logger } from '../logger';
-import { sessionCostUsd } from '../task-turn/epic-cost';
+import { sessionCostUsd, sessionTokens } from '../task-turn/epic-cost';
 import type { ConversationSession } from '../types';
 import type { UnstartedRequest } from '../user-task-queue/user-task-queue';
 import {
@@ -19,6 +19,7 @@ import {
   projectSandboxRefusal,
   projectTurnOf,
 } from './turn';
+import { taskWorkOf } from './usage';
 import {
   ARCHIVED_TEXT,
   type Project,
@@ -88,6 +89,8 @@ export function taskRecordOf(
     result: firstLineOf(session.executiveSummary?.tldr?.[0], RESULT_MAX),
     lastActivityAt: session.lastActivity instanceof Date ? session.lastActivity.getTime() : Date.now(),
     costUsd: sessionCostUsd(session),
+    tokens: sessionTokens(session),
+    work: taskWorkOf(session),
     links: projectLinksOf(cardLinksOf(session)),
   };
 }

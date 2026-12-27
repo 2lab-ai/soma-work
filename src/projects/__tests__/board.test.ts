@@ -10,7 +10,15 @@ import type { ConversationSession } from '../../types';
 import { setActiveUserTaskQueue } from '../../user-task-queue/active';
 import type { UserTaskEntry } from '../../user-task-queue/ledger';
 import { UserTaskQueue } from '../../user-task-queue/user-task-queue';
-import { groupOf, type LiveTask, projectBoard, type TaskGroup, type TaskNote, waitingInLine } from '../board';
+import {
+  boardOfSeen,
+  groupOf,
+  type LiveTask,
+  projectBoard,
+  type TaskGroup,
+  type TaskNote,
+  waitingInLine,
+} from '../board';
 import { joinNewCard, recordProjectTask } from '../task';
 import { type Project, type ProjectTaskLink, ProjectVault, setProjectVault } from '../vault';
 
@@ -149,7 +157,33 @@ describe('projectBoard', () => {
       tasks: [],
       counts: { answer: 0, review: 0, running: 0, resting: 0, done: 0 },
       costUsd: 0,
+      usage: {
+        tokens: { input: 0, output: 0, cacheWrite: 0, cacheRead: 0 },
+        prs: 0,
+        added: 0,
+        removed: 0,
+        files: 0,
+        pages: 0,
+      },
     });
+  });
+
+  it('a running task’s tokens and work are its session’s, an ended one’s its record’s; a part of the board sums its part', () => {
+    const spent = (n: number) =>
+      ({ costUsd: n, inputTokens: n, outputTokens: 2 * n, cacheCreateTokens: 3 * n, cacheReadTokens: 4 * n }) as never;
+    recordProjectTask({ ...task('t1'), taskUsage: spent(1) }, 'C0-t1', { ended: true });
+    recordProjectTask({ ...task('t2'), taskUsage: spent(10) }, 'C0-t2');
+    const layer = { files: [], filesChanged: 1, additions: 7, deletions: 2 };
+    const codeChanges = { prs: [], layers: { committed: layer, uncommitted: layer } } as never;
+    sessions.set('t2', live('working', { key: 'C0-t2', session: { taskUsage: spent(100), codeChanges } }));
+    const all = board();
+    expect(all.usage).toMatchObject({
+      tokens: { input: 101, output: 202, cacheWrite: 303, cacheRead: 404 },
+      added: 14,
+      removed: 4,
+    });
+    const part = boardOfSeen(all, (t) => t.taskId === 't1');
+    expect(part.usage).toMatchObject({ tokens: { input: 1, output: 2, cacheWrite: 3, cacheRead: 4 }, added: 0 });
   });
 
   it('the last active first; every task in one group; its cost is the sum of its tasks’', () => {

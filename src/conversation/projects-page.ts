@@ -9,10 +9,12 @@
  */
 
 import { PROJECTS_COMMON_JS, PROJECTS_LIST_JS } from './projects-client';
+import { PROJECT_CRONS_JS } from './projects-crons-client';
 import { PROJECTS_LINK_JS } from './projects-link-client';
 import { PROJECT_MEMORY_JS } from './projects-memory-client';
 import { PROJECT_PEOPLE_JS } from './projects-people-client';
 import { PROJECT_TASKS_JS } from './projects-tasks-client';
+import { PROJECT_USAGE_JS } from './projects-usage-client';
 import { soundClientJs } from './sound-client';
 import { themeClientJs } from './theme-client';
 import { fillUiIcons, pageTokenAliases, UI_LIB_VERSION, uiLibKitCss, uiLibTokensCss } from './ui-lib';
@@ -201,16 +203,70 @@ textarea#cb-text:focus-visible { outline: 0; }
 .pp-tabs button[aria-selected="true"] { background: var(--ib-seg-on); color: var(--ib-text); font-weight: 600; box-shadow: var(--ib-shadow); }
 /* What stands beside the tasks needs no tab where there is room for it. */
 @media (min-width: 760px) { #pp-tab-memory { display: none; } }
-.pp-mid > .pp-people { display: none; }
-.pp[data-tab="people"] .pp-tasks { display: none; }
-.pp[data-tab="people"] .pp-people { display: grid; gap: 14px; }
+.pp-mid > .pp-panel { display: none; }
+.pp:is([data-tab="people"], [data-tab="crons"], [data-tab="usage"]) .pp-tasks { display: none; }
+.pp[data-tab="people"] .pp-people, .pp[data-tab="crons"] .pp-crons, .pp[data-tab="usage"] .pp-usage { display: grid; gap: 14px; }
+.pp-panel .ui-card > header { display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 10px 16px; }
+.pp-panel .ui-card > header > .is-end { margin-left: auto; }
+.pp-panel h2 { font-size: 13.5px; font-weight: 650; }
+/* ── Cron jobs ── */
+.cr { display: grid; gap: 6px; padding: 12px 0; border-top: 1px solid var(--border); }
+.cr:first-child { border-top: 0; padding-top: 0; }
+.cr:last-child { padding-bottom: 0; }
+.cr-title { min-width: 0; font-weight: 600; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.cr-stop { font-size: 13px; color: var(--tint-fail-fg); }
+.cr-runs { display: grid; gap: 2px; font-size: 12.5px; color: var(--ib-muted); }
+.cr-runs li { display: flex; flex-wrap: wrap; gap: 0 8px; }
+.cr-run a { color: var(--text-secondary); }
+.cr-run[data-status="failed"] { color: var(--tint-fail-fg); }
+.cr-why { min-width: 0; color: var(--text-secondary); }
+#cr-form { max-width: 520px; }
+#cr-prompt { min-height: 96px; max-height: 40vh; }
+#cr-about p + p { margin-top: 4px; }
+#cr-about:empty, #cr-note:empty { display: none; }
+/* ── Usage: the four kinds of token have a colour each, the numbers beside them the text's ── */
+.pp-usage { --us-input: #257de0; --us-output: #f47230; --us-cache-write: #00b894; --us-cache-read: #f2a600; }
+[data-theme="dark"] .pp-usage { --us-input: #338ced; --us-output: #e76624; --us-cache-write: #00a888; --us-cache-read: #d28e05; }
+[data-palette="mono"] .pp-usage { --us-input: var(--text); --us-output: color-mix(in srgb, var(--text) 68%, var(--surface)); --us-cache-write: color-mix(in srgb, var(--text) 42%, var(--surface)); --us-cache-read: color-mix(in srgb, var(--text) 22%, var(--surface)); }
+.pp-usage [data-kind="input"] { background: var(--us-input); }
+.pp-usage [data-kind="output"] { background: var(--us-output); }
+.pp-usage [data-kind="cacheWrite"] { background: var(--us-cache-write); }
+.pp-usage [data-kind="cacheRead"] { background: var(--us-cache-read); }
+.us-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 12px; }
+.us-tile dt { font-size: 12.5px; color: var(--text-secondary); }
+.us-tile dd, #us-total { font-size: 22px; font-weight: 650; letter-spacing: -0.02em; }
+.us-tile dd span { color: var(--ib-muted); }
+.us-sum { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+#us-cost { font-size: 13px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+#us-bar { display: flex; gap: 2px; height: 12px; }
+#us-bar:empty { display: none; }
+#us-bar i { flex: 0 0 3px; border-radius: 2px; }
+#us-bar i:first-child { border-top-left-radius: 4px; border-bottom-left-radius: 4px; }
+#us-bar i:last-child { border-top-right-radius: 4px; border-bottom-right-radius: 4px; }
+#us-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12.5px; color: var(--text-secondary); }
+#us-legend li { display: inline-flex; align-items: center; gap: 6px; }
+#us-legend i { width: 9px; height: 9px; border-radius: 3px; }
+#us-legend b { font-weight: 600; color: var(--text); }
+.us-scroll { overflow-x: auto; }
+#us-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+#us-table th, #us-table td { padding: 9px 10px; border-top: 1px solid var(--border); text-align: left; vertical-align: top; }
+#us-table thead th { border-top: 0; font-size: 12px; font-weight: 600; color: var(--ib-muted); white-space: nowrap; }
+#us-table tbody th { min-width: 160px; font-weight: 500; }
+#us-table tbody th a { color: var(--text); text-decoration: none; }
+#us-table tbody th .ui-spinner { margin-right: 6px; }
+#us-table .is-num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+#us-table :is(th, td):first-child { padding-left: 0; }
+#us-table :is(th, td):last-child { padding-right: 0; }
+.us-work > * { margin-right: 10px; }
+.us-work a { color: var(--text-secondary); }
+.us-note { font-size: 12.5px; color: var(--ib-muted); }
 /* ── Other people ── */
 .pp.is-outside { grid-template-columns: 236px minmax(0, 1fr); }
 #pp-owner { grid-area: owner; font-size: 13px; color: var(--text-secondary); }
 #pp-owner b { font-weight: 600; color: var(--text); }
 .pp-rail-h { margin: 14px 0 6px; padding: 0 10px; font-size: 12.5px; font-weight: 600; color: var(--text-secondary); }
-.pa > header, .pp-people .ui-card > header { display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 10px 16px; }
-.pa h2, .pp-people h2 { font-size: 13.5px; font-weight: 650; }
+.pa > header { display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 10px 16px; }
+.pa h2 { font-size: 13.5px; font-weight: 650; }
 .pa .is-body { display: grid; }
 .pa-say { padding: 8px 10px; border-radius: 10px; background: var(--ib-pill); font-size: 13.5px; white-space: pre-line; }
 .pe-share { min-inline-size: 0; padding: 14px 16px; display: grid; gap: 12px; }
@@ -220,7 +276,7 @@ textarea#cb-text:focus-visible { outline: 0; }
 .pe-share label > span { display: grid; gap: 1px; font-size: 13px; color: var(--text-secondary); }
 .pe-share label b { font-size: 13.5px; font-weight: 600; color: var(--text); }
 .pe-share p, #pe-admin p { font-size: 12.5px; color: var(--ib-muted); }
-.pp-people .is-body { display: grid; gap: 12px; }
+.pp-panel .is-body { display: grid; gap: 12px; }
 #pe-admin:empty { display: none; }
 .pe-row { padding: 10px 0; border-top: 1px solid var(--border); }
 .pe-name { font-size: 13.5px; font-weight: 600; }
@@ -559,6 +615,8 @@ const PROJECT_BODY = `<div id="pj-trouble" aria-live="polite"></div>
     </form>
     <div class="pp-tabs" id="pp-tabs" role="tablist" aria-label="보기">
       <button type="button" role="tab" id="pp-tab-tasks" data-act="ppTab" data-tab="tasks" aria-controls="pp-tasks" aria-selected="true">작업</button>
+      <button type="button" role="tab" id="pp-tab-crons" data-act="ppTab" data-tab="crons" aria-controls="pp-crons" aria-selected="false" tabindex="-1">크론잡 <span class="ui-count" id="pp-tab-crons-n" hidden></span></button>
+      <button type="button" role="tab" id="pp-tab-usage" data-act="ppTab" data-tab="usage" aria-controls="pp-usage" aria-selected="false" tabindex="-1">사용량</button>
       <button type="button" role="tab" id="pp-tab-people" data-act="ppTab" data-tab="people" aria-controls="pp-people" aria-selected="false" tabindex="-1" hidden>공개와 허락</button>
       <button type="button" role="tab" id="pp-tab-memory" data-act="ppTab" data-tab="memory" aria-controls="pp-side" aria-selected="false" tabindex="-1">메모리 <span class="ui-count" id="pp-tab-asks" data-tone="wait" hidden></span></button>
     </div>
@@ -567,7 +625,38 @@ const PROJECT_BODY = `<div id="pj-trouble" aria-live="polite"></div>
       <div id="pp-groups">${GROUPS.map(groupHtml).join('')}</div>
       <p class="pp-none" id="pp-none" hidden></p>
     </section>
-    <section class="pp-people" id="pp-people" aria-label="공개와 허락">
+    <section class="pp-panel pp-crons" id="pp-crons" aria-label="크론잡">
+      <section class="ui-card" aria-labelledby="cr-h">
+        <header><h2 id="cr-h">정한 때마다 시키는 일</h2><button type="button" class="ui-btn is-sm is-end" id="cr-add" data-act="crAdd" hidden><i data-ui-icon="plus"></i>크론잡 더하기</button></header>
+        <div class="is-body">
+          <p class="mm-about">정한 때가 되면 이 프로젝트의 작업으로 실행합니다. 지침과 메모리를 읽고 시작하고, 더한 사람의 계정과 비용으로 실행합니다.</p>
+          <ul id="cr-rows" hidden></ul>
+          <p class="mm-none" id="cr-none" hidden>아직 크론잡이 없습니다.</p>
+        </div>
+      </section>
+    </section>
+    <section class="pp-panel pp-usage" id="pp-usage" aria-label="사용량">
+      <section class="ui-card" aria-labelledby="us-work-h">
+        <header><h2 id="us-work-h">활동</h2></header>
+        <div class="is-body"><dl class="us-tiles" id="us-work"></dl></div>
+      </section>
+      <section class="ui-card" aria-labelledby="us-tokens-h">
+        <header><h2 id="us-tokens-h">토큰</h2></header>
+        <div class="is-body">
+          <div class="us-sum"><strong id="us-total"></strong><span id="us-cost"></span></div>
+          <div id="us-bar" aria-hidden="true"></div>
+          <ul id="us-legend"></ul>
+          <div class="us-scroll"><table id="us-table" hidden>
+            <thead><tr><th scope="col">작업</th><th scope="col">결과물</th><th scope="col" class="is-num">토큰</th><th scope="col" class="is-num">비용</th><th scope="col" class="is-num">비중</th></tr></thead>
+            <tbody id="us-rows"></tbody>
+          </table></div>
+          <p class="mm-none" id="us-none" hidden>아직 작업이 없습니다.</p>
+          <p class="us-note">진행 중인 턴은 끝난 호출까지만 셉니다. 코드 변경은 PR의 줄 수이고, PR이 없는 작업은 작업 폴더에서 바뀐 줄 수입니다.</p>
+          <p class="us-note" id="us-mine" hidden>내가 볼 수 있는 작업만 셉니다.</p>
+        </div>
+      </section>
+    </section>
+    <section class="pp-panel pp-people" id="pp-people" aria-label="공개와 허락">
       <fieldset class="ui-card pe-share" id="pe-share" hidden>
         <legend>다른 사람에게 보이는 것</legend>
         <label><input type="radio" name="pe-share" value="work"><span><b>작업 진행</b><span>로그인한 모두가 이름, 목표, 작업과 비용을 봅니다. 지침과 메모리는 보이지 않습니다.</span></span></label>
@@ -623,11 +712,31 @@ const PROJECT_BODY = `<div id="pj-trouble" aria-live="polite"></div>
     </section>
   </aside>
 </div>
+<dialog id="cr-form" aria-labelledby="cr-title">
+  <form id="cr-in" novalidate>
+    <h3 id="cr-title">새 크론잡</h3>
+    <div class="pj-field"><label for="cr-prompt">시킬 일</label><textarea class="ui-input" id="cr-prompt" rows="4" maxlength="4000" placeholder="예: 어제 합친 PR을 훑어보고 문서에 빠진 것이 있으면 정리해 줘"></textarea></div>
+    <div class="pf-two">
+      <div class="pj-field"><label for="cr-kind">언제</label><select class="ui-input" id="cr-kind"><option value="hourly">매시간</option><option value="daily">매일</option><option value="weekdays">평일마다</option><option value="weekly">매주</option><option value="custom">직접 쓰기</option></select></div>
+      <div class="pj-field" id="cr-day-in" hidden><label for="cr-day">요일</label><select class="ui-input" id="cr-day"><option value="0">일요일</option><option value="1">월요일</option><option value="2">화요일</option><option value="3">수요일</option><option value="4">목요일</option><option value="5">금요일</option><option value="6">토요일</option></select></div>
+      <div class="pj-field" id="cr-time-in"><label for="cr-time">시각</label><input class="ui-input" type="time" id="cr-time" value="09:00"></div>
+      <div class="pj-field" id="cr-minute-in" hidden><label for="cr-minute">몇 분에</label><input class="ui-input" type="number" id="cr-minute" min="0" max="59" value="0"></div>
+      <div class="pj-field" id="cr-custom-in" hidden><label for="cr-custom">cron 식 (UTC)</label><input class="ui-input" type="text" id="cr-custom" autocomplete="off" spellcheck="false" placeholder="0 0 * * 1-5"></div>
+    </div>
+    <div class="pf-two">
+      <div class="pj-field"><label for="cr-channel">채널</label><select class="ui-input" id="cr-channel"></select></div>
+      <div class="pj-field"><label for="cr-mode">작업</label><select class="ui-input" id="cr-mode"><option value="fastlane">매번 새 작업으로 시작</option><option value="default">같은 작업에서 이어서</option></select></div>
+    </div>
+    <div id="cr-about"></div>
+    <div id="cr-note" aria-live="polite"></div>
+    <div class="pj-actions"><button type="button" class="ui-btn" data-act="crCancel">취소</button><button type="submit" class="ui-btn is-primary" id="cr-save">더하기</button></div>
+  </form>
+</dialog>
 <dialog id="pp-del" aria-labelledby="pp-del-h">
   <form id="pp-del-form" novalidate>
     <h3 id="pp-del-h">프로젝트를 삭제할까요?</h3>
     <div class="pp-del-list">
-      <p><strong>지워지는 것</strong>프로젝트, 지침, 메모리, 작업 목록. 되돌릴 수 없습니다.</p>
+      <p><strong>지워지는 것</strong>프로젝트, 지침, 메모리, 작업 목록, 크론잡. 되돌릴 수 없습니다.</p>
       <p><strong>남는 것</strong>Slack 스레드, PR, 작업 대화. 진행 중인 작업은 멈춥니다.</p>
     </div>
     <div class="pj-field"><label for="pp-del-name">삭제하려면 프로젝트 이름을 그대로 써 주세요: <span id="pp-del-what"></span></label><input class="ui-input" type="text" id="pp-del-name" autocomplete="off" spellcheck="false"></div>
@@ -675,7 +784,13 @@ export function renderProjectPage(): string {
     title: '프로젝트 · soma-work',
     css: PROJECT_CSS,
     body: PROJECT_BODY,
-    js: PROJECTS_COMMON_JS + PROJECT_MEMORY_JS + PROJECT_PEOPLE_JS + PROJECT_TASKS_JS,
+    js:
+      PROJECTS_COMMON_JS +
+      PROJECT_MEMORY_JS +
+      PROJECT_PEOPLE_JS +
+      PROJECT_CRONS_JS +
+      PROJECT_USAGE_JS +
+      PROJECT_TASKS_JS,
     elements: ['toaster', 'elapsed', 'menu'],
   });
 }

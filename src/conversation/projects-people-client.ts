@@ -19,6 +19,7 @@ PJ_ACTS.peAdmin = function () {
   pjToast({ title: '관리자 모드를 켰습니다', description: '대시보드에서도 켜진 상태입니다. 끄는 것도 대시보드에서 합니다.', duration: 8000 });
   cbPaint();
   pePaint();
+  crPaint();
 };
 
 // ── What waits for its owner's word ──

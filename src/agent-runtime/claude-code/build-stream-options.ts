@@ -65,6 +65,7 @@ import { isSafePathSegment, normalizeTmpPath } from '../../path-utils';
 import type { SdkPluginPath } from '../../plugin/types';
 import { getProjectMemoryStore, projectMemoryPromptBlock } from '../../project-memory-store';
 import { ProjectTurnRefusedError, projectPromptOfTurn, projectTurnOf } from '../../projects/turn';
+import { projectVault } from '../../projects/vault';
 import {
   adminSandboxProfile,
   credentialPaths,
@@ -441,10 +442,16 @@ export async function buildStreamOptions(
     // Get MCP configuration
     const modelCommandContext = deps.buildModelCommandContext(session, slackContext);
     // #1074 — slack-mcp says an upload's version from this conversation's artifact index.
-    const mcpSlackContext =
-      slackContext && session?.conversationId
-        ? { ...slackContext, conversationId: session.conversationId }
-        : slackContext;
+    // A cron job made in a project's task is the project's, for whoever may start tasks there by themselves.
+    const cronProject =
+      projectTurn && slackContext && projectVault().mayInstruct(projectTurn.project, slackContext.user)
+        ? projectTurn.project.id
+        : undefined;
+    const mcpSlackContext = slackContext && {
+      ...slackContext,
+      ...(session?.conversationId ? { conversationId: session.conversationId } : {}),
+      ...(cronProject ? { cronProjectId: cronProject } : {}),
+    };
     mcpConfig = await deps.mcpConfigBuilder.buildConfig(mcpSlackContext, modelCommandContext, execCtx);
     options.permissionMode = mcpConfig.permissionMode;
     if (mcpConfig.allowDangerouslySkipPermissions) {

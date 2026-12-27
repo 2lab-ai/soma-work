@@ -15,6 +15,7 @@
  *   POST   /api/projects/:id/people        { userId }        let someone instruct all of it
  *   DELETE /api/projects/:id/people/:person  { taskId? }     take it back, all of it or one task's
  *   POST   /api/projects/:id/asks/:ask     { decision, revision }   answer an instruction that waits
+ *   …      /api/projects/:id/crons         its cron jobs (project-crons.ts)
  *   GET    /api/projects/:id/memory
  *   POST   /api/projects/:id/memory        { kind, title, body }
  *   GET    /api/projects/:id/memory/:item                    one item with its earlier versions
@@ -75,6 +76,7 @@ import {
   wsAuthDeadline,
 } from './dashboard';
 import { sameOrigin } from './dictation-routes';
+import { registerProjectCronRoutes, removeCrons, takeBackCrons } from './project-crons';
 import { type BoardOf, boardsOnce, listView, peopleToAdd, projectJson, projectView } from './project-views';
 import { renderNoProjectPage, renderProjectPage, renderProjectsPage } from './projects-page';
 
@@ -156,9 +158,18 @@ function proposedText(now: string, proposal: { action: string; text: string }): 
   return `\n\n${now}`.endsWith(`\n\n${proposal.text}`) ? now : [now, proposal.text].filter(Boolean).join('\n\n');
 }
 
+/** What a route under a project does, for someone who may ask for it. */
+export type RunOnProject = (
+  project: Project,
+  request: FastifyRequest<OnProject>,
+  reply: FastifyReply,
+  viewer: ProjectViewer,
+  seen: SeenProject,
+) => void | Promise<void>;
+
 /** What a route under a project may be sent; each one checks the fields it reads. */
-interface OnProject {
-  Params: { id: string; item: string; proposal: string; person: string; ask: string };
+export interface OnProject {
+  Params: { id: string; item: string; proposal: string; person: string; ask: string; job: string };
   Body: Partial<
     Record<
       | 'rev'
@@ -172,7 +183,13 @@ interface OnProject {
       | 'userId'
       | 'taskId'
       | 'decision'
-      | 'revision',
+      | 'revision'
+      // A cron job's fields (project-crons.ts).
+      | 'prompt'
+      | 'expression'
+      | 'channel'
+      | 'mode'
+      | 'whole',
       unknown
     > & {
       // The memory checks these itself: a value of another type is refused as invalid.
@@ -215,16 +232,7 @@ export function registerProjectsRoutes(
    * Every route under a project: a request of someone who sees it. `need` is who else may ask for it: the ones who read
    * its instructions and memory (`inside`), its owner (`own`), or its owner and an admin in 관리자 모드 (`manage`).
    */
-  const onProject = (
-    need: 'see' | 'inside' | 'own' | 'manage',
-    run: (
-      project: Project,
-      request: FastifyRequest<OnProject>,
-      reply: FastifyReply,
-      viewer: ProjectViewer,
-      seen: SeenProject,
-    ) => void | Promise<void>,
-  ) =>
+  const onProject = (need: 'see' | 'inside' | 'own' | 'manage', run: RunOnProject) =>
     answered(async (request, reply) => {
       const viewer = projectViewerOf(request);
       const seen = seenProject(viewer, request.params.id);
@@ -343,6 +351,7 @@ export function registerProjectsRoutes(
         return void reply.status(400).send({ error: '프로젝트 이름이 다릅니다. 이름을 그대로 써야 삭제합니다' });
       }
       const { notStopped } = deleteProject(project.id);
+      removeCrons(project.id);
       logger.info('A project was deleted by its owner', { projectId: project.id });
       reply.send({ ok: true, notStopped });
     }),
@@ -413,6 +422,7 @@ export function registerProjectsRoutes(
         typeof taskId === 'string' ? taskId : undefined,
       );
       if (!saved.ok) return refuseProject(reply, saved);
+      if (typeof taskId !== 'string') takeBackCrons(project.id, request.params.person);
       logger.info('A permission in a project was taken back', {
         projectId: project.id,
         userId: request.params.person,
@@ -445,6 +455,8 @@ export function registerProjectsRoutes(
       reply.status(status).send({ error });
     }),
   );
+
+  registerProjectCronRoutes(server, write, onProject);
 
   // ── Memory ──
 
