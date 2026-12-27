@@ -191,9 +191,31 @@ describe('materializeProfile', () => {
       const one = version('same-size-1', { 'README.md': Buffer.from('AAAA') });
       const two = version('same-size-2', { 'README.md': Buffer.from('BBBB') });
       await make(n, mainSide({ plugins: { [one.hash]: one.bytes } }), one.hash);
-      await make(n, mainSide({ plugins: { [two.hash]: two.bytes } }), two.hash);
+      const main = mainSide({ plugins: { [two.hash]: two.bytes } });
+      await make(n, main, two.hash);
+      expect(sentBytes(main)).toBe(4);
       expect(fs.readFileSync(path.join(n.pluginsDir, two.hash, 'README.md'), 'utf8')).toBe('BBBB');
       expect(fs.readFileSync(path.join(n.pluginsDir, one.hash, 'README.md'), 'utf8')).toBe('AAAA');
+    });
+
+    it('a file the newest bundle holds in another version is taken from an older one', async () => {
+      const n = node('older');
+      const one = version('older-1', { 'README.md': Buffer.from('AAAA'), 'old.md': Buffer.from('old') });
+      const two = version('older-2', { 'README.md': Buffer.from('BBBB'), 'two.md': Buffer.from('two') });
+      const back = version('older-3', {
+        'README.md': Buffer.from('AAAA'),
+        'old.md': Buffer.from('old'),
+        'two.md': Buffer.from('two'),
+        'new.md': Buffer.from('brand new'),
+      });
+      for (const [i, kept] of [one, two].entries()) {
+        await make(n, mainSide({ plugins: { [kept.hash]: kept.bytes } }), kept.hash);
+        fs.utimesSync(path.join(n.pluginsDir, kept.hash), new Date(1e6 * (i + 1)), new Date(1e6 * (i + 1)));
+      }
+      const main = mainSide({ plugins: { [back.hash]: back.bytes } });
+      await make(n, main, back.hash);
+      expect(sentBytes(main)).toBe('brand new'.length);
+      expect(packPluginBundle(path.join(n.pluginsDir, back.hash)).hash).toBe(back.hash);
     });
 
     it('files come from any bundle here, and a damaged copy is mended from what is left of it', async () => {

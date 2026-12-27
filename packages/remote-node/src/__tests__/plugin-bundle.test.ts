@@ -133,4 +133,11 @@ describe('plugin bundles', () => {
       expect(() => layOutPluginBundle(bad)).toThrow(PluginBundleError);
     }
   });
+
+  it('an index names at most 20,000 entries', () => {
+    const index = (count: number) =>
+      gzipSync(JSON.stringify(Array.from({ length: count }, (_, i) => ({ p: `d${i}`, t: 'd', x: false, n: 0 }))));
+    expect(layOutPluginBundle(index(20_000)).files).toEqual([]);
+    expect(() => layOutPluginBundle(index(20_001))).toThrow(PluginBundleError);
+  });
 });
