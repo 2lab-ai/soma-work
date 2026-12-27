@@ -1,6 +1,6 @@
 /**
- * An instruction the model proposed in a turn another person started: they may confirm it in an ordinary task, and no
- * more once the task is in a project, where only the owner says what it is told.
+ * An instruction the model proposed in a turn another person started: they may confirm it for that task, in a project
+ * too, for their turn ran only because its owner had let them in. Nobody else may.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openTestVault, type TestVault } from '../../../test-utils/project-vault';
@@ -42,25 +42,20 @@ function setup(taskId: string) {
   return { press, session, store, updateSessionResources };
 }
 
-describe('InstructionConfirmActionHandler in a project’s task', () => {
-  it('the person whose turn proposed it neither confirms nor rejects it', async () => {
-    const { press, session, store, updateSessionResources } = setup('t-project');
-    await press('handleYes', OTHER);
-    await press('handleNo', OTHER);
+describe.each(['t-project', 't-ordinary'])('InstructionConfirmActionHandler, %s', (taskId) => {
+  it('the owner and the person whose turn proposed it answer it', async () => {
+    for (const who of [OWNER, OTHER]) {
+      const { press, updateSessionResources } = setup(taskId);
+      await press('handleYes', who);
+      expect(updateSessionResources, who).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('nobody else does', async () => {
+    const { press, store, updateSessionResources } = setup(taskId);
+    await press('handleYes', 'U0THIRD1');
+    await press('handleNo', 'U0THIRD1');
     expect(updateSessionResources).not.toHaveBeenCalled();
-    expect(session.pendingInstructionRejection).toBeUndefined();
     expect(store.delete).not.toHaveBeenCalled();
-  });
-
-  it('the owner does', async () => {
-    const { press, updateSessionResources } = setup('t-project');
-    await press('handleYes', OWNER);
-    expect(updateSessionResources).toHaveBeenCalledTimes(1);
-  });
-
-  it('in an ordinary task that person does too, as before', async () => {
-    const { press, updateSessionResources } = setup('t-ordinary');
-    await press('handleYes', OTHER);
-    expect(updateSessionResources).toHaveBeenCalledTimes(1);
   });
 });

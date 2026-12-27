@@ -2,7 +2,7 @@
  * The project pages and what they read and write.
  *
  *   GET    /dashboard/projects · /dashboard/projects/:id     the pages (static shells)
- *   GET    /api/projects                                     the signed-in user's projects
+ *   GET    /api/projects                                     the projects the signed-in user sees
  *   POST   /api/projects                   { name, goal?, instructions?, channelId?, repo?, model?, effort? }
  *   GET    /api/projects/:id                                 the project, its tasks, and the list beside it
  *   PATCH  /api/projects/:id               { rev, patch }    409 with the latest when it changed meanwhile
@@ -10,6 +10,11 @@
  *   POST   /api/projects/:id/archive       { archived }
  *   DELETE /api/projects/:id               { name }          its name typed again
  *   POST   /api/projects/:id/tasks         { sessionKey }    프로젝트에 넣기: a task that runs already
+ *   POST   /api/projects/:id/share         { share }         what others see of it
+ *   GET    /api/projects/:id/people                          whom one can let in
+ *   POST   /api/projects/:id/people        { userId }        let someone instruct all of it
+ *   DELETE /api/projects/:id/people/:person  { taskId? }     take it back, all of it or one task's
+ *   POST   /api/projects/:id/asks/:ask     { decision, revision }   answer an instruction that waits
  *   GET    /api/projects/:id/memory
  *   POST   /api/projects/:id/memory        { kind, title, body }
  *   GET    /api/projects/:id/memory/:item                    one item with its earlier versions
@@ -19,13 +24,15 @@
  *   POST   /api/projects/:id/proposals/:proposal    { accept, rev }
  *   WS     /ws/projects[?id=]                                the same JSON as the GET, sent when it changes
  *
- * A project is there for the person who made it alone, signed in with Slack, with `projects` on. Everyone else, an
- * admin too, gets the same 404 as for an id that never was (`ownProject`). New tasks and commands go through the
- * dashboard's own routes (`POST /api/dashboard/new-task` with `projectId`, `/session/:key/command`).
+ * Everyone signed in with Slack reads a project's work, each what they may see of it (project-views.ts); one its owner
+ * keeps to themselves is a 404 like an id that never was. Changing it is its owner's. Letting people in and out, and
+ * answering an instruction that waits, is its owner's and an admin's in 관리자 모드. New tasks and commands go through
+ * the dashboard's own routes (`POST /api/dashboard/new-task` with `projectId`, `/session/:key/command`), which ask the
+ * owner when they have to.
  */
 
 import { isDeepStrictEqual } from 'node:util';
-import type { ItemKind, MemoryItem, MemoryView, Proposal, Refusal } from '@soma/process-shared/projects/memory.js';
+import type { ItemKind, MemoryItem, MemoryView, Refusal } from '@soma/process-shared/projects/memory.js';
 import {
   CORE_MEMORY_LIMIT,
   coreMemoryLine,
@@ -33,21 +40,42 @@ import {
   ITEM_TITLE_MAX,
 } from '@soma/process-shared/projects/memory.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { getInstructionApprovals } from '../instruction-approval';
 import { Logger } from '../logger';
-import { NO_PROJECT_TEXT, ownProject, projectsOn } from '../projects/access';
-import { type ProjectBoard, projectBoard } from '../projects/board';
-import { archiveProject, deleteProject, sessionKeyOfTask } from '../projects/lifecycle';
-import { putIntoProject } from '../projects/task';
-import { ARCHIVED_TEXT, type Project, type ProjectPatch, type ProjectRefusal, projectVault } from '../projects/vault';
 import {
+  NO_PROJECT_TEXT,
+  type ProjectViewer,
+  projectsOn,
+  type SeenProject,
+  seenProject,
+  seenProjects,
+} from '../projects/access';
+import { archiveProject, deleteProject } from '../projects/lifecycle';
+import { putIntoProject } from '../projects/task';
+import {
+  ARCHIVED_TEXT,
+  type Project,
+  type ProjectPatch,
+  type ProjectRefusal,
+  type ProjectShare,
+  projectVault,
+} from '../projects/vault';
+import { isInstructionApprovalDecision } from '../slack/instruction-approval-blocks';
+import {
+  adminModeOpts,
+  broadcastSessionUpdate,
   broadcastSingleSessionUpdate,
+  INSTRUCTION_ANSWER_REFUSAL,
   liveCardOf,
   onBoardChange,
+  ownerNameOf,
+  projectViewerOf,
   signedInUserId,
   stripSelfInstancePrefix,
   wsAuthDeadline,
 } from './dashboard';
 import { sameOrigin } from './dictation-routes';
+import { type BoardOf, boardsOnce, listView, peopleToAdd, projectJson, projectView } from './project-views';
 import { renderNoProjectPage, renderProjectPage, renderProjectsPage } from './projects-page';
 
 const logger = new Logger('ProjectsRoutes');
@@ -60,63 +88,6 @@ const MAX_SOCKETS = 100;
 const PUSH_MS = 1_000;
 
 // ── What the pages read ──────────────────────────────────────────────────────────────────────────────────────────
-
-const boardOf = (project: Project): ProjectBoard =>
-  projectBoard(project, (taskId) => {
-    const key = sessionKeyOfTask(taskId);
-    const live = key ? liveCardOf(key) : undefined;
-    return key && live ? { key, ...live } : undefined;
-  });
-
-const activityOf = (project: Project, board: ProjectBoard) =>
-  Math.max(project.updatedAt, board.tasks[0]?.lastActivityAt ?? 0);
-
-/** The person's projects, the last used first; `known` is a board that was made already. */
-function listOf(userId: string, known?: { id: string; board: ProjectBoard }) {
-  return projectVault()
-    .ofOwner(userId)
-    .map((project) => {
-      const board = known?.id === project.id ? known.board : boardOf(project);
-      return {
-        id: project.id,
-        name: project.name,
-        goal: project.goal,
-        status: project.status,
-        counts: board.counts,
-        costUsd: board.costUsd,
-        lastActivityAt: activityOf(project, board),
-      };
-    })
-    .sort((a, b) => b.lastActivityAt - a.lastActivityAt);
-}
-
-const listView = (userId: string) => ({ projects: listOf(userId) });
-
-function projectJson(project: Project) {
-  const { earlier: _earlier, ...rest } = project;
-  return rest;
-}
-
-/** The memory's revision, for the page to know when to read it again; null while its file cannot be read. */
-function memoryRevOf(projectId: string): number | null {
-  try {
-    return projectVault().memory(projectId).view().rev;
-  } catch {
-    return null;
-  }
-}
-
-function projectView(project: Project) {
-  const board = boardOf(project);
-  return {
-    project: projectJson(project),
-    ...board,
-    lastActivityAt: activityOf(project, board),
-    memoryRev: memoryRevOf(project.id),
-    /** The list beside the project. */
-    projects: listOf(project.ownerId, { id: project.id, board }),
-  };
-}
 
 function itemJson(item: MemoryItem) {
   const { earlier, ...rest } = item;
@@ -180,16 +151,30 @@ function patchOf(body: unknown): ProjectPatch {
  * What the accepted proposal makes of the goal or the instructions. The text is saved before the proposal is settled:
  * a proposal whose words are at the end already was only half answered, and they are not added again.
  */
-function proposedText(now: string, proposal: Proposal): string {
+function proposedText(now: string, proposal: { action: string; text: string }): string {
   if (proposal.action !== 'append') return proposal.text;
   return `\n\n${now}`.endsWith(`\n\n${proposal.text}`) ? now : [now, proposal.text].filter(Boolean).join('\n\n');
 }
 
 /** What a route under a project may be sent; each one checks the fields it reads. */
 interface OnProject {
-  Params: { id: string; item: string; proposal: string };
+  Params: { id: string; item: string; proposal: string; person: string; ask: string };
   Body: Partial<
-    Record<'rev' | 'patch' | 'archived' | 'sessionKey' | 'pinned' | 'version' | 'accept', unknown> & {
+    Record<
+      | 'rev'
+      | 'patch'
+      | 'archived'
+      | 'sessionKey'
+      | 'pinned'
+      | 'version'
+      | 'accept'
+      | 'share'
+      | 'userId'
+      | 'taskId'
+      | 'decision'
+      | 'revision',
+      unknown
+    > & {
       // The memory checks these itself: a value of another type is refused as invalid.
       name: string;
       kind: ItemKind;
@@ -212,10 +197,10 @@ export function registerProjectsRoutes(
 
   /** An answer whatever happens: a file that cannot be read or written is told as that, without its path. */
   const answered =
-    (run: (request: FastifyRequest<OnProject>, reply: FastifyReply, userId: string | undefined) => void) =>
+    (run: (request: FastifyRequest<OnProject>, reply: FastifyReply) => void | Promise<void>) =>
     async (request: FastifyRequest<OnProject>, reply: FastifyReply): Promise<void> => {
       try {
-        run(request, reply, signedInUserId(request));
+        await run(request, reply);
       } catch (error) {
         logger.error('A project request failed', {
           projectId: request.params.id,
@@ -226,33 +211,58 @@ export function registerProjectsRoutes(
       }
     };
 
-  /** Every route under a project: its owner's request, and the project as it stands. */
+  /**
+   * Every route under a project: a request of someone who sees it. `need` is who else may ask for it: the ones who read
+   * its instructions and memory (`inside`), its owner (`own`), or its owner and an admin in 관리자 모드 (`manage`).
+   */
   const onProject = (
-    run: (project: Project, request: FastifyRequest<OnProject>, reply: FastifyReply, userId: string) => void,
+    need: 'see' | 'inside' | 'own' | 'manage',
+    run: (
+      project: Project,
+      request: FastifyRequest<OnProject>,
+      reply: FastifyReply,
+      viewer: ProjectViewer,
+      seen: SeenProject,
+    ) => void | Promise<void>,
   ) =>
-    answered((request, reply, userId) => {
-      const project = ownProject(userId, request.params.id);
-      if (!userId || !project) return void reply.status(404).send({ error: NO_PROJECT_TEXT });
+    answered(async (request, reply) => {
+      const viewer = projectViewerOf(request);
+      const seen = seenProject(viewer, request.params.id);
+      if (!viewer || !seen) return void reply.status(404).send({ error: NO_PROJECT_TEXT });
+      const may =
+        seen.isOwner ||
+        need === 'see' ||
+        (need === 'inside' && seen.inside) ||
+        (need === 'manage' && !!adminModeOpts(request));
+      if (!may) return void reply.status(403).send({ error: refusalOf(need, viewer) });
       try {
-        run(project, request, reply, userId);
+        await run(seen.project, request, reply, viewer, seen);
       } finally {
         if (request.method !== 'GET') changed();
       }
     });
+  const refusalOf = (need: 'see' | 'inside' | 'own' | 'manage', viewer: ProjectViewer): string => {
+    if (need === 'inside') return '이 프로젝트의 지침과 메모리는 만든 사람이 공개하지 않았습니다';
+    if (need === 'manage' && viewer.isAdmin) return '관리자 모드를 켜면 할 수 있습니다';
+    return '프로젝트를 만든 사람만 할 수 있습니다';
+  };
+
+  const seesAny = (viewer: ProjectViewer | undefined): viewer is ProjectViewer =>
+    !!viewer && (projectsOn(viewer.userId) || seenProjects(viewer).length > 0);
 
   server.get<OnProject>(
     '/dashboard/projects',
     read,
-    answered((_request, reply, userId) => {
-      if (projectsOn(userId)) page(reply, renderProjectsPage());
+    answered((request, reply) => {
+      if (seesAny(projectViewerOf(request))) page(reply, renderProjectsPage());
       else page(reply, renderNoProjectPage(), 404);
     }),
   );
   server.get<OnProject>(
     '/dashboard/projects/:id',
     read,
-    answered((request, reply, userId) => {
-      if (ownProject(userId, request.params.id)) page(reply, renderProjectPage());
+    answered((request, reply) => {
+      if (seenProject(projectViewerOf(request), request.params.id)) page(reply, renderProjectPage());
       else page(reply, renderNoProjectPage(), 404);
     }),
   );
@@ -262,16 +272,18 @@ export function registerProjectsRoutes(
   server.get<OnProject>(
     '/api/projects',
     read,
-    answered((_request, reply, userId) => {
-      if (!projectsOn(userId)) return void reply.status(404).send({ error: NO_PROJECT_TEXT });
-      reply.send(listView(userId));
+    answered((request, reply) => {
+      const viewer = projectViewerOf(request);
+      if (!seesAny(viewer)) return void reply.status(404).send({ error: NO_PROJECT_TEXT });
+      reply.send(listView(viewer));
     }),
   );
 
   server.post<OnProject>(
     '/api/projects',
     write,
-    answered((request, reply, userId) => {
+    answered((request, reply) => {
+      const userId = signedInUserId(request);
       if (!projectsOn(userId)) return void reply.status(404).send({ error: NO_PROJECT_TEXT });
       const made = projectVault().create(userId, patchOf(request.body));
       if (!made.ok) return refuseProject(reply, made);
@@ -283,15 +295,15 @@ export function registerProjectsRoutes(
   server.get<OnProject>(
     '/api/projects/:id',
     read,
-    onProject((project, _request, reply) => {
-      reply.send(projectView(project));
+    onProject('see', (_project, _request, reply, viewer, seen) => {
+      reply.send(projectView(viewer, seen));
     }),
   );
 
   server.patch<OnProject>(
     '/api/projects/:id',
     write,
-    onProject((project, request, reply) => {
+    onProject('own', (project, request, reply) => {
       const patch = patchOf(request.body?.patch);
       if (!Object.keys(patch).length) return void reply.status(400).send({ error: NOTHING_TEXT });
       const saved = projectVault().update(project.id, revOf(request.body), patch);
@@ -303,7 +315,7 @@ export function registerProjectsRoutes(
   server.get<OnProject>(
     '/api/projects/:id/earlier',
     read,
-    onProject((project, _request, reply) => {
+    onProject('own', (project, _request, reply) => {
       reply.send({ earlier: [...project.earlier].reverse() });
     }),
   );
@@ -311,7 +323,7 @@ export function registerProjectsRoutes(
   server.post<OnProject>(
     '/api/projects/:id/archive',
     write,
-    onProject((project, request, reply) => {
+    onProject('own', (project, request, reply) => {
       if (request.body?.archived !== true && request.body?.archived !== false) {
         return void reply.status(400).send({ error: 'archived must be a boolean' });
       }
@@ -326,7 +338,7 @@ export function registerProjectsRoutes(
   server.delete<OnProject>(
     '/api/projects/:id',
     write,
-    onProject((project, request, reply) => {
+    onProject('own', (project, request, reply) => {
       if (request.body?.name !== project.name) {
         return void reply.status(400).send({ error: '프로젝트 이름이 다릅니다. 이름을 그대로 써야 삭제합니다' });
       }
@@ -339,7 +351,7 @@ export function registerProjectsRoutes(
   server.post<OnProject>(
     '/api/projects/:id/tasks',
     write,
-    onProject((project, request, reply, userId) => {
+    onProject('see', (project, request, reply, { userId }) => {
       const wireKey = request.body?.sessionKey;
       const key = typeof wireKey === 'string' ? stripSelfInstancePrefix(wireKey) : null;
       const live = key ? liveCardOf(key) : undefined;
@@ -353,6 +365,87 @@ export function registerProjectsRoutes(
     }),
   );
 
+  // ── Who sees it, and who may instruct ──
+
+  server.post<OnProject>(
+    '/api/projects/:id/share',
+    write,
+    onProject('own', (project, request, reply) => {
+      const saved = projectVault().setShare(project.id, request.body?.share as ProjectShare);
+      if (!saved.ok) return refuseProject(reply, saved);
+      broadcastSessionUpdate();
+      reply.send({ ok: true, project: projectJson(saved.project) });
+    }),
+  );
+
+  server.get<OnProject>(
+    '/api/projects/:id/people',
+    read,
+    onProject('see', (project, _request, reply, viewer, seen) => {
+      if (!seen.isOwner && !viewer.isAdmin) return void reply.status(403).send({ error: refusalOf('own', viewer) });
+      reply.send({ people: peopleToAdd(project) });
+    }),
+  );
+
+  server.post<OnProject>(
+    '/api/projects/:id/people',
+    write,
+    onProject('manage', (project, request, reply, viewer) => {
+      const userId = request.body?.userId;
+      if (typeof userId !== 'string' || !peopleToAdd(project).some(({ id }) => id === userId)) {
+        return void reply.status(400).send({ error: '허락할 사람을 찾을 수 없습니다. 목록에서 다시 골라 주세요' });
+      }
+      const saved = projectVault().allow(project.id, { userId, name: ownerNameOf(userId), by: viewer.userId });
+      if (!saved.ok) return refuseProject(reply, saved);
+      logger.info('Someone was let into a project', { projectId: project.id, userId, by: viewer.userId });
+      reply.send({ ok: true });
+    }),
+  );
+
+  server.delete<OnProject>(
+    '/api/projects/:id/people/:person',
+    write,
+    onProject('manage', (project, request, reply, viewer) => {
+      const taskId = request.body?.taskId;
+      const saved = projectVault().disallow(
+        project.id,
+        request.params.person,
+        typeof taskId === 'string' ? taskId : undefined,
+      );
+      if (!saved.ok) return refuseProject(reply, saved);
+      logger.info('A permission in a project was taken back', {
+        projectId: project.id,
+        userId: request.params.person,
+        by: viewer.userId,
+      });
+      reply.send({ ok: true });
+    }),
+  );
+
+  server.post<OnProject>(
+    '/api/projects/:id/asks/:ask',
+    write,
+    onProject('manage', async (project, request, reply, viewer) => {
+      const { decision, revision } = request.body ?? {};
+      if (!isInstructionApprovalDecision(decision)) return void reply.status(400).send({ error: '잘못된 값입니다' });
+      const approvals = getInstructionApprovals();
+      if (!approvals?.pendingForProject(project.id).some(({ requestId }) => requestId === request.params.ask)) {
+        return void reply.status(404).send({ error: '이미 답했거나 끝난 요청입니다' });
+      }
+      const result = await approvals.answer({
+        requestId: request.params.ask,
+        decision,
+        actor: viewer.userId,
+        surface: 'dashboard',
+        ...(typeof revision === 'number' ? { revision } : {}),
+        ...adminModeOpts(request),
+      });
+      if (result.ok) return void reply.send({ ok: true, decision: result.decision });
+      const [status, error] = INSTRUCTION_ANSWER_REFUSAL[result.reason];
+      reply.status(status).send({ error });
+    }),
+  );
+
   // ── Memory ──
 
   const memoryOf = (project: Project) => projectVault().memory(project.id);
@@ -360,15 +453,17 @@ export function registerProjectsRoutes(
   server.get<OnProject>(
     '/api/projects/:id/memory',
     read,
-    onProject((project, _request, reply) => {
-      reply.send(memoryJson(memoryOf(project).view()));
+    onProject('inside', (project, _request, reply, _viewer, seen) => {
+      const view = memoryOf(project).view();
+      // What waits for its owner's answer is theirs to read.
+      reply.send(memoryJson(seen.isOwner ? view : { ...view, proposals: [] }));
     }),
   );
 
   server.post<OnProject>(
     '/api/projects/:id/memory',
     write,
-    onProject((project, request, reply, userId) => {
+    onProject('own', (project, request, reply, { userId }) => {
       const { kind, title, body } = request.body ?? {};
       const saved = memoryOf(project).add({ type: 'user', userId }, { kind, title, body });
       if (!saved.ok) return refuseMemory(reply, saved);
@@ -379,7 +474,7 @@ export function registerProjectsRoutes(
   server.get<OnProject>(
     '/api/projects/:id/memory/:item',
     read,
-    onProject((project, request, reply) => {
+    onProject('inside', (project, request, reply) => {
       const { items, deleted } = memoryOf(project).view();
       const item = [...items, ...deleted].find(({ id }) => id === request.params.item);
       if (!item) return void reply.status(404).send({ error: MEMORY_REFUSAL.missing });
@@ -390,7 +485,7 @@ export function registerProjectsRoutes(
   server.patch<OnProject>(
     '/api/projects/:id/memory/:item',
     write,
-    onProject((project, request, reply, userId) => {
+    onProject('own', (project, request, reply, { userId }) => {
       const { kind, title, body, pinned } = request.body ?? {};
       const memory = memoryOf(project);
       const rev = revOf(request.body);
@@ -410,7 +505,7 @@ export function registerProjectsRoutes(
   server.delete<OnProject>(
     '/api/projects/:id/memory/:item',
     write,
-    onProject((project, request, reply, userId) => {
+    onProject('own', (project, request, reply, { userId }) => {
       const saved = memoryOf(project).remove({ type: 'user', userId }, request.params.item, revOf(request.body));
       if (!saved.ok) return refuseMemory(reply, saved);
       reply.send({ ok: true, item: itemJson(saved.item), usage: saved.usage });
@@ -420,7 +515,7 @@ export function registerProjectsRoutes(
   server.post<OnProject>(
     '/api/projects/:id/memory/:item/restore',
     write,
-    onProject((project, request, reply) => {
+    onProject('own', (project, request, reply) => {
       const version = request.body?.version;
       const saved = memoryOf(project).restore(
         request.params.item,
@@ -435,12 +530,12 @@ export function registerProjectsRoutes(
   server.post<OnProject>(
     '/api/projects/:id/proposals/:proposal',
     write,
-    onProject((project, request, reply, userId) => {
+    onProject('own', (project, request, reply, { userId }) => {
       const memory = memoryOf(project);
       const proposal = memory.view().proposals.find(({ id }) => id === request.params.proposal);
       if (!proposal) return void reply.status(404).send({ error: '이미 답했거나 없어진 제안입니다' });
       if (request.body?.accept === true) {
-        if (typeof proposal.target === 'string') {
+        if (proposal.target === 'goal' || proposal.target === 'instructions') {
           const saved = projectVault().update(project.id, revOf(request.body), {
             [proposal.target]: proposedText(project[proposal.target], proposal),
           });
@@ -460,7 +555,7 @@ export function registerProjectsRoutes(
   // ── Live updates ──
 
   interface Watcher {
-    userId: string;
+    viewer: ProjectViewer;
     projectId?: string;
     last: unknown;
     send(message: object): void;
@@ -470,12 +565,13 @@ export function registerProjectsRoutes(
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   /** Tell a page what it shows, when that changed; a project that is no longer there closes its page's socket. */
-  function push(watcher: Watcher): void {
+  function push(watcher: Watcher, boardOf: BoardOf): void {
+    const { viewer, projectId } = watcher;
     let view: object | undefined;
-    if (watcher.projectId === undefined) view = projectsOn(watcher.userId) ? listView(watcher.userId) : undefined;
+    if (projectId === undefined) view = seesAny(viewer) ? listView(viewer, boardOf) : undefined;
     else {
-      const project = ownProject(watcher.userId, watcher.projectId);
-      view = project && projectView(project);
+      const seen = seenProject(viewer, projectId);
+      view = seen && projectView(viewer, seen, boardOf);
     }
     if (!view) {
       watcher.send({ type: 'gone' });
@@ -491,9 +587,10 @@ export function registerProjectsRoutes(
     if (timer || !watchers.size) return;
     timer = setTimeout(() => {
       timer = undefined;
+      const boardOf = boardsOnce();
       for (const watcher of watchers) {
         try {
-          push(watcher);
+          push(watcher, boardOf);
         } catch (error) {
           logger.error('A project page was not told of a change', { projectId: watcher.projectId, error });
         }
@@ -515,13 +612,13 @@ export function registerProjectsRoutes(
     { websocket: true, preHandler: [authMiddleware] } as never,
     // biome-ignore lint/suspicious/noExplicitAny: the socket of @fastify/websocket, registered in dashboard.ts
     ((socket: any, request: any) => {
-      const userId = signedInUserId(request);
+      const viewer = projectViewerOf(request);
       const until = wsAuthDeadline(request?.authContext?.mode, request?.headers?.cookie);
-      if (!userId || !sameOrigin(request?.headers ?? {})) return socket.close(1008, 'refused');
+      if (!viewer || !sameOrigin(request?.headers ?? {})) return socket.close(1008, 'refused');
       if (watchers.size >= MAX_SOCKETS) return socket.close(1013, 'busy');
       const projectId = request?.query?.id;
       const watcher: Watcher = {
-        userId,
+        viewer,
         ...(projectId === undefined ? {} : { projectId: String(projectId) }),
         last: undefined,
         send: (message) => {
@@ -557,7 +654,7 @@ export function registerProjectsRoutes(
       });
       socket.on('error', () => watcher.close(1011, 'error'));
       try {
-        push(watcher);
+        push(watcher, boardsOnce());
       } catch (error) {
         logger.error('A project page’s first view failed', { projectId: watcher.projectId, error });
       }

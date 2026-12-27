@@ -14,7 +14,6 @@
 
 import type { ClaudeHandler } from '../../claude-handler';
 import { Logger } from '../../logger';
-import { projectMembershipOf } from '../../projects/turn';
 import type { ConversationSession, SessionResourceUpdateRequest } from '../../types';
 import {
   buildInstructionAppliedBlocks,
@@ -182,10 +181,10 @@ export class InstructionConfirmActionHandler {
   static readonly ACTION_ID_NO_PREFIX = `${INSTRUCTION_CONFIRM_NO_ACTION}:`;
 }
 
-/** The session's owner, or the person whose turn proposed the write — in a project's task the owner alone. */
+/** The session's owner, or the person whose turn proposed the write. */
 function mayAnswer(clicker: string, session: ConversationSession, requesterId: string): boolean {
   if (session.ownerId === clicker) return true;
-  return requesterId === clicker && !projectMembershipOf(session.taskId);
+  return requesterId === clicker;
 }
 
 /**

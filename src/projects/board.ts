@@ -52,6 +52,8 @@ export interface ProjectTaskView
     | 'lastActivityAt'
     | 'endedAt'
     | 'conversationId'
+    | 'ownerId'
+    | 'channelId'
     | 'damaged'
   > {
   group: TaskGroup;
@@ -60,6 +62,8 @@ export interface ProjectTaskView
   error?: string;
   /** Its live session's key: a command can go to it, and its card can be opened. */
   sessionKey?: string;
+  /** The thread's key, while it waits in line and has no session of its own. */
+  threadKey?: string;
   threadUrl?: string;
 }
 
@@ -127,6 +131,8 @@ function taskView(project: Project, record: ProjectTask, live: LiveTask | undefi
     ...(error ? { error } : {}),
     ...(live ? { sessionKey: live.key } : record.endedAt ? { endedAt: record.endedAt } : {}),
     ...(threadUrl ? { threadUrl } : {}),
+    channelId: record.channelId,
+    ownerId: record.ownerId ?? project.ownerId,
     ...(record.conversationId ? { conversationId: record.conversationId } : {}),
     ...(record.joinedLate ? { joinedLate: true } : {}),
     ...(record.damaged ? { damaged: true } : {}),
@@ -134,16 +140,18 @@ function taskView(project: Project, record: ProjectTask, live: LiveTask | undefi
 }
 
 /**
- * What waits in its owner's line and would run in the project: its new tasks, whose first message has not run (they have
+ * What waits in a person's line and would run in the project: its new tasks, whose first message has not run (they have
  * no record yet), and messages to the tasks it has. A closed one goes on in its project from its thread alone, so its
  * message does not name the project.
  */
 export function waitingInLine(project: Project, records = projectVault().tasks(project.id)): UserTaskEntry[] {
-  const threads = new Set(records.map((record) => record.sessionKey));
+  const threads = new Map(records.map((record) => [record.sessionKey, record.taskId]));
   const entries = getActiveUserTaskQueue()?.queue.snapshot().entries ?? [];
   return entries.filter(
     (entry) =>
-      entry.userId === project.ownerId && (entry.message?.projectId === project.id || threads.has(entry.sessionKey)),
+      entry.message?.projectId === project.id ||
+      (threads.has(entry.sessionKey) &&
+        projectVault().mayInstruct(project, entry.userId, threads.get(entry.sessionKey))),
   );
 }
 
@@ -159,6 +167,9 @@ function queuedView(project: Project, entry: UserTaskEntry): ProjectTaskView {
     joinedAt: entry.enqueuedAt,
     lastActivityAt: entry.enqueuedAt,
     ...(project.status === 'archived' ? { group: 'done' } : { group: 'running', note: 'queued' }),
+    channelId: entry.channel,
+    ownerId: entry.userId,
+    threadKey: entry.sessionKey,
     ...(threadUrl ? { threadUrl } : {}),
   };
 }
@@ -172,6 +183,10 @@ export function projectBoard(project: Project, liveOf: (taskId: string) => LiveT
       .map((entry) => queuedView(project, entry)),
     ...records.map((record) => taskView(project, record, liveOf(record.taskId))),
   ].sort((a, b) => b.lastActivityAt - a.lastActivityAt);
+  return summed(tasks);
+}
+
+function summed(tasks: ProjectTaskView[]): ProjectBoard {
   const counts: ProjectBoard['counts'] = { answer: 0, review: 0, running: 0, resting: 0, done: 0 };
   let costUsd = 0;
   for (const task of tasks) {
@@ -179,4 +194,9 @@ export function projectBoard(project: Project, liveOf: (taskId: string) => LiveT
     costUsd += task.costUsd;
   }
   return { tasks, counts, costUsd };
+}
+
+/** The board of someone who may not see every task of it: what is left out is not counted either. */
+export function boardOfSeen(board: ProjectBoard, seen: (task: ProjectTaskView) => boolean): ProjectBoard {
+  return board.tasks.every(seen) ? board : summed(board.tasks.filter(seen));
 }

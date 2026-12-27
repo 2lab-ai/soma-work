@@ -1,7 +1,7 @@
 /**
- * Who may give a project's task work from the dashboard: the person who made the project, signed in as themselves.
- * Everybody else, an admin in admin mode and a viewer token too, is told so with one code on every write route. What
- * ends work stays open to an admin, and a task in no project is as it was.
+ * Who may give a project's task work from the dashboard: people signed in as themselves, never a viewer token. The
+ * person who made the project and those they let in instruct it; anyone else's words wait for that person, and an admin
+ * in admin mode goes at once, onto the task's list. A task in no project is as it was.
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -45,7 +45,9 @@ const PLAIN = 'C0WORK-200.000';
 const WORK = 'work:C0WORK:400.000';
 const WORK_OLDER = 'C0WORK-400.000';
 const ARCHIVED = { sessionKey: 'C0WORK-300.000', archivedAt: 1793600000000 };
-const REFUSAL = { error: '프로젝트 작업은 만든 사람만 지시할 수 있습니다', code: 'project_owner_only' };
+const REFUSAL = { error: '프로젝트 작업에는 Slack 계정으로 로그인해야 지시할 수 있습니다', code: 'sign_in' };
+/** An instruction or an answer: anyone signed in may send one, as themselves. */
+const INSTRUCTS = /^(command|queue|plan|user-action|answer|submit)/;
 
 /** Every route that gives a session work or answers it: the path after its key, a good body, what must not run. */
 const GIVES_WORK: Array<[route: string, body: object, handler: string]> = [
@@ -83,7 +85,8 @@ const ENDS_WORK: Array<[route: string, body: object, handler: string]> = [
   ['goal', { action: 'delete', goalId: 'g1', expect: 'current' }, 'goal'],
 ];
 
-describe('a project’s task on the dashboard — only the person who made it gives it work', () => {
+describe('a project’s task on the dashboard — who gives it work', () => {
+  let mayInstruct: typeof import('../../projects/turn').mayInstructProjectTask;
   let web: typeof import('../web-server');
   let test: import('../../test-utils/project-vault').TestVault;
   let project: import('../../projects/vault').Project;
@@ -105,6 +108,7 @@ describe('a project’s task on the dashboard — only the person who made it gi
     test.join(project, 'task_1');
     test.join(project, 'task_3');
     test.join(project, 'task_4');
+    mayInstruct = (await import('../../projects/turn')).mayInstructProjectTask;
     web = await import('../web-server');
     await (await import('../__fixtures__/public-channel')).registerPublicChannel('C0WORK');
     await wire(await import('../dashboard'));
@@ -160,7 +164,7 @@ describe('a project’s task on the dashboard — only the person who made it gi
     dashboard.setDashboardInstructionApprovals({
       get: () => ({ sessionKey: currentKey }),
       answer: now('approval', { ok: true, decision: 'approve' }),
-      allows: () => true,
+      allows: ({ session, senderId }: any) => mayInstruct(session.taskId, senderId) ?? true,
       listFor: () => [],
     } as never);
     dashboard.setDashboardTaskPlanHandler(done('plan', { status: 200, body: { ok: true } }));
@@ -221,44 +225,40 @@ describe('a project’s task on the dashboard — only the person who made it gi
   const adminMode = async () => ({ ...(await signIn(ADMIN)), 'x-admin-mode': 'on' });
   const viewer = { authorization: 'Bearer test-token' };
 
-  it.each(GIVES_WORK)('%s %j: the owner only', async (route, body, handler) => {
-    for (const [who, headers] of [
-      ['an admin in admin mode', await adminMode()],
-      ['a viewer token', viewer],
-    ] as const) {
-      expect(await post(headers, KEY, route, body), who).toEqual({ status: 403, body: REFUSAL });
+  it.each(
+    GIVES_WORK,
+  )('%s %j: not over a viewer token; the owner’s, and an admin’s in admin mode', async (route, body, handler) => {
+    // Whether they may take these two is the decision's own to say, which this file fakes.
+    const decides = ['goal-decision', 'instruction-approval'].includes(route);
+    if (!decides) expect((await post(viewer, KEY, route, body)).status).toBe(403);
+    if (INSTRUCTS.test(route)) expect((await post(viewer, KEY, route, body)).body).toEqual(REFUSAL);
+    // The permission route takes no older key at all: 404.
+    if (INSTRUCTS.test(route)) expect((await post(viewer, WORK_OLDER, route, body)).status).toBe(403);
+    if (!decides && !INSTRUCTS.test(route)) {
+      for (const user of [OTHER, ADMIN]) expect((await post(await signIn(user), KEY, route, body)).status).toBe(403);
     }
-    for (const user of [OTHER, ADMIN]) expect((await post(await signIn(user), KEY, route, body)).status).toBe(403);
     expect(ran[handler]).not.toHaveBeenCalled();
 
     expect((await post(await signIn(OWNER), KEY, route, body)).status).toBe(200);
-    expect(ran[handler]).toHaveBeenCalledTimes(1);
+    expect(test.vault.tasks(project.id).find((task) => task.taskId === 'task_1')?.allowed).toBeUndefined();
+    expect((await post(await adminMode(), KEY, route, body)).status).toBe(200);
+    expect(ran[handler]).toHaveBeenCalledTimes(2);
+    // Whoever's words run there is on its list, for its owner to see and to take off.
+    const listed = test.vault.tasks(project.id).find((task) => task.taskId === 'task_1')?.allowed;
+    expect(listed?.map((guest) => [guest.userId, guest.by])).toEqual(
+      INSTRUCTS.test(route) ? [[ADMIN, ADMIN]] : undefined,
+    );
   });
 
-  // The permission route takes no older key at all: 404.
-  it.each(
-    GIVES_WORK.filter(([route]) => route !== 'permission'),
-  )('%s %j: no way round it by the older form of the task’s key', async (route, body, handler) => {
-    for (const headers of [await adminMode(), viewer, await signIn(OTHER)]) {
-      expect((await post(headers, WORK_OLDER, route, body)).status).toBe(403);
-    }
-    expect(ran[handler]).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ['command', { message: 'Write the release notes' }],
-    ['queue/item-1/cancel', { epoch: 0, turnEpoch: 0 }],
-    ['plan', { decision: 'start', revision: 1 }],
-    ['user-action', { id: 'a1', status: 'done' }],
-    ['answer-choice', { choiceId: '1', label: 'Yes', question: 'Go?' }],
-    ['answer-multi-choice', { selections: { q1: { choiceId: '1', label: 'Yes' } } }],
-    ['submit-recommended', {}],
-  ])('%s: someone else, who may instruct a task of a public channel, may not here', async (route, body) => {
-    for (const user of [OTHER, ADMIN]) {
-      const headers = await signIn(user);
-      expect(await post(headers, KEY, route, body), user).toEqual({ status: 403, body: REFUSAL });
-      expect((await post(headers, PLAIN, route, body)).status, `${user}, a task in no project`).toBe(200);
-    }
+  it('someone else’s instruction is sent as theirs, and waits for the project’s owner; once let in, it runs', async () => {
+    const said = async (user: string, key = KEY) =>
+      (await post(await signIn(user), key, 'command', { message: 'Go on' })).body;
+    expect(await said(OTHER)).toEqual({ ok: true, pendingApproval: true });
+    expect(await said(ADMIN)).toEqual({ ok: true, pendingApproval: true });
+    expect(ran.command.mock.calls.map((call) => call[3])).toEqual([OTHER, ADMIN]);
+    expect(await said(OTHER, PLAIN)).toEqual({ ok: true });
+    test.vault.allow(project.id, { userId: OTHER, by: OWNER }, 'task_1');
+    expect(await said(OTHER)).toEqual({ ok: true });
   });
 
   it.each(
@@ -283,39 +283,35 @@ describe('a project’s task on the dashboard — only the person who made it gi
   it.each([
     ['star', { starred: true }],
     ['revive', {}],
-  ])('%s: an archived task of a project comes back for its owner only', async (route, body) => {
+  ])('%s: an archived task of a project comes back for its owner and an admin', async (route, body) => {
     const key = `archived_${ARCHIVED.sessionKey}_${ARCHIVED.archivedAt}`;
-    expect(await post(await adminMode(), key, route, body)).toEqual({ status: 403, body: REFUSAL });
     expect(await post(viewer, key, route, body)).toEqual({ status: 403, body: REFUSAL });
+    expect((await post(await signIn(OTHER), key, route, body)).status).toBe(403);
     expect(ran.restore).not.toHaveBeenCalled();
     expect((await post(await signIn(OWNER), key, route, body)).status).toBe(200);
-    expect(ran.restore).toHaveBeenCalledTimes(1);
+    expect((await post(await adminMode(), key, route, body)).status).toBe(200);
+    expect(ran.restore).toHaveBeenCalledTimes(2);
   });
 
-  it('what a permission prompt of a project’s task asks is the owner’s to read', async () => {
-    const read = async (headers: Record<string, string>) =>
-      inject({
-        method: 'GET',
-        url: `/api/dashboard/session/${encodeURIComponent(KEY)}/permission/approval_1`,
-        headers,
-      });
-    expect((await read(await adminMode())).statusCode).toBe(403);
-    expect((await read(await signIn(OWNER))).statusCode).toBe(200);
+  it('what a permission prompt asks, and the points of a rollback: its owner’s and an admin’s to read', async () => {
+    for (const what of ['permission/approval_1', 'rollback-points']) {
+      const read = async (headers: Record<string, string>) =>
+        (await inject({ method: 'GET', url: `/api/dashboard/session/${encodeURIComponent(KEY)}/${what}`, headers }))
+          .statusCode;
+      expect(await read(await signIn(OTHER)), what).toBe(403);
+      for (const headers of [await adminMode(), await signIn(OWNER)]) expect(await read(headers), what).toBe(200);
+    }
   });
 
-  it('the points a rollback may go to are the owner’s to read', async () => {
-    const read = async (headers: Record<string, string>) =>
-      inject({ method: 'GET', url: `/api/dashboard/session/${encodeURIComponent(KEY)}/rollback-points`, headers });
-    expect(JSON.parse((await read(await adminMode())).body)).toEqual(REFUSAL);
-    expect((await read(await signIn(OWNER))).statusCode).toBe(200);
-  });
-
-  it('a task of a project that was deleted, or whose file cannot be read, is no more anybody’s', async () => {
+  it('a task of a project that was deleted, or whose file cannot be read, takes nobody’s words', async () => {
+    const { projectRefusal } = await import('../../projects/turn');
+    const said = async (headers: Record<string, string>) => post(headers, KEY, 'command', { message: 'Go on' });
     test.vault.delete(project.id);
-    expect(await post(await adminMode(), KEY, 'command', { message: 'Go on' })).toEqual({ status: 403, body: REFUSAL });
-    expect(await post(viewer, KEY, 'command', { message: 'Go on' })).toEqual({ status: 403, body: REFUSAL });
+    const gone = { status: 409, body: { error: projectRefusal('deleted').text } };
+    for (const headers of [await adminMode(), await signIn(OWNER)]) expect(await said(headers)).toEqual(gone);
+    expect(await said(viewer)).toEqual({ status: 403, body: REFUSAL });
     test.breakVault();
-    expect(await post(await adminMode(), KEY, 'command', { message: 'Go on' })).toEqual({ status: 403, body: REFUSAL });
+    expect(await said(await adminMode())).toEqual({ status: 409, body: { error: projectRefusal('unreadable').text } });
     expect(ran.command).not.toHaveBeenCalled();
   });
 

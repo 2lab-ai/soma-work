@@ -13,6 +13,17 @@ var _pp = { id: '', view: null, starting: [], allDone: false };
 function ppProject() {
   return _pp.view && _pp.view.project;
 }
+// What the viewer may do here; without the word of the server nothing.
+function ppCan(what) {
+  return !!_pp.view && !!_pp.view.can && _pp.view.can[what] === true;
+}
+// The goal, the instructions and the memory can be changed: its owner alone does that.
+function ppLocked() {
+  return ppArchived() || !ppCan('own');
+}
+function ppOwnerName() {
+  return (_pp.view && _pp.view.owner && _pp.view.owner.name) || '';
+}
 function ppArchived() {
   return !!_pp.view && _pp.view.project.status === 'archived';
 }
@@ -21,7 +32,7 @@ function ppOnView(view) {
   if (_pp.view && view.project.rev < _pp.view.project.rev) return;
   _pp.view = view;
   ppPaint();
-  if (!_mm.data || view.memoryRev !== _mm.data.rev) mmLoad();
+  if (ppCan('inside') && (!_mm.data || view.memoryRev !== _mm.data.rev)) mmLoad();
 }
 // The project as a write answered it: shown before the next view brings it.
 function ppSetProject(project) {
@@ -40,32 +51,43 @@ function ppPaint() {
   pjPaint(pjEl('pp-goal'), esc(p.goal));
   pjShow('pp-goal', !!p.goal);
   pjPaint(pjEl('pp-cost'), '누적 비용 <b>' + pjMoney(v.costUsd) + '</b>');
-  pjShow('pp-settings', !shelved);
+  pjShow('pp-owner', !ppCan('own'));
+  pjPaint(pjEl('pp-owner'), '만든 사람 <b>' + esc(ppOwnerName()) + '</b>');
+  pjShow('pp-settings', !shelved && ppCan('own'));
+  pjShow('pp-menu', ppCan('own'));
   var remove = { value: 'ppDelete', label: '삭제', icon: 'trash', danger: true };
   pjEl('pp-menu').data = { label: '더 보기', items: shelved ? [remove] : [{ value: 'ppArchive', label: '보관하기', icon: 'archive' }, remove] };
   pjShow('cb', !shelved);
-  pjPaint(pjEl('pp-banner'), !shelved ? '' : pjNotice('wait', '<strong>보관한 프로젝트입니다</strong><p>내용은 그대로 볼 수 있고, 명령을 보내거나 고치려면 되살려야 합니다. 되살려도 멈춘 작업이 저절로 다시 시작하지는 않습니다.</p>', '<button type="button" class="ui-btn is-sm" data-act="ppRevive" data-fk="revive">되살리기</button>'));
+  pjPaint(pjEl('pp-banner'), !shelved ? '' : pjNotice('wait', '<strong>보관한 프로젝트입니다</strong><p>내용은 그대로 볼 수 있고, 명령을 보내거나 고치려면 되살려야 합니다. 되살려도 멈춘 작업이 저절로 다시 시작하지는 않습니다.</p>', !ppCan('own') ? '' : '<button type="button" class="ui-btn is-sm" data-act="ppRevive" data-fk="revive">되살리기</button>'));
   ppPaintRail(v.projects || []);
   ppPaintTasks();
   cbPaint();
-  inPaint();
-  mmPaint();
+  pjEl('pp').classList.toggle('is-outside', !ppCan('inside'));
+  pjShow('pp-side', ppCan('inside'));
+  pjShow('pp-tab-memory', ppCan('inside'));
+  if (ppCan('inside')) {
+    inPaint();
+    mmPaint();
+  }
+  pePaint();
   pjMeasureClamps();
 }
 
 // ── The projects beside it ──
 function ppPaintRail(projects) {
-  var live = [];
-  var shelved = [];
+  var rows = { mine: [], theirs: [], shelved: [] };
   for (var i = 0; i < projects.length; i++) {
     var p = projects[i];
     var here = p.id === _pp.id;
-    (p.status === 'archived' ? shelved : live).push({ k: p.id, h: '<a class="pp-rail-row" href="/dashboard/projects/' + escAttr(encodeURIComponent(p.id)) + '"' + (here ? ' aria-current="page"' : '') + ' data-fk="' + escAttr('rail:' + p.id) + '"><strong title="' + escAttr(p.name) + '">' + esc(p.name) + '</strong>' + pjCountsHtml(p.counts) + '<span class="pp-rail-ago">' + pjAgo(p.lastActivityAt) + '</span></a>' });
+    rows[p.status === 'archived' ? 'shelved' : p.mine ? 'mine' : 'theirs'].push({ k: p.id, h: '<a class="pp-rail-row" href="/dashboard/projects/' + escAttr(encodeURIComponent(p.id)) + '"' + (here ? ' aria-current="page"' : '') + ' data-fk="' + escAttr('rail:' + p.id) + '"><strong title="' + escAttr(p.name) + '">' + esc(p.name) + '</strong>' + pjCountsHtml(p.counts, p.mine) + '<span class="pp-rail-ago">' + (p.mine ? '' : esc(p.ownerName || '') + ' · ') + pjAgo(p.lastActivityAt) + '</span></a>' });
   }
-  pjPaintRows(pjEl('pp-rail-live'), live);
-  pjPaintRows(pjEl('pp-rail-shelved'), shelved);
-  pjShow('pp-rail-shelf', shelved.length > 0);
-  pjPaint(pjEl('pp-rail-shelf-n'), String(shelved.length));
+  pjPaintRows(pjEl('pp-rail-live'), rows.mine);
+  pjPaintRows(pjEl('pp-rail-others'), rows.theirs);
+  pjPaintRows(pjEl('pp-rail-shelved'), rows.shelved);
+  pjShow('pp-rail-others-h', rows.theirs.length > 0);
+  pjShow('pp-rail-new', ppCan('create'));
+  pjShow('pp-rail-shelf', rows.shelved.length > 0);
+  pjPaint(pjEl('pp-rail-shelf-n'), String(rows.shelved.length));
 }
 
 // ── The tasks ──
@@ -89,7 +111,9 @@ var PP_LINK_KINDS = { pr: 'PR', issue: '이슈', doc: '문서' };
 var PP_LINK_STATES = { open: '열림', draft: '초안', merged: '병합됨', closed: '닫힘' };
 
 function ppTaskHref(t) {
-  if (t.sessionKey) return '/dashboard/' + encodeURIComponent(ppProject().ownerId) + '?session=' + encodeURIComponent(t.sessionKey);
+  // One in a conversation the viewer is not in: its card and its log are not theirs to open.
+  if (t.closed) return pjHref(t.threadUrl);
+  if (t.sessionKey) return '/dashboard/' + encodeURIComponent(t.ownerId || ppProject().ownerId) + '?session=' + encodeURIComponent(t.sessionKey);
   if (t.conversationId) return '/conversations/' + encodeURIComponent(t.conversationId);
   return pjHref(t.threadUrl);
 }
@@ -131,7 +155,7 @@ function ppRow(t) {
     + '<div class="pt-line">' + (href ? '<a class="pt-title" href="' + escAttr(href) + '" title="' + escAttr(name) + '" data-fk="' + escAttr('task:' + t.taskId) + '">' + esc(name) + '</a>' : '<span class="pt-title" title="' + escAttr(name) + '">' + esc(name) + '</span>')
     + (note ? ppChip(note.label, note.tone) : '') + (t.joinedLate ? ppChip('중간에 넣은 작업', 'idle') : '') + (t.damaged ? ppChip('기록을 읽지 못한 작업', 'fail') : '') + '</div>'
     + (say ? '<p class="pt-say" title="' + escAttr(say) + '" data-act="ppSay">' + esc(say) + '</p>' : '')
-    + '<div class="pt-foot">' + ppLinksHtml(t) + '<span>' + pjMoney(t.costUsd) + '</span><span>' + pjAgo(t.lastActivityAt) + '</span>' + ppSlackHtml(pjHref(t.threadUrl), t.taskId)
+    + '<div class="pt-foot">' + ppLinksHtml(t) + (t.ownerName ? '<span>' + esc(t.ownerName) + '</span>' : '') + '<span>' + pjMoney(t.costUsd) + '</span><span>' + pjAgo(t.lastActivityAt) + '</span>' + ppSlackHtml(pjHref(t.threadUrl), t.taskId)
     + (ppTakesCommand(t) && !ppArchived() ? '<button type="button" class="ui-btn is-sm pt-more" data-act="ppPick" data-key="' + escAttr(t.sessionKey) + '" data-fk="' + escAttr('pick:' + t.taskId) + '">이어서 시키기</button>' : '')
     + '</div></div>';
 }
@@ -144,7 +168,7 @@ function ppStartingRow(s) {
     + (late ? '<button type="button" class="ui-btn is-sm pt-more" data-act="ppForget" data-key="' + escAttr(s.key) + '">닫기</button>' : '') + '</div></div>';
 }
 function ppIsListed(s, tasks) {
-  for (var i = 0; i < tasks.length; i++) if (tasks[i].sessionKey === s.key || (s.permalink && tasks[i].threadUrl === s.permalink)) return true;
+  for (var i = 0; i < tasks.length; i++) if (tasks[i].sessionKey === s.key || tasks[i].threadKey === s.key || (s.permalink && tasks[i].threadUrl === s.permalink)) return true;
   return false;
 }
 function ppPaintTasks() {
@@ -163,6 +187,7 @@ function ppPaintTasks() {
       pjShow('pg-' + id, all.length > 0);
     }
   });
+  pjPaint(pjEl('pg-answer-l'), ppCan('own') ? '내 답이 필요함' : '답이 필요함');
   var over = rows.done.length - PP_DONE_SHOWN;
   pjShow('pg-done-all', over > 0);
   pjPaint(pjEl('pg-done-all'), _pp.allDone ? '접기' : '끝난 작업 모두 보기 (' + rows.done.length + ')');
@@ -294,6 +319,17 @@ function cbSelect(id, html, value) {
   pjPaint(el, html);
   el.value = value;
 }
+// Someone else's project, and nobody let the viewer into what the command is for.
+function cbIsGuest() {
+  if (ppCan('instruct')) return false;
+  var t = _cb.dest && pjFind(_pp.view && _pp.view.tasks, 'sessionKey', _cb.dest);
+  return !t || t.asks === true;
+}
+function cbAsks() {
+  if (!cbIsGuest()) return '';
+  if (_pjAdmin && adminModeOn()) return '관리자 모드라서 묻지 않고 바로 지시합니다. 허락 목록에 내 이름이 함께 올라갑니다.';
+  return _cb.dest ? '프로젝트를 만든 ' + ppOwnerName() + '님에게 먼저 묻습니다. 허락하면 이 작업에 전달합니다.' : '프로젝트를 만든 ' + ppOwnerName() + '님에게 먼저 묻습니다. 허락하면 내 계정으로 새 작업을 시작합니다.';
+}
 function cbDestIsOpen() {
   var t = pjFind(_pp.view && _pp.view.tasks, 'sessionKey', _cb.dest);
   return !!t && ppTakesCommand(t);
@@ -323,9 +359,12 @@ function cbPaint() {
     if (plan.channel && plan.channel.public) notes.push(PJ_PUBLIC_TEXT);
     if (!_pjCtx.channels.length) notes.push('고를 수 있는 채널이 없습니다. 봇이 있는 Slack 채널에 들어간 뒤 새로 고침해 주세요.');
   }
+  var asked = cbAsks();
+  if (asked) notes.push(asked);
   if (_cb.dest && !cbDestIsOpen()) notes.push('고른 작업이 끝나 명령을 받을 수 없습니다. 보낼 곳을 다시 골라 주세요.');
   var about = '';
   for (i = 0; i < notes.length; i++) about += '<p>' + esc(notes[i]) + '</p>';
+  if (cbIsGuest() && _pjAdmin && !adminModeOn()) about += '<p>관리자 모드를 켜면 묻지 않고 바로 지시합니다. ' + peAdminBtn() + '</p>';
   if (!_cb.dest && !plan && _pjCtxError) about = '<p>채널과 모델 목록을 읽지 못해 새 작업을 시작할 수 없습니다. <button type="button" class="ui-btn is-sm" data-act="cbContext">다시 시도</button></p>';
   pjPaint(pjEl('cb-about'), about);
   cbPaintSend();
@@ -415,12 +454,18 @@ function cbTaken(sent, data) {
   _cb.text = '';
   pjEl('cb-text').value = '';
   if (sent.dest) {
-    if (data.answer) cbSay('done', '명령을 보냈습니다. 답은 Slack 스레드에 올라옵니다.');
+    if (data.pendingApproval) cbSay('wait', ppOwnerName() + '님의 허락을 기다립니다. 허락하면 이 작업에 전달합니다.');
+    else if (data.answer) cbSay('done', '명령을 보냈습니다. 답은 Slack 스레드에 올라옵니다.');
     else cbSay('done', '명령을 보냈습니다.');
     return;
   }
   _cb.channelId = _cb.model = _cb.effort = '';
   var slack = pjHref(data.permalink);
+  if (data.status === 'held') {
+    cbSay('wait', ppOwnerName() + '님의 허락을 기다립니다. 허락하면 새 작업을 시작합니다.', slack ? ' <a href="' + escAttr(slack) + '" target="_blank" rel="noopener noreferrer">Slack 스레드</a>' : '');
+    pjRefresh();
+    return;
+  }
   cbSay('done', '새 작업을 시작했습니다.', slack ? ' <a href="' + escAttr(slack) + '" target="_blank" rel="noopener noreferrer">Slack 스레드</a>' : '');
   if (data.sessionKey) _pp.starting.unshift({ key: String(data.sessionKey), title: sent.title, at: Date.now(), permalink: slack });
   ppPaintTasks();
@@ -538,7 +583,8 @@ async function ppDelete() {
   location.href = '/dashboard/projects';
 }
 
-// ── Phones: the tasks and the memory are two tabs ──
+// ── The tabs. What the tasks always read has one on phones alone: beside them it is always there ──
+var PP_TABS = ['tasks', 'people', 'memory'];
 function ppTab(id, focus) {
   pjEl('pp').setAttribute('data-tab', id);
   var tabs = pjEl('pp-tabs').querySelectorAll('[role="tab"]');
@@ -550,21 +596,31 @@ function ppTab(id, focus) {
   }
   pjMeasureClamps();
 }
+function ppStep(by) {
+  var tabs = Array.prototype.filter.call(pjEl('pp-tabs').querySelectorAll('[role="tab"]'), function (tab) { return !tab.hidden && getComputedStyle(tab).display !== 'none'; });
+  var at = 0;
+  for (var i = 0; i < tabs.length; i++) if (tabs[i].getAttribute('aria-selected') === 'true') at = i;
+  var next = tabs[(at + by + tabs.length) % tabs.length];
+  if (next) ppTab(next.getAttribute('data-tab'), true);
+}
 PJ_ACTS.ppTab = function (el) {
-  ppTab(el.getAttribute('data-tab'));
-  try { history.replaceState(null, '', location.pathname + (el.getAttribute('data-tab') === 'memory' ? '#memory' : '')); } catch (_e) {}
+  var id = el.getAttribute('data-tab');
+  ppTab(id);
+  try { history.replaceState(null, '', location.pathname + (id === 'tasks' ? '' : '#' + id)); } catch (_e) {}
 };
 function ppInit() {
   _pp.id = decodeURIComponent(location.pathname.split('/')[3] || '');
   pjInit();
   cbInit();
   mmInit();
+  peInit();
   // Once the menu has closed and given the focus back to its button: there the dialog gives it back in turn.
   pjEl('pp-menu').addEventListener('ui-select', function (e) { setTimeout(PJ_ACTS[e.detail.value], 0); });
   pjEl('pp-tabs').addEventListener('keydown', function (e) {
-    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') ppTab(pjEl('pp').getAttribute('data-tab') === 'memory' ? 'tasks' : 'memory', true);
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') ppStep(e.key === 'ArrowLeft' ? -1 : 1);
   });
-  ppTab(location.hash === '#memory' ? 'memory' : 'tasks');
+  var at = location.hash.slice(1);
+  ppTab(PP_TABS.indexOf(at) >= 0 ? at : 'tasks');
   pjEl('pp-del-name').addEventListener('input', function () { pjEl('pp-del-ok').disabled = !ppSameName(); });
   pjEl('pp-del-form').addEventListener('submit', function (e) { e.preventDefault(); ppDelete(); });
   window.addEventListener('resize', pjMeasureClamps);

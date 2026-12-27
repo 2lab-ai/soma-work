@@ -1,11 +1,12 @@
 /** The launcher hands the project to the pipeline on the first message's event: the new card joins it there. */
 import { describe, expect, it, vi } from 'vitest';
+import { ADMIN_MODE_ROUTE } from '../../instruction-approval';
 import type { NewTaskSubmission } from '../new-task';
 import { launchNewTask, type NewTaskLaunchDeps } from '../new-task-launcher';
 
 const PROJECT = 'p-0123456789abcdef';
 
-async function launchedEvent(projectId?: string) {
+async function launch(change: Partial<NewTaskSubmission> = {}, starts = true) {
   const handleMessage = vi.fn(async () => {});
   const deps = {
     postMessage: async () => ({ ts: '1792735000.000100' }),
@@ -14,7 +15,7 @@ async function launchedEvent(projectId?: string) {
     postThreadNotice: async () => {},
     getPermalink: async () => 'https://slack.example/p1',
     getSessionKey: (channel: string, threadTs: string) => `${channel}:${threadTs}`,
-    hasSession: () => handleMessage.mock.calls.length > 0,
+    hasSession: () => starts && handleMessage.mock.calls.length > 0,
     onStartRefused: () => () => {},
     handleMessage,
     makeSay: () => async () => ({ ts: 'say' }),
@@ -31,19 +32,33 @@ async function launchedEvent(projectId?: string) {
     autogoal: false,
     autoz: false,
     attachments: [],
-    ...(projectId ? { projectId } : {}),
+    ...change,
   };
-  await launchNewTask('U0OWNER1', submission, deps);
+  const result = await launchNewTask('U0OWNER1', submission, deps);
   expect(handleMessage).toHaveBeenCalledTimes(1);
-  return (handleMessage.mock.calls as unknown[][])[0][0];
+  return { result, event: (handleMessage.mock.calls as unknown[][])[0][0] };
 }
 
 describe('launchNewTask in a project', () => {
   it('the event carries the project', async () => {
-    expect(await launchedEvent(PROJECT)).toMatchObject({ user: 'U0OWNER1', projectId: PROJECT });
+    expect((await launch({ projectId: PROJECT })).event).toMatchObject({ user: 'U0OWNER1', projectId: PROJECT });
   });
 
   it('an ordinary task’s has none', async () => {
-    expect(await launchedEvent()).not.toHaveProperty('projectId');
+    expect((await launch()).event).not.toHaveProperty('projectId');
+  });
+
+  it('of someone its owner is asked for: held, with no session to wait for', async () => {
+    const { event, result } = await launch({ projectId: PROJECT, unasked: 'ask' }, false);
+    expect(result).toMatchObject({ status: 'held', channel: 'C0WORK', permalink: 'https://slack.example/p1' });
+    expect(event).not.toHaveProperty('routeContext.adminModeInstruction');
+    // Let in meanwhile, it runs.
+    expect((await launch({ projectId: PROJECT, unasked: 'ask' })).result.status).toBe('running');
+  });
+
+  it('of an admin in 관리자 모드: said to the pipeline, which then asks nobody', async () => {
+    const { event, result } = await launch({ projectId: PROJECT, unasked: 'admin' });
+    expect(result.status).toBe('running');
+    expect(event).toMatchObject({ routeContext: ADMIN_MODE_ROUTE });
   });
 });

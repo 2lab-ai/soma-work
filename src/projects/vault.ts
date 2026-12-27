@@ -11,6 +11,9 @@
  * damaged project stops its tasks (`projectTurnOf`) instead of letting them loose on the owner's personal memory. For
  * the same reason a deleted project leaves its folder, with the empty records of its tasks and nothing else.
  *
+ * Who else may instruct its tasks is kept here too, and nowhere else (`mayInstruct`): the whole project's in
+ * `project.json`, one task's in its record.
+ *
  * Nothing here is in `sessions.json`, and no path holds a user's name: a project has an id and an owner.
  *
  * The bot's process is the only writer and every call is synchronous. Projects and records are held in memory and
@@ -56,6 +59,22 @@ export interface ProjectDefaults {
   effort?: string;
 }
 
+/**
+ * What people other than its owner see of a project: its name, goal and work (`work`, unless the owner says otherwise),
+ * its instructions and memory too (`all`), or nothing (`owner`).
+ */
+export type ProjectShare = 'work' | 'all' | 'owner';
+export const PROJECT_SHARES: readonly ProjectShare[] = ['work', 'all', 'owner'];
+
+/** Someone the owner, or an admin, let instruct a project's tasks. */
+export interface ProjectGuest {
+  userId: string;
+  name?: string;
+  /** Who let them in. */
+  by: string;
+  at: number;
+}
+
 export interface Project extends ProjectDefaults {
   id: string;
   ownerId: string;
@@ -67,6 +86,10 @@ export interface Project extends ProjectDefaults {
   createdAt: number;
   updatedAt: number;
   archivedAt?: number;
+  /** Not there: `work`. */
+  share?: ProjectShare;
+  /** Who may instruct all of its tasks and start new ones, beside its owner. */
+  guests?: ProjectGuest[];
   /** The goal and instructions before each change of them. Newest last. */
   earlier: { rev: number; at: number; goal: string; instructions: string }[];
 }
@@ -85,6 +108,10 @@ export interface ProjectTask {
   channelId: string;
   threadTs?: string;
   conversationId?: string;
+  /** Whose task it is; not there: the project's owner's. */
+  ownerId?: string;
+  /** Who may instruct this one task, beside the project's owner and guests. */
+  allowed?: ProjectGuest[];
   title: string;
   /** The first request, one line. */
   request: string;
@@ -138,6 +165,10 @@ const refuse = (reason: ProjectRefusalReason, message: string, project?: Project
   ...(project ? { project } : {}),
 });
 
+const isGuest = (value: unknown): boolean =>
+  isRecord(value) && typeof value.userId === 'string' && typeof value.by === 'string' && typeof value.at === 'number';
+const areGuests = (value: unknown): boolean => value === undefined || (Array.isArray(value) && value.every(isGuest));
+
 /** A project file, or `deleted` for the mark a deleted one leaves; anything else throws. */
 function validProject(raw: unknown): Project | 'deleted' {
   if (!isRecord(raw) || !isProjectId(raw.id)) throw new Error('not a project');
@@ -147,6 +178,8 @@ function validProject(raw: unknown): Project | 'deleted' {
     if (typeof raw[key] !== 'string') throw new Error(`no ${key}`);
   }
   if (!raw.ownerId || typeof raw.rev !== 'number' || !Array.isArray(raw.earlier)) throw new Error('not a project');
+  if (raw.share !== undefined && !PROJECT_SHARES.includes(raw.share as ProjectShare)) throw new Error('no such share');
+  if (!areGuests(raw.guests)) throw new Error('bad guests');
   return raw as unknown as Project;
 }
 
@@ -158,6 +191,7 @@ function validTask(raw: unknown): ProjectTask {
     if (typeof raw[key] !== 'string') throw new Error(`no ${key}`);
   }
   if (typeof raw.costUsd !== 'number' || !Array.isArray(raw.links)) throw new Error('not a task record');
+  if (!areGuests(raw.allowed)) throw new Error('bad guests');
   return raw as unknown as ProjectTask;
 }
 
@@ -311,6 +345,11 @@ export class ProjectVault {
     return [...this.loaded().values()].flatMap((entry) => (entry.project?.ownerId === ownerId ? [entry.project] : []));
   }
 
+  /** Every project that can be read, in no particular order. */
+  all(): Project[] {
+    return [...this.loaded().values()].flatMap((entry) => (entry.project ? [entry.project] : []));
+  }
+
   update(projectId: string, rev: number, patch: ProjectPatch): ProjectResult {
     const project = this.get(projectId);
     if (!project) return refuse('missing', '프로젝트를 찾을 수 없습니다');
@@ -349,6 +388,70 @@ export class ProjectVault {
     };
     this.saveProject(saved);
     return { ok: true, project: saved, redacted: false };
+  }
+
+  /** What others see of it. Not a change of the project's words: its `rev` stays, and so does what a task reads. */
+  setShare(projectId: string, share: ProjectShare): ProjectResult {
+    const project = this.get(projectId);
+    if (!project) return refuse('missing', '프로젝트를 찾을 수 없습니다');
+    if (!PROJECT_SHARES.includes(share)) return refuse('invalid', '잘못된 값입니다');
+    this.saveProject({ ...project, share });
+    return { ok: true, project: this.get(projectId) ?? project, redacted: false };
+  }
+
+  // ── who may instruct ──────────────────────────────────────────────────────────────────────────────────────────
+
+  /**
+   * Whether the person may instruct the project's tasks: its owner, one who was let in, or, asked of one task, one who
+   * was let into it. The one place that says so.
+   */
+  mayInstruct(project: Project, userId: string | undefined, taskId?: string): boolean {
+    if (!userId) return false;
+    const lets = (guests: readonly ProjectGuest[] = []) => guests.some((guest) => guest.userId === userId);
+    if (userId === project.ownerId || lets(project.guests)) return true;
+    return !!taskId && this.members.get(taskId) === project.id && lets(this.records.get(taskId)?.allowed);
+  }
+
+  /** Let the person instruct the whole project, or one task of it. The first one who let them in stays on record. */
+  allow(projectId: string, guest: Omit<ProjectGuest, 'at'>, taskId?: string): ProjectResult {
+    const project = this.get(projectId);
+    if (!project) return refuse('missing', '프로젝트를 찾을 수 없습니다');
+    if (project.status === 'archived') return refuse('archived', ARCHIVED_TEXT, project);
+    if (this.mayInstruct(project, guest.userId, taskId)) return { ok: true, project, redacted: false };
+    const added = { ...guest, at: this.now() };
+    if (taskId) {
+      const record = this.records.get(taskId);
+      if (!record || record.damaged || this.members.get(taskId) !== projectId) {
+        return refuse('missing', '작업을 찾을 수 없습니다');
+      }
+      this.saveRecord(projectId, { ...record, allowed: [...(record.allowed ?? []), added] });
+    } else {
+      this.saveProject({ ...project, guests: [...(project.guests ?? []), added] });
+    }
+    return { ok: true, project: this.get(projectId) ?? project, redacted: false };
+  }
+
+  /**
+   * Take the person's permissions back, the project's and every task's (or one task's). Each file is written twice: a
+   * damaged one is read from its copy, and the copy of one write still lets them in.
+   */
+  disallow(projectId: string, userId: string, taskId?: string): ProjectResult {
+    const project = this.get(projectId);
+    if (!project) return refuse('missing', '프로젝트를 찾을 수 없습니다');
+    const others = (guests: readonly ProjectGuest[]) => guests.filter((guest) => guest.userId !== userId);
+    if (!taskId && project.guests?.some((guest) => guest.userId === userId)) {
+      const without = { ...project, guests: others(project.guests) };
+      this.saveProject(without);
+      this.saveProject(without);
+    }
+    for (const record of this.tasks(projectId)) {
+      if (taskId && record.taskId !== taskId) continue;
+      if (!record.allowed?.some((guest) => guest.userId === userId)) continue;
+      const without = { ...record, allowed: others(record.allowed) };
+      this.saveRecord(projectId, without);
+      this.saveRecord(projectId, without);
+    }
+    return { ok: true, project: this.get(projectId) ?? project, redacted: false };
   }
 
   /**
@@ -401,10 +504,11 @@ export class ProjectVault {
   }
 
   /**
-   * The project whose task ran in this thread last (a message to a closed task's thread goes on in its project). Throws
-   * when that project cannot be read: its owner is not known then, and a new task there must not pass as ordinary.
+   * The project whose task ran in this thread last, with that task's record (a message to a closed task's thread goes on
+   * in its project). Throws when that project cannot be read: who may go on there is not known then, and a new task
+   * there must not pass as ordinary.
    */
-  projectOfThread(sessionKey: string): Project | undefined {
+  lastOfThread(sessionKey: string): { project: Project; record: ProjectTask } | undefined {
     this.loaded();
     let last: ProjectTask | undefined;
     for (const record of this.records.values()) {
@@ -412,7 +516,11 @@ export class ProjectVault {
     }
     const membership = last && this.membershipOf(last.taskId);
     if (membership?.kind === 'unreadable') throw new Error(`project ${membership.projectId} cannot be read`);
-    return membership?.kind === 'project' ? membership.project : undefined;
+    return last && membership?.kind === 'project' ? { project: membership.project, record: last } : undefined;
+  }
+
+  projectOfThread(sessionKey: string): Project | undefined {
+    return this.lastOfThread(sessionKey)?.project;
   }
 
   /** The project's tasks, the last active first. */
@@ -439,18 +547,23 @@ export class ProjectVault {
     return { ok: true };
   }
 
-  /** A task that goes on under a new id stays in its project, whatever state the project is in. */
+  /**
+   * A task that goes on under a new id stays in its project, whatever state the project is in, with those who may
+   * instruct it.
+   */
   carry(fromTaskId: string, record: Omit<ProjectTask, 'joinedAt'>): void {
     const entries = this.loaded();
     const projectId = this.members.get(fromTaskId);
     if (!projectId || this.members.has(record.taskId)) return;
-    if (entries.get(projectId)?.state === 'ok') this.saveRecord(projectId, { ...record, joinedAt: this.now() });
-    else atomicWriteJson(this.taskFile(projectId, record.taskId), {});
+    const allowed = this.records.get(fromTaskId)?.allowed;
+    if (entries.get(projectId)?.state === 'ok') {
+      this.saveRecord(projectId, { ...record, ...(allowed ? { allowed } : {}), joinedAt: this.now() });
+    } else atomicWriteJson(this.taskFile(projectId, record.taskId), {});
     this.members.set(record.taskId, projectId);
   }
 
   /** Bring a task's record up to date. A task in no readable project, or a deleted one, records nothing. */
-  record(taskId: string | undefined, change: Partial<Omit<ProjectTask, 'taskId' | 'joinedAt'>>): void {
+  record(taskId: string | undefined, change: Partial<Omit<ProjectTask, 'taskId' | 'joinedAt' | 'allowed'>>): void {
     const membership = this.membershipOf(taskId);
     const before = taskId ? this.records.get(taskId) : undefined;
     if (membership?.kind !== 'project' || !before) return;
@@ -474,6 +587,7 @@ export class ProjectVault {
       result: redactMemoryText(record.result),
     };
     if (kept.endedAt === undefined) delete kept.endedAt;
+    if (!kept.allowed?.length) delete kept.allowed;
     atomicWriteJson(this.taskFile(projectId, record.taskId), kept, {
       validatePrevious: (parsed) => {
         validTask(parsed);
@@ -536,7 +650,8 @@ export function setProjectVault(next: ProjectVault | undefined): void {
 /** Whether a new card of this person in this thread would go on in a project (`joinNewCard`). */
 export function goesOnInProject(sessionKey: string, userId: string): boolean {
   try {
-    return projectVault().projectOfThread(sessionKey)?.ownerId === userId;
+    const last = projectVault().lastOfThread(sessionKey);
+    return !!last && projectVault().mayInstruct(last.project, userId, last.record.taskId);
   } catch {
     // The card does not start anywhere until the vault can be read (`joinNewCard`).
     return true;

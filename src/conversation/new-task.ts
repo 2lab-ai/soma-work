@@ -330,6 +330,8 @@ export interface NewTaskSubmission {
   answerOnly?: true;
   /** Set by the route, once it is the person's own and may take a task: the new session is this project's. */
   projectId?: string;
+  /** The project is someone else's: its owner is asked first, or an admin in 관리자 모드 starts it. */
+  unasked?: 'ask' | 'admin';
 }
 
 export type NewTaskParseResult = { ok: true; value: NewTaskSubmission } | { ok: false; error: string };

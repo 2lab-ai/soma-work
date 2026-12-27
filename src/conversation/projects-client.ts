@@ -9,6 +9,8 @@
 
 export const PROJECTS_COMMON_JS = String.raw`
 var _csrfToken = '';
+// The viewer is an admin; what they do to someone else's project takes 관리자 모드 (the dashboard's switch).
+var _pjAdmin = false;
 // What a press on [data-act="name"] does: PJ_ACTS.name(element).
 var PJ_ACTS = Object.create(null);
 
@@ -28,12 +30,16 @@ function pjLang() {
 function adminModeOn() {
   try { return localStorage.getItem('soma_admin_mode') === 'on'; } catch (_e) { return false; }
 }
+function setAdminMode(on) {
+  try { localStorage.setItem('soma_admin_mode', on ? 'on' : 'off'); } catch (_e) {}
+}
 async function refreshCsrfToken() {
   try {
     var res = await fetch('/auth/me');
     if (!res.ok) return;
     var data = await res.json();
     _csrfToken = data.csrfToken || '';
+    _pjAdmin = data.isAdmin === true;
     if (data.user && data.user.name) {
       _appBarAccount = { name: data.user.name, href: '/login' };
       if (data.isAdmin) _appBarAccount.role = '관리자';
@@ -607,13 +613,13 @@ PJ_ACTS.newProject = function () {
   });
 };
 
-// ── The three counts a project is read by ──
-function pjCountsHtml(counts) {
+// ── The three counts a project is read by; mine: the viewer is its owner ──
+function pjCountsHtml(counts, mine) {
   var c = counts || {};
   function one(tone, label, n) {
     return '<span class="pj-count"' + (n ? ' data-tone="' + tone + '"' : '') + '>' + label + ' <b>' + pjNumber(n) + '</b></span>';
   }
-  return '<span class="pj-counts">' + one('wait', '내 답 필요', c.answer || 0) + one('done', '검토', c.review || 0) + one('run', '진행 중', c.running || 0) + '</span>';
+  return '<span class="pj-counts">' + one('wait', mine ? '내 답 필요' : '답 필요', c.answer || 0) + one('done', '검토', c.review || 0) + one('run', '진행 중', c.running || 0) + '</span>';
 }
 
 function pjInit() {
@@ -639,26 +645,40 @@ function pjInit() {
 export const PROJECTS_LIST_JS = String.raw`
 // ── The list page ──
 var _pl = { view: null };
+// A task a project's row names, with how it stands.
+var PL_NOW = { answer: ['wait', '답 필요'], review: ['done', '검토'], running: ['run', '진행 중'], queued: ['idle', '차례 기다림'], failed: ['fail', '실패로 멈춤'] };
+function plNowHtml(p) {
+  var out = '';
+  for (var i = 0; p.now && i < p.now.length; i++) {
+    var t = p.now[i];
+    var how = PL_NOW[t.note] || PL_NOW[t.group];
+    if (how) out += '<span class="pj-now"><span class="ui-status" data-tone="' + how[0] + '">' + how[1] + '</span><span class="pj-now-title">' + esc(t.title || '제목 없는 작업') + '</span></span>';
+  }
+  return out;
+}
 function plRow(p) {
   var goal = String(p.goal || '').split('\n')[0];
   return '<a class="pj-card" href="/dashboard/projects/' + escAttr(encodeURIComponent(p.id)) + '" data-fk="' + escAttr(p.id) + '">'
-    + '<span class="pj-card-main"><strong>' + esc(p.name) + '</strong>' + (goal ? '<span class="pj-card-goal">' + esc(goal) + '</span>' : '') + '</span>'
-    + pjCountsHtml(p.counts)
-    + '<span class="pj-card-end"><span>' + pjMoney(p.costUsd) + '</span><span>' + pjAgo(p.lastActivityAt) + '</span></span></a>';
+    + '<span class="pj-card-main"><strong>' + esc(p.name) + '</strong>' + (goal ? '<span class="pj-card-goal">' + esc(goal) + '</span>' : '') + plNowHtml(p) + '</span>'
+    + '<span class="pj-card-mid">' + pjCountsHtml(p.counts, p.mine) + (p.asks ? '<span class="ui-chip is-sm" data-tone="wait">허락 요청 ' + pjNumber(p.asks) + '</span>' : '') + '</span>'
+    + '<span class="pj-card-end">' + (p.mine ? '' : '<span class="pj-card-who">' + esc(p.ownerName || '') + '</span>') + '<span>' + pjMoney(p.costUsd) + '</span><span>' + pjAgo(p.lastActivityAt) + '</span></span></a>';
 }
 function plPaint() {
   var all = (_pl.view && _pl.view.projects) || [];
-  var live = [];
-  var shelved = [];
-  for (var i = 0; i < all.length; i++) (all[i].status === 'archived' ? shelved : live).push({ k: all[i].id, h: plRow(all[i]) });
+  var creates = !!_pl.view && _pl.view.canCreate === true;
+  var rows = { mine: [], theirs: [], shelved: [] };
+  for (var i = 0; i < all.length; i++) rows[all[i].status === 'archived' ? 'shelved' : all[i].mine ? 'mine' : 'theirs'].push({ k: all[i].id, h: plRow(all[i]) });
   pjShow('pl-loading', false);
-  pjPaintRows(pjEl('pl-live'), live);
-  pjPaintRows(pjEl('pl-shelved'), shelved);
-  pjShow('pl-live', live.length > 0);
-  pjShow('pl-empty', live.length === 0);
-  pjShow('pl-shelf', shelved.length > 0);
-  pjPaint(pjEl('pl-shelf-count'), String(shelved.length));
-  pjShow('pl-new', live.length > 0);
+  pjPaintRows(pjEl('pl-live'), rows.mine);
+  pjPaintRows(pjEl('pl-others'), rows.theirs);
+  pjPaintRows(pjEl('pl-shelved'), rows.shelved);
+  pjShow('pl-mine-h', rows.theirs.length > 0 && rows.mine.length > 0);
+  pjShow('pl-live', rows.mine.length > 0);
+  pjShow('pl-theirs', rows.theirs.length > 0);
+  pjShow('pl-empty', creates && !rows.mine.length);
+  pjShow('pl-shelf', rows.shelved.length > 0);
+  pjPaint(pjEl('pl-shelf-count'), String(rows.shelved.length));
+  pjShow('pl-new', creates && rows.mine.length > 0);
 }
 function plInit() {
   pjInit();

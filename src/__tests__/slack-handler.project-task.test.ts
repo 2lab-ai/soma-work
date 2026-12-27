@@ -1,6 +1,6 @@
 /**
- * A project's task takes its owner's words only, runs no turn while its project may not have one, and stops with its
- * project. The real `SlackHandler` over a real vault, with its leaves faked as in slack-handler.person-stop.test.ts.
+ * A project's task takes the words of its project's owner and of those they let in, and asks them about anyone else's;
+ * it runs no turn while its project may not have one, and stops with its project. The real `SlackHandler` over a real vault, with its leaves faked as in slack-handler.person-stop.test.ts.
  */
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -54,8 +54,12 @@ describe('SlackHandler — a project’s task', () => {
   let turn: ReturnType<typeof vi.fn>;
   let steerTurn: ReturnType<typeof vi.fn>;
   const say = vi.fn().mockResolvedValue({ ts: 'say' });
+  const release = vi.fn(async (_request: unknown, _held: unknown) => {});
+  const postOwnerDm = vi.fn(async (_owner: string, _message: unknown) => ({ channel: 'D1', ts: '1.1' }));
+  const postThreadNotice = vi.fn(async (_at: unknown, _text: string) => {});
 
   beforeEach(() => {
+    for (const mock of [release, postOwnerDm, postThreadNotice]) mock.mockClear();
     vi.stubEnv('ADMIN_USERS', ADMIN);
     resetAdminUsersCache();
     vi.spyOn(getMetricsEmitter(), 'emitFollowupQueue').mockResolvedValue(undefined);
@@ -148,7 +152,9 @@ describe('SlackHandler — a project’s task', () => {
       saveSessions: vi.fn(),
       isTrusted: () => false,
       trust: vi.fn(),
-      release: vi.fn(),
+      release,
+      postOwnerDm,
+      postThreadNotice,
     });
     handler.setInstructionApprovals(approvals);
   });
@@ -194,38 +200,119 @@ describe('SlackHandler — a project’s task', () => {
   });
 
   describe('someone else’s words', () => {
-    const NOT_OWNER = projectRefusal('not-owner').text;
+    const NOT_ALLOWED = projectRefusal('not-allowed').text;
+    const asked = () => approvals.pendingFor(KEY);
+    const answer = (decision: 'approve' | 'approve_project' | 'deny') =>
+      approvals.answer({ requestId: asked()[0].requestId, decision, actor: OWNER, surface: 'dashboard' });
 
-    it('do not run, and its owner is not asked to let them in: the thread reads that, once', async () => {
+    it('do not run: they wait for the project’s owner, who reads which project it is; the thread does not', async () => {
       await handler.handleMessage(message({ user: OTHER }), say);
       expect(turn).not.toHaveBeenCalled();
       expect(inner.inputProcessor.routeCommand).not.toHaveBeenCalled();
-      expect(approvals.pendingFor(KEY)).toEqual([]);
-      expect(told()).toEqual([NOT_OWNER]);
-      expect(inner.slackApi.postSystemMessage).toHaveBeenCalledWith(CHANNEL, NOT_OWNER, { threadTs: THREAD_TS });
+      expect(asked()).toEqual([
+        expect.objectContaining({ ownerId: OWNER, requesterId: OTHER, project: true, count: 1 }),
+      ]);
+      expect(postOwnerDm).toHaveBeenCalledTimes(1);
+      expect(postOwnerDm.mock.calls[0][0]).toBe(OWNER);
+      expect(JSON.stringify(postOwnerDm.mock.calls[0][1])).toContain(project.name);
+      expect(JSON.stringify([postThreadNotice.mock.calls, told()])).not.toContain(project.name);
     });
 
-    it('are neither steered into a running turn nor kept for the next one', async () => {
-      const { end } = await startTurn();
-      await handler.handleMessage(message({ user: OTHER, ts: '900.012' }), say);
-      expect(steerTurn).not.toHaveBeenCalled();
-      expect(queued()).toEqual([]);
-      expect(told()).toEqual([NOT_OWNER]);
-      await end();
-      await tick();
+    it('in a guest’s own card the project’s owner is asked, not the card’s; the project’s owner speaks there', async () => {
+      session.ownerId = OTHER;
+      await handler.handleMessage(message({ user: OTHER }), say);
+      expect(turn).not.toHaveBeenCalled();
+      expect(asked()).toEqual([expect.objectContaining({ ownerId: OWNER, requesterId: OTHER })]);
+      await handler.handleMessage(message({ ts: '900.011' }), say);
       expect(turn).toHaveBeenCalledTimes(1);
-      expect(approvals.pendingFor(KEY)).toEqual([]);
     });
 
-    it('are refused of an administrator in 관리자 모드 too, and of someone the owner had let into the thread', async () => {
+    it('이 작업만: run as their sender in this task, now and later, and in no other', async () => {
+      await handler.handleMessage(message({ user: OTHER }), say);
+      const answered = answer('approve');
+      if (!answered.ok) throw new Error(answered.reason);
+      await answered.done;
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(release.mock.calls[0][1]).toMatchObject({ text: 'Go on with the notes', event: { user: OTHER } });
+      await handler.handleMessage(message({ user: OTHER, ts: '900.013' }), say);
+      expect(turn).toHaveBeenCalledTimes(1);
+      expect(asked()).toEqual([]);
+      expect(vault.vault.mayInstruct(project, OTHER, TASK)).toBe(true);
+      expect(vault.vault.mayInstruct(project, OTHER)).toBe(false);
+    });
+
+    it('계속 허용: in the whole project; 거절: not at all', async () => {
+      await handler.handleMessage(message({ user: OTHER }), say);
+      expect(answer('deny')).toMatchObject({ ok: true });
+      expect(vault.vault.mayInstruct(project, OTHER, TASK)).toBe(false);
+      await handler.handleMessage(message({ user: OTHER, ts: '900.013' }), say);
+      expect(answer('approve_project')).toMatchObject({ ok: true });
+      const now = vault.vault.get(project.id) as Project;
+      expect(vault.vault.mayInstruct(now, OTHER)).toBe(true);
+      expect(turn).not.toHaveBeenCalled();
+    });
+
+    it('no answer of a session’s is taken for a project, and only its owner’s, or an admin’s in 관리자 모드', async () => {
+      await handler.handleMessage(message({ user: OTHER }), say);
+      const { requestId } = asked()[0];
+      for (const decision of ['approve_session', 'approve_always'] as const) {
+        expect(approvals.answer({ requestId, decision, actor: OWNER, surface: 'dashboard' })).toMatchObject({
+          ok: false,
+          reason: 'invalid',
+        });
+      }
+      for (const userId of [OTHER, ADMIN]) {
+        expect(approvals.answer({ requestId, decision: 'approve', actor: userId, surface: 'dashboard' })).toMatchObject(
+          { reason: 'not_owner' },
+        );
+      }
+      expect(
+        approvals.answer({ requestId, decision: 'approve', actor: ADMIN, surface: 'dashboard', adminMode: true }),
+      ).toMatchObject({
+        ok: true,
+      });
+    });
+
+    it('a permission given to the session, or an admin’s mode that put them on no list, is none here', async () => {
+      session.approvedInstructors = [OTHER];
+      await handler.handleMessage(message({ user: OTHER, ts: '900.014' }), say);
       await handler.handleMessage(
         message({ user: ADMIN, ts: '900.013', routeContext: { adminModeInstruction: true } }),
         say,
       );
-      session.approvedInstructors = [OTHER];
-      await handler.handleMessage(message({ user: OTHER, ts: '900.014' }), say);
       expect(turn).not.toHaveBeenCalled();
-      expect(told()).toEqual([NOT_OWNER, NOT_OWNER]);
+      expect(asked()).toHaveLength(2);
+    });
+
+    it('wait for the next turn while another’s runs, in the order they came', async () => {
+      vault.vault.allow(project.id, { userId: OTHER, by: OWNER });
+      inner.claudeHandler.liveTurnSpeaker = vi.fn(() => OWNER);
+      inner.claudeHandler.requestHoldRelease = vi.fn();
+      const { end } = await startTurn();
+      await handler.handleMessage(message({ user: OTHER, ts: '900.012' }), say);
+      await handler.handleMessage(message({ ts: '900.013', text: 'And the date' }), say);
+      expect(steerTurn).not.toHaveBeenCalled();
+      expect(queued().map((item: any) => item.message.ts)).toEqual(['900.012', '900.013']);
+      await end();
+    });
+
+    it('nobody is asked about a project that runs nothing now', async () => {
+      vault.vault.setArchived(project.id, true);
+      await handler.handleMessage(message({ user: OTHER }), say);
+      expect(asked()).toEqual([]);
+      expect(told()).toEqual([projectRefusal('archived').text]);
+    });
+
+    it('taken back while their message waited in line: it stays there, with the reason', async () => {
+      vault.vault.allow(project.id, { userId: OTHER, by: OWNER });
+      steerTurn.mockReturnValue(false);
+      const { end } = await startTurn();
+      await handler.handleMessage(message({ user: OTHER, ts: '900.012' }), say);
+      vault.vault.disallow(project.id, OTHER);
+      await end();
+      await tick();
+      expect(turn).toHaveBeenCalledTimes(1);
+      expect(queued()).toEqual([expect.objectContaining({ state: 'queued', stateReason: NOT_ALLOWED })]);
     });
 
     it('a message queued before the task was put into the project stays queued, with the reason', async () => {
@@ -239,7 +326,7 @@ describe('SlackHandler — a project’s task', () => {
       await end();
       await tick();
       expect(turn).toHaveBeenCalledTimes(1);
-      expect(queued()).toEqual([expect.objectContaining({ state: 'queued', stateReason: NOT_OWNER })]);
+      expect(queued()).toEqual([expect.objectContaining({ state: 'queued', stateReason: NOT_ALLOWED })]);
     });
   });
 

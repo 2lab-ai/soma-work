@@ -216,9 +216,11 @@ describe('프로젝트에 넣기 — which cards offer it', () => {
 
 type Answer = { ok: boolean; status: number; body?: unknown } | Error;
 const PROJECTS = [
-  { id: 'p-1', name: '결제 화면', goal: '한 단계로 <줄인다>', status: 'active' },
-  { id: 'p-2', name: '문서 정리', goal: '', status: 'active' },
-  { id: 'p-3', name: '로그인 개편', goal: '', status: 'archived' },
+  { id: 'p-1', name: '결제 화면', goal: '한 단계로 <줄인다>', status: 'active', instructs: true },
+  { id: 'p-2', name: '문서 정리', goal: '', status: 'active', instructs: true },
+  { id: 'p-3', name: '로그인 개편', goal: '', status: 'archived', instructs: true },
+  // Somebody else's, and nobody let the viewer into it.
+  { id: 'p-4', name: '남의 프로젝트', goal: '', status: 'active' },
 ];
 
 function rig(answers: Record<string, Answer | Answer[]>) {
@@ -322,7 +324,7 @@ describe('프로젝트에 넣기 — the dialog', () => {
     expect(html.match(/name="project-put" value="([^"]+)"/g)).toHaveLength(2);
     expect(html).toContain('value="p-1"');
     expect(html).toContain('한 단계로 &lt;줄인다&gt;');
-    expect(html).not.toContain('로그인 개편');
+    expect(html).not.toMatch(/로그인 개편|남의 프로젝트/);
     expect(html).not.toContain(' checked');
     expect(html).toContain(
       '한 번 넣으면 빼거나 다른 프로젝트로 옮길 수 없습니다. 다음 턴부터 프로젝트의 지침과 메모리를 읽고, 개인 메모리는 읽지 않습니다.',

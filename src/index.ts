@@ -88,6 +88,7 @@ import {
   broadcastWorkLog,
   getConversation,
   getDashboardSessionUrl,
+  getProjectUrl,
   getViewerBaseUrl,
   initRecorder,
   matchSlackUsersByEmail,
@@ -1751,7 +1752,11 @@ async function start() {
         ...(request.channel && request.threadTs
           ? { threadUrl: buildThreadPermalink(request.channel, request.threadTs) ?? undefined }
           : {}),
-        dashboardUrl: getDashboardSessionUrl(request.ownerId, request.sessionKey) ?? undefined,
+        // A project's new task has no card yet: the project's page asks.
+        dashboardUrl:
+          request.projectId && !request.taskId
+            ? getProjectUrl(request.projectId)
+            : (getDashboardSessionUrl(request.ownerId, request.sessionKey) ?? undefined),
       }),
     });
     setInstructionApprovals(instructionApprovals);

@@ -360,6 +360,50 @@ describe('what is the owner’s', () => {
   });
 });
 
+describe('a turn that runs for someone else than the owner', () => {
+  const GUEST = { type: 'task', taskId: 'task-g', suggests: true } as const;
+
+  it('saves nothing by itself: a new item, a change and a removal are proposals', () => {
+    const item = saved(memory.add(TASK_A, fact('one', 'body')));
+    const before = memory.view();
+    const added = refusal(memory.add(GUEST, decision('two', 'why')));
+    expect(added).toMatchObject({
+      reason: 'protected',
+      proposal: { target: 'item', action: 'add', kind: 'decision', title: 'two', text: 'why', taskId: 'task-g' },
+    });
+    expect(refusal(memory.add(GUEST, decision('two', 'why'))).proposal?.id).toBe(added.proposal?.id);
+    expect(refusal(memory.edit(GUEST, item.id, item.rev, { title: 'other' })).proposal?.action).toBe('replace');
+    expect(refusal(memory.remove(GUEST, item.id, item.rev)).proposal?.action).toBe('remove');
+    expect(memory.view()).toMatchObject({ items: before.items, usage: before.usage });
+    // They are read back from the disk as they were kept.
+    expect(new ProjectMemory(dataDir, id).view().proposals).toHaveLength(3);
+  });
+
+  it('the owner takes a new item: the words are theirs, the task its source', () => {
+    clock = 3_000;
+    const { proposal } = refusal(memory.add(GUEST, decision('two', 'why')));
+    clock = 4_000;
+    const taken = saved(memory.accept(proposal?.id ?? '', -1, 'U0OWNER'));
+    expect(taken).toMatchObject({
+      kind: 'decision',
+      title: 'two',
+      body: 'why',
+      author: OWNER,
+      source: { taskId: 'task-g', at: 3_000 },
+      createdAt: 4_000,
+    });
+    expect(memory.view()).toMatchObject({ items: [{ id: taken.id }], proposals: [] });
+    expect(refusal(memory.accept(proposal?.id ?? '', -1, 'U0OWNER')).reason).toBe('missing');
+  });
+
+  it('one that does not fit the limit stays on the list', () => {
+    const { proposal } = refusal(memory.add(GUEST, decision('two', 'x'.repeat(500))));
+    fill(CORE_MEMORY_LIMIT - 100);
+    expect(refusal(memory.accept(proposal?.id ?? '', -1, 'U0OWNER')).reason).toBe('over-limit');
+    expect(memory.view().proposals).toHaveLength(1);
+  });
+});
+
 describe('two writers', () => {
   it('a write from an older version changes nothing and shows the latest', () => {
     const item = saved(memory.add(TASK_A, fact('one')));

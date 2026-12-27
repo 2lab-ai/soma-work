@@ -133,6 +133,7 @@ describe('taskRecordOf', () => {
       KEY,
     );
     expect(record).toEqual({
+      ownerId: OWNER,
       sessionKey: KEY,
       channelId: 'C0TASK',
       threadTs: '1.1',
@@ -183,17 +184,38 @@ describe('joinNewCard', () => {
     ['an id that is no text', () => ({ projectId: { id: 1 } }), 'deleted'],
     ['null', () => ({ projectId: null }), 'deleted'],
     ['an object’s own key', () => ({ projectId: '__proto__' }), 'deleted'],
-    ['someone else’s project', () => ({ projectId: make('Theirs', OTHER).id }), 'not-owner'],
-    ['another speaker', () => ({ projectId: project.id, speaker: OTHER }), 'not-owner'],
+    ['someone else’s project', () => ({ projectId: make('Theirs', OTHER).id }), 'not-allowed'],
+    ['another speaker', () => ({ projectId: project.id, speaker: OTHER }), 'not-allowed'],
     ['an epic, an epic’s child, an incident', () => ({ projectId: project.id, special: true }), 'special'],
   ])('the launcher named %s: refused, and in no project', (_what, card, refused) => {
     expect(joinNewCard(session(), KEY, { speaker: OWNER, ...card() })).toMatchObject({ refused });
     expect(nothingKept()).toBe(false);
   });
 
+  it('someone else’s: refused until they are let in, and one who was let in makes a task of their own', () => {
+    const card = { projectId: project.id, speaker: OTHER };
+    vault.allow(project.id, { userId: OTHER, by: OWNER });
+    expect(joinNewCard(session({ ownerId: OTHER }), KEY, card)).toBeUndefined();
+    expect(kept()).toMatchObject({ ownerId: OTHER });
+    expect(kept()).not.toHaveProperty('allowed');
+  });
+
+  it('let in for this one task: it is theirs to go on with, also in a later card of its thread, and no other', () => {
+    const card = { projectId: project.id, speaker: OTHER, letInBy: OWNER };
+    expect(joinNewCard(session({ ownerId: OTHER }), KEY, card)).toBeUndefined();
+    expect(kept()).toMatchObject({ allowed: [{ userId: OTHER, by: OWNER }] });
+    expect(vault.mayInstruct(project, OTHER)).toBe(false);
+    expect(joinNewCard(session({ taskId: 'task-2', ownerId: OTHER }), KEY, { speaker: OTHER })).toBeUndefined();
+    expect(vault.mayInstruct(project, OTHER, 'task-2')).toBe(true);
+    // Taken back: what they write there next is an ordinary task.
+    vault.disallow(project.id, OTHER);
+    expect(joinNewCard(session({ taskId: 'task-3', ownerId: OTHER }), KEY, { speaker: OTHER })).toBeUndefined();
+    expect(vault.membershipOf('task-3')).toBeUndefined();
+  });
+
   it('a session that is another person’s is refused', () => {
     const card = { projectId: project.id, speaker: OWNER };
-    expect(joinNewCard(session({ ownerId: OTHER }), KEY, card)).toMatchObject({ refused: 'not-owner' });
+    expect(joinNewCard(session({ ownerId: OTHER }), KEY, card)).toMatchObject({ refused: 'not-allowed' });
   });
 
   it('deleted meanwhile: refused, and in no project', () => {

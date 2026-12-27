@@ -72,7 +72,7 @@ function mmLastKept(item) {
 }
 function mmView(item) {
   var id = item.id;
-  var acts = ppArchived() ? '' : mmIconBtn('meEdit', id, '<i data-ui-icon="edit"></i>', '고치기')
+  var acts = ppLocked() ? '' : mmIconBtn('meEdit', id, '<i data-ui-icon="edit"></i>', '고치기')
     + mmIconBtn('mmPin', id, '<i data-pj-pin></i>', item.pinned ? '고정 풀기' : '고정', item.pinned ? ' data-on' : '')
     + (item.earlier.length ? mmIconBtn('mmOld', id, '<i data-ui-icon="clock"></i>', '이전 버전', ' aria-expanded="' + (_mm.old[id] ? 'true' : 'false') + '"') : '')
     + mmIconBtn('mmDelete', id, '<i data-ui-icon="trash"></i>', '삭제');
@@ -87,7 +87,7 @@ function mmOldHtml(id, old) {
     var v = old.versions[i];
     if (v.deleted) continue;
     rows += '<li><div class="mi-old-head"><strong>' + esc(v.title) + '</strong><span>' + pjAgo(v.at) + '</span></div>' + (v.body ? '<div class="mi-old-body">' + esc(v.body) + '</div>' : '')
-      + (ppArchived() ? '' : '<button type="button" class="ui-btn is-sm" data-act="mmRestore" data-id="' + escAttr(id) + '" data-version="' + Number(v.rev) + '" data-fk="' + escAttr('mmRestore:' + id + ':' + Number(v.rev)) + '">이 버전으로 되돌리기</button>') + '</li>';
+      + (ppLocked() ? '' : '<button type="button" class="ui-btn is-sm" data-act="mmRestore" data-id="' + escAttr(id) + '" data-version="' + Number(v.rev) + '" data-fk="' + escAttr('mmRestore:' + id + ':' + Number(v.rev)) + '">이 버전으로 되돌리기</button>') + '</li>';
   }
   return '<div class="mi-old"><h4>이전 버전</h4>' + (old.error ? '<p class="ui-status-line" data-tone="fail">' + esc(old.error) + '</p>' : rows ? '<ul>' + rows + '</ul>' : '<p>불러오는 중…</p>') + '</div>';
 }
@@ -116,7 +116,7 @@ function mmTidyHtml(items) {
 function mmPaint() {
   if (!_pp.view) return;
   var data = _mm.data;
-  var shelved = ppArchived();
+  var shelved = ppLocked();
   var trouble = _mm.error ? pjNotice('fail', '메모리를 읽지 못했습니다. ' + esc(_mm.error), '<button type="button" class="ui-btn is-sm" data-act="mmLoad">다시 시도</button>') : '';
   pjPaint(pjEl('mm-trouble'), trouble);
   pjShow('mm-loading', !data && !_mm.error);
@@ -324,13 +324,13 @@ PJ_ACTS.meAsNew = function (btn) { meSave(btn.getAttribute('data-key'), undefine
 var _in = null; // the open editor: { base, latest, busy }
 function inPaint() {
   var p = ppProject();
-  pjShow('in-edit-btn', !ppArchived() && !_in);
+  pjShow('in-edit-btn', !ppLocked() && !_in);
   pjShow('in-form', !!_in);
   pjShow('in-view', !_in);
   pjShow('in-goal-part', !!p.goal);
   pjPaint(pjEl('in-goal'), esc(p.goal));
   pjShow('in-text', !!p.instructions);
-  pjPaint(pjEl('in-none'), ppArchived() ? '적어 둔 지침이 없습니다.' : '모든 작업이 지킬 것을 적어 두면 작업마다 먼저 읽고 시작합니다.');
+  pjPaint(pjEl('in-none'), ppLocked() ? '적어 둔 지침이 없습니다.' : '모든 작업이 지킬 것을 적어 두면 작업마다 먼저 읽고 시작합니다.');
   pjShow('in-none', !p.instructions);
   pjPaint(pjEl('in-text'), esc(p.instructions));
 }
@@ -441,10 +441,10 @@ PJ_ACTS.inUse = async function (btn) {
 };
 
 // ── What the tasks propose ──
-var MM_ASKS = { replace: '바꾸기', append: '덧붙이기', remove: '지우기' };
+var MM_ASKS = { add: '새로 넣기', replace: '바꾸기', append: '덧붙이기', remove: '지우기' };
 var MM_KINDS = { decision: '결정', fact: '사실' };
 function mmAskItem(p) {
-  return typeof p.target === 'string' ? null : pjFind(_mm.data.items, 'id', p.target.itemId);
+  return !p.target || typeof p.target === 'string' ? null : pjFind(_mm.data.items, 'id', p.target.itemId);
 }
 function mmAsks() {
   var all = (_mm.data && _mm.data.proposals) || [];
@@ -458,19 +458,21 @@ function mmAskHtml(p) {
   var project = ppProject();
   var item = mmAskItem(p);
   var now = item ? mmText(item.title, item.body) : esc(project[p.target] || '');
-  var next = item ? mmText(p.title || item.title, p.text) : esc(p.text);
-  var kind = p.kind && item && p.kind !== item.kind ? '<p>종류: ' + MM_KINDS[item.kind] + ' → ' + MM_KINDS[p.kind] + '</p>' : '';
+  var fresh = p.target === 'item';
+  var next = fresh ? mmText(p.title, p.text) : item ? mmText(p.title || item.title, p.text) : esc(p.text);
+  var kind = fresh ? '<p>종류: ' + MM_KINDS[p.kind] + '</p>' : p.kind && item && p.kind !== item.kind ? '<p>종류: ' + MM_KINDS[item.kind] + ' → ' + MM_KINDS[p.kind] + '</p>' : '';
   var id = escAttr(p.id);
-  return '<div class="ask-head"><span class="ui-chip is-sm">' + MM_ASKS[p.action] + '</span><strong>' + (item ? esc(item.title) : { goal: '목표', instructions: '지침' }[p.target]) + '</strong></div>'
+  return '<div class="ask-head"><span class="ui-chip is-sm">' + MM_ASKS[p.action] + '</span><strong>' + (fresh ? esc(p.title) : item ? esc(item.title) : { goal: '목표', instructions: '지침' }[p.target]) + '</strong></div>'
     + (p.reason ? '<p class="ask-why">' + esc(p.reason) + '</p>' : '') + kind
-    + '<dl class="ask-diff"><div><dt>지금</dt><dd class="is-clamped" data-clamp="ask-now-' + id + '">' + (now || '비어 있음') + '</dd>' + pjClampButton('ask-now-' + p.id) + '</div>'
+    + '<dl class="ask-diff">' + (fresh ? '' : '<div><dt>지금</dt><dd class="is-clamped" data-clamp="ask-now-' + id + '">' + (now || '비어 있음') + '</dd>' + pjClampButton('ask-now-' + p.id) + '</div>')
     + (p.action === 'remove' ? '' : '<div class="is-next"><dt>' + (p.action === 'append' ? '끝에 덧붙일 내용' : '제안') + '</dt><dd class="is-clamped" data-clamp="ask-next-' + id + '">' + next + '</dd>' + pjClampButton('ask-next-' + p.id) + '</div>') + '</dl>'
     + '<div class="mi-foot"><span class="mi-from"><span>출처: ' + mmTaskLink(p.taskId, p.id) + '</span><span>' + pjAgo(p.at) + '</span></span></div>'
     + (_mm.askError[p.id] ? '<p class="ui-status-line" data-tone="fail" role="alert">' + esc(_mm.askError[p.id]) + '</p>' : '')
-    + (ppArchived() ? '' : '<div class="pj-actions"><button type="button" class="ui-btn is-sm" data-act="mmRefuse" data-id="' + id + '" data-fk="no:' + id + '">거절</button><button type="button" class="ui-btn is-primary is-sm" data-act="mmAccept" data-id="' + id + '" data-fk="yes:' + id + '">받아들이기</button></div>');
+    + (ppLocked() ? '' : '<div class="pj-actions"><button type="button" class="ui-btn is-sm" data-act="mmRefuse" data-id="' + id + '" data-fk="no:' + id + '">거절</button><button type="button" class="ui-btn is-primary is-sm" data-act="mmAccept" data-id="' + id + '" data-fk="yes:' + id + '">받아들이기</button></div>');
 }
 function mmPaintAsks() {
-  var asks = _mm.data ? mmAsks() : [];
+  // Its owner answers them; nobody else is shown what waits.
+  var asks = _mm.data && ppCan('own') ? mmAsks() : [];
   pjPaintRows(pjEl('mm-asks-rows'), asks.map(function (p) { return { k: p.id, h: mmAskHtml(p), c: 'ask' }; }));
   pjPaint(pjEl('mm-asks-n'), String(asks.length));
   pjShow('mm-asks', asks.length > 0);

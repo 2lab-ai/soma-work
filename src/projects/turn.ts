@@ -21,7 +21,7 @@ export type ProjectRefusalCode =
   | 'unreadable'
   | 'deleted'
   | 'archived'
-  | 'not-owner'
+  | 'not-allowed'
   | 'sandbox-off'
   | 'on-node'
   | 'special';
@@ -41,7 +41,8 @@ const REFUSAL_TEXT: Record<ProjectRefusalCode, string> = {
   unreadable: '⛔ 이 작업이 속한 프로젝트를 읽지 못해 실행하지 않았습니다. 관리자에게 봇 로그 확인을 요청해 주세요.',
   deleted: '⛔ 이 작업이 속한 프로젝트가 삭제되어 이어 갈 수 없습니다. 새 작업으로 시작해 주세요.',
   archived: '⛔ 보관한 프로젝트의 작업이라 실행하지 않았습니다. 대시보드에서 프로젝트를 되살린 뒤 다시 보내 주세요.',
-  'not-owner': '⛔ 프로젝트 작업은 만든 사람만 지시할 수 있습니다.',
+  'not-allowed':
+    '⛔ 이 작업에 지시할 허락이 없어 실행하지 않았습니다. 프로젝트를 만든 사람이나 관리자가 허락하면 다시 보내 주세요.',
   'sandbox-off': '⛔ 프로젝트 작업은 샌드박스 안에서만 실행합니다. `sandbox on`으로 샌드박스를 켠 뒤 다시 보내 주세요.',
   'on-node': '⛔ 프로젝트 작업은 봇 서버에서만 실행합니다. 원격 노드에 배치된 카드에서는 실행하지 않습니다.',
   special: '⛔ 에픽과 장애 대응 작업은 아직 프로젝트에서 실행할 수 없습니다.',
@@ -78,8 +79,9 @@ export interface TurnSession {
 }
 
 /**
- * Undefined: an ordinary task, for anyone. A project's turn is its owner's alone — the host's turns on their behalf
- * (a goal's next step, a restart's, their cron) carry the owner's id as the speaker.
+ * Undefined: an ordinary task, for anyone. A project's turn is its owner's or that of someone who was let in
+ * (`ProjectVault.mayInstruct`), asked anew each time: a permission taken back holds from the next turn. The host's
+ * turns on a person's behalf (a goal's next step, a restart's, their cron) carry that person's id as the speaker.
  */
 export function projectTurnOf(
   session: TurnSession | undefined,
@@ -90,10 +92,23 @@ export function projectTurnOf(
   if (membership.kind !== 'project') return projectRefusal(membership.kind);
   const { project } = membership;
   if (!session?.taskId) return projectRefusal('unreadable');
-  if (session.ownerId !== project.ownerId || speaker !== project.ownerId) return projectRefusal('not-owner');
   if (project.status === 'archived') return projectRefusal('archived');
   if (session.nodePlacement !== undefined) return projectRefusal('on-node');
-  return projectSandboxRefusal(speaker) ?? { project, taskId: session.taskId };
+  // Last who speaks: for someone who may not yet, its owner is asked only when their leave is all that is missing.
+  const held = speaker ? projectSandboxRefusal(speaker) : projectRefusal('not-allowed');
+  if (held) return held;
+  if (!projectVault().mayInstruct(project, speaker, session.taskId)) return projectRefusal('not-allowed');
+  return { project, taskId: session.taskId };
+}
+
+/**
+ * Whether the person may instruct this task of a project; undefined for an ordinary one. False too when nothing can be
+ * told of the project.
+ */
+export function mayInstructProjectTask(taskId: string | undefined, userId: string | undefined): boolean | undefined {
+  const membership = projectMembershipOf(taskId);
+  if (!membership) return undefined;
+  return membership.kind === 'project' && projectVault().mayInstruct(membership.project, userId, taskId);
 }
 
 /** What the turn's prompt says of the project; a memory that cannot be read stops the turn, it is never an empty one. */

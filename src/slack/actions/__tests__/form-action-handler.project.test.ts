@@ -1,7 +1,6 @@
-/** A typed answer to a project task's question: only its owner's is taken, and nobody is told that the owner was asked. */
+/** A typed answer to a project task's question, from someone the project has not let in: as in any task, it waits. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setInstructionApprovals } from '../../../instruction-approval';
-import { projectRefusal } from '../../../projects/turn';
 import { openTestVault, type TestVault } from '../../../test-utils/project-vault';
 import { FormActionHandler } from '../form-action-handler';
 
@@ -72,18 +71,23 @@ function setup(taskId: string) {
 }
 
 describe('FormActionHandler in a project’s task', () => {
-  it.each(['single', 'multi'] as const)('a %s question: someone else reads that only the owner may', async (type) => {
-    const { submit, slackApi, messageHandler, session } = setup('t-project');
-    await submit(type, 'U0OTHER1');
-    expect(slackApi.postEphemeral.mock.calls).toEqual([['C0WORK', 'U0OTHER1', projectRefusal('not-owner').text]]);
-    expect(messageHandler).not.toHaveBeenCalled();
+  it.each([
+    't-project',
+    't-ordinary',
+  ])('%s: the words wait for its owner’s approval, and the question stays', async (taskId) => {
+    const { submit, slackApi, messageHandler, session } = setup(taskId);
+    await submit('single', 'U0OTHER1');
+    expect(messageHandler).toHaveBeenCalledTimes(1);
+    expect(messageHandler.mock.calls[0][0]).toMatchObject({ user: 'U0OTHER1', text: 'my words' });
+    expect(messageHandler.mock.calls[0][0]).not.toHaveProperty('questionAnswer');
+    expect(slackApi.postEphemeral).toHaveBeenCalledWith('C0WORK', 'U0OTHER1', expect.stringContaining('승인'));
     expect(session.actionPanel.pendingQuestion).toBeDefined();
   });
 
-  it('in an ordinary task the words wait for the owner’s approval, as before', async () => {
-    const { submit, slackApi, messageHandler } = setup('t-ordinary');
-    await submit('single', 'U0OTHER1');
-    expect(messageHandler).toHaveBeenCalledTimes(1);
-    expect(slackApi.postEphemeral).toHaveBeenCalledWith('C0WORK', 'U0OTHER1', expect.stringContaining('승인'));
+  it('a form is its owner’s to fill', async () => {
+    const { submit, slackApi, messageHandler } = setup('t-project');
+    await submit('multi', 'U0OTHER1');
+    expect(messageHandler).not.toHaveBeenCalled();
+    expect(slackApi.postEphemeral).toHaveBeenCalledTimes(1);
   });
 });

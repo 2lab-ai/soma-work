@@ -1,6 +1,6 @@
 /**
- * The project pages' routes, through the dashboard's own server and sign-in: what each answers its owner, the one
- * 404 everybody else gets, and what a bad body or a broken file gives. The socket: projects-routes.socket.test.ts.
+ * The project pages' routes, through the dashboard's own server and sign-in: what each answers its owner, what everyone
+ * else may see and do, and what a bad body or a broken file gives. The socket: projects-routes.socket.test.ts.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -53,9 +53,20 @@ const ROUTES: Array<[Method, string, object?]> = [
   ['DELETE', '/memory/m-1', { rev: 1 }],
   ['POST', '/memory/m-1/restore', { rev: 1, version: 1 }],
   ['POST', '/proposals/r-1', { accept: true, rev: 1 }],
+  ['POST', '/share', { share: 'all' }],
+  ['GET', '/people'],
+  ['POST', '/people', { userId: ADMIN }],
+  ['DELETE', '/people/U0OTHER1', {}],
+  ['POST', '/asks/iap_1', { decision: 'approve' }],
   // Last: with the right name it takes the project away.
   ['DELETE', '', { name: 'Release notes' }],
 ];
+/** What everyone signed in gets of a project that is not theirs; the rest is refused with 403. */
+const ANYONE = ['GET ', 'POST /tasks'];
+/** What an admin in 관리자 모드 may do besides: let people in and out, and answer those who wait. */
+const ADMINS = ['GET /people', 'POST /people', 'DELETE /people/U0OTHER1', 'POST /asks/iap_1'];
+/** What those let in read besides, and everyone once its owner shows all of it. */
+const INSIDE = ['GET /memory', 'GET /memory/m-1'];
 
 describe('the project routes', () => {
   let web: typeof import('../web-server');
@@ -82,6 +93,7 @@ describe('the project routes', () => {
     project = test.project(OWNER);
     base = `/api/projects/${project.id}`;
     lifecycle = await import('../../projects/lifecycle');
+    await (await import('../__fixtures__/public-channel')).registerPublicChannel('C0WORK', 'C0DOCS');
     web = await import('../web-server');
     const dashboard = await import('../dashboard');
     sessions = new Map([[KEY, session()]]);
@@ -144,25 +156,39 @@ describe('the project routes', () => {
 
   // ── Who may ──
 
-  describe('there for its owner alone', () => {
-    it.each(ROUTES)('%s %s %j: one and the same 404 for everybody else', async (method, under, payload) => {
+  describe('who sees it', () => {
+    it.each(
+      ROUTES,
+    )('%s %s %j: one its owner keeps, or whose owner has projects off, is an id that never was', async (method, under, payload) => {
       const unknown = await call(method, `/api/projects/${NO_ID}${under}`, payload);
       expect(unknown).toMatchObject({ status: 404, raw: NOT_FOUND });
-      const strangers = [
-        await signIn(OTHER),
-        await signIn(ADMIN),
-        { ...(await signIn(ADMIN)), 'x-admin-mode': 'on' },
-        { authorization: 'Bearer test-token' },
-      ];
-      for (const headers of strangers) {
+      const viewer = { authorization: 'Bearer test-token' };
+      expect(await send(viewer, method, base + under, payload)).toEqual(unknown);
+      test.vault.setShare(project.id, 'owner');
+      for (const headers of [await signIn(OTHER), viewer]) {
         expect(await send(headers, method, base + under, payload)).toEqual(unknown);
-        expect(await send(headers, method, `/api/projects/${NO_ID}${under}`, payload)).toEqual(unknown);
       }
       settings.setUserProjects(OWNER, false);
-      expect(await call(method, base + under, payload)).toEqual(unknown);
+      for (const who of [OWNER, ADMIN]) expect(await call(method, base + under, payload, who)).toEqual(unknown);
       settings.setUserProjects(OWNER, true);
       expect(test.vault.get(project.id)).toMatchObject({ rev: 1, status: 'active', goal: '' });
       expect(memory().view().rev).toBe(0);
+    });
+
+    it.each(ROUTES)('%s %s %j: what someone else may ask for of one they see', async (method, under, payload) => {
+      const route = `${method} ${under}`;
+      const asked = async (headers: Record<string, string>) =>
+        (await send(headers, method, base + under, payload)).status;
+      const inAdminMode = { ...(await signIn(ADMIN)), 'x-admin-mode': 'on' };
+      const refused = { other: await asked(await signIn(OTHER)), admin: await asked(await signIn(ADMIN)) };
+      expect(refused.other === 403).toBe(!ANYONE.includes(route));
+      // The list of whom to let in is an admin's to read; doing it asks for 관리자 모드.
+      expect(refused.admin === 403).toBe(!ANYONE.includes(route) && route !== 'GET /people');
+      expect((await asked(inAdminMode)) === 403).toBe(!ANYONE.includes(route) && !ADMINS.includes(route));
+      expect(test.vault.get(project.id)).toMatchObject({ rev: 1, status: 'active', goal: '' });
+      expect(memory().view().rev).toBe(0);
+      test.vault.setShare(project.id, 'all');
+      expect((await asked(await signIn(OTHER))) === 403).toBe(!ANYONE.includes(route) && !INSIDE.includes(route));
     });
 
     it.each(ROUTES)('%s %s %j: no sign-in, no answer about it', async (method, under, payload) => {
@@ -171,33 +197,41 @@ describe('the project routes', () => {
       expect(await send({}, method, base + under, payload)).toEqual(unknown);
     });
 
-    it('its page: the same bytes for a stranger as for an id that never was', async () => {
+    it('its page: one shell for everyone who sees it, and the same bytes as an id that never was for the others', async () => {
       const own = await call('GET', `/dashboard/projects/${project.id}`);
       expect(own.status).toBe(200);
       const unknown = await call('GET', `/dashboard/projects/${NO_ID}`);
       expect(unknown.status).toBe(404);
       expect(unknown.raw).not.toBe(own.raw);
       for (const who of [OTHER, ADMIN]) {
-        expect(await call('GET', `/dashboard/projects/${project.id}`, undefined, who)).toEqual(unknown);
+        expect(await call('GET', `/dashboard/projects/${project.id}`, undefined, who)).toEqual(own);
       }
+      test.vault.setShare(project.id, 'owner');
+      expect(await call('GET', `/dashboard/projects/${project.id}`, undefined, OTHER)).toEqual(unknown);
       const viewer = { authorization: 'Bearer test-token' };
       expect(await send(viewer, 'GET', `/dashboard/projects/${project.id}`)).toEqual(unknown);
       settings.setUserProjects(OWNER, false);
       expect(await call('GET', `/dashboard/projects/${project.id}`)).toEqual(unknown);
     });
 
-    it('the list and its page: a person’s own, and nothing with projects off or without a person', async () => {
-      const theirs = test.project(OTHER, { name: 'Billing' });
-      const names = async (who: string) =>
-        (await call('GET', '/api/projects', undefined, who)).body.projects.map(({ name }: { name: string }) => name);
-      expect(await names(OWNER)).toEqual(['Release notes']);
-      expect(await names(OTHER)).toEqual([theirs.name]);
-      expect(await names(ADMIN)).toEqual([]);
-      expect((await call('GET', '/dashboard/projects')).status).toBe(200);
+    it('the list and its page: everyone’s projects; to make one asks for projects on', async () => {
+      test.project(OTHER, { name: 'Billing' });
+      const listed = async (who: string) => {
+        const { projects, canCreate } = (await call('GET', '/api/projects', undefined, who)).body;
+        return { canCreate, projects: projects.map((row: any) => [row.name, row.mine === true]).sort() };
+      };
+      const both = (mine: string) => ['Billing', 'Release notes'].map((name) => [name, name === mine]);
+      expect(await listed(OWNER)).toEqual({ canCreate: true, projects: both('Release notes') });
+      expect(await listed(OTHER)).toEqual({ canCreate: true, projects: both('Billing') });
+      settings.setUserProjects(ADMIN, false);
+      expect(await listed(ADMIN)).toEqual({ canCreate: false, projects: both('') });
+      expect((await call('GET', '/dashboard/projects', undefined, ADMIN)).status).toBe(200);
+      expect((await call('POST', '/api/projects', { name: 'x' }, ADMIN)).status).toBe(404);
 
-      const viewer = { authorization: 'Bearer test-token' };
+      // Nothing to see, or nobody who looks.
       settings.setUserProjects(OWNER, false);
-      for (const headers of [viewer, await signIn(OWNER)]) {
+      settings.setUserProjects(OTHER, false);
+      for (const headers of [{ authorization: 'Bearer test-token' }, await signIn(OWNER)]) {
         expect(await send(headers, 'GET', '/api/projects')).toMatchObject({ status: 404, raw: NOT_FOUND });
         expect(await send(headers, 'POST', '/api/projects', { name: 'x' })).toMatchObject({
           status: 404,
@@ -205,6 +239,40 @@ describe('the project routes', () => {
         });
         expect((await send(headers, 'GET', '/dashboard/projects')).status).toBe(404);
       }
+    });
+
+    it('someone else reads its work and not its words, its people or its private tasks, which nothing counts', async () => {
+      test.vault.update(project.id, 1, { goal: 'Ship it', instructions: 'Never say why.', channelId: 'C0SECRET' });
+      test.join(project, 'task_8', { title: 'In the open', costUsd: 1, lastActivityAt: 5 });
+      test.join(project, 'task_9', { title: 'Behind a door', channelId: 'C0SECRET', costUsd: 2, lastActivityAt: 6 });
+      test.vault.allow(project.id, { userId: ADMIN, by: OWNER });
+      const { raw, body } = await call('GET', base, undefined, OTHER);
+      expect(body).toMatchObject({
+        project: { name: 'Release notes', goal: 'Ship it' },
+        owner: { id: OWNER },
+        can: { own: false, inside: false, instruct: false, manage: false },
+        tasks: [{ title: 'In the open', asks: true }],
+        counts: { done: 1 },
+        costUsd: 1,
+      });
+      expect(raw).not.toMatch(/Never say why|Behind a door|C0SECRET|guests|memoryRev|people/);
+      const [row] = (await call('GET', '/api/projects', undefined, OTHER)).body.projects;
+      expect(row).toMatchObject({ counts: { done: 1 }, costUsd: 1 });
+
+      const mine = (await call('GET', base)).body;
+      expect(mine).toMatchObject({ costUsd: 3, can: { own: true }, people: [{ userId: ADMIN, whole: {} }] });
+      expect(mine.tasks).toHaveLength(2);
+      test.vault.setShare(project.id, 'all');
+      const shown = await call('GET', base, undefined, OTHER);
+      expect(shown.body).toMatchObject({ project: { instructions: 'Never say why.' }, memoryRev: 0 });
+      expect(shown.raw).not.toMatch(/Behind a door|C0SECRET/);
+    });
+
+    it('what waits for its owner’s answer in the memory is not told to others who read it', async () => {
+      test.vault.setShare(project.id, 'all');
+      memory().propose('task_1', { target: 'goal', action: 'replace', text: 'Ship it' });
+      expect((await call('GET', `${base}/memory`)).body.proposals).toHaveLength(1);
+      expect((await call('GET', `${base}/memory`, undefined, OTHER)).body.proposals).toEqual([]);
     });
 
     it('no write without the CSRF token', async () => {
@@ -216,6 +284,82 @@ describe('the project routes', () => {
       expect(test.vault.get(project.id)).toEqual(project);
       expect(test.vault.ofOwner(OWNER)).toHaveLength(1);
     });
+  });
+
+  // ── Who may instruct ──
+
+  it('let in on its page, listed with who did it, and taken back; an admin does the same in 관리자 모드', async () => {
+    const people = async () => (await call('GET', base)).body.people;
+    expect((await call('GET', `${base}/people`)).body.people.map(({ id }: { id: string }) => id).sort()).toEqual(
+      [ADMIN, OTHER].sort(),
+    );
+    expect((await call('POST', `${base}/people`, { userId: 'U0NOBODY' })).status).toBe(400);
+    expect((await call('POST', `${base}/people`, { userId: OTHER })).status).toBe(200);
+    expect(await people()).toMatchObject([{ userId: OTHER, whole: {}, tasks: [] }]);
+    expect((await call('GET', base, undefined, OTHER)).body.can).toMatchObject({ instruct: true, inside: true });
+    expect((await call('DELETE', `${base}/people/${OTHER}`, {})).status).toBe(200);
+    expect(await people()).toEqual([]);
+
+    const admin = { ...(await signIn(ADMIN)), 'x-admin-mode': 'on' };
+    expect((await send(admin, 'POST', `${base}/people`, { userId: OTHER })).status).toBe(200);
+    expect(test.vault.get(project.id)?.guests).toMatchObject([{ userId: OTHER, by: ADMIN }]);
+    test.join(project, 'task_1');
+    test.vault.disallow(project.id, OTHER);
+    test.vault.allow(project.id, { userId: OTHER, by: OWNER }, 'task_1');
+    expect(await people()).toMatchObject([{ userId: OTHER, tasks: [{ taskId: 'task_1' }] }]);
+    expect((await send(admin, 'DELETE', `${base}/people/${OTHER}`, { taskId: 'task_1' })).status).toBe(200);
+    expect(await people()).toEqual([]);
+  });
+
+  it('an instruction that waits is on its page for its owner, and its sender sees their own; answered there', async () => {
+    const approvals = await import('../../instruction-approval');
+    const release = vi.fn(async () => {});
+    const gate = new approvals.InstructionApprovals({
+      storeFile: path.join(test.dir, 'instruction-approvals.json'),
+      getSession: () => undefined,
+      saveSessions: () => {},
+      isTrusted: () => false,
+      trust: () => {},
+      release,
+    });
+    approvals.setInstructionApprovals(gate);
+    try {
+      await gate.hold({
+        sessionKey: 'C0WORK-500.000',
+        project: { id: project.id },
+        thread: { channel: 'C0WORK', threadTs: '500.000' },
+        senderId: OTHER,
+        senderName: 'Other',
+        instruction: { kind: 'message', ts: '500.000', text: 'Fix the docs', at: 1, event: { user: OTHER } },
+      });
+      const asks = async (who: string) => (await call('GET', base, undefined, who)).body.asks;
+      const [ask] = await asks(OWNER);
+      expect(ask).toMatchObject({ requesterId: OTHER, requesterName: 'Other', preview: 'Fix the docs', newTask: true });
+      expect(await asks(OTHER)).toMatchObject([{ requestId: ask.requestId, mine: true }]);
+      expect((await call('GET', '/api/projects')).body.projects[0].asks).toBe(1);
+      expect((await call('GET', '/api/projects', undefined, OTHER)).body.projects[0]).not.toHaveProperty('asks');
+
+      const url = `${base}/asks/${ask.requestId}`;
+      expect((await call('POST', url, { decision: 'approve_always', revision: 1 })).status).toBe(400);
+      expect((await call('POST', url, { decision: 'approve', revision: 1 }, ADMIN)).status).toBe(403);
+      expect((await call('POST', url, { decision: 'approve_project', revision: 1 })).status).toBe(200);
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(test.vault.get(project.id)?.guests).toMatchObject([{ userId: OTHER, by: OWNER }]);
+      expect(await asks(OWNER)).toEqual([]);
+      expect((await call('POST', url, { decision: 'deny' })).status).toBe(404);
+    } finally {
+      approvals.setInstructionApprovals(null as never);
+    }
+  });
+
+  it('someone who may instruct it puts their own task in; anyone else is told there is no such project', async () => {
+    sessions.set('C0WORK-200.000', session({ taskId: 'task_2', ownerId: OTHER }));
+    const put = async () => (await call('POST', `${base}/tasks`, { sessionKey: 'C0WORK-200.000' }, OTHER)).status;
+    expect(await put()).toBe(404);
+    test.vault.allow(project.id, { userId: OTHER, by: OWNER });
+    expect(await put()).toBe(200);
+    const [task] = (await call('GET', base)).body.tasks;
+    expect(task).toMatchObject({ taskId: 'task_2', ownerId: OTHER });
   });
 
   // ── A project ──
@@ -357,7 +501,7 @@ describe('the project routes', () => {
       raw: '{"ok":true,"notStopped":0}',
     });
     expect(await call('GET', base)).toMatchObject({ status: 404, raw: NOT_FOUND });
-    expect((await call('GET', '/api/projects')).body).toEqual({ projects: [] });
+    expect((await call('GET', '/api/projects')).body).toEqual({ projects: [], canCreate: true });
   });
 
   // ── 프로젝트에 넣기 ──
@@ -569,6 +713,9 @@ describe('the project routes', () => {
     '/memory/:item': ['rev', 'kind', 'title', 'body', 'pinned'],
     '/restore': ['rev', 'version'],
     '/proposals': ['accept', 'rev'],
+    '/share': ['share'],
+    '/people': ['userId', 'taskId'],
+    '/asks': ['decision', 'revision'],
   };
 
   it('values of another type are refused, never a 500', async () => {
@@ -591,6 +738,10 @@ describe('the project routes', () => {
       ['DELETE', item, ['rev']],
       ['POST', `${item}/restore`, FIELDS['/restore']],
       ['POST', proposal, FIELDS['/proposals']],
+      ['POST', `${base}/share`, FIELDS['/share']],
+      ['POST', `${base}/people`, FIELDS['/people']],
+      ['DELETE', `${base}/people/${OTHER}`, FIELDS['/people']],
+      ['POST', `${base}/asks/iap_1`, FIELDS['/asks']],
       ['POST', '/api/projects', ['name', 'goal', 'instructions', 'channelId', 'repo', 'model', 'effort']],
     ];
     const good: Record<string, unknown> = {
@@ -693,7 +844,8 @@ describe('the project routes', () => {
       expect(status).toBe(500);
       expect(raw).toBe('{"error":"프로젝트 파일을 읽거나 쓰지 못했습니다. 관리자에게 봇 로그 확인을 요청해 주세요"}');
     }
+    // The rest of the dashboard does not ask the projects who is signed in.
     settings.setUserProjects(OTHER, false);
-    expect(await call('GET', base, undefined, OTHER)).toMatchObject({ status: 404, raw: NOT_FOUND });
+    expect((await send(await signIn(OTHER), 'GET', '/auth/me')).status).toBe(200);
   });
 });

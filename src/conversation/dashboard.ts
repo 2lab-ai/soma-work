@@ -70,9 +70,10 @@ import {
 } from '../admin-approvals';
 import { isAdminUser } from '../admin-utils';
 import { type NodeCardFeature, nodeCardUnsupported } from '../agent-runtime/node-placement';
-import { newTaskRefusal, projectsOn } from '../projects/access';
+import { hasProjects, newTaskRefusal, type ProjectViewer, projectsOn } from '../projects/access';
 import { projectTurnRefusalOf } from '../projects/task';
 import { projectMembershipOf } from '../projects/turn';
+import { projectVault } from '../projects/vault';
 import { NodeCardMirrorUnprovenError, nodeCardMirrorInstalled } from '../remote-node-transcripts';
 import type { LlmuxStatus } from '../auth/llmux-client';
 import type { LlmuxTierId } from '@soma/llmux/tiers';
@@ -201,6 +202,7 @@ import {
 } from './permission-prompts';
 import { registerInstructionHistoryRoute } from './instruction-history';
 import { INSTRUCTION_HISTORY_CLIENT_JS, INSTRUCTION_HISTORY_CSS } from './instruction-history-client';
+import { PROJECT_STRIP_CSS, PROJECT_STRIP_JS } from './dashboard-projects-client';
 import { PROJECTS_LINK_JS } from './projects-link-client';
 import { getConversation, resummarizeTurn } from './recorder';
 import { soundClientJs } from './sound-client';
@@ -319,10 +321,10 @@ export interface KanbanSession {
   channelName?: string;
   repo?: string;
   /**
-   * The project it is a task of; null: it is in none and may be put into one (프로젝트에 넣기). Its owner alone gets
-   * this field (task-visibility.ts), and only while they have projects on.
+   * The project it is a task of, for whoever sees that project (task-visibility.ts); null, for the card's owner alone:
+   * it is in none and may be put into one (프로젝트에 넣기).
    */
-  project?: { id: string; name: string } | null;
+  project?: { id: string; name: string; keptBy?: string } | null;
   /** The channel is private (card-where.ts): no name and no channel-mapped repo go to the board's viewers. */
   channelPrivate?: true;
   /**
@@ -1171,26 +1173,36 @@ function resolveSelfActionKeyAndOwner(
       ? requireStopAccess(request, reply, originalKey)
       : requireSessionOwner(request, reply, originalKey);
   if (!allowed) return null;
-  if (!opts.stop && !opts.ends && refuseProjectOutsider(request, reply, originalKey)) return null;
+  if (!opts.stop && !opts.ends && refuseNamelessInProject(request, reply, originalKey, opts)) return null;
   return { wireKey, originalKey };
 }
 
 /**
- * A project's task takes its work from the person who made the project, signed in as themselves: not from an admin in
- * admin mode, and not over a viewer token (it names nobody). True when it answered.
+ * A project's task takes work from people signed in as themselves; a viewer token names nobody. Whether the person may
+ * instruct it, or its owner is asked first, is the instruction gate's to say. True when it answered.
+ *
+ * An admin in 관리자 모드 asks nobody: `instruct` puts them on the task's list, where every later check finds them and
+ * the project's owner can see them and take them off.
  */
-function refuseProjectOutsider(
+function refuseNamelessInProject(
   request: any,
   reply: any,
   sessionKey: string,
+  opts: { instruct?: boolean } = {},
   /** An archived task has no live session to read. */
-  session: { taskId?: string; ownerId?: string } | undefined = liveSessionOf(sessionKey),
+  session: { taskId?: string } | undefined = liveSessionOf(sessionKey),
 ): boolean {
-  if (!projectMembershipOf(session?.taskId)) return false;
-  const actor = signedInUserId(request);
-  if (actor && actor === session?.ownerId) return false;
-  reply.status(403).send({ error: '프로젝트 작업은 만든 사람만 지시할 수 있습니다', code: 'project_owner_only' });
-  return true;
+  const membership = projectMembershipOf(session?.taskId);
+  if (!membership) return false;
+  if (!signedInUserId(request)) {
+    reply.status(403).send({ error: '프로젝트 작업에는 Slack 계정으로 로그인해야 지시할 수 있습니다', code: 'sign_in' });
+    return true;
+  }
+  const admin = adminModeActor(request);
+  if (opts.instruct && admin && membership.kind === 'project') {
+    projectVault().allow(membership.project.id, { userId: admin, by: admin }, session?.taskId);
+  }
+  return false;
 }
 
 /**
@@ -1238,6 +1250,21 @@ function parseArchivedCardKey(localKey: string): { sessionKey: string; archivedA
   return { sessionKey: rest.slice(0, sep), archivedAt: Number(ts) };
 }
 
+/** Why an answer to a held instruction was not taken, for the pages that offer it. */
+export const INSTRUCTION_ANSWER_REFUSAL: Record<
+  Extract<ReturnType<InstructionApprovals['answer']>, { ok: false }>['reason'],
+  [status: number, error: string]
+> = {
+  invalid: [400, '처리할 수 없는 응답입니다'],
+  not_found: [404, '승인 요청을 찾을 수 없습니다'],
+  not_owner: [403, '작업 소유자만 응답할 수 있습니다'],
+  already_answered: [409, '이미 응답한 요청입니다'],
+  expired: [409, '이미 끝난 요청입니다 — 응답 시간이 지났습니다'],
+  session_gone: [409, '작업 세션이 끝나 지시를 실행할 수 없습니다'],
+  unavailable: [503, '지금은 처리할 수 없습니다 — 잠시 후 다시 시도하세요'],
+  changed: [409, '그사이 같은 사람의 지시가 더 들어왔습니다 — 갱신된 카드에서 다시 응답하세요'],
+};
+
 const LIFECYCLE_REFUSAL_STATUS: Record<Extract<SessionLifecycleOutcome, { ok: false }>['code'], number> = {
   not_found: 404,
   forbidden: 403,
@@ -1270,7 +1297,7 @@ function resolveLifecycleTarget(
   if (local === null) return null;
   const card = parseArchivedCardKey(local);
   if (!card) {
-    if (!requireSessionOwner(request, reply, local) || refuseProjectOutsider(request, reply, local)) return null;
+    if (!requireSessionOwner(request, reply, local) || refuseNamelessInProject(request, reply, local)) return null;
     return { kind: 'live', originalKey: local };
   }
   const archived = getArchiveStore().load(card.sessionKey, card.archivedAt);
@@ -1284,7 +1311,7 @@ function resolveLifecycleTarget(
     });
     return null;
   }
-  if (refuseProjectOutsider(request, reply, local, archived)) return null;
+  if (refuseNamelessInProject(request, reply, local, {}, archived)) return null;
   return { kind: 'archived', archived };
 }
 
@@ -1850,6 +1877,12 @@ export function signedInUserId(request: any): string | undefined {
   return typeof authContext.userId === 'string' && authContext.userId ? authContext.userId : undefined;
 }
 
+/** Who looks at the projects: someone signed in with Slack. */
+export function projectViewerOf(request: any): ProjectViewer | undefined {
+  const userId = signedInUserId(request);
+  return userId ? { userId, isAdmin: request.authContext?.isAdmin === true } : undefined;
+}
+
 /**
  * Z 2026-11-27 ("관리자 모드 키면 입력 대기중인 다른 사람의 작업에 선택할 수 있게 … 권한 물어볼필요 없이 다른 사람의
  * 세션에 직접 지시") — a person signed in with Slack who is in ADMIN_USERS (`authContext.isAdmin`, rebuilt per request
@@ -1867,7 +1900,7 @@ function adminModeActor(request: any): string | undefined {
 }
 
 /** The handlers' trailing option: `{ adminMode: true }` for an admin in 관리자 모드, else nothing (calls stay as before). */
-function adminModeOpts(request: any): { adminMode: true } | undefined {
+export function adminModeOpts(request: any): { adminMode: true } | undefined {
   return adminModeActor(request) ? { adminMode: true } : undefined;
 }
 
@@ -2022,6 +2055,8 @@ function requireStopAccess(request: any, reply: any, sessionKey: string): boolea
   if (signedInAdmin) return true;
   const targetSession = _getSessionsFn?.()?.get(sessionKey);
   if (_hasWriteAccess(request, targetSession?.ownerId)) return true;
+  const membership = projectMembershipOf(targetSession?.taskId);
+  if (membership?.kind === 'project' && membership.project.ownerId === signedInUserId(request)) return true;
   reply.status(403).send({ error: 'Forbidden — stopping a task takes its owner, or an admin' });
   return false;
 }
@@ -3904,17 +3939,22 @@ export function liveCardOf(
   return { session, card, column: column ?? 'idle' };
 }
 
-/** The project a task belongs to, on its card: for its owner alone (`cardForViewer`), while they have projects on. */
+/**
+ * The project a task belongs to, on its card, while its owner has projects on. One they keep to themselves names them
+ * (`keptBy`): `cardForViewer` shows it to nobody else than the card's owner and admins.
+ */
 function cardProject(taskId: string | undefined): Pick<KanbanSession, 'project'> {
   const membership = projectMembershipOf(taskId);
   if (membership?.kind !== 'project' || !projectsOn(membership.project.ownerId)) return {};
-  return { project: { id: membership.project.id, name: membership.project.name } };
+  const { id, name, share, ownerId } = membership.project;
+  return { project: { id, name, ...(share === 'owner' ? { keptBy: ownerId } : {}) } };
 }
 
 /** The same for a live card, which may also be one that 프로젝트에 넣기 takes: what `putIntoProject` refuses is not. */
 function liveCardProject(s: ConversationSession): Pick<KanbanSession, 'project'> {
-  if (!projectsOn(s.ownerId) || !s.taskId) return {};
+  if (!s.taskId) return {};
   if (projectMembershipOf(s.taskId)) return cardProject(s.taskId);
+  if (!projectsOn(s.ownerId)) return {};
   const special = s.incidentRequest || s.kind === 'epic' || s.parentTaskId || s.nodePlacement !== undefined;
   return special ? {} : { project: null };
 }
@@ -4272,7 +4312,7 @@ function ownerNodesOf(userId: string): Array<{ id: string; name: string; online:
 }
 
 /** A person's name as the board shows it: from one of their sessions, else their settings, else their id. */
-function ownerNameOf(userId: string, sessions: Map<string, ConversationSession>): string {
+export function ownerNameOf(userId: string, sessions: Map<string, ConversationSession> = getAllSessions()): string {
   for (const [, s] of sessions) if (s.ownerId === userId && s.ownerName) return s.ownerName;
   const settings = userSettingsStore.getUserSettings(userId);
   return settings?.slackDisplayName || settings?.slackName || userId;
@@ -4415,12 +4455,15 @@ const wsClients = new Set<WsClient>();
  */
 function sessionUpdatePayloads(board: KanbanBoard): (client: WsClient) => string {
   const privateOwners = new Set<string>();
-  // #1535 (review round 1 of #1571) — owners of a waiting card with their node list, or of a project's task with the
-  // project's name: theirs alone, so their own view.
+  // #1535 (review round 1 of #1571) — owners of a waiting card with their node list, or of a card whose project (or
+  // that it may be put into one) is not for everyone, and the owner of such a project: their own view.
   const nodeOwners = new Set<string>();
   const note = (card: VisibleCard): void => {
     if (card.privateTask !== false && card.ownerId) privateOwners.add(card.ownerId);
-    if ((card.nodes !== undefined || card.project !== undefined) && card.ownerId) nodeOwners.add(card.ownerId);
+    if ((card.nodes !== undefined || card.project === null || card.project?.keptBy) && card.ownerId) {
+      nodeOwners.add(card.ownerId);
+    }
+    if (card.project?.keptBy) nodeOwners.add(card.project.keptBy);
     for (const kid of card.epic?.children ?? []) note(kid);
   };
   for (const column of Object.values(board) as KanbanSession[][]) for (const card of column) note(card);
@@ -6069,7 +6112,8 @@ export async function registerDashboardRoutes(
         // A project's turn the thread would refuse: said here, or the page would call it sent. What starts no turn goes
         // on, `sandbox on` for one, and a bare `!`, which is a stop.
         const refused = onlyAnswers || words === '!' ? undefined : projectTurnRefusalOf(session, sender);
-        if (refused) throw new InstructionRefusedError(409, refused.text);
+        // Someone who may not instruct it yet: the project's owner is asked (`waits`).
+        if (refused && refused.refused !== 'not-allowed') throw new InstructionRefusedError(409, refused.text);
         const admin = adminModeOpts(request);
         const waits =
           !!sender &&
@@ -6773,8 +6817,6 @@ export async function registerDashboardRoutes(
       // creator can differ from the session owner), so only the instance is resolved here.
       const originalKey = resolveSelfActionKey(String(request.params?.key ?? ''), reply);
       if (originalKey === null) return;
-      // Going on gives a project's task work; ending the goal does not.
-      if (decision === 'continue' && refuseProjectOutsider(request, reply, originalKey)) return;
       const resolved = { originalKey };
       if (!_goalDecisionHandlerFn) {
         reply.status(501).send({ error: 'Goal decision handler not configured' });
@@ -6826,7 +6868,7 @@ export async function registerDashboardRoutes(
         !isInstructionApprovalDecision(decision)
       ) {
         reply.status(400).send({
-          error: "requestId and decision ('approve' | 'approve_session' | 'approve_always' | 'deny') are required",
+          error: "requestId and decision ('approve' | 'approve_session' | 'approve_always' | 'approve_project' | 'deny') are required",
         });
         return;
       }
@@ -6834,7 +6876,6 @@ export async function registerDashboardRoutes(
       // resolved here.
       const originalKey = resolveSelfActionKey(String(request.params?.key ?? ''), reply);
       if (originalKey === null) return;
-      if (decision !== 'deny' && refuseProjectOutsider(request, reply, originalKey)) return;
       if (!_instructionApprovals) {
         reply.status(501).send({ error: 'Instruction approvals not configured' });
         return;
@@ -6861,17 +6902,7 @@ export async function registerDashboardRoutes(
           reply.send({ ok: true, decision: result.decision });
           return;
         }
-        const refusal: Record<typeof result.reason, [number, string]> = {
-          invalid: [400, '처리할 수 없는 응답입니다'],
-          not_found: [404, '승인 요청을 찾을 수 없습니다'],
-          not_owner: [403, '작업 소유자만 응답할 수 있습니다'],
-          already_answered: [409, '이미 응답한 요청입니다'],
-          expired: [409, '이미 끝난 요청입니다 — 응답 시간이 지났습니다'],
-          session_gone: [409, '작업 세션이 끝나 지시를 실행할 수 없습니다'],
-          unavailable: [503, '지금은 처리할 수 없습니다 — 잠시 후 다시 시도하세요'],
-          changed: [409, '그사이 같은 사람의 지시가 더 들어왔습니다 — 갱신된 카드에서 다시 응답하세요'],
-        };
-        const [status, error] = refusal[result.reason];
+        const [status, error] = INSTRUCTION_ANSWER_REFUSAL[result.reason];
         reply.status(status).send({ error });
       } catch (error) {
         logger.error('Error answering an instruction approval from the dashboard', error);
@@ -6961,7 +6992,7 @@ export async function registerDashboardRoutes(
       // E4 ⑨b — whether this user may make an epic (their flag): the composer offers "에픽" then.
       const epicTasks = epicTasksFor(userId);
       // A project's page starts tasks with this form: it says of a public channel that others will read them.
-      const channels = projectsOn(signedInUserId(request))
+      const channels = hasProjects(projectViewerOf(request))
         ? context.channels.map((c) => (isPrivateTask(c.id) ? c : { ...c, public: true as const }))
         : context.channels;
       reply.send({ context: { ...context, channels, ...(epicTasks ? { epicTasks: true } : {}) } });
@@ -7028,13 +7059,18 @@ export async function registerDashboardRoutes(
           }
           const projectId = (request.body as { projectId?: unknown }).projectId;
           if (projectId !== undefined) {
-            const refused = newTaskRefusal(signedInUserId(request), projectId, parsed.value);
+            const refused = newTaskRefusal(projectViewerOf(request), projectId, parsed.value);
             if (refused) throw new NewTaskError(refused.status, refused.message);
             // A command makes no session: nothing it does would be the project's.
             if (classifyCommand(parsed.value.prompt.trim(), signedInUserId(request)) === 'control') {
               throw new NewTaskError(400, '프로젝트의 새 작업에는 명령 대신 할 일을 적어 주세요');
             }
             parsed.value.projectId = projectId as string;
+            // Someone else's project: an admin in 관리자 모드 starts at once, anyone else once its owner says so.
+            const project = projectVault().get(projectId as string);
+            if (project && !projectVault().mayInstruct(project, userId)) {
+              parsed.value.unasked = adminModeActor(request) ? 'admin' : 'ask';
+            }
           }
           // 2026-11-05 — a new repo channel first (an admin's; the context offered it): the task goes there.
           let channel: RepoChannelResult | undefined;
@@ -7055,8 +7091,8 @@ export async function registerDashboardRoutes(
           return channel ? { ...launched, channelName: channel.channelName, channelCreated: channel.created } : launched;
         });
         // Its session is on the board from its creation, before its SDK session (SSOT 2026-11-02). An answered
-        // command has no session.
-        if (result.status !== 'answered') rememberDashboardLaunch(result.sessionKey);
+        // command has no session, and one that waits for a project's owner has none yet.
+        if (result.status !== 'answered' && result.status !== 'held') rememberDashboardLaunch(result.sessionKey);
         reply.send({ ok: true, ...result });
       } catch (error) {
         if (error instanceof NewTaskError) {
@@ -7238,8 +7274,6 @@ export async function registerDashboardRoutes(
       reply.status(404).send({ error: 'Permission request not found or expired' });
       return null;
     }
-    // What a project's task asks to run is its owner's to read and to answer: not an admin's in 관리자 모드.
-    if (refuseProjectOutsider(request, reply, originalKey)) return null;
     const actor = request.authContext?.userId;
     const requester = !!actor && !!pending.user && actor === pending.user;
     if (!requester && !adminModeActor(request)) {
@@ -9445,6 +9479,10 @@ ${pageTokenAliases()}
 <style id="card-finish-css">
 ${CARD_FINISH_CSS}
 </style>
+<!-- 프로젝트 strip (dashboard-projects-client.ts). -->
+<style>
+${PROJECT_STRIP_CSS}
+</style>
 <!-- 작업 큐 section (.prd/36 v2, work-queue-client.ts). -->
 <style id="work-queue-css">
 ${WORK_QUEUE_CSS}
@@ -9553,6 +9591,13 @@ ${INSTRUCTION_HISTORY_CSS}
         <div class="capacity-host" id="capacity" hidden><ui-agent-queue id="capacity-aq" lang="ko"></ui-agent-queue></div>
         <div class="node-detail" id="node-detail" hidden></div>
       </div>
+    </section>
+
+    <!-- How the projects the viewer sees are getting on (.prd/49, dashboard-projects-client.ts); hidden while there are
+         none. -->
+    <section class="ps" id="project-strip" aria-labelledby="project-strip-h" hidden>
+      <div class="ps-head"><h2 id="project-strip-h">프로젝트</h2><a id="project-strip-more" href="/dashboard/projects">모두 보기</a></div>
+      <ul class="ps-cards" id="project-strip-cards"></ul>
     </section>
 
     <!-- Agent inbox (.prd/10 §3.1) — the board, right under the stats strip. -->
@@ -11148,14 +11193,17 @@ function acGoalDecisionHtml(s) {
   return acSlotHtml(s.key, 'goal', 'g|' + d.decisionId, String(d.decisionId), '목표 계속 진행할까요? — 응답 대기');
 }
 // #767 — someone else's instruction waiting on the session owner: the owner's
-// DM "지시를 보냈습니다. 실행할까요?" as the same card, its four answers. The
+// DM "지시를 보냈습니다. 실행할까요?" as the same card, its answers. The
 // owner answers here or in the DM; either answer resolves both (the server
 // rewrites the DM, the push takes the card away). Everyone else reads it locked.
 var INSTRUCTION_APPROVAL_CHOICES = [{ id: 'approve', label: '✅ 승인' }, { id: 'approve_session', label: '🔁 이 세션에서 항상 승인' }, { id: 'approve_always', label: '⭐ 이 사람의 지시 항상 승인' }, { id: 'deny', label: '🚫 거절' }];
+// A project's task is asked of the project's owner, and what they allow is the project's to keep.
+var PROJECT_APPROVAL_CHOICES = [{ id: 'approve', label: '✅ 이 작업만 허용' }, { id: 'approve_project', label: '🔁 이 프로젝트에서 계속 허용' }, { id: 'deny', label: '🚫 거절' }];
+var PROJECT_APPROVAL_SENT = { approve: '이 작업에 지시하도록 허락했어요', approve_project: '이 프로젝트에서 계속 지시하도록 허락했어요', deny: '거절을 보냈어요' };
 var INSTRUCTION_APPROVAL_SENT = { approve: '승인을 보냈어요', approve_session: '이 세션에서 항상 승인했어요', approve_always: '이 사람의 지시를 항상 승인해요', deny: '거절을 보냈어요' };
 function acInstructionApprovalLock(s, a) {
   if (isSiblingSession(s)) return AC_SIBLING;
-  return (a.ownerId && a.ownerId === _viewerUserId) || viewerAdminMode() ? '' : '작업 소유자만 응답할 수 있습니다 — 소유자의 승인을 기다리는 중입니다';
+  return (a.ownerId && a.ownerId === _viewerUserId) || viewerAdminMode() ? '' : a.project ? '프로젝트를 만든 사람만 응답할 수 있습니다. 그 사람의 허락을 기다리는 중입니다' : '작업 소유자만 응답할 수 있습니다 — 소유자의 승인을 기다리는 중입니다';
 }
 function acInstructionApprovalData(s, a) {
   var who = String(a.requesterName || a.requesterId || '누군가');
@@ -11168,7 +11216,7 @@ function acInstructionApprovalData(s, a) {
     description: String(a.preview || ''),
     // An admin answering for the owner (관리자 모드) decides this request only: "이 사람의 지시 항상 승인" would rewrite the
     // owner's own trust list, so it is the owner's alone (the server refuses it too).
-    choices: INSTRUCTION_APPROVAL_CHOICES.filter(function(c) { return c.id !== 'approve_always' || !a.ownerId || a.ownerId === _viewerUserId; }).map(function(c) { return { id: c.id, label: c.label }; }),
+    choices: (a.project ? PROJECT_APPROVAL_CHOICES : INSTRUCTION_APPROVAL_CHOICES).filter(function(c) { return c.id !== 'approve_always' || !a.ownerId || a.ownerId === _viewerUserId; }).map(function(c) { return { id: c.id, label: c.label }; }),
     allowOther: false,
   };
   var asked = toNum(a.createdAt);
@@ -11703,12 +11751,13 @@ async function answerInstructionApproval(key, requestId, choiceId) {
   var s = _sessionCache[key];
   var list = (s && s.pendingInstructionApprovals) || [];
   var known = false;
+  var said = INSTRUCTION_APPROVAL_SENT;
   // The version this card shows (how many instructions): an answer covers only those (astra R3).
   var rev = 0;
   for (var i = 0; i < list.length; i++) {
-    if (String(list[i].requestId) === requestId) { known = true; rev = toNum(list[i].count); }
+    if (String(list[i].requestId) === requestId) { known = true; rev = toNum(list[i].count); if (list[i].project) said = PROJECT_APPROVAL_SENT; }
   }
-  if (!known || !INSTRUCTION_APPROVAL_SENT[choiceId]) return null;
+  if (!known || !said[choiceId]) return null;
   var sk = 'i|' + requestId;
   var states = _acState[key] || (_acState[key] = Object.create(null));
   var cur = states[sk];
@@ -11720,7 +11769,7 @@ async function answerInstructionApproval(key, requestId, choiceId) {
     var res = await acPost('/api/dashboard/session/' + encodeURIComponent(key) + '/instruction-approval', JSON.stringify({ requestId: requestId, decision: choiceId, revision: rev }));
     if (res.ok) {
       st = { status: 'resolved', outcome: 'answered', choiceId: choiceId, at: Date.now() };
-      dashToast({ title: INSTRUCTION_APPROVAL_SENT[choiceId], description: 'Slack DM도 같은 결과로 바뀝니다', tone: 'success' });
+      dashToast({ title: said[choiceId], description: 'Slack DM도 같은 결과로 바뀝니다', tone: 'success' });
     } else st = await acRefusal(res);
   } catch (e) {
     console.error('Instruction approval answer error', e);
@@ -13071,6 +13120,7 @@ function _applyUserPill(data) {
   // The app bar's account pill: initials, the name (ellipsis past 160px), a link to the account page.
   _appBarAccount = label ? { name: label, href: '/login' } : null;
   if (typeof listProjects === 'function') { listProjects(!!data && data.projects === true); paintPhoneDock(); }
+  if (typeof psShow === 'function') psShow(!!data && data.projects === true);
   paintAppBar();
   if (!label) return;
 
@@ -16679,6 +16729,7 @@ var VIEW_BUILTINS = ${JSON.stringify(BUILTIN_PRESETS)};
 ${VIEW_LAYOUT_CLIENT_JS}
 ${CARD_FINISH_CLIENT_JS}
 ${WORK_QUEUE_CLIENT_JS}
+${PROJECT_STRIP_JS}
 ${INSTRUCTION_HISTORY_CLIENT_JS}
 ${DICTATION_PREF_JS}
 ${DICTATION_SERVER_JS}
@@ -21514,7 +21565,7 @@ function cardChannelOf(s) {
   if (!id) return { key: 'web', text: '대시보드', title: '채널: 없음 — 대시보드에서만 진행' };
   return { key: 'c:' + id, text: '#' + id, title: '채널: ' + id };
 }
-// The project of the viewer's own card (the server sends nobody else's): its name and its page.
+// The project of a card (the server names it only to those who see it): its name and its page.
 var PROJECT_CHIP = '프로젝트: ';
 function cardProjectOf(s) {
   var p = s && s.project;
@@ -22789,7 +22840,7 @@ async function projectPutOpen(key) {
   try {
     var res = await fetch('/api/projects');
     var data = await res.json().catch(function() { return null; });
-    if (res.ok && data && Array.isArray(data.projects)) pick.projects = data.projects.filter(function(p) { return p.status === 'active'; });
+    if (res.ok && data && Array.isArray(data.projects)) pick.projects = data.projects.filter(function(p) { return p.status === 'active' && p.instructs === true; });
     else if (data && typeof data.error === 'string') error = data.error;
   } catch (_e) {}
   if (_projectPut !== pick) return; // closed, or opened for another card
@@ -32208,8 +32259,8 @@ function ntOnLaunched(data, submitted, launch) {
   launch.phase = '에이전트를 시작하는 중…';
   if (typeof ntFollowLaunchChannel === 'function') ntFollowLaunchChannel(data, launch);
   // A command that only answers (/help, /model opus …): its answer is in the new thread, and no task comes — no
-  // 시작 중 card waits for one.
-  if (data.status === 'answered') {
+  // 시작 중 card waits for one. Nor does one come before a project's owner allows it ('held').
+  if (data.status === 'answered' || data.status === 'held') {
     ntPendingDrop(launch);
     _ntBusy = ntPendingUnsent();
     ntPendingRepaint();
@@ -32304,6 +32355,9 @@ function ntLaunchToast(data, channelName, restored) {
       action: { id: 'open', label: '카드 열기' },
       duration: 12000,
     };
+  }
+  if (data.status === 'held') {
+    return { title: '프로젝트를 만든 사람에게 물었어요', description: '허락하면 작업이 시작됩니다', tone: 'success', duration: 12000 };
   }
   if (data.status === 'answered') {
     // handled false: the command was still running when the launch answered — its answer is on its way.

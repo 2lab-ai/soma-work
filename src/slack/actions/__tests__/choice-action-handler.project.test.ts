@@ -1,29 +1,35 @@
 /**
- * Answers to a project task's question: only its owner's count. Anyone else reads that the task is its owner's alone,
- * not that the owner was asked, and the question stays open. The gate here is the real one, for a clicker whom the
- * owner trusts and who is an admin.
+ * Answers to a project task's question: of those the project lets in. Anyone else's waits for the project's owner, and
+ * the question stays open. The gate here is the real one, for a clicker whom the task's owner trusts and who is an
+ * admin: neither lets them into a project.
  */
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetAdminUsersCache } from '../../../admin-utils';
 import { InstructionApprovals, setInstructionApprovals } from '../../../instruction-approval';
-import { projectRefusal } from '../../../projects/turn';
+import type { Project } from '../../../projects/vault';
 import { openTestVault, type TestVault } from '../../../test-utils/project-vault';
-import { ChoiceActionHandler, FORM_OWNER_ONLY_ERROR, isAdminAudienceAnswer } from '../choice-action-handler';
+import {
+  ChoiceActionHandler,
+  FORM_OWNER_ONLY_ERROR,
+  FORM_OWNER_ONLY_TEXT,
+  isAdminAudienceAnswer,
+} from '../choice-action-handler';
 
 const OWNER = 'U0OWNER1';
 const ADMIN = 'U0ADMIN1';
 const SESSION_KEY = 'C0WORK:100.000';
-const NOT_OWNER = projectRefusal('not-owner').text;
 
 let test: TestVault;
+let project: Project;
 const savedAdmins = process.env.ADMIN_USERS;
 
 beforeEach(() => {
   process.env.ADMIN_USERS = ADMIN;
   resetAdminUsersCache();
   test = openTestVault();
-  test.join(test.project(OWNER), 't-project');
+  project = test.project(OWNER);
+  test.join(project, 't-project');
   setInstructionApprovals(
     new InstructionApprovals({
       storeFile: path.join(test.dir, 'instruction-approvals.json'),
@@ -123,7 +129,7 @@ const click = (user: string, value: Record<string, unknown> = {}) => ({
 });
 
 describe('a single question of a project’s task', () => {
-  it('an admin’s click is no answer: the question stays, the gate is handed it, and no approval is spoken of', async () => {
+  it('an admin’s click is no answer: the question stays, the gate is handed it, and they read that its owner is asked', async () => {
     const { handler, threadPanel, messageHandler, slackApi, session } = setup('t-project');
     await handler.handleUserChoice(click(ADMIN));
     expect(threadPanel.resolveChoice).not.toHaveBeenCalled();
@@ -131,14 +137,14 @@ describe('a single question of a project’s task', () => {
     expect(messageHandler).toHaveBeenCalledTimes(1);
     expect(messageHandler.mock.calls[0][0]).toMatchObject({ user: ADMIN, channel: 'C0WORK', text: '1' });
     expect(messageHandler.mock.calls[0][0]).not.toHaveProperty('questionAnswer');
-    expect(slackApi.postEphemeral).not.toHaveBeenCalled();
+    expect(slackApi.postEphemeral.mock.calls).toEqual([['C0WORK', ADMIN, expect.stringContaining('승인')]]);
   });
 
   it('nor is an admin’s answer from the dashboard in admin mode', async () => {
     const { handler, threadPanel, messageHandler } = setup('t-project');
     await handler.handleChoiceFromDashboard(SESSION_KEY, '1', 'A', 'Q?', ADMIN, { adminMode: true });
     expect(threadPanel.resolveChoice).not.toHaveBeenCalled();
-    // The gate gets the words without the mark of admin mode, and says no.
+    // The gate gets the words without the mark of admin mode, and holds them.
     expect(messageHandler.mock.calls[0][0]).not.toHaveProperty('routeContext');
   });
 
@@ -147,6 +153,16 @@ describe('a single question of a project’s task', () => {
     await handler.handleUserChoice(click(OWNER));
     expect(messageHandler.mock.calls[0][0]).toMatchObject({ user: OWNER, text: '1', questionAnswer: true });
     expect(slackApi.postEphemeral).not.toHaveBeenCalled();
+  });
+
+  it('so does someone the project lets in, into all of it or into this task', async () => {
+    test.vault.allow(project.id, { userId: 'U0OTHER1', by: OWNER }, 't-project');
+    test.vault.allow(project.id, { userId: ADMIN, by: OWNER });
+    for (const user of ['U0OTHER1', ADMIN]) {
+      const { handler, messageHandler } = setup('t-project');
+      await handler.handleUserChoice(click(user));
+      expect(messageHandler.mock.calls[0][0]).toMatchObject({ user, text: '1', questionAnswer: true });
+    }
   });
 
   it('in an ordinary task the same admin, whom the owner trusts, answers', async () => {
@@ -186,10 +202,10 @@ describe('a form of a project’s task', () => {
     ['submit the recommended', (handler, body) => handler.handleSubmitAllRecommended(body)],
   ];
 
-  it.each(acts)('someone else’s %s is refused with why, and offers no way round', async (_act, press) => {
+  it.each(acts)('someone else’s %s is refused with why', async (_act, press) => {
     const { handler, slackApi, messageHandler, form } = setup('t-project');
     await press(handler, click(ADMIN, { formId: 'f1', questionId: 'q1' }));
-    expect(slackApi.postEphemeral.mock.calls).toEqual([['C0WORK', ADMIN, NOT_OWNER]]);
+    expect(slackApi.postEphemeral.mock.calls).toEqual([['C0WORK', ADMIN, FORM_OWNER_ONLY_TEXT]]);
     expect(messageHandler).not.toHaveBeenCalled();
     expect(form.selections).toEqual({});
   });

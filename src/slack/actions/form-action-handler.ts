@@ -1,7 +1,6 @@
 import type { ClaudeHandler } from '../../claude-handler';
 import { getInstructionApprovals } from '../../instruction-approval';
 import { Logger } from '../../logger';
-import { projectMembershipOf, projectRefusal } from '../../projects/turn';
 import type { UserChoices } from '../../types';
 import type { SlackApiHelper } from '../slack-api-helper';
 import type { ThreadPanel } from '../thread-panel';
@@ -133,13 +132,7 @@ export class FormActionHandler {
       const session = sessionKey ? this.ctx.claudeHandler.getSessionByKey(sessionKey) : undefined;
       const approvals = getInstructionApprovals();
       if (approvals && session && userId && !approvals.allows({ sessionKey, session, senderId: userId })) {
-        if (projectMembershipOf(session.taskId)) {
-          if (channel) {
-            await this.ctx.slackApi
-              .postEphemeral(channel, userId, projectRefusal('not-owner').text)
-              .catch(() => undefined);
-          }
-        } else if (type === 'single' && channel) {
+        if (type === 'single' && channel) {
           await this.ctx.messageHandler(
             {
               user: userId,

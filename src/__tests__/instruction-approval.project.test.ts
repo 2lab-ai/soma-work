@@ -1,6 +1,6 @@
 /**
- * Who speaks in a project's task: its owner, and nobody else, whatever lets another person's words into an ordinary
- * task (an approval, trust, admin mode).
+ * Who speaks in a project's task: its owner and the people the project lets in, and nobody else, whatever lets another
+ * person's words into an ordinary task (an approval, trust, admin mode).
  */
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -75,6 +75,20 @@ describe('InstructionApprovals.allows in a project’s task', () => {
     expect(gate.allows({ sessionKey: KEY, session: session('t-ordinary'), ...input })).toBe(true);
   });
 
+  it('takes the words of someone the project lets in, into the one task or into all; its session’s owner is one of them', () => {
+    const gate = approvals();
+    test.join(project, 't-second');
+    const may = (taskId: string, extra: object = {}) =>
+      gate.allows({ sessionKey: KEY, session: session(taskId, extra), senderId: OTHER });
+    expect(may('t-project', { ownerId: OTHER })).toBe(false);
+    test.vault.allow(project.id, { userId: OTHER, by: OWNER }, 't-project');
+    expect([may('t-project'), may('t-second')]).toEqual([true, false]);
+    test.vault.allow(project.id, { userId: OTHER, by: OWNER });
+    expect(may('t-second')).toBe(true);
+    test.vault.disallow(project.id, OTHER);
+    expect([may('t-project', { ownerId: OTHER }), may('t-second')]).toEqual([false, false]);
+  });
+
   it('refuses a message the owner approved once, when the task has gone into a project since', async () => {
     const gate = approvals();
     const { requestId } = await gate.hold({
@@ -100,7 +114,6 @@ describe('InstructionApprovals.allows in a project’s task', () => {
   });
 
   it.each([
-    ['archived', () => void test.vault.setArchived(project.id, true)],
     ['deleted', () => void test.vault.delete(project.id)],
     ['unreadable', () => test.breakVault()],
   ])('refuses others while the project is %s too', (_state, change) => {
@@ -109,6 +122,7 @@ describe('InstructionApprovals.allows in a project’s task', () => {
     expect(gate.allows({ sessionKey: KEY, session: session('t-project'), senderId: ADMIN, adminMode: true })).toBe(
       false,
     );
-    expect(gate.allows({ sessionKey: KEY, session: session('t-project'), senderId: OWNER })).toBe(true);
+    // Nor its owner: the turn is refused with the reason where it would start.
+    expect(gate.allows({ sessionKey: KEY, session: session('t-project'), senderId: OWNER })).toBe(false);
   });
 });

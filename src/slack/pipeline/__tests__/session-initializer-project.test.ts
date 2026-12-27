@@ -221,7 +221,7 @@ describe('SessionInitializer — a project’s card', () => {
     });
 
     it('does not start in another person’s project', async () => {
-      await expectRefused(launched({ user: OTHER }), projectRefusal('not-owner').text);
+      await expectRefused(launched({ user: OTHER }), projectRefusal('not-allowed').text);
       expect(vault.vault.tasks(project.id)).toEqual([]);
     });
 

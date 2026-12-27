@@ -67,6 +67,12 @@ export function memoryFile(dataDir: string, projectId: string): string {
 
 export type ItemKind = 'decision' | 'fact';
 export type Author = { type: 'user'; userId: string } | { type: 'task'; taskId: string };
+/**
+ * Who asks for a change. `suggests`: the task's turn runs for someone else than the project's owner, so whatever it
+ * would save is kept as a proposal for them.
+ */
+export type Writer = Author | { type: 'task'; taskId: string; suggests: true };
+const onlySuggests = (by: Writer): boolean => 'suggests' in by;
 
 /** The task an item came from, and when. An edit by the owner keeps it. */
 export interface ItemSource {
@@ -93,7 +99,8 @@ export interface MemoryItem extends ItemVersion {
   earlier: ItemVersion[];
 }
 
-export type ProposalTarget = 'goal' | 'instructions' | { itemId: string };
+/** `item`: one that is not there yet (`add`). */
+export type ProposalTarget = 'goal' | 'instructions' | 'item' | { itemId: string };
 
 export interface Proposal {
   id: string;
@@ -101,7 +108,7 @@ export interface Proposal {
   taskId: string;
   target: ProposalTarget;
   /** `append` is for the instructions and the goal only. */
-  action: 'replace' | 'append' | 'remove';
+  action: 'replace' | 'append' | 'remove' | 'add';
   /** An item's proposed title; the goal and the instructions have none. */
   title?: string;
   /** The item's proposed kind, when it is another one. */
@@ -199,8 +206,10 @@ function isProposal(value: unknown): boolean {
   if (!isRecord(value) || typeof value.id !== 'string' || typeof value.at !== 'number') return false;
   const { target, action } = value;
   return (
-    (target === 'goal' || target === 'instructions' || (isRecord(target) && typeof target.itemId === 'string')) &&
-    (action === 'replace' || action === 'append' || action === 'remove') &&
+    (target === 'item'
+      ? action === 'add' && typeof value.title === 'string' && isKind(value.kind)
+      : (target === 'goal' || target === 'instructions' || (isRecord(target) && typeof target.itemId === 'string')) &&
+        (action === 'replace' || action === 'append' || action === 'remove')) &&
     typeof value.taskId === 'string' &&
     typeof value.text === 'string' &&
     (value.title === undefined || typeof value.title === 'string') &&
@@ -309,7 +318,7 @@ export class ProjectMemory {
     return this.load().items.find((item) => item.id === id && !item.deleted);
   }
 
-  add(by: Author, input: ItemInput): ItemResult {
+  add(by: Writer, input: ItemInput): ItemResult {
     const closed = this.closed();
     if (closed) return closed;
     const data = this.load();
@@ -317,10 +326,19 @@ export class ProjectMemory {
     const { kind = 'fact', title = '', body = '' } = input;
     const checked = checkedContent({ kind, title, body, pinned: input.pinned });
     if ('reason' in checked) return checked;
+    if (by.type === 'task' && onlySuggests(by)) {
+      return this.keepProposal(data, by.taskId, {
+        target: 'item',
+        action: 'add',
+        title: checked.title,
+        kind: checked.kind,
+        text: checked.body,
+      });
+    }
     const at = this.now();
     data.rev += 1;
     const item: MemoryItem = {
-      id: `m-${randomBytes(4).toString('hex')}`,
+      id: newItemId(),
       createdAt: at,
       rev: data.rev,
       at,
@@ -336,14 +354,14 @@ export class ProjectMemory {
     return this.commit(data, item, by, checked.redacted);
   }
 
-  edit(by: Author, id: string, rev: number, input: ItemInput, reason?: string): ItemResult {
+  edit(by: Writer, id: string, rev: number, input: ItemInput, reason?: string): ItemResult {
     const found = this.writable(id, rev);
     if ('reason' in found) return found;
     const { data, item } = found;
     const { kind = item.kind, title = item.title, body = item.body } = input;
     const checked = checkedContent({ kind, title, body, pinned: input.pinned });
     if ('reason' in checked) return checked;
-    if (by.type === 'task' && isOwnersItem(item)) {
+    if (by.type === 'task' && (onlySuggests(by) || isOwnersItem(item))) {
       return this.keepProposal(data, by.taskId, {
         target: { itemId: id },
         action: 'replace',
@@ -374,11 +392,11 @@ export class ProjectMemory {
     return this.commit(data, item, { type: 'user', userId: '' }, false);
   }
 
-  remove(by: Author, id: string, rev: number, reason?: string): ItemResult {
+  remove(by: Writer, id: string, rev: number, reason?: string): ItemResult {
     const found = this.writable(id, rev);
     if ('reason' in found) return found;
     const { data, item } = found;
-    if (by.type === 'task' && isOwnersItem(item)) {
+    if (by.type === 'task' && (onlySuggests(by) || isOwnersItem(item))) {
       return this.keepProposal(data, by.taskId, { target: { itemId: id }, action: 'remove', text: '', reason });
     }
     this.takeAway(data, item);
@@ -425,13 +443,14 @@ export class ProjectMemory {
   }
 
   /**
-   * The owner takes a proposal for an item, having seen the item at `rev`: the words become theirs, and the task that
+   * The owner takes a proposal for an item (a new one, or one they have seen at `rev`): the words become theirs, and the task that
    * proposed them their source. One write: the proposal leaves the list with it, or stays with a refusal.
    */
   accept(proposalId: string, rev: number, userId: string): ItemResult {
     const closed = this.closed();
     if (closed) return closed;
     const proposal = this.load().proposals.find((p) => p.id === proposalId);
+    if (proposal?.target === 'item') return this.acceptNew(proposal, userId);
     if (!proposal || typeof proposal.target === 'string') {
       return { ok: false, reason: 'missing', message: 'there is no such proposal for an item' };
     }
@@ -450,6 +469,29 @@ export class ProjectMemory {
         source: { taskId: proposal.taskId, at: proposal.at },
       });
     }
+    return this.commit(data, item, by, false);
+  }
+
+  private acceptNew({ id, kind = 'fact', title = '', text, taskId, at }: Proposal, userId: string): ItemResult {
+    const data = this.load();
+    data.proposals = data.proposals.filter((p) => p.id !== id);
+    data.rev += 1;
+    const now = this.now();
+    const by: Author = { type: 'user', userId };
+    const item: MemoryItem = {
+      id: newItemId(),
+      createdAt: now,
+      rev: data.rev,
+      at: now,
+      author: by,
+      source: { taskId, at },
+      kind,
+      title,
+      body: text,
+      pinned: false,
+      earlier: [],
+    };
+    data.items.push(item);
     return this.commit(data, item, by, false);
   }
 
@@ -543,6 +585,8 @@ export class ProjectMemory {
     };
   }
 }
+
+const newItemId = () => `m-${randomBytes(4).toString('hex')}`;
 
 /** A pin of another kind would be written, and the file would not read again. */
 const NO_PIN = 'pinned is true or false';

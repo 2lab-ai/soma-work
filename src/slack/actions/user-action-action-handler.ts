@@ -1,5 +1,4 @@
 import { Logger } from '../../logger';
-import { projectMembershipOf, projectRefusal } from '../../projects/turn';
 import type { ConversationSession } from '../../types';
 import { parseUserActionButtonValue, USER_ACTION_DONE_ACTION_ID } from '../user-action-card';
 import {
@@ -78,11 +77,7 @@ export class UserActionActionHandler {
       },
     });
     if (!r.ok && channel) {
-      // Nobody can be let into a project's task, so its refusal does not speak of approved people.
-      const ownerAlone =
-        r.code === 'forbidden' && projectMembershipOf(this.deps.getSessionByKey(value.sessionKey)?.taskId);
-      const text = ownerAlone ? projectRefusal('not-owner').text : REFUSAL_TEXT[r.code];
-      await this.deps.slackApi.postEphemeral(channel, userId, text).catch(() => undefined);
+      await this.deps.slackApi.postEphemeral(channel, userId, REFUSAL_TEXT[r.code]).catch(() => undefined);
     }
   }
 

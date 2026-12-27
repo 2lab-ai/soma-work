@@ -112,6 +112,23 @@ describe('task-visibility — the rule', () => {
     });
   });
 
+  it('a card’s project: everyone’s who is signed in; one its owner keeps, that owner’s, the card owner’s and the admins’', () => {
+    const card = (project: object | null) => ({ privateTask: false, ownerId: 'U_OWNER', project });
+    const told = (viewer: { userId?: string; isAdmin?: boolean }, project: object | null) =>
+      cardForViewer(card(project), viewer)?.project;
+    const open = { id: 'p1', name: 'Checkout' };
+    const kept = { ...open, keptBy: 'U_MADE_IT' };
+    expect(told({ userId: 'U_OTHER' }, open)).toEqual(open);
+    expect(told({ isAdmin: true }, open)).toBeUndefined(); // the viewer token names nobody
+    expect(told({ userId: 'U_OTHER' }, kept)).toBeUndefined();
+    for (const viewer of [{ userId: 'U_OWNER' }, { userId: 'U_MADE_IT' }, { userId: 'U_ADMIN', isAdmin: true }]) {
+      expect(told(viewer, kept)).toEqual(kept);
+    }
+    // null: only its owner is told that it can be put into one.
+    expect(told({ userId: 'U_OTHER' }, null)).toBeUndefined();
+    expect(told({ userId: 'U_OWNER' }, null)).toBeNull();
+  });
+
   it('the board leaves out what the viewer may not see — an epic’s private children too — and keeps its own object when nothing is', () => {
     const pub = { key: 'a', privateTask: false, ownerId: 'U_OWNER' };
     const priv = { key: 'b', privateTask: true, ownerId: 'U_OWNER' };

@@ -70,6 +70,7 @@ describe('the project pages’ socket', () => {
     base = `/api/projects/${project.id}`;
     test.join(project, 'task_1', { sessionKey: KEY });
     lifecycle = await import('../../projects/lifecycle');
+    await (await import('../__fixtures__/public-channel')).registerPublicChannel('C0WORK');
     web = await import('../web-server');
     dashboard = await import('../dashboard');
     session = {
@@ -161,7 +162,7 @@ describe('the project pages’ socket', () => {
   it('the list, without an id', async () => {
     const page = await open(await signIn(OWNER), '');
     await until(() => expect(page.messages).toHaveLength(1));
-    expect(page.messages[0].view).toEqual({ projects: [expect.objectContaining({ id: project.id })] });
+    expect(page.messages[0].view).toEqual({ projects: [expect.objectContaining({ id: project.id })], canCreate: true });
   });
 
   it('again after a change of the project, of its memory and of its tasks; not when nothing of it changed', async () => {
@@ -184,6 +185,7 @@ describe('the project pages’ socket', () => {
 
     dashboard.broadcastSessionUpdate();
     const another = test.project(OTHER);
+    test.vault.setShare(another.id, 'owner');
     await write(await signIn(OTHER), 'PATCH', `/api/projects/${another.id}`, { rev: 1, patch: { goal: 'Other' } });
     await beat(1_300);
     expect(page.messages).toHaveLength(4);
@@ -215,7 +217,7 @@ describe('the project pages’ socket', () => {
     await write(owner, 'DELETE', base, { name: 'Release notes' });
     await until(() => expect(page.closed()).toEqual({ code: 1008, reason: 'gone' }));
     expect(last(page)).toMatchObject({ type: 'gone' });
-    await until(() => expect(last(list)?.view).toEqual({ projects: [] }));
+    await until(() => expect(last(list)?.view).toEqual({ projects: [], canCreate: true }));
     expect(list.closed()).toBeUndefined();
   }, 20_000);
 
@@ -232,19 +234,34 @@ describe('the project pages’ socket', () => {
     }
   }, 20_000);
 
-  it('somebody else and an admin: what an unknown project gives, and never a view', async () => {
+  it('each viewer hears what they may see of it, and of a change that is for them', async () => {
+    const other = await open(await signIn(OTHER));
+    await until(() => expect(other.messages).toHaveLength(1));
+    expect(other.messages[0].view.can).toMatchObject({ own: false, inside: false });
+    expect(other.messages[0].view.project).not.toHaveProperty('instructions');
+    // Its instructions are not theirs to read, so the change of them is no news either.
+    const owner = await signIn(OWNER);
+    await write(owner, 'POST', `${base}/memory`, { kind: 'fact', title: 'The API is versioned', body: '' });
+    await beat(1_300);
+    expect(other.messages).toHaveLength(1);
+    await write(owner, 'POST', `${base}/people`, { userId: OTHER });
+    await until(() => expect(last(other)?.view.can).toMatchObject({ inside: true, instruct: true }));
+    expect(last(other)?.view.memoryRev).toBe(1);
+  }, 20_000);
+
+  it('kept to its owner while others look at it: what an unknown project gives', async () => {
     const unknown = await open(await signIn(OWNER), '?id=p-0123456789abcdef');
     await until(() => expect(unknown.closed()).toEqual({ code: 1008, reason: 'gone' }));
-    for (const headers of [
-      await signIn(OTHER),
-      await signIn(ADMIN),
-      { ...(await signIn(ADMIN)), 'x-admin-mode': 'on' },
-    ]) {
-      const page = await open(headers);
-      await until(() => expect(page.closed()).toEqual(unknown.closed()));
-      expect(page.messages.map(({ type, view }) => ({ type, view }))).toEqual([{ type: 'gone', view: undefined }]);
-    }
-  });
+    const [other, admin] = [await open(await signIn(OTHER)), await open(await signIn(ADMIN))];
+    await until(() => expect([other, admin].map(({ messages }) => messages.length)).toEqual([1, 1]));
+    await write(await signIn(OWNER), 'POST', `${base}/share`, { share: 'owner' });
+    await until(() => expect(other.closed()).toEqual(unknown.closed()));
+    expect(last(other)).toMatchObject({ type: 'gone' });
+    expect(admin.closed()).toBeUndefined();
+    const again = await open(await signIn(OTHER));
+    await until(() => expect(again.closed()).toEqual(unknown.closed()));
+    expect(again.messages.map(({ type, view }) => ({ type, view }))).toEqual([{ type: 'gone', view: undefined }]);
+  }, 20_000);
 
   it('a viewer token names nobody, and another site’s page is not ours: refused without a word', async () => {
     const viewer = await open({ authorization: 'Bearer test-token' });

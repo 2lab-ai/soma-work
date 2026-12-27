@@ -61,7 +61,7 @@ describe('buildModelCommandContext — the project', () => {
   it('a deleted project, and one that cannot be read, are named all the same', () => {
     const project = test.project(OWNER);
     test.join(project, 'task_1');
-    const named = { id: project.id, taskId: 'task_1' };
+    const named = { id: project.id, taskId: 'task_1', suggests: true };
     const dir = path.join(test.dir, 'project-vault', project.id);
     const kept = fs.readFileSync(path.join(dir, 'project.json'), 'utf8');
     for (const name of fs.readdirSync(dir)) {

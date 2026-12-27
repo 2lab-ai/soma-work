@@ -264,6 +264,23 @@ describe('a refusal the model can act on', () => {
     ]);
   });
 
+  it('a turn for someone else than the owner: everything it would save is a proposal, and it is told why', async () => {
+    const item = added(memory().add({ type: 'task', taskId: TASK }, { kind: 'fact', title: 'The API is versioned' }));
+    const guest = await turn({ project: { id: project.id, taskId: TASK, suggests: true }, user: 'U0OTHER1' });
+    for (const params of [
+      { op: 'add', kind: 'fact', title: 'Another' },
+      { op: 'update', id: item.id, rev: item.rev, title: 'Changed' },
+      { op: 'remove', id: item.id, rev: item.rev },
+    ]) {
+      expect(await guest.memory(params), params.op).toMatchObject({
+        ok: false,
+        message: expect.stringContaining('someone other than the project’s owner'),
+      });
+    }
+    expect(memory().view()).toMatchObject({ items: [{ id: item.id, title: 'The API is versioned' }] });
+    expect(memory().view().proposals).toHaveLength(3);
+  });
+
   it('an item the owner pinned is theirs too', async () => {
     const item = added(memory().add({ type: 'task', taskId: TASK }, { kind: 'fact', title: 'Pinned' }));
     const pinned = added(memory().pin(item.id, item.rev, true));

@@ -519,6 +519,12 @@ export function getDashboardSessionUrl(ownerId: string, sessionKey: string): str
   return `${base}/dashboard/${encodeURIComponent(ownerId)}?session=${encodeURIComponent(sessionKey)}`;
 }
 
+/** A project's page, or undefined while no server runs. */
+export function getProjectUrl(projectId: string): string | undefined {
+  const base = listening ? getViewerBaseUrl().replace(/\/+$/, '') : '';
+  return base ? `${base}/dashboard/projects/${encodeURIComponent(projectId)}` : undefined;
+}
+
 /**
  * Start the conversation viewer web server
  */

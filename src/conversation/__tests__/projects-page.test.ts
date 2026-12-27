@@ -113,8 +113,10 @@ describe('the shell', () => {
     expect(body).toContain('<code>projects on</code>');
     expect(body).toContain(label);
     expect(bodyOf(renderProjectsPage())).toContain(label);
-    // The other reason there is none: the viewer token is no one's sign-in.
-    expect(body).toContain('Slack으로 대시보드에 로그인해야 프로젝트를 볼 수 있습니다');
+    // The other reason there is none: the viewer token is no one's sign-in, and its owner may keep it.
+    expect(body).toContain(
+      'Slack으로 대시보드에 로그인해야 프로젝트를 볼 수 있고, 만든 사람이 공개하지 않은 프로젝트는 보이지 않습니다.',
+    );
     expect(body).toContain('href="/dashboard"');
   });
 });

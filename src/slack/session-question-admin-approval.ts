@@ -47,7 +47,7 @@ export interface SessionQuestionDeps {
 
 /** The question asked for admins that the session is waiting on, if any. */
 function adminQuestion(session: ConversationSession): UserChoice | undefined {
-  // A project's task answers to its owner alone.
+  // A project's task answers to those its project lets in, not to every admin.
   if (projectMembershipOf(session.taskId)) return undefined;
   const q = session.actionPanel?.pendingQuestion;
   if (q?.type !== 'user_choice' || q.audience !== 'admins') return undefined;

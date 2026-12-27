@@ -160,10 +160,26 @@ const viewOf = (tasks: Json[] = [], project: Json = {}, more: Json = {}) => ({
   tasks,
   counts: {},
   costUsd: 12.3,
+  owner: { id: 'U0OWNER', name: 'Kim' },
+  can: { own: true, inside: true, instruct: true, manage: true, create: true },
+  people: [],
+  asks: [],
   projects: [],
   memoryRev: 1,
   ...more,
 });
+/** What someone else gets of it: its work, and neither its words nor its people. */
+const guestView = (tasks: Json[] = [], more: Json = {}) => {
+  const {
+    memoryRev: _rev,
+    people: _people,
+    ...rest
+  } = viewOf(
+    tasks.map((t) => ({ asks: true, ...t })),
+    { instructions: undefined },
+  );
+  return { ...rest, can: { own: false, inside: false, instruct: false, manage: false, create: true }, ...more };
+};
 const item = (id: string, more: Json = {}) => ({
   id,
   kind: 'decision',
@@ -187,7 +203,14 @@ const memoryOf = (items: Json[] = [], more: Json = {}) => ({
 });
 
 /** What GET answers now; a test changes it and says so through the socket. */
-let server: { view: Json | null; memory: Json | null; context: Json; reads: string[] };
+let server: {
+  view: Json | null;
+  memory: Json | null;
+  context: Json;
+  reads: string[];
+  people?: Json[];
+  admin?: boolean;
+};
 let writes: Write[];
 let said: Json[];
 let push: (message: Json) => Promise<void>;
@@ -218,8 +241,12 @@ function fetchFn(url: string, init: { method?: string; body?: string } = {}) {
     });
   }
   server.reads.push(url);
-  if (url === '/auth/me') return Promise.resolve(answerOf(200, { user: { name: 'Owner' }, csrfToken: 'csrf' }));
+  if (url === '/auth/me')
+    return Promise.resolve(
+      answerOf(200, { user: { name: 'Owner' }, csrfToken: 'csrf', ...(server.admin ? { isAdmin: true } : {}) }),
+    );
   if (url.endsWith('/new-task/context')) return Promise.resolve(answerOf(200, { ok: true, context: server.context }));
+  if (url.endsWith('/people')) return Promise.resolve(answerOf(200, { people: server.people ?? [] }));
   if (url.endsWith('/memory')) return Promise.resolve(answerOf(200, server.memory));
   const [, id] = /\/memory\/([^/]+)$/.exec(url) ?? [];
   if (id) return Promise.resolve(answerOf(200, { item: (server.memory?.items as Json[]).find((it) => it.id === id) }));
@@ -272,8 +299,8 @@ async function openPage(html: string, pathname: string): Promise<void> {
   };
   await flush();
 }
-const open = (view: Json = viewOf(), memory: Json = memoryOf()) => {
-  server = { view, memory, context: CONTEXT, reads: [] };
+const open = (view: Json = viewOf(), memory: Json = memoryOf(), more: { people?: Json[]; admin?: boolean } = {}) => {
+  server = { view, memory, context: CONTEXT, reads: [], ...more };
   writes = [];
   said = [];
   return openPage(renderProjectPage(), `/dashboard/projects/${ID}`);
@@ -1114,6 +1141,146 @@ describe('archiving, deleting, settings', () => {
   });
 });
 
+describe('someone else’s project', () => {
+  const ask = (requestId: string, more: Json = {}) => ({
+    requestId,
+    requesterId: 'U0LEE',
+    requesterName: '<i>Lee</i>',
+    count: 1,
+    preview: '<b>Fix</b> the docs',
+    createdAt: 1,
+    expiresAt: 2,
+    newTask: true,
+    sessionKey: 'C0PRIVATE-9',
+    ...more,
+  });
+
+  it('shows its work and who made it, and nothing to change it with', async () => {
+    await open(guestView([task('1', 'running', { ownerName: 'Lee' }), task('2', 'answer')]));
+    expect($('#pp-owner').textContent).toBe('만든 사람 Kim');
+    expect(texts('#pg-running-rows .pt-title')).toEqual(['Task 1']);
+    expect($('#pg-answer-l').textContent).toBe('답이 필요함');
+    for (const sel of ['#pp-settings', '#pp-menu', '#pp-side', '#pp-tab-memory', '#pp-tab-people'])
+      expect(shown(sel), sel).toBe(false);
+    expect(server.reads.filter((url) => /memory|people/.test(url))).toEqual([]);
+    expect(shown('#cb')).toBe(true);
+  });
+
+  it('a command says before it goes that its owner is asked, and after it that it waits', async () => {
+    await open(guestView([task('1', 'running')]));
+    expect(texts('#cb-about p')).toEqual([
+      '프로젝트를 만든 Kim님에게 먼저 묻습니다. 허락하면 내 계정으로 새 작업을 시작합니다.',
+    ]);
+    type('#cb-text', 'Fix the login');
+    submit('#cb');
+    await last().answer(200, { ok: true, status: 'held', permalink: 'https://acme.slack.com/archives/C0PRIVATE/p1' });
+    expect($('#cb-note').textContent).toContain('Kim님의 허락을 기다립니다. 허락하면 새 작업을 시작합니다.');
+    expect(all('#pg-running-rows .pt-title')).toHaveLength(1); // no task is starting
+
+    $('[data-act="ppPick"]').click();
+    expect(texts('#cb-about p')).toEqual(['프로젝트를 만든 Kim님에게 먼저 묻습니다. 허락하면 이 작업에 전달합니다.']);
+    type('#cb-text', 'And the tests');
+    submit('#cb');
+    await last().answer(200, { ok: true, pendingApproval: true });
+    expect($('#cb-note').textContent).toContain('Kim님의 허락을 기다립니다. 허락하면 이 작업에 전달합니다.');
+  });
+
+  it('let into one task: no word of asking for that one', async () => {
+    await open(guestView([task('1', 'running', { asks: undefined })]));
+    $('[data-act="ppPick"]').click();
+    expect(texts('#cb-about p')).toEqual([]);
+  });
+
+  it('an admin is offered 관리자 모드, and in it instructs without asking', async () => {
+    await open(
+      guestView([], { can: { own: false, inside: false, instruct: false, manage: true, create: true } }),
+      memoryOf(),
+      {
+        admin: true,
+      },
+    );
+    expect(texts('#cb-about p')).toHaveLength(2);
+    $('#cb-about [data-act="peAdmin"]').click();
+    expect(texts('#cb-about p')).toEqual([
+      '관리자 모드라서 묻지 않고 바로 지시합니다. 허락 목록에 내 이름이 함께 올라갑니다.',
+    ]);
+  });
+
+  it('what waits: the owner answers it on the page, and its sender sees that it waits', async () => {
+    await open(
+      viewOf(
+        [task('1', 'running')],
+        {},
+        { asks: [ask('r1'), ask('r2', { newTask: false, sessionKey: 'C0PRIVATE-1', count: 2 })] },
+      ),
+    );
+    expect(all('#pa-rows i:not([data-ui-icon]), #pa-rows b')).toEqual([]);
+    expect(texts('#pa-rows .ask-head')).toEqual([
+      '새 작업<i>Lee</i>님이 지시를 보냈습니다',
+      'Task 1<i>Lee</i>님이 지시를 보냈습니다 (2건)',
+    ]);
+    $('[data-k="r2"] [data-decision="approve_project"]').click();
+    expect(last()).toMatchObject({
+      method: 'POST',
+      url: `/api/projects/${ID}/asks/r2`,
+      body: { decision: 'approve_project', revision: 2 },
+    });
+    await last().answer(200, { ok: true });
+    expect(said).toEqual([expect.objectContaining({ title: '이 프로젝트에서 계속 지시하도록 허락했습니다' })]);
+
+    await open(guestView([], { asks: [ask('r1', { mine: true })] }));
+    expect(texts('#pa-rows .ask-head strong')).toEqual(['Kim님의 허락을 기다리는 내 지시']);
+    expect(all('[data-act="peAnswer"]')).toEqual([]);
+  });
+
+  it('who may instruct: listed as text, taken back one by one, and someone let in', async () => {
+    const people = [
+      {
+        userId: 'U0LEE',
+        name: '<i>Lee</i>',
+        whole: { byName: 'Kim', at: 1 },
+        tasks: [{ taskId: '1', title: 'Task 1' }],
+      },
+    ];
+    await open(viewOf([], {}, { people }), memoryOf(), { people: [{ id: 'U0PARK', name: 'Park' }] });
+    expect(texts('.pe-name')).toEqual(['<i>Lee</i>']);
+    all('[data-act="peTake"]')[1].click();
+    expect(last()).toMatchObject({ method: 'DELETE', url: `/api/projects/${ID}/people/U0LEE`, body: { taskId: '1' } });
+    await last().answer(200, { ok: true });
+    all('[data-act="peTake"]')[0].click();
+    expect(last().body).toEqual({});
+    await last().answer(200, { ok: true });
+
+    expect(Array.from($('#pe-who').options).map(({ value }) => value)).toEqual(['', 'U0PARK']);
+    $('[data-act="peAdd"]').click(); // nobody picked
+    expect(writes).toHaveLength(2);
+    pick('#pe-who', 'U0PARK');
+    $('[data-act="peAdd"]').click();
+    expect(last()).toMatchObject({ method: 'POST', url: `/api/projects/${ID}/people`, body: { userId: 'U0PARK' } });
+  });
+
+  it('what the others see: work alone until its owner says more', async () => {
+    await open();
+    const picked = () => all('#pe-share input').filter((el) => (el as unknown as { checked: boolean }).checked);
+    expect(picked().map(({ value }) => value)).toEqual(['work']);
+    const input = $('#pe-share input[value="all"]') as unknown as { checked: boolean };
+    input.checked = true;
+    $('#pe-share input[value="all"]').dispatchEvent(new dom.Event('change', { bubbles: true }));
+    expect(last()).toMatchObject({ url: `/api/projects/${ID}/share`, body: { share: 'all' } });
+    await last().answer(200, { ok: true, project: { ...PROJECT, share: 'all', rev: 2 } });
+    expect(picked().map(({ value }) => value)).toEqual(['all']);
+  });
+
+  it('a task that waits for its turn in the line is one row, whichever address its start came back with', async () => {
+    await open();
+    type('#cb-text', 'Fix the login');
+    submit('#cb');
+    await last().answer(200, { ok: true, sessionKey: 'C0PRIVATE-9' });
+    await newView(viewOf([task('9', 'running', { note: 'queued', sessionKey: undefined, threadKey: 'C0PRIVATE-9' })]));
+    expect(texts('#pg-running-rows .pt-title')).toEqual(['Task 9']);
+  });
+});
+
 describe('the list page', () => {
   it('the open projects and the archived ones apart; a new one takes the only repository of its channel', async () => {
     server = {
@@ -1122,12 +1289,14 @@ describe('the list page', () => {
           {
             id: 'p1',
             name: '<b>One</b>',
+            mine: true,
             goal: 'First line\nsecond',
             counts: { answer: 2 },
             costUsd: 3,
             lastActivityAt: 1,
           },
-          { id: 'p2', name: 'Two', counts: {}, costUsd: 0, lastActivityAt: 1, status: 'archived' },
+          { id: 'p3', name: 'Theirs', ownerName: '<i>Lee</i>', counts: {}, costUsd: 0, lastActivityAt: 1 },
+          { id: 'p2', name: 'Two', mine: true, counts: {}, costUsd: 0, lastActivityAt: 1, status: 'archived' },
         ],
       },
       memory: null,
@@ -1141,6 +1310,8 @@ describe('the list page', () => {
     expect(texts('#pl-live .pj-card-goal')).toEqual(['First line']);
     expect($('#pl-live a').getAttribute('href')).toBe('/dashboard/projects/p1');
     expect(texts('#pl-shelved strong')).toEqual(['Two']);
+    expect(texts('#pl-others strong')).toEqual(['Theirs']);
+    expect(all('#pl-others i:not([data-ui-icon])')).toEqual([]);
 
     $('#pl-new').click();
     await flush();
@@ -1155,7 +1326,7 @@ describe('the list page', () => {
     expect(last()).toMatchObject({ method: 'POST', url: '/api/projects' });
     expect(last().body).toEqual({ name: 'Three', channelId: 'C0OPEN' });
 
-    await newView({ projects: [] });
+    await newView({ projects: [], canCreate: true });
     expect(shown('#pl-empty')).toBe(true);
   });
 });

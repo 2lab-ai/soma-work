@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { resetAdminUsersCache } from '../../admin-utils';
 import { userSettingsStore } from '../../user-settings-store';
 import {
+  mayInstructProjectTask,
   ProjectTurnRefusedError,
   projectMembershipOf,
   projectPromptOfTurn,
@@ -83,23 +84,33 @@ describe('projectTurnOf', () => {
     }
   });
 
-  it('another speaker, an unknown one, and a session of another owner are refused', () => {
-    expect(refusedOf(session, OTHER)).toBe('not-owner');
-    expect(refusedOf(session, undefined)).toBe('not-owner');
-    expect(refusedOf(session, '')).toBe('not-owner');
-    expect(refusedOf({ ...session, ownerId: OTHER }, OWNER)).toBe('not-owner');
-    expect(refusedOf({ ...session, ownerId: OTHER }, OTHER)).toBe('not-owner');
-    expect(refusedOf({ taskId: 'task-1' }, OWNER)).toBe('not-owner');
+  it('another speaker, an admin too, and an unknown one may not until they are let in', () => {
     process.env.ADMIN_USERS = OTHER;
     resetAdminUsersCache();
-    expect(refusedOf(session, OTHER)).toBe('not-owner');
+    for (const speaker of [OTHER, undefined, '']) expect(refusedOf(session, speaker)).toBe('not-allowed');
+    // Whose card it is changes nothing: the project's owner speaks in a guest's task too.
+    expect(refusedOf({ ...session, ownerId: OTHER }, OWNER)).toBe('ran');
+    expect(refusedOf({ ...session, ownerId: OTHER }, OTHER)).toBe('not-allowed');
+  });
+
+  it('someone let into one task speaks in that one, let into the project in all; taken back, from the next turn', () => {
+    vault.join(project.id, { ...vault.tasks(project.id)[0], taskId: 'task-2', sessionKey: 'C0-2.2' });
+    const second = { taskId: 'task-2', ownerId: OWNER };
+    vault.allow(project.id, { userId: OTHER, by: OWNER }, 'task-1');
+    expect(refusedOf(session, OTHER)).toBe('ran');
+    expect(refusedOf(second, OTHER)).toBe('not-allowed');
+    vault.allow(project.id, { userId: OTHER, by: OWNER });
+    expect(refusedOf(second, OTHER)).toBe('ran');
+    expect(mayInstructProjectTask('task-2', OTHER)).toBe(true);
+    vault.disallow(project.id, OTHER);
+    for (const at of [session, second]) expect(refusedOf(at, OTHER)).toBe('not-allowed');
+    expect(mayInstructProjectTask('task-1', OTHER)).toBe(false);
+    expect(mayInstructProjectTask('task-9', OTHER)).toBeUndefined();
   });
 
   it('an archived project’s task is refused until the project is back', () => {
     vault.setArchived(project.id, true);
-    expect(refusedOf(session, OWNER)).toBe('archived');
-    // Another person is not told that it is archived.
-    expect(refusedOf(session, OTHER)).toBe('not-owner');
+    for (const speaker of [OWNER, OTHER]) expect(refusedOf(session, speaker)).toBe('archived');
     vault.setArchived(project.id, false);
     expect(refusedOf(session, OWNER)).toBe('ran');
   });
@@ -158,7 +169,7 @@ describe('projectTurnOf', () => {
   });
 
   it('no refusal names the project: others read the thread', () => {
-    const codes = ['unreadable', 'deleted', 'archived', 'not-owner', 'sandbox-off', 'on-node', 'special'] as const;
+    const codes = ['unreadable', 'deleted', 'archived', 'not-allowed', 'sandbox-off', 'on-node', 'special'] as const;
     for (const code of codes) {
       const { refused, text } = projectRefusal(code);
       expect(refused).toBe(code);

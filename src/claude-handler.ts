@@ -3436,6 +3436,10 @@ export class ClaudeHandler implements TurnSteeringPort {
             project: {
               id: membership.kind === 'project' ? membership.project.id : membership.projectId,
               taskId: session.taskId,
+              // Someone let into the project may use its memory, not change it: what they would save is proposed.
+              ...(membership.kind === 'project' && slackContext.user === membership.project.ownerId
+                ? {}
+                : { suggests: true as const }),
             },
           }
         : {}),

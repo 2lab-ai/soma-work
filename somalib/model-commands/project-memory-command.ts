@@ -34,7 +34,7 @@ interface StoreUsage {
   near: boolean;
 }
 
-type StoreAuthor = { type: 'task'; taskId: string };
+type StoreAuthor = { type: 'task'; taskId: string; suggests?: true };
 type StoreRefusal = {
   ok: false;
   reason: string;
@@ -68,7 +68,7 @@ export const PROJECT_MEMORY_DESCRIPTION =
   'add: save a decision or a fact; update / remove: change an item, with the `rev` you read (a change made since is ' +
   'refused, with the item as it is now); propose: suggest a change of the project’s goal or instructions, which only ' +
   'the owner makes. An item the owner wrote or pinned is not changed either: your update or remove is kept as a ' +
-  'proposal for them. Decisions are read in full by every new task and facts by their title, up to 8,000 characters ' +
+  'proposal for them. So is every change while someone other than the owner speaks. Decisions are read in full by every new task and facts by their title, up to 8,000 characters ' +
   'together: a save over that is refused until something is merged, shortened or removed.';
 
 export const PROJECT_MEMORY_SCHEMA = {
@@ -193,14 +193,16 @@ function refusalText(refusal: StoreRefusal): string {
   return `Not saved: ${refusal.message}`;
 }
 
-function answer(result: StoreResult, done: string): ProjectMemoryPayload {
+function answer(result: StoreResult, done: string, suggests = false): ProjectMemoryPayload {
   const usage = result.usage && { chars: result.usage.chars, limit: result.usage.limit };
   if (!result.ok) {
     return {
       ok: false,
-      message: result.proposal
-        ? 'Not changed: the item is its owner’s. Your change was kept as a proposal for them. Go on with your task.'
-        : refusalText(result),
+      message: !result.proposal
+        ? refusalText(result)
+        : suggests
+          ? 'Not saved yet: this turn runs for someone other than the project’s owner, so it was kept as a proposal for the owner. Go on with your task.'
+          : 'Not changed: the item is its owner’s. Your change was kept as a proposal for them. Go on with your task.',
       // Not a removed item's words: they were taken away.
       ...(result.item && result.reason === 'conflict' ? { item: shown(result.item, 'whole') } : {}),
       ...(usage ? { usage } : {}),
@@ -220,7 +222,7 @@ function answer(result: StoreResult, done: string): ProjectMemoryPayload {
 
 export function runProjectMemoryCommand(
   params: ProjectMemoryParams,
-  project: { id: string; taskId: string } | undefined,
+  project: { id: string; taskId: string; suggests?: true } | undefined,
   store: ProjectMemoryStore | undefined,
 ): ProjectMemoryPayload | ModelCommandError {
   if (!project) {
@@ -231,7 +233,8 @@ export function runProjectMemoryCommand(
     return { code: 'CONTEXT_ERROR', message: 'The project’s memory cannot be read or written now. Nothing was saved.' };
   };
   if (!store) return failed('this server has no memory of the project');
-  const by: StoreAuthor = { type: 'task', taskId: project.taskId };
+  const { suggests } = project;
+  const by: StoreAuthor = { type: 'task', taskId: project.taskId, ...(suggests ? { suggests } : {}) };
   try {
     // A deleted project's memory is not there any more: that is no fault to report, and not an empty memory either.
     if ((params.op === 'list' || params.op === 'get') && store.status() === 'gone') {
@@ -262,11 +265,11 @@ export function runProjectMemoryCommand(
         return { ok: true, message: item.title, item: shown(item, 'whole') };
       }
       case 'add':
-        return answer(store.add(by, params), 'Saved for the project’s next tasks.');
+        return answer(store.add(by, params), 'Saved for the project’s next tasks.', suggests);
       case 'update':
-        return answer(store.edit(by, params.id ?? '', params.rev ?? -1, params, params.reason), 'Updated.');
+        return answer(store.edit(by, params.id ?? '', params.rev ?? -1, params, params.reason), 'Updated.', suggests);
       case 'remove':
-        return answer(store.remove(by, params.id ?? '', params.rev ?? -1, params.reason), 'Removed.');
+        return answer(store.remove(by, params.id ?? '', params.rev ?? -1, params.reason), 'Removed.', suggests);
       case 'propose': {
         const kept = store.propose(project.taskId, {
           target: params.target ?? 'instructions',

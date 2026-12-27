@@ -19,7 +19,14 @@ import {
   projectSandboxRefusal,
   projectTurnOf,
 } from './turn';
-import { ARCHIVED_TEXT, type Project, type ProjectTask, type ProjectTaskLink, projectVault } from './vault';
+import {
+  ARCHIVED_TEXT,
+  type Project,
+  type ProjectGuest,
+  type ProjectTask,
+  type ProjectTaskLink,
+  projectVault,
+} from './vault';
 
 const logger = new Logger('ProjectTask');
 
@@ -75,6 +82,7 @@ export function taskRecordOf(
     channelId: session.channelId,
     ...(session.threadTs ? { threadTs: session.threadTs } : {}),
     ...(session.conversationId ? { conversationId: session.conversationId } : {}),
+    ...(session.ownerId ? { ownerId: session.ownerId } : {}),
     title: ownTitle(displayTitle(session)),
     request: firstLineOf(instructed, REQUEST_MAX),
     result: firstLineOf(session.executiveSummary?.tldr?.[0], RESULT_MAX),
@@ -113,6 +121,11 @@ export interface NewCard {
   request?: string;
   /** An epic, an epic's child or an incident: none of them is a project's task. */
   special?: boolean;
+  /**
+   * Who let this one task start, when its speaker may not instruct the project: the person who answered the ask, or
+   * the admin themselves. The host's word (`SlackHandler`), never the event's.
+   */
+  letInBy?: string;
 }
 
 /**
@@ -154,12 +167,13 @@ export function keepUnstartedTask({ why, message, ...at }: UnstartedRequest): vo
   if (typeof message?.projectId !== 'string') return;
   try {
     const project = projectVault().get(message.projectId);
-    if (project?.ownerId !== at.userId || projectVault().projectOfThread(at.sessionKey)?.id === project.id) return;
+    if (!project || projectVault().projectOfThread(at.sessionKey)?.id === project.id) return;
     const kept = projectVault().join(project.id, {
       taskId: randomUUID(),
       sessionKey: at.sessionKey,
       channelId: at.channel,
       threadTs: at.threadTs,
+      ownerId: at.userId,
       title: '',
       request: firstLineOf(typeof message.text === 'string' ? message.text : '', REQUEST_MAX),
       result: why === 'closed' && project.status === 'archived' ? ARCHIVED_WAITING : UNSTARTED[why],
@@ -176,7 +190,8 @@ export function keepUnstartedTask({ why, message, ...at }: UnstartedRequest): vo
 
 /**
  * A new card's project, before anything of it runs: the launcher's, or the one whose task ran in this thread before,
- * when its owner writes there again. Undefined: it is an ordinary card, or it is in its project now and may start.
+ * when someone who may instruct that task writes there again. Undefined: it is an ordinary card, or it is in its
+ * project now and may start.
  */
 export function joinNewCard(
   session: ConversationSession,
@@ -185,19 +200,31 @@ export function joinNewCard(
 ): ProjectTurnRefusal | undefined {
   const chosen = card.projectId !== undefined;
   let project: Project | undefined;
+  let allowed: ProjectGuest[] | undefined;
   try {
     if (chosen) {
       project = typeof card.projectId === 'string' ? projectVault().get(card.projectId) : undefined;
     } else if (!card.special) {
-      const before = projectVault().projectOfThread(sessionKey);
-      if (before?.ownerId === session.ownerId && before.ownerId === card.speaker) project = before;
+      const last = projectVault().lastOfThread(sessionKey);
+      if (
+        last &&
+        session.ownerId === card.speaker &&
+        projectVault().mayInstruct(last.project, card.speaker, last.record.taskId)
+      ) {
+        project = last.project;
+        allowed = last.record.allowed;
+      }
     }
   } catch (error) {
     logger.error('The project vault cannot be read — the card does not start', error);
     return projectRefusal('unreadable');
   }
   if (!project) return chosen ? projectRefusal('deleted') : undefined;
-  if (project.ownerId !== card.speaker || session.ownerId !== project.ownerId) return projectRefusal('not-owner');
+  if (session.ownerId !== card.speaker) return projectRefusal('not-allowed');
+  if (chosen && !projectVault().mayInstruct(project, card.speaker)) {
+    if (!card.letInBy) return projectRefusal('not-allowed');
+    allowed = [{ userId: card.speaker, by: card.letInBy, at: Date.now() }];
+  }
   const archived = project.status === 'archived' ? projectRefusal('archived') : undefined;
   if (card.special) return archived ?? projectRefusal('special');
   const held = archived ?? projectSandboxRefusal(card.speaker);
@@ -212,6 +239,7 @@ export function joinNewCard(
       ...taskRecordOf(session, sessionKey),
       taskId: session.taskId,
       request: firstLineOf(card.request, REQUEST_MAX),
+      ...(allowed ? { allowed } : {}),
     });
     if (!joined.ok) {
       logger.warn('A new card was not put into its project', {
@@ -265,7 +293,8 @@ export function putIntoProject(
 ): { ok: true } | { ok: false; status: 404 | 409; message: string } {
   const refuse = (status: 404 | 409, message: string) => ({ ok: false as const, status, message });
   const project = projectVault().get(projectId);
-  if (!project || project.ownerId !== by || session.ownerId !== by) return refuse(404, '프로젝트를 찾을 수 없습니다');
+  if (!project || !projectVault().mayInstruct(project, by) || session.ownerId !== by)
+    return refuse(404, '프로젝트를 찾을 수 없습니다');
   if (project.status === 'archived') return refuse(409, ARCHIVED_TEXT);
   if (projectMembershipOf(session.taskId)) return refuse(409, '이미 프로젝트에 속한 작업입니다');
   if (session.incidentRequest || session.kind === 'epic' || session.parentTaskId) {

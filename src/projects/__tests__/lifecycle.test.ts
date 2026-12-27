@@ -142,7 +142,7 @@ describe('archiveProject', () => {
     expect(halted).toEqual([]);
   });
 
-  it('its new tasks that wait in their owner’s line leave it, before a stopped task gives its place away', () => {
+  it('its new tasks that wait in a person’s line leave it, before a stopped task gives its place away', () => {
     start('t1');
     const other = make('Other');
     const h = line([
@@ -154,8 +154,8 @@ describe('archiveProject', () => {
     ]);
     setTaskSessions({ keyOf: (id) => live.get(id), halt: () => h.events.push('halt') });
     expect(archiveProject(project.id).notStopped).toBe(0);
-    expect(h.events).toEqual(['1.1 closed (archived)', '1.4 closed (archived)', 'halt']);
-    expect(h.left()).toEqual(['1.2', '1.3', '1.5']);
+    expect(h.events).toEqual(['1.1 closed (archived)', '1.4 closed (archived)', '1.5 closed (archived)', 'halt']);
+    expect(h.left()).toEqual(['1.2', '1.3']);
     expect(h.started).toEqual([]);
     const back = vault.setArchived(project.id, false);
     expect(back.ok && waitingInLine(back.project)).toEqual([]);
@@ -164,6 +164,7 @@ describe('archiveProject', () => {
     expect(kept.map((task) => [task.sessionKey, task.request]).sort()).toEqual([
       ['1.1', 'work of 1.1'],
       ['1.4', 'work of 1.4'],
+      ['1.5', 'work of 1.5'],
     ]);
     for (const task of kept)
       expect(task).toMatchObject({ endedAt: expect.any(Number), result: expect.stringContaining('보관') });

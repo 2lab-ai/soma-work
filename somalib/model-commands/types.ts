@@ -41,8 +41,9 @@ export interface ModelCommandContext {
   /**
    * The project this task belongs to, as the host decided. With one, PROJECT_MEMORY works on that project's memory and
    * the owner's personal memory is closed (their profile stays readable). An id nothing is stored under closes both.
+   * `suggests`: the turn runs for someone else than the project's owner, so its changes are kept as proposals.
    */
-  project?: { id: string; taskId: string };
+  project?: { id: string; taskId: string; suggests?: true };
 }
 
 export interface ModelCommandDescriptor {

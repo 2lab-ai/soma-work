@@ -10,7 +10,7 @@ import type { ConversationSession } from '../../types';
 import { setActiveUserTaskQueue } from '../../user-task-queue/active';
 import type { UserTaskEntry } from '../../user-task-queue/ledger';
 import { UserTaskQueue } from '../../user-task-queue/user-task-queue';
-import { groupOf, type LiveTask, projectBoard, type TaskGroup, type TaskNote } from '../board';
+import { groupOf, type LiveTask, projectBoard, type TaskGroup, type TaskNote, waitingInLine } from '../board';
 import { joinNewCard, recordProjectTask } from '../task';
 import { type Project, type ProjectTaskLink, ProjectVault, setProjectVault } from '../vault';
 
@@ -263,7 +263,7 @@ describe('projectBoard', () => {
     expect(board().tasks).toMatchObject([{ taskId: 't1', damaged: true, group: 'done', costUsd: 0 }]);
   });
 
-  describe('the owner’s line', () => {
+  describe('a person’s line', () => {
     function line(entries: Array<Partial<UserTaskEntry> & { projectId?: string }>) {
       const queue = new UserTaskQueue({
         store: {
@@ -293,7 +293,7 @@ describe('projectBoard', () => {
       setActiveUserTaskQueue({ queue, limits: {} as never, release: () => undefined });
     }
 
-    it('a new task that waits in it is shown once, and only its own owner’s and project’s', () => {
+    it('a new task that waits in it is shown once, whoever’s it is, and only this project’s', () => {
       task('t1', { costUsd: 1 });
       line([
         { projectId: project.id },
@@ -305,9 +305,14 @@ describe('projectBoard', () => {
         { projectId: project.id, sessionKey: 'C0-t1', threadTs: 't1' },
       ]);
       const { tasks, counts, costUsd } = board();
-      expect(tasks).toHaveLength(2);
-      expect(tasks[0]).toEqual({
+      expect(tasks.map((task) => task.taskId)).toEqual(['line:e3', 'line:e0', 't1']);
+      expect(tasks[0]).toMatchObject({ ownerId: 'U0BOARDOT' });
+      expect(tasks[1]).toEqual({
         taskId: 'line:e0',
+        channelId: 'C0',
+        ownerId: OWNER,
+        // What the page's own 시작 중 row of the same task is known by.
+        threadKey: 'C0-2.0',
         title: 'line 0',
         request: 'line 0',
         result: '',
@@ -318,9 +323,17 @@ describe('projectBoard', () => {
         group: 'running',
         note: 'queued',
       });
-      expect(tasks[1].taskId).toBe('t1');
-      expect(counts).toMatchObject({ running: 1, done: 1 });
+      expect(counts).toMatchObject({ running: 2, done: 1 });
       expect(costUsd).toBe(1);
+    });
+
+    it('a message to a task of it waits there too, from someone who may instruct it', () => {
+      task('t1');
+      line([{ userId: 'U0BOARDOT', sessionKey: 'C0-t1', threadTs: 't1' }]);
+      expect(waitingInLine(project)).toEqual([]);
+      vault.allow(project.id, { userId: 'U0BOARDOT', by: OWNER }, 't1');
+      expect(waitingInLine(project).map((entry) => entry.id)).toEqual(['e0']);
+      expect(board().tasks.map((shown) => shown.taskId)).toEqual(['t1']);
     });
 
     it('in an archived project nothing runs: all of it is done', () => {

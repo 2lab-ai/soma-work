@@ -109,12 +109,12 @@ describe('POST /api/dashboard/new-task — projectId', () => {
     return { cookie, 'x-csrf-token': me.csrfToken as string, 'content-type': 'application/json' };
   }
 
-  async function start(user: string, change: Record<string, unknown>) {
+  async function start(user: string, change: Record<string, unknown>, headers: Record<string, string> = {}) {
     seq += 1;
     const answer = await inject({
       method: 'POST',
       url: '/api/dashboard/new-task',
-      headers: await signIn(user),
+      headers: { ...(await signIn(user)), ...headers },
       payload: {
         requestId: `req-project-${seq}`,
         prompt: 'Write the release notes',
@@ -148,25 +148,41 @@ describe('POST /api/dashboard/new-task — projectId', () => {
     expect(provider.start.mock.calls[0][1]).not.toHaveProperty('projectId');
   });
 
-  it('unknown, someone else’s (archived too, an admin asking too), with projects off: one and the same 404', async () => {
+  it('unknown, kept by its owner to themselves, of an owner with projects off, deleted: one and the same 404', async () => {
     const project = test.project(OWNER);
     const unknown = await start(OWNER, { projectId: 'p-0123456789abcdef' });
     expect(unknown).toMatchObject({ status: 404, body: { error: '프로젝트를 찾을 수 없습니다' } });
+    test.vault.setShare(project.id, 'owner');
     const answers = [
       await start(OTHER, { projectId: project.id }),
-      await start(ADMIN, { projectId: project.id }),
       await start(OTHER, { projectId: project.id, epic: false, prompt: '/help' }),
     ];
-    test.vault.setArchived(project.id, true);
-    answers.push(await start(OTHER, { projectId: project.id }));
-    test.vault.setArchived(project.id, false);
+    test.vault.setShare(project.id, 'work');
     settings.setUserProjects(OWNER, false);
-    answers.push(await start(OWNER, { projectId: project.id }));
+    for (const user of [OWNER, OTHER, ADMIN]) answers.push(await start(user, { projectId: project.id }));
     settings.setUserProjects(OWNER, true);
     test.vault.delete(project.id);
     answers.push(await start(OWNER, { projectId: project.id }));
     for (const answer of answers) expect(answer).toMatchObject({ status: 404, raw: unknown.raw });
     nothingInSlack();
+  });
+
+  it('someone else’s: its owner is asked first; one who was let in starts it as their own', async () => {
+    const project = test.project(OWNER);
+    const unasked = () => provider.start.mock.calls.slice(-1)[0][1].unasked;
+    // An admin outside 관리자 모드 is asked for like anyone.
+    for (const user of [OTHER, ADMIN]) {
+      expect((await start(user, { projectId: project.id })).status).toBe(200);
+      expect(unasked()).toBe('ask');
+    }
+    expect((await start(ADMIN, { projectId: project.id }, { 'x-admin-mode': 'on' })).status).toBe(200);
+    expect(unasked()).toBe('admin');
+    // What the page says of it is not taken.
+    test.vault.allow(project.id, { userId: OTHER, by: OWNER });
+    expect((await start(OTHER, { projectId: project.id, unasked: 'admin' })).status).toBe(200);
+    expect(unasked()).toBeUndefined();
+    expect((await start(OWNER, { projectId: project.id })).status).toBe(200);
+    expect(unasked()).toBeUndefined();
   });
 
   it.each([

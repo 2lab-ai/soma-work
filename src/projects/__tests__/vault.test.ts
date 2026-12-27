@@ -241,6 +241,92 @@ describe('a project', () => {
   });
 });
 
+describe('who may instruct', () => {
+  const guest = { userId: OTHER, name: 'Kim', by: OWNER };
+
+  it('its owner, someone let into the whole of it, and someone let into one task there', () => {
+    const project = make();
+    vault.join(project.id, record('t1'));
+    vault.join(project.id, record('t2'));
+    const may = (taskId?: string) =>
+      vault.mayInstruct(saved(vault.allow(project.id, { userId: OWNER, by: OWNER })), OTHER, taskId);
+    expect(vault.mayInstruct(project, OWNER)).toBe(true);
+    expect([may(), may('t1'), vault.mayInstruct(project, undefined, 't1'), vault.mayInstruct(project, '')]).toEqual([
+      false,
+      false,
+      false,
+      false,
+    ]);
+    saved(vault.allow(project.id, guest, 't1'));
+    expect([may(), may('t1'), may('t2'), may('t9')]).toEqual([false, true, false, false]);
+    clock = 2_000;
+    const after = saved(vault.allow(project.id, guest));
+    expect(after.guests).toEqual([{ ...guest, at: 2_000 }]);
+    expect(after.rev).toBe(project.rev);
+    expect([may(), may('t2')]).toEqual([true, true]);
+    // The owner was never put on a list, and one who may already is not listed twice.
+    expect(saved(vault.allow(project.id, { ...guest, by: 'U0ADMIN' })).guests).toHaveLength(1);
+  });
+
+  it('a task of one project lets nobody into another', () => {
+    const [one, two] = [make(), make({ name: 'Two' })];
+    vault.join(one.id, record('t1'));
+    saved(vault.allow(one.id, guest, 't1'));
+    expect(vault.mayInstruct(two, OTHER, 't1')).toBe(false);
+    expect(vault.allow(two.id, guest, 't1')).toMatchObject({ ok: false, reason: 'missing' });
+    expect(vault.allow('p-0000000000000000', guest)).toMatchObject({ ok: false, reason: 'missing' });
+  });
+
+  it('is kept over a restart, and what was taken back does not come back with a damaged file', () => {
+    const project = make();
+    vault.join(project.id, record('t1'));
+    vault.join(project.id, record('t2'));
+    for (const at of [undefined, 't1', 't2']) {
+      if (at) vault.allow(project.id, { ...guest, userId: 'U0ONE' }, at);
+      else vault.allow(project.id, guest);
+    }
+    vault = open();
+    expect(vault.mayInstruct(saved(vault.setShare(project.id, 'work')), OTHER)).toBe(true);
+    saved(vault.disallow(project.id, 'U0ONE', 't1'));
+    expect([vault.mayInstruct(project, 'U0ONE', 't1'), vault.mayInstruct(project, 'U0ONE', 't2')]).toEqual([
+      false,
+      true,
+    ]);
+    saved(vault.disallow(project.id, OTHER));
+    fs.writeFileSync(projectFile(dataDir, project.id), '{');
+    fs.writeFileSync(path.join(projectDir(dataDir, project.id), 'tasks', 't1.json'), '{');
+    vault = open();
+    const now = vault.get(project.id);
+    expect(now && vault.mayInstruct(now, OTHER)).toBe(false);
+    expect(now && vault.mayInstruct(now, 'U0ONE', 't1')).toBe(false);
+  });
+
+  it('an archived project lets nobody new in, and takes a permission back', () => {
+    const project = make();
+    saved(vault.allow(project.id, guest));
+    vault.setArchived(project.id, true);
+    expect(vault.allow(project.id, { userId: 'U0NEW', by: OWNER })).toMatchObject({ ok: false, reason: 'archived' });
+    expect(vault.mayInstruct(saved(vault.disallow(project.id, OTHER)), OTHER)).toBe(false);
+  });
+
+  it('a turn’s record and a new task id keep who was let into the task', () => {
+    const project = make();
+    vault.join(project.id, record('t1'));
+    vault.allow(project.id, guest, 't1');
+    vault.record('t1', { result: 'done' });
+    vault.carry('t1', record('t2'));
+    expect(vault.mayInstruct(project, OTHER, 't1')).toBe(true);
+    expect(vault.mayInstruct(project, OTHER, 't2')).toBe(true);
+  });
+
+  it('what others see is kept, and only what there is', () => {
+    const project = make();
+    expect(saved(vault.setShare(project.id, 'all'))).toMatchObject({ share: 'all', rev: project.rev });
+    expect(open().get(project.id)?.share).toBe('all');
+    expect(vault.setShare(project.id, 'everyone' as never)).toMatchObject({ ok: false, reason: 'invalid' });
+  });
+});
+
 describe('archiving and deleting', () => {
   it('an archived project takes no change and no task; brought back, everything is as it was', () => {
     const one = make({ goal: 'g', instructions: 'i', repo: 'acme/a' });

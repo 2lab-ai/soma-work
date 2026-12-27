@@ -417,10 +417,10 @@ describe("a project's task: a turn that may not run", () => {
   it('another speaker, and an owner the session does not have', async () => {
     const rocket = project();
     const byOther = await refusal(taskOf(rocket), OTHER);
-    expect(byOther.refusal.refused).toBe('not-owner');
-    expect(byOther.message).toContain('만든 사람만');
+    expect(byOther.refusal.refused).toBe('not-allowed');
+    expect(byOther.message).toContain('허락');
     expect((await refusal(session({ taskId: 'task_a', ownerId: OTHER, userId: OTHER }), OTHER)).refusal.refused).toBe(
-      'not-owner',
+      'not-allowed',
     );
   });
 

@@ -11,6 +11,7 @@
 import { PROJECTS_COMMON_JS, PROJECTS_LIST_JS } from './projects-client';
 import { PROJECTS_LINK_JS } from './projects-link-client';
 import { PROJECT_MEMORY_JS } from './projects-memory-client';
+import { PROJECT_PEOPLE_JS } from './projects-people-client';
 import { PROJECT_TASKS_JS } from './projects-tasks-client';
 import { soundClientJs } from './sound-client';
 import { themeClientJs } from './theme-client';
@@ -120,12 +121,19 @@ const LIST_CSS = `
 .pl-head h1 { font-size: 20px; font-weight: 650; letter-spacing: -0.02em; }
 .pl-head .ui-btn { margin-left: auto; }
 .pl ul { display: grid; gap: 8px; }
-.pj-card { display: grid; grid-template-columns: minmax(0, 1fr) auto 150px; align-items: center; gap: 6px 24px; padding: 14px 16px; border: 1px solid var(--ib-card-border); border-radius: 12px; background: var(--ib-card); box-shadow: var(--ib-shadow); color: var(--text); text-decoration: none; transition: border-color 150ms ease, transform var(--dur-press) var(--ease-out); }
+.pj-card { display: grid; grid-template-columns: minmax(0, 1fr) auto 190px; align-items: center; gap: 6px 24px; padding: 14px 16px; border: 1px solid var(--ib-card-border); border-radius: 12px; background: var(--ib-card); box-shadow: var(--ib-shadow); color: var(--text); text-decoration: none; transition: border-color 150ms ease, transform var(--dur-press) var(--ease-out); }
 .pj-card:active { transform: scale(0.995); }
 .pj-card:focus-visible { border-radius: 12px; }
 .pj-card-main { display: grid; gap: 2px; min-width: 0; }
 .pj-card strong { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
 .pj-card-goal { font-size: 13px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pj-card-mid { display: grid; justify-items: end; gap: 6px; }
+.pj-card-who { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); }
+.pj-now { display: flex; align-items: center; gap: 8px; min-width: 0; margin-top: 4px; font-size: 12.5px; color: var(--text-secondary); }
+.pj-now .ui-status { flex: none; font-size: 12px; }
+.pj-now-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pl-h { margin-bottom: 8px; font-size: 13px; font-weight: 650; color: var(--text-secondary); }
+.pl-theirs { margin-top: 28px; }
 .pj-card-end { display: flex; justify-content: space-between; gap: 12px; font-size: 12.5px; color: var(--ib-muted); font-variant-numeric: tabular-nums; }
 .pl-shelf { margin-top: 28px; }
 .pl-shelf > summary { width: fit-content; font-size: 13px; font-weight: 600; color: var(--text-secondary); padding: 4px 0; margin-bottom: 8px; }
@@ -142,6 +150,8 @@ const LIST_CSS = `
   .pj-card { grid-template-columns: minmax(0, 1fr); }
   .pj-card-goal { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
   .pj-card-end { justify-content: flex-start; }
+  .pj-card-mid { justify-items: start; }
+  .pj-card-who { flex: none; max-width: 50%; }
 }
 `;
 
@@ -162,7 +172,7 @@ const PROJECT_CSS = `
 .pp-rail-shelf > summary { font-size: 12.5px; font-weight: 600; color: var(--text-secondary); padding: 6px 10px; }
 /* ── Header ── */
 .pp-mid { min-width: 0; display: grid; gap: 16px; }
-.pp-head { display: grid; grid-template: "name cost acts" auto "goal goal goal" auto / minmax(0, 1fr) auto auto; align-items: start; gap: 4px 12px; }
+.pp-head { display: grid; grid-template: "name cost acts" auto "owner owner owner" auto "goal goal goal" auto / minmax(0, 1fr) auto auto; align-items: start; gap: 4px 12px; }
 .pp-back { display: none; grid-area: back; justify-self: start; align-items: center; gap: 4px; margin-left: -3px; font-size: 13px; color: var(--text-secondary); text-decoration: none; }
 .pp-back svg { width: 13px; height: 13px; }
 .pp-head h1 { grid-area: name; font-size: 20px; font-weight: 650; line-height: 1.3; letter-spacing: -0.02em; }
@@ -186,7 +196,39 @@ textarea#cb-text:focus-visible { outline: 0; }
 #cb-about { display: grid; gap: 4px; font-size: 12.5px; color: var(--text-secondary); }
 #cb-about:empty, #cb-note:empty, #cb-again:empty { display: none; }
 /* ── Tasks ── */
-.pp-tabs { display: none; }
+.pp-tabs { justify-self: start; display: flex; padding: 3px; gap: 2px; border-radius: 10px; background: var(--ib-seg); }
+.pp-tabs button { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 30px; padding: 0 14px; border: 0; border-radius: 8px; background: none; color: var(--ib-text-2); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; }
+.pp-tabs button[aria-selected="true"] { background: var(--ib-seg-on); color: var(--ib-text); font-weight: 600; box-shadow: var(--ib-shadow); }
+/* What stands beside the tasks needs no tab where there is room for it. */
+@media (min-width: 760px) { #pp-tab-memory { display: none; } }
+.pp-mid > .pp-people { display: none; }
+.pp[data-tab="people"] .pp-tasks { display: none; }
+.pp[data-tab="people"] .pp-people { display: grid; gap: 14px; }
+/* ── Other people ── */
+.pp.is-outside { grid-template-columns: 236px minmax(0, 1fr); }
+#pp-owner { grid-area: owner; font-size: 13px; color: var(--text-secondary); }
+#pp-owner b { font-weight: 600; color: var(--text); }
+.pp-rail-h { margin: 14px 0 6px; padding: 0 10px; font-size: 12.5px; font-weight: 600; color: var(--text-secondary); }
+.pa > header, .pp-people .ui-card > header { display: flex; align-items: center; gap: 8px; min-height: 48px; padding: 10px 16px; }
+.pa h2, .pp-people h2 { font-size: 13.5px; font-weight: 650; }
+.pa .is-body { display: grid; }
+.pa-say { padding: 8px 10px; border-radius: 10px; background: var(--ib-pill); font-size: 13.5px; white-space: pre-line; }
+.pe-share { min-inline-size: 0; padding: 14px 16px; display: grid; gap: 12px; }
+.pe-share legend { float: left; width: 100%; padding: 0; font-size: 13.5px; font-weight: 650; }
+.pe-share label { clear: both; display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 8px; align-items: start; cursor: pointer; }
+.pe-share label input { margin-top: 3px; accent-color: var(--accent); }
+.pe-share label > span { display: grid; gap: 1px; font-size: 13px; color: var(--text-secondary); }
+.pe-share label b { font-size: 13.5px; font-weight: 600; color: var(--text); }
+.pe-share p, #pe-admin p { font-size: 12.5px; color: var(--ib-muted); }
+.pp-people .is-body { display: grid; gap: 12px; }
+#pe-admin:empty { display: none; }
+.pe-row { padding: 10px 0; border-top: 1px solid var(--border); }
+.pe-name { font-size: 13.5px; font-weight: 600; }
+.pe-leave { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 6px; font-size: 13px; }
+.pe-leave > span { min-width: 0; display: flex; flex-wrap: wrap; gap: 0 8px; color: var(--text-secondary); }
+.pe-leave b { font-weight: 500; color: var(--text); }
+.pe-add { display: flex; flex-wrap: wrap; gap: 8px; }
+.pe-add .ui-input { flex: 1 1 200px; min-width: 0; }
 .pg:not([hidden]) ~ .pg { margin-top: 18px; }
 .pg h2 { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 13px; font-weight: 650; }
 .pg-rows { border: 1px solid var(--ib-card-border); border-radius: 12px; background: var(--ib-card); box-shadow: var(--ib-shadow); }
@@ -297,22 +339,22 @@ textarea#cb-text:focus-visible { outline: 0; }
 }
 @media (max-width: 1099px) {
   .pp { grid-template-columns: minmax(0, 1fr) minmax(300px, 372px); gap: 24px; }
+  .pp.is-outside { grid-template-columns: minmax(0, 1fr); }
   .pp-rail { display: none; }
-  .pp-head { grid-template: "back back back" auto "name cost acts" auto "goal goal goal" auto / minmax(0, 1fr) auto auto; }
+  .pp-head { grid-template: "back back back" auto "name cost acts" auto "owner owner owner" auto "goal goal goal" auto / minmax(0, 1fr) auto auto; }
   .pp-back { display: inline-flex; margin-bottom: 4px; }
 }
 /* Phones: one column, the command box over the two tabs. */
 @media (max-width: 759px) {
-  .pp { grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 14px 12px 48px; }
+  .pp, .pp.is-outside { grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 14px 12px 48px; }
   .pp-mid { gap: 14px; }
   .pp-side { position: static; max-height: none; overflow: visible; }
-  .pp-head { grid-template: "back acts" auto "name name" auto "goal goal" auto "cost cost" auto / minmax(0, 1fr) auto; }
+  .pp-head { grid-template: "back acts" auto "name name" auto "owner owner" auto "goal goal" auto "cost cost" auto / minmax(0, 1fr) auto; }
   .pp-back { align-self: center; min-height: 34px; margin-bottom: 0; }
   #pp-cost { line-height: inherit; }
-  .pp-tabs { display: grid; grid-template-columns: 1fr 1fr; padding: 3px; gap: 2px; border-radius: 10px; background: var(--ib-seg); }
-  .pp-tabs button { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 40px; border: 0; border-radius: 8px; background: none; color: var(--ib-text-2); font: inherit; font-weight: 500; cursor: pointer; }
-  .pp-tabs button[aria-selected="true"] { background: var(--ib-seg-on); color: var(--ib-text); font-weight: 600; box-shadow: var(--ib-shadow); }
-  .pp[data-tab="tasks"] .pp-side, .pp[data-tab="memory"] .pp-tasks { display: none; }
+  .pp-tabs { justify-self: stretch; overflow-x: auto; }
+  .pp-tabs button { flex: 1 0 auto; min-height: 40px; padding: 0 10px; font-size: 14px; }
+  .pp:not([data-tab="memory"]) .pp-side, .pp[data-tab="memory"] .pp-tasks { display: none; }
   textarea#cb-text { min-height: 56px; }
   .cb-row .cb-dest { flex: 1 1 100%; }
   .cb-row .ui-select-chip select { flex: 1 1 auto; max-width: none; }
@@ -436,13 +478,15 @@ const LIST_BODY = `<div id="pj-trouble" aria-live="polite"></div>
 <main class="pl" id="pl-main">
   <header class="pl-head"><h1>프로젝트</h1><button type="button" class="ui-btn is-primary" id="pl-new" data-act="newProject" data-ui-sound="press" hidden><i data-ui-icon="plus"></i>새 프로젝트</button></header>
   <div id="pl-loading" role="status"><span class="ui-sr-only">불러오는 중…</span><div class="ui-skeleton"></div></div>
+  <h2 class="pl-h" id="pl-mine-h" hidden>내 프로젝트</h2>
   <ul id="pl-live" hidden></ul>
   <section class="pl-empty" id="pl-empty" hidden>
     <i data-ui-icon="target"></i>
-    <h2>아직 프로젝트가 없습니다</h2>
+    <h2>아직 내 프로젝트가 없습니다</h2>
     <p>프로젝트는 같은 목표로 하는 작업을 한곳에 모읍니다. 지침과 메모리를 한 번 적어 두면 그 프로젝트의 모든 작업이 읽고 시작합니다.</p>
     <button type="button" class="ui-btn is-primary" data-act="newProject" data-ui-sound="press"><i data-ui-icon="plus"></i>새 프로젝트</button>
   </section>
+  <section class="pl-theirs" id="pl-theirs" aria-labelledby="pl-theirs-h" hidden><h2 class="pl-h" id="pl-theirs-h">다른 사람의 프로젝트</h2><ul id="pl-others"></ul></section>
   <details class="pl-shelf" id="pl-shelf" hidden><summary>보관한 프로젝트 <span id="pl-shelf-count"></span></summary><ul id="pl-shelved"></ul></details>
 </main>
 <section class="pj-none" id="pj-gone" hidden>
@@ -461,7 +505,7 @@ const GROUPS = [
 ] as const;
 
 const groupHtml = ({ id, label, tone }: (typeof GROUPS)[number]) =>
-  `<section class="pg" id="pg-${id}" data-label="${label}" aria-labelledby="pg-${id}-h" hidden><h2 id="pg-${id}-h">${label} <span class="ui-count" id="pg-${id}-n"${tone ? ` data-tone="${tone}"` : ''}></span></h2><ul class="pg-rows" id="pg-${id}-rows"></ul>${id === 'done' ? '<button type="button" class="ui-btn is-sm" id="pg-done-all" data-act="ppDoneAll" aria-expanded="false" hidden></button>' : ''}</section>`;
+  `<section class="pg" id="pg-${id}" data-label="${label}" aria-labelledby="pg-${id}-h" hidden><h2 id="pg-${id}-h">${id === 'answer' ? `<span id="pg-answer-l">${label}</span>` : label} <span class="ui-count" id="pg-${id}-n"${tone ? ` data-tone="${tone}"` : ''}></span></h2><ul class="pg-rows" id="pg-${id}-rows"></ul>${id === 'done' ? '<button type="button" class="ui-btn is-sm" id="pg-done-all" data-act="ppDoneAll" aria-expanded="false" hidden></button>' : ''}</section>`;
 
 const kindHtml = (id: string, label: string, none: string) =>
   `<section class="mm-kind"><header><h3>${label}</h3><span class="ui-count" id="mm-${id}-n"></span><button type="button" class="ui-btn is-sm" id="mm-${id}-add" data-act="meAdd" data-kind="${id}" aria-label="${label} 추가"><i data-ui-icon="plus"></i>추가</button></header><ul id="mm-${id}"></ul><p class="mm-none" id="mm-${id}-none" hidden>${none}</p></section>`;
@@ -469,13 +513,15 @@ const kindHtml = (id: string, label: string, none: string) =>
 const PROJECT_BODY = `<div id="pj-trouble" aria-live="polite"></div>
 <section class="pj-none" id="pj-gone" hidden>
   <h2 id="pj-gone-title" tabindex="-1">프로젝트를 찾을 수 없습니다</h2>
-  <p>다른 곳에서 삭제했거나 프로젝트 기능을 껐습니다.</p>
+  <p>삭제했거나, 만든 사람이 공개하지 않기로 했거나, 프로젝트 기능을 껐습니다.</p>
   <a class="ui-btn" href="/dashboard/projects">프로젝트 목록</a>
 </section>
 <div class="pp" id="pp" data-tab="tasks">
   <nav class="pp-rail" aria-label="프로젝트 목록">
-    <div class="pp-rail-head"><a href="/dashboard/projects">프로젝트</a><button type="button" class="ui-btn is-sm" data-act="newProject"><i data-ui-icon="plus"></i>새 프로젝트</button></div>
+    <div class="pp-rail-head"><a href="/dashboard/projects">프로젝트</a><button type="button" class="ui-btn is-sm" id="pp-rail-new" data-act="newProject" hidden><i data-ui-icon="plus"></i>새 프로젝트</button></div>
     <ul id="pp-rail-live"></ul>
+    <h2 class="pp-rail-h" id="pp-rail-others-h" hidden>다른 사람의 프로젝트</h2>
+    <ul id="pp-rail-others"></ul>
     <details class="pp-rail-shelf" id="pp-rail-shelf" hidden><summary>보관한 프로젝트 <span id="pp-rail-shelf-n"></span></summary><ul id="pp-rail-shelved"></ul></details>
   </nav>
   <main class="pp-mid">
@@ -484,12 +530,17 @@ const PROJECT_BODY = `<div id="pj-trouble" aria-live="polite"></div>
       <h1 id="pp-name"></h1>
       <span id="pp-cost"></span>
       <div class="pp-head-end">
-        <button type="button" class="ui-btn" id="pp-settings" data-act="ppSettings"><i data-ui-icon="gear"></i>설정</button>
+        <button type="button" class="ui-btn" id="pp-settings" data-act="ppSettings" hidden><i data-ui-icon="gear"></i>설정</button>
         <ui-menu id="pp-menu" lang="ko" placement="bottom-end"><button type="button" slot="trigger" class="ui-icon-btn is-bordered" id="pp-menu-btn" aria-label="더 보기" title="더 보기"><i data-ui-icon="more"></i></button></ui-menu>
       </div>
+      <p id="pp-owner" hidden></p>
       <div class="pp-goal-box"><p id="pp-goal" class="is-clamped" data-clamp="pp-goal-more"></p><button type="button" class="ui-btn is-quiet is-sm pj-more" id="pp-goal-more" data-act="clamp" aria-expanded="false" hidden>펼치기</button></div>
     </header>
     <div id="pp-banner"></div>
+    <section class="ui-card pa" id="pa" aria-labelledby="pa-h" hidden>
+      <header><h2 id="pa-h">허락을 기다리는 지시</h2><span class="ui-count" id="pa-n" data-tone="wait"></span></header>
+      <ul class="is-body" id="pa-rows"></ul>
+    </section>
     <form class="cb" id="cb" aria-label="명령 보내기" novalidate hidden>
       <label class="ui-sr-only" for="cb-text">명령</label>
       <textarea class="ui-input" id="cb-text" rows="3" placeholder="이 프로젝트에 시킬 일을 적어 주세요" aria-describedby="cb-about"></textarea>
@@ -508,6 +559,7 @@ const PROJECT_BODY = `<div id="pj-trouble" aria-live="polite"></div>
     </form>
     <div class="pp-tabs" id="pp-tabs" role="tablist" aria-label="보기">
       <button type="button" role="tab" id="pp-tab-tasks" data-act="ppTab" data-tab="tasks" aria-controls="pp-tasks" aria-selected="true">작업</button>
+      <button type="button" role="tab" id="pp-tab-people" data-act="ppTab" data-tab="people" aria-controls="pp-people" aria-selected="false" tabindex="-1" hidden>공개와 허락</button>
       <button type="button" role="tab" id="pp-tab-memory" data-act="ppTab" data-tab="memory" aria-controls="pp-side" aria-selected="false" tabindex="-1">메모리 <span class="ui-count" id="pp-tab-asks" data-tone="wait" hidden></span></button>
     </div>
     <section class="pp-tasks" id="pp-tasks" aria-label="작업">
@@ -515,8 +567,27 @@ const PROJECT_BODY = `<div id="pj-trouble" aria-live="polite"></div>
       <div id="pp-groups">${GROUPS.map(groupHtml).join('')}</div>
       <p class="pp-none" id="pp-none" hidden></p>
     </section>
+    <section class="pp-people" id="pp-people" aria-label="공개와 허락">
+      <fieldset class="ui-card pe-share" id="pe-share" hidden>
+        <legend>다른 사람에게 보이는 것</legend>
+        <label><input type="radio" name="pe-share" value="work"><span><b>작업 진행</b><span>로그인한 모두가 이름, 목표, 작업과 비용을 봅니다. 지침과 메모리는 보이지 않습니다.</span></span></label>
+        <label><input type="radio" name="pe-share" value="all"><span><b>작업 진행과 지침, 메모리</b><span>모두가 지침과 메모리도 읽습니다. 고치는 것은 나만 합니다.</span></span></label>
+        <label><input type="radio" name="pe-share" value="owner"><span><b>나만</b><span>나와 관리자, 아래에서 허락한 사람만 봅니다.</span></span></label>
+        <p>비공개 채널과 DM에서 한 작업은 무엇을 골라도 그 작업을 시킨 사람과 나, 관리자만 봅니다.</p>
+      </fieldset>
+      <section class="ui-card" aria-labelledby="pe-h">
+        <header><h2 id="pe-h">묻지 않고 지시할 수 있는 사람</h2><span class="ui-count" id="pe-n"></span></header>
+        <div class="is-body">
+          <p class="mm-about">여기 없는 사람이 지시하면 프로젝트를 만든 사람에게 먼저 묻습니다. 지시는 보낸 사람의 계정과 비용으로 실행하고, 그 사람의 작업이 메모리에 저장하려는 것은 제안으로 남깁니다.</p>
+          <div id="pe-admin"></div>
+          <ul id="pe-rows"></ul>
+          <p class="mm-none" id="pe-none" hidden>아직 허락한 사람이 없습니다.</p>
+          <div class="pe-add" id="pe-add" hidden><label class="ui-sr-only" for="pe-who">허락할 사람</label><select class="ui-input" id="pe-who"></select><button type="button" class="ui-btn" data-act="peAdd"><i data-ui-icon="plus"></i>전체에 지시하도록 허락</button></div>
+        </div>
+      </section>
+    </section>
   </main>
-  <aside class="pp-side" id="pp-side" aria-label="지침과 메모리">
+  <aside class="pp-side" id="pp-side" aria-label="지침과 메모리" hidden>
     <section class="ui-card" id="mm-asks" aria-labelledby="mm-asks-h" hidden>
       <header><h2 id="mm-asks-h">확인할 제안</h2><span class="ui-count" id="mm-asks-n" data-tone="wait"></span></header>
       <ul class="is-body" id="mm-asks-rows"></ul>
@@ -570,7 +641,7 @@ const NO_PROJECT_BODY = `<main class="pj-none">
   <i data-ui-icon="target"></i>
   <h1>프로젝트를 찾을 수 없습니다</h1>
   <p>주소가 잘못되었거나 프로젝트가 삭제되었을 수 있습니다. 프로젝트 기능이 꺼져 있으면 Slack에서 <code>projects on</code>을 보내거나 대시보드 설정의 프로젝트 (실험)을 켜 주세요.</p>
-  <p>Slack으로 대시보드에 로그인해야 프로젝트를 볼 수 있습니다.</p>
+  <p>Slack으로 대시보드에 로그인해야 프로젝트를 볼 수 있고, 만든 사람이 공개하지 않은 프로젝트는 보이지 않습니다.</p>
   <a class="ui-btn" href="/dashboard">대시보드로 가기</a>
 </main>`;
 
@@ -604,7 +675,7 @@ export function renderProjectPage(): string {
     title: '프로젝트 · soma-work',
     css: PROJECT_CSS,
     body: PROJECT_BODY,
-    js: PROJECTS_COMMON_JS + PROJECT_MEMORY_JS + PROJECT_TASKS_JS,
+    js: PROJECTS_COMMON_JS + PROJECT_MEMORY_JS + PROJECT_PEOPLE_JS + PROJECT_TASKS_JS,
     elements: ['toaster', 'elapsed', 'menu'],
   });
 }

@@ -1,6 +1,6 @@
 /**
- * What the dashboard's server says about projects: which project a card belongs to, and which cards could go into one.
- * Only the card's owner is told, while they have projects on, over HTTP and over the socket alike. Also what the
+ * What the dashboard's server says about projects: which project a card belongs to, to everyone signed in who sees that
+ * project, and which cards could go into one, to the card's owner; over HTTP and over the socket alike. Also what the
  * project pages take from the dashboard: a live card and its column, and word of every change of the board.
  */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -127,9 +127,11 @@ describe('projects on the dashboard — what the server says', () => {
   }
 
   describe('/auth/me', () => {
-    it('says projects: true to the person who turned them on, and has no such field for anyone else', async () => {
+    it('says projects: true to a person who turned them on or sees someone’s, and has no such field else', async () => {
       settings.setUserProjects(OTHER, false);
       expect((await get('/auth/me', await signIn(OWNER))).body.projects).toBe(true);
+      expect((await get('/auth/me', await signIn(OTHER))).body.projects).toBe(true);
+      test.vault.setShare(project.id, 'owner');
       expect(Object.keys((await get('/auth/me', await signIn(OTHER))).body)).toEqual(['user', 'isAdmin', 'csrfToken']);
       settings.setUserProjects(OWNER, false);
       expect((await get('/auth/me', await signIn(OWNER))).body).not.toHaveProperty('projects');
@@ -152,15 +154,29 @@ describe('projects on the dashboard — what the server says', () => {
       expect(cards['200'].project).toBeNull();
     });
 
-    it('nobody else is told, projects of their own or not: another person, an admin, the viewer token', async () => {
-      for (const headers of [await signIn(OTHER), await signIn(ADMIN), TOKEN]) {
-        const { raw, cards } = await boardOf(headers);
-        expect(Object.keys(cards)).toEqual(expect.arrayContaining(['100', '200']));
-        expect(cards['100']).not.toHaveProperty('project');
+    it('everyone signed in is told, but not that a card could go into one; the viewer token names nobody', async () => {
+      settings.setUserProjects(OTHER, false);
+      for (const headers of [await signIn(OTHER), await signIn(ADMIN)]) {
+        const { cards } = await boardOf(headers);
+        expect(cards['100'].project).toEqual({ id: project.id, name: 'Checkout page' });
         expect(cards['200']).not.toHaveProperty('project');
-        expect(raw).not.toContain('Checkout page');
-        expect(raw).not.toContain(project.id);
       }
+      const { raw, cards } = await boardOf(TOKEN);
+      expect(cards['100']).toBeDefined();
+      expect(cards['100']).not.toHaveProperty('project');
+      expect(raw).not.toContain('Checkout page');
+    });
+
+    it('one its owner keeps to themselves: them, the card’s owner and an admin', async () => {
+      test.vault.setShare(project.id, 'owner');
+      sessions.get('C0WORK-100.000').ownerId = SECOND;
+      for (const user of [OWNER, SECOND, ADMIN]) {
+        const { cards } = await boardOf(await signIn(user));
+        expect(cards['100'].project, user).toMatchObject({ id: project.id, name: 'Checkout page' });
+      }
+      const { raw } = await boardOf(await signIn(OTHER));
+      expect(raw).not.toContain('Checkout page');
+      expect(raw).not.toContain(project.id);
     });
 
     it('with projects off the owner’s cards have no such field either', async () => {
@@ -191,7 +207,7 @@ describe('projects on the dashboard — what the server says', () => {
       expect(cards['100']).not.toHaveProperty('project');
     });
 
-    it('a finished task in the archive still names its project, to its owner alone', async () => {
+    it('a finished task in the archive still names its project', async () => {
       archive.recent = [
         {
           sessionKey: 'C0WORK-400.000',
@@ -223,8 +239,9 @@ describe('projects on the dashboard — what the server says', () => {
       expect(mine['400'].project).toEqual({ id: project.id, name: 'Checkout page' });
       expect(mine['500']).not.toHaveProperty('project'); // put into a project only while it lives
       const theirs = await boardOf(await signIn(OTHER));
-      expect(theirs.cards['400']).toBeDefined();
-      expect(theirs.raw).not.toContain('Checkout page');
+      expect(theirs.cards['400'].project).toEqual({ id: project.id, name: 'Checkout page' });
+      test.vault.setShare(project.id, 'owner');
+      expect((await boardOf(await signIn(OTHER))).raw).not.toContain('Checkout page');
     });
   });
 
@@ -248,55 +265,43 @@ describe('projects on the dashboard — what the server says', () => {
       return clients.map((c) => cardsOf(c.updates().slice(-1)[0].board));
     }
 
-    it('each owner’s board carries their own projects and nobody else’s', async () => {
+    it('each board carries the projects its viewer sees', async () => {
       live('100');
       live('600', { ownerId: SECOND, ownerName: 'Second' });
       test.join(project, 'task-100');
       const theirs = test.project(SECOND, { name: 'Billing' });
+      test.vault.setShare(theirs.id, 'owner');
       test.join(theirs, 'task-600', { sessionKey: 'C0WORK-600.000' });
       const clients = [];
       for (const user of [OWNER, SECOND, OTHER, ADMIN]) clients.push(await connect(await signIn(user)));
       const [owner, second, other, admin] = await pushed(clients);
-      expect(owner['100'].project).toEqual({ id: project.id, name: 'Checkout page' });
-      expect(owner['600']).not.toHaveProperty('project');
-      expect(second['600'].project).toEqual({ id: theirs.id, name: 'Billing' });
-      expect(second['100']).not.toHaveProperty('project');
-      for (const cards of [other, admin]) {
-        expect(cards['100']).not.toHaveProperty('project');
-        expect(cards['600']).not.toHaveProperty('project');
-      }
-      for (const client of clients.slice(2)) {
-        expect(JSON.stringify(client.messages)).not.toMatch(/Checkout page|Billing/);
-      }
+      for (const cards of [owner, second, other, admin]) expect(cards['100'].project.name).toBe('Checkout page');
+      for (const cards of [second, admin]) expect(cards['600'].project.name).toBe('Billing');
+      for (const cards of [owner, other]) expect(cards['600']).not.toHaveProperty('project');
+      for (const client of [clients[0], clients[2]]) expect(JSON.stringify(client.messages)).not.toContain('Billing');
     });
 
-    it('put into a project, renamed: the open board hears it as the card’s changed field, and only the owner’s', async () => {
+    it('put into a project, renamed: every open board hears it as the card’s changed field; null is its owner’s', async () => {
       const key = live('100');
       const owner = await connect(await signIn(OWNER));
       const other = await connect(await signIn(OTHER));
       const pushes = (c: Client) => c.messages.filter((m) => m.type === 'sessionUpdated' || m.type === 'sessionPatch');
-
-      dashboard.broadcastSingleSessionUpdate(key);
-      await vi.waitFor(() => expect(pushes(owner)).toHaveLength(1));
-      expect(pushes(owner)[0].session.project).toBeNull();
+      const both = async (n: number) => {
+        dashboard.broadcastSingleSessionUpdate(key);
+        for (const client of [owner, other]) await vi.waitFor(() => expect(pushes(client)).toHaveLength(n));
+        return [owner, other].map((client) => pushes(client)[n - 1]);
+      };
+      const [mine, theirs] = await both(1);
+      expect(mine.session.project).toBeNull();
+      expect(theirs.session).not.toHaveProperty('project');
 
       test.join(project, 'task-100');
-      dashboard.broadcastSingleSessionUpdate(key);
-      await vi.waitFor(() => expect(pushes(owner)).toHaveLength(2));
-      expect(pushes(owner)[1]).toMatchObject({
-        type: 'sessionPatch',
-        set: { project: { id: project.id, name: 'Checkout page' } },
-      });
+      const named = { type: 'sessionPatch', set: { project: { id: project.id, name: 'Checkout page' } } };
+      for (const push of await both(2)) expect(push).toMatchObject(named);
 
       const renamed = test.vault.update(project.id, project.rev, { name: 'Checkout in one step' });
       expect(renamed.ok).toBe(true);
-      dashboard.broadcastSingleSessionUpdate(key);
-      await vi.waitFor(() => expect(pushes(owner)).toHaveLength(3));
-      expect(pushes(owner)[2].set.project.name).toBe('Checkout in one step');
-
-      await pushed([owner, other]);
-      expect(pushes(other)).toHaveLength(1); // the whole card once; the rest changed nothing they may see
-      expect(JSON.stringify(other.messages)).not.toContain('"project"');
+      for (const push of await both(3)) expect(push.set.project.name).toBe('Checkout in one step');
     });
   });
 
@@ -336,7 +341,7 @@ describe('projects on the dashboard — what the server says', () => {
       bad();
     });
 
-    it('the new-task form: a public channel is marked for a person with projects on, for nobody else', async () => {
+    it('the new-task form: a public channel is marked for a person who sees a project, for nobody else', async () => {
       const channels = [
         { id: 'C0WORK', name: 'work' },
         { id: 'C0SECRET', name: 'secret' },
@@ -360,7 +365,7 @@ describe('projects on the dashboard — what the server says', () => {
     });
   });
 
-  it('someone else’s instruction held for the owner of a project’s task: an admin may turn it away, not let it in', async () => {
+  it('someone else’s instruction held for the owner of a project’s task: an admin in 관리자 모드 answers it for them', async () => {
     const key = live('100');
     test.join(project, 'task-100');
     const answer = vi.fn(({ decision }: { decision: string }) => ({ ok: true, decision }));
@@ -381,9 +386,11 @@ describe('projects on the dashboard — what the server says', () => {
           payload: { requestId: 'iap_1', decision },
         })
       ).statusCode;
-    for (const decision of ['approve', 'approve_session', 'approve_always']) expect(await say(decision)).toBe(403);
-    expect(answer).not.toHaveBeenCalled();
-    expect(await say('deny')).toBe(200);
-    expect(answer).toHaveBeenCalledTimes(1);
+    for (const decision of ['approve', 'approve_project', 'deny']) expect(await say(decision), decision).toBe(200);
+    expect(answer.mock.calls.map(([input]) => input)).toEqual(
+      ['approve', 'approve_project', 'deny'].map((decision) =>
+        expect.objectContaining({ decision, actor: ADMIN, adminMode: true }),
+      ),
+    );
   });
 });
