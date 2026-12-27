@@ -166,7 +166,7 @@ SlackHandler.handleMessage → 게이트(노드 카드: 개인 노드면 한도 
   루트 기준 상대 경로**로 바꾸고(노드가 루트에 붙이고 실제 경로가 루트 아래인 폴더만 받는다 — 메인과 노드의 HOME 문자열이 같아도
   메인 경로 검사가 거절하지 않게, #1545 a · b) `spawn.profile {plugins: [번들 해시], uploads: [{id, path, size}]}`과 노드 → 메인
   `rpc` `profile-read`(`{kind: plugin | plugin-index | upload, id, offset, length}` → `{size, data, eof}`, 그 턴이 받은 것만)를 더했다.
-  `plugin-index`(에이전트 0.7.0부터)는 묶음의 파일 목록과 파일마다의 SHA-256이다 — 노드는 다른 묶음에 이미 있는 파일을 거기서 가져오고 없는 것만 받는다. 목록을 모르는 옛 메인에서는 묶음을 통째로 받는다.
+  `plugin-index`(에이전트 0.7.0부터)는 묶음의 파일 목록과 파일마다의 SHA-256이다 — 노드는 자기가 가진 가장 새 묶음 20개에 이미 있는 파일을 거기서 가져오고 없는 것만 받는다. 목록을 모르는 옛 메인에서는 묶음을 통째로 받고 그 이유를 로그에 남긴다.
   RN-5(#1534)가 메인 → 노드 `rpc` `path-facts`를 더했다: `{p0…p28: 절대 경로, git?: 폴더, home?: 1, agent?: 1}` →
   같은 키에 경로마다 `{lstat, stat, link?, real, realLoose}`(각각 값 또는 `{error: 코드}`) · `git` `{repository: yes | no |
   unknown, …}` · `home`(그 턴의 CLI가 `~`로 쓰는 HOME) · `agent` `{home: [설정 철자, 실제 경로], reachable: [턴이 읽는 폴더]}`(리뷰

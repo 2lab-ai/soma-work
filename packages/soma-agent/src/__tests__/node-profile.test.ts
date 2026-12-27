@@ -207,6 +207,29 @@ describe('materializeProfile', () => {
       expect(sentBytes(main)).toBeLessThan(61_000);
     });
 
+    it('only the newest twenty bundles are searched', async () => {
+      const n = node('many');
+      const one = version('many-1');
+      await make(n, mainSide({ plugins: { [one.hash]: one.bytes } }), one.hash);
+      const old = path.join(n.pluginsDir, one.hash);
+      const two = version('many-2', { 'README.md': Buffer.from('read me too\n') });
+      const empty = (i: number) => path.join(n.pluginsDir, i.toString(16).padStart(64, '0'));
+      const at = (seconds: number) => new Date(seconds * 1000);
+      fs.utimesSync(old, at(1000), at(1000));
+      for (let i = 0; i < 20; i++) {
+        fs.mkdirSync(empty(i));
+        fs.utimesSync(empty(i), at(2000 + i), at(2000 + i));
+      }
+      const all = mainSide({ plugins: { [two.hash]: two.bytes } });
+      await make(n, all, two.hash);
+      expect(sentBytes(all)).toBeGreaterThan(1_200_000);
+      fs.rmSync(path.join(n.pluginsDir, two.hash), { recursive: true });
+      fs.rmSync(empty(0), { recursive: true });
+      const few = mainSide({ plugins: { [two.hash]: two.bytes } });
+      await make(n, few, two.hash);
+      expect(sentBytes(few)).toBe(12);
+    });
+
     it('a plugin this node never had is fetched in pieces, several at once and each once', async () => {
       const n = node('first');
       const one = version('first-1');
@@ -220,16 +243,17 @@ describe('materializeProfile', () => {
     });
 
     it.each([
-      ['a main side that has no index', null],
-      ['an index that is not one', () => Buffer.from('not an index')],
-      ['an index of another plugin', () => pluginBundleIndex(bundle.bytes)],
-    ])('%s: the bundle comes whole', async (name, index) => {
+      ['a main side that has no index', null, 'no index: '],
+      ['an index that is not one', () => Buffer.from('not an index'), 'no index: a bundle index is not readable'],
+      ['an index of another plugin', () => pluginBundleIndex(bundle.bytes), 'its index is not of this bundle'],
+    ])('%s: the bundle comes whole, and the log says why', async (name, index, why) => {
       const n = node(`whole-${name.length}`);
       const one = version(`whole-${name.length}-1`);
       const main = mainSide({ plugins: { [one.hash]: one.bytes }, index });
-      await make(n, main, one.hash);
+      const lines = await make(n, main, one.hash);
       expect(packPluginBundle(path.join(n.pluginsDir, one.hash)).hash).toBe(one.hash);
       expect(sentBytes(main)).toBeGreaterThanOrEqual(one.bytes.length);
+      expect(lines.join('\n')).toContain(`fetched whole (${why}`);
     });
 
     it('a piece that fails, or comes short, refuses the turn and leaves no copy', async () => {

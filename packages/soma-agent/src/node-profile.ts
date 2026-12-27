@@ -160,10 +160,12 @@ function holdsBundle(dir: string, hash: string): boolean {
 const READS_AT_ONCE = 4;
 /** Two missing pieces of a bundle this close are asked for as one: a round trip costs more than these bytes. */
 const NEAR_BYTES = 16 * 1024;
+/** How many of the bundles kept here are searched for a file: each one costs a look per file, and they pile up. */
+const BUNDLES_SEARCHED = 20;
 
 const sha256 = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex');
 
-/** The folders of the bundles this node keeps, the newest first (it is the likeliest to hold a file of the next). */
+/** The newest bundles this node keeps, the newest first (it is the likeliest to hold a file of the next). */
 function cachedBundles(pluginsDir: string): string[] {
   try {
     return fs
@@ -172,6 +174,7 @@ function cachedBundles(pluginsDir: string): string[] {
       .map((name) => path.join(pluginsDir, name))
       .map((dir) => ({ dir, at: fs.lstatSync(dir).mtimeMs }))
       .sort((a, b) => b.at - a.at)
+      .slice(0, BUNDLES_SEARCHED)
       .map(({ dir }) => dir);
   } catch {
     return [];
@@ -183,12 +186,12 @@ function heldFile(bundles: readonly string[], file: PluginBundleLayout['files'][
   for (const dir of bundles) {
     const full = path.join(dir, ...file.p.split('/'));
     try {
-      const stat = fs.lstatSync(full);
-      if (!stat.isFile() || stat.size !== file.n) continue;
+      const stat = fs.lstatSync(full, { throwIfNoEntry: false });
+      if (!stat?.isFile() || stat.size !== file.n) continue;
       const bytes = fs.readFileSync(full);
       if (sha256(bytes) === file.h) return bytes;
     } catch {
-      // Not in this bundle.
+      // Not readable in this bundle.
     }
   }
   return undefined;
@@ -197,14 +200,18 @@ function heldFile(bundles: readonly string[], file: PluginBundleLayout['files'][
 /**
  * Bundle `hash` out of the files this node's other bundles hold and, for the rest, pieces of it from the main side,
  * several at once. Undefined when the main side gives no index to do it by (an older one), or one that does not lead to
- * the bundle: it is then fetched whole.
+ * the bundle: it is then fetched whole, and the agent's log says why.
  */
 async function fetchMissing(input: MaterializeInput, hash: string): Promise<Buffer | undefined> {
+  const whole = (why: string): undefined => {
+    input.log?.(`profile: plugin ${hash.slice(0, 12)}: fetched whole (${why})`);
+    return undefined;
+  };
   let layout: PluginBundleLayout;
   try {
     layout = layOutPluginBundle(await fetchAll(input.read, 'plugin-index', hash, MAX_PLUGIN_INDEX_BYTES));
-  } catch {
-    return undefined;
+  } catch (error) {
+    return whole(`no index: ${error instanceof Error ? error.message : String(error)}`);
   }
   const { bytes, files } = layout;
   const bundles = cachedBundles(input.pluginsDir);
@@ -241,7 +248,7 @@ async function fetchMissing(input: MaterializeInput, hash: string): Promise<Buff
     }
   };
   await Promise.all(Array.from({ length: Math.min(READS_AT_ONCE, pieces.length) }, readPieces));
-  if (sha256(bytes) !== hash) return undefined;
+  if (sha256(bytes) !== hash) return whole('its index is not of this bundle');
   const fetched = pieces.reduce((sum, piece) => sum + piece.length, 0);
   input.log?.(
     `profile: plugin ${hash.slice(0, 12)}: ${lacking} of ${files.length} files were not here, ${fetched} bytes fetched`,
