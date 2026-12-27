@@ -216,7 +216,7 @@ function heldFile(bundles: readonly string[], file: PluginBundleLayout['files'][
  */
 async function fetchMissing(input: MaterializeInput, hash: string): Promise<Buffer | undefined> {
   const whole = (why: string): undefined => {
-    input.log?.(`profile: plugin ${hash.slice(0, 12)}: fetched whole (${why})`);
+    input.log?.(`profile: plugin ${hash.slice(0, 12)}: fetching it whole (${why})`);
     return undefined;
   };
   let layout: PluginBundleLayout;
