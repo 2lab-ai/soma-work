@@ -285,13 +285,14 @@ describe('SlackHandler — someone else’s instruction waits for the owner (#76
     expect(handler.isChainOpen(SESSION_KEY)).toBe(false);
     // A path that never reaches its chain's end cannot keep a real 응답 필요 hidden past the bound.
     const settledAt = Date.now();
-    handlerAny.observeDispatcherNotice({
-      type: 'run-settled',
-      sessionKey: SESSION_KEY,
-      report: { ...report, runId: 91 },
-    });
-    const now = vi.spyOn(Date, 'now').mockReturnValue(settledAt + SlackHandler.CHAIN_GAP_MAX_MS + 1);
+    const now = vi.spyOn(Date, 'now').mockReturnValue(settledAt); // the notice reads the clock itself
     try {
+      handlerAny.observeDispatcherNotice({
+        type: 'run-settled',
+        sessionKey: SESSION_KEY,
+        report: { ...report, runId: 91 },
+      });
+      now.mockReturnValue(settledAt + SlackHandler.CHAIN_GAP_MAX_MS + 1);
       expect(handler.isChainOpen(SESSION_KEY)).toBe(false);
     } finally {
       now.mockRestore();

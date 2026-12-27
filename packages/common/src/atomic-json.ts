@@ -104,6 +104,118 @@ export function atomicWriteJson(filePath: string, value: unknown, options: Atomi
   writeFileAtomic(filePath, serialized);
 }
 
+/** The file a process wrote last at a path, so it can tell its own file from one somebody else touched. */
+interface FileIdentity {
+  dev: number;
+  ino: number;
+  size: number;
+  mtimeMs: number;
+}
+
+/** path → the file {@link atomicWriteJsonPieces} put there, whose content its caller had checked. */
+const checkedFiles = new Map<string, FileIdentity>();
+
+function identityOf(filePath: string): FileIdentity | undefined {
+  try {
+    const { dev, ino, size, mtimeMs } = fs.lstatSync(filePath);
+    return { dev, ino, size, mtimeMs };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * {@link atomicWriteJson} for a store that is large and written often: the JSON text comes in pieces, so no string
+ * ever holds the whole file, and the previous generation is not read back when this process wrote it.
+ *
+ * The caller vouches for the text: its pieces joined are one valid JSON document that passes `validatePrevious`. That
+ * is what lets the next write promote the file to `.bak` unread. It does so only while the live file is still the very
+ * file written here (same inode, size and mtime). Any other file — the first write of a process, an operator's edit,
+ * a restore — is read and checked as {@link atomicWriteJson} does.
+ */
+export function atomicWriteJsonPieces(
+  filePath: string,
+  pieces: Iterable<string>,
+  options: AtomicWriteJsonOptions = {},
+): void {
+  const warn = options.warn ?? defaultWarn;
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  // The new file is whole before the old ones are touched: a value that cannot be written costs no generation.
+  const staged = stageFile(filePath, pieces);
+  let previous: string | undefined;
+  try {
+    previous = holdCheckedFile(filePath);
+    if (!previous) promotePreviousToBackup(filePath, options.validatePrevious, warn);
+    fs.renameSync(staged, filePath);
+  } catch (error) {
+    removeStaged(staged);
+    if (previous) removeStaged(previous);
+    throw writeError(filePath, error);
+  }
+  const written = identityOf(filePath);
+  if (written) checkedFiles.set(filePath, written);
+  else checkedFiles.delete(filePath);
+  if (!previous) return;
+  // Only now: while both names were one file, an edit of the live file would have reached the backup too. The value is
+  // saved, so from here nothing may tell the caller it is not.
+  try {
+    fs.renameSync(previous, backupPath(filePath));
+  } catch (error) {
+    removeStaged(previous);
+    warn(`atomic-json: ${filePath} is saved, but its backup is still an older one`, describeError(error));
+  }
+}
+
+/**
+ * A second name for the live file, to become `.bak` once the live file is replaced. `undefined` when the live file is
+ * not the one this process wrote, or the filesystem has no hard links: then it is read and copied.
+ */
+function holdCheckedFile(filePath: string): string | undefined {
+  const known = checkedFiles.get(filePath);
+  if (!known) return undefined;
+  const held = tempPathFor(backupPath(filePath));
+  try {
+    fs.linkSync(filePath, held);
+  } catch {
+    return undefined;
+  }
+  const file = identityOf(held); // the name just made, so nothing can be swapped in after the look
+  if (file?.dev === known.dev && file.ino === known.ino && file.size === known.size && file.mtimeMs === known.mtimeMs) {
+    return held;
+  }
+  removeStaged(held);
+  return undefined;
+}
+
+const PIECE_BUFFER_BYTES = 64 * 1024;
+
+/** Write text pieces to an open file through one small buffer. */
+export function writeTextPieces(fd: number, pieces: Iterable<string>): void {
+  const buffer = Buffer.allocUnsafe(PIECE_BUFFER_BYTES);
+  let used = 0;
+  const flush = (): void => {
+    if (used > 0) fs.writeFileSync(fd, buffer.subarray(0, used));
+    used = 0;
+  };
+  for (const piece of pieces) {
+    const bytes = Buffer.byteLength(piece, 'utf-8');
+    if (used + bytes > buffer.length) flush();
+    if (bytes > buffer.length) fs.writeFileSync(fd, piece, 'utf-8');
+    else used += buffer.write(piece, used, 'utf-8');
+  }
+  flush();
+}
+
+/** `values` as the text of one JSON array, a value a line. `undefined` in the list is written as `null`, as JSON does. */
+export function* jsonArrayPieces(values: Iterable<unknown>): Generator<string> {
+  let first = true;
+  for (const value of values) {
+    yield `${first ? '[\n' : ',\n'}${JSON.stringify(value) ?? 'null'}`;
+    first = false;
+  }
+  yield first ? '[]' : '\n]';
+}
+
 function serialize(filePath: string, value: unknown): string {
   let json: string | undefined;
   try {
@@ -162,17 +274,27 @@ function promotePreviousToBackup(
   writeFileAtomic(backupPath(filePath), previous);
 }
 
-function writeFileAtomic(target: string, contents: string): void {
-  const tempPath = `${target}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+function tempPathFor(target: string): string {
+  return `${target}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+}
+
+function writeError(target: string, error: unknown): Error {
+  return new Error(`atomic-json: failed to write ${target}: ${describeError(error)}`);
+}
+
+/** Write `contents` beside `target`, flushed. The caller renames the file it gets over `target`. */
+function stageFile(target: string, contents: string | Iterable<string>): string {
+  const tempPath = tempPathFor(target);
   let fd: number | undefined;
   try {
     // 'wx' + a unique name: a collision is a bug, not something to overwrite.
     fd = fs.openSync(tempPath, 'wx', FILE_MODE);
-    fs.writeFileSync(fd, contents, 'utf-8');
+    if (typeof contents === 'string') fs.writeFileSync(fd, contents, 'utf-8');
+    else writeTextPieces(fd, contents);
     fs.fsyncSync(fd);
     fs.closeSync(fd);
     fd = undefined;
-    fs.renameSync(tempPath, target);
+    return tempPath;
   } catch (error) {
     if (fd !== undefined) {
       try {
@@ -181,12 +303,26 @@ function writeFileAtomic(target: string, contents: string): void {
         /* best-effort: the write already failed */
       }
     }
-    try {
-      fs.unlinkSync(tempPath);
-    } catch {
-      /* best-effort: temp may not exist */
-    }
-    throw new Error(`atomic-json: failed to write ${target}: ${describeError(error)}`);
+    removeStaged(tempPath);
+    throw writeError(target, error);
+  }
+}
+
+function removeStaged(tempPath: string): void {
+  try {
+    fs.unlinkSync(tempPath);
+  } catch {
+    /* best-effort: temp may not exist */
+  }
+}
+
+function writeFileAtomic(target: string, contents: string): void {
+  const tempPath = stageFile(target, contents);
+  try {
+    fs.renameSync(tempPath, target);
+  } catch (error) {
+    removeStaged(tempPath);
+    throw writeError(target, error);
   }
 }
 

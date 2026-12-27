@@ -4,6 +4,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { jsonArrayPieces, writeTextPieces } from '@soma/common/atomic-json';
 import { atomicWriteJson, loadJsonWithBackup } from '@soma/common/atomic-write';
 import { redactErrorText } from '@soma/common/logger';
 import { restoreSafeguardHalt, type SafeguardHalt } from '@soma/common/safeguard';
@@ -3989,221 +3990,224 @@ export class SessionRegistry {
     }
   }
 
+  /** What a save keeps, one record at a time. */
+  private *persistedSessions(): Generator<SerializedSession> {
+    // #855 — a dashboard task the load could not archive stays, as it was, for the next load.
+    yield* this.unarchivedDashboardTasks;
+    for (const session of this.sessions.values()) {
+      // Save sessions that have conversation history (sessionId) OR a pending
+      // handoff context (AD-12, issue #695). The handoffContext branch covers
+      // the narrow window between `resetSessionContext()` (which clears
+      // sessionId) and the first model turn after a forced handoff entrypoint,
+      // where the typed metadata must survive a crash/restart so downstream
+      // guards (#696/#697/#698) can consume it.
+      // The `autoCompactTokens` branch is the same shape of exception as
+      // `goal`: the user set it EXPLICITLY, possibly before the first SDK
+      // turn produced a sessionId, so dropping it here would silently
+      // discard a direct instruction.
+      if (
+        session.sessionId ||
+        session.handoffContext ||
+        session.goal ||
+        session.goalQueue?.length ||
+        session.goalPaused?.length ||
+        session.goalHistory?.length ||
+        // An incident session is persisted from the moment it is marked,
+        // even before the SDK assigns a sessionId — otherwise a crash in
+        // that window would bring the thread back unrestricted.
+        session.incidentRequest ||
+        // #1531 — a node card is saved from the moment it is placed: a restart must not bring it back unplaced.
+        session.nodePlacement !== undefined ||
+        // A safeguards-halted session is saved from the moment it is halted —
+        // a restart must not bring the thread back unlocked.
+        session.safeguardHalt ||
+        session.autoCompactTokens != null ||
+        // The task's spend (and its subagents') must not vanish with a
+        // `/new` that cleared the sessionId before the next SDK turn.
+        session.taskUsage ||
+        session.agents?.agents.length ||
+        // A star is a direct instruction to keep the session (SSOT 2026-10-30).
+        session.starred ||
+        // #767 — the owner's "이 세션에서 항상 승인" is a direct instruction too.
+        session.approvedInstructors?.length ||
+        // #853 — a plan gate (the plan switch, a plan waiting for its start) is the owner's choice too.
+        session.taskPlan ||
+        // #854 — an epic and its children: the tree is saved from the moment it exists.
+        session.kind === 'epic' ||
+        session.parentTaskId
+      ) {
+        // Rollback compatibility: persist the LEGACY key form. The
+        // running (post-4d) loader ignores this field and re-derives the
+        // canonical key from channelId/threadTs; a pre-4d binary loads it
+        // verbatim and derives legacy keys for lookup — so this exact
+        // form is what keeps sessions.json loadable after an emergency
+        // rollback. See buildLegacySessionKey.
+        let persistedKey: string;
+        try {
+          persistedKey = buildLegacySessionKey(session.channelId, session.threadTs);
+        } catch (keyError) {
+          // One record whose key cannot be built is left out — it must not
+          // take every other session's save down with it (#612 R2).
+          this.logger.warn('Session left out of the save: its key cannot be built', {
+            taskId: session.taskId,
+            error: (keyError as Error)?.message,
+          });
+          continue;
+        }
+        this.ensureSessionLinkState(session);
+        yield {
+          key: persistedKey,
+          ownerId: session.ownerId,
+          ownerName: session.ownerName,
+          userId: session.userId, // Legacy field
+          channelId: session.channelId,
+          threadTs: session.threadTs,
+          sessionId: session.sessionId,
+          nativeAudio: session.nativeAudio,
+          isActive: session.isActive,
+          lastActivity: session.lastActivity.toISOString(),
+          workingDirectory: session.workingDirectory,
+          title: session.title,
+          model: session.model,
+          // Auto fallback compact: persist the in-flight fallback marker so
+          // loadSessions can restore the original model after a restart.
+          fallbackCompactActive: session.fallbackCompactActive,
+          fallbackCompactOriginalModel: session.fallbackCompactOriginalModel,
+          state: session.state,
+          workflow: session.workflow,
+          links: session.links,
+          linkHistory: session.linkHistory,
+          linkSequence: session.linkSequence,
+          // Persist link-derived title generation token (#762) — must be
+          // monotonic across restart so post-restart fire-and-forget jobs
+          // continue to see a stable version baseline.
+          linkRefreshGeneration: session.linkRefreshGeneration,
+          sleepStartedAt: session.sleepStartedAt?.toISOString(),
+          activityState: session.activityState,
+          // Restart-notification symmetry markers: only meaningful between a
+          // graceful shutdown and the next loadSessions+notifyCrashRecovery,
+          // but cheap to persist always so we don't lose them on the
+          // intermediate save that happens immediately after notifyShutdown.
+          shutdownNotificationSent: session.shutdownNotificationSent,
+          shutdownNotifiedAt: session.shutdownNotifiedAt,
+          wasWorkingAtShutdown: session.wasWorkingAtShutdown,
+          resumeHeldAt: session.resumeHeldAt,
+          // Pending error auto-retry (#351): the timer dies with the process,
+          // so its due time, budget and context are what startup re-arms from.
+          pendingRetryAt: session.pendingRetryAt,
+          pendingRetrySessionId: session.pendingRetrySessionId,
+          pendingRetryDetail: session.pendingRetryDetail,
+          lastTurnError: session.lastTurnError ?? null,
+          safeguardHalt: session.safeguardHalt,
+          errorRetryCount: session.errorRetryCount,
+          lastErrorContext: session.lastErrorContext,
+          logVerbosity: session.logVerbosity,
+          logVerbosityVersion: session.logVerbosity === undefined ? undefined : LOG_VERBOSITY_MASK_VERSION,
+          effort: session.effort,
+          thinkingEnabled: session.thinkingEnabled,
+          showThinking: session.showThinking,
+          actionPanel: session.actionPanel ? { ...session.actionPanel } : undefined,
+          executiveSummary: session.executiveSummary
+            ? { ...session.executiveSummary, tldr: [...session.executiveSummary.tldr] }
+            : undefined,
+          followUp: session.followUp ? { ...session.followUp } : undefined,
+          userActions: session.userActions?.length ? session.userActions.map((a) => ({ ...a })) : undefined,
+          threadModel: session.threadModel,
+          threadRootTs: session.threadRootTs,
+          isOnboarding: session.isOnboarding,
+          sourceWorkingDirs: session.sourceWorkingDirs,
+          startedAt: session.startedAt,
+          sourceThread: session.sourceThread,
+          sourceThreadReportTs: session.sourceThreadReportTs,
+          // Session workspace isolation (#77): persist session-unique cwd
+          // so Claude SDK can find its conversation files after restart
+          sessionWorkingDir: session.sessionWorkingDir,
+          // Conversation record ID
+          conversationId: session.conversationId,
+          taskId: session.taskId,
+          kind: session.kind,
+          parentTaskId: session.parentTaskId,
+          planNodeId: session.planNodeId,
+          childTaskIds: session.childTaskIds,
+          plan: session.plan,
+          epicEvents: session.epicEvents,
+          // Plan mode — any session (#853).
+          taskPlan: session.taskPlan,
+          closedBy: session.closedBy,
+          // Merge code change stats
+          mergeStats: session.mergeStats,
+          codeChanges: session.codeChanges,
+          issueTree: session.issueTree,
+          // User SSOT instructions (persisted)
+          instructions: session.instructions,
+          // Host-managed session goal (persisted)
+          goal: storedGoal(session.goal), // .prd/39 D4 — never the judge's lease
+          // Multi-goal queue + completed history (persisted so the queue
+          // survives a restart — T1/T2).
+          goalQueue: session.goalQueue,
+          goalPaused: session.goalPaused,
+          goalHistory: session.goalHistory,
+          taskLedger: session.taskLedger,
+          agents: session.agents,
+          activityStateChangedAt: session.activityStateChangedAt,
+          // Cached completed-summary (persisted so the next turn after restart
+          // doesn't pay a cold summary rebuild). Safe to omit — the block
+          // builder falls back to a placeholder and the async regen kicks in.
+          instructionsCompletedSummary: session.instructionsCompletedSummary,
+          // Context fill + window + totals — without it every restart blanked the
+          // context gauge and hid a full context from the compact threshold
+          // until the next turn ended. The runtime-only fold is left out.
+          usage: session.usage ? toPersistedSessionUsage(session.usage, session.sessionId) : undefined,
+          // Last SDK running total — without it a restart would re-count it into the goal's spend
+          sdkUsageBaseline: session.sdkUsageBaseline,
+          taskUsage: session.taskUsage,
+          // Dashboard v2.1 — derive-first aggregate snapshot (persisted per session)
+          compactionCount: session.compactionCount,
+          // Context rollback (#743) — the cut point and a rollback waiting for the next turn.
+          contextAnchor: session.contextAnchor,
+          pendingRewind: session.pendingRewind,
+          contextRewinds: session.contextRewinds,
+          rewindRedo: session.rewindRedo,
+          activeLegStartedAtMs: session.activeLegStartedAtMs,
+          activeLegGoalId: session.activeLegGoalId,
+          activeAccumulatedMs: session.activeAccumulatedMs,
+          lastPersonStopAtMs: session.lastPersonStopAtMs,
+          personStoppedWorkAt: session.personStoppedWorkAt,
+          summaryTitle: session.summaryTitle,
+          summaryTitleTurnId: session.summaryTitleTurnId,
+          summaryTitleLastUpdatedAtMs: session.summaryTitleLastUpdatedAtMs,
+          // Typed handoff metadata (issue #695)
+          handoffContext: session.handoffContext,
+          // Host-enforced auto-handoff budget (issue #697)
+          autoHandoffBudget: session.autoHandoffBudget,
+          // Verified Eagle incident request that owns this session, plus the
+          // host completion marker that decides whether a retry is admissible
+          incidentRequest: session.incidentRequest,
+          nodePlacement: session.nodePlacement,
+          cronJob: session.cronJob,
+          titleProvisional: session.titleProvisional || undefined,
+          // Always a boolean: only a file saved before #810 lacks it (see the load rule).
+          displayLangTold: session.displayLangTold === true,
+          approvedInstructors: session.approvedInstructors?.length ? [...session.approvedInstructors] : undefined,
+          starred: session.starred === true ? true : undefined,
+          starClearedAt: session.starClearedAt,
+          lastTurnOutcome: session.lastTurnOutcome,
+          incidentAttemptFinishedId: session.incidentAttemptFinishedId,
+          incidentAttemptPublishedId: session.incidentAttemptPublishedId,
+          incidentResultOwedId: session.incidentResultOwedId,
+          // Session-scoped `/autocompact` token override (persisted verbatim).
+          autoCompactTokens: session.autoCompactTokens,
+        };
+      }
+    }
+  }
+
   /** Write sessions.json now; a failed write throws. */
   private writeSessionsFile(): void {
     {
       // Ensure data directory exists
       if (!fs.existsSync(DATA_DIR)) {
         fs.mkdirSync(DATA_DIR, { recursive: true });
-      }
-
-      // #855 — a dashboard task the load could not archive stays, as it was, for the next load.
-      const sessionsArray: SerializedSession[] = [...this.unarchivedDashboardTasks];
-      for (const session of this.sessions.values()) {
-        // Save sessions that have conversation history (sessionId) OR a pending
-        // handoff context (AD-12, issue #695). The handoffContext branch covers
-        // the narrow window between `resetSessionContext()` (which clears
-        // sessionId) and the first model turn after a forced handoff entrypoint,
-        // where the typed metadata must survive a crash/restart so downstream
-        // guards (#696/#697/#698) can consume it.
-        // The `autoCompactTokens` branch is the same shape of exception as
-        // `goal`: the user set it EXPLICITLY, possibly before the first SDK
-        // turn produced a sessionId, so dropping it here would silently
-        // discard a direct instruction.
-        if (
-          session.sessionId ||
-          session.handoffContext ||
-          session.goal ||
-          session.goalQueue?.length ||
-          session.goalPaused?.length ||
-          session.goalHistory?.length ||
-          // An incident session is persisted from the moment it is marked,
-          // even before the SDK assigns a sessionId — otherwise a crash in
-          // that window would bring the thread back unrestricted.
-          session.incidentRequest ||
-          // #1531 — a node card is saved from the moment it is placed: a restart must not bring it back unplaced.
-          session.nodePlacement !== undefined ||
-          // A safeguards-halted session is saved from the moment it is halted —
-          // a restart must not bring the thread back unlocked.
-          session.safeguardHalt ||
-          session.autoCompactTokens != null ||
-          // The task's spend (and its subagents') must not vanish with a
-          // `/new` that cleared the sessionId before the next SDK turn.
-          session.taskUsage ||
-          session.agents?.agents.length ||
-          // A star is a direct instruction to keep the session (SSOT 2026-10-30).
-          session.starred ||
-          // #767 — the owner's "이 세션에서 항상 승인" is a direct instruction too.
-          session.approvedInstructors?.length ||
-          // #853 — a plan gate (the plan switch, a plan waiting for its start) is the owner's choice too.
-          session.taskPlan ||
-          // #854 — an epic and its children: the tree is saved from the moment it exists.
-          session.kind === 'epic' ||
-          session.parentTaskId
-        ) {
-          // Rollback compatibility: persist the LEGACY key form. The
-          // running (post-4d) loader ignores this field and re-derives the
-          // canonical key from channelId/threadTs; a pre-4d binary loads it
-          // verbatim and derives legacy keys for lookup — so this exact
-          // form is what keeps sessions.json loadable after an emergency
-          // rollback. See buildLegacySessionKey.
-          let persistedKey: string;
-          try {
-            persistedKey = buildLegacySessionKey(session.channelId, session.threadTs);
-          } catch (keyError) {
-            // One record whose key cannot be built is left out — it must not
-            // take every other session's save down with it (#612 R2).
-            this.logger.warn('Session left out of the save: its key cannot be built', {
-              taskId: session.taskId,
-              error: (keyError as Error)?.message,
-            });
-            continue;
-          }
-          this.ensureSessionLinkState(session);
-          sessionsArray.push({
-            key: persistedKey,
-            ownerId: session.ownerId,
-            ownerName: session.ownerName,
-            userId: session.userId, // Legacy field
-            channelId: session.channelId,
-            threadTs: session.threadTs,
-            sessionId: session.sessionId,
-            nativeAudio: session.nativeAudio,
-            isActive: session.isActive,
-            lastActivity: session.lastActivity.toISOString(),
-            workingDirectory: session.workingDirectory,
-            title: session.title,
-            model: session.model,
-            // Auto fallback compact: persist the in-flight fallback marker so
-            // loadSessions can restore the original model after a restart.
-            fallbackCompactActive: session.fallbackCompactActive,
-            fallbackCompactOriginalModel: session.fallbackCompactOriginalModel,
-            state: session.state,
-            workflow: session.workflow,
-            links: session.links,
-            linkHistory: session.linkHistory,
-            linkSequence: session.linkSequence,
-            // Persist link-derived title generation token (#762) — must be
-            // monotonic across restart so post-restart fire-and-forget jobs
-            // continue to see a stable version baseline.
-            linkRefreshGeneration: session.linkRefreshGeneration,
-            sleepStartedAt: session.sleepStartedAt?.toISOString(),
-            activityState: session.activityState,
-            // Restart-notification symmetry markers: only meaningful between a
-            // graceful shutdown and the next loadSessions+notifyCrashRecovery,
-            // but cheap to persist always so we don't lose them on the
-            // intermediate save that happens immediately after notifyShutdown.
-            shutdownNotificationSent: session.shutdownNotificationSent,
-            shutdownNotifiedAt: session.shutdownNotifiedAt,
-            wasWorkingAtShutdown: session.wasWorkingAtShutdown,
-            resumeHeldAt: session.resumeHeldAt,
-            // Pending error auto-retry (#351): the timer dies with the process,
-            // so its due time, budget and context are what startup re-arms from.
-            pendingRetryAt: session.pendingRetryAt,
-            pendingRetrySessionId: session.pendingRetrySessionId,
-            pendingRetryDetail: session.pendingRetryDetail,
-            lastTurnError: session.lastTurnError ?? null,
-            safeguardHalt: session.safeguardHalt,
-            errorRetryCount: session.errorRetryCount,
-            lastErrorContext: session.lastErrorContext,
-            logVerbosity: session.logVerbosity,
-            logVerbosityVersion: session.logVerbosity === undefined ? undefined : LOG_VERBOSITY_MASK_VERSION,
-            effort: session.effort,
-            thinkingEnabled: session.thinkingEnabled,
-            showThinking: session.showThinking,
-            actionPanel: session.actionPanel ? { ...session.actionPanel } : undefined,
-            executiveSummary: session.executiveSummary
-              ? { ...session.executiveSummary, tldr: [...session.executiveSummary.tldr] }
-              : undefined,
-            followUp: session.followUp ? { ...session.followUp } : undefined,
-            userActions: session.userActions?.length ? session.userActions.map((a) => ({ ...a })) : undefined,
-            threadModel: session.threadModel,
-            threadRootTs: session.threadRootTs,
-            isOnboarding: session.isOnboarding,
-            sourceWorkingDirs: session.sourceWorkingDirs,
-            startedAt: session.startedAt,
-            sourceThread: session.sourceThread,
-            sourceThreadReportTs: session.sourceThreadReportTs,
-            // Session workspace isolation (#77): persist session-unique cwd
-            // so Claude SDK can find its conversation files after restart
-            sessionWorkingDir: session.sessionWorkingDir,
-            // Conversation record ID
-            conversationId: session.conversationId,
-            taskId: session.taskId,
-            kind: session.kind,
-            parentTaskId: session.parentTaskId,
-            planNodeId: session.planNodeId,
-            childTaskIds: session.childTaskIds,
-            plan: session.plan,
-            epicEvents: session.epicEvents,
-            // Plan mode — any session (#853).
-            taskPlan: session.taskPlan,
-            closedBy: session.closedBy,
-            // Merge code change stats
-            mergeStats: session.mergeStats,
-            codeChanges: session.codeChanges,
-            issueTree: session.issueTree,
-            // User SSOT instructions (persisted)
-            instructions: session.instructions,
-            // Host-managed session goal (persisted)
-            goal: storedGoal(session.goal), // .prd/39 D4 — never the judge's lease
-            // Multi-goal queue + completed history (persisted so the queue
-            // survives a restart — T1/T2).
-            goalQueue: session.goalQueue,
-            goalPaused: session.goalPaused,
-            goalHistory: session.goalHistory,
-            taskLedger: session.taskLedger,
-            agents: session.agents,
-            activityStateChangedAt: session.activityStateChangedAt,
-            // Cached completed-summary (persisted so the next turn after restart
-            // doesn't pay a cold summary rebuild). Safe to omit — the block
-            // builder falls back to a placeholder and the async regen kicks in.
-            instructionsCompletedSummary: session.instructionsCompletedSummary,
-            // Context fill + window + totals — without it every restart blanked the
-            // context gauge and hid a full context from the compact threshold
-            // until the next turn ended. The runtime-only fold is left out.
-            usage: session.usage ? toPersistedSessionUsage(session.usage, session.sessionId) : undefined,
-            // Last SDK running total — without it a restart would re-count it into the goal's spend
-            sdkUsageBaseline: session.sdkUsageBaseline,
-            taskUsage: session.taskUsage,
-            // Dashboard v2.1 — derive-first aggregate snapshot (persisted per session)
-            compactionCount: session.compactionCount,
-            // Context rollback (#743) — the cut point and a rollback waiting for the next turn.
-            contextAnchor: session.contextAnchor,
-            pendingRewind: session.pendingRewind,
-            contextRewinds: session.contextRewinds,
-            rewindRedo: session.rewindRedo,
-            activeLegStartedAtMs: session.activeLegStartedAtMs,
-            activeLegGoalId: session.activeLegGoalId,
-            activeAccumulatedMs: session.activeAccumulatedMs,
-            lastPersonStopAtMs: session.lastPersonStopAtMs,
-            personStoppedWorkAt: session.personStoppedWorkAt,
-            summaryTitle: session.summaryTitle,
-            summaryTitleTurnId: session.summaryTitleTurnId,
-            summaryTitleLastUpdatedAtMs: session.summaryTitleLastUpdatedAtMs,
-            // Typed handoff metadata (issue #695)
-            handoffContext: session.handoffContext,
-            // Host-enforced auto-handoff budget (issue #697)
-            autoHandoffBudget: session.autoHandoffBudget,
-            // Verified Eagle incident request that owns this session, plus the
-            // host completion marker that decides whether a retry is admissible
-            incidentRequest: session.incidentRequest,
-            nodePlacement: session.nodePlacement,
-            cronJob: session.cronJob,
-            titleProvisional: session.titleProvisional || undefined,
-            // Always a boolean: only a file saved before #810 lacks it (see the load rule).
-            displayLangTold: session.displayLangTold === true,
-            approvedInstructors: session.approvedInstructors?.length ? [...session.approvedInstructors] : undefined,
-            starred: session.starred === true ? true : undefined,
-            starClearedAt: session.starClearedAt,
-            lastTurnOutcome: session.lastTurnOutcome,
-            incidentAttemptFinishedId: session.incidentAttemptFinishedId,
-            incidentAttemptPublishedId: session.incidentAttemptPublishedId,
-            incidentResultOwedId: session.incidentResultOwedId,
-            // Session-scoped `/autocompact` token override (persisted verbatim).
-            autoCompactTokens: session.autoCompactTokens,
-          });
-        }
       }
 
       // Write a temp file beside it, then rename over it: a write that fails
@@ -4215,6 +4219,13 @@ export class SessionRegistry {
       // directory and key-sorts the whole value — per save, on the event loop,
       // for a file of megabytes saved many times a minute.
       const tempFile = `${SESSIONS_FILE}.${process.pid}.${randomUUID()}.tmp`;
+      let saved = 0;
+      const counted = function* (records: Iterable<SerializedSession>): Generator<SerializedSession> {
+        for (const record of records) {
+          saved++;
+          yield record;
+        }
+      };
       // The replace keeps the live file's access mode (a first save is
       // owner-only); it is set on the temp file BEFORE the rename, or the
       // umask default would widen a 0600 file (#612 R5).
@@ -4225,8 +4236,15 @@ export class SessionRegistry {
         // First save: no file yet.
       }
       try {
-        fs.writeFileSync(tempFile, JSON.stringify(sessionsArray, null, 2), { mode });
-        fs.chmodSync(tempFile, mode); // writeFileSync's mode is masked by the umask
+        // Record by record: one string of the whole file (6 MB on dev, several saves a second when conversations
+        // start) grew the process by tens of MB each time.
+        const fd = fs.openSync(tempFile, 'w', mode);
+        try {
+          writeTextPieces(fd, jsonArrayPieces(counted(this.persistedSessions())));
+        } finally {
+          fs.closeSync(fd);
+        }
+        fs.chmodSync(tempFile, mode); // openSync's mode is masked by the umask
         // Tombstones first: a crash between the two writes must never leave
         // the lock of a just-removed halted session in neither file.
         this.writeSafeguardTombstones();
@@ -4239,7 +4257,7 @@ export class SessionRegistry {
         }
         throw writeError;
       }
-      this.logger.info(`Saved ${sessionsArray.length} sessions to file`);
+      this.logger.info(`Saved ${saved} sessions to file`);
     }
   }
 
