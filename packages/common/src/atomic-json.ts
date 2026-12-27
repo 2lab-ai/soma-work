@@ -140,13 +140,17 @@ export function atomicWriteJsonPieces(
 ): void {
   const warn = options.warn ?? defaultWarn;
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const previous = holdCheckedFile(filePath);
+  // The new file is whole before the old ones are touched: a value that cannot be written costs no generation.
+  const staged = stageFile(filePath, pieces);
+  let previous: string | undefined;
   try {
+    previous = holdCheckedFile(filePath);
     if (!previous) promotePreviousToBackup(filePath, options.validatePrevious, warn);
-    writeFileAtomic(filePath, pieces);
+    fs.renameSync(staged, filePath);
   } catch (error) {
-    if (previous) fs.rmSync(previous, { force: true });
-    throw error;
+    removeStaged(staged);
+    if (previous) removeStaged(previous);
+    throw writeError(filePath, error);
   }
   const written = identityOf(filePath);
   if (written) checkedFiles.set(filePath, written);
@@ -157,7 +161,7 @@ export function atomicWriteJsonPieces(
   try {
     fs.renameSync(previous, backupPath(filePath));
   } catch (error) {
-    fs.rmSync(previous, { force: true });
+    removeStaged(previous);
     warn(`atomic-json: ${filePath} is saved, but its backup is still an older one`, describeError(error));
   }
 }
@@ -179,7 +183,7 @@ function holdCheckedFile(filePath: string): string | undefined {
   if (file?.dev === known.dev && file.ino === known.ino && file.size === known.size && file.mtimeMs === known.mtimeMs) {
     return held;
   }
-  fs.rmSync(held, { force: true });
+  removeStaged(held);
   return undefined;
 }
 
@@ -274,7 +278,12 @@ function tempPathFor(target: string): string {
   return `${target}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
 }
 
-function writeFileAtomic(target: string, contents: string | Iterable<string>): void {
+function writeError(target: string, error: unknown): Error {
+  return new Error(`atomic-json: failed to write ${target}: ${describeError(error)}`);
+}
+
+/** Write `contents` beside `target`, flushed. The caller renames the file it gets over `target`. */
+function stageFile(target: string, contents: string | Iterable<string>): string {
   const tempPath = tempPathFor(target);
   let fd: number | undefined;
   try {
@@ -285,7 +294,7 @@ function writeFileAtomic(target: string, contents: string | Iterable<string>): v
     fs.fsyncSync(fd);
     fs.closeSync(fd);
     fd = undefined;
-    fs.renameSync(tempPath, target);
+    return tempPath;
   } catch (error) {
     if (fd !== undefined) {
       try {
@@ -294,12 +303,26 @@ function writeFileAtomic(target: string, contents: string | Iterable<string>): v
         /* best-effort: the write already failed */
       }
     }
-    try {
-      fs.unlinkSync(tempPath);
-    } catch {
-      /* best-effort: temp may not exist */
-    }
-    throw new Error(`atomic-json: failed to write ${target}: ${describeError(error)}`);
+    removeStaged(tempPath);
+    throw writeError(target, error);
+  }
+}
+
+function removeStaged(tempPath: string): void {
+  try {
+    fs.unlinkSync(tempPath);
+  } catch {
+    /* best-effort: temp may not exist */
+  }
+}
+
+function writeFileAtomic(target: string, contents: string): void {
+  const tempPath = stageFile(target, contents);
+  try {
+    fs.renameSync(tempPath, target);
+  } catch (error) {
+    removeStaged(tempPath);
+    throw writeError(target, error);
   }
 }
 

@@ -1169,9 +1169,9 @@ export class FollowupQueue {
     // would only put a stale "재시작 전 항목" banner on a thread with no such item.
     const next = this.draft();
     let changed = false;
-    for (const { sessionKey, freeze } of this.state.sessions) {
-      const session = freeze && this.draftSession(next, sessionKey);
-      if (!session) continue;
+    for (const [index, { freeze }] of this.state.sessions.entries()) {
+      if (!freeze) continue;
+      const session = this.draftAt(next, index);
       this.settleFreeze(session);
       if (!session.freeze) changed = true;
     }
@@ -1261,12 +1261,12 @@ export class FollowupQueue {
     claimParked = false,
   ): void {
     const next = this.draft();
-    const targets = this.state.sessions.filter(selector);
-    if (targets.length === 0) return;
     const at = Date.now();
-    for (const { sessionKey } of targets) {
-      const session = this.draftSession(next, sessionKey);
-      if (!session) continue;
+    let found = false;
+    for (const [index, committed] of this.state.sessions.entries()) {
+      if (!selector(committed)) continue;
+      found = true;
+      const session = this.draftAt(next, index);
       session.freeze = { reason, at };
       for (const item of session.items) {
         const target = transitions[item.state];
@@ -1283,7 +1283,7 @@ export class FollowupQueue {
         if (cutSteerUuid) item.cutSteerUuid = cutSteerUuid;
       }
     }
-    this.commit(next);
+    if (found) this.commit(next);
   }
 
   /**
@@ -1384,7 +1384,10 @@ export class FollowupQueue {
   /** The draft's own copy of one session, put in place of the committed one. */
   private draftSession(next: FollowupQueueSnapshot, sessionKey: string): FollowupSessionSnapshot | undefined {
     const index = next.sessions.findIndex((session) => session.sessionKey === sessionKey);
-    if (index < 0) return undefined;
+    return index < 0 ? undefined : this.draftAt(next, index);
+  }
+
+  private draftAt(next: FollowupQueueSnapshot, index: number): FollowupSessionSnapshot {
     const copy = cloneJson(next.sessions[index]);
     next.sessions[index] = copy;
     return copy;

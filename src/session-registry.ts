@@ -4220,8 +4220,7 @@ export class SessionRegistry {
       // for a file of megabytes saved many times a minute.
       const tempFile = `${SESSIONS_FILE}.${process.pid}.${randomUUID()}.tmp`;
       let saved = 0;
-      const records = this.persistedSessions();
-      const counted = function* (): Generator<SerializedSession> {
+      const counted = function* (records: Iterable<SerializedSession>): Generator<SerializedSession> {
         for (const record of records) {
           saved++;
           yield record;
@@ -4241,7 +4240,7 @@ export class SessionRegistry {
         // start) grew the process by tens of MB each time.
         const fd = fs.openSync(tempFile, 'w', mode);
         try {
-          writeTextPieces(fd, jsonArrayPieces(counted()));
+          writeTextPieces(fd, jsonArrayPieces(counted(this.persistedSessions())));
         } finally {
           fs.closeSync(fd);
         }

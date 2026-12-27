@@ -47,7 +47,11 @@ describe('sessions.json', () => {
     registry.saveSessions();
     expect(fs.statSync(FILE).mode & 0o777).toBe(0o600);
     fs.chmodSync(FILE, 0o640);
+    const stringify = vi.spyOn(JSON, 'stringify');
     registry.saveSessions();
+    const lists = stringify.mock.calls.filter(([value]) => Array.isArray(value) && value.length >= 300);
+    stringify.mockRestore();
+    expect(lists, 'one string of every session').toEqual([]);
 
     const saved = JSON.parse(fs.readFileSync(FILE, 'utf8'));
     expect(saved).toHaveLength(300);

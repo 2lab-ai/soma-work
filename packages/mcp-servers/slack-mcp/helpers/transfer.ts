@@ -101,5 +101,8 @@ export async function saveBody(response: Response, file: string, signal?: AbortS
   } catch (error) {
     await unlink(file).catch(() => {});
     throw error;
+  } finally {
+    // The stream closes it when it ends. This is for the call that fails before there is one, and a no-op otherwise.
+    await saved.close().catch(() => {});
   }
 }

@@ -262,6 +262,37 @@ describe('atomic-json', () => {
       expect(JSON.parse(readRaw(backup))).toEqual({ items: ['by hand'] });
     });
 
+    it('reads and checks what is there on the first write of a process', async () => {
+      write(['v1']);
+      write(['v2']);
+      vi.resetModules();
+      const fresh = await import('../atomic-json');
+      const checked: unknown[] = [];
+      const save = (items: unknown[]) =>
+        fresh.atomicWriteJsonPieces(file, pieces(items), {
+          validatePrevious: (raw) => checked.push(raw) > 0,
+          warn: () => {},
+        });
+      const loop: Record<string, unknown> = {};
+      loop.self = loop;
+      expect(() => save([loop])).toThrow(/queue\.json:/);
+      expect(JSON.parse(readRaw(backup)), 'a write that never was costs no backup').toEqual({ items: ['v1'] });
+      expect(checked).toEqual([]);
+
+      save(['v3']);
+
+      expect(checked).toEqual([{ items: ['v2'] }]);
+      expect(JSON.parse(readRaw(backup))).toEqual({ items: ['v2'] });
+
+      vi.resetModules();
+      fs.writeFileSync(file, '{"items": [');
+      const next = await import('../atomic-json');
+      next.atomicWriteJsonPieces(file, pieces(['v4']), { validatePrevious: isQueue, warn: () => {} });
+      expect(JSON.parse(readRaw(backup))).toEqual({ items: ['v2'] });
+      expect(JSON.parse(readRaw(file))).toEqual({ items: ['v4'] });
+      expect(tmpLeftovers(dir)).toEqual([]);
+    });
+
     it('never puts a file broken since its own write over a healthy .bak', () => {
       write(['v1']);
       write(['v2']);

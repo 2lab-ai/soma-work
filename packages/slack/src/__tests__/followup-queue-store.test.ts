@@ -840,6 +840,7 @@ describe('FollowupQueueStore', () => {
       const calls = checks.mock.calls.length;
       checks.mockRestore();
 
+      expect(calls).toBeGreaterThan(0);
       expect(calls).toBeLessThan(10); // four numbers a session: all fifty would be 200
       expect(store().load()).toEqual(queue.snapshot());
     });
