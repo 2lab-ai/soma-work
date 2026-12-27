@@ -122,4 +122,8 @@ function psShow(on) {
   psConnect();
   _ps.poll = setInterval(function() { if (!document.hidden) psRead(); }, 60000);
 }
+// The task card closed. Opened beside a project's page (projects-sheet-client.ts), that page closes its sheet.
+function psCardClosed() {
+  if (window.parent !== window) window.parent.postMessage({ type: 'soma-panel-closed' }, location.origin);
+}
 `;

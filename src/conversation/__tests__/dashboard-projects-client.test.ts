@@ -159,4 +159,19 @@ describe('the 프로젝트 strip', () => {
     vi.advanceTimersByTime(2_000);
     expect(s.sockets).toHaveLength(3);
   });
+
+  it('the card a project’s page opened beside it says that it was closed; an ordinary dashboard tells nobody', () => {
+    const told: unknown[] = [];
+    const parent = { postMessage: (...said: unknown[]) => told.push(said) };
+    const page: Record<string, unknown> = { parent };
+    const run = (win: object) =>
+      new Function('window', 'location', `${PROJECT_STRIP_JS}\npsCardClosed();`)(win, {
+        origin: 'https://bot.example',
+      });
+    run(page);
+    expect(told).toEqual([[{ type: 'soma-panel-closed' }, 'https://bot.example']]);
+    page.parent = page;
+    run(page);
+    expect(told).toHaveLength(1);
+  });
 });
