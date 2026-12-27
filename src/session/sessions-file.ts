@@ -8,7 +8,7 @@
  *
  * Not the shared `atomicWriteJson` helpers: they read, check and back up the previous file, and fsync, on every call,
  * for a file of megabytes that is saved many times a minute on the event loop. The backup here is written at most once
- * per interval, from the text that was just saved, and only the save that renews it is flushed to disk.
+ * per interval, as a copy of the file that was just saved, and only the save that renews it is flushed to disk.
  */
 import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -98,9 +98,10 @@ function identitiesOf(record: object): string[] {
 }
 
 /**
- * The whole records of a list that does not parse. `JSON.stringify(list, null, 2)` puts a record's braces on lines of
- * their own at an indent of two and everything in it deeper, and a line break inside a string is escaped. So a brace at
- * an indent of two or less is a record's edge, also where a lost line break left it behind the edge before it.
+ * The whole records of a list that does not parse. A save writes one record a line (`jsonArrayPieces`); before that, and
+ * after a rollback, the list is indented by two (`JSON.stringify(list, null, 2)`), where a record's braces are on lines
+ * of their own at an indent of two and everything in it is deeper. A line break inside a string is escaped in both. So a
+ * brace at an indent of two or less is a record's edge, also where a lost line break left it behind the edge before it.
  */
 export function salvageRecords(text: string): object[] {
   const starts = [...text.matchAll(/(?:^|\n)(?: {0,2}|(?:\[| {0,2}\})[^\n]*?)\{/g)].map(
@@ -109,14 +110,35 @@ export function salvageRecords(text: string): object[] {
   return starts.flatMap((start, i) => {
     const part = text.slice(start, starts[i + 1]);
     const edge = /\n {0,2}\}/.exec(part);
-    const end = edge ? edge.index + edge[0].length : part.lastIndexOf('}') + 1;
-    try {
-      const record = JSON.parse(part.slice(0, end));
-      return 'key' in record ? [record] : []; // Its first field: without it, this is only a part of a record.
-    } catch {
-      return []; // Damaged inside: this record is only in the kept file.
-    }
+    const upTo = (end: number) => recordIn(part.slice(0, end));
+    const reads = [
+      upTo(edge ? edge.index + edge[0].length : 0),
+      recordsOnLine(part.split('\n', 1)[0]),
+      upTo(part.lastIndexOf('}') + 1), // indented, and the line break before its last brace is lost
+    ];
+    return reads.find((read) => read.length > 0) ?? [];
   });
+}
+
+/** The record on a line that starts with one, and the next ones where the line break between them was lost. */
+function recordsOnLine(line: string): object[] {
+  // Where one may end: before what may be the next. It may also be in a list the record holds: then it does not parse yet.
+  const ends = [...line.matchAll(/\}(?=(.{0,2}?)\{"key":)/g)].map((m) => [m.index + 1, m.index + 1 + m[1].length]);
+  let start = 0;
+  return [...ends, [line.lastIndexOf('}') + 1, line.length]].flatMap(([end, next]) => {
+    const record = recordIn(line.slice(start, end));
+    if (record.length > 0) start = next;
+    return record;
+  });
+}
+
+function recordIn(text: string): object[] {
+  try {
+    const record = JSON.parse(text);
+    return 'key' in record ? [record] : []; // Its first field: without it, this is only a part of a record.
+  } catch {
+    return []; // Damaged inside: this record is only in the kept file.
+  }
 }
 
 /**
@@ -135,7 +157,10 @@ export function keepDamagedFile(file: string, text: string | undefined, why: unk
     logger.error(`${file} cannot be used (${reason}) — kept as ${kept}`);
     return true;
   } catch (error) {
-    if (text !== undefined && writeText(kept, text, 0o600)) {
+    if (
+      text !== undefined &&
+      replaceWith(kept, 0o600, (temp) => fs.writeFileSync(temp, text, { flag: 'wx', mode: 0o600 }))
+    ) {
       logger.error(`${file} cannot be used (${reason}) — copied to ${kept}`);
       return true;
     }
@@ -167,7 +192,8 @@ export function stillUnkept(unkept: readonly string[]): string[] {
 }
 
 /**
- * `<file>.bak`: the saved text, written at most once per interval — at once when what a restore must not lose changed.
+ * `<file>.bak`: a copy of the live file, made at most once per interval — at once when what a restore must not lose
+ * changed.
  *
  * `mustKeep` is that: what a restore from an older backup would get wrong at a cost, a lock gone or an ended session
  * alive again.
@@ -182,23 +208,26 @@ export class SessionsFileBackup {
   ) {}
 
   /**
-   * A save: `temp`, which holds `text`, becomes the live file, and then the backup when that is due.
+   * A save: `temp` becomes the live file, and then a copy of it the backup when that is due.
    *
    * Only a save that finds the backup recent enough is not flushed, so a live file that a power loss tears always has
    * that backup to fall back on. The live file goes first: a save that fails leaves both files at the last one that did not.
    */
-  save(temp: string, text: string, mode: number, mustKeep: string): void {
+  save(temp: string, mode: number, mustKeep: string): void {
     if (!this.isDue(mustKeep, Date.now())) {
       fs.renameSync(temp, this.file);
       return;
     }
     replaceFlushed(temp, this.file);
-    this.renew(text, mode, mustKeep);
+    this.renew(mode, mustKeep);
   }
 
-  /** `text` is the live file. A backup that could not be written stays due. */
-  renew(text: string, mode: number, mustKeep: string, now: number = Date.now()): void {
-    if (!this.isDue(mustKeep, now) || !writeText(`${this.file}.bak`, text, mode)) return;
+  /** For a live file that is whole: just saved, or just read. A backup that could not be written stays due. */
+  renew(mode: number, mustKeep: string, now: number = Date.now()): void {
+    if (!this.isDue(mustKeep, now)) return;
+    // A copy the system makes, not a link: an edit of the live file must not reach the backup.
+    if (!replaceWith(`${this.file}.bak`, mode, (temp) => fs.copyFileSync(this.file, temp, fs.constants.COPYFILE_EXCL)))
+      return;
     this.writtenAt = now;
     this.mustKeep = mustKeep;
   }
@@ -222,17 +251,12 @@ function replaceFlushed(temp: string, target: string): void {
   fsyncDir(path.dirname(target));
 }
 
-/** Temp file, then {@link replaceFlushed}. The `.tmp` name is one the registry's orphan sweep removes. */
-function writeText(target: string, text: string, mode: number): boolean {
+/** `write` fills a temp file, then {@link replaceFlushed}. The `.tmp` name is one the registry's orphan sweep removes. */
+function replaceWith(target: string, mode: number, write: (temp: string) => void): boolean {
   const temp = path.join(path.dirname(target), `${path.basename(target)}.${process.pid}.${randomUUID()}.tmp`);
   try {
-    const fd = fs.openSync(temp, 'wx', mode);
-    try {
-      fs.writeFileSync(fd, text);
-      fs.fchmodSync(fd, mode);
-    } finally {
-      fs.closeSync(fd);
-    }
+    write(temp);
+    fs.chmodSync(temp, mode);
     replaceFlushed(temp, target);
     return true;
   } catch (error) {
