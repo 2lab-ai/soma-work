@@ -10,6 +10,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readSessionsFile, SessionsFileBackup, salvageRecords } from '../sessions-file';
 
 vi.mock('@soma/common/atomic-write', () => ({ fsyncDir: vi.fn() }));
+vi.mock('node:fs', async (original) => {
+  const real = await original<typeof import('node:fs')>();
+  return {
+    ...real,
+    copyFileSync: vi.fn(real.copyFileSync),
+    /** Gives the flushed file's inode back, for a test to see which one it was. */
+    fsyncSync: vi.fn((fd: number) => {
+      real.fsyncSync(fd);
+      return real.fstatSync(fd).ino;
+    }),
+  };
+});
 
 const rec = (i: number, extra: Record<string, unknown> = {}) => ({
   key: `C1:${i}.1`,
@@ -280,13 +292,12 @@ describe('SessionsFileBackup', () => {
   });
 
   it('is flushed under its name', () => {
-    let flushed = '';
-    vi.mocked(fsyncDir).mockImplementationOnce(() => {
-      flushed = bak();
-    });
+    const flushed: string[][] = [];
+    vi.mocked(fsyncDir).mockImplementation(() => void flushed.push(fs.readdirSync(dir)));
     renew(new SessionsFileBackup(file, 1000), '[1]', '', 10_000);
-    expect(flushed).toBe('[1]');
+    expect(flushed[flushed.length - 1]).toContain('sessions.json.bak');
     expect(fsyncDir).toHaveBeenLastCalledWith(dir);
+    vi.mocked(fsyncDir).mockReset();
   });
 
   it('is written for a file that is read-only too', () => {
@@ -319,6 +330,38 @@ describe('SessionsFileBackup', () => {
     fs.rmSync(`${file}.bak`, { recursive: true });
     renew(backup, '[2]', '', 10_001);
     expect(bak()).toBe('[2]');
+  });
+
+  it('does not wait when the backup is gone, or is another file than the one it wrote', () => {
+    const backup = new SessionsFileBackup(file, 60_000);
+    renew(backup, '[1]', '', 10_000);
+    fs.rmSync(`${file}.bak`);
+    renew(backup, '[2]', '', 10_001);
+    expect(bak()).toBe('[2]');
+    fs.writeFileSync(`${file}.bak`, '[');
+    renew(backup, '[3]', '', 10_002);
+    expect(bak()).toBe('[3]');
+  });
+
+  it('a live file that was read is flushed, also when its backup cannot be written', () => {
+    fs.mkdirSync(path.join(`${file}.bak`, 'x'), { recursive: true });
+    vi.mocked(fsyncDir).mockClear();
+    vi.mocked(fs.fsyncSync).mockClear();
+    renew(new SessionsFileBackup(file, 1000), '[1]', '', 10_000);
+    const live = fs.statSync(file).ino;
+    expect(vi.mocked(fs.fsyncSync).mock.results.map((r) => r.value)).toContain(live);
+    expect(fsyncDir).toHaveBeenCalledWith(dir);
+  });
+
+  it('nobody else can read the copy while it is written', () => {
+    const modes: number[] = [];
+    vi.mocked(fs.copyFileSync).mockImplementationOnce((from, to) => {
+      modes.push(fs.statSync(to).mode & 0o777);
+      fs.writeFileSync(to, fs.readFileSync(from));
+    });
+    renew(new SessionsFileBackup(file, 1000), '[1]', '', 10_000);
+    expect(modes).toEqual([0o600]);
+    expect(bak()).toBe('[1]');
   });
 
   it('a save replaces the live file, and the backup when it is due', () => {

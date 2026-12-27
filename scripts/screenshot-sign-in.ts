@@ -15,8 +15,7 @@ export function signedIn(browser: Browser): Browser {
   const newContext = browser.newContext.bind(browser);
   browser.newContext = async (options) => {
     const context = await newContext(options);
-    const value = encodeURIComponent(`bearer:${VIEWER_TOKEN}`);
-    await context.addCookies([{ name: 'soma_dash_token', value, domain: HOST, path: '/' }]);
+    await context.addCookies([{ name: 'soma_dash_token', value: `bearer:${VIEWER_TOKEN}`, domain: HOST, path: '/' }]);
     return context;
   };
   return browser;

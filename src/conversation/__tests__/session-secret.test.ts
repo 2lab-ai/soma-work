@@ -227,6 +227,54 @@ describe('the sign-in cookie of an install that set no key', () => {
     }
   });
 
+  it('may still write after a restart, with the token of its own page only', async () => {
+    vi.stubEnv('CONVERSATION_VIEWER_TOKEN', '');
+    vi.stubEnv('DASHBOARD_JWT_SECRET', '');
+    const stop = vi.fn().mockResolvedValue(undefined);
+    const boot = async () => {
+      vi.resetModules();
+      const web = await import('../web-server');
+      const dashboard = await import('../dashboard');
+      await web.startWebServer({ listen: false });
+      const session = { sessionId: 's1', ownerId: 'U1', channelId: 'D1', threadTs: '1.1', state: 'MAIN' };
+      dashboard.setDashboardSessionAccessor(
+        () => new Map([['D1:1.1', { ...session, activityState: 'working', lastActivity: new Date() }]]) as never,
+      );
+      dashboard.setDashboardStopHandler(stop);
+      return web;
+    };
+    let web = await boot();
+    try {
+      const token = (await import('../oauth')).issueSlackToken({ slackUserId: 'U1', email: 'a@x.com', name: 'A' });
+      const login = await web.injectWebServer({ method: 'GET', url: `/auth/sso?token=${encodeURIComponent(token)}` });
+      const cookie = String(login.headers['set-cookie']).split(';')[0];
+      const csrf = async () =>
+        (await web.injectWebServer({ method: 'GET', url: '/auth/me', headers: { cookie } })).json().csrfToken;
+      const before = await csrf();
+      await web.stopWebServer();
+      web = await boot();
+
+      const write = (headers: Record<string, string>) =>
+        web.injectWebServer({
+          method: 'POST',
+          url: `/api/dashboard/session/${encodeURIComponent('D1:1.1')}/stop`,
+          headers: { cookie, ...headers },
+        });
+      for (const headers of [{}, { 'x-csrf-token': 'f'.repeat(32) }]) {
+        const refused = await write(headers as Record<string, string>);
+        expect([refused.statusCode, refused.json().code]).toEqual([403, 'csrf_failed']);
+      }
+      expect(stop).not.toHaveBeenCalled();
+      expect(await csrf()).toBe(before);
+      expect((await write({ 'x-csrf-token': before })).statusCode).toBe(200);
+      expect(stop).toHaveBeenCalledWith('D1:1.1');
+    } finally {
+      await web.stopWebServer();
+      vi.unstubAllEnvs();
+      fs.rmSync(SECRETS_DIR, { recursive: true, force: true });
+    }
+  });
+
   it('is its own: a second install on the same machine does not replace it', async () => {
     vi.stubEnv('CONVERSATION_VIEWER_TOKEN', '');
     vi.stubEnv('DASHBOARD_JWT_SECRET', '');

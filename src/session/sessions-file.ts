@@ -200,6 +200,7 @@ export function stillUnkept(unkept: readonly string[]): string[] {
  */
 export class SessionsFileBackup {
   private writtenAt: number | undefined;
+  private written: string | undefined;
   private mustKeep = '';
 
   constructor(
@@ -210,43 +211,82 @@ export class SessionsFileBackup {
   /**
    * A save: `temp` becomes the live file, and then a copy of it the backup when that is due.
    *
-   * Only a save that finds the backup recent enough is not flushed, so a live file that a power loss tears always has
-   * that backup to fall back on. The live file goes first: a save that fails leaves both files at the last one that did not.
+   * Only a save that finds the backup in place and recent enough is not flushed, so a live file that a power loss tears
+   * always has that backup to fall back on. The live file goes first: a save that fails leaves both files at the last
+   * one that did not.
    */
   save(temp: string, mode: number, mustKeep: string): void {
-    if (!this.isDue(mustKeep, Date.now())) {
+    const now = Date.now();
+    if (!this.isDue(mustKeep, now)) {
       fs.renameSync(temp, this.file);
       return;
     }
     replaceFlushed(temp, this.file);
-    this.renew(mode, mustKeep);
+    this.copy(mode, mustKeep, now);
   }
 
-  /** For a live file that is whole: just saved, or just read. A backup that could not be written stays due. */
+  /**
+   * For a live file that was read and is whole. The save that wrote it may not have flushed it, and its backup may turn
+   * out not to be writable: so it is flushed first.
+   */
   renew(mode: number, mustKeep: string, now: number = Date.now()): void {
     if (!this.isDue(mustKeep, now)) return;
-    // A copy the system makes, not a link: an edit of the live file must not reach the backup.
-    if (!replaceWith(`${this.file}.bak`, mode, (temp) => fs.copyFileSync(this.file, temp, fs.constants.COPYFILE_EXCL)))
-      return;
+    try {
+      flush(this.file);
+      fsyncDir(path.dirname(this.file));
+    } catch (error) {
+      logger.error(`Could not flush ${this.file}`, error);
+    }
+    this.copy(mode, mustKeep, now);
+  }
+
+  /** The flushed live file becomes the backup. One that could not be written stays due. */
+  private copy(mode: number, mustKeep: string, now: number): void {
+    const copied = replaceWith(this.backup, mode, (temp) => {
+      fs.closeSync(fs.openSync(temp, 'wx', 0o600)); // nobody else reads it while it is written
+      // A copy the system makes, not a link: an edit of the live file must not reach the backup.
+      fs.copyFileSync(this.file, temp);
+    });
+    if (!copied) return;
     this.writtenAt = now;
+    this.written = identityOf(this.backup);
     this.mustKeep = mustKeep;
+  }
+
+  private get backup(): string {
+    return `${this.file}.bak`;
   }
 
   private isDue(mustKeep: string, now: number): boolean {
     if (this.writtenAt === undefined || mustKeep !== this.mustKeep) return true;
+    if (this.written === undefined || identityOf(this.backup) !== this.written) return true; // removed or replaced since
     const age = now - this.writtenAt;
     return age < 0 || age >= this.intervalMs;
   }
 }
 
-/** Rename `temp` over `target`, the text flushed before it and the rename after it: no power loss tears `target`. */
-function replaceFlushed(temp: string, target: string): void {
-  const fd = fs.openSync(temp, 'r'); // the file's mode may be read-only
+/** Which file, with which content, is at `file`; undefined for none. */
+function identityOf(file: string): string | undefined {
+  try {
+    const { ino, size, mtimeMs } = fs.statSync(file);
+    return `${ino}:${size}:${mtimeMs}`;
+  } catch {
+    return undefined;
+  }
+}
+
+function flush(file: string): void {
+  const fd = fs.openSync(file, 'r'); // the file's mode may be read-only
   try {
     fs.fsyncSync(fd);
   } finally {
     fs.closeSync(fd);
   }
+}
+
+/** Rename `temp` over `target`, the text flushed before it and the rename after it: no power loss tears `target`. */
+function replaceFlushed(temp: string, target: string): void {
+  flush(temp);
   fs.renameSync(temp, target);
   fsyncDir(path.dirname(target));
 }

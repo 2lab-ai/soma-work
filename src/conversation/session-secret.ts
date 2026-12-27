@@ -18,8 +18,7 @@ const KEY_RE = /^[0-9a-f]{64}$/;
 let key: string | undefined;
 
 export function generatedSessionSecret(): string {
-  key ??= loadOrCreate();
-  return key;
+  return (key ??= loadOrCreate());
 }
 
 function loadOrCreate(): string {
