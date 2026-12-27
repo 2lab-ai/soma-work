@@ -26727,6 +26727,8 @@ function closePanel() {
   panelOpen = false;
   panelSessionKey = null;
   panelConvId = null;
+  // Opened beside a project's page (projects-sheet-client.ts): that page closes its sheet.
+  if (closingKey && window.parent !== window) window.parent.postMessage({ type: 'soma-panel-closed' }, location.origin);
   syncBoardCurrent();
   boardSyncDetailFold();
   _rb = null;

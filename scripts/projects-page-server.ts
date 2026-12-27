@@ -1,7 +1,7 @@
 /**
  * The project pages on a real dashboard server, for looking at them in a browser and for screenshots: the real web
  * server, routes, session registry and project vault (scratch data directory), with a person whose project has a task
- * in every group. Sending a command or starting a task is a stub that answers and moves the board.
+ * in every group, cron jobs and what it used, and someone else who asks to add to it (`signInOther`). Sending a command or starting a task is a stub that answers and moves the board.
  *
  * Run from the repo root (it prints `READY {…}` with a sign-in URL and the ids once it listens):
  *   SOMA_CONFIG_DIR=$TMP/cfg DATA_DIR=$TMP/data CONVERSATION_VIEWER_PORT=33991 CONVERSATION_VIEWER_TOKEN=tok \
@@ -61,26 +61,39 @@ async function main() {
   const empty = make({ name: '문서 정리', goal: '' });
   const shelved = make({ name: '로그인 개편', goal: '소셜 로그인 세 가지를 붙인다.' });
   vault.setArchived(shelved.id, true);
-  make({ name: '남의 프로젝트', goal: '보이면 안 된다' }, OTHER);
+  const theirs = make({ name: '사내 위키 옮기기', goal: '흩어진 문서를 한 곳에 모은다.' }, OTHER);
 
   const registry = new SessionRegistry();
   dashboard.setDashboardSessionAccessor(() => registry.getAllSessions());
+  const names: Record<string, string> = { [OWNER]: '김하늘', [OTHER]: '이도윤' };
+  for (const [user, name] of Object.entries(names)) userSettingsStore.setUserSlackDisplayName(user, name);
+  const layer = (additions: number, deletions: number) => ({ files: [], filesChanged: 3, additions, deletions });
   let n = 0;
-  const task = (title: string, set: (session: ReturnType<typeof registry.createSession>) => void, hoursAgo = 1) => {
+  const task = (
+    title: string,
+    set: (session: ReturnType<typeof registry.createSession>) => void,
+    hoursAgo = 1,
+    { owner, projectId, channel } = { owner: OWNER, projectId: project.id, channel: 'C0GENERAL' },
+  ) => {
     n += 1;
-    const channel = 'C0PAYMENTS';
     const threadTs = `1760000${String(n).padStart(3, '0')}.000100`;
-    const session = registry.createSession(OWNER, 'Owner', channel, threadTs, 'claude-opus-4-6');
+    const session = registry.createSession(owner, names[owner], channel, threadTs, 'claude-opus-4-6');
     const key = registry.getSessionKey(channel, threadTs);
     session.sessionId = `00000000-0000-4000-8000-000000000${String(n).padStart(3, '0')}`;
     session.initialInstruction = `${title}. 기존 동작은 그대로 두고 진행해줘`;
     session.title = title;
     session.lastActivity = new Date(Date.now() - hoursAgo * 3_600_000);
     session.activityState = 'idle';
-    session.usage = { totalCostUsd: 0.4 * n } as never;
+    session.taskUsage = {
+      costUsd: 0.4 * n,
+      inputTokens: 9_000 * n,
+      outputTokens: 61_000 * n,
+      cacheCreateTokens: 540_000 * n,
+      cacheReadTokens: 11_800_000 * n,
+    } as never;
     const refused = joinNewCard(session, key, {
-      projectId: project.id,
-      speaker: OWNER,
+      projectId,
+      speaker: owner,
       request: session.initialInstruction,
     });
     if (refused) throw new Error(refused.text);
@@ -126,6 +139,11 @@ async function main() {
     '결제 요약 카드 만들기',
     (s) => {
       s.links = pr(128, 'open') as never;
+      const url = 'https://github.com/acme/checkout/pull/128';
+      s.codeChanges = {
+        prs: [{ url, state: 'open', additions: 1240, deletions: 310 }],
+        layers: { committed: layer(0, 0), uncommitted: layer(0, 0) },
+      } as never;
       s.executiveSummary = { tldr: ['결제 요약 카드를 만들고 PR 128을 열었습니다'] } as never;
     },
     3,
@@ -154,6 +172,54 @@ async function main() {
   );
   const old = task('결제 화면 현재 상태 정리', () => {}, 72);
   registry.terminateSession(old.key);
+
+  task(
+    '검색 색인 옮기기',
+    (s) => {
+      s.activityState = 'working';
+    },
+    0,
+    { owner: OTHER, projectId: theirs.id, channel: 'C0GENERAL' },
+  );
+
+  // Cron jobs: the owner's own, with a run in its past, and someone else's that waits for the owner.
+  const { CronStorage } = await import('somalib/cron/cron-storage');
+  const { DATA_DIR } = await import('../src/env-paths');
+  const crons = new CronStorage(`${DATA_DIR}/projects-page-crons.json`);
+  const cronOf = (id: string) => crons.getAll().find((job) => job.id === id);
+  const job = { channel: 'C0GENERAL', threadTs: null, projectId: project.id, mode: 'fastlane' as const };
+  if (!crons.getAll().length) {
+    const morning = '어제 합친 PR을 훑어보고, 결제 화면 문서에 빠진 것이 있으면 정리해 줘';
+    crons.addJob({ ...job, name: 'docs', owner: OWNER, expression: '0 0 * * 1-5', prompt: morning });
+    const weekly = '매주 카드사 공지를 확인해서\n할부 규칙 표가 달라졌는지 알려 줘';
+    crons.addJob({ ...job, name: 'cards', owner: OTHER, expression: '30 1 * * 1', prompt: weekly });
+  }
+  dashboard.setDashboardCronSource({
+    listJobs: () => crons.getAll(),
+    listHistory: () => [
+      {
+        jobId: crons.getAll()[0]?.id ?? '',
+        jobName: 'docs',
+        executedAt: new Date(Date.now() - 20 * 3_600_000).toISOString(),
+        status: 'success',
+        executionPath: 'new_thread',
+      },
+    ],
+    getJob: cronOf,
+    updateJob: (id, patch, by) => {
+      const found = cronOf(id);
+      return found ? crons.updateJob(found.owner, found.name, patch, by) : null;
+    },
+    deleteJob: (id) => {
+      const found = cronOf(id);
+      return !!found && crons.removeJob(found.owner, found.name);
+    },
+    runJob: async (id) => ({ ok: true, message: `ran ${id}` }),
+    addJob: (added) => crons.addJob(added),
+    setLetIn: (id, by) => crons.setLetIn(id, by),
+    removeOfProject: (id) => crons.removeOfProject(id),
+    notify: async (user, text) => console.log(`DM ${JSON.stringify({ user, text })}`),
+  });
 
   // An ordinary task, for 프로젝트에 넣기 on the board.
   const loose = registry.createSession(OWNER, 'Owner', 'C0PAYMENTS', '1760000999.000100', 'claude-opus-4-6');
@@ -271,17 +337,19 @@ async function main() {
         channel: submission.channelId,
         threadTs: made.session.threadTs,
         sessionKey: made.key,
-        permalink: buildThreadPermalink('C0PAYMENTS', made.session.threadTs as string) ?? undefined,
+        permalink: buildThreadPermalink('C0GENERAL', made.session.threadTs as string) ?? undefined,
       };
     },
   } as never);
 
   await webServer.startWebServer({ listen: true });
-  const token = issueSlackToken({ slackUserId: OWNER, email: 'owner@example.com', name: 'Owner' });
+  const signIn = (user: string) =>
+    `${base}/auth/sso?token=${encodeURIComponent(issueSlackToken({ slackUserId: user, email: `${user}@example.com`, name: names[user] }))}`;
   const base = `http://127.0.0.1:${process.env.CONVERSATION_VIEWER_PORT}`;
   console.log(
     `READY ${JSON.stringify({
-      signIn: `${base}/auth/sso?token=${encodeURIComponent(token)}`,
+      signIn: signIn(OWNER),
+      signInOther: signIn(OTHER),
       list: `${base}/dashboard/projects`,
       project: `${base}/dashboard/projects/${project.id}`,
       empty: `${base}/dashboard/projects/${empty.id}`,

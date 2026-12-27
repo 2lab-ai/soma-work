@@ -10,6 +10,7 @@ import { PROJECT_CRONS_JS } from '../projects-crons-client';
 import { PROJECT_MEMORY_JS } from '../projects-memory-client';
 import { renderNoProjectPage, renderProjectPage, renderProjectsPage } from '../projects-page';
 import { PROJECT_PEOPLE_JS } from '../projects-people-client';
+import { PROJECT_SHEET_JS } from '../projects-sheet-client';
 import { PROJECT_TASKS_JS } from '../projects-tasks-client';
 import { PROJECT_USAGE_JS } from '../projects-usage-client';
 import { UI_LIB_VERSION, uiLibDistDir } from '../ui-lib';
@@ -22,6 +23,7 @@ const CLIENTS = {
   PROJECT_PEOPLE_JS,
   PROJECT_CRONS_JS,
   PROJECT_USAGE_JS,
+  PROJECT_SHEET_JS,
   PROJECT_TASKS_JS,
 };
 const FILES = [
@@ -32,6 +34,7 @@ const FILES = [
   'projects-people-client.ts',
   'projects-crons-client.ts',
   'projects-usage-client.ts',
+  'projects-sheet-client.ts',
 ];
 const src = (file: string) => readFileSync(join(__dirname, '..', file), 'utf8');
 const scriptOf = (html: string) => /<script>([\s\S]*?)<\/script>/.exec(html)?.[1] ?? '';

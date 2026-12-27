@@ -13,6 +13,7 @@ import { PROJECT_CRONS_JS } from './projects-crons-client';
 import { PROJECTS_LINK_JS } from './projects-link-client';
 import { PROJECT_MEMORY_JS } from './projects-memory-client';
 import { PROJECT_PEOPLE_JS } from './projects-people-client';
+import { PROJECT_SHEET_JS } from './projects-sheet-client';
 import { PROJECT_TASKS_JS } from './projects-tasks-client';
 import { PROJECT_USAGE_JS } from './projects-usage-client';
 import { soundClientJs } from './sound-client';
@@ -224,6 +225,13 @@ textarea#cb-text:focus-visible { outline: 0; }
 #cr-prompt { min-height: 96px; max-height: 40vh; }
 #cr-about p + p { margin-top: 4px; }
 #cr-about:empty, #cr-note:empty { display: none; }
+/* ── A task beside the page ── */
+#task-sheet { margin: 0 0 0 auto; width: 560px; max-width: calc(100% - 48px); height: 100dvh; max-height: none; padding: 0; border-width: 0 0 0 1px; border-radius: 0; transform: translateX(16px); }
+#task-sheet[open] { display: flex; flex-direction: column; transform: none; }
+#task-sheet > header { display: flex; align-items: center; gap: 8px; padding: 10px 12px 10px 16px; border-bottom: 1px solid var(--border); }
+#ts-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+#ts-body { flex: 1; min-height: 0; }
+#ts-body iframe { display: block; width: 100%; height: 100%; border: 0; }
 /* ── Usage: the four kinds of token have a colour each, the numbers beside them the text's ── */
 .pp-usage { --us-input: #257de0; --us-output: #f47230; --us-cache-write: #00b894; --us-cache-read: #f2a600; }
 [data-theme="dark"] .pp-usage { --us-input: #338ced; --us-output: #e76624; --us-cache-write: #00a888; --us-cache-read: #d28e05; }
@@ -712,6 +720,10 @@ const PROJECT_BODY = `<div id="pj-trouble" aria-live="polite"></div>
     </section>
   </aside>
 </div>
+<dialog id="task-sheet" aria-labelledby="ts-name">
+  <header id="ts-head"><span id="ts-name"></span><a class="ui-btn is-sm" id="ts-out" href="#" target="_blank" rel="noopener">새 탭에서 열기</a><button type="button" class="ui-btn is-sm" data-act="tsClose">닫기</button></header>
+  <div id="ts-body"></div>
+</dialog>
 <dialog id="cr-form" aria-labelledby="cr-title">
   <form id="cr-in" novalidate>
     <h3 id="cr-title">새 크론잡</h3>
@@ -790,6 +802,7 @@ export function renderProjectPage(): string {
       PROJECT_PEOPLE_JS +
       PROJECT_CRONS_JS +
       PROJECT_USAGE_JS +
+      PROJECT_SHEET_JS +
       PROJECT_TASKS_JS,
     elements: ['toaster', 'elapsed', 'menu'],
   });

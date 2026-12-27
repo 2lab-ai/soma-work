@@ -617,6 +617,7 @@ function ppInit() {
   mmInit();
   peInit();
   crInit();
+  tsInit();
   // Once the menu has closed and given the focus back to its button: there the dialog gives it back in turn.
   pjEl('pp-menu').addEventListener('ui-select', function (e) { setTimeout(PJ_ACTS[e.detail.value], 0); });
   pjEl('pp-tabs').addEventListener('keydown', function (e) {

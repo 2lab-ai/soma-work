@@ -1404,6 +1404,48 @@ describe('the project’s cron jobs', () => {
   });
 });
 
+describe('a task beside the page', () => {
+  const card = `/dashboard/U0OWNER?session=C0PRIVATE-t1`;
+  const click = (sel: string, init: object = {}) => {
+    const { MouseEvent } = globalThis as unknown as { MouseEvent: new (type: string, init: object) => object };
+    return $(sel).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ...init }));
+  };
+
+  it('its title opens the card over the page, and the card’s own way out closes it', async () => {
+    await open(viewOf([task('t1', 'answer', { note: 'question' })]));
+    expect(click('.pt-title')).toBe(false);
+    expect($('#task-sheet').open).toBe(true);
+    expect(attr('#ts-body iframe', 'src')).toBe(card);
+    expect($('#ts-name').textContent).toBe('Task t1');
+    const frame = $('#ts-body iframe') as unknown as { contentWindow: unknown };
+    const say = (source: unknown) =>
+      dom.window.dispatchEvent(
+        Object.assign(new dom.Event('message'), { source, data: { type: 'soma-panel-closed' } }),
+      );
+    say({});
+    expect($('#task-sheet').open).toBe(true);
+    say(frame.contentWindow);
+    expect($('#task-sheet').open).toBe(false);
+    expect(all('#ts-body iframe')).toEqual([]);
+  });
+
+  it('a new tab, a narrow window and any other link go where they always did', async () => {
+    await open(
+      viewOf([task('t1', 'done', { links: [{ kind: 'pr', url: 'https://github.com/acme/web/pull/7', label: '#7' }] })]),
+    );
+    for (const init of [{ ctrlKey: true }, { metaKey: true }, { shiftKey: true }, { button: 1 }]) {
+      expect(click('.pt-title', init), JSON.stringify(init)).toBe(true);
+    }
+    expect(click('.pt-foot a')).toBe(true);
+    const view = dom.window as unknown as { innerWidth: number };
+    const wide = view.innerWidth;
+    view.innerWidth = 400;
+    expect(click('.pt-title')).toBe(true);
+    view.innerWidth = wide;
+    expect($('#task-sheet').open).toBe(false);
+  });
+});
+
 describe('what the project used', () => {
   const tokens = (n: number) => ({ input: n, output: n, cacheWrite: 2 * n, cacheRead: 6 * n });
 
