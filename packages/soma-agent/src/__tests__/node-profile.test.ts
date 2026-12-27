@@ -294,7 +294,9 @@ describe('materializeProfile', () => {
       const lines = await make(n, { ...main, read }, one.hash);
       expect(packPluginBundle(path.join(n.pluginsDir, one.hash)).hash).toBe(one.hash);
       expect(lines.join('\n')).toContain(
-        what === 'the index' ? 'fetching it whole (no index: the main side sent' : 'fetching it whole (its index is not',
+        what === 'the index'
+          ? 'fetching it whole (no index: the main side sent'
+          : 'fetching it whole (its index is not',
       );
     });
 
