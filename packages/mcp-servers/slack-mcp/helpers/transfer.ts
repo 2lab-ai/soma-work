@@ -4,7 +4,6 @@
  */
 import type { WebClient } from '@slack/web-api';
 import { once } from 'events';
-import { createWriteStream } from 'fs';
 import { type FileHandle, open, stat, unlink } from 'fs/promises';
 import * as http from 'http';
 import * as https from 'https';
@@ -92,9 +91,12 @@ export async function uploadFile(
 
 /** Save what `response` carries as `file`; resolves with its size. A download that breaks off leaves nothing. */
 export async function saveBody(response: Response, file: string, signal?: AbortSignal): Promise<number> {
+  // Opened before the bytes are asked for: a stream that opens its file itself can still be opening it when `pipeline`
+  // gives up (Node 20), and then creates it after the `unlink` below.
+  const saved = await open(file, 'w', 0o600);
   try {
     const body = response.body ? Readable.fromWeb(response.body as any) : Readable.from([]);
-    await pipeline(body, createWriteStream(file, { mode: 0o600 }), { signal });
+    await pipeline(body, saved.createWriteStream(), { signal });
     return (await stat(file)).size;
   } catch (error) {
     await unlink(file).catch(() => {});
