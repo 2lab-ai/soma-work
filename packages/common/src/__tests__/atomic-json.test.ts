@@ -292,14 +292,31 @@ describe('atomic-json', () => {
       expect(tmpLeftovers(dir)).toEqual([]);
     });
 
-    it('a value that cannot be written leaves the live file as it was', () => {
+    it('a value that cannot be written leaves the live file and .bak as they were, and two files', () => {
       write(['v1']);
+      write(['v2']);
       const loop: Record<string, unknown> = {};
       loop.self = loop;
 
-      expect(() => write(['v2', loop])).toThrow();
+      expect(() => write(['v3', loop])).toThrow();
 
-      expect(JSON.parse(readRaw(file))).toEqual({ items: ['v1'] });
+      expect(JSON.parse(readRaw(file))).toEqual({ items: ['v2'] });
+      expect(tmpLeftovers(dir)).toEqual([]);
+      fs.writeFileSync(file, 'an edit in place');
+      expect(JSON.parse(readRaw(backup))).toEqual({ items: ['v1'] });
+    });
+
+    it('a saved value is not reported as lost because .bak could not follow', () => {
+      write(['v1']);
+      write(['v2']);
+      renameControl.failOn = backup;
+      const { warnings, warn } = collectWarnings();
+
+      write(['v3'], warn);
+
+      expect(JSON.parse(readRaw(file))).toEqual({ items: ['v3'] });
+      expect(JSON.parse(readRaw(backup))).toEqual({ items: ['v1'] });
+      expect(warnings).toHaveLength(1);
       expect(tmpLeftovers(dir)).toEqual([]);
     });
   });

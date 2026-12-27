@@ -284,10 +284,15 @@ export function parseFollowupQueueSnapshot(raw: unknown, passed?: WeakMap<object
     if (keys.has(sessionKey)) fail(`snapshot.sessions[${index}].sessionKey`, `is a duplicate (${sessionKey})`);
     keys.add(sessionKey);
     // Only what cannot change is worth remembering.
-    if (passed && known === undefined && Object.isFrozen(entry)) passed.set(entry as object, sessionKey);
+    if (passed && known === undefined && isDeeplyFrozen(entry)) passed.set(entry as object, sessionKey);
   }
 
   return snapshot as unknown as FollowupQueueSnapshot;
+}
+
+function isDeeplyFrozen(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) return true;
+  return Object.isFrozen(value) && Object.values(value).every(isDeeplyFrozen);
 }
 
 /** The snapshot as JSON text, a session a line, so that no string holds the whole file. */

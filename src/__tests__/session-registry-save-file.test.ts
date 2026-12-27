@@ -30,9 +30,14 @@ function registryOf(count: number): SessionRegistry {
     const session = registry.createSession('U1', 'Tester', 'C1', `17${i}.001`);
     session.sessionId = `sess-${i}`;
     session.title = `세션 ${i} 😀 "따옴표"`;
+    session.links = { issue: LINK };
+    session.instructions = [{ text: '첫 줄\n둘째 줄' }] as never;
+    session.starred = true;
   }
   return registry;
 }
+
+const LINK = { type: 'issue', url: 'https://example.com/issues/1', label: '#1' } as never;
 
 const tempFiles = () => fs.readdirSync(TEST_DIR).filter((name) => name.endsWith('.tmp'));
 
@@ -45,9 +50,21 @@ describe('sessions.json', () => {
     registry.saveSessions();
 
     const saved = JSON.parse(fs.readFileSync(FILE, 'utf8'));
-    expect(saved.map((s: { title: string }) => s.title)).toEqual(
-      Array.from({ length: 300 }, (_, i) => `세션 ${i + 1} 😀 "따옴표"`),
-    );
+    expect(saved).toHaveLength(300);
+    for (const [i, record] of saved.entries()) {
+      expect(record).toMatchObject({
+        ownerId: 'U1',
+        ownerName: 'Tester',
+        channelId: 'C1',
+        threadTs: `17${i + 1}.001`,
+        sessionId: `sess-${i + 1}`,
+        title: `세션 ${i + 1} 😀 "따옴표"`,
+        links: { issue: LINK },
+        instructions: [{ text: '첫 줄\n둘째 줄' }],
+        starred: true,
+        displayLangTold: false,
+      });
+    }
     expect(fs.statSync(FILE).mode & 0o777).toBe(0o640);
     expect(tempFiles()).toEqual([]);
     expect(new SessionRegistry().loadSessions()).toBe(300);

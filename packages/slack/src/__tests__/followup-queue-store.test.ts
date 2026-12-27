@@ -846,8 +846,9 @@ describe('FollowupQueueStore', () => {
 
     it('still refuses a session that goes bad, with every other one checked before', () => {
       const live = store();
-      const good = Object.freeze(snapshot([item()]).sessions[0]);
-      live.save({ version: 1, sessions: [good] });
+      const queue = queueOn(live);
+      queue.enqueue(SESSION, message({ ts: '1.1' }));
+      const [good] = (queue as unknown as { state: FollowupQueueSnapshot }).state.sessions;
       const bad = { ...good, sessionKey: 'C2:1.0' };
 
       expect(() => live.save({ version: 1, sessions: [good, bad] })).toThrow(/sessionKey/);
@@ -860,8 +861,13 @@ describe('FollowupQueueStore', () => {
       const open = snapshot([item()]);
       live.save(open);
       open.sessions[0].nextSeq = 1;
-
       expect(() => live.save(open)).toThrow(/nextSeq/);
+
+      const shell = snapshot([item()]);
+      Object.freeze(shell.sessions[0]);
+      live.save(shell);
+      shell.sessions[0].items[0].state = 'lost' as never;
+      expect(() => live.save(shell)).toThrow(/state/);
     });
 
     it('leaves queue memory unchanged when the durable sink throws', () => {

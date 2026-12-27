@@ -1367,15 +1367,15 @@ export class FollowupQueue {
    * the same object as in the commit before: a sink may skip it by identity.
    */
   private commit(next: FollowupQueueSnapshot): void {
-    this.persist?.(deepFreeze(next));
+    deepFreeze(next);
+    this.persist?.(next);
     this.state = next;
   }
 
   /**
    * A transaction's working copy: a new list of the committed sessions. Take a
    * session to change through {@link draftSession} or {@link ensureSession}.
-   * The dev bot held 6,456 sessions on 2026-12-27; copying all of them for each
-   * step of a turn held the event loop for 30 ms and grew the process by 20 MB.
+   * Sessions stay in the queue for good, so a step must not cost all of them.
    */
   private draft(): FollowupQueueSnapshot {
     return { ...this.state, sessions: [...this.state.sessions] };

@@ -140,32 +140,47 @@ export function atomicWriteJsonPieces(
 ): void {
   const warn = options.warn ?? defaultWarn;
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  if (!linkCheckedFileToBackup(filePath)) promotePreviousToBackup(filePath, options.validatePrevious, warn);
-  writeFileAtomic(filePath, pieces);
+  const previous = holdCheckedFile(filePath);
+  try {
+    if (!previous) promotePreviousToBackup(filePath, options.validatePrevious, warn);
+    writeFileAtomic(filePath, pieces);
+  } catch (error) {
+    if (previous) fs.rmSync(previous, { force: true });
+    throw error;
+  }
   const written = identityOf(filePath);
   if (written) checkedFiles.set(filePath, written);
   else checkedFiles.delete(filePath);
+  if (!previous) return;
+  // Only now: while both names were one file, an edit of the live file would have reached the backup too. The value is
+  // saved, so from here nothing may tell the caller it is not.
+  try {
+    fs.renameSync(previous, backupPath(filePath));
+  } catch (error) {
+    fs.rmSync(previous, { force: true });
+    warn(`atomic-json: ${filePath} is saved, but its backup is still an older one`, describeError(error));
+  }
 }
 
-/** `.bak` becomes a second name of the live file, which the rename that follows then replaces. False: not our file. */
-function linkCheckedFileToBackup(filePath: string): boolean {
+/**
+ * A second name for the live file, to become `.bak` once the live file is replaced. `undefined` when the live file is
+ * not the one this process wrote, or the filesystem has no hard links: then it is read and copied.
+ */
+function holdCheckedFile(filePath: string): string | undefined {
   const known = checkedFiles.get(filePath);
-  const live = known && identityOf(filePath);
-  if (!known || !live) return false;
-  if (live.dev !== known.dev || live.ino !== known.ino || live.size !== known.size || live.mtimeMs !== known.mtimeMs) {
-    return false;
-  }
-  const tempPath = tempPathFor(backupPath(filePath));
+  if (!known) return undefined;
+  const held = tempPathFor(backupPath(filePath));
   try {
-    fs.linkSync(filePath, tempPath);
-    fs.renameSync(tempPath, backupPath(filePath));
-    return true;
+    fs.linkSync(filePath, held);
   } catch {
-    return false; // a filesystem without hard links: read and copy instead
-  } finally {
-    // Renaming one name of a file onto another name of the same file leaves both (POSIX): a retry after a failed write.
-    fs.rmSync(tempPath, { force: true });
+    return undefined;
   }
+  const file = identityOf(held); // the name just made, so nothing can be swapped in after the look
+  if (file?.dev === known.dev && file.ino === known.ino && file.size === known.size && file.mtimeMs === known.mtimeMs) {
+    return held;
+  }
+  fs.rmSync(held, { force: true });
+  return undefined;
 }
 
 const PIECE_BUFFER_BYTES = 64 * 1024;

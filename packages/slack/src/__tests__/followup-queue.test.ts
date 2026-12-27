@@ -249,6 +249,15 @@ describe('FollowupQueue persistence boundary', () => {
     expect(JSON.stringify(seen[0])).toBe(given);
   });
 
+  it('freezes what is committed also when nothing saves it', () => {
+    const queue = new FollowupQueue();
+    queue.enqueue(SESSION, event({ ts: '1.1' }));
+
+    const { state } = queue as unknown as { state: FollowupQueueSnapshot };
+    expect(Object.isFrozen(state.sessions)).toBe(true);
+    expect(Object.isFrozen(state.sessions[0].items[0].message)).toBe(true);
+  });
+
   it('a step that is refused leaves the committed session as it was and writes nothing', () => {
     const seen: FollowupQueueSnapshot[] = [];
     const queue = new FollowupQueue({ save: (snapshot) => seen.push(snapshot) });
