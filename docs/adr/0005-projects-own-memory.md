@@ -1,14 +1,14 @@
 # ADR 0005: Projects — a memory of their own, and a task that never leaves
 
 Status: Accepted
-Date: 2026-12-25
+Date: 2026-12-25. Changed 2026-12-27: decision 7 (who sees and instructs a project), and 11 (cron jobs) is new
 
 ## In short
 
 A project groups one person's tasks and gives them a memory that nothing else reads or writes. Which project a task
 belongs to is the name of a file in a vault only the bot opens. That answer never changes, and when it cannot be read
 the task does not run. A project's task runs with the project's memory instead of its owner's, only inside the sandbox,
-only on the main host, and only on its owner's words.
+only on the main host, and only on the words of its owner or of someone the owner let in.
 
 Requirements and limits: [`.prd/49-projects.md`](../../.prd/49-projects.md). Wiring:
 the 프로젝트 entry of [architecture.md](../misc/reference/architecture.md) §Major Subsystems.
@@ -25,6 +25,8 @@ the 프로젝트 entry of [architecture.md](../misc/reference/architecture.md) �
   §6a-2](../current/spec/07-permission-system.md)). A file in either place is readable by every task of that person.
 - `sessions.json` holds the running sessions. A closed one leaves it.
 - The dashboard has an admin mode that lets an admin instruct and answer in anyone's session.
+- A project was first its owner's alone, for everyone. The owner of the product then asked that everyone sees the projects
+  and how their work goes, that others may instruct after the project's owner is asked, and that admins skip the ask.
 
 ## Decision
 
@@ -52,11 +54,20 @@ the 프로젝트 entry of [architecture.md](../misc/reference/architecture.md) �
 6. **The sandbox must surely be on.** A task whose owner has the sandbox off, or whose host may run commands without one
    (`SOMA_SANDBOX_ALLOW_UNAVAILABLE`), is refused. So is a card on a remote node: its files are held by another machine's
    rules. A lexical check of a shell command is not a boundary.
-7. **The owner alone.** A project is shown to the person who made it, signed in with Slack. Everyone else gets the same 404
-   as for an id that never was. That holds for an admin, admin mode, the viewer token and a dashboard without a login. Its
-   tasks take their owner's words only. Someone else's message is refused instead of held for the owner's approval, and
-   neither an earlier approval nor admin mode opens it. What is posted in a thread never names the project, because others
-   read the thread.
+7. **Everyone sees the work; the vault says who instructs.** Whoever is signed in with Slack sees a project's name, goal,
+   tasks and cost. Its instructions and memory are its owner's and of the people let into the whole project, until the owner
+   shows them too, or keeps the project to themselves (`Project.share`). A task in a private channel or a DM is seen by
+   whoever started it, the project's owner and admins, and is left out of every count for the rest. Who may see nothing of a
+   project gets the same 404 as for an id that never was; so do the viewer token and a dashboard without a login.
+   A turn runs on the words of the owner or of someone let in, by one function over what the vault stores
+   (`ProjectVault.mayInstruct`): `guests` of the project, `allowed` of one task. It is asked at every turn, so a permission
+   taken back holds from the next one. Anyone else's words wait for the project's owner, who allows that task, the whole
+   project, or neither. A standing approval given in ordinary work does not open a project. An admin skips the ask and
+   changes the list in the dashboard's admin mode alone: a Slack message carries no such mode, so there an admin waits
+   for the owner like anyone.
+   A guest's turn is the guest's: their key, their sandbox, their cost. It saves nothing to the memory, every change is a
+   proposal for the owner. Words of one person never enter a running turn of another. What is posted in a thread still
+   never names the project.
 8. **The owner's edits reach running tasks at their next turn, a task's saves do not.** The memory counts the owner's writes
    apart (`userRev`). A running task's block is made again when the project or that count moved. A task's own save is for the
    tasks started after it: rebuilding every running prompt at each save would break the prompt cache for little.
@@ -67,6 +78,10 @@ the 프로젝트 entry of [architecture.md](../misc/reference/architecture.md) �
 10. **Close first, then stop.** Archiving and deleting first change the project's state, from which moment no turn of its
     tasks starts, and then stop what runs and take what waits out of its owner's line. Bringing a project back starts
     nothing.
+11. **A cron job is a project's by a field the host sets, and asks at each fire.** `CronJob.projectId` comes from the
+    project's page or from a project's turn, never from a tool's arguments, and never changes. The task a fire opens is the
+    project's. It speaks as the job's owner. A guest's job waits until the project's owner lets that one job in; the leave
+    stands for the words, the schedule, the channel, the condition and the model they read, and a change drops it.
 
 ## Not chosen
 
@@ -80,6 +95,12 @@ the 프로젝트 entry of [architecture.md](../misc/reference/architecture.md) �
   project and task (`atomicWriteJson`, with a `.bak`) damages one project or one task at worst, can be read by an operator,
   and lets membership rest on a file's name.
 - **Closing personal memory in the prompt only.** A shell or a file tool would still read the files.
+- **Showing the instructions and the memory to everyone from the start.** They hold what people wrote for their own agents.
+  Showing them later is one choice on the page; taking back what was read is none.
+- **Keeping permissions on the session** (`approvedInstructors`) or on the owner's list of trusted people. The first goes
+  with the session, the second opens all of the owner's work.
+- **Running a guest's words with the owner's account.** The guest would spend the owner's money and act with the owner's
+  rights.
 
 ## Consequences
 
@@ -93,10 +114,12 @@ the 프로젝트 entry of [architecture.md](../misc/reference/architecture.md) �
 - An ordinary task with the sandbox off (an admin, on a host that allows it) is kept from the vault by the lexical guard
   only.
 - An operator who can read the server's files can read every project.
-- Epics, incidents, scheduled jobs and remote nodes are outside projects until they can keep these rules.
+- Epics, incidents and remote nodes are outside projects until they can keep these rules.
 - New code has to ask. Anything that starts a turn, instructs or answers a task, reads personal memory, or posts in a thread
   has a rule here. They are listed in the project entry of `CLAUDE.md`.
-- Sharing a project later needs a list of people beside the owner. The stored records already say who wrote what.
+- Someone let into one task has a turn that reads the instructions and the memory, and may read in the conversation what the
+  task repeats of them. The ask tells the owner so.
+- Taking a permission back does not stop a turn that runs.
 
 ## Evidence
 
@@ -106,7 +129,9 @@ the 프로젝트 entry of [architecture.md](../misc/reference/architecture.md) �
   `somalib/model-commands/project-memory-command.ts`.
 - Closing the files: `src/agent-runtime/policy/devops-secret-guard.ts` (`PROTECTED_DATA_DIRNAMES`),
   `src/sandbox/tenant-read-boundary.ts` (`projectTaskOwnData`), `src/agent-runtime/claude-code/build-stream-options.ts`.
-- The owner alone: `src/projects/access.ts`, `src/instruction-approval.ts` (`allows`), `src/conversation/task-visibility.ts`
+- Who sees and who instructs: `src/projects/access.ts` (`seenProject`), `src/conversation/project-views.ts`,
+  `src/projects/vault.ts` (`mayInstruct`), `src/instruction-approval.ts`, `src/conversation/task-visibility.ts`
   (`cardForViewer`).
+- Cron jobs: `src/projects/crons.ts`, `src/conversation/project-crons.ts`, `src/cron-scheduler.ts`.
 - Tests: `src/projects/__tests__/`, `packages/process-shared/src/projects/`,
   `src/agent-runtime/__tests__/build-stream-options.project-task.test.ts`.

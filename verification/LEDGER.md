@@ -1,6 +1,6 @@
 # Verification ledger
 
-Snapshot of 2026-12-25. Every production TypeScript file (the set the ImportGraph extractor reads
+Snapshot of 2026-12-27. Every production TypeScript file (the set the ImportGraph extractor reads
 from `git ls-files`: `*.ts`, `*.tsx`, `*.mts`, `*.cts`, minus declaration files, tests, specs
 and fixtures), and how far `verification/` covers it. Written by
 `node scripts/verification/ledger.cjs`. Nothing checks this file against the tree; the live
@@ -19,7 +19,7 @@ current file set on every run.
 | `packages/common/` | 30 | 0 | 30 |
 | `packages/process-shared/` | 41 | 0 | 41 |
 | `packages/slack/` | 121 | 1 | 120 |
-| `src/` | 694 | 5 | 689 |
+| `src/` | 704 | 5 | 699 |
 | `somalib/` | 36 | 0 | 36 |
 | `packages/test-utils/` | 5 | 0 | 5 |
 | `packages/llmux/` | 9 | 0 | 9 |
@@ -28,7 +28,7 @@ current file set on every run.
 | `packages/mcp-servers/` | 24 | 0 | 24 |
 | `scripts/` | 44 | 0 | 44 |
 | other | 1 | 0 | 1 |
-| **total** | **1067** | **6** | **1061** |
+| **total** | **1077** | **6** | **1071** |
 
 ## Files
 
@@ -426,6 +426,7 @@ current file set on every run.
 | `src/agent-runtime/claude-code/sdk-message-to-event.ts` | `src/` | T1 |
 | `src/agent-runtime/claude-code/stream-runner.ts` | `src/` | T1 |
 | `src/agent-runtime/execution-context.ts` | `src/` | T1 |
+| `src/agent-runtime/first-cli-run.ts` | `src/` | T1 |
 | `src/agent-runtime/frame-pump.ts` | `src/` | T1 |
 | `src/agent-runtime/index.ts` | `src/` | T1 |
 | `src/agent-runtime/node-placement.ts` | `src/` | T1 |
@@ -525,6 +526,7 @@ current file set on every run.
 | `src/conversation/composer-menus.ts` | `src/` | T1 |
 | `src/conversation/cron-edit.ts` | `src/` | T1 |
 | `src/conversation/cron-view.ts` | `src/` | T1 |
+| `src/conversation/dashboard-projects-client.ts` | `src/` | T1 |
 | `src/conversation/dashboard.ts` | `src/` | T1 |
 | `src/conversation/dictation-browser-client.ts` | `src/` | T1 |
 | `src/conversation/dictation-pref.ts` | `src/` | T1 |
@@ -552,13 +554,19 @@ current file set on every run.
 | `src/conversation/once-per-request.ts` | `src/` | T1 |
 | `src/conversation/permission-prompts.ts` | `src/` | T1 |
 | `src/conversation/phone-routes.ts` | `src/` | T1 |
+| `src/conversation/project-crons.ts` | `src/` | T1 |
 | `src/conversation/project-memory-routes.ts` | `src/` | T1 |
+| `src/conversation/project-views.ts` | `src/` | T1 |
 | `src/conversation/projects-client.ts` | `src/` | T1 |
+| `src/conversation/projects-crons-client.ts` | `src/` | T1 |
 | `src/conversation/projects-link-client.ts` | `src/` | T1 |
 | `src/conversation/projects-memory-client.ts` | `src/` | T1 |
 | `src/conversation/projects-page.ts` | `src/` | T1 |
+| `src/conversation/projects-people-client.ts` | `src/` | T1 |
 | `src/conversation/projects-routes.ts` | `src/` | T1 |
+| `src/conversation/projects-sheet-client.ts` | `src/` | T1 |
 | `src/conversation/projects-tasks-client.ts` | `src/` | T1 |
+| `src/conversation/projects-usage-client.ts` | `src/` | T1 |
 | `src/conversation/public-url.ts` | `src/` | T1 |
 | `src/conversation/recorder.ts` | `src/` | T1 |
 | `src/conversation/secrets-routes.ts` | `src/` | T1 |
@@ -740,10 +748,12 @@ current file set on every run.
 | `src/project-memory-store.ts` | `src/` | T1 |
 | `src/projects/access.ts` | `src/` | T1 |
 | `src/projects/board.ts` | `src/` | T1 |
+| `src/projects/crons.ts` | `src/` | T1 |
 | `src/projects/lifecycle.ts` | `src/` | T1 |
 | `src/projects/prompt.ts` | `src/` | T1 |
 | `src/projects/task.ts` | `src/` | T1 |
 | `src/projects/turn.ts` | `src/` | T1 |
+| `src/projects/usage.ts` | `src/` | T1 |
 | `src/projects/vault.ts` | `src/` | T1 |
 | `src/prompt-builder.ts` | `src/` | T1 |
 | `src/prompt-cache-invalidation.ts` | `src/` | T1 |
