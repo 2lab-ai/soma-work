@@ -220,6 +220,50 @@ describe('FollowupQueue persistence boundary', () => {
     expect(queue.snapshot().sessions[0].nextSeq).toBe(2);
   });
 
+  it('a write copies the session it changed; every other one is the same object as before', () => {
+    const seen: FollowupQueueSnapshot[] = [];
+    const queue = new FollowupQueue({ save: (snapshot) => seen.push(snapshot) });
+    queue.enqueue(SESSION, event({ ts: '1.1' }));
+    queue.enqueue(OTHER_SESSION, event({ ts: '1.2' }));
+    queue.beginTurn(OTHER_SESSION);
+
+    const [, before, after] = seen;
+    expect(after.sessions[0]).toBe(before.sessions[0]);
+    expect(after.sessions[1]).not.toBe(before.sessions[1]);
+    expect([before.sessions[1].turnEpoch, after.sessions[1].turnEpoch]).toEqual([0, 1]);
+  });
+
+  it('a sink cannot change what was committed, nor can a later transition change what the sink was given', () => {
+    const seen: FollowupQueueSnapshot[] = [];
+    const queue = new FollowupQueue({ save: (snapshot) => seen.push(snapshot) });
+    queue.enqueue(SESSION, event({ ts: '1.1' }), { workingDirectory: '/repo' });
+    const given = JSON.stringify(seen[0]);
+
+    expect(() => (seen[0].sessions[0].items[0].state = 'cancelled')).toThrow(TypeError);
+    expect(() => (seen[0].sessions[0].items[0].message.text = 'x')).toThrow(TypeError);
+    expect(() => seen[0].sessions.pop()).toThrow(TypeError);
+    queue.claimNext(SESSION);
+    queue.freeze(SESSION, 'stopped');
+    queue.recover('process restart');
+
+    expect(JSON.stringify(seen[0])).toBe(given);
+  });
+
+  it('a step that is refused leaves the committed session as it was and writes nothing', () => {
+    const seen: FollowupQueueSnapshot[] = [];
+    const queue = new FollowupQueue({ save: (snapshot) => seen.push(snapshot) });
+    const added = queue.enqueue(SESSION, event({ ts: '1.1' }));
+    if (added.status !== 'queued') throw new Error('setup failed');
+    const before = queue.snapshot();
+
+    expect(queue.resumeItem(SESSION, added.item.id, added.item.epoch).ok).toBe(false);
+    expect(queue.unsteerAll(SESSION, 'turn over')).toEqual([]);
+    expect(queue.claimNext(OTHER_SESSION).ok).toBe(false);
+
+    expect(queue.snapshot()).toEqual(before);
+    expect(seen).toHaveLength(1);
+  });
+
   it('restores items and sequence position from an initial snapshot', () => {
     const source = new FollowupQueue();
     source.enqueue(SESSION, event({ ts: '1.1' }));

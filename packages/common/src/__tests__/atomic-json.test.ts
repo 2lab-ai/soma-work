@@ -2,7 +2,13 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { atomicWriteJson, JsonStoreUnusableError, readJsonWithBackup } from '../atomic-json';
+import {
+  atomicWriteJson,
+  atomicWriteJsonPieces,
+  JsonStoreUnusableError,
+  jsonArrayPieces,
+  readJsonWithBackup,
+} from '../atomic-json';
 
 /**
  * Contract tests for the shared atomic JSON store helper required by
@@ -198,6 +204,102 @@ describe('atomic-json', () => {
       // The .bak rename succeeded before the live one failed — proof the failure
       // was injected at the final rename, and that .bak never runs ahead of live.
       expect(JSON.parse(readRaw(backup))).toEqual({ items: ['v1'] });
+      expect(tmpLeftovers(dir)).toEqual([]);
+    });
+  });
+
+  describe('atomicWriteJsonPieces', () => {
+    const isQueue = (raw: unknown) => validateQueue(raw) !== undefined;
+    const pieces = function* (items: unknown[]) {
+      yield '{"items":';
+      yield* jsonArrayPieces(items);
+      yield '}\n';
+    };
+    const write = (items: unknown[], warn?: (message: string) => void) =>
+      atomicWriteJsonPieces(file, pieces(items), { validatePrevious: isQueue, warn });
+
+    it('writes the same data as one string would, whatever the size of a piece', () => {
+      const long = '가나다😀'.repeat(20_000); // one piece larger than the write buffer
+      const items = ['a', long, ...Array.from({ length: 5_000 }, (_, i) => `메시지 ${i} 😀`), undefined, { n: 1 }];
+
+      write(items);
+
+      expect(JSON.parse(readRaw(file))).toEqual(JSON.parse(JSON.stringify({ items })));
+      expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+      write([]);
+      expect(JSON.parse(readRaw(file))).toEqual({ items: [] });
+    });
+
+    it('keeps the generation before as .bak, write after write', () => {
+      write(['v1']);
+      expect(fs.existsSync(backup)).toBe(false);
+      write(['v2']);
+      write(['v3']);
+
+      expect(JSON.parse(readRaw(file))).toEqual({ items: ['v3'] });
+      expect(JSON.parse(readRaw(backup))).toEqual({ items: ['v2'] });
+      expect(fs.statSync(backup).ino).not.toBe(fs.statSync(file).ino);
+      expect(tmpLeftovers(dir)).toEqual([]);
+    });
+
+    it('promotes its own file without reading it, and reads one that somebody else touched', () => {
+      const checked: unknown[] = [];
+      const save = (items: string[]) =>
+        atomicWriteJsonPieces(file, pieces(items), {
+          validatePrevious: (raw) => {
+            checked.push(raw);
+            return isQueue(raw);
+          },
+        });
+      save(['v1']);
+      save(['v2']);
+      expect(checked).toEqual([]);
+
+      fs.writeFileSync(file, '{"items":["by hand"]}');
+      save(['v3']);
+
+      expect(checked).toEqual([{ items: ['by hand'] }]);
+      expect(JSON.parse(readRaw(backup))).toEqual({ items: ['by hand'] });
+    });
+
+    it('never puts a file broken since its own write over a healthy .bak', () => {
+      write(['v1']);
+      write(['v2']);
+      fs.writeFileSync(file, '{"items": [');
+      const { warnings, warn } = collectWarnings();
+
+      write(['v3'], warn);
+
+      expect(JSON.parse(readRaw(backup))).toEqual({ items: ['v1'] });
+      expect(warnings.join()).toContain('keeping existing backup');
+      expect(JSON.parse(readRaw(file))).toEqual({ items: ['v3'] });
+    });
+
+    it('leaves the live file and no temp file when a write fails, and the next write is whole again', () => {
+      write(['v1']);
+      write(['v2']);
+      renameControl.failOn = file;
+      expect(() => write(['lost'])).toThrow(/queue\.json:/);
+      expect(() => write(['lost again'])).toThrow(/queue\.json:/);
+      renameControl.failOn = null;
+      expect(JSON.parse(readRaw(file))).toEqual({ items: ['v2'] });
+      expect(tmpLeftovers(dir)).toEqual([]);
+
+      write(['v3']);
+
+      expect(JSON.parse(readRaw(file))).toEqual({ items: ['v3'] });
+      expect(JSON.parse(readRaw(backup))).toEqual({ items: ['v2'] });
+      expect(tmpLeftovers(dir)).toEqual([]);
+    });
+
+    it('a value that cannot be written leaves the live file as it was', () => {
+      write(['v1']);
+      const loop: Record<string, unknown> = {};
+      loop.self = loop;
+
+      expect(() => write(['v2', loop])).toThrow();
+
+      expect(JSON.parse(readRaw(file))).toEqual({ items: ['v1'] });
       expect(tmpLeftovers(dir)).toEqual([]);
     });
   });

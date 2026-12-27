@@ -194,7 +194,8 @@ export interface FollowupQueueOptions {
    * Durable sink for the about-to-be-committed snapshot. Synchronous on
    * purpose: the whole state machine is an in-process transaction, so there
    * is no await between check and commit and no mutex is needed. Throwing
-   * aborts the transaction.
+   * aborts the transaction. The snapshot is frozen, and a session that did
+   * not change is the same object as in the snapshot before it.
    */
   save?: (snapshot: FollowupQueueSnapshot) => void;
   /** Previously persisted state. Call `recover()` after restoring across a restart. */
@@ -323,6 +324,14 @@ const RESTART_TRANSITIONS: FreezeTransitions = {
 
 function cloneJson<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
+}
+
+/** Freeze `value` and all it holds. Stops at what is frozen already, so a draft costs only the sessions it changed. */
+function deepFreeze<T>(value: T): T {
+  if (typeof value !== 'object' || value === null || Object.isFrozen(value)) return value;
+  Object.freeze(value);
+  for (const held of Object.values(value)) deepFreeze(held);
+  return value;
 }
 
 type FollowupFile = NonNullable<MessageEvent['files']>[number];
@@ -480,7 +489,7 @@ export class FollowupQueue {
     this.capacity = capacity;
     this.persist = options.save;
     if (options.snapshot) assertLoadableSnapshot(options.snapshot);
-    this.state = options.snapshot ? cloneJson(options.snapshot) : { version: 1, sessions: [] };
+    this.state = deepFreeze(options.snapshot ? cloneJson(options.snapshot) : { version: 1, sessions: [] });
   }
 
   /**
@@ -504,7 +513,7 @@ export class FollowupQueue {
    * elsewhere, so the NEXT `beginTurn` lands above it.
    */
   beginTurn(sessionKey: string): number {
-    const next = cloneJson(this.state);
+    const next = this.draft();
     const session = this.ensureSession(next, sessionKey);
     session.turnEpoch += 1;
     this.commit(next);
@@ -535,7 +544,7 @@ export class FollowupQueue {
     }
     const current = this.findSession(this.state, sessionKey)?.turnEpoch ?? 0;
     if (current >= floor) return current;
-    const next = cloneJson(this.state);
+    const next = this.draft();
     const session = this.ensureSession(next, sessionKey);
     session.turnEpoch = floor;
     this.commit(next);
@@ -559,7 +568,7 @@ export class FollowupQueue {
     const pending = existing ? pendingCount(existing) : 0;
     if (pending >= this.capacity) return { status: 'capacity', capacity: this.capacity, pending };
 
-    const next = cloneJson(this.state);
+    const next = this.draft();
     const session = this.ensureSession(next, sessionKey);
     const seq = session.nextSeq;
     session.nextSeq = seq + 1;
@@ -650,8 +659,8 @@ export class FollowupQueue {
    * so the caller still says "waiting for Resume" instead of "empty".
    */
   claimNext(sessionKey: string): FollowupOpResult {
-    const next = cloneJson(this.state);
-    const session = this.findSession(next, sessionKey);
+    const next = this.draft();
+    const session = this.draftSession(next, sessionKey);
     if (!session) return { ok: false, reason: 'empty' };
     if (session.items.some((item) => IN_FLIGHT_STATES.includes(item.state))) return { ok: false, reason: 'busy' };
 
@@ -1048,8 +1057,8 @@ export class FollowupQueue {
    * the reason the panel will show.
    */
   unsteerAll(sessionKey: string, reason: string): FollowupItem[] {
-    const next = cloneJson(this.state);
-    const session = this.findSession(next, sessionKey);
+    const next = this.draft();
+    const session = this.draftSession(next, sessionKey);
     if (!session) return [];
     const moved = session.items.filter((item) => item.state === 'steered');
     if (moved.length === 0) return []; // nothing to commit — no write, no epoch bump
@@ -1090,8 +1099,8 @@ export class FollowupQueue {
 
   /** The only way out of `paused` — explicit user action (A17). Queue history is untouched. */
   resume(sessionKey: string): void {
-    const next = cloneJson(this.state);
-    const session = this.findSession(next, sessionKey);
+    const next = this.draft();
+    const session = this.draftSession(next, sessionKey);
     if (!session) return;
     session.freeze = undefined;
     for (const item of session.items) {
@@ -1107,8 +1116,8 @@ export class FollowupQueue {
    * A row that is not `queued` (any more) is left as it is. Returns the rows it parked, as they are now.
    */
   parkItems(sessionKey: string, itemIds: readonly string[], reason: string): FollowupItem[] {
-    const next = cloneJson(this.state);
-    const session = this.findSession(next, sessionKey);
+    const next = this.draft();
+    const session = this.draftSession(next, sessionKey);
     if (!session) return [];
     const parked = session.items.filter((item) => item.state === 'queued' && itemIds.includes(item.id));
     if (parked.length === 0) return []; // nothing to commit — no write, no epoch bump
@@ -1158,10 +1167,11 @@ export class FollowupQueue {
     // A freeze that holds nothing back (written by an earlier build, or left
     // behind once its rows were cancelled) must not survive the restart: it
     // would only put a stale "재시작 전 항목" banner on a thread with no such item.
-    const next = cloneJson(this.state);
+    const next = this.draft();
     let changed = false;
-    for (const session of next.sessions) {
-      if (!session.freeze) continue;
+    for (const { sessionKey, freeze } of this.state.sessions) {
+      const session = freeze && this.draftSession(next, sessionKey);
+      if (!session) continue;
       this.settleFreeze(session);
       if (!session.freeze) changed = true;
     }
@@ -1195,8 +1205,8 @@ export class FollowupQueue {
 
   /** Session deletion: cancel visibly, keep the history (A18). */
   cancelSession(sessionKey: string, reason: string): void {
-    const next = cloneJson(this.state);
-    const session = this.findSession(next, sessionKey);
+    const next = this.draft();
+    const session = this.draftSession(next, sessionKey);
     if (!session) return;
     for (const item of session.items) {
       if (!TERMINAL_STATES.includes(item.state)) this.enter(item, 'cancelled', reason);
@@ -1250,11 +1260,13 @@ export class FollowupQueue {
     transitions: FreezeTransitions,
     claimParked = false,
   ): void {
-    const next = cloneJson(this.state);
-    const targets = next.sessions.filter(selector);
+    const next = this.draft();
+    const targets = this.state.sessions.filter(selector);
     if (targets.length === 0) return;
     const at = Date.now();
-    for (const session of targets) {
+    for (const { sessionKey } of targets) {
+      const session = this.draftSession(next, sessionKey);
+      if (!session) continue;
       session.freeze = { reason, at };
       for (const item of session.items) {
         const target = transitions[item.state];
@@ -1285,8 +1297,8 @@ export class FollowupQueue {
     expectedEpoch: number,
     apply: (item: FollowupItem, session: FollowupSessionSnapshot) => FollowupOpFailure | undefined,
   ): FollowupOpResult {
-    const next = cloneJson(this.state);
-    const session = this.findSession(next, sessionKey);
+    const next = this.draft();
+    const session = this.draftSession(next, sessionKey);
     const item = session?.items.find((candidate) => candidate.id === itemId);
     if (!session || !item) return { ok: false, reason: 'not-found' };
     if (item.epoch !== expectedEpoch) return { ok: false, reason: 'stale-epoch' };
@@ -1311,8 +1323,8 @@ export class FollowupQueue {
     uuid: string,
     apply: (item: FollowupItem, session: FollowupSessionSnapshot) => FollowupOpFailure | undefined,
   ): FollowupOpResult {
-    const next = cloneJson(this.state);
-    const session = this.findSession(next, sessionKey);
+    const next = this.draft();
+    const session = this.draftSession(next, sessionKey);
     const item = session?.items.find((candidate) => candidate.steerUuid === uuid);
     if (!session || !item) return { ok: false, reason: 'not-found' };
 
@@ -1349,11 +1361,33 @@ export class FollowupQueue {
   /**
    * Durable first, memory second. If the sink throws, committed memory still
    * holds the previous state and the caller's transaction never happened.
-   * The sink gets its own copy so a misbehaving writer cannot mutate ours.
+   *
+   * What is committed is frozen, so neither the sink nor a later transition can
+   * change it, and the sink needs no copy. A session no transition touched is
+   * the same object as in the commit before: a sink may skip it by identity.
    */
   private commit(next: FollowupQueueSnapshot): void {
-    this.persist?.(cloneJson(next));
+    this.persist?.(deepFreeze(next));
     this.state = next;
+  }
+
+  /**
+   * A transaction's working copy: a new list of the committed sessions. Take a
+   * session to change through {@link draftSession} or {@link ensureSession}.
+   * The dev bot held 6,456 sessions on 2026-12-27; copying all of them for each
+   * step of a turn held the event loop for 30 ms and grew the process by 20 MB.
+   */
+  private draft(): FollowupQueueSnapshot {
+    return { ...this.state, sessions: [...this.state.sessions] };
+  }
+
+  /** The draft's own copy of one session, put in place of the committed one. */
+  private draftSession(next: FollowupQueueSnapshot, sessionKey: string): FollowupSessionSnapshot | undefined {
+    const index = next.sessions.findIndex((session) => session.sessionKey === sessionKey);
+    if (index < 0) return undefined;
+    const copy = cloneJson(next.sessions[index]);
+    next.sessions[index] = copy;
+    return copy;
   }
 
   private findSession(snapshot: FollowupQueueSnapshot, sessionKey: string): FollowupSessionSnapshot | undefined {
@@ -1361,7 +1395,7 @@ export class FollowupQueue {
   }
 
   private ensureSession(snapshot: FollowupQueueSnapshot, sessionKey: string): FollowupSessionSnapshot {
-    const existing = this.findSession(snapshot, sessionKey);
+    const existing = this.draftSession(snapshot, sessionKey);
     if (existing) return existing;
     const created: FollowupSessionSnapshot = { sessionKey, nextSeq: 1, turnEpoch: 0, items: [] };
     snapshot.sessions.push(created);

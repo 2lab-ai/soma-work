@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { DATA_DIR } from '@soma/common/env-paths';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type FollowupItem, FollowupQueue, type FollowupQueueSnapshot } from '../followup-queue';
 import { FollowupQueueStore, parseFollowupQueueSnapshot } from '../followup-queue-store';
 import type { MessageEvent } from '../pipeline/types';
@@ -829,6 +829,39 @@ describe('FollowupQueueStore', () => {
       expect(restarted.list(SESSION)[0].steerUuid).toBeUndefined();
       // The uuid is gone from disk too: the process that could honour it is dead.
       expect(store().load()?.sessions[0].items[0].steerUuid).toBeUndefined();
+    });
+
+    it('a save checks the session that changed, not every session again', () => {
+      const live = store();
+      const queue = queueOn(live);
+      for (let i = 0; i < 50; i++) queue.enqueue(`C1:${i}.0`, message({ ts: `${i}.1` }));
+      const checks = vi.spyOn(Number, 'isSafeInteger');
+      queue.beginTurn('C1:7.0');
+      const calls = checks.mock.calls.length;
+      checks.mockRestore();
+
+      expect(calls).toBeLessThan(10); // four numbers a session: all fifty would be 200
+      expect(store().load()).toEqual(queue.snapshot());
+    });
+
+    it('still refuses a session that goes bad, with every other one checked before', () => {
+      const live = store();
+      const good = Object.freeze(snapshot([item()]).sessions[0]);
+      live.save({ version: 1, sessions: [good] });
+      const bad = { ...good, sessionKey: 'C2:1.0' };
+
+      expect(() => live.save({ version: 1, sessions: [good, bad] })).toThrow(/sessionKey/);
+      expect(() => live.save({ version: 1, sessions: [good, good] })).toThrow(/duplicate/);
+      expect(store().load()?.sessions).toEqual([good]);
+    });
+
+    it('does not trust a session that can still change', () => {
+      const live = store();
+      const open = snapshot([item()]);
+      live.save(open);
+      open.sessions[0].nextSeq = 1;
+
+      expect(() => live.save(open)).toThrow(/nextSeq/);
     });
 
     it('leaves queue memory unchanged when the durable sink throws', () => {

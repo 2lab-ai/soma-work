@@ -104,6 +104,99 @@ export function atomicWriteJson(filePath: string, value: unknown, options: Atomi
   writeFileAtomic(filePath, serialized);
 }
 
+/** The file a process wrote last at a path, so it can tell its own file from one somebody else touched. */
+interface FileIdentity {
+  dev: number;
+  ino: number;
+  size: number;
+  mtimeMs: number;
+}
+
+/** path → the file {@link atomicWriteJsonPieces} put there, whose content its caller had checked. */
+const checkedFiles = new Map<string, FileIdentity>();
+
+function identityOf(filePath: string): FileIdentity | undefined {
+  try {
+    const { dev, ino, size, mtimeMs } = fs.lstatSync(filePath);
+    return { dev, ino, size, mtimeMs };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * {@link atomicWriteJson} for a store that is large and written often: the JSON text comes in pieces, so no string
+ * ever holds the whole file, and the previous generation is not read back when this process wrote it.
+ *
+ * The caller vouches for the text: its pieces joined are one valid JSON document that passes `validatePrevious`. That
+ * is what lets the next write promote the file to `.bak` unread. It does so only while the live file is still the very
+ * file written here (same inode, size and mtime). Any other file — the first write of a process, an operator's edit,
+ * a restore — is read and checked as {@link atomicWriteJson} does.
+ */
+export function atomicWriteJsonPieces(
+  filePath: string,
+  pieces: Iterable<string>,
+  options: AtomicWriteJsonOptions = {},
+): void {
+  const warn = options.warn ?? defaultWarn;
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  if (!linkCheckedFileToBackup(filePath)) promotePreviousToBackup(filePath, options.validatePrevious, warn);
+  writeFileAtomic(filePath, pieces);
+  const written = identityOf(filePath);
+  if (written) checkedFiles.set(filePath, written);
+  else checkedFiles.delete(filePath);
+}
+
+/** `.bak` becomes a second name of the live file, which the rename that follows then replaces. False: not our file. */
+function linkCheckedFileToBackup(filePath: string): boolean {
+  const known = checkedFiles.get(filePath);
+  const live = known && identityOf(filePath);
+  if (!known || !live) return false;
+  if (live.dev !== known.dev || live.ino !== known.ino || live.size !== known.size || live.mtimeMs !== known.mtimeMs) {
+    return false;
+  }
+  const tempPath = tempPathFor(backupPath(filePath));
+  try {
+    fs.linkSync(filePath, tempPath);
+    fs.renameSync(tempPath, backupPath(filePath));
+    return true;
+  } catch {
+    return false; // a filesystem without hard links: read and copy instead
+  } finally {
+    // Renaming one name of a file onto another name of the same file leaves both (POSIX): a retry after a failed write.
+    fs.rmSync(tempPath, { force: true });
+  }
+}
+
+const PIECE_BUFFER_BYTES = 64 * 1024;
+
+/** Write text pieces to an open file through one small buffer. */
+export function writeTextPieces(fd: number, pieces: Iterable<string>): void {
+  const buffer = Buffer.allocUnsafe(PIECE_BUFFER_BYTES);
+  let used = 0;
+  const flush = (): void => {
+    if (used > 0) fs.writeFileSync(fd, buffer.subarray(0, used));
+    used = 0;
+  };
+  for (const piece of pieces) {
+    const bytes = Buffer.byteLength(piece, 'utf-8');
+    if (used + bytes > buffer.length) flush();
+    if (bytes > buffer.length) fs.writeFileSync(fd, piece, 'utf-8');
+    else used += buffer.write(piece, used, 'utf-8');
+  }
+  flush();
+}
+
+/** `values` as the text of one JSON array, a value a line. `undefined` in the list is written as `null`, as JSON does. */
+export function* jsonArrayPieces(values: Iterable<unknown>): Generator<string> {
+  let first = true;
+  for (const value of values) {
+    yield `${first ? '[\n' : ',\n'}${JSON.stringify(value) ?? 'null'}`;
+    first = false;
+  }
+  yield first ? '[]' : '\n]';
+}
+
 function serialize(filePath: string, value: unknown): string {
   let json: string | undefined;
   try {
@@ -162,13 +255,18 @@ function promotePreviousToBackup(
   writeFileAtomic(backupPath(filePath), previous);
 }
 
-function writeFileAtomic(target: string, contents: string): void {
-  const tempPath = `${target}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+function tempPathFor(target: string): string {
+  return `${target}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+}
+
+function writeFileAtomic(target: string, contents: string | Iterable<string>): void {
+  const tempPath = tempPathFor(target);
   let fd: number | undefined;
   try {
     // 'wx' + a unique name: a collision is a bug, not something to overwrite.
     fd = fs.openSync(tempPath, 'wx', FILE_MODE);
-    fs.writeFileSync(fd, contents, 'utf-8');
+    if (typeof contents === 'string') fs.writeFileSync(fd, contents, 'utf-8');
+    else writeTextPieces(fd, contents);
     fs.fsyncSync(fd);
     fs.closeSync(fd);
     fd = undefined;
