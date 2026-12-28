@@ -59,6 +59,8 @@ let script: Script;
 let onSend: (order: ChatOrder) => OrderSent | undefined;
 /** The channel a new task of the person goes to. */
 let placeOf: (userId: string) => string;
+let startTask: (() => Promise<OrderSent>) | undefined;
+let findOrder: (() => Promise<undefined>) | undefined;
 let changed: () => void;
 let reopen: ChatHost['reopen'];
 /** What the project's owner said to a post that waits for them, and which ones they were asked of. */
@@ -110,6 +112,7 @@ function bot(): ProjectChats {
     lastSaid: async (taskId) => said.get(taskId) ?? [],
     linkOf: (_project, taskId) => `/task/${taskId}`,
     startTask: async (_project, order, files, goes) => {
+      if (startTask) return startTask();
       const channelId = placeOf(order.userId);
       const no = goes(channelId);
       if (no) return { state: 'refused', message: no };
@@ -133,7 +136,11 @@ function bot(): ProjectChats {
       return { state: 'sent', taskId: order.taskId };
     },
     findOrder: async (_project, order) =>
-      arrived.some((each) => each.order.id === order.id) ? { taskId: order.taskId } : undefined,
+      findOrder
+        ? findOrder()
+        : arrived.some((each) => each.order.id === order.id)
+          ? { taskId: order.taskId }
+          : undefined,
     reopen: (...args) => reopen(...args),
     leaveFor: (_project, post) => {
       asked.add(post.id);
@@ -223,6 +230,8 @@ beforeEach(async () => {
   onSend = () => undefined;
   placeOf = () => project.channelId ?? OPEN;
   changed = () => {};
+  startTask = undefined;
+  findOrder = undefined;
   reopen = async (_project, taskId) => ({ ok: true, taskId });
   script = () => 'ok';
   chats = bot();
@@ -1008,13 +1017,41 @@ describe('private tasks (O17, S12)', () => {
     expect(last().text).toBe('clean');
   });
 
-  it('a list with one in it marks the turn', async () => {
+  it('a list leaves out one of another conversation, and says so; asked for, it is there and marks the turn', async () => {
+    let list: any;
     script = async ({ call }) => {
-      await call('list_tasks');
+      list = await call('list_tasks');
+      await call('instruct_task', { task: 'open', context: '' });
+      return 'Sent.';
+    };
+    await say('go on with open');
+    expect(list.tasks.map((each: { id: string }) => each.id)).toEqual(['open']);
+    expect(list.leftOut).toContain('private_too');
+    expect(JSON.stringify(list)).not.toMatch(/secret/i);
+    // It has nothing to do with the rest of the project, which goes on for everyone to see.
+    expect(arrived.map(({ order }) => order.taskId)).toEqual(['open']);
+    expect(last().about).toBeUndefined();
+    script = async ({ call }) => {
+      list = await call('list_tasks', { private_too: true });
       return 'All of them.';
     };
-    await say('what is going on?');
+    await say('what is going on everywhere?');
+    expect(list.tasks).toHaveLength(2);
+    expect(list.leftOut).toBeUndefined();
     expect(last().about).toEqual(['secret']);
+  });
+
+  it('those of two private conversations are not in one report: what follows from one can be given there', async () => {
+    put('dm', { channelId: 'D0OWNER' });
+    script = async ({ call, read }) => {
+      const at = read.includes('"dm"') ? 'dm' : 'secret';
+      return `${at} ${(await call('read_task', { task: at })).ok}`;
+    };
+    await ended('dm');
+    await ended('secret');
+    await settle(NEWS_QUIET_MS);
+    await settle(NEWS_QUIET_MS);
+    expect(written().map((post) => post.about)).toEqual([['dm'], ['secret']]);
   });
 
   it('what was read of one does not go on into a task more people read', async () => {
@@ -1269,6 +1306,54 @@ describe('a private task and who reads what comes of it (O17)', () => {
     expect(posts()[0].about).toEqual(['new2']);
   });
 
+  it('one that was to be in a private channel and was not made: only who asked and the owner hear why', async () => {
+    placeOf = () => CLOSED;
+    onSend = () => ({ state: 'refused', message: '파일을 올리지 못했습니다' });
+    script = async ({ call }) => {
+      refused = await call('start_task', { title: 'Hush', context: '' });
+      return 'Hush was not made.';
+    };
+    await say('hush');
+    expect(refused.why).toContain('파일');
+    expect(last().about).toHaveLength(1);
+    // The same for one that never arrived, and for a turn that is run again.
+    onSend = () => ({ state: 'unknown' });
+    await say('hush again');
+    await settle(ORDER_LOST_MS + 2 * LOOK_AGAIN_MS);
+    expect(last()).toMatchObject({ text: expect.stringContaining('“Hush”'), about: [expect.stringMatching(/^o-/)] });
+  });
+
+  it('a suggestion that follows from a private task brings none of its words to others', async () => {
+    placeOf = () => DM;
+    script = async ({ call }) => {
+      await call('start_task', { title: 'Quiet', context: '' });
+      return 'ok';
+    };
+    await say('the quiet words', { files: [{ name: 'q.png', mimetype: 'image/png', data: Buffer.from('x') }] });
+    placeOf = () => OPEN;
+    put('open');
+    // The report is of another task, and the model names the quiet one.
+    script = async ({ call }) => {
+      await call('suggest_tasks', { items: [{ title: 'Go on', context: '', after_task: 'new2' }] });
+      return 'Shall I?';
+    };
+    await ended('open');
+    await settle(NEWS_QUIET_MS);
+    expect(last().suggestions?.[0]).toMatchObject({ words: '' });
+    expect(last().suggestions?.[0].files).toBeUndefined();
+  });
+
+  it('one that waits in a line is named by its thread: it has another number once it starts', async () => {
+    slack.set('line:utq_1', task('line:utq_1', { channelId: CLOSED, sessionKey: undefined, thread: 'k9' }));
+    script = async ({ call }) => {
+      await call('list_tasks', { private_too: true });
+      return 'One waits.';
+    };
+    await say('what waits?');
+    expect(last().about).toContain('k9');
+    expect(last().about).not.toContain('line:utq_1');
+  });
+
   it('one that waits in the line has no number yet: its thread names it', async () => {
     placeOf = () => CLOSED;
     onSend = () => ({ state: 'sent', threadKey: 'k7' });
@@ -1335,16 +1420,23 @@ describe('a private task and who reads what comes of it (O17)', () => {
     script = remember;
     await say('remember that');
     expect(vault.memory(project.id).view()).toMatchObject({ items: [], proposals: [{}] });
-    // In the project's own private channel its people read it anyway.
+    // The owner's own task in the project's channel saves what it finds by itself, and so may the chat. Not so a guest's.
     makePrivate();
     put('ours', { channelId: CLOSED });
-    script = async ({ call }) => {
-      await call('read_task', { task: 'ours' });
-      await call('project_memory', { op: 'add', kind: 'fact', title: 'Ours is ready' });
-      return 'ok';
-    };
+    put('theirs', { channelId: CLOSED, ownerId: GUEST });
+    const from =
+      (from: string): Script =>
+      async ({ call }) => {
+        await call('read_task', { task: from });
+        await call('project_memory', { op: 'add', kind: 'fact', title: `From ${from}` });
+        return 'ok';
+      };
+    script = from('ours');
     await say('remember this');
-    expect(vault.memory(project.id).view().items).toHaveLength(1);
+    expect(vault.memory(project.id).view()).toMatchObject({ items: [{}], proposals: [{}] });
+    script = from('theirs');
+    await say('and this');
+    expect(vault.memory(project.id).view()).toMatchObject({ items: [{}], proposals: [{}, {}] });
   });
 
   it('in a project without a channel nothing private is at home, and nothing that is not known any more', async () => {
@@ -1395,6 +1487,19 @@ describe('an order goes where it was meant to (O13)', () => {
     expect(arrived).toEqual([]);
     expect(last()).toMatchObject({ text: expect.stringContaining('“Task a”'), tasks: [{ taskId: 'a', how: 'again' }] });
     expect(chats.chat(project.id).unsettledOrders()).toEqual([]);
+  });
+
+  it('words answer only what was asked before they were written', async () => {
+    put('a');
+    let refused: { why?: string } = {};
+    script = async ({ call }) => {
+      refused = await call('pass_answer', { task: 'a' });
+      return 'ok';
+    };
+    waits.set('a', { kind: 'question', id: 'q2', text: 'Which size?', at: Date.now() + 1 });
+    await say('blue');
+    expect(refused.why).toContain('after the person wrote');
+    expect(arrived).toEqual([]);
   });
 
   it('what follows from a task follows from the work it was given, not from whoever answered its question', async () => {
@@ -1550,6 +1655,127 @@ describe('a start of the bot (O9)', () => {
   });
 });
 
+describe('two who say how an order ended (O9)', () => {
+  const instruct =
+    (title = 'Paint'): Script =>
+    async ({ call }) => {
+      await call('start_task', { title, context: '' });
+      return 'ok';
+    };
+  /** The order is on its way until `land` is called. */
+  let land: (sent: OrderSent) => void;
+  const slowly = () => {
+    startTask = () => new Promise((resolve) => (land = resolve));
+  };
+  const orders = () => chats.chat(project.id).read().orders;
+
+  it('one that is on its way is not given up, however long it takes', async () => {
+    slowly();
+    script = instruct();
+    await say('paint');
+    await settle(ORDER_LOST_MS + 3 * LOOK_AGAIN_MS);
+    expect(orders()[0].state).toBe('begun');
+    land({ state: 'sent', taskId: 'new1' });
+    await settle();
+    expect(orders()[0]).toMatchObject({ state: 'sent', taskId: 'new1' });
+    expect(written().map((post) => post.text)).toEqual(['ok']);
+  });
+
+  it('what was archived does not come back with a late answer, nor does an order made after a long wait', async () => {
+    slowly();
+    script = instruct();
+    await say('paint');
+    put('shut', { sessionKey: undefined });
+    let opened = () => {};
+    vault.setArchived(project.id, true);
+    chats.close(project.id);
+    vault.setArchived(project.id, false);
+    land({ state: 'unknown' });
+    await settle();
+    expect(orders()[0].state).toBe('refused');
+    reopen = () => new Promise((resolve) => (opened = () => resolve({ ok: true, taskId: 'shut' })));
+    script = async ({ call }) => {
+      await call('instruct_task', { task: 'shut', context: '' });
+      return 'ok';
+    };
+    await say('go on');
+    vault.setArchived(project.id, true);
+    chats.close(project.id);
+    vault.setArchived(project.id, false);
+    opened();
+    await settle();
+    expect(orders()).toHaveLength(1);
+    expect(arrived).toEqual([]);
+  });
+
+  it('one that cannot be looked for is said to be unsure after a while, and not sent again', async () => {
+    onSend = () => ({ state: 'unknown' });
+    script = instruct();
+    await say('paint');
+    findOrder = async () => {
+      throw new Error('no log');
+    };
+    await killAndRestart();
+    expect(orders()[0].state).toBe('begun');
+    await settle(ORDER_LOST_MS + 2 * LOOK_AGAIN_MS);
+    expect(last().text).toContain('확인하지 못했습니다');
+    expect(arrived).toEqual([]);
+  });
+
+  it('a press whose order was lost can be made again', async () => {
+    script = async ({ call }) => {
+      await call('suggest_tasks', { items: [{ title: 'Paint', context: '' }] });
+      return 'Shall I?';
+    };
+    await say('the rocket');
+    const [idea] = last().suggestions ?? [];
+    onSend = () => ({ state: 'unknown' });
+    expect((await chats.start(project, idea.id, OWNER)).state).toBe('unknown');
+    await settle(ORDER_LOST_MS + 2 * LOOK_AGAIN_MS);
+    onSend = () => undefined;
+    expect((await chats.start(project, idea.id, OWNER)).state).toBe('sent');
+  });
+
+  it('work that may have arrived is nobody’s to go on from: neither the last one’s nor the one’s before', async () => {
+    vault.allow(project.id, { userId: GUEST, by: OWNER });
+    put('a');
+    script = async ({ call }) => {
+      await call('instruct_task', { task: 'a', context: '' });
+      return 'ok';
+    };
+    await say('paint it');
+    onSend = () => ({ state: 'unknown' });
+    await say('wash it', { userId: GUEST });
+    let refused: { why?: string } = {};
+    script = async ({ call }) => {
+      refused = await call('start_task', { title: 'Next', context: '', after_task: 'a' });
+      return 'ok';
+    };
+    await ended('a');
+    await settle(NEWS_QUIET_MS);
+    expect(refused.why).toContain('not known yet');
+  });
+
+  it('a report that is run again names the next step the first run gave, and gives no other', async () => {
+    script = instruct('Plan');
+    await say('plan, then build');
+    let runs = 0;
+    script = async ({ call, read }) => {
+      runs += 1;
+      if (runs === 1) await call('start_task', { title: 'Build', context: '', after_task: 'new1' });
+      if (runs === 1) return new Promise(() => {});
+      expect(read).toContain('started “Build”');
+      return FAILS;
+    };
+    await ended('new1');
+    await settle(NEWS_QUIET_MS);
+    await killAndRestart();
+    await settle(3_600_000);
+    expect(runs).toBe(2);
+    expect(last()).toMatchObject({ cut: 'failed', tasks: [{ taskId: 'new2', how: 'new' }, { taskId: 'new1' }] });
+  });
+});
+
 describe('when something does not work', () => {
   const failing = () => turns.filter((turn) => JSON.stringify(turn.content).includes('<task-news>')).length;
 
@@ -1637,6 +1863,25 @@ describe('when something does not work', () => {
 });
 
 describe('an archived project that is brought back (O18)', () => {
+  it('a turn from before is no news when it ends late, and a post that failed is not asked again meanwhile', async () => {
+    put('a');
+    script = () => FAILS;
+    const post = await say('hello');
+    const before = Date.now();
+    await settle(1_000);
+    vault.setArchived(project.id, true);
+    chats.close(project.id);
+    expect(chats.sayAgain(project.id, post.id)).toBe(false);
+    vault.setArchived(project.id, false);
+    chats.taskNews(project.id, { id: `a:${before}`, taskId: 'a', kind: 'stopped', at: Date.now() }, before);
+    await settle(LOOK_AGAIN_MS * 3);
+    expect(turns).toHaveLength(1);
+    script = () => 'A is done.';
+    await ended('a');
+    await settle(NEWS_QUIET_MS);
+    expect(last().text).toBe('A is done.');
+  });
+
   it('does not tell what its tasks did when they were stopped, or what the bot died in before', async () => {
     put('a');
     vault.openTurn('a', { at: 5, request: 'count' });

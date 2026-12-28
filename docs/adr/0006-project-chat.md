@@ -55,7 +55,9 @@ reviews: [`.prd/51-project-chat-architecture.md`](../../.prd/51-project-chat-arc
    someone who sees the task: who is in a private channel is not known, so one private channel is not as good as another.
    Every way an order can go (the model, a press on a suggestion, a new task in place of a closed one, a restart) is asked
    this at one place, `OrderDesk`, with the channel the task will really be in. What it saves in the memory is a proposal
-   for the owner, unless the task is in the project's own channel.
+   for the owner, unless all it has read is the owner's own work in the project's channel, which may save by itself too.
+   So that one private task does not silence a whole project, the list of tasks leaves out those in other private
+   conversations until the person asks about them.
 9. **A task is on the account of whoever's words it comes from**, also when the project gives the next step by itself. An
    answer to a task's question is no such words: the work stays that of the person who asked for it. A suggestion is on the
    account of the person who presses it. The turns that write reports are the project owner's.

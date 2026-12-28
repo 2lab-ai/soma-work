@@ -142,13 +142,8 @@ export function tellProjectChat(
     // A turn the bot's own stop cuts stays open: the next start finds it, and it is this one.
     const ended = (kind === 'interrupted' ? turn?.at : undefined) ?? unheard;
     if (kind) {
-      getProjectChats()?.taskNews(membership.project.id, {
-        id: endId(taskId, ended ?? at),
-        taskId,
-        kind,
-        at,
-        ...(detail ? { detail } : {}),
-      });
+      const event = { id: endId(taskId, ended ?? at), taskId, kind, at, ...(detail ? { detail } : {}) };
+      getProjectChats()?.taskNews(membership.project.id, event, ended);
     }
     if (unheard !== undefined) projectVault().heard(taskId, unheard);
   } catch (error) {

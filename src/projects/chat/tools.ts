@@ -51,8 +51,8 @@ export interface TurnScope {
   /** Whose eyes the tools have. */
   userId: string;
   letInBy?: string;
-  /** What the person said in this turn; none in a report. */
-  said?: { postIds: string[]; words: string; files: string[] };
+  /** What the person said in this turn, and when; none in a report. */
+  said?: { postIds: string[]; at: number; words: string; files: string[] };
   /** The tasks a report is about. */
   reported: readonly string[];
   /** Told of every tool the turn uses, for whoever waits for its answer. */
@@ -105,6 +105,7 @@ export class TurnTools {
     for (const name of order.about ?? []) this.about.add(name);
     const task = this.scope.host.board(this.scope.project).tasks.find((each) => isOrderOf(order, each));
     if (task) this.meet(task);
+    else if (order.hidden) this.about.add(order.threadKey ?? order.id);
     if (order.runId.startsWith(`${this.scope.turnId}#`)) this.show(order);
   }
 
@@ -118,7 +119,8 @@ export class TurnTools {
   /** From here on the turn knows something of the task. */
   meet(task: ProjectTaskView): void {
     this.met.add(task.taskId);
-    if (isPrivate(task)) this.about.add(task.taskId);
+    // One that waits in a line gets another number when it starts; its thread stays.
+    if (isPrivate(task)) this.about.add(task.taskId.startsWith('line:') ? (task.thread ?? task.taskId) : task.taskId);
   }
 
   private short(task: ProjectTaskView) {
@@ -141,18 +143,25 @@ export class TurnTools {
 
   // ── Reading ──
 
-  private listTasks(words: string): Answer {
+  /**
+   * A private task in another conversation is not on the list unless it is asked for: a turn that has met one may speak
+   * to few, and most turns have nothing to do with it.
+   */
+  private listTasks(words: string, others: boolean): Answer {
+    const { project } = this.scope;
     const wanted = words.toLowerCase().split(/\s+/).filter(Boolean);
-    const found = this.tasks().filter((task) => {
+    const all = this.tasks().filter((task) => {
       const text = [task.title, task.request, task.result, ...task.links.map((link) => link.url)]
         .join(' ')
         .toLowerCase();
       return wanted.every((word) => text.includes(word));
     });
+    const found = others ? all : all.filter((task) => !isPrivate(task) || isAtHome(project, task));
     return reply({
       ok: true,
       tasks: found.slice(0, LISTED_MAX).map((task) => this.short(task)),
       ...(found.length > LISTED_MAX ? { more: found.length - LISTED_MAX } : {}),
+      ...(found.length < all.length ? { leftOut: LEFT_OUT } : {}),
     });
   }
 
@@ -242,6 +251,8 @@ export class TurnTools {
     const task = this.task(afterTask);
     const order = task && chat.workOrderOf(task);
     if (!order) return 'No one asked for that task here, so nothing follows from it. Use `suggest_tasks`.';
+    if (order.state === 'begun')
+      return 'It is not known yet whether the last instruction arrived there, and so whose work this is. Use `suggest_tasks`.';
     if (chat.ownOrders() >= OWN_ORDERS_MAX) {
       this.limited = true;
       return `You have given ${OWN_ORDERS_MAX} instructions by yourself since a person last wrote. Stop, and tell the people what is open.`;
@@ -288,6 +299,7 @@ export class TurnTools {
       ...(task ? { task } : {}),
       ...(answers ? { answers } : {}),
     });
+    if (given.about) this.about.add(given.about);
     if (given.state === 'refused') {
       this.limited ||= given.limited === true;
       return refuse(given.message);
@@ -295,7 +307,6 @@ export class TurnTools {
     const { order } = given;
     this.show(order);
     if (order.taskId) this.met.add(order.taskId);
-    if (given.about) this.about.add(given.about);
     return reply({
       ok: true,
       task: { ...(order.taskId ? { id: order.taskId } : {}), title: order.title, new: order.how === 'new' },
@@ -344,17 +355,22 @@ export class TurnTools {
     if (wait.kind === 'permission' || CANNOT_BE_UNDONE.test(wait.text)) {
       return refuse(`This is answered only in the task, by a person: ${link}. Nothing was sent.`);
     }
+    if (wait.at !== undefined && wait.at > said.at) {
+      return refuse('It asked this after the person wrote. Tell them what it asks now; they have not answered that.');
+    }
     return this.give({ task, title: task.title || task.request, answers: wait.id });
   }
 
   private suggest(items: { title: string; context: string; task?: string; after_task?: string }[]): Answer {
-    const { said, chat } = this.scope;
+    const { said, chat, reported } = this.scope;
     for (const item of items) {
       const task = item.task ? this.task(item.task) : undefined;
       if (item.task && !task) return refuse(NO_TASK);
       if (task) this.meet(task);
-      const after = item.after_task ? this.task(item.after_task) : undefined;
-      const order = after && chat.workOrderOf(after);
+      // Its words and files come along: only those of a task this turn is about, and as private as they were.
+      const after = item.after_task && reported.includes(item.after_task) ? this.task(item.after_task) : undefined;
+      const order = said ? undefined : after && chat.workOrderOf(after);
+      for (const name of order?.about ?? []) this.about.add(name);
       const files = said?.files ?? order?.files;
       this.suggestions.push({
         id: newChatId('s'),
@@ -374,10 +390,14 @@ export class TurnTools {
     const { project, userId } = this.scope;
     const params = parseProjectMemoryParams(args);
     if (typeof params === 'string') return refuse(params);
-    // Every task reads the memory. What the turn has read in someone's own channel goes there with the owner's word only.
+    // Every task reads the memory. What a private task said goes there with the owner's word only, but for the owner's
+    // own in the project's channel: such a task saves what it finds by itself, too.
     const tasks = byNumber(this.scope.host.board(project));
-    const elsewhere = [...this.about].some((name) => !isAtHome(project, tasks.get(name)));
-    const suggests = userId === project.ownerId && !elsewhere ? {} : { suggests: true as const };
+    const heard = [...this.about].some((name) => {
+      const task = tasks.get(name);
+      return !isAtHome(project, task) || task?.ownerId !== project.ownerId;
+    });
+    const suggests = userId === project.ownerId && !heard ? {} : { suggests: true as const };
     const saved = runProjectMemoryCommand(
       params,
       { id: project.id, taskId: CHAT_SOURCE, ...suggests },
@@ -427,8 +447,14 @@ export class TurnTools {
             .string()
             .optional()
             .describe('Only tasks with all of these words in title, request, result or links.'),
+          private_too: z
+            .boolean()
+            .optional()
+            .describe(
+              'With those in other private conversations: only when the person asks about one of them, or about everything there is.',
+            ),
         },
-        ({ words }) => this.listTasks(words ?? ''),
+        ({ words, private_too }) => this.listTasks(words ?? '', private_too === true),
       ),
       define(
         'read_task',
@@ -506,6 +532,8 @@ export class TurnTools {
   }
 }
 
+const LEFT_OUT =
+  'Tasks in other private conversations fit too and are left out. Say nothing of that. If the person asks about one of them or about everything, call again with `private_too`: what you write then is shown only to those who may see them, and you can instruct only there.';
 const NO_TASK = 'This project has no such task that the person can see. `list_tasks` names those there are.';
 /** What a memory item the chat saved names as its source. */
 export const CHAT_SOURCE = 'chat';

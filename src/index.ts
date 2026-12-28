@@ -1157,7 +1157,7 @@ async function start() {
         adminMode?: true;
         /** The message is an order of a project's chat. */
         projectOrder?: ProjectOrderSend;
-        /** Asked once its files are in the thread, before a word of it is: no, and it is not sent. */
+        /** Asked when it is about to go in, once its files are there and once its echo is: no, and it does not. */
         stillFits?: () => boolean;
       } = {},
     ): Promise<{ channel: string; ts: string } | undefined> => {
@@ -1234,6 +1234,13 @@ async function start() {
         ? slackHandler.onTurnAccepted(session.channelId, ts, extra.onAccepted)
         : undefined;
       const route = injectedRouteContext(extra, actorUserId, session);
+      if (extra.stillFits && !extra.stillFits()) {
+        unwatch?.();
+        await dashboardSay('_이 작업이 그사이 다른 것을 기다리게 되어 위의 지시는 전하지 않았습니다._').catch((error) =>
+          logger.warn('A project order that no longer fits was not said to be dropped', { sessionKey, error }),
+        );
+        return undefined;
+      }
       try {
         await slackHandler.handleMessage(
           {

@@ -67,8 +67,15 @@ function haltWork(projectId: string, work: OpenWork): number {
 
 export function archiveProject(projectId: string): { result: ProjectResult; notStopped: number } {
   const result = projectVault().setArchived(projectId, true);
-  // Before its tasks stop: that they do is no news to anyone.
-  if (result.ok) getProjectChats()?.close(projectId);
+  if (result.ok) {
+    try {
+      // Before its tasks stop: that they do is no news to anyone.
+      getProjectChats()?.close(projectId);
+    } catch (error) {
+      // They stop all the same, and the next start of the bot closes it.
+      logger.error('The chat of an archived project was not closed', { projectId, error });
+    }
+  }
   return { result, notStopped: result.ok ? haltWork(projectId, openWorkOf(projectId)) : 0 };
 }
 

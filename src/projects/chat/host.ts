@@ -54,7 +54,7 @@ export interface ChatHostDeps {
     userId: string;
     files: { name: string; mimetype: string; data: Buffer }[];
     order: ProjectOrderSend;
-    /** Asked again once its files are there: a task that has gone on meanwhile waits for something else. */
+    /** Asked again when it is about to go in: a task that has gone on meanwhile waits for something else. */
     stillFits(): boolean;
     onAccepted(): void;
   }): Promise<unknown>;
@@ -108,7 +108,7 @@ export function waitOf({ session, card }: { session: LiveSession; card: Card }):
   const text = questionText(question);
   // By the turn that asked: the same words asked again are another question.
   const id = pendingChoice?.turnId ?? questionTurnId ?? createHash('sha256').update(text).digest('hex');
-  return { kind: 'question', id, text };
+  return { kind: 'question', id, text, ...(pendingChoice ? { at: pendingChoice.createdAt } : {}) };
 }
 
 /** The channel, model and effort of a new task: the project's own where the person can use them, else their own. */

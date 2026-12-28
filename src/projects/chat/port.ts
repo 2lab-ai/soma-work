@@ -20,11 +20,13 @@ export interface TaskWait {
   /** The one that is open now: another one has another id. */
   id: string;
   text: string;
+  /** When it was asked, where that is known. */
+  at?: number;
 }
 
 /** Whether an order is what the task waits for: the answer to this very question, or work when it asks nothing. */
-export const fitsWait = (order: Pick<ChatOrder, 'answers'>, wait: TaskWait | undefined): boolean =>
-  order.answers === wait?.id;
+export const fitsWait = ({ answers }: Pick<ChatOrder, 'answers'>, wait: TaskWait | undefined): boolean =>
+  wait ? wait.kind === 'question' && wait.id === answers : answers === undefined;
 
 export interface ChatFileData extends ChatFile {
   data: Buffer;

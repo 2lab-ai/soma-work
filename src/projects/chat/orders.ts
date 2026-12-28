@@ -46,13 +46,18 @@ export interface OrderInput {
 export type OrderGiven =
   /** `about`: the task's name, when not everyone may know of the task. */
   | { state: 'sent' | 'unknown'; order: ChatOrder; again: boolean; note?: string; about?: string }
-  | { state: 'refused'; message: string; limited?: true };
+  | { state: 'refused'; message: string; limited?: true; about?: string };
 
 const OTHERS_READ =
   '비공개 작업에서 읽은 내용이 들어 있어, 다른 사람도 읽는 대화에는 보내지 않았습니다. 필요한 말은 그 작업에 직접 써 주세요';
+const SHUT = '프로젝트를 보관해서 보내지 않았습니다';
+const UNSURE = '닿았는지 확인하지 못했습니다';
 const NOT_ASKED = '이 작업은 지금 다른 것에 대한 답을 기다립니다. 작업에서 먼저 답해 주세요';
 
 export class OrderDesk {
+  /** The orders that are being sent now: what becomes of them is not to be guessed at. */
+  private readonly flying = new Set<string>();
+
   constructor(
     private readonly host: ChatHost,
     private readonly chat: ChatStore,
@@ -67,7 +72,9 @@ export class OrderDesk {
     if (no) return { state: 'refused', message: no };
     if (task.sessionKey && !task.over) return this.once(project, input);
     // A closed one comes back with its conversation; when it cannot, a new task gets what is on record of it.
+    const { shuts } = this.chat;
     const back = await this.host.reopen(project, task.taskId, input.userId);
+    if (this.chat.shuts !== shuts) return { state: 'refused', message: SHUT };
     if (back.ok) return this.once(project, { ...input, task: { ...task, taskId: back.taskId } });
     if (answers) return { state: 'refused', message: back.message };
     const { task: _closed, ...rest } = input;
@@ -151,15 +158,20 @@ export class OrderDesk {
   /** `refused` is not written down here: whoever sent it says it somewhere, in the same write where it can be. */
   private async send(project: Project, order: ChatOrder): Promise<OrderGiven> {
     let sent: OrderSent;
-    let hidden = false;
+    const { shuts } = this.chat;
+    const goes = (channelId: string): string | undefined => {
+      if (this.chat.shuts !== shuts) return SHUT;
+      const room = { channelId, ownerId: order.userId };
+      if (!this.mayRead(project, order.about, room)) return OTHERS_READ;
+      // Before a word of it is there: whatever becomes of it, what is said of it here is not for everyone.
+      if (isPrivate(room)) this.chat.settleOrder(order.id, 'begun', { hidden: true });
+      return undefined;
+    };
+    this.flying.add(order.id);
     try {
       const files = this.filesOf(order.files ?? []);
       sent = await (order.how === 'new'
-        ? this.host.startTask(project, order, files, (channelId) => {
-            const room = { channelId, ownerId: order.userId };
-            hidden = isPrivate(room);
-            return this.mayRead(project, order.about, room) ? undefined : OTHERS_READ;
-          })
+        ? this.host.startTask(project, order, files, goes)
         : this.host.sendToTask(project, order, files));
     } catch (error) {
       // It may have arrived all the same: it stays open, and `finish` looks for it.
@@ -169,11 +181,13 @@ export class OrderDesk {
         error,
       });
       sent = { state: 'unknown' };
+    } finally {
+      this.flying.delete(order.id);
     }
-    if (sent.state === 'refused') return { state: 'refused', message: sent.message };
-    const now = this.chat.settleOrder(order.id, sent.state === 'sent' ? 'sent' : 'begun', sent) ?? order;
-    // Not on the board yet, or nobody knows where: its order's number names it, and only its people see that.
-    const about = hidden ? { about: now.taskId ?? now.threadKey ?? order.id } : {};
+    const went = sent.state === 'refused' ? {} : sent;
+    const now = this.chat.settleOrder(order.id, sent.state === 'sent' ? 'sent' : 'begun', went) ?? order;
+    const about = now.hidden ? { about: hiddenName(now) } : {};
+    if (sent.state === 'refused') return { state: 'refused', message: sent.message, ...about };
     return { state: sent.state, order: now, again: false, ...about };
   }
 
@@ -184,18 +198,21 @@ export class OrderDesk {
    */
   async finish(project: Project, boot: boolean): Promise<boolean> {
     let said = false;
+    const { shuts } = this.chat;
     for (const order of this.chat.unsettledOrders()) {
+      if (this.flying.has(order.id)) continue;
+      const late = this.chat.now() - order.at > ORDER_LOST_MS;
       try {
         const found = await this.host.findOrder(project, order);
+        // Archived while it was looked for: that has closed them all.
+        if (this.chat.shuts !== shuts) return said;
         if (found) this.chat.settleOrder(order.id, 'sent', found);
         else if (boot) said = (await this.sendNow(project, order)) || said;
-        else if (this.chat.now() - order.at > ORDER_LOST_MS) said = this.lose(project, order);
+        else if (late) said = this.lose(project, order);
       } catch (error) {
-        logger.warn('An open order of a project’s chat was not looked for', {
-          projectId: project.id,
-          orderId: order.id,
-          error,
-        });
+        const { id: orderId } = order;
+        logger.warn('An open order of a project’s chat was not looked for', { projectId: project.id, orderId, error });
+        if (late && !boot) said = this.lose(project, order, UNSURE);
       }
     }
     return said;
@@ -214,12 +231,18 @@ export class OrderDesk {
     const { id, title, how, taskId, about = [] } = order;
     const what = how === 'new' ? `“${title}” 작업을 시작하지 못했습니다` : `“${title}” 작업에 지시가 닿지 않았습니다`;
     const task = this.host.board(project).tasks.find((each) => isOrderOf(order, each));
-    const hidden = task && isPrivate(task) ? [...new Set([...about, task.taskId])] : about;
+    const now = this.chat.unsettledOrders().find((each) => each.id === id);
+    const hidden = new Set(about);
+    if (task && isPrivate(task)) hidden.add(task.taskId);
+    else if (now?.hidden) hidden.add(hiddenName(now));
     this.chat.loseOrder(id, {
       text: `${what}${why ? `: ${why}` : ''}. 다시 시키려면 말해 주세요.`,
       ...(taskId ? { tasks: [{ taskId, how }] } : {}),
-      ...(hidden.length ? { about: hidden } : {}),
+      ...(hidden.size ? { about: [...hidden] } : {}),
     });
     return true;
   }
 }
+
+/** What names a task not everyone may know of, as well as it is known. By an order's number alone only its people see it. */
+const hiddenName = ({ id, taskId, threadKey }: ChatOrder): string => taskId ?? threadKey ?? id;

@@ -23,6 +23,7 @@ import type { ChatFileData, ChatHost } from './port';
 import {
   type ChatEvent,
   type ChatFile,
+  type ChatOrder,
   type ChatPost,
   type ChatState,
   ChatStore,
@@ -186,7 +187,7 @@ export class ProjectChats {
   }
 
   sayAgain(projectId: string, postId: string): boolean {
-    if (!this.of(projectId).chat.movePost(postId, ['failed'], 'queued')) return false;
+    if (!this.active(projectId) || !this.of(projectId).chat.movePost(postId, ['failed'], 'queued')) return false;
     this.changed(projectId);
     this.poke(projectId);
     return true;
@@ -250,11 +251,16 @@ export class ProjectChats {
 
   // ── What tasks do ──
 
-  /** Something ended in a task, or waits for a person. Written down; whether it is told now is asked later. */
-  taskNews(projectId: string, event: Omit<ChatEvent, 'state' | 'postId'>): void {
-    // Of an archived project: that its tasks stop is no news, then or when it is brought back.
+  /**
+   * Something ended in a task, or waits for a person. Written down; whether it is told now is asked later. `since`: when
+   * the turn that ended had started. That a task stops because its project is archived is no news, then or when the
+   * project is brought back.
+   */
+  taskNews(projectId: string, event: Omit<ChatEvent, 'state' | 'postId'>, since = event.at): void {
     if (!this.active(projectId)) return;
-    if (this.of(projectId).chat.addEvent(event)) this.poke(projectId);
+    const { chat } = this.of(projectId);
+    if (since < (chat.read().shutAt ?? 0)) return;
+    if (chat.addEvent(event)) this.poke(projectId);
   }
 
   /** What a task waits for a person with is news as well, seen on its card. */
@@ -273,16 +279,7 @@ export class ProjectChats {
     const live = this.of(projectId);
     live.stop?.abort('project-archived');
     clearTimeout(live.timer);
-    this.quiet(projectId, live.chat);
-  }
-
-  private quiet(projectId: string, chat: ChatStore): void {
-    const kept = chat.exists();
-    if (kept) chat.shut();
-    for (const { taskId, unheard, cut } of projectVault().tasks(projectId)) {
-      if (unheard !== undefined) projectVault().heard(taskId, unheard);
-      if (cut && kept) chat.addEvent(cutEvent(taskId, cut), 'dropped');
-    }
+    live.chat.shut();
   }
 
   /** The project was deleted: its folder is empty, and nothing here may write it again. */
@@ -311,7 +308,8 @@ export class ProjectChats {
   private async settle(project: Project, live: Live): Promise<void> {
     const { chat, desk } = live;
     try {
-      if (project.status !== 'active') this.quiet(project.id, chat);
+      // Archived by a process that did not live to close it.
+      if (project.status !== 'active') chat.shut();
       else {
         this.hearMissed(project);
         if (chat.exists()) {
@@ -335,15 +333,11 @@ export class ProjectChats {
     for (const { taskId, unheard, cut } of vault.tasks(project.id)) {
       if (unheard !== undefined) {
         const failed = byNumber(this.host.board(project)).get(taskId)?.note === 'failed';
-        this.taskNews(project.id, {
-          id: endId(taskId, unheard),
-          taskId,
-          kind: failed ? 'failed' : 'done',
-          at: this.now(),
-        });
+        const kind = failed ? 'failed' : 'done';
+        this.taskNews(project.id, { id: endId(taskId, unheard), taskId, kind, at: this.now() }, unheard);
         vault.heard(taskId, unheard);
       }
-      if (cut) this.taskNews(project.id, cutEvent(taskId, cut));
+      if (cut) this.taskNews(project.id, cutEvent(taskId, cut), cut.since);
     }
   }
 
@@ -489,9 +483,10 @@ export class ProjectChats {
       return !this.host.goesOn(event.taskId);
     });
     chat.dropEvents(over);
+    // Those of one private conversation together: what follows from them can be given there.
     const readers = (event: ChatEvent) => {
       const task = tasks.get(event.taskId);
-      return task && !isPrivate(task) ? 'all' : (task?.ownerId ?? project.ownerId);
+      return task && !isPrivate(task) ? 'all' : `${task?.channelId} ${task?.ownerId}`;
     };
     return ready.filter((event) => readers(event) === readers(ready[0]));
   }
@@ -539,6 +534,7 @@ export class ProjectChats {
         ? {
             said: {
               postIds: turn.postIds,
+              at: Math.max(...posts.map((post) => post.at)),
               words: posts.map((post) => post.text).join('\n\n'),
               files: posts.flatMap((post) => (post.files ?? []).map((file) => file.id)),
             },
@@ -547,14 +543,17 @@ export class ProjectChats {
       reported,
     });
 
+    const given = chat.ordersFor(turn.id, runId, turn.postIds);
+    for (const order of given) tools.recall(order);
+
     let result: Awaited<ReturnType<ChatHost['think']>>;
     try {
       const account = await host.account(project, turn.userId);
       const content = [
         { type: 'text' as const, text: this.earlier(project, chat, turn, tools) },
         ...(turn.kind === 'person'
-          ? this.message(project, chat, posts, turn, tools)
-          : [{ type: 'text' as const, text: await this.news(project, chat, events, tools) }]),
+          ? this.message(project, posts, given)
+          : [{ type: 'text' as const, text: await this.news(project, chat, events, given, tools) }]),
       ];
       live.growing = { text: '', userId: turn.userId };
       result = await host.think({
@@ -675,15 +674,7 @@ export class ProjectChats {
     return postsText(posts);
   }
 
-  private message(
-    project: Project,
-    chat: ChatStore,
-    posts: readonly ChatPost[],
-    turn: ChatTurn,
-    tools: TurnTools,
-  ): HostTurnBlock[] {
-    const given = chat.ordersFor(turn.id, `${turn.id}#${turn.tries}`, turn.postIds);
-    for (const order of given) tools.recall(order);
+  private message(project: Project, posts: readonly ChatPost[], given: readonly ChatOrder[]): HostTurnBlock[] {
     const named = posts.map((post) => ({ post, name: this.host.nameOf(post.userId) }));
     const files = posts
       .flatMap((post) => post.files ?? [])
@@ -695,6 +686,7 @@ export class ProjectChats {
     project: Project,
     chat: ChatStore,
     events: readonly ChatEvent[],
+    given: readonly ChatOrder[],
     tools: TurnTools,
   ): Promise<string> {
     const tasks = byNumber(this.host.board(project));
@@ -721,10 +713,10 @@ export class ProjectChats {
           kind: event.kind,
           ...(event.detail || wait ? { detail: wait?.text ?? event.detail } : {}),
           answer,
-          ...(order ? { askedFor: order.words } : {}),
+          ...(order?.state === 'sent' ? { askedFor: order.words } : {}),
         };
       }),
     );
-    return reportText(items);
+    return reportText(items, given);
   }
 }

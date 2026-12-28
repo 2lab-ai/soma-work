@@ -285,16 +285,19 @@ export function projectBoard(project: Project, liveOf: (taskId: string) => LiveT
 
 /**
  * The board's tasks by every name they had: a number that was said before its thread took another card still names it,
- * and so does the thread, by which one is known that had no number yet.
+ * and so does the thread, by which one is known that had no number yet. A thread with tasks of two people names none.
  */
-export function byNumber(board: Pick<ProjectBoard, 'tasks'>): Map<string, ProjectTaskView> {
-  return new Map(
-    board.tasks.flatMap((task) =>
-      [task.taskId, ...(task.earlier ?? []), ...(task.thread ? [task.thread] : [])].map(
-        (name) => [name, task] as const,
-      ),
-    ),
-  );
+export function byNumber({ tasks }: Pick<ProjectBoard, 'tasks'>): Map<string, ProjectTaskView> {
+  const named = new Map<string, ProjectTaskView>();
+  const twice = new Set<string>();
+  for (const task of tasks) {
+    if (!task.thread) continue;
+    if (named.has(task.thread)) twice.add(task.thread);
+    named.set(task.thread, task);
+  }
+  for (const thread of twice) named.delete(thread);
+  for (const task of tasks) for (const number of [task.taskId, ...(task.earlier ?? [])]) named.set(number, task);
+  return named;
 }
 
 function summed(tasks: ProjectTaskView[]): ProjectBoard {

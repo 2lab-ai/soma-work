@@ -210,6 +210,8 @@ export function registerProjectChatRoutes(
       if (post.userId !== viewer.userId && !projectVault().mayInstruct(project, viewer.userId)) {
         return void reply.status(403).send({ error: '쓴 사람만 다시 물을 수 있습니다' });
       }
+      const refused = newTaskRefusal(viewer, project.id, {});
+      if (refused) return void reply.status(refused.status).send({ error: refused.message });
       if (!chats.sayAgain(project.id, request.params.post)) {
         return void reply.status(409).send({ error: '이미 답하고 있거나 답한 말입니다' });
       }

@@ -474,11 +474,17 @@ describe('projectBoard', () => {
       recordProjectTask({ taskId: 't2', channelId: 'C0', terminated: true } as never, 'C0-t1', { ended: true });
       expect(board().tasks).toMatchObject([{ taskId: 't2', group: 'review', earlier: ['t1'] }]);
       expect([...byNumber(board()).entries()].map(([id, { taskId }]) => [id, taskId])).toEqual([
-        ['t2', 't2'],
-        ['t1', 't2'],
         // An order to a task that had no number yet knows the thread alone.
         ['C0-t1', 't2'],
+        ['t2', 't2'],
+        ['t1', 't2'],
       ]);
+    });
+
+    it('a thread with tasks of two people names neither', () => {
+      const row = (taskId: string, ownerId: string) => ({ taskId, ownerId, thread: 'C0-1' });
+      const named = byNumber({ tasks: [row('a', 'U1'), row('b', 'U2'), row('c', 'U1')] as never });
+      expect([...named.keys()]).toEqual(['a', 'b', 'c']);
     });
 
     it('the card that runs is the row, also when it is the older one brought back', () => {

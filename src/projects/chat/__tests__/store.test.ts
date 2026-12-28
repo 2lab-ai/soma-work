@@ -5,7 +5,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { projectDir } from '@soma/process-shared/projects/memory.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { type ChatOrder, ChatStore } from '../store';
+import { type ChatOrder, ChatStore, isOrderOf } from '../store';
 
 const PROJECT = 'p-0123456789abcdef';
 const OWNER = 'U0OWNER';
@@ -233,7 +233,7 @@ describe('orders', () => {
     expect(chat.workOrderOf({ taskId: 'task2', thread: 'work:C1:2.2' })).toBeUndefined();
   });
 
-  it('a task’s work is the last it was given: no answer to a question, and nothing that has not arrived', () => {
+  it('a task’s work is the last it was given: no answer to a question, nothing that went nowhere', () => {
     const give = (over: object, state: 'sent' | 'refused' | undefined) => {
       const { order: made } = chat.beginOrder(order({ how: 'again', taskId: 'task1', ...over }));
       if (state) chat.settleOrder(made.id, state);
@@ -242,8 +242,28 @@ describe('orders', () => {
     const work = give({ key: 'a' }, 'sent');
     give({ key: 'b', answers: 'q1' }, 'sent');
     give({ key: 'c' }, 'refused');
-    give({ key: 'd' }, undefined);
     expect(chat.workOrderOf({ taskId: 'task9', earlier: ['task1'] })?.id).toBe(work);
+    // Perhaps it arrived: whose work it is now is not known.
+    const open_ = give({ key: 'd' }, undefined);
+    expect(chat.workOrderOf({ taskId: 'task1' })).toMatchObject({ id: open_, state: 'begun' });
+  });
+
+  it('by a number it is that task’s alone; by a thread, the task of who asked for it', () => {
+    const { order: numbered } = chat.beginOrder(order({ key: 'a', taskId: 'task1', threadKey: 'work:C1:1.1' }));
+    const { order: bare } = chat.beginOrder(order({ key: 'b', threadKey: 'work:C1:1.1' }));
+    const row = { thread: 'work:C1:1.1' };
+    expect(isOrderOf(numbered, { ...row, taskId: 'task2' })).toBe(false);
+    expect(isOrderOf(bare, { ...row, taskId: 'task2', ownerId: 'U0OTHER' })).toBe(false);
+    expect(isOrderOf(bare, { ...row, taskId: 'task2', ownerId: OWNER })).toBe(true);
+  });
+
+  it('what became of one is said once: a later word does not open or change it', () => {
+    const { order: made } = chat.beginOrder(order());
+    chat.settleOrder(made.id, 'begun', { threadKey: 'work:C1:1.1', hidden: true });
+    chat.settleOrder(made.id, 'sent', { taskId: 'task1' });
+    chat.settleOrder(made.id, 'begun');
+    chat.settleOrder(made.id, 'refused');
+    expect(open().read().orders[0]).toMatchObject({ state: 'sent', taskId: 'task1', hidden: true });
   });
 
   it('one that is lost is said in the same write, once', () => {

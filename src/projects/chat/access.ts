@@ -39,12 +39,10 @@ export function seesPost(
   post: ChatPost,
   tasks: ReadonlyMap<string, Seen>,
 ): boolean {
-  if (viewer.userId === project.ownerId) return true;
-  if (post.by === 'person') {
-    if (post.userId === viewer.userId) return true;
-    // Before its answer nobody knows yet what it is about.
-    if (post.state !== 'answered') return viewer.isAdmin === true;
-  }
+  // An answer is made of what the one who asked could see (`TurnTools` reads with their eyes), a report of what the owner can.
+  if (viewer.userId === project.ownerId || viewer.userId === post.userId) return true;
+  // Before its answer nobody knows yet what someone's post is about.
+  if (post.by === 'person' && post.state !== 'answered') return viewer.isAdmin === true;
   return (post.about ?? []).every((taskId) => {
     const task = tasks.get(taskId);
     // One nothing is known of any more: not to be shown to someone who might not have seen it.

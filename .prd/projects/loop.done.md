@@ -47,3 +47,20 @@ Loop: [`loop.md`](loop.md) · 라운드가 닫힐 때마다 맨 아래에 붙인
 | W5 | ✅ | 화면: 가운데 채팅, 옆 창의 작업 · 컨텍스트 · 크론잡 · 사용량 · 공개와 허락, 휴대폰 | O5 O20–O23 | `projects-chat-client.ts` · `projects-page.ts`. 대조 시트는 로컬에만 두었다(공개 레포) |
 | W6 | ✅ | 다른 사람과 비공개 작업, 사용량 한 줄 | O17 O19 | `src/projects/chat/access.ts` · `project-views.ts` `chatUsage` |
 | W7 | ✅ | 실제 모델과 실제 Slack으로 S1–S16, 문서(features · architecture · CLAUDE.md), ADR 0006 | 50 §5 §7 | 아래 표. 실제 Slack만 W8로 남겼다 |
+
+### 같은 날 뒤 — 코드 전체 리뷰의 고침
+
+세 엔진이 코드 전체를 따로 읽고(51 §6의 3차 · 4차) 찾은 것을 고쳤다. 고치기 전에 실패하는 시험을 붙였고, 강제 종료와 실제 모델을 다시 돌렸다(51 §7). 위 표에 더할 증거:
+
+| 번호 | 더한 증거 |
+|---|---|
+| S4 | 시험 `a report that is run again names the next step the first run gave, and gives no other` |
+| S5 | 시험 `a correction and a new piece of work in one message go to two places at once (S5)` |
+| S6 | 시험 `a press on a suggestion is asked the same: who reads it, and what the task waits for` |
+| S8 | 시험 `words answer only what was asked before they were written` |
+| S9 | 강제 종료 120번, 끝 400개가 한 번씩 · 시험 `nothing starts in a chat until it is known what became of its orders` |
+| S12 | 실제 모델(DM 작업이 하나 있는 프로젝트) · 시험 묶음 `a private task and who reads what comes of it (O17)` |
+| S14 | 시험 `what someone told a task directly, and what came of it, is there for the chat to read (S14)` |
+| S16 | 시험 `on a phone the chat is the first tab, and a task, its list and the chat are one press apart (S16)` |
+
+위 표의 "봇" 열은 이 고침 전의 코드에서 지난 것이다.

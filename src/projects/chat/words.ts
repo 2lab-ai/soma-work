@@ -137,8 +137,19 @@ export interface ReportItem {
   askedFor?: string;
 }
 
-export const reportText = (items: readonly ReportItem[]): string =>
-  `${REPORT_PROMPT}\n\n<task-news>\n${JSON.stringify(items, null, 1)}\n</task-news>`;
+/** What a run of the turn that did not come to its end gave, or an earlier try of the same words. */
+const givenText = (given: readonly ChatOrder[]): string =>
+  [
+    'You were interrupted while you answered this. What you had already given to tasks for it, and must not give again:',
+    ...given.map((order) => `- ${order.how === 'new' ? 'started' : 'instructed'} “${order.title}”`),
+  ].join('\n');
+
+export const reportText = (items: readonly ReportItem[], given: readonly ChatOrder[]): string =>
+  [
+    REPORT_PROMPT,
+    `<task-news>\n${JSON.stringify(items, null, 1)}\n</task-news>`,
+    ...(given.length ? [givenText(given)] : []),
+  ].join('\n\n');
 
 const clock = (at: number): string => new Date(at).toISOString().replace(/:\d\d\.\d+Z$/, 'Z');
 
@@ -162,15 +173,5 @@ export function messageText(
   now: number,
 ): string {
   const said = posts.map(({ post, name }) => `<message from=${JSON.stringify(name)}>\n${post.text}\n</message>`);
-  const before = given.map((order) => `- ${order.how === 'new' ? 'started' : 'instructed'} “${order.title}”`);
-  return [
-    `It is ${clock(now)}.`,
-    ...said,
-    ...(before.length
-      ? [
-          'You were interrupted while you answered this. What you had already given to tasks for it, and must not give again:',
-          ...before,
-        ]
-      : []),
-  ].join('\n\n');
+  return [`It is ${clock(now)}.`, ...said, ...(given.length ? [givenText(given)] : [])].join('\n\n');
 }

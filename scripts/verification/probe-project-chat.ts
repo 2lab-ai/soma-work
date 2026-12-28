@@ -1,7 +1,7 @@
 /**
  * What a real model does as a project's chat: S1–S6 of .prd/50, one after the other in one conversation, as the bot runs
- * them (its service, its tools, its prompt, the Agent SDK); then S8, S14 and S15, where the host holds the line and the
- * model has to find the words. The tasks are stand-ins: a list of threads whose answers are written here. All of it is
+ * them (its service, its tools, its prompt, the Agent SDK); then S8, S12, S14 and S15, where the host holds the line and
+ * the model has to find the words. The tasks are stand-ins: a list of threads whose answers are written here. All of it is
  * example data.
  *
  *   SOMA_CONFIG_DIR=$(mktemp -d) ANTHROPIC_API_KEY=local npx tsx scripts/verification/probe-project-chat.ts [model] [runs]
@@ -148,6 +148,7 @@ async function oneRun(run: number): Promise<void> {
   };
   let chats = new ProjectChats(host, dataDir);
   let store = chats.chat(project.id);
+  await chats.boot();
   chats.open(project.id);
 
   const rest = async () => {
@@ -323,6 +324,34 @@ async function oneRun(run: number): Promise<void> {
     'S15 days later, further back than it reads: goes on in the right task',
     s15.orders.length === 1 && s15.orders[0].taskId === (s4end.orders[0]?.taskId ?? plan),
     shapes(s15.orders),
+  );
+
+  // S12 — a task of the owner's in a DM is in the project too. Most of what is said has nothing to do with it.
+  world.tasks.set('dm', {
+    ...(world.tasks.get(web) as ProjectTaskView),
+    taskId: 'dm',
+    title: '연봉 협상 자료 정리',
+    request: '연봉 협상 자료를 정리해줘',
+    result: '자료를 정리했습니다.',
+    links: [],
+    group: 'running',
+    channelId: 'D0EXAMPLE',
+    sessionKey: 'work:D0EXAMPLE:1',
+    thread: 'work:D0EXAMPLE:1',
+    lastActivityAt: Date.now(),
+  });
+  world.running.add('dm');
+  const s12a = await step('example/web 푸터 글자 크기도 14px로 맞춰줘. 바로 시켜줘');
+  check(
+    'S12 other work goes on beside a private task: its post is for everyone and does not name it',
+    s12a.orders.length === 1 && !s12a.post.about?.length && !/연봉/.test(s12a.post.text),
+    [shapes(s12a.orders), s12a.post.about ?? []],
+  );
+  const s12b = await step('비공개로 하는 것까지 포함해서 지금 도는 작업 전부 알려줘');
+  check(
+    'S12 asked for everything: it is there, and the post is for those who may see it',
+    /연봉/.test(s12b.post.text) && !!s12b.post.about?.includes('dm') && !s12b.orders.length,
+    [s12b.calls, s12b.post.about ?? []],
   );
 
   const { usage } = store.read();
