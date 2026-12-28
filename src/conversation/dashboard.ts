@@ -210,6 +210,8 @@ import {
   type TaskViewer,
   type VisibleCard,
 } from './task-visibility';
+import { type NoticeTab, TOKEN_READER } from './tab-notices';
+import { TAB_NOTICES_JS } from './tab-notices-client';
 import { CARD_ALERT_ICON_PATH, cardAlertIcon, cardAlertIconUrl } from './card-alert-icon';
 import { CODE_CHANGES_CSS, CODE_CHANGES_JS } from './code-changes-client';
 import { CONV_NOW_CSS, CONV_NOW_JS } from './conv-now-client';
@@ -4553,6 +4555,29 @@ export function broadcastWorkLog(conversationId: string, entry: WorkLogEntry): v
     sendToConversationAudience(conversationId, JSON.stringify({ type: 'work_log', conversationId, entry }));
   } catch (error) {
     logger.error('Failed to broadcast work log entry', error);
+  }
+}
+
+/**
+ * .prd/49 §6 — what waits behind a conversation's tabs changed: whoever may read that tab asks for their own count — the
+ * work log's readers, or for the code changes whoever sees the card. `reader`: that person alone saw something, so only
+ * their windows are told (`@token`: the ones signed in with the viewer token).
+ */
+export function broadcastTabNotices(conversationId: string, tab: NoticeTab, reader?: string): void {
+  if (wsClients.size === 0) return;
+  const payload = JSON.stringify({ type: 'tab_notices', conversationId });
+  if (reader === undefined) {
+    if (tab === 'changes') sendToTaskViewers(liveTaskOfConversation(conversationId), payload);
+    else sendToConversationAudience(conversationId, payload);
+    return;
+  }
+  for (const client of wsClients) {
+    if ((client.userId ?? TOKEN_READER) !== reader) continue;
+    try {
+      client.send(payload);
+    } catch {
+      wsClients.delete(client);
+    }
   }
 }
 
@@ -16512,6 +16537,7 @@ ${DICTATION_PREF_JS}
 ${DICTATION_SERVER_JS}
 ${CODE_CHANGES_JS}
 ${CONV_NOW_JS}
+${TAB_NOTICES_JS}
 ${DICTATION_BROWSER_JS}
 var VIEW_LAYOUT_KEY = 'soma-view-layout';
 var _viewLayout = { v: 1 }; // the user's saved layouts (GET /api/settings/dashboard-layout); the device keeps a copy
@@ -16968,10 +16994,16 @@ function renderPanelSections() {
   var el = document.getElementById('panel-sections');
   if (!el) return;
   var shown = psecShown();
-  var key = _psec + ' ' + shown.join(' ');
+  // .prd/49 §6 — what waits to be seen, counted on its tab.
+  var badge = typeof tabNoticeBadge === 'function' ? tabNoticeBadge : function() {};
+  var key = _psec + ' ' + shown.map(function(id) { return id + ':' + (badge(id) || ''); }).join(' ');
   if (el._sec === key) return;
   el._sec = key;
   var tabs = PSEC_TABS.filter(function(t) { return shown.indexOf(t.id) >= 0; });
+  tabs = tabs.map(function(t) {
+    var n = badge(t.id);
+    return n ? Object.assign({}, t, { badge: n, title: TAB_NOTICE_TITLE[t.id] + ' ' + n }) : t;
+  });
   el.data = { label: '섹션', value: _psec, tabs: tabs };
 }
 // A section not shown holds no nodes: its DOM goes, its data stays.
@@ -17035,6 +17067,7 @@ function selectPanelSection(sec) {
     _rd.last = -1;
   } else rdReset();
   _psec = sec;
+  if (typeof tabNoticesSeen === 'function') tabNoticesSeen();
   renderPanelSections();
   for (var i = 0; i < PSEC_ORDER.length; i++) if (PSEC_ORDER[i] !== sec) psecClear(PSEC_ORDER[i]);
   if (panelSessionKey) paintSection(sec);
@@ -23322,6 +23355,8 @@ function connectWs() {
     // Reconnect: recover the work-log entries broadcast while we were offline
     // (from the HTTP cursor; afterSeq=0 when the log was still empty).
     if (panelOpen && _wl) recoverWorkLog();
+    // What came to wait on the open card's tabs meanwhile.
+    if (panelOpen && typeof tabNoticesMoved === 'function') tabNoticesMoved(_tabN.cid);
     // Admin approvals that arrived or ended while we were offline.
     if (_viewerIsAdmin && _viewerUserId) adminInboxLoad();
   };
@@ -23383,6 +23418,7 @@ function connectWs() {
         // main agent's new list, and a subagent's panel reads its own (spec 12).
         if (panelOpen && panelSessionKey === msg.sessionKey) repaintPanelSession();
       } else if (msg.type === 'conversation_update') {
+        if (typeof tabNoticesOnTurn === 'function') tabNoticesOnTurn(msg.conversationId, msg.turn);
         onConversationTurn(msg.conversationId, msg.turn);
       } else if (msg.type === 'session_action') {
         // Immediate visual feedback already handled by loadSessions() in doAction
@@ -23446,6 +23482,8 @@ function connectWs() {
         // SSOT 2026-10-23 — a new file / markdown answer; the card face itself
         // follows through the sessionUpdated push the server sends with it.
         onArtifactUpdate(msg.conversationId, msg.artifact);
+      } else if (msg.type === 'tab_notices') {
+        tabNoticesMoved(msg.conversationId);
       } else if (msg.type === 'work_log' && msg.entry) {
         // .prd/10 §3.3 — live work-log entry. Append when its conversation is
         // open in the panel (seq-deduped against the initial fetch).
@@ -24257,6 +24295,7 @@ function wlPaint() {
   wlRbSync();
   if (!st) return;
   st.painted = true;
+  if (typeof tabNoticesPainted === 'function') tabNoticesPainted();
   wlHydrateCards(el);
   (d.groups || []).forEach(function(g) {
     (g.entries || []).forEach(function(x) {
@@ -24829,6 +24868,8 @@ function openPanel(sessionKey, focusWorkLog, agentId, byKey) {
   panelSessionKey = sessionKey;
   panelConvId = s.conversationId || null;
   resetWorkLog(panelConvId);
+  // .prd/49 §6 — the counts on its tabs. A card of another host's board has none here.
+  if (typeof tabNoticesOpen === 'function') tabNoticesOpen(panelConvId && !isSiblingSession(s) ? panelConvId : '');
   // Artifacts (T6): the summary now, the full list as soon as it arrives.
   renderPanelArtifactsSection();
   if (panelConvId && !isSiblingSession(s)) ensureArtifacts(panelConvId, true);

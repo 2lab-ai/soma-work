@@ -12,9 +12,11 @@
  *   S7  every server string shows as text
  *   S8  a read that ended without everything says what is missing — never 다 읽음
  *   S9  answers that arrive out of order: the read shown is the newest answer's
+ *   S10 the count on the tab (.prd/49 §6) goes when the end of the read is on screen
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CODE_CHANGES_JS } from '../code-changes-client';
+import { TAB_NOTICES_JS } from '../tab-notices-client';
 
 interface El {
   innerHTML: string;
@@ -488,6 +490,62 @@ describe('the 변경점 tab says what the read behind it does', () => {
     await settle();
     expect(panel().querySelector('img')).toBeNull();
     expect(status()).toContain('<img src=x onerror=alert(1)>');
+  });
+
+  it('S10 — what waited behind the tab (§6) has been seen once the end of the read is on screen, not before', async () => {
+    const run = (more: object) => ({ startedAt: T0, steps: [{ kind: 'scan', startedAt: T0 }], ...more });
+    const marks: number[] = [];
+    let count = 1;
+    let upTo = 7;
+    let state: Answer = { doc: null, live: true, progress: run({ state: 'running' }), now: T0 };
+    const fetchFn = async (url: string, init?: { method?: string; body?: string }) => {
+      if (init?.method === 'POST') {
+        marks.push(JSON.parse(init.body ?? '').upTo);
+        count = 0;
+      }
+      const said = url.includes('/notices') ? { changes: { count, upTo } } : state;
+      if (said === 'fail') throw new Error('network');
+      if (said === 'silence') return new Promise(() => {});
+      return { ok: true, status: 200, json: async () => said };
+    };
+    const page = new Function(
+      'fetch',
+      `var panelOpen = true, _psec = 'conv', _csrfToken = '', _panelTurnsList = [], _wl = null;
+      function renderPanelSections() {}
+      ${CODE_CHANGES_JS}
+      ${TAB_NOTICES_JS}
+      return { open: tabNoticesOpen, moved: tabNoticesMoved,
+        show: function(sec) { _psec = sec; tabNoticesSeen(); if (sec === 'changes') chgOpen('c1'); } };`,
+    )(fetchFn) as { open(cid: string): void; moved(cid: string): void; show(sec: string): void };
+    page.open('c1');
+    await settle();
+    page.show('changes');
+    await pass(3_000);
+    expect(status()).toContain('읽는 중');
+    expect(marks).toEqual([]);
+    // The server is gone for a while: how the read ended is not known.
+    state = 'fail';
+    await pass(1_000);
+    expect(marks).toEqual([]);
+    state = { doc: null, live: true, progress: run({ state: 'failed', endedAt: T0 + 9 }), now: T0 };
+    await pass(2_000);
+    expect(status()).toContain('끝까지 읽지 못했어요');
+    expect(marks).toEqual([7]);
+    await pass(60_000);
+    expect(marks).toEqual([7]);
+    // A later read fails while the tab still says how the first one ended: seen once the tab was told of it.
+    [count, upTo] = [1, 9];
+    const told = state;
+    state = 'silence';
+    page.moved('c1');
+    await pass(3_000);
+    expect(status()).toContain('끝까지 읽지 못했어요');
+    expect(marks).toEqual([7]);
+    state = told;
+    await pass(30_000);
+    page.show('changes');
+    await pass(1_000);
+    expect(marks).toEqual([7, 9]);
   });
 
   it('chgSpan — tenths under ten seconds, then seconds, then minutes', () => {
