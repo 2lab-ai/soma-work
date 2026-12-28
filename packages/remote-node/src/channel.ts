@@ -37,7 +37,7 @@ export interface FrameChannel {
   /** Called once, when the channel closes for any reason. */
   onClose(listener: (info: ChannelClose) => void): void;
   /** `info.lost`: this end closes it because the connection to the peer is already gone ({@link ChannelClose.lost}). */
-  close(reason?: string, info?: { readonly lost?: true }): void;
+  close(reason?: string, info?: Pick<ChannelClose, 'lost'>): void;
   readonly isClosed: boolean;
   /**
    * True while nothing sent on this channel can have reached its peer — its connection has not opened, and may never

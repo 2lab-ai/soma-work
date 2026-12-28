@@ -5393,7 +5393,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     }
 
     // A node card whose connection to its node went for a moment: the work is intact there, only this turn ended.
-    if (isNodeConnectionLost(combined)) return true;
+    if (isNodeConnectionLost(String(error?.message || ''))) return true;
 
     const recoverablePatterns = [
       'process exited with code',

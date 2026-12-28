@@ -173,6 +173,24 @@ describe('webSocketFrameChannel', () => {
     expect((await closedBy((socket) => socket.close(1000, 'exited'))).lost).toBeUndefined();
     expect((await closedBy((socket) => socket.close(1009))).lost).toBeUndefined();
 
+    const failing = (error: Error) => {
+      const on = new Map<string, (value: unknown) => void>();
+      const channel = webSocketFrameChannel({
+        readyState: 1,
+        send() {},
+        close() {},
+        on: (event, listener) => on.set(event, listener),
+      });
+      const closes: ChannelClose[] = [];
+      channel.onClose((info) => closes.push(info));
+      on.get('error')?.(error);
+      return closes[0];
+    };
+    expect(failing(new Error('read ECONNRESET'))).toMatchObject({ lost: true });
+    const refused = failing(Object.assign(new Error('too big'), { code: 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH' }));
+    expect(refused).toMatchObject({ malformed: true });
+    expect(refused.lost).toBeUndefined();
+
     const mine = webSocketFrameChannel(new WebSocket(url));
     const mineCloses: ChannelClose[] = [];
     mine.onClose((info) => mineCloses.push(info));

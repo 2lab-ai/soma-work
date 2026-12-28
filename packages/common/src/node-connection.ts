@@ -5,7 +5,10 @@
  */
 export const NODE_CONNECTION_LOST_TEXT = 'the connection to the node was lost before the CLI exited';
 
-/** Whether an error's text says the turn ended on a lost node connection: run again, it may well go through. */
-export function isNodeConnectionLost(text: string): boolean {
-  return text.toLowerCase().includes(NODE_CONNECTION_LOST_TEXT.toLowerCase());
+/**
+ * Whether an error's message says the turn ended on a lost node connection: run again, it may well go through. Only the
+ * main side's own words count: the close reason follows them in parentheses and can be the node's text.
+ */
+export function isNodeConnectionLost(message: string): boolean {
+  return message.split('(', 1)[0].includes(NODE_CONNECTION_LOST_TEXT);
 }

@@ -256,11 +256,17 @@ describe('RemoteClaudeProcess', () => {
     expect(isNodeConnectionLost(lost.errors[0].message)).toBe(true);
     expect(lost.errors[0].message).toContain('liveness: no answer from the peer for 6000 ms');
 
-    for (const reason of ['node revoked', 'main host stopping', 'protocol: a frame out of order']) {
+    const words = lost.errors[0].message;
+    // The close reason can be the node's own text: one that repeats the words makes no loss of an end it chose.
+    for (const reason of ['node revoked', 'main host stopping', 'protocol: a frame out of order', words]) {
       const ended = newProcess();
-      ended.close({ initiatedLocally: true, reason });
+      ended.close({ initiatedLocally: false, reason });
       expect(isNodeConnectionLost(ended.errors[0].message)).toBe(false);
     }
+    // Nothing of the turn reached the node: not run again by itself, whatever else the close says.
+    const unreached = newProcess();
+    unreached.close({ initiatedLocally: false, reason: 'socket closed (1006)', lost: true, neverOpened: true });
+    expect(isNodeConnectionLost(unreached.errors[0].message)).toBe(false);
   });
 
   it('a channel that closes after the exit is not an error', () => {

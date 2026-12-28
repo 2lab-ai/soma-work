@@ -429,6 +429,12 @@ describe('RN-10b — a node turn survives a short connection drop (hub)', () => 
     broken.peer.socket.send('not a frame');
     await waitFor(() => broken.seen.closes.length === 1);
     expect(broken.seen.closes[0]?.lost).toBeUndefined();
+
+    const running = await open(addNode());
+    main.services.hub.close(); // this host stops: its restart resumes the turn, not a retry
+    await waitFor(() => running.seen.closes.length === 1);
+    expect(running.seen.closes[0]).toMatchObject({ reason: 'main host stopping' });
+    expect(running.seen.closes[0]?.lost).toBeUndefined();
   });
 
   it('a resume token dies with its control connection: a dial on it after a reconnect is refused', async () => {

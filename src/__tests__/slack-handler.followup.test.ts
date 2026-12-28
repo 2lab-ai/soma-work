@@ -2901,11 +2901,13 @@ describe('SlackHandler — follow-up queue host', () => {
     it('does not wait for a node that was removed, past a day, or on a card of the main host', async () => {
       online = false;
       deleted = true;
+      held = ['turn-0']; // a removed node never confirms it: no use waiting
       arm();
       await vi.advanceTimersByTimeAsync(30_000);
       expect(resume).toHaveBeenCalledTimes(1);
 
       deleted = false;
+      held = [];
       arm();
       await vi.advanceTimersByTimeAsync(23 * 60 * MIN);
       expect(resume).toHaveBeenCalledTimes(1);

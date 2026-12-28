@@ -90,7 +90,7 @@ export interface WebSocketMessageChannel<In> {
   /** Called once, when the channel closes for any reason. */
   onClose(listener: (info: ChannelClose) => void): void;
   /** `info.lost`: the connection to the peer is already gone ({@link ChannelClose.lost}). */
-  close(reason?: string, info?: { readonly lost?: true }): void;
+  close(reason?: string, info?: Pick<ChannelClose, 'lost'>): void;
   readonly isClosed: boolean;
   /** Bytes queued and not yet on the network. */
   readonly bufferedAmount: number;

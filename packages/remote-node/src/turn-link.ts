@@ -208,7 +208,7 @@ export interface TurnLink extends FrameChannel {
    * End now, with nothing more delivered or resumed (the node revoked, this end stopping). `info.lost`: because the
    * peer lost the turn ({@link ChannelClose.lost}).
    */
-  abandon(reason: string, info?: { readonly lost?: true }): void;
+  abandon(reason: string, info?: Pick<ChannelClose, 'lost'>): void;
   /**
    * Withdraw what this end sent of one exchange and the peer has not acknowledged (`ch`, `id`, of these `types`): each
    * becomes a skip — it keeps its place in the order and runs nothing on a peer that had not taken it. For a canceled

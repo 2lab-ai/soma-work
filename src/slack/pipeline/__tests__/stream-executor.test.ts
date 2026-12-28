@@ -800,6 +800,14 @@ describe('Abort handling', () => {
       ).toBe(true);
     });
 
+    it('the words in what the node wrote (its stderr) are not a lost connection', () => {
+      const recoverable = (error: unknown) => (new StreamExecutor({} as any) as any).isRecoverableClaudeSdkError(error);
+      const error = Object.assign(new Error('the remote channel closed before the CLI exited (node revoked)'), {
+        stderrContent: 'the connection to the node was lost before the CLI exited',
+      });
+      expect(recoverable(error)).toBe(false);
+    });
+
     it('a channel closed for another reason is not retried', () => {
       const recoverable = (error: unknown) => (new StreamExecutor({} as any) as any).isRecoverableClaudeSdkError(error);
       for (const reason of [

@@ -682,18 +682,22 @@ export function hostTurnPlace(
 }
 
 /**
- * The card ran on its node, and that node is offline but may come back: what an armed error auto-retry waits for
- * instead of spending itself on a refusal. Not a node its owner removed — that turn is refused with its reason.
+ * The node of a card that ran on one (it stays there), for a retry that must not spend itself on a refusal: `online` now,
+ * `away` (offline, it may come back), or `removed` by its owner (it will not). Undefined: no such card, or the switches
+ * are off.
  */
-export function waitsForNode(
+export function cardNodeState(
   session: { readonly nodePlacement?: unknown; readonly sessionId?: string } | undefined,
-): boolean {
-  if (hostTurnPlace(session) !== 'wait') return false;
+): 'online' | 'away' | 'removed' | undefined {
+  const directory = userNodeDirectory();
+  const nodeId = (session?.nodePlacement as { nodeId?: unknown } | null | undefined)?.nodeId;
+  if (!directory || typeof nodeId !== 'string' || !hasRunOnNode(session)) return undefined;
   try {
-    const node = userNodeDirectory()?.get((session?.nodePlacement as { nodeId: string }).nodeId);
-    return node !== undefined && node.revokedAt === undefined;
+    const node = directory.get(nodeId);
+    if (!node || node.revokedAt !== undefined) return 'removed';
+    return directory.isOnline(nodeId) ? 'online' : 'away';
   } catch {
-    return true; // The registry cannot be read now: look again.
+    return 'away'; // The registry cannot be read now: look again.
   }
 }
 

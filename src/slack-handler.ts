@@ -74,12 +74,12 @@ import { loadAutoEsTurnEndContract } from './plugin/harness-skills';
 import { validateSessionGoalObjective } from './prompt/session-goal-block';
 import { routeReleaseNotes } from './release-notes-routes';
 import {
+  cardNodeState,
   clearPendingCheckout,
   type NodeRunPlanner,
   pinNodePlacement,
   setNodeRunLine,
   type TurnPlan,
-  waitsForNode,
 } from './remote-node-placement';
 import {
   cardTranscriptAccess,
@@ -10764,13 +10764,17 @@ export class SlackHandler {
     last: NodeRetryWait | undefined,
   ): NodeRetryWait | undefined {
     const sessionKey = this.claudeHandler.getSessionKey(target.channelId, target.threadTs);
-    const on: NodeRetryWait['on'] | undefined = waitsForNode(session)
-      ? 'away'
-      : getClaudeChildProcessRegistry().heldTurnsOf(sessionKey).length > 0
-        ? 'held'
-        : last?.on === 'away'
-          ? 'settling'
-          : undefined;
+    const node = cardNodeState(session);
+    // A node its owner removed confirms nothing any more: the turn runs now and is refused with its reason.
+    if (node === 'removed') return undefined;
+    const on: NodeRetryWait['on'] | undefined =
+      node === 'away'
+        ? 'away'
+        : getClaudeChildProcessRegistry().heldTurnsOf(sessionKey).length > 0
+          ? 'held'
+          : last?.on === 'away'
+            ? 'settling'
+            : undefined;
     if (!on) return undefined;
     const wait: NodeRetryWait = last?.on === on ? last : { on, since: Date.now() };
     return Date.now() - wait.since < SlackHandler.NODE_WAIT_MAX_MS[on] ? wait : undefined;
