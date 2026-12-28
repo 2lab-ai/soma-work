@@ -143,6 +143,9 @@ describe('TabNoticeStore', () => {
     for (const bad of [
       { version: 1, errors: [1], changes: { at: 'soon', failed: true }, seen: {} },
       { version: 1, errors: [1], changes: { at: 1 }, seen: {} },
+      // (A number no look could ever name.)
+      { version: 1, errors: [1.5], seen: {} },
+      { version: 1, errors: [1], changes: { at: -1, failed: true }, seen: {} },
       { version: 1, errors: [1], seen: { U1: { log: '9' } } },
       { version: 1, errors: [1], seen: { U1: null } },
       { version: 1, errors: [1], seen: [] },

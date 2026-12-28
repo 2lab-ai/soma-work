@@ -38,7 +38,8 @@ interface Doc {
 const MAX_ERRORS = 200;
 const MAX_CACHED = 500;
 
-const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+/** A number a look can name (the route takes no other). */
+const isNum = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0;
 const isPlain = (v: unknown): v is object => !!v && typeof v === 'object' && !Array.isArray(v);
 
 function validate(raw: unknown): Doc {

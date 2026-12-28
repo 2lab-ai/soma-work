@@ -118,6 +118,12 @@ describe('the routes behind the tab counts', () => {
     notices.errorLogged('pub', 7);
     expect((await get('U_OTHER')).body).toEqual({ changes: { count: 0, upTo: 0 } });
     expect(await seen('U_OTHER', { tab: 'log', upTo: 7 })).toBe(403);
+    // The code changes are theirs to see on a public card, and a look at them is theirs too.
+    notices.changesRead('pub', 1_000);
+    expect((await get('U_OTHER')).body).toEqual({ changes: { count: 1, upTo: 1_000 } });
+    expect(await seen('U_OTHER', { tab: 'changes', upTo: 1_000 })).toBe(200);
+    expect((await get('U_OTHER')).body).toEqual({ changes: { count: 0, upTo: 1_000 } });
+    expect((await get('U_OWNER')).body.changes.count).toBe(1);
     // A task they may not see does not exist for them.
     expect((await get('U_OTHER', 'priv')).status).toBe(404);
     expect(await seen('U_OTHER', { tab: 'changes', upTo: 0 }, 'priv')).toBe(404);

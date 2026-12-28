@@ -496,14 +496,16 @@ describe('the 변경점 tab says what the read behind it does', () => {
     const run = (more: object) => ({ startedAt: T0, steps: [{ kind: 'scan', startedAt: T0 }], ...more });
     const marks: number[] = [];
     let count = 1;
+    let upTo = 7;
     let state: Answer = { doc: null, live: true, progress: run({ state: 'running' }), now: T0 };
     const fetchFn = async (url: string, init?: { method?: string; body?: string }) => {
       if (init?.method === 'POST') {
         marks.push(JSON.parse(init.body ?? '').upTo);
         count = 0;
       }
-      const said = url.includes('/notices') ? { changes: { count, upTo: 7 } } : state;
+      const said = url.includes('/notices') ? { changes: { count, upTo } } : state;
       if (said === 'fail') throw new Error('network');
+      if (said === 'silence') return new Promise(() => {});
       return { ok: true, status: 200, json: async () => said };
     };
     const page = new Function(
@@ -531,6 +533,19 @@ describe('the 변경점 tab says what the read behind it does', () => {
     expect(marks).toEqual([7]);
     await pass(60_000);
     expect(marks).toEqual([7]);
+    // A later read fails while the tab still says how the first one ended: seen once the tab was told of it.
+    [count, upTo] = [1, 9];
+    const told = state;
+    state = 'silence';
+    page.moved('c1');
+    await pass(3_000);
+    expect(status()).toContain('끝까지 읽지 못했어요');
+    expect(marks).toEqual([7]);
+    state = told;
+    await pass(30_000);
+    page.show('changes');
+    await pass(1_000);
+    expect(marks).toEqual([7, 9]);
   });
 
   it('chgSpan — tenths under ten seconds, then seconds, then minutes', () => {

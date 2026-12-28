@@ -408,6 +408,66 @@ describe('the counts on the card’s tabs', () => {
     expect(badges()).toEqual({});
   });
 
+  it('a look that fails late does not hold up what a newer answer brought to the tab chosen since', async () => {
+    const page = open();
+    server.log = { count: 1, upTo: 5 };
+    page.tabNoticesOpen('c1');
+    await flush();
+    down.mark = 'slow';
+    page.show('log');
+    page.chg.said = false;
+    page.show('changes');
+    server.changes = { count: 1, upTo: 7 };
+    page.tabNoticesMoved('c1');
+    await flush();
+    expect(badges()).toEqual({ log: 1, changes: 1 });
+    fail();
+    await flush();
+    down.mark = undefined;
+    page.chg.said = true;
+    page.paint();
+    await flush();
+    expect(badges()).toEqual({ log: 1 });
+    expect(seen).toMatchObject([{ tab: 'changes', upTo: 7 }]);
+  });
+
+  it('an answer that is none keeps the counts, and is asked for again with the next look', async () => {
+    const page = open();
+    server.log = { count: 1, upTo: 5 };
+    page.tabNoticesOpen('c1');
+    await flush();
+    const real = server;
+    for (const none of [{}, null]) {
+      server = none as never;
+      page.tabNoticesMoved('c1');
+      await flush();
+      page.show('changes'); // (the strip is drawn again)
+      expect(badges()).toEqual({ log: 1 });
+      await flush();
+    }
+    server = { ...real, log: { count: 2, upTo: 6 } };
+    page.show('conv');
+    await flush();
+    expect(badges()).toEqual({ log: 2 });
+  });
+
+  it('a browser without AbortSignal.timeout: the card opens, and has its counts', async () => {
+    const timeout = AbortSignal.timeout;
+    (AbortSignal as { timeout?: unknown }).timeout = undefined;
+    try {
+      const page = open();
+      server.log = { count: 1, upTo: 5 };
+      page.tabNoticesOpen('c1');
+      await flush();
+      expect(badges()).toEqual({ log: 1 });
+      page.show('log');
+      await flush();
+      expect(seen).toHaveLength(1);
+    } finally {
+      AbortSignal.timeout = timeout;
+    }
+  });
+
   it('a closed card asks for nothing; opened again, it does', async () => {
     const page = open();
     page.tabNoticesOpen('c1');
@@ -458,6 +518,7 @@ describe('the counts on the card’s tabs', () => {
     expect(did).toEqual(['moved c1', 'counted c1 a1', 'chat c1 a1']);
     // The log is seen where it is drawn, once it holds its entries (`painted` says so).
     const wlPaint = pageFn('wlPaint');
+    expect(wlPaint).toContain('st.painted = true;');
     expect(wlPaint.indexOf('tabNoticesPainted()')).toBeGreaterThan(wlPaint.indexOf('st.painted = true;'));
     // Opening a card is asked where the card opens (the page's largest function: read, not run).
     expect(pageFn('openPanel')).toContain("tabNoticesOpen(panelConvId && !isSiblingSession(s) ? panelConvId : '')");

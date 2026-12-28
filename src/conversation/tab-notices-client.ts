@@ -14,7 +14,8 @@ export const TAB_NOTICES_JS = String.raw`
 // ── 탭 알림 (.prd/49 §6) ──
 var TAB_NOTICE_TITLE = { conv: '새 답변', log: '확인할 오류', changes: '끝까지 읽지 못한 변경점' };
 // cid: whose card is open. log, changes: { count, upTo } as the server last said (null: not known, or not this reader's).
-// ask: moves on with each question and each mark, so an answer from before a mark never brings the count back. stale: the
+// ask: moves on with each question and each mark, so an answer from before a mark never brings the count back; took: the
+// question whose answer these are. stale: the
 // last question, or a mark, got no answer. chg, from: the changes tab's state and its last request when a failed read
 // became known here — only what was asked for later can tell of it. told: how far each tab was told as seen since the
 // person last chose one, so that a mark the server takes and does not count is not told again and again.
@@ -22,7 +23,7 @@ var _tabN = tabNoticesOf('', 0);
 var TAB_NOTICES_LIMIT_MS = 15000;
 // By conversation: the ids of answers given while its card was open and its chat not looked at.
 var _tabAnswers = Object.create(null);
-function tabNoticesOf(cid, ask) { return { cid: cid, log: null, changes: null, ask: ask, stale: false, chg: null, from: 0, told: {} }; }
+function tabNoticesOf(cid, ask) { return { cid: cid, log: null, changes: null, ask: ask, took: 0, stale: false, chg: null, from: 0, told: {} }; }
 
 // The panel opened on a conversation ('' = none here): its counts from the server; the same one again keeps what it has.
 function tabNoticesOpen(cid) {
@@ -32,11 +33,12 @@ function tabNoticesOpen(cid) {
 function tabNoticesUrl(cid) { return '/api/dashboard/session/' + encodeURIComponent(cid) + '/notices'; }
 function tabNoticesTake(ask, body) {
   if (ask !== _tabN.ask) return;
+  _tabN.took = ask;
   var had = _tabN.changes;
-  _tabN.log = (body && body.log) || null;
-  _tabN.changes = (body && body.changes) || null;
+  _tabN.log = body.log || null;
+  _tabN.changes = body.changes;
   _tabN.stale = false;
-  var failed = _tabN.changes && _tabN.changes.count > 0 && !(had && had.upTo === _tabN.changes.upTo);
+  var failed = _tabN.changes.count > 0 && !(had && had.upTo === _tabN.changes.upTo);
   if (failed) {
     _tabN.chg = _chg;
     _tabN.from = _chg.seq;
@@ -48,15 +50,20 @@ function tabNoticesTake(ask, body) {
 }
 function tabNoticesLoad(cid) {
   var ask = ++_tabN.ask;
-  return fetch(tabNoticesUrl(cid), { credentials: 'same-origin', signal: AbortSignal.timeout(TAB_NOTICES_LIMIT_MS) })
+  return fetch(tabNoticesUrl(cid), { credentials: 'same-origin', signal: tabNoticesLimit() })
     .then(tabNoticesBody)
     .then(function(body) { tabNoticesTake(ask, body); })
     .catch(function() { if (ask === _tabN.ask) _tabN.stale = true; });
 }
 function tabNoticesBody(r) {
   if (!r.ok) throw new Error('HTTP ' + r.status);
-  return r.json();
+  return r.json().then(function(body) {
+    if (!body || !body.changes) throw new Error('no counts');
+    return body;
+  });
 }
+// (An older browser has no such signal: there a question waits as long as the browser lets it.)
+function tabNoticesLimit() { return AbortSignal.timeout ? AbortSignal.timeout(TAB_NOTICES_LIMIT_MS) : undefined; }
 // A push: something waits, or this person saw it in another window. (Or the line to the server is back: what it said
 // meanwhile did not reach this page.)
 function tabNoticesMoved(cid) { if (panelOpen && cid && cid === _tabN.cid) tabNoticesLoad(cid); }
@@ -92,16 +99,16 @@ function tabNoticesPainted() {
   renderPanelSections();
   var headers = { 'Content-Type': 'application/json' };
   if (_csrfToken) headers['X-CSRF-Token'] = _csrfToken;
-  fetch(tabNoticesUrl(_tabN.cid) + '/seen', { method: 'POST', credentials: 'same-origin', headers: headers, signal: AbortSignal.timeout(TAB_NOTICES_LIMIT_MS), body: JSON.stringify({ tab: tab, upTo: n.upTo }) })
+  fetch(tabNoticesUrl(_tabN.cid) + '/seen', { method: 'POST', credentials: 'same-origin', headers: headers, signal: tabNoticesLimit(), body: JSON.stringify({ tab: tab, upTo: n.upTo }) })
     .then(tabNoticesBody)
     .then(function(body) { tabNoticesTake(ask, body); })
     .catch(function() {
-      // Not taken: it still waits, here too, unless the server has said more of it since. The next look asks for the
-      // counts anew: this mark may have made an answer old that brought another tab's.
+      // Not taken: it still waits, here too, unless the server has said more of it since. Without an answer asked for
+      // after this mark, the next look asks for the counts anew: the mark may have made one old that brought another tab's.
       if (at !== _tabN) return;
       if (at[tab] === taken) at[tab] = n;
       at.told[tab] = 0;
-      at.stale = true;
+      if (at.took < ask) at.stale = true;
       renderPanelSections();
     });
 }
