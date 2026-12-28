@@ -1,7 +1,9 @@
 import { capAskOf } from '@soma/slack/goal/read';
+import { dropLeanMallocEnv } from './lean-malloc';
 import { installConsoleRedaction } from './logger';
 
 installConsoleRedaction();
+dropLeanMallocEnv();
 
 import './env-paths';
 import {
