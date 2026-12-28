@@ -2839,7 +2839,12 @@ describe('SlackHandler — follow-up queue host', () => {
       registrySession.goal = { goalId: 'g1', status: 'active', objective: '릴리즈', epoch: 0, continuationCount: 1 };
       arm();
       await vi.advanceTimersByTimeAsync(30_000 + 5 * MIN);
+      let saved: unknown;
+      claudeHandler.saveSessions.mockImplementation(() => {
+        saved = { retryAt: registrySession.pendingRetryAt, goal: registrySession.goal.phase?.kind };
+      });
       handlerAny.noteSessionStop(SESSION_KEY, 'user-stop');
+      expect(saved).toEqual({ retryAt: undefined, goal: 'stopped' }); // on disk too: a restart re-arms nothing
       registrySession.personStoppedWorkAt = undefined; // a turn they start right after clears the mark
       expect(registrySession.pendingRetryAt).toBeUndefined();
       expect(registrySession.goal.phase).toMatchObject({ kind: 'stopped', why: 'person-stopped' });

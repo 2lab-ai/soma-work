@@ -206,7 +206,8 @@ export interface TurnLink extends FrameChannel {
   detach(reason: string): void;
   /**
    * The peer's control connection broke the protocol. The window runs as ever — the peer may come back for the turn —
-   * but past it the end is not {@link ChannelClose.lost}: a protocol failure is not run again. A resume clears it.
+   * but past it, or when the peer comes back without the turn, the end is not {@link ChannelClose.lost}: a protocol
+   * failure is not run again. A resume clears it.
    */
   protocolFailed(): void;
   /**
@@ -618,7 +619,7 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
     },
     abandon(reason, info) {
       if (state === 'finished') return;
-      fail(reason, info?.lost ? { lost: true } : {});
+      fail(reason, info?.lost && !peerBroke ? { lost: true } : {});
     },
     withdraw(ch, id, types) {
       let withdrawn = 0;

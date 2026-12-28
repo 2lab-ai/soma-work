@@ -410,6 +410,45 @@ describe('RN-10b — a node turn survives a short connection drop (hub)', () => 
     expect(turn.mainSeen.closes[0]).toMatchObject({ reason: 'the node came back without this turn', lost: true });
   });
 
+  it('… and the agent that comes back without the turn after breaking the protocol: the end is not `lost`', async () => {
+    const node = addNode();
+    const peer = await online(node);
+    const turn = await startTurn(node, peer);
+    peer.socket.close(1009, 'too large');
+    await waitFor(() => turn.nodeEnd.state === 'detached');
+    const back = await online(node);
+    back.send({ type: 'turn-ended', sessionKey: TURN.sessionKey, turnId: TURN.turnId, cleared: true });
+    await back.next('turn-ended-ack');
+    await waitFor(() => turn.mainSeen.closes.length === 1);
+    expect(turn.mainSeen.closes[0]).toEqual({
+      initiatedLocally: true,
+      reason: 'the node came back without this turn',
+    });
+  });
+
+  it('a node that broke the protocol and then answers nothing: its silence is not taken for a loss', async () => {
+    await main.close();
+    main = await startRoutesServer({ dataDir, hub: { pingIntervalMs: 100, deadAfterMs: 500 } });
+    const silent = async (garble: boolean) => {
+      const node = addNode();
+      const peer = await online(node, '0.4.0');
+      const opening = main.services.hub.openChannel(node.id, TURN);
+      const asked = await peer.next('open-channel');
+      await dialSocket(asked.channelId, asked.token);
+      const seen = watch(await opening);
+      const wire = (peer.socket as unknown as { _socket: Socket })._socket;
+      wire.pause(); // reads nothing more: neither a ping nor the close handshake is answered
+      if (garble) wire.write(Buffer.from([0xf3, 0x80, 0, 0, 0, 0]));
+      await waitFor(() => seen.closes.length === 1, 5_000);
+      wire.destroy();
+      return seen.closes[0];
+    };
+    expect(await silent(false)).toMatchObject({ reason: 'no answer from the node', lost: true });
+    const broken = await silent(true);
+    expect(broken).toMatchObject({ reason: 'no answer from the node' });
+    expect(broken?.lost).toBeUndefined();
+  });
+
   // 2026-12-27 — an agent before 0.6.0 cannot re-attach: its turn ends with the connection, and the close says `lost` so
   // the turn is run again.
   it('an older agent’s turn ends with its connection as `lost`; one ended on purpose (revoked, bye, protocol) does not', async () => {

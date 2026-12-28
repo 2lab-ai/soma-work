@@ -929,7 +929,7 @@ export class RemoteNodeHub {
     if (state.control !== control) return;
     if (this.now() - (state.lastHeard ?? 0) > this.timing.deadAfterMs) {
       logger.warn('Remote node went silent; ending its control connection', { nodeId: control.nodeId });
-      this.endControl(state, 'no answer from the node', { close: 'silent', cause: 'lost' });
+      this.endControl(state, 'no answer from the node', { close: 'silent', cause: control.broken ? 'broken' : 'lost' });
       return;
     }
     if (control.socket.readyState === control.socket.OPEN) {
