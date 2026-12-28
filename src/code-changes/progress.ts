@@ -24,6 +24,8 @@ export interface CollectProgress {
   startedAt: number;
   endedAt?: number;
   steps: CollectStep[];
+  /** `done`, and yet not everything: the checkouts (by folder) and PRs (`#12`) that could not be read this time. */
+  missed?: string[];
   /** `failed`: why, when it is known — the card's node went offline. Else the step that failed says where. */
   reason?: 'node-offline';
 }
@@ -53,7 +55,10 @@ export class CollectProgressBook {
   }
 
   /** The run starts: how to report its steps, and its end. A wait before it is its first step. */
-  begin(conversationId: string): { step: StepOpen; end: (ok: boolean, reason?: CollectProgress['reason']) => void } {
+  begin(conversationId: string): {
+    step: StepOpen;
+    end: (ok: boolean, more?: Pick<CollectProgress, 'reason' | 'missed'>) => void;
+  } {
     const at = this.now();
     const waited = this.runs.get(conversationId);
     const run: CollectProgress =
@@ -71,10 +76,11 @@ export class CollectProgressBook {
           if (found.failed) step.failed = true;
         };
       },
-      end: (ok, reason) => {
+      end: (ok, more = {}) => {
         run.endedAt = this.now();
         run.state = ok ? 'done' : 'failed';
-        if (reason) run.reason = reason;
+        if (more.reason) run.reason = more.reason;
+        if (more.missed?.length) run.missed = more.missed;
         // What was still open when the run failed is where it failed.
         for (const s of run.steps) {
           if (s.endedAt !== undefined) continue;
@@ -88,7 +94,7 @@ export class CollectProgressBook {
   /** Nothing ran after all: what was said to wait is taken back — or ends as failed, when there is a reason to tell. */
   drop(conversationId: string, reason?: CollectProgress['reason']): void {
     if (this.runs.get(conversationId)?.state !== 'queued') return;
-    if (reason) this.begin(conversationId).end(false, reason);
+    if (reason) this.begin(conversationId).end(false, { reason });
     else this.runs.delete(conversationId);
   }
 

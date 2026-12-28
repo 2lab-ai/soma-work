@@ -129,7 +129,7 @@ PR — 세션의 PR 링크(현재 + 기록) 중 GitHub URL만, 최대 20. 저장
 
 스케줄 — 세션 키마다 한 번에 하나, 같은 세션은 15초 안에 다시 돌지 않고(뒤 요청은 한 번으로 합쳐 늦게), 전체 동시 실행 ≤ 2.
 `refresh=1`은 같은 큐를 탄다. 사람이 탭을 열거나 버튼을 누른 것(`start` · `force`, #1722)은 간격을 기다리지 않고 줄 맨 앞에 서며, 자리가
-없으면 두 자리를 더 쓴다. 15초 안에 끝난 수집이 있으면 `start`는 새로 돌지 않는다(그 사이 턴이 끝났으면 돈다). 실패는 이전 저장본을 지우지 않는다.
+없으면 두 자리를 더 쓴다. 15초 안에 끝난 수집이 있으면 `start`는 새로 돌지 않는다(그 사이 턴이 끝났으면 돈다). `force`와, 다 읽지 못한 수집 뒤의 `start`는 끝난 지 3초가 지나면 돈다. 실패는 이전 저장본을 지우지 않는다.
 
 함께 읽기(#1722) — PR은 여섯, 체크아웃은 넷씩(GitHub이 내주지 않은 PR을 체크아웃에 물을 때는 앞 답이 뒤 질문을 정하므로 하나씩). 체크아웃 하나
 안에서는 서로 필요 없는 git 호출과 세 층(커밋 안 함 · 커밋함 · 새 커밋)을 함께, 안 바뀐 파일 확인은 lstat 128 · 읽기 16개씩 함께 한다 —
@@ -186,18 +186,20 @@ PR — 세션의 PR 링크(현재 + 기록) 중 GitHub URL만, 최대 20. 저장
 ## 6. API · 화면
 
 - `GET /api/dashboard/session/:cid/changes` → `{ doc: CodeChangesDoc(패치 없음) | null, live: boolean, progress, now }`. 목록은 수집을 기다리지
-  않는다: `refresh=start`(탭을 열 때)는 수집을 시작시키고, `refresh=force`(버튼)는 방금 끝난 것이 있어도 시작시키고, 바로 저장본으로 답한다.
+  않는다: `refresh=start`(탭을 열 때)는 수집을 시작시키고, `refresh=force`(버튼)는 15초 안에 끝난 것이 있어도(3초 안만 아니면) 시작시키고, 바로 저장본으로 답한다.
   `refresh=1`은 수집을 기다린 뒤(최대 20 s) 답한다. `GET …/changes/progress` → `{ progress: { state: queued|running|done|failed, startedAt,
-  endedAt?, steps: [{ kind, target?, startedAt, endedAt?, files?, failed? }], ahead?, reason? } | null, now }` — 시각은 이 호스트의 시계(`now`).
-  권한은 목록과 같다. `GET …/changes/file?repo=<repo>&path=<path>` → `{ repo, path, sources: [{ layer, label, prUrl?, file }] }`.
+  endedAt?, steps: [{ kind, target?, startedAt, endedAt?, files?, failed? }], ahead?, missed?, reason? } | null, now }` — 시각은 이 호스트의 시계(`now`),
+  `missed`는 끝난 수집이 이번에 읽지 못한 체크아웃(폴더 이름)과 PR(`#12`). 권한은 목록과 같다. 단 노드 카드의 진행은 그 노드에 읽게 할 수
+  있는 사람(카드 주인 · 어드민)에게만 주고 나머지는 `null`이다(노드의 폴더 이름이 들어 있다). `GET …/changes/file?repo=<repo>&path=<path>` → `{ repo, path, sources: [{ layer, label, prUrl?, file }] }`.
   둘 다 작업 로그의 권한(`getConversation(cid).ownerId` = 로그인 사용자, 또는 어드민), 401 · 403 · 404, `Cache-Control: no-store`.
 - 클라이언트(`code-changes-client.ts`): `PSEC_ORDER = ['conv','log','changes','tree']`, 박스 `#psec-changes` 안 `#panel-changes`,
   상태 `_chg = { cid, doc, scope, open, files }`. `chgTree(doc, scope)`(순수) → 레포 → 디렉터리 → 파일, 한 자식 사슬 접기.
   뷰어는 `<dialog id="chg-viewer">`(`showModal`, Esc 닫기, 포커스 되돌림). `chgHunkRows(patch)`(순수)가 줄 번호를 매긴다.
   모든 글자는 `chgEsc`로 이스케이프한다. 카드 푸시의 `codeChangesAt`가 저장본의 `updatedAt`보다 새로우면 탭이 다시 읽는다.
 - 읽기 상태(#1722, `chgStatusOf`): 읽는 중(지금 단계 · 기다리는 이유 · 흐르는 시간, 저장본이 없으면 스켈레톤) · 다 읽음(걸린 시간 · 기준 시각, 3초가
-  넘었으면 가장 오래 걸린 단계) · 끝까지 읽지 못함(어디서, 저장본은 그대로, 다시 읽기) · 저장된 기록(살아 있는 세션이 없음). 도는 동안 탭이 보일 때만
-  0.4초마다 진행을 묻고, 끝나면 목록을 다시 읽는다. "아직 변경 기록이 없습니다"는 도는 수집이 없고 저장본도 없을 때만.
+  넘었으면 가장 오래 걸린 단계) · 다 읽지는 못함(끝났지만 빠진 것 — 폴더 · PR 이름, 다시 읽기) · 끝까지 읽지
+  못함(어디서, 저장본은 그대로, 다시 읽기) · 저장된 기록(살아 있는 세션이 없음). 도는 동안 탭이 보일 때만 0.4초마다 진행을 묻고, 끝나면 목록을
+  다시 읽는다. 답은 물은 순서로만 받아들인다(늦게 온 옛 답은 진행을 되돌리지 않음). 진행은 10초, 목록은 20초 안에 답이 없으면 그렇다고 말한다. "아직 변경 기록이 없습니다"는 도는 수집이 없고 저장본도 없을 때만.
 - 한국어 문구는 `en-page.json`에 짝을 둔다(#771).
 
 ## 7. 통계 · 모델 배선

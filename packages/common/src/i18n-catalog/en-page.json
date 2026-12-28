@@ -2540,6 +2540,7 @@
   "읽는 중": "Reading",
   "다 읽음": "All read",
   "끝까지 읽지 못했어요": "Couldn't finish reading",
+  "다 읽지는 못했어요": "Not everything could be read",
   "저장된 기록": "Stored record",
   "아래는 전에 읽은 기록이에요": "Below is the last record read",
   "다시 읽기": "Read again",

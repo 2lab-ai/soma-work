@@ -124,4 +124,22 @@ describe('inOrder', () => {
       ),
     ).rejects.toThrow('no 2');
   });
+
+  it('a failure is told once what runs beside it is over too: a retry does not run next to it', async () => {
+    let live = 0;
+    await expect(
+      inOrder(
+        [0, 30, 60],
+        3,
+        async (ms) => {
+          live++;
+          await new Promise((r) => setTimeout(r, ms));
+          live--;
+          if (!ms) throw new Error('first');
+        },
+        () => {},
+      ),
+    ).rejects.toThrow('first');
+    expect(live).toBe(0);
+  });
 });

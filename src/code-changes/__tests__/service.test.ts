@@ -6,7 +6,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createCodeChangesService, FRESH_MS, REFRESH_WAIT_MS, type SessionLike, sessionPrUrls } from '../service';
+import {
+  createCodeChangesService,
+  FORCE_GAP_MS,
+  FRESH_MS,
+  REFRESH_WAIT_MS,
+  type SessionLike,
+  sessionPrUrls,
+} from '../service';
 import { CodeChangesStore } from '../store';
 
 const roots: string[] = [];
@@ -301,13 +308,13 @@ describe('a collect asked for without waiting, and what it says meanwhile (.prd/
   /** A collect whose checkout scan the test holds, on a clock it moves. */
   function held(over: Record<string, unknown> = {}) {
     let at = 50_000;
-    const gates: Array<{ open: () => void; fail: (e: Error) => void }> = [];
+    const gates: Array<{ open: (dirs?: string[]) => void; fail: (e: Error) => void }> = [];
     const session: SessionLike = { conversationId: 'conv1', sessionWorkingDir: '/tmp/x/session_1794756694405_a' };
     const t = setup(session, {
       now: () => at,
       listCheckoutDirs: () =>
         new Promise((resolve, reject) => {
-          gates.push({ open: () => resolve({ dirs: [] }), fail: reject });
+          gates.push({ open: (dirs = []) => resolve({ dirs }), fail: reject });
         }),
       ...over,
     });
@@ -353,6 +360,45 @@ describe('a collect asked for without waiting, and what it says meanwhile (.prd/
     await t.svc.scheduler.idle();
   });
 
+  it('the button, again and again: nothing is read for a moment after a read has ended', async () => {
+    const t = held();
+    t.svc.start('conv1');
+    await vi.waitFor(() => expect(t.gates.length).toBe(1));
+    t.gates[0].open();
+    await t.svc.scheduler.idle();
+    t.tick(FORCE_GAP_MS - 1);
+    expect(t.svc.start('conv1', { force: true })).toBe('fresh');
+    t.tick(1);
+    expect(t.svc.start('conv1', { force: true })).toBe('started');
+    await vi.waitFor(() => expect(t.gates.length).toBe(2));
+    t.gates[1].open();
+    await t.svc.scheduler.idle();
+  });
+
+  it('a read that could not get everything says what is missing, and opening the tab reads again', async () => {
+    const t = held({
+      checkoutChanges: async ({ dir }: { dir: string }) => ({
+        id: dir,
+        repo: 'acme/web',
+        dir: 'web',
+        uncommitted: { files: [], additions: 0, deletions: 0, skipped: 'git-failed' },
+        committed: { files: [], additions: 0, deletions: 0, commits: [] },
+      }),
+    });
+    t.svc.start('conv1');
+    await vi.waitFor(() => expect(t.gates.length).toBe(1));
+    t.gates[0].open(['/tmp/x/session_1794756694405_a/web']);
+    await t.svc.scheduler.idle();
+    expect(t.svc.progress('conv1')).toMatchObject({ state: 'done', missed: ['web'] });
+    expect(t.svc.start('conv1')).toBe('fresh');
+    t.tick(FORCE_GAP_MS);
+    expect(t.svc.start('conv1')).toBe('started');
+    await vi.waitFor(() => expect(t.gates.length).toBe(2));
+    t.gates[1].open();
+    await t.svc.scheduler.idle();
+    expect(t.svc.progress('conv1')?.missed).toBeUndefined();
+  });
+
   it('a turn that has just ended has its own run coming: the last one is not fresh', async () => {
     const t = held();
     t.svc.start('conv1');
@@ -374,6 +420,7 @@ describe('a collect asked for without waiting, and what it says meanwhile (.prd/
     t.gates[0].open();
     await t.svc.scheduler.idle();
     const stored = t.store.read('conv1');
+    t.tick(FORCE_GAP_MS);
     t.svc.start('conv1', { force: true });
     await vi.waitFor(() => expect(t.gates.length).toBe(2));
     t.gates[1].fail(new Error('disk'));
