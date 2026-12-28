@@ -1,6 +1,7 @@
 /** Thread output (.prd/49 §3): what the model says goes out one way, whoever asks. */
 import { describe, expect, it, vi } from 'vitest';
 import { createThreadOutput, sendMarkdown, type ThreadPost } from '../thread-output';
+import { TurnSurface } from '../turn-surface';
 
 const refusal = (error: string) => Object.assign(new Error(error), { data: { error } });
 const table = (n: number) => `| h${n} | v |\n|---|---|\n| a | b |`;
@@ -56,6 +57,23 @@ describe('sendMarkdown', () => {
   });
 });
 
+describe('a later part whose layout Slack refuses', () => {
+  it('is said again without it — that part only', async () => {
+    const post = vi
+      .fn<ThreadPost>()
+      .mockResolvedValueOnce({ ts: '1.0' })
+      .mockRejectedValueOnce(refusal('invalid_blocks'))
+      .mockResolvedValueOnce({ ts: '2.0' });
+    const sent = await sendMarkdown(post, `${table(1)}\n\n${table(2)}`);
+    expect(sent).toEqual({ ts: '1.0', overflowTs: ['2.0'] });
+    const again = post.mock.calls[2][0];
+    expect(again.blocks).toBeUndefined();
+    expect(again.text).toContain('h2');
+    expect(again.text).toContain('a | b');
+    expect(again.text).not.toContain('h1'); // the first part is there already
+  });
+});
+
 describe('createThreadOutput', () => {
   const message = { channel: 'C1', threadTs: '1.1', markdown: 'progress', conversationId: 'conv' };
 
@@ -79,6 +97,14 @@ describe('createThreadOutput', () => {
     expect(onSaid).not.toHaveBeenCalled();
   });
 
+  it('a post Slack gives no ts for is not a message that was sent', async () => {
+    const onLanded = vi.fn();
+    await expect(createThreadOutput({ postMessage: async () => ({}) }, { onLanded }).send(message)).rejects.toThrow(
+      'no message ts',
+    );
+    expect(onLanded).not.toHaveBeenCalled();
+  });
+
   it('posts nothing for a call that is over', async () => {
     const postMessage = vi.fn(async () => ({ ts: '5.0' }));
     const onLanded = vi.fn();
@@ -98,5 +124,54 @@ describe('createThreadOutput', () => {
       },
     );
     await expect(out.send(message)).resolves.toMatchObject({ ts: '5.0' });
+  });
+});
+
+/**
+ * With the real lane and the real turn surface, on a Slack whose calls take as long as they like: the thread shows what
+ * was said in the order it was said.
+ */
+describe('the order of a thread', () => {
+  function slow() {
+    const seen: string[] = [];
+    const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const chat = {
+      startStream: async () => ({ ts: 's1' }),
+      appendStream: async (a: { chunks: Array<{ text: string }> }) => void seen.push(`stream: ${a.chunks[0].text}`),
+      stopStream: async () => undefined,
+    };
+    let left = 40; // each post is faster than the one before: without a line they would land reversed
+    const slackApi = {
+      getClient: () => ({ chat }),
+      deleteMessage: async () => undefined,
+      postMessage: async (_c: string, text: string, options?: { blocks?: Array<{ type: string }> }) => {
+        await wait((left = Math.max(1, left - 12)));
+        seen.push(options?.blocks?.some((b) => b.type === 'table') ? 'table' : text);
+        return { ts: `${seen.length}.0` };
+      },
+    };
+    const surface = new TurnSurface({ slackApi } as never);
+    const output = createThreadOutput(slackApi, { onLanded: (c, t) => surface.noteInterleaved(c, t) });
+    return { seen, surface, output, slackApi };
+  }
+  const to = (markdown: string) => ({ channel: 'C1', threadTs: '1.1', markdown });
+
+  it('two calls at once keep their order, and nothing lands between the parts of one', async () => {
+    const { seen, output } = slow();
+    await Promise.all([
+      output.send(to(`${table(1)}\n\n${table(2)}`)),
+      output.send(to('second')),
+      output.send(to('third')),
+    ]);
+    expect(seen).toEqual(['table', 'table', 'second', 'third']);
+  });
+
+  it('an answer given while a message is on its way goes below it, not into the stream above', async () => {
+    const { seen, surface, output, slackApi } = slow();
+    await surface.begin({ channelId: 'C1', threadTs: '1.1', sessionKey: 'C1:1.1', turnId: 't1' });
+    const sending = output.send(to('half way'));
+    const answering = surface.appendText('t1', 'the answer', () => slackApi.postMessage('C1', 'the answer'));
+    await Promise.all([sending, answering]);
+    expect(seen).toEqual(['half way', 'the answer']);
   });
 });

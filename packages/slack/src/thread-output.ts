@@ -10,6 +10,7 @@
 import { Logger } from '@soma/common/logger';
 import { markdownToBlocks, type SlackBlock } from './formatters/markdown-to-blocks';
 import { MessageFormatter } from './message-formatter';
+import { displayLaneOf, threadLane } from './ordered-slack-api';
 
 const logger = new Logger('ThreadOutput');
 
@@ -37,6 +38,18 @@ const LAYOUT_REFUSED = new Set([
 const layoutRefused = (error: unknown): boolean =>
   LAYOUT_REFUSED.has(String((error as { data?: { error?: unknown } } | undefined)?.data?.error ?? ''));
 
+/** The words of a layout, for a part Slack refused the layout of: its text, without its shape. */
+function wordsOf(node: any): string {
+  if (typeof node?.text === 'string') return node.text;
+  if (typeof node?.text?.text === 'string') return node.text.text;
+  if (Array.isArray(node?.rows)) return node.rows.map((row: any[]) => row.map(wordsOf).join(' | ')).join('\n');
+  if (Array.isArray(node?.elements)) {
+    const inline = /^rich_text_(section|quote|preformatted)$/.test(String(node.type));
+    return node.elements.map(wordsOf).join(inline ? '' : '\n');
+  }
+  return typeof node?.url === 'string' ? node.url : '';
+}
+
 /**
  * Say `markdown` in the thread `post` writes to. Rejects when nothing of it was posted; once the first message is there
  * a later part's failure is in `error`, so nobody says the whole again.
@@ -48,36 +61,34 @@ export async function sendMarkdown(
 ): Promise<SentMarkdown> {
   const tag = options.tag ?? '';
   const { blocks, fallbackText, overflow } = markdownToBlocks(markdown);
-  // The whole text without a layout: when there is no layout, and when Slack refuses the one there is.
-  const plain = () => post({ text: tag + MessageFormatter.formatMessage(markdown, true) });
-
   if (blocks.length === 0) return { ts: (await post({ text: tag + fallbackText }))?.ts, overflowTs: [] };
 
-  let first: { ts?: string } | undefined;
-  try {
-    first = await post({ text: tag + fallbackText, blocks });
-  } catch (error) {
-    if (!layoutRefused(error)) throw error;
-    logger.warn('Slack refused the layout — saying it as plain text', { error, blocks: blocks.length });
-    return { ts: (await plain())?.ts, overflowTs: [] };
-  }
+  /** With its layout — or, when Slack refuses that, as the same words without it. */
+  const say = async (part: SlackBlock[], text: string, plain: () => string) => {
+    try {
+      return (await post({ text, blocks: part }))?.ts;
+    } catch (error) {
+      if (!layoutRefused(error)) throw error;
+      logger.warn('Slack refused the layout — saying it as plain text', { error, blocks: part.length });
+      return (await post({ text: plain() }))?.ts;
+    }
+  };
 
-  const sent: SentMarkdown = { ts: first?.ts, overflowTs: [] };
+  const whole = () => tag + MessageFormatter.formatMessage(markdown, true);
+  // Nothing of it is there yet: a refused first part is said as the whole text, and that is all of it.
+  let refused = false;
+  const ts = await say(blocks, tag + fallbackText, () => {
+    refused = true;
+    return whole();
+  });
+  const sent: SentMarkdown = { ts, overflowTs: [] };
+  if (refused) return sent;
   for (const part of overflow) {
     try {
-      const next = await post({ text: '_(continued)_', blocks: part });
-      if (next?.ts) sent.overflowTs.push(next.ts);
+      const next = await say(part, '_(continued)_', () => part.map(wordsOf).join('\n'));
+      if (next) sent.overflowTs.push(next);
     } catch (error) {
-      if (!layoutRefused(error)) return { ...sent, error };
-      // A later part's layout refused: the whole text once more, plain — repeated words beat missing ones.
-      logger.warn('Slack refused a later part — saying the whole as plain text', { error, blocks: part.length });
-      try {
-        const next = await plain();
-        if (next?.ts) sent.overflowTs.push(next.ts);
-      } catch (again) {
-        return { ...sent, error: again };
-      }
-      break;
+      return { ...sent, error };
     }
   }
   return sent;
@@ -131,15 +142,22 @@ export function createThreadOutput(slackApi: ThreadOutputApi, listeners: ThreadO
     tell('onLanded', () => listeners.onLanded?.(channel, threadTs));
   return {
     noteLanded,
-    async send(message) {
-      const { channel, threadTs, markdown, conversationId, signal } = message;
-      const sent = await sendMarkdown(async ({ text, blocks }) => {
-        if (signal?.aborted) throw new Error('The call was cancelled');
-        return slackApi.postMessage(channel, text, { threadTs, ...(blocks ? { blocks } : {}) });
-      }, markdown);
-      noteLanded(channel, threadTs);
-      if (conversationId) tell('onSaid', () => listeners.onSaid?.(conversationId, markdown));
-      return sent;
+    send({ channel, threadTs, markdown, conversationId, signal }) {
+      // One piece of work in the thread's line, all parts of it: nothing else lands between two parts, and a turn's
+      // stream takes no words between this message and the mark that it stands below them now.
+      return displayLaneOf(slackApi).run(threadLane(channel, threadTs), 'thread output', async () => {
+        let landed = false;
+        const sent = await sendMarkdown(async ({ text, blocks }) => {
+          if (signal?.aborted) throw new Error('The call was cancelled');
+          const posted = await slackApi.postMessage(channel, text, { threadTs, ...(blocks ? { blocks } : {}) });
+          if (!posted.ts) throw new Error('Slack accepted the message but returned no message ts');
+          if (!landed) noteLanded(channel, threadTs);
+          landed = true;
+          return posted;
+        }, markdown);
+        if (conversationId) tell('onSaid', () => listeners.onSaid?.(conversationId, markdown));
+        return sent;
+      });
     },
   };
 }

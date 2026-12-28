@@ -71,3 +71,20 @@ describe('send_thread_message', () => {
     expect(await call(undefined, { text: 'hi' })).toMatchObject({ isError: true });
   });
 });
+
+describe('a file or a link it puts in the thread itself', () => {
+  it('the host hears where it landed, and nothing of one that did not', async () => {
+    const onPosted = vi.fn();
+    const server = new SlackMcpServer(ENV, { onPosted });
+    const chat = (server as unknown as { slack: { chat: Record<string, unknown> } }).slack.chat;
+    const postMessage = vi.fn().mockResolvedValueOnce({ ts: '2.0' }).mockRejectedValueOnce(new Error('no'));
+    Object.assign(chat, { postMessage, getPermalink: async () => ({ permalink: '' }) });
+    const client = await connectInProcess(server);
+    const link = () => client.callTool({ name: 'send_link', arguments: { url: 'https://example.com/' } });
+    await link();
+    expect(onPosted.mock.calls).toEqual([['C1', '1.1']]);
+    await link();
+    expect(onPosted).toHaveBeenCalledTimes(1);
+    await client.close();
+  });
+});
