@@ -715,6 +715,8 @@ export class RemoteNodeHub {
 
   /** Serve one control connection the routes upgraded. */
   acceptControl(socket: WebSocket, remote = ''): void {
+    // Declared before the listener that reads it: a refused socket (below) raises its errors with none yet.
+    let control: Control | undefined;
     // First, on every path: `ws` reports a malformed frame as an 'error' event even while closing, and an 'error'
     // nobody listens to would throw and end the host.
     socket.on('error', (error: Error) => {
@@ -728,7 +730,6 @@ export class RemoteNodeHub {
     this.handshakes.add(socket);
     const nonce = newChallengeNonce();
     let phase: 'challenged' | 'authed' | 'online' | 'done' = 'challenged';
-    let control: Control | undefined;
     const send = (frame: ControlFrame) => {
       if (socket.readyState === socket.OPEN) socket.send(encodeControlFrame(frame));
     };
