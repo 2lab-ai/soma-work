@@ -117,12 +117,12 @@ describe('createThreadOutput', () => {
     expect(onSaid).not.toHaveBeenCalled();
   });
 
-  it('a post Slack gives no ts for is not a message that was sent', async () => {
+  it('a post Slack gives no ts for is not told as sent — but it stands in the thread', async () => {
     const onLanded = vi.fn();
     await expect(createThreadOutput({ postMessage: async () => ({}) }, { onLanded }).send(message)).rejects.toThrow(
       'no message ts',
     );
-    expect(onLanded).not.toHaveBeenCalled();
+    expect(onLanded).toHaveBeenCalledTimes(1);
   });
 
   it('posts nothing for a call that is over', async () => {
@@ -226,5 +226,62 @@ describe('the order of a thread', () => {
     const answering = surface.appendText('t1', 'the answer', () => slackApi.postMessage('C1', 'the answer'));
     await Promise.all([sending, answering]);
     expect(seen).toEqual(['half way', 'the answer']);
+  });
+
+  it('a message landing while Slack is slow to open the stream: the answer still goes below it', async () => {
+    vi.useFakeTimers();
+    try {
+      const { seen, output, slackApi } = slow();
+      let open: () => void = () => {};
+      const startStream = () => new Promise<{ ts: string }>((r) => (open = () => r({ ts: 's1' })));
+      const chat = { ...slackApi.getClient().chat, startStream };
+      const surface = new TurnSurface({ slackApi: { ...slackApi, getClient: () => ({ chat }) } } as never);
+      const late = createThreadOutput(slackApi, { onLanded: (c, t) => surface.noteInterleaved(c, t) });
+      void surface.begin({ channelId: 'C1', threadTs: '1.1', sessionKey: 'C1:1.1', turnId: 't1' });
+      await vi.advanceTimersByTimeAsync(6_000); // the turn goes on without its stream
+      const sent = late.send(to('half way'));
+      await vi.advanceTimersByTimeAsync(100);
+      await sent;
+      open(); // it is above the message, wherever its ts comes
+      await vi.advanceTimersByTimeAsync(0);
+      const said = surface.appendText('t1', 'the answer', () => slackApi.postMessage('C1', 'the answer'));
+      await vi.advanceTimersByTimeAsync(100);
+      await said;
+      expect(seen).toEqual(['half way', 'the answer']);
+      expect(output).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a message sent while a turn closes with its completion card waits for the close: the card is never above it by mistake', async () => {
+    const { seen, output, slackApi } = slow();
+    const stops: unknown[] = [];
+    const chat = {
+      ...slackApi.getClient().chat,
+      stopStream: async (a: { blocks?: unknown[] }) => {
+        stops.push(a.blocks);
+        seen.push('card');
+      },
+    };
+    const surface = new TurnSurface({
+      slackApi: Object.assign(slackApi, { getClient: () => ({ chat }) }),
+      isCompletionMarkerActive: () => true,
+      slackBlockKitChannel: {
+        send: async () => void seen.push('card of its own'),
+        buildCompletionBlocks: () => ({ blocks: [{ type: 'divider' }], fallbackText: '', withFeedback: false }),
+      },
+    } as never);
+    let ready: (e: unknown) => void = () => {};
+    const buildCompletionEvent = () => new Promise((r) => (ready = r)) as never;
+    await surface.begin({ channelId: 'C1', threadTs: '1.1', sessionKey: 'C1:1.1', turnId: 't1', buildCompletionEvent });
+    await surface.appendText('t1', 'the answer');
+    const ending = surface.end('t1', 'completed');
+    const sending = output.send(to('meanwhile'));
+    await new Promise((r) => setTimeout(r, 60));
+    ready({ turnId: 't1', userId: 'U1' });
+    await Promise.all([ending, sending]);
+    expect(seen).toEqual(['stream: the answer', 'card', 'meanwhile']);
+    expect(stops).toEqual([[{ type: 'divider' }]]);
   });
 });
