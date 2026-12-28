@@ -76,10 +76,10 @@ import { SlackDmChannel } from './notification-channels/slack-dm-channel';
 import { TelegramChannel } from './notification-channels/telegram-channel';
 import { WebhookChannel } from './notification-channels/webhook-channel';
 import { loadAutoEsTurnEndContract } from './plugin/harness-skills';
-import { closeTaskTurn, forgetCut, openTaskTurn, startedTurn } from './projects/cut-turns';
+import { closeRecordedTurn, forgetCut, openRecordedTurn, startedTurn } from './projects/cut-turns';
 import { carryProjectTask, joinNewCard, projectTurnRefusalOf } from './projects/task';
 import { projectMembershipOf, projectRefusal } from './projects/turn';
-import { type Project, projectVault, type TaskTurn } from './projects/vault';
+import { type Project, projectVault, type RecordedTurn } from './projects/vault';
 import { validateSessionGoalObjective } from './prompt/session-goal-block';
 import { routeReleaseNotes } from './release-notes-routes';
 import {
@@ -1102,7 +1102,7 @@ export class SlackHandler {
           letInBy: this.letNewTaskInBy(event as MessageEvent),
           request: event.text,
           special: event.epicOverride === true || !!event.epicChild || !!session.incidentRequest,
-          turn: this.taskTurns.get(sessionKey),
+          turn: this.recordedTurns.get(sessionKey),
         });
         // On disk before its first turn: killed in it, the card is there for the next start to go on with.
         if (!refused && projectMembershipOf(session.taskId)) this.claudeHandler.saveSessions?.();
@@ -8166,9 +8166,9 @@ export class SlackHandler {
       }
       return { result: 'error', reason: (error as Error)?.message ?? String(error) };
     } finally {
-      if (this.taskTurns.get(request.sessionKey) === turn) this.taskTurns.delete(request.sessionKey);
+      if (this.recordedTurns.get(request.sessionKey) === turn) this.recordedTurns.delete(request.sessionKey);
       // One that the bot's own stop cut stays open: the next start tells it as it tells one a kill cut.
-      if (outcome?.result !== 'interrupted' || outcome.reason !== 'shutdown') closeTaskTurn(turn);
+      if (outcome?.result !== 'interrupted' || outcome.reason !== 'shutdown') closeRecordedTurn(turn);
       // A resume run that never reached the model took nothing over, and its
       // window must not outlive it.
       if (resumeRun && this.followupResumeRun.get(request.sessionKey)?.turnEpoch === request.turnEpoch) {
@@ -8178,13 +8178,13 @@ export class SlackHandler {
   }
 
   /** The open turn of each run, by its slot: a new card's goes into its project's first record of it. */
-  private readonly taskTurns = new Map<string, TaskTurn>();
+  private readonly recordedTurns = new Map<string, RecordedTurn>();
 
   /** A project's task leaves word on disk that this run is open (projects/cut-turns.ts). */
-  private openTurnOfTask(slotKey: string, event: MessageEvent): TaskTurn {
+  private openTurnOfTask(slotKey: string, event: MessageEvent): RecordedTurn {
     const turn = startedTurn(event);
-    this.taskTurns.set(slotKey, turn);
-    openTaskTurn(this.taskIdOf(this.canonicalFollowupKey(slotKey)), turn);
+    this.recordedTurns.set(slotKey, turn);
+    openRecordedTurn(this.taskIdOf(this.canonicalFollowupKey(slotKey)), turn);
     return turn;
   }
 

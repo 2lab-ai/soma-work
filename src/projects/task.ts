@@ -27,7 +27,7 @@ import {
   type ProjectTask,
   type ProjectTaskLink,
   projectVault,
-  type TaskTurn,
+  type RecordedTurn,
 } from './vault';
 
 const logger = new Logger('ProjectTask');
@@ -127,7 +127,7 @@ export interface NewCard {
   /** An epic, an epic's child or an incident: none of them is a project's task. */
   special?: boolean;
   /** The turn its first message opened (`startedTurn`): on record from the first write. */
-  turn?: TaskTurn;
+  turn?: RecordedTurn;
   /**
    * Who let this one task start, when its speaker may not instruct the project: the person who answered the ask, or
    * the admin themselves. The host's word (`SlackHandler`), never the event's.

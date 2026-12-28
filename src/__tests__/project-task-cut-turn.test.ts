@@ -12,7 +12,7 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DATA_DIR } from '../env-paths';
 import { projectBoard } from '../projects/board';
-import { closeTaskTurn, openTaskTurn, settleCutTurns, startedTurn } from '../projects/cut-turns';
+import { closeRecordedTurn, openRecordedTurn, settleCutTurns, startedTurn } from '../projects/cut-turns';
 import { joinNewCard } from '../projects/task';
 import { type Project, ProjectVault, projectVault, setProjectVault } from '../projects/vault';
 import { __resetSessionLifecyclePolicyForTests } from '../session-lifecycle-policy';
@@ -70,7 +70,7 @@ describe('a project’s task whose turn the bot did not live to end', () => {
   /** The turn of a message: open, and running as the registry tells it (which it does not save). */
   function running(at: ReturnType<typeof task>, event = message('Fix the third one\nand say how')) {
     const turn = startedTurn(event);
-    openTaskTurn(at.taskId, turn);
+    openRecordedTurn(at.taskId, turn);
     registry.setActivityState(CHANNEL, at.session.threadTs, 'working');
     return turn;
   }
@@ -234,14 +234,14 @@ describe('a project’s task whose turn the bot did not live to end', () => {
 
   it('a turn that ended, a task that was closed, and one of an archived project leave nothing behind', async () => {
     const ended = task('100.010');
-    closeTaskTurn(running(ended));
+    closeRecordedTurn(running(ended));
     registry.setActivityState(CHANNEL, '100.010', 'idle');
     const closed = task('100.011');
     running(closed);
     registry.terminateSession(closed.key);
     const other = test.project(OWNER, { name: 'Shelved' });
     test.join(other, 'task-shelved', { sessionKey: 'work:C0CUTTASK:7.7', channelId: CHANNEL, threadTs: '7.7' });
-    openTaskTurn('task-shelved', startedTurn(message('x')));
+    openRecordedTurn('task-shelved', startedTurn(message('x')));
     projectVault().setArchived(other.id, true);
     const { said, resumed } = await boot();
     expect({ said, resumed }).toEqual({ said: [], resumed: [] });
@@ -273,18 +273,18 @@ describe('a project’s task whose turn the bot did not live to end', () => {
         startedTurn(message('Two', { dashboardClientRef: 'ref-2' })),
       ];
       expect(second.at).toBeGreaterThan(first.at);
-      openTaskTurn(at.taskId, first);
-      openTaskTurn(at.taskId, second);
-      closeTaskTurn(first);
+      openRecordedTurn(at.taskId, first);
+      openRecordedTurn(at.taskId, second);
+      closeRecordedTurn(first);
       expect(recordOf(at.taskId)?.turn).toEqual({ at: second.at, by: OWNER, request: 'Two', ref: 'ref-2' });
-      closeTaskTurn(second);
+      closeRecordedTurn(second);
       expect(recordOf(at.taskId)).not.toHaveProperty('turn');
     });
 
     it('settled once: what it was, for each cut task, and nothing the second time', () => {
       const at = task('200.002');
       const turn = startedTurn(message('Fix it', { dashboardClientRef: 'ref-1' }));
-      openTaskTurn(at.taskId, turn);
+      openRecordedTurn(at.taskId, turn);
       setProjectVault(new ProjectVault(test.dir));
       const cuts = settleCutTurns();
       expect([...cuts.keys()]).toEqual([at.taskId]);
@@ -303,11 +303,11 @@ describe('a project’s task whose turn the bot did not live to end', () => {
       expect(startedTurn(message('Go on', { routeContext: { hostTurn: true } }))).not.toHaveProperty('request');
       const plain = registry.createSession(OWNER, 'Owner', CHANNEL, '200.003');
       const turn = startedTurn(message('x'));
-      openTaskTurn(plain.taskId, turn);
-      openTaskTurn(undefined, turn);
-      closeTaskTurn(turn);
+      openRecordedTurn(plain.taskId, turn);
+      openRecordedTurn(undefined, turn);
+      closeRecordedTurn(turn);
       test.breakVault();
-      expect(() => openTaskTurn('task_1', turn)).not.toThrow();
+      expect(() => openRecordedTurn('task_1', turn)).not.toThrow();
       expect(settleCutTurns().size).toBe(0);
     });
   });

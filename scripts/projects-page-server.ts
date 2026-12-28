@@ -24,7 +24,7 @@ async function main() {
   const { projectVault } = await import('../src/projects/vault');
   const { joinNewCard, recordProjectTask } = await import('../src/projects/task');
   const { setTaskSessions } = await import('../src/projects/lifecycle');
-  const { openTaskTurn, settleCutTurns, startedTurn } = await import('../src/projects/cut-turns');
+  const { openRecordedTurn, settleCutTurns, startedTurn } = await import('../src/projects/cut-turns');
   const { setTaskReviver } = await import('../src/projects/reopen');
   const { upsertChannel } = await import('../src/channel-registry');
   const { buildThreadPermalink, setSlackWorkspaceUrl } = await import('../src/turn-notifier');
@@ -183,7 +183,7 @@ async function main() {
   );
   registry.terminateSession(old.key);
   const cut = task('환불 규칙 정리', () => {}, 4);
-  openTaskTurn(cut.taskId, startedTurn({ user: OWNER, text: '부분 환불 규칙도 표에 넣어 줘' }));
+  openRecordedTurn(cut.taskId, startedTurn({ user: OWNER, text: '부분 환불 규칙도 표에 넣어 줘' }));
   settleCutTurns();
 
   task(

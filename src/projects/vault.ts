@@ -104,7 +104,7 @@ export interface ProjectTaskLink {
 }
 
 /** A turn of a task, as its record tells of it. */
-export interface TaskTurn {
+export interface RecordedTurn {
   /** When it started: also its name, no two turns of a process have the same. */
   at: number;
   /** Who wrote the message that opened it. */
@@ -116,7 +116,7 @@ export interface TaskTurn {
 }
 
 /** A turn the bot did not live to end: its answer never came. */
-export interface TaskCut extends Omit<TaskTurn, 'at'> {
+export interface TaskCut extends Omit<RecordedTurn, 'at'> {
   /** When the next start found it. */
   at: number;
   /** The turn's own `at`. */
@@ -152,7 +152,7 @@ export interface ProjectTask {
   work?: TaskWork;
   links: ProjectTaskLink[];
   /** The turn that is open (cut-turns.ts). */
-  turn?: TaskTurn;
+  turn?: RecordedTurn;
   /** The one that was cut last, until another one is with the model or a person closed the task. */
   cut?: TaskCut;
   /** The record's file cannot be read: only its membership is known. */
@@ -662,7 +662,7 @@ export class ProjectVault {
    * A turn of the task is open. What was cut before stays with it until the model has it (`forgetCut`): a host's turn
    * that takes the cut one up again says whose words it is about.
    */
-  openTurn(taskId: string, turn: TaskTurn): void {
+  openTurn(taskId: string, turn: RecordedTurn): void {
     const record = this.writable(taskId);
     if (!record) return;
     const lost = turn.request ? undefined : record.kept.cut?.request;

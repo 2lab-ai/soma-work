@@ -2,9 +2,9 @@
  * Which turn of a project's task is open, on disk, so that a bot that is killed in the middle of one leaves word of it.
  * `sessions.json` does not say it: starting a turn is not saved there.
  *
- *   openTaskTurn    the run took its slot (`SlackHandler.runFollowupDispatch`); a new card's is in its first record
- *   closeTaskTurn   the run ended, however it ended, unless the bot's own stop ended it
- *   settleCutTurns  the next start, before it loads the sessions: a turn still open was cut (`ProjectTask.cut`)
+ *   openRecordedTurn    the run took its slot (`SlackHandler.runFollowupDispatch`); a new card's is in its first record
+ *   closeRecordedTurn   the run ended, however it ended, unless the bot's own stop ended it
+ *   settleCutTurns      the next start, before it loads the sessions: a turn still open was cut (`ProjectTask.cut`)
  *
  * One run is one turn: a goal's next step and a message from the thread's line have their own, and a message put into a
  * running turn has none. The cut stays until a turn of the task reaches the model, or a person closes the task.
@@ -14,7 +14,7 @@
 
 import { Logger } from '../logger';
 import { firstLineOf, REQUEST_MAX } from './task';
-import { projectVault, type TaskCut, type TaskTurn } from './vault';
+import { projectVault, type RecordedTurn, type TaskCut } from './vault';
 
 const logger = new Logger('ProjectTurns');
 
@@ -30,7 +30,7 @@ interface OpeningMessage {
 let lastAt = 0;
 
 /** The turn a message opens now. Its time is its name: no two turns of this process have the same. */
-export function startedTurn(event: OpeningMessage): TaskTurn {
+export function startedTurn(event: OpeningMessage): RecordedTurn {
   lastAt = Math.max(Date.now(), lastAt + 1);
   const route = event.routeContext as { hostTurn?: boolean } | undefined;
   // The words of the host's own turns are no person's instruction.
@@ -52,12 +52,12 @@ function kept(what: string, write: () => void): void {
 }
 
 /** An ordinary task keeps none; nor does a card that is in no project yet (`joinNewCard` takes its turn). */
-export function openTaskTurn(taskId: string | undefined, turn: TaskTurn): void {
+export function openRecordedTurn(taskId: string | undefined, turn: RecordedTurn): void {
   if (taskId) kept('its start', () => projectVault().openTurn(taskId, turn));
 }
 
 /** Only this very turn: one that took over from it stays open. */
-export function closeTaskTurn(turn: TaskTurn): void {
+export function closeRecordedTurn(turn: RecordedTurn): void {
   kept('its end', () => projectVault().closeTurn(turn.at));
 }
 
