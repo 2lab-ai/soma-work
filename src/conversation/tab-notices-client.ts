@@ -67,7 +67,7 @@ function tabNoticesSeen() {
   at[tab] = { count: 0, upTo: n.upTo };
   var headers = { 'Content-Type': 'application/json' };
   if (_csrfToken) headers['X-CSRF-Token'] = _csrfToken;
-  fetch(tabNoticesUrl(_tabN.cid) + '/seen', { method: 'POST', credentials: 'same-origin', headers: headers, body: JSON.stringify({ tab: tab, upTo: n.upTo }) })
+  fetch(tabNoticesUrl(_tabN.cid) + '/seen', { method: 'POST', credentials: 'same-origin', headers: headers, signal: AbortSignal.timeout(15000), body: JSON.stringify({ tab: tab, upTo: n.upTo }) })
     .then(tabNoticesBody)
     .then(function(body) { tabNoticesTake(ask, body); })
     .catch(function() {

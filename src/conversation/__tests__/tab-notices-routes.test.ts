@@ -126,6 +126,25 @@ describe('the routes behind the tab counts', () => {
     expect(anon.statusCode).toBe(401);
   });
 
+  it('whoever comes with the shared viewer token is one reader of their own', async () => {
+    notices.errorLogged('pub', 7);
+    const headers = { authorization: `Bearer ${VIEWER_TOKEN}` };
+    const url = '/api/dashboard/session/pub/notices';
+    const count = async () =>
+      JSON.parse((await web.injectWebServer({ method: 'GET', url, headers })).body).log.count as number;
+    expect(await count()).toBe(1);
+    const res = await web.injectWebServer({
+      method: 'POST',
+      url: `${url}/seen`,
+      headers: { ...headers, 'content-type': 'application/json' },
+      payload: JSON.stringify({ tab: 'log', upTo: 7 }),
+    });
+    expect(res.statusCode).toBe(200);
+    expect(await count()).toBe(0);
+    // Not the owner's look, and the owner's is not theirs.
+    expect((await get('U_OWNER')).body.log.count).toBe(1);
+  });
+
   it('a mark needs the page’s token and a sound body', async () => {
     notices.errorLogged('pub', 7);
     expect(await seen('U_OWNER', { tab: 'log', upTo: 7 }, 'pub', false)).toBe(403);

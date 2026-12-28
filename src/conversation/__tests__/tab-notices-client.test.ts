@@ -53,8 +53,12 @@ let deaf = false;
 let others: Record<string, typeof server>;
 
 function open(): Page {
-  const fetchFn = async (url: string, init?: { method?: string; body?: string; headers?: Record<string, string> }) => {
+  const fetchFn = async (
+    url: string,
+    init?: { method?: string; body?: string; headers?: Record<string, string>; signal?: AbortSignal },
+  ) => {
     const fault = init?.method === 'POST' ? down.mark : down.read;
+    init?.signal?.throwIfAborted();
     if (fault === 'slow') await new Promise((_, reject) => (fail = () => reject(new Error('timeout'))));
     if (fault === 'lost') throw new Error('network');
     if (fault === 'refused') return { ok: false, status: 500, json: async () => ({}) };
@@ -209,6 +213,35 @@ describe('the counts on the card’s tabs', () => {
     await flush();
     expect(badges()).toEqual({});
     expect(seen).toMatchObject([{ tab: 'log', upTo: 42 }]);
+  });
+
+  it('a look whose answer never comes is given up after a while: the count is back', async () => {
+    const page = open();
+    server.log = { count: 1, upTo: 5 };
+    page.tabNoticesOpen('c1');
+    await flush();
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => AbortSignal.abort(new Error('timeout')));
+    page.show('log');
+    expect(timeout).toHaveBeenCalledWith(15_000);
+    await flush();
+    expect(seen).toEqual([]);
+    expect(badges()).toEqual({ log: 1 });
+    timeout.mockRestore();
+    page.show('log');
+    await flush();
+    expect(badges()).toEqual({});
+  });
+
+  it('the page asks and tells at the right moments: a card opened, a tab chosen, a push, a turn before the chat has it', () => {
+    expect(pageFn('openPanel')).toContain("tabNoticesOpen(panelConvId && !isSiblingSession(s) ? panelConvId : '')");
+    const choose = pageFn('selectPanelSection');
+    expect(choose.indexOf('_psec = sec;')).toBeLessThan(choose.indexOf('tabNoticesSeen()'));
+    expect(choose.indexOf('tabNoticesSeen()')).toBeLessThan(choose.indexOf('renderPanelSections()'));
+    const ws = pageFn('connectWs');
+    expect(ws).toContain("msg.type === 'tab_notices') {\n        tabNoticesMoved(msg.conversationId);");
+    const told = ws.indexOf('tabNoticesOnTurn(msg.conversationId, msg.turn)');
+    expect(told).toBeGreaterThan(0);
+    expect(told).toBeLessThan(ws.indexOf('onConversationTurn(', told - 200));
   });
 
   it('a look is told once, also when the server answers as if it had not been', async () => {
