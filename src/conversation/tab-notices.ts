@@ -82,7 +82,11 @@ export class TabNoticeStore {
     if (failedAt === undefined && this.doc(conversationId)?.changesFailedAt === undefined) return;
     this.change(conversationId, (doc) => {
       if (failedAt === undefined) delete doc.changesFailedAt;
-      else doc.changesFailedAt = failedAt;
+      else {
+        // Past whatever anyone has seen, whatever the clock says: each failed read is a new one.
+        const seen = Object.values(doc.seen).map((marks) => marks.changes ?? 0);
+        doc.changesFailedAt = Math.max(failedAt, ...seen.map((at) => at + 1));
+      }
     });
   }
 

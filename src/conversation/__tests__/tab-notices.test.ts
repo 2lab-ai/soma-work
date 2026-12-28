@@ -82,6 +82,19 @@ describe('TabNoticeStore', () => {
     ]);
   });
 
+  it('each failed read is a new one, also when the clock stood still or was set back', () => {
+    const { store } = setup();
+    store.changesRead('c1', 5_000);
+    store.see('c1', 'U1', 'changes', store.of('c1', 'U1').changes.upTo);
+    store.changesRead('c1', 5_000);
+    expect(counts(store, 'U1')).toEqual([0, 1]);
+    store.see('c1', 'U1', 'changes', store.of('c1', 'U1').changes.upTo);
+    // Whole in between: what was seen is still remembered.
+    store.changesRead('c1', undefined);
+    store.changesRead('c1', 1_000);
+    expect(counts(store, 'U1')).toEqual([0, 1]);
+  });
+
   it('only what went wrong waits: the work log’s other entries are not news', () => {
     const { store, moved } = setup();
     for (const kind of ['instruction', 'narration', 'tool', 'tool_result', 'final', 'notice', 'permission'])

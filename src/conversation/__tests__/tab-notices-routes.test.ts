@@ -141,6 +141,9 @@ describe('the routes behind the tab counts', () => {
     });
     expect(res.statusCode).toBe(200);
     expect(await count()).toBe(0);
+    // One address, another answer for each reader: nobody's cache keeps it.
+    const read = await web.injectWebServer({ method: 'GET', url, headers });
+    expect([res, read].map((r) => r.headers['cache-control'])).toEqual(['no-store', 'no-store']);
     // Not the owner's look, and the owner's is not theirs.
     expect((await get('U_OWNER')).body.log.count).toBe(1);
   });

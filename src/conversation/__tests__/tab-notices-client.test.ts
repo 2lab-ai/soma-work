@@ -49,6 +49,10 @@ let down: { read?: 'refused' | 'lost'; mark?: 'refused' | 'lost' | 'slow' };
 let fail: () => void = () => {};
 /** The server answers a mark, and does not take it. */
 let deaf = false;
+/** What else happens on the server while a mark is on its way. */
+let meanwhile: () => void = () => {};
+/** The page's listeners on the document, taken off after each test. */
+const listening: unknown[][] = [];
 /** What the server holds of other conversations than the one most tests open. */
 let others: Record<string, typeof server>;
 
@@ -67,10 +71,12 @@ function open(): Page {
       seen.push({ url, csrf: init.headers?.['X-CSRF-Token'], ...mark });
       const n = (others[url.split('/')[4]] ?? server)[mark.tab as 'log' | 'changes'];
       if (n && mark.upTo >= n.upTo && !deaf) n.count = 0;
+      meanwhile();
     }
     return { ok: true, json: async () => structuredClone(others[url.split('/')[4]] ?? server) };
   };
-  return new Function(
+  const listen = vi.spyOn(doc, 'addEventListener');
+  const page = new Function(
     'fetch',
     `var panelOpen = true, _psec = 'conv', _csrfToken = 'tok', _panelTurnsList = [];
     var psecShown = function() { return ['conv', 'log', 'changes']; };
@@ -80,6 +86,9 @@ function open(): Page {
     return { tabNoticesOpen, tabNoticesMoved, tabNoticesOnTurn, turns: _panelTurnsList,
       show: function(sec) { _psec = sec; tabNoticesSeen(); renderPanelSections(); }, close: function() { panelOpen = false; } };`,
   )(fetchFn) as Page;
+  listening.push(...listen.mock.calls);
+  listen.mockRestore();
+  return page;
 }
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
@@ -91,9 +100,13 @@ beforeEach(() => {
   down = {};
   deaf = false;
   others = {};
+  meanwhile = () => {};
   Object.defineProperty(doc, 'hidden', { configurable: true, get: () => hidden });
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  for (const args of listening.splice(0)) doc.removeEventListener(...args);
+  vi.restoreAllMocks();
+});
 
 describe('the counts on the card’s tabs', () => {
   it('A12 — an error while another tab is shown counts on 작업 로그; opening the tab clears it, for good', async () => {
@@ -232,16 +245,71 @@ describe('the counts on the card’s tabs', () => {
     expect(badges()).toEqual({});
   });
 
-  it('the page asks and tells at the right moments: a card opened, a tab chosen, a push, a turn before the chat has it', () => {
+  it('counts whose answer never comes are given up after a while, and asked for with the next look', async () => {
+    const page = open();
+    server.log = { count: 1, upTo: 5 };
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => AbortSignal.abort(new Error('timeout')));
+    page.tabNoticesOpen('c1');
+    expect(timeout).toHaveBeenCalledWith(15_000);
+    await flush();
+    timeout.mockRestore();
+    page.show('changes');
+    await flush();
+    expect(badges()).toEqual({ log: 1 });
+  });
+
+  it('an error that came with the answer to a look, and that no push brought here, still waits', async () => {
+    const page = open();
+    server.log = { count: 1, upTo: 5 };
+    page.tabNoticesOpen('c1');
+    await flush();
+    meanwhile = () => (server.log = { count: 1, upTo: 9 });
+    page.show('log');
+    for (let i = 0; i < 3; i++) await flush();
+    expect(seen).toMatchObject([{ tab: 'log', upTo: 5 }]);
+    expect(badges()).toEqual({ log: 1 });
+    meanwhile = () => {};
+    page.show('log');
+    await flush();
+    expect(seen.slice(-1)).toMatchObject([{ tab: 'log', upTo: 9 }]);
+    expect(badges()).toEqual({});
+  });
+
+  it('a tab chosen on the page is looked at, before its strip is drawn', () => {
+    const did: string[] = [];
+    const page = new Function(
+      'did',
+      `var PSEC_ORDER = ['conv', 'log', 'changes'], _psec = 'conv', panelSessionKey = 'k';
+      function rdReset() {} function psecToNewest() {} function psecClear() {}
+      function tabNoticesSeen() { did.push('looked at ' + _psec); }
+      function renderPanelSections() { did.push('drawn'); }
+      function paintSection(sec) { did.push('painted ' + sec); }
+      ${pageFn('selectPanelSection')}
+      return { selectPanelSection };`,
+    )(did) as { selectPanelSection(sec: string): void };
+    page.selectPanelSection('log');
+    expect(did).toEqual(['looked at log', 'drawn', 'painted log']);
+  });
+
+  it('a push and a turn reach the counts, the turn before the chat takes it in', () => {
+    const did: string[] = [];
+    const ws = new Function(
+      'did',
+      `var ws, _wl = null, _viewerIsAdmin = false, panelOpen = true, STRINGS = {}, _appBarStatus, _tabN = { cid: 'c1' };
+      function WebSocket() {} var location = {}; function paintAppBar() {}
+      function tabNoticesMoved(cid) { did.push('moved ' + cid); }
+      function tabNoticesOnTurn(cid, turn) { did.push('counted ' + cid + ' ' + turn.id); }
+      function onConversationTurn(cid, turn) { did.push('chat ' + cid + ' ' + turn.id); }
+      ${pageFn('connectWs')}
+      connectWs();
+      return ws;`,
+    )(did) as { onmessage(ev: { data: string }): void };
+    const push = (msg: object) => ws.onmessage({ data: JSON.stringify(msg) });
+    push({ type: 'tab_notices', conversationId: 'c1' });
+    push({ type: 'conversation_update', conversationId: 'c1', turn: { id: 'a1' } });
+    expect(did).toEqual(['moved c1', 'counted c1 a1', 'chat c1 a1']);
+    // Opening a card is asked where the card opens (the page's largest function: read, not run).
     expect(pageFn('openPanel')).toContain("tabNoticesOpen(panelConvId && !isSiblingSession(s) ? panelConvId : '')");
-    const choose = pageFn('selectPanelSection');
-    expect(choose.indexOf('_psec = sec;')).toBeLessThan(choose.indexOf('tabNoticesSeen()'));
-    expect(choose.indexOf('tabNoticesSeen()')).toBeLessThan(choose.indexOf('renderPanelSections()'));
-    const ws = pageFn('connectWs');
-    expect(ws).toContain("msg.type === 'tab_notices') {\n        tabNoticesMoved(msg.conversationId);");
-    const told = ws.indexOf('tabNoticesOnTurn(msg.conversationId, msg.turn)');
-    expect(told).toBeGreaterThan(0);
-    expect(told).toBeLessThan(ws.indexOf('onConversationTurn(', told - 200));
   });
 
   it('a look is told once, also when the server answers as if it had not been', async () => {
