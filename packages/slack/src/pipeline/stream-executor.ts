@@ -5927,16 +5927,20 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
 
   /** What the "at work" line says of this turn, and where it is kept (`working-line.ts`). */
   private workingLineOf(session: ConversationSession): WorkingLineHost {
+    const keep = (ts: string | undefined) => {
+      session.actionPanel = Object.assign(session.actionPanel ?? {}, { workingLineTs: ts });
+      // On disk too: a process that dies now leaves the line for the session's next turn to take away.
+      this.deps.claudeHandler.saveSessions?.();
+    };
     return {
       step: () => {
         const panel = session.actionPanel;
         return panel?.activeTool ? `🔧 ${panel.activeTool}` : panel?.agentPhase;
       },
       left: session.actionPanel?.workingLineTs,
-      keep: (ts) => {
-        session.actionPanel = Object.assign(session.actionPanel ?? {}, { workingLineTs: ts });
-        // On disk too: a process that dies now leaves the line for the session's next turn to take away.
-        this.deps.claudeHandler.saveSessions?.();
+      keep,
+      forget: (ts) => {
+        if (session.actionPanel?.workingLineTs === ts) keep(undefined);
       },
     };
   }

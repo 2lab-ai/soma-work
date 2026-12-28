@@ -261,8 +261,12 @@ describe('T1.1 — the recorded user turn says who put it there', () => {
     line.keep('l1');
     expect(session.actionPanel).toMatchObject({ messageTs: 'root', workingLineTs: 'l1' });
     expect(save).toHaveBeenCalledTimes(1);
-    line.keep(undefined);
+    // An earlier line's end, late, does not take the newer one's place away.
+    line.forget('left');
+    expect(session.actionPanel.workingLineTs).toBe('l1');
+    line.forget('l1');
     expect(session.actionPanel.workingLineTs).toBeUndefined();
+    expect(save).toHaveBeenCalledTimes(2);
   });
 
   it('a person typed it → user', async () => {

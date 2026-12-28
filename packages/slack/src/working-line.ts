@@ -14,6 +14,7 @@
  */
 
 import type { Logger } from '@soma/common/logger';
+import { readErrorCode } from './assistant-status-manager';
 import { escapeSlackMrkdwn } from './mrkdwn-escape';
 import type { SlackApiHelper } from './slack-api-helper';
 
@@ -28,8 +29,10 @@ export interface WorkingLineHost {
   step(): string | undefined;
   /** A line an earlier turn of this session could not take away (its process died): it goes first. */
   left?: string;
-  /** Where the line is now, to be kept with the session; undefined once it is gone. */
-  keep(ts: string | undefined): void;
+  /** Where the line is now, to be kept with the session. */
+  keep(ts: string): void;
+  /** The line at `ts` is gone — another one kept meanwhile is not. */
+  forget(ts: string): void;
 }
 
 export interface WorkingLineDeps {
@@ -140,13 +143,13 @@ export class WorkingLine {
     } catch (error) {
       if (!isGone(error)) throw error;
     }
-    this.host.keep(undefined);
+    this.host.forget(ts);
   }
 
   /** "3 minutes ago", as the reader's Slack counts it; the clock time where it does not. */
   private since(): string {
-    const seconds = Math.floor(this.startedAt / 1000);
-    return `<!date^${seconds}^{ago}|${new Date(seconds * 1000).toISOString().slice(11, 16)} UTC>`;
+    const clock = new Date(this.startedAt).toISOString().slice(11, 16);
+    return `<!date^${Math.floor(this.startedAt / 1000)}^{ago}|${clock} UTC>`;
   }
 
   private call(what: string, work: () => Promise<void>): void {
@@ -162,5 +165,4 @@ export class WorkingLine {
   }
 }
 
-const isGone = (error: unknown): boolean =>
-  (error as { data?: { error?: unknown } })?.data?.error === 'message_not_found';
+const isGone = (error: unknown): boolean => readErrorCode(error) === 'message_not_found';

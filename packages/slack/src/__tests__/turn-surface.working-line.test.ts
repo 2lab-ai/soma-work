@@ -17,6 +17,8 @@ const T0 = Date.parse('2026-12-28T04:00:00Z');
 beforeEach(() => void vi.useFakeTimers({ now: T0 }));
 afterEach(() => void vi.useRealTimers());
 
+const refused = (error: string) => Object.assign(new Error(error), { data: { error } });
+
 function setup(opts: { refused?: boolean; left?: string; noStream?: boolean; bare?: boolean } = {}) {
   /** The lines that stand in the thread, by ts. */
   const lines = new Map<string, string>();
@@ -56,6 +58,7 @@ function setup(opts: { refused?: boolean; left?: string; noStream?: boolean; bar
   } as never);
   const now: { step?: string } = { step: '생각 중' };
   const kept: Array<string | undefined> = [];
+  const forgot: string[] = [];
   const begin = (turnId = 't1') =>
     surface.begin({
       channelId: 'C1',
@@ -65,14 +68,57 @@ function setup(opts: { refused?: boolean; left?: string; noStream?: boolean; bar
       ...(opts.noStream ? { noStream: true } : {}),
       ...(opts.bare
         ? {}
-        : { workingLine: { step: () => now.step, left: opts.left, keep: (ts) => void kept.push(ts) } }),
+        : {
+            workingLine: {
+              step: () => now.step,
+              left: opts.left,
+              keep: (ts) => void kept.push(ts),
+              forget: (ts) => {
+                forgot.push(ts);
+                kept.push(undefined);
+              },
+            },
+          }),
     });
   const shown = () => [...lines.values()];
   const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
-  return { surface, slackApi, chat, now, kept, calls, lines, begin, shown, pass };
+  return { surface, slackApi, chat, now, kept, forgot, calls, lines, begin, shown, pass };
 }
 
 describe('the "at work" line of a turn that shows nothing', () => {
+  it('its pace: three seconds until it shows, thirty between two edits', () => {
+    expect([SHOW_AFTER_MS, EDIT_EVERY_MS]).toEqual([3_000, 30_000]);
+  });
+
+  it('one thread refuses Slack’s own sign, another takes it: only the first gets a line', async () => {
+    const posted: string[] = [];
+    const slackApi = {
+      getClient: () => ({ chat: { startStream: async () => ({ ts: 's' }), stopStream: async () => undefined } }),
+      setAssistantStatus: vi.fn(async (_c: string, thread: string) => {
+        if (thread === '1.1') throw refused('not_authorized');
+      }),
+      setAssistantTitle: async () => undefined,
+      postMessage: async (_c: string, _t: string, o: { threadTs: string }) => {
+        posted.push(o.threadTs);
+        return { ts: `l${posted.length}` };
+      },
+    };
+    const surface = new TurnSurface({
+      slackApi,
+      assistantStatusManager: new AssistantStatusManager(slackApi as never),
+    } as never);
+    for (const threadTs of ['1.1', '2.2'])
+      void surface.begin({
+        channelId: 'C1',
+        threadTs,
+        sessionKey: `C1:${threadTs}`,
+        turnId: threadTs,
+        workingLine: { step: () => undefined, keep: () => {}, forget: () => {} },
+      });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(posted).toEqual(['1.1']);
+  });
+
   it('A10 — comes after a few seconds with the step and since when, in the thread', async () => {
     const t = setup();
     void t.begin();
@@ -206,8 +252,6 @@ describe('the "at work" line of a turn that shows nothing', () => {
     }
   });
 
-  const refused = (error: string) => Object.assign(new Error(error), { data: { error } });
-
   it('a line an earlier turn left that cannot be taken away yet: no second one beside it, and it is tried again', async () => {
     const t = setup({ left: 'old' });
     t.slackApi.deleteMessage.mockRejectedValueOnce(refused('ratelimited'));
@@ -273,6 +317,7 @@ describe('the "at work" line of a turn that shows nothing', () => {
     await t.surface.end('t1', 'completed');
     await t.pass(0);
     expect(t.calls.filter((c) => c !== 'delete s1')).toEqual(['post l1', 'post l2', 'delete l2']);
+    expect(t.forgot).toEqual(['l2']);
     expect(t.kept.slice(-1)).toEqual([undefined]);
   });
 

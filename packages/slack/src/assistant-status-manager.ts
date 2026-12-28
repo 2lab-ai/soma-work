@@ -59,7 +59,7 @@ function readErrorData(error: unknown): { error?: unknown } | undefined {
   return data as { error?: unknown };
 }
 
-function readErrorCode(error: unknown): unknown {
+export function readErrorCode(error: unknown): unknown {
   if (typeof error !== 'object' || error === null) return undefined;
   return readErrorData(error)?.error ?? (error as { code?: unknown }).code;
 }
