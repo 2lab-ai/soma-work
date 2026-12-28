@@ -33,6 +33,7 @@ import {
   type SpawnedProcess,
   tool,
 } from '@anthropic-ai/claude-agent-sdk';
+import { isNodeConnectionLost } from '@soma/common/node-connection';
 import { webSocketFrameChannel } from '@soma/remote-node';
 import { descendantPids, isProcessAlive, processTable } from '@soma/remote-node/process-tree';
 import { FORBIDDEN_WIRE_ENV_KEYS } from '@soma/remote-node/wire-env';
@@ -987,7 +988,7 @@ describe('remote Claude Code CLI over a loopback node (RN-1 gate, real CLI)', ()
 
     expect(run.error).toBeDefined();
     expect(run.children[0].errors).toHaveLength(1);
-    expect(run.children[0].errors[0].message).toMatch(/channel/i);
+    expect(isNodeConnectionLost(run.children[0].errors[0].message)).toBe(true);
     expect(run.children[0].exits).toHaveLength(1);
     expect(exitAt - droppedAt).toBeLessThan(5_000);
     // The node never confirmed the exit: the next turn of the session does not start while its CLI may still run.
@@ -1077,7 +1078,7 @@ describe('remote Claude Code CLI over a loopback node (RN-1 gate, real CLI)', ()
       const endedAt = performance.now();
 
       expect(run.error).toBeDefined();
-      expect(run.children[0].errors[0]?.message).toMatch(/channel/i);
+      expect(isNodeConnectionLost(run.children[0].errors[0]?.message ?? '')).toBe(true);
       expect(run.children[0].exits).toHaveLength(1);
       console.log(
         `[rn1-receipt] silent channel ended the turn ${(endedAt - quietFrom).toFixed(0)} ms after the CLI went quiet (bound ${deadAfterMs} ms)`,
