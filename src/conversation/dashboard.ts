@@ -212,6 +212,7 @@ import {
 } from './task-visibility';
 import { CARD_ALERT_ICON_PATH, cardAlertIcon, cardAlertIconUrl } from './card-alert-icon';
 import { CODE_CHANGES_CSS, CODE_CHANGES_JS } from './code-changes-client';
+import { CONV_NOW_CSS, CONV_NOW_JS } from './conv-now-client';
 import { ensureTitleSub, regenerateTitleSub, type TitleSubResult } from './title-sub';
 import {
   fillUiIcons,
@@ -4449,11 +4450,10 @@ export function broadcastTaskUpdate(
 }
 
 /**
- * Send a payload to the conversation's audience: the owning session's owner
- * plus admin clients. Shared by `conversation_update` and `work_log` so both
- * events have the same scope by construction.
+ * Who follows a conversation as it happens: its session's owner, the user instructing it now, and admins. An archived
+ * conversation (no session: e.g. a resummarize) only admins.
  */
-function sendToConversationAudience(conversationId: string, payload: string): void {
+function conversationAudience(conversationId: string): (viewer: { isAdmin?: boolean; userId?: string }) => boolean {
   // Resolve session owner for scoping — iterate because sessions are keyed by
   // sessionKey (channelId:threadTs), not conversationId (UUID)
   let ownerId: string | undefined;
@@ -4471,21 +4471,15 @@ function sendToConversationAudience(conversationId: string, payload: string): vo
       }
     }
   }
+  return ({ isAdmin, userId }) =>
+    !!isAdmin || (!!ownerId && !!userId && (userId === ownerId || userId === initiatorId));
+}
 
-  if (!ownerId) {
-    // No active session — broadcast only to admin clients so archived session
-    // updates (e.g., resummarize) still reach the admin dashboard without
-    // leaking to non-owner clients.
-    logger.debug('No active session for broadcast, sending to admin clients only', { conversationId });
-  }
-
+/** Send a payload to the conversation's audience: `conversation_update` and `work_log` have the same by construction. */
+function sendToConversationAudience(conversationId: string, payload: string): void {
+  const follows = conversationAudience(conversationId);
   for (const client of wsClients) {
-    if (!ownerId) {
-      // When owner is unknown, only admin clients receive the update
-      if (!client.isAdmin) continue;
-    } else if (!client.isAdmin && client.userId && client.userId !== ownerId && client.userId !== initiatorId) {
-      continue;
-    }
+    if (!follows(client)) continue;
     try {
       client.send(payload);
     } catch {
@@ -4499,9 +4493,10 @@ export function broadcastConversationUpdate(conversationId: string, turn: any): 
   if (wsClients.size === 0) return;
   try {
     // Strip rawContent from assistant turns to reduce bandwidth; the next actions it ends with go along (SSOT
-    // 2026-11-11 — the open card and the detail card draw them as buttons).
+    // 2026-11-11 — the open card and the detail card draw them as buttons). An answer still being given goes whole:
+    // it changes with every push, and is read as it grows (.prd/49 §4).
     const sanitizedTurn =
-      turn?.role === 'assistant' && turn?.rawContent
+      turn?.role === 'assistant' && turn?.rawContent && !turn.live
         ? { ...turn, rawContent: undefined, nextActions: nextActionsOfTurn(turn) }
         : turn;
     const payload = JSON.stringify({ type: 'conversation_update', conversationId, turn: sanitizedTurn });
@@ -5270,7 +5265,9 @@ export async function registerDashboardRoutes(
         }
       }
 
-      // Lightweight turn summaries (no rawContent for assistant turns).
+      // Lightweight turn summaries (no rawContent for assistant turns, but the one still being given — .prd/49 §4 — for
+      // whoever is pushed the rest of it: for anyone else it is what was said until now, and is read as any answer is).
+      const follows = conversationAudience(record.id)((request as any).authContext ?? {});
       const turns = source.slice(startIdx, endIdx).map((t) => ({
         id: t.id,
         role: t.role,
@@ -5279,7 +5276,8 @@ export async function registerDashboardRoutes(
         summaryTitle: t.summaryTitle,
         summaryBody: t.summaryBody,
         summarized: t.summarized,
-        rawContent: t.role === 'user' ? t.rawContent : undefined,
+        rawContent: t.role === 'user' || (t.live && follows) ? t.rawContent : undefined,
+        live: (t.live && follows) || undefined,
         // SSOT 2026-11-02 T1: who sent a user turn (the live push carries it too), so the panel
         // matches its own pending instruction to the recorded one by sender as well as words.
         userId: t.role === 'user' ? t.userId : undefined,
@@ -5290,7 +5288,7 @@ export async function registerDashboardRoutes(
         // User media (SSOT 2026-10-25): the files this instruction carried, metadata only.
         attachments: t.role === 'user' ? t.attachments : undefined,
         // SSOT 2026-11-11: the next actions an answer ends with — the open card and the detail card's buttons.
-        nextActions: t.role === 'assistant' ? nextActionsOfTurn(t) : undefined,
+        nextActions: t.role === 'assistant' && !t.live ? nextActionsOfTurn(t) : undefined,
         // SSOT 2026-10-27: who put a user turn there (a host turn reads as one
         // line), and a /compact turn's compaction (estimate, then its result).
         origin: t.role === 'user' ? t.origin : undefined,
@@ -7488,6 +7486,7 @@ ${TASK_PLAN_CSS}
 <!-- 변경점 (.prd/26 §4): the detail card's changes tab and its full-screen file viewer (src/conversation/code-changes-client.ts). -->
 <style id="code-changes-css">
 ${CODE_CHANGES_CSS}
+${CONV_NOW_CSS}
 </style>
 <style>
 /* ═══ @2lab.ai/ui language (ui.2lab.ai) ═══ Calm neutral planes, soft 6–16px rounding, medium weights,
@@ -9679,6 +9678,7 @@ ${INSTRUCTION_HISTORY_CSS}
                ui-load-older / ui-retry. The files beside a turn are its slotted children. -->
           <div class="psec psec-el ui-tok" id="psec-conv" slot="conv">
             <ui-conversation class="panel-conv" id="panel-conv" lang="ko"></ui-conversation>
+            <div class="conv-now" id="conv-now" hidden></div>
           </div>
           </ui-tabs>
         </div>
@@ -16512,6 +16512,7 @@ ${INSTRUCTION_HISTORY_CLIENT_JS}
 ${DICTATION_PREF_JS}
 ${DICTATION_SERVER_JS}
 ${CODE_CHANGES_JS}
+${CONV_NOW_JS}
 ${DICTATION_BROWSER_JS}
 var VIEW_LAYOUT_KEY = 'soma-view-layout';
 var _viewLayout = { v: 1 }; // the user's saved layouts (GET /api/settings/dashboard-layout); the device keeps a copy
@@ -19198,6 +19199,11 @@ function fetchCardIo(cid) {
         ? { text: raw.slice(0, 500) + (raw.length > 500 ? '…' : ''), who: u.userName || '', attachments: attachments,
           turn: { id: u.id, role: 'user', timestamp: u.timestamp, userName: u.userName, rawContent: u.rawContent || '', origin: u.origin, compact: u.compact } }
         : null;
+      if (reply && reply.live) {
+        // .prd/49 §4: still being given — its latest words, not its first.
+        var now = String(reply.rawContent || '');
+        return { instruction: instruction, response: now ? { title: '', body: (now.length > 600 ? '…' : '') + now.slice(-600) } : null, nextActions: null };
+      }
       if (reply && !reply.summaryTitle && !reply.summaryBody && reply.id) {
         // Summary not generated yet — fall back to the head of the raw response.
         // If that fails the result is partial: the instruction is kept, and the
@@ -23884,6 +23890,7 @@ function recoverWorkLog() {
 function pushLiveWorkLog(convId, entry) {
   if (!_wl || _wl.convId !== convId) return;
   wlOnLive(_wl, entry, wlFetchJson, paintWorkLog);
+  if (_psec === 'conv' && typeof paintConvNow === 'function') paintConvNow(_sessionCache[panelSessionKey], !!placePanelNeeds());
 }
 // Spec 12: entries that name an agent the bar does not show yet (their own
 // entries, or a spawn/result row's agentRef) — on a live entry, an older page
@@ -25617,13 +25624,17 @@ function convTurnsOf(list, c) {
     } else {
       var a = { id: id, role: 'assistant', name: c.bot };
       if (at) a.at = at;
-      var sum = convSummaryOf(t, c);
+      // .prd/49 §4: an answer still being given has its text along and no summary yet.
+      var sum = t.live ? {} : convSummaryOf(t, c);
       if (sum.title || sum.text || sum.error) a.summary = sum;
       // D11 — from the instruction to the recorded answer; an optimistic
       // instruction carries this browser's clock, not the server's: no time.
       var pts = prev ? toNum(prev.timestamp) : 0;
-      if (prev && prev.role === 'user' && pts > 0 && ts > pts && String(prev.id || '').indexOf('optimistic-') !== 0) a.responseMs = ts - pts;
-      if (t.id && c.cid) {
+      if (!t.live && prev && prev.role === 'user' && pts > 0 && ts > pts && String(prev.id || '').indexOf('optimistic-') !== 0) a.responseMs = ts - pts;
+      if (t.live) {
+        a.markdown = String(t.rawContent || '');
+        a.streaming = true;
+      } else if (t.id && c.cid) {
         var key = ansCacheKey(c.cid, t.id);
         var raw = c.answers[key];
         if (typeof raw === 'string') {
@@ -25814,7 +25825,7 @@ function convPaint() {
     // The writing row's orb follows the agent's last tool (convPendingOf, 2026-11-21). #1466: not while the latest
     // instruction's own stage says the model does not have it yet (its chip says where it is instead).
     pending:
-      !needs && ansPendingShow(s, panelConvId, last ? last.role : '') && !(last && q.chips[String(last.id)] && STAGE_BEFORE_MODEL.test(q.chips[String(last.id)]))
+      !needs && ansPendingShow(s, panelConvId, last ? (last.live ? 'user' : last.role) : '') && !(last && q.chips[String(last.id)] && STAGE_BEFORE_MODEL.test(q.chips[String(last.id)]))
         ? typeof convPendingOf === 'function'
           ? convPendingOf(s && s.agentRoot && s.agentRoot.lastTool, s && s.agentRoot && s.agentRoot.lastToolAt, last && last.timestamp)
           : true
@@ -25830,6 +25841,8 @@ function convPaint() {
   if (why) d.error = why;
   convSlots(el, built.slots, cid);
   convSetData(el, d);
+  // .prd/49 D13 — what the agent does now, in a line under the chat.
+  if (typeof paintConvNow === 'function') paintConvNow(s, !!needs);
 }
 // Several answers land in one frame: one paint.
 var _convPaintQueued = false;
@@ -25862,6 +25875,15 @@ function onConversationTurn(cid, turn) {
   invalidateCardIo(cid);
   umOnTurn(cid, turn);
   if (!panelOpen || panelConvId !== cid || !turn) return;
+  // .prd/49 §4 — the answer that grew is whole now: what it showed stays until its recorded text is here.
+  if (turn.role === 'assistant' && !turn.live && turn.id) {
+    for (var li = _panelTurnsList.length - 1; li >= 0; li--) {
+      var held = _panelTurnsList[li];
+      if (!held || held.id !== turn.id) continue;
+      if (held.live) convAnswerSettled(cid, String(turn.id), String(held.rawContent || ''));
+      break;
+    }
+  }
   appendTurnToPanel(turn, false, ptOptimisticFor(_panelTurnsList, turn) || undefined);
   // 보낸 지시: a person's turn may be one more instruction — the button asks for the count again.
   if (turn.role === 'user' && typeof ihSync === 'function') ihSync(cid, true);
@@ -25985,6 +26007,20 @@ function convLoadAnswer(cid, id) {
       _ansFailed[key] = String((err && (err.message || err.name)) || STRINGS.error);
       convPaintSoon();
     });
+}
+// An answer that grew in view settled: its recorded text (a last part may be new) replaces what was shown, with no
+// loading state in between; a failed fetch leaves what was shown.
+function convAnswerSettled(cid, id, shown) {
+  var key = ansCacheKey(cid, id);
+  _rawLoadedCache[key] = shown;
+  return fetch('/api/conversations/' + encodeURIComponent(cid) + '/turns/' + encodeURIComponent(id) + '/raw')
+    .then(function(r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+    .then(function(data) {
+      if (!data || typeof data.raw !== 'string' || data.raw === _rawLoadedCache[key]) return;
+      _rawLoadedCache[key] = data.raw;
+      convPaintSoon();
+    })
+    .catch(function() {});
 }
 // D13 — 다시 시도: on an answer (the turn's id) fetches it again; on the list
 // (id null) the page that failed — the first, or the older one.

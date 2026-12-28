@@ -8,7 +8,7 @@
  * `pendingUserText`) record `'system'`.
  */
 
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runAgentStreamFromSdk } from '../../../agent-runtime/claude-code/stream-runner';
 
 // epic #1023 P4: the executor now consumes `claudeHandler.streamAgentEvents`
@@ -93,9 +93,10 @@ vi.mock('../../../session/compaction-context-builder', () => ({
   snapshotFromSession: vi.fn().mockReturnValue({}),
 }));
 
-import { LOG_DETAIL } from '@soma/slack/output-flags';
+import { LOG_DETAIL, LOG_MINIMAL } from '@soma/slack/output-flags';
 import { setStreamExecutorProviders } from '@soma/slack/pipeline/stream-executor';
 import { recordUserTurn } from '../../../conversation';
+import { userSettingsStore } from '../../../user-settings-store';
 import { StreamExecutor } from '../stream-executor';
 
 describe('T1.1 — the recorded user turn says who put it there', () => {
@@ -333,5 +334,72 @@ describe('T1.1 — the recorded user turn says who put it there', () => {
       params('/compact 명령의 버그를 고쳐라', { isUserInput: true, literalPrompt: true }),
     );
     expect(originOf()).toEqual({ origin: { by: 'user' } });
+  });
+
+  // .prd/49 §4 — the host's conversation grows as the turn speaks, at the level that keeps the words off Slack too.
+  describe('what the turn says is told as it is said, and its end however it ends', () => {
+    const told: string[] = [];
+    beforeEach(() => {
+      told.length = 0;
+      vi.mocked(userSettingsStore.getUserEmail).mockReturnValue('user@example.com'); // no model call without one
+      setStreamExecutorProviders({
+        beginAssistantSpeech: (id) => {
+          told.push(`${id}: begin`);
+          return {
+            say: (said) => void told.push(`${id}: ${said.text} → ${said.shown}`),
+            end: () => void told.push(`${id}: end`),
+          };
+        },
+        // The final text settles the answer of the turn that spoke.
+        recordAssistantTurn: (id, text, speech) => void told.push(`${id}: ${speech ? 'settled' : 'whole'} ${text}`),
+      });
+    });
+    afterEach(() => void vi.mocked(userSettingsStore.getUserEmail).mockReturnValue(undefined));
+    const text = (t: string) => ({ type: 'assistant', message: { content: [{ type: 'text', text: t }] } });
+    const run = (stream: () => AsyncGenerator<any>, extra: Record<string, unknown> = {}) => {
+      const deps = createDeps();
+      deps.claudeHandler.streamAgentEvents.mockImplementation(() => toAgentEvents(stream()));
+      return new StreamExecutor(deps).execute(params('고쳐줘', extra, { logVerbosity: LOG_MINIMAL }));
+    };
+
+    it('a turn with two texts around a tool', async () => {
+      const say = vi.fn().mockResolvedValue({ ts: 'msg_ts' });
+      await run(
+        async function* () {
+          yield text('Reading.');
+          yield { type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: {} }] } };
+          expect(told).toEqual(['conv_origin: begin', 'conv_origin: Reading. → Reading.']); // before the turn ends
+          yield text('Done.');
+          yield { type: 'result', subtype: 'success', result: 'Done.', total_cost_usd: 0, usage: {} };
+        },
+        { say },
+      );
+      expect(told).toEqual([
+        'conv_origin: begin',
+        'conv_origin: Reading. → Reading.',
+        'conv_origin: Done. → Done.',
+        'conv_origin: settled Reading.\nDone.',
+        'conv_origin: end',
+      ]);
+      expect(JSON.stringify(say.mock.calls)).not.toContain('Reading.'); // kept off Slack at this level
+    });
+
+    it('a turn that fails, or is stopped, still ends', async () => {
+      await run(async function* () {
+        yield text('Half.');
+        throw new Error('boom');
+      });
+      const abortController = new AbortController();
+      await run(
+        async function* () {
+          yield text('More.');
+          abortController.abort();
+        },
+        { abortController },
+      );
+      expect(told.filter((t) => t.endsWith(': end'))).toHaveLength(2);
+      expect(told).toContain('conv_origin: More. → More.');
+      expect(told.slice(0, 3)).toEqual(['conv_origin: begin', 'conv_origin: Half. → Half.', 'conv_origin: end']);
+    });
   });
 });

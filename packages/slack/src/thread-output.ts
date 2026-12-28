@@ -128,8 +128,11 @@ export type ThreadOutputApi = Pick<SlackApiHelper, 'postMessage'>;
 export interface ThreadOutputListeners {
   /** Anything of the model's own landed below what the thread showed. Heard before the sender hears. */
   onLanded?: (channel: string, threadTs: string) => void;
-  /** The model said something in a conversation's own thread. */
-  onSaid?: (conversationId: string, markdown: string) => void;
+  /**
+   * Whose words a message in a conversation's own thread is: asked when it is sent — the turn that sent it runs now —
+   * and told the message once Slack took it.
+   */
+  voiceIn?: (conversationId: string) => (markdown: string) => void;
 }
 
 /** The host's thread output. */
@@ -155,6 +158,12 @@ export function createThreadOutput(slackApi: ThreadOutputApi, listeners: ThreadO
   return {
     place,
     send({ channel, threadTs, markdown, conversationId, signal }) {
+      let said: ((markdown: string) => void) | undefined;
+      if (conversationId) {
+        tell('voiceIn', () => {
+          said = listeners.voiceIn?.(conversationId);
+        });
+      }
       return place(channel, threadTs, async (landed) => {
         const sent = await sendMarkdown(async ({ text, blocks }) => {
           if (signal?.aborted) throw new Error('The call was cancelled');
@@ -164,7 +173,7 @@ export function createThreadOutput(slackApi: ThreadOutputApi, listeners: ThreadO
           if (!posted.ts) throw new Error('Slack accepted the message but returned no message ts');
           return posted;
         }, markdown);
-        if (conversationId) tell('onSaid', () => listeners.onSaid?.(conversationId, markdown));
+        tell('voiceIn', () => said?.(markdown));
         return sent;
       });
     },

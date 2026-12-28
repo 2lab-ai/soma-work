@@ -1,7 +1,9 @@
 import { capAskOf } from '@soma/slack/goal/read';
+import { dropLeanMallocEnv } from './lean-malloc';
 import { installConsoleRedaction } from './logger';
 
 installConsoleRedaction();
+dropLeanMallocEnv();
 
 import './env-paths';
 import {
@@ -78,6 +80,7 @@ import {
 import { loadDotenvForConfig } from './config-env-substitution';
 import { loadConfig } from './config-loader';
 import {
+  beginAssistantSpeech,
   broadcastArtifactUpdate,
   broadcastConversationUpdate,
   broadcastPhoneCallUpdate,
@@ -1890,6 +1893,8 @@ async function start() {
         // patch keeps the card in its column, so the board is pushed too.
         broadcastSessionUpdate();
       },
+      // .prd/49 §4 — the conversation's answer grows as the running turn speaks, and settles when it ends.
+      beginAssistantSpeech,
       // SSOT 2026-10-22 T1/T2 — a running turn made another API call: push the
       // card (≤ 1/s per session) so its token / cost totals grow live.
       // 2026-10-29 T5: the call also counts on the tasks in progress — tokens
