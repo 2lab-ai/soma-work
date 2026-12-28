@@ -17,8 +17,8 @@ vi.mock('../summarizer', () => ({ summarizeResponse, generateSessionSummaryTitle
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
+  beginAssistantSpeech,
   createConversation,
-  endAssistantSpeech,
   getConversation,
   recordAssistantSpeech,
   recordAssistantTurn,
@@ -47,8 +47,14 @@ beforeEach(() => {
 afterEach(settle);
 afterAll(() => setOnTurnRecordedCallback(() => {}));
 
+/** The end of each conversation's running turn, as the executor holds it. */
+const ends = new Map<string, () => void>();
+const end = (cid: string) => ends.get(cid)?.();
+
+/** A conversation in which a turn runs. */
 function conversation(): string {
   const cid = createConversation('C1', `1.${++n}`, 'U1', 'Zhuge');
+  ends.set(cid, beginAssistantSpeech(cid));
   ask(cid, 'do it');
   return cid;
 }
@@ -66,7 +72,7 @@ describe('the answer of a running turn', () => {
     expect(summarizeResponse).not.toHaveBeenCalled();
     recordAssistantSpeech(cid, { text: 'Fixed.' });
     recordAssistantTurn(cid, 'Reading the code.\nFound it.\nFixed.');
-    endAssistantSpeech(cid);
+    end(cid);
     await settle();
     expect(await turnsOf(cid)).toEqual([
       ['user', 'do it'],
@@ -108,7 +114,7 @@ describe('the answer of a running turn', () => {
   it('A8: a stopped turn keeps what it said', async () => {
     const cid = conversation();
     recordAssistantSpeech(cid, { text: 'Half of it.' });
-    endAssistantSpeech(cid);
+    end(cid);
     await settle();
     expect(await lastOf(cid)).toEqual(['assistant', 'Half of it.']);
     // On disk too, once the write is through.
@@ -192,6 +198,51 @@ describe('the answer of a running turn', () => {
       summarized: true,
     });
     expect((await getConversation(copy))?.turns.slice(-1)[0]).not.toHaveProperty('live');
-    endAssistantSpeech(cid);
+    end(cid);
+  });
+
+  it('a message Slack took only after the turn had ended is an answer of its own: nothing is left going', async () => {
+    const cid = conversation();
+    recordAssistantSpeech(cid, { text: 'Half.' });
+    end(cid);
+    recordAssistantSpeech(cid, { text: 'late', via: 'thread' });
+    await settle();
+    expect(await turnsOf(cid)).toEqual([
+      ['user', 'do it'],
+      ['assistant', 'Half.'],
+      ['assistant', 'late'],
+    ]);
+    // The same with nothing said on the way, and after a turn recorded whole.
+    const other = conversation();
+    recordAssistantTurn(other, 'Done.');
+    end(other);
+    recordAssistantSpeech(other, { text: 'late', via: 'thread' });
+    recordAssistantSpeech(other, { text: '(no message)', shown: '' });
+    await settle();
+    expect((await turnsOf(other)).slice(1)).toEqual([
+      ['assistant', 'Done.'],
+      ['assistant', 'late'],
+    ]);
+    expect(told.filter((t) => t.live && t.rawContent === 'late')).toEqual([]);
+  });
+
+  it('a turn that took the place of one still ending: the old end does not close the new answer', async () => {
+    const cid = conversation();
+    recordAssistantSpeech(cid, { text: 'Old.' });
+    const endNew = beginAssistantSpeech(cid);
+    ask(cid, 'instead');
+    recordAssistantSpeech(cid, { text: 'New.' });
+    end(cid); // the superseded turn’s `finally`, late
+    recordAssistantSpeech(cid, { text: 'More.' });
+    await settle();
+    expect(await turnsOf(cid)).toEqual([
+      ['user', 'do it'],
+      ['assistant', 'Old.'],
+      ['user', 'instead'],
+      ['assistant', 'New.\n\nMore.', 'live'],
+    ]);
+    endNew();
+    await settle();
+    expect(await lastOf(cid)).toEqual(['assistant', 'New.\n\nMore.']);
   });
 });

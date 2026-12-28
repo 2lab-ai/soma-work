@@ -3,7 +3,7 @@ import { randomUUID } from 'crypto';
 import { Logger } from '../logger';
 import { getMetricsEmitter } from '../metrics/event-emitter';
 import { isClientRef } from './client-ref';
-import { answerText, type LiveAnswer, newLiveAnswer, settledParts, unsaidOf } from './live-answer';
+import { answerText, type LiveAnswer, settledParts, unsaidOf } from './live-answer';
 import { ConversationStorage } from './storage';
 import { generateSessionSummaryTitle, type SessionSummaryTitleLinks, summarizeResponse } from './summarizer';
 import type { ConversationRecord, ConversationTurn, TurnCompaction, TurnOrigin } from './types';
@@ -445,27 +445,77 @@ async function settleAnswer(record: ConversationRecord, turn: ConversationTurn):
   });
 }
 
+/** The turn whose words each conversation's answer grows by: there from {@link beginAssistantSpeech} to its end. */
+const speaking = new Map<string, symbol>();
+
+/**
+ * .prd/49 §4 — a turn begins to speak in this conversation. Returns its end, to be called however the turn ends: after
+ * `recordAssistantTurn` there is nothing left to do then, and a turn that was stopped or failed keeps what it had said.
+ * A turn that begins while another still speaks takes its place; the other's end is then no one's.
+ */
+export function beginAssistantSpeech(conversationId: string): () => void {
+  const turn = Symbol(conversationId);
+  if (speaking.has(conversationId)) stopSpeaking(conversationId);
+  speaking.set(conversationId, turn);
+  return () => {
+    if (speaking.get(conversationId) !== turn) return;
+    speaking.delete(conversationId);
+    stopSpeaking(conversationId);
+  };
+}
+
+function stopSpeaking(conversationId: string): void {
+  // In line behind the words asked to be recorded just before: they are noted once the record is at hand.
+  getOrLoadConversation(conversationId)
+    .then((record) => {
+      if (record) closeLiveAnswer(record);
+      liveAnswers.delete(conversationId);
+    })
+    .catch((err) => {
+      logger.error(`Failed to end the answer of ${conversationId}`, err);
+    });
+}
+
 /**
  * .prd/49 §4 — the running turn said something: its answer in the conversation grows by it, at once for whoever
  * watches (fire-and-forget). `shown` is what a reader sees of it when that differs from `text` ('' = nothing: a
- * transport error, a host turn's silence, a question's form). `via: 'thread'` — a message it sent to its thread itself.
+ * transport error, a host turn's silence, a question's form). `via: 'thread'` — a message it sent to its thread itself:
+ * one that Slack took only after the turn had ended is an answer of its own, with no more to come.
  */
 export function recordAssistantSpeech(
   conversationId: string,
   said: { text: string; shown?: string; via?: 'answer' | 'thread' },
 ): void {
-  _recordAssistantSpeechAsync(conversationId, said).catch((err) => {
+  const recorded = speaking.has(conversationId)
+    ? growAnswer(conversationId, said)
+    : recordAfterwards(conversationId, said.shown ?? said.text);
+  recorded.catch((err) => {
     logger.error(`Failed to record what was said in ${conversationId}`, err);
   });
 }
 
-async function _recordAssistantSpeechAsync(
+async function recordAfterwards(conversationId: string, shown: string): Promise<void> {
+  const record = await getOrLoadConversation(conversationId);
+  const words = stripEchoedDisplayLangTag(shown).trim();
+  if (!record || !words) return;
+  const turn: ConversationTurn = {
+    id: randomUUID(),
+    role: 'assistant',
+    timestamp: Date.now(),
+    rawContent: words,
+    summarized: false,
+  };
+  record.turns.push(turn);
+  await settleAnswer(record, turn);
+}
+
+async function growAnswer(
   conversationId: string,
   { text, shown = text, via = 'answer' }: { text: string; shown?: string; via?: 'answer' | 'thread' },
 ): Promise<void> {
   const record = await getOrLoadConversation(conversationId);
   if (!record) return;
-  const live = liveAnswers.get(conversationId) ?? newLiveAnswer();
+  const live: LiveAnswer = liveAnswers.get(conversationId) ?? { parts: [], said: [], shown: false };
   liveAnswers.set(conversationId, live);
   if (via === 'answer') live.said.push(text);
   const words = stripEchoedDisplayLangTag(shown).trim();
@@ -506,22 +556,6 @@ function closeLiveAnswer(record: ConversationRecord): void {
   settleAnswer(record, turn).catch((err) => {
     logger.error(`Failed to settle an answer of ${record.id}`, err);
   });
-}
-
-/**
- * .prd/49 §4 — the turn is over, however it ended (fire-and-forget). After `recordAssistantTurn` there is nothing left
- * to do; a turn that was stopped or failed keeps what it had said.
- */
-export function endAssistantSpeech(conversationId: string): void {
-  // In line behind the words asked to be recorded just before: they are noted once the record is at hand.
-  getOrLoadConversation(conversationId)
-    .then((record) => {
-      if (record) closeLiveAnswer(record);
-      liveAnswers.delete(conversationId);
-    })
-    .catch((err) => {
-      logger.error(`Failed to end the answer of ${conversationId}`, err);
-    });
 }
 
 /**

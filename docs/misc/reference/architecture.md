@@ -177,7 +177,8 @@ The dashboard conversation hears the same words as they are said (.prd/49 §4): 
 (`StreamCallbacks.onAssistantText` → `recordAssistantSpeech`) and each message of the tool (`ThreadOutput` `onSaid`)
 grows one answer turn marked `live` (`src/conversation/recorder.ts`, rules in `live-answer.ts`), pushed whole with every
 `conversation_update` and written at most 2 s later. `recordAssistantTurn` settles it at the end of a turn;
-`endAssistantSpeech`, in the executor's `finally`, settles what a stopped or failed turn had said; a person's message
+the end `beginAssistantSpeech` gave the turn, called in the executor's `finally`, settles what a stopped or failed turn
+had said (a message Slack takes only after it is an answer of its own); a person's message
 taken in meanwhile closes it and the next words open another. Slack's output level decides what the thread shows, never
 what the conversation keeps.
 

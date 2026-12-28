@@ -300,7 +300,10 @@ describe('T1.1 — the recorded user turn says who put it there', () => {
       vi.mocked(userSettingsStore.getUserEmail).mockReturnValue('user@example.com'); // no model call without one
       setStreamExecutorProviders({
         recordAssistantSpeech: (id, said) => told.push(`${id}: ${said.text} → ${said.shown}`),
-        endAssistantSpeech: (id) => told.push(`${id}: end`),
+        beginAssistantSpeech: (id) => {
+          told.push(`${id}: begin`);
+          return () => void told.push(`${id}: end`);
+        },
       });
     });
     afterEach(() => void vi.mocked(userSettingsStore.getUserEmail).mockReturnValue(undefined));
@@ -317,13 +320,18 @@ describe('T1.1 — the recorded user turn says who put it there', () => {
         async function* () {
           yield text('Reading.');
           yield { type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: {} }] } };
-          expect(told).toEqual(['conv_origin: Reading. → Reading.']); // before the turn ends
+          expect(told).toEqual(['conv_origin: begin', 'conv_origin: Reading. → Reading.']); // before the turn ends
           yield text('Done.');
           yield { type: 'result', subtype: 'success', result: 'Done.', total_cost_usd: 0, usage: {} };
         },
         { say },
       );
-      expect(told).toEqual(['conv_origin: Reading. → Reading.', 'conv_origin: Done. → Done.', 'conv_origin: end']);
+      expect(told).toEqual([
+        'conv_origin: begin',
+        'conv_origin: Reading. → Reading.',
+        'conv_origin: Done. → Done.',
+        'conv_origin: end',
+      ]);
       expect(JSON.stringify(say.mock.calls)).not.toContain('Reading.'); // kept off Slack at this level
     });
 
@@ -341,7 +349,7 @@ describe('T1.1 — the recorded user turn says who put it there', () => {
         { abortController },
       );
       expect(told.filter((t) => t.endsWith(': end'))).toHaveLength(2);
-      expect(told[0]).toBe('conv_origin: Half. → Half.');
+      expect(told.slice(0, 3)).toEqual(['conv_origin: begin', 'conv_origin: Half. → Half.', 'conv_origin: end']);
     });
   });
 });

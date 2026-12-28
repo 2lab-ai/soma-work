@@ -281,11 +281,12 @@ export interface StreamExecutorProviders {
   createConversation?: (channel: string, threadTs: string, user: string, userName: string) => string;
   recordAssistantTurn?: (conversationId: string, text: string) => void;
   /**
-   * .prd/49 §4 — the running turn said something (`shown`: what a reader sees of it), and the turn is over, however it
-   * ended: the host's conversation grows by it as it is said. Fire-and-forget; must never throw. No-op by default.
+   * .prd/49 §4 — the turn begins to speak in this conversation (returns its end, called however the turn ends), and it
+   * said something (`shown`: what a reader sees of it): the host's conversation grows by it as it is said.
+   * Fire-and-forget; must never throw. No-op by default.
    */
+  beginAssistantSpeech?: (conversationId: string) => () => void;
   recordAssistantSpeech?: (conversationId: string, said: { text: string; shown: string }) => void;
-  endAssistantSpeech?: (conversationId: string) => void;
   /**
    * SSOT 2026-11-02 T7 — an Executive Summary landed (the session already holds its TL;DR,
    * `executiveSummary`): the host puts the whole summary in the dashboard's chat and pushes the
@@ -415,8 +416,8 @@ let streamExecutorProviders: Required<StreamExecutorProviders> = {
   shouldShowStatusBlock: () => false,
   createConversation: () => '',
   recordAssistantTurn: () => {},
+  beginAssistantSpeech: () => () => {},
   recordAssistantSpeech: () => {},
-  endAssistantSpeech: () => {},
   recordExecutiveSummary: () => {},
   recordUserTurn: () => {},
   recordCompactResult: () => {},
@@ -1581,8 +1582,13 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       );
     }
 
-    /** The conversation this turn speaks in (.prd/49 §4): its answer there ends with the turn. */
-    let spokenIn = session.conversationId;
+    /** The conversation this turn speaks in (.prd/49 §4), once it has one: its answer there ends with the turn. */
+    let speech: { in: string; end: () => void } | undefined;
+    const speakIn = (conversationId: string | undefined) => {
+      if (!conversationId || speech?.in === conversationId) return;
+      speech?.end();
+      speech = { in: conversationId, end: streamExecutorProviders.beginAssistantSpeech(conversationId) };
+    };
     let toolChoicePending = false;
     /**
      * A choice this turn asked was registered as open — the open-choice bit
@@ -1960,6 +1966,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
           this.logger.error('Failed to auto-create conversation', err);
         }
       }
+      speakIn(session.conversationId);
       if (session.conversationId && hasInput) {
         // Copy the files now — before the model can touch them and before the
         // end-of-turn cleanup deletes them. A failed capture never costs the turn.
@@ -2585,9 +2592,8 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
           await this.updateToolCallMessage(ch, ts, text);
         },
         onAssistantText: (said) => {
-          if (!session.conversationId) return;
-          spokenIn = session.conversationId;
-          streamExecutorProviders.recordAssistantSpeech(spokenIn, said);
+          speakIn(session.conversationId);
+          if (speech) streamExecutorProviders.recordAssistantSpeech(speech.in, said);
         },
         // The links a reply names join the history; one becomes current only when its kind has none.
         onLinksMentioned: (links) => this.noteLinks(session, sessionKey, channel, threadTs, links, 'if-empty'),
@@ -3952,8 +3958,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       };
     } finally {
       // However it ended: what it said so far is its answer (after `recordAssistantTurn` there is nothing left to do).
-      spokenIn ??= session.conversationId;
-      if (spokenIn) streamExecutorProviders.endAssistantSpeech(spokenIn);
+      speech?.end();
 
       // Idempotent: if end/fail already ran (catch or early-return path
       // inside try), TurnSurface state is cleared and this is a no-op.

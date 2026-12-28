@@ -21,8 +21,6 @@ export interface LiveAnswer {
   shown: boolean;
 }
 
-export const newLiveAnswer = (): LiveAnswer => ({ parts: [], said: [], shown: false });
-
 /** The parts as one Markdown text: each is a paragraph of its own. */
 export const answerText = (parts: readonly SaidPart[]): string => parts.map((p) => p.text).join('\n\n');
 

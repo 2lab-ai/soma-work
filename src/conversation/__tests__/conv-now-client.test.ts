@@ -13,6 +13,7 @@ function load(page: Record<string, unknown> = {}) {
     _psec: 'conv',
     _panelAgent: '',
     panelSessionKey: 'k',
+    panelConvId: 'conv-1',
     _sessionCache: {},
     formatDuration: (ms: number) => `${Math.floor(ms / 1000)}초`,
     esc: (s: unknown) =>
@@ -82,6 +83,17 @@ describe('convNowOf', () => {
     });
   });
 
+  it('a new turn does not run the last one’s tool: what came before it says nothing of now', () => {
+    const s = { ...working, activeLegStartedAtMs: NOW - 5_000 };
+    const before = tool('Bash', 'Bash {"command":"npm test"}', 60_000);
+    expect(convNowOf(s, [before], NOW)).toMatchObject({ tool: '', verb: '생각 중', ms: 5_000 });
+    expect(convNowOf(s, [before, tool('Read', '', 2_000)], NOW)).toMatchObject({ tool: 'Read', verb: '실행 중' });
+  });
+
+  it('starting a subagent is the main agent’s own work', () => {
+    expect(convNowOf(working, [tool('Agent', '', 2_000, { agentRef: 'tu_1' })], NOW)).toMatchObject({ tool: 'Agent' });
+  });
+
   it('the task in hand and how many are done', () => {
     const tasks = [
       { content: 'a', status: 'completed' },
@@ -115,7 +127,7 @@ describe('paintConvNow', () => {
     const s: Record<string, unknown> = { ...working };
     const { paintConvNow } = load({
       _sessionCache: { k: s },
-      _wl: { entries: [tool('Bash', 'Bash {"command":"<img src=x>"}', 41_000)] },
+      _wl: { convId: 'conv-1', entries: [tool('Bash', 'Bash {"command":"<img src=x>"}', 41_000)] },
     });
     paintConvNow(s, false);
     expect(line().hidden).toBe(false);
@@ -127,6 +139,13 @@ describe('paintConvNow', () => {
     vi.advanceTimersByTime(1_000);
     expect(line().hidden).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('another card’s work log, still held after a switch, is not this one’s', () => {
+    const { paintConvNow } = load({ _wl: { convId: 'conv-0', entries: [tool('Bash', '', 1_000)] } });
+    paintConvNow(working, false);
+    expect(line().textContent).toContain('생각 중');
+    expect(line().textContent).not.toContain('Bash');
   });
 
   it('not while something waits on the reader, nor for a subagent', () => {

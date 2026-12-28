@@ -8,6 +8,12 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('../slack/autoskill-fire', () => ({ buildAutoskillFire: vi.fn(() => null) }));
 
+const recordAssistantSpeech = vi.hoisted(() => vi.fn());
+vi.mock('../conversation/recorder', async (original) => ({
+  ...(await original<typeof import('../conversation/recorder')>()),
+  recordAssistantSpeech,
+}));
+
 import { SlackHandler } from '../slack-handler';
 
 describe('SlackHandler — thread output', () => {
@@ -42,10 +48,12 @@ describe('SlackHandler — thread output', () => {
     const panel = (handler as unknown as { threadPanel: any }).threadPanel;
     await panel.beginTurn({ channelId: 'C1', threadTs: '1.1', sessionKey: 'C1:1.1', turnId: 't1' });
     expect(await panel.appendText('t1', 'one')).toBe(true);
-    await output?.send({ channel: 'C1', threadTs: '1.1', markdown: 'two' });
+    await output?.send({ channel: 'C1', threadTs: '1.1', markdown: 'two', conversationId: 'conv-1' });
     // Another thread's turn is not this one.
     await output?.send({ channel: 'C1', threadTs: '9.9', markdown: 'elsewhere' });
     expect(await panel.appendText('t1', 'three')).toBe(false);
     expect(shown).toEqual(['stream: one', '1.1: two', '9.9: elsewhere']);
+    // It is part of the conversation it was said in (.prd/49 §4); what was said in another thread is not.
+    expect(recordAssistantSpeech.mock.calls).toEqual([['conv-1', { text: 'two', via: 'thread' }]]);
   });
 });

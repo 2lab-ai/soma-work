@@ -33,13 +33,16 @@ function convNowTool(tool) {
   var t = String(tool || '');
   return t.indexOf('mcp__') === 0 ? t.split('__').pop() || t : t;
 }
-// Pure: what to say. entries: the main agent's work log as held (oldest first), or none.
+// Pure: what to say. entries: the conversation's work log as held (oldest first), or none. An entry of a subagent
+// (agentId) is not the main agent's; one from before this turn began says nothing of now.
 function convNowOf(s, entries, now) {
   if (!s || s.activityState !== 'working') return null;
   var out = null;
+  var leg = Number(s.activeLegStartedAtMs) || 0;
   for (var i = (entries || []).length - 1; i >= 0; i--) {
     var e = entries[i];
     if (!e || e.agentId) continue;
+    if (Number(e.ts) < leg) break;
     out = e.kind === 'tool'
       ? { tool: convNowTool(e.tool), verb: CONV_NOW_RUNS, what: convNowWhat(e.tool, e.text), since: Number(e.ts) || 0 }
       : { tool: '', verb: CONV_NOW_THINKS, what: '', since: Number(e.ts) || 0 };
@@ -47,7 +50,6 @@ function convNowOf(s, entries, now) {
   }
   if (!out) {
     var root = s.agentRoot || {};
-    var leg = Number(s.activeLegStartedAtMs) || 0;
     var at = Number(root.lastToolAt) || 0;
     // Without the log it is not known whether the tool still runs: it is the last one, no more.
     out = root.lastTool && at >= leg && at > 0
@@ -77,7 +79,8 @@ function paintConvNow(s, hold) {
   var el = document.getElementById('conv-now');
   if (!el) return;
   if (_convNowTimer) { clearTimeout(_convNowTimer); _convNowTimer = null; }
-  var log = typeof _wl !== 'undefined' && _wl && !_wl.denied ? _wl.entries : null;
+  // The log held may still be the card's the panel just left.
+  var log = typeof _wl !== 'undefined' && _wl && !_wl.denied && _wl.convId === panelConvId ? _wl.entries : null;
   var n = hold || _psec !== 'conv' || _panelAgent ? null : convNowOf(s, log, Date.now());
   var html = n ? convNowHtml(n) : '';
   el.hidden = !html;

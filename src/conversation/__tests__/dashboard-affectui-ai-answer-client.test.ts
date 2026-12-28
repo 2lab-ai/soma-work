@@ -242,8 +242,11 @@ describe('D1 · task view T1.4 — the answer is the face (<ui-conversation>’s
     expect(whole.upserts).toEqual([[ANSWER, { 'conv-run:t2': 'Reading.' }]]);
     expect(whole.cache['conv-run:t2']).toBe('Reading.\n\nDone.');
     expect(whole.paint).toHaveBeenCalledTimes(1);
+    // What the painted answer then reads, by the page's own rule.
+    expect(answerOf({ answers: whole.cache })).toMatchObject({ markdown: 'Reading.\n\nDone.' });
     const lost = await run(async () => ({ ok: false, status: 502 }));
     expect(lost.cache['conv-run:t2']).toBe('Reading.');
+    expect(answerOf({ answers: lost.cache })).toMatchObject({ markdown: 'Reading.' });
   });
 
   it('failed: 다시 시도 (canRetry), headed by the summary; an empty answer is the summary’s', () => {
