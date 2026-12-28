@@ -586,9 +586,9 @@ export class ProjectVault {
   }
 
   /**
-   * The project whose task runs in this thread, or ran there last, with that task's record (a message to a closed task's thread goes on
-   * in its project). Throws when that project cannot be read: who may go on there is not known then, and a new task
-   * there must not pass as ordinary.
+   * The project whose task runs in this thread, or ran there last, with that task's record (a message to a closed
+   * task's thread goes on in its project). Throws when that project cannot be read: who may go on there is not known
+   * then, and a new task there must not pass as ordinary.
    */
   lastOfThread(sessionKey: string): { project: Project; record: ProjectTask } | undefined {
     this.loaded();
