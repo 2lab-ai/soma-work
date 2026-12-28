@@ -1,7 +1,8 @@
 /**
  * The project pages on a real dashboard server, for looking at them in a browser and for screenshots: the real web
  * server, routes, session registry and project vault (scratch data directory), with a person whose project has a task
- * in every group, cron jobs and what it used, and someone else who asks to add to it (`signInOther`). Sending a command or starting a task is a stub that answers and moves the board.
+ * in every group, one the bot was killed in and a closed one to open again, cron jobs and what it used, and someone else
+ * who asks to add to it (`signInOther`). Sending a command or starting a task is a stub that answers and moves the board.
  *
  * Run from the repo root (it prints `READY {…}` with a sign-in URL and the ids once it listens):
  *   SOMA_CONFIG_DIR=$TMP/cfg DATA_DIR=$TMP/data CONVERSATION_VIEWER_PORT=33991 CONVERSATION_VIEWER_TOKEN=tok \
@@ -23,6 +24,8 @@ async function main() {
   const { projectVault } = await import('../src/projects/vault');
   const { joinNewCard, recordProjectTask } = await import('../src/projects/task');
   const { setTaskSessions } = await import('../src/projects/lifecycle');
+  const { openTaskTurn, settleCutTurns, startedTurn } = await import('../src/projects/cut-turns');
+  const { setTaskReviver } = await import('../src/projects/reopen');
   const { upsertChannel } = await import('../src/channel-registry');
   const { buildThreadPermalink, setSlackWorkspaceUrl } = await import('../src/turn-notifier');
 
@@ -170,8 +173,18 @@ async function main() {
     },
     30,
   );
-  const old = task('결제 화면 현재 상태 정리', () => {}, 72);
+  const old = task(
+    '결제 화면 현재 상태 정리',
+    (s) => {
+      s.conversationId = 'conv-page-old';
+      s.executiveSummary = { tldr: ['세 단계 화면의 이탈 지점을 정리했습니다'] } as never;
+    },
+    72,
+  );
   registry.terminateSession(old.key);
+  const cut = task('환불 규칙 정리', () => {}, 4);
+  openTaskTurn(cut.taskId, startedTurn({ user: OWNER, text: '부분 환불 규칙도 표에 넣어 줘' }));
+  settleCutTurns();
 
   task(
     '검색 색인 옮기기',
@@ -293,6 +306,11 @@ async function main() {
       if (session) session.activityState = 'idle';
       dashboard.broadcastSessionUpdate();
     },
+  });
+  setTaskReviver({
+    revive: (key) => registry.reviveSession(key),
+    restore: (archived) => registry.restoreArchivedSession(archived, `/tmp/${OWNER}/session_1`),
+    taskIdAt: (key) => registry.getSessionByKey(key)?.taskId,
   });
   dashboard.setDashboardCommandHandler(async (key, message) => {
     console.log(`COMMAND ${JSON.stringify({ key, message })}`);
