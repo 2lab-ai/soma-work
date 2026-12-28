@@ -35,6 +35,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { createStream, type Options, type RotatingFileStream } from 'rotating-file-stream';
 import { SECRET_KEYS } from './cli/setup/secrets';
+import { restartWithLeanMalloc } from './lean-malloc';
 import { PROFILE_ENV_FILE_VAR, PROFILE_SECRETS_FILE_VAR } from './profile-env-vars';
 
 export interface RotationStreamOptions {
@@ -708,6 +709,7 @@ export function forwardSignalWithEscalation(
 }
 
 function main(): void {
+  restartWithLeanMalloc();
   // The plist invokes: `node dist/run-with-rotating-logs.js dist/index.js`.
   // Everything after this script's path is the entry (+ its args) to run under
   // the same node binary that launched the wrapper.
