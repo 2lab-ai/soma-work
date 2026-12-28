@@ -204,8 +204,17 @@ export interface TurnLink extends FrameChannel {
   attach(link: WebSocketMessageChannel<LinkMessage>): boolean;
   /** Close the current link without ending the turn (its control connection ended): the window starts. */
   detach(reason: string): void;
-  /** End now, with nothing more delivered or resumed (the node revoked, this end stopping). */
-  abandon(reason: string): void;
+  /**
+   * The peer's control connection broke the protocol. The window runs as ever — the peer may come back for the turn —
+   * but past it, or when the peer comes back without the turn, the end is not {@link ChannelClose.lost}: a protocol
+   * failure is not run again. A resume clears it.
+   */
+  protocolFailed(): void;
+  /**
+   * End now, with nothing more delivered or resumed (the node revoked, this end stopping). `info.lost`: because the
+   * peer lost the turn ({@link ChannelClose.lost}).
+   */
+  abandon(reason: string, info?: Pick<ChannelClose, 'lost'>): void;
   /**
    * Withdraw what this end sent of one exchange and the peer has not acknowledged (`ch`, `id`, of these `types`): each
    * becomes a skip — it keeps its place in the order and runs nothing on a peer that had not taken it. For a canceled
@@ -336,11 +345,13 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
   };
 
   /** The listeners learn `reason` (unless they already know the channel is over), and the link ends now. */
-  const fail = (reason: string, extra: { readonly neverOpened?: true } = {}) => {
+  const fail = (reason: string, extra: Pick<ChannelClose, 'neverOpened' | 'lost'> = {}) => {
     closeListenersWith({ initiatedLocally: true, reason, ...extra });
     finish(reason);
   };
 
+  /** {@link TurnLink.protocolFailed} since the last resume. */
+  let peerBroke = false;
   const startWindow = () => {
     if (windowTimer || state === 'finished') return;
     windowTimer = setTimeout(() => {
@@ -348,7 +359,7 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
       if (state === 'finished') return;
       // Live and nothing stuck: the connection came back and took what it had to.
       if (ready && stalledSeq === undefined) return;
-      fail(connectionLostReason(windowMs));
+      fail(connectionLostReason(windowMs), peerBroke ? {} : { lost: true });
     }, windowMs);
     windowTimer.unref?.();
   };
@@ -443,6 +454,7 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
         release(message.lastSeenSeq);
         ready = true;
         everReady = true;
+        peerBroke = false;
         if (endSeq !== undefined && message.lastSeenSeq >= endSeq) {
           finish('ended');
           return;
@@ -602,9 +614,12 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
       lost(reason);
       current.close(reason);
     },
-    abandon(reason) {
+    protocolFailed() {
+      peerBroke = true;
+    },
+    abandon(reason, info) {
       if (state === 'finished') return;
-      fail(reason);
+      fail(reason, info?.lost && !peerBroke ? { lost: true } : {});
     },
     withdraw(ch, id, types) {
       let withdrawn = 0;

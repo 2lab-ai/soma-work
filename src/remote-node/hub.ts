@@ -92,6 +92,7 @@ import {
   RESUME_WINDOW_MS,
   type TurnLink,
 } from '@soma/remote-node/turn-link';
+import { socketEndCause } from '@soma/remote-node/websocket-channel';
 import type { WebSocket } from 'ws';
 import { Logger } from '../logger';
 import type { NodeAgentUpdates, NodeUpdateStatus, OfferCause } from './agent-updates';
@@ -363,6 +364,8 @@ interface Control {
   /** The clock probe in flight, if any: its id. */
   timeProbe?: number;
   hello?: HelloFrame;
+  /** Its WebSocket raised a protocol error; the close that follows (often a bare 1006) does not say so. */
+  broken?: true;
 }
 
 interface PendingChannel {
@@ -388,7 +391,7 @@ interface DataConnection {
   readonly sessionKey: string;
   readonly turnId: string;
   /** End this connection: a plain channel's turn ends with it; a resumable turn's link only detaches. */
-  readonly close: (reason: string) => void;
+  readonly close: (reason: string, info?: { readonly lost?: true }) => void;
   readonly socket: WebSocket;
 }
 
@@ -712,10 +715,13 @@ export class RemoteNodeHub {
 
   /** Serve one control connection the routes upgraded. */
   acceptControl(socket: WebSocket, remote = ''): void {
+    // Declared before the listener that reads it: a refused socket (below) raises its errors with none yet.
+    let control: Control | undefined;
     // First, on every path: `ws` reports a malformed frame as an 'error' event even while closing, and an 'error'
     // nobody listens to would throw and end the host.
-    socket.on('error', () => {
+    socket.on('error', (error: Error) => {
       // The close that follows does the bookkeeping.
+      if (control && socketEndCause(error) === 'broken') control.broken = true;
     });
     if (!this.acceptsHandshake()) {
       closeSocket(socket, 1013, 'busy');
@@ -724,7 +730,6 @@ export class RemoteNodeHub {
     this.handshakes.add(socket);
     const nonce = newChallengeNonce();
     let phase: 'challenged' | 'authed' | 'online' | 'done' = 'challenged';
-    let control: Control | undefined;
     const send = (frame: ControlFrame) => {
       if (socket.readyState === socket.OPEN) socket.send(encodeControlFrame(frame));
     };
@@ -743,7 +748,7 @@ export class RemoteNodeHub {
       // An authenticated connection's generation ends now — not when the peer finishes the close handshake.
       const state = control ? this.nodes.get(control.nodeId) : undefined;
       if (state && control && state.control === control) {
-        this.endControl(state, detail, { code, close });
+        this.endControl(state, detail, { code, close, ...(close === 'protocol' ? { cause: 'broken' as const } : {}) });
         return;
       }
       send({ type: 'bye', reason: detail.slice(0, MAX_BYE_REASON) });
@@ -789,7 +794,10 @@ export class RemoteNodeHub {
       }
       const state = this.stateOf(node.id);
       // A node's second connection ends the first (its generation ends with it).
-      if (state.control) this.endControl(state, 'replaced by a newer connection', { close: 'replaced' });
+      if (state.control) {
+        const cause = state.control.broken ? 'broken' : 'lost';
+        this.endControl(state, 'replaced by a newer connection', { close: 'replaced', cause });
+      }
       state.generation += 1;
       control = {
         socket,
@@ -901,14 +909,16 @@ export class RemoteNodeHub {
       }
     });
 
-    socket.on('close', () => {
+    socket.on('close', (code: number) => {
       phase = 'done';
       clearTimeout(authTimer);
       if (pingTimer) clearInterval(pingTimer);
       this.handshakes.delete(socket);
       if (!control) return;
       const state = this.stateOf(control.nodeId);
-      if (state.control === control) this.endControl(state, 'control connection lost', { close: 'bye' });
+      if (state.control !== control) return;
+      const cause = control.broken ? 'broken' : socketEndCause(code);
+      this.endControl(state, 'control connection lost', { close: 'bye', ...(cause ? { cause } : {}) });
     });
     send({ type: 'challenge', nonce });
   }
@@ -919,7 +929,7 @@ export class RemoteNodeHub {
     if (state.control !== control) return;
     if (this.now() - (state.lastHeard ?? 0) > this.timing.deadAfterMs) {
       logger.warn('Remote node went silent; ending its control connection', { nodeId: control.nodeId });
-      this.endControl(state, 'no answer from the node', { close: 'silent' });
+      this.endControl(state, 'no answer from the node', { close: 'silent', cause: control.broken ? 'broken' : 'lost' });
       return;
     }
     if (control.socket.readyState === control.socket.OPEN) {
@@ -943,7 +953,17 @@ export class RemoteNodeHub {
   private endControl(
     state: NodeState,
     reason: string,
-    opts: { readonly close: ControlCloseReason; readonly revoked?: boolean; readonly code?: number },
+    opts: {
+      readonly close: ControlCloseReason;
+      readonly revoked?: boolean;
+      readonly code?: number;
+      /**
+       * Why, when nobody chose it (a removal, a stop, a `bye`, a clean close): `lost` — the connection went, a plain
+       * channel's turn may run again; `broken` — it broke the protocol, no turn it ends does. A resumable turn waits out
+       * its window either way: past it the node did not come back, which is a loss — but not after `broken`.
+       */
+      readonly cause?: 'lost' | 'broken';
+    },
   ): void {
     const control = state.control;
     state.control = undefined;
@@ -974,7 +994,8 @@ export class RemoteNodeHub {
     for (const pending of [...state.pending.values()]) this.dropPending(state, pending, reason);
     for (const claim of [...state.claimed.values()]) this.abandonClaim(claim, reason);
     // A plain channel's turn ends with it; a resumable turn's link only detaches (the window starts).
-    for (const data of [...state.data.values()]) data.close(reason);
+    if (opts.cause === 'broken') for (const turn of state.resumables.values()) turn.link.protocolFailed();
+    for (const data of [...state.data.values()]) data.close(reason, opts.cause === 'lost' ? { lost: true } : undefined);
     // RN-9 — the questions asked on that connection have no answer to wait for any more.
     for (const pending of [...state.facts.values()]) {
       if (pending.control === control) {
@@ -1374,7 +1395,7 @@ export class RemoteNodeHub {
       generation: claim.generation,
       sessionKey: claim.sessionKey,
       turnId: claim.turnId,
-      close: (reason) => channel.close(reason),
+      close: (reason, info) => channel.close(reason, info),
       socket,
     });
     const turn = this.rememberTurn(state, claim.sessionKey, claim.turnId, { attempt: false });
@@ -1578,7 +1599,7 @@ export class RemoteNodeHub {
     // re-attach in flight — an agent keeps its own report until its link is done): it ends now, not at the window.
     const resumable = state.resumables.get(key);
     if (resumable && resumable.current === undefined && resumable.resuming === undefined) {
-      resumable.link.abandon(TURN_LEFT_BEHIND_REASON);
+      resumable.link.abandon(TURN_LEFT_BEHIND_REASON, { lost: true });
     }
     const turn = state.turns.get(key);
     if (!turn || turn.confirmed) {

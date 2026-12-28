@@ -683,6 +683,26 @@ export function hostTurnPlace(
 }
 
 /**
+ * The node of a card that ran on one (it stays there), for a retry that must not spend itself on a refusal: `online` now,
+ * `away` (offline, it may come back), or `removed` by its owner (it will not). Undefined: no such card, or the switches
+ * are off.
+ */
+export function cardNodeState(
+  session: { readonly nodePlacement?: unknown; readonly sessionId?: string } | undefined,
+): 'online' | 'away' | 'removed' | undefined {
+  const directory = userNodeDirectory();
+  const nodeId = (session?.nodePlacement as { nodeId?: unknown } | null | undefined)?.nodeId;
+  if (!directory || typeof nodeId !== 'string' || !hasRunOnNode(session)) return undefined;
+  try {
+    const node = directory.get(nodeId);
+    if (!node || node.revokedAt !== undefined) return 'removed';
+    return directory.isOnline(nodeId) ? 'online' : 'away';
+  } catch {
+    return 'away'; // The registry cannot be read now: look again.
+  }
+}
+
+/**
  * A new card's first message that may not run on a node: an epic's child (its epic's folder), a placed folder, an
  * incident, and a project's task (its memory is kept apart by this host's sandbox) — one started in a project, or one
  * its owner starts again in the thread of an earlier task of it.
