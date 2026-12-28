@@ -12,6 +12,7 @@
  *       ('update'), a comment POST records nothing — every agent's calls, a subagent's included
  *   E6  turn end (#833): the host is asked to reconcile the session's PRs with GitHub — once, after the turn, with
  *       its key, session and working directory; a throwing reconciler never breaks the turn
+ *   E8  what the turn is remembered by (`captureMemoryTurn`): the last text it showed, not its opening words
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -510,6 +511,37 @@ describe('StreamExecutor — the links a turn names are recorded on its session'
       expect(reconcileSessionPrs).not.toHaveBeenCalled();
     } finally {
       setStreamExecutorProviders({ reconcileSessionPrs: () => {} });
+    }
+  });
+
+  it('E8 — what the turn is remembered by is its last shown text; one that ends on a placeholder leaves none', async () => {
+    const captureMemoryTurn = vi.fn();
+    setStreamExecutorProviders({ captureMemoryTurn });
+    try {
+      for (const [ending, shown] of [
+        ['7개를 정리했습니다.', '7개를 정리했습니다.'],
+        ['(no message)', undefined],
+      ] as const) {
+        captureMemoryTurn.mockClear();
+        streamEvents = (t) => [
+          { type: 'assistant_delta', text: '먼저 목록을 보겠습니다.' },
+          { type: 'tool_call', toolCallId: 'call-1', name: 'Bash', input: { command: 'ls' } },
+          { type: 'tool_result', toolCallId: 'call-1', content: [{ type: 'text', text: 'a b c' }] },
+          { type: 'assistant_delta', text: t },
+          { type: 'result', stopReason: 'end_turn', finalText: t },
+        ];
+        const session = createSession();
+        await new StreamExecutor(createDeps(ending)).execute(createParams(session));
+        await settle();
+        expect(captureMemoryTurn).toHaveBeenCalledTimes(1);
+        const [user, asked, all, ofSession, key, last] = captureMemoryTurn.mock.calls[0];
+        expect([user, ofSession, key]).toEqual(['U_DEPLOYER', session, SESSION_KEY]);
+        expect(asked).toContain('이 이슈 해줘');
+        expect(all).toContain('먼저 목록을 보겠습니다.');
+        expect(last).toBe(shown);
+      }
+    } finally {
+      setStreamExecutorProviders({ captureMemoryTurn: () => {} });
     }
   });
 });
