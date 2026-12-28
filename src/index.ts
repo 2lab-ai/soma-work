@@ -83,6 +83,7 @@ import {
   broadcastPhoneCallUpdate,
   broadcastSessionUpdate,
   broadcastSummaryTitleChanged,
+  broadcastTabNotices,
   broadcastTaskUpdate,
   broadcastWorkLog,
   getConversation,
@@ -150,6 +151,7 @@ import { createSessionWorkLogAppender } from './conversation/session-work-log';
 import { setSettingsRegistry } from './conversation/settings-routes';
 import { setSkillsEnvRegistrySource } from './conversation/skills-routes';
 import { createSlackDirectoryLookup } from './conversation/slack-directory-lookup';
+import { getTabNotices, setOnTabNoticesMoved } from './conversation/tab-notices';
 import { isPrivateTask } from './conversation/task-visibility';
 import { flushWorkLog, readWorkLog, setOnWorkLogAppendedCallback, type WorkLogInput } from './conversation/work-log';
 import { setWorkerNodeSource } from './conversation/workers-routes';
@@ -1445,7 +1447,12 @@ async function start() {
     // `appendWorkLog` yet (both declare the same WorkLogInput shape).
     // Fire-and-forget: the turn never waits on the disk; every failure is
     // already logged inside work-log.ts.
-    setOnWorkLogAppendedCallback(broadcastWorkLog);
+    setOnWorkLogAppendedCallback((conversationId, entry) => {
+      broadcastWorkLog(conversationId, entry);
+      // .prd/49 §6 — an error waits on the 작업 로그 tab until the person has looked.
+      if (entry.kind === 'error') getTabNotices().errorLogged(conversationId, entry.seq);
+    });
+    setOnTabNoticesMoved(broadcastTabNotices);
     // A recorded artifact reaches every dashboard and grows its card's face row.
     getArtifactStore().onRecorded(broadcastArtifactUpdate);
     // SSOT 2026-10-26 T2 — what each subagent spent (tokens + API-equivalent
@@ -2014,6 +2021,8 @@ async function start() {
             logger,
           },
         ),
+      // .prd/49 §6 — a read that failed waits on the 변경점 tab until it is seen, or a later one reads everything.
+      onRead: (conversationId, failedAt) => getTabNotices().changesRead(conversationId, failedAt),
       logger,
       // RN-7 — a node card's checkouts, read on its node into the same document.
       nodeCard: (session) => nodeCardReads?.(session),

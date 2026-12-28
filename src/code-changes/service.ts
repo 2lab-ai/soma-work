@@ -61,6 +61,11 @@ export interface CodeChangesServiceDeps<S extends SessionLike> {
   pushCard: (key: string) => void;
   /** The result handed on (metrics). Its new commits are marked counted once it returns without throwing. */
   onResult?: (key: string, session: S, result: CollectResult) => void | Promise<void>;
+  /**
+   * A read ended: at `failedAt` without everything, or whole (undefined). Not told of a node that is offline: there is
+   * nothing to look into, and the tab says it.
+   */
+  onRead?: (conversationId: string, failedAt: number | undefined) => void;
   store?: CodeChangesStore;
   collect?: Partial<CollectDeps>;
   /**
@@ -203,10 +208,13 @@ export function createCodeChangesService<S extends SessionLike>(deps: CodeChange
           }
         : reading,
     ).catch((error: unknown) => {
-      progress.end(false, error instanceof NodeOfflineError ? 'node-offline' : undefined);
+      const offline = error instanceof NodeOfflineError;
+      progress.end(false, offline ? 'node-offline' : undefined);
+      if (!offline) deps.onRead?.(conversationId, collectDeps.now());
       throw error;
     });
     progress.end(true);
+    deps.onRead?.(conversationId, undefined);
     const live = deps.getSessionByKey(key);
     if (live !== session || live.terminated) return;
     session.codeChanges = result.summary;
