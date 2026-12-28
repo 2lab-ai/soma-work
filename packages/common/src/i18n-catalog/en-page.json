@@ -2556,5 +2556,8 @@
   "GitHub 답을 기다리고 있어요": "Waiting for GitHub",
   "git으로 바뀐 파일을 비교하고 있어요": "Comparing changed files with git",
   "GitHub이 내주지 않음": "GitHub did not give it",
-  "외 ": "+"
+  "외 ": "+",
+  "생각 중": "Thinking",
+  "마지막 도구": "Last tool",
+  "할 일": "To-do"
 }

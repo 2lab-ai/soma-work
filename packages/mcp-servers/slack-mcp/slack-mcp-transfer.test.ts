@@ -237,7 +237,9 @@ describe('slack-mcp files', () => {
     instance.slack.axios.defaults.baseURL = `${base}/api/`;
     instance.slack.slackApiUrl = `${base}/api/`;
     const client = await connectInProcess(instance);
-    const call = client.callTool({ name: 'send_thread_message', arguments: { text: 'hello' } }).catch(() => undefined);
+    const call = client
+      .callTool({ name: 'send_link', arguments: { url: 'https://example.com/' } })
+      .catch(() => undefined);
     await until(() => waiting > 0, 'the request');
     await client.close();
     await until(() => gone > 0, 'the end of the request');
