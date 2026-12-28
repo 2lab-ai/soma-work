@@ -200,6 +200,52 @@ describe('D1 · task view T1.4 — the answer is the face (<ui-conversation>’s
     expect(ready).not.toHaveProperty('loading');
   });
 
+  // .prd/49 §4 — the running turn's answer: its words are in the turn, more are coming, nothing is fetched or summed up.
+  it('still being given: what it said so far, streaming; no loading, no summary, no response time yet', () => {
+    expect(answerOf({}, { ...ANSWER, summaryTitle: '', live: true, rawContent: 'Reading.' })).toEqual({
+      id: 't2',
+      role: 'assistant',
+      name: 'Soma',
+      at: T0 + 252_000,
+      markdown: 'Reading.',
+      streaming: true,
+    });
+  });
+
+  it('settled: what it showed stays until its recorded text is here, and stays when that cannot be had', async () => {
+    const run = async (answer: () => Promise<unknown>) => {
+      const cache: Record<string, string> = {};
+      const paint = vi.fn();
+      const upserts: unknown[] = [];
+      const { onConversationTurn } = load<{ onConversationTurn(cid: string, t: unknown): void }>(
+        ['onConversationTurn', 'convAnswerSettled', 'ansCacheKey'],
+        [],
+        {
+          invalidateCardIo: () => {},
+          umOnTurn: () => {},
+          panelOpen: true,
+          panelConvId: 'conv-run',
+          _panelTurnsList: [INSTR, { ...ANSWER, live: true, rawContent: 'Reading.' }],
+          _rawLoadedCache: cache,
+          ptOptimisticFor: () => '',
+          appendTurnToPanel: (t: unknown) => upserts.push([t, { ...cache }]),
+          convPaintSoon: paint,
+          fetch: async () => answer(),
+        },
+      );
+      onConversationTurn('conv-run', ANSWER);
+      await flush();
+      await flush();
+      return { cache, paint, upserts };
+    };
+    const whole = await run(async () => ({ ok: true, json: async () => ({ raw: 'Reading.\n\nDone.' }) }));
+    expect(whole.upserts).toEqual([[ANSWER, { 'conv-run:t2': 'Reading.' }]]);
+    expect(whole.cache['conv-run:t2']).toBe('Reading.\n\nDone.');
+    expect(whole.paint).toHaveBeenCalledTimes(1);
+    const lost = await run(async () => ({ ok: false, status: 502 }));
+    expect(lost.cache['conv-run:t2']).toBe('Reading.');
+  });
+
   it('failed: 다시 시도 (canRetry), headed by the summary; an empty answer is the summary’s', () => {
     expect(answerOf({ failed: { 'conv-run:t2': 'HTTP 502' } })).toMatchObject({
       markdown: '',

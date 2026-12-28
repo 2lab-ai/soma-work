@@ -1101,9 +1101,9 @@ describe('T1.3 / SSOT 2026-10-29 · 지시와 답변 opens on its latest turns; 
     expect(paint).toContain("startText: askOnly ? '' : '대화의 시작',");
   });
 
-  it('the markup: the element in the conv box, no page-drawn control or marker there; no turn hidden by CSS', () => {
+  it('the markup: the element in the conv box, under it only the line that says what the agent does now (.prd/49 D13); no turn hidden by CSS', () => {
     expect(PAGE).toMatch(
-      /<div class="psec psec-el ui-tok" id="psec-conv"[^>]*>\s*<ui-conversation class="panel-conv" id="panel-conv" lang="ko"><\/ui-conversation>\s*<\/div>/,
+      /<div class="psec psec-el ui-tok" id="psec-conv"[^>]*>\s*<ui-conversation class="panel-conv" id="panel-conv" lang="ko"><\/ui-conversation>\s*<div class="conv-now" id="conv-now" hidden><\/div>\s*<\/div>/,
     );
     expect(PAGE).not.toContain('data-sec="conv" hidden>이전 대화 불러오기');
     expect(CSS).not.toContain('#panel-turns:not(.is-all)');

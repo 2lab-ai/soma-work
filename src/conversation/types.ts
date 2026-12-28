@@ -78,6 +78,11 @@ export interface ConversationTurn {
   rewoundAt?: number;
 
   // Assistant turn fields (populated for role === 'assistant')
+  /**
+   * .prd/49 §4 — the turn that gives this answer still runs: `rawContent` is what it said so far and grows. Gone once
+   * the turn ends, however it ends; a file that still says so was left by a process that stopped.
+   */
+  live?: true;
   summaryTitle?: string; // 1-line title from SUMMARY_MODEL
   summaryBody?: string; // 3-line summary from SUMMARY_MODEL
   summarized?: boolean; // Whether summary has been generated

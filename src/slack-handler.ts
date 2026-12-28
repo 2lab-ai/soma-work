@@ -54,7 +54,7 @@ import {
   noteInstructionRunEnded,
   noteInstructionStage,
 } from './conversation/instruction-progress';
-import { captureUserMedia, getConversation, recordUserTurn } from './conversation/recorder';
+import { captureUserMedia, getConversation, recordAssistantSpeech, recordUserTurn } from './conversation/recorder';
 import { readWorkLog } from './conversation/work-log';
 import { FileHandler, type ProcessedFile } from './file-handler';
 import { buildIncidentAttemptOutput } from './incident/attempt-output';
@@ -960,6 +960,8 @@ export class SlackHandler {
     this.claudeHandler.setThreadOutput?.(
       createThreadOutput(this.slackApi, {
         onLanded: (channel, threadTs) => this.threadPanel.noteInterleaved(channel, threadTs),
+        // What it said there is part of its answer in the conversation too (.prd/49 §4).
+        onSaid: (conversationId, markdown) => recordAssistantSpeech(conversationId, { text: markdown, via: 'thread' }),
       }),
     );
 

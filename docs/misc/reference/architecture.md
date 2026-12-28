@@ -169,6 +169,14 @@ A message, a file or a link the model put in the thread while its turn runs make
 (`TurnSurface.noteInterleaved`): later words and the completion card go below it as posts, and a stream message that
 never showed anything is deleted when it closes.
 
+The dashboard conversation hears the same words as they are said (.prd/49 §4): each text segment
+(`StreamCallbacks.onAssistantText` → `recordAssistantSpeech`) and each message of the tool (`ThreadOutput` `onSaid`)
+grows one answer turn marked `live` (`src/conversation/recorder.ts`, rules in `live-answer.ts`), pushed whole with every
+`conversation_update` and written at most 2 s later. `recordAssistantTurn` settles it at the end of a turn;
+`endAssistantSpeech`, in the executor's `finally`, settles what a stopped or failed turn had said; a person's message
+taken in meanwhile closes it and the next words open another. Slack's output level decides what the thread shows, never
+what the conversation keeps.
+
 ## Major Subsystems
 
 ### Multi-Agent (`src/agent-manager.ts`, `src/agent-instance.ts`, `src/agent-runtime/`, `src/agent-session/`)
