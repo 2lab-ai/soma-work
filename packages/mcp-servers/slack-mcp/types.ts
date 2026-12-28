@@ -12,6 +12,26 @@ export interface SlackMcpContext {
   sourceThreadTs?: string;
 }
 
+/**
+ * How a message of the model's reaches its thread: the host's one sender (`@soma/slack/thread-output`, .prd/49 §3).
+ * Rejects when nothing was posted; `error` when the first part is there and a later one is not.
+ */
+export interface ThreadOutputPort {
+  send(message: {
+    channel: string;
+    threadTs: string;
+    markdown: string;
+    signal?: AbortSignal;
+  }): Promise<{ ts?: string; overflowTs: string[]; error?: unknown }>;
+}
+
+/** What the bot's process gives this server beside its settings (one instance per turn). */
+export interface SlackMcpHost {
+  threadOutput?: ThreadOutputPort;
+  /** A file or a link this server put in a thread by itself landed: the host keeps the turn's answer below it. */
+  onPosted?: (channel: string, threadTs: string) => void;
+}
+
 export interface ThreadMessage {
   ts: string;
   user: string;

@@ -13,7 +13,7 @@ import { McpToolPermissionMcpServer } from '@soma/mcp-server-mcp-tool-permission
 import { ModelCommandMcpServer } from '@soma/mcp-server-model-command';
 import { PhoneMcpServer } from '@soma/mcp-server-phone';
 import { ServerToolsMcpServer } from '@soma/mcp-server-server-tools';
-import { SlackMcpServer } from '@soma/mcp-server-slack-mcp';
+import { type SlackMcpHost, SlackMcpServer } from '@soma/mcp-server-slack-mcp';
 import { UserActionMcpServer } from '@soma/mcp-server-user-action';
 import { WorkQueueMcpServer } from '@soma/mcp-server-work-queue';
 import type { BaseMcpServer, McpServerEnv } from '@soma/process-shared/mcp/base-mcp-server.js';
@@ -43,12 +43,17 @@ export interface InternalMcpServerConfig {
 /** The names of the settings each instance was given itself — not what it has of the agent's environment. */
 const ownNames = new WeakMap<object, readonly string[]>();
 
+/** What the bot's process gives an instance beside its settings: functions, which no setting can carry (.prd/49 §3). */
+export type InternalMcpHost = SlackMcpHost;
+
 /** A new instance of `name`, for one turn. Throws when `settings` lack what the server cannot work without. */
 export function createInternalMcpServer(
   name: InternalMcpServerName,
   settings: Readonly<Record<string, string>>,
+  host: InternalMcpHost = {},
 ): InternalMcpServerConfig {
-  const instance = new SERVERS[name]({ ...agentChildEnv(), ...settings });
+  const env = { ...agentChildEnv(), ...settings };
+  const instance = name === 'slack-mcp' ? new SlackMcpServer(env, host) : new SERVERS[name](env);
   ownNames.set(instance, Object.keys(settings));
   return { type: 'sdk', name, instance };
 }

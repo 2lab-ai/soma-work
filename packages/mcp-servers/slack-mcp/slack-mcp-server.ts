@@ -7,6 +7,7 @@
  * Tools:
  *   - get_thread_messages: Fetch messages from the thread (array mode or legacy mode)
  *   - download_thread_file: Download a file attachment from the thread
+ *   - send_thread_message: Say something in the thread — the host posts it (`SlackMcpHost.threadOutput`)
  *   - send_file: Upload a file to the current Slack thread
  *   - send_media: Upload media (image/audio/video) to the current Slack thread
  *   - send_link: Post a URL the session serves or published to the current Slack thread
@@ -36,7 +37,6 @@ import { BaseMcpServer } from '@soma/process-shared/mcp/base-mcp-server.js';
 import { AsyncLocalStorage } from 'async_hooks';
 import * as fs from 'fs/promises';
 
-import { markdownToBlocks as libMarkdownToBlocks } from 'markdown-to-slack-blocks';
 import * as os from 'os';
 import * as path from 'path';
 import {
@@ -61,7 +61,7 @@ import { type LinkClient, postLink, validateLinkUrl } from './helpers/link.js';
 import { formatSingleMessage } from './helpers/message-formatter.js';
 import { fetchMessagesAfter, fetchMessagesBefore, fetchThreadSlice, getTotalCount } from './helpers/thread-fetcher.js';
 import { saveBody, type Upload, uploadFile } from './helpers/transfer.js';
-import type { GetThreadMessagesResult, SlackMcpContext } from './types.js';
+import type { GetThreadMessagesResult, SlackMcpContext, SlackMcpHost, ThreadOutputPort } from './types.js';
 
 // ── Constants ────────────────────────────────────────────
 
@@ -110,15 +110,21 @@ const ARTIFACT_KEY_PARAM =
 
 // ── Server ───────────────────────────────────────────────
 
+export type { SlackMcpHost, ThreadOutputPort } from './types.js';
+
 export class SlackMcpServer extends BaseMcpServer {
   /** #1074 — one upload of a key at a time, and the versions this server sent before the daemon records them. */
   private readonly uploadVersions = new UploadVersions();
   private slack: WebClient;
   private token: string;
   private context: SlackMcpContext;
+  private readonly threadOutput: ThreadOutputPort | undefined;
+  private readonly onPosted: SlackMcpHost['onPosted'];
 
-  constructor(env: McpServerEnv) {
+  constructor(env: McpServerEnv, host: SlackMcpHost = {}) {
     super('slack-mcp', env, '4.0.0');
+    this.threadOutput = host.threadOutput;
+    this.onPosted = host.onPosted;
 
     const token = this.env.SLACK_BOT_TOKEN;
     if (!token) {
@@ -488,194 +494,26 @@ export class SlackMcpServer extends BaseMcpServer {
     return { content: [{ type: 'text' as const, text: JSON.stringify(result, null, 2) }] };
   }
 
-  // ── Markdown → Slack mrkdwn ─────────────────────────────
-
-  /**
-   * Convert standard markdown to Slack mrkdwn format.
-   * Preserves code blocks/inline code, converts bold/italic/links/headings.
-   *
-   * Mapping:  markdown **bold** / __bold__  →  Slack *bold*
-   *           markdown _italic_             →  Slack _italic_ (no-op)
-   *           markdown *italic*             →  left as-is (Slack renders as bold — known limitation)
-   */
-  private formatToMrkdwn(text: string): string {
-    const preserved: string[] = [];
-
-    // Extract code blocks and inline code to protect from formatting
-    let processed = text
-      .replace(/```[\s\S]*?```/g, (match) => {
-        const idx = preserved.length;
-        // Strip language tag from fenced code blocks
-        const cleaned = match.replace(/^```\w*\n/, '```\n');
-        preserved.push(cleaned);
-        return `\x00P${idx}\x00`;
-      })
-      .replace(/`[^`]+`/g, (match) => {
-        const idx = preserved.length;
-        preserved.push(match);
-        return `\x00P${idx}\x00`;
-      });
-
-    // Markdown → Slack mrkdwn conversions
-    processed = processed
-      .replace(/\*\*(.+?)\*\*/g, '*$1*') // **bold** → *bold*
-      .replace(/__(.+?)__/g, '*$1*') // __bold__ → *bold* (md bold, not italic)
-      .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<$2|$1>') // [text](url) → <url|text>
-      .replace(/^#{1,6}\s+(.+)$/gm, '*$1*'); // # heading → *heading*
-
-    // Restore preserved code
-    for (let i = 0; i < preserved.length; i++) {
-      processed = processed.replace(`\x00P${i}\x00`, preserved[i]);
-    }
-
-    return processed;
-  }
-
-  /**
-   * Build Slack section blocks from mrkdwn text.
-   * Splits on paragraph boundaries when text exceeds 3000-char section limit.
-   * Protects fenced code blocks from being split across sections.
-   */
-  private buildMrkdwnBlocks(mrkdwn: string): Array<Record<string, unknown>> {
-    const MAX_SECTION_LEN = 3000;
-    const MAX_BLOCKS = 50;
-
-    if (mrkdwn.length <= MAX_SECTION_LEN) {
-      return [{ type: 'section', text: { type: 'mrkdwn', text: mrkdwn } }];
-    }
-
-    // Protect code blocks from paragraph splitting by replacing with placeholders
-    const codeBlocks: string[] = [];
-    const withPlaceholders = mrkdwn.replace(/```[\s\S]*?```/g, (match) => {
-      const idx = codeBlocks.length;
-      codeBlocks.push(match);
-      return `\x01CB${idx}\x01`;
-    });
-
-    // Split on paragraph boundaries
-    const paragraphs = withPlaceholders.split(/\n\n+/);
-    const blocks: Array<Record<string, unknown>> = [];
-    let current = '';
-
-    for (const para of paragraphs) {
-      // Restore code blocks in this paragraph for length calculation
-      const restored = this.restoreCodeBlocks(para, codeBlocks);
-      const currentRestored = this.restoreCodeBlocks(current, codeBlocks);
-
-      if (currentRestored.length + restored.length + 2 > MAX_SECTION_LEN && currentRestored) {
-        // Flush via pushHardSplit so oversized non-final paragraphs are split correctly
-        this.pushHardSplit(currentRestored.trim(), blocks, MAX_SECTION_LEN, MAX_BLOCKS);
-        current = para;
-        if (blocks.length >= MAX_BLOCKS) break;
-      } else {
-        current += (current ? '\n\n' : '') + para;
-      }
-    }
-
-    // Flush remaining content — hard-split if it exceeds section limit
-    if (current && blocks.length < MAX_BLOCKS) {
-      const finalText = this.restoreCodeBlocks(current, codeBlocks).trim();
-      this.pushHardSplit(finalText, blocks, MAX_SECTION_LEN, MAX_BLOCKS);
-    }
-
-    return blocks;
-  }
-
-  /** Restore code-block placeholders. */
-  private restoreCodeBlocks(text: string, codeBlocks: string[]): string {
-    let result = text;
-    for (let i = 0; i < codeBlocks.length; i++) {
-      result = result.replace(`\x01CB${i}\x01`, codeBlocks[i]);
-    }
-    return result;
-  }
-
-  /** Hard-split text that exceeds maxLen on newline boundaries, never truncating. */
-  private pushHardSplit(text: string, blocks: Array<Record<string, unknown>>, maxLen: number, maxBlocks: number): void {
-    let remaining = text;
-    while (remaining.length > 0 && blocks.length < maxBlocks) {
-      if (remaining.length <= maxLen) {
-        blocks.push({ type: 'section', text: { type: 'mrkdwn', text: remaining } });
-        break;
-      }
-      // Find last newline within limit for clean break
-      let splitAt = remaining.lastIndexOf('\n', maxLen);
-      if (splitAt <= 0) splitAt = maxLen; // no newline found — hard break at limit
-      blocks.push({ type: 'section', text: { type: 'mrkdwn', text: remaining.slice(0, splitAt) } });
-      remaining = remaining.slice(splitAt).replace(/^\n/, '');
-    }
-  }
-
   // ── send_thread_message ────────────────────────────────
 
+  /**
+   * The host says it (.prd/49 §3, D8): this server writes no message of its own — one conversion, one order in the
+   * thread, one record of what was said, whoever said it.
+   */
   private async handleSendThreadMessage(args: { text: string; thread?: string }): Promise<ToolResult> {
     if (!args.text) throw new Error('text is required');
 
     const resolved = this.resolveThread(args.thread);
+    if (!this.threadOutput) throw new Error('This host gives no way to post to the thread');
     this.logger.info('Sending message', { thread: args.thread || 'work', channel: resolved.channel });
 
-    // Convert markdown to rich Block Kit blocks (native tables, headers, rich_text)
-    let blocks: Array<Record<string, unknown>>;
-    let fallbackText: string;
-    let overflow: Array<Array<Record<string, unknown>>> = [];
-
-    try {
-      const converted = this.convertMarkdownToBlocks(args.text);
-      blocks = converted.blocks;
-      fallbackText = converted.fallbackText;
-      overflow = converted.overflow;
-    } catch (err) {
-      // Fallback: use mrkdwn pipeline if Block Kit conversion fails
-      this.logger.warn('markdownToBlocks failed, using mrkdwn fallback', { error: String(err) });
-      fallbackText = this.formatToMrkdwn(args.text);
-      blocks = this.buildMrkdwnBlocks(fallbackText);
-    }
-
-    // Primary send with rich blocks
-    let result;
-    try {
-      result = await this.slack.chat.postMessage({
-        channel: resolved.channel,
-        thread_ts: resolved.threadTs,
-        text: fallbackText,
-        blocks: blocks as any,
-      });
-    } catch (sendErr: any) {
-      // Retry with mrkdwn fallback only on Slack block-validation errors
-      const slackError = sendErr?.data?.error || sendErr?.message || '';
-      const isBlockError = /invalid_blocks|invalid_attachments|too_many_blocks|invalid_blocks_format/i.test(slackError);
-
-      if (isBlockError) {
-        this.logger.warn('Slack rejected blocks, retrying with mrkdwn fallback', { error: slackError });
-        const mrkdwn = this.formatToMrkdwn(args.text);
-        const fallbackBlocks = this.buildMrkdwnBlocks(mrkdwn);
-        result = await this.slack.chat.postMessage({
-          channel: resolved.channel,
-          thread_ts: resolved.threadTs,
-          text: mrkdwn,
-          blocks: fallbackBlocks as any,
-        });
-        overflow = []; // No overflow on fallback path
-      } else {
-        throw sendErr;
-      }
-    }
-
-    // Send overflow messages (extra tables/content beyond single-message limits)
-    const overflowTs: string[] = [];
-    for (const overflowBlocks of overflow) {
-      try {
-        const ovResult = await this.slack.chat.postMessage({
-          channel: resolved.channel,
-          thread_ts: resolved.threadTs,
-          text: '(continued)',
-          blocks: overflowBlocks as any,
-        });
-        overflowTs.push(ovResult.ts || '');
-      } catch (err) {
-        this.logger.warn('Overflow message send failed', { error: String(err) });
-      }
-    }
+    const sent = await this.threadOutput.send({
+      channel: resolved.channel,
+      threadTs: resolved.threadTs,
+      markdown: args.text,
+      signal: callSignal.getStore(),
+    });
+    if (sent.error) this.logger.warn('A later part of the message was not sent', { error: String(sent.error) });
 
     return {
       content: [
@@ -685,88 +523,13 @@ export class SlackMcpServer extends BaseMcpServer {
             sent: true,
             channel: resolved.channel,
             thread_ts: resolved.threadTs,
-            message_ts: result.ts || '',
-            ...(overflowTs.length > 0 ? { overflow_ts: overflowTs } : {}),
+            message_ts: sent.ts || '',
+            ...(sent.overflowTs.length > 0 ? { overflow_ts: sent.overflowTs } : {}),
+            ...(sent.error ? { incomplete: 'a later part of the message was not sent' } : {}),
           }),
         },
       ],
     };
-  }
-
-  /**
-   * Convert markdown to Slack Block Kit blocks using the markdown-to-slack-blocks library.
-   * Same pipeline as sayWithBlockKit() in stream-processor — produces native table, header,
-   * and rich_text blocks instead of section+mrkdwn.
-   *
-   * Handles: tables → native table blocks, headings → header blocks,
-   * code → rich_text preformatted, lists/quotes → rich_text elements.
-   */
-  private convertMarkdownToBlocks(markdown: string): {
-    blocks: any[];
-    fallbackText: string;
-    overflow: any[][];
-  } {
-    const MAX_BLOCKS = 45;
-    const MAX_TABLE_ROWS = 100;
-    const MAX_TABLE_COLS = 20;
-    const MAX_HEADER_LEN = 150;
-    const fallbackText = this.formatToMrkdwn(markdown);
-
-    const rawBlocks = libMarkdownToBlocks(markdown) as any[];
-    if (!rawBlocks || rawBlocks.length === 0) {
-      // No rich blocks produced — fall back to mrkdwn section blocks
-      return { blocks: this.buildMrkdwnBlocks(fallbackText), fallbackText, overflow: [] };
-    }
-
-    // Sanitize blocks (table row/col limits, header truncation)
-    const sanitized = rawBlocks.map((block) => {
-      if (block.type === 'table') {
-        const rows = block.rows as any[][];
-        if (!rows || rows.length === 0) return block;
-        if (rows.length > MAX_TABLE_ROWS || (rows[0] && rows[0].length > MAX_TABLE_COLS)) {
-          this.logger.warn('Table truncated to Slack limits', {
-            originalRows: rows.length,
-            maxRows: MAX_TABLE_ROWS,
-            originalCols: rows[0]?.length ?? 0,
-            maxCols: MAX_TABLE_COLS,
-          });
-        }
-        const truncRows = rows.slice(0, MAX_TABLE_ROWS).map((r) => (r as any[]).slice(0, MAX_TABLE_COLS));
-        return { ...block, rows: truncRows };
-      }
-      if (block.type === 'header') {
-        const text = (block.text as any)?.text || '';
-        if (text.length > MAX_HEADER_LEN) {
-          return { ...block, text: { ...(block.text as any), text: text.slice(0, MAX_HEADER_LEN - 3) + '...' } };
-        }
-      }
-      return block;
-    });
-
-    // Split: max 1 table per message, max MAX_BLOCKS blocks per message
-    const tableCount = sanitized.filter((b) => b.type === 'table').length;
-    if (sanitized.length <= MAX_BLOCKS && tableCount <= 1) {
-      return { blocks: sanitized, fallbackText, overflow: [] };
-    }
-
-    const messages: any[][] = [];
-    let current: any[] = [];
-    let curTables = 0;
-
-    for (const block of sanitized) {
-      const isTable = block.type === 'table';
-      if (current.length >= MAX_BLOCKS || (isTable && curTables >= 1)) {
-        if (current.length > 0) messages.push(current);
-        current = [];
-        curTables = 0;
-      }
-      current.push(block);
-      if (isTable) curTables++;
-    }
-    if (current.length > 0) messages.push(current);
-
-    const [primary, ...overflow] = messages;
-    return { blocks: primary || [], fallbackText, overflow };
   }
 
   // ── download_thread_file ─────────────────────────────
@@ -925,6 +688,7 @@ export class SlackMcpServer extends BaseMcpServer {
       if (!uploadedFile?.id) {
         throw new Error('File upload succeeded but Slack returned no file metadata');
       }
+      this.onPosted?.(resolved.channel, resolved.threadTs);
 
       this.logger.info('File uploaded', { name: displayName, size, file_id: uploadedFile.id });
 
@@ -1001,6 +765,7 @@ export class SlackMcpServer extends BaseMcpServer {
       if (!uploadedFile?.id) {
         throw new Error('Media upload succeeded but Slack returned no file metadata');
       }
+      this.onPosted?.(resolved.channel, resolved.threadTs);
 
       this.logger.info('Media uploaded', { name: displayName, size, file_id: uploadedFile.id, media_type });
 
@@ -1037,6 +802,7 @@ export class SlackMcpServer extends BaseMcpServer {
   }): Promise<ToolResult> {
     const resolved = this.resolveThread(args.thread);
     const reply = await postLink(this.slack as unknown as LinkClient, resolved, args);
+    this.onPosted?.(resolved.channel, resolved.threadTs);
     this.logger.info('Link sent', { url: reply.url, ts: reply.ts, thread: args.thread || 'work' });
     return { content: [{ type: 'text' as const, text: JSON.stringify(reply) }] };
   }
