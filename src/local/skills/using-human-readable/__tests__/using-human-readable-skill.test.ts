@@ -2,7 +2,7 @@
  * using-human-readable SKILL.md: that it ships, when it fires, and that it is a page contract a reader applies by
  * looking at the page. The skill ships no script.
  */
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
@@ -28,27 +28,39 @@ describe('using-human-readable SKILL.md', () => {
     expect(description.length).toBeLessThanOrEqual(400);
   });
 
-  it('covers documents, PDFs and chat replies: the same order, only the folding and the look change', () => {
+  it('fires on documents and PDFs too, and keeps a chat reply out', () => {
     const description = frontmatter().match(/^description: "(.*)"$/m)?.[1] ?? '';
     for (const word of ['document', 'PDF', '문서']) expect(description).toContain(word);
-    const media = body().split('## Other media')[1]?.split('\n## ')[0] ?? '';
-    for (const medium of ['**PDF or print.**', '**Document**', '**Chat reply or message.**'])
-      expect(media).toContain(medium);
-    expect(body().indexOf('## Look')).toBeLessThan(body().indexOf('## Other media'));
-    expect(body().indexOf('## Other media')).toBeLessThan(body().indexOf('## Before publishing'));
+    expect(body()).toContain('A chat reply or message is not a page');
   });
 
-  it('is written for one of three readers, and opens on Z', () => {
+  it('names every special-case skill in its table, and every one it names exists', () => {
+    const named = [...body().matchAll(/^\| .* \| `zworkflow:(human-readable-[a-z-]+)` \|$/gm)].map((m) => m[1]).sort();
+    const shipped = readdirSync(resolve(ROOT, '..')).filter((name) => name.startsWith('human-readable-'));
+    expect(named).toEqual(shipped.sort());
+    expect(named.length).toBeGreaterThan(0);
+  });
+
+  it('holds only what is true for every page: a special case is changed in its own skill', () => {
+    for (const special of ['「', '뉴비', 'localService', 'caption', 'not confirmed', 'Google Docs'])
+      expect(body(), special).not.toContain(special);
+  });
+
+  it('loads the readers skill for a named reader who is not the owner', () => {
+    expect(body()).toContain(
+      '| The request does not say that only the owner reads it | `zworkflow:human-readable-readers` |',
+    );
+  });
+
+  it('is written for one reader, the owner unless the request names another', () => {
     const reader = body().split('## The reader')[1]?.split('\n## ')[0] ?? '';
-    for (const label of ['「Z」', '「너(아마도)」', '「뉴비」']) expect(reader).toContain(label);
-    expect(reader).toMatch(/opens on 「Z」/);
-    expect(reader).toMatch(/hides, it does not protect/);
+    expect(reader).toContain('Unless the request names someone else, the reader is the owner');
     expect(body().indexOf('## The reader')).toBeLessThan(body().indexOf('## The shape'));
   });
 
   it('opens with one conclusion, asks with a date and a cost, and a map that is drawn', () => {
     const shape = body().split('## The shape')[1]?.split('\n## ')[0] ?? '';
-    for (const part of ['**the headline**', '**the ask**', '**a listen button**']) expect(shape).toContain(part);
+    for (const part of ['**the headline**', '**the ask**']) expect(shape).toContain(part);
     expect(shape).not.toContain('**the big numbers**');
     const ask = shape.split('\n').find((line) => line.includes('**the ask**')) ?? '';
     for (const rule of [
@@ -60,7 +72,7 @@ describe('using-human-readable SKILL.md', () => {
       expect(ask).toContain(rule);
     expect(shape).toMatch(/one tile per item/);
     expect(shape).toMatch(/First decide what counts as an item/);
-    expect(shape).toMatch(/add up to the numbers in the 「Z」 headline/);
+    expect(shape).toMatch(/add up to the numbers in the headline/);
     for (const part of ['**The map', '**The record at the bottom, folded.**']) expect(shape).toContain(part);
     expect(shape.indexOf('**The map')).toBeLessThan(shape.indexOf('**The record at the bottom, folded.**'));
   });
@@ -72,14 +84,6 @@ describe('using-human-readable SKILL.md', () => {
     expect(look).toContain('Not for links, headings, decoration or a second meaning');
     expect(look).toMatch(/never by colour alone/);
     expect(body()).not.toMatch(/no chromatic accent/);
-  });
-
-  it('speaks only when pressed, with a voice on the device, and shows the words too', () => {
-    const listen = body().split('## The listen button')[1]?.split('\n## ')[0] ?? '';
-    expect(listen).toMatch(/Never play by itself/);
-    expect(listen).toContain('only a voice with `localService` true');
-    expect(listen).toContain('About 40 seconds at most');
-    expect(listen).toMatch(/caption/);
   });
 
   it('ships no script: a reader decides whether the page is readable', () => {

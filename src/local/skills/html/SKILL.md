@@ -67,7 +67,8 @@ First ask what the page is for. If a person opens it to learn **what happened or
 what to do next** — a report, a plan, a dashboard or status board, a QA or
 deploy result, an analysis, data that is there to show a conclusion — the
 [`using-human-readable`](../using-human-readable/SKILL.md) skill owns its order,
-its look and the look at the rendered page. Read it and follow it:
+its look and the look at the rendered page. Read it and follow it, with each
+special-case skill its table names for this page:
 
 ```bash
 export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT:-<base directory>/../..}"
