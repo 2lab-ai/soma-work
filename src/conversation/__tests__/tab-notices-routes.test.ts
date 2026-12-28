@@ -163,7 +163,8 @@ describe('the routes behind the tab counts', () => {
     );
     const connect = async (who: string) => {
       const got: string[] = [];
-      const ws = await web.injectWebServerWS('/ws/dashboard', { headers: { cookie: cookieOf(who) } }, (socket: any) => {
+      const headers = who === '@token' ? { authorization: `Bearer ${VIEWER_TOKEN}` } : { cookie: cookieOf(who) };
+      const ws = await web.injectWebServerWS('/ws/dashboard', { headers }, (socket: any) => {
         socket.on('message', (data: unknown) => {
           const m = JSON.parse(String(data));
           if (m.type === 'tab_notices') got.push(m.conversationId);
@@ -184,5 +185,12 @@ describe('the routes behind the tab counts', () => {
     );
     expect(admin).toEqual(['pub']);
     expect(other).toEqual([]);
+    // The windows on the shared viewer token are one reader: a look in one tells the other, and nobody else.
+    const [wall, wall2] = await Promise.all(['@token', '@token'].map(connect));
+    notices.see('pub', '@token', 'log', 7);
+    await vi.waitFor(() => expect([wall, wall2]).toEqual([['pub'], ['pub']]));
+    expect([phone.length, desk.length, admin.length, other.length]).toEqual([2, 2, 1, 0]);
+    notices.errorLogged('pub', 8);
+    await vi.waitFor(() => expect([wall.length, wall2.length, admin.length]).toEqual([2, 2, 2]));
   });
 });

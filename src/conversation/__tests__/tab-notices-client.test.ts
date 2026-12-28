@@ -49,6 +49,8 @@ let down: { read?: 'refused' | 'lost'; mark?: 'refused' | 'lost' | 'slow' };
 let fail: () => void = () => {};
 /** The server answers a mark, and does not take it. */
 let deaf = false;
+/** What a mark below the newest leaves to be seen. */
+let left = 0;
 /** What else happens on the server while a mark is on its way. */
 let meanwhile: () => void = () => {};
 /** The page's listeners on the document, taken off after each test. */
@@ -70,7 +72,7 @@ function open(): Page {
       const mark = JSON.parse(init.body ?? '{}');
       seen.push({ url, csrf: init.headers?.['X-CSRF-Token'], ...mark });
       const n = (others[url.split('/')[4]] ?? server)[mark.tab as 'log' | 'changes'];
-      if (n && mark.upTo >= n.upTo && !deaf) n.count = 0;
+      if (n && !deaf) n.count = mark.upTo >= n.upTo ? 0 : left;
       meanwhile();
     }
     return { ok: true, json: async () => structuredClone(others[url.split('/')[4]] ?? server) };
@@ -99,6 +101,7 @@ beforeEach(() => {
   hidden = false;
   down = {};
   deaf = false;
+  left = 0;
   others = {};
   meanwhile = () => {};
   Object.defineProperty(doc, 'hidden', { configurable: true, get: () => hidden });
@@ -256,6 +259,20 @@ describe('the counts on the card’s tabs', () => {
     page.show('changes');
     await flush();
     expect(badges()).toEqual({ log: 1 });
+  });
+
+  it('a look at an older list leaves what came after it: the server says how many', async () => {
+    const page = open();
+    server.log = { count: 1, upTo: 5 };
+    page.tabNoticesOpen('c1');
+    await flush();
+    // Two more were logged since, and their push has not arrived: the mark covers the first alone.
+    server.log = { count: 3, upTo: 9 };
+    left = 2;
+    page.show('log');
+    for (let i = 0; i < 3; i++) await flush();
+    expect(seen).toMatchObject([{ tab: 'log', upTo: 5 }]);
+    expect(badges()).toEqual({ log: 2 });
   });
 
   it('an error that came with the answer to a look, and that no push brought here, still waits', async () => {
