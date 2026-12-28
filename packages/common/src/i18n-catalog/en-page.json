@@ -2535,5 +2535,8 @@
   "<span class=\"ui-chip is-sm nd-update is-failed\">에이전트 업데이트 실패 · ": "<span class=\"ui-chip is-sm nd-update is-failed\">Agent update failed · ",
   "<dt>에이전트</dt><dd>": "<dt>Agent</dt><dd>",
   "노드 재연결 중…": "Reconnecting to the node…",
-  "<div class=\"lk-banner\" role=\"note\"><span>모든 사람의 키를 한 번 교체하는 작업은 아직 안 했습니다 — llmux가 켜져 있을 때 봇이 다시 시작하면 한 번 돕니다.</span></div>": "<div class=\"lk-banner\" role=\"note\"><span>The one-time rotation of everyone's key has not run yet — it runs once the next time the bot starts while llmux is up.</span></div>"
+  "<div class=\"lk-banner\" role=\"note\"><span>모든 사람의 키를 한 번 교체하는 작업은 아직 안 했습니다 — llmux가 켜져 있을 때 봇이 다시 시작하면 한 번 돕니다.</span></div>": "<div class=\"lk-banner\" role=\"note\"><span>The one-time rotation of everyone's key has not run yet — it runs once the next time the bot starts while llmux is up.</span></div>",
+  "생각 중": "Thinking",
+  "마지막 도구": "Last tool",
+  "할 일": "To-do"
 }

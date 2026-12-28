@@ -75,6 +75,8 @@ export async function postLink(
   client: LinkClient,
   target: { channel: string; threadTs: string },
   args: { url: unknown; title?: unknown; comment?: unknown },
+  /** Runs the call that posts it. */
+  share: <T>(post: () => Promise<T>) => Promise<T> = (post) => post(),
 ): Promise<LinkReply> {
   const url = validateLinkUrl(args.url);
   const title = typeof args.title === 'string' ? args.title.trim().slice(0, 200) : '';
@@ -82,11 +84,13 @@ export async function postLink(
   if (comment && comment.trim().length > MAX_COMMENT_LENGTH) {
     throw new Error(`comment is too long (max ${MAX_COMMENT_LENGTH} characters)`);
   }
-  const posted = await client.chat.postMessage({
-    channel: target.channel,
-    thread_ts: target.threadTs,
-    text: formatLinkMessage({ url, title, comment }),
-  });
+  const posted = await share(() =>
+    client.chat.postMessage({
+      channel: target.channel,
+      thread_ts: target.threadTs,
+      text: formatLinkMessage({ url, title, comment }),
+    }),
+  );
   if (!posted.ts) throw new Error('Slack accepted the link but returned no message ts');
   let permalink = '';
   try {

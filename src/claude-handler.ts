@@ -27,6 +27,7 @@ import {
   trackChainPoint,
 } from '@soma/slack/context-anchor';
 import { adoptSdkSessionId } from '@soma/slack/session-usage-math';
+import type { ThreadOutput } from '@soma/slack/thread-output';
 import { currentTurnTiming } from '@soma/slack/turn-timing';
 import * as fs from 'fs';
 import type { HostWriteReceipt } from 'somalib/model-commands/host-receipt';
@@ -3256,6 +3257,11 @@ export class ClaudeHandler implements TurnSteeringPort {
     const at = this.turnLoopEndedAt.get(sessionKey);
     this.turnLoopEndedAt.delete(sessionKey);
     return at;
+  }
+
+  /** .prd/49 §3 — the sender every turn's message tool uses (the Slack handler's, over its own Slack client). */
+  setThreadOutput(output: ThreadOutput): void {
+    this.mcpConfigBuilder.setThreadOutput(output);
   }
 
   /** Register the host's listener for {@link SteerSignals}. One listener; a second call replaces it. */

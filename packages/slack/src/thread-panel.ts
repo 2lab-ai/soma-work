@@ -222,6 +222,11 @@ export class ThreadPanel {
     return this.turnSurface.appendText(turnId, text, otherwise);
   }
 
+  /** The model sent a message of its own into the thread: see {@link TurnSurface.noteInterleaved}. */
+  noteInterleaved(channelId: string, threadTs: string): void {
+    this.turnSurface.noteInterleaved(channelId, threadTs);
+  }
+
   /**
    * Close the B1 stream for a turn. Idempotent.
    *
