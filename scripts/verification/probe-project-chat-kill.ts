@@ -212,6 +212,8 @@ async function parent(kills: number, messages: number): Promise<void> {
     if (code === null) killed += 1;
     else if (code !== 0) throw new Error(`the process fell by itself: ${errors.slice(-2000)}`);
   }
+  // One that came to its end before its time to be killed shows nothing.
+  if (killed < kills / 2) throw new Error(`only ${killed} of ${kills} were killed: give it more messages`);
   const { code, errors } = await live(args);
   if (code !== 0) throw new Error(`the last process fell: ${errors.slice(-2000)}`);
   if (process.env.SHOW) console.log(errors.slice(-6000));

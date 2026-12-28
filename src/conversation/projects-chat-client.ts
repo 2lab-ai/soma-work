@@ -222,11 +222,11 @@ function chChip(ref) {
   return '<li><button type="button" class="ch-chip" data-act="chOpen" data-task="' + escAttr(t.taskId) + '" data-fk="' + escAttr('chip:' + t.taskId) + '" title="' + escAttr(ppTaskName(t)) + '">' + tag
     + '<span class="ch-name">' + esc(ppTaskName(t)) + '</span>' + ppChip(state[0], state[1]) + '</button></li>';
 }
-function chSuggestion(s) {
+function chSuggestion(s, old) {
   var t = s.started ? chTaskOf(s.started) : null;
   var end = s.state === 'started' ? (t ? '<button type="button" class="ui-btn is-sm" data-act="chOpen" data-task="' + escAttr(t.taskId) + '">작업 보기</button>' : '<span class="ui-status" data-tone="done">시작함</span>')
     : s.state === 'starting' ? '<span class="ui-status" data-tone="run">시작하는 중</span>'
-    : ppCan('instruct') && !ppArchived() ? '<button type="button" class="ui-btn is-sm" data-act="chStart" data-id="' + escAttr(s.id) + '" data-fk="' + escAttr('start:' + s.id) + '">시작하기</button>' : '';
+    : ppCan('instruct') && !ppArchived() && !old ? '<button type="button" class="ui-btn is-sm" data-act="chStart" data-id="' + escAttr(s.id) + '" data-fk="' + escAttr('start:' + s.id) + '">시작하기</button>' : '';
   return '<li class="ch-idea"><div><strong>' + esc(s.title) + '</strong>' + (s.context ? '<p>' + esc(s.context) + '</p>' : '') + '</div>' + end + '</li>';
 }
 function chFiles(files) {
@@ -262,7 +262,7 @@ var CH_STATES = {
 function chPerson(p) {
   var state = '';
   if (p.state === 'held') state = chLine('wait', p.mine ? ppOwnerName() + '님의 허락을 기다립니다. 허락하면 답합니다' : '허락을 기다리는 말입니다') + chAsk(p);
-  else if (p.state === 'failed') state = chLine('fail', p.error || '답하지 못했습니다', p.mine && !ppArchived() ? ' <button type="button" class="ui-btn is-sm" data-act="chAgain" data-id="' + escAttr(p.id) + '" data-fk="' + escAttr('again:' + p.id) + '">다시 묻기</button>' : '');
+  else if (p.state === 'failed') state = chLine('fail', p.error || '답하지 못했습니다', p.mine && !ppArchived() && !p.old ? ' <button type="button" class="ui-btn is-sm" data-act="chAgain" data-id="' + escAttr(p.id) + '" data-fk="' + escAttr('again:' + p.id) + '">다시 묻기</button>' : '');
   else if (CH_STATES[p.state] && (p.state !== 'queued' || _ch.busy)) state = chLine(CH_STATES[p.state][0], CH_STATES[p.state][1]);
   return '<div class="ch-who"><strong>' + esc(p.name || '') + '</strong><span>' + pjAgo(p.at) + '</span></div>' + (p.text ? '<div class="ch-say">' + esc(p.text) + '</div>' : '') + chFiles(p.files) + state;
 }
@@ -275,7 +275,7 @@ function chProject(p) {
   return '<div class="ch-who"><strong>' + esc(ppProject().name) + '</strong><span>' + pjAgo(p.at) + '</span></div>'
     + (p.text ? '<div class="ch-text">' + chText(p.text) + '</div>' : '')
     + (p.tasks ? '<ul class="ch-chips" aria-label="작업">' + p.tasks.map(chChip).join('') + '</ul>' : '')
-    + (p.suggestions ? '<ul class="ch-ideas" aria-label="제안">' + p.suggestions.map(chSuggestion).join('') + '</ul>' : '')
+    + (p.suggestions ? '<ul class="ch-ideas" aria-label="제안">' + p.suggestions.map(function (s) { return chSuggestion(s, p.old); }).join('') + '</ul>' : '')
     + (CH_CUTS[p.cut] ? chLine('idle', CH_CUTS[p.cut]) : '');
 }
 function chSending(s) {

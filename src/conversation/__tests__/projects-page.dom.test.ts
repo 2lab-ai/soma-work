@@ -477,6 +477,11 @@ describe('the project’s chat', () => {
     // Someone else's is theirs to ask again: it is answered on their account.
     await chat([mine('u1', { state: 'failed', mine: undefined })]);
     expect(all('[data-act="chAgain"]')).toEqual([]);
+    // One of an older file can no longer be asked again, nor its suggestion started: no button that would only refuse.
+    const idea = { id: 's1', title: 'Paint', context: '', state: 'open' };
+    await chat([mine('u1', { state: 'failed', old: true }), post('a1', { suggestions: [idea], old: true })]);
+    expect(lines()).toEqual(['답하지 못했습니다']);
+    expect(all('#ch-posts button')).toEqual([]);
     await chat([mine('u1', { state: 'failed' })]);
     $('[data-act="chAgain"]').click();
     expect(last()).toMatchObject({ url: `/api/projects/${ID}/chat/posts/u1/again` });
@@ -1555,6 +1560,14 @@ describe('what the project used', () => {
       '프로젝트채팅답과보고7번5천$0.4250%',
       'Taskt1—5천$1.5050%',
     ]);
+  });
+
+  it('a chat that cannot be read is said to be missing from the sum', async () => {
+    const usage = { tokens: tokens(1000), prs: 0, added: 0, removed: 0, files: 0, pages: 0 };
+    await open(viewOf([task('t1', 'done', { tokens: tokens(500) })], {}, { usage }));
+    expect(shown('#us-unread')).toBe(false);
+    await open(viewOf([task('t1', 'done', { tokens: tokens(500) })], {}, { usage, chatUnread: true }));
+    expect(shown('#us-unread')).toBe(true);
   });
 
   it('someone else is told that it counts what they see; nothing used is no bar', async () => {

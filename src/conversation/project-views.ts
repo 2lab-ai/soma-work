@@ -73,16 +73,17 @@ function nowOf(board: ProjectBoard) {
 
 /**
  * What the project's chat itself used, apart from its tasks. As with the tasks, what went into private ones is in no sum
- * of someone who may not see them: only the owner and the admins see them all.
+ * of someone who may not see them: only the owner and the admins see them all. `unread`: it is missing from the sums,
+ * and the project says so.
  */
-function chatUsageOf(viewer: ProjectViewer, { project, isOwner }: SeenProject): ChatUsage | undefined {
+function chatUsageOf(viewer: ProjectViewer, { project, isOwner }: SeenProject): { usage?: ChatUsage; unread?: true } {
   try {
     const chat = getProjectChats()?.chat(project.id);
-    if (!chat?.exists()) return undefined;
-    return isOwner || viewer.isAdmin === true ? chat.read().usage : openUsage(chat.read());
+    if (!chat?.exists()) return {};
+    return { usage: isOwner || viewer.isAdmin === true ? chat.read().usage : openUsage(chat.read()) };
   } catch {
-    // The chat's own view says that it cannot be read.
-    return undefined;
+    // Why is in the log of the chat's own request, which the page makes beside this.
+    return { unread: true };
   }
 }
 
@@ -103,7 +104,7 @@ export function projectRows(viewer: ProjectViewer, boardOf: BoardOf = boardsOnce
         ...(seen.isOwner ? { mine: true as const } : {}),
         ...(seen.instructs ? { instructs: true as const } : {}),
         counts: board.counts,
-        costUsd: board.costUsd + (chatUsageOf(viewer, seen)?.costUsd ?? 0),
+        costUsd: board.costUsd + (chatUsageOf(viewer, seen).usage?.costUsd ?? 0),
         lastActivityAt: activityOf(project, board),
         now: project.status === 'archived' ? [] : nowOf(board),
         ...(asks ? { asks } : {}),
@@ -224,7 +225,7 @@ export function projectView(viewer: ProjectViewer, seen: SeenProject, boardOf: B
   const { project, isOwner, inside, instructs } = seen;
   const board = boardFor(viewer, seen, boardOf);
   const manages = isOwner || viewer.isAdmin === true;
-  const chat = chatUsageOf(viewer, seen);
+  const { usage: chat, unread } = chatUsageOf(viewer, seen);
   const tasks = byNumber(board);
   const vault = projectVault();
   return {
@@ -241,6 +242,7 @@ export function projectView(viewer: ProjectViewer, seen: SeenProject, boardOf: B
     },
     ...board,
     ...(chat ? { chatUsage: chat, costUsd: board.costUsd + chat.costUsd, usage: withChat(board.usage, chat) } : {}),
+    ...(unread ? { chatUnread: true as const } : {}),
     tasks: board.tasks.map((task) => {
       // Of the project's owner who is not in that conversation: its card and its log are not theirs to open.
       const { sessionKey, conversationId, ...rest } = task;

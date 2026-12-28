@@ -53,7 +53,8 @@ function refSeen({ viewer, project, tasks }: Seeing, ref: Pick<ChatTaskRef, 'tas
   return !!task && seesTask(viewer, project, task);
 }
 
-function postJson(see: Seeing, post: ChatPost) {
+/** `old`: of an older file. It is only read there: nobody asks it again or starts its suggestions. */
+function postJson(see: Seeing, post: ChatPost, old: boolean) {
   const { userId, state, error, files, cut, answers } = post;
   const tasks = post.tasks?.filter((ref) => refSeen(see, ref));
   return {
@@ -61,6 +62,7 @@ function postJson(see: Seeing, post: ChatPost) {
     at: post.at,
     by: post.by,
     text: post.text,
+    ...(old ? { old: true as const } : {}),
     ...(post.by === 'person' ? { name: ownerNameOf(userId), state } : {}),
     ...(post.by === 'person' && userId === see.viewer.userId ? { mine: true as const } : {}),
     // The page's own copy of what it sent goes when this comes.
@@ -107,7 +109,7 @@ export function chatView(viewer: ProjectViewer, seen: SeenProject, boardOf: Boar
   for (; left > 0 && endIn(all) <= PAGE; left -= 1) all = [...chat.olderFile(left).filter(visible), ...all];
   const end = Math.max(endIn(all), 0);
   return {
-    posts: all.slice(Math.max(end - PAGE, 0), end).map((post) => postJson(see, post)),
+    posts: all.slice(Math.max(end - PAGE, 0), end).map((post) => postJson(see, post, !posts.includes(post))),
     more: end > PAGE || left > 0,
     ...(turn
       ? { busy: { turn: turn.id, kind: turn.kind, at: turn.at, stops: mayStop(viewer, project, turn.userId) } }

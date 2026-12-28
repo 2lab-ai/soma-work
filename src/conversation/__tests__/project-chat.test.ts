@@ -149,12 +149,23 @@ describe('a project’s chat', () => {
 
   it('what its owner writes is answered in the same chat, and the same request is one post', async () => {
     const body = { requestId: 'req-00000abc', text: 'hello' };
+    let asked = 0;
+    think = async () => {
+      asked += 1;
+      return { end: 'done', text: 'Hello.' };
+    };
     expect((await call(OWNER, 'POST', '', body)).body).toMatchObject({ ok: true });
     await answered(2);
     expect((await call(OWNER, 'POST', '', body)).status).toBe(200);
+    // What was said after it is answered: a second answer to the first would have come before that.
+    await say(OWNER, 'and now');
+    await answered(4);
+    expect(asked).toBe(2);
     expect(await seen(OWNER)).toMatchObject([
       { by: 'person', text: 'hello', mine: true, state: 'answered', requestId: 'req-00000abc' },
       { by: 'project', text: 'Hello.' },
+      { by: 'person', text: 'and now' },
+      { by: 'project' },
     ]);
     expect((await call(OWNER, 'GET')).body).toMatchObject({ more: false });
   });
@@ -193,10 +204,12 @@ describe('a project’s chat', () => {
 
     it('an admin in 관리자 모드 is not asked about; one who is not in it is', async () => {
       expect((await say(ADMIN, 'paint it')).body).toMatchObject({ held: true });
+      // To say so is not enough: who is no admin is asked about all the same.
+      expect((await say(OTHER, 'me too', {}, { 'x-admin-mode': 'on' })).body).toMatchObject({ held: true });
       const { body } = await say(ADMIN, 'paint it now', {}, { 'x-admin-mode': 'on' });
       expect(body).toMatchObject({ ok: true });
       expect(body).not.toHaveProperty('held');
-      expect(chats.chat(project.id).read().posts[1]).toMatchObject({ letInBy: ADMIN });
+      expect(chats.chat(project.id).read().posts[2]).toMatchObject({ letInBy: ADMIN });
     });
 
     it('a chat of a project they cannot see is a 404, whatever they ask for', async () => {
@@ -363,12 +376,31 @@ describe('a project’s chat', () => {
     fs.writeFileSync(path.join(folder, 'chat.json'), JSON.stringify({ ...kept, posts: said(130, 231) }));
     let page = (await call(OWNER, 'GET')).body;
     const texts: string[] = page.posts.map(({ text }: { text: string }) => text);
+    const old: string[] = [];
     expect(texts).toHaveLength(60);
     while (page.more) {
       page = (await call(OWNER, 'GET', `?before=${page.posts[0].id}`)).body;
       texts.unshift(...page.posts.map(({ text }: { text: string }) => text));
+      old.unshift(...page.posts.flatMap((post: { text: string; old?: true }) => (post.old ? [post.text] : [])));
     }
+    // Those of the older files say so: nothing can be done with them any more.
+    expect(old).toEqual(Array.from({ length: 130 }, (_, n) => `m${n}`));
     expect(texts).toEqual(Array.from({ length: 231 }, (_, n) => `m${n}`));
+  });
+
+  it('a chat that cannot be read is told as that, and its cost as missing from the sum', async () => {
+    await say(OWNER, 'hello');
+    await answered(2);
+    const view = async () =>
+      JSON.parse(
+        (await inject({ method: 'GET', url: `/api/projects/${project.id}`, headers: await signIn(OWNER) })).body,
+      );
+    expect(await view()).not.toHaveProperty('chatUnread');
+    vi.spyOn(chats.chat(project.id), 'read').mockImplementation(() => {
+      throw new Error('EIO');
+    });
+    expect((await call(OWNER, 'GET')).status).toBe(500);
+    expect(await view()).toMatchObject({ chatUnread: true, costUsd: 0 });
   });
 
   it('before anyone may speak in it the page gets an empty one, and nothing is written', async () => {

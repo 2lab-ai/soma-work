@@ -241,7 +241,10 @@ export async function runHostToolTurn(input: HostToolTurnInput): Promise<HostToo
     input.signal.removeEventListener('abort', stop);
   }
   usage ??= calls.usage();
-  if (input.signal.aborted) return { end: 'stopped', text: growing || said, ...(usage ? { usage } : {}) };
+  // Stopped when the answer was already whole: then it is the answer.
+  if (input.signal.aborted && end?.end !== 'done') {
+    return { end: 'stopped', text: growing || said, ...(usage ? { usage } : {}) };
+  }
   return {
     ...(end ?? { end: 'failed', text: growing || said, error: silent ? SILENT : 'the turn ended without a result' }),
     ...(usage ? { usage } : {}),

@@ -76,5 +76,6 @@ function usPaint() {
   pjShow('us-table', !!chat || tasks.length > 0);
   pjShow('us-none', !chat && !tasks.length);
   pjShow('us-mine', !ppCan('own'));
+  pjShow('us-unread', !!v.chatUnread);
 }
 `;

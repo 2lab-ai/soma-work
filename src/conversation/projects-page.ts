@@ -718,6 +718,7 @@ const PROJECT_BODY = `<div id="pj-trouble" aria-live="polite"></div>
           <p class="mm-none" id="us-none" hidden>아직 작업이 없습니다.</p>
           <p class="us-note">진행 중인 턴은 끝난 호출까지만 셉니다. 코드 변경은 PR의 줄 수이고, PR이 없는 작업은 작업 폴더에서 바뀐 줄 수입니다.</p>
           <p class="us-note" id="us-mine" hidden>내가 볼 수 있는 작업만 셉니다.</p>
+          <p class="us-note" id="us-unread" hidden>프로젝트 채팅의 사용량을 읽지 못해 합계에서 빠졌습니다.</p>
         </div>
       </section>
     </section>

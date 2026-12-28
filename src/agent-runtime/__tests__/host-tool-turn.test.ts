@@ -37,6 +37,17 @@ import { type HostToolTurnInput, hostTurnDecision, runHostToolTurn, SILENT_MAX_M
 const given = (name: string): Handler =>
   fake.options?.mcpServers.project.tools.find((each: { name: string }) => each.name === name).run;
 
+/** A call as the CLI makes it, with what the query was given: every hook first, then the list, then the server. */
+async function called(tool: string, args: Record<string, unknown> = {}): Promise<any> {
+  const { hooks, allowedTools } = fake.options as Record<string, any>;
+  for (const hook of hooks.PreToolUse.flatMap((each: { hooks: Handler[] }) => each.hooks)) {
+    const answer = await hook({ hook_event_name: 'PreToolUse', tool_name: tool, tool_input: args });
+    if (answer.hookSpecificOutput?.permissionDecision === 'deny') return { refused: 'hook' };
+  }
+  if (!allowedTools.includes(tool)) return { refused: 'list' };
+  return given(tool.replace('mcp__project__', ''))(args);
+}
+
 const delta = (text: string) => ({
   type: 'stream_event',
   event: { type: 'content_block_delta', delta: { type: 'text_delta', text } },
@@ -134,9 +145,11 @@ describe('which calls run', () => {
     expect(ran).toEqual([]);
   });
 
-  it('a tool gets its arguments, and its answer goes back', async () => {
+  it('a tool gets its arguments, and its answer goes back; another one is stopped at the hook', async () => {
     await runHostToolTurn(input());
-    expect(await given('list_tasks')({ group: 'running' })).toEqual({
+    expect(await called('mcp__cron__cron_create')).toEqual({ refused: 'hook' });
+    expect(ran).toEqual([]);
+    expect(await called('mcp__project__list_tasks', { group: 'running' })).toEqual({
       content: [{ type: 'text', text: '[]' }],
     });
     expect(ran).toEqual([{ group: 'running' }]);
@@ -191,6 +204,25 @@ describe('how it ends', () => {
     };
     expect(await runHostToolTurn(input({ signal: stop.signal }))).toEqual({ end: 'stopped', text: 'Half an ans' });
     expect(fake.options?.abortController.signal.aborted).toBe(true);
+  });
+
+  it('stopped when the answer was already whole: it is the answer', async () => {
+    const stop = new AbortController();
+    fake.messages = [assistant(text('All of it')), done('All of it')];
+    fake.onMessage = (n) => {
+      if (n === 1) stop.abort();
+    };
+    expect(await runHostToolTurn(input({ signal: stop.signal }))).toMatchObject({ end: 'done', text: 'All of it' });
+    // One that says that it was cut off is none.
+    fake.messages = [
+      delta('Half'),
+      done('', { subtype: 'error_during_execution', is_error: true, errors: ['aborted'] }),
+    ];
+    const again = new AbortController();
+    fake.onMessage = (n) => {
+      if (n === 1) again.abort();
+    };
+    expect(await runHostToolTurn(input({ signal: again.signal }))).toMatchObject({ end: 'stopped', text: 'Half' });
   });
 
   it('one without a result is counted by its calls, each as far as it got', async () => {

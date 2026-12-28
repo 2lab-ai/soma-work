@@ -2738,6 +2738,7 @@
   "아직 작업이 없습니다.": "No tasks yet.",
   "진행 중인 턴은 끝난 호출까지만 셉니다. 코드 변경은 PR의 줄 수이고, PR이 없는 작업은 작업 폴더에서 바뀐 줄 수입니다.": "A turn still running counts up to its last finished call. Code changes are the lines of the PRs, or the lines changed in the task's folder when it has no PR.",
   "내가 볼 수 있는 작업만 셉니다.": "Only the tasks you can see are counted.",
+  "프로젝트 채팅의 사용량을 읽지 못해 합계에서 빠졌습니다.": "What the project's chat used could not be read and is missing from the total.",
   "다른 사람에게 보이는 것": "What others can see",
   "작업 진행": "Progress of the work",
   "로그인한 모두가 이름, 목표, 작업과 비용을 봅니다. 지침과 메모리는 보이지 않습니다.": "Everyone signed in sees the name, goal, tasks and cost. Instructions and memory stay hidden.",
