@@ -199,8 +199,8 @@ export const MAX_API_PATH = 8 * 1024;
 /**
  * The calls an `rpc` frame may name: `git-credential` (node → main, RN-4a: the git credential helper's),
  * `file-read` (main → node, #1532: the file bridge — one piece of a file in the turn's folder), `profile-read`
- * (node → main, #1533: one piece of a plugin bundle or an upload the turn's profile names — `{kind, id, offset,
- * length}` → `{size, data, eof}`) and `path-facts` (main → node, #1534: facts about paths on the node — lstat, stat,
+ * (node → main, #1533: one piece of a plugin bundle, its index or an upload the turn's profile names — `{kind, id,
+ * offset, length}` → `{size, data, eof}`) and `path-facts` (main → node, #1534: facts about paths on the node — lstat, stat,
  * a link's target, realpath, a folder's git repository, the home — for the main side's write boundary and secret
  * paths; `path-facts.ts` holds its shape), and (RN-6, #1537) `processes` and `process-control` (main → node: the
  * turn's CLI tree now, and a pause or resume of one process of it by pid and start time — the shape is the process

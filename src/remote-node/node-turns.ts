@@ -62,7 +62,7 @@ import {
   type SpawnProfile,
   toWireData,
 } from '@soma/remote-node/frames';
-import { PluginBundleError, packPluginBundle } from '@soma/remote-node/plugin-bundle';
+import { PluginBundleError, packPluginBundle, pluginBundleIndex } from '@soma/remote-node/plugin-bundle';
 import { isForbiddenWireEnvKey } from '@soma/remote-node/wire-env';
 import { mainPathsOf, secretValuesOf } from '@soma/remote-node/wire-guard';
 import {
@@ -618,15 +618,22 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
           const reply = (frame: RpcFrame) => split.sendTurnFrame(frame);
           /** Review R1 of #1553 — the turn's uploads, each opened once (on its first piece) and closed at the turn's end. */
           const openUploads = new Map<string, Promise<number>>();
-          /** #1533 — a piece of what this turn's profile offers: a plugin bundle (by hash) or an upload (by id). */
+          /** The indexes the node asked for, by their bundle's hash. */
+          const indexes = new Map<string, Buffer>();
+          /** #1533 — a piece of what this turn's profile offers: a plugin bundle or its index (by hash), an upload (by id). */
           const serveProfile = async (call: RpcCallFrame) => {
             const fail = (message: string) => reply({ ch: 'rpc', type: 'fail', id: call.id, message });
             if (!options.tokens.check(call.token, binding).ok) return fail('this turn token does not open this turn');
             const { kind, id } = call.params;
             try {
-              if (kind === 'plugin') {
-                const bytes = id === undefined ? undefined : bundles.get(id);
-                if (!bytes) return fail('this turn was given no such plugin bundle');
+              if (kind === 'plugin' || kind === 'plugin-index') {
+                let bytes = id === undefined ? undefined : bundles.get(id);
+                if (!bytes || id === undefined) return fail('this turn was given no such plugin bundle');
+                if (kind === 'plugin-index') {
+                  const index = indexes.get(id) ?? pluginBundleIndex(bytes);
+                  indexes.set(id, index);
+                  bytes = index;
+                }
                 return reply({ ch: 'rpc', type: 'result', id: call.id, result: piece(bytes, call.params) });
               }
               if (kind === 'upload') {

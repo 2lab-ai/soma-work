@@ -35,6 +35,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { createStream, type Options, type RotatingFileStream } from 'rotating-file-stream';
 import { SECRET_KEYS } from './cli/setup/secrets';
+import { leanMallocEnv, restartWithLeanMalloc } from './lean-malloc';
 import { PROFILE_ENV_FILE_VAR, PROFILE_SECRETS_FILE_VAR } from './profile-env-vars';
 
 export interface RotationStreamOptions {
@@ -708,6 +709,7 @@ export function forwardSignalWithEscalation(
 }
 
 function main(): void {
+  restartWithLeanMalloc();
   // The plist invokes: `node dist/run-with-rotating-logs.js dist/index.js`.
   // Everything after this script's path is the entry (+ its args) to run under
   // the same node binary that launched the wrapper.
@@ -758,7 +760,7 @@ function main(): void {
     return;
   }
 
-  const handle = runWithRotatingLogs({ command, args, logDir, env: childEnv });
+  const handle = runWithRotatingLogs({ command, args, logDir, env: leanMallocEnv(childEnv) });
 
   // Forward termination signals to the child so `service.sh stop`
   // (launchctl unload → SIGTERM) shuts the daemon down cleanly, escalating to

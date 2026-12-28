@@ -9,10 +9,11 @@
  * other turn; an upload is written through the turn's folder held open, never by a path looked at before the fetch.
  */
 import * as fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { packPluginBundle } from '@soma/remote-node/plugin-bundle';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { packPluginBundle, pluginBundleIndex } from '@soma/remote-node/plugin-bundle';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { materializeProfile, NodeProfileError, type ProfileRead, programFolders } from '../node-profile';
 import { agentHomeOf, agentPaths } from '../paths';
 
@@ -30,15 +31,27 @@ beforeAll(() => {
 afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 
 /** The main side, as the node's `profile-read` calls reach it: pieces of what it offered, counted. */
-function mainSide(offers: { plugins?: Record<string, Buffer>; uploads?: Record<string, Buffer> }) {
-  const calls: Array<{ kind: string; id: string; offset: number }> = [];
+function mainSide(offers: {
+  plugins?: Record<string, Buffer>;
+  uploads?: Record<string, Buffer>;
+  /** What it gives for a bundle's index (a main side before agent 0.7.0 has none: `null`). */
+  index?: null | ((bundle: Buffer) => Buffer);
+}) {
+  const calls: Array<{ kind: string; id: string; offset: number; length: number }> = [];
+  let open = 0;
+  let mostOpen = 0;
   const read: ProfileRead = async (kind, id, offset, length) => {
-    calls.push({ kind, id, offset });
-    const bytes = (kind === 'plugin' ? offers.plugins : offers.uploads)?.[id];
+    calls.push({ kind, id, offset, length });
+    mostOpen = Math.max(mostOpen, ++open);
+    await new Promise((resolve) => setImmediate(resolve));
+    open--;
+    if (kind === 'plugin-index' && offers.index === null) throw new Error('profile-read reads a plugin or an upload');
+    let bytes = (kind === 'upload' ? offers.uploads : offers.plugins)?.[id];
     if (!bytes) throw new Error(`${kind} ${id} is not offered to this turn`);
+    if (kind === 'plugin-index') bytes = (offers.index ?? pluginBundleIndex)(bytes);
     return { size: bytes.length, data: bytes.subarray(offset, offset + length) };
   };
-  return { read, calls };
+  return { read, calls, mostOpen: () => mostOpen };
 }
 
 function node(name: string) {
@@ -119,6 +132,221 @@ describe('materializeProfile', () => {
       }),
     ).rejects.toBeInstanceOf(NodeProfileError);
     expect(fs.existsSync(path.join(n.pluginsDir, bundle.hash))).toBe(false);
+  });
+
+  describe('a plugin that was updated', () => {
+    const big = (seed: string, size: number) => Buffer.alloc(size, seed);
+    /** A plugin of `count` files of 30 KB, one small file, and the files `change` replaces, adds or (null) leaves out. */
+    function version(name: string, change: Record<string, Buffer | null> = {}) {
+      const root = path.join(dir, name);
+      const files: Record<string, Buffer | null> = {
+        'README.md': Buffer.from('read me\n'),
+        'empty.txt': Buffer.alloc(0),
+      };
+      for (let i = 0; i < 40; i++) files[`skills/s${i}/SKILL.md`] = big(`skill ${i} `, 30_000);
+      for (const [file, bytes] of Object.entries({ ...files, ...change })) {
+        if (!bytes) continue;
+        fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+        fs.writeFileSync(path.join(root, file), bytes);
+      }
+      return { root, ...packPluginBundle(root) };
+    }
+    async function make(n: ReturnType<typeof node>, main: ReturnType<typeof mainSide>, hash: string) {
+      const lines: string[] = [];
+      await materializeProfile({
+        profile: { plugins: [hash], uploads: [] },
+        ...n,
+        read: main.read,
+        log: (line) => lines.push(line),
+      });
+      return lines;
+    }
+    const sentBytes = (main: ReturnType<typeof mainSide>) =>
+      main.calls.filter((call) => call.kind === 'plugin').reduce((sum, call) => sum + call.length, 0);
+
+    /** Its last file ends far past the end of any other version here. */
+    const larger = () => version('larger', { 'z.bin': Buffer.alloc(300_000, 'z') });
+
+    it('only the files no bundle here holds are fetched, and the copy is the whole new version', async () => {
+      const n = node('update');
+      const one = version('update-1');
+      const two = version('update-2', {
+        'skills/s7/SKILL.md': big('changed ', 30_000),
+        'skills/s8/SKILL.md': null,
+        'skills/new/SKILL.md': big('new ', 90_000),
+        'README.md': Buffer.from('read me too\n'),
+      });
+      await make(n, mainSide({ plugins: { [one.hash]: one.bytes } }), one.hash);
+      const main = mainSide({ plugins: { [two.hash]: two.bytes } });
+      const lines = await make(n, main, two.hash);
+      expect(packPluginBundle(path.join(n.pluginsDir, two.hash)).hash).toBe(two.hash);
+      expect(sentBytes(main)).toBeGreaterThanOrEqual(120_012);
+      expect(sentBytes(main)).toBeLessThan(121_000);
+      expect(two.bytes.length).toBeGreaterThan(1_200_000);
+      expect(lines.join('\n')).toContain('3 of 42 files were not here');
+    });
+
+    it('a file whose bytes changed at the same size is not taken for the old one', async () => {
+      const n = node('same-size');
+      const one = version('same-size-1', { 'README.md': Buffer.from('AAAA') });
+      const two = version('same-size-2', { 'README.md': Buffer.from('BBBB') });
+      await make(n, mainSide({ plugins: { [one.hash]: one.bytes } }), one.hash);
+      const main = mainSide({ plugins: { [two.hash]: two.bytes } });
+      await make(n, main, two.hash);
+      expect(sentBytes(main)).toBe(4);
+      expect(fs.readFileSync(path.join(n.pluginsDir, two.hash, 'README.md'), 'utf8')).toBe('BBBB');
+      expect(fs.readFileSync(path.join(n.pluginsDir, one.hash, 'README.md'), 'utf8')).toBe('AAAA');
+    });
+
+    it('a file the newest bundle holds in another version is taken from an older one', async () => {
+      const n = node('older');
+      const one = version('older-1', { 'README.md': Buffer.from('AAAA'), 'old.md': Buffer.from('old') });
+      const two = version('older-2', { 'README.md': Buffer.from('BBBB'), 'two.md': Buffer.from('two') });
+      const back = version('older-3', {
+        'README.md': Buffer.from('AAAA'),
+        'old.md': Buffer.from('old'),
+        'two.md': Buffer.from('two'),
+        'new.md': Buffer.from('brand new'),
+      });
+      for (const [i, kept] of [one, two].entries()) {
+        await make(n, mainSide({ plugins: { [kept.hash]: kept.bytes } }), kept.hash);
+        fs.utimesSync(path.join(n.pluginsDir, kept.hash), new Date(1e6 * (i + 1)), new Date(1e6 * (i + 1)));
+      }
+      const main = mainSide({ plugins: { [back.hash]: back.bytes } });
+      await make(n, main, back.hash);
+      expect(sentBytes(main)).toBe('brand new'.length);
+      expect(packPluginBundle(path.join(n.pluginsDir, back.hash)).hash).toBe(back.hash);
+    });
+
+    it('files come from any bundle here, and a damaged copy is mended from what is left of it', async () => {
+      const n = node('mend');
+      const one = version('mend-1');
+      await make(n, mainSide({ plugins: { [one.hash]: one.bytes } }), one.hash);
+      const copy = path.join(n.pluginsDir, one.hash);
+      fs.writeFileSync(path.join(copy, 'skills/s3/SKILL.md'), 'tampered');
+      fs.rmSync(path.join(copy, 'skills/s4/SKILL.md'));
+      fs.symlinkSync('/etc/hosts', path.join(copy, 'skills/s4/SKILL.md'));
+      const main = mainSide({ plugins: { [one.hash]: one.bytes } });
+      await make(n, main, one.hash);
+      expect(packPluginBundle(copy).hash).toBe(one.hash);
+      expect(fs.lstatSync(path.join(copy, 'skills/s4/SKILL.md')).isFile()).toBe(true);
+      expect(sentBytes(main)).toBeLessThan(61_000);
+    });
+
+    it('only the newest twenty bundles are searched', async () => {
+      const n = node('many');
+      const one = version('many-1');
+      await make(n, mainSide({ plugins: { [one.hash]: one.bytes } }), one.hash);
+      const old = path.join(n.pluginsDir, one.hash);
+      const two = version('many-2', { 'README.md': Buffer.from('read me too\n') });
+      const empty = (i: number) => path.join(n.pluginsDir, i.toString(16).padStart(64, '0'));
+      const at = (seconds: number) => new Date(seconds * 1000);
+      fs.utimesSync(old, at(1000), at(1000));
+      for (let i = 0; i < 20; i++) {
+        fs.mkdirSync(empty(i));
+        fs.utimesSync(empty(i), at(2000 + i), at(2000 + i));
+      }
+      const all = mainSide({ plugins: { [two.hash]: two.bytes } });
+      await make(n, all, two.hash);
+      expect(sentBytes(all)).toBeGreaterThan(1_200_000);
+      fs.rmSync(path.join(n.pluginsDir, two.hash), { recursive: true });
+      fs.rmSync(empty(0), { recursive: true });
+      const few = mainSide({ plugins: { [two.hash]: two.bytes } });
+      await make(n, few, two.hash);
+      expect(sentBytes(few)).toBe(12);
+    });
+
+    it('a plugin this node never had is fetched in pieces, several at once and each once', async () => {
+      const n = node('first');
+      const one = version('first-1');
+      const main = mainSide({ plugins: { [one.hash]: one.bytes } });
+      await make(n, main, one.hash);
+      expect(main.mostOpen()).toBe(4);
+      const offsets = main.calls.filter((call) => call.kind === 'plugin').map((call) => call.offset);
+      expect(new Set(offsets).size).toBe(offsets.length);
+      expect(sentBytes(main)).toBeLessThanOrEqual(one.bytes.length);
+      expect(packPluginBundle(path.join(n.pluginsDir, one.hash)).hash).toBe(one.hash);
+    });
+
+    it.each([
+      ['a main side that has no index', null, 'no index: '],
+      ['an index that is not one', () => Buffer.from('not an index'), 'no index: a bundle index is not readable'],
+      ['an index that comes empty', () => Buffer.alloc(0), 'no index: a bundle index is not readable'],
+      ['an index of another plugin', () => pluginBundleIndex(bundle.bytes), 'its index is not of this bundle'],
+      ['an index of a larger plugin', () => pluginBundleIndex(larger().bytes), 'its index is not of this bundle'],
+    ])('%s: the bundle comes whole, and the log says why', async (name, index, why) => {
+      const n = node(`whole-${name.length}`);
+      const one = version(`whole-${name.length}-1`);
+      const main = mainSide({ plugins: { [one.hash]: one.bytes }, index });
+      const lines = await make(n, main, one.hash);
+      expect(packPluginBundle(path.join(n.pluginsDir, one.hash)).hash).toBe(one.hash);
+      expect(sentBytes(main)).toBeGreaterThanOrEqual(one.bytes.length);
+      expect(lines.join('\n')).toContain(`fetching it whole (${why}`);
+    });
+
+    it('a piece that fails refuses the turn and leaves no copy', async () => {
+      const n = node('broken');
+      const one = version('broken-1');
+      const main = mainSide({ plugins: { [one.hash]: one.bytes } });
+      let asked = 0;
+      let broken = 0;
+      const read: ProfileRead = (kind, id, offset, length) => {
+        asked++;
+        return kind === 'plugin' && offset > 0 && !broken++
+          ? Promise.reject(new Error('the turn ended'))
+          : main.read(kind, id, offset, length);
+      };
+      await expect(make(n, { ...main, read }, one.hash)).rejects.toThrow('the turn ended');
+      expect(fs.existsSync(path.join(n.pluginsDir, one.hash))).toBe(false);
+      // One piece failed: the other reads stop too (the bundle has 19), nothing keeps asking for a refused turn.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(asked).toBeLessThan(10);
+    });
+
+    it.each(['the index', 'a piece'])('%s that comes short: the bundle is fetched whole', async (what) => {
+      const n = node(`short-${what.length}`);
+      const one = version(`short-${what.length}-1`);
+      const main = mainSide({ plugins: { [one.hash]: one.bytes } });
+      let cut = 0;
+      const read: ProfileRead = async (kind, id, offset, length) => {
+        const answer = await main.read(kind, id, offset, length);
+        if (what === 'the index') return kind === 'plugin-index' ? { ...answer, data: Buffer.alloc(0) } : answer;
+        return kind === 'plugin' && !cut++ ? { ...answer, data: answer.data.subarray(0, 3) } : answer;
+      };
+      const lines = await make(n, { ...main, read }, one.hash);
+      expect(packPluginBundle(path.join(n.pluginsDir, one.hash)).hash).toBe(one.hash);
+      expect(lines.join('\n')).toContain(
+        what === 'the index'
+          ? 'fetching it whole (no index: the main side sent'
+          : 'fetching it whole (its index is not',
+      );
+    });
+
+    it('a bundle that cannot be looked at does not hide the others', async () => {
+      const n = node('gone');
+      const one = version('gone-1');
+      const two = version('gone-2', { 'README.md': Buffer.from('read me too\n') });
+      await make(n, mainSide({ plugins: { [one.hash]: one.bytes } }), one.hash);
+      const lost = path.join(n.pluginsDir, 'f'.repeat(64));
+      const lstat = fs.lstatSync;
+      const spy = vi.spyOn(fs.default, 'lstatSync').mockImplementation(((
+        file: fs.PathLike,
+        options?: fs.StatSyncOptions,
+      ) => {
+        if (file === lost) throw new Error('EIO');
+        return lstat(file, options);
+      }) as typeof fs.lstatSync);
+      syncBuiltinESMExports();
+      try {
+        fs.mkdirSync(lost);
+        const main = mainSide({ plugins: { [two.hash]: two.bytes } });
+        await make(n, main, two.hash);
+        expect(sentBytes(main)).toBe(12);
+      } finally {
+        spy.mockRestore();
+        syncBuiltinESMExports();
+      }
+    });
   });
 
   it('a fetch that fails refuses the turn', async () => {

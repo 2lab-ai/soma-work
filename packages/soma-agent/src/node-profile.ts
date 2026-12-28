@@ -4,8 +4,9 @@
  *
  * - each plugin bundle, by content hash: its copy in `plugins/<hash>/` when that still packs to the hash; otherwise the
  *   bytes are fetched from the main side (`profile-read`, the turn's token, on the turn's own connection), checked
- *   against the hash, unpacked and put in place. Bytes that do not match, or a fetch that fails, refuse the turn — a
- *   turn never runs without the plugins it was given;
+ *   against the hash, unpacked and put in place. Files another cached bundle already holds — a plugin's update changes
+ *   a few of its files — are taken from there and only the rest is fetched. Bytes that do not match, or a fetch that
+ *   fails, refuse the turn — a turn never runs without the plugins it was given;
  * - the project config root: a fresh folder of the turn's own under `project-config/` (removed at the turn's end), so
  *   the CLI does not load `.claude/settings.json` hooks and `.mcp.json` servers from the folder the model writes and run
  *   them outside the sandbox (#1242 on the main host) — and (review R1 of #1553) nothing a turn leaves in its root, a
@@ -35,10 +36,18 @@ import { createHash, randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { CHECKOUT_GIT_UNWRITTEN } from '@soma/remote-node/checkout-git';
-import { MAX_FRAME_DATA_BYTES, MAX_PROFILE_FILE_BYTES, type SpawnProfile } from '@soma/remote-node/frames';
 import {
+  MAX_FRAME_DATA_BYTES,
+  MAX_PROFILE_FILE_BYTES,
+  PLUGIN_BUNDLE_HASH,
+  type SpawnProfile,
+} from '@soma/remote-node/frames';
+import {
+  layOutPluginBundle,
   MAX_PLUGIN_BUNDLE_BYTES,
+  MAX_PLUGIN_INDEX_BYTES,
   PluginBundleError,
+  type PluginBundleLayout,
   packPluginBundle,
   unpackPluginBundle,
 } from '@soma/remote-node/plugin-bundle';
@@ -52,9 +61,12 @@ export class NodeProfileError extends Error {
   }
 }
 
-/** One `profile-read` call: a piece of a bundle or an upload the turn was offered, and its whole size. */
+/** What a `profile-read` call reads: a plugin bundle, a bundle's index (by the bundle's hash), or an upload. */
+export type ProfileReadKind = 'plugin' | 'plugin-index' | 'upload';
+
+/** One `profile-read` call: a piece of something the turn was offered, and its whole size. */
 export type ProfileRead = (
-  kind: 'plugin' | 'upload',
+  kind: ProfileReadKind,
   id: string,
   offset: number,
   length: number,
@@ -101,7 +113,7 @@ export interface MaterializedProfile {
 }
 
 /** Everything `kind`/`id` holds, piece by piece, held to `cap` and to the size it says. */
-async function fetchAll(read: ProfileRead, kind: 'plugin' | 'upload', id: string, cap: number): Promise<Buffer> {
+async function fetchAll(read: ProfileRead, kind: ProfileReadKind, id: string, cap: number): Promise<Buffer> {
   const pieces: Buffer[] = [];
   let received = 0;
   for (;;) {
@@ -144,6 +156,120 @@ function holdsBundle(dir: string, hash: string): boolean {
   }
 }
 
+/** How many pieces of a bundle are asked for at once: enough to keep a slow line busy while the answers travel. */
+const READS_AT_ONCE = 4;
+/** Two missing pieces of a bundle this close are asked for as one: a round trip costs more than these bytes. */
+const NEAR_BYTES = 16 * 1024;
+/** How many of the bundles kept here are searched for a file: each one costs a look per file, and they pile up. */
+const BUNDLES_SEARCHED = 20;
+
+const sha256 = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex');
+
+/** When `file` last changed, or 0 when that cannot be read. */
+function changedAt(file: string): number {
+  try {
+    return fs.lstatSync(file).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
+
+/** The newest bundles this node keeps, the newest first (it is the likeliest to hold a file of the next). */
+function cachedBundles(pluginsDir: string): string[] {
+  try {
+    return (
+      fs
+        .readdirSync(pluginsDir)
+        .filter((name) => PLUGIN_BUNDLE_HASH.test(name))
+        .map((name) => path.join(pluginsDir, name))
+        // One that is gone by now, or cannot be looked at, goes last: the others still serve.
+        .map((dir) => ({ dir, at: changedAt(dir) }))
+        .sort((a, b) => b.at - a.at)
+        .slice(0, BUNDLES_SEARCHED)
+        .map(({ dir }) => dir)
+    );
+  } catch {
+    return [];
+  }
+}
+
+/** The bytes of `file` from the first of `bundles` that holds them at the same path. */
+function heldFile(bundles: readonly string[], file: PluginBundleLayout['files'][number]): Buffer | undefined {
+  for (const dir of bundles) {
+    const full = path.join(dir, ...file.p.split('/'));
+    try {
+      const stat = fs.lstatSync(full, { throwIfNoEntry: false });
+      if (!stat?.isFile() || stat.size !== file.n) continue;
+      const bytes = fs.readFileSync(full);
+      if (sha256(bytes) === file.h) return bytes;
+    } catch {
+      // Not readable in this bundle.
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Bundle `hash` out of the files this node's other bundles hold and, for the rest, pieces of it from the main side,
+ * several at once. Undefined when the main side gives no index to do it by (an older one), or one that does not lead to
+ * the bundle: it is then fetched whole, and the agent's log says why.
+ */
+async function fetchMissing(input: MaterializeInput, hash: string): Promise<Buffer | undefined> {
+  const whole = (why: string): undefined => {
+    input.log?.(`profile: plugin ${hash.slice(0, 12)}: fetching it whole (${why})`);
+    return undefined;
+  };
+  let layout: PluginBundleLayout;
+  try {
+    layout = layOutPluginBundle(await fetchAll(input.read, 'plugin-index', hash, MAX_PLUGIN_INDEX_BYTES));
+  } catch (error) {
+    return whole(`no index: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const { bytes, files } = layout;
+  const bundles = cachedBundles(input.pluginsDir);
+  const missing: Array<{ from: number; to: number }> = [];
+  let lacking = 0;
+  for (const file of files) {
+    const held = heldFile(bundles, file);
+    if (held) {
+      held.copy(bytes, file.at);
+      continue;
+    }
+    lacking++;
+    const last = missing[missing.length - 1];
+    if (last && file.at - last.to <= NEAR_BYTES) last.to = file.at + file.n;
+    else missing.push({ from: file.at, to: file.at + file.n });
+  }
+  const pieces: Array<{ at: number; length: number }> = [];
+  for (const { from, to } of missing) {
+    for (let at = from; at < to; at += MAX_FRAME_DATA_BYTES)
+      pieces.push({ at, length: Math.min(MAX_FRAME_DATA_BYTES, to - at) });
+  }
+  let next = 0;
+  const readPieces = async () => {
+    while (next < pieces.length) {
+      const { at, length } = pieces[next++];
+      try {
+        const { data } = await input.read('plugin', hash, at, length);
+        if (data.length === length) data.copy(bytes, at);
+        // An index of a larger bundle asks past the end of this one: the hash below will not match.
+        else next = pieces.length;
+      } catch (error) {
+        // The turn is refused now. A read already sent ends by its own time limit or with the turn's connection.
+        next = pieces.length;
+        throw error;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(READS_AT_ONCE, pieces.length) }, readPieces));
+  if (sha256(bytes) !== hash) return whole('its index is not of this bundle');
+  const fetched = pieces.reduce((sum, piece) => sum + piece.length, 0);
+  input.log?.(
+    `profile: plugin ${hash.slice(0, 12)}: ${lacking} of ${files.length} files were not here, ${fetched} bytes fetched`,
+  );
+  return bytes;
+}
+
 /** The node's copy of bundle `hash`: the cached one when it still matches, else fetched, checked and put in place. */
 async function ensureBundle(input: MaterializeInput, hash: string): Promise<string> {
   const dir = path.join(input.pluginsDir, hash);
@@ -152,8 +278,9 @@ async function ensureBundle(input: MaterializeInput, hash: string): Promise<stri
     input.log?.(`profile: plugin ${tag} reused`);
     return dir;
   }
-  const bytes = await fetchAll(input.read, 'plugin', hash, MAX_PLUGIN_BUNDLE_BYTES);
-  if (createHash('sha256').update(bytes).digest('hex') !== hash)
+  const bytes =
+    (await fetchMissing(input, hash)) ?? (await fetchAll(input.read, 'plugin', hash, MAX_PLUGIN_BUNDLE_BYTES));
+  if (sha256(bytes) !== hash)
     throw new NodeProfileError(`plugin ${tag}: the bytes the main side sent do not match the bundle's hash`);
   fs.mkdirSync(input.pluginsDir, { recursive: true, mode: 0o700 });
   const incoming = path.join(input.pluginsDir, `.incoming-${randomBytes(6).toString('hex')}`);

@@ -11,7 +11,7 @@ import * as path from 'node:path';
 import type { SpawnOptions } from '@anthropic-ai/claude-agent-sdk';
 import type { FrameChannel } from '@soma/remote-node/channel';
 import { fromWireData, type RpcFrame, type SpawnFrame } from '@soma/remote-node/frames';
-import { packPluginBundle } from '@soma/remote-node/plugin-bundle';
+import { layOutPluginBundle, packPluginBundle } from '@soma/remote-node/plugin-bundle';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NodeTurnUnavailableError } from '../../agent-runtime/node-placement';
 import { channelPair, type RecordingChannel } from '../__fixtures__/channel-pair';
@@ -251,6 +251,36 @@ describe('node turns — the node profile (main side)', () => {
     expect(
       (await profileRead(turn, token, { kind: 'plugin', id: 'b'.repeat(64), offset: '0', length: '1' }, 3)).type,
     ).toBe('fail');
+  });
+
+  it('a bundle’s index says which files it holds — in pieces, to this turn only', async () => {
+    const dirA = plugin('alpha');
+    const { hash, bytes } = packPluginBundle(dirA);
+    const { spawn, turn } = await start({ pluginDirs: [dirA] });
+    const token = spawn.turnToken as string;
+    const pieces: Buffer[] = [];
+    let size = Number.POSITIVE_INFINITY;
+    for (let at = 0, id = 1; at < size; id++) {
+      const answer = await profileRead(
+        turn,
+        token,
+        { kind: 'plugin-index', id: hash, offset: `${at}`, length: '50' },
+        id,
+      );
+      expect(answer.type).toBe('result');
+      const { result } = answer as Extract<RpcFrame, { type: 'result' }>;
+      size = Number(result.size);
+      pieces.push(fromWireData(result.data));
+      at += 50;
+    }
+    const layout = layOutPluginBundle(Buffer.concat(pieces));
+    expect(layout.bytes.length).toBe(bytes.length);
+    for (const { at, n } of layout.files) bytes.copy(layout.bytes, at, at, at + n);
+    expect(layout.bytes.equals(bytes)).toBe(true);
+    const ask = (t: string, id: string, n: number) =>
+      profileRead(turn, t, { kind: 'plugin-index', id, offset: '0', length: '1' }, n);
+    expect((await ask('swtt_wrong', hash, 900)).type).toBe('fail');
+    expect((await ask(token, 'b'.repeat(64), 901)).type).toBe('fail');
   });
 
   it('a plugin that cannot be bundled refuses the turn — never a turn without its plugins', () => {
