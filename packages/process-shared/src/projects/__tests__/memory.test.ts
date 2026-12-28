@@ -208,6 +208,15 @@ describe('what a write keeps', () => {
     expect(deleted.map((i) => i.title)).not.toContain('gone 1');
     expect(deleted.map((i) => i.title)).toContain('gone 2');
     expect(items.map((i) => i.id)).toEqual([item.id]);
+
+    // One that a task proposed to remove, and its owner lets go.
+    clock += 1;
+    memory.remove(TASK_A, item.id, item.rev, 'It is old');
+    saved(memory.accept(memory.view().proposals[0].id, item.rev, 'U0OWNER'));
+    const after = memory.view().deleted.map((i) => i.title);
+    expect(after).toHaveLength(100);
+    expect(after).toContain('v25');
+    expect(after).not.toContain('gone 2');
   });
 });
 

@@ -262,10 +262,16 @@ describe('redactMemoryText — text as a memory may keep it', () => {
     ['JWT', ['eyJhbGciOiJIUzI1', 'eyJzdWIiOiIxMjM0', 'c2lnbmF0dXJlX2hlcmU'].join('.')],
     ['Bearer value', `Bearer ${run}`],
     ['bearer value', `bearer ${run}`],
+    ['BEARER value', `BEARER ${run}`],
+    ['Bearer value of base64', `Bearer ${run}+/${run}==`],
     ['long hex run', 'a1b2c3d4'.repeat(5)],
   ])('leaves a %s out, and keeps the words around it', (_what, secret) => {
     expect(redactMemoryText(`before ${secret} after`)).toBe('before [REDACTED] after');
     expect(redactMemoryText(`${secret}\n${secret}`)).toBe('[REDACTED]\n[REDACTED]');
+  });
+
+  it('keeps the full stop after a Bearer value', () => {
+    expect(redactMemoryText(`It was Bearer ${run}. Then it changed.`)).toBe('It was [REDACTED]. Then it changed.');
   });
 
   it('leaves out what redactSecrets knows too', () => {
