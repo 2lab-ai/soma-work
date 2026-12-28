@@ -252,13 +252,14 @@ describe('T1.1 — the recorded user turn says who put it there', () => {
       threadModel: 'bot-initiated',
       actionPanel: { messageTs: 'root', workingLineTs: 'left' },
     });
-    expect(line.left).toBe('left');
+    expect(line.standing()).toBe('left');
     session.actionPanel = { ...session.actionPanel, agentPhase: '생각 중', activeTool: undefined };
     expect(line.step()).toBe('생각 중');
     session.actionPanel.activeTool = 'Bash';
     expect(line.step()).toBe('🔧 Bash');
     save.mockClear();
     line.keep('l1');
+    expect(line.standing()).toBe('l1');
     expect(session.actionPanel).toMatchObject({ messageTs: 'root', workingLineTs: 'l1' });
     expect(save).toHaveBeenCalledTimes(1);
     // An earlier line's end, late, does not take the newer one's place away.

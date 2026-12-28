@@ -5937,7 +5937,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         const panel = session.actionPanel;
         return panel?.activeTool ? `🔧 ${panel.activeTool}` : panel?.agentPhase;
       },
-      left: session.actionPanel?.workingLineTs,
+      standing: () => session.actionPanel?.workingLineTs,
       keep,
       forget: (ts) => {
         if (session.actionPanel?.workingLineTs === ts) keep(undefined);

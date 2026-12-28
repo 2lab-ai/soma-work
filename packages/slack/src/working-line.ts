@@ -27,8 +27,8 @@ export const EDIT_EVERY_MS = 30_000;
 export interface WorkingLineHost {
   /** The step the turn is at ('🔧 Bash', '생각 중'); nothing when none is known. */
   step(): string | undefined;
-  /** A line an earlier turn of this session could not take away (its process died): it goes first. */
-  left?: string;
+  /** The line the session knows of: this turn's, or one an earlier turn could not take away (its process died). */
+  standing(): string | undefined;
   /** Where the line is now, to be kept with the session. */
   keep(ts: string): void;
   /** The line at `ts` is gone — another one kept meanwhile is not. */
@@ -64,7 +64,7 @@ export class WorkingLine {
     private readonly host: WorkingLineHost,
     private readonly startedAt: number,
   ) {
-    this.left = host.left;
+    this.left = host.standing();
   }
 
   start(): void {
@@ -72,8 +72,7 @@ export class WorkingLine {
     this.look(SHOW_AFTER_MS);
   }
 
-  /** An earlier turn's line goes — all there is to do for a turn that shows its own way that it is at work. */
-  tidy(): void {
+  private tidy(): void {
     if (this.left) this.call('take away the last turn’s line', () => this.removeLeft());
   }
 
@@ -101,7 +100,11 @@ export class WorkingLine {
   }
 
   private async draw(): Promise<void> {
-    if (this.over || Date.now() - this.askedAt < (this.ts || this.left ? EDIT_EVERY_MS : 0)) return;
+    if (this.over) return;
+    // Read now, in the thread's line: an earlier turn's post may have landed only after this turn began.
+    const standing = this.host.standing();
+    if (standing !== this.ts) this.left = standing;
+    if (Date.now() - this.askedAt < (this.ts || this.left ? EDIT_EVERY_MS : 0)) return;
     if (this.left) await this.removeLeft();
     if (this.over || this.deps.slackShowsIt() || (this.posted && !this.ts)) return;
     const step = this.host.step();
@@ -119,7 +122,9 @@ export class WorkingLine {
       } catch (error) {
         if (!isGone(error)) throw error;
         // Someone cleared the thread: it is empty again.
+        this.host.forget(this.ts);
         this.ts = undefined;
+        if (this.over) return;
       }
     }
     this.posted = true;

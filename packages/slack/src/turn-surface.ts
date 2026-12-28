@@ -534,24 +534,19 @@ export class TurnSurface {
   private startWorkingLine(state: TurnState): void {
     const { channelId, threadTs, workingLine, noStream } = state.ctx;
     if (!workingLine || !threadTs) return;
-    const line = new WorkingLine(
+    state.line = new WorkingLine(
       {
         slackApi: this.deps.slackApi,
         inThread: (what, work) => this.inThread(state.ctx, what, work),
-        slackShowsIt: () => !!this.deps.assistantStatusManager?.isShown(channelId, threadTs),
+        // A turn that publishes its own text needs none either: what an earlier turn left still goes.
+        slackShowsIt: () => !!noStream || !!this.deps.assistantStatusManager?.isShown(channelId, threadTs),
         logger: this.logger,
       },
       { channelId, threadTs },
       workingLine,
       state.startedAt,
     );
-    // It publishes its own text: only what an earlier turn left is its business.
-    if (noStream) {
-      line.tidy();
-      return;
-    }
-    state.line = line;
-    line.start();
+    state.line.start();
   }
 
   private async open(ctx: TurnContext, state: TurnState, previousTurnId: string | undefined): Promise<void> {
