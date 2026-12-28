@@ -104,6 +104,7 @@ describe('code changes API', () => {
 
   afterEach(async () => {
     routes.setCodeChangesRefresher(undefined);
+    routes.setCodeChangesCollecting(undefined);
     await web.stopWebServer();
     fs.rmSync(paths.dataDir, { recursive: true, force: true });
   });
@@ -244,6 +245,77 @@ describe('code changes API', () => {
       id === 'conv-2' ? { ...CONVERSATION, id } : null,
     );
     const res = await get('/api/dashboard/session/conv-2/changes');
-    expect(JSON.parse(res.body)).toEqual({ doc: null, live: false });
+    expect(JSON.parse(res.body)).toEqual({ doc: null, live: false, progress: null, now: expect.any(Number) });
+  });
+
+  it('A1 (.prd/49) — refresh=start begins a collect and answers the stored list without waiting for it, 5 MB of patches or not', async () => {
+    const { getCodeChangesStore } = await import('../../code-changes/store');
+    const doc = JSON.parse(JSON.stringify(DOC)) as CodeChangesDoc;
+    doc.checkouts[0].uncommitted.files = Array.from({ length: 50 }, (_, i) => ({
+      path: `src/f${i}.ts`,
+      status: 'modified' as const,
+      additions: 1,
+      deletions: 1,
+      patch: `@@ -1 +1 @@\n-${'x'.repeat(100_000)}`,
+    }));
+    getCodeChangesStore().write(doc);
+    const read = vi.spyOn(getCodeChangesStore(), 'read');
+    // The collect never ends here: an answer that waited for it would not come.
+    const run = {
+      state: 'running' as const,
+      startedAt: 1000,
+      steps: [{ kind: 'pr' as const, target: '#12', startedAt: 1200 }],
+    };
+    const start = vi.fn(() => 'started' as const);
+    routes.setCodeChangesCollecting({ start, progress: () => run });
+    const waiting = vi.fn(async () => true);
+    routes.setCodeChangesRefresher(waiting);
+    const first = await get('/api/dashboard/session/conv-1/changes?refresh=start', { cookie: userCookie('U_OWNER') });
+    expect(first.statusCode).toBe(200);
+    const body = JSON.parse(first.body);
+    expect(body).toMatchObject({ live: true, progress: run, now: expect.any(Number) });
+    expect(body.doc.checkouts[0].uncommitted.files.length).toBe(50);
+    expect(first.body).not.toContain('@@');
+    expect(first.body.length).toBeLessThan(10_000);
+    expect(start).toHaveBeenCalledWith('conv-1', { force: false });
+    expect(waiting).not.toHaveBeenCalled();
+    // The 5 MB are not parsed for an answer.
+    await get('/api/dashboard/session/conv-1/changes?refresh=force', { cookie: userCookie('U_OWNER') });
+    await get('/api/dashboard/session/conv-1/changes', { cookie: userCookie('U_OWNER') });
+    expect(start).toHaveBeenLastCalledWith('conv-1', { force: true });
+    expect(start).toHaveBeenCalledTimes(2);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it('A4 (.prd/49) — the progress of a collect: its steps and this host’s clock; for whoever may read the changes, no one else', async () => {
+    const run = {
+      state: 'running' as const,
+      startedAt: 1000,
+      steps: [{ kind: 'pr' as const, target: '#12', startedAt: 1200 }],
+    };
+    const start = vi.fn(() => 'started' as const);
+    routes.setCodeChangesCollecting({ start, progress: (id) => (id === 'conv-1' ? run : undefined) });
+    const url = '/api/dashboard/session/conv-1/changes/progress';
+    const res = await get(url, { cookie: userCookie('U_OWNER') });
+    expect(res.statusCode).toBe(200);
+    expect(res.headers['cache-control']).toBe('no-store');
+    expect(JSON.parse(res.body)).toEqual({ progress: run, now: expect.any(Number) });
+    expect((await get('/api/dashboard/session/nope/changes/progress')).statusCode).toBe(404);
+    expect((await get(url, {})).statusCode).toBe(401);
+    const { getConversation } = await import('../recorder');
+    (getConversation as any).mockImplementation(async () => ({ ...CONVERSATION, channelId: 'D123' }));
+    const other = await get(url, { cookie: userCookie('U_OTHER') });
+    const list = await get('/api/dashboard/session/conv-1/changes', { cookie: userCookie('U_OTHER') });
+    // Whatever the list answers this viewer for a private conversation, the progress does.
+    expect(other.statusCode).toBe(list.statusCode);
+    expect(other.statusCode).toBe(404);
+    // And nothing is read for them.
+    for (const refresh of ['start', 'force', '1']) {
+      const asked = await get(`/api/dashboard/session/conv-1/changes?refresh=${refresh}`, {
+        cookie: userCookie('U_OTHER'),
+      });
+      expect(asked.statusCode).toBe(404);
+    }
+    expect(start).not.toHaveBeenCalled();
   });
 });

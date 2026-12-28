@@ -19,7 +19,7 @@ current file set on every run.
 | `packages/common/` | 30 | 0 | 30 |
 | `packages/process-shared/` | 41 | 0 | 41 |
 | `packages/slack/` | 122 | 1 | 121 |
-| `src/` | 709 | 5 | 704 |
+| `src/` | 712 | 5 | 707 |
 | `somalib/` | 36 | 0 | 36 |
 | `packages/test-utils/` | 5 | 0 | 5 |
 | `packages/llmux/` | 9 | 0 | 9 |
@@ -28,7 +28,7 @@ current file set on every run.
 | `packages/mcp-servers/` | 24 | 0 | 24 |
 | `scripts/` | 44 | 0 | 44 |
 | other | 1 | 0 | 1 |
-| **total** | **1083** | **6** | **1077** |
+| **total** | **1086** | **6** | **1080** |
 
 ## Files
 
@@ -497,9 +497,12 @@ current file set on every run.
 | `src/code-changes/collector.ts` | `src/` | T1 |
 | `src/code-changes/git-diff-parse.ts` | `src/` | T1 |
 | `src/code-changes/git-runner.ts` | `src/` | T1 |
+| `src/code-changes/in-order.ts` | `src/` | T1 |
+| `src/code-changes/list-view.ts` | `src/` | T1 |
 | `src/code-changes/metrics.ts` | `src/` | T1 |
 | `src/code-changes/path-witness.ts` | `src/` | T1 |
 | `src/code-changes/pr-changes.ts` | `src/` | T1 |
+| `src/code-changes/progress.ts` | `src/` | T1 |
 | `src/code-changes/service.ts` | `src/` | T1 |
 | `src/code-changes/store.ts` | `src/` | T1 |
 | `src/code-changes/summary.ts` | `src/` | T1 |

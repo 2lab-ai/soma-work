@@ -119,6 +119,7 @@ describe('code changes API — a node card (RN-7)', () => {
 
   afterEach(async () => {
     routes.setCodeChangesRefresher(undefined);
+    routes.setCodeChangesCollecting(undefined);
     routes.setCodeChangesSessionOf(undefined);
     routes.setCodeChangesNodeFiles(undefined);
     routes.setCodeChangesNodeSupport(undefined);
@@ -166,6 +167,33 @@ describe('code changes API — a node card (RN-7)', () => {
     refresher.mockClear();
     await get('/api/dashboard/session/conv-1/changes?refresh=1', AUTH_HEADER);
     expect(refresher).toHaveBeenCalledWith('conv-1');
+  });
+
+  it('what the read is doing names the node’s folders: the owner’s and the admins’ to see, and to start', async () => {
+    const run = {
+      state: 'running' as const,
+      startedAt: 1000,
+      steps: [{ kind: 'checkout' as const, target: 'secret-folder', startedAt: 1000 }],
+    };
+    const start = vi.fn(() => 'started' as const);
+    routes.setCodeChangesCollecting({ start, progress: () => run });
+    const stranger = await signIn('U_STRANGER');
+    for (const url of ['changes?refresh=start', 'changes', 'changes/progress']) {
+      const res = await get(`/api/dashboard/session/conv-1/${url}`, stranger);
+      expect(res.statusCode).toBe(200);
+      expect(JSON.parse(res.body).progress).toBeNull();
+      expect(res.body).not.toContain('secret-folder');
+    }
+    expect(start).not.toHaveBeenCalled();
+    const owner = await signIn('U_OWNER');
+    for (const url of ['changes?refresh=start', 'changes', 'changes/progress'])
+      expect(JSON.parse((await get(`/api/dashboard/session/conv-1/${url}`, owner)).body).progress).toEqual(run);
+    expect(start).toHaveBeenCalledWith('conv-1', { force: false });
+    // An admin, as the owner.
+    start.mockClear();
+    const admin = JSON.parse((await get('/api/dashboard/session/conv-1/changes?refresh=force', AUTH_HEADER)).body);
+    expect(admin).toMatchObject({ live: true, progress: run });
+    expect(start).toHaveBeenCalledWith('conv-1', { force: true });
   });
 
   it('an offline node: the last read, and the answer says "노드 오프라인"', async () => {

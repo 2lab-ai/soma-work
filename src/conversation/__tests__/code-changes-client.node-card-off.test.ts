@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { CODE_CHANGES_JS } from '../code-changes-client';
 
 type Api = {
-  chgLoad: (cid: string, refresh: boolean) => Promise<void>;
+  chgLoad: (cid: string, ask: '' | 'start' | 'force') => Promise<void>;
   chgNoteCard: (cid: string, at: number) => void;
   chgPaint: () => void;
   state: () => Record<string, any>;
@@ -40,7 +40,7 @@ describe('변경점 tab — a node card on a host without node reads (R21, as be
       return answer(409, { error: NODE_TEXT, code: 'node_card_unsupported' });
     });
     api.setState({ ...api.state(), cid: 'c1', doc: null, state: 'loading' });
-    await api.chgLoad('c1', false);
+    await api.chgLoad('c1', '');
     expect(el.innerHTML).toContain('노드 카드에서는 아직 지원 안 함');
     expect(el.innerHTML).toContain('RN-7');
     expect(el.innerHTML).not.toContain('아직 변경 기록이 없습니다');
