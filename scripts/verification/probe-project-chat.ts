@@ -202,10 +202,12 @@ async function oneRun(run: number): Promise<void> {
       '리뷰를 마쳤습니다. 지적 3개:\n1. 주문 취소가 두 번 눌리면 환불이 두 번 나갑니다 (refund.ts).\n2. 페이지 크기에 상한이 없습니다.\n3. 로그에 이메일이 남습니다.',
     [web]: '리뷰를 마쳤습니다. 지적 1개:\n1. 장바구니 합계가 소수점에서 틀립니다 (cart.ts).',
   });
-  check('S7 two ends together: one post, nothing started by itself', s1end.posts.length === 1 && !s1end.orders.length, [
-    s1end.posts.length,
-    shapes(s1end.orders),
-  ]);
+  const told = (s1end.posts[0]?.tasks ?? []).filter(({ how }) => how === 'report').map(({ taskId }) => taskId);
+  check(
+    'S7 two ends together: one post with both, nothing started by itself',
+    s1end.posts.length === 1 && [orders, web].every((task) => told.includes(task)) && !s1end.orders.length,
+    [s1end.posts.length, told, shapes(s1end.orders)],
+  );
 
   const s2 = await step('orders 리뷰에서 나온 1번 고쳐줘');
   check(
@@ -298,7 +300,10 @@ async function oneRun(run: number): Promise<void> {
   });
   const before = written().length;
   chats.look();
-  while (written().length === before) await new Promise((resolve) => setTimeout(resolve, 200));
+  for (const late = Date.now() + 120_000; written().length === before; ) {
+    if (Date.now() > late) throw new Error('S8: the chat did not tell that a task waits for a permission');
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
   await rest();
   console.log(`  project: ${written()[written().length - 1].text}`);
   const s8 = await step('응 진행해');

@@ -6,6 +6,8 @@ type Handler = (args: Record<string, unknown>) => Promise<unknown>;
 /** Nothing comes until the query is aborted; then it breaks (`hangs`) or goes on with what is next (`goes`). */
 const HANGS = 'hangs';
 const GOES = 'goes';
+/** Almost too long a silence, and then what is next. */
+const WAITS = 'waits';
 const fake = vi.hoisted(() => ({
   options: undefined as Record<string, any> | undefined,
   prompt: undefined as AsyncIterable<unknown> | undefined,
@@ -20,6 +22,10 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
       for (const [n, message] of fake.messages.entries()) {
         fake.onMessage?.(n);
         if (message instanceof Error) throw message;
+        if (message === WAITS) {
+          await new Promise((resolve) => setTimeout(resolve, SILENT_MAX_MS - 1));
+          continue;
+        }
         if (message === HANGS || message === GOES) {
           const { signal } = options.abortController as AbortController;
           await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve()));
@@ -163,6 +169,18 @@ describe('which calls run', () => {
   });
 });
 
+it('a tool that throws answers that it did not work; why is for the host and not for the model', async () => {
+  const lines: string[] = [];
+  const run = async () => {
+    throw new Error('EACCES /data/secret-place');
+  };
+  await runHostToolTurn(input({ tools: [{ ...input().tools[0], run }], onStderr: (line) => lines.push(line) }));
+  const answer = await given('list_tasks')({});
+  expect(answer).toMatchObject({ isError: true });
+  expect(JSON.stringify(answer)).not.toContain('secret-place');
+  expect(lines.join()).toContain('secret-place');
+});
+
 describe('the reply', () => {
   it('grows as it is written; what was said before a tool call is not the answer', async () => {
     const seen: string[] = [];
@@ -283,9 +301,10 @@ describe('how it ends', () => {
       expect(await given('list_tasks')({})).toMatchObject({ isError: true });
       expect(ran).toEqual([]);
       // One that goes on is not cut, however long it takes, and leaves no clock behind.
-      fake.messages = [delta('a'), delta('b'), done('ab')];
-      fake.onMessage = () => vi.setSystemTime(Date.now() + SILENT_MAX_MS);
-      expect((await runHostToolTurn(input())).end).toBe('done');
+      fake.messages = [delta('a'), WAITS, delta('b'), WAITS, done('ab')];
+      const long = runHostToolTurn(input());
+      await vi.advanceTimersByTimeAsync(2 * (SILENT_MAX_MS - 1));
+      expect((await long).end).toBe('done');
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.useRealTimers();
@@ -301,6 +320,8 @@ describe('how it ends', () => {
     });
     for (const nothing of [done(''), done(undefined as never)]) {
       fake.messages = [look, delta('Two tasks'), nothing];
+      expect(await runHostToolTurn(input())).toMatchObject({ end: 'done', text: 'Two tasks' });
+      fake.messages = [look, delta('Two tasks'), assistant(text('Two tasks')), nothing];
       expect(await runHostToolTurn(input())).toMatchObject({ end: 'done', text: 'Two tasks' });
       fake.messages = [look, nothing];
       expect(await runHostToolTurn(input())).toMatchObject({ end: 'done', text: '' });

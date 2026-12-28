@@ -157,11 +157,15 @@ describe('a report is told exactly once', () => {
   });
 
   it('what was told of a task last is known however much was told since: a wait that is still open is no news', () => {
-    for (let n = 0; n < 600; n += 1) {
-      const taskId = n === 0 ? 'task1' : 'busy';
-      chat.addEvent({ id: `${taskId}:${n}`, taskId, kind: 'done', at: n });
-      chat.dropEvents([`${taskId}:${n}`]);
-    }
+    chat.addEvent({ id: 'task1:0', taskId: 'task1', kind: 'done', at: 0 });
+    chat.dropEvents(['task1:0']);
+    // Hundreds more, all in one write.
+    const state = JSON.parse(fs.readFileSync(chatFile(), 'utf8'));
+    const [first] = state.events;
+    for (let n = 1; n < 600; n += 1) state.events.push({ ...first, id: `busy:${n}`, taskId: 'busy', at: n });
+    fs.writeFileSync(chatFile(), JSON.stringify(state));
+    chat = open();
+    chat.addEvent({ id: 'busy:600', taskId: 'busy', kind: 'done', at: 600 });
     expect(chat.read().events.length).toBeLessThan(510);
     expect(chat.addEvent({ ...event, id: 'task1:0' })).toBe(false);
     expect(chat.addEvent({ ...event, id: 'busy:1' })).toBe(true);

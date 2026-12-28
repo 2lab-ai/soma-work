@@ -153,10 +153,14 @@ export async function runHostToolTurn(input: HostToolTurnInput): Promise<HostToo
         // Stopped between the check and the call: what a person stopped, or was given up, starts nothing more. One that
         // is on its way when that happens holds nothing up: the abort ends the CLI, and the query with it. What it has
         // begun is its own to keep track of.
+        const failed = (error: unknown) => {
+          input.onStderr?.(`the tool ${each.name} threw: ${(error as Error)?.stack ?? String(error)}`);
+          return { text: 'This did not work.', isError: true as const };
+        };
         const { text, isError } =
           input.signal.aborted || abort.signal.aborted
             ? { text: STOPPED, isError: true as const }
-            : await each.run(args ?? {});
+            : await each.run(args ?? {}).catch(failed);
         return { content: [{ type: 'text' as const, text }], ...(isError ? { isError } : {}) };
       }),
     ),
@@ -200,6 +204,8 @@ export async function runHostToolTurn(input: HostToolTurnInput): Promise<HostToo
   const calls = countCalls(input.prices.calculateTokenCost);
   let said = '';
   let growing = '';
+  /** What the last whole message said, unless it called a tool: then it was no answer yet. */
+  let whole = '';
   let usage: AgentUsage | undefined;
   let end: HostToolTurnResult | undefined;
   let silent = false;
@@ -222,7 +228,10 @@ export async function runHostToolTurn(input: HostToolTurnInput): Promise<HostToo
           input.onText?.(growing);
         } else if (event.type === 'assistant') {
           said = event.text;
+          whole = event.text;
           growing = '';
+        } else if (event.type === 'tool_use') {
+          whole = '';
         }
       }
       if (message.type !== 'result') continue;
@@ -233,8 +242,8 @@ export async function runHostToolTurn(input: HostToolTurnInput): Promise<HostToo
       const why = errors || (silent ? SILENT : message.subtype === 'success' ? message.result : undefined);
       end = {
         end: limit ? 'limit' : failed ? 'failed' : 'done',
-        // Without words in the result, what was still being written; what was said before a tool call is no answer.
-        text: message.subtype === 'success' && !failed ? message.result || growing : growing || said,
+        // Without words in the result, the newest there are; what was said before a tool call is no answer.
+        text: message.subtype === 'success' && !failed ? message.result || growing || whole : growing || said,
         ...(failed && !limit ? { error: why } : {}),
       };
       // The one turn is over: nothing after it is this turn's.
