@@ -100,21 +100,52 @@ describe('createThreadOutput', () => {
   it('posts through the host client into the thread asked for, and tells who listens', async () => {
     const postMessage = vi.fn(async () => ({ ts: '5.0' }));
     const onLanded = vi.fn();
-    const onSaid = vi.fn();
-    const out = createThreadOutput({ postMessage }, { onLanded, onSaid });
+    const said = vi.fn();
+    const voiceIn = vi.fn(() => said);
+    const out = createThreadOutput({ postMessage }, { onLanded, voiceIn });
     expect(await out.send(message)).toEqual({ ts: '5.0', overflowTs: [] });
     expect(postMessage).toHaveBeenCalledWith('C1', 'progress', expect.objectContaining({ threadTs: '1.1' }));
     expect(onLanded).toHaveBeenCalledWith('C1', '1.1');
-    expect(onSaid).toHaveBeenCalledWith('conv', 'progress');
+    expect(voiceIn).toHaveBeenCalledWith('conv');
+    expect(said).toHaveBeenCalledWith('progress');
+  });
+
+  it('whose message it is is settled when it is sent, not when Slack takes it; one never taken was not said', async () => {
+    const said: string[] = [];
+    let turn = 'first';
+    let land: () => void = () => {};
+    const out = createThreadOutput(
+      { postMessage: () => new Promise((r) => (land = () => r({ ts: '5.0' }))) },
+      {
+        voiceIn: () =>
+          (
+            (who) => (text) =>
+              void said.push(`${who}: ${text}`)
+          )(turn),
+      },
+    );
+    const sending = out.send(message);
+    turn = 'second';
+    await new Promise((r) => setTimeout(r, 0));
+    expect(said).toEqual([]);
+    land();
+    await sending;
+    expect(said).toEqual(['first: progress']);
+    const refused = createThreadOutput(
+      { postMessage: async () => Promise.reject(new Error('no')) },
+      { voiceIn: () => () => void said.push('refused') },
+    );
+    await expect(refused.send(message)).rejects.toThrow('no');
+    expect(said).toEqual(['first: progress']);
   });
 
   it("a message in a thread that is not the conversation's own landed, but was not said in it", async () => {
     const onLanded = vi.fn();
-    const onSaid = vi.fn();
-    const out = createThreadOutput({ postMessage: async () => ({ ts: '5.0' }) }, { onLanded, onSaid });
+    const voiceIn = vi.fn();
+    const out = createThreadOutput({ postMessage: async () => ({ ts: '5.0' }) }, { onLanded, voiceIn });
     await out.send({ ...message, conversationId: undefined });
     expect(onLanded).toHaveBeenCalledTimes(1);
-    expect(onSaid).not.toHaveBeenCalled();
+    expect(voiceIn).not.toHaveBeenCalled();
   });
 
   it('a post Slack gives no ts for is not told as sent — but it stands in the thread', async () => {

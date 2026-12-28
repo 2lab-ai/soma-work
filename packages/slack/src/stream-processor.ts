@@ -591,6 +591,12 @@ export interface StreamCallbacks {
    * stripped), for the host to record. Called only when there is at least one. Bookkeeping — a throw is swallowed.
    */
   onLinksMentioned?: (links: CapturedLink[], context: StreamContext) => void;
+  /**
+   * .prd/49 §4 — the turn said a text, as it says it. `text` is the segment as the turn's text holds it
+   * (`StreamResult.collectedText`); `shown` what a reader may see of it — '' for a transport error, a host turn's
+   * silence. Bookkeeping: a throw is swallowed.
+   */
+  onAssistantText?: (said: { text: string; shown: string }) => void;
   /** Called when model outputs channel_message JSON directive */
   onChannelMessageDetected?: (messageText: string, context: StreamContext) => Promise<void>;
   /** Called once per valid release_notes JSON directive (a multi-repo deploy emits several) */
@@ -1013,6 +1019,17 @@ export class AgentStreamProcessor {
     this.writeWorkLog(context, entry);
   }
 
+  /** Tell the host what the turn just said ({@link StreamCallbacks.onAssistantText}). */
+  private noteSaid(text: string, shown: string): void {
+    try {
+      this.callbacks.onAssistantText?.({ text, shown });
+    } catch (err) {
+      this.logger.debug('onAssistantText callback threw — ignored', {
+        error: (err as Error)?.message ?? String(err),
+      });
+    }
+  }
+
   /**
    * Hold a narration entry until the turn shows whether this segment is the
    * final answer (see {@link PendingNarration}). A previous held entry is
@@ -1240,6 +1257,7 @@ export class AgentStreamProcessor {
           // frame's anchor goes) (round 3, astra).
           await this.tryReturnIterator(iterator, this.safeguardFlag ? 'safeguard' : 'abort');
           const interruptFlush = this.flushTextOnExplicitInterrupt(textBuf, context, abortSignal);
+          this.keepCutOffText(textBuf, context);
           this.settleNarration(context);
           this.emitAgentEvent(context, { kind: 'turn_end', ts: Date.now() });
           return {
@@ -1263,6 +1281,7 @@ export class AgentStreamProcessor {
           // signal on its own. Throws are harmless here.
           await this.tryReturnIterator(iterator, 'abort');
           const interruptFlush = this.flushTextOnExplicitInterrupt(textBuf, context, abortSignal);
+          this.keepCutOffText(textBuf, context);
           this.settleNarration(context);
           this.emitAgentEvent(context, { kind: 'turn_end', ts: Date.now() });
           return {
@@ -1288,6 +1307,7 @@ export class AgentStreamProcessor {
             }
           }
           await this.tryReturnIterator(iterator, 'idle timeout');
+          this.keepCutOffText(textBuf, context);
           this.settleNarration(context);
           this.emitAgentEvent(context, { kind: 'turn_end', ts: Date.now() });
           return { success: true, messageCount: currentMessages.length, aborted: true, ...this.safeguardFlagResult() };
@@ -1559,6 +1579,7 @@ export class AgentStreamProcessor {
       // #1473 — the turn's loop runs ahead of this reader: a reader that fails stops it (bounded), or the loop would
       // keep reading the CLI into a buffer nobody draws.
       await this.tryReturnIterator(iterator, 'error');
+      this.keepCutOffText(textBuf, context);
       this.settleNarration(context);
       this.emitAgentEvent(context, { kind: 'turn_end', ts: Date.now() });
       if (error.name === 'AbortError') {
@@ -1967,6 +1988,7 @@ export class AgentStreamProcessor {
       this.recordSegment(textContent, incidentSegment);
       this.lastShownSegment = incidentSegment;
       this.holdNarration(context, incidentSegment, textContent);
+      this.noteSaid(textContent, textContent);
       await this.publishIncidentText(textContent, context);
       return;
     }
@@ -1991,6 +2013,7 @@ export class AgentStreamProcessor {
     this.lastTextWasSilence = context.isUserInputTurn === false && textIsSilencePlaceholder(textContent);
     if (this.lastTextWasSilence) {
       segment.shown = '';
+      this.noteSaid(textContent, '');
       return;
     }
     this.lastShownSegment = segment;
@@ -2026,6 +2049,7 @@ export class AgentStreamProcessor {
 
     // Check for user choice JSON
     const { choice, choices, textWithoutChoice } = UserChoiceHandler.extractUserChoice(textContent);
+    this.noteSaid(textContent, choice || choices ? textWithoutChoice : textContent);
 
     if (choices) {
       this._hasUserChoice = true;
@@ -2509,6 +2533,7 @@ export class AgentStreamProcessor {
    * the turn's ending. A held narration entry for this segment is replaced.
    */
   private suppressLeak(context: StreamContext, segment: SegmentFate): void {
+    this.noteSaid(segment.shown, '');
     segment.fate = 'suppressed';
     this.suppressedByTrimmed.set(segment.shown.trim(), segment);
     if (this.pendingNarration?.segment === segment) this.pendingNarration = undefined;
@@ -2738,6 +2763,21 @@ export class AgentStreamProcessor {
   }
 
   /**
+   * .prd/49 D11 — the turn ended (stopped, timed out, failed) with a text received and not handled yet: it goes to the
+   * records — the work log and the conversation — so a turn's last words are not lost with it. Never to Slack: what an
+   * ending turn still shows there is {@link flushTextOnExplicitInterrupt}'s to decide.
+   */
+  private keepCutOffText(textBuf: string[], context: StreamContext): void {
+    const text = stripEchoedDisplayLangTag(textBuf.join(''));
+    textBuf.length = 0;
+    if (!text.trim()) return;
+    const leak =
+      textIndicatesPromptTooLong(text) || this.noteSafeguardFlag(text) || textIndicatesCompactionErrorLeak(text);
+    this.emitWorkLog(context, { kind: leak ? 'error' : 'narration', text });
+    this.noteSaid(text, leak ? '' : text);
+  }
+
+  /**
    * A11 — rescue the assistant text still sitting in the render-group buffer
    * when an EXPLICIT user interrupt (`Send now`, `RequestAbortReason
    * 'user-interrupted'`) ends the turn.
@@ -2803,6 +2843,7 @@ export class AgentStreamProcessor {
       return undefined;
     }
     this.emitWorkLog(context, { kind: 'narration', text: pending });
+    this.noteSaid(pending, pending);
     // Spec 10 §3.2-3: an interrupted turn has no final answer, so what is
     // left is narration — kept in the work log, not on Slack, below
     // `compact`. A deliberate drop, not a lost rescue.
