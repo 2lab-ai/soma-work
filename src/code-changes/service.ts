@@ -62,8 +62,8 @@ export interface CodeChangesServiceDeps<S extends SessionLike> {
   /** The result handed on (metrics). Its new commits are marked counted once it returns without throwing. */
   onResult?: (key: string, session: S, result: CollectResult) => void | Promise<void>;
   /**
-   * A read ended: at `failedAt` without everything, or whole (undefined). Not told of a node that is offline: there is
-   * nothing to look into, and the tab says it.
+   * A read broke off at `failedAt`, or got everything (undefined). Not told of a node that is offline — there is nothing
+   * to look into — nor of a read that missed something: a PR nobody here may read is missed every time. The tab says both.
    */
   onRead?: (conversationId: string, failedAt: number | undefined) => void;
   store?: CodeChangesStore;
@@ -216,7 +216,7 @@ export function createCodeChangesService<S extends SessionLike>(deps: CodeChange
       throw error;
     });
     progress.end(true, { missed: result.missed });
-    deps.onRead?.(conversationId, undefined);
+    if (result.missed.length === 0) deps.onRead?.(conversationId, undefined);
     const live = deps.getSessionByKey(key);
     if (live !== session || live.terminated) return;
     session.codeChanges = result.summary;

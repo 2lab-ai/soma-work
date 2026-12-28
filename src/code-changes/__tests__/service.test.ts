@@ -464,4 +464,29 @@ describe('a collect asked for without waiting, and what it says meanwhile (.prd/
     await t.svc.refresh('conv1');
     expect(ends).toEqual([undefined, 9_000]);
   });
+
+  it('a read that ended with something missing neither waits to be seen nor clears what does; a whole one clears it', async () => {
+    const ends: Array<number | undefined> = [];
+    let skipped: string | undefined = 'git-failed';
+    const t = setup(
+      { conversationId: 'conv1', sessionWorkingDir: '/tmp/x/session_1794756694405_a' },
+      {
+        listCheckoutDirs: async () => ({ dirs: ['/tmp/x/session_1794756694405_a/web'] }),
+        checkoutChanges: async ({ dir }: { dir: string }) => ({
+          id: dir,
+          repo: 'acme/web',
+          dir: 'web',
+          uncommitted: { files: [], additions: 0, deletions: 0, ...(skipped ? { skipped } : {}) },
+          committed: { files: [], additions: 0, deletions: 0, commits: [] },
+        }),
+      },
+      { onRead: (_id, failedAt) => void ends.push(failedAt) },
+    );
+    await t.svc.refresh('conv1');
+    expect(t.svc.progress('conv1')).toMatchObject({ state: 'done', missed: ['web'] });
+    expect(ends).toEqual([]);
+    skipped = undefined;
+    await t.svc.refresh('conv1');
+    expect(ends).toEqual([undefined]);
+  });
 });
