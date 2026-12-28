@@ -1155,7 +1155,7 @@ export class TurnSurface {
     // callers cannot both pass this gate.
     if (!state || state.closing || state.endRequested) return Promise.resolve({ snapshotResolved: true });
     state.endRequested = reason;
-    state.line?.end();
+    state.line?.end(true);
     // A `user-interrupted` turn keeps what it had to say.
     if (reason === 'aborted') state.stopped = true;
     state.clearingStatus = this.clearNativeStatus(state);
@@ -1342,7 +1342,7 @@ export class TurnSurface {
     // Idempotent, like end().
     if (!state || state.closing || state.endRequested) return;
     state.endRequested = 'aborted';
-    state.line?.end();
+    state.line?.end(true);
     state.clearingStatus = this.clearNativeStatus(state);
     await this.inThread(state.ctx, 'close failed turn', () => {
       state.ending ??= this.closeFailedTurn(turnId, state, error).then(() => ({ snapshotResolved: true }));

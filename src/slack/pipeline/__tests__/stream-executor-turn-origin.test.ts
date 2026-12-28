@@ -270,13 +270,18 @@ describe('T1.1 — the recorded user turn says who put it there', () => {
     expect(session.actionPanel.workingLineTs).toBeUndefined();
     expect(save).toHaveBeenCalledTimes(2);
     // A post is noted before it is sent, on disk too, and its ts settles it.
-    line.setPending(1_798_430_400);
-    expect(line.pending()).toBe(1_798_430_400);
-    expect(session.actionPanel).toMatchObject({ messageTs: 'root', workingLinePending: 1_798_430_400 });
+    const sent = { since: 1_798_430_400, sentAt: 1_798_430_403_000 };
+    line.setPending(sent);
+    expect(line.pending()).toEqual(sent);
+    expect(session.actionPanel).toMatchObject({ messageTs: 'root', workingLinePending: sent });
     expect(save).toHaveBeenCalledTimes(3);
     line.keep('l2');
     expect(line.pending()).toBeUndefined();
     expect(session.actionPanel.workingLineTs).toBe('l2');
+    // Or both are kept, in one write.
+    line.keep('l3', sent);
+    expect([line.standing(), line.pending()]).toEqual(['l3', sent]);
+    expect(save).toHaveBeenCalledTimes(5);
   });
 
   it('a person typed it → user', async () => {

@@ -157,8 +157,8 @@ is the root, so nothing at the tail says the turn runs — `TurnSurface` stands 
 without content (`working-line.ts`, .prd/49 §5): the step and since when, edited only when the step changed, deleted by
 the first thing the turn shows (`appendText`, tasks, a question, `noteInterleaved`) or by its end. Its ts is kept in
 `actionPanel.workingLineTs`; the session's next turn deletes one a dead process left. A post is noted before it is sent
-(`workingLinePending`); one whose outcome is not known is looked for in the thread (`SlackApiHelper.findReplies`) and
-removed before another is posted, by this turn, by its end, or by the next turn.
+(`workingLinePending`); one whose outcome is not known is looked for in the thread (`SlackApiHelper.findOwnReplies`): its
+own turn goes on with it, its end or the next turn removes it, and none is posted for a minute, while it may still land.
 
 ## Thread output
 

@@ -195,8 +195,10 @@ epoch 가드도 적용되므로 닫히거나 대체된 턴의 늦은 콜백은 p
 - 줄의 자리(`actionPanel.workingLineTs`)는 세션에 남는다. 프로세스가 죽어 남은 줄은 그 세션의 다음 턴이 먼저 지운다. 지우지 못하는
   동안(30초마다 다시 시도)은 새 줄을 올리지 않는다 — 기억하는 자리가 하나다.
 - `chat.postMessage`의 결과를 모를 수 있다: 응답 유실, `internal_error` 같은 답, 그 사이 프로세스 종료. 그래서 부르기 전에 세션에 적고
-  (`actionPanel.workingLinePending` = 턴 시작 시각), 결과를 모르면 `conversations.replies`로 그 줄(그 시각의 날짜 토큰이 든 context 블록
-  하나)을 찾아 지운 뒤에 다시 올린다. 1초 넘게 걸린 올리기도 한 번 찾는다 — 클라이언트가 응답이 없으면 같은 메시지를 다시 보낸다.
+  (`actionPanel.workingLinePending` = 턴 시작 시각과 보낸 시각), 결과를 모르면 `conversations.replies`로 봇이 쓴 그 줄(그 시각의 날짜 토큰이 든
+  context 블록 하나)을 찾는다: 이 턴의 것이면 이어 쓰고, 앞선 턴의 것이면 지운다. 보낸 지 1분이 지나기 전에는 "없음"을 믿지 않는다.
+  1초 넘게 걸린 올리기도 찾는다 — 클라이언트가 응답이 없으면 같은 메시지를 다시 보낸다.
+- 봇 토큰은 채널 스레드에서도 `conversations.replies`를 읽는다(`channels:history` · `groups:history`, 2026-12-28 실제 채널에서 확인).
 - 줄을 고치거나 지우는 호출은 스레드의 순서를 5초까지만 붙든다. 답이 이 줄 때문에 늦지 않게.
 
 ### 2.6 피드백 UX 워크플로우

@@ -574,15 +574,17 @@ export class SlackApiHelper {
   }
 
   /**
-   * The ts of a thread's replies since `oldest` (epoch seconds) that `is` picks. Throws when Slack does not answer:
-   * "not there" and "not known" are different things to whoever looks for a message of its own.
+   * The ts of this bot's replies in a thread since `oldest` (epoch seconds) that `is` picks. Throws when Slack does not
+   * answer: "not there" and "not known" are different things to whoever looks for a message of its own.
    */
-  async findReplies(
+  async findOwnReplies(
     channel: string,
     threadTs: string,
     oldest: number,
     is: (message: { blocks?: any[] }) => boolean,
   ): Promise<string[]> {
+    const me = await this.getBotUserId();
+    if (!me) throw new Error('who this bot is is not known');
     const found: string[] = [];
     let cursor: string | undefined;
     do {
@@ -591,7 +593,7 @@ export class SlackApiHelper {
       );
       for (const message of response.messages ?? []) {
         // (The root comes with every page.)
-        if (message.ts && message.ts !== threadTs && is(message)) found.push(message.ts);
+        if (message.ts && message.ts !== threadTs && message.user === me && is(message)) found.push(message.ts);
       }
       cursor = response.response_metadata?.next_cursor || undefined;
     } while (cursor);
