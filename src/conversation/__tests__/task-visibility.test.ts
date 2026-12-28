@@ -554,6 +554,8 @@ describe('task-visibility — board, live pushes and routes', () => {
     for (let i = 0; i < 5; i++) dashboard.broadcastSessionUpdate();
     // The caller — a turn on its way — does not build a board.
     expect(read).not.toHaveBeenCalled();
+    await new Promise((resolve) => setTimeout(resolve, dashboard.BOARD_PUSH_DELAY_MS / 2));
+    expect(read).not.toHaveBeenCalled();
     sessions.delete(keyOf('dm'));
     await vi.waitFor(() => expect(updates()).toHaveLength(2), BOARD_PUSH);
     expect(boardIds(updates()[1])).toEqual(['conv-priv', 'conv-pub', 'conv-unk']);

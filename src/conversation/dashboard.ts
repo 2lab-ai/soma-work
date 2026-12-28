@@ -4406,7 +4406,6 @@ export function broadcastSessionUpdate(): void {
     boardPush = undefined;
     pushBoard();
   }, BOARD_PUSH_DELAY_MS);
-  boardPush.unref?.();
 }
 
 /** Send the board as it is now to all connected WebSocket clients — each its own view (#1315). */

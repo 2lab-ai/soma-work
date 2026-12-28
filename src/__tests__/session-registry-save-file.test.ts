@@ -111,6 +111,23 @@ describe('sessions.json', () => {
     expect(saves()).toBe(3);
   });
 
+  it('gets the source folders a message brought, once, after the event that brought them', async () => {
+    const registry = registryOf(1);
+    const save = vi.spyOn(registry, 'saveSessions');
+    const folders = ['one', 'two'].map((name) => path.join(TEST_DIR, 'source', name));
+    for (const folder of folders) {
+      fs.mkdirSync(folder, { recursive: true });
+      expect(registry.addSourceWorkingDir('C1', '171.001', folder)).toBe(true);
+    }
+    expect(save).not.toHaveBeenCalled();
+    await new Promise(setImmediate);
+    expect(save).toHaveBeenCalledTimes(1);
+
+    const restarted = new SessionRegistry();
+    restarted.loadSessions();
+    expect(restarted.getSession('C1', '171.001')?.sourceWorkingDirs).toEqual(folders);
+  });
+
   it('is an empty list when no session is kept', () => {
     new SessionRegistry().saveSessions();
     expect(JSON.parse(fs.readFileSync(FILE, 'utf8'))).toEqual([]);
