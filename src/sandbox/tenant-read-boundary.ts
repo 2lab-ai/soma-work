@@ -53,9 +53,9 @@ const DARWIN_ROOT_LINKS: Readonly<Record<string, string>> = {
  * tools' own config in `etc` (TLS trust stores, git's and npm's system config …) is open, or they fail.
  * A tool that stops on a closed file there names it in its error: add the file here, not the directory.
  */
-// Never ask macOS about `/home`: it is an automount point, and each path under it holds the whole bot for 10 ms.
-const codeRootOf = (platform: NodeJS.Platform): string =>
-  platform === 'darwin' ? '/opt/homebrew' : '/home/linuxbrew/.linuxbrew';
+const codeRoots = (platform: NodeJS.Platform): readonly string[] =>
+  // Never ask macOS about `/home`: it is an automount point, and each path under it holds the whole bot for 10 ms.
+  platform === 'darwin' ? ['/opt/homebrew'] : ['/opt/homebrew', '/home/linuxbrew/.linuxbrew'];
 const CODE_ROOT_RUNTIME: readonly string[] = [
   'bin',
   'sbin',
@@ -250,7 +250,7 @@ export function tenantReadBoundary(input: TenantReadBoundaryInput): TenantReadBo
       ...ownArea,
       ...resources,
       ...INSTALL_CODE.map((name) => path.join(input.codeRoot, name)),
-      ...CODE_ROOT_RUNTIME.map((name) => path.join(codeRootOf(input.platform), name)),
+      ...codeRoots(input.platform).flatMap((root) => CODE_ROOT_RUNTIME.map((name) => path.join(root, name))),
       ...HOME_TOOLCHAINS.map((name) => path.join(input.home, name)),
       path.join(input.claudeConfigDir, 'shell-snapshots'),
       ...(input.ghConfigDir ? [input.ghConfigDir] : []),

@@ -4402,14 +4402,12 @@ let boardPush: ReturnType<typeof setTimeout> | undefined;
  */
 export function broadcastSessionUpdate(): void {
   if (wsClients.size === 0 || boardPush) return;
-  boardPush = setTimeout(() => {
-    boardPush = undefined;
-    pushBoard();
-  }, BOARD_PUSH_DELAY_MS);
+  boardPush = setTimeout(pushBoard, BOARD_PUSH_DELAY_MS);
 }
 
 /** Send the board as it is now to all connected WebSocket clients — each its own view (#1315). */
 function pushBoard(): void {
+  boardPush = undefined;
   if (wsClients.size === 0) return;
   try {
     const payloadFor = sessionUpdatePayloads(buildKanbanBoard());

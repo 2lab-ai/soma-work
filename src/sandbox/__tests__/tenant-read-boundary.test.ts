@@ -230,14 +230,17 @@ describe('tenantReadBoundary', () => {
     expect(asked.filter((p) => p === '/home' || p.startsWith('/home/'))).toEqual([]);
   });
 
-  it("Linux: Homebrew's own place there, by runtime directory", () => {
+  it('Linux: Homebrew by runtime directory, in its own place there or where macOS has it', () => {
     const { allowRead } = tenantReadBoundary(
       input({ fileSystem: { exists: () => true, realpath: (p: string) => p }, denied: [] }),
     );
     expect(allowRead).toEqual(
-      expect.arrayContaining(['/home/linuxbrew/.linuxbrew/bin', '/home/linuxbrew/.linuxbrew/Cellar']),
+      expect.arrayContaining([
+        '/home/linuxbrew/.linuxbrew/bin',
+        '/home/linuxbrew/.linuxbrew/Cellar',
+        '/opt/homebrew/bin',
+      ]),
     );
-    expect(allowRead.filter((p) => p.startsWith('/opt/homebrew'))).toEqual([]);
   });
 });
 

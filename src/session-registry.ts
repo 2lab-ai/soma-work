@@ -3977,19 +3977,17 @@ export class SessionRegistry {
   }
 
   /**
-   * {@link saveSessions} once the event being handled is done, before the bot turns to any other: one save for the
-   * several changes a thread's first message makes. Each save writes every session, on the event loop.
+   * {@link saveSessions} after the event being handled: one save for the several changes a thread's first message
+   * makes. Each save writes every session, on the event loop. Until then the file is behind: a caller whose next step
+   * needs the change on disk uses {@link saveSessions} or {@link saveSessionsOrThrow}.
    */
   private saveSoon(): void {
-    if (this.saveQueued) return;
-    this.saveQueued = true;
-    setImmediate(() => {
-      if (!this.saveQueued) return; // a save since then has it
-      this.saveQueued = false;
+    this.queuedSave ??= setImmediate(() => {
+      this.queuedSave = undefined;
       this.saveSessions();
     });
   }
-  private saveQueued = false;
+  private queuedSave: NodeJS.Immediate | undefined;
 
   /**
    * The same write, but a failure throws — for a caller that must not confirm
@@ -4272,7 +4270,8 @@ export class SessionRegistry {
         }
         throw writeError;
       }
-      this.saveQueued = false;
+      clearImmediate(this.queuedSave); // this save has its changes
+      this.queuedSave = undefined;
       this.logger.info(`Saved ${saved} sessions to file`);
     }
   }

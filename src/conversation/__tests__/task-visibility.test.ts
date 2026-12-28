@@ -551,12 +551,20 @@ describe('task-visibility — board, live pushes and routes', () => {
     await vi.waitFor(() => expect(updates()).toHaveLength(1));
     const read = vi.fn(() => sessions);
     dashboard.setDashboardSessionAccessor(read);
-    for (let i = 0; i < 5; i++) dashboard.broadcastSessionUpdate();
-    // The caller — a turn on its way — does not build a board.
-    expect(read).not.toHaveBeenCalled();
-    await new Promise((resolve) => setTimeout(resolve, dashboard.BOARD_PUSH_DELAY_MS / 2));
-    expect(read).not.toHaveBeenCalled();
-    sessions.delete(keyOf('dm'));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      // The callers — turns on their way — do not build a board, and a later change does not put the push off.
+      for (let i = 0; i < 5; i++) dashboard.broadcastSessionUpdate();
+      vi.advanceTimersByTime(400);
+      dashboard.broadcastSessionUpdate();
+      sessions.delete(keyOf('dm'));
+      vi.advanceTimersByTime(99);
+      expect(read).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(read).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
     await vi.waitFor(() => expect(updates()).toHaveLength(2), BOARD_PUSH);
     expect(boardIds(updates()[1])).toEqual(['conv-priv', 'conv-pub', 'conv-unk']);
     await new Promise((resolve) => setTimeout(resolve, dashboard.BOARD_PUSH_DELAY_MS + 100));

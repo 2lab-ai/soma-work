@@ -74,10 +74,9 @@ describe('sessions.json', () => {
     expect(new SessionRegistry().loadSessions()).toBe(300);
   });
 
-  it('is written once for the changes a first message makes, before the bot handles another event', async () => {
+  it('is written once, after the event, for the changes a first message makes', async () => {
     const registry = registryOf(3);
     const save = vi.spyOn(registry, 'saveSessions');
-    const saves = () => save.mock.calls.length;
     const change = (i: number) => {
       registry.noteSessionLinks(
         'C1',
@@ -90,9 +89,9 @@ describe('sessions.json', () => {
     change(1);
     await Promise.resolve();
     change(2);
-    expect(saves()).toBe(0);
+    expect(save).not.toHaveBeenCalled();
     await new Promise(setImmediate);
-    expect(saves()).toBe(1);
+    expect(save).toHaveBeenCalledTimes(1);
     const saved = JSON.parse(fs.readFileSync(FILE, 'utf8'));
     expect(saved.map((record: { state?: string }) => record.state)).toEqual(['MAIN', 'MAIN', 'INITIALIZING']);
 
@@ -100,7 +99,7 @@ describe('sessions.json', () => {
     change(3);
     registry.saveSessions();
     await new Promise(setImmediate);
-    expect(saves()).toBe(2);
+    expect(save).toHaveBeenCalledTimes(2);
     registry.noteSessionLinks(
       'C1',
       '171.001',
@@ -108,7 +107,14 @@ describe('sessions.json', () => {
       'always',
     );
     await new Promise(setImmediate);
-    expect(saves()).toBe(3);
+    expect(save).toHaveBeenCalledTimes(3);
+  });
+
+  it('gets a transition that comes with no other change', async () => {
+    const registry = registryOf(1);
+    registry.transitionToMain('C1', '171.001', 'default');
+    await new Promise(setImmediate);
+    expect(JSON.parse(fs.readFileSync(FILE, 'utf8'))[0].state).toBe('MAIN');
   });
 
   it('gets the source folders a message brought, once, after the event that brought them', async () => {
