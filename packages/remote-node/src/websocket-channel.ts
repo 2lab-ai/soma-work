@@ -28,6 +28,16 @@ const PERMANENT_CLOSE_CODES: ReadonlySet<number> = new Set([1002, 1003, 1007, 10
  */
 const LOST_CLOSE_CODES: ReadonlySet<number> = new Set([1001, 1006, 1012]);
 
+/**
+ * Whether a WebSocket ended because an end broke the protocol or its limits, not because the network went: by its close
+ * code, or by the error `ws` raised (`WS_ERR_UNSUPPORTED_MESSAGE_LENGTH`, …). The same again would end the same way.
+ */
+export function isProtocolFailure(end: number | Error): boolean {
+  if (typeof end === 'number') return PERMANENT_CLOSE_CODES.has(end);
+  const code = (end as { code?: unknown }).code;
+  return typeof code === 'string' && code.startsWith('WS_ERR_');
+}
+
 /** How long a silent peer is given before the channel is declared dead (ms). */
 export const DEFAULT_DEAD_AFTER_MS = 6_000;
 
@@ -226,18 +236,15 @@ export function webSocketMessageChannel<In>(
     finish({
       initiatedLocally: false,
       reason: `socket closed (${code}${text ? `: ${text}` : ''})`,
-      ...(PERMANENT_CLOSE_CODES.has(code) ? { malformed: true as const } : {}),
+      ...(isProtocolFailure(code) ? { malformed: true as const } : {}),
       ...(LOST_CLOSE_CODES.has(code) ? { lost: true as const } : {}),
     });
   });
   socket.on('error', (error: Error) => {
-    // `ws` names a peer that broke the protocol or its limits (`WS_ERR_UNSUPPORTED_MESSAGE_LENGTH`, …): permanent.
-    const code = (error as { code?: unknown }).code;
-    const permanent = typeof code === 'string' && code.startsWith('WS_ERR_');
     finish({
       initiatedLocally: false,
       reason: `socket error: ${error.message}`,
-      ...(permanent ? { malformed: true as const } : { lost: true as const }),
+      ...(isProtocolFailure(error) ? { malformed: true as const } : { lost: true as const }),
     });
     try {
       socket.terminate?.();

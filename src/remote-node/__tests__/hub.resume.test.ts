@@ -12,6 +12,7 @@
  * is unchanged. Driven by a raw WebSocket node whose data end is the real turn link.
  */
 import * as fs from 'node:fs';
+import type { Socket } from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { ChannelClose, Frame, FrameChannel } from '@soma/remote-node';
@@ -429,6 +430,16 @@ describe('RN-10b — a node turn survives a short connection drop (hub)', () => 
     broken.peer.socket.send('not a frame');
     await waitFor(() => broken.seen.closes.length === 1);
     expect(broken.seen.closes[0]?.lost).toBeUndefined();
+
+    // The WebSocket itself broke: closed for a message it could not take, or a frame that is none.
+    const refused = await open(addNode());
+    refused.peer.socket.close(1009, 'too large');
+    await waitFor(() => refused.seen.closes.length === 1);
+    expect(refused.seen.closes[0]?.lost).toBeUndefined();
+    const garbled = await open(addNode());
+    (garbled.peer.socket as unknown as { _socket: Socket })._socket.write(Buffer.from([0xf3, 0x80, 0, 0, 0, 0]));
+    await waitFor(() => garbled.seen.closes.length === 1);
+    expect(garbled.seen.closes[0]?.lost).toBeUndefined();
 
     const running = await open(addNode());
     main.services.hub.close(); // this host stops: its restart resumes the turn, not a retry

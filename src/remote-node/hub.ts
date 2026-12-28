@@ -92,6 +92,7 @@ import {
   RESUME_WINDOW_MS,
   type TurnLink,
 } from '@soma/remote-node/turn-link';
+import { isProtocolFailure } from '@soma/remote-node/websocket-channel';
 import type { WebSocket } from 'ws';
 import { Logger } from '../logger';
 import type { NodeAgentUpdates, NodeUpdateStatus, OfferCause } from './agent-updates';
@@ -712,10 +713,13 @@ export class RemoteNodeHub {
 
   /** Serve one control connection the routes upgraded. */
   acceptControl(socket: WebSocket, remote = ''): void {
+    /** The connection broke the WebSocket protocol: its close (often a bare 1006) is no lost network. */
+    let broken = false;
     // First, on every path: `ws` reports a malformed frame as an 'error' event even while closing, and an 'error'
     // nobody listens to would throw and end the host.
-    socket.on('error', () => {
+    socket.on('error', (error: Error) => {
       // The close that follows does the bookkeeping.
+      if (isProtocolFailure(error)) broken = true;
     });
     if (!this.acceptsHandshake()) {
       closeSocket(socket, 1013, 'busy');
@@ -901,14 +905,16 @@ export class RemoteNodeHub {
       }
     });
 
-    socket.on('close', () => {
+    socket.on('close', (code: number) => {
       phase = 'done';
       clearTimeout(authTimer);
       if (pingTimer) clearInterval(pingTimer);
       this.handshakes.delete(socket);
       if (!control) return;
       const state = this.stateOf(control.nodeId);
-      if (state.control === control) this.endControl(state, 'control connection lost', { close: 'bye', lost: true });
+      if (state.control !== control) return;
+      const lost = !broken && !isProtocolFailure(code);
+      this.endControl(state, 'control connection lost', { close: 'bye', ...(lost ? { lost: true as const } : {}) });
     });
     send({ type: 'challenge', nonce });
   }
