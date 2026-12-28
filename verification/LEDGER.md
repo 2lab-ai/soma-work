@@ -1,6 +1,6 @@
 # Verification ledger
 
-Snapshot of 2026-12-27. Every production TypeScript file (the set the ImportGraph extractor reads
+Snapshot of 2026-12-28. Every production TypeScript file (the set the ImportGraph extractor reads
 from `git ls-files`: `*.ts`, `*.tsx`, `*.mts`, `*.cts`, minus declaration files, tests, specs
 and fixtures), and how far `verification/` covers it. Written by
 `node scripts/verification/ledger.cjs`. Nothing checks this file against the tree; the live
@@ -18,8 +18,8 @@ current file set on every run.
 |---|---:|---:|---:|
 | `packages/common/` | 30 | 0 | 30 |
 | `packages/process-shared/` | 41 | 0 | 41 |
-| `packages/slack/` | 121 | 1 | 120 |
-| `src/` | 704 | 5 | 699 |
+| `packages/slack/` | 122 | 1 | 121 |
+| `src/` | 709 | 5 | 704 |
 | `somalib/` | 36 | 0 | 36 |
 | `packages/test-utils/` | 5 | 0 | 5 |
 | `packages/llmux/` | 9 | 0 | 9 |
@@ -28,7 +28,7 @@ current file set on every run.
 | `packages/mcp-servers/` | 24 | 0 | 24 |
 | `scripts/` | 44 | 0 | 44 |
 | other | 1 | 0 | 1 |
-| **total** | **1077** | **6** | **1071** |
+| **total** | **1083** | **6** | **1077** |
 
 ## Files
 
@@ -257,6 +257,7 @@ current file set on every run.
 | `packages/slack/src/surface-outbox-store.ts` | `packages/slack/` | T1 |
 | `packages/slack/src/task-list-block-builder.ts` | `packages/slack/` | T1 |
 | `packages/slack/src/thread-header-builder.ts` | `packages/slack/` | T1 |
+| `packages/slack/src/thread-output.ts` | `packages/slack/` | T1 |
 | `packages/slack/src/thread-panel.ts` | `packages/slack/` | T1 |
 | `packages/slack/src/thread-surface.ts` | `packages/slack/` | T1 |
 | `packages/slack/src/todo-display-manager.ts` | `packages/slack/` | T1 |
@@ -524,6 +525,7 @@ current file set on every run.
 | `src/conversation/code-changes-client.ts` | `src/` | T1 |
 | `src/conversation/code-changes-routes.ts` | `src/` | T1 |
 | `src/conversation/composer-menus.ts` | `src/` | T1 |
+| `src/conversation/conv-now-client.ts` | `src/` | T1 |
 | `src/conversation/cron-edit.ts` | `src/` | T1 |
 | `src/conversation/cron-view.ts` | `src/` | T1 |
 | `src/conversation/dashboard-projects-client.ts` | `src/` | T1 |
@@ -540,6 +542,7 @@ current file set on every run.
 | `src/conversation/instruction-progress.ts` | `src/` | T1 |
 | `src/conversation/instructions-summarizer.ts` | `src/` | T1 |
 | `src/conversation/link-derived-title.ts` | `src/` | T1 |
+| `src/conversation/live-answer.ts` | `src/` | T1 |
 | `src/conversation/llmux-key-access-routes.ts` | `src/` | T1 |
 | `src/conversation/mailbox-routes.ts` | `src/` | T1 |
 | `src/conversation/memory-routes.ts` | `src/` | T1 |
@@ -661,6 +664,7 @@ current file set on every run.
 | `src/internal-mcp-servers.ts` | `src/` | T1 |
 | `src/issue-tree/relations.ts` | `src/` | T1 |
 | `src/last-command-channel-store.ts` | `src/` | T1 |
+| `src/lean-malloc.ts` | `src/` | T1 |
 | `src/link-metadata-fetcher.ts` | `src/` | T1 |
 | `src/llmux-boot.ts` | `src/` | T1 |
 | `src/local/skills/github-pr/scripts/extract-pr-data.ts` | `src/` | T1 |
@@ -749,8 +753,10 @@ current file set on every run.
 | `src/projects/access.ts` | `src/` | T1 |
 | `src/projects/board.ts` | `src/` | T1 |
 | `src/projects/crons.ts` | `src/` | T1 |
+| `src/projects/cut-turns.ts` | `src/` | T1 |
 | `src/projects/lifecycle.ts` | `src/` | T1 |
 | `src/projects/prompt.ts` | `src/` | T1 |
+| `src/projects/reopen.ts` | `src/` | T1 |
 | `src/projects/task.ts` | `src/` | T1 |
 | `src/projects/turn.ts` | `src/` | T1 |
 | `src/projects/usage.ts` | `src/` | T1 |
