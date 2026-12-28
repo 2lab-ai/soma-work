@@ -1,0 +1,201 @@
+/** A turn with the host's tools alone (.prd/51): what the CLI is started with, which calls run, and how it ends. */
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
+
+type Handler = (args: Record<string, unknown>) => Promise<unknown>;
+const fake = vi.hoisted(() => ({
+  options: undefined as Record<string, any> | undefined,
+  prompt: undefined as AsyncIterable<unknown> | undefined,
+  messages: [] as unknown[],
+  tools: new Map<string, unknown>(),
+  onMessage: undefined as ((n: number) => void) | undefined,
+}));
+vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
+  query: ({ prompt, options }: { prompt: AsyncIterable<unknown>; options: Record<string, unknown> }) => {
+    fake.options = options;
+    fake.prompt = prompt;
+    return (async function* () {
+      for (const [n, message] of fake.messages.entries()) {
+        fake.onMessage?.(n);
+        if (message instanceof Error) throw message;
+        yield message;
+      }
+    })();
+  },
+  createSdkMcpServer: ({ name }: { name: string }) => ({ name }),
+  tool: (name: string, _description: string, _shape: unknown, run: unknown) => fake.tools.set(name, run),
+}));
+vi.mock('../claude-child-process-registry', () => ({ createTrackedClaudeProcessSpawner: () => undefined }));
+
+import { type HostToolTurnInput, hostTurnDecision, runHostToolTurn } from '../host-tool-turn';
+
+const delta = (text: string) => ({
+  type: 'stream_event',
+  event: { type: 'content_block_delta', delta: { type: 'text_delta', text } },
+});
+const assistant = (...content: unknown[]) => ({ type: 'assistant', message: { model: 'm', content } });
+const text = (value: string) => ({ type: 'text', text: value });
+const done = (result: string, more: object = {}) => ({
+  type: 'result',
+  subtype: 'success',
+  is_error: false,
+  result,
+  modelUsage: {
+    m: { inputTokens: 10, outputTokens: 5, cacheReadInputTokens: 3, cacheCreationInputTokens: 2, costUSD: 0.25 },
+  },
+  ...more,
+});
+
+const ran: unknown[] = [];
+const input = (over: Partial<HostToolTurnInput> = {}): HostToolTurnInput => ({
+  server: 'project',
+  tools: [
+    {
+      name: 'list_tasks',
+      description: 'The tasks',
+      params: { group: z.string().optional() },
+      run: async (args) => {
+        ran.push(args);
+        return { text: '[]' };
+      },
+    },
+  ],
+  userId: 'U0OWNER',
+  model: 'm',
+  env: {},
+  cwd: '/tmp',
+  systemPrompt: 'You coordinate',
+  content: [{ type: 'text', text: 'hello' }],
+  maxSteps: 40,
+  signal: new AbortController().signal,
+  prices: { calculateTokenCost: () => 0 },
+  ...over,
+});
+
+beforeEach(() => {
+  fake.messages = [done('hi')];
+  fake.onMessage = undefined;
+  ran.length = 0;
+});
+
+describe('what the CLI is started with', () => {
+  it('the host’s tools and nothing else, no one to ask, and no settings, plugins or session of anyone', async () => {
+    await runHostToolTurn(input({ effort: 'low' }));
+    expect(fake.options).toMatchObject({
+      tools: [],
+      allowedTools: ['mcp__project__list_tasks'],
+      permissionMode: 'dontAsk',
+      settingSources: [],
+      plugins: [],
+      persistSession: false,
+      maxTurns: 40,
+      effort: 'low',
+    });
+    expect(Object.keys(fake.options?.mcpServers)).toEqual(['project']);
+    // Every call, whatever its name, and a hook that breaks refuses.
+    expect(fake.options?.hooks.PreToolUse).toEqual([{ hooks: [expect.any(Function)], onFailure: 'block' }]);
+  });
+
+  it('the hook refuses with the reason, and leaves an allowed call to the list', async () => {
+    await runHostToolTurn(input());
+    const hook = fake.options?.hooks.PreToolUse[0].hooks[0] as Handler;
+    expect(await hook({ tool_name: 'mcp__cron__cron_create', tool_input: {} })).toMatchObject({
+      hookSpecificOutput: { permissionDecision: 'deny' },
+    });
+    expect(await hook({ tool_name: 'mcp__project__list_tasks', tool_input: {} })).toEqual({ continue: true });
+  });
+});
+
+describe('which calls run', () => {
+  it.each([
+    'mcp__cron__cron_create',
+    'mcp__plugin_env_tool',
+    'mcp__model-command__run',
+  ])('%s, which the host did not list, is refused by the policy function', (name) => {
+    expect(hostTurnDecision(input(), { tool_name: name, tool_input: {} })).toBeDefined();
+  });
+
+  it('no tool of the host runs once the turn is stopped, not even one that was let through before', async () => {
+    const stop = new AbortController();
+    const stopped = input({ signal: stop.signal });
+    await runHostToolTurn(stopped);
+    expect(hostTurnDecision(stopped, { tool_name: 'mcp__project__list_tasks' })).toBeUndefined();
+    stop.abort();
+    expect(hostTurnDecision(stopped, { tool_name: 'mcp__project__list_tasks' })).toBeDefined();
+    expect(await (fake.tools.get('list_tasks') as Handler)({})).toMatchObject({ isError: true });
+    expect(ran).toEqual([]);
+  });
+
+  it('a tool gets its arguments, and its answer goes back', async () => {
+    await runHostToolTurn(input());
+    expect(await (fake.tools.get('list_tasks') as Handler)({ group: 'running' })).toEqual({
+      content: [{ type: 'text', text: '[]' }],
+    });
+    expect(ran).toEqual([{ group: 'running' }]);
+  });
+});
+
+describe('the reply', () => {
+  it('grows as it is written; what was said before a tool call is not the answer', async () => {
+    const seen: string[] = [];
+    fake.messages = [
+      delta('Let me '),
+      delta('look'),
+      assistant(text('Let me look'), { type: 'tool_use', id: 't', name: 'mcp__project__list_tasks', input: {} }),
+      delta('Two '),
+      delta('tasks run'),
+      assistant(text('Two tasks run')),
+      done('Two tasks run'),
+    ];
+    const result = await runHostToolTurn(input({ onText: (value) => seen.push(value) }));
+    expect(seen).toEqual(['Let me ', 'Let me look', 'Two ', 'Two tasks run']);
+    expect(result).toMatchObject({
+      end: 'done',
+      text: 'Two tasks run',
+      usage: {
+        inputTokens: 10,
+        outputTokens: 5,
+        cacheReadInputTokens: 3,
+        cacheCreationInputTokens: 2,
+        totalCostUsd: 0.25,
+      },
+    });
+  });
+
+  it('the words and the files go in as one message of the person', async () => {
+    const image = {
+      type: 'image' as const,
+      source: { type: 'base64' as const, media_type: 'image/png', data: 'AA==' },
+    };
+    await runHostToolTurn(input({ content: [{ type: 'text', text: 'see' }, image] }));
+    const sent: unknown[] = [];
+    for await (const message of fake.prompt as AsyncIterable<unknown>) sent.push(message);
+    expect(sent).toMatchObject([{ type: 'user', message: { role: 'user', content: [{ text: 'see' }, image] } }]);
+  });
+});
+
+describe('how it ends', () => {
+  it('stopped by a person: as far as it got', async () => {
+    const stop = new AbortController();
+    fake.messages = [delta('Half an ans'), new Error('aborted')];
+    fake.onMessage = (n) => {
+      if (n === 1) stop.abort();
+    };
+    expect(await runHostToolTurn(input({ signal: stop.signal }))).toEqual({ end: 'stopped', text: 'Half an ans' });
+    expect(fake.options?.abortController.signal.aborted).toBe(true);
+  });
+
+  it('too many steps', async () => {
+    fake.messages = [assistant(text('Still looking')), done('', { subtype: 'error_max_turns', is_error: true })];
+    expect(await runHostToolTurn(input())).toMatchObject({ end: 'limit', text: 'Still looking' });
+  });
+
+  it('a failure says what failed; a stream that just ends is one too', async () => {
+    fake.messages = [done('', { subtype: 'error_during_execution', is_error: true, errors: ['rate limited'] })];
+    expect(await runHostToolTurn(input())).toMatchObject({ end: 'failed', error: 'rate limited' });
+    fake.messages = [new Error('the CLI died')];
+    expect(await runHostToolTurn(input())).toMatchObject({ end: 'failed', error: 'the CLI died' });
+    fake.messages = [];
+    expect((await runHostToolTurn(input())).end).toBe('failed');
+  });
+});

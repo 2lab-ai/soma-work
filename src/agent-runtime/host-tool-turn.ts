@@ -1,0 +1,196 @@
+/**
+ * One turn of an agent that has only the tools its host gives it: a project's chat (.prd/51). The turn is one Agent SDK
+ * `query()` with no session behind it. The host builds what the model reads, the reply streams back as text, and
+ * nothing of the turn is kept here.
+ *
+ * Three doors hold the tools, each closed by itself: the CLI is started without any built-in tool (`tools: []`), a call
+ * that is not on the list is refused without asking anyone (`dontAsk`), and every call goes through the one policy
+ * function first (`evaluateToolPolicy`, rules/permission.md), as someone who is no admin.
+ *
+ * Auth is the caller's: `env` comes from `buildQueryEnv` (rules/auth.md).
+ */
+
+import {
+  createSdkMcpServer,
+  type HookCallback,
+  type Options,
+  type PreToolUseHookInput,
+  query,
+  type SDKUserMessage,
+  tool,
+} from '@anthropic-ai/claude-agent-sdk';
+import type { z } from 'zod';
+import { createTrackedClaudeProcessSpawner } from './claude-child-process-registry';
+import { CLI_ARGV_DELIVERY } from './claude-code/cli-delivery';
+import { type CalculateTokenCost, createSdkMessageMapper } from './claude-code/sdk-message-to-event';
+import { evaluateToolPolicy } from './policy/tool-policy';
+import type { AgentUsage } from './stream-types';
+import { dialogEventsOf } from './voice-dialog';
+
+export interface HostTool {
+  name: string;
+  description: string;
+  params: z.ZodRawShape;
+  /** The answer as the model reads it. A throw is an error answer without its cause: that stays in the host's log. */
+  run(args: Record<string, unknown>): Promise<{ text: string; isError?: true }>;
+}
+
+export type HostTurnBlock =
+  | { type: 'text'; text: string }
+  | { type: 'image'; source: { type: 'base64'; media_type: string; data: string } };
+
+export interface HostToolTurnInput {
+  /** The name the tools are under: `mcp__<server>__<tool>`. */
+  server: string;
+  tools: readonly HostTool[];
+  userId: string;
+  model: string;
+  effort?: string;
+  env: Record<string, string | undefined>;
+  /** An empty folder: the CLI needs one to run in. */
+  cwd: string;
+  systemPrompt: string;
+  content: readonly HostTurnBlock[];
+  maxSteps: number;
+  signal: AbortSignal;
+  prices: { calculateTokenCost: CalculateTokenCost; hostPriced?: (model: string) => boolean };
+  /** The reply as it grows. A new step starts it again: what was said before a tool call is not the answer. */
+  onText?(text: string): void;
+  onStderr?(line: string): void;
+}
+
+export interface HostToolTurnResult {
+  end: 'done' | 'stopped' | 'limit' | 'failed';
+  /** What was said last; of a turn that did not come to its end, as far as it got. */
+  text: string;
+  usage?: AgentUsage;
+  error?: string;
+}
+
+const STOPPED = 'the turn was stopped';
+const toolNameOf = (server: string, name: string): string => `mcp__${server}__${name}`;
+
+/** The policy function's answer for one call. A call it has no opinion on goes on to the list the CLI holds. */
+export function hostTurnDecision(
+  input: Pick<HostToolTurnInput, 'server' | 'tools' | 'userId' | 'signal'>,
+  call: { tool_name: string; tool_input?: unknown },
+): { refused: string } | undefined {
+  const args = (call.tool_input ?? {}) as Record<string, unknown>;
+  const verdict = evaluateToolPolicy(call.tool_name, args, {
+    user: input.userId,
+    isAdmin: false,
+    mode: 'legacy',
+    aborted: input.signal.aborted,
+    isDangerousRuleDisabled: () => false,
+    checkMcpToolPermission: (name) => {
+      if (input.signal.aborted) return STOPPED;
+      return input.tools.some((each) => name === toolNameOf(input.server, each.name))
+        ? null
+        : 'not a tool of this turn';
+    },
+    checkEnvSkillPermission: () => 'not in this turn',
+    checkEnvPluginMcpPermission: () => 'not in this turn',
+  });
+  // `ask` and `classify` have nobody to ask here.
+  if (verdict.decision === 'pass' || verdict.decision === 'allow') return undefined;
+  return { refused: verdict.denyMessage ?? verdict.reason };
+}
+
+export async function runHostToolTurn(input: HostToolTurnInput): Promise<HostToolTurnResult> {
+  if (input.signal.aborted) return { end: 'stopped', text: '' };
+  const server = createSdkMcpServer({
+    name: input.server,
+    tools: input.tools.map((each) =>
+      tool(each.name, each.description, each.params, async (args: Record<string, unknown>) => {
+        // Stopped between the check and the call: what a person stopped starts nothing more.
+        const { text, isError } = input.signal.aborted
+          ? { text: STOPPED, isError: true as const }
+          : await each.run(args ?? {});
+        return { content: [{ type: 'text' as const, text }], ...(isError ? { isError } : {}) };
+      }),
+    ),
+  });
+  const gate: HookCallback = async (raw) => {
+    const refused = hostTurnDecision(input, raw as PreToolUseHookInput);
+    if (!refused) return { continue: true };
+    return {
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'deny',
+        permissionDecisionReason: refused.refused,
+      },
+    };
+  };
+  const abort = new AbortController();
+  const stop = () => abort.abort();
+  input.signal.addEventListener('abort', stop, { once: true });
+  const options: Options = {
+    ...CLI_ARGV_DELIVERY,
+    model: input.model,
+    systemPrompt: input.systemPrompt,
+    cwd: input.cwd,
+    tools: [],
+    mcpServers: { [input.server]: server },
+    allowedTools: input.tools.map((each) => toolNameOf(input.server, each.name)),
+    permissionMode: 'dontAsk',
+    hooks: { PreToolUse: [{ hooks: [gate], onFailure: 'block' }] },
+    includePartialMessages: true,
+    settingSources: [],
+    plugins: [],
+    persistSession: false,
+    maxTurns: input.maxSteps,
+    abortController: abort,
+    env: input.env,
+    stderr: input.onStderr,
+    spawnClaudeCodeProcess: createTrackedClaudeProcessSpawner(input.onStderr),
+    ...(input.effort ? { effort: input.effort as Options['effort'] } : {}),
+  };
+
+  const mapper = createSdkMessageMapper(input.prices);
+  let said = '';
+  let growing = '';
+  let usage: AgentUsage | undefined;
+  let end: HostToolTurnResult | undefined;
+  try {
+    for await (const message of query({ prompt: oneMessage(input.content), options })) {
+      for (const event of dialogEventsOf(message)) {
+        if (event.type === 'text_delta') {
+          growing += event.text;
+          input.onText?.(growing);
+        } else if (event.type === 'assistant') {
+          said = event.text;
+          growing = '';
+        }
+      }
+      if (message.type !== 'result') continue;
+      for (const event of mapper.map(message)) if (event.type === 'usage') usage = event.usage;
+      const limit = message.subtype === 'error_max_turns';
+      const failed = message.is_error || message.subtype !== 'success';
+      const errors = 'errors' in message && Array.isArray(message.errors) ? message.errors.join('\n') : undefined;
+      end = {
+        end: limit ? 'limit' : failed ? 'failed' : 'done',
+        text: message.subtype === 'success' && !failed ? message.result : said,
+        ...(failed && !limit ? { error: errors || (message.subtype === 'success' ? message.result : undefined) } : {}),
+      };
+      // The one turn is over: nothing after it is this turn's.
+      break;
+    }
+  } catch (error) {
+    if (!end) end = { end: 'failed', text: growing || said, error: (error as Error)?.message ?? String(error) };
+  } finally {
+    input.signal.removeEventListener('abort', stop);
+  }
+  if (input.signal.aborted) return { end: 'stopped', text: growing || said, ...(usage ? { usage } : {}) };
+  return {
+    ...(end ?? { end: 'failed', text: said, error: 'the turn ended without a result' }),
+    ...(usage ? { usage } : {}),
+  };
+}
+
+async function* oneMessage(content: readonly HostTurnBlock[]): AsyncGenerator<SDKUserMessage> {
+  yield {
+    type: 'user',
+    message: { role: 'user', content: [...content] },
+    parent_tool_use_id: null,
+  } as SDKUserMessage;
+}
