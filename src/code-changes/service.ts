@@ -61,6 +61,11 @@ export interface CodeChangesServiceDeps<S extends SessionLike> {
   pushCard: (key: string) => void;
   /** The result handed on (metrics). Its new commits are marked counted once it returns without throwing. */
   onResult?: (key: string, session: S, result: CollectResult) => void | Promise<void>;
+  /**
+   * A read broke off at `failedAt`, or got everything (undefined). Not told of a node that is offline — there is nothing
+   * to look into — nor of a read that missed something: a PR nobody here may read is missed every time. The tab says both.
+   */
+  onRead?: (conversationId: string, failedAt: number | undefined) => void;
   store?: CodeChangesStore;
   collect?: Partial<CollectDeps>;
   /**
@@ -205,10 +210,13 @@ export function createCodeChangesService<S extends SessionLike>(deps: CodeChange
           }
         : reading,
     ).catch((error: unknown) => {
-      progress.end(false, error instanceof NodeOfflineError ? { reason: 'node-offline' } : {});
+      const offline = error instanceof NodeOfflineError;
+      progress.end(false, offline ? { reason: 'node-offline' } : {});
+      if (!offline) deps.onRead?.(conversationId, collectDeps.now());
       throw error;
     });
     progress.end(true, { missed: result.missed });
+    if (result.missed.length === 0) deps.onRead?.(conversationId, undefined);
     const live = deps.getSessionByKey(key);
     if (live !== session || live.terminated) return;
     session.codeChanges = result.summary;

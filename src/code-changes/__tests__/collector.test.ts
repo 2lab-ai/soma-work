@@ -1284,6 +1284,43 @@ describe('reads that do not need each other (.prd/49 D5, #1722)', () => {
     expect(prs.filter((p) => p.patchesDropped).map((p) => p.number)).toEqual([3, 4]);
   });
 
+  it('checkouts are read together, and the patches’ budget goes by their order, whoever is read first', async () => {
+    const st = store();
+    const ended: string[] = [];
+    const patch = 'x'.repeat(4 * 1024 * 1024);
+    const { doc } = await collectCodeChanges(
+      { conversationId: 'c1', owner: { id: 'U1', name: 'o' }, dirs: ['/w'], startedAt: START, prUrls: [] },
+      {
+        ...prDeps({}),
+        store: st,
+        listCheckoutDirs: async () => ({ dirs: ['/w/a', '/w/b', '/w/c'] }),
+        checkoutChanges: async ({ dir }) => {
+          // The last one listed is read first.
+          await new Promise((r) => setTimeout(r, { '/w/a': 40, '/w/b': 20, '/w/c': 1 }[dir]));
+          ended.push(dir);
+          return checkout({
+            id: dir,
+            dir: path.basename(dir),
+            uncommitted: {
+              files: [{ path: 'f', status: 'modified', additions: 3, deletions: 1, patch }],
+              additions: 3,
+              deletions: 1,
+            },
+          });
+        },
+      },
+    );
+    expect(ended).toEqual(['/w/c', '/w/b', '/w/a']);
+    // 6 MiB hold one of the three: the first listed keeps its patch, the others their counts.
+    expect(doc.checkouts.map((c) => [c.dir, !!c.uncommitted.files[0].patch, c.uncommitted.files[0].additions])).toEqual(
+      [
+        ['a', true, 3],
+        ['b', false, 3],
+        ['c', false, 3],
+      ],
+    );
+  });
+
   it('every read is reported: the scan, each PR, each checkout — with what it found, and which one gave nothing', async () => {
     const st = store();
     const said: string[] = [];

@@ -2557,6 +2557,9 @@
   "git으로 바뀐 파일을 비교하고 있어요": "Comparing changed files with git",
   "GitHub이 내주지 않음": "GitHub did not give it",
   "외 ": "+",
+  "새 답변": "New answers",
+  "확인할 오류": "Errors to look at",
+  "끝까지 읽지 못한 변경점": "Changes that could not be read",
   "생각 중": "Thinking",
   "마지막 도구": "Last tool",
   "할 일": "To-do"

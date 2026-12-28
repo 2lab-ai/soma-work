@@ -83,7 +83,8 @@ function parseStrictInt(raw: unknown, min: number, max: number): number | undefi
   return n;
 }
 
-function canReadWorkLog(auth: AuthContext | undefined, ownerId: string | undefined): boolean {
+/** The rule above, for whatever else speaks of the work log (tab-notices-routes.ts). */
+export function canReadWorkLog(auth: AuthContext | undefined, ownerId: string | undefined): boolean {
   if (!auth) return false;
   if (auth.isAdmin) return true;
   return !!ownerId && auth.userId === ownerId;
