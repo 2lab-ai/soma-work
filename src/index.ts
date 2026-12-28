@@ -88,6 +88,7 @@ import {
   broadcastSummaryTitleChanged,
   broadcastTaskUpdate,
   broadcastWorkLog,
+  type DashboardLifecycleHandler,
   getConversation,
   getDashboardSessionUrl,
   getProjectUrl,
@@ -207,6 +208,7 @@ import { taskBaseDirs } from './process-monitor/stray-scan';
 import { setActiveWorkerNicknames, WorkerNicknames } from './process-monitor/worker-nicknames';
 import { getProjectMemoryStore, normalizeProjectSlug } from './project-memory-store';
 import { setTaskSessions } from './projects/lifecycle';
+import { setTaskReviver } from './projects/reopen';
 import { recordProjectTask } from './projects/task';
 import { getVersionInfo, notifyRelease } from './release-notifier';
 import {
@@ -1090,7 +1092,7 @@ async function start() {
       }
       return outcome;
     };
-    setDashboardLifecycleHandler({
+    const lifecycle: DashboardLifecycleHandler = {
       star: (sessionKey, starred) =>
         repaintIfRevived(claudeHandler.getSessionRegistry().setStarred(sessionKey, starred)),
       revive: (sessionKey) => repaintIfRevived(claudeHandler.getSessionRegistry().reviveSession(sessionKey)),
@@ -1111,6 +1113,13 @@ async function start() {
         }
         return outcome;
       },
+    };
+    setDashboardLifecycleHandler(lifecycle);
+    // A project's page, and the host for it, open a closed task again the same way.
+    setTaskReviver({
+      revive: lifecycle.revive,
+      restore: lifecycle.restore,
+      taskIdAt: (sessionKey) => claudeHandler.getSessionRegistry().getSessionByKey(sessionKey)?.taskId,
     });
 
     // The composer's files go up one by one; a retry reuses what Slack already took (#488).

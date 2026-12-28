@@ -29,7 +29,9 @@ vi.mock('../viewer', () => ({
   renderConversationListPage: vi.fn().mockReturnValue('<html></html>'),
   renderConversationViewPage: vi.fn().mockReturnValue('<html></html>'),
 }));
-vi.mock('../../session-archive', () => ({ getArchiveStore: () => ({ listRecent: () => [] }) }));
+vi.mock('../../session-archive', () => ({
+  getArchiveStore: () => ({ listRecent: () => [], latestByTaskId: () => null }),
+}));
 
 const OWNER = 'U0OWNER1';
 const OTHER = 'U0OTHER1';
@@ -46,6 +48,7 @@ const ROUTES: Array<[Method, string, object?]> = [
   ['GET', '/earlier'],
   ['POST', '/archive', { archived: true }],
   ['POST', '/tasks', { sessionKey: KEY }],
+  ['POST', '/tasks/task_1/reopen', {}],
   ['GET', '/memory'],
   ['POST', '/memory', { kind: 'fact', title: 'The API is versioned', body: '' }],
   ['GET', '/memory/m-1'],
@@ -67,7 +70,15 @@ const ROUTES: Array<[Method, string, object?]> = [
   ['DELETE', '', { name: 'Release notes' }],
 ];
 /** What everyone signed in gets of a project that is not theirs; the rest is refused with 403. */
-const ANYONE = ['GET ', 'POST /tasks', 'POST /crons', 'PATCH /crons/j-1', 'DELETE /crons/j-1', 'POST /crons/j-1/run'];
+const ANYONE = [
+  'GET ',
+  'POST /tasks',
+  'POST /tasks/task_1/reopen',
+  'POST /crons',
+  'PATCH /crons/j-1',
+  'DELETE /crons/j-1',
+  'POST /crons/j-1/run',
+];
 /** What an admin in 관리자 모드 may do besides: let people in and out, and answer those who wait. */
 const ADMINS = ['GET /people', 'POST /people', 'DELETE /people/U0OTHER1', 'POST /asks/iap_1', 'POST /crons/j-1/let-in'];
 /** What those let in read besides, and everyone once its owner shows all of it. */
@@ -540,6 +551,46 @@ describe('the project routes', () => {
       expect(await call('POST', `${base}/tasks`, { sessionKey: key })).toEqual(unknown);
     }
     expect(test.vault.tasks(project.id)).toEqual([]);
+  });
+
+  it('a closed task is opened again by who may instruct it, and says why it cannot', async () => {
+    const opened: string[] = [];
+    const reopen = await import('../../projects/reopen');
+    reopen.setTaskReviver({
+      revive: (key) => (opened.push(key), { ok: true, sessionKey: key, starred: false, revived: true }),
+      restore: () => ({ ok: false, code: 'transcript_missing', message: '대화 기록이 없어요' }),
+      taskIdAt: () => 'task_1',
+    });
+    const about = { conversationId: 'conv-1', endedAt: 5 };
+    test.join(project, 'task_1', { ...about, sessionKey: KEY, threadTs: '100.000' });
+    test.join(project, 'task_2', { ...about, sessionKey: 'C0WORK-200.000', title: 'Closed' });
+    test.join(project, 'task_3', { sessionKey: 'C0WORK-300.000', title: 'Never ran', endedAt: 5 });
+    test.join(project, 'task_4', { ...about, sessionKey: 'C0SECRET-1.0', channelId: 'C0SECRET', ownerId: ADMIN });
+    const offered = async (who: string) =>
+      (await call('GET', base, undefined, who)).body.tasks
+        .filter((task: any) => task.reopen)
+        .map((task: any) => task.taskId);
+    expect(await offered(OWNER)).toEqual(['task_2']);
+    expect(await offered(OTHER)).toEqual([]);
+
+    const at = (id: string) => `${base}/tasks/${id}/reopen`;
+    expect(await call('POST', at('task_1'), {})).toMatchObject({
+      status: 200,
+      body: { ok: true, taskId: 'task_1', sessionKey: KEY, reopened: true },
+    });
+    expect(await call('POST', at('task_1'), {}, OTHER)).toMatchObject({ status: 403 });
+    expect(opened).toEqual([KEY]);
+    const admin = { ...(await signIn(ADMIN)), 'x-admin-mode': 'on' };
+    expect(await send(await signIn(ADMIN), 'POST', at('task_1'), {})).toMatchObject({ status: 403 });
+    expect(await send(admin, 'POST', at('task_1'), {})).toMatchObject({ status: 200 });
+    // Nothing of a conversation the project's owner is not in: not its card either.
+    expect(await call('POST', at('task_4'), {})).toMatchObject({ status: 404 });
+    expect(await call('POST', at('task_9'), {})).toMatchObject({ status: 404 });
+    expect(await call('POST', at('task_2'), {})).toMatchObject({ status: 409, body: { code: 'no_conversation' } });
+    test.vault.setArchived(project.id, true);
+    expect(await offered(OWNER)).toEqual([]);
+    expect(await call('POST', at('task_1'), {})).toMatchObject({ status: 409, body: { code: 'archived' } });
+    reopen.setTaskReviver(undefined);
   });
 
   it('an epic, an epic’s child, an incident, a task on a node: 409', async () => {

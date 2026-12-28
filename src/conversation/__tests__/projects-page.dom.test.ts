@@ -351,6 +351,41 @@ describe('a command reaches its thread once', () => {
     expect(texts('#pg-running-rows .pt-title')).toEqual(['Task 9']);
   });
 
+  it('a closed task is opened again from its row, and the next command goes to it', async () => {
+    const closed = task('1', 'done', { sessionKey: undefined, over: true, reopen: true });
+    const failed = task('2', 'done', { sessionKey: undefined, over: true, reopen: true });
+    await open(viewOf([closed, failed, task('3', 'done', { sessionKey: undefined, over: true })]));
+    expect(all('[data-act="ppReopen"]')).toHaveLength(2);
+    pressOn('[data-act="ppReopen"][data-task="2"]');
+    expect(last()).toMatchObject({ method: 'POST', url: `/api/projects/${ID}/tasks/2/reopen` });
+    await last().answer(422, { error: '대화 기록이 없어요', code: 'transcript_missing' });
+    expect(said).toEqual([
+      expect.objectContaining({ tone: 'error', description: expect.stringContaining('대화 기록이 없어요') }),
+    ]);
+    expect($('#cb-dest').value).toBe('');
+
+    pressOn('[data-act="ppReopen"][data-task="1"]');
+    pressOn('[data-act="ppReopen"][data-task="1"]');
+    expect(writes).toHaveLength(2); // one request, however often it is pressed
+    server.view = viewOf([task('1', 'resting'), failed]);
+    await last().answer(200, { ok: true, taskId: '1', sessionKey: 'C0PRIVATE-1', reopened: true });
+    expect(texts('#pg-resting-rows .pt-title')).toEqual(['Task 1']);
+    expect($('#cb-dest').value).toBe('C0PRIVATE-1');
+    expect(focused()).toBe('cb-text');
+    type('#cb-text', 'And the expired ones');
+    submit('#cb');
+    expect(last().url).toBe('/api/dashboard/session/C0PRIVATE-1/command');
+  });
+
+  it('a task that is done and still open takes a command: its pull request was merged', async () => {
+    await open(viewOf([task('1', 'done'), task('2', 'done', { over: true })]));
+    expect(all('[data-act="ppPick"]').map((el) => el.getAttribute('data-key'))).toEqual(['C0PRIVATE-1']);
+    pick('#cb-dest', 'C0PRIVATE-1');
+    type('#cb-text', 'One more thing');
+    submit('#cb');
+    expect(last().url).toBe('/api/dashboard/session/C0PRIVATE-1/command');
+  });
+
   it('no answer: the text stays, and 다시 보내기 is the same request, also after a reload', async () => {
     await open();
     type('#cb-text', 'Fix the login');
@@ -503,7 +538,7 @@ describe('a command reaches its thread once', () => {
     expect($('#cb-note').textContent).toContain('12,000');
     $('[data-act="ppPick"]').click();
     type('#cb-text', 'And the tests');
-    await newView(viewOf([task('1', 'done')]));
+    await newView(viewOf([task('1', 'done', { sessionKey: undefined, over: true })]));
     submit('#cb');
     expect(writes).toEqual([]);
     expect($('#cb-text').value).toBe('And the tests');
@@ -517,7 +552,8 @@ describe('where a command goes and what a task starts with', () => {
         task('rest', 'resting'),
         task('run', 'running'),
         task('ask', 'answer'),
-        task('over', 'done'),
+        task('over', 'done', { sessionKey: undefined, over: true }),
+        task('bin', 'done', { over: true }),
         task('line', 'running', { sessionKey: undefined }),
       ]),
     );

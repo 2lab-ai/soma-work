@@ -27,11 +27,12 @@ import {
   type ProjectTask,
   type ProjectTaskLink,
   projectVault,
+  type TaskTurn,
 } from './vault';
 
 const logger = new Logger('ProjectTask');
 
-const REQUEST_MAX = 300;
+export const REQUEST_MAX = 300;
 const RESULT_MAX = 300;
 
 /** Quote, list, heading and table marks at the start of a line. `#12` is not a heading. */
@@ -72,10 +73,11 @@ export function projectLinksOf(links: readonly CardLink[]): ProjectTaskLink[] {
   }));
 }
 
-/** What the project keeps of the task, as the session stands now. */
+/** What the project keeps of the task, as the session stands now; `kept` is what it knew of it before. */
 export function taskRecordOf(
   session: ConversationSession,
   sessionKey: string,
+  kept?: ProjectTask,
 ): Omit<ProjectTask, 'joinedAt' | 'taskId' | 'joinedLate'> {
   const instructed = session.initialInstruction || session.instructions?.[0]?.text;
   return {
@@ -90,7 +92,7 @@ export function taskRecordOf(
     lastActivityAt: session.lastActivity instanceof Date ? session.lastActivity.getTime() : Date.now(),
     costUsd: sessionCostUsd(session),
     tokens: sessionTokens(session),
-    work: taskWorkOf(session),
+    work: taskWorkOf(session, kept?.work),
     links: projectLinksOf(cardLinksOf(session)),
   };
 }
@@ -103,7 +105,7 @@ export function recordProjectTask(
 ): void {
   if (!session?.taskId || !projectMembershipOf(session.taskId)) return;
   try {
-    const record = taskRecordOf(session, sessionKey);
+    const record = taskRecordOf(session, sessionKey, projectVault().recordOf(session.taskId));
     projectVault().record(session.taskId, {
       ...record,
       result: record.result || firstLineOf(extra.result, RESULT_MAX),
@@ -124,6 +126,8 @@ export interface NewCard {
   request?: string;
   /** An epic, an epic's child or an incident: none of them is a project's task. */
   special?: boolean;
+  /** The turn its first message opened (`startedTurn`): on record from the first write. */
+  turn?: TaskTurn;
   /**
    * Who let this one task start, when its speaker may not instruct the project: the person who answered the ask, or
    * the admin themselves. The host's word (`SlackHandler`), never the event's.
@@ -243,6 +247,7 @@ export function joinNewCard(
       taskId: session.taskId,
       request: firstLineOf(card.request, REQUEST_MAX),
       ...(allowed ? { allowed } : {}),
+      ...(card.turn ? { turn: card.turn } : {}),
     });
     if (!joined.ok) {
       logger.warn('A new card was not put into its project', {
@@ -274,7 +279,8 @@ export function carryProjectTask(
   if (!session.taskId) return false;
   try {
     if (session.taskId !== fromTaskId) {
-      projectVault().carry(fromTaskId, { ...taskRecordOf(session, sessionKey), taskId: session.taskId });
+      const kept = projectVault().recordOf(fromTaskId);
+      projectVault().carry(fromTaskId, { ...taskRecordOf(session, sessionKey, kept), taskId: session.taskId });
     }
   } catch (error) {
     logger.error('A moved project task was not kept in its project', { sessionKey, error });

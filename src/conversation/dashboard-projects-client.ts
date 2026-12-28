@@ -38,7 +38,7 @@ export const PROJECT_STRIP_CSS = String.raw`
 export const PROJECT_STRIP_JS = String.raw`
 // ── 프로젝트 strip (dashboard-projects-client.ts) ──
 var PS_SHOWN = 6;
-var PS_NOW = { answer: ['wait', '답 필요'], review: ['done', '검토'], running: ['run', '진행 중'], queued: ['idle', '차례 기다림'], failed: ['fail', '실패로 멈춤'] };
+var PS_NOW = { answer: ['wait', '답 필요'], review: ['done', '검토'], running: ['run', '진행 중'], queued: ['idle', '차례 기다림'], failed: ['fail', '실패로 멈춤'], interrupted: ['fail', '중단됨'] };
 var _ps = { on: false, socket: null, tries: 0, timer: null, poll: null, html: '' };
 // What asks something of the viewer comes first, then the last used.
 function psOrder(projects) {

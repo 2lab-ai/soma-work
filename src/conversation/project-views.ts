@@ -200,14 +200,18 @@ export function projectView(viewer: ProjectViewer, seen: SeenProject, boardOf: B
     tasks: board.tasks.map((task) => {
       // Of the project's owner who is not in that conversation: its card and its log are not theirs to open.
       const { sessionKey, conversationId, ...rest } = task;
+      const opens = canViewTask(viewer, task);
+      const may = instructs || vault.mayInstruct(project, viewer.userId, task.taskId);
       return {
         ...rest,
         ...(sessionKey ? { sessionKey } : {}),
         ...(conversationId ? { conversationId } : {}),
-        ...(canViewTask(viewer, task) ? {} : { closed: true as const }),
+        ...(opens ? {} : { closed: true as const }),
         ...(task.ownerId !== project.ownerId ? { ownerName: ownerNameOf(task.ownerId ?? project.ownerId) } : {}),
         // What they send to it goes to the project's owner first.
-        ...(instructs || vault.mayInstruct(project, viewer.userId, task.taskId) ? {} : { asks: true as const }),
+        ...(may ? {} : { asks: true as const }),
+        /** They can open it again. */
+        ...(task.over && opens && may && project.status === 'active' ? { reopen: true as const } : {}),
       };
     }),
     lastActivityAt: activityOf(project, board),

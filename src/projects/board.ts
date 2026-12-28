@@ -4,29 +4,33 @@
  * its last turn failed, which the board's card does not read.
  *
  * Five groups, the first that fits, what its owner has to do on top:
- *   answer   a question, a permission, a turn that failed and is not tried again
+ *   answer   a question, a permission, a turn that failed and is not tried again, or that the bot did not live to end
  *   review   it is done working and has a pull request open
  *   running  it works, or waits for its turn in its owner's line
  *   resting  nothing left to do, and not closed
  *   done     closed, or its pull requests merged, or the project archived
+ *
+ * A thread is one task and one row, however often a card was started in it: a closed one's thread takes a new card, with
+ * a new task id and a record of its own (`joinNewCard`). The row is the card that runs there, else the last one, with
+ * what the ones before it did and cost.
  */
 
 import { linkStateKey } from '../conversation/card-links';
 import type { KanbanBoard, KanbanSession } from '../conversation/dashboard';
 import { peekLinkMetadata, warmLinkMetadata } from '../link-metadata-fetcher';
-import { sessionCostUsd, sessionTokens } from '../task-turn/epic-cost';
+import { sessionCostUsd, sessionTokens, tokensOfBoth } from '../task-turn/epic-cost';
 import { buildThreadPermalink } from '../turn-notifier';
 import type { ConversationSession } from '../types';
 import { getActiveUserTaskQueue } from '../user-task-queue/active';
 import type { UserTaskEntry } from '../user-task-queue/ledger';
 import { ownTitle, projectLinksOf } from './task';
-import { type ProjectUsage, taskWorkOf, usageOf } from './usage';
-import { type Project, type ProjectTask, type ProjectTaskLink, projectVault } from './vault';
+import { type ProjectUsage, taskWorkOf, usageOf, workOfBoth } from './usage';
+import { lastInThread, type Project, type ProjectTask, type ProjectTaskLink, projectVault, threadOf } from './vault';
 
 export type TaskGroup = 'answer' | 'review' | 'running' | 'resting' | 'done';
 
 /** What the group alone does not say. */
-export type TaskNote = 'question' | 'permission' | 'failed' | 'queued';
+export type TaskNote = 'question' | 'permission' | 'failed' | 'interrupted' | 'queued';
 
 export interface LiveTask {
   /** The registry's key of its session. */
@@ -66,10 +70,14 @@ export interface ProjectTaskView
   note?: TaskNote;
   /** What its last turn failed on, when that is what waits for its owner (`failed`). */
   error?: string;
+  /** The instruction whose answer never came (`interrupted`), one line; not there: a turn of the host's own. */
+  lost?: string;
   /** Its live session's key: a command can go to it, and its card can be opened. */
   sessionKey?: string;
   /** The thread's key, while it waits in line and has no session of its own. */
   threadKey?: string;
+  /** It is closed, or in the bin, and had a conversation: it can be opened again (`reopenProjectTask`). */
+  over?: true;
   threadUrl?: string;
 }
 
@@ -82,24 +90,34 @@ export interface ProjectBoard {
 }
 
 const ERROR_MAX = 500;
+const QUEUED = { group: 'running', note: 'queued' } as const;
+const INTERRUPTED = { group: 'answer', note: 'interrupted' } as const;
 
 const isOpenPr = (link: ProjectTaskLink) => link.kind === 'pr' && (link.state === 'open' || link.state === 'draft');
 const isMergedPr = (link: ProjectTaskLink) => link.kind === 'pr' && link.state === 'merged';
 
-export function groupOf(task: { live?: LiveTask; links: readonly ProjectTaskLink[]; archived?: boolean }): {
+export function groupOf(task: {
+  live?: LiveTask;
+  links: readonly ProjectTaskLink[];
+  archived?: boolean;
+  /** Its last turn was cut (`ProjectTask.cut`). */
+  cut?: boolean;
+}): {
   group: TaskGroup;
   note?: TaskNote;
 } {
-  const { live, links } = task;
+  const { live, links, cut } = task;
   if (task.archived) return { group: 'done' };
   const openPr = links.some(isOpenPr);
+  if (!live && cut) return INTERRUPTED;
   if (!live || live.session.trashed) return { group: openPr ? 'review' : 'done' };
   const { card, column } = live;
-  if (card.userQueue && column === 'waiting') return { group: 'running', note: 'queued' };
+  if (card.userQueue && column === 'waiting') return QUEUED;
   if (column === 'waiting' || card.awaitingArchive) {
     return { group: 'answer', note: card.pendingPermissions?.length ? 'permission' : 'question' };
   }
   if (column === 'working') return { group: 'running' };
+  if (cut) return INTERRUPTED;
   if (live.session.lastTurnError) return { group: 'answer', note: 'failed' };
   if (openPr) return { group: 'review' };
   return { group: links.some(isMergedPr) ? 'done' : 'resting' };
@@ -119,13 +137,25 @@ function fresh(links: readonly ProjectTaskLink[]): ProjectTaskLink[] {
   });
 }
 
-function taskView(project: Project, record: ProjectTask, live: LiveTask | undefined): ProjectTaskView {
+function taskView(
+  project: Project,
+  record: ProjectTask,
+  live: LiveTask | undefined,
+  /** What is sent to its thread waits in a person's line. */
+  waits: boolean,
+): ProjectTaskView {
   const links = live ? projectLinksOf(live.card.cardLinks ?? []) : fresh(record.links);
-  const place = groupOf({ live, links, archived: project.status === 'archived' });
+  const place =
+    waits && !live && project.status !== 'archived'
+      ? QUEUED
+      : groupOf({ live, links, archived: project.status === 'archived', cut: !!record.cut });
   const error = place.note === 'failed' ? live?.session.lastTurnError?.text.slice(0, ERROR_MAX) : undefined;
   const lastActivityAt = Math.max(record.lastActivityAt, live ? Date.parse(live.card.lastActivity) || 0 : 0);
   const threadUrl = record.threadTs ? buildThreadPermalink(record.channelId, record.threadTs) : undefined;
-  const { tokens, work } = live ? { tokens: sessionTokens(live.session), work: taskWorkOf(live.session) } : record;
+  const { tokens, work } = live
+    ? { tokens: sessionTokens(live.session), work: taskWorkOf(live.session, record.work) }
+    : record;
+  const over = !!record.conversationId && (live ? live.session.trashed === true : !waits);
   return {
     taskId: record.taskId,
     title: ownTitle(live?.card.displayHeadline) || record.title || record.request || live?.card.displayHeadline || '',
@@ -139,13 +169,51 @@ function taskView(project: Project, record: ProjectTask, live: LiveTask | undefi
     lastActivityAt,
     ...place,
     ...(error ? { error } : {}),
+    ...(place.note === 'interrupted' && record.cut?.request ? { lost: record.cut.request } : {}),
     ...(live ? { sessionKey: live.key } : record.endedAt ? { endedAt: record.endedAt } : {}),
+    ...(waits && !live ? { threadKey: record.sessionKey } : {}),
+    ...(over ? { over: true as const } : {}),
     ...(threadUrl ? { threadUrl } : {}),
     channelId: record.channelId,
     ownerId: record.ownerId ?? project.ownerId,
     ...(record.conversationId ? { conversationId: record.conversationId } : {}),
     ...(record.joinedLate ? { joinedLate: true } : {}),
     ...(record.damaged ? { damaged: true } : {}),
+  };
+}
+
+/** The records by the thread they ran in. */
+function byThread(project: Project, records: readonly ProjectTask[]): ProjectTask[][] {
+  const threads = new Map<string, ProjectTask[]>();
+  for (const record of records) {
+    const thread = threadOf(project, record);
+    const cards = threads.get(thread);
+    if (cards) cards.push(record);
+    else threads.set(thread, [record]);
+  }
+  return [...threads.values()];
+}
+
+/** The row with what an earlier card of its thread did. An earlier card's open pull request is still to be reviewed. */
+function withEarlier(view: ProjectTaskView, before: ProjectTask): ProjectTaskView {
+  const known = new Set(view.links.map(({ url }) => url));
+  const links = fresh(before.links).filter(({ url }) => !known.has(url));
+  const reviews = !view.note && (view.group === 'done' || view.group === 'resting') && links.some(isOpenPr);
+  const tokens = tokensOfBoth(view.tokens, before.tokens);
+  const work = workOfBoth(view.work, before.work);
+  return {
+    ...view,
+    // The words of a thread's first request name it until a card has a title.
+    title: view.title && view.title !== view.request ? view.title : before.title || before.request || view.title,
+    request: before.request || view.request,
+    result: view.result || before.result,
+    links: [...view.links, ...links],
+    costUsd: view.costUsd + before.costUsd,
+    ...(tokens ? { tokens } : {}),
+    ...(work ? { work } : {}),
+    joinedAt: Math.min(view.joinedAt, before.joinedAt),
+    lastActivityAt: Math.max(view.lastActivityAt, before.lastActivityAt),
+    ...(reviews ? { group: 'review' as const } : {}),
   };
 }
 
@@ -176,7 +244,7 @@ function queuedView(project: Project, entry: UserTaskEntry): ProjectTaskView {
     costUsd: 0,
     joinedAt: entry.enqueuedAt,
     lastActivityAt: entry.enqueuedAt,
-    ...(project.status === 'archived' ? { group: 'done' } : { group: 'running', note: 'queued' }),
+    ...(project.status === 'archived' ? { group: 'done' } : QUEUED),
     channelId: entry.channel,
     ownerId: entry.userId,
     threadKey: entry.sessionKey,
@@ -186,12 +254,20 @@ function queuedView(project: Project, entry: UserTaskEntry): ProjectTaskView {
 
 export function projectBoard(project: Project, liveOf: (taskId: string) => LiveTask | undefined): ProjectBoard {
   const records = projectVault().tasks(project.id);
+  const waiting = waitingInLine(project, records);
+  const waits = new Set(waiting.map((entry) => entry.sessionKey));
   const started = new Set(records.map((record) => record.sessionKey));
   const tasks = [
-    ...waitingInLine(project, records)
-      .filter((entry) => !started.has(entry.sessionKey))
-      .map((entry) => queuedView(project, entry)),
-    ...records.map((record) => taskView(project, record, liveOf(record.taskId))),
+    ...waiting.filter((entry) => !started.has(entry.sessionKey)).map((entry) => queuedView(project, entry)),
+    ...byThread(project, records).map((cards) => {
+      const live = new Map(cards.map((card) => [card.taskId, liveOf(card.taskId)]));
+      const shown = cards.find((card) => live.get(card.taskId)) ?? cards.reduce(lastInThread);
+      const view = taskView(project, shown, live.get(shown.taskId), waits.has(shown.sessionKey));
+      return cards
+        .filter((card) => card !== shown)
+        .sort((a, b) => b.joinedAt - a.joinedAt)
+        .reduce(withEarlier, view);
+    }),
   ].sort((a, b) => b.lastActivityAt - a.lastActivityAt);
   return summed(tasks);
 }

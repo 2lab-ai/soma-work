@@ -66,7 +66,7 @@ src/
 ├── prompt/          # 시스템 프롬프트 + workflows/ (디스패치 워크플로우)
 ├── persona/         # 봇 페르소나
 ├── sandbox/         # 실행 샌드박스 게이트
-├── projects/        # 사용자의 프로젝트(ADR 0005): 저장소(`vault.ts`) · 턴 판단(`turn.ts` `projectTurnOf`) · 프롬프트 블록 · 작업이 들고 나는 것(`task.ts`) · 보관과 삭제(`lifecycle.ts`) · 누가 보나(`access.ts`) · 크론잡(`crons.ts`) · 사용량(`usage.ts`) · 화면용 묶음(`board.ts`). 메모리 규칙은 `@soma/process-shared/projects/memory`, 화면과 라우트는 `src/conversation/project{s,}-*.ts`
+├── projects/        # 사용자의 프로젝트(ADR 0005): 저장소(`vault.ts`) · 턴 판단(`turn.ts` `projectTurnOf`) · 프롬프트 블록 · 작업이 들고 나는 것(`task.ts`) · 보관과 삭제(`lifecycle.ts`) · 다시 열기(`reopen.ts`) · 열린 턴과 끊긴 턴(`cut-turns.ts`) · 누가 보나(`access.ts`) · 크론잡(`crons.ts`) · 사용량(`usage.ts`) · 화면용 묶음(`board.ts`). 메모리 규칙은 `@soma/process-shared/projects/memory`, 화면과 라우트는 `src/conversation/project{s,}-*.ts`
 ├── metrics/         # 토큰/비용 텔레메트리
 ├── token-burn/      # 토큰 소진 알림: 매시간 프로바이더별 속도(플랜 가중 계정분) → 소진 예측 → 기준 시간(기본 3h) 안이면 알림 채널 + 스레드에 최근 1시간 토큰 상위 세션 3개
 ├── process-monitor/ # 세션별 Claude Code 프로세스 트리 CPU·메모리 · 일시중지/재개 · 노드 가용량 (ADR 0003) — 샘플러 코어는 `@soma/common/process-sampler`(노드 에이전트도 같은 것으로 잰다, #1537)

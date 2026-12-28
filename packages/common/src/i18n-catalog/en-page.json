@@ -2878,5 +2878,11 @@
   "<p>관리자 모드를 켜면 묻지 않고 바로 지시합니다. ": "<p>In admin mode you can instruct without asking. ",
   "님의 허락을 기다립니다. 허락하면 이 작업에 전달합니다.": " has been asked. Once allowed, this goes to the task.",
   "님의 허락을 기다립니다. 허락하면 새 작업을 시작합니다.": " has been asked. Once allowed, a new task starts.",
-  "Slack으로 대시보드에 로그인해야 프로젝트를 볼 수 있고, 만든 사람이 공개하지 않은 프로젝트는 보이지 않습니다.": "You have to be signed in to the dashboard with Slack to see projects, and a project its maker does not share is not shown."
+  "Slack으로 대시보드에 로그인해야 프로젝트를 볼 수 있고, 만든 사람이 공개하지 않은 프로젝트는 보이지 않습니다.": "You have to be signed in to the dashboard with Slack to see projects, and a project its maker does not share is not shown.",
+  "중단됨": "Interrupted",
+  "봇이 종료되어 답을 만들지 못했습니다": "The bot stopped before it could answer",
+  "\">다시 열기</button>": "\">Open again</button>",
+  "작업을 다시 열지 못했습니다": "The task could not be opened again",
+  "작업을 다시 열었습니다": "The task is open again",
+  "하던 대화가 이어집니다. 작업 폴더의 파일은 되돌아오지 않습니다": "Its conversation goes on. The files of its working folder don't come back"
 }
