@@ -228,7 +228,7 @@ export async function runHostToolTurn(input: HostToolTurnInput): Promise<HostToo
       const why = errors || (silent ? SILENT : message.subtype === 'success' ? message.result : undefined);
       end = {
         end: limit ? 'limit' : failed ? 'failed' : 'done',
-        text: message.subtype === 'success' && !failed ? message.result : growing || said,
+        text: message.subtype === 'success' && !failed ? message.result || said : growing || said,
         ...(failed && !limit ? { error: why } : {}),
       };
       // The one turn is over: nothing after it is this turn's.

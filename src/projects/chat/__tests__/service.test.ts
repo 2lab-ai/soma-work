@@ -638,6 +638,19 @@ describe('a bot that dies (S9)', () => {
     expect(written().map((post) => post.text)).toEqual(['Started.']);
   });
 
+  it('an answer that says nothing at all is none: it can be asked again; one that only gave an order stands', async () => {
+    script = () => '  ';
+    const post = await say('hello');
+    expect(posts()).toMatchObject([{ state: 'failed', error: expect.any(String) }]);
+    script = async ({ call }) => {
+      await call('start_task', { title: 'Review A', context: '' });
+      return '';
+    };
+    chats.sayAgain(project.id, post.id);
+    await settle();
+    expect(posts()).toMatchObject([{ state: 'answered' }, { text: '', tasks: [{ how: 'new' }] }]);
+  });
+
   it('the turn is given up while an order is still on its way, and the post is asked again: it is not given twice', async () => {
     let tries = 0;
     let arrives = (_sent: OrderSent) => {};

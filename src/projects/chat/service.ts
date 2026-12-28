@@ -598,14 +598,16 @@ export class ProjectChats {
     reported: readonly string[],
     live: Live,
   ): void {
-    const failed = result.end === 'failed';
+    const said = result.text.trim();
+    // Nothing said and nothing given or shown is no answer to a person: they can ask again.
+    const empty = turn.kind === 'person' && result.end === 'done' && !said;
+    const failed = result.end === 'failed' || (empty && !tools.refs.length && !tools.suggestions.length);
     if (failed) logger.warn('A turn of a project’s chat failed', { projectId: project.id, error: result.error });
     // A failed turn says something only when it gave something to a task: whoever asked must know that.
     const mute = failed && !tools.refs.length;
     const failures = turn.kind === 'report' ? (mute ? live.failures + 1 : 0) : live.failures;
     const bare = failures >= TRIES_MAX;
     live.failures = bare ? 0 : failures;
-    const said = result.text.trim();
     const silent = turn.kind === 'report' && said === NOTHING_NEW && !tools.refs.length && !tools.suggestions.length;
     const text = silent || said === NOTHING_NEW ? '' : withTaskLinks(said, project.id, tools.met);
     const about = [...tools.about, ...tools.unnamed];

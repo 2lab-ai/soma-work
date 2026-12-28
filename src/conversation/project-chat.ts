@@ -57,10 +57,7 @@ function refSeen({ viewer, project, tasks }: Seeing, ref: Pick<ChatTaskRef, 'tas
 function postJson(see: Seeing, post: ChatPost, old: boolean) {
   const { userId, state, error, files, cut, answers } = post;
   const tasks = post.tasks?.filter((ref) => refSeen(see, ref));
-  // Of one that is gone nobody can say any more; it was no private one, or the whole post would be left out.
-  const suggestions = post.suggestions?.filter(
-    ({ taskId }) => !taskId || !see.tasks.has(taskId) || refSeen(see, { taskId }),
-  );
+  const suggestions = post.suggestions?.filter(({ taskId }) => !taskId || refSeen(see, { taskId }));
   return {
     id: post.id,
     at: post.at,

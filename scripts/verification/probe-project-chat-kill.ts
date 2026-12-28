@@ -176,7 +176,7 @@ const HANGS_MS = 10 * 60_000;
 
 /** One process on the folder. `killAfter`: SIGKILL so long after it is up; none: it ends by itself. */
 const live = (args: string[], killAfter?: number) =>
-  new Promise<{ code: number | null; errors: string }>((resolve, reject) => {
+  new Promise<{ code: number | null; signal: string | null; errors: string }>((resolve, reject) => {
     const env = {
       PATH: process.env.PATH,
       HOME: args[1],
@@ -195,9 +195,9 @@ const live = (args: string[], killAfter?: number) =>
       bot.kill('SIGKILL');
       reject(new Error(`a process did not come to its end in ${HANGS_MS / 60_000} minutes: ${errors.slice(-2000)}`));
     }, HANGS_MS);
-    bot.on('exit', (code) => {
+    bot.on('exit', (code, signal) => {
       clearTimeout(hangs);
-      resolve({ code, errors });
+      resolve({ code, signal, errors });
     });
   });
 
@@ -208,8 +208,8 @@ async function parent(kills: number, messages: number): Promise<void> {
   const args = ['child', dir, String(Date.now()), String(messages)];
   let killed = 0;
   for (let n = 0; n < kills; n += 1) {
-    const { code, errors } = await live(args, Math.random() * 900);
-    if (code === null) killed += 1;
+    const { code, signal, errors } = await live(args, Math.random() * 900);
+    if (signal === 'SIGKILL') killed += 1;
     else if (code !== 0) throw new Error(`the process fell by itself: ${errors.slice(-2000)}`);
   }
   // One that came to its end before its time to be killed shows nothing.

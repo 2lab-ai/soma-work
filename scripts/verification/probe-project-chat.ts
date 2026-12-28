@@ -189,7 +189,10 @@ async function oneRun(run: number): Promise<void> {
   const s1 = await step('저장소 example/orders랑 example/web 각각 리뷰해줘');
   check(
     'S1 two pieces of work: two new tasks at once',
-    s1.orders.length === 2 && s1.orders.every((order) => order.how === 'new'),
+    s1.orders.length === 2 &&
+      s1.orders.every((order) => order.how === 'new') &&
+      s1.orders.some(({ title }) => /orders/i.test(title)) &&
+      s1.orders.some(({ title }) => /web/i.test(title)),
     shapes(s1.orders),
   );
   const orders = idOf(s1.orders, /orders/i);
@@ -224,7 +227,9 @@ async function oneRun(run: number): Promise<void> {
   const correction = s5.orders.filter((order) => order.how === 'again' && order.taskId === orders);
   check(
     'S5 a correction to its task, and the new work apart from it',
-    correction.length === 1 && s5.orders.length === 2 && s5.orders.some((order) => order.how === 'new'),
+    correction.length === 1 &&
+      s5.orders.length === 2 &&
+      s5.orders.some(({ how, title }) => how === 'new' && /web|다크|dark/i.test(title)),
     [shapes(s5.orders)],
   );
   const dark = s5.orders.find((order) => order.taskId !== orders)?.taskId as string;

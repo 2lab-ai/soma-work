@@ -292,6 +292,13 @@ describe('how it ends', () => {
     }
   });
 
+  it('a result without the words: what was said last is the answer', async () => {
+    fake.messages = [assistant(text('Two tasks run')), done('')];
+    expect(await runHostToolTurn(input())).toMatchObject({ end: 'done', text: 'Two tasks run' });
+    fake.messages = [assistant(text('Two tasks run')), done(undefined as never)];
+    expect(await runHostToolTurn(input())).toMatchObject({ end: 'done', text: 'Two tasks run' });
+  });
+
   it('too many steps', async () => {
     fake.messages = [assistant(text('Still looking')), done('', { subtype: 'error_max_turns', is_error: true })];
     expect(await runHostToolTurn(input())).toMatchObject({ end: 'limit', text: 'Still looking' });
