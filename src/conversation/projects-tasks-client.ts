@@ -124,10 +124,10 @@ function ppShort(text) {
   var line = String(text || '').replace(/\s+/g, ' ').trim();
   return line.length > 60 ? line.slice(0, 59) + '…' : line;
 }
-// By any number it had: a closed task's thread may have taken another card since.
+// A thread is one row: the id of an earlier card of it (what it saved in the memory names that one) finds the row too.
 function ppTask(taskId) {
   var tasks = (_pp.view && _pp.view.tasks) || [];
-  return pjFind(tasks, 'taskId', taskId) || tasks.filter(function (t) { return (t.earlier || []).indexOf(taskId) >= 0; })[0] || null;
+  return pjFind(tasks, 'taskId', taskId) || tasks.filter(function (t) { return (t.earlier || []).indexOf(taskId) >= 0; })[0];
 }
 function ppChip(label, tone) {
   return '<span class="ui-status is-pill" data-tone="' + tone + '">' + esc(label) + '</span>';

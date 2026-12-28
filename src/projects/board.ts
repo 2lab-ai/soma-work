@@ -78,7 +78,7 @@ export interface ProjectTaskView
   threadKey?: string;
   /** It is closed, or in the bin, and had a conversation: it can be opened again (`reopenProjectTask`). */
   over?: true;
-  /** The numbers of the cards its thread had before this one. */
+  /** The ids of its thread's cards before this one: what was said of them, or saved in the memory, names them. */
   earlier?: string[];
   threadUrl?: string;
 }
@@ -185,7 +185,7 @@ function taskView(
 }
 
 /** The records by the thread they ran in. */
-function byThread(project: Project, records: readonly ProjectTask[]): ProjectTask[][] {
+export function byThread(project: Project, records: readonly ProjectTask[]): ProjectTask[][] {
   const threads = new Map<string, ProjectTask[]>();
   for (const record of records) {
     const thread = threadOf(project, record);
@@ -205,6 +205,7 @@ function withEarlier(view: ProjectTaskView, before: ProjectTask): ProjectTaskVie
   const work = workOfBoth(view.work, before.work);
   return {
     ...view,
+    earlier: [...(view.earlier ?? []), before.taskId],
     // The words of a thread's first request name it until a card has a title.
     title: view.title && view.title !== view.request ? view.title : before.title || before.request || view.title,
     request: before.request || view.request,
@@ -269,9 +270,10 @@ export function projectBoard(project: Project, liveOf: (taskId: string) => LiveT
       const live = new Map(cards.map((card) => [card.taskId, liveOf(card.taskId)]));
       const shown = cards.find((card) => live.get(card.taskId)) ?? cards.reduce(lastInThread);
       const view = taskView(project, shown, live.get(shown.taskId), waits.has(shown.sessionKey));
-      const before = cards.filter((card) => card !== shown).sort((a, b) => b.joinedAt - a.joinedAt);
-      if (!before.length) return view;
-      return { ...before.reduce(withEarlier, view), earlier: before.map((card) => card.taskId) };
+      return cards
+        .filter((card) => card !== shown)
+        .sort((a, b) => b.joinedAt - a.joinedAt)
+        .reduce(withEarlier, view);
     }),
   ].sort((a, b) => b.lastActivityAt - a.lastActivityAt);
   return summed(tasks);

@@ -327,6 +327,19 @@ describe('the project routes', () => {
     expect(await people()).toEqual([]);
   });
 
+  it('a thread that took a second card is one task among a person’s permissions, and taken back as one', async () => {
+    const people = async () => (await call('GET', base)).body.people;
+    // `joinNewCard`: a closed task's thread takes a new card, with those who were let into the one before.
+    test.join(project, 'task_7', { title: 'Collect the changes', endedAt: 5 });
+    test.vault.allow(project.id, { userId: OTHER, by: OWNER }, 'task_7');
+    const { allowed } = test.vault.recordOf('task_7') ?? {};
+    test.join(project, 'task_8', { title: 'And the late ones', allowed });
+    expect((await people())[0].tasks).toEqual([{ taskId: 'task_8', title: 'And the late ones' }]);
+    expect((await call('DELETE', `${base}/people/${OTHER}`, { taskId: 'task_8' })).status).toBe(200);
+    expect(await people()).toEqual([]);
+    expect(test.vault.mayInstruct(project, OTHER, 'task_7')).toBe(false);
+  });
+
   it('an instruction that waits is on its page for its owner, and its sender sees their own; answered there', async () => {
     const approvals = await import('../../instruction-approval');
     const release = vi.fn(async () => {});

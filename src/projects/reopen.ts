@@ -9,7 +9,7 @@
 import { type ArchivedSession, getArchiveStore, type SessionLifecycleOutcome } from '../session-archive';
 import { NO_PROJECT_TEXT } from './access';
 import { sessionKeyOfTask } from './lifecycle';
-import { ARCHIVED_TEXT, lastInThread, type ProjectTask, projectVault, threadOf } from './vault';
+import { ARCHIVED_TEXT, lastInThread, type ProjectTask, projectVault } from './vault';
 
 /** The bot's sessions, as far as opening one again needs them (`src/index.ts` wires it). */
 export interface TaskReviver {
@@ -63,18 +63,19 @@ export async function reopenProjectTask(
   const vault = projectVault();
   const project = vault.get(projectId);
   if (!project) return refuse('missing', NO_PROJECT_TEXT);
-  const records = vault.tasks(projectId);
-  const asked = records.find((record) => record.taskId === taskId);
-  if (!asked) return refuse('missing', NO_TASK_TEXT);
+  const cards = vault.cardsOf(project, taskId);
+  if (!cards.length) return refuse('missing', NO_TASK_TEXT);
   if (project.status === 'archived') return refuse('archived', ARCHIVED_TEXT);
-  if (!opts.asAdmin && !vault.mayInstruct(project, by, taskId)) {
+  const card = cardToOpen(cards);
+  // Both the one asked for and the one that opens.
+  const may = [taskId, card?.taskId ?? taskId].every((id) => vault.mayInstruct(project, by, id));
+  if (!opts.asAdmin && !may) {
     return refuse('not-allowed', '이 작업에 지시할 허락이 있는 사람만 다시 열 수 있습니다');
   }
   if (!reviver) return refuse('unavailable', '지금은 다시 열 수 없습니다. 잠시 뒤 다시 시도해 주세요');
 
-  const cards = records.filter((record) => threadOf(project, record) === threadOf(project, asked));
-  const outcome = await openAgain(cards, reviver);
-  if (!outcome) return refuse('no_conversation', NOTHING_LEFT_TEXT);
+  if (!card) return refuse('no_conversation', NOTHING_LEFT_TEXT);
+  const outcome = await ('key' in card ? reviver.revive(card.key) : reviver.restore(card.archived));
   if (!outcome.ok) return refuse(outcome.code, outcome.message);
   return {
     ok: true,
@@ -85,19 +86,18 @@ export async function reopenProjectTask(
 }
 
 /** The thread's card that is there, else the last closed one that had a conversation. Undefined: none had. */
-function openAgain(
+function cardToOpen(
   cards: readonly ProjectTask[],
-  { revive, restore }: TaskReviver,
-): SessionLifecycleOutcome | Promise<SessionLifecycleOutcome> | undefined {
+): ({ taskId: string } & ({ key: string } | { archived: ArchivedSession })) | undefined {
   for (const { taskId } of cards) {
     const key = sessionKeyOfTask(taskId);
-    if (key) return revive(key);
+    if (key) return { taskId, key };
   }
   const left = [...cards];
   while (left.length) {
     const last = left.reduce(lastInThread);
     const archived = getArchiveStore().latestByTaskId(last.taskId);
-    if (archived?.sessionId) return restore(archived);
+    if (archived?.sessionId) return { taskId: last.taskId, archived };
     left.splice(left.indexOf(last), 1);
   }
   return undefined;

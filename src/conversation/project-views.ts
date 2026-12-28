@@ -8,7 +8,14 @@
 import { isEnvironmentUser } from '../env-users';
 import { getInstructionApprovals } from '../instruction-approval';
 import { type ProjectViewer, projectsOn, type SeenProject, seenProjects } from '../projects/access';
-import { boardOfSeen, byNumber, type ProjectBoard, type ProjectTaskView, projectBoard } from '../projects/board';
+import {
+  boardOfSeen,
+  byNumber,
+  byThread,
+  type ProjectBoard,
+  type ProjectTaskView,
+  projectBoard,
+} from '../projects/board';
 import { getProjectChats, isChatAsk } from '../projects/chat/active';
 import type { ChatUsage } from '../projects/chat/store';
 import { sessionKeyOfTask } from '../projects/lifecycle';
@@ -150,11 +157,14 @@ export function peopleOf(project: Project, titleOf: (taskId: string) => string |
     return known;
   };
   for (const guest of project.guests ?? []) person(guest).whole = { byName: ownerNameOf(guest.by), at: guest.at };
-  for (const record of projectVault().tasks(project.id)) {
-    for (const guest of record.allowed ?? []) {
+  for (const cards of byThread(project, projectVault().tasks(project.id))) {
+    // The card the board shows for the thread; its title is there.
+    const shown = cards.find((card) => titleOf(card.taskId) !== undefined) ?? cards[0];
+    const guests = new Map(cards.flatMap((card) => card.allowed ?? []).map((guest) => [guest.userId, guest]));
+    for (const guest of guests.values()) {
       person(guest).tasks.push({
-        taskId: record.taskId,
-        title: titleOf(record.taskId) || record.title || record.request,
+        taskId: shown.taskId,
+        title: titleOf(shown.taskId) || shown.title || shown.request,
       });
     }
   }
@@ -246,7 +256,9 @@ export function projectView(viewer: ProjectViewer, seen: SeenProject, boardOf: B
     }),
     lastActivityAt: activityOf(project, board),
     ...(inside ? { memoryRev: memoryRevOf(project.id) } : {}),
-    ...(manages ? { people: peopleOf(project, (taskId) => tasks.get(taskId)?.title) } : {}),
+    ...(manages
+      ? { people: peopleOf(project, (taskId) => board.tasks.find((task) => task.taskId === taskId)?.title) }
+      : {}),
     asks: asksOf(viewer, seen),
     crons: cronsOf(viewer, seen, (sessionKey) => {
       const taskId = vault.lastOfThread(sessionKey)?.record.taskId;
