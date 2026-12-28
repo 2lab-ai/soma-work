@@ -664,6 +664,30 @@ describe('work_log WebSocket broadcast scoping', () => {
     ]);
     expect(workLogs(other)).toHaveLength(0);
     expect(other.messages.filter((m) => m.type === 'conversation_update')).toHaveLength(0);
+    // Opened now: only whoever is pushed its end is told that it is still being given.
+    const { getConversation } = await import('../recorder');
+    const record = {
+      id: 'conv-live',
+      ownerId: 'U_OWNER',
+      createdAt: 1,
+      updatedAt: 2,
+      turns: [{ id: 't1', role: 'assistant', timestamp: 2, rawContent: 'so far', live: true }],
+    };
+    for (const [who, live] of [
+      ['U_OWNER', true],
+      ['U_SPEAKER', true],
+      ['U_ADMIN', true],
+      ['U_OTHER', false],
+    ] as const) {
+      vi.mocked(getConversation).mockResolvedValue(record as never);
+      const res = await web.injectWebServer({
+        method: 'GET',
+        url: '/api/dashboard/session/conv-live',
+        headers: { cookie: userCookie(who) },
+      });
+      const [turn] = JSON.parse(res.body).turns;
+      expect([who, turn.live, turn.rawContent]).toEqual(live ? [who, true, 'so far'] : [who, undefined, undefined]);
+    }
   });
 
   it('sends work_log only to admins when no live session owns the conversation', async () => {

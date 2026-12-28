@@ -4450,11 +4450,10 @@ export function broadcastTaskUpdate(
 }
 
 /**
- * Send a payload to the conversation's audience: the owning session's owner
- * plus admin clients. Shared by `conversation_update` and `work_log` so both
- * events have the same scope by construction.
+ * Who follows a conversation as it happens: its session's owner, the user instructing it now, and admins. An archived
+ * conversation (no session: e.g. a resummarize) only admins.
  */
-function sendToConversationAudience(conversationId: string, payload: string): void {
+function conversationAudience(conversationId: string): (viewer: { isAdmin?: boolean; userId?: string }) => boolean {
   // Resolve session owner for scoping — iterate because sessions are keyed by
   // sessionKey (channelId:threadTs), not conversationId (UUID)
   let ownerId: string | undefined;
@@ -4472,21 +4471,15 @@ function sendToConversationAudience(conversationId: string, payload: string): vo
       }
     }
   }
+  return ({ isAdmin, userId }) =>
+    !!isAdmin || (!!ownerId && (!userId || userId === ownerId || userId === initiatorId));
+}
 
-  if (!ownerId) {
-    // No active session — broadcast only to admin clients so archived session
-    // updates (e.g., resummarize) still reach the admin dashboard without
-    // leaking to non-owner clients.
-    logger.debug('No active session for broadcast, sending to admin clients only', { conversationId });
-  }
-
+/** Send a payload to the conversation's audience: `conversation_update` and `work_log` have the same by construction. */
+function sendToConversationAudience(conversationId: string, payload: string): void {
+  const follows = conversationAudience(conversationId);
   for (const client of wsClients) {
-    if (!ownerId) {
-      // When owner is unknown, only admin clients receive the update
-      if (!client.isAdmin) continue;
-    } else if (!client.isAdmin && client.userId && client.userId !== ownerId && client.userId !== initiatorId) {
-      continue;
-    }
+    if (!follows(client)) continue;
     try {
       client.send(payload);
     } catch {
@@ -5272,7 +5265,9 @@ export async function registerDashboardRoutes(
         }
       }
 
-      // Lightweight turn summaries (no rawContent for assistant turns, but the one still being given — .prd/49 §4).
+      // Lightweight turn summaries (no rawContent for assistant turns, but the one still being given — .prd/49 §4 — for
+      // whoever is pushed the rest of it: for anyone else it is what was said until now, and is read as any answer is).
+      const follows = conversationAudience(record.id)((request as any).authContext ?? {});
       const turns = source.slice(startIdx, endIdx).map((t) => ({
         id: t.id,
         role: t.role,
@@ -5281,8 +5276,8 @@ export async function registerDashboardRoutes(
         summaryTitle: t.summaryTitle,
         summaryBody: t.summaryBody,
         summarized: t.summarized,
-        rawContent: t.role === 'user' || t.live ? t.rawContent : undefined,
-        live: t.live,
+        rawContent: t.role === 'user' || (t.live && follows) ? t.rawContent : undefined,
+        live: (t.live && follows) || undefined,
         // SSOT 2026-11-02 T1: who sent a user turn (the live push carries it too), so the panel
         // matches its own pending instruction to the recorded one by sender as well as words.
         userId: t.role === 'user' ? t.userId : undefined,
