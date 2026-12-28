@@ -299,7 +299,11 @@ describe('V6.1 — of two node cards, only the chosen card’s tree is paused an
       } else if (!reads[reads.length - 1]?.includes(' failed: ')) {
         reads.push(`${stamp()} no live node turn for the card yet`);
       }
-      const found = snap?.sessions[0]?.processes.find((p) => p.name === 'sleep');
+      // hold.sh's own `sleep`: the launch gate the CLI starts behind sleeps too.
+      const seen = snap?.sessions[0]?.processes ?? [];
+      const found = seen.find(
+        (p) => p.name === 'sleep' && seen.some((q) => q.pid === p.ppid && q.name.includes('hold.sh')),
+      );
       const over = settled.get(card.name);
       if (!found && over) {
         throw new Error(

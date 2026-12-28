@@ -10,7 +10,10 @@ export function leanMallocEnv(env: NodeJS.ProcessEnv, platform: NodeJS.Platform 
   return platform === 'darwin' && env[LEAN_MALLOC] === undefined ? { ...env, [LEAN_MALLOC]: '1' } : env;
 }
 
-/** Starts this program again under the setting, in the same process: launchd watches the pid. Returns if it has it. */
+/**
+ * Starts this program again under the setting, in the same process: launchd watches the pid. Returns if it has the
+ * setting, or on a Node without `execve` (before 22.15), where only the programs it starts can have it.
+ */
 export function restartWithLeanMalloc(): void {
   const env = leanMallocEnv(process.env);
   if (env === process.env || typeof process.execve !== 'function') return;
