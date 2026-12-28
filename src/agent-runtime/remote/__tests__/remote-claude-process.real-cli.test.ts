@@ -989,6 +989,7 @@ describe('remote Claude Code CLI over a loopback node (RN-1 gate, real CLI)', ()
     expect(run.error).toBeDefined();
     expect(run.children[0].errors).toHaveLength(1);
     expect(isNodeConnectionLost(run.children[0].errors[0].message)).toBe(true);
+    expect(isNodeConnectionLost(run.error?.message ?? '')).toBe(true); // still so once the SDK has wrapped it
     expect(run.children[0].exits).toHaveLength(1);
     expect(exitAt - droppedAt).toBeLessThan(5_000);
     // The node never confirmed the exit: the next turn of the session does not start while its CLI may still run.

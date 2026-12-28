@@ -29,14 +29,25 @@ const PERMANENT_CLOSE_CODES: ReadonlySet<number> = new Set([1002, 1003, 1007, 10
 const LOST_CLOSE_CODES: ReadonlySet<number> = new Set([1001, 1006, 1012]);
 
 /**
- * Whether a WebSocket ended because an end broke the protocol or its limits, not because the network went: by its close
- * code, or by the error `ws` raised (`WS_ERR_UNSUPPORTED_MESSAGE_LENGTH`, …). The same again would end the same way.
+ * How a WebSocket ended, by its close code or the error `ws` raised: `broken` — an end broke the protocol or its limits
+ * (`WS_ERR_UNSUPPORTED_MESSAGE_LENGTH`, …), the same again would end the same way; `lost` — the connection went;
+ * undefined — an end chose it. One rule for a turn's data connection and the node's control connection.
  */
-export function isProtocolFailure(end: number | Error): boolean {
-  if (typeof end === 'number') return PERMANENT_CLOSE_CODES.has(end);
+export function socketEndCause(end: number | Error): 'broken' | 'lost' | undefined {
+  if (typeof end === 'number') {
+    if (PERMANENT_CLOSE_CODES.has(end)) return 'broken';
+    return LOST_CLOSE_CODES.has(end) ? 'lost' : undefined;
+  }
   const code = (end as { code?: unknown }).code;
-  return typeof code === 'string' && code.startsWith('WS_ERR_');
+  return typeof code === 'string' && code.startsWith('WS_ERR_') ? 'broken' : 'lost';
 }
+
+/** What a {@link ChannelClose} says of {@link socketEndCause}. */
+const closeCause = (end: number | Error): Pick<ChannelClose, 'malformed' | 'lost'> => {
+  const cause = socketEndCause(end);
+  if (cause === 'broken') return { malformed: true };
+  return cause === 'lost' ? { lost: true } : {};
+};
 
 /** How long a silent peer is given before the channel is declared dead (ms). */
 export const DEFAULT_DEAD_AFTER_MS = 6_000;
@@ -236,15 +247,14 @@ export function webSocketMessageChannel<In>(
     finish({
       initiatedLocally: false,
       reason: `socket closed (${code}${text ? `: ${text}` : ''})`,
-      ...(isProtocolFailure(code) ? { malformed: true as const } : {}),
-      ...(LOST_CLOSE_CODES.has(code) ? { lost: true as const } : {}),
+      ...closeCause(code),
     });
   });
   socket.on('error', (error: Error) => {
     finish({
       initiatedLocally: false,
       reason: `socket error: ${error.message}`,
-      ...(isProtocolFailure(error) ? { malformed: true as const } : { lost: true as const }),
+      ...closeCause(error),
     });
     try {
       socket.terminate?.();

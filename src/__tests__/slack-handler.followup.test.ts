@@ -2875,6 +2875,17 @@ describe('SlackHandler — follow-up queue host', () => {
       expect(registrySession.goal.phase).toBeUndefined();
     });
 
+    it('a host restart with the node back already: it looks once more, then starts one turn', async () => {
+      registrySession.pendingRetryAt = Date.now() - MIN;
+      registrySession.pendingRetrySessionId = registrySession.sessionId;
+      claudeHandler.getAllSessions = vi.fn(() => new Map([[SESSION_KEY, registrySession]]));
+      expect(handler.resumePendingErrorRetries()).toBe(1);
+      await vi.advanceTimersByTimeAsync(MIN - 1_000); // the first look: this process cannot know of a CLI still ending
+      expect(resume).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(10 * MIN);
+      expect(resume).toHaveBeenCalledTimes(1);
+    });
+
     it("a refused turn while the retry waits (a person's question) does not stop the goal; with none armed it does", () => {
       registrySession.goal = { goalId: 'g1', status: 'active', objective: '릴리즈', epoch: 0, continuationCount: 1 };
       const goalDriver = vi.fn();

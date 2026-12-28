@@ -385,6 +385,17 @@ describe('RN-10b — a node turn survives a short connection drop (hub)', () => 
     expect(cleared).toEqual([{ sessionKey: TURN.sessionKey, turnId: TURN.turnId }]);
   });
 
+  it('a control connection that broke the protocol leaves the turn its window; past it the end is not `lost`', async () => {
+    const node = addNode();
+    const peer = await online(node);
+    const turn = await startTurn(node, peer);
+    peer.socket.close(1009, 'too large');
+    await waitFor(() => turn.nodeEnd.state === 'detached');
+    expect(turn.mainEnd.isClosed).toBe(false); // it may still come back
+    await waitFor(() => turn.mainSeen.closes.length === 1, WINDOW_MS + 3_000);
+    expect(turn.mainSeen.closes[0]).toEqual({ initiatedLocally: true, reason: connectionLostReason(WINDOW_MS) });
+  });
+
   it('a turn-ended for a detached turn with no resume in flight (the agent came back without it) ends it now', async () => {
     const node = addNode();
     const peer = await online(node);
@@ -440,6 +451,22 @@ describe('RN-10b — a node turn survives a short connection drop (hub)', () => 
     (garbled.peer.socket as unknown as { _socket: Socket })._socket.write(Buffer.from([0xf3, 0x80, 0, 0, 0, 0]));
     await waitFor(() => garbled.seen.closes.length === 1);
     expect(garbled.seen.closes[0]?.lost).toBeUndefined();
+
+    // … and is replaced by the node's next connection before its own close is through (its end reads nothing more).
+    const again = addNode();
+    const replaced = await open(again);
+    const wire = (replaced.peer.socket as unknown as { _socket: Socket })._socket;
+    wire.pause();
+    wire.write(Buffer.from([0xf3, 0x80, 0, 0, 0, 0]));
+    await online(again, '0.4.0');
+    await waitFor(() => replaced.seen.closes.length === 1);
+    expect(replaced.seen.closes[0]).toMatchObject({ reason: 'replaced by a newer connection' });
+    expect(replaced.seen.closes[0]?.lost).toBeUndefined();
+
+    const left = await open(addNode()); // a clean close is a choice, with a `bye` or without
+    left.peer.socket.close(1000);
+    await waitFor(() => left.seen.closes.length === 1);
+    expect(left.seen.closes[0]?.lost).toBeUndefined();
 
     const running = await open(addNode());
     main.services.hub.close(); // this host stops: its restart resumes the turn, not a retry

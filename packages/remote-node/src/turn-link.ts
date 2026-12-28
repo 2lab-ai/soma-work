@@ -205,6 +205,11 @@ export interface TurnLink extends FrameChannel {
   /** Close the current link without ending the turn (its control connection ended): the window starts. */
   detach(reason: string): void;
   /**
+   * The peer's control connection broke the protocol. The window runs as ever — the peer may come back for the turn —
+   * but past it the end is not {@link ChannelClose.lost}: a protocol failure is not run again. A resume clears it.
+   */
+  protocolFailed(): void;
+  /**
    * End now, with nothing more delivered or resumed (the node revoked, this end stopping). `info.lost`: because the
    * peer lost the turn ({@link ChannelClose.lost}).
    */
@@ -344,6 +349,8 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
     finish(reason);
   };
 
+  /** {@link TurnLink.protocolFailed} since the last resume. */
+  let peerBroke = false;
   const startWindow = () => {
     if (windowTimer || state === 'finished') return;
     windowTimer = setTimeout(() => {
@@ -351,7 +358,7 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
       if (state === 'finished') return;
       // Live and nothing stuck: the connection came back and took what it had to.
       if (ready && stalledSeq === undefined) return;
-      fail(connectionLostReason(windowMs), { lost: true });
+      fail(connectionLostReason(windowMs), peerBroke ? {} : { lost: true });
     }, windowMs);
     windowTimer.unref?.();
   };
@@ -446,6 +453,7 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
         release(message.lastSeenSeq);
         ready = true;
         everReady = true;
+        peerBroke = false;
         if (endSeq !== undefined && message.lastSeenSeq >= endSeq) {
           finish('ended');
           return;
@@ -604,6 +612,9 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
       if (!current || state === 'finished') return;
       lost(reason);
       current.close(reason);
+    },
+    protocolFailed() {
+      peerBroke = true;
     },
     abandon(reason, info) {
       if (state === 'finished') return;
