@@ -380,7 +380,6 @@ async function main() {
         },
       );
       await works(made.key, prompt, projectOrder?.id);
-      dashboard.broadcastSessionUpdate();
       return {
         status: 'running',
         channel: submission.channelId,

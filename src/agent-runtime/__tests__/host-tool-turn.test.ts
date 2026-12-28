@@ -295,6 +295,8 @@ describe('how it ends', () => {
   it('a result without the words: what was said last is the answer', async () => {
     fake.messages = [assistant(text('Two tasks run')), done('')];
     expect(await runHostToolTurn(input())).toMatchObject({ end: 'done', text: 'Two tasks run' });
+    fake.messages = [delta('Two tasks'), done('')];
+    expect(await runHostToolTurn(input())).toMatchObject({ end: 'done', text: 'Two tasks' });
     fake.messages = [assistant(text('Two tasks run')), done(undefined as never)];
     expect(await runHostToolTurn(input())).toMatchObject({ end: 'done', text: 'Two tasks run' });
   });

@@ -237,6 +237,7 @@ async function parent(kills: number, messages: number): Promise<void> {
     `killed ${killed} times, ${messages} messages (${again} asked again), ${tasks.length} tasks, ${events.length} ends (${cut} cut)`,
   );
   const wrong = [
+    ...(tasks.length === messages ? [] : [`${tasks.length} tasks for ${messages} messages`]),
     ...[...Array(messages)]
       .map((_, n) => `job ${n + 1}`)
       .filter((job) => jobs.get(job) !== 1)

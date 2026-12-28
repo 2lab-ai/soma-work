@@ -324,6 +324,12 @@ describe('parseNewTaskSubmission — T2/T8/T9 server-side validation', () => {
     ...overrides,
   });
 
+  it('takes nothing that only the host may say: an order of a project’s chat, or whose leave there is', () => {
+    const order = { id: 'o-0123456789abcdef', title: 'Paint', letInBy: 'U0OWNER' };
+    const claimed = { projectOrder: order, projectLetInBy: 'U0OWNER', routeContext: { projectLetInBy: 'U0OWNER' } };
+    expect(parseNewTaskSubmission({ ...body(), ...claimed }, ctx)).toEqual(parseNewTaskSubmission(body(), ctx));
+  });
+
   it('accepts a complete submission and resolves the nickname to the model id', () => {
     const r = parseNewTaskSubmission(body(), ctx);
     expect(r).toEqual({

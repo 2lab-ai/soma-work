@@ -174,6 +174,10 @@ describe('a project’s chat', () => {
     expect((await say(OWNER, '  ')).status).toBe(400);
     expect((await say(OWNER, 'x'.repeat(12_001))).status).toBe(400);
     expect((await call(OWNER, 'POST', '', { text: 'hello' })).status).toBe(400);
+    const file = { name: 'a.txt', mimetype: 'text/plain', data: DOT };
+    for (const attachments of [Array(11).fill(file), [{ ...file, data: 'no base64!' }], [{ data: DOT }], 'a.txt']) {
+      expect((await say(OWNER, 'look', { attachments })).status).toBe(400);
+    }
     test.vault.setArchived(project.id, true);
     expect((await say(OWNER, 'hello')).status).toBe(409);
     expect((await call(OWNER, 'GET')).body.posts).toEqual([]);

@@ -62,7 +62,10 @@ export interface HostToolTurnInput {
 
 export interface HostToolTurnResult {
   end: 'done' | 'stopped' | 'limit' | 'failed';
-  /** What was said last; of a turn that did not come to its end, as far as it got. */
+  /**
+   * What was said last; of a turn that did not come to its end, as far as it got. Empty when the model said nothing:
+   * whether that is an answer is the caller's to say (a chat's turn may have given a task something instead).
+   */
   text: string;
   usage?: AgentUsage;
   error?: string;
@@ -147,7 +150,9 @@ export async function runHostToolTurn(input: HostToolTurnInput): Promise<HostToo
     name: input.server,
     tools: input.tools.map((each) =>
       tool(each.name, each.description, each.params, async (args: Record<string, unknown>) => {
-        // Stopped between the check and the call: what a person stopped, or was given up, starts nothing more.
+        // Stopped between the check and the call: what a person stopped, or was given up, starts nothing more. One that
+        // is on its way when that happens holds nothing up: the abort ends the CLI, and the query with it. What it has
+        // begun is its own to keep track of.
         const { text, isError } =
           input.signal.aborted || abort.signal.aborted
             ? { text: STOPPED, isError: true as const }
@@ -228,7 +233,7 @@ export async function runHostToolTurn(input: HostToolTurnInput): Promise<HostToo
       const why = errors || (silent ? SILENT : message.subtype === 'success' ? message.result : undefined);
       end = {
         end: limit ? 'limit' : failed ? 'failed' : 'done',
-        text: message.subtype === 'success' && !failed ? message.result || said : growing || said,
+        text: message.subtype === 'success' && !failed && message.result ? message.result : growing || said,
         ...(failed && !limit ? { error: why } : {}),
       };
       // The one turn is over: nothing after it is this turn's.
