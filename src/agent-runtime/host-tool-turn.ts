@@ -225,7 +225,7 @@ export async function runHostToolTurn(input: HostToolTurnInput): Promise<HostToo
   usage ??= calls.usage();
   if (input.signal.aborted) return { end: 'stopped', text: growing || said, ...(usage ? { usage } : {}) };
   return {
-    ...(end ?? { end: 'failed', text: said, error: 'the turn ended without a result' }),
+    ...(end ?? { end: 'failed', text: growing || said, error: 'the turn ended without a result' }),
     ...(usage ? { usage } : {}),
   };
 }

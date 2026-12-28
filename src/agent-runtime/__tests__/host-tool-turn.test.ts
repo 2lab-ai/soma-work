@@ -228,5 +228,8 @@ describe('how it ends', () => {
     expect(await runHostToolTurn(input())).toMatchObject({ end: 'failed', error: 'the CLI died' });
     fake.messages = [];
     expect((await runHostToolTurn(input())).end).toBe('failed');
+    // What was on the page stays: it is the newest there is.
+    fake.messages = [assistant(text('Let me look')), delta('Two ta')];
+    expect(await runHostToolTurn(input())).toMatchObject({ end: 'failed', text: 'Two ta' });
   });
 });

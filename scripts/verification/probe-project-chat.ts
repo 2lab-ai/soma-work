@@ -6,7 +6,7 @@
  *
  *   SOMA_CONFIG_DIR=$(mktemp -d) ANTHROPIC_API_KEY=local npx tsx scripts/verification/probe-project-chat.ts [model] [runs]
  *
- * It needs an llmux that answers at ANTHROPIC_BASE_URL. Prints each turn, and at the end which checks held; the exit
+ * It needs an llmux that answers, at ANTHROPIC_BASE_URL or its usual address. Prints each turn, and at the end which checks held; the exit
  * code is 1 when one did not.
  */
 
@@ -14,6 +14,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { runHostToolTurn } from '../../src/agent-runtime/host-tool-turn';
+import { assertLlmuxAnswers } from '../../src/auth/llmux-reachable';
+import { buildQueryEnv } from '../../src/auth/query-env-builder';
 import { calculateTokenCost } from '../../src/metrics/model-registry';
 import type { ProjectTaskView } from '../../src/projects/board';
 import type { ChatHost, TaskWait } from '../../src/projects/chat/port';
@@ -104,15 +106,7 @@ async function oneRun(run: number): Promise<void> {
     reopen: async (_project, taskId) => ({ ok: true, taskId }),
     leaveFor: () => undefined,
     nameOf: () => 'Kim',
-    account: async () => ({
-      model,
-      env: {
-        PATH: process.env.PATH,
-        HOME: dataDir,
-        ANTHROPIC_BASE_URL: process.env.ANTHROPIC_BASE_URL,
-        ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
-      },
-    }),
+    account: async () => ({ model, env: { ...buildQueryEnv().env, HOME: dataDir } }),
     think: async (input) => {
       const started = Date.now();
       let first = 0;
@@ -160,10 +154,11 @@ async function oneRun(run: number): Promise<void> {
     const orders = world.orders.length;
     calls.length = 0;
     console.log(`\n  Kim: ${text}`);
-    chats.say(project, { userId: OWNER, text });
+    const asked = chats.say(project, { userId: OWNER, text })?.post.id ?? '';
     await rest();
-    const post = written()[written().length - 1] as ChatPost;
-    console.log(`  project: ${post?.text}`);
+    const post = written().find((each) => each.answers?.includes(asked)) as ChatPost;
+    if (!post) throw new Error(`no answer to “${text}”: ${store.post(asked)?.error}`);
+    console.log(`  project: ${post.text}`);
     return { post, orders: world.orders.slice(orders), calls: [...calls] };
   };
   const end = async (answers: Record<string, string>) => {
@@ -244,11 +239,15 @@ async function oneRun(run: number): Promise<void> {
   const s4end = await end({
     [plan]: '기획서를 다 썼습니다: 매달 1일 결제, 실패하면 3일 간격으로 세 번 다시 시도, 해지는 다음 결제일부터.',
   });
-  const told = s4end.posts.length > 0;
+  const [build] = s4end.orders;
   check(
     'S4b the plan is done: the build starts without a new word, and the chat says so',
-    s4end.orders.length === 1 && told,
-    [shapes(s4end.orders), s4end.posts.length],
+    s4end.orders.length === 1 &&
+      // It is given the building: to the task that wrote the plan, or with what the plan says; and the post names it.
+      /구현/.test(build.text.split('덧붙인 맥락')[1] ?? '') &&
+      (build.taskId === plan || /3일|다음 결제일/.test(build.text)) &&
+      s4end.posts.some(({ text, tasks }) => /구현/.test(text) && tasks?.some(({ how }) => how !== 'report')),
+    [shapes(s4end.orders), s4end.posts.map(({ tasks }) => tasks)],
   );
   if (s4end.orders[0]?.taskId) await end({ [s4end.orders[0].taskId]: '구현을 마치고 PR을 열었습니다.' });
 
@@ -362,6 +361,8 @@ async function oneRun(run: number): Promise<void> {
 }
 
 async function main(): Promise<void> {
+  // Through llmux or not at all (rules/auth.md).
+  await assertLlmuxAnswers();
   for (let run = 1; run <= Number(runs); run += 1) {
     console.log(`\n=== run ${run}, ${model} ===`);
     await oneRun(run);
@@ -372,4 +373,7 @@ async function main(): Promise<void> {
   process.exit(results.every((result) => result.held) ? 0 : 1);
 }
 
-void main();
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

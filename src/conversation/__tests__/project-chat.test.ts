@@ -34,6 +34,7 @@ vi.mock('../../session-archive', () => ({ getArchiveStore: () => ({ listRecent: 
 
 const OWNER = 'U0OWNER1';
 const OTHER = 'U0OTHER1';
+const THIRD = 'U0THIRD1';
 const ADMIN = 'U0ADMIN1';
 const HOST = 'agents.example';
 const DOT = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
@@ -63,7 +64,7 @@ describe('a project’s chat', () => {
     process.env.ADMIN_USERS = ADMIN;
     (await import('../../admin-utils')).resetAdminUsersCache();
     const settings = (await import('../../user-settings-store')).userSettingsStore;
-    for (const user of [OWNER, OTHER, ADMIN]) settings.setUserProjects(user, true);
+    for (const user of [OWNER, OTHER, THIRD, ADMIN]) settings.setUserProjects(user, true);
     test = (await import('../../test-utils/project-vault')).openTestVault();
     project = test.project(OWNER);
     base = `/api/projects/${project.id}/chat`;
@@ -167,6 +168,16 @@ describe('a project’s chat', () => {
     expect((await call(OWNER, 'GET')).body.posts).toEqual([]);
   });
 
+  it('a request that was taken stays taken: its lost answer is given again after the project was archived', async () => {
+    const body = { requestId: 'req-00000abc', text: 'hello' };
+    const first = (await call(OWNER, 'POST', '', body)).body;
+    await answered(2);
+    test.vault.setArchived(project.id, true);
+    expect(await call(OWNER, 'POST', '', body)).toMatchObject({ status: 200, body: first });
+    // By its number and its person: the same number of someone else is another request.
+    expect((await call(OTHER, 'POST', '', body)).status).toBe(409);
+  });
+
   describe('someone else (O17, S11)', () => {
     it('their words wait for the owner; until then only they, the owner and an admin read them', async () => {
       expect((await say(OTHER, 'paint it')).body).toMatchObject({ ok: true, held: true });
@@ -255,8 +266,16 @@ describe('a project’s chat', () => {
       });
     await say(OWNER, 'hello');
     await vi.waitFor(async () => expect((await call(OWNER, 'GET')).body.busy).toMatchObject({ kind: 'person' }));
-    expect((await call(OTHER, 'POST', '/stop', {})).status).toBe(403);
-    expect((await call(OWNER, 'POST', '/stop', {})).body).toEqual({ ok: true, stopped: true });
+    const { turn } = (await call(OWNER, 'GET')).body.busy;
+    expect((await call(OTHER, 'POST', '/stop', { turn })).status).toBe(403);
+    // The reply that was on the page when it was pressed has ended: this one is not it.
+    expect((await call(OWNER, 'POST', '/stop', { turn: 't-0000000000000000' })).body).toEqual({
+      ok: true,
+      stopped: false,
+    });
+    expect((await call(OWNER, 'POST', '/stop', {})).body).toEqual({ ok: true, stopped: false });
+    expect(stopped).toBe(false);
+    expect((await call(OWNER, 'POST', '/stop', { turn })).body).toEqual({ ok: true, stopped: true });
     await answered(2);
     expect(stopped).toBe(true);
     expect((await seen(OWNER))[1]).toMatchObject({ text: 'Half an', cut: 'stopped' });
@@ -266,6 +285,9 @@ describe('a project’s chat', () => {
     const failed = (await seen(OWNER))[2];
     expect(failed).toMatchObject({ state: 'failed' });
     think = async () => ({ end: 'done', text: 'Now.' });
+    // It would be answered on their account: nobody asks for it but them.
+    test.vault.allow(project.id, { userId: THIRD, by: OWNER });
+    expect((await call(THIRD, 'POST', `/posts/${failed.id}/again`, {})).status).toBe(403);
     expect((await call(OWNER, 'POST', `/posts/${failed.id}/again`, {})).status).toBe(200);
     await answered(4);
     expect((await call(OWNER, 'POST', `/posts/${failed.id}/again`, {})).status).toBe(409);
@@ -274,11 +296,11 @@ describe('a project’s chat', () => {
   it('a picture is shown, any other file only downloaded, each for who sees its post', async () => {
     const files = [
       { name: 'a b.png', mimetype: 'image/png', data: DOT },
-      { name: 'x.html', mimetype: 'text/html', data: Buffer.from('<script>1</script>').toString('base64') },
+      { name: "x (1)'s.html", mimetype: 'text/html', data: Buffer.from('<script>1</script>').toString('base64') },
     ];
     await say(OTHER, 'look', { attachments: files });
     const [post] = await seen(OTHER);
-    expect(post.files.map((file: { name: string }) => file.name)).toEqual(['a b.png', 'x.html']);
+    expect(post.files.map((file: { name: string }) => file.name)).toEqual(['a b.png', "x (1)'s.html"]);
     const [picture, page] = await Promise.all(
       post.files.map((file: { id: string }) => call(OWNER, 'GET', `/files/${file.id}`)),
     );
@@ -288,7 +310,11 @@ describe('a project’s chat', () => {
       "inline; filename*=UTF-8''a%20b.png",
     ]);
     expect(page.headers['content-type']).toBe('application/octet-stream');
-    expect(page.headers['content-disposition']).toMatch(/^attachment/);
+    expect(page.headers['content-disposition']).toBe("attachment; filename*=UTF-8''x%20%281%29%27s.html");
+    expect(page.headers['cache-control']).toBe('private, no-store');
+    // Someone who sees the project and not these words, which still wait for the owner.
+    expect(await seen(THIRD)).toEqual([]);
+    for (const { id: file } of post.files) expect((await call(THIRD, 'GET', `/files/${file}`)).status).toBe(404);
     expect(page.headers['x-content-type-options']).toBe('nosniff');
     expect((await call(OWNER, 'GET', '/files/f-0000000000000000')).status).toBe(404);
     expect((await call(OWNER, 'GET', '/files/..%2Fproject.json')).status).toBe(404);

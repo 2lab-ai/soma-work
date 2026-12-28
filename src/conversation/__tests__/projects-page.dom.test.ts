@@ -449,7 +449,7 @@ describe('the project’s chat', () => {
 
   it('the reply as it is written, with what it does; 멈추기 for whoever may', async () => {
     await open();
-    const busy = { kind: 'person', at: 1, stops: true };
+    const busy = { turn: 't-1', kind: 'person', at: 1, stops: true };
     await chat([mine('u1', { state: 'running' })], { busy });
     expect(lines()).toEqual(['생각하는 중 멈추기']);
     await push({ type: 'reply', reply: { text: '', doing: 'list_tasks' } });
@@ -457,7 +457,7 @@ describe('the project’s chat', () => {
     await push({ type: 'reply', reply: { text: 'Half an' } });
     expect(texts('#ch-posts .ch-text')).toEqual(['Half an']);
     $('[data-act="chStop"]').click();
-    expect(last()).toMatchObject({ url: `/api/projects/${ID}/chat/stop` });
+    expect(last()).toMatchObject({ url: `/api/projects/${ID}/chat/stop`, body: { turn: 't-1' } });
     await chat([mine('u1'), post('a1', { text: 'Half an', cut: 'stopped' })]);
     await push({ type: 'reply', reply: null });
     expect(texts('#ch-posts .ch-text')).toEqual(['Half an']);
@@ -474,6 +474,10 @@ describe('the project’s chat', () => {
     expect(lines()[0]).toBe('앞의 말에 답한 뒤 이어서 답합니다');
     await chat([mine('u1', { state: 'failed', error: 'llmux가 답하지 않습니다' })]);
     expect(lines()).toEqual(['llmux가 답하지 않습니다 다시 묻기']);
+    // Someone else's is theirs to ask again: it is answered on their account.
+    await chat([mine('u1', { state: 'failed', mine: undefined })]);
+    expect(all('[data-act="chAgain"]')).toEqual([]);
+    await chat([mine('u1', { state: 'failed' })]);
     $('[data-act="chAgain"]').click();
     expect(last()).toMatchObject({ url: `/api/projects/${ID}/chat/posts/u1/again` });
   });

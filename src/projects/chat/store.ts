@@ -332,19 +332,20 @@ export class ChatStore {
     return this.read().posts.find((post) => post.id === id) ?? this.older().find((post) => post.id === id);
   }
 
-  /** Posts before the live file, the newest first. */
+  /** The posts of one numbered file, the oldest first. The highest number (`rolled`) is the newest. */
+  olderFile(n: number): ChatPost[] {
+    const read = readJsonWithBackup(this.file(n), (raw) => {
+      if (!isRecord(raw) || !rows(raw.posts)) throw new Error('not a chat');
+      return raw.posts as unknown as ChatPost[];
+    });
+    const live = new Set(this.read().posts.map((post) => post.id));
+    return (read ?? []).filter((post) => !live.has(post.id));
+  }
+
+  /** All posts before the live file, the newest first. */
   older(): ChatPost[] {
-    const { rolled, posts } = this.read();
-    const live = new Set(posts.map((post) => post.id));
-    const out: ChatPost[] = [];
-    for (let n = rolled; n > 0; n -= 1) {
-      const read = readJsonWithBackup(this.file(n), (raw) => {
-        if (!isRecord(raw) || !rows(raw.posts)) throw new Error('not a chat');
-        return raw.posts as unknown as ChatPost[];
-      });
-      for (const post of [...(read ?? [])].reverse()) if (!live.has(post.id)) out.push(post);
-    }
-    return out;
+    const { rolled } = this.read();
+    return Array.from({ length: rolled }, (_, n) => this.olderFile(rolled - n).reverse()).flat();
   }
 
   /** A person's words. The same request again is the post that is there. */

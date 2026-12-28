@@ -169,9 +169,12 @@ async function child(dir: string, epoch: number, messages: number): Promise<void
   }
 }
 
+/** Longer than any process of it takes, on a busy machine too: one that hangs is a failure and not a wait. */
+const HANGS_MS = 10 * 60_000;
+
 /** One process on the folder. `killAfter`: SIGKILL so long after it is up; none: it ends by itself. */
 const live = (args: string[], killAfter?: number) =>
-  new Promise<{ code: number | null; errors: string }>((resolve) => {
+  new Promise<{ code: number | null; errors: string }>((resolve, reject) => {
     const env = {
       PATH: process.env.PATH,
       HOME: args[1],
@@ -186,7 +189,14 @@ const live = (args: string[], killAfter?: number) =>
     bot.stdout.on('data', (chunk) => {
       if (killAfter !== undefined && String(chunk).includes('READY')) setTimeout(() => bot.kill('SIGKILL'), killAfter);
     });
-    bot.on('exit', (code) => resolve({ code, errors }));
+    const hangs = setTimeout(() => {
+      bot.kill('SIGKILL');
+      reject(new Error(`a process did not come to its end in ${HANGS_MS / 60_000} minutes: ${errors.slice(-2000)}`));
+    }, HANGS_MS);
+    bot.on('exit', (code) => {
+      clearTimeout(hangs);
+      resolve({ code, errors });
+    });
   });
 
 async function parent(kills: number, messages: number): Promise<void> {

@@ -401,6 +401,8 @@ async function main() {
   const { leaveFor, tellProjectChat } = await import('../src/projects/chat/wire');
   const { runHostToolTurn } = await import('../src/agent-runtime/host-tool-turn');
   const { calculateTokenCost } = await import('../src/metrics/model-registry');
+  const { assertLlmuxAnswers } = await import('../src/auth/llmux-reachable');
+  const { buildQueryEnv } = await import('../src/auth/query-env-builder');
   const { InstructionApprovals, setInstructionApprovals } = await import('../src/instruction-approval');
   const approvals = new InstructionApprovals({
     storeFile: `${DATA_DIR}/projects-page-asks.json`,
@@ -511,14 +513,11 @@ async function main() {
       reopen: (at, taskId, by) => reopenProjectTask(at.id, taskId, by),
       leaveFor,
       nameOf: (user) => names[user] ?? user,
-      account: async () => ({
-        env: {
-          PATH: process.env.PATH,
-          HOME: cwd,
-          ANTHROPIC_BASE_URL: process.env.ANTHROPIC_BASE_URL,
-          ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
-        },
-      }),
+      // With a real model through llmux or not at all (rules/auth.md).
+      account: async () => {
+        if (model) await assertLlmuxAnswers();
+        return { env: { ...buildQueryEnv().env, HOME: cwd } };
+      },
       modelOf: () => ({ model: model ?? 'none', effort: 'medium' }),
       think: (input) => (model ? runHostToolTurn({ ...input, cwd, prices: { calculateTokenCost } }) : scripted(input)),
       heard: projectChatChanged,

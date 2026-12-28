@@ -63,4 +63,8 @@ Loop: [`loop.md`](loop.md) · 라운드가 닫힐 때마다 맨 아래에 붙인
 | S14 | 시험 `what someone told a task directly, and what came of it, is there for the chat to read (S14)` |
 | S16 | 시험 `on a phone the chat is the first tab, and a task, its list and the chat are one press apart (S16)` |
 
-위 표의 "봇" 열은 이 고침 전의 코드에서 지난 것이다.
+위 표의 "봇" 열은 이 고침 전의 코드에서 지난 것이라, 고친 코드(`b61fdaa28`)로 S1–S12 · S14 · S15를 처음부터 다시 지났다. 모두 맞았다:
+
+- S9: `SIGKILL` 세 번, 보고는 저마다 한 번. S10: 한도 1에서 도는 중에 3.6초 만에 답. S11: 허락 전 작업 0 · 허락 뒤 모델 호출은 모두 그 사람의 키. S12: 비공개 채널의 작업이 다른 사람의 채팅 · 화면 · 번호 어디에도 없음.
+- S8: 진짜 권한 확인에 멈춘 작업에 "응 그거 진행해" → 아무것도 가지 않고, 작업에서 승인하자 이어짐.
+- 닫은 작업(O4): 이번에는 다시 열리지 않아 기록을 넣은 새 작업으로 이어졌고 그렇게 말했다. 시험용 폴더를 옮겨 둔 탓에 봇이 되살릴 폴더를 자기 것으로 보지 않았다. 다시 열리는 길은 앞의 지남에서 확인했다.

@@ -437,7 +437,9 @@ describe('what is written while it answers is not lost (O22)', () => {
       });
     await say('long answer please');
     expect(chats.growing(project.id)?.text).toBe('Half');
-    expect(chats.stop(project.id)).toBe(true);
+    const { turn } = chats.chat(project.id).read();
+    expect(chats.stop(project.id, 't-0')).toBe(false);
+    expect(chats.stop(project.id, turn?.id ?? '')).toBe(true);
     await settle();
     expect(last()).toMatchObject({ text: 'Half', cut: 'stopped' });
   });

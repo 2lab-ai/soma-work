@@ -4,8 +4,8 @@
  *
  *   GET    /api/projects/:id/chat[?before=<post>]     the chat, or the posts before one
  *   POST   /api/projects/:id/chat                     { requestId, text, attachments? }   say something
- *   POST   /api/projects/:id/chat/stop                stop the reply that is being written
- *   POST   /api/projects/:id/chat/posts/:post/again   answer a post whose answer failed
+ *   POST   /api/projects/:id/chat/stop                { turn }   stop that reply, while it is being written
+ *   POST   /api/projects/:id/chat/posts/:post/again   answer one's own post whose answer failed
  *   POST   /api/projects/:id/chat/suggestions/:suggestion   start what the project suggests
  *   GET    /api/projects/:id/chat/files/:file         a file someone attached
  *
@@ -103,17 +103,16 @@ export function chatView(viewer: ProjectViewer, seen: SeenProject, boardOf: Boar
   const endIn = (all: readonly ChatPost[]) =>
     before === undefined ? all.length : all.findIndex((post) => post.id === before);
   let all = posts.filter(visible);
-  let older = rolled > 0;
-  // The older files are read only for a page that reaches into them.
-  if (older && endIn(all) < PAGE) {
-    all = [...chat.older().reverse().filter(visible), ...all];
-    older = false;
-  }
+  // The older files one by one, and only as far as the page reaches.
+  let left = rolled;
+  for (; left > 0 && endIn(all) <= PAGE; left -= 1) all = [...chat.olderFile(left).filter(visible), ...all];
   const end = Math.max(endIn(all), 0);
   return {
     posts: all.slice(Math.max(end - PAGE, 0), end).map((post) => postJson(see, post)),
-    more: end > PAGE || older,
-    ...(turn ? { busy: { kind: turn.kind, at: turn.at, stops: mayStop(viewer, project, turn.userId) } } : {}),
+    more: end > PAGE || left > 0,
+    ...(turn
+      ? { busy: { turn: turn.id, kind: turn.kind, at: turn.at, stops: mayStop(viewer, project, turn.userId) } }
+      : {}),
   };
 }
 
@@ -126,6 +125,10 @@ export function replyView(viewer: ProjectViewer, seen: SeenProject) {
   if (!growing || (growing.userId !== viewer.userId && !seen.isOwner)) return undefined;
   return { text: growing.text, ...(growing.doing ? { doing: growing.doing } : {}) };
 }
+
+/** A name in a header (RFC 5987): `encodeURIComponent` leaves these four, and `'` ends the word there. */
+const headerWord = (name: string): string =>
+  encodeURIComponent(name).replace(/['()*]/g, (each) => `%${each.charCodeAt(0).toString(16).toUpperCase()}`);
 
 const NO_CHAT = '프로젝트 채팅이 아직 준비되지 않았습니다. 잠시 뒤에 다시 시도해 주세요';
 const PICTURES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
@@ -164,6 +167,11 @@ export function registerProjectChatRoutes(
       const { requestId, text, attachments } = request.body ?? {};
       const refuse = (status: number, error: string) => void reply.status(status).send({ error });
       if (!isRequestId(requestId) || typeof text !== 'string') return refuse(400, '잘못된 요청입니다');
+      // It was taken and the answer got lost: that stays so, whatever became of the project since.
+      const known = chats.said(project.id, viewer.userId, requestId);
+      const taken = (post: ChatPost) =>
+        void reply.send({ ok: true, post: post.id, ...(post.state === 'held' ? { held: true } : {}) });
+      if (known) return taken(known);
       if (text.length > NEW_TASK_LIMITS.maxPromptChars) {
         return refuse(400, `한 번에 ${NEW_TASK_LIMITS.maxPromptChars.toLocaleString('en-US')}자까지 보낼 수 있습니다`);
       }
@@ -181,21 +189,23 @@ export function registerProjectChatRoutes(
         ...(may ? {} : adminModeOpts(request) ? { letInBy: viewer.userId } : { held: true }),
       });
       if (!said) return refuse(409, NO_CHAT);
-      reply.send({ ok: true, post: said.post.id, ...(said.post.state === 'held' ? { held: true } : {}) });
+      taken(said.post);
     }),
   );
 
   server.post<OnProject>(
     '/api/projects/:id/chat/stop',
     write,
-    onChat((chats, project, _request, reply, viewer) => {
+    onChat((chats, project, request, reply, viewer) => {
       const { turn } = chats.chat(project.id).read();
       if (turn && !mayStop(viewer, project, turn.userId)) {
         return void reply
           .status(403)
           .send({ error: '물어본 사람과 이 프로젝트에 지시할 수 있는 사람만 멈출 수 있습니다' });
       }
-      reply.send({ ok: true, stopped: chats.stop(project.id) });
+      // The one the person saw. By now it may have ended and the next one may be answering someone else.
+      const { turn: seen } = request.body ?? {};
+      reply.send({ ok: true, stopped: typeof seen === 'string' && chats.stop(project.id, seen) });
     }),
   );
 
@@ -207,7 +217,8 @@ export function registerProjectChatRoutes(
       const post = posts.find((each) => each.id === request.params.post);
       if (!post)
         return void reply.status(409).send({ error: '오래된 말이라 다시 물을 수 없습니다. 새로 적어 보내 주세요' });
-      if (post.userId !== viewer.userId && !projectVault().mayInstruct(project, viewer.userId)) {
+      // It is answered on their account.
+      if (post.userId !== viewer.userId) {
         return void reply.status(403).send({ error: '쓴 사람만 다시 물을 수 있습니다' });
       }
       const refused = newTaskRefusal(viewer, project.id, {});
@@ -248,12 +259,13 @@ export function registerProjectChatRoutes(
       }
       const picture = PICTURES.has(file.mimetype);
       reply
-        .header('Cache-Control', 'private, max-age=3600')
+        // Who may see it is asked every time.
+        .header('Cache-Control', 'private, no-store')
         .header('X-Content-Type-Options', 'nosniff')
         .header('Content-Security-Policy', "default-src 'none'; sandbox")
         .header(
           'Content-Disposition',
-          `${picture ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(file.name)}`,
+          `${picture ? 'inline' : 'attachment'}; filename*=UTF-8''${headerWord(file.name)}`,
         )
         .type(picture ? file.mimetype : 'application/octet-stream')
         .send(chats.file(project.id, file).data);

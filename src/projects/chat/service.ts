@@ -166,13 +166,20 @@ export class ProjectChats {
     const { chat } = this.of(project.id);
     chat.open();
     const { files = [], requestId, ...given } = input;
-    const known = requestId && chat.read().posts.find((p) => p.requestId === requestId && p.userId === input.userId);
+    const known = this.said(project.id, input.userId, requestId);
     if (known) return { post: known, made: false };
     const kept = files.map((file) => keepChatFile(this.dataDir, project.id, file));
     const said = chat.say({ ...given, requestId, ...(kept.length ? { files: kept } : {}) });
     this.changed(project.id);
     this.poke(project.id);
     return said;
+  }
+
+  /** The post a request of this person has made already. */
+  said(projectId: string, userId: string, requestId: string | undefined): ChatPost | undefined {
+    const { chat } = this.of(projectId);
+    if (!requestId || !chat.exists()) return undefined;
+    return chat.read().posts.find((post) => post.requestId === requestId && post.userId === userId);
   }
 
   /** Words that wait for the project's owner: they take their turn once let in, or go no further. */
@@ -193,11 +200,12 @@ export class ProjectChats {
     return true;
   }
 
-  /** Stop the reply that is being written. What it gave to tasks already goes on. */
-  stop(projectId: string): boolean {
-    const { stop } = this.of(projectId);
-    stop?.abort('user-stop');
-    return !!stop;
+  /** Stop this reply while it is being written, and no later one. What it gave to tasks already goes on. */
+  stop(projectId: string, turnId: string): boolean {
+    const { stop, chat } = this.of(projectId);
+    if (!stop || chat.read().turn?.id !== turnId) return false;
+    stop.abort('user-stop');
+    return true;
   }
 
   /** A press on a suggestion: the person who pressed starts it, once. */

@@ -212,6 +212,7 @@ export interface OnProject {
       // A cron job's fields (project-crons.ts).
       | 'prompt'
       | 'expression'
+      | 'turn'
       | 'channel'
       | 'mode'
       | 'whole'
