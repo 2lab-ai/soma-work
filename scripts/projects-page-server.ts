@@ -18,7 +18,10 @@ const OTHER = 'U0SOMEONE';
 
 async function main() {
   // Permission prompts are files in the machine's temporary folder: this server's own, not those of a bot that runs here.
-  if (process.env.DATA_DIR) process.env.TMPDIR = `${process.env.DATA_DIR}/tmp`;
+  if (process.env.DATA_DIR) {
+    process.env.TMPDIR = `${process.env.DATA_DIR}/tmp`;
+    (await import('node:fs')).mkdirSync(process.env.TMPDIR, { recursive: true });
+  }
   // The English catalogs, as src/index.ts loads them: an en cookie sees the page in English.
   await import('@soma/common/i18n-en');
   const { SessionRegistry } = await import('../src/session-registry');

@@ -292,13 +292,19 @@ describe('how it ends', () => {
     }
   });
 
-  it('a result without the words: what was said last is the answer', async () => {
-    fake.messages = [assistant(text('Two tasks run')), done('')];
-    expect(await runHostToolTurn(input())).toMatchObject({ end: 'done', text: 'Two tasks run' });
-    fake.messages = [delta('Two tasks'), done('')];
-    expect(await runHostToolTurn(input())).toMatchObject({ end: 'done', text: 'Two tasks' });
-    fake.messages = [assistant(text('Two tasks run')), done(undefined as never)];
-    expect(await runHostToolTurn(input())).toMatchObject({ end: 'done', text: 'Two tasks run' });
+  it('a result without words: what was being written is the answer, what was said before a tool call is none', async () => {
+    const look = assistant(text('Let me look'), {
+      type: 'tool_use',
+      id: 't',
+      name: 'mcp__project__list_tasks',
+      input: {},
+    });
+    for (const nothing of [done(''), done(undefined as never)]) {
+      fake.messages = [look, delta('Two tasks'), nothing];
+      expect(await runHostToolTurn(input())).toMatchObject({ end: 'done', text: 'Two tasks' });
+      fake.messages = [look, nothing];
+      expect(await runHostToolTurn(input())).toMatchObject({ end: 'done', text: '' });
+    }
   });
 
   it('too many steps', async () => {

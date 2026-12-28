@@ -178,6 +178,10 @@ describe('a project’s chat', () => {
     for (const attachments of [Array(11).fill(file), [{ ...file, data: 'no base64!' }], [{ data: DOT }], 'a.txt']) {
       expect((await say(OWNER, 'look', { attachments })).status).toBe(400);
     }
+    // Refused is refused: nothing is kept, and nobody answers.
+    expect(chats.chat(project.id).read()).toMatchObject({ posts: [] });
+    expect(chats.chat(project.id).read().turn).toBeUndefined();
+    expect(fs.existsSync(path.join(test.dir, 'project-vault', project.id, 'chat-files'))).toBe(false);
     test.vault.setArchived(project.id, true);
     expect((await say(OWNER, 'hello')).status).toBe(409);
     expect((await call(OWNER, 'GET')).body.posts).toEqual([]);
@@ -188,6 +192,8 @@ describe('a project’s chat', () => {
     const first = (await call(OWNER, 'POST', '', body)).body;
     await answered(2);
     test.vault.setArchived(project.id, true);
+    // Known by what is on disk, not by this process.
+    chats.forget(project.id);
     expect(await call(OWNER, 'POST', '', body)).toMatchObject({ status: 200, body: first });
     // By its number and its person: the same number of someone else is another request.
     expect((await call(OTHER, 'POST', '', body)).status).toBe(409);
