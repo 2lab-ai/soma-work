@@ -23,22 +23,10 @@
 import { createSdkMcpServer, type McpSdkServerConfigWithInstance, tool } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
 import type { ExecutionContext } from '../agent-runtime/execution-context';
-import { NEW_TASK_LIMITS } from '../conversation/new-task';
 import type { ConversationSession, EpicPlan } from '../types';
 import { ChildFolderError, foldersOverlap, removeMadeFolders, resolveChildFolder } from './epic-child-folder';
 import { EPIC_CHILD_MAX, EpicPlanError, epicNodeStatus, isEpicDone, type PlanWriteInput } from './epic-plan';
-
-/** A child's card title: the first non-empty line, cut at this many characters. */
-const CHILD_TITLE_MAX = 80;
-
-/** A child's card title: the given text's first non-empty line, cut at {@link CHILD_TITLE_MAX}. */
-function childTitleOf(text: string): string {
-  const line = text
-    .split('\n')
-    .map((l) => l.trim())
-    .find((l) => l.length > 0);
-  return (line ?? '').slice(0, CHILD_TITLE_MAX);
-}
+import { instructionProblem, taskTitleOf } from './thread-handover';
 
 /** D9 a — an epic has at most this many children (closed and archived ones count): `epic-plan.ts`. */
 export { EPIC_CHILD_MAX };
@@ -181,20 +169,6 @@ function isCalendarDay(day: string): boolean {
 const folderOf = (s: ConversationSession): string | undefined => s.sessionWorkingDir || s.workingDirectory;
 
 /**
- * Why an instruction cannot be given, or undefined: the new-task bounds (not empty, at most
- * `NEW_TASK_LIMITS.maxPromptChars`) and plain text only — never a command (fable #700 R1).
- */
-function instructionProblem(instruction: string): ToolResult | undefined {
-  const text = instruction.trim();
-  if (text === '') return refuse('empty-instruction', 'an instruction cannot be empty');
-  if (instruction.length > NEW_TASK_LIMITS.maxPromptChars) {
-    return refuse('too-long', `an instruction is at most ${NEW_TASK_LIMITS.maxPromptChars} characters`);
-  }
-  if (/^[/%!$]/.test(text)) return refuse('command', 'an instruction is plain text — it cannot start with / % ! or $');
-  return undefined;
-}
-
-/**
  * `child_status()` — the plan tree with each node's status and verdict, and every child the epic made.
  * Node status here is the records' (D5). The board overlays what it shows (D11 — a running node whose
  * child sits on a permission prompt reads needs-input there).
@@ -316,7 +290,7 @@ export function epicTools(ctx: EpicExecutionContext) {
       if ('content' in found) return found;
       const { host: h, epic } = found;
       const bad = instructionProblem(args.instruction);
-      if (bad) return bad;
+      if (bad) return refuse(bad.code, bad.error);
       const node = epic.plan?.nodes.find((n) => n.id === args.planNodeId);
       if (!node)
         return refuse('no-such-node', `the plan has no node ${args.planNodeId} — write it with plan_write first`);
@@ -350,7 +324,7 @@ export function epicTools(ctx: EpicExecutionContext) {
         planNodeId: args.planNodeId,
         instruction: args.instruction,
         // The card's title rule (the launcher's): the first non-empty line, 80 characters.
-        title: childTitleOf(args.title ?? '') || childTitleOf(node.title),
+        title: taskTitleOf(args.title ?? '') || taskTitleOf(node.title),
         ...(dir ? { workingDirectory: dir } : {}),
       });
       if (!spawned.ok) {
@@ -385,7 +359,7 @@ export function epicTools(ctx: EpicExecutionContext) {
       const child = liveChildrenOf(h, epic).find((c) => c.taskId === args.childId);
       if (!child) return refuse('closed', `${args.childId} is closed — spawn a new child for its node`);
       const bad = instructionProblem(args.instruction);
-      if (bad) return bad;
+      if (bad) return refuse(bad.code, bad.error);
       if (!h.isRunning(child)) {
         const theirs = folderOf(child);
         const sibling = theirs ? overlappingSibling(h, epic, theirs, child.taskId) : undefined;

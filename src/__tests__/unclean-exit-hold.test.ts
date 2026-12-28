@@ -30,7 +30,7 @@ import { phaseOf } from '@soma/slack/goal/read';
 import { SessionRegistry } from '../session-registry';
 import { resetGoalContinuationOnUserMessage } from '../slack/goal-continuation';
 import { SlackHandler } from '../slack-handler';
-import { chainEndOf } from '../task-turn/epic-slack';
+import { chainEndOf } from '../task-turn/thread-handover';
 import type { ConversationSession } from '../types';
 
 const SESSIONS_FILE = path.join(TEST_DIR, 'sessions.json');

@@ -29,6 +29,7 @@ import { ADMIN_MODE_ROUTE } from '../instruction-approval';
 import { Logger } from '../logger';
 import { MessageFormatter } from '../slack/message-formatter';
 import { type SessionTheme, ThreadHeaderBuilder } from '../slack/thread-header-builder';
+import { settleWithin } from '../task-turn/thread-handover';
 import {
   buildNewTaskInstructionMessage,
   composeTaskText,
@@ -148,28 +149,6 @@ const COMMAND_FAILED = '⚠️ 명령을 처리하지 못했습니다. 대시보
 function reason(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
   return message.length > 300 ? `${message.slice(0, 300)}…` : message;
-}
-
-/**
- * Wait for a best-effort post at most `ms` (#955 review, astra P2): Slack's client has no request
- * timeout and retries rate limits, so an unbounded wait on an optional reply would hold back the
- * work it precedes. Never throws; the post may still land after the wait ends.
- */
-function settleWithin(post: Promise<unknown>, ms: number): Promise<{ failed?: unknown; timedOut?: true }> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve({ timedOut: true }), ms);
-    timer.unref?.();
-    post.then(
-      () => {
-        clearTimeout(timer);
-        resolve({});
-      },
-      (error: unknown) => {
-        clearTimeout(timer);
-        resolve({ failed: error });
-      },
-    );
-  });
 }
 
 /**

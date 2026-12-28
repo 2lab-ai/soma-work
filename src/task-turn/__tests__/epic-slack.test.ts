@@ -15,7 +15,8 @@
  *   W3 the tree's limits refuse a wake: the events stay pending, one retry.
  */
 import { describe, expect, it, vi } from 'vitest';
-import { chainEndOf, createSlackEpicHost, createSlackEpicWaker, readLatestFinal } from '../epic-slack';
+import { createSlackEpicHost, createSlackEpicWaker } from '../epic-slack';
+import { chainEndOf, readLatestFinal } from '../thread-handover';
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 /** The instruction reply under a child's header root (#955): posted at once in the tests that hold the root post. */
