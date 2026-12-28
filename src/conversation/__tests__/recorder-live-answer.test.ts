@@ -85,7 +85,8 @@ describe('the answer of a running turn', () => {
       'Reading the code.\n\nFound it.',
       'Reading the code.\n\nFound it.\n\nFixed.',
     ]);
-    expect(summarizeResponse).toHaveBeenCalledTimes(1);
+    // Once the answer is on disk.
+    await vi.waitFor(() => expect(summarizeResponse).toHaveBeenCalledTimes(1));
   });
 
   it('A6: a message sent to the thread stands where it was said, and stays when the answer settles', async () => {

@@ -159,8 +159,9 @@ export function createThreadOutput(slackApi: ThreadOutputApi, listeners: ThreadO
         const sent = await sendMarkdown(async ({ text, blocks }) => {
           if (signal?.aborted) throw new Error('The call was cancelled');
           const posted = await slackApi.postMessage(channel, text, { threadTs, ...(blocks ? { blocks } : {}) });
-          if (!posted.ts) throw new Error('Slack accepted the message but returned no message ts');
+          // Taken is there, whatever the answer lacks.
           landed();
+          if (!posted.ts) throw new Error('Slack accepted the message but returned no message ts');
           return posted;
         }, markdown);
         if (conversationId) tell('onSaid', () => listeners.onSaid?.(conversationId, markdown));
