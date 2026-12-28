@@ -116,7 +116,12 @@ describe('ToolFormatter — a save to a project’s memory', () => {
       result: [
         {
           type: 'text',
-          text: JSON.stringify({ type: 'model_command_result', commandId, ok: true, payload: { message: 'WORDS' } }),
+          text: JSON.stringify({
+            type: 'model_command_result',
+            commandId,
+            ok: true,
+            payload: { ok: true, message: 'WORDS' },
+          }),
         },
       ],
     });
@@ -137,6 +142,8 @@ describe('ToolFormatter — a save to a project’s memory', () => {
     expect(refused).not.toContain('WORDS');
     const done = ToolFormatter.formatToolResult(answer('PROJECT_MEMORY', { ok: true, message: 'WORDS' }), 1200);
     expect(done).toContain('🟢 *MCP Result: model-command → run* (1.2s)');
+    // Nor is one that does not say that it was done.
+    expect(ToolFormatter.formatToolResult(answer('PROJECT_MEMORY', { message: 'WORDS' }), 1200)).toContain('🔴');
     // Only the project memory's answers are read this way.
     expect(ToolFormatter.formatToolResult(answer('GET_SESSION', { ok: false }), 1200)).toContain('🟢');
   });
