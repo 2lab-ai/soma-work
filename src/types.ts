@@ -161,6 +161,8 @@ export interface ActionPanelState {
   messageTs?: string;
   choiceMessageTs?: string;
   choiceMessageLink?: string;
+  /** The "at work" line in the thread, while one stands there (`@soma/slack/working-line`): taken away by whoever comes next. */
+  workingLineTs?: string;
   latestResponseTs?: string;
   latestResponseLink?: string;
   turnSummary?: string;

@@ -49,6 +49,8 @@ export interface ActionPanelState {
   choiceBlocks?: any[];
   choiceMessageTs?: string;
   choiceMessageLink?: string;
+  /** The "at work" line in the thread, while one stands there (`working-line.ts`): taken away by whoever comes next. */
+  workingLineTs?: string;
   latestResponseLink?: string;
   turnSummary?: string;
   pendingChoice?: {

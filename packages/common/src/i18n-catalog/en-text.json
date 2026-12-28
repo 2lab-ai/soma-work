@@ -2838,5 +2838,7 @@
   "카드 주인의 llmux 키로 노드 턴을 계량할 수 없습니다": "The node turn cannot be metered to the card owner's llmux key",
   "llmux가 {0} 에서 응답하지 않아 요청을 처리하지 못했습니다 ({1}). 봇이 도는 컴퓨터에서 llmux를 켜거나(`llmux serve`), 주소가 틀렸다면 관리자가 `auth` 카드의 어드민 모드에서 고쳐야 합니다. 그다음 다시 보내 주세요.": "llmux does not answer at {0}, so your request was not handled ({1}). Start llmux on the bot's machine (`llmux serve`), or, if the address is wrong, an admin fixes it in the `auth` card's Admin mode. Then send your message again.",
   "주소가 URL이 아님": "the address is not a URL",
-  "Claude 계정은 llmux가 관리합니다 — 계정 추가·전환은 llmux에서 하고, 봇의 llmux 연결은 `auth`로 봅니다.": "Claude accounts are managed in llmux — add and switch accounts there; `auth` shows the bot's llmux connection."
+  "Claude 계정은 llmux가 관리합니다 — 계정 추가·전환은 llmux에서 하고, 봇의 llmux 연결은 `auth`로 봅니다.": "Claude accounts are managed in llmux — add and switch accounts there; `auth` shows the bot's llmux connection.",
+  "⏳ *작업 중* · {0} · {1} 시작": "⏳ *Working* · {0} · started {1}",
+  "⏳ *작업 중* · {0} 시작": "⏳ *Working* · started {0}"
 }

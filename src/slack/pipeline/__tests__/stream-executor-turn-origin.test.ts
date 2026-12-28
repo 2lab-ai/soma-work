@@ -226,6 +226,45 @@ describe('T1.1 — the recorded user turn says who put it there', () => {
     expect(instr()[0]).toMatchObject({ text: '/compact', by: 'system', compactTurn: true });
   });
 
+  // .prd/49 §5 (#1721) — only a thread whose status card is its root has an empty tail to speak for.
+  it('a thread the bot opened gets the "at work" line of its turn, with the step as it is and its place kept', async () => {
+    const begun = async (session: Record<string, unknown>) => {
+      const deps = createDeps();
+      const beginTurn = vi.fn().mockResolvedValue(undefined);
+      deps.threadPanel = {
+        beginTurn,
+        endTurn: vi.fn().mockResolvedValue({ snapshotResolved: true }),
+        failTurn: vi.fn().mockResolvedValue(undefined),
+        appendText: vi.fn().mockResolvedValue(true),
+        setStatus: vi.fn().mockResolvedValue(undefined),
+      };
+      deps.claudeHandler.saveSessions = vi.fn();
+      const p = params('고쳐줘', {}, session);
+      await new StreamExecutor(deps).execute(p);
+      return {
+        line: beginTurn.mock.calls[0][0].workingLine,
+        session: p.session,
+        save: deps.claudeHandler.saveSessions,
+      };
+    };
+    expect((await begun({ threadModel: 'user-initiated' })).line).toBeUndefined();
+    const { line, session, save } = await begun({
+      threadModel: 'bot-initiated',
+      actionPanel: { messageTs: 'root', workingLineTs: 'left' },
+    });
+    expect(line.left).toBe('left');
+    session.actionPanel = { ...session.actionPanel, agentPhase: '생각 중', activeTool: undefined };
+    expect(line.step()).toBe('생각 중');
+    session.actionPanel.activeTool = 'Bash';
+    expect(line.step()).toBe('🔧 Bash');
+    save.mockClear();
+    line.keep('l1');
+    expect(session.actionPanel).toMatchObject({ messageTs: 'root', workingLineTs: 'l1' });
+    expect(save).toHaveBeenCalledTimes(1);
+    line.keep(undefined);
+    expect(session.actionPanel.workingLineTs).toBeUndefined();
+  });
+
   it('a person typed it → user', async () => {
     await new StreamExecutor(createDeps()).execute(params('대시보드 고쳐줘', { isUserInput: true }));
     expect(vi.mocked(recordUserTurn)).toHaveBeenCalledWith(

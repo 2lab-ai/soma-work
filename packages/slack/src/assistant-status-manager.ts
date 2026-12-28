@@ -222,6 +222,11 @@ export class AssistantStatusManager {
     return this.enabled;
   }
 
+  /** Slack shows the status in this thread, as far as is known: it has not refused it (there, or altogether). */
+  isShown(channelId: string, threadTs: string): boolean {
+    return this.enabled && !this.refusedThreads.has(`${channelId}:${threadTs}`);
+  }
+
   markDisabledIfScopeMissing(err: unknown): boolean {
     const code = readErrorCode(err);
     const matched = typeof code === 'string' && PERMANENT_CODES.has(code);
