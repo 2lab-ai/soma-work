@@ -193,6 +193,9 @@ function conversation(id: string, channelId: string) {
 }
 const CONVERSATIONS = new Map(SESSIONS.map(([id, ch]) => [`conv-${id}`, conversation(id, ch)]));
 
+/** A board push is held back for a moment (`BOARD_PUSH_DELAY_MS`). */
+const BOARD_PUSH = { timeout: 5_000 };
+
 describe('task-visibility — board, live pushes and routes', () => {
   let web: typeof import('../web-server');
   let dashboard: typeof import('../dashboard');
@@ -283,7 +286,7 @@ describe('task-visibility — board, live pushes and routes', () => {
       clients.forEach((c, i) => {
         expect(c.messages.filter((m) => m.type === 'session_update').length).toBeGreaterThan(marks[i]);
       });
-    });
+    }, BOARD_PUSH);
   }
 
   it('the socket: the first frame and every board push leave the private tasks out for a stranger', async () => {
@@ -542,12 +545,32 @@ describe('task-visibility — board, live pushes and routes', () => {
     }
   });
 
+  it('the socket: changes that come together make one board push, later, with the board as it is by then', async () => {
+    const owner = await connect(AS.owner);
+    const updates = () => owner.messages.filter((m) => m.type === 'session_update');
+    await vi.waitFor(() => expect(updates()).toHaveLength(1));
+    const read = vi.fn(() => sessions);
+    dashboard.setDashboardSessionAccessor(read);
+    for (let i = 0; i < 5; i++) dashboard.broadcastSessionUpdate();
+    // The caller — a turn on its way — does not build a board.
+    expect(read).not.toHaveBeenCalled();
+    sessions.delete(keyOf('dm'));
+    await vi.waitFor(() => expect(updates()).toHaveLength(2), BOARD_PUSH);
+    expect(boardIds(updates()[1])).toEqual(['conv-priv', 'conv-pub', 'conv-unk']);
+    await new Promise((resolve) => setTimeout(resolve, dashboard.BOARD_PUSH_DELAY_MS + 100));
+    expect(updates()).toHaveLength(2);
+    // The next change is pushed again.
+    await flushAll([owner]);
+  });
+
   it('the socket: a board that cannot be serialised keeps the sockets registered for the next push', async () => {
     const other = await connect(AS.other);
     await vi.waitFor(() => expect(other.messages.some((m) => m.type === 'session_update')).toBe(true));
     // A value JSON cannot write (a bigint) on a public card: this push fails for everyone.
     sessions.set('C_PUB:bad.1', liveSession('bad', 'C_PUB', { model: BigInt(1) }));
     dashboard.broadcastSessionUpdate();
+    await new Promise((resolve) => setTimeout(resolve, dashboard.BOARD_PUSH_DELAY_MS + 100));
+    expect(other.messages.filter((m) => m.type === 'session_update')).toHaveLength(1);
     sessions.delete('C_PUB:bad.1');
     await flushAll([other]);
     {
@@ -975,7 +998,7 @@ describe('task-visibility — instructions', () => {
       await vi.waitFor(() => {
         for (const m of [other, admin, ownerSocket])
           expect(m.filter((x) => x.type === 'session_update').length).toBeGreaterThan(1);
-      });
+      }, BOARD_PUSH);
       for (const m of [admin, ownerSocket])
         expect(m.filter((x) => x.type === 'session_action').map((x) => x.sessionKey)).toEqual([keyOf('priv')]);
       expect(other.filter((m) => m.type === 'session_action')).toEqual([]);

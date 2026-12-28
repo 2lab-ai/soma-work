@@ -74,6 +74,43 @@ describe('sessions.json', () => {
     expect(new SessionRegistry().loadSessions()).toBe(300);
   });
 
+  it('is written once for the changes a first message makes, before the bot handles another event', async () => {
+    const registry = registryOf(3);
+    const save = vi.spyOn(registry, 'saveSessions');
+    const saves = () => save.mock.calls.length;
+    const change = (i: number) => {
+      registry.noteSessionLinks(
+        'C1',
+        `17${i}.001`,
+        [{ ...(LINK as object), url: `https://example.com/pull/${i}` }] as never,
+        'always',
+      );
+      registry.transitionToMain('C1', `17${i}.001`, 'default');
+    };
+    change(1);
+    await Promise.resolve();
+    change(2);
+    expect(saves()).toBe(0);
+    await new Promise(setImmediate);
+    expect(saves()).toBe(1);
+    const saved = JSON.parse(fs.readFileSync(FILE, 'utf8'));
+    expect(saved.map((record: { state?: string }) => record.state)).toEqual(['MAIN', 'MAIN', 'INITIALIZING']);
+
+    // A save in between has the change already; the next change is saved again.
+    change(3);
+    registry.saveSessions();
+    await new Promise(setImmediate);
+    expect(saves()).toBe(2);
+    registry.noteSessionLinks(
+      'C1',
+      '171.001',
+      [{ ...(LINK as object), url: 'https://example.com/issues/9' }] as never,
+      'always',
+    );
+    await new Promise(setImmediate);
+    expect(saves()).toBe(3);
+  });
+
   it('is an empty list when no session is kept', () => {
     new SessionRegistry().saveSessions();
     expect(JSON.parse(fs.readFileSync(FILE, 'utf8'))).toEqual([]);

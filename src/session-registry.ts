@@ -2039,7 +2039,7 @@ export class SessionRegistry {
       threadTs,
       workflow,
     });
-    this.saveSessions();
+    this.saveSoon();
     return true;
   }
 
@@ -2611,7 +2611,7 @@ export class SessionRegistry {
     // .prd/29 — the tree follows the links the host notes (a closed or merged one: its node's state).
     const treeChanged = this.noteLinksInIssueTree(session, links, mode === 'update');
     // The link helpers saved before the tree moved: save again, or a restart loses the tree's change.
-    if (treeChanged) this.saveSessions();
+    if (treeChanged) this.saveSoon();
     const changed = linksChanged || treeChanged;
     // #881 C2 — the receipt is the host's state: a link the host noted itself reaches it now, not at the next write.
     if (changed) this.writeModelCommandReceiptFor(this.keyOf(session), session, undefined);
@@ -2659,7 +2659,7 @@ export class SessionRegistry {
         recorded--;
       }
     }
-    if (changed) this.saveSessions();
+    if (changed) this.saveSoon();
     return changed;
   }
 
@@ -3674,7 +3674,7 @@ export class SessionRegistry {
     if (!session.sourceWorkingDirs.includes(resolvedPath)) {
       session.sourceWorkingDirs.push(resolvedPath);
       this.logger.info('Source working dir added to session', { key, dirPath: resolvedPath });
-      this.saveSessions();
+      this.saveSoon();
     }
     return true;
   }
@@ -3977,6 +3977,21 @@ export class SessionRegistry {
   }
 
   /**
+   * {@link saveSessions} once the event being handled is done, before the bot turns to any other: one save for the
+   * several changes a thread's first message makes. Each save writes every session, on the event loop.
+   */
+  private saveSoon(): void {
+    if (this.saveQueued) return;
+    this.saveQueued = true;
+    setImmediate(() => {
+      if (!this.saveQueued) return; // a save since then has it
+      this.saveQueued = false;
+      this.saveSessions();
+    });
+  }
+  private saveQueued = false;
+
+  /**
    * The same write, but a failure throws — for a caller that must not confirm
    * a decision whose state did not reach disk (the goal cap decision, a task's
    * creation and its turn's start / outcome — #596, #634).
@@ -4257,6 +4272,7 @@ export class SessionRegistry {
         }
         throw writeError;
       }
+      this.saveQueued = false;
       this.logger.info(`Saved ${saved} sessions to file`);
     }
   }
