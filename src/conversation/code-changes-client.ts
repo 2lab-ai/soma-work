@@ -514,6 +514,10 @@ function chgPaintStatus() {
   box.setAttribute('aria-busy', st.kind === 'running' ? 'true' : 'false');
   if (st.kind === 'running' || _chg.askedAt) _chgTick = setTimeout(function() { _chgTick = null; if (chgShown()) chgPaintStatus(); }, CHG_TICK_MS);
 }
+// How the last read ended is on screen: said by an answer that was asked for after the one numbered from.
+function chgSays(cid, from) {
+  return _chg.cid === cid && chgShown() && _chg.heard > from && !_chg.askedAt && !_chg.lost && !chgRunning(_chg.run);
+}
 // No list yet: its shape, still, for as long as one may come.
 function chgSkeletonHtml() {
   var row = function(w, i) { return '<div class="ui-skeleton is-line" style="width:' + w + '%;--i:' + i + '"></div>'; };
@@ -739,6 +743,8 @@ function chgPaint() {
     el.innerHTML = html;
   }
   chgPaintStatus();
+  // (.prd/49 §6) What waited behind this tab has been seen once it is said here.
+  if (typeof tabNoticesPainted === 'function') tabNoticesPainted();
 }
 
 // ── The viewer ──

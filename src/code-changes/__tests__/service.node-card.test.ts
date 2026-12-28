@@ -128,6 +128,8 @@ describe('a node card’s code changes (RN-7)', () => {
     expect(t.store.read('conv1')).toBeUndefined();
     expect(session.codeChanges).toBeUndefined();
     expect(t.persist).not.toHaveBeenCalled();
+    // The tab says that the node is off, not that something broke.
+    expect(t.svc.progress('conv1')).toMatchObject({ state: 'failed', reason: 'node-offline' });
   });
 
   it('review R1 of #1611 (F1): a node whose agent predates the reads — nothing asked, a refresh says node-unsupported', async () => {

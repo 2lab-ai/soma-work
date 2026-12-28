@@ -125,6 +125,24 @@ describe('inOrder', () => {
     ).rejects.toThrow('no 2');
   });
 
+  it('after a failure nothing that still waited for its turn is started', async () => {
+    const started: number[] = [];
+    await expect(
+      inOrder(
+        [0, 1, 2, 3, 4],
+        2,
+        async (n) => {
+          started.push(n);
+          await new Promise((r) => setTimeout(r, n ? 20 : 1));
+          if (!n) throw new Error('first');
+        },
+        () => {},
+      ),
+    ).rejects.toThrow('first');
+    await new Promise((r) => setTimeout(r, 40));
+    expect(started).toEqual([0, 1]);
+  });
+
   it('a failure is told once what runs beside it is over too: a retry does not run next to it', async () => {
     let live = 0;
     await expect(
