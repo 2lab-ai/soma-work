@@ -292,6 +292,55 @@ describe('a message is not a new task (O2, O5, O6)', () => {
     expect(told.note).toContain('대화 기록이 없어요');
   });
 
+  it('a task whose pull request was merged is still open: it takes the order without being opened again', async () => {
+    put('a', { group: 'done' });
+    put('b', { group: 'done', over: true });
+    const opened: string[] = [];
+    reopen = async (_project, taskId) => {
+      opened.push(taskId);
+      return { ok: true, taskId };
+    };
+    script = async ({ call }) => {
+      await call('instruct_task', { task: 'a', context: '' });
+      await call('instruct_task', { task: 'b', context: '' });
+      return 'ok';
+    };
+    await say('one more thing in both');
+    expect(opened).toEqual(['b']);
+    expect(arrived.map(({ order }) => order.taskId)).toEqual(['a', 'b']);
+  });
+
+  it('a thread that took another card since is one task, by either number', async () => {
+    script = async ({ call }) => {
+      await call('instruct_task', { task: 'a', context: '' });
+      return 'ok';
+    };
+    put('a');
+    await say('fix the first');
+    slack.delete('a');
+    put('a2', { earlier: ['a'] });
+    let seen: any;
+    script = async ({ call }) => {
+      seen = await call('read_task', { task: 'a' });
+      return 'ok';
+    };
+    await say('how is it?');
+    expect(seen.id).toBe('a2');
+    // Its end is news of the same work, and what follows from it is on the same words.
+    script = async ({ call, read }) => {
+      if (!read.includes('<task-news>')) return 'ok';
+      expect(read).toContain('fix the first');
+      await call('instruct_task', { task: 'a2', context: 'and now the second', after_task: 'a2' });
+      return 'done';
+    };
+    await ended('a');
+    await settle(NEWS_QUIET_MS);
+    expect(arrived.map(({ order }) => [order.taskId, order.words, !!order.own])).toEqual([
+      ['a', 'fix the first', false],
+      ['a2', 'fix the first', true],
+    ]);
+  });
+
   it('files go to the model and on to the task', async () => {
     script = async ({ call, read }) => {
       expect(read).toContain('[img]');
@@ -435,6 +484,61 @@ describe('a bot that dies (S9)', () => {
     chats.taskNews(project.id, { id: 'a:5', taskId: 'a', kind: 'interrupted', at: Date.now() });
     await settle(NEWS_QUIET_MS);
     await settle(LOOK_AGAIN_MS * 3);
+    expect(written().map((post) => post.text)).toEqual(['A is done.']);
+  });
+
+  /** The bot is killed in the turn's last moment, before its chat was told: only the task's own record knows. */
+  const turnOf = (taskId: string, at: number) => {
+    put(taskId);
+    vault.openTurn(taskId, { at, request: 'count the leaks' });
+  };
+
+  it('between the end of a task’s turn and the word of it: the next bot finds the end, and tells it once', async () => {
+    turnOf('a', 5);
+    script = report;
+    vault.closeTurn(5);
+    await killAndRestart();
+    await settle(NEWS_QUIET_MS);
+    expect(written().map((post) => post.text)).toEqual(['A is done.']);
+    // Heard: a later start does not say it again.
+    await killAndRestart();
+    await settle(LOOK_AGAIN_MS * 3);
+    expect(written()).toHaveLength(1);
+    expect(vault.recordOf('a')?.unheard).toBeUndefined();
+  });
+
+  it('in the middle of a task’s turn: the chat says that it was cut, and what of it is lost', async () => {
+    turnOf('a', 5);
+    const read: string[] = [];
+    script = (model) => {
+      read.push(model.read);
+      return 'A was cut.';
+    };
+    chats.shutdown();
+    vault = new ProjectVault(dataDir);
+    vault.settleOpenTurns();
+    await killAndRestart();
+    await settle(NEWS_QUIET_MS);
+    expect(written().map((post) => post.text)).toEqual(['A was cut.']);
+    expect(read[0]).toContain('"kind": "interrupted"');
+    expect(read[0]).toContain('count the leaks');
+    await killAndRestart();
+    await settle(LOOK_AGAIN_MS * 3);
+    expect(written()).toHaveLength(1);
+  });
+
+  it('in the middle of a turn that the next bot takes up again: only its real end is told', async () => {
+    turnOf('a', 5);
+    script = ({ read }) => (read.includes('"kind": "done"') ? 'A is done.' : 'A was cut.');
+    chats.shutdown();
+    vault = new ProjectVault(dataDir);
+    vault.settleOpenTurns();
+    goingOn.add('a');
+    await killAndRestart();
+    await settle(LOOK_AGAIN_MS * 3);
+    expect(written()).toEqual([]);
+    await ended('a', 9);
+    await settle(NEWS_QUIET_MS);
     expect(written().map((post) => post.text)).toEqual(['A is done.']);
   });
 

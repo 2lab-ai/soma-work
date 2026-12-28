@@ -27,12 +27,13 @@ import type { chainEndOf } from '../../task-turn/thread-handover';
 import type { ConversationSession } from '../../types';
 import { userSettingsStore } from '../../user-settings-store';
 import { sessionKeyOfTask } from '../lifecycle';
+import { reopenProjectTask } from '../reopen';
 import { projectMembershipOf } from '../turn';
 import { type Project, projectVault } from '../vault';
 import { chatAskKey, getProjectChats, projectChatChanged, setProjectChats } from './active';
 import { type ChatHostDeps, createChatHost } from './host';
 import type { ChatHost } from './port';
-import { ProjectChats } from './service';
+import { endId, ProjectChats } from './service';
 import type { ChatEventKind, ChatPost } from './store';
 
 const logger = new Logger('ProjectChatWire');
@@ -69,7 +70,7 @@ function modelOf(project: Project, userId: string): ReturnType<ChatHostDeps['mod
 }
 
 /** What only the bot's entry has. */
-export type ChatWiring = Pick<ChatHostDeps, 'newTasks' | 'send' | 'queuedSend' | 'reopen'>;
+export type ChatWiring = Pick<ChatHostDeps, 'newTasks' | 'send' | 'queuedSend'>;
 
 export function startProjectChats(wiring: ChatWiring): ProjectChats {
   const cwd = path.join(DATA_DIR, 'project-chat-cwd');
@@ -86,6 +87,7 @@ export function startProjectChats(wiring: ChatWiring): ProjectChats {
     readWorkLog,
     readTurns: async (conversationId) => (await getConversation(conversationId))?.turns ?? [],
     launched: rememberDashboardLaunch,
+    reopen: (project, taskId, by) => reopenProjectTask(project.id, taskId, by),
     leaveFor,
     nameOf: ownerNameOf,
     account: async (userId) => {
@@ -119,7 +121,10 @@ const ENDED: Partial<Record<NonNullable<ReturnType<typeof chainEndOf>>['outcome'
   interrupted: 'interrupted',
 };
 
-/** A task's work came to an end: its project's chat hears of it. A question is seen on the task's card instead. */
+/**
+ * A task's work came to an end: its project's chat hears of it, and the task's record forgets that nobody had. A bot
+ * that dies before that finds the end there (`ProjectChats.boot`). A question is seen on the task's card instead.
+ */
 export function tellProjectChat(
   session: Pick<ConversationSession, 'taskId' | 'lastTurnError'>,
   end: ReturnType<typeof chainEndOf>,
@@ -127,17 +132,23 @@ export function tellProjectChat(
   const { taskId } = session;
   const kind = end && ENDED[end.outcome];
   const membership = projectMembershipOf(taskId);
-  if (!taskId || !kind || membership?.kind !== 'project') return;
+  if (!taskId || membership?.kind !== 'project') return;
   const at = Date.now();
   const detail = kind === 'done' ? undefined : (session.lastTurnError?.text ?? end?.reason);
   try {
-    getProjectChats()?.taskNews(membership.project.id, {
-      id: `${taskId}:${at}`,
-      taskId,
-      kind,
-      at,
-      ...(detail ? { detail } : {}),
-    });
+    const { turn, unheard } = projectVault().recordOf(taskId) ?? {};
+    // A turn the bot's own stop cuts stays open: the next start finds it, and it is this one.
+    const ended = (kind === 'interrupted' ? turn?.at : undefined) ?? unheard;
+    if (kind) {
+      getProjectChats()?.taskNews(membership.project.id, {
+        id: endId(taskId, ended ?? at),
+        taskId,
+        kind,
+        at,
+        ...(detail ? { detail } : {}),
+      });
+    }
+    if (unheard !== undefined) projectVault().heard(taskId, unheard);
   } catch (error) {
     logger.error('The end of a task was not kept for its project’s chat', { taskId, error });
   }

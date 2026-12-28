@@ -12,6 +12,7 @@ import type { UserTaskEntry } from '../../user-task-queue/ledger';
 import { UserTaskQueue } from '../../user-task-queue/user-task-queue';
 import {
   boardOfSeen,
+  byNumber,
   groupOf,
   type LiveTask,
   projectBoard,
@@ -20,7 +21,7 @@ import {
   waitingInLine,
 } from '../board';
 import { orderText } from '../chat/words';
-import { joinNewCard, recordProjectTask } from '../task';
+import { joinNewCard, keepUnstartedTask, recordProjectTask } from '../task';
 import { type Project, type ProjectTaskLink, ProjectVault, setProjectVault } from '../vault';
 
 const OWNER = 'U0BOARDOW';
@@ -336,7 +337,7 @@ describe('projectBoard', () => {
         {},
         { projectId: project.id, userId: 'U0BOARDOT' },
         { projectId: project.id, message: undefined },
-        // Its card is there already: the record speaks for it.
+        // Its record is there already: the row is that task, which waits.
         { projectId: project.id, sessionKey: 'C0-t1', threadTs: 't1' },
       ]);
       const { tasks, counts, costUsd } = board();
@@ -358,7 +359,7 @@ describe('projectBoard', () => {
         group: 'running',
         note: 'queued',
       });
-      expect(counts).toMatchObject({ running: 2, done: 1 });
+      expect(counts).toMatchObject({ running: 3, done: 0 });
       expect(costUsd).toBe(1);
     });
 
@@ -391,6 +392,105 @@ describe('projectBoard', () => {
       expect(tasks).toHaveLength(3);
       expect(counts).toEqual({ answer: 0, review: 0, running: 0, resting: 0, done: 3 });
       expect(tasks.some((t) => 'note' in t)).toBe(false);
+    });
+
+    it('what is written to a closed task waits as that task, not beside it', () => {
+      const session = task('t1', { title: 'Coupons' });
+      recordProjectTask({ ...session, terminated: true }, 'C0-t1', { ended: true, result: 'Listed them' });
+      line([{ sessionKey: 'C0-t1', threadTs: 't1' }]);
+      const { tasks, counts } = board();
+      expect(tasks).toHaveLength(1);
+      expect(tasks[0]).toMatchObject({ taskId: 't1', group: 'running', note: 'queued', threadKey: 'C0-t1' });
+      expect(counts).toEqual({ answer: 0, review: 0, running: 1, resting: 0, done: 0 });
+    });
+
+    it('a request refused as the same work and sent on all the same waits as one task', () => {
+      const message = { user: OWNER, channel: 'C0', ts: '7.7', text: 'Fix it', projectId: project.id };
+      const at = { sessionKey: 'C0-7.7', channel: 'C0', threadTs: '7.7', userId: OWNER };
+      keepUnstartedTask({ ...at, message, why: 'same-work' });
+      expect(board().tasks).toMatchObject([{ group: 'done', result: expect.stringContaining('같은 작업') }]);
+      line([{ projectId: project.id, sessionKey: 'C0-7.7', threadTs: '7.7' }]);
+      expect(board().tasks).toMatchObject([{ group: 'running', note: 'queued' }]);
+    });
+  });
+
+  describe('a thread is one task, however often a card was started in it', () => {
+    /** The card of `taskId` closed, and another one started in its thread. */
+    function again(taskId: string, next: string, over: Partial<ConversationSession> = {}): void {
+      const before = task(taskId, {
+        at: 2_000,
+        costUsd: 1,
+        title: 'Coupons',
+        prs: [{ url: 'https://github.com/acme/b/pull/8', status: 'open' }],
+      });
+      recordProjectTask({ ...before, terminated: true }, `C0-${taskId}`, { ended: true, result: 'Listed them' });
+      clock += 1_000;
+      const after = {
+        ...before,
+        taskId: next,
+        summaryTitle: undefined,
+        initialInstruction: 'And the expired ones',
+        linkHistory: undefined,
+        taskUsage: { costUsd: 2 },
+        lastActivity: new Date(4_000),
+        ...over,
+      } as ConversationSession;
+      const refused = joinNewCard(after, `C0-${taskId}`, {
+        speaker: after.ownerId as string,
+        request: 'And the expired ones',
+      });
+      expect(refused).toBeUndefined();
+      recordProjectTask(after, `C0-${taskId}`);
+    }
+
+    it('its card that waits in line is one row, with what the thread did before', () => {
+      again('t1', 't2');
+      sessions.set(
+        't2',
+        live('waiting', { key: 'C0-t1', card: inLine, session: { taskUsage: { costUsd: 2 } as never } }),
+      );
+      const { tasks, counts, costUsd } = board();
+      expect(tasks).toHaveLength(1);
+      expect(tasks[0]).toMatchObject({
+        taskId: 't2',
+        group: 'running',
+        note: 'queued',
+        title: 'Coupons',
+        request: 'ask t1',
+        result: 'Listed them',
+        joinedAt: 1_000,
+        links: [{ url: 'https://github.com/acme/b/pull/8' }],
+      });
+      expect(counts).toEqual({ answer: 0, review: 0, running: 1, resting: 0, done: 0 });
+      // Both conversations were paid for.
+      expect(costUsd).toBe(3);
+    });
+
+    it('closed again it is still one, and an open pull request of either card keeps it in review', () => {
+      again('t1', 't2');
+      recordProjectTask({ taskId: 't2', channelId: 'C0', terminated: true } as never, 'C0-t1', { ended: true });
+      expect(board().tasks).toMatchObject([{ taskId: 't2', group: 'review', earlier: ['t1'] }]);
+      expect([...byNumber(board()).entries()].map(([id, { taskId }]) => [id, taskId])).toEqual([
+        ['t2', 't2'],
+        ['t1', 't2'],
+      ]);
+    });
+
+    it('the card that runs is the row, also when it is the older one brought back', () => {
+      again('t1', 't2');
+      recordProjectTask({ taskId: 't2', channelId: 'C0', terminated: true } as never, 'C0-t1', { ended: true });
+      sessions.set('t1', live('working', { key: 'C0-t1' }));
+      expect(board().tasks).toMatchObject([{ taskId: 't1', group: 'running', sessionKey: 'C0-t1' }]);
+    });
+
+    it('another person’s card in it is a task of theirs', () => {
+      vault.allow(project.id, { userId: 'U0BOARDOT', by: OWNER });
+      project = vault.get(project.id) as Project;
+      again('t1', 't2', { ownerId: 'U0BOARDOT', userId: 'U0BOARDOT' });
+      expect(board().tasks.map((t) => [t.taskId, t.ownerId])).toEqual([
+        ['t2', 'U0BOARDOT'],
+        ['t1', OWNER],
+      ]);
     });
   });
 });

@@ -125,6 +125,26 @@ describe('tellProjectChat', () => {
     ]);
   });
 
+  it('names an end by the turn that ended, so that the same one is known after a restart; then the record forgets it', () => {
+    const { vault } = test;
+    const heard = () => taskNews.mock.calls.map(([, event]) => event.id);
+    vault.openTurn('t1', { at: 5 });
+    vault.closeTurn(5);
+    expect(vault.recordOf('t1')?.unheard).toBe(5);
+    tellProjectChat({ taskId: 't1' }, { outcome: 'completed' });
+    expect(vault.recordOf('t1')?.unheard).toBeUndefined();
+    // The bot goes down in the next turn: the next start finds the very same one.
+    vault.openTurn('t1', { at: 7 });
+    tellProjectChat({ taskId: 't1' }, { outcome: 'interrupted', reason: 'shutdown' });
+    expect(heard()).toEqual(['t1:5', 't1:7']);
+    expect(vault.settleOpenTurns().get('t1')?.since).toBe(7);
+    // A question is seen on its card; the turn that asked it is no news of its own.
+    vault.openTurn('t1', { at: 9 });
+    vault.closeTurn(9);
+    tellProjectChat({ taskId: 't1' }, { outcome: 'waiting' });
+    expect([heard().length, vault.recordOf('t1')?.unheard]).toEqual([2, undefined]);
+  });
+
   it('is silent when nothing ended, when it asks (its card says so), and for an ordinary task', () => {
     tellProjectChat({ taskId: 't1' }, undefined);
     tellProjectChat({ taskId: 't1' }, { outcome: 'waiting' });

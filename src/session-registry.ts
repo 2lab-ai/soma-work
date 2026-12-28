@@ -61,6 +61,7 @@ import { repriceBaseline } from './metrics/host-pricing';
 import { hostPricing } from './metrics/host-pricing-catalog';
 import { resolveContextWindow } from './metrics/model-registry';
 import { normalizeTmpPath, parkedRemovalName } from './path-utils';
+import { forgetCut, settleCutTurns } from './projects/cut-turns';
 import { carryProjectTask, recordProjectTask } from './projects/task';
 import { projectMembershipOf } from './projects/turn';
 import { pinIfRanOnNode } from './remote-node-placement';
@@ -2163,16 +2164,18 @@ export class SessionRegistry {
 
   /**
    * Revive a live session from the dashboard (T4.1): a sleeping one wakes, so
-   * its next message resumes the same SDK session; an awake one is left as it
-   * is (`revived: false`).
+   * its next message resumes the same SDK session, and one in the bin comes out
+   * of it; an awake one is left as it is (`revived: false`).
    */
   reviveSession(sessionKey: string): SessionLifecycleOutcome {
     const key = normalizeSessionKey(sessionKey);
     const session = this.sessions.get(key);
     if (!session) return { ok: false, code: 'not_found', message: '세션을 찾을 수 없어요' };
     if (session.terminated) return { ok: false, code: 'terminated', message: '종료 중인 세션이에요' };
-    const revived = session.state === 'SLEEPING';
+    const revived = session.state === 'SLEEPING' || session.trashed === true;
     if (revived) {
+      // Out of the bin too: a project's task is opened again from there (`reopenProjectTask`).
+      session.trashed = undefined;
       this.wakeSession(session);
       this.logger.info('Session revived from the dashboard', { sessionKey: key, sessionId: session.sessionId });
       this.saveSessions();
@@ -4083,7 +4086,9 @@ export class SessionRegistry {
         session.taskPlan ||
         // #854 — an epic and its children: the tree is saved from the moment it exists.
         session.kind === 'epic' ||
-        session.parentTaskId
+        session.parentTaskId ||
+        // A project's task from its first turn on: killed in it, its project says that it was cut, and it goes on.
+        projectMembershipOf(session.taskId)?.kind === 'project'
       ) {
         // Rollback compatibility: persist the LEGACY key form. The
         // running (post-4d) loader ignores this field and re-derives the
@@ -4600,6 +4605,8 @@ export class SessionRegistry {
     this.sweepOrphanSaveTempFiles();
     this.loadSafeguardTombstones();
     this._resumeHeldAfterUncleanExit = false;
+    // First, and whatever the file holds: the turns of projects' tasks that the last process did not live to end.
+    const cutTurns = settleCutTurns();
     try {
       const file = readSessionsFile(SESSIONS_FILE, (record) => this.isArchivedSince(record as SerializedSession));
       if (file.text === undefined && !file.damaged) {
@@ -5024,6 +5031,15 @@ export class SessionRegistry {
         }
 
         const questionOpen = SessionOccupancy.ownerQuestionOpen(session);
+        // A project's task says itself that its turn was open, which this file does not when that turn alone was new to
+        // it. Not cut for anyone: one a person stopped since it started, or that had asked its owner a question.
+        let cutInProject = cutTurns.get(session.taskId ?? '');
+        if (cutInProject && (questionOpen || (session.personStoppedWorkAt ?? 0) >= cutInProject.since)) {
+          forgetCut(session.taskId);
+          cutInProject = undefined;
+        }
+        // It would go on as the task's owner: what someone else had asked for waits for a person.
+        const theirs = cutInProject?.by !== undefined && cutInProject.by !== session.ownerId;
         recoveries.push((holdResume) => {
           let resumeOnBoot = false;
           const recordRecovery = (cutTurn: boolean): void => {
@@ -5040,7 +5056,7 @@ export class SessionRegistry {
               threadTs: serialized.threadTs,
               ownerId: serialized.ownerId || serialized.userId,
               ownerName: serialized.ownerName,
-              activityState: serialized.activityState || 'idle',
+              activityState: cutInProject ? 'working' : serialized.activityState || 'idle',
               sessionKey: derivedKey,
               title: serialized.title,
               workflow: serialized.workflow,
@@ -5070,21 +5086,24 @@ export class SessionRegistry {
           //   shutdown could not reach still resumes as before.
           // A session that went to sleep while the process was down is not resumed:
           // it still gets the restart notice it was promised (symmetry), never an auto-resume.
-          const cutAtShutdown = !sleptOnLoad && serialized.wasWorkingAtShutdown === true && !personStopped;
+          const cutAtShutdown =
+            !sleptOnLoad && (serialized.wasWorkingAtShutdown === true || !!cutInProject) && !personStopped && !theirs;
           // A stamped record in a held boot comes from a damaged file (a whole one with a stamp ended gracefully). Only
           // one whose turn was cut is recorded: such a boot posts to every record, and idle sessions are stamped too.
           if (serialized.shutdownNotificationSent && (cutAtShutdown || !holdResume)) {
             recordRecovery(cutAtShutdown);
           } else if (
             !sleptOnLoad &&
-            ((serialized.activityState && serialized.activityState !== 'idle') ||
+            (cutInProject ||
+              (serialized.activityState && serialized.activityState !== 'idle') ||
               // A held boot that died after saving its holds and before telling them: this one tells them.
               (holdResume && typeof serialized.resumeHeldAt === 'number' && !personStopped))
           ) {
             const cutTurn =
+              !!cutInProject ||
               (serialized.activityState === 'working' && !stoppedByPerson) ||
               (holdResume && typeof serialized.resumeHeldAt === 'number' && !personStopped);
-            recordRecovery(cutTurn);
+            recordRecovery(cutTurn && !theirs);
           }
           // .prd/39 S5 · D3 · D16 — the recovery record above keeps the disk's word; the display comes from the record.
           // A session the boot resumes reads working (cron and the user-task queue stay off it until its resume turn

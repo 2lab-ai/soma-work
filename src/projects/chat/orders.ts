@@ -46,7 +46,7 @@ export class OrderDesk {
 
   async give(project: Project, input: OrderInput): Promise<OrderGiven> {
     const { task, answers, context } = input;
-    if (!task || (task.sessionKey && task.group !== 'done')) return this.once(project, input);
+    if (!task || (task.sessionKey && !task.over)) return this.once(project, input);
     // A closed one comes back with its conversation; when it cannot, a new task gets what is on record of it.
     const back = await this.host.reopen(project, task.taskId, input.userId);
     if (back.ok) return this.once(project, { ...input, task: { ...task, taskId: back.taskId } });

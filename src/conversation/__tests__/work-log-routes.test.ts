@@ -645,12 +645,44 @@ describe('work_log WebSocket broadcast scoping', () => {
     const speaker = await connect({ cookie: userCookie('U_SPEAKER') });
     const other = await connect({ cookie: userCookie('U_OTHER') });
     dashboard.broadcastWorkLog('conv-live', { seq: 1, ts: 1, kind: 'narration', text: 'reading' });
-    dashboard.broadcastConversationUpdate('conv-live', { id: 't1', role: 'assistant' });
+    // An answer still being given carries its words (.prd/49 §4): to the same people only.
+    dashboard.broadcastConversationUpdate('conv-live', {
+      id: 't1',
+      role: 'assistant',
+      rawContent: 'so far',
+      live: true,
+    });
     await flushAll([speaker, other]);
     expect(workLogs(speaker)).toHaveLength(1);
-    expect(speaker.messages.filter((m) => m.type === 'conversation_update')).toHaveLength(1);
+    expect(speaker.messages.filter((m) => m.type === 'conversation_update').map((m) => m.turn.rawContent)).toEqual([
+      'so far',
+    ]);
     expect(workLogs(other)).toHaveLength(0);
     expect(other.messages.filter((m) => m.type === 'conversation_update')).toHaveLength(0);
+    // Opened now: only whoever is pushed its end is told that it is still being given.
+    const { getConversation } = await import('../recorder');
+    const record = {
+      id: 'conv-live',
+      ownerId: 'U_OWNER',
+      createdAt: 1,
+      updatedAt: 2,
+      turns: [{ id: 't1', role: 'assistant', timestamp: 2, rawContent: 'so far', live: true }],
+    };
+    for (const [who, live] of [
+      ['U_OWNER', true],
+      ['U_SPEAKER', true],
+      ['U_ADMIN', true],
+      ['U_OTHER', false],
+    ] as const) {
+      vi.mocked(getConversation).mockResolvedValue(record as never);
+      const res = await web.injectWebServer({
+        method: 'GET',
+        url: '/api/dashboard/session/conv-live',
+        headers: { cookie: userCookie(who) },
+      });
+      const [turn] = JSON.parse(res.body).turns;
+      expect([who, turn.live, turn.rawContent]).toEqual(live ? [who, true, 'so far'] : [who, undefined, undefined]);
+    }
   });
 
   it('sends work_log only to admins when no live session owns the conversation', async () => {

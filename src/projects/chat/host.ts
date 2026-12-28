@@ -223,9 +223,9 @@ export function createChatHost(deps: ChatHostDeps): ChatHost {
       const records = projectVault()
         .tasks(project.id)
         .filter((record) => (order.taskId ? record.taskId === order.taskId : record.joinedAt >= order.at));
-      for (const { taskId, sessionKey, conversationId } of records) {
+      for (const { taskId, sessionKey, conversationId, turn, cut } of records) {
         const found = { taskId, threadKey: sessionKey };
-        if (deps.queuedSend(sessionKey, order.id)) return found;
+        if (turn?.ref === order.id || cut?.ref === order.id || deps.queuedSend(sessionKey, order.id)) return found;
         if (conversationId && (await deps.readTurns(conversationId)).some((turn) => turn.clientRef === order.id)) {
           return found;
         }

@@ -16,7 +16,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { ProjectViewer, SeenProject } from '../projects/access';
 import { newTaskRefusal } from '../projects/access';
-import type { ProjectTaskView } from '../projects/board';
+import { byNumber, type ProjectTaskView } from '../projects/board';
 import { seesPost, seesTask } from '../projects/chat/access';
 import { getProjectChats } from '../projects/chat/active';
 import type { ProjectChats } from '../projects/chat/service';
@@ -44,7 +44,7 @@ interface Seeing {
 }
 
 function seeing(viewer: ProjectViewer, project: Project, boardOf: BoardOf): Seeing {
-  return { viewer, project, tasks: new Map(boardOf(project).tasks.map((task) => [task.taskId, task])) };
+  return { viewer, project, tasks: byNumber(boardOf(project)) };
 }
 
 /** A task under a post, for someone who may see it. One without a number waits in its person's line. */

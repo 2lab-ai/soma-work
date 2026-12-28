@@ -8,7 +8,7 @@
 import { isEnvironmentUser } from '../env-users';
 import { getInstructionApprovals } from '../instruction-approval';
 import { type ProjectViewer, projectsOn, type SeenProject, seenProjects } from '../projects/access';
-import { boardOfSeen, type ProjectBoard, type ProjectTaskView, projectBoard } from '../projects/board';
+import { boardOfSeen, byNumber, type ProjectBoard, type ProjectTaskView, projectBoard } from '../projects/board';
 import { getProjectChats, isChatAsk } from '../projects/chat/active';
 import type { ChatUsage } from '../projects/chat/store';
 import { sessionKeyOfTask } from '../projects/lifecycle';
@@ -211,7 +211,7 @@ export function projectView(viewer: ProjectViewer, seen: SeenProject, boardOf: B
   const board = boardFor(viewer, seen, boardOf);
   const manages = isOwner || viewer.isAdmin === true;
   const chat = chatUsageOf(project.id);
-  const titles = new Map(board.tasks.map((task) => [task.taskId, task.title]));
+  const tasks = byNumber(board);
   const vault = projectVault();
   return {
     project: projectJson(project, seen),
@@ -230,23 +230,27 @@ export function projectView(viewer: ProjectViewer, seen: SeenProject, boardOf: B
     tasks: board.tasks.map((task) => {
       // Of the project's owner who is not in that conversation: its card and its log are not theirs to open.
       const { sessionKey, conversationId, ...rest } = task;
+      const opens = canViewTask(viewer, task);
+      const may = instructs || vault.mayInstruct(project, viewer.userId, task.taskId);
       return {
         ...rest,
         ...(sessionKey ? { sessionKey } : {}),
         ...(conversationId ? { conversationId } : {}),
-        ...(canViewTask(viewer, task) ? {} : { closed: true as const }),
+        ...(opens ? {} : { closed: true as const }),
         ...(task.ownerId !== project.ownerId ? { ownerName: ownerNameOf(task.ownerId ?? project.ownerId) } : {}),
         // What they send to it goes to the project's owner first.
-        ...(instructs || vault.mayInstruct(project, viewer.userId, task.taskId) ? {} : { asks: true as const }),
+        ...(may ? {} : { asks: true as const }),
+        /** They can open it again. */
+        ...(task.over && opens && may && project.status === 'active' ? { reopen: true as const } : {}),
       };
     }),
     lastActivityAt: activityOf(project, board),
     ...(inside ? { memoryRev: memoryRevOf(project.id) } : {}),
-    ...(manages ? { people: peopleOf(project, (taskId) => titles.get(taskId)) } : {}),
+    ...(manages ? { people: peopleOf(project, (taskId) => tasks.get(taskId)?.title) } : {}),
     asks: asksOf(viewer, seen),
     crons: cronsOf(viewer, seen, (sessionKey) => {
       const taskId = vault.lastOfThread(sessionKey)?.record.taskId;
-      return board.tasks.some((task) => task.taskId === taskId) ? taskId : undefined;
+      return taskId && tasks.get(taskId)?.taskId;
     }),
     /** The list beside the project. */
     projects: projectRows(viewer, boardOf),

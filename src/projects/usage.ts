@@ -34,13 +34,20 @@ export interface ProjectUsage {
 
 const TOKEN_KEYS = ['input', 'output', 'cacheWrite', 'cacheRead'] as const;
 
-/** As the session stands now; what cannot be read counts as nothing. */
-export function taskWorkOf(session: Pick<ConversationSession, 'codeChanges' | 'conversationId'>): TaskWork {
+/**
+ * As the session stands now; what cannot be read counts as nothing. One that came back from its archive does not know
+ * its code changes until its next turn has ended: until then they are as they were kept (`before`).
+ */
+export function taskWorkOf(
+  session: Pick<ConversationSession, 'codeChanges' | 'conversationId'>,
+  before?: TaskWork,
+): TaskWork {
   const changes = session.codeChanges;
   const prs = (changes?.prs ?? [])
     .filter((pr) => pr.state !== 'closed')
     .map(({ url, additions, deletions }) => ({ url, added: additions, removed: deletions }));
   const work: TaskWork = { prs, added: 0, removed: 0, files: 0, pages: 0 };
+  if (!changes && before) Object.assign(work, { prs: before.prs, added: before.added, removed: before.removed });
   // A pull request holds the commits it was made of; what is in the folder beside it is most often the same work.
   if (changes && !prs.length) {
     for (const layer of [changes.layers.committed, changes.layers.uncommitted]) {
@@ -62,6 +69,18 @@ export function taskWorkOf(session: Pick<ConversationSession, 'codeChanges' | 'c
     logger.warn('A project task’s files were not counted', { conversationId: session.conversationId, error });
   }
   return work;
+}
+
+/** What two cards of one thread made. A pull request both worked on is counted once, by the sum (`usageOf`). */
+export function workOfBoth(a: TaskWork | undefined, b: TaskWork | undefined): TaskWork | undefined {
+  if (!a || !b) return a ?? b;
+  return {
+    prs: [...b.prs, ...a.prs],
+    added: a.added + b.added,
+    removed: a.removed + b.removed,
+    files: a.files + b.files,
+    pages: a.pages + b.pages,
+  };
 }
 
 export function usageOf(

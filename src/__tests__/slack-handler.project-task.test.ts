@@ -199,6 +199,60 @@ describe('SlackHandler — a project’s task', () => {
     expect(told()).toEqual([]);
   });
 
+  describe('what the disk knows of a turn that runs', () => {
+    /** The record as the next process would read it. */
+    const onDisk = () => new ProjectVault(vault.dir).recordOf(TASK);
+
+    it('that it is open, with whose words, from its start to its end', async () => {
+      const { end } = await startTurn();
+      expect(onDisk()?.turn).toEqual({ at: expect.any(Number), by: OWNER, request: 'Go on with the notes' });
+      await end();
+      expect(onDisk()).not.toHaveProperty('turn');
+    });
+
+    it('a message from the thread’s line is a turn of its own', async () => {
+      steerTurn.mockReturnValue(false);
+      const first = await startTurn();
+      const before = onDisk()?.turn;
+      const second = heldTurn();
+      await handler.handleMessage(message({ ts: '900.012', text: 'Then the date' }), say);
+      expect(onDisk()?.turn).toEqual(before);
+      const over = first.end();
+      await vi.waitFor(() => expect(turn).toHaveBeenCalledTimes(2));
+      expect(onDisk()?.turn).toMatchObject({ request: 'Then the date' });
+      expect(onDisk()?.turn?.at).toBeGreaterThan(before?.at as number);
+      second.finish();
+      await over;
+      expect(onDisk()).not.toHaveProperty('turn');
+    });
+
+    it('a turn the bot’s own stop cut stays open: the next start tells it like any other; a person’s stop ends it', async () => {
+      const initialized = await inner.sessionInitializer.initialize();
+      for (const [reason, open] of [
+        ['shutdown', true],
+        ['user-stop', false],
+      ] as const) {
+        const abortController = new AbortController();
+        inner.sessionInitializer.initialize.mockResolvedValueOnce({ ...initialized, abortController });
+        turn.mockClear();
+        const { end } = await startTurn();
+        abortController.abort(reason);
+        await end();
+        expect(!!onDisk()?.turn).toBe(open);
+      }
+    });
+
+    it('a cut one is over once the next turn reaches the model, not before', async () => {
+      vault.vault.openTurn(TASK, { at: 5, by: OWNER, request: 'Fix it' });
+      vault.vault.settleOpenTurns();
+      const { end } = await startTurn();
+      expect(onDisk()?.cut).toMatchObject({ since: 5 });
+      inner.onFollowupTurnReachedModel({ sessionKey: KEY });
+      expect(onDisk()).not.toHaveProperty('cut');
+      await end();
+    });
+  });
+
   describe('someone else’s words', () => {
     const NOT_ALLOWED = projectRefusal('not-allowed').text;
     const asked = () => approvals.pendingFor(KEY);

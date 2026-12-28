@@ -101,6 +101,16 @@ export interface ChatEvent {
   postId?: string;
 }
 
+/** A task by the numbers it has and had, and the thread it runs in (`ProjectTaskView`). */
+export interface TaskNumbers {
+  taskId: string;
+  earlier?: readonly string[];
+  sessionKey?: string;
+}
+
+export const isNumberOf = ({ taskId, earlier = [] }: TaskNumbers, number: string | undefined): boolean =>
+  number === taskId || earlier.some((id) => id === number);
+
 export interface ChatOrder {
   id: string;
   /** The post, the task and the words it is made of: the same one is given once. */
@@ -460,13 +470,13 @@ export class ChatStore {
   }
 
   /** The order a task last got from the chat: whose words its work comes from. */
-  lastOrderOf(task: { taskId: string; threadKey?: string }): ChatOrder | undefined {
+  lastOrderOf(task: TaskNumbers): ChatOrder | undefined {
     return [...this.read().orders]
       .reverse()
       .find(
         (order) =>
           order.state !== 'refused' &&
-          (order.taskId === task.taskId || (!!order.threadKey && order.threadKey === task.threadKey)),
+          (isNumberOf(task, order.taskId) || (!!order.threadKey && order.threadKey === task.sessionKey)),
       );
   }
 

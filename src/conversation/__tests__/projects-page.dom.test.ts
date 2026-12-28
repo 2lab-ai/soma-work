@@ -1414,6 +1414,37 @@ describe('a task beside the chat', () => {
   });
 });
 
+describe('a closed task', () => {
+  it('is opened again from its row, once however often it is pressed, and then read beside the chat', async () => {
+    const closed = task('1', 'done', { sessionKey: undefined, over: true, reopen: true });
+    const failed = task('2', 'done', { sessionKey: undefined, over: true, reopen: true });
+    await open(viewOf([closed, failed, task('3', 'done', { sessionKey: undefined, over: true })]));
+    expect(all('[data-act="ppReopen"]')).toHaveLength(2);
+    pressOn('[data-act="ppReopen"][data-task="2"]');
+    expect(last()).toMatchObject({ method: 'POST', url: `/api/projects/${ID}/tasks/2/reopen` });
+    await last().answer(422, { error: '대화 기록이 없어요', code: 'transcript_missing' });
+    expect(said).toEqual([
+      expect.objectContaining({ tone: 'error', description: expect.stringContaining('대화 기록이 없어요') }),
+    ]);
+    expect(shown('#ts')).toBe(false);
+
+    pressOn('[data-act="ppReopen"][data-task="1"]');
+    pressOn('[data-act="ppReopen"][data-task="1"]');
+    expect(writes).toHaveLength(2);
+    // It comes back under another number: the old one still names it.
+    server.view = viewOf([task('1b', 'resting', { title: 'Task 1', earlier: ['1'] }), failed]);
+    await last().answer(200, { ok: true, taskId: '1b', sessionKey: 'C0PRIVATE-1b', reopened: true });
+    expect(texts('#pg-resting-rows .pt-title')).toEqual(['Task 1']);
+    expect(shown('#ts')).toBe(true);
+    expect(attr('#ts-body iframe', 'src')).toContain('C0PRIVATE-1b');
+  });
+
+  it('one whose instruction the bot did not live to answer says which', async () => {
+    await open(viewOf([task('1', 'answer', { note: 'interrupted', lost: 'Count the leaks' })]));
+    expect(texts('.pt-say')).toEqual(['봇이 종료되어 답을 만들지 못했습니다: Count the leaks']);
+  });
+});
+
 describe('what stands beside the chat', () => {
   const at = () => $('#pp').getAttribute('data-tab');
 

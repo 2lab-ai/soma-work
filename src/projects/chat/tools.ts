@@ -8,13 +8,13 @@ import { parseProjectMemoryParams, runProjectMemoryCommand } from 'somalib/model
 import { z } from 'zod';
 import type { HostTool } from '../../agent-runtime/host-tool-turn';
 import { Logger } from '../../logger';
-import type { ProjectTaskView } from '../board';
+import { byNumber, type ProjectTaskView } from '../board';
 import type { Project } from '../vault';
 import { projectVault } from '../vault';
 import { isPrivate, readersSee, seesPost, seesTask } from './access';
 import type { OrderDesk, OrderInput } from './orders';
 import type { ChatHost } from './port';
-import { type ChatPost, type ChatStore, type ChatSuggestion, type ChatTaskRef, newChatId } from './store';
+import { type ChatPost, type ChatStore, type ChatSuggestion, type ChatTaskRef, isNumberOf, newChatId } from './store';
 
 const logger = new Logger('ProjectChatTools');
 
@@ -86,7 +86,7 @@ export class TurnTools {
   }
 
   private task(taskId: string): ProjectTaskView | undefined {
-    return this.tasks().find((task) => task.taskId === taskId);
+    return byNumber({ tasks: this.tasks() }).get(taskId);
   }
 
   /** From here on the turn knows something of the task. */
@@ -169,7 +169,7 @@ export class TurnTools {
 
   private visiblePosts(posts: readonly ChatPost[]): ChatPost[] {
     const { host, project, userId } = this.scope;
-    const tasks = new Map(host.board(project).tasks.map((task) => [task.taskId, task]));
+    const tasks = byNumber(host.board(project));
     return posts.filter((post) => seesPost({ userId }, project, post, tasks));
   }
 
@@ -207,7 +207,7 @@ export class TurnTools {
     if (!afterTask || !reported.includes(afterTask))
       return 'Say in `after_task` which of the reported tasks this follows from.';
     const task = this.task(afterTask);
-    const order = task && chat.lastOrderOf({ taskId: task.taskId, threadKey: task.sessionKey });
+    const order = task && chat.lastOrderOf(task);
     if (!order) return 'No one asked for that task here, so nothing follows from it. Use `suggest_tasks`.';
     if (chat.ownOrders() >= OWN_ORDERS_MAX) {
       this.limited = true;
@@ -221,7 +221,7 @@ export class TurnTools {
     const { chat, runId, turnId, said } = this.scope;
     const before = chat
       .ordersFor(turnId, runId, said?.postIds ?? [])
-      .filter((order) => (task ? order.taskId === task.taskId : order.how === 'new'));
+      .filter((order) => (task ? isNumberOf(task, order.taskId) : order.how === 'new'));
     if (!before.length) return undefined;
     return `Given already for this message: ${before.map((order) => `“${order.title}”`).join(', ')}. Only if this is other work, call again with \`other_work: true\`.`;
   }
@@ -247,10 +247,10 @@ export class TurnTools {
     const readers = task
       ? { private: isPrivate(task), ownerId: task.ownerId }
       : { private: host.startsPrivate(project, root.userId), ownerId: root.userId };
-    const board = new Map(host.board(project).tasks.map((each) => [each.taskId, each]));
+    const board = byNumber(host.board(project));
     for (const taskId of this.about) {
       const other = board.get(taskId);
-      if (taskId === task?.taskId) continue;
+      if (task && isNumberOf(task, taskId)) continue;
       if (!other || !readersSee(project, readers, other)) {
         return refuse(
           'You have read a private task in this turn, and more people read the one you instruct. Tell the person: they can write there themselves.',
@@ -364,7 +364,7 @@ export class TurnTools {
       if (item.task && !task) return refuse(NO_TASK);
       if (task) this.meet(task);
       const after = item.after_task ? this.task(item.after_task) : undefined;
-      const order = after && chat.lastOrderOf({ taskId: after.taskId, threadKey: after.sessionKey });
+      const order = after && chat.lastOrderOf(after);
       this.suggestions.push({
         id: newChatId('s'),
         title: item.title.trim().slice(0, TITLE_MAX),

@@ -106,6 +106,28 @@ export interface ProjectTaskLink {
   state?: 'open' | 'draft' | 'merged' | 'closed';
 }
 
+/** A turn of a task, as its record tells of it. */
+export interface RecordedTurn {
+  /** When it started: also its name, no two turns of a process have the same. */
+  at: number;
+  /** Who wrote the message that opened it. */
+  by?: string;
+  /** What they wrote, one line. A turn of the host's own has none. */
+  request?: string;
+  /** The dashboard's id of that message, when it was sent with one. */
+  ref?: string;
+}
+
+/** A turn the bot did not live to end: its answer never came. */
+export interface TaskCut extends Omit<RecordedTurn, 'at'> {
+  /** When the next start found it. */
+  at: number;
+  /** The turn's own `at`. */
+  since: number;
+  /** Its thread was told. */
+  told?: true;
+}
+
 export interface ProjectTask {
   taskId: string;
   /** The task's thread, `channel-threadTs` as the registry keys it. It moves when the task moves to a new thread. */
@@ -132,6 +154,12 @@ export interface ProjectTask {
   tokens?: SessionTokens;
   work?: TaskWork;
   links: ProjectTaskLink[];
+  /** The turn that is open (cut-turns.ts). */
+  turn?: RecordedTurn;
+  /** The one that was cut last, until another one is with the model or a person closed the task. */
+  cut?: TaskCut;
+  /** The name (`RecordedTurn.at`) of the turn that ended last, until the project's chat has heard of it. */
+  unheard?: number;
   /** The record's file cannot be read: only its membership is known. */
   damaged?: true;
 }
@@ -200,14 +228,14 @@ function validTask(raw: unknown): ProjectTask {
   }
   if (typeof raw.costUsd !== 'number' || !Array.isArray(raw.links)) throw new Error('not a task record');
   if (!areGuests(raw.allowed)) throw new Error('bad guests');
-  return withoutBadCounts(raw as unknown as ProjectTask);
+  return withoutBadParts(raw as unknown as ProjectTask);
 }
 
 const isCount = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0;
 
-/** Numbers that are not as they should be are left out: the task stays, and the sums go without them. */
-function withoutBadCounts(task: ProjectTask): ProjectTask {
-  const { tokens, work, ...rest } = task;
+/** Counts and turns that are not as they should be are left out: the task stays, and the sums go without them. */
+function withoutBadParts(task: ProjectTask): ProjectTask {
+  const { tokens, work, turn, cut, unheard, ...rest } = task;
   const tokensOk =
     isRecord(tokens) && ['input', 'output', 'cacheWrite', 'cacheRead'].every((key) => isCount(tokens[key]));
   const workOk =
@@ -215,7 +243,44 @@ function withoutBadCounts(task: ProjectTask): ProjectTask {
     ['added', 'removed', 'files', 'pages'].every((key) => isCount(work[key])) &&
     Array.isArray(work.prs) &&
     work.prs.every((pr) => isRecord(pr) && typeof pr.url === 'string' && isCount(pr.added) && isCount(pr.removed));
-  return { ...rest, ...(tokensOk ? { tokens } : {}), ...(workOk ? { work } : {}) };
+  return {
+    ...rest,
+    ...(tokensOk ? { tokens } : {}),
+    ...(workOk ? { work } : {}),
+    ...(isRecord(turn) && isCount(turn.at) ? { turn } : {}),
+    ...(isRecord(cut) && isCount(cut.at) && isCount(cut.since) ? { cut } : {}),
+    ...(isCount(unheard) ? { unheard } : {}),
+  };
+}
+
+/** The words the project keeps: a summary that went away (the next request wipes it) takes no known result with it. */
+function knownBefore(
+  before: ProjectTask,
+  change: Partial<ProjectTask>,
+): Pick<ProjectTask, 'title' | 'request' | 'result'> {
+  return {
+    title: change.title || before.title,
+    request: before.request || change.request || '',
+    result: change.result || before.result,
+  };
+}
+
+/** Of two cards of one thread, the one that stands for it: the one not closed, else the one closed last. */
+export function lastInThread(a: ProjectTask, b: ProjectTask): ProjectTask {
+  if ((a.endedAt === undefined) !== (b.endedAt === undefined)) return a.endedAt === undefined ? a : b;
+  if (a.endedAt !== undefined && b.endedAt !== undefined && a.endedAt !== b.endedAt) {
+    return b.endedAt > a.endedAt ? b : a;
+  }
+  return b.joinedAt >= a.joinedAt ? b : a;
+}
+
+/**
+ * What the cards of one thread have in common: a closed task's thread takes another card, with an id and a record of
+ * its own. Only a person's own cards in one channel: who may see a task is told by its channel and its owner, so nothing
+ * of another one's may be taken for its part. One whose thread is not known is alone.
+ */
+export function threadOf(project: Project, record: ProjectTask): string {
+  return JSON.stringify([record.sessionKey || record.taskId, record.channelId, record.ownerId ?? project.ownerId]);
 }
 
 export class ProjectVault {
@@ -527,15 +592,15 @@ export class ProjectVault {
   }
 
   /**
-   * The project whose task ran in this thread last, with that task's record (a message to a closed task's thread goes on
-   * in its project). Throws when that project cannot be read: who may go on there is not known then, and a new task
-   * there must not pass as ordinary.
+   * The project whose task runs in this thread, or ran there last, with that task's record (a message to a closed
+   * task's thread goes on in its project). Throws when that project cannot be read: who may go on there is not known
+   * then, and a new task there must not pass as ordinary.
    */
   lastOfThread(sessionKey: string): { project: Project; record: ProjectTask } | undefined {
     this.loaded();
     let last: ProjectTask | undefined;
     for (const record of this.records.values()) {
-      if (record.sessionKey === sessionKey && (!last || record.joinedAt >= last.joinedAt)) last = record;
+      if (record.sessionKey === sessionKey) last = last ? lastInThread(last, record) : record;
     }
     const membership = last && this.membershipOf(last.taskId);
     if (membership?.kind === 'unreadable') throw new Error(`project ${membership.projectId} cannot be read`);
@@ -544,6 +609,12 @@ export class ProjectVault {
 
   projectOfThread(sessionKey: string): Project | undefined {
     return this.lastOfThread(sessionKey)?.project;
+  }
+
+  /** What is kept of one task. */
+  recordOf(taskId: string): ProjectTask | undefined {
+    this.loaded();
+    return this.records.get(taskId);
   }
 
   /** The project's tasks, the last active first. */
@@ -572,17 +643,91 @@ export class ProjectVault {
 
   /**
    * A task that goes on under a new id stays in its project, whatever state the project is in, with those who may
-   * instruct it.
+   * instruct it and what was known of it.
    */
   carry(fromTaskId: string, record: Omit<ProjectTask, 'joinedAt'>): void {
     const entries = this.loaded();
     const projectId = this.members.get(fromTaskId);
     if (!projectId || this.members.has(record.taskId)) return;
-    const allowed = this.records.get(fromTaskId)?.allowed;
+    const from = this.records.get(fromTaskId);
     if (entries.get(projectId)?.state === 'ok') {
-      this.saveRecord(projectId, { ...record, ...(allowed ? { allowed } : {}), joinedAt: this.now() });
+      this.saveRecord(projectId, {
+        ...record,
+        ...(from && !from.damaged ? knownBefore(from, record) : {}),
+        ...(from?.joinedLate ? { joinedLate: true as const } : {}),
+        ...(from?.allowed ? { allowed: from.allowed } : {}),
+        joinedAt: from?.joinedAt || this.now(),
+      });
     } else atomicWriteJson(this.taskFile(projectId, record.taskId), {});
     this.members.set(record.taskId, projectId);
+  }
+
+  // ── turns (cut-turns.ts) ──────────────────────────────────────────────────────────────────────────────────────
+
+  /**
+   * A turn of the task is open. What was cut before stays with it until the model has it (`forgetCut`): a host's turn
+   * that takes the cut one up again says whose words it is about.
+   */
+  openTurn(taskId: string, turn: RecordedTurn): void {
+    const record = this.writable(taskId);
+    if (!record) return;
+    const lost = turn.request ? undefined : record.kept.cut?.request;
+    this.saveRecord(record.projectId, { ...record.kept, turn: { ...turn, ...(lost ? { request: lost } : {}) } });
+  }
+
+  /** The turn of this name ended; one that is open since is another. */
+  closeTurn(at: number): void {
+    this.loaded();
+    const open = [...this.records.values()].find((record) => record.turn?.at === at);
+    const record = open && this.writable(open.taskId);
+    if (record) this.saveRecord(record.projectId, { ...record.kept, turn: undefined, unheard: at });
+  }
+
+  /** The project's chat has the end of the turn of this name. */
+  heard(taskId: string, at: number): void {
+    const record = this.writable(taskId);
+    if (record?.kept.unheard === at) this.saveRecord(record.projectId, { ...record.kept, unheard: undefined });
+  }
+
+  /** The turns that are open: of another process, which did not end them. Kept as cut, but where nobody waits. */
+  settleOpenTurns(): Map<string, TaskCut> {
+    this.loaded();
+    const cuts = new Map<string, TaskCut>();
+    for (const { taskId, turn } of [...this.records.values()]) {
+      const record = turn && this.writable(taskId);
+      if (!record) continue;
+      const { at: since, ...said } = turn;
+      // A closed task, or one of an archived project, was stopped by a person.
+      const cut = record.kept.endedAt === undefined && record.active ? { ...said, at: this.now(), since } : undefined;
+      this.saveRecord(record.projectId, { ...record.kept, turn: undefined, cut });
+      if (cut) cuts.set(taskId, cut);
+    }
+    return cuts;
+  }
+
+  /** The tasks whose cut turn nobody was told of yet. */
+  untoldCuts(): ProjectTask[] {
+    this.loaded();
+    return [...this.records.values()].filter(({ cut }) => cut && !cut.told);
+  }
+
+  cutTold(taskId: string): void {
+    const record = this.writable(taskId);
+    if (record?.kept.cut)
+      this.saveRecord(record.projectId, { ...record.kept, cut: { ...record.kept.cut, told: true } });
+  }
+
+  forgetCut(taskId: string): void {
+    const record = this.writable(taskId);
+    if (record?.kept.cut) this.saveRecord(record.projectId, { ...record.kept, cut: undefined });
+  }
+
+  /** The task's record, when there is one to write to. */
+  private writable(taskId: string): { projectId: string; active: boolean; kept: ProjectTask } | undefined {
+    const membership = this.membershipOf(taskId);
+    const kept = this.records.get(taskId);
+    if (membership?.kind !== 'project' || !kept || kept.damaged) return undefined;
+    return { projectId: membership.project.id, active: membership.project.status === 'active', kept };
   }
 
   /** Bring a task's record up to date. A task in no readable project, or a deleted one, records nothing. */
@@ -594,11 +739,10 @@ export class ProjectVault {
     this.saveRecord(membership.project.id, {
       ...known,
       ...change,
-      // A summary that went away (the next request wipes it) does not take the last known result with it.
-      title: change.title || before.title,
-      request: before.request || change.request || '',
-      result: change.result || before.result,
+      ...knownBefore(before, change),
       sessionKey: change.sessionKey || before.sessionKey,
+      // Whoever closes the task has no more use for the answer that was cut.
+      ...(change.endedAt === undefined ? {} : { cut: undefined }),
     });
   }
 
@@ -609,7 +753,7 @@ export class ProjectVault {
       request: redactMemoryText(record.request),
       result: redactMemoryText(record.result),
     };
-    if (kept.endedAt === undefined) delete kept.endedAt;
+    for (const key of ['endedAt', 'turn', 'cut', 'unheard'] as const) if (kept[key] === undefined) delete kept[key];
     if (!kept.allowed?.length) delete kept.allowed;
     atomicWriteJson(this.taskFile(projectId, record.taskId), kept, {
       validatePrevious: (parsed) => {

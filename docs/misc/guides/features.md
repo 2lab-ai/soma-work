@@ -178,6 +178,7 @@ A project keeps the tasks of one piece of work under one goal, one set of instru
   | 쉬는 중 | Nothing left to do, not closed yet |
   | 끝난 작업 | Closed, or its pull request merged |
 
+  A thread is one row. **Open again** on a closed task goes on with its own conversation (the files of its working folder don't come back). An instruction the bot could not answer because it stopped in the middle shows as **Interrupted**, and its thread is told.
   A closed task keeps its title, result, links and cost. The project's cost counts closed tasks too.
 - **What a task reads**: the goal, the instructions and every decision in full, the titles of the saved facts (it opens the text when it needs it), your user profile and the shared repository memory. Your personal notes stay closed to it, and it saves nothing to them.
 - **What a task saves**: decisions and facts, without being told to. The thread shows one line per save (`🧠 프로젝트 메모리에 저장: …`), and another when the memory did not take it (`⚠️ 프로젝트 메모리에 저장하지 못했습니다`); each item names the task and the time it came from.

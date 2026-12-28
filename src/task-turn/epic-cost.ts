@@ -44,6 +44,17 @@ export function sessionTokens(s: Pick<Spend, 'taskUsage' | 'usage' | 'liveUsage'
   };
 }
 
+/** The tokens of two cards of one thread; what was not counted is left out. */
+export function tokensOfBoth(a: SessionTokens | undefined, b: SessionTokens | undefined): SessionTokens | undefined {
+  if (!a || !b) return a ?? b;
+  return {
+    input: a.input + b.input,
+    output: a.output + b.output,
+    cacheWrite: a.cacheWrite + b.cacheWrite,
+    cacheRead: a.cacheRead + b.cacheRead,
+  };
+}
+
 /** A closed task's spend, from its archive (whose task total already holds its last turn's calls). */
 export function archivedCostUsd(archived: Pick<ArchivedSession, 'taskUsage' | 'usage'> | null | undefined): number {
   if (!archived) return 0;

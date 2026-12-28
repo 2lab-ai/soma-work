@@ -198,8 +198,8 @@ describe('orders', () => {
     expect(chat.unsettledOrders()).toEqual([made]);
     chat.settleOrder(made.id, 'sent', { threadKey: 'work:C1:1.1' });
     expect(open().unsettledOrders()).toEqual([]);
-    expect(chat.lastOrderOf({ taskId: 'task1', threadKey: 'work:C1:1.1' })?.id).toBe(made.id);
-    expect(chat.lastOrderOf({ taskId: 'task2', threadKey: 'work:C1:2.2' })).toBeUndefined();
+    expect(chat.lastOrderOf({ taskId: 'task1', sessionKey: 'work:C1:1.1' })?.id).toBe(made.id);
+    expect(chat.lastOrderOf({ taskId: 'task2', sessionKey: 'work:C1:2.2' })).toBeUndefined();
   });
 
   it('a second run of a turn sees what the first gave, and not its own', () => {

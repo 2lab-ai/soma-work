@@ -35,6 +35,7 @@ import { isAdmittedReplay } from '@soma/slack/replay-admission';
 import { buildSafeguardRefusalBlocks, decideSafeguardGate, safeguardRefusalNotice } from '@soma/slack/safeguard';
 import { markPersonStop, type ShutdownStamping } from '@soma/slack/session-manager';
 import { sayPostSwitches } from '@soma/slack/stream-processor';
+import { createThreadOutput } from '@soma/slack/thread-output';
 import { TurnTiming } from '@soma/slack/turn-timing';
 import { HandoffAbortError, isZHandoffWorkflow } from 'somalib/model-commands/handoff-parser';
 import type { SessionLinks } from 'somalib/model-commands/session-types';
@@ -53,7 +54,7 @@ import {
   noteInstructionRunEnded,
   noteInstructionStage,
 } from './conversation/instruction-progress';
-import { captureUserMedia, getConversation, recordUserTurn } from './conversation/recorder';
+import { assistantThreadVoice, captureUserMedia, getConversation, recordUserTurn } from './conversation/recorder';
 import { readWorkLog } from './conversation/work-log';
 import { FileHandler, type ProcessedFile } from './file-handler';
 import { buildIncidentAttemptOutput } from './incident/attempt-output';
@@ -75,9 +76,10 @@ import { SlackDmChannel } from './notification-channels/slack-dm-channel';
 import { TelegramChannel } from './notification-channels/telegram-channel';
 import { WebhookChannel } from './notification-channels/webhook-channel';
 import { loadAutoEsTurnEndContract } from './plugin/harness-skills';
+import { closeRecordedTurn, forgetCut, openRecordedTurn, startedTurn } from './projects/cut-turns';
 import { carryProjectTask, joinNewCard, projectTurnRefusalOf } from './projects/task';
 import { projectMembershipOf, projectRefusal } from './projects/turn';
-import { type Project, projectVault } from './projects/vault';
+import { type Project, projectVault, type RecordedTurn } from './projects/vault';
 import { validateSessionGoalObjective } from './prompt/session-goal-block';
 import { routeReleaseNotes } from './release-notes-routes';
 import {
@@ -963,6 +965,16 @@ export class SlackHandler {
       getFollowupView: (sessionKey: string) => this.getFollowupSurfaceView(sessionKey),
     });
 
+    // .prd/49 §3 — what the model says in a thread by itself (the message tool) goes out here, as the turn's answer does:
+    // same rules, same order. The answer of the turn that said it then goes below it.
+    this.claudeHandler.setThreadOutput?.(
+      createThreadOutput(this.slackApi, {
+        onLanded: (channel, threadTs) => this.threadPanel.noteInterleaved(channel, threadTs),
+        // What it said there is part of its answer in the conversation too (.prd/49 §4).
+        voiceIn: assistantThreadVoice,
+      }),
+    );
+
     // Command routing
     const commandDeps: CommandDependencies = {
       workingDirManager: this.workingDirManager,
@@ -1083,14 +1095,19 @@ export class SlackHandler {
       forgetPendingCheckout: (sessionKey) => {
         clearPendingCheckout(sessionKey);
       },
-      joinProject: (session, sessionKey, event) =>
-        joinNewCard(session as ConversationSession, sessionKey, {
+      joinProject: (session, sessionKey, event) => {
+        const refused = joinNewCard(session as ConversationSession, sessionKey, {
           projectId: event.projectId,
           speaker: event.user,
           letInBy: this.letNewTaskInBy(event as MessageEvent),
           request: event.text,
           special: event.epicOverride === true || !!event.epicChild || !!session.incidentRequest,
-        })?.text,
+          turn: this.recordedTurns.get(sessionKey),
+        });
+        // On disk before its first turn: killed in it, the card is there for the next start to go on with.
+        if (!refused && projectMembershipOf(session.taskId)) this.claudeHandler.saveSessions?.();
+        return refused?.text;
+      },
       keepInProject: (fromTaskId, session, sessionKey) =>
         carryProjectTask(fromTaskId, session as ConversationSession, sessionKey),
       newCardRefused: (sessionKey, notice) => this.noteStartRefused(sessionKey, notice),
@@ -8136,14 +8153,17 @@ export class SlackHandler {
     // No `await` since the message came in (`handleMessage`), or since the slot opened for a queued one.
     const timing = new TurnTiming();
     this.turnTimings.set(`${request.sessionKey}#${request.turnEpoch}`, timing);
+    const turn = this.openTurnOfTask(request.sessionKey, event);
+    let outcome: DispatchOutcome | undefined;
     try {
-      return await timing.follow(() =>
+      outcome = await timing.follow(() =>
         this.processMessage(event, say, {
           turnEpoch: request.turnEpoch,
           workingDirectory: request.context?.workingDirectory,
           slotKey: request.sessionKey,
         }),
       );
+      return outcome;
     } catch (error) {
       if (request.kind === 'initial') {
         // Preserve the pre-queue contract: a non-recoverable initial dispatch
@@ -8158,12 +8178,30 @@ export class SlackHandler {
       }
       return { result: 'error', reason: (error as Error)?.message ?? String(error) };
     } finally {
+      if (this.recordedTurns.get(request.sessionKey) === turn) this.recordedTurns.delete(request.sessionKey);
+      // One that the bot's own stop cut stays open: the next start tells it as it tells one a kill cut.
+      if (outcome?.result !== 'interrupted' || outcome.reason !== 'shutdown') closeRecordedTurn(turn);
       // A resume run that never reached the model took nothing over, and its
       // window must not outlive it.
       if (resumeRun && this.followupResumeRun.get(request.sessionKey)?.turnEpoch === request.turnEpoch) {
         this.followupResumeRun.delete(request.sessionKey);
       }
     }
+  }
+
+  /** The open turn of each run, by its slot: a new card's goes into its project's first record of it. */
+  private readonly recordedTurns = new Map<string, RecordedTurn>();
+
+  /** A project's task leaves word on disk that this run is open (projects/cut-turns.ts). */
+  private openTurnOfTask(slotKey: string, event: MessageEvent): RecordedTurn {
+    const turn = startedTurn(event);
+    this.recordedTurns.set(slotKey, turn);
+    openRecordedTurn(this.taskIdOf(this.canonicalFollowupKey(slotKey)), turn);
+    return turn;
+  }
+
+  private taskIdOf(sessionKey: string): string | undefined {
+    return this.claudeHandler?.getSessionByKey?.(sessionKey)?.taskId;
   }
 
   /**
@@ -8278,6 +8316,8 @@ export class SlackHandler {
     // #1466 — a dashboard send whose run this is (its epoch, or the run a post-compact replay runs in): the model has it.
     // Recorded under the slot's key (handleMessage's), which differs from the executor's while a migration is bound.
     noteInstructionReachedModel(this.boundFollowupSlot(sessionKey) ?? sessionKey, { turnEpoch, replayEpoch });
+    // The task goes on: what the last process left without an answer is taken up.
+    forgetCut(this.taskIdOf(sessionKey));
     const dispatcher = this.followupDispatcher;
     if (!dispatcher) return;
     // The executor speaks the session's canonical key; the run holds its slot
@@ -10159,6 +10199,41 @@ export class SlackHandler {
   /** The pause between two restart notices (Slack pacing; skipped for a record that posts nothing). */
   private paceCrashRecovery(): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, SlackHandler.CRASH_RECOVERY_DELAY_MS));
+  }
+
+  /** A turn of a project's task that was cut and that nothing resumes: the same words as on the project's page. */
+  private static readonly CUT_TURN_NOTICE =
+    '⚠️ 봇이 종료되어 이 작업에 보낸 지시의 답을 만들지 못했습니다(중단됨). 이어서 하려면 이 스레드에 다시 보내 주세요.';
+
+  /**
+   * The threads of the project tasks whose turn the last process did not live to end hear of it, each once: from the
+   * notice of its resume or its hold, else from this one. After {@link notifyCrashRecovery}.
+   */
+  async tellCutTurns(): Promise<number> {
+    let told = 0;
+    const keys = new Map<string | undefined, string>();
+    for (const [key, session] of this.claudeHandler.getAllSessions?.() ?? []) keys.set(session.taskId, key);
+    for (const { taskId, channelId, threadTs } of projectVault().untoldCuts()) {
+      if (!this.recovery.told.has(keys.get(taskId) ?? '') && channelId && threadTs) {
+        if (told > 0) await this.paceCrashRecovery();
+        try {
+          await this.app.client.chat.postMessage({
+            channel: channelId,
+            thread_ts: threadTs,
+            text: SlackHandler.CUT_TURN_NOTICE,
+          });
+          told++;
+        } catch (error) {
+          this.logger.warn('A project task’s thread was not told that its turn was cut — the next start tries again', {
+            taskId,
+            error: (error as Error)?.message ?? String(error),
+          });
+          continue;
+        }
+      }
+      projectVault().cutTold(taskId);
+    }
+    return told;
   }
 
   async notifyCrashRecovery(): Promise<number> {

@@ -12,6 +12,8 @@ import {
   type PermissionAdviceRequest,
   type PermissionRequestContext,
 } from '@soma/mcp-server-permission';
+import type { SlackMcpHost } from '@soma/mcp-server-slack-mcp';
+import type { ThreadOutput } from '@soma/slack/thread-output';
 import type { ModelCommandContext } from 'somalib/model-commands/types';
 import {
   getPermissionGatedServers,
@@ -351,6 +353,7 @@ export class McpConfigBuilder {
   private logger = new Logger('McpConfigBuilder');
   private mcpManager: McpManager;
   private permissionAdvisor?: PermissionAdvisor;
+  private threadOutput?: ThreadOutput;
 
   constructor(mcpManager: McpManager) {
     this.mcpManager = mcpManager;
@@ -359,6 +362,11 @@ export class McpConfigBuilder {
   /** SSOT 2026-11-02 T2 — where every permission prompt gets the AI's advice (set once by ClaudeHandler). */
   setPermissionAdvisor(advisor: PermissionAdvisor): void {
     this.permissionAdvisor = advisor;
+  }
+
+  /** .prd/49 §3 — the one sender of a Slack thread (set once by the Slack handler): slack-mcp says things through it. */
+  setThreadOutput(output: ThreadOutput): void {
+    this.threadOutput = output;
   }
 
   /**
@@ -401,9 +409,9 @@ export class McpConfigBuilder {
     const mcpServers = await this.mcpManager.getServerConfiguration();
     const internalServers: Record<string, any> = {};
     /** One of soma-work's own servers, made for this turn. One that cannot be made is left out; the turn goes on. */
-    const add = (name: InternalMcpServerName, settings: Record<string, string>): void => {
+    const add = (name: InternalMcpServerName, settings: Record<string, string>, host?: SlackMcpHost): void => {
       try {
-        internalServers[name] = createInternalMcpServer(name, settings) satisfies InternalMcpServerConfig;
+        internalServers[name] = createInternalMcpServer(name, settings, host) satisfies InternalMcpServerConfig;
       } catch (error) {
         this.logger.warn('An internal MCP server could not be made; this turn runs without it', {
           server: name,
@@ -433,7 +441,7 @@ export class McpConfigBuilder {
 
     // slack-mcp on every Slack turn with a thread (hasSlackThread): its file and link tools feed 산출물.
     if (hasSlackThread(slackContext)) {
-      add('slack-mcp', this.slackMcpSettings(slackContext!));
+      add('slack-mcp', this.slackMcpSettings(slackContext!), this.slackMcpHost(slackContext!));
     }
 
     // Add cron MCP server for cron CRUD (Trace: docs/archive/features/cron-scheduler/trace.md, S2-S3)
@@ -715,6 +723,26 @@ export class McpConfigBuilder {
     return {
       SOMA_CRON_CONTEXT: JSON.stringify(context),
       SOMA_DATA_DIR: DATA_DIR,
+    };
+  }
+
+  /** This turn's way to its thread: the host's sender, told whose conversation it speaks in. */
+  private slackMcpHost(slackContext: SlackContext): SlackMcpHost {
+    const output = this.threadOutput;
+    if (!output) return {};
+    const { conversationId, channel, threadTs } = slackContext;
+    return {
+      threadOutput: {
+        send: (message) =>
+          output.send({
+            ...message,
+            // Only what is said in the work thread is this conversation's: the source thread is another one.
+            ...(conversationId && message.channel === channel && message.threadTs === threadTs
+              ? { conversationId }
+              : {}),
+          }),
+        place: output.place,
+      },
     };
   }
 

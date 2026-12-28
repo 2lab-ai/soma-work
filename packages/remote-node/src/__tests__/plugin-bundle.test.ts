@@ -7,8 +7,15 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { gzipSync } from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { PluginBundleError, packPluginBundle, unpackPluginBundle } from '../plugin-bundle';
+import {
+  layOutPluginBundle,
+  PluginBundleError,
+  packPluginBundle,
+  pluginBundleIndex,
+  unpackPluginBundle,
+} from '../plugin-bundle';
 
 let dir: string;
 
@@ -84,5 +91,53 @@ describe('plugin bundles', () => {
     expect(() => unpackPluginBundle(evil, target)).toThrow(/names a path it may not/);
     expect(fs.existsSync(path.join(dir, 'escaped'))).toBe(false);
     expect(fs.existsSync(target)).toBe(false);
+  });
+
+  it('an index lays the bundle out: with each file put in its place it is the bundle, byte for byte', () => {
+    const { bytes } = packPluginBundle(
+      plugin('indexed', { ...files, 'skills/한글.md': '한', 'none.txt': '' }, ['bin/run.sh']),
+    );
+    const layout = layOutPluginBundle(pluginBundleIndex(bytes));
+    expect(layout.bytes.length).toBe(bytes.length);
+    expect(layout.bytes.equals(bytes)).toBe(false);
+    expect(layout.files.map((file) => file.p)).toContain('skills/한글.md');
+    for (const { at, n, h } of layout.files) {
+      expect(
+        createHash('sha256')
+          .update(bytes.subarray(at, at + n))
+          .digest('hex'),
+      ).toBe(h);
+      bytes.copy(layout.bytes, at, at, at + n);
+    }
+    expect(layout.bytes.equals(bytes)).toBe(true);
+  });
+
+  it('refuses an index that names a path it may not, a size over the cap, or a file without a hash', () => {
+    const h = 'a'.repeat(64);
+    const index = (...entries: unknown[]) => gzipSync(JSON.stringify(entries));
+    const file = { p: 'a.md', t: 'f', x: false, n: 1, h };
+    expect(layOutPluginBundle(index(file)).files).toHaveLength(1);
+    for (const bad of [
+      index({ ...file, p: '../a.md' }),
+      index({ ...file, p: '/etc/a.md' }),
+      index({ ...file, p: 'gone/a.md' }),
+      index(file, file),
+      index({ ...file, h: 'x' }),
+      index({ p: 'a.md', t: 'f', x: false, n: 1 }),
+      index({ ...file, n: -1 }),
+      index({ ...file, n: 65 * 1024 * 1024 }),
+      index(null),
+      gzipSync('{}'),
+      Buffer.from('plain'),
+    ]) {
+      expect(() => layOutPluginBundle(bad)).toThrow(PluginBundleError);
+    }
+  });
+
+  it('an index names at most 20,000 entries', () => {
+    const index = (count: number) =>
+      gzipSync(JSON.stringify(Array.from({ length: count }, (_, i) => ({ p: `d${i}`, t: 'd', x: false, n: 0 }))));
+    expect(layOutPluginBundle(index(20_000)).files).toEqual([]);
+    expect(() => layOutPluginBundle(index(20_001))).toThrow(PluginBundleError);
   });
 });

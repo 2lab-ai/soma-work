@@ -1,7 +1,9 @@
 import { capAskOf } from '@soma/slack/goal/read';
+import { dropLeanMallocEnv } from './lean-malloc';
 import { installConsoleRedaction } from './logger';
 
 installConsoleRedaction();
+dropLeanMallocEnv();
 
 import './env-paths';
 import {
@@ -79,6 +81,7 @@ import {
 import { loadDotenvForConfig } from './config-env-substitution';
 import { loadConfig } from './config-loader';
 import {
+  beginAssistantSpeech,
   broadcastArtifactUpdate,
   broadcastConversationUpdate,
   broadcastPhoneCallUpdate,
@@ -86,6 +89,7 @@ import {
   broadcastSummaryTitleChanged,
   broadcastTaskUpdate,
   broadcastWorkLog,
+  type DashboardLifecycleHandler,
   getConversation,
   getDashboardSessionUrl,
   getProjectUrl,
@@ -207,6 +211,7 @@ import { getProjectMemoryStore, normalizeProjectSlug } from './project-memory-st
 import type { ProjectOrderSend } from './projects/chat/order-route';
 import { startProjectChats, tellProjectChat } from './projects/chat/wire';
 import { setTaskSessions } from './projects/lifecycle';
+import { setTaskReviver } from './projects/reopen';
 import { recordProjectTask } from './projects/task';
 import { getVersionInfo, notifyRelease } from './release-notifier';
 import {
@@ -1091,7 +1096,7 @@ async function start() {
       }
       return outcome;
     };
-    setDashboardLifecycleHandler({
+    const lifecycle: DashboardLifecycleHandler = {
       star: (sessionKey, starred) =>
         repaintIfRevived(claudeHandler.getSessionRegistry().setStarred(sessionKey, starred)),
       revive: (sessionKey) => repaintIfRevived(claudeHandler.getSessionRegistry().reviveSession(sessionKey)),
@@ -1112,6 +1117,13 @@ async function start() {
         }
         return outcome;
       },
+    };
+    setDashboardLifecycleHandler(lifecycle);
+    // A project's page, and the host for it, open a closed task again the same way.
+    setTaskReviver({
+      revive: lifecycle.revive,
+      restore: lifecycle.restore,
+      taskIdAt: (sessionKey) => claudeHandler.getSessionRegistry().getSessionByKey(sessionKey)?.taskId,
     });
 
     // The composer's files go up one by one; a retry reuses what Slack already took (#488).
@@ -1434,7 +1446,6 @@ async function start() {
           projectOrder: order,
         }),
       queuedSend: (sessionKey, clientRef) => slackHandler.queuedSend(sessionKey, clientRef),
-      reopen: async () => ({ ok: false, message: '닫은 작업은 아직 다시 열 수 없습니다' }),
     });
 
     // Connect dashboard: real-time task updates
@@ -1917,6 +1928,8 @@ async function start() {
           conversationId,
           text,
         ),
+      // .prd/49 §4 — the conversation's answer grows as the running turn speaks, and settles when it ends.
+      beginAssistantSpeech,
       // SSOT 2026-10-22 T1/T2 — a running turn made another API call: push the
       // card (≤ 1/s per session) so its token / cost totals grow live.
       // 2026-10-29 T5: the call also counts on the tasks in progress — tokens

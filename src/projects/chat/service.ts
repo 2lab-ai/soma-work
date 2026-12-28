@@ -11,7 +11,7 @@
 import type { HostTurnBlock } from '../../agent-runtime/host-tool-turn';
 import { DATA_DIR } from '../../env-paths';
 import { Logger } from '../../logger';
-import type { ProjectTaskView } from '../board';
+import { byNumber, type ProjectTaskView } from '../board';
 import { projectPromptOf } from '../prompt';
 import { type Project, projectVault } from '../vault';
 import { isPrivate, seesPost } from './access';
@@ -47,6 +47,9 @@ const NEWS_CHARS = 40_000;
 
 const TOO_OFTEN = '봇이 이 말에 답하다가 여러 번 멈췄습니다. 다시 보내면 처음부터 답합니다.';
 const FAILED = '답을 만들지 못했습니다. 잠시 뒤에 다시 보내 주세요.';
+
+/** The end of a task's turn, by the turn: the same end has the same number however often it is told. */
+export const endId = (taskId: string, turnAt: number): string => `${taskId}:${turnAt}`;
 
 export interface Growing {
   text: string;
@@ -179,9 +182,7 @@ export class ProjectChats {
     const { chat, desk } = this.of(project.id);
     const suggestion = chat.moveSuggestion(suggestionId, 'open', 'starting', { startedBy: userId });
     if (!suggestion) return { state: 'refused', message: '이미 시작한 제안입니다' };
-    const task = suggestion.taskId
-      ? this.host.board(project).tasks.find((each) => each.taskId === suggestion.taskId)
-      : undefined;
+    const task = suggestion.taskId ? byNumber(this.host.board(project)).get(suggestion.taskId) : undefined;
     const given: OrderGiven =
       suggestion.taskId && !task
         ? { state: 'refused', message: '이 제안의 작업을 찾을 수 없습니다' }
@@ -255,12 +256,39 @@ export class ProjectChats {
     for (const project of projectVault().all()) {
       if (project.status !== 'active') continue;
       try {
+        this.hearMissed(project);
         const { chat, desk } = this.of(project.id);
         if (!chat.exists()) continue;
         await desk.finish(project, true);
         this.poke(project.id);
       } catch (error) {
         logger.error('A project’s chat did not come back', { projectId: project.id, error });
+      }
+    }
+  }
+
+  /** The ends the last process did not live to tell its chat, and the turns it died in: only the records know them. */
+  private hearMissed(project: Project): void {
+    const vault = projectVault();
+    for (const { taskId, unheard, cut } of vault.tasks(project.id)) {
+      if (unheard !== undefined) {
+        const failed = byNumber(this.host.board(project)).get(taskId)?.note === 'failed';
+        this.taskNews(project.id, {
+          id: endId(taskId, unheard),
+          taskId,
+          kind: failed ? 'failed' : 'done',
+          at: this.now(),
+        });
+        vault.heard(taskId, unheard);
+      }
+      if (cut) {
+        this.taskNews(project.id, {
+          id: endId(taskId, cut.since),
+          taskId,
+          kind: 'interrupted',
+          at: cut.at,
+          detail: `the bot went down in the middle of it${cut.request ? `; no answer came to: ${cut.request}` : ''}`,
+        });
       }
     }
   }
@@ -394,7 +422,7 @@ export class ProjectChats {
     this.noteWaits(project, chat);
     const pending = chat.pending();
     if (!pending.length) return [];
-    const tasks = new Map(this.host.board(project).tasks.map((task) => [task.taskId, task]));
+    const tasks = byNumber(this.host.board(project));
     const over: string[] = [];
     const ready = pending.filter((event) => {
       if (event.kind === 'question' || event.kind === 'permission') {
@@ -437,7 +465,8 @@ export class ProjectChats {
     const events = chat.read().events.filter((event) => turn.eventIds.includes(event.id));
     const runId = `${turn.id}#${turn.tries}`;
     const letInBy = posts[0]?.letInBy;
-    const reported = [...new Set(events.map((event) => event.taskId))];
+    const numbers = byNumber(host.board(project));
+    const reported = [...new Set(events.map(({ taskId }) => numbers.get(taskId)?.taskId ?? taskId))];
     const tools = new TurnTools({
       project,
       chat,
@@ -571,7 +600,7 @@ export class ProjectChats {
    * project's tasks are private anyway: then those who read the answer are the ones who saw the post.
    */
   private earlier(project: Project, chat: ChatStore, turn: ChatTurn, tools: TurnTools): string {
-    const tasks = new Map(this.host.board(project).tasks.map((task) => [task.taskId, task]));
+    const tasks = byNumber(this.host.board(project));
     const privateHere = this.host.startsPrivate(project, turn.userId);
     const posts: Parameters<typeof postsText>[0][number][] = [];
     let chars = 0;
@@ -613,7 +642,7 @@ export class ProjectChats {
     events: readonly ChatEvent[],
     tools: TurnTools,
   ): Promise<string> {
-    const tasks = new Map(this.host.board(project).tasks.map((task) => [task.taskId, task]));
+    const tasks = byNumber(this.host.board(project));
     // Several ends of one task are one line: how it stands now is the last of them.
     const last = new Map(events.map((event) => [event.taskId, event]));
     const chars = Math.min(NEWS_ANSWER_MAX, Math.floor(NEWS_CHARS / last.size));
@@ -622,7 +651,7 @@ export class ProjectChats {
         const task: ProjectTaskView | undefined = tasks.get(event.taskId);
         if (task) tools.meet(task);
         else tools.about.add(event.taskId);
-        const order = task && chat.lastOrderOf({ taskId: task.taskId, threadKey: task.sessionKey });
+        const order = task && chat.lastOrderOf(task);
         const wait = this.host.waitsFor(event.taskId);
         let answer: string;
         try {
@@ -632,7 +661,7 @@ export class ProjectChats {
           answer = 'could not be read. Say so, and give the link.';
         }
         return {
-          taskId: event.taskId,
+          taskId: task?.taskId ?? event.taskId,
           title: task?.title || task?.request || event.taskId,
           kind: event.kind,
           ...(event.detail || wait ? { detail: wait?.text ?? event.detail } : {}),

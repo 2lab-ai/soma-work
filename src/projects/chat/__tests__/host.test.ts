@@ -212,6 +212,16 @@ describe('an order the bot died over is found', () => {
     expect(await host.findOrder(project, again)).toEqual({ taskId: 'a', threadKey: 'work-a' });
   });
 
+  it('in the turn the bot died in, before anything was said there', async () => {
+    test.join(project, 'a', { sessionKey: 'work-a' });
+    const again = order({ how: 'again', taskId: 'a' });
+    test.vault.openTurn('a', { at: 5, ref: again.id });
+    const host = createChatHost(deps);
+    expect(await host.findOrder(project, again)).toEqual({ taskId: 'a', threadKey: 'work-a' });
+    test.vault.settleOpenTurns();
+    expect(await host.findOrder(project, again)).toEqual({ taskId: 'a', threadKey: 'work-a' });
+  });
+
   it('a new task’s is looked for only in tasks made since', async () => {
     test.join(project, 'a', { sessionKey: 'work-a', conversationId: 'c1' });
     turns.set('c1', [{ clientRef: 'o-0123456789abcdef' }]);

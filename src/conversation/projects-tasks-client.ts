@@ -7,7 +7,7 @@
  */
 
 export const PROJECT_TASKS_JS = String.raw`
-var _pp = { id: '', view: null, allDone: false, tab: 'chat' };
+var _pp = { id: '', view: null, allDone: false, reopening: '', tab: 'chat' };
 function ppProject() {
   return _pp.view && _pp.view.project;
 }
@@ -104,6 +104,7 @@ var PP_NOTES = {
   question: { label: '질문', tone: 'wait' },
   permission: { label: '권한 승인 필요', tone: 'wait' },
   failed: { label: '실패로 멈춤', tone: 'fail' },
+  interrupted: { label: '중단됨', tone: 'fail' },
   queued: { label: '차례 기다림', tone: 'idle' },
 };
 var PP_LINK_KINDS = { pr: 'PR', issue: '이슈', doc: '문서' };
@@ -123,8 +124,10 @@ function ppShort(text) {
   var line = String(text || '').replace(/\s+/g, ' ').trim();
   return line.length > 60 ? line.slice(0, 59) + '…' : line;
 }
+// By any number it had: a closed task's thread may have taken another card since.
 function ppTask(taskId) {
-  return pjFind(_pp.view && _pp.view.tasks, 'taskId', taskId);
+  var tasks = (_pp.view && _pp.view.tasks) || [];
+  return pjFind(tasks, 'taskId', taskId) || tasks.filter(function (t) { return (t.earlier || []).indexOf(taskId) >= 0; })[0] || null;
 }
 function ppChip(label, tone) {
   return '<span class="ui-status is-pill" data-tone="' + tone + '">' + esc(label) + '</span>';
@@ -144,17 +147,21 @@ function ppLinksHtml(t) {
 function ppSlackHtml(href, id) {
   return href ? '<a href="' + escAttr(href) + '" target="_blank" rel="noopener noreferrer" data-fk="' + escAttr('slack:' + id) + '">Slack 스레드</a>' : '';
 }
+function ppLost(t) {
+  return '봇이 종료되어 답을 만들지 못했습니다' + (t.lost ? ': ' + t.lost : '');
+}
 function ppRow(t) {
   var name = ppTaskName(t);
   var href = ppTaskHref(t);
   var note = PP_NOTES[t.note];
-  // Why it failed comes before what it had done.
-  var say = (t.note === 'failed' && t.error) || t.result || (t.request !== name ? t.request : '');
+  // Why it failed, or what never got its answer, comes before what it had done.
+  var say = (t.note === 'failed' && t.error) || (t.note === 'interrupted' && ppLost(t)) || t.result || (t.request !== name ? t.request : '');
   return '<span class="pt-mark" aria-hidden="true">' + (PP_MARKS[t.note] || PP_MARKS[t.group] || '') + '</span><div class="pt-main">'
     + '<div class="pt-line">' + (href ? '<a class="pt-title" href="' + escAttr(href) + '" title="' + escAttr(name) + '" data-task="' + escAttr(t.taskId) + '" data-fk="' + escAttr('task:' + t.taskId) + '">' + esc(name) + '</a>' : '<span class="pt-title" title="' + escAttr(name) + '">' + esc(name) + '</span>')
     + (note ? ppChip(note.label, note.tone) : '') + (t.joinedLate ? ppChip('중간에 넣은 작업', 'idle') : '') + (t.damaged ? ppChip('기록을 읽지 못한 작업', 'fail') : '') + '</div>'
     + (say ? '<p class="pt-say" title="' + escAttr(say) + '" data-act="ppSay">' + esc(say) + '</p>' : '')
     + '<div class="pt-foot">' + ppLinksHtml(t) + (t.ownerName ? '<span>' + esc(t.ownerName) + '</span>' : '') + '<span>' + pjMoney(t.costUsd) + '</span><span>' + pjAgo(t.lastActivityAt) + '</span>' + ppSlackHtml(pjHref(t.threadUrl), t.taskId)
+    + (t.reopen ? '<button type="button" class="ui-btn is-sm pt-more" data-act="ppReopen" data-task="' + escAttr(t.taskId) + '" data-fk="' + escAttr('pick:' + t.taskId) + '">다시 열기</button>' : '')
     + '</div></div>';
 }
 function ppPaintTasks() {
@@ -187,6 +194,20 @@ PJ_ACTS.ppDoneAll = function () {
   ppPaintTasks();
 };
 PJ_ACTS.ppSay = function (el) { el.classList.toggle('is-open'); };
+// A closed task goes on with its own conversation. It opens beside the chat: what comes next is said there.
+PJ_ACTS.ppReopen = async function (btn) {
+  var id = btn.getAttribute('data-task');
+  if (_pp.reopening) return;
+  _pp.reopening = id;
+  pjBusy(btn, true);
+  var r = await apiWrite('POST', pjUrl(_pp.id, '/tasks/' + encodeURIComponent(id) + '/reopen'), {});
+  _pp.reopening = '';
+  pjBusy(btn, false);
+  if (!r.ok) { pjToast({ title: '작업을 다시 열지 못했습니다', description: r.error, tone: 'error', duration: 12000 }); return; }
+  await pjRefresh();
+  pjToast({ title: '작업을 다시 열었습니다', description: '하던 대화가 이어집니다. 작업 폴더의 파일은 되돌아오지 않습니다', tone: 'success', duration: 6000 });
+  tsOpen(String(r.data.taskId || id));
+};
 
 // ── Settings, archiving and deleting ──
 PJ_ACTS.ppSettings = function () {

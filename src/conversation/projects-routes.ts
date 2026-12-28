@@ -10,6 +10,7 @@
  *   POST   /api/projects/:id/archive       { archived }
  *   DELETE /api/projects/:id               { name }          its name typed again
  *   POST   /api/projects/:id/tasks         { sessionKey }    프로젝트에 넣기: a task that runs already
+ *   POST   /api/projects/:id/tasks/:task/reopen              open a closed task again; nothing is sent to it
  *   POST   /api/projects/:id/share         { share }         what others see of it
  *   GET    /api/projects/:id/people                          whom one can let in
  *   POST   /api/projects/:id/people        { userId }        let someone instruct all of it
@@ -55,6 +56,7 @@ import {
 } from '../projects/access';
 import { onProjectChat } from '../projects/chat/active';
 import { archiveProject, deleteProject } from '../projects/lifecycle';
+import { reopenProjectTask } from '../projects/reopen';
 import { putIntoProject } from '../projects/task';
 import {
   ARCHIVED_TEXT,
@@ -83,6 +85,7 @@ import { chatView, registerProjectChatRoutes, replyView } from './project-chat';
 import { registerProjectCronRoutes, removeCrons, takeBackCrons } from './project-crons';
 import { type BoardOf, boardsOnce, listView, peopleToAdd, projectJson, projectView } from './project-views';
 import { renderNoProjectPage, renderProjectPage, renderProjectsPage } from './projects-page';
+import { canViewTask } from './task-visibility';
 
 const logger = new Logger('ProjectsRoutes');
 
@@ -124,6 +127,8 @@ function memoryJson(view: MemoryView) {
 // ── Refusals ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
 const STATUS = { conflict: 409, archived: 409, missing: 404, gone: 404 } as const;
+/** Opening a task again: what is not named here is a state it is in, which another try may find changed. */
+const REOPEN_STATUS: Record<string, number> = { missing: 404, 'not-allowed': 403, unavailable: 503 };
 const statusOf = (reason: string): number => STATUS[reason as keyof typeof STATUS] ?? 400;
 
 const MEMORY_REFUSAL: Record<Refusal['reason'], string> = {
@@ -138,6 +143,7 @@ const MEMORY_REFUSAL: Record<Refusal['reason'], string> = {
 
 const FAILED_TEXT = '프로젝트 파일을 읽거나 쓰지 못했습니다. 관리자에게 봇 로그 확인을 요청해 주세요';
 const NOTHING_TEXT = '바꿀 내용이 없습니다';
+const NO_TASK_TEXT = '작업을 찾을 수 없습니다';
 
 function refuseMemory(reply: FastifyReply, refusal: Refusal): void {
   reply.status(statusOf(refusal.reason)).send({
@@ -185,7 +191,10 @@ export type RunOnProject = (
 
 /** What a route under a project may be sent; each one checks the fields it reads. */
 export interface OnProject {
-  Params: Record<'id' | 'item' | 'proposal' | 'person' | 'ask' | 'job' | 'post' | 'suggestion' | 'file', string>;
+  Params: Record<
+    'id' | 'task' | 'item' | 'proposal' | 'person' | 'ask' | 'job' | 'post' | 'suggestion' | 'file',
+    string
+  >;
   Body: Partial<
     Record<
       | 'rev'
@@ -385,12 +394,39 @@ export function registerProjectsRoutes(
       const key = typeof wireKey === 'string' ? stripSelfInstancePrefix(wireKey) : null;
       const live = key ? liveCardOf(key) : undefined;
       if (!key || !live || live.session.ownerId !== userId) {
-        return void reply.status(404).send({ error: '작업을 찾을 수 없습니다' });
+        return void reply.status(404).send({ error: NO_TASK_TEXT });
       }
       const put = putIntoProject(live.session, key, project.id, userId);
       if (!put.ok) return void reply.status(put.status).send({ error: put.message });
       broadcastSingleSessionUpdate(key);
       reply.send({ ok: true });
+    }),
+  );
+
+  server.post<OnProject>(
+    '/api/projects/:id/tasks/:task/reopen',
+    write,
+    onProject('see', async (project, request, reply, viewer) => {
+      const record = projectVault().recordOf(request.params.task);
+      // One in a conversation the viewer is not in is not theirs to open, whoever's the project is.
+      if (
+        !record ||
+        !canViewTask(viewer, { channelId: record.channelId, ownerId: record.ownerId ?? project.ownerId })
+      ) {
+        return void reply.status(404).send({ error: NO_TASK_TEXT });
+      }
+      const opened = await reopenProjectTask(
+        project.id,
+        request.params.task,
+        viewer.userId,
+        adminModeOpts(request) ? { asAdmin: true } : {},
+      );
+      if (!opened.ok) {
+        return void reply.status(REOPEN_STATUS[opened.code] ?? 409).send({ error: opened.message, code: opened.code });
+      }
+      logger.info('A project’s task was opened again', { projectId: project.id, ...opened, by: viewer.userId });
+      broadcastSessionUpdate();
+      reply.send(opened);
     }),
   );
 
