@@ -12,6 +12,7 @@ import {
   type PermissionAdviceRequest,
   type PermissionRequestContext,
 } from '@soma/mcp-server-permission';
+import type { SlackMcpHost } from '@soma/mcp-server-slack-mcp';
 import type { ThreadOutput } from '@soma/slack/thread-output';
 import type { ModelCommandContext } from 'somalib/model-commands/types';
 import {
@@ -34,7 +35,6 @@ import { getAgentGhConfigDir, writeGhHostsFile } from './github/agent-gh-config'
 import { NATIVE_BYPASS_TOOLS } from './hooks/bypass-permission-guard';
 import {
   createInternalMcpServer,
-  type InternalMcpHost,
   type InternalMcpServerConfig,
   type InternalMcpServerName,
 } from './internal-mcp-servers';
@@ -407,7 +407,7 @@ export class McpConfigBuilder {
     const mcpServers = await this.mcpManager.getServerConfiguration();
     const internalServers: Record<string, any> = {};
     /** One of soma-work's own servers, made for this turn. One that cannot be made is left out; the turn goes on. */
-    const add = (name: InternalMcpServerName, settings: Record<string, string>, host?: InternalMcpHost): void => {
+    const add = (name: InternalMcpServerName, settings: Record<string, string>, host?: SlackMcpHost): void => {
       try {
         internalServers[name] = createInternalMcpServer(name, settings, host) satisfies InternalMcpServerConfig;
       } catch (error) {
@@ -724,7 +724,7 @@ export class McpConfigBuilder {
   }
 
   /** This turn's way to its thread: the host's sender, told whose conversation it speaks in. */
-  private slackMcpHost(slackContext: SlackContext): InternalMcpHost {
+  private slackMcpHost(slackContext: SlackContext): SlackMcpHost {
     const output = this.threadOutput;
     if (!output) return {};
     const { conversationId, channel, threadTs } = slackContext;
@@ -738,8 +738,8 @@ export class McpConfigBuilder {
               ? { conversationId }
               : {}),
           }),
+        place: output.place,
       },
-      onPosted: (inChannel, inThread) => output.noteLanded(inChannel, inThread),
     };
   }
 

@@ -1843,7 +1843,8 @@ export class TurnSurface {
 
   /**
    * A closed stream that never showed anything — the turn's words went below another message, or it had none — is a
-   * blank message in the thread: it goes. A thread reply only, never a message that could be the thread's root.
+   * blank message in the thread: it goes. (Not one closed with the completion card on it: `closeStreamWithCompletion`
+   * does not come here.) A thread reply only, never a message that could be the thread's root.
    */
   private async dropBlankStream(state: TurnState, streamTs: string): Promise<void> {
     if (state.appendedChunks > 0 || state.lastTaskChunkSignature || !state.ctx.threadTs) return;

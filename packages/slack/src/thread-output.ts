@@ -11,6 +11,7 @@ import { Logger } from '@soma/common/logger';
 import { markdownToBlocks, type SlackBlock } from './formatters/markdown-to-blocks';
 import { MessageFormatter } from './message-formatter';
 import { displayLaneOf, threadLane } from './ordered-slack-api';
+import type { SlackApiHelper } from './slack-api-helper';
 
 const logger = new Logger('ThreadOutput');
 
@@ -27,16 +28,14 @@ export interface SentMarkdown {
 }
 
 /** Slack looked at the blocks and refused them: the same text without them may still go. */
-const LAYOUT_REFUSED = new Set([
-  'invalid_blocks',
-  'invalid_attachments',
-  'too_many_blocks',
-  'invalid_blocks_format',
-  'msg_blocks_too_long',
-]);
+const LAYOUT_REFUSED =
+  /\b(invalid_blocks|invalid_attachments|too_many_blocks|invalid_blocks_format|msg_blocks_too_long)\b/;
 
-const layoutRefused = (error: unknown): boolean =>
-  LAYOUT_REFUSED.has(String((error as { data?: { error?: unknown } } | undefined)?.data?.error ?? ''));
+/** By Slack's code, or by the message of an error that carries none. */
+const layoutRefused = (error: unknown): boolean => {
+  const e = error as { data?: { error?: unknown }; message?: unknown } | undefined;
+  return LAYOUT_REFUSED.test(String(e?.data?.error ?? e?.message ?? ''));
+};
 
 /** The words of a layout, for a part Slack refused the layout of: its text, without its shape. */
 function wordsOf(node: any): string {
@@ -60,7 +59,16 @@ export async function sendMarkdown(
   options: { tag?: string } = {},
 ): Promise<SentMarkdown> {
   const tag = options.tag ?? '';
-  const { blocks, fallbackText, overflow } = markdownToBlocks(markdown);
+  const whole = () => tag + MessageFormatter.formatMessage(markdown, true);
+  let layout: ReturnType<typeof markdownToBlocks>;
+  try {
+    layout = markdownToBlocks(markdown);
+  } catch (error) {
+    // Words the converter chokes on are still words.
+    logger.warn('no layout for this text — saying it as plain text', { error, length: markdown.length });
+    return { ts: (await post({ text: whole() }))?.ts, overflowTs: [] };
+  }
+  const { blocks, fallbackText, overflow } = layout;
   if (blocks.length === 0) return { ts: (await post({ text: tag + fallbackText }))?.ts, overflowTs: [] };
 
   /** With its layout — or, when Slack refuses that, as the same words without it. */
@@ -74,7 +82,6 @@ export async function sendMarkdown(
     }
   };
 
-  const whole = () => tag + MessageFormatter.formatMessage(markdown, true);
   // Nothing of it is there yet: a refused first part is said as the whole text, and that is all of it.
   let refused = false;
   const ts = await say(blocks, tag + fallbackText, () => {
@@ -105,21 +112,18 @@ export interface ThreadMessage {
   signal?: AbortSignal;
 }
 
-/** What the message tool is given instead of a Slack client of its own (D8). */
+/** What the model's Slack tools are given to write in a thread with (D8). */
 export interface ThreadOutput {
   send(message: ThreadMessage): Promise<SentMarkdown>;
-  /** Something else the model sent (a file, a link) landed in the thread. */
-  noteLanded(channel: string, threadTs: string): void;
+  /**
+   * Something else of the model's goes into the thread (a file, a link): `work` does it, when its place in the thread's
+   * line comes, and calls `landed` as soon as it is there — what follows in `work` may fail without taking that back.
+   */
+  place<T>(channel: string, threadTs: string, work: (landed: () => void) => Promise<T>): Promise<T>;
 }
 
 /** The host's Slack client, as far as a post needs it: it keeps the thread's order and announces what lands there. */
-export interface ThreadOutputApi {
-  postMessage(
-    channel: string,
-    text: string,
-    options?: { threadTs?: string; blocks?: SlackBlock[] },
-  ): Promise<{ ts?: string }>;
-}
+export type ThreadOutputApi = Pick<SlackApiHelper, 'postMessage'>;
 
 export interface ThreadOutputListeners {
   /** Anything of the model's own landed below what the thread showed. Heard before the sender hears. */
@@ -138,21 +142,25 @@ export function createThreadOutput(slackApi: ThreadOutputApi, listeners: ThreadO
       logger.warn('a thread output listener threw', { what, error });
     }
   };
-  const noteLanded = (channel: string, threadTs: string) =>
-    tell('onLanded', () => listeners.onLanded?.(channel, threadTs));
+  // One piece of work in the thread's line, whatever it takes: nothing else lands between two parts of a message, and a
+  // turn's stream takes no words between what lands here and the mark that it stands below them now.
+  const place: ThreadOutput['place'] = (channel, threadTs, work) =>
+    displayLaneOf(slackApi).run(threadLane(channel, threadTs), 'thread output', async () => {
+      let there = false;
+      return work(() => {
+        if (!there) tell('onLanded', () => listeners.onLanded?.(channel, threadTs));
+        there = true;
+      });
+    });
   return {
-    noteLanded,
+    place,
     send({ channel, threadTs, markdown, conversationId, signal }) {
-      // One piece of work in the thread's line, all parts of it: nothing else lands between two parts, and a turn's
-      // stream takes no words between this message and the mark that it stands below them now.
-      return displayLaneOf(slackApi).run(threadLane(channel, threadTs), 'thread output', async () => {
-        let landed = false;
+      return place(channel, threadTs, async (landed) => {
         const sent = await sendMarkdown(async ({ text, blocks }) => {
           if (signal?.aborted) throw new Error('The call was cancelled');
           const posted = await slackApi.postMessage(channel, text, { threadTs, ...(blocks ? { blocks } : {}) });
           if (!posted.ts) throw new Error('Slack accepted the message but returned no message ts');
-          if (!landed) noteLanded(channel, threadTs);
-          landed = true;
+          landed();
           return posted;
         }, markdown);
         if (conversationId) tell('onSaid', () => listeners.onSaid?.(conversationId, markdown));

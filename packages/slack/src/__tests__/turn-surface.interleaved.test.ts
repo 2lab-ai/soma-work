@@ -41,6 +41,25 @@ describe('TurnSurface.noteInterleaved', () => {
     expect(slackApi.deleteMessage).toHaveBeenCalledWith('C1', 's1');
   });
 
+  it('a turn that said nothing at all leaves no blank message behind', async () => {
+    const { slackApi, surface, ctx } = setup();
+    await surface.begin(ctx);
+    await surface.end('t1', 'completed');
+    expect(slackApi.deleteMessage).toHaveBeenCalledWith('C1', 's1');
+  });
+
+  it('a stream without words that carries the completion card is not blank — also when it is unclear whether it does', async () => {
+    for (const fail of [false, true]) {
+      const { chat, slackApi, surface, channel, ctx } = setup({ turnId: 't1', userId: 'U1' });
+      if (fail) chat.stopStream.mockRejectedValue(new Error('socket hang up'));
+      await surface.begin(ctx);
+      await surface.end('t1', 'completed');
+      expect((chat.stopStream.mock.calls as unknown[][])[0][0]).toHaveProperty('blocks');
+      expect(slackApi.deleteMessage).not.toHaveBeenCalled();
+      expect(channel?.send).not.toHaveBeenCalled();
+    }
+  });
+
   it('what the stream already shows stays: only later words go below', async () => {
     const { chat, slackApi, surface, ctx } = setup();
     await surface.begin(ctx);

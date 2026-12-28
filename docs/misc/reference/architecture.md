@@ -165,6 +165,10 @@ the layout (that part again, as its words). Two callers bring the post itself:
   through the handler's own Slack client, one message with all its parts as one piece of work in the thread's display
   lane. The server writes no message text itself.
 
+A file or a link is still the server's own Slack call, but it stands in the same lane: the port's `place` runs the one
+call that shows it (`files.completeUploadExternal`, `chat.postMessage` — not the upload of the bytes before it) and
+hears at once that it landed.
+
 A message, a file or a link the model put in the thread while its turn runs makes that turn's open stream *overtaken*
 (`TurnSurface.noteInterleaved`): later words and the completion card go below it as posts, and a stream message that
 never showed anything is deleted when it closes.

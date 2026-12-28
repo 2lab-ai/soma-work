@@ -1,5 +1,6 @@
 /** Thread output (.prd/49 §3): what the model says goes out one way, whoever asks. */
 import { describe, expect, it, vi } from 'vitest';
+import * as blocks from '../formatters/markdown-to-blocks';
 import { createThreadOutput, sendMarkdown, type ThreadPost } from '../thread-output';
 import { TurnSurface } from '../turn-surface';
 
@@ -42,6 +43,25 @@ describe('sendMarkdown', () => {
     expect(await sendMarkdown(post, 'a **b**', { tag: '[t] ' })).toEqual({ ts: '9.0', overflowTs: [] });
     expect(post.mock.calls[1][0].blocks).toBeUndefined();
     expect(post.mock.calls[1][0].text).toBe('[t] a *b*');
+  });
+
+  it('knows a refused layout by its message too, when the error carries no code', async () => {
+    const post = vi
+      .fn<ThreadPost>()
+      .mockRejectedValueOnce(new Error('An API error occurred: invalid_blocks'))
+      .mockResolvedValueOnce({ ts: '9.0' });
+    expect(await sendMarkdown(post, 'a **b**')).toEqual({ ts: '9.0', overflowTs: [] });
+    expect(post.mock.calls[1][0]).toEqual({ text: 'a *b*' });
+  });
+
+  it('a text the converter chokes on is said as plain text', async () => {
+    const convert = vi.spyOn(blocks, 'markdownToBlocks').mockImplementationOnce(() => {
+      throw new Error('parser');
+    });
+    const { posts, post } = poster();
+    expect(await sendMarkdown(post, 'a **b**', { tag: '[t] ' })).toEqual({ ts: '1.0', overflowTs: [] });
+    expect(posts).toEqual([{ text: '[t] a *b*' }]);
+    convert.mockRestore();
   });
 
   it('rejects when nothing was posted', async () => {
@@ -164,6 +184,39 @@ describe('the order of a thread', () => {
       output.send(to('third')),
     ]);
     expect(seen).toEqual(['table', 'table', 'second', 'third']);
+  });
+
+  it('a file stands where it was sent: after the words already on their way, before the ones that follow', async () => {
+    const { seen, surface, output, slackApi } = slow();
+    await surface.begin({ channelId: 'C1', threadTs: '1.1', sessionKey: 'C1:1.1', turnId: 't1' });
+    const below = (text: string) => () => slackApi.postMessage('C1', text);
+    const work = [
+      surface.appendText('t1', 'before', below('before')),
+      output.place('C1', '1.1', async (landed) => {
+        await new Promise((r) => setTimeout(r, 20));
+        seen.push('file');
+        landed();
+      }),
+      surface.appendText('t1', 'after', below('after')),
+      output.send(to('message')),
+    ];
+    await Promise.all(work);
+    expect(seen).toEqual(['stream: before', 'file', 'after', 'message']);
+  });
+
+  it('something that did not land leaves the turn where it was; landed and then failed, below it', async () => {
+    const { seen, surface, output } = slow();
+    await surface.begin({ channelId: 'C1', threadTs: '1.1', sessionKey: 'C1:1.1', turnId: 't1' });
+    const failing = (first: (landed: () => void) => void) =>
+      output.place('C1', '1.1', async (landed) => {
+        first(landed);
+        throw new Error('no');
+      });
+    await expect(failing(() => {})).rejects.toThrow('no');
+    expect(await surface.appendText('t1', 'still here')).toBe(true);
+    await expect(failing((landed) => landed())).rejects.toThrow('no');
+    expect(await surface.appendText('t1', 'below')).toBe(false);
+    expect(seen).toEqual(['stream: still here']);
   });
 
   it('an answer given while a message is on its way goes below it, not into the stream above', async () => {

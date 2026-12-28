@@ -43,14 +43,14 @@ export interface InternalMcpServerConfig {
 /** The names of the settings each instance was given itself — not what it has of the agent's environment. */
 const ownNames = new WeakMap<object, readonly string[]>();
 
-/** What the bot's process gives an instance beside its settings: functions, which no setting can carry (.prd/49 §3). */
-export type InternalMcpHost = SlackMcpHost;
-
-/** A new instance of `name`, for one turn. Throws when `settings` lack what the server cannot work without. */
+/**
+ * A new instance of `name`, for one turn. Throws when `settings` lack what the server cannot work without. `host`: what
+ * the bot's process gives it beside them — functions, which no setting can carry (.prd/49 §3).
+ */
 export function createInternalMcpServer(
   name: InternalMcpServerName,
   settings: Readonly<Record<string, string>>,
-  host: InternalMcpHost = {},
+  host: SlackMcpHost = {},
 ): InternalMcpServerConfig {
   const env = { ...agentChildEnv(), ...settings };
   const instance = name === 'slack-mcp' ? new SlackMcpServer(env, host) : new SERVERS[name](env);
