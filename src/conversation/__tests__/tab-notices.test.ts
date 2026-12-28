@@ -28,13 +28,13 @@ describe('TabNoticeStore', () => {
     store.errorLogged('c1', 20);
     expect(counts(store, 'U1')).toEqual([2, 0]);
     expect(moved.mock.calls).toEqual([
-      ['c1', undefined],
-      ['c1', undefined],
+      ['c1', 'log', undefined],
+      ['c1', 'log', undefined],
     ]);
     store.see('c1', 'U1', 'log', store.of('c1', 'U1').log.upTo);
     expect(counts(store, 'U1')).toEqual([0, 0]);
     expect(counts(store, 'U2')).toEqual([2, 0]);
-    expect(moved.mock.calls.slice(-1)).toEqual([['c1', 'U1']]);
+    expect(moved.mock.calls.slice(-1)).toEqual([['c1', 'log', 'U1']]);
     store.errorLogged('c1', 31);
     expect(counts(store, 'U1')).toEqual([1, 0]);
     expect(counts(store, 'U1', 'other')).toEqual([0, 0]);
@@ -75,10 +75,10 @@ describe('TabNoticeStore', () => {
     ]);
     // Everyone hears of a failed read, and of its end; a look is one person's.
     expect(moved.mock.calls).toEqual([
-      ['c1', undefined],
-      ['c1', 'U1'],
-      ['c1', undefined],
-      ['c1', undefined],
+      ['c1', 'changes', undefined],
+      ['c1', 'changes', 'U1'],
+      ['c1', 'changes', undefined],
+      ['c1', 'changes', undefined],
     ]);
   });
 
@@ -95,6 +95,41 @@ describe('TabNoticeStore', () => {
     expect(counts(store, 'U1')).toEqual([0, 1]);
   });
 
+  it('two failed reads in one moment, a look at the first on its way: the second still waits', () => {
+    for (const between of [false, true]) {
+      const { store, moved } = setup();
+      store.changesRead('c1', 5_000);
+      const first = store.of('c1', 'U1').changes.upTo;
+      if (between) store.changesRead('c1', undefined);
+      store.changesRead('c1', 5_000);
+      moved.mockClear();
+      store.see('c1', 'U1', 'changes', first);
+      expect(counts(store, 'U1')).toEqual([0, 1]);
+      // It clears nothing, so nothing is written or told either.
+      expect(moved).not.toHaveBeenCalled();
+    }
+  });
+
+  it('a look that cannot be written is not taken, and nobody is told; what waits is held all the same', () => {
+    const { store, moved, dir } = setup();
+    store.errorLogged('c1', 1);
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.writeFileSync(dir, 'a file where the folder was');
+    moved.mockClear();
+    expect(() => store.see('c1', 'U1', 'log', 1)).toThrow();
+    expect(counts(store, 'U1')).toEqual([1, 0]);
+    expect(moved).not.toHaveBeenCalled();
+    store.errorLogged('c1', 2);
+    expect(counts(store, 'U1')).toEqual([2, 0]);
+    expect(moved).toHaveBeenCalledTimes(1);
+    fs.rmSync(dir);
+    store.see('c1', 'U1', 'log', 2);
+    expect([counts(store, 'U1'), counts(store, 'U2')]).toEqual([
+      [0, 0],
+      [2, 0],
+    ]);
+  });
+
   it('only what went wrong waits: the work log’s other entries are not news', () => {
     const { store, moved } = setup();
     for (const kind of ['instruction', 'narration', 'tool', 'tool_result', 'final', 'notice', 'permission'])
@@ -106,7 +141,8 @@ describe('TabNoticeStore', () => {
 
   it('a file whose numbers are none is damaged too: its last good copy is read', () => {
     for (const bad of [
-      { version: 1, errors: [1], changesFailedAt: 'soon', seen: {} },
+      { version: 1, errors: [1], changes: { at: 'soon', failed: true }, seen: {} },
+      { version: 1, errors: [1], changes: { at: 1 }, seen: {} },
       { version: 1, errors: [1], seen: { U1: { log: '9' } } },
       { version: 1, errors: [1], seen: { U1: null } },
       { version: 1, errors: [1], seen: [] },
@@ -139,12 +175,15 @@ describe('TabNoticeStore', () => {
   });
 
   it('keeps the newest errors; an unsafe id is neither read nor written; a damaged file starts over', () => {
-    const { store, again, dir } = setup();
+    const { dir: root } = setup();
+    const dir = path.join(root, 'store');
+    const store = new TabNoticeStore(dir);
+    const again = () => new TabNoticeStore(dir);
     for (let seq = 1; seq <= 250; seq++) store.errorLogged('c1', seq);
     expect(store.of('c1', 'U1').log).toEqual({ count: 200, upTo: 250 });
     store.errorLogged('../x', 1);
     expect(counts(store, 'U1', '../x')).toEqual([0, 0]);
-    expect(fs.readdirSync(path.dirname(dir)).includes('x.json')).toBe(false);
+    expect(fs.readdirSync(root)).toEqual(['store']);
     fs.writeFileSync(path.join(dir, 'c1.json'), '{');
     fs.rmSync(path.join(dir, 'c1.json.bak'), { force: true });
     const fresh = again();

@@ -36,7 +36,13 @@ type Page = {
   tabNoticesOnTurn(cid: string, turn: object): void;
   show(sec: string): void;
   close(): void;
+  reopen(): void;
   turns: Array<{ id: string; live?: boolean }>;
+  /** The work log as loaded, and the state of the changes tab. */
+  log: { convId: string; cursor: number };
+  chg: { seq: number; said: boolean };
+  /** What the tab on screen holds is drawn. */
+  paint(): void;
 };
 
 /** What the server holds for this person, and what it was told. */
@@ -82,11 +88,21 @@ function open(): Page {
     'fetch',
     `var panelOpen = true, _psec = 'conv', _csrfToken = 'tok', _panelTurnsList = [];
     var psecShown = function() { return ['conv', 'log', 'changes']; };
+    // What the tabs hold: the log every entry up to cursor; the changes the last word of a read.
+    var _wl = { convId: '', painted: false, cursor: Infinity }, _chg = { cid: '', seq: 0, heard: 0, said: true };
+    function chgSays(cid, from) { return _psec === 'changes' && _chg.cid === cid && _chg.said && _chg.heard > from; }
+    function chgLoad() { _chg.heard = ++_chg.seq; tabNoticesPainted(); }
+    function paint() {
+      _wl.painted = _psec === 'log';
+      if (_psec === 'changes') chgLoad(); else tabNoticesPainted();
+    }
     ${PSEC_TABS}
     ${pageFn('renderPanelSections')}
     ${TAB_NOTICES_JS}
-    return { tabNoticesOpen, tabNoticesMoved, tabNoticesOnTurn, turns: _panelTurnsList,
-      show: function(sec) { _psec = sec; tabNoticesSeen(); renderPanelSections(); }, close: function() { panelOpen = false; } };`,
+    return { tabNoticesMoved, tabNoticesOnTurn, turns: _panelTurnsList, log: _wl, chg: _chg, paint,
+      tabNoticesOpen: function(cid) { _wl.convId = _chg.cid = cid; tabNoticesOpen(cid); },
+      show: function(sec) { _psec = sec; tabNoticesSeen(); renderPanelSections(); paint(); },
+      close: function() { panelOpen = false; }, reopen: function() { panelOpen = true; } };`,
   )(fetchFn) as Page;
   listening.push(...listen.mock.calls);
   listen.mockRestore();
@@ -269,6 +285,7 @@ describe('the counts on the card’s tabs', () => {
     // Two more were logged since, and their push has not arrived: the mark covers the first alone.
     server.log = { count: 3, upTo: 9 };
     left = 2;
+    page.log.cursor = 5;
     page.show('log');
     for (let i = 0; i < 3; i++) await flush();
     expect(seen).toMatchObject([{ tab: 'log', upTo: 5 }]);
@@ -281,15 +298,129 @@ describe('the counts on the card’s tabs', () => {
     page.tabNoticesOpen('c1');
     await flush();
     meanwhile = () => (server.log = { count: 1, upTo: 9 });
+    page.log.cursor = 5;
     page.show('log');
     for (let i = 0; i < 3; i++) await flush();
     expect(seen).toMatchObject([{ tab: 'log', upTo: 5 }]);
     expect(badges()).toEqual({ log: 1 });
     meanwhile = () => {};
-    page.show('log');
+    page.log.cursor = 9;
+    page.paint();
     await flush();
     expect(seen.slice(-1)).toMatchObject([{ tab: 'log', upTo: 9 }]);
     expect(badges()).toEqual({});
+  });
+
+  it('a log that has not been loaded has not been seen: the count goes once the errors are drawn', async () => {
+    const page = open();
+    page.log.cursor = 0;
+    server.log = { count: 1, upTo: 5 };
+    page.tabNoticesOpen('c1');
+    await flush();
+    page.show('log');
+    await flush();
+    expect(seen).toEqual([]);
+    expect(badges()).toEqual({ log: 1 });
+    // Entries came, the newest error is not among them yet.
+    page.log.cursor = 4;
+    page.paint();
+    expect(badges()).toEqual({ log: 1 });
+    page.log.cursor = 5;
+    page.paint();
+    expect(badges()).toEqual({});
+    await flush();
+    expect(seen).toMatchObject([{ tab: 'log', upTo: 5 }]);
+    // Another conversation's log says nothing of this one.
+    server.log = { count: 1, upTo: 5 };
+    page.log.convId = 'c2';
+    page.tabNoticesMoved('c1');
+    await flush();
+    expect(badges()).toEqual({ log: 1 });
+  });
+
+  it('a failed read is seen once the tab says so: one that comes while it is on screen is asked for first', async () => {
+    const page = open();
+    page.chg.said = false; // a read is under way
+    server.changes = { count: 1, upTo: 5 };
+    page.tabNoticesOpen('c1');
+    await flush();
+    page.show('changes');
+    await flush();
+    expect(badges()).toEqual({ changes: 1 });
+    page.chg.said = true;
+    page.paint();
+    await flush();
+    expect(badges()).toEqual({});
+    expect(seen).toMatchObject([{ tab: 'changes', upTo: 5 }]);
+    const asked = page.chg.seq;
+    server.changes = { count: 1, upTo: 9 };
+    page.tabNoticesMoved('c1');
+    await flush();
+    expect(page.chg.seq).toBe(asked + 1);
+    await flush();
+    expect(seen.slice(1)).toMatchObject([{ tab: 'changes', upTo: 9 }]);
+    expect(badges()).toEqual({});
+  });
+
+  it('two looks on their way, neither taken: both counts are back, and each next look takes its own', async () => {
+    const page = open();
+    server = { log: { count: 2, upTo: 5 }, changes: { count: 1, upTo: 7 } };
+    page.tabNoticesOpen('c1');
+    await flush();
+    down.mark = 'lost';
+    page.show('log');
+    page.show('changes');
+    expect(badges()).toEqual({});
+    await flush();
+    expect(badges()).toEqual({ log: 2, changes: 1 });
+    down.mark = undefined;
+    page.show('log');
+    await flush();
+    expect(badges()).toEqual({ changes: 1 });
+    expect(seen).toMatchObject([{ tab: 'log', upTo: 5 }]);
+  });
+
+  it('a look not taken, that made the answer to a push old: the next look asks for the counts again', async () => {
+    const page = open();
+    server.log = { count: 1, upTo: 5 };
+    page.tabNoticesOpen('c1');
+    await flush();
+    down.mark = 'lost';
+    server.changes = { count: 1, upTo: 7 };
+    page.tabNoticesMoved('c1');
+    page.show('log');
+    await flush();
+    expect(badges()).toEqual({ log: 1 });
+    page.show('conv');
+    await flush();
+    expect(badges()).toEqual({ log: 1, changes: 1 });
+  });
+
+  it('an answer given while its chat is chosen, in a hidden window: it counts until the window is back', async () => {
+    const page = open();
+    page.tabNoticesOpen('c1');
+    await flush();
+    hidden = true;
+    page.tabNoticesOnTurn('c1', { id: 'a1', role: 'assistant' });
+    expect(badges()).toEqual({ conv: 1 });
+    hidden = false;
+    doc.dispatchEvent(new (globalThis as any).Event('visibilitychange'));
+    expect(badges()).toEqual({});
+  });
+
+  it('a closed card asks for nothing; opened again, it does', async () => {
+    const page = open();
+    page.tabNoticesOpen('c1');
+    await flush();
+    page.close();
+    server.log = { count: 1, upTo: 5 };
+    page.tabNoticesMoved('c1');
+    await flush();
+    expect(badges()).toEqual({});
+    page.reopen();
+    page.tabNoticesOpen('c1');
+    await flush();
+    expect(badges()).toEqual({ log: 1 });
   });
 
   it('a tab chosen on the page is looked at, before its strip is drawn', () => {
@@ -325,6 +456,9 @@ describe('the counts on the card’s tabs', () => {
     push({ type: 'tab_notices', conversationId: 'c1' });
     push({ type: 'conversation_update', conversationId: 'c1', turn: { id: 'a1' } });
     expect(did).toEqual(['moved c1', 'counted c1 a1', 'chat c1 a1']);
+    // The log is seen where it is drawn, once it holds its entries (`painted` says so).
+    const wlPaint = pageFn('wlPaint');
+    expect(wlPaint.indexOf('tabNoticesPainted()')).toBeGreaterThan(wlPaint.indexOf('st.painted = true;'));
     // Opening a card is asked where the card opens (the page's largest function: read, not run).
     expect(pageFn('openPanel')).toContain("tabNoticesOpen(panelConvId && !isSiblingSession(s) ? panelConvId : '')");
   });

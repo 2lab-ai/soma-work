@@ -210,7 +210,7 @@ import {
   type TaskViewer,
   type VisibleCard,
 } from './task-visibility';
-import { TOKEN_READER } from './tab-notices';
+import { type NoticeTab, TOKEN_READER } from './tab-notices';
 import { TAB_NOTICES_JS } from './tab-notices-client';
 import { CARD_ALERT_ICON_PATH, cardAlertIcon, cardAlertIconUrl } from './card-alert-icon';
 import { CODE_CHANGES_CSS, CODE_CHANGES_JS } from './code-changes-client';
@@ -4560,14 +4560,16 @@ export function broadcastWorkLog(conversationId: string, entry: WorkLogEntry): v
 }
 
 /**
- * .prd/49 §6 — what waits behind a conversation's tabs changed: whoever follows it asks for their own count. `reader`:
- * that person alone saw something, so only their windows are told (`@token`: the ones signed in with the viewer token).
+ * .prd/49 §6 — what waits behind a conversation's tabs changed: whoever may read that tab asks for their own count — the
+ * work log's readers, or for the code changes whoever sees the card. `reader`: that person alone saw something, so only
+ * their windows are told (`@token`: the ones signed in with the viewer token).
  */
-export function broadcastTabNotices(conversationId: string, reader?: string): void {
+export function broadcastTabNotices(conversationId: string, tab: NoticeTab, reader?: string): void {
   if (wsClients.size === 0) return;
   const payload = JSON.stringify({ type: 'tab_notices', conversationId });
   if (reader === undefined) {
-    sendToConversationAudience(conversationId, payload);
+    if (tab === 'changes') sendToTaskViewers(liveTaskOfConversation(conversationId), payload);
+    else sendToConversationAudience(conversationId, payload);
     return;
   }
   for (const client of wsClients) {
@@ -24294,6 +24296,7 @@ function wlPaint() {
   wlRbSync();
   if (!st) return;
   st.painted = true;
+  if (typeof tabNoticesPainted === 'function') tabNoticesPainted();
   wlHydrateCards(el);
   (d.groups || []).forEach(function(g) {
     (g.entries || []).forEach(function(x) {

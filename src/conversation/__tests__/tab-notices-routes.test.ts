@@ -159,7 +159,10 @@ describe('the routes behind the tab counts', () => {
   it('an error tells whoever follows the conversation; a look tells that person’s windows alone', async () => {
     dashboard.setDashboardSessionAccessor(
       () =>
-        new Map<string, any>([['k', { conversationId: 'pub', ownerId: 'U_OWNER', channelId: 'C_PUB', threadTs: '1' }]]),
+        new Map<string, any>([
+          ['k', { conversationId: 'pub', ownerId: 'U_OWNER', channelId: 'C_PUB', threadTs: '1' }],
+          ['p', { conversationId: 'priv', ownerId: 'U_OWNER', channelId: 'D_DM', threadTs: '1' }],
+        ]),
     );
     const connect = async (who: string) => {
       const got: string[] = [];
@@ -192,5 +195,24 @@ describe('the routes behind the tab counts', () => {
     expect([phone.length, desk.length, admin.length, other.length]).toEqual([2, 2, 1, 0]);
     notices.errorLogged('pub', 8);
     await vi.waitFor(() => expect([wall.length, wall2.length, admin.length]).toEqual([2, 2, 2]));
+    // The code changes are for whoever may see the card: a failed read, and its end, reach them too.
+    expect(other).toEqual([]);
+    notices.changesRead('pub', 1_000);
+    await vi.waitFor(() => expect([other.length, phone.length]).toEqual([1, 4]));
+    notices.changesRead('pub', undefined);
+    await vi.waitFor(() => expect(other).toHaveLength(2));
+    notices.changesRead('priv', 1_000);
+    notices.changesRead('pub', 2_000);
+    await vi.waitFor(() => expect(admin).toEqual(['pub', 'pub', 'pub', 'pub', 'priv', 'pub']));
+    expect(other).toEqual(['pub', 'pub', 'pub']);
+  });
+
+  it('a look the server cannot keep is refused: the count stays, here and in the other windows', async () => {
+    notices.errorLogged('pub', 7);
+    const dir = path.join(paths.dataDir, 'tab-notices');
+    fs.rmSync(dir, { recursive: true });
+    fs.writeFileSync(dir, 'a file where the folder was');
+    expect(await seen('U_OWNER', { tab: 'log', upTo: 7 })).toBe(500);
+    expect((await get('U_OWNER')).body.log.count).toBe(1);
   });
 });

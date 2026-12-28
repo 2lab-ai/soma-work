@@ -7,6 +7,7 @@
  *       log's own rule): for anyone else there is no number either.
  *   POST /api/dashboard/session/:conversationId/notices/seen { tab: 'log' | 'changes', upTo } (CSRF)
  *     → 200, the same shape: they looked at that tab, which held everything up to `upTo`. Their other windows are told.
+ *       500 when it could not be kept: it still waits.
  *
  * Who may ask: whoever may see the card (404 otherwise, as for every session route). Signed in with the shared viewer
  * token there is no person: those readers share one mark.

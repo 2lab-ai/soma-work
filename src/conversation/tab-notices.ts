@@ -29,8 +29,8 @@ interface Doc {
   version: 1;
   /** The seqs of the work log's error entries, oldest first: the newest {@link MAX_ERRORS}. */
   errors: number[];
-  /** When the last read of the code changes ended, if it failed (epoch ms). */
-  changesFailedAt?: number;
+  /** The last read of the code changes that failed (`at`, its number: epoch ms, always past the one before), still so? */
+  changes?: { at: number; failed: boolean };
   /** Per person: the newest error, and the last failed read, they have seen. */
   seen: Record<string, Partial<Record<NoticeTab, number>>>;
 }
@@ -48,7 +48,10 @@ function validate(raw: unknown): Doc {
     d?.version !== 1 ||
     !Array.isArray(d.errors) ||
     !d.errors.every(isNum) ||
-    !(d.changesFailedAt === undefined || isNum(d.changesFailedAt)) ||
+    !(
+      d.changes === undefined ||
+      (isPlain(d.changes) && isNum(d.changes.at) && typeof d.changes.failed === 'boolean')
+    ) ||
     !isPlain(d.seen) ||
     !Object.values(d.seen).every(isMarks)
   ) {
@@ -57,13 +60,15 @@ function validate(raw: unknown): Doc {
   return d;
 }
 
+export type NoticesMoved = (conversationId: string, tab: NoticeTab, reader?: string) => void;
+
 export class TabNoticeStore {
   private readonly docs = new Map<string, Doc>();
 
   constructor(
     readonly baseDir: string = path.join(DATA_DIR, 'tab-notices'),
-    /** Something changed: for everyone who follows the conversation, or (`reader`) for that person alone. */
-    private readonly onMoved: (conversationId: string, reader?: string) => void = () => {},
+    /** What waits behind `tab` changed: for everyone who may see it, or (`reader`) for that person alone. */
+    private readonly onMoved: NoticesMoved = () => {},
   ) {}
 
   /** The work log took an entry: only what went wrong waits to be seen. */
@@ -72,21 +77,21 @@ export class TabNoticeStore {
   }
 
   errorLogged(conversationId: string, seq: number): void {
-    this.change(conversationId, (doc) => {
+    this.change(conversationId, 'log', (doc) => {
       doc.errors = [...doc.errors, seq].slice(-MAX_ERRORS);
     });
   }
 
   /** A read of the code changes ended: at `failedAt` without everything, or (undefined) with it — then none waits. */
   changesRead(conversationId: string, failedAt: number | undefined): void {
-    if (failedAt === undefined && this.doc(conversationId)?.changesFailedAt === undefined) return;
-    this.change(conversationId, (doc) => {
-      if (failedAt === undefined) delete doc.changesFailedAt;
-      else {
-        // Past whatever anyone has seen, whatever the clock says: each failed read is a new one.
-        const seen = Object.values(doc.seen).map((marks) => marks.changes ?? 0);
-        doc.changesFailedAt = Math.max(failedAt, ...seen.map((at) => at + 1));
-      }
+    const last = this.doc(conversationId)?.changes;
+    if (failedAt === undefined && !last?.failed) return;
+    this.change(conversationId, 'changes', (doc) => {
+      // Past the one before, whatever the clock says and whoever saw it: a look at that one is no look at this.
+      doc.changes =
+        failedAt === undefined
+          ? { at: last?.at ?? 0, failed: false }
+          : { at: Math.max(failedAt, (last?.at ?? 0) + 1), failed: true };
     });
   }
 
@@ -95,21 +100,23 @@ export class TabNoticeStore {
     const doc = this.doc(conversationId);
     const seen = doc?.seen[reader];
     const errors = doc?.errors ?? [];
-    const failedAt = doc?.changesFailedAt ?? 0;
+    const failedAt = doc?.changes?.failed ? doc.changes.at : 0;
     return {
       log: { count: errors.filter((seq) => seq > (seen?.log ?? 0)).length, upTo: errors[errors.length - 1] ?? 0 },
       changes: { count: failedAt > (seen?.changes ?? 0) ? 1 : 0, upTo: failedAt },
     };
   }
 
-  /** `reader` looked at a tab that held everything up to `upTo`. */
+  /** `reader` looked at a tab that held everything up to `upTo`. Throws when that cannot be kept: it still waits. */
   see(conversationId: string, reader: string, tab: NoticeTab, upTo: number): void {
     const now = this.of(conversationId, reader)[tab];
-    // Nothing new to see, or a mark for something there is not (yet): not taken.
-    if (now.count === 0 || upTo > now.upTo) return;
-    if (upTo <= (this.doc(conversationId)?.seen[reader]?.[tab] ?? 0)) return;
+    // A mark for something there is not (yet), or one that leaves as much to see as there was: not taken.
+    const errors = this.doc(conversationId)?.errors ?? [];
+    const left = tab === 'log' ? errors.filter((seq) => seq > upTo).length : upTo < now.upTo ? 1 : 0;
+    if (upTo > now.upTo || left >= now.count) return;
     this.change(
       conversationId,
+      tab,
       (doc) => {
         doc.seen[reader] = { ...doc.seen[reader], [tab]: upTo };
       },
@@ -117,18 +124,20 @@ export class TabNoticeStore {
     );
   }
 
-  private change(conversationId: string, edit: (doc: Doc) => void, reader?: string): void {
+  private change(conversationId: string, tab: NoticeTab, edit: (doc: Doc) => void, reader?: string): void {
     if (!isStoreKey(conversationId)) return;
-    const doc: Doc = this.doc(conversationId) ?? { version: 1, errors: [], seen: Object.create(null) };
+    const doc: Doc = structuredClone(this.doc(conversationId)) ?? { version: 1, errors: [], seen: {} };
     edit(doc);
-    this.keep(conversationId, doc);
     try {
       atomicWriteJson(this.file(conversationId), doc);
     } catch (error) {
-      // It holds in memory until the next change is saved: a count that comes back after a restart is the worst of it.
+      // A look is not taken, and its person is told. News is, in memory, until the next change is saved: a full disk
+      // hides no error.
+      if (reader !== undefined) throw error;
       logger.warn('tab notices not saved', { conversationId, error: (error as Error).message });
     }
-    this.onMoved(conversationId, reader);
+    this.keep(conversationId, doc);
+    this.onMoved(conversationId, tab, reader);
   }
 
   private doc(conversationId: string): Doc | undefined {
@@ -160,14 +169,14 @@ export class TabNoticeStore {
 }
 
 let store: TabNoticeStore | undefined;
-let moved: ((conversationId: string, reader?: string) => void) | undefined;
+let moved: NoticesMoved | undefined;
 
 export function getTabNotices(): TabNoticeStore {
-  store ??= new TabNoticeStore(undefined, (conversationId, reader) => moved?.(conversationId, reader));
+  store ??= new TabNoticeStore(undefined, (...what) => moved?.(...what));
   return store;
 }
 
 /** Who tells the open dashboards (index.ts). */
-export function setOnTabNoticesMoved(fn: ((conversationId: string, reader?: string) => void) | undefined): void {
+export function setOnTabNoticesMoved(fn: NoticesMoved | undefined): void {
   moved = fn;
 }
