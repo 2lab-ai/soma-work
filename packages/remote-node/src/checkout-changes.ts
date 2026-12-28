@@ -474,13 +474,6 @@ async function together<T>(items: readonly T[], width: number, each: (item: T) =
   await Promise.all(Array.from({ length: Math.min(width, items.length) }, lane));
 }
 
-const statOf = (st: import('node:fs').Stats) => ({
-  size: st.size,
-  mtimeMs: st.mtimeMs,
-  ctimeMs: st.ctimeMs,
-  ino: st.ino,
-});
-
 /** Known equal to its HEAD blob by its stat. The ctime too: a write that keeps size and mtime still moves the ctime. */
 function knownSame(abs: string, sha: string, st: import('node:fs').Stats): boolean {
   const hit = sameAsHead.get(abs);
@@ -496,13 +489,14 @@ function knownSame(abs: string, sha: string, st: import('node:fs').Stats): boole
 
 function rememberSame(abs: string, sha: string, st: import('node:fs').Stats): void {
   if (sameAsHead.size > MAX_STAT_CACHE) sameAsHead.clear();
-  sameAsHead.set(abs, { ...statOf(st), sha });
+  sameAsHead.set(abs, { size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, ino: st.ino, sha });
 }
 
 /**
  * The HEAD entries that are certainly unchanged in the work tree — almost all of them, almost always: a regular file of
  * the same mode whose bytes are its blob's, by its remembered stat or read now. Everything else (changed, gone, a link,
  * large, not readable) is not in the answer and is judged one by one by {@link trackedChange}, as if this had not run.
+ * It stops looking once more files than a layer lists are known to be other: the layer ends before the rest.
  */
 async function unchangedEntries(
   realTop: string,
@@ -511,18 +505,24 @@ async function unchangedEntries(
   filemode: boolean,
 ): Promise<Set<string>> {
   const same = new Set<string>();
+  let other = 0;
   const read: Array<{ e: TreeEntry; st: import('node:fs').Stats }> = [];
   await together(entries, LOOK_TOGETHER, async (e) => {
-    if (e.mode !== '100644' && e.mode !== '100755') return;
+    if (other > MAX_LAYER_FILES || (e.mode !== '100644' && e.mode !== '100755')) return;
     const abs = path.join(realTop, e.path);
     const st = await fs.lstat(abs).catch(() => undefined);
     if (!st?.isFile() || (filemode && (st.mode & 0o111 ? '100755' : '100644') !== e.mode)) return;
     if (knownSame(abs, e.sha, st)) same.add(e.path);
-    else if (st.size === e.size && st.size <= READ_TOGETHER_MAX) read.push({ e, st });
+    else if (st.size !== e.size) other++;
+    else if (st.size <= READ_TOGETHER_MAX) read.push({ e, st });
   });
   await together(read, READ_TOGETHER, async ({ e, st }) => {
+    if (other > MAX_LAYER_FILES) return;
     const bytes = await readInside(realTop, e.path, READ_TOGETHER_MAX);
-    if (!bytes || blobId(bytes, format) !== e.sha) return;
+    if (!bytes || blobId(bytes, format) !== e.sha) {
+      other++;
+      return;
+    }
     rememberSame(path.join(realTop, e.path), e.sha, st);
     same.add(e.path);
   });

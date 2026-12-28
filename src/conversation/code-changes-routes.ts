@@ -8,7 +8,8 @@
  *       just ended. refresh=1: the answer waits for the collect (up to 20 s).
  *   GET /api/dashboard/session/:conversationId/changes/progress
  *     → 200 { progress: CollectProgress | null, now } — the collect under way, or the last one (.prd/49 D2, D3): its
- *       steps with their times. `now` is this host's clock, the one those times are on.
+ *       steps with their times, and what it could not read (`missed`). `now` is this host's clock, the one those times
+ *       are on. Null for a node card's viewer who may not have its node read.
  *   GET /api/dashboard/session/:conversationId/changes/file?repo=<repo>&path=<path>
  *     → 200 { repo, path, updatedAt, sources: [{ layer, label, prUrl?, prNumber?, file }] } — every layer's patch of one
  *       file, and the collect it is from
@@ -195,6 +196,12 @@ export async function registerCodeChangesRoutes(
     return { auth, card };
   }
 
+  /** What the collect is doing — of a node card, for whoever may have it read (its owner, admins): it names its folders. */
+  const progressFor = (found: { auth: AuthContext; card: CardLike | undefined }, conversationId: string) =>
+    !isNodeCard(found.card) || viewerSeesPrivate(found.auth, found.card?.ownerId)
+      ? (collecting?.progress(conversationId) ?? null)
+      : null;
+
   server.get<{ Params: { conversationId: string }; Querystring: { refresh?: string } }>(
     '/api/dashboard/session/:conversationId/changes',
     { onSend: noStore, preHandler: [authMiddleware] },
@@ -229,7 +236,7 @@ export async function registerCodeChangesRoutes(
         reply.send({
           doc: getCodeChangesStore().readList(conversationId) ?? null,
           live,
-          progress: collecting?.progress(conversationId) ?? null,
+          progress: progressFor(found, conversationId),
           now: Date.now(),
           ...(onNode ? { node: { files, ...(offline ? { offline: true, note: NODE_OFFLINE_TEXT } : {}) } } : {}),
         });
@@ -246,8 +253,8 @@ export async function registerCodeChangesRoutes(
     async (request, reply) => {
       try {
         const { conversationId } = request.params;
-        if (!(await readable(request, reply, conversationId))) return;
-        reply.send({ progress: collecting?.progress(conversationId) ?? null, now: Date.now() });
+        const found = await readable(request, reply, conversationId);
+        if (found) reply.send({ progress: progressFor(found, conversationId), now: Date.now() });
       } catch (error) {
         logger.error('Error reading the progress of a collect', error);
         reply.status(500).send({ error: 'Internal Server Error' });

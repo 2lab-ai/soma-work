@@ -1281,7 +1281,7 @@ describe('reads that do not need each other (.prd/49 D5, #1722)', () => {
   it('every read is reported: the scan, each PR, each checkout — with what it found, and which one gave nothing', async () => {
     const st = store();
     const said: string[] = [];
-    await collectCodeChanges(
+    const result = await collectCodeChanges(
       {
         conversationId: 'c1',
         owner: { id: 'U1', name: 'o' },
@@ -1292,8 +1292,25 @@ describe('reads that do not need each other (.prd/49 D5, #1722)', () => {
       {
         ...prDeps({ 1: detail(1), 2: undefined }),
         store: st,
-        listCheckoutDirs: async () => ({ dirs: ['/w/web', '/w/api'] }),
-        checkoutChanges: async ({ dir }) => ({ ...checkout({ id: dir, dir: path.basename(dir) }) }),
+        listCheckoutDirs: async () => ({ dirs: ['/w/web', '/w/api', '/w/elsewhere'] }),
+        // api changed while it was read: nothing of it is known this time. elsewhere is no checkout of this session.
+        checkoutChanges: async ({ dir }) =>
+          dir === '/w/elsewhere'
+            ? undefined
+            : checkout({
+                id: dir,
+                dir: path.basename(dir),
+                ...(dir === '/w/api'
+                  ? {
+                      uncommitted: {
+                        files: [],
+                        additions: 0,
+                        deletions: 0,
+                        skipped: 'repo-changed-during-read' as const,
+                      },
+                    }
+                  : {}),
+              }),
         step: (kind, target) => {
           said.push(`> ${[kind, target].filter(Boolean).join(' ')}`);
           return (found) =>
@@ -1307,10 +1324,28 @@ describe('reads that do not need each other (.prd/49 D5, #1722)', () => {
       '> pr #2',
       '> checkout web',
       '> checkout api',
+      '> checkout elsewhere',
     ]);
     expect(said).toContain('< pr #1 {"files":1}');
     expect(said).toContain('< pr #2 {"failed":true}');
-    expect(said.filter((s) => s.startsWith('< checkout')).length).toBe(2);
+    expect(said.filter((s) => s.startsWith('< checkout'))).toEqual([
+      '< checkout web {"files":1,"failed":false}',
+      '< checkout api {"files":0,"failed":true}',
+      '< checkout elsewhere {}',
+    ]);
+    // What the read as a whole did not get: the folder that is no checkout here is not missing.
+    expect(result.missed).toEqual(['api', '#2']);
+  });
+
+  it('a PR GitHub is silent about keeps its stored record — and counts as not read this time', async () => {
+    const st = store();
+    const input = { conversationId: 'c1', owner: { id: 'U1', name: 'o' }, dirs: [], startedAt: START, prUrls: urls(1) };
+    const none = { store: st, listCheckoutDirs: async () => ({ dirs: [] }) };
+    const first = await collectCodeChanges(input, { ...prDeps({ 1: detail(1) }), ...none });
+    expect(first.missed).toEqual([]);
+    const again = await collectCodeChanges(input, { ...prDeps({ 1: undefined }), ...none });
+    expect(again.doc.prs.map((p) => p.number)).toEqual([1]);
+    expect(again.missed).toEqual(['#1']);
   });
 });
 

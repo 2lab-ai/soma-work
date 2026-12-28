@@ -126,10 +126,7 @@ export class CodeChangesStore {
     this.lists.delete(conversationId);
     if (!of) return list;
     this.lists.set(conversationId, { of, list });
-    for (const old of this.lists.keys()) {
-      if (this.lists.size <= MAX_LISTS) break;
-      this.lists.delete(old);
-    }
+    while (this.lists.size > MAX_LISTS) this.lists.delete(this.lists.keys().next().value!);
     return list;
   }
 

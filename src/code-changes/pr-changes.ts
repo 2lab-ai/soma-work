@@ -105,6 +105,8 @@ export async function sessionPrChanges(
   trim?: (files: ChangedFile[]) => boolean,
   /** Filled with the PRs GitHub did not answer for and no stored record holds (or a local record to read again). */
   unread?: PullAsk[],
+  /** Filled with the PRs whose stored record stands because GitHub did not answer for them this time. */
+  stale?: string[],
 ): Promise<PrChanges[]> {
   const refs = new Map<string, { ref: PullRef; url: string }>();
   for (const url of urls) {
@@ -123,11 +125,12 @@ export async function sessionPrChanges(
         prev.find((p) => p.id === ref.id),
         deps,
       ),
-    ({ pr, fresh, ask }) => {
+    ({ pr, fresh, ask, silent }) => {
       // In the card's order, whichever came first: the budget cuts the same PRs as when they were read one by one.
       if (pr && fresh && trim?.(pr.files)) pr.patchesDropped = true;
       if (pr) out.push(pr);
       if (ask) unread?.push(ask);
+      else if (silent && pr) stale?.push(`#${pr.number}`);
     },
   );
   return out.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));

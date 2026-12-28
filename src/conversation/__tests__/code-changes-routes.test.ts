@@ -293,7 +293,8 @@ describe('code changes API', () => {
       startedAt: 1000,
       steps: [{ kind: 'pr' as const, target: '#12', startedAt: 1200 }],
     };
-    routes.setCodeChangesCollecting({ start: () => false, progress: (id) => (id === 'conv-1' ? run : undefined) });
+    const start = vi.fn(() => 'started' as const);
+    routes.setCodeChangesCollecting({ start, progress: (id) => (id === 'conv-1' ? run : undefined) });
     const url = '/api/dashboard/session/conv-1/changes/progress';
     const res = await get(url, { cookie: userCookie('U_OWNER') });
     expect(res.statusCode).toBe(200);
@@ -308,5 +309,13 @@ describe('code changes API', () => {
     // Whatever the list answers this viewer for a private conversation, the progress does.
     expect(other.statusCode).toBe(list.statusCode);
     expect(other.statusCode).toBe(404);
+    // And nothing is read for them.
+    for (const refresh of ['start', 'force', '1']) {
+      const asked = await get(`/api/dashboard/session/conv-1/changes?refresh=${refresh}`, {
+        cookie: userCookie('U_OTHER'),
+      });
+      expect(asked.statusCode).toBe(404);
+    }
+    expect(start).not.toHaveBeenCalled();
   });
 });

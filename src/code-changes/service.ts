@@ -87,6 +87,8 @@ export const REFRESH_WAIT_MS = 20_000;
 
 /** Opening the tab reads nothing again while the last read ended within this long (.prd/49 D6). */
 export const FRESH_MS = 15_000;
+/** Even the button: a read that ended this moment is the answer, so nobody keeps the host reading without a pause. */
+export const FORCE_GAP_MS = 3_000;
 
 /** `started`: a run is on its way (or was already). `fresh`: the last one has just ended. `false`: nothing to read. */
 export type StartOutcome = 'started' | 'fresh' | false | 'node-offline' | 'node-unsupported';
@@ -203,10 +205,10 @@ export function createCodeChangesService<S extends SessionLike>(deps: CodeChange
           }
         : reading,
     ).catch((error: unknown) => {
-      progress.end(false, error instanceof NodeOfflineError ? 'node-offline' : undefined);
+      progress.end(false, error instanceof NodeOfflineError ? { reason: 'node-offline' } : {});
       throw error;
     });
-    progress.end(true);
+    progress.end(true, { missed: result.missed });
     const live = deps.getSessionByKey(key);
     if (live !== session || live.terminated) return;
     session.codeChanges = result.summary;
@@ -350,7 +352,9 @@ export function createCodeChangesService<S extends SessionLike>(deps: CodeChange
       if (due?.state === 'running') return 'started';
       // Fresh only while nothing new is to be read: a turn that has just ended has its own run coming.
       const last = due ? undefined : book.of(conversationId);
-      if (!opts.force && last?.state === 'done' && collectDeps.now() - (last.endedAt ?? 0) < FRESH_MS) return 'fresh';
+      // One that could not read everything is worth asking again sooner.
+      const gap = opts.force || last?.missed ? FORCE_GAP_MS : FRESH_MS;
+      if (last?.state === 'done' && collectDeps.now() - (last.endedAt ?? 0) < gap) return 'fresh';
       book.queued(conversationId);
       void scheduler.trigger(key, { urgent: true });
       return 'started';

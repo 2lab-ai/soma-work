@@ -52,6 +52,8 @@ var CHG_AS_OF = ' 기준';
 var CHG_READING = '읽는 중';
 var CHG_READ = '다 읽음';
 var CHG_READ_FAILED = '끝까지 읽지 못했어요';
+var CHG_READ_PART = '다 읽지는 못했어요';
+var CHG_MISSED_SHOWN = 5;
 var CHG_STORED = '저장된 기록';
 var CHG_KEPT = '아래는 전에 읽은 기록이에요';
 var CHG_RETRY = '다시 읽기';
@@ -115,6 +117,9 @@ var _chg = { cid: '', doc: null, state: 'idle', scope: 'all', closed: Object.cre
 var CHG_WATCH_MS = 400;
 var CHG_TICK_MS = 200;
 var CHG_ASK_QUIET_MS = 300;
+// An answer that has not come by then is not coming: said so, and asked again (the progress) or offered to be (the list).
+var CHG_POLL_LIMIT_MS = 10000;
+var CHG_LIST_LIMIT_MS = 20000;
 var _chgTick = null;
 // RN-7 (review R1 of #1611, F6) — the node file answer the view waits for: each ask, and each repaint of its box, moves
 // it on, so an answer for a file the reader has left never paints over the one now chosen.
@@ -297,18 +302,34 @@ function chgOpen(cid) {
   chgLoad(cid, 'start');
 }
 function chgFresh(cid, state) {
-  return { cid: cid, doc: null, state: state, scope: 'all', closed: Object.create(null), files: Object.create(null), viewer: null, gen: _chg.gen + 1, treeClosed: Object.create(null), treeHidden: false, treeSig: '', node: null, run: null, skew: 0, live: false, askedAt: 0, lost: false, watch: null };
+  return { cid: cid, doc: null, state: state, scope: 'all', closed: Object.create(null), files: Object.create(null), viewer: null, gen: _chg.gen + 1, treeClosed: Object.create(null), treeHidden: false, treeSig: '', node: null, run: null, skew: 0, live: false, askedAt: 0, lost: false, watch: null, seq: 0, heard: 0 };
+}
+// One GET, read by read(response) — or a failure once ms have gone by without all of it.
+function chgGet(url, ms, read) {
+  var ctl = new AbortController();
+  var timer = null;
+  var late = new Promise(function(_, fail) {
+    timer = setTimeout(function() { fail(new Error('no answer')); ctl.abort(); }, ms);
+  });
+  return Promise.race([fetch(url, { credentials: 'same-origin', signal: ctl.signal }).then(read), late])
+    .finally(function() { clearTimeout(timer); });
+}
+// Answers can land in any order: what one says of the read counts only when none asked after it has been heard.
+function chgHeard(c, seq) {
+  if (seq < c.heard) return false;
+  c.heard = seq;
+  return true;
 }
 // ask: 'start' (a read, unless one has just ended), 'force' (the button: a read), '' (the stored list alone).
 function chgLoad(cid, ask) {
   var gen = _chg.gen;
+  var seq = ++_chg.seq;
   var url = '/api/dashboard/session/' + encodeURIComponent(cid) + '/changes' + (ask ? '?refresh=' + ask : '');
   if (ask) {
     if (!chgRunning(_chg.run)) { _chg.askedAt = Date.now(); _chg.lost = false; }
     chgPaint();
   }
-  return fetch(url, { credentials: 'same-origin' })
-    .then(function(r) {
+  return chgGet(url, CHG_LIST_LIMIT_MS, function(r) {
       if (r.status === 403) return { denied: true };
       if (r.status === 409) {
         return r.json().then(function(b) {
@@ -321,12 +342,13 @@ function chgLoad(cid, ask) {
     })
     .then(function(body) {
       if (gen !== _chg.gen || _chg.cid !== cid) return;
-      if (ask) _chg.askedAt = 0;
-      _chg.lost = false;
+      var newest = chgHeard(_chg, seq);
+      if (newest && ask) _chg.askedAt = 0;
+      if (newest) _chg.lost = false;
       if (body && body.denied) { _chg.state = 'denied'; chgPaint(); return; }
       if (body && body.nodeCard) { _chg.state = 'node'; _chg.note = body.nodeCard; _chg.doc = null; chgPaint(); return; }
-      if (ask) _chg.live = !!(body && body.live);
-      chgTakeRun(body && body.progress, body && body.now);
+      if (newest && ask) _chg.live = !!(body && body.live);
+      if (newest) chgTakeRun(body && body.progress, body && body.now);
       // RN-7 — a node card's answer says whether its node is offline and whether this viewer reads its files. (A plain
       // read of the list does not ask the node: what the last ask said stands.)
       if (ask || !_chg.node) _chg.node = (body && body.node) || null;
@@ -341,7 +363,7 @@ function chgLoad(cid, ask) {
       if (_chg.viewer) chgViewerPaint();
     })
     .catch(function() {
-      if (gen !== _chg.gen || _chg.cid !== cid) return;
+      if (gen !== _chg.gen || _chg.cid !== cid || !chgHeard(_chg, seq)) return;
       if (ask) _chg.askedAt = 0;
       _chg.lost = true;
       if (!_chg.doc) _chg.state = 'error';
@@ -370,13 +392,15 @@ function chgWatch() {
     mine.watch = null;
     if (mine !== _chg || !chgRunning(mine.run) || !chgShown()) return;
     if (document.hidden) { chgWatch(); return; }
-    fetch('/api/dashboard/session/' + encodeURIComponent(mine.cid) + '/changes/progress', { credentials: 'same-origin' })
-      .then(function(r) {
-        if (!r.ok) throw new Error('HTTP ' + r.status);
-        return r.json();
-      })
+    var seq = ++mine.seq;
+    chgGet('/api/dashboard/session/' + encodeURIComponent(mine.cid) + '/changes/progress', CHG_POLL_LIMIT_MS, function(r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    })
       .then(function(b) {
         if (mine !== _chg) return;
+        // A list asked for after it has answered already: that one's word stands.
+        if (!chgHeard(mine, seq)) { if (chgRunning(mine.run)) chgWatch(); return; }
         mine.lost = false;
         if (!chgRunning(b && b.progress)) return chgLoad(mine.cid, '');
         chgTakeRun(b.progress, b.now);
@@ -398,8 +422,8 @@ function chgSpan(ms) {
   if (s < 60) return Math.floor(s) + CHG_SECONDS;
   return Math.floor(s / 60) + CHG_MINUTES + Math.floor(s % 60) + CHG_SECONDS;
 }
-// Pure: what the tab says of the read, from its state (c) and the time: kind = running · done · failed · lost · stored,
-// or '' (nothing to say: nothing was ever read here).
+// Pure: what the tab says of the read, from its state (c) and the time: kind = running · done · partial (done, but not
+// everything) · failed · lost · stored (no live session behind it), or '' (nothing to say: nothing was ever read here).
 function chgStatusOf(c, now) {
   var run = c.run;
   var at = now + (c.skew || 0);
@@ -407,8 +431,10 @@ function chgStatusOf(c, now) {
   // Asked, not answered yet: a list already shown keeps its own word for the moment a normal answer takes.
   if (c.askedAt && (!c.doc || now - c.askedAt >= CHG_ASK_QUIET_MS)) return { kind: 'running', ms: now - c.askedAt, steps: [] };
   if (c.lost) return { kind: 'lost' };
+  // The last read of a session that has ended says nothing of what can be read now — but a node that is off does.
+  if (run && !c.live && run.reason !== 'node-offline') run = null;
   if (run && run.state === 'failed') return { kind: 'failed', reason: run.reason || '', steps: chgStepsOf(run, at) };
-  if (run && run.state === 'done') return { kind: 'done', ms: run.endedAt - run.startedAt, steps: chgStepsOf(run, at) };
+  if (run && run.state === 'done') return { kind: run.missed && run.missed.length ? 'partial' : 'done', missed: run.missed || [], ms: run.endedAt - run.startedAt, steps: chgStepsOf(run, at) };
   return { kind: c.doc ? 'stored' : '' };
 }
 // Pure: a run's steps with their lengths — those still open first, then the longest.
@@ -447,6 +473,12 @@ function chgStatusHtml(st, at, offline) {
     var why = st.reason === 'node-offline' ? CHG_NODE_OFFLINE : bad ? chgStepName(bad) + ' ' + CHG_STEP_FAILED : '';
     return '<div class="chg-line is-failed"><b>' + chgEsc(CHG_READ_FAILED) + '</b>' + (why ? ' <span>' + chgEsc(why) + '</span>' : '') + (asOf ? ' <span class="chg-muted">' + line([CHG_KEPT, asOf]) + '</span>' : '') + '</div>';
   }
+  if (st.kind === 'partial' && !offline) {
+    var more = st.missed.length - CHG_MISSED_SHOWN;
+    var names = st.missed.slice(0, CHG_MISSED_SHOWN).concat(more > 0 ? [CHG_MORE + more + CHG_AHEAD_UNIT] : []).join(', ');
+    return '<details class="chg-line is-failed"><summary><b>' + chgEsc(CHG_READ_PART) + '</b> <span>' + chgEsc(names) + '</span> <span class="chg-muted">' + line([chgSpan(st.ms), asOf]) + '</span></summary>' +
+      (st.steps.length ? '<div class="chg-h">' + chgEsc(CHG_STEPS_LABEL) + '</div>' + chgStepsHtml(st.steps, 50) : '') + '</details>';
+  }
   if (st.kind === 'done' && !offline) {
     var slow = st.ms >= 3000 && st.steps[0] ? CHG_SLOWEST + ': ' + chgStepName(st.steps[0]) + ' ' + chgSpan(st.steps[0].ms) : '';
     return '<details class="chg-line"><summary><b>' + chgEsc(CHG_READ) + '</b> <span class="chg-muted">' + line([chgSpan(st.ms), asOf, slow]) + '</span></summary>' +
@@ -466,11 +498,12 @@ function chgPaintStatus() {
   if (text && text._html !== html) { text._html = html; text.innerHTML = html; }
   box.setAttribute('data-state', st.kind || 'none');
   // Something to press: nothing to read again while a read runs, or where no live session (or no right) is behind it.
-  var again = st.kind === 'failed' || st.kind === 'lost' || (st.kind !== 'running' && (_chg.live || !!chgNodeOffline()));
+  var bad = st.kind === 'failed' || st.kind === 'lost' || st.kind === 'partial';
+  var again = bad || (st.kind !== 'running' && (_chg.live || !!chgNodeOffline()));
   var btn = box.querySelector('.chg-refresh');
   if (btn) {
     btn.hidden = !again;
-    var label = st.kind === 'failed' || st.kind === 'lost' ? CHG_RETRY : CHG_REFRESH;
+    var label = bad ? CHG_RETRY : CHG_REFRESH;
     if (btn.textContent !== label) btn.textContent = label;
   }
   box.setAttribute('aria-busy', st.kind === 'running' ? 'true' : 'false');

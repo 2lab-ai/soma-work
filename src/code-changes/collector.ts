@@ -58,6 +58,8 @@ export interface CollectResult {
    * counted (`CodeChangesStore.markCounted`) — a delivery that failed is tried again on the next collect.
    */
   newCommits: Array<SessionCommit & { repo: string }>;
+  /** What could not be read this time: checkouts by folder, PRs as `#12` (their last read stands, or they are listed as unread). */
+  missed: string[];
 }
 
 const hasChanges = (c: CheckoutChanges) =>
@@ -150,6 +152,7 @@ export async function collectCodeChanges(input: CollectInput, deps: CollectDeps)
   const prBudget: PatchBudget = { used: 0, max: MAX_DOC_PATCH_BYTES };
   // The PRs GitHub did not answer for (a private repository the host's token cannot read): asked of the checkouts below.
   const unread: PullAsk[] = [];
+  const missed: string[] = [];
   // Where the checkouts are does not depend on the PRs: looked for meanwhile.
   const list = deps.listCheckoutDirs ?? listCheckoutDirs;
   const scanned = deps.step?.('scan');
@@ -166,6 +169,7 @@ export async function collectCodeChanges(input: CollectInput, deps: CollectDeps)
     deps,
     (files) => trimPatches(files, prBudget),
     unread,
+    missed,
   );
   // One running budget per layer: a later checkout's uncommitted patch is never pushed out by an earlier checkout's
   // committed one — the end-of-document pass (uncommitted first) would never have dropped it (#1299 review).
@@ -217,7 +221,7 @@ export async function collectCodeChanges(input: CollectInput, deps: CollectDeps)
     return { read, again, charged };
   };
   type Read = Awaited<ReturnType<typeof readOne>>;
-  const take = ({ read, again, charged }: Read) => {
+  const take = ({ read, again, charged }: Read, dir: string) => {
     if (!read?.pulls) prBudget.used = charged;
     const found = read?.pulls ?? [];
     // An earlier partial read this one did not replace stands, and holds its share of the budget again.
@@ -247,7 +251,10 @@ export async function collectCodeChanges(input: CollectInput, deps: CollectDeps)
     trimPatches(c.committed.files, committedBudget);
     if (hasChanges(c)) checkouts.push(c);
     // A checkout not read (refused, or changed during the read) hands on no commits either.
-    if (UNREAD_CHECKOUT.has(read.uncommitted.skipped ?? '')) return;
+    if (UNREAD_CHECKOUT.has(read.uncommitted.skipped ?? '')) {
+      missed.push(path.basename(dir));
+      return;
+    }
     for (const commit of made ?? []) newCommits.push({ ...commit, repo: c.repo });
   };
   // A PR asked of the checkouts is asked of one after another — what the first gives decides what the next is asked, and
@@ -268,6 +275,7 @@ export async function collectCodeChanges(input: CollectInput, deps: CollectDeps)
   const unreadPrs = unread
     .filter((a) => !prs.some((p) => p.id === a.id))
     .map((a) => ({ url: a.url, repo: a.repo, number: a.number }));
+  missed.push(...unreadPrs.map((p) => `#${p.number}`));
   const doc: CodeChangesDoc = {
     version: 1,
     conversationId: input.conversationId,
@@ -288,6 +296,7 @@ export async function collectCodeChanges(input: CollectInput, deps: CollectDeps)
     // Not "merged since the stored copy": a hand-off that failed hands the merge on again until it is marked.
     newMerges: prs.filter((p) => p.state === 'merged' && !countedMerges.has(p.id)),
     newCommits,
+    missed,
   };
 }
 
