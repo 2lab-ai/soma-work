@@ -15,7 +15,7 @@ import {
   SessionLinkDirectiveHandler,
   SourceWorkingDirDirectiveHandler,
 } from './directives';
-import { markdownToBlocks, thinkingToQuoteBlock } from './formatters';
+import { thinkingToQuoteBlock } from './formatters';
 // Direct module imports — going through the barrel (`./index`) creates a
 // `slack/index.ts → stream-processor.ts → index.ts` cycle that breaks
 // tree-shaking and risks init-order issues. See #745.
@@ -34,6 +34,7 @@ import {
 import type { RequestAbortReason } from './request-coordinator';
 import { type CapturedLink, linksInText } from './session-link-capture';
 import type { SessionLinks } from './thread-header-builder';
+import { sendMarkdown } from './thread-output';
 import type { EndTurnInfo } from './thread-surface';
 import { ToolFormatter } from './tool-formatter';
 import { UserChoiceHandler } from './user-choice-handler';
@@ -2916,58 +2917,12 @@ export class AgentStreamProcessor {
     await post();
   }
 
+  /** The thread's one sender (`thread-output`, .prd/49 §3), through this turn's `say`. */
   private async postWithBlockKit(text: string, context: StreamContext): Promise<void> {
-    const tag = this.vtag(OutputFlag.FINAL_RESULT, context);
-    const { blocks, fallbackText, overflow } = markdownToBlocks(text);
-
-    try {
-      if (blocks.length > 0) {
-        await context.say({
-          text: tag + fallbackText,
-          blocks,
-          thread_ts: context.threadTs,
-        });
-
-        // Send overflow messages
-        for (const overflowBlocks of overflow) {
-          await context.say({
-            text: '_(continued)_',
-            blocks: overflowBlocks,
-            thread_ts: context.threadTs,
-          });
-        }
-      } else {
-        // No blocks produced — use plain text fallback
-        await context.say({
-          text: tag + fallbackText,
-          thread_ts: context.threadTs,
-        });
-      }
-    } catch (error: any) {
-      // Fallback: if Block Kit fails, send as plain text
-      const slackError = error?.data?.error;
-      const isBlockKitError =
-        slackError === 'invalid_blocks' ||
-        slackError === 'invalid_attachments' ||
-        slackError === 'too_many_blocks' ||
-        slackError === 'invalid_blocks_format' ||
-        slackError === 'msg_blocks_too_long';
-
-      if (isBlockKitError) {
-        this.logger.warn('Block Kit rendering failed, falling back to plain text', {
-          slackError,
-          error: error.message,
-          blockCount: blocks.length,
-        });
-        const formatted = MessageFormatter.formatMessage(text, true);
-        await context.say({
-          text: tag + formatted,
-          thread_ts: context.threadTs,
-        });
-      } else {
-        throw error;
-      }
-    }
+    const sent = await sendMarkdown((message) => context.say({ ...message, thread_ts: context.threadTs }), text, {
+      tag: this.vtag(OutputFlag.FINAL_RESULT, context),
+    });
+    if (sent.error) throw sent.error;
   }
 
   /**

@@ -152,6 +152,27 @@ stream or plan cleanup.
 `StreamExecutor.execute()` keeps surface initialization and initial runtime-status
 updates inside its terminal-cleanup boundary, including setup failures.
 
+## Thread output
+
+What the model says in a Slack thread goes out one way: `packages/slack/src/thread-output.ts` (`sendMarkdown`) — one
+Markdown → Block Kit conversion, one way to split what one message cannot hold, one plain-text answer when Slack refuses
+the layout (that part again, as its words). Two callers bring the post itself:
+
+- the turn's answer: the B1 stream first, and `sendMarkdown` over the turn's `say` when the stream does not take it
+  (`AgentStreamProcessor.postWithBlockKit`);
+- the message tool: slack-mcp's `send_thread_message` hands its text to the port the host gave the server
+  (`SlackMcpHost.threadOutput`; `SlackHandler` → `ClaudeHandler.setThreadOutput` → `McpConfigBuilder`), which posts
+  through the handler's own Slack client, one message with all its parts as one piece of work in the thread's display
+  lane. The server writes no message text itself.
+
+A file or a link is still the server's own Slack call, but it stands in the same lane: the port's `place` runs the one
+call that shows it (`files.completeUploadExternal`, `chat.postMessage` — not the upload of the bytes before it) and
+hears at once that it landed.
+
+A message, a file or a link the model put in the thread while its turn runs makes that turn's open stream *overtaken*
+(`TurnSurface.noteInterleaved`): later words and the completion card go below it as posts, and a stream message that
+never showed anything is deleted when it closes.
+
 ## Major Subsystems
 
 ### Multi-Agent (`src/agent-manager.ts`, `src/agent-instance.ts`, `src/agent-runtime/`, `src/agent-session/`)
