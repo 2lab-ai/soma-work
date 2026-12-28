@@ -163,6 +163,8 @@ export interface ActionPanelState {
   choiceMessageLink?: string;
   /** The "at work" line in the thread, while one stands there (`@soma/slack/working-line`): taken away by whoever comes next. */
   workingLineTs?: string;
+  /** A post of that line that was sent, by its turn's start (epoch seconds), until its outcome is known. */
+  workingLinePending?: number;
   latestResponseTs?: string;
   latestResponseLink?: string;
   turnSummary?: string;

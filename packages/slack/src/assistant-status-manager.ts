@@ -64,6 +64,15 @@ export function readErrorCode(error: unknown): unknown {
   return readErrorData(error)?.error ?? (error as { code?: unknown }).code;
 }
 
+/** Slack's answers that do not say whether the call took effect. */
+const UNSURE_CODES = new Set(['fatal_error', 'internal_error', 'service_unavailable', 'request_timeout']);
+
+/** The reason Slack gave for doing nothing; undefined when it did not answer, or its answer leaves that open. */
+export function slackRefusal(error: unknown): string | undefined {
+  const code = readErrorData(error)?.error;
+  return typeof code === 'string' && !UNSURE_CODES.has(code) ? code : undefined;
+}
+
 function readErrorLabel(error: unknown): unknown {
   if (typeof error !== 'object' || error === null) return undefined;
   return readErrorData(error)?.error || (error as { message?: unknown }).message;

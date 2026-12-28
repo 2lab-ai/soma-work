@@ -537,7 +537,7 @@ export class TurnSurface {
     state.line = new WorkingLine(
       {
         slackApi: this.deps.slackApi,
-        inThread: (what, work) => this.inThread(state.ctx, what, work),
+        inThread: (what, work, timeoutMs) => this.inThread(state.ctx, what, work, { timeoutMs }),
         // A turn that publishes its own text needs none either: what an earlier turn left still goes.
         slackShowsIt: () => !!noStream || !!this.deps.assistantStatusManager?.isShown(channelId, threadTs),
         logger: this.logger,

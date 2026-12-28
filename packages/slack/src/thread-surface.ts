@@ -51,6 +51,8 @@ export interface ActionPanelState {
   choiceMessageLink?: string;
   /** The "at work" line in the thread, while one stands there (`working-line.ts`): taken away by whoever comes next. */
   workingLineTs?: string;
+  /** A post of that line that was sent, by its turn's start (epoch seconds), until its outcome is known. */
+  workingLinePending?: number;
   latestResponseLink?: string;
   turnSummary?: string;
   pendingChoice?: {

@@ -20,7 +20,14 @@ afterEach(() => void vi.useRealTimers());
 const refused = (error: string) => Object.assign(new Error(error), { data: { error } });
 
 function setup(
-  opts: { refused?: boolean; left?: string; noStream?: boolean; bare?: boolean; noStatus?: boolean } = {},
+  opts: {
+    refused?: boolean;
+    left?: string;
+    noStream?: boolean;
+    bare?: boolean;
+    noStatus?: boolean;
+    pending?: number;
+  } = {},
 ) {
   /** The lines that stand in the thread, by ts. */
   const lines = new Map<string, string>();
@@ -56,6 +63,16 @@ function setup(
       calls.push(`delete ${ts}`);
       lines.delete(ts);
     }),
+    findReplies: vi.fn(async (_c: string, _t: string, _since: number, is: (m: { blocks: unknown[] }) => boolean) =>
+      // (Slack gives an emoji back by its name.)
+      [...lines]
+        .filter(([, text]) =>
+          is({
+            blocks: [{ type: 'context', elements: [{ type: 'mrkdwn', text: text.replace('⏳', ':hourglass:') }] }],
+          }),
+        )
+        .map(([ts]) => ts),
+    ),
   };
   const surface = new TurnSurface({
     slackApi,
@@ -64,8 +81,9 @@ function setup(
   const now: { step?: string } = { step: '생각 중' };
   const kept: Array<string | undefined> = [];
   const forgot: string[] = [];
-  /** What the session keeps: one place, whichever turn's line it is. */
+  /** What the session keeps: one place, whichever turn's line it is, and a post on its way there. */
   let standing = opts.left;
+  let pending = opts.pending;
   const begin = (turnId = 't1') =>
     surface.begin({
       channelId: 'C1',
@@ -81,8 +99,11 @@ function setup(
               standing: () => standing,
               keep: (ts) => {
                 standing = ts;
+                pending = undefined;
                 kept.push(ts);
               },
+              pending: () => pending,
+              setPending: (since) => void (pending = since),
               forget: (ts) => {
                 forgot.push(ts);
                 kept.push(undefined);
@@ -95,7 +116,30 @@ function setup(
   /** What was done with lines, and not with the turn's own messages (its stream `s1`, posts of its own). */
   const lineCalls = () => calls.filter((c) => /^(post|edit|delete) (l\d|old)$/.test(c));
   const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
-  return { surface, slackApi, chat, now, kept, forgot, calls, lineCalls, lines, begin, shown, pass };
+  /** Slack takes the next post, and its answer never gets here. */
+  const loseAnswer = (outcome: () => Promise<{ ts: string }> = () => Promise.reject(new Error('socket hang up'))) =>
+    slackApi.postMessage.mockImplementationOnce(async (_c, text) => {
+      calls.push('post lost');
+      lines.set('lost', text);
+      return outcome();
+    });
+  const waiting = () => pending;
+  return {
+    surface,
+    slackApi,
+    chat,
+    now,
+    kept,
+    forgot,
+    calls,
+    lineCalls,
+    lines,
+    begin,
+    shown,
+    pass,
+    loseAnswer,
+    waiting,
+  };
 }
 
 describe('the "at work" line of a turn that shows nothing', () => {
@@ -126,7 +170,14 @@ describe('the "at work" line of a turn that shows nothing', () => {
         threadTs,
         sessionKey: `C1:${threadTs}`,
         turnId: threadTs,
-        workingLine: { step: () => undefined, standing: () => undefined, keep: () => {}, forget: () => {} },
+        workingLine: {
+          step: () => undefined,
+          standing: () => undefined,
+          keep: () => {},
+          forget: () => {},
+          pending: () => undefined,
+          setPending: () => {},
+        },
       });
     await vi.advanceTimersByTimeAsync(60_000);
     expect(posted).toEqual(['1.1']);
@@ -218,6 +269,11 @@ describe('the "at work" line of a turn that shows nothing', () => {
       'a question',
       (t) => t.surface.askUser('t1', { blocks: [] }, 'Which?', { channelId: 'C1', threadTs: '1.1', sessionKey: 'k' }),
     ],
+    [
+      'a form of questions',
+      (t) =>
+        t.surface.askUserForm('t1', { blocks: [] }, 'Which?', { channelId: 'C1', threadTs: '1.1', sessionKey: 'k' }),
+    ],
     ['a message, a file or a link the model sent', async (t) => t.surface.noteInterleaved('C1', '1.1')],
     ['its end', (t) => t.surface.end('t1', 'completed')],
     ['a stop', (t) => t.surface.end('t1', 'aborted')],
@@ -236,6 +292,19 @@ describe('the "at work" line of a turn that shows nothing', () => {
     expect(t.kept.slice(-1)).toEqual([undefined]);
     await t.pass(10 * 60_000);
     expect(t.lineCalls().filter((c) => c.startsWith('post'))).toEqual(['post l1']);
+  });
+
+  it('stays while what the turn has to say does not get through, and goes once it does', async () => {
+    const t = setup();
+    void t.begin();
+    await t.pass(SHOW_AFTER_MS);
+    t.chat.appendStream.mockRejectedValueOnce(new Error('no'));
+    await expect(t.surface.appendText('t1', 'words')).resolves.toBe(false);
+    await t.pass(0);
+    expect(t.lineCalls()).toEqual(['post l1']);
+    await expect(t.surface.appendText('t1', 'words')).resolves.toBe(true);
+    await t.pass(0);
+    expect(t.lineCalls()).toEqual(['post l1', 'delete l1']);
   });
 
   it.each(SHOWS)('never comes when %s is there first', async (_what, show) => {
@@ -309,13 +378,16 @@ describe('the "at work" line of a turn that shows nothing', () => {
     let land: () => void = () => {};
     t.slackApi.postMessage.mockImplementationOnce(async (_c, text) => {
       await new Promise<void>((r) => (land = r));
-      t.calls.push('post l1');
-      t.lines.set('l1', text);
-      return { ts: 'l1' };
+      t.calls.push('post old');
+      t.lines.set('old', text);
+      return { ts: 'old' };
     });
     void t.begin('t1');
     await t.pass(SHOW_AFTER_MS);
     void t.begin('t2');
+    // Past the second turn's own three seconds: it waits for the first post, and does not make one beside it.
+    await t.pass(10_000);
+    expect(t.slackApi.postMessage).toHaveBeenCalledTimes(1);
     t.slackApi.deleteMessage.mockImplementationOnce(async () => {
       throw refused('internal_error');
     });
@@ -326,7 +398,8 @@ describe('the "at work" line of a turn that shows nothing', () => {
       most.push(t.lines.size);
     }
     expect(Math.max(...most)).toBe(1);
-    expect(t.lineCalls()).toEqual(['post l1', 'delete l1', 'post l1']);
+    expect(t.lineCalls().filter((c) => c.startsWith('post'))).toEqual(['post old', 'post l1']);
+    expect([...t.lines.keys()]).toEqual(['l1']);
     await t.surface.end('t2', 'completed');
     await t.pass(0);
     expect(t.lines.size).toBe(0);
@@ -364,22 +437,124 @@ describe('the "at work" line of a turn that shows nothing', () => {
     expect(t.kept).toEqual([]);
   });
 
-  it('a post whose outcome nobody knows is not made again: there would be two, and one could never be taken away', async () => {
-    const lost: Array<() => Promise<{ ts: string }>> = [
-      async () => Promise.reject(new Error('socket hang up')),
+  it('a post whose outcome nobody knows is looked for in the thread before another is made: never two lines', async () => {
+    const outcomes = [
+      () => Promise.reject(new Error('socket hang up')),
+      () => Promise.reject(refused('internal_error')),
       async () => ({}) as { ts: string },
     ];
-    for (const outcome of lost) {
+    for (const outcome of outcomes) {
       const t = setup();
-      t.slackApi.postMessage.mockImplementationOnce(outcome);
+      t.loseAnswer(outcome);
       void t.begin();
-      await t.pass(10 * 60_000);
-      expect(t.slackApi.postMessage).toHaveBeenCalledTimes(1);
-      expect(t.kept).toEqual([]);
-      await expect(t.surface.end('t1', 'completed')).resolves.toBeDefined();
+      await t.pass(EDIT_EVERY_MS);
+      expect(t.calls).toEqual(['post lost']);
+      await t.pass(10_000);
+      expect(t.calls).toEqual(['post lost', 'delete lost', 'post l1']);
+      await t.surface.end('t1', 'completed');
       await t.pass(0);
-      expect(t.slackApi.deleteMessage.mock.calls.map((c) => c[1])).not.toContain(undefined);
+      expect(t.shown()).toEqual([]);
+      expect(t.waiting()).toBeUndefined();
     }
+  });
+
+  it('the turn ends before it was looked for: it goes with the turn', async () => {
+    const t = setup();
+    t.loseAnswer();
+    void t.begin();
+    await t.pass(SHOW_AFTER_MS);
+    expect(t.shown()).toHaveLength(1);
+    await t.surface.end('t1', 'completed');
+    await t.pass(0);
+    expect(t.shown()).toEqual([]);
+  });
+
+  it('nor then, because Slack does not answer: the next turn looks, and posts none beside it', async () => {
+    const t = setup();
+    t.loseAnswer();
+    t.slackApi.findReplies.mockRejectedValueOnce(new Error('timeout'));
+    void t.begin('t1');
+    await t.pass(SHOW_AFTER_MS);
+    await t.surface.end('t1', 'completed');
+    await t.pass(0);
+    expect(t.shown()).toHaveLength(1);
+    t.slackApi.findReplies.mockRejectedValueOnce(new Error('timeout'));
+    await t.pass(1_000);
+    void t.begin('t2');
+    await t.pass(EDIT_EVERY_MS - 5_000);
+    expect(t.lineCalls()).toEqual([]);
+    await t.pass(15_000);
+    expect(t.calls.filter((c) => !/ s1$/.test(c))).toEqual(['post lost', 'delete lost', 'post l1']);
+    expect(t.shown()).toHaveLength(1);
+  });
+
+  it('a process that dies while the post is on its way: the next one finds the line', async () => {
+    const since = T0 / 1000 - 500;
+    const t = setup({ pending: since });
+    t.lines.set('old', `⏳ *작업 중* · <!date^${since}^{ago}|03:51 UTC> 시작`);
+    t.lines.set('other', '⏳ *작업 중* · <!date^1^{ago}|00:00 UTC> 시작');
+    void t.begin();
+    await t.pass(0);
+    expect(t.calls).toEqual(['delete old']);
+    expect(t.waiting()).toBeUndefined();
+    expect([...t.lines.keys()]).toEqual(['other']);
+    // The thread's status card can carry the same moment, among its other blocks: it is not the line.
+    const [, , oldest, isLine] = t.slackApi.findReplies.mock.calls[0];
+    const line = { type: 'context', elements: [{ type: 'mrkdwn', text: `<!date^${since}^{ago}|03:51 UTC>` }] };
+    expect(
+      [[line], [{ type: 'section' }, line], [{ ...line, type: 'section' }], []].map((blocks) => isLine({ blocks })),
+    ).toEqual([true, false, false, false]);
+    expect(oldest).toBeLessThan(since);
+    // Named before it is sent.
+    let named: number | undefined;
+    t.slackApi.postMessage.mockImplementationOnce(async () => {
+      named = t.waiting();
+      return { ts: 'l9' };
+    });
+    await t.pass(SHOW_AFTER_MS);
+    expect(named).toBe(T0 / 1000);
+  });
+
+  it('a post Slack refused is not on its way, and is not tried again', async () => {
+    const t = setup();
+    t.slackApi.postMessage.mockRejectedValueOnce(refused('channel_not_found'));
+    void t.begin();
+    await t.pass(10 * 60_000);
+    expect(t.slackApi.postMessage).toHaveBeenCalledTimes(1);
+    expect(t.slackApi.findReplies).not.toHaveBeenCalled();
+    expect(t.waiting()).toBeUndefined();
+  });
+
+  it('a slow post may have been sent twice by the client: the thread is looked through, and one line stays', async () => {
+    const t = setup();
+    t.slackApi.postMessage.mockImplementationOnce(async (_c, text) => {
+      t.lines.set('first', text);
+      await new Promise((r) => setTimeout(r, 4_000));
+      t.lines.set('again', text);
+      return { ts: 'again' };
+    });
+    void t.begin();
+    await t.pass(SHOW_AFTER_MS + 4_000);
+    expect(t.shown()).toHaveLength(2);
+    await t.pass(EDIT_EVERY_MS + 5_000);
+    expect([...t.lines.keys()]).toEqual(['again']);
+    await t.surface.end('t1', 'completed');
+    await t.pass(0);
+    expect(t.shown()).toEqual([]);
+  });
+
+  it('a call for the line that hangs does not hold the answer: five seconds, then the thread goes on', async () => {
+    const t = setup();
+    void t.begin();
+    await t.pass(SHOW_AFTER_MS);
+    t.slackApi.updateMessage.mockImplementationOnce(() => new Promise(() => {}));
+    t.now.step = '🔧 Bash';
+    await t.pass(EDIT_EVERY_MS + 2_000);
+    expect(t.slackApi.updateMessage).toHaveBeenCalledTimes(1);
+    const said = t.surface.appendText('t1', 'words');
+    await t.pass(5_000);
+    expect(t.chat.appendStream).toHaveBeenCalledTimes(1);
+    await expect(said).resolves.toBe(true);
   });
 
   it('someone cleared the thread: the line stands there again; an edit that failed is made again later', async () => {
