@@ -169,7 +169,12 @@ describe('the 변경점 tab says what the read behind it does', () => {
     expect(text()).toContain('new.ts');
     expect(text()).not.toContain('old.ts');
     expect(status()).toMatch(/다 읽음 4\.0초 · \d\d:\d\d 기준 · 가장 오래 걸린 단계: PR 확인 #12 3\.8초/);
-    expect(status()).toContain('파일 수 3');
+    // The line opens to every step, the longest first, each with its time.
+    const line = doc.getElementById('chg-status')!.querySelector('details')!;
+    expect(line.querySelector('summary')?.textContent).toContain('다 읽음');
+    expect(line.querySelector('.chg-steps')?.textContent).toMatch(
+      /^PR 확인 #12\s*3\.8초\s*파일 수 3\s*저장소 찾기\s*0\.2초$/,
+    );
     expect(button().hidden).toBe(false);
     // Nothing is asked once it has ended.
     const n = asked.length;
@@ -368,6 +373,28 @@ describe('the 변경점 tab says what the read behind it does', () => {
     await pass(21_000);
     expect(status()).toContain('다 읽음 0.8초');
     expect(text()).toContain('new.ts');
+  });
+
+  it('S9 — an old question about the progress fails after the read has ended: what was found stands', async () => {
+    const steps: unknown[] = [];
+    const running = { state: 'running', startedAt: T0, steps };
+    const done = { state: 'done', startedAt: T0, endedAt: T0 + 900, steps };
+    let fail = () => {};
+    list = (ask) =>
+      ask
+        ? { doc: record(T0 - 5000), live: true, progress: running, now: Date.now() }
+        : { doc: record(T0 + 900, 'src/new.ts'), live: true, progress: done, now: Date.now() };
+    progress = () => new Promise((_, reject) => (fail = () => reject(new Error('network')))) as unknown as Answer;
+    api.chgOpen('c1');
+    await pass(500);
+    // A card push brings the list with the read's end, while that question is still out.
+    api.chgNoteCard('c1', T0 + 900);
+    await settle();
+    expect(status()).toContain('다 읽음 0.9초');
+    fail();
+    await settle();
+    expect(status()).toContain('다 읽음 0.9초');
+    expect(status()).not.toContain('불러오지 못했어요');
   });
 
   it('S5 — a progress answer that never comes: said so after a while, and asked again', async () => {

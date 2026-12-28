@@ -411,6 +411,8 @@ function chgWatch() {
       .catch(function() {
         // The server does not answer (a restart, the network): said so, and asked again.
         if (mine !== _chg) return;
+        // An answer that was asked for later is here already: that one stands.
+        if (!chgHeard(mine, seq)) { if (chgRunning(mine.run)) chgWatch(); return; }
         mine.lost = true;
         chgWatch();
         chgPaintStatus();
@@ -430,7 +432,8 @@ function chgStatusOf(c, now) {
   var run = c.run;
   var at = now + (c.skew || 0);
   if (chgRunning(run)) return { kind: 'running', ms: at - run.startedAt, steps: chgStepsOf(run, at), lost: !!c.lost };
-  // Asked, not answered yet: a list already shown keeps its own word for the moment a normal answer takes.
+  // Asked, not answered yet: said at once where there is no list; one already shown keeps its own word for the moment a
+  // normal answer takes.
   if (c.askedAt && (!c.doc || now - c.askedAt >= CHG_ASK_QUIET_MS)) return { kind: 'running', ms: now - c.askedAt, steps: [] };
   if (c.lost) return { kind: 'lost' };
   // The last read of a session that has ended says nothing of what can be read now — but a node that is off does.

@@ -5,7 +5,7 @@
 export async function inOrder<T, R>(
   items: readonly T[],
   width: number,
-  start: (item: T, index: number) => Promise<R>,
+  start: (item: T) => Promise<R>,
   take: (result: R, item: T, index: number) => void | Promise<void>,
 ): Promise<void> {
   const started = new Map<number, Promise<R>>();
@@ -13,7 +13,7 @@ export async function inOrder<T, R>(
   try {
     for (let i = 0; i < items.length; i++) {
       for (; next < items.length && next < i + Math.max(1, width); next++) {
-        const running = start(items[next], next);
+        const running = start(items[next]);
         // Its failure is told when its turn comes; until then it is nobody's.
         running.catch(() => {});
         started.set(next, running);
