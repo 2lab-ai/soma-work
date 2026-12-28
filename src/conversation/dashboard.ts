@@ -4472,7 +4472,7 @@ function conversationAudience(conversationId: string): (viewer: { isAdmin?: bool
     }
   }
   return ({ isAdmin, userId }) =>
-    !!isAdmin || (!!ownerId && (!userId || userId === ownerId || userId === initiatorId));
+    !!isAdmin || (!!ownerId && !!userId && (userId === ownerId || userId === initiatorId));
 }
 
 /** Send a payload to the conversation's audience: `conversation_update` and `work_log` have the same by construction. */

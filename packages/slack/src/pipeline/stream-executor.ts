@@ -250,10 +250,11 @@ export interface EnvSkillHandoffOutcome {
   reason?: string;
 }
 
-/** A running turn's answer in the host's conversation, as it is given (.prd/49 §4). */
+/** A running turn's answer in the host's conversation, as it is given (.prd/49 §4): its words go to it alone. */
 export interface AssistantSpeech {
-  /** The turn said something; `shown` — what a reader sees of it. */
+  /** It said something. `shown` is what a reader sees of it ('' = nothing: a transport error, a question's form). */
   say(said: { text: string; shown: string }): void;
+  /** However the turn ended: what it had said is its answer. Nothing is left to do after `recordAssistantTurn`. */
   end(): void;
 }
 

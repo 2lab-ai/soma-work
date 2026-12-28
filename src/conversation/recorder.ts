@@ -1,4 +1,5 @@
 import { stripEchoedDisplayLangTag } from '@soma/common/i18n';
+import type { AssistantSpeech } from '@soma/slack/pipeline/stream-executor';
 import { randomUUID } from 'crypto';
 import { Logger } from '../logger';
 import { getMetricsEmitter } from '../metrics/event-emitter';
@@ -443,14 +444,6 @@ async function settleAnswer(record: ConversationRecord, turn: ConversationTurn):
   generateSummary(conversationId, turn.id, turn.rawContent, record.ownerId).catch((err) => {
     logger.error(`Failed to generate summary for turn ${turn.id}`, err);
   });
-}
-
-/** The answer of one running turn, as it is given: its words go to it alone, whatever else runs in the conversation. */
-export interface AssistantSpeech {
-  /** It said something. `shown` is what a reader sees of it ('' = nothing: a transport error, a question's form). */
-  say(said: { text: string; shown: string }): void;
-  /** However the turn ended: what it had said is its answer. Nothing is left to do after {@link recordAssistantTurn}. */
-  end(): void;
 }
 
 /**

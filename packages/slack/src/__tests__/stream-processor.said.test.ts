@@ -108,6 +108,34 @@ describe('what the turn said', () => {
     expect(posts).toBe(0);
   });
 
+  it('a listener that throws costs the turn nothing: the words are in its log and on Slack', async () => {
+    const say = vi.fn().mockResolvedValue({ ts: 'm' });
+    const log: string[] = [];
+    const processor = new AgentStreamProcessor({
+      onAssistantText: () => {
+        throw new Error('records');
+      },
+    });
+    const events = (async function* () {
+      yield text('Done.');
+      yield result('Done.');
+    })();
+    const context = { channel: 'C1', threadTs: 'T1', sessionKey: 'C1:T1', sessionId: 's1', incidentAttempt: false };
+    const ended = await processor.process(
+      events,
+      {
+        ...context,
+        logVerbosity: LOG_MINIMAL,
+        say,
+        workLog: (e: WorkLogInput) => void log.push(String(e.text)),
+      } as never,
+      new AbortController().signal,
+    );
+    expect(ended).toMatchObject({ success: true, collectedText: 'Done.' });
+    expect(log).toContain('Done.');
+    expect(say).toHaveBeenCalledTimes(1);
+  });
+
   it('a transport error cut off by the end is not told as shown', async () => {
     const { said, log } = await run(async function* () {
       yield text(LEAK);
