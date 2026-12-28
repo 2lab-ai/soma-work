@@ -363,7 +363,7 @@ describe('RN-10b — a node turn survives a short connection drop (hub)', () => 
     await waitFor(() => turn.nodeEnd.state === 'detached');
     main.services.hub.revoke(node.id);
     await waitFor(() => turn.mainSeen.closes.length === 1);
-    expect(turn.mainSeen.closes[0]?.reason).toBe('node revoked');
+    expect(turn.mainSeen.closes[0]).toEqual({ initiatedLocally: true, reason: 'node revoked' }); // no loss: not retried
   });
 
   it('past the window the turn fails with the fixed reason; the session stays held until the node confirms', async () => {
@@ -372,7 +372,7 @@ describe('RN-10b — a node turn survives a short connection drop (hub)', () => 
     const turn = await startTurn(node, peer);
     peer.socket.terminate();
     await waitFor(() => turn.mainSeen.closes.length === 1, WINDOW_MS + 3_000);
-    expect(turn.mainSeen.closes[0]?.reason).toBe(connectionLostReason(WINDOW_MS));
+    expect(turn.mainSeen.closes[0]).toMatchObject({ reason: connectionLostReason(WINDOW_MS), lost: true });
     // Too late: the turn is gone.
     const back = await online(node);
     const late = await resume(turn, back);
@@ -395,7 +395,40 @@ describe('RN-10b — a node turn survives a short connection drop (hub)', () => 
     back.send({ type: 'turn-ended', sessionKey: TURN.sessionKey, turnId: TURN.turnId, cleared: true });
     await back.next('turn-ended-ack');
     await waitFor(() => turn.mainSeen.closes.length === 1);
-    expect(turn.mainSeen.closes[0]?.reason).toBe('the node came back without this turn');
+    expect(turn.mainSeen.closes[0]).toMatchObject({ reason: 'the node came back without this turn', lost: true });
+  });
+
+  // 2026-12-27 — an agent before 0.6.0 cannot re-attach: its turn ends with the connection, and the close says `lost` so
+  // the turn is run again.
+  it('an older agent’s turn ends with its connection as `lost`; one ended on purpose (revoked, bye, protocol) does not', async () => {
+    const open = async (node: Node) => {
+      const peer = await online(node, '0.4.0');
+      const opening = main.services.hub.openChannel(node.id, TURN);
+      const asked = await peer.next('open-channel');
+      expect(asked.resume).toBeUndefined();
+      await dialSocket(asked.channelId, asked.token);
+      return { peer, seen: watch(await opening) };
+    };
+    const dropped = await open(addNode());
+    dropped.peer.socket.terminate();
+    await waitFor(() => dropped.seen.closes.length === 1);
+    expect(dropped.seen.closes[0]).toMatchObject({ lost: true });
+
+    const node = addNode();
+    const revoked = await open(node);
+    main.services.hub.revoke(node.id);
+    await waitFor(() => revoked.seen.closes.length === 1);
+    expect(revoked.seen.closes[0]?.lost).toBeUndefined();
+
+    const stopped = await open(addNode());
+    stopped.peer.send({ type: 'bye', reason: 'agent stopping' });
+    await waitFor(() => stopped.seen.closes.length === 1);
+    expect(stopped.seen.closes[0]?.lost).toBeUndefined();
+
+    const broken = await open(addNode());
+    broken.peer.socket.send('not a frame');
+    await waitFor(() => broken.seen.closes.length === 1);
+    expect(broken.seen.closes[0]?.lost).toBeUndefined();
   });
 
   it('a resume token dies with its control connection: a dial on it after a reconnect is refused', async () => {

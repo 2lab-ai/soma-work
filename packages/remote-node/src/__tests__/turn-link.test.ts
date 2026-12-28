@@ -93,8 +93,8 @@ function linkPair(): LinkPair {
     b: channel(y, x),
     cut() {
       cutDone = true;
-      end(x, { initiatedLocally: false, reason: 'socket closed (1006)' }, true);
-      end(y, { initiatedLocally: false, reason: 'socket closed (1006)' }, true);
+      end(x, { initiatedLocally: false, reason: 'socket closed (1006)', lost: true }, true);
+      end(y, { initiatedLocally: false, reason: 'socket closed (1006)', lost: true }, true);
     },
   };
 }
@@ -224,7 +224,7 @@ describe('the resumable turn link (RN-10b)', () => {
     vi.advanceTimersByTime(999);
     expect(seenMain.closes).toEqual([]);
     vi.advanceTimersByTime(2);
-    expect(seenMain.closes).toEqual([{ initiatedLocally: true, reason: connectionLostReason(1_000) }]);
+    expect(seenMain.closes).toEqual([{ initiatedLocally: true, reason: connectionLostReason(1_000), lost: true }]);
     expect(connectionLostReason(120_000)).toBe('the connection to the node was lost and not restored within 120 s');
     expect(main.state).toBe('finished');
     // A link offered afterwards is refused and closed.

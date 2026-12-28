@@ -5,6 +5,7 @@
  */
 import { getEventListeners } from 'node:events';
 import type { SpawnOptions } from '@anthropic-ai/claude-agent-sdk';
+import { isNodeConnectionLost } from '@soma/common/node-connection';
 import type { ChannelClose, FrameChannel } from '@soma/remote-node/channel';
 import type { Frame } from '@soma/remote-node/frames';
 import { describe, expect, it, vi } from 'vitest';
@@ -16,6 +17,7 @@ interface ScriptedChannel {
   deliver(frame: Frame): void;
   /** The peer or the network ends the channel. */
   drop(reason?: string): void;
+  close(info: ChannelClose): void;
   readonly closedLocally: () => boolean;
 }
 
@@ -52,6 +54,7 @@ function scriptedChannel(): ScriptedChannel {
       for (const listener of frameListeners) listener(frame);
     },
     drop: (reason = 'connection lost') => end({ initiatedLocally: false, reason }),
+    close: (info) => end(info),
     closedLocally: () => closedLocally,
   };
 }
@@ -243,6 +246,21 @@ describe('RemoteClaudeProcess', () => {
     expect(errors[0].message).toContain('connection reset');
     expect(exits).toEqual([[null, null]]);
     expect(process.kill('SIGTERM')).toBe(false);
+  });
+
+  // 2026-12-27 — the turn's error is all the retry sees of the close (the SDK wraps its message): a lost connection says
+  // so in the words the retry reads, any other close does not.
+  it('a lost connection names itself as one in the error; a close on purpose does not', () => {
+    const lost = newProcess();
+    lost.close({ initiatedLocally: true, reason: 'liveness: no answer from the peer for 6000 ms', lost: true });
+    expect(isNodeConnectionLost(lost.errors[0].message)).toBe(true);
+    expect(lost.errors[0].message).toContain('liveness: no answer from the peer for 6000 ms');
+
+    for (const reason of ['node revoked', 'main host stopping', 'protocol: a frame out of order']) {
+      const ended = newProcess();
+      ended.close({ initiatedLocally: true, reason });
+      expect(isNodeConnectionLost(ended.errors[0].message)).toBe(false);
+    }
   });
 
   it('a channel that closes after the exit is not an error', () => {

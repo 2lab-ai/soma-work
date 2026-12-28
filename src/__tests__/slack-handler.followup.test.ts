@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetAdminUsersCache } from '../admin-utils';
+import { getClaudeChildProcessRegistry } from '../agent-runtime/claude-child-process-registry';
 
 // No autoskills — keeps the dispatch text free of <invoked_skills> noise.
 vi.mock('../slack/autoskill-fire', () => ({
@@ -20,6 +21,8 @@ import {
 } from '@soma/slack/followup-queue-blocks';
 import { parseFollowupQueueSnapshot } from '@soma/slack/followup-queue-store';
 import { getMetricsEmitter } from '../metrics/event-emitter';
+import { setUserNodeDirectory } from '../remote-node-placement';
+import { parseRemoteNodesConfig, setRemoteNodesConfig } from '../remote-nodes-config';
 import { AnswerNotKeptError } from '../slack/actions/answer-not-kept';
 import { ChoiceActionHandler } from '../slack/actions/choice-action-handler';
 import { QueueHandler } from '../slack/commands/queue-handler';
@@ -2719,6 +2722,201 @@ describe('SlackHandler — follow-up queue host', () => {
       expect(registrySession.pendingRetryAt).toBeUndefined();
       expect(registrySession.pendingRetryTimer).toBeUndefined();
       expect(resume).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  /**
+   * 2026-12-27 — a node card's connection dropped, and a retry that finds the node still away ends the card's work on an
+   * error nobody retries. The armed retry waits for the node instead: no attempt spent, no turn beside a CLI the node
+   * has not confirmed gone.
+   */
+  describe('an error auto-retry of a node card waits for its node', () => {
+    const MIN = 60_000;
+    let online: boolean;
+    let deleted: boolean;
+    let held: string[];
+    let resume: ReturnType<typeof vi.fn>;
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      online = true;
+      deleted = false;
+      held = [];
+      setRemoteNodesConfig(
+        parseRemoteNodesConfig({ registration: true, dispatch: true, publicUrl: 'https://soma.example.com' }),
+      );
+      setUserNodeDirectory({
+        isOnline: () => online,
+        get: (id: string) => ({
+          id,
+          owner: 'U_OWNER',
+          name: 'owner-mac',
+          workRoot: '/node/work',
+          ...(deleted ? { revokedAt: '2026-12-27T00:00:00Z' } : {}),
+        }),
+      } as any);
+      vi.spyOn(getClaudeChildProcessRegistry(), 'heldTurnsOf').mockImplementation(() => held);
+      registrySession.sessionId = 'sid-node';
+      registrySession.nodePlacement = { nodeId: 'node_1', pinnedAt: 1 };
+      resume = vi.fn().mockResolvedValue(true);
+      handlerAny.autoResumeSession = resume;
+    });
+    afterEach(() => {
+      clearTimeout(registrySession.pendingRetryTimer);
+      vi.useRealTimers();
+      vi.mocked(getClaudeChildProcessRegistry().heldTurnsOf).mockRestore();
+      setUserNodeDirectory(undefined);
+      setRemoteNodesConfig({ registration: false });
+    });
+    const arm = () =>
+      handlerAny.scheduleErrorRetry(
+        { channelId: CHANNEL, threadTs: registrySession.threadTs, ownerId: 'U_OWNER' },
+        Date.now() + 30_000,
+        30_000,
+        undefined,
+      );
+
+    it('the node is away: the retry stays armed, spends nothing, and resumes once the node is back', async () => {
+      online = false;
+      registrySession.errorRetryCount = 1;
+      registrySession.pendingRetryDetail = { attempt: 1, maxAttempts: 3, reason: 'lost' };
+      arm();
+      await vi.advanceTimersByTimeAsync(30_000 + 5 * MIN);
+      expect(resume).not.toHaveBeenCalled();
+      expect(registrySession.pendingRetryAt).toBeGreaterThan(Date.now());
+      expect(registrySession.pendingRetryDetail).toEqual({ attempt: 1, maxAttempts: 3, reason: 'lost' });
+      expect(registrySession.errorRetryCount).toBe(1);
+
+      online = true;
+      await vi.advanceTimersByTimeAsync(2 * MIN); // it sees the node, looks once more, and starts
+      expect(resume).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(10 * MIN);
+      expect(resume).toHaveBeenCalledTimes(1);
+    });
+
+    it('the node is back but has not confirmed the lost turn gone: it waits, ten minutes at most', async () => {
+      held = ['turn-1'];
+      arm();
+      await vi.advanceTimersByTimeAsync(30_000 + 2 * MIN);
+      expect(resume).not.toHaveBeenCalled();
+      held = [];
+      await vi.advanceTimersByTimeAsync(MIN);
+      expect(resume).toHaveBeenCalledTimes(1);
+
+      held = ['turn-2']; // one the node never confirms: the turn itself says so, for a person
+      arm();
+      await vi.advanceTimersByTimeAsync(30_000 + 9 * MIN);
+      expect(resume).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(2 * MIN);
+      expect(resume).toHaveBeenCalledTimes(2);
+    });
+
+    it('the ten minutes start when the node is back, and it looks once more before it starts', async () => {
+      online = false;
+      arm();
+      await vi.advanceTimersByTimeAsync(30_000 + 30 * MIN);
+      online = true;
+      held = ['turn-1'];
+      await vi.advanceTimersByTimeAsync(9 * MIN);
+      expect(resume).not.toHaveBeenCalled();
+      held = [];
+      await vi.advanceTimersByTimeAsync(MIN);
+      expect(resume).toHaveBeenCalledTimes(1);
+
+      // Back with nothing held: a main host that restarted holds nothing for a CLI the node is still ending.
+      online = false;
+      arm();
+      await vi.advanceTimersByTimeAsync(30_000);
+      online = true;
+      await vi.advanceTimersByTimeAsync(MIN);
+      expect(resume).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(MIN);
+      expect(resume).toHaveBeenCalledTimes(2);
+    });
+
+    it("a person's stop ends the wait and the goal, whatever they start next", async () => {
+      online = false;
+      registrySession.goal = { goalId: 'g1', status: 'active', objective: '릴리즈', epoch: 0, continuationCount: 1 };
+      arm();
+      await vi.advanceTimersByTimeAsync(30_000 + 5 * MIN);
+      handlerAny.noteSessionStop(SESSION_KEY, 'user-stop');
+      registrySession.personStoppedWorkAt = undefined; // a turn they start right after clears the mark
+      expect(registrySession.pendingRetryAt).toBeUndefined();
+      expect(registrySession.goal.phase).toMatchObject({ kind: 'stopped', why: 'person-stopped' });
+      online = true;
+      await vi.advanceTimersByTimeAsync(10 * MIN);
+      expect(resume).not.toHaveBeenCalled();
+    });
+
+    it('a shutdown is not a stop: the retry stays for the next process', () => {
+      online = false;
+      arm();
+      handlerAny.noteSessionStop(SESSION_KEY, 'shutdown');
+      expect(registrySession.pendingRetryAt).toBeDefined();
+    });
+
+    it('a host restart while it waits: the goal is left to the retry, which goes on waiting', async () => {
+      online = false;
+      registrySession.goal = { goalId: 'g1', status: 'active', objective: '릴리즈', epoch: 0, continuationCount: 1 };
+      registrySession.pendingRetryAt = Date.now() - MIN;
+      registrySession.pendingRetrySessionId = registrySession.sessionId;
+      claudeHandler.getAllSessions = vi.fn(() => new Map([[SESSION_KEY, registrySession]]));
+      const goalDriver = vi.fn();
+      handler.setGoalTurnSettledHandler(goalDriver);
+
+      handler.resumeActiveGoals();
+      expect(goalDriver).not.toHaveBeenCalled();
+      expect(handler.resumePendingErrorRetries()).toBe(1);
+      await vi.advanceTimersByTimeAsync(3 * MIN);
+      expect(resume).not.toHaveBeenCalled();
+      online = true;
+      await vi.advanceTimersByTimeAsync(2 * MIN);
+      expect(resume).toHaveBeenCalledTimes(1);
+      expect(registrySession.goal.phase).toBeUndefined();
+    });
+
+    it("a refused turn while the retry waits (a person's question) does not stop the goal; with none armed it does", () => {
+      registrySession.goal = { goalId: 'g1', status: 'active', objective: '릴리즈', epoch: 0, continuationCount: 1 };
+      const goalDriver = vi.fn();
+      handler.setGoalTurnSettledHandler(goalDriver);
+      const settleFailed = () => {
+        handlerAny.followupSlotHeldGoalSessions = new Set([SESSION_KEY]);
+        handlerAny.releaseDeferredGoalDriver(SESSION_KEY, { canDrain: false, outcome: { result: 'error' } });
+      };
+      online = false;
+      arm();
+      settleFailed();
+      settleFailed();
+      expect(registrySession.goal.phase).toBeUndefined();
+      expect(goalDriver).not.toHaveBeenCalled(); // the retry is the resume: no refused turn beside it
+
+      clearTimeout(registrySession.pendingRetryTimer);
+      registrySession.pendingRetryAt = undefined;
+      settleFailed();
+      settleFailed();
+      expect(goalDriver).toHaveBeenCalledTimes(1);
+      expect(registrySession.goal.phase).toMatchObject({ kind: 'stopped', why: 'resume-failed' });
+    });
+
+    it('does not wait for a node that was removed, past a day, or on a card of the main host', async () => {
+      online = false;
+      deleted = true;
+      arm();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(resume).toHaveBeenCalledTimes(1);
+
+      deleted = false;
+      arm();
+      await vi.advanceTimersByTimeAsync(23 * 60 * MIN);
+      expect(resume).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(2 * 60 * MIN);
+      expect(resume).toHaveBeenCalledTimes(2);
+
+      registrySession.nodePlacement = undefined;
+      held = ['turn-3'];
+      arm();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(resume).toHaveBeenCalledTimes(3);
     });
   });
 

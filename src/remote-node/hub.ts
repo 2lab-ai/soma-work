@@ -388,7 +388,7 @@ interface DataConnection {
   readonly sessionKey: string;
   readonly turnId: string;
   /** End this connection: a plain channel's turn ends with it; a resumable turn's link only detaches. */
-  readonly close: (reason: string) => void;
+  readonly close: (reason: string, info?: { readonly lost?: true }) => void;
   readonly socket: WebSocket;
 }
 
@@ -789,7 +789,7 @@ export class RemoteNodeHub {
       }
       const state = this.stateOf(node.id);
       // A node's second connection ends the first (its generation ends with it).
-      if (state.control) this.endControl(state, 'replaced by a newer connection', { close: 'replaced' });
+      if (state.control) this.endControl(state, 'replaced by a newer connection', { close: 'replaced', lost: true });
       state.generation += 1;
       control = {
         socket,
@@ -908,7 +908,7 @@ export class RemoteNodeHub {
       this.handshakes.delete(socket);
       if (!control) return;
       const state = this.stateOf(control.nodeId);
-      if (state.control === control) this.endControl(state, 'control connection lost', { close: 'bye' });
+      if (state.control === control) this.endControl(state, 'control connection lost', { close: 'bye', lost: true });
     });
     send({ type: 'challenge', nonce });
   }
@@ -919,7 +919,7 @@ export class RemoteNodeHub {
     if (state.control !== control) return;
     if (this.now() - (state.lastHeard ?? 0) > this.timing.deadAfterMs) {
       logger.warn('Remote node went silent; ending its control connection', { nodeId: control.nodeId });
-      this.endControl(state, 'no answer from the node', { close: 'silent' });
+      this.endControl(state, 'no answer from the node', { close: 'silent', lost: true });
       return;
     }
     if (control.socket.readyState === control.socket.OPEN) {
@@ -943,7 +943,13 @@ export class RemoteNodeHub {
   private endControl(
     state: NodeState,
     reason: string,
-    opts: { readonly close: ControlCloseReason; readonly revoked?: boolean; readonly code?: number },
+    opts: {
+      readonly close: ControlCloseReason;
+      readonly revoked?: boolean;
+      readonly code?: number;
+      /** The connection went, nobody ended it (not a removal, a stop, a `bye`, a protocol error): its turns may run again. */
+      readonly lost?: true;
+    },
   ): void {
     const control = state.control;
     state.control = undefined;
@@ -974,7 +980,7 @@ export class RemoteNodeHub {
     for (const pending of [...state.pending.values()]) this.dropPending(state, pending, reason);
     for (const claim of [...state.claimed.values()]) this.abandonClaim(claim, reason);
     // A plain channel's turn ends with it; a resumable turn's link only detaches (the window starts).
-    for (const data of [...state.data.values()]) data.close(reason);
+    for (const data of [...state.data.values()]) data.close(reason, opts.lost ? { lost: true } : undefined);
     // RN-9 — the questions asked on that connection have no answer to wait for any more.
     for (const pending of [...state.facts.values()]) {
       if (pending.control === control) {
@@ -1374,7 +1380,7 @@ export class RemoteNodeHub {
       generation: claim.generation,
       sessionKey: claim.sessionKey,
       turnId: claim.turnId,
-      close: (reason) => channel.close(reason),
+      close: (reason, info) => channel.close(reason, info),
       socket,
     });
     const turn = this.rememberTurn(state, claim.sessionKey, claim.turnId, { attempt: false });
@@ -1578,7 +1584,7 @@ export class RemoteNodeHub {
     // re-attach in flight — an agent keeps its own report until its link is done): it ends now, not at the window.
     const resumable = state.resumables.get(key);
     if (resumable && resumable.current === undefined && resumable.resuming === undefined) {
-      resumable.link.abandon(TURN_LEFT_BEHIND_REASON);
+      resumable.link.abandon(TURN_LEFT_BEHIND_REASON, { lost: true });
     }
     const turn = state.turns.get(key);
     if (!turn || turn.confirmed) {

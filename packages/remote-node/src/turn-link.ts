@@ -204,8 +204,11 @@ export interface TurnLink extends FrameChannel {
   attach(link: WebSocketMessageChannel<LinkMessage>): boolean;
   /** Close the current link without ending the turn (its control connection ended): the window starts. */
   detach(reason: string): void;
-  /** End now, with nothing more delivered or resumed (the node revoked, this end stopping). */
-  abandon(reason: string): void;
+  /**
+   * End now, with nothing more delivered or resumed (the node revoked, this end stopping). `info.lost`: because the
+   * peer lost the turn ({@link ChannelClose.lost}).
+   */
+  abandon(reason: string, info?: { readonly lost?: true }): void;
   /**
    * Withdraw what this end sent of one exchange and the peer has not acknowledged (`ch`, `id`, of these `types`): each
    * becomes a skip — it keeps its place in the order and runs nothing on a peer that had not taken it. For a canceled
@@ -336,7 +339,7 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
   };
 
   /** The listeners learn `reason` (unless they already know the channel is over), and the link ends now. */
-  const fail = (reason: string, extra: { readonly neverOpened?: true } = {}) => {
+  const fail = (reason: string, extra: Pick<ChannelClose, 'neverOpened' | 'lost'> = {}) => {
     closeListenersWith({ initiatedLocally: true, reason, ...extra });
     finish(reason);
   };
@@ -348,7 +351,7 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
       if (state === 'finished') return;
       // Live and nothing stuck: the connection came back and took what it had to.
       if (ready && stalledSeq === undefined) return;
-      fail(connectionLostReason(windowMs));
+      fail(connectionLostReason(windowMs), { lost: true });
     }, windowMs);
     windowTimer.unref?.();
   };
@@ -602,9 +605,9 @@ export function createTurnLink(options: TurnLinkOptions = {}): TurnLink {
       lost(reason);
       current.close(reason);
     },
-    abandon(reason) {
+    abandon(reason, info) {
       if (state === 'finished') return;
-      fail(reason);
+      fail(reason, info?.lost ? { lost: true } : {});
     },
     withdraw(ch, id, types) {
       let withdrawn = 0;

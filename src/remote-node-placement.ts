@@ -681,6 +681,22 @@ export function hostTurnPlace(
   return hasRunOnNode(session) ? 'wait' : 'main';
 }
 
+/**
+ * The card ran on its node, and that node is offline but may come back: what an armed error auto-retry waits for
+ * instead of spending itself on a refusal. Not a node its owner removed — that turn is refused with its reason.
+ */
+export function waitsForNode(
+  session: { readonly nodePlacement?: unknown; readonly sessionId?: string } | undefined,
+): boolean {
+  if (hostTurnPlace(session) !== 'wait') return false;
+  try {
+    const node = userNodeDirectory()?.get((session?.nodePlacement as { nodeId: string }).nodeId);
+    return node !== undefined && node.revokedAt === undefined;
+  } catch {
+    return true; // The registry cannot be read now: look again.
+  }
+}
+
 /** A queued message that may not run on a node: an epic's child (its epic's folder), a placed folder, an incident. */
 export function mainOnlyMessage(message: PlanEvent | Record<string, unknown> | undefined): boolean {
   const m = message as
