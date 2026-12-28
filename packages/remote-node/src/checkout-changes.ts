@@ -459,6 +459,76 @@ async function trackedChange(
   };
 }
 
+/** Files looked at together, and read together: the disk answers many at once, one after another costs a wait each. */
+const LOOK_TOGETHER = 128;
+const READ_TOGETHER = 16;
+/** Larger files are read one at a time (`contentChange`): sixteen of the largest at once would sit in memory. */
+const READ_TOGETHER_MAX = 1024 * 1024;
+
+/** `each` over `items`, at most `width` at a time. */
+async function together<T>(items: readonly T[], width: number, each: (item: T) => Promise<void>): Promise<void> {
+  let next = 0;
+  const lane = async () => {
+    while (next < items.length) await each(items[next++]);
+  };
+  await Promise.all(Array.from({ length: Math.min(width, items.length) }, lane));
+}
+
+/** Known equal to its HEAD blob by its stat. The ctime too: a write that keeps size and mtime still moves the ctime. */
+function knownSame(abs: string, sha: string, st: import('node:fs').Stats): boolean {
+  const hit = sameAsHead.get(abs);
+  return (
+    !!hit &&
+    hit.sha === sha &&
+    hit.size === st.size &&
+    hit.mtimeMs === st.mtimeMs &&
+    hit.ctimeMs === st.ctimeMs &&
+    hit.ino === st.ino
+  );
+}
+
+function rememberSame(abs: string, sha: string, st: import('node:fs').Stats): void {
+  if (sameAsHead.size > MAX_STAT_CACHE) sameAsHead.clear();
+  sameAsHead.set(abs, { size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, ino: st.ino, sha });
+}
+
+/**
+ * The HEAD entries that are certainly unchanged in the work tree — almost all of them, almost always: a regular file of
+ * the same mode whose bytes are its blob's, by its remembered stat or read now. Everything else (changed, gone, a link,
+ * large, not readable) is not in the answer and is judged one by one by {@link trackedChange}, as if this had not run.
+ * It stops looking once more files than a layer lists are known to be other: the layer ends before the rest.
+ */
+async function unchangedEntries(
+  realTop: string,
+  entries: readonly TreeEntry[],
+  format: 'sha1' | 'sha256',
+  filemode: boolean,
+): Promise<Set<string>> {
+  const same = new Set<string>();
+  let other = 0;
+  const read: Array<{ e: TreeEntry; st: import('node:fs').Stats }> = [];
+  await together(entries, LOOK_TOGETHER, async (e) => {
+    if (other > MAX_LAYER_FILES || (e.mode !== '100644' && e.mode !== '100755')) return;
+    const abs = path.join(realTop, e.path);
+    const st = await fs.lstat(abs).catch(() => undefined);
+    if (!st?.isFile() || (filemode && (st.mode & 0o111 ? '100755' : '100644') !== e.mode)) return;
+    if (knownSame(abs, e.sha, st)) same.add(e.path);
+    else if (st.size !== e.size) other++;
+    else if (st.size <= READ_TOGETHER_MAX) read.push({ e, st });
+  });
+  await together(read, READ_TOGETHER, async ({ e, st }) => {
+    if (other > MAX_LAYER_FILES) return;
+    const bytes = await readInside(realTop, e.path, READ_TOGETHER_MAX);
+    if (!bytes || blobId(bytes, format) !== e.sha) {
+      other++;
+      return;
+    }
+    rememberSame(path.join(realTop, e.path), e.sha, st);
+    same.add(e.path);
+  });
+  return same;
+}
+
 async function contentChange(
   gitBytes: GitRunBytes,
   realTop: string,
@@ -485,25 +555,14 @@ async function contentChange(
     return uncounted(e.path, 'modified');
   }
   if (!st.isFile()) return uncounted(e.path, 'modified');
-  // The ctime too: a write that keeps size and mtime (mtime set back) still moves the ctime.
-  const hit = sameAsHead.get(abs);
-  if (
-    hit &&
-    hit.sha === e.sha &&
-    hit.size === st.size &&
-    hit.mtimeMs === st.mtimeMs &&
-    hit.ctimeMs === st.ctimeMs &&
-    hit.ino === st.ino
-  )
-    return undefined;
+  if (knownSame(abs, e.sha, st)) return undefined;
   if (st.size === e.size) {
     if (st.size > MAX_HASH_BYTES) return undefined;
     const bytes = await readInside(realTop, e.path, MAX_HASH_BYTES);
     // Not readable (a second name, a link on the way): not known to be unchanged — shown, without counts.
     if (!bytes) return uncounted(e.path, 'modified');
     if (blobId(bytes, format) === e.sha) {
-      if (sameAsHead.size > MAX_STAT_CACHE) sameAsHead.clear();
-      sameAsHead.set(abs, { size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, ino: st.ino, sha: e.sha });
+      rememberSame(abs, e.sha, st);
       return undefined;
     }
     return change(e.path, 'modified', affordable(e.size) ? await blob() : undefined, bytes, budget);
@@ -578,17 +637,20 @@ async function uncommittedLayer(
   format: 'sha1' | 'sha256',
 ): Promise<CheckoutChanges['uncommitted']> {
   const failed = (skipped: string) => ({ files: [], additions: 0, deletions: 0, skipped });
-  const listing = head ? await git(top, ['ls-tree', '-r', '-z', '-l', '--full-tree', head]) : '';
-  // git's own default is true; a checkout on a filesystem without modes says false.
-  const filemode = trim(await git(top, ['config', '--bool', 'core.filemode'])) !== 'false';
-  if (listing === undefined) return failed('git-diff-failed');
-  const tree = parseLsTree(listing);
-  if (tree.length > MAX_TRACKED) return failed('too-many-files');
   // New files: in the index only (git add, not committed), and untracked — names from git, bytes read here.
   // `-v` tags each index entry: a skip-worktree one (sparse checkout, `S`/`s`) or an assume-unchanged one (lowercase)
   // is not in the work tree on purpose — git does not report it, nor does this.
-  const indexed = await git(top, ['ls-files', '-z', '-v', '--cached']);
-  const others = await git(top, ['ls-files', '--others', '--exclude-standard', '-z']);
+  const [listing, mode, indexed, others] = await Promise.all([
+    head ? git(top, ['ls-tree', '-r', '-z', '-l', '--full-tree', head]) : '',
+    git(top, ['config', '--bool', 'core.filemode']),
+    git(top, ['ls-files', '-z', '-v', '--cached']),
+    git(top, ['ls-files', '--others', '--exclude-standard', '-z']),
+  ]);
+  // git's own default is true; a checkout on a filesystem without modes says false.
+  const filemode = trim(mode) !== 'false';
+  if (listing === undefined) return failed('git-diff-failed');
+  const tree = parseLsTree(listing);
+  if (tree.length > MAX_TRACKED) return failed('too-many-files');
   if (indexed === undefined || others === undefined) return failed('git-diff-failed');
   // One name per path: a conflicted path is listed once per stage.
   const inIndex = new Set<string>();
@@ -604,12 +666,19 @@ async function uncommittedLayer(
   const budget: Budget = { patches: MAX_PATCHES, countBytes: MAX_COUNT_BYTES };
   const files: ChangedFile[] = [];
   let truncated = false;
-  for (const e of tree) {
+  const tracked = tree.filter((e) => !notInTree.has(e.path));
+  const same = await unchangedEntries(
+    realTop,
+    tracked.filter((e) => inIndex.has(e.path)),
+    format,
+    filemode,
+  );
+  for (const e of tracked) {
+    if (same.has(e.path)) continue;
     if (files.length >= MAX_LAYER_FILES) {
       truncated = true;
       break;
     }
-    if (notInTree.has(e.path)) continue;
     // Removed from the index only (`git rm --cached`): committing now deletes it, whatever the work tree holds.
     const f = inIndex.has(e.path)
       ? await trackedChange(gitBytes, realTop, e, format, budget, filemode)
@@ -807,24 +876,33 @@ export async function checkoutChanges(input: CheckoutInput): Promise<CheckoutRea
   let git = pinGit(input.git ?? runGit, safety);
   let gitBytes = pinGit(input.gitBytes ?? runGitBytes, safety);
   const top = safety.top;
-  const head = trim(await git(top, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'])) || undefined;
-  const branch = trim(await git(top, ['symbolic-ref', '--quiet', '--short', 'HEAD'])) || undefined;
+  const [headOut, branchOut, formatOut, remoteOut] = await Promise.all([
+    git(top, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']),
+    git(top, ['symbolic-ref', '--quiet', '--short', 'HEAD']),
+    git(top, ['rev-parse', '--show-object-format']),
+    git(top, ['config', '--get', 'remote.origin.url']),
+  ]);
+  const head = trim(headOut) || undefined;
+  const branch = trim(branchOut) || undefined;
   // No HEAD commit: a branch with no commit yet — or git failed, which must not read every file as new.
   if (!head && !(await unborn(git, top))) return unread(GIT_FAILED);
-  const format = trim(await git(top, ['rev-parse', '--show-object-format'])) === 'sha256' ? 'sha256' : 'sha1';
+  const format = trim(formatOut) === 'sha256' ? 'sha256' : 'sha1';
   if (input.noWorkTreeAttributes) {
     // Every read from here on (the diffs, the blobs) takes its attributes from this format's empty tree, not the turn's.
     const pin = { ...safety, attrSource: emptyTreeOf(format) };
     git = pinGit(input.git ?? runGit, pin);
     gitBytes = pinGit(input.gitBytes ?? runGitBytes, pin);
   }
-  const remote = githubRemoteOf(trim(await git(top, ['config', '--get', 'remote.origin.url'])));
+  const remote = githubRemoteOf(trim(remoteOut));
   const repo = remote ? `${remote.owner}/${remote.name}`.toLowerCase() : `local:${path.basename(dir)}`;
-  const uncommitted = await uncommittedLayer(git, gitBytes, top, head, format);
   // A PR bounds this checkout when it is this repository's, or its head is (a fork's branch, the PR upstream).
   const prHeads = (input.prHeads ?? []).filter((p) => !p.repo || p.repo === repo || p.headRepo === repo);
-  const committed = await committedLayer(git, top, head, prHeads, emptyTreeOf(format), input.sessionStartedAt);
-  const made = input.commits ? await sessionCommits(top, input.commits.since, input.commits.skip, git) : undefined;
+  // Reads that do not need each other: the work tree against HEAD, HEAD against its base, the commits made here.
+  const [uncommitted, committed, made] = await Promise.all([
+    uncommittedLayer(git, gitBytes, top, head, format),
+    committedLayer(git, top, head, prHeads, emptyTreeOf(format), input.sessionStartedAt),
+    input.commits ? sessionCommits(top, input.commits.since, input.commits.skip, git) : undefined,
+  ]);
   const asks = (input.pulls ?? []).filter((p) => p.repo === repo);
   const pulls = asks.length ? await mergedPulls(git, top, asks, input.sessionStartedAt, input.trimPulls) : undefined;
   // Everything above came from the git dirs as checked — or they changed meanwhile, and none of it is kept.

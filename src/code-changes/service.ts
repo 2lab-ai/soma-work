@@ -10,6 +10,7 @@
  * nothing of this host is read for it (as before RN-7).
  */
 
+import { NodeOfflineError } from '../agent-runtime/node-placement';
 import { type GitHubIssueMeta, type IssueTreeNote, prTreeEntries, refreshIssueEntries } from '../issue-tree/relations';
 import { fetchGitHubIssueMeta, fetchGitHubPullDetail, fetchGitHubPullFiles } from '../link-metadata-fetcher';
 import { nodePlacementRepo, sessionDirs, sessionStartMs } from '../session-pr-reconciler';
@@ -22,6 +23,7 @@ import {
   type SchedulerOptions,
   sessionRootOf,
 } from './collector';
+import { type CollectProgress, CollectProgressBook } from './progress';
 import { type CodeChangesStore, getCodeChangesStore } from './store';
 import type { CodeChangesSummary } from './types';
 
@@ -83,6 +85,14 @@ export interface CodeChangesServiceDeps<S extends SessionLike> {
 /** How long the dashboard's refresh waits for a run before it answers with what is stored. */
 export const REFRESH_WAIT_MS = 20_000;
 
+/** Opening the tab reads nothing again while the last read ended within this long (.prd/49 D6). */
+export const FRESH_MS = 15_000;
+/** Even the button: a read that ended this moment is the answer, so nobody keeps the host reading without a pause. */
+export const FORCE_GAP_MS = 3_000;
+
+/** `started`: a run is on its way (or was already). `fresh`: the last one has just ended. `false`: nothing to read. */
+export type StartOutcome = 'started' | 'fresh' | false | 'node-offline' | 'node-unsupported';
+
 /** The PR links on a session's card: the current one, then the history, newest first. */
 export function sessionPrUrls(session: SessionLike): string[] {
   const urls = [session.links?.pr?.url, ...[...(session.linkHistory?.prs ?? [])].reverse().map((l) => l?.url)];
@@ -121,6 +131,8 @@ export function createCodeChangesService<S extends SessionLike>(deps: CodeChange
   };
   // Commits before this host counted them were the old parser's (CodeChangesStore.countingSince): read once.
   const countingSince = store.countingSince();
+  /** What each conversation's collect is doing (.prd/49 §2): the tab says it while a person waits. */
+  const book = new CollectProgressBook(collectDeps.now);
   /**
    * The turn's working directory per session key, with the session it belongs to: a `/new` that replaced the session
    * before the run must not hand the old turn's folder to the new conversation (#1299 review).
@@ -149,24 +161,34 @@ export function createCodeChangesService<S extends SessionLike>(deps: CodeChange
     const session = deps.getSessionByKey(key);
     if (!session || session.terminated || !session.conversationId) {
       turnDirs.delete(key);
+      if (session?.conversationId) book.drop(session.conversationId);
       return;
     }
+    const { conversationId } = session;
     // #1533 → RN-7 — a node card's checkouts are on its node: read there, never here (and not at all without the reads,
     // or with the node offline — the stored document stands).
     const node = isNodeCard(session) ? nodeCollectOf(session) : undefined;
     if (isNodeCard(session)) {
       turnDirs.delete(key);
-      if (!node?.online() || node.answersReads?.() === false) return;
+      if (!node?.online() || node.answersReads?.() === false) {
+        book.drop(conversationId, node && !node.online() ? 'node-offline' : undefined);
+        return;
+      }
     }
     const turn = turnDirs.get(key);
     const dirs = node
       ? [node.folder]
       : sessionDirs(session as Record<string, unknown>, turn && turn.session === session ? turn.dir : undefined);
-    if (dirs.length === 0) return;
+    if (dirs.length === 0) {
+      book.drop(conversationId);
+      return;
+    }
     const readFrom = collectDeps.now();
+    const progress = book.begin(conversationId);
+    const reading: CollectDeps = { ...collectDeps, step: progress.step };
     const result = await collectCodeChanges(
       {
-        conversationId: session.conversationId,
+        conversationId,
         owner: { id: session.ownerId ?? '', name: session.ownerName ?? '' },
         sessionRoot: node ? node.folder : (session.sessionWorkingDir ?? sessionRootOf(dirs)),
         dirs,
@@ -177,12 +199,16 @@ export function createCodeChangesService<S extends SessionLike>(deps: CodeChange
       },
       node
         ? {
-            ...collectDeps,
+            ...reading,
             listCheckoutDirs: (d, max) => node.listCheckoutDirs(d, max),
             checkoutChanges: (input) => node.checkoutChanges(input),
           }
-        : collectDeps,
-    );
+        : reading,
+    ).catch((error: unknown) => {
+      progress.end(false, error instanceof NodeOfflineError ? { reason: 'node-offline' } : {});
+      throw error;
+    });
+    progress.end(true, { missed: result.missed });
     const live = deps.getSessionByKey(key);
     if (live !== session || live.terminated) return;
     session.codeChanges = result.summary;
@@ -249,6 +275,28 @@ export function createCodeChangesService<S extends SessionLike>(deps: CodeChange
 
   const scheduler = createCodeChangesScheduler(run, { logger: deps.logger, ...deps.scheduler });
 
+  /** The live session of a conversation. */
+  function keyOf(conversationId: string): [string, S] | undefined {
+    for (const [key, s] of deps.allSessions())
+      if (s.conversationId === conversationId && !s.terminated) return [key, s];
+    return undefined;
+  }
+
+  /** The session a collect of the conversation would read (and its node), or why there is none. */
+  function readable(
+    conversationId: string,
+  ): { key: string; node: NodeCardCollect | undefined } | false | 'node-offline' | 'node-unsupported' {
+    const live = keyOf(conversationId);
+    if (!live) return false;
+    const [key, s] = live;
+    if (!isNodeCard(s)) return { key, node: undefined };
+    const node = nodeCollectOf(s);
+    if (!node) return false;
+    if (!node.online()) return 'node-offline';
+    if (node.answersReads?.() === false) return 'node-unsupported';
+    return { key, node };
+  }
+
   return {
     scheduler,
     /** Turn folders held (tests). */
@@ -276,25 +324,51 @@ export function createCodeChangesService<S extends SessionLike>(deps: CodeChange
       conversationId: string,
       waitMs = REFRESH_WAIT_MS,
     ): Promise<boolean | 'node-offline' | 'node-unsupported'> {
-      for (const [key, s] of deps.allSessions()) {
-        if (s.conversationId !== conversationId || s.terminated) continue;
-        const node = isNodeCard(s) ? nodeCollectOf(s) : undefined;
-        if (isNodeCard(s) && !node) return false;
-        if (node && !node.online()) return 'node-offline';
-        if (node?.answersReads?.() === false) return 'node-unsupported';
-        let timer: NodeJS.Timeout | undefined;
-        await Promise.race([
-          scheduler.trigger(key, { immediate: true }),
-          new Promise<void>((r) => {
-            timer = setTimeout(r, waitMs);
-            timer.unref?.();
-          }),
-        ]);
-        if (timer) clearTimeout(timer);
-        if (node && !node.online()) return 'node-offline';
-        return true;
-      }
-      return false;
+      const found = readable(conversationId);
+      if (typeof found !== 'object') return found;
+      const { key, node } = found;
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([
+        scheduler.trigger(key, { immediate: true }),
+        new Promise<void>((r) => {
+          timer = setTimeout(r, waitMs);
+          timer.unref?.();
+        }),
+      ]);
+      if (timer) clearTimeout(timer);
+      if (node && !node.online()) return 'node-offline';
+      return true;
+    },
+    /**
+     * The same, asked without waiting (.prd/49 D1, D6): a run that is under way or just ended is the answer; else one
+     * starts, before the runs nobody watches. `force`: a person pressed the button — a run that has ended is not enough.
+     * What it does is told by {@link progress}.
+     */
+    start(conversationId: string, opts: { force?: boolean } = {}): StartOutcome {
+      const found = readable(conversationId);
+      if (typeof found !== 'object') return found;
+      const { key } = found;
+      const due = scheduler.stateOf(key);
+      if (due?.state === 'running') return 'started';
+      // Fresh only while nothing new is to be read: a turn that has just ended has its own run coming.
+      const last = due ? undefined : book.of(conversationId);
+      // One that could not read everything is worth asking again sooner.
+      const gap = opts.force || last?.missed ? FORCE_GAP_MS : FRESH_MS;
+      if (last?.state === 'done' && collectDeps.now() - (last.endedAt ?? 0) < gap) return 'fresh';
+      book.queued(conversationId);
+      void scheduler.trigger(key, { urgent: true });
+      return 'started';
+    },
+    /** What the conversation's collect is doing, or did last; `ahead` — while it waits, the runs before it. */
+    progress(conversationId: string): (CollectProgress & { ahead?: number }) | undefined {
+      const run = book.of(conversationId);
+      if (run?.state !== 'queued') return run;
+      const key = keyOf(conversationId)?.[0];
+      const line = key === undefined ? undefined : scheduler.stateOf(key);
+      if (line) return line.state === 'waiting' ? { ...run, ahead: line.ahead } : run;
+      // Nothing waits for it any more (its session ended meanwhile): it is not coming.
+      book.drop(conversationId);
+      return undefined;
     },
   };
 }
