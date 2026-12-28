@@ -225,10 +225,11 @@ export async function runHostToolTurn(input: HostToolTurnInput): Promise<HostToo
       const limit = message.subtype === 'error_max_turns';
       const failed = message.is_error || message.subtype !== 'success';
       const errors = 'errors' in message && Array.isArray(message.errors) ? message.errors.join('\n') : undefined;
+      const why = errors || (silent ? SILENT : message.subtype === 'success' ? message.result : undefined);
       end = {
         end: limit ? 'limit' : failed ? 'failed' : 'done',
-        text: message.subtype === 'success' && !failed ? message.result : said,
-        ...(failed && !limit ? { error: errors || (message.subtype === 'success' ? message.result : undefined) } : {}),
+        text: message.subtype === 'success' && !failed ? message.result : growing || said,
+        ...(failed && !limit ? { error: why } : {}),
       };
       // The one turn is over: nothing after it is this turn's.
       break;

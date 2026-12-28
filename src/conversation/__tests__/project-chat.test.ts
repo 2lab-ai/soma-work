@@ -256,6 +256,8 @@ describe('a project’s chat', () => {
       ]);
       const theirs = await call(OTHER, 'GET');
       expect(theirs.body.posts).toMatchObject([{ text: 'open news', tasks: [{ taskId: 'open1' }] }]);
+      expect(theirs.body.posts[0]).not.toHaveProperty('suggestions');
+      expect((await seen(OWNER))[0].suggestions).toHaveLength(1);
       expect(JSON.stringify(theirs.body)).not.toContain('secret');
       expect(await seen(ADMIN)).toHaveLength(2);
       // What the chat used on it is in no sum of theirs either.
@@ -312,7 +314,9 @@ describe('a project’s chat', () => {
     });
     expect((await call(OWNER, 'POST', '/stop', {})).body).toEqual({ ok: true, stopped: false });
     expect(stopped).toBe(false);
-    expect((await call(OWNER, 'POST', '/stop', { turn })).body).toEqual({ ok: true, stopped: true });
+    // Not who asked, but one who may instruct the project.
+    test.vault.allow(project.id, { userId: THIRD, by: OWNER });
+    expect((await call(THIRD, 'POST', '/stop', { turn })).body).toEqual({ ok: true, stopped: true });
     await answered(2);
     expect(stopped).toBe(true);
     expect((await seen(OWNER))[1]).toMatchObject({ text: 'Half an', cut: 'stopped' });
@@ -323,7 +327,6 @@ describe('a project’s chat', () => {
     expect(failed).toMatchObject({ state: 'failed' });
     think = async () => ({ end: 'done', text: 'Now.' });
     // It would be answered on their account: nobody asks for it but them.
-    test.vault.allow(project.id, { userId: THIRD, by: OWNER });
     expect((await call(THIRD, 'POST', `/posts/${failed.id}/again`, {})).status).toBe(403);
     expect((await call(OWNER, 'POST', `/posts/${failed.id}/again`, {})).status).toBe(200);
     await answered(4);

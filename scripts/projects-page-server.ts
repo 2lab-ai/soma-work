@@ -592,7 +592,7 @@ async function main() {
     );
     chat.open();
   }
-  void chats.boot();
+  await chats.boot();
 
   await webServer.startWebServer({ listen: true });
   const signIn = (user: string) =>

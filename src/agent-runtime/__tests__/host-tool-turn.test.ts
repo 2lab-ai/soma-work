@@ -3,7 +3,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
 type Handler = (args: Record<string, unknown>) => Promise<unknown>;
+/** Nothing comes until the query is aborted; then it breaks (`hangs`) or goes on with what is next (`goes`). */
 const HANGS = 'hangs';
+const GOES = 'goes';
 const fake = vi.hoisted(() => ({
   options: undefined as Record<string, any> | undefined,
   prompt: undefined as AsyncIterable<unknown> | undefined,
@@ -18,9 +20,11 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
       for (const [n, message] of fake.messages.entries()) {
         fake.onMessage?.(n);
         if (message instanceof Error) throw message;
-        if (message === HANGS) {
+        if (message === HANGS || message === GOES) {
           const { signal } = options.abortController as AbortController;
-          await new Promise((_, reject) => signal.addEventListener('abort', () => reject(new Error('aborted'))));
+          await new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve()));
+          if (message === GOES) continue;
+          throw new Error('aborted');
         }
         yield message;
       }
@@ -99,7 +103,10 @@ beforeEach(() => {
 
 describe('what the CLI is started with', () => {
   it('the host’s tools and nothing else, no one to ask, and no settings, plugins or session of anyone', async () => {
-    await runHostToolTurn(input({ effort: 'low' }));
+    const env = { ANTHROPIC_BASE_URL: 'http://llmux.example', ANTHROPIC_API_KEY: 'theirs' };
+    await runHostToolTurn(input({ effort: 'low', env }));
+    // Whoever is meant to pay does: the CLI gets the caller's account and nothing of this process.
+    expect(fake.options?.env).toEqual(env);
     expect(fake.options).toMatchObject({
       tools: [],
       allowedTools: ['mcp__project__list_tasks'],
@@ -268,6 +275,11 @@ describe('how it ends', () => {
       expect(ended).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
       expect(await turn).toEqual({ end: 'failed', text: 'Half', error: expect.stringContaining('nothing') });
+      // The CLI may still say a last word of its own, without a reason.
+      fake.messages = [delta('Half'), GOES, done('', { subtype: 'error_during_execution', is_error: true })];
+      const other = runHostToolTurn(input());
+      await vi.advanceTimersByTimeAsync(SILENT_MAX_MS);
+      expect(await other).toMatchObject({ end: 'failed', text: 'Half', error: expect.stringContaining('nothing') });
       expect(await given('list_tasks')({})).toMatchObject({ isError: true });
       expect(ran).toEqual([]);
       // One that goes on is not cut, however long it takes, and leaves no clock behind.
@@ -292,7 +304,13 @@ describe('how it ends', () => {
     expect(await runHostToolTurn(input())).toMatchObject({ end: 'failed', error: 'the CLI died' });
     fake.messages = [];
     expect((await runHostToolTurn(input())).end).toBe('failed');
-    // What was on the page stays: it is the newest there is.
+    // What was on the page stays, also when the result tells of the failure: it is the newest there is.
+    fake.messages = [
+      assistant(text('Let me look')),
+      delta('Two ta'),
+      done('', { subtype: 'error_during_execution', is_error: true, errors: ['rate limited'] }),
+    ];
+    expect(await runHostToolTurn(input())).toMatchObject({ end: 'failed', text: 'Two ta', error: 'rate limited' });
     fake.messages = [assistant(text('Let me look')), delta('Two ta')];
     expect(await runHostToolTurn(input())).toMatchObject({ end: 'failed', text: 'Two ta' });
   });
