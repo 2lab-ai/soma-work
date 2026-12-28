@@ -534,8 +534,8 @@ export class TurnSurface {
   private startWorkingLine(state: TurnState): void {
     const { channelId, threadTs, workingLine, noStream } = state.ctx;
     const mgr = this.deps.assistantStatusManager;
-    if (!workingLine || !threadTs || noStream || !mgr) return;
-    state.line = new WorkingLine(
+    if (!workingLine || !threadTs || !mgr) return;
+    const line = new WorkingLine(
       {
         slackApi: this.deps.slackApi,
         inThread: (what, work) => this.inThread(state.ctx, what, work),
@@ -546,7 +546,13 @@ export class TurnSurface {
       workingLine,
       state.startedAt,
     );
-    state.line.start();
+    // It publishes its own text: only what an earlier turn left is its business.
+    if (noStream) {
+      line.tidy();
+      return;
+    }
+    state.line = line;
+    line.start();
   }
 
   private async open(ctx: TurnContext, state: TurnState, previousTurnId: string | undefined): Promise<void> {

@@ -8,6 +8,9 @@
  * It is a message of its own and never part of the turn's stream: Slack ends a stream after ten minutes and marks what
  * was still in progress in it as failed. How long ago the turn began is a date token Slack keeps up to date itself, so
  * the message is edited only when the step changed, and at most every {@link EDIT_EVERY_MS}.
+ *
+ * There is never a second line: the session keeps one ts, and a line whose ts is not kept stands in the thread for good.
+ * So none is posted while an earlier turn's still stands, nor after a post whose outcome is not known.
  */
 
 import type { Logger } from '@soma/common/logger';
@@ -41,8 +44,13 @@ export interface WorkingLineDeps {
 export class WorkingLine {
   private timer: NodeJS.Timeout | undefined;
   private ts: string | undefined;
+  /** Posted this turn, or tried to: not again, unless Slack says the line is not there. */
+  private posted = false;
   private drawn = '';
-  private drawnAt = 0;
+  /** An earlier turn's line that still stands. */
+  private left: string | undefined;
+  /** When Slack was last asked to post, edit or take away. */
+  private askedAt = 0;
   private over = false;
   /** The call to Slack under way: one at a time, and the end waits for it. */
   private calling: Promise<void> = Promise.resolve();
@@ -52,12 +60,18 @@ export class WorkingLine {
     private readonly at: { channelId: string; threadTs: string },
     private readonly host: WorkingLineHost,
     private readonly startedAt: number,
-  ) {}
+  ) {
+    this.left = host.left;
+  }
 
   start(): void {
-    const { left } = this.host;
-    if (left) this.call('take away the last turn’s line', () => this.remove(left));
+    this.tidy();
     this.look(SHOW_AFTER_MS);
+  }
+
+  /** An earlier turn's line goes — all there is to do for a turn that shows its own way that it is at work. */
+  tidy(): void {
+    if (this.left) this.call('take away the last turn’s line', () => this.removeLeft());
   }
 
   /** The turn showed something, or is over: the line goes, and does not come back this turn. Never throws. */
@@ -66,9 +80,12 @@ export class WorkingLine {
     this.over = true;
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
+    this.tidy();
     // Behind a post still on its way: only then is it known what to take away.
     this.call('take the line away', async () => {
-      if (this.ts) await this.remove(this.ts);
+      if (!this.ts) return;
+      await this.remove(this.ts);
+      this.ts = undefined;
     });
   }
 
@@ -81,31 +98,48 @@ export class WorkingLine {
   }
 
   private async draw(): Promise<void> {
-    if (this.over || this.deps.slackShowsIt()) return;
+    if (this.over || Date.now() - this.askedAt < (this.ts || this.left ? EDIT_EVERY_MS : 0)) return;
+    if (this.left) await this.removeLeft();
+    if (this.over || this.deps.slackShowsIt() || (this.posted && !this.ts)) return;
     const step = this.host.step();
     const since = this.since();
     const text = step ? `⏳ *작업 중* · ${escapeSlackMrkdwn(step)} · ${since} 시작` : `⏳ *작업 중* · ${since} 시작`;
-    if (text === this.drawn || (this.ts && Date.now() - this.drawnAt < EDIT_EVERY_MS)) return;
+    if (text === this.drawn) return;
     const blocks = [{ type: 'context', elements: [{ type: 'mrkdwn', text }] }];
     const { channelId, threadTs } = this.at;
+    this.askedAt = Date.now();
     if (this.ts) {
-      await this.deps.slackApi.updateMessage(channelId, this.ts, text, blocks);
-    } else {
-      this.ts = (await this.deps.slackApi.postMessage(channelId, text, { threadTs, blocks })).ts;
-      this.host.keep(this.ts);
+      try {
+        await this.deps.slackApi.updateMessage(channelId, this.ts, text, blocks);
+        this.drawn = text;
+        return;
+      } catch (error) {
+        if (!isGone(error)) throw error;
+        // Someone cleared the thread: it is empty again.
+        this.ts = undefined;
+      }
     }
+    this.posted = true;
+    this.ts = (await this.deps.slackApi.postMessage(channelId, text, { threadTs, blocks })).ts;
+    if (!this.ts) return;
     this.drawn = text;
-    this.drawnAt = Date.now();
+    this.host.keep(this.ts);
   }
 
+  private async removeLeft(): Promise<void> {
+    if (!this.left) return;
+    this.askedAt = Date.now();
+    await this.remove(this.left);
+    this.left = undefined;
+  }
+
+  /** Any failure but "not there" keeps the line's place on the session: it is tried again, by the next turn at the latest. */
   private async remove(ts: string): Promise<void> {
     try {
       await this.deps.slackApi.deleteMessage(this.at.channelId, ts);
     } catch (error) {
-      // Gone already is gone. Any other failure keeps its place on the session: the next turn tries again.
-      if ((error as { data?: { error?: unknown } })?.data?.error !== 'message_not_found') throw error;
+      if (!isGone(error)) throw error;
     }
-    if (this.ts === ts) this.ts = undefined;
     this.host.keep(undefined);
   }
 
@@ -127,3 +161,6 @@ export class WorkingLine {
       });
   }
 }
+
+const isGone = (error: unknown): boolean =>
+  (error as { data?: { error?: unknown } })?.data?.error === 'message_not_found';
