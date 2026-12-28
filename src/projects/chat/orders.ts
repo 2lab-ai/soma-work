@@ -10,7 +10,7 @@ import type { ProjectTaskView } from '../board';
 import type { Project } from '../vault';
 import type { ChatFileData, ChatHost, OrderSent } from './port';
 import type { ChatOrder, ChatStore } from './store';
-import { earlierTaskText, orderText, sameWords } from './words';
+import { answerText, earlierTaskText, orderText, sameWords } from './words';
 
 const logger = new Logger('ProjectChatOrders');
 
@@ -28,7 +28,7 @@ export interface OrderInput {
   files?: string[];
   /** The task it goes on in; none: a new one. */
   task?: ProjectTaskView;
-  /** The question it answers: then nothing but the person's words goes. */
+  /** The question it answers: then the person's words go, and nothing the project adds. */
   answers?: string;
   own?: true;
 }
@@ -71,7 +71,7 @@ export class OrderDesk {
       ...given,
       key,
       how: task ? 'again' : 'new',
-      text: orderText(input.words, answers ? undefined : context),
+      text: answers ? answerText(input.words) : orderText(input.words, context),
       ...(task ? { taskId: task.taskId } : {}),
     });
     if (!made) return { state: order.state === 'sent' ? 'sent' : 'unknown', order, again: true };

@@ -52,6 +52,9 @@ let turns: Think[];
 let script: Script;
 let onSend: (order: ChatOrder) => OrderSent | undefined;
 let reopen: ChatHost['reopen'];
+/** What the project's owner said to a post that waits for them, and which ones they were asked of. */
+let leave: Map<string, { by: string } | 'refused'>;
+let asked: Set<string>;
 
 const task = (taskId: string, over: Partial<ProjectTaskView> = {}): ProjectTaskView => ({
   taskId,
@@ -119,6 +122,10 @@ function bot(): ProjectChats {
     findOrder: async (_project, order) =>
       arrived.some((each) => each.order.id === order.id) ? { taskId: order.taskId } : undefined,
     reopen: (...args) => reopen(...args),
+    leaveFor: (_project, post) => {
+      asked.add(post.id);
+      return leave.get(post.id);
+    },
     startsPrivate: () => (project.channelId ?? OPEN) === CLOSED,
     nameOf: (userId) => ({ [OWNER]: 'Owner', [GUEST]: 'Guest' })[userId] ?? userId,
     account: async () => ({ env: {}, model: 'm' }),
@@ -154,14 +161,14 @@ function bot(): ProjectChats {
 }
 
 /** Everything of the running bot is gone; the files and Slack are not. */
-async function killAndRestart(heldAnswer: Parameters<ProjectChats['boot']>[0] = () => undefined): Promise<void> {
+async function killAndRestart(): Promise<void> {
   chats.forget(project.id);
   chats.shutdown();
   vault = new ProjectVault(dataDir);
   setProjectVault(vault);
   project = vault.get(project.id) as Project;
   chats = bot();
-  await chats.boot(heldAnswer);
+  await chats.boot();
   await settle();
 }
 
@@ -170,9 +177,9 @@ const settle = async (ms = 0) => {
   await vi.advanceTimersByTimeAsync(0);
 };
 const say = async (text: string, over: Partial<Parameters<ProjectChats['say']>[1]> = {}) => {
-  const { post } = chats.say(project, { userId: OWNER, text, ...over });
+  const said = chats.say(project, { userId: OWNER, text, ...over });
   await settle();
-  return post;
+  return said?.post as ChatPost;
 };
 const posts = () => chats.chat(project.id).read().posts;
 const written = () => posts().filter((post) => post.by === 'project');
@@ -198,11 +205,13 @@ beforeEach(() => {
   goingOn = new Set();
   answers = new Map();
   turns = [];
+  leave = new Map();
+  asked = new Set();
   onSend = () => undefined;
   reopen = async (_project, taskId) => ({ ok: true, taskId });
   script = () => 'ok';
   chats = bot();
-  chats.chat(project.id).read();
+  chats.open(project.id);
 });
 afterEach(() => {
   chats.shutdown();
@@ -358,7 +367,7 @@ describe('news of tasks (O9, O10, O11)', () => {
 
   it('a goal that ends without another turn is told when it is looked at again', async () => {
     put('a');
-    await chats.boot(() => undefined);
+    await chats.boot();
     goingOn.add('a');
     chats.taskNews(project.id, { id: 'a:1', taskId: 'a', kind: 'done', at: Date.now() });
     await settle(NEWS_QUIET_MS);
@@ -529,7 +538,7 @@ describe('what the chat may not do (O13, O14, O16)', () => {
     for (const { why } of said) expect(why).toContain('/task/a');
   });
 
-  it('an ordinary question gets the person’s own words and nothing else; one that cannot be undone gets none', async () => {
+  it('an ordinary question gets the person’s own words and nothing the project adds; one that cannot be undone gets none', async () => {
     put('a');
     waits.set('a', { kind: 'question', id: 'q1', text: 'Red or blue?' });
     script = async ({ call }) => {
@@ -538,9 +547,9 @@ describe('what the chat may not do (O13, O14, O16)', () => {
       return 'ok';
     };
     await say('blue');
-    expect(arrived.map(({ order }) => order.text)).toEqual([
-      '[프로젝트 채팅에서 전달]\n\n사용자가 채팅에 쓴 말 (그대로):\nblue',
-    ]);
+    expect(arrived).toHaveLength(1);
+    expect(arrived[0].order.text).toMatch(/^\[프로젝트 채팅에서 전달\]\n\n사용자가 채팅에 쓴 말 \(그대로\):\nblue\n/);
+    expect(arrived[0].order.text).not.toContain('I would take red');
     for (const text of ['PR을 머지할까요?', 'Deploy to prod now?', '테이블을 삭제할까요?']) {
       waits.set('a', { kind: 'question', id: text, text });
       await say('yes');
@@ -652,6 +661,32 @@ describe('what the chat may not do (O13, O14, O16)', () => {
   });
 });
 
+it('a bot that is shut down in a reply neither ends it nor starts another: the next one gives it (S9)', async () => {
+  let release = (_text: string) => {};
+  script = () => new Promise<string>((resolve) => (release = resolve));
+  await say('hello');
+  chats.shutdown();
+  release('half an answer');
+  await settle(LOOK_AGAIN_MS);
+  expect(turns).toHaveLength(1);
+  expect(turns[0].signal.aborted).toBe(true);
+  expect(written()).toEqual([]);
+  script = () => 'Hello.';
+  await killAndRestart();
+  expect(written().map((post) => post.text)).toEqual(['Hello.']);
+});
+
+it('words that come before the bot has looked at what it left do not lose the reply it died in', async () => {
+  script = () => new Promise<string>(() => {});
+  await say('first');
+  chats.forget(project.id);
+  chats.shutdown();
+  chats = bot();
+  script = ({ read }) => (/<message[^>]*>\nsecond/.test(read) ? 'To second.' : 'To first.');
+  await say('second');
+  expect(written().map((post) => post.text)).toEqual(['To first.', 'To second.']);
+});
+
 describe('suggestions (O8, S6)', () => {
   it('start nothing until they are pressed, then once, with the words they came from', async () => {
     script = async ({ call }) => {
@@ -705,7 +740,9 @@ describe('other people (O17, S11)', () => {
     const post = await say('do this', { userId: GUEST, held: true });
     await settle(LOOK_AGAIN_MS);
     expect(turns).toEqual([]);
-    chats.answerHeld(project.id, post.id, { by: OWNER });
+    expect([...asked]).toEqual([post.id]);
+    leave.set(post.id, { by: OWNER });
+    chats.look();
     await settle();
     expect(arrived.map(({ order }) => [order.userId, order.letInBy])).toEqual([[GUEST, OWNER]]);
   });
@@ -725,7 +762,8 @@ describe('other people (O17, S11)', () => {
 
   it('refused by the owner: it goes no further', async () => {
     const post = await say('do this', { userId: GUEST, held: true });
-    chats.answerHeld(project.id, post.id, undefined);
+    leave.set(post.id, 'refused');
+    chats.look();
     await settle();
     expect(turns).toEqual([]);
     expect(posts()[0].state).toBe('refused');
@@ -733,9 +771,9 @@ describe('other people (O17, S11)', () => {
 
   it('the bot dies right after the owner’s yes: it is found when the bot is back', async () => {
     const post = await say('do this', { userId: GUEST, held: true });
-    chats.chat(project.id).noteAsk(post.id, 'ask1');
+    leave.set(post.id, { by: OWNER });
     script = () => 'Done.';
-    await killAndRestart((askId) => (askId === 'ask1' ? { by: OWNER } : undefined));
+    await killAndRestart();
     expect(last()).toMatchObject({ text: 'Done.', userId: GUEST });
   });
 
@@ -920,4 +958,75 @@ describe('the project (O18, O19)', () => {
     await say('what did a say?');
     expect(seen.lastAnswer).toContain('could not be read');
   });
+});
+
+describe('before anyone looks (O1, O9)', () => {
+  beforeEach(() => {
+    // A project from before there were chats, or one nobody has opened.
+    fs.rmSync(path.join(dataDir, 'project-vault', project.id, 'chat.json'), { force: true });
+    fs.rmSync(path.join(dataDir, 'project-vault', project.id, 'chat.json.bak'), { force: true });
+    chats.forget(project.id);
+    put('a');
+    put('b');
+  });
+
+  it('news is kept and costs nothing; the first look tells it in one post, each task once', async () => {
+    script = ({ read }) => `${(read.match(/"taskId"/g) ?? []).length} tasks`;
+    await ended('a', 1);
+    await ended('a', 2);
+    await ended('b', 3);
+    await settle(LOOK_AGAIN_MS);
+    expect(turns).toEqual([]);
+    chats.open(project.id);
+    await settle(NEWS_QUIET_MS);
+    expect(written().map((post) => post.text)).toEqual(['2 tasks']);
+  });
+
+  it('it is still told when the bot died before the first look', async () => {
+    await ended('a', 1);
+    script = () => 'a is done';
+    await killAndRestart();
+    expect(turns).toEqual([]);
+    chats.open(project.id);
+    await settle(NEWS_QUIET_MS);
+    expect(last().text).toBe('a is done');
+  });
+});
+
+describe('what a task waits for (O9, O13)', () => {
+  it('a question on its card is news by itself, once, however often the board changes', async () => {
+    put('a', { group: 'answer', note: 'question' });
+    waits.set('a', { kind: 'question', id: 'q1', text: 'Blue or red?' });
+    script = ({ read }) => (read.includes('Blue or red?') ? 'It asks: blue or red?' : 'nothing');
+    chats.look();
+    chats.look();
+    await settle(NEWS_QUIET_MS);
+    chats.look();
+    await settle(NEWS_QUIET_MS);
+    expect(written().map((post) => post.text)).toEqual(['It asks: blue or red?']);
+    waits.set('a', { kind: 'question', id: 'q2', text: 'Which blue?' });
+    script = () => 'It asks which blue.';
+    chats.look();
+    await settle(NEWS_QUIET_MS);
+    expect(last().text).toBe('It asks which blue.');
+  });
+
+  it('an answer from the chat says that it is no leave for what cannot be taken back', async () => {
+    put('a', { group: 'answer', note: 'question' });
+    waits.set('a', { kind: 'question', id: 'q1', text: 'Shall I go on with step two?' });
+    script = async ({ call }) => {
+      await call('pass_answer', { task: 'a' });
+      return 'Passed on.';
+    };
+    await say('yes, go ahead');
+    expect(arrived[0].order.text).toContain('yes, go ahead');
+    expect(arrived[0].order.text).toContain('허락으로 보지 않습니다');
+  });
+});
+
+it('an archived project takes no more words, from a page that did not know it yet either (O18)', async () => {
+  vault.setArchived(project.id, true);
+  chats.close(project.id);
+  expect(chats.say(project, { userId: OWNER, text: 'one more' })).toBeUndefined();
+  expect(posts()).toEqual([]);
 });

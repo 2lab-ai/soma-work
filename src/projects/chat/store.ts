@@ -72,8 +72,6 @@ export interface ChatPost {
   requestId?: string;
   state?: PersonPostState;
   files?: ChatFile[];
-  /** The question its project's owner was asked, while it is `held` (`instruction-approval.ts`). */
-  askId?: string;
   /** Who let this one post in, when its writer may not instruct the project. */
   letInBy?: string;
   /** Why it failed or was refused, for its writer. */
@@ -154,6 +152,8 @@ export interface ChatUsage {
 export interface ChatState {
   version: 1;
   createdAt: number;
+  /** When someone first opened it. Before that, news is kept and not told: there is nobody to read it. */
+  openedAt?: number;
   /** How many numbered files of older posts there are. */
   rolled: number;
   posts: ChatPost[];
@@ -209,9 +209,18 @@ export class ChatStore {
     return path.join(projectDir(this.dataDir, this.projectId), n === undefined ? 'chat.json' : `chat-${n}.json`);
   }
 
-  /** Whether anyone opened it yet: its project's tasks tell nothing before that. */
   exists(): boolean {
     return !!this.state || fs.existsSync(this.file());
+  }
+
+  /** Someone looks at it, or writes. */
+  open(): Readonly<ChatState> {
+    return this.read().openedAt
+      ? this.read()
+      : this.change((next) => {
+          next.openedAt = this.now();
+          return next;
+        });
   }
 
   /** The chat, made at the first question. */
@@ -313,7 +322,7 @@ export class ChatStore {
     id: string,
     from: readonly PersonPostState[],
     to: PersonPostState,
-    more: Pick<ChatPost, 'letInBy' | 'error' | 'askId'> = {},
+    more: Pick<ChatPost, 'letInBy' | 'error'> = {},
   ): ChatPost | undefined {
     const now = this.read().posts.find((post) => post.id === id);
     if (!now?.state || !from.includes(now.state)) return undefined;
@@ -323,15 +332,6 @@ export class ChatStore {
       Object.assign(post, more, { state: to });
       return post;
     });
-  }
-
-  /** The question that was asked for a held post. */
-  noteAsk(id: string, askId: string): void {
-    if (this.read().posts.some((post) => post.id === id && post.askId !== askId)) {
-      this.change((next) => {
-        for (const post of next.posts) if (post.id === id) post.askId = askId;
-      });
-    }
   }
 
   // ── Turns ──
@@ -403,6 +403,10 @@ export class ChatStore {
   addEvent(event: Omit<ChatEvent, 'state' | 'postId'>): boolean {
     if (this.read().events.some((known) => known.id === event.id)) return false;
     return this.change((next) => {
+      // Nobody reads it yet: of each task only the last is worth telling once someone does.
+      if (!next.openedAt) {
+        next.events = next.events.filter((known) => known.state !== 'pending' || known.taskId !== event.taskId);
+      }
       next.events.push({ ...event, state: 'pending' });
       return true;
     });

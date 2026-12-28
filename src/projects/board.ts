@@ -19,7 +19,7 @@ import { buildThreadPermalink } from '../turn-notifier';
 import type { ConversationSession } from '../types';
 import { getActiveUserTaskQueue } from '../user-task-queue/active';
 import type { UserTaskEntry } from '../user-task-queue/ledger';
-import { ownTitle, projectLinksOf } from './task';
+import { ownTitle, projectLinksOf, requestLine } from './task';
 import { type ProjectUsage, taskWorkOf, usageOf } from './usage';
 import { type Project, type ProjectTask, type ProjectTaskLink, projectVault } from './vault';
 
@@ -167,10 +167,14 @@ export function waitingInLine(project: Project, records = projectVault().tasks(p
 
 function queuedView(project: Project, entry: UserTaskEntry): ProjectTaskView {
   const threadUrl = entry.threadTs ? buildThreadPermalink(entry.channel, entry.threadTs) : undefined;
+  // Started by the project's chat: its preview would be the first words of the order, not of the person.
+  const { text, taskTitle } = entry.message ?? {};
+  const ordered = typeof taskTitle === 'string' ? taskTitle : undefined;
+  const request = ordered && typeof text === 'string' ? requestLine(text) : entry.preview;
   return {
     taskId: `line:${entry.id}`,
-    title: entry.preview,
-    request: entry.preview,
+    title: ordered ?? entry.preview,
+    request,
     result: '',
     links: [],
     costUsd: 0,

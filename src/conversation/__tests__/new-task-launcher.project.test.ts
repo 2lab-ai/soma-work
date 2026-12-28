@@ -61,4 +61,16 @@ describe('launchNewTask in a project', () => {
     expect(result.status).toBe('running');
     expect(event).toMatchObject({ routeContext: ADMIN_MODE_ROUTE });
   });
+
+  it('of the project’s chat: under the order’s number and title, whatever else the person has open', async () => {
+    const { event } = await launch({
+      projectId: PROJECT,
+      projectOrder: { id: 'o-0123456789abcdef', title: 'Paint it', letInBy: 'U0OWNER2' },
+    });
+    expect(event).toMatchObject({
+      taskTitle: 'Paint it',
+      dashboardClientRef: 'o-0123456789abcdef',
+      routeContext: { skipAutoBotThread: true, userTaskSameWorkOk: true, projectLetInBy: 'U0OWNER2' },
+    });
+  });
 });

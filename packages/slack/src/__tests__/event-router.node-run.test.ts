@@ -35,6 +35,13 @@ describe('withoutHostOnlyFields — nodeRun', () => {
     expect(event.routeContext.cronRunsOnNode).toBe(true);
   });
 
+  it('drops a Slack event’s claim to be let into a project by its chat (projectLetInBy), and a title of its own', () => {
+    const event = { user: 'U1', channel: 'C1', ts: '1.1', taskTitle: 'x', routeContext: { projectLetInBy: 'U2' } };
+    const clean = withoutHostOnlyFields(event) as Record<string, any>;
+    expect(clean).not.toHaveProperty('taskTitle');
+    expect(clean.routeContext).not.toHaveProperty('projectLetInBy');
+  });
+
   it('drops a Slack event’s claim that a project’s owner let a cron job in (cronLetInBy)', () => {
     const event = { user: 'U1', channel: 'C1', ts: '1.1', text: 'hi', routeContext: { cronLetInBy: 'U2' } };
     expect((withoutHostOnlyFields(event) as Record<string, any>).routeContext).not.toHaveProperty('cronLetInBy');

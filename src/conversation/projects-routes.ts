@@ -84,7 +84,17 @@ const logger = new Logger('ProjectsRoutes');
 
 type Middleware = (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
 
-const PATCH_KEYS = ['name', 'goal', 'instructions', 'channelId', 'repo', 'model', 'effort'] as const;
+const PATCH_KEYS = [
+  'name',
+  'goal',
+  'instructions',
+  'channelId',
+  'repo',
+  'model',
+  'effort',
+  'chatModel',
+  'chatEffort',
+] as const;
 const MAX_SOCKETS = 100;
 /** The pages hear of a change at most this often. */
 const PUSH_MS = 1_000;

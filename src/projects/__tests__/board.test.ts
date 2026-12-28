@@ -19,6 +19,7 @@ import {
   type TaskNote,
   waitingInLine,
 } from '../board';
+import { orderText } from '../chat/words';
 import { joinNewCard, recordProjectTask } from '../task';
 import { type Project, type ProjectTaskLink, ProjectVault, setProjectVault } from '../vault';
 
@@ -359,6 +360,16 @@ describe('projectBoard', () => {
       });
       expect(counts).toMatchObject({ running: 2, done: 1 });
       expect(costUsd).toBe(1);
+    });
+
+    it('one the project’s chat started has its title there, and what the person said', () => {
+      line([
+        {
+          projectId: project.id,
+          message: { projectId: project.id, taskTitle: 'Paint it', text: orderText('the rocket needs paint', 'Blue.') },
+        },
+      ]);
+      expect(board().tasks[0]).toMatchObject({ title: 'Paint it', request: 'the rocket needs paint' });
     });
 
     it('a message to a task of it waits there too, from someone who may instruct it', () => {

@@ -1,0 +1,245 @@
+/**
+ * What a project's chat needs of the bot (`ChatHost`), made of the parts that serve the dashboard: the board, the
+ * new-task launcher, a message into a task's thread, the records of what was said. Nothing here decides what to do.
+ */
+
+import { createHash } from 'node:crypto';
+import { clampEffortToSupported } from 'soma-lib';
+import type { HostToolTurnInput, HostToolTurnResult } from '../../agent-runtime/host-tool-turn';
+import type { DashboardNewTaskProvider, KanbanSession } from '../../conversation/dashboard';
+import { type NewTaskContext, NewTaskError } from '../../conversation/new-task';
+import type { DashboardPermissionRequest } from '../../conversation/permission-prompts';
+import { isPrivateTask } from '../../conversation/task-visibility';
+import type { ConversationTurn } from '../../conversation/types';
+import { Logger } from '../../logger';
+import { handOver, type ReadWorkLog, readLatestFinal } from '../../task-turn/thread-handover';
+import type { ConversationSession } from '../../types';
+import { type ProjectBoard, waitingInLine } from '../board';
+import { type Project, type ProjectTask, projectVault } from '../vault';
+import type { ProjectOrderSend } from './order-route';
+import type { ChatFileData, ChatHost, OrderSent, TaskWait } from './port';
+import type { ChatOrder } from './store';
+import { saidIn } from './words';
+
+const logger = new Logger('ProjectChatHost');
+
+/** How long a task has to take a message. Its turn may first have to be made ready. */
+const TAKE_MS = 60_000;
+const SAID_SHOWN = 6;
+const SAID_MAX = 2_000;
+
+type Card = Pick<KanbanSession, 'pendingPermissions' | 'pendingGoalDecision'>;
+type LiveSession = Pick<
+  ConversationSession,
+  'conversationId' | 'taskId' | 'activityState' | 'actionPanel' | 'taskPlan' | 'threadTs'
+>;
+
+export interface ChatHostDeps {
+  board(project: Project): ProjectBoard;
+  /** A task's live session, by its number, and its card. */
+  live(taskId: string): { key: string; session: LiveSession; card: Card } | undefined;
+  /** `cardGoesOn`, by the session's key. */
+  goesOn(sessionKey: string): boolean;
+  /** The task that runs in this thread, once it has a card. */
+  taskAt(sessionKey: string): string | undefined;
+  readWorkLog: ReadWorkLog;
+  readTurns(conversationId: string): Promise<readonly ConversationTurn[]>;
+  newTasks: Pick<DashboardNewTaskProvider, 'context' | 'start'>;
+  /** The board shows a task from its start (`rememberDashboardLaunch`). */
+  launched(sessionKey: string): void;
+  /** Put a person's message into a task's thread; ends with the turn it starts. */
+  send(input: {
+    sessionKey: string;
+    text: string;
+    userId: string;
+    files: { name: string; mimetype: string; data: Buffer }[];
+    order: ProjectOrderSend;
+    onAccepted(): void;
+  }): Promise<unknown>;
+  /** The thread's queue has the message with this number. */
+  queuedSend(sessionKey: string, clientRef: string): boolean;
+  reopen: ChatHost['reopen'];
+  leaveFor: ChatHost['leaveFor'];
+  nameOf(userId: string): string;
+  account(userId: string): Promise<{ env: HostToolTurnInput['env'] }>;
+  modelOf(project: Project, userId: string): Pick<HostToolTurnInput, 'model' | 'effort'>;
+  think(input: Parameters<ChatHost['think']>[0]): Promise<HostToolTurnResult>;
+  heard(projectId: string, growing: boolean): void;
+}
+
+const recordOf = (project: Project, taskId: string): ProjectTask | undefined =>
+  projectVault()
+    .tasks(project.id)
+    .find((record) => record.taskId === taskId);
+
+/** A question as the chat's model reads it, with the answers it offers. */
+function questionText(question: NonNullable<NonNullable<LiveSession['actionPanel']>['pendingQuestion']>): string {
+  const all = question.type === 'user_choices' ? question.questions : [question];
+  return all
+    .map(({ question: asked, context, choices }) =>
+      [
+        asked,
+        context,
+        ...choices.map(({ label, description }) => `- ${[label, description].filter(Boolean).join(': ')}`),
+      ]
+        .filter(Boolean)
+        .join('\n'),
+    )
+    .join('\n\n');
+}
+
+export function waitOf({ session, card }: { session: LiveSession; card: Card }): TaskWait | undefined {
+  const permission: DashboardPermissionRequest | undefined = card.pendingPermissions?.[0];
+  if (permission) {
+    const text = [permission.toolName, permission.irreversible].filter(Boolean).join(' · ');
+    return { kind: 'permission', id: permission.approvalId, text };
+  }
+  // Neither is a question in words: a person decides them on the task's card.
+  const goal = card.pendingGoalDecision;
+  if (goal) return { kind: 'permission', id: goal.decisionId, text: 'whether its goal goes on after so many turns' };
+  if (session.taskPlan?.state === 'awaiting' && session.activityState !== 'working') {
+    return { kind: 'permission', id: `plan:${session.taskPlan.revision}`, text: 'whether its plan may start' };
+  }
+  const { pendingChoice, pendingQuestion } = session.actionPanel ?? {};
+  const question = pendingQuestion ?? pendingChoice?.question;
+  if (session.activityState !== 'waiting' || !question) return undefined;
+  const text = questionText(question);
+  return { kind: 'question', id: pendingChoice?.turnId ?? createHash('sha256').update(text).digest('hex'), text };
+}
+
+/** The channel, model and effort of a new task: the project's own where the person can use them, else their own. */
+function placeOf(project: Project, context: NewTaskContext) {
+  const own = project.channelId && context.channels.find(({ id }) => id === project.channelId);
+  if (project.channelId && !own && isPrivateTask(project.channelId)) {
+    // Elsewhere others would read what this project keeps to a private channel.
+    return '프로젝트의 비공개 채널에 작업 스레드를 만들 수 없습니다. 시키는 사람과 봇이 그 채널에 있는지 확인해 주세요';
+  }
+  const channelId = own ? own.id : context.defaultChannelId;
+  if (!channelId) return '작업 스레드를 만들 Slack 채널이 없습니다. 저장소가 연결된 채널에 먼저 들어가 주세요';
+  const named = (nickname: string | undefined) => context.models.find((each) => each.nickname === nickname);
+  const model = named(project.model) ?? named(context.defaultModel) ?? context.models[0];
+  if (!model) return '쓸 수 있는 모델이 없습니다. 잠시 뒤에 다시 시도해 주세요';
+  const wanted = project.effort ?? context.defaultEffort;
+  const levels = model.effortLevels;
+  const effort = levels?.length && !levels.includes(wanted) ? clampEffortToSupported(levels, wanted) : wanted;
+  return { channelId, nickname: model.nickname, model: model.model, effort };
+}
+
+const filesOf = (files: readonly ChatFileData[]) => files.map(({ name, mimetype, data }) => ({ name, mimetype, data }));
+
+const sendOf = (order: ChatOrder): ProjectOrderSend => ({
+  id: order.id,
+  title: order.title,
+  ...(order.letInBy ? { letInBy: order.letInBy } : {}),
+});
+
+export function createChatHost(deps: ChatHostDeps): ChatHost {
+  const conversationOf = (taskId: string): string | undefined => {
+    const live = deps.live(taskId)?.session.conversationId;
+    if (live) return live;
+    const membership = projectVault().membershipOf(taskId);
+    return membership?.kind === 'project' ? recordOf(membership.project, taskId)?.conversationId : undefined;
+  };
+
+  return {
+    board: deps.board,
+    goesOn: (taskId) => {
+      const live = deps.live(taskId);
+      return !!live && deps.goesOn(live.key);
+    },
+    waitsFor: (taskId) => {
+      const live = deps.live(taskId);
+      return live && waitOf(live);
+    },
+    lastAnswer: async (taskId) => {
+      const conversationId = conversationOf(taskId);
+      return conversationId ? readLatestFinal(deps.readWorkLog, conversationId) : undefined;
+    },
+    lastSaid: async (taskId) => {
+      const conversationId = conversationOf(taskId);
+      if (!conversationId) return [];
+      const turns = (await deps.readTurns(conversationId)).filter((turn) => turn.role === 'user' && !turn.compact);
+      return turns.slice(-SAID_SHOWN).map((turn) => ({
+        at: turn.timestamp,
+        by: turn.origin?.by === 'system' ? 'the bot' : turn.userId ? deps.nameOf(turn.userId) : 'someone',
+        text: saidIn(turn.rawContent).slice(0, SAID_MAX),
+      }));
+    },
+    linkOf: (project, taskId) => `/dashboard/projects/${project.id}#task=${encodeURIComponent(taskId)}`,
+
+    startTask: async (project, order, files): Promise<OrderSent> => {
+      const context = await deps.newTasks.context(order.userId, { fresh: true });
+      const place = placeOf(project, context);
+      if (typeof place === 'string') return { state: 'refused', message: place };
+      try {
+        const started = await deps.newTasks.start(order.userId, {
+          requestId: order.id,
+          prompt: order.text,
+          ...place,
+          autogoal: context.autogoalDefault,
+          autoz: false,
+          attachments: filesOf(files),
+          projectId: project.id,
+          projectOrder: sendOf(order),
+        });
+        deps.launched(started.sessionKey);
+        const taskId = deps.taskAt(started.sessionKey);
+        return started.status === 'running'
+          ? { state: 'sent', threadKey: started.sessionKey, ...(taskId ? { taskId } : {}) }
+          : { state: 'unknown' };
+      } catch (error) {
+        // Its words are for the person who asked, and nothing started.
+        if (error instanceof NewTaskError) return { state: 'refused', message: error.message };
+        throw error;
+      }
+    },
+
+    sendToTask: async (_project, order, files): Promise<OrderSent> => {
+      const { taskId = '' } = order;
+      const live = deps.live(taskId);
+      if (!live) return { state: 'refused', message: '그 작업은 지금 지시를 받을 수 없습니다' };
+      const handed = await handOver(
+        (onAccepted) =>
+          deps.send({
+            sessionKey: live.key,
+            text: order.text,
+            userId: order.userId,
+            files: filesOf(files),
+            order: sendOf(order),
+            onAccepted,
+          }),
+        TAKE_MS,
+        logger,
+      );
+      if (handed === 'timeout') return { state: 'unknown' };
+      return handed === 'taken'
+        ? { state: 'sent', taskId, threadKey: live.key }
+        : { state: 'refused', message: '그 작업이 지시를 받지 않았습니다. 이유는 작업의 스레드에 있습니다' };
+    },
+
+    findOrder: async (project, order) => {
+      const waits = waitingInLine(project).find(({ message }) => message?.dashboardClientRef === order.id);
+      if (waits) return { threadKey: waits.sessionKey, ...(order.taskId ? { taskId: order.taskId } : {}) };
+      const records = projectVault()
+        .tasks(project.id)
+        .filter((record) => (order.taskId ? record.taskId === order.taskId : record.joinedAt >= order.at));
+      for (const { taskId, sessionKey, conversationId } of records) {
+        const found = { taskId, threadKey: sessionKey };
+        if (deps.queuedSend(sessionKey, order.id)) return found;
+        if (conversationId && (await deps.readTurns(conversationId)).some((turn) => turn.clientRef === order.id)) {
+          return found;
+        }
+      }
+      return undefined;
+    },
+
+    reopen: deps.reopen,
+    leaveFor: deps.leaveFor,
+    startsPrivate: (project) => !!project.channelId && isPrivateTask(project.channelId),
+    nameOf: deps.nameOf,
+    account: async (project, userId) => ({ ...(await deps.account(userId)), ...deps.modelOf(project, userId) }),
+    think: deps.think,
+    changed: (projectId) => deps.heard(projectId, false),
+    growing: (projectId) => deps.heard(projectId, true),
+  };
+}

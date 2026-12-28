@@ -393,6 +393,20 @@ export class InstructionApprovals {
     return undefined;
   }
 
+  /**
+   * What the project's owner said to words that were held under `ts`: who let them in, no, or nothing yet. An ask that
+   * ran out is a no. Undefined: nobody was asked.
+   */
+  wordOn(projectId: string, ts: string): { by: string } | 'refused' | 'asked' | undefined {
+    const asked = [...this.requests.values()].filter(
+      (r) => r.projectId === projectId && r.held.some((held) => held.ts === ts),
+    );
+    const r = asked[asked.length - 1];
+    if (!r) return undefined;
+    if (r.status === 'approved') return { by: r.decidedBy ?? r.ownerId };
+    return this.isLive(r) ? 'asked' : 'refused';
+  }
+
   /** Who let this new task of a project start, when an answered request held these very words. */
   letNewTaskIn(input: {
     approvalId: string | undefined;
@@ -496,12 +510,11 @@ export class InstructionApprovals {
     // Held in memory either way: an unsaved hold is lost on a restart, never run.
     this.saveQuietly('hold');
 
-    void this.bestEffort('react', () =>
-      this.deps.react?.(
-        { channel: String(instruction.event.channel ?? request.channel ?? ''), ts: instruction.ts },
-        'hourglass_flowing_sand',
-      ),
-    );
+    // What was written in a project's chat is no Slack message.
+    const channel = String(instruction.event.channel ?? request.channel ?? '');
+    if (channel) {
+      void this.bestEffort('react', () => this.deps.react?.({ channel, ts: instruction.ts }, 'hourglass_flowing_sand'));
+    }
     if (created) {
       const asksIn = this.threadOf(request);
       if (asksIn) {
@@ -750,6 +763,7 @@ export class InstructionApprovals {
     for (const held of request.held) {
       if (held.kind === 'message') {
         const target = { channel: String(held.event.channel ?? request.channel ?? ''), ts: held.ts };
+        if (!target.channel) continue;
         void this.bestEffort('react', () => this.deps.react?.(target, 'hourglass_flowing_sand', true));
         if (request.status === 'denied')
           void this.bestEffort('react', () => this.deps.react?.(target, 'no_entry_sign'));

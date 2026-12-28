@@ -366,6 +366,7 @@ export const HOST_ONLY_EVENT_FIELDS = [
   'sourceThreadLink',
   'questionAnswer',
   'projectId',
+  'taskTitle',
 ] as const;
 
 /**
@@ -374,9 +375,9 @@ export const HOST_ONLY_EVENT_FIELDS = [
  * /compact replay of a turn the gate already let through) and (#1535) `nodeRun` (the node the host planned a new card's
  * first turn onto — its owner's own, checked at the gate) and `mainFallback` (the line handing back a node card's request
  * when the card fell back to main, review round 2 of #1571) and (#1665) `cronRunsOnNode` (a cron job opted into the
- * node: its fire's new card follows the owner's default run location) and `cronLetInBy` (who let a cron job work in a
- * project that is not its owner's). A Slack event never carries them; one that did
- * is not trusted (review R1).
+ * node: its fire's new card follows the owner's default run location), `cronLetInBy` (who let a cron job work in a
+ * project that is not its owner's) and `projectLetInBy` (the same for what someone wrote in a project's chat). A Slack
+ * event never carries them; one that did is not trusted (review R1).
  */
 export const HOST_ONLY_ROUTE_FIELDS = [
   'adminModeInstruction',
@@ -385,6 +386,7 @@ export const HOST_ONLY_ROUTE_FIELDS = [
   'mainFallback',
   'cronRunsOnNode',
   'cronLetInBy',
+  'projectLetInBy',
 ] as const;
 
 /** The event without the host-only fields (the same object when it has none). */

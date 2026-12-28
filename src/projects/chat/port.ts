@@ -6,7 +6,7 @@
 import type { HostToolTurnInput, HostToolTurnResult } from '../../agent-runtime/host-tool-turn';
 import type { ProjectBoard } from '../board';
 import type { Project } from '../vault';
-import type { ChatFile, ChatOrder } from './store';
+import type { ChatFile, ChatOrder, ChatPost } from './store';
 
 /** What became of an order. `unknown`: no answer in time; it may still arrive, so it is not given again. */
 export type OrderSent =
@@ -48,6 +48,11 @@ export interface ChatHost {
     taskId: string,
     by: string,
   ): Promise<{ ok: true; taskId: string } | { ok: false; message: string }>;
+  /**
+   * Whether the project's owner lets a post in whose writer may not instruct the project: who did, that they do not, or
+   * no word yet. It asks them when nobody has.
+   */
+  leaveFor(project: Project, post: ChatPost): { by: string } | 'refused' | undefined;
   /** Whether a new task of this person would be in a conversation not everyone reads. */
   startsPrivate(project: Project, userId: string): boolean;
   nameOf(userId: string): string;
@@ -56,6 +61,6 @@ export interface ChatHost {
   think(input: Omit<HostToolTurnInput, 'cwd' | 'prices'>): Promise<HostToolTurnResult>;
   /** Something a page shows of the chat changed. */
   changed(projectId: string): void;
-  /** The reply as it grows, for whoever may read it. */
-  growing(projectId: string, text: string): void;
+  /** The reply that is being written grew. */
+  growing(projectId: string): void;
 }

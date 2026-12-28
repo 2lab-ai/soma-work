@@ -59,6 +59,9 @@ export interface ProjectDefaults {
   /** The model's nickname, as the new-task form names it. */
   model?: string;
   effort?: string;
+  /** What the project's chat itself thinks with, apart from its tasks. Not there: what the person who speaks uses. */
+  chatModel?: string;
+  chatEffort?: string;
 }
 
 /**
@@ -645,7 +648,7 @@ function patched(project: Project, patch: ProjectPatch): { project: Project; red
   if (next.instructions.length > PROJECT_INSTRUCTIONS_MAX) {
     return refuse('invalid', `지침은 ${PROJECT_INSTRUCTIONS_MAX}자까지 쓸 수 있습니다`);
   }
-  for (const key of ['channelId', 'model', 'effort'] as const) {
+  for (const key of ['channelId', 'model', 'effort', 'chatModel', 'chatEffort'] as const) {
     if (next[key] !== undefined && !/^[\w.:[\]-]{1,100}$/.test(next[key])) return refuse('invalid', '잘못된 값입니다');
   }
   if (next.repo && (!/^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(next.repo) || /(?:^|\/)\.+(?:\/|$)/.test(next.repo))) {
