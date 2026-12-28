@@ -198,8 +198,8 @@ body { display: flex; flex-direction: column; height: 100dvh; overflow: hidden; 
 #ch-empty { display: grid; gap: 6px; padding: 12vh 0 0; text-align: center; }
 #ch-empty h2 { font-size: 18px; font-weight: 650; }
 #ch-empty p { max-width: 48ch; margin: 0 auto; color: var(--text-secondary); }
-#ch-posts { display: grid; gap: 20px; }
-.ch-post { min-width: 0; display: grid; justify-items: start; gap: 6px; }
+#ch-posts { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
+.ch-post { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); justify-items: start; gap: 6px; }
 .ch-post.is-mine { justify-items: end; }
 .ch-who { display: flex; align-items: baseline; gap: 8px; font-size: 12.5px; }
 .ch-who strong { font-weight: 600; }
