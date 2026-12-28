@@ -24,10 +24,8 @@ import type { SlackApiHelper } from './slack-api-helper';
 export const SHOW_AFTER_MS = 3_000;
 const LOOK_EVERY_MS = 5_000;
 export const EDIT_EVERY_MS = 30_000;
-/** How long an edit or a deletion of the line may hold up what the thread is given next. */
+/** How long a call for the line may hold up what the thread is given next: the answer does not wait for this line. */
 const HOLD_MS = 5_000;
-/** A post keeps its place longer: the next turn must find its ts. */
-const POST_HOLD_MS = 30_000;
 /** The client sends a post again when no answer came, the first time after a second: one this slow may stand twice. */
 const SENT_ONCE_MS = 1_000;
 /** A post that got no answer may still land; after this long, one that is not in the thread will not. */
@@ -63,7 +61,7 @@ export interface WorkingLineDeps {
    * Does `work` when its place in the thread's line comes: by then the turn may have shown something. After `holdMs`
    * what comes next no longer waits for it.
    */
-  inThread: (what: string, work: () => Promise<void>, holdMs?: number) => Promise<void>;
+  inThread: (what: string, work: () => Promise<void>, holdMs: number) => Promise<void>;
   /** Slack took its own sign for this thread: no line is needed. */
   slackShowsIt: () => boolean;
   logger: Pick<Logger, 'debug'>;
@@ -119,7 +117,7 @@ export class WorkingLine {
   private look(after: number): void {
     this.timer = setTimeout(() => {
       if (Date.now() - this.tidiedAt >= EDIT_EVERY_MS) this.call('take away what was left', () => this.tidy());
-      this.call('draw the line', () => this.draw(), this.ts ? HOLD_MS : POST_HOLD_MS);
+      this.call('draw the line', () => this.draw());
       this.look(LOOK_EVERY_MS);
     }, after);
     this.timer.unref?.();
@@ -144,10 +142,10 @@ export class WorkingLine {
         return;
       } catch (error) {
         if (!isGone(error)) throw error;
-        // Someone cleared the thread: it is empty again.
+        // Someone cleared the thread: it is empty again, and the next look posts there as for the first time.
         this.host.forget(this.ts);
         this.ts = undefined;
-        if (this.over) return;
+        return;
       }
     }
     this.drawn = text;
@@ -157,11 +155,22 @@ export class WorkingLine {
       this.ts = (await this.deps.slackApi.postMessage(channelId, text, { threadTs, blocks })).ts;
     } catch (error) {
       this.refused = slackRefusal(error) !== undefined;
-      if (this.refused) this.host.setPending(undefined);
+      if (this.refused) this.settle(sent);
       throw error;
     }
-    if (!this.ts) return;
+    // (Not when a later turn has posted meanwhile: the place is its. This turn is over then, and takes its line away.)
+    if (!this.ts || !this.isStill(sent)) return;
     this.host.keep(this.ts, Date.now() - sent.sentAt > SENT_ONCE_MS ? sent : undefined);
+  }
+
+  private isStill(sent: PendingLine): boolean {
+    const now = this.host.pending();
+    return now?.since === sent.since && now.sentAt === sent.sentAt;
+  }
+
+  /** What became of that post is known. One sent since is another matter. */
+  private settle(sent: PendingLine): void {
+    if (this.isStill(sent)) this.host.setPending(undefined);
   }
 
   /** What an earlier turn left goes, and what a post without a known outcome left; this turn's line stays. */
@@ -190,7 +199,7 @@ export class WorkingLine {
       } else if (ts !== this.ts) await this.remove(ts);
     }
     // Not there yet is not the same as not coming.
-    if (Date.now() - pending.sentAt >= LANDED_BY_MS) this.host.setPending(undefined);
+    if (Date.now() - pending.sentAt >= LANDED_BY_MS) this.settle(pending);
   }
 
   /** Any failure but "not there" keeps the line's place on the session: it is tried again, by the next turn at the latest. */
@@ -213,9 +222,9 @@ export class WorkingLine {
     return Math.floor(this.startedAt / 1000);
   }
 
-  private call(what: string, work: () => Promise<void>, holdMs = HOLD_MS): void {
+  private call(what: string, work: () => Promise<void>): void {
     this.calling = this.calling
-      .then(() => this.deps.inThread(what, work, holdMs))
+      .then(() => this.deps.inThread(what, work, HOLD_MS))
       .catch((error: unknown) => {
         this.deps.logger.debug('working line: Slack call failed', {
           what,

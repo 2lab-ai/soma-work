@@ -131,6 +131,7 @@ function setup(
       return outcome();
     });
   const waiting = () => pending;
+  const setWaiting = (sent: PendingLine) => void (pending = sent);
   return {
     surface,
     slackApi,
@@ -147,6 +148,7 @@ function setup(
     stand,
     loseAnswer,
     waiting,
+    setWaiting,
   };
 }
 
@@ -589,29 +591,97 @@ describe('the "at work" line of a turn that shows nothing', () => {
     expect(t.shown()).toEqual([]);
   });
 
-  it('a call for the line that hangs does not hold the answer: five seconds, then the thread goes on', async () => {
-    const hangs = () => new Promise<never>(() => {});
-    const answers = async (t: Setup) => {
+  it('a call for the line that hangs does not hold the answer: five seconds from that call, then the thread goes on', async () => {
+    const hang = { post: 'postMessage', edit: 'updateMessage', delete: 'deleteMessage' } as const;
+    for (const what of ['post', 'edit', 'delete'] as const) {
+      const t = setup(what === 'delete' ? { left: 'old' } : {});
+      const call = t.slackApi[hang[what]] as ReturnType<typeof vi.fn>;
+      // (An earlier turn's line that could not be taken away at once: hangs when it is tried again.)
+      if (what === 'delete') call.mockRejectedValueOnce(refused('internal_error'));
+      if (what === 'edit') t.now.step = '생각 중';
+      void t.begin();
+      if (what === 'edit') {
+        await t.pass(SHOW_AFTER_MS);
+        t.now.step = '🔧 Bash';
+      }
+      let hung = false;
+      call.mockImplementationOnce(() => {
+        hung = true;
+        return new Promise(() => {});
+      });
+      for (let ms = 0; !hung && ms < 60_000; ms += 100) await t.pass(100);
+      expect(hung).toBe(true);
       const said = t.surface.appendText('t1', 'words');
-      await t.pass(5_000);
+      await t.pass(4_800);
+      expect(t.chat.appendStream).not.toHaveBeenCalled();
+      await t.pass(200);
       expect(t.chat.appendStream).toHaveBeenCalledTimes(1);
       await expect(said).resolves.toBe(true);
-    };
-    const edit = setup();
-    void edit.begin();
-    await edit.pass(SHOW_AFTER_MS);
-    edit.slackApi.updateMessage.mockImplementationOnce(hangs);
-    edit.now.step = '🔧 Bash';
-    await edit.pass(EDIT_EVERY_MS + 2_000);
-    expect(edit.slackApi.updateMessage).toHaveBeenCalledTimes(1);
-    await answers(edit);
-    // An earlier turn's line that could not be taken away at once, tried again.
-    const left = setup({ left: 'old' });
-    left.slackApi.deleteMessage.mockRejectedValueOnce(refused('internal_error')).mockImplementationOnce(hangs);
-    void left.begin();
-    await left.pass(EDIT_EVERY_MS + 5_000);
-    expect(left.slackApi.deleteMessage).toHaveBeenCalledTimes(2);
-    await answers(left);
+    }
+  });
+
+  it('the thread was cleared while a second copy may still come: no new line beside it', async () => {
+    const t = setup();
+    let text = '';
+    t.slackApi.postMessage.mockImplementationOnce(async (_c, said) => {
+      text = said;
+      await new Promise((r) => setTimeout(r, 2_000));
+      t.stand('l0', said);
+      return { ts: 'l0' };
+    });
+    t.slackApi.findOwnReplies.mockRejectedValue(new Error('timeout'));
+    void t.begin();
+    await t.pass(SHOW_AFTER_MS + 2_000);
+    t.lines.clear();
+    t.stand('copy', text);
+    t.slackApi.updateMessage.mockRejectedValueOnce(refused('message_not_found'));
+    t.now.step = '🔧 Bash';
+    await t.pass(2 * EDIT_EVERY_MS);
+    expect(t.slackApi.updateMessage).toHaveBeenCalled();
+    expect(t.slackApi.postMessage).toHaveBeenCalledTimes(1);
+    t.slackApi.findOwnReplies.mockReset();
+    t.slackApi.findOwnReplies.mockResolvedValue(['copy']);
+    await t.pass(EDIT_EVERY_MS);
+    // The copy is the turn's line now.
+    expect(t.kept.slice(-1)).toEqual(['copy']);
+    expect(t.slackApi.postMessage).toHaveBeenCalledTimes(1);
+  });
+
+  it('a post that lands when a later turn has its own line: it goes, and the place stays the later one’s', async () => {
+    const t = setup();
+    let land: () => void = () => {};
+    t.slackApi.postMessage.mockImplementationOnce(async (_c, text) => {
+      await new Promise<void>((r) => (land = r));
+      t.stand('late', text);
+      return { ts: 'late' };
+    });
+    void t.begin('t1');
+    await t.pass(SHOW_AFTER_MS);
+    void t.begin('t2');
+    await t.pass(LANDED_BY_MS + EDIT_EVERY_MS + 5_000);
+    expect(t.shown()).toHaveLength(1);
+    land();
+    await t.pass(100);
+    expect([...t.lines.keys()]).toEqual(['l1']);
+    expect(t.kept).not.toContain('late');
+    await t.surface.end('t2', 'completed');
+    await t.pass(0);
+    expect(t.shown()).toEqual([]);
+  });
+
+  it('an old search that ends late does not settle a newer post', async () => {
+    const t = setup({ pending: { since: 1, sentAt: T0 - 10 * 60_000 } });
+    let found: (ts: string[]) => void = () => {};
+    t.slackApi.findOwnReplies.mockImplementationOnce(() => new Promise((r) => (found = r)));
+    void t.begin('t1');
+    await t.pass(100);
+    void t.begin('t2');
+    await t.pass(10_000);
+    // The second turn has looked, and posted; its answer was lost.
+    t.setWaiting({ since: 2, sentAt: Date.now() });
+    found([]);
+    await t.pass(0);
+    expect(t.waiting()).toMatchObject({ since: 2 });
   });
 
   it('the line could not be taken away with the first words: it is tried once more when the turn ends', async () => {
