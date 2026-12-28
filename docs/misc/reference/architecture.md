@@ -152,6 +152,38 @@ stream or plan cleanup.
 `StreamExecutor.execute()` keeps surface initialization and initial runtime-status
 updates inside its terminal-cleanup boundary, including setup failures.
 
+## Thread output
+
+What the model says in a Slack thread goes out one way: `packages/slack/src/thread-output.ts` (`sendMarkdown`) — one
+Markdown → Block Kit conversion, one way to split what one message cannot hold, one plain-text answer when Slack refuses
+the layout (that part again, as its words). Two callers bring the post itself:
+
+- the turn's answer: the B1 stream first, and `sendMarkdown` over the turn's `say` when the stream does not take it
+  (`AgentStreamProcessor.postWithBlockKit`);
+- the message tool: slack-mcp's `send_thread_message` hands its text to the port the host gave the server
+  (`SlackMcpHost.threadOutput`; `SlackHandler` → `ClaudeHandler.setThreadOutput` → `McpConfigBuilder`), which posts
+  through the handler's own Slack client, one message with all its parts as one piece of work in the thread's display
+  lane. The server writes no message text itself.
+
+A file or a link is still the server's own Slack call, but it stands in the same lane: the port's `place` runs the one
+call that shows it (`files.completeUploadExternal`, `chat.postMessage` — not the upload of the bytes before it) and
+hears at once that it landed.
+
+A message, a file or a link the model put in the thread while its turn runs makes that turn's open stream *overtaken*
+(`TurnSurface.noteInterleaved`): later words and the completion card go below it as posts, and a stream message that
+never showed anything is deleted when it closes.
+
+The dashboard conversation hears the same words as they are said (.prd/49 §4): each text segment
+(`StreamCallbacks.onAssistantText` → `AssistantSpeech.say`) and each message of the tool (`ThreadOutput` `voiceIn`)
+grows one answer turn marked `live` (`src/conversation/recorder.ts`, rules in `live-answer.ts`), pushed whole with every
+`conversation_update` (to the conversation's audience, as a person's words are) and written at most 2 s later. The state
+belongs to the running turn, not to the conversation: `beginAssistantSpeech` gives the executor a handle, so a turn that
+was replaced and still winds down never writes into the next one's answer, and a thread message is its sender's however
+late Slack takes it. `recordAssistantTurn` settles the answer with the turn's final text; the handle's `end`, called in
+the executor's `finally`, settles what a stopped or failed turn had said (a message Slack takes only after that is an
+answer of its own); a person's message taken in meanwhile closes it and the next words open another. Slack's output level decides what the thread shows, never
+what the conversation keeps.
+
 ## Major Subsystems
 
 ### Multi-Agent (`src/agent-manager.ts`, `src/agent-instance.ts`, `src/agent-runtime/`, `src/agent-session/`)

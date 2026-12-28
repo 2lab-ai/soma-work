@@ -146,6 +146,25 @@ describe('every internal server is an instance in this process', () => {
   });
 });
 
+describe('what the model says in a thread (.prd/49 §3)', () => {
+  it('goes out through the host, and only the work thread is the conversation it speaks in', async () => {
+    const builder = new McpConfigBuilder(manager());
+    const send = vi.fn(async () => ({ ts: '7.0', overflowTs: [] }));
+    builder.setThreadOutput({ send, place: async (_channel, _thread, work) => work(() => {}) });
+    const turn = { ...turnOf(ALICE, 'C0ALICE', '1.1'), conversationId: 'conv-1', sourceThreadTs: '9.9' };
+    const { mcpServers } = await builder.buildConfig(turn);
+    const client = await connectInProcess((mcpServers as Record<string, any>)['slack-mcp'].instance);
+    const say = (args: Record<string, unknown>) => client.callTool({ name: 'send_thread_message', arguments: args });
+    expect(JSON.parse(textOf(await say({ text: 'half way' })))).toMatchObject({ sent: true, message_ts: '7.0' });
+    await say({ text: 'elsewhere', thread: 'source' });
+    await client.close();
+    const [work, source] = send.mock.calls.map((c) => (c as unknown[])[0]);
+    expect(work).toMatchObject({ threadTs: '1.1', markdown: 'half way', conversationId: 'conv-1' });
+    expect(source).toMatchObject({ threadTs: '9.9', markdown: 'elsewhere' });
+    expect(source).not.toHaveProperty('conversationId');
+  });
+});
+
 describe('two turns at once', () => {
   it('each server keeps the identity, thread and files of the turn it was made for', async () => {
     const [alice, admin] = await Promise.all([

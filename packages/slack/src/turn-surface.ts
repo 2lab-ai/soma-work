@@ -215,6 +215,13 @@ interface TurnState {
   /** Text handed to this turn, shown or still waiting. */
   textsGiven: number;
   /**
+   * A message of the model's own (`send_thread_message`) landed below this turn's stream (.prd/49 D9): what the turn
+   * says from then on goes below that message, as posts — never into the stream above it.
+   */
+  overtaken?: boolean;
+  /** `chat.startStream` was asked for: from here on the stream stands above whatever lands later, its ts known or not. */
+  streamAsked?: boolean;
+  /**
    * U10a — set once Slack has EXPLICITLY rejected a native task/plan chunk
    * payload on this stream (`invalid_blocks`, unknown chunk type, …). From
    * then on `renderTasksNow` takes the current B2 plan-message fallback for the
@@ -601,6 +608,7 @@ export class TurnSurface {
         startArgs.recipient_user_id = ctx.recipientUserId;
         startArgs.recipient_team_id = ctx.recipientTeamId;
       }
+      state.streamAsked = true;
       const result: { ts?: string } = await (client.chat as any).startStream(startArgs);
       if (this.turns.get(ctx.turnId) !== state || state.closing) {
         // The turn ended, or a supersede cleaned it up, while startStream was in
@@ -659,6 +667,17 @@ export class TurnSurface {
   }
 
   /**
+   * The model sent a message of its own into this thread (`thread-output`): the open turns there no longer hold the
+   * thread's last words (.prd/49 D9). A turn whose stream is not open yet opens below that message.
+   */
+  noteInterleaved(channelId: string, threadTs: string): void {
+    for (const state of this.turns.values()) {
+      if (state.streamAsked && state.ctx.channelId === channelId && state.ctx.threadTs === threadTs)
+        state.overtaken = true;
+    }
+  }
+
+  /**
    * Append a markdown chunk to the active stream, behind everything the thread was given before it. `text` may still
    * be on its way (a footer that asks the network): its place is kept.
    *
@@ -694,12 +713,13 @@ export class TurnSurface {
 
   private async append(turnId: string, text: string): Promise<boolean> {
     const state = this.turns.get(turnId);
-    if (!text.trim() || !state || !state.streamTs || state.closing) {
-      this.logger.debug('appendText: no open stream', {
+    if (!text.trim() || !state || !state.streamTs || state.closing || state.overtaken) {
+      this.logger.debug('appendText: no stream to write to', {
         turnId,
         hasState: !!state,
         hasStreamTs: !!state?.streamTs,
         closing: state?.closing,
+        overtaken: state?.overtaken,
       });
       return false;
     }
@@ -1134,7 +1154,9 @@ export class TurnSurface {
     // when the channel exposes the pure block builder (older doubles fall
     // through to the text fallback send below), and only with a
     // live stream to append to.
-    const consolidate = b5Expected && typeof channel?.buildCompletionBlocks === 'function' && !!state.streamTs;
+    // Not onto a stream the thread has moved past: the card goes below the answer, as its own message.
+    const consolidate =
+      b5Expected && typeof channel?.buildCompletionBlocks === 'function' && !!state.streamTs && !state.overtaken;
 
     // The snapshot MUST be resolved BEFORE `stopStream` on the consolidated
     // path: Slack appends the blocks as part of the close, so there is no
@@ -1817,6 +1839,27 @@ export class TurnSurface {
         origin,
         reason,
         error: describeSlackError(result.error),
+      });
+    }
+    await this.dropBlankStream(state, streamTs);
+  }
+
+  /**
+   * A stream that is over and never showed anything — the turn's words went below another message, or it had none — is a
+   * blank message in the thread: it goes. (Not one closed with the completion card on it: `closeStreamWithCompletion`
+   * does not come here.) A thread reply only, never a message that could be the thread's root.
+   */
+  private async dropBlankStream(state: TurnState, streamTs: string): Promise<void> {
+    if (state.appendedChunks > 0 || state.lastTaskChunkSignature || !state.ctx.threadTs) return;
+    const slackApi = this.deps.slackApi as Partial<SlackApiHelper>;
+    if (typeof slackApi.deleteMessage !== 'function') return;
+    try {
+      await slackApi.deleteMessage(state.ctx.channelId, streamTs);
+    } catch (err) {
+      this.logger.debug('blank stream message not removed', {
+        turnId: state.ctx.turnId,
+        streamTs,
+        error: describeSlackError(err),
       });
     }
   }

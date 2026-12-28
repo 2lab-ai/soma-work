@@ -15,7 +15,7 @@ import {
   SessionLinkDirectiveHandler,
   SourceWorkingDirDirectiveHandler,
 } from './directives';
-import { markdownToBlocks, thinkingToQuoteBlock } from './formatters';
+import { thinkingToQuoteBlock } from './formatters';
 // Direct module imports — going through the barrel (`./index`) creates a
 // `slack/index.ts → stream-processor.ts → index.ts` cycle that breaks
 // tree-shaking and risks init-order issues. See #745.
@@ -34,6 +34,7 @@ import {
 import type { RequestAbortReason } from './request-coordinator';
 import { type CapturedLink, linksInText } from './session-link-capture';
 import type { SessionLinks } from './thread-header-builder';
+import { sendMarkdown } from './thread-output';
 import type { EndTurnInfo } from './thread-surface';
 import { ToolFormatter } from './tool-formatter';
 import { UserChoiceHandler } from './user-choice-handler';
@@ -602,6 +603,12 @@ export interface StreamCallbacks {
    * stripped), for the host to record. Called only when there is at least one. Bookkeeping — a throw is swallowed.
    */
   onLinksMentioned?: (links: CapturedLink[], context: StreamContext) => void;
+  /**
+   * .prd/49 §4 — the turn said a text, as it says it. `text` is the segment as the turn's text holds it
+   * (`StreamResult.collectedText`); `shown` what a reader may see of it — '' for a transport error, a host turn's
+   * silence. Bookkeeping: a throw is swallowed.
+   */
+  onAssistantText?: (said: { text: string; shown: string }) => void;
   /** Called when model outputs channel_message JSON directive */
   onChannelMessageDetected?: (messageText: string, context: StreamContext) => Promise<void>;
   /** Called once per valid release_notes JSON directive (a multi-repo deploy emits several) */
@@ -1033,6 +1040,17 @@ export class AgentStreamProcessor {
     this.writeWorkLog(context, entry);
   }
 
+  /** Tell the host what the turn just said ({@link StreamCallbacks.onAssistantText}). */
+  private noteSaid(text: string, shown: string): void {
+    try {
+      this.callbacks.onAssistantText?.({ text, shown });
+    } catch (err) {
+      this.logger.debug('onAssistantText callback threw — ignored', {
+        error: (err as Error)?.message ?? String(err),
+      });
+    }
+  }
+
   /**
    * Hold a narration entry until the turn shows whether this segment is the
    * final answer (see {@link PendingNarration}). A previous held entry is
@@ -1260,6 +1278,7 @@ export class AgentStreamProcessor {
           // frame's anchor goes) (round 3, astra).
           await this.tryReturnIterator(iterator, this.safeguardFlag ? 'safeguard' : 'abort');
           const interruptFlush = this.flushTextOnExplicitInterrupt(textBuf, context, abortSignal);
+          this.keepCutOffText(textBuf, context);
           this.settleNarration(context);
           this.emitAgentEvent(context, { kind: 'turn_end', ts: Date.now() });
           return {
@@ -1283,6 +1302,7 @@ export class AgentStreamProcessor {
           // signal on its own. Throws are harmless here.
           await this.tryReturnIterator(iterator, 'abort');
           const interruptFlush = this.flushTextOnExplicitInterrupt(textBuf, context, abortSignal);
+          this.keepCutOffText(textBuf, context);
           this.settleNarration(context);
           this.emitAgentEvent(context, { kind: 'turn_end', ts: Date.now() });
           return {
@@ -1308,6 +1328,7 @@ export class AgentStreamProcessor {
             }
           }
           await this.tryReturnIterator(iterator, 'idle timeout');
+          this.keepCutOffText(textBuf, context);
           this.settleNarration(context);
           this.emitAgentEvent(context, { kind: 'turn_end', ts: Date.now() });
           return { success: true, messageCount: currentMessages.length, aborted: true, ...this.safeguardFlagResult() };
@@ -1580,6 +1601,7 @@ export class AgentStreamProcessor {
       // #1473 — the turn's loop runs ahead of this reader: a reader that fails stops it (bounded), or the loop would
       // keep reading the CLI into a buffer nobody draws.
       await this.tryReturnIterator(iterator, 'error');
+      this.keepCutOffText(textBuf, context);
       this.settleNarration(context);
       this.emitAgentEvent(context, { kind: 'turn_end', ts: Date.now() });
       if (error.name === 'AbortError') {
@@ -1990,6 +2012,7 @@ export class AgentStreamProcessor {
       this.recordSegment(textContent, incidentSegment);
       this.lastShownSegment = incidentSegment;
       this.holdNarration(context, incidentSegment, textContent);
+      this.noteSaid(textContent, textContent);
       await this.publishIncidentText(textContent, context);
       return;
     }
@@ -2014,6 +2037,7 @@ export class AgentStreamProcessor {
     this.lastTextWasSilence = context.isUserInputTurn === false && textIsSilencePlaceholder(textContent);
     if (this.lastTextWasSilence) {
       segment.shown = '';
+      this.noteSaid(textContent, '');
       return;
     }
     this.lastShownSegment = segment;
@@ -2049,6 +2073,7 @@ export class AgentStreamProcessor {
 
     // Check for user choice JSON
     const { choice, choices, textWithoutChoice } = UserChoiceHandler.extractUserChoice(textContent);
+    this.noteSaid(textContent, choice || choices ? textWithoutChoice : textContent);
 
     if (choices) {
       this._hasUserChoice = true;
@@ -2533,6 +2558,7 @@ export class AgentStreamProcessor {
    * the turn's ending. A held narration entry for this segment is replaced.
    */
   private suppressLeak(context: StreamContext, segment: SegmentFate): void {
+    this.noteSaid(segment.shown, '');
     segment.fate = 'suppressed';
     this.suppressedByTrimmed.set(segment.shown.trim(), segment);
     if (this.pendingNarration?.segment === segment) this.pendingNarration = undefined;
@@ -2771,6 +2797,21 @@ export class AgentStreamProcessor {
   }
 
   /**
+   * .prd/49 D11 — the turn ended (stopped, timed out, failed) with a text received and not handled yet: it goes to the
+   * records — the work log and the conversation — so a turn's last words are not lost with it. Never to Slack: what an
+   * ending turn still shows there is {@link flushTextOnExplicitInterrupt}'s to decide.
+   */
+  private keepCutOffText(textBuf: string[], context: StreamContext): void {
+    const text = stripEchoedDisplayLangTag(textBuf.join(''));
+    textBuf.length = 0;
+    if (!text.trim()) return;
+    const leak =
+      textIndicatesPromptTooLong(text) || this.noteSafeguardFlag(text) || textIndicatesCompactionErrorLeak(text);
+    this.emitWorkLog(context, { kind: leak ? 'error' : 'narration', text });
+    this.noteSaid(text, leak ? '' : text);
+  }
+
+  /**
    * A11 — rescue the assistant text still sitting in the render-group buffer
    * when an EXPLICIT user interrupt (`Send now`, `RequestAbortReason
    * 'user-interrupted'`) ends the turn.
@@ -2836,6 +2877,7 @@ export class AgentStreamProcessor {
       return undefined;
     }
     this.emitWorkLog(context, { kind: 'narration', text: pending });
+    this.noteSaid(pending, pending);
     // Spec 10 §3.2-3: an interrupted turn has no final answer, so what is
     // left is narration — kept in the work log, not on Slack, below
     // `compact`. A deliberate drop, not a lost rescue.
@@ -2950,58 +2992,12 @@ export class AgentStreamProcessor {
     await post();
   }
 
+  /** The thread's one sender (`thread-output`, .prd/49 §3), through this turn's `say`. */
   private async postWithBlockKit(text: string, context: StreamContext): Promise<void> {
-    const tag = this.vtag(OutputFlag.FINAL_RESULT, context);
-    const { blocks, fallbackText, overflow } = markdownToBlocks(text);
-
-    try {
-      if (blocks.length > 0) {
-        await context.say({
-          text: tag + fallbackText,
-          blocks,
-          thread_ts: context.threadTs,
-        });
-
-        // Send overflow messages
-        for (const overflowBlocks of overflow) {
-          await context.say({
-            text: '_(continued)_',
-            blocks: overflowBlocks,
-            thread_ts: context.threadTs,
-          });
-        }
-      } else {
-        // No blocks produced — use plain text fallback
-        await context.say({
-          text: tag + fallbackText,
-          thread_ts: context.threadTs,
-        });
-      }
-    } catch (error: any) {
-      // Fallback: if Block Kit fails, send as plain text
-      const slackError = error?.data?.error;
-      const isBlockKitError =
-        slackError === 'invalid_blocks' ||
-        slackError === 'invalid_attachments' ||
-        slackError === 'too_many_blocks' ||
-        slackError === 'invalid_blocks_format' ||
-        slackError === 'msg_blocks_too_long';
-
-      if (isBlockKitError) {
-        this.logger.warn('Block Kit rendering failed, falling back to plain text', {
-          slackError,
-          error: error.message,
-          blockCount: blocks.length,
-        });
-        const formatted = MessageFormatter.formatMessage(text, true);
-        await context.say({
-          text: tag + formatted,
-          thread_ts: context.threadTs,
-        });
-      } else {
-        throw error;
-      }
-    }
+    const sent = await sendMarkdown((message) => context.say({ ...message, thread_ts: context.threadTs }), text, {
+      tag: this.vtag(OutputFlag.FINAL_RESULT, context),
+    });
+    if (sent.error) throw sent.error;
   }
 
   /**

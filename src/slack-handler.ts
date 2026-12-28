@@ -35,6 +35,7 @@ import { isAdmittedReplay } from '@soma/slack/replay-admission';
 import { buildSafeguardRefusalBlocks, decideSafeguardGate, safeguardRefusalNotice } from '@soma/slack/safeguard';
 import { markPersonStop, type ShutdownStamping } from '@soma/slack/session-manager';
 import { sayPostSwitches } from '@soma/slack/stream-processor';
+import { createThreadOutput } from '@soma/slack/thread-output';
 import { TurnTiming } from '@soma/slack/turn-timing';
 import { HandoffAbortError, isZHandoffWorkflow } from 'somalib/model-commands/handoff-parser';
 import type { SessionLinks } from 'somalib/model-commands/session-types';
@@ -53,7 +54,7 @@ import {
   noteInstructionRunEnded,
   noteInstructionStage,
 } from './conversation/instruction-progress';
-import { captureUserMedia, getConversation, recordUserTurn } from './conversation/recorder';
+import { assistantThreadVoice, captureUserMedia, getConversation, recordUserTurn } from './conversation/recorder';
 import { readWorkLog } from './conversation/work-log';
 import { FileHandler, type ProcessedFile } from './file-handler';
 import { buildIncidentAttemptOutput } from './incident/attempt-output';
@@ -963,6 +964,16 @@ export class SlackHandler {
       // fence's, not a control token (`getFollowupSurfaceView`).
       getFollowupView: (sessionKey: string) => this.getFollowupSurfaceView(sessionKey),
     });
+
+    // .prd/49 §3 — what the model says in a thread by itself (the message tool) goes out here, as the turn's answer does:
+    // same rules, same order. The answer of the turn that said it then goes below it.
+    this.claudeHandler.setThreadOutput?.(
+      createThreadOutput(this.slackApi, {
+        onLanded: (channel, threadTs) => this.threadPanel.noteInterleaved(channel, threadTs),
+        // What it said there is part of its answer in the conversation too (.prd/49 §4).
+        voiceIn: assistantThreadVoice,
+      }),
+    );
 
     // Command routing
     const commandDeps: CommandDependencies = {

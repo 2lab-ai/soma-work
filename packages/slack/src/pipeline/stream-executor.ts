@@ -250,6 +250,14 @@ export interface EnvSkillHandoffOutcome {
   reason?: string;
 }
 
+/** A running turn's answer in the host's conversation, as it is given (.prd/49 §4): its words go to it alone. */
+export interface AssistantSpeech {
+  /** It said something. `shown` is what a reader sees of it ('' = nothing: a transport error, a question's form). */
+  say(said: { text: string; shown: string }): void;
+  /** However the turn ended: what it had said is its answer. Nothing is left to do after `recordAssistantTurn`. */
+  end(): void;
+}
+
 export interface StreamExecutorProviders {
   parseModelCommandRunResponse?: (result: unknown) => any;
   /**
@@ -279,7 +287,13 @@ export interface StreamExecutorProviders {
   isApiLikeError?: (error: unknown) => boolean;
   shouldShowStatusBlock?: (status: any) => boolean;
   createConversation?: (channel: string, threadTs: string, user: string, userName: string) => string;
-  recordAssistantTurn?: (conversationId: string, text: string) => void;
+  /** `speech` — what the turn said on the way, when it did: this text settles that answer. */
+  recordAssistantTurn?: (conversationId: string, text: string, speech?: AssistantSpeech) => void;
+  /**
+   * .prd/49 §4 — the turn begins to speak in this conversation: the host's answer of it grows by what it says, until its
+   * end (called however the turn ends). Fire-and-forget; must never throw. No-op by default.
+   */
+  beginAssistantSpeech?: (conversationId: string) => AssistantSpeech;
   /**
    * SSOT 2026-11-02 T7 — an Executive Summary landed (the session already holds its TL;DR,
    * `executiveSummary`): the host puts the whole summary in the dashboard's chat and pushes the
@@ -418,6 +432,7 @@ let streamExecutorProviders: Required<StreamExecutorProviders> = {
   shouldShowStatusBlock: () => false,
   createConversation: () => '',
   recordAssistantTurn: () => {},
+  beginAssistantSpeech: () => ({ say: () => {}, end: () => {} }),
   recordExecutiveSummary: () => {},
   recordUserTurn: () => {},
   recordCompactResult: () => {},
@@ -481,8 +496,8 @@ const isApiLikeError = (error: unknown) => streamExecutorProviders.isApiLikeErro
 const shouldShowStatusBlock = (status: any) => streamExecutorProviders.shouldShowStatusBlock(status);
 const createConversation = (channel: string, threadTs: string, user: string, userName: string) =>
   streamExecutorProviders.createConversation(channel, threadTs, user, userName);
-const recordAssistantTurn = (conversationId: string, text: string) =>
-  streamExecutorProviders.recordAssistantTurn(conversationId, text);
+const recordAssistantTurn = (conversationId: string, text: string, speech: AssistantSpeech | undefined) =>
+  streamExecutorProviders.recordAssistantTurn(conversationId, text, speech);
 const recordUserTurn = (
   conversationId: string,
   text: string,
@@ -1587,6 +1602,8 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       );
     }
 
+    /** This turn's answer in the session's conversation (.prd/49 §4), as it is given. */
+    let speech: AssistantSpeech | undefined;
     let toolChoicePending = false;
     /**
      * A choice this turn asked was registered as open — the open-choice bit
@@ -1964,6 +1981,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
           this.logger.error('Failed to auto-create conversation', err);
         }
       }
+      if (session.conversationId) speech = streamExecutorProviders.beginAssistantSpeech(session.conversationId);
       if (session.conversationId && hasInput) {
         // Copy the files now — before the model can touch them and before the
         // end-of-turn cleanup deletes them. A failed capture never costs the turn.
@@ -2588,6 +2606,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         onUpdateMessage: async (ch, ts, text) => {
           await this.updateToolCallMessage(ch, ts, text);
         },
+        onAssistantText: (said) => speech?.say(said),
         // The links a reply names join the history; one becomes current only when its kind has none.
         onLinksMentioned: (links) => this.noteLinks(session, sessionKey, channel, threadTs, links, 'if-empty'),
         onSessionLinksDetected: async (links) => {
@@ -3365,7 +3384,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
 
       // Record assistant turn (fire-and-forget, non-blocking)
       if (session.conversationId && streamResult.collectedText) {
-        recordAssistantTurn(session.conversationId, streamResult.collectedText);
+        recordAssistantTurn(session.conversationId, streamResult.collectedText, speech);
       }
 
       // Auto-update hierarchical memory: append a per-turn episodic breadcrumb.
@@ -3957,6 +3976,9 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         handled: retryAfterMs === undefined,
       };
     } finally {
+      // However it ended: what it said so far is its answer (after `recordAssistantTurn` there is nothing left to do).
+      speech?.end();
+
       // Idempotent: if end/fail already ran (catch or early-return path
       // inside try), TurnSurface state is cleared and this is a no-op.
       // Covers success-path exits via return from the try block.
