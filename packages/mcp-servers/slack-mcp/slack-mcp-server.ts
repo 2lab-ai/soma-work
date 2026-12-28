@@ -119,12 +119,10 @@ export class SlackMcpServer extends BaseMcpServer {
   private token: string;
   private context: SlackMcpContext;
   private readonly threadOutput: ThreadOutputPort | undefined;
-  private readonly onPosted: SlackMcpHost['onPosted'];
 
   constructor(env: McpServerEnv, host: SlackMcpHost = {}) {
     super('slack-mcp', env, '4.0.0');
     this.threadOutput = host.threadOutput;
-    this.onPosted = host.onPosted;
 
     const token = this.env.SLACK_BOT_TOKEN;
     if (!token) {
@@ -637,12 +635,30 @@ export class SlackMcpServer extends BaseMcpServer {
       const version = await this.uploadVersion(file, displayName, artifactKey);
       const comment = commentWithVersion(version?.note ?? '', initialComment);
       if (comment) uploadArgs.initial_comment = comment;
-      const uploadedFile = await uploadFile(this.slack, file, uploadArgs, callSignal.getStore());
+      const uploadedFile = await uploadFile(
+        this.slack,
+        file,
+        uploadArgs,
+        callSignal.getStore(),
+        this.sharing(uploadArgs.channel_id, uploadArgs.thread_ts),
+      );
       // Not a new version when unchanged: the daemon keeps the version it has.
       if (version && version.changed !== false && uploadedFile?.id)
         this.uploadVersions.remember(uploadedFile.id, version);
       return { version, uploadedFile };
     });
+  }
+
+  /** The call that puts something in a thread, in that thread's line (the host's), told as landed once Slack has it. */
+  private sharing(channel: string, threadTs: string): <T>(post: () => Promise<T>) => Promise<T> {
+    const host = this.threadOutput;
+    if (!host) return (post) => post();
+    return (post) =>
+      host.place(channel, threadTs, async (landed) => {
+        const done = await post();
+        landed();
+        return done;
+      });
   }
 
   // ── send_file ──────────────────────────────────────────
@@ -688,7 +704,6 @@ export class SlackMcpServer extends BaseMcpServer {
       if (!uploadedFile?.id) {
         throw new Error('File upload succeeded but Slack returned no file metadata');
       }
-      this.onPosted?.(resolved.channel, resolved.threadTs);
 
       this.logger.info('File uploaded', { name: displayName, size, file_id: uploadedFile.id });
 
@@ -765,7 +780,6 @@ export class SlackMcpServer extends BaseMcpServer {
       if (!uploadedFile?.id) {
         throw new Error('Media upload succeeded but Slack returned no file metadata');
       }
-      this.onPosted?.(resolved.channel, resolved.threadTs);
 
       this.logger.info('Media uploaded', { name: displayName, size, file_id: uploadedFile.id, media_type });
 
@@ -801,8 +815,12 @@ export class SlackMcpServer extends BaseMcpServer {
     thread?: string;
   }): Promise<ToolResult> {
     const resolved = this.resolveThread(args.thread);
-    const reply = await postLink(this.slack as unknown as LinkClient, resolved, args);
-    this.onPosted?.(resolved.channel, resolved.threadTs);
+    const reply = await postLink(
+      this.slack as unknown as LinkClient,
+      resolved,
+      args,
+      this.sharing(resolved.channel, resolved.threadTs),
+    );
     this.logger.info('Link sent', { url: reply.url, ts: reply.ts, thread: args.thread || 'work' });
     return { content: [{ type: 'text' as const, text: JSON.stringify(reply) }] };
   }

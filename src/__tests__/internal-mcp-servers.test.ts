@@ -150,7 +150,7 @@ describe('what the model says in a thread (.prd/49 §3)', () => {
   it('goes out through the host, and only the work thread is the conversation it speaks in', async () => {
     const builder = new McpConfigBuilder(manager());
     const send = vi.fn(async () => ({ ts: '7.0', overflowTs: [] }));
-    builder.setThreadOutput({ send, noteLanded: vi.fn() });
+    builder.setThreadOutput({ send, place: async (_channel, _thread, work) => work(() => {}) });
     const turn = { ...turnOf(ALICE, 'C0ALICE', '1.1'), conversationId: 'conv-1', sourceThreadTs: '9.9' };
     const { mcpServers } = await builder.buildConfig(turn);
     const client = await connectInProcess((mcpServers as Record<string, any>)['slack-mcp'].instance);

@@ -68,6 +68,8 @@ export async function uploadFile(
   file: string,
   { filename, title, alt_text, ...where }: Upload,
   signal?: AbortSignal,
+  /** Runs the one call that puts the file in the thread: its bytes are with Slack by then, however long they took. */
+  share: <T>(post: () => Promise<T>) => Promise<T> = (post) => post(),
 ): Promise<Record<string, any> | undefined> {
   const source = await open(file);
   try {
@@ -79,10 +81,9 @@ export async function uploadFile(
     });
     if (!upload_url || !file_id) throw new Error('File upload failed: Slack gave no address to send the file to');
     await sendBytes(upload_url, source, size, signal);
-    const done = await slack.files.completeUploadExternal({
-      files: [{ id: file_id, title: title ?? filename }],
-      ...where,
-    });
+    const done = await share(() =>
+      slack.files.completeUploadExternal({ files: [{ id: file_id, title: title ?? filename }], ...where }),
+    );
     return (done.files as Array<Record<string, any>> | undefined)?.[0];
   } finally {
     await source.close();
