@@ -106,7 +106,7 @@ import { EXIT_ALREADY_RUNNING, EXIT_FAILURE, EXIT_OK, EXIT_REVOKED, EXIT_UPDATE_
 import { makeDir, writeFileAtomic } from './fs-util';
 import { type MachineInfo, machineInfo } from './machine';
 import { overlapping, pathLinkFolders, runnablePath, TURN_TEMP_ROOTS } from './node-env';
-import { materializeProfile, programFolders } from './node-profile';
+import { materializeProfile, type ProfileReadKind, programFolders } from './node-profile';
 import { createNodeReadServer } from './node-reads';
 import { AgentHomeError, requireAgentHome } from './ownership';
 import { answerPathFacts } from './path-facts';
@@ -743,7 +743,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
     let nextProfileCall = PROFILE_CALL_FIRST_ID;
     const profileRead = (
       token: string | undefined,
-      kind: 'plugin' | 'upload',
+      kind: ProfileReadKind,
       id: string,
       offset: number,
       length: number,
