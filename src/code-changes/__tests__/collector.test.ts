@@ -1343,6 +1343,34 @@ describe('reads that do not need each other (.prd/49 D5, #1722)', () => {
     expect(result.missed).toEqual(['api', '#2']);
   });
 
+  it('a checkout that breaks while others are read: it is named, the others are over first, the record stays', async () => {
+    const st = store();
+    const input = { conversationId: 'c1', owner: { id: 'U1', name: 'o' }, dirs: ['/w'], startedAt: START, prUrls: [] };
+    const dirs = { listCheckoutDirs: async () => ({ dirs: ['/w/a', '/w/b', '/w/c'] }) };
+    const read = async ({ dir }: { dir: string }) => checkout({ id: dir, dir: path.basename(dir) });
+    await collectCodeChanges(input, { ...prDeps({}), ...dirs, store: st, checkoutChanges: read as never });
+    const before = st.read('c1');
+    const ends: string[] = [];
+    let live = 0;
+    const broken = collectCodeChanges(input, {
+      ...prDeps({}),
+      ...dirs,
+      store: st,
+      checkoutChanges: (async (o: { dir: string }) => {
+        live++;
+        await new Promise((r) => setTimeout(r, o.dir === '/w/b' ? 1 : 20));
+        live--;
+        if (o.dir === '/w/b') throw new Error('disk');
+        return read(o);
+      }) as never,
+      step: (kind, target) => (found) => void ends.push(`${kind} ${target ?? ''} ${!!found?.failed}`),
+    });
+    await expect(broken).rejects.toThrow('disk');
+    expect(live).toBe(0);
+    expect(ends).toEqual(['scan  false', 'checkout b true', 'checkout a false', 'checkout c false']);
+    expect(st.read('c1')).toEqual(before);
+  });
+
   it('PR files that did not arrive whole, or of a head that moved meanwhile, count as not read this time', async () => {
     const input = { conversationId: 'c1', owner: { id: 'U1', name: 'o' }, dirs: [], startedAt: START, prUrls: urls(1) };
     const none = { listCheckoutDirs: async () => ({ dirs: [] }) };
