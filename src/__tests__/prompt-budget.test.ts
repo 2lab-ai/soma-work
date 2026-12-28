@@ -64,8 +64,10 @@ const ONE_OFF_BUDGET: Record<string, number> = {
 // chars, agents 10,603 -> 2,359; the budget follows so the saving cannot grow back unnoticed.
 // using-human-readable added: the listing stood at 15,497 of 15,500, so a new skill cannot fit without a raise.
 // Its description is 312 chars; the total is 15,809.
+// 2026-12-28: its special cases became four skills of their own (human-readable-*), so that each can be changed alone.
+// Their descriptions are 564 chars together; the total is 16,444.
 const LISTING_BUDGET = {
-  skills: { total: 15_900, each: 400 },
+  skills: { total: 16_500, each: 400 },
   agents: { total: 3_000, each: 400 },
 };
 
