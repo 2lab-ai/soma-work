@@ -183,6 +183,8 @@ describe('a project’s chat', () => {
       expect((await say(OTHER, 'paint it')).body).toMatchObject({ ok: true, held: true });
       expect(await seen(OTHER)).toMatchObject([{ text: 'paint it', state: 'held', mine: true }]);
       expect(await seen(OWNER)).toMatchObject([{ text: 'paint it', state: 'held', name: OTHER }]);
+      expect(await seen(ADMIN)).toMatchObject([{ text: 'paint it', state: 'held', name: OTHER }]);
+      expect(await seen(THIRD)).toEqual([]);
       leave = { by: OWNER };
       chats.look();
       await answered(2);
@@ -219,9 +221,20 @@ describe('a project’s chat', () => {
         const turn = store.startTurn({ kind: 'report', userId: OWNER, postIds: [], eventIds: [] });
         store.endTurn(turn.id, {
           posts: 'answered',
-          post: { id: `a-${text}`, text, tasks: tasks.map((taskId) => ({ taskId, how: 'report' as const })), about },
+          post: {
+            id: `a-${text}`,
+            text,
+            tasks: tasks.map((taskId) => ({ taskId, how: 'report' as const })),
+            suggestions: [
+              { id: `s-${text}`, title: 'Go on', context: '', state: 'open', taskId: tasks[tasks.length - 1], ...said },
+            ],
+            about,
+          },
+          about,
+          usage: { costUsd: 1, tokens: { input: 10, output: 1, cacheWrite: 0, cacheRead: 0 } },
         });
       };
+      const said = { userId: OWNER, rootPostId: 'u-1', words: '' };
       post('open news', ['open1', 'secret1']);
       post('secret news', ['secret1'], ['secret1']);
       expect((await seen(OWNER)).map(({ text, tasks }) => [text, tasks.length])).toEqual([
@@ -232,6 +245,17 @@ describe('a project’s chat', () => {
       expect(theirs.body.posts).toMatchObject([{ text: 'open news', tasks: [{ taskId: 'open1' }] }]);
       expect(JSON.stringify(theirs.body)).not.toContain('secret');
       expect(await seen(ADMIN)).toHaveLength(2);
+      // What the chat used on it is in no sum of theirs either.
+      const used = async (who: string) => {
+        const at = async (url: string) =>
+          JSON.parse((await inject({ method: 'GET', url, headers: await signIn(who) })).body);
+        const view = await at(`/api/projects/${project.id}`);
+        const [row] = (await at('/api/projects')).projects;
+        return [view.chatUsage.turns, view.chatUsage.costUsd, view.usage.tokens.input, view.costUsd, row.costUsd];
+      };
+      expect(await used(OTHER)).toEqual([1, 1, 10, 1, 1]);
+      expect(await used(OWNER)).toEqual([2, 2, 20, 2, 2]);
+      expect(await used(ADMIN)).toEqual([2, 2, 20, 2, 2]);
     });
 
     it('may not start a suggestion of it, or answer for someone', async () => {

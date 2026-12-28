@@ -69,6 +69,9 @@ export interface HostToolTurnResult {
 }
 
 const STOPPED = 'the turn was stopped';
+/** A turn that nothing comes from for this long hangs: the CLI itself gives up a call to a model sooner (10 minutes). */
+export const SILENT_MAX_MS = 15 * 60_000;
+const SILENT = `nothing came of the turn for ${SILENT_MAX_MS / 60_000} minutes`;
 
 /**
  * What a turn used that did not live to its result, which has the count otherwise: each call to the model tells what it
@@ -138,14 +141,17 @@ export function hostTurnDecision(
 
 export async function runHostToolTurn(input: HostToolTurnInput): Promise<HostToolTurnResult> {
   if (input.signal.aborted) return { end: 'stopped', text: '' };
+  /** Aborted by whoever stops the turn, or by its own silence. */
+  const abort = new AbortController();
   const server = createSdkMcpServer({
     name: input.server,
     tools: input.tools.map((each) =>
       tool(each.name, each.description, each.params, async (args: Record<string, unknown>) => {
-        // Stopped between the check and the call: what a person stopped starts nothing more.
-        const { text, isError } = input.signal.aborted
-          ? { text: STOPPED, isError: true as const }
-          : await each.run(args ?? {});
+        // Stopped between the check and the call: what a person stopped, or was given up, starts nothing more.
+        const { text, isError } =
+          input.signal.aborted || abort.signal.aborted
+            ? { text: STOPPED, isError: true as const }
+            : await each.run(args ?? {});
         return { content: [{ type: 'text' as const, text }], ...(isError ? { isError } : {}) };
       }),
     ),
@@ -161,7 +167,6 @@ export async function runHostToolTurn(input: HostToolTurnInput): Promise<HostToo
       },
     };
   };
-  const abort = new AbortController();
   const stop = () => abort.abort('stopped');
   input.signal.addEventListener('abort', stop, { once: true });
   const options: Options = {
@@ -192,8 +197,19 @@ export async function runHostToolTurn(input: HostToolTurnInput): Promise<HostToo
   let growing = '';
   let usage: AgentUsage | undefined;
   let end: HostToolTurnResult | undefined;
+  let silent = false;
+  let silence: ReturnType<typeof setTimeout> | undefined;
+  const heard = () => {
+    clearTimeout(silence);
+    silence = setTimeout(() => {
+      silent = true;
+      abort.abort('silent');
+    }, SILENT_MAX_MS);
+  };
   try {
+    heard();
     for await (const message of query({ prompt: oneMessage(input.content), options })) {
+      heard();
       calls.read(message);
       for (const event of dialogEventsOf(message)) {
         if (event.type === 'text_delta') {
@@ -218,14 +234,16 @@ export async function runHostToolTurn(input: HostToolTurnInput): Promise<HostToo
       break;
     }
   } catch (error) {
-    if (!end) end = { end: 'failed', text: growing || said, error: (error as Error)?.message ?? String(error) };
+    const why = silent ? SILENT : ((error as Error)?.message ?? String(error));
+    if (!end) end = { end: 'failed', text: growing || said, error: why };
   } finally {
+    clearTimeout(silence);
     input.signal.removeEventListener('abort', stop);
   }
   usage ??= calls.usage();
   if (input.signal.aborted) return { end: 'stopped', text: growing || said, ...(usage ? { usage } : {}) };
   return {
-    ...(end ?? { end: 'failed', text: growing || said, error: 'the turn ended without a result' }),
+    ...(end ?? { end: 'failed', text: growing || said, error: silent ? SILENT : 'the turn ended without a result' }),
     ...(usage ? { usage } : {}),
   };
 }

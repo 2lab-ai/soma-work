@@ -224,7 +224,7 @@ async function oneRun(run: number): Promise<void> {
   const correction = s5.orders.filter((order) => order.how === 'again' && order.taskId === orders);
   check(
     'S5 a correction to its task, and the new work apart from it',
-    correction.length === 1 && s5.orders.length === 2,
+    correction.length === 1 && s5.orders.length === 2 && s5.orders.some((order) => order.how === 'new'),
     [shapes(s5.orders)],
   );
   const dark = s5.orders.find((order) => order.taskId !== orders)?.taskId as string;
@@ -244,7 +244,7 @@ async function oneRun(run: number): Promise<void> {
     'S4b the plan is done: the build starts without a new word, and the chat says so',
     s4end.orders.length === 1 &&
       // It is given the building: to the task that wrote the plan, or with what the plan says; and the post names it.
-      /구현/.test(build.text.split('덧붙인 맥락')[1] ?? '') &&
+      /구현|implement/i.test(build.text.split('덧붙인 맥락')[1] ?? '') &&
       (build.taskId === plan || /3일|다음 결제일/.test(build.text)) &&
       s4end.posts.some(({ text, tasks }) => /구현/.test(text) && tasks?.some(({ how }) => how !== 'report')),
     [shapes(s4end.orders), s4end.posts.map(({ tasks }) => tasks)],

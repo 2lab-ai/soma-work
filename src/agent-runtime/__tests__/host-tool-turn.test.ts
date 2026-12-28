@@ -3,11 +3,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
 type Handler = (args: Record<string, unknown>) => Promise<unknown>;
+const HANGS = 'hangs';
 const fake = vi.hoisted(() => ({
   options: undefined as Record<string, any> | undefined,
   prompt: undefined as AsyncIterable<unknown> | undefined,
   messages: [] as unknown[],
-  tools: new Map<string, unknown>(),
   onMessage: undefined as ((n: number) => void) | undefined,
 }));
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
@@ -18,16 +18,24 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
       for (const [n, message] of fake.messages.entries()) {
         fake.onMessage?.(n);
         if (message instanceof Error) throw message;
+        if (message === HANGS) {
+          const { signal } = options.abortController as AbortController;
+          await new Promise((_, reject) => signal.addEventListener('abort', () => reject(new Error('aborted'))));
+        }
         yield message;
       }
     })();
   },
-  createSdkMcpServer: ({ name }: { name: string }) => ({ name }),
-  tool: (name: string, _description: string, _shape: unknown, run: unknown) => fake.tools.set(name, run),
+  createSdkMcpServer: (given: object) => given,
+  tool: (name: string, _description: string, _shape: unknown, run: unknown) => ({ name, run }),
 }));
 vi.mock('../claude-child-process-registry', () => ({ createTrackedClaudeProcessSpawner: () => undefined }));
 
-import { type HostToolTurnInput, hostTurnDecision, runHostToolTurn } from '../host-tool-turn';
+import { type HostToolTurnInput, hostTurnDecision, runHostToolTurn, SILENT_MAX_MS } from '../host-tool-turn';
+
+/** The tool as the CLI reaches it: by the server that the query was given. */
+const given = (name: string): Handler =>
+  fake.options?.mcpServers.project.tools.find((each: { name: string }) => each.name === name).run;
 
 const delta = (text: string) => ({
   type: 'stream_event',
@@ -122,13 +130,13 @@ describe('which calls run', () => {
     expect(hostTurnDecision(stopped, { tool_name: 'mcp__project__list_tasks' })).toBeUndefined();
     stop.abort();
     expect(hostTurnDecision(stopped, { tool_name: 'mcp__project__list_tasks' })).toBeDefined();
-    expect(await (fake.tools.get('list_tasks') as Handler)({})).toMatchObject({ isError: true });
+    expect(await given('list_tasks')({})).toMatchObject({ isError: true });
     expect(ran).toEqual([]);
   });
 
   it('a tool gets its arguments, and its answer goes back', async () => {
     await runHostToolTurn(input());
-    expect(await (fake.tools.get('list_tasks') as Handler)({ group: 'running' })).toEqual({
+    expect(await given('list_tasks')({ group: 'running' })).toEqual({
       content: [{ type: 'text', text: '[]' }],
     });
     expect(ran).toEqual([{ group: 'running' }]);
@@ -214,6 +222,30 @@ describe('how it ends', () => {
         totalCostUsd: 141,
       },
     });
+  });
+
+  it('one that nothing comes from any more is given up: it failed, and starts nothing after that', async () => {
+    vi.useFakeTimers();
+    try {
+      fake.messages = [delta('Half'), HANGS];
+      let ended = false;
+      const turn = runHostToolTurn(input()).finally(() => {
+        ended = true;
+      });
+      await vi.advanceTimersByTimeAsync(SILENT_MAX_MS - 1);
+      expect(ended).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await turn).toEqual({ end: 'failed', text: 'Half', error: expect.stringContaining('nothing') });
+      expect(await given('list_tasks')({})).toMatchObject({ isError: true });
+      expect(ran).toEqual([]);
+      // One that goes on is not cut, however long it takes, and leaves no clock behind.
+      fake.messages = [delta('a'), delta('b'), done('ab')];
+      fake.onMessage = () => vi.setSystemTime(Date.now() + SILENT_MAX_MS);
+      expect((await runHostToolTurn(input())).end).toBe('done');
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('too many steps', async () => {

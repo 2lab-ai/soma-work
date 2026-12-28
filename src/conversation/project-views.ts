@@ -17,7 +17,7 @@ import {
   projectBoard,
 } from '../projects/board';
 import { getProjectChats, isChatAsk } from '../projects/chat/active';
-import type { ChatUsage } from '../projects/chat/store';
+import { type ChatUsage, openUsage } from '../projects/chat/store';
 import { sessionKeyOfTask } from '../projects/lifecycle';
 import type { ProjectUsage } from '../projects/usage';
 import { type Project, projectVault } from '../projects/vault';
@@ -71,11 +71,15 @@ function nowOf(board: ProjectBoard) {
     }));
 }
 
-/** What the project's chat itself used, apart from its tasks. It is told to everyone who is told the tasks' cost. */
-function chatUsageOf(projectId: string): ChatUsage | undefined {
+/**
+ * What the project's chat itself used, apart from its tasks. As with the tasks, what went into private ones is in no sum
+ * of someone who may not see them: only the owner and the admins see them all.
+ */
+function chatUsageOf(viewer: ProjectViewer, { project, isOwner }: SeenProject): ChatUsage | undefined {
   try {
-    const chat = getProjectChats()?.chat(projectId);
-    return chat?.exists() ? chat.read().usage : undefined;
+    const chat = getProjectChats()?.chat(project.id);
+    if (!chat?.exists()) return undefined;
+    return isOwner || viewer.isAdmin === true ? chat.read().usage : openUsage(chat.read());
   } catch {
     // The chat's own view says that it cannot be read.
     return undefined;
@@ -99,7 +103,7 @@ export function projectRows(viewer: ProjectViewer, boardOf: BoardOf = boardsOnce
         ...(seen.isOwner ? { mine: true as const } : {}),
         ...(seen.instructs ? { instructs: true as const } : {}),
         counts: board.counts,
-        costUsd: board.costUsd + (chatUsageOf(project.id)?.costUsd ?? 0),
+        costUsd: board.costUsd + (chatUsageOf(viewer, seen)?.costUsd ?? 0),
         lastActivityAt: activityOf(project, board),
         now: project.status === 'archived' ? [] : nowOf(board),
         ...(asks ? { asks } : {}),
@@ -220,7 +224,7 @@ export function projectView(viewer: ProjectViewer, seen: SeenProject, boardOf: B
   const { project, isOwner, inside, instructs } = seen;
   const board = boardFor(viewer, seen, boardOf);
   const manages = isOwner || viewer.isAdmin === true;
-  const chat = chatUsageOf(project.id);
+  const chat = chatUsageOf(viewer, seen);
   const tasks = byNumber(board);
   const vault = projectVault();
   return {

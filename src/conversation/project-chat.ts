@@ -79,7 +79,6 @@ function postJson(see: Seeing, post: ChatPost) {
               title: each.title,
               context: each.context,
               state: each.state,
-              ...(each.taskId ? { taskId: each.taskId } : {}),
               ...(refSeen(see, started) ? { started } : {}),
             };
           }),

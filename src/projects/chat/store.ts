@@ -187,6 +187,8 @@ export interface ChatState {
   orders: ChatOrder[];
   turn?: ChatTurn;
   usage: ChatUsage;
+  /** The part of it that went into turns about private tasks: only who sees them all is told of that. */
+  hidden?: ChatUsage;
 }
 
 const isPending = (event: ChatEvent): boolean => event.state === 'pending';
@@ -217,6 +219,28 @@ const noUsage = (): ChatUsage => ({
   costUsd: 0,
   turns: 0,
 });
+
+function addUsage(to: ChatUsage, used: NonNullable<TurnEnd['usage']>): void {
+  to.turns += 1;
+  to.costUsd += used.costUsd;
+  for (const key of ['input', 'output', 'cacheWrite', 'cacheRead'] as const) to.tokens[key] += used.tokens[key];
+}
+
+/** What the turns used that everyone in the project may know of. */
+export function openUsage({ usage, hidden }: Pick<ChatState, 'usage' | 'hidden'>): ChatUsage {
+  if (!hidden) return usage;
+  const { input, output, cacheWrite, cacheRead } = usage.tokens;
+  return {
+    turns: usage.turns - hidden.turns,
+    costUsd: Math.max(usage.costUsd - hidden.costUsd, 0),
+    tokens: {
+      input: input - hidden.tokens.input,
+      output: output - hidden.tokens.output,
+      cacheWrite: cacheWrite - hidden.tokens.cacheWrite,
+      cacheRead: cacheRead - hidden.tokens.cacheRead,
+    },
+  };
+}
 
 /** What a turn leaves behind, all in one write. */
 export interface TurnEnd {
@@ -433,10 +457,10 @@ export class ChatStore {
     if (!runs && !end.usage) return false;
     return this.change((next) => {
       if (end.usage) {
-        next.usage.turns += 1;
-        next.usage.costUsd += end.usage.costUsd;
-        for (const key of ['input', 'output', 'cacheWrite', 'cacheRead'] as const) {
-          next.usage.tokens[key] += end.usage.tokens[key];
+        addUsage(next.usage, end.usage);
+        if (end.about?.length) {
+          next.hidden ??= noUsage();
+          addUsage(next.hidden, end.usage);
         }
       }
       if (!runs) return false;

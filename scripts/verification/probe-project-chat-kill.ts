@@ -15,6 +15,7 @@ import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { atomicWriteJson } from '@soma/common/atomic-json';
 import { projectBoard } from '../../src/projects/board';
 import { setProjectChats } from '../../src/projects/chat/active';
 import { createChatHost } from '../../src/projects/chat/host';
@@ -44,7 +45,8 @@ async function child(dir: string, epoch: number, messages: number): Promise<void
   /** The task works for a moment; its end is on record first, and the chat hears of it a moment later. */
   const work = async (taskId: string, turn: ReturnType<typeof cutTurns.startedTurn>) => {
     await pause(60);
-    fs.writeFileSync(saidFile(taskId), JSON.stringify([{ clientRef: turn.ref }]));
+    // Killed in the middle of it: the next process finds this file or the one before, never half of one.
+    atomicWriteJson(saidFile(taskId), [{ clientRef: turn.ref }]);
     await pause(200);
     cutTurns.closeRecordedTurn(turn);
     await pause(20);
