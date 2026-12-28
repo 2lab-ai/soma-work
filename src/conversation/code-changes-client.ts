@@ -366,6 +366,8 @@ function chgLoad(cid, ask) {
       if (gen !== _chg.gen || _chg.cid !== cid || !chgHeard(_chg, seq)) return;
       if (ask) _chg.askedAt = 0;
       _chg.lost = true;
+      // The read may have ended with this list as its result: asked again how far it is, and then for the list.
+      if (chgRunning(_chg.run)) chgWatch();
       if (!_chg.doc) _chg.state = 'error';
       chgPaint();
     });

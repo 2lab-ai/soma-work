@@ -189,7 +189,7 @@ PR — 세션의 PR 링크(현재 + 기록) 중 GitHub URL만, 최대 20. 저장
   않는다: `refresh=start`(탭을 열 때)는 수집을 시작시키고, `refresh=force`(버튼)는 15초 안에 끝난 것이 있어도(3초 안만 아니면) 시작시키고, 바로 저장본으로 답한다.
   `refresh=1`은 수집을 기다린 뒤(최대 20 s) 답한다. `GET …/changes/progress` → `{ progress: { state: queued|running|done|failed, startedAt,
   endedAt?, steps: [{ kind, target?, startedAt, endedAt?, files?, failed? }], ahead?, missed?, reason? } | null, now }` — 시각은 이 호스트의 시계(`now`),
-  `missed`는 끝난 수집이 이번에 읽지 못한 체크아웃(폴더 이름)과 PR(`#12`). 권한은 목록과 같다. 단 노드 카드의 진행은 그 노드에 읽게 할 수
+  `missed`는 끝난 수집이 이번에 다 읽지 못한 체크아웃(폴더 이름)과 PR(`#12` — GitHub이 답하지 않았거나 파일이 다 오지 않음). 권한은 목록과 같다. 단 노드 카드의 진행은 그 노드에 읽게 할 수
   있는 사람(카드 주인 · 어드민)에게만 주고 나머지는 `null`이다(노드의 폴더 이름이 들어 있다). `GET …/changes/file?repo=<repo>&path=<path>` → `{ repo, path, sources: [{ layer, label, prUrl?, file }] }`.
   둘 다 작업 로그의 권한(`getConversation(cid).ownerId` = 로그인 사용자, 또는 어드민), 401 · 403 · 404, `Cache-Control: no-store`.
 - 클라이언트(`code-changes-client.ts`): `PSEC_ORDER = ['conv','log','changes','tree']`, 박스 `#psec-changes` 안 `#panel-changes`,
