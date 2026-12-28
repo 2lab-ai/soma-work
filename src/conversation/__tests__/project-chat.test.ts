@@ -222,18 +222,43 @@ describe('a project’s chat', () => {
       expect(chats.chat(project.id).read().posts[2]).toMatchObject({ letInBy: ADMIN });
     });
 
-    it('a chat of a project they cannot see is a 404, whatever they ask for', async () => {
-      test.vault.setShare(project.id, 'owner');
-      for (const [method, under, body] of [
+    it('a chat of a project they cannot see is a 404, whatever they ask for and however real it is', async () => {
+      // A post with a file, a suggestion, one that failed, and a reply that is being written.
+      think = async (input) => {
+        const suggest = input.tools.find(({ name }) => name === 'suggest_tasks');
+        await suggest?.run({ items: [{ title: 'Paint', context: '' }] });
+        return { end: 'done', text: 'Shall I?' };
+      };
+      await say(OWNER, 'look', { attachments: [{ name: 'a.png', mimetype: 'image/png', data: DOT }] });
+      await answered(2);
+      think = async () => ({ end: 'failed', text: '', error: 'no' });
+      await say(OWNER, 'again');
+      await answered(3);
+      const [asked, answer, failed] = await seen(OWNER);
+      think = (input) =>
+        new Promise((resolve) => {
+          input.signal.addEventListener('abort', () => resolve({ end: 'stopped', text: '' }));
+        });
+      await say(OWNER, 'and now');
+      const { turn } = (await call(OWNER, 'GET')).body.busy;
+      const before = JSON.stringify(chats.chat(project.id).read());
+      const asks = [
         ['GET', ''],
-        ['POST', '', { requestId: 'req-00000001', text: 'x' }],
-        ['POST', '/stop', {}],
-        ['POST', '/posts/u-1/again', {}],
-        ['POST', '/suggestions/s-1', {}],
-        ['GET', '/files/f-0123456789abcdef'],
-      ] as const) {
-        expect((await call(OTHER, method, under, body)).status).toBe(404);
+        ['POST', '', { requestId: 'req-000000ff', text: 'x' }],
+        ['POST', '/stop', { turn }],
+        ['POST', `/posts/${failed.id}/again`, {}],
+        ['POST', `/suggestions/${answer.suggestions[0].id}`, {}],
+        ['GET', `/files/${asked.files[0].id}`],
+      ] as const;
+      // The same page of the owner without the token of their own page: nothing is changed by it.
+      for (const [method, under, body] of asks.filter(([each]) => each === 'POST')) {
+        expect((await call(OWNER, method, under, body, { 'x-csrf-token': 'someone-else' })).status).toBe(403);
       }
+      test.vault.setShare(project.id, 'owner');
+      for (const [method, under, body] of asks) expect((await call(OTHER, method, under, body)).status).toBe(404);
+      expect(JSON.stringify(chats.chat(project.id).read())).toBe(before);
+      expect(started).toEqual([]);
+      expect((await call(OWNER, 'GET', `/files/${asked.files[0].id}`)).status).toBe(200);
     });
 
     it('a post about a task in a private conversation, and its chip, are not sent to them (S12)', async () => {

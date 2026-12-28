@@ -1139,9 +1139,10 @@ describe('archiving, deleting, settings', () => {
     $('#pp-settings').click();
     await flush();
     pick('#pf-chat-model', 'haiku');
+    pick('#pf-chat-effort', 'low');
     submit('#pf');
-    expect(last()).toMatchObject({ method: 'PATCH', body: { rev: 1, patch: { chatModel: 'haiku' } } });
-    expect(Object.keys(last().body.patch as Json)).toEqual(['chatModel']);
+    expect(last()).toMatchObject({ method: 'PATCH', body: { rev: 1 } });
+    expect(last().body.patch).toEqual({ chatModel: 'haiku', chatEffort: 'low' });
   });
 });
 

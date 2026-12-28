@@ -248,7 +248,8 @@ export async function runHostToolTurn(input: HostToolTurnInput): Promise<HostToo
     input.signal.removeEventListener('abort', stop);
   }
   usage ??= calls.usage();
-  // Stopped when the answer was already whole: then it is the answer.
+  // Stopped, or given up for its silence, when the answer was already whole: then it is the answer. To ask the model again
+  // would cost the person a second one to the same words.
   if (input.signal.aborted && end?.end !== 'done') {
     return { end: 'stopped', text: growing || said, ...(usage ? { usage } : {}) };
   }
