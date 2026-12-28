@@ -1,9 +1,14 @@
 /**
  * Code changes API (.prd/26, .prd/27 §6) — what a work session did to code, for the detail card's 변경점 tab.
  *
- *   GET /api/dashboard/session/:conversationId/changes[?refresh=1]
- *     → 200 { doc: CodeChangesDoc without patches | null, live: boolean }
- *       refresh=1: a live session of the conversation is collected first (waiting up to 20 s) — `live` says one was.
+ *   GET /api/dashboard/session/:conversationId/changes[?refresh=start|force|1]
+ *     → 200 { doc: CodeChangesDoc without patches | null, live: boolean, progress: CollectProgress | null, now }
+ *       refresh=start: a collect of the conversation's live session starts, unless one runs or has just ended, and the
+ *       stored document is answered at once (.prd/49 D1) — `live` says there is one to read. `force`: even if one has
+ *       just ended. refresh=1: the answer waits for the collect (up to 20 s).
+ *   GET /api/dashboard/session/:conversationId/changes/progress
+ *     → 200 { progress: CollectProgress | null, now } — the collect under way, or the last one (.prd/49 D2, D3): its
+ *       steps with their times. `now` is this host's clock, the one those times are on.
  *   GET /api/dashboard/session/:conversationId/changes/file?repo=<repo>&path=<path>
  *     → 200 { repo, path, updatedAt, sources: [{ layer, label, prUrl?, prNumber?, file }] } — every layer's patch of one
  *       file, and the collect it is from
@@ -37,8 +42,10 @@ import {
   NodeReadsUnsupportedError,
   nodeCardUnsupported,
 } from '../agent-runtime/node-placement';
-import { fileSources, listView } from '../code-changes/collector';
+import { fileSources } from '../code-changes/collector';
 import { looksBinary } from '../code-changes/git-diff-parse';
+import type { CollectProgress } from '../code-changes/progress';
+import type { StartOutcome } from '../code-changes/service';
 import { getCodeChangesStore, isStoreKey } from '../code-changes/store';
 import { Logger } from '../logger';
 import type { AuthContext } from './oauth';
@@ -57,6 +64,18 @@ let refresher: Refresher | undefined;
 /** The host's "collect this conversation's live session now" (index.ts). */
 export function setCodeChangesRefresher(fn: Refresher | undefined): void {
   refresher = fn;
+}
+
+/** A collect asked for without waiting, and what it is doing (`createCodeChangesService`). */
+interface Collecting {
+  start(conversationId: string, opts: { force: boolean }): StartOutcome;
+  progress(conversationId: string): (CollectProgress & { ahead?: number }) | undefined;
+}
+let collecting: Collecting | undefined;
+
+/** The host's collector as the tab uses it (index.ts): start one, and see how far it is. */
+export function setCodeChangesCollecting(c: Collecting | undefined): void {
+  collecting = c;
 }
 
 /** What the route reads of a card: whether it is (or was) placed on a node, and whose it is. */
@@ -189,8 +208,14 @@ export async function registerCodeChangesRoutes(
         const files = onNode && viewerSeesPrivate(found.auth, found.card?.ownerId);
         let live = false;
         let offline = false;
-        if (request.query.refresh === '1' && refresher && (!onNode || files)) {
-          const outcome = await refresher(conversationId).catch(() => false);
+        const ask = request.query.refresh;
+        if (ask && (!onNode || files)) {
+          const outcome =
+            ask === '1'
+              ? await refresher?.(conversationId).catch(() => false)
+              : ask === 'start' || ask === 'force'
+                ? collecting?.start(conversationId, { force: ask === 'force' })
+                : false;
           // A node whose agent predates the reads: not supported there yet — as before RN-7 (review R1 of #1611).
           if (outcome === 'node-unsupported') {
             reply
@@ -198,17 +223,33 @@ export async function registerCodeChangesRoutes(
               .send({ error: NODE_CARD_UNSUPPORTED['code-changes'].text, code: 'node_card_unsupported' });
             return;
           }
-          live = outcome === true;
+          live = outcome === true || outcome === 'started' || outcome === 'fresh';
           offline = outcome === 'node-offline';
         }
-        const doc = getCodeChangesStore().read(conversationId);
         reply.send({
-          doc: doc ? listView(doc) : null,
+          doc: getCodeChangesStore().readList(conversationId) ?? null,
           live,
+          progress: collecting?.progress(conversationId) ?? null,
+          now: Date.now(),
           ...(onNode ? { node: { files, ...(offline ? { offline: true, note: NODE_OFFLINE_TEXT } : {}) } } : {}),
         });
       } catch (error) {
         logger.error('Error reading code changes', error);
+        reply.status(500).send({ error: 'Internal Server Error' });
+      }
+    },
+  );
+
+  server.get<{ Params: { conversationId: string } }>(
+    '/api/dashboard/session/:conversationId/changes/progress',
+    { onSend: noStore, preHandler: [authMiddleware] },
+    async (request, reply) => {
+      try {
+        const { conversationId } = request.params;
+        if (!(await readable(request, reply, conversationId))) return;
+        reply.send({ progress: collecting?.progress(conversationId) ?? null, now: Date.now() });
+      } catch (error) {
+        logger.error('Error reading the progress of a collect', error);
         reply.status(500).send({ error: 'Internal Server Error' });
       }
     },

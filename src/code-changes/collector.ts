@@ -16,12 +16,15 @@ import {
   type SessionCommit,
   UNREAD_CHECKOUT,
 } from './checkout-changes';
+import { inOrder } from './in-order';
 import { type PrDeps, type PullAsk, sessionPrChanges } from './pr-changes';
 import { type CodeChangesStore, MAX_COUNTED_COMMITS } from './store';
 import { summarizeCodeChanges } from './summary';
 import type { ChangedFile, CheckoutChanges, CodeChangesDoc, CodeChangesSummary, PrChanges } from './types';
 
 export const MAX_CHECKOUTS = 20;
+/** Checkouts read at the same time (each runs a few git processes of its own). */
+const CHECKOUTS_TOGETHER = 4;
 /** The patches one document keeps, all layers together; past it the later files keep their counts only. */
 export const MAX_DOC_PATCH_BYTES = 6 * 1024 * 1024;
 
@@ -147,6 +150,15 @@ export async function collectCodeChanges(input: CollectInput, deps: CollectDeps)
   const prBudget: PatchBudget = { used: 0, max: MAX_DOC_PATCH_BYTES };
   // The PRs GitHub did not answer for (a private repository the host's token cannot read): asked of the checkouts below.
   const unread: PullAsk[] = [];
+  // Where the checkouts are does not depend on the PRs: looked for meanwhile.
+  const list = deps.listCheckoutDirs ?? listCheckoutDirs;
+  const scanned = deps.step?.('scan');
+  const listing = list(input.dirs, MAX_CHECKOUTS);
+  // (Its failure is thrown where it is awaited.)
+  listing.then(
+    () => scanned?.(),
+    () => scanned?.({ failed: true }),
+  );
   const prs = await sessionPrChanges(
     input.prUrls,
     input.startedAt,
@@ -160,16 +172,15 @@ export async function collectCodeChanges(input: CollectInput, deps: CollectDeps)
   const uncommittedBudget: PatchBudget = { used: 0, max: MAX_DOC_PATCH_BYTES };
   const committedBudget: PatchBudget = { used: 0, max: MAX_DOC_PATCH_BYTES };
   const prHeads = prs.map((p) => ({ repo: p.repo, headRepo: p.headRepo, headSha: p.headSha }));
-  const list = deps.listCheckoutDirs ?? listCheckoutDirs;
   const readCheckout = deps.checkoutChanges ?? checkoutChanges;
-  const { dirs } = await list(input.dirs, MAX_CHECKOUTS);
+  const { dirs } = await listing;
   const counted = new Set(prev?.counted.commits ?? []);
   const countedMerges = new Set(prev?.counted.merges ?? []);
   const lastRead = new Map((prev?.checkouts ?? []).map((c) => [c.id, c]));
   const checkouts: CheckoutChanges[] = [];
   const newCommits: CollectResult['newCommits'] = [];
   const local = new Map<string, PrChanges & { failedPatches?: string[] }>();
-  for (const dir of dirs.slice(0, MAX_CHECKOUTS)) {
+  const readOne = async (dir: string) => {
     // A PR a checkout read only in part (a file's patch read failed) is asked of the next one too.
     const asks = unread.filter((a) => !local.has(a.id) || local.get(a.id)?.filesStale);
     // A PR an earlier clone read only in part is asked again: what that read holds is given back to the budget first,
@@ -179,6 +190,7 @@ export async function collectCodeChanges(input: CollectInput, deps: CollectDeps)
     // What a read charges to the PR budget stands only if its PRs are kept: a read thrown away (its git dirs changed
     // meanwhile) gives the budget back (#1371 review).
     const charged = prBudget.used;
+    const done = deps.step?.('checkout', path.basename(dir));
     const read = await readCheckout({
       dir,
       sessionRoot: input.sessionRoot,
@@ -190,7 +202,22 @@ export async function collectCodeChanges(input: CollectInput, deps: CollectDeps)
         ? { commits: { since: Math.max(input.startedAt, input.commitsSince ?? 0), skip: counted } }
         : {}),
       ...(asks.length ? { pulls: asks, trimPulls: (files: ChangedFile[]) => trimPatches(files, prBudget) } : {}),
+    }).catch((error: unknown) => {
+      done?.({ failed: true });
+      throw error;
     });
+    done?.(
+      read
+        ? {
+            files: read.uncommitted.files.length + read.committed.files.length,
+            failed: UNREAD_CHECKOUT.has(read.uncommitted.skipped ?? ''),
+          }
+        : {},
+    );
+    return { read, again, charged };
+  };
+  type Read = Awaited<ReturnType<typeof readOne>>;
+  const take = ({ read, again, charged }: Read) => {
     if (!read?.pulls) prBudget.used = charged;
     const found = read?.pulls ?? [];
     // An earlier partial read this one did not replace stands, and holds its share of the budget again.
@@ -213,16 +240,19 @@ export async function collectCodeChanges(input: CollectInput, deps: CollectDeps)
       }
       local.set(p.id, next);
     }
-    if (!read) continue;
+    if (!read) return;
     const { sessionCommits: made, pulls: _found, ...changes } = read;
     const c = keepLastRead(changes, lastRead.get(changes.id));
     trimPatches(c.uncommitted.files, uncommittedBudget);
     trimPatches(c.committed.files, committedBudget);
     if (hasChanges(c)) checkouts.push(c);
     // A checkout not read (refused, or changed during the read) hands on no commits either.
-    if (UNREAD_CHECKOUT.has(read.uncommitted.skipped ?? '')) continue;
+    if (UNREAD_CHECKOUT.has(read.uncommitted.skipped ?? '')) return;
     for (const commit of made ?? []) newCommits.push({ ...commit, repo: c.repo });
-  }
+  };
+  // A PR asked of the checkouts is asked of one after another — what the first gives decides what the next is asked, and
+  // the PR budget with it. Without one, no read needs another's answer.
+  await inOrder(dirs.slice(0, MAX_CHECKOUTS), unread.length ? 1 : CHECKOUTS_TOGETHER, readOne, take);
   checkouts.sort((a, b) => (a.repo < b.repo ? -1 : a.repo > b.repo ? 1 : a.dir < b.dir ? -1 : 1));
   // A PR found in a checkout takes the place of its stored record (one read there before, asked again), else joins.
   for (const p of local.values()) {
@@ -258,21 +288,6 @@ export async function collectCodeChanges(input: CollectInput, deps: CollectDeps)
     // Not "merged since the stored copy": a hand-off that failed hands the merge on again until it is marked.
     newMerges: prs.filter((p) => p.state === 'merged' && !countedMerges.has(p.id)),
     newCommits,
-  };
-}
-
-/** The document without patches — the list answer (.prd/27 §6). */
-export function listView(doc: CodeChangesDoc): CodeChangesDoc {
-  const strip = (files: ChangedFile[]) => files.map(({ patch: _p, ...rest }) => rest);
-  return {
-    ...doc,
-    checkouts: doc.checkouts.map((c) => ({
-      ...c,
-      uncommitted: { ...c.uncommitted, files: strip(c.uncommitted.files) },
-      committed: { ...c.committed, files: strip(c.committed.files) },
-    })),
-    prs: doc.prs.map((p) => ({ ...p, files: strip(p.files) })),
-    counted: { commits: [] },
   };
 }
 
@@ -317,13 +332,20 @@ export interface SchedulerOptions {
   delayMs?: number;
   /** Runs at once across sessions. */
   concurrency?: number;
+  /** Slots on top of `concurrency` that only an urgent run may take: a person never waits for background runs alone. */
+  urgentExtra?: number;
   now?: () => number;
   logger?: { debug: (msg: string, meta?: Record<string, unknown>) => void };
 }
 
 export interface CodeChangesScheduler {
-  /** Run (soon) for `key`; resolves when that run — or the one it joined — has finished. Never rejects. */
-  trigger: (key: string, opts?: { immediate?: boolean }) => Promise<void>;
+  /**
+   * Run (soon) for `key`; resolves when that run — or the one it joined — has finished. Never rejects. `urgent`: a
+   * person is waiting — now, whatever the interval, before the runs nobody watches, with the extra slots.
+   */
+  trigger: (key: string, opts?: { immediate?: boolean; urgent?: boolean }) => Promise<void>;
+  /** Running now, waiting for a slot behind `ahead` others, due later (its delay, the interval), or none of these. */
+  stateOf: (key: string) => { state: 'running' | 'scheduled' } | { state: 'waiting'; ahead: number } | undefined;
   idle: () => Promise<void>;
 }
 
@@ -336,19 +358,37 @@ export function createCodeChangesScheduler(
   const minInterval = opts.minIntervalMs ?? 15_000;
   const delay = opts.delayMs ?? 3_000;
   const concurrency = Math.max(1, opts.concurrency ?? 2);
+  const urgentExtra = Math.max(0, opts.urgentExtra ?? 2);
   const lastRun = new Map<string, number>();
   const queued = new Map<string, { promise: Promise<void>; resolve: () => void; timer?: NodeJS.Timeout }>();
   const running = new Map<string, Promise<void>>();
   const waiting: string[] = [];
+  /** The keys a person waits for, until their run starts. */
+  const urgent = new Set<string>();
+  const slotFor = (key: string) => running.size < concurrency + (urgent.has(key) ? urgentExtra : 0);
+  /** In line: behind the urgent ones already there, before everyone else when urgent. */
+  const enqueue = (key: string) => {
+    const at = waiting.indexOf(key);
+    if (at >= 0) {
+      if (!urgent.has(key)) return;
+      waiting.splice(at, 1);
+    }
+    const first = urgent.has(key) ? waiting.findIndex((k) => !urgent.has(k)) : -1;
+    if (first >= 0) waiting.splice(first, 0, key);
+    else waiting.push(key);
+  };
 
   // A key runs once at a time: a key already running stays queued (its finally schedules it again), a key waiting for a
   // slot has no timer (schedule skips it), and starting a key clears any timer its queued entry still had.
   const startOrWait = (key: string) => {
     if (running.has(key)) return;
-    if (running.size >= concurrency) {
-      if (!waiting.includes(key)) waiting.push(key);
+    if (!slotFor(key)) {
+      enqueue(key);
       return;
     }
+    const line = waiting.indexOf(key);
+    if (line >= 0) waiting.splice(line, 1);
+    urgent.delete(key);
     const q = queued.get(key);
     if (!q) return;
     if (q.timer) {
@@ -364,7 +404,7 @@ export function createCodeChangesScheduler(
         q.resolve();
         if (queued.has(key)) schedule(key, false);
         // A slot is free: the next waiting key that is not running takes it.
-        while (waiting.length > 0 && running.size < concurrency) {
+        while (waiting.length > 0 && slotFor(waiting[0])) {
           const next = waiting.shift()!;
           startOrWait(next);
         }
@@ -399,12 +439,23 @@ export function createCodeChangesScheduler(
           clearTimeout(q.timer);
           q.timer = undefined;
         }
-        schedule(key, !!o.immediate);
+        if (o.urgent && !running.has(key)) {
+          if (q.timer) clearTimeout(q.timer);
+          q.timer = undefined;
+          urgent.add(key);
+          startOrWait(key);
+        } else schedule(key, !!o.immediate);
         return q.promise;
       } catch (error) {
         opts.logger?.debug('code-changes trigger threw', { error: (error as Error)?.message });
         return Promise.resolve();
       }
+    },
+    stateOf(key) {
+      if (running.has(key)) return { state: 'running' };
+      const at = waiting.indexOf(key);
+      if (at >= 0) return { state: 'waiting', ahead: at + 1 };
+      return queued.has(key) ? { state: 'scheduled' } : undefined;
     },
     async idle() {
       while (running.size > 0 || queued.size > 0) {

@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { CODE_CHANGES_JS } from '../code-changes-client';
 
 type Api = {
-  chgLoad: (cid: string, refresh: boolean) => Promise<void>;
+  chgLoad: (cid: string, ask: '' | 'start' | 'force') => Promise<void>;
   chgPaint: () => void;
   chgSourceHtml: (s: Record<string, unknown>) => string;
   chgNodeFile: (p: string) => Promise<void>;
@@ -59,7 +59,7 @@ describe('변경점 tab — a node card (RN-7)', () => {
     const tab: El = { innerHTML: '' };
     const api = load({ 'panel-changes': tab }, () => answer(200, { doc: DOC, live: true, node: { files: true } }));
     api.setState({ ...api.state(), cid: 'c1', doc: null, state: 'loading' });
-    await api.chgLoad('c1', true);
+    await api.chgLoad('c1', 'start');
     expect(tab.innerHTML).toContain('src');
     expect(tab.innerHTML).not.toContain('노드 카드에서는 아직 지원 안 함');
     expect(tab.innerHTML).not.toContain('노드 오프라인');
@@ -70,13 +70,13 @@ describe('변경점 tab — a node card (RN-7)', () => {
     const offline = { files: true, offline: true, note: '노드 오프라인' };
     const api = load({ 'panel-changes': tab }, () => answer(200, { doc: DOC, live: false, node: offline }));
     api.setState({ ...api.state(), cid: 'c1', doc: null, state: 'loading' });
-    await api.chgLoad('c1', true);
+    await api.chgLoad('c1', 'start');
     expect(tab.innerHTML).toContain('노드 오프라인');
     expect(tab.innerHTML).toContain('src');
     const empty: El = { innerHTML: '' };
     const none = load({ 'panel-changes': empty }, () => answer(200, { doc: null, live: false, node: offline }));
     none.setState({ ...none.state(), cid: 'c1', doc: null, state: 'loading' });
-    await none.chgLoad('c1', true);
+    await none.chgLoad('c1', 'start');
     expect(empty.innerHTML).toContain('노드 오프라인');
     expect(empty.innerHTML).not.toContain('아직 변경 기록이 없습니다');
   });

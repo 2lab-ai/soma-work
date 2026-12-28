@@ -13,8 +13,8 @@ import {
   fileSources,
   keepKnownPatches,
   keepLastRead,
-  listView,
 } from '../collector';
+import { listView } from '../list-view';
 import { prFileOf, pullRefOf, sessionPrChanges } from '../pr-changes';
 import { CodeChangesStore, isStoreKey, MAX_COUNTED_COMMITS } from '../store';
 import { sanitizeCodeChangesSummary, summarizeCodeChanges } from '../summary';
@@ -704,14 +704,14 @@ describe('the fourth review round (#1299)', () => {
     const s2 = store();
     const big = 'x'.repeat(4 * 1024 * 1024);
     const made: CheckoutChanges[] = [];
-    const seenAtCall: Array<boolean | undefined> = [];
+    // How many read checkouts still hold their patch each time one more is read.
+    const heldAtCall: number[] = [];
     const deps = {
       ...prDeps({}),
       store: s2,
-      listCheckoutDirs: async () => ({ dirs: ['/s/a', '/s/b', '/s/c'] }),
+      listCheckoutDirs: async () => ({ dirs: ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'].map((d) => `/s/${d}`) }),
       checkoutChanges: vi.fn(async ({ dir }: { dir: string }) => {
-        // When the third checkout is read, the second's patch is already gone (the budget is 6 MiB).
-        seenAtCall.push(made[1] ? made[1].uncommitted.files[0].patch === undefined : undefined);
+        heldAtCall.push(made.filter((c) => c.uncommitted.files[0].patch !== undefined).length);
         const c = checkout({
           id: dir,
           dir,
@@ -726,7 +726,10 @@ describe('the fourth review round (#1299)', () => {
       }),
     };
     await collectCodeChanges({ conversationId: 'cut', owner: { id: 'U', name: 'u' }, dirs: ['/s'], prUrls: [] }, deps);
-    expect(seenAtCall).toEqual([undefined, undefined, true]);
+    // Four are read at a time (.prd/49 D5): what waits beside the one kept (the budget is 6 MiB) is that window's.
+    expect(heldAtCall.length).toBe(8);
+    expect(Math.max(...heldAtCall)).toBeLessThanOrEqual(4);
+    expect(made.slice(1).every((c) => c.uncommitted.files[0].patch === undefined)).toBe(true);
     expect(made[0].uncommitted.files[0].patch).toBe(big);
   });
 
@@ -1173,5 +1176,197 @@ describe('a PR GitHub does not answer for (a private repository the host token c
     );
     expect(out.map((p) => p.number).sort()).toEqual([7, 8]);
     expect(unread.map((a) => a.number)).toEqual([5, 10]);
+  });
+});
+
+describe('a run a person waits for (.prd/49 D6, #1722)', () => {
+  /** A scheduler whose runs the test ends. */
+  function line(concurrency: number, urgentExtra: number) {
+    const started: string[] = [];
+    const ends = new Map<string, () => void>();
+    const s = createCodeChangesScheduler(
+      (key) => {
+        started.push(key);
+        return new Promise<void>((r) => ends.set(key, r));
+      },
+      { concurrency, urgentExtra, delayMs: 0, minIntervalMs: 60_000 },
+    );
+    const end = async (key: string) => {
+      ends.get(key)?.();
+      await new Promise((r) => setTimeout(r, 5));
+    };
+    return { s, started, end };
+  }
+
+  it('takes a slot of its own while the background runs hold the others', async () => {
+    const { s, started, end } = line(1, 1);
+    void s.trigger('bg1', { immediate: true });
+    void s.trigger('bg2', { immediate: true });
+    await vi.waitFor(() => expect(started).toEqual(['bg1']));
+    void s.trigger('person', { urgent: true });
+    expect(started).toEqual(['bg1', 'person']);
+    expect(s.stateOf('person')).toEqual({ state: 'running' });
+    expect(s.stateOf('bg2')).toEqual({ state: 'waiting', ahead: 1 });
+    await end('person');
+    // The extra slot is not a background run's.
+    expect(started).toEqual(['bg1', 'person']);
+    await end('bg1');
+    expect(started).toEqual(['bg1', 'person', 'bg2']);
+    await end('bg2');
+    await s.idle();
+  });
+
+  it('with every slot taken it stands before the runs nobody watches, behind the ones asked for earlier', async () => {
+    const { s, started, end } = line(1, 0);
+    void s.trigger('bg1', { immediate: true });
+    void s.trigger('bg2', { immediate: true });
+    await vi.waitFor(() => expect(s.stateOf('bg2')).toEqual({ state: 'waiting', ahead: 1 }));
+    void s.trigger('p1', { urgent: true });
+    void s.trigger('p2', { urgent: true });
+    expect(s.stateOf('p1')).toEqual({ state: 'waiting', ahead: 1 });
+    expect(s.stateOf('p2')).toEqual({ state: 'waiting', ahead: 2 });
+    expect(s.stateOf('bg2')).toEqual({ state: 'waiting', ahead: 3 });
+    // A run already in line that a person now asks for moves up, once.
+    void s.trigger('bg2', { urgent: true });
+    expect(s.stateOf('bg2')).toEqual({ state: 'waiting', ahead: 3 });
+    for (const k of ['bg1', 'p1', 'p2', 'bg2']) await end(k);
+    await s.idle();
+    expect(started).toEqual(['bg1', 'p1', 'p2', 'bg2']);
+  });
+
+  it('does not wait for the interval, and takes the place of a run that is due later', async () => {
+    const { s, started, end } = line(2, 0);
+    void s.trigger('k', { urgent: true });
+    expect(started).toEqual(['k']);
+    await end('k');
+    void s.trigger('k');
+    expect(s.stateOf('k')).toEqual({ state: 'scheduled' });
+    void s.trigger('k', { urgent: true });
+    expect(started).toEqual(['k', 'k']);
+    await end('k');
+    await s.idle();
+    expect(s.stateOf('k')).toBeUndefined();
+    expect(started).toEqual(['k', 'k']);
+  });
+});
+
+describe('reads that do not need each other (.prd/49 D5, #1722)', () => {
+  const urls = (...ns: number[]) => ns.map((n) => `https://github.com/acme/web/pull/${n}`);
+
+  it('PRs are asked of GitHub together, and kept in the card’s order: the budget cuts what it cut before', async () => {
+    const details = Object.fromEntries([1, 2, 3, 4].map((n) => [n, detail(n)]));
+    const deps = prDeps(details);
+    let live = 0;
+    let most = 0;
+    deps.fetchPullDetail.mockImplementation(async (_o: string, _r: string, n: number) => {
+      live++;
+      most = Math.max(most, live);
+      // The later ones answer first.
+      await new Promise((r) => setTimeout(r, 40 - n * 9));
+      live--;
+      return details[n];
+    });
+    const trimmed: number[] = [];
+    let room = 2;
+    const prs = await sessionPrChanges(urls(1, 2, 3, 4), START, [], deps, (files) => {
+      trimmed.push(files.length);
+      return room-- <= 0;
+    });
+    expect(most).toBe(4);
+    expect(trimmed.length).toBe(4);
+    // The first two of the card had the room, whoever answered first.
+    expect(prs.filter((p) => p.patchesDropped).map((p) => p.number)).toEqual([3, 4]);
+  });
+
+  it('every read is reported: the scan, each PR, each checkout — with what it found, and which one gave nothing', async () => {
+    const st = store();
+    const said: string[] = [];
+    await collectCodeChanges(
+      {
+        conversationId: 'c1',
+        owner: { id: 'U1', name: 'o' },
+        dirs: ['/w'],
+        startedAt: START,
+        prUrls: urls(1, 2),
+      },
+      {
+        ...prDeps({ 1: detail(1), 2: undefined }),
+        store: st,
+        listCheckoutDirs: async () => ({ dirs: ['/w/web', '/w/api'] }),
+        checkoutChanges: async ({ dir }) => ({ ...checkout({ id: dir, dir: path.basename(dir) }) }),
+        step: (kind, target) => {
+          said.push(`> ${[kind, target].filter(Boolean).join(' ')}`);
+          return (found) =>
+            void said.push(`< ${[kind, target].filter(Boolean).join(' ')} ${JSON.stringify(found ?? {})}`);
+        },
+      },
+    );
+    expect(said.filter((s) => s.startsWith('>'))).toEqual([
+      '> scan',
+      '> pr #1',
+      '> pr #2',
+      '> checkout web',
+      '> checkout api',
+    ]);
+    expect(said).toContain('< pr #1 {"files":1}');
+    expect(said).toContain('< pr #2 {"failed":true}');
+    expect(said.filter((s) => s.startsWith('< checkout')).length).toBe(2);
+  });
+});
+
+describe('the list, without the patches (.prd/49 D1, #1722)', () => {
+  const big = (updatedAt: number): CodeChangesDoc => ({
+    version: 1,
+    conversationId: 'c1',
+    owner: { id: 'U1', name: 'o' },
+    updatedAt,
+    checkouts: [
+      checkout({
+        uncommitted: {
+          files: [{ path: 'a.ts', status: 'modified', additions: 1, deletions: 0, patch: 'x'.repeat(1000) }],
+          additions: 1,
+          deletions: 0,
+        },
+      }),
+    ],
+    prs: [],
+    counted: { commits: ['s1'] },
+  });
+
+  it('is there from the write on; another writer’s file is read once', () => {
+    const st = store();
+    expect(st.readList('c1')).toBeUndefined();
+    st.write(big(1));
+    const read = vi.spyOn(st, 'read');
+    const first = st.readList('c1');
+    expect(first?.checkouts[0].uncommitted.files[0]).toEqual({
+      path: 'a.ts',
+      status: 'modified',
+      additions: 1,
+      deletions: 0,
+    });
+    expect(st.readList('c1')).toBe(first);
+    expect(read).not.toHaveBeenCalled();
+    st.write(big(2));
+    expect(st.readList('c1')?.updatedAt).toBe(2);
+    // Written by another instance of the store (the same file): seen too.
+    new CodeChangesStore(st.baseDir).write(big(3));
+    expect(st.readList('c1')?.updatedAt).toBe(3);
+    st.readList('c1');
+    expect(read).toHaveBeenCalledTimes(1);
+    st.markCounted('c1', { commits: ['s2'] });
+    expect(st.readList('c1')?.updatedAt).toBe(3);
+  });
+
+  it('a file that is gone or damaged answers as read() does, and is not remembered', () => {
+    const st = store();
+    st.write(big(1));
+    st.write(big(2));
+    fs.writeFileSync(path.join(st.baseDir, 'c1.json'), '{ not json');
+    expect(st.readList('c1')?.updatedAt).toBe(st.read('c1')?.updatedAt);
+    fs.rmSync(path.join(st.baseDir, 'c1.json'));
+    fs.rmSync(path.join(st.baseDir, 'c1.json.bak'), { force: true });
+    expect(st.readList('c1')).toBeUndefined();
+    expect(st.readList('../c1')).toBeUndefined();
   });
 });
