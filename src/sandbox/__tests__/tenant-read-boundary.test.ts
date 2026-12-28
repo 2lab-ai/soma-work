@@ -186,8 +186,9 @@ describe('tenantReadBoundary', () => {
   });
 
   it('macOS: real paths for the shell, both /tmp spellings for the file tools, Homebrew by runtime directory', () => {
+    const asked: string[] = [];
     const fileSystem = {
-      exists: () => true,
+      exists: (p: string) => asked.push(p) > 0,
       realpath: (p: string) => (p === '/tmp' || p.startsWith('/tmp/') ? `/private${p}` : p),
     };
     const { denyRead, allowRead, exemptPaths, redirected } = tenantReadBoundary({
@@ -225,6 +226,21 @@ describe('tenantReadBoundary', () => {
       expect(allowRead, closed).not.toContain(closed);
     }
     expect(exemptPaths).toEqual(expect.arrayContaining(['/tmp/U1/plugin-copy', '/private/tmp/U1/plugin-copy']));
+    // `/home` is an automount point on macOS: every path asked about there stops the bot for 10 ms, at every turn.
+    expect(asked.filter((p) => p === '/home' || p.startsWith('/home/'))).toEqual([]);
+  });
+
+  it('Linux: Homebrew by runtime directory, in its own place there or where macOS has it', () => {
+    const { allowRead } = tenantReadBoundary(
+      input({ fileSystem: { exists: () => true, realpath: (p: string) => p }, denied: [] }),
+    );
+    expect(allowRead).toEqual(
+      expect.arrayContaining([
+        '/home/linuxbrew/.linuxbrew/bin',
+        '/home/linuxbrew/.linuxbrew/Cellar',
+        '/opt/homebrew/bin',
+      ]),
+    );
   });
 });
 

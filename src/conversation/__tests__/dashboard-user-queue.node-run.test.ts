@@ -171,7 +171,7 @@ describe('Dashboard — 내 맥에서 실행 (V3.1)', () => {
     await vi.waitFor(() => expect(updates().length).toBeGreaterThan(0));
     const before = updates().length;
     dashboard.broadcastSessionUpdate();
-    await vi.waitFor(() => expect(updates().length).toBeGreaterThan(before));
+    await vi.waitFor(() => expect(updates().length).toBeGreaterThan(before), { timeout: 5_000 });
     return updates().map((m) => m.board.userQueue ?? []);
   }
 

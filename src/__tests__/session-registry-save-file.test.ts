@@ -74,6 +74,66 @@ describe('sessions.json', () => {
     expect(new SessionRegistry().loadSessions()).toBe(300);
   });
 
+  it('is written once, after the event, for the changes a first message makes', async () => {
+    const registry = registryOf(3);
+    const save = vi.spyOn(registry, 'saveSessions');
+    const change = (i: number) => {
+      registry.noteSessionLinks(
+        'C1',
+        `17${i}.001`,
+        [{ ...(LINK as object), url: `https://example.com/pull/${i}` }] as never,
+        'always',
+      );
+      registry.transitionToMain('C1', `17${i}.001`, 'default');
+    };
+    change(1);
+    await Promise.resolve();
+    change(2);
+    expect(save).not.toHaveBeenCalled();
+    await new Promise(setImmediate);
+    expect(save).toHaveBeenCalledTimes(1);
+    const saved = JSON.parse(fs.readFileSync(FILE, 'utf8'));
+    expect(saved.map((record: { state?: string }) => record.state)).toEqual(['MAIN', 'MAIN', 'INITIALIZING']);
+
+    // A save in between has the change already; the next change is saved again.
+    change(3);
+    registry.saveSessions();
+    await new Promise(setImmediate);
+    expect(save).toHaveBeenCalledTimes(2);
+    registry.noteSessionLinks(
+      'C1',
+      '171.001',
+      [{ ...(LINK as object), url: 'https://example.com/issues/9' }] as never,
+      'always',
+    );
+    await new Promise(setImmediate);
+    expect(save).toHaveBeenCalledTimes(3);
+  });
+
+  it('gets a transition that comes with no other change', async () => {
+    const registry = registryOf(1);
+    registry.transitionToMain('C1', '171.001', 'default');
+    await new Promise(setImmediate);
+    expect(JSON.parse(fs.readFileSync(FILE, 'utf8'))[0].state).toBe('MAIN');
+  });
+
+  it('gets the source folders a message brought, once, after the event that brought them', async () => {
+    const registry = registryOf(1);
+    const save = vi.spyOn(registry, 'saveSessions');
+    const folders = ['one', 'two'].map((name) => path.join(TEST_DIR, 'source', name));
+    for (const folder of folders) {
+      fs.mkdirSync(folder, { recursive: true });
+      expect(registry.addSourceWorkingDir('C1', '171.001', folder)).toBe(true);
+    }
+    expect(save).not.toHaveBeenCalled();
+    await new Promise(setImmediate);
+    expect(save).toHaveBeenCalledTimes(1);
+
+    const restarted = new SessionRegistry();
+    restarted.loadSessions();
+    expect(restarted.getSession('C1', '171.001')?.sourceWorkingDirs).toEqual(folders);
+  });
+
   it('is an empty list when no session is kept', () => {
     new SessionRegistry().saveSessions();
     expect(JSON.parse(fs.readFileSync(FILE, 'utf8'))).toEqual([]);
