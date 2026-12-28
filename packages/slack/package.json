@@ -68,6 +68,7 @@
     "./task-list-block-builder": "./dist/task-list-block-builder.js",
     "./thread-panel": "./dist/thread-panel.js",
     "./surface-config": "./dist/surface-config.js",
+    "./thread-output": "./dist/thread-output.js",
     "./thread-header-builder": "./dist/thread-header-builder.js",
     "./thread-surface": "./dist/thread-surface.js",
     "./todo-display-manager": "./dist/todo-display-manager.js",
@@ -271,6 +272,9 @@
       ],
       "thread-panel": [
         "dist/thread-panel.d.ts"
+      ],
+      "thread-output": [
+        "dist/thread-output.d.ts"
       ],
       "thread-header-builder": [
         "dist/thread-header-builder.d.ts"
