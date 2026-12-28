@@ -267,6 +267,16 @@ describe('a message is not a new task (O2, O5, O6)', () => {
     expect(last().text).toBe(`Sent to [Task a](/dashboard/projects/${project.id}#task=a), and made up.`);
   });
 
+  it('a task that waits in its person’s line is named without a link: its number is another one once it starts', async () => {
+    slack.set('line:utq_1', task('line:utq_1', { title: 'Wash it', sessionKey: undefined, threadKey: 'k9' }));
+    script = async ({ call }) => {
+      await call('list_tasks');
+      return 'Next is [Wash it](task:line:utq_1).';
+    };
+    await say('what is next?');
+    expect(last().text).toBe('Next is Wash it.');
+  });
+
   it('a closed task is opened again; one that cannot be is a new task with what is on record of it', async () => {
     put('a', { group: 'done', sessionKey: undefined, request: 'review A', result: 'three points' });
     const asked: string[] = [];
