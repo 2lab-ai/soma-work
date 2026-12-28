@@ -638,6 +638,38 @@ describe('a bot that dies (S9)', () => {
     expect(written().map((post) => post.text)).toEqual(['Started.']);
   });
 
+  it('the turn is given up while an order is still on its way, and the post is asked again: it is not given twice', async () => {
+    let tries = 0;
+    let arrives = (_sent: OrderSent) => {};
+    startTask = () => {
+      tries += 1;
+      return new Promise((resolve) => {
+        arrives = resolve;
+      });
+    };
+    script = async ({ call }) => {
+      void call('start_task', { title: 'Review A', context: 'please' });
+      return FAILS;
+    };
+    const post = await say('review A');
+    expect(posts()[0]).toMatchObject({ state: 'failed' });
+    let refused: { why?: string } = {};
+    script = async ({ call, read }) => {
+      expect(read).toContain('started “Review A”');
+      refused = await call('start_task', { title: 'Review A', context: 'in other words' });
+      return 'It is on its way.';
+    };
+    expect(chats.sayAgain(project.id, post.id)).toBe(true);
+    await settle();
+    expect(refused.why).toContain('Review A');
+    expect(last().text).toBe('It is on its way.');
+    put('new1');
+    arrives({ state: 'sent', taskId: 'new1' });
+    await settle(ORDER_LOST_MS + 2 * LOOK_AGAIN_MS);
+    expect(tries).toBe(1);
+    expect(chats.chat(project.id).read().orders).toMatchObject([{ state: 'sent', taskId: 'new1' }]);
+  });
+
   it('between writing an order down and sending it: the host sends it when it is back, once', async () => {
     onSend = () => ({ state: 'unknown' });
     script = async ({ call }) => {
