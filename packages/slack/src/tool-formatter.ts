@@ -67,19 +67,12 @@ export interface ToolUseLogSummary {
 const MODEL_COMMAND = 'mcp__model-command__run';
 
 /**
- * What the thread shows of a save to memory: `X will remember that`. Undefined for any other call. The memory leaves
- * secrets out of what it keeps, but this is the call itself: they go before the cut, which leaves half a token no
+ * What the thread shows of a save to personal memory: `X will remember that`. Undefined for any other call. The memory
+ * leaves secrets out of what it keeps, but this is the call itself: they go before the cut, which leaves half a token no
  * pattern knows. The words are a model's: after the cut they are escaped, so that none of them calls a channel.
  */
 function memoryLine(toolName: string, input: any): string | undefined {
-  if (toolName !== MODEL_COMMAND) return undefined;
-  if (isProjectSave(toolName, input)) {
-    const given = input.params?.title;
-    const title = redactMemoryText(typeof given === 'string' ? given : '').replace(/[`\s]+/g, ' ');
-    // Quoted: the display translation leaves a line alone when it ends in a Korean value.
-    return `🧠 *프로젝트 메모리에 저장:* "${escapeSlackMrkdwn(ToolFormatter.truncateString(title, 80))}"`;
-  }
-  if (input?.commandId !== 'SAVE_MEMORY') return undefined;
+  if (toolName !== MODEL_COMMAND || input?.commandId !== 'SAVE_MEMORY') return undefined;
   const raw = redactMemoryText(String(input?.params?.content ?? input?.content ?? ''));
   const words = escapeSlackMrkdwn(raw.trim().split(/\s+/).slice(0, 3).join(' '));
   return words
@@ -87,10 +80,30 @@ function memoryLine(toolName: string, input: any): string | undefined {
     : `🧠 *'${_botDisplayName}'은(는) 이것을 기억할 것입니다.*`;
 }
 
-/** What the thread is told, after {@link memoryLine} said a save was made, when the memory did not take it. */
-export const PROJECT_SAVE_REFUSED = '⚠️ *프로젝트 메모리에 저장하지 못했습니다*';
+/**
+ * What the thread is told of a save to a project's memory once it was made ({@link projectSaveOutcome}): its title, as
+ * careful with it as {@link memoryLine} is.
+ */
+export function projectSaveLine(input: any): string {
+  const given = input?.params?.title;
+  const title = redactMemoryText(typeof given === 'string' ? given : '').replace(/[`\s]+/g, ' ');
+  // Quoted: the display translation leaves a line alone when it ends in a Korean value.
+  return `🧠 *프로젝트 메모리에 저장:* "${escapeSlackMrkdwn(ToolFormatter.truncateString(title, 80))}"`;
+}
 
-/** Whether a call saves to a project's memory: one that {@link memoryLine} tells the thread of. */
+/** It was not made. Without its title: others may read the thread, and the owner has not taken the words. */
+export const PROJECT_SAVE_REFUSED = '⚠️ *프로젝트 메모리에 저장하지 못했습니다*';
+export const PROJECT_SAVE_PROPOSED = '📝 *프로젝트 주인에게 제안으로 남겼습니다*';
+
+/** What the thread is told when a save is answered; `line` is what it is told of one that was made. */
+export function projectSaveOutcome(line: string, answer: Pick<ToolResult, 'result' | 'isError'>): string {
+  if (!isRefusedByMemory(answer)) return line;
+  return textsOf(answer.result).some((text) => /"proposed":\s*true/.test(text))
+    ? PROJECT_SAVE_PROPOSED
+    : PROJECT_SAVE_REFUSED;
+}
+
+/** Whether a call saves to a project's memory: one whose answer the thread is told of ({@link projectSaveOutcome}). */
 export function isProjectSave(toolName: string, input: any): boolean {
   return toolName === MODEL_COMMAND && input?.commandId === 'PROJECT_MEMORY' && input.params?.op === 'add';
 }
@@ -105,7 +118,7 @@ export const PROJECT_MEMORY_OP = /^(?:list|get|add|update|remove|propose)$/;
 
 /**
  * A call of a project's memory without its words. That memory is its owner's alone and others may read the thread, so
- * the thread gets the title of what was saved ({@link memoryLine}) and no more, like the work log. It is shown before
+ * the thread gets the title of what was saved ({@link projectSaveLine}) and no more, like the work log. It is shown before
  * the command looks at it: words where an id belongs are left out here.
  */
 function withoutProjectMemory(toolName: string, input: any): any {

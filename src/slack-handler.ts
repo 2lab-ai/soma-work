@@ -41,6 +41,7 @@ import { HandoffAbortError, isZHandoffWorkflow } from 'somalib/model-commands/ha
 import type { SessionLinks } from 'somalib/model-commands/session-types';
 import { keysInText, WORK_KEYS_MAX } from 'somalib/work-queue/keys';
 import { getAdminUsers, isAdminUser } from './admin-utils';
+import { getClaudeChildProcessRegistry } from './agent-runtime/claude-child-process-registry';
 import { taskDirectoryFor } from './agent-runtime/execution-context';
 import { HOST_LAG_WARN_MS } from './agent-runtime/result-transit';
 import type { ContinuationHandler, TurnRunnerSurface } from './agent-session';
@@ -83,6 +84,7 @@ import { type Project, projectVault, type RecordedTurn } from './projects/vault'
 import { validateSessionGoalObjective } from './prompt/session-goal-block';
 import { routeReleaseNotes } from './release-notes-routes';
 import {
+  cardNodeState,
   clearPendingCheckout,
   type NodeRunPlanner,
   pinNodePlacement,
@@ -466,6 +468,15 @@ async function rollbackTranscriptReader(
   const access = await cardTranscriptAccess(session, readTranscriptText);
   if (access.kind === 'unproven') throw new NodeCardMirrorUnprovenError(access.reason);
   return access.kind === 'readable' ? access.read : () => undefined;
+}
+
+/**
+ * What an armed error auto-retry of a node card waits for, and since when: `away` — the node is offline; `held` — it is
+ * there but has not confirmed the lost turn's CLI gone; `settling` — it just came back, one more look.
+ */
+interface NodeRetryWait {
+  readonly on: 'away' | 'held' | 'settling';
+  readonly since: number;
 }
 
 /**
@@ -8630,6 +8641,15 @@ export class SlackHandler {
       // (`stoppedByPersonSinceTurnStart`).
       markPersonStop(session, now);
       this.personStopOrder.set(session, ++this.personStopCount);
+      // The stop is the last word on an armed error auto-retry too (one may wait a day for its node) — dropped now, not
+      // when it comes due: a turn the person starts meanwhile clears the mark above. The goal it carried stops with it.
+      if (session.pendingRetryAt !== undefined) {
+        this.clearPendingErrorRetry(session);
+        this.stopLiveGoal(sessionKey, 'person-stopped');
+        this.claudeHandler.saveSessions?.();
+        this.claudeHandler.broadcastSessionUpdate?.();
+        this.logger.info('Dropped the armed error auto-retry — a person stopped the session', { sessionKey });
+      }
     }
   }
 
@@ -8987,6 +9007,13 @@ export class SlackHandler {
     this.claudeHandler.broadcastSessionUpdate?.();
   }
 
+  /** Whether this is a node card with an error auto-retry of its current run armed — it may wait long for the node. */
+  private isNodeRetryArmed(sessionKey: string): boolean {
+    const session = this.claudeHandler?.getSessionByKey?.(sessionKey);
+    if (session?.nodePlacement === undefined || session.pendingRetryAt === undefined) return false;
+    return session.pendingRetrySessionId === session.sessionId;
+  }
+
   /** #948 — tell the thread why the goal stopped resuming, and how to go on. */
   private noticeGoalErrorResumeStopped(sessionKey: string): void {
     const session = this.claudeHandler?.getSessionByKey?.(sessionKey);
@@ -9039,6 +9066,12 @@ export class SlackHandler {
           sessionKey,
           reason,
         });
+        return;
+      } else if (failed && this.isNodeRetryArmed(sessionKey)) {
+        // A turn of a node card failed for good while an earlier error's retry is still armed (a person's question while
+        // the node is away): that retry is the goal's next resume. A second turn now would fail the same way and stop it.
+        this.followupDeferredGoalSessions?.delete(sessionKey);
+        this.logger.info('Goal driver not fired — an armed error auto-retry carries the goal on', { sessionKey });
         return;
       } else if (failed && this.goalErrorResumeSpent?.has(sessionKey)) {
         // #948 — the automatic resume failed the same way. A turn that fails at
@@ -10141,6 +10174,11 @@ export class SlackHandler {
   /** Floor for an error auto-retry re-armed at startup, so startup settles first (ms, #351) */
   private static readonly MIN_REARM_DELAY_MS = 5000;
 
+  /** An error auto-retry due while its node card cannot run yet: how often it looks again (ms). */
+  private static readonly NODE_WAIT_CHECK_MS = 60_000;
+  /** … and how long it waits for each {@link NodeRetryWait} before the turn runs and says what is wrong (ms). */
+  private static readonly NODE_WAIT_MAX_MS = { away: 24 * 60 * 60_000, held: 10 * 60_000, settling: 60_000 } as const;
+
   /** 재개 대기 (2026-12-01) — a session this boot did not resume: an unclean end across a host boot, or a damaged sessions.json. */
   private static readonly RESUME_HELD_NOTICE =
     '⚠️ 서비스가 비정상 종료된 뒤 다시 시작되어 이 세션은 *재개 대기* 중입니다. ' +
@@ -10698,6 +10736,12 @@ export class SlackHandler {
         this.noticeResumeHeld(sessionKey);
         continue;
       }
+      if (this.isNodeRetryArmed(sessionKey)) {
+        // Every node is offline at boot until it reconnects: a kicked turn would be refused, and the goal stopped with
+        // it. The armed retry waits for the node (`resumePendingErrorRetries`); its turn drives the goal as it ends.
+        this.logger.info('Goal loop left to the error auto-retry that waits for the card’s node', { sessionKey });
+        continue;
+      }
       this.logger.info('Resuming active goal after restart', {
         sessionKey,
         objectivePreview: session.goal.objective.slice(0, 120),
@@ -10813,6 +10857,8 @@ export class SlackHandler {
         dueAt,
         delayMs,
         session.lastErrorContext,
+        // This process holds nothing for a CLI the node may still be ending: once the node is there, look once more.
+        session.nodePlacement === undefined ? undefined : { on: 'away', since: now },
       );
       rearmed++;
     }
@@ -10869,12 +10915,19 @@ export class SlackHandler {
    * had at scheduling (Issue #215), and still owns this exact due time — a
    * reset clears it and a newer schedule replaces it. Firing clears and saves
    * the marker before resuming.
+   *
+   * A node card whose node is away, or has not confirmed the lost turn gone,
+   * cannot run: the retry stays armed and looks again (`nodeRetryWait`) — a
+   * refused turn would end the card's work on an error nobody retries. `waited`:
+   * what it waited for at its last look. A person's stop drops it
+   * (`noteSessionStop`).
    */
   private scheduleErrorRetry(
     target: { channelId: string; threadTs?: string; ownerId: string },
     dueAt: number,
     delayMs: number,
     errorContext: string | undefined,
+    waited?: NodeRetryWait,
   ): void {
     const { channelId, threadTs } = target;
     const session = this.claudeHandler.getSession(channelId, threadTs);
@@ -10901,6 +10954,14 @@ export class SlackHandler {
         });
         return;
       }
+      const wait = freshSession.nodePlacement && this.nodeRetryWait(freshSession, target, waited);
+      if (wait) {
+        this.logger.info('Error auto-retry waits for the card’s node', { channelId, threadTs, on: wait.on });
+        const next = SlackHandler.NODE_WAIT_CHECK_MS;
+        this.scheduleErrorRetry(target, Date.now() + next, next, errorContext, wait);
+        this.claudeHandler.broadcastSessionUpdate?.(); // the card shows the new time
+        return;
+      }
       this.clearPendingErrorRetry(freshSession);
       this.claudeHandler.saveSessions();
       this.autoResumeSession(target, undefined, errorContext)
@@ -10924,6 +10985,32 @@ export class SlackHandler {
         this.claudeHandler.saveSessions();
       }
     }
+  }
+
+  /**
+   * What a due error auto-retry of a node card waits for now — undefined: nothing, it runs. `last`: at its last look
+   * (each wait has its own limit, counted from when it began).
+   */
+  private nodeRetryWait(
+    session: ConversationSession,
+    target: { channelId: string; threadTs?: string },
+    last: NodeRetryWait | undefined,
+  ): NodeRetryWait | undefined {
+    const sessionKey = this.claudeHandler.getSessionKey(target.channelId, target.threadTs);
+    const node = cardNodeState(session);
+    // A node its owner removed confirms nothing any more: the turn runs now and is refused with its reason.
+    if (node === 'removed') return undefined;
+    const on: NodeRetryWait['on'] | undefined =
+      node === 'away'
+        ? 'away'
+        : getClaudeChildProcessRegistry().heldTurnsOf(sessionKey).length > 0
+          ? 'held'
+          : last?.on === 'away'
+            ? 'settling'
+            : undefined;
+    if (!on) return undefined;
+    const wait: NodeRetryWait = last?.on === on ? last : { on, since: Date.now() };
+    return Date.now() - wait.since < SlackHandler.NODE_WAIT_MAX_MS[on] ? wait : undefined;
   }
 
   /**

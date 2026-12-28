@@ -275,6 +275,7 @@ describe('a refusal the model can act on', () => {
       expect(await guest.memory(params), params.op).toMatchObject({
         ok: false,
         message: expect.stringContaining('someone other than the project’s owner'),
+        proposed: true,
       });
     }
     expect(memory().view()).toMatchObject({ items: [{ id: item.id, title: 'The API is versioned' }] });

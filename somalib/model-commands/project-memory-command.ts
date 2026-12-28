@@ -203,6 +203,7 @@ function answer(result: StoreResult, done: string, suggests = false): ProjectMem
         : suggests
           ? 'Not saved yet: this turn runs for someone other than the project’s owner, so it was kept as a proposal for the owner. Go on with your task.'
           : 'Not changed: the item is its owner’s. Your change was kept as a proposal for them. Go on with your task.',
+      ...(result.proposal ? { proposed: true as const } : {}),
       // Not a removed item's words: they were taken away.
       ...(result.item && result.reason === 'conflict' ? { item: shown(result.item, 'whole') } : {}),
       ...(usage ? { usage } : {}),

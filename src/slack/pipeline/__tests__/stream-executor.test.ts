@@ -767,6 +767,59 @@ describe('Abort handling', () => {
     expect(payload.text).toContain('Session:* ✅ 유지됨');
   });
 
+  // 2026-12-27 — a node card lost its connection for a moment, the turn ended on an "unknown" error, nothing retried it and
+  // the card stood still for 19 hours.
+  describe('a lost node connection is a recoverable error (the turn is retried)', () => {
+    const lostText =
+      'Failed to spawn Claude Code process: the connection to the node was lost before the CLI exited (liveness: no answer from the peer for 6000 ms)';
+
+    it('arms the auto-retry, three times at most in one error streak', async () => {
+      const executor = new StreamExecutor(createExecutorDeps());
+      const session = {} as any;
+      const fail = () =>
+        (executor as any).handleError(
+          new Error(lostText),
+          session,
+          'C123:thread123',
+          'C123',
+          'thread123',
+          [],
+          vi.fn().mockResolvedValue(undefined),
+        );
+      expect([await fail(), await fail(), await fail(), await fail()]).toEqual([30_000, 30_000, 30_000, undefined]);
+    });
+
+    it('is what a turn past its reconnect window says too', () => {
+      const recoverable = (error: unknown) => (new StreamExecutor({} as any) as any).isRecoverableClaudeSdkError(error);
+      expect(
+        recoverable(
+          new Error(
+            'the connection to the node was lost before the CLI exited (the connection to the node was lost and not restored within 120 s)',
+          ),
+        ),
+      ).toBe(true);
+    });
+
+    it('the words in what the node wrote (its stderr) are not a lost connection', () => {
+      const recoverable = (error: unknown) => (new StreamExecutor({} as any) as any).isRecoverableClaudeSdkError(error);
+      const error = Object.assign(new Error('the remote channel closed before the CLI exited (node revoked)'), {
+        stderrContent: 'the connection to the node was lost before the CLI exited',
+      });
+      expect(recoverable(error)).toBe(false);
+    });
+
+    it('a channel closed for another reason is not retried', () => {
+      const recoverable = (error: unknown) => (new StreamExecutor({} as any) as any).isRecoverableClaudeSdkError(error);
+      for (const reason of [
+        'node revoked',
+        'protocol: a frame out of order',
+        'more than 65536 frames or 32 MiB waited to be resent while the connection to the node was lost',
+      ]) {
+        expect(recoverable(new Error(`the remote channel closed before the CLI exited (${reason})`))).toBe(false);
+      }
+    });
+  });
+
   it('preserves session for process exit code 143 (SIGTERM) errors', async () => {
     const deps = createExecutorDeps();
     const executor = new StreamExecutor(deps);

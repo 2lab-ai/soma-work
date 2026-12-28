@@ -16,10 +16,10 @@ current file set on every run.
 
 | Group | Files | T2 | T1 |
 |---|---:|---:|---:|
-| `packages/common/` | 30 | 0 | 30 |
+| `packages/common/` | 31 | 0 | 31 |
 | `packages/process-shared/` | 41 | 0 | 41 |
 | `packages/slack/` | 122 | 1 | 121 |
-| `src/` | 712 | 5 | 707 |
+| `src/` | 715 | 5 | 710 |
 | `somalib/` | 36 | 0 | 36 |
 | `packages/test-utils/` | 5 | 0 | 5 |
 | `packages/llmux/` | 9 | 0 | 9 |
@@ -28,7 +28,7 @@ current file set on every run.
 | `packages/mcp-servers/` | 24 | 0 | 24 |
 | `scripts/` | 44 | 0 | 44 |
 | other | 1 | 0 | 1 |
-| **total** | **1086** | **6** | **1080** |
+| **total** | **1090** | **6** | **1084** |
 
 ## Files
 
@@ -47,6 +47,7 @@ current file set on every run.
 | `packages/common/src/index.ts` | `packages/common/` | T1 |
 | `packages/common/src/lane-scheduler.ts` | `packages/common/` | T1 |
 | `packages/common/src/logger.ts` | `packages/common/` | T1 |
+| `packages/common/src/node-connection.ts` | `packages/common/` | T1 |
 | `packages/common/src/on-demand-worker.ts` | `packages/common/` | T1 |
 | `packages/common/src/path-utils.ts` | `packages/common/` | T1 |
 | `packages/common/src/phone.ts` | `packages/common/` | T1 |
@@ -599,6 +600,9 @@ current file set on every run.
 | `src/conversation/steer-uploads.ts` | `src/` | T1 |
 | `src/conversation/storage.ts` | `src/` | T1 |
 | `src/conversation/summarizer.ts` | `src/` | T1 |
+| `src/conversation/tab-notices-client.ts` | `src/` | T1 |
+| `src/conversation/tab-notices-routes.ts` | `src/` | T1 |
+| `src/conversation/tab-notices.ts` | `src/` | T1 |
 | `src/conversation/task-plan-html.ts` | `src/` | T1 |
 | `src/conversation/task-visibility.ts` | `src/` | T1 |
 | `src/conversation/theme-client.ts` | `src/` | T1 |

@@ -24,7 +24,7 @@ afterEach(() => {
 function setup(
   session: SessionLike & { key?: string },
   collect: Record<string, unknown> = {},
-  opts: { noConsumer?: boolean } = {},
+  opts: { noConsumer?: boolean; onRead?: (conversationId: string, failedAt: number | undefined) => void } = {},
 ) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-svc-'));
   roots.push(dir);
@@ -39,6 +39,7 @@ function setup(
     persist,
     pushCard,
     ...(opts.noConsumer ? {} : { onResult }),
+    ...(opts.onRead ? { onRead: opts.onRead } : {}),
     store: new CodeChangesStore(dir),
     collect: {
       listCheckoutDirs,
@@ -439,5 +440,53 @@ describe('a collect asked for without waiting, and what it says meanwhile (.prd/
     t.session.terminated = true;
     expect(t.svc.start('conv1')).toBe(false);
     expect(t.svc.progress('conv1')).toBeUndefined();
+  });
+
+  it('tells how a read ended (.prd/49 §6): when it failed, or that it read everything; not for a node that is offline', async () => {
+    const { NodeOfflineError } = await import('../../agent-runtime/node-placement');
+    const ends: Array<number | undefined> = [];
+    let fault: Error | undefined;
+    const t = setup(
+      { conversationId: 'conv1', sessionWorkingDir: '/tmp/x/session_1794756694405_a' },
+      {
+        now: () => 9_000,
+        listCheckoutDirs: async () => {
+          if (fault) throw fault;
+          return { dirs: [] };
+        },
+      },
+      { onRead: (_id, failedAt) => void ends.push(failedAt) },
+    );
+    await t.svc.refresh('conv1');
+    fault = new Error('disk');
+    await t.svc.refresh('conv1');
+    fault = new NodeOfflineError();
+    await t.svc.refresh('conv1');
+    expect(ends).toEqual([undefined, 9_000]);
+  });
+
+  it('a read that ended with something missing neither waits to be seen nor clears what does; a whole one clears it', async () => {
+    const ends: Array<number | undefined> = [];
+    let skipped: string | undefined = 'git-failed';
+    const t = setup(
+      { conversationId: 'conv1', sessionWorkingDir: '/tmp/x/session_1794756694405_a' },
+      {
+        listCheckoutDirs: async () => ({ dirs: ['/tmp/x/session_1794756694405_a/web'] }),
+        checkoutChanges: async ({ dir }: { dir: string }) => ({
+          id: dir,
+          repo: 'acme/web',
+          dir: 'web',
+          uncommitted: { files: [], additions: 0, deletions: 0, ...(skipped ? { skipped } : {}) },
+          committed: { files: [], additions: 0, deletions: 0, commits: [] },
+        }),
+      },
+      { onRead: (_id, failedAt) => void ends.push(failedAt) },
+    );
+    await t.svc.refresh('conv1');
+    expect(t.svc.progress('conv1')).toMatchObject({ state: 'done', missed: ['web'] });
+    expect(ends).toEqual([]);
+    skipped = undefined;
+    await t.svc.refresh('conv1');
+    expect(ends).toEqual([undefined]);
   });
 });

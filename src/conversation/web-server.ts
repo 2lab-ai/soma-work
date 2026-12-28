@@ -69,6 +69,8 @@ import { registerSecretsRoutes } from './secrets-routes';
 import { registerServerToolsRoutes } from './server-tools-routes';
 import { registerSettingsRoutes } from './settings-routes';
 import { registerSkillsRoutes } from './skills-routes';
+import { getTabNotices } from './tab-notices';
+import { registerTabNoticeRoutes } from './tab-notices-routes';
 import { canViewTask } from './task-visibility';
 import { registerTokenAlertRoutes } from './token-alert-routes';
 import type { ConversationMeta, ConversationTurn } from './types';
@@ -737,6 +739,7 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
   registerDictationRoutes(server, authMiddleware, dictationWhisperFromA2t(getDictationA2tService));
   await registerWorkLogRoutes(server, authMiddleware);
   await registerCodeChangesRoutes(server, authMiddleware);
+  registerTabNoticeRoutes(server, authMiddleware, csrfMiddleware, getTabNotices);
   await registerArtifactRoutes(server, authMiddleware);
   // Phone calls (.prd/31-phone-calls-architecture.md §5): the cards in a conversation and the call view.
   await registerPhoneRoutes(server, authMiddleware, getPhoneCallStore);
