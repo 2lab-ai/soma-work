@@ -275,6 +275,43 @@ describe('the sign-in cookie of an install that set no key', () => {
     }
   });
 
+  it('is renewed under its own name before it runs out, and is gone after a logout', async () => {
+    vi.stubEnv('CONVERSATION_VIEWER_TOKEN', '');
+    vi.stubEnv('DASHBOARD_JWT_SECRET', '');
+    vi.resetModules();
+    const web = await import('../web-server');
+    const oauth = await import('../oauth');
+    const name = oauth.sessionCookieName();
+    const get = (url: string, cookie = '') => web.injectWebServer({ method: 'GET', url, headers: { cookie } });
+    const cookieOf = (response: { headers: Record<string, unknown> }) =>
+      String(response.headers['set-cookie']).split(';')[0];
+    await web.startWebServer({ listen: false });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const token = oauth.issueSlackToken({ slackUserId: 'U1', email: 'a@x.com', name: 'A' });
+      const first = cookieOf(await get(`/auth/sso?token=${encodeURIComponent(token)}`));
+      const { iat, exp } = JSON.parse(Buffer.from(first.split('.')[1], 'base64url').toString());
+
+      vi.setSystemTime((exp - (exp - iat) * 0.1) * 1000);
+      const renewed = cookieOf(await get('/api/dashboard/sessions', first));
+      expect(renewed.split('=')[0]).toBe(name);
+      expect(renewed).not.toBe(first);
+
+      vi.setSystemTime((exp + 60) * 1000);
+      expect((await get('/auth/me', first)).statusCode).toBe(401);
+      expect((await get('/auth/me', renewed)).json()).toMatchObject({ user: { slackUserId: 'U1' } });
+
+      const out = await get('/auth/logout', renewed);
+      const cleared = [out.headers['set-cookie']].flat().find((line) => String(line).startsWith(`${name}=`));
+      expect(cleared).toMatch(/^[^=]+=;.*Max-Age=0/);
+    } finally {
+      vi.useRealTimers();
+      await web.stopWebServer();
+      vi.unstubAllEnvs();
+      fs.rmSync(SECRETS_DIR, { recursive: true, force: true });
+    }
+  });
+
   it('is its own: a second install on the same machine does not replace it', async () => {
     vi.stubEnv('CONVERSATION_VIEWER_TOKEN', '');
     vi.stubEnv('DASHBOARD_JWT_SECRET', '');

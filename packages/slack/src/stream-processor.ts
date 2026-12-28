@@ -2374,7 +2374,7 @@ export class AgentStreamProcessor {
         if (!toolResult.toolName && tool !== 'unknown') toolResult.toolName = tool;
       }
       const spawned = this.spawnedAgents.get(toolResult.toolUseId);
-      const rawFields = this.ownersCalls.delete(toolResult.toolUseId) ? undefined : toolResultRaw(toolResult.result);
+      const rawFields = this.ownersCalls.has(toolResult.toolUseId) ? undefined : toolResultRaw(toolResult.result);
       // An agent's returned text that IS a safeguards block (turn-text rules:
       // starts with it, anchored, bounded) — never an ordinary tool's output,
       // which may quote the error from a file.

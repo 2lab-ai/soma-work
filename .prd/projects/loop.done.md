@@ -1,0 +1,49 @@
+# projects — done (append-only)
+
+Loop: [`loop.md`](loop.md) · 라운드가 닫힐 때마다 맨 아래에 붙인다. 위는 고치지 않는다.
+
+## R1 — closed 2026-12-28
+
+- 닫은 것: W0–W7 · PR [#1731](https://github.com/2lab-ai/soma-work/pull/1731) · 남긴 것: W8(실제 Slack, 소유자의 배포 뒤)
+
+### 시나리오와 증거
+
+"봇"은 이 레포를 빌드한 진짜 봇(`dist/index.js`)을 스크래치 폴더에서 띄워 대시보드 API로 지난 것이다. 모델과 작업의 에이전트는 진짜이고, Slack은 이 기계의
+대역이다. 사람 · 저장소 · 채널은 모두 예시다. "모델"은 `probe-project-chat.ts`(Opus 5.6 · Sonnet 5.6 두 번씩, 48개 모두 맞음), "시험"은 자동 시험이다.
+
+| 번호 | 봇 (2026-12-28) | 그 밖 |
+|---|---|---|
+| S1 | 새 작업 둘이 함께 시작, 칩 둘 | 모델 · 휴대폰 폭 화면 · 시험 `two pieces of work are two tasks at once` |
+| S2 | 리뷰한 그 작업에 이어서, 새 작업 없음 | 모델 · 휴대폰 폭 화면 · 시험 `goes on in the task that is there, and says so` |
+| S3 | 작업 없이, 옆 창과 같은 상태 | 모델 · 넓은 화면과 휴대폰 폭 화면 |
+| S4 | 기획이 끝나자 말 없이 구현 작업을 시작하고 알림 | 모델 · 시험 `gives the next step of what was asked` |
+| S5 | 정정은 도는 작업에, 소개 문구는 새 작업에 | 모델 |
+| S6 | 시작 0, 제안을 누르면 한 번(두 번째는 409) | 모델 · 넓은 화면 · 시험 `start nothing until they are pressed` |
+| S7 | 거의 함께 끝난 둘이 글 하나 | 모델 · 시험 `two ends within five seconds are one post` |
+| S8 | 진짜 권한 확인에 멈춘 작업: "그거 진행해"에 아무것도 가지 않고 링크로 답함. 작업에서 승인하자 이어짐 | 모델 · 넓은 화면 · 시험 `a permission is given only in its task` |
+| S9 | `SIGKILL` 세 번(끝난 순간 · 보고를 쓰는 중 · 일하는 중), 보고는 저마다 한 번 | `probe-project-chat-kill.ts` 89번 죽여 끝 400개가 한 번씩 · 시험 `a bot that dies (S9)` |
+| S10 | 한도 1, 45초짜리 작업이 도는 중에 3.8초 만에 답 | 시험 `with a limit of one and a task that runs` |
+| S11 | 허락 전 작업 0 · 모델 호출 0, 허락 뒤 그 사람의 키로 모델 호출, 작업도 그 사람 것 | 두 사람 화면 · 시험 `words that wait for the owner run nothing` |
+| S12 | 비공개 채널의 작업: 다른 사람의 채팅과 화면 응답에 글 · 제목 · 번호 없음 | 시험 `are not sent to them (S12)` |
+| S13 | — | 시험 `a number of another project is no task here` |
+| S14 | 작업 창에 쓴 지시와 결과를 채팅이 앎 | 모델 · 넓은 화면 |
+| S15 | 재시작 뒤 "아까 그거"가 맞는 작업으로 | 모델(읽는 범위보다 오래된 말) · 시험 `the same chat goes on days later` |
+| S16 | — | 390 px 폭에서 S1–S3을 실제 모델로 끝까지(채팅 · 작업 목록 · 작업 대화 · 뒤로), 가로 넘침 0 |
+
+대조 시트(로컬): 기준 제품의 프로젝트 화면과 우리 화면. 같은 것 — 왼쪽 프로젝트 목록, 가운데 채팅, 옆 창에 연 작업과 그 작업의 입력창, 뒤로. 다른 것 — 옆 창의
+탭(기준은 스레드 · 컨텍스트, 우리는 O20의 다섯), 기준에 있는 날짜 구분선 · 음성 입력 · 옆 창 넓히기는 우리에게 없다(50에 없는 것이라 두었다).
+
+## 라운드 1 — 채팅 하나로 시키고 듣는다
+
+순서: W0 → W1 · W2 → W3 · W4 → W5 · W6 → W7. 같은 줄은 파일이 겹치지 않게 나눠 동시에 한다.
+
+| ID | Status | 무엇 | 요구사항 | 끝의 증거 |
+|---|---|---|---|---|
+| W0 | ✅ | 51의 §3 물음에 코드로 답하고, 외부 엔진 리뷰 뒤 구조를 고정한다 | 51 | 답은 51 §1(파일과 줄), 리뷰 1차 · 2차는 51 §6 |
+| W1 | ✅ | 바탕 결함 셋을 #1712 브랜치에서 고친다. 고치기 전에 실패하는 시험 | B1–B3 | 다른 카드가 `claude/projects-stage1`에서: `project-task-reopen.test.ts` · `project-task-cut-turn.test.ts` · `board.test.ts`. 여기로 합쳤다 |
+| W2 | ✅ | 채팅 세션: 프로젝트마다 하나, 저장, 큐에서 빼기, 쓰기 도구 없음, 보관과 삭제 | O1 O15 O16 O18 | `src/projects/chat/{store,service}.ts` · `src/agent-runtime/host-tool-turn.ts` |
+| W3 | ✅ | 호스트 도구 `project`: 찾기 · 읽기 · 만들기 · 이어서 시키기 · 제안, 한도, 원문 전달, 칩 기록 | O2–O8 O14 | `src/projects/chat/{tools,orders,host}.ts` · `src/task-turn/thread-handover.ts`(에픽과 함께 씀) |
+| W4 | ✅ | 사건 저장과 깨우기, 묶어 보고하기, 이어서 시키기 | O9–O13 | `src/projects/chat/{service,wire}.ts`, 기록의 `unheard` · `took` |
+| W5 | ✅ | 화면: 가운데 채팅, 옆 창의 작업 · 컨텍스트 · 크론잡 · 사용량 · 공개와 허락, 휴대폰 | O5 O20–O23 | `projects-chat-client.ts` · `projects-page.ts`. 대조 시트는 로컬에만 두었다(공개 레포) |
+| W6 | ✅ | 다른 사람과 비공개 작업, 사용량 한 줄 | O17 O19 | `src/projects/chat/access.ts` · `project-views.ts` `chatUsage` |
+| W7 | ✅ | 실제 모델과 실제 Slack으로 S1–S16, 문서(features · architecture · CLAUDE.md), ADR 0006 | 50 §5 §7 | 아래 표. 실제 Slack만 W8로 남겼다 |

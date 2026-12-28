@@ -536,6 +536,20 @@ describe('work-log raw — the full tool input and result behind each one-line e
     expect(otherAnswered).toMatchObject({ raw: 'the owner only' });
   });
 
+  it('nor is what a task read there, also when its answer comes twice', async () => {
+    const h = harness(LOG_MINIMAL);
+    const input = { commandId: 'PROJECT_MEMORY', params: { op: 'get', id: 'm-1' } };
+    const answer = { type: 'tool_result' as const, toolCallId: 'tu_1' };
+    await run(h, [
+      { type: 'tool_call', toolCallId: 'tu_1', name: 'mcp__model-command__run', input },
+      { ...answer, content: [{ type: 'text', text: 'the owner only' }] },
+      { ...answer, content: [{ type: 'text', text: 'the owner only' }] },
+      { type: 'result', stopReason: 'end_turn' },
+    ]);
+    expect(h.log.filter((e) => e.kind === 'tool_result').length).toBeGreaterThan(0);
+    expect(JSON.stringify(h.log)).not.toContain('the owner only');
+  });
+
   it('the default tool turn: tool raw is the input JSON, tool_result raw is the result text', async () => {
     const h = harness(LOG_MINIMAL);
 

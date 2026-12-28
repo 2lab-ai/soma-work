@@ -378,7 +378,8 @@ describe('a damaged sessions.json', () => {
     const { lastActivity } = rec(1);
     boot().registry.terminateSession('C1-1001.1');
     // With a time that cannot be read it is left out too: its archive has it, and can be revived.
-    for (const stale of [{ lastActivity }, { lastActivity: 'x' }]) {
+    const later = new Date(Date.now() + 60_000).toISOString();
+    for (const stale of [{ lastActivity }, { lastActivity: 'x' }, { lastActivity: [later] }]) {
       fs.writeFileSync(`${FILE}.bak`, pretty([rec(0), rec(1, stale), rec(2)]));
       fs.writeFileSync(FILE, '');
       const { registry, loaded } = boot();

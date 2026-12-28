@@ -170,7 +170,7 @@ const MEMORY_SECRET_RES: readonly RegExp[] = [
   /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, // GitHub fine-grained tokens
   /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g, // AWS access key id, a temporary one too
   /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, // JWT
-  /\b[Bb]earer\s+[A-Za-z0-9._-]{20,}\b/g, // Bearer tokens
+  /\bbearer\s+[A-Za-z0-9._~+/-]{19,}[A-Za-z0-9_~+/-]=*/gi, // Bearer tokens
   /\b[A-Fa-f0-9]{40,}\b/g, // long hex secrets (sha/api)
 ];
 

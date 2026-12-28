@@ -1,6 +1,6 @@
 # 50 — 프로젝트 채팅: 한 곳에 말하면 오케스트레이터가 작업에 나눠 시키고, 결과를 모아 알린다
 
-Status: planned — 구현 전. 이 기능이 프로젝트의 **첫 출시 조건**이다 · Date: 2026-12-28
+Status: in-progress — 구현했다(PR #1731). S1–S16의 증거는 [`projects/loop.done.md`](projects/loop.done.md), 실제 Slack 확인은 배포 뒤에 남았다. 이 기능이 프로젝트의 **첫 출시 조건**이다 · Date: 2026-12-28
 바탕 = [`49-projects.md`](49-projects.md)(메모리 · 공개와 허락 · 크론잡 · 사용량, PR #1712) · 구조 = [`51-project-chat-architecture.md`](51-project-chat-architecture.md) ·
 원문과 스코프 = [`projects/ssot.md`](projects/ssot.md) · 드라이버 = [`projects/loop.md`](projects/loop.md)
 
