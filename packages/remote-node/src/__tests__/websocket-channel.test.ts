@@ -146,6 +146,58 @@ describe('webSocketFrameChannel', () => {
     expect(closes[0].initiatedLocally).toBe(true);
   });
 
+  // 2026-12-27 — a turn whose connection went may be run again; one an end closed on purpose may not.
+  it('says `lost` of a connection that went, and not of a channel an end closed', async () => {
+    const silent = await server({ autoPong: false });
+    const quiet = webSocketFrameChannel(new WebSocket(silent.url), { deadAfterMs: 200 });
+    const quietCloses: ChannelClose[] = [];
+    quiet.onClose((info) => quietCloses.push(info));
+    await until(() => quietCloses.length === 1);
+    expect(quietCloses[0]).toMatchObject({ initiatedLocally: true, lost: true });
+
+    const { url, sockets } = await server();
+    const closedBy = async (end: (socket: WebSocket) => void) => {
+      const channel = webSocketFrameChannel(new WebSocket(url));
+      const closes: ChannelClose[] = [];
+      channel.onClose((info) => closes.push(info));
+      const before = sockets.length;
+      await until(() => sockets.length === before + 1);
+      end(sockets[before]);
+      await until(() => closes.length === 1);
+      return closes[0];
+    };
+    expect(await closedBy((socket) => socket.terminate())).toMatchObject({ initiatedLocally: false, lost: true });
+    for (const code of [1001, 1012]) {
+      expect(await closedBy((socket) => socket.close(code))).toMatchObject({ initiatedLocally: false, lost: true });
+    }
+    expect((await closedBy((socket) => socket.close(1000, 'exited'))).lost).toBeUndefined();
+    expect((await closedBy((socket) => socket.close(1009))).lost).toBeUndefined();
+
+    const failing = (error: Error) => {
+      const on = new Map<string, (value: unknown) => void>();
+      const channel = webSocketFrameChannel({
+        readyState: 1,
+        send() {},
+        close() {},
+        on: (event, listener) => on.set(event, listener),
+      });
+      const closes: ChannelClose[] = [];
+      channel.onClose((info) => closes.push(info));
+      on.get('error')?.(error);
+      return closes[0];
+    };
+    expect(failing(new Error('read ECONNRESET'))).toMatchObject({ lost: true });
+    const refused = failing(Object.assign(new Error('too big'), { code: 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH' }));
+    expect(refused).toMatchObject({ malformed: true });
+    expect(refused.lost).toBeUndefined();
+
+    const mine = webSocketFrameChannel(new WebSocket(url));
+    const mineCloses: ChannelClose[] = [];
+    mine.onClose((info) => mineCloses.push(info));
+    mine.close('done');
+    expect(mineCloses).toEqual([{ initiatedLocally: true, reason: 'done' }]);
+  });
+
   it('a peer that keeps pinging stays up past the bound even when its pongs are slow (its heartbeat is progress)', async () => {
     const { url, sockets } = await server({ autoPong: false });
     const main = webSocketFrameChannel(new WebSocket(url), { deadAfterMs: 300 });

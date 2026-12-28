@@ -20,6 +20,11 @@ export interface ChannelClose {
    * a lost network. A resumable turn link fails on it rather than wait for a reconnect that would send it again.
    */
   readonly malformed?: true;
+  /**
+   * The connection went — the peer silent past the bound, the socket cut, no reconnect in time — rather than an end
+   * either side chose or a message it could not take. The same turn run again may well go through.
+   */
+  readonly lost?: true;
 }
 
 export interface FrameChannel {
@@ -31,7 +36,8 @@ export interface FrameChannel {
   onFrame(listener: (frame: Frame) => void): void;
   /** Called once, when the channel closes for any reason. */
   onClose(listener: (info: ChannelClose) => void): void;
-  close(reason?: string): void;
+  /** `info.lost`: this end closes it because the connection to the peer is already gone ({@link ChannelClose.lost}). */
+  close(reason?: string, info?: Pick<ChannelClose, 'lost'>): void;
   readonly isClosed: boolean;
   /**
    * True while nothing sent on this channel can have reached its peer — its connection has not opened, and may never

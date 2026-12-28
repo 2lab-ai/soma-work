@@ -22,6 +22,32 @@ const UNREADABLE = 1007;
  * sending it again would end the same way.
  */
 const PERMANENT_CLOSE_CODES: ReadonlySet<number> = new Set([1002, 1003, 1007, 1009]);
+/**
+ * Close codes of a connection that went, not of a channel an end closed: no close frame at all (1006), a proxy between
+ * the two going away or restarting (1001, 1012).
+ */
+const LOST_CLOSE_CODES: ReadonlySet<number> = new Set([1001, 1006, 1012]);
+
+/**
+ * How a WebSocket ended, by its close code or the error `ws` raised: `broken` — an end broke the protocol or its limits
+ * (`WS_ERR_UNSUPPORTED_MESSAGE_LENGTH`, …), the same again would end the same way; `lost` — the connection went;
+ * undefined — an end chose it. One rule for a turn's data connection and the node's control connection.
+ */
+export function socketEndCause(end: number | Error): 'broken' | 'lost' | undefined {
+  if (typeof end === 'number') {
+    if (PERMANENT_CLOSE_CODES.has(end)) return 'broken';
+    return LOST_CLOSE_CODES.has(end) ? 'lost' : undefined;
+  }
+  const code = (end as { code?: unknown }).code;
+  return typeof code === 'string' && code.startsWith('WS_ERR_') ? 'broken' : 'lost';
+}
+
+/** What a {@link ChannelClose} says of {@link socketEndCause}. */
+const closeCause = (end: number | Error): Pick<ChannelClose, 'malformed' | 'lost'> => {
+  const cause = socketEndCause(end);
+  if (cause === 'broken') return { malformed: true };
+  return cause === 'lost' ? { lost: true } : {};
+};
 
 /** How long a silent peer is given before the channel is declared dead (ms). */
 export const DEFAULT_DEAD_AFTER_MS = 6_000;
@@ -63,7 +89,7 @@ export function webSocketFrameChannel(socket: WebSocketLike, options: WebSocketC
     send: (frame) => messages.send(encodeFrame(frame)),
     onFrame: (listener) => messages.onMessage(listener),
     onClose: (listener) => messages.onClose(listener),
-    close: (reason) => messages.close(reason),
+    close: (reason, info) => messages.close(reason, info),
     get isClosed() {
       return messages.isClosed;
     },
@@ -84,7 +110,8 @@ export interface WebSocketMessageChannel<In> {
   onMessage(listener: (message: In) => void): void;
   /** Called once, when the channel closes for any reason. */
   onClose(listener: (info: ChannelClose) => void): void;
-  close(reason?: string): void;
+  /** `info.lost`: the connection to the peer is already gone ({@link ChannelClose.lost}). */
+  close(reason?: string, info?: Pick<ChannelClose, 'lost'>): void;
   readonly isClosed: boolean;
   /** Bytes queued and not yet on the network. */
   readonly bufferedAmount: number;
@@ -121,10 +148,21 @@ export function webSocketMessageChannel<In>(
   /**
    * `malformed`: the close code that tells the peer why (RN-10b, review round 1 of #1679, G1) — 1009 a message too
    * large, 1007 one that did not decode — so it, too, takes the close for what it is, not for a lost network.
+   * An `abrupt` end is always one: the peer is silent, or the socket fails.
    */
-  const shutdown = (reason: string, abrupt: boolean, malformed?: typeof TOO_LARGE | typeof UNREADABLE) => {
+  const shutdown = (
+    reason: string,
+    abrupt: boolean,
+    malformed?: typeof TOO_LARGE | typeof UNREADABLE,
+    lost: boolean = abrupt,
+  ) => {
     if (closed) return;
-    finish({ initiatedLocally: true, reason, ...(malformed ? { malformed: true as const } : {}) });
+    finish({
+      initiatedLocally: true,
+      reason,
+      ...(malformed ? { malformed: true as const } : {}),
+      ...(lost ? { lost: true as const } : {}),
+    });
     try {
       if (abrupt && socket.terminate) socket.terminate();
       else socket.close(malformed ?? (abrupt ? 4000 : 1000), Buffer.from(reason).subarray(0, 120).toString());
@@ -209,16 +247,14 @@ export function webSocketMessageChannel<In>(
     finish({
       initiatedLocally: false,
       reason: `socket closed (${code}${text ? `: ${text}` : ''})`,
-      ...(PERMANENT_CLOSE_CODES.has(code) ? { malformed: true as const } : {}),
+      ...closeCause(code),
     });
   });
   socket.on('error', (error: Error) => {
-    // `ws` names a peer that broke the protocol or its limits (`WS_ERR_UNSUPPORTED_MESSAGE_LENGTH`, …): permanent.
-    const code = (error as { code?: unknown }).code;
     finish({
       initiatedLocally: false,
       reason: `socket error: ${error.message}`,
-      ...(typeof code === 'string' && code.startsWith('WS_ERR_') ? { malformed: true as const } : {}),
+      ...closeCause(error),
     });
     try {
       socket.terminate?.();
@@ -250,8 +286,8 @@ export function webSocketMessageChannel<In>(
     onClose(listener) {
       closeListeners.push(listener);
     },
-    close(reason = 'closed') {
-      shutdown(reason, false);
+    close(reason = 'closed', info) {
+      shutdown(reason, false, undefined, info?.lost === true);
     },
     get isClosed() {
       return closed;
