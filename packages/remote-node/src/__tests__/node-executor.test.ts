@@ -1437,6 +1437,9 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
         await new Promise((resolve) => setTimeout(resolve, 400));
         return scans >= 6 ? [] : [sid + 1_000_000];
       },
+      // The scans are counted here, not the host's processes: another program's unreadable orphan that starts meanwhile
+      // (a browser's crash helper, an updater) makes the real marker scan incomplete, and the exit unconfirmed.
+      findMarked: async () => [],
     });
     session.main.send(spawnFrame(dir));
     await until(() => session.stdout().includes('pids'), 10_000, 'pids');
