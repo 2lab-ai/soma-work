@@ -282,6 +282,15 @@ describe('a refusal the model can act on', () => {
     expect(memory().view().proposals).toHaveLength(3);
   });
 
+  it('only a turn the host marks is one for someone else; a mark that cannot be read counts as one', async () => {
+    const save = async (suggests: unknown) => {
+      const marked = await turn({ project: { id: project.id, taskId: TASK, suggests } });
+      return (await marked.memory({ op: 'add', kind: 'fact', title: `Marked ${suggests}` })).ok;
+    };
+    expect([await save(undefined), await save(false)]).toEqual([true, true]);
+    expect([await save(true), await save('yes'), await save(null)]).toEqual([false, false, false]);
+  });
+
   it('an item the owner pinned is theirs too', async () => {
     const item = added(memory().add({ type: 'task', taskId: TASK }, { kind: 'fact', title: 'Pinned' }));
     const pinned = added(memory().pin(item.id, item.rev, true));

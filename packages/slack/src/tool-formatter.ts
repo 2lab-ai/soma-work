@@ -99,10 +99,10 @@ export const PROJECT_SAVE_PROPOSED = '📝 *프로젝트 주인에게 제안으�
  * What the thread is told when a save is answered; `line` is what it is told of one that was made. An answer that does
  * not say so is not one: nobody would look for what was lost.
  */
-export function projectSaveOutcome(line: string, { result, isError }: Pick<ToolResult, 'result' | 'isError'>): string {
-  const says = (what: RegExp) => isError !== true && textsOf(result).some((text) => what.test(text));
-  if (says(/"payload":\s*\{\s*"ok":\s*true/)) return line;
-  return says(/"proposed":\s*true/) ? PROJECT_SAVE_PROPOSED : PROJECT_SAVE_REFUSED;
+export function projectSaveOutcome(line: string, answer: Pick<ToolResult, 'result' | 'isError'>): string {
+  if (isDoneByMemory(answer)) return line;
+  const proposed = answer.isError !== true && textsOf(answer.result).some((text) => /"proposed":\s*true/.test(text));
+  return proposed ? PROJECT_SAVE_PROPOSED : PROJECT_SAVE_REFUSED;
 }
 
 /** Whether a call saves to a project's memory: one whose answer the thread is told of ({@link projectSaveOutcome}). */
@@ -110,9 +110,9 @@ export function isProjectSave(toolName: string, input: any): boolean {
   return toolName === MODEL_COMMAND && input?.commandId === 'PROJECT_MEMORY' && input.params?.op === 'add';
 }
 
-/** Whether an answer of a project's memory says that nothing changed. The command answers `ok` to a refusal of the memory. */
-function isRefusedByMemory({ result, isError }: Pick<ToolResult, 'result' | 'isError'>): boolean {
-  return isError === true || textsOf(result).some((text) => /"payload":\s*\{\s*"ok":\s*false/.test(text));
+/** Whether an answer of a project's memory says that it did what it was asked. The command answers `ok` to a refusal too. */
+function isDoneByMemory({ result, isError }: Pick<ToolResult, 'result' | 'isError'>): boolean {
+  return isError !== true && textsOf(result).some((text) => /"payload":\s*\{\s*"ok":\s*true/.test(text));
 }
 
 /** The operations of a project's memory: what else is written in their place is a model's words. */
@@ -829,7 +829,7 @@ export class ToolFormatter {
       actualToolName = parts.slice(2).join('__') || toolName;
     }
 
-    const statusIcon = toolResult.isError || (ofProjectMemory && isRefusedByMemory(toolResult)) ? '🔴' : '🟢';
+    const statusIcon = toolResult.isError || (ofProjectMemory && !isDoneByMemory(toolResult)) ? '🔴' : '🟢';
     let formatted = `${statusIcon} *MCP Result: ${serverName} → ${actualToolName}*`;
 
     if (duration !== null && duration !== undefined) {

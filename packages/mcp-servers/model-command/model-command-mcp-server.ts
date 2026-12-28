@@ -74,7 +74,8 @@ export function parseModelCommandContext(rawContext: string | undefined): ModelC
 function projectOf(raw: unknown): NonNullable<ModelCommandContext['project']> {
   const { id, taskId, suggests } = isRecord(raw) ? raw : {};
   if (typeof id !== 'string' || typeof taskId !== 'string' || !taskId) return { id: '', taskId: '' };
-  return { id, taskId, ...(suggests === undefined ? {} : { suggests: true }) };
+  // A mark that cannot be read is one: what the turn would save waits for the project's owner.
+  return { id, taskId, ...(suggests === undefined || suggests === false ? {} : { suggests: true }) };
 }
 
 export function buildModelCommandListResponse(context: ModelCommandContext): ModelCommandListResponse {
