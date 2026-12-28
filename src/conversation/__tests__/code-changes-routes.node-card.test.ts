@@ -189,6 +189,11 @@ describe('code changes API — a node card (RN-7)', () => {
     for (const url of ['changes?refresh=start', 'changes', 'changes/progress'])
       expect(JSON.parse((await get(`/api/dashboard/session/conv-1/${url}`, owner)).body).progress).toEqual(run);
     expect(start).toHaveBeenCalledWith('conv-1', { force: false });
+    // An admin, as the owner.
+    start.mockClear();
+    const admin = JSON.parse((await get('/api/dashboard/session/conv-1/changes?refresh=force', AUTH_HEADER)).body);
+    expect(admin).toMatchObject({ live: true, progress: run });
+    expect(start).toHaveBeenCalledWith('conv-1', { force: true });
   });
 
   it('an offline node: the last read, and the answer says "노드 오프라인"', async () => {

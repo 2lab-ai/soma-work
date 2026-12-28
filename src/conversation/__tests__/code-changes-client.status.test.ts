@@ -342,6 +342,34 @@ describe('the 변경점 tab says what the read behind it does', () => {
     expect(asked.length).toBeGreaterThan(n);
   });
 
+  it.each([
+    'fail',
+    'silence',
+  ] as const)('S5 — the read ended, and its list does not come (%s): asked again until it does', async (fault) => {
+    const steps: unknown[] = [];
+    let ended = false;
+    let down = false;
+    const run = () =>
+      ended ? { state: 'done', startedAt: T0, endedAt: T0 + 800, steps } : { state: 'running', startedAt: T0, steps };
+    list = (ask) =>
+      !ask && down
+        ? fault
+        : { doc: ended ? record(T0 + 800, 'src/new.ts') : null, live: true, progress: run(), now: Date.now() };
+    progress = () => ({ progress: run(), now: Date.now() });
+    api.chgOpen('c1');
+    await pass(500);
+    ended = true;
+    down = true;
+    await pass(21_000);
+    // Not "read", not stuck: it says what it waits for.
+    expect(status()).toContain('서버 답을 기다리고 있어요');
+    expect(status()).not.toContain('다 읽음');
+    down = false;
+    await pass(21_000);
+    expect(status()).toContain('다 읽음 0.8초');
+    expect(text()).toContain('new.ts');
+  });
+
   it('S5 — a progress answer that never comes: said so after a while, and asked again', async () => {
     const run = { state: 'running', startedAt: T0, steps: [{ kind: 'scan', startedAt: T0 }] };
     let hang = true;

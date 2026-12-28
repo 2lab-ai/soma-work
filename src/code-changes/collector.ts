@@ -275,7 +275,9 @@ export async function collectCodeChanges(input: CollectInput, deps: CollectDeps)
   const unreadPrs = unread
     .filter((a) => !prs.some((p) => p.id === a.id))
     .map((a) => ({ url: a.url, repo: a.repo, number: a.number }));
-  missed.push(...unreadPrs.map((p) => `#${p.number}`));
+  // Asked of the checkouts, and none gave it whole — also where an older record of it still stands.
+  const whole = (id: string) => local.has(id) && !local.get(id)?.filesStale;
+  missed.push(...unread.filter((a) => !whole(a.id)).map((a) => `#${a.number}`));
   const doc: CodeChangesDoc = {
     version: 1,
     conversationId: input.conversationId,

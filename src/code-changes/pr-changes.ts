@@ -105,7 +105,7 @@ export async function sessionPrChanges(
   trim?: (files: ChangedFile[]) => boolean,
   /** Filled with the PRs GitHub did not answer for and no stored record holds (or a local record to read again). */
   unread?: PullAsk[],
-  /** Filled with the PRs whose stored record stands because GitHub did not answer for them this time. */
+  /** Filled with the PRs not read whole this time: GitHub silent (the stored record stands), or their files not all there. */
   stale?: string[],
 ): Promise<PrChanges[]> {
   const refs = new Map<string, { ref: PullRef; url: string }>();
@@ -130,7 +130,7 @@ export async function sessionPrChanges(
       if (pr && fresh && trim?.(pr.files)) pr.patchesDropped = true;
       if (pr) out.push(pr);
       if (ask) unread?.push(ask);
-      else if (silent && pr) stale?.push(`#${pr.number}`);
+      else if (pr && (silent || pr.filesStale)) stale?.push(`#${pr.number}`);
     },
   );
   return out.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
@@ -161,7 +161,10 @@ async function readPr(
   const done = deps.step?.('pr', `#${ref.number}`);
   try {
     const answer = await askPr(ref, url, startedAt, old, deps);
-    done?.({ ...(answer.pr ? { files: answer.pr.files.length } : {}), ...(answer.silent ? { failed: true } : {}) });
+    done?.({
+      ...(answer.pr ? { files: answer.pr.files.length } : {}),
+      ...(answer.silent || answer.pr?.filesStale ? { failed: true } : {}),
+    });
     return answer;
   } catch (error) {
     done?.({ failed: true });

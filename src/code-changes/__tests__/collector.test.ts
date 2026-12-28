@@ -706,12 +706,17 @@ describe('the fourth review round (#1299)', () => {
     const made: CheckoutChanges[] = [];
     // How many read checkouts still hold their patch each time one more is read.
     const heldAtCall: number[] = [];
+    let live = 0;
+    let most = 0;
     const deps = {
       ...prDeps({}),
       store: s2,
       listCheckoutDirs: async () => ({ dirs: ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'].map((d) => `/s/${d}`) }),
       checkoutChanges: vi.fn(async ({ dir }: { dir: string }) => {
         heldAtCall.push(made.filter((c) => c.uncommitted.files[0].patch !== undefined).length);
+        most = Math.max(most, ++live);
+        await new Promise((r) => setTimeout(r, 5));
+        live--;
         const c = checkout({
           id: dir,
           dir,
@@ -728,6 +733,7 @@ describe('the fourth review round (#1299)', () => {
     await collectCodeChanges({ conversationId: 'cut', owner: { id: 'U', name: 'u' }, dirs: ['/s'], prUrls: [] }, deps);
     // Four are read at a time (.prd/49 D5): what waits beside the one kept (the budget is 6 MiB) is that window's.
     expect(heldAtCall.length).toBe(8);
+    expect(most).toBe(4);
     expect(Math.max(...heldAtCall)).toBeLessThanOrEqual(4);
     expect(made.slice(1).every((c) => c.uncommitted.files[0].patch === undefined)).toBe(true);
     expect(made[0].uncommitted.files[0].patch).toBe(big);
@@ -1335,6 +1341,66 @@ describe('reads that do not need each other (.prd/49 D5, #1722)', () => {
     ]);
     // What the read as a whole did not get: the folder that is no checkout here is not missing.
     expect(result.missed).toEqual(['api', '#2']);
+  });
+
+  it('PR files that did not arrive whole, or of a head that moved meanwhile, count as not read this time', async () => {
+    const input = { conversationId: 'c1', owner: { id: 'U1', name: 'o' }, dirs: [], startedAt: START, prUrls: urls(1) };
+    const none = { listCheckoutDirs: async () => ({ dirs: [] }) };
+    const cases: Array<[string, object]> = [
+      ['no file list', { fetchPullFiles: async () => undefined }],
+      ['half a file list', { fetchPullFiles: async () => ({ files: [], truncated: false, complete: false }) }],
+      [
+        'a push between',
+        {
+          fetchPullDetail: vi
+            .fn()
+            .mockResolvedValueOnce(detail(1, { head_sha: 'a'.repeat(40) }))
+            .mockResolvedValue(detail(1, { head_sha: 'b'.repeat(40) })),
+        },
+      ],
+    ];
+    for (const [what, over] of cases) {
+      const ends: unknown[] = [];
+      const deps = {
+        ...prDeps({ 1: detail(1) }),
+        ...none,
+        store: store(),
+        step: () => (f: unknown) => void ends.push(f),
+      };
+      const { missed } = await collectCodeChanges(input, { ...deps, ...over } as never);
+      expect([what, missed]).toEqual([what, ['#1']]);
+      expect(ends).toContainEqual(expect.objectContaining({ failed: true }));
+    }
+  });
+
+  it('a PR read from a checkout before, and GitHub still silent: missed unless a checkout gives it again, whole', async () => {
+    const id = 'acme/web#1';
+    const localPr = { id, url: urls(1)[0], repo: 'acme/web', number: 1, state: 'merged', source: 'local' };
+    const pr = { ...localPr, additions: 1, deletions: 0, changedFiles: 1, files: [], fetchedAt: 1 };
+    const collect = (found: object | undefined) => {
+      const st = store();
+      st.write({
+        version: 1,
+        conversationId: 'c1',
+        owner: { id: 'U1', name: 'o' },
+        updatedAt: 1,
+        checkouts: [],
+        prs: [{ ...pr, filesStale: true } as never],
+        counted: { commits: [] },
+      });
+      return collectCodeChanges(
+        { conversationId: 'c1', owner: { id: 'U1', name: 'o' }, dirs: ['/w'], startedAt: START, prUrls: urls(1) },
+        {
+          ...prDeps({}),
+          store: st,
+          listCheckoutDirs: async () => ({ dirs: ['/w/web'] }),
+          checkoutChanges: async () => ({ ...checkout(), ...(found ? { pulls: [found] } : {}) }) as never,
+        },
+      );
+    };
+    expect((await collect(undefined)).missed).toEqual(['#1']);
+    expect((await collect({ ...pr, filesStale: true })).missed).toEqual(['#1']);
+    expect((await collect(pr)).missed).toEqual([]);
   });
 
   it('a PR GitHub is silent about keeps its stored record — and counts as not read this time', async () => {
