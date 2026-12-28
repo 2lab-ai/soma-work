@@ -36,7 +36,7 @@ import { type CapturedLink, linksInText } from './session-link-capture';
 import type { SessionLinks } from './thread-header-builder';
 import { sendMarkdown } from './thread-output';
 import type { EndTurnInfo } from './thread-surface';
-import { ToolFormatter } from './tool-formatter';
+import { PROJECT_MEMORY_OP, ToolFormatter } from './tool-formatter';
 import { UserChoiceHandler } from './user-choice-handler';
 import { WORK_LOG_RAW_MAX_BYTES, type WorkLogInput } from './work-log';
 
@@ -280,7 +280,7 @@ function projectMemoryCall(name: string, input: unknown): string | undefined {
   const call = input as { commandId?: unknown; params?: { op?: unknown } | null } | null | undefined;
   if (call?.commandId !== 'PROJECT_MEMORY') return undefined;
   const op = call.params?.op;
-  return `${name} PROJECT_MEMORY${typeof op === 'string' && /^[a-z]{1,10}$/.test(op) ? ` ${op}` : ''}`;
+  return `${name} PROJECT_MEMORY${typeof op === 'string' && PROJECT_MEMORY_OP.test(op) ? ` ${op}` : ''}`;
 }
 
 /** `String(value)`, or undefined when even that throws (e.g. a null-prototype object). */

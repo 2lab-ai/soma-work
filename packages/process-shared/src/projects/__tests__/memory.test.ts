@@ -168,6 +168,28 @@ describe('what a write keeps', () => {
     expect(memory.view().deleted).toEqual([]);
   });
 
+  it('putting a version back in which the item was deleted deletes it: what was proposed for it is answered', () => {
+    const one = saved(memory.add(OWNER, fact('one')));
+    const removed = saved(memory.remove(OWNER, one.id, one.rev));
+    const back = saved(memory.restore(removed.id, removed.rev, one.rev));
+    memory.edit(TASK_A, back.id, back.rev, { title: 'two' });
+    expect(memory.view().proposals).toHaveLength(1);
+    saved(memory.restore(back.id, back.rev, removed.rev));
+    expect(memory.view()).toMatchObject({ items: [], deleted: [{ id: one.id }], proposals: [] });
+  });
+
+  it('keeps the last removed items by their order, whatever the clock says', () => {
+    for (let n = 0; n < 101; n += 1) {
+      clock -= 1;
+      const gone = saved(memory.add(OWNER, fact(`gone ${n}`)));
+      saved(memory.remove(OWNER, gone.id, gone.rev));
+    }
+    const deleted = memory.view().deleted.map((item) => item.title);
+    expect(deleted).toHaveLength(100);
+    expect(deleted).toContain('gone 100');
+    expect(deleted).not.toContain('gone 0');
+  });
+
   it('any earlier version can be put back, and the present one stays among the earlier ones', () => {
     const one = saved(memory.add(TASK_A, fact('one', 'first')));
     const two = saved(memory.edit(TASK_B, one.id, one.rev, { title: 'two', body: 'second', kind: 'decision' }));

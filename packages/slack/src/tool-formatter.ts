@@ -74,7 +74,8 @@ const MODEL_COMMAND = 'mcp__model-command__run';
 function memoryLine(toolName: string, input: any): string | undefined {
   if (toolName !== MODEL_COMMAND) return undefined;
   if (isProjectSave(toolName, input)) {
-    const title = redactMemoryText(String(input.params?.title ?? '')).replace(/[`\s]+/g, ' ');
+    const given = input.params?.title;
+    const title = redactMemoryText(typeof given === 'string' ? given : '').replace(/[`\s]+/g, ' ');
     // Quoted: the display translation leaves a line alone when it ends in a Korean value.
     return `🧠 *프로젝트 메모리에 저장:* "${escapeSlackMrkdwn(ToolFormatter.truncateString(title, 80))}"`;
   }
@@ -99,14 +100,26 @@ export function isRefusedByMemory({ result, isError }: Pick<ToolResult, 'result'
   return isError === true || textsOf(result).some((text) => /"payload":\s*\{\s*"ok":\s*false/.test(text));
 }
 
+/** The operations of a project's memory: what else is written in their place is a model's words. */
+export const PROJECT_MEMORY_OP = /^(?:list|get|add|update|remove|propose)$/;
+
 /**
  * A call of a project's memory without its words. That memory is its owner's alone and others may read the thread, so
- * the thread gets the title of what was saved ({@link memoryLine}) and no more, like the work log.
+ * the thread gets the title of what was saved ({@link memoryLine}) and no more, like the work log. It is shown before
+ * the command looks at it: words where an id belongs are left out here.
  */
 function withoutProjectMemory(toolName: string, input: any): any {
   if (toolName !== MODEL_COMMAND || input?.commandId !== 'PROJECT_MEMORY') return input;
   const { op, id, target } = input.params ?? {};
-  return { commandId: input.commandId, params: { op, id, target } };
+  const known = (value: unknown, shape: RegExp) => (typeof value === 'string' && shape.test(value) ? value : undefined);
+  return {
+    commandId: input.commandId,
+    params: {
+      op: known(op, PROJECT_MEMORY_OP),
+      id: known(id, /^[mr]-[0-9a-f]{1,8}$/),
+      target: known(target, /^(?:goal|instructions)$/),
+    },
+  };
 }
 
 /** Whether a tool's answer is a project memory's: `{"type":"model_command_result","commandId":"PROJECT_MEMORY",…`. */
