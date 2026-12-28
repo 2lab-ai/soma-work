@@ -803,10 +803,14 @@ export class InstructionApprovals {
   }
 
   /** The live requests of one project, its new tasks' too, with the thread of each. */
-  pendingForProject(projectId: string): (DashboardInstructionApproval & { sessionKey: string; newTask: boolean })[] {
+  pendingForProject(
+    projectId: string,
+  ): (DashboardInstructionApproval & { sessionKey: string; newTask: boolean; held: string[] })[] {
     return this.pending((r) => r.projectId === projectId).flatMap((asked) => {
       const r = this.requests.get(asked.requestId);
-      return r ? [{ ...asked, sessionKey: r.sessionKey, newTask: r.taskId === undefined }] : [];
+      if (!r) return [];
+      const held = r.held.map(({ ts }) => ts);
+      return [{ ...asked, sessionKey: r.sessionKey, newTask: r.taskId === undefined, held }];
     });
   }
 

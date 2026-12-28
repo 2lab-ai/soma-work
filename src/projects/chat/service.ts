@@ -17,8 +17,16 @@ import { type Project, projectVault } from '../vault';
 import { isPrivate, seesPost } from './access';
 import { fileBlock, keepChatFile, readChatFile } from './files';
 import { OrderDesk, type OrderGiven } from './orders';
-import type { ChatHost } from './port';
-import { type ChatEvent, type ChatPost, type ChatState, ChatStore, type ChatTurn, newChatId } from './store';
+import type { ChatFileData, ChatHost } from './port';
+import {
+  type ChatEvent,
+  type ChatFile,
+  type ChatPost,
+  type ChatState,
+  ChatStore,
+  type ChatTurn,
+  newChatId,
+} from './store';
 import { TurnTools } from './tools';
 import { CHAT_PROMPT, messageText, NOTHING_NEW, postsText, reportText, withTaskLinks } from './words';
 
@@ -40,12 +48,18 @@ const NEWS_CHARS = 40_000;
 const TOO_OFTEN = '봇이 이 말에 답하다가 여러 번 멈췄습니다. 다시 보내면 처음부터 답합니다.';
 const FAILED = '답을 만들지 못했습니다. 잠시 뒤에 다시 보내 주세요.';
 
+export interface Growing {
+  text: string;
+  userId: string;
+  /** The tool it uses now. */
+  doing?: string;
+}
+
 interface Live {
   chat: ChatStore;
   desk: OrderDesk;
   stop?: AbortController;
-  /** The reply so far, and who may read it. */
-  growing?: { text: string; userId: string };
+  growing?: Growing;
   timer?: ReturnType<typeof setTimeout>;
   /** When the news that waits was first ready to be told. */
   readySince?: number;
@@ -84,6 +98,11 @@ export class ProjectChats {
     return this.of(projectId).chat;
   }
 
+  /** A file someone attached, with its bytes. */
+  file(projectId: string, file: ChatFile): ChatFileData {
+    return readChatFile(this.dataDir, projectId, file);
+  }
+
   /** Someone looks at the chat. From the first time on, its tasks' news is told. */
   open(projectId: string): Readonly<ChatState> {
     const { chat } = this.of(projectId);
@@ -94,7 +113,7 @@ export class ProjectChats {
   }
 
   /** The reply being written, for those who may read it. */
-  growing(projectId: string): { text: string; userId: string } | undefined {
+  growing(projectId: string): Growing | undefined {
     return this.live.get(projectId)?.growing;
   }
 
@@ -151,7 +170,7 @@ export class ProjectChats {
   /** Stop the reply that is being written. What it gave to tasks already goes on. */
   stop(projectId: string): boolean {
     const { stop } = this.of(projectId);
-    stop?.abort();
+    stop?.abort('user-stop');
     return !!stop;
   }
 
@@ -209,7 +228,7 @@ export class ProjectChats {
   /** The project was archived: what runs stops, and what waited is over. Bringing it back starts nothing. */
   close(projectId: string): void {
     const live = this.of(projectId);
-    live.stop?.abort();
+    live.stop?.abort('project-archived');
     clearTimeout(live.timer);
     if (!live.chat.exists()) return;
     const { chat } = live;
@@ -222,7 +241,7 @@ export class ProjectChats {
   /** The project was deleted: its folder is empty, and nothing here may write it again. */
   forget(projectId: string): void {
     const live = this.live.get(projectId);
-    live?.stop?.abort();
+    live?.stop?.abort('project-deleted');
     clearTimeout(live?.timer);
     this.live.delete(projectId);
   }
@@ -252,7 +271,7 @@ export class ProjectChats {
     clearInterval(this.clock);
     for (const live of this.live.values()) {
       clearTimeout(live.timer);
-      live.stop?.abort();
+      live.stop?.abort('shutdown');
     }
   }
 
@@ -428,6 +447,11 @@ export class ProjectChats {
       turnId: turn.id,
       userId: turn.userId,
       ...(letInBy ? { letInBy } : {}),
+      using: (tool) => {
+        if (signal.aborted || !live.growing) return;
+        live.growing = { ...live.growing, text: '', doing: tool };
+        host.growing(project.id);
+      },
       ...(turn.kind === 'person'
         ? {
             said: {
@@ -492,7 +516,9 @@ export class ProjectChats {
     const about = [...tools.about];
     const shown = [
       ...tools.refs,
-      ...(turn.kind === 'report' ? reported.map((taskId) => ({ taskId, how: 'report' as const })) : []),
+      ...(turn.kind === 'report' ? reported : [])
+        .filter((taskId) => !tools.refs.some((ref) => ref.taskId === taskId))
+        .map((taskId) => ({ taskId, how: 'report' as const })),
     ];
     const cut = failed
       ? 'failed'

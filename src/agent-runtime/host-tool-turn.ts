@@ -122,7 +122,7 @@ export async function runHostToolTurn(input: HostToolTurnInput): Promise<HostToo
     };
   };
   const abort = new AbortController();
-  const stop = () => abort.abort();
+  const stop = () => abort.abort('stopped');
   input.signal.addEventListener('abort', stop, { once: true });
   const options: Options = {
     ...CLI_ARGV_DELIVERY,

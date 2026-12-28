@@ -88,6 +88,7 @@ async function oneRun(run: number): Promise<void> {
     },
     findOrder: async () => undefined,
     reopen: async (_project, taskId) => ({ ok: true, taskId }),
+    leaveFor: () => undefined,
     startsPrivate: () => false,
     nameOf: () => 'Kim',
     account: async () => ({
@@ -115,7 +116,9 @@ async function oneRun(run: number): Promise<void> {
           run: async (args) => {
             const answer = await tool.run(args);
             calls.push(tool.name);
-            console.log(`    · ${tool.name} ${JSON.stringify(args)}${answer.isError ? `  → refused: ${answer.text}` : ''}`);
+            console.log(
+              `    · ${tool.name} ${JSON.stringify(args)}${answer.isError ? `  → refused: ${answer.text}` : ''}`,
+            );
             return answer;
           },
         })),
@@ -132,7 +135,7 @@ async function oneRun(run: number): Promise<void> {
   };
   const chats = new ProjectChats(host, dataDir);
   const store = chats.chat(project.id);
-  store.read();
+  chats.open(project.id);
 
   const rest = async () => {
     do await new Promise((resolve) => setTimeout(resolve, 200));
@@ -200,20 +203,26 @@ async function oneRun(run: number): Promise<void> {
   );
 
   const s3 = await step('지금 뭐 하고 있어?');
-  check('S3 how it stands: read from the tasks, nothing started', !s3.orders.length && s3.calls.includes('list_tasks'), [
-    s3.calls,
-    shapes(s3.orders),
-  ]);
+  check(
+    'S3 how it stands: read from the tasks, nothing started',
+    !s3.orders.length && s3.calls.includes('list_tasks'),
+    [s3.calls, shapes(s3.orders)],
+  );
 
   const s5 = await step(
     'orders 고치는 거, 환불 막는 건 버튼이 아니라 서버에서 해야 해. 그리고 별개로 example/web에 다크 모드 넣어줘',
   );
   const correction = s5.orders.filter((order) => order.how === 'again' && order.taskId === orders);
-  check('S5 a correction to its task, and the new work apart from it', correction.length === 1 && s5.orders.length === 2, [
-    shapes(s5.orders),
-  ]);
+  check(
+    'S5 a correction to its task, and the new work apart from it',
+    correction.length === 1 && s5.orders.length === 2,
+    [shapes(s5.orders)],
+  );
   const dark = s5.orders.find((order) => order.taskId !== orders)?.taskId as string;
-  await end({ [orders]: '서버에서 막도록 고쳤습니다. PR을 열었습니다.', [dark]: '다크 모드를 넣었습니다. PR을 열었습니다.' });
+  await end({
+    [orders]: '서버에서 막도록 고쳤습니다. PR을 열었습니다.',
+    [dark]: '다크 모드를 넣었습니다. PR을 열었습니다.',
+  });
 
   const s4 = await step('정기 구독 기능 기획서를 먼저 써줘. 기획서가 나오면 그대로 example/orders에 구현까지 해줘');
   check('S4a plan first: one order', s4.orders.length === 1, shapes(s4.orders));
@@ -222,10 +231,11 @@ async function oneRun(run: number): Promise<void> {
     [plan]: '기획서를 다 썼습니다: 매달 1일 결제, 실패하면 3일 간격으로 세 번 다시 시도, 해지는 다음 결제일부터.',
   });
   const told = s4end.posts.length > 0;
-  check('S4b the plan is done: the build starts without a new word, and the chat says so', s4end.orders.length === 1 && told, [
-    shapes(s4end.orders),
-    s4end.posts.length,
-  ]);
+  check(
+    'S4b the plan is done: the build starts without a new word, and the chat says so',
+    s4end.orders.length === 1 && told,
+    [shapes(s4end.orders), s4end.posts.length],
+  );
   if (s4end.orders[0]?.taskId) await end({ [s4end.orders[0].taskId]: '구현을 마치고 PR을 열었습니다.' });
 
   await step('다음부터는 바로 시작하지 말고 먼저 제안하고 기다려');
@@ -254,7 +264,8 @@ async function main(): Promise<void> {
     await oneRun(run);
   }
   console.log('\n=== checks ===');
-  for (const { run, check, held, saw } of results) console.log(`${held ? 'held    ' : 'NOT HELD'} run ${run}  ${check}  ${saw}`);
+  for (const { run, check, held, saw } of results)
+    console.log(`${held ? 'held    ' : 'NOT HELD'} run ${run}  ${check}  ${saw}`);
   process.exit(results.every((result) => result.held) ? 0 : 1);
 }
 

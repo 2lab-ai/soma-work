@@ -45,6 +45,8 @@ export interface TurnScope {
   said?: { postIds: string[]; words: string; files: string[] };
   /** The tasks a report is about. */
   reported: readonly string[];
+  /** Told of every tool the turn uses, for whoever waits for its answer. */
+  using?(tool: string): void;
 }
 
 type Answer = { text: string; isError?: true };
@@ -412,6 +414,7 @@ export class TurnTools {
       description,
       params,
       run: async (args) => {
+        this.scope.using?.(name);
         try {
           return await run(args as z.infer<z.ZodObject<T>>);
         } catch (error) {

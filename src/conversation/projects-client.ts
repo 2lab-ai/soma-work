@@ -299,13 +299,17 @@ function pjTheirs(now, base, latest) {
 // ── The live view: a socket that sends it whenever it changes, and reads beside it ──
 var _live = null;
 function pjLive(opts) {
-  _live = { url: opts.url, ws: opts.ws, onView: opts.onView, onGone: opts.onGone, onTrouble: opts.onTrouble, socket: null, tries: 0, timer: null, views: 0, stopped: false };
+  _live = { url: opts.url, ws: opts.ws, onView: opts.onView, onGone: opts.onGone, onTrouble: opts.onTrouble, onMessage: opts.onMessage, onRead: opts.onRead, socket: null, tries: 0, timer: null, views: 0, stopped: false };
   pjRefresh();
   pjConnect();
-  setInterval(function () { if (!document.hidden) pjRefresh(); }, 60000);
+  function again() {
+    pjRefresh();
+    if (!_live.stopped && _live.onRead) _live.onRead();
+  }
+  setInterval(function () { if (!document.hidden) again(); }, 60000);
   document.addEventListener('visibilitychange', function () {
     if (document.hidden) return;
-    pjRefresh();
+    again();
     if (!_live.socket) { _live.tries = 0; pjConnect(); }
   });
 }
@@ -342,6 +346,7 @@ function pjConnect() {
     try { m = JSON.parse(e.data); } catch (_e) { return; }
     live.tries = 0;
     if (m && m.type === 'gone') { pjLiveStop(); live.onGone(); return; }
+    if (m && m.type !== 'view' && live.onMessage) { live.onMessage(m); return; }
     if (!m || m.type !== 'view' || !m.view) return;
     live.views++;
     live.onTrouble('');
@@ -402,8 +407,8 @@ var PJ_PUBLIC_TEXT = '공개 채널입니다. 작업 답변은 채널에 있는 
 
 // ── The form: a new project, or a project's settings ──
 var _pf = null; // { project, base, latest, repoAuto, busy, onSaved }
-var PF_FIELDS = ['name', 'channelId', 'goal', 'repo', 'model', 'effort'];
-var PF_LABELS = { name: '이름', channelId: '기본 채널', goal: '목표', repo: '저장소', model: '모델', effort: '추론 강도' };
+var PF_FIELDS = ['name', 'channelId', 'goal', 'repo', 'model', 'effort', 'chatModel', 'chatEffort'];
+var PF_LABELS = { name: '이름', channelId: '기본 채널', goal: '목표', repo: '저장소', model: '작업 모델', effort: '작업 추론 강도', chatModel: '채팅 모델', chatEffort: '채팅 추론 강도' };
 function pfOpen(project, onSaved) {
   _pf = { project: project || null, base: pfValuesOf(project), latest: null, repoAuto: !project, busy: false, onSaved: onSaved };
   pjEl('pf-title').textContent = project ? '프로젝트 설정' : '새 프로젝트';
@@ -443,6 +448,8 @@ function pfRead() {
     repo: pjEl('pf-repo').value.trim(),
     model: pjEl('pf-model').value,
     effort: pjEl('pf-effort').value,
+    chatModel: pjEl('pf-chat-model').value,
+    chatEffort: pjEl('pf-chat-effort').value,
   };
 }
 // The three lists. A saved value that is not offered any more stays, and says so: saving does not drop it unasked.
@@ -459,24 +466,26 @@ function pfSelects(v) {
   if (!seen) html += pjOption(v.channelId, v.channelId + gone, true);
   pjPaint(pjEl('pf-channel'), html);
   pjEl('pf-channel').value = v.channelId;
-  html = pjOption('', '내 기본값 쓰기', !v.model);
-  seen = !v.model;
-  for (i = 0; i < ctx.models.length; i++) {
-    if (ctx.models[i].nickname === v.model) seen = true;
-    html += pjOption(ctx.models[i].nickname, ctx.models[i].label, ctx.models[i].nickname === v.model);
-  }
-  if (!seen) html += pjOption(v.model, v.model + gone, true);
-  pjPaint(pjEl('pf-model'), html);
-  pjEl('pf-model').value = v.model;
-  pfEfforts(v.model, v.effort);
+  pfModels('pf-model', v.model);
+  pfModels('pf-chat-model', v.chatModel);
+  pfEfforts('pf-effort', v.model, v.effort, '내 기본값 쓰기');
+  pfEfforts('pf-chat-effort', v.chatModel, v.chatEffort, '보통');
 }
-function pfEfforts(model, effort) {
+function pfModels(id, model) {
+  var models = _pjCtx ? _pjCtx.models : [];
+  var html = pjOption('', '내 기본값 쓰기', !model);
+  for (var i = 0; i < models.length; i++) html += pjOption(models[i].nickname, models[i].label, models[i].nickname === model);
+  if (model && !pjFind(models, 'nickname', model)) html += pjOption(model, model + (_pjCtx ? ' (지금 고를 수 없음)' : ''), true);
+  pjPaint(pjEl(id), html);
+  pjEl(id).value = model;
+}
+function pfEfforts(id, model, effort, none) {
   var levels = _pjCtx ? pjLevels(_pjCtx, model || _pjCtx.defaultModel) : [];
-  var html = pjOption('', '내 기본값 쓰기', !effort);
+  var html = pjOption('', none, !effort);
   for (var i = 0; i < levels.length; i++) html += pjOption(levels[i], pjEffort(levels[i]), levels[i] === effort);
   if (effort && levels.indexOf(effort) < 0) html += pjOption(effort, pjEffort(effort) + (_pjCtx ? ' (이 모델에 없음)' : ''), true);
-  pjPaint(pjEl('pf-effort'), html);
-  pjEl('pf-effort').value = effort;
+  pjPaint(pjEl(id), html);
+  pjEl(id).value = effort;
 }
 function pfChannelChanged() {
   var channel = _pjCtx && pjFind(_pjCtx.channels, 'id', pjEl('pf-channel').value);
@@ -559,8 +568,8 @@ async function pjPatchProject(id, rev, patch, base) {
 function pfShown(key, value) {
   if (!value) return '정하지 않음';
   if (key === 'channelId') { var c = _pjCtx && pjFind(_pjCtx.channels, 'id', value); return c ? '#' + c.name : value; }
-  if (key === 'model') { var m = _pjCtx && pjFind(_pjCtx.models, 'nickname', value); return m ? m.label : value; }
-  return key === 'effort' ? pjEffort(value) : value;
+  if (key === 'model' || key === 'chatModel') { var m = _pjCtx && pjFind(_pjCtx.models, 'nickname', value); return m ? m.label : value; }
+  return key === 'effort' || key === 'chatEffort' ? pjEffort(value) : value;
 }
 function pfConflict(latest, patch) {
   _pf.latest = latest;
@@ -603,7 +612,8 @@ function pfInit() {
   pjAskOnLeave(pfDirty);
   pjEl('pf').addEventListener('submit', function (e) { e.preventDefault(); pfSave(); });
   pjEl('pf-channel').addEventListener('change', function () { _pf.touched = true; pfChannelChanged(); });
-  pjEl('pf-model').addEventListener('change', function () { pfEfforts(pjEl('pf-model').value, pjEl('pf-effort').value); });
+  pjEl('pf-model').addEventListener('change', function () { pfEfforts('pf-effort', pjEl('pf-model').value, pjEl('pf-effort').value, '내 기본값 쓰기'); });
+  pjEl('pf-chat-model').addEventListener('change', function () { pfEfforts('pf-chat-effort', pjEl('pf-chat-model').value, pjEl('pf-chat-effort').value, '보통'); });
   pjEl('pf-repo').addEventListener('input', function () { _pf.repoAuto = false; });
 }
 PJ_ACTS.newProject = function () {

@@ -154,7 +154,7 @@ PJ_ACTS.crAllow = function (btn) { return crLetIn(btn, false); };
 PJ_ACTS.crAllowWhole = function (btn) { return crLetIn(btn, true); };
 PJ_ACTS.crDelete = async function (btn) {
   var j = crJob(btn.getAttribute('data-id'));
-  if (!j || !(await confirmDialog({ title: '크론잡을 지울까요?', body: '"' + cbShort(j.title) + '" 잡이 더는 실행되지 않습니다. 이미 시작한 작업은 그대로 남습니다.', action: '지우기', danger: true }))) return;
+  if (!j || !(await confirmDialog({ title: '크론잡을 지울까요?', body: '"' + ppShort(j.title) + '" 잡이 더는 실행되지 않습니다. 이미 시작한 작업은 그대로 남습니다.', action: '지우기', danger: true }))) return;
   var r = await apiWrite('DELETE', crUrl(j.id), {});
   if (r.ok) pjToast({ title: '크론잡을 지웠습니다', tone: 'success', duration: 4000 });
   else crFailed('지우지 못했습니다', r);

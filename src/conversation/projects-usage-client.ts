@@ -39,11 +39,17 @@ function usRow(t, all) {
   var used = usSum(t.tokens);
   var running = t.group === 'running' && t.note !== 'queued';
   return '<tr><th scope="row">' + (running ? '<span class="ui-spinner is-sm" role="img" aria-label="진행 중"></span>' : '')
-    + (href ? '<a href="' + escAttr(href) + '" data-fk="' + escAttr('us:' + t.taskId) + '">' + esc(name) + '</a>' : '<span>' + esc(name) + '</span>') + '</th>'
+    + (href ? '<a href="' + escAttr(href) + '" data-task="' + escAttr(t.taskId) + '" data-fk="' + escAttr('us:' + t.taskId) + '">' + esc(name) + '</a>' : '<span>' + esc(name) + '</span>') + '</th>'
     + '<td class="us-work">' + usWorkHtml(t) + '</td>'
     + '<td class="is-num" title="' + (t.tokens ? pjNumber(used) : '') + '">' + (used ? usShort(used) : '—') + '</td>'
     + '<td class="is-num">' + pjMoney(t.costUsd) + '</td>'
     + '<td class="is-num">' + (used ? usShare(used, all) : '—') + '</td></tr>';
+}
+// What the chat itself used, apart from the tasks it gave work to.
+function usChatRow(chat, all) {
+  var used = usSum(chat.tokens);
+  return '<tr class="us-chat"><th scope="row">프로젝트 채팅</th><td class="us-work"><span>답과 보고 ' + pjNumber(chat.turns) + '번</span></td>'
+    + '<td class="is-num" title="' + pjNumber(used) + '">' + usShort(used) + '</td><td class="is-num">' + pjMoney(chat.costUsd) + '</td><td class="is-num">' + usShare(used, all) + '</td></tr>';
 }
 function usPaint() {
   var v = _pp.view;
@@ -65,9 +71,10 @@ function usPaint() {
   pjPaint(pjEl('us-legend'), legend);
   // One that waits in line has used nothing: it is no task of this table yet.
   var tasks = (v.tasks || []).filter(function (t) { return !t.threadKey; }).sort(function (a, b) { return usSum(b.tokens) - usSum(a.tokens); });
-  pjPaint(pjEl('us-rows'), tasks.map(function (t) { return usRow(t, all); }).join(''));
-  pjShow('us-table', tasks.length > 0);
-  pjShow('us-none', !tasks.length);
+  var chat = v.chatUsage && v.chatUsage.turns ? usChatRow(v.chatUsage, all) : '';
+  pjPaint(pjEl('us-rows'), chat + tasks.map(function (t) { return usRow(t, all); }).join(''));
+  pjShow('us-table', !!chat || tasks.length > 0);
+  pjShow('us-none', !chat && !tasks.length);
   pjShow('us-mine', !ppCan('own'));
 }
 `;

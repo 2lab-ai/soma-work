@@ -29,7 +29,7 @@ import { userSettingsStore } from '../../user-settings-store';
 import { sessionKeyOfTask } from '../lifecycle';
 import { projectMembershipOf } from '../turn';
 import { type Project, projectVault } from '../vault';
-import { getProjectChats, projectChatChanged, setProjectChats } from './active';
+import { chatAskKey, getProjectChats, projectChatChanged, setProjectChats } from './active';
 import { type ChatHostDeps, createChatHost } from './host';
 import type { ChatHost } from './port';
 import { ProjectChats } from './service';
@@ -42,9 +42,6 @@ const CHAT_EFFORT = 'medium';
 /** The chats hear of the board's changes at most this often. */
 const LOOK_MS = 1_000;
 
-/** The words wait under their project's name, not a thread's: there is none yet. */
-const heldKey = (projectId: string): string => `project-chat:${projectId}`;
-
 /** See `ChatHost.leaveFor`. One path for the owner's answer, however it came and whatever died meanwhile. */
 export function leaveFor(project: Project, post: ChatPost): ReturnType<ChatHost['leaveFor']> {
   if (projectVault().mayInstruct(project, post.userId)) return { by: project.ownerId };
@@ -53,7 +50,7 @@ export function leaveFor(project: Project, post: ChatPost): ReturnType<ChatHost[
   if (word) return word === 'asked' ? undefined : word;
   void approvals
     ?.hold({
-      sessionKey: heldKey(project.id),
+      sessionKey: chatAskKey(project.id),
       project: { id: project.id },
       senderId: post.userId,
       senderName: ownerNameOf(post.userId),

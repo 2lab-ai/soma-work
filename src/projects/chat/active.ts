@@ -2,6 +2,11 @@
 
 import type { ProjectChats } from './service';
 
+/** What waits for the project's owner under the project's name, not a thread's: words written in its chat. */
+const ASK_KEY = 'project-chat:';
+export const chatAskKey = (projectId: string): string => `${ASK_KEY}${projectId}`;
+export const isChatAsk = (sessionKey: string): boolean => sessionKey.startsWith(ASK_KEY);
+
 let active: ProjectChats | undefined;
 
 export function setProjectChats(next: ProjectChats | undefined): void {

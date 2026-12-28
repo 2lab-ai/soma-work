@@ -17,31 +17,36 @@ function peAdminBtn() {
 PJ_ACTS.peAdmin = function () {
   setAdminMode(true);
   pjToast({ title: '관리자 모드를 켰습니다', description: '대시보드에서도 켜진 상태입니다. 끄는 것도 대시보드에서 합니다.', duration: 8000 });
-  cbPaint();
+  chPaint();
   pePaint();
   crPaint();
 };
 
 // ── What waits for its owner's word ──
+// The answers to a question, for whoever may give one. once: what the smallest yes covers.
+function peAnswers(a, once) {
+  var id = escAttr(a.requestId);
+  function one(decision, label, primary) {
+    return '<button type="button" class="ui-btn is-sm' + (primary ? ' is-primary' : '') + '" data-act="peAnswer" data-id="' + id + '" data-decision="' + decision + '" data-revision="' + Number(a.count) + '" data-fk="' + decision + ':' + id + '">' + label + '</button>';
+  }
+  return peMay() ? '<span class="pj-actions">' + one('deny', '거절') + one('approve_project', '이 프로젝트에서 계속 허용') + one('approve', once, true) + '</span>' : peAdminBtn();
+}
 function peAskHtml(a) {
   var who = esc(a.requesterName || '');
-  var id = escAttr(a.requestId);
   var t = a.newTask ? null : pjFind(_pp.view.tasks, 'sessionKey', a.sessionKey);
   var where = a.newTask ? '새 작업' : t ? ppTaskName(t) : '작업';
   var head = a.mine
     ? '<strong>' + esc(ppOwnerName()) + '님의 허락을 기다리는 내 지시</strong>'
     : '<strong>' + who + '님이 지시를 보냈습니다' + (a.count > 1 ? ' (' + pjNumber(a.count) + '건)' : '') + '</strong>';
-  function one(decision, label, primary) {
-    return '<button type="button" class="ui-btn is-sm' + (primary ? ' is-primary' : '') + '" data-act="peAnswer" data-id="' + id + '" data-decision="' + decision + '" data-revision="' + Number(a.count) + '" data-fk="' + decision + ':' + id + '">' + label + '</button>';
-  }
-  return '<div class="ask-head"><span class="ui-chip is-sm">' + esc(cbShort(where)) + '</span>' + head + '</div>'
+  return '<div class="ask-head"><span class="ui-chip is-sm">' + esc(ppShort(where)) + '</span>' + head + '</div>'
     + '<p class="pa-say">' + esc(a.preview) + '</p>'
     + (a.mine ? '' : '<p class="ask-why">허락하면 ' + who + '님의 계정과 비용으로 실행합니다.</p>')
     + '<div class="mi-foot"><span>' + pjAgo(a.createdAt) + '</span>'
-    + (a.mine ? '' : peMay() ? '<span class="pj-actions">' + one('deny', '거절') + one('approve_project', '이 프로젝트에서 계속 허용') + one('approve', '이 작업만 허용', true) + '</span>' : peAdminBtn()) + '</div>';
+    + (a.mine ? '' : peAnswers(a, '이 작업만 허용')) + '</div>';
 }
 function pePaintAsks() {
-  var asks = (_pp.view && _pp.view.asks) || [];
+  // The ones about words in the chat are asked under those words.
+  var asks = ((_pp.view && _pp.view.asks) || []).filter(function (a) { return !a.posts; });
   var waiting = asks.filter(function (a) { return !a.mine; }).length;
   pjPaintRows(pjEl('pa-rows'), asks.map(function (a) { return { k: a.requestId, h: peAskHtml(a), c: 'ask' }; }));
   pjPaint(pjEl('pa-n'), String(waiting || asks.length));
@@ -52,7 +57,7 @@ PJ_ACTS.peAnswer = async function (btn) {
   pjBusy(btn, true);
   var r = await apiWrite('POST', pjUrl(_pp.id, '/asks/' + encodeURIComponent(btn.getAttribute('data-id'))), { decision: decision, revision: Number(btn.getAttribute('data-revision')) });
   pjBusy(btn, false);
-  if (r.ok) pjToast({ title: { approve: '이 작업에 지시하도록 허락했습니다', approve_project: '이 프로젝트에서 계속 지시하도록 허락했습니다', deny: '거절했습니다' }[decision], tone: decision === 'deny' ? 'neutral' : 'success', duration: 5000 });
+  if (r.ok) pjToast({ title: { approve: '허락했습니다', approve_project: '이 프로젝트에서 계속 지시하도록 허락했습니다', deny: '거절했습니다' }[decision], tone: decision === 'deny' ? 'neutral' : 'success', duration: 5000 });
   else pjToast({ title: '답하지 못했습니다', description: r.error, tone: 'error', duration: 12000 });
   pjRefresh();
 };
@@ -67,7 +72,7 @@ function pePersonHtml(person) {
   }
   var rows = person.whole ? row('프로젝트 전체', '<span>' + esc(person.whole.byName) + '님이 허락함 · ' + pjAgo(person.whole.at) + '</span>', '') : '';
   // The whole project covers its tasks: they show once more when that is taken back, so they are said here too.
-  for (var i = 0; i < person.tasks.length; i++) rows += row('이 작업만', '<span>' + esc(cbShort(person.tasks[i].title)) + '</span>', person.tasks[i].taskId);
+  for (var i = 0; i < person.tasks.length; i++) rows += row('이 작업만', '<span>' + esc(ppShort(person.tasks[i].title)) + '</span>', person.tasks[i].taskId);
   return '<strong class="pe-name">' + esc(person.name) + '</strong><ul>' + rows + '</ul>';
 }
 function pePaint() {
