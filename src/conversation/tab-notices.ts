@@ -39,10 +39,19 @@ const MAX_ERRORS = 200;
 const MAX_CACHED = 500;
 
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+const isPlain = (v: unknown): v is object => !!v && typeof v === 'object' && !Array.isArray(v);
 
 function validate(raw: unknown): Doc {
   const d = raw as Doc;
-  if (d?.version !== 1 || !Array.isArray(d.errors) || !d.errors.every(isNum) || !d.seen || typeof d.seen !== 'object') {
+  const isMarks = (m: unknown) => isPlain(m) && Object.values(m).every(isNum);
+  if (
+    d?.version !== 1 ||
+    !Array.isArray(d.errors) ||
+    !d.errors.every(isNum) ||
+    !(d.changesFailedAt === undefined || isNum(d.changesFailedAt)) ||
+    !isPlain(d.seen) ||
+    !Object.values(d.seen).every(isMarks)
+  ) {
     throw new Error('not a tab-notices document');
   }
   return d;
@@ -57,7 +66,11 @@ export class TabNoticeStore {
     private readonly onMoved: (conversationId: string, reader?: string) => void = () => {},
   ) {}
 
-  /** The work log took an error entry. */
+  /** The work log took an entry: only what went wrong waits to be seen. */
+  logged(conversationId: string, entry: { kind: string; seq: number }): void {
+    if (entry.kind === 'error') this.errorLogged(conversationId, entry.seq);
+  }
+
   errorLogged(conversationId: string, seq: number): void {
     this.change(conversationId, (doc) => {
       doc.errors = [...doc.errors, seq].slice(-MAX_ERRORS);

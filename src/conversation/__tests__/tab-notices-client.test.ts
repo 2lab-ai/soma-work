@@ -43,16 +43,28 @@ type Page = {
 let server: { log?: { count: number; upTo: number }; changes: { count: number; upTo: number } };
 let seen: Array<Record<string, unknown>>;
 let hidden = false;
+/** What does not work now: the reads, the marks. */
+let down: { read?: 'refused' | 'lost'; mark?: 'refused' | 'lost' | 'slow' };
+/** Fails the marks that hang. */
+let fail: () => void = () => {};
+/** The server answers a mark, and does not take it. */
+let deaf = false;
+/** What the server holds of other conversations than the one most tests open. */
+let others: Record<string, typeof server>;
 
 function open(): Page {
   const fetchFn = async (url: string, init?: { method?: string; body?: string; headers?: Record<string, string> }) => {
+    const fault = init?.method === 'POST' ? down.mark : down.read;
+    if (fault === 'slow') await new Promise((_, reject) => (fail = () => reject(new Error('timeout'))));
+    if (fault === 'lost') throw new Error('network');
+    if (fault === 'refused') return { ok: false, status: 500, json: async () => ({}) };
     if (init?.method === 'POST') {
       const mark = JSON.parse(init.body ?? '{}');
       seen.push({ url, csrf: init.headers?.['X-CSRF-Token'], ...mark });
-      const n = server[mark.tab as 'log' | 'changes'];
-      if (n && mark.upTo >= n.upTo) n.count = 0;
+      const n = (others[url.split('/')[4]] ?? server)[mark.tab as 'log' | 'changes'];
+      if (n && mark.upTo >= n.upTo && !deaf) n.count = 0;
     }
-    return { ok: true, json: async () => structuredClone(server) };
+    return { ok: true, json: async () => structuredClone(others[url.split('/')[4]] ?? server) };
   };
   return new Function(
     'fetch',
@@ -72,6 +84,9 @@ beforeEach(() => {
   server = { log: { count: 0, upTo: 0 }, changes: { count: 0, upTo: 0 } };
   seen = [];
   hidden = false;
+  down = {};
+  deaf = false;
+  others = {};
   Object.defineProperty(doc, 'hidden', { configurable: true, get: () => hidden });
 });
 afterEach(() => vi.restoreAllMocks());
@@ -172,6 +187,129 @@ describe('the counts on the card’s tabs', () => {
     expect(badges()).toEqual({ conv: 2 });
     page.show('conv');
     expect(badges()).toEqual({});
+  });
+
+  it.each([
+    'refused',
+    'lost',
+  ] as const)('a look the server did not take (%s): the count is back, and the next look takes it', async (fault) => {
+    const page = open();
+    server.log = { count: 2, upTo: 42 };
+    page.tabNoticesOpen('c1');
+    await flush();
+    down.mark = fault;
+    page.show('log');
+    expect(badges()).toEqual({});
+    await flush();
+    expect(badges()).toEqual({ log: 2 });
+    down.mark = undefined;
+    page.show('conv');
+    expect(badges()).toEqual({ log: 2 });
+    page.show('log');
+    await flush();
+    expect(badges()).toEqual({});
+    expect(seen).toMatchObject([{ tab: 'log', upTo: 42 }]);
+  });
+
+  it('a look is told once, also when the server answers as if it had not been', async () => {
+    const page = open();
+    server.log = { count: 1, upTo: 5 };
+    deaf = true;
+    page.tabNoticesOpen('c1');
+    await flush();
+    page.show('log');
+    for (let i = 0; i < 5; i++) await flush();
+    expect(seen).toHaveLength(1);
+    expect(badges()).toEqual({ log: 1 });
+    // A later error is told of again.
+    deaf = false;
+    server.log = { count: 2, upTo: 6 };
+    page.tabNoticesMoved('c1');
+    for (let i = 0; i < 3; i++) await flush();
+    expect(seen).toHaveLength(2);
+    expect(badges()).toEqual({});
+  });
+
+  it('the line to the server is back: what came to wait meanwhile is asked for', () => {
+    const page = pageFn('connectWs');
+    const moved: string[] = [];
+    const connect = new Function(
+      'WebSocket',
+      'location',
+      'tabNoticesMoved',
+      'panelOpen',
+      `var ws, _wl = null, _viewerIsAdmin = false, STRINGS = {}, _appBarStatus, _tabN = { cid: 'c1' };
+      function paintAppBar() {}
+      ${page}
+      connectWs(); ws.onopen();`,
+    );
+    class Socket {}
+    connect(Socket, {}, (cid: string) => moved.push(cid), true);
+    connect(Socket, {}, (cid: string) => moved.push(cid), false);
+    expect(moved).toEqual(['c1']);
+  });
+
+  it('a look not taken, and meanwhile the server said more: that stands', async () => {
+    const page = open();
+    server.log = { count: 1, upTo: 5 };
+    page.tabNoticesOpen('c1');
+    await flush();
+    down.mark = 'slow';
+    page.show('log');
+    page.show('conv');
+    server.log = { count: 2, upTo: 9 };
+    page.tabNoticesMoved('c1');
+    await flush();
+    expect(badges()).toEqual({ log: 2 });
+    fail();
+    await flush();
+    expect(badges()).toEqual({ log: 2 });
+  });
+
+  it.each([
+    'refused',
+    'lost',
+  ] as const)('counts that could not be read (%s) are asked for again with the next look', async (fault) => {
+    const page = open();
+    server.log = { count: 1, upTo: 5 };
+    down.read = fault;
+    page.tabNoticesOpen('c1');
+    await flush();
+    page.show('conv'); // asked again, and refused again
+    await flush();
+    expect(badges()).toEqual({});
+    down.read = undefined;
+    page.show('changes');
+    await flush();
+    expect(badges()).toEqual({ log: 1 });
+  });
+
+  it('what each card has is its own, and stands there again when the person comes back to it', async () => {
+    const page = open();
+    others = {
+      c1: { log: { count: 3, upTo: 9 }, changes: { count: 0, upTo: 0 } },
+      c2: { log: { count: 0, upTo: 0 }, changes: { count: 1, upTo: 4 } },
+    };
+    page.tabNoticesOpen('c1');
+    page.show('changes');
+    await flush();
+    page.tabNoticesOnTurn('c1', { id: 'a1', role: 'assistant' });
+    expect(badges()).toEqual({ conv: 1, log: 3 });
+    page.show('log');
+    page.tabNoticesOpen('c2');
+    await flush();
+    expect(badges()).toEqual({ changes: 1 });
+    page.tabNoticesOnTurn('c2', { id: 'b1', role: 'assistant' });
+    page.tabNoticesOpen('c1');
+    await flush();
+    // The errors were looked at; the answer was not.
+    expect(badges()).toMatchObject({ conv: 1 });
+    page.show('conv');
+    page.show('log');
+    expect(badges().conv).toBeUndefined();
+    page.tabNoticesOpen('c2');
+    await flush();
+    expect(badges()).toMatchObject({ conv: 1 });
   });
 
   it('another card starts with its own; an answer to the last card’s question is not its', async () => {

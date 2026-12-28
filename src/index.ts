@@ -1450,7 +1450,7 @@ async function start() {
     setOnWorkLogAppendedCallback((conversationId, entry) => {
       broadcastWorkLog(conversationId, entry);
       // .prd/49 §6 — an error waits on the 작업 로그 tab until the person has looked.
-      if (entry.kind === 'error') getTabNotices().errorLogged(conversationId, entry.seq);
+      getTabNotices().logged(conversationId, entry);
     });
     setOnTabNoticesMoved(broadcastTabNotices);
     // A recorded artifact reaches every dashboard and grows its card's face row.

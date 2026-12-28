@@ -73,6 +73,44 @@ describe('TabNoticeStore', () => {
       [0, 0],
       [0, 0],
     ]);
+    // Everyone hears of a failed read, and of its end; a look is one person's.
+    expect(moved.mock.calls).toEqual([
+      ['c1', undefined],
+      ['c1', 'U1'],
+      ['c1', undefined],
+      ['c1', undefined],
+    ]);
+  });
+
+  it('only what went wrong waits: the work log’s other entries are not news', () => {
+    const { store, moved } = setup();
+    for (const kind of ['instruction', 'narration', 'tool', 'tool_result', 'final', 'notice', 'permission'])
+      store.logged('c1', { kind, seq: 3 });
+    expect(moved).not.toHaveBeenCalled();
+    store.logged('c1', { kind: 'error', seq: 4 });
+    expect(store.of('c1', 'U1').log).toEqual({ count: 1, upTo: 4 });
+  });
+
+  it('a file whose numbers are none is damaged too: its last good copy is read', () => {
+    for (const bad of [
+      { version: 1, errors: [1], changesFailedAt: 'soon', seen: {} },
+      { version: 1, errors: [1], seen: { U1: { log: '9' } } },
+      { version: 1, errors: [1], seen: { U1: null } },
+      { version: 1, errors: [1], seen: [] },
+    ]) {
+      const { store, again, dir } = setup();
+      store.errorLogged('c1', 1);
+      store.errorLogged('c1', 2);
+      fs.writeFileSync(path.join(dir, 'c1.json'), JSON.stringify(bad));
+      expect(again().of('c1', 'U1')).toEqual({ log: { count: 1, upTo: 1 }, changes: { count: 0, upTo: 0 } });
+    }
+  });
+
+  it('makes its folder with the first thing there is to keep', () => {
+    const { dir } = setup();
+    const nested = path.join(dir, 'not', 'there', 'yet');
+    new TabNoticeStore(nested).errorLogged('c1', 1);
+    expect(new TabNoticeStore(nested).of('c1', 'U1').log.count).toBe(1);
   });
 
   it('is on disk: another process counts the same', () => {

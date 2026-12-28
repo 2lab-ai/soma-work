@@ -23348,6 +23348,8 @@ function connectWs() {
     // Reconnect: recover the work-log entries broadcast while we were offline
     // (from the HTTP cursor; afterSeq=0 when the log was still empty).
     if (panelOpen && _wl) recoverWorkLog();
+    // What came to wait on the open card's tabs meanwhile.
+    if (panelOpen && typeof tabNoticesMoved === 'function') tabNoticesMoved(_tabN.cid);
     // Admin approvals that arrived or ended while we were offline.
     if (_viewerIsAdmin && _viewerUserId) adminInboxLoad();
   };
