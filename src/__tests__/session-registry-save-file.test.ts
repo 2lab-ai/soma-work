@@ -117,6 +117,19 @@ describe('sessions.json', () => {
     expect(JSON.parse(fs.readFileSync(FILE, 'utf8'))[0].state).toBe('MAIN');
   });
 
+  it('still gets a change whose save was queued when a save in between fails', async () => {
+    const registry = registryOf(1);
+    registry.transitionToMain('C1', '171.001', 'default');
+    const session = registry.getSession('C1', '171.001') as unknown as Record<string, unknown>;
+    const loop: Record<string, unknown> = {};
+    loop.self = loop;
+    session.lastErrorContext = loop;
+    expect(() => registry.saveSessionsOrThrow()).toThrow(/circular/i);
+    session.lastErrorContext = undefined;
+    await new Promise(setImmediate);
+    expect(JSON.parse(fs.readFileSync(FILE, 'utf8'))[0].state).toBe('MAIN');
+  });
+
   it('gets the source folders a message brought, once, after the event that brought them', async () => {
     const registry = registryOf(1);
     const save = vi.spyOn(registry, 'saveSessions');

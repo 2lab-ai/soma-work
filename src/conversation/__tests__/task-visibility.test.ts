@@ -562,13 +562,13 @@ describe('task-visibility — board, live pushes and routes', () => {
       expect(read).not.toHaveBeenCalled();
       vi.advanceTimersByTime(1);
       expect(read).toHaveBeenCalled();
+      // One push for all of them: nothing is left to come for the change at 400 ms.
+      expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.useRealTimers();
     }
     await vi.waitFor(() => expect(updates()).toHaveLength(2), BOARD_PUSH);
     expect(boardIds(updates()[1])).toEqual(['conv-priv', 'conv-pub', 'conv-unk']);
-    await new Promise((resolve) => setTimeout(resolve, dashboard.BOARD_PUSH_DELAY_MS + 100));
-    expect(updates()).toHaveLength(2);
     // The next change is pushed again.
     await flushAll([owner]);
   });

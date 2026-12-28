@@ -189,7 +189,10 @@ describe('tenantReadBoundary', () => {
     const asked: string[] = [];
     const fileSystem = {
       exists: (p: string) => asked.push(p) > 0,
-      realpath: (p: string) => (p === '/tmp' || p.startsWith('/tmp/') ? `/private${p}` : p),
+      realpath: (p: string) => {
+        asked.push(p);
+        return p === '/tmp' || p.startsWith('/tmp/') ? `/private${p}` : p;
+      },
     };
     const { denyRead, allowRead, exemptPaths, redirected } = tenantReadBoundary({
       platform: 'darwin',
