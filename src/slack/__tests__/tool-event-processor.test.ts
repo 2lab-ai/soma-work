@@ -616,6 +616,10 @@ describe('ToolEventProcessor', () => {
         expect(await told('add', REFUSED, mask)).toEqual([LINE]);
         // The command itself failed: no project, a memory that cannot be read, parameters it does not take.
         expect(await told('add', answer({ ok: false, error: { code: 'CONTEXT_ERROR' } }), mask, true)).toEqual([LINE]);
+        // Nor is one saved whose answer does not say so.
+        for (const unclear of [undefined, '', [], 'no JSON', answer({ ok: false }), answer({ payload: {} })]) {
+          expect(await told('add', unclear, mask)).toEqual([LINE]);
+        }
       });
 
       it('a save that was made, and another call that was refused, get no such line', async () => {
