@@ -351,7 +351,7 @@ async function main() {
           s.taskUsage = undefined;
         },
         0,
-        { owner: userId, projectId: project.id, channel: 'C0GENERAL' },
+        { owner: userId, projectId: submission.projectId ?? project.id, channel: 'C0GENERAL' },
       );
       await works(made.key, prompt, projectOrder?.id);
       dashboard.broadcastSessionUpdate();
@@ -390,6 +390,15 @@ async function main() {
 
   const finals = new Map<string, string>();
   const TASK_MS = Number(process.env.TASK_MS || 6_000);
+  const saidOf = (title: string, text: string): string => {
+    if (!/리뷰/.test(title) || !/리뷰해/.test(text)) {
+      return `${title} 작업을 마쳤습니다. 바꾼 것 두 가지:\n1. 요청한 부분을 고쳤습니다.\n2. 테스트를 더해 모두 통과합니다.`;
+    }
+    const found = /web/i.test(title)
+      ? '1. 장바구니 합계가 소수점에서 틀립니다 (cart.ts).'
+      : '1. 주문 취소가 두 번 눌리면 환불이 두 번 나갑니다 (refund.ts).\n2. 주문 목록의 페이지 크기에 상한이 없습니다.';
+    return `리뷰를 마쳤습니다. 코드는 바꾸지 않았습니다. 찾은 것:\n${found}`;
+  };
   /** A stand-in for the agent in a thread: it takes the message, works for a while and answers. */
   async function works(key: string, text: string, clientRef?: string): Promise<void> {
     const session = registry.getSessionByKey(key);
@@ -409,7 +418,7 @@ async function main() {
     recordProjectTask(session, key);
     dashboard.broadcastSessionUpdate();
     setTimeout(() => {
-      const said = `${session.title} 작업을 마쳤습니다. 바꾼 것 두 가지:\n1. 요청한 부분을 고쳤습니다.\n2. 테스트를 더해 모두 통과합니다.`;
+      const said = saidOf(session.title ?? '', text);
       finals.set(conversationId, said);
       recorder.recordAssistantTurn(conversationId, said);
       session.activityState = 'idle';

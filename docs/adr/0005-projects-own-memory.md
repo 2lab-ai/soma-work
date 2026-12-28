@@ -10,7 +10,7 @@ belongs to is the name of a file in a vault only the bot opens. That answer neve
 the task does not run. A project's task runs with the project's memory instead of its owner's, only inside the sandbox,
 only on the main host, and only on the words of its owner or of someone the owner let in.
 
-Requirements and limits: [`.prd/49-projects.md`](../../.prd/49-projects.md). Wiring:
+The chat through which people speak to a project is [ADR 0006](0006-project-chat.md). Requirements and limits: [`.prd/49-projects.md`](../../.prd/49-projects.md). Wiring:
 the 프로젝트 entry of [architecture.md](../misc/reference/architecture.md) §Major Subsystems.
 
 ## Context

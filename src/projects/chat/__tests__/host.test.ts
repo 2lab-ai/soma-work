@@ -220,6 +220,18 @@ describe('an order the bot died over is found', () => {
     expect(await host.findOrder(project, again)).toEqual({ taskId: 'a', threadKey: 'work-a' });
     test.vault.settleOpenTurns();
     expect(await host.findOrder(project, again)).toEqual({ taskId: 'a', threadKey: 'work-a' });
+    // The restart takes the task up again before anyone looks for the order: its turn is another one, and is over too.
+    test.vault.openTurn('a', { at: 7 });
+    test.vault.forgetCut('a');
+    test.vault.closeTurn(7);
+    expect(await host.findOrder(project, again)).toEqual({ taskId: 'a', threadKey: 'work-a' });
+  });
+
+  it('in the first record of a new task', async () => {
+    const first = order({ at: 0 });
+    test.join(project, 'a', { sessionKey: 'work-a', turn: { at: 5, ref: first.id } });
+    test.vault.closeTurn(5);
+    expect(await createChatHost(deps).findOrder(project, first)).toEqual({ taskId: 'a', threadKey: 'work-a' });
   });
 
   it('a new task’s is looked for only in tasks made since', async () => {

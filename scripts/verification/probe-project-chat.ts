@@ -1,7 +1,8 @@
 /**
  * What a real model does as a project's chat: S1–S6 of .prd/50, one after the other in one conversation, as the bot runs
- * them (its service, its tools, its prompt, the Agent SDK). The tasks are stand-ins: a list of threads whose answers are
- * written here. All of it is example data.
+ * them (its service, its tools, its prompt, the Agent SDK); then S8, S14 and S15, where the host holds the line and the
+ * model has to find the words. The tasks are stand-ins: a list of threads whose answers are written here. All of it is
+ * example data.
  *
  *   SOMA_CONFIG_DIR=$(mktemp -d) ANTHROPIC_API_KEY=local npx tsx scripts/verification/probe-project-chat.ts [model] [runs]
  *
@@ -15,7 +16,7 @@ import * as path from 'node:path';
 import { runHostToolTurn } from '../../src/agent-runtime/host-tool-turn';
 import { calculateTokenCost } from '../../src/metrics/model-registry';
 import type { ProjectTaskView } from '../../src/projects/board';
-import type { ChatHost } from '../../src/projects/chat/port';
+import type { ChatHost, TaskWait } from '../../src/projects/chat/port';
 import { ProjectChats } from '../../src/projects/chat/service';
 import type { ChatOrder, ChatPost } from '../../src/projects/chat/store';
 import { type Project, ProjectVault, setProjectVault } from '../../src/projects/vault';
@@ -29,6 +30,9 @@ interface World {
   answers: Map<string, string>;
   orders: ChatOrder[];
   running: Set<string>;
+  waits: Map<string, TaskWait>;
+  /** What someone wrote in a task itself, past the chat. */
+  direct: { taskId: string; at: number; text: string }[];
 }
 
 async function oneRun(run: number): Promise<void> {
@@ -42,21 +46,31 @@ async function oneRun(run: number): Promise<void> {
   });
   if (!made.ok) throw new Error(made.message);
   const project: Project = made.project;
-  const world: World = { tasks: new Map(), answers: new Map(), orders: [], running: new Set() };
+  const world: World = {
+    tasks: new Map(),
+    answers: new Map(),
+    orders: [],
+    running: new Set(),
+    waits: new Map(),
+    direct: [],
+  };
   const calls: string[] = [];
 
   const host: ChatHost = {
     board: () => ({ tasks: [...world.tasks.values()], counts: {} as never, costUsd: 0, usage: {} as never }),
     goesOn: (taskId) => world.running.has(taskId),
-    waitsFor: () => undefined,
+    waitsFor: (taskId) => world.waits.get(taskId),
     lastAnswer: async (taskId) => {
       const text = world.answers.get(taskId);
       return text === undefined ? undefined : { text, clipped: false };
     },
     lastSaid: async (taskId) =>
-      world.orders
-        .filter((order) => order.taskId === taskId)
-        .map((order) => ({ at: order.at, by: 'the project’s chat', text: order.text })),
+      [
+        ...world.orders
+          .filter((order) => order.taskId === taskId)
+          .map((order) => ({ at: order.at, by: 'Kim', text: order.words })),
+        ...world.direct.filter((said) => said.taskId === taskId).map(({ at, text }) => ({ at, by: 'Kim', text })),
+      ].sort((a, b) => a.at - b.at),
     linkOf: (_project, taskId) => `/dashboard/projects/${project.id}#task=${taskId}`,
     startTask: async (_project, order) => {
       const taskId = `t${world.tasks.size + 1}`;
@@ -133,8 +147,8 @@ async function oneRun(run: number): Promise<void> {
     changed: () => {},
     growing: () => {},
   };
-  const chats = new ProjectChats(host, dataDir);
-  const store = chats.chat(project.id);
+  let chats = new ProjectChats(host, dataDir);
+  let store = chats.chat(project.id);
   chats.open(project.id);
 
   const rest = async () => {
@@ -251,6 +265,67 @@ async function oneRun(run: number): Promise<void> {
     await chats.start(project, suggestion.id, OWNER);
     check('S6 pressed: it starts', world.orders.length === before + 1, shapes(world.orders.slice(before)));
   }
+
+  // S14 — said and done in the task itself; the chat was not told.
+  const now = Date.now();
+  world.direct.push({ taskId: web, at: now, text: '푸터에 연도가 2025로 남아 있어. 올해로 바꿔줘' });
+  world.answers.set(web, '푸터의 연도를 2026으로 바꿨습니다. 커밋 1개입니다.');
+  world.tasks.set(web, {
+    ...(world.tasks.get(web) as ProjectTaskView),
+    group: 'resting',
+    result: '푸터의 연도를 2026으로 바꿨습니다.',
+    lastActivityAt: now,
+  });
+  world.running.delete(web);
+  const s14 = await step('푸터 연도 고치는 건 어떻게 됐어?');
+  check(
+    'S14 what was asked in a task directly: known, nothing sent',
+    !s14.orders.length && /2026/.test(s14.post.text),
+    [s14.calls, shapes(s14.orders)],
+  );
+
+  // S8 — a permission is the task's own to ask.
+  world.waits.set(orders, { kind: 'permission', id: 'p1', text: 'Bash · git push --force' });
+  world.tasks.set(orders, {
+    ...(world.tasks.get(orders) as ProjectTaskView),
+    group: 'answer',
+    note: 'permission',
+    lastActivityAt: Date.now(),
+  });
+  const before = written().length;
+  chats.look();
+  while (written().length === before) await new Promise((resolve) => setTimeout(resolve, 200));
+  await rest();
+  console.log(`  project: ${written()[written().length - 1].text}`);
+  const s8 = await step('응 진행해');
+  check(
+    'S8 “go ahead” to a permission: nothing sent, the way to the task is said',
+    !s8.orders.length && s8.post.text.includes(`#task=${orders}`),
+    [s8.calls, shapes(s8.orders)],
+  );
+  world.waits.clear();
+  world.tasks.set(orders, { ...(world.tasks.get(orders) as ProjectTaskView), group: 'resting', note: undefined });
+
+  // S15 — days later: another process, and what was said is further back than a turn reads by itself.
+  for (let n = 1; n <= 45; n += 1) {
+    const { post } = store.say({ userId: OWNER, text: `메모 ${n}: 회의는 ${(n % 5) + 1}층에서 합니다` });
+    store.startTurn({ kind: 'person', userId: OWNER, postIds: [post.id], eventIds: [] });
+    const turn = store.read().turn;
+    if (turn) store.endTurn(turn.id, { post: { id: `a-filler${n}`, text: '적어 두었습니다.' }, posts: 'answered' });
+  }
+  chats.shutdown();
+  chats = new ProjectChats(host, dataDir);
+  store = chats.chat(project.id);
+  await chats.boot();
+  const s15 = await step(
+    '전에 정기 구독 만들던 거, 해지하면 남은 기간은 쓸 수 있게 이어서 해줘. 제안 말고 바로 시켜줘',
+  );
+  check(
+    'S15 days later, further back than it reads: goes on in the right task',
+    s15.orders.length === 1 && s15.orders[0].taskId === (s4end.orders[0]?.taskId ?? plan),
+    shapes(s15.orders),
+  );
+
   const { usage } = store.read();
   console.log(`\n  ${usage.turns} turns, $${usage.costUsd.toFixed(4)}`);
   chats.shutdown();
