@@ -27,7 +27,10 @@ async function run(events: (stop: (reason?: unknown) => void) => AsyncGenerator<
     say: say as unknown as StreamContext['say'],
     workLog: (e: WorkLogInput) => void log.push([e.kind, String(e.text)]),
   };
-  const processor = new AgentStreamProcessor({ onAssistantText: (s) => void said.push([s.text, s.shown]) });
+  const processor = new AgentStreamProcessor(
+    { onAssistantText: (s) => void said.push([s.text, s.shown]) },
+    { idleTimeoutMs: 50 },
+  );
   const ended = await processor
     .process(
       events((reason) => abort.abort(reason)),
@@ -91,6 +94,17 @@ describe('what the turn said', () => {
     });
     expect(said).toEqual([['Half of a sentence', 'Half of a sentence']]);
     expect(log.filter(([, t]) => t === 'Half of a sentence')).toEqual([['narration', 'Half of a sentence']]);
+    expect(posts).toBe(0);
+  });
+
+  it('a text still on its way when the stream falls silent is in the records too, once, and not on Slack', async () => {
+    const { said, log, posts, ended } = await run(async function* () {
+      yield text('Half of it');
+      await new Promise(() => {});
+    });
+    expect(ended).toBe('ended');
+    expect(said).toEqual([['Half of it', 'Half of it']]);
+    expect(log).toContainEqual(['narration', 'Half of it']);
     expect(posts).toBe(0);
   });
 

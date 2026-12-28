@@ -3,7 +3,7 @@ import { randomUUID } from 'crypto';
 import { Logger } from '../logger';
 import { getMetricsEmitter } from '../metrics/event-emitter';
 import { isClientRef } from './client-ref';
-import { answerText, type LiveAnswer, settledParts, unsaidOf } from './live-answer';
+import { answerText, type LiveAnswer, type SaidPart, settledParts, unsaidOf } from './live-answer';
 import { ConversationStorage } from './storage';
 import { generateSessionSummaryTitle, type SessionSummaryTitleLinks, summarizeResponse } from './summarizer';
 import type { ConversationRecord, ConversationTurn, TurnCompaction, TurnOrigin } from './types';
@@ -30,9 +30,9 @@ const pendingLoads = new Map<string, Promise<ConversationRecord | null>>();
 // publish it over the writes still in flight.
 const savesInFlight = new Map<string, number>();
 
-// The answers being given now (.prd/49 §4), per conversation: from the running turn's first words to its end. Such a
-// conversation stays in the cache — its last words may not be on disk yet.
-const liveAnswers = new Map<string, LiveAnswer>();
+// Whose words the conversation grows by now (.prd/49 §4): the turn that began last, until it ends. While its answer is
+// open the conversation stays in the cache — its last words may not be on disk yet.
+const speaking = new Map<string, Speech>();
 const liveSaves = new Map<string, NodeJS.Timeout>();
 /** Words said on the way are written at most this late: a turn can say many things a minute, each write is the file. */
 const LIVE_SAVE_MS = 2_000;
@@ -145,7 +145,7 @@ function cacheRecord(id: string, record: ConversationRecord): void {
   // exceeds the cap rather than dropping unsaved state.
   for (const oldest of activeConversations.keys()) {
     if (activeConversations.size < MAX_CACHE_SIZE) break;
-    if (savesInFlight.has(oldest) || liveAnswers.has(oldest)) continue;
+    if (savesInFlight.has(oldest) || speaking.get(oldest)?.live.turnId) continue;
     activeConversations.delete(oldest);
     writeLocks.delete(oldest);
     logger.debug(`Evicted conversation ${oldest} from cache (LRU)`);
@@ -234,7 +234,8 @@ export function recordUserTurn(
   opts: { timestamp?: number; origin?: TurnOrigin; compact?: boolean; anchor?: string; clientRef?: string } = {},
 ): void {
   // Fire-and-forget
-  _recordUserTurnAsync(conversationId, content, userName, userId, attachments, opts).catch((err) => {
+  const speech = speaking.get(conversationId);
+  _recordUserTurnAsync(conversationId, content, userName, userId, attachments, opts, speech).catch((err) => {
     logger.error(`Failed to record user turn for ${conversationId}`, err);
   });
   // Metrics: emit turn_used event (fire-and-forget)
@@ -250,6 +251,7 @@ async function _recordUserTurnAsync(
   userId: string | undefined,
   attachments: readonly TurnAttachment[] | undefined,
   opts: { timestamp?: number; origin?: TurnOrigin; compact?: boolean; anchor?: string; clientRef?: string },
+  speech: Speech | undefined,
 ): Promise<void> {
   const record = await getOrLoadConversation(conversationId);
   if (!record) {
@@ -258,9 +260,8 @@ async function _recordUserTurnAsync(
     return;
   }
 
-  // What the running turn said so far stands before this message; a message it does not take in opens another turn.
-  closeLiveAnswer(record);
-  if (!opts.origin?.steered) liveAnswers.delete(conversationId);
+  // What the running turn said so far stands before this message.
+  if (speech) closeLiveAnswer(record, speech.live);
 
   const now = Date.now();
   const { timestamp, origin } = opts;
@@ -368,10 +369,12 @@ export async function recordCompactResult(
 /**
  * Record an assistant turn (fire-and-forget, non-blocking).
  * Generates summary asynchronously after saving raw content.
+ * `speech` — the turn whose final text it is, when that turn spoke on the way: its answer settles, and is over.
  */
-export function recordAssistantTurn(conversationId: string, content: string): void {
+export function recordAssistantTurn(conversationId: string, content: string, speech?: AssistantSpeech): void {
   // Fire-and-forget
-  _recordAssistantTurnAsync(conversationId, content).catch((err) => {
+  const spoke = speech instanceof Speech ? speech : undefined;
+  _recordAssistantTurnAsync(conversationId, content, spoke).catch((err) => {
     logger.error(`Failed to record assistant turn for ${conversationId}`, err);
   });
   // Metrics: emit turn_used event for assistant (fire-and-forget)
@@ -380,7 +383,11 @@ export function recordAssistantTurn(conversationId: string, content: string): vo
     .catch((err) => logger.debug('metrics emit failed', err));
 }
 
-async function _recordAssistantTurnAsync(conversationId: string, content: string): Promise<void> {
+async function _recordAssistantTurnAsync(
+  conversationId: string,
+  content: string,
+  speech: Speech | undefined,
+): Promise<void> {
   const record = await getOrLoadConversation(conversationId);
   if (!record) {
     logger.warn(`Conversation ${conversationId} not found, skipping assistant turn recording`);
@@ -388,10 +395,11 @@ async function _recordAssistantTurnAsync(conversationId: string, content: string
   }
 
   // The turn said things on the way (.prd/49 §4): its answer settles with them, and only what is new is added.
-  const live = liveAnswers.get(conversationId);
-  liveAnswers.delete(conversationId);
+  const live = speech?.live;
+  if (speech) speech.over = true;
   if (live?.shown) {
-    const turn = live.turnId ? record.turns.find((t) => t.id === live.turnId) : undefined;
+    const turn = liveTurnOf(record, live);
+    live.turnId = undefined;
     if (turn) {
       turn.rawContent = stripEchoedDisplayLangTag(answerText(settledParts(live, content)));
       turn.timestamp = Date.now();
@@ -404,16 +412,8 @@ async function _recordAssistantTurnAsync(conversationId: string, content: string
     if (rest !== undefined) content = rest;
   }
 
-  const turn: ConversationTurn = {
-    id: randomUUID(),
-    role: 'assistant',
-    timestamp: Date.now(),
-    // #772 — a reply that echoed the host's <display-lang> note is kept without it.
-    rawContent: stripEchoedDisplayLangTag(content),
-    summarized: false,
-  };
-  record.turns.push(turn);
-  await settleAnswer(record, turn);
+  // #772 — a reply that echoed the host's <display-lang> note is kept without it.
+  await settleAnswer(record, addAnswer(record, stripEchoedDisplayLangTag(content)));
 }
 
 /** An answer is whole: saved, told, and summarised. */
@@ -445,89 +445,102 @@ async function settleAnswer(record: ConversationRecord, turn: ConversationTurn):
   });
 }
 
-/** The turn whose words each conversation's answer grows by: there from {@link beginAssistantSpeech} to its end. */
-const speaking = new Map<string, symbol>();
-
-/**
- * .prd/49 §4 — a turn begins to speak in this conversation. Returns its end, to be called however the turn ends: after
- * `recordAssistantTurn` there is nothing left to do then, and a turn that was stopped or failed keeps what it had said.
- * A turn that begins while another still speaks takes its place; the other's end is then no one's.
- */
-export function beginAssistantSpeech(conversationId: string): () => void {
-  const turn = Symbol(conversationId);
-  if (speaking.has(conversationId)) stopSpeaking(conversationId);
-  speaking.set(conversationId, turn);
-  return () => {
-    if (speaking.get(conversationId) !== turn) return;
-    speaking.delete(conversationId);
-    stopSpeaking(conversationId);
-  };
+/** The answer of one running turn, as it is given: its words go to it alone, whatever else runs in the conversation. */
+export interface AssistantSpeech {
+  /** It said something. `shown` is what a reader sees of it ('' = nothing: a transport error, a question's form). */
+  say(said: { text: string; shown: string }): void;
+  /** However the turn ended: what it had said is its answer. Nothing is left to do after {@link recordAssistantTurn}. */
+  end(): void;
 }
 
-function stopSpeaking(conversationId: string): void {
-  // In line behind the words asked to be recorded just before: they are noted once the record is at hand.
-  getOrLoadConversation(conversationId)
-    .then((record) => {
-      if (record) closeLiveAnswer(record);
-      liveAnswers.delete(conversationId);
-    })
-    .catch((err) => {
-      logger.error(`Failed to end the answer of ${conversationId}`, err);
+/**
+ * .prd/49 §4 — a turn begins to speak in this conversation: its answer grows by each thing it says, at once for whoever
+ * watches. Everything is fire-and-forget, in the order asked. A turn that still speaks here is taken the place of: its
+ * answer stops where it is.
+ */
+export function beginAssistantSpeech(conversationId: string): AssistantSpeech {
+  const speech = new Speech(conversationId);
+  speaking.get(conversationId)?.close();
+  speaking.set(conversationId, speech);
+  return speech;
+}
+
+/**
+ * What the turn that runs here now says in the conversation's thread itself (`send_thread_message`): part of its answer.
+ * Taken when the message is sent, told once Slack took it — after that turn has ended, it is an answer of its own.
+ */
+export function assistantThreadVoice(conversationId: string): (markdown: string) => void {
+  const speech = speaking.get(conversationId) ?? new Speech(conversationId, true);
+  return (markdown) => speech.hear(markdown, markdown, 'thread');
+}
+
+class Speech implements AssistantSpeech {
+  readonly live: LiveAnswer = { parts: [], said: [], shown: false };
+
+  constructor(
+    private readonly conversationId: string,
+    /** The turn has ended: no more is coming that would close an answer. */
+    public over = false,
+  ) {}
+
+  say({ text, shown }: { text: string; shown: string }): void {
+    this.hear(text, shown, 'answer');
+  }
+
+  hear(text: string, shown: string, via: SaidPart['via']): void {
+    this.inOrder('record what was said', (record) => {
+      if (via === 'answer') this.live.said.push(text);
+      const words = stripEchoedDisplayLangTag(shown).trim();
+      if (!words) return;
+      if (this.over) return settleAnswer(record, addAnswer(record, words));
+      growAnswer(record, this.live, { text: words, via });
     });
+  }
+
+  end(): void {
+    if (speaking.get(this.conversationId) === this) speaking.delete(this.conversationId);
+    this.close();
+    this.inOrder('end the answer', () => void (this.over = true));
+  }
+
+  close(): void {
+    this.inOrder('close the answer', (record) => closeLiveAnswer(record, this.live));
+  }
+
+  /** In line behind what was asked just before: each is done once the record is at hand. */
+  private inOrder(what: string, run: (record: ConversationRecord) => void | Promise<void>): void {
+    getOrLoadConversation(this.conversationId)
+      .then((record) => (record ? run(record) : undefined))
+      .catch((err) => {
+        logger.error(`Failed to ${what} in ${this.conversationId}`, err);
+      });
+  }
 }
 
-/**
- * .prd/49 §4 — the running turn said something: its answer in the conversation grows by it, at once for whoever
- * watches (fire-and-forget). `shown` is what a reader sees of it when that differs from `text` ('' = nothing: a
- * transport error, a host turn's silence, a question's form). `via: 'thread'` — a message it sent to its thread itself:
- * one that Slack took only after the turn had ended is an answer of its own, with no more to come.
- */
-export function recordAssistantSpeech(
-  conversationId: string,
-  said: { text: string; shown?: string; via?: 'answer' | 'thread' },
-): void {
-  const recorded = speaking.has(conversationId)
-    ? growAnswer(conversationId, said)
-    : recordAfterwards(conversationId, said.shown ?? said.text);
-  recorded.catch((err) => {
-    logger.error(`Failed to record what was said in ${conversationId}`, err);
-  });
-}
+const liveTurnOf = (record: ConversationRecord, live: LiveAnswer): ConversationTurn | undefined =>
+  live.turnId ? record.turns.find((t) => t.id === live.turnId) : undefined;
 
-async function recordAfterwards(conversationId: string, shown: string): Promise<void> {
-  const record = await getOrLoadConversation(conversationId);
-  const words = stripEchoedDisplayLangTag(shown).trim();
-  if (!record || !words) return;
+function addAnswer(record: ConversationRecord, rawContent: string): ConversationTurn {
   const turn: ConversationTurn = {
     id: randomUUID(),
     role: 'assistant',
     timestamp: Date.now(),
-    rawContent: words,
+    rawContent,
     summarized: false,
   };
   record.turns.push(turn);
-  await settleAnswer(record, turn);
+  return turn;
 }
 
-async function growAnswer(
-  conversationId: string,
-  { text, shown = text, via = 'answer' }: { text: string; shown?: string; via?: 'answer' | 'thread' },
-): Promise<void> {
-  const record = await getOrLoadConversation(conversationId);
-  if (!record) return;
-  const live: LiveAnswer = liveAnswers.get(conversationId) ?? { parts: [], said: [], shown: false };
-  liveAnswers.set(conversationId, live);
-  if (via === 'answer') live.said.push(text);
-  const words = stripEchoedDisplayLangTag(shown).trim();
-  if (!words) return;
-
+function growAnswer(record: ConversationRecord, live: LiveAnswer, part: SaidPart): void {
+  const conversationId = record.id;
   live.shown = true;
-  live.parts.push({ text: words, via });
-  let turn = live.turnId ? record.turns.find((t) => t.id === live.turnId) : undefined;
+  live.parts.push(part);
+  let turn = liveTurnOf(record, live);
   if (!turn) {
-    turn = { id: randomUUID(), role: 'assistant', timestamp: 0, rawContent: '', summarized: false, live: true };
+    turn = addAnswer(record, '');
+    turn.live = true;
     live.turnId = turn.id;
-    record.turns.push(turn);
   }
   turn.rawContent = answerText(live.parts);
   turn.timestamp = Date.now();
@@ -546,10 +559,8 @@ async function growAnswer(
 }
 
 /** The answer that grows stops here, with what was said: the next words open another. */
-function closeLiveAnswer(record: ConversationRecord): void {
-  const live = liveAnswers.get(record.id);
-  const turn = live?.turnId ? record.turns.find((t) => t.id === live.turnId) : undefined;
-  if (!live) return;
+function closeLiveAnswer(record: ConversationRecord, live: LiveAnswer): void {
+  const turn = liveTurnOf(record, live);
   live.turnId = undefined;
   live.parts = [];
   if (!turn) return;

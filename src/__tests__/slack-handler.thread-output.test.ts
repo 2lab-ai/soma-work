@@ -11,10 +11,10 @@ import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('../slack/autoskill-fire', () => ({ buildAutoskillFire: vi.fn(() => null) }));
 
-const recordAssistantSpeech = vi.hoisted(() => vi.fn());
+const said = vi.hoisted(() => [] as string[][]);
 vi.mock('../conversation/recorder', async (original) => ({
   ...(await original<typeof import('../conversation/recorder')>()),
-  recordAssistantSpeech,
+  assistantThreadVoice: (conversationId: string) => (text: string) => void said.push([conversationId, text]),
 }));
 
 import { SlackHandler } from '../slack-handler';
@@ -58,7 +58,7 @@ describe('SlackHandler — thread output', () => {
     expect(await panel.appendText('t1', 'three', post('three'))).toBe(true);
     expect(shown).toEqual(['stream: one', '1.1: two', '9.9: elsewhere', '1.1: three']);
     // It is part of the conversation it was said in (.prd/49 §4); what was said in another thread is not.
-    expect(recordAssistantSpeech.mock.calls).toEqual([['conv-1', { text: 'two', via: 'thread' }]]);
+    expect(said).toEqual([['conv-1', 'two']]);
 
     // A link of the tool's own, the same way: the next turn's words go below it.
     await panel.endTurn('t1', 'completed');

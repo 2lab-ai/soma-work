@@ -650,10 +650,18 @@ describe('work_log WebSocket broadcast scoping', () => {
     const speaker = await connect({ cookie: userCookie('U_SPEAKER') });
     const other = await connect({ cookie: userCookie('U_OTHER') });
     dashboard.broadcastWorkLog('conv-live', { seq: 1, ts: 1, kind: 'narration', text: 'reading' });
-    dashboard.broadcastConversationUpdate('conv-live', { id: 't1', role: 'assistant' });
+    // An answer still being given carries its words (.prd/49 §4): to the same people only.
+    dashboard.broadcastConversationUpdate('conv-live', {
+      id: 't1',
+      role: 'assistant',
+      rawContent: 'so far',
+      live: true,
+    });
     await flushAll([speaker, other]);
     expect(workLogs(speaker)).toHaveLength(1);
-    expect(speaker.messages.filter((m) => m.type === 'conversation_update')).toHaveLength(1);
+    expect(speaker.messages.filter((m) => m.type === 'conversation_update').map((m) => m.turn.rawContent)).toEqual([
+      'so far',
+    ]);
     expect(workLogs(other)).toHaveLength(0);
     expect(other.messages.filter((m) => m.type === 'conversation_update')).toHaveLength(0);
   });

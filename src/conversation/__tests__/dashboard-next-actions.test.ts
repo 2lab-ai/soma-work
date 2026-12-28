@@ -70,6 +70,8 @@ describe('next actions on the wire', () => {
         { id: 'u1', role: 'user', timestamp: 1, userName: 'Z', rawContent: '## 다음 행동\n```\nx\n```' },
         { id: 'a0', role: 'assistant', timestamp: 2, rawContent: 'no steps here' },
         { id: 'a1', role: 'assistant', timestamp: 3, rawContent: ANSWER },
+        // Still being given (.prd/49 §4): a page opened now reads what was said so far.
+        { id: 'a2', role: 'assistant', timestamp: 4, rawContent: ANSWER, live: true },
       ],
     });
     const res = await web.injectWebServer({ method: 'GET', url: '/api/dashboard/session/conv-na', headers: AUTH });
@@ -79,6 +81,9 @@ describe('next actions on the wire', () => {
     expect(turns[1]).not.toHaveProperty('nextActions');
     expect(turns[2].rawContent).toBeUndefined();
     expect(turns[2].nextActions).toEqual([{ label: 'dev에 배포합니다', command: '$user:dev', recommended: true }]);
+    expect(turns[2]).not.toHaveProperty('live');
+    expect(turns[3]).toMatchObject({ rawContent: ANSWER, live: true });
+    expect(turns[3]).not.toHaveProperty('nextActions');
   });
 
   it('the live push: the answer goes without its raw text, with its next actions', async () => {
@@ -94,11 +99,14 @@ describe('next actions on the wire', () => {
     );
     try {
       dashboard.broadcastConversationUpdate('conv-na', { id: 'a1', role: 'assistant', rawContent: ANSWER });
-      await vi.waitFor(() => expect(messages.some((m) => m.type === 'conversation_update')).toBe(true));
+      dashboard.broadcastConversationUpdate('conv-na', { id: 'a2', role: 'assistant', rawContent: ANSWER, live: true });
+      await vi.waitFor(() => expect(messages.filter((m) => m.type === 'conversation_update')).toHaveLength(2));
     } finally {
       ws.terminate();
     }
-    const turn = messages.find((m) => m.type === 'conversation_update').turn;
+    const [turn, growing] = messages.filter((m) => m.type === 'conversation_update').map((m) => m.turn);
+    // One still being given goes whole, to the same people a person's own words go to.
+    expect(growing).toEqual({ id: 'a2', role: 'assistant', rawContent: ANSWER, live: true });
     expect(turn.rawContent).toBeUndefined();
     expect(turn.nextActions).toEqual([{ label: 'dev에 배포합니다', command: '$user:dev', recommended: true }]);
   });

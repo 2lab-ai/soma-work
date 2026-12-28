@@ -174,12 +174,14 @@ A message, a file or a link the model put in the thread while its turn runs make
 never showed anything is deleted when it closes.
 
 The dashboard conversation hears the same words as they are said (.prd/49 §4): each text segment
-(`StreamCallbacks.onAssistantText` → `recordAssistantSpeech`) and each message of the tool (`ThreadOutput` `onSaid`)
+(`StreamCallbacks.onAssistantText` → `AssistantSpeech.say`) and each message of the tool (`ThreadOutput` `voiceIn`)
 grows one answer turn marked `live` (`src/conversation/recorder.ts`, rules in `live-answer.ts`), pushed whole with every
-`conversation_update` and written at most 2 s later. `recordAssistantTurn` settles it at the end of a turn;
-the end `beginAssistantSpeech` gave the turn, called in the executor's `finally`, settles what a stopped or failed turn
-had said (a message Slack takes only after it is an answer of its own); a person's message
-taken in meanwhile closes it and the next words open another. Slack's output level decides what the thread shows, never
+`conversation_update` (to the conversation's audience, as a person's words are) and written at most 2 s later. The state
+belongs to the running turn, not to the conversation: `beginAssistantSpeech` gives the executor a handle, so a turn that
+was replaced and still winds down never writes into the next one's answer, and a thread message is its sender's however
+late Slack takes it. `recordAssistantTurn` settles the answer with the turn's final text; the handle's `end`, called in
+the executor's `finally`, settles what a stopped or failed turn had said (a message Slack takes only after that is an
+answer of its own); a person's message taken in meanwhile closes it and the next words open another. Slack's output level decides what the thread shows, never
 what the conversation keeps.
 
 ## Major Subsystems

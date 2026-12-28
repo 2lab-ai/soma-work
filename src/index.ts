@@ -91,7 +91,6 @@ import {
   getViewerBaseUrl,
   initRecorder,
   matchSlackUsersByEmail,
-  recordAssistantSpeech,
   recordExecutiveSummaryTurn,
   scheduleLiveSessionUpdate,
   setDashboardBotName,
@@ -1894,7 +1893,6 @@ async function start() {
       },
       // .prd/49 §4 — the conversation's answer grows as the running turn speaks, and settles when it ends.
       beginAssistantSpeech,
-      recordAssistantSpeech,
       // SSOT 2026-10-22 T1/T2 — a running turn made another API call: push the
       // card (≤ 1/s per session) so its token / cost totals grow live.
       // 2026-10-29 T5: the call also counts on the tasks in progress — tokens

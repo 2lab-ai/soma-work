@@ -299,11 +299,15 @@ describe('T1.1 — the recorded user turn says who put it there', () => {
       told.length = 0;
       vi.mocked(userSettingsStore.getUserEmail).mockReturnValue('user@example.com'); // no model call without one
       setStreamExecutorProviders({
-        recordAssistantSpeech: (id, said) => told.push(`${id}: ${said.text} → ${said.shown}`),
         beginAssistantSpeech: (id) => {
           told.push(`${id}: begin`);
-          return () => void told.push(`${id}: end`);
+          return {
+            say: (said) => void told.push(`${id}: ${said.text} → ${said.shown}`),
+            end: () => void told.push(`${id}: end`),
+          };
         },
+        // The final text settles the answer of the turn that spoke.
+        recordAssistantTurn: (id, text, speech) => void told.push(`${id}: ${speech ? 'settled' : 'whole'} ${text}`),
       });
     });
     afterEach(() => void vi.mocked(userSettingsStore.getUserEmail).mockReturnValue(undefined));
@@ -330,6 +334,7 @@ describe('T1.1 — the recorded user turn says who put it there', () => {
         'conv_origin: begin',
         'conv_origin: Reading. → Reading.',
         'conv_origin: Done. → Done.',
+        'conv_origin: settled Reading.\nDone.',
         'conv_origin: end',
       ]);
       expect(JSON.stringify(say.mock.calls)).not.toContain('Reading.'); // kept off Slack at this level
@@ -349,6 +354,7 @@ describe('T1.1 — the recorded user turn says who put it there', () => {
         { abortController },
       );
       expect(told.filter((t) => t.endsWith(': end'))).toHaveLength(2);
+      expect(told).toContain('conv_origin: More. → More.');
       expect(told.slice(0, 3)).toEqual(['conv_origin: begin', 'conv_origin: Half. → Half.', 'conv_origin: end']);
     });
   });

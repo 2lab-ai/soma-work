@@ -596,7 +596,7 @@ export interface StreamCallbacks {
    * (`StreamResult.collectedText`); `shown` what a reader may see of it — '' for a transport error, a host turn's
    * silence. Bookkeeping: a throw is swallowed.
    */
-  onAssistantText?: (said: { text: string; shown: string }, context: StreamContext) => void;
+  onAssistantText?: (said: { text: string; shown: string }) => void;
   /** Called when model outputs channel_message JSON directive */
   onChannelMessageDetected?: (messageText: string, context: StreamContext) => Promise<void>;
   /** Called once per valid release_notes JSON directive (a multi-repo deploy emits several) */
@@ -1020,9 +1020,9 @@ export class AgentStreamProcessor {
   }
 
   /** Tell the host what the turn just said ({@link StreamCallbacks.onAssistantText}). */
-  private noteSaid(context: StreamContext, text: string, shown: string): void {
+  private noteSaid(text: string, shown: string): void {
     try {
-      this.callbacks.onAssistantText?.({ text, shown }, context);
+      this.callbacks.onAssistantText?.({ text, shown });
     } catch (err) {
       this.logger.debug('onAssistantText callback threw — ignored', {
         error: (err as Error)?.message ?? String(err),
@@ -1988,7 +1988,7 @@ export class AgentStreamProcessor {
       this.recordSegment(textContent, incidentSegment);
       this.lastShownSegment = incidentSegment;
       this.holdNarration(context, incidentSegment, textContent);
-      this.noteSaid(context, textContent, textContent);
+      this.noteSaid(textContent, textContent);
       await this.publishIncidentText(textContent, context);
       return;
     }
@@ -2013,7 +2013,7 @@ export class AgentStreamProcessor {
     this.lastTextWasSilence = context.isUserInputTurn === false && textIsSilencePlaceholder(textContent);
     if (this.lastTextWasSilence) {
       segment.shown = '';
-      this.noteSaid(context, textContent, '');
+      this.noteSaid(textContent, '');
       return;
     }
     this.lastShownSegment = segment;
@@ -2049,7 +2049,7 @@ export class AgentStreamProcessor {
 
     // Check for user choice JSON
     const { choice, choices, textWithoutChoice } = UserChoiceHandler.extractUserChoice(textContent);
-    this.noteSaid(context, textContent, choice || choices ? textWithoutChoice : textContent);
+    this.noteSaid(textContent, choice || choices ? textWithoutChoice : textContent);
 
     if (choices) {
       this._hasUserChoice = true;
@@ -2533,7 +2533,7 @@ export class AgentStreamProcessor {
    * the turn's ending. A held narration entry for this segment is replaced.
    */
   private suppressLeak(context: StreamContext, segment: SegmentFate): void {
-    this.noteSaid(context, segment.shown, '');
+    this.noteSaid(segment.shown, '');
     segment.fate = 'suppressed';
     this.suppressedByTrimmed.set(segment.shown.trim(), segment);
     if (this.pendingNarration?.segment === segment) this.pendingNarration = undefined;
@@ -2774,7 +2774,7 @@ export class AgentStreamProcessor {
     const leak =
       textIndicatesPromptTooLong(text) || this.noteSafeguardFlag(text) || textIndicatesCompactionErrorLeak(text);
     this.emitWorkLog(context, { kind: leak ? 'error' : 'narration', text });
-    this.noteSaid(context, text, leak ? '' : text);
+    this.noteSaid(text, leak ? '' : text);
   }
 
   /**
@@ -2843,7 +2843,7 @@ export class AgentStreamProcessor {
       return undefined;
     }
     this.emitWorkLog(context, { kind: 'narration', text: pending });
-    this.noteSaid(context, pending, pending);
+    this.noteSaid(pending, pending);
     // Spec 10 §3.2-3: an interrupted turn has no final answer, so what is
     // left is narration — kept in the work log, not on Slack, below
     // `compact`. A deliberate drop, not a lost rescue.
