@@ -93,8 +93,8 @@ function linkPair(): LinkPair {
     b: channel(y, x),
     cut() {
       cutDone = true;
-      end(x, { initiatedLocally: false, reason: 'socket closed (1006)' }, true);
-      end(y, { initiatedLocally: false, reason: 'socket closed (1006)' }, true);
+      end(x, { initiatedLocally: false, reason: 'socket closed (1006)', lost: true }, true);
+      end(y, { initiatedLocally: false, reason: 'socket closed (1006)', lost: true }, true);
     },
   };
 }
@@ -211,6 +211,36 @@ describe('the resumable turn link (RN-10b)', () => {
     expect(node.state).toBe('finished');
   });
 
+  it('after the peer broke the protocol the window still runs, its end is not `lost`; a resume clears that', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const closes = [];
+    for (const resumed of [false, true]) {
+      const main = createTurnLink({ windowMs: 1_000 });
+      const node = createTurnLink({ windowMs: 1_000 });
+      const seen = watch(main);
+      const connect = async () => {
+        const pair = linkPair();
+        main.attach(pair.a);
+        node.attach(pair.b);
+        await settle();
+        return pair;
+      };
+      const first = await connect();
+      main.protocolFailed();
+      first.cut();
+      vi.advanceTimersByTime(999);
+      expect(seen.closes).toEqual([]);
+      if (resumed) (await connect()).cut();
+      vi.advanceTimersByTime(1_001);
+      closes.push(...seen.closes);
+    }
+    const reason = connectionLostReason(1_000);
+    expect(closes).toEqual([
+      { initiatedLocally: true, reason },
+      { initiatedLocally: true, reason, lost: true },
+    ]);
+  });
+
   it('past the window the turn fails with the fixed reason, once', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const main = createTurnLink({ windowMs: 1_000 });
@@ -224,7 +254,7 @@ describe('the resumable turn link (RN-10b)', () => {
     vi.advanceTimersByTime(999);
     expect(seenMain.closes).toEqual([]);
     vi.advanceTimersByTime(2);
-    expect(seenMain.closes).toEqual([{ initiatedLocally: true, reason: connectionLostReason(1_000) }]);
+    expect(seenMain.closes).toEqual([{ initiatedLocally: true, reason: connectionLostReason(1_000), lost: true }]);
     expect(connectionLostReason(120_000)).toBe('the connection to the node was lost and not restored within 120 s');
     expect(main.state).toBe('finished');
     // A link offered afterwards is refused and closed.
