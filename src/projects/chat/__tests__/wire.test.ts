@@ -2,13 +2,15 @@
 
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { offeredNewTaskModels } from '../../../conversation/new-task-provider';
 import { InstructionApprovals, setInstructionApprovals } from '../../../instruction-approval';
 import { openTestVault, type TestVault } from '../../../test-utils/project-vault';
+import { userSettingsStore } from '../../../user-settings-store';
 import type { Project } from '../../vault';
 import { setProjectChats } from '../active';
 import type { ProjectChats } from '../service';
 import type { ChatPost } from '../store';
-import { leaveFor, tellProjectChat } from '../wire';
+import { leaveFor, modelOf, tellProjectChat } from '../wire';
 
 const OWNER = 'U0OWNER1';
 const GUEST = 'U0GUEST1';
@@ -56,6 +58,21 @@ afterEach(() => {
   setInstructionApprovals(undefined);
   setProjectChats(undefined);
   test.close();
+});
+
+describe('what the chat thinks with (O19)', () => {
+  it('its own model and effort, whatever its tasks start with; else those of whoever asks', () => {
+    const mine = userSettingsStore.getUserDefaultModel(OWNER);
+    const other = offeredNewTaskModels(OWNER).find(({ model }) => model !== mine);
+    if (!other) throw new Error('one model only: nothing to choose');
+    const set = (fields: Partial<Project>) => modelOf({ ...project, ...fields }, OWNER);
+    expect(set({})).toEqual({ model: mine, effort: 'medium' });
+    // What a task starts with is nothing to the chat.
+    expect(set({ model: other.nickname, effort: 'high' })).toEqual({ model: mine, effort: 'medium' });
+    expect(set({ chatModel: other.nickname, chatEffort: 'low' })).toEqual({ model: other.model, effort: 'low' });
+    // One that is not offered any more, or an effort it does not know: the chat still answers.
+    expect(set({ chatModel: 'gone', chatEffort: 'gone' })).toEqual({ model: mine, effort: 'medium' });
+  });
 });
 
 describe('leaveFor', () => {

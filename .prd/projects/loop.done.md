@@ -72,3 +72,37 @@ Loop: [`loop.md`](loop.md) · 라운드가 닫힐 때마다 맨 아래에 붙인
 - 2026-12-29, 필수 리뷰의 고침까지 든 코드로 진짜 봇을 다시 지났다(세 번째. S1–S7 · S14는 `a03cd12b1`, S8–S12는 `b1081b6d5`): 모두 맞았다. S5의 소개 문구는 새 작업으로 갔다. S8의 "응 진행해"는 아무것도 바꾸지 않았다. S9는 `SIGKILL` 세 번에 보고 하나씩. S10은 작업이 도는 중에 5초 만에 답. S11은 허락 전 작업 0 · 모델 호출 0. S12는 다른 사람의 채팅 · 화면 · 번호 어디에도 없음. 닫은 작업(O4)은 두 번째처럼 새 작업으로 이어졌다.
 - 도는 도구가 끝나지 않을 때 멈추기: 진짜 CLI에서 돌아오지 않는 도구를 부른 답을 멈추자 2.5초 만에 끝났다.
 - S5 바로잡음: "모델"의 S5는 두 번째 지시가 **새** 작업인지 보지 않고 맞았다고 했다. Sonnet 5.6은 여덟 번 가운데 네 번 기존 작업에 붙였다. 확인과 지시문을 고친 뒤 실제 모델로 Sonnet 열두 번 · Opus 네 번 모두 새 작업으로 갔다(51 §7).
+
+### O1–O23마다의 증거
+
+"봇"은 위의 진짜 봇, "모델"은 `probe-project-chat.ts`, "부탁"은 2026-12-29에 같은 틀로 한 번 돌린 실제 모델 확인(Sonnet 5.6 두 번 · Opus 5.6 한 번, 스크립트는 레포에 넣지 않았다)이다. 백틱은 자동 시험의 이름이다.
+
+| 번호 | 증거 |
+|---|---|
+| O1 | `is made at the first question and is the same one after a restart` · `what is written goes to the project and to nothing else: there is no place to choose` · 봇 S15 |
+| O2 | ① `answers here: no task is made` ② `goes on in the task that is there, and says so` ③ 모델 S1 ④ 부탁: "할인 기능 만들어줘"에 방식과 값을 되묻고 시작하지 않음(3번 모두) |
+| O3 | 모델 S1 · S5 · `two pieces of work are two tasks at once, each with the words as they were written` · 부탁: 한 파일의 두 고침은 작업 하나(3번 모두) |
+| O4 | `a closed task is opened again; one that cannot be is a new task with what is on record of it` · `a task whose pull request was merged is still open: it takes the order without being opened again` · 모델 S2 · S15 |
+| O5 | `a task it gave work to shows under the post, as the board has it now, and opens beside the chat` · 봇 S1 |
+| O6 | `two pieces of work are two tasks at once, each with the words as they were written`(머리에 "프로젝트 채팅에서 전달", 원문, 덧붙인 맥락을 따로) |
+| O7 | `what someone told a task directly, and what came of it, is there for the chat to read (S14)` · 봇 S14 |
+| O8 | 모델 S6 · `what people want kept goes to the memory, and every later turn reads it` · 부탁: "여기서 답해" · "하던 작업에 시켜" · "한 번에 두 개까지만"(도는 것까지 세어 둘, 하나가 끝나면 다음 하나) · "기억해 둬" 모두 지킴 |
+| O9 | `probe-project-chat-kill.ts` · 봇 S9 · `at the moment a task ends: the report is there once` · `a question on its card is news by itself, once, however often the board changes` · `a step of a goal is not told as an end; when the task comes to rest it is told once, as it ended last` |
+| O10 | `two ends within five seconds are one post with both (S7)` · `nothing new: no post, and it is not told later` · 봇 S7 |
+| O11 | `gives the next step of what was asked, on the account of who asked, and nothing beyond (S4)` · 모델 S4 · `start nothing until they are pressed, then once, with the words they came from` |
+| O12 | 모델 S3(`list_tasks`를 읽고 답함) · `a task that cannot be read is said to be unreadable, not guessed at (O12)` |
+| O13 | `a permission is given only in its task: nothing is sent, and the link is said (S8)` · `an ordinary question gets the person’s own words and nothing the project adds; one that cannot be undone gets none` · 봇 S8 |
+| O14 | `the same order for the same words is given once` · `new tasks in a turn, and the post says that it stopped` · `orders by itself until a person writes again, also over a restart` |
+| O15 | `with a limit of one and a task that runs, the chat answers before the task ends, and takes no place` · 봇 S10 |
+| O16 | `the host’s tools and nothing else, no one to ask, and no settings, plugins or session of anyone` · `has only the chat’s own tools` · `a number of another project is no task here, and changes nothing (S13)` |
+| O17 | 봇 S11 · S12 · `words that wait for the owner run nothing; once let in, their task is on the account of who wrote them` · `a post about a task in a private conversation, and its chip, are not sent to them (S12)` · `what was read of one does not go on into a task more people read` |
+| O18 | `archived: what waits is over, news wakes nobody, and bringing it back starts nothing` · `deleted while it answers: nothing is written back` |
+| O19 | `the chat itself is one line, apart from the tasks` · `its own model and effort, whatever its tasks start with; else those of whoever asks` · `the chat’s own model and effort are set apart from those of the tasks (O19)` |
+| O20 | `the tasks first; each tab by itself, by its address and by the arrow keys` · 넓은 화면과 휴대폰 폭의 브라우저 |
+| O21 | `five groups in order with counts, the empty ones away; what ended shows five until asked` · `takes the place of the list, not of the chat; both ways out bring the list back` |
+| O22 | `the reply as it is written, with what it does; 멈추기 for whoever may` · `it shows at once, and once when the server has it` · `takes the next turn, in one with what the same person wrote after it` · `files go to the model and on to the task` |
+| O23 | `a card says whose it is, its counts and what goes on now, as text`(줄의 링크가 그 프로젝트) · `what is written goes to the project and to nothing else: there is no place to choose`(그 화면의 가운데) |
+
+- O19의 시험이 하나를 찾았다. 추론 강도에 없는 값이 적히면(화면이 아니라 API로만 된다) 그대로 모델에 가서 채팅의 모든 답이 시작 전에 실패할 뻔했다. 이제 보통으로 답한다.
+- 이 기계에서 실패하는 시험은 바탕에서도 실패한다: 같은 파일들을 `claude/projects-stage1`만으로 돌리면 81개, 이 브랜치로 73개. 이 브랜치에서만 실패한 열 개는 프로세스의 시간을 재는 시험이고, 따로 세 번 돌리자 세 번 다 실패한 것은 없다.
+- 비공개 흔적: 커밋 30개의 파일 · 메시지, PR의 글, 리뷰 답에서 기계 이름 · 내부 주소 · 실제 Slack 번호 · 토큰 모양을 찾아 0개. 그림 파일은 커밋하지 않았다.

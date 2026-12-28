@@ -1133,6 +1133,16 @@ describe('archiving, deleting, settings', () => {
     expect(last()).toMatchObject({ method: 'PATCH', body: { rev: 1, patch: { model: null } } });
     expect(Object.keys(last().body.patch as Json)).toEqual(['model']);
   });
+
+  it('the chat’s own model and effort are set apart from those of the tasks (O19)', async () => {
+    await open(viewOf([], { model: 'opus', effort: 'low' }));
+    $('#pp-settings').click();
+    await flush();
+    pick('#pf-chat-model', 'haiku');
+    submit('#pf');
+    expect(last()).toMatchObject({ method: 'PATCH', body: { rev: 1, patch: { chatModel: 'haiku' } } });
+    expect(Object.keys(last().body.patch as Json)).toEqual(['chatModel']);
+  });
 });
 
 describe('someone else’s project', () => {

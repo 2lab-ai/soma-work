@@ -2,7 +2,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { clampEffortToSupported } from 'soma-lib';
+import { clampEffortToSupported, EFFORT_LEVELS } from 'soma-lib';
 import { runHostToolTurn } from '../../agent-runtime/host-tool-turn';
 import { assertLlmuxAnswers } from '../../auth/llmux-reachable';
 import { buildQueryEnv } from '../../auth/query-env-builder';
@@ -63,10 +63,12 @@ export function leaveFor(project: Project, post: ChatPost): ReturnType<ChatHost[
   return undefined;
 }
 
-function modelOf(project: Project, userId: string): ReturnType<ChatHostDeps['modelOf']> {
+/** The chat's own model and effort, apart from what its tasks start with. */
+export function modelOf(project: Project, userId: string): ReturnType<ChatHostDeps['modelOf']> {
   const chosen = offeredNewTaskModels(userId).find(({ nickname }) => nickname === project.chatModel);
   const model = chosen?.model ?? userSettingsStore.getUserDefaultModel(userId);
-  const wanted = project.chatEffort ?? CHAT_EFFORT;
+  // A word that is no effort would end every turn before it began.
+  const wanted = EFFORT_LEVELS.find((level) => level === project.chatEffort) ?? CHAT_EFFORT;
   const levels = allowedEffortsFor(model);
   return { model, effort: levels.some((level) => level === wanted) ? wanted : clampEffortToSupported(levels, wanted) };
 }
