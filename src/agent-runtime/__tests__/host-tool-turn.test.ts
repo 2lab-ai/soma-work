@@ -185,6 +185,37 @@ describe('how it ends', () => {
     expect(fake.options?.abortController.signal.aborted).toBe(true);
   });
 
+  it('one without a result is counted by its calls, each as far as it got', async () => {
+    const start = (usage: object) => ({
+      type: 'stream_event',
+      event: { type: 'message_start', message: { model: 'm', usage } },
+    });
+    const written = (usage: object) => ({ type: 'stream_event', event: { type: 'message_delta', usage } });
+    const stop = new AbortController();
+    fake.messages = [
+      start({ input_tokens: 10, output_tokens: 1, cache_read_input_tokens: 5, cache_creation_input_tokens: 2 }),
+      written({ output_tokens: 30, input_tokens: null }),
+      start({ input_tokens: 100, output_tokens: 1 }),
+      delta('Half'),
+      new Error('aborted'),
+    ];
+    fake.onMessage = (n) => {
+      if (n === 4) stop.abort();
+    };
+    const calculateTokenCost = (_model: string | undefined, input: number, output: number) => input + output;
+    const result = await runHostToolTurn(input({ signal: stop.signal, prices: { calculateTokenCost } }));
+    expect(result).toMatchObject({
+      end: 'stopped',
+      usage: {
+        inputTokens: 110,
+        outputTokens: 31,
+        cacheReadInputTokens: 5,
+        cacheCreationInputTokens: 2,
+        totalCostUsd: 141,
+      },
+    });
+  });
+
   it('too many steps', async () => {
     fake.messages = [assistant(text('Still looking')), done('', { subtype: 'error_max_turns', is_error: true })];
     expect(await runHostToolTurn(input())).toMatchObject({ end: 'limit', text: 'Still looking' });

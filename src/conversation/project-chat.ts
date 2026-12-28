@@ -47,10 +47,9 @@ function seeing(viewer: ProjectViewer, project: Project, boardOf: BoardOf): Seei
   return { viewer, project, tasks: byNumber(boardOf(project)) };
 }
 
-/** A task under a post, for someone who may see it. One without a number waits in its person's line. */
-function refSeen({ viewer, project, tasks }: Seeing, ref: ChatTaskRef): boolean {
-  const byThread = (task: ProjectTaskView) => task.threadKey === ref.threadKey || task.sessionKey === ref.threadKey;
-  const task = ref.taskId ? tasks.get(ref.taskId) : [...tasks.values()].find(byThread);
+/** A task under a post, for someone who may see it. One without a number is known by its thread. */
+function refSeen({ viewer, project, tasks }: Seeing, ref: Pick<ChatTaskRef, 'taskId' | 'threadKey'>): boolean {
+  const task = tasks.get(ref.taskId ?? ref.threadKey ?? '');
   return !!task && seesTask(viewer, project, task);
 }
 
@@ -73,14 +72,17 @@ function postJson(see: Seeing, post: ChatPost) {
     ...(tasks?.length ? { tasks } : {}),
     ...(post.suggestions?.length
       ? {
-          suggestions: post.suggestions.map(({ id, title, context, taskId, state: at, startedTaskId }) => ({
-            id,
-            title,
-            context,
-            state: at,
-            ...(taskId ? { taskId } : {}),
-            ...(startedTaskId ? { startedTaskId } : {}),
-          })),
+          suggestions: post.suggestions.map((each) => {
+            const started = { taskId: each.startedTaskId, threadKey: each.startedThreadKey };
+            return {
+              id: each.id,
+              title: each.title,
+              context: each.context,
+              state: each.state,
+              ...(each.taskId ? { taskId: each.taskId } : {}),
+              ...(refSeen(see, started) ? { started } : {}),
+            };
+          }),
         }
       : {}),
   };
@@ -201,11 +203,11 @@ export function registerProjectChatRoutes(
     '/api/projects/:id/chat/posts/:post/again',
     write,
     onChat((chats, project, request, reply, viewer) => {
-      const post = chats
-        .chat(project.id)
-        .read()
-        .posts.find((each) => each.id === request.params.post);
-      if (post?.userId !== viewer.userId && !projectVault().mayInstruct(project, viewer.userId)) {
+      const { posts } = chats.chat(project.id).read();
+      const post = posts.find((each) => each.id === request.params.post);
+      if (!post)
+        return void reply.status(409).send({ error: '오래된 말이라 다시 물을 수 없습니다. 새로 적어 보내 주세요' });
+      if (post.userId !== viewer.userId && !projectVault().mayInstruct(project, viewer.userId)) {
         return void reply.status(403).send({ error: '쓴 사람만 다시 물을 수 있습니다' });
       }
       if (!chats.sayAgain(project.id, request.params.post)) {

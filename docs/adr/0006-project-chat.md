@@ -44,16 +44,21 @@ reviews: [`.prd/51-project-chat-architecture.md`](../../.prd/51-project-chat-arc
    task that it is no leave for such things.
 6. **An order is written down before it is sent, and carries its number into the task.** After a restart the host looks for
    the number: in the person's line, in the task's record (`took`, the numbers its turns were opened with), in its queue, in
-   its conversation. Found,
-   it is settled; not found, it is sent. The model is never asked to remember.
+   its conversation. Found, it is settled; not found, it is sent. The model is never asked to remember. Nothing starts in a
+   chat before this is done, and an order that goes nowhere is said in the chat by the host itself.
 7. **The end of a task's turn has a name before anyone hears of it.** Closing the turn leaves that name in the task's record
    (`unheard`); the chat's having the event takes it away. A turn that was cut has the same name. So the same end that is
    told twice is one event, and one nobody lived to tell is found at the next start. An event is told only once the task is
    really at rest, so the steps of a goal, a retry and a restart are not ends.
 8. **What a turn has read limits where it may speak.** A private task that a tool returns marks the turn. Its post is shown
-   to those who may see that task, and it may not instruct a task that more people read.
-9. **A task is on the account of whoever's words it comes from**, also when the project gives the next step by itself. The
-   turns that write reports are the project owner's.
+   to those who may see that task. What the turn orders goes only into that same Slack conversation, or into the DM of
+   someone who sees the task: who is in a private channel is not known, so one private channel is not as good as another.
+   Every way an order can go (the model, a press on a suggestion, a new task in place of a closed one, a restart) is asked
+   this at one place, `OrderDesk`, with the channel the task will really be in. What it saves in the memory is a proposal
+   for the owner, unless the task is in the project's own channel.
+9. **A task is on the account of whoever's words it comes from**, also when the project gives the next step by itself. An
+   answer to a task's question is no such words: the work stays that of the person who asked for it. A suggestion is on the
+   account of the person who presses it. The turns that write reports are the project owner's.
 10. **The epic stays, and shares its parts.** What both need to hand work to a thread is one module
     (`src/task-turn/thread-handover.ts`): taken or not, how the work ended, the last answer.
 
@@ -74,6 +79,8 @@ reviews: [`.prd/51-project-chat-architecture.md`](../../.prd/51-project-chat-arc
 - The chat's model does not know what happened in a task until it reads it. "How does it stand" costs a tool call.
 - One file is written whole at each change. Posts beyond 200 go to numbered files, and settled events and orders beyond 500
   are dropped.
+- What a reply cost is counted when it ends, and for one that is stopped by its calls to the model so far. Of one the bot
+  was killed in only the second try is counted.
 - A new way for a task to end must go through `tellProjectChat`, and a new way for a task to wait must be known to
   `waitOf` (`src/projects/chat/host.ts`). What is known to neither is not told.
 - A field added to what a page shows of the chat needs the question whose task it is about (`about`).

@@ -96,6 +96,16 @@ describe('leaveFor', () => {
     expect(approvals.pendingForProject(project.id)).toHaveLength(1);
   });
 
+  it('a no stays one, also when the person is let into the whole project later', async () => {
+    leaveFor(project, post('u-1'));
+    await tick();
+    await answer('u-1', 'deny');
+    test.vault.allow(project.id, { userId: GUEST, by: OWNER });
+    project = test.vault.get(project.id) as Project;
+    expect(leaveFor(project, post('u-1'))).toBe('refused');
+    expect(leaveFor(project, post('u-2'))).toEqual({ by: OWNER });
+  });
+
   it('nobody answered in time: a no', async () => {
     leaveFor(project, post('u-1'));
     now += 25 * 60 * 60 * 1000;

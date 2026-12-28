@@ -1,7 +1,8 @@
 /**
  * The tools a project's chat has in one turn, and nothing else has it. Who speaks and which project it is come from the
  * turn, never from an argument; a task's number is looked up in this project's board at every call, as the person who
- * speaks sees it. What the host will not do it says, with what can be done instead.
+ * speaks sees it. What the host will not do it says, with what can be done instead. What may go into which task is asked
+ * where every order goes through (`OrderDesk.give`).
  */
 
 import { parseProjectMemoryParams, runProjectMemoryCommand } from 'somalib/model-commands/project-memory-command';
@@ -11,16 +12,24 @@ import { Logger } from '../../logger';
 import { byNumber, type ProjectTaskView, type TaskGroup, type TaskNote } from '../board';
 import type { Project } from '../vault';
 import { projectVault } from '../vault';
-import { isPrivate, readersSee, seesPost, seesTask } from './access';
-import type { OrderDesk, OrderInput } from './orders';
+import { isAtHome, isPrivate, seesPost, seesTask } from './access';
+import { NEW_TASKS_PER_TURN, type OrderDesk, type OrderInput } from './orders';
 import type { ChatHost } from './port';
-import { type ChatPost, type ChatStore, type ChatSuggestion, type ChatTaskRef, isNumberOf, newChatId } from './store';
+import {
+  type ChatOrder,
+  type ChatPost,
+  type ChatStore,
+  type ChatSuggestion,
+  type ChatTaskRef,
+  isOrderOf,
+  isSaid,
+  newChatId,
+} from './store';
 import { withoutTaskIds } from './words';
 
 const logger = new Logger('ProjectChatTools');
 
-/** Starting points, not measurements (.prd/50 O14). */
-export const NEW_TASKS_PER_TURN = 8;
+/** A starting point, not a measurement (.prd/50 O14). */
 export const OWN_ORDERS_MAX = 10;
 const TITLE_MAX = 80;
 const CONTEXT_MAX = 6_000;
@@ -29,7 +38,7 @@ const LISTED_MAX = 60;
 
 /** A question whose answer cannot be taken back is answered where it was asked. Rather one too many than one too few. */
 const CANNOT_BE_UNDONE =
-  /머지|병합|배포|릴리[즈스]|출시|게시|발행|삭제|지울|지우|폐기|초기화|덮어|되돌릴 수 없|롤백|결제|송금|환불|발송|권한|merg|deploy|releas|publish|ship|delet|remov|drop|destroy|wipe|reset|overwrit|force|roll ?back|irrevers|pay|refund|\bprod/i;
+  /머지|병합|푸시|올[려리릴]|배포|릴리[즈스]|출시|게시|발행|운영|삭제|지울|지우|폐기|초기화|덮어|되돌릴 수 없|롤백|결제|송금|환불|발송|보낼|보내|권한|merg|push|deploy|releas|publish|ship|delet|remov|drop|destroy|wipe|reset|overwrit|force|roll ?back|irrevers|pay|refund|send|\bprod|\bmain\b/i;
 
 export interface TurnScope {
   project: Project;
@@ -91,6 +100,21 @@ export class TurnTools {
     return byNumber({ tasks: this.tasks() }).get(taskId);
   }
 
+  /** What an earlier run of this turn gave, or of the same words: the turn is told of it, and its post shows it. */
+  recall(order: ChatOrder): void {
+    for (const name of order.about ?? []) this.about.add(name);
+    const task = this.scope.host.board(this.scope.project).tasks.find((each) => isOrderOf(order, each));
+    if (task) this.meet(task);
+    if (order.runId.startsWith(`${this.scope.turnId}#`)) this.show(order);
+  }
+
+  /** The task an order went to is under the turn's post, once. */
+  private show({ how, taskId, threadKey }: ChatOrder): void {
+    const same = (known: ChatTaskRef) => known.how === how && known.taskId === taskId && known.threadKey === threadKey;
+    if (this.refs.some(same)) return;
+    this.refs.push({ how, ...(taskId ? { taskId } : {}), ...(threadKey ? { threadKey } : {}) });
+  }
+
   /** From here on the turn knows something of the task. */
   meet(task: ProjectTaskView): void {
     this.met.add(task.taskId);
@@ -132,10 +156,11 @@ export class TurnTools {
     });
   }
 
-  private async readTask(taskId: string): Promise<Answer> {
-    const task = this.task(taskId);
+  private async readTask(number: string): Promise<Answer> {
+    const task = this.task(number);
     if (!task) return refuse(NO_TASK);
     const { host, project } = this.scope;
+    const { taskId } = task;
     const part = async (what: string, read: () => Promise<unknown>) => {
       try {
         return await read();
@@ -174,7 +199,7 @@ export class TurnTools {
   private visiblePosts(posts: readonly ChatPost[]): ChatPost[] {
     const { host, project, userId } = this.scope;
     const tasks = byNumber(host.board(project));
-    return posts.filter((post) => seesPost({ userId }, project, post, tasks));
+    return posts.filter((post) => isSaid(post) && seesPost({ userId }, project, post, tasks));
   }
 
   private findPosts(words: string): Answer {
@@ -215,7 +240,7 @@ export class TurnTools {
     if (!afterTask || !reported.includes(afterTask))
       return 'Say in `after_task` which of the reported tasks this follows from.';
     const task = this.task(afterTask);
-    const order = task && chat.lastOrderOf(task);
+    const order = task && chat.workOrderOf(task);
     if (!order) return 'No one asked for that task here, so nothing follows from it. Use `suggest_tasks`.';
     if (chat.ownOrders() >= OWN_ORDERS_MAX) {
       this.limited = true;
@@ -229,7 +254,7 @@ export class TurnTools {
     const { chat, runId, turnId, said } = this.scope;
     const before = chat
       .ordersFor(turnId, runId, said?.postIds ?? [])
-      .filter((order) => (task ? isNumberOf(task, order.taskId) : order.how === 'new'));
+      .filter((order) => (task ? isOrderOf(order, task) : order.how === 'new'));
     if (!before.length) return undefined;
     return `Given already for this message: ${before.map((order) => `“${order.title}”`).join(', ')}. Only if this is other work, call again with \`other_work: true\`.`;
   }
@@ -252,60 +277,25 @@ export class TurnTools {
         `${host.nameOf(root.userId)}, whose words this comes from, may not instruct ${task ? 'this task' : 'the project'} now. Use \`suggest_tasks\`.`,
       );
     }
-    const readers = task
-      ? { private: isPrivate(task), ownerId: task.ownerId }
-      : { private: host.startsPrivate(project, root.userId), ownerId: root.userId };
-    const board = byNumber(host.board(project));
-    for (const taskId of this.about) {
-      const other = board.get(taskId);
-      if (task && isNumberOf(task, taskId)) continue;
-      if (!other || !readersSee(project, readers, other)) {
-        return refuse(
-          'You have read a private task in this turn, and more people read the one you instruct. Tell the person: they can write there themselves.',
-        );
-      }
-    }
-    if (!task && this.startedInTurn() >= NEW_TASKS_PER_TURN) {
-      this.limited = true;
-      return refuse(`${NEW_TASKS_PER_TURN} new tasks are the most for one turn. Say what is left.`);
-    }
     const before = input.otherWork || answers ? undefined : this.givenBefore(task);
     if (before) return refuse(before);
-    // Let in for this message alone: into the task it goes to, and no other.
-    if (task && root.letInBy && !vault.mayInstruct(project, root.userId, task.taskId)) {
-      const let_ = vault.allow(
-        project.id,
-        { userId: root.userId, name: host.nameOf(root.userId), by: root.letInBy },
-        task.taskId,
-      );
-      if (!let_.ok) return refuse(let_.message);
-    }
     const given = await desk.give(project, {
       ...root,
       runId,
+      about: this.about,
       title: input.title.trim().slice(0, TITLE_MAX),
       ...(input.context ? { context: this.nameless(input.context) } : {}),
       ...(task ? { task } : {}),
       ...(answers ? { answers } : {}),
     });
-    if (given.state === 'refused') return refuse(given.message);
+    if (given.state === 'refused') {
+      this.limited ||= given.limited === true;
+      return refuse(given.message);
+    }
     const { order } = given;
-    const ref: ChatTaskRef = {
-      how: order.how,
-      ...(order.taskId ? { taskId: order.taskId } : {}),
-      ...(order.threadKey ? { threadKey: order.threadKey } : {}),
-    };
-    if (
-      !this.refs.some(
-        (known) => known.how === ref.how && known.taskId === ref.taskId && known.threadKey === ref.threadKey,
-      )
-    ) {
-      this.refs.push(ref);
-    }
-    if (order.taskId) {
-      this.met.add(order.taskId);
-      if (readers.private) this.about.add(order.taskId);
-    }
+    this.show(order);
+    if (order.taskId) this.met.add(order.taskId);
+    if (given.about) this.about.add(given.about);
     return reply({
       ok: true,
       task: { ...(order.taskId ? { id: order.taskId } : {}), title: order.title, new: order.how === 'new' },
@@ -313,15 +303,6 @@ export class TurnTools {
       ...(given.note ? { note: given.note } : {}),
       ...(given.state === 'unknown' ? { note: 'Sent, and not confirmed yet. Do not send it again.' } : {}),
     });
-  }
-
-  private startedInTurn(): number {
-    const { chat, turnId } = this.scope;
-    return chat
-      .read()
-      .orders.filter(
-        (order) => order.how === 'new' && order.state !== 'refused' && order.runId.startsWith(`${turnId}#`),
-      ).length;
   }
 
   private async instruct(args: {
@@ -350,10 +331,11 @@ export class TurnTools {
     });
   }
 
-  private async passAnswer(taskId: string): Promise<Answer> {
+  private async passAnswer(number: string): Promise<Answer> {
     const { said, host, project } = this.scope;
-    const task = this.task(taskId);
+    const task = this.task(number);
     if (!task) return refuse(NO_TASK);
+    const { taskId } = task;
     this.meet(task);
     if (!said) return refuse('No one wrote in this turn, so there is no answer to pass on.');
     const wait = host.waitsFor(taskId);
@@ -372,7 +354,8 @@ export class TurnTools {
       if (item.task && !task) return refuse(NO_TASK);
       if (task) this.meet(task);
       const after = item.after_task ? this.task(item.after_task) : undefined;
-      const order = after && chat.lastOrderOf(after);
+      const order = after && chat.workOrderOf(after);
+      const files = said?.files ?? order?.files;
       this.suggestions.push({
         id: newChatId('s'),
         title: item.title.trim().slice(0, TITLE_MAX),
@@ -380,6 +363,7 @@ export class TurnTools {
         ...(task ? { taskId: task.taskId } : {}),
         rootPostId: said?.postIds[0] ?? order?.rootPostId ?? '',
         words: said?.words ?? order?.words ?? '',
+        ...(files?.length ? { files } : {}),
         state: 'open',
       });
     }
@@ -390,7 +374,10 @@ export class TurnTools {
     const { project, userId } = this.scope;
     const params = parseProjectMemoryParams(args);
     if (typeof params === 'string') return refuse(params);
-    const suggests = userId === project.ownerId ? {} : { suggests: true as const };
+    // Every task reads the memory. What the turn has read in someone's own channel goes there with the owner's word only.
+    const tasks = byNumber(this.scope.host.board(project));
+    const elsewhere = [...this.about].some((name) => !isAtHome(project, tasks.get(name)));
+    const suggests = userId === project.ownerId && !elsewhere ? {} : { suggests: true as const };
     const saved = runProjectMemoryCommand(
       params,
       { id: project.id, taskId: CHAT_SOURCE, ...suggests },

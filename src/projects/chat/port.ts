@@ -12,7 +12,7 @@ import type { ChatFile, ChatOrder, ChatPost } from './store';
 export type OrderSent =
   | { state: 'sent'; taskId?: string; threadKey?: string }
   | { state: 'refused'; message: string }
-  | { state: 'unknown' };
+  | { state: 'unknown'; threadKey?: string };
 
 /** What a task waits for a person with. */
 export interface TaskWait {
@@ -21,6 +21,10 @@ export interface TaskWait {
   id: string;
   text: string;
 }
+
+/** Whether an order is what the task waits for: the answer to this very question, or work when it asks nothing. */
+export const fitsWait = (order: Pick<ChatOrder, 'answers'>, wait: TaskWait | undefined): boolean =>
+  order.answers === wait?.id;
 
 export interface ChatFileData extends ChatFile {
   data: Buffer;
@@ -38,7 +42,13 @@ export interface ChatHost {
   lastSaid(taskId: string): Promise<{ at: number; by: string; text: string }[]>;
   /** The address its card has, for whoever has to answer there. */
   linkOf(project: Project, taskId: string): string;
-  startTask(project: Project, order: ChatOrder, files: readonly ChatFileData[]): Promise<OrderSent>;
+  /** `goes`: asked with the channel the task would be in, right before it is made there; its answer is why not. */
+  startTask(
+    project: Project,
+    order: ChatOrder,
+    files: readonly ChatFileData[],
+    goes: (channelId: string) => string | undefined,
+  ): Promise<OrderSent>;
   sendToTask(project: Project, order: ChatOrder, files: readonly ChatFileData[]): Promise<OrderSent>;
   /** Whether an order the bot died over arrived. */
   findOrder(project: Project, order: ChatOrder): Promise<{ taskId?: string; threadKey?: string } | undefined>;
@@ -53,8 +63,6 @@ export interface ChatHost {
    * no word yet. It asks them when nobody has.
    */
   leaveFor(project: Project, post: ChatPost): { by: string } | 'refused' | undefined;
-  /** Whether a new task of this person would be in a conversation not everyone reads. */
-  startsPrivate(project: Project, userId: string): boolean;
   nameOf(userId: string): string;
   /** The account a turn runs on. Throws `LlmuxUnavailableError`, whose words are for the person. */
   account(project: Project, userId: string): Promise<Pick<HostToolTurnInput, 'env' | 'model' | 'effort'>>;

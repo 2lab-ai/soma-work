@@ -1156,6 +1156,8 @@ async function start() {
         adminMode?: true;
         /** The message is an order of a project's chat. */
         projectOrder?: ProjectOrderSend;
+        /** Asked once its files are in the thread, before a word of it is: no, and it is not sent. */
+        stillFits?: () => boolean;
       } = {},
     ): Promise<{ channel: string; ts: string } | undefined> => {
       const session = claudeHandler.getSessionByKey(sessionKey);
@@ -1185,6 +1187,7 @@ async function start() {
       const files = attachments.length
         ? await uploadSteerFiles(session.channelId, session.threadTs, attachments)
         : undefined;
+      if (extra.stillFits && !extra.stillFits()) return undefined;
       // A files-only instruction still echoes a line (a section needs text).
       const echoed = message.trim() ? message : `📎 ${attachments.length}개 파일`;
 
@@ -1440,10 +1443,11 @@ async function start() {
     // The projects' chats: they start tasks as the new-task composer does, and speak into threads as the panel does.
     const projectChats = startProjectChats({
       newTasks,
-      send: ({ sessionKey, text, userId, files, order, onAccepted }) =>
+      send: ({ sessionKey, text, userId, files, order, stillFits, onAccepted }) =>
         injectDashboardMessage(sessionKey, text, undefined, files, userId, order.id, {
           onAccepted,
           projectOrder: order,
+          stillFits,
         }),
       queuedSend: (sessionKey, clientRef) => slackHandler.queuedSend(sessionKey, clientRef),
     });

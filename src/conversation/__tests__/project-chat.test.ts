@@ -91,7 +91,6 @@ describe('a project’s chat', () => {
       findOrder: async () => undefined,
       reopen: async () => ({ ok: false, message: 'no' }),
       leaveFor: () => leave,
-      startsPrivate: () => false,
       nameOf: (user) => user,
       account: async () => ({ env: {}, model: 'm' }),
       think: (input) => think(input),
@@ -100,6 +99,7 @@ describe('a project’s chat', () => {
     };
     chats = new ProjectChats(host, test.dir);
     active.setProjectChats(chats);
+    await chats.boot();
     await web.startWebServer({ listen: false });
   }, 60_000);
 

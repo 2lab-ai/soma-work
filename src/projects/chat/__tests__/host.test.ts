@@ -31,6 +31,7 @@ let sent: Parameters<ChatHostDeps['send']>[0][];
 let turns: Map<string, Partial<ConversationTurn>[]>;
 let live: Map<string, { key: string; session: object; card: object }>;
 let deps: ChatHostDeps;
+const goes = () => undefined;
 
 const order = (over: Partial<ChatOrder> = {}): ChatOrder => ({
   id: 'o-0123456789abcdef',
@@ -106,9 +107,8 @@ afterEach(() => {
 
 describe('a new task', () => {
   it('starts in the project’s channel, on its model, with the order’s number and the files that came along', async () => {
-    const said = await createChatHost(deps).startTask(project, order(), [
-      { id: 'f-1', name: 'a.png', mimetype: 'image/png', size: 1, data: Buffer.from('x') },
-    ]);
+    const picture = { id: 'f-1', name: 'a.png', mimetype: 'image/png', size: 1, data: Buffer.from('x') };
+    const said = await createChatHost(deps).startTask(project, order(), [picture], goes);
     expect(said).toEqual({ state: 'sent', threadKey: 'k1', taskId: 'made' });
     expect(started[0]).toMatchObject({
       channelId: OPEN,
@@ -127,12 +127,23 @@ describe('a new task', () => {
   it('in the person’s usual channel when the project’s open one is not theirs; never when that one is private', async () => {
     context.channels = [{ id: OTHER, name: 'other', repos: [] }];
     const host = createChatHost(deps);
-    expect((await host.startTask(project, order(), [])).state).toBe('sent');
+    expect((await host.startTask(project, order(), [], goes)).state).toBe('sent');
     expect(started[0].channelId).toBe(OTHER);
     const kept = { ...project, channelId: CLOSED };
-    expect(await host.startTask(kept, order(), [])).toMatchObject({ state: 'refused' });
+    expect(await host.startTask(kept, order(), [], goes)).toMatchObject({ state: 'refused' });
     expect(started).toHaveLength(1);
-    expect([host.startsPrivate(project, OWNER), host.startsPrivate(kept, OWNER)]).toEqual([false, true]);
+  });
+
+  it('is not made where what it says may not be read: asked with the channel it would really be in', async () => {
+    context.channels = [{ id: OTHER, name: 'other', repos: [] }];
+    const asked: string[] = [];
+    const no = (channelId: string) => {
+      asked.push(channelId);
+      return 'others read there';
+    };
+    const said = await createChatHost(deps).startTask(project, order(), [], no);
+    expect(said).toEqual({ state: 'refused', message: 'others read there' });
+    expect([asked, started]).toEqual([[OTHER], []]);
   });
 
   it('that did not start says why; one whose session is not there yet is not known; a failure is not a refusal', async () => {
@@ -140,13 +151,16 @@ describe('a new task', () => {
     deps.newTasks.start = async () => {
       throw new NewTaskError(409, '보관한 프로젝트입니다');
     };
-    expect(await host.startTask(project, order(), [])).toEqual({ state: 'refused', message: '보관한 프로젝트입니다' });
+    expect(await host.startTask(project, order(), [], goes)).toEqual({
+      state: 'refused',
+      message: '보관한 프로젝트입니다',
+    });
     deps.newTasks.start = async () => ({ channel: OPEN, threadTs: '1', sessionKey: 'k1', status: 'starting' });
-    expect(await host.startTask(project, order(), [])).toEqual({ state: 'unknown' });
+    expect(await host.startTask(project, order(), [], goes)).toEqual({ state: 'unknown', threadKey: 'k1' });
     deps.newTasks.start = async () => {
       throw new Error('socket closed');
     };
-    await expect(host.startTask(project, order(), [])).rejects.toThrow('socket closed');
+    await expect(host.startTask(project, order(), [], goes)).rejects.toThrow('socket closed');
   });
 });
 
@@ -173,6 +187,28 @@ describe('a task that is there', () => {
     live.set('a', { key: 'work-a', session: {}, card: {} });
     deps.send = async () => {};
     expect(await createChatHost(deps).sendToTask(project, again, [])).toMatchObject({ state: 'refused' });
+  });
+
+  it('that asks something else by the time the files are there does not get it', async () => {
+    const ask = (turnId: string) => ({
+      key: 'work-a',
+      session: {
+        activityState: 'waiting',
+        actionPanel: { pendingChoice: { turnId, question: { type: 'user_choice', question: 'Blue?', choices: [] } } },
+      },
+      card: {},
+    });
+    const fits: boolean[] = [];
+    deps.send = async ({ stillFits }) => void fits.push(stillFits());
+    live.set('a', ask('q1'));
+    const answer = { ...again, answers: 'q1' };
+    await createChatHost(deps).sendToTask(project, answer, []);
+    await createChatHost(deps).sendToTask(project, again, []);
+    live.set('a', ask('q2'));
+    await createChatHost(deps).sendToTask(project, answer, []);
+    live.set('a', { key: 'work-a', session: {}, card: {} });
+    await createChatHost(deps).sendToTask(project, again, []);
+    expect(fits).toEqual([true, false, false, true]);
   });
 
   it('that does not answer in time is not a refusal: it may still take it', async () => {
@@ -278,6 +314,8 @@ describe('what is known of a task', () => {
     const asks = { activityState: 'waiting', actionPanel: { pendingQuestion: question } };
     expect(of(asks)).toMatchObject({ kind: 'question', text: 'Which colour?\n- Blue: like the sky' });
     expect(of({ ...asks, actionPanel: { pendingChoice: { turnId: 'q1', question } } })?.id).toBe('q1');
+    // Its form never came up: by the turn that asked, so that the same words asked again are another question.
+    expect(of({ ...asks, actionPanel: { pendingQuestion: question, questionTurnId: 'q2' } })?.id).toBe('q2');
     // Answered: the work goes on.
     expect(of({ ...asks, activityState: 'working' })).toBeUndefined();
   });

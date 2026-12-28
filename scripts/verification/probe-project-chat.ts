@@ -103,7 +103,6 @@ async function oneRun(run: number): Promise<void> {
     findOrder: async () => undefined,
     reopen: async (_project, taskId) => ({ ok: true, taskId }),
     leaveFor: () => undefined,
-    startsPrivate: () => false,
     nameOf: () => 'Kim',
     account: async () => ({
       model,

@@ -45,10 +45,12 @@ const LOOK_MS = 1_000;
 
 /** See `ChatHost.leaveFor`. One path for the owner's answer, however it came and whatever died meanwhile. */
 export function leaveFor(project: Project, post: ChatPost): ReturnType<ChatHost['leaveFor']> {
-  if (projectVault().mayInstruct(project, post.userId)) return { by: project.ownerId };
   const approvals = getInstructionApprovals();
   const word = approvals?.wordOn(project.id, post.id);
-  if (word) return word === 'asked' ? undefined : word;
+  // What was said of this post first: a no stays one, also when its writer is let into the project later.
+  if (word && word !== 'asked') return word;
+  if (projectVault().mayInstruct(project, post.userId)) return { by: project.ownerId };
+  if (word) return undefined;
   void approvals
     ?.hold({
       sessionKey: chatAskKey(project.id),

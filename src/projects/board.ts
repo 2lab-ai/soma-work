@@ -72,6 +72,8 @@ export interface ProjectTaskView
   error?: string;
   /** The instruction whose answer never came (`interrupted`), one line; not there: a turn of the host's own. */
   lost?: string;
+  /** The key of its thread, whether anything runs there or not. */
+  thread?: string;
   /** Its live session's key: a command can go to it, and its card can be opened. */
   sessionKey?: string;
   /** The thread's key, while it waits in line and has no session of its own. */
@@ -170,6 +172,7 @@ function taskView(
     joinedAt: record.joinedAt,
     lastActivityAt,
     ...place,
+    thread: record.sessionKey,
     ...(error ? { error } : {}),
     ...(place.note === 'interrupted' && record.cut?.request ? { lost: record.cut.request } : {}),
     ...(live ? { sessionKey: live.key } : record.endedAt ? { endedAt: record.endedAt } : {}),
@@ -254,6 +257,7 @@ function queuedView(project: Project, entry: UserTaskEntry): ProjectTaskView {
     ...(project.status === 'archived' ? { group: 'done' } : QUEUED),
     channelId: entry.channel,
     ownerId: entry.userId,
+    thread: entry.sessionKey,
     threadKey: entry.sessionKey,
     ...(threadUrl ? { threadUrl } : {}),
   };
@@ -279,10 +283,17 @@ export function projectBoard(project: Project, liveOf: (taskId: string) => LiveT
   return summed(tasks);
 }
 
-/** The board's tasks by every number they had: one that was said before its thread took another card still names it. */
+/**
+ * The board's tasks by every name they had: a number that was said before its thread took another card still names it,
+ * and so does the thread, by which one is known that had no number yet.
+ */
 export function byNumber(board: Pick<ProjectBoard, 'tasks'>): Map<string, ProjectTaskView> {
   return new Map(
-    board.tasks.flatMap((task) => [task.taskId, ...(task.earlier ?? [])].map((id) => [id, task] as const)),
+    board.tasks.flatMap((task) =>
+      [task.taskId, ...(task.earlier ?? []), ...(task.thread ? [task.thread] : [])].map(
+        (name) => [name, task] as const,
+      ),
+    ),
   );
 }
 

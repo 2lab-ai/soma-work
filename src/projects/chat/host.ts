@@ -17,7 +17,7 @@ import type { ConversationSession } from '../../types';
 import { type ProjectBoard, waitingInLine } from '../board';
 import { type Project, type ProjectTask, projectVault } from '../vault';
 import type { ProjectOrderSend } from './order-route';
-import type { ChatFileData, ChatHost, OrderSent, TaskWait } from './port';
+import { type ChatFileData, type ChatHost, fitsWait, type OrderSent, type TaskWait } from './port';
 import type { ChatOrder } from './store';
 import { saidIn } from './words';
 
@@ -54,6 +54,8 @@ export interface ChatHostDeps {
     userId: string;
     files: { name: string; mimetype: string; data: Buffer }[];
     order: ProjectOrderSend;
+    /** Asked again once its files are there: a task that has gone on meanwhile waits for something else. */
+    stillFits(): boolean;
     onAccepted(): void;
   }): Promise<unknown>;
   /** The thread's queue has the message with this number. */
@@ -100,11 +102,13 @@ export function waitOf({ session, card }: { session: LiveSession; card: Card }):
   if (session.taskPlan?.state === 'awaiting' && session.activityState !== 'working') {
     return { kind: 'permission', id: `plan:${session.taskPlan.revision}`, text: 'whether its plan may start' };
   }
-  const { pendingChoice, pendingQuestion } = session.actionPanel ?? {};
+  const { pendingChoice, pendingQuestion, questionTurnId } = session.actionPanel ?? {};
   const question = pendingQuestion ?? pendingChoice?.question;
   if (session.activityState !== 'waiting' || !question) return undefined;
   const text = questionText(question);
-  return { kind: 'question', id: pendingChoice?.turnId ?? createHash('sha256').update(text).digest('hex'), text };
+  // By the turn that asked: the same words asked again are another question.
+  const id = pendingChoice?.turnId ?? questionTurnId ?? createHash('sha256').update(text).digest('hex');
+  return { kind: 'question', id, text };
 }
 
 /** The channel, model and effort of a new task: the project's own where the person can use them, else their own. */
@@ -167,10 +171,11 @@ export function createChatHost(deps: ChatHostDeps): ChatHost {
     },
     linkOf: (project, taskId) => `/dashboard/projects/${project.id}#task=${encodeURIComponent(taskId)}`,
 
-    startTask: async (project, order, files): Promise<OrderSent> => {
+    startTask: async (project, order, files, goes): Promise<OrderSent> => {
       const context = await deps.newTasks.context(order.userId, { fresh: true });
       const place = placeOf(project, context);
-      if (typeof place === 'string') return { state: 'refused', message: place };
+      const no = typeof place === 'string' ? place : goes(place.channelId);
+      if (typeof place === 'string' || no) return { state: 'refused', message: no ?? '' };
       try {
         const started = await deps.newTasks.start(order.userId, {
           requestId: order.id,
@@ -186,7 +191,7 @@ export function createChatHost(deps: ChatHostDeps): ChatHost {
         const taskId = deps.taskAt(started.sessionKey);
         return started.status === 'running'
           ? { state: 'sent', threadKey: started.sessionKey, ...(taskId ? { taskId } : {}) }
-          : { state: 'unknown' };
+          : { state: 'unknown', threadKey: started.sessionKey };
       } catch (error) {
         // Its words are for the person who asked, and nothing started.
         if (error instanceof NewTaskError) return { state: 'refused', message: error.message };
@@ -198,6 +203,10 @@ export function createChatHost(deps: ChatHostDeps): ChatHost {
       const { taskId = '' } = order;
       const live = deps.live(taskId);
       if (!live) return { state: 'refused', message: '그 작업은 지금 지시를 받을 수 없습니다' };
+      const stillFits = () => {
+        const now = deps.live(taskId);
+        return !!now && fitsWait(order, waitOf(now));
+      };
       const handed = await handOver(
         (onAccepted) =>
           deps.send({
@@ -206,6 +215,7 @@ export function createChatHost(deps: ChatHostDeps): ChatHost {
             userId: order.userId,
             files: filesOf(files),
             order: sendOf(order),
+            stillFits,
             onAccepted,
           }),
         TAKE_MS,
@@ -235,7 +245,6 @@ export function createChatHost(deps: ChatHostDeps): ChatHost {
 
     reopen: deps.reopen,
     leaveFor: deps.leaveFor,
-    startsPrivate: (project) => !!project.channelId && isPrivateTask(project.channelId),
     nameOf: deps.nameOf,
     account: async (project, userId) => ({ ...(await deps.account(userId)), ...deps.modelOf(project, userId) }),
     think: deps.think,

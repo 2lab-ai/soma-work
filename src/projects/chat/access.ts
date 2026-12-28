@@ -10,6 +10,8 @@ import type { Project } from '../vault';
 import type { ChatPost } from './store';
 
 type Seen = Pick<ProjectTaskView, 'taskId' | 'channelId' | 'ownerId'>;
+/** The Slack conversation a task is in, and whose task it is. */
+export type Room = Pick<ProjectTaskView, 'channelId' | 'ownerId'>;
 
 export const isPrivate = (task: Pick<Seen, 'channelId'>): boolean => isPrivateTask(task.channelId);
 
@@ -17,10 +19,17 @@ export function seesTask(viewer: TaskViewer, project: Project, task: Seen): bool
   return viewer.userId === project.ownerId || canViewTask(viewer, task);
 }
 
-/** Whether everyone who reads `task`'s conversation may see `other`. */
-export function readersSee(project: Project, task: { private: boolean; ownerId?: string }, other: Seen): boolean {
-  if (!isPrivate(other)) return true;
-  return task.private && (task.ownerId === other.ownerId || task.ownerId === project.ownerId);
+/** It is in the project's own channel, where most of what comes of the project is read. Not so when it is not known. */
+export const isAtHome = (project: Project, task: Room | undefined): boolean =>
+  !!task && task.channelId === project.channelId;
+
+/**
+ * Whether everyone who reads the conversation `room` may read `other`'s too. Who is in a private channel is not known
+ * here, so of a private task only the same conversation will do, or a DM of someone who sees it.
+ */
+export function readersSee(project: Project, room: Room, other: Seen): boolean {
+  if (!isPrivate(other) || room.channelId === other.channelId) return true;
+  return room.channelId.startsWith('D') && seesTask({ userId: room.ownerId }, project, other);
 }
 
 /** Its content may be shown to the viewer. `tasks`: the project's, all of them, by number. */

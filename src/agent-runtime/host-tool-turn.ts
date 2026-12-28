@@ -16,6 +16,7 @@ import {
   type Options,
   type PreToolUseHookInput,
   query,
+  type SDKMessage,
   type SDKUserMessage,
   tool,
 } from '@anthropic-ai/claude-agent-sdk';
@@ -68,6 +69,45 @@ export interface HostToolTurnResult {
 }
 
 const STOPPED = 'the turn was stopped';
+
+/**
+ * What a turn used that did not live to its result, which has the count otherwise: each call to the model tells what it
+ * read when it starts and what it has written as it goes on.
+ */
+function countCalls(calculateTokenCost: CalculateTokenCost) {
+  const calls: { model?: string; tokens: Record<string, number> }[] = [];
+  const add = (usage: unknown) => {
+    const { tokens } = calls[calls.length - 1] ?? { tokens: {} };
+    for (const [name, count] of Object.entries(usage ?? {})) if (typeof count === 'number') tokens[name] = count;
+  };
+  return {
+    read(message: SDKMessage): void {
+      if (message.type !== 'stream_event') return;
+      const event = message.event as { type: string; message?: { model?: string; usage?: unknown }; usage?: unknown };
+      if (event.type === 'message_start') calls.push({ model: event.message?.model, tokens: {} });
+      add(event.message?.usage ?? event.usage);
+    },
+    usage(): AgentUsage | undefined {
+      if (!calls.length) return undefined;
+      const total = { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 };
+      let totalCostUsd = 0;
+      for (const { model, tokens } of calls) {
+        const {
+          input_tokens: input = 0,
+          output_tokens: output = 0,
+          cache_read_input_tokens: read = 0,
+          cache_creation_input_tokens: made = 0,
+        } = tokens;
+        total.inputTokens += input;
+        total.outputTokens += output;
+        total.cacheReadInputTokens += read;
+        total.cacheCreationInputTokens += made;
+        totalCostUsd += calculateTokenCost(model, input, output, read, made);
+      }
+      return { ...total, totalCostUsd, costSource: 'calculated' };
+    },
+  };
+}
 const toolNameOf = (server: string, name: string): string => `mcp__${server}__${name}`;
 
 /** The policy function's answer for one call. A call it has no opinion on goes on to the list the CLI holds. */
@@ -147,12 +187,14 @@ export async function runHostToolTurn(input: HostToolTurnInput): Promise<HostToo
   };
 
   const mapper = createSdkMessageMapper(input.prices);
+  const calls = countCalls(input.prices.calculateTokenCost);
   let said = '';
   let growing = '';
   let usage: AgentUsage | undefined;
   let end: HostToolTurnResult | undefined;
   try {
     for await (const message of query({ prompt: oneMessage(input.content), options })) {
+      calls.read(message);
       for (const event of dialogEventsOf(message)) {
         if (event.type === 'text_delta') {
           growing += event.text;
@@ -180,6 +222,7 @@ export async function runHostToolTurn(input: HostToolTurnInput): Promise<HostToo
   } finally {
     input.signal.removeEventListener('abort', stop);
   }
+  usage ??= calls.usage();
   if (input.signal.aborted) return { end: 'stopped', text: growing || said, ...(usage ? { usage } : {}) };
   return {
     ...(end ?? { end: 'failed', text: said, error: 'the turn ended without a result' }),

@@ -156,6 +156,17 @@ describe('a report is told exactly once', () => {
     expect(told()).toEqual([]);
   });
 
+  it('what was told of a task last is known however much was told since: a wait that is still open is no news', () => {
+    for (let n = 0; n < 600; n += 1) {
+      const taskId = n === 0 ? 'task1' : 'busy';
+      chat.addEvent({ id: `${taskId}:${n}`, taskId, kind: 'done', at: n });
+      chat.dropEvents([`${taskId}:${n}`]);
+    }
+    expect(chat.read().events.length).toBeLessThan(510);
+    expect(chat.addEvent({ ...event, id: 'task1:0' })).toBe(false);
+    expect(chat.addEvent({ ...event, id: 'busy:1' })).toBe(true);
+  });
+
   it('a report that failed is told by the next one', () => {
     chat.addEvent(event);
     chat.endTurn(run().id, { posts: 'failed', error: 'no answer' });
@@ -181,6 +192,26 @@ describe('a turn', () => {
     ]);
     expect(chat.read().usage).toEqual({ tokens: TOKENS, costUsd: 0.5, turns: 1 });
   });
+
+  it('that ends after the project was archived says nothing; what it cost counts', () => {
+    const asked = say('review A');
+    say('and B');
+    chat.addEvent({ id: 'task1:1', taskId: 'task1', kind: 'done', at: 1 });
+    const { order: open_ } = chat.beginOrder(order());
+    const turn = chat.startTurn({ kind: 'person', postIds: [asked.id], eventIds: [], userId: OWNER });
+    chat.shut();
+    const usage = { tokens: TOKENS, costUsd: 0.5 };
+    expect(chat.endTurn(turn.id, { post: { id: 'a1', text: 'Late' }, posts: 'answered', usage })).toBe(false);
+    chat = open();
+    const { posts, events, orders, usage: used, turn: left } = chat.read();
+    expect(posts.map((post) => post.state)).toEqual(['dropped', 'dropped']);
+    expect([events[0].state, orders.find(({ id }) => id === open_.id)?.state, left]).toEqual([
+      'dropped',
+      'refused',
+      undefined,
+    ]);
+    expect(used.costUsd).toBe(0.5);
+  });
 });
 
 describe('orders', () => {
@@ -198,8 +229,30 @@ describe('orders', () => {
     expect(chat.unsettledOrders()).toEqual([made]);
     chat.settleOrder(made.id, 'sent', { threadKey: 'work:C1:1.1' });
     expect(open().unsettledOrders()).toEqual([]);
-    expect(chat.lastOrderOf({ taskId: 'task1', sessionKey: 'work:C1:1.1' })?.id).toBe(made.id);
-    expect(chat.lastOrderOf({ taskId: 'task2', sessionKey: 'work:C1:2.2' })).toBeUndefined();
+    expect(chat.workOrderOf({ taskId: 'task1', thread: 'work:C1:1.1' })?.id).toBe(made.id);
+    expect(chat.workOrderOf({ taskId: 'task2', thread: 'work:C1:2.2' })).toBeUndefined();
+  });
+
+  it('a task’s work is the last it was given: no answer to a question, and nothing that has not arrived', () => {
+    const give = (over: object, state: 'sent' | 'refused' | undefined) => {
+      const { order: made } = chat.beginOrder(order({ how: 'again', taskId: 'task1', ...over }));
+      if (state) chat.settleOrder(made.id, state);
+      return made.id;
+    };
+    const work = give({ key: 'a' }, 'sent');
+    give({ key: 'b', answers: 'q1' }, 'sent');
+    give({ key: 'c' }, 'refused');
+    give({ key: 'd' }, undefined);
+    expect(chat.workOrderOf({ taskId: 'task9', earlier: ['task1'] })?.id).toBe(work);
+  });
+
+  it('one that is lost is said in the same write, once', () => {
+    const { order: made } = chat.beginOrder(order());
+    chat.loseOrder(made.id, { text: 'It did not arrive.' });
+    chat.loseOrder(made.id, { text: 'It did not arrive.' });
+    chat = open();
+    expect(chat.unsettledOrders()).toEqual([]);
+    expect(chat.read().posts).toMatchObject([{ by: 'project', text: 'It did not arrive.', userId: OWNER }]);
   });
 
   it('a second run of a turn sees what the first gave, and not its own', () => {

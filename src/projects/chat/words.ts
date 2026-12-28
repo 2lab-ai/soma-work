@@ -7,6 +7,7 @@ import type { ChatOrder, ChatPost } from './store';
 
 export const DELIVERED = '[프로젝트 채팅에서 전달]';
 const SAID = '사용자가 채팅에 쓴 말 (그대로):';
+const PRESSED = '사용자가 프로젝트의 제안을 눌러 시작했습니다.';
 const ADDED = '프로젝트가 덧붙인 맥락:';
 const NO_LEAVE =
   '채팅에서 한 답이라 머지 · 배포 · 삭제처럼 되돌릴 수 없는 일의 허락으로 보지 않습니다. 그런 일은 이 작업에서 사람에게 직접 확인을 받으세요.';
@@ -14,7 +15,8 @@ const RULE = '\n\n---\n';
 
 /** What a task gets. */
 export function orderText(words: string, context?: string): string {
-  const said = `${DELIVERED}\n\n${SAID}\n${words.trim()}`;
+  // A suggestion that comes from no one's words: a person only pressed it.
+  const said = `${DELIVERED}\n\n${words.trim() ? `${SAID}\n${words.trim()}` : PRESSED}`;
   return context?.trim() ? `${said}${RULE}${ADDED}\n${context.trim()}` : said;
 }
 
@@ -23,8 +25,10 @@ export const answerText = (words: string): string => `${orderText(words)}${RULE}
 
 /** What the person said in an order; any other text is all of it. */
 export function saidIn(text: string): string {
-  const head = `${DELIVERED}\n\n${SAID}\n`;
-  return text.startsWith(head) ? text.slice(head.length).split(RULE)[0] : text;
+  const from = `${DELIVERED}\n\n`;
+  if (!text.startsWith(from)) return text;
+  const [said] = text.slice(from.length).split(RULE);
+  return said.startsWith(`${SAID}\n`) ? said.slice(SAID.length + 1) : said;
 }
 
 /** What went before, for a new task that goes on with one that cannot be opened again. */

@@ -485,7 +485,7 @@ describe('the project’s chat', () => {
     expect(texts('.ch-idea strong')).toEqual(['Paint <b>it</b>']);
     $('[data-act="chStart"]').click();
     expect(last()).toMatchObject({ url: `/api/projects/${ID}/chat/suggestions/s1` });
-    await chat([post('a1', { suggestions: [{ ...idea, state: 'started', startedTaskId: '1' }] })]);
+    await chat([post('a1', { suggestions: [{ ...idea, state: 'started', started: { taskId: '1' } }] })]);
     expect(all('[data-act="chStart"]')).toEqual([]);
     expect(all('.ch-idea [data-act="chOpen"]')).toHaveLength(1);
   });
@@ -1476,6 +1476,26 @@ describe('what stands beside the chat', () => {
     expect(at()).toBe('crons');
     await open(viewOf(), memoryOf(), { hash: '#memory' });
     expect(at()).toBe('context');
+  });
+
+  it('on a phone the chat is the first tab, and a task, its list and the chat are one press apart (S16)', async () => {
+    const narrow = vi.spyOn(dom.window as unknown as { matchMedia: () => object }, 'matchMedia');
+    narrow.mockReturnValue({ matches: false, addEventListener: () => {} });
+    try {
+      const chat = { posts: [{ id: 'a1', at: 1, by: 'project', text: 'Two.', tasks: [{ taskId: '1', how: 'new' }] }] };
+      await open(viewOf([task('1', 'running'), task('2', 'running')]), memoryOf(), { chat });
+      expect(at()).toBe('chat');
+      $('#ch-posts .ch-chip').click();
+      expect([at(), shown('#ts')]).toEqual(['tasks', true]);
+      $('#ts-back').click();
+      expect([at(), texts('.pt-title')]).toEqual(['tasks', ['Task 1', 'Task 2']]);
+      $('#pp-tab-chat').click();
+      expect(at()).toBe('chat');
+      // The frame of the task is still closing.
+      await flush();
+    } finally {
+      narrow.mockRestore();
+    }
   });
 
   it('the instructions and the memory are no tab for someone who may not read them', async () => {

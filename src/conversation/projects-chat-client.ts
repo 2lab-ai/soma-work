@@ -209,7 +209,7 @@ var CH_GROUPS = { answer: ['답 필요', 'wait'], review: ['검토할 것', 'don
 function chTaskOf(ref) {
   var tasks = (_pp.view && _pp.view.tasks) || [];
   if (ref.taskId) return ppTask(ref.taskId);
-  return ref.threadKey ? pjFind(tasks, 'threadKey', ref.threadKey) || pjFind(tasks, 'sessionKey', ref.threadKey) : null;
+  return ref.threadKey ? pjFind(tasks, 'thread', ref.threadKey) : null;
 }
 function chChip(ref) {
   var t = chTaskOf(ref);
@@ -221,7 +221,7 @@ function chChip(ref) {
     + '<span class="ch-name">' + esc(ppTaskName(t)) + '</span>' + ppChip(state[0], state[1]) + '</button></li>';
 }
 function chSuggestion(s) {
-  var t = s.startedTaskId ? chTaskOf({ taskId: s.startedTaskId }) : null;
+  var t = s.started ? chTaskOf(s.started) : null;
   var end = s.state === 'started' ? (t ? '<button type="button" class="ui-btn is-sm" data-act="chOpen" data-task="' + escAttr(t.taskId) + '">작업 보기</button>' : '<span class="ui-status" data-tone="done">시작함</span>')
     : s.state === 'starting' ? '<span class="ui-status" data-tone="run">시작하는 중</span>'
     : ppCan('instruct') && !ppArchived() ? '<button type="button" class="ui-btn is-sm" data-act="chStart" data-id="' + escAttr(s.id) + '" data-fk="' + escAttr('start:' + s.id) + '">시작하기</button>' : '';

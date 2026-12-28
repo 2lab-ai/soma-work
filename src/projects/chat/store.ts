@@ -48,6 +48,7 @@ export interface ChatSuggestion {
   /** The person's post it comes from, and its words: they go along. */
   rootPostId: string;
   words: string;
+  files?: string[];
   state: 'open' | 'starting' | 'started';
   startedBy?: string;
   startedTaskId?: string;
@@ -89,7 +90,7 @@ export interface ChatPost {
 export type ChatEventKind = 'done' | 'question' | 'permission' | 'failed' | 'stopped' | 'interrupted';
 
 export interface ChatEvent {
-  /** Made of the task and of what ended (its turn's start, the permission's number): the same end is one event. */
+  /** Made of the task and of what it is: the start of the turn that ended (`endId`), or the wait's number. One of each. */
   id: string;
   taskId: string;
   kind: ChatEventKind;
@@ -105,11 +106,15 @@ export interface ChatEvent {
 export interface TaskNumbers {
   taskId: string;
   earlier?: readonly string[];
-  sessionKey?: string;
+  thread?: string;
 }
 
-export const isNumberOf = ({ taskId, earlier = [] }: TaskNumbers, number: string | undefined): boolean =>
-  number === taskId || earlier.some((id) => id === number);
+/** Whether an order went to this task: by its number, or by its thread when it had none yet. */
+export const isOrderOf = (
+  { taskId, threadKey }: Pick<ChatOrder, 'taskId' | 'threadKey'>,
+  { taskId: number, earlier = [], thread }: TaskNumbers,
+): boolean =>
+  (!!taskId && (taskId === number || earlier.includes(taskId))) || (!!threadKey && !!thread && threadKey === thread);
 
 export interface ChatOrder {
   id: string;
@@ -129,6 +134,10 @@ export interface ChatOrder {
   /** Whole, as the task gets it. */
   text: string;
   files?: string[];
+  /** The question it answers (`TaskWait.id`): to another one it does not go. */
+  answers?: string;
+  /** The private tasks whose content the one who wrote it had read: only who reads those may read it. */
+  about?: string[];
   /** Not there: a new task that has no number yet. */
   taskId?: string;
   /** The task's thread, once it is known. */
@@ -173,6 +182,12 @@ export interface ChatState {
   usage: ChatUsage;
 }
 
+const isPending = (event: ChatEvent): boolean => event.state === 'pending';
+const isBegun = (order: ChatOrder): boolean => order.state === 'begun';
+
+/** What a person wrote is part of the conversation once it was answered; until then, and when it never is, it is theirs. */
+export const isSaid = (post: ChatPost): boolean => !post.state || post.state === 'answered';
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 const rows = (value: unknown): value is { id: string }[] =>
@@ -200,6 +215,8 @@ export interface TurnEnd {
   post?: Omit<ChatPost, 'at' | 'by' | 'userId' | 'answers'>;
   /** The state its person's posts end in. */
   posts: 'answered' | 'failed';
+  /** It failed, and what it was to tell is told all the same. Else that waits for the next turn. */
+  told?: boolean;
   error?: string;
   about?: string[];
   usage?: { tokens: SessionTokens; costUsd: number };
@@ -207,6 +224,7 @@ export interface TurnEnd {
 
 export class ChatStore {
   private state: ChatState | undefined;
+  private gone = false;
 
   constructor(
     private readonly dataDir: string,
@@ -217,6 +235,11 @@ export class ChatStore {
 
   private file(n?: number): string {
     return path.join(projectDir(this.dataDir, this.projectId), n === undefined ? 'chat.json' : `chat-${n}.json`);
+  }
+
+  /** The project was deleted: whoever still holds this writes nothing back into its folder. */
+  retire(): void {
+    this.gone = true;
   }
 
   exists(): boolean {
@@ -247,7 +270,7 @@ export class ChatStore {
 
   private write(next: ChatState): ChatState {
     // Never into the folder of a project that is gone: that would bring a deleted one half back.
-    if (!fs.existsSync(projectDir(this.dataDir, this.projectId))) throw new Error('the project is gone');
+    if (this.gone || !fs.existsSync(projectDir(this.dataDir, this.projectId))) throw new Error('the project is gone');
     atomicWriteJson(this.file(), next, {
       validatePrevious: (parsed) => {
         validState(parsed);
@@ -279,7 +302,9 @@ export class ChatStore {
         next.rolled += 1;
       }
     }
-    next.events = settledCut(next.events, (event) => event.state !== 'pending');
+    // The last of each task stays: a wait that is still open, or a turn that was cut, is seen again at every look.
+    const last = new Set(new Map(next.events.map((event) => [event.taskId, event.id])).values());
+    next.events = settledCut(next.events, (event) => event.state !== 'pending' && !last.has(event.id));
     next.orders = settledCut(next.orders, (order) => order.state !== 'begun');
   }
 
@@ -346,6 +371,22 @@ export class ChatStore {
 
   // ── Turns ──
 
+  /**
+   * The project was archived: nothing that is open here goes on, also when it is brought back. A reply that is being
+   * written belongs to no turn from now on, so its end says nothing.
+   */
+  shut(): void {
+    const { posts, events, orders, turn } = this.read();
+    const open = (post: ChatPost) => !!post.state && ['held', 'queued', 'running'].includes(post.state);
+    if (!turn && !posts.some(open) && !events.some(isPending) && !orders.some(isBegun)) return;
+    this.change((next) => {
+      delete next.turn;
+      for (const post of next.posts) if (open(post)) post.state = 'dropped';
+      for (const event of next.events) if (isPending(event)) event.state = 'dropped';
+      for (const order of next.orders) if (isBegun(order)) order.state = 'refused';
+    });
+  }
+
   /** Start one, or start the one the bot died in once more. */
   startTurn(input: Omit<ChatTurn, 'id' | 'at' | 'tries'>): ChatTurn {
     return this.change((next) => {
@@ -367,11 +408,20 @@ export class ChatStore {
 
   /**
    * The end of the running turn: its post, the posts it answered, the events it told and what it cost, in one write.
-   * False when it is not the turn that runs: a late end changes nothing.
+   * False when it is not the turn that runs: of a late end only the cost counts.
    */
   endTurn(turnId: string, end: TurnEnd): boolean {
-    if (this.read().turn?.id !== turnId) return false;
+    const runs = this.read().turn?.id === turnId;
+    if (!runs && !end.usage) return false;
     return this.change((next) => {
+      if (end.usage) {
+        next.usage.turns += 1;
+        next.usage.costUsd += end.usage.costUsd;
+        for (const key of ['input', 'output', 'cacheWrite', 'cacheRead'] as const) {
+          next.usage.tokens[key] += end.usage.tokens[key];
+        }
+      }
+      if (!runs) return false;
       const turn = next.turn as ChatTurn;
       delete next.turn;
       const said: ChatPost | undefined = end.post && {
@@ -388,19 +438,11 @@ export class ChatStore {
         if (end.error) post.error = end.error;
         if (end.about?.length) post.about = end.about;
       }
-      // A turn that failed told nobody: what it was to tell waits for the next one.
-      if (end.posts === 'answered') {
+      if (end.posts === 'answered' || end.told) {
         for (const event of next.events) {
-          if (event.state !== 'pending' || !turn.eventIds.includes(event.id)) continue;
+          if (!isPending(event) || !turn.eventIds.includes(event.id)) continue;
           event.state = 'told';
           if (said) event.postId = said.id;
-        }
-      }
-      if (end.usage) {
-        next.usage.turns += 1;
-        next.usage.costUsd += end.usage.costUsd;
-        for (const key of ['input', 'output', 'cacheWrite', 'cacheRead'] as const) {
-          next.usage.tokens[key] += end.usage.tokens[key];
         }
       }
       return true;
@@ -409,29 +451,29 @@ export class ChatStore {
 
   // ── Events ──
 
-  /** The end of something in a task. False: it is known already. */
-  addEvent(event: Omit<ChatEvent, 'state' | 'postId'>): boolean {
+  /** The end of something in a task. False: it is known already. `dropped`: nobody is to be told of it. */
+  addEvent(event: Omit<ChatEvent, 'state' | 'postId'>, state: 'pending' | 'dropped' = 'pending'): boolean {
     if (this.read().events.some((known) => known.id === event.id)) return false;
     return this.change((next) => {
       // Nobody reads it yet: of each task only the last is worth telling once someone does.
       if (!next.openedAt) {
-        next.events = next.events.filter((known) => known.state !== 'pending' || known.taskId !== event.taskId);
+        next.events = next.events.filter((known) => !isPending(known) || known.taskId !== event.taskId);
       }
-      next.events.push({ ...event, state: 'pending' });
+      next.events.push({ ...event, state });
       return true;
     });
   }
 
   pending(): ChatEvent[] {
-    return this.read().events.filter((event) => event.state === 'pending');
+    return this.read().events.filter(isPending);
   }
 
-  /** What there is no longer a reason to tell: a question that was answered, all of it when the project is archived. */
+  /** What there is no longer a reason to tell: a question that was answered. */
   dropEvents(ids: readonly string[]): void {
     if (!this.pending().some((event) => ids.includes(event.id))) return;
     this.change((next) => {
       for (const event of next.events) {
-        if (event.state === 'pending' && ids.includes(event.id)) event.state = 'dropped';
+        if (isPending(event) && ids.includes(event.id)) event.state = 'dropped';
       }
     });
   }
@@ -449,9 +491,10 @@ export class ChatStore {
     });
   }
 
+  /** What became of it; still `begun`: only the thread it went to is known. */
   settleOrder(
     id: string,
-    state: 'sent' | 'refused',
+    state: ChatOrder['state'],
     task: { taskId?: string; threadKey?: string } = {},
   ): ChatOrder | undefined {
     if (!this.read().orders.some((order) => order.id === id)) return undefined;
@@ -464,20 +507,26 @@ export class ChatStore {
     });
   }
 
-  /** Orders that were written down and not settled: the bot died while it sent them, or no answer came. */
-  unsettledOrders(): ChatOrder[] {
-    return this.read().orders.filter((order) => order.state === 'begun');
+  /** An order that went nowhere after its turn was over: no model hears of it, so the host says it, in the same write. */
+  loseOrder(id: string, post: Pick<ChatPost, 'text' | 'tasks' | 'about'>): void {
+    this.change((next) => {
+      const order = next.orders.find((each) => each.id === id);
+      if (!order || !isBegun(order)) return;
+      order.state = 'refused';
+      next.posts.push({ ...post, id: newChatId('a'), at: this.now(), by: 'project', userId: order.userId });
+    });
   }
 
-  /** The order a task last got from the chat: whose words its work comes from. */
-  lastOrderOf(task: TaskNumbers): ChatOrder | undefined {
+  /** Orders that were written down and not settled: the bot died while it sent them, or no answer came. */
+  unsettledOrders(): ChatOrder[] {
+    return this.read().orders.filter(isBegun);
+  }
+
+  /** The work a task last got from the chat, and so whose words it comes from. An answer to its question is no work. */
+  workOrderOf(task: TaskNumbers): ChatOrder | undefined {
     return [...this.read().orders]
       .reverse()
-      .find(
-        (order) =>
-          order.state !== 'refused' &&
-          (isNumberOf(task, order.taskId) || (!!order.threadKey && order.threadKey === task.sessionKey)),
-      );
+      .find((order) => order.state === 'sent' && !order.answers && isOrderOf(order, task));
   }
 
   /**

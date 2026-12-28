@@ -182,6 +182,8 @@ export interface ActionPanelState {
   };
   /** Raw question data for dashboard rendering (set when ASK_USER_QUESTION fires, cleared on answer) */
   pendingQuestion?: UserChoice | UserChoices;
+  /** The turn that asked it, also when its form never came up and there is no `pendingChoice`. */
+  questionTurnId?: string;
   renderKey?: string;
   lastRenderedAt?: number;
   prStatus?: ActionPanelPRStatus;

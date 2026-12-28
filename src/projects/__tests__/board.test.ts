@@ -347,6 +347,7 @@ describe('projectBoard', () => {
         taskId: 'line:e0',
         channelId: 'C0',
         ownerId: OWNER,
+        thread: 'C0-2.0',
         // What the page's own 시작 중 row of the same task is known by.
         threadKey: 'C0-2.0',
         title: 'line 0',
@@ -475,6 +476,8 @@ describe('projectBoard', () => {
       expect([...byNumber(board()).entries()].map(([id, { taskId }]) => [id, taskId])).toEqual([
         ['t2', 't2'],
         ['t1', 't2'],
+        // An order to a task that had no number yet knows the thread alone.
+        ['C0-t1', 't2'],
       ]);
     });
 
