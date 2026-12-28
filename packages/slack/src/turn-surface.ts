@@ -533,13 +533,12 @@ export class TurnSurface {
 
   private startWorkingLine(state: TurnState): void {
     const { channelId, threadTs, workingLine, noStream } = state.ctx;
-    const mgr = this.deps.assistantStatusManager;
-    if (!workingLine || !threadTs || !mgr) return;
+    if (!workingLine || !threadTs) return;
     const line = new WorkingLine(
       {
         slackApi: this.deps.slackApi,
         inThread: (what, work) => this.inThread(state.ctx, what, work),
-        slackShowsIt: () => mgr.isShown(channelId, threadTs),
+        slackShowsIt: () => !!this.deps.assistantStatusManager?.isShown(channelId, threadTs),
         logger: this.logger,
       },
       { channelId, threadTs },

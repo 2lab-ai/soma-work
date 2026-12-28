@@ -19,7 +19,9 @@ afterEach(() => void vi.useRealTimers());
 
 const refused = (error: string) => Object.assign(new Error(error), { data: { error } });
 
-function setup(opts: { refused?: boolean; left?: string; noStream?: boolean; bare?: boolean } = {}) {
+function setup(
+  opts: { refused?: boolean; left?: string; noStream?: boolean; bare?: boolean; noStatus?: boolean } = {},
+) {
   /** The lines that stand in the thread, by ts. */
   const lines = new Map<string, string>();
   const calls: string[] = [];
@@ -54,7 +56,7 @@ function setup(opts: { refused?: boolean; left?: string; noStream?: boolean; bar
   };
   const surface = new TurnSurface({
     slackApi,
-    assistantStatusManager: new AssistantStatusManager(slackApi),
+    ...(opts.noStatus ? {} : { assistantStatusManager: new AssistantStatusManager(slackApi) }),
   } as never);
   const now: { step?: string } = { step: '생각 중' };
   const kept: Array<string | undefined> = [];
@@ -156,6 +158,13 @@ describe('the "at work" line of a turn that shows nothing', () => {
     void t.begin();
     await t.pass(10 * 60_000);
     expect(t.calls).toEqual([]);
+  });
+
+  it('a host that sets no status at all: the line is the only sign, and comes', async () => {
+    const t = setup({ noStatus: true, left: 'old' });
+    void t.begin();
+    await t.pass(SHOW_AFTER_MS);
+    expect(t.calls).toEqual(['delete old', 'post l1']);
   });
 
   type Setup = ReturnType<typeof setup>;
