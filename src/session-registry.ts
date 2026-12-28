@@ -5173,7 +5173,8 @@ export class SessionRegistry {
     try {
       const last = getArchiveStore().latest(this.getSessionKey(saved.channelId, saved.threadTs));
       // Not `>=`: with a time that cannot be read it stays out, where its archive can still be revived.
-      return last !== null && !(last.archivedAt < Date.parse(saved.lastActivity));
+      const active = typeof saved.lastActivity === 'string' ? Date.parse(saved.lastActivity) : Number.NaN;
+      return last !== null && !(last.archivedAt < active);
     } catch {
       return false; // no thread to look up: the load decides
     }
