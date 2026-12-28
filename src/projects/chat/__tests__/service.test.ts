@@ -1311,14 +1311,27 @@ describe('a private task and who reads what comes of it (O17)', () => {
   it('one that was to be in a private channel and was not made: only who asked and the owner hear why', async () => {
     placeOf = () => CLOSED;
     onSend = () => ({ state: 'refused', message: '파일을 올리지 못했습니다' });
-    script = async ({ call }) => {
+    const hush: typeof script = async ({ call }) => {
       refused = await call('start_task', { title: 'Hush', context: '' });
       return 'Hush was not made.';
     };
+    script = hush;
     await say('hush');
     expect(refused.why).toContain('파일');
     expect(last().about).toHaveLength(1);
+    // Nothing was read of it: the rest of the same message goes where it should.
+    put('open');
+    script = async ({ call }) => {
+      await call('start_task', { title: 'Hush too', context: '' });
+      onSend = () => undefined;
+      await call('instruct_task', { task: 'open', context: '' });
+      return 'ok';
+    };
+    await say('hush, and go on with open');
+    expect(arrived.map(({ order }) => order.taskId)).toEqual(['open']);
+    expect(last().about).toEqual([expect.stringMatching(/^o-/)]);
     // The same for one that never arrived, and for a turn that is run again.
+    script = hush;
     onSend = () => ({ state: 'unknown' });
     await say('hush again');
     await settle(ORDER_LOST_MS + 2 * LOOK_AGAIN_MS);

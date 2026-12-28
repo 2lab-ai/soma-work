@@ -608,7 +608,7 @@ export class ProjectChats {
     const said = result.text.trim();
     const silent = turn.kind === 'report' && said === NOTHING_NEW && !tools.refs.length && !tools.suggestions.length;
     const text = silent || said === NOTHING_NEW ? '' : withTaskLinks(said, project.id, tools.met);
-    const about = [...tools.about];
+    const about = [...tools.about, ...tools.unnamed];
     const shown = [
       ...tools.refs,
       ...(turn.kind === 'report' ? reported : [])

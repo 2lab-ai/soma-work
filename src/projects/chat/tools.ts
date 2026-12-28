@@ -82,6 +82,11 @@ type Root = Pick<OrderInput, 'rootPostId' | 'words' | 'userId' | 'letInBy' | 'fi
 export class TurnTools {
   /** The private tasks whose content the turn has read: who may not see one does not see what comes of the turn. */
   readonly about = new Set<string>();
+  /**
+   * New tasks in a private conversation that nobody can look up: not made after all, or not on the board yet. The post is
+   * not for everyone either, but nothing was read of them that an order could carry elsewhere.
+   */
+  readonly unnamed = new Set<string>();
   /** The tasks it met: only these become links. */
   readonly met = new Set<string>();
   readonly refs: ChatTaskRef[] = [];
@@ -105,7 +110,7 @@ export class TurnTools {
     for (const name of order.about ?? []) this.about.add(name);
     const task = this.scope.host.board(this.scope.project).tasks.find((each) => isOrderOf(order, each));
     if (task) this.meet(task);
-    else if (order.hidden) this.about.add(order.threadKey ?? order.id);
+    else if (order.hidden) this.unnamed.add(order.threadKey ?? order.id);
     if (order.runId.startsWith(`${this.scope.turnId}#`)) this.show(order);
   }
 
@@ -299,7 +304,10 @@ export class TurnTools {
       ...(task ? { task } : {}),
       ...(answers ? { answers } : {}),
     });
-    if (given.about) this.about.add(given.about);
+    if (given.about) {
+      const known = byNumber(host.board(project)).has(given.about);
+      (known ? this.about : this.unnamed).add(given.about);
+    }
     if (given.state === 'refused') {
       this.limited ||= given.limited === true;
       return refuse(given.message);
