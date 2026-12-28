@@ -95,12 +95,14 @@ export function projectSaveLine(input: any): string {
 export const PROJECT_SAVE_REFUSED = '⚠️ *프로젝트 메모리에 저장하지 못했습니다*';
 export const PROJECT_SAVE_PROPOSED = '📝 *프로젝트 주인에게 제안으로 남겼습니다*';
 
-/** What the thread is told when a save is answered; `line` is what it is told of one that was made. */
-export function projectSaveOutcome(line: string, answer: Pick<ToolResult, 'result' | 'isError'>): string {
-  if (!isRefusedByMemory(answer)) return line;
-  return textsOf(answer.result).some((text) => /"proposed":\s*true/.test(text))
-    ? PROJECT_SAVE_PROPOSED
-    : PROJECT_SAVE_REFUSED;
+/**
+ * What the thread is told when a save is answered; `line` is what it is told of one that was made. An answer that does
+ * not say so is not one: nobody would look for what was lost.
+ */
+export function projectSaveOutcome(line: string, { result, isError }: Pick<ToolResult, 'result' | 'isError'>): string {
+  const says = (what: RegExp) => isError !== true && textsOf(result).some((text) => what.test(text));
+  if (says(/"payload":\s*\{\s*"ok":\s*true/)) return line;
+  return says(/"proposed":\s*true/) ? PROJECT_SAVE_PROPOSED : PROJECT_SAVE_REFUSED;
 }
 
 /** Whether a call saves to a project's memory: one whose answer the thread is told of ({@link projectSaveOutcome}). */
@@ -109,7 +111,7 @@ export function isProjectSave(toolName: string, input: any): boolean {
 }
 
 /** Whether an answer of a project's memory says that nothing changed. The command answers `ok` to a refusal of the memory. */
-export function isRefusedByMemory({ result, isError }: Pick<ToolResult, 'result' | 'isError'>): boolean {
+function isRefusedByMemory({ result, isError }: Pick<ToolResult, 'result' | 'isError'>): boolean {
   return isError === true || textsOf(result).some((text) => /"payload":\s*\{\s*"ok":\s*false/.test(text));
 }
 
