@@ -158,6 +158,8 @@ export interface ProjectMemoryPayload {
   /** get and every change; the present item when a change was refused because of it. */
   item?: ProjectMemoryItem;
   usage?: { chars: number; limit: number };
+  /** With `ok: false`: the change was kept as a proposal for the project's owner. */
+  proposed?: true;
 }
 
 export interface ManageSkillParams {

@@ -2,7 +2,12 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { registerDisplayCatalog, translateText } from '@soma/common/i18n';
-import { PROJECT_SAVE_REFUSED, ToolFormatter } from '@soma/slack/tool-formatter';
+import {
+  PROJECT_SAVE_PROPOSED,
+  PROJECT_SAVE_REFUSED,
+  projectSaveLine,
+  ToolFormatter,
+} from '@soma/slack/tool-formatter';
 import { describe, expect, it } from 'vitest';
 
 // The English catalog src/index.ts loads (`@soma/common/i18n-en`).
@@ -18,18 +23,18 @@ const toolUse = (input: unknown, name = RUN) => [{ type: 'tool_use', id: 'tu_1',
 const LINE = '🧠 *프로젝트 메모리에 저장:* "Release from main only"';
 
 describe('ToolFormatter — a save to a project’s memory', () => {
-  it('shows the title in every mode, hidden too, and not the text', () => {
+  it('is one line with the title and not the text, and the call says neither: nothing is saved yet', () => {
     const input = save('Release from main only');
-    expect(ToolFormatter.formatMcpTool(RUN, input)).toBe(LINE);
-    for (const mode of ['detail', 'compact', 'hidden'] as const) {
+    expect(projectSaveLine(input)).toBe(LINE);
+    for (const mode of ['detail', 'verbose', 'compact', 'hidden'] as const) {
       const shown = ToolFormatter.formatToolUse(toolUse(input), mode);
-      expect(shown, mode).toContain(LINE);
-      expect(shown, mode).not.toContain('Why it was decided');
+      expect(shown, mode).not.toMatch(/프로젝트 메모리에 저장|Release from main|Why it was decided/);
     }
+    expect(ToolFormatter.formatToolUse(toolUse(input), 'hidden')).toBe('');
   });
 
   it('keeps to one short line, whatever the title holds', () => {
-    const shown = ToolFormatter.formatToolUse(toolUse(save(`one\n\`two\`  ${'x'.repeat(300)}`)), 'hidden');
+    const shown = projectSaveLine(save(`one\n\`two\`  ${'x'.repeat(300)}`));
     expect(shown).not.toMatch(/[\n`]/);
     expect(shown).toContain('one two xxx');
     expect(shown.length).toBeLessThan(120);
@@ -39,27 +44,27 @@ describe('ToolFormatter — a save to a project’s memory', () => {
     const words = '<!channel> <@U0OTHER> <https://example.com|a & b>';
     const plain = '&lt;!channel&gt; &lt;@U0OTHER&gt; &lt;https://example.com|a &amp; b&gt;';
     const personal = { commandId: 'SAVE_MEMORY', params: { action: 'add', content: '<!here> <@U0OTHER> x' } };
+    expect(projectSaveLine(save(words))).toContain(`"${plain}"`);
+    expect(projectSaveLine(save(words))).not.toMatch(/<[!@h]/);
     for (const mode of ['detail', 'verbose', 'compact', 'hidden'] as const) {
-      const shown = ToolFormatter.formatToolUse(toolUse(save(words)), mode);
-      expect(shown, mode).toContain(`"${plain}"`);
-      expect(shown, mode).not.toMatch(/<[!@h]/);
       expect(ToolFormatter.formatToolUse(toolUse(personal), mode), mode).toContain(
         '`&lt;!here&gt; &lt;@U0OTHER&gt; x`',
       );
     }
     // The cut is made before: it leaves no half of an escape.
-    expect(ToolFormatter.formatMcpTool(RUN, save(`${'x'.repeat(79)}<!here>`))).toContain(`${'x'.repeat(79)}&lt;..."`);
+    expect(projectSaveLine(save(`${'x'.repeat(79)}<!here>`))).toContain(`${'x'.repeat(79)}&lt;..."`);
   });
 
   it('is English for a person who reads English, a Korean title too', () => {
-    const line = ToolFormatter.formatMcpTool(RUN, save('main에서만 배포한다'));
+    const line = projectSaveLine(save('main에서만 배포한다'));
     expect(translateText(line, 'en')).toBe('🧠 *Saved to project memory:* "main에서만 배포한다"');
     expect(translateText(PROJECT_SAVE_REFUSED, 'en')).toBe('⚠️ *Could not save to project memory*');
+    expect(translateText(PROJECT_SAVE_PROPOSED, 'en')).toBe('📝 *Kept as a proposal for the project’s owner*');
   });
 
   it('a title that is no text breaks nothing', () => {
     for (const title of [undefined, null, 7, { a: 1 }, { toString: 1 }]) {
-      expect(ToolFormatter.formatToolUse(toolUse(save(title)), 'hidden')).toContain('프로젝트 메모리에 저장');
+      expect(projectSaveLine(save(title))).toContain('프로젝트 메모리에 저장');
     }
     expect(ToolFormatter.formatToolUse(toolUse({ commandId: 'PROJECT_MEMORY' }), 'hidden')).toBe('');
   });
@@ -76,10 +81,9 @@ describe('ToolFormatter — a save to a project’s memory', () => {
   it('shows no secret of a title, whole or cut short: the memory takes it out only when it saves', () => {
     // Shaped like a token, and put together here so that no file holds one.
     const token = `ghp_${'a1B2'.repeat(6)}`;
-    expect(ToolFormatter.formatMcpTool(RUN, save(`Deploy with ${token}`))).toBe(
-      '🧠 *프로젝트 메모리에 저장:* "Deploy with [REDACTED]"',
-    );
+    expect(projectSaveLine(save(`Deploy with ${token}`))).toBe('🧠 *프로젝트 메모리에 저장:* "Deploy with [REDACTED]"');
     const personal = { commandId: 'SAVE_MEMORY', params: { action: 'add', content: `${token} is the key` } };
+    expect(projectSaveLine(save(`${'x'.repeat(65)} ${token}`))).not.toContain('ghp_');
     for (const input of [save(`${'x'.repeat(65)} ${token}`), personal]) {
       for (const mode of ['detail', 'verbose', 'compact', 'hidden'] as const) {
         expect(ToolFormatter.formatToolUse(toolUse(input), mode), `${input.commandId} ${mode}`).not.toContain('ghp_');

@@ -576,13 +576,17 @@ describe('ToolEventProcessor', () => {
       expect(mockSay).not.toHaveBeenCalled();
     });
 
-    describe('a save to a project’s memory that was refused', () => {
+    describe('what the thread is told of a save to a project’s memory', () => {
       const RUN = 'mcp__model-command__run';
       const LINE = '⚠️ *프로젝트 메모리에 저장하지 못했습니다*';
       const say = () => (mockSay as unknown as ReturnType<typeof vi.fn>).mock.calls.map(([message]) => message.text);
       const answer = (body: object) => [
         { type: 'text', text: JSON.stringify({ type: 'model_command_result', commandId: 'PROJECT_MEMORY', ...body }) },
       ];
+      const PROPOSED = answer({
+        ok: true,
+        payload: { ok: false, message: 'Not saved yet: SECRET WORDS', proposed: true },
+      });
       const REFUSED = answer({ ok: true, payload: { ok: false, message: 'Not saved: SECRET WORDS' } });
       const SAVED = answer({
         ok: true,
@@ -604,8 +608,11 @@ describe('ToolEventProcessor', () => {
         'compact',
         'detail',
         'verbose',
-      ] as const)('%s: the thread, which was told of the save, is told that it did not happen, in one line without its words', async (mode) => {
+      ] as const)('%s: that it was made, with its title, only once it was; else one line without its words', async (mode) => {
         const mask = getVerbosityFlags(mode);
+        expect(await told('add', SAVED, mask)).toEqual(['🧠 *프로젝트 메모리에 저장:* "SECRET WORDS"']);
+        // Someone else's task: its owner answers first, and may say no.
+        expect(await told('add', PROPOSED, mask)).toEqual(['📝 *프로젝트 주인에게 제안으로 남겼습니다*']);
         expect(await told('add', REFUSED, mask)).toEqual([LINE]);
         // The command itself failed: no project, a memory that cannot be read, parameters it does not take.
         expect(await told('add', answer({ ok: false, error: { code: 'CONTEXT_ERROR' } }), mask, true)).toEqual([LINE]);
