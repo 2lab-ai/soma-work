@@ -43,7 +43,7 @@ const rowOf = (key: string) =>
 
 type Api = {
   chgOpen: (cid: string) => void;
-  chgLoad: (cid: string, refresh: boolean) => Promise<void>;
+  chgLoad: (cid: string, ask: '' | 'start' | 'force') => Promise<void>;
   chgOpenViewer: (key: string, opener?: El) => void;
   chgNoteCard: (cid: string, at: number) => void;
   chgViewerOpen: () => boolean;
@@ -114,8 +114,8 @@ describe('the 변경점 client in a DOM (#1300 review)', () => {
     // Two loads of c2: the newer lands first, the older after it.
     f.calls[1].resolve({ doc: { ...doc(300), conversationId: 'c2' } });
     await flush();
-    const older = api.chgLoad('c2', false);
-    const newer = api.chgLoad('c2', true);
+    const older = api.chgLoad('c2', '');
+    const newer = api.chgLoad('c2', 'start');
     const n = f.calls.length;
     f.calls[n - 1].resolve({ doc: { ...doc(500, 'src/new.ts'), conversationId: 'c2' } });
     await newer;
@@ -137,7 +137,7 @@ describe('the 변경점 client in a DOM (#1300 review)', () => {
     const fileCall = f.calls.find((c) => c.url.includes('/changes/file'))!;
     expect(fileCall).toBeDefined();
     // A newer collect lands while the file read is out: the cache is for the new collect now.
-    const reload = api.chgLoad('c1', false);
+    const reload = api.chgLoad('c1', '');
     f.calls[f.calls.length - 1].resolve({ doc: doc(200) });
     await reload;
     await flush();
@@ -267,7 +267,7 @@ describe('the 변경점 client in a DOM (#1300 review)', () => {
     api.chgOpen('c1');
     f.calls[0].resolve({ doc: doc(100) });
     await flush();
-    const late = api.chgLoad('c1', false);
+    const late = api.chgLoad('c1', '');
     f.calls[f.calls.length - 1].resolve({ doc: null });
     await late;
     expect(api.state().doc.updatedAt).toBe(100);

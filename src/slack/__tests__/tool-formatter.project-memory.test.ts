@@ -58,7 +58,7 @@ describe('ToolFormatter — a save to a project’s memory', () => {
   });
 
   it('a title that is no text breaks nothing', () => {
-    for (const title of [undefined, null, 7, { a: 1 }]) {
+    for (const title of [undefined, null, 7, { a: 1 }, { toString: 1 }]) {
       expect(ToolFormatter.formatToolUse(toolUse(save(title)), 'hidden')).toContain('프로젝트 메모리에 저장');
     }
     expect(ToolFormatter.formatToolUse(toolUse({ commandId: 'PROJECT_MEMORY' }), 'hidden')).toBe('');
@@ -96,6 +96,9 @@ describe('ToolFormatter — a save to a project’s memory', () => {
       expect(shown[0]).toMatch(/PROJECT_MEMORY.*"op": "update".*"id": "m-1"/s);
       expect(shown[1]).toMatch(/PROJECT_MEMORY.*"op": "propose".*"target": "goal"/s);
       expect(shown.join('\n')).not.toContain('WORDS');
+      // Words where an id, an operation or a target belongs: the command refuses them, after the thread has shown them.
+      const misplaced = { commandId: 'PROJECT_MEMORY', params: { op: 'WORDS', id: 'WORDS', target: 'WORDS' } };
+      expect(ToolFormatter.formatToolUse(toolUse(misplaced), mode)).not.toContain('WORDS');
     }
     // One line each: the parameters are left out. A call whose parameters came as text (the command refuses it) too.
     for (const params of [{ op: 'propose', ...words }, '{"text":"WORDS"}']) {

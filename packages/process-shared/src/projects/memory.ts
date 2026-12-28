@@ -421,6 +421,7 @@ export class ProjectMemory {
       source: back.source,
       deleted: back.deleted,
     });
+    if (item.deleted) this.afterDeletion(data, item);
     return this.commit(data, item, { type: 'user', userId: '' }, false);
   }
 
@@ -523,14 +524,16 @@ export class ProjectMemory {
     return { data, item };
   }
 
-  /**
-   * The item is deleted: its words' author and source stay as they were, and what was proposed for it is answered. Of
-   * the deleted ones only the last are kept.
-   */
+  /** The item is deleted: its words' author and source stay as they were. */
   private takeAway(data: MemoryData, item: MemoryItem): void {
     this.advance(data, item, item.author, { deleted: true });
+    this.afterDeletion(data, item);
+  }
+
+  /** What was proposed for a deleted item is answered, and of the deleted ones only the last are kept. */
+  private afterDeletion(data: MemoryData, item: MemoryItem): void {
     data.proposals = data.proposals.filter((p) => typeof p.target === 'string' || p.target.itemId !== item.id);
-    const deleted = data.items.filter((i) => i.deleted).sort((a, b) => b.at - a.at);
+    const deleted = data.items.filter((i) => i.deleted).sort((a, b) => b.rev - a.rev);
     const dropped = new Set(deleted.slice(DELETED_ITEMS_MAX));
     data.items = data.items.filter((i) => !dropped.has(i));
   }

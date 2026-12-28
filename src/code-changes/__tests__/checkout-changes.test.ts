@@ -23,9 +23,11 @@ function tmp(prefix: string): string {
   return root;
 }
 
+/** No git maintenance in the background after a commit: it writes into the git dir while the read under test runs. */
+const QUIET = ['-c', 'maintenance.auto=false', '-c', 'gc.auto=0'];
 const BASE_ENV = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
 function git(cwd: string, args: string[], env: Record<string, string> = {}): string {
-  return execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], {
+  return execFileSync('git', [...QUIET, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], {
     cwd,
     env: { ...BASE_ENV, ...env },
     stdio: 'pipe',
@@ -1491,5 +1493,46 @@ describe('PRs GitHub did not answer for, read from the checkout’s default bran
       pulls: [ask(1, 'acme/lone')],
     });
     expect(none?.pulls).toBeUndefined();
+  });
+});
+
+describe('files looked at together (.prd/49 D5, #1722)', () => {
+  it('every kind of change among many unchanged files is found, first read and again: the same as one by one', async () => {
+    const session = tmp('cc-many-');
+    const dir = clone(session, 'many');
+    for (let i = 0; i < 300; i++) write(dir, `src/d${i % 7}/f${i}.txt`, `line ${i}\n`);
+    write(dir, 'big-same.txt', 'a'.repeat(1_300_000));
+    write(dir, 'big-edit.txt', 'a'.repeat(1_300_000));
+    write(dir, 'run.sh', '#!/bin/sh\n');
+    commitAll(dir, 'many');
+    // Same size, other bytes; another size; gone; a link in its place; the executable bit; a large one; a new one.
+    write(dir, 'src/d0/f0.txt', 'LINE 0\n');
+    write(dir, 'src/d1/f1.txt', 'line 1 and more\n');
+    fs.rmSync(path.join(dir, 'src/d2/f2.txt'));
+    fs.rmSync(path.join(dir, 'src/d3/f3.txt'));
+    fs.symlinkSync('/etc/hosts', path.join(dir, 'src/d3/f3.txt'));
+    fs.chmodSync(path.join(dir, 'run.sh'), 0o755);
+    write(dir, 'big-edit.txt', `${'a'.repeat(1_299_999)}b`);
+    write(dir, 'new.txt', 'new\n');
+    // Written again with the same bytes: another stat, no change.
+    write(dir, 'src/d4/f4.txt', 'line 4\n');
+    const read = async () => {
+      const c = await checkoutChanges({ dir, sessionRoot: session, roots: [session] });
+      return c!.uncommitted.files.map((f) => [f.path, f.status, f.additions, f.deletions, f.modeChange ?? '']);
+    };
+    const first = await read();
+    expect(first).toEqual([
+      ['big-edit.txt', 'modified', 1, 1, ''],
+      ['new.txt', 'added', 1, 0, ''],
+      ['run.sh', 'modified', 0, 0, '100644 → 100755'],
+      ['src/d0/f0.txt', 'modified', 1, 1, ''],
+      ['src/d1/f1.txt', 'modified', 1, 1, ''],
+      ['src/d2/f2.txt', 'deleted', 0, 1, ''],
+      ['src/d3/f3.txt', 'modified', 0, 0, ''],
+    ]);
+    expect(await read()).toEqual(first);
+    // A file known unchanged by its stat, edited since: seen.
+    write(dir, 'src/d5/f5.txt', 'LINE 5\n');
+    expect((await read()).map((f) => f[0])).toContain('src/d5/f5.txt');
   });
 });
