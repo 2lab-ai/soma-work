@@ -8,6 +8,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setActiveUserTaskQueue } from '../../../user-task-queue/active';
+import { UserTaskQueue } from '../../../user-task-queue/user-task-queue';
 import type { ProjectTaskView } from '../../board';
 import { type Project, ProjectVault, setProjectVault } from '../../vault';
 import type { ChatHost, OrderSent, TaskWait } from '../port';
@@ -349,6 +351,33 @@ describe('a message is not a new task (O2, O5, O6)', () => {
     };
     await say('fix this', { files: [{ name: 'shot.png', mimetype: 'image/png', data: Buffer.from('png') }] });
     expect(arrived[0].files).toEqual(['shot.png']);
+  });
+});
+
+describe('the person’s work queue (O15, S10)', () => {
+  it('with a limit of one and a task that runs, the chat answers before the task ends, and takes no place', async () => {
+    put('a', { group: 'running' });
+    goingOn.add('a');
+    const running = [{ sessionKey: `work:${OPEN}:a`, channel: OPEN, threadTs: 'a', userId: OWNER, startedAt: 1 }];
+    const queue = new UserTaskQueue({
+      store: { load: () => undefined, save: () => undefined },
+      limitFor: () => 1,
+      runningTasks: () => running as never,
+      start: () => undefined,
+      interrupt: () => 'stopped',
+    });
+    setActiveUserTaskQueue({ queue, limits: {} as never, release: () => undefined });
+    try {
+      // The same person's next task would have to wait.
+      expect(queue.hasFreeSlot(OWNER, 'work:C0OPEN:next')).toBe(false);
+      script = () => 'A is still running.';
+      await say('how is it going?');
+      expect(last().text).toBe('A is still running.');
+      expect(goingOn.has('a')).toBe(true);
+      expect(queue.snapshot().entries).toEqual([]);
+    } finally {
+      setActiveUserTaskQueue(undefined);
+    }
   });
 });
 
@@ -792,6 +821,20 @@ it('words that come before the bot has looked at what it left do not lose the re
 });
 
 describe('suggestions (O8, S6)', () => {
+  it('name no task by its number, to a person or to the task that gets it', async () => {
+    const a = '2b4e4d5f-19f7-4de2-b418-009a7e7cf9ab';
+    put(a);
+    script = async ({ call }) => {
+      const context = `Task A (${a}) changes the same page; see [${a}] and task:${a}.`;
+      await call('suggest_tasks', { items: [{ title: 'Paint it', context }] });
+      await call('start_task', { title: 'Wash it', context });
+      return 'ok';
+    };
+    await say('paint and wash');
+    expect(last().suggestions?.[0].context).toBe('Task A changes the same page; see and task.');
+    expect(arrived[0].order.text).not.toContain(a);
+  });
+
   it('start nothing until they are pressed, then once, with the words they came from', async () => {
     script = async ({ call }) => {
       await call('suggest_tasks', { items: [{ title: 'Paint it', context: 'Blue.' }] });
@@ -1049,6 +1092,21 @@ describe('the project (O18, O19)', () => {
       costUsd: 0.02,
       tokens: { input: 200, output: 20, cacheWrite: 2, cacheRead: 10 },
     });
+  });
+
+  it('says why a task stopped, and what of it got no answer', async () => {
+    put('a', { group: 'answer', note: 'failed', error: 'no credit' });
+    put('b', { group: 'answer', note: 'interrupted', lost: 'count the leaks' });
+    let list: any;
+    script = async ({ call }) => {
+      list = await call('list_tasks');
+      return 'ok';
+    };
+    await say('how is it going?');
+    expect(list.tasks).toMatchObject([
+      { id: 'a', state: expect.stringContaining('error'), error: 'no credit' },
+      { id: 'b', state: expect.stringContaining('bot went down'), noAnswerTo: 'count the leaks' },
+    ]);
   });
 
   it('a task that cannot be read is said to be unreadable, not guessed at (O12)', async () => {

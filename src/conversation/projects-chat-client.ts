@@ -208,7 +208,7 @@ function chText(text) {
 var CH_GROUPS = { answer: ['답 필요', 'wait'], review: ['검토할 것', 'done'], running: ['진행 중', 'run'], resting: ['쉬는 중', 'idle'], done: ['끝남', 'idle'] };
 function chTaskOf(ref) {
   var tasks = (_pp.view && _pp.view.tasks) || [];
-  if (ref.taskId) return pjFind(tasks, 'taskId', ref.taskId);
+  if (ref.taskId) return ppTask(ref.taskId);
   return ref.threadKey ? pjFind(tasks, 'threadKey', ref.threadKey) || pjFind(tasks, 'sessionKey', ref.threadKey) : null;
 }
 function chChip(ref) {
@@ -315,7 +315,7 @@ function chPaint() {
   pjPaintRows(pjEl('ch-posts'), rows);
   pjShow('ch-loading', !_ch.loaded);
   pjShow('ch-more', _ch.more && _ch.posts.length > 0);
-  pjShow('ch-empty', _ch.loaded && !rows.length);
+  pjShow('ch-empty', _ch.loaded && !rows.length && !ppArchived());
   if (_ch.follow) chEnd();
   else if (_ch.newest && newest !== _ch.newest) pjShow('ch-down', true);
   _ch.newest = newest;

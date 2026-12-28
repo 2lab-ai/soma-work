@@ -306,11 +306,13 @@ span.ch-chip { padding-right: 12px; cursor: default; }
 #us-legend li { display: inline-flex; align-items: center; gap: 6px; }
 #us-legend i { width: 9px; height: 9px; border-radius: 3px; }
 #us-legend b { font-weight: 600; color: var(--text); }
-.us-scroll { overflow-x: auto; }
+.us-scroll { container-type: inline-size; overflow-x: auto; }
+/* Where the five do not fit, the share goes: the tokens beside it say the same. */
+@container (max-width: 400px) { #us-table :is(th, td):nth-child(5) { display: none; } #us-table :is(th, td):nth-child(4) { padding-right: 0; } }
 #us-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-#us-table th, #us-table td { padding: 9px 10px; border-top: 1px solid var(--border); text-align: left; vertical-align: top; }
+#us-table th, #us-table td { padding: 9px 6px; border-top: 1px solid var(--border); text-align: left; vertical-align: top; }
 #us-table thead th { border-top: 0; font-size: 12px; font-weight: 600; color: var(--ib-muted); white-space: nowrap; }
-#us-table tbody th { min-width: 160px; font-weight: 500; }
+#us-table tbody th { min-width: 112px; font-weight: 500; }
 #us-table tbody th a { color: var(--text); text-decoration: none; }
 #us-table tbody th .ui-spinner { margin-right: 6px; }
 #us-table .is-num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }

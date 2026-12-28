@@ -17,6 +17,8 @@ const OWNER = 'U0PROJECTS';
 const OTHER = 'U0SOMEONE';
 
 async function main() {
+  // Permission prompts are files in the machine's temporary folder: this server's own, not those of a bot that runs here.
+  if (process.env.DATA_DIR) process.env.TMPDIR = `${process.env.DATA_DIR}/tmp`;
   // The English catalogs, as src/index.ts loads them: an en cookie sees the page in English.
   await import('@soma/common/i18n-en');
   const { SessionRegistry } = await import('../src/session-registry');
@@ -29,7 +31,7 @@ async function main() {
   const { joinNewCard, recordProjectTask } = await import('../src/projects/task');
   const { setTaskSessions } = await import('../src/projects/lifecycle');
   const { openRecordedTurn, settleCutTurns, startedTurn } = await import('../src/projects/cut-turns');
-  const { setTaskReviver } = await import('../src/projects/reopen');
+  const { reopenProjectTask, setTaskReviver } = await import('../src/projects/reopen');
   const { upsertChannel } = await import('../src/channel-registry');
   const { buildThreadPermalink, setSlackWorkspaceUrl } = await import('../src/turn-notifier');
 
@@ -80,7 +82,11 @@ async function main() {
     title: string,
     set: (session: ReturnType<typeof registry.createSession>) => void,
     hoursAgo = 1,
-    { owner, projectId, channel } = { owner: OWNER, projectId: project.id, channel: 'C0GENERAL' },
+    { owner, projectId, channel, letInBy }: { owner: string; projectId: string; channel: string; letInBy?: string } = {
+      owner: OWNER,
+      projectId: project.id,
+      channel: 'C0GENERAL',
+    },
   ) => {
     n += 1;
     const threadTs = `1760000${String(n).padStart(3, '0')}.000100`;
@@ -102,6 +108,7 @@ async function main() {
       projectId,
       speaker: owner,
       request: session.initialInstruction,
+      letInBy,
     });
     if (refused) throw new Error(refused.text);
     set(session);
@@ -134,6 +141,20 @@ async function main() {
         ],
       } as never,
     };
+  });
+  const asks = task('배송 메모 저장하기', (s) => {
+    s.activityState = 'working';
+  });
+  const { PERMISSION_PROMPT_KIND, sharedStore } = await import('somalib/permission/shared-store');
+  await sharedStore.storePendingApproval('example-permission', {
+    kind: PERMISSION_PROMPT_KIND,
+    tool_name: 'Bash',
+    input: { command: 'npm publish --dry-run' },
+    channel: asks.session.channelId,
+    thread_ts: asks.session.threadTs,
+    user: OWNER,
+    created_at: Date.now(),
+    expires_at: Date.now() + 86_400_000,
   });
   task(
     '주소 검색 오류 고치기',
@@ -351,7 +372,12 @@ async function main() {
           s.taskUsage = undefined;
         },
         0,
-        { owner: userId, projectId: submission.projectId ?? project.id, channel: 'C0GENERAL' },
+        {
+          owner: userId,
+          projectId: submission.projectId ?? project.id,
+          channel: 'C0GENERAL',
+          letInBy: projectOrder?.letInBy,
+        },
       );
       await works(made.key, prompt, projectOrder?.id);
       dashboard.broadcastSessionUpdate();
@@ -482,7 +508,7 @@ async function main() {
         onAccepted();
       },
       queuedSend: () => false,
-      reopen: async () => ({ ok: false, message: '닫은 작업은 아직 다시 열 수 없습니다' }),
+      reopen: (at, taskId, by) => reopenProjectTask(at.id, taskId, by),
       leaveFor,
       nameOf: (user) => names[user] ?? user,
       account: async () => ({

@@ -8,13 +8,14 @@ import { parseProjectMemoryParams, runProjectMemoryCommand } from 'somalib/model
 import { z } from 'zod';
 import type { HostTool } from '../../agent-runtime/host-tool-turn';
 import { Logger } from '../../logger';
-import { byNumber, type ProjectTaskView } from '../board';
+import { byNumber, type ProjectTaskView, type TaskGroup, type TaskNote } from '../board';
 import type { Project } from '../vault';
 import { projectVault } from '../vault';
 import { isPrivate, readersSee, seesPost, seesTask } from './access';
 import type { OrderDesk, OrderInput } from './orders';
 import type { ChatHost } from './port';
 import { type ChatPost, type ChatStore, type ChatSuggestion, type ChatTaskRef, isNumberOf, newChatId } from './store';
+import { withoutTaskIds } from './words';
 
 const logger = new Logger('ProjectChatTools');
 
@@ -53,10 +54,11 @@ type Answer = { text: string; isError?: true };
 const reply = (value: unknown): Answer => ({ text: JSON.stringify(value) });
 const refuse = (why: string): Answer => ({ text: JSON.stringify({ ok: false, why }), isError: true });
 
-const STATES: Record<string, string> = {
+const STATES: Record<TaskNote | TaskGroup, string> = {
   question: 'waits for a person’s answer to its question',
   permission: 'waits for a person’s permission, given only in the task',
   failed: 'stopped with an error',
+  interrupted: 'cut off: the bot went down in the middle of its work, and nobody took it up again',
   queued: 'waits for its turn in its person’s line',
   answer: 'waits for a person',
   review: 'finished working, its pull request is open',
@@ -104,6 +106,8 @@ export class TurnTools {
       state: STATES[task.note ?? task.group],
       asked: task.request,
       ...(task.result ? { result: task.result } : {}),
+      ...(task.error ? { error: task.error } : {}),
+      ...(task.lost ? { noAnswerTo: task.lost } : {}),
       ...(task.links.length ? { links: task.links.map(({ url, state }) => (state ? `${url} (${state})` : url)) } : {}),
       lastActive: new Date(task.lastActivityAt).toISOString(),
       ...(task.ownerId && task.ownerId !== project.ownerId ? { of: host.nameOf(task.ownerId) } : {}),
@@ -188,6 +192,10 @@ export class TurnTools {
     const post = this.scope.chat.post(id);
     const [seen] = post ? this.visiblePosts([post]) : [];
     return seen ? reply({ ok: true, post: this.showPost(seen) }) : refuse('There is no such post here.');
+  }
+
+  private nameless(context: string): string {
+    return withoutTaskIds(context, byNumber(this.scope.host.board(this.scope.project)).keys());
   }
 
   // ── Orders ──
@@ -276,7 +284,7 @@ export class TurnTools {
       ...root,
       runId,
       title: input.title.trim().slice(0, TITLE_MAX),
-      ...(input.context ? { context: input.context } : {}),
+      ...(input.context ? { context: this.nameless(input.context) } : {}),
       ...(task ? { task } : {}),
       ...(answers ? { answers } : {}),
     });
@@ -368,7 +376,7 @@ export class TurnTools {
       this.suggestions.push({
         id: newChatId('s'),
         title: item.title.trim().slice(0, TITLE_MAX),
-        context: item.context.slice(0, CONTEXT_MAX),
+        context: this.nameless(item.context).slice(0, CONTEXT_MAX),
         ...(task ? { taskId: task.taskId } : {}),
         rootPostId: said?.postIds[0] ?? order?.rootPostId ?? '',
         words: said?.words ?? order?.words ?? '',

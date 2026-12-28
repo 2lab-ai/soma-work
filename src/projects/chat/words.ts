@@ -54,6 +54,17 @@ export function withTaskLinks(text: string, projectId: string, met: ReadonlySet<
     .replace(TASK_LINK, (_whole, id: string) => `](/dashboard/projects/${projectId}#task=${encodeURIComponent(id)})`);
 }
 
+/** What the model adds goes to people and to other tasks, and a task's number says nothing to either. */
+export const withoutTaskIds = (text: string, ids: Iterable<string>): string =>
+  [...ids].reduce(
+    (left, id) =>
+      left.replace(
+        new RegExp(` ?\\(${id}\\)| ?\\[${id}\\](?!\\()|(?<=\\btask):${id}(?![\\w-])|(?<![\\w-])${id}(?![\\w-])`, 'g'),
+        '',
+      ),
+    text,
+  );
+
 /** Said alone: there is nothing to tell the person. */
 export const NOTHING_NEW = 'NOTHING_NEW';
 

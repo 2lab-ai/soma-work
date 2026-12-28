@@ -1073,6 +1073,8 @@ describe('archiving, deleting, settings', () => {
   };
   it('an archived project: the way back and nothing to change', async () => {
     await open(viewOf([task('1', 'resting')], { status: 'archived' }), memoryOf([item('a')]));
+    // Nobody can write here now, so nothing asks them to.
+    expect(shown('#ch-empty')).toBe(false);
     expect($('#pp-banner').textContent).toContain('보관한 프로젝트입니다');
     for (const sel of ['#pp-settings', '#in-edit-btn', '#mm-decision-add', '#mm-fact-add'])
       expect(shown(sel), sel).toBe(false);
