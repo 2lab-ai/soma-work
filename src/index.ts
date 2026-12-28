@@ -136,6 +136,7 @@ import { nodeCardSnapshotSource, setArtifactSnapshotSource } from './conversatio
 import { getArtifactStore } from './conversation/artifacts';
 import {
   conversationCardFinder,
+  setCodeChangesCollecting,
   setCodeChangesNodeFiles,
   setCodeChangesNodeSupport,
   setCodeChangesRefresher,
@@ -2029,6 +2030,7 @@ async function start() {
       },
     });
     setCodeChangesRefresher((conversationId) => codeChanges.refresh(conversationId));
+    setCodeChangesCollecting(codeChanges);
     // #1533 (R21) — the 변경점 routes know a node card: its checkouts are on its node (read there with both switches on
     // — RN-7 — else answered "노드 카드에서는 아직 지원 안 함"). Closed or archived, a node card stays one (review R2 of
     // #1553).

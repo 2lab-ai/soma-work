@@ -6,7 +6,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createCodeChangesService, REFRESH_WAIT_MS, type SessionLike, sessionPrUrls } from '../service';
+import {
+  createCodeChangesService,
+  FORCE_GAP_MS,
+  FRESH_MS,
+  REFRESH_WAIT_MS,
+  type SessionLike,
+  sessionPrUrls,
+} from '../service';
 import { CodeChangesStore } from '../store';
 
 const roots: string[] = [];
@@ -293,5 +300,144 @@ describe('code-changes service', () => {
     expect(t.store.read('conv1')?.counted.merges).toEqual(['acme/web#3']);
     await t.svc.refresh('conv1');
     expect(t.onResult.mock.calls[2][2].newMerges).toEqual([]);
+  });
+});
+
+describe('a collect asked for without waiting, and what it says meanwhile (.prd/49 §2, #1722)', () => {
+  /** A collect whose checkout scan the test holds, on a clock it moves. */
+  function held(over: Record<string, unknown> = {}) {
+    let at = 50_000;
+    const gates: Array<{ open: (dirs?: string[]) => void; fail: (e: Error) => void }> = [];
+    const session: SessionLike = { conversationId: 'conv1', sessionWorkingDir: '/tmp/x/session_1794756694405_a' };
+    const t = setup(session, {
+      now: () => at,
+      listCheckoutDirs: () =>
+        new Promise((resolve, reject) => {
+          gates.push({ open: (dirs = []) => resolve({ dirs }), fail: reject });
+        }),
+      ...over,
+    });
+    return { ...t, session, gates, tick: (ms: number) => (at += ms) };
+  }
+
+  it('start answers at once; progress names the step under way, then that it is done and how long it took', async () => {
+    const t = held();
+    expect(t.svc.progress('conv1')).toBeUndefined();
+    expect(t.svc.start('conv1')).toBe('started');
+    await vi.waitFor(() => expect(t.gates.length).toBe(1));
+    expect(t.svc.progress('conv1')).toMatchObject({ state: 'running', startedAt: 50_000 });
+    expect(t.svc.progress('conv1')?.steps.slice(-1)[0]).toEqual({ kind: 'scan', startedAt: 50_000 });
+    // Nothing is stored yet, and nothing waited for it.
+    expect(t.store.read('conv1')).toBeUndefined();
+    t.tick(1800);
+    t.gates[0].open();
+    await t.svc.scheduler.idle();
+    expect(t.svc.progress('conv1')).toMatchObject({ state: 'done', startedAt: 50_000, endedAt: 51_800 });
+    expect(t.store.read('conv1')).toBeDefined();
+  });
+
+  it('a run under way is not started twice; one that has just ended is fresh; the button reads anyway', async () => {
+    const t = held();
+    t.svc.start('conv1');
+    await vi.waitFor(() => expect(t.gates.length).toBe(1));
+    expect(t.svc.start('conv1')).toBe('started');
+    expect(t.svc.start('conv1', { force: true })).toBe('started');
+    t.gates[0].open();
+    await t.svc.scheduler.idle();
+    expect(t.gates.length).toBe(1);
+    t.tick(FRESH_MS - 1);
+    expect(t.svc.start('conv1')).toBe('fresh');
+    expect(t.gates.length).toBe(1);
+    expect(t.svc.start('conv1', { force: true })).toBe('started');
+    await vi.waitFor(() => expect(t.gates.length).toBe(2));
+    t.gates[1].open();
+    await t.svc.scheduler.idle();
+    t.tick(FRESH_MS);
+    expect(t.svc.start('conv1')).toBe('started');
+    await vi.waitFor(() => expect(t.gates.length).toBe(3));
+    t.gates[2].open();
+    await t.svc.scheduler.idle();
+  });
+
+  it('the button, again and again: nothing is read for a moment after a read has ended', async () => {
+    const t = held();
+    t.svc.start('conv1');
+    await vi.waitFor(() => expect(t.gates.length).toBe(1));
+    t.gates[0].open();
+    await t.svc.scheduler.idle();
+    t.tick(FORCE_GAP_MS - 1);
+    expect(t.svc.start('conv1', { force: true })).toBe('fresh');
+    t.tick(1);
+    expect(t.svc.start('conv1', { force: true })).toBe('started');
+    await vi.waitFor(() => expect(t.gates.length).toBe(2));
+    t.gates[1].open();
+    await t.svc.scheduler.idle();
+  });
+
+  it('a read that could not get everything says what is missing, and opening the tab reads again', async () => {
+    const t = held({
+      checkoutChanges: async ({ dir }: { dir: string }) => ({
+        id: dir,
+        repo: 'acme/web',
+        dir: 'web',
+        uncommitted: { files: [], additions: 0, deletions: 0, skipped: 'git-failed' },
+        committed: { files: [], additions: 0, deletions: 0, commits: [] },
+      }),
+    });
+    t.svc.start('conv1');
+    await vi.waitFor(() => expect(t.gates.length).toBe(1));
+    t.gates[0].open(['/tmp/x/session_1794756694405_a/web']);
+    await t.svc.scheduler.idle();
+    expect(t.svc.progress('conv1')).toMatchObject({ state: 'done', missed: ['web'] });
+    expect(t.svc.start('conv1')).toBe('fresh');
+    t.tick(FORCE_GAP_MS);
+    expect(t.svc.start('conv1')).toBe('started');
+    await vi.waitFor(() => expect(t.gates.length).toBe(2));
+    t.gates[1].open();
+    await t.svc.scheduler.idle();
+    expect(t.svc.progress('conv1')?.missed).toBeUndefined();
+  });
+
+  it('a turn that has just ended has its own run coming: the last one is not fresh', async () => {
+    const t = held();
+    t.svc.start('conv1');
+    await vi.waitFor(() => expect(t.gates.length).toBe(1));
+    t.gates[0].open();
+    await t.svc.scheduler.idle();
+    t.svc.snapshot({ sessionKey: 'k1' });
+    expect(t.svc.start('conv1')).toBe('started');
+    await vi.waitFor(() => expect(t.gates.length).toBe(2));
+    t.gates[1].open();
+    await t.svc.scheduler.idle();
+    expect(t.gates.length).toBe(2);
+  });
+
+  it('A5 — a collect that breaks is said to have failed, at which step; what was stored stays, and it can be asked again', async () => {
+    const t = held();
+    t.svc.start('conv1');
+    await vi.waitFor(() => expect(t.gates.length).toBe(1));
+    t.gates[0].open();
+    await t.svc.scheduler.idle();
+    const stored = t.store.read('conv1');
+    t.tick(FORCE_GAP_MS);
+    t.svc.start('conv1', { force: true });
+    await vi.waitFor(() => expect(t.gates.length).toBe(2));
+    t.gates[1].fail(new Error('disk'));
+    await t.svc.scheduler.idle();
+    expect(t.svc.progress('conv1')).toMatchObject({ state: 'failed', steps: [{}, { kind: 'scan', failed: true }] });
+    expect(t.store.read('conv1')).toEqual(stored);
+    // Not "fresh": a failed read is worth asking again.
+    expect(t.svc.start('conv1')).toBe('started');
+    await vi.waitFor(() => expect(t.gates.length).toBe(3));
+    t.gates[2].open();
+    await t.svc.scheduler.idle();
+  });
+
+  it('no live session: nothing starts, and nothing is said to run', async () => {
+    const t = held();
+    expect(t.svc.start('conv-none')).toBe(false);
+    t.session.terminated = true;
+    expect(t.svc.start('conv1')).toBe(false);
+    expect(t.svc.progress('conv1')).toBeUndefined();
   });
 });
