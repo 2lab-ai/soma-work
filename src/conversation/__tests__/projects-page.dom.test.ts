@@ -687,6 +687,22 @@ describe('the tasks', () => {
   });
 });
 
+it('what an earlier card of a thread saved in the memory leads to the thread’s row', async () => {
+  await open(
+    viewOf([{ ...task('2', 'running', { title: 'Coupons' }), earlier: ['1'] }]),
+    memoryOf([
+      item('a', { source: { taskId: '1' } }),
+      item('b', { source: { taskId: '2' } }),
+      item('c', { source: { taskId: '3' } }),
+    ]),
+  );
+  expect(texts('.mi-from').map((text) => text.trim())).toEqual([
+    expect.stringContaining('출처: Coupons'),
+    expect.stringContaining('출처: Coupons'),
+    expect.stringContaining('출처: 지난 작업'),
+  ]);
+});
+
 describe('views that arrive while the person writes', () => {
   it('an open editor keeps its element, its text, the focus and the selection; the rows around it are drawn again', async () => {
     await open(viewOf([task('1', 'running')]), memoryOf([item('a'), item('b')]));

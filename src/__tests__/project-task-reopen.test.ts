@@ -185,6 +185,24 @@ describe('reopenProjectTask', () => {
     expect(registry.getSessionByKey(key)?.ownerId).toBe(OWNER);
   });
 
+  it('whoever may not instruct the thread’s last card opens it by no earlier one’s id', async () => {
+    const first = task('100.008');
+    vault.vault.allow(project.id, { userId: GUEST, by: OWNER }, first.taskId);
+    registry.terminateSession(first.key);
+    // Started on the project's page: the owner lets nobody into this one.
+    const second = task('100.008', OWNER, 'And the expired ones');
+    registry.terminateSession(second.key);
+    for (const id of [first.taskId, second.taskId]) {
+      expect(await reopenProjectTask(project.id, id, GUEST)).toMatchObject({ ok: false, code: 'not-allowed' });
+    }
+    expect(registry.getSessionByKey(second.key)).toBeUndefined();
+
+    // Let into it, and taken back: from every card of the thread, which is one row on the page.
+    vault.vault.allow(project.id, { userId: GUEST, by: OWNER }, second.taskId);
+    expect(vault.vault.disallow(project.id, GUEST, second.taskId)).toMatchObject({ ok: true });
+    for (const { taskId } of [first, second]) expect(vault.vault.mayInstruct(now(), GUEST, taskId)).toBe(false);
+  });
+
   it('two at once open it once', async () => {
     const { key, taskId } = task('100.007');
     registry.terminateSession(key);

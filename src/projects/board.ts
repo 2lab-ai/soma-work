@@ -78,6 +78,8 @@ export interface ProjectTaskView
   threadKey?: string;
   /** It is closed, or in the bin, and had a conversation: it can be opened again (`reopenProjectTask`). */
   over?: true;
+  /** The ids of its thread's cards before this one: what they saved in the memory names them. */
+  earlier?: string[];
   threadUrl?: string;
 }
 
@@ -183,7 +185,7 @@ function taskView(
 }
 
 /** The records by the thread they ran in. */
-function byThread(project: Project, records: readonly ProjectTask[]): ProjectTask[][] {
+export function byThread(project: Project, records: readonly ProjectTask[]): ProjectTask[][] {
   const threads = new Map<string, ProjectTask[]>();
   for (const record of records) {
     const thread = threadOf(project, record);
@@ -203,6 +205,7 @@ function withEarlier(view: ProjectTaskView, before: ProjectTask): ProjectTaskVie
   const work = workOfBoth(view.work, before.work);
   return {
     ...view,
+    earlier: [...(view.earlier ?? []), before.taskId],
     // The words of a thread's first request name it until a card has a title.
     title: view.title && view.title !== view.request ? view.title : before.title || before.request || view.title,
     request: before.request || view.request,

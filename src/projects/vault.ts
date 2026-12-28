@@ -514,8 +514,9 @@ export class ProjectVault {
   }
 
   /**
-   * Take the person's permissions back, the project's and every task's (or one task's). Each file is written twice: a
-   * damaged one is read from its copy, and the copy of one write still lets them in.
+   * Take the person's permissions back, the project's and every task's (or one task's, with the cards its thread had
+   * before: they are one task). Each file is written twice: a damaged one is read from its copy, and the copy of one
+   * write still lets them in.
    */
   disallow(projectId: string, userId: string, taskId?: string): ProjectResult {
     const project = this.get(projectId);
@@ -526,8 +527,7 @@ export class ProjectVault {
       this.saveProject(without);
       this.saveProject(without);
     }
-    for (const record of this.tasks(projectId)) {
-      if (taskId && record.taskId !== taskId) continue;
+    for (const record of taskId ? this.cardsOf(project, taskId) : this.tasks(projectId)) {
       if (!record.allowed?.some((guest) => guest.userId === userId)) continue;
       const without = { ...record, allowed: others(record.allowed) };
       this.saveRecord(projectId, without);
@@ -603,6 +603,13 @@ export class ProjectVault {
 
   projectOfThread(sessionKey: string): Project | undefined {
     return this.lastOfThread(sessionKey)?.project;
+  }
+
+  /** The task's card and the others of its thread (`threadOf`), the last active first. None: it is not this project's. */
+  cardsOf(project: Project, taskId: string): ProjectTask[] {
+    const records = this.tasks(project.id);
+    const asked = records.find((record) => record.taskId === taskId);
+    return asked ? records.filter((record) => threadOf(project, record) === threadOf(project, asked)) : [];
   }
 
   /** What is kept of one task. */

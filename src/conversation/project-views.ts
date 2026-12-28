@@ -8,7 +8,7 @@
 import { isEnvironmentUser } from '../env-users';
 import { getInstructionApprovals } from '../instruction-approval';
 import { type ProjectViewer, projectsOn, type SeenProject, seenProjects } from '../projects/access';
-import { boardOfSeen, type ProjectBoard, type ProjectTaskView, projectBoard } from '../projects/board';
+import { boardOfSeen, byThread, type ProjectBoard, type ProjectTaskView, projectBoard } from '../projects/board';
 import { sessionKeyOfTask } from '../projects/lifecycle';
 import { type Project, projectVault } from '../projects/vault';
 import { userSettingsStore } from '../user-settings-store';
@@ -136,11 +136,14 @@ export function peopleOf(project: Project, titleOf: (taskId: string) => string |
     return known;
   };
   for (const guest of project.guests ?? []) person(guest).whole = { byName: ownerNameOf(guest.by), at: guest.at };
-  for (const record of projectVault().tasks(project.id)) {
-    for (const guest of record.allowed ?? []) {
+  for (const cards of byThread(project, projectVault().tasks(project.id))) {
+    // The card the board shows for the thread; its title is there.
+    const shown = cards.find((card) => titleOf(card.taskId) !== undefined) ?? cards[0];
+    const guests = new Map(cards.flatMap((card) => card.allowed ?? []).map((guest) => [guest.userId, guest]));
+    for (const guest of guests.values()) {
       person(guest).tasks.push({
-        taskId: record.taskId,
-        title: titleOf(record.taskId) || record.title || record.request,
+        taskId: shown.taskId,
+        title: titleOf(shown.taskId) || shown.title || shown.request,
       });
     }
   }

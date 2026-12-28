@@ -441,6 +441,8 @@ describe('projectBoard', () => {
       expect(tasks).toHaveLength(1);
       expect(tasks[0]).toMatchObject({
         taskId: 't2',
+        // What the first card saved in the memory names that one.
+        earlier: ['t1'],
         group: 'running',
         note: 'queued',
         title: 'Coupons',
