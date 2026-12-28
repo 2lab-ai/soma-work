@@ -48,6 +48,18 @@ describe('TurnSurface.noteInterleaved', () => {
     expect(slackApi.deleteMessage).toHaveBeenCalledWith('C1', 's1');
   });
 
+  it('a blank stream Slack would not close is taken away too; one that could be a thread’s root never is', async () => {
+    const stuck = setup();
+    stuck.chat.stopStream.mockRejectedValue(new Error('ratelimited'));
+    await stuck.surface.begin(stuck.ctx);
+    await stuck.surface.end('t1', 'completed');
+    expect(stuck.slackApi.deleteMessage).toHaveBeenCalledWith('C1', 's1');
+    const root = setup();
+    await root.surface.begin({ ...CTX, threadTs: undefined });
+    await root.surface.end('t1', 'completed');
+    expect(root.slackApi.deleteMessage).not.toHaveBeenCalled();
+  });
+
   it('a stream without words that carries the completion card is not blank — also when it is unclear whether it does', async () => {
     for (const fail of [false, true]) {
       const { chat, slackApi, surface, channel, ctx } = setup({ turnId: 't1', userId: 'U1' });

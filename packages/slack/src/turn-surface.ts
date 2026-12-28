@@ -219,6 +219,8 @@ interface TurnState {
    * says from then on goes below that message, as posts — never into the stream above it.
    */
   overtaken?: boolean;
+  /** `chat.startStream` was asked for: from here on the stream stands above whatever lands later, its ts known or not. */
+  streamAsked?: boolean;
   /**
    * U10a — set once Slack has EXPLICITLY rejected a native task/plan chunk
    * payload on this stream (`invalid_blocks`, unknown chunk type, …). From
@@ -606,6 +608,7 @@ export class TurnSurface {
         startArgs.recipient_user_id = ctx.recipientUserId;
         startArgs.recipient_team_id = ctx.recipientTeamId;
       }
+      state.streamAsked = true;
       const result: { ts?: string } = await (client.chat as any).startStream(startArgs);
       if (this.turns.get(ctx.turnId) !== state || state.closing) {
         // The turn ended, or a supersede cleaned it up, while startStream was in
@@ -669,7 +672,7 @@ export class TurnSurface {
    */
   noteInterleaved(channelId: string, threadTs: string): void {
     for (const state of this.turns.values()) {
-      if (state.streamTs && state.ctx.channelId === channelId && state.ctx.threadTs === threadTs)
+      if (state.streamAsked && state.ctx.channelId === channelId && state.ctx.threadTs === threadTs)
         state.overtaken = true;
     }
   }
@@ -1823,7 +1826,6 @@ export class TurnSurface {
         appendedChunks: state.appendedChunks,
         elapsedMs: Date.now() - state.startedAt,
       });
-      await this.dropBlankStream(state, streamTs);
     } else {
       // State is cleared after we return (see end()/fail() finally blocks).
       // That trades retryability for memory-leak prevention — but the trade
@@ -1839,10 +1841,11 @@ export class TurnSurface {
         error: describeSlackError(result.error),
       });
     }
+    await this.dropBlankStream(state, streamTs);
   }
 
   /**
-   * A closed stream that never showed anything — the turn's words went below another message, or it had none — is a
+   * A stream that is over and never showed anything — the turn's words went below another message, or it had none — is a
    * blank message in the thread: it goes. (Not one closed with the completion card on it: `closeStreamWithCompletion`
    * does not come here.) A thread reply only, never a message that could be the thread's root.
    */
