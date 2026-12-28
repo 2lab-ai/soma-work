@@ -7,7 +7,7 @@ description: "Use when a page built with zworkflow:using-human-readable reports 
 
 One special case of `zworkflow:using-human-readable`, which owns the page: its order, its rules and its look. Load that skill first if you have not. This one changes only what it names here.
 
-The section about the incident or the blocked item gets a cause picture when at least two steps of its cause are known. It is the one chain of steps that may stand above the record. An item that only waits for an approval has no cause to draw.
+The section about the incident or the blocked item gets a cause picture when at least two steps of its cause are known. It is the one chain of steps allowed in the sections between the map and the record. An item that only waits for an approval has no cause to draw.
 
 - Boxes joined by arrows from cause to effect, the effect last. Each box holds a few plain words, and the time if the source has it.
 - Draw every cause that led there. Two causes that met are two lines of boxes that join.
