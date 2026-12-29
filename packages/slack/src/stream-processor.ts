@@ -36,7 +36,7 @@ import { type CapturedLink, linksInText } from './session-link-capture';
 import type { SessionLinks } from './thread-header-builder';
 import { sendMarkdown } from './thread-output';
 import type { EndTurnInfo } from './thread-surface';
-import { PROJECT_MEMORY_OP, ToolFormatter } from './tool-formatter';
+import { isRefusedByMemory, PROJECT_MEMORY_OP, ToolFormatter } from './tool-formatter';
 import { UserChoiceHandler } from './user-choice-handler';
 import { WORK_LOG_RAW_MAX_BYTES, type WorkLogInput } from './work-log';
 
@@ -2364,7 +2364,8 @@ export class AgentStreamProcessor {
     for (const toolResult of toolResults) {
       const tool = toolResult.toolName ?? this.toolNamesById.get(toolResult.toolUseId) ?? 'unknown';
       this.toolNamesById.delete(toolResult.toolUseId);
-      const ok = toolResult.isError !== true;
+      const ownersCall = this.ownersCalls.has(toolResult.toolUseId);
+      const ok = toolResult.isError !== true && !(ownersCall && isRefusedByMemory(toolResult));
       const agentId = parentOfResult.get(toolResult.toolUseId);
       if (agentId) {
         // The executor skips a subagent's results on the Slack tool surfaces
@@ -2374,7 +2375,7 @@ export class AgentStreamProcessor {
         if (!toolResult.toolName && tool !== 'unknown') toolResult.toolName = tool;
       }
       const spawned = this.spawnedAgents.get(toolResult.toolUseId);
-      const rawFields = this.ownersCalls.has(toolResult.toolUseId) ? undefined : toolResultRaw(toolResult.result);
+      const rawFields = ownersCall ? undefined : toolResultRaw(toolResult.result);
       // An agent's returned text that IS a safeguards block (turn-text rules:
       // starts with it, anchored, bounded) — never an ordinary tool's output,
       // which may quote the error from a file.

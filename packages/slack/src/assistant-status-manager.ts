@@ -59,9 +59,18 @@ function readErrorData(error: unknown): { error?: unknown } | undefined {
   return data as { error?: unknown };
 }
 
-function readErrorCode(error: unknown): unknown {
+export function readErrorCode(error: unknown): unknown {
   if (typeof error !== 'object' || error === null) return undefined;
   return readErrorData(error)?.error ?? (error as { code?: unknown }).code;
+}
+
+/** Slack's answers that do not say whether the call took effect. */
+const UNSURE_CODES = new Set(['fatal_error', 'internal_error', 'service_unavailable', 'request_timeout']);
+
+/** The reason Slack gave for doing nothing; undefined when it did not answer, or its answer leaves that open. */
+export function slackRefusal(error: unknown): string | undefined {
+  const code = readErrorData(error)?.error;
+  return typeof code === 'string' && !UNSURE_CODES.has(code) ? code : undefined;
 }
 
 function readErrorLabel(error: unknown): unknown {
@@ -220,6 +229,11 @@ export class AssistantStatusManager {
 
   isEnabled(): boolean {
     return this.enabled;
+  }
+
+  /** Slack shows the status in this thread, as far as is known: it has not refused it (there, or altogether). */
+  isShown(channelId: string, threadTs: string): boolean {
+    return this.enabled && !this.refusedThreads.has(`${channelId}:${threadTs}`);
   }
 
   markDisabledIfScopeMissing(err: unknown): boolean {

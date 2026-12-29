@@ -65,9 +65,11 @@ const decision = (title: string, body = '') => ({ kind: 'decision' as const, tit
 /** Decisions of a task until the core memory holds `chars` characters. */
 function fill(chars: number): MemoryItem[] {
   const items: MemoryItem[] = [];
-  for (;;) {
+  for (let before = Number.POSITIVE_INFINITY; ; ) {
     const left = chars - memory.view().usage.chars;
     if (left <= 0) return items;
+    if (left >= before) throw new Error('a saved decision does not count towards the core memory');
+    before = left;
     // `- [m-xxxxxxxx] t` and the line break take 17; a body adds a line break and its indent.
     items.push(saved(memory.add(TASK_A, decision('t', 'x'.repeat(Math.max(1, Math.min(left - 20, 1_000)))))));
   }
@@ -318,8 +320,30 @@ describe('what is the owner’s', () => {
   it('a proposal that changes only the kind changes it when it is taken', () => {
     const item = saved(memory.add(OWNER, fact('one', 'body')));
     const { proposal } = refusal(memory.edit(TASK_B, item.id, item.rev, { kind: 'decision' }));
-    expect(proposal).toMatchObject({ kind: 'decision', title: 'one', text: 'body' });
+    expect(proposal).toMatchObject({ kind: 'decision', text: 'body' });
     expect(saved(memory.accept(proposal?.id ?? '', item.rev, 'U0OWNER')).kind).toBe('decision');
+  });
+
+  it.each([
+    [{ title: 'two' }, { title: 'two', body: 'the owner’s newer body' }],
+    [{ body: 'better' }, { title: 'the owner’s newer title', body: 'better' }],
+    [{ kind: 'fact' as const }, { title: 'the owner’s newer title', body: 'the owner’s newer body', kind: 'fact' }],
+  ])('a proposed %o leaves what the owner has rewritten since', (change, expected) => {
+    const item = saved(memory.add(OWNER, decision('one', 'body')));
+    const { proposal } = refusal(memory.edit(TASK_B, item.id, item.rev, change));
+    const newer = saved(
+      memory.edit(OWNER, item.id, item.rev, { title: 'the owner’s newer title', body: 'the owner’s newer body' }),
+    );
+    expect(saved(memory.accept(proposal?.id ?? '', newer.rev, 'U0OWNER'))).toMatchObject(expected);
+  });
+
+  it('a body that is proposed again, after the owner has rewritten it, is a proposal of its own', () => {
+    const item = saved(memory.add(OWNER, fact('one', 'body')));
+    memory.edit(TASK_B, item.id, item.rev, { kind: 'decision' });
+    const newer = saved(memory.edit(OWNER, item.id, item.rev, { body: 'newer' }));
+    const { proposal } = refusal(memory.edit(TASK_B, item.id, newer.rev, { kind: 'decision', body: 'body' }));
+    expect(memory.view().proposals).toHaveLength(2);
+    expect(saved(memory.accept(proposal?.id ?? '', newer.rev, 'U0OWNER')).body).toBe('body');
   });
 
   it('the owner takes a proposed removal: every proposal for the item goes with it, and it can come back', () => {

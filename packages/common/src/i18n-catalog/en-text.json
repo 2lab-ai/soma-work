@@ -2966,5 +2966,7 @@
   "이어 갈 대화가 남아 있지 않아 다시 열 수 없습니다. Slack 스레드에 쓰면 새 대화로 이어집니다": "This can't be opened again: nothing is left of its conversation. Write in its Slack thread to go on in a new one",
   "이 작업에 지시할 허락이 있는 사람만 다시 열 수 있습니다": "Only people who may instruct this task can open it again",
   "지금은 다시 열 수 없습니다. 잠시 뒤 다시 시도해 주세요": "This can't be opened again right now. Try again in a moment",
-  "⚠️ 봇이 종료되어 이 작업에 보낸 지시의 답을 만들지 못했습니다(중단됨). 이어서 하려면 이 스레드에 다시 보내 주세요.": "⚠️ The bot stopped before it could answer the instruction sent to this task (interrupted). To go on, send it again in this thread."
+  "⚠️ 봇이 종료되어 이 작업에 보낸 지시의 답을 만들지 못했습니다(중단됨). 이어서 하려면 이 스레드에 다시 보내 주세요.": "⚠️ The bot stopped before it could answer the instruction sent to this task (interrupted). To go on, send it again in this thread.",
+  "⏳ *작업 중* · {0} · {1} 시작": "⏳ *Working* · {0} · started {1}",
+  "⏳ *작업 중* · {0} 시작": "⏳ *Working* · started {0}"
 }

@@ -549,11 +549,14 @@ describe('work_log WebSocket broadcast scoping', () => {
   async function flushAll(clients: Array<{ messages: any[] }>): Promise<void> {
     const marks = clients.map((c) => c.messages.filter((m) => m.type === 'session_update').length);
     dashboard.broadcastSessionUpdate();
-    await vi.waitFor(() => {
-      clients.forEach((c, i) => {
-        expect(c.messages.filter((m) => m.type === 'session_update').length).toBeGreaterThan(marks[i]);
-      });
-    });
+    await vi.waitFor(
+      () => {
+        clients.forEach((c, i) => {
+          expect(c.messages.filter((m) => m.type === 'session_update').length).toBeGreaterThan(marks[i]);
+        });
+      },
+      { timeout: 5_000 },
+    ); // a board push is held back for a moment
   }
 
   const workLogs = (c: { messages: any[] }) => c.messages.filter((m) => m.type === 'work_log');

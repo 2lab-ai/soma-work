@@ -238,10 +238,11 @@ describe('the session issue tree (host)', () => {
     expect(tree(reg).find((n) => n.id === id(`${GH}/pull/12`))?.status).toBe('open');
   });
 
-  it('T6b: a noted link reaches sessions.json with its tree change, without another save', () => {
+  it('T6b: a noted link reaches sessions.json with its tree change, without another save', async () => {
     const { reg } = setup();
     reg.saveSessions();
     reg.noteSessionLinks('C1', '100.001', [ISSUE(5), PR(30)], 'if-empty');
+    await new Promise(setImmediate); // saved once the event is handled
     const reader = new SessionRegistry();
     reader.loadSessions();
     expect(
@@ -252,6 +253,7 @@ describe('the session issue tree (host)', () => {
     ]);
     // A state change alone (update mode) too: the link helper saved before the tree moved.
     reg.noteSessionLinks('C1', '100.001', [PR(30, { status: 'merged' })], 'update');
+    await new Promise(setImmediate);
     const again = new SessionRegistry();
     again.loadSessions();
     expect(

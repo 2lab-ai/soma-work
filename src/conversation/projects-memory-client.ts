@@ -460,7 +460,7 @@ function mmAskHtml(p) {
   var item = mmAskItem(p);
   var now = item ? mmText(item.title, item.body) : esc(project[p.target] || '');
   var fresh = p.target === 'item';
-  var next = fresh ? mmText(p.title, p.text) : item ? mmText(p.title || item.title, p.text) : esc(p.text);
+  var next = fresh ? mmText(p.title, p.text) : item ? mmText(p.title || item.title, p.sameBody ? item.body : p.text) : esc(p.text);
   var kind = fresh ? '<p>종류: ' + MM_KINDS[p.kind] + '</p>' : p.kind && item && p.kind !== item.kind ? '<p>종류: ' + MM_KINDS[item.kind] + ' → ' + MM_KINDS[p.kind] + '</p>' : '';
   var id = escAttr(p.id);
   return '<div class="ask-head"><span class="ui-chip is-sm">' + MM_ASKS[p.action] + '</span><strong>' + (fresh ? esc(p.title) : item ? esc(item.title) : { goal: '목표', instructions: '지침' }[p.target]) + '</strong></div>'
