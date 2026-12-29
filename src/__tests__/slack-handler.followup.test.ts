@@ -3257,6 +3257,10 @@ describe('SlackHandler — follow-up queue host', () => {
 
     describe('what stands before it', () => {
       it('an error of an earlier turn does not hold it: the message is the person’s next word', async () => {
+        const old = queue().enqueue(SESSION_KEY, message({ ts: '1.1', text: '오래전 실패' }), {}).item;
+        const claimed = queue().claimNext(SESSION_KEY).item;
+        const gone = queue().markDispatched(SESSION_KEY, old.id, claimed.epoch).item;
+        queue().settle(SESSION_KEY, old.id, gone.epoch, 'failed', 'CLI died'); // a person let it be and went on
         halt('error', '이전 오류');
         await send({ ts: '300.1', text: '다시 해 봐' });
         expect(told()).toEqual([expect.stringContaining('큐에서 기다립니다')]); // and not "the queue is stopped"
@@ -3356,6 +3360,8 @@ describe('SlackHandler — follow-up queue host', () => {
         it('all of them, and one sent once it runs', async () => {
           await send({ ts: '300.1', text: '그거 말고' });
           await send({ ts: '300.2', text: '이거' });
+          // As the boot registers a row it put back.
+          handlerAny.waitForTurnOpen(SESSION_KEY, { rowKey: SESSION_KEY, itemId: items()[0].id, what: 'boot' });
           const turn = live();
           await nodeBack();
           await wait(3 * MIN);
@@ -3398,6 +3404,21 @@ describe('SlackHandler — follow-up queue host', () => {
           expect(pushed()).toBe(0);
           turn.end();
           await wait(0);
+        });
+
+        it('only of the resume: one that finds the card busy hands nothing over', async () => {
+          clearTimeout(registrySession.pendingRetryTimer);
+          online = true;
+          registrySession.pendingRetryAt = undefined;
+          const turn = live();
+          const running = send({ ts: '300.1', text: '긴 작업' });
+          await wait(0);
+          await send({ ts: '300.2', user: 'U_GUEST', text: '손님' });
+          const waiting = handlerAny.followupSteerOnOpen.get(SESSION_KEY);
+          await handlerAny.autoResumeSession(registrySession);
+          expect(handlerAny.followupSteerOnOpen.get(SESSION_KEY)).toEqual(waiting);
+          turn.end();
+          await running;
         });
 
         it('and when it fails for good they run by themselves', async () => {
@@ -3446,16 +3467,46 @@ describe('SlackHandler — follow-up queue host', () => {
         expect(texts()).toEqual(['긴 작업', '그 다음']);
       });
 
-      it('its owner deleted the node meanwhile: they are parked, and the thread is told', async () => {
+      it.each([
+        'while they waited',
+        'as a turn ran on it',
+      ])('its owner deleted the node %s: they are parked, and the thread is told', async (when) => {
+        online = when !== 'while they waited';
+        const turn = online ? live() : undefined;
+        const running = turn && send({ ts: '300.0', text: '긴 작업' });
+        await wait(0);
         await send({ ts: '300.1', text: '하나' });
         await send({ ts: '300.2', text: '둘' });
         const deleted = { owner: 'U_OWNER', revokedAt: '2026-12-29T00:00:00Z' };
         setUserNodeDirectory({ isOnline: () => false, get: (id: string) => ({ id, ...deleted }) } as any);
+        turn?.end('lost');
+        await running;
         await wait(5 * MIN);
-        expect(createAgentSession).not.toHaveBeenCalled();
+        expect(texts()).toEqual(turn ? ['긴 작업'] : []);
         expect(states()).toEqual(['paused', 'paused']);
-        expect(told()[1]).toContain('삭제');
+        expect(told().filter((t) => t.includes('삭제'))).toHaveLength(1);
         expect(handlerAny.nodeLines.size).toBe(0);
+      });
+
+      it('a day behind a turn of this very line is no day of waiting for the node, either', async () => {
+        await send({ ts: '300.1', text: '긴 작업' });
+        const turn = live();
+        await nodeBack();
+        await send({ ts: '300.2', text: '그 다음' });
+        await wait(25 * 60 * MIN);
+        online = false;
+        turn.end();
+        await wait(5 * MIN);
+        expect(states()).toEqual(['resolved', 'queued']);
+      });
+
+      it('one steered into a turn that is over, unread, because the queue could not be saved: it runs', async () => {
+        await send({ ts: '300.1', text: '하나' });
+        const [row] = items();
+        expect(queue().steer(SESSION_KEY, row.id, row.epoch, 'uuid-1').ok).toBe(true);
+        await nodeBack();
+        await wait(2 * MIN);
+        expect(texts()).toEqual(['하나']);
       });
 
       it('a day behind a running turn is no day of waiting for the node', async () => {
