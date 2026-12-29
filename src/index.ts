@@ -991,7 +991,7 @@ async function start() {
             ownerId,
             folder,
             [...claudeHandler.getAllSessions()].map(([sessionKey, s]) => ({ ...s, sessionKey })),
-            getArchiveStore().listRecent(90 * 24 * 60 * 60 * 1000),
+            (since, is) => getArchiveStore().newestSince(since, is),
           ),
         logger,
       });

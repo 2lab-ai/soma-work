@@ -7,6 +7,8 @@ import { dropLeanMallocEnv, leanMallocEnv } from '../lean-malloc';
 
 const TSX = path.join(__dirname, '../../node_modules/.bin/tsx');
 const SUPERVISOR = path.join(__dirname, '../run-with-rotating-logs.ts');
+/** What the supervisor starts every daemon with. */
+const FLAGS = ['--max-semi-space-size=8'];
 
 describe('leanMallocEnv', () => {
   it('adds the setting on macOS and leaves the given map alone', () => {
@@ -68,7 +70,8 @@ describe.runIf(process.platform === 'darwin')('the supervisor on macOS', () => {
       daemon,
       `process.on('SIGTERM', () => process.exit(5));
        require('fs').writeFileSync(${JSON.stringify(`${out}.part`)}, JSON.stringify({
-         setting: process.env.MallocSpaceEfficient, supervisor: process.ppid, args: process.argv.slice(2) }));
+         setting: process.env.MallocSpaceEfficient, supervisor: process.ppid, flags: process.execArgv,
+         args: process.argv.slice(2) }));
        require('fs').renameSync(${JSON.stringify(`${out}.part`)}, ${JSON.stringify(out)});
        setInterval(() => {}, 1000);`,
     );
@@ -91,7 +94,7 @@ describe.runIf(process.platform === 'darwin')('the supervisor on macOS', () => {
   }
 
   it('starts the daemon under the setting, stays the process launchd started, and still ends the daemon', async () => {
-    expect(await start()).toEqual({ setting: '1', supervisor: supervisor.pid, args: ['two words'] });
+    expect(await start()).toEqual({ setting: '1', supervisor: supervisor.pid, flags: FLAGS, args: ['two words'] });
     supervisor.kill('SIGTERM');
     expect(await ended).toBe(5);
   }, 60_000);
@@ -107,6 +110,6 @@ describe.runIf(process.platform === 'darwin')('the supervisor on macOS', () => {
   );
 
   it("keeps the operator's own value", async () => {
-    expect(await start('0')).toEqual({ setting: '0', supervisor: supervisor.pid, args: ['two words'] });
+    expect(await start('0')).toEqual({ setting: '0', supervisor: supervisor.pid, flags: FLAGS, args: ['two words'] });
   }, 60_000);
 });
