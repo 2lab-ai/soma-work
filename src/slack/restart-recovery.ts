@@ -20,6 +20,8 @@ export class RestartRecovery {
   readonly cut = new Set<string>();
   /** Cut sessions crash recovery resumed with the restart prompt: that resume turn carries them (one turn, never two). */
   readonly resumed = new Set<string>();
+  /** Cut sessions whose resume waits for their card's node to connect again (minutes at most): nothing else starts a turn. */
+  readonly awaitsNode = new Set<string>();
   /** Set once by the load: the previous process ended uncleanly across a host boot, auto-resume not opted back in. */
   heldAfterUncleanExit = false;
   /** Sessions this boot told about the restart — one notice each, whichever pass held them. */
