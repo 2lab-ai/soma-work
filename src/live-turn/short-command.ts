@@ -174,6 +174,8 @@ function programOf(scope: Scope, word: string): string | undefined {
   for (let at: Scope | undefined = scope; at; at = at.outer) {
     const value = at.variables.get(word.slice(1));
     if (value === undefined) continue;
+    // The shell splits it into words: more than a program, and no name of one.
+    if (/\s/.test(value)) return ' ';
     const program = programName(value);
     return program && !program.startsWith('$') ? value : undefined;
   }
@@ -226,9 +228,6 @@ function assigned(word: string): { name: string; value: string } | undefined {
   return /^[A-Za-z0-9_]+$/.test(name) ? { name, value: word.slice(at + 1) } : undefined;
 }
 
-/** A wrapper's option, or its duration or count: `30`, `5m`, `1.5s`. */
-const wrapsArgument = (word: string): boolean => word.startsWith('-') || /^[0-9][0-9.a-z]*$/.test(word);
-
 /** A program by its name: a path's last part, and a script in the current folder as written. */
 function programName(path: string): string {
   const slash = path.lastIndexOf('/');
@@ -248,6 +247,8 @@ class Step {
   computed = false;
   /** Its shell only checks what it is given. */
   private checks = false;
+  /** `timeout` has its duration. */
+  private timed = false;
   /** A loop's header, a block's end or a function's name. */
   dropped = false;
   private scriptNext = false;
@@ -273,7 +274,7 @@ class Step {
         // A whole command in one word.
         this.program = UNNAMED;
         this.closed = true;
-      } else if (this.wrapper !== undefined && wrapsArgument(text)) {
+      } else if (this.wrapper !== undefined && (text.startsWith('-') || this.takesDuration(text))) {
         this.skip = WRAPPER_VALUES.get(this.wrapper)?.has(text) ?? false;
       } else if (WRAPPERS.has(programName(text))) {
         this.wrapper = programName(text);
@@ -291,7 +292,8 @@ class Step {
     }
     if (this.closed) return;
     if (this.scriptNext) {
-      if (!this.checks) this.script = text;
+      // What a script in it prints is a part of the script.
+      if (!this.checks && !word.expanded) this.script = text;
       this.closed = true;
       return;
     }
@@ -322,6 +324,12 @@ class Step {
       if (NAME.test(script)) this.words.push(script);
     }
     this.closed = true;
+  }
+
+  private takesDuration(text: string): boolean {
+    if (this.wrapper !== 'timeout' || this.timed || !/^[0-9][0-9.]*[smhd]?$/.test(text)) return false;
+    this.timed = true;
+    return true;
   }
 
   private skipped(): boolean {
@@ -367,7 +375,7 @@ class Cases {
 /** Reads the steps of `command` into `found`. */
 function collect(command: string, found: Found, depth: number, outer: Scope | undefined): void {
   const reader = new Reader(command);
-  const scope: Scope = { functions: new Set(), variables: new Map(), outer };
+  let scope: Scope = { functions: new Set(), variables: new Map(), outer };
   const cases = new Cases();
   let step = new Step();
   for (;;) {
@@ -384,6 +392,9 @@ function collect(command: string, found: Found, depth: number, outer: Scope | un
       finish(step, found, depth, scope);
       // A pipe goes on over the end of its line.
       const goesOn = token.end === 'other' && step.afterPipe && step.program === '' && step.wrapper === undefined;
+      // What a subshell sets is not set after it.
+      if (token.end === 'open') scope = { functions: new Set(), variables: new Map(), outer: scope };
+      else if (token.end === 'close' && scope.outer && scope.outer !== outer) scope = scope.outer;
       step = new Step(token.end === 'pipe' || goesOn);
     } else if (token.is === 'function') {
       if (step.program !== '' && step.words.length === 0 && !step.dropped) {

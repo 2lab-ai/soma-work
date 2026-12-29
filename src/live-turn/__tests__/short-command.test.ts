@@ -74,6 +74,8 @@ describe('stepsOf reads a command as xfx does', () => {
       ["/usr/bin/env bash -c 'npm ci; npm test'", 'npm ci, npm test'],
       // Set for one command, a variable is not set after it.
       ['RUN=git; RUN=npm true; "$RUN" status; pwd', 'git status, pwd'],
+      ['RUN=git; (RUN=npm); "$RUN" status; pwd', 'git status, pwd'],
+      ['timeout 30 7z x backup.7z; pwd', '7z x, pwd'],
       ['echo foo}bar; git status', 'echo, git status'],
       ['git --git-dir .git --work-tree . status --short; pwd', 'git status, pwd'],
       ["bash -o noexec -c 'npm run build'; pwd", 'bash, pwd'],
