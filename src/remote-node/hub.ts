@@ -286,10 +286,16 @@ export class HubRefusedError extends Error {
    * `open-channel`, no spawn frame): nothing of the turn ran there. A cap or any other refusal is not this.
    */
   readonly offline: boolean;
-  constructor(message: string, options: { readonly offline?: boolean } = {}) {
+  /**
+   * The node was asked for the channel and did not come: its connection was lost meanwhile, or it did not answer in
+   * time. Nothing of the turn ran there, and the next try may work — unlike a refusal on purpose (a cap, a revoke, a stop).
+   */
+  readonly lost: boolean;
+  constructor(message: string, options: { readonly offline?: boolean; readonly lost?: boolean } = {}) {
     super(message);
     this.name = 'HubRefusedError';
     this.offline = options.offline === true;
+    this.lost = options.lost === true;
   }
 }
 
@@ -991,8 +997,9 @@ export class RemoteNodeHub {
       this.writeLastSeen(state, control.nodeId, true);
       logger.info('Remote node control connection ended', { nodeId: control.nodeId, reason });
     }
-    for (const pending of [...state.pending.values()]) this.dropPending(state, pending, reason);
-    for (const claim of [...state.claimed.values()]) this.abandonClaim(claim, reason);
+    const lost = { lost: opts.cause === 'lost' };
+    for (const pending of [...state.pending.values()]) this.dropPending(state, pending, reason, lost);
+    for (const claim of [...state.claimed.values()]) this.abandonClaim(claim, reason, lost);
     // A plain channel's turn ends with it; a resumable turn's link only detaches (the window starts).
     if (opts.cause === 'broken') for (const turn of state.resumables.values()) turn.link.protocolFailed();
     for (const data of [...state.data.values()]) data.close(reason, opts.cause === 'lost' ? { lost: true } : undefined);
@@ -1244,7 +1251,7 @@ export class RemoteNodeHub {
     return new Promise<FrameChannel>((resolve, reject) => {
       const timer = setTimeout(() => {
         const pending = state.pending.get(channelId);
-        if (pending) this.dropPending(state, pending, 'channel token expired unused');
+        if (pending) this.dropPending(state, pending, 'channel token expired unused', { lost: true });
       }, this.timing.channelTokenTtlMs);
       timer.unref?.();
       state.pending.set(channelId, {
@@ -1324,13 +1331,13 @@ export class RemoteNodeHub {
   }
 
   /** The upgrade of a claimed channel failed, or its generation ended first: the turn learns now. */
-  abandonClaim(claim: ChannelClaim, reason: string): void {
+  abandonClaim(claim: ChannelClaim, reason: string, cause?: { readonly lost: boolean }): void {
     const state = this.nodes.get(claim.nodeId);
     if (state?.claimed.get(claim.channelId) !== claim) return;
     state.claimed.delete(claim.channelId);
     // No data connection, so no spawn reached the node: nothing of the turn ran there.
     this.unclaimed(state, claim);
-    claim.reject(new HubRefusedError(`data connection for ${claim.channelId} not attached: ${reason}`));
+    claim.reject(new HubRefusedError(`data connection for ${claim.channelId} not attached: ${reason}`, cause));
   }
 
   /**
@@ -1576,12 +1583,17 @@ export class RemoteNodeHub {
     send({ type: 'resume-channel', sessionKey: frame.sessionKey, turnId: frame.turnId, channelId, token });
   }
 
-  private dropPending(state: NodeState, pending: PendingChannel, reason: string): void {
+  private dropPending(
+    state: NodeState,
+    pending: PendingChannel,
+    reason: string,
+    cause?: { readonly lost: boolean },
+  ): void {
     state.pending.delete(pending.channelId);
     clearTimeout(pending.timer);
     // The token was never used: the node never had this turn's data connection, so nothing of it ran there.
     this.unclaimed(state, pending);
-    pending.reject(new HubRefusedError(`channel ${pending.channelId} not opened: ${reason}`));
+    pending.reject(new HubRefusedError(`channel ${pending.channelId} not opened: ${reason}`, cause));
   }
 
   /**
