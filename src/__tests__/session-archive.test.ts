@@ -282,39 +282,57 @@ describe('SessionArchiveStore', () => {
   });
 
   // Dashboard perf 2026-11-24 — every board build and cron lane re-read and re-parsed each recent archive.
-  describe('newestSince', () => {
+  describe('newestFirst', () => {
     const write = (key: string, at: number, title: string) =>
       fs.writeFileSync(
         path.join(TEST_ARCHIVES_DIR, `${key}_${at}.json`),
         JSON.stringify({ sessionKey: key, archivedAt: at, title }),
       );
     const NOW = 1_900_000_000_000;
-
-    it('gives the newest accepted archive, and reads no older one', async () => {
-      write('C9-1.1', NOW - 3, 'wanted');
-      write('C1-1.1', NOW - 2, 'wanted');
-      write('C5-1.1', NOW - 1, 'other');
+    /** The session keys a pass gives, and the files it opened for them; `until` ends it early. */
+    const pass = async (store: SessionArchiveStore, since: number, until?: string) => {
       const read = vi.spyOn(fs.promises, 'readFile');
-      const store = new SessionArchiveStore(TEST_ARCHIVES_DIR);
-      expect((await store.newestSince(0, (a) => a.title === 'wanted'))?.sessionKey).toBe('C1-1.1');
-      expect(read.mock.calls.map(([file]) => path.basename(String(file)))).toEqual([
-        `C5-1.1_${NOW - 1}.json`,
-        `C1-1.1_${NOW - 2}.json`,
-      ]);
+      const keys: string[] = [];
+      for await (const { sessionKey } of store.newestFirst(since)) {
+        keys.push(sessionKey);
+        if (sessionKey === until) break;
+      }
+      const files = read.mock.calls.map(([file]) => path.basename(String(file)));
       read.mockRestore();
+      return { keys, files };
+    };
+
+    it('reads from the newest back, and no further than it is asked', async () => {
+      write('C9-1.1', NOW - 3, 'oldest');
+      write('C1-1.1', NOW - 2, 'middle');
+      write('C5-1.1', NOW - 1, 'newest');
+      expect(await pass(new SessionArchiveStore(TEST_ARCHIVES_DIR), 0, 'C1-1.1')).toEqual({
+        keys: ['C5-1.1', 'C1-1.1'],
+        files: [`C5-1.1_${NOW - 1}.json`, `C1-1.1_${NOW - 2}.json`],
+      });
     });
 
-    it('looks at none from before the given time, and passes over one it cannot read', async () => {
-      write('C1-1.1', NOW - 10, 'wanted');
-      fs.writeFileSync(path.join(TEST_ARCHIVES_DIR, `C2-1.1_${NOW}.json`), 'not json');
+    it('opens none from before the given time, and passes over one it cannot read', async () => {
+      write('C1-1.1', NOW - 10, 'older');
+      const broken = `C2-1.1_${NOW}.json`;
+      fs.writeFileSync(path.join(TEST_ARCHIVES_DIR, broken), 'not json');
       const store = new SessionArchiveStore(TEST_ARCHIVES_DIR);
-      expect(await store.newestSince(NOW - 9, () => true)).toBeUndefined();
-      expect((await store.newestSince(NOW - 10, () => true))?.sessionKey).toBe('C1-1.1');
+      expect(await pass(store, NOW - 9)).toEqual({ keys: [], files: [broken] });
+      expect(await pass(store, NOW - 10)).toEqual({ keys: ['C1-1.1'], files: [broken, `C1-1.1_${NOW - 10}.json`] });
+    });
+
+    it('keeps no archive it read: a second pass reads the files again', async () => {
+      write('C1-1.1', NOW - 2, 'a');
+      write('C2-1.1', NOW - 1, 'b');
+      const store = new SessionArchiveStore(TEST_ARCHIVES_DIR);
+      const first = await pass(store, 0);
+      expect(first.files).toHaveLength(2);
+      expect(await pass(store, 0)).toEqual(first);
     });
 
     it('is nothing where nothing was ever archived', async () => {
       fs.rmSync(TEST_ARCHIVES_DIR, { recursive: true });
-      expect(await new SessionArchiveStore(TEST_ARCHIVES_DIR).newestSince(0, () => true)).toBeUndefined();
+      expect(await pass(new SessionArchiveStore(TEST_ARCHIVES_DIR), 0)).toEqual({ keys: [], files: [] });
     });
   });
 
