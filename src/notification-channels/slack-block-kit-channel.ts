@@ -483,8 +483,7 @@ export class SlackBlockKitChannel implements NotificationChannel {
   private renderErrorBody(field: SurfaceFieldConfig, event: TurnCompletionEvent): string {
     // Both Exception (real error) and Stalled (timeout = code-bug signal)
     // surface their full diagnostic message in a fenced body block.
-    if (event.category !== 'Exception' && event.category !== 'Stalled') return '';
-    if (event.detailsInThread) return '';
+    if (event.detailsInThread || (event.category !== 'Exception' && event.category !== 'Stalled')) return '';
     const message = event.message?.trim();
     if (!message) return '';
 

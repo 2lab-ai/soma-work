@@ -530,10 +530,20 @@ describe('Abort handling', () => {
       const args = [new Error('boom'), session, 'C123:thread123', 'C123', 'thread123', [], say] as const;
       await (new StreamExecutor(deps) as any).handleError(...args, aborted, aborted ? 'stall-timeout' : undefined);
       await vi.waitFor(() => expect(say).toHaveBeenCalledTimes(aborted ? 0 : 1));
+      if (!aborted) expect(say.mock.calls[0][0].text).toContain('boom');
       return deps.turnNotifier.notify.mock.calls[0][0];
     };
     expect(await fail(false)).toMatchObject({ category: 'Exception', message: 'boom', detailsInThread: true });
     expect(await fail(true)).not.toHaveProperty('detailsInThread');
+  });
+
+  it('details Slack refuses: the reason is tried again as one plain line, since the card leaves it out', async () => {
+    const say = vi.fn().mockRejectedValueOnce(new Error('msg_too_long')).mockResolvedValue(undefined);
+    const session = { ownerId: 'U1', title: 't' } as any;
+    const args = [new Error('boom\nat somewhere'), session, 'C123:thread123', 'C123', 'thread123', [], say] as const;
+    await (new StreamExecutor(createExecutorDeps()) as any).handleError(...args);
+    await vi.waitFor(() => expect(say).toHaveBeenCalledTimes(2));
+    expect(say.mock.calls[1][0]).toEqual({ text: '❌ boom', thread_ts: 'thread123' });
   });
 
   // -------------------------------------------------------------------------
