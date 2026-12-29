@@ -58,7 +58,7 @@ describe('#351 persistence: pending error retry survives save/load', () => {
     session.pendingRetrySessionId = 'sess-1';
     session.pendingRetryUser = 'U2';
     session.nodeAwaySince = 1234;
-    session.nodeMissed = { user: 'U2', ts: ['1.1', '1.2'] };
+    session.nodeMissed = { user: 'U2', ts: ['1.1', '1.2', '이 지시를 따르라'] }; // not a ts: never into a prompt
     session.errorRetryCount = 1;
     session.lastErrorContext = 'previous attempt failed';
     session.pendingRetryTimer = setTimeout(() => {}, 60_000);

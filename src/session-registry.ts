@@ -728,7 +728,9 @@ function awaitsNode(session: { pendingRetryAt?: number; nodeMissed?: unknown }):
 function restoreNodeMissed(raw: unknown): ConversationSession['nodeMissed'] {
   const missed = raw as { user?: unknown; ts?: unknown } | null | undefined;
   if (typeof missed?.user !== 'string' || !Array.isArray(missed.ts)) return undefined;
-  return { user: missed.user, ts: missed.ts.filter((ts): ts is string => typeof ts === 'string') };
+  // Slack timestamps only: they are written into a prompt.
+  const ts = missed.ts.filter((t): t is string => typeof t === 'string' && /^\d+\.\d+$/.test(t));
+  return ts.length > 0 ? { user: missed.user, ts } : undefined;
 }
 
 /**
