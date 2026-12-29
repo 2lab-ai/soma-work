@@ -41,6 +41,7 @@ import {
 import type { LineQueueView, LineState } from 'somalib/work-queue/line';
 import type { WorkQueueStore } from 'somalib/work-queue/store';
 import { Logger } from '../logger';
+import { ownsPendingRetry } from '../pending-retry';
 
 /** A running entry whose thread stopped working this long (idle) is given back. */
 export const WORK_QUEUE_IDLE_GRACE_MS = 5 * 60_000;
@@ -83,6 +84,7 @@ export interface RetryMarkers {
   pendingRetryAt?: number;
   pendingRetrySessionId?: string;
   pendingRetryDetail?: { attempt?: number; maxAttempts?: number; reason?: string };
+  refusedRequest?: { user: string; words: { text: string }[] };
   /** The error the last turn ended on, kept until a turn completes — also once no retry is armed (its budget ran out). */
   lastTurnError?: { text?: string; at?: number };
 }
@@ -129,7 +131,7 @@ export function holderErrorOf(s: RetryMarkers | undefined, now: number = Date.no
 function armedRetryOf(s: RetryMarkers, now: number): Omit<HolderLastError, 'text'> | undefined {
   const retryAt = Number(s.pendingRetryAt);
   if (!Number.isFinite(retryAt) || retryAt <= now) return undefined;
-  if (s.pendingRetrySessionId === undefined || s.pendingRetrySessionId !== s.sessionId) return undefined;
+  if (!ownsPendingRetry(s)) return undefined;
   const detail = s.pendingRetryDetail;
   const reason = typeof detail?.reason === 'string' ? detail.reason.trim() : '';
   if (!reason) return undefined;

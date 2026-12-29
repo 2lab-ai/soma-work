@@ -61,6 +61,7 @@ import { repriceBaseline } from './metrics/host-pricing';
 import { hostPricing } from './metrics/host-pricing-catalog';
 import { resolveContextWindow } from './metrics/model-registry';
 import { normalizeTmpPath, parkedRemovalName } from './path-utils';
+import { hasWaitingWords } from './pending-retry';
 import { forgetCut, settleCutTurns } from './projects/cut-turns';
 import { carryProjectTask, recordProjectTask } from './projects/task';
 import { projectMembershipOf } from './projects/turn';
@@ -342,7 +343,7 @@ interface SerializedSession {
   pendingRetrySessionId?: string;
   pendingRetryDetail?: { attempt?: number; maxAttempts?: number; reason?: string };
   pendingRetryUser?: string;
-  refusedRequest?: { user: string; texts: string[]; tries?: number };
+  refusedRequest?: { user: string; words: { text: string; job?: string }[]; tries?: number };
   nodeAwaySince?: number;
   // The error the last turn ended on, until a turn completes — see ConversationSession. Saved as `null` when there is
   // none, so a file saved before it existed (no key) is told apart from a session a completed turn cleared.
@@ -737,10 +738,14 @@ function restorePendingRetryDetail(raw: unknown): ConversationSession['pendingRe
 
 /** A persisted `refusedRequest` back as the session carries it — a user and their words; anything else is dropped. */
 function restoreRefusedRequest(raw: unknown): ConversationSession['refusedRequest'] {
-  const r = raw as { user?: unknown; texts?: unknown; tries?: unknown } | null | undefined;
-  if (typeof r?.user !== 'string' || !Array.isArray(r.texts)) return undefined;
-  const texts = r.texts.filter((t): t is string => typeof t === 'string' && t.length > 0);
-  return { user: r.user, texts, ...(Number.isInteger(r.tries) ? { tries: r.tries as number } : {}) };
+  const r = raw as { user?: unknown; words?: unknown; tries?: unknown } | null | undefined;
+  if (typeof r?.user !== 'string' || !Array.isArray(r.words)) return undefined;
+  const words = (r.words as ({ text?: unknown; job?: unknown } | null)[]).flatMap((w) =>
+    typeof w?.text === 'string' && w.text
+      ? [{ text: w.text, ...(typeof w.job === 'string' ? { job: w.job } : {}) }]
+      : [],
+  );
+  return { user: r.user, words, ...(Number.isInteger(r.tries) ? { tries: r.tries as number } : {}) };
 }
 
 /**
@@ -3426,18 +3431,22 @@ export class SessionRegistry {
       session.errorRetryCount = 0;
       session.fileAccessRetryCount = 0;
       session.lastErrorContext = undefined;
-      // Cancel any pending file-access retry timer (Issue #215)
-      if (session.pendingRetryTimer) {
-        clearTimeout(session.pendingRetryTimer);
-        session.pendingRetryTimer = undefined;
+      // Only the error path comes here (a transcript that cannot be resumed). Words that wait for the card's node are not
+      // part of that transcript: their retry stays, for the fresh session. A person's reset is `resetSessionContext`.
+      if (!session.refusedRequest?.words.length) {
+        // Cancel any pending file-access retry timer (Issue #215)
+        if (session.pendingRetryTimer) {
+          clearTimeout(session.pendingRetryTimer);
+          session.pendingRetryTimer = undefined;
+        }
+        // ...and its persisted marker, so a restart cannot re-arm it (#351)
+        session.pendingRetryAt = undefined;
+        session.pendingRetrySessionId = undefined;
+        session.pendingRetryDetail = undefined;
+        session.pendingRetryUser = undefined;
+        session.refusedRequest = undefined;
+        session.nodeAwaySince = undefined;
       }
-      // ...and its persisted marker, so a restart cannot re-arm it (#351)
-      session.pendingRetryAt = undefined;
-      session.pendingRetrySessionId = undefined;
-      session.pendingRetryDetail = undefined;
-      session.pendingRetryUser = undefined;
-      session.refusedRequest = undefined;
-      session.nodeAwaySince = undefined;
       // Drop any armed SKILL.md edit-roundtrip marker — the user is starting
       // a fresh logical session, an inbound `SKILL.md` upload should NOT
       // silently apply to a skill the user clicked 편집 on in the previous
@@ -3855,6 +3864,8 @@ export class SessionRegistry {
       // A starred session is kept alive (SSOT 2026-10-30 T3): never put to
       // sleep, never archived, and never warned that it is about to be.
       if (session.starred === true) continue;
+      // Nor one whose words wait for its node: a day at most (`nodeAwaySince`), and their retry runs on an awake session.
+      if (session.state !== 'SLEEPING' && hasWaitingWords(session)) continue;
       const notices = this.expiryCallbacks;
 
       // Stage 1: SLEEPING sessions - check if sleep duration exceeded (policy archiveAfterMs)
@@ -4743,7 +4754,9 @@ export class SessionRegistry {
           // A session with an active goal is resumed after restart (resumeActiveGoals),
           // which runs turns without waking a sleeper — leave it awake for that.
           const hasActiveGoal = serialized.goal?.status === 'active';
-          if (sessionAge >= maxAge && !hasActiveGoal) {
+          // So does one whose words wait for its node: their retry says what became of them.
+          const wordsWait = hasWaitingWords({ refusedRequest: restoreRefusedRequest(serialized.refusedRequest) });
+          if (sessionAge >= maxAge && !hasActiveGoal && !wordsWait) {
             sleptOnLoad = true;
             sleptOnLoadCount++;
             sleepStartedAt = new Date(now);

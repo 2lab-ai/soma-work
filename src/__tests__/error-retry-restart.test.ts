@@ -59,7 +59,11 @@ describe('#351 persistence: pending error retry survives save/load', () => {
     session.errorRetryCount = 1;
     session.lastErrorContext = 'previous attempt failed';
     session.pendingRetryUser = 'U2';
-    session.refusedRequest = { user: 'U2', texts: ['go on'], tries: 2 };
+    session.refusedRequest = {
+      user: 'U2',
+      words: [{ text: 'go on' }, { text: '[cron:check] look', job: 'check' }],
+      tries: 2,
+    };
     session.nodeAwaySince = 1_700_000_000_000;
     session.pendingRetryTimer = setTimeout(() => {}, 60_000);
     writer.saveSessions();
@@ -75,7 +79,11 @@ describe('#351 persistence: pending error retry survives save/load', () => {
     expect(restored?.errorRetryCount).toBe(1);
     expect(restored?.lastErrorContext).toBe('previous attempt failed');
     expect(restored?.pendingRetryUser).toBe('U2');
-    expect(restored?.refusedRequest).toEqual({ user: 'U2', texts: ['go on'], tries: 2 });
+    expect(restored?.refusedRequest).toEqual({
+      user: 'U2',
+      words: [{ text: 'go on' }, { text: '[cron:check] look', job: 'check' }],
+      tries: 2,
+    });
     expect(restored?.nodeAwaySince).toBe(1_700_000_000_000); // a restart does not start another day
     // Kept after the retry gave up too: a scheduled job does not start another day after a restart.
     if (restored) restored.pendingRetryAt = undefined;
@@ -103,7 +111,6 @@ describe('#351 persistence: pending error retry survives save/load', () => {
         pendingRetryAt: Date.now() + 60_000,
         pendingRetrySessionId: 'sess-stale',
         pendingRetryUser: 'U2',
-        refusedRequest: { user: 'U2', texts: ['go on'] },
         errorRetryCount: 1,
         lastErrorContext: 'previous attempt failed',
       },
@@ -119,7 +126,6 @@ describe('#351 persistence: pending error retry survives save/load', () => {
     expect(restored?.pendingRetryAt).toBeUndefined();
     expect(restored?.pendingRetrySessionId).toBeUndefined();
     expect(restored?.pendingRetryUser).toBeUndefined();
-    expect(restored?.refusedRequest).toBeUndefined();
   });
 
   it('drops the pending retry of a session that was already asleep on disk', () => {
@@ -194,6 +200,69 @@ describe('#351 persistence: pending error retry survives save/load', () => {
   });
 });
 
+describe('words that wait for the card’s node outlive the CLI session', () => {
+  it('the error path drops a transcript that cannot be resumed: the words, their retry and its timer stay', () => {
+    const registry = new SessionRegistry();
+    const session = registry.createSession('U1', 'Tester', 'C1', '171.R0');
+    const timer = setTimeout(() => {}, 60_000);
+    Object.assign(session, {
+      sessionId: 'sess-r0',
+      pendingRetryAt: 42,
+      pendingRetryUser: 'U2',
+      pendingRetryTimer: timer,
+      nodeAwaySince: 7,
+      refusedRequest: { user: 'U2', words: [{ text: 'go on' }] },
+    });
+    registry.clearSessionId('C1', '171.R0');
+    clearTimeout(timer);
+    expect(session).toMatchObject({
+      sessionId: undefined,
+      pendingRetryAt: 42,
+      pendingRetryUser: 'U2',
+      pendingRetryTimer: timer,
+      nodeAwaySince: 7,
+      refusedRequest: { user: 'U2', words: [{ text: 'go on' }] },
+    });
+  });
+});
+
+describe('a card whose words wait for its node does not go to sleep: their retry runs, or says what became of them', () => {
+  const idle = (words: { text: string }[]) => ({
+    ownerId: 'U1',
+    userId: 'U1',
+    channelId: 'C1',
+    sessionId: 'sess-idle',
+    isActive: true,
+    lastActivity: new Date(Date.now() - 400 * DAY).toISOString(),
+    activityState: 'idle',
+    state: 'MAIN',
+    pendingRetryAt: Date.now() + 60_000,
+    pendingRetrySessionId: 'sess-idle',
+    refusedRequest: { user: 'U1', words },
+  });
+
+  it('at load and in the sweep; with none it sleeps as ever', async () => {
+    fs.writeFileSync(
+      path.join(TEST_DIR, 'sessions.json'),
+      JSON.stringify([
+        { key: 'C1-171.S1', threadTs: '171.S1', ...idle([{ text: 'go on' }]) },
+        { key: 'C1-171.S2', threadTs: '171.S2', ...idle([]) },
+      ]),
+    );
+    const registry = new SessionRegistry();
+    registry.loadSessions();
+    const states = () => ['171.S1', '171.S2'].map((ts) => registry.getSession('C1', ts)?.state);
+    expect(states()).toEqual(['MAIN', 'SLEEPING']);
+    expect(registry.getSession('C1', '171.S1')?.refusedRequest?.words).toEqual([{ text: 'go on' }]);
+    await registry.cleanupInactiveSessions();
+    expect(states()).toEqual(['MAIN', 'SLEEPING']);
+    const waiting = registry.getSession('C1', '171.S1');
+    if (waiting) waiting.refusedRequest = undefined;
+    await registry.cleanupInactiveSessions();
+    expect(states()).toEqual(['SLEEPING', 'SLEEPING']);
+  });
+});
+
 describe('#351 reset paths clear the pending retry marker', () => {
   it('clearSessionId clears pendingRetryAt and pendingRetrySessionId', () => {
     const registry = new SessionRegistry();
@@ -201,7 +270,7 @@ describe('#351 reset paths clear the pending retry marker', () => {
     session.sessionId = 'sess-r1';
     session.pendingRetryAt = Date.now() + 60_000;
     session.pendingRetrySessionId = 'sess-r1';
-    session.refusedRequest = { user: 'U1', texts: ['go on'] };
+    session.refusedRequest = { user: 'U1', words: [] };
 
     registry.clearSessionId('C1', '171.R1');
 
@@ -216,7 +285,7 @@ describe('#351 reset paths clear the pending retry marker', () => {
     session.sessionId = 'sess-r2';
     session.pendingRetryAt = Date.now() + 60_000;
     session.pendingRetrySessionId = 'sess-r2';
-    session.refusedRequest = { user: 'U1', texts: ['go on'] };
+    session.refusedRequest = { user: 'U1', words: [{ text: 'go on' }] };
 
     registry.resetSessionContext('C1', '171.R2');
 

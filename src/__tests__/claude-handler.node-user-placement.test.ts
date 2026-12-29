@@ -194,7 +194,7 @@ describe('a user’s own node card in the Claude handler', () => {
     const orphan = await runTurn(pinned, OWNER);
     revoked = false;
     online = true;
-    expect(nodeGoneOf(orphan)).toBeUndefined();
+    expect(nodeGoneOf(orphan)).toBe('deleted');
     expect(orphan?.message).toContain('삭제');
 
     expect(nodeGoneOf(await runTurn(card(), OWNER, left))).toBeUndefined();

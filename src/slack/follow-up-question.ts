@@ -16,6 +16,7 @@
 import { phaseOf } from '@soma/slack/goal/read';
 import { neutralizeSlackMentions } from '@soma/slack/slack-mentions';
 import type { UserChoices } from '@soma/slack/user-choice-extractor';
+import { ownsPendingRetry } from '../pending-retry';
 
 /** Id of the follow-up question's one item in the multi-choice form. */
 export const FOLLOW_UP_QUESTION_ID = 'follow-up-next';
@@ -116,12 +117,7 @@ export function somethingElseActsOrAsks(
     if (phase.kind === 'retrying' && phase.until > input.now) return true;
   }
   const retryAt = Number(session.pendingRetryAt);
-  return (
-    Number.isFinite(retryAt) &&
-    retryAt > input.now &&
-    session.pendingRetrySessionId !== undefined &&
-    session.pendingRetrySessionId === session.sessionId
-  );
+  return Number.isFinite(retryAt) && retryAt > input.now && ownsPendingRetry(session);
 }
 
 /**

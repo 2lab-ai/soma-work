@@ -34,12 +34,14 @@ export interface ConversationSession {
   };
   /**
    * The last turn ended before anything was sent to the card's node: the node was offline (`nodeGoneOf`). Its words never
-   * reached the model, so the retry carries them ({@link refusedRequest}). Runtime-only, set at every failed turn's end.
+   * reached the model, so the retry carries them ({@link refusedRequest}). `away` before the turn began, `left` when it
+   * asked for its channel, `deleted` by its owner. Runtime-only, set at every failed turn's end.
    */
-  turnNotSent?: boolean;
+  turnNotSent?: 'away' | 'left' | 'deleted';
   /**
    * Since when this card has waited for its node (epoch ms) — from the last person's message the node was away for; the
-   * retry gives up a day later (`NODE_AWAY_WAIT_MS`). Cleared when a turn gets past the node.
+   * retry gives up a day later (`NODE_AWAY_WAIT_MS`). Cleared when a turn gets past the node, but not
+   * while words wait (`refusedRequest`): the day is theirs.
    */
   nodeAwaySince?: number;
   /** #1533 — the uploads the next node turn brings (runtime-only; the turn's options hand them on and clear them). */

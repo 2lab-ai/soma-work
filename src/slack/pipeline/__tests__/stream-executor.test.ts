@@ -833,7 +833,7 @@ describe('Abort handling', () => {
           expect(text).not.toContain('시도');
         }
         expect(session.errorRetryCount).toBe(2);
-        expect(session.turnNotSent).toBe(true);
+        expect(session.turnNotSent).toBe('away');
       });
 
       it('away: a day from the last message a person sent — a refused retry or cron fire does not start another', async () => {
@@ -853,7 +853,7 @@ describe('Abort handling', () => {
         const session = {} as any;
         await run(session, refused('NODE_AWAY', 'go on'));
         await run(session, new Error('something else'));
-        expect(session).toMatchObject({ turnNotSent: false, nodeAwaySince: undefined });
+        expect(session).toMatchObject({ turnNotSent: undefined, nodeAwaySince: undefined });
       });
 
       it('left while the turn started (or restarting into a new agent): retried like a lost connection, three times', async () => {
@@ -861,7 +861,7 @@ describe('Abort handling', () => {
         const retries = [];
         for (let i = 0; i < 4; i++) retries.push((await run(session, refused('NODE_LEFT', 'go on'))).retry);
         expect(retries).toEqual([30_000, 30_000, 30_000, undefined]);
-        expect(session.turnNotSent).toBe(true);
+        expect(session.turnNotSent).toBe('left');
       });
 
       it('left: the day the card has waited goes on, and the last one says to send it again', async () => {

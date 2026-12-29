@@ -125,6 +125,8 @@ export type NodeDispatch =
       readonly notStarted?: true;
       /** The card's node is offline and the card stays on it: the turn can run once the node is back. */
       readonly away?: true;
+      /** The card's node was deleted by its owner: no turn of this card runs any more. */
+      readonly deleted?: true;
     };
 
 async function servicesPort(): Promise<NodeTurnsPort> {
@@ -166,7 +168,7 @@ export async function resolveNodeDispatch(
   if (directory && typeof placement.nodeId === 'string' && !directory.isOnline(placement.nodeId)) {
     if (cardNodeState(session) === 'removed') {
       // It never comes back: said once, not waited for.
-      return { kind: 'refused', reason: '이 카드의 노드가 삭제되었습니다 — 새 카드로 이어 가 주세요' };
+      return { kind: 'refused', reason: '이 카드의 노드가 삭제되었습니다 — 새 카드로 이어 가 주세요', deleted: true };
     }
     if (hasRunOnNode(session)) {
       return {
