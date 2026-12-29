@@ -1168,7 +1168,7 @@ span.chg-icaret { cursor: default; }
 .chg-state-open { color: var(--green); border-color: var(--green); }
 .chg-state-closed { color: var(--red); border-color: var(--red); }
 .chg-tree { display: flex; flex-direction: column; }
-.chg-row { display: flex; align-items: center; gap: 6px; width: 100%; text-align: left; border: 0; background: none; color: inherit; font: inherit; padding: 3px 6px 3px calc(6px + var(--chg-depth, 0) * 14px); border-radius: 4px; cursor: pointer; }
+.chg-row { display: flex; align-items: center; gap: 6px; width: 100%; text-align: left; border: 0; background: none; color: inherit; font: inherit; padding: 3px 6px 3px calc(6px + var(--chg-depth, 0) * 14px); border-radius: 4px; cursor: pointer; content-visibility: auto; contain-intrinsic-size: auto 1.45em; }
 .chg-row:hover, .chg-row:focus-visible { background: var(--surface); }
 .chg-row.on { background: var(--surface); box-shadow: inset 2px 0 0 var(--accent); }
 .chg-repo .chg-name { font-weight: 600; }
