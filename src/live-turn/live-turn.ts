@@ -303,7 +303,7 @@ export class LiveTurn {
         const started = record(event.content_block);
         if (!started) return false;
         this.block = text(started.type);
-        if (this.block === 'text') this.group?.close();
+        this.speaks(started.text);
         if (this.block === 'tool_use' && typeof started.id === 'string') {
           this.openGroup().write(started.id, text(started.name));
           this.writing.set(event.index, started.id);
@@ -314,6 +314,7 @@ export class LiveTurn {
         const delta = record(event.delta);
         if (!delta) return false;
         if (typeof delta.thinking === 'string') this.step.thoughtText += tokensIn(delta.thinking);
+        this.speaks(delta.text);
         this.step.written += tokensIn(text(delta.text)) + tokensIn(text(delta.partial_json));
         const id = this.writing.get(event.index);
         if (id !== undefined) this.group?.writing(id, text(delta.partial_json));
@@ -359,7 +360,7 @@ export class LiveTurn {
     for (const part of content) {
       this.step.written += tokensIn(text(part.text)) + tokensIn(text(part.thinking));
       if (part.type === 'tool_use') this.step.written += tokensIn(JSON.stringify(part.input) ?? '');
-      if (part.type === 'text') this.group?.close();
+      this.speaks(part.text);
     }
   }
 
@@ -381,6 +382,11 @@ export class LiveTurn {
       if (!this.group?.finish(id, ended)) this.before?.finish(id, ended);
     }
     return results.length > 0;
+  }
+
+  /** The model said something to the reader: what it does next is another group. A text can be blank between two calls. */
+  private speaks(said: unknown): void {
+    if (/\S/.test(text(said))) this.group?.close();
   }
 
   private nextStep(usage: Frame | undefined, id?: string): void {

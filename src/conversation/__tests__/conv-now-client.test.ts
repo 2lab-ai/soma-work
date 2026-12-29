@@ -20,6 +20,8 @@ function load(page: Record<string, unknown> = {}) {
     panelOpen: true,
     panelSessionKey: 'k',
     panelConvId: 'conv-a',
+    _panelTurnsCid: '',
+    isPhone: () => false,
     _sessionCache: {},
     ws: { readyState: 1, send: (data: string) => void sent.push(JSON.parse(data)) },
     placePanelNeeds: () => false,
@@ -327,6 +329,32 @@ describe('the block under the chat', () => {
     page.set('_psec', 'changes');
     page.paintConvNow(null, false);
     expect(page.sent.map((m) => m.key)).toEqual(['k', '']);
+  });
+
+  it('is of the conversation whose turns the page shows, also when a second try loaded another one', () => {
+    const page = load({ _sessionCache: { k: { ...working, conversationId: 'conv-b' } }, _panelTurnsCid: 'conv-b' });
+    page.paintConvNow({ ...working, conversationId: 'conv-b' }, false);
+    page.onLiveTurn({ ...turn(), conv: 'conv-b' });
+    expect(lines()[0]).toContain('opus 5.6 · xhigh');
+    page.onLiveTurn({ ...turn(), conv: 'conv-a' });
+    expect(lines()[0]).not.toContain('opus');
+  });
+
+  it('asks for four rows on a phone, however wide it is', () => {
+    const phone = load({ _sessionCache: { k: working }, isPhone: () => true });
+    Object.defineProperty(doc.getElementById('psec-conv'), 'clientWidth', { value: 900, configurable: true });
+    phone.paintConvNow(working, false);
+    expect(phone.sent[0]).toMatchObject({ rows: 4 });
+    expect(phone.sent[0].cols).toBeGreaterThan(60);
+  });
+
+  it('in a very short panel the first line alone is left', () => {
+    const page = load({ _sessionCache: { k: working } });
+    Object.defineProperty(doc.getElementById('psec-conv'), 'clientHeight', { value: 120, configurable: true });
+    page.paintConvNow(working, false);
+    page.onLiveTurn(turn({ activity: { header: '● Ran commands', rows: ['a', 'b'] } }));
+    expect(lines()).toHaveLength(1);
+    expect(lines()[0]).toContain('opus 5.6 · xhigh');
   });
 
   it('gives up rows at once when the panel gets shorter, before the server sends fewer', () => {

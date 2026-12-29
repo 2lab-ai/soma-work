@@ -113,9 +113,10 @@ function convNowTask(s) {
   }
   return hand ? done + '/' + tasks.length + ' · ' + String(hand.activeForm || hand.content || '') : '';
 }
-// Pure: whether what is known of 'conv' is of the conversation the page shows. Another task can take a closed one's thread.
+// Whether what is known of 'conv' is of the conversation the page shows. Another task can take a closed one's thread.
 function convNowOwn(conv) {
-  return !conv || !panelConvId || String(conv) === String(panelConvId);
+  var shown = _panelTurnsCid || panelConvId;
+  return !conv || !shown || String(conv) === String(shown);
 }
 // Pure: the lines for a session's card and its live turn (null: none is known), 'now' in this page's clock.
 function convNowLines(s, turn, at, now) {
@@ -174,7 +175,7 @@ function paintConvNow(s, hold) {
   var room = convNowRoom(el, convNowTask(s));
   // A board older than the open card has none of it: that calls nothing off.
   if (s || !here || _live.key !== panelSessionKey) {
-    convNowAsk(shown ? panelSessionKey : '', cols, Math.max(0, Math.min(cols < 60 ? 4 : 8, room - 1)));
+    convNowAsk(shown ? panelSessionKey : '', cols, Math.max(0, Math.min(cols < 60 || isPhone() ? 4 : 8, room - 1)));
   }
   // A socket can die without a word, and the card still comes. The card is right when it has a later turn, or no longer
   // this one a while after the push: a turn is told of only a moment before its card. One that waits for the reader has
@@ -205,7 +206,8 @@ function paintConvNow(s, hold) {
   convNowPart(el, '.cn-calls', n.calls.map(function(c) { return '<div title="' + escAttr(c) + '">' + esc(c) + '</div>'; }).join(''));
   convNowPart(el, '.cn-step', esc(n.step) + (n.tokens ? ' <span class="cn-dim">' + esc(n.tokens) + '</span>' : ''));
   el.querySelector('.cn-calls').hidden = !n.calls.length || room < 1;
-  el.querySelector('.cn-now').hidden = !n.step;
+  // No room for three lines, the task's place aside: the first says the most.
+  el.querySelector('.cn-now').hidden = !n.step || room + (n.task ? 1 : 0) < 0;
   _live.timer = setTimeout(function() {
     _live.timer = null;
     convNowRepaint();

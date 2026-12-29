@@ -18,19 +18,21 @@
  *     PLAYWRIGHT_BROWSERS_PATH="$HOME/Library/Caches/ms-playwright" npx tsx scripts/screenshot-live-turn.ts [outDir]
  */
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { query } from '@anthropic-ai/claude-agent-sdk';
+import { query, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 import { chromium, type Page } from 'playwright';
+// The server's own address and a token of this run, whatever the shell has set.
+import './screenshot-sign-in';
 
 const OUT = process.argv[2] || path.join(__dirname, '..', 'screenshots', 'live-turn');
 fs.mkdirSync(OUT, { recursive: true });
 const PORT = process.env.LIVE_TURN_PORT || '33957';
 process.env.CONVERSATION_VIEWER_PORT = PORT;
-process.env.CONVERSATION_VIEWER_TOKEN = 'shot-token';
 // No llmux of this machine is asked for anything, nor are its saved settings read.
 process.env.ANTHROPIC_BASE_URL = 'http://127.0.0.1:9';
 const HOME_OF_ITS_OWN = fs.mkdtempSync(path.join(os.tmpdir(), 'live-turn-home-'));
@@ -168,12 +170,23 @@ async function runTurn(session: any, scheduleCard: () => void, answerOnly = fals
       ...STREAM_TURN_ENV,
     },
   };
-  const turn = beginLiveTurn(KEY, session, { model: options.model, effort: options.effort });
+  // As the handler does it: the prompt has an id, and nothing shows until the CLI says that it takes it up.
+  const opening = randomUUID();
+  let answered = () => {};
+  const over = new Promise<void>((resolve) => (answered = resolve));
+  async function* prompt(): AsyncGenerator<SDKUserMessage> {
+    const message = { role: 'user' as const, content: '저장소를 살펴보고 고칠 곳을 고쳐줘' };
+    yield { type: 'user', uuid: opening, session_id: '', parent_tool_use_id: null, message };
+    await over;
+  }
+  const turn = beginLiveTurn(KEY, session, { model: options.model, effort: options.effort }, Date.now(), opening);
   try {
-    for await (const frame of query({ prompt: '저장소를 살펴보고 고칠 곳을 고쳐줘', options })) {
+    for await (const frame of query({ prompt: prompt(), options })) {
       turn.frame(frame as unknown as Record<string, unknown>);
+      if (frame.type === 'result') answered();
     }
   } finally {
+    answered();
     turn.end();
     session.activityState = 'idle';
     session.activeLegStartedAtMs = undefined;

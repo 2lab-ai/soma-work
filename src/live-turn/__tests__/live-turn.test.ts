@@ -77,11 +77,43 @@ describe('a live turn', () => {
     at += 1_000;
     send(result('a'));
     expect(view()).toMatchObject({ phase: 'Working', since: at, activity: { header: '● Read a.ts' } });
-    send(start(), block(0, { type: 'text', text: '' }));
+    send(start(), block(0, { type: 'text', text: '' }), delta(0, { type: 'text_delta', text: 'Now ' }));
     // The model speaks: what it did stays in view until it does something else.
     expect(view()).toMatchObject({ phase: 'Generating', activity: { header: '● Read a.ts' } });
     send(stop(), start(), block(0, { type: 'tool_use', id: 'b', name: 'Bash', input: {} }));
     expect(view()?.activity?.header).toBe('● Writing a command');
+  });
+
+  it('a text without a word in it ends no group', () => {
+    const silent = (id: string, file_path: string) => [
+      start(),
+      block(0, { type: 'text', text: '' }),
+      delta(0, { type: 'text_delta', text: '\n\n' }),
+      block(1, { type: 'tool_use', id, name: 'Read', input: {} }),
+      assistant({ type: 'text', text: '\n\n' }),
+      assistant(call(id, 'Read', { file_path })),
+      stop(),
+      result(id),
+    ];
+    begin();
+    send(...silent('a', '/w/a.ts'), ...silent('b', '/w/b.ts'));
+    expect(view()?.activity?.header).toBe('● Read a.ts, b.ts');
+    // Nor where messages come whole alone.
+    begin();
+    const whole = (id: string, ...content: object[]) => ({
+      ...assistant(),
+      message: { ...assistant().message, id, content },
+    });
+    send(whole('m1', call('a', 'Read', { file_path: '/w/a.ts' })), result('a'));
+    send(whole('m2', { type: 'text', text: ' ' }, call('b', 'Read', { file_path: '/w/b.ts' })), result('b'));
+    expect(view()?.activity?.header).toBe('● Read a.ts, b.ts');
+    send(whole('m3', { type: 'text', text: 'So' }, call('c', 'Read', { file_path: '/w/c.ts' })));
+    expect(view()?.activity?.header).toBe('● Reading c.ts');
+    // A block can begin with its words.
+    begin();
+    send(...silent('a', '/w/a.ts'), start(), block(0, { type: 'text', text: 'So' }));
+    send(block(1, { type: 'tool_use', id: 'b', name: 'Read', input: {} }));
+    expect(view()?.activity?.header).toBe('● Preparing to read file');
   });
 
   it('counts what the model wrote: an estimate while it writes, the reported count once the call ends', () => {

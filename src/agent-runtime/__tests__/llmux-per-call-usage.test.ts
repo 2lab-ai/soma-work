@@ -640,8 +640,11 @@ describe('partial messages, for every model (.prd/49 D21)', () => {
 
   it('the hold an operator set in claude.env stays', async () => {
     const session = { model: 'claude-opus-5-5[1m]', systemPrompt: 'x', sessionId: 's' } as ConversationSession;
-    const queryEnv = { CLAUDE_CODE_STREAM_EVENT_HOLD_MS: '50' };
-    const { options } = await buildStreamOptions({ queryEnv, session }, makeDeps());
-    expect(options.env?.CLAUDE_CODE_STREAM_EVENT_HOLD_MS).toBe('50');
+    // An empty one takes the setting away.
+    for (const hold of ['50', '']) {
+      const queryEnv = { CLAUDE_CODE_STREAM_EVENT_HOLD_MS: hold };
+      const { options } = await buildStreamOptions({ queryEnv, session }, makeDeps());
+      expect(options.env?.CLAUDE_CODE_STREAM_EVENT_HOLD_MS).toBe(hold);
+    }
   });
 });
