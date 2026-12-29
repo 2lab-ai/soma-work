@@ -1026,7 +1026,8 @@ export async function buildStreamOptions(
     const sandboxConfig: NonNullable<Options['sandbox']> = {
       enabled: true,
       autoAllowBashIfSandboxed: true,
-      failIfUnavailable: !allowUnavailable,
+      // A project's task was let in because the sandbox is sure: what the host says by now does not change that.
+      failIfUnavailable: projectTurn !== undefined || !allowUnavailable,
       allowUnsandboxedCommands: false,
     };
     if (allowUnavailable) {

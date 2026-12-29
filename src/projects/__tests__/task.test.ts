@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { projectDir, projectFile, projectVaultDir } from '@soma/process-shared/projects/memory.js';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ConversationSession } from '../../types';
 import {
   carryProjectTask,
@@ -476,6 +476,25 @@ describe('putIntoProject', () => {
     expect(vault.tasks(project.id)).toEqual([]);
     delete process.env.SOMA_SANDBOX_OFF_ALLOWED;
     expect(put()).toEqual({ ok: true });
+  });
+
+  it('nor once a turn ran outside in this process, though the host allows it no more: that turn may still run', async () => {
+    vi.resetModules();
+    const { sandboxOffFor } = await import('../../sandbox/sandbox-state');
+    const { userSettingsStore } = await import('../../user-settings-store');
+    const { resetAdminUsersCache } = await import('../../admin-utils');
+    const late = (await import('../task')).putIntoProject;
+    (await import('../vault')).setProjectVault(vault as never);
+    const env = { ...process.env };
+    process.env.ADMIN_USERS = OWNER;
+    resetAdminUsersCache();
+    userSettingsStore.setUserSandboxDisabled(OWNER, true);
+    process.env.SOMA_SANDBOX_OFF_ALLOWED = 'true';
+    expect(sandboxOffFor(OWNER)).toBe(true);
+    delete process.env.SOMA_SANDBOX_OFF_ALLOWED;
+    expect(sandboxOffFor(OWNER)).toBe(false);
+    expect(late(session(), KEY, project.id, OWNER)).toMatchObject({ ok: false, status: 409 });
+    process.env = env;
   });
 
   it('an archived project takes none', () => {

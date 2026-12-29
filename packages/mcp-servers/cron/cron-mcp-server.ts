@@ -29,6 +29,22 @@ interface CronContext {
   isAdmin?: boolean;
   /** The project the turn works in (the host's word): a job made in it works there too. */
   projectId?: string;
+  /**
+   * The turn is a project's task (the host's word). Its words reach no job outside the project: that one runs as its
+   * owner's ordinary work, with their own memory and maybe outside the sandbox. Without a `projectId` whoever speaks was
+   * let into this one task and has no say over the project's jobs.
+   */
+  projectTask?: boolean;
+}
+
+/** Why a project's task may not write this job (`theirs`: the project it works in, if any); undefined when it may. */
+function outsideProject(context: CronContext, theirs: string | undefined): string | undefined {
+  if (!context.projectTask) return undefined;
+  if (!context.projectId) {
+    return "Error: This task belongs to a project, and the person you work for may not add or change its cron jobs. The project's owner can do it";
+  }
+  if (theirs === context.projectId) return undefined;
+  return 'Error: This task belongs to a project and changes only the cron jobs of that project. Change this one from the dashboard or from a task outside the project';
 }
 
 function parseCronContext(raw?: string): CronContext {
@@ -236,6 +252,8 @@ export function handleCreate(
   if (!validation.ok) {
     return { text: validation.errorText, isError: true };
   }
+  const outside = outsideProject(context, context.projectId);
+  if (outside) return { text: outside, isError: true };
   const { name, expression, prompt, targetChannel, threadTs, effectiveMode, effectiveTarget } = validation.parsed;
 
   const modelResult = buildModelConfig(args);
@@ -486,6 +504,9 @@ export function handleUpdate(
   if (!job) {
     return { text: `Error: Cron job '${name}' not found`, isError: true };
   }
+
+  const outside = outsideProject(context, job.projectId);
+  if (outside) return { text: outside, isError: true };
 
   const patchResult = buildUpdatePatch(args, job);
   if (!patchResult.ok) {

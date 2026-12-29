@@ -331,6 +331,22 @@ describe("a project's task: the folders closed to it", () => {
     expect(options.sandbox).toMatchObject({ enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false });
   });
 
+  it('asks for a sandbox that must start, also when the host comes to allow going without while the turn is made ready', async () => {
+    const deps = makeDeps();
+    const servers = vi.mocked(deps.mcpConfigBuilder.buildConfig);
+    const ready = servers.getMockImplementation() as NonNullable<ReturnType<typeof servers.getMockImplementation>>;
+    servers.mockImplementation(async (...args) => {
+      vi.stubEnv('SOMA_SANDBOX_ALLOW_UNAVAILABLE', 'true');
+      return ready(...args);
+    });
+    try {
+      expect((await build(taskOf(project()), { deps })).sandbox).toMatchObject({ failIfUnavailable: true });
+      expect((await build(session(), { deps })).sandbox).toMatchObject({ failIfUnavailable: false });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('its file tools neither: refused by rule, and by the read block with no way around it', async () => {
     makeOwnersFolders();
     const settings = (await build(taskOf(project()))).settings as Settings;

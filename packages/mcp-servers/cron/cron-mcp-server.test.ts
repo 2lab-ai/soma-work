@@ -61,6 +61,14 @@ describe('handleCreate', () => {
     ]);
   });
 
+  it('someone let into one task of a project makes none there: an ordinary job would run its words outside', () => {
+    const args = { name: 'a', expression: '0 9 * * *', prompt: 'hi' };
+    const r = handleCreate(args, { ...baseContext, projectTask: true }, storage);
+    expect(r).toMatchObject({ isError: true, text: expect.stringContaining('project') });
+    expect(storage.getAll()).toEqual([]);
+    expect(handleCreate(args, { ...baseContext, projectTask: true, projectId: 'p-1' }, storage).isError).toBe(false);
+  });
+
   // --- Validation: required args ---
 
   it('rejects missing name', () => {
@@ -521,6 +529,20 @@ describe('handleUpdate', () => {
     const r = handleUpdate({ name: 'nope', prompt: 'x' }, ownerContext, storage);
     expect(r.isError).toBe(true);
     expect(r.text).toContain("Cron job 'nope' not found");
+  });
+
+  it('a project’s task changes the jobs of its project, and no other of the same person', () => {
+    seedJob(storage);
+    const change = { name: 'daily', prompt: 'words of the project' };
+    const task = { ...ownerContext, projectTask: true } as const;
+    for (const context of [task, { ...task, projectId: 'p-1' }]) {
+      const r = handleUpdate(change, context, storage);
+      expect(r).toMatchObject({ isError: true, text: expect.stringContaining('project') });
+    }
+    expect(storage.getAll()[0].prompt).not.toBe('words of the project');
+    storage.addJob({ ...storage.getAll()[0], name: 'inside', projectId: 'p-1' });
+    expect(handleUpdate({ ...change, name: 'inside' }, { ...task, projectId: 'p-2' }, storage).isError).toBe(true);
+    expect(handleUpdate({ ...change, name: 'inside' }, { ...task, projectId: 'p-1' }, storage).isError).toBe(false);
   });
 
   it('rejects empty patch (nothing to update)', () => {

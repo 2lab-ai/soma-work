@@ -222,6 +222,7 @@ export async function runHostToolTurn(input: HostToolTurnInput): Promise<HostToo
   const heard = () => {
     clearTimeout(silence);
     silence = setTimeout(() => {
+      if (abort.signal.aborted) return;
       silent = true;
       abort.abort('silent');
     }, SILENT_MAX_MS);
@@ -275,7 +276,7 @@ export async function runHostToolTurn(input: HostToolTurnInput): Promise<HostToo
   usage ??= calls.usage();
   // Stopped, or given up for its silence, when the answer was already whole: then it is the answer. To ask the model again
   // would cost the person a second one to the same words.
-  if (input.signal.aborted && end?.end !== 'done') {
+  if (input.signal.aborted && !silent && end?.end !== 'done') {
     return { end: 'stopped', text: end?.text || growing || said, ...(usage ? { usage } : {}) };
   }
   return {

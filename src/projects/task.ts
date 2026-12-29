@@ -6,10 +6,10 @@
 
 import { randomUUID } from 'node:crypto';
 import { redactMemoryText } from '@soma/common/logger';
-import { getSandboxOffAllowed } from '../config';
 import { type CardLink, cardLinksOf } from '../conversation/card-links';
 import { displayTitle, isPlaceholderSessionTitle } from '../format/display-title';
 import { Logger } from '../logger';
+import { sandboxWasOff } from '../sandbox/sandbox-state';
 import { sessionCostUsd, sessionTokens } from '../task-turn/epic-cost';
 import type { ConversationSession } from '../types';
 import type { UnstartedRequest } from '../user-task-queue/user-task-queue';
@@ -323,7 +323,7 @@ export function putIntoProject(
   if (!session.taskId) return refuse(409, '작업 번호가 없는 오래된 작업이라 넣을 수 없습니다');
   // It may have been started outside the sandbox, by anyone who instructs it, and a turn, a process or words on their way
   // may be left of that. Only a task that is a project's from its start is surely held (ADR 0005 §6).
-  if (getSandboxOffAllowed()) {
+  if (sandboxWasOff()) {
     return refuse(
       409,
       '이 서버에서는 하던 작업을 프로젝트에 넣을 수 없습니다. 샌드박스 밖에서 실행하던 작업일 수 있습니다. 프로젝트에서 새 작업으로 시작해 주세요',
