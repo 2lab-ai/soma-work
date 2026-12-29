@@ -9,19 +9,17 @@
  * through the llmux at `ANTHROPIC_BASE_URL`; without it a small script answers, and nothing leaves the machine.
  *
  * Run from the repo root (it prints `READY {…}` with a sign-in URL and the ids once it listens):
- *   SOMA_CONFIG_DIR=$TMP/cfg DATA_DIR=$TMP/data CONVERSATION_VIEWER_PORT=33991 CONVERSATION_VIEWER_TOKEN=tok \
+ *   SOMA_CONFIG_DIR=$(mktemp -d) CONVERSATION_VIEWER_PORT=33991 CONVERSATION_VIEWER_TOKEN=tok \
  *   DASHBOARD_JWT_SECRET=secret npx tsx scripts/projects-page-server.ts
  */
+
+import { useScratchFolder } from './scratch-folder';
 
 const OWNER = 'U0PROJECTS';
 const OTHER = 'U0SOMEONE';
 
 async function main() {
-  // Permission prompts are files in the machine's temporary folder: this server's own, not those of a bot that runs here.
-  if (process.env.DATA_DIR) {
-    process.env.TMPDIR = `${process.env.DATA_DIR}/tmp`;
-    (await import('node:fs')).mkdirSync(process.env.TMPDIR, { recursive: true });
-  }
+  useScratchFolder();
   // The English catalogs, as src/index.ts loads them: an en cookie sees the page in English.
   await import('@soma/common/i18n-en');
   const { SessionRegistry } = await import('../src/session-registry');
