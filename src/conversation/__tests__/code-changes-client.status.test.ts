@@ -13,6 +13,7 @@
  *   S8  a read that ended without everything says what is missing — never 다 읽음
  *   S9  answers that arrive out of order: the read shown is the newest answer's
  *   S10 the count on the tab (.prd/49 §6) goes when the end of the read is on screen
+ *   S11 the card opens: its stored list is fetched then, so that the tab has it the moment it is pressed (A1)
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CODE_CHANGES_JS } from '../code-changes-client';
@@ -33,6 +34,7 @@ const T0 = 1_800_000_000_000;
 
 type Api = {
   chgOpen: (cid: string) => void;
+  chgReady: (cid: string) => void;
   chgNoteCard: (cid: string, at: number) => void;
   chgWire: () => void;
   chgSpan: (ms: number) => string;
@@ -81,7 +83,12 @@ beforeEach(() => {
     asked.push(u.pathname.replace('/api/dashboard/session/', '') + u.search);
     return answer(u.pathname.endsWith('/progress') ? progress() : list(u.searchParams.get('refresh') ?? ''));
   };
-  api = new Function('fetch', `${CODE_CHANGES_JS}\nreturn { chgOpen, chgNoteCard, chgWire, chgSpan };`)(fetchFn) as Api;
+  api = new Function(
+    'fetch',
+    `var _psec = 'conv';\n${CODE_CHANGES_JS}
+    var open = function (cid) { _psec = 'changes'; chgOpen(cid); };
+    return { chgOpen: open, chgReady, chgNoteCard, chgWire, chgSpan };`,
+  )(fetchFn) as Api;
 });
 afterEach(() => {
   vi.useRealTimers();
@@ -97,6 +104,44 @@ const settle = () => vi.advanceTimersByTimeAsync(0);
 const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 
 describe('the 변경점 tab says what the read behind it does', () => {
+  it('S11 — the card opens: the stored list is fetched, nothing is read or drawn; pressed, the tab shows it at once', async () => {
+    list = (ask) => ({
+      doc: record(T0 - 60_000),
+      live: true,
+      progress: ask ? { state: 'running', startedAt: T0, steps: [] } : null,
+      now: T0,
+    });
+    api.chgReady('c1');
+    await settle();
+    expect(asked).toEqual(['c1/changes']);
+    expect(panel().innerHTML).toBe('');
+    // The same card painted again (a push, a second landing): it is here already.
+    api.chgReady('c1');
+    expect(asked).toHaveLength(1);
+    api.chgOpen('c1');
+    // Before any answer: the list, under the time it was read; the answer says that a new read is on its way.
+    expect(text()).toContain('a.ts');
+    expect(status()).toContain('저장된 기록');
+    await settle();
+    expect(status()).toContain('읽는 중');
+    expect(asked).toEqual(['c1/changes', 'c1/changes?refresh=start']);
+  });
+
+  it('S11 — nothing stored, or no answer yet: the skeleton, as without it', async () => {
+    list = (ask) => (ask ? 'silence' : { doc: null, live: true, progress: null, now: T0 });
+    api.chgReady('c1');
+    await settle();
+    api.chgOpen('c1');
+    expect(panel().querySelector('.chg-skel')).not.toBeNull();
+    expect(text()).not.toContain(NO_CHANGES);
+    list = () => 'fail';
+    api.chgReady('c2');
+    await settle();
+    api.chgOpen('c2');
+    expect(panel().querySelector('.chg-skel')).not.toBeNull();
+    expect(text()).not.toContain('a.ts');
+  });
+
   it('S1 — no record yet: a skeleton at once, the step under way, what it waits for, and a time that moves', async () => {
     const run = (at: number) => ({
       state: 'running',
