@@ -4545,9 +4545,25 @@ function boardChanged(): void {
   }
 }
 
-/** Broadcast session state update to all connected WebSocket clients — each its own view (#1315). */
+/** How long a change of the board waits for the next ones: longer than the burst at a turn's start or end. */
+export const BOARD_PUSH_DELAY_MS = 500;
+let boardPush: ReturnType<typeof setTimeout> | undefined;
+
+/**
+ * Something on the board changed: every connected WebSocket client gets the board, once for all changes of the next
+ * {@link BOARD_PUSH_DELAY_MS}. Never at once: a turn reports several changes as it starts and ends, and the board of
+ * a few hundred cards for a few viewers holds the event loop, and every running turn, for about 80 ms each time.
+ * Whoever listens without a socket ({@link onBoardChange}) hears at once, and puts its own work together.
+ */
 export function broadcastSessionUpdate(): void {
   boardChanged();
+  if (wsClients.size === 0 || boardPush) return;
+  boardPush = setTimeout(pushBoard, BOARD_PUSH_DELAY_MS);
+}
+
+/** Send the board as it is now to all connected WebSocket clients — each its own view (#1315). */
+function pushBoard(): void {
+  boardPush = undefined;
   if (wsClients.size === 0) return;
   try {
     const payloadFor = sessionUpdatePayloads(buildKanbanBoard());

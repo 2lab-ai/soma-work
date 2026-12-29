@@ -1,6 +1,9 @@
 import * as os from 'os';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { availableMemoryMb } from '../a2t-service';
+
+// 2 GB free, whatever this machine has: the answer is never below it, so 42 GB really free would hide the sum.
+vi.mock('os', async (original) => ({ ...(await original<typeof import('os')>()), freemem: () => 2 * 1024 ** 3 }));
 
 // A 128 GB Mac at rest: the free list is ~2 GB, but 40 GB is inactive (reclaimable on demand). os.freemem() reports
 // only the free list, so the 4 GB dictation floor refused to start the Whisper worker at boot; the Python worker's own
