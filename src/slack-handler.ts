@@ -2036,8 +2036,11 @@ export class SlackHandler {
       // person's refusal — `authorization` / `blocked` halts stay theirs (#879 R3, astra P1).
       const halt = dispatcher?.drainHalt(sessionKey);
       // On a node card a failed row's Retry stays the person's, too: such a card's rows are looked at until they ran.
-      const node = cardNodeState(this.claudeHandler?.getSessionByKey?.(sessionKey));
-      if (opts.lastCheck && halt?.reason === 'error' && (halt.withoutItem || node === undefined)) {
+      const waitsForRetry =
+        cardNodeState(this.claudeHandler?.getSessionByKey?.(sessionKey)) !== undefined &&
+        halt?.withoutItem !== true &&
+        queue.list(sessionKey).some((item) => item.state === 'failed' || item.state === 'uncertain');
+      if (opts.lastCheck && halt?.reason === 'error' && !waitsForRetry) {
         this.logger.warn('Reopening a lane an error halted, once, for follow-ups a restart kept from running', {
           sessionKey,
           detail: halt.detail,

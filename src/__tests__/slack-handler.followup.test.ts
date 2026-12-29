@@ -3628,6 +3628,11 @@ describe('SlackHandler — follow-up queue host', () => {
         await wait(5 * MIN);
         expect(states()).toEqual(['failed', 'queued']);
         expect(ran).toEqual([]);
+        const [failed] = items();
+        queue().cancelItem(SESSION_KEY, failed.id, failed.epoch); // nothing waits for a Retry any more
+        handlerAny.sweepRestartRequeuedFollowups({ lastCheck: true });
+        await wait(0);
+        expect(ran).toHaveLength(1);
       });
 
       it('sent on (Retry, a boot) after the node was deleted: parked, not run into its refusal', async () => {
@@ -3832,12 +3837,16 @@ describe('SlackHandler — follow-up queue host', () => {
       await send({ ts: '300.2', text: '메인에서' });
       expect(texts()).toEqual(['첫 턴', '메인에서']);
       expect(items()).toEqual([]);
+      queue().enqueue(SESSION_KEY, message({ ts: '300.4', text: '전에 온 말' }), {});
+      await handlerAny.runFollowupDrainLoop(SESSION_KEY);
+      await send({ ts: '300.4', event_ts: '300.4', text: '전에 온 말' });
+      expect(texts().slice(2)).toEqual(['전에 온 말', '전에 온 말']); // as before
       claudeHandler.steerTurn = vi.fn().mockReturnValue(true);
       queue().enqueue(SESSION_KEY, message({ ts: '300.3' }), {});
       const turn = live();
       const resumed = handlerAny.autoResumeSession(registrySession);
       await wait(0);
-      expect(states()).toEqual(['queued']); // its retry takes no waiting message over, as before
+      expect(states()).toEqual(['resolved', 'queued']); // its retry takes no waiting message over, as before
       turn.end();
       await resumed;
     });
