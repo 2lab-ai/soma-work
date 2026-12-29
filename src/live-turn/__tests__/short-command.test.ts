@@ -54,6 +54,7 @@ describe('stepsOf reads a command as xfx does', () => {
       ['cat <<EO\\\nF\nprefix\\\nEOF\nprivate-note\nEOF\npwd', 'cat, pwd'],
       // One it cannot spell: nothing after it is named.
       ["ls; cat <<$'EO\\x46'\nEO\\x46\nprivate-note\nEOF\npwd", 'ls, cat'],
+      ['cat <<$(date)\n$\nprivate-note\n$(date)\npwd', 'cat'],
       ['cat <<EOF >\nprivate-note\nEOF\npwd; ls', 'cat, pwd, ls'],
       ["cat <<$'END'\n$END\nprivate-note\nEND\npwd", 'cat, pwd'],
       ['printf \'%s\' <<EOF "$((1 +\n2))"\nbody\nEOF\npwd', 'printf, pwd'],

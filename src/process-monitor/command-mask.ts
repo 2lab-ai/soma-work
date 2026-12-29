@@ -222,10 +222,16 @@ const SECRET_FIELD = new RegExp(
   'gi',
 );
 
+/** A flag whose name says that the word after it is secret. */
+const SECRET_FLAG = new RegExp(
+  String.raw`((?:^|\s)-{1,2}[\w.-]{0,64}${SECRET_NAME.source}[\w.-]{0,64}\s+)("[^"]*"|'[^']*'|[^\s-]\S*)`,
+  'gi',
+);
+
 /** Mask the value of every name in a text that says it is secret. */
 export function maskValues(text: string): string {
   const mask = (_m: string, name: string): string => `${name}${MASK}`;
-  return text.replace(SECRET_FIELD, mask).replace(SECRET_IN_TEXT, mask);
+  return text.replace(SECRET_FIELD, mask).replace(SECRET_IN_TEXT, mask).replace(SECRET_FLAG, mask);
 }
 
 /** Mask the known shapes of a key, in a text or a name. */
