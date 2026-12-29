@@ -72,7 +72,8 @@ describe('ClaudeHandler — the live turn', () => {
     // The frames are read ahead of the reader: the turn waits here until it has been looked at.
     let looked = () => {};
     oneTurn(() => new Promise((resolve) => (looked = resolve)));
-    const session = { ownerId: 'U1', channelId: 'C1', threadTs: '1.1', model: 'gpt-6-astra[1m]', effort: 'ultra' };
+    // What it shows is what the query was built with, which need not be what the session says.
+    const session = { ownerId: 'U1', channelId: 'C1', threadTs: '1.1', model: 'gpt-6-astra', effort: 'xhigh' };
     const seen: unknown[] = [];
     for await (const message of turn(session)) {
       if (message.type !== 'assistant') continue;

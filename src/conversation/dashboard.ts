@@ -7586,6 +7586,7 @@ export async function registerDashboardRoutes(
       const authUntil = wsAuthDeadline(authContext?.mode, request?.headers?.cookie);
       const client: WsClient = {
         send: (data: string) => socket.send(data),
+        backlog: () => socket.bufferedAmount ?? 0,
         close: () => socket.close(),
         userId: authContext?.userId,
         isAdmin: authContext?.isAdmin,

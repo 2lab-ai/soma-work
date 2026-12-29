@@ -220,6 +220,35 @@ describe('the live turn push', () => {
     expect(c.got.length).toBeGreaterThan(0);
   });
 
+  it('sends nothing more to a page that does not read, and the last state once it does', () => {
+    const c = client('calls');
+    let waiting = 0;
+    c.backlog = () => waiting;
+    clients.add(c);
+    push.heard(c, watch(WIRE));
+    expect(c.got).toHaveLength(1);
+    waiting = 5_000_000;
+    for (let i = 0; i < 100; i++) {
+      read(`r${i}`);
+      push.send(KEY);
+      push.heard(c, watch(WIRE, 60 + i));
+      vi.advanceTimersByTime(300);
+    }
+    expect(c.got).toHaveLength(1);
+    turn.end();
+    push.send(KEY);
+    waiting = 0;
+    vi.advanceTimersByTime(1_000);
+    expect(c.got).toHaveLength(2);
+    expect(c.got[1]).toMatchObject({ turn: null, ended: T0 - 60_000 });
+    // One that is gone is not waited for.
+    waiting = 5_000_000;
+    push.heard(c, watch(WIRE, 200));
+    clients.delete(c);
+    vi.advanceTimersByTime(1_000);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('a socket that cannot be written to is dropped', () => {
     const c = client('calls');
     clients.add(c);

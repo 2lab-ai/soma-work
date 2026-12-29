@@ -688,7 +688,7 @@ describe('ToolGroup', () => {
         .text(),
     ).toBe('● Read file');
     // A name joins its parts with `_`, which is no break to a pattern that looks for a word.
-    for (const key of [github, llmux]) {
+    for (const key of [github, llmux, `github_pat_11${'A1b2'.repeat(6)}`, `sk_live_${'a1B2'.repeat(4)}`]) {
       expect(
         calls()
           .did(...read(`/tmp/key_${key}.txt`))

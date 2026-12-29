@@ -174,13 +174,16 @@ const TOOLS: ReadonlyMap<string, ToolWords> = new Map(
 );
 /** A tool whose name holds a key. */
 const NAMELESS = tool('other', undefined, 'Using', 'Used', 'use', 'a tool');
+const nameless = (name: string): boolean => name.split('__').some(holdsKey);
+/** A tool's name for whoever may not see what it is called with, as short as the card says it. */
+export const toolName = (name: string): string => (nameless(name) ? NAMELESS.unnamed : name.slice(0, 80));
 /** The list of tasks is no work: the task in hand has its own place on the line. */
 const HIDDEN = new Set(['TodoWrite']);
 
 function wordsFor(name: string): ToolWords {
   const known = TOOLS.get(name);
   if (known) return known;
-  if (name.split('__').some(holdsKey)) return NAMELESS;
+  if (nameless(name)) return NAMELESS;
   const mcp = /^mcp__(.+?)__(.+)$/.exec(name);
   if (!mcp) return tool('other', undefined, 'Using', 'Used', 'use', clip(name));
   // Never its arguments: the server's name once, then what the tool does.

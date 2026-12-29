@@ -12,7 +12,7 @@
 
 import { liveAgentIds, liveNonAgentTaskIds } from '../agent-runtime/background-keepalive';
 import { Logger } from '../logger';
-import { type GroupView, type LineChanges, ToolGroup } from './tool-group';
+import { type GroupView, type LineChanges, ToolGroup, toolName } from './tool-group';
 
 const logger = new Logger('LiveTurn');
 
@@ -277,6 +277,11 @@ export class LiveTurn {
       this.compacting = compacting;
       return changed;
     }
+    if (raw.subtype === 'compact_boundary') {
+      const changed = this.compacting;
+      this.compacting = false;
+      return changed;
+    }
     if (raw.subtype !== 'init') return this.tasks(raw);
     this.answered = false;
     return true;
@@ -355,8 +360,8 @@ export class LiveTurn {
     for (const part of content) {
       if (!this.streams) this.speaks(part.text);
       if (part.type !== 'tool_use' || typeof part.id !== 'string') continue;
-      this.tool = text(part.name);
-      this.openGroup().start(part.id, this.tool, part.input);
+      this.tool = toolName(text(part.name));
+      this.openGroup().start(part.id, text(part.name), part.input);
     }
     return content.length > 0;
   }

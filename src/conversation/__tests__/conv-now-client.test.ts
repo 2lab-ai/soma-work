@@ -133,7 +133,7 @@ describe('the block under the chat', () => {
     const page = load({ _sessionCache: { k: working } });
     page.paintConvNow(working, false);
     page.onLiveTurn(turn());
-    page.onLiveTurn({ type: 'live_turn', key: 'k', turn: null, ended: LEG });
+    page.onLiveTurn({ type: 'live_turn', key: 'k', conv: 'conv-a', turn: null, ended: LEG });
     expect(el().hidden).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
     // The next turn begins: before its query runs, its model is not known.
@@ -147,10 +147,10 @@ describe('the block under the chat', () => {
   it('stays gone for a page that opens the chat while the card still says it works', () => {
     const page = load({ _sessionCache: { k: working } });
     page.paintConvNow(working, false);
-    page.onLiveTurn({ type: 'live_turn', key: 'k', turn: null, ended: LEG });
+    page.onLiveTurn({ type: 'live_turn', key: 'k', conv: 'conv-a', turn: null, ended: LEG });
     expect(el().hidden).toBe(true);
     // None ended: the turn is about to begin.
-    page.onLiveTurn({ type: 'live_turn', key: 'k', turn: null });
+    page.onLiveTurn({ type: 'live_turn', key: 'k', conv: 'conv-a', turn: null });
     expect(el().hidden).toBe(false);
   });
 
@@ -283,6 +283,15 @@ describe('the block under the chat', () => {
     // Back at the first one, before the server has said anything again.
     page.set('panelSessionKey', 'k');
     page.set('panelConvId', 'conv-a');
+    page.paintConvNow(working, false);
+    expect(el().hidden).toBe(true);
+  });
+
+  it('another task that took the thread does not bring back the turn that ended in this chat', () => {
+    const page = load({ _sessionCache: { k: working } });
+    page.paintConvNow(working, false);
+    page.onLiveTurn({ type: 'live_turn', key: 'k', conv: 'conv-a', turn: null, ended: LEG });
+    page.onLiveTurn({ type: 'live_turn', key: 'k', conv: 'conv-b', turn: null });
     page.paintConvNow(working, false);
     expect(el().hidden).toBe(true);
   });

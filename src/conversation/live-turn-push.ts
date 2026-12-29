@@ -23,6 +23,8 @@ export interface LiveSight {
 export interface LiveClient {
   send(data: string): void;
   live?: { wireKey: string; sessionKey: string; cols: number; rows: number; sent?: string };
+  /** How many bytes wait for the page to read them. */
+  backlog?(): number;
   /** When its own question was last answered, and the answer that is due. */
   answeredAt?: number;
   answering?: ReturnType<typeof setTimeout>;
@@ -39,6 +41,8 @@ export interface LiveTurnPushDeps<C extends LiveClient> {
 const COLS = { min: 30, max: 240, unknown: 80 };
 /** A page that opens a chat is answered at once; one that asks more often than this, for what it asked last. */
 const ANSWER_EVERY_MS = 250;
+/** A page that does not read gets nothing more on top of this, and the state of then once it does. */
+const BACKLOG_MAX = 4 * 1024 * 1024;
 
 export interface LiveTurnPush<C> {
   /** Reads a page's message; whether it was one of these. */
@@ -62,6 +66,10 @@ export function createLiveTurnPush<C extends LiveClient>(deps: LiveTurnPushDeps<
     const conv = sight?.session.conversationId;
     const known = JSON.stringify([view, over, conv]);
     if (live.sent === known) return;
+    if ((client.backlog?.() ?? 0) > BACKLOG_MAX) {
+      later(client, ANSWER_EVERY_MS);
+      return;
+    }
     live.sent = known;
     const turn = view && onTheWire(view, Date.now());
     try {
@@ -76,6 +84,11 @@ export function createLiveTurnPush<C extends LiveClient>(deps: LiveTurnPushDeps<
     client.answeredAt = Date.now();
     if (client.live) tell(client, client.live.sessionKey);
   };
+  const later = (client: C, ms: number): void => {
+    if (client.answering || ![...deps.clients()].includes(client)) return;
+    client.answering = setTimeout(() => answer(client), ms);
+    client.answering.unref?.();
+  };
   return {
     heard(client, data) {
       const asked = readAsked(data);
@@ -89,10 +102,7 @@ export function createLiveTurnPush<C extends LiveClient>(deps: LiveTurnPushDeps<
         // The host's clock can be set back: never longer than that.
         const wait = Math.min(ANSWER_EVERY_MS, (client.answeredAt ?? 0) + ANSWER_EVERY_MS - Date.now());
         if (wait <= 0) answer(client);
-        else {
-          client.answering = setTimeout(() => answer(client), wait);
-          client.answering.unref?.();
-        }
+        else later(client, wait);
       }
       return true;
     },

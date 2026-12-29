@@ -304,6 +304,18 @@ describe('a live turn', () => {
     expect(view()?.activity).toEqual({ header: '● Running npm test', rows: [] });
   });
 
+  it('is done compacting at the boundary too, and says no tool’s name with a key in it', () => {
+    begin();
+    send({ type: 'system', subtype: 'status', status: 'compacting' });
+    expect(view()?.phase).toBe('Compacting');
+    send({ type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'auto' } });
+    expect(view()?.phase).toBe('Working');
+    send(assistant(call('a', `mcp__v-ghp_${'a1b2'.repeat(6)}__look_up`, {})));
+    expect(liveTurnOf(KEY)?.view().tool).toBe('a tool');
+    send(assistant(call('b', `mcp__v__${'long_'.repeat(60)}`, {})));
+    expect(liveTurnOf(KEY)?.view().tool?.length).toBeLessThanOrEqual(80);
+  });
+
   it('counts the words a block begins with', () => {
     begin();
     send(start(), block(0, { type: 'text', text: 'a'.repeat(400) }));

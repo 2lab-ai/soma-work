@@ -28,7 +28,7 @@ var CONV_NOW_VERBS = ['Perusing', 'Pondering', 'Mulling', 'Tinkering', 'Brewing'
   'Tuning', 'Whittling', 'Wrangling', 'Musing', 'Digging', 'Combing', 'Forging', 'Rummaging', 'Puzzling', 'Scouting'];
 var CONV_NOW_PHASES = { Waiting: 'Waiting for background work' };
 // asked: what the server was told is shown. turn: what it sent of that chat, at: when, conv: the conversation the turn
-// is of. over: by chat, the leg that ended.
+// is of. over: by conversation, the leg that ended.
 var _live = { asked: '', key: '', turn: null, conv: '', at: 0, over: Object.create(null), timer: null, ch: 0 };
 
 function convNowTime(ms) {
@@ -92,8 +92,9 @@ function liveTurnLost() {
 function onLiveTurn(msg) {
   if (msg.key !== _live.key) return;
   // What ended stays known while a later turn runs; one that runs again has not ended.
-  var over = _live.over[msg.key] || 0;
-  _live.over[msg.key] = msg.ended || (msg.turn && msg.turn.id > over ? over : 0);
+  var of = msg.conv || msg.key;
+  var over = _live.over[of] || 0;
+  _live.over[of] = msg.ended || (msg.turn && msg.turn.id > over ? over : 0);
   _live.turn = msg.turn || null;
   _live.conv = msg.conv || '';
   _live.at = Date.now();
@@ -186,7 +187,7 @@ function paintConvNow(s, hold) {
   var turn = shown && _live.key === panelSessionKey && convNowOwn(_live.conv) ? _live.turn : null;
   if (turn && s.activityState !== 'working' && leg !== turn.id && Date.now() - _live.at > 10000) turn = null;
   // The card may say it works a moment longer than the turn runs, and without a time between two parts of one job.
-  var ended = _live.over[panelSessionKey] || 0;
+  var ended = (s && _live.over[s.conversationId || panelSessionKey]) || 0;
   var over = ended > 0 && leg <= ended;
   el.hidden = !shown || hold || !(turn || (s.activityState === 'working' && !over));
   if (el.hidden) {
