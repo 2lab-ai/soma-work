@@ -6870,7 +6870,8 @@ export class SlackHandler {
    * A project's running turn takes the words of the person it runs as, and nobody else's: what a turn may do to the
    * project's memory goes by its speaker, and so does its key. Another's words are their own next turn. So are anyone's
    * when the running turn was started before its task was put into the project: it knows nothing of the project, and may
-   * run outside the sandbox (ADR 0005 §6).
+   * run outside the sandbox (ADR 0005 §6). A turn that is being compacted takes nothing either way: the words are
+   * offered to the one that goes on after it, and this is asked again there.
    */
   private projectTurnWaitsFor(
     sessionKey: string,
@@ -6881,8 +6882,9 @@ export class SlackHandler {
     if (!membership) return false;
     const running = this.claudeHandler?.liveTurnSpeaker?.(sessionKey);
     if (running === undefined) return false;
-    const { project } = membership.kind === 'project' ? membership : { project: undefined };
-    return running !== sender || !project || this.claudeHandler.liveTurnProject?.(sessionKey) !== project.id;
+    if (running !== sender || membership.kind !== 'project') return true;
+    if (card?.compactTurnActive) return false;
+    return this.claudeHandler.liveTurnProject?.(sessionKey) !== membership.project.id;
   }
 
   /**

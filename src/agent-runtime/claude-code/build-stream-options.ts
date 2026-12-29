@@ -64,7 +64,7 @@ import { clampEffortToModel, modelCatalog } from '../../model-catalog';
 import { isSafePathSegment, normalizeTmpPath } from '../../path-utils';
 import type { SdkPluginPath } from '../../plugin/types';
 import { getProjectMemoryStore, projectMemoryPromptBlock } from '../../project-memory-store';
-import { ProjectTurnRefusedError, projectPromptOfTurn, projectTurnOf } from '../../projects/turn';
+import { ProjectTurnRefusedError, projectMembershipOf, projectPromptOfTurn, projectTurnOf } from '../../projects/turn';
 import { projectVault } from '../../projects/vault';
 import {
   adminSandboxProfile,
@@ -456,6 +456,9 @@ export async function buildStreamOptions(
       ...(projectTurn ? { projectTask: true as const } : {}),
     };
     mcpConfig = await deps.mcpConfigBuilder.buildConfig(mcpSlackContext, modelCommandContext, execCtx);
+    // Put into a project meanwhile, the task would start as the ordinary one it was. This is the last wait before the
+    // query, so it is asked again once.
+    if (!projectTurn && projectMembershipOf(session?.taskId)) return buildStreamOptions(input, deps);
     options.permissionMode = mcpConfig.permissionMode;
     if (mcpConfig.allowDangerouslySkipPermissions) {
       options.allowDangerouslySkipPermissions = true;
