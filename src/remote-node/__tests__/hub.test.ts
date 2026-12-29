@@ -44,6 +44,7 @@ import {
   MAX_UNCONFIRMED_TURNS_PER_NODE,
   MAX_UNCONFIRMED_TURNS_PER_SESSION,
 } from '../hub';
+import { deferredChannel } from '../turn-channel';
 
 let dataDir: string;
 let main: RoutesServer;
@@ -451,7 +452,10 @@ describe('channel tokens (C2 · C3)', () => {
     const node = addNode();
     const peer = await accepted(node);
     const { promise, frame } = await asked(peer, node);
+    // 2026-12-29 — a node that did not come is a lost connection for the turn: its retry goes by the close's `lost`.
+    const closed = new Promise((resolve) => deferredChannel(promise).onClose(resolve));
     await expect(promise).rejects.toThrow(/expired/);
+    expect(await closed).toMatchObject({ neverOpened: true, lost: true });
     expect(await dialStatus(frame.channelId, { authorization: `Bearer ${frame.token}` })).toBe(401);
   });
 
@@ -460,7 +464,7 @@ describe('channel tokens (C2 · C3)', () => {
     const first = await accepted(node);
     const { promise, frame } = await asked(first, node);
     first.socket.terminate();
-    await expect(promise).rejects.toThrow();
+    await expect(promise).rejects.toMatchObject({ lost: true });
     const second = await accepted(node);
     expect(main.services.hub.isOnline(node.id)).toBe(true);
     expect(await dialStatus(frame.channelId, { authorization: `Bearer ${frame.token}` })).toBe(401);
@@ -486,9 +490,23 @@ describe('channel tokens (C2 · C3)', () => {
       terminate: () => ended.push('terminate'),
     });
     main.services.hub.attachChannel(claim, socket as unknown as WebSocket);
-    await expect(promise).rejects.toThrow(/not attached|stale-generation/);
+    await expect(promise).rejects.toMatchObject({
+      message: expect.stringMatching(/not attached|stale-generation/),
+      lost: true,
+    });
     expect(ended.length).toBeGreaterThan(0);
     expect(main.services.hub.dataChannelCount(node.id)).toBe(0);
+  });
+
+  it('refused on purpose while it waits (the main host stops): not a lost connection', async () => {
+    const node = addNode();
+    const peer = await accepted(node);
+    const { promise } = await asked(peer, node);
+    const closed = new Promise((resolve) => deferredChannel(promise).onClose(resolve));
+    promise.catch(() => undefined);
+    await main.close();
+    expect(await closed).not.toHaveProperty('lost');
+    await expect(promise).rejects.toMatchObject({ lost: false });
   });
 
   it('the store keeps a hash, not the token', async () => {
