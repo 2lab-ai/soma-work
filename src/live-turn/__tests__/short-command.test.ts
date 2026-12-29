@@ -48,6 +48,8 @@ describe('stepsOf reads a command as xfx does', () => {
       // Unquoted, a line that ends in a backslash goes on, so this `EOF` is not the end; quoted, it is.
       ['cat <<EOF\nnotes\\\nEOF\nprivate-note\nEOF\npwd', 'cat, pwd'],
       ["cat <<'EOF'\nnotes\\\nEOF\npwd\nls", 'cat, pwd, ls'],
+      // A line's end in the delimiter is no quote of it.
+      ['cat <<EO\\\nF\nprefix\\\nEOF\nprivate-note\nEOF\npwd', 'cat, pwd'],
       ["cat <<$'END'\n$END\nprivate-note\nEND\npwd", 'cat, pwd'],
       ['printf \'%s\' <<EOF "$((1 +\n2))"\nbody\nEOF\npwd', 'printf, pwd'],
     ];
@@ -68,6 +70,9 @@ describe('stepsOf reads a command as xfx does', () => {
       ['sudo -u app -H nice -n 10 git status; pwd', 'git status, pwd'],
       // It asks where docker is, and runs nothing of it.
       ['if command -v docker >/dev/null; then npm test; fi; pwd', 'npm test, pwd'],
+      ["bash -n -c 'npm run build'; pwd", 'bash, pwd'],
+      ["bash -o noexec -c 'npm run build'; pwd", 'bash, pwd'],
+      ['for ((i=0; i<2; i++)); do npm test; done; ((n++)); pwd', 'npm test, pwd'],
       ["bash -c $'npm ci\\nnpm test'", 'npm ci, npm test'],
     ];
     for (const [command, expected] of cases) expect(short(command), command).toBe(expected);

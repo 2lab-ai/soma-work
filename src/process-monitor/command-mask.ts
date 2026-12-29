@@ -194,32 +194,31 @@ export function maskJson(text: string): string {
   return out;
 }
 
-/** Mask what has the shape of a credential in any text: a known key, a header's value, a URL's password. */
-export function maskShapes(text: string): string {
-  let out = String(redactSecrets(text));
-  for (const re of PROVIDER_KEYS) out = out.replace(re, MASK);
-  return out
+/** Mask the shapes a single word can carry a secret in (see the module comment). */
+function maskWord(word: string): string {
+  let w = String(redactSecrets(word.length > MAX_WORD_INPUT ? word.slice(0, MAX_WORD_INPUT) : word));
+  for (const re of PROVIDER_KEYS) w = w.replace(re, MASK);
+  w = w
     .replace(INLINE_HEADER, (_m, name: string, sep: string) => `${name}${sep}${MASK}`)
     .replace(INLINE_SCHEME, (_m, scheme: string, sp: string) => `${scheme}${sp}${MASK}`)
     .replace(URL_PASSWORD, (_m, head: string) => `${head}:${MASK}@`)
     .replace(QUERY_PARAM, (m, sep: string, name: string) =>
       SECRET_QUERY_NAME.test(name) ? `${sep}${name}=${MASK}` : m,
-    );
-}
-
-/** Whether a line names, anywhere, a program (or `program subcommand`) that takes a credential as a plain word. */
-export function namesCredentialProgram(line: string): boolean {
-  const words = new Set(line.split(/[^\w.-]+/));
-  const rules = [...Object.keys(PROGRAM_SECRET_FLAGS), ...SECRET_OPERAND, ...CONFIG_WRITERS];
-  return [...words].some((w) => MYSQL_PROGRAM.test(w)) || rules.some((r) => r.split(' ').every((w) => words.has(w)));
-}
-
-/** Mask the shapes a single word can carry a secret in (see the module comment). */
-function maskWord(word: string): string {
-  const w = maskShapes(word.length > MAX_WORD_INPUT ? word.slice(0, MAX_WORD_INPUT) : word)
+    )
     .replace(HEX_RUN, MASK)
     .replace(RUN, (run) => (highEntropy(run) ? MASK : run));
   return w.length > MAX_WORD ? `${w.slice(0, MAX_WORD - 1)}…` : w;
+}
+
+/** `NAME=value` anywhere in a text; not a comparison (`==`). */
+const VALUE_IN_TEXT = /\b([A-Za-z_][\w.-]*)=(?!=)("[^"]*"|'[^']*'|[^\s&;,)]+)/g;
+
+/**
+ * One line that is no command line — a search pattern, a line of output — with the same shapes masked as in a word of
+ * one, and the value of a name that says it is secret. Cut like a word.
+ */
+export function maskText(text: string): string {
+  return maskWord(text.replace(VALUE_IN_TEXT, (m, name: string) => (SECRET_NAME.test(name) ? `${name}=${MASK}` : m)));
 }
 
 /** Quote a word that holds a space, so exact argv reads back as the arguments it was. */

@@ -463,11 +463,6 @@ describe('ToolGroup', () => {
   it('shows no secret of a command, an address or a failure', () => {
     expect(calls().ran('curl -u alice:demo-password https://example.test').text()).not.toContain('demo-password');
     expect(calls().ran('redis-cli auth demo-password').text()).toBe('● Running redis-cli auth');
-    // The process list's rule: what stands between braces may be a body with a key in it.
-    expect(calls().ran(`http post '{"password":"demo"}' localhost`).text()).toBe(
-      "● Running http post '{•••}' localhost",
-    );
-    expect(calls().ran('git log --oneline -5').text()).toBe('● Running git log --oneline -5');
     for (const command of ['redis-cli auth demo-password', 'vault login demo-password']) {
       expect(calls().writing('Bash', { command, timeout: 5 }).text(), command).not.toContain('demo-password');
     }
@@ -479,22 +474,40 @@ describe('ToolGroup', () => {
     expect(failed).not.toContain('demo-secret');
   });
 
-  it('a command shows its own words only when they are plain; else the programs it runs', () => {
-    for (const command of ['rg -n "P0|P1" src', 'git log --oneline -5', 'sort -u < a.txt', 'npm run build -- --prod']) {
-      expect(calls().ran(command).text()).toBe(`● Running ${command}`);
-    }
-    // What a script, a variable or a program that takes a password may hide is not told from the rest of the text.
+  it('a command shows its own words only when it is an everyday one; else the programs it runs', () => {
+    const own = [
+      'rg -n "P0|P1" src',
+      'git log --oneline -5',
+      'sort -u < a.txt',
+      'npm run build -- --prod 2>&1',
+      "sed -n '1,40p' a.ts",
+    ];
+    for (const command of own) expect(calls().ran(command).text()).toBe(`● Running ${command}`);
+    // A script, a variable, a program nobody listed here: what they hide is not told from the rest of the text.
     const cases: Array<[string, string]> = [
       ['echo "$(curl -u alice:demo-password https://h)"', 'echo'],
       ['(redis-cli auth demo-password)', 'redis-cli auth'],
       ['R=redis-cli; "$R" auth demo-password', 'redis-cli auth'],
+      ['R="redis-cli -a demo-password"; $R ping', 'command'],
       ['curl -su alice:demo-password https://h', 'curl'],
       ['docker login -p demo-password r', 'docker login'],
+      ["docker lo'gin' -p demo-password r", 'docker'],
+      ['htpasswd -nb alice demo-password', 'htpasswd'],
+      ["env -S 'redis-cli -a demo-password ping'", 'command'],
+      ["env -S'redis-cli -a demo-password ping'", 'command'],
+      ['$(which curl) -u alice:demo-password https://h', 'which'],
+      ['`which curl` -u demo-password https://h', 'which'],
+      ['$(true) demo-password', 'command'],
+      ["'alice:demo-password' x", 'command'],
       ["bash -c 'cat <<1\ndemo-password\n1\n'", 'cat'],
       ["su app -c 'cat <<EOF\ndemo-password\nEOF\n'", 'su app'],
       [`cat${' '.repeat(8_192)}<<EOF\ndemo-password\nEOF`, 'cat'],
+      ["node $'./check\\ndemo-password.js'", 'node'],
     ];
-    for (const [command, named] of cases) expect(calls().ran(command).text(), command).toBe(`● Running ${named}`);
+    for (const [command, named] of cases) {
+      expect(calls().ran(command).text(), command).toBe(`● Running ${named}`);
+      expect(calls().writing('Bash', { command, timeout: 5 }).text(), command).toBe(`● Writing a command: ${named}`);
+    }
   });
 
   it('masks what looks like a key wherever it stands', () => {
@@ -507,10 +520,45 @@ describe('ToolGroup', () => {
     for (const c of [calls().writing(...grep(llmux, 'src')), calls().running(...grep(llmux, `/w/${github}`))]) {
       expect(c.text()).not.toMatch(/a1b2|c3d4c3d4c3/);
     }
-    const said = '+DATABASE_URL=postgres://app:demo-value@db/app';
-    expect(calls().exited('git diff --exit-code', 1, said).text()).toBe(
-      '● Exited 1 git diff --exit-code · +DATABASE_URL=postgres://app:•••@db/app',
-    );
+    for (const pattern of ['Zq8vR2mKx7pL4nW9tY3bC6dF1', 'DB_PASS=demo-value']) {
+      expect(
+        calls()
+          .running(...grep(pattern))
+          .text(),
+      ).toMatch(/● Searching (DB_PASS=)?•••$/);
+    }
+    // What a search is for shows as it is: no pattern is taken for JSON, no comparison for a value.
+    for (const pattern of ['[A-Z]\\w+ \\{', 'token === undefined', 'renderPanelAgents']) {
+      expect(
+        calls()
+          .running(...grep(pattern))
+          .text(),
+      ).toBe(`● Searching ${pattern}`);
+    }
+    // A file's name is its own.
+    expect(
+      calls()
+        .did(...read('/w/ConversationMirrorV2Handler.ts'))
+        .text(),
+    ).toBe('● Read ConversationMirrorV2Handler.ts');
+  });
+
+  it('says why a command failed without the secret in it', () => {
+    const why = (said: string) => calls().exited('make', 1, said).text().split(' · ')[1];
+    expect(why('+DATABASE_URL=postgres://app:demo-value@db/app')).toBe('+DATABASE_URL=postgres://app:•••@db/app');
+    expect(why('+REDISCLI_AUTH=demo-value')).toBe('+REDISCLI_AUTH=•••');
+    // An indented line goes on with the one before it: a header's value, a stack's frames.
+    expect(why('Cookie: theme=dark;\n  sid=demo-value')).toBe('Cookie: •••');
+    expect(why('Error: no such table\n    at query (db.ts:4)')).toBe('Error: no such table at query (db.ts:4)');
+    // A great deal of output is read from its end alone, and a line that does not begin there is not shown.
+    expect(why(`${'x\n'.repeat(500_000)}the end`)).toBe('the end');
+    expect(why(`${'demo-value '.repeat(50_000)}`)).toBeUndefined();
+    const started = Date.now();
+    calls()
+      .running(...grep('a-'.repeat(200_000)))
+      .text();
+    calls().failed('mcp__x__y', {}, '-----BEGIN PRIVATE KEY-----'.repeat(20_000)).text();
+    expect(Date.now() - started).toBeLessThan(1_000);
   });
 
   it('a row reads as running until the last of its calls has ended, whichever ends first', () => {
@@ -530,6 +578,26 @@ describe('ToolGroup', () => {
     for (const id of ['a', 'b']) makes.group.start(id, 'Bash', { command: 'make' });
     makes.group.finish('b', { ok: true });
     expect(makes.closed().text()).toBe('● Running make ×2');
+    // Two commands started together keep their row, also when the later one ends first.
+    const both = calls().did(...read('a.ts'));
+    both.group.start('a', 'Bash', { command: 'sleep 30' });
+    both.group.start('b', 'Bash', { command: 'pwd' });
+    const row = () => both.text().split('\n')[2];
+    expect(row()).toBe('└ Running sleep, pwd · 2 calls');
+    both.group.finish('b', { ok: true });
+    both.group.close();
+    expect(row()).toBe('└ Running sleep, pwd · 2 calls');
+    both.group.finish('a', { ok: true });
+    expect(row()).toBe('└ Ran sleep, pwd · 2 calls');
+  });
+
+  it('a command written again waits on its newest row', () => {
+    const c = calls()
+      .ran('make')
+      .did(...read('a.ts'))
+      .running('Bash', { command: 'make' })
+      .writing('Bash', { command: 'make', timeout: 5 });
+    expect(c.text().split('\n').slice(1)).toEqual(['├ Ran make', '├ Read a.ts', '└ Running make']);
   });
 
   it('a failure stays in view while the command is written again', () => {
@@ -549,6 +617,12 @@ describe('ToolGroup', () => {
     const c = calls().failed('Bash', { command: 'ls' }, 'No such tool available: Bash').ran('git status').closed();
     expect(c.group.view(80, 0)?.header).toBe('● Ran a command ✓ · 1 failed');
     expect(c.group.view(80)?.header).toBe('● Ran a command ✓');
+    // One run of it failed and another goes on: its row would say so.
+    const two = calls();
+    for (const id of ['a', 'b']) two.group.start(id, 'Bash', { command: 'make' });
+    two.group.finish('b', { ok: false, text: 'Exit code 2\nFAIL' });
+    two.did(...edit('a.ts'), lines(1, 0));
+    expect(two.group.view(30, 0)?.header).toBe('● Edited a file … · 1 failed');
   });
 
   it('takes a range that is no number for none', () => {
