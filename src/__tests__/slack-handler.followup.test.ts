@@ -3113,7 +3113,16 @@ describe('SlackHandler — follow-up queue host', () => {
       expect(told()).toHaveLength(2);
     });
 
-    it('many cards of one node: a few begin at a time, whatever starts them, the rest at the next looks', async () => {
+    it.each([
+      ['four', undefined, [4, 8, 9]],
+      ['as many as it has room for', 2, [2, 4, 6]],
+    ])('many cards of one node: %s begin at a time, whatever starts them, the rest at the next looks', async (_what, room, begin) => {
+      const node = {
+        isOnline: () => online,
+        get: (id: string) => ({ id, owner: 'U_OWNER' }),
+        roomForTurns: () => room,
+      };
+      setUserNodeDirectory(node as any);
       const keys = Array.from({ length: 9 }, (_, n) => `${CHANNEL}:${n}.1`);
       claudeHandler.getSessionByKey.mockImplementation((key: string) => ({
         ...registrySession,
@@ -3129,9 +3138,10 @@ describe('SlackHandler — follow-up queue host', () => {
         await wait(MIN);
         seen.push(begun());
       }
-      expect(seen).toEqual([4, 8, 9]);
-      expect(createAgentSession).toHaveBeenCalledTimes(9);
-      expect(keys.map((key) => queue().list(key)[0].state)).toEqual(keys.map(() => 'resolved'));
+      expect(seen).toEqual(begin);
+      expect(createAgentSession).toHaveBeenCalledTimes(begin[2]);
+      const done = keys.filter((key) => queue().list(key)[0].state === 'resolved');
+      expect(done).toEqual(keys.slice(0, begin[2]));
     });
 
     it('the node has no room for another turn: the message waits for one, and is not failed', async () => {
@@ -3625,7 +3635,7 @@ describe('SlackHandler — follow-up queue host', () => {
         expect(texts()).toEqual(['긴 작업', '그 다음']);
       });
 
-      it('behind an error whose retry meets a rate limit: they run after that retry, not into the same limit', async () => {
+      it('behind a turn the node was lost with, whose retry meets a rate limit: they run after that retry, not into the same limit', async () => {
         online = true;
         const turn = live();
         const running = send({ ts: '300.1', text: '긴 작업' });
@@ -3639,8 +3649,10 @@ describe('SlackHandler — follow-up queue host', () => {
           return handlerAny.scheduleErrorRetry(registrySession, Date.now() + 40 * MIN, 40 * MIN, undefined);
         });
         handlerAny.scheduleErrorRetry(registrySession, Date.now() + 30_000, 30_000, undefined);
+        online = false;
         turn.end('lost');
         await running;
+        online = true;
         await wait(35 * MIN);
         expect(texts()).toEqual(['긴 작업']);
         handlerAny.followupDispatcher.clearDrainHalt(SESSION_KEY, 'recovered'); // the healthy run does
