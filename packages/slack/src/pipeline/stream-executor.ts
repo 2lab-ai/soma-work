@@ -841,9 +841,10 @@ interface StreamExecuteParams {
   ownerOriginated?: boolean;
   /**
    * A turn the card's node was offline for is resumed, as its user, once the node is back: `from-now` — a message a
-   * person sent (the wait's day counts from it), `goes-on` — their goal's continuation, a resume. Absent, it is not.
+   * person sent (the wait's day counts from it), `goes-on` — their goal's continuation, `resume` — the resume, which
+   * names what the node missed (`nodeWait`). Absent, it is not.
    */
-  waitsForNode?: 'from-now' | 'goes-on';
+  waitsForNode?: 'from-now' | 'goes-on' | 'resume';
   /**
    * The text is a goal objective dispatched as the goal's opening turn: never
    * forward it to the SDK as a local slash command, whatever it starts with.
@@ -2299,9 +2300,11 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         onSdkActivity: () => {
           this.deps.requestCoordinator.touchSession(sessionKey);
           this.recordLiveness(session, sessionKey, { lastSignalAt: Date.now() }, turnEpochToken);
-          this.endNodeOutage(session, params.waitsForNode); // the card's node took this turn: a later wait is a new one
           if (!reachedModel) {
             reachedModel = true;
+            // A new message of the person whose retry still waits: the day counts from it.
+            if (params.waitsForNode === 'from-now' && session.nodeWait?.user === user)
+              session.nodeWait.since = Date.now();
             this.notifyTurnReachedModel(sessionKey, turnEpochToken, replayEpochToken);
           }
         },
@@ -2311,6 +2314,8 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         // heartbeat is alive.
         onProgress: ({ at }) => {
           this.recordLiveness(session, sessionKey, { lastSignalAt: at, lastProgressAt: at }, turnEpochToken);
+          // The model is at work on what the resume named (which is never set aside for a `/compact`: input-processor).
+          if (params.waitsForNode === 'resume') session.nodeWait = undefined;
         },
         // Fires from inside `StreamProcessor.process` when the SDK
         // iterator has been silent for `idleTimeoutMs`. Tag the LOCAL
@@ -3445,8 +3450,8 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         session.errorRetryCount = 0;
         session.fileAccessRetryCount = 0;
         session.lastErrorContext = undefined;
-        // What the node missed is read now — unless the resume that names it still waits behind this turn.
-        if (session.pendingRetryAt === undefined) session.nodeMissed = undefined;
+        // Nothing waits for the node any more, unless a retry is still armed behind this turn.
+        if (session.pendingRetryAt === undefined) session.nodeWait = undefined;
         // A turn completed: no error stops this session any more.
         session.lastTurnError = undefined;
       }
@@ -4292,9 +4297,16 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
   private static missedAgainText(user: string): string {
     return `> <@${user}> _노드가 꺼져 있을 때 보내신 메시지는 자동으로 이어지지 않습니다 — 다시 보내 주세요._`;
   }
-  /** The card's node was there for a turn. A retry that still waits behind it keeps its day, unless its person wrote anew. */
-  private endNodeOutage(session: ConversationSession, waitsForNode: StreamExecuteParams['waitsForNode']): void {
-    if (session.pendingRetryAt === undefined || waitsForNode === 'from-now') session.nodeAwaySince = undefined;
+  /** A turn the node was offline for: its card waits, as its user, and a message of theirs is noted by its `ts`. */
+  private noteNodeWait(session: ConversationSession, error: any): NonNullable<ConversationSession['nodeWait']> {
+    const { user, ts } = error.failedTurnMessage as { user: string; ts?: string };
+    const wait = session.nodeWait?.user === user ? session.nodeWait : { user, since: Date.now(), missed: [] };
+    if (error.failedTurnWaitsForNode === 'from-now') {
+      wait.since = Date.now();
+      if (ts) wait.missed = [...wait.missed.filter((t) => t !== ts), ts].sort();
+    }
+    session.nodeWait = wait;
+    return wait;
   }
   /** Delay in ms before auto-retry on recoverable errors */
   private static readonly ERROR_RETRY_DELAY_MS = 30_000;
@@ -4471,6 +4483,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     session.pendingRetryAt = undefined;
     session.pendingRetrySessionId = undefined;
     session.pendingRetryDetail = undefined;
+    session.nodeWait = undefined;
     session.autoCompactPending = false;
 
     // An in-flight fallback compact is unwound like compaction Rail 2: the
@@ -5049,19 +5062,10 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         // Auto-retry only for known recoverable errors.
         // Unknown errors are preserved but not auto-retried — the user
         // decides whether to continue or `/reset`.
-        if (nodeGone !== undefined && error.failedTurnWaitsForNode === 'from-now') {
-          session.nodeAwaySince = Date.now();
-          const { user, ts } = error.failedTurnMessage as { user: string; ts?: string };
-          const before = session.nodeMissed?.user === user ? session.nodeMissed.ts : [];
-          if (ts) session.nodeMissed = { user, ts: [...before.filter((t) => t !== ts), ts].sort() };
-        } else if (nodeGone !== undefined) {
-          session.nodeAwaySince ??= Date.now();
-        } else if (nodeGoneOf(error) === undefined) {
-          this.endNodeOutage(session, error.failedTurnWaitsForNode); // the node was there; a refused turn changes no one's day
-        }
-        if (nodeGone === 'away') {
+        const nodeWait = nodeGone === undefined ? undefined : this.noteNodeWait(session, error);
+        if (nodeWait && nodeGone === 'away') {
           // No attempt is spent: the armed retry starts its turn only once the node is back, or its day is over.
-          if (Date.now() - (session.nodeAwaySince ?? 0) < StreamExecutor.NODE_AWAY_WAIT_MS) {
+          if (Date.now() - nodeWait.since < StreamExecutor.NODE_AWAY_WAIT_MS) {
             retryAfterMs = StreamExecutor.ERROR_RETRY_DELAY_MS;
             this.logger.info('The card’s node is away — its retry waits for the node', { sessionKey });
           }
@@ -5091,14 +5095,11 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         }
       }
 
-      const refused = nodeGoneOf(error) !== undefined;
-      // This turn's own retry takes the place of one that waited, its day with it.
-      if (retryAfterMs && !refused) session.nodeAwaySince = undefined;
       // Nothing goes on by itself any more: the thread asks for the messages again (a refused turn's own text does).
       let missedFrom: string | undefined;
       if (!retryAfterMs && session.pendingRetryAt === undefined) {
-        if (!refused) missedFrom = session.nodeMissed?.user;
-        session.nodeMissed = undefined;
+        if (nodeGoneOf(error) === undefined && session.nodeWait?.missed.length) missedFrom = session.nodeWait.user;
+        session.nodeWait = undefined;
       }
 
       this.showReaction(sessionKey, 'error');

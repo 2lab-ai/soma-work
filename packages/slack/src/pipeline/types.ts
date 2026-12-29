@@ -33,15 +33,12 @@ export interface ConversationSession {
     readonly checkout?: { readonly root: string; readonly path: string };
   };
   /**
-   * Since when this card's turns have been refused because its node is offline (epoch ms), from the last message a person
-   * sent. Their retry waits a day from then; one refused after that ends the wait.
+   * This card waits for its offline node: as whom it goes on, since when — from the last message that person sent, else
+   * from when the node was first found away; the wait ends a day later — and which of their messages the node never got,
+   * by Slack `ts`. No words are kept. There from the first refusal until the resume that names the messages is at work,
+   * or the wait is dropped; a turn that ran for someone else in between changes nothing about it.
    */
-  nodeAwaySince?: number;
-  /**
-   * The messages one person sent this card while its node was offline, by their Slack `ts`: the host's record of whose
-   * they are. No words are kept. Their resume names them; dropped once a turn completes with no retry left, or the wait ends.
-   */
-  nodeMissed?: { user: string; ts: string[] };
+  nodeWait?: { user: string; since: number; missed: string[] };
   /** #1533 — the uploads the next node turn brings (runtime-only; the turn's options hand them on and clear them). */
   nodeUploads?: Array<{ readonly source: string; readonly target: string; readonly size: number }>;
   /** .prd/26 — the session's code changes as of its last collect (somalib `CodeChangesSummary`). */

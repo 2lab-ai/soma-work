@@ -92,6 +92,16 @@ describe('InputProcessor auto-compact interception (#617 AC3)', () => {
     expect(commandRouterRoute).not.toHaveBeenCalled();
   });
 
+  it('the resume of a card that waited for its node goes first; the compaction is the next turn’s', async () => {
+    session.nodeWait = { user: 'U1', since: 1, missed: ['1.1'] };
+    const event = { ...makeEvent('이어 가라'), synthetic: true, routeContext: { autoResume: true } } as MessageEvent;
+    expect((await processor.routeCommand(event, vi.fn() as any)).continueWithPrompt).toBeUndefined();
+    expect(session.autoCompactPending).toBe(true);
+    expect(session.pendingUserText).toBeNull();
+    session.nodeWait = undefined;
+    expect((await processor.routeCommand(event, vi.fn() as any)).continueWithPrompt).toBe('/compact');
+  });
+
   it('compact retry loop: a failure pause drops the pending flag and routes the message normally', async () => {
     session.autoCompactSuppressedUntilMs = Date.now() + 60_000;
     const event = makeEvent('original user message');

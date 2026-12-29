@@ -51,6 +51,8 @@ export interface CommandRouterReader {
 export interface AutoCompactSession {
   autoCompactPending?: boolean;
   autoCompactSuppressedUntilMs?: number | null;
+  /** The card waits for its offline node, or its resume starts now (`ConversationSession.nodeWait`). */
+  nodeWait?: unknown;
   pendingUserText?: string | null;
   pendingEventContext?: {
     channel: string;
@@ -176,7 +178,8 @@ export class InputProcessor {
         user,
       });
     }
-    if (session?.autoCompactPending) {
+    // Not in place of the resume of a card that waited for its node: that turn goes first, the next one compacts.
+    if (session?.autoCompactPending && !(session.nodeWait && event.routeContext?.autoResume)) {
       // Atomically consume the pending flag — both branches below treat the
       // pending state as resolved (compaction either runs or is bypassed),
       // and the threshold-checker is idempotent on re-set.

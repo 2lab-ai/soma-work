@@ -403,7 +403,7 @@ describe('a turn the card’s node was offline for', () => {
     await vi.waitFor(() => expect(said.length).toBeGreaterThan(0));
     return result.retryAfterMs;
   };
-  const resume = { isUserInput: false, waitsForNode: 'goes-on' };
+  const resume = { isUserInput: false, waitsForNode: 'resume' };
   const others = { isUserInput: false, waitsForNode: undefined };
 
   it('away: its retry is armed without spending an attempt, and the thread says the card goes on by itself', async () => {
@@ -422,7 +422,7 @@ describe('a turn the card’s node was offline for', () => {
     expect(await turn(resume)).toBe(30_000);
     vi.setSystemTime(Date.now() + 2 * HOUR);
     expect(await turn(resume)).toBeUndefined();
-    expect(session.nodeMissed).toBeUndefined();
+    expect(session.nodeWait).toBeUndefined();
     expect(said[said.length - 1]).toContain('다시 보내 주세요');
     expect(await turn({ isUserInput: false, text: '' })).toBe(30_000); // a file sent without words is a message, too
   });
@@ -430,29 +430,20 @@ describe('a turn the card’s node was offline for', () => {
   it('a turn that is not resumed (another agent’s mail, a scheduled job) arms nothing and gives no one another day', async () => {
     expect(await turn(others)).toBeUndefined();
     await turn();
-    const { nodeAwaySince: since } = session;
+    const wait = structuredClone(session.nodeWait);
     vi.setSystemTime(Date.now() + HOUR);
     session.pendingRetryAt = Date.now(); // the host armed what the turn before asked for
     expect(await turn({ ...others, user: 'U_MAIL', mentionTs: '9.9' })).toBeUndefined();
-    expect(session).toMatchObject({ nodeAwaySince: since, nodeMissed: { user: 'U_TEST', ts: ['1.1'] } });
-    code = undefined; // any other error: the node was there
-    await turn();
-    expect(session.nodeAwaySince).toBeUndefined();
+    expect(session.nodeWait).toEqual(wait);
   });
 
-  it('the node took a turn since, and a bot restart cut it: its resume waits a day of its own', async () => {
+  it('the resume is at work: the wait is over, so what cuts it later waits a day of its own', async () => {
     await turn();
-    vi.setSystemTime(Date.now() + 48 * HOUR);
-    let midTurn: number | undefined = -1;
-    const deps = createDeps(() =>
-      (async function* () {
-        yield { type: 'assistant_delta', text: '작업 중' };
-        midTurn = session.nodeAwaySince; // a restart that cuts the turn here saves this
-        yield { type: 'result', stopReason: 'end_turn' };
-      })(),
-    );
-    await new StreamExecutor(deps).execute(createParams(session, new AbortController(), vi.fn() as never));
+    vi.setSystemTime(Date.now() + 23 * HOUR);
+    let midTurn: unknown = 'not reached';
+    await completed(resume, () => (midTurn = session.nodeWait)); // a restart that cuts the turn here saves this
     expect(midTurn).toBeUndefined();
+    vi.setSystemTime(Date.now() + 2 * HOUR);
     expect(await turn(resume)).toBe(30_000);
   });
 
@@ -467,10 +458,11 @@ describe('a turn the card’s node was offline for', () => {
   });
 
   /** A turn the node takes, to its end. */
-  const completed = (over: Record<string, unknown> = { waitsForNode: 'from-now' }) => {
+  const completed = (over: Record<string, unknown> = { waitsForNode: 'from-now' }, midTurn = () => {}) => {
     const deps = createDeps(() =>
       (async function* () {
         yield { type: 'assistant_delta', text: '작업 중' };
+        midTurn();
         yield { type: 'result', stopReason: 'end_turn' };
       })(),
     );
@@ -478,55 +470,47 @@ describe('a turn the card’s node was offline for', () => {
     return new StreamExecutor(deps).execute({ ...params, ...over });
   };
 
-  it('the messages the node never got are named by their ts, in order, until a turn completes', async () => {
+  it('the messages the node never got are named by their ts, in order, until the resume is at work on them', async () => {
     await turn({ mentionTs: '1.1' });
     await turn({ mentionTs: '1.2' });
     await turn({ mentionTs: '1.1' }); // the same one again
-    const missed = { user: 'U_TEST', ts: ['1.1', '1.2'] };
-    expect(session.nodeMissed).toEqual(missed);
+    const { since } = session.nodeWait ?? {};
+    const wait = { user: 'U_TEST', since, missed: ['1.1', '1.2'] };
+    expect(session.nodeWait).toEqual(wait);
+    vi.setSystemTime(Date.now() + HOUR);
     await turn({ ...resume, mentionTs: '5.5' }); // the host's own words are nobody's message
-    expect(session.nodeMissed).toEqual(missed);
+    expect(session.nodeWait).toEqual(wait);
 
-    code = undefined; // the resume ends on another error before the model: the next one still names them
+    code = undefined; // the resume ends on another error before the model: its day goes on, and the next one names them
     failure = 'process exited with code 1';
     expect(await turn({ ...resume, mentionTs: '5.6' })).toBe(30_000);
-    expect(session.nodeMissed).toEqual(missed);
+    expect(session.nodeWait).toEqual(wait);
 
-    session.pendingRetryAt = Date.now(); // their own resume still waits behind this turn
-    await completed();
-    expect(session.nodeMissed).toEqual(missed);
-    session.pendingRetryAt = undefined;
-    await completed();
-    expect(session.nodeMissed).toBeUndefined();
+    await completed(resume);
+    expect(session.nodeWait).toBeUndefined();
   });
 
-  it('someone else’s turn runs while a retry waits: that retry keeps its day', async () => {
+  it('other turns run while a retry waits: they change nothing about it, but the person’s own next message its day', async () => {
     await turn();
-    const since = session.nodeAwaySince;
-    Object.assign(session, { pendingRetryAt: Date.now(), pendingRetryUser: 'U_TEST' });
+    const wait = structuredClone(session.nodeWait);
+    session.pendingRetryAt = Date.now();
     vi.setSystemTime(Date.now() + HOUR);
     await completed(others);
-    expect(session.nodeAwaySince).toBe(since);
-    code = undefined; // and one that fails before the model
+    code = undefined; // one that fails before the model, and one whose own retry takes the armed one's place
     await turn({ ...others, user: 'U_MAIL' });
-    expect(session.nodeAwaySince).toBe(since);
-    await completed(); // their own next message is a day of its own
-    expect(session.nodeAwaySince).toBeUndefined();
-
-    session.nodeAwaySince = since; // a retry of another turn takes the place of the one that waited, its day with it
     failure = 'process exited with code 1';
     expect(await turn(others)).toBe(30_000);
-    expect(session.nodeAwaySince).toBeUndefined();
+    expect(session.nodeWait).toEqual(wait);
+    await completed();
+    expect(session.nodeWait).toEqual({ ...wait, since: Date.now() });
   });
 
-  it('another turn’s error ends the conversation, and the wait with it: the person is asked to send theirs again', async () => {
+  it('the resume ends on an error nobody retries: the person is asked to send theirs again', async () => {
     await turn();
-    expect(session.nodeMissed).toBeDefined();
-    session.pendingRetryAt = undefined; // the reset took the armed retry (`clearSessionIdOn`)
     code = undefined;
     failure = 'something nobody retries';
-    expect(await turn({ ...others, user: 'U_MAIL' })).toBeUndefined();
-    expect(session.nodeMissed).toBeUndefined();
+    expect(await turn(resume)).toBeUndefined();
+    expect(session.nodeWait).toBeUndefined();
     expect(said[said.length - 1]).toMatch(/<@U_TEST>.*다시 보내 주세요/);
   });
 

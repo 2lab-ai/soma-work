@@ -341,8 +341,7 @@ interface SerializedSession {
   pendingRetryAt?: number;
   pendingRetrySessionId?: string;
   pendingRetryUser?: string;
-  nodeAwaySince?: number;
-  nodeMissed?: { user: string; ts: string[] };
+  nodeWait?: ConversationSession['nodeWait'];
   pendingRetryDetail?: { attempt?: number; maxAttempts?: number; reason?: string };
   // The error the last turn ended on, until a turn completes — see ConversationSession. Saved as `null` when there is
   // none, so a file saved before it existed (no key) is told apart from a session a completed turn cleared.
@@ -719,30 +718,30 @@ function settleIncidentAttemptOnLoad(session: ConversationSession): { attemptId:
   return { attemptId, owed };
 }
 
-/** A retry is armed that waits for the card's offline node, with a person's messages or the turn a restart cut. */
-function awaitsNode(session: { pendingRetryAt?: number; nodeMissed?: unknown; nodeAwaySince?: number }): boolean {
-  return typeof session.pendingRetryAt === 'number' && (!!session.nodeMissed || !!session.nodeAwaySince);
+/** A retry is armed that waits for the card's offline node. */
+function awaitsNode(session: { pendingRetryAt?: number; nodeWait?: unknown }): boolean {
+  return typeof session.pendingRetryAt === 'number' && !!session.nodeWait;
 }
 
 /**
- * The bot stopped after a wait's retry had fired and before its turn began: what the node missed is saved, no retry is,
- * and no turn counts as cut. The retry is armed again. (A turn that ran is resumed by `notifyCrashRecovery`.)
+ * The bot stopped after a wait's retry had fired and before its turn began: the wait is saved, no retry is, and no turn
+ * counts as cut. The retry is armed again. (A turn that ran is resumed by `notifyCrashRecovery`.)
  */
 function rearmUnstartedResume(serialized: SerializedSession, now: number): void {
-  if (!serialized.nodeMissed || typeof serialized.pendingRetryAt === 'number') return;
+  if (!serialized.nodeWait || typeof serialized.pendingRetryAt === 'number') return;
   if (serialized.wasWorkingAtShutdown || (serialized.activityState ?? 'idle') !== 'idle') return;
   serialized.pendingRetryAt = now;
   serialized.pendingRetrySessionId = serialized.sessionId;
-  serialized.pendingRetryUser = serialized.nodeMissed.user;
+  serialized.pendingRetryUser = serialized.nodeWait.user;
 }
 
-/** A persisted `nodeMissed` back as the session carries it — a person and the `ts` of their messages, else nothing. */
-function restoreNodeMissed(raw: unknown): ConversationSession['nodeMissed'] {
-  const missed = raw as { user?: unknown; ts?: unknown } | null | undefined;
-  if (typeof missed?.user !== 'string' || !Array.isArray(missed.ts)) return undefined;
-  // Slack timestamps only: they are written into a prompt.
-  const ts = missed.ts.filter((t): t is string => typeof t === 'string' && /^\d+\.\d+$/.test(t));
-  return ts.length > 0 ? { user: missed.user, ts } : undefined;
+/** A persisted `nodeWait` back as the session carries it, whole or not at all: its `ts` are written into a prompt. */
+function restoreNodeWait(raw: unknown): ConversationSession['nodeWait'] {
+  const { user, since, missed } = (raw ?? {}) as { user?: unknown; since?: unknown; missed?: unknown };
+  if (typeof user !== 'string' || !user || typeof since !== 'number' || !Number.isFinite(since)) return undefined;
+  if (!Array.isArray(missed) || !missed.every((ts) => typeof ts === 'string' && /^\d+\.\d+$/.test(ts)))
+    return undefined;
+  return { user, since, missed };
 }
 
 /**
@@ -3444,18 +3443,16 @@ export class SessionRegistry {
       session.errorRetryCount = 0;
       session.fileAccessRetryCount = 0;
       session.lastErrorContext = undefined;
-      // Cancel any pending file-access retry timer (Issue #215)
-      if (session.pendingRetryTimer) {
+      // Cancel any pending file-access retry timer (Issue #215)...
+      if (session.nodeWait === undefined) {
         clearTimeout(session.pendingRetryTimer);
         session.pendingRetryTimer = undefined;
-      }
-      // ...and its persisted marker, so a restart cannot re-arm it (#351)
-      session.pendingRetryAt = undefined;
+        // ...and its persisted marker, so a restart cannot re-arm it (#351)
+        session.pendingRetryAt = undefined;
+        session.pendingRetryDetail = undefined;
+        session.pendingRetryUser = undefined;
+      } // A retry that waits for the card's node stays: what it brings is in the thread, not in the context that went.
       session.pendingRetrySessionId = undefined;
-      session.pendingRetryDetail = undefined;
-      session.pendingRetryUser = undefined;
-      session.nodeAwaySince = undefined;
-      // `nodeMissed` stays: a retry in the fresh context still names those messages; without one the executor drops it.
       // Drop any armed SKILL.md edit-roundtrip marker — the user is starting
       // a fresh logical session, an inbound `SKILL.md` upload should NOT
       // silently apply to a skill the user clicked 편집 on in the previous
@@ -3488,8 +3485,11 @@ export class SessionRegistry {
     // would leak the previous goal into the fresh conversation. Mirrors the
     // saveSessions() guard which now persists `sessionId || handoffContext
     // || goal` (#959).
-    // So does one that waits for its card's node with a message of the conversation before.
-    if (!session || (!session.sessionId && !session.goal && session.nodeMissed === undefined)) {
+    // So does one whose retry is armed: it belongs to the conversation before.
+    if (
+      !session ||
+      (!session.sessionId && !session.goal && !session.nodeWait && session.pendingRetryAt === undefined)
+    ) {
       return false;
     }
 
@@ -3601,8 +3601,7 @@ export class SessionRegistry {
     session.pendingRetrySessionId = undefined;
     session.pendingRetryDetail = undefined;
     session.pendingRetryUser = undefined;
-    session.nodeAwaySince = undefined;
-    session.nodeMissed = undefined;
+    session.nodeWait = undefined;
     // ...and the error the old conversation's last turn ended on: the new one
     // has not stopped on anything. (`clearSessionIdOn` keeps it — the error
     // path itself clears the SDK session right after recording the error.)
@@ -4203,8 +4202,7 @@ export class SessionRegistry {
           pendingRetrySessionId: session.pendingRetrySessionId,
           pendingRetryDetail: session.pendingRetryDetail,
           pendingRetryUser: session.pendingRetryUser,
-          nodeAwaySince: session.nodeAwaySince,
-          nodeMissed: session.nodeMissed,
+          nodeWait: session.nodeWait,
           lastTurnError: session.lastTurnError ?? null,
           safeguardHalt: session.safeguardHalt,
           errorRetryCount: session.errorRetryCount,
@@ -4712,6 +4710,7 @@ export class SessionRegistry {
 
       const restoreRecord = (serialized: SerializedSession): void => {
         const lastActivity = dateOf(serialized.lastActivity);
+        serialized.nodeWait = restoreNodeWait(serialized.nodeWait);
         rearmUnstartedResume(serialized, Date.now());
         // #855 — one kind of work session: a dashboard task (a record with no Slack thread) is
         // archived at load — its card stays readable in CLOSED — and never loaded. Its folder is
@@ -4834,8 +4833,7 @@ export class SessionRegistry {
             restoredRetryAt !== undefined && typeof serialized.pendingRetryUser === 'string'
               ? serialized.pendingRetryUser
               : undefined,
-          nodeAwaySince: finiteStamp(serialized.nodeAwaySince),
-          nodeMissed: restoreNodeMissed(serialized.nodeMissed),
+          nodeWait: serialized.nodeWait,
           lastTurnError:
             serialized.lastTurnError === undefined
               ? legacyTurnError(serialized, restoredRetryAt, Date.now())

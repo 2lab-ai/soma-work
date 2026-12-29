@@ -2976,17 +2976,17 @@ describe('SlackHandler — follow-up queue host', () => {
         startWithContinuation: async (text: string) => {
           if (!online) throw new Error('StreamExecutor returned success=false');
           ran.push({ text, user: ctx.user });
+          if (ctx.waitsForNode === 'resume') registrySession.nodeWait = undefined;
           return { hasPendingChoice: false };
         },
         getLastTurnSucceeded: () => online,
         getRetryAfterMs: () => {
           if (online || !ctx.waitsForNode) return undefined;
+          registrySession.nodeWait ??= { user: ctx.user, since: Date.now(), missed: [] };
           if (ctx.waitsForNode === 'from-now') {
-            registrySession.nodeAwaySince = Date.now();
-            const ts = registrySession.nodeMissed?.ts ?? [];
-            registrySession.nodeMissed = { user: ctx.user, ts: [...ts, ctx.mentionTs] };
+            registrySession.nodeWait.since = Date.now();
+            registrySession.nodeWait.missed.push(ctx.mentionTs);
           }
-          registrySession.nodeAwaySince ??= Date.now();
           return 30_000;
         },
       }));
@@ -3037,10 +3037,7 @@ describe('SlackHandler — follow-up queue host', () => {
           throw new Error('StreamExecutor returned success=false');
         },
         getLastTurnSucceeded: () => false,
-        getRetryAfterMs: () => {
-          registrySession.nodeAwaySince = undefined; // the executor's: the node was there
-          return 30_000;
-        },
+        getRetryAfterMs: () => 30_000,
       }));
       online = true;
       await vi.advanceTimersByTimeAsync(0.6 * MIN);
@@ -3062,7 +3059,7 @@ describe('SlackHandler — follow-up queue host', () => {
       expect(ran).toEqual([]);
       expect(notice.mock.calls.map((c) => c[1])).toEqual([expect.stringContaining('다시 보내 주세요')]);
       expect(registrySession.pendingRetryAt).toBeUndefined();
-      expect(registrySession.nodeMissed).toBeUndefined();
+      expect(registrySession.nodeWait).toBeUndefined();
       expect(registrySession.goal.phase).toMatchObject({ kind: 'stopped', why: 'resume-failed' });
     });
 
@@ -3074,15 +3071,15 @@ describe('SlackHandler — follow-up queue host', () => {
         MIN,
         undefined,
       );
-      expect(registrySession.nodeMissed).toBeUndefined();
+      expect(registrySession.nodeWait).toBeUndefined();
       expect(handlerAny.slackApi.postSystemMessage).toHaveBeenCalledWith(
         'C123',
         expect.stringMatching(/<@U_GUEST>.*다시 보내 주세요/),
         { threadTs: '111.222' },
       );
-      registrySession.nodeMissed = { user: 'U_OWNER', ts: ['300.2'] };
+      registrySession.nodeWait = { user: 'U_OWNER', since: Date.now(), missed: ['300.2'] };
       handlerAny.noteSessionStop(SESSION_KEY, 'user-stop');
-      expect(registrySession.nodeMissed).toBeUndefined();
+      expect(registrySession.nodeWait).toBeUndefined();
     });
 
     /** The bot restarts while the card waits: the timer dies, the next process re-arms from what was saved. */
@@ -3152,7 +3149,7 @@ describe('SlackHandler — follow-up queue host', () => {
       ['U_OWNER', true],
       ['U_GUEST', false], // the restart resumes as the owner: a guest's messages are not the owner's to run
     ])('a bot restart cuts a turn while messages of %s still wait: its resume names them: %s', async (user, named) => {
-      registrySession.nodeMissed = { user, ts: ['300.1'] };
+      registrySession.nodeWait = { user, since: Date.now(), missed: ['300.1'] };
       registrySession.pendingRetryAt = Date.now() + MIN;
       registrySession.pendingRetrySessionId = 'sid-node';
       claudeHandler.getCrashRecoveredSessions = vi.fn(() => [
@@ -3163,7 +3160,6 @@ describe('SlackHandler — follow-up queue host', () => {
       await handler.notifyCrashRecovery();
       await vi.advanceTimersByTimeAsync(20_000);
       expect(ran.map((r) => [r.user, r.text.includes('300.1')])).toEqual([['U_OWNER', named]]);
-      expect(registrySession.nodeMissed?.user).toBe(named ? 'U_OWNER' : undefined);
       const asked = vi
         .mocked(handlerAny.slackApi.postSystemMessage)
         .mock.calls.filter((c: any) => c[1].includes(`<@${user}>`));
@@ -3171,11 +3167,14 @@ describe('SlackHandler — follow-up queue host', () => {
     });
 
     it.each([
-      ['a guest’s resume was already running', { user: 'U_GUEST', since: 0, armed: false }],
-      ['the owner’s own day was over', { user: 'U_OWNER', since: 25 * 60 * MIN, armed: true }],
+      ['a guest’s resume was already running', { user: 'U_GUEST', since: 0, armed: false, may: true }],
+      ['the owner’s own day was over', { user: 'U_OWNER', since: 25 * 60 * MIN, armed: true, may: true }],
+      ['the owner may not write here any more', { user: 'U_OWNER', since: 0, armed: true, may: false }],
     ])('a bot restart cuts a turn while %s: it is not named, and its person is told', async (_what, was) => {
-      registrySession.nodeMissed = { user: was.user, ts: ['300.1'] };
-      registrySession.nodeAwaySince = was.since ? Date.now() - was.since : undefined;
+      if (!was.may) {
+        vi.spyOn(handlerAny, 'authorizeFollowupDispatch').mockReturnValueOnce({ allowed: false, reason: '승인 대기' });
+      }
+      registrySession.nodeWait = { user: was.user, since: Date.now() - was.since, missed: ['300.1'] };
       registrySession.pendingRetryAt = was.armed ? Date.now() : undefined;
       registrySession.pendingRetrySessionId = was.armed ? 'sid-node' : undefined;
       claudeHandler.getCrashRecoveredSessions = vi.fn(() => [
@@ -3187,7 +3186,7 @@ describe('SlackHandler — follow-up queue host', () => {
       await vi.advanceTimersByTimeAsync(20_000);
       expect(ran.map((r) => [r.user, r.text.includes('300.1')])).toEqual([['U_OWNER', false]]);
       const told = vi.mocked(handlerAny.slackApi.postSystemMessage).mock.calls.map((c: any) => c[1]);
-      expect(told.filter((t: string) => t.includes('다시 보내 주세요'))).toHaveLength(1);
+      expect(told.filter((t: string) => /다시 보내 주세요|승인 대기/.test(t))).toHaveLength(1);
     });
 
     it('a fresh conversation (`/new`) waits too: the id its first turn brings meanwhile does not end the wait', async () => {
@@ -3250,14 +3249,58 @@ describe('SlackHandler — follow-up queue host', () => {
       expect(ran).toEqual([]);
     });
 
-    it('the resume does not start (the dispatch cannot open, the setup throws): it is armed again', async () => {
-      await send({ text: '작업 진행', ts: '300.1' });
+    it.each([
+      ['a message', { text: '작업 진행', ts: '300.1' }],
+      ['the goal’s continuation', { text: '이어서', synthetic: true, routeContext: { goalContinuation: true } }],
+    ])('the resume of %s does not start (the dispatch cannot open, the setup throws): armed again', async (_what, turn) => {
+      await send(turn);
       const handle = vi.spyOn(handler, 'handleMessage').mockResolvedValueOnce(undefined);
       handle.mockRejectedValueOnce(new Error('setup failed'));
       await nodeBack();
       await vi.advanceTimersByTimeAsync(5 * MIN);
-      expect(ran).toEqual([{ user: 'U_OWNER', text: expect.stringContaining('(ts): 300.1\n') }]);
+      expect(ran).toEqual([{ user: 'U_OWNER', text: expect.stringContaining('노드가 꺼져 있') }]);
       expect(registrySession.pendingRetryAt).toBeUndefined();
+    });
+
+    it('a resume that never starts is tried three times more, then the thread is told', async () => {
+      await send({ text: '작업 진행', ts: '300.1' });
+      const handle = vi.spyOn(handler, 'handleMessage').mockResolvedValue(undefined);
+      online = true;
+      await vi.advanceTimersByTimeAsync(60 * MIN);
+      expect(handle).toHaveBeenCalledTimes(4);
+      expect(handlerAny.slackApi.postSystemMessage).toHaveBeenCalledWith(
+        'C123',
+        expect.stringMatching(/시작하지 못했습니다.*다시 보내 주세요/),
+        { threadTs: '111.222' },
+      );
+      expect(registrySession.nodeWait).toBeUndefined();
+    });
+
+    it('the bot restarts and the node is back within the day: the guest’s message runs once, as the guest', async () => {
+      await send({ text: '작업 진행', user: 'U_GUEST', ts: '300.1' });
+      restart();
+      await nodeBack();
+      await vi.advanceTimersByTimeAsync(60 * MIN);
+      expect(ran).toEqual([{ user: 'U_GUEST', text: expect.stringContaining('(ts): 300.1\n') }]);
+    });
+
+    it('a guest’s turn the node lost (no message is missing): not resumed as them once they may not write here', async () => {
+      registrySession.pendingRetryAt = Date.now() + 1000;
+      registrySession.pendingRetrySessionId = 'sid-node';
+      registrySession.pendingRetryUser = 'U_GUEST';
+      restart();
+      await vi.advanceTimersByTimeAsync(5 * MIN);
+      expect(registrySession.nodeWait).toMatchObject({ user: 'U_GUEST', missed: [] });
+      vi.spyOn(handlerAny, 'authorizeFollowupDispatch').mockImplementation((_key: unknown, m: any) =>
+        m.user === 'U_GUEST' ? { allowed: false, reason: '승인 대기 상태' } : { allowed: true },
+      );
+      await nodeBack();
+      expect(ran).toEqual([]);
+      expect(handlerAny.slackApi.postSystemMessage).toHaveBeenCalledWith(
+        'C123',
+        expect.stringMatching(/<@U_GUEST>.*승인 대기 상태/),
+        { threadTs: '111.222' },
+      );
     });
 
     it('its sender may not write here any more: nothing runs as them, the thread says why, the owner’s goal goes on', async () => {
@@ -3274,7 +3317,7 @@ describe('SlackHandler — follow-up queue host', () => {
         expect.stringMatching(/<@U_GUEST>.*승인 대기 상태/),
         { threadTs: '111.222' },
       );
-      expect(registrySession.nodeMissed).toBeUndefined();
+      expect(registrySession.nodeWait).toBeUndefined();
       expect(registrySession.goal.phase).toBeUndefined();
       expect(goalDriver).toHaveBeenCalledWith(SESSION_KEY, { cause: 'kick' });
     });
@@ -3288,7 +3331,7 @@ describe('SlackHandler — follow-up queue host', () => {
       handler.resumeActiveGoals();
       driven.mockRestore();
       expect(registrySession.pendingRetryAt).toBeDefined();
-      expect(registrySession.nodeMissed).toEqual({ user: 'U_OWNER', ts: ['300.1'] });
+      expect(registrySession.nodeWait).toMatchObject({ user: 'U_OWNER', missed: ['300.1'] });
     });
 
     it('the goal’s own continuation waits too', async () => {

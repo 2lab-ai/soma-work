@@ -165,10 +165,10 @@ export async function resolveNodeDispatch(
   // R17 · .prd/42 §8 — a node card needs its node: offline, the turn does not start (never on the main host instead).
   // A card before its first node turn goes back to main at its next message (the ingress plan, V3.4); a pinned one stays.
   if (directory && typeof placement.nodeId === 'string' && !directory.isOnline(placement.nodeId)) {
-    if (cardNodeState(session) === 'removed') {
-      return { kind: 'refused', reason: '이 카드의 노드가 삭제되었습니다 — 새 카드로 이어 가 주세요' };
-    }
     if (hasRunOnNode(session)) {
+      if (cardNodeState(session) === 'removed') {
+        return { kind: 'refused', reason: '이 카드의 노드가 삭제되었습니다 — 새 카드로 이어 가 주세요' };
+      }
       return {
         kind: 'refused',
         reason: '노드가 오프라인입니다 — 이 카드는 노드에 고정되어 있어 메인에서 다시 띄우지 않습니다',
