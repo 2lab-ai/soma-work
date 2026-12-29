@@ -2233,8 +2233,6 @@ export class SlackHandler {
       this.endNodeLine(key); // nothing is left, or lifting the halt drains what is
       return;
     }
-    // Handed to a turn that is over by now, unread.
-    if (this.queuedRows(key).length === 0) void this.sweepSteerBucketsIfIdle(key);
     this.followupDispatcher?.clearDrainHalt(key, 'recovered');
     this.drainIdleRestartRequeued([key], (k, end) => this.noteChainSettled(k, end));
   }
