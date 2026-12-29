@@ -638,9 +638,11 @@ export interface ConversationSession {
    * restart (#351) still reads "HH:MM 자동 재개 · 시도 n/3".
    */
   pendingRetryDetail?: { attempt?: number; maxAttempts?: number; reason?: string };
+  /** Whom the pending error auto-retry resumes as: whoever's turn failed, not always the owner. Persisted and cleared with it. */
+  pendingRetryUser?: string;
   /**
    * Since when this card's turns have been refused because its node is offline (epoch ms), from the last message a person
-   * sent. Their retry waits a day from then; one refused after that ends the wait. Runtime-only.
+   * sent. Their retry waits a day from then; one refused after that ends the wait.
    */
   nodeAwaySince?: number;
   /**

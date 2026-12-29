@@ -49,13 +49,15 @@ afterEach(() => {
 // ---------- persistence ----------
 
 describe('#351 persistence: pending error retry survives save/load', () => {
-  it('round-trips pendingRetryAt, pendingRetrySessionId, errorRetryCount and lastErrorContext', () => {
+  it('round-trips the retry: when, of which run, for whom, its attempts, its context and since when its node is away', () => {
     const writer = new SessionRegistry();
     const session = writer.createSession('U1', 'Tester', 'C1', '171.001');
     session.sessionId = 'sess-1';
     const dueAt = Date.now() + 60 * 60 * 1000;
     session.pendingRetryAt = dueAt;
     session.pendingRetrySessionId = 'sess-1';
+    session.pendingRetryUser = 'U2';
+    session.nodeAwaySince = 1234;
     session.errorRetryCount = 1;
     session.lastErrorContext = 'previous attempt failed';
     session.pendingRetryTimer = setTimeout(() => {}, 60_000);
@@ -69,6 +71,8 @@ describe('#351 persistence: pending error retry survives save/load', () => {
     expect(restored).toBeDefined();
     expect(restored?.pendingRetryAt).toBe(dueAt);
     expect(restored?.pendingRetrySessionId).toBe('sess-1');
+    expect(restored?.pendingRetryUser).toBe('U2');
+    expect(restored?.nodeAwaySince).toBe(1234);
     expect(restored?.errorRetryCount).toBe(1);
     expect(restored?.lastErrorContext).toBe('previous attempt failed');
     // The handle itself is runtime-only.

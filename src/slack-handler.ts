@@ -443,13 +443,6 @@ function ownerOriginatedTurn(event: MessageEvent): boolean {
   return route.cronFire === true || route.goalContinuation === true || route.autoResume === true;
 }
 
-/** See `waitsForNode` of the executor's parameters: a person's own message, their goal's continuation, a resume. */
-function waitsForNode(event: MessageEvent): boolean {
-  const route = event.routeContext;
-  if (route?.hostTurn === true || route?.actorUnknown === true) return false;
-  return event.synthetic !== true || (ownerOriginatedTurn(event) && route?.cronFire !== true);
-}
-
 /**
  * A queued follow-up waiting for a run to open its input (#956, #962): pushed
  * into that run when it reaches the model. `turnEpoch` is the generation of the
@@ -482,7 +475,7 @@ async function rollbackTranscriptReader(
  * there but has not confirmed the lost turn's CLI gone; `settling` — it just came back, one more look.
  */
 interface NodeRetryWait {
-  readonly on: 'away' | 'held' | 'settling';
+  readonly on: 'away' | 'held' | 'settling' | 'busy';
   readonly since: number;
 }
 
@@ -3809,7 +3802,7 @@ export class SlackHandler {
         // Main parity — a synthetic turn that carries its user's own authority: their cron fire, their goal's
         // continuation, the resume of their turn a restart cut. A node card counts it as that user's turn.
         ownerOriginated: ownerOriginatedTurn(event),
-        waitsForNode: waitsForNode(event),
+        waitsForNode: this.waitsForNode(event, sessionResult.session as ConversationSession),
         literalPrompt,
         // #785: a dashboard send's ref — survives the text rewrites above (routed continuation,
         // follow-up prompt, directive remainder), so the panel still finds its own instruction.
@@ -4096,8 +4089,8 @@ export class SlackHandler {
       actorUnknown?: boolean;
       /** Main parity — a synthetic turn with its user's own authority (cron fire, goal continuation, resume). */
       ownerOriginated?: boolean;
-      /** Whether this turn, refused because the card's node is offline, is resumed once the node is back. */
-      waitsForNode?: boolean;
+      /** Whether, and from when, this turn waits for the card's offline node (`waitsForNode`). */
+      waitsForNode?: 'from-now' | 'goes-on';
       /** The first turn's text is a goal objective — never an SDK slash command. */
       literalPrompt?: boolean;
       /** #785 — the dashboard send's ref (`event.dashboardClientRef`), recorded on its user turn. */
@@ -4186,7 +4179,7 @@ export class SlackHandler {
       hostTurn: context.hostTurn === true,
       actorUnknown: context.actorUnknown === true,
       ownerOriginated: context.ownerOriginated === true,
-      waitsForNode: context.waitsForNode === true,
+      waitsForNode: context.waitsForNode,
       literalPrompt: context.literalPrompt === true,
       clientRef: context.clientRef,
       ...(context.promptNotice ? { promptNotice: context.promptNotice } : {}),
@@ -8644,6 +8637,7 @@ export class SlackHandler {
       // when it comes due: a turn the person starts meanwhile clears the mark above. The goal it carried stops with it.
       if (session.pendingRetryAt !== undefined) {
         this.clearPendingErrorRetry(session);
+        session.nodeAwaySince = undefined;
         this.stopLiveGoal(sessionKey, 'person-stopped');
         this.claudeHandler.saveSessions?.();
         this.claudeHandler.broadcastSessionUpdate?.();
@@ -9004,6 +8998,21 @@ export class SlackHandler {
     stopGoal(goal, why);
     this.claudeHandler.saveSessions?.();
     this.claudeHandler.broadcastSessionUpdate?.();
+  }
+
+  /**
+   * Whether this turn, refused because the card's node is offline, is resumed once the node is back (the executor's
+   * `waitsForNode`). The resume runs as the turn's user and reads the thread — so not for another agent's mail, a relay
+   * or an unknown sender (their words are not that user's), nor for a scheduled job (its prompt is not there). One
+   * resume serves one person: while another's waits, this one is told to send theirs again.
+   */
+  private waitsForNode(event: MessageEvent, session: ConversationSession): 'from-now' | 'goes-on' | undefined {
+    const route = event.routeContext;
+    if (route?.hostTurn === true || route?.actorUnknown === true || route?.cronFire === true) return undefined;
+    const waiting = session.pendingRetryAt !== undefined && session.pendingRetrySessionId === session.sessionId;
+    if (waiting && (session.pendingRetryUser ?? session.ownerId) !== event.user) return undefined;
+    if (event.synthetic !== true) return 'from-now';
+    return ownerOriginatedTurn(event) ? 'goes-on' : undefined;
   }
 
   /** Whether this is a node card with an error auto-retry of its current run armed — it may wait long for the node. */
@@ -10176,7 +10185,12 @@ export class SlackHandler {
   /** An error auto-retry due while its node card cannot run yet: how often it looks again (ms). */
   private static readonly NODE_WAIT_CHECK_MS = 60_000;
   /** … and how long it waits for each {@link NodeRetryWait} before the turn runs and says what is wrong (ms). */
-  private static readonly NODE_WAIT_MAX_MS = { away: 24 * 60 * 60_000, held: 10 * 60_000, settling: 60_000 } as const;
+  private static readonly NODE_WAIT_MAX_MS = {
+    away: 24 * 60 * 60_000,
+    held: 10 * 60_000,
+    settling: 60_000,
+    busy: 24 * 60 * 60_000,
+  } as const;
 
   /** 재개 대기 (2026-12-01) — a session this boot did not resume: an unclean end across a host boot, or a damaged sessions.json. */
   private static readonly RESUME_HELD_NOTICE =
@@ -10852,12 +10866,16 @@ export class SlackHandler {
         delayMs,
       });
       this.scheduleErrorRetry(
-        { channelId: session.channelId, threadTs: session.threadTs, ownerId: session.ownerId },
+        {
+          channelId: session.channelId,
+          threadTs: session.threadTs,
+          ownerId: session.pendingRetryUser ?? session.ownerId,
+        },
         dueAt,
         delayMs,
         session.lastErrorContext,
         // This process holds nothing for a CLI the node may still be ending: once the node is there, look once more.
-        session.nodePlacement === undefined ? undefined : { on: 'away', since: now },
+        session.nodePlacement === undefined ? undefined : { on: 'away', since: session.nodeAwaySince ?? now },
       );
       rearmed++;
     }
@@ -10897,6 +10915,7 @@ export class SlackHandler {
     session.pendingRetryAt = undefined;
     session.pendingRetrySessionId = undefined;
     session.pendingRetryDetail = undefined;
+    session.pendingRetryUser = undefined;
   }
 
   /**
@@ -10981,6 +11000,7 @@ export class SlackHandler {
       if (session.pendingRetryAt !== dueAt || session.pendingRetrySessionId !== sessionIdAtSchedule) {
         session.pendingRetryAt = dueAt;
         session.pendingRetrySessionId = sessionIdAtSchedule;
+        session.pendingRetryUser = target.ownerId;
         this.claudeHandler.saveSessions();
       }
     }
@@ -11006,9 +11026,12 @@ export class SlackHandler {
           ? 'held'
           : last?.on === 'away'
             ? 'settling'
-            : undefined;
+            : this.isFollowupSlotHeld(sessionKey)
+              ? 'busy' // another turn runs: the resume would be dropped at the slot, and with it what waited
+              : undefined;
     if (!on) return undefined;
-    const wait: NodeRetryWait = last?.on === on ? last : { on, since: Date.now() };
+    const since = on === 'away' ? (session.nodeAwaySince ?? Date.now()) : Date.now();
+    const wait: NodeRetryWait = last?.on === on ? last : { on, since };
     return Date.now() - wait.since < SlackHandler.NODE_WAIT_MAX_MS[on] ? wait : undefined;
   }
 

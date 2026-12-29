@@ -840,11 +840,10 @@ interface StreamExecuteParams {
    */
   ownerOriginated?: boolean;
   /**
-   * Whether a turn the card's node was offline for may be resumed once the node is back: a message its user sent, their
-   * goal's continuation, a resume. The resume runs as that user and reads the thread — not for another agent's mail, a
-   * relay or an unknown sender (their words are not the user's), nor for a scheduled job (its prompt is not there).
+   * A turn the card's node was offline for is resumed, as its user, once the node is back: `from-now` — a message a
+   * person sent (the wait's day counts from it), `goes-on` — their goal's continuation, a resume. Absent, it is not.
    */
-  waitsForNode?: boolean;
+  waitsForNode?: 'from-now' | 'goes-on';
   /**
    * The text is a goal objective dispatched as the goal's opening turn: never
    * forward it to the SDK as a local slash command, whatever it starts with.
@@ -2300,6 +2299,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         onSdkActivity: () => {
           this.deps.requestCoordinator.touchSession(sessionKey);
           this.recordLiveness(session, sessionKey, { lastSignalAt: Date.now() }, turnEpochToken);
+          session.nodeAwaySince = undefined; // the card's node took this turn: a later wait is a new one
           if (!reachedModel) {
             reachedModel = true;
             this.notifyTurnReachedModel(sessionKey, turnEpochToken, replayEpochToken);
@@ -3447,7 +3447,6 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         session.lastErrorContext = undefined;
         // A turn completed: no error stops this session any more.
         session.lastTurnError = undefined;
-        session.nodeAwaySince = undefined;
       }
       // 06 §6.12 — the transcript was carried to a healthy end: a terminal result arrived and was healthy (an absent
       // SDK error alone is not that — a stream can end with no result). The reads in it are final.
@@ -3876,7 +3875,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         (error as any).failedTurnUser = user;
         if (actorUnknownOf(params)) (error as any).failedTurnActorUnknown = true;
       }
-      if (error && typeof error === 'object' && params.waitsForNode !== true) (error as any).failedTurnWaitsNot = true;
+      if (error && typeof error === 'object') (error as any).failedTurnWaitsForNode = params.waitsForNode;
       // The reason was set by `RequestCoordinator.abortSession(reason)` —
       // `controller.abort(reason)` surfaces it on `signal.reason`. Used by
       // `handleError` to decide whether to post a "🔴 오류 발생" card for
@@ -4997,7 +4996,10 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         // Clear stale file-access state — this is a different error class now,
         // so the model should not receive outdated "avoid file X" guidance,
         // and the file-access retry budget should restart fresh if it recurs.
-        session.lastErrorContext = undefined;
+        // A turn refused by the offline node that does not wait for it leaves what the waiting one is told alone.
+        const nodeGone = error.failedTurnWaitsForNode ? nodeGoneOf(error) : undefined;
+        const refusedOnly = nodeGone === undefined && nodeGoneOf(error) !== undefined;
+        if (!refusedOnly) session.lastErrorContext = undefined;
         session.fileAccessRetryCount = 0;
 
         // Pool-exhaustion rate limit ("All N eligible accounts are
@@ -5014,7 +5016,6 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         // auto-resume would fire a stray continuation after that replay. The
         // emergency fallback compact keeps its own retry rails.
         // A `/compact` the node was offline for is not a failed one: what it stands in for waits for the node, too.
-        const nodeGone = error.failedTurnWaitsNot === true ? undefined : nodeGoneOf(error);
         const failedCompactTurn =
           session.compactTurnActive === true && !session.fallbackCompactActive && nodeGone === undefined;
         const poolRateLimitRetryMs = failedCompactTurn ? null : this.detectPoolRateLimitRetryMs(error);
@@ -5042,10 +5043,10 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         // decides whether to continue or `/reset`.
         if (nodeGone !== undefined) {
           session.lastErrorContext = StreamExecutor.NODE_GONE_CONTEXT;
-          if (typeof error.failedTurnText === 'string') session.nodeAwaySince = Date.now();
+          if (error.failedTurnWaitsForNode === 'from-now') session.nodeAwaySince = Date.now();
           else session.nodeAwaySince ??= Date.now();
-        } else if (nodeGoneOf(error) === undefined) {
-          session.nodeAwaySince = undefined; // A turn that does not wait leaves the wait of the others alone.
+        } else if (!refusedOnly) {
+          session.nodeAwaySince = undefined;
         }
         if (nodeGone === 'away') {
           // No attempt is spent: the armed retry starts its turn only once the node is back, or its day is over.

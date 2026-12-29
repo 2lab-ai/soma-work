@@ -394,13 +394,14 @@ describe('a turn the card’s node was offline for', () => {
     const result = await new StreamExecutor(deps).execute({
       ...params,
       isUserInput: true,
-      waitsForNode: true,
+      waitsForNode: 'from-now',
       ...over,
     });
     await vi.waitFor(() => expect(said.length).toBeGreaterThan(0));
     return result.retryAfterMs;
   };
-  const resume = { isUserInput: false };
+  const resume = { isUserInput: false, waitsForNode: 'goes-on' };
+  const others = { isUserInput: false, waitsForNode: undefined };
 
   it('away: its retry is armed without spending an attempt, and the thread says the card goes on by itself', async () => {
     session.errorRetryCount = 2;
@@ -418,19 +419,35 @@ describe('a turn the card’s node was offline for', () => {
     vi.setSystemTime(Date.now() + 2 * HOUR);
     expect(await turn(resume)).toBeUndefined();
     expect(said[said.length - 1]).toContain('다시 보내 주세요');
-    expect(await turn()).toBe(30_000);
+    expect(await turn({ isUserInput: false, text: '' })).toBe(30_000); // a file sent without words is a message, too
   });
 
   it('a turn that is not resumed (another agent’s mail, a scheduled job) arms nothing and gives no one another day', async () => {
-    expect(await turn({ isUserInput: false, waitsForNode: false })).toBeUndefined();
+    expect(await turn(others)).toBeUndefined();
     await turn();
-    const since = session.nodeAwaySince;
+    const { nodeAwaySince: since, lastErrorContext: told } = session;
     vi.setSystemTime(Date.now() + HOUR);
-    expect(await turn({ isUserInput: false, waitsForNode: false })).toBeUndefined();
-    expect(session.nodeAwaySince).toBe(since);
+    expect(await turn(others)).toBeUndefined();
+    expect(session).toMatchObject({ nodeAwaySince: since, lastErrorContext: told });
     code = undefined; // any other error: the node was there
     await turn();
     expect(session.nodeAwaySince).toBeUndefined();
+  });
+
+  it('the node took a turn since, and a bot restart cut it: its resume waits a day of its own', async () => {
+    await turn();
+    vi.setSystemTime(Date.now() + 48 * HOUR);
+    let midTurn: number | undefined = -1;
+    const deps = createDeps(() =>
+      (async function* () {
+        yield { type: 'assistant_delta', text: '작업 중' };
+        midTurn = session.nodeAwaySince; // a restart that cuts the turn here saves this
+        yield { type: 'result', stopReason: 'end_turn' };
+      })(),
+    );
+    await new StreamExecutor(deps).execute(createParams(session, new AbortController(), vi.fn() as never));
+    expect(midTurn).toBeUndefined();
+    expect(await turn(resume)).toBe(30_000);
   });
 
   it('left as the turn started (or restarting into a new agent): retried like a lost connection, three times', async () => {

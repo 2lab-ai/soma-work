@@ -34,7 +34,7 @@ export interface ConversationSession {
   };
   /**
    * Since when this card's turns have been refused because its node is offline (epoch ms), from the last message a person
-   * sent. Their retry waits a day from then; one refused after that ends the wait. Runtime-only.
+   * sent. Their retry waits a day from then; one refused after that ends the wait.
    */
   nodeAwaySince?: number;
   /** #1533 — the uploads the next node turn brings (runtime-only; the turn's options hand them on and clear them). */
