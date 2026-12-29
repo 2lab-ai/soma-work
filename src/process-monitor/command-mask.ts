@@ -223,21 +223,16 @@ function maskWord(word: string): string {
  * `"token": "x"`, also with its quotes escaped), or a flag of such a name and a word after it. `token === x` compares.
  */
 const SECRET_FOLLOWS = new RegExp(
-  String.raw`${SECRET_NAME.source}[\w.-]{0,64}(?:=|[\\"'\x60\]]{0,6}\s*[:=](?!=))|(?:^|\s)-{1,2}[\w.-]{0,64}${SECRET_NAME.source}[\w.-]{0,64}\s+\S`,
+  String.raw`${SECRET_NAME.source}[\w.-]{0,64}(?:=|[\\"'\x60\]]{0,6}\s*[:=](?!=))|(?:^|[\s"'\x60\\])-{1,2}[\w.-]{0,64}${SECRET_NAME.source}[\w.-]{0,64}[\\"'\x60]{0,6}\s+\S`,
   'i',
 );
 
 /**
- * For a text that is no command line and is shown whole or not at all: a search pattern, a line of output. A mask that
- * takes out a part must know where the secret ends; here it need only be known that there can be one.
+ * For a text that is no command line and is shown whole or not at all, as a search pattern: whether there can be a secret
+ * in it. A mask that takes out a part must know where the secret ends; here it need only be known that there is one.
  */
-export function announcesSecret(text: string): boolean {
-  return SECRET_FOLLOWS.test(text);
-}
-
-/** The same, or the text holds one of the shapes masked in a word above. For a short text: some of them are slow. */
 export function holdsSecret(text: string): boolean {
-  return announcesSecret(text) || maskShapes(text) !== text;
+  return SECRET_FOLLOWS.test(text) || maskShapes(text) !== text;
 }
 
 /** A known shape of a key is in it. For names, which hold no other secret. */

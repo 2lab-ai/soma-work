@@ -150,7 +150,7 @@ describe('a live turn', () => {
     send(result('e', 'ok', false, { structuredPatch: [{ lines: [' x', '+a', '+b', '-c'] }] }));
     send(result('w', 'ok', false, { type: 'create', content: '1\n2\n3\n', structuredPatch: [] }));
     send(assistant(call('b', 'Bash', { command: 'npm test' })), result('b', 'Exit code 1\nlog\n2 failed', true));
-    expect(view()?.activity?.rows).toEqual(['Edited a.ts +2/-1', 'Wrote n.md +3', 'Exited 1 npm test · 2 failed']);
+    expect(view()?.activity?.rows).toEqual(['Edited a.ts +2/-1', 'Wrote n.md +3', 'Exited 1 npm test']);
   });
 
   it('what goes on in the background was started: its result says only that', () => {

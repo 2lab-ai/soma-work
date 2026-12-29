@@ -18,17 +18,20 @@
  * later one made good keeps its row (a command's says `passed on the 3rd run`, as there), reads and searches say that
  * they run, and only the newest rows show, because the block stands above the input box and does not scroll.
  *
- * A text a row quotes — a pattern, a description, why something failed — shows whole or not at all: not when the process
- * list's masks would touch it, or it says that a secret follows ({@link quoted}). A command shows its own words only when
- * it is a short one of everyday tools ({@link ownWords}); any other is named by the programs it runs, and a word that
- * does not look like a program's name is `command`.
+ * A row names things and does not hold their text. A command shows its own words only when it is a short one of everyday
+ * tools ({@link ownWords}); any other is named by the programs it runs, each of a list ({@link PROGRAMS}) or a script's
+ * file, else `command`. What a call's result says never shows: a failed command says its exit code. What a row does quote
+ * — a search pattern, an agent's description — is left out when the process list's masks would touch it ({@link quoted}).
+ *
+ * That keeps the rows short and fit for a shared screen. It is no boundary: whoever is sent them, the task's owner and
+ * the administrators, reads the same commands and results whole and unmasked in the work log.
  */
 
 import { createHash } from 'node:crypto';
-import { redactErrorText } from '@soma/common/logger';
-import { announcesSecret, holdsKey, holdsSecret, maskCommandLine } from '../process-monitor/command-mask';
+import { holdsKey, holdsSecret, maskCommandLine } from '../process-monitor/command-mask';
 import {
   COMMAND_READ_MAX,
+  COMMON_PROGRAMS,
   namedSteps,
   OWN_TEXT_MAX,
   previewSteps,
@@ -46,12 +49,12 @@ export const ROWS_MAX = 8;
 const CALLS_MAX = 400;
 /** How many kinds of work a header names before `, and more`. */
 const HEADER_KINDS = 3;
-/** The fewest cells a failed row gives its reason. */
-const REASON_CELLS = 8;
-/** The longest argument, reason or name kept of a call. */
+/** The fewest cells the front of a row keeps. */
+const BODY_CELLS = 8;
+/** The longest argument or name kept of a call. */
 const TEXT_MAX = 300;
-/** The longest result a reason is read from. The CLI cuts a command's output far below it. */
-const REASON_READ_MAX = 64 * 1024;
+/** The longest argument read. */
+const TEXT_READ_MAX = 8 * 1024;
 /** The tools whose short commands show as they are: they look at files or move them, and take no script and no password. */
 const PLAIN_TOOLS = new Set(
   'basename cat cd cp cut date df diff dirname du egrep fgrep file grep head ls mkdir mv nl ps pwd readlink realpath rg rm sleep sort stat tail test touch tree uniq wc which'.split(
@@ -76,8 +79,17 @@ const NESTED = new Set(
 );
 /** The programs that run another one of {@link SAYS_MORE}. */
 const RUNNERS = new Set(['bun', 'npx', 'pnpm', 'yarn']);
-/** The colours a terminal's text carries. */
-const ANSI = /\x1b\[[0-9;]*[A-Za-z]/g;
+/** The programs a row names. A word that is none of them may be no program at all, but a line of a text misread. */
+const PROGRAMS = new Set([
+  ...COMMON_PROGRAMS,
+  ...PLAIN_TOOLS,
+  ...SAYS_MORE,
+  ...'7z agy ansible aside base64 bc clang claude cmp codesign codex comm convert crontab cwebp dd defaults dig ditto exiftool expr fd ffmpeg ffprobe g++ gcc gemini gzip gunzip heroku hexdump hostname hdiutil htpasswd id install ioreg ip java javac jest jobs kotlinc lake lean ldd less lldb lsof lua magick md5 md5sum mktemp mongosh mount mysql mysqldump nc netstat ninja nm nmap nslookup od osascript otool parallel paste patch pbcopy pbpaste pdftotext pg_dump ping plutil pm2 pmset pre-commit printenv psql pwsh pytest rclone read redis-cli rustc say screencapture script security shasum sha1sum sha256sum shellcheck shfmt sips split sqlite3 strings strip su sw_vers swiftc sysctl tailscale tmux top traceroute tsc uptime users vault vim vm_stat wget whois xattr xz yq yt-dlp zcat zstd'.split(
+    ' ',
+  ),
+]);
+/** A script by its file, or one in the current folder. */
+const SCRIPT = /^(?:\.\/[\w.-]+|[\w.-]+\.(?:sh|bash|zsh|fish|py|rb|pl|php|lua|[cm]?js|[cm]?ts|tsx|swift))$/;
 /** How much of a call the model still writes is kept: its first arguments name it. */
 const PARTIAL_MAX = COMMAND_READ_MAX;
 
@@ -88,8 +100,8 @@ export interface LineChanges {
 
 /**
  * How a call ended. `text`: what its result says, as the CLI writes it: of a failed command that ran it begins with
- * `Exit code 1` or `Command timed out`, any other one was refused; the rest is read for the reason. `background`: it was
- * started, and goes on after its result.
+ * `Exit code 1` or `Command timed out`, any other one was refused; the rest is not read. `background`: it was started,
+ * and goes on after its result.
  */
 export interface Ended {
   ok: boolean;
@@ -198,7 +210,8 @@ interface Call {
   /** A command's own words, when they may show. */
   own?: string;
   code?: number;
-  reason?: string;
+  /** Its place among the calls that ended. */
+  ended?: number;
   lines?: LineChanges;
 }
 
@@ -212,9 +225,10 @@ const commandFailed = (call: Call): boolean => isCommand(call) && failed(call) &
 
 const flat = (text: string): string => text.replace(/\s+/g, ' ').trim();
 const clip = (text: string): string => (text.length > TEXT_MAX ? `${text.slice(0, TEXT_MAX)}…` : text);
-/** A text as a row may quote it, or `instead`. A longer one is cut first: no row has room for the rest. */
+/** A text as a row may quote it, or `instead`. More of it is looked at than any row has room for. */
 const quoted = (text: string, instead = ''): string => {
-  const line = flat(text.slice(0, 2 * TEXT_MAX));
+  if (text.length > TEXT_READ_MAX) return instead;
+  const line = flat(text).slice(0, 2 * TEXT_MAX);
   return holdsSecret(line) ? instead : clip(line);
 };
 /** A file or a folder: its name is its own, but for a known key. */
@@ -225,6 +239,9 @@ const quotedPath = (path: string, instead: string): string => {
 /** A step as a row names it: the word after a subcommand shows only where that one has its own. */
 const label = (step: string): string => {
   const [program, first, second] = step.split(' ');
+  // `python3.13`, `clang-17`: a version at the end is no other program.
+  const known = PROGRAMS.has(program) || PROGRAMS.has(program.replace(/-?\d[\d.]*$/, '')) || SCRIPT.test(program);
+  if (!known) return UNNAMED;
   const nested = NESTED.has(`${program} ${first}`) || (RUNNERS.has(program) && SAYS_MORE.has(first));
   const full = !first || !SAYS_MORE.has(program) ? program : second && nested ? step : `${program} ${first}`;
   return quoted(full, quoted(program, UNNAMED));
@@ -324,28 +341,11 @@ function describe(call: Call, get: (field: string) => unknown): void {
   }
 }
 
-/**
- * Why a call failed, in a few words: a command's last line, any other tool's first. An indented line goes on with the
- * one before it. Nothing when a secret can be in the result: what announces one can stand far above it, so the whole
- * result is looked at, and of one too long to read nothing is said. Nor after `set -x`, which prints every argument.
- */
-function reasonOf(call: Call, text: string): string {
-  if (text.length > REASON_READ_MAX) return '';
-  const said = text.replace(ANSI, '').replace(/\r\n?/g, '\n');
-  if (/^\++ /m.test(said) || announcesSecret(said) || redactErrorText(said) !== said) return '';
-  const lines = said
-    .replace(/^\s*Exit code \d+/, '')
-    .replace(/<\/?tool_use_error>/g, '')
-    .replace(/\n[ \t]+(?=\S)/g, ' ')
-    .split('\n')
-    .filter((line) => line.trim() !== '');
-  return quoted((isCommand(call) ? lines[lines.length - 1] : lines[0]) ?? '');
-}
-
 /** The calls of one group, in the order they started. */
 export class ToolGroup {
   private calls: Call[] = [];
   private open = true;
+  private ends = 0;
 
   /** The model begins to write a call. */
   write(id: string, name: string): void {
@@ -375,6 +375,7 @@ export class ToolGroup {
     const call = this.find(id);
     if (!call) return false;
     call.partial = undefined;
+    call.ended = ++this.ends;
     call.state = !ended.ok ? 'failed' : ended.background ? 'started' : 'done';
     this.forget();
     if (ended.ok) {
@@ -387,7 +388,6 @@ export class ToolGroup {
       call.state = 'exited';
       call.code = Number(code[1]);
     } else if (isCommand(call) && /^\s*Command timed out/.test(text)) call.state = 'timed-out';
-    if (commandFailed(call) || changesFile(call)) call.reason = reasonOf(call, text);
     return true;
   }
 
@@ -444,8 +444,8 @@ export class ToolGroup {
   private put(id: string, name: string, state: State): Call {
     const known = this.find(id);
     if (known) {
-      // Its result stands, should a frame of it come again.
-      if (!settled(known)) known.state = state;
+      // It goes on and never back, should a frame of it come again.
+      if (known.state === 'pending') known.state = state;
       return known;
     }
     const words = wordsFor(name);
@@ -544,8 +544,8 @@ class Row {
   }
 
   /**
-   * Whether `call` is one more step of this row of commands. Nothing that failed is, so a failure and its reason stay on
-   * a row of their own, and neither is anything after a command run twice.
+   * Whether `call` is one more step of this row of commands. Nothing that failed is, so a failure has a row of its own,
+   * and neither is anything after a command run twice.
    */
   takesStep(call: Call): boolean {
     const single = this.commands.length === 0 && this.calls === 1 && this.failures === 0;
@@ -570,10 +570,7 @@ class Row {
   /** The row within `cols` cells, `mark` after it. */
   line(cols: number, mark: string): string {
     const { body, tail } = this.text(cols);
-    const reason = failed(this.call) && (commandFailed(this.call) || changesFile(this.call)) ? this.call.reason : '';
-    const used = cells(body) + cells(tail) + cells(mark) + 3;
-    if (!reason || used + REASON_CELLS > cols) return keepingTail(body, `${tail}${mark}`, cols);
-    return `${body}${tail} · ${cut(reason, cols - used)}${mark}`;
+    return keepingTail(body, `${tail}${mark}`, cols);
   }
 
   private text(cols: number): { body: string; tail: string } {
@@ -590,6 +587,8 @@ class Row {
     const verb = preparing ? `Preparing to ${words.base}` : this.running > 0 ? words.running : words.done;
     const head = `${verb}${words.kind === 'skill' && this.names.size > 1 ? 's' : ''} `;
     const names = [...this.names.values()].map((call) => call.name);
+    const all = `${head}${names.join(', ')}`;
+    if (cells(all) <= cols) return all;
     let used = cells(head);
     let kept = 0;
     for (let i = names.length - 1; i >= 0; i--) {
@@ -781,7 +780,8 @@ class Tally {
       if (call.state === 'running') this.running.set(work, (this.running.get(work) ?? 0) + 1);
       if (call.state === 'started') this.started.set(work, (this.started.get(work) ?? 0) + 1);
       if (call.words.kind === 'write') this.writes += 1;
-      if (work === 'commands' && call.state !== 'running' && call.state !== 'started') this.last = call;
+      if (work === 'commands' && call.state !== 'started' && (call.ended ?? 0) > (this.last?.ended ?? 0))
+        this.last = call;
       // One file read twice is one file; everything else counts by the call.
       const once = work === 'reads' || work === 'changes' || work === 'searches';
       const thing = once && call.target !== undefined ? `${call.words.kind === 'grep'}:${call.target}` : call.id;
@@ -933,5 +933,5 @@ function cut(text: string, cols: number): string {
 /** `body` and `tail` within `cols` cells: the body is cut first. */
 function keepingTail(body: string, tail: string, cols: number): string {
   const room = cols - cells(tail);
-  return room >= REASON_CELLS || cells(body) <= room ? `${cut(body, room)}${tail}` : cut(`${body}${tail}`, cols);
+  return room >= BODY_CELLS || cells(body) <= room ? `${cut(body, room)}${tail}` : cut(`${body}${tail}`, cols);
 }

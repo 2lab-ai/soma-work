@@ -93,7 +93,7 @@ describe('the live turn over the socket', () => {
       type: 'assistant',
       message: { content: [{ type: 'tool_use', id: 'a', name: 'Bash', input: { command: 'cat plan.md' } }] },
     });
-    const failed = { type: 'tool_result', tool_use_id: 'a', is_error: true, content: 'Exit code 1\nthe quiet line' };
+    const failed = { type: 'tool_result', tool_use_id: 'a', is_error: true, content: 'Exit code 1' };
     live.frame({ type: 'user', message: { content: [failed] } });
     return live;
   };
@@ -117,11 +117,11 @@ describe('the live turn over the socket', () => {
       ['U_OWNER', 'U_ADMIN', 'U_GUEST', 'U_OTHER'].map((who) => follow(who, 'C_PUB:1')),
     );
     await vi.waitFor(() => expect([owner, admin, guest, viewer].map((got) => got.length)).toEqual([1, 1, 1, 1]));
-    for (const got of [owner, admin]) expect(got[0].activity.header).toBe('● Exited 1 cat plan.md · the quiet line');
+    for (const got of [owner, admin]) expect(got[0].activity.header).toBe('● Exited 1 cat plan.md');
     for (const got of [guest, viewer]) {
       expect(got[0]).toMatchObject({ model: 'claude-opus-5-6', effort: 'xhigh', phase: 'Working' });
       expect(got[0].activity).toBeUndefined();
-      expect(JSON.stringify(got)).not.toMatch(/plan|quiet/);
+      expect(JSON.stringify(got)).not.toMatch(/plan|cat/);
     }
     live.end();
     await vi.waitFor(() =>

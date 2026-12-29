@@ -5,8 +5,8 @@
  * whatever moves. So a turn nobody looks at costs nothing, and a page that opened, came back or reconnected in the
  * middle of a turn has it right away. Times go as "how long ago": the page's clock is not this host's.
  *
- * Who may see is asked at every push. The calls name files and commands and quote a failure: they are for those who may
- * read the work log, the owner and admins. Whoever else sees the card gets the turn without them. A key is a thread's,
+ * Who may see is asked at every push. The calls name files and commands: they are for those who may read the work log,
+ * the owner and admins. Whoever else sees the card gets the turn without them. A key is a thread's,
  * and a closed task's turn can still run when another task has its thread: only the turn of the session that is asked
  * about is shown, and with it goes the conversation it is of, which the page compares with the one it shows.
  */
