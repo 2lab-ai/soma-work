@@ -128,6 +128,7 @@ import type { UserChoice, UserChoices } from '../user-choice-extractor';
 import { UserChoiceHandler } from '../user-choice-handler';
 import type { TurnAttachment } from '../user-media';
 import type { WorkLogInput } from '../work-log';
+import type { PendingLine, WorkingLineHost } from '../working-line';
 import { decideBackgroundWaitContinuation, getBackgroundWaitCap, type LiveBackgroundWork } from './background-wait';
 import { type CodeChangesContextInput, uncommittedChangesContext } from './code-changes-context';
 import { appendDisplayLangTag } from './display-lang-tag';
@@ -1688,6 +1689,8 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       recipientTeamId: params.teamId || undefined,
       buildCompletionEvent,
       noStream: incidentAttempt,
+      // A thread the bot opened has its status card at the top (the root): its tail says nothing until the turn does.
+      ...(session.threadModel === 'bot-initiated' ? { workingLine: this.workingLineOf(session) } : {}),
     };
     // C-3: `beginTurn` is surface setup, not a precondition: the turn is
     // registered when the call returns and its stream opens while the prompt
@@ -5968,6 +5971,28 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     }
 
     return lines.join('\n');
+  }
+
+  /** What the "at work" line says of this turn, and where it is kept (`working-line.ts`). */
+  private workingLineOf(session: ConversationSession): WorkingLineHost {
+    const note = (at: { workingLineTs?: string; workingLinePending?: PendingLine }) => {
+      session.actionPanel = Object.assign(session.actionPanel ?? {}, at);
+      // On disk too: a process that dies now leaves the line for the session's next turn to take away.
+      this.deps.claudeHandler.saveSessions?.();
+    };
+    return {
+      step: () => {
+        const panel = session.actionPanel;
+        return panel?.activeTool ? `🔧 ${panel.activeTool}` : panel?.agentPhase;
+      },
+      standing: () => session.actionPanel?.workingLineTs,
+      keep: (ts, pending) => note({ workingLineTs: ts, workingLinePending: pending }),
+      forget: (ts) => {
+        if (session.actionPanel?.workingLineTs === ts) note({ workingLineTs: undefined });
+      },
+      pending: () => session.actionPanel?.workingLinePending,
+      setPending: (pending) => note({ workingLinePending: pending }),
+    };
   }
 
   /**

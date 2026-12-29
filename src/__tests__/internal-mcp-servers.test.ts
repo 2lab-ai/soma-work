@@ -163,6 +163,24 @@ describe('what the model says in a thread (.prd/49 §3)', () => {
     expect(source).toMatchObject({ threadTs: '9.9', markdown: 'elsewhere' });
     expect(source).not.toHaveProperty('conversationId');
   });
+
+  it('a link stands in the same line of the thread it is sent to', async () => {
+    const builder = new McpConfigBuilder(manager());
+    // Nothing reaches Slack here: the line's turn never comes.
+    const place = vi.fn(async (_channel: string, _thread: string) => Promise.reject(new Error('not now')));
+    builder.setThreadOutput({ send: vi.fn(), place });
+    const { mcpServers } = await builder.buildConfig({ ...turnOf(ALICE, 'C0ALICE', '1.1'), sourceThreadTs: '9.9' });
+    const client = await connectInProcess((mcpServers as Record<string, any>)['slack-mcp'].instance);
+    const link = (more: object) =>
+      client.callTool({ name: 'send_link', arguments: { url: 'https://example.com/', ...more } });
+    expect(textOf(await link({}))).toContain('not now');
+    await link({ thread: 'source' });
+    await client.close();
+    expect(place.mock.calls.map(([channel, thread]) => [channel, thread])).toEqual([
+      ['C0ALICE', '1.1'],
+      ['C0ALICE', '9.9'],
+    ]);
+  });
 });
 
 describe('two turns at once', () => {

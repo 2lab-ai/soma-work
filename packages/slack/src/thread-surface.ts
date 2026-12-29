@@ -17,6 +17,7 @@ import {
 import type { SessionTheme, Todo, TodoStatusReader } from './task-list-block-builder';
 import { type SessionLinkHistory, type SessionLinks, ThreadHeaderBuilder } from './thread-header-builder';
 import type { SlackMessagePayload } from './user-choice-handler';
+import type { PendingLine } from './working-line';
 
 export interface EndTurnInfo {
   reason: 'end_turn' | 'max_tokens' | 'tool_use' | 'stop_sequence';
@@ -49,6 +50,10 @@ export interface ActionPanelState {
   choiceBlocks?: any[];
   choiceMessageTs?: string;
   choiceMessageLink?: string;
+  /** The "at work" line in the thread, while one stands there (`working-line.ts`): taken away by whoever comes next. */
+  workingLineTs?: string;
+  /** A post of that line that was sent, until what became of it is known. */
+  workingLinePending?: PendingLine;
   latestResponseLink?: string;
   turnSummary?: string;
   pendingChoice?: {
