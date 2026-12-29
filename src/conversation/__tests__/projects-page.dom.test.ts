@@ -919,6 +919,20 @@ describe('a save over something newer', () => {
     refuse.click();
     expect(last()).toMatchObject({ url: `/api/projects/${ID}/proposals/p2`, body: { accept: false, rev: 3 } });
   });
+
+  it('a proposal shows what is there now for what it leaves alone', async () => {
+    const proposal = { action: 'replace', target: { itemId: 'a' }, taskId: '1', at: 1 };
+    await open(
+      viewOf(),
+      memoryOf([item('a', { title: 'Newer title', body: 'Newer body' })], {
+        proposals: [
+          { ...proposal, id: 'p1', title: 'Better title', text: 'Old body', sameBody: true },
+          { ...proposal, id: 'p2', text: 'Better body' },
+        ],
+      }),
+    );
+    expect(texts('.ask-diff .is-next dd')).toEqual(['Better title Newer body', 'Newer title Better body']);
+  });
 });
 
 describe('the keyboard goes on from where it pressed', () => {

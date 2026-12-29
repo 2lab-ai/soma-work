@@ -109,11 +109,13 @@ export interface Proposal {
   target: ProposalTarget;
   /** `append` is for the instructions and the goal only. */
   action: 'replace' | 'append' | 'remove' | 'add';
-  /** An item's proposed title; the goal and the instructions have none. */
+  /** An item's proposed title, when it is another one; the goal and the instructions have none. */
   title?: string;
   /** The item's proposed kind, when it is another one. */
   kind?: ItemKind;
   text: string;
+  /** `text` is the item's body as it was: the proposal is for something else, and the present body stays. */
+  sameBody?: true;
   reason?: string;
 }
 
@@ -214,6 +216,7 @@ function isProposal(value: unknown): boolean {
     typeof value.text === 'string' &&
     (value.title === undefined || typeof value.title === 'string') &&
     (value.kind === undefined || isKind(value.kind)) &&
+    (value.sameBody === undefined || value.sameBody === true) &&
     (value.reason === undefined || typeof value.reason === 'string')
   );
 }
@@ -365,9 +368,11 @@ export class ProjectMemory {
       return this.keepProposal(data, by.taskId, {
         target: { itemId: id },
         action: 'replace',
-        title: checked.title,
+        // Only what is to change: the owner may have rewritten the rest by the time they answer.
+        ...(checked.title !== item.title ? { title: checked.title } : {}),
         ...(checked.kind !== item.kind ? { kind: checked.kind } : {}),
         text: checked.body,
+        ...(checked.body === item.body ? { sameBody: true as const } : {}),
         reason,
       });
     }
@@ -463,7 +468,7 @@ export class ProjectMemory {
       this.advance(data, item, by, {
         kind: proposal.kind ?? item.kind,
         title: proposal.title || item.title,
-        body: proposal.text,
+        body: proposal.sameBody ? item.body : proposal.text,
         source: { taskId: proposal.taskId, at: proposal.at },
       });
     }
@@ -571,6 +576,7 @@ export class ProjectMemory {
     const same = (p: Proposal) =>
       p.action === proposal.action &&
       p.text === proposal.text &&
+      p.sameBody === proposal.sameBody &&
       p.title === proposal.title &&
       p.kind === proposal.kind &&
       JSON.stringify(p.target) === JSON.stringify(proposal.target);

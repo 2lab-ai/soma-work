@@ -528,12 +528,30 @@ describe('work-log raw — the full tool input and result behind each one-line e
     expect(logged).toHaveLength(4);
     const [memory, answered, other, otherAnswered] = logged;
     expect(memory).toMatchObject({ kind: 'tool', text: 'mcp__model-command__run PROJECT_MEMORY add' });
-    expect(answered).toMatchObject({ kind: 'tool_result', ok: true });
+    expect(answered).toMatchObject({ kind: 'tool_result' });
     expect(JSON.stringify([memory, answered])).not.toContain('the owner only');
     expect(memory).not.toHaveProperty('raw');
     expect(answered).not.toHaveProperty('raw');
     expect(other).toHaveProperty('raw');
     expect(otherAnswered).toMatchObject({ raw: 'the owner only' });
+  });
+
+  it.each([
+    ['done', { ok: true, message: 'saved' }, true],
+    ['kept as a proposal for the owner', { ok: false, reason: 'protected', proposed: true }, true],
+    ['refused, which the command answers without an error', { ok: false, reason: 'conflict' }, false],
+  ])('a write to a project’s memory that was %s is logged as such', async (_name, payload, ok) => {
+    const h = harness(LOG_MINIMAL);
+    const input = { commandId: 'PROJECT_MEMORY', params: { op: 'update', id: 'm-1', title: 'the owner only' } };
+    const text = JSON.stringify({ type: 'model_command_result', commandId: 'PROJECT_MEMORY', ok: true, payload });
+    await run(h, [
+      { type: 'tool_call', toolCallId: 'tu_1', name: 'mcp__model-command__run', input },
+      { type: 'tool_result', toolCallId: 'tu_1', content: [{ type: 'text', text }] },
+      { type: 'result', stopReason: 'end_turn' },
+    ]);
+    const answered = h.log.find((e) => e.kind === 'tool_result');
+    expect(answered).toMatchObject({ ok, text: `mcp__model-command__run ${ok ? 'ok' : 'error'}` });
+    expect(answered).not.toHaveProperty('raw');
   });
 
   it('nor is what a task read there, also when its answer comes twice', async () => {

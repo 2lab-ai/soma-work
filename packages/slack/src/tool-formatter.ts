@@ -105,6 +105,11 @@ export function projectSaveOutcome(line: string, answer: Pick<ToolResult, 'resul
   return proposed ? PROJECT_SAVE_PROPOSED : PROJECT_SAVE_REFUSED;
 }
 
+/** Whether a project's memory did not take a call: neither done nor kept as a proposal. The command answers without an error. */
+export function isRefusedByMemory(answer: Pick<ToolResult, 'result' | 'isError'>): boolean {
+  return projectSaveOutcome('', answer) === PROJECT_SAVE_REFUSED;
+}
+
 /** Whether a call saves to a project's memory: one whose answer the thread is told of ({@link projectSaveOutcome}). */
 export function isProjectSave(toolName: string, input: any): boolean {
   return toolName === MODEL_COMMAND && input?.commandId === 'PROJECT_MEMORY' && input.params?.op === 'add';
