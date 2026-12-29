@@ -194,11 +194,14 @@ export function maskJson(text: string): string {
   return out;
 }
 
+/** Mask the known shapes of a key. */
+function maskKeys(text: string): string {
+  return PROVIDER_KEYS.reduce((masked, shape) => masked.replace(shape, MASK), String(redactSecrets(text)));
+}
+
 /** Mask the shapes a single word can carry a secret in (see the module comment). */
-function maskWord(word: string): string {
-  let w = String(redactSecrets(word.length > MAX_WORD_INPUT ? word.slice(0, MAX_WORD_INPUT) : word));
-  for (const re of PROVIDER_KEYS) w = w.replace(re, MASK);
-  w = w
+function maskShapes(word: string): string {
+  return maskKeys(word)
     .replace(INLINE_HEADER, (_m, name: string, sep: string) => `${name}${sep}${MASK}`)
     .replace(INLINE_SCHEME, (_m, scheme: string, sp: string) => `${scheme}${sp}${MASK}`)
     .replace(URL_PASSWORD, (_m, head: string) => `${head}:${MASK}@`)
@@ -207,7 +210,34 @@ function maskWord(word: string): string {
     )
     .replace(HEX_RUN, MASK)
     .replace(RUN, (run) => (highEntropy(run) ? MASK : run));
+}
+
+/** The same for a word of any length, cut to what a line has room for. */
+function maskWord(word: string): string {
+  const w = maskShapes(word.length > MAX_WORD_INPUT ? word.slice(0, MAX_WORD_INPUT) : word);
   return w.length > MAX_WORD ? `${w.slice(0, MAX_WORD - 1)}…` : w;
+}
+
+/**
+ * What stands before a secret, anywhere in a text: a name that says so and a `=` or a `:` (`DB_PASS=x`, `api_key: x`,
+ * `"token": "x"`, also with its quotes escaped), or a flag of such a name and a word after it. `token === x` compares.
+ */
+const SECRET_FOLLOWS = new RegExp(
+  String.raw`${SECRET_NAME.source}[\w.-]{0,64}(?:=|[\\"'\x60\]]{0,6}\s*[:=](?!=))|(?:^|[\s"'\x60\\])-{1,2}[\w.-]{0,64}${SECRET_NAME.source}[\w.-]{0,64}[\\"'\x60]{0,6}\s+\S`,
+  'i',
+);
+
+/**
+ * For a text that is no command line and is shown whole or not at all, as a search pattern: whether there can be a secret
+ * in it. A mask that takes out a part must know where the secret ends; here it need only be known that there is one.
+ */
+export function holdsSecret(text: string): boolean {
+  return SECRET_FOLLOWS.test(text) || maskShapes(text) !== text;
+}
+
+/** A known shape of a key is in it. For names, which hold no other secret. */
+export function holdsKey(text: string): boolean {
+  return maskKeys(text) !== text;
 }
 
 /** Quote a word that holds a space, so exact argv reads back as the arguments it was. */

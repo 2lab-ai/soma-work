@@ -1,0 +1,766 @@
+{
+ "a long command shows its steps in short form": [
+  [
+   "cd desktop && npm ci --no-audit --no-fund --loglevel=error && npm run build -- --mode production",
+   "npm ci, npm run build"
+  ],
+  [
+   "gh issue list -R vercel-labs/fx --state open --limit 300 --json number,title,labels --jq 'length'; gh label list -R vercel-labs/fx",
+   "gh issue list, gh label list"
+  ],
+  [
+   "cd desktop && git status --short --branch && git log --oneline -5",
+   "git status, git log"
+  ],
+  [
+   "git fetch origin --quiet && git rev-list --left-right --count HEAD...origin/main",
+   "git fetch origin, git rev-list"
+  ],
+  [
+   "FORCE_COLOR=0 CI=1 timeout 300 zig build test --summary all 2>&1 | tail -20",
+   "zig build test"
+  ],
+  [
+   "git -C /Users/example/fx worktree add --detach /Users/example/worktrees/task origin/main",
+   "git worktree add"
+  ],
+  [
+   "cd tests/e2e && FX_SOUND=0 bun test tui-tool-story.test.ts",
+   "bun test"
+  ],
+  [
+   "cd /tmp && sh ./scripts/run-everything.sh --verbose",
+   "sh run-everything.sh"
+  ],
+  [
+   "make; echo \"exit: $?\"",
+   "make, echo"
+  ],
+  [
+   "for i in $(seq 1 96); do printf 'marker %03d\\n' \"$i\"; sleep 0.03; done",
+   "seq, printf, sleep"
+  ],
+  [
+   "echo \"$(date)\" started && npm test -- --run --reporter=dot --bail",
+   "echo, npm test"
+  ],
+  [
+   "cat AGENTS.md && printf 'executed\\n' >> executions.log",
+   "cat, printf"
+  ],
+  [
+   "p() { sed -n \"$2,+20p\" \"$1\"; }; p src/a.zig 675; p src/b.zig 86; p src/c.zig 857",
+   "sed"
+  ],
+  [
+   "function show { cat \"$1\"; }; show src/a.zig; show src/b.zig; rg -n retry src",
+   "cat, rg"
+  ],
+  [
+   "# large lifecycle\nprintf 'LARGE_MARKER\\n' && seq 1 200000 > /dev/null",
+   "printf, seq"
+  ],
+  [
+   "npm test -- --run --reporter=dot --bail # watch the flaky one && retry",
+   "npm test"
+  ],
+  [
+   "sh -c 'printf \"CTRL_O_LIVE_HEAD\\n\"; sleep 1; printf \"CTRL_O_LIVE_TAIL\\n\"'",
+   "printf, sleep, printf"
+  ],
+  [
+   "zsh -lc 'for i in {1..80}; do printf \"%03d\\n\" \"$i\"; done; sleep 2; : > done.txt'",
+   "printf, sleep"
+  ],
+  [
+   "bash -c \"cd desktop && npm ci && npm run build -- --mode production\"",
+   "npm ci, npm run build"
+  ],
+  [
+   "{ make lint; make test; } 2>&1 | tail -40 && echo \"${status:-ok}\"",
+   "make lint, make test, echo"
+  ],
+  [
+   "$(git rev-parse --show-toplevel)/scripts/check.sh --fast && make lint",
+   "check.sh, make lint"
+  ],
+  [
+   "exec python3 '/Users/example/fx/terminal-session-fixture.py' '/Users/example/fx/state.json'",
+   "python3 terminal-session-fixture.py"
+  ],
+  [
+   "cat <<'EOF' > notes.txt\nfirst line && more\nEOF\nsleep 300",
+   "cat, sleep"
+  ],
+  [
+   "printf ok && printf '%s' alpha-beta-gamma-delta-epsilon-zeta-eta-theta >/dev/null",
+   "printf"
+  ],
+  [
+   "make && npm test && cargo build --release && go vet ./... && zig build",
+   "make, npm test, cargo build +2 more"
+  ],
+  [
+   "while true; do curl -s localhost:3000 && break; sleep 1; done",
+   "curl, sleep"
+  ],
+  [
+   "if [ -f package.json ]; then npm test; fi",
+   "npm test"
+  ],
+  [
+   "for f in src/*.zig; do zig fmt --check \"$f\"; done",
+   "zig fmt"
+  ],
+  [
+   "git status --short --branch",
+   "(own text)"
+  ],
+  [
+   "pwd",
+   "(own text)"
+  ],
+  [
+   "sh test.sh",
+   "(own text)"
+  ],
+  [
+   "cd desktop",
+   "(own text)"
+  ]
+ ],
+ "the short form names only the commands a command runs": [
+  [
+   "AI_GATEWAY_API_KEY=x echo hi; rm f",
+   "echo, rm"
+  ],
+  [
+   "N=~/notes/2080; M=1; cat $N/a.txt | wc -l && make lint",
+   "cat, make lint"
+  ],
+  [
+   "N=1; M=2",
+   "command"
+  ],
+  [
+   "env -u AI_GATEWAY_API_KEY -u AI_GATEWAY_TEST_API_KEY HOME=$T bun test tui-resume.test.ts",
+   "bun test"
+  ],
+  [
+   "R=~/bin/review; $R status 2>&1 | tail -8; $R start 1634",
+   "review status, review start"
+  ],
+  [
+   "R=~/bin/review; ${R} status; ls",
+   "review status, ls"
+  ],
+  [
+   "python3 - <<'EOF'\ns = open(\"/tmp/followup-unit.sh\").read()\nprint(s)\nEOF",
+   "python3"
+  ],
+  [
+   "python3 - <<'EOF' s = open(\"/tmp/followup-unit.sh\").read() print(s) EOF",
+   "python3"
+  ],
+  [
+   "cat > f <<'EOF'\nit's\nEOF",
+   "cat"
+  ],
+  [
+   "N=~/notes/2080; cat > $N/a.sh <<'EOF' set -u # Builds this side's fx the way",
+   "cat"
+  ],
+  [
+   "w=/srv/worktrees/cell-suffix; mb=$(git -C $w merge-base origin/main HEAD); for f in $(git -C $w diff --name-only $mb HEAD -- src); do echo \"$f $(git -C $w diff $mb HEAD -- $f | grep -c -E '^\\+test \"')\"; done; 69c=$(python3 -c \"import json;print(len(json.load(open('$w/scripts/pgso/corpus.json')).get('scenarios',[])))\" 2>/dev/null); echo \"corpus=${69c:-n/a}\"",
+   "git merge-base, git diff, echo +2 more"
+  ],
+  [
+   "echo \"started $(date)\" && npm test",
+   "echo, npm test"
+  ],
+  [
+   "d=`git rev-parse HEAD`; make lint",
+   "git rev-parse, make lint"
+  ],
+  [
+   "for m in Debug ReleaseSafe; do echo \"== $m: $(zig build test -Doptimize=$m 2>&1 | grep -E \"passed|' failed\" | head -6)\"; done",
+   "echo"
+  ],
+  [
+   "# don't print anything yet\nmake lint\nmake test",
+   "make lint, make test"
+  ],
+  [
+   "gh pr create --draft --base main \\\n  --title \"Fix rows\" \\\n  --body \"$(cat <<'EOF'\n## Summary\n\nIt's done.\nEOF\n)\"",
+   "gh pr create"
+  ],
+  [
+   "for f in $(ls); do case $f in *.sh) bash run.sh;; *.py) python3 run.py;; esac; done",
+   "ls, bash run.sh, python3 run.py"
+  ],
+  [
+   "files=(LICENSE quickjs.c quickjs.h); cp ${files[@]} dst/ && ls dst",
+   "cp, ls"
+  ],
+  [
+   "diff <(git show HEAD:AGENTS.md) AGENTS.md > /dev/null && echo same",
+   "diff, echo"
+  ],
+  [
+   "for f in .zig-cache/o/*/test(N.om[1,4]); do nm \"$f\" | grep -c ubsan; done",
+   "nm"
+  ],
+  [
+   "out=/tmp/gate-$(cat slug.txt)-$ts-$(cut -c1-12 sha.txt).md; echo \"$out\" > /tmp/report.txt",
+   "cat, cut, echo"
+  ],
+  [
+   "echo 'unclosed && ls -la /a/very/long/path/that/goes/on/and/on/for/a/while",
+   "echo"
+  ],
+  [
+   "printf $'it\\'s; rm x' && ls -la",
+   "printf, ls"
+  ],
+  [
+   "$(which review) --fast --and-more-of-them --until-the-command-is-long; N=1",
+   "which"
+  ]
+ ],
+ "a here document ends its step whatever it says": [
+  [
+   "cd \"$(cat /tmp/work/dir)\"; b=fix-notes; cat > /tmp/work/body.md <<'EOF'\n## Summary\n\n- That row now says why, as core's status counts it: `Couldn't run ls, printf · 2 invalid fields`.\nEOF\nurl=$(gh pr create --draft --head \"$b\" --title \"Say why\" --body-file /tmp/work/body.md 2>&1 | tail -1); echo \"$url\"; n=$(echo \"$url\" | grep -o '[0-9]*$'); echo $n > /tmp/work/pr; gh pr view $n --json isDraft -q '\"draft=\\(.isDraft)\"'; gh pr view $n --json body -q .body | grep -c Summary || true",
+   "cat, gh pr create, echo +1 more"
+  ],
+  [
+   "cat > notes.md <<'EOF'\nThe model's notes\nEOF\nwc -l notes.md",
+   "cat, wc"
+  ],
+  [
+   "cat <<A <<-\"B\" > x\na's\nA\n\tb's\n\tB\nwc -l x",
+   "cat, wc"
+  ],
+  [
+   "echo $((1 << 2))\nls -la",
+   "echo, ls"
+  ],
+  [
+   "grep x <<< \"it's\" && wc -l y",
+   "grep, wc"
+  ],
+  [
+   "echo \"a << b\" # c << d\nls -la",
+   "echo, ls"
+  ],
+  [
+   "wc -c <<< \"it's\"\nls >/dev/null",
+   "wc, ls"
+  ],
+  [
+   "cat <<EOF > f.txt; echo EOF\nbody it's\nEOF\nls >/dev/null",
+   "cat, echo, ls"
+  ],
+  [
+   "cat <<'EOF' launch marker line EOF sleep 300",
+   "cat, sleep"
+  ],
+  [
+   "cat <<EOF\rX\nEOF\nls -la",
+   "cat"
+  ],
+  [
+   "cat <<EOF\r\nhello\r\nEOF\r\nls -la",
+   "cat, ls"
+  ],
+  [
+   "cat <<-EOF\r\n\thello\r\n\tEOF\r\nls -la",
+   "cat, ls"
+  ],
+  [
+   "cat <<'EOF\r'\nhello\nEOF\r\nls -la",
+   "cat, ls"
+  ],
+  [
+   "cat <<EOF\nhello\nEOF\r\nls -la",
+   "cat"
+  ],
+  [
+   "cat <<\"E\\\nOF\"\nThe model's notes\nEOF\nwc -l notes.md",
+   "cat, wc"
+  ],
+  [
+   "cat <<\"E\\\"F\"\nThe model's notes\nE\"F\nwc -l notes.md",
+   "cat, wc"
+  ],
+  [
+   "cat <<\"E\\\\F\"\nThe model's notes\nE\\F\nwc -l notes.md",
+   "cat, wc"
+  ],
+  [
+   "cat <<\"E\\xF\"\nThe model's notes\nE\\xF\nwc -l notes.md",
+   "cat, wc"
+  ],
+  [
+   "cat <<\"E\\$F\"\nThe model's notes\nE$F\nwc -l notes.md",
+   "cat, wc"
+  ],
+  [
+   "cat <<\"E\\`F\"\nThe model's notes\nE`F\nwc -l notes.md",
+   "cat, wc"
+  ]
+ ],
+ "a line continuation joins the bytes around it": [
+  [
+   "echo a\\\n#b; ls -la",
+   "echo, ls"
+  ],
+  [
+   "echo a\\\\\n#b; ls -la",
+   "(own text)"
+  ],
+  [
+   "echo $\\\n((1 << 2))\nls -la",
+   "echo, ls"
+  ],
+  [
+   "x=\"$\\\n(id; ls)\"; wc -l x",
+   "id, ls, wc"
+  ],
+  [
+   "echo hi # comment\\\n# second; ls -la",
+   "(own text)"
+  ],
+  [
+   "cat <<'EOF\\'\nhi\nEOF\\\n# comment; ls -la",
+   "cat"
+  ],
+  [
+   "echo $(( $(printf \"\\\\\n\" | wc -c) ))\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $((1 <<\\\n 2))\nls -la",
+   "echo, ls"
+  ],
+  [
+   "cat <\\\n<'EOF'\nThe model's notes\nEOF\nwc -l notes.md",
+   "cat, wc"
+  ],
+  [
+   "grep x <\\\n<\\\n< \"it's\" && wc -l y",
+   "grep, wc"
+  ],
+  [
+   "files+\\\n=(a # it's\n b); ls -la; wc -l y",
+   "ls, wc"
+  ],
+  [
+   "# a\\\n(ls)\nwc -l y",
+   "ls, wc"
+  ],
+  [
+   "echo a\\\\\n(ls)\nwc -l y",
+   "echo, ls, wc"
+  ]
+ ],
+ "a part of a word hides no step after it": [
+  [
+   "echo \"$(( $(printf \"\\\\\n\" | wc -c) ))\"\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo \"$(( $(printf \"; rm x\") ))\"\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo \"$(( 2 \\) ))\"\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo \"$(( $(printf \")))\" | wc -c) ))\"\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(( $(printf \"(\" | wc -c) ))\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(( $(printf ')' | wc -c) ))\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(( $(printf '\\' | wc -c) ))\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(( 1 + $(echo 2 # don't\n) ))\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(( 1 + $( # don't\necho 2\n) ))\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(( 16#ff + 1 ))\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(( 1 + $(echo 2#1) ))\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(( 1 + $(printf %s $(echo 1)#2 | wc -c) ))\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(( 1 + $(printf %s \"$(echo 1)\"#2 | wc -c) ))\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(( 1 + $(printf %s $(( 1 + $(echo 2) ))#2 | wc -c) ))\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(( 1 + $(printf %s 'a'#2 | wc -c) ))\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(( $( (echo 2)# don't\n) ))\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(( 1 + $(printf %s <(echo 1)#2 | wc -c) ))\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(( 1 + $(printf %s >(cat >/dev/null)#2 | wc -c) ))\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(( 1 + $(printf %s <(echo 1)\\\n#2 | wc -c) ))\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo \"$(( $(echo \"$(printf \")))\" | wc -c)\") ))\"\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(( $(echo \"$(printf \")\")\" | wc -c) ))\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(( $(echo \"$(( 1 + $(printf \")\" | wc -c) ))\") ))\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(echo 1)#2; ls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(( 1 + 1 ))#2; ls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(printf %s $(echo 1)#2 | wc -c)\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo <(echo 1)#2; ls -la",
+   "echo, ls"
+  ],
+  [
+   "echo >(cat >/dev/null)#2; ls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(echo 1)\\\n#2; ls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(echo 1) #2; rm -rf x\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo <(echo 1) #2; rm -rf x\nls -la",
+   "echo, ls"
+  ],
+  [
+   "(echo 2)#2; rm -rf x\nls -la",
+   "echo, ls"
+  ],
+  [
+   "(echo # don't\n)\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo x\\ #notacomment; ls -la",
+   "echo, ls"
+  ],
+  [
+   "echo x\\;#notacomment; ls -la",
+   "echo, ls"
+  ],
+  [
+   "echo x\\\\ # don't\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo a # x\\\n# don't\nls -la",
+   "echo, ls"
+  ]
+ ],
+ "a pattern an array and a function keep their own comment rules": [
+  [
+   "echo test(N)#2; ls -la",
+   "echo, ls"
+  ],
+  [
+   "echo @(a|b)#2; ls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(( 1 + $(printf %s test(N)#2 | wc -c) ))\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(( 1 + $(printf %s @(a|b)#2 | wc -c) ))\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(( 1 + $(printf %s @(a|@(b|c))#2 | wc -c) ))\nls -la",
+   "echo, ls"
+  ],
+  [
+   "shopt -s extglob\necho @(a|b)#2; ls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(( $(f() { echo 2; }; f) ))\nls -la",
+   "echo, ls"
+  ],
+  [
+   "shopt -s extglob\necho @(#a|b)#2; ls -la",
+   "echo, ls"
+  ],
+  [
+   "shopt -s extglob\necho @(a|#b)#2; ls -la",
+   "echo, ls"
+  ],
+  [
+   "shopt -s extglob\necho +(#a)x; ls -la",
+   "echo, ls"
+  ],
+  [
+   "echo test(#qN); ls -la",
+   "echo, ls"
+  ],
+  [
+   "echo x\\ (#qN); ls -la",
+   "echo, ls"
+  ],
+  [
+   "echo x\\;(#qN); ls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(( $(printf %s x\\ (#qN) | wc -c) ))\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(( $(printf %s x\\;(#qN) | wc -c) ))\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(echo /tmp)(N)#2; ls -la",
+   "echo, ls"
+  ],
+  [
+   "echo /tmp(N)(.)#2; ls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(( $(printf %s /tmp(N)(.)#2 | wc -c) ))\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(( $(printf %s $(echo /tmp)(N)#2 | wc -c) ))\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(( $(printf %s /tmp\\ (N)#2 | wc -c) ))\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(( $(a=(\n 1 # don't\n 2\n); echo ${#a[@]}) ))\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(( $(a+=(\n 1 # don't\n 2\n); echo ${#a[@]}) ))\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(( $(a=( 1 # ) don't\n 2 ); echo ${#a[@]}) ))\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(( $(a=\\\n(\n 1 # don't\n 2\n); echo ${#a[@]}) ))\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(( $(a\\\n=(\n 1 # don't\n 2\n); echo ${#a[@]}) ))\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(( $(a+\\\n=(\n 1 # don't\n 2\n); echo ${#a[@]}) ))\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(( $(a=(1 2)# don't\necho ${#a[@]}) ))\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(( $(f( )# don't\n{ echo 2; }; f) ))\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(f( )# don't\n{ echo 2; }; f)\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(( $(<<<- a=(\n 1 # don't\n 2\n); echo ${#a[@]}) ))\nls -la",
+   "echo, ls"
+  ],
+  [
+   "<<<- a=(1 # don't\n); echo hi; ls -la",
+   "echo, ls"
+  ],
+  [
+   "echo hi > a=(x)#2; ls -la",
+   "echo, ls"
+  ],
+  [
+   "echo hi >| a=(x)#2; ls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(( $(echo hi > a=(x)#2; echo 1) ))\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo x\\ a=(#qN); ls -la",
+   "echo, ls"
+  ],
+  [
+   "echo 1a=(#qN); ls -la",
+   "echo, ls"
+  ],
+  [
+   "echo x\\;a=(#qN); ls -la",
+   "echo, ls"
+  ],
+  [
+   "# a=\\\n(echo subshell_ok)\nls -la",
+   "echo, ls"
+  ],
+  [
+   "#\\\na=(\n 1 # don't\n 2\n); echo ${#a[@]}\nls -la",
+   "echo, ls"
+  ],
+  [
+   "# path/to/dir\\\na=(\n 1 # don't\n 2\n); echo ${#a[@]}\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(( $(\n#\\\na=(\n 1 # don't\n 2\n); echo ${#a[@]}) ))\nls -la",
+   "echo, ls"
+  ],
+  [
+   "# c\na\\\n=(\n 1 # don't\n 2\n); echo ${#a[@]}\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(( $( # x\\\n(echo 1 # don't\n) ) ))\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(( $( # x\\\n\\\n(echo 1 # don't\n) ) ))\nls -la",
+   "echo, ls"
+  ],
+  [
+   "shopt -s extglob\necho @( )#2; ls -la",
+   "echo, ls"
+  ],
+  [
+   "shopt -s extglob\necho *( )#2; ls -la",
+   "echo, ls"
+  ],
+  [
+   "shopt -s extglob\necho +( )#2; ls -la",
+   "echo, ls"
+  ],
+  [
+   "shopt -s extglob\necho !( )#2; ls -la",
+   "echo, ls"
+  ],
+  [
+   "shopt -s extglob\necho ?( )#2; ls -la",
+   "echo, ls"
+  ],
+  [
+   "shopt -s extglob\necho @(\t)#2; ls -la",
+   "echo, ls"
+  ],
+  [
+   "shopt -s extglob\necho @()#2; ls -la",
+   "echo, ls"
+  ],
+  [
+   "shopt -s extglob\necho ${x#@( )#2}; ls -la",
+   "echo, ls"
+  ],
+  [
+   "shopt -s extglob\necho $(( $(printf %s @( )#2 | wc -c) ))\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(f\\@()# don't\n{ echo 2; }; f@)\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(f\\@( )# don't\n{ echo 2; }; f@)\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(f\\*\\\n( )# don't\n{ echo 2; }; f\\*)\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(( $(f\\@( )# don't\n{ echo 2; }; f@) ))\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(f\\?()# don't\n{ echo 2; }; f\\?)\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(f\\+( )# don't\n{ echo 2; }; f+)\nls -la",
+   "echo, ls"
+  ],
+  [
+   "echo $(f\\!()# don't\n{ echo 2; }; f!)\nls -la",
+   "echo, ls"
+  ],
+  [
+   "shopt -s extglob\necho f\\\\@( )#2; ls -la",
+   "echo, ls"
+  ],
+  [
+   "shopt -s extglob\necho f\\\\?( )#2 f\\\\+()#2 f\\\\!( )#2; ls -la",
+   "echo, ls"
+  ],
+  [
+   "shopt -s extglob\necho $(( $(printf %s f\\\\@( )#2 | wc -c) ))\nls -la",
+   "echo, ls"
+  ]
+ ]
+}
