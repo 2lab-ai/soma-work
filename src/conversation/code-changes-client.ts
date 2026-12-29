@@ -301,6 +301,14 @@ function chgOpen(cid) {
   }
   chgLoad(cid, 'start');
 }
+// The card opened (.prd/49 D1): its stored list is fetched now, so that the tab draws it the moment it is pressed,
+// however far the server is. Nothing is read anew for it, and nothing is drawn before the tab shows.
+function chgReady(cid) {
+  if (!cid || _chg.cid === cid) return;
+  chgCloseViewer();
+  _chg = chgFresh(cid, 'loading');
+  chgLoad(cid, '');
+}
 function chgFresh(cid, state) {
   return { cid: cid, doc: null, state: state, scope: 'all', closed: Object.create(null), files: Object.create(null), viewer: null, gen: _chg.gen + 1, treeClosed: Object.create(null), treeHidden: false, treeSig: '', node: null, run: null, skew: 0, live: false, askedAt: 0, lost: false, watch: null, seq: 0, heard: 0 };
 }
@@ -715,7 +723,8 @@ function chgNodeOffline() {
 }
 function chgPaint() {
   var el = chgEl();
-  if (!el) return;
+  // Only the section on screen holds nodes (psecClear): an answer that comes while another tab shows is kept, not drawn.
+  if (!el || (typeof _psec !== 'undefined' && _psec !== 'changes')) return;
   var html;
   var status = '<div class="chg-status" id="chg-status"><div class="chg-status-text"></div><button type="button" class="chg-refresh" data-chg-refresh="1" hidden>' + chgEsc(CHG_REFRESH) + '</button></div>';
   if (_chg.state === 'denied') html = '<div class="chg-empty">' + chgEsc(CHG_DENIED) + '</div>';

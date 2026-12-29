@@ -200,6 +200,7 @@ describe('the page', () => {
     expect(page).toContain("{ id: 'changes', label: '변경점'");
     expect(page).toContain('id="psec-changes" slot="changes"');
     expect(page).toContain('function chgOpen(cid)');
+    expect(page).toContain("_psec !== 'changes' && panelConvId && !isSiblingSession(s)) chgReady(panelConvId);");
     expect(page).toContain(CODE_CHANGES_CSS.trim().slice(0, 40));
     // .prd/49 D1 — 900 rows took the browser 65 ms to lay out, most of them off screen: those wait until scrolled to.
     expect(CODE_CHANGES_CSS).toMatch(
