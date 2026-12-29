@@ -71,8 +71,8 @@ const PROGRAM_SECRET_FLAGS: Readonly<Record<string, readonly string[]>> = {
   'nerdctl login': ['-p'],
   'helm registry': ['-p'],
 };
-/** A subcommand whose first operand is a credential: `vault login <token>`, `redis-cli auth <password>`. */
-const SECRET_OPERAND = new Set(['vault login', 'redis-cli auth']);
+/** A subcommand whose first operand is a credential: `vault login <token>`. */
+const SECRET_OPERAND = new Set(['vault login']);
 /** Config writers: the word after a key whose name says secret is its value (`npm config set …:_authToken x`). */
 const CONFIG_WRITERS = new Set([
   'git config',
@@ -194,17 +194,29 @@ export function maskJson(text: string): string {
   return out;
 }
 
-/** Mask the shapes a single word can carry a secret in (see the module comment). */
-function maskWord(word: string): string {
-  let w = String(redactSecrets(word.length > MAX_WORD_INPUT ? word.slice(0, MAX_WORD_INPUT) : word));
-  for (const re of PROVIDER_KEYS) w = w.replace(re, MASK);
-  w = w
+/** Mask what has the shape of a credential in any text: a known key, a header's value, a URL's password. */
+export function maskShapes(text: string): string {
+  let out = String(redactSecrets(text));
+  for (const re of PROVIDER_KEYS) out = out.replace(re, MASK);
+  return out
     .replace(INLINE_HEADER, (_m, name: string, sep: string) => `${name}${sep}${MASK}`)
     .replace(INLINE_SCHEME, (_m, scheme: string, sp: string) => `${scheme}${sp}${MASK}`)
     .replace(URL_PASSWORD, (_m, head: string) => `${head}:${MASK}@`)
     .replace(QUERY_PARAM, (m, sep: string, name: string) =>
       SECRET_QUERY_NAME.test(name) ? `${sep}${name}=${MASK}` : m,
-    )
+    );
+}
+
+/** Whether a line names, anywhere, a program (or `program subcommand`) that takes a credential as a plain word. */
+export function namesCredentialProgram(line: string): boolean {
+  const words = new Set(line.split(/[^\w.-]+/));
+  const rules = [...Object.keys(PROGRAM_SECRET_FLAGS), ...SECRET_OPERAND, ...CONFIG_WRITERS];
+  return [...words].some((w) => MYSQL_PROGRAM.test(w)) || rules.some((r) => r.split(' ').every((w) => words.has(w)));
+}
+
+/** Mask the shapes a single word can carry a secret in (see the module comment). */
+function maskWord(word: string): string {
+  const w = maskShapes(word.length > MAX_WORD_INPUT ? word.slice(0, MAX_WORD_INPUT) : word)
     .replace(HEX_RUN, MASK)
     .replace(RUN, (run) => (highEntropy(run) ? MASK : run));
   return w.length > MAX_WORD ? `${w.slice(0, MAX_WORD - 1)}…` : w;
