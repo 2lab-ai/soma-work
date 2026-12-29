@@ -1,0 +1,393 @@
+/**
+ * A project's page, its chat: the one conversation of the project. What is written goes to the project and to nothing
+ * else; the project says under its posts which tasks it gave work to, and the page keeps those as the board has them.
+ *
+ * What is sent has its own number (`requestId`) and shows at once. Sent again under that number it is the same post,
+ * so no answer from the server is no reason to ask the person what to do: 다시 보내기 is always safe.
+ *
+ * An answer is markdown, drawn by the UI library's own renderer (ai-answer.js), which escapes everything first. Until
+ * that is loaded it shows as text.
+ *
+ * Client script: String.raw, no `${…}` and no backticks (ships byte for byte). `CH_LIMITS`: the page's (projects-page.ts).
+ */
+
+export const PROJECT_CHAT_JS = String.raw`
+var CH_WAIT_MS = 90000;
+// How near the end of the conversation still counts as reading along.
+var CH_NEAR = 120;
+// posts: every one the page has, the oldest first. sending: what the server has not taken yet, { id, text, files, at,
+// state, error }. reply: what is being written, { text, doing }.
+var _ch = { posts: [], more: false, reached: false, busy: null, reply: null, sending: [], line: Promise.resolve(), seen: 0, loaded: false, md: null, follow: true };
+
+// ── What came from the server ──
+function chTake(chat) {
+  if (!chat || !chat.posts) return;
+  var next = chat.posts;
+  var first = next[0];
+  var at = -1;
+  for (var i = 0; first && i < _ch.posts.length; i++) if (_ch.posts[i].id === first.id) at = i;
+  // Older pages that were read stay above; after a gap they would read as if nothing were missing.
+  if (at > 0) next = _ch.posts.slice(0, at).concat(next);
+  else _ch.reached = false;
+  if (!_ch.reached) _ch.more = chat.more === true;
+  _ch.posts = next;
+  _ch.busy = chat.busy || null;
+  if (!_ch.busy) _ch.reply = null;
+  _ch.loaded = true;
+  _ch.sending = _ch.sending.filter(function (s) { return !pjFind(next, 'requestId', s.id); });
+  chKeep();
+  chPaint();
+}
+function chMessage(m) {
+  if (m.type === 'chat') { _ch.seen++; chTake(m.chat); }
+  if (m.type === 'reply') { _ch.reply = _ch.busy ? m.reply : null; chPaint(); }
+}
+async function chRead() {
+  var seen = _ch.seen;
+  var r = await pjRead(pjUrl(_pp.id, '/chat'));
+  // What the socket brought meanwhile is newer.
+  if (r.ok && seen === _ch.seen) chTake(r.data);
+  else if (!r.ok && !_ch.loaded) chNote('fail', r.error);
+}
+PJ_ACTS.chMore = async function (btn) {
+  var first = _ch.posts[0];
+  if (!first) return;
+  pjBusy(btn, true);
+  var r = await pjRead(pjUrl(_pp.id, '/chat?before=' + encodeURIComponent(first.id)));
+  pjBusy(btn, false);
+  if (!r.ok) { pjToast({ title: '앞의 대화를 읽지 못했습니다', description: r.error, tone: 'error', duration: 8000 }); return; }
+  if (_ch.posts[0] !== first && _ch.posts[0].id !== first.id) return;
+  var box = pjEl('ch-scroll');
+  var below = box.scrollHeight - box.scrollTop;
+  _ch.posts = r.data.posts.concat(_ch.posts);
+  _ch.reached = true;
+  _ch.more = r.data.more === true;
+  _ch.follow = false;
+  chPaint();
+  // What was being read stays where it was.
+  box.scrollTop = box.scrollHeight - below;
+};
+
+// ── Saying something ──
+function chStore() {
+  return 'soma-project-chat:' + _pp.id;
+}
+function chKeep() {
+  var box = pjEl('ch-composer');
+  var kept = {
+    text: (box && box.value) || '',
+    // Files are not kept: without them the words come back to be sent anew.
+    sending: _ch.sending.map(function (s) { return { id: s.id, text: s.text, at: s.at, files: s.files.length }; }),
+  };
+  try {
+    if (!kept.text && !kept.sending.length) localStorage.removeItem(chStore());
+    else localStorage.setItem(chStore(), JSON.stringify(kept));
+  } catch (_e) {}
+}
+function chRestore() {
+  var kept = null;
+  try { kept = JSON.parse(localStorage.getItem(chStore()) || 'null'); } catch (_e) {}
+  kept = kept || {};
+  var text = typeof kept.text === 'string' ? kept.text : '';
+  var sending = Array.isArray(kept.sending) ? kept.sending : [];
+  for (var i = 0; i < sending.length; i++) {
+    var s = sending[i];
+    if (!s || typeof s.text !== 'string' || !/^pj-[0-9a-f]+$/.test(String(s.id))) continue;
+    if (s.files) { text = [text, s.text].filter(Boolean).join('\n\n'); continue; }
+    var item = { id: s.id, text: s.text, at: Number(s.at) || Date.now(), files: [], state: 'sending', error: '' };
+    _ch.sending.push(item);
+    chQueue(item);
+  }
+  return text;
+}
+// Not randomUUID: a browser has that only over https, and the dashboard is also opened by its plain address.
+function chNewId() {
+  var bytes = new Uint8Array(12);
+  crypto.getRandomValues(bytes);
+  var id = 'pj-';
+  for (var i = 0; i < bytes.length; i++) id += ('0' + bytes[i].toString(16)).slice(-2);
+  return id;
+}
+function chFile(file) {
+  return new Promise(function (resolve, reject) {
+    var reader = new FileReader();
+    reader.onerror = function () { reject(reader.error); };
+    reader.onload = function () { resolve({ name: file.name, mimetype: file.type || 'application/octet-stream', data: String(reader.result).split(',')[1] || '' }); };
+    reader.readAsDataURL(file);
+  });
+}
+// One after the other: they arrive in the order they were written.
+function chQueue(item) {
+  _ch.line = _ch.line.then(function () { return chPost(item); });
+}
+async function chPost(item) {
+  if (_ch.sending.indexOf(item) < 0) return;
+  var files;
+  try { files = await Promise.all(item.files.map(chFile)); } catch (_e) {
+    chGiveBack(item, '붙인 파일을 읽지 못했습니다. 파일을 다시 붙여 주세요');
+    return;
+  }
+  var r = await apiWrite('POST', pjUrl(_pp.id, '/chat'), { requestId: item.id, text: item.text, attachments: files }, CH_WAIT_MS);
+  if (r.ok) {
+    item.state = 'sent';
+    chPaint();
+    chRead();
+    return;
+  }
+  if (r.status && r.status < 500 && r.status !== 401 && r.status !== 408 && r.status !== 429) { chGiveBack(item, r.error); return; }
+  item.state = 'failed';
+  item.error = r.error;
+  chPaint();
+}
+// Refused, so nothing was said: the words go back to be changed.
+function chGiveBack(item, why) {
+  _ch.sending = _ch.sending.filter(function (s) { return s !== item; });
+  var box = pjEl('ch-composer');
+  if (!box.value) box.value = item.text;
+  if (item.files.length && box.addFiles) box.addFiles(item.files);
+  chNote('fail', why);
+  chKeep();
+  chPaint();
+}
+function chSay(text, files) {
+  chNote('', '');
+  var item = { id: chNewId(), text: text, files: files || [], at: Date.now(), state: 'sending', error: '' };
+  _ch.sending.push(item);
+  _ch.follow = true;
+  chKeep();
+  chPaint();
+  chQueue(item);
+}
+PJ_ACTS.chResend = function (btn) {
+  var item = pjFind(_ch.sending, 'id', btn.getAttribute('data-id'));
+  if (!item || item.state !== 'failed') return;
+  item.state = 'sending';
+  chPaint();
+  chQueue(item);
+};
+PJ_ACTS.chAgain = async function (btn) {
+  pjBusy(btn, true);
+  var r = await apiWrite('POST', pjUrl(_pp.id, '/chat/posts/' + encodeURIComponent(btn.getAttribute('data-id')) + '/again'), {});
+  pjBusy(btn, false);
+  if (!r.ok) pjToast({ title: '다시 묻지 못했습니다', description: r.error, tone: 'error', duration: 8000 });
+  chRead();
+};
+PJ_ACTS.chStop = async function (btn) {
+  pjBusy(btn, true);
+  // The one that is on the page: by the time this arrives the next may be under way.
+  var r = await apiWrite('POST', pjUrl(_pp.id, '/chat/stop'), { turn: _ch.busy ? _ch.busy.turn : '' });
+  pjBusy(btn, false);
+  if (!r.ok) pjToast({ title: '멈추지 못했습니다', description: r.error, tone: 'error', duration: 8000 });
+};
+PJ_ACTS.chStart = async function (btn) {
+  pjBusy(btn, true);
+  var r = await apiWrite('POST', pjUrl(_pp.id, '/chat/suggestions/' + encodeURIComponent(btn.getAttribute('data-id'))), {}, CH_WAIT_MS);
+  pjBusy(btn, false);
+  if (!r.ok) pjToast({ title: '시작하지 못했습니다', description: r.error, tone: 'error', duration: 12000 });
+  chRead();
+};
+// Over the field: what came of a word that did not go. '' clears it.
+function chNote(tone, text) {
+  pjPaint(pjEl('ch-note'), text ? '<p class="ui-status-line" data-tone="' + tone + '">' + esc(text) + '</p>' : '');
+}
+
+// ── What a post shows ──
+// A link to a task of this project opens it beside the chat; any other goes to its own tab.
+function chLink(href, label) {
+  var here = location.origin + '/dashboard/projects/' + encodeURIComponent(_pp.id) + '#task=';
+  if (href.indexOf(here) === 0) {
+    var id = decodeURIComponent(href.slice(here.length));
+    return '<a href="#task=' + escAttr(encodeURIComponent(id)) + '" data-task="' + escAttr(id) + '">' + label + '</a>';
+  }
+  return '<a href="' + escAttr(href) + '" target="_blank" rel="noopener noreferrer">' + label + '</a>';
+}
+function chText(text) {
+  if (!_ch.md) return '<p class="ch-plain">' + esc(text) + '</p>';
+  // The renderer makes links of whole addresses alone.
+  var whole = String(text).replace(/\]\(\/dashboard\//g, '](' + location.origin + '/dashboard/');
+  return _ch.md.answerMarkdown(_ch.md.answerLinkify(whole), chLink);
+}
+var CH_GROUPS = { answer: ['답 필요', 'wait'], review: ['검토할 것', 'done'], running: ['진행 중', 'run'], resting: ['쉬는 중', 'idle'], done: ['끝남', 'idle'] };
+function chTaskOf(ref) {
+  var tasks = (_pp.view && _pp.view.tasks) || [];
+  if (ref.taskId) return ppTask(ref.taskId);
+  return ref.threadKey ? pjFind(tasks, 'thread', ref.threadKey) : null;
+}
+function chChip(ref) {
+  var t = chTaskOf(ref);
+  var how = { 'new': '새 작업', again: '이어서' }[ref.how];
+  var tag = how ? '<span class="ch-how">' + how + '</span>' : '';
+  if (!t) return ref.how === 'new' ? '<li><span class="ch-chip"><span class="ui-spinner is-sm" aria-hidden="true"></span>' + tag + '<span class="ch-name">시작하는 중</span></span></li>' : '';
+  var state = PP_NOTES[t.note] ? [PP_NOTES[t.note].label, PP_NOTES[t.note].tone] : CH_GROUPS[t.group] || ['', 'idle'];
+  return '<li><button type="button" class="ch-chip" data-act="chOpen" data-task="' + escAttr(t.taskId) + '" data-fk="' + escAttr('chip:' + t.taskId) + '" title="' + escAttr(ppTaskName(t)) + '">' + tag
+    + '<span class="ch-name">' + esc(ppTaskName(t)) + '</span>' + ppChip(state[0], state[1]) + '</button></li>';
+}
+function chSuggestion(s, old) {
+  var t = s.started ? chTaskOf(s.started) : null;
+  var end = s.state === 'started' ? (t ? '<button type="button" class="ui-btn is-sm" data-act="chOpen" data-task="' + escAttr(t.taskId) + '">작업 보기</button>' : '<span class="ui-status" data-tone="done">시작함</span>')
+    : s.state === 'starting' ? '<span class="ui-status" data-tone="run">시작하는 중</span>'
+    : ppCan('instruct') && !ppArchived() && !old ? '<button type="button" class="ui-btn is-sm" data-act="chStart" data-id="' + escAttr(s.id) + '" data-fk="' + escAttr('start:' + s.id) + '">시작하기</button>' : '';
+  return '<li class="ch-idea"><div><strong>' + esc(s.title) + '</strong>' + (s.context ? '<p>' + esc(s.context) + '</p>' : '') + '</div>' + end + '</li>';
+}
+function chFiles(files) {
+  var out = '';
+  for (var i = 0; files && i < files.length; i++) {
+    var f = files[i];
+    var url = f.id ? pjUrl(_pp.id, '/chat/files/' + encodeURIComponent(f.id)) : '';
+    var picture = /^image\/(png|jpeg|gif|webp)$/.test(f.mimetype || '');
+    out += !url ? '<li><span class="ui-chip is-sm">' + esc(f.name) + '</span></li>'
+      : picture ? '<li><a href="' + escAttr(url) + '" target="_blank" rel="noopener"><img src="' + escAttr(url) + '" alt="' + escAttr(f.name) + '" loading="lazy"></a></li>'
+      : '<li><a class="ui-chip is-sm" href="' + escAttr(url) + '" download="' + escAttr(f.name) + '">' + esc(f.name) + '</a></li>';
+  }
+  return out ? '<ul class="ch-files">' + out + '</ul>' : '';
+}
+function chLine(tone, text, more) {
+  return '<p class="ch-line" data-tone="' + tone + '">' + esc(text) + (more || '') + '</p>';
+}
+// The question about a post that waits for the project's owner; under the last of the posts it asks about.
+function chAsk(post) {
+  var asks = (_pp.view && _pp.view.asks) || [];
+  for (var i = 0; i < asks.length; i++) {
+    var posts = asks[i].posts;
+    if (!posts || posts.indexOf(post.id) < 0) continue;
+    return posts[posts.length - 1] === post.id && !asks[i].mine ? '<div class="ch-ask"><p>허락하면 ' + esc(post.name || '') + '님의 계정과 비용으로 답하고 작업을 시킵니다.</p>' + peAnswers(asks[i], '이번만 허용') + '</div>' : '';
+  }
+  return '';
+}
+var CH_STATES = {
+  queued: ['idle', '앞의 말에 답한 뒤 이어서 답합니다'],
+  refused: ['fail', '허락받지 못해 답하지 않았습니다'],
+  dropped: ['idle', '프로젝트를 보관해서 답하지 않았습니다'],
+};
+function chPerson(p) {
+  var state = '';
+  if (p.state === 'held') state = chLine('wait', p.mine ? ppOwnerName() + '님의 허락을 기다립니다. 허락하면 답합니다' : '허락을 기다리는 말입니다') + chAsk(p);
+  else if (p.state === 'failed') state = chLine('fail', p.error || '답하지 못했습니다', p.mine && !ppArchived() && !p.old ? ' <button type="button" class="ui-btn is-sm" data-act="chAgain" data-id="' + escAttr(p.id) + '" data-fk="' + escAttr('again:' + p.id) + '">다시 묻기</button>' : '');
+  else if (CH_STATES[p.state] && (p.state !== 'queued' || _ch.busy)) state = chLine(CH_STATES[p.state][0], CH_STATES[p.state][1]);
+  return '<div class="ch-who"><strong>' + esc(p.name || '') + '</strong><span>' + pjAgo(p.at) + '</span></div>' + (p.text ? '<div class="ch-say">' + esc(p.text) + '</div>' : '') + chFiles(p.files) + state;
+}
+var CH_CUTS = {
+  stopped: '여기서 멈췄습니다. 이미 작업에 시킨 일은 계속합니다',
+  limit: '한 번에 할 수 있는 만큼 하고 멈췄습니다. 이어서 하려면 말해 주세요',
+  failed: '끝까지 답하지 못했습니다. 이미 작업에 시킨 일은 계속합니다',
+};
+function chProject(p) {
+  return '<div class="ch-who"><strong>' + esc(ppProject().name) + '</strong><span>' + pjAgo(p.at) + '</span></div>'
+    + (p.text ? '<div class="ch-text">' + chText(p.text) + '</div>' : '')
+    + (p.tasks ? '<ul class="ch-chips" aria-label="작업">' + p.tasks.map(chChip).join('') + '</ul>' : '')
+    + (p.suggestions ? '<ul class="ch-ideas" aria-label="제안">' + p.suggestions.map(function (s) { return chSuggestion(s, p.old); }).join('') + '</ul>' : '')
+    + (CH_CUTS[p.cut] ? chLine('idle', CH_CUTS[p.cut]) : '');
+}
+function chSending(s) {
+  var state = s.state === 'failed' ? chLine('fail', '보내지 못했습니다. ' + s.error, ' <button type="button" class="ui-btn is-sm" data-act="chResend" data-id="' + escAttr(s.id) + '" data-fk="' + escAttr('resend:' + s.id) + '">다시 보내기</button>') : chLine('idle', '보내는 중');
+  return '<div class="ch-who"><strong>나</strong></div>' + (s.text ? '<div class="ch-say">' + esc(s.text) + '</div>' : '') + chFiles(s.files) + state;
+}
+var CH_DOING = {
+  list_tasks: '작업을 찾는 중',
+  read_task: '작업의 답을 읽는 중',
+  find_posts: '앞의 대화를 찾는 중',
+  read_post: '앞의 대화를 읽는 중',
+  start_task: '새 작업을 시작하는 중',
+  instruct_task: '작업에 시키는 중',
+  pass_answer: '작업에 답을 전하는 중',
+  suggest_tasks: '제안을 쓰는 중',
+  project_memory: '메모리에 적는 중',
+};
+function chWriting() {
+  var r = _ch.reply || {};
+  var doing = CH_DOING[r.doing] || (r.text ? '쓰는 중' : _ch.busy.kind === 'report' ? '작업 소식을 정리하는 중' : '생각하는 중');
+  return '<div class="ch-who"><strong>' + esc(ppProject().name) + '</strong></div>' + (r.text ? '<div class="ch-text">' + chText(r.text) + '</div>' : '')
+    + '<p class="ch-line" data-tone="run"><span class="ui-spinner is-sm" aria-hidden="true"></span>' + doing
+    + (_ch.busy.stops ? ' <button type="button" class="ui-btn is-sm" data-act="chStop" data-fk="chStop">멈추기</button>' : '') + '</p>';
+}
+
+// ── Painting ──
+function chPaint() {
+  if (!_pp.view) return;
+  var box = pjEl('ch-scroll');
+  var rows = [];
+  var i;
+  for (i = 0; i < _ch.posts.length; i++) {
+    var p = _ch.posts[i];
+    rows.push(p.by === 'person' ? { k: p.id, h: chPerson(p), c: 'ch-post is-person' + (p.mine ? ' is-mine' : '') } : { k: p.id, h: chProject(p), c: 'ch-post' });
+  }
+  for (i = 0; i < _ch.sending.length; i++) rows.push({ k: 'send:' + _ch.sending[i].id, h: chSending(_ch.sending[i]), c: 'ch-post is-person is-mine' });
+  if (_ch.busy) rows.push({ k: 'reply', h: chWriting(), c: 'ch-post' });
+  var newest = rows.length ? rows[rows.length - 1].k : '';
+  pjPaintRows(pjEl('ch-posts'), rows);
+  pjShow('ch-loading', !_ch.loaded);
+  pjShow('ch-more', _ch.more && _ch.posts.length > 0);
+  pjShow('ch-empty', _ch.loaded && !rows.length && !ppArchived());
+  if (_ch.follow) chEnd();
+  else if (_ch.newest && newest !== _ch.newest) pjShow('ch-down', true);
+  _ch.newest = newest;
+  if (box.scrollHeight <= box.clientHeight) pjShow('ch-down', false);
+  chPaintField();
+}
+function chEnd() {
+  var box = pjEl('ch-scroll');
+  box.scrollTop = box.scrollHeight;
+}
+PJ_ACTS.chDown = function () {
+  _ch.follow = true;
+  chEnd();
+  pjShow('ch-down', false);
+};
+function chPaintField() {
+  var box = pjEl('ch-composer');
+  if (!box || !_pp.view) return;
+  var guest = !ppCan('instruct');
+  var admin = guest && _pjAdmin && adminModeOn();
+  var data = {
+    label: '프로젝트에 말하기',
+    placeholder: '이 프로젝트에 묻거나 시킬 일을 적어 주세요',
+    maxLength: CH_LIMITS.maxPromptChars,
+    maxFiles: CH_LIMITS.maxFiles,
+    maxFileSize: CH_LIMITS.maxFileBytes,
+    maxTotalBytes: CH_LIMITS.maxTotalBytes,
+    attach: true,
+    image: true,
+    camera: true,
+    voice: false,
+    hint: true,
+    minRows: 2,
+    maxRows: 8,
+    disabled: ppArchived() ? '보관한 프로젝트에는 말할 수 없습니다' : false,
+  };
+  var key = JSON.stringify(data);
+  if (box._chData !== key) {
+    box._chData = key;
+    box.data = data;
+  }
+  pjPaint(pjEl('ch-about'), ppArchived() || !guest ? '' : admin ? '<p>관리자 모드라서 묻지 않고 바로 답합니다. 지시한 작업의 허락 목록에 내 이름이 올라갑니다.</p>'
+    : '<p>프로젝트를 만든 ' + esc(ppOwnerName()) + '님에게 먼저 묻습니다. 허락하면 내 계정과 비용으로 답하고 작업을 시킵니다.</p>' + (_pjAdmin ? peAdminBtn() : ''));
+}
+PJ_ACTS.chOpen = function (el) {
+  tsOpen(el.getAttribute('data-task'));
+};
+
+function chInit() {
+  var box = pjEl('ch-composer');
+  var kept = chRestore();
+  if (kept) {
+    // Before the element is there its text is what it starts with.
+    if (window.customElements && customElements.whenDefined && !customElements.get('ui-composer')) customElements.whenDefined('ui-composer').then(function () { if (!box.value) box.value = kept; });
+    else box.value = kept;
+  }
+  box.addEventListener('ui-submit', function (e) {
+    if (ppArchived()) { e.preventDefault(); return; }
+    chSay(e.detail.text, e.detail.files);
+  });
+  box.addEventListener('ui-input', function () { chNote('', ''); chKeep(); });
+  var list = pjEl('ch-scroll');
+  list.addEventListener('scroll', function () {
+    _ch.follow = list.scrollHeight - list.scrollTop - list.clientHeight < CH_NEAR;
+    if (_ch.follow) pjShow('ch-down', false);
+  }, { passive: true });
+  // Pictures and fonts come later than the words.
+  if (window.ResizeObserver) new ResizeObserver(function () { if (_ch.follow) chEnd(); }).observe(pjEl('ch-posts'));
+  var lib = pjEl('ch-posts').getAttribute('data-md');
+  if (lib) import(lib).then(function (md) { _ch.md = md; chPaint(); }).catch(function () {});
+  chRead();
+}
+`;

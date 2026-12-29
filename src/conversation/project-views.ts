@@ -8,8 +8,18 @@
 import { isEnvironmentUser } from '../env-users';
 import { getInstructionApprovals } from '../instruction-approval';
 import { type ProjectViewer, projectsOn, type SeenProject, seenProjects } from '../projects/access';
-import { boardOfSeen, byThread, type ProjectBoard, type ProjectTaskView, projectBoard } from '../projects/board';
+import {
+  boardOfSeen,
+  byNumber,
+  byThread,
+  type ProjectBoard,
+  type ProjectTaskView,
+  projectBoard,
+} from '../projects/board';
+import { getProjectChats, isChatAsk } from '../projects/chat/active';
+import { type ChatUsage, openUsage } from '../projects/chat/store';
 import { sessionKeyOfTask } from '../projects/lifecycle';
+import type { ProjectUsage } from '../projects/usage';
 import { type Project, projectVault } from '../projects/vault';
 import { userSettingsStore } from '../user-settings-store';
 import { liveCardOf, ownerNameOf } from './dashboard';
@@ -61,6 +71,22 @@ function nowOf(board: ProjectBoard) {
     }));
 }
 
+/**
+ * What the project's chat itself used, apart from its tasks. As with the tasks, what went into private ones is in no sum
+ * of someone who may not see them: only the owner and the admins see them all. `unread`: it is missing from the sums,
+ * and the project says so.
+ */
+function chatUsageOf(viewer: ProjectViewer, { project, isOwner }: SeenProject): { usage?: ChatUsage; unread?: true } {
+  try {
+    const chat = getProjectChats()?.chat(project.id);
+    if (!chat?.exists()) return {};
+    return { usage: isOwner || viewer.isAdmin === true ? chat.read().usage : openUsage(chat.read()) };
+  } catch {
+    // Why is in the log of the chat's own request, which the page makes beside this.
+    return { unread: true };
+  }
+}
+
 /** The projects the viewer sees, the last used first. */
 export function projectRows(viewer: ProjectViewer, boardOf: BoardOf = boardsOnce()) {
   return seenProjects(viewer)
@@ -78,7 +104,7 @@ export function projectRows(viewer: ProjectViewer, boardOf: BoardOf = boardsOnce
         ...(seen.isOwner ? { mine: true as const } : {}),
         ...(seen.instructs ? { instructs: true as const } : {}),
         counts: board.counts,
-        costUsd: board.costUsd,
+        costUsd: board.costUsd + (chatUsageOf(viewer, seen).usage?.costUsd ?? 0),
         lastActivityAt: activityOf(project, board),
         now: project.status === 'archived' ? [] : nowOf(board),
         ...(asks ? { asks } : {}),
@@ -167,25 +193,40 @@ function asksOf(viewer: ProjectViewer, seen: SeenProject) {
   const answers = seen.isOwner || viewer.isAdmin === true;
   return all
     .filter((ask) => answers || ask.requesterId === viewer.userId)
-    .map(({ requestId, requesterId, requesterName, count, preview, createdAt, expiresAt, sessionKey, newTask }) => ({
-      requestId,
-      requesterId,
-      requesterName: requesterName || ownerNameOf(requesterId),
-      ...(requesterId === viewer.userId && !seen.isOwner ? { mine: true as const } : {}),
-      count,
-      preview,
-      createdAt,
-      expiresAt,
-      newTask,
-      sessionKey,
-    }));
+    .map(
+      ({ requestId, requesterId, requesterName, count, preview, createdAt, expiresAt, sessionKey, newTask, held }) => ({
+        requestId,
+        requesterId,
+        requesterName: requesterName || ownerNameOf(requesterId),
+        ...(requesterId === viewer.userId && !seen.isOwner ? { mine: true as const } : {}),
+        count,
+        preview,
+        createdAt,
+        expiresAt,
+        newTask,
+        sessionKey,
+        // Written in the project's chat: the page asks under those posts.
+        ...(isChatAsk(sessionKey) ? { posts: held } : {}),
+      }),
+    );
 }
+
+const withChat = (usage: ProjectUsage, chat: ChatUsage): ProjectUsage => ({
+  ...usage,
+  tokens: {
+    input: usage.tokens.input + chat.tokens.input,
+    output: usage.tokens.output + chat.tokens.output,
+    cacheWrite: usage.tokens.cacheWrite + chat.tokens.cacheWrite,
+    cacheRead: usage.tokens.cacheRead + chat.tokens.cacheRead,
+  },
+});
 
 export function projectView(viewer: ProjectViewer, seen: SeenProject, boardOf: BoardOf = boardsOnce()) {
   const { project, isOwner, inside, instructs } = seen;
   const board = boardFor(viewer, seen, boardOf);
   const manages = isOwner || viewer.isAdmin === true;
-  const titles = new Map(board.tasks.map((task) => [task.taskId, task.title]));
+  const { usage: chat, unread } = chatUsageOf(viewer, seen);
+  const tasks = byNumber(board);
   const vault = projectVault();
   return {
     project: projectJson(project, seen),
@@ -200,6 +241,8 @@ export function projectView(viewer: ProjectViewer, seen: SeenProject, boardOf: B
       create: projectsOn(viewer.userId),
     },
     ...board,
+    ...(chat ? { chatUsage: chat, costUsd: board.costUsd + chat.costUsd, usage: withChat(board.usage, chat) } : {}),
+    ...(unread ? { chatUnread: true as const } : {}),
     tasks: board.tasks.map((task) => {
       // Of the project's owner who is not in that conversation: its card and its log are not theirs to open.
       const { sessionKey, conversationId, ...rest } = task;
@@ -219,11 +262,13 @@ export function projectView(viewer: ProjectViewer, seen: SeenProject, boardOf: B
     }),
     lastActivityAt: activityOf(project, board),
     ...(inside ? { memoryRev: memoryRevOf(project.id) } : {}),
-    ...(manages ? { people: peopleOf(project, (taskId) => titles.get(taskId)) } : {}),
+    ...(manages
+      ? { people: peopleOf(project, (taskId) => board.tasks.find((task) => task.taskId === taskId)?.title) }
+      : {}),
     asks: asksOf(viewer, seen),
     crons: cronsOf(viewer, seen, (sessionKey) => {
       const taskId = vault.lastOfThread(sessionKey)?.record.taskId;
-      return board.tasks.some((task) => task.taskId === taskId) ? taskId : undefined;
+      return taskId && tasks.get(taskId)?.taskId;
     }),
     /** The list beside the project. */
     projects: projectRows(viewer, boardOf),

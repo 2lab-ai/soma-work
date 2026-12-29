@@ -8,8 +8,9 @@ const PROJECT = 'p-0123456789abcdef';
 
 async function launch(change: Partial<NewTaskSubmission> = {}, starts = true) {
   const handleMessage = vi.fn(async () => {});
+  const postMessage = vi.fn(async (..._message: unknown[]) => ({ ts: '1792735000.000100' }));
   const deps = {
-    postMessage: async () => ({ ts: '1792735000.000100' }),
+    postMessage,
     getUserName: async () => 'Owner',
     uploadFiles: async () => [],
     postThreadNotice: async () => {},
@@ -36,7 +37,7 @@ async function launch(change: Partial<NewTaskSubmission> = {}, starts = true) {
   };
   const result = await launchNewTask('U0OWNER1', submission, deps);
   expect(handleMessage).toHaveBeenCalledTimes(1);
-  return { result, event: (handleMessage.mock.calls as unknown[][])[0][0] };
+  return { result, event: (handleMessage.mock.calls as unknown[][])[0][0], root: postMessage.mock.calls[0] };
 }
 
 describe('launchNewTask in a project', () => {
@@ -60,5 +61,20 @@ describe('launchNewTask in a project', () => {
     const { event, result } = await launch({ projectId: PROJECT, unasked: 'admin' });
     expect(result.status).toBe('running');
     expect(event).toMatchObject({ routeContext: ADMIN_MODE_ROUTE });
+  });
+
+  it('of the project’s chat: under the order’s number and title, whatever else the person has open', async () => {
+    const { event, root } = await launch({
+      projectId: PROJECT,
+      projectOrder: { id: 'o-0123456789abcdef', title: 'Paint it', letInBy: 'U0OWNER2' },
+    });
+    // The thread's header says it too, and not the start of the instruction.
+    expect(JSON.stringify(root)).toContain('Paint it');
+    expect(JSON.stringify(root)).not.toContain('release notes');
+    expect(event).toMatchObject({
+      taskTitle: 'Paint it',
+      dashboardClientRef: 'o-0123456789abcdef',
+      routeContext: { skipAutoBotThread: true, userTaskSameWorkOk: true, projectLetInBy: 'U0OWNER2' },
+    });
   });
 });

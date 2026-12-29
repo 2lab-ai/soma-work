@@ -59,6 +59,9 @@ export interface ProjectDefaults {
   /** The model's nickname, as the new-task form names it. */
   model?: string;
   effort?: string;
+  /** What the project's chat itself thinks with, apart from its tasks. Not there: what the person who speaks uses. */
+  chatModel?: string;
+  chatEffort?: string;
 }
 
 /**
@@ -155,6 +158,10 @@ export interface ProjectTask {
   turn?: RecordedTurn;
   /** The one that was cut last, until another one is with the model or a person closed the task. */
   cut?: TaskCut;
+  /** The name (`RecordedTurn.at`) of the turn that ended last, until the project's chat has heard of it. */
+  unheard?: number;
+  /** The ids its turns were opened with (`RecordedTurn.ref`), the last ones: whoever sent a message asks here whether it arrived. */
+  took?: string[];
   /** The record's file cannot be read: only its membership is known. */
   damaged?: true;
 }
@@ -230,7 +237,7 @@ const isCount = (value: unknown): value is number => typeof value === 'number' &
 
 /** Counts and turns that are not as they should be are left out: the task stays, and the sums go without them. */
 function withoutBadParts(task: ProjectTask): ProjectTask {
-  const { tokens, work, turn, cut, ...rest } = task;
+  const { tokens, work, turn, cut, unheard, took, ...rest } = task;
   const tokensOk =
     isRecord(tokens) && ['input', 'output', 'cacheWrite', 'cacheRead'].every((key) => isCount(tokens[key]));
   const workOk =
@@ -244,7 +251,16 @@ function withoutBadParts(task: ProjectTask): ProjectTask {
     ...(workOk ? { work } : {}),
     ...(isRecord(turn) && isCount(turn.at) ? { turn } : {}),
     ...(isRecord(cut) && isCount(cut.at) && isCount(cut.since) ? { cut } : {}),
+    ...(isCount(unheard) ? { unheard } : {}),
+    ...(Array.isArray(took) && took.every((ref) => typeof ref === 'string') ? { took } : {}),
   };
+}
+
+const TOOK_MAX = 20;
+/** The record with the message of its open turn among those it took. */
+function withTaken<T extends Pick<ProjectTask, 'turn' | 'took'>>(record: T): T {
+  const ref = record.turn?.ref;
+  return ref ? { ...record, took: [...(record.took ?? []).filter((id) => id !== ref), ref].slice(-TOOK_MAX) } : record;
 }
 
 /** The words the project keeps: a summary that went away (the next request wipes it) takes no known result with it. */
@@ -637,7 +653,7 @@ export class ProjectVault {
     const held = this.members.get(record.taskId);
     if (held === projectId) return { ok: true };
     if (held) return refuse('invalid', '이미 다른 프로젝트에 속한 작업입니다');
-    this.saveRecord(projectId, { ...record, joinedAt: this.now() });
+    this.saveRecord(projectId, { ...withTaken(record), joinedAt: this.now() });
     this.members.set(record.taskId, projectId);
     return { ok: true };
   }
@@ -657,6 +673,7 @@ export class ProjectVault {
         ...(from && !from.damaged ? knownBefore(from, record) : {}),
         ...(from?.joinedLate ? { joinedLate: true as const } : {}),
         ...(from?.allowed ? { allowed: from.allowed } : {}),
+        ...(from?.took ? { took: from.took } : {}),
         joinedAt: from?.joinedAt || this.now(),
       });
     } else atomicWriteJson(this.taskFile(projectId, record.taskId), {});
@@ -673,7 +690,10 @@ export class ProjectVault {
     const record = this.writable(taskId);
     if (!record) return;
     const lost = turn.request ? undefined : record.kept.cut?.request;
-    this.saveRecord(record.projectId, { ...record.kept, turn: { ...turn, ...(lost ? { request: lost } : {}) } });
+    this.saveRecord(
+      record.projectId,
+      withTaken({ ...record.kept, turn: { ...turn, ...(lost ? { request: lost } : {}) } }),
+    );
   }
 
   /** The turn of this name ended; one that is open since is another. */
@@ -681,7 +701,13 @@ export class ProjectVault {
     this.loaded();
     const open = [...this.records.values()].find((record) => record.turn?.at === at);
     const record = open && this.writable(open.taskId);
-    if (record) this.saveRecord(record.projectId, { ...record.kept, turn: undefined });
+    if (record) this.saveRecord(record.projectId, { ...record.kept, turn: undefined, unheard: at });
+  }
+
+  /** The project's chat has the end of the turn of this name. */
+  heard(taskId: string, at: number): void {
+    const record = this.writable(taskId);
+    if (record?.kept.unheard === at) this.saveRecord(record.projectId, { ...record.kept, unheard: undefined });
   }
 
   /** The turns that are open: of another process, which did not end them. Kept as cut, but where nobody waits. */
@@ -748,7 +774,7 @@ export class ProjectVault {
       request: redactMemoryText(record.request),
       result: redactMemoryText(record.result),
     };
-    for (const key of ['endedAt', 'turn', 'cut'] as const) if (kept[key] === undefined) delete kept[key];
+    for (const key of ['endedAt', 'turn', 'cut', 'unheard'] as const) if (kept[key] === undefined) delete kept[key];
     if (!kept.allowed?.length) delete kept.allowed;
     atomicWriteJson(this.taskFile(projectId, record.taskId), kept, {
       validatePrevious: (parsed) => {
@@ -787,7 +813,7 @@ function patched(project: Project, patch: ProjectPatch): { project: Project; red
   if (next.instructions.length > PROJECT_INSTRUCTIONS_MAX) {
     return refuse('invalid', `지침은 ${PROJECT_INSTRUCTIONS_MAX}자까지 쓸 수 있습니다`);
   }
-  for (const key of ['channelId', 'model', 'effort'] as const) {
+  for (const key of ['channelId', 'model', 'effort', 'chatModel', 'chatEffort'] as const) {
     if (next[key] !== undefined && !/^[\w.:[\]-]{1,100}$/.test(next[key])) return refuse('invalid', '잘못된 값입니다');
   }
   if (next.repo && (!/^[\w.-]{1,100}\/[\w.-]{1,100}$/.test(next.repo) || /(?:^|\/)\.+(?:\/|$)/.test(next.repo))) {

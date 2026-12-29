@@ -211,6 +211,8 @@ import { LEFTOVERS_FILE, LeftoverBook } from './process-monitor/leftovers';
 import { taskBaseDirs } from './process-monitor/stray-scan';
 import { setActiveWorkerNicknames, WorkerNicknames } from './process-monitor/worker-nicknames';
 import { getProjectMemoryStore, normalizeProjectSlug } from './project-memory-store';
+import type { ProjectOrderSend } from './projects/chat/order-route';
+import { startProjectChats, tellProjectChat } from './projects/chat/wire';
 import { setTaskSessions } from './projects/lifecycle';
 import { setTaskReviver } from './projects/reopen';
 import { recordProjectTask } from './projects/task';
@@ -330,7 +332,7 @@ import { notifyStartup } from './startup-notifier';
 import { ensureChildFolder } from './task-turn/epic-child-folder';
 import { archivedCostUsd, epicTreeCostUsd } from './task-turn/epic-cost';
 import { setEpicHost } from './task-turn/epic-server';
-import { chainEndOf, createSlackEpicHost, createSlackEpicWaker } from './task-turn/epic-slack';
+import { createSlackEpicHost, createSlackEpicWaker } from './task-turn/epic-slack';
 import { createEpicTreeGate } from './task-turn/epic-tree-gate';
 import { setPlanHost } from './task-turn/plan-server';
 import { createDashboardCloseHandler } from './task-turn/task-close';
@@ -338,6 +340,7 @@ import { planGoalObjective } from './task-turn/task-goal';
 import type { TaskPlanDoc } from './task-turn/task-plan';
 import { createSlackPlanDecider } from './task-turn/task-plan-decision';
 import { createDashboardStopHandler } from './task-turn/task-stop';
+import { chainEndOf } from './task-turn/thread-handover';
 import { startTokenBurnMonitor, stopTokenBurnMonitor } from './token-burn/boot';
 import { buildThreadPermalink } from './turn-notifier';
 import type { ConversationSession } from './types';
@@ -1153,6 +1156,10 @@ async function start() {
         echoLabel?: string;
         /** Z 2026-11-27 — an admin in 관리자 모드 sent it: the #767 gate runs it without the owner's approval. */
         adminMode?: true;
+        /** The message is an order of a project's chat. */
+        projectOrder?: ProjectOrderSend;
+        /** Asked when it is about to go in, once its files are there and once its echo is: no, and it does not. */
+        stillFits?: () => boolean;
       } = {},
     ): Promise<{ channel: string; ts: string } | undefined> => {
       const session = claudeHandler.getSessionByKey(sessionKey);
@@ -1182,6 +1189,7 @@ async function start() {
       const files = attachments.length
         ? await uploadSteerFiles(session.channelId, session.threadTs, attachments)
         : undefined;
+      if (extra.stillFits && !extra.stillFits()) return undefined;
       // A files-only instruction still echoes a line (a section needs text).
       const echoed = message.trim() ? message : `📎 ${attachments.length}개 파일`;
 
@@ -1227,6 +1235,13 @@ async function start() {
         ? slackHandler.onTurnAccepted(session.channelId, ts, extra.onAccepted)
         : undefined;
       const route = injectedRouteContext(extra, actorUserId, session);
+      if (extra.stillFits && !extra.stillFits()) {
+        unwatch?.();
+        await dashboardSay('_이 작업이 그사이 다른 것을 기다리게 되어 위의 지시는 전하지 않았습니다._').catch((error) =>
+          logger.warn('A project order that no longer fits was not said to be dropped', { sessionKey, error }),
+        );
+        return undefined;
+      }
       try {
         await slackHandler.handleMessage(
           {
@@ -1411,29 +1426,40 @@ async function start() {
     // context and the launch. A task is the user's own message on a fresh
     // thread in the chosen channel, so it runs through handleMessage like a
     // message typed in Slack (autogoal, autoskills, `$autoz` included).
-    setDashboardNewTaskProvider(
-      createNewTaskProvider({
-        client: app.client,
-        getUserName: (userId) => slackHandler.getSlackApi().getUserName(userId),
-        handleMessage: (event, say) => slackHandler.handleMessage(event as any, say),
-        getSessionKey: (channel, threadTs) => claudeHandler.getSessionKey(channel, threadTs),
-        // A task that waits in its owner's task queue (the user task queue) was taken too: its card is on the board.
-        hasSession: (sessionKey) =>
-          !!claudeHandler.getSessionRegistry().getSessionByKey(sessionKey) ||
-          !!getActiveUserTaskQueue()?.queue.waitingEntryFor(sessionKey),
-        onStartRefused: (sessionKey, refused) => slackHandler.onStartRefused(sessionKey, refused),
-        listUserSessions: (userId) => {
-          const out: Array<{ channelId: string; lastActivity: number }> = [];
-          for (const session of claudeHandler.getAllSessions().values()) {
-            if (session.ownerId !== userId && session.currentInitiatorId !== userId) continue;
-            if (!session.channelId) continue;
-            const at = session.lastActivity ? new Date(session.lastActivity).getTime() : 0;
-            out.push({ channelId: session.channelId, lastActivity: Number.isFinite(at) ? at : 0 });
-          }
-          return out;
-        },
-      }),
-    );
+    const newTasks = createNewTaskProvider({
+      client: app.client,
+      getUserName: (userId) => slackHandler.getSlackApi().getUserName(userId),
+      handleMessage: (event, say) => slackHandler.handleMessage(event as any, say),
+      getSessionKey: (channel, threadTs) => claudeHandler.getSessionKey(channel, threadTs),
+      // A task that waits in its owner's task queue (the user task queue) was taken too: its card is on the board.
+      hasSession: (sessionKey) =>
+        !!claudeHandler.getSessionRegistry().getSessionByKey(sessionKey) ||
+        !!getActiveUserTaskQueue()?.queue.waitingEntryFor(sessionKey),
+      onStartRefused: (sessionKey, refused) => slackHandler.onStartRefused(sessionKey, refused),
+      listUserSessions: (userId) => {
+        const out: Array<{ channelId: string; lastActivity: number }> = [];
+        for (const session of claudeHandler.getAllSessions().values()) {
+          if (session.ownerId !== userId && session.currentInitiatorId !== userId) continue;
+          if (!session.channelId) continue;
+          const at = session.lastActivity ? new Date(session.lastActivity).getTime() : 0;
+          out.push({ channelId: session.channelId, lastActivity: Number.isFinite(at) ? at : 0 });
+        }
+        return out;
+      },
+    });
+    setDashboardNewTaskProvider(newTasks);
+
+    // The projects' chats: they start tasks as the new-task composer does, and speak into threads as the panel does.
+    const projectChats = startProjectChats({
+      newTasks,
+      send: ({ sessionKey, text, userId, files, order, stillFits, onAccepted }) =>
+        injectDashboardMessage(sessionKey, text, undefined, files, userId, order.id, {
+          onAccepted,
+          projectOrder: order,
+          stillFits,
+        }),
+      queuedSend: (sessionKey, clientRef) => slackHandler.queuedSend(sessionKey, clientRef),
+    });
 
     // Connect dashboard: real-time task updates
     // TodoManager fires with sessionId, but dashboard caches by sessionKey.
@@ -1691,8 +1717,9 @@ async function start() {
       const session = epicRegistry.getSessionByKey(key);
       if (!session) return;
       recordProjectTask(session, key);
+      const end = chainEndOf(outcome);
+      tellProjectChat(session, end);
       if (session.parentTaskId) {
-        const end = chainEndOf(outcome);
         if (end) {
           try {
             // 재개 대기 (2026-12-01): a child's turn the boot held after an unclean exit tells its epic it stopped,
@@ -1741,6 +1768,8 @@ async function start() {
           ? approvalSlackApi.removeReaction(target.channel, target.ts, name)
           : approvalSlackApi.addReaction(target.channel, target.ts, name),
       release: async (request, held) => {
+        // Written in a project's chat, which looks for the answer itself (`leaveFor`).
+        if (held.event.projectChat) return;
         const route = (held.event.routeContext as Record<string, unknown> | undefined) ?? {};
         const event: Record<string, unknown> = {
           ...held.event,
@@ -3035,7 +3064,7 @@ async function start() {
 
     // Notify users whose sessions were interrupted by crash, then the goal, retry and follow-up passes
     // (non-blocking). After a host boot the reboot is settled only once those passes ran (src/slack/boot-recovery.ts).
-    void runBootRecovery(slackHandler, {
+    const recovered = runBootRecovery(slackHandler, {
       hostRebooted,
       settleRebootRecovery: () => settleHostBootRecovery(DATA_DIR),
       confirmSessionsSaved: () => claudeHandler.saveSessionsOrThrow(),
@@ -3044,13 +3073,16 @@ async function start() {
     });
 
     // Scan channels the bot is a member of (non-blocking)
-    scanChannels(app.client)
+    const scanned = scanChannels(app.client)
       .then((count) => {
         timing(`Channel scan complete (${count} channels)`);
       })
       .catch((error) => {
         logger.warn('Channel scan failed (non-critical)', error);
       });
+
+    // The projects' chats go on once it is known what their tasks do and who reads which channel.
+    void Promise.allSettled([recovered, scanned]).then(() => projectChats.boot());
 
     // Send release notification to configured channel
     try {
@@ -3133,6 +3165,7 @@ async function start() {
       }
 
       try {
+        projectChats.shutdown();
         stopReportScheduler();
         stopLinkLeakReport();
         stopTokenBurnMonitor();

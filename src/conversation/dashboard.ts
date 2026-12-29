@@ -3867,7 +3867,7 @@ function archivedToKanban(archived: ArchivedSession): KanbanSession {
 const DASHBOARD_LAUNCH_TTL_MS = 30 * 60 * 1000;
 const _dashboardLaunches = new Map<string, number>();
 
-function rememberDashboardLaunch(sessionKey: unknown): void {
+export function rememberDashboardLaunch(sessionKey: unknown): void {
   if (typeof sessionKey !== 'string' || !sessionKey) return;
   const now = Date.now();
   for (const [key, at] of _dashboardLaunches) if (now - at > DASHBOARD_LAUNCH_TTL_MS) _dashboardLaunches.delete(key);
@@ -3951,6 +3951,29 @@ export function liveCardOf(
   placeOnBoard(placed, card, session);
   const column = (Object.keys(placed) as Array<keyof KanbanBoard>).find((name) => placed[name]?.length);
   return { session, card, column: column ?? 'idle' };
+}
+
+const FOLLOWUP_TO_COME = new Set(['queued', 'steered', 'reserved', 'claimed', 'dispatched']);
+
+/**
+ * A live card's work goes on without anyone ({@link workGoesOn}), or its next turn is there already: it starts, or a
+ * message waits for it in the thread or in its owner's line.
+ */
+export function cardGoesOn(key: string): boolean {
+  const s = getAllSessions().get(key);
+  if (!s || s.terminated) return false;
+  return (
+    workGoesOn(
+      key,
+      s,
+      deriveAutoResume(s, Date.now()),
+      hostWaitFor(s.channelId, s.threadTs),
+      goalBoardPlace(s, goalRuntimeOf(key)),
+    ) ||
+    _followupHandler?.busy?.(key) === true ||
+    (_followupHandler?.view(key)?.items ?? []).some((item) => FOLLOWUP_TO_COME.has(item.state)) ||
+    userQueueOfSession(key) !== undefined
+  );
 }
 
 /**

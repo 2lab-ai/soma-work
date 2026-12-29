@@ -23,7 +23,7 @@ import { buildThreadPermalink } from '../turn-notifier';
 import type { ConversationSession } from '../types';
 import { getActiveUserTaskQueue } from '../user-task-queue/active';
 import type { UserTaskEntry } from '../user-task-queue/ledger';
-import { ownTitle, projectLinksOf } from './task';
+import { ownTitle, projectLinksOf, requestLine } from './task';
 import { type ProjectUsage, taskWorkOf, usageOf, workOfBoth } from './usage';
 import { lastInThread, type Project, type ProjectTask, type ProjectTaskLink, projectVault, threadOf } from './vault';
 
@@ -72,13 +72,15 @@ export interface ProjectTaskView
   error?: string;
   /** The instruction whose answer never came (`interrupted`), one line; not there: a turn of the host's own. */
   lost?: string;
+  /** The key of its thread, whether anything runs there or not. */
+  thread?: string;
   /** Its live session's key: a command can go to it, and its card can be opened. */
   sessionKey?: string;
   /** The thread's key, while it waits in line and has no session of its own. */
   threadKey?: string;
   /** It is closed, or in the bin, and had a conversation: it can be opened again (`reopenProjectTask`). */
   over?: true;
-  /** The ids of its thread's cards before this one: what they saved in the memory names them. */
+  /** The ids of its thread's cards before this one: what was said of them, or saved in the memory, names them. */
   earlier?: string[];
   threadUrl?: string;
 }
@@ -170,6 +172,7 @@ function taskView(
     joinedAt: record.joinedAt,
     lastActivityAt,
     ...place,
+    thread: record.sessionKey,
     ...(error ? { error } : {}),
     ...(place.note === 'interrupted' && record.cut?.request ? { lost: record.cut.request } : {}),
     ...(live ? { sessionKey: live.key } : record.endedAt ? { endedAt: record.endedAt } : {}),
@@ -238,10 +241,14 @@ export function waitingInLine(project: Project, records = projectVault().tasks(p
 
 function queuedView(project: Project, entry: UserTaskEntry): ProjectTaskView {
   const threadUrl = entry.threadTs ? buildThreadPermalink(entry.channel, entry.threadTs) : undefined;
+  // Started by the project's chat: its preview would be the first words of the order, not of the person.
+  const { text, taskTitle } = entry.message ?? {};
+  const ordered = typeof taskTitle === 'string' ? taskTitle : undefined;
+  const request = ordered && typeof text === 'string' ? requestLine(text) : entry.preview;
   return {
     taskId: `line:${entry.id}`,
-    title: entry.preview,
-    request: entry.preview,
+    title: ordered ?? entry.preview,
+    request,
     result: '',
     links: [],
     costUsd: 0,
@@ -250,6 +257,7 @@ function queuedView(project: Project, entry: UserTaskEntry): ProjectTaskView {
     ...(project.status === 'archived' ? { group: 'done' } : QUEUED),
     channelId: entry.channel,
     ownerId: entry.userId,
+    thread: entry.sessionKey,
     threadKey: entry.sessionKey,
     ...(threadUrl ? { threadUrl } : {}),
   };
@@ -273,6 +281,23 @@ export function projectBoard(project: Project, liveOf: (taskId: string) => LiveT
     }),
   ].sort((a, b) => b.lastActivityAt - a.lastActivityAt);
   return summed(tasks);
+}
+
+/**
+ * The board's tasks by every name they had: a number that was said before its thread took another card still names it,
+ * and so does the thread, by which one is known that had no number yet. A thread with tasks of two people names none.
+ */
+export function byNumber({ tasks }: Pick<ProjectBoard, 'tasks'>): Map<string, ProjectTaskView> {
+  const named = new Map<string, ProjectTaskView>();
+  const twice = new Set<string>();
+  for (const task of tasks) {
+    if (!task.thread) continue;
+    if (named.has(task.thread)) twice.add(task.thread);
+    named.set(task.thread, task);
+  }
+  for (const thread of twice) named.delete(thread);
+  for (const task of tasks) for (const number of [task.taskId, ...(task.earlier ?? [])]) named.set(number, task);
+  return named;
 }
 
 function summed(tasks: ProjectTaskView[]): ProjectBoard {

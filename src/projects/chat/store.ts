@@ -1,0 +1,642 @@
+/**
+ * A project's chat as it is kept: one conversation per project, in the project's own folder of the vault
+ * (`chat.json`, older posts in `chat-<n>.json`). There is no second chat because there is no second file.
+ *
+ * What was said, the ends of tasks that wait to be told, and the orders given to tasks are in the same file on purpose:
+ * a report and the mark that it was told are one write, so a bot that dies tells it again or not, never twice.
+ *
+ * Held in memory and written through, every call synchronous, like the vault: a change is made on a copy, written, and
+ * only then taken, so a write that fails changes nothing and no reader sees half of one. A file that cannot be read is
+ * an error, never an empty chat.
+ */
+
+import { randomBytes } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { atomicWriteJson, readJsonWithBackup } from '@soma/common/atomic-json';
+import { projectDir } from '@soma/process-shared/projects/memory.js';
+import type { SessionTokens } from '../../task-turn/epic-cost';
+
+/** The posts the live file holds; over it, the older half goes to the next numbered file. */
+export const LIVE_POSTS_MAX = 200;
+/** Told events and finished orders are kept this many: enough to know a repeated one. */
+const SETTLED_MAX = 500;
+
+export interface ChatFile {
+  id: string;
+  name: string;
+  mimetype: string;
+  size: number;
+}
+
+/** A task shown under a post. Its state is not here: the page has it from the project's board. */
+export interface ChatTaskRef {
+  /** Not there while a new task waits in its person's line: it has no number yet, and its thread names it. */
+  taskId?: string;
+  threadKey?: string;
+  /** `new`: started for this post; `again`: an earlier task was instructed; `report`: the post tells of it. */
+  how: 'new' | 'again' | 'report';
+}
+
+export interface ChatSuggestion {
+  id: string;
+  title: string;
+  /** What the project adds to the person's words when it is started. */
+  context: string;
+  /** An earlier task it is for; not there: a new one. */
+  taskId?: string;
+  /** The person's post it comes from, and its words: they go along. */
+  rootPostId: string;
+  words: string;
+  files?: string[];
+  state: 'open' | 'starting' | 'started';
+  startedBy?: string;
+  startedTaskId?: string;
+  startedThreadKey?: string;
+}
+
+/**
+ * `held` waits for the project's owner to let it in · `queued` waits for its turn · `running` · `answered` · `failed`
+ * can be sent again · `refused` by the owner · `dropped`: the project was archived before its turn.
+ */
+export type PersonPostState = 'held' | 'queued' | 'running' | 'answered' | 'failed' | 'refused' | 'dropped';
+
+export interface ChatPost {
+  id: string;
+  at: number;
+  by: 'person' | 'project';
+  text: string;
+  /** Whose words, or on whose account the project wrote. */
+  userId: string;
+  // A person's post.
+  /** The page's own number for it: the same request sent again is the same post. */
+  requestId?: string;
+  state?: PersonPostState;
+  files?: ChatFile[];
+  /** Who let this one post in, when its writer may not instruct the project. */
+  letInBy?: string;
+  /** Why it failed or was refused, for its writer. */
+  error?: string;
+  // The project's post.
+  answers?: string[];
+  tasks?: ChatTaskRef[];
+  suggestions?: ChatSuggestion[];
+  /** It stopped before its end: a person stopped it, a limit was reached, or the model failed. */
+  cut?: 'stopped' | 'limit' | 'failed';
+  /** The tasks whose content went into it. On a person's post: into its answer. Who may not see one does not see it. */
+  about?: string[];
+}
+
+export type ChatEventKind = 'done' | 'question' | 'permission' | 'failed' | 'stopped' | 'interrupted';
+
+export interface ChatEvent {
+  /** Made of the task and of what it is: the start of the turn that ended (`endId`), or the wait's number. One of each. */
+  id: string;
+  taskId: string;
+  kind: ChatEventKind;
+  at: number;
+  /** Why it failed, or what waits. The answer itself is read when it is told. */
+  detail?: string;
+  state: 'pending' | 'told' | 'dropped';
+  /** The post that told it; none when there was nothing to say. */
+  postId?: string;
+}
+
+/** A task by the numbers it has and had, and the thread it runs in (`ProjectTaskView`). */
+export interface TaskNumbers {
+  taskId: string;
+  earlier?: readonly string[];
+  thread?: string;
+  ownerId?: string;
+}
+
+/** Whether an order went to this task: by its number, or while it has none by its thread and whose task it is. */
+export const isOrderOf = (
+  { taskId, threadKey, userId }: Pick<ChatOrder, 'taskId' | 'threadKey' | 'userId'>,
+  { taskId: number, earlier = [], thread, ownerId }: TaskNumbers,
+): boolean =>
+  taskId
+    ? taskId === number || earlier.includes(taskId)
+    : !!threadKey && threadKey === thread && (!ownerId || ownerId === userId);
+
+export interface ChatOrder {
+  id: string;
+  /** The post, the task and the words it is made of: the same one is given once. */
+  key: string;
+  at: number;
+  /** The run of the turn that gave it: a turn that is run again is another one. */
+  runId: string;
+  /** The person's post it comes from, and what was said there, word for word. */
+  rootPostId: string;
+  words: string;
+  /** On whose account the task runs. */
+  userId: string;
+  letInBy?: string;
+  how: 'new' | 'again';
+  title: string;
+  /** Whole, as the task gets it. */
+  text: string;
+  files?: string[];
+  /** The question it answers (`TaskWait.id`): to another one it does not go. */
+  answers?: string;
+  /** The private tasks whose content the one who wrote it had read: only who reads those may read it. */
+  about?: string[];
+  /** The new task would be, or is, in a conversation not everyone reads. */
+  hidden?: true;
+  /** Not there: a new task that has no number yet. */
+  taskId?: string;
+  /** The task's thread, once it is known. */
+  threadKey?: string;
+  /** The project gave it by itself, with no new word of a person. */
+  own?: true;
+  /**
+   * `begun`: written before anything is sent. `sent`: the task took it. `refused`: it went nowhere, and the model was
+   * told so. One left at `begun` by a bot that died is finished by the host (`unsettledOrders`).
+   */
+  state: 'begun' | 'sent' | 'refused';
+}
+
+export interface ChatTurn {
+  id: string;
+  at: number;
+  kind: 'person' | 'report';
+  postIds: string[];
+  eventIds: string[];
+  userId: string;
+  /** How often it was started: more than once when the bot died in it. */
+  tries: number;
+}
+
+export interface ChatUsage {
+  tokens: SessionTokens;
+  costUsd: number;
+  turns: number;
+}
+
+export interface ChatState {
+  version: 1;
+  createdAt: number;
+  /** When someone first opened it. Before that, news is kept and not told: there is nobody to read it. */
+  openedAt?: number;
+  /** When its project was last archived: of what tasks did in a turn from before then nobody is told. */
+  shutAt?: number;
+  /** How many numbered files of older posts there are. */
+  rolled: number;
+  posts: ChatPost[];
+  events: ChatEvent[];
+  orders: ChatOrder[];
+  turn?: ChatTurn;
+  usage: ChatUsage;
+  /** The part of it that went into turns about private tasks: only who sees them all is told of that. */
+  hidden?: ChatUsage;
+}
+
+const isPending = (event: ChatEvent): boolean => event.state === 'pending';
+const isBegun = (order: ChatOrder): boolean => order.state === 'begun';
+/** A person's post that is still to be answered, or let in. */
+const isOpen = (post: ChatPost): boolean => !!post.state && ['held', 'queued', 'running'].includes(post.state);
+
+/** What a person wrote is part of the conversation once it was answered; until then, and when it never is, it is theirs. */
+export const isSaid = (post: ChatPost): boolean => !post.state || post.state === 'answered';
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+const rows = (value: unknown): value is { id: string }[] =>
+  Array.isArray(value) && value.every((row) => isRecord(row) && typeof row.id === 'string');
+
+function validState(raw: unknown): ChatState {
+  if (!isRecord(raw) || raw.version !== 1 || typeof raw.rolled !== 'number') throw new Error('not a chat');
+  if (!rows(raw.posts) || !rows(raw.events) || !rows(raw.orders)) throw new Error('not a chat');
+  if (!isRecord(raw.usage) || !isRecord(raw.usage.tokens)) throw new Error('not a chat');
+  return raw as unknown as ChatState;
+}
+
+export const newChatId = (kind: 'u' | 'a' | 't' | 'o' | 's' | 'f'): string =>
+  `${kind}-${randomBytes(8).toString('hex')}`;
+
+const noUsage = (): ChatUsage => ({
+  tokens: { input: 0, output: 0, cacheWrite: 0, cacheRead: 0 },
+  costUsd: 0,
+  turns: 0,
+});
+
+function addUsage(to: ChatUsage, used: NonNullable<TurnEnd['usage']>): void {
+  to.turns += 1;
+  to.costUsd += used.costUsd;
+  for (const key of ['input', 'output', 'cacheWrite', 'cacheRead'] as const) to.tokens[key] += used.tokens[key];
+}
+
+/** What the turns used that everyone in the project may know of. */
+export function openUsage({ usage, hidden }: Pick<ChatState, 'usage' | 'hidden'>): ChatUsage {
+  if (!hidden) return usage;
+  const { input, output, cacheWrite, cacheRead } = usage.tokens;
+  return {
+    turns: usage.turns - hidden.turns,
+    costUsd: Math.max(usage.costUsd - hidden.costUsd, 0),
+    tokens: {
+      input: input - hidden.tokens.input,
+      output: output - hidden.tokens.output,
+      cacheWrite: cacheWrite - hidden.tokens.cacheWrite,
+      cacheRead: cacheRead - hidden.tokens.cacheRead,
+    },
+  };
+}
+
+/** What a turn leaves behind, all in one write. */
+export interface TurnEnd {
+  /** None: there was nothing to say. */
+  post?: Omit<ChatPost, 'at' | 'by' | 'userId' | 'answers'>;
+  /** The state its person's posts end in. */
+  posts: 'answered' | 'failed';
+  /** It failed, and what it was to tell is told all the same. Else that waits for the next turn. */
+  told?: boolean;
+  error?: string;
+  about?: string[];
+  usage?: { tokens: SessionTokens; costUsd: number };
+}
+
+export class ChatStore {
+  private state: ChatState | undefined;
+  private gone = false;
+  /** How often it was shut in this process: what began before then and is still waiting for something is over. */
+  shuts = 0;
+
+  constructor(
+    private readonly dataDir: string,
+    readonly projectId: string,
+    readonly now: () => number = Date.now,
+    private readonly livePosts = LIVE_POSTS_MAX,
+  ) {}
+
+  private file(n?: number): string {
+    return path.join(projectDir(this.dataDir, this.projectId), n === undefined ? 'chat.json' : `chat-${n}.json`);
+  }
+
+  /** The project was deleted: whoever still holds this writes nothing back into its folder. */
+  retire(): void {
+    this.gone = true;
+  }
+
+  exists(): boolean {
+    return !!this.state || fs.existsSync(this.file());
+  }
+
+  /** Someone looks at it, or writes. */
+  open(): Readonly<ChatState> {
+    return this.read().openedAt
+      ? this.read()
+      : this.change((next) => {
+          next.openedAt = this.now();
+          return next;
+        });
+  }
+
+  /** The chat, made at the first question. */
+  read(): Readonly<ChatState> {
+    if (this.state) return this.state;
+    const read = readJsonWithBackup(this.file(), validState);
+    if (read) {
+      this.state = read;
+      return read;
+    }
+    const at = this.now();
+    return this.write({ version: 1, createdAt: at, rolled: 0, posts: [], events: [], orders: [], usage: noUsage() });
+  }
+
+  /** Never into the folder of a project that is gone: that would bring a deleted one half back. */
+  private mustBeThere(): void {
+    if (this.gone || !fs.existsSync(projectDir(this.dataDir, this.projectId))) throw new Error('the project is gone');
+  }
+
+  private write(next: ChatState): ChatState {
+    this.mustBeThere();
+    atomicWriteJson(this.file(), next, {
+      validatePrevious: (parsed) => {
+        validState(parsed);
+        return true;
+      },
+    });
+    this.state = next;
+    return next;
+  }
+
+  /** One change, one write. `make` works on a copy; what it returns goes to the caller once the change is kept. */
+  private change<T>(make: (next: ChatState) => T): T {
+    this.mustBeThere();
+    const next = structuredClone(this.read()) as ChatState;
+    const result = make(next);
+    this.roll(next);
+    this.write(next);
+    return result;
+  }
+
+  /** The oldest posts to their own file first: a crash between the two leaves them in both, and reading drops one. */
+  private roll(next: ChatState): void {
+    if (next.posts.length > this.livePosts) {
+      const busy = next.posts.findIndex(
+        (post) => isOpen(post) || post.suggestions?.some((suggestion) => suggestion.state === 'starting'),
+      );
+      const half = Math.ceil(this.livePosts / 2);
+      const until = busy < 0 ? half : Math.min(half, busy);
+      if (until > 0) {
+        atomicWriteJson(this.file(next.rolled + 1), { version: 1, posts: next.posts.slice(0, until) });
+        next.posts = next.posts.slice(until);
+        next.rolled += 1;
+      }
+    }
+    // The last of each task stays: a wait that is still open, or a turn that was cut, is seen again at every look.
+    const last = new Set(new Map(next.events.map((event) => [event.taskId, event.id])).values());
+    next.events = settledCut(next.events, (event) => event.state !== 'pending' && !last.has(event.id));
+    next.orders = settledCut(next.orders, (order) => order.state !== 'begun');
+  }
+
+  // ── Posts ──
+
+  post(id: string): ChatPost | undefined {
+    return this.read().posts.find((post) => post.id === id) ?? this.older().find((post) => post.id === id);
+  }
+
+  /** The posts of one numbered file, the oldest first. The highest number (`rolled`) is the newest. */
+  olderFile(n: number): ChatPost[] {
+    const read = readJsonWithBackup(this.file(n), (raw) => {
+      if (!isRecord(raw) || !rows(raw.posts)) throw new Error('not a chat');
+      return raw.posts as unknown as ChatPost[];
+    });
+    const live = new Set(this.read().posts.map((post) => post.id));
+    return (read ?? []).filter((post) => !live.has(post.id));
+  }
+
+  /** All posts before the live file, the newest first. */
+  older(): ChatPost[] {
+    const { rolled } = this.read();
+    return Array.from({ length: rolled }, (_, n) => this.olderFile(rolled - n).reverse()).flat();
+  }
+
+  /** A person's words. The same request again is the post that is there. */
+  say(input: Pick<ChatPost, 'text' | 'userId' | 'requestId' | 'files' | 'letInBy'> & { held?: boolean }): {
+    post: ChatPost;
+    made: boolean;
+  } {
+    const { held, ...given } = input;
+    const known = given.requestId
+      ? this.read().posts.find((post) => post.requestId === given.requestId && post.userId === given.userId)
+      : undefined;
+    if (known) return { post: known, made: false };
+    return this.change((next) => {
+      const post: ChatPost = {
+        id: newChatId('u'),
+        at: this.now(),
+        by: 'person',
+        ...given,
+        state: held ? 'held' : 'queued',
+      };
+      next.posts.push(post);
+      return { post, made: true };
+    });
+  }
+
+  /** Move a person's post on; undefined when it was not in one of those states any more. */
+  movePost(
+    id: string,
+    from: readonly PersonPostState[],
+    to: PersonPostState,
+    more: Pick<ChatPost, 'letInBy' | 'error'> = {},
+  ): ChatPost | undefined {
+    const now = this.read().posts.find((post) => post.id === id);
+    if (!now?.state || !from.includes(now.state)) return undefined;
+    return this.change((next) => {
+      const post = next.posts.find((each) => each.id === id) as ChatPost;
+      delete post.error;
+      Object.assign(post, more, { state: to });
+      return post;
+    });
+  }
+
+  // ── Turns ──
+
+  /**
+   * The project was archived: nothing that is open here goes on, also when it is brought back. A reply that is being
+   * written belongs to no turn from now on, so its end says nothing.
+   */
+  shut(): void {
+    this.shuts += 1;
+    this.change((next) => {
+      next.shutAt = this.now();
+      delete next.turn;
+      for (const post of next.posts) if (isOpen(post)) post.state = 'dropped';
+      for (const event of next.events) if (isPending(event)) event.state = 'dropped';
+      for (const order of next.orders) if (isBegun(order)) order.state = 'refused';
+    });
+  }
+
+  /** Start one, or start the one the bot died in once more. */
+  startTurn(input: Omit<ChatTurn, 'id' | 'at' | 'tries'>): ChatTurn {
+    return this.change((next) => {
+      const turn: ChatTurn = { id: newChatId('t'), at: this.now(), tries: 1, ...input };
+      next.turn = turn;
+      for (const post of next.posts) if (input.postIds.includes(post.id)) post.state = 'running';
+      return turn;
+    });
+  }
+
+  retryTurn(): ChatTurn | undefined {
+    if (!this.read().turn) return undefined;
+    return this.change((next) => {
+      const turn = next.turn as ChatTurn;
+      turn.tries += 1;
+      return turn;
+    });
+  }
+
+  /**
+   * The end of the running turn: its post, the posts it answered, the events it told and what it cost, in one write.
+   * False when it is not the turn that runs: of a late end only the cost counts.
+   */
+  endTurn(turnId: string, end: TurnEnd): boolean {
+    const runs = this.read().turn?.id === turnId;
+    if (!runs && !end.usage) return false;
+    return this.change((next) => {
+      if (end.usage) {
+        addUsage(next.usage, end.usage);
+        if (end.about?.length) {
+          next.hidden ??= noUsage();
+          addUsage(next.hidden, end.usage);
+        }
+      }
+      if (!runs) return false;
+      const turn = next.turn as ChatTurn;
+      delete next.turn;
+      const said: ChatPost | undefined = end.post && {
+        ...end.post,
+        at: this.now(),
+        by: 'project',
+        userId: turn.userId,
+        ...(turn.postIds.length ? { answers: turn.postIds } : {}),
+      };
+      if (said) next.posts.push(said);
+      for (const post of next.posts) {
+        if (!turn.postIds.includes(post.id)) continue;
+        post.state = end.posts;
+        if (end.error) post.error = end.error;
+        if (end.about?.length) post.about = end.about;
+      }
+      if (end.posts === 'answered' || end.told) {
+        for (const event of next.events) {
+          if (!isPending(event) || !turn.eventIds.includes(event.id)) continue;
+          event.state = 'told';
+          if (said) event.postId = said.id;
+        }
+      }
+      return true;
+    });
+  }
+
+  // ── Events ──
+
+  /** The end of something in a task. False: it is known already. */
+  addEvent(event: Omit<ChatEvent, 'state' | 'postId'>): boolean {
+    if (this.read().events.some((known) => known.id === event.id)) return false;
+    return this.change((next) => {
+      // Nobody reads it yet: of each task only the last is worth telling once someone does.
+      if (!next.openedAt) {
+        next.events = next.events.filter((known) => !isPending(known) || known.taskId !== event.taskId);
+      }
+      next.events.push({ ...event, state: 'pending' });
+      return true;
+    });
+  }
+
+  pending(): ChatEvent[] {
+    return this.read().events.filter(isPending);
+  }
+
+  /** What there is no longer a reason to tell: a question that was answered. */
+  dropEvents(ids: readonly string[]): void {
+    if (!this.pending().some((event) => ids.includes(event.id))) return;
+    this.change((next) => {
+      for (const event of next.events) {
+        if (isPending(event) && ids.includes(event.id)) event.state = 'dropped';
+      }
+    });
+  }
+
+  // ── Orders ──
+
+  /** Write an order down before it is sent. One with the same key that did not go nowhere is returned instead. */
+  beginOrder(order: Omit<ChatOrder, 'id' | 'at' | 'state'>): { order: ChatOrder; made: boolean } {
+    const known = this.read().orders.find((each) => each.key === order.key && each.state !== 'refused');
+    if (known) return { order: known, made: false };
+    return this.change((next) => {
+      const made: ChatOrder = { ...order, id: newChatId('o'), at: this.now(), state: 'begun' };
+      next.orders.push(made);
+      return { order: made, made: true };
+    });
+  }
+
+  /**
+   * What became of it; still `begun`: only more is known of where it goes. The first word stands: who sent it and who
+   * looked for it both say how it ended, and the project may have been archived in between.
+   */
+  settleOrder(
+    id: string,
+    state: ChatOrder['state'],
+    task: Pick<ChatOrder, 'taskId' | 'threadKey' | 'hidden'> = {},
+  ): ChatOrder | undefined {
+    const now = this.read().orders.find((order) => order.id === id);
+    if (!now || !isBegun(now)) return now;
+    return this.change((next) => {
+      const order = next.orders.find((each) => each.id === id) as ChatOrder;
+      order.state = state;
+      if (task.hidden) order.hidden = true;
+      if (task.taskId) order.taskId = task.taskId;
+      if (task.threadKey) order.threadKey = task.threadKey;
+      return order;
+    });
+  }
+
+  /** An order that went nowhere after its turn was over: no model hears of it, so the host says it, in the same write. */
+  loseOrder(id: string, post: Pick<ChatPost, 'text' | 'tasks' | 'about'>): void {
+    this.change((next) => {
+      const order = next.orders.find((each) => each.id === id);
+      if (!order || !isBegun(order)) return;
+      order.state = 'refused';
+      // A press that came to nothing can be made again.
+      for (const suggestion of next.posts.flatMap((each) => each.suggestions ?? [])) {
+        if (suggestion.id === order.rootPostId) suggestion.state = 'open';
+      }
+      next.posts.push({ ...post, id: newChatId('a'), at: this.now(), by: 'project', userId: order.userId });
+    });
+  }
+
+  /** Orders that were written down and not settled: the bot died while it sent them, or no answer came. */
+  unsettledOrders(): ChatOrder[] {
+    return this.read().orders.filter(isBegun);
+  }
+
+  /**
+   * The work a task last got from the chat, and so whose words it comes from. An answer to its question is no work. One
+   * that is still `begun` may have arrived: then nobody knows whose words the task works on.
+   */
+  workOrderOf(task: TaskNumbers): ChatOrder | undefined {
+    return [...this.read().orders]
+      .reverse()
+      .find((order) => order.state !== 'refused' && !order.answers && isOrderOf(order, task));
+  }
+
+  /**
+   * What an earlier run of this turn gave, or an earlier try of the same posts; not what the project later gave by
+   * itself because of them.
+   */
+  ordersFor(turnId: string, runId: string, postIds: readonly string[]): ChatOrder[] {
+    return this.read().orders.filter(
+      (order) =>
+        order.state !== 'refused' &&
+        order.runId !== runId &&
+        (order.runId.startsWith(`${turnId}#`) || (!order.own && postIds.includes(order.rootPostId))),
+    );
+  }
+
+  /** How many orders the project gave by itself since a person last wrote. */
+  ownOrders(): number {
+    const { posts, orders } = this.read();
+    const since = [...posts]
+      .reverse()
+      .find((post) => post.by === 'person' && post.state !== 'held' && post.state !== 'refused');
+    return orders.filter((order) => order.own && order.state !== 'refused' && order.at >= (since?.at ?? 0)).length;
+  }
+
+  // ── Suggestions ──
+
+  suggestion(id: string): { post: ChatPost; suggestion: ChatSuggestion } | undefined {
+    for (const post of this.read().posts) {
+      const suggestion = post.suggestions?.find((each) => each.id === id);
+      if (suggestion) return { post, suggestion };
+    }
+    return undefined;
+  }
+
+  /** One person's press starts it; undefined when it was pressed before. */
+  moveSuggestion(
+    id: string,
+    from: ChatSuggestion['state'],
+    to: ChatSuggestion['state'],
+    more: Pick<ChatSuggestion, 'startedBy' | 'startedTaskId' | 'startedThreadKey'> = {},
+  ): ChatSuggestion | undefined {
+    if (this.suggestion(id)?.suggestion.state !== from) return undefined;
+    return this.change((next) => {
+      for (const post of next.posts) {
+        const suggestion = post.suggestions?.find((each) => each.id === id);
+        if (!suggestion) continue;
+        Object.assign(suggestion, more, { state: to });
+        return suggestion;
+      }
+      return undefined;
+    });
+  }
+}
+
+/** The settled ones over the limit go, the oldest first; what is open stays however many there are. */
+function settledCut<T>(all: T[], settled: (each: T) => boolean): T[] {
+  let over = all.filter(settled).length - SETTLED_MAX;
+  return over <= 0 ? all : all.filter((each) => !settled(each) || over-- <= 0);
+}

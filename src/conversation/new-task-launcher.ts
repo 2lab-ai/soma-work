@@ -27,8 +27,10 @@
 
 import { ADMIN_MODE_ROUTE } from '../instruction-approval';
 import { Logger } from '../logger';
+import { type ProjectOrderSend, projectOrderRoute } from '../projects/chat/order-route';
 import { MessageFormatter } from '../slack/message-formatter';
 import { type SessionTheme, ThreadHeaderBuilder } from '../slack/thread-header-builder';
+import { settleWithin } from '../task-turn/thread-handover';
 import {
   buildNewTaskInstructionMessage,
   composeTaskText,
@@ -91,9 +93,13 @@ export interface NewTaskEvent {
   epicOverride?: true;
   /** The project the new session belongs to. */
   projectId?: string;
+  taskTitle?: string;
+  dashboardClientRef?: string;
   /** The thread root is the task's header: the new session is bot-initiated on it (absent for answer-only). */
   botThreadRoot?: true;
-  routeContext: { skipAutoBotThread: true; adminModeInstruction?: true };
+  routeContext: { skipAutoBotThread: true; adminModeInstruction?: true } & Partial<
+    ReturnType<typeof projectOrderRoute>
+  >;
 }
 
 export type NewTaskSay = (args: any) => Promise<{ ts?: string }>;
@@ -151,34 +157,13 @@ function reason(error: unknown): string {
 }
 
 /**
- * Wait for a best-effort post at most `ms` (#955 review, astra P2): Slack's client has no request
- * timeout and retries rate limits, so an unbounded wait on an optional reply would hold back the
- * work it precedes. Never throws; the post may still land after the wait ends.
- */
-function settleWithin(post: Promise<unknown>, ms: number): Promise<{ failed?: unknown; timedOut?: true }> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve({ timedOut: true }), ms);
-    timer.unref?.();
-    post.then(
-      () => {
-        clearTimeout(timer);
-        resolve({});
-      },
-      (error: unknown) => {
-        clearTimeout(timer);
-        resolve({ failed: error });
-      },
-    );
-  });
-}
-
-/**
  * The task's thread header before its session exists: titled from the instruction (the dispatch
  * gives the session its own title, and the first render rewrites the header with it).
  */
 async function taskHeader(
   userId: string,
   prompt: string,
+  order: ProjectOrderSend | undefined,
   deps: NewTaskLaunchDeps,
 ): Promise<{ text: string; blocks: unknown[] }> {
   let ownerName: string | undefined;
@@ -187,7 +172,7 @@ async function taskHeader(
   } catch (error) {
     logger.warn('New task: owner name unavailable for the header', { userId, error: reason(error) });
   }
-  const generated = prompt ? MessageFormatter.generateSessionTitle(prompt) : '';
+  const generated = order?.title || (prompt ? MessageFormatter.generateSessionTitle(prompt) : '');
   const title = !generated || generated === '[link]' || generated === '새 대화' ? undefined : generated;
   const header = ThreadHeaderBuilder.build({
     title,
@@ -223,7 +208,7 @@ export async function launchNewTask(
     attachmentNames: submission.attachments.map((a) => a.name),
   });
   const onHeader = submission.answerOnly !== true;
-  const root = onHeader ? await taskHeader(userId, submission.prompt, deps) : instruction;
+  const root = onHeader ? await taskHeader(userId, submission.prompt, submission.projectOrder, deps) : instruction;
   let rootTs: string | undefined;
   try {
     rootTs = (await deps.postMessage(channel, root.text, root.blocks))?.ts;
@@ -270,6 +255,7 @@ export async function launchNewTask(
   }
 
   // 3. The user's own message on that thread.
+  const order = submission.projectOrder;
   const event: NewTaskEvent = {
     type: 'message',
     user: userId,
@@ -283,9 +269,11 @@ export async function launchNewTask(
     ...(submission.plan === true ? { planModeOverride: true as const } : {}),
     ...(submission.epic === true ? { epicOverride: true as const } : {}),
     ...(submission.projectId ? { projectId: submission.projectId } : {}),
+    ...(order ? { taskTitle: order.title, dashboardClientRef: order.id } : {}),
     ...(onHeader ? { botThreadRoot: true as const } : {}),
     routeContext: {
       skipAutoBotThread: true,
+      ...(order ? projectOrderRoute(order) : {}),
       ...(submission.unasked === 'admin' ? ADMIN_MODE_ROUTE : {}),
     },
   };

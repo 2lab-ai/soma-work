@@ -1,55 +1,75 @@
 /**
- * A project's page, a task read beside it: the whole answer, the questions it waits on and its conversation, in the
- * dashboard's own card panel. The panel is the dashboard page itself in a frame as wide as a phone, where the card
- * fills it; when it closes, the page says so (`closePanel` in dashboard.ts) and the sheet goes with it.
+ * A project's page, a task read beside the chat: its whole conversation, the questions it waits on and a field to write
+ * to it, in the dashboard's own card panel. The panel is the dashboard page itself in a frame as wide as a phone, where
+ * the card fills it. It takes the place of the list of tasks; the chat stays as it is.
  *
  * Client script: String.raw, no `${…}` and no backticks (ships byte for byte).
  */
 
 export const PROJECT_SHEET_JS = String.raw`
-var TS_WIDTH = 760; // narrower than this, a task takes the whole window: the link is followed
+var _ts = { id: '', href: '' };
 function tsIsTask(href) {
   return /^\/dashboard\/[^/?]+\?session=/.test(href) || /^\/conversations\/[^/?]+$/.test(href);
 }
-// The card opens a moment after its page has loaded, or not at all: one that is gone by now.
-function tsUntilCard(frame, left) {
-  if (!frame.isConnected || !left) return;
-  var panel = frame.contentDocument && frame.contentDocument.getElementById('slide-panel');
-  if (panel && panel.open) return pjShow('ts-head', false);
-  setTimeout(function () { tsUntilCard(frame, left - 1); }, 200);
+// The number of a task that is open, or that a link has just named; its row may come with the next view.
+function tsOpen(id) {
+  if (!id) return;
+  _ts.id = id;
+  ppTab('tasks');
+  ppHash('task=' + encodeURIComponent(id));
+  tsPaint();
+  pjEl('ts-back').focus({ preventScroll: true });
 }
-function tsOpen(href, name) {
-  var card = href.indexOf('/dashboard/') === 0;
+function tsPaint() {
+  pjEl('pp').classList.toggle('is-reading', !!_ts.id);
+  pjShow('ts', !!_ts.id);
+  if (!_ts.id || !_pp.view) return;
+  var t = ppTask(_ts.id);
+  var href = t ? ppTaskHref(t) : '';
+  var reads = tsIsTask(href);
+  pjPaint(pjEl('ts-name'), t ? esc(ppTaskName(t)) : '');
+  // The card in the frame has its name on it.
+  pjEl('ts-name').classList.toggle('ui-sr-only', reads);
+  pjShow('ts-out', !!href);
+  if (href) pjEl('ts-out').setAttribute('href', href);
+  pjPaint(pjEl('ts-out'), reads ? '새 탭에서 열기' : 'Slack 스레드');
+  pjPaint(pjEl('ts-none'), !t ? '이 프로젝트에 없는 작업이거나 볼 수 없는 작업입니다.' : t.closed ? '이 작업의 대화는 비공개 채널이나 DM에 있습니다. 그 대화에 있는 사람만 봅니다.' : !reads ? '아직 시작하지 않은 작업입니다. 차례가 되면 여기에 대화가 보입니다.' : '');
+  pjShow('ts-none', !reads);
+  if (reads && href === _ts.href) return;
+  _ts.href = reads ? href : '';
+  var body = pjEl('ts-body');
+  body.textContent = '';
+  if (!reads) return;
   var frame = document.createElement('iframe');
-  frame.title = name;
-  // The card has a head and a way out of its own; until it is there, and over a conversation, the sheet's are.
-  if (card) frame.addEventListener('load', function () { tsUntilCard(frame, 50); });
+  frame.title = ppTaskName(t);
   frame.src = href;
-  pjShow('ts-head', true);
-  pjEl('ts-name').textContent = name;
-  pjEl('ts-out').setAttribute('href', href);
-  pjEl('ts-body').textContent = '';
-  pjEl('ts-body').appendChild(frame);
-  pjEl('task-sheet').showModal();
+  body.appendChild(frame);
 }
-PJ_ACTS.tsClose = function () { pjEl('task-sheet').close(); };
+// Its page goes with it: a frame left behind would go on listening.
+function tsClose() {
+  var id = _ts.id;
+  if (!id) return;
+  _ts.id = _ts.href = '';
+  pjEl('ts-body').textContent = '';
+  tsPaint();
+  ppHash(PP_WIDE.matches ? '' : 'tasks');
+  var row = document.querySelector('#pp-groups [data-fk="' + CSS.escape('task:' + id) + '"]');
+  if (row) row.focus({ preventScroll: false });
+  pjRefresh();
+}
+PJ_ACTS.tsClose = tsClose;
 function tsInit() {
-  // Its page goes with it: a frame left behind would go on listening.
-  pjEl('task-sheet').addEventListener('close', function () {
-    pjEl('ts-body').textContent = '';
-    pjRefresh();
-  });
+  // The card's own way out is ours too.
   window.addEventListener('message', function (e) {
     var frame = pjEl('ts-body').querySelector('iframe');
-    if (frame && e.source === frame.contentWindow && e.data && e.data.type === 'soma-panel-closed') PJ_ACTS.tsClose();
+    if (frame && e.source === frame.contentWindow && e.data && e.data.type === 'soma-panel-closed') tsClose();
   });
+  // A link to a task opens it here; with a key that means "elsewhere" it goes where it always did.
   pjEl('pp').addEventListener('click', function (e) {
-    var link = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+    var link = e.target && e.target.closest ? e.target.closest('a[data-task]') : null;
     if (!link || e.defaultPrevented || e.button || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
-    var href = link.getAttribute('href');
-    if (!tsIsTask(href) || window.innerWidth < TS_WIDTH) return;
     e.preventDefault();
-    tsOpen(href, link.textContent.trim());
+    tsOpen(link.getAttribute('data-task'));
   });
 }
 `;

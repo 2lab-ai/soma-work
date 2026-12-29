@@ -200,6 +200,8 @@ export interface MessageEvent {
   sourceThreadLink?: { channel: string; threadTs: string };
   /** Host-only: the project the dashboard started this new task in. */
   projectId?: string;
+  /** Host-only: the new session's title, given by the project's chat that started it. */
+  taskTitle?: string;
   /**
    * #854 — the first message of an epic's child, in its own new thread: the new session takes
    * the id its epic reserved, and its place under the epic (`SessionRegistry.bindEpicChild`).
@@ -348,6 +350,11 @@ export interface MessageEvent {
      * (`UserTaskQueue.startSameWork`): it is gated like any request, minus the same-work check.
      */
     userTaskSameWorkOk?: boolean;
+    /**
+     * Who let these words into a project their sender may not instruct: the person who answered for the post in the
+     * project's chat that they come from. Host-only (`HOST_ONLY_ROUTE_FIELDS`).
+     */
+    projectLetInBy?: string;
   };
   files?: Array<{
     id: string;

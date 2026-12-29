@@ -45,6 +45,8 @@ const TEXT_EXCLUDE = [
   /^src\/local\//,
   // Task plan mode: the notice, the approval instruction and the tool result all go to the model.
   /^src\/task-turn\/(task-plan|plan-server)\.ts$/,
+  // A project's chat (.prd/50): its instructions, and what a task gets from it, go to a model.
+  /^src\/projects\/chat\/words\.ts$/,
   // Phone calls (.prd/30): the call agent's instructions, cues and tool texts go to the model.
   /^src\/phone\/phone-prompt\.ts$/,
 ];

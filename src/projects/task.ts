@@ -12,6 +12,7 @@ import { Logger } from '../logger';
 import { sessionCostUsd, sessionTokens } from '../task-turn/epic-cost';
 import type { ConversationSession } from '../types';
 import type { UnstartedRequest } from '../user-task-queue/user-task-queue';
+import { saidIn } from './chat/words';
 import {
   type ProjectTurnRefusal,
   projectMembershipOf,
@@ -32,7 +33,7 @@ import {
 
 const logger = new Logger('ProjectTask');
 
-export const REQUEST_MAX = 300;
+const REQUEST_MAX = 300;
 const RESULT_MAX = 300;
 
 /** Quote, list, heading and table marks at the start of a line. `#12` is not a heading. */
@@ -53,6 +54,9 @@ export function firstLineOf(text: string | undefined, max: number): string {
   }
   return '';
 }
+
+/** What the person asked for, on one line. */
+export const requestLine = (text: string | undefined): string => firstLineOf(saidIn(text ?? ''), REQUEST_MAX);
 
 const NO_TITLE = displayTitle({});
 
@@ -87,7 +91,7 @@ export function taskRecordOf(
     ...(session.conversationId ? { conversationId: session.conversationId } : {}),
     ...(session.ownerId ? { ownerId: session.ownerId } : {}),
     title: ownTitle(displayTitle(session)),
-    request: firstLineOf(instructed, REQUEST_MAX),
+    request: requestLine(instructed),
     result: firstLineOf(session.executiveSummary?.tldr?.[0], RESULT_MAX),
     lastActivityAt: session.lastActivity instanceof Date ? session.lastActivity.getTime() : Date.now(),
     costUsd: sessionCostUsd(session),
@@ -152,7 +156,7 @@ function keepRefusedStart(
     const kept = projectVault().join(project.id, {
       ...taskRecordOf(session, sessionKey),
       taskId: session.taskId,
-      request: firstLineOf(request, REQUEST_MAX),
+      request: requestLine(request),
       result: firstLineOf(refusal.text, RESULT_MAX),
       endedAt: Date.now(),
     });
@@ -181,8 +185,8 @@ export function keepUnstartedTask({ why, message, ...at }: UnstartedRequest): vo
       channelId: at.channel,
       threadTs: at.threadTs,
       ownerId: at.userId,
-      title: '',
-      request: firstLineOf(typeof message.text === 'string' ? message.text : '', REQUEST_MAX),
+      title: typeof message.taskTitle === 'string' ? message.taskTitle : '',
+      request: requestLine(typeof message.text === 'string' ? message.text : ''),
       result: why === 'closed' && project.status === 'archived' ? ARCHIVED_WAITING : UNSTARTED[why],
       lastActivityAt: Date.now(),
       endedAt: Date.now(),
@@ -245,7 +249,7 @@ export function joinNewCard(
     const joined = projectVault().join(project.id, {
       ...taskRecordOf(session, sessionKey),
       taskId: session.taskId,
-      request: firstLineOf(card.request, REQUEST_MAX),
+      request: requestLine(card.request),
       ...(allowed ? { allowed } : {}),
       ...(card.turn ? { turn: card.turn } : {}),
     });

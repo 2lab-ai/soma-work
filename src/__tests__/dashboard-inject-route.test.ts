@@ -34,6 +34,15 @@ describe('injectedRouteContext', () => {
     }
   });
 
+  it('an order of a project’s chat: started whatever else the person has open, with who let it in', () => {
+    const order = { id: 'o-1', title: 'Paint it' };
+    expect(injectedRouteContext({ projectOrder: order }, 'U1', PLAIN_CARD)).toEqual({ userTaskSameWorkOk: true });
+    expect(injectedRouteContext({ projectOrder: { ...order, letInBy: 'U2' } }, 'U1', PLAIN_CARD)).toEqual({
+      userTaskSameWorkOk: true,
+      projectLetInBy: 'U2',
+    });
+  });
+
   it('a card not placed on a node, no actor: exactly the route context of before #1533 (golden)', () => {
     expect(injectedRouteContext({}, undefined, PLAIN_CARD)).toBeUndefined();
     expect(injectedRouteContext({ verbatim: true, hostTurn: true }, undefined, PLAIN_CARD)).toEqual({

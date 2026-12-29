@@ -12,6 +12,7 @@ import type { UserTaskEntry } from '../../user-task-queue/ledger';
 import { UserTaskQueue } from '../../user-task-queue/user-task-queue';
 import {
   boardOfSeen,
+  byNumber,
   groupOf,
   type LiveTask,
   projectBoard,
@@ -19,6 +20,7 @@ import {
   type TaskNote,
   waitingInLine,
 } from '../board';
+import { orderText } from '../chat/words';
 import { joinNewCard, keepUnstartedTask, recordProjectTask } from '../task';
 import { type Project, type ProjectTaskLink, ProjectVault, setProjectVault } from '../vault';
 
@@ -345,6 +347,7 @@ describe('projectBoard', () => {
         taskId: 'line:e0',
         channelId: 'C0',
         ownerId: OWNER,
+        thread: 'C0-2.0',
         // What the page's own 시작 중 row of the same task is known by.
         threadKey: 'C0-2.0',
         title: 'line 0',
@@ -359,6 +362,16 @@ describe('projectBoard', () => {
       });
       expect(counts).toMatchObject({ running: 3, done: 0 });
       expect(costUsd).toBe(1);
+    });
+
+    it('one the project’s chat started has its title there, and what the person said', () => {
+      line([
+        {
+          projectId: project.id,
+          message: { projectId: project.id, taskTitle: 'Paint it', text: orderText('the rocket needs paint', 'Blue.') },
+        },
+      ]);
+      expect(board().tasks[0]).toMatchObject({ title: 'Paint it', request: 'the rocket needs paint' });
     });
 
     it('a message to a task of it waits there too, from someone who may instruct it', () => {
@@ -459,7 +472,19 @@ describe('projectBoard', () => {
     it('closed again it is still one, and an open pull request of either card keeps it in review', () => {
       again('t1', 't2');
       recordProjectTask({ taskId: 't2', channelId: 'C0', terminated: true } as never, 'C0-t1', { ended: true });
-      expect(board().tasks).toMatchObject([{ taskId: 't2', group: 'review' }]);
+      expect(board().tasks).toMatchObject([{ taskId: 't2', group: 'review', earlier: ['t1'] }]);
+      expect([...byNumber(board()).entries()].map(([id, { taskId }]) => [id, taskId])).toEqual([
+        // An order to a task that had no number yet knows the thread alone.
+        ['C0-t1', 't2'],
+        ['t2', 't2'],
+        ['t1', 't2'],
+      ]);
+    });
+
+    it('a thread with tasks of two people names neither', () => {
+      const row = (taskId: string, ownerId: string) => ({ taskId, ownerId, thread: 'C0-1' });
+      const named = byNumber({ tasks: [row('a', 'U1'), row('b', 'U2'), row('c', 'U1')] as never });
+      expect([...named.keys()]).toEqual(['a', 'b', 'c']);
     });
 
     it('the card that runs is the row, also when it is the older one brought back', () => {

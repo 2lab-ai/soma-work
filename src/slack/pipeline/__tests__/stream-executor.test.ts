@@ -4932,6 +4932,17 @@ describe('stream-executor — B3 choice wiring', () => {
       questions: [{ id: 'q', question: 'Q', choices: [{ id: '1', label: 'A' }] }],
     });
     expect(session.actionPanel.pendingQuestion.hostTurnId).toBe(asked);
+    // A project's chat knows the question by the turn that asked it: the next one is another question.
+    expect(session.actionPanel.questionTurnId).toBe(asked);
+    session.actionPanel = undefined as never;
+    // The host's turn id is the time it asked.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const next = await executor.askUserQuestionFromHost('C1-171.100', {
+      type: 'user_choices',
+      questions: [{ id: 'q', question: 'Q', choices: [{ id: '1', label: 'A' }] }],
+    });
+    expect(next).not.toBe(asked);
+    expect(session.actionPanel.questionTurnId).toBe(next);
   });
 
   it('retractHostQuestion frees the session before the Slack rewrite resolves (a kick right after is not dropped)', async () => {

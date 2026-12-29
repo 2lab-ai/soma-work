@@ -52,10 +52,11 @@ function mmWrote(r) {
 
 // ── Painting ──
 function mmTaskLink(taskId, of) {
+  if (taskId === 'chat') return '프로젝트 채팅';
   var t = ppTask(taskId);
   var href = t && ppTaskHref(t);
   if (!t) return '지난 작업';
-  return href ? '<a href="' + escAttr(href) + '" data-fk="' + escAttr('from:' + of) + '">' + esc(ppTaskName(t)) + '</a>' : esc(ppTaskName(t));
+  return href ? '<a href="' + escAttr(href) + '" data-task="' + escAttr(taskId) + '" data-fk="' + escAttr('from:' + of) + '">' + esc(ppTaskName(t)) + '</a>' : esc(ppTaskName(t));
 }
 function mmFrom(v) {
   var task = v.source ? v.source.taskId : v.author && v.author.type === 'task' ? v.author.taskId : '';
@@ -178,7 +179,7 @@ PJ_ACTS.mmDelete = async function (btn) {
   if (!r.ok) return;
   pjFocusIfLost('[data-act="meAdd"][data-kind="' + item.kind + '"]');
   var was = r.data.item;
-  pjToast({ title: '메모리 항목을 지웠습니다', description: cbShort(item.title), duration: 10000, action: { id: 'undo', label: '되돌리기' } }, function () { mmRestore(null, was, mmLastKept(was)); });
+  pjToast({ title: '메모리 항목을 지웠습니다', description: ppShort(item.title), duration: 10000, action: { id: 'undo', label: '되돌리기' } }, function () { mmRestore(null, was, mmLastKept(was)); });
 };
 async function mmRestore(btn, item, version) {
   var r = await mmPress(btn, 'POST', mmUrl(item.id, '/restore'), { rev: item.rev, version: version });
