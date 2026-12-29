@@ -25,7 +25,7 @@
 
 import { createHash } from 'node:crypto';
 import { redactErrorText, redactMemoryText } from '@soma/common/logger';
-import { maskCommandLine, maskText } from '../process-monitor/command-mask';
+import { maskCommandLine, maskText, maskValues } from '../process-monitor/command-mask';
 import {
   COMMAND_READ_MAX,
   type Named,
@@ -58,6 +58,14 @@ const EVERYDAY = new Set(
     ' ',
   ),
 );
+/** Those of them that run a script given as a word, which is no word to show. */
+const INTERPRETERS = new Set(['bun', 'deno', 'node', 'python', 'python3', 'sh']);
+/** The programs whose next words say what they do, or which script they run. After any other one a word can be anything. */
+const SAYS_MORE = new Set(
+  'apt aws az bash brew bun bundle cargo claude cmake composer conda dash deno docker dotnet eas fish flutter gcloud gem gh git go gradle helm just kubectl launchctl lerna llmux make mise mvn next node npm npx nx openssl perl php pip pip3 playwright pnpm podman poetry prisma python python3 ruby ruff rustup sh supabase swift systemctl task terraform turbo tsx uv vercel vite vitest wrangler xcodebuild xcrun yarn zig zsh'.split(
+    ' ',
+  ),
+);
 /** How much of a call the model still writes is kept: its first arguments name it. */
 const PARTIAL_MAX = COMMAND_READ_MAX;
 
@@ -66,9 +74,13 @@ export interface LineChanges {
   removed: number;
 }
 
-/** How a call ended. `text`: what its result says, read for a failure's reason only. */
+/**
+ * How a call ended. `text`: what its result says, read for a failure's reason only. `background`: it was started, and
+ * goes on after its result.
+ */
 export interface Ended {
   ok: boolean;
+  background?: boolean;
   text?: string;
   lines?: LineChanges;
 }
@@ -149,7 +161,8 @@ function wordsFor(name: string): ToolWords {
   return tool('mcp', undefined, 'Using', 'Used', 'use', clip(words));
 }
 
-type State = 'pending' | 'running' | 'done' | 'failed' | 'exited' | 'timed-out';
+/** `started`: it goes on in the background. */
+type State = 'pending' | 'running' | 'done' | 'started' | 'failed' | 'exited' | 'timed-out';
 
 interface Call {
   id: string;
@@ -187,7 +200,12 @@ const clip = (text: string): string => (text.length > TEXT_MAX ? `${text.slice(0
 const shown = (text: string): string => clip(maskText(flat(text.slice(0, 2 * TEXT_MAX))));
 /** A file or a folder: its name is its own, but for a known key. */
 const shownPath = (path: string): string => clip(redactMemoryText(flat(path.slice(0, 2 * TEXT_MAX))));
-const spoken = (named: Named): string => spokenSteps({ ...named, steps: named.steps.map(maskText) });
+/** A step as a row names it. */
+const label = (step: string): string => {
+  const [program] = step.split(' ');
+  return maskText(SAYS_MORE.has(program) ? step : program);
+};
+const spoken = (named: Named): string => spokenSteps({ ...named, steps: named.steps.map(label) });
 
 /** A text for telling it from others: all of it counts, also of one too long to keep. */
 const identity = (text: string): string =>
@@ -230,6 +248,8 @@ function ownWords(command: string): string | undefined {
   if (/["']/.test(bare)) return undefined;
   const programs = bare.split(/[|;&]+/).map((part) => part.trim().split(/\s+/)[0]);
   if (!programs.every((program) => program === '' || EVERYDAY.has(program))) return undefined;
+  const scripted = /["']|\s-\w*[cep]\b/.test(words) && programs.some((program) => INTERPRETERS.has(program));
+  if (scripted) return undefined;
   return maskCommandLine({ argv: [words], exact: false });
 }
 
@@ -285,10 +305,10 @@ function reasonOf(call: Call, text: string): string {
   const last = isCommand(call);
   let read = text.replace(/^\s*Exit code \d+/, '').replace(/<\/?tool_use_error>/g, '');
   if (read.length > REASON_READ_MAX) {
-    // The line it is cut in does not show: it may begin in the middle of a key.
-    read = last ? read.slice(-REASON_READ_MAX).replace(/^.*/, '') : read.slice(0, REASON_READ_MAX);
+    // The line it is cut in does not show, with those that go on with it: it may begin in the middle of a key.
+    read = last ? read.slice(-REASON_READ_MAX).replace(/^.*(?:\n[ \t].*)*/, '') : read.slice(0, REASON_READ_MAX);
   }
-  const lines = redactErrorText(read.replace(/\n[ \t]+(?=\S)/g, ' '))
+  const lines = redactErrorText(maskValues(read.replace(/\n[ \t]+(?=\S)/g, ' ')))
     .split('\n')
     .filter((line) => line.trim() !== '');
   return shown((last ? lines[lines.length - 1] : lines[0]) ?? '');
@@ -326,7 +346,7 @@ export class ToolGroup {
     const call = this.find(id);
     if (!call) return false;
     call.partial = undefined;
-    call.state = ended.ok ? 'done' : 'failed';
+    call.state = !ended.ok ? 'failed' : ended.background ? 'started' : 'done';
     this.forget();
     if (ended.ok) {
       if (ended.lines) call.lines = ended.lines;
@@ -364,7 +384,7 @@ export class ToolGroup {
 
   /** The group within `cols` cells a line; undefined when there is nothing to show. */
   view(cols: number, maxRows: number = ROWS_MAX): GroupView | undefined {
-    const calls = this.calls.filter((call) => !HIDDEN.has(call.tool));
+    const { calls } = this;
     const rows = rowsOf(calls);
     const last: Row | undefined = rows[rows.length - 1];
     if (!last) return undefined;
@@ -400,7 +420,7 @@ export class ToolGroup {
     }
     const words = wordsFor(name);
     const call: Call = { id, tool: name, words, state, name: words.unnamed };
-    this.calls.push(call);
+    if (!HIDDEN.has(name)) this.calls.push(call);
     this.forget();
     return call;
   }
@@ -589,6 +609,7 @@ class Row {
     if (state === 'exited') return `Exited ${code}`;
     if (state === 'timed-out') return 'Timed out';
     if (state === 'failed') return "Couldn't run";
+    if (state === 'started') return 'Started';
     // The model may add the next command to this row.
     return state === 'running' || this.open ? words.running : words.done;
   }
@@ -615,6 +636,7 @@ class Row {
     }
     let verb = call.state === 'running' ? words.running : words.done;
     if (failed(call)) verb = `Couldn't ${words.base}`;
+    if (call.state === 'started') verb = words.done.replace(/^\S+/, 'Started');
     const part = call.state === 'done' && this.calls === 1 && call.part ? ` ${call.part}` : '';
     return `${verb} ${name}${part}`.trimEnd();
   }
@@ -726,7 +748,7 @@ class Tally {
       this.calls.set(work, (this.calls.get(work) ?? 0) + 1);
       if (call.state === 'running') this.running.set(work, (this.running.get(work) ?? 0) + 1);
       if (call.words.kind === 'write') this.writes += 1;
-      if (work === 'commands' && call.state !== 'running') this.lastFailed = failed(call);
+      if (work === 'commands' && call.state !== 'running' && call.state !== 'started') this.lastFailed = failed(call);
       // One file read twice is one file; everything else counts by the call.
       const once = work === 'reads' || work === 'changes' || work === 'searches';
       const thing = once && call.target !== undefined ? `${call.words.kind === 'grep'}:${call.target}` : call.id;

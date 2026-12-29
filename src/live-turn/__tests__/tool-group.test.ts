@@ -368,6 +368,24 @@ describe('ToolGroup', () => {
     ).toBe(`● Searching ${'가'.repeat(13)}…`);
   });
 
+  it('what goes on in the background was started, and not run', () => {
+    const background = { background: true };
+    expect(calls().did('Agent', { description: 'Review the diff' }, background).closed().text()).toBe(
+      '● Started agent Review the diff',
+    );
+    expect(calls().did('Bash', { command: 'npm run dev' }, background).closed().text()).toBe('● Started npm run dev');
+    // It is no step of the commands around it: those are done.
+    expect(calls().ran('ls').did('Bash', { command: 'npm run dev' }, background).ran('pwd').closed().text()).toBe(
+      ['● Ran commands ✓', '├ Ran ls', '├ Started npm run dev', '└ Ran pwd'].join('\n'),
+    );
+  });
+
+  it('the list of tasks takes no other call’s place', () => {
+    const c = calls().did(...read('a.ts'));
+    for (let i = 0; i < 500; i++) c.did('TodoWrite', { todos: [] });
+    expect(c.text()).toBe('● Read a.ts');
+  });
+
   it('a call whose message never came whole leaves; one without a start is taken at its result', () => {
     const c = calls()
       .did(...read('a'))
@@ -462,7 +480,7 @@ describe('ToolGroup', () => {
 
   it('shows no secret of a command, an address or a failure', () => {
     expect(calls().ran('curl -u alice:demo-password https://example.test').text()).not.toContain('demo-password');
-    expect(calls().ran('redis-cli auth demo-password').text()).toBe('● Running redis-cli auth');
+    expect(calls().ran('redis-cli auth demo-password').text()).toBe('● Running redis-cli');
     for (const command of ['redis-cli auth demo-password', 'vault login demo-password']) {
       expect(calls().writing('Bash', { command, timeout: 5 }).text(), command).not.toContain('demo-password');
     }
@@ -486,8 +504,8 @@ describe('ToolGroup', () => {
     // A script, a variable, a program nobody listed here: what they hide is not told from the rest of the text.
     const cases: Array<[string, string]> = [
       ['echo "$(curl -u alice:demo-password https://h)"', 'echo'],
-      ['(redis-cli auth demo-password)', 'redis-cli auth'],
-      ['R=redis-cli; "$R" auth demo-password', 'redis-cli auth'],
+      ['(redis-cli auth demo-password)', 'redis-cli'],
+      ['R=redis-cli; "$R" auth demo-password', 'redis-cli'],
       ['R="redis-cli -a demo-password"; $R ping', 'command'],
       ['curl -su alice:demo-password https://h', 'curl'],
       ['docker login -p demo-password r', 'docker login'],
@@ -500,7 +518,13 @@ describe('ToolGroup', () => {
       ['$(true) demo-password', 'command'],
       ["'alice:demo-password' x", 'command'],
       ["bash -c 'cat <<1\ndemo-password\n1\n'", 'cat'],
-      ["su app -c 'cat <<EOF\ndemo-password\nEOF\n'", 'su app'],
+      ["su app -c 'cat <<EOF\ndemo-password\nEOF\n'", 'su'],
+      // A script given in one word is named by what it runs, a word after a program that has no subcommands is not shown.
+      ["sh -c 'echo demo-password'", 'echo'],
+      ["python3 -c 'demo-password'", 'python3'],
+      ['node -e demo-password', 'node'],
+      ['mytool demo-password', 'mytool'],
+      ['./deploy.sh demo-password', './deploy.sh'],
       [`cat${' '.repeat(8_192)}<<EOF\ndemo-password\nEOF`, 'cat'],
       ["node $'./check\\ndemo-password.js'", 'node'],
     ];
@@ -549,12 +573,15 @@ describe('ToolGroup', () => {
     const why = (said: string) => calls().exited('make', 1, said).text().split(' · ')[1];
     expect(why('+DATABASE_URL=postgres://app:demo-value@db/app')).toBe('+DATABASE_URL=postgres://app:•••@db/app');
     expect(why('+REDISCLI_AUTH=demo-value')).toBe('+REDISCLI_AUTH=•••');
+    expect(why('TOKEN="correct horse battery staple"')).toBe('[REDACTED]');
+    expect(why('DB_PASSWORD="two\\" demo-value')).toBe('DB_[REDACTED]');
     // An indented line goes on with the one before it: a header's value, a stack's frames.
     expect(why('Cookie: theme=dark;\n  sid=demo-value')).toBe('Cookie: •••');
     expect(why('Error: no such table\n    at query (db.ts:4)')).toBe('Error: no such table at query (db.ts:4)');
     // A great deal of output is read from its end alone, and a line that does not begin there is not shown.
     expect(why(`${'x\n'.repeat(500_000)}the end`)).toBe('the end');
     expect(why(`${'demo-value '.repeat(50_000)}`)).toBeUndefined();
+    expect(why(`Cookie: ${'a=b; '.repeat(5_000)}\n  sid=demo-value`)).toBeUndefined();
     const started = Date.now();
     calls()
       .running(...grep('a-'.repeat(200_000)))
