@@ -102,11 +102,12 @@ describe('an answer given while the turn stays open', () => {
   });
 
   it('one the stream never carried is posted once, its end included', async () => {
-    const { posts, ended } = await run(async function* () {
+    const { posts, log, ended } = await run(async function* () {
       yield answer('Merged.');
       yield result('Merged.');
     });
     expect(posts).toEqual(['Merged.']);
+    expect(log).toEqual([['final', 'Merged.']]);
     expect(ended).toBe('Merged.');
   });
 
