@@ -22,7 +22,7 @@ export const COMMAND_READ_MAX = 8 * 1024;
 const SCRIPT_DEPTH = 2;
 const PART_DEPTH = 16;
 /** What a command that names no program is called. */
-const UNNAMED = 'command';
+export const UNNAMED = 'command';
 
 /** Steps as a row says them: `+2, git status, sed +1 more`. */
 export interface Named {
@@ -185,6 +185,12 @@ interface Word {
 }
 
 const SUBCOMMAND = /^[a-z][a-z0-9\-_:]*$/;
+/**
+ * What a program or a script is called. Any other word where one stands — an address, a quoted line, a list of words —
+ * is not one, or not one a row can name.
+ */
+const NAME = /^(?:\.\/)?[\p{L}\p{N}_.+@~%^$*?-]+$/u;
+const named = (word: string): string => (NAME.test(word) ? word : UNNAMED);
 
 function namesProgram(word: Word): boolean {
   return (
@@ -230,6 +236,10 @@ class Step {
   wrapper: string | undefined;
   /** The next word is an option's value. */
   private skip = false;
+  /** A script prints its program, so no word after it is one: it is named by the steps of that script. */
+  computed = false;
+  /** Its shell only checks what it is given. */
+  private checks = false;
   /** A loop's header, a block's end or a function's name. */
   dropped = false;
   private scriptNext = false;
@@ -241,11 +251,17 @@ class Step {
   take(word: Word): void {
     const { text } = word;
     if (this.program === '') {
-      if (this.skipped() || text === '' || assigned(text)) return;
+      if (this.computed || this.skipped()) return;
+      if (text === '') this.computed = word.expanded || word.quoted;
+      if (text === '' || assigned(text)) return;
       if (this.wrapper === 'command' && /^-p?[vV]/.test(text)) {
         // It asks what the next word is and runs nothing.
         this.program = this.wrapper;
         this.dropped = true;
+        this.closed = true;
+      } else if (this.wrapper === 'env' && /^(-\w*S|--split-string)/.test(text)) {
+        // A whole command in one word.
+        this.program = UNNAMED;
         this.closed = true;
       } else if (this.wrapper !== undefined && wrapsArgument(text)) {
         this.skip = WRAPPER_VALUES.get(this.wrapper)?.has(text) ?? false;
@@ -259,20 +275,24 @@ class Step {
         this.closed = true;
       } else {
         this.program = programName(text);
-        this.closed = PLAIN.has(this.program);
+        this.closed = PLAIN.has(this.program) || !NAME.test(this.program);
       }
       return;
     }
     if (this.closed) return;
     if (this.scriptNext) {
-      this.script = text;
+      if (!this.checks) this.script = text;
       this.closed = true;
       return;
     }
-    if (this.skipped()) return;
+    if (this.skipped()) {
+      if (text === 'noexec') this.checks = true;
+      return;
+    }
     if (this.words.length === 0 && text.startsWith('-')) {
       if (!word.quoted && SHELLS.has(this.program)) {
         // `sh -c` and `bash -lc`: the next word is the script. Other options may stand before it: `-e`, `-o pipefail`.
+        if (/^-[^-]*n/.test(text)) this.checks = true;
         this.scriptNext = /^-[^-]*c/.test(text);
         this.skip = !this.scriptNext && /^-[^-]*o$/i.test(text);
         return;
@@ -288,7 +308,8 @@ class Step {
       return;
     }
     if (this.words.length === 0 && INTERPRETERS.has(this.program) && text !== '' && !text.startsWith('-')) {
-      this.words.push(programName(text).replace(/^\.\//, ''));
+      const script = programName(text).replace(/^\.\//, '');
+      if (NAME.test(script)) this.words.push(script);
     }
     this.closed = true;
   }
@@ -300,7 +321,7 @@ class Step {
   }
 
   spoken(): string {
-    const step = [this.program, ...this.words].join(' ');
+    const step = [named(this.program), ...this.words].join(' ');
     return step.length > STEP_MAX ? `${step.slice(0, STEP_MAX)}…` : step;
   }
 }
@@ -368,8 +389,8 @@ function collect(command: string, found: Found, depth: number, outer: Scope | un
     } else {
       const { word } = token;
       step.substitutions.push(...word.scripts);
-      if (depth === 0 && found.name === undefined && !step.dropped && namesProgram(word))
-        found.name = programName(word.text);
+      if (depth === 0 && found.name === undefined && !step.dropped && !step.computed && namesProgram(word))
+        found.name = named(programName(word.text));
       if (step.program === '' && !word.quoted && word.text === 'function') {
         const named = reader.peekWord();
         if (named) scope.functions.add(named.text);
@@ -509,6 +530,13 @@ class Reader {
         if (end !== undefined) {
           this.at = end;
           return { is: 'function' };
+        }
+        const arithmetic = this.operator('((');
+        if (arithmetic !== undefined) {
+          // `((i++))`, and the header of `for ((;;))`: no word of it is a program.
+          this.at = arithmetic;
+          this.skipPlain('(', ')', 2);
+          return { is: 'break', end: 'other' };
         }
         this.at += 1;
         return { is: 'break', end: 'open' };
@@ -841,13 +869,15 @@ class Reader {
 
   /** The delimiter at the reader: one word, its quotes and escapes taken out; and whether it had any. */
   private delimiter(): { delimiter: string; quoted: boolean } {
-    const start = this.at;
     let delimiter = '';
+    let quoted = false;
     let quote = '';
     for (; this.at < this.text.length; this.at += 1) {
       const c = this.text[this.at];
       const next = this.text[this.at + 1];
       if (c === '\n') break;
+      // A `\` before a line's end joins the lines; any other one quotes.
+      if (c === "'" || c === '"' || (c === '\\' && next !== '\n')) quoted = true;
       if (c === '\\' && quote !== "'") {
         // In double quotes a `\` stays before most characters.
         if (quote === '"' && next !== undefined && !'\n"\\$`'.includes(next)) delimiter += c;
@@ -863,7 +893,7 @@ class Reader {
       else delimiter += c;
     }
     this.at = Math.min(this.at, this.text.length);
-    return { delimiter, quoted: /['"\\]/.test(this.text.slice(start, this.at)) };
+    return { delimiter, quoted };
   }
 
   /** Past the bodies of the documents the line before opened, each up to and with its delimiter's line. */

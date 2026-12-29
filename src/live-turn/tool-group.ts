@@ -18,13 +18,14 @@
  * later one made good keeps its row (a command's says `passed on the 3rd run`, as there), reads and searches say that
  * they run, and only the newest rows show, because the block stands above the input box and does not scroll.
  *
- * What a row shows of a call is masked (`shown`) with the shapes the process list knows. A command shows its own words
- * only when they are plain and few ({@link ownWords}); any other is named by the programs it runs.
+ * What a row shows of a call is masked with the process list's rules ({@link shown}). A command shows its own words only
+ * when it is a short one of everyday tools ({@link ownWords}); any other is named by the programs it runs, and a word
+ * that does not look like a program's name is `command`.
  */
 
 import { createHash } from 'node:crypto';
-import { redactErrorText } from '@soma/common/logger';
-import { maskCommandLine, maskShapes, namesCredentialProgram } from '../process-monitor/command-mask';
+import { redactErrorText, redactMemoryText } from '@soma/common/logger';
+import { maskCommandLine, maskText } from '../process-monitor/command-mask';
 import {
   COMMAND_READ_MAX,
   type Named,
@@ -36,6 +37,7 @@ import {
   spokenSteps,
   stepsOf,
   togetherSteps,
+  UNNAMED,
 } from './short-command';
 
 /** Rows a view shows unless asked otherwise. */
@@ -48,6 +50,14 @@ const HEADER_KINDS = 3;
 const REASON_CELLS = 8;
 /** The longest argument, reason or name kept of a call. */
 const TEXT_MAX = 300;
+/** How much of a failed call's result is read for the reason. */
+const REASON_READ_MAX = 4 * 1024;
+/** The tools whose short commands show as they are: none of them takes a password as a bare word. */
+const EVERYDAY = new Set(
+  'awk basename biome bun cargo cat cd chmod cmake cp cut date deno df column diff dirname du echo eslint false fd file find fold git go grep head jest jq ls make mkdir mv nl node npm npx pnpm prettier printf ps pwd pytest python python3 readlink realpath rg rm ruff sed seq sh sleep sort stat swift tail tee test touch tr tree true tsc tsx uniq vitest wc which xcodebuild yarn'.split(
+    ' ',
+  ),
+);
 /** How much of a call the model still writes is kept: its first arguments name it. */
 const PARTIAL_MAX = COMMAND_READ_MAX;
 
@@ -173,9 +183,11 @@ const commandFailed = (call: Call): boolean => isCommand(call) && failed(call) &
 
 const flat = (text: string): string => text.replace(/\s+/g, ' ').trim();
 const clip = (text: string): string => (text.length > TEXT_MAX ? `${text.slice(0, TEXT_MAX)}…` : text);
-/** A text as a row may show it. */
-const shown = (text: string): string => clip(maskShapes(flat(text)));
-const spoken = (named: Named): string => spokenSteps({ ...named, steps: named.steps.map(maskShapes) });
+/** A text as a row may show it. A longer one is cut first: the mask need not read what no row has room for. */
+const shown = (text: string): string => clip(maskText(flat(text.slice(0, 2 * TEXT_MAX))));
+/** A file or a folder: its name is its own, but for a known key. */
+const shownPath = (path: string): string => clip(redactMemoryText(flat(path.slice(0, 2 * TEXT_MAX))));
+const spoken = (named: Named): string => spokenSteps({ ...named, steps: named.steps.map(maskText) });
 
 /** A text for telling it from others: all of it counts, also of one too long to keep. */
 const identity = (text: string): string =>
@@ -207,12 +219,17 @@ function fieldOf(partial: string, field: string): string | undefined {
 }
 
 /**
- * A command's own words, masked; undefined when they are many or not all plain. A script in it, a variable, a second
- * line or a program that takes a password as a bare word can hold what the mask cannot tell from other text.
+ * A command's own words, masked; undefined unless they are few, every program in them is an {@link EVERYDAY} one, and
+ * nothing in them is more than words, quoted or not: a script, a variable or a second line can hold what the mask
+ * cannot tell from other text.
  */
 function ownWords(command: string): string | undefined {
   const words = command.trim();
-  if (words.length > OWN_TEXT_MAX || /[$`(\\\n]|<</.test(words) || namesCredentialProgram(words)) return undefined;
+  if (words.length > OWN_TEXT_MAX || /[$`(\\\n]|<</.test(words)) return undefined;
+  const bare = words.replace(/(?<=^|\s)(["'])[^"']*\1(?=\s|$)/g, 'quoted').replace(/\d?>&\d/g, '');
+  if (/["']/.test(bare)) return undefined;
+  const programs = bare.split(/[|;&]+/).map((part) => part.trim().split(/\s+/)[0]);
+  if (!programs.every((program) => program === '' || EVERYDAY.has(program))) return undefined;
   return maskCommandLine({ argv: [words], exact: false });
 }
 
@@ -241,7 +258,7 @@ function describe(call: Call, get: (field: string) => unknown): void {
   }
   const ofFile = kind === 'read' || changesFile(call);
   call.target = identity(ofFile ? normalized(raw) : raw);
-  if (ofFile) call.name = shown(baseName(raw));
+  if (ofFile) call.name = shownPath(baseName(raw));
   else if (kind === 'command') {
     call.steps = stepsOf(raw);
     call.own = ownWords(raw);
@@ -250,7 +267,7 @@ function describe(call: Call, get: (field: string) => unknown): void {
   else call.name = shown(raw);
   if (kind === 'glob' || kind === 'grep') {
     const folder = get('path');
-    if (typeof folder === 'string') call.folder = shown(folder.replace(/\/+$/, '') || '/');
+    if (typeof folder === 'string') call.folder = shownPath(folder.replace(/\/+$/, '') || '/');
   }
   if (kind === 'read') {
     const from = lineCount(get('offset'));
@@ -260,15 +277,21 @@ function describe(call: Call, get: (field: string) => unknown): void {
   }
 }
 
-/** Why a call failed, in a few words: a command's last line, any other tool's first. */
+/**
+ * Why a call failed, in a few words: a command's last line, any other tool's first. An indented line goes on with the
+ * one before it, so what is masked is whole. Of a long result only that end is read.
+ */
 function reasonOf(call: Call, text: string): string {
-  const lines = redactErrorText(text)
-    .replace(/<\/?tool_use_error>/g, '')
+  const last = isCommand(call);
+  let read = text.replace(/^\s*Exit code \d+/, '').replace(/<\/?tool_use_error>/g, '');
+  if (read.length > REASON_READ_MAX) {
+    // The line it is cut in does not show: it may begin in the middle of a key.
+    read = last ? read.slice(-REASON_READ_MAX).replace(/^.*/, '') : read.slice(0, REASON_READ_MAX);
+  }
+  const lines = redactErrorText(read.replace(/\n[ \t]+(?=\S)/g, ' '))
     .split('\n')
-    .map(flat)
-    .filter((line) => line !== '');
-  const line = isCommand(call) ? lines.slice(1).pop() : lines[0];
-  return shown(line ?? '');
+    .filter((line) => line.trim() !== '');
+  return shown((last ? lines[lines.length - 1] : lines[0]) ?? '');
 }
 
 /** The calls of one group, in the order they started. */
@@ -315,7 +338,7 @@ export class ToolGroup {
       call.state = 'exited';
       call.code = Number(code[1]);
     } else if (isCommand(call) && /^\s*Command timed out/.test(text)) call.state = 'timed-out';
-    call.reason = reasonOf(call, text);
+    if (commandFailed(call) || changesFile(call)) call.reason = reasonOf(call, text);
     return true;
   }
 
@@ -413,7 +436,8 @@ class Row {
   /** Calls of it the model is still writing. */
   private preparing = 0;
   private running = 0;
-  private failures = 0;
+  /** Runs of it that failed. */
+  failures = 0;
   /** The files, skills or patterns it names, each once, the latest last. */
   private readonly names = new Map<string | undefined, Call>();
   private readonly folders = new Set<string>();
@@ -475,8 +499,10 @@ class Row {
   takesStep(call: Call): boolean {
     const single = this.commands.length === 0 && this.calls === 1 && this.failures === 0;
     if (!this.ofCommands || (this.commands.length === 0 && !single)) return false;
-    if (this.call.state === 'running') return call.state === 'running';
-    return this.call.state === 'done' && (call.state === 'running' || call.state === 'done');
+    return (
+      (this.call.state === 'running' || this.call.state === 'done') &&
+      (call.state === 'running' || call.state === 'done')
+    );
   }
 
   step(call: Call, index: number): void {
@@ -486,7 +512,7 @@ class Row {
     this.commands.push(call);
     if (call.state === 'running') this.running += 1;
     this.calls += 1;
-    this.call = call;
+    if (settled(this.call) || !settled(call)) this.call = call;
     this.index = index;
   }
 
@@ -574,7 +600,8 @@ class Row {
     if (isCommand(call)) {
       if (call.state === 'pending') {
         const preview = call.steps && previewSteps(call.steps);
-        return preview ? `${this.label()} ${spoken(preview)}` : 'Writing a command';
+        const said = preview ? spoken(preview) : UNNAMED;
+        return said === UNNAMED ? 'Writing a command' : `${this.label()} ${said}`;
       }
       const { steps, own } = call;
       const short = steps && (own === undefined ? namedSteps(steps) : shortSteps(steps, own));
@@ -626,7 +653,7 @@ function rowsOf(calls: readonly Call[]): Row[] {
       if (call.state === 'pending') {
         // One the model still writes waits on the row it will most likely end on, so no row comes and goes. It does not
         // cover a command that runs or one that failed: the header counts it.
-        const again = rows.find((row) => row.same === same && !failed(row.call));
+        const again = [...rows].reverse().find((row) => row.same === same && !failed(row.call));
         const on = again ?? (last?.ofCommands && !failed(last.call) ? last : undefined);
         if (on) {
           if (on.call.state !== 'running') on.prepare(call, index);
@@ -774,8 +801,12 @@ class Tally {
     const failures = rows.filter((row) => commandFailed(row.call));
     const lastCommand = [...rows].reverse().find((row) => row.ofCommands);
     const lastFails = lastCommand !== undefined && failures.includes(lastCommand);
-    // A row that shows says itself that its call failed.
-    const unseen = left.filter((row) => failed(row.call) && !commandFailed(row.call)).length;
+    // A row that shows says itself what failed of it.
+    let unseen = 0;
+    for (const row of left) {
+      if (row.call.state === 'running') unseen += row.failures;
+      else if (failed(row.call) && !commandFailed(row.call)) unseen += 1;
+    }
     const others = failures.length - Number(lastFails) + unseen;
     const ends = (marked: boolean) => {
       const count = others === 0 && marked ? 0 : others + Number(lastFails);
