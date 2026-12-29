@@ -110,7 +110,8 @@ the 프로젝트 entry of [architecture.md](../misc/reference/architecture.md) �
 - Every turn asks the vault. While the vault's folder cannot be listed, no turn starts for anyone, also for tasks of
   people who have no project. A single damaged project stops only its own tasks.
 - A task that was put into a project after it started keeps what it had read before in its conversation. A turn that runs
-  at that moment ends as it began, also outside the sandbox; the next one is the project's.
+  at that moment ends as it began, also outside the sandbox, but takes no more words, its owner's neither
+  (`liveTurnProject`): they wait for the next one, which is the project's.
 - Files are not separated by project: all tasks of a person share `/tmp/{uid}`.
 - The conversation and the work log of a project's task follow the rules of any task. The work log names a
   `PROJECT_MEMORY` call and its operation, without its words or its answer; what a task repeats in its conversation stays

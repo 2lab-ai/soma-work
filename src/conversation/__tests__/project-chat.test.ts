@@ -438,18 +438,27 @@ describe('a project’s chat', () => {
 
   it('a chat that cannot be read is told as that, and its cost as missing from the sum; its tasks’ is there', async () => {
     test.join(project, 'open1', { channelId: 'C0WORK', costUsd: 2 });
+    think = async () => ({
+      end: 'done',
+      text: 'Hello.',
+      usage: { totalCostUsd: 1, inputTokens: 1, outputTokens: 1 } as never,
+    });
     await say(OWNER, 'hello');
     await answered(2);
     const view = async () =>
       JSON.parse(
         (await inject({ method: 'GET', url: `/api/projects/${project.id}`, headers: await signIn(OWNER) })).body,
       );
-    expect(await view()).not.toHaveProperty('chatUnread');
+    const read = await view();
+    expect(read).toMatchObject({ costUsd: 3, chatUsage: { costUsd: 1 } });
+    expect(read).not.toHaveProperty('chatUnread');
     vi.spyOn(chats.chat(project.id), 'read').mockImplementation(() => {
       throw new Error('EIO');
     });
     expect((await call(OWNER, 'GET')).status).toBe(500);
-    expect(await view()).toMatchObject({ chatUnread: true, costUsd: 2 });
+    const unread = await view();
+    expect(unread).toMatchObject({ chatUnread: true, costUsd: 2 });
+    expect(unread).not.toHaveProperty('chatUsage');
   });
 
   it('before anyone may speak in it the page gets an empty one, and nothing is written', async () => {

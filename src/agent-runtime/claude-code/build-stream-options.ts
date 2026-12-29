@@ -322,6 +322,8 @@ export interface BuildStreamOptionsResult {
   options: Options;
   /** Reads the accumulated SDK child stderr (consumed by streamQuery's catch block). */
   getStderrBuffer: () => string;
+  /** The project this turn is a task of, by which its sandbox, memory and prompt were chosen. */
+  projectId?: string;
 }
 
 /**
@@ -1418,7 +1420,10 @@ export async function buildStreamOptions(
   // paths returned above (a node card's upstream is taken from this env on the main side, `llmUpstreamOf`).
   moveLlmuxKeyToHelper(options, logger);
 
-  return attachStderrCapture(options, logger, processOwner);
+  return {
+    ...attachStderrCapture(options, logger, processOwner),
+    ...(projectTurn ? { projectId: projectTurn.project.id } : {}),
+  };
 }
 
 /**

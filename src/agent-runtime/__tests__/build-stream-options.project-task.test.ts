@@ -283,6 +283,14 @@ describe("a project's task: when a change of the project reaches it", () => {
     expect(prompt).not.toContain('personal-note-heron');
   });
 
+  it('whoever starts the turn is told which project it is for: the words of a later turn’s project do not join it', async () => {
+    const startedFor = async (target: ConversationSession) =>
+      (await buildStreamOptions({ queryEnv: {}, session: target, slackContext: slackContext() }, makeDeps())).projectId;
+    const rocket = project();
+    expect(await startedFor(session())).toBeUndefined();
+    expect(await startedFor(taskOf(rocket))).toBe(rocket.id);
+  });
+
   it('an older prompt put back on the session (a goal’s undo) is not used once the project changed', async () => {
     const rocket = project({ goal: 'goal-first' });
     const task = taskOf(rocket);
@@ -671,10 +679,17 @@ describe('a phrase of the owner’s personal memory', () => {
       off.mockReturnValue(true);
       expect(await start(target)).toEqual(on);
       // Their ordinary tasks go on as the switch says.
-      const plain = await start(session());
+      const late = session({ taskId: 'task_late' });
+      const plain = await start(late);
       expect(plain.told.sandbox).toBeUndefined();
       expect(plain).not.toMatchObject({ write: 'deny' });
       expect(plain.projectTask).toBeUndefined();
+      // Put into the project, the same conversation goes on in the sandbox.
+      late.sessionId = 'conversation-1';
+      taskOf(projectVault().ofOwner(OWNER)[0], 'task_late');
+      const next = await start(late);
+      expect(next).toMatchObject({ told: { resume: 'conversation-1' }, write: 'deny', projectTask: true });
+      expect(next.told.sandbox).toEqual(on.told.sandbox);
     } finally {
       vi.unstubAllEnvs();
       resetAdminUsersCache();
@@ -695,6 +710,10 @@ describe('a cron job made in a project’s task', () => {
     expect(await cronProjectOf(task, OWNER)).toBe(target.id);
     projectVault().allow(target.id, { userId: OTHER, by: OWNER }, 'task_a');
     expect(await cronProjectOf(task, OTHER)).toBeUndefined();
+    // Their turn is a project's task all the same: it is held to the sandbox's upload roots.
+    const deps = makeDeps();
+    await build(task, { user: OTHER, deps });
+    expect(vi.mocked(deps.mcpConfigBuilder.buildConfig).mock.calls[0][0]?.projectTask).toBe(true);
     projectVault().allow(target.id, { userId: OTHER, by: OWNER });
     expect(await cronProjectOf(task, OTHER)).toBe(target.id);
     expect(await cronProjectOf(session(), OWNER)).toBeUndefined();

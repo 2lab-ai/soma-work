@@ -143,6 +143,14 @@ describe('POST /api/dashboard/new-task — projectId', () => {
     expect(provider.start.mock.calls[0][1]).toMatchObject({ projectId: project.id, prompt: 'Write the release notes' });
   });
 
+  it('for an admin who has the sandbox off for their tasks too', async () => {
+    process.env.SOMA_SANDBOX_OFF_ALLOWED = 'true';
+    settings.setUserSandboxDisabled(ADMIN, true);
+    const project = test.project(ADMIN);
+    expect((await start(ADMIN, { projectId: project.id })).status).toBe(200);
+    expect(provider.start.mock.calls[0][1]).toMatchObject({ projectId: project.id });
+  });
+
   it('without one, the launch has no project, as before', async () => {
     await start(OWNER, {});
     expect(provider.start.mock.calls[0][1]).not.toHaveProperty('projectId');
