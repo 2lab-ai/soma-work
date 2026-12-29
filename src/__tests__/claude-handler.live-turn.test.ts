@@ -27,13 +27,16 @@ import { asSdkQuery } from '../test-utils/fake-sdk-query';
 const KEY = 'C1:1.1';
 const SID = 'a1b2c3d4-0000-4000-8000-000000000049';
 
-/** One turn that reads a file and answers; `last` is what comes instead of its result. */
-function oneTurn(last?: () => void | Promise<void>): void {
+const main = { parent_tool_use_id: null, session_id: SID };
+type Frames = Array<Record<string, unknown>>;
+
+/** One turn that reads a file and answers; `last` is what comes instead of its result, `first` what comes before. */
+function oneTurn(last?: () => void | Promise<void>, first: Frames = []): void {
   queryMock.mockImplementation(({ prompt }: { prompt: AsyncIterable<unknown> }) => {
     const inputs = prompt[Symbol.asyncIterator]();
-    const main = { parent_tool_use_id: null, session_id: SID };
     const gen = (async function* () {
       const opening = (await inputs.next()).value as { uuid: string };
+      yield* first;
       yield { type: 'system', subtype: 'init', session_id: SID, model: 'gpt-6-astra', tools: [] };
       const call = { type: 'tool_use', id: 'a', name: 'Read', input: { file_path: '/w/a.ts' } };
       yield { ...main, type: 'assistant', message: { id: 'm', content: [call] } };
@@ -69,6 +72,8 @@ describe('ClaudeHandler — the live turn', () => {
       session.model = 'claude-haiku-4-5';
       session.effort = 'low';
       seen.push(liveTurnOf(KEY)?.view(80));
+      // The registry's own object: the dashboard shows a turn of that session alone.
+      expect(liveTurnOf(KEY)?.session).toBe(session);
       looked();
     }
     expect(seen).toEqual([
@@ -80,6 +85,53 @@ describe('ClaudeHandler — the live turn', () => {
       }),
     ]);
     expect(liveTurnOf(KEY)).toBeUndefined();
+  });
+
+  it('a result that answers something else does not say that this turn is over (#257)', async () => {
+    // A resumed CLI first closes the notification of an agent its last run left behind.
+    const orphan = { ...main, type: 'result', subtype: 'success', is_error: false, result: '', num_turns: 0 };
+    const phases: unknown[] = [];
+    const { setLiveTurnListener } = await import('../live-turn/live-turn');
+    setLiveTurnListener(() => phases.push(liveTurnOf(KEY)?.view().phase));
+    const status = (now: string | null) => ({ type: 'system', subtype: 'status', status: now });
+    oneTurn(undefined, [orphan, status('compacting'), status(null)]);
+    for await (const _ of turn({ ownerId: 'U1' }));
+    setLiveTurnListener(undefined);
+    expect(phases.slice(0, 2)).toEqual(['Working', 'Compacting']);
+    expect(phases).toContain('Finishing');
+  });
+
+  it('what is being written stops at the live turn; the renderer gets the frames it reads', async () => {
+    const stream = (event: object, more = {}) => ({ ...main, type: 'stream_event', event, ...more });
+    const delta = { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'half a sen' } };
+    const frames = [
+      stream({ type: 'message_start', message: { id: 'm', usage: { input_tokens: 0, output_tokens: 0 } } }),
+      stream({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }),
+      stream(delta),
+      stream({ type: 'content_block_stop', index: 0 }),
+      stream({ type: 'message_delta', usage: { input_tokens: 9, output_tokens: 3 } }),
+      // The first of a reply can carry the stamp of the steered message it answers.
+      stream(delta, { user_message_uuid: 'steer-1' }),
+    ];
+    let out: number | undefined;
+    oneTurn(() => void (out = liveTurnOf(KEY)?.view().out), frames);
+    const got: unknown[] = [];
+    for await (const message of turn({ ownerId: 'U1' })) if (message.type === 'stream_event') got.push(message);
+    expect(got).toEqual([frames[0], frames[4], frames[5]]);
+    expect(out).toBeGreaterThan(0);
+  });
+
+  it('is gone when its reader leaves a CLI that says nothing more', async () => {
+    let parked = () => {};
+    const silent = new Promise<void>((resolve) => (parked = resolve));
+    oneTurn(() => silent);
+    for await (const message of turn({ ownerId: 'U1' })) {
+      if (message.type !== 'assistant') continue;
+      expect(liveTurnOf(KEY)).toBeDefined();
+      break;
+    }
+    expect(liveTurnOf(KEY)).toBeUndefined();
+    parked();
   });
 
   it('is gone when the turn fails, and when its reader leaves', async () => {

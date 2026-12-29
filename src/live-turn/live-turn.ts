@@ -51,6 +51,8 @@ export interface LiveTurnHandle {
 }
 
 const turns = new Map<string, LiveTurn>();
+/** When the last turn of a session began, once it ended. */
+const ended = new WeakMap<object, number>();
 let listener: ((sessionKey: string, what: Moved) => void) | undefined;
 
 /** Who hears that a session's live turn began, moved or ended. One: the dashboard. */
@@ -58,8 +60,14 @@ export function setLiveTurnListener(next: ((sessionKey: string, what: Moved) => 
   listener = next;
 }
 
+/** The turn that runs under a key. Whose it is says its `session`: another one can have taken the key meanwhile. */
 export function liveTurnOf(sessionKey: string): LiveTurn | undefined {
   return turns.get(sessionKey);
+}
+
+/** The start of the session's last turn when it is over: the card can say a moment longer that it works. */
+export function endedLegOf(session: object): number | undefined {
+  return ended.get(session);
 }
 
 function tell(sessionKey: string, what: Moved): void {
@@ -77,8 +85,9 @@ export function beginLiveTurn(
   runs: LiveTurnRuns,
   now = Date.now(),
 ): LiveTurnHandle {
-  const turn = new LiveTurn({ ...runs }, session.activeLegStartedAtMs ?? now, now);
+  const turn = new LiveTurn(session, { ...runs }, session.activeLegStartedAtMs ?? now, now);
   turns.set(sessionKey, turn);
+  ended.delete(session);
   tell(sessionKey, 'started');
   const current = () => turns.get(sessionKey) === turn;
   return {
@@ -93,6 +102,7 @@ export function beginLiveTurn(
     end() {
       if (!current()) return;
       turns.delete(sessionKey);
+      ended.set(session, turn.startedAt);
       tell(sessionKey, 'ended');
     },
   };
@@ -117,7 +127,9 @@ function tokensIn(written: string): number {
 
 /** One model call: what it was sent and what it wrote. */
 class Step {
-  up = 0;
+  /** What it was newly sent, by the provider's two numbers. */
+  private input = 0;
+  private cached = 0;
   /** The call's own count, once it said one. */
   reported: number | undefined;
   written = 0;
@@ -128,6 +140,17 @@ class Step {
   settled = false;
 
   constructor(readonly id?: string) {}
+
+  /** Takes the numbers a frame reports. They add up over a call's frames, and a zero or none says nothing new. */
+  report(usage: Frame): void {
+    this.input = count(usage.input_tokens) || this.input;
+    this.cached = count(usage.cache_creation_input_tokens) || this.cached;
+  }
+
+  /** The tokens it was newly sent: what the provider read from its cache is not among them. */
+  get up(): number {
+    return this.input + this.cached;
+  }
 
   get down(): number {
     return Math.round(this.reported ?? this.written + Math.max(this.thought, this.thoughtText));
@@ -153,6 +176,7 @@ export class LiveTurn {
   private background = 0;
 
   constructor(
+    readonly session: object,
     readonly runs: LiveTurnRuns,
     readonly startedAt: number,
     now: number,
@@ -160,8 +184,9 @@ export class LiveTurn {
     this.since = now;
   }
 
-  view(cols: number, maxRows?: number): LiveTurnView {
-    const activity = this.group?.view(cols, maxRows);
+  /** `cols`: how wide its calls may be; without it they are left out. */
+  view(cols?: number, maxRows?: number): LiveTurnView {
+    const activity = cols === undefined ? undefined : this.group?.view(cols, maxRows);
     return {
       ...this.runs,
       startedAt: this.startedAt,
@@ -281,7 +306,7 @@ export class LiveTurn {
         if (!usage) return false;
         // Cumulative for the call. A provider that says nothing at the start says what it was sent here.
         if (count(usage.output_tokens) > 0) this.step.reported = count(usage.output_tokens);
-        if (this.step.up === 0) this.step.up = sent(usage);
+        this.step.report(usage);
         return true;
       }
       case 'message_stop':
@@ -332,7 +357,7 @@ export class LiveTurn {
   private nextStep(usage: Frame | undefined, id?: string): void {
     this.settle();
     this.step = new Step(id);
-    this.step.up = usage ? sent(usage) : 0;
+    if (usage) this.step.report(usage);
   }
 
   private settle(): void {
@@ -348,9 +373,6 @@ export class LiveTurn {
     return this.group;
   }
 }
-
-/** The tokens a call was newly sent: what the provider read from its cache is not among them. */
-const sent = (usage: Frame): number => count(usage.input_tokens) + count(usage.cache_creation_input_tokens);
 
 function resultText(content: unknown): string {
   if (typeof content === 'string') return content;

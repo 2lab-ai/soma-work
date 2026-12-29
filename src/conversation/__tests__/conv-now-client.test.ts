@@ -32,12 +32,13 @@ function load(page: Record<string, unknown> = {}) {
   const js = new Function(
     ...Object.keys(env),
     `${CONV_NOW_JS}
-    return { paintConvNow, onLiveTurn, liveTurnResync, set: function(name, value) { eval(name + ' = value'); } };`,
+    return { paintConvNow, onLiveTurn, liveTurnResync, liveTurnLost, set: function(name, value) { eval(name + ' = value'); } };`,
   )(...Object.values(env));
   return { ...js, sent } as {
     paintConvNow(s: unknown, hold: boolean): void;
     onLiveTurn(msg: unknown): void;
     liveTurnResync(): void;
+    liveTurnLost(): void;
     set(name: string, value: unknown): void;
     sent: any[];
   };
@@ -128,7 +129,7 @@ describe('the block under the chat', () => {
     const page = load({ _sessionCache: { k: working } });
     page.paintConvNow(working, false);
     page.onLiveTurn(turn());
-    page.onLiveTurn({ type: 'live_turn', key: 'k', turn: null });
+    page.onLiveTurn({ type: 'live_turn', key: 'k', turn: null, ended: LEG });
     expect(el().hidden).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
     // The next turn begins: before its query runs, its model is not known.
@@ -139,15 +140,61 @@ describe('the block under the chat', () => {
     expect(lines()[0]).toMatch(/^✽ [A-Z][a-z]+… \(4s\)$/);
   });
 
+  it('stays gone for a page that opens the chat while the card still says it works', () => {
+    const page = load({ _sessionCache: { k: working } });
+    page.paintConvNow(working, false);
+    page.onLiveTurn({ type: 'live_turn', key: 'k', turn: null, ended: LEG });
+    expect(el().hidden).toBe(true);
+    // None ended: the turn is about to begin.
+    page.onLiveTurn({ type: 'live_turn', key: 'k', turn: null });
+    expect(el().hidden).toBe(false);
+  });
+
+  it('without a socket it says what the card says: a turn nobody tells of any more is not shown', () => {
+    const page = load({ _sessionCache: { k: working } });
+    page.paintConvNow(working, false);
+    page.onLiveTurn(turn());
+    page.set('ws', { readyState: 3 });
+    page.liveTurnLost();
+    expect(lines()).toHaveLength(1);
+    expect(lines()[0]).not.toContain('opus');
+    // The board, read over HTTP meanwhile, says it ended.
+    const idle = { key: 'k', activityState: 'idle' };
+    page.set('_sessionCache', { k: idle });
+    page.paintConvNow(idle, false);
+    expect(el().hidden).toBe(true);
+    // Another tab and back: still no socket to ask.
+    page.set('_sessionCache', { k: working });
+    page.paintConvNow(working, false);
+    expect(lines()[0]).not.toContain('opus');
+  });
+
+  it('asks for the rows there is room for, so the conversation keeps most of a short panel', () => {
+    const ask = (height: number, width = 640) => {
+      doc.body.innerHTML = '<div id="psec-conv"><div id="conv-now" hidden></div></div>';
+      const size = (name: string, value: number) =>
+        Object.defineProperty(doc.getElementById('psec-conv'), name, { value, configurable: true });
+      size('clientHeight', height);
+      size('clientWidth', width);
+      const page = load({ _sessionCache: { k: working } });
+      page.paintConvNow(working, false);
+      return page.sent[0].rows;
+    };
+    expect([160, 300, 470, 900].map((height) => ask(height))).toEqual([0, 3, 7, 8]);
+    // On a phone four are enough.
+    expect(ask(900, 360)).toBe(4);
+    expect(CONV_NOW_CSS).toMatch(/\.cn-task \{[^}]*text-overflow: ellipsis;[^}]*white-space: nowrap;/);
+  });
+
   it('asks the server for the chat that is shown, once, and takes it back when it is not', () => {
     const page = load({ _sessionCache: { k: working } });
     page.paintConvNow(working, false);
     page.paintConvNow(working, false);
-    expect(page.sent).toEqual([{ type: 'live', key: 'k', cols: expect.any(Number) }]);
+    expect(page.sent).toEqual([{ type: 'live', key: 'k', cols: expect.any(Number), rows: expect.any(Number) }]);
     page.set('_psec', 'log');
     page.paintConvNow(working, false);
     expect(el().hidden).toBe(true);
-    expect(page.sent.slice(1)).toEqual([{ type: 'live', key: '', cols: expect.any(Number) }]);
+    expect(page.sent.slice(1)).toEqual([expect.objectContaining({ type: 'live', key: '' })]);
     page.set('_psec', 'conv');
     page.paintConvNow(working, false);
     page.set('panelOpen', false);

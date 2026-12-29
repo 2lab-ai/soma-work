@@ -223,7 +223,9 @@ import { TAB_NOTICES_JS } from './tab-notices-client';
 import { CARD_ALERT_ICON_PATH, cardAlertIcon, cardAlertIconUrl } from './card-alert-icon';
 import { CODE_CHANGES_CSS, CODE_CHANGES_JS } from './code-changes-client';
 import { CONV_NOW_CSS, CONV_NOW_JS } from './conv-now-client';
+import { sameOrigin } from './dictation-routes';
 import { createLiveTurnPush, type LiveClient } from './live-turn-push';
+import { viewerHosts } from './public-url';
 import { ensureTitleSub, regenerateTitleSub, type TitleSubResult } from './title-sub';
 import {
   fillUiIcons,
@@ -4865,24 +4867,21 @@ export function broadcastSingleSessionUpdate(sessionKey: string): void {
  * last value always arrives (SSOT 2026-10-22 T1/T2 live usage).
  */
 export function createLiveUpdateThrottle(send: (key: string) => void, intervalMs: number): (key: string) => void {
-  const state = new Map<string, { last: number; timer?: ReturnType<typeof setTimeout> }>();
+  /** The keys whose window is open, and whether a call came in it. A key at rest is not kept. */
+  const windows = new Map<string, boolean>();
+  const sendNow = (key: string): void => {
+    windows.set(key, false);
+    const timer = setTimeout(() => {
+      const again = windows.get(key);
+      windows.delete(key);
+      if (again) sendNow(key);
+    }, intervalMs);
+    timer.unref?.();
+    send(key);
+  };
   return (key: string) => {
-    const now = Date.now();
-    const st = state.get(key) ?? { last: Number.NEGATIVE_INFINITY };
-    state.set(key, st);
-    if (st.timer) return;
-    const wait = st.last + intervalMs - now;
-    if (wait <= 0) {
-      st.last = now;
-      send(key);
-      return;
-    }
-    st.timer = setTimeout(() => {
-      st.timer = undefined;
-      st.last = Date.now();
-      send(key);
-    }, wait);
-    st.timer.unref?.();
+    if (windows.has(key)) windows.set(key, true);
+    else sendNow(key);
   };
 }
 
@@ -4898,8 +4897,9 @@ const liveTurnPush = createLiveTurnPush<WsClient>({
     const session = _getSessionsFn?.().get(sessionKey);
     if (!session || !canViewTask(client, session)) return undefined;
     const { isAdmin, userId } = client;
-    return isAdmin || (!!session.ownerId && userId === session.ownerId) ? 'calls' : 'turn';
+    return { session, calls: isAdmin === true || (!!session.ownerId && userId === session.ownerId) };
   },
+  soon: (key) => liveTurnMoved(key),
   drop: (client) => wsClients.delete(client),
 });
 const liveTurnMoved = createLiveUpdateThrottle((key) => liveTurnPush.send(key), 500);
@@ -7573,6 +7573,11 @@ export async function registerDashboardRoutes(
     const MAX_WS_CLIENTS = 100;
 
     server.get('/ws/dashboard', { websocket: true, preHandler: [authMiddleware] }, (socket: any, request: any) => {
+      // The board and the live turns go by the reader's cookie, which the browser sends for any page that opens this.
+      if (!sameOrigin(request?.headers ?? {}, viewerHosts())) {
+        socket.close(1008, 'refused');
+        return;
+      }
       // Enforce max client cap to prevent DoS
       if (wsClients.size >= MAX_WS_CLIENTS) {
         logger.warn('WebSocket max clients reached, rejecting', { total: wsClients.size });
@@ -23794,6 +23799,7 @@ function connectWs() {
     if (_viewerIsAdmin && _viewerUserId) adminInboxLoad();
   };
   ws.onclose = function() {
+    if (typeof liveTurnLost === 'function') liveTurnLost();
     _appBarStatus = { tone: 'wait', label: STRINGS.wsReconnecting, live: true, description: STRINGS.wsAbout };
     paintAppBar();
     setTimeout(connectWs, 3000);
@@ -26241,6 +26247,7 @@ function convPaint() {
   var needs = placePanelNeeds();
   if (_panelAgent) {
     renderAgentConv();
+    if (typeof paintConvNow === 'function') paintConvNow(null, false);
     return;
   }
   var s = panelSessionKey ? _sessionCache[panelSessionKey] : null;

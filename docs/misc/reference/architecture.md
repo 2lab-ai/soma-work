@@ -170,11 +170,14 @@ What the dashboard's chat shows of a turn while it runs (.prd/49 §7). Runtime o
 - `live-turn.ts` reads the frames (phase, tokens, calls); `tool-group.ts` and `short-command.ts` turn the calls into rows
   (ported from 2lab-ai/xfx).
 - `src/conversation/live-turn-push.ts` sends it over the board's socket to the pages that asked for that session's chat
-  (`{"type":"live","key","cols"}` → `live_turn`), twice a second at most; `conv-now-client.ts` draws it and counts the
-  seconds between two pushes. The calls go to the work log's readers only.
+  (`{"type":"live","key","cols","rows"}` → `live_turn`), twice a second at most; `conv-now-client.ts` draws it and counts
+  the seconds between two pushes. The calls go to the work log's readers only, and a turn only to those who see the
+  session that started it (`LiveTurn.session`): another task can take its thread's key while it still runs. The socket
+  refuses a page of another site (`sameOrigin`).
 
 Every turn asks the CLI for partial messages; the CLI joins their small frames for half a second
-(`STREAM_TURN_ENV.CLAUDE_CODE_STREAM_EVENT_HOLD_MS`).
+(`STREAM_TURN_ENV.CLAUDE_CODE_STREAM_EVENT_HOLD_MS`). Pieces of a message stop at the live turn (`isMerePiece`): they do
+not wait for the renderer.
 
 ## Thread output
 

@@ -27,7 +27,7 @@ var CONV_NOW_VERBS = ['Perusing', 'Pondering', 'Mulling', 'Tinkering', 'Brewing'
   'Distilling', 'Gathering', 'Untangling', 'Charting', 'Kneading', 'Polishing', 'Simmering', 'Stitching', 'Surveying', 'Threading',
   'Tuning', 'Whittling', 'Wrangling', 'Musing', 'Digging', 'Combing', 'Forging', 'Rummaging', 'Puzzling', 'Scouting'];
 var CONV_NOW_PHASES = { Waiting: 'Waiting for background work' };
-// asked: what the server was told is shown. turn: what it sent of that chat, at: when. over: the turn that ended.
+// asked: what the server was told is shown. turn: what it sent of that chat, at: when. over: the leg that ended.
 var _live = { asked: '', key: '', turn: null, at: 0, over: 0, timer: null, ch: 0 };
 
 function convNowTime(ms) {
@@ -59,9 +59,16 @@ function convNowCols(el) {
   var pad = document.querySelector('#slide-panel .ih-dock:not([hidden])') ? 84 : 26;
   return Math.max(30, Math.floor(((el.parentElement ? el.parentElement.clientWidth : 0) - pad) / _live.ch));
 }
-// Tells the server whose chat is shown ('' for none), when that or its width changed.
-function convNowAsk(key, cols) {
-  var asked = key ? key + '|' + cols : '';
+// How many rows of calls it may have: the conversation keeps more than half of its section. Lines of 18px, four of
+// them the turn's own (a narrow first line breaks in two).
+function convNowRows(el, cols) {
+  var height = el.parentElement ? el.parentElement.clientHeight : 0;
+  var room = height ? Math.floor(height * 0.45 / 18) - 4 : 8;
+  return Math.max(0, Math.min(cols < 60 ? 4 : 8, room));
+}
+// Tells the server whose chat is shown ('' for none), when that or its size changed.
+function convNowAsk(key, cols, rows) {
+  var asked = key ? key + '|' + cols + '|' + rows : '';
   if (_live.asked === asked) return;
   if (!ws || ws.readyState !== 1) return;
   if (_live.key !== key) {
@@ -70,17 +77,22 @@ function convNowAsk(key, cols) {
     _live.over = 0;
   }
   _live.asked = asked;
-  ws.send(JSON.stringify({ type: 'live', key: key, cols: cols }));
+  ws.send(JSON.stringify({ type: 'live', key: key, cols: cols, rows: rows }));
 }
 // A new socket: it was told nothing yet.
 function liveTurnResync() {
   _live.asked = '';
   convNowRepaint();
 }
+// The socket is gone, and with it whoever would say that the turn moved or ended: the card says how it is.
+function liveTurnLost() {
+  _live.asked = '';
+  _live.turn = null;
+  convNowRepaint();
+}
 function onLiveTurn(msg) {
   if (msg.key !== _live.key) return;
-  if (!msg.turn && _live.turn) _live.over = _live.turn.id;
-  if (msg.turn) _live.over = 0;
+  _live.over = msg.ended || 0;
   _live.turn = msg.turn || null;
   _live.at = Date.now();
   convNowRepaint();
@@ -148,7 +160,8 @@ function paintConvNow(s, hold) {
   if (!el) return;
   if (_live.timer) { clearTimeout(_live.timer); _live.timer = null; }
   var shown = panelOpen && _psec === 'conv' && !_panelAgent && !!s;
-  convNowAsk(shown ? panelSessionKey : '', convNowCols(el));
+  var cols = convNowCols(el);
+  convNowAsk(shown ? panelSessionKey : '', cols, convNowRows(el, cols));
   var turn = shown && _live.key === panelSessionKey ? _live.turn : null;
   // The card may say it works a moment longer than the turn runs.
   var over = _live.over > 0 && s && Number(s.activeLegStartedAtMs) === _live.over;
@@ -187,7 +200,7 @@ export const CONV_NOW_CSS = String.raw`
 .conv-now .cn-turn, .conv-now .cn-step { font-variant-numeric: tabular-nums; }
 /* A narrow line breaks between facts: the model and the effort are never cut. */
 .conv-now .cn-turn > * { white-space: nowrap; }
-.conv-now .cn-task { margin-left: 14px; color: var(--text-tertiary); }
+.conv-now .cn-task { display: inline-block; max-width: calc(100% - 14px); margin-left: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; color: var(--text-tertiary); }
 .conv-now .cn-task:empty { display: none; }
 .conv-now .cn-calls > div { overflow: hidden; text-overflow: ellipsis; white-space: pre; }
 .conv-now .cn-dim { color: var(--text-tertiary); }

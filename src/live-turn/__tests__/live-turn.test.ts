@@ -1,6 +1,6 @@
 /** The running turn as the dashboard's chat shows it (.prd/49 D19 · D20), from the frames the CLI sends. */
 import { afterEach, describe, expect, it } from 'vitest';
-import { beginLiveTurn, type LiveTurnHandle, liveTurnOf, setLiveTurnListener } from '../live-turn';
+import { beginLiveTurn, endedLegOf, type LiveTurnHandle, liveTurnOf, setLiveTurnListener } from '../live-turn';
 
 const KEY = 'C1:1.1';
 const T0 = 1_800_000_000_000;
@@ -181,6 +181,40 @@ describe('a live turn', () => {
     turn.end();
     expect(liveTurnOf(KEY)).toBeUndefined();
     expect(told).toEqual([`${KEY} started`, `${KEY} moved`, `${KEY} started`, `${KEY} ended`]);
+  });
+
+  it('belongs to the session it was started in, which knows the leg that ended', () => {
+    const s = session();
+    at = T0;
+    turn = beginLiveTurn(KEY, s, {}, at);
+    expect(liveTurnOf(KEY)?.session).toBe(s);
+    expect(endedLegOf(s)).toBeUndefined();
+    turn.end();
+    expect(endedLegOf(s)).toBe(T0 - 5_000);
+    // Another query of the same leg: it runs again.
+    turn = beginLiveTurn(KEY, s, {}, at);
+    expect(endedLegOf(s)).toBeUndefined();
+    expect(endedLegOf(session())).toBeUndefined();
+  });
+
+  it('leaves the calls out for whoever may not see them, and never writes them out', () => {
+    begin();
+    send(assistant(call('a', 'Bash', { command: 'ls' })));
+    expect(liveTurnOf(KEY)?.view()).toMatchObject({ phase: 'Running', model: 'claude-opus-5-6[1m]' });
+    expect(liveTurnOf(KEY)?.view()).not.toHaveProperty('activity');
+  });
+
+  it('counts what was sent by each number as it comes; a zero says nothing', () => {
+    begin();
+    const zero = { input_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
+    const said = (usage: object) => send(stream({ type: 'message_delta', usage }));
+    send(start(zero));
+    said({ input_tokens: 12, output_tokens: 0 });
+    expect(view()?.up).toBe(12);
+    said({ input_tokens: null, cache_creation_input_tokens: 4_000 });
+    expect(view()?.up).toBe(4_012);
+    said({ input_tokens: 20, cache_creation_input_tokens: 0, output_tokens: 7 });
+    expect(view()).toMatchObject({ up: 4_020, down: 7 });
   });
 
   it('never throws into the turn, whatever a frame holds', () => {

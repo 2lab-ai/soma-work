@@ -6,17 +6,23 @@
  * middle of a turn has it right away. Times go as "how long ago": the page's clock is not this host's.
  *
  * Who may see is asked at every push. The calls name files and commands and quote a failure: they are for those who may
- * read the work log, the owner and admins. Whoever else sees the card gets the turn without them.
+ * read the work log, the owner and admins. Whoever else sees the card gets the turn without them. A key is a thread's,
+ * and a closed task's turn can still run when another task has its thread: only the turn of the session that is asked
+ * about is shown.
  */
 
-import { type LiveTurnView, liveTurnOf } from '../live-turn/live-turn';
+import { endedLegOf, type LiveTurnView, liveTurnOf } from '../live-turn/live-turn';
+import { ROWS_MAX } from '../live-turn/tool-group';
 
-/** `calls`: the whole turn. `turn`: without its calls. */
-export type LiveSight = 'calls' | 'turn';
+/** What a client may see of a session. `calls`: the turn's calls too. */
+export interface LiveSight {
+  session: object;
+  calls: boolean;
+}
 
 export interface LiveClient {
   send(data: string): void;
-  live?: { wireKey: string; cols: number; sent?: string };
+  live?: { wireKey: string; cols: number; rows: number; sent?: string };
 }
 
 export interface LiveTurnPushDeps<C extends LiveClient> {
@@ -25,12 +31,12 @@ export interface LiveTurnPushDeps<C extends LiveClient> {
   wireKeyOf(sessionKey: string): string;
   sessionKeyOf(wireKey: string): string | undefined;
   sightOf(client: C, sessionKey: string): LiveSight | undefined;
+  /** Calls `send` for the session now, or in a moment when it was just called: a page can ask often. */
+  soon(sessionKey: string): void;
   drop(client: C): void;
 }
 
 const COLS = { min: 30, max: 240, unknown: 80 };
-/** On a phone the chat keeps most of the screen. */
-const NARROW = { cols: 60, rows: 4 };
 
 export interface LiveTurnPush<C> {
   /** Reads a page's message; whether it was one of these. */
@@ -43,16 +49,20 @@ export interface LiveTurnPush<C> {
 
 export function createLiveTurnPush<C extends LiveClient>(deps: LiveTurnPushDeps<C>): LiveTurnPush<C> {
   const tell = (client: C, sessionKey: string): void => {
-    const sight = client.live && deps.sightOf(client, sessionKey);
-    if (!client.live || !sight) return;
-    const { cols, wireKey } = client.live;
-    const turn = liveTurnOf(sessionKey)?.view(cols, cols < NARROW.cols ? NARROW.rows : undefined);
-    if (turn && sight === 'turn') delete turn.activity;
-    const known = JSON.stringify(turn ?? null);
-    if (client.live.sent === known) return;
-    client.live.sent = known;
+    const { live } = client;
+    const sight = live && deps.sightOf(client, sessionKey);
+    if (!live || !sight) return;
+    const running = liveTurnOf(sessionKey);
+    const view =
+      running?.session === sight.session ? running.view(sight.calls ? live.cols : undefined, live.rows) : null;
+    const over = view ? undefined : endedLegOf(sight.session);
+    const known = JSON.stringify([view, over]);
+    if (live.sent === known) return;
+    live.sent = known;
+    const turn = view && onTheWire(view, Date.now());
     try {
-      client.send(JSON.stringify({ type: 'live_turn', key: wireKey, turn: turn ? onTheWire(turn, Date.now()) : null }));
+      // `ended`: the leg that is over, which the card may still call running.
+      client.send(JSON.stringify({ type: 'live_turn', key: live.wireKey, turn, ended: over }));
     } catch {
       deps.drop(client);
     }
@@ -61,10 +71,13 @@ export function createLiveTurnPush<C extends LiveClient>(deps: LiveTurnPushDeps<
     heard(client, data) {
       const asked = readAsked(data);
       if (!asked) return false;
-      client.live = asked.wireKey === '' ? undefined : asked;
-      const sessionKey = client.live && deps.sessionKeyOf(asked.wireKey);
+      const sessionKey = asked.wireKey === '' ? undefined : deps.sessionKeyOf(asked.wireKey);
+      const before = client.live?.wireKey === asked.wireKey ? client.live : undefined;
       if (sessionKey === undefined) client.live = undefined;
-      else tell(client, sessionKey);
+      else if (before?.cols !== asked.cols || before.rows !== asked.rows) {
+        client.live = { ...asked, sent: before?.sent };
+        deps.soon(sessionKey);
+      }
       return true;
     },
     watched(sessionKey) {
@@ -79,18 +92,26 @@ export function createLiveTurnPush<C extends LiveClient>(deps: LiveTurnPushDeps<
   };
 }
 
-/** `{"type":"live","key":"<session>","cols":96}`: the page shows this chat; an empty key: none. */
-function readAsked(data: string): { wireKey: string; cols: number } | undefined {
+/**
+ * `{"type":"live","key":"<session>","cols":96,"rows":8}`: the page shows this chat and has room for that much of the
+ * calls; an empty key: none.
+ */
+function readAsked(data: string): { wireKey: string; cols: number; rows: number } | undefined {
   if (data.length > 1_000) return undefined;
-  let asked: { type?: unknown; key?: unknown; cols?: unknown } | null;
+  let asked: { type?: unknown; key?: unknown; cols?: unknown; rows?: unknown } | null;
   try {
     asked = JSON.parse(data);
   } catch {
     return undefined;
   }
   if (asked?.type !== 'live' || typeof asked.key !== 'string') return undefined;
-  const cols = Number.isFinite(asked.cols) ? Math.floor(asked.cols as number) : COLS.unknown;
-  return { wireKey: asked.key, cols: Math.min(COLS.max, Math.max(COLS.min, cols)) };
+  const within = (value: unknown, min: number, max: number, unknown: number) =>
+    Number.isFinite(value) ? Math.min(max, Math.max(min, Math.floor(value as number))) : unknown;
+  return {
+    wireKey: asked.key,
+    cols: within(asked.cols, COLS.min, COLS.max, COLS.unknown),
+    rows: within(asked.rows, 0, ROWS_MAX, ROWS_MAX),
+  };
 }
 
 /** `id`: the moment the turn's clock began, which the card carries too. */

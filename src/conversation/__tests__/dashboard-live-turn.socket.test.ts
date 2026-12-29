@@ -52,6 +52,7 @@ const cookieOf = (sub: string) =>
 
 describe('the live turn over the socket', () => {
   let web: typeof import('../web-server');
+  let sessions: Map<string, any>;
   let turn: import('../../live-turn/live-turn').LiveTurnHandle;
   const sockets: Array<{ terminate(): void }> = [];
 
@@ -68,7 +69,7 @@ describe('the live turn over the socket', () => {
       threadTs: '1',
       activityState: 'working',
     });
-    const sessions = new Map<string, any>([
+    sessions = new Map<string, any>([
       ['C_PUB:1', card('C_PUB')],
       ['D_DM:1', card('D_DM')],
     ]);
@@ -85,12 +86,12 @@ describe('the live turn over the socket', () => {
 
   const begin = async (key: string) => {
     const { beginLiveTurn } = await import('../../live-turn/live-turn');
-    turn = beginLiveTurn(key, {}, { model: 'claude-opus-5-6', effort: 'xhigh' });
+    turn = beginLiveTurn(key, sessions.get(key), { model: 'claude-opus-5-6', effort: 'xhigh' });
     turn.frame({
       type: 'assistant',
       message: { content: [{ type: 'tool_use', id: 'a', name: 'Bash', input: { command: 'cat plan.md' } }] },
     });
-    const failed = { type: 'tool_result', tool_use_id: 'a', is_error: true, content: 'Exit code 1\nthe secret line' };
+    const failed = { type: 'tool_result', tool_use_id: 'a', is_error: true, content: 'Exit code 1\nthe quiet line' };
     turn.frame({ type: 'user', message: { content: [failed] } });
   };
   /** Opens the page's socket as `who`, asks for the chat of `key`; the turns it is sent, as they come. */
@@ -113,16 +114,42 @@ describe('the live turn over the socket', () => {
       ['U_OWNER', 'U_ADMIN', 'U_GUEST', 'U_OTHER'].map((who) => follow(who, 'C_PUB:1')),
     );
     await vi.waitFor(() => expect([owner, admin, guest, viewer].map((got) => got.length)).toEqual([1, 1, 1, 1]));
-    for (const got of [owner, admin]) expect(got[0].activity.header).toBe('● Exited 1 cat plan.md · the secret line');
+    for (const got of [owner, admin]) expect(got[0].activity.header).toBe('● Exited 1 cat plan.md · the quiet line');
     for (const got of [guest, viewer]) {
       expect(got[0]).toMatchObject({ model: 'claude-opus-5-6', effort: 'xhigh', phase: 'Working' });
       expect(got[0].activity).toBeUndefined();
-      expect(JSON.stringify(got)).not.toMatch(/plan|secret/);
+      expect(JSON.stringify(got)).not.toMatch(/plan|quiet/);
     }
     turn.end();
     await vi.waitFor(() =>
       expect([owner, admin, guest, viewer].map((got) => got[1])).toEqual([null, null, null, null]),
     );
+  });
+
+  it('a session that took the place of the one the turn runs in shows none of it', async () => {
+    await begin('C_PUB:1');
+    sessions.set('C_PUB:1', { ...sessions.get('C_PUB:1'), ownerId: 'U_OTHER' });
+    const got = await follow('U_OTHER', 'C_PUB:1');
+    await vi.waitFor(() => expect(got).toEqual([null]));
+  });
+
+  it('a page of another site cannot open the socket on the reader’s cookie', async () => {
+    const open = (headers: Record<string, string>) =>
+      new Promise<{ code?: number; first?: string }>((resolve) => {
+        const all = { cookie: cookieOf('U_OWNER'), host: 'soma.example', ...headers };
+        void web.injectWebServerWS('/ws/dashboard', { headers: all }, (socket) => {
+          sockets.push(socket as any);
+          (socket as any).on('close', (code: number) => resolve({ code }));
+          (socket as any).on('message', (data: unknown) => resolve({ first: JSON.parse(String(data)).type }));
+        });
+      });
+    expect(await open({ origin: 'https://evil.example' })).toEqual({ code: 1008 });
+    expect(await open({ origin: 'https://soma.example' })).toEqual({ first: 'hello' });
+    expect(await open({})).toEqual({ first: 'hello' });
+    // Behind a proxy that writes its own Host: the address the links use.
+    mockConfig.conversation.viewerUrl = 'https://board.example/dashboard';
+    expect(await open({ origin: 'https://board.example' })).toEqual({ first: 'hello' });
+    mockConfig.conversation.viewerUrl = '';
   });
 
   it('a private task’s turn is its owner’s and the admins’', async () => {

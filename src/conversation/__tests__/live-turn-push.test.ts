@@ -1,27 +1,33 @@
 /** .prd/49 D22 — the live turn goes to the pages that show its chat, and its calls to those who may follow them. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { beginLiveTurn, type LiveTurnHandle } from '../../live-turn/live-turn';
-import { createLiveTurnPush, type LiveClient, type LiveSight } from '../live-turn-push';
+import { createLiveTurnPush, type LiveClient, type LiveSight, type LiveTurnPush } from '../live-turn-push';
 
 const T0 = 1_800_000_000_000;
 const KEY = 'C1:1.1';
 const WIRE = `inst::${KEY}`;
 
+/** The session of the card: the turn was started in it. */
+const SESSION = { activeLegStartedAtMs: T0 - 60_000 };
 type Client = LiveClient & { got: any[]; sight?: LiveSight };
-const client = (sight?: LiveSight): Client => {
+/** `calls`: may follow them. `turn`: sees the card. Neither: a stranger. */
+const client = (who?: 'calls' | 'turn'): Client => {
   const got: any[] = [];
+  const sight = who && { session: SESSION, calls: who === 'calls' };
   return { got, sight, send: (data) => void got.push(JSON.parse(data)) };
 };
-const watch = (key: string, cols: unknown = 80) => JSON.stringify({ type: 'live', key, cols });
+const watch = (key: string, cols: unknown = 80, rows: unknown = 8) => JSON.stringify({ type: 'live', key, cols, rows });
 
 describe('the live turn push', () => {
   let turn: LiveTurnHandle;
   const clients = new Set<Client>();
-  const push = createLiveTurnPush<Client>({
+  const soon = vi.fn((key: string) => push.send(key));
+  const push: LiveTurnPush<Client> = createLiveTurnPush<Client>({
     clients: () => clients,
     wireKeyOf: (key) => `inst::${key}`,
     sessionKeyOf: (wire) => (wire.startsWith('inst::') ? wire.slice(6) : undefined),
     sightOf: (c) => c.sight,
+    soon,
     drop: (c) => clients.delete(c),
   });
   const read = (id: string) =>
@@ -33,7 +39,8 @@ describe('the live turn push', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.setSystemTime(T0);
-    turn = beginLiveTurn(KEY, { activeLegStartedAtMs: T0 - 60_000 }, { model: 'claude-opus-5-6', effort: 'xhigh' });
+    soon.mockClear();
+    turn = beginLiveTurn(KEY, SESSION, { model: 'claude-opus-5-6', effort: 'xhigh' });
   });
   afterEach(() => {
     turn.end();
@@ -84,7 +91,7 @@ describe('the live turn push', () => {
     turn.end();
     push.send(KEY);
     push.send(KEY);
-    expect(here.got.slice(1)).toEqual([{ type: 'live_turn', key: WIRE, turn: null }]);
+    expect(here.got.slice(1)).toEqual([{ type: 'live_turn', key: WIRE, turn: null, ended: T0 - 60_000 }]);
     expect(elsewhere.got).toEqual([]);
     expect(closed.got).toEqual([]);
   });
@@ -106,6 +113,52 @@ describe('the live turn push', () => {
     read('b');
     push.send(KEY);
     expect(follower.got).toEqual([]);
+  });
+
+  it('a turn of another session is nobody’s here, though it ran under the same key', () => {
+    // A task was closed while its turn still ran; another one was opened again in the same thread.
+    read('secret-plan');
+    const c = client('calls');
+    c.sight = { session: { activeLegStartedAtMs: T0 }, calls: true };
+    clients.add(c);
+    push.heard(c, watch(WIRE));
+    read('b');
+    push.send(KEY);
+    expect(c.got).toEqual([{ type: 'live_turn', key: WIRE, turn: null }]);
+  });
+
+  it('a page that opens the chat after the turn is told which leg ended', () => {
+    turn.end();
+    const c = client('turn');
+    clients.add(c);
+    push.heard(c, watch(WIRE));
+    expect(c.got).toEqual([{ type: 'live_turn', key: WIRE, turn: null, ended: T0 - 60_000 }]);
+  });
+
+  it('asking the same again costs nothing; another size goes with the next push', () => {
+    const c = client('calls');
+    clients.add(c);
+    for (let i = 0; i < 50; i++) push.heard(c, watch(WIRE));
+    expect(soon).toHaveBeenCalledTimes(1);
+    expect(c.got).toHaveLength(1);
+    // The turn reads the same at this width: nothing to send.
+    push.heard(c, watch(WIRE, 90));
+    expect(soon).toHaveBeenCalledTimes(2);
+    expect(c.got).toHaveLength(1);
+  });
+
+  it('shows as many rows as the page has room for', () => {
+    for (let i = 0; i < 6; i++) {
+      const input = { file_path: `/w/f${i}.ts`, old_string: 'a', new_string: 'b' };
+      turn.frame({ type: 'assistant', message: { content: [{ type: 'tool_use', id: `e${i}`, name: 'Edit', input }] } });
+    }
+    const rows = (asked: unknown) => {
+      const c = client('calls');
+      clients.add(c);
+      push.heard(c, watch(WIRE, 80, asked));
+      return c.got[0].turn.activity.rows.length;
+    };
+    expect([0, 3, 8, 99, -1, undefined, 'x'].map(rows)).toEqual([0, 3, 6, 6, 0, 6, 6]);
   });
 
   it('lays the rows out for the page’s width', () => {

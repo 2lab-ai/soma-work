@@ -47,6 +47,7 @@ import {
   type SecretUseDenial,
 } from './agent-runtime/claude-code/build-stream-options';
 import { loggableOptions } from './agent-runtime/claude-code/loggable-options';
+import { isMerePiece } from './agent-runtime/claude-code/sdk-message-to-event';
 import { ExecutionContextMissingError } from './agent-runtime/execution-context';
 import { pumpFrames } from './agent-runtime/frame-pump';
 import { ANSWER_SAID_FIELD, HELD_ANSWER_SUBTYPE } from './agent-runtime/held-answer';
@@ -2010,12 +2011,18 @@ export class ClaudeHandler implements TurnSteeringPort {
        * A read steer opened or joined a turn; that turn is over once a result after the receipt has been handled.
        */
       const readSteers = new Map<string, number>();
+      /** The prompt was answered: what ends after that is a follow-up turn of the hold. */
+      let promptAnswered = false;
       const frames = pumpFrames(
         queryFrames(activeQuery),
         (frame) => {
           arrivedFrames += 1;
           const raw = frame as unknown as Record<string, unknown>;
-          liveTurn?.frame(raw);
+          if (raw.type === 'result') {
+            promptAnswered ||= classifyTurnResult(raw, openingUuid, channel.pushedUuids()).terminal;
+          }
+          // A result that answers something else (#257) does not say that this turn is over.
+          if (raw.type !== 'result' || promptAnswered) liveTurn?.frame(raw);
           if (raw.type === 'result') {
             channel.holdPushes();
             resultTransit.arrived();
@@ -2764,7 +2771,8 @@ export class ClaudeHandler implements TurnSteeringPort {
             // (the bounded iterator-return above) has already seen the verdict.
             if (settlement) yield settlement;
           }
-          yield message;
+          // The live turn has read it: nothing else waits for the renderer with what the whole message says again.
+          if (!isMerePiece(raw)) yield message;
           // #1473 — every `result` this loop yields ends the turn (attributed, not held): nothing reads past it.
           if (message.type === 'result') return;
           // #1472 — a release asked while this frame was still unhandled: the loop has handled it now.

@@ -6,10 +6,11 @@
  *   V1  the turn runs: the status line has the time, the tokens, the model and the effort; the calls are in rows
  *   V2  the model and the effort are changed for the next turn: the composer's change, the running turn's do not
  *   V3  the seconds go on between two pushes; a reader at the newest turn stays there as the block grows
- *   V4  the page is loaded again in the middle of the turn: the block is back at once
+ *   V4  the page is loaded again in the middle of the turn: the block is back within a second, and says the same
  *   V5  another section tab: the server is told, and sends no more; back: it is there again
  *   V6  the turn ends: the block is gone, and nothing of it is in the conversation
- *   V7  no side scroll, and the status line is never cut
+ *   V7  no side scroll, and no line of the turn's own is cut
+ *   V8  a short panel: the rows give way, the conversation keeps its place
  *
  * Run from the repo root with a clean env (a build of the packages first):
  *   T=$(mktemp -d); env -i PATH="$PATH" HOME="$T" TMPDIR="$T" SOMA_CONFIG_DIR=$T/cfg SOMA_INSTANCE_DIR=$T/inst \
@@ -181,6 +182,11 @@ const block = (page: Page) =>
       .flatMap((line) => (line as HTMLElement).innerText.split('\n'));
     const status = el.querySelector('.cn-turn') as HTMLElement;
     const conv = document.getElementById('panel-conv') as HTMLElement;
+    // What its section shows of it: the section hides what goes over its edge, and nothing else says so.
+    const section = (el.parentElement as HTMLElement).getBoundingClientRect();
+    const own = Array.from(el.querySelectorAll('.cn-turn > *, .cn-task, .cn-step')).map((part) =>
+      part.getBoundingClientRect(),
+    );
     const picker = document.querySelector('#panel-controls ui-model-picker') as any;
     // The box that scrolls, inside the chat's own scroller.
     const scroller = conv.shadowRoot?.querySelector('ui-log-scroller') as HTMLElement | null;
@@ -190,8 +196,11 @@ const block = (page: Page) =>
     return {
       status: status.innerText,
       lines,
-      cut: status.scrollWidth > (el as HTMLElement).clientWidth,
+      cut: own.some(
+        (r) => r.width > 0 && (r.right > section.right || r.left < section.left || r.bottom > section.bottom),
+      ),
       height: Math.round(el.getBoundingClientRect().height),
+      chat: Math.round((conv.getBoundingClientRect().height / section.height) * 100),
       side: document.documentElement.scrollWidth - window.innerWidth,
       composer: (picker?.shadowRoot?.querySelector('[part~="trigger"]') as HTMLElement | null)?.innerText ?? '',
       below: box ? Math.round(box.scrollHeight - box.scrollTop - box.clientHeight) : -1,
@@ -293,13 +302,18 @@ async function main() {
         { timeout: 20_000 },
       );
       await page.evaluate((key) => (window as any).openPanel(key), await found.jsonValue());
-      // The reader goes to the newest turn: an opened chat whose answers are still loading can land above it.
+    };
+    /** The reader goes to the newest turn: an opened chat whose answers are still loading can land above it. */
+    const toNewest = async () => {
       await sleep(1_200);
       await page.evaluate(() => (document.getElementById('panel-conv') as any).scrollToLatest({ smooth: false }));
     };
+    /** What the block says besides the clocks and the word: the rows, the phase, the tokens, the model. */
+    const said = (b: Block | null) => b?.lines.map((l) => l.replace(/^✽ \S+/, '').replace(/\((\d+m )?\d+s/, '('));
     const shot = (file: string) => page.screenshot({ path: path.join(OUT, `${vp.tag}-${file}.png`) });
     try {
       await open();
+      await toNewest();
       const before = await until(page, `${vp.tag} the block`, () => true);
       check(!/opus/.test(before?.status ?? ''), `${vp.tag} before the query the model is not claimed`, before?.status);
       const ran = runTurn(session, card);
@@ -342,14 +356,17 @@ async function main() {
       check((to?.below ?? 99) <= 2, `${vp.tag} V3 a reader at the newest turn is still there`, to?.below);
 
       if (vp.tag === '1440') {
+        // The same two commands still run: the first thing the page hears is the whole state.
         await open();
+        const opened = Date.now();
         const back = await until(
           page,
-          `${vp.tag} V4 the block after a reload`,
-          (b) => /opus 5\.6 · xhigh/.test(b.status),
-          6_000,
+          `${vp.tag} V4 the block within a second of the reload`,
+          (b) => JSON.stringify(said(b)) === JSON.stringify(said(to)),
+          1_000,
         );
-        check(!!back && back.lines.length > 1, `${vp.tag} V4 back after a reload`, back?.lines);
+        check(!!back, `${vp.tag} V4 back after a reload, as it was, in ${Date.now() - opened} ms`, back?.lines);
+        await toNewest();
         await page.evaluate(() => (window as any).selectPanelSection('changes'));
         await sleep(600);
         const at = pushes.length;
@@ -363,6 +380,17 @@ async function main() {
       );
       check((edited?.side ?? 1) <= 0 && edited?.cut === false, `${vp.tag} V7 no side scroll, nothing cut`, edited);
       await shot('3-after-an-edit');
+      if (vp.tag === '1440') {
+        await page.setViewportSize({ width: vp.width, height: 430 });
+        const short = await until(page, `${vp.tag} V8 a short panel`, (b) => b.chat >= 40, 4_000);
+        check(
+          short?.cut === false && short.lines.length >= 3,
+          `${vp.tag} V8 the rows give way in a short panel`,
+          short,
+        );
+        await shot('5-short-panel');
+        await page.setViewportSize({ width: vp.width, height: vp.height });
+      }
 
       await ran;
       await sleep(900);
