@@ -2880,6 +2880,83 @@ describe('SlackHandler — follow-up queue host', () => {
       expect(registrySession.goal.phase).toBeUndefined();
     });
 
+    /** 2026-12-28 — a deploy cut three node cards; their resumes met nodes still offline and the cards stood still. */
+    describe('a restart cut the card’s turn', () => {
+      const cut = { title: 'Model Update', stoppedAgents: [{ agentId: 'a1' }] };
+      const recover = async () => {
+        registrySession.activityState = 'working';
+        claudeHandler.getCrashRecoveredSessions = vi.fn(() => [
+          { ...registrySession, ...cut, sessionKey: SESSION_KEY, shouldAutoResume: true },
+        ]);
+        claudeHandler.clearCrashRecoveredSessions = vi.fn();
+        const post = vi.fn().mockResolvedValue({ ts: '9.9' });
+        handlerAny.app.client = { chat: { postMessage: post } };
+        await handler.notifyCrashRecovery();
+        return post.mock.calls.map(([m]) => m.text);
+      };
+
+      it('its node is not back yet: the resume waits for it, then runs once as the cut turn', async () => {
+        online = false;
+        let saved: unknown;
+        claudeHandler.saveSessions.mockImplementation(() => {
+          saved = { armed: registrySession.pendingRetryAt !== undefined, activity: registrySession.activityState };
+        });
+        expect(await recover()).toEqual([expect.stringContaining('노드가 다시 연결되면')]);
+        await vi.advanceTimersByTimeAsync(3 * MIN);
+        expect(resume).not.toHaveBeenCalled();
+        expect(saved).toEqual({ armed: true, activity: 'idle' }); // the next restart goes on waiting
+
+        online = true;
+        await vi.advanceTimersByTimeAsync(10 * MIN);
+        expect(resume).toHaveBeenCalledTimes(1);
+        expect(resume.mock.calls[0][0]).toMatchObject({ ownerId: 'U_OWNER', ...cut });
+      });
+
+      it('a person wrote while the notice was posting: their running turn is not shown as idle', async () => {
+        online = false;
+        vi.spyOn(handlerAny.occupancy, 'driven').mockReturnValueOnce(false).mockReturnValue(true);
+        await recover();
+        expect(registrySession.activityState).toBe('working');
+        expect(registrySession.pendingRetryAt).toBeDefined(); // the node may refuse their turn
+      });
+
+      it('its node is connected, or it is a card of this host: resumed at once, as before', async () => {
+        expect(await recover()).toEqual([expect.stringContaining('자동으로 재개합니다')]);
+        expect(resume).toHaveBeenCalledTimes(1);
+        online = false;
+        registrySession.nodePlacement = undefined;
+        await recover();
+        expect(resume).toHaveBeenCalledTimes(2);
+        expect(registrySession.pendingRetryAt).toBeUndefined();
+      });
+
+      it('meanwhile neither the goal nor a queued message starts a turn the node would refuse', async () => {
+        online = false;
+        registrySession.goal = { goalId: 'g1', status: 'active', objective: '릴리즈', epoch: 0, continuationCount: 1 };
+        claudeHandler.getAllSessions = vi.fn(() => new Map([[SESSION_KEY, registrySession]]));
+        const goalDriver = vi.fn();
+        handler.setGoalTurnSettledHandler(goalDriver);
+        const drain = vi.spyOn(handlerAny, 'runFollowupDrainLoop').mockResolvedValue(undefined);
+        await recover();
+        handler.resumeActiveGoals();
+        expect(handler.resumePendingErrorRetries()).toBe(0); // armed already
+        expect(handlerAny.drainIdleRestartRequeued([SESSION_KEY])).toBe(0);
+        expect(goalDriver).not.toHaveBeenCalled();
+        expect(drain).not.toHaveBeenCalled();
+        expect(registrySession.goal.phase).toBeUndefined();
+      });
+
+      it('a day without the node: one resume, which says so to the thread, and no more', async () => {
+        online = false;
+        await recover();
+        await vi.advanceTimersByTimeAsync(23 * 60 * MIN);
+        expect(resume).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(48 * 60 * MIN);
+        expect(resume).toHaveBeenCalledTimes(1);
+        expect(registrySession.pendingRetryAt).toBeUndefined();
+      });
+    });
+
     it('a host restart with the node back already: it looks once more, then starts one turn', async () => {
       registrySession.pendingRetryAt = Date.now() - MIN;
       registrySession.pendingRetrySessionId = registrySession.sessionId;

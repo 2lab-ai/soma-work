@@ -2047,6 +2047,8 @@ export class SlackHandler {
     let started = 0;
     for (const sessionKey of [...keys]) {
       if (dispatcher.isBusy(sessionKey) || this.requestCoordinator.isRequestActive(sessionKey)) continue;
+      // The card's node is away and its resume waits for it: a row sent now would be refused, that turn delivers it.
+      if (this.isNodeRetryArmed(this.canonicalFollowupKey(sessionKey))) continue;
       const goal = this.claudeHandler?.getSessionByKey?.(this.canonicalFollowupKey(sessionKey))?.goal as
         | { pendingEval?: unknown }
         | undefined;
@@ -10380,15 +10382,21 @@ export class SlackHandler {
         continue;
       }
       posted = true;
+      const live = this.claudeHandler.getSessionByKey?.(session.sessionKey);
+      // Every node is offline at boot until it reconnects: a resume started now would be refused, and the card would
+      // stand still until a person wrote (2026-12-28: three cards of one deploy).
+      const nodeAway = isWorking && cardNodeState(live) === 'away';
 
       // Post notification message and capture its ts for use as synthetic event anchor
       let notificationTs: string | undefined;
       try {
         const notificationText = held
           ? SlackHandler.RESUME_HELD_NOTICE
-          : isWorking
-            ? `⚠️ 서비스가 재시작되었습니다. 이전 작업(${session.activityState})이 중단되었을 수 있습니다. 자동으로 재개합니다...`
-            : `⚠️ 서비스가 재시작되었습니다. 예약된 자동 재시도는 약 ${retryNow}분 후 이어서 진행합니다.`;
+          : nodeAway
+            ? '⚠️ 서비스가 재시작되었습니다. 이 카드의 노드가 다시 연결되면 중단된 작업을 자동으로 재개합니다...'
+            : isWorking
+              ? `⚠️ 서비스가 재시작되었습니다. 이전 작업(${session.activityState})이 중단되었을 수 있습니다. 자동으로 재개합니다...`
+              : `⚠️ 서비스가 재시작되었습니다. 예약된 자동 재시도는 약 ${retryNow}분 후 이어서 진행합니다.`;
 
         const result = await this.app.client.chat.postMessage({
           channel: session.channelId,
@@ -10443,6 +10451,11 @@ export class SlackHandler {
         }
         // This resume continues the turn the restart cut — it may take that turn's follow-up over.
         this.noteFollowupResume(session.sessionKey, 'restart');
+        if (nodeAway && live) {
+          this.resumeOnceNodeIsBack(session, live);
+          autoResumed++;
+          continue;
+        }
         const resumeSinceStop = this.personStopCount;
         this.autoResumeSession(session, notificationTs)
           .then((taken) => {
@@ -10492,6 +10505,24 @@ export class SlackHandler {
         (heldCount > 0 ? `, held ${heldCount} for a person (재개 대기 — unclean exit)` : ''),
     );
     return notified;
+  }
+
+  /**
+   * The resume of a cut turn whose card's node is not connected: the error auto-retry waits for the node (a day at
+   * most, `nodeRetryWait`), saved like any other, so the next restart goes on waiting. `cut` goes on with it — the
+   * resume names what the turn was doing and the agents it had.
+   */
+  private resumeOnceNodeIsBack(
+    cut: { sessionKey: string; channelId: string; threadTs?: string; ownerId: string },
+    live: ConversationSession,
+  ): void {
+    this.logger.info('The card’s node is not connected — its resume waits for it', { sessionKey: cut.sessionKey });
+    const now = Date.now();
+    const next = SlackHandler.NODE_WAIT_CHECK_MS;
+    this.scheduleErrorRetry(cut, now + next, next, undefined, { on: 'away', since: now });
+    // Nothing runs here until then — unless a person wrote while the notice was posting: their turn is not idle.
+    if (!this.occupancy.driven(cut.sessionKey) && this.releaseRecovered(live)) this.claudeHandler.saveSessions();
+    this.claudeHandler.broadcastSessionUpdate?.();
   }
 
   /**
