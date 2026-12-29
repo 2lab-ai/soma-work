@@ -25,6 +25,7 @@
  * production wiring is in `src/index.ts`.
  */
 
+import { ADMIN_MODE_ROUTE } from '../instruction-approval';
 import { Logger } from '../logger';
 import { MessageFormatter } from '../slack/message-formatter';
 import { type SessionTheme, ThreadHeaderBuilder } from '../slack/thread-header-builder';
@@ -88,9 +89,11 @@ export interface NewTaskEvent {
   planModeOverride?: true;
   /** #854 — the epic switch: the new session is an epic. */
   epicOverride?: true;
+  /** The project the new session belongs to. */
+  projectId?: string;
   /** The thread root is the task's header: the new session is bot-initiated on it (absent for answer-only). */
   botThreadRoot?: true;
-  routeContext: { skipAutoBotThread: true };
+  routeContext: { skipAutoBotThread: true; adminModeInstruction?: true };
 }
 
 export type NewTaskSay = (args: any) => Promise<{ ts?: string }>;
@@ -107,6 +110,11 @@ export interface NewTaskLaunchDeps {
   getPermalink(channel: string, ts: string): Promise<string | undefined>;
   getSessionKey(channel: string, threadTs: string): string;
   hasSession(sessionKey: string): boolean;
+  /**
+   * Hear that the pipeline refuses to start `sessionKey`, with the sentence its thread gets (an archived project, …).
+   * Returns the unregister.
+   */
+  onStartRefused(sessionKey: string, refused: (notice: string) => void): () => void;
   handleMessage(event: NewTaskEvent, say: NewTaskSay): Promise<unknown>;
   makeSay(channel: string, threadTs: string): NewTaskSay;
   sleep?(ms: number): Promise<void>;
@@ -123,9 +131,10 @@ export interface NewTaskLaunchResult {
   permalink?: string;
   /**
    * `running`: the session exists. `starting`: accepted, the session is not there yet. `answered`: an answer-only
-   * first message (`submission.answerOnly`) was handled — its answer is in the thread, and no session comes.
+   * first message (`submission.answerOnly`) was handled — its answer is in the thread, and no session comes. `held`:
+   * the owner of the project it is for was asked, and it starts when they let it.
    */
-  status: 'running' | 'starting' | 'answered';
+  status: 'running' | 'starting' | 'answered' | 'held';
   /** `answered` only: the command was handled before the launch answered (false: its answer is still on its way). */
   handled?: boolean;
 }
@@ -273,14 +282,25 @@ export async function launchNewTask(
     autoGoalOverride: submission.autogoal,
     ...(submission.plan === true ? { planModeOverride: true as const } : {}),
     ...(submission.epic === true ? { epicOverride: true as const } : {}),
+    ...(submission.projectId ? { projectId: submission.projectId } : {}),
     ...(onHeader ? { botThreadRoot: true as const } : {}),
-    routeContext: { skipAutoBotThread: true },
+    routeContext: {
+      skipAutoBotThread: true,
+      ...(submission.unasked === 'admin' ? ADMIN_MODE_ROUTE : {}),
+    },
   };
   if (files.length > 0) event.files = files;
   const sessionKey = deps.getSessionKey(channel, rootTs);
 
+  // No session ever comes of a refused start: whoever asked is told so instead of waiting for it.
+  let refused: string | undefined;
+  const stopListening = deps.onStartRefused(sessionKey, (notice) => {
+    refused = notice;
+  });
+
   let failure: { error: unknown } | undefined;
   let accepted = false;
+  let settled = false;
   const run = Promise.resolve()
     .then(() => deps.handleMessage(event, deps.makeSay(channel, rootTs)))
     .catch((error: unknown) => {
@@ -292,18 +312,17 @@ export async function launchNewTask(
         return deps.postThreadNotice(channel, rootTs, notice).catch(() => undefined);
       }
     });
-  void run;
+  void run.then(() => {
+    settled = true;
+  });
 
   // 4a. A command that only answers: wait for it to be handled (no session comes), then say where the answer is.
   if (submission.answerOnly === true) {
-    let handled = false;
-    void run.then(() => {
-      handled = true;
-    });
+    stopListening();
     const until = Date.now() + acceptTimeoutMs;
     let rounds = Math.ceil(acceptTimeoutMs / POLL_MS);
     await new Promise<void>((resolve) => setImmediate(resolve));
-    while (!handled && rounds-- > 0 && Date.now() <= until) {
+    while (!settled && rounds-- > 0 && Date.now() <= until) {
       await sleep(POLL_MS);
       await new Promise<void>((resolve) => setImmediate(resolve));
     }
@@ -320,8 +339,14 @@ export async function launchNewTask(
     } catch {
       answeredLink = undefined;
     }
-    logger.info('New task: answer-only command from the dashboard', { channel, rootTs, userId, handled });
-    const answered: NewTaskLaunchResult = { channel, threadTs: rootTs, sessionKey, status: 'answered', handled };
+    logger.info('New task: answer-only command from the dashboard', { channel, rootTs, userId, handled: settled });
+    const answered: NewTaskLaunchResult = {
+      channel,
+      threadTs: rootTs,
+      sessionKey,
+      status: 'answered',
+      handled: settled,
+    };
     if (answeredLink) answered.permalink = answeredLink;
     return answered;
   }
@@ -332,9 +357,18 @@ export async function launchNewTask(
   // Let the pipeline's first synchronous steps (session creation, an early throw) settle.
   const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
   await settle();
-  while (!failure && !deps.hasSession(sessionKey) && polls-- > 0 && Date.now() <= deadline) {
+  // A task its project's owner is asked for has its answer once it is held: no session comes until they let it in.
+  const held = () => submission.unasked === 'ask' && settled;
+  const waiting = () => refused === undefined && !failure && !held() && !deps.hasSession(sessionKey);
+  while (waiting() && polls-- > 0 && Date.now() <= deadline) {
     await sleep(POLL_MS);
     await settle();
+  }
+  stopListening();
+  if (refused !== undefined) {
+    // The pipeline puts the same sentence in the thread itself.
+    logger.warn('New task: the pipeline refused the start', { channel, rootTs, userId });
+    throw new NewTaskError(409, refused);
   }
   if (failure && !deps.hasSession(sessionKey)) {
     await deps
@@ -354,7 +388,7 @@ export async function launchNewTask(
   } catch {
     permalink = undefined;
   }
-  const status = deps.hasSession(sessionKey) ? 'running' : 'starting';
+  const status = deps.hasSession(sessionKey) ? 'running' : held() ? 'held' : 'starting';
   logger.info('New task: launched from the dashboard', { channel, rootTs, userId, status, files: files.length });
   const result: NewTaskLaunchResult = { channel, threadTs: rootTs, sessionKey, status };
   if (permalink) result.permalink = permalink;

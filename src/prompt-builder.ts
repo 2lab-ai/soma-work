@@ -379,10 +379,17 @@ export class PromptBuilder {
    * reset points (first turn / reset / post-compact) + SSOT change
    * invalidations. See PLAN.md §2 for the cache protocol.
    */
-  buildSystemPrompt(userId?: string, workflow?: WorkflowType, session?: ConversationSession): string | undefined {
+  buildSystemPrompt(
+    userId?: string,
+    workflow?: WorkflowType,
+    session?: ConversationSession,
+    options?: { profileOnly?: boolean },
+  ): string | undefined {
     let systemPrompt = this.loadBaseSystemPrompt(workflow);
     systemPrompt = this.applyUserPersona(systemPrompt, userId, workflow);
-    systemPrompt = this.applyPersistentMemory(systemPrompt, userId);
+    systemPrompt = options?.profileOnly
+      ? this.applyUserProfile(systemPrompt, userId)
+      : this.applyPersistentMemory(systemPrompt, userId);
     systemPrompt = this.applyPersonalSkills(systemPrompt, userId);
     systemPrompt = this.applySessionGoal(systemPrompt, session);
     systemPrompt = this.applyUserInstructions(systemPrompt, session);
@@ -435,6 +442,12 @@ export class PromptBuilder {
     const blocks = [memoryBlock, semanticIndex].filter((b) => b).join('\n\n');
     this.logger.debug('Injected persistent memory', { user: userId, hasIndex: Boolean(semanticIndex) });
     return prompt ? `${prompt}\n\n${guidance}\n${blocks}` : `${guidance}\n${blocks}`;
+  }
+
+  /** A project's task: of the personal memory only who the person is, and no word of how to write to the rest. */
+  private applyUserProfile(prompt: string, userId?: string): string {
+    const profile = userId ? formatMemoryForPrompt(userId, { profileOnly: true }) : '';
+    return [prompt, profile].filter(Boolean).join('\n\n');
   }
 
   /**

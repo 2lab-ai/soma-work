@@ -66,6 +66,22 @@ function body(args: { actionId: string; user: string; selected?: string; threadT
   };
 }
 
+describe('whose job it is after a card change', () => {
+  const pick = (user: string, kind: string, selected: string) =>
+    handler.handleAction(body({ actionId: `cron_${kind}::U_ALICE::daily-report`, user, selected }), vi.fn());
+
+  it.each([
+    ['target', 'dm'],
+    ['mode', 'fastlane'],
+  ])('%s: the owner’s own pick leaves it theirs, an admin’s marks it', async (kind, selected) => {
+    seed();
+    await pick('U_ALICE', kind, selected);
+    expect(storage.getAll()[0].editedByOther).toBeUndefined();
+    await pick('U_ADMIN', kind, kind === 'mode' ? 'default' : 'channel');
+    expect(storage.getAll()[0].editedByOther).toBe(true);
+  });
+});
+
 describe('authorization', () => {
   it('owner can change own job model', async () => {
     seed();

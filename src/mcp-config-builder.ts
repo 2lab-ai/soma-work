@@ -299,6 +299,8 @@ export interface SlackContext {
    * actor — run as the card's owner): a node card's turn names no speaker, so it takes no owner's sandbox-off switch.
    */
   actorUnknown?: boolean;
+  /** The project this turn works in, when its speaker may instruct all of it: a cron job made here works there too. */
+  cronProjectId?: string;
   /**
    * `.prd/47` — the turn's audio clips sent to the model as audio (an audio model only, `src/audio-input.ts`): paths
    * and canonical types; the handler reads them into the opening message's `audio` blocks as the turn opens.
@@ -715,6 +717,7 @@ export class McpConfigBuilder {
       // so the model-facing cron MCP server can scope list/update/delete
       // without being forgeable from the model side.
       isAdmin: isAdminUser(slackContext.user),
+      ...(slackContext.cronProjectId ? { projectId: slackContext.cronProjectId } : {}),
     };
 
     return {

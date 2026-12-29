@@ -40,6 +40,8 @@ vi.mock('../../../user-settings-store', () => ({
     // read by the real SessionRegistry.createSession
     getUserLogVerbosityFlags: vi.fn().mockReturnValue(undefined),
     getUserDefaultEffort: vi.fn().mockReturnValue(undefined),
+    // read by the dashboard's card builder
+    getUserProjects: vi.fn().mockReturnValue(false),
   },
   AVAILABLE_MODELS: [
     'claude-opus-4-8',

@@ -56,7 +56,7 @@ describe('cron run allowlist', () => {
 
   it('the allowlist survives a rename and dies with the job', () => {
     storage.allowRun('U_ALICE', 'deploy', 'U_BOB');
-    storage.updateJob('U_ALICE', 'deploy', { name: 'deploy2' });
+    storage.updateJob('U_ALICE', 'deploy', { name: 'deploy2' }, 'U_ALICE');
     expect(storage.getJobsByOwner('U_ALICE')[0].runAllowlist).toEqual(['U_BOB']);
     storage.removeJob('U_ALICE', 'deploy2');
     expect(storage.getJobsByOwner('U_ALICE')).toHaveLength(0);
@@ -64,7 +64,7 @@ describe('cron run allowlist', () => {
 
   it('updateJob can clear the allowlist with null', () => {
     storage.allowRun('U_ALICE', 'deploy', 'U_BOB');
-    const updated = storage.updateJob('U_ALICE', 'deploy', { runAllowlist: null });
+    const updated = storage.updateJob('U_ALICE', 'deploy', { runAllowlist: null }, 'U_ALICE');
     expect(updated?.runAllowlist).toBeUndefined();
   });
 });

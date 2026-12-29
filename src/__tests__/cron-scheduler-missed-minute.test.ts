@@ -178,7 +178,7 @@ describe('CronScheduler — no lost minutes', () => {
     at('2026-10-19T12:00:10Z');
     await scheduler.tick();
     at('2026-10-19T12:09:00Z');
-    storage.updateJob('U1', 'edited', { expression: '5 12 * * *' });
+    storage.updateJob('U1', 'edited', { expression: '5 12 * * *' }, 'U1');
     at('2026-10-19T12:10:10Z'); // window 12:01–12:10 includes 12:05, before the edit
     await scheduler.tick();
 
@@ -192,7 +192,7 @@ describe('CronScheduler — no lost minutes', () => {
     at('2026-10-19T12:00:10Z');
     await scheduler.tick();
     at('2026-10-19T12:09:00Z');
-    storage.updateJob('U1', 'renamed-prompt', { prompt: 'new prompt' });
+    storage.updateJob('U1', 'renamed-prompt', { prompt: 'new prompt' }, 'U1');
     at('2026-10-19T12:10:10Z');
     await scheduler.tick();
 

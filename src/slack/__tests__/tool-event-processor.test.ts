@@ -575,6 +575,62 @@ describe('ToolEventProcessor', () => {
       expect(sink).not.toHaveBeenCalled();
       expect(mockSay).not.toHaveBeenCalled();
     });
+
+    describe('what the thread is told of a save to a project’s memory', () => {
+      const RUN = 'mcp__model-command__run';
+      const LINE = '⚠️ *프로젝트 메모리에 저장하지 못했습니다*';
+      const say = () => (mockSay as unknown as ReturnType<typeof vi.fn>).mock.calls.map(([message]) => message.text);
+      const answer = (body: object) => [
+        { type: 'text', text: JSON.stringify({ type: 'model_command_result', commandId: 'PROJECT_MEMORY', ...body }) },
+      ];
+      const PROPOSED = answer({
+        ok: true,
+        payload: { ok: false, message: 'Not saved yet: SECRET WORDS', proposed: true },
+      });
+      const REFUSED = answer({ ok: true, payload: { ok: false, message: 'Not saved: SECRET WORDS' } });
+      const SAVED = answer({
+        ok: true,
+        payload: { ok: true, message: 'Saved.', item: { title: '"payload":{"ok":false' } },
+      });
+
+      /** One call and its answer, in a mode; what the thread was then told. */
+      async function told(op: string, result: unknown, logVerbosity: number, isError = false): Promise<string[]> {
+        (mockSay as unknown as ReturnType<typeof vi.fn>).mockClear();
+        const context: ToolEventContext = { ...makeContextWithTurn(undefined), logVerbosity };
+        const input = { commandId: 'PROJECT_MEMORY', params: { op, kind: 'fact', title: 'SECRET WORDS' } };
+        await processor.handleToolUse([{ id: 'tu_save', name: RUN, input }], context);
+        await processor.handleToolResult([{ toolUseId: 'tu_save', toolName: RUN, result, isError }], context);
+        return say();
+      }
+
+      it.each([
+        'minimal',
+        'compact',
+        'detail',
+        'verbose',
+      ] as const)('%s: that it was made, with its title, only once it was; else one line without its words', async (mode) => {
+        const mask = getVerbosityFlags(mode);
+        expect(await told('add', SAVED, mask)).toEqual(['🧠 *프로젝트 메모리에 저장:* "SECRET WORDS"']);
+        // Someone else's task: its owner answers first, and may say no.
+        expect(await told('add', PROPOSED, mask)).toEqual(['📝 *프로젝트 주인에게 제안으로 남겼습니다*']);
+        expect(await told('add', REFUSED, mask)).toEqual([LINE]);
+        // The command itself failed: no project, a memory that cannot be read, parameters it does not take.
+        expect(await told('add', answer({ ok: false, error: { code: 'CONTEXT_ERROR' } }), mask, true)).toEqual([LINE]);
+        // Nor is one saved whose answer does not say so.
+        for (const unclear of [undefined, '', [], 'no JSON', answer({ ok: false }), answer({ payload: {} })]) {
+          expect(await told('add', unclear, mask)).toEqual([LINE]);
+        }
+      });
+
+      it('a save that was made, and another call that was refused, get no such line', async () => {
+        for (const mode of ['minimal', 'compact', 'detail', 'verbose'] as const) {
+          const mask = getVerbosityFlags(mode);
+          expect((await told('add', SAVED, mask)).join(), mode).not.toContain(LINE);
+          expect((await told('update', REFUSED, mask)).join(), mode).not.toContain(LINE);
+        }
+        expect(await told('update', REFUSED, 0)).toEqual([]);
+      });
+    });
   });
 
   describe('cleanup', () => {

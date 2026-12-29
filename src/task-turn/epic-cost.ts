@@ -25,6 +25,36 @@ export function sessionCostUsd(s: Spend): number {
   return base + liveCost;
 }
 
+export interface SessionTokens {
+  input: number;
+  output: number;
+  cacheWrite: number;
+  cacheRead: number;
+}
+
+/** A task's tokens by kind, as its card counts them: its total and the finished calls of the turn that runs. */
+export function sessionTokens(s: Pick<Spend, 'taskUsage' | 'usage' | 'liveUsage'>): SessionTokens {
+  const live = sumLiveUsage(s.liveUsage);
+  const { taskUsage: task, usage } = s;
+  return {
+    input: (task ? task.inputTokens : usage?.totalInputTokens || 0) + live.inputTokens || 0,
+    output: (task ? task.outputTokens : usage?.totalOutputTokens || 0) + live.outputTokens || 0,
+    cacheWrite: (task ? task.cacheCreateTokens : usage?.totalCacheCreateTokens || 0) + live.cacheCreateTokens || 0,
+    cacheRead: (task ? task.cacheReadTokens : usage?.totalCacheReadTokens || 0) + live.cacheReadTokens || 0,
+  };
+}
+
+/** The tokens of two cards of one thread; what was not counted is left out. */
+export function tokensOfBoth(a: SessionTokens | undefined, b: SessionTokens | undefined): SessionTokens | undefined {
+  if (!a || !b) return a ?? b;
+  return {
+    input: a.input + b.input,
+    output: a.output + b.output,
+    cacheWrite: a.cacheWrite + b.cacheWrite,
+    cacheRead: a.cacheRead + b.cacheRead,
+  };
+}
+
 /** A closed task's spend, from its archive (whose task total already holds its last turn's calls). */
 export function archivedCostUsd(archived: Pick<ArchivedSession, 'taskUsage' | 'usage'> | null | undefined): number {
   if (!archived) return 0;

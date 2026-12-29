@@ -54,6 +54,7 @@ import {
 } from './oauth';
 import { registerPhoneRoutes } from './phone-routes';
 import { registerProjectMemoryRoutes } from './project-memory-routes';
+import { registerProjectsRoutes } from './projects-routes';
 import {
   effectiveViewerUrl,
   getInstanceId,
@@ -520,6 +521,12 @@ export function getDashboardSessionUrl(ownerId: string, sessionKey: string): str
   return `${base}/dashboard/${encodeURIComponent(ownerId)}?session=${encodeURIComponent(sessionKey)}`;
 }
 
+/** A project's page, or undefined while no server runs. */
+export function getProjectUrl(projectId: string): string | undefined {
+  const base = listening ? getViewerBaseUrl().replace(/\/+$/, '') : '';
+  return base ? `${base}/dashboard/projects/${encodeURIComponent(projectId)}` : undefined;
+}
+
 /**
  * Start the conversation viewer web server
  */
@@ -778,6 +785,10 @@ export async function startWebServer(options: StartWebServerOptions = {}): Promi
       csrfMiddleware,
     });
   }
+
+  // Projects (per-user `projects`, off by default): the pages, their JSON and their socket — after the dashboard's
+  // routes, which register the websocket plugin.
+  registerProjectsRoutes(server, authMiddleware, csrfMiddleware);
 
   // Health check
   server.get('/health', async (_request, reply) => {

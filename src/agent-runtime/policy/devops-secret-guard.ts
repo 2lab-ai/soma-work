@@ -24,6 +24,7 @@
 
 import * as fs from 'node:fs';
 import { posix as posixPath } from 'node:path';
+import { PROJECT_VAULT_DIRNAME } from '@soma/process-shared/projects/memory.js';
 import { DATA_DIR, SECRETS_DIR } from '../../env-paths';
 import { localPathFacts, NODE_AGENT_HOME_REASON, type PathFactsHost, PathFactsUnknown } from './path-facts';
 
@@ -58,6 +59,9 @@ const APPROVAL_RECORD_REASON = 'approval record';
  */
 const LLMUX_KEY_HELPER_DIRNAME = 'llmux-key-helper';
 
+/** The folders of `DATA_DIR` no model reaches: the llmux key helper's, and everyone's projects with their memory. */
+const PROTECTED_DATA_DIRNAMES: readonly string[] = [LLMUX_KEY_HELPER_DIRNAME, PROJECT_VAULT_DIRNAME];
+
 /**
  * `DATA_DIR/<these>`, kept the same way: every tenant's llmux key in plaintext (`src/auth/llmux-tenant-keys.ts`), and
  * the llmux address with the key the bot calls it with (`src/auth/auth-runtime.ts`) — for a remote llmux an admin's.
@@ -73,30 +77,32 @@ function keyFileCopies(dataDir: string): string[] {
 }
 
 /**
- * The places no model reaches with any tool: the secret store, the llmux key helper folder and the files with llmux keys.
+ * The places no model reaches with any tool: the secret store, the llmux key helper folder, the files with llmux keys
+ * and the project vault (a project task reads its own project through the `PROJECT_MEMORY` command only).
  */
 function protectedStores(secretsDir: string = SECRETS_DIR, dataDir: string = DATA_DIR): string[] {
   return [
     secretsDir,
-    posixPath.join(dataDir, LLMUX_KEY_HELPER_DIRNAME),
+    ...PROTECTED_DATA_DIRNAMES.map((name) => posixPath.join(dataDir, name)),
     ...LLMUX_KEY_FILES.map((name) => posixPath.join(dataDir, name)),
   ];
 }
 
 /**
- * Bash that reaches a folder named like the key helper folder by a RELATIVE name — descends into it (`cd <data> && cat
- * llmux-key-helper/x`) or changes into it (`cd llmux-key-helper`) — what the path checks cannot resolve, since they do
- * not follow `cd`. Absolute paths are left to the path checks (an unrelated `/tmp/x/llmux-key-helper/` is not it); the
- * name as a whole path segment only, so the source module (`llmux-key-helper.ts`) and a grep for the name pass.
- * Lexical like the rest of this tier; the OS sandbox stays the boundary.
+ * Bash that reaches a folder named like one of {@link PROTECTED_DATA_DIRNAMES} by a RELATIVE name — descends into it
+ * (`cd <data> && cat llmux-key-helper/x`) or changes into it (`cd llmux-key-helper`) — what the path checks cannot
+ * resolve, since they do not follow `cd`. Absolute paths are left to the path checks (an unrelated
+ * `/tmp/x/llmux-key-helper/` is not it); the name as a whole path segment only, so the source module
+ * (`llmux-key-helper.ts`) and a grep for the name pass. Lexical like the rest of this tier; the OS sandbox stays the
+ * boundary.
  */
-function reachesHelperFolderRelatively(unquoted: string): boolean {
+function reachesProtectedFolderRelatively(unquoted: string): boolean {
   const words = unquoted.split(/[\s;&|()`<>]+/).filter(Boolean);
   for (let i = 0; i < words.length; i++) {
     for (const piece of words[i].split(/[=:,@]/)) {
       if (piece === '' || piece.startsWith('/') || piece.startsWith('~') || piece.startsWith('$')) continue;
       const segments = piece.split('/');
-      const at = segments.findIndex((segment) => segment.toLowerCase() === LLMUX_KEY_HELPER_DIRNAME);
+      const at = segments.findIndex((segment) => PROTECTED_DATA_DIRNAMES.includes(segment.toLowerCase()));
       if (at === -1) continue;
       // Into it (`llmux-key-helper/x`, `llmux-key-helper/`), or `cd` to it.
       if (at < segments.length - 1 || words[i - 1] === 'cd') return true;
@@ -839,7 +845,7 @@ export function checkDevopsSecretCommand(
   }
   if (
     namesSecretStore(unquoted, facts) ||
-    reachesHelperFolderRelatively(unquoted) ||
+    reachesProtectedFolderRelatively(unquoted) ||
     LLMUX_KEY_FILE_NAME_RE.test(unquoted)
   ) {
     return SECRET_STORE_REASON;

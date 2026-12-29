@@ -513,6 +513,64 @@ describe('work-log raw — the full tool input and result behind each one-line e
     expect(tool?.text.startsWith('Bash {"command":"xxx')).toBe(true);
   });
 
+  it('a project’s memory is its owner’s alone: the call is named with its operation, without words or answer', async () => {
+    const h = harness(LOG_MINIMAL);
+    const call = (id: string, commandId: string, params: object): AgentStreamEvent[] => [
+      { type: 'tool_call', toolCallId: id, name: 'mcp__model-command__run', input: { commandId, params } },
+      { type: 'tool_result', toolCallId: id, content: [{ type: 'text', text: 'the owner only' }] },
+    ];
+    await run(h, [
+      ...call('tu_1', 'PROJECT_MEMORY', { op: 'add', title: 'the owner only' }),
+      ...call('tu_2', 'GET_SESSION', { op: 'get' }),
+      { type: 'result', stopReason: 'end_turn' },
+    ]);
+    const logged = h.log.filter((e) => e.kind === 'tool' || e.kind === 'tool_result');
+    expect(logged).toHaveLength(4);
+    const [memory, answered, other, otherAnswered] = logged;
+    expect(memory).toMatchObject({ kind: 'tool', text: 'mcp__model-command__run PROJECT_MEMORY add' });
+    expect(answered).toMatchObject({ kind: 'tool_result' });
+    expect(JSON.stringify([memory, answered])).not.toContain('the owner only');
+    expect(memory).not.toHaveProperty('raw');
+    expect(answered).not.toHaveProperty('raw');
+    expect(other).toHaveProperty('raw');
+    expect(otherAnswered).toMatchObject({ raw: 'the owner only' });
+  });
+
+  it.each([
+    ['done', { ok: true, message: 'saved' }, true],
+    ['kept as a proposal for the owner', { ok: false, reason: 'protected', proposed: true }, true],
+    ['refused, which the command answers without an error', { ok: false, reason: 'conflict' }, false],
+  ])('a write to a project’s memory that was %s is logged as such', async (_name, payload, ok) => {
+    const h = harness(LOG_MINIMAL);
+    const input = { commandId: 'PROJECT_MEMORY', params: { op: 'update', id: 'm-1', title: 'the owner only' } };
+    const text = JSON.stringify({ type: 'model_command_result', commandId: 'PROJECT_MEMORY', ok: true, payload });
+    await run(h, [
+      { type: 'tool_call', toolCallId: 'tu_1', name: 'mcp__model-command__run', input },
+      { type: 'tool_result', toolCallId: 'tu_1', content: [{ type: 'text', text }] },
+      { type: 'result', stopReason: 'end_turn' },
+    ]);
+    const answered = h.log.find((e) => e.kind === 'tool_result');
+    expect(answered).toMatchObject({ ok, text: `mcp__model-command__run ${ok ? 'ok' : 'error'}` });
+    expect(answered).not.toHaveProperty('raw');
+  });
+
+  it('nor is what a task read there, also when its answer comes twice', async () => {
+    const h = harness(LOG_MINIMAL);
+    const input = { commandId: 'PROJECT_MEMORY', params: { op: 'get', id: 'm-1' } };
+    const unknown = { commandId: 'PROJECT_MEMORY', params: { op: 'roadmap' } };
+    const answer = { type: 'tool_result' as const, toolCallId: 'tu_1' };
+    await run(h, [
+      { type: 'tool_call', toolCallId: 'tu_0', name: 'mcp__model-command__run', input: unknown },
+      { type: 'tool_call', toolCallId: 'tu_1', name: 'mcp__model-command__run', input },
+      { ...answer, content: [{ type: 'text', text: 'the owner only' }] },
+      { ...answer, content: [{ type: 'text', text: 'the owner only' }] },
+      { type: 'result', stopReason: 'end_turn' },
+    ]);
+    expect(h.log.filter((e) => e.kind === 'tool_result').length).toBeGreaterThan(0);
+    expect(JSON.stringify(h.log)).not.toContain('the owner only');
+    expect(JSON.stringify(h.log)).not.toContain('roadmap');
+  });
+
   it('the default tool turn: tool raw is the input JSON, tool_result raw is the result text', async () => {
     const h = harness(LOG_MINIMAL);
 

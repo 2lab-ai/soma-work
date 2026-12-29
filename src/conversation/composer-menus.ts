@@ -306,6 +306,12 @@ export const COMPOSER_COMMANDS: readonly ComposerCommand[] = [
     group: SETTINGS,
   },
   {
+    value: '/projects',
+    description: '대시보드에서 프로젝트 쓰기 (실험)',
+    example: '/projects on',
+    group: SETTINGS,
+  },
+  {
     value: '/memory',
     description: '내 메모리 보기 · 검색 · 관리',
     example: '/memory search 배포',

@@ -1,6 +1,7 @@
 /**
  * The boot's restart recovery, in order (was inline in `index.ts`):
- *   crash recovery (notices, cut-turn resumes) → goal pass → error-retry pass → restart-cut follow-ups.
+ *   crash recovery (notices, cut-turn resumes) → cut project turns nobody resumed → goal pass → error-retry pass →
+ *   restart-cut follow-ups.
  *
  * 2026-12-01 — after a host boot the reboot is settled (`settleRebootRecovery`) only once the goal and retry passes
  * ran: what they hold is saved by then. A start that dies first, or a pass that throws, leaves the reboot pending, and
@@ -8,6 +9,8 @@
  */
 export interface BootRecoveryHandler {
   notifyCrashRecovery(): Promise<number>;
+  /** The threads of project tasks whose turn was cut, those the notices above did not reach. */
+  tellCutTurns?(): Promise<number>;
   resumeActiveGoals(): number;
   resumePendingErrorRetries(): number;
   drainRestartRequeuedFollowups(): number;
@@ -33,6 +36,12 @@ export async function runBootRecovery(handler: BootRecoveryHandler, deps: BootRe
   try {
     const notified = await handler.notifyCrashRecovery();
     if (notified > 0) timing(`Crash recovery notifications sent (${notified} sessions)`);
+    try {
+      const told = (await handler.tellCutTurns?.()) ?? 0;
+      if (told > 0) timing(`Told ${told} project task(s) that their turn was cut`);
+    } catch (error) {
+      logger.warn('Project tasks were not told that their turn was cut (non-critical)', error);
+    }
     // T1 — after the restart notices are posted, re-enter the goal loop for any session that still has an
     // unfinished (active) goal so it is driven to completion across the restart. Runs after the goal loop
     // controller is wired and after crash recovery resumed the cut turns: a goal session whose turn it resumed

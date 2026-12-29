@@ -1,5 +1,5 @@
 /**
- * SSOT 2026-10-23 T4 — the settings page "프로젝트 메모리" tab, client half:
+ * SSOT 2026-10-23 T4 — the settings page "저장소 공용 메모리" tab, client half:
  * a non-admin reads the notes with a lock banner and no edit controls; an
  * admin edits only with admin mode on; what each control sends.
  */
@@ -46,14 +46,14 @@ function detail(isAdmin: boolean, adminMode: boolean) {
   return { fns, el };
 }
 
-describe('프로젝트 메모리 tab', () => {
+describe('저장소 공용 메모리 tab', () => {
   it('the page carries the tab and the whole script still parses', () => {
     const html = renderSettingsPage();
     // the tab is an entry of the <ui-tabs> list data, and its page is a slotted panel
     const tabs = JSON.parse(
       /<script type="application\/json" id="settings-tabs-data"[^>]*>([^<]*)<\/script>/.exec(html)![1],
     );
-    expect(tabs).toContainEqual({ id: 'project', label: '프로젝트 메모리', icon: 'file-text' });
+    expect(tabs).toContainEqual({ id: 'project', label: '저장소 공용 메모리', icon: 'file-text' });
     expect(html).toContain('<div slot="project" data-tab="project" class="page" hidden>');
     const script = /<script>([\s\S]*?)<\/script>/.exec(html)![1]; // the page script (library elements load as modules after it)
     expect(script).toContain('function loadProjects');
@@ -65,7 +65,7 @@ describe('프로젝트 메모리 tab', () => {
   it('a non-admin reads the notes (escaped) with no edit control at all', () => {
     const { fns, el } = detail(false, true);
     fns.renderProjectDetail();
-    expect(el.innerHTML).toContain('공유 프로젝트 메모리 · 2lab-ai/soma-work');
+    expect(el.innerHTML).toContain('저장소 공용 메모리 · 2lab-ai/soma-work');
     expect(el.innerHTML).toContain('CI 러너는 1대');
     expect(el.innerHTML).toContain('&lt;b&gt;배포&lt;/b&gt;');
     expect(el.innerHTML).not.toMatch(/<textarea|pmEditStart|pmDelete|pmAdd|pmClear/);

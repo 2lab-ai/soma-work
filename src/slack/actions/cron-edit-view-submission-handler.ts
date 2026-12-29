@@ -104,14 +104,15 @@ export class CronEditViewSubmissionHandler {
       }
 
       const patch: CronJobPatch = { name, expression, channel, prompt };
-      // Data-loss guard: prompts longer than the 3000-char Slack input cap are
-      // shown truncated in the modal. If the submitted value is exactly that
-      // truncated prefix, the user didn't edit it — preserve the full stored
-      // prompt instead of silently cutting it to 3000.
+      // The form sends the prompt whether or not the user edited it, and shows
+      // one longer than the 3000-char Slack input cap truncated. If the
+      // submitted value is exactly what was shown, the user didn't edit it —
+      // the stored prompt stays, in full and still its writer's (saving a
+      // prompt makes it one's own, see `CronJob.editedByOther`).
       const current = this.storage()
         .getJobsByOwner(meta.owner)
         .find((j) => j.name === meta.name);
-      if (current && current.prompt.length > 3000 && prompt === current.prompt.substring(0, 3000)) {
+      if (current && prompt === current.prompt.substring(0, 3000)) {
         delete patch.prompt;
       }
       // Channel reassignment invalidates a thread anchor from the OLD channel:
@@ -124,7 +125,7 @@ export class CronEditViewSubmissionHandler {
       }
       let updated;
       try {
-        updated = this.storage().updateJob(meta.owner, meta.name, patch);
+        updated = this.storage().updateJob(meta.owner, meta.name, patch, submitterId);
       } catch (error: any) {
         if (error?.message?.startsWith('DUPLICATE_NAME')) {
           await ack({

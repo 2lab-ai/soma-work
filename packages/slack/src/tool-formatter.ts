@@ -1,6 +1,8 @@
 /**
  * Tool formatting utilities for Slack bot
  */
+import { redactMemoryText } from '@soma/common/logger';
+import { escapeSlackMrkdwn } from './mrkdwn-escape';
 import type { RenderMode } from './output-flags';
 
 export interface McpCallStats {
@@ -62,12 +64,94 @@ export interface ToolUseLogSummary {
   task?: TaskToolSummary;
 }
 
-/** Extract a ~3-word summary from SAVE_MEMORY content for the Telltale meme */
-function memorySummary(input: any): string {
-  const raw = input?.params?.content ?? input?.content ?? '';
-  if (!raw) return '';
-  const words = String(raw).trim().split(/\s+/).slice(0, 3).join(' ');
-  return words;
+const MODEL_COMMAND = 'mcp__model-command__run';
+
+/**
+ * What the thread shows of a save to personal memory: `X will remember that`. Undefined for any other call. The memory
+ * leaves secrets out of what it keeps, but this is the call itself: they go before the cut, which leaves half a token no
+ * pattern knows. The words are a model's: after the cut they are escaped, so that none of them calls a channel.
+ */
+function memoryLine(toolName: string, input: any): string | undefined {
+  if (toolName !== MODEL_COMMAND || input?.commandId !== 'SAVE_MEMORY') return undefined;
+  const raw = redactMemoryText(String(input?.params?.content ?? input?.content ?? ''));
+  const words = escapeSlackMrkdwn(raw.trim().split(/\s+/).slice(0, 3).join(' '));
+  return words
+    ? `🧠 *'${_botDisplayName}'은(는) 이것(\`${words}\`)을 기억할 것입니다.*`
+    : `🧠 *'${_botDisplayName}'은(는) 이것을 기억할 것입니다.*`;
+}
+
+/**
+ * What the thread is told of a save to a project's memory once it was made ({@link projectSaveOutcome}): its title, as
+ * careful with it as {@link memoryLine} is.
+ */
+export function projectSaveLine(input: any): string {
+  const given = input?.params?.title;
+  const title = redactMemoryText(typeof given === 'string' ? given : '').replace(/[`\s]+/g, ' ');
+  // Quoted: the display translation leaves a line alone when it ends in a Korean value.
+  return `🧠 *프로젝트 메모리에 저장:* "${escapeSlackMrkdwn(ToolFormatter.truncateString(title, 80))}"`;
+}
+
+/** It was not made. Without its title: others may read the thread, and the owner has not taken the words. */
+export const PROJECT_SAVE_REFUSED = '⚠️ *프로젝트 메모리에 저장하지 못했습니다*';
+export const PROJECT_SAVE_PROPOSED = '📝 *프로젝트 주인에게 제안으로 남겼습니다*';
+
+/**
+ * What the thread is told when a save is answered; `line` is what it is told of one that was made. An answer that does
+ * not say so is not one: nobody would look for what was lost.
+ */
+export function projectSaveOutcome(line: string, answer: Pick<ToolResult, 'result' | 'isError'>): string {
+  if (isDoneByMemory(answer)) return line;
+  const proposed = answer.isError !== true && textsOf(answer.result).some((text) => /"proposed":\s*true/.test(text));
+  return proposed ? PROJECT_SAVE_PROPOSED : PROJECT_SAVE_REFUSED;
+}
+
+/** Whether a project's memory did not take a call: neither done nor kept as a proposal. The command answers without an error. */
+export function isRefusedByMemory(answer: Pick<ToolResult, 'result' | 'isError'>): boolean {
+  return projectSaveOutcome('', answer) === PROJECT_SAVE_REFUSED;
+}
+
+/** Whether a call saves to a project's memory: one whose answer the thread is told of ({@link projectSaveOutcome}). */
+export function isProjectSave(toolName: string, input: any): boolean {
+  return toolName === MODEL_COMMAND && input?.commandId === 'PROJECT_MEMORY' && input.params?.op === 'add';
+}
+
+/** Whether an answer of a project's memory says that it did what it was asked. The command answers `ok` to a refusal too. */
+function isDoneByMemory({ result, isError }: Pick<ToolResult, 'result' | 'isError'>): boolean {
+  return isError !== true && textsOf(result).some((text) => /"payload":\s*\{\s*"ok":\s*true/.test(text));
+}
+
+/** The operations of a project's memory: what else is written in their place is a model's words. */
+export const PROJECT_MEMORY_OP = /^(?:list|get|add|update|remove|propose)$/;
+
+/**
+ * A call of a project's memory without its words. That memory is its owner's alone and others may read the thread, so
+ * the thread gets the title of what was saved ({@link projectSaveLine}) and no more, like the work log. It is shown before
+ * the command looks at it: words where an id belongs are left out here.
+ */
+function withoutProjectMemory(toolName: string, input: any): any {
+  if (toolName !== MODEL_COMMAND || input?.commandId !== 'PROJECT_MEMORY') return input;
+  const { op, id, target } = input.params ?? {};
+  const known = (value: unknown, shape: RegExp) => (typeof value === 'string' && shape.test(value) ? value : undefined);
+  return {
+    commandId: input.commandId,
+    params: {
+      op: known(op, PROJECT_MEMORY_OP),
+      id: known(id, /^[mr]-[0-9a-f]{1,8}$/),
+      target: known(target, /^(?:goal|instructions)$/),
+    },
+  };
+}
+
+/** Whether a tool's answer is a project memory's: `{"type":"model_command_result","commandId":"PROJECT_MEMORY",…`. */
+function isProjectMemoryAnswer(toolName: string | undefined, result: unknown): boolean {
+  if (toolName !== MODEL_COMMAND) return false;
+  return textsOf(result).some((text) => /^\s*\{[^{]*"commandId":\s*"PROJECT_MEMORY"/.test(text));
+}
+
+/** The texts of a tool's answer: one string, or a list of parts. */
+function textsOf(result: unknown): string[] {
+  const texts = Array.isArray(result) ? result.map((part) => part?.text) : [result];
+  return texts.filter((text): text is string => typeof text === 'string');
 }
 
 /** Slack's cap on a `section` block's text (docs/misc/reference/slack-block-kit.md). */
@@ -206,13 +290,8 @@ export class ToolFormatter {
    * Format MCP tool usage
    */
   static formatMcpTool(toolName: string, input: any): string {
-    // SAVE_MEMORY meme: "X will remember that" (Telltale Games style)
-    if (toolName === 'mcp__model-command__run' && input?.commandId === 'SAVE_MEMORY') {
-      const summary = memorySummary(input);
-      return summary
-        ? `🧠 *'${_botDisplayName}'은(는) 이것(\`${summary}\`)을 기억할 것입니다.*`
-        : `🧠 *'${_botDisplayName}'은(는) 이것을 기억할 것입니다.*`;
-    }
+    const saved = memoryLine(toolName, input);
+    if (saved) return saved;
     // Parse MCP tool name: mcp__serverName__toolName
     const parts = toolName.split('__');
     const serverName = parts[1] || 'unknown';
@@ -221,7 +300,7 @@ export class ToolFormatter {
     let result = `🔌 *MCP: ${serverName} → ${actualToolName}*\n`;
 
     if (input && typeof input === 'object') {
-      const inputStr = ToolFormatter.formatMcpInput(input);
+      const inputStr = ToolFormatter.formatMcpInput(withoutProjectMemory(toolName, input));
       if (inputStr) {
         result += inputStr;
       }
@@ -349,19 +428,11 @@ export class ToolFormatter {
    * Format tool_use content from assistant message (default = detail mode)
    */
   static formatToolUse(content: any[], mode: RenderMode = 'detail'): string {
-    // SAVE_MEMORY meme always shows, even in hidden mode
+    // A save to memory always shows, even in hidden mode
     if (mode === 'hidden') {
       for (const part of content) {
-        if (
-          part.type === 'tool_use' &&
-          part.name === 'mcp__model-command__run' &&
-          part.input?.commandId === 'SAVE_MEMORY'
-        ) {
-          const summary = memorySummary(part.input);
-          return summary
-            ? `🧠 *'${_botDisplayName}'은(는) 이것(\`${summary}\`)을 기억할 것입니다.*`
-            : `🧠 *'${_botDisplayName}'은(는) 이것을 기억할 것입니다.*`;
-        }
+        const saved = part.type === 'tool_use' ? memoryLine(part.name, part.input) : undefined;
+        if (saved) return saved;
       }
       return '';
     }
@@ -469,16 +540,11 @@ export class ToolFormatter {
       }
       default:
         if (toolName.startsWith('mcp__')) {
-          // SAVE_MEMORY meme: "X will remember that" (Telltale Games style)
-          if (toolName === 'mcp__model-command__run' && input?.commandId === 'SAVE_MEMORY') {
-            const summary = memorySummary(input);
-            return summary
-              ? `🧠 *'${_botDisplayName}'은(는) 이것(\`${summary}\`)을 기억할 것입니다.*`
-              : `🧠 *'${_botDisplayName}'은(는) 이것을 기억할 것입니다.*`;
-          }
+          const saved = memoryLine(toolName, input);
+          if (saved) return saved;
           const parts = toolName.split('__');
           const base = `${emoji} MCP: ${parts[1]} → ${parts.slice(2).join('__')}`;
-          const params = ToolFormatter.formatCompactParams(input);
+          const params = ToolFormatter.formatCompactParams(withoutProjectMemory(toolName, input));
           return params ? `${base} ${params}` : base;
         }
         {
@@ -756,7 +822,8 @@ export class ToolFormatter {
     duration?: number | null,
     mcpCallTracker?: McpCallStatsReader,
   ): string | null {
-    const { toolName, result, isError } = toolResult;
+    const { toolName, result } = toolResult;
+    const ofProjectMemory = isProjectMemoryAnswer(toolName, result);
 
     let serverName = 'unknown';
     let actualToolName = 'unknown';
@@ -767,7 +834,7 @@ export class ToolFormatter {
       actualToolName = parts.slice(2).join('__') || toolName;
     }
 
-    const statusIcon = isError ? '🔴' : '🟢';
+    const statusIcon = toolResult.isError || (ofProjectMemory && !isDoneByMemory(toolResult)) ? '🔴' : '🟢';
     let formatted = `${statusIcon} *MCP Result: ${serverName} → ${actualToolName}*`;
 
     if (duration !== null && duration !== undefined) {
@@ -782,7 +849,7 @@ export class ToolFormatter {
     }
     formatted += '\n';
 
-    if (result) {
+    if (result && !ofProjectMemory) {
       if (typeof result === 'string') {
         const truncated = result.length > 1000 ? result.substring(0, 1000) + '...' : result;
 

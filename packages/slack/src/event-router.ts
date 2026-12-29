@@ -353,9 +353,9 @@ export interface SourceThreadNewTaskRequest {
 /**
  * #854 — fields only the host sets on a message it hands to the pipeline itself (the dashboard's
  * new-task launcher, an epic's tools): the plan and epic switches, an epic child's binding, a
- * placed working folder, a thread root that is the host's header (#952). A Slack event never
- * carries them, and one that did is not trusted: the router drops them before the pipeline sees
- * the event.
+ * placed working folder, a thread root that is the host's header (#952), the project a new task
+ * belongs to. A Slack event never carries them, and one that did is not trusted: the router drops
+ * them before the pipeline sees the event.
  */
 export const HOST_ONLY_EVENT_FIELDS = [
   'planModeOverride',
@@ -365,6 +365,7 @@ export const HOST_ONLY_EVENT_FIELDS = [
   'botThreadRoot',
   'sourceThreadLink',
   'questionAnswer',
+  'projectId',
 ] as const;
 
 /**
@@ -373,7 +374,8 @@ export const HOST_ONLY_EVENT_FIELDS = [
  * /compact replay of a turn the gate already let through) and (#1535) `nodeRun` (the node the host planned a new card's
  * first turn onto — its owner's own, checked at the gate) and `mainFallback` (the line handing back a node card's request
  * when the card fell back to main, review round 2 of #1571) and (#1665) `cronRunsOnNode` (a cron job opted into the
- * node: its fire's new card follows the owner's default run location). A Slack event never carries them; one that did
+ * node: its fire's new card follows the owner's default run location) and `cronLetInBy` (who let a cron job work in a
+ * project that is not its owner's). A Slack event never carries them; one that did
  * is not trusted (review R1).
  */
 export const HOST_ONLY_ROUTE_FIELDS = [
@@ -382,6 +384,7 @@ export const HOST_ONLY_ROUTE_FIELDS = [
   'nodeRun',
   'mainFallback',
   'cronRunsOnNode',
+  'cronLetInBy',
   'refusedRequest',
 ] as const;
 
