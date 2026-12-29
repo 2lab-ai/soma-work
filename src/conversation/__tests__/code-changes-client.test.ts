@@ -201,6 +201,10 @@ describe('the page', () => {
     expect(page).toContain('id="psec-changes" slot="changes"');
     expect(page).toContain('function chgOpen(cid)');
     expect(page).toContain(CODE_CHANGES_CSS.trim().slice(0, 40));
+    // .prd/49 D1 — 900 rows took the browser 65 ms to lay out, most of them off screen: those wait until scrolled to.
+    expect(CODE_CHANGES_CSS).toMatch(
+      /\.chg-row \{[^}]*content-visibility: auto; contain-intrinsic-size: auto 1\.45em;/,
+    );
     expect(CODE_CHANGES_JS).not.toContain('${');
   });
 

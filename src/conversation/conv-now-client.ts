@@ -96,6 +96,9 @@ export const CONV_NOW_CSS = String.raw`
 /* ── 지금 하는 일 (.prd/49 D13) ── */
 .psec-el > .conv-now { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; min-width: 0; padding: 6px 12px; border-top: 1px solid var(--border); font-size: 12px; color: var(--text-secondary); white-space: nowrap; }
 .psec-el > .conv-now[hidden] { display: none; }
+/* The 보낸 지시 button (.ih-dock: 16px in, 32px wide, 44px on touch) floats over this line's left end. */
+#slide-panel:has(.ih-dock:not([hidden])) .conv-now { padding-left: 58px; }
+@media (pointer: coarse) { #slide-panel:has(.ih-dock:not([hidden])) .conv-now { padding-left: 70px; } }
 .conv-now > * { flex: 0 0 auto; }
 .conv-now b { color: var(--text); font-weight: 600; }
 .conv-now-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); animation: conv-now-pulse 1.4s ease-in-out infinite; }
