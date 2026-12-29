@@ -47,6 +47,7 @@ vi.mock('../agent-runtime/claude-code/build-stream-options', () => ({
 }));
 
 import { getClaudeChildProcessRegistry } from '../agent-runtime/claude-child-process-registry';
+import { HELD_ANSWER_SUBTYPE } from '../agent-runtime/held-answer';
 import { STEER_SETTLEMENT_SUBTYPE } from '../agent-runtime/steer-settlement';
 import {
   BG_FOLLOWUP_GRACE_MS,
@@ -322,6 +323,11 @@ function startTurn(handler: ClaudeHandler): AsyncIterator<unknown> {
 
 const typeOf = (f: unknown) => (f as { type: string }).type;
 const resultsOf = (frames: unknown[]) => frames.filter((f) => typeOf(f) === 'result');
+/** The answers the handler said while it held the turn open (.prd/49 D18). */
+const heldAnswersOf = (frames: unknown[]) =>
+  frames
+    .filter((f) => (f as { subtype?: unknown }).subtype === HELD_ANSWER_SUBTYPE)
+    .map((f) => (f as { result?: unknown }).result);
 
 describe('ClaudeHandler background-agent keepalive (#257)', () => {
   beforeEach(() => {
@@ -425,6 +431,136 @@ describe('ClaudeHandler background-agent keepalive (#257)', () => {
     expect(settlement).toMatchObject({ consumed: ['u-steer'], discarded: [] });
     expect(frames.indexOf(settlement)).toBeLessThan(frames.indexOf(results[0]));
     expect(cli.inputEnded).toBe(true);
+  });
+
+  // .prd/49 D18 — the turn stays open for its background work, sometimes for hours: what it already answered is said
+  // when it is answered, or the thread stays empty until the end — and empty for good when the turn dies.
+  it('says each answer of a held turn when it is given; the one the turn ends on is its result', async () => {
+    const script = (cli: FakeCli) =>
+      installScriptedQuery(cli, async function* (inputs) {
+        await readOpening(inputs, cli);
+        yield* openingTurnHead([agentTask(AGENT_ID), agentTask(SECOND_AGENT_ID)]);
+        yield openingResult(cli.opening?.uuid);
+        const probe = watchInputEnd(inputs, cli);
+        yield level([agentTask(SECOND_AGENT_ID)]);
+        yield taskNotification(AGENT_ID, 'completed');
+        yield INIT;
+        yield assistantText('ONE DONE');
+        yield successResult({ result: 'ONE DONE', num_turns: 1, uuid: 'one-done-uuid' });
+        // Ran no turn: it answers nothing.
+        yield ORPHAN_RESULT;
+        yield level([]);
+        yield taskNotification(SECOND_AGENT_ID, 'completed');
+        yield INIT;
+        yield NOTIFIED;
+        yield notifiedResult();
+        await probe;
+      });
+
+    script(newFakeCli());
+    const frames = await collect(startTurn(newHandler()));
+    expect(heldAnswersOf(frames)).toEqual(['WAITING', 'ONE DONE']);
+    expect(resultsOf(frames)).toMatchObject([{ result: 'NOTIFIED' }]);
+    const first = frames.findIndex((f) => (f as { subtype?: unknown }).subtype === HELD_ANSWER_SUBTYPE);
+    // Right behind the words it settles, before anything of the turn that goes on.
+    expect(frames[first - 1]).toEqual(WAITING);
+    const second = frames.findIndex((f) => (f as { result?: unknown }).result === 'ONE DONE');
+    expect(second).toBeGreaterThan(frames.findIndex((f) => typeOf(f) === 'assistant' && textOf(f) === 'ONE DONE'));
+    expect(second).toBeLessThan(
+      frames.findIndex((f) => (f as { uuid?: unknown }).uuid === `notification-${SECOND_AGENT_ID}-completed`),
+    );
+
+    // The neutral stream: two answers, then the one result.
+    script(newFakeCli());
+    const events = await collect(
+      newHandler()
+        .streamAgentEvents('ping', undefined, undefined, undefined, TEST_SLACK_CONTEXT, SESSION_KEY)
+        [Symbol.asyncIterator](),
+    );
+    expect(events.filter((e) => typeOf(e) === 'answer' || typeOf(e) === 'result')).toMatchObject([
+      { type: 'answer', finalText: 'WAITING' },
+      { type: 'answer', finalText: 'ONE DONE' },
+      { type: 'result', finalText: 'NOTIFIED' },
+    ]);
+    expect(events.find((e) => typeOf(e) === 'result')).not.toHaveProperty('answered');
+  });
+
+  it('says it at once: before the CLI sends anything more', async () => {
+    const cli = newFakeCli();
+    const more = deferred();
+    installScriptedQuery(cli, async function* (inputs) {
+      await readOpening(inputs, cli);
+      yield* openingTurnHead([agentTask(AGENT_ID)]);
+      yield openingResult(cli.opening?.uuid);
+      await more.promise;
+      yield level([]);
+      yield taskNotification(AGENT_ID, 'completed');
+      yield INIT;
+      yield NOTIFIED;
+      yield notifiedResult();
+    });
+    const turn = startTurn(newHandler());
+    const frames: unknown[] = [];
+    while (heldAnswersOf(frames).length === 0) frames.push((await turn.next()).value);
+    more.resolve();
+    expect(resultsOf(await collect(turn))).toMatchObject([{ result: 'NOTIFIED' }]);
+  });
+
+  it('does not say the words of a turn that was cut off as an answer', async () => {
+    const cli = newFakeCli();
+    installScriptedQuery(cli, async function* (inputs) {
+      await readOpening(inputs, cli);
+      yield* openingTurnHead([agentTask(AGENT_ID)]);
+      yield openingResult(cli.opening?.uuid);
+      yield INIT;
+      yield successResult({ result: 'HALF A', num_turns: 1, uuid: 'cut-uuid', terminal_reason: 'aborted_streaming' });
+      yield level([]);
+      yield taskNotification(AGENT_ID, 'completed');
+      yield INIT;
+      yield NOTIFIED;
+      yield notifiedResult();
+    });
+    const frames = await collect(startTurn(newHandler()));
+    expect(heldAnswersOf(frames)).toEqual(['WAITING']);
+    expect(resultsOf(frames)).toMatchObject([{ result: 'NOTIFIED' }]);
+  });
+
+  it('has said the answer of a held turn whose stream then dies', async () => {
+    const error = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
+    try {
+      const cli = newFakeCli();
+      installScriptedQuery(cli, async function* (inputs) {
+        await readOpening(inputs, cli);
+        yield* openingTurnHead([agentTask(AGENT_ID)]);
+        yield openingResult(cli.opening?.uuid);
+        yield SUBAGENT_ASSISTANT;
+        throw new Error('remote channel closed');
+      });
+      const frames: unknown[] = [];
+      const turn = startTurn(newHandler());
+      await expect(
+        (async () => {
+          for (let next = await turn.next(); !next.done; next = await turn.next()) frames.push(next.value);
+        })(),
+      ).rejects.toThrow('remote channel closed');
+      expect(heldAnswersOf(frames)).toEqual(['WAITING']);
+      expect(resultsOf(frames)).toEqual([]);
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it('a turn nothing holds open says its answer once, as its result', async () => {
+    const cli = newFakeCli();
+    installScriptedQuery(cli, async function* (inputs) {
+      await readOpening(inputs, cli);
+      yield INIT;
+      yield WAITING;
+      yield openingResult(cli.opening?.uuid);
+    });
+    const frames = await collect(startTurn(newHandler()));
+    expect(heldAnswersOf(frames)).toEqual([]);
+    expect(resultsOf(frames)).toMatchObject([{ result: 'WAITING' }]);
   });
 
   // #1473 round 1 (grok): a reader that stops (Stop, `Send now`) while the turn is held still lets the held turn end —
@@ -1638,7 +1774,8 @@ describe('ClaudeHandler background-agent keepalive (#257)', () => {
     });
     const resultEvents = events.filter((e) => typeOf(e) === 'result');
     expect(resultEvents).toHaveLength(1);
-    expect(resultEvents[0]).toMatchObject({ finalText: 'WAITING' });
+    // Said while the turn was held (.prd/49 D18): the end repeats it, and says so.
+    expect(resultEvents[0]).toMatchObject({ finalText: 'WAITING', answered: true });
   });
 
   /**
