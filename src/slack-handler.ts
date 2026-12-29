@@ -2260,16 +2260,27 @@ export class SlackHandler {
     }
   }
 
-  /** Whether the card cannot take a message: its node is offline or deleted, or what the node lost comes first. */
-  private nodeHoldsLine(sessionKey: string): boolean {
-    const key = this.canonicalFollowupKey(sessionKey);
+  /**
+   * Whether the card's node takes no turn of it now: it is offline or deleted, has no room, or runs an agent that takes
+   * none — or it has not confirmed a turn of the card gone, which refuses every other.
+   */
+  private nodeTakesNoTurn(key: string): boolean {
     const session = this.claudeHandler?.getSessionByKey?.(key);
     const node = cardNodeState(session);
     if (node !== 'online') return node !== undefined;
-    // A turn the node has not confirmed gone refuses every other. The lost turn's retry carries that work on, and its end
-    // drains the line; one far off (a rate limit) is not waiting for the node.
-    if (getClaudeChildProcessRegistry().heldTurnsOf(key).length > 0) return true;
-    const dueAt = this.isNodeRetryArmed(key) ? session?.pendingRetryAt : undefined;
+    const { nodeId } = session?.nodePlacement as { nodeId: string };
+    return (
+      getClaudeChildProcessRegistry().heldTurnsOf(key).length > 0 || userNodeDirectory()?.roomForTurns?.(nodeId) === 0
+    );
+  }
+
+  /** Whether the card cannot take a message: its node takes no turn, or what the node lost comes first. */
+  private nodeHoldsLine(sessionKey: string): boolean {
+    const key = this.canonicalFollowupKey(sessionKey);
+    if (this.nodeTakesNoTurn(key)) return true;
+    // The lost turn's retry carries that work on, and its end drains the line; one far off (a rate limit) is not waiting
+    // for the node.
+    const dueAt = this.isNodeRetryArmed(key) ? this.claudeHandler?.getSessionByKey?.(key)?.pendingRetryAt : undefined;
     return dueAt !== undefined && dueAt - Date.now() <= 2 * SlackHandler.NODE_WAIT_CHECK_MS;
   }
 
@@ -6257,14 +6268,10 @@ export class SlackHandler {
       return;
     }
     if (notice.type === 'run-settled') {
-      // The node was lost with the turn: what was sent behind it, or into it unread, waits for the node, too. It may be
-      // back already, so after any error the rows are watched: nothing else would run them.
+      // The node was lost with the turn: what was sent behind it, or into it unread, waits for the node, too. After any
+      // other error the rows wait for the next healthy run, as on every card.
       const settledKey = this.canonicalFollowupKey(notice.sessionKey);
-      const failedOnNode =
-        notice.report.outcome.result === 'error' &&
-        cardNodeState(this.claudeHandler?.getSessionByKey?.(settledKey)) !== undefined;
-      if ((failedOnNode || this.nodeHoldsLine(settledKey)) && this.shouldDeferGoalDriver(settledKey))
-        this.watchNodeLine(settledKey);
+      if (this.shouldDeferGoalDriver(settledKey) && this.nodeTakesNoTurn(settledKey)) this.watchNodeLine(settledKey);
       this.pushBoardForGoalRelease(notice.sessionKey);
       // Rows the run took over were settled with it: repaint what they now say.
       for (const itemId of notice.report.adoptedItemIds ?? [])

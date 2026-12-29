@@ -3137,7 +3137,7 @@ describe('SlackHandler — follow-up queue host', () => {
     it('the node has no room for another turn: the message waits for one, and is not failed', async () => {
       let room = 0;
       const directory = {
-        isOnline: () => true,
+        isOnline: () => online,
         get: (id: string) => ({ id, owner: 'U_OWNER' }),
         roomForTurns: () => room,
       };
@@ -3146,10 +3146,16 @@ describe('SlackHandler — follow-up queue host', () => {
       online = true;
       await wait(5 * MIN);
       expect(states()).toEqual(['queued']);
-      expect(items()[0].nodeWaitSince).toBeUndefined(); // the node is there: no day of waiting for it
       room = 1;
       await wait(MIN);
       expect(texts()).toEqual(['하나']);
+      room = 0; // for good: its agent is too old to take a turn
+      online = false;
+      await send({ ts: '300.2', text: '둘' });
+      online = true;
+      await wait(25 * 60 * MIN);
+      expect(states()).toEqual(['resolved', 'paused']);
+      expect(told().pop()).toContain('보류했습니다');
     });
 
     it('a row a person sends on, however old, has its own day to wait', async () => {
@@ -3254,6 +3260,10 @@ describe('SlackHandler — follow-up queue host', () => {
       await send({ user: 'U_GUEST', ts: '300.1' });
       await wait(25 * 60 * MIN);
       expect(langs).toEqual(['ko', 'en']); // the answer to the guest, then the notice of the day
+      vi.spyOn(handlerAny, 'drainIdleRestartRequeued').mockImplementation(() => langs.push(currentDisplayLang()));
+      await send({ user: 'U_GUEST', ts: '300.2' });
+      await nodeBack();
+      expect(langs.slice(2)).toEqual(['ko', 'en']); // what a look runs, too
     });
 
     it('a sleeping card wakes when its message is taken, not when it runs', async () => {
@@ -3453,7 +3463,7 @@ describe('SlackHandler — follow-up queue host', () => {
       it('an armed retry of the card’s own work goes first; one far off (a rate limit) does not hold the message', async () => {
         vi.spyOn(handlerAny, 'autoResumeSession').mockImplementation(async () => {
           ran.push(['U_OWNER', '이어서']);
-          await handlerAny.drainFollowups(SESSION_KEY, { canDrain: true });
+          await handlerAny.drainFollowups(SESSION_KEY, { canDrain: true, outcome: { result: 'safe' } });
           return true;
         });
         const arm = (ms: number) => handlerAny.scheduleErrorRetry(registrySession, Date.now() + ms, ms, undefined);
@@ -3623,7 +3633,8 @@ describe('SlackHandler — follow-up queue host', () => {
         await send({ ts: '300.2', text: '그 다음' });
         let retries = 0;
         vi.spyOn(handlerAny, 'autoResumeSession').mockImplementation(async () => {
-          if (++retries > 1) return handlerAny.drainFollowups(SESSION_KEY, { canDrain: true });
+          if (++retries > 1)
+            return handlerAny.drainFollowups(SESSION_KEY, { canDrain: true, outcome: { result: 'safe' } });
           halt('error', 'rate limit');
           return handlerAny.scheduleErrorRetry(registrySession, Date.now() + 40 * MIN, 40 * MIN, undefined);
         });
@@ -3637,18 +3648,21 @@ describe('SlackHandler — follow-up queue host', () => {
         expect(texts()).toEqual(['긴 작업', '그 다음']);
       });
 
-      it('behind a turn that fails with nothing left to retry, the node there again: it runs at the next look', async () => {
+      it('behind a turn that fails on a node that is there (an outage): not run into it, but after the next healthy turn', async () => {
         online = true;
         const turn = live();
         const running = send({ ts: '300.1', text: '긴 작업' });
         await wait(0);
         await send({ ts: '300.2', text: '그 다음' });
+        handlerAny.scheduleErrorRetry(registrySession, Date.now() + 30_000, 30_000, undefined);
+        vi.spyOn(handlerAny, 'autoResumeSession').mockResolvedValue(false); // the last retry fails, too
         turn.end('lost');
         await running;
-        expect(registrySession.pendingRetryAt).toBeUndefined();
+        await wait(10 * MIN);
         expect(states()).toEqual(['queued']);
-        await wait(MIN);
-        expect(texts()).toEqual(['긴 작업', '그 다음']);
+        expect(texts()).toEqual(['긴 작업']);
+        await send({ ts: '300.3', text: '이제 다시' });
+        expect(texts()).toEqual(['긴 작업', '이제 다시', '그 다음']);
       });
 
       it.each([
@@ -4047,20 +4061,19 @@ describe('SlackHandler — follow-up queue host', () => {
       await handlerAny.runFollowupDrainLoop(SESSION_KEY);
       await send({ ts: '300.4', event_ts: '300.4', text: '전에 온 말' });
       expect(texts().slice(2)).toEqual(['전에 온 말', '전에 온 말']); // as before
-      registrySession.actionPanel = { waitingForChoice: true };
-      queue().enqueue(SESSION_KEY, message({ ts: '300.5', text: '재기동 전에 온 말' }), {});
-      handlerAny.drainIdleRestartRequeued([SESSION_KEY]);
-      await wait(0);
-      expect(texts().pop()).toBe('재기동 전에 온 말'); // as before
-      registrySession.actionPanel = undefined;
       claudeHandler.steerTurn = vi.fn().mockReturnValue(true);
       queue().enqueue(SESSION_KEY, message({ ts: '300.3' }), {});
       const turn = live();
       const resumed = handlerAny.autoResumeSession(registrySession);
       await wait(0);
-      expect(states()).toEqual(['resolved', 'uncertain', 'queued']); // its retry takes no waiting message over, as before
+      expect(states()).toEqual(['resolved', 'queued']); // its retry takes no waiting message over, as before
       turn.end();
       await resumed;
+      registrySession.actionPanel = { waitingForChoice: true };
+      queue().enqueue(SESSION_KEY, message({ ts: '300.5', text: '재기동 전에 온 말' }), {});
+      handlerAny.drainIdleRestartRequeued([SESSION_KEY]);
+      await wait(0);
+      expect(texts().pop()).toBe('재기동 전에 온 말'); // as before
     });
   });
 
@@ -12810,6 +12823,7 @@ describe('SlackHandler — follow-up queue host', () => {
         await vi.advanceTimersByTimeAsync(down * 60 * 60_000);
         online = down > 0; // it does not run into the conversation, either
         booted = bootFrom(snapshot, []).booted;
+        expect(rowOf(booted).state).toBe(down ? 'paused' : 'queued'); // before a resume could be handed it
         claudeHandler.getAllSessions = vi.fn(() => new Map([[SESSION_KEY, registrySession]]));
         booted.resumePendingErrorRetries();
         expect(registrySession.pendingRetryAt).toBeUndefined(); // dropped, not only passed over
