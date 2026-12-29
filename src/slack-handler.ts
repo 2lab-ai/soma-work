@@ -2138,10 +2138,6 @@ export class SlackHandler {
   private readonly nodeOpenings = new Map<string, Map<string, number>>();
   private static readonly NODE_OPENINGS = { cards: 4, ms: 15_000 } as const;
 
-  private isNodeAway(sessionKey: string): boolean {
-    return cardNodeState(this.claudeHandler?.getSessionByKey?.(this.canonicalFollowupKey(sessionKey))) === 'away';
-  }
-
   /**
    * Whether Slack brings a message of a node card again that the queue has, waiting or run. Only its own deliveries have
    * an `event_ts`; the host sends under a message's ts, too (a menu's buttons, each a command of its own).
