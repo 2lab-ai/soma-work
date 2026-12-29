@@ -459,6 +459,28 @@ export class SessionArchiveStore {
   private recentWindowMs = 0;
 
   /**
+   * The newest archive written since `since` that `is` accepts. Reads from the newest back, keeps none and lets other
+   * work run between two files: a look through months of archives (6,456 on one bot, 60 MB once parsed) is not worth
+   * their memory. Only names that carry their time are looked at.
+   */
+  async newestSince(since: number, is: (archived: ArchivedSession) => boolean): Promise<ArchivedSession | undefined> {
+    if (!fs.existsSync(this.archiveDir)) return undefined;
+    const files = (await fs.promises.readdir(this.archiveDir))
+      .map((file) => ({ file, at: archivedAtOfName(file) ?? 0 }))
+      .filter(({ at }) => at > 0 && at >= since)
+      .sort((a, b) => b.at - a.at);
+    for (const { file } of files) {
+      try {
+        const archived = JSON.parse(await fs.promises.readFile(path.join(this.archiveDir, file), 'utf-8'));
+        if (archived && is(archived)) return archived;
+      } catch (err) {
+        logger.warn(`Failed to parse archive file: ${file}`, err);
+      }
+    }
+    return undefined;
+  }
+
+  /**
    * The exact archive a board card names (`archived_<sessionKey>_<archivedAt>`),
    * or null. Never "the latest for the thread": a thread archived twice has two
    * snapshots, and reviving a card must bring back the one it shows. A file
