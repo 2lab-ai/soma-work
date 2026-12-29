@@ -12617,6 +12617,47 @@ describe('SlackHandler — follow-up queue host', () => {
       expect(rowOf(booted).state).toBe('uncertain');
     });
 
+    it('a question of a node card is open over a restart: what waits behind it runs after the answer', async () => {
+      setRemoteNodesConfig(
+        parseRemoteNodesConfig({ registration: true, dispatch: true, publicUrl: 'https://soma.example.com' }),
+      );
+      setUserNodeDirectory({ isOnline: () => true, get: (id: string) => ({ id, owner: 'U_OWNER' }) } as any);
+      registrySession.nodePlacement = { nodeId: 'node_1', pinnedAt: 1 };
+      let booted: any;
+      try {
+        const queue = handlerAny.getFollowupQueue();
+        queue.enqueue(SESSION_KEY, message({ ts: '1.1', text: '하나' }), {});
+        queue.enqueue(SESSION_KEY, message({ ts: FOLLOWUP_TS, text: '둘' }), {});
+        startWithContinuation.mockImplementationOnce(async () => {
+          registrySession.actionPanel = { waitingForChoice: true };
+          return { hasPendingChoice: true };
+        });
+        await handlerAny.runFollowupDrainLoop(SESSION_KEY);
+        expect(items().map((i: any) => i.state)).toEqual(['uncertain', 'queued']);
+        handler.prepareFollowupShutdown();
+        booted = bootFrom(JSON.parse(JSON.stringify(saved[saved.length - 1])), []).booted;
+        booted.drainRestartRequeuedFollowups();
+        booted.sweepRestartRequeuedFollowups({ lastCheck: true });
+        await tick();
+        expect(createAgentSession).toHaveBeenCalledTimes(1); // not into the question
+        startWithContinuation.mockImplementationOnce(async () => {
+          registrySession.actionPanel = undefined; // answered
+          return { hasPendingChoice: false };
+        });
+        await booted.handleMessage(message({ ts: '400.1', text: 'B로 해' }), say());
+        await tick();
+        expect(startWithContinuation.mock.calls.slice(1).map((c: any[]) => c[0])).toEqual([
+          expect.stringContaining('B로 해'),
+          expect.stringContaining('둘'),
+        ]);
+      } finally {
+        registrySession.actionPanel = undefined;
+        clearTimeout(booted?.nodeLineTimer);
+        setUserNodeDirectory(undefined);
+        setRemoteNodesConfig({ registration: false });
+      }
+    });
+
     it.each([
       ['as it was queued: it waits for that row’s Retry again, or until that row is cancelled', 300, true, false],
       ['long before it was sent: it runs', 0, false, false],

@@ -485,9 +485,7 @@ interface NodeRetryWait {
 function failedAhead(rows: readonly FollowupItem[]): FollowupItem | undefined {
   const waiting = rows.filter((row) => row.state === 'queued');
   return rows.find(
-    (row) =>
-      (row.state === 'failed' || row.state === 'uncertain') &&
-      waiting.some((item) => row.seq < item.seq && row.updatedAt >= item.enqueuedAt),
+    (row) => row.state === 'failed' && waiting.some((item) => row.seq < item.seq && row.updatedAt >= item.enqueuedAt),
   );
 }
 
@@ -2096,10 +2094,11 @@ export class SlackHandler {
     let started = 0;
     for (const sessionKey of [...keys]) {
       if (dispatcher.isBusy(sessionKey) || this.requestCoordinator.isRequestActive(sessionKey)) continue;
-      const goal = this.claudeHandler?.getSessionByKey?.(this.canonicalFollowupKey(sessionKey))?.goal as
-        | { pendingEval?: unknown }
-        | undefined;
+      const session = this.claudeHandler?.getSessionByKey?.(this.canonicalFollowupKey(sessionKey));
+      const goal = session?.goal as { pendingEval?: unknown } | undefined;
       if (goal?.pendingEval) continue;
+      // Nor on a node card, whose rows are watched until they ran ({@link sweepNodeLine}), into an open question.
+      if (cardNodeState(session) !== undefined && this.waitsForPerson(sessionKey)) continue;
       const halt = dispatcher.drainHalt(sessionKey);
       if (halt) {
         this.logger.info('Restart-cut follow-ups wait — the lane is halted until a person reopens it', {
