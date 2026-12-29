@@ -426,7 +426,8 @@ describe('a project’s chat', () => {
     expect(texts).toEqual(Array.from({ length: 231 }, (_, n) => `m${n}`));
   });
 
-  it('a chat that cannot be read is told as that, and its cost as missing from the sum', async () => {
+  it('a chat that cannot be read is told as that, and its cost as missing from the sum; its tasks’ is there', async () => {
+    test.join(project, 'open1', { channelId: 'C0WORK', costUsd: 2 });
     await say(OWNER, 'hello');
     await answered(2);
     const view = async () =>
@@ -438,7 +439,7 @@ describe('a project’s chat', () => {
       throw new Error('EIO');
     });
     expect((await call(OWNER, 'GET')).status).toBe(500);
-    expect(await view()).toMatchObject({ chatUnread: true, costUsd: 0 });
+    expect(await view()).toMatchObject({ chatUnread: true, costUsd: 2 });
   });
 
   it('before anyone may speak in it the page gets an empty one, and nothing is written', async () => {

@@ -242,7 +242,7 @@ export async function runHostToolTurn(input: HostToolTurnInput): Promise<HostToo
       const limit = message.subtype === 'error_max_turns';
       const failed = message.is_error || message.subtype !== 'success';
       const errors = 'errors' in message && Array.isArray(message.errors) ? message.errors.join('\n') : undefined;
-      const why = errors || (silent ? SILENT : message.subtype === 'success' ? message.result : undefined);
+      const why = silent ? SILENT : errors || (message.subtype === 'success' ? message.result : undefined);
       end = {
         end: limit ? 'limit' : failed ? 'failed' : 'done',
         // Without words in the result, the newest there are; what was said before a tool call is no answer.

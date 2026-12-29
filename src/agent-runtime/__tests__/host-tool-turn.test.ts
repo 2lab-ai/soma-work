@@ -341,11 +341,13 @@ describe('how it ends', () => {
       expect(ended).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
       expect(await turn).toEqual({ end: 'failed', text: 'Half', error: expect.stringContaining('nothing') });
-      // The CLI may still say a last word of its own, without a reason.
-      fake.messages = [delta('Half'), GOES, done('', { subtype: 'error_during_execution', is_error: true })];
-      const other = runHostToolTurn(input());
-      await vi.advanceTimersByTimeAsync(SILENT_MAX_MS);
-      expect(await other).toMatchObject({ end: 'failed', text: 'Half', error: expect.stringContaining('nothing') });
+      // The CLI may still say a last word of its own, without a reason or with the one that it was stopped.
+      for (const errors of [undefined, ['aborted']]) {
+        fake.messages = [delta('Half'), GOES, done('', { subtype: 'error_during_execution', is_error: true, errors })];
+        const other = runHostToolTurn(input());
+        await vi.advanceTimersByTimeAsync(SILENT_MAX_MS);
+        expect(await other).toMatchObject({ end: 'failed', text: 'Half', error: expect.stringContaining('nothing') });
+      }
       expect(await given('list_tasks')({})).toMatchObject({ isError: true });
       expect(ran).toEqual([]);
       // One that goes on is not cut, however long it takes, and leaves no clock behind.
