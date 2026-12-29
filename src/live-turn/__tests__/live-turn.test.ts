@@ -132,12 +132,16 @@ describe('a live turn', () => {
       result('c', 'found it', false, { status: 'completed' }),
       assistant(call('d', 'Agent', { description: 'Build' })),
       result('d', 'launched', false, { status: 'remote_launched' }),
+      // It prints another one's words: it did not start in the background, and the CLI's account of it says so.
+      assistant(call('e', 'Bash', { command: 'make log' })),
+      result('e', 'Command running in background with ID: b1', false, { stdout: 'Command running …', stderr: '' }),
     );
     expect(view()?.activity?.rows).toEqual([
       'Started agent Review',
       'Started npm run dev',
       'Ran agent Look',
       'Started agent Build',
+      'Running make log',
     ]);
     // Two results in one message come without the CLI's own account: their words say it.
     begin();
@@ -230,31 +234,25 @@ describe('a live turn', () => {
     expect(endedLegOf(session())).toBeUndefined();
   });
 
-  it('begins anew when what it read was not its own, the model, the effort and the clock staying', () => {
-    begin();
-    send(start(), usage(400), assistant(call('a', 'Read', { file_path: '/w/old.ts' })), result('a'), stop());
-    turn.restart(T0 + 9_000);
-    expect(view()).toEqual({
-      model: 'claude-opus-5-6[1m]',
-      effort: 'xhigh',
-      startedAt: T0 - 5_000,
-      out: 0,
-      phase: 'Working',
-      since: T0 + 9_000,
-      up: 0,
-      down: 0,
-    });
-    send(start(), usage(20), stop());
-    expect(view()?.out).toBe(20);
-  });
-
-  it('knows after that which background work still runs: the CLI says it once', () => {
-    begin();
-    const tasks = [{ task_id: 'a', task_type: 'local_agent' }];
-    send({ type: 'system', subtype: 'background_tasks_changed', tasks });
-    turn.restart(T0);
-    send({ type: 'result', subtype: 'success', parent_tool_use_id: null });
-    expect(view()?.phase).toBe('Waiting');
+  it('reads nothing but the live background work until the CLI takes up its prompt', () => {
+    const told: string[] = [];
+    const before = [start(), usage(400), assistant(call('a', 'Read', { file_path: '/w/old.ts' })), result('a'), stop()];
+    for (const takenUp of [{ type: 'command_lifecycle', state: 'started', command_uuid: 'u1' }, undefined]) {
+      turn = beginLiveTurn(KEY, session(), { model: 'gpt-6-astra' }, at, 'u1');
+      setLiveTurnListener((_, what) => told.push(what));
+      send({ type: 'command_lifecycle', state: 'queued', command_uuid: 'u1' }, ...before);
+      send({ type: 'command_lifecycle', state: 'started', command_uuid: 'other' }, { type: 'result' });
+      expect(told).toEqual([]);
+      expect(view()).toMatchObject({ phase: 'Working', out: 0, up: 0, down: 0 });
+      send({ type: 'system', subtype: 'background_tasks_changed', tasks: [{ task_id: 'b', task_type: 'local_bash' }] });
+      // Its receipt says so; without one, the stamp on the first frame of the answer.
+      if (takenUp) send(takenUp, start());
+      else send({ ...start(), user_message_uuid: 'u1' });
+      send(usage(20), stop(), { type: 'result' });
+      expect(view()).toMatchObject({ phase: 'Waiting', out: 20 });
+      setLiveTurnListener(undefined);
+      told.length = 0;
+    }
   });
 
   it('leaves the calls out for whoever may not see them, and never writes them out', () => {

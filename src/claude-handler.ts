@@ -1957,7 +1957,9 @@ export class ClaudeHandler implements TurnSteeringPort {
       const steerKey = incident ? undefined : sessionKey;
       // .prd/49 D19 — what the dashboard shows of this query while it runs: the model and the effort it was built with
       // (the session's own may be set to the next turn's meanwhile), then every frame this loop handles.
-      const liveTurn = steerKey ? beginLiveTurn(steerKey, session ?? {}, { model: options.model, effort }) : undefined;
+      const liveTurn = steerKey
+        ? beginLiveTurn(steerKey, session ?? {}, { model: options.model, effort }, Date.now(), openingUuid)
+        : undefined;
       /** #1472 — steers of this query the SDK gave back (see `cancelSteeredMessage`). */
       const withdrawnSteers = new Set<string>();
       if (steerKey) {
@@ -2444,11 +2446,7 @@ export class ClaudeHandler implements TurnSteeringPort {
           if (run?.abandoned) break;
           const raw = message as unknown as Record<string, unknown>;
           frameSeq += 1;
-          // #257 — a result that answers something else ends no turn of ours, and what came before it was not ours.
-          const foreign =
-            message.type === 'result' && !held && !classifyTurnResult(raw, openingUuid, channel.pushedUuids()).terminal;
-          if (foreign) liveTurn?.restart();
-          else liveTurn?.frame(raw);
+          liveTurn?.frame(raw);
           // #1039 — the keepalive cap measures silence: any sign of the held
           // turn's work moving pushes it back.
           // #1425 — in a hold only tasks keep, a turn's frames (a steer's answer) are the conversation, not the tasks':

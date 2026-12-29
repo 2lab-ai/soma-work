@@ -30,12 +30,19 @@ const SID = 'a1b2c3d4-0000-4000-8000-000000000049';
 const main = { parent_tool_use_id: null, session_id: SID };
 type Frames = Array<Record<string, unknown>>;
 
-/** One turn that reads a file and answers; `last` is what comes instead of its result, `first` what comes before. */
-function oneTurn(last?: () => void | Promise<void>, first: Frames = []): void {
+/**
+ * One turn that reads a file and answers, as the CLI tells it: the prompt is `queued`, then `started`, then its frames.
+ * `last` comes before its result, `first` right after `started`, `earlier` while the prompt still waits.
+ */
+function oneTurn(last?: () => void | Promise<void>, first: Frames = [], earlier: Frames = []): void {
   queryMock.mockImplementation(({ prompt }: { prompt: AsyncIterable<unknown> }) => {
     const inputs = prompt[Symbol.asyncIterator]();
     const gen = (async function* () {
       const opening = (await inputs.next()).value as { uuid: string };
+      const prompted = { type: 'command_lifecycle', command_uuid: opening.uuid, session_id: SID };
+      yield { ...prompted, state: 'queued' };
+      yield* earlier;
+      yield { ...prompted, state: 'started' };
       yield* first;
       yield { type: 'system', subtype: 'init', session_id: SID, model: 'gpt-6-astra', tools: [] };
       const call = { type: 'tool_use', id: 'a', name: 'Read', input: { file_path: '/w/a.ts' } };
@@ -87,24 +94,26 @@ describe('ClaudeHandler — the live turn', () => {
     expect(liveTurnOf(KEY)).toBeUndefined();
   });
 
-  it('a result that answers something else does not say that this turn is over (#257)', async () => {
+  it('shows nothing of what the CLI answers before it takes up the prompt (#257)', async () => {
     // A resumed CLI first runs and closes the notification of an agent its last run left behind.
-    const orphan = { ...main, type: 'result', subtype: 'success', is_error: false, result: '', num_turns: 1 };
-    const notified = { id: 'n', content: [{ type: 'text', text: 'The agent is done. '.repeat(40) }] };
-    const phases: unknown[] = [];
-    let out: number | undefined;
+    const call = { type: 'tool_use', id: 'n1', name: 'Read', input: { file_path: '/w/report.md' } };
+    const said = { type: 'text', text: 'The agent is done. '.repeat(40) };
+    const earlier = [
+      { type: 'system', subtype: 'init', session_id: SID, model: 'gpt-6-astra', tools: [] },
+      { ...main, type: 'assistant', message: { id: 'n', content: [said, call] } },
+      { ...main, type: 'result', subtype: 'success', is_error: false, result: '', num_turns: 1 },
+    ];
+    const shown: unknown[] = [];
     const { setLiveTurnListener } = await import('../live-turn/live-turn');
-    setLiveTurnListener(() => phases.push(liveTurnOf(KEY)?.view().phase));
-    const status = (now: string | null) => ({ type: 'system', subtype: 'status', status: now });
-    oneTurn(() => {
-      out = liveTurnOf(KEY)?.view().out;
-    }, [{ ...main, type: 'assistant', message: notified }, orphan, status('compacting'), status(null)]);
+    setLiveTurnListener((_, what) => shown.push([what, liveTurnOf(KEY)?.view(80)]));
+    oneTurn(undefined, [], earlier);
     for await (const _ of turn({ ownerId: 'U1' }));
     setLiveTurnListener(undefined);
-    expect(phases.slice(0, phases.indexOf('Compacting'))).not.toContain('Finishing');
-    expect(phases).toContain('Finishing');
-    // Nor are its words this turn's: only the call that reads the file was written in it.
-    expect(out).toBeLessThan(20);
+    // The turn is there from its query's start, and what moves it first is its own.
+    expect(shown[0]).toEqual(['started', expect.objectContaining({ phase: 'Working', out: 0 })]);
+    expect(JSON.stringify(shown)).not.toContain('report.md');
+    expect(shown.map((one: any) => one[1]?.phase)).toEqual(['Working', 'Working', 'Running', 'Finishing', undefined]);
+    expect((shown[2] as any)[1].out).toBeLessThan(20);
   });
 
   it('what is being written stops at the live turn; the renderer gets the frames it reads', async () => {

@@ -295,6 +295,40 @@ describe('the block under the chat', () => {
     expect(el().hidden).toBe(false);
   });
 
+  it('a lost socket does not bring back the turn before the one that ran, but does leave the one that ran', () => {
+    const next = { ...working, activeLegStartedAtMs: LEG + 90_000 };
+    const page = load({ _sessionCache: { k: working } });
+    page.paintConvNow(working, false);
+    page.onLiveTurn({ type: 'live_turn', key: 'k', conv: 'conv-a', turn: null, ended: LEG });
+    page.onLiveTurn(turn({ id: LEG + 90_000 }));
+    page.liveTurnLost();
+    expect(el().hidden).toBe(true);
+    page.set('_sessionCache', { k: next });
+    page.paintConvNow(next, false);
+    expect(el().hidden).toBe(false);
+    // Another query of the leg that ended: it runs again.
+    page.onLiveTurn({ type: 'live_turn', key: 'k', conv: 'conv-a', turn: null, ended: LEG + 90_000 });
+    page.onLiveTurn(turn({ id: LEG + 90_000 }));
+    page.liveTurnLost();
+    expect(el().hidden).toBe(false);
+  });
+
+  it('a board older than the card that is open does not end what the page asked for', () => {
+    const page = load({ _sessionCache: { k: working } });
+    page.paintConvNow(working, false);
+    page.onLiveTurn(turn());
+    page.set('_sessionCache', {});
+    vi.advanceTimersByTime(1_000);
+    expect(el().hidden).toBe(true);
+    page.paintConvNow(working, false);
+    expect(page.sent.map((m) => m.key)).toEqual(['k']);
+    expect(lines()[0]).toContain('opus 5.6 · xhigh');
+    // Another tab paints without a card too: that does.
+    page.set('_psec', 'changes');
+    page.paintConvNow(null, false);
+    expect(page.sent.map((m) => m.key)).toEqual(['k', '']);
+  });
+
   it('gives up rows at once when the panel gets shorter, before the server sends fewer', () => {
     const page = load({ _sessionCache: { k: working } });
     page.paintConvNow(working, false);
@@ -315,6 +349,17 @@ describe('the block under the chat', () => {
     page.paintConvNow(working, false);
     page.set('_psec', 'conv');
     page.paintConvNow(working, false);
+    expect(el().hidden).toBe(true);
+    // One that ends while the reader is away: the server's answer to the page that asks again says so.
+    const next = { ...working, activeLegStartedAtMs: LEG + 90_000 };
+    page.set('_sessionCache', { k: next });
+    page.onLiveTurn(turn({ id: LEG + 90_000 }));
+    page.set('_psec', 'log');
+    page.paintConvNow(next, false);
+    page.set('_psec', 'conv');
+    page.paintConvNow(next, false);
+    expect(lines()[0]).not.toContain('opus');
+    page.onLiveTurn({ type: 'live_turn', key: 'k', conv: 'conv-a', turn: null, ended: LEG + 90_000 });
     expect(el().hidden).toBe(true);
   });
 

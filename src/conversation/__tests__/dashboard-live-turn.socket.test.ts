@@ -181,5 +181,13 @@ describe('the live turn over the socket', () => {
     }
     await vi.waitFor(() => expect(got[got.length - 1].out).toBeGreaterThanOrEqual(200), { timeout: 3_000 });
     expect(got.length).toBeLessThanOrEqual(3);
+    // And no more often while it goes on: 1.2 s of a frame every 20 ms.
+    const before = got.length;
+    for (let i = 0; i < 60; i++) {
+      live.frame({ type: 'assistant', message: { id: `n${i}`, content: [{ type: 'text', text: 'four' }] } });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    expect(got.length - before).toBeGreaterThanOrEqual(2);
+    expect(got.length - before).toBeLessThanOrEqual(5);
   });
 });

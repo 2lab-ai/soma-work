@@ -637,4 +637,11 @@ describe('partial messages, for every model (.prd/49 D21)', () => {
     // Without it every token is a line on the CLI's stdout.
     expect(options.env?.CLAUDE_CODE_STREAM_EVENT_HOLD_MS).toBe('500');
   });
+
+  it('the hold an operator set in claude.env stays', async () => {
+    const session = { model: 'claude-opus-5-5[1m]', systemPrompt: 'x', sessionId: 's' } as ConversationSession;
+    const queryEnv = { CLAUDE_CODE_STREAM_EVENT_HOLD_MS: '50' };
+    const { options } = await buildStreamOptions({ queryEnv, session }, makeDeps());
+    expect(options.env?.CLAUDE_CODE_STREAM_EVENT_HOLD_MS).toBe('50');
+  });
 });

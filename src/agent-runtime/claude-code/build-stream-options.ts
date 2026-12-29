@@ -363,7 +363,9 @@ export async function buildStreamOptions(
 
   // Set BEFORE the incident branch on purpose: none of them grants a capability, and the
   // incident path shares this `queryEnv` by reference, so it needs them too.
-  Object.assign(queryEnv, STREAM_TURN_ENV);
+  // The hold is a default: an operator's own (`claude.env`) stays.
+  const hold = queryEnv.CLAUDE_CODE_STREAM_EVENT_HOLD_MS || STREAM_TURN_ENV.CLAUDE_CODE_STREAM_EVENT_HOLD_MS;
+  Object.assign(queryEnv, STREAM_TURN_ENV, { CLAUDE_CODE_STREAM_EVENT_HOLD_MS: hold });
 
   // Incident receiver sessions take a separate, minimal option surface and the
   // ordinary assembly below never runs — no MCP servers, no plugins, no

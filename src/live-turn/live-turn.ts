@@ -52,8 +52,6 @@ type Moved = 'started' | 'moved' | 'ended';
 /** The turn's loop holds this. None of it ever throws. */
 export interface LiveTurnHandle {
   frame(raw: Frame, now?: number): void;
-  /** What was read so far was another turn's: this one begins now. */
-  restart(now?: number): void;
   end(): void;
 }
 
@@ -85,16 +83,19 @@ function tell(sessionKey: string, what: Moved): void {
   }
 }
 
-/** A query of the session's turn starts. Turns of one session can overlap: the latest is the one shown. */
+/**
+ * A query of the session's turn starts. Turns of one session can overlap: the latest is the one shown.
+ * `opening`: the id of the prompt it was started with. A resumed CLI can first answer what its last run left behind; none
+ * of that is this turn's.
+ */
 export function beginLiveTurn(
   sessionKey: string,
   session: { activeLegStartedAtMs?: number },
   runs: LiveTurnRuns,
   now = Date.now(),
+  opening?: string,
 ): LiveTurnHandle {
-  const own = { ...runs };
-  const startedAt = session.activeLegStartedAtMs ?? now;
-  let turn = new LiveTurn(session, own, startedAt, now);
+  const turn = new LiveTurn(session, { ...runs }, session.activeLegStartedAtMs ?? now, now, opening);
   turns.set(sessionKey, turn);
   ended.delete(session);
   tell(sessionKey, 'started');
@@ -107,12 +108,6 @@ export function beginLiveTurn(
       } catch (error) {
         logger.debug('A frame could not be read for the live turn', { sessionKey, error: (error as Error)?.message });
       }
-    },
-    restart(at = Date.now()) {
-      if (!current()) return;
-      turn = new LiveTurn(session, own, startedAt, at, turn.background);
-      turns.set(sessionKey, turn);
-      tell(sessionKey, 'moved');
     },
     end() {
       if (!current()) return;
@@ -132,6 +127,11 @@ const blocks = (message: unknown): Frame[] => {
 const text = (value: unknown): string => (typeof value === 'string' ? value : '');
 const count = (value: unknown): number =>
   typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+
+/** Whether the CLI hands that prompt to the model: its receipt, or the stamp on the first frame of the answer. */
+const takesUp = (raw: Frame, prompt: string): boolean =>
+  raw.user_message_uuid === prompt ||
+  (raw.type === 'command_lifecycle' && raw.state === 'started' && raw.command_uuid === prompt);
 
 /** Tokens a text comes to: four Latin characters, or one of any other script (the dashboard's own rule). */
 function tokensIn(written: string): number {
@@ -187,14 +187,16 @@ export class LiveTurn {
   private streams = false;
   private compacting = false;
   private answered = false;
+  /** Background work the CLI has running. It is the process's, whichever turn started it. */
+  private background = 0;
 
   constructor(
     readonly session: object,
     readonly runs: LiveTurnRuns,
     readonly startedAt: number,
     now: number,
-    /** Background work the CLI has running. It is the process's, whichever turn started it. */
-    public background = 0,
+    /** The prompt the CLI has not taken up yet. */
+    private opening?: string,
   ) {
     this.since = now;
   }
@@ -218,7 +220,8 @@ export class LiveTurn {
   take(raw: Frame, now: number): boolean {
     // A subagent's own work: its row here is the call that started it.
     if (raw.parent_tool_use_id !== undefined && raw.parent_tool_use_id !== null) return false;
-    const read = this.read(raw);
+    if (this.opening !== undefined && takesUp(raw, this.opening)) this.opening = undefined;
+    const read = this.opening === undefined ? this.read(raw) : this.tasks(raw);
     const phase = this.phaseNow();
     if (phase !== this.phase) {
       this.phase = phase;
@@ -269,13 +272,16 @@ export class LiveTurn {
       this.compacting = compacting;
       return changed;
     }
-    const [agents, others] = [liveAgentIds(raw), liveNonAgentTaskIds(raw)];
-    if (agents && others) {
-      this.background = agents.length + others.length;
-      return true;
-    }
-    if (raw.subtype !== 'init') return false;
+    if (raw.subtype !== 'init') return this.tasks(raw);
     this.answered = false;
+    return true;
+  }
+
+  /** The CLI says once which background work is live, and again when that changes. */
+  private tasks(raw: Frame): boolean {
+    const [agents, others] = [liveAgentIds(raw), liveNonAgentTaskIds(raw)];
+    if (!agents || !others) return false;
+    this.background = agents.length + others.length;
     return true;
   }
 
@@ -366,8 +372,10 @@ export class LiveTurn {
       const account = ok && results.length === 1 ? record(raw.tool_use_result) : undefined;
       const ended = {
         ok,
-        background:
-          LAUNCHED.has(account?.status) || typeof account?.backgroundTaskId === 'string' || LAUNCH_WORDS.test(said),
+        // Its words only when there is no account: a command can print another one's.
+        background: account
+          ? LAUNCHED.has(account.status) || typeof account.backgroundTaskId === 'string'
+          : LAUNCH_WORDS.test(said),
         ...(ok ? { lines: linesOf(account) } : { text: said }),
       };
       if (!this.group?.finish(id, ended)) this.before?.finish(id, ended);

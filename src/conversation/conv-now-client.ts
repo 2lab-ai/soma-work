@@ -91,7 +91,9 @@ function liveTurnLost() {
 }
 function onLiveTurn(msg) {
   if (msg.key !== _live.key) return;
-  _live.over[msg.key] = msg.ended || 0;
+  // What ended stays known while a later turn runs; one that runs again has not ended.
+  var over = _live.over[msg.key] || 0;
+  _live.over[msg.key] = msg.ended || (msg.turn && msg.turn.id > over ? over : 0);
   _live.turn = msg.turn || null;
   _live.conv = msg.conv || '';
   _live.at = Date.now();
@@ -166,10 +168,14 @@ function paintConvNow(s, hold) {
   var el = document.getElementById('conv-now');
   if (!el) return;
   if (_live.timer) { clearTimeout(_live.timer); _live.timer = null; }
-  var shown = panelOpen && _psec === 'conv' && !_panelAgent && !!s && convNowOwn(s.conversationId);
+  var here = panelOpen && _psec === 'conv' && !_panelAgent;
+  var shown = here && !!s && convNowOwn(s.conversationId);
   var cols = convNowCols(el);
   var room = convNowRoom(el, convNowTask(s));
-  convNowAsk(shown ? panelSessionKey : '', cols, Math.max(0, Math.min(cols < 60 ? 4 : 8, room - 1)));
+  // A board older than the open card has none of it: that calls nothing off.
+  if (s || !here || _live.key !== panelSessionKey) {
+    convNowAsk(shown ? panelSessionKey : '', cols, Math.max(0, Math.min(cols < 60 ? 4 : 8, room - 1)));
+  }
   // A socket can die without a word, and the card still comes. The card is right when it has a later turn, or no longer
   // this one a while after the push: a turn is told of only a moment before its card. One that waits for the reader has
   // it still, and one that a slow poll brought is put right by the next.
