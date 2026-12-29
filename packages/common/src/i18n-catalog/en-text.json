@@ -2510,6 +2510,7 @@
   "⏳ 이 카드의 노드가 꺼져 있습니다 — 보낸 메시지는 큐에서 기다렸다가 노드가 돌아오면 순서대로 실행합니다.": "⏳ This card's node is off — messages you send wait in the queue and run in order once the node is back.",
   "⏳ 노드가 하루 넘게 꺼져 있어 이 카드를 자동으로 이어 가지 않습니다 — 메시지를 보내면 노드가 돌아온 뒤 이어 갑니다.": "⏳ The node has been off for more than a day, so this card does not go on by itself — send a message and it goes on once the node is back.",
   "⏸️ 노드가 하루 넘게 꺼져 있던 동안 온 메시지는 실행하지 않고 보류했습니다 — 큐에서 실행하거나 취소해 주세요.": "⏸️ Messages that waited for the node for more than a day were not run but held — run or cancel them in the queue.",
+  "이 카드의 노드가 꺼져 있습니다 — 노드가 돌아오면 순서대로 실행합니다": "This card's node is off — it runs in order once the node is back",
   "노드가 하루 넘게 꺼져 있어 보류했습니다": "Held: the node was off for more than a day",
   "노드가 오프라인이라 이 카드는 메인에서 실행합니다 — 이 요청은 메인 작업 한도로 다시 줄을 섭니다": "The node is offline, so this card runs on the main host — this request lines up again under the main task limit",
   "⚠️ 노드가 오프라인이라 이 카드는 메인에서 실행합니다 — 요청은 메인 작업 한도로 줄을 섰고, 차례가 오면 시작합니다.": "⚠️ The node is offline, so this card runs on the main host — its request lined up under the main task limit and starts when its turn comes.",

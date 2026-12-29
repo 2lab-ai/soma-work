@@ -1518,7 +1518,10 @@ export class SlackHandler {
         // no way to wait for.
         this.requestCoordinator.abortSession(this.canonicalFollowupKey(sessionKey), 'user-interrupted');
       },
-      authorizeInterrupt: ({ sessionKey, requestedBy }) => this.authorizeFollowupInterrupt(sessionKey, requestedBy),
+      authorizeInterrupt: ({ sessionKey, requestedBy }) =>
+        this.nodeOfLine(sessionKey) === 'away'
+          ? { allowed: false, reason: '이 카드의 노드가 꺼져 있습니다 — 노드가 돌아오면 순서대로 실행합니다' }
+          : this.authorizeFollowupInterrupt(sessionKey, requestedBy),
       // 04 A42 — Resume's question gate, asked again at the release of a parked row itself (after the dispatcher's
       // awaits): a question the running turn opened meanwhile keeps the row parked.
       parkedReleaseBlock: (sessionKey) => {
@@ -1599,6 +1602,8 @@ export class SlackHandler {
       runDrain: (sessionKey, settled) => {
         // A click's run that an auto-compact stop ended: the drain below carries it on.
         this.noteAutoCompactCut(sessionKey, settled);
+        if (settled?.itemId && this.notSentToNode(sessionKey, settled))
+          this.returnRowToNodeLine(sessionKey, settled.itemId);
         return this.runFollowupDrainLoop(sessionKey).then((last) => {
           // The other boundary a dispatcher run settles into (`Send now`,
           // Resume, Retry): an auto-compact stop — the click's own run, or the
@@ -2088,6 +2093,8 @@ export class SlackHandler {
   private nodeLineTimer?: ReturnType<typeof setTimeout>;
   /** How often a row the node was gone for goes back in line; then it stays failed, with its Retry. */
   private readonly nodeLineReturns = new Map<string, number>();
+  /** Rows parked for their age, once: one a person sends on afterwards runs, however old. */
+  private readonly nodeLineParked = new Set<string>();
 
   private nodeOfLine(sessionKey: string): ReturnType<typeof cardNodeState> {
     return cardNodeState(this.claudeHandler?.getSessionByKey?.(this.canonicalFollowupKey(sessionKey)) ?? undefined);
@@ -2150,7 +2157,7 @@ export class SlackHandler {
       const session = this.claudeHandler?.getSessionByKey?.(key);
       const rows = queue?.list(key).filter((item) => item.state === 'queued') ?? [];
       if (!queue || !session || session.terminated || rows.length === 0) {
-        this.nodeLines.delete(key);
+        this.endNodeLine(key);
         continue;
       }
       // An armed retry goes first: it carries the cut work on, and its end drains the line.
@@ -2159,13 +2166,17 @@ export class SlackHandler {
         this.nodeLines.set(key, looks + 1);
         continue;
       }
-      const old = rows.filter((item) => Date.now() - item.enqueuedAt >= SlackHandler.NODE_WAIT_MAX_MS.away);
+      const old = rows.filter(
+        (item) =>
+          Date.now() - item.enqueuedAt >= SlackHandler.NODE_WAIT_MAX_MS.away && !this.nodeLineParked.has(item.id),
+      );
       if (old.length > 0) {
         const parked = queue.parkItems(
           key,
           old.map((item) => item.id),
           '노드가 하루 넘게 꺼져 있어 보류했습니다',
         );
+        for (const item of parked) this.nodeLineParked.add(item.id);
         this.showParkedRows(key, parked);
         this.sayOfNodeLine(
           session,
@@ -2176,8 +2187,16 @@ export class SlackHandler {
       const halt = this.followupDispatcher?.drainHalt(key);
       if (halt?.withoutItem) this.followupDispatcher?.clearDrainHalt(key, 'retry');
       const persons = halt !== undefined && !halt.withoutItem;
-      if (persons || old.length === rows.length || this.drainIdleRestartRequeued([key]) > 0) this.nodeLines.delete(key);
+      if (old.length === rows.length) this.endNodeLine(key);
+      else if (persons || this.drainIdleRestartRequeued([key]) > 0) this.nodeLines.delete(key);
     }
+  }
+
+  /** The line is over without a run. A goal that was held for its messages goes on. */
+  private endNodeLine(key: string): void {
+    this.nodeLines.delete(key);
+    if (this.shouldDeferGoalDriver(key) || !this.followupDeferredGoalSessions?.delete(key)) return;
+    this.goalTurnSettledHandler?.(key, { cause: 'kick' });
   }
 
   private sayOfNodeLine(session: ConversationSession, text: string): void {
@@ -2623,7 +2642,10 @@ export class SlackHandler {
     // The card's node is offline, or it is back and what was sent meanwhile still waits: this message waits in line, too.
     if (queueable && this.waitsForNode(sessionKey)) {
       this.letGoNodeRequest(nodeHold);
-      const wait = () => this.enqueueForNode(sessionKey, event, say);
+      // `!{prompt}` as its prompt: no turn runs that it could stop, and as a row it would stop its own line.
+      const prompt = this.parseSteerPrompt(event);
+      const waiting = prompt === undefined ? event : { ...event, text: prompt };
+      const wait = () => this.enqueueForNode(sessionKey, waiting, say);
       if (this.isGoalCommandIntake(event)) await this.runGoalCommandNow(sessionKey, event, say, wait);
       else await wait();
       return;
@@ -8285,6 +8307,9 @@ export class SlackHandler {
     // The dispatcher hands over a JSON clone, so mutating it inside the
     // pipeline (inline directives, `/z` rewrite) cannot touch queue state.
     const event = request.message as MessageEvent;
+    // Of this run alone: one that ends before its turn must not be taken for an earlier one the node refused.
+    const live = this.claudeHandler?.getSessionByKey?.(this.canonicalFollowupKey(request.sessionKey));
+    if (live?.messageNotSent) live.messageNotSent = undefined;
     const resumeRun = this.claimFollowupResume(request);
     // No `await` since the message came in (`handleMessage`), or since the slot opened for a queued one.
     const timing = new TurnTiming();

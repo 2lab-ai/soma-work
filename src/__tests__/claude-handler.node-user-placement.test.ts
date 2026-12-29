@@ -39,6 +39,7 @@ import { ClaudeHandler } from '../claude-handler';
 import type { McpManager } from '../mcp-manager';
 import {
   noteNodeOfflineBeforeSpawn,
+  noteTurnUnsent,
   setNodeRunLine,
   setPlacementRepoSource,
   setUserNodeDirectory,
@@ -180,12 +181,13 @@ describe('a user’s own node card in the Claude handler', () => {
   it('a pinned card whose node left at the channel says so, for the retry; not one that never ran there, or whose node was deleted', async () => {
     const left = () =>
       (async function* () {
-        noteNodeOfflineBeforeSpawn(SESSION_KEY);
-        throw new Error('Failed to spawn Claude Code process: node node_mine is not online');
+        noteTurnUnsent(SESSION_KEY);
+        throw new Error('Failed to spawn Claude Code process: channel ch_1 not opened: channel token expired unused');
       })();
     const pinned = card();
     pinned.nodePlacement = { ...(pinned.nodePlacement as NonNullable<typeof pinned.nodePlacement>), pinnedAt: 1 };
     expect(nodeGoneOf(await runTurn(pinned, OWNER, left))).toBe('left');
+    expect(nodeGoneOf(await runTurn(card(), OWNER, left))).toBeUndefined();
     expect(handed).toEqual([]);
     online = false;
     revoked = true;

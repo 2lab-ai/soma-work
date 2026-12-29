@@ -83,7 +83,7 @@ import {
   splitNodeMcpServers,
 } from '../mcp-config-builder';
 import { modelCatalog } from '../model-catalog';
-import { noteNodeOfflineBeforeSpawn } from '../remote-node-placement';
+import { noteNodeOfflineBeforeSpawn, noteTurnUnsent } from '../remote-node-placement';
 import { CallClearance } from './call-clearance';
 import type { ConversationMirror, MirrorTurn } from './conversation-mirror';
 import { BRIDGED_FILE_TOOLS, FileBridge } from './file-bridge';
@@ -583,6 +583,7 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
                 .openChannel(placement.nodeId, { sessionKey, turnId, sdkVersion, cliVersion })
                 .catch((error: unknown) => {
                   if ((error as { offline?: unknown } | null)?.offline === true) noteNodeOfflineBeforeSpawn(sessionKey);
+                  if ((error as Error | null)?.name === 'HubRefusedError') noteTurnUnsent(sessionKey);
                   throw error;
                 })
                 .then((opened) => {
