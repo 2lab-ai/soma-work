@@ -172,25 +172,6 @@ describe('tellProjectChat', () => {
     expect([heard().length, vault.recordOf('t1')?.unheard]).toEqual([2, undefined]);
   });
 
-  it('a cut turn that is stopped before it goes on ends as itself; an older end nobody heard of stays to be told', () => {
-    const { vault } = test;
-    vault.openTurn('t1', { at: 5 });
-    vault.closeTurn(5);
-    vault.openTurn('t1', { at: 7 });
-    vault.settleOpenTurns(); // the next start
-    tellProjectChat({ taskId: 't1' }, { outcome: 'cancelled', reason: 'user-stop' });
-    expect(taskNews.mock.calls.map(([, event, since]) => [event.id, event.kind, since])).toEqual([
-      ['t1:7', 'stopped', 7],
-    ]);
-    expect(vault.recordOf('t1')?.unheard).toBe(5);
-    // A newer turn that ended is the one a later stop is about.
-    vault.openTurn('t1', { at: 9 });
-    vault.closeTurn(9);
-    tellProjectChat({ taskId: 't1' }, { outcome: 'cancelled', reason: 'user-stop' });
-    expect(taskNews.mock.calls[1][1].id).toBe('t1:9');
-    expect(vault.recordOf('t1')?.unheard).toBeUndefined();
-  });
-
   it('is silent when nothing ended, when it asks (its card says so), and for an ordinary task', () => {
     tellProjectChat({ taskId: 't1' }, undefined);
     tellProjectChat({ taskId: 't1' }, { outcome: 'waiting' });

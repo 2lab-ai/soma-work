@@ -2901,8 +2901,10 @@ describe('SlackHandler — follow-up queue host', () => {
       });
       /** What `SessionRegistry` hands the recovery: no more than this of the card. */
       const record = (sessionKey: string, over: Record<string, unknown> = {}) => {
-        const { threadTs, ownerId, activityState } = cards.get(sessionKey);
-        return { channelId: CHANNEL, threadTs, ownerId, activityState, sessionKey, shouldAutoResume: true, ...over };
+        const live = cards.get(sessionKey);
+        const { threadTs, ownerId, activityState, sessionId } = live;
+        const read = { channelId: CHANNEL, threadTs, ownerId, activityState, sessionId, card: live };
+        return { ...read, sessionKey, shouldAutoResume: true, ...over };
       };
       beforeEach(() => {
         online = false;
@@ -2986,6 +2988,25 @@ describe('SlackHandler — follow-up queue host', () => {
         expect(resumed()).toEqual([MAIN_KEY, SESSION_KEY]);
       });
 
+      it('the node drops while the notice is being posted: the resume waits for it, and the thread is told once', async () => {
+        recover();
+        await vi.advanceTimersByTimeAsync(4 * SEC);
+        online = true;
+        post.mockImplementation(async () => {
+          online = false;
+          return { ts: '9.9' };
+        });
+        await vi.advanceTimersByTimeAsync(20 * SEC);
+        expect(post).toHaveBeenCalledTimes(2);
+        expect(resumed()).toEqual([MAIN_KEY]);
+        online = true;
+        await vi.advanceTimersByTimeAsync(9 * SEC);
+        expect(resumed()).toEqual([MAIN_KEY]);
+        await vi.advanceTimersByTimeAsync(4 * SEC);
+        expect(resumed()).toEqual([MAIN_KEY, SESSION_KEY]);
+        expect(post).toHaveBeenCalledTimes(2);
+      });
+
       it('a node that does not come back: 70 seconds after the start the card is resumed all the same', async () => {
         recover();
         await vi.advanceTimersByTimeAsync(68 * SEC);
@@ -3046,6 +3067,7 @@ describe('SlackHandler — follow-up queue host', () => {
         settleFailed();
         expect(goalDriver).not.toHaveBeenCalled();
         expect(registrySession.goal.phase).toBeUndefined();
+        expect(handler.goalBoardRuntimeOf(SESSION_KEY).resumePending).toBe(true); // its card says that it goes on
         online = true;
         await vi.advanceTimersByTimeAsync(20 * SEC);
         expect(resumed()).toEqual([MAIN_KEY, SESSION_KEY]);
@@ -3056,9 +3078,10 @@ describe('SlackHandler — follow-up queue host', () => {
       it('a person stops it meanwhile: saved at once, not resumed, not left working, told; nothing waits any longer', async () => {
         recover();
         await vi.advanceTimersByTimeAsync(10 * SEC);
-        claudeHandler.saveSessions.mockClear();
-        handlerAny.noteSessionStop(SESSION_KEY, 'user-stop');
-        expect(claudeHandler.saveSessions).toHaveBeenCalledTimes(1);
+        const saved: unknown[] = [];
+        claudeHandler.saveSessions.mockImplementation(() => saved.push(typeof registrySession.personStoppedWorkAt));
+        handlerAny.requestCoordinator.abortSession(SESSION_KEY, 'user-stop');
+        expect(saved).toEqual(['number']); // what a next start would read
         await vi.advanceTimersByTimeAsync(4 * SEC); // its node is still away
         expect(passes).toEqual(['goals']);
         expect(resumed()).toEqual([MAIN_KEY]);
@@ -3102,13 +3125,19 @@ describe('SlackHandler — follow-up queue host', () => {
       });
 
       it.each([
-        ['closed', undefined],
-        ['closed, and its thread has a new card', 'new'],
-      ])('a card that is %s meanwhile: its old turn is not resumed, and nothing waits for it', async (_, next) => {
-        recover();
-        await vi.advanceTimersByTimeAsync(10 * SEC);
-        if (next) cards.set(SESSION_KEY, card(THREAD_TS));
+        ['closed meanwhile', 10, undefined],
+        ['closed meanwhile, and its thread has a new card', 10, 'new'],
+        ['closed before the recovery looks', 0, undefined],
+        ['begun anew before the recovery looks', 0, 'anew'],
+      ])('a card that is %s: its old turn is not resumed, and nothing waits for it', async (_, after, next) => {
+        if (after) {
+          recover();
+          await vi.advanceTimersByTimeAsync(after * SEC);
+        }
+        if (next === 'new') cards.set(SESSION_KEY, card(THREAD_TS));
+        else if (next === 'anew') registrySession.sessionId = undefined;
         else cards.delete(SESSION_KEY);
+        if (!after) recover();
         await vi.advanceTimersByTimeAsync(4 * SEC);
         expect(passes).toEqual(['goals']);
         expect(resumed()).toEqual([MAIN_KEY]);

@@ -652,6 +652,9 @@ export interface CrashRecoveredSession {
    * model can `SendMessage` each one. Absent when none.
    */
   stoppedAgents?: StoppedAgentRef[];
+  /** The card, and its conversation, as the load read them: one that is not that any more has no cut turn to resume. */
+  card?: ConversationSession;
+  sessionId?: string;
 }
 
 /** How the last load reads the previous process's end. */
@@ -5076,6 +5079,8 @@ export class SessionRegistry {
               title: serialized.title,
               workflow: serialized.workflow,
               shouldAutoResume: resumeOnBoot,
+              card: session,
+              sessionId: session.sessionId,
               ...(held ? { resumeHeld: true as const } : {}),
               ...(stoppedAgents.length > 0 ? { stoppedAgents } : {}),
             });
