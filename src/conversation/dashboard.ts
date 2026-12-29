@@ -4891,7 +4891,6 @@ export const scheduleLiveSessionUpdate = createLiveUpdateThrottle((key) => broad
 /** .prd/49 D22 — the running turn, to the pages that show its chat; a turn that streams moves many times a second. */
 const liveTurnPush = createLiveTurnPush<WsClient>({
   clients: () => wsClients,
-  wireKeyOf: composeSessionKey,
   sessionKeyOf: (wireKey) => stripSelfInstancePrefix(wireKey) ?? undefined,
   sightOf: (client, sessionKey) => {
     const session = _getSessionsFn?.().get(sessionKey);

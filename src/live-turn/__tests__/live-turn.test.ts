@@ -139,6 +139,19 @@ describe('a live turn', () => {
       'Ran agent Look',
       'Started agent Build',
     ]);
+    // Two results in one message come without the CLI's own account: their words say it.
+    begin();
+    const said = (id: string, content: string) => ({ type: 'tool_result', tool_use_id: id, content });
+    send(assistant(call('a', 'Bash', { command: 'npm run dev' }), call('b', 'Bash', { command: 'npm test' })), {
+      type: 'user',
+      message: {
+        content: [
+          said('a', 'Command running in background with ID: b1. Output is …'),
+          said('b', 'it was running in background'),
+        ],
+      },
+    });
+    expect(view()?.activity?.rows).toEqual(['Started npm run dev', 'Running npm test']);
   });
 
   it('a subagent’s own frames are not the main agent’s', () => {

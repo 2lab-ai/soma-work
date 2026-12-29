@@ -33,7 +33,16 @@ process.env.CONVERSATION_VIEWER_PORT = PORT;
 process.env.CONVERSATION_VIEWER_TOKEN = 'shot-token';
 // No llmux of this machine is asked for anything, nor are its saved settings read.
 process.env.ANTHROPIC_BASE_URL = 'http://127.0.0.1:9';
-process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'live-turn-data-'));
+const HOME_OF_ITS_OWN = fs.mkdtempSync(path.join(os.tmpdir(), 'live-turn-home-'));
+for (const [name, folder] of Object.entries({
+  DATA_DIR: 'data',
+  SOMA_DATA_DIR: 'data',
+  SOMA_CONFIG_DIR: 'config',
+  SOMA_INSTANCE_DIR: 'instance',
+})) {
+  process.env[name] = path.join(HOME_OF_ITS_OWN, folder);
+  fs.mkdirSync(process.env[name], { recursive: true });
+}
 let BASE = `http://127.0.0.1:${PORT}`;
 const KEY = 'C_LIVE:1793000000.000100';
 const sleep = (ms: number) => new Promise((res) => setTimeout(res, ms));

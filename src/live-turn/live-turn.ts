@@ -43,6 +43,8 @@ export interface LiveTurnView extends LiveTurnRuns {
 
 /** What an agent's result says when it only began. */
 const LAUNCHED: ReadonlySet<unknown> = new Set(['async_launched', 'remote_launched']);
+/** The words such a result begins with, a command's or an agent's. */
+const LAUNCH_WORDS = /^(?:Command running in background with ID|Async agent launched)/;
 
 type Frame = Record<string, unknown>;
 type Moved = 'started' | 'moved' | 'ended';
@@ -360,11 +362,13 @@ export class LiveTurn {
     for (const part of results) {
       const id = text(part.tool_use_id);
       const ok = part.is_error !== true;
+      const said = resultText(part.content);
       const account = ok && results.length === 1 ? record(raw.tool_use_result) : undefined;
       const ended = {
         ok,
-        background: LAUNCHED.has(account?.status) || typeof account?.backgroundTaskId === 'string',
-        ...(ok ? { lines: linesOf(account) } : { text: resultText(part.content) }),
+        background:
+          LAUNCHED.has(account?.status) || typeof account?.backgroundTaskId === 'string' || LAUNCH_WORDS.test(said),
+        ...(ok ? { lines: linesOf(account) } : { text: said }),
       };
       if (!this.group?.finish(id, ended)) this.before?.finish(id, ended);
     }

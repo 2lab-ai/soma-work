@@ -22,7 +22,7 @@ export interface LiveSight {
 
 export interface LiveClient {
   send(data: string): void;
-  live?: { wireKey: string; cols: number; rows: number; sent?: string };
+  live?: { wireKey: string; sessionKey: string; cols: number; rows: number; sent?: string };
   /** When its own question was last answered, and the answer that is due. */
   answeredAt?: number;
   answering?: ReturnType<typeof setTimeout>;
@@ -30,8 +30,7 @@ export interface LiveClient {
 
 export interface LiveTurnPushDeps<C extends LiveClient> {
   clients(): Iterable<C>;
-  /** A session's key as the pages know it, and back (undefined: not a session of this instance). */
-  wireKeyOf(sessionKey: string): string;
+  /** The session a page means by a key; undefined: none of this instance. */
   sessionKeyOf(wireKey: string): string | undefined;
   sightOf(client: C, sessionKey: string): LiveSight | undefined;
   drop(client: C): void;
@@ -75,8 +74,7 @@ export function createLiveTurnPush<C extends LiveClient>(deps: LiveTurnPushDeps<
   const answer = (client: C): void => {
     client.answering = undefined;
     client.answeredAt = Date.now();
-    const sessionKey = client.live && deps.sessionKeyOf(client.live.wireKey);
-    if (sessionKey !== undefined) tell(client, sessionKey);
+    if (client.live) tell(client, client.live.sessionKey);
   };
   return {
     heard(client, data) {
@@ -86,7 +84,7 @@ export function createLiveTurnPush<C extends LiveClient>(deps: LiveTurnPushDeps<
       const before = client.live?.wireKey === asked.wireKey ? client.live : undefined;
       if (sessionKey === undefined) client.live = undefined;
       else if (before?.cols !== asked.cols || before.rows !== asked.rows) {
-        client.live = { ...asked, sent: before?.sent };
+        client.live = { ...asked, sessionKey, sent: before?.sent };
         if (client.answering) return true;
         const wait = (client.answeredAt ?? 0) + ANSWER_EVERY_MS - Date.now();
         if (wait <= 0) answer(client);
@@ -98,13 +96,11 @@ export function createLiveTurnPush<C extends LiveClient>(deps: LiveTurnPushDeps<
       return true;
     },
     watched(sessionKey) {
-      const wireKey = deps.wireKeyOf(sessionKey);
-      for (const { live } of deps.clients()) if (live?.wireKey === wireKey) return true;
+      for (const { live } of deps.clients()) if (live?.sessionKey === sessionKey) return true;
       return false;
     },
     send(sessionKey) {
-      const wireKey = deps.wireKeyOf(sessionKey);
-      for (const client of deps.clients()) if (client.live?.wireKey === wireKey) tell(client, sessionKey);
+      for (const client of deps.clients()) if (client.live?.sessionKey === sessionKey) tell(client, sessionKey);
     },
   };
 }

@@ -285,6 +285,26 @@ describe('the block under the chat', () => {
     expect(el().hidden).toBe(true);
   });
 
+  it('a card older than the turn that ended last brings nothing back', () => {
+    const page = load({ _sessionCache: { k: working } });
+    page.paintConvNow(working, false);
+    page.onLiveTurn({ type: 'live_turn', key: 'k', conv: 'conv-a', turn: null, ended: LEG + 60_000 });
+    page.paintConvNow(working, false);
+    expect(el().hidden).toBe(true);
+    page.paintConvNow({ ...working, activeLegStartedAtMs: LEG + 90_000 }, false);
+    expect(el().hidden).toBe(false);
+  });
+
+  it('gives up rows at once when the panel gets shorter, before the server sends fewer', () => {
+    const page = load({ _sessionCache: { k: working } });
+    page.paintConvNow(working, false);
+    page.onLiveTurn(turn({ activity: { header: '● Ran commands', rows: ['a', 'b', 'c', 'd', 'e', 'f'] } }));
+    expect(lines()).toHaveLength(9);
+    Object.defineProperty(doc.getElementById('psec-conv'), 'clientHeight', { value: 270, configurable: true });
+    page.paintConvNow(working, false);
+    expect(lines().slice(1, -1)).toEqual(['● Ran commands', '├ e', '└ f']);
+  });
+
   it('remembers that a turn ended while another tab was open, and keeps no word of it on the page', () => {
     const page = load({ _sessionCache: { k: working } });
     page.paintConvNow(working, false);

@@ -23,8 +23,7 @@ describe('the live turn push', () => {
   const clients = new Set<Client>();
   const push = createLiveTurnPush<Client>({
     clients: () => clients,
-    wireKeyOf: (key) => `inst::${key}`,
-    sessionKeyOf: (wire) => (wire.startsWith('inst::') ? wire.slice(6) : undefined),
+    sessionKeyOf: (wire) => (wire.startsWith('other::') ? undefined : wire.replace(/^inst::/, '')),
     sightOf: (c) => c.sight,
     drop: (c) => clients.delete(c),
   });
@@ -115,6 +114,15 @@ describe('the live turn push', () => {
     push.send(KEY);
     // What it was told before is taken back, once.
     expect(follower.got).toEqual([{ type: 'live_turn', key: WIRE, turn: null }]);
+  });
+
+  it('a page that names the session without the instance hears of it all the same, by the name it used', () => {
+    const c = client('calls');
+    clients.add(c);
+    push.heard(c, watch(KEY));
+    read('a');
+    push.send(KEY);
+    expect(c.got.map((m) => m.key)).toEqual([KEY, KEY]);
   });
 
   it('a turn of another session is nobody’s here, though it ran under the same key', () => {

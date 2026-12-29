@@ -179,7 +179,7 @@ function paintConvNow(s, hold) {
   if (turn && s.activityState !== 'working' && leg !== turn.id && Date.now() - _live.at > 10000) turn = null;
   // The card may say it works a moment longer than the turn runs, and without a time between two parts of one job.
   var ended = _live.over[panelSessionKey] || 0;
-  var over = ended > 0 && (!leg || leg === ended);
+  var over = ended > 0 && leg <= ended;
   el.hidden = !shown || hold || !(turn || (s.activityState === 'working' && !over));
   if (el.hidden) {
     // Its words do not stay on the page.
@@ -192,6 +192,8 @@ function paintConvNow(s, hold) {
       + '<div class="cn-line cn-now"><span class="cn-dot" aria-hidden="true">•</span> <span class="cn-step"></span></div>';
   }
   var n = convNowLines(s, turn, _live.at, Date.now());
+  // Fewer lines than the server knows of yet: the newest rows stay.
+  if (n.calls.length > room && room > 0) n.calls = n.calls.slice(0, 1).concat(room > 1 ? n.calls.slice(1 - room) : []);
   convNowPart(el, '.cn-turn', '<b>' + esc(n.verb) + '</b> ' + n.facts.map(function(f) { return '<span>' + esc(f) + '</span>'; }).join('<wbr>'));
   convNowPart(el, '.cn-task', n.task && room > -1 ? esc(CONV_NOW_TASK) + ' ' + esc(n.task) : '');
   convNowPart(el, '.cn-calls', n.calls.map(function(c) { return '<div title="' + escAttr(c) + '">' + esc(c) + '</div>'; }).join(''));
