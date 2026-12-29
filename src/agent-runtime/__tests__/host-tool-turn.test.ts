@@ -170,11 +170,13 @@ describe('which calls run', () => {
   it('no tool of the host runs once the turn is stopped, not even one that was let through before', async () => {
     const stop = new AbortController();
     const stopped = input({ signal: stop.signal });
-    await runHostToolTurn(stopped);
-    expect(hostTurnDecision(stopped, { tool_name: 'mcp__project__list_tasks' })).toBeUndefined();
-    stop.abort();
-    expect(hostTurnDecision(stopped, { tool_name: 'mcp__project__list_tasks' })).toBeDefined();
-    expect(await given('list_tasks')({})).toMatchObject({ isError: true });
+    const answer = await during(stopped, () => {
+      expect(hostTurnDecision(stopped, { tool_name: 'mcp__project__list_tasks' })).toBeUndefined();
+      stop.abort();
+      expect(hostTurnDecision(stopped, { tool_name: 'mcp__project__list_tasks' })).toBeDefined();
+      return given('list_tasks')({});
+    });
+    expect(answer).toMatchObject({ isError: true });
     expect(ran).toEqual([]);
   });
 

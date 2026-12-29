@@ -372,6 +372,18 @@ describe('the project’s chat', () => {
     expect(lines()).toEqual([]);
   });
 
+  it('the project shows it before the answer to the sending comes, and that answer is lost: it is there, once', async () => {
+    await open();
+    await say('Fix the login');
+    const { requestId } = last().body;
+    await chat([mine('u1', { text: 'Fix the login', requestId, state: 'running' })]);
+    expect(texts('#ch-posts .ch-say')).toEqual(['Fix the login']);
+    await last().lose();
+    expect(texts('#ch-posts .ch-say')).toEqual(['Fix the login']);
+    expect(lines()).toEqual([]);
+    expect(all('[data-act="chResend"]')).toEqual([]);
+  });
+
   it('two go one after the other, in the order they were written', async () => {
     await open();
     await say('one');
@@ -1488,6 +1500,12 @@ describe('a closed task', () => {
     await last().answer(200, { ok: true, taskId: '1b', sessionKey: 'C0PRIVATE-1b', reopened: true });
     expect(texts('#pg-resting-rows .pt-title')).toEqual(['Task 1']);
     expect(shown('#ts')).toBe(true);
+    expect(attr('#ts-body iframe', 'src')).toContain('C0PRIVATE-1b');
+  });
+
+  it('is found under the number it had before it was opened again', async () => {
+    const again = task('1b', 'resting', { title: 'Task 1', earlier: ['1'], sessionKey: 'C0PRIVATE-1b' });
+    await open(viewOf([again]), memoryOf(), { hash: '#task=1' });
     expect(attr('#ts-body iframe', 'src')).toContain('C0PRIVATE-1b');
   });
 
