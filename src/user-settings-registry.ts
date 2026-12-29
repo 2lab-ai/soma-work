@@ -742,7 +742,8 @@ export function createSettingsRegistry(deps: SettingsRegistryDeps): SettingsRegi
           key,
           group: 'permissions',
           label: '샌드박스',
-          description: '끄면 Bash 명령이 격리 없이 실행됩니다. 다음 메시지부터 적용됩니다.',
+          description:
+            '끄면 Bash 명령이 격리 없이 실행됩니다. 다음 메시지부터 적용됩니다. 프로젝트 작업은 그대로 샌드박스 안에서 실행합니다.',
           kind: 'toggle',
           value,
           defaultValue: true,

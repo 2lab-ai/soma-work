@@ -426,19 +426,39 @@ describe('a project’s chat', () => {
     expect(texts).toEqual(Array.from({ length: 231 }, (_, n) => `m${n}`));
   });
 
-  it('a chat that cannot be read is told as that, and its cost as missing from the sum', async () => {
+  it('an admin who has the sandbox off for their tasks writes in it like anyone (a project’s tasks run in one anyway)', async () => {
+    process.env.SOMA_SANDBOX_OFF_ALLOWED = 'true';
+    (await import('../../user-settings-store')).userSettingsStore.setUserSandboxDisabled(ADMIN, true);
+    const { sandboxOffFor } = await import('../../sandbox/sandbox-state');
+    expect(sandboxOffFor(ADMIN)).toBe(true);
+    const own = test.project(ADMIN);
+    base = `/api/projects/${own.id}/chat`;
+    expect((await say(ADMIN, 'hello')).status).toBe(200);
+  });
+
+  it('a chat that cannot be read is told as that, and its cost as missing from the sum; its tasks’ is there', async () => {
+    test.join(project, 'open1', { channelId: 'C0WORK', costUsd: 2 });
+    think = async () => ({
+      end: 'done',
+      text: 'Hello.',
+      usage: { totalCostUsd: 1, inputTokens: 1, outputTokens: 1 } as never,
+    });
     await say(OWNER, 'hello');
     await answered(2);
     const view = async () =>
       JSON.parse(
         (await inject({ method: 'GET', url: `/api/projects/${project.id}`, headers: await signIn(OWNER) })).body,
       );
-    expect(await view()).not.toHaveProperty('chatUnread');
+    const read = await view();
+    expect(read).toMatchObject({ costUsd: 3, chatUsage: { costUsd: 1 } });
+    expect(read).not.toHaveProperty('chatUnread');
     vi.spyOn(chats.chat(project.id), 'read').mockImplementation(() => {
       throw new Error('EIO');
     });
     expect((await call(OWNER, 'GET')).status).toBe(500);
-    expect(await view()).toMatchObject({ chatUnread: true, costUsd: 0 });
+    const unread = await view();
+    expect(unread).toMatchObject({ chatUnread: true, costUsd: 2 });
+    expect(unread).not.toHaveProperty('chatUsage');
   });
 
   it('before anyone may speak in it the page gets an empty one, and nothing is written', async () => {

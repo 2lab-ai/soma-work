@@ -513,7 +513,7 @@ function lockIfNotAccepted(data) {
 function needsConfirm(row, value) {
   if (!row || !row.danger) return null;
   if (row.key === 'permissionMode' && value === 'bypass') return { title: '확인 없이 실행으로 바꿀까요?', body: '에이전트가 파일 삭제·배포 명령도 묻지 않고 실행합니다.', action: '확인 없이 실행 켜기' };
-  if (row.key === 'sandbox' && value === false) return { title: '샌드박스를 끌까요?', body: 'Bash 명령이 격리 없이 실행됩니다. 다음 메시지부터 적용됩니다.', action: '샌드박스 끄기' };
+  if (row.key === 'sandbox' && value === false) return { title: '샌드박스를 끌까요?', body: 'Bash 명령이 격리 없이 실행됩니다. 다음 메시지부터 적용됩니다. 프로젝트 작업은 그대로 샌드박스 안에서 실행합니다.', action: '샌드박스 끄기' };
   if (row.key === 'sandboxNetwork' && value === false) return { title: '네트워크 허용 목록을 끌까요?', body: '샌드박스 안에서 모든 도메인으로 나갈 수 있습니다.', action: '허용 목록 끄기' };
   return null;
 }
