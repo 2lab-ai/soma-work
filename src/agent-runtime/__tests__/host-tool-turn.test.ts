@@ -8,6 +8,8 @@ const HANGS = 'hangs';
 const GOES = 'goes';
 /** Almost too long a silence, and then what is next. */
 const WAITS = 'waits';
+/** A tool that never comes back: the CLI says again and again that it still runs. */
+const PINGS = 'pings';
 const fake = vi.hoisted(() => ({
   options: undefined as Record<string, any> | undefined,
   prompt: undefined as AsyncIterable<unknown> | undefined,
@@ -22,6 +24,14 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
       for (const [n, message] of fake.messages.entries()) {
         fake.onMessage?.(n);
         if (message instanceof Error) throw message;
+        if (message === PINGS) {
+          const { signal } = options.abortController as AbortController;
+          while (!signal.aborted) {
+            await new Promise((resolve) => setTimeout(resolve, SILENT_MAX_MS / 5));
+            yield { type: 'tool_progress', tool_name: 'mcp__project__list_tasks', heartbeat: true };
+          }
+          throw new Error('aborted');
+        }
         if (message === WAITS) {
           await new Promise((resolve) => setTimeout(resolve, SILENT_MAX_MS - 1));
           continue;
@@ -179,6 +189,12 @@ it('a tool that throws answers that it did not work; why is for the host and not
   expect(answer).toMatchObject({ isError: true });
   expect(JSON.stringify(answer)).not.toContain('secret-place');
   expect(lines.join()).toContain('secret-place');
+  // Also one that throws before it has promised anything.
+  const atOnce = () => {
+    throw new Error('EACCES /data/secret-place');
+  };
+  await runHostToolTurn(input({ tools: [{ ...input().tools[0], run: atOnce }] }));
+  expect(await given('list_tasks')({})).toEqual(answer);
 });
 
 describe('the reply', () => {
@@ -229,6 +245,18 @@ describe('how it ends', () => {
     };
     expect(await runHostToolTurn(input({ signal: stop.signal }))).toEqual({ end: 'stopped', text: 'Half an ans' });
     expect(fake.options?.abortController.signal.aborted).toBe(true);
+  });
+
+  it('a tool that hangs is no sign of life, however often the CLI says that it still runs', async () => {
+    vi.useFakeTimers();
+    try {
+      fake.messages = [delta('Half'), PINGS];
+      const turn = runHostToolTurn(input());
+      await vi.advanceTimersByTimeAsync(2 * SILENT_MAX_MS);
+      expect(await turn).toMatchObject({ end: 'failed', text: 'Half', error: expect.stringContaining('nothing') });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('stopped when the answer was already whole: it is the answer', async () => {

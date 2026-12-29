@@ -160,7 +160,7 @@ export async function runHostToolTurn(input: HostToolTurnInput): Promise<HostToo
         const { text, isError } =
           input.signal.aborted || abort.signal.aborted
             ? { text: STOPPED, isError: true as const }
-            : await each.run(args ?? {}).catch(failed);
+            : await (async () => each.run(args ?? {}))().catch(failed);
         return { content: [{ type: 'text' as const, text }], ...(isError ? { isError } : {}) };
       }),
     ),
@@ -220,7 +220,8 @@ export async function runHostToolTurn(input: HostToolTurnInput): Promise<HostToo
   try {
     heard();
     for await (const message of query({ prompt: oneMessage(input.content), options })) {
-      heard();
+      // That a tool still runs is no sign of life: one that hangs says so for ever.
+      if (message.type !== 'tool_progress') heard();
       calls.read(message);
       for (const event of dialogEventsOf(message)) {
         if (event.type === 'text_delta') {

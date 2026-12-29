@@ -145,10 +145,17 @@ async function oneRun(run: number): Promise<void> {
   await chats.boot();
   chats.open(project.id);
 
-  const rest = async () => {
-    do await new Promise((resolve) => setTimeout(resolve, 200));
-    while (store.read().turn || store.read().posts.some((post) => post.state === 'queued'));
+  /** Until it is so; what never comes is a failure and not a wait. */
+  const until = async (what: string, so: () => boolean) => {
+    const late = Date.now() + 5 * 60_000;
+    do {
+      const { turn, posts } = store.read();
+      if (Date.now() > late) throw new Error(`${what}: not in 5 minutes. ${JSON.stringify([turn, posts.slice(-2)])}`);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    } while (!so());
   };
+  const rest = () =>
+    until('an answer', () => !store.read().turn && !store.read().posts.some((post) => post.state === 'queued'));
   const written = () => store.read().posts.filter((post) => post.by === 'project');
   const step = async (text: string) => {
     const orders = world.orders.length;
@@ -172,7 +179,7 @@ async function oneRun(run: number): Promise<void> {
       chats.taskNews(project.id, { id: `${taskId}:${Date.now()}`, taskId, kind: 'done', at: Date.now() });
     }
     console.log(`\n  [${Object.keys(answers).join(', ')} ended]`);
-    while (store.pending().length) await new Promise((resolve) => setTimeout(resolve, 200));
+    await until('a report', () => !store.pending().length);
     await rest();
     const posts = written().slice(before);
     for (const post of posts) console.log(`  project: ${post.text}`);
@@ -300,10 +307,7 @@ async function oneRun(run: number): Promise<void> {
   });
   const before = written().length;
   chats.look();
-  for (const late = Date.now() + 120_000; written().length === before; ) {
-    if (Date.now() > late) throw new Error('S8: the chat did not tell that a task waits for a permission');
-    await new Promise((resolve) => setTimeout(resolve, 200));
-  }
+  await until('the word that a task waits for a permission', () => written().length > before);
   await rest();
   console.log(`  project: ${written()[written().length - 1].text}`);
   const s8 = await step('응 진행해');

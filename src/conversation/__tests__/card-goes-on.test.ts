@@ -1,5 +1,6 @@
 /** Whether a card's work goes on without anyone (`cardGoesOn`): until it does not, a project's chat tells no end of it. */
 import { afterEach, describe, expect, it } from 'vitest';
+import { setActiveUserTaskQueue } from '../../user-task-queue/active';
 import { cardGoesOn, setDashboardFollowupHandler, setDashboardSessionAccessor } from '../dashboard';
 
 const KEY = 'C0WORK-1.1';
@@ -43,6 +44,19 @@ describe('cardGoesOn', () => {
     'dispatched',
   ])('a message that is %s is its next turn', (state) => {
     expect(card({ activityState: 'idle' }, ['cancelled', state])).toBe(true);
+  });
+
+  it('one that waits in its owner’s line does, and no longer once it is out of it', () => {
+    const waiting = new Map([[KEY, { id: 'q1', userId: 'U0OWNER', kind: 'request', enqueuedAt: 1 }]]);
+    const queue = { waitingEntryFor: (key: string) => waiting.get(key), viewFor: () => ({ waiting: [] }) };
+    setActiveUserTaskQueue({ queue, limits: {}, release: () => undefined } as never);
+    try {
+      expect(card({ activityState: 'idle' })).toBe(true);
+      waiting.clear();
+      expect(card({ activityState: 'idle' })).toBe(false);
+    } finally {
+      setActiveUserTaskQueue(undefined);
+    }
   });
 
   it.each([

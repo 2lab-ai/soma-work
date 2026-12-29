@@ -480,6 +480,11 @@ describe('a project’s chat', () => {
     );
     await vi.waitFor(() => expect(own.of('reply').slice(-1)[0].reply).toBeNull());
     expect(own.of('chat').slice(-1)[0].chat).not.toHaveProperty('busy');
+    // The other page has the whole answer by now, and never had a part of it.
+    await vi.waitFor(() =>
+      expect(other.of('chat').slice(-1)[0].chat.posts.slice(-1)[0]).toMatchObject({ text: 'Half an answer.' }),
+    );
+    expect(other.of('reply').map(({ reply }) => reply?.text ?? null)).toEqual(other.of('reply').map(() => null));
     own.socket.terminate();
     other.socket.terminate();
   });

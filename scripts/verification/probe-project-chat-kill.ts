@@ -144,6 +144,7 @@ async function child(dir: string, epoch: number, messages: number): Promise<void
     void work(taskId, turn);
   }
   chats.open(project.id);
+  process.stdout.write('BOOT\n');
   await chats.boot();
   process.stdout.write('READY\n');
   const store = chats.chat(project.id);
@@ -164,8 +165,8 @@ async function child(dir: string, epoch: number, messages: number): Promise<void
   // Until nothing is open any more: then the parent, which did not kill it, reads the folder.
   for (;;) {
     await pause(200);
-    const { turn, posts } = store.read();
     askAgain();
+    const { turn, posts } = store.read();
     const busy = turn || working.size || store.pending().length || posts.some((p) => p.state === 'queued');
     if (!busy && !store.unsettledOrders().length) process.exit(0);
   }
@@ -174,8 +175,11 @@ async function child(dir: string, epoch: number, messages: number): Promise<void
 /** Longer than any process of it takes, on a busy machine too: one that hangs is a failure and not a wait. */
 const HANGS_MS = 10 * 60_000;
 
-/** One process on the folder. `killAfter`: SIGKILL so long after it is up; none: it ends by itself. */
-const live = (args: string[], killAfter?: number) =>
+/**
+ * One process on the folder. `killAfter`: SIGKILL so long after it is up, or after it began to take up what the last one
+ * left (`BOOT`); none: it ends by itself.
+ */
+const live = (args: string[], killAfter?: number, from: 'BOOT' | 'READY' = 'READY') =>
   new Promise<{ code: number | null; signal: string | null; errors: string }>((resolve, reject) => {
     const env = {
       PATH: process.env.PATH,
@@ -189,7 +193,7 @@ const live = (args: string[], killAfter?: number) =>
       errors += chunk;
     });
     bot.stdout.on('data', (chunk) => {
-      if (killAfter !== undefined && String(chunk).includes('READY')) setTimeout(() => bot.kill('SIGKILL'), killAfter);
+      if (killAfter !== undefined && String(chunk).includes(from)) setTimeout(() => bot.kill('SIGKILL'), killAfter);
     });
     const hangs = setTimeout(() => {
       bot.kill('SIGKILL');
@@ -208,7 +212,10 @@ async function parent(kills: number, messages: number): Promise<void> {
   const args = ['child', dir, String(Date.now()), String(messages)];
   let killed = 0;
   for (let n = 0; n < kills; n += 1) {
-    const { code, signal, errors } = await live(args, Math.random() * 900);
+    // Every third in the first moments of its start, when it finishes the orders the last one died over.
+    const { code, signal, errors } = await (n % 3 === 2
+      ? live(args, Math.random() * 30, 'BOOT')
+      : live(args, Math.random() * 900));
     if (signal === 'SIGKILL') killed += 1;
     else if (code !== 0) throw new Error(`the process fell by itself: ${errors.slice(-2000)}`);
   }
