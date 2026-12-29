@@ -1,8 +1,8 @@
 /**
  * The one line that says a turn is at work, in a thread that shows nothing of it yet (.prd/49 §5, #1721).
  *
- * Slack has its own sign for this (`assistant.threads.setStatus`, `AssistantStatusManager`), and refuses it in many
- * threads. Where it does, and nothing the turn said, asked or planned is there after a few seconds, a small message
+ * Slack has its own sign for this (`agents.sessions.setStatus`, `AssistantStatusManager`), and refuses it in many
+ * threads. Where it does not take it, and nothing the turn said, asked or planned is there after a few seconds, a small message
  * stands in for it: what the turn is doing and since when. It goes with the first thing the turn shows, or with the turn.
  *
  * It is a message of its own and never part of the turn's stream: Slack ends a stream after ten minutes and marks what
@@ -23,6 +23,8 @@ import type { SlackApiHelper } from './slack-api-helper';
 /** A turn that answers sooner needs no sign. */
 export const SHOW_AFTER_MS = 3_000;
 const LOOK_EVERY_MS = 5_000;
+/** Slack's own sign is asked for as the turn begins; no answer to that by now is taken for none. */
+export const SLACK_ANSWERS_BY_MS = 8_000;
 export const EDIT_EVERY_MS = 30_000;
 /** How long a call for the line may hold up what the thread is given next: the answer does not wait for this line. */
 const HOLD_MS = 5_000;
@@ -62,8 +64,8 @@ export interface WorkingLineDeps {
    * what comes next no longer waits for it.
    */
   inThread: (what: string, work: () => Promise<void>, holdMs: number) => Promise<void>;
-  /** Slack took its own sign for this thread: no line is needed. */
-  slackShowsIt: () => boolean;
+  /** Slack took its own sign for this thread: no line is needed. `undefined`: it has not answered yet. */
+  slackShowsIt: () => boolean | undefined;
   logger: Pick<Logger, 'debug'>;
 }
 
@@ -124,9 +126,13 @@ export class WorkingLine {
   }
 
   private async draw(): Promise<void> {
-    if (this.over || this.deps.slackShowsIt()) return;
-    // One line at a time: while another stands, or may, there is none to post.
-    if (!this.ts && (this.refused || this.host.standing() || this.host.pending())) return;
+    if (this.over) return;
+    if (!this.ts) {
+      const shown = this.deps.slackShowsIt();
+      if (shown || (shown === undefined && Date.now() - this.startedAt < SLACK_ANSWERS_BY_MS)) return;
+      // One line at a time: while another stands, or may, there is none to post.
+      if (this.refused || this.host.standing() || this.host.pending()) return;
+    }
     if (this.ts && Date.now() - this.drawnAt < EDIT_EVERY_MS) return;
     const step = this.host.step();
     const since = this.since();

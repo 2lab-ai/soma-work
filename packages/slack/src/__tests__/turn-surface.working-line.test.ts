@@ -8,7 +8,7 @@ import { registerDisplayCatalog, translateText } from '@soma/common/i18n';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AssistantStatusManager } from '../assistant-status-manager';
 import { TurnSurface } from '../turn-surface';
-import { EDIT_EVERY_MS, LANDED_BY_MS, type PendingLine, SHOW_AFTER_MS } from '../working-line';
+import { EDIT_EVERY_MS, LANDED_BY_MS, type PendingLine, SHOW_AFTER_MS, SLACK_ANSWERS_BY_MS } from '../working-line';
 
 const enText = JSON.parse(
   readFileSync(join(__dirname, '..', '..', '..', 'common', 'src', 'i18n-catalog', 'en-text.json'), 'utf8'),
@@ -27,6 +27,8 @@ function setup(
     bare?: boolean;
     noStatus?: boolean;
     pending?: PendingLine;
+    /** What Slack answers to its own sign, call by call; the last one goes on. */
+    sign?: Array<() => Promise<void>>;
   } = {},
 ) {
   /** The lines that stand in the thread, by ts, and what they are made of. */
@@ -47,6 +49,7 @@ function setup(
   const slackApi = {
     getClient: () => ({ chat }),
     setAssistantStatus: vi.fn(async () => {
+      if (opts.sign) return (opts.sign.length > 1 ? opts.sign.shift() : opts.sign[0])?.();
       if (opts.refused !== false) throw Object.assign(new Error('no'), { data: { error: 'not_authorized' } });
     }),
     setAssistantTitle: vi.fn(async () => undefined),
@@ -229,6 +232,54 @@ describe('the "at work" line of a turn that shows nothing', () => {
     const t = setup({ refused: false });
     void t.begin();
     await t.pass(10 * 60_000);
+    expect(t.calls).toEqual([]);
+  });
+
+  const no = (error: string) => () => Promise.reject(refused(error));
+  const yes = () => Promise.resolve();
+  it.each([
+    ['feature_disabled', no('feature_disabled')],
+    ['no_permission', no('no_permission')],
+    ['channel_not_found', no('channel_not_found')],
+    ['internal_error', no('internal_error')],
+    ['no answer at all', () => Promise.reject(new Error('socket hang up'))],
+  ])('A10 — Slack’s own sign failed (%s): it shows nothing there, so the line comes', async (_why, answer) => {
+    const t = setup({ sign: [answer] });
+    void t.begin();
+    await t.pass(SHOW_AFTER_MS);
+    expect(t.calls).toEqual(['post l1']);
+  });
+
+  it('Slack has not answered yet: the line waits a little for it, and comes when no answer does', async () => {
+    const answers = setup({ sign: [() => new Promise((ok) => setTimeout(ok, SHOW_AFTER_MS + 1_000))] });
+    void answers.begin();
+    await answers.pass(10 * 60_000);
+    expect(answers.calls).toEqual([]);
+    const silent = setup({ sign: [() => new Promise(() => {})] });
+    void silent.begin();
+    await silent.pass(SLACK_ANSWERS_BY_MS - 1);
+    expect(silent.calls).toEqual([]);
+    await silent.pass(1);
+    expect(silent.calls).toEqual(['post l1']);
+  });
+
+  it('Slack takes its sign after all: the line that stands goes on saying the step, and is the only one', async () => {
+    // (Asked twice as the turn begins — the stream's start resets it — and again on the heartbeat.)
+    const t = setup({ sign: [no('internal_error'), no('internal_error'), yes] });
+    void t.begin();
+    await t.pass(SHOW_AFTER_MS);
+    t.now.step = '🔧 Bash';
+    await t.pass(EDIT_EVERY_MS);
+    expect(t.slackApi.setAssistantStatus.mock.calls.length).toBeGreaterThan(2);
+    expect(t.calls).toEqual(['post l1', 'edit l1']);
+    expect(t.shown()[0]).toContain('🔧 Bash');
+  });
+
+  it('Slack took its sign, and one later call fails: the sign stands, no line comes beside it', async () => {
+    const t = setup({ sign: [yes, no('internal_error'), yes] });
+    void t.begin();
+    await t.pass(10 * 60_000);
+    expect(t.slackApi.setAssistantStatus.mock.calls.length).toBeGreaterThan(2);
     expect(t.calls).toEqual([]);
   });
 
