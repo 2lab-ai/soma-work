@@ -71,8 +71,8 @@ const PROGRAM_SECRET_FLAGS: Readonly<Record<string, readonly string[]>> = {
   'nerdctl login': ['-p'],
   'helm registry': ['-p'],
 };
-/** A subcommand whose first operand is a credential: `vault login <token>`. */
-const SECRET_OPERAND = new Set(['vault login']);
+/** A subcommand whose first operand is a credential: `vault login <token>`, `redis-cli auth <password>`. */
+const SECRET_OPERAND = new Set(['vault login', 'redis-cli auth']);
 /** Config writers: the word after a key whose name says secret is its value (`npm config set …:_authToken x`). */
 const CONFIG_WRITERS = new Set([
   'git config',
