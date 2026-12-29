@@ -299,6 +299,16 @@ function mergeCallReading(prev: CallReading | undefined, u: Record<string, unkno
   };
 }
 
+/**
+ * A partial frame with a piece of what the model is writing, of which {@link createSdkMessageMapper} makes nothing: the
+ * whole message follows it. One that carries a steered message's stamp is not such a frame.
+ */
+export function isMerePiece(raw: Record<string, unknown>): boolean {
+  if (raw.type !== 'stream_event' || readSteerUuids(raw).length > 0) return false;
+  const kind = (raw.event as { type?: unknown } | null | undefined)?.type;
+  return typeof kind === 'string' && kind.startsWith('content_block_');
+}
+
 export function createSdkMessageMapper(deps: SdkMessageMapperDeps): SdkMessageMapper {
   // Carried across messages so the direct-usage fallback prices the correct
   // model tier when the result message itself does not carry `model`.

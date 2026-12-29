@@ -433,7 +433,7 @@ auto · bypass 모드에서만 곧 실행한다(`tool-policy.ts:415–448`). 그
 | 키 | 전선 | 누가 정하나 | 비고 |
 |---|---|---|---|
 | `DISABLE_AUTO_COMPACT` · `CLAUDE_CODE_BLOCKING_LIMIT_OVERRIDE` · `CLAUDE_CODE_STREAM_CLOSE_TIMEOUT` | 허용 | 메인(`build-stream-options.ts:753, 757, 388`) | 비밀 아닌 세션 키. 그 밖의 허용 키는 `wire-env.ts`가 이름으로 늘리고 이 표를 고친다 |
-| `CLAUDE_CODE_ENABLE_TASKS` · `MCP_CONNECTION_NONBLOCKING` | 허용 (RN-4a) | 메인(`build-stream-options.ts`, 모든 턴) | 비밀 아닌 SDK 0.3 동작 키(Slack 어댑터는 task delta가 아니라 TodoWrite 스냅샷을 읽음) |
+| `CLAUDE_CODE_ENABLE_TASKS` · `CLAUDE_CODE_MCP_STARTUP_WAIT_MS` · `CLAUDE_CODE_STREAM_EVENT_HOLD_MS` | 허용 (RN-4a) | 메인(`build-stream-options.ts`, 모든 턴) | 비밀 아닌 SDK 0.3 동작 키(Slack 어댑터는 task delta가 아니라 TodoWrite 스냅샷을 읽음) |
 | `ANTHROPIC_BASE_URL` | 금지(메인 값) | 노드 에이전트 = `http://127.0.0.1:<포트>` | 메인 값(llmux 주소)은 보내지 않는다 |
 | 프록시 열쇠(턴 토큰) | `spawn.turnToken`(env 아님) | 메인이 만들고 에이전트가 CLI에 건넴 — `ANTHROPIC_API_KEY` · `SOMA_AGENT_TURN_TOKEN`(RN-4a) | 단기 · (노드, 세션, 턴) 귀속 — R7 |
 | git credential helper · gh 래퍼 | 노드가 정함 | 노드 에이전트(RN-4a) — `GIT_CONFIG_COUNT`로 helper를 `proxy-bin/git-credential-soma` 하나로, `credential.useHttpPath`, `GIT_TERMINAL_PROMPT=0`, PATH 앞에 `turn-bin`(gh 래퍼) | 토큰은 helper 출력과 gh 프로세스 env에만 — R8 |
