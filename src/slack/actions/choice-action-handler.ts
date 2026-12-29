@@ -3,6 +3,7 @@ import { isAdminUser } from '../../admin-utils';
 import type { ClaudeHandler } from '../../claude-handler';
 import { ADMIN_MODE_ROUTE, getInstructionApprovals } from '../../instruction-approval';
 import { Logger } from '../../logger';
+import { projectMembershipOf } from '../../projects/turn';
 import type { ConversationSession, UserChoice, UserChoices } from '../../types';
 import { userSettingsStore } from '../../user-settings-store';
 import { ChoiceMessageBuilder } from '../choice-message-builder';
@@ -36,7 +37,7 @@ const ANSWERED_MARK_TTL_MS = 6 * 60 * 60 * 1000;
 /** #767 — a single choice from someone who is not the owner waits for the owner's approval. */
 const CHOICE_HELD_FOR_OWNER_TEXT = '⏳ 이 작업의 소유자가 승인하면 답이 전달됩니다 — 소유자에게 승인을 요청했습니다.';
 /** #767 — a multi-question form is answered by the owner (or someone they approved) only. */
-const FORM_OWNER_ONLY_TEXT =
+export const FORM_OWNER_ONLY_TEXT =
   '🚫 이 질문은 작업 소유자(또는 소유자가 승인한 사람)만 답할 수 있습니다. 답을 스레드에 메시지로 남기면 소유자에게 승인을 요청합니다.';
 export const FORM_OWNER_ONLY_ERROR = 'Only the task owner may answer this form';
 
@@ -106,14 +107,15 @@ function nothingOpen(session: ConversationSession): boolean {
 
 /**
  * #1070 — an admin answering a question the model asked for admins (`audience: 'admins'`): the answer is the
- * admin's to give, so it is not held for the session owner.
+ * admin's to give, so it is not held for the session owner. Never in a project's task: an admin answers there once the project lets them in.
  */
 export function isAdminAudienceAnswer(
-  session: { actionPanel?: { pendingQuestion?: { type?: string; audience?: string } } },
+  session: { taskId?: string; actionPanel?: { pendingQuestion?: { type?: string; audience?: string } } },
   userId: string | undefined,
 ): boolean {
   const q = session.actionPanel?.pendingQuestion;
-  return !!userId && q?.type === 'user_choice' && q.audience === 'admins' && isAdminUser(userId);
+  if (!userId || q?.type !== 'user_choice' || q.audience !== 'admins' || !isAdminUser(userId)) return false;
+  return !projectMembershipOf(session.taskId);
 }
 
 interface ChoiceActionContext {
@@ -186,6 +188,12 @@ export class ChoiceActionHandler {
         .postEphemeral(args.channel, args.userId, CHOICE_HELD_FOR_OWNER_TEXT)
         .catch(() => undefined);
     }
+  }
+
+  /** Someone else pressed a button of a form: why it did nothing. */
+  private async refuseFormClick(channel: string | undefined, userId: string | undefined): Promise<void> {
+    if (!channel || !userId) return;
+    await this.ctx.slackApi.postEphemeral(channel, userId, FORM_OWNER_ONLY_TEXT);
   }
 
   async handleUserChoice(body: any): Promise<void> {
@@ -299,7 +307,7 @@ export class ChoiceActionHandler {
 
       if (this.needsOwnerApproval(session, sessionKey, userId)) {
         // #767 — someone else may not change the owner's form: the owner would submit their answer as their own.
-        if (channel && userId) await this.ctx.slackApi.postEphemeral(channel, userId, FORM_OWNER_ONLY_TEXT);
+        await this.refuseFormClick(channel, userId);
         return;
       }
 
@@ -363,7 +371,7 @@ export class ChoiceActionHandler {
 
       if (this.needsOwnerApproval(session, sessionKey, userId)) {
         // #767 — someone else may not change the owner's form: the owner would submit their answer as their own.
-        if (channel && userId) await this.ctx.slackApi.postEphemeral(channel, userId, FORM_OWNER_ONLY_TEXT);
+        await this.refuseFormClick(channel, userId);
         return;
       }
 
@@ -406,7 +414,7 @@ export class ChoiceActionHandler {
       if (await this.refuseAnswered(sessionKey, channel, userId, formId, messageTs)) return;
 
       if (this.needsOwnerApproval(session, sessionKey, userId)) {
-        if (channel && userId) await this.ctx.slackApi.postEphemeral(channel, userId, FORM_OWNER_ONLY_TEXT);
+        await this.refuseFormClick(channel, userId);
         return;
       }
 
@@ -515,7 +523,7 @@ export class ChoiceActionHandler {
 
       if (this.needsOwnerApproval(session, sessionKey, userId)) {
         // #767 — someone else may not change the owner's form: the owner would submit their answer as their own.
-        if (channel && userId) await this.ctx.slackApi.postEphemeral(channel, userId, FORM_OWNER_ONLY_TEXT);
+        await this.refuseFormClick(channel, userId);
         return;
       }
 
@@ -691,7 +699,7 @@ export class ChoiceActionHandler {
       if (await this.refuseAnswered(sessionKey, channel, userId, formId, messageTs)) return;
 
       if (this.needsOwnerApproval(session, sessionKey, userId)) {
-        if (channel && userId) await this.ctx.slackApi.postEphemeral(channel, userId, FORM_OWNER_ONLY_TEXT);
+        await this.refuseFormClick(channel, userId);
         return;
       }
 

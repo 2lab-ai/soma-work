@@ -61,6 +61,9 @@ import { repriceBaseline } from './metrics/host-pricing';
 import { hostPricing } from './metrics/host-pricing-catalog';
 import { resolveContextWindow } from './metrics/model-registry';
 import { normalizeTmpPath, parkedRemovalName } from './path-utils';
+import { forgetCut, settleCutTurns } from './projects/cut-turns';
+import { carryProjectTask, recordProjectTask } from './projects/task';
+import { projectMembershipOf } from './projects/turn';
 import { pinIfRanOnNode } from './remote-node-placement';
 import {
   loseRunningAgents,
@@ -70,6 +73,7 @@ import {
 } from './session/agent-registry';
 import { resolveEffectiveAutoCompact } from './session/autocompact-policy';
 import { sanitizeCronJob } from './session/cron-job';
+import { keepDamagedFile, readSessionsFile, SessionsFileBackup, stillUnkept } from './session/sessions-file';
 import { closeTaskList, sanitizeTaskLedger } from './session/task-ledger';
 import { type ArchivedSession, getArchiveStore, type SessionLifecycleOutcome } from './session-archive';
 import { buildLegacySessionKey, buildWorkSessionKey, normalizeSessionKey } from './session-identity';
@@ -772,6 +776,34 @@ function finiteStamp(v: unknown): number | undefined {
   return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
 }
 
+/** The live sessions file's access mode; owner-only for a first save and when it cannot be read. */
+function sessionsFileMode(): number {
+  try {
+    return fs.statSync(SESSIONS_FILE).mode & 0o777;
+  } catch {
+    return 0o600;
+  }
+}
+
+/**
+ * What of a session an older backup would bring it back without: that it is halted, bound to an incident attempt (and
+ * how far it got) or placed on a node. Nothing for any other session.
+ */
+function mustKeepOf(s: SerializedSession): unknown[] {
+  if (s.safeguardHalt === undefined && s.incidentRequest === undefined && s.nodePlacement === undefined) return [];
+  return [
+    [
+      s.key,
+      s.safeguardHalt?.atMs,
+      s.incidentRequest?.attempt_id,
+      s.incidentAttemptFinishedId,
+      s.incidentAttemptPublishedId,
+      s.incidentResultOwedId,
+      s.nodePlacement,
+    ],
+  ];
+}
+
 /** #767 — a saved session approval list: user ids only, deduplicated; anything else reads as none. */
 function sanitizeApprovedInstructors(v: unknown): string[] | undefined {
   if (!Array.isArray(v)) return undefined;
@@ -838,6 +870,9 @@ export class SessionRegistry {
   private beforeSessionDelete?: BeforeSessionDeleteCallback;
   private _crashRecoveredSessions: CrashRecoveredSession[] = [];
   private _resumeHeldAfterUncleanExit = false;
+  private readonly sessionsFileBackup = new SessionsFileBackup(SESSIONS_FILE);
+  /** Damaged files the load could not keep a copy of: no save writes over them until it can. */
+  private unkeptFiles: string[] = [];
   private _incidentResultsOwed: IncidentResultOwed[] = [];
 
   /**
@@ -1310,6 +1345,7 @@ export class SessionRegistry {
       if (session.safeguardHalt.atMs !== 0) this.safeguardLiftedWhileUnreadable.delete(key);
     }
     this.sessions.delete(key);
+    this.endedSessions++;
     if (session) this.unindexTask(session);
     // #846 — the model-command receipt goes with the session (a later session under the key writes its own).
     try {
@@ -1566,6 +1602,8 @@ export class SessionRegistry {
       );
     }
     if (child.ownerId !== epic.ownerId) return no('other-owner', `${childTaskId} is not this epic owner's task`);
+    if (projectMembershipOf(child.taskId))
+      return no('in-a-project', `${childTaskId} is a project's task — it stays there`);
     const holder = this.getChildTasks(epicTaskId).find(
       (c) => c.planNodeId === planNodeId && c.ownerId === epic.ownerId && !c.terminated,
     );
@@ -2126,16 +2164,18 @@ export class SessionRegistry {
 
   /**
    * Revive a live session from the dashboard (T4.1): a sleeping one wakes, so
-   * its next message resumes the same SDK session; an awake one is left as it
-   * is (`revived: false`).
+   * its next message resumes the same SDK session, and one in the bin comes out
+   * of it; an awake one is left as it is (`revived: false`).
    */
   reviveSession(sessionKey: string): SessionLifecycleOutcome {
     const key = normalizeSessionKey(sessionKey);
     const session = this.sessions.get(key);
     if (!session) return { ok: false, code: 'not_found', message: '세션을 찾을 수 없어요' };
     if (session.terminated) return { ok: false, code: 'terminated', message: '종료 중인 세션이에요' };
-    const revived = session.state === 'SLEEPING';
+    const revived = session.state === 'SLEEPING' || session.trashed === true;
     if (revived) {
+      // Out of the bin too: a project's task is opened again from there (`reopenProjectTask`).
+      session.trashed = undefined;
       this.wakeSession(session);
       this.logger.info('Session revived from the dashboard', { sessionKey: key, sessionId: session.sessionId });
       this.saveSessions();
@@ -2179,6 +2219,11 @@ export class SessionRegistry {
         return { ok: false, code: 'conflict', message: '이 스레드에는 이미 다른 대화가 진행 중이에요' };
       }
       return this.reviveSession(key);
+    }
+
+    const closedProject = projectMembershipOf(archived.taskId);
+    if (closedProject && (closedProject.kind !== 'project' || closedProject.project.status === 'archived')) {
+      return { ok: false, code: 'conflict', message: '이 작업의 프로젝트가 보관됐거나 삭제되어 되살릴 수 없어요' };
     }
 
     const restoredTask = this.restoredTaskId(archived.taskId);
@@ -2279,6 +2324,10 @@ export class SessionRegistry {
       pendingEventContext: null,
     };
     settleCompletedSlot(session); // .prd/39 D5 — a completed goal lives in the history only
+    // A project's task comes back as that project's, or not at all.
+    if (!carryProjectTask(archived.taskId, session, key)) {
+      return { ok: false, code: 'conflict', message: '이 작업을 프로젝트에 둔 채 되살리지 못했어요' };
+    }
     this.putSession(key, session);
     this.logger.info('Archived session restored from the dashboard', {
       sessionKey: key,
@@ -3470,6 +3519,7 @@ export class SessionRegistry {
 
     // Clear in-memory debugging fields (system prompt snapshot, user instruction SSOT)
     session.systemPrompt = undefined;
+    session.projectPrompt = undefined;
     session.initialInstruction = undefined;
     session.followUpInstructions = undefined;
     // Clear any pending rejection flag — runtime-only, must not leak across
@@ -3742,6 +3792,7 @@ export class SessionRegistry {
 
     // Archive session metadata to disk before deletion (#401)
     getArchiveStore().archive(session, sessionKey, 'terminated');
+    recordProjectTask(session, sessionKey, { ended: true });
 
     this.cleanupSourceWorkingDirs(session);
     this.clearOnIdleCallbacks(sessionKey); // Clean up any pending cron callbacks
@@ -3819,6 +3870,7 @@ export class SessionRegistry {
           }
           // Archive session metadata to disk before deletion (#401)
           getArchiveStore().archive(session, key, 'sleep_expired');
+          recordProjectTask(session, key, { ended: true });
 
           this.cleanupSourceWorkingDirs(session);
           this.clearOnIdleCallbacks(key); // Clean up any pending cron callbacks
@@ -4047,7 +4099,9 @@ export class SessionRegistry {
         session.taskPlan ||
         // #854 — an epic and its children: the tree is saved from the moment it exists.
         session.kind === 'epic' ||
-        session.parentTaskId
+        session.parentTaskId ||
+        // A project's task from its first turn on: killed in it, its project says that it was cut, and it goes on.
+        projectMembershipOf(session.taskId)?.kind === 'project'
       ) {
         // Rollback compatibility: persist the LEGACY key form. The
         // running (post-4d) loader ignores this field and re-derives the
@@ -4222,38 +4276,40 @@ export class SessionRegistry {
       if (!fs.existsSync(DATA_DIR)) {
         fs.mkdirSync(DATA_DIR, { recursive: true });
       }
+      this.unkeptFiles = stillUnkept(this.unkeptFiles);
+      if (this.unkeptFiles.length > 0) {
+        throw new Error(`not saved: no copy of the damaged ${this.unkeptFiles.join(', ')} could be kept`);
+      }
 
       // Write a temp file beside it, then rename over it: a write that fails
       // halfway (a full disk) leaves the saved sessions exactly as they were
-      // (#612 R4). Durability on power loss is unchanged — the old direct write
-      // had no fsync either. Not the shared helpers: atomic-json's
+      // (#612 R4). A power loss may still tear this file: what survives it is
+      // the backup, which is flushed when it is due, and this file with it
+      // (session/sessions-file.ts). Not the shared helpers: atomic-json's
       // atomicWriteJson reads, validates and backs up the previous file on every
       // call, and atomic-write's atomicWriteFile always fsyncs the file and the
       // directory and key-sorts the whole value — per save, on the event loop,
       // for a file of megabytes saved many times a minute.
       const tempFile = `${SESSIONS_FILE}.${process.pid}.${randomUUID()}.tmp`;
       let saved = 0;
-      const counted = function* (records: Iterable<SerializedSession>): Generator<SerializedSession> {
+      const held: unknown[] = [];
+      const noted = function* (records: Iterable<SerializedSession>): Generator<SerializedSession> {
         for (const record of records) {
           saved++;
+          held.push(...mustKeepOf(record));
           yield record;
         }
       };
-      // The replace keeps the live file's access mode (a first save is
-      // owner-only); it is set on the temp file BEFORE the rename, or the
-      // umask default would widen a 0600 file (#612 R5).
-      let mode = 0o600;
-      try {
-        mode = fs.statSync(SESSIONS_FILE).mode & 0o777;
-      } catch {
-        // First save: no file yet.
-      }
+      // The replace keeps the live file's access mode; it is set on the temp
+      // file BEFORE the rename, or the umask default would widen a 0600 file
+      // (#612 R5).
+      const mode = sessionsFileMode();
       try {
         // Record by record: one string of the whole file (6 MB on dev, several saves a second when conversations
         // start) grew the process by tens of MB each time.
         const fd = fs.openSync(tempFile, 'w', mode);
         try {
-          writeTextPieces(fd, jsonArrayPieces(counted(this.persistedSessions())));
+          writeTextPieces(fd, jsonArrayPieces(noted(this.persistedSessions())));
         } finally {
           fs.closeSync(fd);
         }
@@ -4261,7 +4317,7 @@ export class SessionRegistry {
         // Tombstones first: a crash between the two writes must never leave
         // the lock of a just-removed halted session in neither file.
         this.writeSafeguardTombstones();
-        fs.renameSync(tempFile, SESSIONS_FILE);
+        this.sessionsFileBackup.save(tempFile, mode, this.mustKeep(held));
       } catch (writeError) {
         try {
           fs.rmSync(tempFile, { force: true });
@@ -4275,6 +4331,14 @@ export class SessionRegistry {
       this.logger.info(`Saved ${saved} sessions to file`);
     }
   }
+
+  /** What the backup is renewed for at once: {@link mustKeepOf} of every session, and how many sessions ended. */
+  private mustKeep(held: readonly unknown[]): string {
+    return JSON.stringify([this.endedSessions, held]);
+  }
+
+  /** Sessions removed by this process ({@link mustKeep}). */
+  private endedSessions = 0;
 
   /**
    * #855 — dashboard tasks the load could not archive: written back to sessions.json as they were
@@ -4419,7 +4483,12 @@ export class SessionRegistry {
         incidentResultOwedId:
           typeof serialized.incidentResultOwedId === 'string' ? serialized.incidentResultOwedId : undefined,
       };
-      return getArchiveStore().archive(session, key, reason, dashboardTask ? { slackless: true } : undefined) !== false;
+      const archived =
+        getArchiveStore().archive(session, key, reason, dashboardTask ? { slackless: true } : undefined) !== false;
+      if (!dashboardTask) {
+        recordProjectTask(session, this.getSessionKey(serialized.channelId, serialized.threadTs), { ended: true });
+      }
+      return archived;
     } catch (err) {
       // #855 — a dashboard task's archive is its only copy once the load drops it: say so.
       this.logger[dashboardTask ? 'warn' : 'debug']('Failed to archive session during load', { key, error: err });
@@ -4551,14 +4620,18 @@ export class SessionRegistry {
     this.sweepOrphanSaveTempFiles();
     this.loadSafeguardTombstones();
     this._resumeHeldAfterUncleanExit = false;
+    // First, and whatever the file holds: the turns of projects' tasks that the last process did not live to end.
+    const cutTurns = settleCutTurns();
     try {
-      if (!fs.existsSync(SESSIONS_FILE)) {
+      const file = readSessionsFile(SESSIONS_FILE, (record) => this.isArchivedSince(record as SerializedSession));
+      if (file.text === undefined && !file.damaged) {
         this.logger.debug('No sessions file found');
         return 0;
       }
-
-      const data = fs.readFileSync(SESSIONS_FILE, 'utf-8');
-      const sessionsArray: SerializedSession[] = JSON.parse(data);
+      this.unkeptFiles = file.unkept;
+      const sessionsArray = file.records as SerializedSession[];
+      /** The file, or a record in it, is not what was saved. */
+      let damaged = file.damaged;
 
       let loaded = 0;
       const now = Date.now();
@@ -4573,7 +4646,7 @@ export class SessionRegistry {
       let archivedDashboardTasks = 0;
       this.unarchivedDashboardTasks = [];
       /** E4 ⑦ (D10 a) — epic trees kept from the load-time archive (decided over the whole file). */
-      const epicTreeExempt = exemptEpicTreeTaskIds(Array.isArray(sessionsArray) ? sessionsArray : []);
+      const epicTreeExempt = exemptEpicTreeTaskIds(sessionsArray);
       this._crashRecoveredSessions = [];
       this._incidentResultsOwed = [];
       // 2026-12-01 — a host panicked from builds its sessions ran; after each reboot the boot resumed the same
@@ -4581,24 +4654,23 @@ export class SessionRegistry {
       // process ended uncleanly: nothing is resumed on its own, each session waits for a person.
       // Only across a host boot: a process-only unclean end (watchdog exit, uncaught exception, SIGKILL) on a
       // host that stayed up starts no such loop, and resumes as before.
-      const anySession = Array.isArray(sessionsArray) && sessionsArray.length > 0;
-      const gracefulStop = anySession && sessionsArray.some((s) => s?.shutdownNotificationSent === true);
+      const anySession = sessionsArray.length > 0;
+      const gracefulStop = anySession && sessionsArray.some((s) => s.shutdownNotificationSent === true);
       const uncleanReboot = anySession && !gracefulStop && opts.hostRebooted === true;
-      const holdResume = uncleanReboot && opts.autoResumeAfterUncleanExit !== true;
-      this._resumeHeldAfterUncleanExit = holdResume;
       let heldCutTurns = 0;
-      if (anySession && !gracefulStop) {
-        this.logger.warn(
-          holdResume
-            ? 'Previous process ended without a graceful shutdown and the host booted since — this boot resumes no session on its own (재개 대기; SOMA_CRASH_AUTORESUME=1 resumes them)'
-            : uncleanReboot
-              ? 'Previous process ended without a graceful shutdown and the host booted since — SOMA_CRASH_AUTORESUME is on: cut turns resume'
-              : 'Previous process ended without a graceful shutdown on a host that stayed up — cut turns resume',
-        );
-      }
+      /** What each restored session is told, and whether its cut turn resumes: decided when every record was read. */
+      const recoveries: Array<(holdResume: boolean) => void> = [];
 
-      for (const serialized of sessionsArray) {
-        const lastActivity = new Date(serialized.lastActivity);
+      /** A saved date. One that does not parse is read as now: kept as it is, it would make every later save throw. */
+      const dateOf = (saved: unknown): Date => {
+        const date = new Date(typeof saved === 'string' ? saved : ''); // `new Date(false)` is a day in 1970
+        if (!Number.isNaN(date.getTime())) return date;
+        damaged = true;
+        return new Date(now);
+      };
+
+      const restoreRecord = (serialized: SerializedSession): void => {
+        const lastActivity = dateOf(serialized.lastActivity);
         // #855 — one kind of work session: a dashboard task (a record with no Slack thread) is
         // archived at load — its card stays readable in CLOSED — and never loaded. Its folder is
         // the owner's: nothing on disk is removed.
@@ -4607,9 +4679,9 @@ export class SessionRegistry {
           // Not archived (the disk said no): the record stays in the file as it was, and the next
           // load tries again — a dashboard task is never dropped without its archive (review #885 astra).
           else this.unarchivedDashboardTasks.push(serialized);
-          continue;
+          return;
         }
-        let sleepStartedAt = serialized.sleepStartedAt ? new Date(serialized.sleepStartedAt) : undefined;
+        let sleepStartedAt = serialized.sleepStartedAt === undefined ? undefined : dateOf(serialized.sleepStartedAt);
         // Set when an active session went idle past the policy limit while the
         // process was down: it loads asleep, as the sweep would leave it.
         let sleptOnLoad = false;
@@ -4634,7 +4706,7 @@ export class SessionRegistry {
             // Archive expired session before discarding (#401)
             this.archiveSerializedOnLoad(serialized, lastActivity, 'sleep_expired');
             serialized.sourceWorkingDirs?.forEach((dir) => this.safeRemoveSourceDir(dir));
-            continue;
+            return;
           }
         } else if (applyLifecycle) {
           // Active session idle past the policy limit while the process was down:
@@ -4944,25 +5016,16 @@ export class SessionRegistry {
         // sessions.json written before the shared-identity format switch
         // migrates automatically (and idempotently) on this load.
         //
-        // Per-record containment: the shared identity builder throws on
-        // empty/separator-bearing segments, so one corrupt record must
-        // quarantine itself instead of aborting every record after it
-        // (the enclosing catch spans the whole loop).
-        let derivedKey: string;
-        try {
-          derivedKey = this.getSessionKey(serialized.channelId, serialized.threadTs);
-        } catch (keyError) {
-          this.logger.warn('Skipped session with underivable key on load', {
-            key: serialized.key,
-            channelId: serialized.channelId,
-            threadTs: serialized.threadTs,
-            error: (keyError as Error)?.message,
-          });
-          continue;
-        }
+        // The identity builder throws on an empty or separator-bearing segment: that record is left out (below).
+        const derivedKey = this.getSessionKey(serialized.channelId, serialized.threadTs);
         const restored = this.restoredTaskId(serialized.taskId, this.sessions.get(derivedKey));
         session.taskId = restored.taskId;
-        if (restored.minted) mintedTaskIdCount++;
+        if (restored.minted) {
+          mintedTaskIdCount++;
+          if (!carryProjectTask(serialized.taskId, session, derivedKey)) {
+            throw new Error('a project’s task under a new id was not kept in its project');
+          }
+        }
         settleCompletedSlot(session); // .prd/39 D5 — a completed goal lives in the history only
         this.putSession(derivedKey, session);
         loaded++;
@@ -4982,81 +5045,126 @@ export class SessionRegistry {
           }
         }
 
-        let resumeOnBoot = false;
-        // Decide whether to enqueue this session for restart/crash recovery.
-        //
-        // Priority 1 — graceful-shutdown marker (`shutdownNotificationSent`).
-        //   notifyShutdown stamped this on every session that was successfully
-        //   told the service was going down. We MUST send a matching restart
-        //   notification to the same set — that's the user-visible symmetry
-        //   contract. The auto-resume decision uses `wasWorkingAtShutdown`,
-        //   which is authoritative (captured from in-memory state at shutdown,
-        //   independent of whatever stale `activityState` is on disk).
-        //
-        // Priority 2 — uncaughtException / hard-crash fallback.
-        //   No marker means the process died without running notifyShutdown
-        //   (uncaughtException path saves but doesn't notify). Fall back to
-        //   the persisted `activityState`: if non-idle, the session was
-        //   actively processing and the user is still waiting for output.
-        //   When the whole file carries no marker (`holdResume`), the previous
-        //   process ended uncleanly: the cut turn is not resumed — it waits for
-        //   a person (`resumeHeld`, 재개 대기). In a graceful boot a record the
-        //   shutdown could not reach still resumes as before.
-        // A session that went to sleep while the process was down is not resumed:
-        // it still gets the restart notice it was promised (symmetry), never an auto-resume.
-        if (serialized.shutdownNotificationSent) {
-          this._crashRecoveredSessions.push({
-            channelId: serialized.channelId,
-            threadTs: serialized.threadTs,
-            ownerId: serialized.ownerId || serialized.userId,
-            ownerName: serialized.ownerName,
-            activityState: serialized.activityState || 'idle',
-            sessionKey: derivedKey,
-            title: serialized.title,
-            workflow: serialized.workflow,
-            shouldAutoResume: (resumeOnBoot =
-              !sleptOnLoad && serialized.wasWorkingAtShutdown === true && !personStopped),
-            ...(stoppedAgents.length > 0 ? { stoppedAgents } : {}),
-          });
-        } else if (
-          !sleptOnLoad &&
-          ((serialized.activityState && serialized.activityState !== 'idle') ||
-            // A held boot that died after saving its holds and before telling them: this one tells them.
-            (holdResume && typeof serialized.resumeHeldAt === 'number' && !personStopped))
-        ) {
-          const cutTurn =
-            (serialized.activityState === 'working' && !stoppedByPerson) ||
-            (holdResume && typeof serialized.resumeHeldAt === 'number' && !personStopped);
-          const held = cutTurn && holdResume;
-          if (held) {
-            // Saved below, so the disk no longer reads `working`: a later restart (this host staying up) would
-            // otherwise resume the cut turn from the stale state.
-            session.resumeHeldAt ??= now;
-            heldCutTurns++;
-          }
-          this._crashRecoveredSessions.push({
-            channelId: serialized.channelId,
-            threadTs: serialized.threadTs,
-            ownerId: serialized.ownerId || serialized.userId,
-            ownerName: serialized.ownerName,
-            activityState: serialized.activityState || 'idle',
-            sessionKey: derivedKey,
-            title: serialized.title,
-            workflow: serialized.workflow,
-            shouldAutoResume: (resumeOnBoot = cutTurn && !held),
-            ...(held ? { resumeHeld: true as const } : {}),
-            ...(stoppedAgents.length > 0 ? { stoppedAgents } : {}),
-          });
+        const questionOpen = SessionOccupancy.ownerQuestionOpen(session);
+        // A project's task says itself that its turn was open, which this file does not when that turn alone was new to
+        // it. Not cut for anyone: one a person stopped since it started, or that had asked its owner a question.
+        let cutInProject = cutTurns.get(session.taskId ?? '');
+        if (cutInProject && (questionOpen || (session.personStoppedWorkAt ?? 0) >= cutInProject.since)) {
+          forgetCut(session.taskId);
+          cutInProject = undefined;
         }
-        // .prd/39 S5 · D3 · D16 — the recovery record above keeps the disk's word; the display comes from the record.
-        // A session the boot resumes reads working (cron and the user-task queue stay off it until its resume turn
-        // takes over); a session whose question is open reads waiting; every other one reads idle. Crash recovery
-        // resumes neither an incident thread nor a safeguards-halted one. No goal or loop code reads this word.
-        session.activityState = loadedActivityState({
-          resumePending: resumeOnBoot && !session.incidentRequest && !session.safeguardHalt,
-          questionOpen: SessionOccupancy.ownerQuestionOpen(session),
+        // It would go on as the task's owner: what someone else had asked for waits for a person.
+        const theirs = cutInProject?.by !== undefined && cutInProject.by !== session.ownerId;
+        recoveries.push((holdResume) => {
+          let resumeOnBoot = false;
+          const recordRecovery = (cutTurn: boolean): void => {
+            const held = cutTurn && holdResume;
+            if (held) {
+              // Saved below, so the disk no longer reads `working`: a later restart (this host staying up) would
+              // otherwise resume the cut turn from the stale state.
+              session.resumeHeldAt ??= now;
+              heldCutTurns++;
+            }
+            resumeOnBoot = cutTurn && !held;
+            this._crashRecoveredSessions.push({
+              channelId: serialized.channelId,
+              threadTs: serialized.threadTs,
+              ownerId: serialized.ownerId || serialized.userId,
+              ownerName: serialized.ownerName,
+              activityState: cutInProject ? 'working' : serialized.activityState || 'idle',
+              sessionKey: derivedKey,
+              title: serialized.title,
+              workflow: serialized.workflow,
+              shouldAutoResume: resumeOnBoot,
+              ...(held ? { resumeHeld: true as const } : {}),
+              ...(stoppedAgents.length > 0 ? { stoppedAgents } : {}),
+            });
+          };
+          // Decide whether to enqueue this session for restart/crash recovery.
+          //
+          // Priority 1 — graceful-shutdown marker (`shutdownNotificationSent`).
+          //   notifyShutdown stamped this on every session that was successfully
+          //   told the service was going down. We MUST send a matching restart
+          //   notification to the same set — that's the user-visible symmetry
+          //   contract. The auto-resume decision uses `wasWorkingAtShutdown`,
+          //   which is authoritative (captured from in-memory state at shutdown,
+          //   independent of whatever stale `activityState` is on disk).
+          //
+          // Priority 2 — uncaughtException / hard-crash fallback.
+          //   No marker means the process died without running notifyShutdown
+          //   (uncaughtException path saves but doesn't notify). Fall back to
+          //   the persisted `activityState`: if non-idle, the session was
+          //   actively processing and the user is still waiting for output.
+          //   When the whole file carries no marker (`holdResume`), the previous
+          //   process ended uncleanly: the cut turn is not resumed — it waits for
+          //   a person (`resumeHeld`, 재개 대기). In a graceful boot a record the
+          //   shutdown could not reach still resumes as before.
+          // A session that went to sleep while the process was down is not resumed:
+          // it still gets the restart notice it was promised (symmetry), never an auto-resume.
+          const cutAtShutdown =
+            !sleptOnLoad && (serialized.wasWorkingAtShutdown === true || !!cutInProject) && !personStopped && !theirs;
+          // A stamped record in a held boot comes from a damaged file (a whole one with a stamp ended gracefully). Only
+          // one whose turn was cut is recorded: such a boot posts to every record, and idle sessions are stamped too.
+          if (serialized.shutdownNotificationSent && (cutAtShutdown || !holdResume)) {
+            recordRecovery(cutAtShutdown);
+          } else if (
+            !sleptOnLoad &&
+            (cutInProject ||
+              (serialized.activityState && serialized.activityState !== 'idle') ||
+              // A held boot that died after saving its holds and before telling them: this one tells them.
+              (holdResume && typeof serialized.resumeHeldAt === 'number' && !personStopped))
+          ) {
+            const cutTurn =
+              !!cutInProject ||
+              (serialized.activityState === 'working' && !stoppedByPerson) ||
+              (holdResume && typeof serialized.resumeHeldAt === 'number' && !personStopped);
+            recordRecovery(cutTurn && !theirs);
+          }
+          // .prd/39 S5 · D3 · D16 — the recovery record above keeps the disk's word; the display comes from the record.
+          // A session the boot resumes reads working (cron and the user-task queue stay off it until its resume turn
+          // takes over); a session whose question is open reads waiting; every other one reads idle. Crash recovery
+          // resumes neither an incident thread nor a safeguards-halted one. No goal or loop code reads this word.
+          session.activityState = loadedActivityState({
+            resumePending: resumeOnBoot && !session.incidentRequest && !session.safeguardHalt,
+            questionOpen,
+          });
         });
+      };
+
+      // One record that cannot be restored costs that record: the original file is kept, the others load.
+      for (const serialized of sessionsArray) {
+        try {
+          restoreRecord(serialized);
+        } catch (recordError) {
+          damaged = true;
+          this.logger.error('A saved session could not be restored', { key: serialized.key, error: recordError });
+          this.keepLockOfUnusableRecord(serialized);
+        }
       }
+      if (
+        damaged &&
+        file.text !== undefined &&
+        !keepDamagedFile(SESSIONS_FILE, file.text, 'a record in it is damaged')
+      ) {
+        this.unkeptFiles = [SESSIONS_FILE];
+      }
+
+      // A damaged file does not say what ran last (a backup record is minutes old, a lost one may have been the turn
+      // that took over): no turn starts from it either.
+      const holdResume = (anySession && damaged) || (uncleanReboot && opts.autoResumeAfterUncleanExit !== true);
+      this._resumeHeldAfterUncleanExit = holdResume;
+      if (anySession && damaged) {
+        this.logger.warn('Sessions restored from a damaged file — this boot resumes no session on its own (재개 대기)');
+      } else if (anySession && !gracefulStop) {
+        this.logger.warn(
+          holdResume
+            ? 'Previous process ended without a graceful shutdown and the host booted since — this boot resumes no session on its own (재개 대기; SOMA_CRASH_AUTORESUME=1 resumes them)'
+            : uncleanReboot
+              ? 'Previous process ended without a graceful shutdown and the host booted since — SOMA_CRASH_AUTORESUME is on: cut turns resume'
+              : 'Previous process ended without a graceful shutdown on a host that stayed up — cut turns resume',
+        );
+      }
+      for (const recover of recoveries) recover(holdResume);
 
       this.logger.info(`Loaded ${loaded} sessions from file (${sessionsArray.length - loaded} expired)`);
       // Persist sessions put to sleep on load now, as the sweep does: otherwise a
@@ -5098,6 +5206,7 @@ export class SessionRegistry {
         }
       }
       if (
+        damaged ||
         sleptOnLoadCount > 0 ||
         mintedTaskIdCount > 0 ||
         archivedDashboardTasks > 0 ||
@@ -5106,13 +5215,52 @@ export class SessionRegistry {
         heldCutTurns > 0
       ) {
         this.saveSessions();
+      } else if (file.text !== undefined) {
+        // The backup on disk may be missing, broken, or older than this file: a write of it that failed is only
+        // tried again by the process it failed in.
+        this.sessionsFileBackup.renew(sessionsFileMode(), this.mustKeep(sessionsArray.flatMap(mustKeepOf)));
       }
 
       return loaded;
     } catch (error) {
       this.logger.error('Failed to load sessions', error);
-      return 0;
+      return this.sessions.size;
     }
+  }
+
+  /** Whether the session ended after this record of it was saved: each one that ends is archived, a revive is activity. */
+  private isArchivedSince(saved: SerializedSession): boolean {
+    try {
+      const last = getArchiveStore().latest(this.getSessionKey(saved.channelId, saved.threadTs));
+      // Not `>=`: with a time that cannot be read it stays out, where its archive can still be revived.
+      const active = typeof saved.lastActivity === 'string' ? Date.parse(saved.lastActivity) : Number.NaN;
+      return last !== null && !(last.archivedAt < active);
+    } catch {
+      return false; // no thread to look up: the load decides
+    }
+  }
+
+  /**
+   * A record that cannot be restored leaves its safeguards lock on its thread, as an ended session does; a lock that
+   * cannot be read either is still one there. An incident one is locked the same way: the next session on that thread
+   * would not have its restrictions.
+   */
+  private keepLockOfUnusableRecord(serialized: SerializedSession): void {
+    const { safeguardHalt, incidentRequest } = serialized;
+    // Present is enough, whatever it holds: a save leaves the field out when there is none.
+    const unread =
+      safeguardHalt !== undefined
+        ? 'safeguard lock unreadable'
+        : incidentRequest !== undefined && 'incident session record unreadable';
+    const halt = restoreSafeguardHalt(safeguardHalt) ?? (unread ? { atMs: Date.now(), detail: unread } : undefined);
+    if (!halt) return;
+    let key: unknown;
+    try {
+      key = this.getSessionKey(serialized.channelId, serialized.threadTs);
+    } catch {
+      key = serialized.key;
+    }
+    if (typeof key === 'string' && key) this.haltSafeguardByKey(key, halt);
   }
 
   /**

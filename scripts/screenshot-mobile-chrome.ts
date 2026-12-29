@@ -20,14 +20,15 @@
  * The real web server serves the real page; the browser's HTTP layer is mocked (board, turns, answers, work log)
  * and the WebSocket is a stub, so every run is the same. Touch scrolls are Chromium's own gesture synthesis.
  *
- * Run from the repo root in a clean env (keeps state out of the checkout; a CONVERSATION_VIEWER_TOKEN / OAuth or
- * CONVERSATION_VIEWER_URL in the shell sends the page to /login or the canonical origin — prefix `env -i PATH="$PATH"`):
+ * Run from the repo root in a clean env (keeps state out of the checkout; a CONVERSATION_VIEWER_URL in the shell sends
+ * the page to the canonical origin — prefix `env -i PATH="$PATH"`):
  *   SOMA_CONFIG_DIR=$TMP/cfg SOMA_INSTANCE_DIR=$TMP/inst npx tsx scripts/screenshot-mobile-chrome.ts [outDir]
  */
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { type Browser, chromium, type Page } from 'playwright';
+import { signedIn } from './screenshot-sign-in';
 
 const OUT = process.argv[2] || path.join(__dirname, '..', 'screenshots', 'mobile-chrome');
 fs.mkdirSync(OUT, { recursive: true });
@@ -836,7 +837,7 @@ async function main() {
   const ws = await import('../src/conversation/web-server');
   await ws.startWebServer({ listen: true });
   log(`server ${BASE_URL}`);
-  const browser = await chromium.launch({ headless: true });
+  const browser = signedIn(await chromium.launch({ headless: true }));
   try {
     if (!process.env.MOBILE_CHROME_DEBUG) {
       await phone(browser, 390, 844);

@@ -131,6 +131,7 @@ describe('ActionHandlers', () => {
           'cwd',
           'email',
           'epictasks',
+          'projects',
           'goal',
           'lang',
           'memory',

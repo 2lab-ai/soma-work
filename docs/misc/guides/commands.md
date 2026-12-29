@@ -29,6 +29,7 @@ Grammar: `/z <topic> [verb] [args...]`. See `docs/current/spec/01-slack-integrat
 | `/z bypass [set on\|off]` | Toggle permission bypass |
 | `/z lang [set ko\|en]` | Display language for the dashboard, the Slack thread and the answers (per user, Korean by default; naked `lang ko\|en` / `language ko\|en` also accepted) |
 | `/z epictasks [set on\|off]` | Allow making epics: the composer's **에픽** switch on a new task (`epic: true` on the new-task API; per user, off by default, experimental; naked `epictasks on\|off` also accepted). An epic is a Slack thread that writes a plan tree and makes each child its own thread in the same channel; its instruction to a working child waits in that child's queue. With the switch on, work the dispatcher sizes as one task or less (about 10 minutes) is made an ordinary task instead, and the thread says why; no estimate (or a failed dispatch) keeps the epic. |
+| `/z projects [set on\|off]` | Your own projects on the dashboard, each with its instructions and memory (per user, off by default, experimental; naked `projects` · `projects status` · `projects on\|off` also accepted). Only a user an admin has accepted can switch it. Off hides your projects from everyone and starts no new project task; the projects and their memory stay. Seeing someone else's project does not need it. A project is made on the dashboard, not in Slack. What it does: [features](./features.md#-projects-experimental). |
 | `/z persona [set <name>\|list]` | Switch persona |
 | `/z model [set <name>\|list]` | Switch model (sonnet, opus, haiku) |
 | `/z verbosity [set <level>]` | Set output verbosity (`minimal` · `compact` · `detail` · `verbose`). The default is `minimal`: the thread shows the task list (the main agent's — a subagent's own list lives on its dashboard entry), questions/approvals, the final answer and errors; the model's running narration, tool calls, compaction notices and skill banners (`$skill` and autoskill included) go to the dashboard work log |
@@ -382,6 +383,7 @@ Bare (no-prefix) `[cmd] [args]` forms run through the same command handlers as t
 | `session` · `sessions` | List active sessions |
 | `sessions public` | Public session listing |
 | `sessions terminate <key>` | Terminate a session by key |
+| `dashboard` | A one-time link that signs you in to the dashboard, shown to you alone. For admins and approved users; on an install with no `ADMIN_USERS`, for anyone. A non-admin may send it in a DM |
 | `theme` · `theme <name>` · `theme set <name>` · `theme=<name>` | Theme get/set (both `set`-prefixed and bare-value forms accepted) |
 | `sessions theme [<name>]` · `sessions theme=<name>` | Session-scoped theme |
 | `new [<prompt>]` · `renew [<prompt>]` | Reset / renew session, optional prompt carries over |

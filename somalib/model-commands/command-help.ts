@@ -110,6 +110,46 @@ const MEMORY_HELP: CommandHelp = {
   ],
 };
 
+const PROJECT_MEMORY_HELP: CommandHelp = {
+  commandId: 'PROJECT_MEMORY',
+  summary:
+    'The memory of the project this task belongs to. op selects the operation: list, get (id), add (kind, title, ' +
+    'body), update (id, rev, and title, body or kind), remove (id, rev), propose (target goal|instructions, text, ' +
+    'reason). `rev` is the item’s revision as `get` told it.',
+  examples: [
+    { title: 'List every item', params: { op: 'list' } },
+    { title: 'Read one item', params: { op: 'get', id: 'm-1a2b3c4d' } },
+    {
+      title: 'Save a decision with its reason',
+      params: {
+        op: 'add',
+        kind: 'decision',
+        title: 'Release from the main branch only',
+        body: 'The release branch drifted twice; the owner chose main on 12 May.',
+      },
+    },
+    {
+      title: 'Save a fact (new tasks read its title and open the rest)',
+      params: { op: 'add', kind: 'fact', title: 'The staging database is reset every Monday', body: 'At 04:00 UTC.' },
+    },
+    {
+      title: 'Update an item you have read',
+      params: { op: 'update', id: 'm-1a2b3c4d', rev: 7, title: 'Release from main, tagged by CI' },
+    },
+    { title: 'Remove an item you have read', params: { op: 'remove', id: 'm-1a2b3c4d', rev: 7, reason: 'outdated' } },
+    {
+      title: 'Propose an addition to the instructions (the owner answers it)',
+      params: {
+        op: 'propose',
+        target: 'instructions',
+        mode: 'append',
+        text: 'Run the full test suite before every pull request.',
+        reason: 'Two pull requests failed on tests that were not run.',
+      },
+    },
+  ],
+};
+
 const MANAGE_SKILL_HELP: CommandHelp = {
   commandId: 'MANAGE_SKILL',
   summary:
@@ -359,6 +399,7 @@ const COMMAND_HELP: Partial<Record<ModelCommandId, CommandHelp>> = {
   RUN_ENV_SKILL: RUN_ENV_SKILL_HELP,
   SAVE_MEMORY: SAVE_MEMORY_HELP,
   MEMORY: MEMORY_HELP,
+  PROJECT_MEMORY: PROJECT_MEMORY_HELP,
   MANAGE_SKILL: MANAGE_SKILL_HELP,
   UPDATE_SESSION: UPDATE_SESSION_HELP,
   CONTINUE_SESSION: CONTINUE_SESSION_HELP,

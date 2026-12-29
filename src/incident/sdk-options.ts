@@ -453,9 +453,11 @@ export function buildIncidentSdkOptions(input: IncidentSdkOptionsInput, deps: In
     persistSession: false,
     maxTurns: INCIDENT_MAX_TURNS,
     hooks: {
-      PreToolUse: INCIDENT_TOOL_POLICY_MATCHERS.map((matcher) =>
-        matcher === undefined ? { hooks: [policyHook] } : { matcher, hooks: [policyHook] },
-      ),
+      PreToolUse: INCIDENT_TOOL_POLICY_MATCHERS.map((matcher) => ({
+        ...(matcher === undefined ? {} : { matcher }),
+        hooks: [policyHook],
+        onFailure: 'block' as const,
+      })),
     },
     canUseTool,
   };

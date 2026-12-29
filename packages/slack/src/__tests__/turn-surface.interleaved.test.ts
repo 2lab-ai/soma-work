@@ -110,10 +110,16 @@ describe('TurnSurface.answered', () => {
     const { chat, surface, channel, ctx } = setup({ turnId: 't1', userId: 'U1' });
     await surface.begin(ctx);
     const below = vi.fn(async () => undefined);
+    let taken: () => void = () => {};
+    chat.appendStream.mockImplementationOnce(() => new Promise<undefined>((r) => (taken = () => r(undefined))));
     // Handed over in one go: the answer is still on its way into the thread when the turn goes on.
     const first = surface.appendText('t1', 'the answer', below);
     surface.answered('t1');
     const second = surface.appendText('t1', 'CI is green', below);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(chat.appendStream).toHaveBeenCalledTimes(1);
+    expect(below).not.toHaveBeenCalled();
+    taken();
     expect(await Promise.all([first, second])).toEqual([true, true]);
     expect(chat.appendStream).toHaveBeenCalledTimes(1);
     expect((chat.appendStream.mock.calls as unknown[][])[0][0]).toMatchObject({

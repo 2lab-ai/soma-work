@@ -534,6 +534,15 @@ describe('SlackHandler — someone else’s instruction waits for the owner (#76
     });
   });
 
+  it('a cron job its project’s owner let in opens the task on their word, and nobody else’s event does', () => {
+    const letInBy = (over: object) => handlerAny.letNewTaskInBy(message({ user: 'U_OTHER', ...over }));
+    const routeContext = { cronFire: true, cronLetInBy: 'U_OWNER' };
+    expect(letInBy({ synthetic: true, routeContext })).toBe('U_OWNER');
+    expect(letInBy({ routeContext })).toBeUndefined();
+    expect(letInBy({ synthetic: true, routeContext: { cronLetInBy: 'U_OWNER' } })).toBeUndefined();
+    expect(letInBy({ synthetic: true, routeContext: { cronFire: true } })).toBeUndefined();
+  });
+
   it('a host turn (synthetic) and a top-level message are not held', async () => {
     await handler.handleMessage(message({ user: 'U_OTHER', ts: '301.0', synthetic: true }), say);
     expect(approvals.pendingFor(SESSION_KEY)).toEqual([]);

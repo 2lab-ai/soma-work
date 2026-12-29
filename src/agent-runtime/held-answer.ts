@@ -9,3 +9,6 @@
  * Neutral zone: no SDK import.
  */
 export const HELD_ANSWER_SUBTYPE = 'held_answer';
+
+/** On the turn's own `result`: the text it carries was said in such a frame already. */
+export const ANSWER_SAID_FIELD = 'answer_said';

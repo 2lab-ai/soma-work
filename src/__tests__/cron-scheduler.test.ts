@@ -1837,7 +1837,7 @@ describe('CronScheduler — manual fires and what a queued fire runs', () => {
     const scheduler = new CronScheduler(deps);
     await scheduler.tick();
 
-    storage.updateJob('U123', 'edited-job', { prompt: 'new words' });
+    storage.updateJob('U123', 'edited-job', { prompt: 'new words' }, 'U123');
     deps.sessionRegistry.setActivityState('C456', 'busy-thread', 'idle');
     await new Promise((resolve) => setTimeout(resolve, 10));
 

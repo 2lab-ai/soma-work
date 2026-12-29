@@ -68,6 +68,7 @@ function deps(overrides: Partial<NewTaskLaunchDeps> = {}) {
     getPermalink: vi.fn(async () => 'https://slack.example/archives/C_ALPHA/p1792735000000100'),
     getSessionKey: (channel, threadTs) => `${channel}:${threadTs}`,
     hasSession: (key) => sessions.has(key),
+    onStartRefused: vi.fn(() => () => {}),
     handleMessage: vi.fn(async (event: any) => {
       calls.push('handleMessage');
       // The pipeline creates the session synchronously-ish, then runs the turn.
@@ -322,6 +323,55 @@ describe('launchNewTask', () => {
     expect((d.postThreadNotice as any).mock.calls[0][2]).toMatch(/작업을 시작하지 못했습니다/);
     // A raw error (it may carry tokens or URLs) never reaches the channel.
     expect((d.postThreadNotice as any).mock.calls[0][2]).not.toContain('boom');
+  });
+
+  describe('a start the pipeline refuses', () => {
+    const REFUSED = '⛔ 보관한 프로젝트의 작업이라 실행하지 않았습니다.';
+
+    /** The pipeline refuses the card, and the post of its sentence hangs: Slack's client tries it again for long. */
+    function refusing() {
+      const waiting = new Map<string, (notice: string) => void>();
+      const d = deps({
+        onStartRefused: vi.fn((sessionKey: string, refused: (notice: string) => void) => {
+          waiting.set(sessionKey, refused);
+          return () => waiting.delete(sessionKey);
+        }),
+        handleMessage: vi.fn(async (event: any) => {
+          waiting.get(`${event.channel}:${event.thread_ts}`)?.(REFUSED);
+          await new Promise(() => {});
+        }),
+      });
+      return { d, waiting };
+    }
+
+    it('is told to whoever asked, with its reason, whatever becomes of the post in the thread', async () => {
+      const { d } = refusing();
+      const asked = launchNewTask('U123', submission(), d);
+      await expect(asked).rejects.toBeInstanceOf(NewTaskError);
+      await expect(asked).rejects.toMatchObject({ statusCode: 409, message: REFUSED });
+      // The refusal has its own post in the thread: the launcher adds none.
+      expect(d.postThreadNotice).not.toHaveBeenCalled();
+    });
+
+    it('nobody is left waiting for it: a refused start, a started one, a failed one and a command all stop listening', async () => {
+      const refused = refusing();
+      await launchNewTask('U123', submission(), refused.d).catch(() => undefined);
+      expect(refused.waiting.size).toBe(0);
+
+      const fails = { handleMessage: vi.fn(async () => Promise.reject(new Error('boom'))) };
+      const answers = { handleMessage: vi.fn(async () => {}) };
+      for (const [how, given] of [
+        [{}, {}],
+        [fails, {}],
+        [answers, { answerOnly: true }],
+      ] as const) {
+        const stop = vi.fn();
+        await launchNewTask('U123', submission(given), deps({ onStartRefused: vi.fn(() => stop), ...how })).catch(
+          () => undefined,
+        );
+        expect(stop).toHaveBeenCalledTimes(1);
+      }
+    });
   });
 
   it('the turn failing after the session started is reported in the thread (not swallowed)', async () => {

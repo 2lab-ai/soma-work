@@ -12,7 +12,13 @@ import { userMention } from './user-mention';
 /** action_id prefix — the Bolt router (`/^instr_approval_/`) dispatches here. */
 export const INSTRUCTION_APPROVAL_ACTION_PREFIX = 'instr_approval_';
 
-export const INSTRUCTION_APPROVAL_DECISIONS = ['approve', 'approve_session', 'approve_always', 'deny'] as const;
+export const INSTRUCTION_APPROVAL_DECISIONS = [
+  'approve',
+  'approve_session',
+  'approve_always',
+  'approve_project',
+  'deny',
+] as const;
 export type InstructionApprovalDecision = (typeof INSTRUCTION_APPROVAL_DECISIONS)[number];
 export type InstructionApprovalSurface = 'slack' | 'dashboard';
 
@@ -20,13 +26,20 @@ export function isInstructionApprovalDecision(value: unknown): value is Instruct
   return typeof value === 'string' && (INSTRUCTION_APPROVAL_DECISIONS as readonly string[]).includes(value);
 }
 
-/** The four answers, as the DM and the dashboard card label them. */
+/** What the owner of an ordinary session is offered, and what a project's owner is: a project keeps its own list. */
+export const SESSION_DECISIONS = ['approve', 'approve_session', 'approve_always', 'deny'] as const;
+export const PROJECT_DECISIONS = ['approve', 'approve_project', 'deny'] as const;
+
+/** The answers, as the DM and the dashboard card label them (a project's `approve`: {@link PROJECT_APPROVE_LABEL}). */
 export const INSTRUCTION_APPROVAL_LABELS: Record<InstructionApprovalDecision, string> = {
   approve: '✅ 승인',
   approve_session: '🔁 이 세션에서 항상 승인',
   approve_always: '⭐ 이 사람의 지시 항상 승인',
+  approve_project: '🔁 이 프로젝트에서 계속 허용',
   deny: '🚫 거절',
 };
+
+export const PROJECT_APPROVE_LABEL = '✅ 이 작업만 허용';
 
 /** What the DM and the thread need to know about one request. */
 export interface InstructionApprovalView {
@@ -43,6 +56,8 @@ export interface InstructionApprovalView {
   decidedVia?: InstructionApprovalSurface;
   /** Who answered — the owner, or an admin deciding for them (an environment user's admins, 관리자 모드). */
   decidedBy?: string;
+  /** It is for a project: `ownerId` is the project's. The DM alone names it; the thread is read by others. */
+  project?: { name: string; newTask: boolean };
 }
 
 export interface SlackMessage {
@@ -91,7 +106,9 @@ function button(view: InstructionApprovalView, decision: InstructionApprovalDeci
   const label =
     decision === 'approve_always' && view.requesterName
       ? `⭐ ${view.requesterName}님 지시 항상 승인`
-      : INSTRUCTION_APPROVAL_LABELS[decision];
+      : decision === 'approve' && view.project
+        ? PROJECT_APPROVE_LABEL
+        : INSTRUCTION_APPROVAL_LABELS[decision];
   const el: any = {
     type: 'button',
     text: { type: 'plain_text', text: label.slice(0, 75), emoji: true },
@@ -104,14 +121,27 @@ function button(view: InstructionApprovalView, decision: InstructionApprovalDeci
   return el;
 }
 
-/** The owner's DM while the request waits: who, where, the words, the four answers. */
-export function buildInstructionApprovalDm(view: InstructionApprovalView): SlackMessage {
+/** Who asks for what: whole sentences, each one catalog template for the reader's language. */
+function askLine(view: InstructionApprovalView): string {
   const count = view.texts.length;
-  // Two whole sentences, not a ` (n건)` spliced in: each is one catalog template for the reader's language.
-  const head =
-    count > 1
-      ? `🙋 <@${view.requesterId}>님이 회원님의 작업에 지시 ${count}건을 보냈습니다. 실행할까요?`
-      : `🙋 <@${view.requesterId}>님이 회원님의 작업에 지시를 보냈습니다. 실행할까요?`;
+  if (view.project) {
+    // The name is its owner's own words; markup in it would make a link of them.
+    const name = view.project.name.replace(/[<>|*]/g, '');
+    return view.project.newTask
+      ? `🙋 <@${view.requesterId}>님이 프로젝트 *${name}*에서 새 작업을 시작하려고 합니다. 허용할까요?`
+      : `🙋 <@${view.requesterId}>님이 프로젝트 *${name}*의 작업에 지시를 보냈습니다. 허용할까요?`;
+  }
+  return count > 1
+    ? `🙋 <@${view.requesterId}>님이 회원님의 작업에 지시 ${count}건을 보냈습니다. 실행할까요?`
+    : `🙋 <@${view.requesterId}>님이 회원님의 작업에 지시를 보냈습니다. 실행할까요?`;
+}
+
+/** The owner's DM while the request waits: who, where, the words, the answers. */
+export function buildInstructionApprovalDm(view: InstructionApprovalView): SlackMessage {
+  const head = askLine(view);
+  const terms = view.project
+    ? `허용하면 <@${view.requesterId}>님의 권한으로 실행됩니다. 작업은 프로젝트의 지침과 메모리를 읽고, 메모리를 바꾸는 일은 회원님에게 제안으로만 남깁니다. 허락은 대시보드의 프로젝트 화면에서 거둘 수 있습니다. 24시간 안에 답하지 않으면 요청이 끝납니다.`
+    : `승인하면 <@${view.requesterId}>님의 권한으로 실행됩니다. 대시보드에서도 응답할 수 있고, 24시간 안에 답하지 않으면 요청이 끝납니다.`;
   return {
     text: head,
     blocks: [
@@ -119,22 +149,12 @@ export function buildInstructionApprovalDm(view: InstructionApprovalView): Slack
       { type: 'section', text: { type: 'mrkdwn', text: previewText(view.texts) } },
       {
         type: 'context',
-        elements: [
-          {
-            type: 'mrkdwn',
-            text: `승인하면 <@${view.requesterId}>님의 권한으로 실행됩니다. 대시보드에서도 응답할 수 있고, 24시간 안에 답하지 않으면 요청이 끝납니다.`,
-          },
-        ],
+        elements: [{ type: 'mrkdwn', text: terms }],
       },
       {
         type: 'actions',
         block_id: `instr_approval_${view.requestId}`,
-        elements: [
-          button(view, 'approve'),
-          button(view, 'approve_session'),
-          button(view, 'approve_always'),
-          button(view, 'deny'),
-        ],
+        elements: (view.project ? PROJECT_DECISIONS : SESSION_DECISIONS).map((decision) => button(view, decision)),
       },
     ],
   };
@@ -145,7 +165,11 @@ function decisionSentence(view: InstructionApprovalView): string {
   const who = `<@${view.requesterId}>`;
   switch (view.decision) {
     case 'approve':
-      return `✅ ${who}님의 지시를 승인했습니다 (이번만).`;
+      return view.project
+        ? `✅ ${who}님에게 이 작업의 지시를 허용했습니다.`
+        : `✅ ${who}님의 지시를 승인했습니다 (이번만).`;
+    case 'approve_project':
+      return `🔁 ${who}님에게 이 프로젝트의 지시를 계속 허용했습니다 (프로젝트 화면에서 거둘 수 있습니다).`;
     case 'approve_session':
       return `🔁 ${who}님의 지시를 승인했습니다 — 이 세션에서는 앞으로 묻지 않습니다.`;
     case 'approve_always':
@@ -177,7 +201,15 @@ export function buildInstructionApprovalEndedDm(view: InstructionApprovalView, r
 }
 
 /** The thread's line when an instruction is held. */
-export function instructionHeldNotice(view: Pick<InstructionApprovalView, 'requesterId' | 'ownerId'>): string {
+export function instructionHeldNotice(
+  view: Pick<InstructionApprovalView, 'requesterId' | 'ownerId'> & { projectId?: string },
+): string {
+  if (view.projectId) {
+    return (
+      `⏳ <@${view.requesterId}>님의 지시는 프로젝트를 만든 ${userMention(view.ownerId)}님이 허용해야 실행됩니다. ` +
+      'DM과 대시보드로 물어보았습니다.'
+    );
+  }
   return (
     `⏳ <@${view.requesterId}>님의 지시는 이 작업의 소유자 ${userMention(view.ownerId)}님이 승인해야 실행됩니다. ` +
     '소유자에게 DM과 대시보드로 승인을 요청했습니다.'
@@ -195,6 +227,8 @@ export function instructionDecidedNotice(view: InstructionApprovalView): string 
       return `🔁 ${by}님이 ${who}님의 지시를 승인했습니다 — 이 세션에서는 앞으로 바로 실행합니다.`;
     case 'approve_always':
       return `⭐ ${by}님이 ${who}님의 지시를 항상 승인하기로 했습니다 — 실행합니다.`;
+    case 'approve_project':
+      return `🔁 ${by}님이 ${who}님의 지시를 앞으로도 허용하기로 했습니다. 실행합니다.`;
     case 'deny':
       return `🚫 ${by}님이 ${who}님의 지시를 거절했습니다 — 실행하지 않았습니다.`;
     default:

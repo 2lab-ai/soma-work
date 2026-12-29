@@ -482,6 +482,7 @@ describe('ClaudeHandler background-agent keepalive (#257)', () => {
       { type: 'answer', finalText: 'ONE DONE' },
       { type: 'result', finalText: 'NOTIFIED' },
     ]);
+    expect(events.find((e) => typeOf(e) === 'result')).not.toHaveProperty('answered');
   });
 
   it('has said the answer of a held turn whose stream then dies', async () => {
@@ -1733,7 +1734,8 @@ describe('ClaudeHandler background-agent keepalive (#257)', () => {
     });
     const resultEvents = events.filter((e) => typeOf(e) === 'result');
     expect(resultEvents).toHaveLength(1);
-    expect(resultEvents[0]).toMatchObject({ finalText: 'WAITING' });
+    // Said while the turn was held (.prd/49 D18): the end repeats it, and says so.
+    expect(resultEvents[0]).toMatchObject({ finalText: 'WAITING', answered: true });
   });
 
   /**

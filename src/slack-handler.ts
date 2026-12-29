@@ -59,7 +59,12 @@ import { assistantThreadVoice, captureUserMedia, getConversation, recordUserTurn
 import { readWorkLog } from './conversation/work-log';
 import { FileHandler, type ProcessedFile } from './file-handler';
 import { buildIncidentAttemptOutput } from './incident/attempt-output';
-import { ADMIN_MODE_ROUTE, type InstructionApprovals, isAdminModeRoute } from './instruction-approval';
+import {
+  ADMIN_MODE_ROUTE,
+  type AskedProject,
+  type InstructionApprovals,
+  isAdminModeRoute,
+} from './instruction-approval';
 import { getLastCommandChannelStore } from './last-command-channel-store';
 import { Logger } from './logger';
 import { mcpCallTracker } from './mcp-call-tracker';
@@ -72,6 +77,10 @@ import { SlackDmChannel } from './notification-channels/slack-dm-channel';
 import { TelegramChannel } from './notification-channels/telegram-channel';
 import { WebhookChannel } from './notification-channels/webhook-channel';
 import { loadAutoEsTurnEndContract } from './plugin/harness-skills';
+import { closeRecordedTurn, forgetCut, openRecordedTurn, startedTurn } from './projects/cut-turns';
+import { carryProjectTask, joinNewCard, projectTurnRefusalOf } from './projects/task';
+import { projectMembershipOf, projectRefusal } from './projects/turn';
+import { type Project, projectVault, type RecordedTurn } from './projects/vault';
 import { validateSessionGoalObjective } from './prompt/session-goal-block';
 import { routeReleaseNotes } from './release-notes-routes';
 import {
@@ -229,6 +238,7 @@ import type { ConversationSession, SessionGoal, SessionGoalStall, SessionInciden
 import { userSettingsStore } from './user-settings-store';
 import type { UserTaskEntry } from './user-task-queue/ledger';
 import type { GateInput, RunningTask, UserTaskGatePort } from './user-task-queue/user-task-queue';
+import { getActiveWorkQueueHost } from './work-queue/host';
 import { hostWaitFor, waitsOnHost } from './work-queue/host-wait';
 
 /** Threads whose request keys the per-user queue remembers (`SlackHandler.userTaskKeys`). */
@@ -1096,6 +1106,22 @@ export class SlackHandler {
       forgetPendingCheckout: (sessionKey) => {
         clearPendingCheckout(sessionKey);
       },
+      joinProject: (session, sessionKey, event) => {
+        const refused = joinNewCard(session as ConversationSession, sessionKey, {
+          projectId: event.projectId,
+          speaker: event.user,
+          letInBy: this.letNewTaskInBy(event as MessageEvent),
+          request: event.text,
+          special: event.epicOverride === true || !!event.epicChild || !!session.incidentRequest,
+          turn: this.recordedTurns.get(sessionKey),
+        });
+        // On disk before its first turn: killed in it, the card is there for the next start to go on with.
+        if (!refused && projectMembershipOf(session.taskId)) this.claudeHandler.saveSessions?.();
+        return refused?.text;
+      },
+      keepInProject: (fromTaskId, session, sessionKey) =>
+        carryProjectTask(fromTaskId, session as ConversationSession, sessionKey),
+      newCardRefused: (sessionKey, notice) => this.noteStartRefused(sessionKey, notice),
     });
 
     // Wire turn completion notification channels. `slackBlockKitChannel`
@@ -3208,6 +3234,11 @@ export class SlackHandler {
       });
     }
 
+    // A project's task that may not run now (its project archived, deleted or unreadable, no sandbox) starts no turn.
+    // Here and not at the top: a command in its thread, `sandbox on` for one, still works.
+    const projectGate = this.applyProjectGate(event, channel, originalThreadTs);
+    if (projectGate) return projectGate;
+
     // Step 3: Validate working directory
     const cwdResult = await this.sessionInitializer.validateWorkingDirectory(event, wrappedSay);
     if (!cwdResult.valid) {
@@ -4328,6 +4359,35 @@ export class SlackHandler {
     }
   }
 
+  /**
+   * Hear that the card `sessionKey`, one a host starts through `handleMessage`, may not start, and the sentence its
+   * thread gets for it. Told at once, whether or not Slack takes that post. Returns the unregister (call it once the
+   * card exists or `handleMessage` settled).
+   */
+  onStartRefused(sessionKey: string, refused: (notice: string) => void): () => void {
+    this.startRefusalWaiters.set(sessionKey, refused);
+    return () => {
+      if (this.startRefusalWaiters.get(sessionKey) === refused) this.startRefusalWaiters.delete(sessionKey);
+    };
+  }
+
+  private readonly startRefusalWaiters = new Map<string, (notice: string) => void>();
+
+  /** The new card `sessionKey` may not start (see {@link onStartRefused}): its waiter, once. Never throws. */
+  private noteStartRefused(sessionKey: string, notice: string): void {
+    const waiter = this.startRefusalWaiters.get(sessionKey);
+    if (!waiter) return;
+    this.startRefusalWaiters.delete(sessionKey);
+    try {
+      waiter(notice);
+    } catch (error) {
+      this.logger.warn('A start-refusal waiter raised', {
+        sessionKey,
+        error: (error as Error)?.message ?? String(error),
+      });
+    }
+  }
+
   isFollowupPending(channel: string, ts: string): boolean {
     return this.followupQueue?.holdsPending(channel, ts) ?? false;
   }
@@ -4455,7 +4515,9 @@ export class SlackHandler {
    */
   private ownerApprovalHold(
     event: MessageEvent,
-  ): { approvals: InstructionApprovals; sessionKey: string; session: ConversationSession } | undefined {
+  ):
+    | { approvals: InstructionApprovals; sessionKey: string; session?: ConversationSession; project?: AskedProject }
+    | undefined {
     const approvals = this.instructionApprovals;
     if (!approvals || event.synthetic || !event.user || !event.thread_ts) return undefined;
     if (event.channel.startsWith('D')) return undefined;
@@ -4477,7 +4539,11 @@ export class SlackHandler {
     // Nothing to run: no words, no files.
     if (!(event.text ?? '').trim() && !event.files?.length) return undefined;
     const session = this.claudeHandler?.getSession?.(event.channel, event.thread_ts);
-    if (!session?.ownerId || session.ownerId === event.user) return undefined;
+    if (!session) return this.newProjectTaskHold(event, approvals);
+    const membership = projectMembershipOf(session.taskId);
+    // A project's task is asked of its project's owner, whoever's session it is. One that is of no project any more, or
+    // of one nothing can be told of, runs nothing: its session's owner reads why where the turn would start.
+    if (membership?.kind !== 'project' && (!session.ownerId || session.ownerId === event.user)) return undefined;
     // Z 2026-11-23 ("어드민이면 다른 사람 작업 중지할수 있게"): an admin's bare `!` is the brake, not an instruction —
     // it runs at once and stops the work (`processMessage`'s abort branch). Only the bare stop: `!{prompt}`
     // starts a turn in the owner's session, and stays held like any other words.
@@ -4498,7 +4564,45 @@ export class SlackHandler {
     ) {
       return undefined;
     }
-    return { approvals, sessionKey, session };
+    const project = membership?.kind === 'project' ? { id: membership.project.id, taskId: session.taskId } : undefined;
+    return { approvals, sessionKey, session, ...(project ? { project } : {}) };
+  }
+
+  /**
+   * A new task someone wants to start in another person's project waits for its owner, and so does what is written in
+   * its thread meanwhile. One that names no project to be found goes on: the card is refused where it would join
+   * (`joinNewCard`).
+   */
+  private newProjectTaskHold(
+    event: MessageEvent,
+    approvals: InstructionApprovals,
+  ): ReturnType<SlackHandler['ownerApprovalHold']> {
+    const sessionKey = this.claudeHandler?.getSessionKey?.(event.channel, event.thread_ts);
+    const projectId = event.projectId ?? (sessionKey && approvals.newTaskWaiting(sessionKey)?.projectId);
+    if (!sessionKey || typeof projectId !== 'string') return undefined;
+    let project: Project | undefined;
+    try {
+      project = projectVault().get(projectId);
+    } catch {
+      return undefined;
+    }
+    if (!project || project.status === 'archived' || projectVault().mayInstruct(project, event.user)) return undefined;
+    if (event.projectId !== undefined && this.letNewTaskInBy(event)) return undefined;
+    return { approvals, sessionKey, project: { id: project.id } };
+  }
+
+  /** Who let this new task of someone else's project start: the person who answered the ask, or an admin in 관리자 모드. */
+  private letNewTaskInBy(event: MessageEvent): string | undefined {
+    const route = event.routeContext as { cronFire?: boolean; cronLetInBy?: string } | undefined;
+    if (event.synthetic && route?.cronFire && route.cronLetInBy) return route.cronLetInBy;
+    if (isAdminModeRoute(event) && getAdminUsers().has(event.user)) return event.user;
+    return this.instructionApprovals?.letNewTaskIn({
+      approvalId: (event.routeContext as { instructionApprovalId?: string } | undefined)?.instructionApprovalId,
+      projectId: event.projectId,
+      senderId: event.user,
+      ts: event.ts,
+      text: event.text ?? '',
+    });
   }
 
   /** A person in ADMIN_USERS sent a bare `!` (no words after it, no files) — a stop, nothing to run. */
@@ -4508,7 +4612,38 @@ export class SlackHandler {
     return !!event.user && getAdminUsers().has(event.user);
   }
 
-  /** Hold the message for the owner (`ownerApprovalHold` decided it): ask, tell the thread. */
+  /** See the gate in {@link processMessage}. Undefined = the turn may run (`build-stream-options` asks once more). */
+  private applyProjectGate(event: MessageEvent, channel: string, threadTs: string): DispatchOutcome | undefined {
+    const session = this.claudeHandler.getSession?.(channel, threadTs);
+    const refused = projectTurnRefusalOf(session, event.user);
+    if (!refused) return undefined;
+    this.markIdleIfWaiting(this.claudeHandler.getSessionKey(channel, threadTs));
+    this.mark(channel, event.ts, { off: 'eyes' });
+    const hostTurn = event.synthetic === true || event.routeContext?.hostTurn === true;
+    this.logger.info('A project’s task did not run', { channel, threadTs, refused: refused.refused, hostTurn });
+    if (!hostTurn) {
+      this.show('project refusal', () => this.slackApi.postSystemMessage(channel, refused.text, { threadTs }));
+    }
+    return { result: 'safe' };
+  }
+
+  /**
+   * A button path (choice, form, session action) marks the session working BEFORE dispatching. When nothing will run,
+   * it is put back — otherwise the card shows a session that was refused as running.
+   */
+  private markIdleIfWaiting(sessionKey: string): void {
+    const registry =
+      typeof (this.claudeHandler as any).getSessionRegistry === 'function'
+        ? (this.claudeHandler as any).getSessionRegistry()
+        : undefined;
+    if (
+      registry?.getActivityStateByKey?.(sessionKey) === 'working' &&
+      !this.requestCoordinator.isRequestActive(sessionKey)
+    ) {
+      this.claudeHandler.setActivityStateByKey(sessionKey, 'idle');
+    }
+  }
+
   /** See the gate in {@link processMessage}. Undefined = the turn may run. */
   private async applySafeguardGate(
     event: MessageEvent,
@@ -4524,16 +4659,8 @@ export class SlackHandler {
     const decision = decideSafeguardGate({ halt, hostTurn });
     if (decision === 'pass' || !halt) return undefined;
     await this.settleRefusedIncidentAttempt(event, channel, threadTs, registry);
-    // A button path (choice, form, session action) marks the session working
-    // BEFORE dispatching; nothing will run, so put it back — otherwise the card
-    // shows a halted session as running until the admin unlocks it.
     const sessionKey = this.claudeHandler.getSessionKey(channel, threadTs);
-    if (
-      registry?.getActivityStateByKey?.(sessionKey) === 'working' &&
-      !this.requestCoordinator.isRequestActive(sessionKey)
-    ) {
-      this.claudeHandler.setActivityStateByKey(sessionKey, 'idle');
-    }
+    this.markIdleIfWaiting(sessionKey);
     if (decision === 'drop') {
       this.logger.info('Safeguard halt: host turn dropped', { channel, threadTs });
       return { result: 'safe' };
@@ -4686,10 +4813,20 @@ export class SlackHandler {
     }
   }
 
+  /** Hold the message for the owner (`ownerApprovalHold` decided it): ask, tell the thread. */
   private async holdForOwnerApproval(
     event: MessageEvent,
-    { approvals, sessionKey, session }: NonNullable<ReturnType<SlackHandler['ownerApprovalHold']>>,
+    { approvals, sessionKey, session, project }: NonNullable<ReturnType<SlackHandler['ownerApprovalHold']>>,
   ): Promise<void> {
+    // A project's task whose turn would not run even with its owner's leave: they would be asked for nothing.
+    const refused = projectTurnRefusalOf(session, event.user);
+    if (refused && refused.refused !== 'not-allowed') {
+      this.logger.info('Refused: a project’s task that nothing runs in', { sessionKey, refused: refused.refused });
+      await this.slackApi
+        .postSystemMessage(event.channel, refused.text, { threadTs: event.thread_ts })
+        .catch(() => undefined);
+      return;
+    }
     let senderName: string | undefined;
     try {
       senderName = (await this.slackApi.getUserName(event.user)) || undefined;
@@ -4706,12 +4843,14 @@ export class SlackHandler {
     ) as Record<string, unknown>;
     const held = await approvals.hold({
       sessionKey,
-      session,
+      ...(session ? { session } : {}),
+      ...(project ? { project } : {}),
+      ...(event.thread_ts ? { thread: { channel: event.channel, threadTs: event.thread_ts } } : {}),
       senderId: event.user,
       senderName,
       instruction: { kind: 'message', ts: event.ts, text: event.text ?? '', at: Date.now(), event: stored },
     });
-    this.logger.info('Instruction held for the session owner’s approval', {
+    this.logger.info('Instruction held for its owner’s approval', {
       sessionKey,
       sender: event.user,
       requestId: held.requestId,
@@ -6487,8 +6626,8 @@ export class SlackHandler {
       }
 
       // #1533 — a running node card's turn has its speaker's powers: what it does not take waits for the next turn
-      // ({@link nodeCardWaitsForNextTurn}), and a turn held open only for background work ends its hold for it.
-      if (this.nodeCardWaitsForNextTurn(sessionKey, event)) {
+      // ({@link waitsForNextTurn}), and a turn held open only for background work ends its hold for it.
+      if (this.waitsForNextTurn(sessionKey, event)) {
         this.claudeHandler.requestHoldRelease?.(this.canonicalFollowupKey(sessionKey));
         return 'queued';
       }
@@ -6569,7 +6708,7 @@ export class SlackHandler {
       // #1533 (review R3 of #1553) — a node card's line runs in the order it was sent: a row sent before this one that
       // waits for a later turn (one the running turn does not take, a command) is not overtaken — this one waits behind
       // it, and the boundary runs both in that order. Checked here, with nothing but synchronous code left before the push.
-      if (this.nodeCardRowWaitsAhead(sessionKey, item, slotKey, liveTurnEpoch)) {
+      if (this.rowWaitsAhead(sessionKey, item, slotKey, liveTurnEpoch)) {
         this.logger.debug('Follow-up not steered — a node card row sent before it waits for the next turn', {
           sessionKey,
           itemId: item.id,
@@ -6695,12 +6834,12 @@ export class SlackHandler {
    *   card — the main MCP policy's user and admin bit were captured when its options were built,
    *   `ClaudeHandler.liveTurnSpeaker`). No turn running yet: the push is refused and the row waits for the turn to open
    *   (#956), where this is asked again. A handler that cannot say whom its turn runs as takes nothing (fail closed).
-   * False on any other card: nothing changes there.
+   * A project's task: {@link projectTurnWaitsFor}. False on any other card: nothing changes there.
    */
-  private nodeCardWaitsForNextTurn(sessionKey: string, event: MessageEvent): boolean {
+  private waitsForNextTurn(sessionKey: string, event: MessageEvent): boolean {
     const canonical = this.canonicalFollowupKey(sessionKey);
     const card = this.claudeHandler?.getSessionByKey?.(canonical);
-    if (!card?.nodePlacement) return false;
+    if (!card?.nodePlacement) return this.projectTurnWaitsFor(canonical, card, event.user);
     if (
       Boolean(event.files?.length) ||
       event.routeContext?.actorUnknown === true ||
@@ -6715,20 +6854,29 @@ export class SlackHandler {
   }
 
   /**
-   * #1533 (review R3 of #1553) — on a node card, does a row of `rowKey` sent before `item` still wait for a later turn
-   * (one {@link nodeCardWaitsForNextTurn} holds, a command, an author who may not interrupt)? Then `item` waits behind
-   * it: the card's line runs in the order it was sent. A row waiting for this run's input to open (#962) is not one —
+   * A project's running turn takes the words of the person it runs as, and nobody else's: what a turn may do to the
+   * project's memory goes by its speaker, and so do its key and its sandbox. Another's words are their own next turn.
+   */
+  private projectTurnWaitsFor(
+    sessionKey: string,
+    card: ConversationSession | undefined,
+    sender: string | undefined,
+  ): boolean {
+    if (!projectMembershipOf(card?.taskId)) return false;
+    const running = this.claudeHandler?.liveTurnSpeaker?.(sessionKey);
+    return running !== undefined && running !== sender;
+  }
+
+  /**
+   * #1533 (review R3 of #1553) — on a node card or a project's task, does a row of `rowKey` sent before `item` still
+   * wait for a later turn (one {@link waitsForNextTurn} holds, a command, an author who may not interrupt)? Then `item`
+   * waits behind it: the card's line runs in the order it was sent. A row waiting for this run's input to open (#962) is not one —
    * that line keeps its own order. False on any other card.
    */
-  private nodeCardRowWaitsAhead(
-    rowKey: string,
-    item: FollowupItem,
-    slotKey: string,
-    turnEpoch: number | undefined,
-  ): boolean {
+  private rowWaitsAhead(rowKey: string, item: FollowupItem, slotKey: string, turnEpoch: number | undefined): boolean {
     const queue = this.followupQueue;
     const card = this.claudeHandler?.getSessionByKey?.(this.canonicalFollowupKey(rowKey));
-    if (!queue || !card?.nodePlacement) return false;
+    if (!queue || (!card?.nodePlacement && !projectMembershipOf(card?.taskId))) return false;
     const waitingForOpen = new Set(
       (this.followupSteerOnOpen.get(slotKey) ?? [])
         .filter((row) => row.rowKey === rowKey && (row.turnEpoch === undefined || row.turnEpoch === turnEpoch))
@@ -8004,14 +8152,17 @@ export class SlackHandler {
     // No `await` since the message came in (`handleMessage`), or since the slot opened for a queued one.
     const timing = new TurnTiming();
     this.turnTimings.set(`${request.sessionKey}#${request.turnEpoch}`, timing);
+    const turn = this.openTurnOfTask(request.sessionKey, event);
+    let outcome: DispatchOutcome | undefined;
     try {
-      return await timing.follow(() =>
+      outcome = await timing.follow(() =>
         this.processMessage(event, say, {
           turnEpoch: request.turnEpoch,
           workingDirectory: request.context?.workingDirectory,
           slotKey: request.sessionKey,
         }),
       );
+      return outcome;
     } catch (error) {
       if (request.kind === 'initial') {
         // Preserve the pre-queue contract: a non-recoverable initial dispatch
@@ -8026,12 +8177,30 @@ export class SlackHandler {
       }
       return { result: 'error', reason: (error as Error)?.message ?? String(error) };
     } finally {
+      if (this.recordedTurns.get(request.sessionKey) === turn) this.recordedTurns.delete(request.sessionKey);
+      // One that the bot's own stop cut stays open: the next start tells it as it tells one a kill cut.
+      if (outcome?.result !== 'interrupted' || outcome.reason !== 'shutdown') closeRecordedTurn(turn);
       // A resume run that never reached the model took nothing over, and its
       // window must not outlive it.
       if (resumeRun && this.followupResumeRun.get(request.sessionKey)?.turnEpoch === request.turnEpoch) {
         this.followupResumeRun.delete(request.sessionKey);
       }
     }
+  }
+
+  /** The open turn of each run, by its slot: a new card's goes into its project's first record of it. */
+  private readonly recordedTurns = new Map<string, RecordedTurn>();
+
+  /** A project's task leaves word on disk that this run is open (projects/cut-turns.ts). */
+  private openTurnOfTask(slotKey: string, event: MessageEvent): RecordedTurn {
+    const turn = startedTurn(event);
+    this.recordedTurns.set(slotKey, turn);
+    openRecordedTurn(this.taskIdOf(this.canonicalFollowupKey(slotKey)), turn);
+    return turn;
+  }
+
+  private taskIdOf(sessionKey: string): string | undefined {
+    return this.claudeHandler?.getSessionByKey?.(sessionKey)?.taskId;
   }
 
   /**
@@ -8146,6 +8315,8 @@ export class SlackHandler {
     // #1466 — a dashboard send whose run this is (its epoch, or the run a post-compact replay runs in): the model has it.
     // Recorded under the slot's key (handleMessage's), which differs from the executor's while a migration is bound.
     noteInstructionReachedModel(this.boundFollowupSlot(sessionKey) ?? sessionKey, { turnEpoch, replayEpoch });
+    // The task goes on: what the last process left without an answer is taken up.
+    forgetCut(this.taskIdOf(sessionKey));
     const dispatcher = this.followupDispatcher;
     if (!dispatcher) return;
     // The executor speaks the session's canonical key; the run holds its slot
@@ -8943,7 +9114,7 @@ export class SlackHandler {
    * #1472 — does a person's command wait at the head of this session's line, one
    * that can never be pushed into a running turn (`$<skill>`, `new`, `%model …`
    * — {@link isSteerableText}; on a node card also what its running turn does not
-   * take, {@link nodeCardWaitsForNextTurn})? A turn held open only for background work then
+   * take, {@link waitsForNextTurn})? A turn held open only for background work then
    * ends its hold at its next safe boundary, so the drain runs the line.
    *
    * The head is the row the drain at the run's end would claim (the canonical
@@ -8973,7 +9144,7 @@ export class SlackHandler {
       if (!head) return false;
       const event = head.message as MessageEvent;
       // #1533 (review R3 of #1553) — what a running node card does not take waits for the next turn, as a command does.
-      if (this.isSteerableText(event) && !this.nodeCardWaitsForNextTurn(sessionKey, event)) return false;
+      if (this.isSteerableText(event) && !this.waitsForNextTurn(sessionKey, event)) return false;
       const author = event.user;
       if (!author || !this.authorizeFollowupInterrupt(sessionKey, author).allowed) return false;
       return this.authorizeFollowupDispatch(sessionKey, event, head.context).allowed;
@@ -9008,6 +9179,9 @@ export class SlackHandler {
     if (!userSettingsStore.isUserAccepted(author)) {
       return { allowed: false, reason: `<@${author}> 승인 대기 상태라 실행할 수 없습니다` };
     }
+    // A project's task that may not run (archived, deleted, another's words) keeps the item, with the reason.
+    const refused = projectTurnRefusalOf(this.claudeHandler.getSessionByKey?.(sessionKey), author);
+    if (refused) return { allowed: false, reason: refused.text };
     const validation = this.messageValidator?.validateWorkingDirectory?.(
       author,
       message.channel,
@@ -9460,6 +9634,7 @@ export class SlackHandler {
       'DM에서는 관리자만 평문 프롬프트를 사용할 수 있습니다.\n' +
       '사용 가능한 명령어:\n' +
       '• `/z help` — 전체 도움말\n' +
+      '• `dashboard` — 대시보드 로그인 링크\n' +
       '• `sessions` / `sessions public` — 세션 목록\n' +
       '• `theme set <name>` — 테마 설정\n' +
       '• `%model <v>`, `%verbosity <v>`, `%effort <v>` — 세션 설정\n' +
@@ -9992,9 +10167,9 @@ export class SlackHandler {
   /** … and how long it waits for each {@link NodeRetryWait} before the turn runs and says what is wrong (ms). */
   private static readonly NODE_WAIT_MAX_MS = { away: 24 * 60 * 60_000, held: 10 * 60_000, settling: 60_000 } as const;
 
-  /** 재개 대기 (2026-12-01) — a session this boot did not resume after an unclean end across a host boot. */
+  /** 재개 대기 (2026-12-01) — a session this boot did not resume: an unclean end across a host boot, or a damaged sessions.json. */
   private static readonly RESUME_HELD_NOTICE =
-    '⚠️ 호스트 재부팅으로 서비스가 비정상 종료된 뒤 다시 시작되어 이 세션은 *재개 대기* 중입니다. ' +
+    '⚠️ 서비스가 비정상 종료된 뒤 다시 시작되어 이 세션은 *재개 대기* 중입니다. ' +
     '같은 작업이 다시 돌다 또 멈추지 않도록 자동으로 재개하지 않았습니다. 이어서 하려면 이 스레드에 메시지를 보내 주세요.';
 
   /**
@@ -10050,6 +10225,41 @@ export class SlackHandler {
   /** The pause between two restart notices (Slack pacing; skipped for a record that posts nothing). */
   private paceCrashRecovery(): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, SlackHandler.CRASH_RECOVERY_DELAY_MS));
+  }
+
+  /** A turn of a project's task that was cut and that nothing resumes: the same words as on the project's page. */
+  private static readonly CUT_TURN_NOTICE =
+    '⚠️ 봇이 종료되어 이 작업에 보낸 지시의 답을 만들지 못했습니다(중단됨). 이어서 하려면 이 스레드에 다시 보내 주세요.';
+
+  /**
+   * The threads of the project tasks whose turn the last process did not live to end hear of it, each once: from the
+   * notice of its resume or its hold, else from this one. After {@link notifyCrashRecovery}.
+   */
+  async tellCutTurns(): Promise<number> {
+    let told = 0;
+    const keys = new Map<string | undefined, string>();
+    for (const [key, session] of this.claudeHandler.getAllSessions?.() ?? []) keys.set(session.taskId, key);
+    for (const { taskId, channelId, threadTs } of projectVault().untoldCuts()) {
+      if (!this.recovery.told.has(keys.get(taskId) ?? '') && channelId && threadTs) {
+        if (told > 0) await this.paceCrashRecovery();
+        try {
+          await this.app.client.chat.postMessage({
+            channel: channelId,
+            thread_ts: threadTs,
+            text: SlackHandler.CUT_TURN_NOTICE,
+          });
+          told++;
+        } catch (error) {
+          this.logger.warn('A project task’s thread was not told that its turn was cut — the next start tries again', {
+            taskId,
+            error: (error as Error)?.message ?? String(error),
+          });
+          continue;
+        }
+      }
+      projectVault().cutTold(taskId);
+    }
+    return told;
   }
 
   async notifyCrashRecovery(): Promise<number> {
@@ -12267,6 +12477,24 @@ export class SlackHandler {
       );
     }
     return { outcome: 'paused', inPlace: inPlace === true };
+  }
+
+  /**
+   * The task's project was archived or deleted: its turn is cut here, and nothing of it starts by itself any more — its
+   * goal, a retry it waits for, its place in its owner's line and in the lanes. A lane it works in stays its own until
+   * the cut turn and its environment hand-off have ended. Throws when one of them cannot be stopped.
+   */
+  haltTask(sessionKey: string): void {
+    const session = this.claudeHandler.getSessionByKey?.(sessionKey);
+    if (!session) return;
+    if (session.goal?.status === 'active' && !session.terminated)
+      this.pauseGoalForStop(sessionKey, session.goal.goalId);
+    this.requestCoordinator.abortSession(sessionKey, 'user-stop');
+    this.clearPendingErrorRetry(session);
+    this.userTaskQueue?.dropSession(sessionKey);
+    this.claudeHandler.saveSessions?.();
+    // Last: the lanes' ledger is a file of its own, and one that cannot be written keeps nothing above from stopping.
+    if (session.threadTs) getActiveWorkQueueHost()?.dropHolder(session.channelId, session.threadTs);
   }
 
   /**

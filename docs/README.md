@@ -14,6 +14,7 @@
 - [Context rollback](current/spec/context-rollback.md) — roll the model's context back to before an input or a work-log point (`resumeSessionAt`).
 - [dev-tools `gh` trace](current/spec/dev-tools-gh-trace.md) — `gh` outside the sandbox as the bot for every session: argv allowlist, identity, the refused set.
 - [Remote execution node](../.prd/41-remote-node-spec.md) — design, Proposed: run a card's Claude Code CLI on the owner's Mac while decisions and records stay on the main host; [architecture, trust boundary, test list](../.prd/42-remote-node-architecture.md), [ADR 0004](./adr/0004-remote-execution-node.md).
+- [Projects](../.prd/49-projects.md) — a person's own projects, each with its instructions and memory: requirements and where each is met, stored files, known limits; [ADR 0005](./adr/0005-projects-own-memory.md).
 - [goal-command/](./goal-command/) — goal command spec (top-level legacy location; new specs go under `current/`)
 
 ## 2. Stale Plans

@@ -49,7 +49,7 @@ import {
 import { loggableOptions } from './agent-runtime/claude-code/loggable-options';
 import { ExecutionContextMissingError } from './agent-runtime/execution-context';
 import { pumpFrames } from './agent-runtime/frame-pump';
-import { HELD_ANSWER_SUBTYPE } from './agent-runtime/held-answer';
+import { ANSWER_SAID_FIELD, HELD_ANSWER_SUBTYPE } from './agent-runtime/held-answer';
 import { assertNodeTurnTenantEnv, NodeTurnUnavailableError } from './agent-runtime/node-placement';
 import { permissionAdviceBoard, resolvePermissionAdvice } from './agent-runtime/policy/permission-advice';
 import type { SafetyClassifier } from './agent-runtime/policy/safety-classifier';
@@ -104,6 +104,7 @@ import {
 } from './metrics/model-registry';
 import { withBundledPlugins } from './plugin/bundled';
 import type { SdkPluginPath } from './plugin/types';
+import { projectMembershipOf } from './projects/turn';
 import { getAvailablePersonas, PromptBuilder } from './prompt-builder';
 import { resolveNodeDispatch } from './remote-node-dispatch';
 import {
@@ -719,8 +720,7 @@ function heldTurnResult(held: HeldTurn): SDKMessage {
  * .prd/49 D18 — a result the turn is held past, as the frame that says its answer now: the turn's end waits for the
  * background work, what it answered does not. `undefined` when it answered nothing (no turn ran, no healthy end).
  */
-function heldAnswerFrame(result: SDKMessage): SDKMessage | undefined {
-  const raw = result as unknown as Record<string, unknown>;
+function heldAnswerFrame(raw: Record<string, unknown>): SDKMessage | undefined {
   if (!resultRanATurn(raw) || !isHealthyTurnResult(raw) || typeof raw.result !== 'string') return undefined;
   return {
     type: 'system',
@@ -2132,6 +2132,8 @@ export class ClaudeHandler implements TurnSteeringPort {
       const heldFollowUpOwed = () =>
         nonAgentSettledDuringTurn() || (liveNonAgents.size > 0 && nonAgentSettledSeq > prevResultSeq);
       let held: HeldTurn | undefined;
+      /** The result whose answer was said last while the turn is held ({@link heldAnswerFrame}). */
+      let said: SDKMessage | undefined;
       let deferredAt = 0;
       let keepaliveCapTimer: NodeJS.Timeout | undefined;
       let keepaliveBackstopTimer: NodeJS.Timeout | undefined;
@@ -2379,7 +2381,12 @@ export class ClaudeHandler implements TurnSteeringPort {
           deferredMs: Date.now() - deferredAt,
           sessionKey: steerKey,
         });
-        return { settlement, result: errorResult ?? heldTurnResult(turn) };
+        if (errorResult) return { settlement, result: errorResult };
+        const result = heldTurnResult(turn);
+        return {
+          settlement,
+          result: said === turn.answer ? ({ ...result, [ANSWER_SAID_FIELD]: true } as unknown as SDKMessage) : result,
+        };
       };
       // A healthy result of a held turn arrived: does the hold go on past it? Decides what it waits for next.
       const holdGoesOn = (raw: Record<string, unknown>): boolean => {
@@ -2653,8 +2660,11 @@ export class ClaudeHandler implements TurnSteeringPort {
               pushedCount: channel.pushedUuids().length,
             };
             if (holdGoesOn(raw)) {
-              const answered = heldAnswerFrame(message);
-              if (answered) yield answered;
+              const answered = heldAnswerFrame(raw);
+              if (answered) {
+                said = message;
+                yield answered;
+              }
               continue;
             }
             const { settlement, result } = await endHeldTurn(held);
@@ -2725,8 +2735,11 @@ export class ClaudeHandler implements TurnSteeringPort {
                 // #1425 — a live shell or workflow: the input stays open until it settles (its settle arms the grace).
                 else if (liveNonAgents.size === 0) awaitShellFollowUpTurn();
               }
-              const answered = heldAnswerFrame(message);
-              if (answered) yield answered;
+              const answered = heldAnswerFrame(raw);
+              if (answered) {
+                said = message;
+                yield answered;
+              }
               continue;
             }
 
@@ -3454,6 +3467,7 @@ export class ClaudeHandler implements TurnSteeringPort {
     if (!slackContext) return undefined;
 
     this.sessionRegistry.writeModelCommandReceipt(slackContext.channel, slackContext.threadTs);
+    const membership = projectMembershipOf(session?.taskId);
     return {
       channel: slackContext.channel,
       threadTs: slackContext.threadTs,
@@ -3463,6 +3477,19 @@ export class ClaudeHandler implements TurnSteeringPort {
       session: this.sessionRegistry.getSessionResourceSnapshot(slackContext.channel, slackContext.threadTs),
       sessionTitle: session?.title,
       receiptFile: this.sessionRegistry.modelCommandReceiptFile(slackContext.channel, slackContext.threadTs),
+      // One that cannot be told is passed too: the server then opens neither the project's memory nor the personal one.
+      ...(membership && session?.taskId
+        ? {
+            project: {
+              id: membership.kind === 'project' ? membership.project.id : membership.projectId,
+              taskId: session.taskId,
+              // Someone let into the project may use its memory, not change it: what they would save is proposed.
+              ...(membership.kind === 'project' && slackContext.user === membership.project.ownerId
+                ? {}
+                : { suggests: true as const }),
+            },
+          }
+        : {}),
     };
   }
 }

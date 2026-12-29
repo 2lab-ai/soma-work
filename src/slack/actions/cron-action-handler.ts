@@ -161,7 +161,7 @@ export class CronActionHandler {
         return;
       }
 
-      const updated = this.storage().updateJob(owner, name, patch);
+      const updated = this.storage().updateJob(owner, name, patch, clickerId);
       if (!updated) {
         await this.notFound(respond, name);
         return;

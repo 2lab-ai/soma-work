@@ -6,7 +6,7 @@
 import { redactErrorText } from '@soma/common/logger';
 import { endEntry, enterQueue, type WorkQueueHolder } from 'somalib/work-queue/ledger';
 import { MemoryWorkQueueStore } from 'somalib/work-queue/memory-store';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { retryReasonLine } from '../../retry-reason';
 import {
   errorSpan,
@@ -419,6 +419,144 @@ describe('WorkQueueHost — an admin manages a lane (.prd/36 v2 D13)', () => {
     expect(h.host.manage('wq-9', 'cancel', 'UADMIN')).toEqual({ ok: false, code: 'UNKNOWN_ENTRY' });
     expect(h.host.manage('wq-1', 'first', 'UADMIN')).toEqual({ ok: false, code: 'NOT_WAITING' });
     expect(h.host.manage('wq-1', 'cancel', 'UADMIN')).toEqual({ ok: false, code: 'NOT_WAITING' });
+  });
+});
+
+describe('WorkQueueHost.dropHolder — a thread that was stopped for good leaves its lanes', () => {
+  const enterIn = (queue: string, holder: WorkQueueHolder, key: string) =>
+    store.mutate((l) => enterQueue(l, { queue, keys: [key], holder }, 1_000_000));
+
+  const left = () => store.read().entries.map((e) => [e.id, e.state]);
+  const twoLanes = () => {
+    const h = harness();
+    enterIn('qa-dev2', A, 'ABC-1');
+    enterIn('qa-dev2', B, 'ABC-2');
+    enterIn('deploy-dev', C, 'ABC-3');
+    enterIn('deploy-dev', A, 'ABC-4');
+    return h;
+  };
+
+  it('at rest: its running and its waiting entries end, the next in line is woken, and its thread is told nothing', () => {
+    const h = twoLanes();
+    h.probes.set('1.1', { exists: true, activity: 'idle', activityChangedAt: h.clock.now });
+    h.host.dropHolder('C1', '1.1');
+    expect(left()).toEqual([
+      ['wq-2', 'running'],
+      ['wq-3', 'running'],
+    ]);
+    expect(store.read().records.map((r) => [r.id, r.end, r.reason])).toEqual([
+      ['wq-1', 'released', 'holder-gone'],
+      ['wq-4', 'released', 'holder-gone'],
+    ]);
+    expect(h.delivered.map((d) => d.holder)).toEqual([B]);
+    expect(h.posted).toEqual([]);
+  });
+
+  it('while its cut turn still ends, it keeps the lane it runs in and waits in none; then the next one is woken', () => {
+    const h = twoLanes();
+    const since = h.clock.now;
+    h.host.dropHolder('C1', '1.1');
+    expect(left()).toEqual([
+      ['wq-1', 'running'],
+      ['wq-2', 'waiting'],
+      ['wq-3', 'running'],
+    ]);
+    expect(h.delivered).toEqual([]);
+
+    // The turn reads idle already, and its request is not over yet.
+    h.clock.now += 3_000;
+    h.probes.set('1.1', { exists: true, activity: 'idle', activityChangedAt: since + 2_000, turnRunning: true });
+    h.host.tick();
+    expect(left()[0]).toEqual(['wq-1', 'running']);
+
+    // Over: no idle grace.
+    h.clock.now += 3_000;
+    h.probes.set('1.1', { exists: true, activity: 'idle', activityChangedAt: since + 2_000, turnRunning: false });
+    h.host.tick();
+    expect(left()).toEqual([
+      ['wq-2', 'running'],
+      ['wq-3', 'running'],
+    ]);
+    expect(h.delivered.map((d) => d.holder)).toEqual([B]);
+    expect(h.posted).toEqual([]);
+  });
+
+  it('while an environment hand-off it asked for still runs, it keeps its lane', () => {
+    const h = twoLanes();
+    h.probes.set('1.1', { exists: true, activity: 'idle', activityChangedAt: h.clock.now, handoffActive: true });
+    h.host.dropHolder('C1', '1.1');
+    h.clock.now += WORK_QUEUE_IDLE_GRACE_MS * 3;
+    h.host.tick();
+    expect(left()[0]).toEqual(['wq-1', 'running']);
+    h.probes.set('1.1', { exists: true, activity: 'idle', activityChangedAt: h.clock.now, handoffActive: false });
+    h.clock.now += 3_000;
+    h.host.tick();
+    expect(left()[0]).toEqual(['wq-2', 'running']);
+    expect(h.delivered.map((d) => d.holder)).toEqual([B]);
+  });
+
+  it('a lane it gets while its cut turn still ends does not wake it', () => {
+    const h = harness();
+    h.enter(B, ['ABC-1']);
+    h.enter(A, ['ABC-2']);
+    h.done(B, 'wq-1');
+    h.host.dropHolder('C1', '1.1');
+    h.host.tick();
+    expect(left()).toEqual([['wq-2', 'running']]);
+    expect(h.delivered).toEqual([]);
+    h.probes.set('1.1', { exists: true, activity: 'idle', activityChangedAt: h.clock.now });
+    h.host.tick();
+    expect(left()).toEqual([]);
+  });
+
+  it('told to work again before that, it keeps its lane as any other thread does', () => {
+    const h = harness();
+    h.enter(A, ['ABC-1']);
+    h.probes.set('1.1', { exists: true, activity: 'idle', activityChangedAt: h.clock.now, handoffActive: true });
+    h.host.dropHolder('C1', '1.1');
+    h.clock.now += 60_000;
+    h.probes.set('1.1', { exists: true, activity: 'working', activityChangedAt: h.clock.now, handoffActive: true });
+    h.host.tick();
+    h.clock.now += 60_000;
+    h.probes.set('1.1', { exists: true, activity: 'idle', activityChangedAt: h.clock.now });
+    h.host.tick();
+    expect(left()).toEqual([['wq-1', 'running']]);
+    h.clock.now += WORK_QUEUE_IDLE_GRACE_MS;
+    h.host.tick();
+    expect(left()).toEqual([]);
+    expect(h.posted).toHaveLength(1);
+  });
+
+  it('a ledger that cannot be written is told to the caller, and the next tick gives the lane back', () => {
+    const h = harness();
+    h.enter(A, ['ABC-1']);
+    h.probes.set('1.1', { exists: true, activity: 'idle', activityChangedAt: h.clock.now });
+    const mutate = vi.spyOn(store, 'mutate').mockImplementation(() => {
+      throw new Error('the ledger is locked');
+    });
+    expect(() => h.host.dropHolder('C1', '1.1')).toThrow('the ledger is locked');
+    mutate.mockRestore();
+    h.host.tick();
+    expect(left()).toEqual([]);
+  });
+
+  it('a wake already on its way to it is dropped', () => {
+    const h = harness();
+    h.enter(A, ['ABC-1']);
+    h.enter(B, ['ABC-2']);
+    h.done(A, 'wq-1');
+    h.host.tick();
+    expect(h.delivered[0].current()).toBe(true);
+    h.host.dropHolder('C1', '2.2');
+    expect(h.delivered[0].current()).toBe(false);
+  });
+
+  it('a thread in no lane changes nothing', () => {
+    const h = harness();
+    h.enter(A, ['ABC-1']);
+    const before = store.stamp();
+    h.host.dropHolder('C1', '2.2');
+    expect(store.stamp()).toBe(before);
   });
 });
 

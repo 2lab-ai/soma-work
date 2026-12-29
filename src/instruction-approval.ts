@@ -16,6 +16,10 @@
  *                       removable on the dashboard settings page);
  *   - deny            — drop them, and tell the thread.
  *
+ * A project's task (ADR 0005) is asked of its PROJECT's owner, whoever's session it is, and so is a new task someone
+ * wants to start in it. What they allow is the project's to keep (`ProjectVault.allow`), not a session's or a trust
+ * list's: this one task (`approve`), or the whole project (`approve_project`), until it is taken back.
+ *
  * Exactly once: the Slack buttons and the dashboard route run in this one
  * daemon process, so {@link InstructionApprovals.answer} checks and decides
  * synchronously and writes the decision to disk before any side effect. A
@@ -32,6 +36,8 @@ import { atomicWriteJson, readJsonWithBackup } from '@soma/common/atomic-json';
 import { getAdminUsers } from './admin-utils';
 import { isEnvironmentUser } from './env-users';
 import { Logger } from './logger';
+import { mayInstructProjectTask } from './projects/turn';
+import { projectVault } from './projects/vault';
 import {
   buildInstructionApprovalDm,
   buildInstructionApprovalEndedDm,
@@ -42,6 +48,8 @@ import {
   instructionDecidedNotice,
   instructionHeldNotice,
   isInstructionApprovalDecision,
+  PROJECT_DECISIONS,
+  SESSION_DECISIONS,
   type SlackMessage,
 } from './slack/instruction-approval-blocks';
 
@@ -83,8 +91,12 @@ export type InstructionApprovalStatus = 'pending' | 'approved' | 'denied' | 'exp
 export interface InstructionApprovalRequest {
   requestId: string;
   sessionKey: string;
-  /** The session's owner when asked — the only one who may answer. */
+  /** The session's owner when asked (a project's request: the project's) — the only one who may answer. */
   ownerId: string;
+  /** The project whose owner is asked. */
+  projectId?: string;
+  /** The project's task the words are for; not there: they are a new task's. */
+  taskId?: string;
   requesterId: string;
   requesterName?: string;
   /** The session's Slack thread. */
@@ -113,6 +125,8 @@ export interface DashboardInstructionApproval {
   requesterName?: string;
   /** How many instructions wait. */
   count: number;
+  /** It is for a project: other answers are offered (`PROJECT_DECISIONS`). */
+  project?: true;
   /** The first instruction's words, capped. */
   preview: string;
   createdAt: number;
@@ -121,6 +135,7 @@ export interface DashboardInstructionApproval {
 
 /** The session fields the gate reads. */
 export interface InstructionGateSession {
+  taskId?: string;
   ownerId?: string;
   approvedInstructors?: string[];
   channelId?: string;
@@ -232,6 +247,12 @@ function validateDoc(raw: unknown): StoreDoc {
   return { version: 1, requests };
 }
 
+/** The project whose owner is asked, and the task the words are for (a new one: none). */
+export interface AskedProject {
+  id: string;
+  taskId?: string;
+}
+
 /** What the owner reads of one held instruction. */
 function textOf(held: HeldInstruction): string {
   return held.text;
@@ -330,6 +351,10 @@ export class InstructionApprovals {
     adminMode?: boolean;
   }): boolean {
     const { session, senderId } = input;
+    // A project's task goes by its project's list alone, its session's owner too: their permission may be taken back. An
+    // admin in 관리자 모드 is on that list by the time this is asked (`letAdminIn` in the dashboard).
+    const inProject = mayInstructProjectTask(session?.taskId, senderId);
+    if (inProject !== undefined) return inProject;
     const ownerId = session?.ownerId;
     // No owner on record (or no sender): nobody to ask, nobody to protect from.
     if (!ownerId || !senderId) return true;
@@ -360,6 +385,28 @@ export class InstructionApprovals {
     return false;
   }
 
+  /** The project a new task waits to start in, in this thread: what is written there meanwhile waits with it. */
+  newTaskWaiting(sessionKey: string): { projectId: string } | undefined {
+    for (const r of this.requests.values()) {
+      if (r.sessionKey === sessionKey && r.projectId && !r.taskId && this.isLive(r)) return { projectId: r.projectId };
+    }
+    return undefined;
+  }
+
+  /** Who let this new task of a project start, when an answered request held these very words. */
+  letNewTaskIn(input: {
+    approvalId: string | undefined;
+    projectId: unknown;
+    senderId: string;
+    ts: string;
+    text: string;
+  }): string | undefined {
+    const r = input.approvalId ? this.requests.get(input.approvalId) : undefined;
+    if (r?.status !== 'approved' || !r.projectId || r.taskId) return undefined;
+    if (r.projectId !== input.projectId || r.requesterId !== input.senderId) return undefined;
+    return r.held.some((h) => h.ts === input.ts && h.text === input.text) ? r.decidedBy : undefined;
+  }
+
   /** The request the person is waiting on in this session, if one is live. */
   private livePendingFor(sessionKey: string, requesterId: string): InstructionApprovalRequest | undefined {
     for (const r of this.requests.values()) {
@@ -381,6 +428,9 @@ export class InstructionApprovals {
       ...(r.decision ? { decision: r.decision } : {}),
       ...(r.decidedVia ? { decidedVia: r.decidedVia } : {}),
       ...(r.decidedBy ? { decidedBy: r.decidedBy } : {}),
+      ...(r.projectId
+        ? { project: { name: projectVault().get(r.projectId)?.name ?? '', newTask: r.taskId === undefined } }
+        : {}),
     };
   }
 
@@ -395,12 +445,24 @@ export class InstructionApprovals {
    */
   async hold(input: {
     sessionKey: string;
-    session: InstructionGateSession;
+    /** None for a project's new task. */
+    session?: InstructionGateSession;
+    /** Asked of its owner instead of the session's. */
+    project?: AskedProject;
+    /** The thread, when there is no session to tell it. */
+    thread?: { channel: string; threadTs: string };
     senderId: string;
     senderName?: string;
     instruction: HeldInstruction;
   }): Promise<HoldResult> {
-    const { sessionKey, session, senderId, instruction } = input;
+    const { sessionKey, session, project, senderId, instruction } = input;
+    const thread =
+      session?.channelId && session.threadTs
+        ? { channel: session.channelId, threadTs: session.threadTs }
+        : input.thread;
+    const title = session?.summaryTitle || session?.title;
+    const ownerId = project ? projectVault().get(project.id)?.ownerId : session?.ownerId;
+    if (!ownerId) throw new Error('instruction approvals: there is nobody to ask');
     const t = this.now();
     this.endExpired(sessionKey, senderId);
     let request = this.livePendingFor(sessionKey, senderId);
@@ -409,11 +471,12 @@ export class InstructionApprovals {
       request = {
         requestId: `iap_${randomUUID().replace(/-/g, '')}`,
         sessionKey,
-        ownerId: session.ownerId as string,
+        ownerId,
+        ...(project ? { projectId: project.id, ...(project.taskId ? { taskId: project.taskId } : {}) } : {}),
         requesterId: senderId,
         ...(input.senderName ? { requesterName: input.senderName } : {}),
-        ...(session.channelId && session.threadTs ? { channel: session.channelId, threadTs: session.threadTs } : {}),
-        ...((session.summaryTitle || session.title) && { sessionTitle: session.summaryTitle || session.title }),
+        ...(thread ?? {}),
+        ...(title ? { sessionTitle: title } : {}),
         held: [],
         createdAt: t,
         expiresAt: t + this.ttlMs,
@@ -440,10 +503,10 @@ export class InstructionApprovals {
       ),
     );
     if (created) {
-      const thread = this.threadOf(request);
-      if (thread) {
+      const asksIn = this.threadOf(request);
+      if (asksIn) {
         await this.bestEffort('thread notice', () =>
-          this.deps.postThreadNotice?.(thread, instructionHeldNotice(request)),
+          this.deps.postThreadNotice?.(asksIn, instructionHeldNotice(request)),
         );
       }
       await this.askOwner(request);
@@ -547,6 +610,8 @@ export class InstructionApprovals {
     if (!actor || !isInstructionApprovalDecision(decision)) return { ok: false, reason: 'invalid' };
     const request = this.requests.get(requestId);
     if (!request) return { ok: false, reason: 'not_found' };
+    const offered: readonly InstructionApprovalDecision[] = request.projectId ? PROJECT_DECISIONS : SESSION_DECISIONS;
+    if (!offered.includes(decision)) return { ok: false, reason: 'invalid' };
     const decidesForEnvironment = isEnvironmentUser(request.ownerId) && getAdminUsers().has(actor);
     // Z 2026-11-27 — an admin in 관리자 모드 (the dashboard route checked it) decides this request for any owner — but
     // "항상 승인" rewrites the owner's own trust list for every later session: that stays the owner's (review R1).
@@ -567,7 +632,7 @@ export class InstructionApprovals {
       return { ok: false, reason: 'changed', request };
     }
     const session = this.deps.getSession(request.sessionKey);
-    if (decision !== 'deny' && (!session || session.ownerId !== request.ownerId)) {
+    if (decision !== 'deny' && !this.stillThere(request, session)) {
       // Closed (or handed to someone else) since: there is nothing to run the words in.
       request.status = 'expired';
       request.decidedAt = this.now();
@@ -587,6 +652,7 @@ export class InstructionApprovals {
     request.decidedAt = this.now();
     try {
       this.save();
+      if (request.projectId) this.letIntoProject(request);
     } catch (error) {
       // Not on disk: undo it in memory, so neither surface reports an answer a restart would forget.
       request.status = 'pending';
@@ -594,6 +660,7 @@ export class InstructionApprovals {
       delete request.decidedBy;
       delete request.decidedVia;
       delete request.decidedAt;
+      this.saveQuietly('undo');
       logger.error('Instruction approval refused — the decision could not be saved', {
         requestId,
         error: error instanceof Error ? error.message : String(error),
@@ -626,6 +693,31 @@ export class InstructionApprovals {
     this.deps.broadcast?.();
     logger.info('Instruction approval answered', { requestId, decision, surface, held: request.held.length });
     return { ok: true, decision, request, done: this.afterAnswer(request, notes) };
+  }
+
+  /** Is there still something to run the words in: the owner's session, or a project of theirs that takes work? */
+  private stillThere(request: InstructionApprovalRequest, session: InstructionGateSession | undefined): boolean {
+    if (!request.projectId) return !!session && session.ownerId === request.ownerId;
+    const project = projectVault().get(request.projectId);
+    if (project?.status !== 'active' || project.ownerId !== request.ownerId) return false;
+    return !request.taskId || session?.taskId === request.taskId;
+  }
+
+  /** The project keeps the permission. A new task's own is kept with its record, once it has one (`letNewTaskIn`). */
+  private letIntoProject(request: InstructionApprovalRequest): void {
+    if (!request.projectId || request.decision === 'deny') return;
+    const wholeProject = request.decision === 'approve_project';
+    if (!wholeProject && !request.taskId) return;
+    const allowed = projectVault().allow(
+      request.projectId,
+      {
+        userId: request.requesterId,
+        ...(request.requesterName ? { name: request.requesterName } : {}),
+        by: request.decidedBy ?? request.ownerId,
+      },
+      wholeProject ? undefined : request.taskId,
+    );
+    if (!allowed.ok) throw new Error(allowed.message);
   }
 
   private approveForSession(request: InstructionApprovalRequest, session: InstructionGateSession): void {
@@ -693,9 +785,21 @@ export class InstructionApprovals {
 
   /** The live requests of one session, for its dashboard card (oldest first). */
   pendingFor(sessionKey: string): DashboardInstructionApproval[] {
+    return this.pending((r) => r.sessionKey === sessionKey);
+  }
+
+  /** The live requests of one project, its new tasks' too, with the thread of each. */
+  pendingForProject(projectId: string): (DashboardInstructionApproval & { sessionKey: string; newTask: boolean })[] {
+    return this.pending((r) => r.projectId === projectId).flatMap((asked) => {
+      const r = this.requests.get(asked.requestId);
+      return r ? [{ ...asked, sessionKey: r.sessionKey, newTask: r.taskId === undefined }] : [];
+    });
+  }
+
+  private pending(which: (request: InstructionApprovalRequest) => boolean): DashboardInstructionApproval[] {
     const out: DashboardInstructionApproval[] = [];
     for (const r of this.requests.values()) {
-      if (r.sessionKey !== sessionKey || !this.isLive(r)) continue;
+      if (!this.isLive(r) || !which(r)) continue;
       const first = r.held[0] ? textOf(r.held[0]).trim() : '';
       out.push({
         requestId: r.requestId,
@@ -703,6 +807,7 @@ export class InstructionApprovals {
         requesterId: r.requesterId,
         ...(r.requesterName ? { requesterName: r.requesterName } : {}),
         count: r.held.length,
+        ...(r.projectId ? { project: true as const } : {}),
         preview: first.length > PREVIEW_CHARS ? `${first.slice(0, PREVIEW_CHARS)}…` : first,
         createdAt: r.createdAt,
         expiresAt: r.expiresAt,

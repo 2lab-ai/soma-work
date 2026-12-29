@@ -31,6 +31,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { type Browser, type BrowserContextOptions, chromium, devices, type Page, webkit } from 'playwright';
+import { signedIn } from './screenshot-sign-in';
 
 /** Page global (the dashboard's inline script). */
 declare const ntShowToast: (data: { status: string; permalink?: string }, channelName: string) => void;
@@ -467,7 +468,7 @@ async function main() {
   ];
   try {
     for (const [name, type] of engines) {
-      const browser = await type.launch({ headless: true });
+      const browser = signedIn(await type.launch({ headless: true }));
       try {
         await pcChecks(browser, name);
         await phoneChecks(browser, name, name === 'webkit' ? 'iPhone 13' : 'Pixel 7');

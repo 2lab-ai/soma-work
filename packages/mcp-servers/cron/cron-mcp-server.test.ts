@@ -51,6 +51,16 @@ describe('handleCreate', () => {
     } catch {}
   });
 
+  it('a job made in a project’s task is the project’s: the host says which, never the model', () => {
+    const args = { name: 'a', expression: '0 9 * * *', prompt: 'hi', projectId: 'p-forged', project_id: 'p-forged' };
+    handleCreate(args, baseContext, storage);
+    handleCreate({ ...args, name: 'b' }, { ...baseContext, projectId: 'p-1' }, storage);
+    expect(storage.getAll().map((job) => [job.name, job.projectId])).toEqual([
+      ['a', undefined],
+      ['b', 'p-1'],
+    ]);
+  });
+
   // --- Validation: required args ---
 
   it('rejects missing name', () => {
@@ -624,6 +634,16 @@ describe('handleUpdate', () => {
     const r = handleUpdate({ name: 'daily', owner: 'U_OWNER', model_type: 'fast' }, adminContext, storage);
     expect(r.isError).toBe(false);
     expect(storage.getJobsByOwner('U_OWNER')[0].modelConfig).toEqual({ type: 'fast' });
+  });
+
+  it('the job says whose words it carries: an admin’s edit marks it, the owner’s own does not', () => {
+    seedJob(storage);
+    handleUpdate({ name: 'daily', prompt: 'mine', threadTs: '1.2' }, ownerContext, storage);
+    expect(storage.getAll()[0].editedByOther).toBeUndefined();
+    handleUpdate({ name: 'daily', owner: 'U_OWNER', channel: 'C222', threadTs: '9.9' }, adminContext, storage);
+    expect(storage.getAll()[0]).toMatchObject({ threadTs: '9.9', editedByOther: true });
+    handleUpdate({ name: 'daily', prompt: 'mine again' }, ownerContext, storage);
+    expect(storage.getAll()[0].editedByOther).toBeUndefined();
   });
 
   it('admin without owner param does not silently edit others — requires owner', () => {

@@ -96,6 +96,8 @@ function load(inject: Record<string, unknown>): InstrClient {
   const body = `${clientVar('AC_SIBLING')}
 ${clientVar('INSTRUCTION_APPROVAL_CHOICES')}
 ${clientVar('INSTRUCTION_APPROVAL_SENT')}
+${clientVar('PROJECT_APPROVAL_CHOICES')}
+${clientVar('PROJECT_APPROVAL_SENT')}
 var _acState = Object.create(null);
 ${FNS.map(clientFn).join('\n')}
 return { ${FNS.join(', ')} };`;
@@ -376,9 +378,9 @@ describe('dashboard instruction approvals — board, route, shipped client (#767
     const d = load({ _viewerUserId: 'U1', isSiblingSession: () => false }).acInstructionApprovalData(c, a);
     expect(d).toMatchObject({ kind: 'question', id: a.requestId, allowOther: false });
     expect(d.canAnswer).toBeUndefined();
-    expect(d.choices.map((x: any) => x.id)).toEqual([...blocks.INSTRUCTION_APPROVAL_DECISIONS]);
+    expect(d.choices.map((x: any) => x.id)).toEqual([...blocks.SESSION_DECISIONS]);
     expect(d.choices.map((x: any) => x.label)).toEqual(
-      blocks.INSTRUCTION_APPROVAL_DECISIONS.map((id) => blocks.INSTRUCTION_APPROVAL_LABELS[id]),
+      blocks.SESSION_DECISIONS.map((id) => blocks.INSTRUCTION_APPROVAL_LABELS[id]),
     );
     expect(d.question).toContain('Helper');
     expect(d.description).toContain('배포해줘');
@@ -397,6 +399,24 @@ describe('dashboard instruction approvals — board, route, shipped client (#767
     }).acInstructionApprovalData(c, a);
     expect(admin.canAnswer).toBeUndefined();
     expect(admin.choices.map((x: any) => x.id)).toEqual(['approve', 'approve_session', 'deny']);
+  });
+
+  it('a project’s task: this task alone, the project from now on, or no; the project’s owner is who answers', async () => {
+    const c = await card();
+    const a = { ...c.pendingInstructionApprovals[0], project: true };
+    const own = load({ _viewerUserId: 'U1', isSiblingSession: () => false });
+    const d = own.acInstructionApprovalData(c, a);
+    expect(d.choices.map((x: any) => x.id)).toEqual(['approve', 'approve_project', 'deny']);
+    expect(d.canAnswer).toBeUndefined();
+    const other = load({ _viewerUserId: 'U2', isSiblingSession: () => false }).acInstructionApprovalData(c, a);
+    expect(other.canAnswer).toContain('프로젝트를 만든 사람만 응답할 수 있습니다');
+    // An answer that is another kind of card's is not sent.
+    const client = load({
+      _viewerUserId: 'U1',
+      isSiblingSession: () => false,
+      _sessionCache: { [key]: { ...c, pendingInstructionApprovals: [a] } },
+    });
+    expect(await client.answerInstructionApproval(key, a.requestId, 'approve_session')).toBeNull();
   });
 
   it('T3 — answered on the dashboard: released, the DM rewritten, the card leaves; a second answer is 409', async () => {

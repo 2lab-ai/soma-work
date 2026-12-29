@@ -34,6 +34,7 @@ src/                                # TypeScript 소스
 ├── prompt/                         # 시스템 프롬프트 + workflows/
 ├── persona/                        # 봇 페르소나
 ├── sandbox/                        # 실행 샌드박스 게이트
+├── projects/                       # 프로젝트: 자기 메모리를 가진 작업 묶음 (저장소, 소속, 턴 검사)
 ├── metrics/                        # 토큰/비용 텔레메트리
 ├── notification-channels/          # Slack · DM · Telegram · Webhook 라우팅
 ├── local-harness/                  # soma-work 전용 플러그인 `local` (하네스 스킬: auto-es, cron, learn, using-user-skills)

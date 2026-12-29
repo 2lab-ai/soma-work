@@ -35,6 +35,7 @@ src/                                # TypeScript source
 │   └── workflows/                  # Dispatch workflow prompts
 ├── persona/                        # Bot personas
 ├── sandbox/                        # Execution sandbox gate
+├── projects/                       # Projects: a person's tasks with a memory of their own (vault, membership, turn check)
 ├── metrics/                        # Token/cost telemetry
 ├── notification-channels/          # Slack · DM · Telegram · Webhook routing
 ├── local-harness/                  # soma-work-only plugin `local` (harness skills: auto-es, cron, learn, using-user-skills)

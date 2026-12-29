@@ -496,7 +496,7 @@ describe('work log raw route behind the canonical-origin redirect', () => {
   });
 });
 
-describe('work log read authorization with auth disabled', () => {
+describe('work log read authorization with no login configured', () => {
   let web: typeof import('../web-server');
 
   beforeEach(async () => {
@@ -517,16 +517,11 @@ describe('work log read authorization with auth disabled', () => {
     fs.rmSync(paths.dataDir, { recursive: true, force: true });
   });
 
-  it('mode none (no viewer token, no OAuth) reads as admin, as today', async () => {
-    const res = await web.injectWebServer({ method: 'GET', url: '/api/dashboard/session/conv-1/worklog' });
-    expect(res.statusCode).toBe(200);
-    expect(JSON.parse(res.body)).toEqual({ entries: [], hasMore: false });
-  });
-
-  it('mode none: the raw route reads as admin too (404 = no such entry, not 401/403)', async () => {
-    const res = await web.injectWebServer({ method: 'GET', url: '/api/dashboard/session/conv-1/worklog/1/raw' });
-    expect(res.statusCode).toBe(404);
-    expect(res.headers['cache-control']).toBe('no-store');
+  it('a dashboard with no login configured reads nothing without a sign-in', async () => {
+    for (const url of ['/api/dashboard/session/conv-1/worklog', '/api/dashboard/session/conv-1/worklog/1/raw']) {
+      const res = await web.injectWebServer({ method: 'GET', url });
+      expect(res.statusCode).toBe(401);
+    }
   });
 });
 

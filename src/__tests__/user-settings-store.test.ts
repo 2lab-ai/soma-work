@@ -498,6 +498,19 @@ describe('epicTasks (E4 ④a-2)', () => {
   });
 });
 
+describe('projects', () => {
+  it('is off by default and for anything stored that is not exactly true; set on and off', () => {
+    const store = makeStore();
+    expect(store.getUserProjects('U1')).toBe(false);
+    store.setUserProjects('U1', true);
+    expect(store.getUserProjects('U1')).toBe(true);
+    store.setUserProjects('U1', false);
+    expect(store.getUserProjects('U1')).toBe(false);
+    (store as any).settings.U1.projects = 'yes';
+    expect(store.getUserProjects('U1')).toBe(false);
+  });
+});
+
 describe('Sandbox + network toggles', () => {
   it('defaults sandbox to ON (disabled=false) and network to ON (disabled=false)', () => {
     const store = makeStore();

@@ -94,7 +94,7 @@ describe('migrateCronOpusOnce', () => {
     migrateCronOpusOnce({ cronFile, dataDir });
 
     const storage = new CronStorage(cronFile);
-    storage.updateJob('U2', 'fast', { modelConfig: { type: 'fast' } });
+    storage.updateJob('U2', 'fast', { modelConfig: { type: 'fast' } }, 'U2');
     expect(migrateCronOpusOnce({ cronFile, dataDir }).status).toBe('skipped');
 
     expect(new CronStorage(cronFile).getAll().find((j) => j.name === 'fast')?.modelConfig).toEqual({ type: 'fast' });
@@ -135,7 +135,7 @@ describe('migrateCronOpusOnce', () => {
     expect(marker.previous).toHaveLength(4);
     expect(fs.readFileSync(cronFile, 'utf8')).toBe(before);
 
-    new CronStorage(cronFile).updateJob('U2', 'custom', { modelConfig: { type: 'fable' } });
+    new CronStorage(cronFile).updateJob('U2', 'custom', { modelConfig: { type: 'fable' } }, 'U2');
     expect(migrateCronOpusOnce({ cronFile, dataDir }).status).toBe('skipped');
     const jobs = new CronStorage(cronFile).getAll();
     expect(jobs.find((j) => j.name === 'custom')?.modelConfig).toEqual({ type: 'fable' });

@@ -148,10 +148,12 @@ export type AgentStreamEvent =
        * result with `is_error`, or a `terminal_reason` other than `completed`). Absent on a healthy end.
        */
       unhealthy?: true;
+      /** `finalText` was given already, as an `answer`: the turn ends on it and says nothing new. */
+      answered?: true;
     }
   // An answer given while the turn stays open for its background work: final
   // for what was asked, but not the turn's end. No usage: `result` carries the
-  // turn's, once. The text of a later `answer` or of `result` may repeat it.
+  // turn's, once.
   | { type: 'answer'; finalText: string }
   | { type: 'status'; status: 'working' | 'compacting' | 'compact_done' | string }
   | {

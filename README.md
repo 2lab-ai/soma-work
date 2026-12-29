@@ -86,11 +86,11 @@ You run it on your own machine. From source, today (Node.js 20+):
 ```bash
 git clone https://github.com/2lab-ai/soma-work.git && cd soma-work
 npm install && npm run build
-cp .env.example .env    # SLACK_BOT_TOKEN, SLACK_APP_TOKEN, BASE_DIRECTORY
+cp .env.example .env    # SLACK_BOT_TOKEN, SLACK_APP_TOKEN, BASE_DIRECTORY, ADMIN_USERS (your Slack user id)
 npm run dev
 ```
 
-The dashboard is at `http://127.0.0.1:3000/dashboard` (port 33000 off `main`). Full guide: [Running soma-work](docs/misc/guides/setup.md).
+The dashboard is at `http://127.0.0.1:3000/dashboard` (port 33000 off `main`). To sign in, type `dashboard` to the bot in Slack and open the link it sends. Full guide: [Running soma-work](docs/misc/guides/setup.md).
 
 ## Only the workflow
 

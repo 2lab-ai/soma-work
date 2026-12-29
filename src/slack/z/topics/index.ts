@@ -21,6 +21,7 @@ import { createMemoryTopicBinding } from './memory-topic';
 import { createModelTopicBinding } from './model-topic';
 import { createNotifyTopicBinding } from './notify-topic';
 import { createPersonaTopicBinding } from './persona-topic';
+import { createProjectsTopicBinding } from './projects-topic';
 import { createSandboxTopicBinding } from './sandbox-topic';
 import { createThemeTopicBinding } from './theme-topic';
 import { createUsageTopicBinding } from './usage-topic';
@@ -45,6 +46,7 @@ export function registerAllTopics(registry: ZTopicRegistry): void {
   registry.register(createPersonaTopicBinding());
   registry.register(createSandboxTopicBinding());
   registry.register(createEpicTasksTopicBinding());
+  registry.register(createProjectsTopicBinding());
   registry.register(createThemeTopicBinding());
   registry.register(createUsageTopicBinding());
   registry.register(createVerbosityTopicBinding());

@@ -14,6 +14,7 @@ const EXPECTED_TOPICS = [
   'model',
   'notify',
   'persona',
+  'projects',
   'sandbox',
   'theme',
   'usage',

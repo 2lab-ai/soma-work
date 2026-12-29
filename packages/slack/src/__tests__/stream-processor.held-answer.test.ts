@@ -17,12 +17,15 @@ const tool = { type: 'tool_call', toolCallId: 'tu', name: 'Bash', input: {} } as
 const answer = (finalText: string) => ({ type: 'answer', finalText }) as AgentStreamEvent;
 const result = (finalText: string) =>
   ({ type: 'result', stopReason: 'end_turn', finalText, durationMs: 900 }) as AgentStreamEvent;
+/** The turn ends on an answer it has given. */
+const ended = (finalText: string) => ({ ...result(finalText), answered: true }) as AgentStreamEvent;
 
 interface Opts {
   verbosity?: number;
   isUserInputTurn?: boolean;
   hostChoicePosted?: () => boolean;
   callbacks?: StreamCallbacks;
+  context?: Partial<StreamContext>;
 }
 
 async function run(source: (posts: () => string[]) => AsyncGenerator<AgentStreamEvent>, opts: Opts = {}) {
@@ -41,8 +44,9 @@ async function run(source: (posts: () => string[]) => AsyncGenerator<AgentStream
     workLog: (e: WorkLogInput) => void log.push([e.kind, String(e.text)]),
     ...(opts.isUserInputTurn === undefined ? {} : { isUserInputTurn: opts.isUserInputTurn }),
     ...(opts.hostChoicePosted ? { hostChoicePosted: opts.hostChoicePosted } : {}),
+    ...opts.context,
   };
-  const ended = await new AgentStreamProcessor({
+  const over = await new AgentStreamProcessor({
     onAssistantText: (s) => void said.push([s.text, s.shown]),
     ...opts.callbacks,
   })
@@ -51,7 +55,7 @@ async function run(source: (posts: () => string[]) => AsyncGenerator<AgentStream
       (r) => r.collectedText,
       (e: Error) => `threw: ${e.message}`,
     );
-  return { posts: posts(), log, said, ended };
+  return { posts: posts(), log, said, ended: over };
 }
 
 describe('an answer given while the turn stays open', () => {
@@ -84,7 +88,7 @@ describe('an answer given while the turn stays open', () => {
     const { posts, log } = await run(async function* () {
       yield text('Merged.');
       yield answer('Merged.');
-      yield result('Merged.');
+      yield ended('Merged.');
     });
     expect(posts).toEqual(['Merged.']);
     expect(log).toEqual([['final', 'Merged.']]);
@@ -102,13 +106,17 @@ describe('an answer given while the turn stays open', () => {
   });
 
   it('one the stream never carried is posted once, its end included', async () => {
-    const { posts, log, ended } = await run(async function* () {
+    const {
+      posts,
+      log,
+      ended: over,
+    } = await run(async function* () {
       yield answer('Merged.');
-      yield result('Merged.');
+      yield ended('Merged.');
     });
     expect(posts).toEqual(['Merged.']);
     expect(log).toEqual([['final', 'Merged.']]);
-    expect(ended).toBe('Merged.');
+    expect(over).toBe('Merged.');
   });
 
   it('the same words said again as a new answer are posted again', async () => {
@@ -122,17 +130,17 @@ describe('an answer given while the turn stays open', () => {
     expect(posts).toEqual(['Still running.', 'Still running.']);
   });
 
-  it('the same words given twice without being streamed are two answers; the end naming them is none', async () => {
+  it.each([
+    ['the end repeating one adds nothing', ended, 2],
+    ['a new one at the end is one more', result, 3],
+  ])('the same words given twice without being streamed are two answers; %s', async (_name, end, times) => {
     const { posts, log } = await run(async function* () {
       yield answer('Still running.');
       yield answer('Still running.');
-      yield result('Still running.');
+      yield end('Still running.');
     });
-    expect(posts).toEqual(['Still running.', 'Still running.']);
-    expect(log).toEqual([
-      ['final', 'Still running.'],
-      ['final', 'Still running.'],
-    ]);
+    expect(posts).toEqual(Array(times).fill('Still running.'));
+    expect(log).toEqual(Array(times).fill(['final', 'Still running.']));
   });
 
   it('a later part of the turn that ends on no text falls back on its own last words, never on earlier ones', async () => {
@@ -161,7 +169,7 @@ describe('an answer given while the turn stays open', () => {
       yield answer('Watching CI.');
       yield text('Let me read the log.');
       yield tool;
-      yield result('Watching CI.');
+      yield ended('Watching CI.');
     });
     expect(posts).toEqual(['Watching CI.']);
   });
@@ -171,7 +179,7 @@ describe('an answer given while the turn stays open', () => {
       async function* () {
         yield text('Merged.');
         yield answer('Merged.');
-        yield result('Merged.');
+        yield ended('Merged.');
       },
       { verbosity: getVerbosityFlags('verbose') },
     );
@@ -182,7 +190,7 @@ describe('an answer given while the turn stays open', () => {
     const { posts } = await run(async function* () {
       yield text('Prompt is too long');
       yield answer('Prompt is too long');
-      yield result('Prompt is too long');
+      yield ended('Prompt is too long');
     });
     expect(posts).toEqual([]);
   });
@@ -192,7 +200,7 @@ describe('an answer given while the turn stays open', () => {
       async function* () {
         yield text('Which one?');
         yield answer('Which one?');
-        yield result('Which one?');
+        yield ended('Which one?');
       },
       { hostChoicePosted: () => true },
     );
@@ -208,7 +216,7 @@ describe('an answer given while the turn stays open', () => {
         yield text('Merged.');
         yield answer('Merged.');
         seen.push(now());
-        yield result('Merged.');
+        yield ended('Merged.');
       },
       { callbacks: { buildFinalResponseFooter } },
     );
@@ -229,24 +237,16 @@ describe('in the turn’s stream message', () => {
       }),
       answered: vi.fn((turnId: string) => void calls.push(`answered ${turnId}`)),
     };
-    async function* events() {
-      yield text('Merged.');
-      yield answer('Merged.');
-      yield text('CI is green.');
-      yield result('CI is green.');
-    }
-    const context = {
-      channel: 'C1',
-      threadTs: 'T1',
-      sessionKey: 'C1:T1',
-      sessionId: 's1',
-      incidentAttempt: false,
-      logVerbosity: LOG_MINIMAL,
-      say: vi.fn(),
-      turnId: 'turn-1',
-      threadPanel,
-    } as unknown as StreamContext;
-    await new AgentStreamProcessor({}).process(events(), context, new AbortController().signal);
+    const { ended: over } = await run(
+      async function* () {
+        yield text('Merged.');
+        yield answer('Merged.');
+        yield text('CI is green.');
+        yield result('CI is green.');
+      },
+      { context: { turnId: 'turn-1', threadPanel } },
+    );
+    expect(over).toBe('Merged.\nCI is green.');
     expect(calls).toEqual(['Merged.', 'answered turn-1', 'CI is green.']);
   });
 });
@@ -276,7 +276,7 @@ describe('silence after the answer', () => {
     const { posts } = await run(async function* () {
       yield text('No response requested.');
       yield answer('No response requested.');
-      yield result('No response requested.');
+      yield ended('No response requested.');
     });
     expect(posts).toEqual(['No response requested.']);
   });
@@ -298,7 +298,7 @@ describe('silence after the answer', () => {
         yield tool;
         yield text('(no message)');
         yield answer('(no message)');
-        yield result('(no message)');
+        yield ended('(no message)');
       },
       { isUserInputTurn: false },
     );

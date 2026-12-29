@@ -336,6 +336,21 @@ describe('ntOnLaunched — a launched task is a toast with 카드 열기 and the
     expect(TEMPLATE).not.toContain('function ntOpenLaunched(');
   });
 
+  it('a task its project’s owner is asked for: said so, with no card to open', () => {
+    const l = launch();
+    l.run(
+      { status: 'held', channel: 'C1', permalink: 'https://slack.test/p1', sessionKey: 'k1' },
+      {},
+      pending('nt-launch:a'),
+    );
+    expect(l.toasts).toHaveLength(1);
+    expect(l.toasts[0][0]).toMatchObject({
+      title: '프로젝트를 만든 사람에게 물었어요',
+      description: '허락하면 작업이 시작됩니다',
+    });
+    expect(l.toasts[0][0]).not.toHaveProperty('action');
+  });
+
   // #640 R1 (astra P2): a dashboard task created but not started keeps its instruction — given back to the
   // dialog as a new request (the task it made stays), and the toast says so.
   it('a dashboard task that did not start gives its instruction back and says why', () => {

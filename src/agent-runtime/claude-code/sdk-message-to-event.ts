@@ -35,7 +35,7 @@
  */
 
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
-import { HELD_ANSWER_SUBTYPE } from '../held-answer';
+import { ANSWER_SAID_FIELD, HELD_ANSWER_SUBTYPE } from '../held-answer';
 import { readUuidList, STEER_SETTLEMENT_SUBTYPE } from '../steer-settlement';
 import type { AgentContent, AgentStopReason, AgentStreamEvent, AgentUsage } from '../stream-types';
 import { isHealthyTurnResult } from '../turn-result-health';
@@ -552,6 +552,7 @@ export function createSdkMessageMapper(deps: SdkMessageMapperDeps): SdkMessageMa
         durationMs: typeof m.duration_ms === 'number' ? m.duration_ms : undefined,
         usage,
         ...unhealthy,
+        ...(m[ANSWER_SAID_FIELD] === true ? { answered: true as const } : {}),
       });
     } else if (isError) {
       events.push({
