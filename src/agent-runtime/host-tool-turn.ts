@@ -243,14 +243,16 @@ export async function runHostToolTurn(input: HostToolTurnInput): Promise<HostToo
       const limit = message.subtype === 'error_max_turns';
       // A piece can come as a `success` too, when the turn was stopped while it was written.
       const failed = !isHealthyTurnResult(message as unknown as Record<string, unknown>);
-      const errors = 'errors' in message && Array.isArray(message.errors) ? message.errors.join('\n') : undefined;
-      const why = silent
-        ? [SILENT, errors].filter(Boolean).join(': ')
-        : errors || (message.subtype === 'success' ? message.result : undefined);
+      // The result of a `success` that is an error says what went wrong; of any other it is words of the reply.
+      const words = message.subtype === 'success' ? message.result?.trim() : undefined;
+      const piece = message.is_error ? undefined : words;
+      const listed = 'errors' in message && Array.isArray(message.errors) ? message.errors.join('\n') : undefined;
+      const errors = listed || (message.is_error ? words : undefined);
+      const why = silent ? [SILENT, errors].filter(Boolean).join(': ') : errors;
       end = {
         end: limit ? 'limit' : failed ? 'failed' : 'done',
         // Without words in the result, the newest there are; what was said before a tool call is no answer.
-        text: message.subtype === 'success' && !failed ? message.result?.trim() || growing || whole : growing || said,
+        text: failed ? growing || piece || said : piece || growing || whole,
         ...(failed && !limit ? { error: why } : {}),
       };
       // The one turn is over: nothing after it is this turn's.
@@ -268,7 +270,7 @@ export async function runHostToolTurn(input: HostToolTurnInput): Promise<HostToo
   // Stopped, or given up for its silence, when the answer was already whole: then it is the answer. To ask the model again
   // would cost the person a second one to the same words.
   if (input.signal.aborted && end?.end !== 'done') {
-    return { end: 'stopped', text: growing || said, ...(usage ? { usage } : {}) };
+    return { end: 'stopped', text: end?.text || growing || said, ...(usage ? { usage } : {}) };
   }
   return {
     ...(end ?? { end: 'failed', text: growing || said, error: silent ? SILENT : 'the turn ended without a result' }),

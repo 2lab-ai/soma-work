@@ -110,8 +110,9 @@ the 프로젝트 entry of [architecture.md](../misc/reference/architecture.md) �
 - Every turn asks the vault. While the vault's folder cannot be listed, no turn starts for anyone, also for tasks of
   people who have no project. A single damaged project stops only its own tasks.
 - A task that was put into a project after it started keeps what it had read before in its conversation. A turn that runs
-  at that moment ends as it began. So a task that may be running outside the sandbox (its person has the sandbox off) is put
-  in only while it rests: no turn runs or starts, and no words wait for one (`cardGoesOn`).
+  at that moment ends as it began. It may run outside the sandbox, for its person or for an admin who instructs it. So on a host
+  that allows the sandbox to be off (`SOMA_SANDBOX_OFF_ALLOWED`) a task is put in only while it rests: no turn runs or
+  starts, and no words wait for one (`cardGoesOn`) or are on their way (`isMessageOnTheWay`).
 - Files are not separated by project: all tasks of a person share `/tmp/{uid}`.
 - The conversation and the work log of a project's task follow the rules of any task. The work log names a
   `PROJECT_MEMORY` call and its operation, without its words or its answer; what a task repeats in its conversation stays

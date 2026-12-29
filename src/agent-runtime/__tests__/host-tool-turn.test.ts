@@ -358,6 +358,19 @@ describe('how it ends', () => {
       const piece = runHostToolTurn(input());
       await vi.advanceTimersByTimeAsync(SILENT_MAX_MS);
       expect(await piece).toMatchObject({ end: 'failed', text: 'Half', error: expect.stringContaining('nothing') });
+      // Its words are kept, also those that came in no other way; what was said before a tool call is not in their place.
+      const look = assistant(text('Let me look'), { type: 'tool_use', id: 't', name: 'x', input: {} });
+      for (const by of ['a person', 'the clock']) {
+        const stop = new AbortController();
+        fake.messages = [look, GOES, done('Two ta', { terminal_reason: 'aborted_streaming' })];
+        const cut = runHostToolTurn(input({ signal: stop.signal }));
+        await vi.advanceTimersByTimeAsync(1);
+        if (by === 'a person') stop.abort();
+        else await vi.advanceTimersByTimeAsync(SILENT_MAX_MS);
+        const ended = await cut;
+        expect(ended, by).toMatchObject({ end: by === 'a person' ? 'stopped' : 'failed', text: 'Two ta' });
+        expect(ended.error ?? '', by).not.toContain('Two ta');
+      }
       // One that goes on is not cut, however long it takes, and leaves no clock behind.
       fake.messages = [delta('a'), WAITS, delta('b'), WAITS, done('ab')];
       const long = runHostToolTurn(input());

@@ -162,6 +162,7 @@ import { flushWorkLog, readWorkLog, setOnWorkLogAppendedCallback, type WorkLogIn
 import { setWorkerNodeSource } from './conversation/workers-routes';
 import { CronScheduler, type SyntheticMessageEvent, setActiveCronScheduler } from './cron-scheduler';
 import { injectedRouteContext } from './dashboard-inject-route';
+import { whileOnTheWay } from './dashboard-sends';
 import { forceMigrateOpus1m } from './deploy/force-migrate-opus-1m';
 import { migrateAllUsersMinimalOnce } from './deploy/migrate-all-users-minimal-once';
 import { migrateAllUsersOpusOnce } from './deploy/migrate-all-users-opus-once';
@@ -216,7 +217,6 @@ import { startProjectChats, tellProjectChat } from './projects/chat/wire';
 import { setTaskSessions } from './projects/lifecycle';
 import { setTaskReviver } from './projects/reopen';
 import { recordProjectTask } from './projects/task';
-import { projectMembershipOf } from './projects/turn';
 import { getVersionInfo, notifyRelease } from './release-notifier';
 import {
   nodeOwnerNoticeText,
@@ -1133,7 +1133,7 @@ async function start() {
     const uploadSteerFiles = createSlackSteerUploader(app.client);
     // Connect dashboard: command handler (inject message as if user typed in Slack)
     /** Returns the injected message's identity (channel + ts), undefined when nothing was sent. */
-    const injectDashboardMessage = async (
+    const sendIntoThread = async (
       sessionKey: string,
       message: string,
       onSent?: (sent: { channel: string; ts: string }) => void,
@@ -1238,8 +1238,8 @@ async function start() {
       const route = injectedRouteContext(extra, actorUserId, session);
       if (extra.stillFits && !extra.stillFits()) {
         unwatch?.();
-        await dashboardSay('_이 작업이 그사이 바뀌어 위의 지시는 전하지 않았습니다._').catch((error) =>
-          logger.warn('A message that no longer fits was not said to be dropped', { sessionKey, error }),
+        await dashboardSay('_이 작업이 그사이 다른 것을 기다리게 되어 위의 지시는 전하지 않았습니다._').catch((error) =>
+          logger.warn('A project order that no longer fits was not said to be dropped', { sessionKey, error }),
         );
         return undefined;
       }
@@ -1270,11 +1270,11 @@ async function start() {
       });
       return { channel: session.channelId, ts };
     };
+    const injectDashboardMessage: typeof sendIntoThread = (...args) =>
+      whileOnTheWay(args[0], () => sendIntoThread(...args));
     setDashboardCommandHandler(
-      dashboardCommand(
-        injectDashboardMessage,
-        (sessionKey, error) => logger.error('Dashboard command: failed after it was taken', { sessionKey, error }),
-        (sessionKey) => projectMembershipOf(claudeHandler.getSessionByKey(sessionKey)?.taskId) !== undefined,
+      dashboardCommand(injectDashboardMessage, (sessionKey, error) =>
+        logger.error('Dashboard command: failed after it was taken', { sessionKey, error }),
       ),
     );
     // A command the panel sends that only answers (`/help`, `/model opus` …): the route tells the panel its answer

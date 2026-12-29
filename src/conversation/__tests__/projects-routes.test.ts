@@ -553,20 +553,20 @@ describe('the project routes', () => {
     }
   });
 
-  it('one that may be at work outside the sandbox is put in once it rests: its person’s switch is off', async () => {
-    const put = () => call('POST', `${base}/tasks`, { sessionKey: KEY }, ADMIN);
+  it('where a sandbox can be off, one is put in once it rests: what runs or comes may be outside, whoever asks', async () => {
+    const put = () => call('POST', `${base}/tasks`, { sessionKey: KEY });
     const dashboard = await import('../dashboard');
+    const { whileOnTheWay } = await import('../../dashboard-sends');
     const line: { state: string }[] = [];
     let busy = false;
     dashboard.setDashboardFollowupHandler({ busy: () => busy, view: () => ({ items: line }) } as never);
+    // The person's own sandbox is on: the turn may be another's, or from before they turned it on again.
     process.env.SOMA_SANDBOX_OFF_ALLOWED = 'true';
-    settings.setUserSandboxDisabled(ADMIN, true);
-    test.vault.allow(project.id, { userId: ADMIN, by: OWNER });
     const works = { status: 409, body: { error: expect.stringContaining('끝난 뒤에') } };
 
-    sessions.set(KEY, session({ ownerId: ADMIN, activityState: 'working' }));
+    sessions.set(KEY, session({ activityState: 'working' }));
     expect(await put()).toMatchObject(works);
-    sessions.set(KEY, session({ ownerId: ADMIN }));
+    sessions.set(KEY, session());
     // Its turn is about to start, or held open for its background work.
     busy = true;
     expect(await put()).toMatchObject(works);
@@ -574,14 +574,20 @@ describe('the project routes', () => {
     // Words that were taken before wait in its line.
     line.push({ state: 'queued' });
     expect(await put()).toMatchObject(works);
-    expect(test.vault.tasks(project.id)).toEqual([]);
     line.length = 0;
+    // Or they are on their way into its thread: a viewer token's go in as its owner's.
+    let arrive = () => {};
+    const sent = whileOnTheWay(KEY, () => new Promise<void>((resolve) => (arrive = resolve)));
+    expect(await put()).toMatchObject(works);
+    expect(test.vault.tasks(project.id)).toEqual([]);
+    arrive();
+    await sent;
     expect((await put()).status).toBe(200);
 
-    // Who works in the sandbox puts in one that is at work, as before.
-    settings.setUserSandboxDisabled(ADMIN, false);
-    sessions.set('C0WORK-200.000', session({ ownerId: ADMIN, taskId: 'task_2', activityState: 'working' }));
-    expect((await call('POST', `${base}/tasks`, { sessionKey: 'C0WORK-200.000' }, ADMIN)).status).toBe(200);
+    // Where every task is in a sandbox, one at work is put in as before.
+    delete process.env.SOMA_SANDBOX_OFF_ALLOWED;
+    sessions.set('C0WORK-200.000', session({ taskId: 'task_2', activityState: 'working' }));
+    expect((await call('POST', `${base}/tasks`, { sessionKey: 'C0WORK-200.000' })).status).toBe(200);
   });
 
   it('with this instance’s prefix on its key too, and not with another’s', async () => {
