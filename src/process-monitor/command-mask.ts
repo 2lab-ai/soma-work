@@ -213,13 +213,19 @@ function maskWord(word: string): string {
  * on to its closing quote, or to the end.
  */
 const SECRET_IN_TEXT = new RegExp(
-  String.raw`([\w.-]{0,64}${SECRET_NAME.source}[\w.-]{0,64}=(?!=))("(?:\\[\s\S]|[^"\\])*(?:"|\\?$)|'(?:\\[\s\S]|[^'\\])*(?:'|\\?$)|[^\s&;,)]+)`,
+  String.raw`([\w.-]{0,64}${SECRET_NAME.source}[\w.-]{0,64}=(?!=))("(?:\\[\s\S]|[^"\\])*(?:"|\\?$)|'(?:\\[\s\S]|[^'\\])*(?:'|\\?$)|[^\s&;]+)`,
+  'gi',
+);
+/** A quoted name that says its value is secret, and that value, quoted as well: a field of JSON or of a script. */
+const SECRET_FIELD = new RegExp(
+  String.raw`((["'])[\w.-]{0,64}${SECRET_NAME.source}[\w.-]{0,64}\2\s*:\s*)(?:"(?:\\[\s\S]|[^"\\])*(?:"|\\?$)|'(?:\\[\s\S]|[^'\\])*(?:'|\\?$))`,
   'gi',
 );
 
 /** Mask the value of every name in a text that says it is secret. */
 export function maskValues(text: string): string {
-  return text.replace(SECRET_IN_TEXT, (_m, name: string) => `${name}${MASK}`);
+  const mask = (_m: string, name: string): string => `${name}${MASK}`;
+  return text.replace(SECRET_FIELD, mask).replace(SECRET_IN_TEXT, mask);
 }
 
 /** Mask the known shapes of a key, in a text or a name. */
