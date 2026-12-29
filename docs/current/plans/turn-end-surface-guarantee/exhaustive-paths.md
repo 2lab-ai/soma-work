@@ -72,7 +72,8 @@ processor.process → SDK throws (network / max_turns / API 4xx 등)
      → say({text: errorDetails})                                                        [L2199]
   → return { success: false, retryAfterMs?, handled }                                   [L1832]
 ```
-- 카드: 🔴 오류 발생 + 텍스트 상세. **OK (이중 보장).**
+- 카드: 🔴 오류 발생 + 텍스트 상세. **OK (이중 보장).** 같은 스레드에 상세가 따로 나가므로 카드는 실패했다는 것만 말하고
+  이유를 되풀이하지 않는다(`detailsInThread`). 스레드 밖으로 나가는 웹훅은 이유를 그대로 싣는다.
 
 ### A-4. `supersede` abort — 정상 mid-turn 조타 (silent)
 ```
