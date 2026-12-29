@@ -3414,7 +3414,7 @@ describe('SlackHandler — follow-up queue host', () => {
         });
         queue().enqueue(SESSION_KEY, message({ ts: '300.1', text: '그 다음' }), {});
         handlerAny.scheduleErrorRetry(registrySession, Date.now() + 90_000, 90_000, undefined);
-        expect(handlerAny.drainIdleRestartRequeued([SESSION_KEY])).toBe(0);
+        handlerAny.drainIdleRestartRequeued([SESSION_KEY]);
         await wait(5 * MIN);
         expect(texts()).toEqual(['이어서', '그 다음']);
       });
@@ -3428,6 +3428,16 @@ describe('SlackHandler — follow-up queue host', () => {
         expect(ran).toEqual([]);
         await wait(MIN);
         expect(texts()).toEqual(['하나']);
+      });
+
+      it('once it runs the wait is over: what is sent behind it is held by its failure, as behind any turn', async () => {
+        await send({ ts: '300.1', text: '하나' });
+        const turn = live();
+        await nodeBack();
+        await send({ ts: '300.2', text: '둘' });
+        turn.end('lost');
+        await wait(5 * MIN);
+        expect(states()).toEqual(['failed', 'queued']);
       });
 
       it('the end of its turn is told to whoever waits for the card, as of any message', async () => {

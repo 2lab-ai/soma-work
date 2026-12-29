@@ -2081,6 +2081,7 @@ export class SlackHandler {
         });
         continue;
       }
+      started++;
       void this.runFollowupDrainLoop(sessionKey)
         .then((last) => {
           // #1305 — the last drained run's boundary: an auto-compact stop of it (or inside it) carries on.
@@ -2095,7 +2096,6 @@ export class SlackHandler {
             error: (error as Error)?.message ?? String(error),
           }),
         );
-      if (this.isFollowupSlotHeld(sessionKey)) started++; // it claimed a row
     }
     return started;
   }
@@ -2246,9 +2246,8 @@ export class SlackHandler {
     // A halt that still stands is the person's: lifting it drains the line. A row that could not be claimed (its save
     // failed) is tried again at the next look.
     const halted = this.followupDispatcher?.drainHalt(key) !== undefined;
-    if (halted || this.drainIdleRestartRequeued([key], (k, end) => this.noteChainSettled(k, end)) > 0) {
-      this.nodeLines.delete(key);
-    }
+    if (!halted) this.drainIdleRestartRequeued([key], (k, end) => this.noteChainSettled(k, end));
+    if (halted || this.isFollowupSlotHeld(key)) this.nodeLines.delete(key);
   }
 
   /**
