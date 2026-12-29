@@ -2453,6 +2453,7 @@ export class SlackHandler {
         ? slotKey
         : undefined;
     const busy = slotOwner !== undefined;
+    if (this.refuseStartInTakenThread(event, sessionKey, busy)) return;
     const queueable = this.isQueueableFollowup(event);
     if (busy) {
       // Review round 3 of #1571 — a node request that meets a busy thread is steered, queued behind it or dropped: the
@@ -4637,6 +4638,27 @@ export class SlackHandler {
       this.show('project refusal', () => this.slackApi.postSystemMessage(channel, refused.text, { threadTs }));
     }
     return { result: 'safe' };
+  }
+
+  /**
+   * A project's new task starts in a thread made for it. When someone wrote there first, that work has the thread, or
+   * still holds its slot after it moved to one of its own: the project's words join none of it, as a turn, a command or
+   * a queued row, or they would run as an ordinary task, maybe outside the sandbox. True: refused, and whoever asked
+   * was told why.
+   */
+  private refuseStartInTakenThread(event: MessageEvent, sessionKey: string, busy: boolean): boolean {
+    if (event.projectId === undefined) return false;
+    const card = this.claudeHandler.getSessionByKey?.(this.canonicalFollowupKey(sessionKey));
+    if (!card && !busy) return false;
+    const there = projectMembershipOf(card?.taskId);
+    if (there && (there.kind !== 'project' || there.project.id === event.projectId)) return false;
+    const { text } = projectRefusal('other-task');
+    this.logger.warn('A project’s new task did not start: other work took its thread first', { sessionKey, busy });
+    this.noteStartRefused(sessionKey, text);
+    this.show('project refusal', () =>
+      this.slackApi.postSystemMessage(event.channel, text, { threadTs: event.thread_ts || event.ts }),
+    );
+    return true;
   }
 
   /**

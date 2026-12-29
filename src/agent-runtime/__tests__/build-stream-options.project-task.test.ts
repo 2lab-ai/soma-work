@@ -12,8 +12,8 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import { ClaudeHandler } from '../../claude-handler';
 import { DATA_DIR } from '../../env-paths';
 import { hierarchicalMemoryStore } from '../../hierarchical-memory';
-import { createInternalMcpServer } from '../../internal-mcp-servers';
-import type { McpConfig, SlackContext } from '../../mcp-config-builder';
+import { createInternalMcpServer, internalServerSettings } from '../../internal-mcp-servers';
+import { type McpConfig, McpConfigBuilder, type SlackContext } from '../../mcp-config-builder';
 import { getProjectMemoryStore } from '../../project-memory-store';
 import { ProjectTurnRefusedError } from '../../projects/turn';
 import { type Project, type ProjectPatch, projectVault, setProjectVault } from '../../projects/vault';
@@ -706,6 +706,45 @@ describe('a phrase of the owner’s personal memory', () => {
         projectTask: true,
       });
       expect((await start(session(), OTHER)).told.sandbox).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+      resetAdminUsersCache();
+    }
+  });
+});
+
+describe('what a project’s task may upload to Slack', () => {
+  it('its speaker’s own folders and the turn’s two, also for a guest who has the sandbox off', async () => {
+    vi.spyOn(userSettingsStore, 'getUserSandboxDisabled').mockReturnValue(true);
+    vi.stubEnv('SOMA_SANDBOX_OFF_ALLOWED', 'true');
+    vi.stubEnv('SLACK_BOT_TOKEN', 'xoxb-test');
+    vi.stubEnv('ADMIN_USERS', `${OWNER},${OTHER}`);
+    const { resetAdminUsersCache } = await import('../../admin-utils');
+    resetAdminUsersCache();
+    const servers = { getServerConfiguration: async () => ({}), getDefaultAllowedTools: () => [] };
+    /** The two lists slack-mcp starts with, as the turn’s options have them at the end. */
+    const roots = async (task: ConversationSession, user: string) => {
+      const mcpConfigBuilder = new McpConfigBuilder(servers as never);
+      const options = await build(task, { user, deps: makeDeps({ mcpConfigBuilder }) });
+      const env = internalServerSettings(options.mcpServers?.['slack-mcp']) ?? {};
+      const listed = (list?: string) => list && (JSON.parse(list) as string[]);
+      return {
+        only: listed(env.SOMA_UPLOAD_ROOTS),
+        extra: listed(env.SOMA_UPLOAD_EXTRA_ROOTS),
+        tmp: options.env?.CLAUDE_CODE_TMPDIR,
+      };
+    };
+    try {
+      const target = project();
+      const task = taskOf(target);
+      projectVault().allow(target.id, { userId: OTHER, by: OWNER }, 'task_a');
+      for (const user of [OWNER, OTHER]) {
+        const { only, extra, tmp } = await roots(task, user);
+        expect(only).toEqual([path.join('/tmp', user), own(user, 'uploads'), WORK_DIR, tmp]);
+        expect(extra).toBeUndefined();
+        // Their ordinary task is held to no list: all of /tmp is open to it.
+        expect(await roots(session(), user)).toMatchObject({ only: undefined, extra: [own(user, 'uploads')] });
+      }
     } finally {
       vi.unstubAllEnvs();
       resetAdminUsersCache();

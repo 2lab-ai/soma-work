@@ -174,7 +174,16 @@ describe('projectTurnOf', () => {
   });
 
   it('no refusal names the project: others read the thread', () => {
-    const codes = ['unreadable', 'deleted', 'archived', 'not-allowed', 'no-sandbox', 'on-node', 'special'] as const;
+    const codes = [
+      'unreadable',
+      'deleted',
+      'archived',
+      'not-allowed',
+      'no-sandbox',
+      'on-node',
+      'other-task',
+      'special',
+    ] as const;
     for (const code of codes) {
       const { refused, text } = projectRefusal(code);
       expect(refused).toBe(code);

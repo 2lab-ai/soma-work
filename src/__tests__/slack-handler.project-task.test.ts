@@ -496,6 +496,54 @@ describe('SlackHandler — a project’s task', () => {
       expect(inner.letNewTaskInBy(letIn)).toBe(OWNER);
     });
 
+    describe('that finds other work in its thread', () => {
+      const launch = { ts: '900.031', text: 'goal ship it' };
+      const sentence = projectRefusal('other-task').text;
+      let heard: string[];
+      const start = (over = {}) => handler.handleMessage(message({ projectId: project.id, ...launch, ...over }), say);
+      beforeEach(() => {
+        heard = [];
+        handler.onStartRefused(KEY, (notice) => heard.push(notice));
+      });
+
+      it('an ordinary task or another project’s: not started there, and whoever asked reads why', async () => {
+        session.taskId = 'task_plain';
+        await start();
+        expect(heard).toEqual([sentence]);
+        vault.join(vault.project(OWNER), 'task_elsewhere', { sessionKey: KEY });
+        session.taskId = 'task_elsewhere';
+        await start({ ts: '900.032' });
+        expect(told()).toEqual([sentence, sentence]);
+        expect(turn).not.toHaveBeenCalled();
+        expect(inner.inputProcessor.routeCommand).not.toHaveBeenCalled();
+      });
+
+      it('at work: neither told to it nor kept for later', async () => {
+        session.taskId = 'task_plain';
+        const { end } = await startTurn();
+        await start();
+        expect(heard).toEqual([sentence]);
+        expect([steerTurn.mock.calls, queued()]).toEqual([[], []]);
+        await end();
+        expect(turn).toHaveBeenCalledTimes(1);
+      });
+
+      it('at work in a thread of its own by now, which still holds this one: the same', async () => {
+        session.taskId = 'task_plain';
+        const { end } = await startTurn();
+        inner.bindFollowupMigration(KEY, 'C0OWN:901.1');
+        await start();
+        expect(heard).toEqual([sentence]);
+        expect(queued()).toEqual([]);
+        await end();
+      });
+
+      it('its own card, there already, takes its words', async () => {
+        await start({ text: 'Write the notes' });
+        expect([heard, turn.mock.calls.length]).toEqual([[], 1]);
+      });
+    });
+
     it('that waits in the thread’s queue is found there by its number, until it is cancelled', () => {
       const items = [{ state: 'queued', message: { dashboardClientRef: 'o-1' } }];
       vi.spyOn(handler, 'getFollowupView').mockReturnValue({ sessionKey: KEY, items } as any);

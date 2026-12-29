@@ -2866,6 +2866,7 @@
   "⛔ 이 작업이 속한 프로젝트가 삭제되어 이어 갈 수 없습니다. 새 작업으로 시작해 주세요.": "⛔ This task can't go on: its project was deleted. Please start a new task.",
   "⛔ 보관한 프로젝트의 작업이라 실행하지 않았습니다. 대시보드에서 프로젝트를 되살린 뒤 다시 보내 주세요.": "⛔ Not run: this task's project is archived. Unarchive the project on the dashboard, then send it again.",
   "⛔ 프로젝트 작업은 만든 사람만 지시할 수 있습니다.": "⛔ Only the person who made the project can instruct its tasks.",
+  "⛔ 이 스레드에서 다른 작업이 먼저 시작되어 프로젝트 작업을 시작하지 않았습니다. 다시 보내면 새 스레드에서 시작합니다.": "⛔ Other work started in this thread first, so the project's task was not started. Send it again and it starts in a thread of its own.",
   "⛔ 프로젝트 작업은 샌드박스 안에서만 실행합니다. 이 계정으로는 샌드박스 안에서 실행할 수 없어 시작하지 않았습니다.": "⛔ A project's tasks run only in the sandbox. This account cannot run in it, so nothing was started.",
   "⛔ 프로젝트 작업은 봇 서버에서만 실행합니다. 원격 노드에 배치된 카드에서는 실행하지 않습니다.": "⛔ A project's tasks run only on the bot's host, not in a card placed on a remote node.",
   "⛔ 에픽과 장애 대응 작업은 아직 프로젝트에서 실행할 수 없습니다.": "⛔ Epics and incident tasks can't run in a project yet.",
