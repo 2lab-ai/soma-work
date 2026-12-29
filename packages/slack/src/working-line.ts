@@ -2,8 +2,9 @@
  * The one line that says a turn is at work, in a thread that shows nothing of it yet (.prd/49 §5, #1721).
  *
  * Slack has its own sign for this (`agents.sessions.setStatus`, `AssistantStatusManager`), and refuses it in many
- * threads. Where it does not take it, and nothing the turn said, asked or planned is there after a few seconds, a small message
- * stands in for it: what the turn is doing and since when. It goes with the first thing the turn shows, or with the turn.
+ * threads. Where it does not take it, and nothing the turn said, asked or planned is there after a few seconds, a small
+ * message stands in for it: what the turn is doing and since when. It goes with the first thing the turn shows, or with
+ * the turn.
  *
  * It is a message of its own and never part of the turn's stream: Slack ends a stream after ten minutes and marks what
  * was still in progress in it as failed. How long ago the turn began is a date token Slack keeps up to date itself, so
