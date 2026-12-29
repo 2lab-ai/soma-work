@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   FOLLOWUP_CANCEL_DEFAULT_REASON,
   FOLLOWUP_QUEUE_DEFAULT_CAPACITY,
@@ -1835,6 +1835,53 @@ describe('FollowupQueue cancelSteered (06 §3.4)', () => {
     expect(queue.list(SESSION).map((item) => item.state)).toEqual(['cancelled', 'cancelled']);
     expect(queue.list(SESSION)[0].steerUuid).toBeUndefined();
     expect(queue.markConsumed(SESSION, 'uuid-1')).toEqual({ ok: false, reason: 'not-found' });
+  });
+});
+
+describe('FollowupQueue setNodeWait — since when a row waits only for its card’s node', () => {
+  const setup = () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: 1_000 });
+    const save = vi.fn();
+    const queue = new FollowupQueue({ save });
+    const first = queue.enqueue(SESSION, event({ ts: '1.1' }));
+    if (first.status !== 'queued') throw new Error('setup failed');
+    const { id } = first.item;
+    const row = () => queue.get(SESSION, id) as FollowupItem;
+    return { queue, save, id, row };
+  };
+  afterEach(() => void vi.useRealTimers());
+
+  it('each queued row gets the time its wait began, with no new epoch, and no write when nothing changes', () => {
+    const { queue, save, row } = setup();
+    const { epoch, updatedAt } = row();
+    queue.setNodeWait(SESSION, true);
+    vi.setSystemTime(2_000);
+    queue.enqueue(SESSION, event({ ts: '1.2' }));
+    queue.setNodeWait(SESSION, true);
+    expect(queue.list(SESSION).map((item) => item.nodeWaitSince)).toEqual([1_000, 2_000]);
+    expect(row()).toMatchObject({ epoch, updatedAt });
+    save.mockClear();
+    queue.setNodeWait(SESSION, true);
+    queue.setNodeWait('C9:9.9', true);
+    expect(save).not.toHaveBeenCalled();
+    queue.setNodeWait(SESSION, false);
+    expect(queue.list(SESSION).map((item) => item.nodeWaitSince)).toEqual([undefined, undefined]);
+    expect(save).toHaveBeenCalledTimes(1);
+  });
+
+  it('goes on over an edit, a late file and a restart; a row a person sends on begins anew', () => {
+    const { queue, id, row } = setup();
+    queue.setNodeWait(SESSION, true);
+    vi.setSystemTime(2_000);
+    queue.editQueued(SESSION, id, row().epoch, '고침');
+    queue.attachFilesQueued(SESSION, id, row().epoch, []);
+    queue.parkItems(SESSION, [id], 'restart');
+    queue.settleRestartCut(SESSION, id, row().epoch, 'unread');
+    expect(row()).toMatchObject({ state: 'queued', nodeWaitSince: 1_000 });
+    queue.parkItems(SESSION, [id], 'a day');
+    queue.resumeItem(SESSION, id, row().epoch);
+    expect(row()).toMatchObject({ state: 'queued' });
+    expect(row().nodeWaitSince).toBeUndefined();
   });
 });
 

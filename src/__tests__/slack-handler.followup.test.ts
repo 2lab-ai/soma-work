@@ -3657,8 +3657,7 @@ describe('SlackHandler — follow-up queue host', () => {
         expect(ran).toEqual([]);
         const [failed] = items();
         queue().cancelItem(SESSION_KEY, failed.id, failed.epoch); // nothing waits for a Retry any more
-        handlerAny.sweepRestartRequeuedFollowups({ lastCheck: true });
-        await wait(0);
+        await wait(MIN);
         expect(ran).toHaveLength(1);
       });
 
@@ -3719,21 +3718,53 @@ describe('SlackHandler — follow-up queue host', () => {
         await nodeBack();
         expect(states()).toEqual(['resolved', 'queued']);
         expect(ask).not.toHaveBeenCalled();
-        await nodeBack();
+        const [, second] = items();
+        queue().cancelItem(SESSION_KEY, second.id, second.epoch); // no turn of it comes to ask after
+        await wait(MIN);
         expect(ask).toHaveBeenCalledTimes(1);
       });
 
-      it('put back by a restart after a long turn of the card: its day starts with that turn’s end', async () => {
-        const { item } = queue().enqueue(SESSION_KEY, message({ ts: '300.1' }), {});
-        await wait(23.9 * 60 * MIN);
-        registrySession.activityStateChangedAt = Date.now();
-        const [parked] = queue().parkItems(SESSION_KEY, [item.id], 'restart');
-        queue().settleRestartCut(SESSION_KEY, item.id, parked.epoch, 'unread');
+      it('but beside messages that wait for a person’s Retry it does', async () => {
+        const ask = vi.spyOn(handlerAny, 'askFollowUpQuestion').mockResolvedValue(undefined);
+        await send({ ts: '300.1' });
+        await send({ ts: '300.2' });
+        const turn = live();
+        await nodeBack();
+        turn.end('lost');
+        await wait(0);
+        clearTimeout(registrySession.pendingRetryTimer);
+        expect(states()).toEqual(['failed', 'queued']);
+        expect(ask).toHaveBeenCalled();
+      });
+
+      it('a turn that is refused while they wait, or a restart, does not begin their day again', async () => {
+        await send({ ts: '300.1' });
+        await wait(12 * 60 * MIN);
+        const [row] = items();
+        const [parked] = queue().parkItems(SESSION_KEY, [row.id], 'restart');
+        queue().settleRestartCut(SESSION_KEY, row.id, parked.epoch, 'unread');
         await handlerAny.runFollowupDrainLoop(SESSION_KEY);
-        await wait(60 * MIN);
+        registrySession.activityStateChangedAt = Date.now(); // as a refused turn leaves it
+        await wait(11 * 60 * MIN);
         expect(states()).toEqual(['queued']);
-        await wait(24 * 60 * MIN);
+        await wait(61 * MIN);
         expect(states()).toEqual(['paused']);
+        expect(told().pop()).toContain('보류했습니다');
+      });
+
+      it('since when it waits could not be saved: the message is taken all the same, and it is saved later', async () => {
+        const save = vi.spyOn(queue(), 'setNodeWait').mockImplementationOnce(() => {
+          throw new Error('disk full');
+        });
+        await handler.handleMessage(message({ ts: '300.1', text: '하나' }), say());
+        expect(items()[0].nodeWaitSince).toBeUndefined();
+        await wait(MIN);
+        expect(items()[0].nodeWaitSince).toBe(Date.now());
+        save.mockImplementationOnce(() => {
+          throw new Error('disk full');
+        });
+        await nodeBack();
+        expect(texts()).toEqual(['하나']);
       });
 
       it('the card’s safeguard stopped it: they stay in the queue, as on any card', async () => {
@@ -12547,9 +12578,10 @@ describe('SlackHandler — follow-up queue host', () => {
     });
 
     it.each([
-      ['as it was queued: it waits for that row’s Retry again', 300, true],
-      ['long before it was sent: it runs', 0, false],
-    ])('a row of a node card failed %s, over a restart', async (_what, failedAt, waits) => {
+      ['as it was queued: it waits for that row’s Retry again, or until that row is cancelled', 300, true, false],
+      ['long before it was sent: it runs', 0, false, false],
+      ['as it was queued, and the card resumes that work: it is not held behind it', 300, false, true],
+    ])('a row of a node card failed %s, over a restart', async (_what, failedAt, waits, resumes) => {
       setRemoteNodesConfig(
         parseRemoteNodesConfig({ registration: true, dispatch: true, publicUrl: 'https://soma.example.com' }),
       );
@@ -12567,14 +12599,26 @@ describe('SlackHandler — follow-up queue host', () => {
         const snapshot = JSON.parse(JSON.stringify(saved[saved.length - 1])) as FollowupQueueSnapshot;
         const [failed, waiting] = snapshot.sessions[0].items;
         failed.updatedAt = waiting.enqueuedAt + (failedAt || -60_000);
+        if (resumes) registrySession.pendingRetryAt = Date.now() + 60_000;
         booted = bootFrom(snapshot, []).booted;
         booted.drainRestartRequeuedFollowups();
         await tick();
-        expect(createAgentSession).toHaveBeenCalledTimes(waits ? 0 : 1);
+        expect(createAgentSession).toHaveBeenCalledTimes(waits || resumes ? 0 : 1);
         expect(booted.followupDispatcher.drainHalt(SESSION_KEY)).toEqual(
           waits ? { reason: 'error', detail: 'CLI died' } : undefined,
         );
+        if (!waits) return;
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+        booted.sweepRestartRequeuedFollowups(); // the boot's first later check
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+        expect(createAgentSession).not.toHaveBeenCalled();
+        const [row] = booted.getFollowupQueue().list(SESSION_KEY);
+        booted.getFollowupQueue().cancelItem(SESSION_KEY, row.id, row.epoch);
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(createAgentSession).toHaveBeenCalledTimes(1);
       } finally {
+        vi.useRealTimers();
+        registrySession.pendingRetryAt = undefined;
         clearTimeout(booted?.nodeLineTimer);
         setUserNodeDirectory(undefined);
         setRemoteNodesConfig({ registration: false });

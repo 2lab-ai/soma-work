@@ -175,7 +175,7 @@ import {
   FollowupReadRecordStore,
   type FollowupReadRecordStorePort,
 } from './slack/followup-read-record-store';
-import { isRestartCutUndelivered, restartCutVerdict } from './slack/followup-restart-redelivery';
+import { isNodeWaitOver, isRestartCutUndelivered, restartCutVerdict } from './slack/followup-restart-redelivery';
 import { isGoalCapDecisionPending, retireGoalCapDecision } from './slack/goal-cap-decision';
 import { bumpGoalEpoch, GOAL_SUMMARY_PERSIST_MAX, resetGoalContinuationOnUserMessage } from './slack/goal-continuation';
 import {
@@ -481,9 +481,8 @@ interface NodeRetryWait {
   readonly since: number;
 }
 
-/** A follow-up queue that waits for its card's node, `since` when; `told`: the thread knows that messages wait. */
+/** A follow-up queue that waits for its card's node; `told`: the thread knows that messages wait. */
 interface NodeLine {
-  since: number;
   told: boolean;
 }
 
@@ -1971,15 +1970,6 @@ export class SlackHandler {
         continue;
       }
       this.followupRestartRequeued.add(sessionKey);
-      // A halt lives in memory: on a node card, what waited behind a row as it failed waits for that row's Retry again.
-      const putBack = snapshot.items.filter((item) => requeuedIds.includes(item.id));
-      const failed = snapshot.items.find(
-        (row) =>
-          row.state === 'failed' && putBack.some((item) => row.seq < item.seq && row.updatedAt >= item.enqueuedAt),
-      );
-      if (failed && cardNodeState(live) !== undefined) {
-        this.followupDispatcher?.restoreFailureHalt(sessionKey, failed.stateReason ?? 'failed');
-      }
       const resumes =
         autoResumed.has(sessionKey) ||
         live.wasWorkingAtShutdown === true ||
@@ -1992,7 +1982,18 @@ export class SlackHandler {
       for (const itemId of steerBack) {
         this.waitForTurnOpen(sessionKey, { rowKey: sessionKey, itemId, what: 'Restart-cut follow-up' });
       }
-      if (!resumes) this.followupRestartKick.add(sessionKey);
+      if (resumes) continue;
+      this.followupRestartKick.add(sessionKey);
+      // A halt lives in memory: on a node card, what waited behind a row as it failed waits for that row's Retry again —
+      // unless the session resumes, which carries the failed work on.
+      const putBack = snapshot.items.filter((item) => requeuedIds.includes(item.id));
+      const failed = snapshot.items.find(
+        (row) =>
+          row.state === 'failed' && putBack.some((item) => row.seq < item.seq && row.updatedAt >= item.enqueuedAt),
+      );
+      if (failed && cardNodeState(live) !== undefined) {
+        this.followupDispatcher?.restoreFailureHalt(sessionKey, failed.stateReason ?? 'failed');
+      }
     }
     if (heldNow) this.claudeHandler.saveSessions?.();
   }
@@ -2049,11 +2050,9 @@ export class SlackHandler {
       // person's refusal — `authorization` / `blocked` halts stay theirs (#879 R3, astra P1).
       const halt = dispatcher?.drainHalt(sessionKey);
       // On a node card a failed row's Retry stays the person's, too: such a card's rows are looked at until they ran.
-      const waitsForRetry =
-        cardNodeState(this.claudeHandler?.getSessionByKey?.(sessionKey)) !== undefined &&
-        halt?.withoutItem !== true &&
-        queue.list(sessionKey).some((item) => item.state === 'failed' || item.state === 'uncertain');
-      if (opts.lastCheck && halt?.reason === 'error' && !waitsForRetry) {
+      if (cardNodeState(this.claudeHandler?.getSessionByKey?.(sessionKey)) !== undefined) {
+        this.watchNodeLine(sessionKey);
+      } else if (opts.lastCheck && halt?.reason === 'error') {
         this.logger.warn('Reopening a lane an error halted, once, for follow-ups a restart kept from running', {
           sessionKey,
           detail: halt.detail,
@@ -2151,19 +2150,20 @@ export class SlackHandler {
     // These go the way they always went: what is to run instead of the card's work, an answer to the model's question,
     // and a message to a card that waits for a person (its safeguard, a failed row's Retry, a refusal).
     if (this.parseSteerPrompt(event) !== undefined) return false;
-    if (event.questionAnswer === true || this.answersOpenQuestion(key, event)) return false;
-    return !this.waitsForPerson(key);
+    return event.questionAnswer !== true && !this.waitsForPerson(key);
   }
 
   /**
    * Whether nothing of the queue may run until a person acts: a failed row's Retry, a refusal, an open question, the
-   * card's safeguard — not an error no row carries.
+   * card's safeguard — not an error no row carries, nor that of a row which is no longer there to retry (cancelled).
    */
   private waitsForPerson(key: string): boolean {
     const session = this.claudeHandler?.getSessionByKey?.(key);
     if (session?.safeguardHalt || SessionOccupancy.ownerQuestionOpen(session)) return true;
     const halt = this.followupDispatcher?.drainHalt(key);
-    return halt !== undefined && halt.withoutItem !== true;
+    if (halt === undefined || halt.withoutItem) return false;
+    const retryable = (item: FollowupItem) => item.state === 'failed' || item.state === 'uncertain';
+    return halt.reason !== 'error' || this.followupQueue?.list(key).some(retryable) === true;
   }
 
   private async enqueueForNode(sessionKey: string, event: MessageEvent, say: any): Promise<void> {
@@ -2207,10 +2207,23 @@ export class SlackHandler {
 
   private watchNodeLine(sessionKey: string): NodeLine {
     const key = this.canonicalFollowupKey(sessionKey);
-    const line = this.nodeLines.get(key) ?? { since: Date.now(), told: false };
+    const line = this.nodeLines.get(key) ?? { told: false };
     this.nodeLines.set(key, line);
+    if (this.nodeHoldsLine(key)) this.noteNodeWait(key, true);
     this.armNodeLineTimer();
     return line;
+  }
+
+  /** Saved with the rows. That it could not be is no reason to refuse or to hold a message: the next look notes it. */
+  private noteNodeWait(key: string, waits: boolean): void {
+    try {
+      this.followupQueue?.setNodeWait(key, waits);
+    } catch (error) {
+      this.logger.warn('Since when messages wait for a node could not be saved', {
+        sessionKey: key,
+        error: (error as Error)?.message ?? String(error),
+      });
+    }
   }
 
   private armNodeLineTimer(): void {
@@ -2264,25 +2277,22 @@ export class SlackHandler {
 
   /** Run a line whose node is back. It is watched until nothing of it is left. */
   private sweepNodeLine(key: string): void {
-    const line = this.nodeLines.get(key);
     const session = this.claudeHandler?.getSessionByKey?.(key);
-    if (!line || !session || session.terminated) {
+    if (!session || session.terminated) {
       this.nodeLines.delete(key);
       return;
     }
     const deleted = cardNodeState(session) === 'removed';
-    if (!this.isFollowupSlotHeld(key)) this.parkNodeRows(key, session, deleted ? undefined : line);
-    const left = this.shouldDeferGoalDriver(key);
-    if (!deleted && this.nodeHoldsLine(key)) {
-      // Cancelled or parked, and no goal waits with them: a later message begins its own wait.
-      if (!left && !this.followupDeferredGoalSessions?.has(key)) this.nodeLines.delete(key);
+    const held = this.nodeHoldsLine(key);
+    const running = this.isFollowupSlotHeld(key);
+    if (!running) this.parkNodeRows(key, session, deleted);
+    this.noteNodeWait(key, held && !running); // behind a running turn it is that turn they wait for
+    if (!this.shouldDeferGoalDriver(key)) {
+      // Cancelled, parked or run: a later message begins its own wait. A goal that waits with them needs the node.
+      if (!held || deleted || !this.followupDeferredGoalSessions?.has(key)) this.endNodeLine(key);
       return;
     }
-    line.since = Date.now(); // a day of waiting is a day the card could take nothing
-    if (!left || this.waitsForPerson(key)) {
-      this.endNodeLine(key); // nothing is left, or lifting the halt drains what is
-      return;
-    }
+    if (held || this.waitsForPerson(key)) return;
     if (this.followupDispatcher?.drainHalt(key)) {
       if (this.isNodeRetryArmed(key)) return; // the retry of what failed runs first, and its healthy end lifts the halt
       this.logger.warn('Messages that wait for a node are tried again after an error', {
@@ -2294,22 +2304,9 @@ export class SlackHandler {
     this.drainIdleRestartRequeued([key], (k, end) => this.noteChainSettled(k, end));
   }
 
-  /**
-   * Park messages with their buttons: those that waited a day of `line` — nobody waits for them any more — or, without
-   * one, all: their node was deleted. The day starts when the message came into this line, and again when a person sends
-   * it on. One a restart of the bot put back has waited since the card's last turn ended: a restart does not start the
-   * day again, or the next one would hold it without a word (`isRestartCutUndelivered`). A goal's opening waits as long
-   * as the goal.
-   */
-  private parkNodeRows(key: string, session: ConversationSession, line: NodeLine | undefined): void {
-    const dayAgo = Date.now() - SlackHandler.NODE_WAIT_MAX_MS.away;
-    const idleSince = session.activityStateChangedAt ?? 0; // until then it waited for the card's turn, not for the node
-    const over = this.queuedRows(key).filter((item) => {
-      if (!line) return true;
-      const putBack = item.stateReason === FOLLOWUP_REDELIVER_AFTER_RESTART_REASON;
-      const since = Math.max(...(putBack ? [item.enqueuedAt, idleSince] : [item.updatedAt, line.since]));
-      return since <= dayAgo && item.message?.routeContext?.goalOpeningId === undefined;
-    });
+  /** Park messages with their buttons: those that waited a day for the node, or all when it was `deleted`. */
+  private parkNodeRows(key: string, session: ConversationSession, deleted: boolean): void {
+    const over = this.queuedRows(key).filter((item) => deleted || isNodeWaitOver(item, Date.now()));
     if (over.length === 0) return;
     const ids = over.map((item) => item.id);
     this.showParkedRows(key, this.followupQueue?.parkItems(key, ids, '노드를 기다리다 보류했습니다') ?? []);
@@ -2334,12 +2331,15 @@ export class SlackHandler {
     }
   }
 
-  /** The line is over without a run. A goal that was held for its messages goes on, unless a person stopped the card. */
+  /** Nothing of the line is left. What was held for its messages goes on: the goal, or else the follow-up question. */
   private endNodeLine(key: string): void {
     this.nodeLines.delete(key);
-    if (this.shouldDeferGoalDriver(key) || !this.followupDeferredGoalSessions?.delete(key)) return;
-    if (typeof this.claudeHandler?.getSessionByKey?.(key)?.personStoppedWorkAt === 'number') return;
-    this.goalTurnSettledHandler?.(key, { cause: 'kick' });
+    if (this.isFollowupSlotHeld(key)) return; // the end of that turn does it
+    if (!this.followupDeferredGoalSessions?.delete(key)) {
+      void this.askFollowUpQuestion(key, { notWithActiveGoal: true });
+    } else if (typeof this.claudeHandler?.getSessionByKey?.(key)?.personStoppedWorkAt !== 'number') {
+      this.goalTurnSettledHandler?.(key, { cause: 'kick' });
+    }
   }
 
   private sayOfNodeLine(session: ConversationSession, text: string, unsaid?: () => void): void {
@@ -8802,7 +8802,8 @@ export class SlackHandler {
     // #917 — the chain is over: a follow-up its Executive Summary left is asked now. A session with an active goal
     // waits for its loop instead (it continues, or asks; `onRunSettled` hands the rest back here).
     // Nor while messages wait for the card's node: the next of them would close the question unread.
-    const nodeRowsWait = this.nodeLines.has(sessionKey) && this.shouldDeferGoalDriver(sessionKey);
+    const nodeRowsWait =
+      this.nodeLines.has(sessionKey) && this.shouldDeferGoalDriver(sessionKey) && !this.waitsForPerson(sessionKey);
     if (outcome && !nodeRowsWait && !this.followupDispatcher?.isBusy(sessionKey)) {
       void this.askFollowUpQuestion(sessionKey, { notWithActiveGoal: true });
     }

@@ -131,6 +131,13 @@ export interface FollowupItem {
    * validate it, and an older build ignores it.
    */
   cutSteerUuid?: string;
+  /**
+   * Since when this `queued` row waits only for its card's offline node ({@link FollowupQueue.setNodeWait}). The host
+   * holds a message that waited a day; the wait is on the row because it goes on over a restart, while the row's other
+   * times are not it: it may have waited behind a long turn before. A row that comes back in line for another reason
+   * begins anew. Advisory like `deliveredAt`: the loader does not validate it, and an older build ignores it.
+   */
+  nodeWaitSince?: number;
 }
 
 /** Did this item's own turn reach the model? See `FollowupItem.deliveredAt`. */
@@ -822,7 +829,7 @@ export class FollowupQueue {
     return this.mutate(sessionKey, itemId, expectedEpoch, (item, session) => {
       if (!FREEZE_PARKED_STATES.includes(item.state)) return 'invalid-state';
       if (verdict === 'read') this.enter(item, 'resolved', FOLLOWUP_READ_BEFORE_RESTART_REASON);
-      else this.enter(item, 'queued', FOLLOWUP_REDELIVER_AFTER_RESTART_REASON);
+      else this.stayInLine(item, FOLLOWUP_REDELIVER_AFTER_RESTART_REASON);
       this.settleFreeze(session);
       return undefined;
     });
@@ -930,7 +937,7 @@ export class FollowupQueue {
       item.message = withoutAdmittedReplay(
         withEditAdminMode({ ...item.message, text }, opts.adminModeInstruction === true),
       );
-      this.enter(item, 'queued', putBackReason(item) ?? '편집됨');
+      this.stayInLine(item, putBackReason(item) ?? '편집됨');
       return undefined;
     });
   }
@@ -951,7 +958,7 @@ export class FollowupQueue {
     return this.mutate(sessionKey, itemId, expectedEpoch, (item) => {
       if (item.state !== 'queued') return 'invalid-state';
       item.message = { ...item.message, files: [...(item.message.files ?? []), ...storableFiles(cloneJson(files))] };
-      this.enter(item, 'queued', putBackReason(item) ?? '첨부 추가됨');
+      this.stayInLine(item, putBackReason(item) ?? '첨부 추가됨');
       return undefined;
     });
   }
@@ -1100,6 +1107,22 @@ export class FollowupQueue {
    */
   freeze(sessionKey: string, reason: string, opts: { claimParked?: boolean } = {}): void {
     this.freezeSessions(reason, (session) => session.sessionKey === sessionKey, STOP_TRANSITIONS, opts.claimParked);
+  }
+
+  /**
+   * Whether the card's node is what the session's `queued` rows wait for now ({@link FollowupItem.nodeWaitSince}): a row
+   * whose wait begins gets the time, and all lose it once the node keeps them no more. No state change — no epoch moves,
+   * a button stays good — and no write when nothing changes.
+   */
+  setNodeWait(sessionKey: string, waits: boolean): void {
+    const next = this.draft();
+    const session = this.draftSession(next, sessionKey);
+    const changed = session?.items.filter(
+      (item) => item.state === 'queued' && (item.nodeWaitSince !== undefined) !== waits,
+    );
+    if (!changed?.length) return;
+    for (const item of changed) item.nodeWaitSince = waits ? Date.now() : undefined;
+    this.commit(next);
   }
 
   /** The only way out of `paused` — explicit user action (A17). Queue history is untouched. */
@@ -1358,9 +1381,17 @@ export class FollowupQueue {
     if (state === 'queued') {
       item.deliveredAt = undefined;
       item.cutSteerUuid = undefined;
+      item.nodeWaitSince = undefined;
     }
     item.epoch += 1;
     item.updatedAt = Date.now();
+  }
+
+  /** `enter('queued')` for a row that did not leave its place: its wait for the node goes on. */
+  private stayInLine(item: FollowupItem, reason: string): void {
+    const { nodeWaitSince } = item;
+    this.enter(item, 'queued', reason);
+    item.nodeWaitSince = nodeWaitSince;
   }
 
   /**

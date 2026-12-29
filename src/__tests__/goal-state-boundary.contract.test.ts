@@ -80,6 +80,8 @@ describe('goal state boundary (.prd/40 §6)', () => {
         'resolves the key the live slot is held under, and its epoch',
       // RN-3 (#1535) split the admission half of handleMessage into admitMessage; the slot read moved with it.
       'src/slack-handler.ts#admitMessage': 'resolves the slot owner key a follow-up is queued or steered against',
+      'src/slack-handler.ts#handNodeRowsTo':
+        'registers the rows that waited for the node with the run generation that resumes',
       'src/slack-handler.ts#trySteerFollowup': 'addresses the steer to the slot key and run generation it pinned',
       'src/slack-handler.ts#recordReadSteer': 'stamps the read receipt with the live run generation',
       'src/slack-handler.ts#noteReadSteer':

@@ -68,6 +68,16 @@ describe('isRestartCutUndelivered', () => {
       false,
     );
   });
+
+  it('a row that waits for its card’s node: its day is the wait’s, not its age; a goal’s opening waits on', () => {
+    const DAY = FOLLOWUP_RESTART_REDELIVERY_MAX_AGE_MS;
+    const old = { enqueuedAt: NOW - 3 * DAY };
+    expect(isRestartCutUndelivered(row({ ...old, nodeWaitSince: NOW - DAY + 1 }), NOW)).toBe(true);
+    expect(isRestartCutUndelivered(row({ ...old, nodeWaitSince: NOW - DAY }), NOW)).toBe(false);
+    const message = { ...row().message, routeContext: { goalOpeningId: 'g' } };
+    expect(isRestartCutUndelivered(row({ ...old, nodeWaitSince: NOW - 2 * DAY, message }), NOW)).toBe(true);
+    expect(isRestartCutUndelivered(row({ ...old, message }), NOW)).toBe(false); // it did not wait for a node
+  });
 });
 
 describe('transcriptShowsRead', () => {
