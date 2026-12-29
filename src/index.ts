@@ -206,7 +206,7 @@ import { BUNDLED_PLUGINS } from './plugin/bundled';
 import { PluginManager } from './plugin/plugin-manager';
 import { startProcessMonitor } from './process-monitor';
 import { setActiveCpuLimits, taskCpuCap, UserCpuLimits } from './process-monitor/cpu-limits';
-import { findTaskOfFolder, LeftoverKeeper } from './process-monitor/leftover-keeper';
+import { findTasksOfFolders, LeftoverKeeper } from './process-monitor/leftover-keeper';
 import { LEFTOVERS_FILE, LeftoverBook } from './process-monitor/leftovers';
 import { taskBaseDirs } from './process-monitor/stray-scan';
 import { setActiveWorkerNicknames, WorkerNicknames } from './process-monitor/worker-nicknames';
@@ -986,12 +986,11 @@ async function start() {
             ? { runPs: (args) => runReadOnly('ps', args), readCwds: cwdReader, baseDirs, uid: process.getuid() }
             : undefined,
         // The task that worked in a stray's session folder: a live one, else a closed one the archive kept (90 days).
-        taskOfFolder: (ownerId, folder) =>
-          findTaskOfFolder(
-            ownerId,
-            folder,
+        tasksOfFolders: (folders) =>
+          findTasksOfFolders(
+            folders,
             [...claudeHandler.getAllSessions()].map(([sessionKey, s]) => ({ ...s, sessionKey })),
-            (since, is) => getArchiveStore().newestSince(since, is),
+            (since) => getArchiveStore().newestFirst(since),
           ),
         logger,
       });

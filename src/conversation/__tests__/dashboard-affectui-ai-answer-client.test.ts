@@ -411,6 +411,8 @@ describe('the section’s data and the element’s requests (convPaint, convRetr
   it('D12 — the writing row: the session works and the latest turn is the instruction (the element keeps it last)', () => {
     expect(paint().pending).toBe(true);
     expect(paint({ _panelTurnsList: [INSTR, ANSWER] }).pending).toBe(false);
+    // .prd/49 §4 — an answer that grows says so itself (`streaming`): no second row under it.
+    expect(paint({ _panelTurnsList: [INSTR, { ...ANSWER, live: true }] }).pending).toBe(false);
     expect(paint({ _sessionCache: { k: { ...SESSION, activityState: 'idle' } } }).pending).toBe(false);
     // repaintPanelSession → convPaint: the row follows the session state.
     expect(clientFn('repaintPanelSession')).toContain('convPaint();');

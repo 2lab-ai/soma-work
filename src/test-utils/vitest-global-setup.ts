@@ -39,12 +39,28 @@ export function failExitBeforeRunIsOver(
   };
 }
 
-export default function setup(): () => void {
+/**
+ * Run `remove` until it goes through, for up to two seconds. A program of the last test file may still write into the
+ * scratch root (a save in the background), and a folder that gets a file while it is emptied cannot be removed;
+ * `rmSync`'s own `maxRetries` does not empty it again.
+ */
+export async function removeOnceQuiet(remove: () => void): Promise<void> {
+  for (let triesLeft = 40; ; triesLeft--) {
+    try {
+      return remove();
+    } catch (err) {
+      if (triesLeft === 0) throw err;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
+export default function setup(): () => Promise<void> {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soma-work-test-run-'));
   process.env[SCRATCH_ROOT_ENV] = root;
   const runIsOver = failExitBeforeRunIsOver(process);
   return () => {
     runIsOver();
-    fs.rmSync(root, { recursive: true, force: true });
+    return removeOnceQuiet(() => fs.rmSync(root, { recursive: true, force: true }));
   };
 }

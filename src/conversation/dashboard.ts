@@ -26268,9 +26268,10 @@ function convPaint() {
     // D12 — the writing row: the session works and the latest turn is the instruction. Not while 입력 필요 is the
     // last turn: the agent waits on the reader, and the ask stays the chat's last message (SSOT 2026-11-13).
     // The writing row's orb follows the agent's last tool (convPendingOf, 2026-11-21). #1466: not while the latest
-    // instruction's own stage says the model does not have it yet (its chip says where it is instead).
+    // instruction's own stage says the model does not have it yet (its chip says where it is instead). An answer that
+    // is still growing shows its own writing row (.prd/49 §4).
     pending:
-      !needs && ansPendingShow(s, panelConvId, last ? (last.live ? 'user' : last.role) : '') && !(last && q.chips[String(last.id)] && STAGE_BEFORE_MODEL.test(q.chips[String(last.id)]))
+      !needs && ansPendingShow(s, panelConvId, last ? last.role : '') && !(last && q.chips[String(last.id)] && STAGE_BEFORE_MODEL.test(q.chips[String(last.id)]))
         ? typeof convPendingOf === 'function'
           ? convPendingOf(s && s.agentRoot && s.agentRoot.lastTool, s && s.agentRoot && s.agentRoot.lastToolAt, last && last.timestamp)
           : true

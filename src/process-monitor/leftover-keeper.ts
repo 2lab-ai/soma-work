@@ -19,6 +19,9 @@ export interface KeptMonitor {
   onSample(listener: (snapshot: NodeProcessSnapshot) => void): () => void;
 }
 
+/** A session folder under its owner's. */
+export type TaskFolder = Pick<StrayProcess, 'ownerId' | 'folder'>;
+
 export interface TaskOfFolder {
   readonly sessionKey: string;
   readonly meta: LeftoverMeta;
@@ -29,8 +32,8 @@ export interface LeftoverKeeperDeps {
   readonly book: LeftoverBook;
   /** The scan's reads; absent: no folder scan (a platform with no working-folder reader). */
   readonly scan?: Omit<StrayScanDeps, 'tracked'>;
-  /** The task that works, or worked, in this session folder (its key and owner), if the daemon knows one. */
-  readonly taskOfFolder: (ownerId: string, folder: string) => Promise<TaskOfFolder | undefined>;
+  /** The tasks that work, or worked, in these session folders, by `strayKey`: those the daemon knows. */
+  readonly tasksOfFolders: (folders: readonly TaskFolder[]) => Promise<ReadonlyMap<string, TaskOfFolder>>;
   readonly now?: () => number;
   readonly logger?: { info(msg: string, meta?: unknown): void; warn(msg: string, meta?: unknown): void };
 }
@@ -92,12 +95,7 @@ export class LeftoverKeeper {
 
   private async adoptStrays(found: readonly StrayProcess[]): Promise<number> {
     if (found.length === 0) return 0;
-    // Each folder is looked up once: a task often leaves several processes.
-    const tasks = new Map<string, TaskOfFolder | undefined>();
-    for (const p of found) {
-      const key = strayKey(p.ownerId, p.folder);
-      if (p.folder && !tasks.has(key)) tasks.set(key, await this.deps.taskOfFolder(p.ownerId, p.folder));
-    }
+    const tasks = await this.deps.tasksOfFolders(found.filter((p) => p.folder));
     const entries: Array<{ sessionKey: string; pid: number; startToken: string; depth: number; ppid: number }> = [];
     for (const p of found) {
       const key = strayKey(p.ownerId, p.folder);
@@ -128,22 +126,31 @@ export interface FolderTask {
 const CLOSED_TASK_MS = 90 * 24 * 60 * 60 * 1000;
 
 /**
- * The task that worked in this session folder (`session_<ms>_<id>` under the owner's folder): a live session first,
- * else the latest archived one of the same owner whose working folder it was. Undefined when none did (a stray key).
- * `newestArchived` gives the newest archive since a time that a test accepts; none is older than the folder.
+ * The task that worked in each of these session folders (`session_<ms>_<id>` under the owner's folder), by `strayKey`:
+ * a live session first, else the latest archived one of the same owner whose working folder it was. A folder no task
+ * worked in is not in the map. `archivedSince` gives the archives newest first; one pass serves all folders and ends
+ * with the last one found.
  */
-export async function findTaskOfFolder(
-  ownerId: string,
-  folder: string,
+export async function findTasksOfFolders(
+  folders: readonly TaskFolder[],
   live: Iterable<FolderTask>,
-  newestArchived: (since: number, is: (task: FolderTask) => boolean) => Promise<FolderTask | undefined>,
-): Promise<TaskOfFolder | undefined> {
-  const base = (dir: string | undefined) => (dir ? (dir.replace(/\/+$/, '').split('/').pop() ?? '') : '');
-  const workedIn = (t: FolderTask) => t.ownerId === ownerId && base(t.sessionWorkingDir) === folder;
-  const madeAt = Number(/^session_(\d+)_/.exec(folder)?.[1] ?? 0);
-  const since = Math.max(Date.now() - CLOSED_TASK_MS, madeAt);
-  const task = [...live].find(workedIn) ?? (await newestArchived(since, workedIn));
-  if (!task) return undefined;
-  const { sessionKey, ownerName, title } = task;
-  return { sessionKey, meta: { ownerId, ...(ownerName ? { ownerName } : {}), ...(title ? { title } : {}) } };
+  archivedSince: (since: number) => AsyncIterable<FolderTask>,
+): Promise<Map<string, TaskOfFolder>> {
+  const open = new Set(folders.map((f) => strayKey(f.ownerId, f.folder)));
+  const tasks = new Map<string, TaskOfFolder>();
+  const take = ({ sessionKey, ownerId, ownerName, title, sessionWorkingDir }: FolderTask) => {
+    // An archive is whatever its file says: one bad record must not end the look for the others.
+    if (typeof ownerId !== 'string' || typeof sessionWorkingDir !== 'string') return;
+    const folder = sessionWorkingDir.replace(/\/+$/, '').split('/').pop();
+    if (!folder || !open.delete(strayKey(ownerId, folder))) return;
+    const meta = { ownerId, ...(ownerName ? { ownerName } : {}), ...(title ? { title } : {}) };
+    tasks.set(strayKey(ownerId, folder), { sessionKey, meta });
+  };
+  for (const task of live) take(task);
+  if (open.size === 0) return tasks;
+  for await (const task of archivedSince(Date.now() - CLOSED_TASK_MS)) {
+    take(task);
+    if (open.size === 0) break;
+  }
+  return tasks;
 }
