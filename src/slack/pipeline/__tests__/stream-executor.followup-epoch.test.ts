@@ -462,6 +462,7 @@ describe('a turn the card’s node was offline for', () => {
     const deps = createDeps(() =>
       (async function* () {
         yield { type: 'assistant_delta', text: '작업 중' };
+        yield { type: 'tool_call', toolCallId: 't1', name: 'Bash', input: { command: 'ls' } };
         midTurn();
         yield { type: 'result', stopReason: 'end_turn' };
       })(),
@@ -503,6 +504,24 @@ describe('a turn the card’s node was offline for', () => {
     expect(session.nodeWait).toEqual(wait);
     await completed();
     expect(session.nodeWait).toEqual({ ...wait, since: Date.now() });
+  });
+
+  it('the provider’s refusal comes as text, or a `/compact` runs in the resume’s place: the wait goes on', async () => {
+    await turn();
+    const wait = structuredClone(session.nodeWait);
+    const deps = createDeps(() =>
+      (async function* () {
+        yield { type: 'assistant_delta', text: 'API Error: 429 All 3 eligible accounts are rate-limited; retry in 5h' };
+        throw new Error('process exited with code 1');
+      })(),
+    );
+    const params = createParams(session, new AbortController(), vi.fn(async () => ({ ts: 'm' })) as never);
+    await new StreamExecutor(deps).execute({ ...params, ...resume });
+    expect(session.nodeWait).toEqual(wait);
+
+    session.compactTurnActive = true; // the overflowed resume: the adapter compacts with that turn's own parameters
+    await completed({ ...resume, text: '/compact' });
+    expect(session.nodeWait).toEqual(wait);
   });
 
   it('the resume ends on an error nobody retries: the person is asked to send theirs again', async () => {

@@ -3105,6 +3105,19 @@ describe('SlackHandler — follow-up queue host', () => {
       expect(registrySession.pendingRetryAt).toBeUndefined();
     });
 
+    it('a retry that waits for nothing on the node is not held behind another turn: that turn is the work', async () => {
+      online = true;
+      registrySession.pendingRetryAt = Date.now() + 1000; // a rate limit's, say
+      registrySession.pendingRetrySessionId = 'sid-node';
+      const isBusy = vi.spyOn(handlerAny.followupDispatcher, 'isBusy').mockReturnValue(true);
+      restart();
+      await vi.advanceTimersByTimeAsync(3 * MIN);
+      isBusy.mockRestore();
+      await vi.advanceTimersByTimeAsync(10 * MIN);
+      expect(registrySession.pendingRetryAt).toBeUndefined();
+      expect(ran).toEqual([]);
+    });
+
     it('another turn runs when the node is back: the resume comes after it', async () => {
       await send({ text: '작업 진행' });
       const isBusy = vi.spyOn(handlerAny.followupDispatcher, 'isBusy').mockReturnValue(true);
@@ -3260,6 +3273,17 @@ describe('SlackHandler — follow-up queue host', () => {
       await vi.advanceTimersByTimeAsync(5 * MIN);
       expect(ran).toEqual([{ user: 'U_OWNER', text: expect.stringContaining('노드가 꺼져 있') }]);
       expect(registrySession.pendingRetryAt).toBeUndefined();
+    });
+
+    it('a safeguards halt locks the card while it waits: its resume is not tried again, its goal is not stopped', async () => {
+      await send({ text: '작업 진행', ts: '300.1' });
+      registrySession.goal = { goalId: 'g', objective: '끝까지', status: 'active' };
+      registrySession.safeguardHalt = { atMs: 1 };
+      const handle = vi.spyOn(handler, 'handleMessage').mockResolvedValue(undefined);
+      online = true;
+      await vi.advanceTimersByTimeAsync(60 * MIN);
+      expect(handle).toHaveBeenCalledTimes(1);
+      expect(registrySession.goal.phase).toBeUndefined();
     });
 
     it('a resume that never starts is tried three times more, then the thread is told', async () => {

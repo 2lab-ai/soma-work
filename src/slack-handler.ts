@@ -11062,7 +11062,7 @@ export class SlackHandler {
           ? 'held'
           : last?.on === 'away'
             ? 'settling'
-            : this.isFollowupSlotHeld(sessionKey) || this.followupShutdownPreparing
+            : session.nodeWait && (this.isFollowupSlotHeld(sessionKey) || this.followupShutdownPreparing)
               ? 'busy' // another turn runs, or the bot shuts down: the resume would be dropped, and with it what waited
               : undefined;
     if (!on) return undefined;
@@ -11136,7 +11136,8 @@ export class SlackHandler {
   /** The resume ended before the model was at work on it (it did not start, another turn cut it): armed again, 3 times. */
   private rearmUndelivered(target: { channelId: string; threadTs?: string; ownerId: string }): void {
     const session = this.claudeHandler.getSession?.(target.channelId, target.threadTs);
-    if (session?.nodeWait?.user !== target.ownerId || session.pendingRetryAt !== undefined) return;
+    if (!session?.nodeWait || session.nodeWait.user !== target.ownerId || session.pendingRetryAt !== undefined) return;
+    if (session.safeguardHalt) return; // a locked card starts nothing: the admin's retry goes on with it
     const attempts = session.errorRetryCount ?? 0;
     if (attempts >= StreamExecutor.MAX_ERROR_RETRIES) {
       session.errorRetryCount = 0;

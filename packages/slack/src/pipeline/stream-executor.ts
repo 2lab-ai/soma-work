@@ -2312,10 +2312,13 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         // background-task lifecycle. Progress is also a signal, so both clocks
         // move; the header can then show the divergence when only the
         // heartbeat is alive.
-        onProgress: ({ at }) => {
+        onProgress: ({ at, type }) => {
           this.recordLiveness(session, sessionKey, { lastSignalAt: at, lastProgressAt: at }, turnEpochToken);
-          // The model is at work on what the resume named (which is never set aside for a `/compact`: input-processor).
-          if (params.waitsForNode === 'resume') session.nodeWait = undefined;
+          // The model is at work on what the resume named. Text alone does not say so: a provider's refusal comes as text
+          // (a turn of text ends the wait as it completes), and a `/compact` may run in the resume's place.
+          if (params.waitsForNode === 'resume' && type !== 'assistant_delta' && !session.compactTurnActive) {
+            session.nodeWait = undefined;
+          }
         },
         // Fires from inside `StreamProcessor.process` when the SDK
         // iterator has been silent for `idleTimeoutMs`. Tag the LOCAL
@@ -3450,8 +3453,8 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         session.errorRetryCount = 0;
         session.fileAccessRetryCount = 0;
         session.lastErrorContext = undefined;
-        // Nothing waits for the node any more, unless a retry is still armed behind this turn.
-        if (session.pendingRetryAt === undefined) session.nodeWait = undefined;
+        // Nothing waits for the node any more, unless a retry is still armed behind this turn, or it only compacted.
+        if (session.pendingRetryAt === undefined && !session.compactTurnActive) session.nodeWait = undefined;
         // A turn completed: no error stops this session any more.
         session.lastTurnError = undefined;
       }
