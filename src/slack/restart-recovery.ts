@@ -15,27 +15,11 @@
  */
 export type BootPhase = 'recovering' | 'live';
 
-export interface PendingCut {
-  readonly session: object | undefined;
-  readonly sessionId: string | undefined;
-  /** Cut before the SDK gave the conversation an id: `/new` shows only in the goal it cleared. */
-  readonly hadGoal: boolean;
-  /** The run of a person's message that started meanwhile: it takes the cut turn's place once it reaches the model. */
-  personsRun?: number;
-}
-
 export class RestartRecovery {
   /** Sessions whose turn the last shutdown cut short (`wasWorkingAtShutdown`) — a cut goal turn gives its count back. */
   readonly cut = new Set<string>();
   /** Cut sessions crash recovery resumed with the restart prompt: that resume turn carries them (one turn, never two). */
   readonly resumed = new Set<string>();
-  /**
-   * Cut turns still to be resumed, and of which conversation. Taken out by what ends them, as it happens: a person's stop,
-   * a person's turn that reached the model, the resume itself. A new conversation (`/new`) and a closed card are compared.
-   */
-  readonly pendingCuts = new Map<string, PendingCut>();
-  /** … of which those that wait for their card's node to connect again (minutes at most): nothing else starts a turn. */
-  readonly awaitsNode = new Set<string>();
   /** Set once by the load: the previous process ended uncleanly across a host boot, auto-resume not opted back in. */
   heldAfterUncleanExit = false;
   /** Sessions this boot told about the restart — one notice each, whichever pass held them. */
