@@ -55,6 +55,8 @@ describe('stepsOf reads a command as xfx does', () => {
       // One it cannot spell: nothing after it is named.
       ["ls; cat <<$'EO\\x46'\nEO\\x46\nprivate-note\nEOF\npwd", 'ls, cat'],
       ['cat <<$(date)\n$\nprivate-note\n$(date)\npwd', 'cat'],
+      // One of two lines is not looked for either.
+      ["cat <<'END\nmarker'\nEND\nprivate-note\n", 'cat'],
       ['cat <<EOF >\nprivate-note\nEOF\npwd; ls', 'cat, pwd, ls'],
       ["cat <<$'END'\n$END\nprivate-note\nEND\npwd", 'cat, pwd'],
       ['printf \'%s\' <<EOF "$((1 +\n2))"\nbody\nEOF\npwd', 'printf, pwd'],
@@ -92,12 +94,24 @@ describe('stepsOf reads a command as xfx does', () => {
       ['f() { npm test; }; f; pwd', 'npm test, pwd'],
       ['function f { npm test; }; f; pwd', 'npm test, pwd'],
       ['(npm test; { pwd; })', 'npm test, pwd'],
+      ["printf '%s' draft={name; git status --short", 'printf, git status'],
+      ['cp a.{ts,js} b; git status', 'cp, git status'],
+      ['sudo -iu deploy npm test; pwd', 'npm test, pwd'],
+      ['if [[ "$mode" == \\]] || -f package.json ]]; then npm test; fi; pwd', 'npm test, pwd'],
       ['git --git-dir .git --work-tree . status --short; pwd', 'git status, pwd'],
       ["bash -o noexec -c 'npm run build'; pwd", 'bash, pwd'],
       ['for ((i=0; i<2; i++)); do npm test; done; ((n++)); pwd', 'npm test, pwd'],
       ["bash -c $'npm ci\\nnpm test'", 'npm ci, npm test'],
     ];
     for (const [command, expected] of cases) expect(short(command), command).toBe(expected);
+  });
+
+  it('of a command too long to read, takes no word that is cut', () => {
+    const padded = (end: string, at: number) => `pwd;${' '.repeat(8192 - 4 - at)}${end}`;
+    expect(stepsOf(padded('npm run deploy-prod', 14)).last).toEqual(['pwd', 'npm run']);
+    expect(stepsOf(padded('node private.js', 9)).last).toEqual(['pwd', 'node']);
+    // Its first line alone could be read as a document on one line.
+    expect(stepsOf(`cat <<END ${'x END private '.repeat(2_000)}`).last).toEqual(['cat']);
   });
 
   it('counts a step once, however many a command has', () => {

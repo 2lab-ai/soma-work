@@ -119,10 +119,10 @@ describe('ToolGroup', () => {
         '├ Read a.txt, b.txt',
         "├ Couldn't read missing.txt",
         '├ Ran sleep, echo',
-        '├ Exited 3 echo · two',
+        '├ Exited 3 echo',
         '├ Edited a.txt +1/-1',
         '├ Wrote c.txt +2',
-        "└ Couldn't edit b.txt · text not found",
+        "└ Couldn't edit b.txt",
       ].join('\n'),
     );
   });
@@ -318,12 +318,9 @@ describe('ToolGroup', () => {
         .closed()
         .text(),
     ).toBe(
-      [
-        '● Edited files',
-        '├ Edited main.rs +5/-3 · 2 edits',
-        '├ Wrote notes.md +7',
-        "└ Couldn't edit app.rs · text not found",
-      ].join('\n'),
+      ['● Edited files', '├ Edited main.rs +5/-3 · 2 edits', '├ Wrote notes.md +7', "└ Couldn't edit app.rs"].join(
+        '\n',
+      ),
     );
     const edited = () => calls().did(...edit('src/main.ts'), lines(4, 2));
     expect(
@@ -361,6 +358,18 @@ describe('ToolGroup', () => {
     expect(shown).toHaveLength(6);
     expect(shown[1]).toBe('├ 8 earlier rows');
     expect(shown[5]).toContain('file-11');
+    // The rows touched last, in their places.
+    c.did(...edit('/w/file-0-with-a-long-name.ts'), lines(1, 0));
+    const touched = c.text(80, 5).split('\n');
+    expect(touched[2]).toBe('├ Edited file-0-with-a-long-name.ts +2 · 2 edits');
+    expect(touched[5]).toContain('file-11');
+    // No name is left out for a count that takes its place.
+    const names = calls()
+      .did(...read('a'))
+      .did(...read('b'))
+      .did(...read('c'));
+    expect(names.group.view(14)?.header).toBe('● Read a, b, c');
+    expect(names.group.view(13)?.header).toBe('● Read +2, c');
     for (const row of shown) expect([...row].length).toBeLessThanOrEqual(40);
     // Hangul takes two cells.
     expect(
@@ -383,7 +392,7 @@ describe('ToolGroup', () => {
         .did('Bash', { command: 'npm run dev' }, background)
         .closed()
         .text(),
-    ).toBe(['● Ran commands ✗', '├ Exited 1 npm run dev · port in use', '└ Started npm run dev'].join('\n'));
+    ).toBe(['● Ran commands ✗', '├ Exited 1 npm run dev', '└ Started npm run dev'].join('\n'));
     // It is no step of the commands around it: those are done.
     expect(calls().ran('ls').did('Bash', { command: 'npm run dev' }, background).ran('pwd').closed().text()).toBe(
       ['● Ran commands ✓', '├ Ran ls', '├ Started npm run dev', '└ Ran pwd'].join('\n'),
@@ -449,7 +458,7 @@ describe('ToolGroup', () => {
   it('a command that failed and is run again says so on its row (xfx: passed on the 3rd run)', () => {
     const twice = () => calls().exited('sh test.sh', 1, 'timed out').exited('sh test.sh', 1, 'FAIL quits on click');
     expect(twice().ran('sh test.sh').closed().text()).toBe('● Ran sh test.sh ×3 · passed on the 3rd run ✓');
-    expect(twice().closed().text()).toBe('● Exited 1 sh test.sh ×2 · FAIL quits on click');
+    expect(twice().closed().text()).toBe('● Exited 1 sh test.sh ×2');
     expect(twice().running('Bash', { command: 'sh test.sh' }).text()).toBe('● Running sh test.sh ×3 · 2 failed');
     expect(calls().ran('make').ran('make').closed().text()).toBe('● Ran make ×2 ✓');
     // A run that timed out is a failed one too, and a further command starts a row of its own.
@@ -503,8 +512,8 @@ describe('ToolGroup', () => {
   });
 
   it('names a step by what shows of it, once', () => {
-    expect(calls().ran('git status').ran('mytool a').ran('mytool b').ran('mytool c').closed().text()).toBe(
-      '● Ran git status, mytool · 4 calls ✓',
+    expect(calls().ran('git status').ran('redis-cli a').ran('redis-cli b').ran('redis-cli c').closed().text()).toBe(
+      '● Ran git status, redis-cli · 4 calls ✓',
     );
     expect(calls().ran('git show main; git show dev; git show feature; npm test').closed().text()).toBe(
       '● Ran git show, npm test ✓',
@@ -531,9 +540,7 @@ describe('ToolGroup', () => {
     ).toBe('● Ran +1, make build, git status, git diff · 5 calls ✓');
     // One that fails keeps its own row, also when it is the row's first command again.
     expect(calls().ran('git status').ran('npm test').exited('git status', 128, 'no repository').closed().text()).toBe(
-      ['● Ran commands ✗', '├ Ran git status, npm test · 2 calls', '└ Exited 128 git status · no repository'].join(
-        '\n',
-      ),
+      ['● Ran commands ✗', '├ Ran git status, npm test · 2 calls', '└ Exited 128 git status'].join('\n'),
     );
   });
 
@@ -607,7 +614,10 @@ describe('ToolGroup', () => {
       [`bash -c "$(printf 'echo') demo-password"`, 'bash'],
       ['cat a.ts; curl -u alice:demo-password https://h', 'cat, curl'],
       ['cat a.ts > demo-password', 'cat'],
-      ['mytool demo-password', 'mytool'],
+      ['mytool demo-password', 'command'],
+      ['tool.py demo-password', 'tool.py'],
+      ['python3.13 -c demo-password', 'python3.13'],
+      ['demo-password.txt', 'command'],
       ['./deploy.sh demo-password', './deploy.sh'],
       [`cat${' '.repeat(8_192)}<<EOF\ndemo-password\nEOF`, 'cat'],
       ["node $'./check\\ndemo-password.js'", 'node'],
@@ -650,6 +660,9 @@ describe('ToolGroup', () => {
       '{\\"api_key\\": \\"demo-value\\"}',
       'Authorization: Digest username="svc", response="demo-value"',
       'https://svc:demo-value@h',
+      `Inspect ${' '.repeat(565)}https://alice:demo-value@example.test`,
+      'tool "--password" demo-value -v',
+      "tool '--api-key' 'demo-value'",
       'Bearer demo-value',
     ]) {
       expect(
@@ -702,62 +715,43 @@ describe('ToolGroup', () => {
     ).toBe('● Read ConversationMirrorV2Handler.ts');
   });
 
-  it('says why a command failed, unless its output says that a secret is in it', () => {
-    const why = (said: string) => calls().exited('make', 1, said).text().split(' · ')[1];
-    expect(why('log\nmake: *** [all] Error 2')).toBe('make: *** [all] Error 2');
-    expect(why('log\r\nmake: *** [all] Error 2\r\n')).toBe('make: *** [all] Error 2');
-    expect(why('\u001b[31mSyntaxError\u001b[0m: no such file')).toBe('SyntaxError: no such file');
-    // An indented line goes on with the one before it.
-    expect(why('Error: no such table\n    at query (db.ts:4)')).toBe('Error: no such table at query (db.ts:4)');
-    for (const said of [
-      '+DATABASE_URL=postgres://app:demo-value@db/app',
-      'TOKEN="correct horse\nbattery demo-value"',
-      'DB_PASSWORD="two\\" demo-value',
-      'Cookie: theme=dark;\n  sid=demo-value',
-      'Authorization: Bearer\ndemo-value',
-      'Authorization: Bearer\r\ndemo-value',
-      'Authorization: Digest username="svc", realm="registry", response="0123456789abcdef0123456789abcdef"',
-      'Invalid password:\ndemo-value',
-      'Enter the password\ndemo-value',
-      '{"api_key":\n"demo-value"}',
-      `Cookie: ${'a=b; '.repeat(5_000)}\nsid=demo-value`,
-      `-----BEGIN PRIVATE KEY-----\n${'ab/12'.repeat(12)}`,
-      // What `set -x` prints is a command with its arguments, and one can go over several lines.
-      '+ curl -su alice:demo-value https://h',
-      'Retrying:\n+ curl -fs -u svc:swordfish https://registry.test',
-      "++ curl -d 'a\ndemo-value' https://h",
-      "+ curl -d 'a\r\ndemo-value' https://h",
-    ]) {
-      expect(why(said), said.slice(0, 60)).toBeUndefined();
-    }
-    // The whole result is looked at; of one too long nothing is said.
-    expect(why(`${'x\n'.repeat(10_000)}the end`)).toBe('the end');
-    expect(why(`${'x\n'.repeat(500_000)}the end`)).toBeUndefined();
-    const started = Date.now();
-    calls()
-      .running(...grep('a-'.repeat(200_000)))
-      .text();
-    calls().failed('mcp__x__y', {}, '-----BEGIN PRIVATE KEY-----'.repeat(20_000)).text();
-    for (const run of [
-      'a',
-      'a=',
-      '\n ',
-      '\r\n',
-      '"',
-      'token',
-      'token ',
-      'pass-',
-      'https://a:',
-      '-----BEGIN PRIVATE KEY---- ',
-    ]) {
+  it('nothing of what a result says is shown, and one of any length costs nothing', () => {
+    const said = 'curl -u bot:demo-value https://h\ndemo-value';
+    expect(calls().exited('make', 1, said).text()).toBe('● Exited 1 make');
+    expect(
       calls()
-        .exited('make', 1, run.repeat(60_000 / run.length))
+        .failed(...edit('a.ts'), said)
+        .text(),
+    ).toBe("● Couldn't edit a.ts");
+    expect(calls().failed('mcp__x__y', {}, said).text()).toBe("● Couldn't use X to y");
+    const started = Date.now();
+    for (const run of ['a', '\n ', 'token ', '-----BEGIN PRIVATE KEY-----']) {
+      calls()
+        .exited('make', 1, run.repeat(1_000_000 / run.length))
+        .text();
+      calls()
+        .running(...grep(run.repeat(1_000_000 / run.length)))
+        .text();
+      calls()
+        .running(...grep(run.repeat(8_000 / run.length)))
         .text();
     }
     calls()
       .did(...read(`/tmp/${'/'.repeat(100_000)}a.txt`))
       .text();
-    expect(Date.now() - started).toBeLessThan(1_500);
+    expect(Date.now() - started).toBeLessThan(1_000);
+  });
+
+  it('the mark is the command’s that ended last, not the one that began last', () => {
+    const { group } = calls();
+    group.start('a', 'Bash', { command: 'make test' });
+    group.start('b', 'Bash', { command: 'git status' });
+    group.finish('b', { ok: true });
+    group.close();
+    group.finish('a', { ok: false, text: 'Exit code 2' });
+    expect(group.view(80, 0)?.header).toBe('● Ran commands ✗');
+    group.finish('b', { ok: true });
+    expect(group.view(80, 0)?.header).toBe('● Ran commands ✓ · 1 failed');
   });
 
   it('a named skill is read once it starts', () => {
@@ -781,6 +775,13 @@ describe('ToolGroup', () => {
     group.write('a', 'Read');
     expect(group.running).toBe(false);
     expect(group.view(80)?.header).toBe('● Read a.ts');
+    // Nor does one that runs go back to being written: it would leave with what never ran.
+    const makes = calls().group;
+    makes.write('x', 'Bash');
+    makes.start('x', 'Bash', { command: 'make' });
+    makes.write('x', 'Bash');
+    makes.close();
+    expect(makes.finish('x', { ok: true })).toBe(true);
   });
 
   it('a row reads as running until the last of its calls has ended, whichever ends first', () => {
@@ -831,7 +832,7 @@ describe('ToolGroup', () => {
   it('a failure stays in view while the command is written again', () => {
     const c = calls().exited('npm test', 1, 'FAIL suite');
     expect(c.writing('Bash', { command: 'npm test', timeout: 5 }).text()).toBe(
-      '● Exited 1 npm test · FAIL suite · preparing 1 call',
+      '● Exited 1 npm test · preparing 1 call',
     );
   });
 

@@ -87,10 +87,18 @@ const SHELLS = words('sh bash zsh dash ksh');
 /** Programs that run a script named by their first argument. */
 const INTERPRETERS = words('sh bash zsh dash fish python python3 node bun deno ruby perl php tsx');
 
+/** The programs this reader knows by name. */
+export const COMMON_PROGRAMS: ReadonlySet<string> = new Set(
+  [SETUP, WRAPPERS, FILTERS, PLAIN, SHELLS, INTERPRETERS].flatMap((known) => [...known]),
+);
+
 /** The steps `command` runs, each as `label` writes it: two that read the same are one. */
 export function stepsOf(command: string, label: (step: string) => string = (step) => step): Steps {
   const found: Found = { label, first: [], shown: 0, last: new Map(), steps: 0, said: 0, hereDocument: false };
-  collect(command.slice(0, COMMAND_READ_MAX), found, 0, undefined);
+  // Of a longer one the word that is cut is no word, and nobody knows that it is one line.
+  const read =
+    command.length > COMMAND_READ_MAX ? `${command.slice(0, COMMAND_READ_MAX).replace(/\S+$/, '')}\n` : command;
+  collect(read, found, 0, undefined);
   return {
     first: found.first,
     more: found.shown - found.first.length,
@@ -276,7 +284,10 @@ class Step {
         this.program = UNNAMED;
         this.closed = true;
       } else if (this.wrapper !== undefined && (text.startsWith('-') || this.takesDuration(text))) {
-        this.skip = WRAPPER_VALUES.get(this.wrapper)?.has(text) ?? false;
+        const values = WRAPPER_VALUES.get(this.wrapper);
+        // `sudo -iu app`: the last of a bundle can take one.
+        this.skip =
+          !!values && (values.has(text) || (/^-[A-Za-z]{2,}$/.test(text) && values.has(`-${text.slice(-1)}`)));
       } else if (WRAPPERS.has(programName(text))) {
         this.wrapper = programName(text);
       } else if ((!word.quoted && LEADING.has(text)) || text.startsWith('-')) {
@@ -543,7 +554,7 @@ class Reader {
   }
 
   next(): Token {
-    const { first } = this;
+    const first = this.first;
     const token = this.token(first);
     if (token.is === 'word') {
       const { text, quoted } = token.word;
@@ -603,6 +614,14 @@ class Reader {
         return { is: 'word', word };
       }
     }
+  }
+
+  /** How long the `{a,b}` at the reader is; 0 when it is no such thing, and the brace a character like any other. */
+  private expansion(): number {
+    const stop = /[\s;|&<>(){}"'`$\\]/g;
+    stop.lastIndex = this.at + 1;
+    const end = stop.exec(this.text);
+    return end?.[0] === '}' ? end.index + 1 - this.at : 0;
   }
 
   /** The character at the reader is a word of its own. */
@@ -701,9 +720,8 @@ class Reader {
         this.at = Math.min(this.at + 2, this.text.length);
       } else if (c === '`') this.backquoted(word);
       else if (c === '$') this.dollar(word, false);
-      else if (c === '{' && !this.standsAlone()) {
-        this.at += 1;
-        this.skipPlain('{', '}', 1);
+      else if (c === '{' && this.expansion() > 0) {
+        this.at += this.expansion();
         expanded();
       } else {
         word.text += c;
@@ -797,7 +815,8 @@ class Reader {
   skipTest(): void {
     for (;;) {
       const token = this.next();
-      if (token.is === 'end' || (token.is === 'word' && !token.word.quoted && token.word.text === ']]')) return;
+      if (token.is === 'end') return;
+      if (token.is === 'word' && !token.word.quoted && !token.word.escaped && token.word.text === ']]') return;
     }
   }
 
@@ -931,7 +950,7 @@ class Reader {
     for (; this.at < this.text.length; this.at += 1) {
       const c = this.text[this.at];
       const next = this.text[this.at + 1];
-      if (c === '\n') break;
+      if (c === '\n' && quote === '') break;
       // A `\` before a line's end joins the lines; any other one quotes.
       if (c === "'" || c === '"' || (c === '\\' && next !== '\n')) quoted = true;
       if (c === '\\' && quote !== "'") {
@@ -944,10 +963,11 @@ class Reader {
       } else if (quote !== '' && c === quote) quote = '';
       else if (quote === '' && (c === "'" || c === '"')) quote = c;
       else if (quote === '' && ' \t;&|()<>'.includes(c)) break;
-      // How `$'…'` spells a character this does not know, nor what it is in `$(…)`: where the document ends is not known.
+      // How `$'…'` spells a character this does not know, nor what it is in `$(…)`, and one of two lines ends no
+      // document it can find: nothing after it is read.
       else if (
-        quote === '' &&
-        (c === '`' || (c === '$' && (next === '(' || /^\$'[^']*\\/.test(this.text.slice(this.at)))))
+        c === '\n' ||
+        (quote === '' && (c === '`' || (c === '$' && (next === '(' || /^\$'[^']*\\/.test(this.text.slice(this.at))))))
       ) {
         this.at = this.text.length;
         return { delimiter: ' ', quoted: true };
