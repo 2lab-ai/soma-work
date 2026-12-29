@@ -3074,13 +3074,14 @@ describe('SlackHandler — follow-up queue host', () => {
       expect(states()).toEqual(['resolved']);
     });
 
-    it('a row the node never takes is tried four times, then it stays failed with its Retry', async () => {
-      await send({ ts: '300.1' });
-      refusals = 99;
+    it('a row the node never takes is tried four times, then it stays failed with its Retry and holds nobody up', async () => {
+      await send({ ts: '300.1', text: '하나' });
+      await send({ ts: '300.2', text: '둘' });
+      refusals = 4;
       online = true;
       await wait(60 * MIN);
-      expect(createAgentSession).toHaveBeenCalledTimes(4);
-      expect(states()).toEqual(['failed']);
+      expect(ran.map((r) => r[1])).toEqual(['둘']);
+      expect(states()).toEqual(['failed', 'resolved']);
     });
 
     it('Send now while the node is offline is refused and changes nothing; the line runs once the node is back', async () => {
@@ -3100,7 +3101,7 @@ describe('SlackHandler — follow-up queue host', () => {
       online = true;
       refusals = 1; // and pressed as the node leaves again: the row goes back in line, and holds nobody up
       const pressed = await press();
-      await handlerAny.followupActionDeps.runDrain(SESSION_KEY, await pressed.run.settled);
+      expect((await pressed.run.settled).canDrain).toBe(false); // so the click drains nothing (`followup-actions.ts`)
       await wait(3 * MIN);
       expect(ran.map((r) => r[1])).toEqual(['하나', '둘']);
     });
@@ -3111,6 +3112,26 @@ describe('SlackHandler — follow-up queue host', () => {
       await nodeBack();
       expect(ran.map((r) => r[1])).toEqual(['이걸로 해', '그 다음']);
       expect(states()).toEqual(['resolved', 'resolved']);
+    });
+
+    it('`!{prompt}` ends the card’s own work that waits for the node, as it does on a running card', async () => {
+      registrySession.goal = { goalId: 'g', objective: '끝까지', status: 'active', continuationCount: 0 };
+      await send({ text: '이어서', synthetic: true, routeContext: { goalContinuation: true } });
+      expect(registrySession.pendingRetryAt).toBeDefined();
+      await send({ ts: '300.1', text: '!대신 이거' });
+      expect(registrySession.pendingRetryAt).toBeUndefined();
+      await nodeBack();
+      await wait(5 * MIN);
+      expect(ran.map((r) => r[1])).toEqual(['대신 이거']);
+    });
+
+    it('`!{prompt}` that the node leaves before it was sent waits as its prompt, too', async () => {
+      online = true;
+      refusals = 1;
+      await send({ ts: '300.1', text: '!이걸로 해' });
+      expect(items()[0].message.text).toBe('이걸로 해');
+      await wait(2 * MIN);
+      expect(states()).toEqual(['resolved']);
     });
 
     it('an earlier refusal says nothing of a later message that fails before its turn: it is not run again', async () => {
@@ -3154,6 +3175,18 @@ describe('SlackHandler — follow-up queue host', () => {
       await nodeBack();
       expect(goalDriver).toHaveBeenCalledTimes(1);
       expect(ran).toEqual([]);
+    });
+
+    it('a stop is the last word: the goal its line held is not started again', async () => {
+      const goalDriver = vi.fn();
+      handler.setGoalTurnSettledHandler(goalDriver);
+      registrySession.goal = { goalId: 'g', objective: '끝까지', status: 'active', continuationCount: 0 };
+      await send({ ts: '300.1' });
+      handlerAny.followupDeferredGoalSessions = new Set([SESSION_KEY]);
+      handlerAny.requestCoordinator.abortSession(SESSION_KEY, 'user-stop');
+      await nodeBack();
+      await wait(5 * MIN);
+      expect(goalDriver).not.toHaveBeenCalled();
     });
 
     it('a day later: the message is parked with its buttons, not run; a younger one runs', async () => {

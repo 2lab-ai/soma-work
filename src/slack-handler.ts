@@ -1520,7 +1520,10 @@ export class SlackHandler {
       },
       authorizeInterrupt: ({ sessionKey, requestedBy }) =>
         this.nodeOfLine(sessionKey) === 'away'
-          ? { allowed: false, reason: '이 카드의 노드가 꺼져 있습니다 — 노드가 돌아오면 순서대로 실행합니다' }
+          ? {
+              allowed: false,
+              reason: '이 카드의 노드가 꺼져 있습니다 — 큐에서 기다리는 메시지는 노드가 돌아오면 실행합니다',
+            }
           : this.authorizeFollowupInterrupt(sessionKey, requestedBy),
       // 04 A42 — Resume's question gate, asked again at the release of a parked row itself (after the dispatcher's
       // awaits): a question the running turn opened meanwhile keeps the row parked.
@@ -1602,8 +1605,6 @@ export class SlackHandler {
       runDrain: (sessionKey, settled) => {
         // A click's run that an auto-compact stop ended: the drain below carries it on.
         this.noteAutoCompactCut(sessionKey, settled);
-        if (settled?.itemId && this.notSentToNode(sessionKey, settled))
-          this.returnRowToNodeLine(sessionKey, settled.itemId);
         return this.runFollowupDrainLoop(sessionKey).then((last) => {
           // The other boundary a dispatcher run settles into (`Send now`,
           // Resume, Retry): an auto-compact stop — the click's own run, or the
@@ -2112,19 +2113,28 @@ export class SlackHandler {
 
   private async enqueueForNode(sessionKey: string, event: MessageEvent, say: any, look?: 'later'): Promise<void> {
     const key = this.canonicalFollowupKey(sessionKey);
-    await this.enqueueFollowup(key, event, say);
+    // `!{prompt}` waits as its prompt — as a row it would stop its own line. What it is to stop is the card's own work,
+    // if that waits for the node.
+    const prompt = this.parseSteerPrompt(event);
+    if (prompt !== undefined && this.isNodeRetryArmed(key)) this.noteSessionStop(key, 'user-stop');
+    await this.enqueueFollowup(key, prompt === undefined ? event : { ...event, text: prompt }, say);
     if (!this.followupQueue?.list(key).some((item) => item.state === 'queued')) return; // not kept: the thread was told
     this.watchNodeLine(key);
     if (look !== 'later' && this.nodeOfLine(key) !== 'away') this.sweepNodeLines();
   }
 
-  /** A row whose run found the node gone: back in line at its place, not failed — three times at most. */
+  /**
+   * A row whose run found the node gone, whatever started the run: back in line at its place, three times at most. After
+   * that it stays failed, with its Retry. The line goes on either way: the row's failure says nothing of the others.
+   */
   private returnRowToNodeLine(sessionKey: string, itemId: string): void {
     const item = this.followupQueue?.get(sessionKey, itemId);
+    if (item?.state !== 'failed') return;
     const returns = (this.nodeLineReturns.get(itemId) ?? 0) + 1;
-    if (item?.state !== 'failed' || returns > StreamExecutor.MAX_ERROR_RETRIES) return;
-    if (!this.followupQueue?.retry(sessionKey, itemId, item.epoch).ok) return;
-    this.nodeLineReturns.set(itemId, returns);
+    if (returns <= StreamExecutor.MAX_ERROR_RETRIES) {
+      this.nodeLineReturns.set(itemId, returns);
+      this.followupQueue?.retry(sessionKey, itemId, item.epoch);
+    } else this.nodeLineReturns.delete(itemId);
     this.followupDispatcher?.clearDrainHalt(sessionKey, 'retry');
     this.watchNodeLine(sessionKey);
   }
@@ -2192,10 +2202,12 @@ export class SlackHandler {
     }
   }
 
-  /** The line is over without a run. A goal that was held for its messages goes on. */
+  /** The line is over without a run. A goal that was held for its messages goes on, unless a person stopped the card. */
   private endNodeLine(key: string): void {
     this.nodeLines.delete(key);
     if (this.shouldDeferGoalDriver(key) || !this.followupDeferredGoalSessions?.delete(key)) return;
+    // A person's stop is the last word: it parked the line.
+    if (typeof this.claudeHandler?.getSessionByKey?.(key)?.personStoppedWorkAt === 'number') return;
     this.goalTurnSettledHandler?.(key, { cause: 'kick' });
   }
 
@@ -2642,10 +2654,7 @@ export class SlackHandler {
     // The card's node is offline, or it is back and what was sent meanwhile still waits: this message waits in line, too.
     if (queueable && this.waitsForNode(sessionKey)) {
       this.letGoNodeRequest(nodeHold);
-      // `!{prompt}` as its prompt: no turn runs that it could stop, and as a row it would stop its own line.
-      const prompt = this.parseSteerPrompt(event);
-      const waiting = prompt === undefined ? event : { ...event, text: prompt };
-      const wait = () => this.enqueueForNode(sessionKey, waiting, say);
+      const wait = () => this.enqueueForNode(sessionKey, event, say);
       if (this.isGoalCommandIntake(event)) await this.runGoalCommandNow(sessionKey, event, say, wait);
       else await wait();
       return;
@@ -6093,6 +6102,10 @@ export class SlackHandler {
       return;
     }
     if (notice.type === 'run-settled') {
+      const { itemId } = notice.report;
+      if (itemId && this.notSentToNode(notice.sessionKey, notice.report)) {
+        this.returnRowToNodeLine(notice.sessionKey, itemId);
+      }
       this.pushBoardForGoalRelease(notice.sessionKey);
       // Rows the run took over were settled with it: repaint what they now say.
       for (const itemId of notice.report.adoptedItemIds ?? [])
@@ -9039,7 +9052,6 @@ export class SlackHandler {
       // (a swept-and-requeued item, a `uncertain` row the user edits again).
       if (drainedItemId) {
         this.forgetSteerBookkeeping(drainedItemId);
-        if (this.notSentToNode(sessionKey, last)) this.returnRowToNodeLine(sessionKey, drainedItemId);
         // The run is over, so the item landed somewhere terminal
         // (`resolved`/`failed`) or it did not move at all. The queue decides
         // which: a resolved row ends on 전달완료, a `failed`/`uncertain` one on

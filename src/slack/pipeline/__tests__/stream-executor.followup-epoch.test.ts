@@ -537,5 +537,14 @@ describe('a turn the card’s node was offline for', () => {
     code = undefined;
     await turn({ isUserInput: true });
     expect(session.messageNotSent).toBe(false);
+
+    session.messageNotSent = true; // its `/compact` leg was refused, and the message was replayed in the same run
+    const deps = createDeps(() =>
+      (async function* () {
+        yield { type: 'result', stopReason: 'end_turn' };
+      })(),
+    );
+    await new StreamExecutor(deps).execute(createParams(session, new AbortController(), vi.fn() as never));
+    expect(session.messageNotSent).toBeFalsy();
   });
 });
