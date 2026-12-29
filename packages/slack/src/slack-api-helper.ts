@@ -574,6 +574,33 @@ export class SlackApiHelper {
   }
 
   /**
+   * The ts of this bot's replies in a thread since `oldest` (epoch seconds) that `is` picks. Throws when Slack does not
+   * answer: "not there" and "not known" are different things to whoever looks for a message of its own.
+   */
+  async findOwnReplies(
+    channel: string,
+    threadTs: string,
+    oldest: number,
+    is: (message: { blocks?: any[] }) => boolean,
+  ): Promise<string[]> {
+    const me = await this.getBotUserId();
+    if (!me) throw new Error('who this bot is is not known');
+    const found: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const response = await this.enqueue('conversations.replies', () =>
+        this.app.client.conversations.replies({ channel, ts: threadTs, oldest: String(oldest), limit: 200, cursor }),
+      );
+      for (const message of response.messages ?? []) {
+        // (The root comes with every page.)
+        if (message.ts && message.ts !== threadTs && message.user === me && is(message)) found.push(message.ts);
+      }
+      cursor = response.response_metadata?.next_cursor || undefined;
+    } while (cursor);
+    return found;
+  }
+
+  /**
    * Fetch and cache the full auth context from Slack's auth.test API.
    */
   async getAuthContext(): Promise<SlackAuthContext> {

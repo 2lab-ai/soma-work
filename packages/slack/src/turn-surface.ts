@@ -8,6 +8,7 @@ import { TaskListBlockBuilder, type TaskUpdateChunk, type Todo } from './task-li
 import { buildFeedbackContextActions } from './turn-feedback-block-builder';
 import type { TurnCompletionEvent } from './turn-notifier';
 import { TurnRenderDebouncer } from './turn-render-debouncer';
+import { WorkingLine, type WorkingLineHost } from './working-line';
 
 /**
  * TurnSurface — single-writer for a per-turn streaming surface (Issue #525).
@@ -105,6 +106,11 @@ export interface TurnContext {
    * the completion card goes out as its own message.
    */
   readonly noStream?: boolean;
+  /**
+   * The thread's tail is empty while this turn shows nothing: say there that it works, where Slack does not
+   * (`working-line.ts`). Not given for a thread whose status card stands at its tail.
+   */
+  readonly workingLine?: WorkingLineHost;
   /** Final completion event accessor. It is awaited before the stream closes. */
   readonly buildCompletionEvent?: () => Promise<TurnCompletionEvent | undefined>;
 }
@@ -219,6 +225,8 @@ interface TurnState {
    * says from then on goes below that message, as posts — never into the stream above it.
    */
   overtaken?: boolean;
+  /** Stands in while the turn shows nothing. */
+  line?: WorkingLine;
   /** `chat.startStream` was asked for: from here on the stream stands above whatever lands later, its ts known or not. */
   streamAsked?: boolean;
   /**
@@ -507,6 +515,7 @@ export class TurnSurface {
     // A turnId is unique per turn, but drop any closed-turn tombstone
     // defensively so a re-used id can still render tasks.
     this.closedTurns.delete(ctx.turnId);
+    this.startWorkingLine(state);
 
     const opened = this.inThread(
       ctx,
@@ -520,6 +529,24 @@ export class TurnSurface {
     );
     state.opening = opened;
     return opened.then(() => undefined);
+  }
+
+  private startWorkingLine(state: TurnState): void {
+    const { channelId, threadTs, workingLine, noStream } = state.ctx;
+    if (!workingLine || !threadTs) return;
+    state.line = new WorkingLine(
+      {
+        slackApi: this.deps.slackApi,
+        inThread: (what, work, timeoutMs) => this.inThread(state.ctx, what, work, { timeoutMs }),
+        // A turn that publishes its own text needs none either: what an earlier turn left still goes.
+        slackShowsIt: () => !!noStream || !!this.deps.assistantStatusManager?.isShown(channelId, threadTs),
+        logger: this.logger,
+      },
+      { channelId, threadTs },
+      workingLine,
+      state.startedAt,
+    );
+    state.line.start();
   }
 
   private async open(ctx: TurnContext, state: TurnState, previousTurnId: string | undefined): Promise<void> {
@@ -672,8 +699,9 @@ export class TurnSurface {
    */
   noteInterleaved(channelId: string, threadTs: string): void {
     for (const state of this.turns.values()) {
-      if (state.streamAsked && state.ctx.channelId === channelId && state.ctx.threadTs === threadTs)
-        state.overtaken = true;
+      if (state.ctx.channelId !== channelId || state.ctx.threadTs !== threadTs) continue;
+      if (state.streamAsked) state.overtaken = true;
+      state.line?.end();
     }
   }
 
@@ -707,6 +735,7 @@ export class TurnSurface {
       if (await this.append(turnId, chunk)) return true;
       if (!otherwise) return false;
       await otherwise();
+      given.line?.end();
       return true;
     });
   }
@@ -737,6 +766,7 @@ export class TurnSurface {
         }),
       );
       state.appendedChunks += 1;
+      state.line?.end();
       return true;
     } catch (err) {
       this.logger.warn('chat.appendStream failed', {
@@ -908,6 +938,7 @@ export class TurnSurface {
         const result: { ts?: string } = await (client.chat as any).postMessage(postArgs);
         if (result?.ts) {
           state.planTs = result.ts;
+          state.line?.end();
           this.notifyThreadPost(state.ctx, result.ts, 'post', turnId);
           this.logger.debug('B2 plan message posted', {
             turnId,
@@ -935,6 +966,7 @@ export class TurnSurface {
           const fb: { ts?: string } = await (client.chat as any).postMessage(fallbackArgs);
           if (fb?.ts) {
             state.planTs = fb.ts;
+            state.line?.end();
             this.notifyThreadPost(state.ctx, fb.ts, 'post', turnId);
           }
         } catch (fallbackErr) {
@@ -992,7 +1024,10 @@ export class TurnSurface {
   ): Promise<string> {
     const result = await this.postQuestion(builtPayload, text, address);
     const state = this.turns.get(turnId);
-    if (state) state.choiceTs = result.ts;
+    if (state) {
+      state.choiceTs = result.ts;
+      state.line?.end();
+    }
     this.notifyThreadPost(address, result.ts, 'post', turnId);
     this.logger.debug('B3 single-choice message posted', {
       turnId,
@@ -1010,7 +1045,10 @@ export class TurnSurface {
   ): Promise<string> {
     const result = await this.postQuestion(builtPayload, text, address);
     const state = this.turns.get(turnId);
-    if (state) state.formTsList.push(result.ts);
+    if (state) {
+      state.formTsList.push(result.ts);
+      state.line?.end();
+    }
     this.notifyThreadPost(address, result.ts, 'post', turnId);
     this.logger.debug('B3 multi-choice chunk posted', {
       turnId,
@@ -1117,6 +1155,7 @@ export class TurnSurface {
     // callers cannot both pass this gate.
     if (!state || state.closing || state.endRequested) return Promise.resolve({ snapshotResolved: true });
     state.endRequested = reason;
+    state.line?.end(true);
     // A `user-interrupted` turn keeps what it had to say.
     if (reason === 'aborted') state.stopped = true;
     state.clearingStatus = this.clearNativeStatus(state);
@@ -1303,6 +1342,7 @@ export class TurnSurface {
     // Idempotent, like end().
     if (!state || state.closing || state.endRequested) return;
     state.endRequested = 'aborted';
+    state.line?.end(true);
     state.clearingStatus = this.clearNativeStatus(state);
     await this.inThread(state.ctx, 'close failed turn', () => {
       state.ending ??= this.closeFailedTurn(turnId, state, error).then(() => ({ snapshotResolved: true }));
@@ -1722,6 +1762,7 @@ export class TurnSurface {
       );
       state.lastTaskChunkSignature = signature;
       state.appendedChunks += 1;
+      state.line?.end();
       this.logger.debug('native task chunks appended', { turnId, streamTs, taskCount: tasks.length, final });
       return true;
     } catch (err) {
