@@ -35,7 +35,16 @@ describe('human-readable-listen SKILL.md', () => {
       expect(pick([...robotic, voice('Yuna')], 'ko')?.name).toBe('Yuna');
     });
 
-    it('prefers a high-quality voice', () => {
+    it('follows the system voice the reader set', () => {
+      const set = { ...voice('Suhyun (Enhanced)'), default: true };
+      expect(pick([voice('Yuna (Premium)'), voice('Yuna'), set], 'ko')?.name).toBe('Suhyun (Enhanced)');
+      expect(pick([{ ...robotic[0], default: true }, voice('Yuna')], 'ko')?.name).toBe('Yuna');
+    });
+
+    it('otherwise prefers premium, then enhanced, whatever the order of the list', () => {
+      expect(pick([voice('Yuna'), voice('Suhyun (Enhanced)'), voice('Yuna (Premium)')], 'ko')?.name).toBe(
+        'Yuna (Premium)',
+      );
       expect(pick([voice('Yuna'), voice('Yuna (Premium)')], 'ko')?.name).toBe('Yuna (Premium)');
       expect(pick([voice('Yuna'), voice('유나(고품질)')], 'ko')?.name).toBe('유나(고품질)');
     });
