@@ -39,12 +39,21 @@ export function failExitBeforeRunIsOver(
   };
 }
 
-export default function setup(): () => void {
+export default function setup(): () => Promise<void> {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'soma-work-test-run-'));
   process.env[SCRATCH_ROOT_ENV] = root;
   const runIsOver = failExitBeforeRunIsOver(process);
-  return () => {
+  return async () => {
     runIsOver();
-    fs.rmSync(root, { recursive: true, force: true });
+    // A program of the last test file may still write there (a save in the background), and a folder that gets a file
+    // while it is emptied cannot be removed. Start over until the writing ends: `maxRetries` does not empty it again.
+    for (let triesLeft = 40; ; triesLeft--) {
+      try {
+        return fs.rmSync(root, { recursive: true, force: true });
+      } catch (err) {
+        if (triesLeft === 0) throw err;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
   };
 }
