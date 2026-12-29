@@ -25252,6 +25252,8 @@ function openPanel(sessionKey, focusWorkLog, agentId, byKey) {
   resetWorkLog(panelConvId);
   // .prd/49 §6 — the counts on its tabs. A card of another host's board has none here.
   if (typeof tabNoticesOpen === 'function') tabNoticesOpen(panelConvId && !isSiblingSession(s) ? panelConvId : '');
+  // .prd/49 D1 — the stored list of its code changes, ready for the tab (which asks for it itself when it is the one shown).
+  if (typeof chgReady === 'function' && _psec !== 'changes' && panelConvId && !isSiblingSession(s)) chgReady(panelConvId);
   // Artifacts (T6): the summary now, the full list as soon as it arrives.
   renderPanelArtifactsSection();
   if (panelConvId && !isSiblingSession(s)) ensureArtifacts(panelConvId, true);
