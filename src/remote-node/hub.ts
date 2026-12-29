@@ -562,6 +562,22 @@ export class RemoteNodeHub {
     return hello !== undefined && agentAtLeast(hello.agentVersion, NODE_TURN_AGENT_FLOOR);
   }
 
+  /** How many more turns the caps of `nodeId` would let `openChannel` take right now. */
+  roomForTurns(nodeId: string): number {
+    const state = this.nodes.get(nodeId);
+    if (!state) return 0;
+    const { maxPendingChannelsPerNode, maxDataChannelsPerNode, maxUnconfirmedTurnsPerNode } = this.limits;
+    const opening = this.newTurnTokens(state);
+    return Math.max(
+      0,
+      Math.min(
+        maxPendingChannelsPerNode - opening,
+        maxDataChannelsPerNode - this.runningChannels(state) - opening,
+        maxUnconfirmedTurnsPerNode - state.turns.size,
+      ),
+    );
+  }
+
   // ── agent updates (RN-10a) ──────────────────────────────────────────────────────────────────────────────────────
 
   /** RN-10a (#1675) — what became of `nodeId`'s agent update, while this host remembers one (the settings 노드 tab). */

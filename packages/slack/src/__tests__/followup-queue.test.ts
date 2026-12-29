@@ -1839,6 +1839,18 @@ describe('FollowupQueue cancelSteered (06 §3.4)', () => {
 });
 
 describe('FollowupQueue editQueued (06 §3.4 Edit)', () => {
+  it('a row a restart put back stays marked so, edited or given a late file: the boot’s checks look for the mark', () => {
+    const queue = new FollowupQueue();
+    const first = queue.enqueue(SESSION, event({ ts: '1.1' }));
+    if (first.status !== 'queued') throw new Error('setup failed');
+    const [parked] = queue.parkItems(SESSION, [first.item.id], 'restart');
+    queue.settleRestartCut(SESSION, parked.id, parked.epoch, 'unread');
+    const row = () => queue.list(SESSION)[0];
+    expect(queue.editQueued(SESSION, parked.id, row().epoch, '고침').ok).toBe(true);
+    expect(queue.attachFilesQueued(SESSION, parked.id, row().epoch, []).ok).toBe(true);
+    expect(row()).toMatchObject({ stateReason: FOLLOWUP_REDELIVER_AFTER_RESTART_REASON, message: { text: '고침' } });
+  });
+
   it('rewrites the stored text of a queued item and bumps its epoch', () => {
     const queue = new FollowupQueue();
     const first = queue.enqueue(SESSION, event({ ts: '1.1', text: '배포 상태 알려줘' }));

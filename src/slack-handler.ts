@@ -91,6 +91,7 @@ import {
   pinNodePlacement,
   setNodeRunLine,
   type TurnPlan,
+  userNodeDirectory,
 } from './remote-node-placement';
 import {
   cardTranscriptAccess,
@@ -1526,14 +1527,17 @@ export class SlackHandler {
         this.requestCoordinator.abortSession(this.canonicalFollowupKey(sessionKey), 'user-interrupted');
       },
       // A turn that still runs can be cut whatever its node does; with none, a message sent now would only be refused.
-      authorizeInterrupt: ({ sessionKey, requestedBy, live }) =>
-        !live && this.isNodeAway(sessionKey)
-          ? {
-              allowed: false,
-              reason:
-                'this card’s node is not connected — waiting messages run once it is; press again then for a parked one',
-            }
-          : this.authorizeFollowupInterrupt(sessionKey, requestedBy),
+      authorizeInterrupt: ({ sessionKey, requestedBy, live }) => {
+        const node = cardNodeState(this.claudeHandler?.getSessionByKey?.(this.canonicalFollowupKey(sessionKey)));
+        if (live || node === undefined || node === 'online') {
+          return this.authorizeFollowupInterrupt(sessionKey, requestedBy);
+        }
+        const reason =
+          node === 'removed'
+            ? 'this card’s node was deleted — go on in a new card'
+            : 'this card’s node is not connected — waiting messages run once it is; press again then for a parked one';
+        return { allowed: false, reason };
+      },
       // 04 A42 — Resume's question gate, asked again at the release of a parked row itself (after the dispatcher's
       // awaits): a question the running turn opened meanwhile keeps the row parked.
       parkedReleaseBlock: (sessionKey) => {
@@ -1967,6 +1971,15 @@ export class SlackHandler {
         continue;
       }
       this.followupRestartRequeued.add(sessionKey);
+      // A halt lives in memory: on a node card, what waited behind a row as it failed waits for that row's Retry again.
+      const putBack = snapshot.items.filter((item) => requeuedIds.includes(item.id));
+      const failed = snapshot.items.find(
+        (row) =>
+          row.state === 'failed' && putBack.some((item) => row.seq < item.seq && row.updatedAt >= item.enqueuedAt),
+      );
+      if (failed && cardNodeState(live) !== undefined) {
+        this.followupDispatcher?.restoreFailureHalt(sessionKey, failed.stateReason ?? 'failed');
+      }
       const resumes =
         autoResumed.has(sessionKey) ||
         live.wasWorkingAtShutdown === true ||
@@ -2143,11 +2156,12 @@ export class SlackHandler {
   }
 
   /**
-   * Whether nothing of the queue may run until a person acts: a failed row's Retry, a refusal, the card's safeguard — not
-   * an error no row carries.
+   * Whether nothing of the queue may run until a person acts: a failed row's Retry, a refusal, an open question, the
+   * card's safeguard — not an error no row carries.
    */
   private waitsForPerson(key: string): boolean {
-    if (this.claudeHandler?.getSessionByKey?.(key)?.safeguardHalt) return true;
+    const session = this.claudeHandler?.getSessionByKey?.(key);
+    if (session?.safeguardHalt || SessionOccupancy.ownerQuestionOpen(session)) return true;
     const halt = this.followupDispatcher?.drainHalt(key);
     return halt !== undefined && halt.withoutItem !== true;
   }
@@ -2243,7 +2257,7 @@ export class SlackHandler {
       return false;
     const { cards, ms } = SlackHandler.NODE_OPENINGS;
     const recent = [...(this.nodeOpenings.get(nodeId) ?? [])].filter(([k, at]) => k !== key && Date.now() - at < ms);
-    const full = recent.length >= cards;
+    const full = recent.length >= Math.min(cards, userNodeDirectory()?.roomForTurns?.(nodeId) ?? cards);
     this.nodeOpenings.set(nodeId, new Map(full ? recent : [...recent, [key, Date.now()]]));
     return full;
   }
@@ -2271,6 +2285,10 @@ export class SlackHandler {
     }
     if (this.followupDispatcher?.drainHalt(key)) {
       if (this.isNodeRetryArmed(key)) return; // the retry of what failed runs first, and its healthy end lifts the halt
+      this.logger.warn('Messages that wait for a node are tried again after an error', {
+        sessionKey: key,
+        detail: this.followupDispatcher.drainHalt(key)?.detail,
+      });
       this.followupDispatcher.clearDrainHalt(key, 'recovered');
     }
     this.drainIdleRestartRequeued([key], (k, end) => this.noteChainSettled(k, end));
@@ -2278,16 +2296,18 @@ export class SlackHandler {
 
   /**
    * Park messages with their buttons: those that waited a day of `line` — nobody waits for them any more — or, without
-   * one, all: their node was deleted. A day starts again when a person sends the message on, not when a restart of the
-   * bot put it back, or the next one would hold it without a word (`isRestartCutUndelivered`). A goal's opening waits as
-   * long as the goal.
+   * one, all: their node was deleted. The day starts when the message came into this line, and again when a person sends
+   * it on. One a restart of the bot put back has waited since the card's last turn ended: a restart does not start the
+   * day again, or the next one would hold it without a word (`isRestartCutUndelivered`). A goal's opening waits as long
+   * as the goal.
    */
   private parkNodeRows(key: string, session: ConversationSession, line: NodeLine | undefined): void {
     const dayAgo = Date.now() - SlackHandler.NODE_WAIT_MAX_MS.away;
+    const idleSince = session.activityStateChangedAt ?? 0; // until then it waited for the card's turn, not for the node
     const over = this.queuedRows(key).filter((item) => {
       if (!line) return true;
       const putBack = item.stateReason === FOLLOWUP_REDELIVER_AFTER_RESTART_REASON;
-      const since = putBack ? item.enqueuedAt : Math.max(item.updatedAt, line.since);
+      const since = Math.max(...(putBack ? [item.enqueuedAt, idleSince] : [item.updatedAt, line.since]));
       return since <= dayAgo && item.message?.routeContext?.goalOpeningId === undefined;
     });
     if (over.length === 0) return;
@@ -6532,12 +6552,16 @@ export class SlackHandler {
       this.logger.debug('Follow-up duplicate event ignored', { sessionKey, itemId: result.item.id });
       // A mention comes without its files; the message event of the same ts brings them.
       const { id, epoch, message: kept } = result.item;
-      if (
-        event.files?.length &&
-        !kept.files?.length &&
-        queue.attachFilesQueued(sessionKey, id, epoch, event.files).ok
-      ) {
-        void this.syncFollowupReactions(sessionKey, id);
+      if (event.files?.length && !kept.files?.length) {
+        if (queue.attachFilesQueued(sessionKey, id, epoch, event.files).ok) {
+          void this.syncFollowupReactions(sessionKey, id);
+        } else {
+          await this.postGoalNoticeBestEffort(
+            event.channel,
+            threadTs,
+            '📎 첨부 파일이 메시지보다 늦게 도착해 전달되지 않았습니다 — 필요하면 파일을 다시 보내 주세요.',
+          );
+        }
       }
       this.noteTurnAccepted(event.channel, event.ts);
       return;
@@ -8777,7 +8801,9 @@ export class SlackHandler {
     }
     // #917 — the chain is over: a follow-up its Executive Summary left is asked now. A session with an active goal
     // waits for its loop instead (it continues, or asks; `onRunSettled` hands the rest back here).
-    if (outcome && !this.followupDispatcher?.isBusy(sessionKey)) {
+    // Nor while messages wait for the card's node: the next of them would close the question unread.
+    const nodeRowsWait = this.nodeLines.has(sessionKey) && this.shouldDeferGoalDriver(sessionKey);
+    if (outcome && !nodeRowsWait && !this.followupDispatcher?.isBusy(sessionKey)) {
       void this.askFollowUpQuestion(sessionKey, { notWithActiveGoal: true });
     }
     if (!outcome || !this.chainSettledListener || this.followupDispatcher?.isBusy(sessionKey)) return;

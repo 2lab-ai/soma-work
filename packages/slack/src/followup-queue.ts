@@ -422,6 +422,11 @@ function storableMessage(message: MessageEvent): MessageEvent {
   return copy;
 }
 
+/** The mark of a row a restart put back, which an edit keeps: the boot's later checks look for it. */
+function putBackReason(item: FollowupItem): string | undefined {
+  return item.stateReason === FOLLOWUP_REDELIVER_AFTER_RESTART_REASON ? item.stateReason : undefined;
+}
+
 /**
  * Items currently occupying a capacity slot. Single definition on purpose:
  * `enqueue` and `retry` are the only two doors into `queued`, so they must
@@ -925,7 +930,7 @@ export class FollowupQueue {
       item.message = withoutAdmittedReplay(
         withEditAdminMode({ ...item.message, text }, opts.adminModeInstruction === true),
       );
-      this.enter(item, 'queued', '편집됨');
+      this.enter(item, 'queued', putBackReason(item) ?? '편집됨');
       return undefined;
     });
   }
@@ -946,9 +951,7 @@ export class FollowupQueue {
     return this.mutate(sessionKey, itemId, expectedEpoch, (item) => {
       if (item.state !== 'queued') return 'invalid-state';
       item.message = { ...item.message, files: [...(item.message.files ?? []), ...storableFiles(cloneJson(files))] };
-      // What a restart put back stays that: the boot's checks look for it.
-      const putBack = item.stateReason === FOLLOWUP_REDELIVER_AFTER_RESTART_REASON;
-      this.enter(item, 'queued', putBack ? item.stateReason : '첨부 추가됨');
+      this.enter(item, 'queued', putBackReason(item) ?? '첨부 추가됨');
       return undefined;
     });
   }

@@ -3128,6 +3128,25 @@ describe('SlackHandler — follow-up queue host', () => {
         seen.push(begun());
       }
       expect(seen).toEqual([4, 8, 9]);
+      expect(createAgentSession).toHaveBeenCalledTimes(9);
+      expect(keys.map((key) => queue().list(key)[0].state)).toEqual(keys.map(() => 'resolved'));
+    });
+
+    it('the node has no room for another turn: the message waits for one, and is not failed', async () => {
+      let room = 0;
+      const directory = {
+        isOnline: () => true,
+        get: (id: string) => ({ id, owner: 'U_OWNER' }),
+        roomForTurns: () => room,
+      };
+      await send({ ts: '300.1', text: '하나' });
+      setUserNodeDirectory(directory as any);
+      online = true;
+      await wait(5 * MIN);
+      expect(states()).toEqual(['queued']);
+      room = 1;
+      await wait(MIN);
+      expect(texts()).toEqual(['하나']);
     });
 
     it('a row a person sends on, however old, has its own day to wait', async () => {
@@ -3149,9 +3168,11 @@ describe('SlackHandler — follow-up queue host', () => {
       await send({ ts: '300.1', text: '하나' });
       const [first] = items();
       const epoch = queue().getTurnEpoch(SESSION_KEY);
-      expect(
-        await handlerAny.followupDispatcher.sendNow(SESSION_KEY, first.id, first.epoch, 'U_OWNER', epoch),
-      ).toMatchObject({ status: 'rejected', detail: expect.stringContaining('not connected') });
+      const press = () => handlerAny.followupDispatcher.sendNow(SESSION_KEY, first.id, first.epoch, 'U_OWNER', epoch);
+      expect(await press()).toMatchObject({ status: 'rejected', detail: expect.stringContaining('not connected') });
+      setUserNodeDirectory({ isOnline: () => false, get: () => undefined } as any);
+      expect(await press()).toMatchObject({ status: 'rejected', detail: expect.stringContaining('deleted') });
+      setUserNodeDirectory({ isOnline: () => online, get: (id: string) => ({ id, owner: 'U_OWNER' }) } as any);
       await nodeBack();
       expect(texts()).toEqual(['하나']);
     });
@@ -3272,6 +3293,12 @@ describe('SlackHandler — follow-up queue host', () => {
       expect(items()).toMatchObject([{ state: 'queued', message: { text: '이거 봐', files: [{ id: 'F1' }] } }]);
       await send({ ts: '300.1', event_ts: '300.1', text: '이거 봐', files });
       expect(items()[0].message.files).toHaveLength(1);
+
+      await send({ ts: '300.2', event_ts: '300.2', text: '이것도' });
+      await nodeBack();
+      await send({ ts: '300.2', event_ts: '300.2', text: '이것도', files }); // too late: it ran without
+      expect(ran).toHaveLength(2);
+      expect(told().pop()).toContain('늦게 도착');
     });
 
     it('a goal command waits, and its file comes with the second Slack event: the command gets it', async () => {
@@ -3666,6 +3693,47 @@ describe('SlackHandler — follow-up queue host', () => {
         expect(states()).toEqual(['paused', 'paused']);
         expect(told().filter((t) => t.includes('삭제'))).toHaveLength(1);
         expect(handlerAny.nodeLines.size).toBe(0);
+      });
+
+      it('a question of the model or the host is open: no message that waited answers it', async () => {
+        await send({ ts: '300.1' });
+        registrySession.actionPanel = { waitingForChoice: true };
+        await nodeBack();
+        await wait(5 * MIN);
+        expect(ran).toEqual([]);
+        expect(states()).toEqual(['queued']);
+      });
+
+      it('nor does the host ask one while they wait', async () => {
+        const ask = vi.spyOn(handlerAny, 'askFollowUpQuestion').mockResolvedValue(undefined);
+        await send({ ts: '300.1' });
+        await send({ ts: '300.2' });
+        createAgentSession.mockImplementationOnce(() => ({
+          startWithContinuation: async () => {
+            online = false;
+            return { hasPendingChoice: false };
+          },
+          getLastTurnSucceeded: () => true,
+          getRetryAfterMs: () => undefined,
+        }));
+        await nodeBack();
+        expect(states()).toEqual(['resolved', 'queued']);
+        expect(ask).not.toHaveBeenCalled();
+        await nodeBack();
+        expect(ask).toHaveBeenCalledTimes(1);
+      });
+
+      it('put back by a restart after a long turn of the card: its day starts with that turn’s end', async () => {
+        const { item } = queue().enqueue(SESSION_KEY, message({ ts: '300.1' }), {});
+        await wait(23.9 * 60 * MIN);
+        registrySession.activityStateChangedAt = Date.now();
+        const [parked] = queue().parkItems(SESSION_KEY, [item.id], 'restart');
+        queue().settleRestartCut(SESSION_KEY, item.id, parked.epoch, 'unread');
+        await handlerAny.runFollowupDrainLoop(SESSION_KEY);
+        await wait(60 * MIN);
+        expect(states()).toEqual(['queued']);
+        await wait(24 * 60 * MIN);
+        expect(states()).toEqual(['paused']);
       });
 
       it('the card’s safeguard stopped it: they stay in the queue, as on any card', async () => {
@@ -12479,6 +12547,41 @@ describe('SlackHandler — follow-up queue host', () => {
     });
 
     it.each([
+      ['as it was queued: it waits for that row’s Retry again', 300, true],
+      ['long before it was sent: it runs', 0, false],
+    ])('a row of a node card failed %s, over a restart', async (_what, failedAt, waits) => {
+      setRemoteNodesConfig(
+        parseRemoteNodesConfig({ registration: true, dispatch: true, publicUrl: 'https://soma.example.com' }),
+      );
+      setUserNodeDirectory({ isOnline: () => true, get: (id: string) => ({ id, owner: 'U_OWNER' }) } as any);
+      registrySession.nodePlacement = { nodeId: 'node_1', pinnedAt: 1 };
+      let booted: any;
+      try {
+        const queue = handlerAny.getFollowupQueue();
+        const { item } = queue.enqueue(SESSION_KEY, message({ ts: '1.1', text: '준비' }), {});
+        queue.enqueue(SESSION_KEY, message({ ts: FOLLOWUP_TS, text: '배포' }), {});
+        const claimed = queue.claimNext(SESSION_KEY).item;
+        const { epoch } = queue.markDispatched(SESSION_KEY, item.id, claimed.epoch).item;
+        queue.settle(SESSION_KEY, item.id, epoch, 'failed', 'CLI died');
+        handler.prepareFollowupShutdown();
+        const snapshot = JSON.parse(JSON.stringify(saved[saved.length - 1])) as FollowupQueueSnapshot;
+        const [failed, waiting] = snapshot.sessions[0].items;
+        failed.updatedAt = waiting.enqueuedAt + (failedAt || -60_000);
+        booted = bootFrom(snapshot, []).booted;
+        booted.drainRestartRequeuedFollowups();
+        await tick();
+        expect(createAgentSession).toHaveBeenCalledTimes(waits ? 0 : 1);
+        expect(booted.followupDispatcher.drainHalt(SESSION_KEY)).toEqual(
+          waits ? { reason: 'error', detail: 'CLI died' } : undefined,
+        );
+      } finally {
+        clearTimeout(booted?.nodeLineTimer);
+        setUserNodeDirectory(undefined);
+        setRemoteNodesConfig({ registration: false });
+      }
+    });
+
+    it.each([
       ['nothing else to do, and runs', false, 0],
       ['a retry of an earlier run that is dropped, and runs', true, 0],
       ['its day running on: it is held after 24 hours, and the thread is told', false, 25],
@@ -12501,6 +12604,9 @@ describe('SlackHandler — follow-up queue host', () => {
 
         if (retry) Object.assign(registrySession, { pendingRetryAt: Date.now(), pendingRetrySessionId: 'earlier' });
         booted = bootFrom(snapshot, []).booted;
+        claudeHandler.getAllSessions = vi.fn(() => new Map([[SESSION_KEY, registrySession]]));
+        booted.resumePendingErrorRetries();
+        expect(registrySession.pendingRetryAt).toBeUndefined(); // dropped, not only passed over
         booted.drainRestartRequeuedFollowups();
         await vi.advanceTimersByTimeAsync(150_000);
         booted.sweepRestartRequeuedFollowups(); // the boot's own later checks are off in this suite

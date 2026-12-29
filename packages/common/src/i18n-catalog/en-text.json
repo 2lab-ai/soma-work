@@ -2507,6 +2507,7 @@
   "⏳ 보낸 메시지는 큐에서 기다립니다 — 이 카드의 노드가 연결되고 끊긴 턴이 정리되면 순서대로 실행합니다.": "⏳ Your messages wait in the queue — they run in order once this card's node is connected and the turn it lost is cleared.",
   "⏸️ 기다리던 메시지를 보류했습니다 — 하루 넘게 기다렸거나 노드가 삭제되었습니다. 큐에서 실행하거나 취소해 주세요.": "⏸️ The messages that waited are held — they waited for more than a day, or the node was deleted. Run or cancel them in the queue.",
   "노드를 기다리다 보류했습니다": "Held while waiting for the node",
+  "📎 첨부 파일이 메시지보다 늦게 도착해 전달되지 않았습니다 — 필요하면 파일을 다시 보내 주세요.": "📎 The attached file came later than the message and was not delivered — send the file again if it is needed.",
   "노드가 오프라인입니다 — 이 카드는 노드에 고정되어 있어 메인에서 다시 띄우지 않습니다. 노드가 켜진 뒤 다시 보내 주세요": "The node is offline — this card is pinned to its node and is not run again on the main host. Send it again once the node is back",
   "노드가 오프라인이라 이 카드는 메인에서 실행합니다 — 이 요청은 메인 작업 한도로 다시 줄을 섭니다": "The node is offline, so this card runs on the main host — this request lines up again under the main task limit",
   "⚠️ 노드가 오프라인이라 이 카드는 메인에서 실행합니다 — 요청은 메인 작업 한도로 줄을 섰고, 차례가 오면 시작합니다.": "⚠️ The node is offline, so this card runs on the main host — its request lined up under the main task limit and starts when its turn comes.",

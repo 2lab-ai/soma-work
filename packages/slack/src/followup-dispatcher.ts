@@ -1503,6 +1503,14 @@ export class FollowupDispatcher {
     }
   }
 
+  /**
+   * Boot: the halt a failed row left in the last process, for the rows that waited behind it. Its doors are the same
+   * (the row's Retry, a Resume).
+   */
+  restoreFailureHalt(sessionKey: string, detail: string): void {
+    this.haltDrain(sessionKey, 'error', detail);
+  }
+
   private haltDrain(sessionKey: string, reason: DrainHaltReason, detail: string, withoutItem = false): void {
     // Only on a lane nothing else held — or held by the same kind of halt: an
     // item's failure waiting for its Retry, an ASK pause or a refusal is never
