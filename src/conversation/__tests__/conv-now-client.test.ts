@@ -218,7 +218,7 @@ describe('the block under the chat', () => {
   });
 
   it('a socket that says nothing more does not keep a turn the card says is over', () => {
-    const idle = { ...working, activityState: 'idle' };
+    const idle = { ...working, activityState: 'idle', activeLegStartedAtMs: undefined };
     const page = load({ _sessionCache: { k: idle } });
     page.paintConvNow(idle, false);
     // The turn is told of a moment before its card.
@@ -226,6 +226,16 @@ describe('the block under the chat', () => {
     expect(el().hidden).toBe(false);
     vi.advanceTimersByTime(12_000);
     expect(el().hidden).toBe(true);
+    // While the reader takes his time over a permission, the card waits and the turn is the same one.
+    const asks = { ...working, activityState: 'waiting' };
+    page.set('_sessionCache', { k: asks });
+    page.set('placePanelNeeds', () => true);
+    page.onLiveTurn(turn());
+    vi.advanceTimersByTime(60_000);
+    page.paintConvNow(asks, true);
+    page.set('placePanelNeeds', () => false);
+    page.paintConvNow(working, false);
+    expect(lines()[0]).toContain('opus 5.6 · xhigh');
     // A long command is told of once, and its card says it works.
     page.set('_sessionCache', { k: working });
     page.onLiveTurn(turn());
@@ -335,6 +345,9 @@ describe('the block under the chat', () => {
     page.onLiveTurn(turn());
     expect(el().querySelector('.cn-task').textContent).toBe('할 일 1/3 · Fixing b');
     expect(lines()[1]).toBe('● 마지막 도구 send_file');
+    // The next turn's push comes before its card: that tool was the last turn's.
+    page.onLiveTurn(turn({ id: NOW - 1_000, ms: 1_000 }));
+    expect(lines().join()).not.toContain('send_file');
   });
 
   it('escapes what it shows', () => {

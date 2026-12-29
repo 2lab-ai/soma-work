@@ -357,8 +357,12 @@ export class LiveTurn {
     for (const part of results) {
       const id = text(part.tool_use_id);
       const ok = part.is_error !== true;
-      const lines = ok && results.length === 1 ? linesOf(record(raw.tool_use_result)) : undefined;
-      const ended = { ok, ...(ok ? {} : { text: resultText(part.content) }), ...(lines ? { lines } : {}) };
+      const account = ok && results.length === 1 ? record(raw.tool_use_result) : undefined;
+      const ended = {
+        ok,
+        background: account?.status === 'async_launched' || typeof account?.backgroundTaskId === 'string',
+        ...(ok ? { lines: linesOf(account) } : { text: resultText(part.content) }),
+      };
       if (!this.group?.finish(id, ended)) this.before?.finish(id, ended);
     }
     return results.length > 0;

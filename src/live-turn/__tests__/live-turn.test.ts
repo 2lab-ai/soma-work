@@ -121,6 +121,19 @@ describe('a live turn', () => {
     expect(view()?.activity?.rows).toEqual(['Edited a.ts +2/-1', 'Wrote n.md +3', 'Exited 1 npm test · 2 failed']);
   });
 
+  it('what goes on in the background was started: its result says only that', () => {
+    begin();
+    send(
+      assistant(call('a', 'Agent', { description: 'Review' })),
+      result('a', 'launched', false, { status: 'async_launched' }),
+      assistant(call('b', 'Bash', { command: 'npm run dev' })),
+      result('b', 'Command running in background', false, { stdout: '', backgroundTaskId: 'b1' }),
+      assistant(call('c', 'Agent', { description: 'Look' })),
+      result('c', 'found it', false, { status: 'completed' }),
+    );
+    expect(view()?.activity?.rows).toEqual(['Started agent Review', 'Started npm run dev', 'Ran agent Look']);
+  });
+
   it('a subagent’s own frames are not the main agent’s', () => {
     begin();
     send(assistant(call('t', 'Agent', { description: 'Review' })));

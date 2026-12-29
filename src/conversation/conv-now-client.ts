@@ -145,7 +145,7 @@ function convNowLines(s, turn, at, now) {
   if (act) {
     out.calls.push(act.header);
     for (var i = 0; i < act.rows.length; i++) out.calls.push((i === act.rows.length - 1 ? '└ ' : '├ ') + act.rows[i]);
-  } else if (root.lastTool && leg && Number(root.lastToolAt) >= leg) {
+  } else if (root.lastTool && id && Number(root.lastToolAt) >= id) {
     // Whoever may not follow the calls has the last tool's name, which the card carries.
     out.calls.push('● ' + CONV_NOW_LAST + ' ' + String(root.lastTool).split('__').pop());
   }
@@ -171,10 +171,11 @@ function paintConvNow(s, hold) {
   var cols = convNowCols(el);
   var room = convNowRoom(el, convNowTask(s));
   convNowAsk(shown ? panelSessionKey : '', cols, Math.max(0, Math.min(cols < 60 ? 4 : 8, room - 1)));
-  // A socket can die without a word, and the card still comes. The card is right when it has a later turn, or none a
-  // while after the push: a turn is told of only a moment before its card.
+  // A socket can die without a word, and the card still comes. The card is right when it has a later turn, or no longer
+  // this one a while after the push: a turn is told of only a moment before its card. One that waits for the reader has
+  // it still.
   var leg = s ? Number(s.activeLegStartedAtMs) || 0 : 0;
-  if (shown && _live.turn && convNowOwn(_live.conv) && (leg > _live.turn.id || (s.activityState !== 'working' && Date.now() - _live.at > 10000))) {
+  if (shown && _live.turn && convNowOwn(_live.conv) && (leg > _live.turn.id || (s.activityState !== 'working' && leg !== _live.turn.id && Date.now() - _live.at > 10000))) {
     _live.turn = null;
   }
   var turn = shown && _live.key === panelSessionKey && convNowOwn(_live.conv) ? _live.turn : null;
