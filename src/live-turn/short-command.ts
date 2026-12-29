@@ -22,7 +22,7 @@ export const COMMAND_READ_MAX = 8 * 1024;
 const SCRIPT_DEPTH = 2;
 const PART_DEPTH = 16;
 /** What a command that names no program is called. */
-const UNNAMED = 'command';
+export const UNNAMED = 'command';
 
 /** Steps as a row says them: `+2, git status, sed +1 more`. */
 export interface Named {

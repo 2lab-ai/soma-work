@@ -37,6 +37,7 @@ import {
   spokenSteps,
   stepsOf,
   togetherSteps,
+  UNNAMED,
 } from './short-command';
 
 /** Rows a view shows unless asked otherwise. */
@@ -597,7 +598,8 @@ class Row {
     if (isCommand(call)) {
       if (call.state === 'pending') {
         const preview = call.steps && previewSteps(call.steps);
-        return preview ? `${this.label()} ${spoken(preview)}` : 'Writing a command';
+        const said = preview ? spoken(preview) : UNNAMED;
+        return said === UNNAMED ? 'Writing a command' : `${this.label()} ${said}`;
       }
       const { steps, own } = call;
       const short = steps && (own === undefined ? namedSteps(steps) : shortSteps(steps, own));

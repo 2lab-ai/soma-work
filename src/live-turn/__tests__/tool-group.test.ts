@@ -506,7 +506,9 @@ describe('ToolGroup', () => {
     ];
     for (const [command, named] of cases) {
       expect(calls().ran(command).text(), command).toBe(`● Running ${named}`);
-      expect(calls().writing('Bash', { command, timeout: 5 }).text(), command).toBe(`● Writing a command: ${named}`);
+      // One that long is not read to its end while it is written.
+      const preview = named === 'command' || command.length > 8_000 ? '' : `: ${named}`;
+      expect(calls().writing('Bash', { command, timeout: 5 }).text(), command).toBe(`● Writing a command${preview}`);
     }
   });
 
