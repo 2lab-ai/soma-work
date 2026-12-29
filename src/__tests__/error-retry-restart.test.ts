@@ -59,7 +59,7 @@ describe('#351 persistence: pending error retry survives save/load', () => {
     session.errorRetryCount = 1;
     session.lastErrorContext = 'previous attempt failed';
     session.pendingRetryUser = 'U2';
-    session.refusedRequest = { user: 'U2', texts: ['go on'] };
+    session.refusedRequest = { user: 'U2', texts: ['go on'], tries: 2 };
     session.nodeAwaySince = 1_700_000_000_000;
     session.pendingRetryTimer = setTimeout(() => {}, 60_000);
     writer.saveSessions();
@@ -75,8 +75,14 @@ describe('#351 persistence: pending error retry survives save/load', () => {
     expect(restored?.errorRetryCount).toBe(1);
     expect(restored?.lastErrorContext).toBe('previous attempt failed');
     expect(restored?.pendingRetryUser).toBe('U2');
-    expect(restored?.refusedRequest).toEqual({ user: 'U2', texts: ['go on'] });
+    expect(restored?.refusedRequest).toEqual({ user: 'U2', texts: ['go on'], tries: 2 });
     expect(restored?.nodeAwaySince).toBe(1_700_000_000_000); // a restart does not start another day
+    // Kept after the retry gave up too: a scheduled job does not start another day after a restart.
+    if (restored) restored.pendingRetryAt = undefined;
+    reader.saveSessions();
+    const again = new SessionRegistry();
+    again.loadSessions();
+    expect(again.getSession('C1', '171.001')?.nodeAwaySince).toBe(1_700_000_000_000);
     // The handle itself is runtime-only.
     expect(restored?.pendingRetryTimer).toBeUndefined();
   });

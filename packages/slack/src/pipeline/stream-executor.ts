@@ -4602,9 +4602,9 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     // sent it; a retry or a cron fire refused later does not start another day.
     const nodeGone = nodeGoneOf(error);
     session.turnNotSent = nodeGone !== undefined;
-    if (nodeGone !== 'away') session.nodeAwaySince = undefined;
+    if (nodeGone === undefined) session.nodeAwaySince = undefined;
     else if (typeof error.failedTurnText === 'string') session.nodeAwaySince = Date.now();
-    else session.nodeAwaySince ??= Date.now();
+    else if (nodeGone === 'away') session.nodeAwaySince ??= Date.now();
 
     this.setActivity(session, sessionKey, channel, threadTs, 'idle');
 
@@ -5973,12 +5973,11 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     // Append auto-retry info. Prefer the ACTUAL scheduled delay (e.g. a
     // pool-rate-limit "retry in Ns" window, which can be minutes) over the
     // fixed class defaults so the user sees the real resume time.
-    if (nodeGoneOf(error) === 'away') {
-      lines.push(
-        scheduledRetryMs
-          ? '> ⏳ 노드가 돌아오면 이 카드가 자동으로 이어 갑니다 (최대 하루).'
-          : '> _노드가 켜진 뒤 다시 보내 주세요._',
-      );
+    const nodeGone = nodeGoneOf(error);
+    if (nodeGone !== undefined && !scheduledRetryMs) {
+      lines.push('> _노드가 켜진 뒤 다시 보내 주세요._');
+    } else if (nodeGone === 'away') {
+      lines.push('> ⏳ 노드가 돌아오면 이 카드가 자동으로 이어 갑니다 (최대 하루).');
     } else if (retryAttempt !== undefined && retryAttempt > 0) {
       const delayMs =
         typeof scheduledRetryMs === 'number' && scheduledRetryMs > 0

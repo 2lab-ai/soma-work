@@ -644,10 +644,12 @@ export interface ConversationSession {
    * What the pending error auto-retry brings the model besides its resume prompt: the words of turns refused because the
    * card's node was offline — they never reached the model, and a cron prompt is not in the thread to read again. Only
    * `user`'s own words, and `user` is whom the retry runs as: nobody's words run with another person's rights. Present
-   * with no `texts` when the refused turn had none to bring (the goal's, a resume, another agent's mail).
+   * with no `texts` when the refused turn had none to bring (the goal's, a resume, another agent's mail). It stays saved,
+   * with the retry's marker, until the model has the words. `tries`: resumes that were started to bring them, less
+   * the ones the node refused (`wordsStillWait` ends them).
    * Persisted and cleared with `pendingRetryAt`.
    */
-  refusedRequest?: { user: string; texts: string[] };
+  refusedRequest?: { user: string; texts: string[]; tries?: number };
   /**
    * The last turn ended before anything was sent to the card's node: the node was offline (`nodeGoneOf`). Its words never
    * reached the model, so the retry carries them ({@link refusedRequest}). Runtime-only, set at every failed turn's end.
@@ -655,8 +657,8 @@ export interface ConversationSession {
   turnNotSent?: boolean;
   /**
    * Since when this card has waited for its node (epoch ms) — from the last person's message the node was away for; the
-   * retry gives up a day later (`NODE_AWAY_WAIT_MS`). Cleared when a turn gets past the node; persisted with
-   * `pendingRetryAt`, so a restart does not start another day.
+   * retry gives up a day later (`NODE_AWAY_WAIT_MS`). Cleared when a turn gets past the node; persisted,
+   * so a restart does not start another day, also after the retry gave up.
    */
   nodeAwaySince?: number;
   /**

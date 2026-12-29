@@ -278,10 +278,10 @@ export interface MessageEvent {
      */
     autoResume?: boolean;
     /**
-     * With `autoResume`: the words this resume brings that a refused turn never sent (`refusedRequest` of its session),
-     * so a resume the node refuses again keeps them. Host-only (`HOST_ONLY_ROUTE_FIELDS`).
+     * With `autoResume`: this resume brings the words of its session's `refusedRequest`; they wait there until the model
+     * has them. Host-only (`HOST_ONLY_ROUTE_FIELDS`).
      */
-    refusedRequest?: { readonly user: string; readonly texts: readonly string[] };
+    bringsRefused?: true;
     /**
      * Main parity — a cron fire (`CronScheduler`): the job owner's own stored prompt, run as that owner. With
      * `goalContinuation` and `autoResume` it is a synthetic turn that carries the owner's own authority, so a node card

@@ -863,6 +863,16 @@ describe('Abort handling', () => {
         expect(retries).toEqual([30_000, 30_000, 30_000, undefined]);
         expect(session.turnNotSent).toBe(true);
       });
+
+      it('left: the day the card has waited goes on, and the last one says to send it again', async () => {
+        const session = { nodeAwaySince: 1, errorRetryCount: 3 } as any;
+        const { retry, text } = await run(session, refused('NODE_LEFT'));
+        expect(retry).toBeUndefined();
+        expect(session.nodeAwaySince).toBe(1);
+        expect(text).toContain('노드가 켜진 뒤 다시 보내 주세요');
+        await run(session, refused('NODE_LEFT', 'go on')); // a person's message has its own day
+        expect(session.nodeAwaySince).toBeGreaterThan(1);
+      });
     });
 
     it('a channel closed for another reason is not retried', () => {

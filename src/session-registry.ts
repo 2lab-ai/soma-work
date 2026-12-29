@@ -342,7 +342,7 @@ interface SerializedSession {
   pendingRetrySessionId?: string;
   pendingRetryDetail?: { attempt?: number; maxAttempts?: number; reason?: string };
   pendingRetryUser?: string;
-  refusedRequest?: { user: string; texts: string[] };
+  refusedRequest?: { user: string; texts: string[]; tries?: number };
   nodeAwaySince?: number;
   // The error the last turn ended on, until a turn completes — see ConversationSession. Saved as `null` when there is
   // none, so a file saved before it existed (no key) is told apart from a session a completed turn cleared.
@@ -737,9 +737,10 @@ function restorePendingRetryDetail(raw: unknown): ConversationSession['pendingRe
 
 /** A persisted `refusedRequest` back as the session carries it — a user and their words; anything else is dropped. */
 function restoreRefusedRequest(raw: unknown): ConversationSession['refusedRequest'] {
-  const r = raw as { user?: unknown; texts?: unknown } | null | undefined;
+  const r = raw as { user?: unknown; texts?: unknown; tries?: unknown } | null | undefined;
   if (typeof r?.user !== 'string' || !Array.isArray(r.texts)) return undefined;
-  return { user: r.user, texts: r.texts.filter((t): t is string => typeof t === 'string' && t.length > 0) };
+  const texts = r.texts.filter((t): t is string => typeof t === 'string' && t.length > 0);
+  return { user: r.user, texts, ...(Number.isInteger(r.tries) ? { tries: r.tries as number } : {}) };
 }
 
 /**
@@ -4812,7 +4813,7 @@ export class SessionRegistry {
               ? serialized.pendingRetryUser
               : undefined,
           refusedRequest: restoredRetryAt !== undefined ? restoreRefusedRequest(serialized.refusedRequest) : undefined,
-          nodeAwaySince: restoredRetryAt !== undefined ? finiteStamp(serialized.nodeAwaySince) : undefined,
+          nodeAwaySince: finiteStamp(serialized.nodeAwaySince),
           lastTurnError:
             serialized.lastTurnError === undefined
               ? legacyTurnError(serialized, restoredRetryAt, Date.now())

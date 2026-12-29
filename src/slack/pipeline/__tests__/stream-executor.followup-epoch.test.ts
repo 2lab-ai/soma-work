@@ -14,6 +14,7 @@
  * able to claim "마지막 활동" moved.
  */
 
+import { NODE_AWAY_CODE } from '@soma/common/node-connection';
 import { LOG_DETAIL } from '@soma/slack/output-flags';
 // Package import (rules/packaging.md): tests consume `@soma/slack/**` through
 // the published entry points, never a deep `packages/slack/src/**` path.
@@ -360,6 +361,36 @@ describe('U9 — heartbeat vs real progress in the header patches', () => {
     // ThreadSurface.setStatus assigns agentPhase from the patch unconditionally,
     // so a liveness patch that omitted it would erase the header line.
     expect(liveness.every((p) => typeof p.agentPhase === 'string' && p.agentPhase.length > 0)).toBe(true);
+  });
+});
+
+/** 2026-12-28 — a card waits for its offline node a day from the last message a person sent; through the whole turn. */
+describe('a turn the card’s node was offline for', () => {
+  const HOUR = 60 * 60_000;
+  afterEach(() => void vi.useRealTimers());
+
+  it('a scheduled job does not start another day; a person’s message does; neither reached the model', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const session = createSession();
+    const onTurnReachedModel = vi.fn();
+    const deps = createDeps(() =>
+      // biome-ignore lint/correctness/useYield: the refusal comes before any event
+      (async function* () {
+        throw Object.assign(new Error('노드가 오프라인입니다'), { code: NODE_AWAY_CODE });
+      })(),
+    );
+    const executor = new StreamExecutor({ ...deps, onTurnReachedModel });
+    const turn = async (isUserInput: boolean) => {
+      const params = createParams(session, new AbortController(), vi.fn().mockResolvedValue({ ts: 'm' }));
+      return (await executor.execute({ ...params, isUserInput })).retryAfterMs;
+    };
+    expect(await turn(true)).toBe(30_000);
+    vi.setSystemTime(Date.now() + 24 * HOUR - 1);
+    expect(await turn(false)).toBe(30_000);
+    vi.setSystemTime(Date.now() + 1);
+    expect(await turn(false)).toBeUndefined();
+    expect(await turn(true)).toBe(30_000);
+    expect(onTurnReachedModel).not.toHaveBeenCalled();
   });
 });
 
