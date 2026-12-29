@@ -19,6 +19,7 @@ function load(page: Record<string, unknown> = {}) {
     _panelAgent: '',
     panelOpen: true,
     panelSessionKey: 'k',
+    panelConvId: 'conv-a',
     _sessionCache: {},
     ws: { readyState: 1, send: (data: string) => void sent.push(JSON.parse(data)) },
     placePanelNeeds: () => false,
@@ -43,10 +44,11 @@ function load(page: Record<string, unknown> = {}) {
     sent: any[];
   };
 }
-const working = { key: 'k', activityState: 'working', activeLegStartedAtMs: LEG };
+const working = { key: 'k', conversationId: 'conv-a', activityState: 'working', activeLegStartedAtMs: LEG };
 const turn = (more = {}) => ({
   type: 'live_turn',
   key: 'k',
+  conv: 'conv-a',
   turn: {
     id: LEG,
     model: 'claude-opus-5-6[1m]',
@@ -180,10 +182,68 @@ describe('the block under the chat', () => {
       page.paintConvNow(working, false);
       return page.sent[0].rows;
     };
-    expect([160, 300, 470, 900].map((height) => ask(height))).toEqual([0, 3, 7, 8]);
+    expect([160, 300, 380, 900].map((height) => ask(height))).toEqual([0, 3, 5, 8]);
     // On a phone four are enough.
     expect(ask(900, 360)).toBe(4);
     expect(CONV_NOW_CSS).toMatch(/\.cn-task \{[^}]*text-overflow: ellipsis;[^}]*white-space: nowrap;/);
+  });
+
+  it('at the smallest height it is the turn and its step alone', () => {
+    const size = (height: number) =>
+      Object.defineProperty(doc.getElementById('psec-conv'), 'clientHeight', { value: height, configurable: true });
+    const page = load({ _sessionCache: { k: working } });
+    size(160);
+    page.paintConvNow(working, false);
+    page.onLiveTurn(turn({ activity: { header: '● Running ls', rows: [] } }));
+    expect(lines()).toHaveLength(2);
+    size(600);
+    page.paintConvNow(working, false);
+    expect(lines()).toHaveLength(3);
+  });
+
+  it('is of the conversation that is open: another task can take its thread', () => {
+    const page = load({ _sessionCache: { k: working } });
+    page.paintConvNow(working, false);
+    page.onLiveTurn({ ...turn(), conv: 'conv-b' });
+    expect(lines()[0]).not.toContain('opus');
+    // The board already has the other task's card under the key, and the page still shows the first one's chat.
+    const other = { ...working, conversationId: 'conv-b' };
+    page.set('_sessionCache', { k: other });
+    page.paintConvNow(other, false);
+    expect(el().hidden).toBe(true);
+    page.set('panelConvId', 'conv-b');
+    page.paintConvNow(other, false);
+    page.onLiveTurn({ ...turn(), conv: 'conv-b' });
+    expect(lines()[0]).toContain('opus 5.6 · xhigh');
+  });
+
+  it('a socket that says nothing more does not keep a turn the card says is over', () => {
+    const idle = { ...working, activityState: 'idle' };
+    const page = load({ _sessionCache: { k: idle } });
+    page.paintConvNow(idle, false);
+    // The turn is told of a moment before its card.
+    page.onLiveTurn(turn());
+    expect(el().hidden).toBe(false);
+    vi.advanceTimersByTime(12_000);
+    expect(el().hidden).toBe(true);
+    // A long command is told of once, and its card says it works.
+    page.set('_sessionCache', { k: working });
+    page.onLiveTurn(turn());
+    vi.advanceTimersByTime(60_000);
+    expect(el().hidden).toBe(false);
+  });
+
+  it('remembers that a turn ended while another tab was open, and keeps no word of it on the page', () => {
+    const page = load({ _sessionCache: { k: working } });
+    page.paintConvNow(working, false);
+    page.onLiveTurn(turn({ activity: { header: '● Running cat plan.md', rows: [] } }));
+    page.onLiveTurn({ type: 'live_turn', key: 'k', conv: 'conv-a', turn: null, ended: LEG });
+    expect(el().innerHTML).toBe('');
+    page.set('_psec', 'log');
+    page.paintConvNow(working, false);
+    page.set('_psec', 'conv');
+    page.paintConvNow(working, false);
+    expect(el().hidden).toBe(true);
   });
 
   it('asks the server for the chat that is shown, once, and takes it back when it is not', () => {

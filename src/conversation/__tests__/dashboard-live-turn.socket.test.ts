@@ -53,7 +53,7 @@ const cookieOf = (sub: string) =>
 describe('the live turn over the socket', () => {
   let web: typeof import('../web-server');
   let sessions: Map<string, any>;
-  let turn: import('../../live-turn/live-turn').LiveTurnHandle;
+  let turn: import('../../live-turn/live-turn').LiveTurnHandle | undefined;
   const sockets: Array<{ terminate(): void }> = [];
 
   beforeEach(async () => {
@@ -78,7 +78,8 @@ describe('the live turn over the socket', () => {
     await registerPublicChannel('C_PUB');
   });
   afterEach(async () => {
-    turn.end();
+    turn?.end();
+    turn = undefined;
     for (const ws of sockets.splice(0)) ws.terminate();
     await web.stopWebServer();
     fs.rmSync(paths.dataDir, { recursive: true, force: true });
@@ -86,13 +87,15 @@ describe('the live turn over the socket', () => {
 
   const begin = async (key: string) => {
     const { beginLiveTurn } = await import('../../live-turn/live-turn');
-    turn = beginLiveTurn(key, sessions.get(key), { model: 'claude-opus-5-6', effort: 'xhigh' });
-    turn.frame({
+    const live = beginLiveTurn(key, sessions.get(key), { model: 'claude-opus-5-6', effort: 'xhigh' });
+    turn = live;
+    live.frame({
       type: 'assistant',
       message: { content: [{ type: 'tool_use', id: 'a', name: 'Bash', input: { command: 'cat plan.md' } }] },
     });
     const failed = { type: 'tool_result', tool_use_id: 'a', is_error: true, content: 'Exit code 1\nthe quiet line' };
-    turn.frame({ type: 'user', message: { content: [failed] } });
+    live.frame({ type: 'user', message: { content: [failed] } });
+    return live;
   };
   /** Opens the page's socket as `who`, asks for the chat of `key`; the turns it is sent, as they come. */
   const follow = async (who: string, key: string) => {
@@ -109,7 +112,7 @@ describe('the live turn over the socket', () => {
   };
 
   it('A20 — the owner and an admin get the calls; a guest who instructs it and any other viewer the turn alone', async () => {
-    await begin('C_PUB:1');
+    const live = await begin('C_PUB:1');
     const [owner, admin, guest, viewer] = await Promise.all(
       ['U_OWNER', 'U_ADMIN', 'U_GUEST', 'U_OTHER'].map((who) => follow(who, 'C_PUB:1')),
     );
@@ -120,7 +123,7 @@ describe('the live turn over the socket', () => {
       expect(got[0].activity).toBeUndefined();
       expect(JSON.stringify(got)).not.toMatch(/plan|quiet/);
     }
-    turn.end();
+    live.end();
     await vi.waitFor(() =>
       expect([owner, admin, guest, viewer].map((got) => got[1])).toEqual([null, null, null, null]),
     );
@@ -134,15 +137,21 @@ describe('the live turn over the socket', () => {
   });
 
   it('a page of another site cannot open the socket on the reader’s cookie', async () => {
-    const open = (headers: Record<string, string>) =>
-      new Promise<{ code?: number; first?: string }>((resolve) => {
-        const all = { cookie: cookieOf('U_OWNER'), host: 'soma.example', ...headers };
-        void web.injectWebServerWS('/ws/dashboard', { headers: all }, (socket) => {
-          sockets.push(socket as any);
-          (socket as any).on('close', (code: number) => resolve({ code }));
-          (socket as any).on('message', (data: unknown) => resolve({ first: JSON.parse(String(data)).type }));
-        });
+    const open = async (more: Record<string, string>) => {
+      const headers = { cookie: cookieOf('U_OWNER'), host: 'soma.example', ...more };
+      let told: { code?: number; first?: string } | undefined;
+      const ws: any = await web.injectWebServerWS('/ws/dashboard', { headers }, (socket: any) => {
+        socket.on('close', (code: number) => (told ??= { code }));
+        socket.on('message', (data: unknown) => (told ??= { first: JSON.parse(String(data)).type }));
       });
+      sockets.push(ws);
+      await vi.waitFor(() => {
+        // The in-process connection stays up after the close frame: end it, and the socket tells the code it was given.
+        if (!told && ws.readyState === ws.CLOSING) ws.terminate();
+        expect(told).toBeDefined();
+      });
+      return told;
+    };
     expect(await open({ origin: 'https://evil.example' })).toEqual({ code: 1008 });
     expect(await open({ origin: 'https://soma.example' })).toEqual({ first: 'hello' });
     expect(await open({})).toEqual({ first: 'hello' });
@@ -153,22 +162,22 @@ describe('the live turn over the socket', () => {
   });
 
   it('a private task’s turn is its owner’s and the admins’', async () => {
-    await begin('D_DM:1');
+    const live = await begin('D_DM:1');
     const [owner, admin, guest, viewer] = await Promise.all(
       ['U_OWNER', 'U_ADMIN', 'U_GUEST', 'U_OTHER'].map((who) => follow(who, 'D_DM:1')),
     );
     await vi.waitFor(() => expect([owner.length, admin.length]).toEqual([1, 1]));
-    turn.end();
+    live.end();
     await vi.waitFor(() => expect([owner.length, admin.length]).toEqual([2, 2]));
     expect([guest, viewer]).toEqual([[], []]);
   });
 
   it('a turn that streams is told of twice a second at most, its last word included', async () => {
-    await begin('C_PUB:1');
+    const live = await begin('C_PUB:1');
     const got = await follow('U_OWNER', 'C_PUB:1');
     await vi.waitFor(() => expect(got).toHaveLength(1));
     for (let i = 0; i < 200; i++) {
-      turn.frame({ type: 'assistant', message: { id: `m${i}`, content: [{ type: 'text', text: 'four' }] } });
+      live.frame({ type: 'assistant', message: { id: `m${i}`, content: [{ type: 'text', text: 'four' }] } });
     }
     await vi.waitFor(() => expect(got[got.length - 1].out).toBeGreaterThanOrEqual(200), { timeout: 3_000 });
     expect(got.length).toBeLessThanOrEqual(3);

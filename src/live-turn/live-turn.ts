@@ -44,9 +44,11 @@ export interface LiveTurnView extends LiveTurnRuns {
 type Frame = Record<string, unknown>;
 type Moved = 'started' | 'moved' | 'ended';
 
-/** The turn's loop holds this. Neither ever throws. */
+/** The turn's loop holds this. None of it ever throws. */
 export interface LiveTurnHandle {
   frame(raw: Frame, now?: number): void;
+  /** What was read so far was another turn's: this one begins now. */
+  restart(now?: number): void;
   end(): void;
 }
 
@@ -85,7 +87,9 @@ export function beginLiveTurn(
   runs: LiveTurnRuns,
   now = Date.now(),
 ): LiveTurnHandle {
-  const turn = new LiveTurn(session, { ...runs }, session.activeLegStartedAtMs ?? now, now);
+  const own = { ...runs };
+  const startedAt = session.activeLegStartedAtMs ?? now;
+  let turn = new LiveTurn(session, own, startedAt, now);
   turns.set(sessionKey, turn);
   ended.delete(session);
   tell(sessionKey, 'started');
@@ -98,6 +102,12 @@ export function beginLiveTurn(
       } catch (error) {
         logger.debug('A frame could not be read for the live turn', { sessionKey, error: (error as Error)?.message });
       }
+    },
+    restart(at = Date.now()) {
+      if (!current()) return;
+      turn = new LiveTurn(session, own, startedAt, at);
+      turns.set(sessionKey, turn);
+      tell(sessionKey, 'moved');
     },
     end() {
       if (!current()) return;

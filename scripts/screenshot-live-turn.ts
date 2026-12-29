@@ -6,11 +6,12 @@
  *   V1  the turn runs: the status line has the time, the tokens, the model and the effort; the calls are in rows
  *   V2  the model and the effort are changed for the next turn: the composer's change, the running turn's do not
  *   V3  the seconds go on between two pushes; a reader at the newest turn stays there as the block grows
- *   V4  the page is loaded again in the middle of the turn: the block is back within a second, and says the same
+ *   V4  the page is loaded again in the middle of the turn: the block is back within a second of the chat, and the same
  *   V5  another section tab: the server is told, and sends no more; back: it is there again
  *   V6  the turn ends: the block is gone, and nothing of it is in the conversation
  *   V7  no side scroll, and no line of the turn's own is cut
- *   V8  a short panel: the rows give way, the conversation keeps its place
+ *   V8  a short panel: the calls give way, the conversation keeps half
+ *   V9  the next turn runs what was chosen during this one
  *
  * Run from the repo root with a clean env (a build of the packages first):
  *   T=$(mktemp -d); env -i PATH="$PATH" HOME="$T" TMPDIR="$T" SOMA_CONFIG_DIR=$T/cfg SOMA_INSTANCE_DIR=$T/inst \
@@ -73,8 +74,7 @@ function script(dir: string): Array<{ parts: Part[]; out: number }> {
   ];
 }
 
-async function mockModel(dir: string): Promise<{ url: string; close(): void }> {
-  const steps = script(dir);
+async function mockModel(steps: ReturnType<typeof script>): Promise<{ url: string; close(): void }> {
   let calls = 0;
   const server = http.createServer(async (req, res) => {
     let body = '';
@@ -128,7 +128,7 @@ async function mockModel(dir: string): Promise<{ url: string; close(): void }> {
 
 // ── The turn: the real CLI, its frames to the real tracker ──
 
-async function runTurn(session: any, scheduleCard: () => void): Promise<void> {
+async function runTurn(session: any, scheduleCard: () => void, answerOnly = false): Promise<void> {
   const { beginLiveTurn } = await import('../src/live-turn/live-turn');
   const { STREAM_TURN_ENV } = await import('../src/agent-runtime/claude-code/build-stream-options');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'live-turn-'));
@@ -139,7 +139,8 @@ async function runTurn(session: any, scheduleCard: () => void): Promise<void> {
   git('init', '-q');
   git('add', '.');
   git('commit', '-qm', 'The first files');
-  const model = await mockModel(dir);
+  const answer = { parts: [{ text: '확인했습니다. '.repeat(60) }], out: 40 };
+  const model = await mockModel(answerOnly ? [answer] : script(dir));
   const options = {
     model: session.model,
     effort: session.effort,
@@ -341,8 +342,10 @@ async function main() {
         `${vp.tag} V2 the running turn keeps its own`,
         changed?.status,
       );
+      // On a phone the composer has room for the effort alone.
+      const composer = changed?.composer ?? '';
       check(
-        /sonnet|낮음/i.test(changed?.composer ?? ''),
+        /낮음/.test(composer) && (vp.tag === '390' || /sonnet/i.test(composer)),
         `${vp.tag} V2 the composer has the next turn's`,
         changed?.composer.slice(0, 80),
       );
@@ -382,10 +385,10 @@ async function main() {
       await shot('3-after-an-edit');
       if (vp.tag === '1440') {
         await page.setViewportSize({ width: vp.width, height: 430 });
-        const short = await until(page, `${vp.tag} V8 a short panel`, (b) => b.chat >= 40, 4_000);
+        const short = await until(page, `${vp.tag} V8 a short panel`, (b) => b.chat >= 50, 4_000);
         check(
-          short?.cut === false && short.lines.length >= 3,
-          `${vp.tag} V8 the rows give way in a short panel`,
+          short?.cut === false && short.lines.length >= 2,
+          `${vp.tag} V8 the calls give way in a short panel`,
           short,
         );
         await shot('5-short-panel');
@@ -400,6 +403,19 @@ async function main() {
       );
       check(!/tokens|Running|xhigh/.test(words), `${vp.tag} V6 nothing of it is in the conversation`);
       await shot('4-ended');
+      if (vp.tag === '1440') {
+        session.activityState = 'working';
+        session.activeLegStartedAtMs = Date.now();
+        card();
+        const next = runTurn(session, card, true);
+        const now = await until(page, `${vp.tag} V9 the next turn`, (b) => /tokens/.test(b.status));
+        check(
+          /sonnet 5\.6 · low\)$/.test(now?.status ?? ''),
+          `${vp.tag} V9 the next turn runs what was chosen`,
+          now?.status,
+        );
+        await next;
+      }
       const bytes = pushes.reduce((sum, n) => sum + n, 0);
       console.log(`     ${pushes.length} pushes, ${bytes} bytes`);
     } finally {

@@ -88,17 +88,23 @@ describe('ClaudeHandler — the live turn', () => {
   });
 
   it('a result that answers something else does not say that this turn is over (#257)', async () => {
-    // A resumed CLI first closes the notification of an agent its last run left behind.
-    const orphan = { ...main, type: 'result', subtype: 'success', is_error: false, result: '', num_turns: 0 };
+    // A resumed CLI first runs and closes the notification of an agent its last run left behind.
+    const orphan = { ...main, type: 'result', subtype: 'success', is_error: false, result: '', num_turns: 1 };
+    const notified = { id: 'n', content: [{ type: 'text', text: 'The agent is done. '.repeat(40) }] };
     const phases: unknown[] = [];
+    let out: number | undefined;
     const { setLiveTurnListener } = await import('../live-turn/live-turn');
     setLiveTurnListener(() => phases.push(liveTurnOf(KEY)?.view().phase));
     const status = (now: string | null) => ({ type: 'system', subtype: 'status', status: now });
-    oneTurn(undefined, [orphan, status('compacting'), status(null)]);
+    oneTurn(() => {
+      out = liveTurnOf(KEY)?.view().out;
+    }, [{ ...main, type: 'assistant', message: notified }, orphan, status('compacting'), status(null)]);
     for await (const _ of turn({ ownerId: 'U1' }));
     setLiveTurnListener(undefined);
-    expect(phases.slice(0, 2)).toEqual(['Working', 'Compacting']);
+    expect(phases.slice(0, phases.indexOf('Compacting'))).not.toContain('Finishing');
     expect(phases).toContain('Finishing');
+    // Nor are its words this turn's: only the call that reads the file was written in it.
+    expect(out).toBeLessThan(20);
   });
 
   it('what is being written stops at the live turn; the renderer gets the frames it reads', async () => {
@@ -109,16 +115,26 @@ describe('ClaudeHandler — the live turn', () => {
       stream({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }),
       stream(delta),
       stream({ type: 'content_block_stop', index: 0 }),
-      stream({ type: 'message_delta', usage: { input_tokens: 9, output_tokens: 3 } }),
+      stream({ type: 'message_delta', usage: { input_tokens: 9, output_tokens: 40 } }),
       // The first of a reply can carry the stamp of the steered message it answers.
       stream(delta, { user_message_uuid: 'steer-1' }),
     ];
-    let out: number | undefined;
-    oneTurn(() => void (out = liveTurnOf(KEY)?.view().out), frames);
+    const seen: unknown[] = [];
+    // Looked at after each frame, so also before the provider says what the call used.
+    const { setLiveTurnListener } = await import('../live-turn/live-turn');
+    setLiveTurnListener(() => seen.push([liveTurnOf(KEY)?.view().phase, liveTurnOf(KEY)?.view().out]));
+    oneTurn(undefined, frames);
     const got: unknown[] = [];
     for await (const message of turn({ ownerId: 'U1' })) if (message.type === 'stream_event') got.push(message);
+    setLiveTurnListener(undefined);
     expect(got).toEqual([frames[0], frames[4], frames[5]]);
-    expect(out).toBeGreaterThan(0);
+    expect(seen.slice(1, 6)).toEqual([
+      ['Working', 0],
+      ['Generating', 0],
+      ['Generating', 3],
+      ['Working', 3],
+      ['Working', 40],
+    ]);
   });
 
   it('is gone when its reader leaves a CLI that says nothing more', async () => {

@@ -8,7 +8,7 @@ const KEY = 'C1:1.1';
 const WIRE = `inst::${KEY}`;
 
 /** The session of the card: the turn was started in it. */
-const SESSION = { activeLegStartedAtMs: T0 - 60_000 };
+const SESSION = { conversationId: 'conv-a', activeLegStartedAtMs: T0 - 60_000 };
 type Client = LiveClient & { got: any[]; sight?: LiveSight };
 /** `calls`: may follow them. `turn`: sees the card. Neither: a stranger. */
 const client = (who?: 'calls' | 'turn'): Client => {
@@ -57,6 +57,7 @@ describe('the live turn push', () => {
       {
         type: 'live_turn',
         key: WIRE,
+        conv: 'conv-a',
         turn: {
           id: T0 - 60_000,
           model: 'claude-opus-5-6',
@@ -91,7 +92,9 @@ describe('the live turn push', () => {
     turn.end();
     push.send(KEY);
     push.send(KEY);
-    expect(here.got.slice(1)).toEqual([{ type: 'live_turn', key: WIRE, turn: null, ended: T0 - 60_000 }]);
+    expect(here.got.slice(1)).toEqual([
+      { type: 'live_turn', key: WIRE, conv: 'conv-a', turn: null, ended: T0 - 60_000 },
+    ]);
     expect(elsewhere.got).toEqual([]);
     expect(closed.got).toEqual([]);
   });
@@ -112,19 +115,21 @@ describe('the live turn push', () => {
     follower.got.length = 0;
     read('b');
     push.send(KEY);
-    expect(follower.got).toEqual([]);
+    push.send(KEY);
+    // What it was told before is taken back, once.
+    expect(follower.got).toEqual([{ type: 'live_turn', key: WIRE, turn: null }]);
   });
 
   it('a turn of another session is nobody’s here, though it ran under the same key', () => {
     // A task was closed while its turn still ran; another one was opened again in the same thread.
     read('secret-plan');
     const c = client('calls');
-    c.sight = { session: { activeLegStartedAtMs: T0 }, calls: true };
+    c.sight = { session: { conversationId: 'conv-b' }, calls: true };
     clients.add(c);
     push.heard(c, watch(WIRE));
     read('b');
     push.send(KEY);
-    expect(c.got).toEqual([{ type: 'live_turn', key: WIRE, turn: null }]);
+    expect(c.got).toEqual([{ type: 'live_turn', key: WIRE, conv: 'conv-b', turn: null }]);
   });
 
   it('a page that opens the chat after the turn is told which leg ended', () => {
@@ -132,19 +137,29 @@ describe('the live turn push', () => {
     const c = client('turn');
     clients.add(c);
     push.heard(c, watch(WIRE));
-    expect(c.got).toEqual([{ type: 'live_turn', key: WIRE, turn: null, ended: T0 - 60_000 }]);
+    expect(c.got).toEqual([{ type: 'live_turn', key: WIRE, conv: 'conv-a', turn: null, ended: T0 - 60_000 }]);
   });
 
-  it('asking the same again costs nothing; another size goes with the next push', () => {
+  it('a page that opens the chat is answered itself and at once; asking on and on goes with the pushes', () => {
     const c = client('calls');
     clients.add(c);
     for (let i = 0; i < 50; i++) push.heard(c, watch(WIRE));
-    expect(soon).toHaveBeenCalledTimes(1);
     expect(c.got).toHaveLength(1);
-    // The turn reads the same at this width: nothing to send.
-    push.heard(c, watch(WIRE, 90));
-    expect(soon).toHaveBeenCalledTimes(2);
-    expect(c.got).toHaveLength(1);
+    // Nobody else's push was needed for it, nor held back by it.
+    expect(soon).not.toHaveBeenCalled();
+    for (let i = 0; i < 50; i++) push.heard(c, watch(WIRE, 81 + i));
+    expect(soon).toHaveBeenCalledTimes(50);
+    vi.advanceTimersByTime(1_000);
+    push.heard(c, watch(WIRE, 80));
+    expect(soon).toHaveBeenCalledTimes(50);
+  });
+
+  it('a chat the page may not see, or that is not there, sets nothing going', () => {
+    const c = client();
+    clients.add(c);
+    for (let i = 0; i < 50; i++) push.heard(c, watch(`inst::C9:${i}`));
+    expect(soon).not.toHaveBeenCalled();
+    expect(c.got).toEqual([]);
   });
 
   it('shows as many rows as the page has room for', () => {

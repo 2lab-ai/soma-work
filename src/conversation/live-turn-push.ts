@@ -8,7 +8,7 @@
  * Who may see is asked at every push. The calls name files and commands and quote a failure: they are for those who may
  * read the work log, the owner and admins. Whoever else sees the card gets the turn without them. A key is a thread's,
  * and a closed task's turn can still run when another task has its thread: only the turn of the session that is asked
- * about is shown.
+ * about is shown, and with it goes the conversation it is of, which the page compares with the one it shows.
  */
 
 import { endedLegOf, type LiveTurnView, liveTurnOf } from '../live-turn/live-turn';
@@ -16,13 +16,15 @@ import { ROWS_MAX } from '../live-turn/tool-group';
 
 /** What a client may see of a session. `calls`: the turn's calls too. */
 export interface LiveSight {
-  session: object;
+  session: { conversationId?: string };
   calls: boolean;
 }
 
 export interface LiveClient {
   send(data: string): void;
   live?: { wireKey: string; cols: number; rows: number; sent?: string };
+  /** When it was last answered by itself. */
+  answeredAt?: number;
 }
 
 export interface LiveTurnPushDeps<C extends LiveClient> {
@@ -31,12 +33,14 @@ export interface LiveTurnPushDeps<C extends LiveClient> {
   wireKeyOf(sessionKey: string): string;
   sessionKeyOf(wireKey: string): string | undefined;
   sightOf(client: C, sessionKey: string): LiveSight | undefined;
-  /** Calls `send` for the session now, or in a moment when it was just called: a page can ask often. */
+  /** Calls `send` for the session now, or in a moment when it was just called. */
   soon(sessionKey: string): void;
   drop(client: C): void;
 }
 
 const COLS = { min: 30, max: 240, unknown: 80 };
+/** A page that opens a chat is answered at once; one that asks more often than this waits for the next push. */
+const ANSWER_EVERY_MS = 250;
 
 export interface LiveTurnPush<C> {
   /** Reads a page's message; whether it was one of these. */
@@ -51,18 +55,20 @@ export function createLiveTurnPush<C extends LiveClient>(deps: LiveTurnPushDeps<
   const tell = (client: C, sessionKey: string): void => {
     const { live } = client;
     const sight = live && deps.sightOf(client, sessionKey);
-    if (!live || !sight) return;
+    // A client that may see nothing hears nothing, but for what it was told before: that is taken back.
+    if (!live || (!sight && live.sent === undefined)) return;
     const running = liveTurnOf(sessionKey);
     const view =
-      running?.session === sight.session ? running.view(sight.calls ? live.cols : undefined, live.rows) : null;
-    const over = view ? undefined : endedLegOf(sight.session);
-    const known = JSON.stringify([view, over]);
+      sight && running?.session === sight.session ? running.view(sight.calls ? live.cols : undefined, live.rows) : null;
+    const over = !sight || view ? undefined : endedLegOf(sight.session);
+    const conv = sight?.session.conversationId;
+    const known = JSON.stringify([view, over, conv]);
     if (live.sent === known) return;
     live.sent = known;
     const turn = view && onTheWire(view, Date.now());
     try {
       // `ended`: the leg that is over, which the card may still call running.
-      client.send(JSON.stringify({ type: 'live_turn', key: live.wireKey, turn, ended: over }));
+      client.send(JSON.stringify({ type: 'live_turn', key: live.wireKey, conv, turn, ended: over }));
     } catch {
       deps.drop(client);
     }
@@ -76,7 +82,13 @@ export function createLiveTurnPush<C extends LiveClient>(deps: LiveTurnPushDeps<
       if (sessionKey === undefined) client.live = undefined;
       else if (before?.cols !== asked.cols || before.rows !== asked.rows) {
         client.live = { ...asked, sent: before?.sent };
-        deps.soon(sessionKey);
+        const now = Date.now();
+        if (!deps.sightOf(client, sessionKey)) return true;
+        if (now - (client.answeredAt ?? 0) < ANSWER_EVERY_MS) deps.soon(sessionKey);
+        else {
+          client.answeredAt = now;
+          tell(client, sessionKey);
+        }
       }
       return true;
     },

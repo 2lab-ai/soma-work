@@ -27,8 +27,9 @@ var CONV_NOW_VERBS = ['Perusing', 'Pondering', 'Mulling', 'Tinkering', 'Brewing'
   'Distilling', 'Gathering', 'Untangling', 'Charting', 'Kneading', 'Polishing', 'Simmering', 'Stitching', 'Surveying', 'Threading',
   'Tuning', 'Whittling', 'Wrangling', 'Musing', 'Digging', 'Combing', 'Forging', 'Rummaging', 'Puzzling', 'Scouting'];
 var CONV_NOW_PHASES = { Waiting: 'Waiting for background work' };
-// asked: what the server was told is shown. turn: what it sent of that chat, at: when. over: the leg that ended.
-var _live = { asked: '', key: '', turn: null, at: 0, over: 0, timer: null, ch: 0 };
+// asked: what the server was told is shown. turn: what it sent of that chat, at: when, conv: the conversation the turn
+// is of. over: the leg that ended.
+var _live = { asked: '', key: '', turn: null, conv: '', at: 0, over: 0, timer: null, ch: 0 };
 
 function convNowTime(ms) {
   var s = Math.max(0, Math.floor(ms / 1000));
@@ -59,12 +60,11 @@ function convNowCols(el) {
   var pad = document.querySelector('#slide-panel .ih-dock:not([hidden])') ? 84 : 26;
   return Math.max(30, Math.floor(((el.parentElement ? el.parentElement.clientWidth : 0) - pad) / _live.ch));
 }
-// How many rows of calls it may have: the conversation keeps more than half of its section. Lines of 18px, four of
-// them the turn's own (a narrow first line breaks in two).
-function convNowRows(el, cols) {
+// How many lines it may give the calls: the conversation keeps half of its section. Lines of 18px and 15px around them;
+// three are the turn's own (a narrow first line breaks in two, then the step), one more the task's.
+function convNowRoom(el, task) {
   var height = el.parentElement ? el.parentElement.clientHeight : 0;
-  var room = height ? Math.floor(height * 0.45 / 18) - 4 : 8;
-  return Math.max(0, Math.min(cols < 60 ? 4 : 8, room));
+  return height ? Math.floor((height / 2 - 15) / 18) - (task ? 4 : 3) : 99;
 }
 // Tells the server whose chat is shown ('' for none), when that or its size changed.
 function convNowAsk(key, cols, rows) {
@@ -74,7 +74,6 @@ function convNowAsk(key, cols, rows) {
   if (_live.key !== key) {
     _live.key = key;
     _live.turn = null;
-    _live.over = 0;
   }
   _live.asked = asked;
   ws.send(JSON.stringify({ type: 'live', key: key, cols: cols, rows: rows }));
@@ -94,11 +93,27 @@ function onLiveTurn(msg) {
   if (msg.key !== _live.key) return;
   _live.over = msg.ended || 0;
   _live.turn = msg.turn || null;
+  _live.conv = msg.conv || '';
   _live.at = Date.now();
   convNowRepaint();
 }
 function convNowRepaint() {
   paintConvNow(panelSessionKey ? _sessionCache[panelSessionKey] : null, !!placePanelNeeds());
+}
+// Pure: the task in hand and how many are done.
+function convNowTask(s) {
+  var tasks = (s && s.tasks) || [];
+  var done = 0;
+  var hand = null;
+  for (var j = 0; j < tasks.length; j++) {
+    if (tasks[j].status === 'completed') done++;
+    else if (tasks[j].status === 'in_progress' && !hand) hand = tasks[j];
+  }
+  return hand ? done + '/' + tasks.length + ' · ' + String(hand.activeForm || hand.content || '') : '';
+}
+// Pure: whether what is known of 'conv' is of the conversation the page shows. Another task can take a closed one's thread.
+function convNowOwn(conv) {
+  return !conv || !panelConvId || String(conv) === String(panelConvId);
 }
 // Pure: the lines for a session's card and its live turn (null: none is known), 'now' in this page's clock.
 function convNowLines(s, turn, at, now) {
@@ -122,7 +137,7 @@ function convNowLines(s, turn, at, now) {
     calls: [],
     step: '',
     tokens: '',
-    task: '',
+    task: convNowTask(s),
   };
   var act = turn && turn.activity;
   var root = s.agentRoot || {};
@@ -137,14 +152,6 @@ function convNowLines(s, turn, at, now) {
     out.step = (CONV_NOW_PHASES[turn.phase] || turn.phase) + ' (' + convNowTime(turn.phaseMs + now - at) + ')';
     if (turn.up || turn.down) out.tokens = '(↑' + convNowCount(turn.up) + ' ↓' + convNowCount(turn.down) + ')';
   }
-  var tasks = s.tasks || [];
-  var done = 0;
-  var hand = null;
-  for (var j = 0; j < tasks.length; j++) {
-    if (tasks[j].status === 'completed') done++;
-    else if (tasks[j].status === 'in_progress' && !hand) hand = tasks[j];
-  }
-  if (hand) out.task = done + '/' + tasks.length + ' · ' + String(hand.activeForm || hand.content || '');
   return out;
 }
 // Writes a part only when it changed: the marks beside it keep their nodes, so their animations go on.
@@ -159,14 +166,21 @@ function paintConvNow(s, hold) {
   var el = document.getElementById('conv-now');
   if (!el) return;
   if (_live.timer) { clearTimeout(_live.timer); _live.timer = null; }
-  var shown = panelOpen && _psec === 'conv' && !_panelAgent && !!s;
+  var shown = panelOpen && _psec === 'conv' && !_panelAgent && !!s && convNowOwn(s.conversationId);
   var cols = convNowCols(el);
-  convNowAsk(shown ? panelSessionKey : '', cols, convNowRows(el, cols));
-  var turn = shown && _live.key === panelSessionKey ? _live.turn : null;
+  var room = convNowRoom(el, convNowTask(s));
+  convNowAsk(shown ? panelSessionKey : '', cols, Math.max(0, Math.min(cols < 60 ? 4 : 8, room - 1)));
+  var turn = shown && _live.key === panelSessionKey && convNowOwn(_live.conv) ? _live.turn : null;
+  // A turn is told of a moment before its card, and no longer: a socket can die without a word, and the card still comes.
+  if (turn && s.activityState !== 'working' && Date.now() - _live.at > 10000) turn = null;
   // The card may say it works a moment longer than the turn runs.
   var over = _live.over > 0 && s && Number(s.activeLegStartedAtMs) === _live.over;
   el.hidden = !shown || hold || !(turn || (s.activityState === 'working' && !over));
-  if (el.hidden) return;
+  if (el.hidden) {
+    // Its words do not stay on the page.
+    el.textContent = '';
+    return;
+  }
   if (!el.firstChild) {
     el.innerHTML = '<div class="cn-line"><span class="cn-star" aria-hidden="true">✽</span> <span class="cn-turn"></span><span class="cn-task"></span></div>'
       + '<div class="cn-calls"></div>'
@@ -174,10 +188,10 @@ function paintConvNow(s, hold) {
   }
   var n = convNowLines(s, turn, _live.at, Date.now());
   convNowPart(el, '.cn-turn', '<b>' + esc(n.verb) + '</b> ' + n.facts.map(function(f) { return '<span>' + esc(f) + '</span>'; }).join('<wbr>'));
-  convNowPart(el, '.cn-task', n.task ? esc(CONV_NOW_TASK) + ' ' + esc(n.task) : '');
+  convNowPart(el, '.cn-task', n.task && room > -1 ? esc(CONV_NOW_TASK) + ' ' + esc(n.task) : '');
   convNowPart(el, '.cn-calls', n.calls.map(function(c) { return '<div title="' + escAttr(c) + '">' + esc(c) + '</div>'; }).join(''));
   convNowPart(el, '.cn-step', esc(n.step) + (n.tokens ? ' <span class="cn-dim">' + esc(n.tokens) + '</span>' : ''));
-  el.querySelector('.cn-calls').hidden = !n.calls.length;
+  el.querySelector('.cn-calls').hidden = !n.calls.length || room < 1;
   el.querySelector('.cn-now').hidden = !n.step;
   _live.timer = setTimeout(function() {
     _live.timer = null;

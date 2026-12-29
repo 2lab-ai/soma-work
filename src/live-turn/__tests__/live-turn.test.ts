@@ -197,6 +197,24 @@ describe('a live turn', () => {
     expect(endedLegOf(session())).toBeUndefined();
   });
 
+  it('begins anew when what it read was not its own, the model, the effort and the clock staying', () => {
+    begin();
+    send(start(), usage(400), assistant(call('a', 'Read', { file_path: '/w/old.ts' })), result('a'), stop());
+    turn.restart(T0 + 9_000);
+    expect(view()).toEqual({
+      model: 'claude-opus-5-6[1m]',
+      effort: 'xhigh',
+      startedAt: T0 - 5_000,
+      out: 0,
+      phase: 'Working',
+      since: T0 + 9_000,
+      up: 0,
+      down: 0,
+    });
+    send(start(), usage(20), stop());
+    expect(view()?.out).toBe(20);
+  });
+
   it('leaves the calls out for whoever may not see them, and never writes them out', () => {
     begin();
     send(assistant(call('a', 'Bash', { command: 'ls' })));

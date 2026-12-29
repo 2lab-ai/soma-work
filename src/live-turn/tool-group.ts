@@ -415,8 +415,8 @@ class Row {
   private running = 0;
   private failures = 0;
   /** The files, skills or patterns it names, each once, the latest last. */
-  private names: Call[] = [];
-  private folders: string[] = [];
+  private readonly names = new Map<string | undefined, Call>();
+  private readonly folders = new Set<string>();
   /** The commands of a row that names the steps of several. */
   private commands: Call[] = [];
   private changes: LineChanges = { added: 0, removed: 0 };
@@ -453,11 +453,13 @@ class Row {
     if (settled(this.call) || !settled(call)) this.call = call;
     this.index = index;
     if (shared === 'read' || shared === 'skill' || shared === 'glob' || shared === 'grep') {
-      this.names = [...this.names.filter((known) => known.target !== call.target), call];
+      this.names.delete(call.target);
+      this.names.set(call.target, call);
     }
     if (shared === 'glob' || shared === 'grep') {
       const folder = call.folder ?? '';
-      this.folders = [...this.folders.filter((known) => known !== folder), folder];
+      this.folders.delete(folder);
+      this.folders.add(folder);
     }
     if (shared === 'change') {
       this.changes.added += call.lines?.added ?? 0;
@@ -498,9 +500,9 @@ class Row {
   }
 
   private text(cols: number): { body: string; tail: string } {
-    if (this.call.words.kind === 'skill' && this.names.length > 0) return { body: this.nameList(cols), tail: '' };
+    if (this.call.words.kind === 'skill' && this.names.size > 0) return { body: this.nameList(cols), tail: '' };
     if (this.preparing > 0 && this.call.state === 'pending') return this.preparingText(cols);
-    if (this.names.length > 1) return { body: this.nameList(cols), tail: '' };
+    if (this.names.size > 1) return { body: this.nameList(cols), tail: '' };
     if (this.commands.length > 0) return this.commandsText(cols);
     return this.ownText();
   }
@@ -511,9 +513,9 @@ class Row {
     const { words } = this.call;
     let head = `${preparing ? `Preparing to ${words.base}` : this.running > 0 ? words.running : words.done} `;
     if (words.kind === 'skill') {
-      head = `${settled(this.call) ? 'Read' : 'Reading'} skill${this.names.length > 1 ? 's' : ''} `;
+      head = `${settled(this.call) ? 'Read' : 'Reading'} skill${this.names.size > 1 ? 's' : ''} `;
     }
-    const names = this.names.map((call) => call.name);
+    const names = [...this.names.values()].map((call) => call.name);
     let used = cells(head);
     let kept = 0;
     for (let i = names.length - 1; i >= 0; i--) {
@@ -541,7 +543,7 @@ class Row {
 
   /** A row whose latest call the model is still writing. */
   private preparingText(cols: number): { body: string; tail: string } {
-    if (this.names.length > 1 && this.preparing === this.calls) return { body: this.nameList(cols), tail: '' };
+    if (this.names.size > 1 && this.preparing === this.calls) return { body: this.nameList(cols), tail: '' };
     const completed = this.calls - this.preparing - this.running;
     const one = this.callWords();
     let body = one;
@@ -592,8 +594,8 @@ class Row {
 
   /** A row that says what one call did, and how many did it. */
   private ownText(): { body: string; tail: string } {
-    const several = this.folders.length > 1;
-    const body = `${this.callWords()}${several ? ` in ${folderNames(this.folders)}` : ''}`;
+    const several = this.folders.size > 1;
+    const body = `${this.callWords()}${several ? ` in ${folderNames([...this.folders])}` : ''}`;
     return { body, tail: `${changesFile(this.call) ? counts(this.changes) : ''}${this.note(several)}` };
   }
 

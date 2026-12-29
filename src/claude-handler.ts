@@ -1956,7 +1956,7 @@ export class ClaudeHandler implements TurnSteeringPort {
       // caller's abort controller and the wall-clock budget still stop it.
       const steerKey = incident ? undefined : sessionKey;
       // .prd/49 D19 — what the dashboard shows of this query while it runs: the model and the effort it was built with
-      // (the session's own may be set to the next turn's meanwhile), then every frame as it arrives.
+      // (the session's own may be set to the next turn's meanwhile), then every frame this loop handles.
       const liveTurn = steerKey ? beginLiveTurn(steerKey, session ?? {}, { model: options.model, effort }) : undefined;
       /** #1472 — steers of this query the SDK gave back (see `cancelSteeredMessage`). */
       const withdrawnSteers = new Set<string>();
@@ -2011,18 +2011,11 @@ export class ClaudeHandler implements TurnSteeringPort {
        * A read steer opened or joined a turn; that turn is over once a result after the receipt has been handled.
        */
       const readSteers = new Map<string, number>();
-      /** The prompt was answered: what ends after that is a follow-up turn of the hold. */
-      let promptAnswered = false;
       const frames = pumpFrames(
         queryFrames(activeQuery),
         (frame) => {
           arrivedFrames += 1;
           const raw = frame as unknown as Record<string, unknown>;
-          if (raw.type === 'result') {
-            promptAnswered ||= classifyTurnResult(raw, openingUuid, channel.pushedUuids()).terminal;
-          }
-          // A result that answers something else (#257) does not say that this turn is over.
-          if (raw.type !== 'result' || promptAnswered) liveTurn?.frame(raw);
           if (raw.type === 'result') {
             channel.holdPushes();
             resultTransit.arrived();
@@ -2451,6 +2444,11 @@ export class ClaudeHandler implements TurnSteeringPort {
           if (run?.abandoned) break;
           const raw = message as unknown as Record<string, unknown>;
           frameSeq += 1;
+          // #257 — a result that answers something else ends no turn of ours, and what came before it was not ours.
+          const foreign =
+            message.type === 'result' && !held && !classifyTurnResult(raw, openingUuid, channel.pushedUuids()).terminal;
+          if (foreign) liveTurn?.restart();
+          else liveTurn?.frame(raw);
           // #1039 — the keepalive cap measures silence: any sign of the held
           // turn's work moving pushes it back.
           // #1425 — in a hold only tasks keep, a turn's frames (a steer's answer) are the conversation, not the tasks':
