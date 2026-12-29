@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 /** .prd/49 D13 — the line under the chat: what the agent does now, for how long, and the task in hand. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CONV_NOW_JS } from '../conv-now-client';
+import { CONV_NOW_CSS, CONV_NOW_JS } from '../conv-now-client';
 
 const NOW = 1_800_000_000_000;
 const doc = (globalThis as any).document;
@@ -154,5 +154,10 @@ describe('paintConvNow', () => {
     expect(line().hidden).toBe(true);
     load({ _panelAgent: 'a1' }).paintConvNow(working, false);
     expect(line().hidden).toBe(true);
+  });
+
+  it('its words start right of the 보낸 지시 button, which floats over its left end', () => {
+    expect(CONV_NOW_CSS).toContain('#slide-panel:has(.ih-dock:not([hidden])) .conv-now { padding-left: 58px; }');
+    expect(CONV_NOW_CSS).toContain('#slide-panel:has(.ih-dock:not([hidden])) .conv-now { padding-left: 70px; }');
   });
 });

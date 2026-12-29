@@ -49,7 +49,8 @@ describe('dropLeanMallocEnv', () => {
   });
 });
 
-describe.runIf(process.platform === 'darwin')('the supervisor on macOS', () => {
+describe.skipIf(process.platform === 'win32')('the supervisor', () => {
+  const onMac = process.platform === 'darwin';
   let dir: string;
   let supervisor: ChildProcess;
   let ended: Promise<number | null>;
@@ -63,7 +64,7 @@ describe.runIf(process.platform === 'darwin')('the supervisor on macOS', () => {
   });
 
   /** Starts the real supervisor over a daemon that writes down what it was given; resolves with that. */
-  async function start(operatorValue?: string): Promise<unknown> {
+  async function start(operatorEnv: NodeJS.ProcessEnv = {}): Promise<unknown> {
     const out = path.join(dir, 'daemon.json');
     const daemon = path.join(dir, 'daemon.js');
     fs.writeFileSync(
@@ -83,7 +84,7 @@ describe.runIf(process.platform === 'darwin')('the supervisor on macOS', () => {
       env: {
         ...env,
         SOMA_LOG_DIR: path.join(dir, 'logs'),
-        ...(operatorValue === undefined ? {} : { MallocSpaceEfficient: operatorValue }),
+        ...operatorEnv,
       },
       stdio: 'ignore',
     });
@@ -93,13 +94,14 @@ describe.runIf(process.platform === 'darwin')('the supervisor on macOS', () => {
     return JSON.parse(fs.readFileSync(out, 'utf-8'));
   }
 
-  it('starts the daemon under the setting, stays the process launchd started, and still ends the daemon', async () => {
-    expect(await start()).toEqual({ setting: '1', supervisor: supervisor.pid, flags: FLAGS, args: ['two words'] });
+  it('starts the daemon under both settings, stays the process launchd started, and still ends the daemon', async () => {
+    const setting = onMac ? '1' : undefined;
+    expect(await start()).toEqual({ setting, supervisor: supervisor.pid, flags: FLAGS, args: ['two words'] });
     supervisor.kill('SIGTERM');
     expect(await ended).toBe(5);
   }, 60_000);
 
-  it.runIf(typeof process.execve === 'function')(
+  it.runIf(onMac && typeof process.execve === 'function')(
     'runs under the setting itself',
     async () => {
       await start();
@@ -109,7 +111,20 @@ describe.runIf(process.platform === 'darwin')('the supervisor on macOS', () => {
     60_000,
   );
 
-  it("keeps the operator's own value", async () => {
-    expect(await start('0')).toEqual({ setting: '0', supervisor: supervisor.pid, flags: FLAGS, args: ['two words'] });
+  it("keeps the operator's own values", async () => {
+    const operatorEnv = { MallocSpaceEfficient: '0', NODE_OPTIONS: '--conditions=own "--max_semi_space_size=32"' };
+    expect(await start(operatorEnv)).toEqual({
+      setting: '0',
+      supervisor: supervisor.pid,
+      flags: [],
+      args: ['two words'],
+    });
+  }, 60_000);
+
+  it("takes no text inside another of the operator's options for a size", async () => {
+    const operatorEnv = {
+      NODE_OPTIONS: '--conditions=own--max-semi-space-size=1 --conditions="own --max-semi-space-size=1"',
+    };
+    expect(await start(operatorEnv)).toMatchObject({ flags: FLAGS });
   }, 60_000);
 });
