@@ -669,6 +669,31 @@ describe('the "at work" line of a turn that shows nothing', () => {
     expect(t.shown()).toEqual([]);
   });
 
+  it('a post that lands late leaves the later turn’s line alone, also while that one may stand twice', async () => {
+    const t = setup();
+    let land: () => void = () => {};
+    t.slackApi.postMessage.mockImplementationOnce(async (_c, text) => {
+      await new Promise<void>((r) => (land = r));
+      t.stand('late', text);
+      return { ts: 'late' };
+    });
+    void t.begin('t1');
+    await t.pass(SHOW_AFTER_MS);
+    void t.begin('t2');
+    t.slackApi.postMessage.mockImplementationOnce(async (_c, text) => {
+      await new Promise((r) => setTimeout(r, 2_000));
+      t.stand('later', text);
+      return { ts: 'later' };
+    });
+    // Only as far as the second turn's own post, whose note is still kept beside its ts.
+    for (let ms = 0; t.kept.length === 0 && ms < 200_000; ms += 100) await t.pass(100);
+    expect(t.kept).toEqual(['later']);
+    expect(t.waiting()).toBeDefined();
+    land();
+    await t.pass(100);
+    expect([...t.lines.keys()]).toEqual(['later']);
+  });
+
   it('an old search that ends late does not settle a newer post', async () => {
     const t = setup({ pending: { since: 1, sentAt: T0 - 10 * 60_000 } });
     let found: (ts: string[]) => void = () => {};
