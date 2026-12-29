@@ -294,7 +294,7 @@ class Step {
     if (this.closed) return;
     if (this.scriptNext) {
       // What a script in it prints is a part of the script.
-      if (!this.checks && !word.expanded) this.script = text;
+      if (!this.checks && !word.expanded && !/^\$\w+$/.test(text)) this.script = text;
       this.closed = true;
       return;
     }
@@ -306,6 +306,8 @@ class Step {
       if (!word.quoted && SHELLS.has(this.program)) {
         // `sh -c` and `bash -lc`: the next word is the script. Other options may stand before it: `-e`, `-o pipefail`.
         if (/^-[^-]*n/.test(text)) this.checks = true;
+        // It reads its script from the pipe: what follows are that script's own arguments.
+        if (/^-[^-]*s/.test(text)) this.closed = true;
         this.scriptNext = /^-[^-]*c/.test(text);
         this.skip = !this.scriptNext && /^-[^-]*o$/i.test(text);
         return;
@@ -916,8 +918,11 @@ class Reader {
       } else if (quote !== '' && c === quote) quote = '';
       else if (quote === '' && (c === "'" || c === '"')) quote = c;
       else if (quote === '' && ' \t;&|()<>'.includes(c)) break;
-      // How `$'…'` spells a character this does not know: where the document ends is not known either.
-      else if (quote === '' && c === '$' && next === "'" && /^[^']*\\/.test(this.text.slice(this.at + 2))) {
+      // How `$'…'` spells a character this does not know, nor what it is in `$(…)`: where the document ends is not known.
+      else if (
+        quote === '' &&
+        (c === '`' || (c === '$' && (next === '(' || /^\$'[^']*\\/.test(this.text.slice(this.at)))))
+      ) {
         this.at = this.text.length;
         return { delimiter: ' ', quoted: true };
       }

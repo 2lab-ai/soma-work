@@ -401,6 +401,18 @@ describe('ToolGroup', () => {
       .did('Agent', { description: 'b' }, background);
     expect(agents.closed().group.view(80, 0)?.header).toBe('● Started agents');
     expect(two.ran('ls').group.view(80, 0)?.header).toBe('● Ran commands ✓');
+    // One in the background and one that runs: nothing ran to its end yet.
+    const both = calls().did('Bash', { command: 'npm run dev' }, background).running('Bash', { command: 'sleep 30' });
+    expect(both.group.view(80, 0)?.header).toBe('● Running commands');
+    // The next command, still being written, does not cover it.
+    expect(
+      calls()
+        .did('Bash', { command: 'npm run dev' }, background)
+        .writing('Bash', { command: 'git status', timeout: 5 })
+        .text(),
+    ).toBe(
+      ['● Started a command · preparing 1 call', '├ Started npm run dev', '└ Writing a command: git status'].join('\n'),
+    );
   });
 
   it('commands share a row across work that has its own row further up, as in xfx', () => {
@@ -426,8 +438,12 @@ describe('ToolGroup', () => {
       .writing('Bash', { command: 'ls' });
     c.group.dropUnfinished();
     expect(c.text()).toBe('● Read a');
-    c.group.finish('unknown', { ok: true });
+    expect(c.group.finish('unknown', { ok: true })).toBe(false);
     expect(c.text()).toBe('● Read a');
+    c.group.write('y', 'Read');
+    c.group.writing('y', '{"file_path":"b"');
+    expect(c.group.finish('y', { ok: true })).toBe(true);
+    expect(c.text()).toBe('● Read a, b');
   });
 
   it('a command that failed and is run again says so on its row (xfx: passed on the 3rd run)', () => {
@@ -578,6 +594,9 @@ describe('ToolGroup', () => {
       ["sed -i.bak 's/old/demo-password/' .env", 'sed'],
       ['npm 2>&1 config set //h/:_authToken demo-password', 'npm config'],
       ['cargo login demo-password', 'cargo login'],
+      ['curl -fsSL https://h/install.sh | bash -s -- --token demo-password', 'curl, bash'],
+      ['bash -c "$BUILD_SCRIPT"', 'bash'],
+      ['ls src # demo-password', 'ls'],
       ['python3 run demo-password', 'python3 run'],
       ['git remote remove origin', 'git remote remove'],
       ['docker logs billing', 'docker logs'],
@@ -617,6 +636,7 @@ describe('ToolGroup', () => {
       ['--env=DB_PASSWORD=demo-value', '--env=DB_PASSWORD=•••'],
       ['mode=dev|DB_PASS=demo-value', 'mode=dev|DB_PASS=•••'],
       ['DB_PASS=abc,def456', 'DB_PASS=•••'],
+      ['--password demo-value', '--password •••'],
       ['{"api_key": "demo-value"}', '{"api_key": •••}'],
     ]) {
       expect(
@@ -639,6 +659,8 @@ describe('ToolGroup', () => {
         .running('WebFetch', { url: `https://${llmux}.example.test/x` })
         .text(),
     ).not.toContain('c3d4c3d4c3');
+    expect(calls().ran('rg mode=dev,DB_PASS=demo-value').text()).toBe('● Running rg mode=dev,DB_PASS=•••');
+    expect(calls().running(`mcp__v-${llmux}__look_up`, {}).text()).not.toContain('c3d4c3d4c3');
     // What a search is for shows as it is: no pattern is taken for JSON, no comparison for a value.
     for (const pattern of ['[A-Z]\\w+ \\{', 'token === undefined', 'renderPanelAgents']) {
       expect(
@@ -664,10 +686,12 @@ describe('ToolGroup', () => {
     // An indented line goes on with the one before it: a header's value, a stack's frames.
     expect(why('Cookie: theme=dark;\n  sid=demo-value')).toBe('Cookie: •••');
     expect(why('Error: no such table\n    at query (db.ts:4)')).toBe('Error: no such table at query (db.ts:4)');
+    expect(why('Authorization: Bearer\ndemo-value')).not.toContain('demo-value');
+    expect(why('SyntaxError: Unexpected token\n1 failed')).toBe('1 failed');
     // What `set -x` prints is a command, and no reason.
     expect(why('+ curl -su alice:demo-value https://h')).toBeUndefined();
     expect(why('make: *** [all] Error 2\n+ exit 2')).toBe('make: *** [all] Error 2');
-    expect(why('{"api_key":\n"demo-value"}')).toBe('•••}');
+    expect(why('{"api_key":\n"demo-value"}')).toBe('{"api_key": •••}');
     // A value can begin far above the last line, so the whole result is read; of one too long nothing is said.
     expect(why(`${'x\n'.repeat(10_000)}the end`)).toBe('the end');
     expect(why(`TOKEN="${'x'.repeat(5_000)}\ndemo-value"`)).toBe('[REDACTED]');
@@ -746,6 +770,9 @@ describe('ToolGroup', () => {
     const c = calls().failed('Bash', { command: 'ls' }, 'No such tool available: Bash').ran('git status').closed();
     expect(c.group.view(80, 0)?.header).toBe('● Ran a command ✓ · 1 failed');
     expect(c.group.view(80)?.header).toBe('● Ran a command ✓');
+    // No mark says it while another command runs.
+    const goesOn = calls().exited('make', 2).ran('pwd').running('Bash', { command: 'sleep 30' }).closed();
+    expect(goesOn.group.view(80, 0)?.header).toBe('● Ran commands · 1 failed');
     // One run of it failed and another goes on: its row would say so.
     const two = calls();
     for (const id of ['a', 'b']) two.group.start(id, 'Bash', { command: 'make' });
@@ -778,6 +805,15 @@ describe('ToolGroup', () => {
     expect(group.view(200, 401)?.rows).toHaveLength(400);
     expect(group.running).toBe(true);
     expect(group.finish('old', { ok: true })).toBe(true);
+    // One after the other: the oldest that ended leave, the one that runs stays.
+    const turn = calls();
+    turn.group.start('old', 'Bash', { command: 'sleep 99' });
+    for (let i = 0; i < 500; i++) {
+      turn.group.start(`s${i}`, 'Agent', { description: `job ${i}` });
+      turn.group.finish(`s${i}`, { ok: true });
+    }
+    const kept = ['old', 's0', 's100', 's101', 's499'].map((id) => turn.group.finish(id, { ok: true }));
+    expect(kept).toEqual([true, false, false, true, true]);
   });
 
   it('fits the count of the rows left out, and can show the header alone', () => {

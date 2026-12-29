@@ -84,8 +84,9 @@ export interface LineChanges {
 }
 
 /**
- * How a call ended. `text`: what its result says, read for a failure's reason only. `background`: it was started, and
- * goes on after its result.
+ * How a call ended. `text`: what its result says, as the CLI writes it: of a failed command that ran it begins with
+ * `Exit code 1` or `Command timed out`, any other one was refused; the rest is read for the reason. `background`: it was
+ * started, and goes on after its result.
  */
 export interface Ended {
   ok: boolean;
@@ -254,8 +255,8 @@ function ownWords(command: string): string | undefined {
   const words = command.trim();
   if (words.length > OWN_TEXT_MAX || /[$`\\\n]/.test(words)) return undefined;
   const bare = words.replace(/(?<=^|\s)(["'])[^"']*\1(?=\s|$)/g, 'quoted');
-  if (/["'();&|<>]/.test(bare) || !PLAIN_TOOLS.has(bare.split(/\s+/)[0])) return undefined;
-  return maskCommandLine({ argv: [words], exact: false });
+  if (/["'();&|<>]|(?:^|\s)#/.test(bare) || !PLAIN_TOOLS.has(bare.split(/\s+/)[0])) return undefined;
+  return maskCommandLine({ argv: [maskValues(words)], exact: false });
 }
 
 /** The host an address names, without a name and password in it. */
@@ -315,7 +316,9 @@ function describe(call: Call, get: (field: string) => unknown): void {
 function reasonOf(call: Call, text: string): string {
   if (text.length > REASON_READ_MAX || text.includes('PRIVATE KEY')) return '';
   const said = text.replace(/^\s*Exit code \d+/, '').replace(/<\/?tool_use_error>/g, '');
-  const lines = maskValues(said.replace(/\n[ \t]+(?=\S)/g, ' '))
+  // So does one after a line that ends in what announces a value.
+  const joined = said.replace(/\n[ \t]+(?=\S)/g, ' ').replace(/(?<=[:=]|\b(?:bearer|basic))[ \t]*\n(?=\S)/gi, ' ');
+  const lines = maskValues(joined)
     .split('\n')
     // What `set -x` prints is a command, which its row names already.
     .filter((line) => line.trim() !== '' && !/^\++ /.test(line));
@@ -427,7 +430,7 @@ export class ToolGroup {
       known.state = state;
       return known;
     }
-    const words = wordsFor(name);
+    const words = wordsFor(maskKeys(name));
     const call: Call = { id, tool: name, words, state, name: words.unnamed };
     if (!HIDDEN.has(name)) this.calls.push(call);
     this.forget();
@@ -688,7 +691,8 @@ function rowsOf(calls: readonly Call[]): Row[] {
         // One the model still writes waits on the row it will most likely end on, so no row comes and goes. It does not
         // cover a command that runs or one that failed: the header counts it.
         const again = [...rows].reverse().find((row) => row.same === same && !failed(row.call));
-        const on = again ?? (last?.ofCommands && !failed(last.call) ? last : undefined);
+        const on =
+          again ?? (last?.ofCommands && !failed(last.call) && last.call.state !== 'started' ? last : undefined);
         if (on) {
           if (on.call.state !== 'running') on.prepare(call, index);
           continue;
@@ -779,8 +783,9 @@ class Tally {
   private words(work: Work): string {
     const pick = (one: string, many: string) => (this.amount(work) === 1 ? one : many);
     const running = this.running.get(work) ?? 0;
-    const allRun = running === this.calls.get(work);
-    const ran = this.started.get(work) === this.calls.get(work) ? 'started' : 'ran';
+    const started = this.started.get(work) ?? 0;
+    const allRun = running > 0 && running + started === this.calls.get(work);
+    const ran = started === this.calls.get(work) ? 'started' : 'ran';
     switch (work) {
       case 'changes': {
         const wrote = this.writes === this.calls.get('changes');
@@ -831,25 +836,19 @@ class Tally {
     const folded = kinds.slice(named.length).includes('commands');
     const commandsAt = first === 'commands' ? -1 : named.indexOf('commands');
     const hasCommands = first === 'commands' || commandsAt >= 0;
-    // The mark says how the commands ended, so it shows only beside them. Without it a last failure is counted with the
-    // others.
+    // The mark says how the commands ended, so it shows only beside them.
     let mark = '';
     if (!folded && this.lastFailed === true) mark = ' ✗';
     else if (!folded && this.lastFailed === false && !open && !this.running.get('commands')) mark = ' ✓';
-    const failures = rows.filter((row) => commandFailed(row.call));
-    const lastCommand = [...rows]
-      .reverse()
-      .find((row) => row.ofCommands && (row.call.state === 'done' || commandFailed(row.call)));
-    const lastFails = lastCommand !== undefined && failures.includes(lastCommand);
-    // A row that shows says itself what failed of it.
-    let unseen = 0;
+    // The rows that ended on a failed command, and what failed in a row that is left out and does not say so itself.
+    let failures = rows.filter((row) => commandFailed(row.call)).length;
     for (const row of left) {
-      if (row.call.state === 'running') unseen += row.failures;
-      else if (failed(row.call) && !commandFailed(row.call)) unseen += 1;
+      if (row.call.state === 'running') failures += row.failures;
+      else if (failed(row.call) && !commandFailed(row.call)) failures += 1;
     }
-    const others = failures.length - Number(lastFails) + unseen;
+    // One alone needs no number beside the mark that says it.
     const ends = (marked: boolean) => {
-      const count = others === 0 && marked ? 0 : others + Number(lastFails);
+      const count = marked && mark === ' ✗' && failures === 1 ? 0 : failures;
       return `${count > 0 ? ` · ${count} failed` : ''}${preparingNote(this.pending)}`;
     };
     // Too wide: its last parts go first.
