@@ -41,11 +41,12 @@ export function deferredChannel(pending: Promise<FrameChannel>): FrameChannel {
     },
     // Refused or failed before it opened (the node offline, a cap, its channel token refused, its upgrade failed):
     // the hub gave no connection, so nothing queued here was ever sent.
-    (error: Error) =>
+    (error: Error & { readonly lost?: boolean }) =>
       end({
         initiatedLocally: false,
         reason: error?.message ?? 'the channel could not be opened',
         neverOpened: true,
+        ...(error?.lost === true ? { lost: true as const } : {}),
       }),
   );
   return {

@@ -263,10 +263,14 @@ describe('RemoteClaudeProcess', () => {
       ended.close({ initiatedLocally: false, reason });
       expect(isNodeConnectionLost(ended.errors[0].message)).toBe(false);
     }
-    // Nothing of the turn reached the node: not run again by itself, whatever else the close says.
+    // 2026-12-29 — lost while the channel was opening: nothing of the turn reached the node, so it is run again, too.
     const unreached = newProcess();
-    unreached.close({ initiatedLocally: false, reason: 'socket closed (1006)', lost: true, neverOpened: true });
-    expect(isNodeConnectionLost(unreached.errors[0].message)).toBe(false);
+    unreached.close({ initiatedLocally: false, reason: 'channel token expired unused', lost: true, neverOpened: true });
+    expect(isNodeConnectionLost(unreached.errors[0].message)).toBe(true);
+    // Refused on purpose before it opened (a cap, a revoked node): not run again by itself.
+    const refused = newProcess();
+    refused.close({ initiatedLocally: false, reason: 'node revoked', neverOpened: true });
+    expect(isNodeConnectionLost(refused.errors[0].message)).toBe(false);
   });
 
   it('a channel that closes after the exit is not an error', () => {
