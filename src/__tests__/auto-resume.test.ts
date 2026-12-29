@@ -395,6 +395,10 @@ describe('Auto-Resume: CrashRecoveredSession sessionKey field', () => {
     const recovered = registry.getCrashRecoveredSessions();
     expect(recovered.length).toBe(1);
     expect(recovered[0].sessionKey).toBe('work:C123:1700000000.000100');
+    // Which card and which conversation was cut: a restart's resume goes to no other.
+    expect(recovered[0].card).toBe(registry.getSession('C123', '1700000000.000100'));
+    expect(recovered[0].sessionId).toBe(sessionsData[0].sessionId);
+    expect(recovered[0].sessionId).toBeTruthy();
 
     // Cleanup
     fs.rmSync(TEST_DIR, { recursive: true, force: true });

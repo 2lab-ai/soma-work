@@ -99,6 +99,8 @@ export interface UserNodeDirectory {
   ownedBy(userId: string): UserNode[];
   /** The node's control connection is up now. */
   isOnline(id: string): boolean;
+  /** Since when that connection is up; undefined while it is not. Absent: this host does not know. */
+  onlineSince?(id: string): number | undefined;
   /**
    * RN-10a (#1675, A52) — the node is online with an agent the main side starts a turn on (`NODE_TURN_AGENT_FLOOR` on).
    * Absent: every online node does.
@@ -700,6 +702,14 @@ export function cardNodeState(
   } catch {
     return 'away'; // The registry cannot be read now: look again.
   }
+}
+
+/** The node of such a card ({@link cardNodeState}) is away, or its connection is not up for `ms` yet. */
+export function isCardNodeUnsettled(session: Parameters<typeof cardNodeState>[0], ms: number): boolean {
+  const state = cardNodeState(session);
+  if (state !== 'online') return state === 'away';
+  const { nodeId } = session?.nodePlacement as { nodeId: string };
+  return Date.now() - (userNodeDirectory()?.onlineSince?.(nodeId) ?? 0) < ms;
 }
 
 /**

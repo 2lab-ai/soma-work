@@ -210,12 +210,17 @@ describe('control connection: who gets in', () => {
     const node = addNode();
     const peer = await accepted(node);
     expect(main.services.hub.isOnline(node.id)).toBe(true);
+    const since = main.services.userNodes.onlineSince?.(node.id) as number;
+    expect(Date.now() - since).toBeLessThan(5_000);
     expect(main.services.registry.get(node.id)?.lastSeen).toEqual(expect.any(String));
     expect(main.services.registry.get(node.id)).toMatchObject({ cores: 10, memBytes: 2048 });
     peer.send({ type: 'ping' });
     expect((await peer.next()).type).toBe('pong');
     peer.socket.close();
     await waitFor(() => !main.services.hub.isOnline(node.id));
+    expect(main.services.userNodes.onlineSince?.(node.id)).toBeUndefined();
+    await accepted(node);
+    expect(main.services.userNodes.onlineSince?.(node.id)).toBeGreaterThan(since); // of this connection
   });
 
   it('only an agent from 0.1.1 on answers a turn’s `processes` (RN-6): an older one, or one offline, is never asked', async () => {

@@ -2600,6 +2600,18 @@ describe('SlackHandler — follow-up queue host', () => {
     });
   });
 
+  it('a resume of a card that was closed while it was being prepared makes no new card', async () => {
+    const resume = () =>
+      handler.handleMessage(message({ text: '이어서', synthetic: true, routeContext: { autoResume: true } }), say());
+    await resume();
+    const { initialize } = handlerAny.sessionInitializer;
+    expect(initialize).toHaveBeenCalledTimes(1);
+    claudeHandler.getSession = vi.fn(() => undefined);
+    await resume();
+    expect(initialize).toHaveBeenCalledTimes(1);
+    expect(startWithContinuation).toHaveBeenCalledTimes(1);
+  });
+
   /**
    * dev 2026-11-13 17:10Z — the auto-compact stop's own continuation ("[auto-compact] … Continue the
    * interrupted work") is replayed after the compaction as a non-synthetic message marked
@@ -2892,6 +2904,12 @@ describe('SlackHandler — follow-up queue host', () => {
       let cards: Map<string, any>;
       let records: any[];
       let settledChain: any;
+      /** Since when the node is connected. */
+      let since: number;
+      const back = (secondsAgo = 0) => {
+        online = true;
+        since = Date.now() - secondsAgo * SEC;
+      };
       const card = (threadTs: string, over: Record<string, unknown> = {}) => ({
         ...registrySession,
         threadTs,
@@ -2908,6 +2926,8 @@ describe('SlackHandler — follow-up queue host', () => {
       };
       beforeEach(() => {
         online = false;
+        const get = (id: string) => ({ id, owner: 'U_OWNER' });
+        setUserNodeDirectory({ isOnline: () => online, onlineSince: () => since, get } as any);
         registrySession.activityState = 'working';
         cards = new Map([
           [SESSION_KEY, registrySession],
@@ -2935,7 +2955,7 @@ describe('SlackHandler — follow-up queue host', () => {
         expect(resumed()).toEqual([MAIN_KEY]);
         expect(post).toHaveBeenCalledTimes(1);
         expect(passes).toEqual([]);
-        online = true;
+        back();
         await vi.advanceTimersByTimeAsync(9 * SEC);
         expect(resumed()).toEqual([MAIN_KEY]); // the node may still be ending the CLI of the cut turn
         await vi.advanceTimersByTimeAsync(5 * SEC); // … and the pace between two notices
@@ -2949,7 +2969,7 @@ describe('SlackHandler — follow-up queue host', () => {
         records.push(record('C123:second'));
         recover();
         await vi.advanceTimersByTimeAsync(1 * SEC);
-        online = true; // before the pass comes to them
+        back(); // before the pass comes to them
         await vi.advanceTimersByTimeAsync(9 * SEC);
         expect(resumed()).toEqual([MAIN_KEY]);
         await vi.advanceTimersByTimeAsync(6 * SEC);
@@ -2957,16 +2977,20 @@ describe('SlackHandler — follow-up queue host', () => {
       });
 
       it('each node settles by itself: one that came back later is not taken for settled by the first', async () => {
-        const back = new Set<string>();
-        setUserNodeDirectory({ isOnline: (id: string) => back.has(id), get: (id: string) => ({ id }) } as any);
+        const ups = new Map<string, number>();
+        setUserNodeDirectory({
+          isOnline: (id: string) => ups.has(id),
+          onlineSince: (id: string) => ups.get(id),
+          get: (id: string) => ({ id }),
+        } as any);
         cards.set('C123:other', card('other', { nodePlacement: { nodeId: 'node_2', pinnedAt: 1 } }));
         records.push(record('C123:other'));
         recover();
         await vi.advanceTimersByTimeAsync(4 * SEC);
-        back.add('node_1');
+        ups.set('node_1', Date.now());
         await vi.advanceTimersByTimeAsync(15 * SEC);
         expect(resumed()).toEqual([MAIN_KEY, SESSION_KEY]);
-        back.add('node_2');
+        ups.set('node_2', Date.now());
         await vi.advanceTimersByTimeAsync(9 * SEC);
         expect(resumed()).toEqual([MAIN_KEY, SESSION_KEY]);
         await vi.advanceTimersByTimeAsync(5 * SEC);
@@ -2976,22 +3000,55 @@ describe('SlackHandler — follow-up queue host', () => {
       it('the node drops again while it settles: it has to settle again', async () => {
         recover();
         await vi.advanceTimersByTimeAsync(4 * SEC);
-        online = true;
+        back();
         await vi.advanceTimersByTimeAsync(7 * SEC);
         online = false;
         await vi.advanceTimersByTimeAsync(20 * SEC);
         expect(resumed()).toEqual([MAIN_KEY]);
-        online = true;
+        back();
         await vi.advanceTimersByTimeAsync(9 * SEC);
         expect(resumed()).toEqual([MAIN_KEY]);
         await vi.advanceTimersByTimeAsync(4 * SEC);
         expect(resumed()).toEqual([MAIN_KEY, SESSION_KEY]);
       });
 
+      it('its ten seconds count from its connection: before the recovery looks, or between two looks', async () => {
+        back();
+        await vi.advanceTimersByTimeAsync(4 * SEC);
+        recover();
+        await vi.advanceTimersByTimeAsync(5 * SEC);
+        expect(resumed()).toEqual([MAIN_KEY]);
+        back(); // gone and back, and no look saw it away
+        await vi.advanceTimersByTimeAsync(9 * SEC);
+        expect(resumed()).toEqual([MAIN_KEY]);
+        await vi.advanceTimersByTimeAsync(5 * SEC);
+        expect(resumed()).toEqual([MAIN_KEY, SESSION_KEY]);
+      });
+
+      it('its node, long connected, drops while its notice is being posted: it waits, and the cards after it do not', async () => {
+        back(60);
+        post.mockImplementationOnce(async () => {
+          online = false;
+          return { ts: '7.7' };
+        });
+        recover();
+        await vi.advanceTimersByTimeAsync(3 * SEC);
+        expect(resumed()).toEqual([MAIN_KEY]);
+        expect(handler.goalBoardRuntimeOf(SESSION_KEY).resumePending).toBe(true);
+        back();
+        await vi.advanceTimersByTimeAsync(9 * SEC);
+        expect(resumed()).toEqual([MAIN_KEY]);
+        await vi.advanceTimersByTimeAsync(5 * SEC);
+        expect(resumed()).toEqual([MAIN_KEY, SESSION_KEY]);
+        expect(resume.mock.calls[1][1]).toBe('7.7'); // on the notice it already has
+        expect(post).toHaveBeenCalledTimes(2);
+        expect(passes).toEqual(['goals']);
+      });
+
       it('the node drops while the notice is being posted: the resume waits for it, and the thread is told once', async () => {
         recover();
         await vi.advanceTimersByTimeAsync(4 * SEC);
-        online = true;
+        back();
         post.mockImplementation(async () => {
           online = false;
           return { ts: '9.9' };
@@ -2999,7 +3056,8 @@ describe('SlackHandler — follow-up queue host', () => {
         await vi.advanceTimersByTimeAsync(20 * SEC);
         expect(post).toHaveBeenCalledTimes(2);
         expect(resumed()).toEqual([MAIN_KEY]);
-        online = true;
+        expect(handler.goalBoardRuntimeOf(SESSION_KEY).resumePending).toBe(true);
+        back();
         await vi.advanceTimersByTimeAsync(9 * SEC);
         expect(resumed()).toEqual([MAIN_KEY]);
         await vi.advanceTimersByTimeAsync(4 * SEC);
@@ -3019,13 +3077,14 @@ describe('SlackHandler — follow-up queue host', () => {
       it('a node that stays away does not hold up the card of one that is back', async () => {
         setUserNodeDirectory({
           isOnline: (id: string) => id === 'node_2' && online,
+          onlineSince: () => since,
           get: (id: string) => ({ id }),
         } as any);
         cards.set('C123:other', card('other', { nodePlacement: { nodeId: 'node_2', pinnedAt: 1 } }));
         records = [record(SESSION_KEY), record('C123:other'), record(MAIN_KEY)];
         recover();
         await vi.advanceTimersByTimeAsync(1 * SEC);
-        online = true;
+        back();
         await vi.advanceTimersByTimeAsync(14 * SEC);
         expect(resumed()).toEqual([MAIN_KEY, 'C123:other']);
         await vi.advanceTimersByTimeAsync(60 * SEC);
@@ -3040,10 +3099,63 @@ describe('SlackHandler — follow-up queue host', () => {
         recover();
         await vi.advanceTimersByTimeAsync(10 * SEC);
         theirs();
-        online = true;
+        back();
         await vi.advanceTimersByTimeAsync(20 * SEC);
         expect(resumed()).toEqual([MAIN_KEY]);
         expect(post).toHaveBeenCalledTimes(1);
+        expect(passes).toEqual(['goals']);
+      });
+
+      it.each([
+        ['ran', () => handlerAny.onFollowupTurnReachedModel({ sessionKey: SESSION_KEY })],
+        ['runs', () => vi.spyOn(handlerAny.occupancy, 'driven').mockImplementation((key) => key === SESSION_KEY)],
+      ])('a newer turn %s: the retry an earlier error left is over with the cut turn', async (_, theirs) => {
+        registrySession.pendingRetryAt = Date.now() + 5 * MIN;
+        registrySession.pendingRetrySessionId = registrySession.sessionId;
+        recover();
+        await vi.advanceTimersByTimeAsync(10 * SEC);
+        theirs();
+        back();
+        await vi.advanceTimersByTimeAsync(20 * SEC);
+        expect(passes).toEqual(['goals']);
+        const saved = claudeHandler.saveSessions.mock.calls.length;
+        expect(saved).toBeGreaterThan(0); // the next start does not find it either
+        expect(handler.resumePendingErrorRetries()).toBe(0);
+        await vi.advanceTimersByTimeAsync(10 * MIN);
+        expect(resumed()).toEqual([MAIN_KEY]);
+      });
+
+      it('a retry the newer turn armed itself stays', async () => {
+        recover();
+        await vi.advanceTimersByTimeAsync(10 * SEC);
+        handlerAny.onFollowupTurnReachedModel({ sessionKey: SESSION_KEY });
+        arm();
+        back();
+        await vi.advanceTimersByTimeAsync(10 * SEC);
+        expect(resumed()).toEqual([MAIN_KEY]);
+        expect(registrySession.pendingRetryAt).toBeDefined();
+      });
+
+      it.each([
+        ['began the conversation anew: its goal', 'sid-new', 2],
+        ['went on: the goal the restart cut', 'sid-node', 1],
+      ])('a person %s has its count as it should be', async (_, sessionId, count) => {
+        recover();
+        await vi.advanceTimersByTimeAsync(4 * SEC);
+        handlerAny.onFollowupTurnReachedModel({ sessionKey: SESSION_KEY });
+        registrySession.sessionId = sessionId;
+        registrySession.goal = { goalId: 'g2', status: 'active', objective: '새 목표', epoch: 0, continuationCount: 2 };
+        await vi.advanceTimersByTimeAsync(4 * SEC);
+        handler.setGoalTurnSettledHandler(vi.fn());
+        handler.resumeActiveGoals();
+        expect(registrySession.goal.continuationCount).toBe(count);
+      });
+
+      it('a halted card is not resumed at all: nothing waits for its node', async () => {
+        registrySession.safeguardHalt = { at: 1 };
+        recover();
+        await vi.advanceTimersByTimeAsync(2 * SEC);
+        expect(resumed()).toEqual([MAIN_KEY]);
         expect(passes).toEqual(['goals']);
       });
 
@@ -3057,6 +3169,7 @@ describe('SlackHandler — follow-up queue host', () => {
         };
         setUserNodeDirectory({
           isOnline: (id: string) => id === 'node_1' && online,
+          onlineSince: () => since,
           get: (id: string) => ({ id }),
         } as any);
         cards.set('C123:other', card('other', { nodePlacement: { nodeId: 'node_2', pinnedAt: 1 } }));
@@ -3068,7 +3181,7 @@ describe('SlackHandler — follow-up queue host', () => {
         expect(goalDriver).not.toHaveBeenCalled();
         expect(registrySession.goal.phase).toBeUndefined();
         expect(handler.goalBoardRuntimeOf(SESSION_KEY).resumePending).toBe(true); // its card says that it goes on
-        online = true;
+        back();
         await vi.advanceTimersByTimeAsync(20 * SEC);
         expect(resumed()).toEqual([MAIN_KEY, SESSION_KEY]);
         settleFailed(); // the resume itself failed: as ever, though another card waits still
@@ -3095,7 +3208,7 @@ describe('SlackHandler — follow-up queue host', () => {
         false,
       ])('a person stops it while its notice is being posted (it lands: %s): heard as stopped', async (lands) => {
         records = [record(SESSION_KEY)];
-        online = true;
+        back(60);
         post.mockImplementation(async () => {
           handlerAny.noteSessionStop(SESSION_KEY, 'user-stop');
           if (!lands) throw new Error('channel_not_found');
@@ -3117,7 +3230,7 @@ describe('SlackHandler — follow-up queue host', () => {
         handlerAny.noteSessionStop(SESSION_KEY, 'user-stop');
         registrySession.personStoppedWorkAt = undefined; // a turn began (`beginTurn`)
         registrySession.activityState = state;
-        online = true;
+        back();
         await vi.advanceTimersByTimeAsync(20 * SEC);
         expect(resumed()).toEqual([MAIN_KEY]);
         expect(registrySession.activityState).toBe(state);

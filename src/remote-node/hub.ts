@@ -528,6 +528,12 @@ export class RemoteNodeHub {
     return this.nodes.get(nodeId)?.control?.hello !== undefined;
   }
 
+  /** Since when `nodeId` is online: when its live control connection began. Undefined while it is not. */
+  onlineSince(nodeId: string): number | undefined {
+    const control = this.nodes.get(nodeId)?.control;
+    return control?.hello && control.since;
+  }
+
   /**
    * RN-10b (H2) — this host's clock minus `nodeId`'s (from its live control connection's login), else undefined: a
    * deadline for a side-effecting call is sent in the node's own clock.

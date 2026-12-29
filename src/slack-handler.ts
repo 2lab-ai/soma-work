@@ -86,6 +86,7 @@ import { routeReleaseNotes } from './release-notes-routes';
 import {
   cardNodeState,
   clearPendingCheckout,
+  isCardNodeUnsettled,
   type NodeRunPlanner,
   pinNodePlacement,
   setNodeRunLine,
@@ -3317,6 +3318,12 @@ export class SlackHandler {
               error: (error as Error)?.message ?? String(error),
             });
           });
+      }
+      // A resume carries on a card that is there: one closed while its turn was being prepared is not made anew.
+      if (event.routeContext?.autoResume && !this.claudeHandler.getSession(channel, originalThreadTs)) {
+        this.logger.info('Resume not started — its card was closed meanwhile', { channel, threadTs: originalThreadTs });
+        this.mark(channel, ts, { off: 'eyes' });
+        return { result: 'blocked', reason: 'the card was closed before its resume started' };
       }
       const sessionResult = await this.sessionInitializer.initialize(
         event,
@@ -10250,15 +10257,12 @@ export class SlackHandler {
   /** … each until it has been connected this long: only then its agent ends the CLI of the cut turn (0.6.0 and later). */
   private static readonly NODE_SETTLES_MS = 10_000;
 
-  private isNodeAway(sessionKey: string): boolean {
-    return cardNodeState(this.claudeHandler.getSessionByKey?.(sessionKey) ?? undefined) === 'away';
-  }
-
   /**
    * The recovered cards, in the order they are told. Every node is offline when this process has just started, until it
    * connects again some 20 s later. A node card's resume started before that was refused, and the card stood still until
    * a person wrote (2026-12-28: three cards of one deploy). So the cut cards whose node is away (`last`) come last, each
-   * once it need not wait any more. The passes after this one start when all are told.
+   * once it need not wait any more. One whose node drops while it is told is added again, for its resume. The passes
+   * after this one start when all are done.
    */
   private async *inRecoveryOrder(
     recovered: CrashRecoveredSession[],
@@ -10274,7 +10278,7 @@ export class SlackHandler {
           if (mustWait(r)) continue;
           last.delete(r);
           yield r;
-          waiting.delete(r.sessionKey);
+          if (!last.has(r)) waiting.delete(r.sessionKey);
         }
         if (last.size > 0) await this.paceCrashRecovery();
       }
@@ -10283,20 +10287,35 @@ export class SlackHandler {
     }
   }
 
-  /**
-   * Nothing is left to resume of a turn the restart cut: a turn since has taken it up, a person stopped it, or the card
-   * is not what the load read any more (closed, or its conversation begun anew).
-   */
-  private isCutTurnOver({ sessionKey, card, sessionId }: CrashRecoveredSession): boolean {
-    if (this.recovery.wentOn.has(sessionKey) || this.personStoppedSince(sessionKey, 0)) return true;
+  /** The card is not what the load read any more: closed, or its conversation begun anew. */
+  private isAnotherCard({ sessionKey, card, sessionId }: CrashRecoveredSession): boolean {
     const live = this.claudeHandler.getSessionByKey?.(sessionKey);
     return !!card && (live !== card || live.sessionId !== sessionId);
+  }
+
+  /** Nothing is left to resume of a turn the restart cut: a turn since has taken it up, a person stopped it, or closed it. */
+  private isCutTurnOver(record: CrashRecoveredSession): boolean {
+    const { sessionKey } = record;
+    return this.recovery.wentOn.has(sessionKey) || this.personStoppedSince(sessionKey, 0) || this.isAnotherCard(record);
+  }
+
+  /**
+   * #351 no-double-resume — a newer turn took the cut one up: the retry an earlier error left for it is over, too. One
+   * the newer turn armed itself has a timer in this process, and stays.
+   */
+  private retireInheritedRetry(sessionKey: string): void {
+    const live = this.claudeHandler.getSessionByKey?.(sessionKey);
+    if (live?.pendingRetryAt === undefined || live.pendingRetryTimer) return;
+    this.clearPendingErrorRetry(live);
+    this.claudeHandler.saveSessions?.();
   }
 
   /** {@link isCutTurnOver}, and then its end: a stopped card is not left working, and whoever waits for it hears it. */
   private endCutTurnIfOver(record: CrashRecoveredSession): boolean {
     if (!this.isCutTurnOver(record)) return false;
     const { sessionKey, card } = record;
+    this.retireInheritedRetry(sessionKey);
+    if (this.isAnotherCard(record)) this.recovery.cut.delete(sessionKey); // no refund: another goal's turn was cut
     this.logger.info('Cut turn taken up, stopped or closed by a person — no resume', { sessionKey });
     // Work that began after the stop is not what was stopped: it has its own end.
     if (card && !card.terminated && stoppedByPersonSinceTurnStart(card)) {
@@ -10381,14 +10400,13 @@ export class SlackHandler {
     const isCut = (r: CrashRecoveredSession) =>
       typeof r.shouldAutoResume === 'boolean' ? r.shouldAutoResume : r.activityState === 'working';
     const by = Date.now() + SlackHandler.NODES_BACK_BY_MS;
-    /** Of a card whose node was seen away: since when it is connected again (`Infinity`: it is not). */
-    const backAt = new Map<CrashRecoveredSession, number>();
     const mustWait = (r: CrashRecoveredSession) => {
-      const now = Date.now();
-      if (this.isNodeAway(r.sessionKey)) backAt.set(r, Number.POSITIVE_INFINITY);
-      else if (backAt.get(r) === Number.POSITIVE_INFINITY) backAt.set(r, now);
-      return now < by && !this.isCutTurnOver(r) && now - (backAt.get(r) ?? 0) < SlackHandler.NODE_SETTLES_MS;
+      const live = this.claudeHandler.getSessionByKey?.(r.sessionKey) ?? undefined;
+      if (Date.now() >= by || live?.safeguardHalt || this.isCutTurnOver(r)) return false;
+      return isCardNodeUnsettled(live, SlackHandler.NODE_SETTLES_MS);
     };
+    /** Told already, and waiting for a node that dropped meanwhile: the notice each has. */
+    const toldOf = new Map<CrashRecoveredSession, { ts?: string }>();
     const last = new Set(recovered.filter((r) => isCut(r) && mustWait(r)));
     for await (const session of this.inRecoveryOrder(recovered, last, mustWait)) {
       const isWorking = isCut(session);
@@ -10454,6 +10472,7 @@ export class SlackHandler {
       }
       // Likewise a cut turn a person's message already took over: their turn carries it — no notice, no second resume.
       if (isWorking && this.occupancy.driven(session.sessionKey)) {
+        this.retireInheritedRetry(session.sessionKey);
         this.logger.info('Cut turn already taken over by a person — no restart notice, no resume', {
           sessionKey: session.sessionKey,
         });
@@ -10461,7 +10480,8 @@ export class SlackHandler {
       }
       // One that was taken up, stopped or closed meanwhile stays so: no notice, no resume.
       if (isWorking && this.endCutTurnIfOver(session)) continue;
-      posted = true;
+      const before = toldOf.get(session);
+      posted = !before;
 
       // Post notification message and capture its ts for use as synthetic event anchor
       let notificationTs: string | undefined;
@@ -10472,13 +10492,15 @@ export class SlackHandler {
             ? `⚠️ 서비스가 재시작되었습니다. 이전 작업(${session.activityState})이 중단되었을 수 있습니다. 자동으로 재개합니다...`
             : `⚠️ 서비스가 재시작되었습니다. 예약된 자동 재시도는 약 ${retryNow}분 후 이어서 진행합니다.`;
 
-        const result = await this.app.client.chat.postMessage({
-          channel: session.channelId,
-          thread_ts: session.threadTs,
-          text: notificationText,
-        });
+        const result =
+          before ??
+          (await this.app.client.chat.postMessage({
+            channel: session.channelId,
+            thread_ts: session.threadTs,
+            text: notificationText,
+          }));
         notificationTs = result.ts as string | undefined;
-        notified++;
+        if (!before) notified++;
       } catch (error) {
         this.logger.warn('Failed to send crash recovery notification', {
           channel: session.channelId,
@@ -10495,8 +10517,13 @@ export class SlackHandler {
         continue;
       }
       if (session.resumeHeld === true) this.noteHeldChildCut(session.sessionKey);
-      // Its node may have dropped since: the notice stands, and the resume waits for the node.
-      while (isWorking && mustWait(session)) await this.paceCrashRecovery();
+      // Its node dropped meanwhile: the notice stands, and the resume waits for the node in line with the others.
+      if (isWorking && mustWait(session)) {
+        toldOf.set(session, { ts: notificationTs });
+        this.recovery.waiting.add(session.sessionKey);
+        last.add(session);
+        continue;
+      }
       // … nor one that was taken up, stopped or closed while its notice was being posted.
       if (isWorking && this.endCutTurnIfOver(session)) continue;
 
