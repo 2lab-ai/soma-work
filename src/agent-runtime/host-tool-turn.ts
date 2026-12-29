@@ -77,6 +77,12 @@ const STOPPED = 'the turn was stopped';
 export const SILENT_MAX_MS = 15 * 60_000;
 const SILENT = `nothing came of the turn for ${SILENT_MAX_MS / 60_000} minutes`;
 
+/** How the CLI says that it broke a turn off, on a result without errors. */
+const cutBy = (message: object) => ('terminal_reason' in message ? String(message.terminal_reason) : undefined);
+
+/** A piece of a reply comes as it grows and once more with its end: the end may know more of the same words. */
+const longer = (growing: string, piece = '') => (piece.startsWith(growing.trim()) ? piece : growing || piece);
+
 /**
  * What a turn used that did not live to its result, which has the count otherwise: each call to the model tells what it
  * read when it starts and what it has written as it goes on.
@@ -247,12 +253,12 @@ export async function runHostToolTurn(input: HostToolTurnInput): Promise<HostToo
       const words = message.subtype === 'success' ? message.result?.trim() : undefined;
       const piece = message.is_error ? undefined : words;
       const listed = 'errors' in message && Array.isArray(message.errors) ? message.errors.join('\n') : undefined;
-      const errors = listed || (message.is_error ? words : undefined);
+      const errors = listed || (message.is_error ? words : failed ? cutBy(message) : undefined);
       const why = silent ? [SILENT, errors].filter(Boolean).join(': ') : errors;
       end = {
         end: limit ? 'limit' : failed ? 'failed' : 'done',
         // Without words in the result, the newest there are; what was said before a tool call is no answer.
-        text: failed ? growing || piece || said : piece || growing || whole,
+        text: failed ? longer(growing, piece) || said : piece || growing || whole,
         ...(failed && !limit ? { error: why } : {}),
       };
       // The one turn is over: nothing after it is this turn's.

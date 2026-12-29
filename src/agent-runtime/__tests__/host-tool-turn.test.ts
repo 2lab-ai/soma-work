@@ -362,7 +362,7 @@ describe('how it ends', () => {
       const look = assistant(text('Let me look'), { type: 'tool_use', id: 't', name: 'x', input: {} });
       for (const by of ['a person', 'the clock']) {
         const stop = new AbortController();
-        fake.messages = [look, GOES, done('Two ta', { terminal_reason: 'aborted_streaming' })];
+        fake.messages = [look, delta('Two'), GOES, done('Two ta', { terminal_reason: 'aborted_streaming' })];
         const cut = runHostToolTurn(input({ signal: stop.signal }));
         await vi.advanceTimersByTimeAsync(1);
         if (by === 'a person') stop.abort();
@@ -371,6 +371,11 @@ describe('how it ends', () => {
         expect(ended, by).toMatchObject({ end: by === 'a person' ? 'stopped' : 'failed', text: 'Two ta' });
         expect(ended.error ?? '', by).not.toContain('Two ta');
       }
+      // One that broke off by itself says how.
+      fake.messages = [done('Two ta', { terminal_reason: 'aborted_streaming' })];
+      expect(await runHostToolTurn(input())).toEqual(
+        expect.objectContaining({ end: 'failed', text: 'Two ta', error: 'aborted_streaming' }),
+      );
       // One that goes on is not cut, however long it takes, and leaves no clock behind.
       fake.messages = [delta('a'), WAITS, delta('b'), WAITS, done('ab')];
       const long = runHostToolTurn(input());

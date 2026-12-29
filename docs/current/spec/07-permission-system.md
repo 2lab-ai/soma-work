@@ -521,7 +521,7 @@ SDK·CLI 버전을 올릴 때마다 `node scripts/verification/probe-cli-deny-be
 | 무엇 | 어떻게 | 위치 |
 |---|---|---|
 | 프로젝트 저장소(모든 세션) | 1b가 비밀 저장소처럼 거부한다(파일 도구 · 경로가 보이는 Bash · `cd` 뒤의 상대 이름). 샌드박스는 `denyRead`와 `denyWrite` | `devops-secret-guard.ts` `PROTECTED_DATA_DIRNAMES` · `build-stream-options.ts` |
-| 샌드박스 없이는 안 돌림 | 말한 사람이 자기 샌드박스를 꺼 두었어도 프로젝트 작업은 샌드박스 안에서 돈다. 샌드박스를 확실히 켤 수 없으면 턴을 거절한다: 호스트가 샌드박스 없는 실행을 허락할 때(`SOMA_SANDBOX_ALLOW_UNAVAILABLE`), 환경 유저, 원격 노드의 카드. 샌드박스를 끌 수 있는 호스트(`SOMA_SANDBOX_OFF_ALLOWED`)에서는 일하는 중인 작업을 프로젝트에 넣을 수 없다(돌던 턴은 시작한 대로 끝난다) | `src/sandbox/sandbox-state.ts` `sandboxOffFor` · `src/projects/turn.ts` `projectSandboxRefusal` · `projectTurnOf` · `projects-routes.ts` `POST …/tasks` |
+| 샌드박스 없이는 안 돌림 | 말한 사람이 자기 샌드박스를 꺼 두었어도 프로젝트 작업은 샌드박스 안에서 돈다. 샌드박스를 확실히 켤 수 없으면 턴을 거절한다: 호스트가 샌드박스 없는 실행을 허락할 때(`SOMA_SANDBOX_ALLOW_UNAVAILABLE`), 환경 유저, 원격 노드의 카드. 샌드박스를 끌 수 있는 호스트(`SOMA_SANDBOX_OFF_ALLOWED`)에서는 하던 작업을 프로젝트에 넣을 수 없다(샌드박스 밖에서 시작했을 수 있다) | `src/sandbox/sandbox-state.ts` `sandboxOffFor` · `src/projects/turn.ts` `projectSandboxRefusal` · `projectTurnOf` · `src/projects/task.ts` `putIntoProject` |
 | 개인 메모리 | 프로젝트 작업에서는 `DATA_DIR/{uid}`의 `uploads` · `skills`만 열린다. `memory` · `MEMORY.md` · `USER.md`는 샌드박스 `denyRead`와 `Read` 거부 규칙으로 닫는다. 프롬프트에는 프로필만 들어간다 | `tenant-read-boundary.ts` `projectTaskOwnData` |
 | 누가 지시하나 | 프로젝트를 만든 사람, 프로젝트 전체를 허락받은 사람(`guests`), 작업 하나를 허락받은 사람(`allowed`). 턴마다 저장소에 다시 묻는다. 일반 작업에서 한 승인과 신뢰 목록은 프로젝트를 열지 않는다 | `projectTurnOf` → `ProjectVault.mayInstruct` |
 | 다른 사람의 지시 | 프로젝트를 만든 사람에게 묻고 24시간 기다린다: 이 작업만 허용 · 이 프로젝트에서 계속 허용 · 거절. 새 작업도 같다. 허락은 프로젝트에 적히고 프로젝트 화면에서 거둔다 | `src/instruction-approval.ts` · `slack-handler.ts` `holdForOwnerApproval` |

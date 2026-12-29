@@ -646,13 +646,13 @@ describe('a phrase of the owner’s personal memory', () => {
     const target = taskOf(project());
     const off = vi.spyOn(userSettingsStore, 'getUserSandboxDisabled');
     vi.stubEnv('SOMA_SANDBOX_OFF_ALLOWED', 'true');
-    vi.stubEnv('ADMIN_USERS', OWNER);
+    vi.stubEnv('ADMIN_USERS', `${OWNER},${OTHER}`);
     const { resetAdminUsersCache } = await import('../../admin-utils');
     resetAdminUsersCache();
     /** All the CLI is told, what its file tools may write, and whether its uploads are held to the sandbox's roots. */
-    const start = async (task: ConversationSession) => {
+    const start = async (task: ConversationSession, user = OWNER) => {
       const deps = makeDeps();
-      const options = await build(task, { deps });
+      const options = await build(task, { deps, user });
       const [{ hooks }] = options.hooks?.PreToolUse as unknown as { hooks: Hook[] }[];
       const file_path = path.join(os.homedir(), 'outside.txt');
       const wrote = await hooks[0]({ hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: { file_path } });
@@ -682,6 +682,14 @@ describe('a phrase of the owner’s personal memory', () => {
       const next = await start(late);
       expect(next).toMatchObject({ told: { resume: 'conversation-1' }, write: 'deny', projectTask: true });
       expect(next.told.sandbox).toEqual(on.told.sandbox);
+      // Someone let into this one task alone, too: an admin whose own is off.
+      projectVault().allow(projectVault().ofOwner(OWNER)[0].id, { userId: OTHER, by: OWNER }, 'task_a');
+      expect(await start(target, OTHER)).toMatchObject({
+        told: { sandbox: { enabled: true, failIfUnavailable: true } },
+        write: 'deny',
+        projectTask: true,
+      });
+      expect((await start(session(), OTHER)).told.sandbox).toBeUndefined();
     } finally {
       vi.unstubAllEnvs();
       resetAdminUsersCache();

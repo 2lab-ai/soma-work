@@ -44,8 +44,6 @@ import {
   ITEM_TITLE_MAX,
 } from '@soma/process-shared/projects/memory.js';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { getSandboxOffAllowed } from '../config';
-import { isMessageOnTheWay } from '../dashboard-sends';
 import { getInstructionApprovals } from '../instruction-approval';
 import { Logger } from '../logger';
 import {
@@ -73,7 +71,6 @@ import {
   adminModeOpts,
   broadcastSessionUpdate,
   broadcastSingleSessionUpdate,
-  cardGoesOn,
   INSTRUCTION_ANSWER_REFUSAL,
   liveCardOf,
   onBoardChange,
@@ -106,8 +103,6 @@ const PATCH_KEYS = [
   'chatEffort',
 ] as const;
 const MAX_SOCKETS = 100;
-const AT_WORK_TEXT =
-  '지금 일하는 작업은 샌드박스 밖에서 실행 중일 수 있어 프로젝트에 넣을 수 없습니다. 작업이 끝난 뒤에 넣어 주세요';
 /** The pages hear of a change at most this often. */
 const PUSH_MS = 1_000;
 /** The reply of a project's chat, as it is written. */
@@ -401,11 +396,6 @@ export function registerProjectsRoutes(
       const live = key ? liveCardOf(key) : undefined;
       if (!key || !live || live.session.ownerId !== userId) {
         return void reply.status(404).send({ error: NO_TASK_TEXT });
-      }
-      // A turn keeps what it was started with to its end, and who started it may have had the sandbox off, so where that
-      // can be, a task is put in while nothing of it runs or comes (ADR 0005 §6).
-      if (getSandboxOffAllowed() && (cardGoesOn(key) || isMessageOnTheWay(key))) {
-        return void reply.status(409).send({ error: AT_WORK_TEXT });
       }
       const put = putIntoProject(live.session, key, project.id, userId);
       if (!put.ok) return void reply.status(put.status).send({ error: put.message });
