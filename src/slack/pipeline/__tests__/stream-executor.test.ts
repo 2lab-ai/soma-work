@@ -522,6 +522,20 @@ describe('Abort handling', () => {
     expect(deps.turnNotifier.notify.mock.calls[0][0].message).toContain('raw string error');
   });
 
+  it('tells the card that the details stand in the thread, and only when they do', async () => {
+    const fail = async (aborted: boolean) => {
+      const deps = createExecutorDeps();
+      const say = vi.fn().mockResolvedValue(undefined);
+      const session = { ownerId: 'U1', title: 't' } as any;
+      const args = [new Error('boom'), session, 'C123:thread123', 'C123', 'thread123', [], say] as const;
+      await (new StreamExecutor(deps) as any).handleError(...args, aborted, aborted ? 'stall-timeout' : undefined);
+      await vi.waitFor(() => expect(say).toHaveBeenCalledTimes(aborted ? 0 : 1));
+      return deps.turnNotifier.notify.mock.calls[0][0];
+    };
+    expect(await fail(false)).toMatchObject({ category: 'Exception', message: 'boom', detailsInThread: true });
+    expect(await fail(true)).not.toHaveProperty('detailsInThread');
+  });
+
   // -------------------------------------------------------------------------
   // handleEnrichmentFailure must preserve the ORIGINAL caller error in the
   // fallback `event.message`, not overwrite it with the static

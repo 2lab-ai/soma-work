@@ -135,7 +135,9 @@ export class SlackBlockKitChannel implements NotificationChannel {
     // For Exception cards, prefer the actual error message so the fallback
     // text (used in notification previews) reflects the real reason rather
     // than a stale workflow title.
-    const fallbackText = this.pickHeaderSuffix(event) || event.sessionTitle || event.category;
+    const fallbackText = event.detailsInThread
+      ? `${emoji} ${label}`
+      : this.pickHeaderSuffix(event) || event.sessionTitle || event.category;
 
     // #1064 — agent-workflow feedback affordance. `context_actions` /
     // `feedback_buttons` are NOT reliably rendered inside legacy message
@@ -444,6 +446,8 @@ export class SlackBlockKitChannel implements NotificationChannel {
    * goes into a separate section rendered by the `errorbody` field.
    */
   private pickHeaderSuffix(event: TurnCompletionEvent): string {
+    // The details stand beside this card (`TurnCompletionEvent.detailsInThread`).
+    if (event.detailsInThread) return '';
     // Exception AND Stalled both surface the full diagnostic message in
     // the body block — keep the header suffix to the first line so the
     // Slack notification preview stays readable.
@@ -480,6 +484,7 @@ export class SlackBlockKitChannel implements NotificationChannel {
     // Both Exception (real error) and Stalled (timeout = code-bug signal)
     // surface their full diagnostic message in a fenced body block.
     if (event.category !== 'Exception' && event.category !== 'Stalled') return '';
+    if (event.detailsInThread) return '';
     const message = event.message?.trim();
     if (!message) return '';
 
