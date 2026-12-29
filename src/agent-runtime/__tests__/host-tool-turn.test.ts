@@ -341,13 +341,41 @@ describe('how it ends', () => {
       expect(ended).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
       expect(await turn).toEqual({ end: 'failed', text: 'Half', error: expect.stringContaining('nothing') });
-      // The CLI may still say a last word of its own, without a reason.
-      fake.messages = [delta('Half'), GOES, done('', { subtype: 'error_during_execution', is_error: true })];
-      const other = runHostToolTurn(input());
-      await vi.advanceTimersByTimeAsync(SILENT_MAX_MS);
-      expect(await other).toMatchObject({ end: 'failed', text: 'Half', error: expect.stringContaining('nothing') });
+      // The CLI may still say a last word of its own, without a reason or with the one that it was stopped.
+      for (const errors of [undefined, ['aborted'], ['upstream 529']]) {
+        fake.messages = [delta('Half'), GOES, done('', { subtype: 'error_during_execution', is_error: true, errors })];
+        const other = runHostToolTurn(input());
+        await vi.advanceTimersByTimeAsync(SILENT_MAX_MS);
+        const ended = await other;
+        expect(ended).toMatchObject({ end: 'failed', text: 'Half', error: expect.stringContaining('nothing') });
+        // Whatever else the CLI knows is for the log too.
+        if (errors) expect(ended.error).toContain(errors[0]);
+      }
       expect(await given('list_tasks')({})).toMatchObject({ isError: true });
       expect(ran).toEqual([]);
+      // A piece that the CLI ends as if it were the answer is none.
+      fake.messages = [delta('Half'), GOES, done('Half', { terminal_reason: 'aborted_streaming' })];
+      const piece = runHostToolTurn(input());
+      await vi.advanceTimersByTimeAsync(SILENT_MAX_MS);
+      expect(await piece).toMatchObject({ end: 'failed', text: 'Half', error: expect.stringContaining('nothing') });
+      // Its words are kept, also those that came in no other way; what was said before a tool call is not in their place.
+      const look = assistant(text('Let me look'), { type: 'tool_use', id: 't', name: 'x', input: {} });
+      for (const by of ['a person', 'the clock']) {
+        const stop = new AbortController();
+        fake.messages = [look, delta('Two'), GOES, done('Two ta', { terminal_reason: 'aborted_streaming' })];
+        const cut = runHostToolTurn(input({ signal: stop.signal }));
+        await vi.advanceTimersByTimeAsync(1);
+        if (by === 'a person') stop.abort();
+        else await vi.advanceTimersByTimeAsync(SILENT_MAX_MS);
+        const ended = await cut;
+        expect(ended, by).toMatchObject({ end: by === 'a person' ? 'stopped' : 'failed', text: 'Two ta' });
+        expect(ended.error ?? '', by).not.toContain('Two ta');
+      }
+      // One that broke off by itself says how.
+      fake.messages = [done('Two ta', { terminal_reason: 'aborted_streaming' })];
+      expect(await runHostToolTurn(input())).toEqual(
+        expect.objectContaining({ end: 'failed', text: 'Two ta', error: 'aborted_streaming' }),
+      );
       // One that goes on is not cut, however long it takes, and leaves no clock behind.
       fake.messages = [delta('a'), WAITS, delta('b'), WAITS, done('ab')];
       const long = runHostToolTurn(input());

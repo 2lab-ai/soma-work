@@ -440,6 +440,7 @@ export async function buildStreamOptions(
       ...slackContext,
       ...(session?.conversationId ? { conversationId: session.conversationId } : {}),
       ...(cronProject ? { cronProjectId: cronProject } : {}),
+      ...(projectTurn ? { projectTask: true as const } : {}),
     };
     mcpConfig = await deps.mcpConfigBuilder.buildConfig(mcpSlackContext, modelCommandContext, execCtx);
     options.permissionMode = mcpConfig.permissionMode;
@@ -474,11 +475,11 @@ export async function buildStreamOptions(
   //
   // The sandbox is off only for an admin who turned it off on a host that allows it
   // (`SOMA_SANDBOX_OFF_ALLOWED`, env-access WU2 #1210), or for an environment user; otherwise the admin runs with
-  // the admin profile.
+  // the admin profile. A project's task is in the sandbox whatever the switch says (ADR 0005 §6).
   const contextIsAdmin = contextUser ? isAdminUser(contextUser) : false;
   const sandboxOffRequested = contextUser ? userSettingsStore.getUserSandboxDisabled(contextUser) : false;
-  const sandboxDisabled = contextUser ? sandboxOffFor(contextUser) : false;
-  if (sandboxOffRequested && !sandboxDisabled) {
+  const sandboxDisabled = contextUser ? sandboxOffFor(contextUser, { projectTask: projectTurn !== undefined }) : false;
+  if (sandboxOffRequested && !sandboxDisabled && !projectTurn) {
     logger.warn('Sandbox off is not allowed on this host (SOMA_SANDBOX_OFF_ALLOWED): running sandboxed', {
       user: contextUser,
     });

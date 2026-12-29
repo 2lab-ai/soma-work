@@ -30,7 +30,7 @@ export async function renderSandboxCard(args: { userId: string; issuedAt: number
   const currentLabel = sandboxDisabled ? 'OFF' : 'ON';
 
   const sandboxLine = sandboxDisabled
-    ? '• Sandbox: `OFF` — bash runs without isolation'
+    ? '• Sandbox: `OFF` — bash runs without isolation; a project’s tasks stay in the sandbox'
     : offRequested && admin
       ? '• Sandbox: `ON` — off was requested, but this host runs admins in the admin sandbox (`SOMA_SANDBOX_OFF_ALLOWED` is not set)'
       : admin
@@ -128,7 +128,7 @@ export async function applySandbox(args: { userId: string; value: string }): Pro
       ok: true,
       summary: disable ? '⚠️ Sandbox → OFF' : '🛡️ Sandbox → ON',
       description: disable
-        ? 'Bash 명령이 샌드박스 격리 없이 실행됩니다 (다음 메시지부터).'
+        ? 'Bash 명령이 샌드박스 격리 없이 실행됩니다 (다음 메시지부터). 프로젝트 작업은 그대로 샌드박스 안에서 실행합니다.'
         : 'Bash 명령이 샌드박스에서 실행됩니다 (다음 메시지부터).',
     };
   }

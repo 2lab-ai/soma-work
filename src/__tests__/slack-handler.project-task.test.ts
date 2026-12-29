@@ -415,13 +415,8 @@ describe('SlackHandler — a project’s task', () => {
       ],
       [
         'no sandbox',
-        () => {
-          vi.stubEnv('ADMIN_USERS', `${ADMIN},${OWNER}`);
-          resetAdminUsersCache();
-          vi.stubEnv('SOMA_SANDBOX_OFF_ALLOWED', 'true');
-          vi.spyOn(userSettingsStore, 'getUserSandboxDisabled').mockReturnValue(true);
-        },
-        projectRefusal('sandbox-off').text,
+        () => void vi.stubEnv('SOMA_SANDBOX_ALLOW_UNAVAILABLE', 'true'),
+        '⛔ 이 호스트는 샌드박스 없이도 명령을 실행하도록 설정되어 있어 프로젝트 작업을 실행하지 않습니다. 관리자에게 `SOMA_SANDBOX_ALLOW_UNAVAILABLE` 설정 확인을 요청해 주세요.',
       ],
     ];
 
@@ -434,6 +429,16 @@ describe('SlackHandler — a project’s task', () => {
       expect(told()).toEqual([sentence]);
       // A button marks the card working before it sends; nothing works now.
       expect(session.activityState).toBe('idle');
+    });
+
+    it('an admin who has the sandbox off is no such case: the turn runs', async () => {
+      vi.stubEnv('ADMIN_USERS', `${ADMIN},${OWNER}`);
+      resetAdminUsersCache();
+      vi.stubEnv('SOMA_SANDBOX_OFF_ALLOWED', 'true');
+      vi.spyOn(userSettingsStore, 'getUserSandboxDisabled').mockReturnValue(true);
+      await handler.handleMessage(message(), say);
+      expect(turn).toHaveBeenCalledTimes(1);
+      expect(told()).toEqual([]);
     });
 
     it('a command in its thread still answers, and nothing else is said', async () => {
