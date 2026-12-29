@@ -413,8 +413,7 @@ function collect(command: string, found: Found, depth: number, outer: Scope | un
     } else {
       const { word } = token;
       step.substitutions.push(...word.scripts);
-      if (depth === 0 && found.name === undefined && !step.dropped && !step.computed && namesProgram(word))
-        found.name = named(programName(word.text));
+      const names = depth === 0 && found.name === undefined && step.program === '' && namesProgram(word);
       if (step.program === '' && !word.quoted && word.text === 'function') {
         const named = reader.peekWord();
         if (named) scope.functions.add(named.text);
@@ -435,6 +434,7 @@ function collect(command: string, found: Found, depth: number, outer: Scope | un
         }
       }
       step.take(word);
+      if (names && step.program !== '' && !step.dropped) found.name = named(step.program);
     }
   }
 }
@@ -501,6 +501,10 @@ class Reader {
   private readonly oneLine: boolean;
   /** The next word is a redirection's target. */
   private target = false;
+  /** A command can start with the next word: only there are `{` and `}` the shell's own. */
+  private first = true;
+  /** The next word is a function's name. */
+  private names = false;
   private depth = 0;
   private documents: Array<{ delimiter: string; quoted: boolean; stripsTabs: boolean }> = [];
   hereDocument = false;
@@ -528,16 +532,30 @@ class Reader {
 
   /** The next word, when the next token is one. */
   peekWord(): Word | undefined {
-    const { at, target, documents } = this;
+    const { at, target, first, documents } = this;
     const token = this.next();
     if (token.is === 'word') return token.word;
     this.at = at;
     this.target = target;
+    this.first = first;
     this.documents = documents;
     return undefined;
   }
 
   next(): Token {
+    const { first } = this;
+    const token = this.token(first);
+    if (token.is === 'word') {
+      const { text, quoted } = token.word;
+      // `function` has its name next, and then the body.
+      const leads = LEADING.has(text) || text === 'time' || text === 'function' || this.names;
+      this.first = first && !quoted && leads;
+      this.names = first && !quoted && text === 'function';
+    } else if (token.is !== 'redirect') this.first = true;
+    return token;
+  }
+
+  private token(first: boolean): Token {
     const target = this.target;
     this.target = false;
     for (;;) {
@@ -552,7 +570,7 @@ class Reader {
       } else if (c === '#') {
         // It starts a word, so it starts a comment.
         this.at = this.find('\n', this.at);
-      } else if (';|&)}'.includes(c)) return this.control();
+      } else if (';|&)'.includes(c) || (c === '}' && first && this.standsAlone())) return this.control();
       else if (c === '(') {
         const end = this.emptyParens();
         if (end !== undefined) {
@@ -568,7 +586,7 @@ class Reader {
         }
         this.at += 1;
         return { is: 'break', end: 'open' };
-      } else if (c === '{' && /^[ \t\n]?$/.test(this.text[this.at + 1] ?? '')) {
+      } else if (c === '{' && first && this.standsAlone()) {
         this.at += 1;
         return { is: 'break', end: 'other' };
       } else if ((c === '<' || c === '>') && !this.opensProcess()) {
@@ -585,6 +603,11 @@ class Reader {
         return { is: 'word', word };
       }
     }
+  }
+
+  /** The character at the reader is a word of its own. */
+  private standsAlone(): boolean {
+    return /^[\s;|&()<>]?$/.test(this.text[this.at + 1] ?? '');
   }
 
   private control(): Token {
@@ -647,8 +670,6 @@ class Reader {
       this.at = this.joined(this.at);
       const c = this.text[this.at];
       if (c === undefined || ' \t\n;|&)'.includes(c)) return word;
-      // One inside a word is a character of it.
-      if (c === '}' && !/[^\s;|&(){}]/.test(this.text[this.at - 1] ?? '')) return word;
       if (c === '<' || c === '>') {
         if (!this.opensProcess()) return word;
         this.at = this.joined(this.at + 1) + 1;
@@ -680,7 +701,7 @@ class Reader {
         this.at = Math.min(this.at + 2, this.text.length);
       } else if (c === '`') this.backquoted(word);
       else if (c === '$') this.dollar(word, false);
-      else if (c === '{') {
+      else if (c === '{' && !this.standsAlone()) {
         this.at += 1;
         this.skipPlain('{', '}', 1);
         expanded();
@@ -760,6 +781,8 @@ class Reader {
         if (c === "'") return;
         if (c === '\\') {
           const next = this.text[this.at] ?? '';
+          // One this does not know: the word's text is not all of it.
+          if (!ESCAPES.has(next) && !`'"\\?`.includes(next)) word.expanded = true;
           word.text += ESCAPES.get(next) ?? next;
           this.at += 1;
         } else word.text += c;
@@ -782,8 +805,10 @@ class Reader {
   private skipScript(): boolean {
     if (this.depth === PART_DEPTH) return this.giveUp();
     this.depth += 1;
-    const { target, documents } = this;
+    const { target, documents, names } = this;
     this.target = false;
+    this.first = true;
+    this.names = false;
     // A line that ends in here ends no line of the script around it: that one's here-documents still wait.
     this.documents = [];
     const cases = new Cases();
@@ -810,6 +835,7 @@ class Reader {
       }
     }
     this.target = target;
+    this.names = names;
     this.documents = [...documents, ...this.documents];
     this.depth -= 1;
     return closed;
