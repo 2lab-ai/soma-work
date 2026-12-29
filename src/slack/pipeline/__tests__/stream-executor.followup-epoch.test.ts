@@ -370,11 +370,13 @@ describe('a turn the card’s node was offline for', () => {
   let session: ReturnType<typeof createSession>;
   let said: string[];
   let code: string | undefined;
+  let failure: string;
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ['Date'] });
     session = createSession();
     said = [];
     code = NODE_AWAY_CODE;
+    failure = '노드가 오프라인입니다';
   });
   afterEach(() => void vi.useRealTimers());
 
@@ -383,7 +385,7 @@ describe('a turn the card’s node was offline for', () => {
     const deps = createDeps(() =>
       // biome-ignore lint/correctness/useYield: the refusal comes before any event
       (async function* () {
-        throw Object.assign(new Error('노드가 오프라인입니다'), code ? { code } : {});
+        throw Object.assign(new Error(failure), code ? { code } : {});
       })(),
     );
     const say = vi.fn(async (m: { text: string }) => {
@@ -395,6 +397,7 @@ describe('a turn the card’s node was offline for', () => {
       ...params,
       isUserInput: true,
       waitsForNode: 'from-now',
+      mentionTs: '1.1',
       ...over,
     });
     await vi.waitFor(() => expect(said.length).toBeGreaterThan(0));
@@ -407,13 +410,14 @@ describe('a turn the card’s node was offline for', () => {
     session.errorRetryCount = 2;
     for (let i = 0; i < 5; i++) expect(await turn()).toBe(30_000);
     expect(session.errorRetryCount).toBe(2);
-    expect(session.lastErrorContext).toContain('스레드의 최근 메시지를 읽고');
     expect(said[said.length - 1]).toContain('노드가 돌아오면');
     expect(said[said.length - 1]).not.toMatch(/reset|시도 \d/);
   });
 
   it('away: a day from the last message a person sent; a resume refused after that ends it', async () => {
     expect(await turn()).toBe(30_000);
+    vi.setSystemTime(Date.now() + 23 * HOUR);
+    expect(await turn({ mentionTs: '1.2' })).toBe(30_000); // their second message: the day counts from it
     vi.setSystemTime(Date.now() + 23 * HOUR);
     expect(await turn(resume)).toBe(30_000);
     vi.setSystemTime(Date.now() + 2 * HOUR);
@@ -425,10 +429,11 @@ describe('a turn the card’s node was offline for', () => {
   it('a turn that is not resumed (another agent’s mail, a scheduled job) arms nothing and gives no one another day', async () => {
     expect(await turn(others)).toBeUndefined();
     await turn();
-    const { nodeAwaySince: since, lastErrorContext: told } = session;
+    const { nodeAwaySince: since } = session;
     vi.setSystemTime(Date.now() + HOUR);
-    expect(await turn(others)).toBeUndefined();
-    expect(session).toMatchObject({ nodeAwaySince: since, lastErrorContext: told });
+    session.pendingRetryAt = Date.now(); // the host armed what the turn before asked for
+    expect(await turn({ ...others, user: 'U_MAIL', mentionTs: '9.9' })).toBeUndefined();
+    expect(session).toMatchObject({ nodeAwaySince: since, nodeMissed: { user: 'U_TEST', ts: ['1.1'] } });
     code = undefined; // any other error: the node was there
     await turn();
     expect(session.nodeAwaySince).toBeUndefined();
@@ -458,6 +463,45 @@ describe('a turn the card’s node was offline for', () => {
       30_000,
       undefined,
     ]);
+  });
+
+  /** A turn the node takes, to its end. */
+  const completed = () => {
+    const deps = createDeps(() =>
+      (async function* () {
+        yield { type: 'result', stopReason: 'end_turn' };
+      })(),
+    );
+    return new StreamExecutor(deps).execute(createParams(session, new AbortController(), vi.fn() as never));
+  };
+
+  it('the messages the node never got are named by their ts, in order, until a turn completes', async () => {
+    await turn({ mentionTs: '1.1' });
+    await turn({ mentionTs: '1.2' });
+    await turn({ mentionTs: '1.1' }); // the same one again
+    const missed = { user: 'U_TEST', ts: ['1.1', '1.2'] };
+    expect(session.nodeMissed).toEqual(missed);
+    await turn({ ...resume, mentionTs: '5.5' }); // the host's own words are nobody's message
+    expect(session.nodeMissed).toEqual(missed);
+
+    code = undefined; // the resume ends on another error before the model: the next one still names them
+    failure = 'process exited with code 1';
+    expect(await turn({ ...resume, mentionTs: '5.6' })).toBe(30_000);
+    expect(session.nodeMissed).toEqual(missed);
+
+    session.pendingRetryAt = Date.now(); // their own resume still waits behind this turn
+    await completed();
+    expect(session.nodeMissed).toEqual(missed);
+    session.pendingRetryAt = undefined;
+    await completed();
+    expect(session.nodeMissed).toBeUndefined();
+  });
+
+  it('a wait that ends without a resume leaves no message to name', async () => {
+    await turn();
+    vi.setSystemTime(Date.now() + 25 * HOUR);
+    expect(await turn(resume)).toBeUndefined();
+    expect(session.nodeMissed).toBeUndefined();
   });
 
   it('a `/compact` that ran in place of the message waits as well', async () => {

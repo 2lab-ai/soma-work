@@ -2973,7 +2973,12 @@ describe('SlackHandler — follow-up queue host', () => {
         getLastTurnSucceeded: () => online,
         getRetryAfterMs: () => {
           if (online || !ctx.waitsForNode) return undefined;
-          registrySession.lastErrorContext = '노드가 꺼져 있었다';
+          if (ctx.waitsForNode === 'from-now') {
+            registrySession.nodeAwaySince = Date.now();
+            const ts = registrySession.nodeMissed?.ts ?? [];
+            registrySession.nodeMissed = { user: ctx.user, ts: [...ts, ctx.mentionTs] };
+          }
+          registrySession.nodeAwaySince ??= Date.now();
           return 30_000;
         },
       }));
@@ -2991,13 +2996,13 @@ describe('SlackHandler — follow-up queue host', () => {
       await vi.advanceTimersByTimeAsync(3 * MIN);
     };
 
-    it('a message sent while the node is off: one resume once it is back, as its sender, told to read the thread', async () => {
-      await send({ text: '작업 진행', user: 'U_GUEST' });
+    it('a message sent while the node is off: one resume once it is back, as its sender, told which message it is', async () => {
+      await send({ text: '작업 진행', user: 'U_GUEST', ts: '300.1' });
       await vi.advanceTimersByTimeAsync(8 * 60 * MIN);
       expect(registrySession.pendingRetryAt).toBeGreaterThan(Date.now());
       await nodeBack();
       await vi.advanceTimersByTimeAsync(60 * MIN);
-      expect(ran).toEqual([{ user: 'U_GUEST', text: expect.stringContaining('노드가 꺼져 있었다') }]);
+      expect(ran).toEqual([{ user: 'U_GUEST', text: expect.stringMatching(/<@U_GUEST>.*\(ts\): 300\.1\n/) }]);
       expect(registrySession.pendingRetryAt).toBeUndefined();
     });
 
@@ -3011,6 +3016,60 @@ describe('SlackHandler — follow-up queue host', () => {
       await nodeBack();
       await vi.advanceTimersByTimeAsync(60 * MIN);
       expect(ran.map((r) => r.user)).toEqual(['U_GUEST']);
+      expect(ran[0].text).toContain('(ts): 300.1, 300.3\n'); // the host's record of whose they are, not the owner's 300.2
+    });
+
+    it('the resume ends on another error before the model has it: the next one names the messages again', async () => {
+      await send({ text: '작업 진행', ts: '300.1' });
+      const offline = createAgentSession.getMockImplementation();
+      const tried: string[] = [];
+      createAgentSession.mockImplementation(() => ({
+        startWithContinuation: async (text: string) => {
+          tried.push(text);
+          throw new Error('StreamExecutor returned success=false');
+        },
+        getLastTurnSucceeded: () => false,
+        getRetryAfterMs: () => {
+          registrySession.nodeAwaySince = undefined; // the executor's: the node was there
+          return 30_000;
+        },
+      }));
+      online = true;
+      await vi.advanceTimersByTimeAsync(0.6 * MIN);
+      expect(tried).toEqual([expect.stringContaining('(ts): 300.1\n')]);
+      createAgentSession.mockImplementation(offline as never);
+      await vi.advanceTimersByTimeAsync(0.6 * MIN);
+      expect(ran).toEqual([{ user: 'U_OWNER', text: expect.stringContaining('(ts): 300.1\n') }]);
+    });
+
+    it('the node is back only after the day: nothing runs so late, and the thread says so', async () => {
+      await send({ text: '작업 진행', ts: '300.1' });
+      registrySession.goal = { goalId: 'g', objective: '끝까지', status: 'active' };
+      clearTimeout(registrySession.pendingRetryTimer); // the bot itself was down over the end of the day
+      await vi.advanceTimersByTimeAsync(25 * 60 * MIN);
+      online = true;
+      restart();
+      const notice = vi.spyOn(handlerAny.slackApi, 'postSystemMessage');
+      await vi.advanceTimersByTimeAsync(60 * MIN);
+      expect(ran).toEqual([]);
+      expect(notice.mock.calls.map((c) => c[1])).toEqual([expect.stringContaining('다시 보내 주세요')]);
+      expect(registrySession.pendingRetryAt).toBeUndefined();
+      expect(registrySession.nodeMissed).toBeUndefined();
+      expect(registrySession.goal.phase).toMatchObject({ kind: 'stopped', why: 'resume-failed' });
+    });
+
+    it('a retry armed for someone else, a stop: the messages of the one before are not named any more', async () => {
+      await send({ text: '작업 진행', user: 'U_GUEST', ts: '300.1' });
+      handlerAny.scheduleErrorRetry(
+        { channelId: registrySession.channelId, threadTs: registrySession.threadTs, ownerId: 'U_OWNER' },
+        Date.now() + MIN,
+        MIN,
+        undefined,
+      );
+      expect(registrySession.nodeMissed).toBeUndefined();
+      registrySession.nodeMissed = { user: 'U_OWNER', ts: ['300.2'] };
+      handlerAny.noteSessionStop(SESSION_KEY, 'user-stop');
+      expect(registrySession.nodeMissed).toBeUndefined();
     });
 
     /** The bot restarts while the card waits: the timer dies, the next process re-arms from what was saved. */
@@ -3023,7 +3082,6 @@ describe('SlackHandler — follow-up queue host', () => {
 
     it('the bot restarts meanwhile: still as its sender, and still a day from their message', async () => {
       await send({ text: '작업 진행', user: 'U_GUEST' });
-      registrySession.nodeAwaySince = Date.now(); // the executor's
       const refused = vi.fn();
       await vi.advanceTimersByTimeAsync(20 * 60 * MIN);
       restart();
@@ -3075,6 +3133,23 @@ describe('SlackHandler — follow-up queue host', () => {
       expect(registrySession.pendingRetryAt).toBeDefined();
       await nodeBack();
       expect(ran).toHaveLength(1);
+    });
+
+    it.each([
+      ['U_OWNER', true],
+      ['U_GUEST', false], // the restart resumes as the owner: a guest's messages are not the owner's to run
+    ])('a bot restart cuts a turn while messages of %s still wait: its resume names them: %s', async (user, named) => {
+      registrySession.nodeMissed = { user, ts: ['300.1'] };
+      registrySession.pendingRetryAt = Date.now() + MIN;
+      registrySession.pendingRetrySessionId = 'sid-node';
+      claudeHandler.getCrashRecoveredSessions = vi.fn(() => [
+        { ...registrySession, sessionKey: SESSION_KEY, activityState: 'working', shouldAutoResume: true },
+      ]);
+      claudeHandler.clearCrashRecoveredSessions = vi.fn();
+      online = true;
+      await handler.notifyCrashRecovery();
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(ran.map((r) => [r.user, r.text.includes('300.1')])).toEqual([['U_OWNER', named]]);
     });
 
     it('the goal’s own continuation waits too', async () => {

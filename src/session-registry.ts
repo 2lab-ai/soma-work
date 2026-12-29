@@ -342,6 +342,7 @@ interface SerializedSession {
   pendingRetrySessionId?: string;
   pendingRetryUser?: string;
   nodeAwaySince?: number;
+  nodeMissed?: { user: string; ts: string[] };
   pendingRetryDetail?: { attempt?: number; maxAttempts?: number; reason?: string };
   // The error the last turn ended on, until a turn completes — see ConversationSession. Saved as `null` when there is
   // none, so a file saved before it existed (no key) is told apart from a session a completed turn cleared.
@@ -716,6 +717,13 @@ function settleIncidentAttemptOnLoad(session: ConversationSession): { attemptId:
   const owed = !published && session.state !== 'SLEEPING';
   session.incidentResultOwedId = owed ? attemptId : undefined;
   return { attemptId, owed };
+}
+
+/** A persisted `nodeMissed` back as the session carries it — a person and the `ts` of their messages, else nothing. */
+function restoreNodeMissed(raw: unknown): ConversationSession['nodeMissed'] {
+  const missed = raw as { user?: unknown; ts?: unknown } | null | undefined;
+  if (typeof missed?.user !== 'string' || !Array.isArray(missed.ts)) return undefined;
+  return { user: missed.user, ts: missed.ts.filter((ts): ts is string => typeof ts === 'string') };
 }
 
 /**
@@ -3428,6 +3436,7 @@ export class SessionRegistry {
       session.pendingRetryDetail = undefined;
       session.pendingRetryUser = undefined;
       session.nodeAwaySince = undefined;
+      // `nodeMissed` stays: a retry in the fresh context still names those messages; without one the executor drops it.
       // Drop any armed SKILL.md edit-roundtrip marker — the user is starting
       // a fresh logical session, an inbound `SKILL.md` upload should NOT
       // silently apply to a skill the user clicked 편집 on in the previous
@@ -3573,6 +3582,7 @@ export class SessionRegistry {
     session.pendingRetryDetail = undefined;
     session.pendingRetryUser = undefined;
     session.nodeAwaySince = undefined;
+    session.nodeMissed = undefined;
     // ...and the error the old conversation's last turn ended on: the new one
     // has not stopped on anything. (`clearSessionIdOn` keeps it — the error
     // path itself clears the SDK session right after recording the error.)
@@ -4172,6 +4182,7 @@ export class SessionRegistry {
           pendingRetryDetail: session.pendingRetryDetail,
           pendingRetryUser: session.pendingRetryUser,
           nodeAwaySince: session.nodeAwaySince,
+          nodeMissed: session.nodeMissed,
           lastTurnError: session.lastTurnError ?? null,
           safeguardHalt: session.safeguardHalt,
           errorRetryCount: session.errorRetryCount,
@@ -4801,6 +4812,7 @@ export class SessionRegistry {
               ? serialized.pendingRetryUser
               : undefined,
           nodeAwaySince: finiteStamp(serialized.nodeAwaySince),
+          nodeMissed: restoreNodeMissed(serialized.nodeMissed),
           lastTurnError:
             serialized.lastTurnError === undefined
               ? legacyTurnError(serialized, restoredRetryAt, Date.now())

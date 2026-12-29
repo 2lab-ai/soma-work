@@ -3445,6 +3445,8 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         session.errorRetryCount = 0;
         session.fileAccessRetryCount = 0;
         session.lastErrorContext = undefined;
+        // What the node missed is read now — unless the resume that names it still waits behind this turn.
+        if (session.pendingRetryAt === undefined) session.nodeMissed = undefined;
         // A turn completed: no error stops this session any more.
         session.lastTurnError = undefined;
       }
@@ -3875,7 +3877,10 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         (error as any).failedTurnUser = user;
         if (actorUnknownOf(params)) (error as any).failedTurnActorUnknown = true;
       }
-      if (error && typeof error === 'object') (error as any).failedTurnWaitsForNode = params.waitsForNode;
+      if (error && typeof error === 'object') {
+        (error as any).failedTurnWaitsForNode = params.waitsForNode;
+        (error as any).failedTurnMessage = { user, ts: params.mentionTs };
+      }
       // The reason was set by `RequestCoordinator.abortSession(reason)` —
       // `controller.abort(reason)` surfaces it on `signal.reason`. Used by
       // `handleError` to decide whether to post a "🔴 오류 발생" card for
@@ -4283,9 +4288,6 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
   static readonly MAX_ERROR_RETRIES = 3;
   /** How long a card goes on waiting for its offline node, from the last message a person sent (ms). */
   private static readonly NODE_AWAY_WAIT_MS = 24 * 60 * 60_000;
-  /** What the resume of a turn the node was offline for is told: nobody's words are kept, the thread has them. */
-  private static readonly NODE_GONE_CONTEXT =
-    '이 카드의 노드가 꺼져 있어 그동안 이 스레드에 온 메시지가 너에게 전달되지 않았다. 먼저 스레드의 최근 메시지를 읽고, 이 턴의 사용자가 보낸 요청 중 아직 처리되지 않은 것부터 이어 가라. 다른 사람이 보낸 메시지는 이 턴의 요청이 아니다.';
   /** Delay in ms before auto-retry on recoverable errors */
   private static readonly ERROR_RETRY_DELAY_MS = 30_000;
   /**
@@ -4996,11 +4998,9 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         // Clear stale file-access state — this is a different error class now,
         // so the model should not receive outdated "avoid file X" guidance,
         // and the file-access retry budget should restart fresh if it recurs.
-        // A turn refused by the offline node that does not wait for it leaves what the waiting one is told alone.
-        const nodeGone = error.failedTurnWaitsForNode ? nodeGoneOf(error) : undefined;
-        const refusedOnly = nodeGone === undefined && nodeGoneOf(error) !== undefined;
-        if (!refusedOnly) session.lastErrorContext = undefined;
+        session.lastErrorContext = undefined;
         session.fileAccessRetryCount = 0;
+        const nodeGone = error.failedTurnWaitsForNode ? nodeGoneOf(error) : undefined;
 
         // Pool-exhaustion rate limit ("All N eligible accounts are
         // rate-limited; retry in Ns"): every account is capped, and the
@@ -5041,12 +5041,15 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         // Auto-retry only for known recoverable errors.
         // Unknown errors are preserved but not auto-retried — the user
         // decides whether to continue or `/reset`.
-        if (nodeGone !== undefined) {
-          session.lastErrorContext = StreamExecutor.NODE_GONE_CONTEXT;
-          if (error.failedTurnWaitsForNode === 'from-now') session.nodeAwaySince = Date.now();
-          else session.nodeAwaySince ??= Date.now();
-        } else if (!refusedOnly) {
-          session.nodeAwaySince = undefined;
+        if (nodeGone !== undefined && error.failedTurnWaitsForNode === 'from-now') {
+          session.nodeAwaySince = Date.now();
+          const { user, ts } = error.failedTurnMessage as { user: string; ts?: string };
+          const before = session.nodeMissed?.user === user ? session.nodeMissed.ts : [];
+          if (ts) session.nodeMissed = { user, ts: [...before.filter((t) => t !== ts), ts].sort() };
+        } else if (nodeGone !== undefined) {
+          session.nodeAwaySince ??= Date.now();
+        } else if (nodeGoneOf(error) === undefined) {
+          session.nodeAwaySince = undefined; // the node was there; a refused turn that does not wait changes no one's day
         }
         if (nodeGone === 'away') {
           // No attempt is spent: the armed retry starts its turn only once the node is back, or its day is over.
@@ -5079,6 +5082,9 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
           session.errorRetryCount = 0;
         }
       }
+
+      // Nothing goes on by itself any more: the thread asks for the messages again.
+      if (!retryAfterMs && session.pendingRetryAt === undefined) session.nodeMissed = undefined;
 
       this.showReaction(sessionKey, 'error');
 

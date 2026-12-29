@@ -37,6 +37,11 @@ export interface ConversationSession {
    * sent. Their retry waits a day from then; one refused after that ends the wait.
    */
   nodeAwaySince?: number;
+  /**
+   * The messages one person sent this card while its node was offline, by their Slack `ts`: the host's record of whose
+   * they are. No words are kept. Their resume names them; dropped once a turn completes with no retry left, or the wait ends.
+   */
+  nodeMissed?: { user: string; ts: string[] };
   /** #1533 — the uploads the next node turn brings (runtime-only; the turn's options hand them on and clear them). */
   nodeUploads?: Array<{ readonly source: string; readonly target: string; readonly size: number }>;
   /** .prd/26 — the session's code changes as of its last collect (somalib `CodeChangesSummary`). */

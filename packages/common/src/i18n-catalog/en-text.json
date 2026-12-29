@@ -2508,6 +2508,7 @@
   "이 카드의 노드가 삭제되었습니다 — 새 카드로 이어 가 주세요": "This card's node was deleted — go on in a new card",
   "> ⏳ 노드가 돌아오면 이 카드가 자동으로 이어 갑니다 (최대 하루).": "> ⏳ Once the node is back, this card goes on by itself (for up to a day).",
   "> _노드가 켜진 뒤 다시 보내 주세요._": "> _Send it again once the node is back._",
+  "⏳ 노드가 하루 넘게 꺼져 있어서 이 카드를 자동으로 이어 가지 않았습니다 — 다시 보내 주세요.": "⏳ The node was off for more than a day, so this card did not go on by itself — send it again.",
   "노드가 오프라인이라 이 카드는 메인에서 실행합니다 — 이 요청은 메인 작업 한도로 다시 줄을 섭니다": "The node is offline, so this card runs on the main host — this request lines up again under the main task limit",
   "⚠️ 노드가 오프라인이라 이 카드는 메인에서 실행합니다 — 요청은 메인 작업 한도로 줄을 섰고, 차례가 오면 시작합니다.": "⚠️ The node is offline, so this card runs on the main host — its request lined up under the main task limit and starts when its turn comes.",
   "기본 실행 위치를 저장하지 못했습니다 — 아직 사용자 설정이 없습니다. 먼저 봇에게 말을 걸어 사용을 시작하세요(새 사용자는 관리자 승인이 필요합니다).": "Could not save the default run location — you have no user settings yet. Talk to the bot first to start using it (a new user needs an admin's approval).",

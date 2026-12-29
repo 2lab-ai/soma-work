@@ -646,6 +646,11 @@ export interface ConversationSession {
    */
   nodeAwaySince?: number;
   /**
+   * The messages one person sent this card while its node was offline, by their Slack `ts`: the host's record of whose
+   * they are. No words are kept. Their resume names them; dropped once a turn completes with no retry left, or the wait ends.
+   */
+  nodeMissed?: { user: string; ts: string[] };
+  /**
    * The error the last turn ended on, until a turn completes or the
    * conversation is reset (`/new`, `/renew`): its first line (secrets masked,
    * whitespace collapsed, at most 500 chars) and when. Set for every turn that

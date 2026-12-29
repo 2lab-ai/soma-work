@@ -58,6 +58,7 @@ describe('#351 persistence: pending error retry survives save/load', () => {
     session.pendingRetrySessionId = 'sess-1';
     session.pendingRetryUser = 'U2';
     session.nodeAwaySince = 1234;
+    session.nodeMissed = { user: 'U2', ts: ['1.1', '1.2'] };
     session.errorRetryCount = 1;
     session.lastErrorContext = 'previous attempt failed';
     session.pendingRetryTimer = setTimeout(() => {}, 60_000);
@@ -73,6 +74,7 @@ describe('#351 persistence: pending error retry survives save/load', () => {
     expect(restored?.pendingRetrySessionId).toBe('sess-1');
     expect(restored?.pendingRetryUser).toBe('U2');
     expect(restored?.nodeAwaySince).toBe(1234);
+    expect(restored?.nodeMissed).toEqual({ user: 'U2', ts: ['1.1', '1.2'] });
     expect(restored?.errorRetryCount).toBe(1);
     expect(restored?.lastErrorContext).toBe('previous attempt failed');
     // The handle itself is runtime-only.

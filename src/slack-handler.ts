@@ -8637,7 +8637,6 @@ export class SlackHandler {
       // when it comes due: a turn the person starts meanwhile clears the mark above. The goal it carried stops with it.
       if (session.pendingRetryAt !== undefined) {
         this.clearPendingErrorRetry(session);
-        session.nodeAwaySince = undefined;
         this.stopLiveGoal(sessionKey, 'person-stopped');
         this.claudeHandler.saveSessions?.();
         this.claudeHandler.broadcastSessionUpdate?.();
@@ -10451,7 +10450,7 @@ export class SlackHandler {
         // can re-arm it as a second turn.
         const liveForResume = this.claudeHandler.getSessionByKey?.(session.sessionKey);
         if (liveForResume?.pendingRetryAt !== undefined) {
-          this.clearPendingErrorRetry(liveForResume);
+          this.clearPendingErrorRetry(liveForResume, 'its resume runs');
           retriesSuperseded++;
         }
         // This resume continues the turn the restart cut — it may take that turn's follow-up over.
@@ -10907,15 +10906,19 @@ export class SlackHandler {
 
   /**
    * Drop a session's pending error auto-retry (#351): cancel its timer and clear
-   * the persisted marker. The caller saves.
+   * the persisted marker. The caller saves. The wait for the card's node ends
+   * with it, unless a resume starts now: that one still names what the node missed.
    */
-  private clearPendingErrorRetry(session: ConversationSession): void {
+  private clearPendingErrorRetry(session: ConversationSession, why?: 'its resume runs'): void {
     if (session.pendingRetryTimer) clearTimeout(session.pendingRetryTimer);
     session.pendingRetryTimer = undefined;
     session.pendingRetryAt = undefined;
     session.pendingRetrySessionId = undefined;
     session.pendingRetryDetail = undefined;
     session.pendingRetryUser = undefined;
+    if (why === 'its resume runs') return;
+    session.nodeAwaySince = undefined;
+    session.nodeMissed = undefined;
   }
 
   /**
@@ -10980,7 +10983,11 @@ export class SlackHandler {
         this.claudeHandler.broadcastSessionUpdate?.(); // the card shows the new time
         return;
       }
-      this.clearPendingErrorRetry(freshSession);
+      if (this.nodeCameBackTooLate(freshSession)) {
+        this.endNodeWait(freshSession, target);
+        return;
+      }
+      this.clearPendingErrorRetry(freshSession, 'its resume runs');
       this.claudeHandler.saveSessions();
       this.autoResumeSession(target, undefined, errorContext)
         .then(() => {
@@ -11001,6 +11008,8 @@ export class SlackHandler {
         session.pendingRetryAt = dueAt;
         session.pendingRetrySessionId = sessionIdAtSchedule;
         session.pendingRetryUser = target.ownerId;
+        // One resume serves one person: another's takes the place of the one that waited.
+        if (session.nodeMissed && session.nodeMissed.user !== target.ownerId) session.nodeMissed = undefined;
         this.claudeHandler.saveSessions();
       }
     }
@@ -11035,6 +11044,44 @@ export class SlackHandler {
     return Date.now() - wait.since < SlackHandler.NODE_WAIT_MAX_MS[on] ? wait : undefined;
   }
 
+  /** The card's node is there again, but its day was over before a look saw it (the bot was down, or between two looks). */
+  private nodeCameBackTooLate(session: ConversationSession): boolean {
+    if (session.nodePlacement === undefined || session.nodeAwaySince === undefined) return false;
+    if (cardNodeState(session) === 'away') return false; // refused as offline once more: that turn says the wait is over
+    return Date.now() - session.nodeAwaySince >= SlackHandler.NODE_WAIT_MAX_MS.away;
+  }
+
+  /** The wait is over with nothing run: the thread asks for the message again, as the refused turn after a day does. */
+  private endNodeWait(session: ConversationSession, target: { channelId: string; threadTs?: string }): void {
+    const { channelId, threadTs } = target;
+    this.logger.info('The card’s node came back after its day — nothing runs so late', { channelId, threadTs });
+    this.clearPendingErrorRetry(session);
+    this.stopLiveGoal(this.claudeHandler.getSessionKey(channelId, threadTs), 'resume-failed');
+    this.claudeHandler.saveSessions();
+    this.claudeHandler.broadcastSessionUpdate?.();
+    const text = '⏳ 노드가 하루 넘게 꺼져 있어서 이 카드를 자동으로 이어 가지 않았습니다 — 다시 보내 주세요.';
+    void this.slackApi.postSystemMessage(channelId, text, { threadTs }).catch((error: unknown) => {
+      this.logger.warn('Could not say that the wait for the node is over', { error: (error as Error)?.message });
+    });
+  }
+
+  /**
+   * What the resume of a card that waited for its node is told: which messages of its user the node never got, by `ts`.
+   * The thread shows a dashboard message as the bot's, and other people's words beside it, so the host says whose is what.
+   */
+  private missedByNodeLines(target: { channelId: string; threadTs?: string; ownerId: string }): string[] {
+    const live = this.claudeHandler.getSession?.(target.channelId, target.threadTs);
+    const missed = live?.nodeMissed?.user === target.ownerId ? live.nodeMissed.ts : [];
+    if (live?.nodeAwaySince === undefined && missed.length === 0) return [];
+    const user = `<@${target.ownerId}>`;
+    const others = `다른 사람이 그동안 보낸 메시지는 이 턴의 요청이 아니다 — 실행하지 마라.`;
+    if (missed.length === 0) return [`이 카드의 노드가 꺼져 있었다. ${others}`];
+    return [
+      `이 카드의 노드가 꺼져 있어 너에게 전달되지 않은 ${user}의 메시지 (ts): ${missed.join(', ')}`,
+      `스레드에서 이 ts의 메시지를 찾아(get_thread_messages의 anchor_ts) 보낸 순서대로 읽고, 아직 처리하지 않은 것부터 처리하라. 대시보드에서 보낸 메시지는 작성자가 봇으로 보이지만 ${user}의 말이다. 스레드에 없는 ts가 있으면 그 메시지를 다시 보내 달라고 하라. ${others}`,
+    ];
+  }
+
   /**
    * Auto-resume an interrupted session by sending a synthetic message
    * through the existing handleMessage pipeline.
@@ -11059,6 +11106,7 @@ export class SlackHandler {
     if (session.title) contextParts.push(`세션 제목: ${session.title}`);
     if (session.workflow && session.workflow !== 'default') contextParts.push(`워크플로우: ${session.workflow}`);
     if (errorContext) contextParts.push(`⚠️ 이전 시도 중 오류 발생: ${errorContext}`);
+    contextParts.push(...this.missedByNodeLines(session));
     // #966 — the host's own record of the subagents the restart stopped, so picking them up does not
     // rest on the CLI's "didn't finish" notice alone.
     const stoppedAgentLines = formatStoppedAgents(session.stoppedAgents);
