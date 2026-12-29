@@ -17,6 +17,7 @@
  *   DELETE /api/projects/:id/people/:person  { taskId? }     take it back, all of it or one task's
  *   POST   /api/projects/:id/asks/:ask     { decision, revision }   answer an instruction that waits
  *   …      /api/projects/:id/crons         its cron jobs (project-crons.ts)
+ *   …      /api/projects/:id/chat          its chat (project-chat.ts)
  *   GET    /api/projects/:id/memory
  *   POST   /api/projects/:id/memory        { kind, title, body }
  *   GET    /api/projects/:id/memory/:item                    one item with its earlier versions
@@ -24,7 +25,8 @@
  *   DELETE /api/projects/:id/memory/:item  { rev }
  *   POST   /api/projects/:id/memory/:item/restore   { rev, version }
  *   POST   /api/projects/:id/proposals/:proposal    { accept, rev }
- *   WS     /ws/projects[?id=]                                the same JSON as the GET, sent when it changes
+ *   WS     /ws/projects[?id=]                                the same JSON as the GET, sent when it changes; a
+ *                                                            project's chat too, and the reply as it is written
  *
  * Everyone signed in with Slack reads a project's work, each what they may see of it (project-views.ts); one its owner
  * keeps to themselves is a 404 like an id that never was. Changing it is its owner's. Letting people in and out, and
@@ -52,6 +54,7 @@ import {
   seenProject,
   seenProjects,
 } from '../projects/access';
+import { onProjectChat } from '../projects/chat/active';
 import { archiveProject, deleteProject } from '../projects/lifecycle';
 import { reopenProjectTask } from '../projects/reopen';
 import { putIntoProject } from '../projects/task';
@@ -78,6 +81,7 @@ import {
   wsAuthDeadline,
 } from './dashboard';
 import { sameOrigin } from './dictation-routes';
+import { chatView, registerProjectChatRoutes, replyView } from './project-chat';
 import { registerProjectCronRoutes, removeCrons, takeBackCrons } from './project-crons';
 import { type BoardOf, boardsOnce, listView, peopleToAdd, projectJson, projectView } from './project-views';
 import { renderNoProjectPage, renderProjectPage, renderProjectsPage } from './projects-page';
@@ -87,10 +91,22 @@ const logger = new Logger('ProjectsRoutes');
 
 type Middleware = (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
 
-const PATCH_KEYS = ['name', 'goal', 'instructions', 'channelId', 'repo', 'model', 'effort'] as const;
+const PATCH_KEYS = [
+  'name',
+  'goal',
+  'instructions',
+  'channelId',
+  'repo',
+  'model',
+  'effort',
+  'chatModel',
+  'chatEffort',
+] as const;
 const MAX_SOCKETS = 100;
 /** The pages hear of a change at most this often. */
 const PUSH_MS = 1_000;
+/** The reply of a project's chat, as it is written. */
+const REPLY_MS = 120;
 
 // ── What the pages read ──────────────────────────────────────────────────────────────────────────────────────────
 
@@ -175,7 +191,10 @@ export type RunOnProject = (
 
 /** What a route under a project may be sent; each one checks the fields it reads. */
 export interface OnProject {
-  Params: { id: string; task: string; item: string; proposal: string; person: string; ask: string; job: string };
+  Params: Record<
+    'id' | 'task' | 'item' | 'proposal' | 'person' | 'ask' | 'job' | 'post' | 'suggestion' | 'file',
+    string
+  >;
   Body: Partial<
     Record<
       | 'rev'
@@ -193,9 +212,14 @@ export interface OnProject {
       // A cron job's fields (project-crons.ts).
       | 'prompt'
       | 'expression'
+      | 'turn'
       | 'channel'
       | 'mode'
-      | 'whole',
+      | 'whole'
+      // What someone says in the project's chat (project-chat.ts).
+      | 'requestId'
+      | 'text'
+      | 'attachments',
       unknown
     > & {
       // The memory checks these itself: a value of another type is refused as invalid.
@@ -490,6 +514,7 @@ export function registerProjectsRoutes(
   );
 
   registerProjectCronRoutes(server, write, onProject);
+  registerProjectChatRoutes(server, read, write, onProject);
 
   // ── Memory ──
 
@@ -603,11 +628,55 @@ export function registerProjectsRoutes(
     viewer: ProjectViewer;
     projectId?: string;
     last: unknown;
+    /** What it was last told of the chat, and of the reply that is being written. */
+    chat?: unknown;
+    reply?: unknown;
     send(message: object): void;
     close(code: number, reason: string): void;
   }
   const watchers = new Set<Watcher>();
   let timer: ReturnType<typeof setTimeout> | undefined;
+
+  /** Say `type` with what it is now, when that is not what the page was told last. */
+  function tell(watcher: Watcher, key: 'chat' | 'reply', now: unknown): void {
+    if (isDeepStrictEqual(now, watcher[key])) return;
+    watcher[key] = now;
+    watcher.send({ type: key, [key]: now ?? null });
+  }
+
+  /** The chat of the projects that are looked at. A reply that has ended goes with the post it became. */
+  function pushChat(projectId: string, whole: boolean): void {
+    const boardOf = boardsOnce();
+    for (const watcher of watchers) {
+      if (watcher.projectId !== projectId) continue;
+      try {
+        const seen = seenProject(watcher.viewer, projectId);
+        if (!seen) continue;
+        if (whole) tell(watcher, 'chat', chatView(watcher.viewer, seen, boardOf));
+        tell(watcher, 'reply', replyView(watcher.viewer, seen));
+      } catch (error) {
+        logger.error('A project page was not told of its chat', { projectId, error });
+      }
+    }
+  }
+  const chatDue = new Map<string, { timer: ReturnType<typeof setTimeout>; whole: boolean }>();
+  const unhearChat = onProjectChat((projectId, growing) => {
+    if (!watchers.size) return;
+    const due = chatDue.get(projectId);
+    if (due) {
+      due.whole ||= !growing;
+      return;
+    }
+    const next = {
+      whole: !growing,
+      timer: setTimeout(() => {
+        chatDue.delete(projectId);
+        pushChat(projectId, next.whole);
+      }, REPLY_MS),
+    };
+    next.timer.unref();
+    chatDue.set(projectId, next);
+  });
 
   /** Tell a page what it shows, when that changed; a project that is no longer there closes its page's socket. */
   function push(watcher: Watcher, boardOf: BoardOf): void {
@@ -626,6 +695,13 @@ export function registerProjectsRoutes(
     if (isDeepStrictEqual(view, watcher.last)) return;
     watcher.last = view;
     watcher.send({ type: 'view', view });
+    // Who may see a task has changed with it, or a file of the chat's own.
+    if (projectId !== undefined) {
+      const seen = seenProject(viewer, projectId);
+      if (!seen) return;
+      tell(watcher, 'chat', chatView(viewer, seen, boardOf));
+      tell(watcher, 'reply', replyView(viewer, seen));
+    }
   }
 
   function changed(): void {
@@ -646,7 +722,9 @@ export function registerProjectsRoutes(
   const unhear = onBoardChange(changed);
   server.addHook('onClose', async () => {
     unhear();
+    unhearChat();
     clearTimeout(timer);
+    for (const due of chatDue.values()) clearTimeout(due.timer);
   });
 
   // Registered only where @fastify/websocket is (dashboard.ts registers it); the pages read again every minute anyway.

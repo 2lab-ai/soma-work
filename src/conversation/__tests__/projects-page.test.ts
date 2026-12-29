@@ -5,6 +5,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { PROJECT_CHAT_JS } from '../projects-chat-client';
 import { PROJECTS_COMMON_JS, PROJECTS_LIST_JS } from '../projects-client';
 import { PROJECT_CRONS_JS } from '../projects-crons-client';
 import { PROJECT_MEMORY_JS } from '../projects-memory-client';
@@ -24,6 +25,7 @@ const CLIENTS = {
   PROJECT_CRONS_JS,
   PROJECT_USAGE_JS,
   PROJECT_SHEET_JS,
+  PROJECT_CHAT_JS,
   PROJECT_TASKS_JS,
 };
 const FILES = [
@@ -35,6 +37,7 @@ const FILES = [
   'projects-crons-client.ts',
   'projects-usage-client.ts',
   'projects-sheet-client.ts',
+  'projects-chat-client.ts',
 ];
 const src = (file: string) => readFileSync(join(__dirname, '..', file), 'utf8');
 const scriptOf = (html: string) => /<script>([\s\S]*?)<\/script>/.exec(html)?.[1] ?? '';
@@ -47,7 +50,16 @@ describe('the shell', () => {
     expect(render.length).toBe(0);
     expect(render()).toBe(render());
     // What is per project is empty until the script has read it.
-    for (const id of ['pp-name', 'pp-goal', 'pl-live', 'pp-rail-live', 'mm-decision', 'mm-fact', 'in-text']) {
+    for (const id of [
+      'pp-name',
+      'pp-goal',
+      'ch-posts',
+      'pl-live',
+      'pp-rail-live',
+      'mm-decision',
+      'mm-fact',
+      'in-text',
+    ]) {
       const at = bodyOf(render()).match(new RegExp(`id="${id}"[^>]*>([^<]*)<`));
       if (at) expect(at[1], id).toBe('');
     }
@@ -101,7 +113,7 @@ describe('the shell', () => {
     ]);
   });
 
-  it('the project page: the five groups in order, the command box, the side in order, and the two phone tabs', () => {
+  it('the project page: the chat, then beside it the tabs, the five groups in order and what the tasks always read', () => {
     const body = bodyOf(renderProjectPage());
     const at = (text: string) => {
       const i = body.indexOf(text);
@@ -113,15 +125,25 @@ describe('the shell', () => {
       expect(all).toEqual([...all].sort((a, b) => a - b));
     };
     inOrder(
-      'id="cb"',
+      'id="ch-posts"',
+      'id="ch-composer"',
       'id="pp-tabs"',
+      '>채팅</button>',
+      '>작업 <',
+      '>컨텍스트 <',
+      '>크론잡 <',
+      '>사용량</button>',
+      '>공개와 허락</button>',
+      'id="pp-side"',
       '내 답이 필요함',
       '검토할 것',
       '진행 중',
       '쉬는 중',
       '끝난 작업',
-      'id="pp-side"',
+      'id="pp-context"',
     );
+    // Nothing on the page chooses the task that hears what is written (.prd/50 O1).
+    expect(body).not.toContain('보낼 곳');
     inOrder('확인할 제안', '>지침</h2>', '>메모리</h2>', 'id="mm-decision"', 'id="mm-fact"', '지운 항목');
     at('결정은 모든 작업이 전문을 읽고, 사실은 제목만 읽고 필요할 때 엽니다.');
   });

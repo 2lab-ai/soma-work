@@ -1,0 +1,76 @@
+/**
+ * What a project's chat needs of the bot: its tasks as the board has them, the ways into their threads, and an account
+ * to think on. `src/projects/chat/host.ts` is the bot's; the tests have one of their own.
+ */
+
+import type { HostToolTurnInput, HostToolTurnResult } from '../../agent-runtime/host-tool-turn';
+import type { ProjectBoard } from '../board';
+import type { Project } from '../vault';
+import type { ChatFile, ChatOrder, ChatPost } from './store';
+
+/** What became of an order. `unknown`: no answer in time; it may still arrive, so it is not given again. */
+export type OrderSent =
+  | { state: 'sent'; taskId?: string; threadKey?: string }
+  | { state: 'refused'; message: string }
+  | { state: 'unknown'; threadKey?: string };
+
+/** What a task waits for a person with. */
+export interface TaskWait {
+  kind: 'question' | 'permission';
+  /** The one that is open now: another one has another id. */
+  id: string;
+  text: string;
+  /** When it was asked, where that is known. */
+  at?: number;
+}
+
+/** Whether an order is what the task waits for: the answer to this very question, or work when it asks nothing. */
+export const fitsWait = ({ answers }: Pick<ChatOrder, 'answers'>, wait: TaskWait | undefined): boolean =>
+  wait ? wait.kind === 'question' && wait.id === answers : answers === undefined;
+
+export interface ChatFileData extends ChatFile {
+  data: Buffer;
+}
+
+export interface ChatHost {
+  /** The project's whole board, as its page shows it. */
+  board(project: Project): ProjectBoard;
+  /** It runs, waits in a line, or goes on by itself: its goal's next step, a retry, a restart. */
+  goesOn(taskId: string): boolean;
+  waitsFor(taskId: string): TaskWait | undefined;
+  /** The task's last whole answer. Throws when it cannot be read. */
+  lastAnswer(taskId: string): Promise<{ text: string; clipped: boolean } | undefined>;
+  /** What was last said to it, by whom, the newest last. Throws when it cannot be read. */
+  lastSaid(taskId: string): Promise<{ at: number; by: string; text: string }[]>;
+  /** The address its card has, for whoever has to answer there. */
+  linkOf(project: Project, taskId: string): string;
+  /** `goes`: asked with the channel the task would be in, right before it is made there; its answer is why not. */
+  startTask(
+    project: Project,
+    order: ChatOrder,
+    files: readonly ChatFileData[],
+    goes: (channelId: string) => string | undefined,
+  ): Promise<OrderSent>;
+  sendToTask(project: Project, order: ChatOrder, files: readonly ChatFileData[]): Promise<OrderSent>;
+  /** Whether an order the bot died over arrived. */
+  findOrder(project: Project, order: ChatOrder): Promise<{ taskId?: string; threadKey?: string } | undefined>;
+  /** Bring a closed task back, with its conversation. */
+  reopen(
+    project: Project,
+    taskId: string,
+    by: string,
+  ): Promise<{ ok: true; taskId: string } | { ok: false; message: string }>;
+  /**
+   * Whether the project's owner lets a post in whose writer may not instruct the project: who did, that they do not, or
+   * no word yet. It asks them when nobody has.
+   */
+  leaveFor(project: Project, post: ChatPost): { by: string } | 'refused' | undefined;
+  nameOf(userId: string): string;
+  /** The account a turn runs on. Throws `LlmuxUnavailableError`, whose words are for the person. */
+  account(project: Project, userId: string): Promise<Pick<HostToolTurnInput, 'env' | 'model' | 'effort'>>;
+  think(input: Omit<HostToolTurnInput, 'cwd' | 'prices'>): Promise<HostToolTurnResult>;
+  /** Something a page shows of the chat changed. */
+  changed(projectId: string): void;
+  /** The reply that is being written grew. */
+  growing(projectId: string): void;
+}

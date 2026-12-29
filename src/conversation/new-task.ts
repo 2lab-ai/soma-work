@@ -14,6 +14,7 @@
  */
 
 import { clampEffortToSupported } from 'soma-lib';
+import type { ProjectOrderSend } from '../projects/chat/order-route';
 import { createOncePerRequest, isRequestId } from './once-per-request';
 
 /** Upload / text limits. The client enforces them before sending; the server again after decoding. */
@@ -332,6 +333,8 @@ export interface NewTaskSubmission {
   projectId?: string;
   /** The project is someone else's: its owner is asked first, or an admin in 관리자 모드 starts it. */
   unasked?: 'ask' | 'admin';
+  /** The project's chat starts it: the prompt is its order (`orderText`), and the task has its title. */
+  projectOrder?: ProjectOrderSend;
 }
 
 export type NewTaskParseResult = { ok: true; value: NewTaskSubmission } | { ok: false; error: string };

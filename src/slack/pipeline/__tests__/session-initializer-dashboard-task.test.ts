@@ -338,6 +338,16 @@ describe('dashboard task on a header root (botThreadRoot) — the Slack thread m
     expect(createdSession.threadRootTs).toBe(ROOT_TS);
   });
 
+  it('a task that was started with a title has it, and a later message gives it no other', async () => {
+    const send = (taskTitle: string) =>
+      sessionInitializer.initialize(dashboardTaskEvent({ botThreadRoot: true, taskTitle }) as any, '/test/dir');
+    await send('Paint the rocket');
+    expect(createdSession.title).toBe('Paint the rocket');
+    await send('Something else');
+    expect(mockClaudeHandler.createSession).toHaveBeenCalledTimes(1);
+    expect(createdSession.title).toBe('Paint the rocket');
+  });
+
   it('without the flag the thread model is untouched (a user-started thread keeps its link reply)', async () => {
     await sessionInitializer.initialize(dashboardTaskEvent() as any, '/test/dir');
     expect(createdSession.threadModel).toBeUndefined();

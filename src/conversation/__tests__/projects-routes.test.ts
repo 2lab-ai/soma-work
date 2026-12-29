@@ -402,6 +402,8 @@ describe('the project routes', () => {
       repo: 'acme/docs',
       model: 'opus',
       effort: 'high',
+      chatModel: 'sonnet',
+      chatEffort: 'low',
       // Not the page's to say.
       ownerId: OTHER,
       status: 'archived',
@@ -417,6 +419,8 @@ describe('the project routes', () => {
       repo: 'acme/docs',
       model: 'opus',
       effort: 'high',
+      chatModel: 'sonnet',
+      chatEffort: 'low',
       ownerId: OWNER,
       status: 'active',
       rev: 1,
@@ -773,6 +777,7 @@ describe('the project routes', () => {
   // ── Bodies nobody meant ──
 
   const ODD: unknown[] = [[], ['x'], 7, -1, null, true, 'x', {}, { a: { b: [1] } }, { toString: 1, valueOf: 1 }];
+  const PROJECT_FIELDS = 'name goal instructions channelId repo model effort chatModel chatEffort'.split(' ');
   const FIELDS: Record<string, string[]> = {
     PATCH: ['rev', 'patch'],
     '/archive': ['archived'],
@@ -811,7 +816,7 @@ describe('the project routes', () => {
       ['POST', `${base}/people`, FIELDS['/people']],
       ['DELETE', `${base}/people/${OTHER}`, FIELDS['/people']],
       ['POST', `${base}/asks/iap_1`, FIELDS['/asks']],
-      ['POST', '/api/projects', ['name', 'goal', 'instructions', 'channelId', 'repo', 'model', 'effort']],
+      ['POST', '/api/projects', PROJECT_FIELDS],
     ];
     const good: Record<string, unknown> = {
       name: 'Another',
@@ -846,7 +851,7 @@ describe('the project routes', () => {
         }
       }
     }
-    for (const field of ['name', 'goal', 'instructions', 'channelId', 'repo', 'model', 'effort']) {
+    for (const field of PROJECT_FIELDS) {
       for (const value of ODD) {
         const body = { rev: test.vault.get(project.id)?.rev, patch: { [field]: value } };
         note('PATCH', base, body, (await send(owner, 'PATCH', base, body)).status);

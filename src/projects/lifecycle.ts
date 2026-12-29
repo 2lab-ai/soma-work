@@ -8,6 +8,7 @@ import { Logger } from '../logger';
 import { getActiveUserTaskQueue } from '../user-task-queue/active';
 import type { UserTaskEntry } from '../user-task-queue/ledger';
 import { waitingInLine } from './board';
+import { getProjectChats } from './chat/active';
 import { type ProjectResult, projectVault } from './vault';
 
 const logger = new Logger('ProjectLifecycle');
@@ -66,11 +67,22 @@ function haltWork(projectId: string, work: OpenWork): number {
 
 export function archiveProject(projectId: string): { result: ProjectResult; notStopped: number } {
   const result = projectVault().setArchived(projectId, true);
+  if (result.ok) {
+    try {
+      // Before its tasks stop: that they do is no news to anyone.
+      getProjectChats()?.close(projectId);
+    } catch (error) {
+      // They stop all the same, and the next start of the bot closes it.
+      logger.error('The chat of an archived project was not closed', { projectId, error });
+    }
+  }
   return { result, notStopped: result.ok ? haltWork(projectId, openWorkOf(projectId)) : 0 };
 }
 
 export function deleteProject(projectId: string): { deleted: boolean; notStopped: number } {
   const work = openWorkOf(projectId);
+  // First of all: its chat writes in the folder that goes.
+  getProjectChats()?.forget(projectId);
   try {
     if (!projectVault().delete(projectId)) return { deleted: false, notStopped: 0 };
   } catch (error) {

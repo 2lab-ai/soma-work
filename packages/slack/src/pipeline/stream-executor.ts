@@ -7421,6 +7421,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     } else {
       session.actionPanel = { pendingQuestion: question };
     }
+    session.actionPanel.questionTurnId = turnId;
 
     this.setActivity(session, context.sessionKey, context.channel, context.threadTs, 'waiting');
     this.updateRuntimeStatus(

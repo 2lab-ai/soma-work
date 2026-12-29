@@ -2,14 +2,20 @@
 /**
  * The project page's client in a DOM (.prd/49): the page as it is sent, with a server and a socket the test holds.
  *
- *   A command reaches its thread once: one request at a time, the same request (id, address, body) when it goes again,
- *   also after a reload, and a new id after a refusal.
+ *   What is written goes to the project's one chat, once: under the same number when it goes again, also after a reload.
  *   A view that arrives never takes away an open editor, the focus or what is written; a save over something newer asks.
  *   The keyboard goes on from where it pressed, and nothing written is dropped without asking.
  *   What people and tasks wrote shows as text, and only web addresses become links.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderProjectPage, renderProjectsPage } from '../projects-page';
+
+// The field is the library's; here it is a box that holds its text.
+const { customElements, HTMLElement } = globalThis as unknown as {
+  customElements: { define(name: string, element: unknown): void };
+  HTMLElement: new () => object;
+};
+customElements.define('ui-composer', class extends HTMLElement {});
 
 /** The bits of happy-dom's globals these tests touch (the project's tsconfig has no DOM lib). */
 interface El {
@@ -207,6 +213,9 @@ let server: {
   view: Json | null;
   memory: Json | null;
   context: Json;
+  chat?: Json;
+  /** What it answers for the posts before one. */
+  older?: Json;
   reads: string[];
   people?: Json[];
   admin?: boolean;
@@ -214,6 +223,8 @@ let server: {
 let writes: Write[];
 let said: Json[];
 let push: (message: Json) => Promise<void>;
+/** What the chat's script keeps to itself. */
+let page: { chat: { md: unknown }; paint(): void };
 let close: (() => void) | undefined;
 
 const answerOf = (status: number, body: unknown) => ({
@@ -246,6 +257,8 @@ function fetchFn(url: string, init: { method?: string; body?: string } = {}) {
       answerOf(200, { user: { name: 'Owner' }, csrfToken: 'csrf', ...(server.admin ? { isAdmin: true } : {}) }),
     );
   if (url.endsWith('/new-task/context')) return Promise.resolve(answerOf(200, { ok: true, context: server.context }));
+  if (url.endsWith('/chat')) return Promise.resolve(answerOf(200, server.chat ?? { posts: [], more: false }));
+  if (url.includes('/chat?before=')) return Promise.resolve(answerOf(200, server.older));
   if (url.endsWith('/people')) return Promise.resolve(answerOf(200, { people: server.people ?? [] }));
   if (url.endsWith('/memory')) return Promise.resolve(answerOf(200, server.memory));
   const [, id] = /\/memory\/([^/]+)$/.exec(url) ?? [];
@@ -255,7 +268,7 @@ function fetchFn(url: string, init: { method?: string; body?: string } = {}) {
 }
 
 /** Loads a page as the browser would. What the last one hung on the document and the window goes with it. */
-async function openPage(html: string, pathname: string): Promise<void> {
+async function openPage(html: string, pathname: string, hash = ''): Promise<void> {
   close?.();
   const hung: Array<[Target, string, Listener]> = [];
   const targets = [dom.window, dom.document];
@@ -287,23 +300,28 @@ async function openPage(html: string, pathname: string): Promise<void> {
   const globals: Record<string, unknown> = {
     fetch: fetchFn,
     WebSocket: Socket,
-    location: { pathname, hash: '', protocol: 'https:', host: 'bot.example', href: '' },
+    location: { pathname, hash, protocol: 'https:', host: 'bot.example', origin: 'https://bot.example', href: '' },
     setInterval: () => 0,
     somaThemeNow: () => ({}),
     SOMA_DESIGNS: [],
   };
-  new Function(...Object.keys(globals), js)(...Object.values(globals));
+  const inside = `${js}\n;return typeof _ch === 'undefined' ? {} : { chat: _ch, paint: chPaint };`;
+  page = new Function(...Object.keys(globals), inside)(...Object.values(globals));
   push = async (message) => {
     sockets[0].onmessage?.({ data: JSON.stringify(message) });
     await flush();
   };
   await flush();
 }
-const open = (view: Json = viewOf(), memory: Json = memoryOf(), more: { people?: Json[]; admin?: boolean } = {}) => {
+const open = (
+  view: Json = viewOf(),
+  memory: Json = memoryOf(),
+  { hash, ...more }: { people?: Json[]; admin?: boolean; chat?: Json; hash?: string } = {},
+) => {
   server = { view, memory, context: CONTEXT, reads: [], ...more };
   writes = [];
   said = [];
-  return openPage(renderProjectPage(), `/dashboard/projects/${ID}`);
+  return openPage(renderProjectPage(), `/dashboard/projects/${ID}`, hash);
 };
 const reload = () => openPage(renderProjectPage(), `/dashboard/projects/${ID}`);
 const newView = (view: Json) => {
@@ -318,282 +336,215 @@ afterEach(() => {
   dom.localStorage.clear();
 });
 
-describe('a command reaches its thread once', () => {
-  it('a new task: the project, its channel and the defaults; nothing else goes while it is being sent', async () => {
+describe('the project’s chat', () => {
+  const post = (id: string, more: Json = {}) => ({ id, at: 1, by: 'project', text: `Post ${id}`, ...more });
+  const mine = (id: string, more: Json = {}) =>
+    post(id, { by: 'person', name: 'Kim', mine: true, state: 'answered', ...more });
+  const chat = (posts: Json[], more: Json = {}) => {
+    server.chat = { posts, more: false, ...more };
+    return push({ type: 'chat', chat: server.chat });
+  };
+  /** Enter in the field, as <ui-composer> says it: it empties itself. */
+  const say = async (text: string, files: unknown[] = []) => {
+    $('#ch-composer').value = '';
+    $('#ch-composer').dispatchEvent(new dom.CustomEvent('ui-submit', { detail: { text, files }, cancelable: true }));
+    await flush();
+  };
+  const rows = () => texts('#ch-posts > li');
+  const lines = () => texts('#ch-posts .ch-line');
+
+  it('what is written goes to the project and to nothing else: there is no place to choose', async () => {
+    await open(viewOf([task('1', 'running')]));
+    expect(all('#pp-chat select')).toEqual([]);
+    await say('Fix the login');
+    expect(last()).toMatchObject({ method: 'POST', url: `/api/projects/${ID}/chat`, body: { text: 'Fix the login' } });
+    expect(last().body.requestId).toMatch(/^[A-Za-z0-9_-]{8,64}$/);
+  });
+
+  it('it shows at once, and once when the server has it', async () => {
     await open();
-    type('#cb-text', '  Fix the login  ');
-    submit('#cb');
-    submit('#cb');
-    press('#cb-text', 'Enter', { ctrlKey: true });
-    expect(writes).toHaveLength(1);
-    expect($('#cb-send').disabled).toBe(true);
-    expect($('#cb-text').readOnly).toBe(true);
-    const { url, body } = last();
-    expect(url).toBe('/api/dashboard/new-task');
-    expect(body).toEqual({
-      requestId: expect.stringMatching(/^[A-Za-z0-9_-]{8,64}$/),
-      prompt: 'Fix the login',
-      model: 'opus',
-      effort: 'high',
-      channelId: 'C0PRIVATE',
-      autogoal: true,
-      autoz: false,
-      plan: false,
-      attachments: [],
-      projectId: ID,
-    });
-
-    await last().answer(200, { ok: true, sessionKey: 'C0PRIVATE-9' });
-    expect($('#cb-text').value).toBe('');
-    // Shown as starting until the view lists it.
-    expect(texts('#pg-running-rows .pt-title')).toEqual(['Fix the login']);
-    await newView(viewOf([task('9', 'running')]));
-    expect(texts('#pg-running-rows .pt-title')).toEqual(['Task 9']);
+    await say('Fix the login');
+    expect(rows()).toEqual(['나Fix the login보내는 중']);
+    const requestId = last().body.requestId;
+    server.chat = { posts: [mine('u1', { text: 'Fix the login', requestId, state: 'running' })], more: false };
+    await last().answer(200, { ok: true, post: 'u1' });
+    expect(texts('#ch-posts .ch-say')).toEqual(['Fix the login']);
+    expect(lines()).toEqual([]);
   });
 
-  it('a closed task is opened again from its row, and the next command goes to it', async () => {
-    const closed = task('1', 'done', { sessionKey: undefined, over: true, reopen: true });
-    const failed = task('2', 'done', { sessionKey: undefined, over: true, reopen: true });
-    await open(viewOf([closed, failed, task('3', 'done', { sessionKey: undefined, over: true })]));
-    expect(all('[data-act="ppReopen"]')).toHaveLength(2);
-    pressOn('[data-act="ppReopen"][data-task="2"]');
-    expect(last()).toMatchObject({ method: 'POST', url: `/api/projects/${ID}/tasks/2/reopen` });
-    await last().answer(422, { error: '대화 기록이 없어요', code: 'transcript_missing' });
-    expect(said).toEqual([
-      expect.objectContaining({ tone: 'error', description: expect.stringContaining('대화 기록이 없어요') }),
-    ]);
-    expect($('#cb-dest').value).toBe('');
-
-    pressOn('[data-act="ppReopen"][data-task="1"]');
-    pressOn('[data-act="ppReopen"][data-task="1"]');
-    expect(writes).toHaveLength(2); // one request, however often it is pressed
-    server.view = viewOf([task('1', 'resting'), failed]);
-    await last().answer(200, { ok: true, taskId: '1', sessionKey: 'C0PRIVATE-1', reopened: true });
-    expect(texts('#pg-resting-rows .pt-title')).toEqual(['Task 1']);
-    expect($('#cb-dest').value).toBe('C0PRIVATE-1');
-    expect(focused()).toBe('cb-text');
-    type('#cb-text', 'And the expired ones');
-    submit('#cb');
-    expect(last().url).toBe('/api/dashboard/session/C0PRIVATE-1/command');
-  });
-
-  it('a task that is done and still open takes a command: its pull request was merged', async () => {
-    await open(viewOf([task('1', 'done'), task('2', 'done', { over: true })]));
-    expect(all('[data-act="ppPick"]').map((el) => el.getAttribute('data-key'))).toEqual(['C0PRIVATE-1']);
-    pick('#cb-dest', 'C0PRIVATE-1');
-    type('#cb-text', 'One more thing');
-    submit('#cb');
-    expect(last().url).toBe('/api/dashboard/session/C0PRIVATE-1/command');
-  });
-
-  it('no answer: the text stays, and 다시 보내기 is the same request, also after a reload', async () => {
+  it('the project shows it before the answer to the sending comes, and that answer is lost: it is there, once', async () => {
     await open();
-    type('#cb-text', 'Fix the login');
-    submit('#cb');
-    const first = last();
-    await first.lose();
-    expect($('#cb-text').value).toBe('Fix the login');
-    expect(writes).toHaveLength(1); // never by itself
-    // The way out is 다시 보내기 or 고쳐 쓰기: the plain send is away, and the destination stays.
-    expect(shown('#cb-send')).toBe(false);
-    submit('#cb');
-    expect(writes).toHaveLength(1);
-    expect($('#cb-dest').disabled).toBe(true);
+    await say('Fix the login');
+    const { requestId } = last().body;
+    await chat([mine('u1', { text: 'Fix the login', requestId, state: 'running' })]);
+    expect(texts('#ch-posts .ch-say')).toEqual(['Fix the login']);
+    await last().lose();
+    expect(texts('#ch-posts .ch-say')).toEqual(['Fix the login']);
+    expect(lines()).toEqual([]);
+    expect(all('[data-act="chResend"]')).toEqual([]);
+  });
 
+  it('two go one after the other, in the order they were written', async () => {
+    await open();
+    await say('one');
+    await say('two');
+    expect(writes.map((write) => write.body.text)).toEqual(['one']);
+    await writes[0].answer(200, { ok: true });
+    expect(writes.map((write) => write.body.text)).toEqual(['one', 'two']);
+  });
+
+  it('no answer: 다시 보내기 is the same request; after a reload it goes again by itself', async () => {
+    await open();
+    await say('Fix the login');
+    const first = last().body;
+    await last().lose();
+    expect(lines()[0]).toContain('보내지 못했습니다');
+    $('[data-act="chResend"]').click();
+    await flush();
+    expect(last().body).toEqual(first);
+    await last().lose();
     await reload();
-    expect($('#cb-text').value).toBe('Fix the login');
-    $('[data-act="cbAgain"]').click();
-    expect(last().url).toBe(first.url);
-    expect(last().body).toEqual(first.body);
-    await last().answer(502, {});
-    $('[data-act="cbAgain"]').click();
     expect(writes).toHaveLength(3);
-    expect(last().body).toEqual(first.body);
-    await last().answer(200, { ok: true, sessionKey: 'C0PRIVATE-9' });
-    expect($('#cb-text').value).toBe('');
-    expect(all('[data-act="cbAgain"]')).toEqual([]);
-    expect(dom.localStorage.getItem(`soma-project-draft:${ID}`)).toBeNull();
-  });
-
-  it('a refusal: the text stays with what the server said, and the next one has a new id', async () => {
-    await open();
-    type('#cb-text', 'Fix the login');
-    submit('#cb');
-    const first = last();
-    await first.answer(400, { error: 'No such channel' });
-    expect($('#cb-text').value).toBe('Fix the login');
-    expect($('#cb-note').textContent).toContain('No such channel');
-    expect(all('[data-act="cbAgain"]')).toEqual([]);
-    submit('#cb');
-    expect(writes).toHaveLength(2);
-    expect(last().body.requestId).not.toBe(first.body.requestId);
-  });
-
-  it('고쳐 쓰기 after a lost answer makes it a new command', async () => {
-    await open();
-    type('#cb-text', 'Fix the login');
-    submit('#cb');
-    const first = last();
-    await first.lose();
-    $('[data-act="cbRewrite"]').click();
-    expect($('#cb-text').readOnly).toBe(false);
-    type('#cb-text', 'Fix the logout');
-    submit('#cb');
-    expect(last().body.prompt).toBe('Fix the logout');
-    expect(last().body.requestId).not.toBe(first.body.requestId);
-  });
-
-  it('another tab of the project says it is being sent, and that no answer came only when none did', async () => {
-    const key = `soma-project-draft:${ID}`;
-    await open();
-    type('#cb-text', 'Fix the login');
-    submit('#cb');
-    const sending = dom.localStorage.getItem(key) as string;
-    await last().lose();
-    const lost = dom.localStorage.getItem(key) as string;
-
-    dom.localStorage.clear();
-    await open(viewOf([task('1', 'running')]));
-    const other = (value: string | null) => {
-      if (value === null) dom.localStorage.removeItem(key);
-      else dom.localStorage.setItem(key, value);
-      dom.window.dispatchEvent(Object.assign(new dom.Event('storage'), { key }));
-    };
-    other(sending);
-    expect($('#cb-text').value).toBe('Fix the login');
-    expect($('#cb-text').readOnly).toBe(true);
-    expect(all('[data-act="cbAgain"]')).toEqual([]);
-    expect($('#cb-send').textContent).toBe('보내는 중');
-    other(lost);
-    expect(all('[data-act="cbAgain"]')).toHaveLength(1);
-    other(null);
-    expect($('#cb-text').value).toBe('');
-    expect($('#cb-text').readOnly).toBe(false);
-    expect($('#cb-send').textContent).toBe('보내기');
-
-    // The same with the focus in the field, where nothing can be written meanwhile.
-    other(sending);
-    $('#cb-text').focus();
-    $('[data-act="ppPick"]').click();
-    expect($('#cb-note').textContent).toContain('답을 기다리고 있습니다');
-    other(null);
-    expect($('#cb-text').value).toBe('');
-    expect($('#cb-text').readOnly).toBe(false);
-    expect($('#cb-note').textContent).toBe('');
-    // What is being written here stays.
-    type('#cb-text', 'Mine');
-    other(JSON.stringify({ text: 'Theirs' }));
-    expect($('#cb-text').value).toBe('Mine');
-    $('#cb-text').blur();
-
-    // The tab that sent it is gone without a word: the wait is over at some time.
-    other(sending);
-    const now = Date.now();
-    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 91_000);
-    await newView(viewOf([task('1', 'running')]));
-    clock.mockRestore();
-    expect(all('[data-act="cbAgain"]')).toHaveLength(1);
-  });
-
-  it('a page that is left while it sends asks right after the reload', async () => {
-    await open();
-    type('#cb-text', 'Fix the login');
-    submit('#cb');
-    dom.window.dispatchEvent(new dom.Event('pagehide'));
-    await reload();
-    expect(all('[data-act="cbAgain"]')).toHaveLength(1);
-  });
-
-  it('sending it again promises no more than the server can keep', async () => {
-    await open();
-    type('#cb-text', 'Fix the login');
-    submit('#cb');
-    await last().lose();
-    expect($('#cb-again').textContent).toContain(
-      '그사이 서버가 다시 시작하지 않았다면 다시 보내도 한 번만 들어갑니다.',
-    );
-    expect($('#cb-again').textContent).toContain('스레드를 먼저 확인해 주세요');
-  });
-
-  it('to a task that runs: its own address and body, and the destination stays for the next one', async () => {
-    await open(viewOf([task('1', 'running')]));
-    $('[data-act="ppPick"]').click();
-    expect(dom.document.activeElement).toBe($('#cb-text'));
-    expect($('#cb-dest').value).toBe('C0PRIVATE-1');
-    expect(shown('#cb-start')).toBe(false);
-    type('#cb-text', 'And the tests');
-    press('#cb-text', 'Enter', { metaKey: true });
-    expect(writes).toHaveLength(1);
-    expect(last().url).toBe('/api/dashboard/session/C0PRIVATE-1/command');
-    expect(last().body).toEqual({ message: 'And the tests', requestId: expect.any(String) });
+    expect(last().body).toEqual(first);
+    server.chat = { posts: [mine('u1', { requestId: first.requestId })], more: false };
     await last().answer(200, { ok: true });
-    expect($('#cb-dest').value).toBe('C0PRIVATE-1');
+    await reload();
+    expect(writes).toHaveLength(3);
   });
 
-  it('nothing goes out empty, over the limit, or to a task that ended', async () => {
-    await open(viewOf([task('1', 'running')]));
-    submit('#cb');
-    type('#cb-text', 'x'.repeat(12_001));
-    submit('#cb');
-    expect($('#cb-note').textContent).toContain('12,000');
-    $('[data-act="ppPick"]').click();
-    type('#cb-text', 'And the tests');
-    await newView(viewOf([task('1', 'done', { sessionKey: undefined, over: true })]));
-    submit('#cb');
-    expect(writes).toEqual([]);
-    expect($('#cb-text').value).toBe('And the tests');
-  });
-});
-
-describe('where a command goes and what a task starts with', () => {
-  it('a new task first, then the open tasks as they are grouped; none that ended or has no session', async () => {
-    await open(
-      viewOf([
-        task('rest', 'resting'),
-        task('run', 'running'),
-        task('ask', 'answer'),
-        task('over', 'done', { sessionKey: undefined, over: true }),
-        task('bin', 'done', { over: true }),
-        task('line', 'running', { sessionKey: undefined }),
-      ]),
-    );
-    expect(Array.from($('#cb-dest').options).map((option) => option.value)).toEqual([
-      '',
-      'C0PRIVATE-ask',
-      'C0PRIVATE-run',
-      'C0PRIVATE-rest',
-    ]);
-    expect(all('#cb-dest optgroup').map((group) => group.getAttribute('label'))).toEqual([
-      '내 답이 필요함',
-      '진행 중',
-      '쉬는 중',
-    ]);
-    expect(all('[data-act="ppPick"]').map((button) => button.getAttribute('data-key'))).toEqual([
-      'C0PRIVATE-ask',
-      'C0PRIVATE-run',
-      'C0PRIVATE-rest',
-    ]);
-  });
-
-  it('saved defaults that are not offered any more: what is used instead, one line each', async () => {
-    await open(viewOf([], { channelId: 'C0GONE', model: 'retired', effort: 'max' }));
-    expect($('#cb-channel').value).toBe('C0OPEN');
-    expect($('#cb-model').value).toBe('opus');
-    expect($('#cb-effort').value).toBe('max');
-    const notes = texts('#cb-about p');
-    expect(notes[0]).toContain('#general');
-    expect(notes[1]).toContain('Opus');
-    // And who reads the answers there.
-    expect(notes[2]).toBe('공개 채널입니다. 작업 답변은 채널에 있는 사람들이 볼 수 있습니다.');
-    pick('#cb-channel', 'C0PRIVATE');
-    expect(texts('#cb-about p')).toHaveLength(1);
-  });
-
-  it('only the levels of the chosen model are offered', async () => {
+  it('a refusal gives the words back with what the server said, and the next one has a new id', async () => {
     await open();
-    pick('#cb-model', 'haiku');
-    expect(Array.from($('#cb-effort').options).map((option) => option.value)).toEqual(['low', 'medium']);
-    expect($('#cb-effort').value).toBe('medium');
+    await say('Fix the login');
+    const first = last().body.requestId;
+    await last().answer(409, { error: '보관한 프로젝트입니다' });
+    expect(rows()).toEqual([]);
+    expect($('#ch-composer').value).toBe('Fix the login');
+    expect($('#ch-note').textContent).toBe('보관한 프로젝트입니다');
+    await say('Fix the login');
+    expect(last().body.requestId).not.toBe(first);
+  });
+
+  it('a draft is there after a reload; words whose files are gone come back as one', async () => {
+    await open();
+    $('#ch-composer').value = 'half a thought';
+    $('#ch-composer').dispatchEvent(new dom.CustomEvent('ui-input', { detail: { value: 'half a thought' } }));
+    await reload();
+    expect($('#ch-composer').value).toBe('half a thought');
+    const { File } = globalThis as unknown as { File: new (parts: string[], name: string, init: object) => unknown };
+    await say('look at this', [new File(['x'], 'a.txt', { type: 'text/plain' })]);
+    await flush();
+    expect(last().body.attachments).toEqual([{ name: 'a.txt', mimetype: 'text/plain', data: 'eA==' }]);
+    await reload();
+    expect($('#ch-composer').value).toBe('look at this');
+    expect(writes).toHaveLength(1);
+  });
+
+  it('a task it gave work to shows under the post, as the board has it now, and opens beside the chat', async () => {
+    await open(viewOf([task('1', 'running'), task('2', 'resting')]));
+    await chat([
+      post('a1', {
+        tasks: [
+          { taskId: '1', how: 'new' },
+          { taskId: '2', how: 'again' },
+          { threadKey: 'C0-9', how: 'new' },
+          { taskId: 'gone', how: 'report' },
+        ],
+      }),
+    ]);
+    expect(texts('#ch-posts .ch-chip')).toEqual(['새 작업Task 1진행 중', '이어서Task 2쉬는 중', '새 작업시작하는 중']);
+    await newView(viewOf([task('1', 'answer', { note: 'question' }), task('2', 'resting')]));
+    expect(texts('#ch-posts .ch-chip')[0]).toBe('새 작업Task 1질문');
+    $('#ch-posts .ch-chip').click();
+    expect(attr('#ts-body iframe', 'src')).toBe('/dashboard/U0OWNER?session=C0PRIVATE-1');
+    expect(shown('#ch-posts')).toBe(true);
+  });
+
+  it('the reply as it is written, with what it does; 멈추기 for whoever may', async () => {
+    await open();
+    const busy = { turn: 't-1', kind: 'person', at: 1, stops: true };
+    await chat([mine('u1', { state: 'running' })], { busy });
+    expect(lines()).toEqual(['생각하는 중 멈추기']);
+    await push({ type: 'reply', reply: { text: '', doing: 'list_tasks' } });
+    expect(lines()).toEqual(['작업을 찾는 중 멈추기']);
+    await push({ type: 'reply', reply: { text: 'Half an' } });
+    expect(texts('#ch-posts .ch-text')).toEqual(['Half an']);
+    $('[data-act="chStop"]').click();
+    expect(last()).toMatchObject({ url: `/api/projects/${ID}/chat/stop`, body: { turn: 't-1' } });
+    await chat([mine('u1'), post('a1', { text: 'Half an', cut: 'stopped' })]);
+    await push({ type: 'reply', reply: null });
+    expect(texts('#ch-posts .ch-text')).toEqual(['Half an']);
+    expect(lines()).toEqual(['여기서 멈췄습니다. 이미 작업에 시킨 일은 계속합니다']);
+    await chat([mine('u1', { state: 'running' })], { busy: { ...busy, stops: false } });
+    expect(all('[data-act="chStop"]')).toEqual([]);
+  });
+
+  it('one that failed is asked again; one behind another says that it waits its turn', async () => {
+    await open();
+    await chat([mine('u1', { state: 'running' }), mine('u2', { state: 'queued' })], {
+      busy: { kind: 'person', at: 1 },
+    });
+    expect(lines()[0]).toBe('앞의 말에 답한 뒤 이어서 답합니다');
+    await chat([mine('u1', { state: 'failed', error: 'llmux가 답하지 않습니다' })]);
+    expect(lines()).toEqual(['llmux가 답하지 않습니다 다시 묻기']);
+    // Someone else's is theirs to ask again: it is answered on their account.
+    await chat([mine('u1', { state: 'failed', mine: undefined })]);
+    expect(all('[data-act="chAgain"]')).toEqual([]);
+    // One of an older file can no longer be asked again, nor its suggestion started: no button that would only refuse.
+    const idea = { id: 's1', title: 'Paint', context: '', state: 'open' };
+    await chat([mine('u1', { state: 'failed', old: true }), post('a1', { suggestions: [idea], old: true })]);
+    expect(lines()).toEqual(['답하지 못했습니다']);
+    expect(all('#ch-posts button')).toEqual([]);
+    await chat([mine('u1', { state: 'failed' })]);
+    $('[data-act="chAgain"]').click();
+    expect(last()).toMatchObject({ url: `/api/projects/${ID}/chat/posts/u1/again` });
+  });
+
+  it('a suggestion starts on a press, and says that it did', async () => {
+    const idea = { id: 's1', title: 'Paint <b>it</b>', context: 'Blue.', state: 'open' };
+    await open(viewOf([task('1', 'running')]));
+    await chat([post('a1', { suggestions: [idea] })]);
+    expect(texts('.ch-idea strong')).toEqual(['Paint <b>it</b>']);
+    $('[data-act="chStart"]').click();
+    expect(last()).toMatchObject({ url: `/api/projects/${ID}/chat/suggestions/s1` });
+    await chat([post('a1', { suggestions: [{ ...idea, state: 'started', started: { taskId: '1' } }] })]);
+    expect(all('[data-act="chStart"]')).toEqual([]);
+    expect(all('.ch-idea [data-act="chOpen"]')).toHaveLength(1);
+  });
+
+  it('older posts come above what is there and stay when the newest change', async () => {
+    await open();
+    await chat([post('a3'), post('a4')], { more: true });
+    server.older = { posts: [post('a1'), post('a2')], more: false };
+    $('#ch-more').click();
+    await flush();
+    expect(server.reads[server.reads.length - 1]).toBe(`/api/projects/${ID}/chat?before=a3`);
+    expect(shown('#ch-more')).toBe(false);
+    await chat([post('a3'), post('a4'), post('a5')], { more: true });
+    expect(texts('.ch-text')).toEqual(['Post a1', 'Post a2', 'Post a3', 'Post a4', 'Post a5']);
+    expect(shown('#ch-more')).toBe(false);
+  });
+
+  it('what people and the project wrote is text until the library draws it; a link to a task opens it here', async () => {
+    await open(viewOf([task('1', 'running')]));
+    const text = `<img src=x> [Task 1](/dashboard/projects/${ID}#task=1) and [a page](https://example.com/a) [bad](javascript:1)`;
+    await chat([mine('u1', { text: '<b>bold</b>' }), post('a1', { text })]);
+    expect(all('#ch-posts img, #ch-posts b, #ch-posts .ch-text a')).toEqual([]);
+    page.chat.md = await import('@2lab.ai/ui/ai-answer' as string);
+    page.paint();
+    expect(all('#ch-posts img, #ch-posts b')).toEqual([]);
+    expect(all('#ch-posts .ch-text a').map((a) => [a.getAttribute('href'), a.getAttribute('target')])).toEqual([
+      ['#task=1', null],
+      ['https://example.com/a', '_blank'],
+    ]);
+    $('#ch-posts .ch-text a').click();
+    expect(attr('#ts-body iframe', 'src')).toBe('/dashboard/U0OWNER?session=C0PRIVATE-1');
+  });
+
+  it('nothing said yet: what the chat is for', async () => {
+    await open();
+    expect(shown('#ch-empty')).toBe(true);
+    await say('hello');
+    expect(shown('#ch-empty')).toBe(false);
   });
 });
 
@@ -711,7 +662,7 @@ describe('views that arrive while the person writes', () => {
     field.value = 'My longer body';
     field.focus();
     field.setSelectionRange(3, 9);
-    type('#cb-text', 'half a command');
+    $('#ch-composer').value = 'half a thought';
     field.focus();
 
     server.memory = memoryOf([item('a', { title: 'Changed', rev: 2 }), item('b', { title: 'Changed too', rev: 2 })], {
@@ -722,7 +673,7 @@ describe('views that arrive while the person writes', () => {
     expect(field.value).toBe('My longer body');
     expect(dom.document.activeElement).toBe(field);
     expect(field.selectionStart).toBe(3);
-    expect($('#cb-text').value).toBe('half a command');
+    expect($('#ch-composer').value).toBe('half a thought');
     expect($('[data-k="b"] .mi-title').textContent).toBe('Changed too');
     expect(texts('#pg-answer-rows .pt-title')).toEqual(['Task 1']);
   });
@@ -1157,17 +1108,20 @@ describe('archiving, deleting, settings', () => {
   };
   it('an archived project: the way back and nothing to change', async () => {
     await open(viewOf([task('1', 'resting')], { status: 'archived' }), memoryOf([item('a')]));
+    // Nobody can write here now, so nothing asks them to.
+    expect(shown('#ch-empty')).toBe(false);
     expect($('#pp-banner').textContent).toContain('보관한 프로젝트입니다');
-    for (const sel of ['#cb', '#pp-settings', '#in-edit-btn', '#mm-decision-add', '#mm-fact-add'])
+    for (const sel of ['#pp-settings', '#in-edit-btn', '#mm-decision-add', '#mm-fact-add'])
       expect(shown(sel), sel).toBe(false);
     // Spelled as the kit reads it: any other spelling opens the menu over the column beside it.
     expect($('#pp-menu').getAttribute('placement')).toBe('bottom-end');
     expect($('#pp-menu').data.items.map((row) => row.value)).toEqual(['ppDelete']);
-    expect(all('[data-act="ppPick"], .mi-acts')).toEqual([]);
+    expect(all('.mi-acts')).toEqual([]);
+    expect(($('#ch-composer').data as unknown as Json).disabled).toBe('보관한 프로젝트에는 말할 수 없습니다');
     $('[data-act="ppRevive"]').click();
     expect(last()).toMatchObject({ url: `/api/projects/${ID}/archive`, body: { archived: false } });
     await last().answer(200, { ok: true, project: { ...PROJECT, rev: 2 } });
-    expect(shown('#cb')).toBe(true);
+    expect(($('#ch-composer').data as unknown as Json).disabled).toBe(false);
     expect($('#pp-menu').data.items.map((row) => row.value)).toEqual(['ppArchive', 'ppDelete']);
   });
 
@@ -1205,6 +1159,17 @@ describe('archiving, deleting, settings', () => {
     expect(last()).toMatchObject({ method: 'PATCH', body: { rev: 1, patch: { model: null } } });
     expect(Object.keys(last().body.patch as Json)).toEqual(['model']);
   });
+
+  it('the chat’s own model and effort are set apart from those of the tasks (O19)', async () => {
+    await open(viewOf([], { model: 'opus', effort: 'low' }));
+    $('#pp-settings').click();
+    await flush();
+    pick('#pf-chat-model', 'haiku');
+    pick('#pf-chat-effort', 'low');
+    submit('#pf');
+    expect(last()).toMatchObject({ method: 'PATCH', body: { rev: 1 } });
+    expect(last().body.patch).toEqual({ chatModel: 'haiku', chatEffort: 'low' });
+  });
 });
 
 describe('someone else’s project', () => {
@@ -1226,35 +1191,32 @@ describe('someone else’s project', () => {
     expect($('#pp-owner').textContent).toBe('만든 사람 Kim');
     expect(texts('#pg-running-rows .pt-title')).toEqual(['Task 1']);
     expect($('#pg-answer-l').textContent).toBe('답이 필요함');
-    for (const sel of ['#pp-settings', '#pp-menu', '#pp-side', '#pp-tab-memory', '#pp-tab-people'])
+    for (const sel of ['#pp-settings', '#pp-menu', '#pp-tab-context', '#pp-tab-people'])
       expect(shown(sel), sel).toBe(false);
     expect(server.reads.filter((url) => /memory|people/.test(url))).toEqual([]);
-    expect(shown('#cb')).toBe(true);
   });
 
-  it('a command says before it goes that its owner is asked, and after it that it waits', async () => {
+  it('they are told before they write that its owner is asked, and after it that it waits', async () => {
     await open(guestView([task('1', 'running')]));
-    expect(texts('#cb-about p')).toEqual([
-      '프로젝트를 만든 Kim님에게 먼저 묻습니다. 허락하면 내 계정으로 새 작업을 시작합니다.',
+    expect(texts('#ch-about p')).toEqual([
+      '프로젝트를 만든 Kim님에게 먼저 묻습니다. 허락하면 내 계정과 비용으로 답하고 작업을 시킵니다.',
     ]);
-    type('#cb-text', 'Fix the login');
-    submit('#cb');
-    await last().answer(200, { ok: true, status: 'held', permalink: 'https://acme.slack.com/archives/C0PRIVATE/p1' });
-    expect($('#cb-note').textContent).toContain('Kim님의 허락을 기다립니다. 허락하면 새 작업을 시작합니다.');
-    expect(all('#pg-running-rows .pt-title')).toHaveLength(1); // no task is starting
-
-    $('[data-act="ppPick"]').click();
-    expect(texts('#cb-about p')).toEqual(['프로젝트를 만든 Kim님에게 먼저 묻습니다. 허락하면 이 작업에 전달합니다.']);
-    type('#cb-text', 'And the tests');
-    submit('#cb');
-    await last().answer(200, { ok: true, pendingApproval: true });
-    expect($('#cb-note').textContent).toContain('Kim님의 허락을 기다립니다. 허락하면 이 작업에 전달합니다.');
+    const held = { id: 'u1', at: 1, by: 'person', text: 'Fix it', name: 'Lee', mine: true, state: 'held' };
+    await push({ type: 'chat', chat: { posts: [held], more: false } });
+    expect(texts('#ch-posts .ch-line')).toEqual(['Kim님의 허락을 기다립니다. 허락하면 답합니다']);
+    expect(all('#ch-posts button')).toEqual([]);
   });
 
-  it('let into one task: no word of asking for that one', async () => {
-    await open(guestView([task('1', 'running', { asks: undefined })]));
-    $('[data-act="ppPick"]').click();
-    expect(texts('#cb-about p')).toEqual([]);
+  it('what waits in the chat is answered under the words it is about, and not a second time elsewhere', async () => {
+    const asks = [ask('r1', { posts: ['u1', 'u2'], count: 2, sessionKey: 'project-chat:prj_1' })];
+    await open(viewOf([], {}, { asks }));
+    const held = (id: string) => ({ id, at: 1, by: 'person', text: id, name: '<i>Lee</i>', state: 'held' });
+    await push({ type: 'chat', chat: { posts: [held('u1'), held('u2')], more: false } });
+    expect(all('#ch-posts i')).toEqual([]);
+    expect(shown('#pa')).toBe(false);
+    expect(all('#ch-posts .ch-ask')).toHaveLength(1);
+    $('#ch-posts > li:last-child [data-decision="approve"]').click();
+    expect(last()).toMatchObject({ url: `/api/projects/${ID}/asks/r1`, body: { decision: 'approve', revision: 2 } });
   });
 
   it('an admin is offered 관리자 모드, and in it instructs without asking', async () => {
@@ -1265,10 +1227,9 @@ describe('someone else’s project', () => {
         admin: true,
       },
     );
-    expect(texts('#cb-about p')).toHaveLength(2);
-    $('#cb-about [data-act="peAdmin"]').click();
-    expect(texts('#cb-about p')).toEqual([
-      '관리자 모드라서 묻지 않고 바로 지시합니다. 허락 목록에 내 이름이 함께 올라갑니다.',
+    $('#ch-about [data-act="peAdmin"]').click();
+    expect(texts('#ch-about p')).toEqual([
+      '관리자 모드라서 묻지 않고 바로 답합니다. 지시한 작업의 허락 목록에 내 이름이 올라갑니다.',
     ]);
   });
 
@@ -1335,15 +1296,6 @@ describe('someone else’s project', () => {
     expect(last()).toMatchObject({ url: `/api/projects/${ID}/share`, body: { share: 'all' } });
     await last().answer(200, { ok: true, project: { ...PROJECT, share: 'all', rev: 2 } });
     expect(picked().map(({ value }) => value)).toEqual(['all']);
-  });
-
-  it('a task that waits for its turn in the line is one row, whichever address its start came back with', async () => {
-    await open();
-    type('#cb-text', 'Fix the login');
-    submit('#cb');
-    await last().answer(200, { ok: true, sessionKey: 'C0PRIVATE-9' });
-    await newView(viewOf([task('9', 'running', { note: 'queued', sessionKey: undefined, threadKey: 'C0PRIVATE-9' })]));
-    expect(texts('#pg-running-rows .pt-title')).toEqual(['Task 9']);
   });
 });
 
@@ -1470,32 +1422,39 @@ describe('the project’s cron jobs', () => {
   });
 });
 
-describe('a task beside the page', () => {
+describe('a task beside the chat', () => {
   const card = `/dashboard/U0OWNER?session=C0PRIVATE-t1`;
   const click = (sel: string, init: object = {}) => {
     const { MouseEvent } = globalThis as unknown as { MouseEvent: new (type: string, init: object) => object };
     return $(sel).dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ...init }));
   };
+  const reading = () => $('#pp').classList.contains('is-reading');
 
-  it('its title opens the card over the page, and the card’s own way out closes it', async () => {
+  it('takes the place of the list, not of the chat; both ways out bring the list back', async () => {
     await open(viewOf([task('t1', 'answer', { note: 'question' })]));
     expect(click('.pt-title')).toBe(false);
-    expect($('#task-sheet').open).toBe(true);
+    expect([reading(), shown('#ts')]).toEqual([true, true]);
     expect(attr('#ts-body iframe', 'src')).toBe(card);
     expect($('#ts-name').textContent).toBe('Task t1');
-    const frame = $('#ts-body iframe') as unknown as { contentWindow: unknown };
+    const frame = $('#ts-body iframe');
+    await newView(viewOf([task('t1', 'running')]));
+    expect($('#ts-body iframe')).toBe(frame);
     const say = (source: unknown) =>
       dom.window.dispatchEvent(
         Object.assign(new dom.Event('message'), { source, data: { type: 'soma-panel-closed' } }),
       );
     say({});
-    expect($('#task-sheet').open).toBe(true);
-    say(frame.contentWindow);
-    expect($('#task-sheet').open).toBe(false);
+    expect(reading()).toBe(true);
+    say((frame as unknown as { contentWindow: unknown }).contentWindow);
+    expect(reading()).toBe(false);
     expect(all('#ts-body iframe')).toEqual([]);
+    click('.pt-title');
+    $('#ts-back').click();
+    expect(reading()).toBe(false);
+    expect(focused()).toBe('task:t1');
   });
 
-  it('a new tab, a narrow window and any other link go where they always did', async () => {
+  it('a key that means elsewhere, and any other link, go where they always did', async () => {
     await open(
       viewOf([task('t1', 'done', { links: [{ kind: 'pr', url: 'https://github.com/acme/web/pull/7', label: '#7' }] })]),
     );
@@ -1503,12 +1462,98 @@ describe('a task beside the page', () => {
       expect(click('.pt-title', init), JSON.stringify(init)).toBe(true);
     }
     expect(click('.pt-foot a')).toBe(true);
-    const view = dom.window as unknown as { innerWidth: number };
-    const wide = view.innerWidth;
-    view.innerWidth = 400;
-    expect(click('.pt-title')).toBe(true);
-    view.innerWidth = wide;
-    expect($('#task-sheet').open).toBe(false);
+    expect(reading()).toBe(false);
+  });
+
+  it('the address names it; one that is not there, or not the viewer’s to read, says so', async () => {
+    await open(viewOf([task('t1', 'running')]), memoryOf(), { hash: '#task=t1' });
+    expect(attr('#ts-body iframe', 'src')).toBe(card);
+    await open(viewOf(), memoryOf(), { hash: '#task=t1' });
+    expect($('#ts-none').textContent).toContain('이 프로젝트에 없는 작업이거나');
+    await open(viewOf([task('t1', 'running', { closed: true, sessionKey: undefined })]), memoryOf(), {
+      hash: '#task=t1',
+    });
+    expect($('#ts-none').textContent).toContain('비공개 채널이나 DM');
+    expect(all('#ts-body iframe')).toEqual([]);
+  });
+});
+
+describe('a closed task', () => {
+  it('is opened again from its row, once however often it is pressed, and then read beside the chat', async () => {
+    const closed = task('1', 'done', { sessionKey: undefined, over: true, reopen: true });
+    const failed = task('2', 'done', { sessionKey: undefined, over: true, reopen: true });
+    await open(viewOf([closed, failed, task('3', 'done', { sessionKey: undefined, over: true })]));
+    expect(all('[data-act="ppReopen"]')).toHaveLength(2);
+    pressOn('[data-act="ppReopen"][data-task="2"]');
+    expect(last()).toMatchObject({ method: 'POST', url: `/api/projects/${ID}/tasks/2/reopen` });
+    await last().answer(422, { error: '대화 기록이 없어요', code: 'transcript_missing' });
+    expect(said).toEqual([
+      expect.objectContaining({ tone: 'error', description: expect.stringContaining('대화 기록이 없어요') }),
+    ]);
+    expect(shown('#ts')).toBe(false);
+
+    pressOn('[data-act="ppReopen"][data-task="1"]');
+    pressOn('[data-act="ppReopen"][data-task="1"]');
+    expect(writes).toHaveLength(2);
+    // It comes back under another number: the old one still names it.
+    server.view = viewOf([task('1b', 'resting', { title: 'Task 1', earlier: ['1'] }), failed]);
+    await last().answer(200, { ok: true, taskId: '1b', sessionKey: 'C0PRIVATE-1b', reopened: true });
+    expect(texts('#pg-resting-rows .pt-title')).toEqual(['Task 1']);
+    expect(shown('#ts')).toBe(true);
+    expect(attr('#ts-body iframe', 'src')).toContain('C0PRIVATE-1b');
+  });
+
+  it('is found under the number it had before it was opened again', async () => {
+    const again = task('1b', 'resting', { title: 'Task 1', earlier: ['1'], sessionKey: 'C0PRIVATE-1b' });
+    await open(viewOf([again]), memoryOf(), { hash: '#task=1' });
+    expect(attr('#ts-body iframe', 'src')).toContain('C0PRIVATE-1b');
+  });
+
+  it('one whose instruction the bot did not live to answer says which', async () => {
+    await open(viewOf([task('1', 'answer', { note: 'interrupted', lost: 'Count the leaks' })]));
+    expect(texts('.pt-say')).toEqual(['봇이 종료되어 답을 만들지 못했습니다: Count the leaks']);
+  });
+});
+
+describe('what stands beside the chat', () => {
+  const at = () => $('#pp').getAttribute('data-tab');
+
+  it('the tasks first; each tab by itself, by its address and by the arrow keys', async () => {
+    await open();
+    expect(at()).toBe('tasks');
+    $('#pp-tab-usage').click();
+    expect(at()).toBe('usage');
+    expect(all('[role="tab"][aria-selected="true"]').map((tab) => tab.getAttribute('id'))).toEqual(['pp-tab-usage']);
+    press('#pp-tab-usage', 'ArrowLeft');
+    expect(at()).toBe('crons');
+    await open(viewOf(), memoryOf(), { hash: '#memory' });
+    expect(at()).toBe('context');
+  });
+
+  it('on a phone the chat is the first tab, and a task, its list and the chat are one press apart (S16)', async () => {
+    const narrow = vi.spyOn(dom.window as unknown as { matchMedia: () => object }, 'matchMedia');
+    narrow.mockReturnValue({ matches: false, addEventListener: () => {} });
+    try {
+      const chat = { posts: [{ id: 'a1', at: 1, by: 'project', text: 'Two.', tasks: [{ taskId: '1', how: 'new' }] }] };
+      await open(viewOf([task('1', 'running'), task('2', 'running')]), memoryOf(), { chat });
+      expect(at()).toBe('chat');
+      $('#ch-posts .ch-chip').click();
+      expect([at(), shown('#ts')]).toEqual(['tasks', true]);
+      $('#ts-back').click();
+      expect([at(), texts('.pt-title')]).toEqual(['tasks', ['Task 1', 'Task 2']]);
+      $('#pp-tab-chat').click();
+      expect(at()).toBe('chat');
+      // The frame of the task is still closing.
+      await flush();
+    } finally {
+      narrow.mockRestore();
+    }
+  });
+
+  it('the instructions and the memory are no tab for someone who may not read them', async () => {
+    await open(guestView(), memoryOf(), { hash: '#context' });
+    expect(at()).toBe('tasks');
+    expect(shown('#pp-tab-context')).toBe(false);
   });
 });
 
@@ -1548,6 +1593,24 @@ describe('what the project used', () => {
       'Taskt3——$1.50—',
     ]);
     expect(shown('#us-mine')).toBe(false);
+  });
+
+  it('the chat itself is one line, apart from the tasks', async () => {
+    const usage = { tokens: tokens(1000), prs: 0, added: 0, removed: 0, files: 0, pages: 0 };
+    const chatUsage = { tokens: tokens(500), costUsd: 0.42, turns: 7 };
+    await open(viewOf([task('t1', 'done', { tokens: tokens(500) })], {}, { usage, chatUsage }));
+    expect(texts('#us-rows tr').map((row) => row.replace(/\s/g, ''))).toEqual([
+      '프로젝트채팅답과보고7번5천$0.4250%',
+      'Taskt1—5천$1.5050%',
+    ]);
+  });
+
+  it('a chat that cannot be read is said to be missing from the sum', async () => {
+    const usage = { tokens: tokens(1000), prs: 0, added: 0, removed: 0, files: 0, pages: 0 };
+    await open(viewOf([task('t1', 'done', { tokens: tokens(500) })], {}, { usage }));
+    expect(shown('#us-unread')).toBe(false);
+    await open(viewOf([task('t1', 'done', { tokens: tokens(500) })], {}, { usage, chatUnread: true }));
+    expect(shown('#us-unread')).toBe(true);
   });
 
   it('someone else is told that it counts what they see; nothing used is no bar', async () => {

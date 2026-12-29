@@ -481,6 +481,25 @@ describe('SlackHandler — a project’s task', () => {
     expect(projectMembershipOf('task_plain')).toBeUndefined();
   });
 
+  describe('an order of the project’s chat', () => {
+    it('of someone its owner let in for these words starts a new task without asking again', async () => {
+      const fresh = { projectId: project.id, thread_ts: '901.001', ts: '901.001', user: OTHER };
+      inner.claudeHandler.getSession.mockReturnValue(undefined);
+      expect(inner.ownerApprovalHold(message(fresh))).toMatchObject({ project: { id: project.id } });
+      const letIn = message({ ...fresh, routeContext: { projectLetInBy: OWNER } });
+      expect(inner.ownerApprovalHold(letIn)).toBeUndefined();
+      expect(inner.letNewTaskInBy(letIn)).toBe(OWNER);
+    });
+
+    it('that waits in the thread’s queue is found there by its number, until it is cancelled', () => {
+      const items = [{ state: 'queued', message: { dashboardClientRef: 'o-1' } }];
+      vi.spyOn(handler, 'getFollowupView').mockReturnValue({ sessionKey: KEY, items } as any);
+      expect([handler.queuedSend(KEY, 'o-1'), handler.queuedSend(KEY, 'o-2')]).toEqual([true, false]);
+      items[0].state = 'cancelled';
+      expect(handler.queuedSend(KEY, 'o-1')).toBe(false);
+    });
+  });
+
   describe('a new card that may not start', () => {
     /** What the handler gives the initializer, which this file replaces. */
     const refuse = (sessionKey: string, notice: string) => initializerDeps.newCardRefused(sessionKey, notice);

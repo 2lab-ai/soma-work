@@ -4415,6 +4415,12 @@ export class SlackHandler {
     return queue.sessionSnapshot(sessionKey);
   }
 
+  /** The session's queue has the message a host sent under this ref: it waits there, or it went from there to a turn. */
+  queuedSend(sessionKey: string, clientRef: string): boolean {
+    const items = this.getFollowupView(sessionKey)?.items ?? [];
+    return items.some((item) => item.state !== 'cancelled' && item.message.dashboardClientRef === clientRef);
+  }
+
   /**
    * Does a turn hold this session right now — dispatched and not yet settled?
    * A message sent now waits in the queue (or is pushed into that turn); it does
@@ -4591,10 +4597,16 @@ export class SlackHandler {
     return { approvals, sessionKey, project: { id: project.id } };
   }
 
-  /** Who let this new task of someone else's project start: the person who answered the ask, or an admin in 관리자 모드. */
+  /**
+   * Who let this new task of someone else's project start: the person who answered the ask (here, or in the project's
+   * chat), or an admin in 관리자 모드.
+   */
   private letNewTaskInBy(event: MessageEvent): string | undefined {
-    const route = event.routeContext as { cronFire?: boolean; cronLetInBy?: string } | undefined;
+    const route = event.routeContext as
+      | { cronFire?: boolean; cronLetInBy?: string; projectLetInBy?: string }
+      | undefined;
     if (event.synthetic && route?.cronFire && route.cronLetInBy) return route.cronLetInBy;
+    if (route?.projectLetInBy) return route.projectLetInBy;
     if (isAdminModeRoute(event) && getAdminUsers().has(event.user)) return event.user;
     return this.instructionApprovals?.letNewTaskIn({
       approvalId: (event.routeContext as { instructionApprovalId?: string } | undefined)?.instructionApprovalId,

@@ -2,17 +2,24 @@
  * The project pages on a real dashboard server, for looking at them in a browser and for screenshots: the real web
  * server, routes, session registry and project vault (scratch data directory), with a person whose project has a task
  * in every group, one the bot was killed in and a closed one to open again, cron jobs and what it used, and someone else
- * who asks to add to it (`signInOther`). Sending a command or starting a task is a stub that answers and moves the board.
+ * who asks to add to it (`signInOther`).
+ *
+ * The project's chat is the real one with the bot's own host (`createChatHost`); the threads are stand-ins: a task it
+ * starts or instructs works for `TASK_MS` (6 s) and answers with a line of its own. The chat thinks with `CHAT_MODEL`
+ * through the llmux at `ANTHROPIC_BASE_URL`; without it a small script answers, and nothing leaves the machine.
  *
  * Run from the repo root (it prints `READY {…}` with a sign-in URL and the ids once it listens):
- *   SOMA_CONFIG_DIR=$TMP/cfg DATA_DIR=$TMP/data CONVERSATION_VIEWER_PORT=33991 CONVERSATION_VIEWER_TOKEN=tok \
+ *   SOMA_CONFIG_DIR=$(mktemp -d) CONVERSATION_VIEWER_PORT=33991 CONVERSATION_VIEWER_TOKEN=tok \
  *   DASHBOARD_JWT_SECRET=secret npx tsx scripts/projects-page-server.ts
  */
+
+import { useScratchFolder } from './scratch-folder';
 
 const OWNER = 'U0PROJECTS';
 const OTHER = 'U0SOMEONE';
 
 async function main() {
+  useScratchFolder();
   // The English catalogs, as src/index.ts loads them: an en cookie sees the page in English.
   await import('@soma/common/i18n-en');
   const { SessionRegistry } = await import('../src/session-registry');
@@ -25,7 +32,7 @@ async function main() {
   const { joinNewCard, recordProjectTask } = await import('../src/projects/task');
   const { setTaskSessions } = await import('../src/projects/lifecycle');
   const { openRecordedTurn, settleCutTurns, startedTurn } = await import('../src/projects/cut-turns');
-  const { setTaskReviver } = await import('../src/projects/reopen');
+  const { reopenProjectTask, setTaskReviver } = await import('../src/projects/reopen');
   const { upsertChannel } = await import('../src/channel-registry');
   const { buildThreadPermalink, setSlackWorkspaceUrl } = await import('../src/turn-notifier');
 
@@ -76,7 +83,11 @@ async function main() {
     title: string,
     set: (session: ReturnType<typeof registry.createSession>) => void,
     hoursAgo = 1,
-    { owner, projectId, channel } = { owner: OWNER, projectId: project.id, channel: 'C0GENERAL' },
+    { owner, projectId, channel, letInBy }: { owner: string; projectId: string; channel: string; letInBy?: string } = {
+      owner: OWNER,
+      projectId: project.id,
+      channel: 'C0GENERAL',
+    },
   ) => {
     n += 1;
     const threadTs = `1760000${String(n).padStart(3, '0')}.000100`;
@@ -98,6 +109,7 @@ async function main() {
       projectId,
       speaker: owner,
       request: session.initialInstruction,
+      letInBy,
     });
     if (refused) throw new Error(refused.text);
     set(session);
@@ -130,6 +142,20 @@ async function main() {
         ],
       } as never,
     };
+  });
+  const asks = task('배송 메모 저장하기', (s) => {
+    s.activityState = 'working';
+  });
+  const { PERMISSION_PROMPT_KIND, sharedStore } = await import('somalib/permission/shared-store');
+  await sharedStore.storePendingApproval('example-permission', {
+    kind: PERMISSION_PROMPT_KIND,
+    tool_name: 'Bash',
+    input: { command: 'npm publish --dry-run' },
+    channel: asks.session.channelId,
+    thread_ts: asks.session.threadTs,
+    user: OWNER,
+    created_at: Date.now(),
+    expires_at: Date.now() + 86_400_000,
   });
   task(
     '주소 검색 오류 고치기',
@@ -314,13 +340,9 @@ async function main() {
   });
   dashboard.setDashboardCommandHandler(async (key, message) => {
     console.log(`COMMAND ${JSON.stringify({ key, message })}`);
-    const session = registry.getSessionByKey(key);
-    if (!session) return;
-    session.activityState = 'working';
-    session.lastActivity = new Date();
-    dashboard.broadcastSingleSessionUpdate(key);
+    await works(key, message);
   });
-  dashboard.setDashboardNewTaskProvider({
+  const newTasks = {
     context: async () => ({
       models: [
         { nickname: 'opus', model: 'claude-opus-4-6', label: 'Opus', effortLevels: ['low', 'medium', 'high', 'max'] },
@@ -340,25 +362,237 @@ async function main() {
       usage: { scope: 'shared-pool', source: null, fetchedAt: null },
       limits: NEW_TASK_LIMITS,
     }),
-    start: async (_userId: string, submission: { prompt: string; channelId: string; projectId?: string }) => {
-      console.log(`NEW_TASK ${JSON.stringify(submission)}`);
+    start: async (userId: string, submission: import('../src/conversation/new-task').NewTaskSubmission) => {
+      const { projectOrder, prompt } = submission;
+      console.log(`NEW_TASK ${JSON.stringify({ title: projectOrder?.title, prompt })}`);
       const made = task(
-        submission.prompt.slice(0, 60),
+        projectOrder?.title ?? prompt.slice(0, 60),
         (s) => {
           s.activityState = 'working';
+          s.initialInstruction = prompt;
+          s.taskUsage = undefined;
         },
         0,
+        {
+          owner: userId,
+          projectId: submission.projectId ?? project.id,
+          channel: 'C0GENERAL',
+          letInBy: projectOrder?.letInBy,
+        },
       );
-      dashboard.broadcastSessionUpdate();
+      await works(made.key, prompt, projectOrder?.id);
       return {
         status: 'running',
         channel: submission.channelId,
         threadTs: made.session.threadTs,
         sessionKey: made.key,
         permalink: buildThreadPermalink('C0GENERAL', made.session.threadTs as string) ?? undefined,
-      };
+      } as never;
     },
-  } as never);
+  };
+  dashboard.setDashboardNewTaskProvider(newTasks as never);
+
+  // ── The chat ──
+  const recorder = await import('../src/conversation/recorder');
+  const { boardsOnce } = await import('../src/conversation/project-views');
+  const { createChatHost } = await import('../src/projects/chat/host');
+  const { ProjectChats } = await import('../src/projects/chat/service');
+  const { projectChatChanged, setProjectChats } = await import('../src/projects/chat/active');
+  const { leaveFor, tellProjectChat } = await import('../src/projects/chat/wire');
+  const { runHostToolTurn } = await import('../src/agent-runtime/host-tool-turn');
+  const { calculateTokenCost } = await import('../src/metrics/model-registry');
+  const { assertLlmuxAnswers } = await import('../src/auth/llmux-reachable');
+  const { buildQueryEnv } = await import('../src/auth/query-env-builder');
+  const { InstructionApprovals, setInstructionApprovals } = await import('../src/instruction-approval');
+  const approvals = new InstructionApprovals({
+    storeFile: `${DATA_DIR}/projects-page-asks.json`,
+    getSession: (key) => registry.getSessionByKey(key),
+    saveSessions: () => {},
+    isTrusted: () => false,
+    trust: () => {},
+    release: async () => {},
+    broadcast: () => dashboard.broadcastSessionUpdate(),
+  });
+  setInstructionApprovals(approvals);
+  dashboard.setDashboardInstructionApprovals(approvals);
+
+  const finals = new Map<string, string>();
+  const TASK_MS = Number(process.env.TASK_MS || 6_000);
+  const saidOf = (title: string, text: string): string => {
+    if (!/리뷰/.test(title) || !/리뷰해/.test(text)) {
+      return `${title} 작업을 마쳤습니다. 바꾼 것 두 가지:\n1. 요청한 부분을 고쳤습니다.\n2. 테스트를 더해 모두 통과합니다.`;
+    }
+    const found = /web/i.test(title)
+      ? '1. 장바구니 합계가 소수점에서 틀립니다 (cart.ts).'
+      : '1. 주문 취소가 두 번 눌리면 환불이 두 번 나갑니다 (refund.ts).\n2. 주문 목록의 페이지 크기에 상한이 없습니다.';
+    return `리뷰를 마쳤습니다. 코드는 바꾸지 않았습니다. 찾은 것:\n${found}`;
+  };
+  /** A stand-in for the agent in a thread: it takes the message, works for a while and answers. */
+  async function works(key: string, text: string, clientRef?: string): Promise<void> {
+    const session = registry.getSessionByKey(key);
+    if (!session) return;
+    session.conversationId ??= recorder.createConversation(
+      session.channelId,
+      session.threadTs ?? '',
+      session.ownerId,
+      session.ownerName ?? '',
+      session.title,
+    );
+    const conversationId = session.conversationId as string;
+    recorder.recordUserTurn(conversationId, text, session.ownerName, session.ownerId, undefined, { clientRef });
+    session.activityState = 'working';
+    session.actionPanel = undefined;
+    session.lastActivity = new Date();
+    recordProjectTask(session, key);
+    dashboard.broadcastSessionUpdate();
+    setTimeout(() => {
+      const said = saidOf(session.title ?? '', text);
+      finals.set(conversationId, said);
+      recorder.recordAssistantTurn(conversationId, said);
+      session.activityState = 'idle';
+      session.executiveSummary = { tldr: [said.split('\n')[0]] } as never;
+      session.lastActivity = new Date();
+      recordProjectTask(session, key);
+      dashboard.broadcastSessionUpdate();
+      tellProjectChat(session, { outcome: 'completed' });
+    }, TASK_MS).unref();
+  }
+
+  type Think = Parameters<Parameters<typeof createChatHost>[0]['think']>[0];
+  const model = process.env.CHAT_MODEL;
+  /** Without a model: enough to see the page move. */
+  async function scripted({ tools, content, onText }: Think) {
+    const pause = () => new Promise((resolve) => setTimeout(resolve, 700));
+    const use = async (name: string, args: Record<string, unknown>) => {
+      await tools.find((tool) => tool.name === name)?.run(args);
+      await pause();
+    };
+    const last = content.map((block) => (block.type === 'text' ? block.text : '')).slice(-1)[0] ?? '';
+    await use('list_tasks', { words: '' });
+    let text = '지금은 결제 단계 합치기가 진행 중이고, 나머지는 쉬고 있습니다.';
+    if (last.includes('<task-news>')) text = '**끝난 것**\n- 맡긴 작업이 끝났습니다. 아래에서 결과를 볼 수 있습니다.';
+    else if (/해\s?줘|고쳐|만들/.test(last)) {
+      await use('start_task', { title: '영수증 화면 문구 고치기', context: '결제 화면과 같은 말투로 쓴다.' });
+      text = '새 작업을 만들어 시켰습니다. 끝나면 여기에 알려 드릴게요.';
+    }
+    for (let n = 6; n < text.length; n += 6) {
+      onText?.(text.slice(0, n));
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    }
+    return { end: 'done' as const, text };
+  }
+  const cwd = `${DATA_DIR}/chat-cwd`;
+  (await import('node:fs')).mkdirSync(cwd, { recursive: true });
+  const keyOf = (taskId: string) => {
+    const session = registry.getSessionByTaskId(taskId);
+    return session?.channelId ? registry.getSessionKey(session.channelId, session.threadTs) : undefined;
+  };
+  const chats = new ProjectChats(
+    createChatHost({
+      board: (at) => boardsOnce()(at),
+      live: (taskId) => {
+        const key = keyOf(taskId);
+        const live = key ? dashboard.liveCardOf(key) : undefined;
+        return key && live ? { key, ...live } : undefined;
+      },
+      goesOn: dashboard.cardGoesOn,
+      taskAt: (key) => registry.getSessionByKey(key)?.taskId,
+      readWorkLog: async (id) => {
+        const text = finals.get(id);
+        return { entries: text ? [{ kind: 'final', text, seq: 1 } as never] : [], hasMore: false };
+      },
+      readTurns: async (id) => (await recorder.getConversation(id))?.turns ?? [],
+      newTasks: newTasks as never,
+      launched: () => {},
+      send: async ({ sessionKey, text, order, onAccepted }) => {
+        console.log(`TO_TASK ${JSON.stringify({ title: order.title, text })}`);
+        await works(sessionKey, text, order.id);
+        onAccepted();
+      },
+      queuedSend: () => false,
+      reopen: (at, taskId, by) => reopenProjectTask(at.id, taskId, by),
+      leaveFor,
+      nameOf: (user) => names[user] ?? user,
+      // With a real model through llmux or not at all (rules/auth.md).
+      account: async () => {
+        if (model) await assertLlmuxAnswers();
+        return { env: { ...buildQueryEnv().env, HOME: cwd } };
+      },
+      modelOf: () => ({ model: model ?? 'none', effort: 'medium' }),
+      think: (input) => (model ? runHostToolTurn({ ...input, cwd, prices: { calculateTokenCost } }) : scripted(input)),
+      heard: projectChatChanged,
+    }),
+    DATA_DIR,
+  );
+  setProjectChats(chats);
+  let due: ReturnType<typeof setTimeout> | undefined;
+  dashboard.onBoardChange(() => {
+    due ??= setTimeout(() => {
+      due = undefined;
+      chats.look();
+    }, 500);
+  });
+
+  // What was said before, unless the folder has it already.
+  const chat = chats.chat(project.id);
+  if (!chat.read().posts.length && process.env.EMPTY_CHAT !== '1') {
+    const taskOf = (title: string) => vault.tasks(project.id).find((record) => record.title === title)?.taskId;
+    const usage = {
+      tokens: { input: 1_200, output: 640, cacheWrite: 9_800, cacheRead: 21_000 },
+      costUsd: 0.06,
+    };
+    const talk = (words: string, text: string, tasks: [string, 'new' | 'again' | 'report'][], more = {}) => {
+      const said = words ? chat.say({ userId: OWNER, text: words }).post : undefined;
+      const turn = chat.startTurn({
+        kind: said ? 'person' : 'report',
+        userId: OWNER,
+        postIds: said ? [said.id] : [],
+        eventIds: [],
+      });
+      chat.endTurn(turn.id, {
+        posts: 'answered',
+        usage,
+        post: {
+          id: `a-${turn.id.slice(2)}`,
+          text,
+          tasks: tasks.map(([title, how]) => ({ taskId: taskOf(title), how })),
+          ...more,
+        },
+      });
+    };
+    talk(
+      '결제 단계를 한 화면으로 줄이고 싶어. 카드사별 할부 규칙도 먼저 알아봐 줘',
+      '서로 기다릴 일이 없어서 두 작업으로 나눠 동시에 시작했습니다. 할부 규칙은 조사만 하고, 화면은 바로 합칩니다.',
+      [
+        ['결제 단계 한 화면으로 합치기', 'new'],
+        ['카드사별 할부 규칙 조사', 'new'],
+      ],
+    );
+    talk(
+      '',
+      '할부 규칙 조사가 끝났습니다.\n\n**끝난 것**\n- 카드사 7곳의 할부 규칙 표. 무이자는 4곳만 5만 원부터입니다.\n\n**하는 중**\n- 결제 단계 합치기',
+      [['카드사별 할부 규칙 조사', 'report']],
+      {
+        suggestions: [
+          {
+            id: 's-0000000000000001',
+            title: '할부 규칙을 결제 화면에 반영하기',
+            context: '무이자가 되는 카드사만 5만 원부터 무이자 표시를 보여 준다.',
+            rootPostId: 'u-1',
+            words: '카드사별 할부 규칙도 먼저 알아봐 줘',
+            state: 'open',
+          },
+        ],
+      },
+    );
+    talk(
+      '요약 카드도 만들어 줘. 금액은 서버 값을 그대로 쓰고',
+      '금액 계산을 서버로 옮기던 작업이 그 파일을 알고 있지만 이미 병합됐습니다. 요약 카드는 새 작업으로 시작했습니다.',
+      [['결제 요약 카드 만들기', 'new']],
+    );
+    chat.open();
+  }
+  await chats.boot();
 
   await webServer.startWebServer({ listen: true });
   const signIn = (user: string) =>

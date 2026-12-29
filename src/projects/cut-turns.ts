@@ -13,7 +13,7 @@
  */
 
 import { Logger } from '../logger';
-import { firstLineOf, REQUEST_MAX } from './task';
+import { requestLine } from './task';
 import { projectVault, type RecordedTurn, type TaskCut } from './vault';
 
 const logger = new Logger('ProjectTurns');
@@ -34,7 +34,7 @@ export function startedTurn(event: OpeningMessage): RecordedTurn {
   lastAt = Math.max(Date.now(), lastAt + 1);
   const route = event.routeContext as { hostTurn?: boolean } | undefined;
   // The words of the host's own turns are no person's instruction.
-  const request = event.synthetic || route?.hostTurn ? '' : firstLineOf(event.text, REQUEST_MAX);
+  const request = event.synthetic || route?.hostTurn ? '' : requestLine(event.text);
   return {
     at: lastAt,
     ...(event.user ? { by: event.user } : {}),
