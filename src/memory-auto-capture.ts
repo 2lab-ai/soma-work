@@ -12,6 +12,8 @@
  * Both paths are wrapped so a failure never propagates into the turn or the
  * session-cleanup loop.
  */
+
+import { redactMemoryText } from '@soma/common/logger';
 import * as fs from 'fs';
 import * as path from 'path';
 import { memoryRoot } from 'somalib/model-commands/hierarchical-memory-store';
@@ -49,25 +51,6 @@ function clip(s: string, n: number): string {
   return t.length > n ? `${t.slice(0, n)}…` : t;
 }
 
-// Best-effort redaction of obvious secrets before they land in on-disk memory.
-// Not a security boundary — a cheap guard against the most common token shapes
-// leaking into the episodic log from a user message or tool output.
-const SECRET_PATTERNS: RegExp[] = [
-  /\b(?:sk|pk|rk)-[A-Za-z0-9_-]{16,}\b/g, // OpenAI-style keys
-  /\bgh[posu]_[A-Za-z0-9]{20,}\b/g, // GitHub tokens
-  /\bxox[abprs]-[A-Za-z0-9-]{10,}\b/g, // Slack tokens
-  /\bAKIA[0-9A-Z]{16}\b/g, // AWS access key id
-  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, // JWT
-  /\b[Bb]earer\s+[A-Za-z0-9._-]{20,}\b/g, // Bearer tokens
-  /\b[A-Fa-f0-9]{40,}\b/g, // long hex secrets (sha/api)
-];
-
-function redactSecrets(s: string): string {
-  let out = s;
-  for (const re of SECRET_PATTERNS) out = out.replace(re, '[REDACTED]');
-  return out;
-}
-
 // Host-generated turn re-injections are NOT user asks — capturing them as
 // "Ask:" floods the episodic log with boilerplate (observed: a stalled goal
 // loop wrote ~15/20 entries in one day, all "[goal-continuation] Continue
@@ -94,8 +77,9 @@ export function captureTurnEpisodic(userId: string, userText: string, assistantT
   if (isSystemReinjection(userText)) return;
   queueMicrotask(() => {
     try {
-      const ask = redactSecrets(clip(cleanUserText(userText), USER_TEXT_CAP));
-      const did = redactSecrets(clip(assistantText, ASSISTANT_TEXT_CAP));
+      // Redacted before it is cut: a token cut short no longer looks like one, and its first part would be kept.
+      const ask = clip(redactMemoryText(cleanUserText(userText)), USER_TEXT_CAP);
+      const did = clip(redactMemoryText(assistantText), ASSISTANT_TEXT_CAP);
       if (!ask && !did) return;
       const body = [ask ? `**Ask:** ${ask}` : '', did ? `**Did:** ${did}` : ''].filter(Boolean).join('\n');
       hierarchicalMemoryStore.appendEpisodic(userId, body);

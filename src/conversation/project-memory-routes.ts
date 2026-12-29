@@ -1,5 +1,5 @@
 /**
- * Shared project memory over HTTP — the settings page "프로젝트 메모리" tab
+ * Shared project memory over HTTP — the settings page "저장소 공용 메모리" tab
  * (SSOT 2026-10-23 T4).
  *
  *   GET    /api/project-memory                         every project (stored + mapped by a channel), who may edit

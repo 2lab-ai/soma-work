@@ -696,6 +696,8 @@ export interface UserSettings {
    * the new-task API). Set via `/z epictasks on|off`. Undefined ⇒ `false`.
    */
   epicTasks?: boolean;
+  /** This user has projects on the dashboard (experimental). Set via `/z projects on|off`. Undefined ⇒ `false`. */
+  projects?: boolean;
   /**
    * Per-user default for a new goal's auto-continuation cap
    * (`SessionGoal.maxContinuations`). Set via `goal max <N>` / `set goal <N>`.
@@ -1336,6 +1338,17 @@ export class UserSettingsStore {
   setUserEpicTasks(userId: string, enabled: boolean): void {
     this.patchUserSettings(userId, { epicTasks: enabled });
     logger.info('Set user epic tasks', { userId, enabled });
+  }
+
+  /** Whether this user has projects on the dashboard. Default `false`. */
+  getUserProjects(userId: string): boolean {
+    return this.settings[userId]?.projects === true;
+  }
+
+  /** Set whether this user has projects on the dashboard (saved atomically). */
+  setUserProjects(userId: string, enabled: boolean): void {
+    this.patchUserSettings(userId, { projects: enabled });
+    logger.info('Set user projects', { userId, enabled });
   }
 
   /** #771 — the user's display language. Default — and any value it does not know — `ko`. */

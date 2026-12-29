@@ -65,6 +65,8 @@ export interface VisibleCard {
   epic?: { children?: VisibleCard[] } | null;
   /** #1535 — a waiting card's owner's personal nodes (내 맥에서 실행): the owner's alone ({@link cardForViewer}). */
   nodes?: unknown;
+  /** The project it is a task of: its owner may keep it to themselves (`keptBy`). null is the card's owner's alone. */
+  project?: { keptBy?: string } | null;
 }
 
 /** The viewer is the card's owner (signed in as them) — not an admin, not the viewer token. */
@@ -75,6 +77,14 @@ function viewerOwns(viewer: TaskViewer | undefined, ownerId: unknown): boolean {
 /** The viewer may see this card. */
 export function canViewCard(viewer: TaskViewer | undefined, card: VisibleCard): boolean {
   return card.privateTask === false || viewerSeesPrivate(viewer, card.ownerId);
+}
+
+function seesProjectOf(viewer: TaskViewer | undefined, card: VisibleCard): boolean {
+  if (viewerOwns(viewer, card.ownerId)) return true;
+  if (!card.project) return false;
+  // A viewer token names nobody, and sees no project.
+  if (!viewer?.userId) return false;
+  return !card.project.keptBy || viewer.isAdmin === true || viewer.userId === card.project.keptBy;
 }
 
 /**
@@ -88,7 +98,11 @@ export function cardForViewer<C extends VisibleCard>(card: C, viewer: TaskViewer
   let out: C = card;
   if (card.privateTask !== true && card.privateTask !== false) out = { ...out, privateTask: true };
   if (card.nodes !== undefined && !viewerOwns(viewer, card.ownerId)) {
-    const { nodes: _owners, ...rest } = out;
+    const { nodes: _nodes, ...rest } = out;
+    out = rest as C;
+  }
+  if (card.project !== undefined && !seesProjectOf(viewer, card)) {
+    const { project: _project, ...rest } = out;
     out = rest as C;
   }
   const kids = card.epic?.children;

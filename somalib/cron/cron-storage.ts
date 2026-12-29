@@ -100,7 +100,31 @@ export interface CronJob {
    * precheck it runs no code, so the owner sets it (cron tools, the dashboard). Absent = always fire.
    */
   condition?: string;
+  /**
+   * Someone other than the owner last set what the job says or where it goes. It still fires as its owner, but a
+   * project's task takes its owner's words only, so the scheduler keeps such a job out of one. The owner saving the
+   * prompt makes it theirs again. Absent = the owner's, as in every job stored before the field.
+   */
+  editedByOther?: true;
+  /**
+   * The project (ADR 0005) the job works for: a fire's card is that project's task. Set when the job is made, by the
+   * host (never from a tool's arguments), and never changed. Whether a fire may run there is asked at each fire.
+   */
+  projectId?: string;
+  /**
+   * Who let this one job work in the project, when its owner may not instruct the whole of it. It stands for the words
+   * and the schedule they read: a change of those drops it.
+   */
+  letIn?: { by: string; at: number };
 }
+
+/** Unset, null and an empty choice are the same. */
+const sameValue = (a: unknown, b: unknown): boolean => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+/** What a fire says (its text starts with the name) and what decides the session it says it in. */
+const WORDS_AND_DESTINATION = ['name', 'prompt', 'channel', 'threadTs', 'target', 'mode'] as const;
+/** What the person who let a job into a project read of it. */
+const LET_IN_FOR = [...WORDS_AND_DESTINATION, 'expression', 'condition', 'modelConfig'] as const;
 
 /**
  * A job's precheck as one line (`<path> <args…>`) for read-only listings, or undefined when it has none. The jobs
@@ -252,7 +276,10 @@ export class CronStorage {
    * (see {@link CronPrecheck}), and callers pass tool arguments through here.
    */
   addJob(
-    input: Omit<CronJob, 'id' | 'createdAt' | 'lastRunAt' | 'lastRunMinute' | 'lastRunDate' | 'precheck'>,
+    input: Omit<
+      CronJob,
+      'id' | 'createdAt' | 'lastRunAt' | 'lastRunMinute' | 'lastRunDate' | 'precheck' | 'editedByOther'
+    >,
   ): CronJob {
     const { precheck: _hostOnly, ...job } = input as typeof input & { precheck?: unknown };
     const data = this.load();
@@ -298,12 +325,21 @@ export class CronStorage {
    * untouched; `null` clears optional overrides (see CronJobPatch).
    * Bookkeeping fields (id, createdAt, lastRunAt, lastRunMinute, lastRunDate)
    * are always preserved. Returns the updated job, or null if not found.
+   *
+   * `actor` is the user who makes the change (undefined: nobody known, the viewer token), so that the job can say
+   * whose words it carries (`editedByOther`).
    */
-  updateJob(owner: string, name: string, patch: CronJobPatch): CronJob | null {
+  updateJob(owner: string, name: string, patch: CronJobPatch, actor: string | undefined): CronJob | null {
     const data = this.load();
     const job = data.jobs.find((j) => j.owner === owner && j.name === name);
     if (!job) return null;
 
+    if (actor === job.owner) {
+      if (patch.prompt !== undefined) delete job.editedByOther;
+    } else if (WORDS_AND_DESTINATION.some((k) => patch[k] !== undefined && (patch[k] ?? null) !== (job[k] ?? null))) {
+      job.editedByOther = true;
+    }
+    if (job.letIn && LET_IN_FOR.some((k) => patch[k] !== undefined && !sameValue(patch[k], job[k]))) delete job.letIn;
     if (patch.name !== undefined && patch.name !== job.name) {
       const clash = data.jobs.some((j) => j.owner === owner && j.name === patch.name);
       if (clash) {
@@ -346,6 +382,30 @@ export class CronStorage {
     this.save(data);
     logger.info('Cron job updated', { id: job.id, name: job.name, owner: job.owner });
     return job;
+  }
+
+  /** Let one job work in its project (`letIn`), or take that back. Null when the job is gone or has no project. */
+  setLetIn(jobId: string, by: string | null): CronJob | null {
+    const data = this.load();
+    const job = data.jobs.find((j) => j.id === jobId);
+    if (!job?.projectId) return null;
+    if (by === null) delete job.letIn;
+    else job.letIn = { by, at: Date.now() };
+    this.save(data);
+    logger.info('Cron job let into its project', { id: job.id, by });
+    return job;
+  }
+
+  /** Remove a project's jobs, or one person's of them. How many went. */
+  removeOfProject(projectId: string, owner?: string): number {
+    const data = this.load();
+    const kept = data.jobs.filter((j) => j.projectId !== projectId || (owner !== undefined && j.owner !== owner));
+    const gone = data.jobs.length - kept.length;
+    if (!gone) return 0;
+    data.jobs = kept;
+    this.save(data);
+    logger.info('A project’s cron jobs were removed', { projectId, owner, gone });
+    return gone;
   }
 
   /**

@@ -48,6 +48,7 @@ export type EpicAdoptRefusal =
   | 'task-trashed'
   | 'already-a-child'
   | 'other-owner'
+  | 'in-a-project'
   | 'node-taken'
   | 'too-many-children'
   | 'not-saved';

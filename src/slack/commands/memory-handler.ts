@@ -7,10 +7,11 @@ import {
   formatSearchForDisplay,
   removeUserPage,
 } from '../../hierarchical-memory';
+import { projectOfCard } from '../../projects/task';
 import { addMemory, clearAllMemory, formatMemoryForDisplay, removeMemoryByIndex } from '../../user-memory-store';
 import { CommandParser } from '../command-parser';
 import { renderMemoryCard } from '../z/topics/memory-topic';
-import type { CommandContext, CommandHandler, CommandResult } from './types';
+import type { CommandContext, CommandDependencies, CommandHandler, CommandResult } from './types';
 
 /**
  * Handles memory commands (show/save/clear).
@@ -20,12 +21,24 @@ import type { CommandContext, CommandHandler, CommandResult } from './types';
  * CLI-style back-compat.
  */
 export class MemoryHandler implements CommandHandler {
+  constructor(private readonly deps: Pick<CommandDependencies, 'claudeHandler'>) {}
+
   canHandle(text: string): boolean {
     return CommandParser.isMemoryCommand(text);
   }
 
   async execute(ctx: CommandContext): Promise<CommandResult> {
-    const { user, text, threadTs, say } = ctx;
+    const { user, channel, text, threadTs, say } = ctx;
+    const { claudeHandler } = this.deps;
+    // A project's task keeps its owner's personal memory out: what is shown here is in its thread, where it reads it. So
+    // does a closed one, whose thread the next task of the project goes on in.
+    if (projectOfCard(claudeHandler.getSession(channel, threadTs), claudeHandler.getSessionKey(channel, threadTs))) {
+      await say({
+        text: '⛔ 프로젝트 작업의 스레드에서는 개인 메모리를 열지 않습니다. 프로젝트 메모리는 대시보드의 프로젝트 화면에서, 개인 메모리는 다른 스레드에서 보고 고쳐 주세요.',
+        thread_ts: threadTs,
+      });
+      return { handled: true };
+    }
     const action = CommandParser.parseMemoryCommand(text);
 
     if (action.action === 'show') {

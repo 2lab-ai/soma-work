@@ -143,6 +143,8 @@ export interface ModelCommandStores {
   hierarchicalMemory?: HierarchicalMemoryStore;
   skill?: SkillStore;
   rating?: RatingStore;
+  /** The memory of the caller's own project (`context.project`). */
+  projectMemory?: ProjectMemoryStore;
 }
 
 /** What the `register…Store` functions set, for the whole process. */
@@ -150,6 +152,12 @@ const registered: ModelCommandStores = {};
 
 import { attachCommandHelp } from './command-help';
 import { applyIssueTreeOperations, issueTreeFromLinks, issueTreeFromView, issueTreeView } from './issue-tree';
+import {
+  PROJECT_MEMORY_DESCRIPTION,
+  PROJECT_MEMORY_SCHEMA,
+  type ProjectMemoryStore,
+  runProjectMemoryCommand,
+} from './project-memory-command';
 import {
   getSuccessMessage,
   SHARE_CONTENT_CHAR_LIMIT,
@@ -698,7 +706,20 @@ export function listModelCommands(context: ModelCommandContext): ModelCommandDes
     },
   ];
 
-  if (context.user) {
+  if (context.project) {
+    commands.push(
+      {
+        id: 'PROJECT_MEMORY',
+        description: PROJECT_MEMORY_DESCRIPTION,
+        paramsSchema: PROJECT_MEMORY_SCHEMA,
+      },
+      {
+        id: 'GET_MEMORY',
+        description: 'Read the user profile entries. Personal notes are closed in a project’s task.',
+        paramsSchema: { type: 'object', properties: {}, additionalProperties: false },
+      },
+    );
+  } else if (context.user) {
     commands.push(
       {
         id: 'SAVE_MEMORY',
@@ -727,6 +748,11 @@ export function listModelCommands(context: ModelCommandContext): ModelCommandDes
           'Use episodic for sparse/uncertain events; promote to a page once a fact is durable.',
         paramsSchema: MEMORY_SCHEMA,
       },
+    );
+  }
+
+  if (context.user) {
+    commands.push(
       {
         id: 'MANAGE_SKILL',
         description:
@@ -1019,6 +1045,19 @@ export function runModelCommand(
     };
   }
 
+  if (request.commandId === 'PROJECT_MEMORY') {
+    const result = runProjectMemoryCommand(request.params, context.project, stores.projectMemory);
+    if ('code' in result) return toRunError('PROJECT_MEMORY', result);
+    return { type: 'model_command_result', commandId: 'PROJECT_MEMORY', ok: true, payload: result };
+  }
+
+  if (context.project && (request.commandId === 'SAVE_MEMORY' || request.commandId === 'MEMORY')) {
+    return toRunError(request.commandId, {
+      code: 'CONTEXT_ERROR',
+      message: 'This is a project’s task: its owner’s personal memory is closed. Use PROJECT_MEMORY.',
+    });
+  }
+
   if (request.commandId === 'SAVE_MEMORY') {
     if (!context.user) {
       return toRunError('SAVE_MEMORY', { code: 'CONTEXT_ERROR', message: 'No user context available' });
@@ -1059,7 +1098,9 @@ export function runModelCommand(
       return toRunError('GET_MEMORY', { code: 'CONTEXT_ERROR', message: 'No user context available' });
     }
     const store = getMemoryStore(stores);
-    const mem = store.loadMemory(context.user, 'memory');
+    const mem = context.project
+      ? { entries: [], charLimit: 0, totalChars: 0 }
+      : store.loadMemory(context.user, 'memory');
     const usr = store.loadMemory(context.user, 'user');
     return {
       type: 'model_command_result',

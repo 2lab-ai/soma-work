@@ -11,11 +11,14 @@ import {
 } from '../../claude-status-fetcher';
 import { config } from '../../config';
 import {
+  broadcastSessionUpdate,
   captureUserMedia,
   createConversation,
   recordAssistantTurn,
   recordCompactResult,
+  recordExecutiveSummaryTurn,
   recordUserTurn,
+  scheduleLiveSessionUpdate,
 } from '../../conversation';
 import { scheduleLinkDerivedTitleRefresh } from '../../conversation/link-derived-title';
 import { Logger } from '../../logger';
@@ -30,10 +33,14 @@ import {
   stripOneMSuffix,
 } from '../../metrics/model-registry';
 import { interceptToolResults } from '../../metrics/tool-result-interceptor';
+import { recordProjectTask } from '../../projects/task';
+import { projectMembershipOf } from '../../projects/turn';
 import { checkAndSchedulePendingCompact } from '../../session/compact-threshold-checker';
 import { buildCompactionContext, snapshotFromSession } from '../../session/compaction-context-builder';
+import type { ConversationSession as RootSession } from '../../types';
 import { coerceToAvailableModel, MODEL_ALIASES, userSettingsStore } from '../../user-settings-store';
 import { postCompactCompleteIfNeeded, postCompactStartingIfNeeded } from '../hooks/compact-hooks';
+import { composeExecutiveSummaryMarkdown, parseExecutiveSummary } from '../summary-service';
 import { captureUserActionToolResults } from '../user-action-host';
 
 const providerLogger = new Logger('StreamExecutorProviders');
@@ -65,7 +72,13 @@ setStreamExecutorProviders({
     );
   },
   captureUserMedia,
-  captureMemoryTurn: captureTurnEpisodic,
+  // A project's task leaves nothing in its owner's personal memory: its project keeps the task's own record, with what
+  // the turn ended on as its result.
+  captureMemoryTurn: (userId, userText, assistantText, session, sessionKey, lastShownText) => {
+    const task = session as unknown as RootSession;
+    if (projectMembershipOf(task.taskId)) recordProjectTask(task, sessionKey, { result: lastShownText });
+    else captureTurnEpisodic(userId, userText, assistantText);
+  },
   scheduleLinkDerivedTitleRefresh,
   isMidThreadMention,
   getMetricsEmitter: () => getMetricsEmitter() as any,
@@ -90,5 +103,26 @@ setStreamExecutorProviders({
   postCompactCompleteIfNeeded,
   postCompactStartingIfNeeded,
 });
+
+/**
+ * An Executive Summary landed, minutes after its turn: the whole document goes in the dashboard's chat (지시와 답변), a
+ * project's task takes the first line of its TL;DR as the result, and the card is pushed (the session now holds the
+ * TL;DR). The summary is gone with its owner's next message, before any other record is taken.
+ */
+export function recordExecutiveSummary(
+  session: RootSession | undefined,
+  sessionKey: string,
+  conversationId: string | undefined,
+  text: string,
+): void {
+  if (conversationId) {
+    recordExecutiveSummaryTurn(conversationId, composeExecutiveSummaryMarkdown(text), parseExecutiveSummary(text).tldr);
+  }
+  recordProjectTask(session, sessionKey);
+  scheduleLiveSessionUpdate(sessionKey);
+  // #829 — the summary may have moved the card between DONE and NEEDS YOU (its ⚠️ follow-up): a card
+  // patch keeps the card in its column, so the board is pushed too.
+  broadcastSessionUpdate();
+}
 
 export * from '@soma/slack/pipeline/stream-executor';

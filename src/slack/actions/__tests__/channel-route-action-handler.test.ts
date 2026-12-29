@@ -98,6 +98,7 @@ describe('ChannelRouteActionHandler owner checks', () => {
     const claudeHandler = {
       getSessionKey: vi.fn().mockReturnValue('C123:thread123'),
       terminateSession: vi.fn(),
+      getSessionByKey: vi.fn(),
       setBotThread: vi.fn(),
     };
     const messageHandler = vi.fn();
@@ -178,6 +179,7 @@ describe('ChannelRouteActionHandler advisory cleanup', () => {
     const claudeHandler = {
       getSessionKey: vi.fn().mockReturnValue('C123:thread123'),
       terminateSession: vi.fn(),
+      getSessionByKey: vi.fn(),
       setBotThread: vi.fn(),
     };
     const messageHandler = vi.fn();
@@ -221,6 +223,7 @@ describe('ChannelRouteActionHandler advisory cleanup', () => {
     const claudeHandler = {
       getSessionKey: vi.fn().mockReturnValue('C123:thread123'),
       terminateSession: vi.fn(),
+      getSessionByKey: vi.fn(),
       setBotThread: vi.fn(),
     };
     const messageHandler = vi.fn();
@@ -265,6 +268,7 @@ describe('ChannelRouteActionHandler source-thread cleanup (#516)', () => {
     const claudeHandler = {
       getSessionKey: vi.fn().mockReturnValue('C123:thread123'),
       terminateSession: vi.fn(),
+      getSessionByKey: vi.fn(),
       setBotThread: vi.fn(),
     };
     const messageHandler = vi.fn();

@@ -137,14 +137,14 @@ describe('CronRunPermissionActionHandler', () => {
 
   // Consent belongs to the job, not to the name it wore at ask time.
   it('follows a rename: approval fires the SAME job under its new name', async () => {
-    storage.updateJob('U_ALICE', 'stage0-daily-deploy-0400kst', { name: 'renamed-deploy' });
+    storage.updateJob('U_ALICE', 'stage0-daily-deploy-0400kst', { name: 'renamed-deploy' }, 'U_ALICE');
     await handler.handleAction(body(VALUE_KIND_CRON_RUN_ALWAYS), respond);
     expect(h.runJobNow).toHaveBeenCalledWith('U_ALICE', 'renamed-deploy', { triggeredBy: 'U_BOB' });
     expect(storage.getJobsByOwner('U_ALICE')[0].runAllowlist).toEqual(['U_BOB']);
   });
 
   it('a NEW job that reused the old name does not inherit the consent', async () => {
-    storage.updateJob('U_ALICE', 'stage0-daily-deploy-0400kst', { name: 'renamed-deploy' });
+    storage.updateJob('U_ALICE', 'stage0-daily-deploy-0400kst', { name: 'renamed-deploy' }, 'U_ALICE');
     const impostor = storage.addJob({
       name: 'stage0-daily-deploy-0400kst',
       expression: '0 19 * * *',

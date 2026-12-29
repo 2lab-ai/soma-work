@@ -36,7 +36,7 @@ import { type CapturedLink, linksInText } from './session-link-capture';
 import type { SessionLinks } from './thread-header-builder';
 import { sendMarkdown } from './thread-output';
 import type { EndTurnInfo } from './thread-surface';
-import { ToolFormatter } from './tool-formatter';
+import { isRefusedByMemory, PROJECT_MEMORY_OP, ToolFormatter } from './tool-formatter';
 import { UserChoiceHandler } from './user-choice-handler';
 import { WORK_LOG_RAW_MAX_BYTES, type WorkLogInput } from './work-log';
 
@@ -269,6 +269,18 @@ function summarizeToolCall(name: string, input: unknown): string {
   if (args === '{}') args = '';
   const text = args ? `${name} ${args}` : name;
   return text.length <= WORK_LOG_TOOL_TEXT_MAX ? text : ToolFormatter.truncateString(text, WORK_LOG_TOOL_TEXT_MAX - 3);
+}
+
+/**
+ * A call of a project's memory by its operation (`PROJECT_MEMORY add`). The work log is read by admins and outlives the
+ * project, and a project's memory is its owner's alone, so the log has neither its words nor its answer.
+ */
+function projectMemoryCall(name: string, input: unknown): string | undefined {
+  if (name !== 'mcp__model-command__run') return undefined;
+  const call = input as { commandId?: unknown; params?: { op?: unknown } | null } | null | undefined;
+  if (call?.commandId !== 'PROJECT_MEMORY') return undefined;
+  const op = call.params?.op;
+  return `${name} PROJECT_MEMORY${typeof op === 'string' && PROJECT_MEMORY_OP.test(op) ? ` ${op}` : ''}`;
 }
 
 /** `String(value)`, or undefined when even that throws (e.g. a null-prototype object). */
@@ -754,6 +766,12 @@ export interface StreamResult {
   /** All collected text from the response (for renew pattern detection) */
   collectedText?: string;
   /**
+   * The text the turn ended on: its last segment that said something, without a question's JSON. `collectedText`
+   * starts with what the turn opened with, so a reader that keeps one line of the turn reads this. Absent when the
+   * turn ended on a leak, on a placeholder for silence, or without text.
+   */
+  lastShownText?: string;
+  /**
    * The transport-error leak the turn ENDED on (a segment the leak guards
    * kept off Slack: prompt-too-long, compaction failure, empty-text-block
    * 400) — its text alone. `collectedText` joins every segment, so after any
@@ -919,6 +937,8 @@ export class AgentStreamProcessor {
   private _sdkResultError: StreamResult['sdkResultError'] | undefined;
   /** tool_use_id → tool name, so a `tool_result` work-log entry can name its tool. */
   private toolNamesById = new Map<string, string>();
+  /** The calls whose answer the work log leaves out ({@link projectMemoryCall}). */
+  private ownersCalls = new Set<string>();
   /**
    * Spec 12 — the subagents this turn started (spawn call id → whether it was
    * asked to run in the background), and every agent id seen, so a frame of
@@ -983,7 +1003,8 @@ export class AgentStreamProcessor {
   private slackTextPosted = false;
   /**
    * The turn's last text segment was a host-started turn's placeholder for silence ({@link textIsSilencePlaceholder}).
-   * A result with no `finalText` then ends the turn silent, as one naming the placeholder does.
+   * A result with no `finalText` then ends the turn silent, as one naming the placeholder does. Once the result is
+   * read: whether the turn ended silent.
    */
   private lastTextWasSilence = false;
   /**
@@ -1566,6 +1587,7 @@ export class AgentStreamProcessor {
         messageCount: currentMessages.length,
         aborted: false,
         collectedText: currentMessages.join('\n'),
+        ...this.lastShownTextResult(),
         ...this.transportLeakResult(),
         guardText: this.guardTextFor(currentMessages),
         ...this.safeguardFlagResult(),
@@ -1867,13 +1889,15 @@ export class AgentStreamProcessor {
         ToolFormatter.buildToolUseLogSummary(toolUse.id, toolUse.name, toolUse.input),
       );
       this.toolNamesById.set(toolUse.id, toolUse.name);
-      const raw = toolInputRaw(toolUse.input);
+      const ownersCall = projectMemoryCall(toolUse.name, toolUse.input);
+      if (ownersCall) this.ownersCalls.add(toolUse.id);
+      const raw = ownersCall ? undefined : toolInputRaw(toolUse.input);
       const agentId = parentOfCall.get(toolUse.id);
       this.emitWorkLog(context, {
         kind: 'tool',
         tool: toolUse.name,
         toolUseId: toolUse.id,
-        text: summarizeToolCall(toolUse.name, toolUse.input),
+        text: ownersCall ?? summarizeToolCall(toolUse.name, toolUse.input),
         ...(raw !== undefined ? { raw } : {}),
         ...(agentId ? { agentId } : {}),
         ...(this.spawnedAgents.has(toolUse.id) ? { agentRef: toolUse.id } : {}),
@@ -2340,7 +2364,8 @@ export class AgentStreamProcessor {
     for (const toolResult of toolResults) {
       const tool = toolResult.toolName ?? this.toolNamesById.get(toolResult.toolUseId) ?? 'unknown';
       this.toolNamesById.delete(toolResult.toolUseId);
-      const ok = toolResult.isError !== true;
+      const ownersCall = this.ownersCalls.has(toolResult.toolUseId);
+      const ok = toolResult.isError !== true && !(ownersCall && isRefusedByMemory(toolResult));
       const agentId = parentOfResult.get(toolResult.toolUseId);
       if (agentId) {
         // The executor skips a subagent's results on the Slack tool surfaces
@@ -2350,7 +2375,7 @@ export class AgentStreamProcessor {
         if (!toolResult.toolName && tool !== 'unknown') toolResult.toolName = tool;
       }
       const spawned = this.spawnedAgents.get(toolResult.toolUseId);
-      const rawFields = toolResultRaw(toolResult.result);
+      const rawFields = ownersCall ? undefined : toolResultRaw(toolResult.result);
       // An agent's returned text that IS a safeguards block (turn-text rules:
       // starts with it, anchored, bounded) — never an ordinary tool's output,
       // which may quote the error from a file.
@@ -2469,6 +2494,7 @@ export class AgentStreamProcessor {
       const endsSilent =
         context.isUserInputTurn === false &&
         (finalResult.trim() ? textIsSilencePlaceholder(finalResult) : this.lastTextWasSilence);
+      this.lastTextWasSilence = endsSilent;
       // A finalText that differs from a suppressed leak only by whitespace is
       // that same leak — matched trimmed, so it is not logged a second time.
       const known = finalResult
@@ -2551,6 +2577,15 @@ export class AgentStreamProcessor {
   private transportLeakResult(): Pick<StreamResult, 'transportLeak'> {
     const last = this.lastShownSegment;
     return last?.fate === 'suppressed' ? { transportLeak: last.shown } : {};
+  }
+
+  /** See {@link StreamResult.lastShownText}. */
+  private lastShownTextResult(): Pick<StreamResult, 'lastShownText'> {
+    const last = this.lastTextWasSilence ? undefined : this.lastShownSegment;
+    if (!last || last.fate === 'suppressed') return {};
+    const text = UserChoiceHandler.extractUserChoice(last.shown).textWithoutChoice.trim();
+    // A person's turn posts a placeholder as written: it is no more of an answer there.
+    return text && !textIsSilencePlaceholder(text) ? { lastShownText: text } : {};
   }
 
   /** Index one segment under one of its identities (raw or shown text). */

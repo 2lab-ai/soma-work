@@ -1,5 +1,6 @@
 import { isAdminUser } from '../../admin-utils';
 import { Logger } from '../../logger';
+import { projectMembershipOf } from '../../projects/turn';
 import { CommandParser } from '../command-parser';
 import type { CommandContext, CommandDependencies, CommandHandler, CommandResult } from './types';
 
@@ -39,6 +40,14 @@ export class PromptHandler implements CommandHandler {
         '💡 No active session in this thread. Start a conversation first!',
         { threadTs },
       );
+      return { handled: true };
+    }
+
+    // The prompt of a project's task holds the project's goal, instructions and memory: its owner's alone.
+    if (session.ownerId !== user && projectMembershipOf(session.taskId)) {
+      await this.deps.slackApi.postSystemMessage(channel, '⛔ 프로젝트 작업의 프롬프트는 만든 사람만 볼 수 있습니다.', {
+        threadTs,
+      });
       return { handled: true };
     }
 

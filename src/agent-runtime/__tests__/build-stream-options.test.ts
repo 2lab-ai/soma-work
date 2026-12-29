@@ -19,6 +19,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { projectVaultDir } from '@soma/process-shared/projects/memory.js';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CONFIG_FILE, DATA_DIR, SECRETS_DIR } from '../../env-paths';
 import { createInternalMcpServer } from '../../internal-mcp-servers';
@@ -450,6 +451,7 @@ describe('buildStreamOptions — option parity (epic #1023 P1)', () => {
       // The denies set on purpose come first; the read boundary's data roots follow them.
       const onPurpose = [
         SECRETS_DIR,
+        projectVaultDir(DATA_DIR),
         ...credentialPaths(os.homedir()),
         '/srv/soma/plugins/acme-env',
         '/srv/soma/plugins/.backups/acme-env',
@@ -461,10 +463,10 @@ describe('buildStreamOptions — option parity (epic #1023 P1)', () => {
       expect(allowWrite.slice(1).every((p) => p.startsWith(`${CLAUDE_TMP_SCRATCH}/`))).toBe(true);
     });
 
-    it('on a host without environment plugins, the denies set on purpose are the secret store and the credential files', async () => {
+    it('on a host without environment plugins, the denies set on purpose are the secret store, the project vault and the credential files', async () => {
       const { options } = await buildStreamOptions({ queryEnv: {}, slackContext: makeSlackContext() }, makeDeps());
       const denyRead = (options.sandbox as { filesystem?: { denyRead?: string[] } } | undefined)?.filesystem?.denyRead;
-      const onPurpose = [SECRETS_DIR, ...credentialPaths(os.homedir())];
+      const onPurpose = [SECRETS_DIR, projectVaultDir(DATA_DIR), ...credentialPaths(os.homedir())];
       expect(denyRead?.slice(0, onPurpose.length)).toEqual(onPurpose);
       expect(denyRead).not.toContain('/srv/soma/plugins/acme-env');
     });

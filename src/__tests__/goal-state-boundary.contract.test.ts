@@ -89,7 +89,7 @@ describe('goal state boundary (.prd/40 §6)', () => {
       'src/slack-handler.ts#sweepSteerBucketsIfIdle': 'steer buckets are swept only with no slot on either key',
       // Outside the goal state: status, safeguard, follow-up question, rollback, user-task release.
       'src/slack-handler.ts#processMessage': 'assistant status epoch is bumped only when no request owns the thread',
-      'src/slack-handler.ts#applySafeguardGate': 'a halted host turn puts back a stale working with no request',
+      'src/slack-handler.ts#markIdleIfWaiting': 'a refused turn puts back a stale working with no request',
       'src/slack-handler.ts#noteChainSettled': 'user-task release and the follow-up question wait for the slot',
       'src/slack-handler.ts#resumeAfterAutoCompactStop':
         'a non-goal auto-compact resume yields to a run holding the slot',
@@ -316,7 +316,7 @@ describe('goal state boundary (.prd/40 §6)', () => {
         "the recovery record's own disk value, for a record from before shouldAutoResume",
       'src/slack-handler.ts#notifyCrashRecovery':
         "the recovery record's disk value: the legacy auto-resume fallback and the notice text",
-      'src/slack-handler.ts#applySafeguardGate': 'a halted host turn puts back the working it set — not goal state',
+      'src/slack-handler.ts#markIdleIfWaiting': 'a refused turn puts back the working it set — not goal state',
       'src/slack-handler.ts#releaseRecovered': 'writes the display idle — reads it only to report a change',
       'src/slack-handler.ts#releaseStoppedPreparation':
         'D3 keeps it: a stopped preparation puts back its own working, an asking session keeps waiting',

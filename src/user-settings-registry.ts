@@ -54,6 +54,7 @@ export type SettingKey =
   | 'rating'
   | 'workingDirectory'
   | 'epicTasks'
+  | 'projects'
   | 'permissionMode'
   | 'sandbox'
   | 'sandboxNetwork'
@@ -170,6 +171,8 @@ export interface SettingsStoreLike {
   getUserPermissionMode(userId: string): PermissionMode;
   getUserEpicTasks(userId: string): boolean;
   setUserEpicTasks(userId: string, enabled: boolean): void;
+  getUserProjects(userId: string): boolean;
+  setUserProjects(userId: string, enabled: boolean): void;
   getUserSandboxDisabled(userId: string): boolean;
   getUserNetworkDisabled(userId: string): boolean;
   getUserDashboardMode(userId: string): DashboardMode;
@@ -319,6 +322,7 @@ export const SLACK_SETTER_COVERAGE: Readonly<Record<string, SettingKey | { exclu
   changeUserRating: 'rating',
   setUserPermissionMode: 'permissionMode',
   setUserEpicTasks: 'epicTasks',
+  setUserProjects: 'projects',
   setUserDisplayLanguage: 'displayLanguage',
   setUserSandboxDisabled: 'sandbox',
   setUserNetworkDisabled: 'sandboxNetwork',
@@ -542,6 +546,22 @@ export function createSettingsRegistry(deps: SettingsRegistryDeps): SettingsRegi
           modified: value,
           editable: true,
           slackCommand: 'epictasks on|off',
+        };
+      }
+      case 'projects': {
+        const value = store.getUserProjects(userId);
+        return {
+          key,
+          group: 'account',
+          label: '프로젝트 (실험)',
+          description:
+            '대시보드에서 프로젝트를 만들고, 프로젝트마다 지침과 메모리를 따로 둡니다. 꺼도 만든 프로젝트와 메모리는 남고, 속한 작업은 스레드에서 그대로 이어집니다.',
+          kind: 'toggle',
+          value,
+          defaultValue: false,
+          modified: value,
+          editable: true,
+          slackCommand: 'projects on|off',
         };
       }
       case 'displayLanguage': {
@@ -787,6 +807,7 @@ export function createSettingsRegistry(deps: SettingsRegistryDeps): SettingsRegi
     'rating',
     'workingDirectory',
     'epicTasks',
+    'projects',
     'permissionMode',
     'sandbox',
     'sandboxNetwork',
@@ -867,6 +888,9 @@ export function createSettingsRegistry(deps: SettingsRegistryDeps): SettingsRegi
         return;
       case 'epicTasks':
         store.setUserEpicTasks(userId, expectBoolean(value, key));
+        return;
+      case 'projects':
+        store.setUserProjects(userId, expectBoolean(value, key));
         return;
       case 'displayLanguage': {
         const lang = typeof value === 'string' ? parseDisplayLang(value) : null;

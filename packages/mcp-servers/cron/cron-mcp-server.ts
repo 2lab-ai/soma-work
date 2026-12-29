@@ -27,6 +27,8 @@ interface CronContext {
   threadTs?: string;
   /** Computed by the parent process (ADMIN_USERS) — cannot be forged by the model. */
   isAdmin?: boolean;
+  /** The project the turn works in (the host's word): a job made in it works there too. */
+  projectId?: string;
 }
 
 function parseCronContext(raw?: string): CronContext {
@@ -269,6 +271,7 @@ export function handleCreate(
       target: effectiveTarget === 'channel' ? undefined : effectiveTarget,
       ...(condition ? { condition } : {}),
       ...(runOn ? { runOn } : {}),
+      ...(context.projectId ? { projectId: context.projectId } : {}),
     });
     const conditionLine = condition ? `\nCondition: ${condition}` : '';
     return {
@@ -489,7 +492,7 @@ export function handleUpdate(
     return { text: patchResult.errorText, isError: true };
   }
 
-  const updated = storage.updateJob(ownerResult.owner, name, patchResult.patch);
+  const updated = storage.updateJob(ownerResult.owner, name, patchResult.patch, context.user);
   if (!updated) {
     return { text: `Error: Cron job '${name}' not found`, isError: true };
   }
