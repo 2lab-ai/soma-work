@@ -2994,6 +2994,32 @@ describe('SlackHandler — follow-up queue host', () => {
     const texts = () => ran.map((r) => r[1]);
     const told = () => postSystemMessage.mock.calls.map((c) => c[1] as string);
     const queue = () => handlerAny.getFollowupQueue();
+    /** The next turn runs on the node until `end`: done, or lost with the node. */
+    const live = () => {
+      let end!: (how?: 'lost') => void;
+      let lost = false;
+      const over = new Promise<void>((resolve) => {
+        end = (how) => {
+          lost = how === 'lost';
+          resolve();
+        };
+      });
+      createAgentSession.mockImplementationOnce((_result: unknown, _say: unknown, ctx: any) => ({
+        startWithContinuation: async (text: string) => {
+          ran.push([ctx.user, text]);
+          handlerAny.onFollowupTurnReachedModel({
+            sessionKey: SESSION_KEY,
+            turnEpoch: handlerAny.followupDispatcher.liveTurnEpoch(SESSION_KEY),
+          });
+          await over;
+          if (lost) throw new Error('connection lost');
+          return { hasPendingChoice: false };
+        },
+        getLastTurnSucceeded: () => !lost,
+        getRetryAfterMs: () => undefined,
+      }));
+      return { end };
+    };
     const halt = (reason: string, detail: string) =>
       handlerAny.followupDispatcher.haltDrain(SESSION_KEY, reason, detail);
 
@@ -3002,7 +3028,7 @@ describe('SlackHandler — follow-up queue host', () => {
       await wait(8 * 60 * MIN);
       expect(createAgentSession).not.toHaveBeenCalled();
       expect(states()).toEqual(['queued']);
-      expect(told()).toEqual([expect.stringContaining('노드가 돌아오면')]);
+      expect(told()).toEqual([expect.stringContaining('노드가 연결되면')]);
       await nodeBack();
       await wait(60 * MIN);
       expect(ran).toEqual([['U_GUEST', '작업 진행']]);
@@ -3049,21 +3075,23 @@ describe('SlackHandler — follow-up queue host', () => {
       expect(states()).toEqual(['queued', 'queued']);
       await wait(5 * 60 * MIN);
       expect(states()).toEqual(['paused', 'queued']);
-      expect(told()).toEqual([expect.stringContaining('노드가 돌아오면'), expect.stringContaining('보류했습니다')]);
+      expect(told()).toEqual([expect.stringContaining('노드가 연결되면'), expect.stringContaining('보류했습니다')]);
       await nodeBack();
       expect(ran).toEqual([['U_OWNER', '오늘 말']]);
     });
 
-    it('a parked row a person sends on waits for the node like any other, however old', async () => {
+    it('a row a person sends on, however old, has its own day to wait', async () => {
       await send({ ts: '300.1', text: '어제 말' });
+      await send({ ts: '300.2', text: '이것도' });
       await wait(25 * 60 * MIN);
+      await send({ ts: '300.3', text: '오늘 말' }); // the line goes on
       const [row] = items();
       expect(queue().resumeItem(SESSION_KEY, row.id, row.epoch).ok).toBe(true);
       await handlerAny.runFollowupDrainLoop(SESSION_KEY);
-      await wait(5 * MIN);
-      expect(states()).toEqual(['queued']);
+      await wait(23 * 60 * MIN);
+      expect(states()).toEqual(['queued', 'paused', 'queued']);
       await nodeBack();
-      expect(texts()).toEqual(['어제 말']);
+      expect(texts()).toEqual(['어제 말', '오늘 말']);
     });
 
     it('Send now while the node is off is refused with the reason and changes nothing', async () => {
@@ -3072,9 +3100,29 @@ describe('SlackHandler — follow-up queue host', () => {
       const epoch = queue().getTurnEpoch(SESSION_KEY);
       expect(
         await handlerAny.followupDispatcher.sendNow(SESSION_KEY, first.id, first.epoch, 'U_OWNER', epoch),
-      ).toMatchObject({ status: 'rejected', detail: expect.stringContaining('노드가 꺼져') });
+      ).toMatchObject({ status: 'rejected', detail: expect.stringContaining('연결되어 있지 않습니다') });
       await nodeBack();
       expect(texts()).toEqual(['하나']);
+    });
+
+    it('`!{prompt}` still cuts a turn that runs while its node is off', async () => {
+      online = true;
+      const turn = live();
+      const first = send({ ts: '300.1', text: '틀린 작업' });
+      await wait(0);
+      online = false; // the turn is kept for the time its connection may take to come back
+      const second = send({ ts: '300.2', text: '!멈추고 이걸로' });
+      await wait(0);
+      expect(abortSession.mock.calls.map((c) => c[1])).toContain('user-interrupted');
+      turn.end();
+      await Promise.all([first, second]);
+    });
+
+    it('it is the word that ends 재개 대기, also over the next restart', async () => {
+      registrySession.resumeHeldAt = 1;
+      await send({ ts: '300.1' });
+      expect(registrySession.resumeHeldAt).toBeUndefined();
+      expect(claudeHandler.saveSessions).toHaveBeenCalled();
     });
 
     it('a sleeping card wakes when its message is taken, not when it runs', async () => {
@@ -3084,14 +3132,31 @@ describe('SlackHandler — follow-up queue host', () => {
       expect(claudeHandler.wakeFromSleep).toHaveBeenCalledWith(registrySession.channelId, registrySession.threadTs);
     });
 
-    it('`!{prompt}`, a goal command and a card its safeguard stopped do not wait: they go the way they always went', async () => {
-      await send({ ts: '300.1', text: '!이걸로 해' });
+    it('a goal is set at once, and its opening turn waits for the node, however long', async () => {
       vi.spyOn(handlerAny, 'isGoalCommandIntake').mockReturnValueOnce(true);
-      await send({ ts: '300.2', text: 'goal 끝까지' });
+      vi.spyOn(handlerAny, 'runGoalCommandNow').mockImplementationOnce(async () => {
+        registrySession.goal = { goalId: 'g', objective: '끝까지', status: 'active', continuationCount: 0 };
+        expect(
+          handlerAny.admitGoalOpeningTurn(
+            SESSION_KEY,
+            { channel: CHANNEL, threadTs: THREAD_TS, ts: '300.1', user: 'U_OWNER', say: say() },
+            { goalId: 'g', objective: '끝까지' },
+          ),
+        ).toBe('queued');
+      });
+      await send({ ts: '300.1', text: 'goal 끝까지' });
+      await wait(25 * 60 * MIN);
+      expect(states()).toEqual(['queued']);
+      await nodeBack();
+      expect(texts()).toEqual(['끝까지']);
+    });
+
+    it('`!{prompt}` and a card its safeguard stopped do not wait: they go the way they always went', async () => {
+      await send({ ts: '300.1', text: '!이걸로 해' });
       registrySession.safeguardHalt = { atMs: 1 };
       await send({ ts: '300.3', text: '계속' });
       expect(items()).toEqual([]);
-      expect(told().filter((t) => t.includes('노드가 돌아오면'))).toEqual([]);
+      expect(told().filter((t) => t.includes('노드가 연결되면'))).toEqual([]);
     });
 
     it('a request the task queue refuses as the same work is refused here, too', async () => {
@@ -3104,7 +3169,7 @@ describe('SlackHandler — follow-up queue host', () => {
       it('an error of an earlier turn does not hold it: the message is the person’s next word', async () => {
         halt('error', '이전 오류');
         await send({ ts: '300.1', text: '다시 해 봐' });
-        expect(told()).toEqual([expect.stringContaining('노드가 돌아오면')]); // and not "the queue is stopped"
+        expect(told()).toEqual([expect.stringContaining('노드가 연결되면')]); // and not "the queue is stopped"
         await nodeBack();
         expect(texts()).toEqual(['다시 해 봐']);
       });
@@ -3176,6 +3241,21 @@ describe('SlackHandler — follow-up queue host', () => {
         expect(texts()).toEqual(['이어서', '하나', '둘']);
       });
 
+      it('that retry, once it runs, is handed the message, as a running turn is', async () => {
+        claudeHandler.steerTurn = vi.fn().mockReturnValue(true);
+        handlerAny.scheduleErrorRetry(registrySession, Date.now() + 30_000, 30_000, undefined);
+        await send({ ts: '300.1', text: '그거 말고' });
+        await send({ ts: '300.2', text: '이거' });
+        const turn = live();
+        await nodeBack();
+        await wait(3 * MIN);
+        expect(texts()).toEqual([expect.stringContaining('Resume work')]);
+        expect(states()).toEqual(['steered', 'steered']);
+        expect(claudeHandler.steerTurn).toHaveBeenCalledTimes(2);
+        turn.end();
+        await wait(0);
+      });
+
       it('a lost turn the node has not confirmed gone holds it, ten looks at most', async () => {
         held = ['turn-0'];
         await send({ ts: '300.1' });
@@ -3189,33 +3269,39 @@ describe('SlackHandler — follow-up queue host', () => {
     });
 
     describe('rows that were in the queue already', () => {
-      it('sent while a turn ran, and the node left with that turn: they run once it is back', async () => {
+      it.each([
+        ['behind', false],
+        ['into', true],
+      ])('sent %s a turn the node left with: it runs once the node is back', async (_where, steer) => {
         online = true;
-        let cut!: () => void;
-        createAgentSession.mockImplementationOnce(() => ({
-          startWithContinuation: () =>
-            new Promise((_resolve, reject) => {
-              cut = () => reject(new Error('connection lost'));
-            }),
-          getLastTurnSucceeded: () => false,
-          getRetryAfterMs: () => undefined,
-        }));
+        if (steer) claudeHandler.steerTurn = vi.fn().mockReturnValue(true);
+        const turn = live();
         const running = send({ ts: '300.1', text: '긴 작업' });
         await wait(0);
         await send({ ts: '300.2', text: '그 다음' });
+        expect(states()).toEqual([steer ? 'steered' : 'queued']);
         online = false;
-        cut();
+        turn.end('lost');
         await running;
         await wait(10 * MIN);
         expect(states()).toEqual(['queued']);
         await nodeBack();
-        expect(texts()).toEqual(['그 다음']);
+        expect(texts()).toEqual(['긴 작업', '그 다음']);
       });
 
-      it('sent more than a day before the turn it waited behind ended: its day starts with that end', async () => {
+      it('its owner deleted the node meanwhile: each is refused with its reason, none waits on in silence', async () => {
+        await send({ ts: '300.1', text: '하나' });
+        await send({ ts: '300.2', text: '둘' });
+        const deleted = { owner: 'U_OWNER', revokedAt: '2026-12-29T00:00:00Z' };
+        setUserNodeDirectory({ isOnline: () => false, get: (id: string) => ({ id, ...deleted }) } as any);
+        await wait(5 * MIN);
+        expect(createAgentSession).toHaveBeenCalledTimes(2);
+        expect(states()).toEqual(['failed', 'failed']);
+      });
+
+      it('a day behind a running turn is no day of waiting for the node', async () => {
         queue().enqueue(SESSION_KEY, message({ ts: '300.1', text: '그 다음' }), {});
         await wait(25 * 60 * MIN);
-        registrySession.activityStateChangedAt = Date.now();
         await handlerAny.runFollowupDrainLoop(SESSION_KEY);
         await wait(23 * 60 * MIN);
         expect(states()).toEqual(['queued']);
