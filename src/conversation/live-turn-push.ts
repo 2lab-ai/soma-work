@@ -86,7 +86,8 @@ export function createLiveTurnPush<C extends LiveClient>(deps: LiveTurnPushDeps<
       else if (before?.cols !== asked.cols || before.rows !== asked.rows) {
         client.live = { ...asked, sessionKey, sent: before?.sent };
         if (client.answering) return true;
-        const wait = (client.answeredAt ?? 0) + ANSWER_EVERY_MS - Date.now();
+        // The host's clock can be set back: never longer than that.
+        const wait = Math.min(ANSWER_EVERY_MS, (client.answeredAt ?? 0) + ANSWER_EVERY_MS - Date.now());
         if (wait <= 0) answer(client);
         else {
           client.answering = setTimeout(() => answer(client), wait);

@@ -446,12 +446,14 @@ describe('the block under the chat', () => {
     };
     const page = load({ _sessionCache: { k: s } });
     page.paintConvNow(s, false);
-    page.onLiveTurn(turn());
-    expect(el().querySelector('.cn-task').textContent).toBe('할 일 1/3 · Fixing b');
+    // Before the server has said anything the card knows it.
     expect(lines()[1]).toBe('● 마지막 도구 send_file');
-    // The next turn's push comes before its card: that tool was the last turn's.
-    page.onLiveTurn(turn({ id: NOW - 1_000, ms: 1_000 }));
-    expect(lines().join()).not.toContain('send_file');
+    page.onLiveTurn(turn({ tool: 'Bash' }));
+    expect(el().querySelector('.cn-task').textContent).toBe('할 일 1/3 · Fixing b');
+    expect(lines()[1]).toBe('● 마지막 도구 Bash');
+    // The turn has used none: the card's is of what the CLI did before it.
+    page.onLiveTurn(turn());
+    expect(lines().join()).not.toContain('마지막 도구');
   });
 
   it('escapes what it shows', () => {

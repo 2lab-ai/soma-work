@@ -290,8 +290,24 @@ describe('a live turn', () => {
   it('leaves the calls out for whoever may not see them, and never writes them out', () => {
     begin();
     send(assistant(call('a', 'Bash', { command: 'ls' })));
-    expect(liveTurnOf(KEY)?.view()).toMatchObject({ phase: 'Running', model: 'claude-opus-5-6[1m]' });
+    // The tool's name alone, as the card says it.
+    expect(liveTurnOf(KEY)?.view()).toMatchObject({ phase: 'Running', model: 'claude-opus-5-6[1m]', tool: 'Bash' });
     expect(liveTurnOf(KEY)?.view()).not.toHaveProperty('activity');
+    expect(view()).not.toHaveProperty('tool');
+  });
+
+  it('reads a whole message in its order: what stands before its text belongs to the calls before', () => {
+    begin();
+    const read = (id: string) => call(id, 'Read', { file_path: `/w/${id}.ts` });
+    const content = [read('b'), { type: 'text', text: 'Now the tests.' }, call('c', 'Bash', { command: 'npm test' })];
+    send(assistant(read('a')), result('a'), { ...assistant(), message: { ...assistant().message, id: 'm2', content } });
+    expect(view()?.activity).toEqual({ header: '● Running npm test', rows: [] });
+  });
+
+  it('counts the words a block begins with', () => {
+    begin();
+    send(start(), block(0, { type: 'text', text: 'a'.repeat(400) }));
+    expect(view()?.down).toBe(100);
   });
 
   it('counts what was sent by each number as it comes; a zero says nothing', () => {

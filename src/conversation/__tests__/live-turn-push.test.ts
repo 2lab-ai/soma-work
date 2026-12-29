@@ -69,6 +69,19 @@ describe('the live turn push', () => {
     ]);
   });
 
+  it('a clock that was set back does not hold an answer up', () => {
+    const c = client('calls');
+    clients.add(c);
+    push.heard(c, watch(WIRE));
+    vi.setSystemTime(T0 - 300_000);
+    push.heard(c, watch(WIRE, 120));
+    push.heard(c, JSON.stringify({ type: 'live', key: '', cols: 0, rows: 0 }));
+    push.heard(c, watch(WIRE));
+    const before = c.got.length;
+    vi.advanceTimersByTime(250);
+    expect(c.got.length).toBeGreaterThan(before);
+  });
+
   it('sends what moved to the pages that show that chat only, and nothing twice', () => {
     const [here, elsewhere, closed] = [client('calls'), client('calls'), client('calls')];
     for (const c of [here, elsewhere, closed]) clients.add(c);

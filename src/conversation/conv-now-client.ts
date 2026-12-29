@@ -147,9 +147,10 @@ function convNowLines(s, turn, at, now) {
   if (act) {
     out.calls.push(act.header);
     for (var i = 0; i < act.rows.length; i++) out.calls.push((i === act.rows.length - 1 ? '└ ' : '├ ') + act.rows[i]);
-  } else if (root.lastTool && id && Number(root.lastToolAt) >= id) {
-    // Whoever may not follow the calls has the last tool's name, which the card carries.
-    out.calls.push('● ' + CONV_NOW_LAST + ' ' + String(root.lastTool).split('__').pop());
+  } else {
+    // Whoever may not follow the calls has the last tool's name; before the turn is known, the card's.
+    var last = turn ? turn.tool : id && Number(root.lastToolAt) >= id ? root.lastTool : '';
+    if (last) out.calls.push('● ' + CONV_NOW_LAST + ' ' + String(last).split('__').pop());
   }
   if (turn) {
     out.step = (CONV_NOW_PHASES[turn.phase] || turn.phase) + ' (' + convNowTime(turn.phaseMs + now - at) + ')';

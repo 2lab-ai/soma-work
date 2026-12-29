@@ -39,6 +39,8 @@ export interface LiveTurnView extends LiveTurnRuns {
   up: number;
   down: number;
   activity?: GroupView;
+  /** The name of the last tool it used, for whoever may not see the calls. */
+  tool?: string;
 }
 
 /** What an agent's result says when it only began. */
@@ -187,6 +189,7 @@ export class LiveTurn {
   private streams = false;
   private compacting = false;
   private answered = false;
+  private tool = '';
   /** Background work the CLI has running. It is the process's, whichever turn started it. */
   private background = 0;
 
@@ -204,6 +207,7 @@ export class LiveTurn {
   /** `cols`: how wide its calls may be; without it they are left out. */
   view(cols?: number, maxRows?: number): LiveTurnView {
     const activity = cols === undefined ? undefined : this.group?.view(cols, maxRows);
+    const tool = cols === undefined && this.tool !== '';
     return {
       ...this.runs,
       startedAt: this.startedAt,
@@ -213,6 +217,7 @@ export class LiveTurn {
       up: this.step.up,
       down: this.step.down,
       ...(activity ? { activity } : {}),
+      ...(tool ? { tool: this.tool } : {}),
     };
   }
 
@@ -304,6 +309,7 @@ export class LiveTurn {
         if (!started) return false;
         this.block = text(started.type);
         this.speaks(started.text);
+        this.step.written += tokensIn(text(started.text));
         if (this.block === 'tool_use' && typeof started.id === 'string') {
           this.openGroup().write(started.id, text(started.name));
           this.writing.set(event.index, started.id);
@@ -347,8 +353,10 @@ export class LiveTurn {
     const content = blocks(message);
     if (!this.streams) this.saidWhole(message, content);
     for (const part of content) {
+      if (!this.streams) this.speaks(part.text);
       if (part.type !== 'tool_use' || typeof part.id !== 'string') continue;
-      this.openGroup().start(part.id, text(part.name), part.input);
+      this.tool = text(part.name);
+      this.openGroup().start(part.id, this.tool, part.input);
     }
     return content.length > 0;
   }
@@ -360,7 +368,6 @@ export class LiveTurn {
     for (const part of content) {
       this.step.written += tokensIn(text(part.text)) + tokensIn(text(part.thinking));
       if (part.type === 'tool_use') this.step.written += tokensIn(JSON.stringify(part.input) ?? '');
-      this.speaks(part.text);
     }
   }
 

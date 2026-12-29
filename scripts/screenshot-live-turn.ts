@@ -31,7 +31,7 @@ import './screenshot-sign-in';
 
 const OUT = process.argv[2] || path.join(__dirname, '..', 'screenshots', 'live-turn');
 fs.mkdirSync(OUT, { recursive: true });
-const PORT = process.env.LIVE_TURN_PORT || '33957';
+const PORT = process.env.CONVERSATION_VIEWER_PORT || '33957';
 process.env.CONVERSATION_VIEWER_PORT = PORT;
 // No llmux of this machine is asked for anything, nor are its saved settings read.
 process.env.ANTHROPIC_BASE_URL = 'http://127.0.0.1:9';
