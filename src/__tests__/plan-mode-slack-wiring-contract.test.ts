@@ -48,7 +48,12 @@ describe('index.ts — plan mode on every session (#853)', () => {
   });
 
   it('W3 — the injection watches the message it sends, verbatim on request, and forgets the waiter', () => {
-    const inject = section('const injectDashboardMessage = async (', 'setDashboardCommandHandler(');
+    const inject = section('const sendIntoThread = async (', 'setDashboardCommandHandler(');
+    // Every send is known to be on its way, from its first moment to its end: nobody calls the inner one.
+    expect(inject).toMatch(
+      /const injectDashboardMessage: typeof sendIntoThread = \(\.\.\.args\) =>\s*whileOnTheWay\(args\[0\], \(\) => sendIntoThread\(\.\.\.args\)\);/,
+    );
+    expect(source.match(/sendIntoThread\(/g)).toHaveLength(1);
     expect(inject).toMatch(
       /const unwatch = extra\.onAccepted\s*\?\s*slackHandler\.onTurnAccepted\(session\.channelId, ts, extra\.onAccepted\)\s*:\s*undefined;/,
     );
