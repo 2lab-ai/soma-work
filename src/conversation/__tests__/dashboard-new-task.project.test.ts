@@ -143,6 +143,14 @@ describe('POST /api/dashboard/new-task — projectId', () => {
     expect(provider.start.mock.calls[0][1]).toMatchObject({ projectId: project.id, prompt: 'Write the release notes' });
   });
 
+  it('for an admin who has the sandbox off for their tasks too', async () => {
+    process.env.SOMA_SANDBOX_OFF_ALLOWED = 'true';
+    settings.setUserSandboxDisabled(ADMIN, true);
+    const project = test.project(ADMIN);
+    expect((await start(ADMIN, { projectId: project.id })).status).toBe(200);
+    expect(provider.start.mock.calls[0][1]).toMatchObject({ projectId: project.id });
+  });
+
   it('without one, the launch has no project, as before', async () => {
     await start(OWNER, {});
     expect(provider.start.mock.calls[0][1]).not.toHaveProperty('projectId');
@@ -215,14 +223,8 @@ describe('POST /api/dashboard/new-task — projectId', () => {
     nothingInSlack();
   });
 
-  it('with the sandbox off, or not sure to be on: 409, and what to do', async () => {
-    // Only an admin's switch turns it off.
+  it('where the sandbox is not sure to be on: 409, and what to do', async () => {
     const project = test.project(ADMIN);
-    process.env.SOMA_SANDBOX_OFF_ALLOWED = 'true';
-    settings.setUserSandboxDisabled(ADMIN, true);
-    const off = await start(ADMIN, { projectId: project.id });
-    expect(off).toMatchObject({ status: 409, body: { error: expect.stringContaining('sandbox on') } });
-    settings.setUserSandboxDisabled(ADMIN, false);
     process.env.SOMA_SANDBOX_ALLOW_UNAVAILABLE = 'true';
     const unsure = await start(ADMIN, { projectId: project.id });
     expect(unsure).toMatchObject({ status: 409, body: { error: expect.stringContaining('관리자') } });

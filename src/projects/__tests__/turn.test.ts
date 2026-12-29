@@ -6,6 +6,8 @@ import * as path from 'node:path';
 import { memoryFile, projectFile, projectVaultDir } from '@soma/process-shared/projects/memory.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { resetAdminUsersCache } from '../../admin-utils';
+import { CONFIG_FILE } from '../../env-paths';
+import { sandboxOffFor } from '../../sandbox/sandbox-state';
 import { userSettingsStore } from '../../user-settings-store';
 import {
   mayInstructProjectTask,
@@ -142,34 +144,37 @@ describe('projectTurnOf', () => {
     expect(refusedOf({ ...session, nodePlacement: undefined }, OWNER)).toBe('ran');
   });
 
-  it('the sandbox: off where that counts, or not sure to be there, refuses', () => {
-    // Asked for, but the host does not allow it, or the person is no admin: the sandbox is on.
+  it('the sandbox: an admin who has it off works in one here; a host where it is not sure to be on refuses', () => {
     userSettingsStore.setUserSandboxDisabled(OWNER, true);
-    expect(refusedOf(session, OWNER)).toBe('ran');
     process.env.SOMA_SANDBOX_OFF_ALLOWED = 'true';
-    expect(refusedOf(session, OWNER)).toBe('ran');
     process.env.ADMIN_USERS = OWNER;
     resetAdminUsersCache();
-    expect(projectTurnOf(session, OWNER)).toEqual(projectRefusal('sandbox-off'));
-    userSettingsStore.setUserSandboxDisabled(OWNER, false);
+    expect(sandboxOffFor(OWNER)).toBe(true);
+    expect(sandboxOffFor(OWNER, { projectTask: true })).toBe(false);
     expect(refusedOf(session, OWNER)).toBe('ran');
 
     process.env.SOMA_SANDBOX_ALLOW_UNAVAILABLE = 'true';
     const refused = projectTurnOf(session, OWNER);
-    expect(refused).toMatchObject({ refused: 'sandbox-off' });
-    // `sandbox on` would not help there: the text says who can.
+    expect(refused).toMatchObject({ refused: 'no-sandbox' });
+    // Nothing the person can switch helps there: the text says who can.
     expect(refused && 'text' in refused && refused.text).toMatch(/관리자/);
   });
 
-  it('a person whose id is no folder name has no sandbox to speak of', () => {
-    for (const user of ['', '../U0', 'a/b']) {
-      expect(projectSandboxRefusal(user)?.refused).toBe('sandbox-off');
+  it('who has no sandbox at all is refused: an id that is no folder name, and an environment user', () => {
+    fs.mkdirSync(path.dirname(CONFIG_FILE), { recursive: true });
+    fs.writeFileSync(CONFIG_FILE, JSON.stringify({ 'server-tools': { dev2: { envUser: 'env:acme-dev2' } } }));
+    try {
+      for (const user of ['', '../U0', 'a/b', 'env:acme-dev2']) {
+        expect(projectSandboxRefusal(user), user).toEqual(projectRefusal('no-sandbox'));
+      }
+    } finally {
+      fs.rmSync(CONFIG_FILE);
     }
     expect(projectSandboxRefusal(OWNER)).toBeUndefined();
   });
 
   it('no refusal names the project: others read the thread', () => {
-    const codes = ['unreadable', 'deleted', 'archived', 'not-allowed', 'sandbox-off', 'on-node', 'special'] as const;
+    const codes = ['unreadable', 'deleted', 'archived', 'not-allowed', 'no-sandbox', 'on-node', 'special'] as const;
     for (const code of codes) {
       const { refused, text } = projectRefusal(code);
       expect(refused).toBe(code);

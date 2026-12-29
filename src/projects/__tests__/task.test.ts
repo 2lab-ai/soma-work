@@ -240,7 +240,7 @@ describe('joinNewCard', () => {
     it.each([
       ['archived', () => vault.setArchived(project.id, true), () => vault.setArchived(project.id, false)],
       [
-        'sandbox-off',
+        'no-sandbox',
         () => {
           process.env.SOMA_SANDBOX_ALLOW_UNAVAILABLE = 'true';
         },
@@ -467,6 +467,15 @@ describe('putIntoProject', () => {
     const put = putIntoProject(session(), KEY, project.id, OWNER);
     expect(put).toMatchObject({ ok: false, status: 409, message: expect.stringContaining('샌드박스') });
     expect(projectTurnOf(session(), OWNER)).toBeUndefined();
+  });
+
+  it('on a host where the sandbox can be off none is taken: it may have run outside, or still does', () => {
+    process.env.SOMA_SANDBOX_OFF_ALLOWED = 'true';
+    // Whatever the switch of who asks says now: the turn may be another admin's.
+    expect(put()).toMatchObject({ ok: false, status: 409, message: expect.stringContaining('새 작업') });
+    expect(vault.tasks(project.id)).toEqual([]);
+    delete process.env.SOMA_SANDBOX_OFF_ALLOWED;
+    expect(put()).toEqual({ ok: true });
   });
 
   it('an archived project takes none', () => {

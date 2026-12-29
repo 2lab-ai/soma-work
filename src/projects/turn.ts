@@ -9,9 +9,9 @@
  */
 
 import { getSandboxAllowUnavailable } from '../config';
+import { isEnvironmentUser } from '../env-users';
 import { Logger } from '../logger';
 import { isSafePathSegment } from '../path-utils';
-import { sandboxOffFor } from '../sandbox/sandbox-state';
 import { projectPromptOf } from './prompt';
 import { type Membership, type Project, projectVault } from './vault';
 
@@ -22,7 +22,7 @@ export type ProjectRefusalCode =
   | 'deleted'
   | 'archived'
   | 'not-allowed'
-  | 'sandbox-off'
+  | 'no-sandbox'
   | 'on-node'
   | 'special';
 
@@ -43,7 +43,8 @@ const REFUSAL_TEXT: Record<ProjectRefusalCode, string> = {
   archived: '⛔ 보관한 프로젝트의 작업이라 실행하지 않았습니다. 대시보드에서 프로젝트를 되살린 뒤 다시 보내 주세요.',
   'not-allowed':
     '⛔ 이 작업에 지시할 허락이 없어 실행하지 않았습니다. 프로젝트를 만든 사람이나 관리자가 허락하면 다시 보내 주세요.',
-  'sandbox-off': '⛔ 프로젝트 작업은 샌드박스 안에서만 실행합니다. `sandbox on`으로 샌드박스를 켠 뒤 다시 보내 주세요.',
+  'no-sandbox':
+    '⛔ 프로젝트 작업은 샌드박스 안에서만 실행합니다. 이 계정으로는 샌드박스 안에서 실행할 수 없어 시작하지 않았습니다.',
   'on-node': '⛔ 프로젝트 작업은 봇 서버에서만 실행합니다. 원격 노드에 배치된 카드에서는 실행하지 않습니다.',
   special: '⛔ 에픽과 장애 대응 작업은 아직 프로젝트에서 실행할 수 없습니다.',
 };
@@ -56,10 +57,13 @@ export const projectRefusal = (refused: ProjectRefusalCode, text = REFUSAL_TEXT[
   text,
 });
 
-/** Whether this person's tasks are held by a sandbox that is sure to be on; a project's task needs one. */
+/**
+ * A project's task runs in a sandbox that is sure to be on, or not at all. A person's own switch does not turn it off
+ * there (`sandboxOffFor`); an environment user has none anywhere, that is what it is for.
+ */
 export function projectSandboxRefusal(user: string): ProjectTurnRefusal | undefined {
-  if (sandboxOffFor(user) || !isSafePathSegment(user)) return projectRefusal('sandbox-off');
-  return getSandboxAllowUnavailable() ? projectRefusal('sandbox-off', SANDBOX_NOT_SURE_TEXT) : undefined;
+  if (isEnvironmentUser(user) || !isSafePathSegment(user)) return projectRefusal('no-sandbox');
+  return getSandboxAllowUnavailable() ? projectRefusal('no-sandbox', SANDBOX_NOT_SURE_TEXT) : undefined;
 }
 
 /** The project of a task, or that it has one nothing can be told of. Undefined: an ordinary task. */
