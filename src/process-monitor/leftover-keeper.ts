@@ -19,13 +19,18 @@ export interface KeptMonitor {
   onSample(listener: (snapshot: NodeProcessSnapshot) => void): () => void;
 }
 
+export interface TaskOfFolder {
+  readonly sessionKey: string;
+  readonly meta: LeftoverMeta;
+}
+
 export interface LeftoverKeeperDeps {
   readonly monitor: KeptMonitor;
   readonly book: LeftoverBook;
   /** The scan's reads; absent: no folder scan (a platform with no working-folder reader). */
   readonly scan?: Omit<StrayScanDeps, 'tracked'>;
-  /** The live task that works in this session folder (its key and owner), if the daemon has one. */
-  readonly taskOfFolder: (ownerId: string, folder: string) => { sessionKey: string; meta: LeftoverMeta } | undefined;
+  /** The task that works, or worked, in this session folder (its key and owner), if the daemon knows one. */
+  readonly taskOfFolder: (ownerId: string, folder: string) => Promise<TaskOfFolder | undefined>;
   readonly now?: () => number;
   readonly logger?: { info(msg: string, meta?: unknown): void; warn(msg: string, meta?: unknown): void };
 }
@@ -85,12 +90,19 @@ export class LeftoverKeeper {
     return this.scanning;
   }
 
-  private adoptStrays(found: readonly StrayProcess[]): number {
+  private async adoptStrays(found: readonly StrayProcess[]): Promise<number> {
     if (found.length === 0) return 0;
+    // Each folder is looked up once: a task often leaves several processes.
+    const tasks = new Map<string, TaskOfFolder | undefined>();
+    for (const p of found) {
+      const key = strayKey(p.ownerId, p.folder);
+      if (p.folder && !tasks.has(key)) tasks.set(key, await this.deps.taskOfFolder(p.ownerId, p.folder));
+    }
     const entries: Array<{ sessionKey: string; pid: number; startToken: string; depth: number; ppid: number }> = [];
     for (const p of found) {
-      const task = p.folder ? this.deps.taskOfFolder(p.ownerId, p.folder) : undefined;
-      const sessionKey = task?.sessionKey ?? strayKey(p.ownerId, p.folder);
+      const key = strayKey(p.ownerId, p.folder);
+      const task = tasks.get(key);
+      const sessionKey = task?.sessionKey ?? key;
       this.deps.book.noteStray(sessionKey, task?.meta ?? { ownerId: p.ownerId, title: p.folder, stray: true });
       entries.push({ sessionKey, pid: p.pid, startToken: p.startToken, depth: 1, ppid: p.ppid });
     }
@@ -110,34 +122,28 @@ export interface FolderTask {
   readonly ownerName?: string;
   readonly title?: string;
   readonly sessionWorkingDir?: string;
-  /** An archived task's time of archiving: the latest wins when a task was closed more than once. */
-  readonly archivedAt?: number;
 }
+
+/** How long after its close a task's leftover is still given to it. */
+const CLOSED_TASK_MS = 90 * 24 * 60 * 60 * 1000;
 
 /**
  * The task that worked in this session folder (`session_<ms>_<id>` under the owner's folder): a live session first,
  * else the latest archived one of the same owner whose working folder it was. Undefined when none did (a stray key).
+ * `newestArchived` gives the newest archive since a time that a test accepts; none is older than the folder.
  */
-export function findTaskOfFolder(
+export async function findTaskOfFolder(
   ownerId: string,
   folder: string,
   live: Iterable<FolderTask>,
-  archived: Iterable<FolderTask>,
-): { sessionKey: string; meta: LeftoverMeta } | undefined {
+  newestArchived: (since: number, is: (task: FolderTask) => boolean) => Promise<FolderTask | undefined>,
+): Promise<TaskOfFolder | undefined> {
   const base = (dir: string | undefined) => (dir ? (dir.replace(/\/+$/, '').split('/').pop() ?? '') : '');
-  const meta = (t: FolderTask): LeftoverMeta => ({
-    ownerId,
-    ...(t.ownerName ? { ownerName: t.ownerName } : {}),
-    ...(t.title ? { title: t.title } : {}),
-  });
-  for (const t of live) {
-    if (t.ownerId === ownerId && base(t.sessionWorkingDir) === folder)
-      return { sessionKey: t.sessionKey, meta: meta(t) };
-  }
-  let best: FolderTask | undefined;
-  for (const t of archived) {
-    if (t.ownerId !== ownerId || base(t.sessionWorkingDir) !== folder) continue;
-    if (!best || (t.archivedAt ?? 0) > (best.archivedAt ?? 0)) best = t;
-  }
-  return best ? { sessionKey: best.sessionKey, meta: meta(best) } : undefined;
+  const workedIn = (t: FolderTask) => t.ownerId === ownerId && base(t.sessionWorkingDir) === folder;
+  const madeAt = Number(/^session_(\d+)_/.exec(folder)?.[1] ?? 0);
+  const since = Math.max(Date.now() - CLOSED_TASK_MS, madeAt);
+  const task = [...live].find(workedIn) ?? (await newestArchived(since, workedIn));
+  if (!task) return undefined;
+  const { sessionKey, ownerName, title } = task;
+  return { sessionKey, meta: { ownerId, ...(ownerName ? { ownerName } : {}), ...(title ? { title } : {}) } };
 }
