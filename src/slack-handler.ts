@@ -2105,6 +2105,8 @@ export class SlackHandler {
    */
   private readonly nodeLines = new Map<string, NodeLine>();
   private nodeLineTimer?: ReturnType<typeof setTimeout>;
+  /** How often a line is looked at while its node, back again, has not confirmed a lost turn gone. */
+  private static readonly NODE_LINE_HELD_LOOKS = 10;
   /** Rows parked for their age, once: one a person sends on afterwards runs, however old. */
   private readonly nodeLineParked = new Set<string>();
 
@@ -10377,8 +10379,6 @@ export class SlackHandler {
 
   /** An error auto-retry due while its node card cannot run yet: how often it looks again (ms). */
   private static readonly NODE_WAIT_CHECK_MS = 60_000;
-  /** How often a line of messages looks while the node, back again, has not confirmed a lost turn gone. */
-  private static readonly NODE_LINE_HELD_LOOKS = 10;
   /** … and how long it waits for each {@link NodeRetryWait} before the turn runs and says what is wrong (ms). */
   private static readonly NODE_WAIT_MAX_MS = { away: 24 * 60 * 60_000, held: 10 * 60_000, settling: 60_000 } as const;
 
