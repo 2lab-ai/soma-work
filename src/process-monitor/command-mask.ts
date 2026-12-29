@@ -210,15 +210,21 @@ function maskWord(word: string): string {
   return w.length > MAX_WORD ? `${w.slice(0, MAX_WORD - 1)}…` : w;
 }
 
-/** `NAME=value` anywhere in a text; not a comparison (`==`). */
-const VALUE_IN_TEXT = /\b([A-Za-z_][\w.-]*)=(?!=)("[^"]*"|'[^']*'|[^\s&;,)]+)/g;
+/** `NAME=value` anywhere in a text; not a comparison (`==`). A quoted value goes on to its closing quote, or to the end. */
+const VALUE_IN_TEXT =
+  /\b([A-Za-z_][\w.-]*)=(?!=)("(?:\\[\s\S]|[^"\\])*(?:"|\\?$)|'(?:\\[\s\S]|[^'\\])*(?:'|\\?$)|[^\s&;,)]+)/g;
+
+/** Mask the value of every name in a text that says it is secret. */
+export function maskValues(text: string): string {
+  return text.replace(VALUE_IN_TEXT, (m, name: string) => (SECRET_NAME.test(name) ? `${name}=${MASK}` : m));
+}
 
 /**
  * One line that is no command line — a search pattern, a line of output — with the same shapes masked as in a word of
- * one, and the value of a name that says it is secret. Cut like a word.
+ * one, and {@link maskValues}. Cut like a word.
  */
 export function maskText(text: string): string {
-  return maskWord(text.replace(VALUE_IN_TEXT, (m, name: string) => (SECRET_NAME.test(name) ? `${name}=${MASK}` : m)));
+  return maskWord(maskValues(text));
 }
 
 /** Quote a word that holds a space, so exact argv reads back as the arguments it was. */

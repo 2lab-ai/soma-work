@@ -20,6 +20,12 @@ const STEP_MAX = 256;
 export const COMMAND_READ_MAX = 8 * 1024;
 /** How deep the steps of a `sh -c` script or a `$( )` are read. */
 const SCRIPT_DEPTH = 2;
+/** What `$'…'` writes for an escape that a word's end can depend on. */
+const ESCAPES: ReadonlyMap<string, string> = new Map([
+  ['n', '\n'],
+  ['t', '\t'],
+  ['r', '\r'],
+]);
 const PART_DEPTH = 16;
 /** What a command that names no program is called. */
 export const UNNAMED = 'command';
@@ -68,6 +74,8 @@ const WRAPPER_VALUES: ReadonlyMap<string, ReadonlySet<string>> = new Map([
 ]);
 /** Subcommands after which a word may be a secret itself, as in `vault login <token>`. */
 const SECRET_NEXT = words('auth login passwd password passphrase secret token');
+/** The options of git whose value is the next word. */
+const GIT_VALUES = words('-C -c --git-dir --work-tree --namespace --exec-path');
 /** Programs that only reshape the output of the step before a pipe. */
 const FILTERS = words('head tail grep rg egrep fgrep jq sed awk sort uniq wc cut tr tee less more cat column fold nl');
 /** Programs whose next words are arguments and not subcommands. */
@@ -245,6 +253,8 @@ class Step {
   private scriptNext = false;
   script: string | undefined;
   substitutions: string[] = [];
+  /** The variables it sets, for the steps after it when it runs nothing, else for itself alone. */
+  sets: Array<{ name: string; value: string }> = [];
 
   constructor(readonly afterPipe = false) {}
 
@@ -265,8 +275,8 @@ class Step {
         this.closed = true;
       } else if (this.wrapper !== undefined && wrapsArgument(text)) {
         this.skip = WRAPPER_VALUES.get(this.wrapper)?.has(text) ?? false;
-      } else if (WRAPPERS.has(text)) {
-        this.wrapper = text;
+      } else if (WRAPPERS.has(programName(text))) {
+        this.wrapper = programName(text);
       } else if ((!word.quoted && LEADING.has(text)) || text.startsWith('-')) {
         // An option after an expansion names no program.
       } else if (!word.quoted && BLOCK.has(text)) {
@@ -298,7 +308,7 @@ class Step {
         return;
       }
       if (this.program === 'git') {
-        this.skip = text === '-C' || text === '-c';
+        this.skip = GIT_VALUES.has(text);
         return;
       }
     }
@@ -403,7 +413,7 @@ function collect(command: string, found: Found, depth: number, outer: Scope | un
       if (step.program === '' && !word.quoted && word.text === '[[') reader.skipTest();
       if (step.program === '') {
         const set = assigned(word.text);
-        if (set) scope.variables.set(set.name, set.value);
+        if (set) step.sets.push(set);
         const program = programOf(scope, word.text);
         if (program !== undefined) {
           word.text = program;
@@ -423,7 +433,10 @@ function finish(step: Step, found: Found, depth: number, scope: Scope): void {
   if ((setsOnly || step.program === 'for' || step.program === 'select') && depth < SCRIPT_DEPTH) {
     for (const script of step.substitutions) collect(script, found, depth + 1, scope);
   }
-  if (setsOnly) return;
+  if (setsOnly) {
+    for (const { name, value } of step.sets) scope.variables.set(name, value);
+    return;
+  }
   if (step.script !== undefined && depth < SCRIPT_DEPTH) {
     const before = found.said;
     collect(step.script, found, depth + 1, scope);
@@ -618,7 +631,9 @@ class Reader {
     for (;;) {
       this.at = this.joined(this.at);
       const c = this.text[this.at];
-      if (c === undefined || ' \t\n;|&)}'.includes(c)) return word;
+      if (c === undefined || ' \t\n;|&)'.includes(c)) return word;
+      // One inside a word is a character of it.
+      if (c === '}' && !/[^\s;|&(){}]/.test(this.text[this.at - 1] ?? '')) return word;
       if (c === '<' || c === '>') {
         if (!this.opensProcess()) return word;
         this.at = this.joined(this.at + 1) + 1;
@@ -730,7 +745,7 @@ class Reader {
         if (c === "'") return;
         if (c === '\\') {
           const next = this.text[this.at] ?? '';
-          word.text += { n: '\n', t: '\t', r: '\r' }[next] ?? next;
+          word.text += ESCAPES.get(next) ?? next;
           this.at += 1;
         } else word.text += c;
       }

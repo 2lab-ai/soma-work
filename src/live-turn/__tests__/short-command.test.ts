@@ -71,6 +71,11 @@ describe('stepsOf reads a command as xfx does', () => {
       // It asks where docker is, and runs nothing of it.
       ['if command -v docker >/dev/null; then npm test; fi; pwd', 'npm test, pwd'],
       ["bash -n -c 'npm run build'; pwd", 'bash, pwd'],
+      ["/usr/bin/env bash -c 'npm ci; npm test'", 'npm ci, npm test'],
+      // Set for one command, a variable is not set after it.
+      ['RUN=git; RUN=npm true; "$RUN" status; pwd', 'git status, pwd'],
+      ['echo foo}bar; git status', 'echo, git status'],
+      ['git --git-dir .git --work-tree . status --short; pwd', 'git status, pwd'],
       ["bash -o noexec -c 'npm run build'; pwd", 'bash, pwd'],
       ['for ((i=0; i<2; i++)); do npm test; done; ((n++)); pwd', 'npm test, pwd'],
       ["bash -c $'npm ci\\nnpm test'", 'npm ci, npm test'],
