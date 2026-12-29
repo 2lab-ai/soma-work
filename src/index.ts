@@ -216,6 +216,7 @@ import { startProjectChats, tellProjectChat } from './projects/chat/wire';
 import { setTaskSessions } from './projects/lifecycle';
 import { setTaskReviver } from './projects/reopen';
 import { recordProjectTask } from './projects/task';
+import { projectMembershipOf } from './projects/turn';
 import { getVersionInfo, notifyRelease } from './release-notifier';
 import {
   nodeOwnerNoticeText,
@@ -1237,8 +1238,8 @@ async function start() {
       const route = injectedRouteContext(extra, actorUserId, session);
       if (extra.stillFits && !extra.stillFits()) {
         unwatch?.();
-        await dashboardSay('_이 작업이 그사이 다른 것을 기다리게 되어 위의 지시는 전하지 않았습니다._').catch((error) =>
-          logger.warn('A project order that no longer fits was not said to be dropped', { sessionKey, error }),
+        await dashboardSay('_이 작업이 그사이 바뀌어 위의 지시는 전하지 않았습니다._').catch((error) =>
+          logger.warn('A message that no longer fits was not said to be dropped', { sessionKey, error }),
         );
         return undefined;
       }
@@ -1270,8 +1271,10 @@ async function start() {
       return { channel: session.channelId, ts };
     };
     setDashboardCommandHandler(
-      dashboardCommand(injectDashboardMessage, (sessionKey, error) =>
-        logger.error('Dashboard command: failed after it was taken', { sessionKey, error }),
+      dashboardCommand(
+        injectDashboardMessage,
+        (sessionKey, error) => logger.error('Dashboard command: failed after it was taken', { sessionKey, error }),
+        (sessionKey) => projectMembershipOf(claudeHandler.getSessionByKey(sessionKey)?.taskId) !== undefined,
       ),
     );
     // A command the panel sends that only answers (`/help`, `/model opus` …): the route tells the panel its answer

@@ -823,8 +823,6 @@ export class ClaudeHandler implements TurnSteeringPort {
        * (`slackContext.actorUnknown`). See {@link liveTurnSpeaker}.
        */
       speaker?: string;
-      /** The project this turn was started for ({@link liveTurnProject}). */
-      projectId?: string;
     }
   >();
 
@@ -1848,7 +1846,7 @@ export class ClaudeHandler implements TurnSteeringPort {
       const { env: queryEnv } = buildQueryEnv({ llmuxTenant });
       // A node turn runs on exactly the pair it got with the owner's key, or not at all.
       if (session?.nodePlacement !== undefined) assertNodeTurnTenantEnv(queryEnv, llmuxTenant);
-      const { options, getStderrBuffer, projectId } = await buildStreamOptions(
+      const { options, getStderrBuffer } = await buildStreamOptions(
         {
           queryEnv,
           session,
@@ -1961,7 +1959,7 @@ export class ClaudeHandler implements TurnSteeringPort {
         // #1533 — whom it runs as, read from the very context its options were built from (`buildStreamOptions`:
         // the policy's user is `slackContext.user`; a node card's speaker is none when `actorUnknown`).
         const speaker = slackContext?.user && slackContext.actorUnknown !== true ? slackContext.user : undefined;
-        this.activeQueries.set(steerKey, { query: activeQuery, channel, withdrawnSteers, speaker, projectId });
+        this.activeQueries.set(steerKey, { query: activeQuery, channel, withdrawnSteers, speaker });
       }
       // #1473 — the renderer stopped (Stop, `Send now`, an idle timeout) while this loop runs ahead of it: the input
       // closes and the frames stop at once (`pumpFrames` `until`), so the loop leaves its read now. The query stays
@@ -3341,16 +3339,6 @@ export class ClaudeHandler implements TurnSteeringPort {
     const entry = this.activeQueries.get(sessionKey);
     if (!entry) return undefined;
     return entry.speaker ?? null;
-  }
-
-  /**
-   * The project whose task the turn running for `sessionKey` was started as, or `null` for an ordinary one: also when its
-   * task was put into a project since. Such a turn has the person's own memory and sandbox switch, so the host lets no
-   * more words join it. Undefined while no turn runs.
-   */
-  liveTurnProject(sessionKey: string): string | null | undefined {
-    const entry = this.activeQueries.get(sessionKey);
-    return entry && (entry.projectId ?? null);
   }
 
   /** #881 B1 — when each steered send was pushed into a running turn, by uuid (bounded; uuids are unique). */

@@ -37,7 +37,6 @@ vi.mock('../agent-runtime/claude-code/build-stream-options', () => ({
   })),
 }));
 
-import { buildStreamOptions } from '../agent-runtime/claude-code/build-stream-options';
 import { STEER_SETTLEMENT_SUBTYPE } from '../agent-runtime/steer-settlement';
 import { STEER_MESSAGE_HEADER } from '../agent-runtime/turn-input-channel';
 import { ClaudeHandler, STEER_SETTLEMENT_BOUND_MS } from '../claude-handler';
@@ -427,27 +426,6 @@ describe('ClaudeHandler streaming-input turn (user-steering WU1)', () => {
     for (;;) if ((await events.next()).done) break;
     expect(fake.received.map((m) => (m as { uuid?: unknown }).uuid)).toContain('u-open');
     expect(fake.received.map((m) => (m as { uuid?: unknown }).uuid)).not.toContain('u-early');
-  });
-
-  it('liveTurnProject: the project the running turn was started for; null for an ordinary one; undefined with none', async () => {
-    const handler = newHandler();
-    expect(handler.liveTurnProject(SESSION_KEY)).toBeUndefined();
-    for (const projectId of [undefined, 'p-1']) {
-      vi.mocked(buildStreamOptions).mockResolvedValueOnce({
-        options: { model: 'claude-test' },
-        getStderrBuffer: () => '',
-        projectId,
-      });
-      const events = handler
-        .streamQuery('hello there', undefined, undefined, undefined, TEST_SLACK_CONTEXT, SESSION_KEY)
-        [Symbol.asyncIterator]();
-      await events.next();
-      expect(handler.liveTurnProject(SESSION_KEY)).toBe(projectId ?? null);
-      handler.steerTurn(SESSION_KEY, { uuid: 'u-more', text: 'more' });
-      fake.releaseSteerGate();
-      for (;;) if ((await events.next()).done) break;
-      expect(handler.liveTurnProject(SESSION_KEY)).toBeUndefined();
-    }
   });
 
   /**

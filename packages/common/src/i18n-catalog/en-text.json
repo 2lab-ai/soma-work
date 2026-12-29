@@ -2858,6 +2858,7 @@
   "프로젝트를 찾을 수 없습니다": "Project not found",
   "에픽은 아직 프로젝트에서 시작할 수 없습니다": "An epic can't be started in a project yet",
   "이미 프로젝트에 속한 작업입니다": "This task is already in a project",
+  "샌드박스를 꺼 두어서 일하는 중인 작업은 프로젝트에 넣을 수 없습니다. 작업이 끝난 뒤에 넣어 주세요. 프로젝트에 넣으면 샌드박스 안에서 실행합니다": "Your sandbox is off, so a task that is at work can't be put into a project. Put it in once it is done. In a project it runs in the sandbox",
   "에픽과 장애 대응 작업은 아직 프로젝트에 넣을 수 없습니다": "Epics and incident tasks can't be added to a project yet",
   "원격 노드에 배치된 작업은 프로젝트에 넣을 수 없습니다. 프로젝트 작업은 봇 서버에서만 실행합니다": "A task placed on a remote node can't be added to a project. A project's tasks run only on the bot's host",
   "작업 번호가 없는 오래된 작업이라 넣을 수 없습니다": "This task is too old to be added: it has no task number",

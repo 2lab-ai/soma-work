@@ -6720,9 +6720,8 @@ export class SlackHandler {
       // #1533 (review R3 of #1553) — a node card's line runs in the order it was sent: a row sent before this one that
       // waits for a later turn (one the running turn does not take, a command) is not overtaken — this one waits behind
       // it, and the boundary runs both in that order. Checked here, with nothing but synchronous code left before the push.
-      // So is once more whether the turn takes this one: its task may have been put into a project while files were read.
-      if (this.waitsForNextTurn(sessionKey, event) || this.rowWaitsAhead(sessionKey, item, slotKey, liveTurnEpoch)) {
-        this.logger.debug('Follow-up not steered — it, or a row sent before it, waits for the next turn', {
+      if (this.rowWaitsAhead(sessionKey, item, slotKey, liveTurnEpoch)) {
+        this.logger.debug('Follow-up not steered — a node card row sent before it waits for the next turn', {
           sessionKey,
           itemId: item.id,
         });
@@ -6868,23 +6867,16 @@ export class SlackHandler {
 
   /**
    * A project's running turn takes the words of the person it runs as, and nobody else's: what a turn may do to the
-   * project's memory goes by its speaker, and so does its key. Another's words are their own next turn. So are anyone's
-   * when the running turn was started before its task was put into the project: it knows nothing of the project, and may
-   * run outside the sandbox (ADR 0005 §6). A turn that is being compacted takes nothing either way: the words are
-   * offered to the one that goes on after it, and this is asked again there.
+   * project's memory goes by its speaker, and so do its key and its sandbox. Another's words are their own next turn.
    */
   private projectTurnWaitsFor(
     sessionKey: string,
     card: ConversationSession | undefined,
     sender: string | undefined,
   ): boolean {
-    const membership = projectMembershipOf(card?.taskId);
-    if (!membership) return false;
+    if (!projectMembershipOf(card?.taskId)) return false;
     const running = this.claudeHandler?.liveTurnSpeaker?.(sessionKey);
-    if (running === undefined) return false;
-    if (running !== sender || membership.kind !== 'project') return true;
-    if (card?.compactTurnActive) return false;
-    return this.claudeHandler.liveTurnProject?.(sessionKey) !== membership.project.id;
+    return running !== undefined && running !== sender;
   }
 
   /**

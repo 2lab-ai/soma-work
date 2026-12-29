@@ -32,13 +32,19 @@ export type DashboardInject = (
   attachments: NewTaskAttachment[],
   actorUserId: string | undefined,
   clientRef: string | undefined,
-  extra: { onAccepted: () => void; adminMode?: true },
+  extra: { onAccepted: () => void; adminMode?: true; stillFits?: () => boolean },
 ) => Promise<unknown>;
 
-/** What the dashboard's command route calls: the page hears once its message is taken, not once its turn has ended. */
+/**
+ * What the dashboard's command route calls: the page hears once its message is taken, not once its turn has ended.
+ *
+ * Words that nobody signed (a viewer token) go into the thread as the task owner's. A project's task takes none of those,
+ * and the route refuses them; `isProjectTask` is asked again here for a task that became one while they were on their way.
+ */
 export function dashboardCommand(
   inject: DashboardInject,
   onLateError: (sessionKey: string, error: unknown) => void,
+  isProjectTask: (sessionKey: string) => boolean,
 ): (
   sessionKey: string,
   message: string,
@@ -47,13 +53,16 @@ export function dashboardCommand(
   clientRef?: string,
   opts?: { adminMode?: true },
 ) => Promise<void> {
-  return (sessionKey, message, attachments, actorUserId, clientRef, opts) =>
-    acceptedOrSettled(
+  return (sessionKey, message, attachments, actorUserId, clientRef, opts) => {
+    const unsigned = !actorUserId && !isProjectTask(sessionKey);
+    return acceptedOrSettled(
       (onAccepted) =>
         inject(sessionKey, message, undefined, attachments, actorUserId, clientRef, {
           onAccepted,
           ...(opts?.adminMode ? { adminMode: true as const } : {}),
+          ...(actorUserId ? {} : { stillFits: () => !unsigned || !isProjectTask(sessionKey) }),
         }),
       (error) => onLateError(sessionKey, error),
     );
+  };
 }

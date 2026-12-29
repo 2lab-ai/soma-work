@@ -81,12 +81,12 @@ describe('dashboardCommand — what the dashboard’s command route calls', () =
       return turn.run;
     });
     const late = vi.fn();
-    const command = dashboardCommand(inject, late);
+    const command = dashboardCommand(inject, late, () => false);
     await command('C1:1.1', 'go on', files, 'U0SENDER', 'ref-1', { adminMode: true });
-    await command('C1:1.1', 'and this', []);
+    await command('C1:1.1', 'and this', [], 'U0SENDER');
     expect(inject.mock.calls).toEqual([
       ['C1:1.1', 'go on', undefined, files, 'U0SENDER', 'ref-1', { onAccepted: expect.any(Function), adminMode: true }],
-      ['C1:1.1', 'and this', undefined, [], undefined, undefined, { onAccepted: expect.any(Function) }],
+      ['C1:1.1', 'and this', undefined, [], 'U0SENDER', undefined, { onAccepted: expect.any(Function) }],
     ]);
     const error = new Error('the turn broke');
     turn.fail(error);
@@ -99,7 +99,30 @@ describe('dashboardCommand — what the dashboard’s command route calls', () =
   });
 
   it('fails when the message could not be sent', async () => {
-    const command = dashboardCommand(async () => Promise.reject(new Error('Slack is down')), vi.fn());
+    const command = dashboardCommand(
+      async () => Promise.reject(new Error('Slack is down')),
+      vi.fn(),
+      () => false,
+    );
     await expect(command('C1:1.1', 'go on', [])).rejects.toThrow('Slack is down');
+  });
+
+  it('words that nobody signed do not go into a task that became a project’s while they were on their way', async () => {
+    const stillFits: ((() => boolean) | undefined)[] = [];
+    const inject = vi.fn(async (...args: Parameters<DashboardInject>) => {
+      stillFits.push(args[6].stillFits);
+    });
+    let inProject = false;
+    const command = dashboardCommand(inject, vi.fn(), () => inProject);
+    await command('C1:1.1', 'go on', []);
+    expect(stillFits[0]?.()).toBe(true);
+    inProject = true;
+    expect(stillFits[0]?.()).toBe(false);
+    // It was one already: the route has decided what may go in (a command that only answers, a stop).
+    await command('C1:1.1', '/help', []);
+    expect(stillFits[1]?.()).toBe(true);
+    // Who signed in is asked at the thread's own gate.
+    await command('C1:1.1', 'go on', [], 'U0SENDER');
+    expect(stillFits[2]).toBeUndefined();
   });
 });

@@ -66,11 +66,13 @@ import {
   type ProjectShare,
   projectVault,
 } from '../projects/vault';
+import { sandboxOffFor } from '../sandbox/sandbox-state';
 import { isInstructionApprovalDecision } from '../slack/instruction-approval-blocks';
 import {
   adminModeOpts,
   broadcastSessionUpdate,
   broadcastSingleSessionUpdate,
+  cardGoesOn,
   INSTRUCTION_ANSWER_REFUSAL,
   liveCardOf,
   onBoardChange,
@@ -103,6 +105,8 @@ const PATCH_KEYS = [
   'chatEffort',
 ] as const;
 const MAX_SOCKETS = 100;
+const AT_WORK_TEXT =
+  '샌드박스를 꺼 두어서 일하는 중인 작업은 프로젝트에 넣을 수 없습니다. 작업이 끝난 뒤에 넣어 주세요. 프로젝트에 넣으면 샌드박스 안에서 실행합니다';
 /** The pages hear of a change at most this often. */
 const PUSH_MS = 1_000;
 /** The reply of a project's chat, as it is written. */
@@ -397,6 +401,9 @@ export function registerProjectsRoutes(
       if (!key || !live || live.session.ownerId !== userId) {
         return void reply.status(404).send({ error: NO_TASK_TEXT });
       }
+      // A turn keeps what it was started with to its end. One outside the sandbox may not go on inside a project, nor may
+      // words that were taken for it (ADR 0005 §6).
+      if (sandboxOffFor(userId) && cardGoesOn(key)) return void reply.status(409).send({ error: AT_WORK_TEXT });
       const put = putIntoProject(live.session, key, project.id, userId);
       if (!put.ok) return void reply.status(put.status).send({ error: put.message });
       broadcastSingleSessionUpdate(key);

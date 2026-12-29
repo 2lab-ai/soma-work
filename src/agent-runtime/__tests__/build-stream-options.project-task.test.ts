@@ -283,40 +283,6 @@ describe("a project's task: when a change of the project reaches it", () => {
     expect(prompt).not.toContain('personal-note-heron');
   });
 
-  it('whoever starts the turn is told which project it is for: the words of a later turn’s project do not join it', async () => {
-    const startedFor = async (target: ConversationSession) =>
-      (
-        await buildStreamOptions(
-          { queryEnv: {}, session: target, workingDirectory: WORK_DIR, slackContext: slackContext() },
-          makeDeps(),
-        )
-      ).projectId;
-    const rocket = project();
-    expect(await startedFor(session())).toBeUndefined();
-    expect(await startedFor(taskOf(rocket))).toBe(rocket.id);
-  });
-
-  it('a task put into a project while its turn is made ready starts as the project’s', async () => {
-    addMemory(OWNER, 'memory', 'personal-note-heron');
-    const rocket = project({ goal: 'goal-otter' });
-    const target = session({ taskId: 'task_late' });
-    const deps = makeDeps();
-    const servers = vi.mocked(deps.mcpConfigBuilder.buildConfig);
-    const ready = servers.getMockImplementation() as NonNullable<ReturnType<typeof servers.getMockImplementation>>;
-    servers.mockImplementationOnce(async (...args) => {
-      taskOf(rocket, 'task_late');
-      return ready(...args);
-    });
-    const started = await buildStreamOptions(
-      { queryEnv: {}, session: target, workingDirectory: WORK_DIR, slackContext: slackContext() },
-      deps,
-    );
-    expect(started.projectId).toBe(rocket.id);
-    expect(promptOf(started.options)).toContain('goal-otter');
-    expect(promptOf(started.options)).not.toContain('personal-note-heron');
-    expect(servers.mock.calls.map(([context]) => context?.projectTask)).toEqual([undefined, true]);
-  });
-
   it('an older prompt put back on the session (a goal’s undo) is not used once the project changed', async () => {
     const rocket = project({ goal: 'goal-first' });
     const task = taskOf(rocket);

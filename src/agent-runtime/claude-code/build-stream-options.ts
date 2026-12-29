@@ -64,7 +64,7 @@ import { clampEffortToModel, modelCatalog } from '../../model-catalog';
 import { isSafePathSegment, normalizeTmpPath } from '../../path-utils';
 import type { SdkPluginPath } from '../../plugin/types';
 import { getProjectMemoryStore, projectMemoryPromptBlock } from '../../project-memory-store';
-import { ProjectTurnRefusedError, projectMembershipOf, projectPromptOfTurn, projectTurnOf } from '../../projects/turn';
+import { ProjectTurnRefusedError, projectPromptOfTurn, projectTurnOf } from '../../projects/turn';
 import { projectVault } from '../../projects/vault';
 import {
   adminSandboxProfile,
@@ -322,8 +322,6 @@ export interface BuildStreamOptionsResult {
   options: Options;
   /** Reads the accumulated SDK child stderr (consumed by streamQuery's catch block). */
   getStderrBuffer: () => string;
-  /** The project this turn is a task of, by which its sandbox, memory and prompt were chosen. */
-  projectId?: string;
 }
 
 /**
@@ -456,9 +454,6 @@ export async function buildStreamOptions(
       ...(projectTurn ? { projectTask: true as const } : {}),
     };
     mcpConfig = await deps.mcpConfigBuilder.buildConfig(mcpSlackContext, modelCommandContext, execCtx);
-    // Put into a project meanwhile, the task would start as the ordinary one it was. This is the last wait before the
-    // query, so it is asked again once.
-    if (!projectTurn && projectMembershipOf(session?.taskId)) return buildStreamOptions(input, deps);
     options.permissionMode = mcpConfig.permissionMode;
     if (mcpConfig.allowDangerouslySkipPermissions) {
       options.allowDangerouslySkipPermissions = true;
@@ -1423,10 +1418,7 @@ export async function buildStreamOptions(
   // paths returned above (a node card's upstream is taken from this env on the main side, `llmUpstreamOf`).
   moveLlmuxKeyToHelper(options, logger);
 
-  return {
-    ...attachStderrCapture(options, logger, processOwner),
-    ...(projectTurn ? { projectId: projectTurn.project.id } : {}),
-  };
+  return attachStderrCapture(options, logger, processOwner);
 }
 
 /**

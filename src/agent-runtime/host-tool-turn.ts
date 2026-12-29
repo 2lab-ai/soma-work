@@ -26,6 +26,7 @@ import { CLI_ARGV_DELIVERY } from './claude-code/cli-delivery';
 import { type CalculateTokenCost, createSdkMessageMapper } from './claude-code/sdk-message-to-event';
 import { evaluateToolPolicy } from './policy/tool-policy';
 import type { AgentUsage } from './stream-types';
+import { isHealthyTurnResult } from './turn-result-health';
 import { dialogEventsOf } from './voice-dialog';
 
 export interface HostTool {
@@ -240,7 +241,8 @@ export async function runHostToolTurn(input: HostToolTurnInput): Promise<HostToo
       if (message.type !== 'result') continue;
       for (const event of mapper.map(message)) if (event.type === 'usage') usage = event.usage;
       const limit = message.subtype === 'error_max_turns';
-      const failed = message.is_error || message.subtype !== 'success';
+      // A piece can come as a `success` too, when the turn was stopped while it was written.
+      const failed = !isHealthyTurnResult(message as unknown as Record<string, unknown>);
       const errors = 'errors' in message && Array.isArray(message.errors) ? message.errors.join('\n') : undefined;
       const why = silent
         ? [SILENT, errors].filter(Boolean).join(': ')

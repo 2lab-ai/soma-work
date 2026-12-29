@@ -353,6 +353,11 @@ describe('how it ends', () => {
       }
       expect(await given('list_tasks')({})).toMatchObject({ isError: true });
       expect(ran).toEqual([]);
+      // A piece that the CLI ends as if it were the answer is none.
+      fake.messages = [delta('Half'), GOES, done('Half', { terminal_reason: 'aborted_streaming' })];
+      const piece = runHostToolTurn(input());
+      await vi.advanceTimersByTimeAsync(SILENT_MAX_MS);
+      expect(await piece).toMatchObject({ end: 'failed', text: 'Half', error: expect.stringContaining('nothing') });
       // One that goes on is not cut, however long it takes, and leaves no clock behind.
       fake.messages = [delta('a'), WAITS, delta('b'), WAITS, done('ab')];
       const long = runHostToolTurn(input());

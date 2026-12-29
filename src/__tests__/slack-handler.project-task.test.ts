@@ -93,7 +93,6 @@ describe('SlackHandler — a project’s task', () => {
       canInterrupt: vi.fn().mockReturnValue(true),
       broadcastSessionUpdate: vi.fn(),
       steerTurn,
-      setHoldReleaseGate: vi.fn(),
     };
     const store = { load: () => undefined, save: (_: FollowupQueueSnapshot) => {}, recoveryWarning: undefined };
     handler = new SlackHandler({ client: {}, assistant: vi.fn() } as any, claudeHandler as any, {} as any, {
@@ -193,13 +192,6 @@ describe('SlackHandler — a project’s task', () => {
     await vi.waitFor(() => expect(turn).toHaveBeenCalledTimes(1));
     return { ...held, held, end: () => (held.finish(), running) };
   }
-
-  /** What the running turn was started as: this project's, or an ordinary task's (`null`), maybe outside the sandbox. */
-  const runsAs = (projectId: string | null) => {
-    inner.claudeHandler.liveTurnSpeaker = vi.fn(() => OWNER);
-    inner.claudeHandler.liveTurnProject = vi.fn(() => projectId);
-    inner.claudeHandler.requestHoldRelease = vi.fn();
-  };
 
   it('runs its owner’s message, and says nothing of a project', async () => {
     await handler.handleMessage(message(), say);
@@ -348,7 +340,8 @@ describe('SlackHandler — a project’s task', () => {
 
     it('wait for the next turn while another’s runs, in the order they came', async () => {
       vault.vault.allow(project.id, { userId: OTHER, by: OWNER });
-      runsAs(project.id);
+      inner.claudeHandler.liveTurnSpeaker = vi.fn(() => OWNER);
+      inner.claudeHandler.requestHoldRelease = vi.fn();
       const { end } = await startTurn();
       await handler.handleMessage(message({ user: OTHER, ts: '900.012' }), say);
       await handler.handleMessage(message({ ts: '900.013', text: 'And the date' }), say);
@@ -388,65 +381,6 @@ describe('SlackHandler — a project’s task', () => {
       await tick();
       expect(turn).toHaveBeenCalledTimes(1);
       expect(queued()).toEqual([expect.objectContaining({ state: 'queued', stateReason: NOT_ALLOWED })]);
-    });
-  });
-
-  describe('put into the project while a turn of it runs', () => {
-    it('that turn takes no more words, its owner’s neither: they are the next turn, which is the project’s', async () => {
-      session.taskId = 'task_plain';
-      runsAs(null);
-      const { end } = await startTurn();
-      expect(putIntoProject(session, KEY, project.id, OWNER)).toEqual({ ok: true });
-      const [[holdMayEnd]] = inner.claudeHandler.setHoldReleaseGate.mock.calls;
-      expect(holdMayEnd(KEY)).toBe(false);
-      await handler.handleMessage(message({ ts: '900.016', text: 'And the date' }), say);
-      expect(steerTurn).not.toHaveBeenCalled();
-      expect(queued()).toHaveLength(1);
-      // One that is kept open for its background work alone ends for them.
-      expect(inner.claudeHandler.requestHoldRelease).toHaveBeenCalledWith(KEY);
-      expect(holdMayEnd(KEY)).toBe(true);
-      await end();
-      await vi.waitFor(() => expect(turn).toHaveBeenCalledTimes(2));
-      expect(JSON.stringify(turn.mock.calls[1])).toContain('And the date');
-    });
-
-    it('while the turn is compacted: they are offered to the one that goes on after it, which is the project’s', async () => {
-      runsAs(null);
-      session.compactTurnActive = true;
-      const { end } = await startTurn();
-      await handler.handleMessage(message({ ts: '900.018', text: 'And the date' }), say);
-      expect(steerTurn).not.toHaveBeenCalled();
-      const epoch = inner.followupDispatcher.liveTurnEpoch(KEY);
-      expect(inner.hasFollowupsWaitingForOpen(KEY, epoch)).toBe(true);
-      session.compactTurnActive = false;
-      runsAs(project.id);
-      inner.steerFollowupsWaitingForOpen(KEY, epoch);
-      await vi.waitFor(() => expect(steerTurn).toHaveBeenCalledTimes(1));
-      await end();
-    });
-
-    it('also when it is put in while a file of the message is fetched', async () => {
-      session.taskId = 'task_plain';
-      runsAs(null);
-      const { end } = await startTurn();
-      inner.inputProcessor.processFiles.mockImplementationOnce(async () => {
-        expect(putIntoProject(session, KEY, project.id, OWNER)).toEqual({ ok: true });
-        return { files: [], shouldContinue: true };
-      });
-      const files = [{ id: 'F1', name: 'a.txt', mimetype: 'text/plain' }];
-      await handler.handleMessage(message({ ts: '900.017', text: 'With this', files }), say);
-      expect(projectMembershipOf('task_plain')).toBeDefined();
-      expect(steerTurn).not.toHaveBeenCalled();
-      expect(queued()).toHaveLength(1);
-      await end();
-    });
-
-    it('a turn that was started as the project’s takes them as they come', async () => {
-      runsAs(project.id);
-      const { end } = await startTurn();
-      await handler.handleMessage(message({ ts: '900.016', text: 'And the date' }), say);
-      expect(steerTurn).toHaveBeenCalledTimes(1);
-      await end();
     });
   });
 
