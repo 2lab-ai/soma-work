@@ -11,7 +11,7 @@ import type { FrameChannel } from '@soma/remote-node/channel';
 import { type Frame, fromWireData, type SpawnFrame, toWireData } from '@soma/remote-node/frames';
 import { isForbiddenWireEnvKey } from '@soma/remote-node/wire-env';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { takeNodeOfflineBeforeSpawn, takeTurnUnsent } from '../../remote-node-placement';
+import { takeNodeOfflineBeforeSpawn } from '../../remote-node-placement';
 import { channelPair, type RecordingChannel } from '../__fixtures__/channel-pair';
 import { GitCredentials, type GitTokenAuthority } from '../git-credentials';
 import { HubRefusedError } from '../hub';
@@ -274,13 +274,11 @@ describe('node turns (main side)', () => {
   // Review round 2 of #1571 (astra P1 1): the node went offline after the dispatch gate saw it online and before its
   // channel opened. The hub refused at once — no open-channel, no spawn frame: nothing ran there. That (and only that)
   // is noted for the card's fallback to main; a cap, any other refusal, or a plain error is not.
-  // Of any refusal of the hub's nothing ran there (`takeTurnUnsent`): what a card that stays on its node tries again by.
   it('the hub refusing an offline node notes the turn as never sent; a cap or another refusal does not', async () => {
-    for (const [error, noted, unsent] of [
-      [new HubRefusedError('node node_mine is not online', { offline: true }), true, true],
-      [new HubRefusedError('node node_mine runs too many turns at once'), false, true],
-      [new HubRefusedError('channel ch_1 not opened: channel token expired unused'), false, true],
-      [new Error('node node_mine is not online'), false, false],
+    for (const [error, noted] of [
+      [new HubRefusedError('node node_mine is not online', { offline: true }), true],
+      [new HubRefusedError('node node_mine runs too many turns at once'), false],
+      [new Error('node node_mine is not online'), false],
     ] as const) {
       refusal = error;
       const prepared = nodeTurns().prepare({
@@ -296,7 +294,6 @@ describe('node turns (main side)', () => {
       await waitFor(() => exits.length > 0, 'the exit');
       expect(takeNodeOfflineBeforeSpawn(SESSION)).toBe(noted);
       expect(takeNodeOfflineBeforeSpawn(SESSION)).toBe(false);
-      expect(takeTurnUnsent(SESSION)).toBe(unsent);
     }
   });
 

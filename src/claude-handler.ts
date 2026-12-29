@@ -12,7 +12,6 @@ import {
   query,
   type SDKMessage,
 } from '@anthropic-ai/claude-agent-sdk';
-import { NODE_LEFT_CODE } from '@soma/common/node-connection';
 import {
   boundRateLimitDelayMs,
   parseRetryAfterMs,
@@ -111,12 +110,10 @@ import { resolveNodeDispatch } from './remote-node-dispatch';
 import {
   bindPendingPlacementRepo,
   fallBackToMain,
-  hasRunOnNode,
   nodeOfflineFallbackText,
   nodeRunStarted,
   pinNodePlacement,
   takeNodeOfflineBeforeSpawn,
-  takeTurnUnsent,
 } from './remote-node-placement';
 import { haltSessionOnSafeguardFlag, type SafeguardHaltPorts } from './safeguard-external-halt';
 import { keepsFinalReply } from './session/context-rollback';
@@ -1824,13 +1821,10 @@ export class ClaudeHandler implements TurnSteeringPort {
           }
           throw new NodeTurnUnavailableError(nodeOfflineFallbackText(handed), { whole: handed });
         }
-        throw new NodeTurnUnavailableError(dispatch.reason, { code: dispatch.code });
+        throw new NodeTurnUnavailableError(dispatch.reason);
       }
       // A note left by an earlier turn of this session is not this turn's (review round 2 of #1571).
-      if (dispatch.kind === 'node' && sessionKey) {
-        takeNodeOfflineBeforeSpawn(sessionKey);
-        takeTurnUnsent(sessionKey);
-      }
+      if (dispatch.kind === 'node' && sessionKey) takeNodeOfflineBeforeSpawn(sessionKey);
       // #1646 (review round 1 of #1648, M4) — a repository the channel registry could not say at placement is bound now,
       // before this turn's options are built (its port reads the placement): once, recorded, then never read again.
       // Review round 2 (X3) — used only once saved: a save that fails puts it back to pending; this turn runs without a
@@ -2790,10 +2784,6 @@ export class ClaudeHandler implements TurnSteeringPort {
             });
             this.sessionRegistry.saveSessions();
           }
-        }
-        // A card that stays on its node, and nothing of the turn was sent there: it is made again.
-        if (dispatch.kind === 'node' && session && sessionKey && takeTurnUnsent(sessionKey) && hasRunOnNode(session)) {
-          (error as { code?: string }).code = NODE_LEFT_CODE;
         }
         // Attach stderr content to error so downstream handlers can inspect it
         // (e.g., rate limit messages appear in stderr, not in error.message)

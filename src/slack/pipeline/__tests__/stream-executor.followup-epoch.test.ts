@@ -14,7 +14,6 @@
  * able to claim "마지막 활동" moved.
  */
 
-import { NODE_AWAY_CODE, NODE_LEFT_CODE } from '@soma/common/node-connection';
 import { LOG_DETAIL } from '@soma/slack/output-flags';
 // Package import (rules/packaging.md): tests consume `@soma/slack/**` through
 // the published entry points, never a deep `packages/slack/src/**` path.
@@ -476,77 +475,5 @@ describe('onTurnReachedModel — the first SDK event of the execution', () => {
     expect(onTurnReachedModel).toHaveBeenCalledTimes(1);
     expect(result.success).toBe(true);
     expect(deps.requestCoordinator.touchSession).toHaveBeenCalled();
-  });
-});
-
-/** 2026-12-28 — a turn met its card's offline node, ended on an "unknown" error, and the card stood still. */
-describe('a turn the card’s node was offline for', () => {
-  let session: ReturnType<typeof createSession>;
-  let said: string[];
-  let code: string | undefined;
-  beforeEach(() => {
-    session = createSession();
-    said = [];
-    code = NODE_AWAY_CODE;
-  });
-
-  /** A whole turn of the real executor on a node that refuses it: what the host is told to do next. */
-  const turn = async (over: Record<string, unknown> = {}) => {
-    const deps = createDeps(() =>
-      // biome-ignore lint/correctness/useYield: the refusal comes before any event
-      (async function* () {
-        throw Object.assign(new Error('노드가 오프라인입니다'), code ? { code } : {});
-      })(),
-    );
-    const say = vi.fn(async (m: { text: string }) => {
-      said.push(m.text);
-      return { ts: 'm' };
-    });
-    const params = createParams(session, new AbortController(), say as never);
-    const before = said.length;
-    const result = await new StreamExecutor(deps).execute({ ...params, ...over });
-    await vi.waitFor(() => expect(said.length).toBeGreaterThan(before));
-    return result.retryAfterMs;
-  };
-  const own = { isUserInput: false, waitsForNode: true };
-
-  it('the card’s own work: its retry is armed, no attempt is spent, and the thread says it goes on by itself', async () => {
-    session.errorRetryCount = 2;
-    for (let i = 0; i < 5; i++) expect(await turn(own)).toBe(30_000);
-    expect(session.errorRetryCount).toBe(2);
-    expect(session.notSentToNode).toBe('own work');
-    expect(said[said.length - 1]).toContain('노드가 돌아오면');
-    expect(said[said.length - 1]).not.toMatch(/reset|시도 \d/);
-  });
-
-  it('it left as the turn started (or restarts into a new agent): retried like a lost connection, three times', async () => {
-    code = NODE_LEFT_CODE;
-    expect([await turn(own), await turn(own), await turn(own), await turn(own)]).toEqual([
-      30_000,
-      30_000,
-      30_000,
-      undefined,
-    ]);
-  });
-
-  it('a person’s message: no retry, and the host hears that it was not sent — of its first leg, and of this error only', async () => {
-    expect(await turn({ isUserInput: true })).toBeUndefined();
-    expect(session.notSentToNode).toBe('message');
-    await turn({ isUserInput: false }); // a later leg of a turn whose first one had the message
-    expect(session.notSentToNode).toBe('own work');
-    code = undefined;
-    await turn({ isUserInput: true });
-    expect(session.notSentToNode).toBeUndefined();
-
-    session.notSentToNode = 'message'; // its `/compact` leg was refused, and the message was replayed in the same run
-    const deps = createDeps(() =>
-      (async function* () {
-        yield { type: 'result', stopReason: 'end_turn' };
-      })(),
-    );
-    session.restartStoppedAgents = [{ n: 1, taskId: 'agent-1' }];
-    await new StreamExecutor(deps).execute(createParams(session, new AbortController(), vi.fn() as never));
-    expect(session.notSentToNode).toBeUndefined();
-    expect(session.restartStoppedAgents).toBeUndefined(); // a turn completed: whoever it was to name has been told
   });
 });

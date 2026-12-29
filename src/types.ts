@@ -55,7 +55,7 @@ import type {
   UserChoices,
   WorkflowType,
 } from 'somalib/model-commands/session-types';
-import type { AgentRegistry, StoppedAgentRef } from './session/agent-registry';
+import type { AgentRegistry } from './session/agent-registry';
 import type { TaskLedger } from './session/task-ledger';
 import type { TaskPlanGate } from './task-turn/task-plan';
 import type { EffortLevel } from './user-settings-store';
@@ -640,10 +640,6 @@ export interface ConversationSession {
    * restart (#351) still reads "HH:MM 자동 재개 · 시도 n/3".
    */
   pendingRetryDetail?: { attempt?: number; maxAttempts?: number; reason?: string };
-  /** The subagents a restart stopped, until a turn completes: a resume that waits, or is made again, names them, too. */
-  restartStoppedAgents?: StoppedAgentRef[];
-  /** What the turn that just failed had not sent, for the card's node was offline: a person's message, or the card's own work. Runtime-only. */
-  notSentToNode?: 'message' | 'own work';
   /**
    * The error the last turn ended on, until a turn completes or the
    * conversation is reset (`/new`, `/renew`): its first line (secrets masked,

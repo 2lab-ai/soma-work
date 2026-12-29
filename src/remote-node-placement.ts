@@ -660,18 +660,6 @@ export function takeNodeOfflineBeforeSpawn(sessionKey: string): boolean {
   return offlineBeforeSpawn.delete(sessionKey);
 }
 
-/** Turns whose channel the hub refused, for any reason: no spawn reached the node, nothing of them ran there. */
-const unsentTurns = new Set<string>();
-
-export function noteTurnUnsent(sessionKey: string): void {
-  unsentTurns.add(sessionKey);
-}
-
-/** Whether {@link noteTurnUnsent} was said of this session since it was last read — once. */
-export function takeTurnUnsent(sessionKey: string): boolean {
-  return unsentTurns.delete(sessionKey);
-}
-
 /**
  * Review round 1 of #1571 (D5) — where a host turn for this card runs, as the task-queue limit sees it, for the host
  * entry points that hold a main slot before they send (pr-watch's settled delivery): `node` — a card on its node, which

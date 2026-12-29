@@ -107,15 +107,6 @@ describe('the node offline at the dispatch: started for certain or not', () => {
     expect(load).not.toHaveBeenCalled();
   });
 
-  it('its owner deleted the node: a card that never ran there still goes to main, a pinned one is told so', async () => {
-    bothOn();
-    setUserNodeDirectory({ ...directory(false), get: () => undefined });
-    const load = vi.fn(async () => PORT);
-    expect(await resolveNodeDispatch(card(OWNER), { load })).toMatchObject({ kind: 'refused', notStarted: true });
-    const pinned = await resolveNodeDispatch(card(OWNER, { pinnedAt: 5 }), { load });
-    expect(pinned).toEqual({ kind: 'refused', reason: expect.stringContaining('삭제되었습니다') }); // no code: not waited for
-  });
-
   it('a pinned card, or one with its node CLI session: refused, and never marked not started', async () => {
     bothOn();
     setUserNodeDirectory(directory(false));

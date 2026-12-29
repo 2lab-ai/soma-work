@@ -75,32 +75,6 @@ describe('#351 persistence: pending error retry survives save/load', () => {
     expect(restored?.pendingRetryTimer).toBeUndefined();
   });
 
-  it('the subagents a restart stopped stay named over another restart, until a turn has taken them up', () => {
-    const load = () => {
-      const registry = new SessionRegistry();
-      registry.loadSessions();
-      return registry;
-    };
-    const writer = new SessionRegistry();
-    const session = writer.createSession('U1', 'Tester', 'C1', '171.020');
-    session.sessionId = 'sess-1';
-    session.agents = {
-      nextN: 2,
-      agents: [
-        { id: 'tool-1', n: 1, status: 'running', startedAt: 1, toolCalls: 0, taskId: 'agent-1', description: 'Review' },
-      ],
-    } as never;
-    writer.saveSessions();
-    const once = load();
-    expect(once.getSession('C1', '171.020')?.restartStoppedAgents).toMatchObject([{ n: 1, taskId: 'agent-1' }]);
-    once.saveSessions();
-    const twice = load();
-    const again = twice.getSession('C1', '171.020') as ConversationSession;
-    expect(again.restartStoppedAgents).toMatchObject([{ n: 1, taskId: 'agent-1', description: 'Review' }]);
-    twice.resetSessionContext('C1', '171.020');
-    expect(again.restartStoppedAgents).toBeUndefined();
-  });
-
   it('drops the pending retry of a session put to sleep on load (sleepers are never auto-resumed)', () => {
     const sessionsData = [
       {

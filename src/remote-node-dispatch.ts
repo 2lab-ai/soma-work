@@ -17,12 +17,10 @@
  * other than the owner speaks in gets the default sandbox, a notice to the owner and a record (V5.6) — an admin's
  * instruction is not blocked further (D4, V3.5).
  */
-import { NODE_AWAY_CODE } from '@soma/common/node-connection';
 import { isAdminUser } from './admin-utils';
 import type { NodeTurnsPort } from './agent-runtime/node-placement';
 import {
   type CheckoutCard,
-  cardNodeState,
   checkoutHolder,
   checkoutTakenText,
   hasRunOnNode,
@@ -124,8 +122,6 @@ export type NodeDispatch =
        * reads then says what became of the request (review round 3), not `reason`.
        */
       readonly notStarted?: true;
-      /** The card stays on its node, which is offline: the turn can run once it is back. */
-      readonly code?: typeof NODE_AWAY_CODE;
     };
 
 async function servicesPort(): Promise<NodeTurnsPort> {
@@ -166,13 +162,10 @@ export async function resolveNodeDispatch(
   // A card before its first node turn goes back to main at its next message (the ingress plan, V3.4); a pinned one stays.
   if (directory && typeof placement.nodeId === 'string' && !directory.isOnline(placement.nodeId)) {
     if (hasRunOnNode(session)) {
-      if (cardNodeState(session) === 'removed') {
-        return { kind: 'refused', reason: '이 카드의 노드가 삭제되었습니다 — 새 카드로 이어 가 주세요' };
-      }
       return {
         kind: 'refused',
-        reason: '노드가 오프라인입니다 — 이 카드는 노드에 고정되어 있어 메인에서 다시 띄우지 않습니다',
-        code: NODE_AWAY_CODE,
+        reason:
+          '노드가 오프라인입니다 — 이 카드는 노드에 고정되어 있어 메인에서 다시 띄우지 않습니다. 노드가 켜진 뒤 다시 보내 주세요',
       };
     }
     // Review round 1 of #1571 (V3.4) — before the card's first node turn nothing went to the node: the card may go back
