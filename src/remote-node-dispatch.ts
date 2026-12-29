@@ -21,7 +21,6 @@ import { isAdminUser } from './admin-utils';
 import type { NodeTurnsPort } from './agent-runtime/node-placement';
 import {
   type CheckoutCard,
-  cardNodeState,
   checkoutHolder,
   checkoutTakenText,
   hasRunOnNode,
@@ -163,9 +162,6 @@ export async function resolveNodeDispatch(
   // A card before its first node turn goes back to main at its next message (the ingress plan, V3.4); a pinned one stays.
   if (directory && typeof placement.nodeId === 'string' && !directory.isOnline(placement.nodeId)) {
     if (hasRunOnNode(session)) {
-      if (cardNodeState(session) === 'removed') {
-        return { kind: 'refused', reason: '이 카드의 노드가 삭제되었습니다 — 새 카드로 이어 가 주세요' };
-      }
       return {
         kind: 'refused',
         reason:

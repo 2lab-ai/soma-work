@@ -692,7 +692,8 @@ export function cardNodeState(
 ): 'online' | 'away' | 'removed' | undefined {
   const directory = userNodeDirectory();
   const nodeId = (session?.nodePlacement as { nodeId?: unknown } | null | undefined)?.nodeId;
-  if (!directory || typeof nodeId !== 'string' || !hasRunOnNode(session)) return undefined;
+  if (typeof nodeId !== 'string' || !hasRunOnNode(session)) return undefined;
+  if (!directory) return isNodeDispatchOn() ? 'away' : undefined; // the bot is starting: no node is connected yet
   try {
     const node = directory.get(nodeId);
     if (!node || node.revokedAt !== undefined) return 'removed';

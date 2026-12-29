@@ -3022,14 +3022,14 @@ describe('SlackHandler — follow-up queue host', () => {
       return { end };
     };
     const halt = (reason: string, detail: string) =>
-      handlerAny.followupDispatcher.haltDrain(SESSION_KEY, reason, detail);
+      handlerAny.followupDispatcher.haltDrain(SESSION_KEY, reason, detail, reason === 'error');
 
     it('waits in the queue, no turn is refused, the thread is told once; the node back: it runs once', async () => {
       await send({ user: 'U_GUEST', ts: '300.1', text: '작업 진행' });
       await wait(8 * 60 * MIN);
       expect(createAgentSession).not.toHaveBeenCalled();
       expect(states()).toEqual(['queued']);
-      expect(told()).toEqual([expect.stringContaining('노드가 연결되면')]);
+      expect(told()).toEqual([expect.stringContaining('큐에서 기다립니다')]);
       await nodeBack();
       await wait(60 * MIN);
       expect(ran).toEqual([['U_GUEST', '작업 진행']]);
@@ -3076,7 +3076,7 @@ describe('SlackHandler — follow-up queue host', () => {
       expect(states()).toEqual(['queued', 'queued']);
       await wait(5 * 60 * MIN);
       expect(states()).toEqual(['paused', 'queued']);
-      expect(told()).toEqual([expect.stringContaining('노드가 연결되면'), expect.stringContaining('보류했습니다')]);
+      expect(told()).toEqual([expect.stringContaining('큐에서 기다립니다'), expect.stringContaining('보류했습니다')]);
       await nodeBack();
       expect(ran).toEqual([['U_OWNER', '오늘 말']]);
     });
@@ -3124,6 +3124,7 @@ describe('SlackHandler — follow-up queue host', () => {
       registrySession.resumeHeldAt = 1;
       await send({ ts: '300.1' });
       expect(registrySession.resumeHeldAt).toBeUndefined();
+      expect(handlerAny.recovery.personActed.has(SESSION_KEY)).toBe(true); // nor does this boot stop its goal
       expect(claudeHandler.saveSessions).toHaveBeenCalled();
     });
 
@@ -3191,12 +3192,61 @@ describe('SlackHandler — follow-up queue host', () => {
       expect(texts()).toEqual(['끝까지']);
     });
 
+    it('a goal command that waited is run as the command it is, once, when the node is back', async () => {
+      routeCommand.mockImplementation(async ({ text }: { text: string }) =>
+        text === 'goal 끝까지' ? { handled: true, continueWithPrompt: '끝까지' } : { handled: false },
+      );
+      await send({ ts: '300.1', text: 'goal 끝까지' });
+      expect(routeCommand).not.toHaveBeenCalled();
+      await nodeBack();
+      await wait(5 * MIN);
+      expect(routeCommand.mock.calls.filter(([c]: any) => c.text === 'goal 끝까지')).toHaveLength(1);
+      expect(texts()).toEqual([expect.stringContaining('끝까지')]);
+    });
+
+    it('a mention comes without its file, the message event of the same ts brings it: the turn gets both', async () => {
+      const files = [{ id: 'F1', name: 'a.txt', url_private: 'https://files.slack.com/F1' }];
+      await send({ ts: '300.1', event_ts: '300.1', text: '이거 봐' });
+      await send({ ts: '300.1', event_ts: '300.1', text: '이거 봐', files });
+      expect(items()).toMatchObject([{ state: 'queued', message: { text: '이거 봐', files: [{ id: 'F1' }] } }]);
+      await send({ ts: '300.1', event_ts: '300.1', text: '이거 봐', files });
+      expect(items()[0].message.files).toHaveLength(1);
+    });
+
+    it('the thread could not be told: the next message says it', async () => {
+      postSystemMessage.mockRejectedValueOnce(new Error('slack is down'));
+      await send({ ts: '300.1' });
+      await wait(0);
+      await send({ ts: '300.2' });
+      await wait(0);
+      await send({ ts: '300.3' });
+      expect(told()).toHaveLength(2);
+    });
+
+    it('the bot is starting and does not know its nodes yet: it waits, too', async () => {
+      setUserNodeDirectory(undefined);
+      await send({ ts: '300.1', text: '하나' });
+      expect(states()).toEqual(['queued']);
+      setUserNodeDirectory({ isOnline: () => online, get: (id: string) => ({ id, owner: 'U_OWNER' }) } as any);
+      await nodeBack();
+      expect(texts()).toEqual(['하나']);
+    });
+
+    it('rows a restart put back run before a message sent once the node is back', async () => {
+      queue().enqueue(SESSION_KEY, message({ ts: '300.1', text: '먼저' }), {});
+      handlerAny.followupRestartRequeued.add(SESSION_KEY);
+      online = true;
+      await send({ ts: '300.2', text: '나중' });
+      await wait(0);
+      expect(texts()).toEqual(['먼저', '나중']);
+    });
+
     it('`!{prompt}` and a card its safeguard stopped do not wait: they go the way they always went', async () => {
       await send({ ts: '300.1', text: '!이걸로 해' });
       registrySession.safeguardHalt = { atMs: 1 };
       await send({ ts: '300.3', text: '계속' });
       expect(items()).toEqual([]);
-      expect(told().filter((t) => t.includes('노드가 연결되면'))).toEqual([]);
+      expect(told().filter((t) => t.includes('큐에서 기다립니다'))).toEqual([]);
     });
 
     it('a request the task queue refuses as the same work is refused here, too', async () => {
@@ -3209,7 +3259,7 @@ describe('SlackHandler — follow-up queue host', () => {
       it('an error of an earlier turn does not hold it: the message is the person’s next word', async () => {
         halt('error', '이전 오류');
         await send({ ts: '300.1', text: '다시 해 봐' });
-        expect(told()).toEqual([expect.stringContaining('노드가 연결되면')]); // and not "the queue is stopped"
+        expect(told()).toEqual([expect.stringContaining('큐에서 기다립니다')]); // and not "the queue is stopped"
         await nodeBack();
         expect(texts()).toEqual(['다시 해 봐']);
       });
@@ -3233,16 +3283,25 @@ describe('SlackHandler — follow-up queue host', () => {
       it.each([
         ['typed', {}],
         ['clicked', { questionAnswer: true }],
-      ])('the answer to the model’s question (%s) waits and closes the question', async (how, extra) => {
-        halt('blocked', (SlackHandler as any).AWAITING_USER_CHOICE);
+      ])('an answer to the model’s question (%s) goes the way it always went', async (how, extra) => {
         registrySession.actionPanel = { waitingForChoice: how === 'typed' };
         await send({ ts: '300.1', text: 'B로 해', ...extra });
-        expect(states()).toEqual(['queued']);
-        expect(told()).toHaveLength(1);
-        expect(registrySession.actionPanel.waitingForChoice).toBe(false);
-        expect(claudeHandler.setActivityStateByKey).not.toHaveBeenCalledWith(SESSION_KEY, 'working');
+        expect(items()).toEqual([]);
+      });
+
+      it('a failed row holds what is behind it until its Retry, and a new message is not put there', async () => {
+        await send({ ts: '300.1', text: '준비' });
+        await send({ ts: '300.2', text: '배포' });
+        const turn = live();
         await nodeBack();
-        expect(texts()).toEqual(['B로 해']);
+        online = false;
+        turn.end('lost');
+        await wait(0);
+        await send({ ts: '300.3', text: '새 메시지' });
+        await nodeBack();
+        await wait(10 * MIN);
+        expect(texts()).toEqual(['준비']);
+        expect(states()).toEqual(['failed', 'queued']);
       });
 
       it('rows an old failure left behind are parked, as before any new message; the ones that wait here are not', async () => {
@@ -3353,15 +3412,16 @@ describe('SlackHandler — follow-up queue host', () => {
         });
       });
 
-      it('a lost turn the node has not confirmed gone holds it, ten looks at most', async () => {
+      it('a lost turn the node has not confirmed gone holds it, however long: that turn refuses every other', async () => {
         held = ['turn-0'];
         await send({ ts: '300.1' });
-        await wait(30 * MIN);
         online = true;
-        await wait(9 * MIN);
-        expect(ran).toEqual([]);
-        await wait(4 * MIN);
-        expect(ran).toHaveLength(1);
+        await wait(60 * MIN);
+        await send({ ts: '300.2' });
+        expect(states()).toEqual(['queued', 'queued']);
+        held = [];
+        await wait(3 * MIN);
+        expect(ran).toHaveLength(2);
       });
     });
 
@@ -3386,14 +3446,16 @@ describe('SlackHandler — follow-up queue host', () => {
         expect(texts()).toEqual(['긴 작업', '그 다음']);
       });
 
-      it('its owner deleted the node meanwhile: each is refused with its reason, none waits on in silence', async () => {
+      it('its owner deleted the node meanwhile: they are parked, and the thread is told', async () => {
         await send({ ts: '300.1', text: '하나' });
         await send({ ts: '300.2', text: '둘' });
         const deleted = { owner: 'U_OWNER', revokedAt: '2026-12-29T00:00:00Z' };
         setUserNodeDirectory({ isOnline: () => false, get: (id: string) => ({ id, ...deleted }) } as any);
         await wait(5 * MIN);
-        expect(createAgentSession).toHaveBeenCalledTimes(2);
-        expect(states()).toEqual(['failed', 'failed']);
+        expect(createAgentSession).not.toHaveBeenCalled();
+        expect(states()).toEqual(['paused', 'paused']);
+        expect(told()[1]).toContain('삭제');
+        expect(handlerAny.nodeLines.size).toBe(0);
       });
 
       it('a day behind a running turn is no day of waiting for the node', async () => {
