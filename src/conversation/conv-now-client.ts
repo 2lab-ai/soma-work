@@ -1,110 +1,195 @@
 /**
- * The line under the chat that says what the agent does now (.prd/49 D13): the tool that runs and what it was asked,
- * or that the model thinks — with the time it has taken — and the task in hand. Nothing while the session does not
- * work, or while it waits on the reader (the ask is the chat's last message then).
+ * The block under the chat while a turn runs (.prd/49 D13 · D19 · D20); gone when it ends, and never in the conversation:
  *
- * Whoever may read the work log gets the tool's own argument from the newest entry; anyone else the tool's name, which
- * the card already carries. Pure function: convNowOf.
+ *   ✽ Perusing… (2m 32s · ↓ 8.5k tokens · opus 5.6 · xhigh)            할 일 1/3 · Fixing b
+ *   ● Searched, read files, ran commands · preparing 4 calls
+ *   ├ Read CLAUDE.md, SKILL.md
+ *   └ Running git status, git log · 2 calls
+ *   • Running (20s) (↑2 ↓528)
+ *
+ * The first line is the turn's: its time, the tokens the model wrote, and the model and the effort it was started with —
+ * the composer's are the next turn's. The rows say what the model did and does (`src/live-turn`), the last line the step
+ * it is at. Nothing while something waits on the reader (the ask is the chat's last message then).
+ *
+ * The server sends the turn to the page that shows its chat (`live-turn-push.ts`), so the page says which one that is;
+ * between two pushes the page counts the seconds itself. Before the turn's query runs its model is not known: the first
+ * line then has the time alone.
  *
  * Client script: String.raw, no template substitutions and no backticks (ships byte for byte). Korean strings have
- * en-page.json entries (#771).
+ * en-page.json entries (#771); the turn's own words are English on both pages, as in a terminal.
  */
 
 export const CONV_NOW_JS = String.raw`
-// ── 지금 하는 일 (.prd/49 D13) ──
-var CONV_NOW_RUNS = '실행 중';
-var CONV_NOW_THINKS = '생각 중';
+// ── 지금 하는 일 (.prd/49 D13 · D19 · D20) ──
 var CONV_NOW_LAST = '마지막 도구';
 var CONV_NOW_TASK = '할 일';
-var _convNowTimer = null;
+var CONV_NOW_VERBS = ['Perusing', 'Pondering', 'Mulling', 'Tinkering', 'Brewing', 'Weaving', 'Sifting', 'Sketching', 'Plotting', 'Unraveling',
+  'Distilling', 'Gathering', 'Untangling', 'Charting', 'Kneading', 'Polishing', 'Simmering', 'Stitching', 'Surveying', 'Threading',
+  'Tuning', 'Whittling', 'Wrangling', 'Musing', 'Digging', 'Combing', 'Forging', 'Rummaging', 'Puzzling', 'Scouting'];
+var CONV_NOW_PHASES = { Waiting: 'Waiting for background work' };
+// asked: what the server was told is shown. turn: what it sent of that chat, at: when. over: the turn that ended.
+var _live = { asked: '', key: '', turn: null, at: 0, over: 0, timer: null, ch: 0 };
 
-// Pure: the one argument worth reading of a tool call as the work log writes it ('Bash {"command":"npm test"}' → npm
-// test); the entry may be cut short, so the JSON is not parsed.
-function convNowWhat(tool, text) {
-  var s = String(text || '');
-  if (tool && s.indexOf(tool) === 0) s = s.slice(tool.length).trim();
-  var m = /"(?:description|command|file_path|path|pattern|url|query|text|prompt)"\s*:\s*"((?:[^"\\]|\\.)*)/.exec(s);
-  var what = m ? m[1].replace(/\\n/g, ' ').replace(/\\(.)/g, '$1') : '';
-  what = what.replace(/\s+/g, ' ').trim();
-  return what.length > 90 ? what.slice(0, 89) + '…' : what;
+function convNowTime(ms) {
+  var s = Math.max(0, Math.floor(ms / 1000));
+  var m = Math.floor(s / 60);
+  var h = Math.floor(m / 60);
+  return (h ? h + 'h ' : '') + (m ? (m % 60) + 'm ' : '') + (s % 60) + 's';
 }
-// Pure: mcp__slack-mcp__send_file → send_file.
-function convNowTool(tool) {
-  var t = String(tool || '');
-  return t.indexOf('mcp__') === 0 ? t.split('__').pop() || t : t;
+function convNowCount(n) {
+  n = Math.max(0, Math.round(Number(n) || 0));
+  if (n < 1000) return String(n);
+  return n < 999950 ? (n / 1000).toFixed(1) + 'k' : (n / 1000000).toFixed(1) + 'm';
 }
-// Pure: what to say. entries: the conversation's work log as held (oldest first), or none. An entry of a subagent
-// (agentId) is not the main agent's; one from before this turn began says nothing of now.
-function convNowOf(s, entries, now) {
-  if (!s || s.activityState !== 'working') return null;
-  var out = null;
+// opus 5.6: the page's label for a model, or its id written the same way when it has none.
+function convNowModel(model) {
+  return modelLabelOf(model).toLowerCase().replace(/\[[^\]]*\]$/, '').replace(/-(\d+)[-.](\d+)$/, ' $1.$2').replace(/-(\d+)$/, ' $1');
+}
+// How many characters of the block's font fit in its line.
+function convNowCols(el) {
+  if (!_live.ch) {
+    var c = document.createElement('canvas');
+    var g = c.getContext ? c.getContext('2d') : null;
+    if (g) {
+      g.font = getComputedStyle(el).font;
+      _live.ch = g.measureText('0000000000').width / 10;
+    }
+    if (!(_live.ch > 0)) _live.ch = 7;
+  }
+  var pad = document.querySelector('#slide-panel .ih-dock:not([hidden])') ? 84 : 26;
+  return Math.max(30, Math.floor(((el.parentElement ? el.parentElement.clientWidth : 0) - pad) / _live.ch));
+}
+// Tells the server whose chat is shown ('' for none), when that or its width changed.
+function convNowAsk(key, cols) {
+  var asked = key ? key + '|' + cols : '';
+  if (_live.asked === asked) return;
+  if (!ws || ws.readyState !== 1) return;
+  if (_live.key !== key) {
+    _live.key = key;
+    _live.turn = null;
+    _live.over = 0;
+  }
+  _live.asked = asked;
+  ws.send(JSON.stringify({ type: 'live', key: key, cols: cols }));
+}
+// A new socket: it was told nothing yet.
+function liveTurnResync() {
+  _live.asked = '';
+  convNowRepaint();
+}
+function onLiveTurn(msg) {
+  if (msg.key !== _live.key) return;
+  if (!msg.turn && _live.turn) _live.over = _live.turn.id;
+  if (msg.turn) _live.over = 0;
+  _live.turn = msg.turn || null;
+  _live.at = Date.now();
+  convNowRepaint();
+}
+function convNowRepaint() {
+  paintConvNow(panelSessionKey ? _sessionCache[panelSessionKey] : null, !!placePanelNeeds());
+}
+// Pure: the lines for a session's card and its live turn (null: none is known), 'now' in this page's clock.
+function convNowLines(s, turn, at, now) {
   var leg = Number(s.activeLegStartedAtMs) || 0;
-  for (var i = (entries || []).length - 1; i >= 0; i--) {
-    var e = entries[i];
-    if (!e || e.agentId) continue;
-    if (Number(e.ts) < leg) break;
-    out = e.kind === 'tool'
-      ? { tool: convNowTool(e.tool), verb: CONV_NOW_RUNS, what: convNowWhat(e.tool, e.text), since: Number(e.ts) || 0 }
-      : { tool: '', verb: CONV_NOW_THINKS, what: '', since: Number(e.ts) || 0 };
-    break;
+  var id = turn ? turn.id : leg;
+  // What it spent, and what it runs: a narrow line breaks between the two and nowhere else.
+  var spent = [];
+  var runs = [];
+  if (id) spent.push(convNowTime(turn ? turn.ms + now - at : now - leg));
+  if (turn && turn.out > 0) spent.push('↓ ' + convNowCount(turn.out) + ' tokens');
+  if (turn && turn.model) runs.push(convNowModel(turn.model));
+  if (turn && turn.effort) runs.push(String(turn.effort));
+  var facts = [spent.join(' · '), runs.join(' · ')].filter(Boolean);
+  if (facts.length) {
+    facts[0] = '(' + facts[0] + (facts.length > 1 ? ' · ' : '');
+    facts[facts.length - 1] += ')';
   }
-  if (!out) {
-    var root = s.agentRoot || {};
-    var at = Number(root.lastToolAt) || 0;
-    // Without the log it is not known whether the tool still runs: it is the last one, no more.
-    out = root.lastTool && at >= leg && at > 0
-      ? { tool: convNowTool(root.lastTool), verb: CONV_NOW_LAST, what: '', since: at }
-      : { tool: '', verb: CONV_NOW_THINKS, what: '', since: leg };
+  var out = {
+    verb: CONV_NOW_VERBS[Math.floor(id / 1000) % CONV_NOW_VERBS.length] + '…',
+    facts: facts,
+    calls: [],
+    step: '',
+    tokens: '',
+    task: '',
+  };
+  var act = turn && turn.activity;
+  var root = s.agentRoot || {};
+  if (act) {
+    out.calls.push(act.header);
+    for (var i = 0; i < act.rows.length; i++) out.calls.push((i === act.rows.length - 1 ? '└ ' : '├ ') + act.rows[i]);
+  } else if (root.lastTool && leg && Number(root.lastToolAt) >= leg) {
+    // Whoever may not follow the calls has the last tool's name, which the card carries.
+    out.calls.push('● ' + CONV_NOW_LAST + ' ' + String(root.lastTool).split('__').pop());
   }
-  out.ms = out.since > 0 ? Math.max(0, now - out.since) : 0;
+  if (turn) {
+    out.step = (CONV_NOW_PHASES[turn.phase] || turn.phase) + ' (' + convNowTime(turn.phaseMs + now - at) + ')';
+    if (turn.up || turn.down) out.tokens = '(↑' + convNowCount(turn.up) + ' ↓' + convNowCount(turn.down) + ')';
+  }
   var tasks = s.tasks || [];
   var done = 0;
+  var hand = null;
   for (var j = 0; j < tasks.length; j++) {
     if (tasks[j].status === 'completed') done++;
-    else if (tasks[j].status === 'in_progress' && !out.task) out.task = String(tasks[j].activeForm || tasks[j].content || tasks[j].title || '');
+    else if (tasks[j].status === 'in_progress' && !hand) hand = tasks[j];
   }
-  if (out.task) out.count = done + '/' + tasks.length;
+  if (hand) out.task = done + '/' + tasks.length + ' · ' + String(hand.activeForm || hand.content || '');
   return out;
 }
-function convNowHtml(n) {
-  var span = n.ms >= 1000 ? formatDuration(n.ms) : '';
-  var head = n.verb === CONV_NOW_LAST ? CONV_NOW_LAST + ' ' + n.tool : (n.tool ? n.tool + ' ' : '') + n.verb;
-  return '<span class="conv-now-dot" aria-hidden="true"></span><b>' + esc(head) + '</b>' +
-    (span ? '<span class="conv-now-t">' + esc(span) + '</span>' : '') +
-    (n.what ? '<span class="conv-now-what" title="' + escAttr(n.what) + '">' + esc(n.what) + '</span>' : '') +
-    (n.task ? '<span class="conv-now-task">' + esc(CONV_NOW_TASK) + ' ' + esc(n.count) + ' · ' + esc(n.task) + '</span>' : '');
+// Writes a part only when it changed: the marks beside it keep their nodes, so their animations go on.
+function convNowPart(el, name, html) {
+  var part = el.querySelector(name);
+  if (part._html === html) return;
+  part._html = html;
+  part.innerHTML = html;
 }
-// s: the open card's session; hold: something waits on the reader. Ticks while the chat shows a working session.
+// s: the open card's session; hold: something waits on the reader. Ticks while there is something to show.
 function paintConvNow(s, hold) {
   var el = document.getElementById('conv-now');
   if (!el) return;
-  if (_convNowTimer) { clearTimeout(_convNowTimer); _convNowTimer = null; }
-  // The log held may still be the card's the panel just left.
-  var log = typeof _wl !== 'undefined' && _wl && !_wl.denied && _wl.convId === panelConvId ? _wl.entries : null;
-  var n = hold || _psec !== 'conv' || _panelAgent ? null : convNowOf(s, log, Date.now());
-  var html = n ? convNowHtml(n) : '';
-  el.hidden = !html;
-  if (el._html !== html) { el._html = html; el.innerHTML = html; }
-  if (n) _convNowTimer = setTimeout(function() {
-    _convNowTimer = null;
-    paintConvNow(panelSessionKey ? _sessionCache[panelSessionKey] : null, hold);
+  if (_live.timer) { clearTimeout(_live.timer); _live.timer = null; }
+  var shown = panelOpen && _psec === 'conv' && !_panelAgent && !!s;
+  convNowAsk(shown ? panelSessionKey : '', convNowCols(el));
+  var turn = shown && _live.key === panelSessionKey ? _live.turn : null;
+  // The card may say it works a moment longer than the turn runs.
+  var over = _live.over > 0 && s && Number(s.activeLegStartedAtMs) === _live.over;
+  el.hidden = !shown || hold || !(turn || (s.activityState === 'working' && !over));
+  if (el.hidden) return;
+  if (!el.firstChild) {
+    el.innerHTML = '<div class="cn-line"><span class="cn-star" aria-hidden="true">✽</span> <span class="cn-turn"></span><span class="cn-task"></span></div>'
+      + '<div class="cn-calls"></div>'
+      + '<div class="cn-line cn-now"><span class="cn-dot" aria-hidden="true">•</span> <span class="cn-step"></span></div>';
+  }
+  var n = convNowLines(s, turn, _live.at, Date.now());
+  convNowPart(el, '.cn-turn', '<b>' + esc(n.verb) + '</b> ' + n.facts.map(function(f) { return '<span>' + esc(f) + '</span>'; }).join('<wbr>'));
+  convNowPart(el, '.cn-task', n.task ? esc(CONV_NOW_TASK) + ' ' + esc(n.task) : '');
+  convNowPart(el, '.cn-calls', n.calls.map(function(c) { return '<div title="' + escAttr(c) + '">' + esc(c) + '</div>'; }).join(''));
+  convNowPart(el, '.cn-step', esc(n.step) + (n.tokens ? ' <span class="cn-dim">' + esc(n.tokens) + '</span>' : ''));
+  el.querySelector('.cn-calls').hidden = !n.calls.length;
+  el.querySelector('.cn-now').hidden = !n.step;
+  _live.timer = setTimeout(function() {
+    _live.timer = null;
+    convNowRepaint();
   }, 1000);
 }
 `;
 
 export const CONV_NOW_CSS = String.raw`
-/* ── 지금 하는 일 (.prd/49 D13) ── */
-.psec-el > .conv-now { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; min-width: 0; padding: 6px 12px; border-top: 1px solid var(--border); font-size: 12px; color: var(--text-secondary); white-space: nowrap; }
-.psec-el > .conv-now[hidden] { display: none; }
-/* The 보낸 지시 button (.ih-dock: 16px in, 32px wide, 44px on touch) floats over this line's left end. */
+/* ── 지금 하는 일 (.prd/49 D13 · D19 · D20) ── */
+.psec-el > .conv-now { flex: 0 0 auto; min-width: 0; padding: 7px 12px 8px; border-top: 1px solid var(--border); font: 11.5px/1.55 var(--mono); color: var(--text-secondary); }
+.psec-el > .conv-now[hidden], .conv-now [hidden] { display: none; }
+/* The 보낸 지시 button (.ih-dock: 16px in, 32px wide, 44px on touch) floats over this block's left end. */
 #slide-panel:has(.ih-dock:not([hidden])) .conv-now { padding-left: 58px; }
 @media (pointer: coarse) { #slide-panel:has(.ih-dock:not([hidden])) .conv-now { padding-left: 70px; } }
-.conv-now > * { flex: 0 0 auto; }
 .conv-now b { color: var(--text); font-weight: 600; }
-.conv-now-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); animation: conv-now-pulse 1.4s ease-in-out infinite; }
+.conv-now .cn-star { color: var(--accent); }
+.conv-now .cn-star, .conv-now .cn-dot { display: inline-block; animation: conv-now-pulse 1.4s ease-in-out infinite; }
 @keyframes conv-now-pulse { 50% { opacity: .3; } }
-.conv-now-t { font-variant-numeric: tabular-nums; }
-.conv-now > .conv-now-what { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-family: var(--mono); font-size: 11.5px; }
-.conv-now > .conv-now-task { flex: 0 1 auto; min-width: 0; max-width: 50%; overflow: hidden; text-overflow: ellipsis; margin-left: auto; color: var(--text-tertiary); }
-@media (prefers-reduced-motion: reduce) { .conv-now-dot { animation: none; } }
+.conv-now .cn-turn, .conv-now .cn-step { font-variant-numeric: tabular-nums; }
+/* A narrow line breaks between facts: the model and the effort are never cut. */
+.conv-now .cn-turn > * { white-space: nowrap; }
+.conv-now .cn-task { margin-left: 14px; color: var(--text-tertiary); }
+.conv-now .cn-task:empty { display: none; }
+.conv-now .cn-calls > div { overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+.conv-now .cn-dim { color: var(--text-tertiary); }
+@media (prefers-reduced-motion: reduce) { .conv-now .cn-star, .conv-now .cn-dot { animation: none; } }
 `;

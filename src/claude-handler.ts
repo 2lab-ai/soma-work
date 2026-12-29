@@ -91,6 +91,7 @@ import {
 } from './incident/attempt-output';
 import type { IncidentEvidence } from './incident/evidence';
 import { INCIDENT_MAX_WALL_CLOCK_MS, type IncidentRequestLike } from './incident/sdk-options';
+import { beginLiveTurn } from './live-turn/live-turn';
 import { Logger } from './logger';
 import { McpConfigBuilder, type SlackContext } from './mcp-config-builder';
 import type { McpManager } from './mcp-manager';
@@ -1846,7 +1847,7 @@ export class ClaudeHandler implements TurnSteeringPort {
       const { env: queryEnv } = buildQueryEnv({ llmuxTenant });
       // A node turn runs on exactly the pair it got with the owner's key, or not at all.
       if (session?.nodePlacement !== undefined) assertNodeTurnTenantEnv(queryEnv, llmuxTenant);
-      const { options, getStderrBuffer } = await buildStreamOptions(
+      const { options, effort, getStderrBuffer } = await buildStreamOptions(
         {
           queryEnv,
           session,
@@ -1953,6 +1954,9 @@ export class ClaudeHandler implements TurnSteeringPort {
       // `undefined` and `cancelSteeredMessage` answers `unreachable`. The
       // caller's abort controller and the wall-clock budget still stop it.
       const steerKey = incident ? undefined : sessionKey;
+      // .prd/49 D19 — what the dashboard shows of this query while it runs: the model and the effort it was built with
+      // (the session's own may be set to the next turn's meanwhile), then every frame as it arrives.
+      const liveTurn = steerKey ? beginLiveTurn(steerKey, session ?? {}, { model: options.model, effort }) : undefined;
       /** #1472 — steers of this query the SDK gave back (see `cancelSteeredMessage`). */
       const withdrawnSteers = new Set<string>();
       if (steerKey) {
@@ -2011,6 +2015,7 @@ export class ClaudeHandler implements TurnSteeringPort {
         (frame) => {
           arrivedFrames += 1;
           const raw = frame as unknown as Record<string, unknown>;
+          liveTurn?.frame(raw);
           if (raw.type === 'result') {
             channel.holdPushes();
             resultTransit.arrived();
@@ -2813,6 +2818,7 @@ export class ClaudeHandler implements TurnSteeringPort {
             });
           }
         }
+        liveTurn?.end();
         disarmNonTurnResultTimer();
         disarmKeepaliveTimers();
         if (hostLagWatch) clearTimeout(hostLagWatch);

@@ -1,0 +1,205 @@
+/** The running turn as the dashboard's chat shows it (.prd/49 D19 · D20), from the frames the CLI sends. */
+import { afterEach, describe, expect, it } from 'vitest';
+import { beginLiveTurn, type LiveTurnHandle, liveTurnOf, setLiveTurnListener } from '../live-turn';
+
+const KEY = 'C1:1.1';
+const T0 = 1_800_000_000_000;
+let at = T0;
+const session = () => ({ conversationId: 'conv-1', activeLegStartedAtMs: T0 - 5_000 });
+const view = (cols = 200) => liveTurnOf(KEY)?.view(cols);
+
+const stream = (event: Record<string, unknown>, extra = {}) => ({
+  type: 'stream_event',
+  parent_tool_use_id: null,
+  event,
+  ...extra,
+});
+const start = (usage = { input_tokens: 2, cache_creation_input_tokens: 0, cache_read_input_tokens: 9000 }) =>
+  stream({ type: 'message_start', message: { id: 'm', usage: { output_tokens: 1, ...usage } } });
+const block = (index: number, content_block: Record<string, unknown>) =>
+  stream({ type: 'content_block_start', index, content_block });
+const delta = (index: number, d: Record<string, unknown>) => stream({ type: 'content_block_delta', index, delta: d });
+const usage = (output_tokens: number) => stream({ type: 'message_delta', usage: { output_tokens } });
+const stop = () => stream({ type: 'message_stop' });
+const assistant = (...content: unknown[]) => ({
+  type: 'assistant',
+  parent_tool_use_id: null,
+  message: { id: 'm', model: 'claude-opus-5-6', usage: { input_tokens: 2, output_tokens: 1 }, content },
+});
+const call = (id: string, name: string, input: object) => ({ type: 'tool_use', id, name, input });
+const result = (id: string, content = 'ok', is_error = false, tool_use_result?: unknown) => ({
+  type: 'user',
+  parent_tool_use_id: null,
+  message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content, is_error }] },
+  ...(tool_use_result ? { tool_use_result } : {}),
+});
+
+describe('a live turn', () => {
+  let turn: LiveTurnHandle;
+  const send = (...frames: Array<Record<string, unknown>>) => {
+    for (const frame of frames) turn.frame(frame, at);
+  };
+  const begin = (runs = { model: 'claude-opus-5-6[1m]', effort: 'xhigh' }) => {
+    at = T0;
+    turn = beginLiveTurn(KEY, session(), runs, at);
+  };
+  afterEach(() => {
+    turn.end();
+    setLiveTurnListener(undefined);
+  });
+
+  it('keeps the model and the effort it started with, whatever the session is set to meanwhile', () => {
+    const s = { ...session(), model: 'claude-opus-5-6[1m]', effort: 'xhigh' };
+    const runs = { model: s.model, effort: s.effort };
+    turn = beginLiveTurn(KEY, s, runs, T0);
+    s.model = 'claude-sonnet-5-6';
+    s.effort = 'low';
+    runs.model = 'claude-sonnet-5-6';
+    expect(view()).toMatchObject({ model: 'claude-opus-5-6[1m]', effort: 'xhigh', startedAt: T0 - 5_000 });
+  });
+
+  it('says what it does now, and since when', () => {
+    begin();
+    expect(view()).toMatchObject({ phase: 'Working', since: T0, out: 0, up: 0, down: 0 });
+    at += 1_000;
+    send(start(), block(0, { type: 'thinking' }));
+    expect(view()).toMatchObject({ phase: 'Thinking', since: at });
+    at += 1_000;
+    send(delta(0, { type: 'thinking_delta', thinking: 'hm' }));
+    expect(view()).toMatchObject({ phase: 'Thinking', since: at - 1_000 });
+    send(block(1, { type: 'tool_use', id: 'a', name: 'Read', input: {} }));
+    expect(view()).toMatchObject({ phase: 'Working', activity: { header: '● Preparing to read file', rows: [] } });
+    send(delta(1, { type: 'input_json_delta', partial_json: '{"file_path":"/w/a.ts"' }));
+    expect(view()?.activity?.header).toBe('● Preparing to read a.ts');
+    at += 1_000;
+    send(assistant(call('a', 'Read', { file_path: '/w/a.ts' })), usage(528), stop());
+    expect(view()).toMatchObject({ phase: 'Running', since: at, activity: { header: '● Reading a.ts' } });
+    at += 1_000;
+    send(result('a'));
+    expect(view()).toMatchObject({ phase: 'Working', since: at, activity: { header: '● Read a.ts' } });
+    send(start(), block(0, { type: 'text', text: '' }));
+    // The model speaks: what it did stays in view until it does something else.
+    expect(view()).toMatchObject({ phase: 'Generating', activity: { header: '● Read a.ts' } });
+    send(stop(), start(), block(0, { type: 'tool_use', id: 'b', name: 'Bash', input: {} }));
+    expect(view()?.activity?.header).toBe('● Writing a command');
+  });
+
+  it('counts what the model wrote: an estimate while it writes, the reported count once the call ends', () => {
+    begin();
+    send(start({ input_tokens: 2, cache_creation_input_tokens: 40, cache_read_input_tokens: 9000 }));
+    send(block(0, { type: 'thinking' }));
+    send({ type: 'system', subtype: 'thinking_tokens', estimated_tokens: 64, estimated_tokens_delta: 64 });
+    expect(view()).toMatchObject({ up: 42, down: 64, out: 64 });
+    // The text of the same thinking is not counted again.
+    send(delta(0, { type: 'thinking_delta', thinking: 'x'.repeat(40) }));
+    expect(view()?.down).toBe(64);
+    send(block(1, { type: 'text' }), delta(1, { type: 'text_delta', text: `${'a'.repeat(40)}가나다` }));
+    expect(view()?.down).toBe(64 + 10 + 3);
+    send(usage(528));
+    expect(view()).toMatchObject({ down: 528, out: 528 });
+    send(stop());
+    expect(view()).toMatchObject({ down: 528, out: 528 });
+    send(start(), usage(100));
+    expect(view()).toMatchObject({ down: 100, out: 628 });
+  });
+
+  it('a call cut off half-way leaves with its message; what it had written counts', () => {
+    begin();
+    send(start(), block(0, { type: 'tool_use', id: 'a', name: 'Bash', input: {} }));
+    send(delta(0, { type: 'input_json_delta', partial_json: 'x'.repeat(400) }));
+    send(start());
+    expect(view()).toMatchObject({ out: 100, down: 0 });
+    expect(view()?.activity).toBeUndefined();
+  });
+
+  it('a change says its lines, a failed command its exit code', () => {
+    begin();
+    send(assistant(call('e', 'Edit', { file_path: '/w/a.ts' }), call('w', 'Write', { file_path: '/w/n.md' })));
+    send(result('e', 'ok', false, { structuredPatch: [{ lines: [' x', '+a', '+b', '-c'] }] }));
+    send(result('w', 'ok', false, { type: 'create', content: '1\n2\n3\n', structuredPatch: [] }));
+    send(assistant(call('b', 'Bash', { command: 'npm test' })), result('b', 'Exit code 1\nlog\n2 failed', true));
+    expect(view()?.activity?.rows).toEqual(['Edited a.ts +2/-1', 'Wrote n.md +3', 'Exited 1 npm test · 2 failed']);
+  });
+
+  it('a subagent’s own frames are not the main agent’s', () => {
+    begin();
+    send(assistant(call('t', 'Agent', { description: 'Review' })));
+    const before = view();
+    send(
+      { ...start(), parent_tool_use_id: 't' },
+      { ...assistant(call('x', 'Bash', { command: 'ls' })), parent_tool_use_id: 't' },
+      { type: 'system', subtype: 'thinking_tokens', estimated_tokens: 9, estimated_tokens_delta: 9 },
+    );
+    expect(view()).toEqual(before);
+    expect(before).toMatchObject({ phase: 'Running', activity: { header: '● Running agent Review' } });
+  });
+
+  it('works without partial frames too, by what the whole messages say', () => {
+    begin();
+    send({
+      ...assistant({ type: 'text', text: 'a'.repeat(400) }),
+      message: { ...assistant().message, id: 'm1', content: [{ type: 'text', text: 'a'.repeat(400) }] },
+    });
+    send({
+      ...assistant(),
+      message: { ...assistant().message, id: 'm2', content: [call('b', 'Bash', { command: 'ls' })] },
+    });
+    expect(view()).toMatchObject({ phase: 'Running', activity: { header: '● Running ls' } });
+    expect(view()?.out).toBeGreaterThanOrEqual(100);
+  });
+
+  it('compacting; after its answer it waits only while background work is live, else it ends', () => {
+    begin();
+    send({ type: 'system', subtype: 'status', status: 'compacting' });
+    expect(view()?.phase).toBe('Compacting');
+    send({ type: 'system', subtype: 'status', status: null });
+    expect(view()?.phase).toBe('Working');
+    const tasks = (...list: object[]) => send({ type: 'system', subtype: 'background_tasks_changed', tasks: list });
+    // A watcher is never waited for.
+    tasks({ task_id: 'w', task_type: 'local_bash', ambient: true });
+    send({ type: 'result', subtype: 'success', parent_tool_use_id: null });
+    expect(view()?.phase).toBe('Finishing');
+    tasks({ task_id: 'a', task_type: 'local_agent' }, { task_id: 'b', task_type: 'local_bash' });
+    expect(view()?.phase).toBe('Waiting');
+    tasks();
+    expect(view()?.phase).toBe('Finishing');
+    // The background work's report opens another round of the same turn.
+    send({ type: 'system', subtype: 'init' });
+    expect(view()?.phase).toBe('Working');
+  });
+
+  it('is there while it runs and gone at its end; the end of an older one does not take a newer one away', () => {
+    const told: string[] = [];
+    setLiveTurnListener((key, what) => told.push(`${key} ${what}`));
+    begin();
+    const older = turn;
+    send(start());
+    turn = beginLiveTurn(KEY, session(), { model: 'gpt-6-astra' }, at);
+    older.end();
+    older.frame(start(), at);
+    expect(view()?.model).toBe('gpt-6-astra');
+    turn.end();
+    expect(liveTurnOf(KEY)).toBeUndefined();
+    expect(told).toEqual([`${KEY} started`, `${KEY} moved`, `${KEY} started`, `${KEY} ended`]);
+  });
+
+  it('never throws into the turn, whatever a frame holds', () => {
+    begin();
+    for (const frame of [
+      {},
+      { type: 'stream_event' },
+      stream({ type: 'content_block_start' }),
+      stream({ type: 'content_block_delta', index: 9, delta: null }),
+      { type: 'assistant', message: null },
+      { type: 'assistant', message: { content: 'text' } },
+      { type: 'user', message: { content: [null, { type: 'tool_result' }] } },
+      { type: 'system' },
+    ]) {
+      expect(() => send(frame as Record<string, unknown>)).not.toThrow();
+    }
+    setLiveTurnListener(() => {
+      throw new Error('listener');
+    });
+    expect(() => send(start())).not.toThrow();
+  });
+});

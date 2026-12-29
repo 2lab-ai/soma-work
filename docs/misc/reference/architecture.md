@@ -160,6 +160,22 @@ the first thing the turn shows (`appendText`, tasks, a question, `noteInterleave
 (`workingLinePending`); one whose outcome is not known is looked for in the thread (`SlackApiHelper.findOwnReplies`): its
 own turn goes on with it, its end or the next turn removes it, and none is posted for a minute, while it may still land.
 
+## Live turn
+
+What the dashboard's chat shows of a turn while it runs (.prd/49 §7). Runtime only; gone when the turn ends.
+
+- `ClaudeHandler`'s turn loop opens it as the query starts (`src/live-turn/live-turn.ts` `beginLiveTurn`) with the model
+  and the effort that query was built with (`buildStreamOptions` returns the effort by its own name), hands it every
+  frame as it arrives, and ends it in the loop's cleanup. The session's `model` and `effort` are the next turn's.
+- `live-turn.ts` reads the frames (phase, tokens, calls); `tool-group.ts` and `short-command.ts` turn the calls into rows
+  (ported from 2lab-ai/xfx).
+- `src/conversation/live-turn-push.ts` sends it over the board's socket to the pages that asked for that session's chat
+  (`{"type":"live","key","cols"}` → `live_turn`), twice a second at most; `conv-now-client.ts` draws it and counts the
+  seconds between two pushes. The calls go to the work log's readers only.
+
+Every turn asks the CLI for partial messages; the CLI joins their small frames for half a second
+(`STREAM_TURN_ENV.CLAUDE_CODE_STREAM_EVENT_HOLD_MS`).
+
 ## Thread output
 
 What the model says in a Slack thread goes out one way: `packages/slack/src/thread-output.ts` (`sendMarkdown`) — one

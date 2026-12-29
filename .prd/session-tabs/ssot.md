@@ -15,3 +15,24 @@
 > - 슬랙 대화에서는 가끔 대화가 아예 나오지 않은데 내용이 아예 없으면 로딩 중 표시하도록 슬랙 문서 확인해서 처리해줘.
 > - 에러나 봐야할 내용이 있으면 알림 처리해줘
 >   - 지금 그냥  "대화   작업 로그    변경점"  이렇게 표시되는데 에러가 나면 "대화   작업 로그(1)  변경점" 처럼 봐야할 notification을 표기해줘. 해당 로그를 확인하면 이 알림은 문자 알림 처럼 사라지게해줘"
+
+## SSOT_2 — 2026-12-29, Z (대시보드 새 작업)
+
+> ---
+> ✽ Perusing… (2m 32s · ↓ 8.5k tokens · opus 5.6 · xhigh)
+> ---
+>
+> 채팅창에 ai가 작업중일시에 이거 출력하도록해줘 채팅창에 남는게 아니라 이렇게 작업중일경우 모델이랑 에포트를 변경해도 현재 작업중인 모델이랑 에포트는 그대로고 다음 턴부터 변경되는거라 이거 실시간으로 처리 상태를 확인할 수 있도록
+>
+> ---
+> 2lab-ai/xfx 에서 현재 작업중인 상태 요약하는 부분 가져다가 같이 출력해줘 . xfx는 대충 다음처럼 나옴
+>
+> ---
+> ● Searched, read files, ran commands · preparing 4 calls
+> ├ Read CLAUDE.md, SKILL.md, SKILLS_CATALOG.md, SKILL.md
+> ├ Preparing to match .claude/agents/*.md · 3 calls · 3 completed
+> ├ Preparing to search 리뷰 · 3 completed
+> └ Running git status, git log · 2 calls
+>
+>   Running (20s) (↑2 ↓528)
+> ------

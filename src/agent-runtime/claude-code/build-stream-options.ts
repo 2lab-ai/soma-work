@@ -127,29 +127,6 @@ import {
 } from '../policy/tool-policy';
 import { CLI_ARGV_DELIVERY, MAIN_TURN_DELIVERY } from './cli-delivery';
 
-/** The llmux catalog group whose streams report each call's usage on `message_start`. */
-const CLAUDE_GROUP = 'claude';
-/** Claude ids, for an id the catalog does not list (cold start, non-llmux auth). */
-const CLAUDE_MODEL_RE = /^claude-/i;
-
-/**
- * Does this model's stream leave per-call usage to `message_delta`, so the
- * harness must request partial messages to see it? Every non-claude llmux
- * provider does (codex, grok — measured: `message_start.usage = {0, 0}`).
- *
- * The catalog group is the authority (the same predicate `host-pricing.ts`
- * prices by); the id prefix only decides for an id the catalog does not
- * list, so a claude session on an empty catalog is not flooded with frames.
- * A false positive costs only frames: the mapper reads a delta only when its
- * call's `message_start` was empty.
- */
-function needsStreamedCallUsage(model: string): boolean {
-  const id = model.trim();
-  const group = modelCatalog.getGroupFor(id);
-  if (group) return group !== CLAUDE_GROUP;
-  return !CLAUDE_MODEL_RE.test(id);
-}
-
 /**
  * Structural logger surface used by the builder. The concrete `Logger`
  * (`src/logger.ts`) satisfies this; kept local to avoid a hard dependency.
@@ -320,6 +297,8 @@ export interface BuildStreamOptionsInput {
 
 export interface BuildStreamOptionsResult {
   options: Options;
+  /** The level this turn runs, by the name a person chose it: `ultra` and `persistent` reach the SDK as `max`. */
+  effort?: string;
   /** Reads the accumulated SDK child stderr (consumed by streamQuery's catch block). */
   getStderrBuffer: () => string;
 }
@@ -330,10 +309,13 @@ export interface BuildStreamOptionsResult {
  *   - The first turn waits for the bot's own MCP servers only: they run in this process, and the CLI waits for them
  *     whatever is set here (an incident attempt has its evidence tool). A server elsewhere connects while the turn
  *     runs. The model is told so, and its ToolSearch waits for that server.
+ *   - The CLI joins the small frames of a message being written for half a second (`includePartialMessages` below): one
+ *     line for each of them costs ten times the lines, and the bot reads every one. No frame is lost or reordered.
  */
 export const STREAM_TURN_ENV = {
   CLAUDE_CODE_ENABLE_TASKS: 'false',
   CLAUDE_CODE_MCP_STARTUP_WAIT_MS: '0',
+  CLAUDE_CODE_STREAM_EVENT_HOLD_MS: '500',
 } as const;
 
 /**
@@ -379,7 +361,7 @@ export async function buildStreamOptions(
   // the node's owner (the MCP list applies on their turns only) and where the node's path facts come from (D7).
   let nodePrepared: { readonly ownerTurn: boolean; readonly workspace: NodeTurnWorkspace } | undefined;
 
-  // Set BEFORE the incident branch on purpose: both flags remove behaviour rather than grant capability, and the
+  // Set BEFORE the incident branch on purpose: none of them grants a capability, and the
   // incident path shares this `queryEnv` by reference, so it needs them too.
   Object.assign(queryEnv, STREAM_TURN_ENV);
 
@@ -412,6 +394,11 @@ export async function buildStreamOptions(
     ...MAIN_TURN_DELIVERY,
     // Load settings from filesystem for backward compatibility (Agent SDK v0.1.0 breaking change)
     settingSources: ['project'],
+    // What the model writes, as it writes it. Two readers: the dashboard's live turn (`src/live-turn`, .prd/49 D21), and
+    // the per-call usage of llmux's codex and grok providers, which send `message_start.usage = {0, 0}` and say what a
+    // call used on its `message_delta` only (`sdk-message-to-event.ts#mapStreamEvent`; without it the sum of every
+    // call of the turn was taken for the context, 2026-10-27).
+    includePartialMessages: true,
     // Load plugins from PluginManager or fallback to local directory
     plugins: deps.getEffectivePluginPaths(),
     env: queryEnv,
@@ -934,25 +921,14 @@ export async function buildStreamOptions(
     }
   }
 
-  // Per-call usage for non-claude models (sol[1m] context miscalculation,
-  // 2026-10-27). llmux's codex / grok providers send `message_start.usage =
-  // {0, 0}` and report each call's usage on `message_delta` only, and the
-  // pinned SDK copies `message_start` usage onto every assistant frame — so
-  // without partial messages the harness never sees a per-call reading and
-  // falls back to the turn's billing aggregate (every call summed) as the
-  // current context. The mapper reads the `message_delta` usage off these
-  // frames (`sdk-message-to-event.ts#mapStreamEvent`). Claude streams carry
-  // the reading on `message_start` already, so they skip the extra frames.
-  if (options.model && needsStreamedCallUsage(options.model)) {
-    options.includePartialMessages = true;
-  }
-
   // Set effort level only when explicitly configured. The value is clamped
   // to the model's llmux-catalog effort menu (e.g. grok-4.5 has no
   // xhigh/max → clamp to high) — the SAVED session/user effort is never
   // mutated, only this per-query option.
+  let ranEffort: string | undefined;
   if (session?.effort) {
     const clamped = options.model ? clampEffortToModel(options.model, session.effort) : session.effort;
+    ranEffort = clamped;
     // `ultra` (kept only on the codex tiers whose catalog menu lists it) is not
     // an SDK/CLI `--effort` value, and no backend takes it on the wire: the
     // codex backend's strongest level is `max` (it 400s 'ultra', probed
@@ -1350,7 +1326,7 @@ export async function buildStreamOptions(
       speakerSandboxOff: sandboxOffRequested,
     });
     if (session) delete session.nodeUploads;
-    return prepared;
+    return { ...prepared, effort: ranEffort ?? options.effort };
   }
 
   // Project settings, the project MCP config and the `.claude` config trees come from an empty host directory no
@@ -1417,7 +1393,7 @@ export async function buildStreamOptions(
   // paths returned above (a node card's upstream is taken from this env on the main side, `llmUpstreamOf`).
   moveLlmuxKeyToHelper(options, logger);
 
-  return attachStderrCapture(options, logger, processOwner);
+  return { ...attachStderrCapture(options, logger, processOwner), effort: ranEffort ?? options.effort };
 }
 
 /**

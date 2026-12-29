@@ -279,8 +279,10 @@ describe('buildStreamOptions — ultra runs as max', () => {
         effort: 'ultra',
       } as unknown as ConversationSession;
       const queryEnv: Record<string, string | undefined> = {};
-      const { options } = await buildStreamOptions({ queryEnv, session }, makeDeps());
+      const { options, effort } = await buildStreamOptions({ queryEnv, session }, makeDeps());
       expect(options.effort, model).toBe('max');
+      // What the turn runs, by the name a person knows it (.prd/49 D19): the model's own menu decides.
+      expect(effort, model).toBe(model === 'gpt-6.1-sol[1m]' ? 'ultra' : 'max');
       expect(options.env?.CLAUDE_CODE_EXTRA_BODY, model).toBeUndefined();
       // The saved level stays what the owner chose.
       expect(session.effort).toBe('ultra');
