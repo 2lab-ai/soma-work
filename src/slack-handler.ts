@@ -10472,7 +10472,6 @@ export class SlackHandler {
       }
       // Likewise a cut turn a person's message already took over: their turn carries it — no notice, no second resume.
       if (isWorking && this.occupancy.driven(session.sessionKey)) {
-        this.retireInheritedRetry(session.sessionKey);
         this.logger.info('Cut turn already taken over by a person — no restart notice, no resume', {
           sessionKey: session.sessionKey,
         });

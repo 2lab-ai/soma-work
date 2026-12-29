@@ -3106,15 +3106,12 @@ describe('SlackHandler — follow-up queue host', () => {
         expect(passes).toEqual(['goals']);
       });
 
-      it.each([
-        ['ran', () => handlerAny.onFollowupTurnReachedModel({ sessionKey: SESSION_KEY })],
-        ['runs', () => vi.spyOn(handlerAny.occupancy, 'driven').mockImplementation((key) => key === SESSION_KEY)],
-      ])('a newer turn %s: the retry an earlier error left is over with the cut turn', async (_, theirs) => {
+      it('a newer turn ran: the retry an earlier error left is over with the cut turn', async () => {
         registrySession.pendingRetryAt = Date.now() + 5 * MIN;
         registrySession.pendingRetrySessionId = registrySession.sessionId;
         recover();
         await vi.advanceTimersByTimeAsync(10 * SEC);
-        theirs();
+        handlerAny.onFollowupTurnReachedModel({ sessionKey: SESSION_KEY });
         back();
         await vi.advanceTimersByTimeAsync(20 * SEC);
         expect(passes).toEqual(['goals']);
@@ -3123,6 +3120,43 @@ describe('SlackHandler — follow-up queue host', () => {
         expect(handler.resumePendingErrorRetries()).toBe(0);
         await vi.advanceTimersByTimeAsync(10 * MIN);
         expect(resumed()).toEqual([MAIN_KEY]);
+      });
+
+      it('a newer turn runs: the retry an earlier error left stays, as long as nobody knows how that turn ends', async () => {
+        const dueAt = Date.now() + 5 * MIN;
+        registrySession.pendingRetryAt = dueAt;
+        registrySession.pendingRetrySessionId = registrySession.sessionId;
+        recover();
+        await vi.advanceTimersByTimeAsync(10 * SEC);
+        vi.spyOn(handlerAny.occupancy, 'driven').mockImplementation((key) => key === SESSION_KEY);
+        back();
+        await vi.advanceTimersByTimeAsync(20 * SEC);
+        expect(passes).toEqual(['goals']);
+        expect(resumed()).toEqual([MAIN_KEY]);
+        expect(registrySession.pendingRetryAt).toBe(dueAt);
+        expect(handler.resumePendingErrorRetries()).toBe(1);
+      });
+
+      it('a message only holds the slot and never runs: the retry is there still, and carries the card on', async () => {
+        registrySession.pendingRetryAt = Date.now() + 5 * MIN;
+        registrySession.pendingRetrySessionId = registrySession.sessionId;
+        recover();
+        await vi.advanceTimersByTimeAsync(10 * SEC);
+        const lookup = deferred<any>(); // the model list is read again before the message is refused
+        vi.spyOn(userSettingsStore, 'resolveModelInputDetailedWithRefresh').mockReturnValueOnce(lookup.promise);
+        back();
+        const theirs = handler.handleMessage(message({ ts: '333.527', text: '%model no-such-model 계속해' }), say());
+        await vi.advanceTimersByTimeAsync(20 * SEC);
+        expect(handlerAny.occupancy.runPhase(SESSION_KEY)).toBe('preparing');
+        expect(passes).toEqual(['goals']);
+        expect(resume).toHaveBeenCalledTimes(1);
+        lookup.resolve({ status: 'unknown' });
+        await theirs;
+        expect(startWithContinuation).not.toHaveBeenCalled();
+        expect(handler.resumePendingErrorRetries()).toBe(1);
+        await vi.advanceTimersByTimeAsync(10 * MIN);
+        expect(resume).toHaveBeenCalledTimes(2);
+        expect(resume.mock.calls[1][0]).toMatchObject({ channelId: CHANNEL, threadTs: THREAD_TS });
       });
 
       it('a retry the newer turn armed itself stays', async () => {
