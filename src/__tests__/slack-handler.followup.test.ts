@@ -3980,12 +3980,18 @@ describe('SlackHandler — follow-up queue host', () => {
       await handlerAny.runFollowupDrainLoop(SESSION_KEY);
       await send({ ts: '300.4', event_ts: '300.4', text: '전에 온 말' });
       expect(texts().slice(2)).toEqual(['전에 온 말', '전에 온 말']); // as before
+      registrySession.actionPanel = { waitingForChoice: true };
+      queue().enqueue(SESSION_KEY, message({ ts: '300.5', text: '재기동 전에 온 말' }), {});
+      handlerAny.drainIdleRestartRequeued([SESSION_KEY]);
+      await wait(0);
+      expect(texts().pop()).toBe('재기동 전에 온 말'); // as before
+      registrySession.actionPanel = undefined;
       claudeHandler.steerTurn = vi.fn().mockReturnValue(true);
       queue().enqueue(SESSION_KEY, message({ ts: '300.3' }), {});
       const turn = live();
       const resumed = handlerAny.autoResumeSession(registrySession);
       await wait(0);
-      expect(states()).toEqual(['resolved', 'queued']); // its retry takes no waiting message over, as before
+      expect(states()).toEqual(['resolved', 'uncertain', 'queued']); // its retry takes no waiting message over, as before
       turn.end();
       await resumed;
     });
