@@ -18,15 +18,17 @@
  * later one made good keeps its row (a command's says `passed on the 3rd run`, as there), reads and searches say that
  * they run, and only the newest rows show, because the block stands above the input box and does not scroll.
  *
- * A row shows no secret that can be told from other text: a command's own words, an address and a failure's reason are
- * masked with the rules of the process list and of the errors a channel sees.
+ * What a row shows of a call is masked (`shown`) with the shapes the process list knows. A command shows its own words
+ * only when they are plain and few ({@link ownWords}); any other is named by the programs it runs.
  */
 
 import { createHash } from 'node:crypto';
 import { redactErrorText } from '@soma/common/logger';
-import { maskCommandLine } from '../process-monitor/command-mask';
+import { maskCommandLine, maskShapes, namesCredentialProgram } from '../process-monitor/command-mask';
 import {
   COMMAND_READ_MAX,
+  type Named,
+  namedSteps,
   OWN_TEXT_MAX,
   previewSteps,
   type Steps,
@@ -154,6 +156,8 @@ interface Call {
   /** Which lines a read asked for. */
   part?: string;
   steps?: Steps;
+  /** A command's own words, when they may show. */
+  own?: string;
   code?: number;
   reason?: string;
   lines?: LineChanges;
@@ -169,6 +173,9 @@ const commandFailed = (call: Call): boolean => isCommand(call) && failed(call) &
 
 const flat = (text: string): string => text.replace(/\s+/g, ' ').trim();
 const clip = (text: string): string => (text.length > TEXT_MAX ? `${text.slice(0, TEXT_MAX)}…` : text);
+/** A text as a row may show it. */
+const shown = (text: string): string => clip(maskShapes(flat(text)));
+const spoken = (named: Named): string => spokenSteps({ ...named, steps: named.steps.map(maskShapes) });
 
 /** A text for telling it from others: all of it counts, also of one too long to keep. */
 const identity = (text: string): string =>
@@ -199,6 +206,16 @@ function fieldOf(partial: string, field: string): string | undefined {
   }
 }
 
+/**
+ * A command's own words, masked; undefined when they are many or not all plain. A script in it, a variable, a second
+ * line or a program that takes a password as a bare word can hold what the mask cannot tell from other text.
+ */
+function ownWords(command: string): string | undefined {
+  const words = command.trim();
+  if (words.length > OWN_TEXT_MAX || /[$`(\\\n]|<</.test(words) || namesCredentialProgram(words)) return undefined;
+  return maskCommandLine({ argv: [words], exact: false });
+}
+
 /** The host an address names, without a name and password in it. */
 function hostOf(url: string): string {
   try {
@@ -224,18 +241,16 @@ function describe(call: Call, get: (field: string) => unknown): void {
   }
   const ofFile = kind === 'read' || changesFile(call);
   call.target = identity(ofFile ? normalized(raw) : raw);
-  if (ofFile) call.name = clip(flat(baseName(raw)));
+  if (ofFile) call.name = shown(baseName(raw));
   else if (kind === 'command') {
     call.steps = stepsOf(raw);
-    // Only a short one shows its own words.
-    const own = flat(raw);
-    call.name = own.length > OWN_TEXT_MAX ? clip(own) : maskCommandLine({ argv: [own], exact: false });
-  } else if (kind === 'find') call.name = clip(`${unnamed} for ${flat(raw)}`);
+    call.own = ownWords(raw);
+  } else if (kind === 'find') call.name = `${unnamed} for ${shown(raw)}`;
   else if (call.tool === 'WebFetch') call.name = clip(hostOf(raw) || unnamed);
-  else call.name = clip(flat(raw));
+  else call.name = shown(raw);
   if (kind === 'glob' || kind === 'grep') {
     const folder = get('path');
-    if (typeof folder === 'string') call.folder = clip(folder.replace(/\/+$/, '') || '/');
+    if (typeof folder === 'string') call.folder = shown(folder.replace(/\/+$/, '') || '/');
   }
   if (kind === 'read') {
     const from = lineCount(get('offset'));
@@ -253,7 +268,7 @@ function reasonOf(call: Call, text: string): string {
     .map(flat)
     .filter((line) => line !== '');
   const line = isCommand(call) ? lines.slice(1).pop() : lines[0];
-  return clip(line ?? '');
+  return shown(line ?? '');
 }
 
 /** The calls of one group, in the order they started. */
@@ -295,7 +310,7 @@ export class ToolGroup {
       return true;
     }
     const text = ended.text ?? '';
-    const code = isCommand(call) ? /^\s*Exit code (\d+)/.exec(text) : null;
+    const code = isCommand(call) ? /^\s*Exit code ([1-9]\d*)/.exec(text) : null;
     if (code) {
       call.state = 'exited';
       call.code = Number(code[1]);
@@ -338,16 +353,14 @@ export class ToolGroup {
       const mark = `${passed ? ' ✓' : ''}${call.state === 'pending' ? '' : preparingNote(tally.pending)}`;
       return { header: `● ${last.line(cols - 2, mark)}`, rows: [] };
     }
-    let shown = rows;
-    if (rows.length > maxRows) {
-      // The rows touched last, in their places.
-      const newest = new Set([...rows].sort((a, b) => b.index - a.index).slice(0, Math.max(0, maxRows - 1)));
-      shown = rows.filter((row) => newest.has(row));
-    }
-    const lines = shown.map((row) => row.line(cols - 2, ''));
-    if (shown.length < rows.length) lines.unshift(cut(`${rows.length - shown.length} earlier rows`, cols - 2));
+    // The rows touched last, in their places.
+    const newest = [...rows].sort((a, b) => b.index - a.index).slice(0, Math.max(0, maxRows - 1));
+    const kept = new Set(rows.length > maxRows ? newest : rows);
+    const lines = rows.filter((row) => kept.has(row)).map((row) => row.line(cols - 2, ''));
+    const left = rows.filter((row) => !kept.has(row));
+    if (left.length > 0) lines.unshift(cut(`${left.length} earlier rows`, cols - 2));
     return {
-      header: `● ${tally.header(rows, this.open, cols - 2) ?? cut(`${calls.length} tool calls`, cols - 2)}`,
+      header: `● ${tally.header(rows, left, this.open, cols - 2) ?? cut(`${calls.length} tool calls`, cols - 2)}`,
       rows: maxRows > 0 ? lines : [],
     };
   }
@@ -436,9 +449,8 @@ class Row {
     if (call.state === 'running') this.running += 1;
     if (commandFailed(call)) this.failures += 1;
     const shared = this.same.slice(0, this.same.indexOf(':'));
-    // One that finishes first does not hide a change that still runs.
-    const hides = (shared === 'change' || shared === 'skill') && !settled(this.call) && settled(call);
-    if (!hides) this.call = call;
+    // One that finishes first does not hide one that still runs.
+    if (settled(this.call) || !settled(call)) this.call = call;
     this.index = index;
     if (shared === 'read' || shared === 'skill' || shared === 'glob' || shared === 'grep') {
       this.names = [...this.names.filter((known) => known.target !== call.target), call];
@@ -519,7 +531,7 @@ class Row {
   private commandsText(cols: number): { body: string; tail: string } {
     const named = togetherSteps(this.commands.flatMap((call) => call.steps ?? []));
     const tail = ` · ${this.calls} calls`;
-    const body = () => `${this.label()} ${spokenSteps(named)}`;
+    const body = () => `${this.label()} ${spoken(named)}`;
     while (named.steps.length > 1 && cells(body()) + cells(tail) > cols - 2) {
       named.steps.shift();
       named.earlier += 1;
@@ -560,10 +572,11 @@ class Row {
     if (isCommand(call)) {
       if (call.state === 'pending') {
         const preview = call.steps && previewSteps(call.steps);
-        return preview ? `${this.label()} ${spokenSteps(preview)}` : 'Writing a command';
+        return preview ? `${this.label()} ${spoken(preview)}` : 'Writing a command';
       }
-      const short = call.steps && shortSteps(call.steps, name);
-      return `${this.label()} ${short ? spokenSteps(short) : name}`;
+      const { steps, own } = call;
+      const short = steps && (own === undefined ? namedSteps(steps) : shortSteps(steps, own));
+      return `${this.label()} ${short ? spoken(short) : (own ?? name)}`;
     }
     if (call.state === 'pending') {
       const named = call.target !== undefined;
@@ -617,6 +630,7 @@ function rowsOf(calls: readonly Call[]): Row[] {
           if (on.call.state !== 'running') on.prepare(call, index);
           continue;
         }
+        if (last?.same === same) continue;
       } else if (last?.takesStep(call) && last.same !== same) {
         last.step(call, index);
         continue;
@@ -727,8 +741,8 @@ class Tally {
     }
   }
 
-  /** What the group did, as a short sentence. Undefined when it did nothing a sentence can say. */
-  header(rows: readonly Row[], open: boolean, cols: number): string | undefined {
+  /** What the group did, as a short sentence; `left`: the rows that do not show. Undefined when it did nothing a sentence can say. */
+  header(rows: readonly Row[], left: readonly Row[], open: boolean, cols: number): string | undefined {
     const kinds = WORK_ORDER.filter((work) => this.amount(work) > 0).sort(
       (a, b) => Number(b === 'changes') - Number(a === 'changes') || this.amount(b) - this.amount(a),
     );
@@ -758,7 +772,9 @@ class Tally {
     const failures = rows.filter((row) => commandFailed(row.call));
     const lastCommand = [...rows].reverse().find((row) => row.ofCommands);
     const lastFails = lastCommand !== undefined && failures.includes(lastCommand);
-    const others = failures.length - Number(lastFails);
+    // A row that shows says itself that its call failed.
+    const unseen = left.filter((row) => failed(row.call) && !commandFailed(row.call)).length;
+    const others = failures.length - Number(lastFails) + unseen;
     const ends = (marked: boolean) => {
       const count = others === 0 && marked ? 0 : others + Number(lastFails);
       return `${count > 0 ? ` · ${count} failed` : ''}${preparingNote(this.pending)}`;
@@ -806,7 +822,7 @@ function folderNames(folders: readonly string[]): string {
 
 /** Hangul, kana, han, fullwidth forms and emoji take two cells of a monospaced line. */
 const WIDE =
-  /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6\u{1f300}-\u{1faff}\u{20000}-\u{3fffd}]/u;
+  /\p{Emoji_Presentation}|[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6\u{1f300}-\u{1faff}\u{20000}-\u{3fffd}]/u;
 
 function cells(text: string): number {
   let sum = 0;

@@ -79,20 +79,16 @@ const SHELLS = words('sh bash zsh dash ksh');
 /** Programs that run a script named by their first argument. */
 const INTERPRETERS = words('sh bash zsh dash fish python python3 node bun deno ruby perl php tsx');
 
-/** What opens a here-document, also inside the quotes of a script that nothing here reads. */
-const HERE_DOCUMENT = /(?<!<)<<-?[ \t]*(?:["'\\]*[A-Za-z_]|""|'')/;
-
 /** The steps `command` runs. */
 export function stepsOf(command: string): Steps {
-  const found: Found = { first: [], shown: 0, last: new Map(), steps: 0, said: 0 };
-  const read = command.slice(0, COMMAND_READ_MAX);
-  const hereDocument = collect(read, found, 0, undefined) || HERE_DOCUMENT.test(read);
+  const found: Found = { first: [], shown: 0, last: new Map(), steps: 0, said: 0, hereDocument: false };
+  collect(command.slice(0, COMMAND_READ_MAX), found, 0, undefined);
   return {
     first: found.first,
     more: found.shown - found.first.length,
     last: [...found.last].sort((a, b) => a[1] - b[1]).map(([step]) => step),
     single: found.steps === 1,
-    hereDocument,
+    hereDocument: found.hereDocument,
     name: found.name ?? UNNAMED,
   };
 }
@@ -101,9 +97,13 @@ export function stepsOf(command: string): Steps {
 export function shortSteps(steps: Steps, shown: string): Named | undefined {
   // A here-document's body never shows, however short.
   if (steps.single && shown.length <= OWN_TEXT_MAX && !steps.hereDocument) return undefined;
-  if (steps.first.length === 0) return { earlier: 0, steps: [steps.name], more: 0 };
   if (steps.first.length === 1 && steps.more === 0 && steps.first[0] === shown) return undefined;
-  return { earlier: 0, steps: [...steps.first], more: steps.more };
+  return namedSteps(steps);
+}
+
+/** The steps of a command by their names, whatever its length. */
+export function namedSteps(steps: Steps): Named {
+  return previewSteps(steps) ?? { earlier: 0, steps: [steps.name], more: 0 };
 }
 
 /** The steps to name while the model still writes the command, which is never shown as it stands. */
@@ -135,6 +135,8 @@ interface Found {
   previous?: string;
   said: number;
   name?: string;
+  /** The command, or a script it runs, opens a here-document. */
+  hereDocument: boolean;
 }
 
 function say(found: Found, step: string): void {
@@ -240,7 +242,12 @@ class Step {
     const { text } = word;
     if (this.program === '') {
       if (this.skipped() || text === '' || assigned(text)) return;
-      if (this.wrapper !== undefined && wrapsArgument(text)) {
+      if (this.wrapper === 'command' && /^-p?[vV]/.test(text)) {
+        // It asks what the next word is and runs nothing.
+        this.program = this.wrapper;
+        this.dropped = true;
+        this.closed = true;
+      } else if (this.wrapper !== undefined && wrapsArgument(text)) {
         this.skip = WRAPPER_VALUES.get(this.wrapper)?.has(text) ?? false;
       } else if (WRAPPERS.has(text)) {
         this.wrapper = text;
@@ -326,8 +333,8 @@ class Cases {
   }
 }
 
-/** Reads the steps of `command` into `found`; whether it opens a here-document. */
-function collect(command: string, found: Found, depth: number, outer: Scope | undefined): boolean {
+/** Reads the steps of `command` into `found`. */
+function collect(command: string, found: Found, depth: number, outer: Scope | undefined): void {
   const reader = new Reader(command);
   const scope: Scope = { functions: new Set(), variables: new Map(), outer };
   const cases = new Cases();
@@ -335,8 +342,9 @@ function collect(command: string, found: Found, depth: number, outer: Scope | un
   for (;;) {
     const token = reader.next();
     if (token.is === 'end') {
+      found.hereDocument ||= reader.hereDocument;
       finish(step, found, depth, scope);
-      return reader.hereDocument;
+      return;
     }
     if (cases.has(token, step.program === '')) {
       finish(step, found, depth, scope);
@@ -360,7 +368,8 @@ function collect(command: string, found: Found, depth: number, outer: Scope | un
     } else {
       const { word } = token;
       step.substitutions.push(...word.scripts);
-      if (depth === 0 && found.name === undefined && namesProgram(word)) found.name = programName(word.text);
+      if (depth === 0 && found.name === undefined && !step.dropped && namesProgram(word))
+        found.name = programName(word.text);
       if (step.program === '' && !word.quoted && word.text === 'function') {
         const named = reader.peekWord();
         if (named) scope.functions.add(named.text);
@@ -445,7 +454,7 @@ class Reader {
   /** The next word is a redirection's target. */
   private target = false;
   private depth = 0;
-  private documents: Array<{ delimiter: string; stripsTabs: boolean }> = [];
+  private documents: Array<{ delimiter: string; quoted: boolean; stripsTabs: boolean }> = [];
   hereDocument = false;
 
   constructor(private readonly text: string) {
@@ -692,7 +701,8 @@ class Reader {
         this.at += 1;
         if (c === "'") return;
         if (c === '\\') {
-          word.text += this.text[this.at] ?? '';
+          const next = this.text[this.at] ?? '';
+          word.text += { n: '\n', t: '\t', r: '\r' }[next] ?? next;
           this.at += 1;
         } else word.text += c;
       }
@@ -749,7 +759,7 @@ class Reader {
 
   /**
    * Past the `close` that ends a part whose words are no command's — arithmetic, a pattern, `${ }` — `open` of which
-   * are open: a `#` in one starts no comment and a `<<` opens no document.
+   * are open: a `#` in one starts no comment, a `<<` opens no document and a line's end begins none.
    */
   private skipPlain(open: string, close: string, count: number): void {
     if (this.depth === PART_DEPTH) {
@@ -771,7 +781,7 @@ class Reader {
         else if (c === close) {
           left -= 1;
           if (left === 0) break;
-        } else if (c === '\n') this.skipDocuments();
+        }
       }
     }
     this.depth -= 1;
@@ -781,6 +791,14 @@ class Reader {
   private giveUp(): boolean {
     this.at = this.text.length;
     return false;
+  }
+
+  /** The line at the reader, read. */
+  private line(): string {
+    const end = this.find('\n', this.at);
+    const line = this.text.slice(this.at, end);
+    this.at = Math.min(end + 1, this.text.length);
+    return line;
   }
 
   private find(c: string, from: number): number {
@@ -798,12 +816,12 @@ class Reader {
     this.at = this.joined(this.at + (stripsTabs ? 1 : 0));
     while (this.text[this.at] === ' ' || this.text[this.at] === '\t') this.at = this.joined(this.at + 1);
     const from = this.at;
-    const delimiter = this.delimiter();
+    const { delimiter, quoted } = this.delimiter();
     // `<<''` has one, an empty line.
     if (this.at === from) return false;
     this.hereDocument = true;
     if (!this.oneLine) {
-      this.documents.push({ delimiter, stripsTabs });
+      this.documents.push({ delimiter, quoted, stripsTabs });
       return false;
     }
     for (
@@ -821,8 +839,9 @@ class Reader {
     return true;
   }
 
-  /** The delimiter at the reader: one word, its quotes and escapes taken out. */
-  private delimiter(): string {
+  /** The delimiter at the reader: one word, its quotes and escapes taken out; and whether it had any. */
+  private delimiter(): { delimiter: string; quoted: boolean } {
+    const start = this.at;
     let delimiter = '';
     let quote = '';
     for (; this.at < this.text.length; this.at += 1) {
@@ -839,21 +858,25 @@ class Reader {
       } else if (quote !== '' && c === quote) quote = '';
       else if (quote === '' && (c === "'" || c === '"')) quote = c;
       else if (quote === '' && ' \t;&|()<>'.includes(c)) break;
+      // The `$` of `$'END'` is part of its quotes.
+      else if (quote === '' && c === '$' && (next === "'" || next === '"')) continue;
       else delimiter += c;
     }
     this.at = Math.min(this.at, this.text.length);
-    return delimiter;
+    return { delimiter, quoted: /['"\\]/.test(this.text.slice(start, this.at)) };
   }
 
   /** Past the bodies of the documents the line before opened, each up to and with its delimiter's line. */
   private skipDocuments(): void {
     const documents = this.documents;
     this.documents = [];
-    for (const { delimiter, stripsTabs } of documents) {
+    for (const { delimiter, quoted, stripsTabs } of documents) {
       while (this.at < this.text.length) {
-        const end = this.find('\n', this.at);
-        const line = this.text.slice(this.at, end);
-        this.at = Math.min(end + 1, this.text.length);
+        let line = this.line();
+        // Without quotes around the delimiter, a line that ends in a `\` goes on.
+        while (!quoted && this.at < this.text.length && /(?<!\\)(?:\\\\)*\\$/.test(line)) {
+          line = line.slice(0, -1) + this.line();
+        }
         if ((stripsTabs ? line.replace(/^\t+/, '') : line) === delimiter) break;
       }
     }

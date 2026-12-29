@@ -462,9 +462,11 @@ describe('ToolGroup', () => {
 
   it('shows no secret of a command, an address or a failure', () => {
     expect(calls().ran('curl -u alice:demo-password https://example.test').text()).not.toContain('demo-password');
-    expect(calls().ran('redis-cli auth demo-password').text()).not.toContain('demo-password');
+    expect(calls().ran('redis-cli auth demo-password').text()).toBe('● Running redis-cli auth');
     // The process list's rule: what stands between braces may be a body with a key in it.
-    expect(calls().ran(`curl -d '{"password":"demo"}' localhost`).text()).toBe("● Running curl -d '{•••}' localhost");
+    expect(calls().ran(`http post '{"password":"demo"}' localhost`).text()).toBe(
+      "● Running http post '{•••}' localhost",
+    );
     expect(calls().ran('git log --oneline -5').text()).toBe('● Running git log --oneline -5');
     for (const command of ['redis-cli auth demo-password', 'vault login demo-password']) {
       expect(calls().writing('Bash', { command, timeout: 5 }).text(), command).not.toContain('demo-password');
@@ -475,6 +477,78 @@ describe('ToolGroup', () => {
     const failed = calls().exited('npm test', 1, 'Authorization: Bearer demo-secret').closed().text();
     expect(failed).toContain('Exited 1 npm test');
     expect(failed).not.toContain('demo-secret');
+  });
+
+  it('a command shows its own words only when they are plain; else the programs it runs', () => {
+    for (const command of ['rg -n "P0|P1" src', 'git log --oneline -5', 'sort -u < a.txt', 'npm run build -- --prod']) {
+      expect(calls().ran(command).text()).toBe(`● Running ${command}`);
+    }
+    // What a script, a variable or a program that takes a password may hide is not told from the rest of the text.
+    const cases: Array<[string, string]> = [
+      ['echo "$(curl -u alice:demo-password https://h)"', 'echo'],
+      ['(redis-cli auth demo-password)', 'redis-cli auth'],
+      ['R=redis-cli; "$R" auth demo-password', 'redis-cli auth'],
+      ['curl -su alice:demo-password https://h', 'curl'],
+      ['docker login -p demo-password r', 'docker login'],
+      ["bash -c 'cat <<1\ndemo-password\n1\n'", 'cat'],
+      ["su app -c 'cat <<EOF\ndemo-password\nEOF\n'", 'su app'],
+      [`cat${' '.repeat(8_192)}<<EOF\ndemo-password\nEOF`, 'cat'],
+    ];
+    for (const [command, named] of cases) expect(calls().ran(command).text(), command).toBe(`● Running ${named}`);
+  });
+
+  it('masks what looks like a key wherever it stands', () => {
+    const [github, llmux] = [`ghp_${'a1b2'.repeat(6)}`, `lmk-${'c3d4'.repeat(4)}`];
+    for (const command of [`make ${github}; pwd`, `node /tmp/${llmux}.js && git status`]) {
+      expect(calls().ran(command).text()).not.toMatch(/a1b2|c3d4c3d4c3/);
+      expect(calls().writing('Bash', { command, timeout: 5 }).text()).not.toMatch(/a1b2|c3d4c3d4c3/);
+      expect(calls().ran(command).ran('ls').text()).not.toMatch(/a1b2|c3d4c3d4c3/);
+    }
+    for (const c of [calls().writing(...grep(llmux, 'src')), calls().running(...grep(llmux, `/w/${github}`))]) {
+      expect(c.text()).not.toMatch(/a1b2|c3d4c3d4c3/);
+    }
+    const said = '+DATABASE_URL=postgres://app:demo-value@db/app';
+    expect(calls().exited('git diff --exit-code', 1, said).text()).toBe(
+      '● Exited 1 git diff --exit-code · +DATABASE_URL=postgres://app:•••@db/app',
+    );
+  });
+
+  it('a row reads as running until the last of its calls has ended, whichever ends first', () => {
+    const { group } = calls();
+    const view = () => group.view(200)?.header;
+    for (const [id, path] of [
+      ['a', 'src'],
+      ['b', 'docs'],
+    ]) {
+      group.start(id, 'Grep', { pattern: 'TODO', path });
+    }
+    group.finish('b', { ok: true });
+    expect(view()).toBe('● Searching TODO in src, docs');
+    group.finish('a', { ok: true });
+    expect(view()).toBe('● Searched TODO in src, docs');
+    const makes = calls();
+    for (const id of ['a', 'b']) makes.group.start(id, 'Bash', { command: 'make' });
+    makes.group.finish('b', { ok: true });
+    expect(makes.closed().text()).toBe('● Running make ×2');
+  });
+
+  it('a failure stays in view while the command is written again', () => {
+    const c = calls().exited('npm test', 1, 'FAIL suite');
+    expect(c.writing('Bash', { command: 'npm test', timeout: 5 }).text()).toBe(
+      '● Exited 1 npm test · FAIL suite · preparing 1 call',
+    );
+  });
+
+  it('a failure that says it exited with 0 is no failed run', () => {
+    expect(calls().failed('Bash', { command: 'make' }, 'Exit code 0').ran('make').closed().text()).toBe(
+      ['● Ran a command ✓', "├ Couldn't run make", '└ Ran make'].join('\n'),
+    );
+  });
+
+  it('the header counts the failures whose rows are left out', () => {
+    const c = calls().failed('Bash', { command: 'ls' }, 'No such tool available: Bash').ran('git status').closed();
+    expect(c.group.view(80, 0)?.header).toBe('● Ran a command ✓ · 1 failed');
+    expect(c.group.view(80)?.header).toBe('● Ran a command ✓');
   });
 
   it('takes a range that is no number for none', () => {
@@ -509,7 +583,12 @@ describe('ToolGroup', () => {
     expect(c.group.view(10, 5)?.rows[0]).toBe('8 earli…');
     expect(c.group.view(80, 1)?.rows).toEqual(['12 earlier rows']);
     expect(c.group.view(80, 0)).toEqual({ header: '● Edited files', rows: [] });
-    // Han outside the first plane takes two cells as well.
+    // Emoji that show as pictures, and Han outside the first plane, take two cells as well.
+    expect(
+      calls()
+        .running(...grep('✅⭐'.repeat(14)))
+        .text(40),
+    ).toBe(`● Searching ${'✅⭐'.repeat(6)}✅…`);
     expect(
       calls()
         .running(...grep('𠮷'.repeat(28)))

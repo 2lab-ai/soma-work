@@ -41,22 +41,18 @@ describe('stepsOf reads a command as xfx does', () => {
     expect(Date.now() - started).toBeLessThan(5_000);
   });
 
-  it('never shows the body of a here-document, wherever it stands', () => {
-    const hidden = [
-      "bash -c 'cat <<EOF\nprivate-note\nEOF\n'",
-      "su app -c 'cat <<EOF\nprivate-note\nEOF\n'",
-      'echo `cat <<EOF\nprivate-note\nEOF\n`',
-      'bash -c "bash -c \'bash -c \\"cat <<X\nprivate-note\nX\\"\'"',
-      "cat <<''\nprivate-note\n\npwd",
-      'cat <<"" private-note',
+  it('takes no line of a here-document for a command, wherever the document stands and however it ends', () => {
+    const cases: Array<[string, string]> = [
+      ["cat <<''\nprivate-note\n\npwd; ls", 'cat, pwd, ls'],
+      ["bash -c 'cat <<1\nprivate-note\n1\n'; ls", 'cat, ls'],
+      // Unquoted, a line that ends in a backslash goes on, so this `EOF` is not the end; quoted, it is.
+      ['cat <<EOF\nnotes\\\nEOF\nprivate-note\nEOF\npwd', 'cat, pwd'],
+      ["cat <<'EOF'\nnotes\\\nEOF\npwd\nls", 'cat, pwd, ls'],
+      ["cat <<$'END'\n$END\nprivate-note\nEND\npwd", 'cat, pwd'],
+      ['printf \'%s\' <<EOF "$((1 +\n2))"\nbody\nEOF\npwd', 'printf, pwd'],
     ];
-    for (const command of hidden) {
-      const steps = stepsOf(command);
-      const named = shortSteps(steps, command.replace(/\s+/g, ' ').trim());
-      expect(named && spokenSteps(named), command).toBeDefined();
-      expect(named && spokenSteps(named), command).not.toContain('private-note');
-    }
-    expect(short("cat <<''\nprivate-note\n\npwd")).toBe('cat, pwd');
+    for (const [command, expected] of cases) expect(short(command), command).toBe(expected);
+    expect(stepsOf("bash -c 'cat <<1\nprivate-note\n1\n'").hereDocument).toBe(true);
   });
 
   it('names what a command runs, whatever stands before it', () => {
@@ -70,6 +66,9 @@ describe('stepsOf reads a command as xfx does', () => {
       ['timeout -s KILL 30 git status; pwd', 'git status, pwd'],
       ['timeout --signal KILL -k 5 30 git status; pwd', 'git status, pwd'],
       ['sudo -u app -H nice -n 10 git status; pwd', 'git status, pwd'],
+      // It asks where docker is, and runs nothing of it.
+      ['if command -v docker >/dev/null; then npm test; fi; pwd', 'npm test, pwd'],
+      ["bash -c $'npm ci\\nnpm test'", 'npm ci, npm test'],
     ];
     for (const [command, expected] of cases) expect(short(command), command).toBe(expected);
   });
