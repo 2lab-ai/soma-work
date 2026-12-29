@@ -2117,16 +2117,22 @@ export class SlackHandler {
     // `event_ts`; the host sends under a message's ts, too (a menu's buttons, each a command of its own).
     const delivery = 'event_ts' in event && !event.routeContext ? `${event.channel}:${event.ts}` : undefined;
     if (delivery && this.followupQueue?.list(key).some((item) => item.eventKey === delivery)) return true;
-    if (!this.isNodeAway(key) && !this.nodeLines.has(key) && !this.followupRestartRequeued.has(key)) return false;
+    const behind =
+      (this.nodeLines.has(key) || this.followupRestartRequeued.has(key)) && this.shouldDeferGoalDriver(key);
+    if (!this.isNodeAway(key) && !behind) return false;
     // These go the way they always went: what is to run instead of the card's work, an answer to the model's question,
     // and a message to a card that waits for a person (its safeguard, a failed row's Retry, a refusal).
     if (this.parseSteerPrompt(event) !== undefined) return false;
     if (event.questionAnswer === true || this.answersOpenQuestion(key, event)) return false;
-    return !session.safeguardHalt && !this.waitsForPerson(key);
+    return !this.waitsForPerson(key);
   }
 
-  /** Whether the queue is halted until a person acts: a failed row's Retry, a refusal — not an error no row carries. */
+  /**
+   * Whether nothing of the queue may run until a person acts: a failed row's Retry, a refusal, the card's safeguard — not
+   * an error no row carries.
+   */
   private waitsForPerson(key: string): boolean {
+    if (this.claudeHandler?.getSessionByKey?.(key)?.safeguardHalt) return true;
     const halt = this.followupDispatcher?.drainHalt(key);
     if (!halt || halt.withoutItem) return false;
     if (halt.reason !== 'error') return true;
@@ -2267,8 +2273,9 @@ export class SlackHandler {
   private handNodeRowsTo(key: string): void {
     const turnEpoch = this.followupDispatcher?.liveTurnEpoch(key);
     if (turnEpoch === undefined || cardNodeState(this.claudeHandler?.getSessionByKey?.(key)) === undefined) return;
-    const known = new Set(this.followupSteerOnOpen.get(key)?.map((row) => row.itemId));
-    for (const { id } of this.queuedRows(key).filter((item) => !known.has(item.id))) {
+    // The boot's registrations wait for the next run, whichever it is; an older run's are dropped as this one opens.
+    const known = this.followupSteerOnOpen.get(key)?.filter((row) => (row.turnEpoch ?? turnEpoch) === turnEpoch);
+    for (const { id } of this.queuedRows(key).filter((item) => !known?.some((row) => row.itemId === item.id))) {
       this.waitForTurnOpen(key, { rowKey: key, itemId: id, turnEpoch, what: 'Message to an offline node' });
     }
   }

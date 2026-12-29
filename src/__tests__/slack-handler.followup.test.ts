@@ -3239,6 +3239,11 @@ describe('SlackHandler — follow-up queue host', () => {
       await send({ ts: '300.2', text: '나중' });
       await wait(0);
       expect(texts()).toEqual(['먼저', '나중']);
+      // With none left, a message is no row any more, whatever the boot and the last wait left in memory.
+      handlerAny.watchNodeLine(SESSION_KEY);
+      await send({ ts: '300.3', text: '그 뒤' });
+      expect(texts()).toEqual(['먼저', '나중', '그 뒤']);
+      expect(items()).toHaveLength(2);
     });
 
     it('`!{prompt}` and a card its safeguard stopped do not wait: they go the way they always went', async () => {
@@ -3362,6 +3367,9 @@ describe('SlackHandler — follow-up queue host', () => {
           await send({ ts: '300.2', text: '이거' });
           // As the boot registers a row it put back.
           handlerAny.waitForTurnOpen(SESSION_KEY, { rowKey: SESSION_KEY, itemId: items()[0].id, what: 'boot' });
+          // As the lost turn registered one it was sent before its input opened.
+          const lost = { rowKey: SESSION_KEY, itemId: items()[1].id, turnEpoch: 0, what: 'lost' };
+          handlerAny.waitForTurnOpen(SESSION_KEY, lost);
           const turn = live();
           await nodeBack();
           await wait(3 * MIN);
@@ -3486,6 +3494,15 @@ describe('SlackHandler — follow-up queue host', () => {
         expect(states()).toEqual(['paused', 'paused']);
         expect(told().filter((t) => t.includes('삭제'))).toHaveLength(1);
         expect(handlerAny.nodeLines.size).toBe(0);
+      });
+
+      it('the card’s safeguard stopped it: they stay in the queue, as on any card', async () => {
+        await send({ ts: '300.1', text: '하나' });
+        registrySession.safeguardHalt = { atMs: 1 };
+        await nodeBack();
+        await wait(5 * MIN);
+        expect(ran).toEqual([]);
+        expect(states()).toEqual(['queued']);
       });
 
       it('a day behind a turn of this very line is no day of waiting for the node, either', async () => {
