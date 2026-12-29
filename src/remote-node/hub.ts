@@ -562,10 +562,10 @@ export class RemoteNodeHub {
     return hello !== undefined && agentAtLeast(hello.agentVersion, NODE_TURN_AGENT_FLOOR);
   }
 
-  /** How many more turns the caps of `nodeId` would let `openChannel` take right now. */
+  /** How many more turns `openChannel` would take on `nodeId` right now: its agent takes turns, and its caps have room. */
   roomForTurns(nodeId: string): number {
     const state = this.nodes.get(nodeId);
-    if (!state) return 0;
+    if (!state || !this.takesTurns(nodeId) || this.updates?.statusOf(nodeId)?.phase === 'updating') return 0;
     const { maxPendingChannelsPerNode, maxDataChannelsPerNode, maxUnconfirmedTurnsPerNode } = this.limits;
     const opening = this.newTurnTokens(state);
     return Math.max(

@@ -1885,6 +1885,26 @@ describe('FollowupQueue setNodeWait — since when a row waits only for its card
   });
 });
 
+describe('FollowupQueue letGoOfFailed — a restart does not put the halt of a failed row back', () => {
+  it('marks the failed rows only, once, and a row that is retried begins anew', () => {
+    const save = vi.fn();
+    const queue = new FollowupQueue({ save });
+    queue.enqueue(SESSION, event({ ts: '1.1' }));
+    queue.enqueue(SESSION, event({ ts: '1.2' }));
+    const { id, epoch } = dispatchFirst(queue);
+    queue.settle(SESSION, id, epoch, 'failed', 'CLI died');
+    const before = queue.get(SESSION, id) as FollowupItem;
+    save.mockClear();
+    queue.letGoOfFailed(SESSION);
+    queue.letGoOfFailed(SESSION);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(queue.list(SESSION).map((item) => item.letGo)).toEqual([true, undefined]);
+    expect(queue.get(SESSION, id)).toMatchObject({ epoch: before.epoch, updatedAt: before.updatedAt });
+    queue.retry(SESSION, id, before.epoch);
+    expect(queue.get(SESSION, id)?.letGo).toBeUndefined();
+  });
+});
+
 describe('FollowupQueue editQueued (06 §3.4 Edit)', () => {
   it('a row a restart put back stays marked so, edited or given a late file: the boot’s checks look for the mark', () => {
     const queue = new FollowupQueue();

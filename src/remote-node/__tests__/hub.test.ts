@@ -577,6 +577,7 @@ describe('numeric caps (C8)', () => {
     expect(main.services.userNodes.roomForTurns?.(node.id)).toBe(1);
     const one = main.services.hub.openChannel(node.id, { ...TURN, turnId: 'one' });
     const oneFrame = (await peer.next('open-channel')) as OpenChannelFrame;
+    expect(main.services.hub.roomForTurns(node.id)).toBe(0); // the one that is opening takes the place
     const two = main.services.hub.openChannel(node.id, { ...TURN, turnId: 'two' });
     two.catch(() => undefined);
     const twoFrame = (await peer.next('open-channel')) as OpenChannelFrame;

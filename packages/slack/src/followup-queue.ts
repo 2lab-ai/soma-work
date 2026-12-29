@@ -138,6 +138,11 @@ export interface FollowupItem {
    * begins anew. Advisory like `deliveredAt`: the loader does not validate it, and an older build ignores it.
    */
   nodeWaitSince?: number;
+  /**
+   * A person let go what waited behind this `failed` row (Resume, the Retry of another one, …): the halt its failure
+   * left is lifted, and a restart does not put it back. Advisory like `deliveredAt`; any change of state clears it.
+   */
+  letGo?: true;
 }
 
 /** Did this item's own turn reach the model? See `FollowupItem.deliveredAt`. */
@@ -1115,13 +1120,35 @@ export class FollowupQueue {
    * a button stays good — and no write when nothing changes.
    */
   setNodeWait(sessionKey: string, waits: boolean): void {
-    const next = this.draft();
-    const session = this.draftSession(next, sessionKey);
-    const changed = session?.items.filter(
+    this.note(
+      sessionKey,
       (item) => item.state === 'queued' && (item.nodeWaitSince !== undefined) !== waits,
+      (item) => {
+        item.nodeWaitSince = waits ? Date.now() : undefined;
+      },
     );
-    if (!changed?.length) return;
-    for (const item of changed) item.nodeWaitSince = waits ? Date.now() : undefined;
+  }
+
+  /** The halt of the session's `failed` rows is lifted ({@link FollowupItem.letGo}). No state change, like the above. */
+  letGoOfFailed(sessionKey: string): void {
+    this.note(
+      sessionKey,
+      (item) => item.state === 'failed' && !item.letGo,
+      (item) => {
+        item.letGo = true;
+      },
+    );
+  }
+
+  /** Note something on the rows `applies` picks, in one write — none when it picks none. */
+  private note(
+    sessionKey: string,
+    applies: (item: FollowupItem) => boolean,
+    write: (item: FollowupItem) => void,
+  ): void {
+    if (!this.state.sessions.some((s) => s.sessionKey === sessionKey && s.items.some(applies))) return;
+    const next = this.draft();
+    this.draftSession(next, sessionKey)?.items.filter(applies).forEach(write);
     this.commit(next);
   }
 
@@ -1376,6 +1403,7 @@ export class FollowupQueue {
     item.state = state;
     item.stateReason = reason;
     item.steerUuid = undefined;
+    item.letGo = undefined;
     // Back in line means a new run will carry it: that run earns its own
     // delivery evidence (`FollowupItem.deliveredAt`), and a new steer its own uuid.
     if (state === 'queued') {

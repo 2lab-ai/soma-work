@@ -1859,6 +1859,20 @@ describe('FollowupDispatcher — an error halt without a failed item ends with t
     expect(await h.dispatcher.drainNext(SESSION)).toMatchObject({ status: 'idle', reason: 'halted' });
   });
 
+  it('a halt a person lifts is noted on the failed rows, so a restart does not put it back; not saved, it is lifted all the same', async () => {
+    const letGoOfFailed = vi.fn<(sessionKey: string) => void>();
+    const h = harness({ queue: portOf(new FollowupQueue(), { letGoOfFailed }) });
+    h.dispatcher.clearDrainHalt(SESSION, 'resume'); // none stands
+    expect(letGoOfFailed).not.toHaveBeenCalled();
+    h.dispatcher.restoreFailureHalt(SESSION, 'CLI died');
+    letGoOfFailed.mockImplementationOnce(() => {
+      throw new Error('disk full');
+    });
+    h.dispatcher.clearDrainHalt(SESSION, 'resume');
+    expect(letGoOfFailed).toHaveBeenCalledExactlyOnceWith(SESSION);
+    expect(h.dispatcher.drainHalt(SESSION)).toBeUndefined();
+  });
+
   it('an item failure keeps the steer out too — it waits for its Retry', async () => {
     const h = harness();
     enqueue(h.queue, event({ ts: '1.1' }));

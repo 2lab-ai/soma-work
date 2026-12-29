@@ -293,6 +293,8 @@ export interface FollowupQueuePort {
   resumeItem(sessionKey: string, itemId: string, expectedEpoch: number): FollowupOpResult;
   /** Named `queued` rows back to `paused` — a `Send now` that released one and did not dispatch it. */
   parkItems(sessionKey: string, itemIds: readonly string[], reason: string): FollowupItem[];
+  /** The halt of the session's failed rows is lifted: a restart does not put it back. */
+  letGoOfFailed?(sessionKey: string): void;
 }
 
 export interface FollowupDispatcherDeps {
@@ -449,6 +451,11 @@ export class FollowupDispatcher {
    */
   clearDrainHalt(sessionKey: string, trigger: DrainHaltTrigger): void {
     if (!this.halts.delete(sessionKey)) return;
+    try {
+      this.deps.queue.letGoOfFailed?.(sessionKey);
+    } catch {
+      // Not saved: a restart puts the halt back, and the person lifts it again.
+    }
     this.deps.notify?.({ type: 'drain-resumed', sessionKey, trigger });
   }
 
@@ -1504,8 +1511,8 @@ export class FollowupDispatcher {
   }
 
   /**
-   * Boot: the halt a failed row left in the last process, for the rows that waited behind it. Its doors are the same
-   * (the row's Retry, a Resume).
+   * Boot: the halt a failed row left in the last process, for the rows that were in the queue then. Its doors are the
+   * same (the row's Retry, a Resume).
    */
   restoreFailureHalt(sessionKey: string, detail: string): void {
     this.haltDrain(sessionKey, 'error', detail);

@@ -217,6 +217,7 @@ describe('RN-10a — the hub offers the served agent', () => {
     peer.send({ type: 'updating', version: SERVED });
     await sleep(100);
     expect(main.services.hub.updateStatusOf(node.id)).toMatchObject({ phase: 'updating' });
+    expect(main.services.hub.roomForTurns(node.id)).toBe(0); // a queued turn waits for it to be back
     // While it restarts, a new turn is refused as offline — nothing is sent to it.
     await expect(main.services.hub.openChannel(node.id, TURN)).rejects.toMatchObject({ offline: true });
     await expect(main.services.hub.openChannel(node.id, TURN)).rejects.toBeInstanceOf(HubRefusedError);
@@ -306,6 +307,7 @@ describe('RN-10a — A52: no turn on an agent below the protocol floor', () => {
     const node = addNode();
     const peer = await connect(node, '0.1.0');
     expect(main.services.hub.takesTurns(node.id)).toBe(false);
+    expect(main.services.hub.roomForTurns(node.id)).toBe(0);
     const refused = main.services.hub.openChannel(node.id, TURN);
     await expect(refused).rejects.toBeInstanceOf(HubRefusedError);
     await expect(refused).rejects.toMatchObject({ offline: false, message: expect.stringContaining('0.1.0') });
