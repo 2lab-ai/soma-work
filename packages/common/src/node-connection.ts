@@ -12,3 +12,20 @@ export const NODE_CONNECTION_LOST_TEXT = 'the connection to the node was lost be
 export function isNodeConnectionLost(message: string): boolean {
   return message.split('(', 1)[0].includes(NODE_CONNECTION_LOST_TEXT);
 }
+
+/**
+ * `code` of a turn's error when its card's node was offline, so nothing was sent: `NODE_AWAY` — refused before the turn
+ * began (it can wait for the node), `NODE_LEFT` — the node was gone when the turn asked for its channel (it left just
+ * then, or is restarting into a new agent). Set only on errors the main host made itself; the words never left it.
+ */
+export const NODE_AWAY_CODE = 'NODE_AWAY';
+export const NODE_LEFT_CODE = 'NODE_LEFT';
+
+/** How long a card waits for a node that is away, from the last person's message it could not run (ms). */
+export const NODE_AWAY_WAIT_MS = 24 * 60 * 60_000;
+
+/** `away` / `left` for an error that says nothing was sent to the card's node ({@link NODE_AWAY_CODE}), else undefined. */
+export function nodeGoneOf(error: unknown): 'away' | 'left' | undefined {
+  const code = (error as { code?: unknown } | null | undefined)?.code;
+  return code === NODE_AWAY_CODE ? 'away' : code === NODE_LEFT_CODE ? 'left' : undefined;
+}

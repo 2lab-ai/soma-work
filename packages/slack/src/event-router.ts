@@ -382,6 +382,7 @@ export const HOST_ONLY_ROUTE_FIELDS = [
   'nodeRun',
   'mainFallback',
   'cronRunsOnNode',
+  'refusedRequest',
 ] as const;
 
 /** The event without the host-only fields (the same object when it has none). */

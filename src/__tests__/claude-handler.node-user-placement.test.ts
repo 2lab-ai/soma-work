@@ -8,6 +8,7 @@
  *
  * The options builder, the env builder, the tenant issuance and the SDK are stood in.
  */
+import { nodeGoneOf } from '@soma/common/node-connection';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { buildStreamOptionsMock, queryMock, PORT } = vi.hoisted(() => ({
@@ -55,8 +56,15 @@ let handed: string[];
 let started: string[];
 
 let online = true;
+let revoked = false;
 const directory: UserNodeDirectory = {
-  get: (id) => ({ id, owner: OWNER, name: 'owner-mac', workRoot: '/Users/owner/soma-work' }),
+  get: (id) => ({
+    id,
+    owner: OWNER,
+    name: 'owner-mac',
+    workRoot: '/Users/owner/soma-work',
+    ...(revoked ? { revokedAt: '2026-12-28T00:00:00Z' } : {}),
+  }),
   ownedBy: () => [],
   isOnline: () => online,
   setSandbox: () => {
@@ -164,8 +172,34 @@ describe('a user’s own node card in the Claude handler', () => {
     const error = await runTurn(session, OWNER);
     expect(error).toBeInstanceOf(NodeTurnUnavailableError);
     expect(error?.message).toContain('오프라인');
+    expect(nodeGoneOf(error)).toBe('away'); // the retry waits for the node (2026-12-28)
     expect(buildStreamOptionsMock).not.toHaveBeenCalled();
     expect(queryMock).not.toHaveBeenCalled();
+  });
+
+  it('a pinned card whose node left at the channel, nothing sent: said so, for the retry; a card that never ran there: not', async () => {
+    const left = () =>
+      (async function* () {
+        noteNodeOfflineBeforeSpawn(SESSION_KEY);
+        throw new Error('Failed to spawn Claude Code process: node node_mine is not online');
+      })();
+    const pinned = card();
+    pinned.nodePlacement = { ...(pinned.nodePlacement as NonNullable<typeof pinned.nodePlacement>), pinnedAt: 1 };
+    expect(nodeGoneOf(await runTurn(pinned, OWNER, left))).toBe('left');
+    expect(handed).toEqual([]);
+
+    // Its owner deleted the node: it never comes back, so nothing waits for it.
+    online = false;
+    revoked = true;
+    const orphan = await runTurn(pinned, OWNER);
+    revoked = false;
+    online = true;
+    expect(nodeGoneOf(orphan)).toBeUndefined();
+    expect(orphan?.message).toContain('삭제');
+
+    expect(nodeGoneOf(await runTurn(card(), OWNER, left))).toBeUndefined();
+    online = false;
+    expect(nodeGoneOf(await runTurn(card(), OWNER))).toBeUndefined(); // it goes to main instead
   });
 
   // Review round 1 of #1571 (astra P1 2): the node went offline between the gate and the spawn, before the card's first

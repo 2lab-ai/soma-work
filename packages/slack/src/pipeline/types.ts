@@ -32,6 +32,16 @@ export interface ConversationSession {
     /** RN-9 (#1540) — the existing checkout its owner chose: where the card's CLI works (its uploads stay in `workDir`). */
     readonly checkout?: { readonly root: string; readonly path: string };
   };
+  /**
+   * The last turn ended before anything was sent to the card's node: the node was offline (`nodeGoneOf`). Its words never
+   * reached the model, so the retry carries them ({@link refusedRequest}). Runtime-only, set at every failed turn's end.
+   */
+  turnNotSent?: boolean;
+  /**
+   * Since when this card has waited for its node (epoch ms) — from the last person's message the node was away for; the
+   * retry gives up a day later (`NODE_AWAY_WAIT_MS`). Cleared when a turn gets past the node.
+   */
+  nodeAwaySince?: number;
   /** #1533 — the uploads the next node turn brings (runtime-only; the turn's options hand them on and clear them). */
   nodeUploads?: Array<{ readonly source: string; readonly target: string; readonly size: number }>;
   /** .prd/26 — the session's code changes as of its last collect (somalib `CodeChangesSummary`). */
@@ -265,6 +275,11 @@ export interface MessageEvent {
      * run takes over the follow-up the restart left `uncertain`.
      */
     autoResume?: boolean;
+    /**
+     * With `autoResume`: the words this resume brings that a refused turn never sent (`refusedRequest` of its session),
+     * so a resume the node refuses again keeps them. Host-only (`HOST_ONLY_ROUTE_FIELDS`).
+     */
+    refusedRequest?: { readonly user: string; readonly texts: readonly string[] };
     /**
      * Main parity — a cron fire (`CronScheduler`): the job owner's own stored prompt, run as that owner. With
      * `goalContinuation` and `autoResume` it is a synthetic turn that carries the owner's own authority, so a node card

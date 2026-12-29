@@ -58,6 +58,9 @@ describe('#351 persistence: pending error retry survives save/load', () => {
     session.pendingRetrySessionId = 'sess-1';
     session.errorRetryCount = 1;
     session.lastErrorContext = 'previous attempt failed';
+    session.pendingRetryUser = 'U2';
+    session.refusedRequest = { user: 'U2', texts: ['go on'] };
+    session.nodeAwaySince = 1_700_000_000_000;
     session.pendingRetryTimer = setTimeout(() => {}, 60_000);
     writer.saveSessions();
     clearTimeout(session.pendingRetryTimer);
@@ -71,6 +74,9 @@ describe('#351 persistence: pending error retry survives save/load', () => {
     expect(restored?.pendingRetrySessionId).toBe('sess-1');
     expect(restored?.errorRetryCount).toBe(1);
     expect(restored?.lastErrorContext).toBe('previous attempt failed');
+    expect(restored?.pendingRetryUser).toBe('U2');
+    expect(restored?.refusedRequest).toEqual({ user: 'U2', texts: ['go on'] });
+    expect(restored?.nodeAwaySince).toBe(1_700_000_000_000); // a restart does not start another day
     // The handle itself is runtime-only.
     expect(restored?.pendingRetryTimer).toBeUndefined();
   });
@@ -90,6 +96,8 @@ describe('#351 persistence: pending error retry survives save/load', () => {
         state: 'MAIN',
         pendingRetryAt: Date.now() + 60_000,
         pendingRetrySessionId: 'sess-stale',
+        pendingRetryUser: 'U2',
+        refusedRequest: { user: 'U2', texts: ['go on'] },
         errorRetryCount: 1,
         lastErrorContext: 'previous attempt failed',
       },
@@ -104,6 +112,8 @@ describe('#351 persistence: pending error retry survives save/load', () => {
     expect(restored?.state).toBe('SLEEPING');
     expect(restored?.pendingRetryAt).toBeUndefined();
     expect(restored?.pendingRetrySessionId).toBeUndefined();
+    expect(restored?.pendingRetryUser).toBeUndefined();
+    expect(restored?.refusedRequest).toBeUndefined();
   });
 
   it('drops the pending retry of a session that was already asleep on disk', () => {
@@ -185,9 +195,11 @@ describe('#351 reset paths clear the pending retry marker', () => {
     session.sessionId = 'sess-r1';
     session.pendingRetryAt = Date.now() + 60_000;
     session.pendingRetrySessionId = 'sess-r1';
+    session.refusedRequest = { user: 'U1', texts: ['go on'] };
 
     registry.clearSessionId('C1', '171.R1');
 
+    expect(session.refusedRequest).toBeUndefined();
     expect(session.pendingRetryAt).toBeUndefined();
     expect(session.pendingRetrySessionId).toBeUndefined();
   });
@@ -198,9 +210,11 @@ describe('#351 reset paths clear the pending retry marker', () => {
     session.sessionId = 'sess-r2';
     session.pendingRetryAt = Date.now() + 60_000;
     session.pendingRetrySessionId = 'sess-r2';
+    session.refusedRequest = { user: 'U1', texts: ['go on'] };
 
     registry.resetSessionContext('C1', '171.R2');
 
+    expect(session.refusedRequest).toBeUndefined();
     expect(session.pendingRetryAt).toBeUndefined();
     expect(session.pendingRetrySessionId).toBeUndefined();
   });

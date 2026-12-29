@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { showAside } from '@soma/common/display-lane';
 import { displayLangOf, runWithDisplayLang, stripEchoedDisplayLangTag } from '@soma/common/i18n';
 import { Logger, redactErrorText } from '@soma/common/logger';
-import { isNodeConnectionLost } from '@soma/common/node-connection';
+import { isNodeConnectionLost, NODE_AWAY_WAIT_MS, nodeGoneOf } from '@soma/common/node-connection';
 import {
   boundRateLimitDelayMs,
   parseRetryAfterMs,
@@ -3420,6 +3420,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         session.lastErrorContext = undefined;
         // A turn completed: no error stops this session any more.
         session.lastTurnError = undefined;
+        session.nodeAwaySince = undefined;
       }
       // 06 §6.12 — the transcript was carried to a healthy end: a terminal result arrived and was healthy (an absent
       // SDK error alone is not that — a stream can end with no result). The reads in it are final.
@@ -4428,6 +4429,8 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     session.pendingRetryAt = undefined;
     session.pendingRetrySessionId = undefined;
     session.pendingRetryDetail = undefined;
+    session.pendingRetryUser = undefined;
+    session.refusedRequest = undefined;
     session.autoCompactPending = false;
 
     // An in-flight fallback compact is unwound like compaction Rail 2: the
@@ -4573,6 +4576,14 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         expectedTurnEpoch,
       );
     }
+
+    // A node card whose node was offline: nothing was sent. It waits for the node a day from the last message a person
+    // sent it; a retry or a cron fire refused later does not start another day.
+    const nodeGone = nodeGoneOf(error);
+    session.turnNotSent = nodeGone !== undefined;
+    if (nodeGone !== 'away') session.nodeAwaySince = undefined;
+    else if (typeof error.failedTurnText === 'string') session.nodeAwaySince = Date.now();
+    else session.nodeAwaySince ??= Date.now();
 
     this.setActivity(session, sessionKey, channel, threadTs, 'idle');
 
@@ -5002,7 +5013,16 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         // Auto-retry only for known recoverable errors.
         // Unknown errors are preserved but not auto-retried — the user
         // decides whether to continue or `/reset`.
-        if (!poolRateLimitHandled && isRecoverable && !failedCompactTurn) {
+        if (nodeGone === 'away') {
+          // Waiting for the node spends no attempt: the armed retry starts its turn only once the node is back.
+          if (!failedCompactTurn && Date.now() - (session.nodeAwaySince ?? 0) < NODE_AWAY_WAIT_MS) {
+            retryAfterMs = StreamExecutor.ERROR_RETRY_DELAY_MS;
+            this.logger.info('The card’s node is away — its retry waits for the node', {
+              sessionKey,
+              since: session.nodeAwaySince,
+            });
+          }
+        } else if (!poolRateLimitHandled && isRecoverable && !failedCompactTurn) {
           const retryCount = session.errorRetryCount ?? 0;
           if (retryCount < StreamExecutor.MAX_ERROR_RETRIES) {
             session.errorRetryCount = retryCount + 1;
@@ -5419,6 +5439,8 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
 
     // A node card whose connection to its node went for a moment: the work is intact there, only this turn ended.
     if (isNodeConnectionLost(String(error?.message || ''))) return true;
+    // Or whose node was offline when the turn started: nothing ran, it can run once the node is back.
+    if (nodeGoneOf(error) !== undefined) return true;
 
     const recoverablePatterns = [
       'process exited with code',
@@ -5929,7 +5951,13 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     // Append auto-retry info. Prefer the ACTUAL scheduled delay (e.g. a
     // pool-rate-limit "retry in Ns" window, which can be minutes) over the
     // fixed class defaults so the user sees the real resume time.
-    if (retryAttempt !== undefined && retryAttempt > 0) {
+    if (nodeGoneOf(error) === 'away') {
+      lines.push(
+        scheduledRetryMs
+          ? '> ⏳ 노드가 돌아오면 이 카드가 자동으로 이어 갑니다 (최대 하루).'
+          : '> _노드가 켜진 뒤 다시 보내 주세요._',
+      );
+    } else if (retryAttempt !== undefined && retryAttempt > 0) {
       const delayMs =
         typeof scheduledRetryMs === 'number' && scheduledRetryMs > 0
           ? scheduledRetryMs

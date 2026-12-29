@@ -338,6 +338,9 @@ interface SerializedSession {
   pendingRetryAt?: number;
   pendingRetrySessionId?: string;
   pendingRetryDetail?: { attempt?: number; maxAttempts?: number; reason?: string };
+  pendingRetryUser?: string;
+  refusedRequest?: { user: string; texts: string[] };
+  nodeAwaySince?: number;
   // The error the last turn ended on, until a turn completes — see ConversationSession. Saved as `null` when there is
   // none, so a file saved before it existed (no key) is told apart from a session a completed turn cleared.
   lastTurnError?: { text: string; at: number } | null;
@@ -727,6 +730,13 @@ function restorePendingRetryDetail(raw: unknown): ConversationSession['pendingRe
     maxAttempts: count(r.maxAttempts),
     reason: typeof r.reason === 'string' ? r.reason : undefined,
   };
+}
+
+/** A persisted `refusedRequest` back as the session carries it — a user and their words; anything else is dropped. */
+function restoreRefusedRequest(raw: unknown): ConversationSession['refusedRequest'] {
+  const r = raw as { user?: unknown; texts?: unknown } | null | undefined;
+  if (typeof r?.user !== 'string' || !Array.isArray(r.texts)) return undefined;
+  return { user: r.user, texts: r.texts.filter((t): t is string => typeof t === 'string' && t.length > 0) };
 }
 
 /**
@@ -3408,6 +3418,9 @@ export class SessionRegistry {
       session.pendingRetryAt = undefined;
       session.pendingRetrySessionId = undefined;
       session.pendingRetryDetail = undefined;
+      session.pendingRetryUser = undefined;
+      session.refusedRequest = undefined;
+      session.nodeAwaySince = undefined;
       // Drop any armed SKILL.md edit-roundtrip marker — the user is starting
       // a fresh logical session, an inbound `SKILL.md` upload should NOT
       // silently apply to a skill the user clicked 편집 on in the previous
@@ -3550,6 +3563,9 @@ export class SessionRegistry {
     session.pendingRetryAt = undefined;
     session.pendingRetrySessionId = undefined;
     session.pendingRetryDetail = undefined;
+    session.pendingRetryUser = undefined;
+    session.refusedRequest = undefined;
+    session.nodeAwaySince = undefined;
     // ...and the error the old conversation's last turn ended on: the new one
     // has not stopped on anything. (`clearSessionIdOn` keeps it — the error
     // path itself clears the SDK session right after recording the error.)
@@ -4143,6 +4159,9 @@ export class SessionRegistry {
           pendingRetryAt: session.pendingRetryAt,
           pendingRetrySessionId: session.pendingRetrySessionId,
           pendingRetryDetail: session.pendingRetryDetail,
+          pendingRetryUser: session.pendingRetryUser,
+          refusedRequest: session.refusedRequest,
+          nodeAwaySince: session.nodeAwaySince,
           lastTurnError: session.lastTurnError ?? null,
           safeguardHalt: session.safeguardHalt,
           errorRetryCount: session.errorRetryCount,
@@ -4760,6 +4779,12 @@ export class SessionRegistry {
               : undefined,
           pendingRetryDetail:
             restoredRetryAt !== undefined ? restorePendingRetryDetail(serialized.pendingRetryDetail) : undefined,
+          pendingRetryUser:
+            restoredRetryAt !== undefined && typeof serialized.pendingRetryUser === 'string'
+              ? serialized.pendingRetryUser
+              : undefined,
+          refusedRequest: restoredRetryAt !== undefined ? restoreRefusedRequest(serialized.refusedRequest) : undefined,
+          nodeAwaySince: restoredRetryAt !== undefined ? finiteStamp(serialized.nodeAwaySince) : undefined,
           lastTurnError:
             serialized.lastTurnError === undefined
               ? legacyTurnError(serialized, restoredRetryAt, Date.now())

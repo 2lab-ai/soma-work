@@ -808,6 +808,63 @@ describe('Abort handling', () => {
       expect(recoverable(error)).toBe(false);
     });
 
+    // 2026-12-28 — the bot restarted, or the machine slept: every turn met an offline node, ended on an "unknown" error,
+    // and the card stood still until a person wrote again.
+    describe('a turn its node was offline for', () => {
+      const HOUR = 60 * 60_000;
+      const refused = (code: string, words?: string) =>
+        Object.assign(new Error('노드가 오프라인입니다'), { code, ...(words ? { failedTurnText: words } : {}) });
+      const run = async (session: any, error: unknown) => {
+        const say = vi.fn().mockResolvedValue(undefined);
+        const executor = new StreamExecutor(createExecutorDeps());
+        const retry = await (executor as any).handleError(error, session, 'C1:t1', 'C1', 't1', [], say);
+        await vi.waitFor(() => expect(say).toHaveBeenCalled());
+        return { retry, text: say.mock.calls[0][0].text as string };
+      };
+      afterEach(() => void vi.useRealTimers());
+
+      it('away: retried without spending an attempt, however often, and the thread says no need to send it again', async () => {
+        const session = { errorRetryCount: 2 } as any;
+        for (let i = 0; i < 5; i++) {
+          const { retry, text } = await run(session, refused('NODE_AWAY', 'go on'));
+          expect(retry).toBe(30_000);
+          expect(text).toContain('노드가 돌아오면');
+          expect(text).not.toContain('/reset');
+          expect(text).not.toContain('시도');
+        }
+        expect(session.errorRetryCount).toBe(2);
+        expect(session.turnNotSent).toBe(true);
+      });
+
+      it('away: a day from the last message a person sent — a refused retry or cron fire does not start another', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        const session = {} as any;
+        expect((await run(session, refused('NODE_AWAY', 'go on'))).retry).toBe(30_000);
+        vi.setSystemTime(Date.now() + 23 * HOUR);
+        expect((await run(session, refused('NODE_AWAY'))).retry).toBe(30_000);
+        vi.setSystemTime(Date.now() + HOUR);
+        const over = await run(session, refused('NODE_AWAY'));
+        expect(over.retry).toBeUndefined();
+        expect(over.text).toContain('노드가 켜진 뒤 다시 보내 주세요');
+        expect((await run(session, refused('NODE_AWAY', 'still there?'))).retry).toBe(30_000);
+      });
+
+      it('any other error ends the wait', async () => {
+        const session = {} as any;
+        await run(session, refused('NODE_AWAY', 'go on'));
+        await run(session, new Error('something else'));
+        expect(session).toMatchObject({ turnNotSent: false, nodeAwaySince: undefined });
+      });
+
+      it('left while the turn started (or restarting into a new agent): retried like a lost connection, three times', async () => {
+        const session = {} as any;
+        const retries = [];
+        for (let i = 0; i < 4; i++) retries.push((await run(session, refused('NODE_LEFT', 'go on'))).retry);
+        expect(retries).toEqual([30_000, 30_000, 30_000, undefined]);
+        expect(session.turnNotSent).toBe(true);
+      });
+    });
+
     it('a channel closed for another reason is not retried', () => {
       const recoverable = (error: unknown) => (new StreamExecutor({} as any) as any).isRecoverableClaudeSdkError(error);
       for (const reason of [

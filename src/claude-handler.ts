@@ -12,6 +12,7 @@ import {
   query,
   type SDKMessage,
 } from '@anthropic-ai/claude-agent-sdk';
+import { NODE_LEFT_CODE } from '@soma/common/node-connection';
 import {
   boundRateLimitDelayMs,
   parseRetryAfterMs,
@@ -108,6 +109,7 @@ import { resolveNodeDispatch } from './remote-node-dispatch';
 import {
   bindPendingPlacementRepo,
   fallBackToMain,
+  hasRunOnNode,
   nodeOfflineFallbackText,
   nodeRunStarted,
   pinNodePlacement,
@@ -1804,7 +1806,7 @@ export class ClaudeHandler implements TurnSteeringPort {
           }
           throw new NodeTurnUnavailableError(nodeOfflineFallbackText(handed), { whole: handed });
         }
-        throw new NodeTurnUnavailableError(dispatch.reason);
+        throw new NodeTurnUnavailableError(dispatch.reason, { away: dispatch.away });
       }
       // A note left by an earlier turn of this session is not this turn's (review round 2 of #1571).
       if (dispatch.kind === 'node' && sessionKey) takeNodeOfflineBeforeSpawn(sessionKey);
@@ -2741,6 +2743,9 @@ export class ClaudeHandler implements TurnSteeringPort {
               sessionKey,
             });
             this.sessionRegistry.saveSessions();
+          } else if (hasRunOnNode(session)) {
+            // A card that stays on its node: nothing was sent, so the turn is retried like a lost connection.
+            (error as { code?: string }).code = NODE_LEFT_CODE;
           }
         }
         // Attach stderr content to error so downstream handlers can inspect it

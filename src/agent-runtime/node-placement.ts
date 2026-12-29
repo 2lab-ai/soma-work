@@ -15,6 +15,7 @@
  *   card stays on that node.
  */
 import * as path from 'node:path';
+import { NODE_AWAY_CODE } from '@soma/common/node-connection';
 import type { NodePlacement } from '../types';
 import type { RemoteClaudeProcessFactory } from './claude-child-process-registry';
 import type { PathFactsHost } from './policy/path-facts';
@@ -168,9 +169,12 @@ export const NODE_TURN_HOOK_TIMEOUT_S = 360;
  * not open with "it does not run on main").
  */
 export class NodeTurnUnavailableError extends Error {
-  constructor(reason: string, options: { readonly whole?: boolean } = {}) {
+  /** {@link NODE_AWAY_CODE}: the card's node is offline and may come back — the turn's retry waits for it. */
+  readonly code?: typeof NODE_AWAY_CODE;
+  constructor(reason: string, options: { readonly whole?: boolean; readonly away?: boolean } = {}) {
     super(options.whole ? reason : `이 카드는 원격 노드에 배치되어 있어 메인에서 실행하지 않습니다 — ${reason}`);
     this.name = 'NodeTurnUnavailableError';
+    if (options.away) this.code = NODE_AWAY_CODE;
   }
 }
 

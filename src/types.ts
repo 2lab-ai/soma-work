@@ -638,6 +638,27 @@ export interface ConversationSession {
    * restart (#351) still reads "HH:MM 자동 재개 · 시도 n/3".
    */
   pendingRetryDetail?: { attempt?: number; maxAttempts?: number; reason?: string };
+  /** Whom the pending error auto-retry runs as: who sent the turn that failed. Persisted and cleared with `pendingRetryAt`. */
+  pendingRetryUser?: string;
+  /**
+   * What the pending error auto-retry brings the model besides its resume prompt: the words of turns refused because the
+   * card's node was offline — they never reached the model, and a cron prompt is not in the thread to read again. Only
+   * `user`'s own words, and `user` is whom the retry runs as: nobody's words run with another person's rights. Present
+   * with no `texts` when the refused turn had none to bring (the goal's, a resume, another agent's mail).
+   * Persisted and cleared with `pendingRetryAt`.
+   */
+  refusedRequest?: { user: string; texts: string[] };
+  /**
+   * The last turn ended before anything was sent to the card's node: the node was offline (`nodeGoneOf`). Its words never
+   * reached the model, so the retry carries them ({@link refusedRequest}). Runtime-only, set at every failed turn's end.
+   */
+  turnNotSent?: boolean;
+  /**
+   * Since when this card has waited for its node (epoch ms) — from the last person's message the node was away for; the
+   * retry gives up a day later (`NODE_AWAY_WAIT_MS`). Cleared when a turn gets past the node; persisted with
+   * `pendingRetryAt`, so a restart does not start another day.
+   */
+  nodeAwaySince?: number;
   /**
    * The error the last turn ended on, until a turn completes or the
    * conversation is reset (`/new`, `/renew`): its first line (secrets masked,
