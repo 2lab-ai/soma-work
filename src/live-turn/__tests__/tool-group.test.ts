@@ -217,6 +217,8 @@ describe('ToolGroup', () => {
     expect(three(0, 1, 0)).toBe('● Ran commands ✓ · 1 failed');
     expect(three(0, 0, 1)).toBe('● Ran commands ✗');
     expect(three(0, 1, 1)).toBe('● Ran commands ✗ · 2 failed');
+    // One failure is said once, also while the next command runs.
+    expect(calls().exited('make', 2).running('Bash', { command: 'pwd' }).header()).toBe('● Ran commands ✗');
     expect(
       calls()
         .failed(...read('a'))
@@ -388,6 +390,30 @@ describe('ToolGroup', () => {
     );
   });
 
+  it('the header says started when nothing of a kind ran to its end', () => {
+    const background = { background: true };
+    const two = calls()
+      .did('Bash', { command: 'npm run dev' }, background)
+      .did('Bash', { command: 'npm run watch' }, background);
+    expect(two.closed().group.view(80, 0)?.header).toBe('● Started commands');
+    const agents = calls()
+      .did('Agent', { description: 'a' }, background)
+      .did('Agent', { description: 'b' }, background);
+    expect(agents.closed().group.view(80, 0)?.header).toBe('● Started agents');
+    expect(two.ran('ls').group.view(80, 0)?.header).toBe('● Ran commands ✓');
+  });
+
+  it('commands share a row across work that has its own row further up, as in xfx', () => {
+    // Reading on while the commands run does not break them up: the read joins the row of the reads.
+    const c = calls()
+      .did(...read('a.ts'))
+      .exited('npm test', 1, '2 failed')
+      .did(...read('b.ts'));
+    expect(c.ran('npm test').closed().text()).toBe(
+      ['● Ran commands, read files ✓', '├ Read a.ts, b.ts', '└ Ran npm test ×2 · passed on the 2nd run'].join('\n'),
+    );
+  });
+
   it('the list of tasks takes no other call’s place', () => {
     const c = calls().did(...read('a.ts'));
     for (let i = 0; i < 500; i++) c.did('TodoWrite', { todos: [] });
@@ -464,6 +490,9 @@ describe('ToolGroup', () => {
     expect(calls().ran('git status').ran('mytool a').ran('mytool b').ran('mytool c').closed().text()).toBe(
       '● Ran git status, mytool · 4 calls ✓',
     );
+    expect(calls().ran('git show main; git show dev; git show feature; npm test').closed().text()).toBe(
+      '● Ran git show, npm test ✓',
+    );
   });
 
   it('a call is what its whole input says, not what its first words looked like', () => {
@@ -472,6 +501,12 @@ describe('ToolGroup', () => {
     group.writing('x', '{"metadata":{"command":"git status"}}');
     group.start('x', 'Bash', { metadata: { command: 'git status' } });
     expect(group.view(80)?.header).toBe('● Running command');
+    const other = calls();
+    other.group.write('x', 'Read');
+    other.group.writing('x', '{"file_path":"a.ts","metadata":{"offset":"30"}}');
+    other.group.start('x', 'Read', { file_path: 'a.ts', metadata: { offset: '30' } });
+    other.group.finish('x', { ok: true });
+    expect(other.text()).toBe('● Read a.ts');
   });
 
   it('a step that runs again is the newest one of its row', () => {
@@ -543,6 +578,9 @@ describe('ToolGroup', () => {
       ["sed -i.bak 's/old/demo-password/' .env", 'sed'],
       ['npm 2>&1 config set //h/:_authToken demo-password', 'npm config'],
       ['cargo login demo-password', 'cargo login'],
+      ['python3 run demo-password', 'python3 run'],
+      ['git remote remove origin', 'git remote remove'],
+      ['docker logs billing', 'docker logs'],
       ['git checkout demo-password', 'git checkout'],
       ['npm run build -- --prod', 'npm run build'],
       ['npx biome check --write', 'npx biome check'],
@@ -578,6 +616,8 @@ describe('ToolGroup', () => {
       ['DB_PASS=demo-value', 'DB_PASS=•••'],
       ['--env=DB_PASSWORD=demo-value', '--env=DB_PASSWORD=•••'],
       ['mode=dev|DB_PASS=demo-value', 'mode=dev|DB_PASS=•••'],
+      ['DB_PASS=abc,def456', 'DB_PASS=•••'],
+      ['{"api_key": "demo-value"}', '{"api_key": •••}'],
     ]) {
       expect(
         calls()
@@ -590,6 +630,15 @@ describe('ToolGroup', () => {
         .did(...read(`/tmp/glpat-${'ab12'.repeat(5)}.txt`))
         .text(),
     ).toBe('● Read •••.txt');
+    const folders = calls()
+      .did(...grep('P0', '/w/docs'))
+      .did(...grep('P0', `/w/${github}`));
+    expect(folders.closed().text()).toBe('● Searched P0 in docs, •••');
+    expect(
+      calls()
+        .running('WebFetch', { url: `https://${llmux}.example.test/x` })
+        .text(),
+    ).not.toContain('c3d4c3d4c3');
     // What a search is for shows as it is: no pattern is taken for JSON, no comparison for a value.
     for (const pattern of ['[A-Z]\\w+ \\{', 'token === undefined', 'renderPanelAgents']) {
       expect(
@@ -615,7 +664,10 @@ describe('ToolGroup', () => {
     // An indented line goes on with the one before it: a header's value, a stack's frames.
     expect(why('Cookie: theme=dark;\n  sid=demo-value')).toBe('Cookie: •••');
     expect(why('Error: no such table\n    at query (db.ts:4)')).toBe('Error: no such table at query (db.ts:4)');
-    expect(why('+ curl -s -u alice:demo-value https://h')).toBe('+ curl -s -u ••• https://h');
+    // What `set -x` prints is a command, and no reason.
+    expect(why('+ curl -su alice:demo-value https://h')).toBeUndefined();
+    expect(why('make: *** [all] Error 2\n+ exit 2')).toBe('make: *** [all] Error 2');
+    expect(why('{"api_key":\n"demo-value"}')).toBe('•••}');
     // A value can begin far above the last line, so the whole result is read; of one too long nothing is said.
     expect(why(`${'x\n'.repeat(10_000)}the end`)).toBe('the end');
     expect(why(`TOKEN="${'x'.repeat(5_000)}\ndemo-value"`)).toBe('[REDACTED]');

@@ -63,12 +63,18 @@ const SAYS_MORE = new Set(
     ' ',
   ),
 );
-/** The subcommands that have their own. */
+/** The subcommands that have their own, or run something by name. */
 const NESTED = new Set(
-  'compose container create delete describe exec get image issue logs network pr release repo rollout run stash submodule volume workflow worktree'.split(
-    ' ',
-  ),
+  ['npm run|exec', 'pnpm run|exec', 'yarn run|workspace', 'bun run', 'deno task', 'cargo install', 'go tool|mod']
+    .concat(['git remote|stash|submodule|worktree', 'gh pr|issue|release|repo|run|workflow', 'uv run|pip'])
+    .concat(['docker compose|container|image|network|volume', 'kubectl get|describe|create|delete|rollout'])
+    .flatMap((line) => {
+      const [program, subcommands] = line.split(' ');
+      return subcommands.split('|').map((subcommand) => `${program} ${subcommand}`);
+    }),
 );
+/** The programs that run another one of {@link SAYS_MORE}. */
+const RUNNERS = new Set(['bun', 'npx', 'pnpm', 'yarn']);
 /** How much of a call the model still writes is kept: its first arguments name it. */
 const PARTIAL_MAX = COMMAND_READ_MAX;
 
@@ -207,17 +213,9 @@ const shownPath = (path: string): string => clip(maskKeys(flat(path.slice(0, 2 *
 const label = (step: string): string => {
   const [program, first, second] = step.split(' ');
   if (!first || !SAYS_MORE.has(program)) return maskText(program);
-  const nested = second && (NESTED.has(first) || SAYS_MORE.has(first));
-  return maskText(nested ? step : `${program} ${first}`);
+  const nested = NESTED.has(`${program} ${first}`) || (RUNNERS.has(program) && SAYS_MORE.has(first));
+  return maskText(second && nested ? step : `${program} ${first}`);
 };
-/** A command's steps as a row names them, one that reads the same once. */
-const labelled = ({ first, more, last, ...rest }: Steps): Steps => ({
-  ...rest,
-  first: first.map(label).filter((step, i, steps) => step !== steps[i - 1]),
-  more,
-  last: [...new Set(last.map(label).reverse())].reverse(),
-  name: label(rest.name),
-});
 
 /** A text for telling it from others: all of it counts, also of one too long to keep. */
 const identity = (text: string): string =>
@@ -280,6 +278,8 @@ function describe(call: Call, get: (field: string) => unknown): void {
   call.target = undefined;
   call.steps = undefined;
   call.own = undefined;
+  call.folder = undefined;
+  call.part = undefined;
   const { kind, field, unnamed } = call.words;
   const raw = field ? get(field) : undefined;
   if (typeof raw !== 'string' || raw.trim() === '') {
@@ -290,10 +290,10 @@ function describe(call: Call, get: (field: string) => unknown): void {
   call.target = identity(ofFile ? normalized(raw) : raw);
   if (ofFile) call.name = shownPath(baseName(raw.slice(-2 * TEXT_MAX)));
   else if (kind === 'command') {
-    call.steps = labelled(stepsOf(raw));
+    call.steps = stepsOf(raw, label);
     call.own = ownWords(raw);
   } else if (kind === 'find') call.name = `${unnamed} for ${shown(raw)}`;
-  else if (call.tool === 'WebFetch') call.name = clip(hostOf(raw) || unnamed);
+  else if (call.tool === 'WebFetch') call.name = clip(maskKeys(hostOf(raw)) || unnamed);
   else call.name = shown(raw);
   if (kind === 'glob' || kind === 'grep') {
     const folder = get('path');
@@ -317,10 +317,9 @@ function reasonOf(call: Call, text: string): string {
   const said = text.replace(/^\s*Exit code \d+/, '').replace(/<\/?tool_use_error>/g, '');
   const lines = maskValues(said.replace(/\n[ \t]+(?=\S)/g, ' '))
     .split('\n')
-    .filter((line) => line.trim() !== '');
+    // What `set -x` prints is a command, which its row names already.
+    .filter((line) => line.trim() !== '' && !/^\++ /.test(line));
   const line = (isCommand(call) ? lines[lines.length - 1] : lines[0]) ?? '';
-  // A line of `set -x` is a command.
-  if (/^\++ /.test(line)) return clip(maskCommandLine({ argv: [flat(line)], exact: false }));
   return shown(redactErrorText(line.slice(0, 2 * TEXT_MAX)));
 }
 
@@ -673,7 +672,11 @@ class Row {
   }
 }
 
-/** The rows of a group after the calls that do one thing share one. Each keeps the place of its first call. */
+/**
+ * The rows of a group after the calls that do one thing share one. Each keeps the place of its first call. Commands
+ * share the last row, by the rows and not by the calls, as xfx's `rows` does: a read between two of them that joins the
+ * row of the reads does not break them up, so a command that failed and passed after a look at the log says both.
+ */
 function rowsOf(calls: readonly Call[]): Row[] {
   const rows: Row[] = [];
   const bySame = new Map<string, Row>();
@@ -737,6 +740,8 @@ class Tally {
   private readonly things = new Map<Work, Set<string>>();
   private readonly calls = new Map<Work, number>();
   private readonly running = new Map<Work, number>();
+  /** Calls that go on in the background. */
+  private readonly started = new Map<Work, number>();
   private writes = 0;
   /** The latest command that ended failed: where the work ended, and not every try on the way. */
   private lastFailed: boolean | undefined;
@@ -756,6 +761,7 @@ class Tally {
       const work = WORK_OF[call.words.kind];
       this.calls.set(work, (this.calls.get(work) ?? 0) + 1);
       if (call.state === 'running') this.running.set(work, (this.running.get(work) ?? 0) + 1);
+      if (call.state === 'started') this.started.set(work, (this.started.get(work) ?? 0) + 1);
       if (call.words.kind === 'write') this.writes += 1;
       if (work === 'commands' && call.state !== 'running' && call.state !== 'started') this.lastFailed = failed(call);
       // One file read twice is one file; everything else counts by the call.
@@ -774,6 +780,7 @@ class Tally {
     const pick = (one: string, many: string) => (this.amount(work) === 1 ? one : many);
     const running = this.running.get(work) ?? 0;
     const allRun = running === this.calls.get(work);
+    const ran = this.started.get(work) === this.calls.get(work) ? 'started' : 'ran';
     switch (work) {
       case 'changes': {
         const wrote = this.writes === this.calls.get('changes');
@@ -781,9 +788,9 @@ class Tally {
         return `${verb} ${pick('a file', 'files')}`;
       }
       case 'commands':
-        return `${allRun ? 'running' : 'ran'} ${pick('a command', 'commands')}`;
+        return `${allRun ? 'running' : ran} ${pick('a command', 'commands')}`;
       case 'agents':
-        return `${running > 0 ? 'running' : 'ran'} ${pick('an agent', 'agents')}`;
+        return `${running > 0 ? 'running' : ran} ${pick('an agent', 'agents')}`;
       case 'mcp':
         return pick('used an MCP tool', 'used MCP tools');
       case 'skills':
@@ -830,7 +837,9 @@ class Tally {
     if (!folded && this.lastFailed === true) mark = ' ✗';
     else if (!folded && this.lastFailed === false && !open && !this.running.get('commands')) mark = ' ✓';
     const failures = rows.filter((row) => commandFailed(row.call));
-    const lastCommand = [...rows].reverse().find((row) => row.ofCommands && row.call.state !== 'started');
+    const lastCommand = [...rows]
+      .reverse()
+      .find((row) => row.ofCommands && (row.call.state === 'done' || commandFailed(row.call)));
     const lastFails = lastCommand !== undefined && failures.includes(lastCommand);
     // A row that shows says itself what failed of it.
     let unseen = 0;

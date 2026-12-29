@@ -87,9 +87,9 @@ const SHELLS = words('sh bash zsh dash ksh');
 /** Programs that run a script named by their first argument. */
 const INTERPRETERS = words('sh bash zsh dash fish python python3 node bun deno ruby perl php tsx');
 
-/** The steps `command` runs. */
-export function stepsOf(command: string): Steps {
-  const found: Found = { first: [], shown: 0, last: new Map(), steps: 0, said: 0, hereDocument: false };
+/** The steps `command` runs, each as `label` writes it: two that read the same are one. */
+export function stepsOf(command: string, label: (step: string) => string = (step) => step): Steps {
+  const found: Found = { label, first: [], shown: 0, last: new Map(), steps: 0, said: 0, hereDocument: false };
   collect(command.slice(0, COMMAND_READ_MAX), found, 0, undefined);
   return {
     first: found.first,
@@ -97,7 +97,7 @@ export function stepsOf(command: string): Steps {
     last: [...found.last].sort((a, b) => a[1] - b[1]).map(([step]) => step),
     single: found.steps === 1,
     hereDocument: found.hereDocument,
-    name: found.name ?? UNNAMED,
+    name: label(found.name ?? UNNAMED),
   };
 }
 
@@ -133,6 +133,7 @@ export function spokenSteps(named: Named): string {
 // ── The walk ──
 
 interface Found {
+  label: (step: string) => string;
   first: string[];
   /** The steps to show, one said twice in a row counted once. */
   shown: number;
@@ -464,7 +465,7 @@ function finish(step: Step, found: Found, depth: number, scope: Scope): void {
   ) {
     return;
   }
-  say(found, step.spoken());
+  say(found, found.label(step.spoken()));
 }
 
 // ── The reader ──
@@ -525,11 +526,12 @@ class Reader {
 
   /** The next word, when the next token is one. */
   peekWord(): Word | undefined {
-    const { at, target } = this;
+    const { at, target, documents } = this;
     const token = this.next();
     if (token.is === 'word') return token.word;
     this.at = at;
     this.target = target;
+    this.documents = documents;
     return undefined;
   }
 
@@ -914,6 +916,11 @@ class Reader {
       } else if (quote !== '' && c === quote) quote = '';
       else if (quote === '' && (c === "'" || c === '"')) quote = c;
       else if (quote === '' && ' \t;&|()<>'.includes(c)) break;
+      // How `$'…'` spells a character this does not know: where the document ends is not known either.
+      else if (quote === '' && c === '$' && next === "'" && /^[^']*\\/.test(this.text.slice(this.at + 2))) {
+        this.at = this.text.length;
+        return { delimiter: ' ', quoted: true };
+      }
       // The `$` of `$'END'` is part of its quotes.
       else if (quote === '' && c === '$' && (next === "'" || next === '"')) continue;
       else delimiter += c;

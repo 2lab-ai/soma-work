@@ -16,7 +16,9 @@ describe('stepsOf reads a command as xfx does', () => {
   }
 
   it('commands that share a row are named by their newest steps, each once where it last ran', () => {
-    const calls = ['echo a', 'cat notes.md', 'git status', 'sed -n 1p notes.md', 'echo b'].map(stepsOf);
+    const calls = ['echo a', 'cat notes.md', 'git status', 'sed -n 1p notes.md', 'echo b'].map((command) =>
+      stepsOf(command),
+    );
     expect(spokenSteps(togetherSteps(calls))).toBe('+1, git status, sed, echo');
     expect(spokenSteps(togetherSteps([stepsOf('cd a && cd b'), stepsOf('ls')]))).toBe('cd, ls');
   });
@@ -50,6 +52,9 @@ describe('stepsOf reads a command as xfx does', () => {
       ["cat <<'EOF'\nnotes\\\nEOF\npwd\nls", 'cat, pwd, ls'],
       // A line's end in the delimiter is no quote of it.
       ['cat <<EO\\\nF\nprefix\\\nEOF\nprivate-note\nEOF\npwd', 'cat, pwd'],
+      // One it cannot spell: nothing after it is named.
+      ["ls; cat <<$'EO\\x46'\nEO\\x46\nprivate-note\nEOF\npwd", 'ls, cat'],
+      ['cat <<EOF >\nprivate-note\nEOF\npwd; ls', 'cat, pwd, ls'],
       ["cat <<$'END'\n$END\nprivate-note\nEND\npwd", 'cat, pwd'],
       ['printf \'%s\' <<EOF "$((1 +\n2))"\nbody\nEOF\npwd', 'printf, pwd'],
     ];
@@ -87,7 +92,7 @@ describe('stepsOf reads a command as xfx does', () => {
 
   it('counts a step once, however many a command has', () => {
     const many = Array.from({ length: 33 }, (_, i) => `npm run task-${i}`).join('; ');
-    expect(spokenSteps(togetherSteps([many, 'npm run task-0'].map(stepsOf)))).toBe(
+    expect(spokenSteps(togetherSteps([many, 'npm run task-0'].map((command) => stepsOf(command))))).toBe(
       '+30, npm run task-31, npm run task-32, npm run task-0',
     );
   });
