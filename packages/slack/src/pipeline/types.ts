@@ -33,15 +33,8 @@ export interface ConversationSession {
     readonly checkout?: { readonly root: string; readonly path: string };
   };
   /**
-   * The last turn ended before anything was sent to the card's node: the node was offline (`nodeGoneOf`). Its words never
-   * reached the model, so the retry carries them ({@link refusedRequest}). `away` before the turn began, `left` when it
-   * asked for its channel, `deleted` by its owner. Runtime-only, set at every failed turn's end.
-   */
-  turnNotSent?: 'away' | 'left' | 'deleted';
-  /**
-   * Since when this card has waited for its node (epoch ms) — from the last person's message the node was away for; the
-   * retry gives up a day later (`NODE_AWAY_WAIT_MS`). Cleared when a turn gets past the node, but not
-   * while words wait (`refusedRequest`): the day is theirs.
+   * Since when this card's turns have been refused because its node is offline (epoch ms), from the last message a person
+   * sent. Their retry waits a day from then; one refused after that ends the wait. Runtime-only.
    */
   nodeAwaySince?: number;
   /** #1533 — the uploads the next node turn brings (runtime-only; the turn's options hand them on and clear them). */
@@ -279,11 +272,6 @@ export interface MessageEvent {
      * run takes over the follow-up the restart left `uncertain`.
      */
     autoResume?: boolean;
-    /**
-     * With `autoResume`: this resume brings the words of its session's `refusedRequest`; they wait there until the model
-     * has them. Host-only (`HOST_ONLY_ROUTE_FIELDS`).
-     */
-    bringsRefused?: true;
     /**
      * Main parity — a cron fire (`CronScheduler`): the job owner's own stored prompt, run as that owner. With
      * `goalContinuation` and `autoResume` it is a synthetic turn that carries the owner's own authority, so a node card

@@ -638,29 +638,9 @@ export interface ConversationSession {
    * restart (#351) still reads "HH:MM 자동 재개 · 시도 n/3".
    */
   pendingRetryDetail?: { attempt?: number; maxAttempts?: number; reason?: string };
-  /** Whom the pending error auto-retry runs as: who sent the turn that failed. Persisted and cleared with `pendingRetryAt`. */
-  pendingRetryUser?: string;
   /**
-   * What the pending error auto-retry brings the model besides its resume prompt: the words of turns refused because the
-   * card's node was offline — they never reached the model, and a cron prompt is not in the thread to read again. Only
-   * `user`'s own words, and `user` is whom the retry runs as: nobody's words run with another person's rights. Present
-   * with no `words` when the refused turn had none to bring (the goal's, a resume, another agent's mail). `job`: the cron
-   * job whose prompt it is. It stays saved, with the retry's marker, until the model has the words — they are the
-   * card's, not the CLI session's. `tries`: resumes that were started to bring them, less the ones the node refused
-   * (`wordsStillWait` ends them). Persisted and cleared with `pendingRetryAt`.
-   */
-  refusedRequest?: { user: string; words: { text: string; job?: string }[]; tries?: number };
-  /**
-   * The last turn ended before anything was sent to the card's node: the node was offline (`nodeGoneOf`). Its words never
-   * reached the model, so the retry carries them ({@link refusedRequest}). `away` before the turn began, `left` when it
-   * asked for its channel, `deleted` by its owner. Runtime-only, set at every failed turn's end.
-   */
-  turnNotSent?: 'away' | 'left' | 'deleted';
-  /**
-   * Since when this card has waited for its node (epoch ms) — from the last person's message the node was away for; the
-   * retry gives up a day later (`NODE_AWAY_WAIT_MS`). Cleared when a turn gets past the node, but
-   * not while words wait: the day is theirs. Persisted, so a restart does not start another one, also after the retry
-   * gave up.
+   * Since when this card's turns have been refused because its node is offline (epoch ms), from the last message a person
+   * sent. Their retry waits a day from then; one refused after that ends the wait. Runtime-only.
    */
   nodeAwaySince?: number;
   /**

@@ -82,8 +82,6 @@ export interface InputProcessorDeps {
   // only fileHandler + commandRouter keep working.
   claudeHandler?: ClaudeSessionReader;
   slackApi?: SlackApiInputProcessor;
-  /** Whether the session is a node card whose node is offline: none of its turns runs now, `/compact` included. */
-  nodeAway?: (session: AutoCompactSession) => boolean;
 }
 
 export interface InputProcessorProviders {
@@ -178,9 +176,7 @@ export class InputProcessor {
         user,
       });
     }
-    // Not while the card's node is offline: `/compact` would be refused as any turn is, and the replay of what it set
-    // aside is no one's own turn. The message is refused as itself, and waits for the node; the next turn compacts.
-    if (session?.autoCompactPending && (CommandParser.isNewCommand(text) || !this.deps.nodeAway?.(session))) {
+    if (session?.autoCompactPending) {
       // Atomically consume the pending flag — both branches below treat the
       // pending state as resolved (compaction either runs or is bypassed),
       // and the threshold-checker is idempotent on re-set.

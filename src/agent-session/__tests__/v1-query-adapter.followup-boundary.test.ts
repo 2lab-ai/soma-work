@@ -367,7 +367,7 @@ describe('V1QueryAdapter — follow-up yield seam', () => {
 
     const adapter = new V1QueryAdapter({
       streamExecutor: { execute } as any,
-      executeParams: createMockExecuteParams({ isUserInput: true, ownTurn: true }),
+      executeParams: createMockExecuteParams({ isUserInput: true }),
       turnRunner: mockRunner,
       shouldYieldToFollowup,
     });
@@ -390,7 +390,6 @@ describe('V1QueryAdapter — follow-up yield seam', () => {
     const secondCall = execute.mock.calls[1][0];
     expect(secondCall.processedFiles).toEqual([]);
     expect(secondCall.isUserInput).toBe(false);
-    expect([firstCall.ownTurn, secondCall.ownTurn]).toEqual([true, true]); // whose turn it is holds for all its legs
     expect(shouldYieldToFollowup).toHaveBeenCalledTimes(2);
   });
 

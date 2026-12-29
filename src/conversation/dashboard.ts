@@ -68,7 +68,6 @@ import {
   startAdminApprovalWatch,
   stopAdminApprovalWatch,
 } from '../admin-approvals';
-import { ownsPendingRetry } from '../pending-retry';
 import { isAdminUser } from '../admin-utils';
 import { type NodeCardFeature, nodeCardUnsupported } from '../agent-runtime/node-placement';
 import { hasProjects, newTaskRefusal, type ProjectViewer, projectsOn } from '../projects/access';
@@ -3004,7 +3003,8 @@ export function deriveAutoResume(s: any, now: number): KanbanAutoResume | undefi
     Number.isFinite(retryAt) &&
     retryAt > now &&
     s.state !== 'SLEEPING' &&
-    ownsPendingRetry(s)
+    s.pendingRetrySessionId !== undefined &&
+    s.pendingRetrySessionId === s.sessionId
   ) {
     const detail = s.pendingRetryDetail ?? {};
     return {

@@ -16,20 +16,13 @@ export function isNodeConnectionLost(message: string): boolean {
 /**
  * `code` of a turn's error when its card's node was offline, so nothing was sent: `NODE_AWAY` — refused before the turn
  * began (it can wait for the node), `NODE_LEFT` — the node was gone when the turn asked for its channel (it left just
- * then, or is restarting into a new agent). Set only on errors the main host made itself; the words never left it.
+ * then, or is restarting into a new agent). Set only on errors the main host made itself.
  */
 export const NODE_AWAY_CODE = 'NODE_AWAY';
 export const NODE_LEFT_CODE = 'NODE_LEFT';
-/** … and of one refused because its owner deleted the node: it never comes back, nothing waits for it. */
-export const NODE_DELETED_CODE = 'NODE_DELETED';
 
-/** How long a card waits for a node that is away, from the last person's message it could not run (ms). */
-export const NODE_AWAY_WAIT_MS = 24 * 60 * 60_000;
-
-const GONE = { [NODE_AWAY_CODE]: 'away', [NODE_LEFT_CODE]: 'left', [NODE_DELETED_CODE]: 'deleted' } as const;
-
-/** Why nothing was sent to the card's node ({@link NODE_AWAY_CODE}), when that is what the error says, else undefined. */
-export function nodeGoneOf(error: unknown): 'away' | 'left' | 'deleted' | undefined {
+/** `away` / `left` for an error that says nothing was sent to the card's node ({@link NODE_AWAY_CODE}), else undefined. */
+export function nodeGoneOf(error: unknown): 'away' | 'left' | undefined {
   const code = (error as { code?: unknown } | null | undefined)?.code;
-  return typeof code === 'string' && code in GONE ? GONE[code as keyof typeof GONE] : undefined;
+  return code === NODE_AWAY_CODE ? 'away' : code === NODE_LEFT_CODE ? 'left' : undefined;
 }

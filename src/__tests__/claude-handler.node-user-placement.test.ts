@@ -177,7 +177,7 @@ describe('a user’s own node card in the Claude handler', () => {
     expect(queryMock).not.toHaveBeenCalled();
   });
 
-  it('a pinned card whose node left at the channel, nothing sent: said so, for the retry; a card that never ran there: not', async () => {
+  it('a pinned card whose node left at the channel says so, for the retry; not one that never ran there, or whose node was deleted', async () => {
     const left = () =>
       (async function* () {
         noteNodeOfflineBeforeSpawn(SESSION_KEY);
@@ -187,18 +187,12 @@ describe('a user’s own node card in the Claude handler', () => {
     pinned.nodePlacement = { ...(pinned.nodePlacement as NonNullable<typeof pinned.nodePlacement>), pinnedAt: 1 };
     expect(nodeGoneOf(await runTurn(pinned, OWNER, left))).toBe('left');
     expect(handed).toEqual([]);
-
-    // Its owner deleted the node: it never comes back, so nothing waits for it.
     online = false;
     revoked = true;
     const orphan = await runTurn(pinned, OWNER);
     revoked = false;
-    online = true;
-    expect(nodeGoneOf(orphan)).toBe('deleted');
+    expect(nodeGoneOf(orphan)).toBeUndefined(); // it never comes back: said once, not waited for
     expect(orphan?.message).toContain('삭제');
-
-    expect(nodeGoneOf(await runTurn(card(), OWNER, left))).toBeUndefined();
-    online = false;
     expect(nodeGoneOf(await runTurn(card(), OWNER))).toBeUndefined(); // it goes to main instead
   });
 
