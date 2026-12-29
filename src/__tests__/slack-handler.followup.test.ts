@@ -2890,27 +2890,42 @@ describe('SlackHandler — follow-up queue host', () => {
       let post: ReturnType<typeof vi.fn>;
       let passes: string[];
       let cards: Map<string, any>;
+      let records: any[];
+      let settledChain: any;
+      const card = (threadTs: string, over: Record<string, unknown> = {}) => ({
+        ...registrySession,
+        threadTs,
+        sessionId: `sid-${threadTs}`,
+        activityState: 'working',
+        ...over,
+      });
+      /** What `SessionRegistry` hands the recovery: no more than this of the card. */
+      const record = (sessionKey: string, over: Record<string, unknown> = {}) => {
+        const { threadTs, ownerId, activityState } = cards.get(sessionKey);
+        return { channelId: CHANNEL, threadTs, ownerId, activityState, sessionKey, shouldAutoResume: true, ...over };
+      };
       beforeEach(() => {
         online = false;
         registrySession.activityState = 'working';
-        const onMain = { ...registrySession, nodePlacement: undefined, threadTs: 'main', sessionId: 'sid-main' };
         cards = new Map([
           [SESSION_KEY, registrySession],
-          [MAIN_KEY, onMain],
+          [MAIN_KEY, card('main', { nodePlacement: undefined })],
         ]);
+        records = [record(SESSION_KEY), record(MAIN_KEY)];
         claudeHandler.getSessionByKey = vi.fn((key: string) => cards.get(key));
         claudeHandler.getAllSessions = vi.fn(() => cards);
-        claudeHandler.getCrashRecoveredSessions = vi.fn(() =>
-          [...cards].map(([sessionKey, card]) => ({ ...card, sessionKey, shouldAutoResume: true })),
-        );
+        claudeHandler.getCrashRecoveredSessions = vi.fn(() => records);
         claudeHandler.clearCrashRecoveredSessions = vi.fn();
+        claudeHandler.saveSessions = vi.fn();
         post = vi.fn().mockResolvedValue({ ts: '9.9' });
         handlerAny.app.client = { chat: { postMessage: post } };
+        settledChain = vi.spyOn(handlerAny, 'noteChainSettled');
         passes = [];
       });
-      const resumed = () => resume.mock.calls.map(([card]) => card.sessionKey);
+      const resumed = () => resume.mock.calls.map(([told]) => told.sessionKey);
       /** The boot's recovery; `passes` hears when the goal pass and those after it may run. */
       const recover = () => void handler.notifyCrashRecovery().then(() => passes.push('goals'));
+      const STOPPED = [SESSION_KEY, { result: 'interrupted', reason: 'user-stop' }];
 
       it('the other cards first, at once; the node card as its node is back, told only then; the goal pass after it', async () => {
         recover();
@@ -2921,14 +2936,15 @@ describe('SlackHandler — follow-up queue host', () => {
         online = true;
         await vi.advanceTimersByTimeAsync(9 * SEC);
         expect(resumed()).toEqual([MAIN_KEY]); // the node may still be ending the CLI of the cut turn
-        await vi.advanceTimersByTimeAsync(3 * SEC);
+        await vi.advanceTimersByTimeAsync(5 * SEC); // … and the pace between two notices
         expect(resumed()).toEqual([MAIN_KEY, SESSION_KEY]);
         expect(post).toHaveBeenCalledTimes(2);
         expect(passes).toEqual(['goals']);
       });
 
       it('two cards of a node that came back while the others were told: it settles once, for both', async () => {
-        cards.set('C123:second', { ...registrySession, threadTs: 'second' });
+        cards.set('C123:second', card('second'));
+        records.push(record('C123:second'));
         recover();
         await vi.advanceTimersByTimeAsync(1 * SEC);
         online = true; // before the pass comes to them
@@ -2938,41 +2954,184 @@ describe('SlackHandler — follow-up queue host', () => {
         expect(resumed()).toEqual([MAIN_KEY, SESSION_KEY, 'C123:second']);
       });
 
-      it('a node that does not come back: a minute after the start the card is resumed all the same', async () => {
+      it('each node settles by itself: one that came back later is not taken for settled by the first', async () => {
+        const back = new Set<string>();
+        setUserNodeDirectory({ isOnline: (id: string) => back.has(id), get: (id: string) => ({ id }) } as any);
+        cards.set('C123:other', card('other', { nodePlacement: { nodeId: 'node_2', pinnedAt: 1 } }));
+        records.push(record('C123:other'));
         recover();
-        await vi.advanceTimersByTimeAsync(56 * SEC);
+        await vi.advanceTimersByTimeAsync(4 * SEC);
+        back.add('node_1');
+        await vi.advanceTimersByTimeAsync(15 * SEC);
+        expect(resumed()).toEqual([MAIN_KEY, SESSION_KEY]);
+        back.add('node_2');
+        await vi.advanceTimersByTimeAsync(9 * SEC);
+        expect(resumed()).toEqual([MAIN_KEY, SESSION_KEY]);
+        await vi.advanceTimersByTimeAsync(5 * SEC);
+        expect(resumed()).toEqual([MAIN_KEY, SESSION_KEY, 'C123:other']);
+      });
+
+      it('the node drops again while it settles: it has to settle again', async () => {
+        recover();
+        await vi.advanceTimersByTimeAsync(4 * SEC);
+        online = true;
+        await vi.advanceTimersByTimeAsync(7 * SEC);
+        online = false;
+        await vi.advanceTimersByTimeAsync(20 * SEC);
         expect(resumed()).toEqual([MAIN_KEY]);
-        await vi.advanceTimersByTimeAsync(8 * SEC);
+        online = true;
+        await vi.advanceTimersByTimeAsync(9 * SEC);
+        expect(resumed()).toEqual([MAIN_KEY]);
+        await vi.advanceTimersByTimeAsync(4 * SEC);
+        expect(resumed()).toEqual([MAIN_KEY, SESSION_KEY]);
+      });
+
+      it('a node that does not come back: 70 seconds after the start the card is resumed all the same', async () => {
+        recover();
+        await vi.advanceTimersByTimeAsync(68 * SEC);
+        expect(resumed()).toEqual([MAIN_KEY]);
+        await vi.advanceTimersByTimeAsync(5 * SEC);
         expect(resumed()).toEqual([MAIN_KEY, SESSION_KEY]); // refused as before, and the thread says why
         expect(passes).toEqual(['goals']);
       });
 
-      it('a person’s turn that runs as the node comes back has taken the cut one over', async () => {
+      it('a node that stays away does not hold up the card of one that is back', async () => {
+        setUserNodeDirectory({
+          isOnline: (id: string) => id === 'node_2' && online,
+          get: (id: string) => ({ id }),
+        } as any);
+        cards.set('C123:other', card('other', { nodePlacement: { nodeId: 'node_2', pinnedAt: 1 } }));
+        records = [record(SESSION_KEY), record('C123:other'), record(MAIN_KEY)];
+        recover();
+        await vi.advanceTimersByTimeAsync(1 * SEC);
+        online = true;
+        await vi.advanceTimersByTimeAsync(14 * SEC);
+        expect(resumed()).toEqual([MAIN_KEY, 'C123:other']);
+        await vi.advanceTimersByTimeAsync(60 * SEC);
+        expect(resumed()).toEqual([MAIN_KEY, 'C123:other', SESSION_KEY]);
+      });
+
+      it.each([
+        ['runs', () => vi.spyOn(handlerAny.occupancy, 'driven').mockReturnValue(true)],
+        ['ran, and is over', () => handlerAny.onFollowupTurnReachedModel({ sessionKey: SESSION_KEY })],
+        ['began the conversation anew', () => (registrySession.sessionId = undefined)],
+      ])('a turn of a person that %s as the node comes back: the cut one is not resumed on top', async (_, theirs) => {
         recover();
         await vi.advanceTimersByTimeAsync(10 * SEC);
-        vi.spyOn(handlerAny.occupancy, 'driven').mockReturnValue(true);
+        theirs();
         online = true;
         await vi.advanceTimersByTimeAsync(20 * SEC);
         expect(resumed()).toEqual([MAIN_KEY]);
+        expect(post).toHaveBeenCalledTimes(1);
+        expect(passes).toEqual(['goals']);
       });
 
-      it('a person stops it meanwhile: not resumed, not left working, and whoever waits for it hears it', async () => {
-        const settledChain = vi.spyOn(handlerAny, 'noteChainSettled');
+      it('a person’s turns refused meanwhile do not stop the goal: the resume to come carries it on', async () => {
+        registrySession.goal = { goalId: 'g1', status: 'active', objective: '릴리즈', epoch: 0, continuationCount: 1 };
+        const goalDriver = vi.fn();
+        handler.setGoalTurnSettledHandler(goalDriver);
+        const settleFailed = () => {
+          handlerAny.followupSlotHeldGoalSessions = new Set([SESSION_KEY]);
+          handlerAny.releaseDeferredGoalDriver(SESSION_KEY, { canDrain: false, outcome: { result: 'error' } });
+        };
+        setUserNodeDirectory({
+          isOnline: (id: string) => id === 'node_1' && online,
+          get: (id: string) => ({ id }),
+        } as any);
+        cards.set('C123:other', card('other', { nodePlacement: { nodeId: 'node_2', pinnedAt: 1 } }));
+        records.push(record('C123:other'));
+        recover();
+        await vi.advanceTimersByTimeAsync(10 * SEC);
+        settleFailed();
+        settleFailed();
+        expect(goalDriver).not.toHaveBeenCalled();
+        expect(registrySession.goal.phase).toBeUndefined();
+        online = true;
+        await vi.advanceTimersByTimeAsync(20 * SEC);
+        expect(resumed()).toEqual([MAIN_KEY, SESSION_KEY]);
+        settleFailed(); // the resume itself failed: as ever, though another card waits still
+        expect(goalDriver).toHaveBeenCalledTimes(1);
+      });
+
+      it('a person stops it meanwhile: saved at once, not resumed, not left working, told; nothing waits any longer', async () => {
+        recover();
+        await vi.advanceTimersByTimeAsync(10 * SEC);
+        claudeHandler.saveSessions.mockClear();
+        handlerAny.noteSessionStop(SESSION_KEY, 'user-stop');
+        expect(claudeHandler.saveSessions).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(4 * SEC); // its node is still away
+        expect(passes).toEqual(['goals']);
+        expect(resumed()).toEqual([MAIN_KEY]);
+        expect(post).toHaveBeenCalledTimes(1);
+        expect(registrySession.activityState).toBe('idle');
+        expect(settledChain.mock.calls).toEqual([STOPPED]);
+      });
+
+      it.each([
+        true,
+        false,
+      ])('a person stops it while its notice is being posted (it lands: %s): heard as stopped', async (lands) => {
+        records = [record(SESSION_KEY)];
+        online = true;
+        post.mockImplementation(async () => {
+          handlerAny.noteSessionStop(SESSION_KEY, 'user-stop');
+          if (!lands) throw new Error('channel_not_found');
+          return { ts: '9.9' };
+        });
+        recover();
+        await vi.advanceTimersByTimeAsync(2 * SEC);
+        expect(post).toHaveBeenCalledTimes(1);
+        expect(resumed()).toEqual([]);
+        expect(settledChain.mock.calls).toEqual([STOPPED]); // not as cut by the restart
+      });
+
+      it.each([
+        'waiting',
+        'working',
+      ])('stopped, and a newer turn of theirs is %s: that one is left alone', async (state) => {
         recover();
         await vi.advanceTimersByTimeAsync(10 * SEC);
         handlerAny.noteSessionStop(SESSION_KEY, 'user-stop');
+        registrySession.personStoppedWorkAt = undefined; // a turn began (`beginTurn`)
+        registrySession.activityState = state;
         online = true;
         await vi.advanceTimersByTimeAsync(20 * SEC);
         expect(resumed()).toEqual([MAIN_KEY]);
-        expect(registrySession.activityState).toBe('idle');
-        expect(settledChain.mock.calls).toEqual([[SESSION_KEY, { result: 'interrupted', reason: 'user-stop' }]]);
+        expect(registrySession.activityState).toBe(state);
+        expect(settledChain).not.toHaveBeenCalled();
       });
 
-      it('no node card was cut: nothing pauses', async () => {
-        registrySession.nodePlacement = undefined;
+      it.each([
+        ['closed', undefined],
+        ['closed, and its thread has a new card', 'new'],
+      ])('a card that is %s meanwhile: its old turn is not resumed, and nothing waits for it', async (_, next) => {
+        recover();
+        await vi.advanceTimersByTimeAsync(10 * SEC);
+        if (next) cards.set(SESSION_KEY, card(THREAD_TS));
+        else cards.delete(SESSION_KEY);
+        await vi.advanceTimersByTimeAsync(4 * SEC);
+        expect(passes).toEqual(['goals']);
+        expect(resumed()).toEqual([MAIN_KEY]);
+        expect(post).toHaveBeenCalledTimes(1);
+      });
+
+      it.each([
+        ['no node card was cut', () => (registrySession.nodePlacement = undefined), [SESSION_KEY, MAIN_KEY]],
+        [
+          'a node card only has a retry to come',
+          () => {
+            registrySession.pendingRetryAt = Date.now() + 5 * MIN;
+            registrySession.pendingRetrySessionId = registrySession.sessionId;
+            records = [record(SESSION_KEY, { shouldAutoResume: false }), record(MAIN_KEY)];
+          },
+          [MAIN_KEY],
+        ],
+      ])('%s: nothing pauses', async (_, given, expected) => {
+        given();
         recover();
         await vi.advanceTimersByTimeAsync(2 * SEC); // the pace between two notices
-        expect(resumed()).toEqual([SESSION_KEY, MAIN_KEY]);
+        expect(resumed()).toEqual(expected);
+        expect(post).toHaveBeenCalledTimes(2);
         expect(passes).toEqual(['goals']);
       });
     });

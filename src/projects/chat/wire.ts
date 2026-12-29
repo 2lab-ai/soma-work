@@ -140,14 +140,17 @@ export function tellProjectChat(
   const at = Date.now();
   const detail = kind === 'done' ? undefined : (session.lastTurnError?.text ?? end?.reason);
   try {
-    const { turn, unheard } = projectVault().recordOf(taskId) ?? {};
+    const { turn, unheard, cut } = projectVault().recordOf(taskId) ?? {};
     // A turn the bot's own stop cuts stays open: the next start finds it, and it is this one.
-    const ended = (kind === 'interrupted' ? turn?.at : undefined) ?? unheard;
+    const open = kind === 'interrupted' ? turn?.at : undefined;
+    // The turn the last process was killed in, stopped before it went on. An older end nobody heard of stays to be told.
+    const cutAt = kind === 'stopped' && cut && cut.since > (unheard ?? 0) ? cut.since : undefined;
+    const ended = open ?? cutAt ?? unheard;
     if (kind) {
       const event = { id: endId(taskId, ended ?? at), taskId, kind, at, ...(detail ? { detail } : {}) };
       getProjectChats()?.taskNews(membership.project.id, event, ended);
     }
-    if (unheard !== undefined) projectVault().heard(taskId, unheard);
+    if (unheard !== undefined && cutAt === undefined) projectVault().heard(taskId, unheard);
   } catch (error) {
     logger.error('The end of a task was not kept for its project’s chat', { taskId, error });
   }

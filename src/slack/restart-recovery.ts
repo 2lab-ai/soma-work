@@ -20,6 +20,10 @@ export class RestartRecovery {
   readonly cut = new Set<string>();
   /** Cut sessions crash recovery resumed with the restart prompt: that resume turn carries them (one turn, never two). */
   readonly resumed = new Set<string>();
+  /** Cut sessions crash recovery has not come to yet: their node is away. Its resume is what carries them on. */
+  readonly waiting = new Set<string>();
+  /** Sessions of which a turn reached the model since this process started: a turn the shutdown cut is taken up. */
+  readonly wentOn = new Set<string>();
   /** Set once by the load: the previous process ended uncleanly across a host boot, auto-resume not opted back in. */
   heldAfterUncleanExit = false;
   /** Sessions this boot told about the restart — one notice each, whichever pass held them. */
@@ -40,6 +44,7 @@ export class RestartRecovery {
   passRan(): void {
     this.cut.clear();
     this.resumed.clear();
+    this.wentOn.clear();
     this.phase = 'live';
   }
 }
