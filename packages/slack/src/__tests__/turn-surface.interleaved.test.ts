@@ -103,3 +103,39 @@ describe('TurnSurface.noteInterleaved', () => {
     expect(chat.appendStream).toHaveBeenCalledTimes(1);
   });
 });
+
+/** .prd/49 D18 — the turn answered and stays open for its background work, for minutes or hours. */
+describe('TurnSurface.answered', () => {
+  it('the answer takes the open stream; what comes later is a message of its own below it', async () => {
+    const { chat, surface, channel, ctx } = setup({ turnId: 't1', userId: 'U1' });
+    await surface.begin(ctx);
+    const below = vi.fn(async () => undefined);
+    let taken: () => void = () => {};
+    chat.appendStream.mockImplementationOnce(() => new Promise<undefined>((r) => (taken = () => r(undefined))));
+    // Handed over in one go: the answer is still on its way into the thread when the turn goes on.
+    const first = surface.appendText('t1', 'the answer', below);
+    surface.answered('t1');
+    const second = surface.appendText('t1', 'CI is green', below);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(chat.appendStream).toHaveBeenCalledTimes(1);
+    expect(below).not.toHaveBeenCalled();
+    taken();
+    expect(await Promise.all([first, second])).toEqual([true, true]);
+    expect(chat.appendStream).toHaveBeenCalledTimes(1);
+    expect((chat.appendStream.mock.calls as unknown[][])[0][0]).toMatchObject({
+      chunks: [{ type: 'markdown_text', text: 'the answer' }],
+    });
+    expect(below).toHaveBeenCalledTimes(1);
+    // The completion card closes the turn at the thread's tail, not up in the first answer.
+    await surface.end('t1', 'completed');
+    expect(channel?.send).toHaveBeenCalledTimes(1);
+  });
+
+  it('another turn is not touched, and a turn that is over is no error', async () => {
+    const { chat, surface, ctx } = setup();
+    await surface.begin(ctx);
+    surface.answered('t0');
+    expect(await surface.appendText('t1', 'the answer')).toBe(true);
+    expect(chat.appendStream).toHaveBeenCalledTimes(1);
+  });
+});

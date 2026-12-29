@@ -49,6 +49,7 @@ import {
 import { loggableOptions } from './agent-runtime/claude-code/loggable-options';
 import { ExecutionContextMissingError } from './agent-runtime/execution-context';
 import { pumpFrames } from './agent-runtime/frame-pump';
+import { ANSWER_SAID_FIELD, HELD_ANSWER_SUBTYPE } from './agent-runtime/held-answer';
 import { assertNodeTurnTenantEnv, NodeTurnUnavailableError } from './agent-runtime/node-placement';
 import { permissionAdviceBoard, resolvePermissionAdvice } from './agent-runtime/policy/permission-advice';
 import type { SafetyClassifier } from './agent-runtime/policy/safety-classifier';
@@ -713,6 +714,21 @@ function heldTurnResult(held: HeldTurn): SDKMessage {
   if (resultRanATurn(latest)) return held.latest;
   const answer = held.answer as unknown as Record<string, unknown>;
   return { ...latest, result: answer.result, stop_reason: answer.stop_reason } as unknown as SDKMessage;
+}
+
+/**
+ * .prd/49 D18 — a result the turn is held past, as the frame that says its answer now: the turn's end waits for the
+ * background work, what it answered does not. `undefined` when it answered nothing (no turn ran, no healthy end).
+ */
+function heldAnswerFrame(raw: Record<string, unknown>): SDKMessage | undefined {
+  if (!resultRanATurn(raw) || !isHealthyTurnResult(raw) || typeof raw.result !== 'string') return undefined;
+  return {
+    type: 'system',
+    subtype: HELD_ANSWER_SUBTYPE,
+    result: raw.result,
+    session_id: raw.session_id,
+    uuid: raw.uuid,
+  } as unknown as SDKMessage;
 }
 
 /** The tools a model stops a background task with; the id is `task_id` (or the older `shell_id`). */
@@ -2116,6 +2132,8 @@ export class ClaudeHandler implements TurnSteeringPort {
       const heldFollowUpOwed = () =>
         nonAgentSettledDuringTurn() || (liveNonAgents.size > 0 && nonAgentSettledSeq > prevResultSeq);
       let held: HeldTurn | undefined;
+      /** The result whose answer was said last while the turn is held ({@link heldAnswerFrame}). */
+      let said: SDKMessage | undefined;
       let deferredAt = 0;
       let keepaliveCapTimer: NodeJS.Timeout | undefined;
       let keepaliveBackstopTimer: NodeJS.Timeout | undefined;
@@ -2363,7 +2381,53 @@ export class ClaudeHandler implements TurnSteeringPort {
           deferredMs: Date.now() - deferredAt,
           sessionKey: steerKey,
         });
-        return { settlement, result: errorResult ?? heldTurnResult(turn) };
+        if (errorResult) return { settlement, result: errorResult };
+        const result = heldTurnResult(turn);
+        return {
+          settlement,
+          result: said === turn.answer ? ({ ...result, [ANSWER_SAID_FIELD]: true } as unknown as SDKMessage) : result,
+        };
+      };
+      // A healthy result of a held turn arrived: does the hold go on past it? Decides what it waits for next.
+      const holdGoesOn = (raw: Record<string, unknown>): boolean => {
+        if (idleCapAtTurnEnd) {
+          fireKeepaliveCap('idle');
+          return true;
+        }
+        // The host's cap note is still queued: its turn has not run. Ending
+        // now would leave it for settlement to count as an unconsumed steer
+        // (#1041 review). The input is closed, so the CLI ends after it; the
+        // stream end (and the backstop) still bound the wait.
+        if (pendingCapNoteUuid) {
+          if (raw.user_message_uuid !== pendingCapNoteUuid) return true;
+          pendingCapNoteUuid = undefined;
+        }
+        // #1472 — a turn of the hold ended here: a person's waiting command takes the next boundary.
+        if (considerHoldRelease()) return true;
+        if (liveAgents.size > 0) return true;
+        // The agent settled inside the turn this result closes: its report
+        // was either folded into that turn or is about to run as a turn of
+        // its own, and the result cannot tell which.
+        if (agentSettledDuringTurn()) {
+          awaitFollowUpTurn();
+          return true;
+        }
+        // A task settled inside this turn, or settled since the previous
+        // result while others stay live: another notification turn may
+        // already be on its way (#997). Each settle renews the wait once.
+        // A result answering a host send (a steer) is an answer like the
+        // first one: any live task owes the wait. Notification turns echo no
+        // pushed uuid, so they cannot renew it this way.
+        const echoed = raw.user_message_uuid;
+        const answersASend = typeof echoed === 'string' && channel.pushedUuids().includes(echoed);
+        if (answersASend ? answerFollowUpOwed() : heldFollowUpOwed()) {
+          // #1425 — a task is still live: the CLI would outlive a closed input anyway, waiting for it, and then
+          // run its notification turn with every tool call denied. Keep holding with the input open; its settle
+          // (or the keepalive cap) decides. Not owed, the turn still ends here, live task or not (#997 review).
+          if (liveNonAgents.size === 0) awaitShellFollowUpTurn();
+          return true;
+        }
+        return false;
       };
       /** #1473 — the compaction epoch of the frames this loop handles (see `trackChainPoint` below). */
       let anchorEpoch = session?.compactionCount ?? 0;
@@ -2579,7 +2643,8 @@ export class ClaudeHandler implements TurnSteeringPort {
             // A held turn: attribution no longer applies. Every result from
             // here on belongs to this turn's tail — the agent's notification
             // turn, or the turn of a steer pushed while waiting — and none of
-            // them reaches the consumer until the turn ends.
+            // them reaches the consumer until the turn ends: one the hold goes on
+            // past gives its answer only (`heldAnswerFrame`).
             if (raw.subtype !== 'success' || raw.is_error === true) {
               // An error ends the turn at once, and is its result.
               const { settlement, result } = await endHeldTurn(held, message);
@@ -2594,41 +2659,12 @@ export class ClaudeHandler implements TurnSteeringPort {
               latest: message,
               pushedCount: channel.pushedUuids().length,
             };
-            if (idleCapAtTurnEnd) {
-              fireKeepaliveCap('idle');
-              continue;
-            }
-            // The host's cap note is still queued: its turn has not run. Ending
-            // now would leave it for settlement to count as an unconsumed steer
-            // (#1041 review). The input is closed, so the CLI ends after it; the
-            // stream end (and the backstop) still bound the wait.
-            if (pendingCapNoteUuid) {
-              if (raw.user_message_uuid !== pendingCapNoteUuid) continue;
-              pendingCapNoteUuid = undefined;
-            }
-            // #1472 — a turn of the hold ended here: a person's waiting command takes the next boundary.
-            if (considerHoldRelease()) continue;
-            if (liveAgents.size > 0) continue;
-            // The agent settled inside the turn this result closes: its report
-            // was either folded into that turn or is about to run as a turn of
-            // its own, and the result cannot tell which.
-            if (agentSettledDuringTurn()) {
-              awaitFollowUpTurn();
-              continue;
-            }
-            // A task settled inside this turn, or settled since the previous
-            // result while others stay live: another notification turn may
-            // already be on its way (#997). Each settle renews the wait once.
-            // A result answering a host send (a steer) is an answer like the
-            // first one: any live task owes the wait. Notification turns echo no
-            // pushed uuid, so they cannot renew it this way.
-            const echoed = raw.user_message_uuid;
-            const answersASend = typeof echoed === 'string' && channel.pushedUuids().includes(echoed);
-            if (answersASend ? answerFollowUpOwed() : heldFollowUpOwed()) {
-              // #1425 — a task is still live: the CLI would outlive a closed input anyway, waiting for it, and then
-              // run its notification turn with every tool call denied. Keep holding with the input open; its settle
-              // (or the keepalive cap) decides. Not owed, the turn still ends here, live task or not (#997 review).
-              if (liveNonAgents.size === 0) awaitShellFollowUpTurn();
+            if (holdGoesOn(raw)) {
+              const answered = heldAnswerFrame(raw);
+              if (answered) {
+                said = message;
+                yield answered;
+              }
               continue;
             }
             const { settlement, result } = await endHeldTurn(held);
@@ -2694,11 +2730,16 @@ export class ClaudeHandler implements TurnSteeringPort {
               // The backstop for anything held, whatever a follow-up turn starts.
               armKeepaliveCap();
               // #1472 — a command that waited for this turn's answer does not wait for the background work too.
-              if (considerHoldRelease()) continue;
-              if (liveAgents.size > 0) continue;
-              if (agentsOwed) awaitFollowUpTurn();
-              // #1425 — a live shell or workflow: the input stays open until it settles (its settle arms the grace).
-              else if (liveNonAgents.size === 0) awaitShellFollowUpTurn();
+              if (!considerHoldRelease() && liveAgents.size === 0) {
+                if (agentsOwed) awaitFollowUpTurn();
+                // #1425 — a live shell or workflow: the input stays open until it settles (its settle arms the grace).
+                else if (liveNonAgents.size === 0) awaitShellFollowUpTurn();
+              }
+              const answered = heldAnswerFrame(raw);
+              if (answered) {
+                said = message;
+                yield answered;
+              }
               continue;
             }
 
