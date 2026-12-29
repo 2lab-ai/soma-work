@@ -569,8 +569,8 @@ export class FollowupDispatcher {
     if (!claimed.ok) {
       if (claimed.reason === undefined) {
         // The queue itself threw (durability refused the claim). Fail closed:
-        // halt rather than re-enter a claim that will throw again.
-        this.haltDrain(sessionKey, 'error', claimed.detail);
+        // halt rather than re-enter a claim that will throw again. No row failed, so none carries a Retry for it.
+        this.haltDrain(sessionKey, 'error', claimed.detail, true);
         return { status: 'idle', reason: 'halted', detail: claimed.detail };
       }
       const reason = claimed.reason === 'frozen' || claimed.reason === 'busy' ? claimed.reason : 'empty';
@@ -585,7 +585,12 @@ export class FollowupDispatcher {
       // No generation, no dispatch. Put the claim back and stop — an orphan
       // `claimed` item would block every later drain.
       const orphan = this.returnToQueue(sessionKey, item.id, 'claimed', opened.detail);
-      this.haltDrain(sessionKey, 'error', orphan ? `${opened.detail}; rollback failed: ${orphan}` : opened.detail);
+      this.haltDrain(
+        sessionKey,
+        'error',
+        orphan ? `${opened.detail}; rollback failed: ${orphan}` : opened.detail,
+        !orphan,
+      );
       return { status: 'aborted', itemId: item.id, detail: opened.detail };
     }
     const run = opened.run;

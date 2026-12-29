@@ -1817,6 +1817,32 @@ describe('FollowupDispatcher — an error halt without a failed item ends with t
     expect(h.dispatcher.steerBlockingHalt(SESSION)).toEqual({ reason: 'blocked', detail: 'awaiting user choice' });
   });
 
+  it.each([
+    [
+      'the claim',
+      {
+        claimNext: () => {
+          throw new Error('disk full');
+        },
+      },
+    ],
+    [
+      'the turn’s generation',
+      {
+        beginTurn: () => {
+          throw new Error('disk full');
+        },
+      },
+    ],
+  ])('%s could not be saved: no row failed, so the halt is an item-less one and the row stays queued', async (_what, extras) => {
+    const queue = new FollowupQueue();
+    const row = enqueue(queue, event({ ts: '1.1' }));
+    const h = harness({ queue: portOf(queue, extras) });
+    await h.dispatcher.drainNext(SESSION);
+    expect(h.dispatcher.drainHalt(SESSION)).toMatchObject({ reason: 'error', withoutItem: true });
+    expect(queue.get(SESSION, row.id)?.state).toBe('queued');
+  });
+
   it('an item failure keeps the steer out too — it waits for its Retry', async () => {
     const h = harness();
     enqueue(h.queue, event({ ts: '1.1' }));

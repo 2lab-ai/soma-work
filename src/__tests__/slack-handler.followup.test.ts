@@ -3021,6 +3021,13 @@ describe('SlackHandler — follow-up queue host', () => {
       }));
       return { end };
     };
+    /** A failed row nobody sent on: the person went on without it. */
+    const failedLongAgo = () => {
+      const { id } = queue().enqueue(SESSION_KEY, message({ ts: '1.1', text: '오래전 실패' }), {}).item;
+      const { epoch } = queue().claimNext(SESSION_KEY).item;
+      const { item } = queue().markDispatched(SESSION_KEY, id, epoch);
+      queue().settle(SESSION_KEY, id, item.epoch, 'failed', 'CLI died');
+    };
     const halt = (reason: string, detail: string) =>
       handlerAny.followupDispatcher.haltDrain(SESSION_KEY, reason, detail, reason === 'error');
 
@@ -3079,6 +3086,42 @@ describe('SlackHandler — follow-up queue host', () => {
       expect(told()).toEqual([expect.stringContaining('큐에서 기다립니다'), expect.stringContaining('보류했습니다')]);
       await nodeBack();
       expect(ran).toEqual([['U_OWNER', '오늘 말']]);
+    });
+
+    it('its day ends and the node comes back between two looks: parked, not run', async () => {
+      await send({ ts: '300.1', text: '하나' });
+      await wait(0.5 * MIN);
+      await send({ ts: '300.2', text: '둘' });
+      await wait(24 * 60 * MIN - 0.4 * MIN);
+      expect(states()).toEqual(['paused', 'queued']);
+      await wait(0.41 * MIN);
+      online = true;
+      await wait(MIN);
+      expect(ran).toEqual([]);
+      expect(states()).toEqual(['paused', 'paused']);
+    });
+
+    it('cancelled while the node is off: nobody looks any more, and a later message is told of again', async () => {
+      await send({ ts: '300.1' });
+      const [row] = items();
+      queue().cancelItem(SESSION_KEY, row.id, row.epoch);
+      await wait(1.5 * MIN);
+      expect(handlerAny.nodeLines.size).toBe(0);
+      await send({ ts: '300.2' });
+      expect(told()).toHaveLength(2);
+    });
+
+    it('many cards of one node: a few start at a look, the rest at the next ones', async () => {
+      const running = new Set<string>();
+      vi.spyOn(handlerAny, 'isFollowupSlotHeld').mockImplementation((key) => running.has(key as string));
+      vi.spyOn(handlerAny, 'lookAtNodeLine').mockImplementation((key) => running.add(key as string));
+      for (let n = 0; n < 9; n++) handlerAny.watchNodeLine(`C${n}:1.1`);
+      const seen = [];
+      for (let look = 0; look < 3; look++) {
+        await wait(MIN);
+        seen.push(running.size);
+      }
+      expect(seen).toEqual([4, 8, 9]);
     });
 
     it('a row a person sends on, however old, has its own day to wait', async () => {
@@ -3213,6 +3256,15 @@ describe('SlackHandler — follow-up queue host', () => {
       expect(items()[0].message.files).toHaveLength(1);
     });
 
+    it('a goal command waits, and its file comes with the second Slack event: the command gets it', async () => {
+      const files = [{ id: 'F1', name: 'a.txt', url_private: 'https://files.slack.com/F1' }];
+      await send({ ts: '300.1', event_ts: '300.1', text: 'goal 끝까지' });
+      vi.spyOn(handlerAny, 'isRedeliveredGoalCommand').mockReturnValueOnce(true);
+      handlerAny.goalIntakeSeen.set(`${CHANNEL}:300.1`, { at: Date.now() });
+      await send({ ts: '300.1', event_ts: '300.1', text: 'goal 끝까지', files });
+      expect(items()).toMatchObject([{ state: 'queued', message: { files: [{ id: 'F1' }] } }]);
+    });
+
     it('the thread could not be told: the next message says it', async () => {
       postSystemMessage.mockRejectedValueOnce(new Error('slack is down'));
       await send({ ts: '300.1' });
@@ -3262,10 +3314,7 @@ describe('SlackHandler — follow-up queue host', () => {
 
     describe('what stands before it', () => {
       it('an error of an earlier turn does not hold it: the message is the person’s next word', async () => {
-        const old = queue().enqueue(SESSION_KEY, message({ ts: '1.1', text: '오래전 실패' }), {}).item;
-        const claimed = queue().claimNext(SESSION_KEY).item;
-        const gone = queue().markDispatched(SESSION_KEY, old.id, claimed.epoch).item;
-        queue().settle(SESSION_KEY, old.id, gone.epoch, 'failed', 'CLI died'); // a person let it be and went on
+        failedLongAgo();
         halt('error', '이전 오류');
         await send({ ts: '300.1', text: '다시 해 봐' });
         expect(told()).toEqual([expect.stringContaining('큐에서 기다립니다')]); // and not "the queue is stopped"
@@ -3310,6 +3359,16 @@ describe('SlackHandler — follow-up queue host', () => {
         await nodeBack();
         await wait(10 * MIN);
         expect(texts()).toEqual(['준비']);
+        expect(states()).toEqual(['failed', 'queued']);
+
+        // Nor is it handed to the resume of the lost turn.
+        claudeHandler.steerTurn = vi.fn().mockReturnValue(true);
+        const resumed = live();
+        const run = handlerAny.autoResumeSession(registrySession);
+        await wait(0);
+        expect(claudeHandler.steerTurn).not.toHaveBeenCalled();
+        resumed.end();
+        await run;
         expect(states()).toEqual(['failed', 'queued']);
       });
 
@@ -3366,9 +3425,9 @@ describe('SlackHandler — follow-up queue host', () => {
           await send({ ts: '300.1', text: '그거 말고' });
           await send({ ts: '300.2', text: '이거' });
           // As the boot registers a row it put back.
-          handlerAny.waitForTurnOpen(SESSION_KEY, { rowKey: SESSION_KEY, itemId: items()[0].id, what: 'boot' });
-          // As the lost turn registered one it was sent before its input opened.
-          const lost = { rowKey: SESSION_KEY, itemId: items()[1].id, turnEpoch: 0, what: 'lost' };
+          handlerAny.waitForTurnOpen(SESSION_KEY, { rowKey: SESSION_KEY, itemId: items()[1].id, what: 'boot' });
+          // As the lost turn registered one that was sent before its input opened.
+          const lost = { rowKey: SESSION_KEY, itemId: items()[0].id, turnEpoch: 0, what: 'lost' };
           handlerAny.waitForTurnOpen(SESSION_KEY, lost);
           const turn = live();
           await nodeBack();
@@ -3377,7 +3436,8 @@ describe('SlackHandler — follow-up queue host', () => {
           expect(states()).toEqual(['steered', 'steered']);
           await send({ ts: '300.3', text: '이것도' });
           expect(states()).toEqual(['steered', 'steered', 'steered']);
-          expect(pushed()).toBe(3);
+          const order = claudeHandler.steerTurn.mock.calls.map((c: any[]) => JSON.stringify(c));
+          expect(order).toEqual(['그거 말고', '이거', '이것도'].map((t) => expect.stringContaining(t)));
           turn.end();
           await wait(0);
         });
@@ -3475,6 +3535,31 @@ describe('SlackHandler — follow-up queue host', () => {
         expect(texts()).toEqual(['긴 작업', '그 다음']);
       });
 
+      it('sent behind a turn whose own link was lost, the node still connected: they run once it is confirmed', async () => {
+        online = true;
+        const turn = live();
+        const running = send({ ts: '300.1', text: '긴 작업' });
+        await wait(0);
+        await send({ ts: '300.2', text: '그 다음' });
+        held = ['turn-0'];
+        turn.end('lost');
+        await running;
+        await wait(10 * MIN);
+        expect(states()).toEqual(['queued']);
+        held = [];
+        await wait(1.5 * MIN);
+        expect(texts()).toEqual(['긴 작업', '그 다음']);
+      });
+
+      it('sent on (Retry, a boot) after the node was deleted: parked, not run into its refusal', async () => {
+        queue().enqueue(SESSION_KEY, message({ ts: '300.1' }), {});
+        setUserNodeDirectory({ isOnline: () => false, get: () => undefined } as any);
+        await handlerAny.runFollowupDrainLoop(SESSION_KEY);
+        await wait(1.5 * MIN);
+        expect(createAgentSession).not.toHaveBeenCalled();
+        expect(states()).toEqual(['paused']);
+      });
+
       it.each([
         'while they waited',
         'as a turn ran on it',
@@ -3550,6 +3635,7 @@ describe('SlackHandler — follow-up queue host', () => {
       });
 
       it('the queue could not be saved as the row was to start: it starts at the next look', async () => {
+        failedLongAgo();
         await send({ ts: '300.1', text: '하나' });
         vi.spyOn(queue(), 'claimNext').mockImplementationOnce(() => {
           throw new Error('disk full');
