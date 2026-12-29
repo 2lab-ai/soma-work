@@ -130,8 +130,15 @@ describe('a live turn', () => {
       result('b', 'Command running in background', false, { stdout: '', backgroundTaskId: 'b1' }),
       assistant(call('c', 'Agent', { description: 'Look' })),
       result('c', 'found it', false, { status: 'completed' }),
+      assistant(call('d', 'Agent', { description: 'Build' })),
+      result('d', 'launched', false, { status: 'remote_launched' }),
     );
-    expect(view()?.activity?.rows).toEqual(['Started agent Review', 'Started npm run dev', 'Ran agent Look']);
+    expect(view()?.activity?.rows).toEqual([
+      'Started agent Review',
+      'Started npm run dev',
+      'Ran agent Look',
+      'Started agent Build',
+    ]);
   });
 
   it('a subagent’s own frames are not the main agent’s', () => {

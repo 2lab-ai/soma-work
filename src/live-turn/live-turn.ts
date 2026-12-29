@@ -41,6 +41,9 @@ export interface LiveTurnView extends LiveTurnRuns {
   activity?: GroupView;
 }
 
+/** What an agent's result says when it only began. */
+const LAUNCHED: ReadonlySet<unknown> = new Set(['async_launched', 'remote_launched']);
+
 type Frame = Record<string, unknown>;
 type Moved = 'started' | 'moved' | 'ended';
 
@@ -360,7 +363,7 @@ export class LiveTurn {
       const account = ok && results.length === 1 ? record(raw.tool_use_result) : undefined;
       const ended = {
         ok,
-        background: account?.status === 'async_launched' || typeof account?.backgroundTaskId === 'string',
+        background: LAUNCHED.has(account?.status) || typeof account?.backgroundTaskId === 'string',
         ...(ok ? { lines: linesOf(account) } : { text: resultText(part.content) }),
       };
       if (!this.group?.finish(id, ended)) this.before?.finish(id, ended);

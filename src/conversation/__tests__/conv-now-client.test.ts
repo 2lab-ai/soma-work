@@ -226,6 +226,10 @@ describe('the block under the chat', () => {
     expect(el().hidden).toBe(false);
     vi.advanceTimersByTime(12_000);
     expect(el().hidden).toBe(true);
+    // The card was the older one after all (a poll can come late): it is the same turn, and nothing of it is lost.
+    page.set('_sessionCache', { k: working });
+    page.paintConvNow(working, false);
+    expect(lines()[0]).toContain('opus 5.6 · xhigh');
     // While the reader takes his time over a permission, the card waits and the turn is the same one.
     const asks = { ...working, activityState: 'waiting' };
     page.set('_sessionCache', { k: asks });
@@ -270,8 +274,15 @@ describe('the block under the chat', () => {
     // Of this chat only: another one that works says so.
     page.set('panelSessionKey', 'k2');
     page.set('panelConvId', 'conv-b');
+    page.set('_sessionCache', { k: working, k2: { key: 'k2', conversationId: 'conv-b', activityState: 'working' } });
     page.paintConvNow({ key: 'k2', conversationId: 'conv-b', activityState: 'working' }, false);
+    page.onLiveTurn({ type: 'live_turn', key: 'k2', conv: 'conv-b', turn: null });
     expect(el().hidden).toBe(false);
+    // Back at the first one, before the server has said anything again.
+    page.set('panelSessionKey', 'k');
+    page.set('panelConvId', 'conv-a');
+    page.paintConvNow(working, false);
+    expect(el().hidden).toBe(true);
   });
 
   it('remembers that a turn ended while another tab was open, and keeps no word of it on the page', () => {

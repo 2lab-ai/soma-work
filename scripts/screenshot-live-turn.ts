@@ -31,9 +31,10 @@ fs.mkdirSync(OUT, { recursive: true });
 const PORT = process.env.LIVE_TURN_PORT || '33957';
 process.env.CONVERSATION_VIEWER_PORT = PORT;
 process.env.CONVERSATION_VIEWER_TOKEN = 'shot-token';
-// No llmux of this machine is asked for anything.
+// No llmux of this machine is asked for anything, nor are its saved settings read.
 process.env.ANTHROPIC_BASE_URL = 'http://127.0.0.1:9';
-const BASE = `http://127.0.0.1:${PORT}`;
+process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'live-turn-data-'));
+let BASE = `http://127.0.0.1:${PORT}`;
 const KEY = 'C_LIVE:1793000000.000100';
 const sleep = (ms: number) => new Promise((res) => setTimeout(res, ms));
 
@@ -258,8 +259,10 @@ async function main() {
   recordUserTurn(conversationId, '저장소를 살펴보고 고칠 곳을 고쳐줘', 'Zhuge', 'U001');
   await sleep(300);
 
-  const { startWebServer } = await import('../src/conversation/web-server');
+  const { startWebServer, getViewerBaseUrl } = await import('../src/conversation/web-server');
   await startWebServer({ listen: true });
+  // It takes the next port when that one is in use.
+  BASE = getViewerBaseUrl();
   const { issueSlackToken } = await import('../src/conversation/oauth');
   const token = issueSlackToken({ slackUserId: 'U001', email: 'z@2lab.ai', name: 'Zhuge' });
   const sso = await fetch(`${BASE}/auth/sso?token=${encodeURIComponent(token)}`, { redirect: 'manual' });
