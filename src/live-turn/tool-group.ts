@@ -53,8 +53,8 @@ const HEADER_KINDS = 3;
 const BODY_CELLS = 8;
 /** The longest argument or name kept of a call. */
 const TEXT_MAX = 300;
-/** The longest argument read. */
-const TEXT_READ_MAX = 8 * 1024;
+/** The longest argument a row quotes the front of: all of it is looked at first. */
+const QUOTED_MAX = 2 * 1024;
 /** The tools whose short commands show as they are: they look at files or move them, and take no script and no password. */
 const PLAIN_TOOLS = new Set(
   'basename cat cd cp cut date df diff dirname du egrep fgrep file grep head ls mkdir mv nl ps pwd readlink realpath rg rm sleep sort stat tail test touch tree uniq wc which'.split(
@@ -224,13 +224,11 @@ const isCommand = (call: Call): boolean => call.words.kind === 'command';
 const commandFailed = (call: Call): boolean => isCommand(call) && failed(call) && call.state !== 'failed';
 
 const flat = (text: string): string => text.replace(/\s+/g, ' ').trim();
-const clip = (text: string): string => (text.length > TEXT_MAX ? `${text.slice(0, TEXT_MAX)}…` : text);
-/** A text as a row may quote it, or `instead`. More of it is looked at than any row has room for. */
-const quoted = (text: string, instead = ''): string => {
-  if (text.length > TEXT_READ_MAX) return instead;
-  const line = flat(text).slice(0, 2 * TEXT_MAX);
-  return holdsSecret(line) ? instead : clip(line);
-};
+const clip = (text: string): string =>
+  text.length > TEXT_MAX ? `${text.slice(0, TEXT_MAX).replace(/[\ud800-\udbff]$/, '')}…` : text;
+/** A text as a row may quote it, or `instead`. */
+const quoted = (text: string, instead = ''): string =>
+  text.length > QUOTED_MAX || holdsSecret(flat(text)) ? instead : clip(flat(text));
 /** A file or a folder: its name is its own, but for a known key. */
 const quotedPath = (path: string, instead: string): string => {
   const line = flat(path.slice(0, 2 * TEXT_MAX));
@@ -524,8 +522,8 @@ class Row {
     if (call.state === 'running') this.running += 1;
     if (commandFailed(call)) this.failures += 1;
     const shared = this.same.slice(0, this.same.indexOf(':'));
-    // One that finishes first does not hide one that still runs.
-    if (settled(this.call) || !settled(call)) this.call = call;
+    // One that finishes first does not hide one that still runs; of two that ended, the last to end says how it went.
+    if (!settled(call) || (settled(this.call) && (call.ended ?? 0) > (this.call.ended ?? 0))) this.call = call;
     this.index = index;
     if (shared === 'read' || shared === 'skill' || shared === 'glob' || shared === 'grep') {
       this.names.delete(call.target);

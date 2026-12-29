@@ -74,8 +74,11 @@ const WRAPPER_VALUES: ReadonlyMap<string, ReadonlySet<string>> = new Map([
 ]);
 /** Subcommands after which a word may be a secret itself, as in `vault login <token>`. */
 const SECRET_NEXT = words('auth login passwd password passphrase secret token');
-/** The options of git whose value is the next word. */
-const GIT_VALUES = words('-C -c --git-dir --work-tree --namespace --exec-path');
+/** The options that stand before a program's subcommand and whose value is the next word. */
+const EARLY_VALUES: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ['git', words('-C -c --git-dir --work-tree --namespace --exec-path')],
+  ['gh', words('-R --repo')],
+]);
 /** Programs that only reshape the output of the step before a pipe. */
 const FILTERS = words('head tail grep rg egrep fgrep jq sed awk sort uniq wc cut tr tee less more cat column fold nl');
 /** Programs whose next words are arguments and not subcommands. */
@@ -323,8 +326,9 @@ class Step {
         this.skip = !this.scriptNext && /^-[^-]*o$/i.test(text);
         return;
       }
-      if (this.program === 'git') {
-        this.skip = GIT_VALUES.has(text);
+      const early = EARLY_VALUES.get(this.program);
+      if (early) {
+        this.skip = early.has(text);
         return;
       }
     }
