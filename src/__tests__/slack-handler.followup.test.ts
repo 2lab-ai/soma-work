@@ -1,3 +1,4 @@
+import { currentDisplayLang } from '@soma/common/i18n';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetAdminUsersCache } from '../admin-utils';
 import { getClaudeChildProcessRegistry } from '../agent-runtime/claude-child-process-registry';
@@ -3101,7 +3102,7 @@ describe('SlackHandler — follow-up queue host', () => {
       const epoch = queue().getTurnEpoch(SESSION_KEY);
       expect(
         await handlerAny.followupDispatcher.sendNow(SESSION_KEY, first.id, first.epoch, 'U_OWNER', epoch),
-      ).toMatchObject({ status: 'rejected', detail: expect.stringContaining('연결되어 있지 않습니다') });
+      ).toMatchObject({ status: 'rejected', detail: expect.stringContaining('not connected') });
       await nodeBack();
       expect(texts()).toEqual(['하나']);
     });
@@ -3124,6 +3125,44 @@ describe('SlackHandler — follow-up queue host', () => {
       await send({ ts: '300.1' });
       expect(registrySession.resumeHeldAt).toBeUndefined();
       expect(claudeHandler.saveSessions).toHaveBeenCalled();
+    });
+
+    it.each([
+      ['has no room for it', () => ({ status: 'capacity', capacity: 1, pending: 1 })],
+      ['has it already (Slack sent it again)', undefined],
+    ])('the queue %s: the hold stays, and the rows it keeps are not started', async (_what, answer) => {
+      queue().enqueue(SESSION_KEY, message({ ts: '300.1', text: '하다 만 일' }), {});
+      registrySession.resumeHeldAt = 1;
+      if (answer) vi.spyOn(queue(), 'enqueue').mockImplementationOnce(answer);
+      await send({ ts: answer ? '300.2' : '300.1', text: '하다 만 일' });
+      expect(registrySession.resumeHeldAt).toBe(1);
+      await nodeBack();
+      expect(ran).toEqual([]);
+    });
+
+    it('Slack brings the message again after it ran: it does not run twice', async () => {
+      await send({ ts: '300.1', text: '배포해' });
+      await nodeBack();
+      await wait(5 * MIN);
+      await send({ ts: '300.1', text: '배포해' });
+      await wait(5 * MIN);
+      expect(texts()).toEqual(['배포해']);
+      expect(states()).toEqual(['resolved']);
+    });
+
+    it('a closed card takes none', async () => {
+      registrySession.terminated = true;
+      await send({ ts: '300.1' });
+      expect(items()).toEqual([]);
+    });
+
+    it('its texts are in the language of the card’s owner, whoever started the timer', async () => {
+      vi.spyOn(userSettingsStore, 'getUserDisplayLanguage').mockImplementation((u) => (u === 'U_OWNER' ? 'en' : 'ko'));
+      const langs: string[] = [];
+      postSystemMessage.mockImplementation(async () => void langs.push(currentDisplayLang()));
+      await send({ user: 'U_GUEST', ts: '300.1' });
+      await wait(25 * 60 * MIN);
+      expect(langs).toEqual(['ko', 'en']); // the answer to the guest, then the notice of the day
     });
 
     it('a sleeping card wakes when its message is taken, not when it runs', async () => {
@@ -3219,7 +3258,7 @@ describe('SlackHandler — follow-up queue host', () => {
       });
 
       it('an armed retry of the card’s own work goes first; one far off (a rate limit) does not hold the message', async () => {
-        const resume = vi.spyOn(handlerAny, 'autoResumeSession').mockImplementation(async () => {
+        vi.spyOn(handlerAny, 'autoResumeSession').mockImplementation(async () => {
           ran.push(['U_OWNER', '이어서']);
           await handlerAny.drainFollowups(SESSION_KEY, { canDrain: true });
           return true;
@@ -3231,13 +3270,19 @@ describe('SlackHandler — follow-up queue host', () => {
         await nodeBack();
         await wait(3 * MIN);
         expect(texts()).toEqual(['이어서', '하나']);
-        expect(resume).toHaveBeenCalledTimes(1);
+        // Also when a person sends a row on (Retry, Resume) just before that retry.
+        queue().enqueue(SESSION_KEY, message({ ts: '300.15', text: '다시' }), {});
+        arm(30_000);
+        await handlerAny.runFollowupDrainLoop(SESSION_KEY);
+        expect(states()).toEqual(['resolved', 'queued']);
+        await wait(3 * MIN);
+        expect(texts()).toEqual(['이어서', '하나', '이어서', '다시']);
 
         online = false;
         arm(5 * 60 * MIN);
         await send({ ts: '300.2', text: '둘' });
         await nodeBack();
-        expect(texts()).toEqual(['이어서', '하나', '둘']);
+        expect(texts()).toEqual(['이어서', '하나', '이어서', '다시', '둘']);
       });
 
       describe('that retry reads the thread, so it is handed the messages, as a running turn is', () => {
@@ -3259,6 +3304,27 @@ describe('SlackHandler — follow-up queue host', () => {
           expect(states()).toEqual(['steered', 'steered', 'steered']);
           expect(pushed()).toBe(3);
           turn.end();
+          await wait(0);
+        });
+
+        it('one sent before the node left, too — but not one whose author may no longer write here', async () => {
+          queue().enqueue(SESSION_KEY, message({ ts: '299.1', text: '그 전에' }), {});
+          const turn = live();
+          await nodeBack();
+          expect(states()).toEqual(['steered']);
+          turn.end();
+          await wait(0);
+
+          online = false;
+          handlerAny.scheduleErrorRetry(registrySession, Date.now() + 30_000, 30_000, undefined);
+          await send({ ts: '300.1', text: '이거' });
+          vi.mocked(userSettingsStore.isUserAccepted).mockReturnValue(false);
+          const next = live();
+          await nodeBack();
+          await wait(3 * MIN);
+          expect(states()).toEqual(['resolved', 'queued']);
+          expect(pushed()).toBe(1);
+          next.end();
           await wait(0);
         });
 
@@ -3351,6 +3417,25 @@ describe('SlackHandler — follow-up queue host', () => {
         expect(texts()).toEqual(['이어서', '그 다음']);
       });
 
+      it('the queue could not be saved as the row was to start: it starts at the next look', async () => {
+        await send({ ts: '300.1', text: '하나' });
+        vi.spyOn(queue(), 'claimNext').mockImplementationOnce(() => {
+          throw new Error('disk full');
+        });
+        await nodeBack();
+        expect(ran).toEqual([]);
+        await wait(MIN);
+        expect(texts()).toEqual(['하나']);
+      });
+
+      it('the end of its turn is told to whoever waits for the card, as of any message', async () => {
+        const settled = vi.fn();
+        handler.setChainSettledListener(settled);
+        await send({ ts: '300.1' });
+        await nodeBack();
+        expect(settled).toHaveBeenCalledWith(SESSION_KEY, expect.objectContaining({ result: 'safe' }));
+      });
+
       it('a drain whose node leaves before its next row stops there, and goes on later', async () => {
         await send({ ts: '300.1', text: '하나' });
         await send({ ts: '300.2', text: '둘' });
@@ -3380,10 +3465,11 @@ describe('SlackHandler — follow-up queue host', () => {
         handlerAny.followupDeferredGoalSessions = new Set([SESSION_KEY]); // a goal turn's end found the message waiting
       });
 
-      it.each(['cancelled', 'a day old'])('goes on when that message is %s', async (what) => {
+      it.each(['cancelled', 'a day old'])('goes on when that message is %s, once the node is back', async (what) => {
         const [row] = items();
         if (what === 'cancelled') queue().cancelItem(SESSION_KEY, row.id, row.epoch);
-        else await wait(25 * 60 * MIN);
+        await wait(25 * 60 * MIN);
+        expect(goalDriver).not.toHaveBeenCalled(); // refused now, nothing would wake it later
         await nodeBack();
         expect(goalDriver).toHaveBeenCalledTimes(1);
         expect(ran).toEqual([]);
@@ -3436,6 +3522,14 @@ describe('SlackHandler — follow-up queue host', () => {
       await send({ ts: '300.2', text: '메인에서' });
       expect(texts()).toEqual(['첫 턴', '메인에서']);
       expect(items()).toEqual([]);
+      claudeHandler.steerTurn = vi.fn().mockReturnValue(true);
+      queue().enqueue(SESSION_KEY, message({ ts: '300.3' }), {});
+      const turn = live();
+      const resumed = handlerAny.autoResumeSession(registrySession);
+      await wait(0);
+      expect(states()).toEqual(['queued']); // its retry takes no waiting message over, as before
+      turn.end();
+      await resumed;
     });
   });
 

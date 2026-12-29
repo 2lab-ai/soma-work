@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { App } from '@slack/bolt';
 import { showAside } from '@soma/common/display-lane';
+import { runWithDisplayLang } from '@soma/common/i18n';
 import type { SafeguardHalt } from '@soma/common/safeguard';
 import {
   type AuthDecision,
@@ -1534,7 +1535,7 @@ export class SlackHandler {
           ? {
               allowed: false,
               reason:
-                '이 카드의 노드가 연결되어 있지 않습니다 — 기다리는 메시지는 노드가 연결되면 실행합니다. 보류한 메시지는 그때 다시 눌러 주세요',
+                'this card’s node is not connected — waiting messages run once it is; press again then for a parked one',
             }
           : this.authorizeFollowupInterrupt(sessionKey, requestedBy),
       // 04 A42 — Resume's question gate, asked again at the release of a parked row itself (after the dispatcher's
@@ -2059,7 +2060,10 @@ export class SlackHandler {
    * an error no row carries, the lane's next healthy run (#1278); the rows stay queued, and the
    * session's next turn still gets the steer-back ones.
    */
-  private drainIdleRestartRequeued(keys: Iterable<string>): number {
+  private drainIdleRestartRequeued(
+    keys: Iterable<string>,
+    chainEnds: (sessionKey: string, outcome?: RunReport['outcome']) => void = (key) => this.closeChain(key),
+  ): number {
     const dispatcher = this.followupDispatcher;
     if (!dispatcher || !this.followupAdmission().allowed) return 0;
     let started = 0;
@@ -2077,18 +2081,13 @@ export class SlackHandler {
         });
         continue;
       }
-      if (this.nodeHoldsLine(sessionKey)) {
-        this.watchNodeLine(sessionKey);
-        continue;
-      }
-      started++;
       void this.runFollowupDrainLoop(sessionKey)
         .then((last) => {
           // #1305 — the last drained run's boundary: an auto-compact stop of it (or inside it) carries on.
           this.resumeIfAutoCompactStop(sessionKey, last, this.takeNestedAutoCompactStop(sessionKey, last));
           if (last) this.releaseDeferredGoalDriver(sessionKey, last);
           // Z 2026-12-18 — this drain's chain ended too (it reaches no `noteChainSettled`).
-          this.closeChain(sessionKey);
+          chainEnds(sessionKey, last?.outcome);
         })
         .catch((error) =>
           this.logger.error('Restart-cut follow-ups could not be drained', {
@@ -2096,6 +2095,7 @@ export class SlackHandler {
             error: (error as Error)?.message ?? String(error),
           }),
         );
+      if (this.isFollowupSlotHeld(sessionKey)) started++; // it claimed a row
     }
     return started;
   }
@@ -2117,10 +2117,14 @@ export class SlackHandler {
   /** Whether a person's message waits in the queue: the node is offline, or it is back and earlier ones still wait. */
   private waitsForNode(sessionKey: string, event: MessageEvent): boolean {
     const key = this.canonicalFollowupKey(sessionKey);
+    const session = this.claudeHandler?.getSessionByKey?.(key);
+    if (!session || session.terminated || cardNodeState(session) === undefined) return false;
+    // Slack may bring a message again after it waited and ran: the queue knows it.
+    const eventKey = `${event.channel}:${event.ts}`;
+    if (!event.routeContext && this.followupQueue?.list(key).some((item) => item.eventKey === eventKey)) return true;
     if (!this.isNodeAway(key) && !this.nodeLines.has(key)) return false;
     // Not what is to run instead of the card's work, nor on a card its safeguard stopped (a person lifts that first).
-    if (this.claudeHandler?.getSessionByKey?.(key)?.safeguardHalt) return false;
-    if (this.parseSteerPrompt(event) !== undefined) return false;
+    if (session.safeguardHalt || this.parseSteerPrompt(event) !== undefined) return false;
     // A halt only a person lifts would hold it for good — unless it is their answer to the question that halted.
     const halt = this.followupDispatcher?.drainHalt(key);
     if (halt === undefined || halt.reason === 'error') return true;
@@ -2135,25 +2139,18 @@ export class SlackHandler {
     // What a broken run left in the queue is parked, as before any new message; rows that wait for the node are not.
     const leftBehind = this.nodeLines.has(key) ? [] : this.parkRowsLeftBehind(sessionKey, event);
     if (leftBehind.length > 0) this.showParkedRows(sessionKey, leftBehind);
-    this.reopenAfterError(key);
+    const before = new Set(this.queuedRows(key).map((item) => item.id));
     const stored = this.enqueueFollowup(key, event, say);
-    // Stored — or refused, and the thread is told — before its first await: a message that comes now finds the line.
+    // Before its first await the row is there — or the queue refused it, or had it already: then nothing changes.
     const session = this.claudeHandler?.getSessionByKey?.(key);
-    const rows = this.queuedRows(key);
-    if (session && rows.length > 0) {
+    if (session && this.queuedRows(key).some((item) => !before.has(item.id))) {
+      this.reopenAfterError(key);
       if (this.claudeHandler.isSleeping?.(session.channelId, session.threadTs)) {
         this.claudeHandler.wakeFromSleep(session.channelId, session.threadTs);
       }
       if (session.resumeHeldAt !== undefined) {
         session.resumeHeldAt = undefined; // the word that ends 재개 대기: a restart meanwhile does not ask for it again
         this.claudeHandler.saveSessions();
-      }
-      if (this.isNodeRetryArmed(key)) {
-        // That turn goes first, and reads the thread: it is handed the messages, as a running turn is.
-        const known = new Set(this.followupSteerOnOpen.get(key)?.map((row) => row.itemId));
-        for (const { id } of rows.filter((row) => !known.has(row.id))) {
-          this.waitForTurnOpen(key, { rowKey: key, itemId: id, what: 'Message to an offline node' });
-        }
       }
       const line = this.watchNodeLine(key);
       if (!this.isNodeAway(key)) this.lookAtNodeLine(key);
@@ -2198,7 +2195,9 @@ export class SlackHandler {
 
   private lookAtNodeLine(key: string): void {
     try {
-      this.sweepNodeLine(key);
+      // The timer runs in the language of whoever started it.
+      const owner = this.claudeHandler?.getSessionByKey?.(key)?.ownerId ?? '';
+      runWithDisplayLang(userSettingsStore.getUserDisplayLanguage(owner), () => this.sweepNodeLine(key));
     } catch (error) {
       this.logger.warn('Messages that wait for a node could not be looked at — next look in a minute', {
         sessionKey: key,
@@ -2227,21 +2226,28 @@ export class SlackHandler {
   private sweepNodeLine(key: string): void {
     const line = this.nodeLines.get(key);
     const session = this.claudeHandler?.getSessionByKey?.(key);
-    if (line && session) this.parkOldNodeRows(key, line, session);
-    if (!line || !session || session.terminated || !this.shouldDeferGoalDriver(key)) {
+    if (!line || !session || session.terminated) {
+      this.nodeLines.delete(key);
+      return;
+    }
+    this.parkOldNodeRows(key, line, session);
+    if (this.nodeHoldsLine(key)) {
+      line.looks = this.isNodeAway(key) ? 0 : line.looks + 1;
+      return;
+    }
+    if (!this.shouldDeferGoalDriver(key)) {
       this.endNodeLine(key);
       return;
     }
     // Handed to a turn that runs: should it fail, they are this line's again.
     if (this.queuedRows(key).length === 0) return;
-    if (this.nodeHoldsLine(key)) {
-      line.looks = this.isNodeAway(key) ? 0 : line.looks + 1;
-      return;
-    }
     this.reopenAfterError(key);
-    // A halt that still stands is the person's: lifting it drains the line.
+    // A halt that still stands is the person's: lifting it drains the line. A row that could not be claimed (its save
+    // failed) is tried again at the next look.
     const halted = this.followupDispatcher?.drainHalt(key) !== undefined;
-    if (halted || this.drainIdleRestartRequeued([key]) > 0) this.nodeLines.delete(key);
+    if (halted || this.drainIdleRestartRequeued([key], (k, end) => this.noteChainSettled(k, end)) > 0) {
+      this.nodeLines.delete(key);
+    }
   }
 
   /**
@@ -9079,7 +9085,7 @@ export class SlackHandler {
 
     let last: RunReport | undefined;
     for (;;) {
-      if (this.isNodeAway(sessionKey)) {
+      if (this.nodeHoldsLine(sessionKey)) {
         this.watchNodeLine(sessionKey);
         break;
       }
@@ -11307,7 +11313,11 @@ export class SlackHandler {
     };
 
     try {
-      await this.handleMessage(syntheticEvent, realSay);
+      const run = this.handleMessage(syntheticEvent, realSay);
+      // It reads the thread, so it is handed the messages that waited for the node with it, as a running turn is.
+      const key = this.canonicalFollowupKey(this.claudeHandler.getSessionKey(session.channelId, session.threadTs));
+      if (cardNodeState(this.claudeHandler.getSessionByKey?.(key))) this.handQueuedFollowupsToLiveTurn(key);
+      await run;
     } finally {
       unwatch();
     }
