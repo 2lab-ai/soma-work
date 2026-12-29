@@ -719,6 +719,11 @@ function settleIncidentAttemptOnLoad(session: ConversationSession): { attemptId:
   return { attemptId, owed };
 }
 
+/** A retry is armed that brings a person the messages the card's offline node missed. */
+function awaitsNode(session: { pendingRetryAt?: number; nodeMissed?: unknown }): boolean {
+  return typeof session.pendingRetryAt === 'number' && !!session.nodeMissed;
+}
+
 /** A persisted `nodeMissed` back as the session carries it — a person and the `ts` of their messages, else nothing. */
 function restoreNodeMissed(raw: unknown): ConversationSession['nodeMissed'] {
   const missed = raw as { user?: unknown; ts?: unknown } | null | undefined;
@@ -3469,7 +3474,8 @@ export class SessionRegistry {
     // would leak the previous goal into the fresh conversation. Mirrors the
     // saveSessions() guard which now persists `sessionId || handoffContext
     // || goal` (#959).
-    if (!session || (!session.sessionId && !session.goal)) {
+    // So does one that waits for its card's node with a message of the conversation before.
+    if (!session || (!session.sessionId && !session.goal && session.nodeMissed === undefined)) {
       return false;
     }
 
@@ -3901,6 +3907,8 @@ export class SessionRegistry {
       // a long autonomous turn would otherwise be put to sleep (and its work dirs
       // removed) mid-run once a short policy is set.
       if (session.activityState === 'working') continue;
+      // Nor is a card that waits for its node: it was promised to go on, a day at most.
+      if (awaitsNode(session)) continue;
 
       // Stage 2: Active sessions - check if idle past the policy limit → transition to Sleep.
       // The idle clock starts at the later of the last input and an unstar (idleSinceMs).
@@ -4742,7 +4750,7 @@ export class SessionRegistry {
           // A session with an active goal is resumed after restart (resumeActiveGoals),
           // which runs turns without waking a sleeper — leave it awake for that.
           const hasActiveGoal = serialized.goal?.status === 'active';
-          if (sessionAge >= maxAge && !hasActiveGoal) {
+          if (sessionAge >= maxAge && !hasActiveGoal && !awaitsNode(serialized)) {
             sleptOnLoad = true;
             sleptOnLoadCount++;
             sleepStartedAt = new Date(now);

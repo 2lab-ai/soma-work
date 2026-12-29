@@ -20,6 +20,7 @@ import {
   parseFollowupItemActionValue,
 } from '@soma/slack/followup-queue-blocks';
 import { parseFollowupQueueSnapshot } from '@soma/slack/followup-queue-store';
+import { adoptSdkSessionId } from '@soma/slack/session-usage-math';
 import { getMetricsEmitter } from '../metrics/event-emitter';
 import { setUserNodeDirectory } from '../remote-node-placement';
 import { parseRemoteNodesConfig, setRemoteNodesConfig } from '../remote-nodes-config';
@@ -3067,6 +3068,11 @@ describe('SlackHandler — follow-up queue host', () => {
         undefined,
       );
       expect(registrySession.nodeMissed).toBeUndefined();
+      expect(handlerAny.slackApi.postSystemMessage).toHaveBeenCalledWith(
+        'C123',
+        expect.stringMatching(/<@U_GUEST>.*다시 보내 주세요/),
+        { threadTs: '111.222' },
+      );
       registrySession.nodeMissed = { user: 'U_OWNER', ts: ['300.2'] };
       handlerAny.noteSessionStop(SESSION_KEY, 'user-stop');
       expect(registrySession.nodeMissed).toBeUndefined();
@@ -3150,6 +3156,37 @@ describe('SlackHandler — follow-up queue host', () => {
       await handler.notifyCrashRecovery();
       await vi.advanceTimersByTimeAsync(20_000);
       expect(ran.map((r) => [r.user, r.text.includes('300.1')])).toEqual([['U_OWNER', named]]);
+      const asked = vi
+        .mocked(handlerAny.slackApi.postSystemMessage)
+        .mock.calls.filter((c: any) => c[1].includes(`<@${user}>`));
+      expect(asked).toHaveLength(named ? 0 : 1); // whose wait gives way is told, never dropped in silence
+    });
+
+    it('a fresh conversation (`/new`) waits too: the id its first turn brings meanwhile does not end the wait', async () => {
+      registrySession.sessionId = undefined;
+      await send({ text: '작업 진행', ts: '300.1' });
+      adoptSdkSessionId(registrySession, 'sid-new'); // another turn ran before the next look
+      expect(handlerAny.isNodeRetryArmed(SESSION_KEY)).toBe(true);
+      await nodeBack();
+      expect(ran).toEqual([{ user: 'U_OWNER', text: expect.stringContaining('(ts): 300.1\n') }]);
+    });
+
+    it('a stop while the resume runs: a later resume does not start the stopped message again', async () => {
+      registrySession.nodeMissed = { user: 'U_OWNER', ts: ['300.1'] }; // its retry fired: no marker any more
+      handlerAny.noteSessionStop(SESSION_KEY, 'user-stop');
+      expect(registrySession.nodeMissed).toBeUndefined();
+    });
+
+    it('a turn already runs when the bot goes over the goals after a restart: the wait stays, behind that turn', async () => {
+      await send({ text: '작업 진행', ts: '300.1' });
+      registrySession.goal = { goalId: 'g', objective: '끝까지', status: 'active', continuationCount: 0 };
+      claudeHandler.getAllSessions = vi.fn(() => new Map([[SESSION_KEY, registrySession]]));
+      handler.setGoalTurnSettledHandler(vi.fn());
+      const driven = vi.spyOn(handlerAny.occupancy, 'driven').mockReturnValue(true);
+      handler.resumeActiveGoals();
+      driven.mockRestore();
+      expect(registrySession.pendingRetryAt).toBeDefined();
+      expect(registrySession.nodeMissed).toEqual({ user: 'U_OWNER', ts: ['300.1'] });
     });
 
     it('the goal’s own continuation waits too', async () => {

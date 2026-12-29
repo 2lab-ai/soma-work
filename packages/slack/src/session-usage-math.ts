@@ -338,9 +338,19 @@ export function toTurnUsage<U extends TurnUsageInput>(
  * genuinely pre-baseline session keeps its missing baseline.
  */
 export function adoptSdkSessionId(
-  session: { sessionId?: string; sdkUsageBaseline?: SdkUsageBaseline },
+  session: {
+    sessionId?: string;
+    sdkUsageBaseline?: SdkUsageBaseline;
+    pendingRetryAt?: number;
+    pendingRetrySessionId?: string;
+    nodeMissed?: unknown;
+  },
   sdkSessionId: string,
 ): void {
+  // A wait for the card's node armed before the conversation had an id is this conversation's: its reset drops the wait.
+  if (!session.sessionId && session.pendingRetryAt !== undefined && session.nodeMissed) {
+    session.pendingRetrySessionId = sdkSessionId;
+  }
   if (session.sessionId !== sdkSessionId) {
     session.sdkUsageBaseline = { sdkSessionId, models: {} };
   }
