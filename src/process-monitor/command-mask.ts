@@ -237,7 +237,9 @@ export function holdsSecret(text: string): boolean {
 
 /** A known shape of a key is in it. For names, which hold no other secret. */
 export function holdsKey(text: string): boolean {
-  return maskKeys(text) !== text;
+  // A name joins its parts with `_`, which is no break between words: `key_sk-…`. So each part is read as a beginning.
+  const from = [0, ...[...text.matchAll(/_(?=[A-Za-z])/g)].map((at) => at.index + 1)];
+  return from.some((at) => maskKeys(text.slice(at)) !== text.slice(at));
 }
 
 /** Quote a word that holds a space, so exact argv reads back as the arguments it was. */

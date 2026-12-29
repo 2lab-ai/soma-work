@@ -188,6 +188,15 @@ export function effectiveViewerUrl(): string {
   return configured;
 }
 
+/** The host of {@link effectiveViewerUrl}, for origin checks: a proxy can write its own `Host`. */
+export function viewerHosts(): string[] {
+  try {
+    return [new URL(effectiveViewerUrl()).host];
+  } catch {
+    return [];
+  }
+}
+
 /** True when cookies should carry `Secure` (the effective origin is https). */
 export function isSecureViewerOrigin(): boolean {
   try {

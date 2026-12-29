@@ -436,7 +436,10 @@ describe('the section’s data and the element’s requests (convPaint, convRetr
   });
 
   it('a subagent’s tab paints its own 지시와 답변 on the same element', () => {
-    expect(paint({ _panelAgent: 'a1' })).toEqual({ agent: true });
+    const now = vi.fn();
+    expect(paint({ _panelAgent: 'a1', paintConvNow: now })).toEqual({ agent: true });
+    // The main agent's turn is not the subagent's: its block goes at once (.prd/49 D22).
+    expect(now).toHaveBeenCalledWith(null, false);
   });
 
   it('ui-load-older → loadMorePanelTurns (refused while nothing is older or a page is on its way); ui-retry → convRetry', () => {

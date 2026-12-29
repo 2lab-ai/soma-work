@@ -661,6 +661,8 @@ describe('ToolGroup', () => {
       'Authorization: Digest username="svc", response="demo-value"',
       'https://svc:demo-value@h',
       `Inspect ${' '.repeat(565)}https://alice:demo-value@example.test`,
+      `https://alice:${'z'.repeat(650)}@example.test`,
+      'q'.repeat(3_000),
       'tool "--password" demo-value -v',
       "tool '--api-key' 'demo-value'",
       'Bearer demo-value',
@@ -685,6 +687,14 @@ describe('ToolGroup', () => {
         .did(...read(`/tmp/glpat-${'ab12'.repeat(5)}.txt`))
         .text(),
     ).toBe('● Read file');
+    // A name joins its parts with `_`, which is no break to a pattern that looks for a word.
+    for (const key of [github, llmux, `github_pat_11${'A1b2'.repeat(6)}`, `sk_live_${'a1B2'.repeat(4)}`]) {
+      expect(
+        calls()
+          .did(...read(`/tmp/key_${key}.txt`))
+          .text(),
+      ).toBe('● Read file');
+    }
     const folders = calls()
       .did(...grep('P0', '/w/docs'))
       .did(...grep('P0', `/w/${github}`));
@@ -752,6 +762,27 @@ describe('ToolGroup', () => {
     expect(group.view(80, 0)?.header).toBe('● Ran commands ✗');
     group.finish('b', { ok: true });
     expect(group.view(80, 0)?.header).toBe('● Ran commands ✓ · 1 failed');
+  });
+
+  it('two runs of one command at a time: the row says how the one that ended last ended', () => {
+    const both = (order: string[], ...ends: Ended[]) => {
+      const { group } = calls();
+      for (const id of ['a', 'b']) group.start(id, 'Bash', { command: 'make' });
+      group.close();
+      for (const [i, id] of order.entries()) group.finish(id, ends[i]);
+      return group.view(80)?.header;
+    };
+    const failure = { ok: false, text: 'Exit code 2' };
+    expect(both(['b', 'a'], { ok: true }, failure)).toBe('● Exited 2 make ×2');
+    expect(both(['a', 'b'], { ok: true }, failure)).toBe('● Exited 2 make ×2');
+    expect(both(['b', 'a'], failure, { ok: true })).toBe('● Ran make ×2 · passed on the 2nd run ✓');
+  });
+
+  it('cuts a text between two characters and not within one', () => {
+    const header = calls()
+      .running(...grep(`${'x'.repeat(299)}𠮷b`))
+      .group.view(400)?.header;
+    expect(header).toBe(`● Searching ${'x'.repeat(299)}…`);
   });
 
   it('a named skill is read once it starts', () => {

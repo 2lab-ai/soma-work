@@ -40,6 +40,10 @@ describe('stepsOf reads a command as xfx does', () => {
       for (const n of [10, 50_000]) expect(() => stepsOf(`echo ${open.repeat(n)}x; ls -la`)).not.toThrow();
     }
     expect(stepsOf('echo "$(date)"; '.repeat(20_000)).last).toEqual(['echo']);
+    // Deep, and short enough to be read: what stands before it is named, and nothing after it.
+    for (const open of ['$( ', '"$( ', '<( ']) {
+      expect(stepsOf(`git status; echo ${open.repeat(1_500)}x; ls -la`).last, open).toEqual(['git status', 'echo']);
+    }
     expect(Date.now() - started).toBeLessThan(5_000);
   });
 
@@ -99,6 +103,7 @@ describe('stepsOf reads a command as xfx does', () => {
       ['sudo -iu deploy npm test; pwd', 'npm test, pwd'],
       ['if [[ "$mode" == \\]] || -f package.json ]]; then npm test; fi; pwd', 'npm test, pwd'],
       ['git --git-dir .git --work-tree . status --short; pwd', 'git status, pwd'],
+      ['gh -R owner/name pr view 7; gh --repo owner/name issue list', 'gh pr view, gh issue list'],
       ["bash -o noexec -c 'npm run build'; pwd", 'bash, pwd'],
       ['for ((i=0; i<2; i++)); do npm test; done; ((n++)); pwd', 'npm test, pwd'],
       ["bash -c $'npm ci\\nnpm test'", 'npm ci, npm test'],

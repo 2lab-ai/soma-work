@@ -53,8 +53,8 @@ const HEADER_KINDS = 3;
 const BODY_CELLS = 8;
 /** The longest argument or name kept of a call. */
 const TEXT_MAX = 300;
-/** The longest argument read. */
-const TEXT_READ_MAX = 8 * 1024;
+/** The longest argument a row quotes the front of: all of it is looked at first. */
+const QUOTED_MAX = 2 * 1024;
 /** The tools whose short commands show as they are: they look at files or move them, and take no script and no password. */
 const PLAIN_TOOLS = new Set(
   'basename cat cd cp cut date df diff dirname du egrep fgrep file grep head ls mkdir mv nl ps pwd readlink realpath rg rm sleep sort stat tail test touch tree uniq wc which'.split(
@@ -174,13 +174,16 @@ const TOOLS: ReadonlyMap<string, ToolWords> = new Map(
 );
 /** A tool whose name holds a key. */
 const NAMELESS = tool('other', undefined, 'Using', 'Used', 'use', 'a tool');
+const nameless = (name: string): boolean => name.split('__').some(holdsKey);
+/** A tool's name for whoever may not see what it is called with, as short as the card says it. */
+export const toolName = (name: string): string => (nameless(name) ? NAMELESS.unnamed : name.slice(0, 80));
 /** The list of tasks is no work: the task in hand has its own place on the line. */
 const HIDDEN = new Set(['TodoWrite']);
 
 function wordsFor(name: string): ToolWords {
   const known = TOOLS.get(name);
   if (known) return known;
-  if (name.split('__').some(holdsKey)) return NAMELESS;
+  if (nameless(name)) return NAMELESS;
   const mcp = /^mcp__(.+?)__(.+)$/.exec(name);
   if (!mcp) return tool('other', undefined, 'Using', 'Used', 'use', clip(name));
   // Never its arguments: the server's name once, then what the tool does.
@@ -224,13 +227,11 @@ const isCommand = (call: Call): boolean => call.words.kind === 'command';
 const commandFailed = (call: Call): boolean => isCommand(call) && failed(call) && call.state !== 'failed';
 
 const flat = (text: string): string => text.replace(/\s+/g, ' ').trim();
-const clip = (text: string): string => (text.length > TEXT_MAX ? `${text.slice(0, TEXT_MAX)}…` : text);
-/** A text as a row may quote it, or `instead`. More of it is looked at than any row has room for. */
-const quoted = (text: string, instead = ''): string => {
-  if (text.length > TEXT_READ_MAX) return instead;
-  const line = flat(text).slice(0, 2 * TEXT_MAX);
-  return holdsSecret(line) ? instead : clip(line);
-};
+const clip = (text: string): string =>
+  text.length > TEXT_MAX ? `${text.slice(0, TEXT_MAX).replace(/[\ud800-\udbff]$/, '')}…` : text;
+/** A text as a row may quote it, or `instead`. */
+const quoted = (text: string, instead = ''): string =>
+  text.length > QUOTED_MAX || holdsSecret(flat(text)) ? instead : clip(flat(text));
 /** A file or a folder: its name is its own, but for a known key. */
 const quotedPath = (path: string, instead: string): string => {
   const line = flat(path.slice(0, 2 * TEXT_MAX));
@@ -490,8 +491,8 @@ class Row {
   /** Runs of it that failed. */
   failures = 0;
   /** The files, skills or patterns it names, each once, the latest last. */
-  private names: Call[] = [];
-  private folders: string[] = [];
+  private readonly names = new Map<string | undefined, Call>();
+  private readonly folders = new Set<string>();
   /** The commands of a row that names the steps of several. */
   private commands: Call[] = [];
   private changes: LineChanges = { added: 0, removed: 0 };
@@ -524,15 +525,17 @@ class Row {
     if (call.state === 'running') this.running += 1;
     if (commandFailed(call)) this.failures += 1;
     const shared = this.same.slice(0, this.same.indexOf(':'));
-    // One that finishes first does not hide one that still runs.
-    if (settled(this.call) || !settled(call)) this.call = call;
+    // One that finishes first does not hide one that still runs; of two that ended, the last to end says how it went.
+    if (!settled(call) || (settled(this.call) && (call.ended ?? 0) > (this.call.ended ?? 0))) this.call = call;
     this.index = index;
     if (shared === 'read' || shared === 'skill' || shared === 'glob' || shared === 'grep') {
-      this.names = [...this.names.filter((known) => known.target !== call.target), call];
+      this.names.delete(call.target);
+      this.names.set(call.target, call);
     }
     if (shared === 'glob' || shared === 'grep') {
       const folder = call.folder ?? '';
-      this.folders = [...this.folders.filter((known) => known !== folder), folder];
+      this.folders.delete(folder);
+      this.folders.add(folder);
     }
     if (shared === 'change') {
       this.changes.added += call.lines?.added ?? 0;
@@ -573,7 +576,7 @@ class Row {
 
   private text(cols: number): { body: string; tail: string } {
     if (this.preparing > 0 && this.call.state === 'pending') return this.preparingText(cols);
-    if (this.names.length > (this.call.words.kind === 'skill' ? 0 : 1)) return { body: this.nameList(cols), tail: '' };
+    if (this.names.size > (this.call.words.kind === 'skill' ? 0 : 1)) return { body: this.nameList(cols), tail: '' };
     if (this.commands.length > 0) return this.commandsText(cols);
     return this.ownText();
   }
@@ -583,8 +586,8 @@ class Row {
     const preparing = this.preparing > 0;
     const { words } = this.call;
     const verb = preparing ? `Preparing to ${words.base}` : this.running > 0 ? words.running : words.done;
-    const head = `${verb}${words.kind === 'skill' && this.names.length > 1 ? 's' : ''} `;
-    const names = this.names.map((call) => call.name);
+    const head = `${verb}${words.kind === 'skill' && this.names.size > 1 ? 's' : ''} `;
+    const names = [...this.names.values()].map((call) => call.name);
     const all = `${head}${names.join(', ')}`;
     if (cells(all) <= cols) return all;
     let used = cells(head);
@@ -614,7 +617,7 @@ class Row {
 
   /** A row whose latest call the model is still writing. */
   private preparingText(cols: number): { body: string; tail: string } {
-    if (this.names.length > 1 && this.preparing === this.calls) return { body: this.nameList(cols), tail: '' };
+    if (this.names.size > 1 && this.preparing === this.calls) return { body: this.nameList(cols), tail: '' };
     const completed = this.calls - this.preparing - this.running;
     const one = this.callWords();
     let body = one;
@@ -668,8 +671,8 @@ class Row {
 
   /** A row that says what one call did, and how many did it. */
   private ownText(): { body: string; tail: string } {
-    const several = this.folders.length > 1;
-    const body = `${this.callWords()}${several ? ` in ${folderNames(this.folders)}` : ''}`;
+    const several = this.folders.size > 1;
+    const body = `${this.callWords()}${several ? ` in ${folderNames([...this.folders])}` : ''}`;
     return { body, tail: `${changesFile(this.call) ? counts(this.changes) : ''}${this.note(several)}` };
   }
 
