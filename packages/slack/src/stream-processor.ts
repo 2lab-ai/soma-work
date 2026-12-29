@@ -990,8 +990,8 @@ export class AgentStreamProcessor {
    * A result with no `finalText` then ends the turn silent, as one naming the placeholder does.
    */
   private lastTextWasSilence = false;
-  /** The turn answered already and stays open for its background work (an `answer` event, .prd/49 D18). */
-  private answeredOpen = false;
+  /** The turn answered already: a `final` was recorded. It may stay open for its background work (.prd/49 D18). */
+  private answered = false;
   /**
    * Max ms between iterator `.next()` resolutions before
    * {@link StreamCallbacks.onIdleTimeout} fires and the loop returns
@@ -1067,6 +1067,7 @@ export class AgentStreamProcessor {
     } else {
       this.settleNarration(context);
     }
+    this.answered = true;
     if (segment) segment.answered = true;
     this.writeWorkLog(context, { kind: 'final', text });
   }
@@ -1077,7 +1078,7 @@ export class AgentStreamProcessor {
    * reporting, not a person waiting for a reply.
    */
   private silenceCounts(context: StreamContext): boolean {
-    return context.isUserInputTurn === false || this.answeredOpen;
+    return context.isUserInputTurn === false || this.answered;
   }
 
   /** Spec 12 — hand one agent-tree event to the host; a throw is swallowed. */
@@ -1207,7 +1208,7 @@ export class AgentStreamProcessor {
     this.lastShownSegment = undefined;
     this.pendingNarration = undefined;
     this.slackTextPosted = false;
-    this.answeredOpen = false;
+    this.answered = false;
     this.lastTextWasSilence = false;
     // Note: per-turn state fields (_lastAssistantTurnUsage, _lastToolName,
     // _endTurnInfo, _sdkResultError) are NOT reset
@@ -1528,8 +1529,10 @@ export class AgentStreamProcessor {
             break;
           case 'answer':
             await flushAll();
-            await this.settleAnswer(event.finalText, context, currentMessages, undefined, undefined);
-            this.answeredOpen = true;
+            await this.settleAnswer(event.finalText, context, currentMessages, undefined, undefined, true);
+            // What follows is a new part of the turn, with an answer of its own to fall back on.
+            this.slackTextPosted = false;
+            this.lastWithheld = undefined;
             if (context.turnId) context.threadPanel?.answered?.(context.turnId);
             break;
           case 'result': {
@@ -2497,7 +2500,8 @@ export class AgentStreamProcessor {
 
   /**
    * What the turn answered: post it if Slack does not have it yet, record it as `final` once. Called at the turn's end
-   * (`result`) and for each answer of a turn that stays open (`answer`) — the end then names an answer already given.
+   * (`result`) and for each answer of a turn that stays open (`answer`, `staysOpen`). The end may name an answer given
+   * already, and then adds nothing; an `answer` never does — the same words are said again.
    */
   private async settleAnswer(
     finalResult: string,
@@ -2505,6 +2509,7 @@ export class AgentStreamProcessor {
     currentMessages: string[],
     usage: UsageData | undefined,
     durationMs: number | undefined,
+    staysOpen = false,
   ): Promise<void> {
     // A host-started turn that ends on a placeholder for "no message" ends
     // silent: no answer, no `final`, and no withheld narration standing in.
@@ -2514,9 +2519,14 @@ export class AgentStreamProcessor {
       (finalResult.trim() ? textIsSilencePlaceholder(finalResult) : this.lastTextWasSilence);
     // A finalText that differs from a suppressed leak only by whitespace is
     // that same leak — matched trimmed, so it is not logged a second time.
-    const known = finalResult
+    const named = finalResult
       ? (this.segments.get(finalResult) ?? this.suppressedByTrimmed.get(finalResult.trim()))
       : undefined;
+    if (named?.answered && !staysOpen) {
+      this.lastShownSegment = named;
+      return;
+    }
+    const known = named?.answered ? undefined : named;
     if (endsSilent) {
       // Kept in the turn's text like a streamed placeholder; nothing posted.
       if (finalResult.trim() && !known) currentMessages.push(stripEchoedDisplayLangTag(finalResult));
@@ -2527,7 +2537,7 @@ export class AgentStreamProcessor {
       // The answer already streamed as a segment: its directives fired then.
       // A suppressed leak is never the answer: it was recorded as `error`.
       if (known.fate !== 'suppressed' && known.shown.trim()) {
-        if (!known.answered) this.emitFinal(context, known.shown, known);
+        this.emitFinal(context, known.shown, known);
         if (this.mayPromoteWithheld(known, context)) {
           // Spec 10 §3.2-3: kept off Slack as narration, but it IS the final
           // answer — post it once, without dispatching its directives again.

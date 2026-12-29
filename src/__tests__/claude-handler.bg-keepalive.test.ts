@@ -464,6 +464,11 @@ describe('ClaudeHandler background-agent keepalive (#257)', () => {
     const first = frames.findIndex((f) => (f as { subtype?: unknown }).subtype === HELD_ANSWER_SUBTYPE);
     // Right behind the words it settles, before anything of the turn that goes on.
     expect(frames[first - 1]).toEqual(WAITING);
+    const second = frames.findIndex((f) => (f as { result?: unknown }).result === 'ONE DONE');
+    expect(second).toBeGreaterThan(frames.findIndex((f) => typeOf(f) === 'assistant' && textOf(f) === 'ONE DONE'));
+    expect(second).toBeLessThan(
+      frames.findIndex((f) => (f as { uuid?: unknown }).uuid === `notification-${SECOND_AGENT_ID}-completed`),
+    );
 
     // The neutral stream: two answers, then the one result.
     script(newFakeCli());

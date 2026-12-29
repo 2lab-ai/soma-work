@@ -15,8 +15,8 @@ import type { WorkLogInput } from '../work-log';
 const text = (t: string) => ({ type: 'assistant_delta', text: t }) as AgentStreamEvent;
 const tool = { type: 'tool_call', toolCallId: 'tu', name: 'Bash', input: {} } as AgentStreamEvent;
 const answer = (finalText: string) => ({ type: 'answer', finalText }) as AgentStreamEvent;
-const result = (finalText?: string) =>
-  ({ type: 'result', stopReason: 'end_turn', ...(finalText === undefined ? {} : { finalText }) }) as AgentStreamEvent;
+const result = (finalText: string) =>
+  ({ type: 'result', stopReason: 'end_turn', finalText, durationMs: 900 }) as AgentStreamEvent;
 
 interface Opts {
   verbosity?: number;
@@ -122,6 +122,50 @@ describe('an answer given while the turn stays open', () => {
     expect(posts).toEqual(['Still running.', 'Still running.']);
   });
 
+  it('the same words given twice without being streamed are two answers; the end naming them is none', async () => {
+    const { posts, log } = await run(async function* () {
+      yield answer('Still running.');
+      yield answer('Still running.');
+      yield result('Still running.');
+    });
+    expect(posts).toEqual(['Still running.', 'Still running.']);
+    expect(log).toEqual([
+      ['final', 'Still running.'],
+      ['final', 'Still running.'],
+    ]);
+  });
+
+  it('a later part of the turn that ends on no text falls back on its own last words, never on earlier ones', async () => {
+    const after = (last: AgentStreamEvent[]) =>
+      run(async function* () {
+        yield text('Watching CI.');
+        yield answer('Watching CI.');
+        yield* last;
+        yield result('');
+      });
+    expect((await after([text('CI passed.'), tool])).posts).toEqual(['Watching CI.', 'CI passed.']);
+    expect((await after([tool])).posts).toEqual(['Watching CI.']);
+    const { posts } = await run(async function* () {
+      yield text('Let me look first.');
+      yield tool;
+      yield answer('Watching CI.');
+      yield tool;
+      yield result('');
+    });
+    expect(posts).toEqual(['Watching CI.']);
+  });
+
+  it('the end naming an earlier answer does not post what was said on the way after it', async () => {
+    const { posts } = await run(async function* () {
+      yield text('Watching CI.');
+      yield answer('Watching CI.');
+      yield text('Let me read the log.');
+      yield tool;
+      yield result('Watching CI.');
+    });
+    expect(posts).toEqual(['Watching CI.']);
+  });
+
   it('where the narration is shown anyway, an answer is not posted twice', async () => {
     const { posts } = await run(
       async function* () {
@@ -158,15 +202,18 @@ describe('an answer given while the turn stays open', () => {
 
   it('its footer reads the clock, not the length of one part of the turn', async () => {
     const buildFinalResponseFooter = vi.fn().mockResolvedValue('_footer_');
+    const seen: string[][] = [];
     const { posts } = await run(
-      async function* () {
+      async function* (now) {
         yield text('Merged.');
         yield answer('Merged.');
+        seen.push(now());
         yield result('Merged.');
       },
       { callbacks: { buildFinalResponseFooter } },
     );
-    expect(posts).toEqual(['Merged.\n\n_footer_']);
+    expect(seen).toEqual([['Merged.\n\n_footer_']]);
+    expect(posts).toEqual(seen[0]);
     expect(buildFinalResponseFooter).toHaveBeenCalledTimes(1);
     expect(buildFinalResponseFooter.mock.calls[0]?.[0]).toMatchObject({ durationMs: undefined });
   });
@@ -229,6 +276,16 @@ describe('silence after the answer', () => {
     const { posts } = await run(async function* () {
       yield text('No response requested.');
       yield answer('No response requested.');
+      yield result('No response requested.');
+    });
+    expect(posts).toEqual(['No response requested.']);
+  });
+
+  it('also after a part of the turn that answered nothing', async () => {
+    const { posts } = await run(async function* () {
+      yield tool;
+      yield answer('');
+      yield text('No response requested.');
       yield result('No response requested.');
     });
     expect(posts).toEqual(['No response requested.']);
