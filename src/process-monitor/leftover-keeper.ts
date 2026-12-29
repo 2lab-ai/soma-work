@@ -139,11 +139,9 @@ export async function findTasksOfFolders(
   const open = new Set(folders.map((f) => strayKey(f.ownerId, f.folder)));
   const tasks = new Map<string, TaskOfFolder>();
   const take = ({ sessionKey, ownerId, ownerName, title, sessionWorkingDir }: FolderTask) => {
-    // As text whatever it is: an archive is read from a file, and one bad record must not end the look for the others.
-    const folder = String(sessionWorkingDir ?? '')
-      .replace(/\/+$/, '')
-      .split('/')
-      .pop();
+    // An archive is whatever its file says: one bad record must not end the look for the others.
+    if (typeof ownerId !== 'string' || typeof sessionWorkingDir !== 'string') return;
+    const folder = sessionWorkingDir.replace(/\/+$/, '').split('/').pop();
     if (!folder || !open.delete(strayKey(ownerId, folder))) return;
     const meta = { ownerId, ...(ownerName ? { ownerName } : {}), ...(title ? { title } : {}) };
     tasks.set(strayKey(ownerId, folder), { sessionKey, meta });

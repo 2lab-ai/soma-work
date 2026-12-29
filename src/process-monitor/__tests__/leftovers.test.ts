@@ -597,7 +597,10 @@ describe('findTasksOfFolders (#1555)', () => {
   const madeLater = `session_${Date.now() + DAY}_b`;
   // Newest first, as the archive store reads them; all closed a day ago.
   const archived = [
-    { ...task('BAD', 'UA1', '깨진 기록', ''), sessionWorkingDir: 42 as unknown as string },
+    // Records no session wrote: neither value can even be turned into text.
+    { ...task('BAD', 'UA1', '깨진 기록', ''), sessionWorkingDir: { toString: null } as unknown as string },
+    { ...task('BAD', '', '깨진 기록', '/tmp/UA1/session_6_old'), ownerId: { toString: null } as unknown as string },
+    task('CLOSED', 'UA1', '전에 닫힘', '/tmp/UA1/session_5_live'),
     task('Y', 'UB2', '남의 것', '/tmp/UA1/session_6_old'),
     task('OLD', 'UA1', '다시 닫힘', '/tmp/UA1/session_6_old/'),
     task('OLDER', 'UA1', '처음 닫힘', '/tmp/UA1/session_6_old'),
@@ -623,9 +626,11 @@ describe('findTasksOfFolders (#1555)', () => {
 
   it('else the latest archived one of the same owner: one pass for all folders, over with the last one found', async () => {
     const { since, read } = store();
-    const folders = [at('UB2', madeLater), at('UA1', 'session_6_old'), at('UA1', 'session_6_old')];
+    const old = at('UA1', 'session_6_old');
+    const folders = [at('UB2', madeLater), old, at('UA1', 'session_5_live'), old];
     expect(await findTasksOfFolders(folders, live, since)).toEqual(
       new Map([
+        [strayKey('UA1', 'session_5_live'), { sessionKey: 'L', meta: { ownerId: 'UA1', title: '진행 중' } }],
         [strayKey('UA1', 'session_6_old'), { sessionKey: 'OLD', meta: { ownerId: 'UA1', title: '다시 닫힘' } }],
         [strayKey('UB2', madeLater), { sessionKey: 'B', meta: { ownerId: 'UB2', title: '다른 폴더' } }],
       ]),

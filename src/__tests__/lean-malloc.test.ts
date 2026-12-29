@@ -112,7 +112,7 @@ describe.skipIf(process.platform === 'win32')('the supervisor', () => {
   );
 
   it("keeps the operator's own values", async () => {
-    const operatorEnv = { MallocSpaceEfficient: '0', NODE_OPTIONS: '--max-semi-space-size=32' };
+    const operatorEnv = { MallocSpaceEfficient: '0', NODE_OPTIONS: '--conditions=own "--max_semi_space_size=32"' };
     expect(await start(operatorEnv)).toEqual({
       setting: '0',
       supervisor: supervisor.pid,
@@ -122,7 +122,9 @@ describe.skipIf(process.platform === 'win32')('the supervisor', () => {
   }, 60_000);
 
   it("takes no text inside another of the operator's options for a size", async () => {
-    const operatorEnv = { NODE_OPTIONS: '--conditions=own--max-semi-space-size=1' };
+    const operatorEnv = {
+      NODE_OPTIONS: '--conditions=own--max-semi-space-size=1 --conditions="own --max-semi-space-size=1"',
+    };
     expect(await start(operatorEnv)).toMatchObject({ flags: FLAGS });
   }, 60_000);
 });
