@@ -35,6 +35,7 @@
  */
 
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
+import { HELD_ANSWER_SUBTYPE } from '../held-answer';
 import { readUuidList, STEER_SETTLEMENT_SUBTYPE } from '../steer-settlement';
 import type { AgentContent, AgentStopReason, AgentStreamEvent, AgentUsage } from '../stream-types';
 import { isHealthyTurnResult } from '../turn-result-health';
@@ -583,6 +584,11 @@ export function createSdkMessageMapper(deps: SdkMessageMapperDeps): SdkMessageMa
 
     if (subtype === STEER_SETTLEMENT_SUBTYPE) {
       return mapSteerSettlement(m);
+    }
+
+    // The host's own frame too: an answer of a turn that stays open (`held-answer.ts`).
+    if (subtype === HELD_ANSWER_SUBTYPE) {
+      return typeof m.result === 'string' ? [{ type: 'answer', finalText: m.result }] : [];
     }
 
     if (subtype === 'command_lifecycle') {

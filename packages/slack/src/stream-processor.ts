@@ -141,6 +141,8 @@ export interface ThreadPanelFacade {
    * thread's order shows `otherwise` itself, in the text's place, when Slack took no chunk.
    */
   appendText(turnId: string, text: string | Promise<string>, otherwise?: () => Promise<unknown>): Promise<boolean>;
+  /** The turn answered and stays open: what it says next is a message of its own. */
+  answered?(turnId: string): void;
 }
 
 /**
@@ -373,6 +375,8 @@ interface SegmentFate {
   /** The text as the user reads it (directives stripped). */
   shown: string;
   fate: 'withheld' | 'settled' | 'suppressed';
+  /** Recorded as an answer already (`final`): the turn's end naming it again adds nothing. */
+  answered?: true;
 }
 
 /**
@@ -986,6 +990,8 @@ export class AgentStreamProcessor {
    * A result with no `finalText` then ends the turn silent, as one naming the placeholder does.
    */
   private lastTextWasSilence = false;
+  /** The turn answered already and stays open for its background work (an `answer` event, .prd/49 D18). */
+  private answeredOpen = false;
   /**
    * Max ms between iterator `.next()` resolutions before
    * {@link StreamCallbacks.onIdleTimeout} fires and the loop returns
@@ -1061,7 +1067,17 @@ export class AgentStreamProcessor {
     } else {
       this.settleNarration(context);
     }
+    if (segment) segment.answered = true;
     this.writeWorkLog(context, { kind: 'final', text });
+  }
+
+  /**
+   * Whether a placeholder for "no message" ({@link textIsSilencePlaceholder}) is silence here: in a turn the host
+   * started, and in any turn that answered already — what wakes the model after its answer is its own background work
+   * reporting, not a person waiting for a reply.
+   */
+  private silenceCounts(context: StreamContext): boolean {
+    return context.isUserInputTurn === false || this.answeredOpen;
   }
 
   /** Spec 12 — hand one agent-tree event to the host; a throw is swallowed. */
@@ -1191,6 +1207,7 @@ export class AgentStreamProcessor {
     this.lastShownSegment = undefined;
     this.pendingNarration = undefined;
     this.slackTextPosted = false;
+    this.answeredOpen = false;
     this.lastTextWasSilence = false;
     // Note: per-turn state fields (_lastAssistantTurnUsage, _lastToolName,
     // _endTurnInfo, _sdkResultError) are NOT reset
@@ -1508,6 +1525,12 @@ export class AgentStreamProcessor {
                 });
               }
             }
+            break;
+          case 'answer':
+            await flushAll();
+            await this.settleAnswer(event.finalText, context, currentMessages, undefined, undefined);
+            this.answeredOpen = true;
+            if (context.turnId) context.threadPanel?.answered?.(context.turnId);
             break;
           case 'result': {
             await flushAll();
@@ -2009,8 +2032,9 @@ export class AgentStreamProcessor {
     this.recordSegment(textContent, segment);
     // A host-started turn's placeholder for "no message" is silence: it stays
     // in the turn's text (the record and the goal read what the model wrote),
-    // but is never posted or logged as an answer. A user's turn posts it.
-    this.lastTextWasSilence = context.isUserInputTurn === false && textIsSilencePlaceholder(textContent);
+    // but is never posted or logged as an answer. A user's turn posts it — as
+    // its first answer ({@link silenceCounts}).
+    this.lastTextWasSilence = this.silenceCounts(context) && textIsSilencePlaceholder(textContent);
     if (this.lastTextWasSilence) {
       segment.shown = '';
       this.noteSaid(textContent, '');
@@ -2464,56 +2488,71 @@ export class AgentStreamProcessor {
       };
     } else {
       const finalResult = typeof event.finalText === 'string' ? event.finalText : '';
-      // A host-started turn that ends on a placeholder for "no message" ends
-      // silent: no answer, no `final`, and no withheld narration standing in.
-      const endsSilent =
-        context.isUserInputTurn === false &&
-        (finalResult.trim() ? textIsSilencePlaceholder(finalResult) : this.lastTextWasSilence);
-      // A finalText that differs from a suppressed leak only by whitespace is
-      // that same leak — matched trimmed, so it is not logged a second time.
-      const known = finalResult
-        ? (this.segments.get(finalResult) ?? this.suppressedByTrimmed.get(finalResult.trim()))
-        : undefined;
-      if (endsSilent) {
-        // Kept in the turn's text like a streamed placeholder; nothing posted.
-        if (finalResult.trim() && !known) currentMessages.push(stripEchoedDisplayLangTag(finalResult));
-        this.logger.debug('Host-started turn ended on a silence placeholder — nothing posted', {
-          sessionKey: context.sessionKey,
-        });
-      } else if (known) {
-        // The answer already streamed as a segment: its directives fired then.
-        // A suppressed leak is never the answer: it was recorded as `error`.
-        if (known.fate !== 'suppressed' && known.shown.trim()) {
-          this.emitFinal(context, known.shown, known);
-          if (this.mayPromoteWithheld(known, context)) {
-            // Spec 10 §3.2-3: kept off Slack as narration, but it IS the final
-            // answer — post it once, without dispatching its directives again.
-            // A throw here propagates out of process(); the turn fails on that
-            // error (handleError) and no leak recovery runs this turn.
-            known.fate = 'settled';
-            await this.postFinalAnswer(known.shown, context, usage, event.durationMs);
-          }
-          // Spec 10 §3.2-3: the final answer — or the host's question form,
-          // which is why it was not promoted — reached Slack this turn, so the
-          // turn did not end on a leak: this segment is terminal, and there is
-          // no `transportLeak` and no recovery (guardText agrees).
-          this.lastShownSegment = known;
-        }
-      } else if (finalResult) {
-        currentMessages.push(stripEchoedDisplayLangTag(finalResult));
-        await this.handleFinalResult(finalResult, context, usage, event.durationMs);
-      }
-      // Nothing reached Slack yet — no `finalText`, or one that showed nothing
-      // (directive-only / whitespace): the withheld narration is the answer.
-      // Never after a transport-error leak: the executor recovers that turn.
-      // Never when the turn chose silence.
-      if (!endsSilent && known?.fate !== 'suppressed') {
-        await this.postLastWithheldIfSilent(context, usage, event.durationMs);
-      }
+      await this.settleAnswer(finalResult, context, currentMessages, usage, event.durationMs);
       this.settleNarration(context);
     }
 
     return usage;
+  }
+
+  /**
+   * What the turn answered: post it if Slack does not have it yet, record it as `final` once. Called at the turn's end
+   * (`result`) and for each answer of a turn that stays open (`answer`) — the end then names an answer already given.
+   */
+  private async settleAnswer(
+    finalResult: string,
+    context: StreamContext,
+    currentMessages: string[],
+    usage: UsageData | undefined,
+    durationMs: number | undefined,
+  ): Promise<void> {
+    // A host-started turn that ends on a placeholder for "no message" ends
+    // silent: no answer, no `final`, and no withheld narration standing in.
+    // So does whatever follows an answer already given ({@link silenceCounts}).
+    const endsSilent =
+      this.silenceCounts(context) &&
+      (finalResult.trim() ? textIsSilencePlaceholder(finalResult) : this.lastTextWasSilence);
+    // A finalText that differs from a suppressed leak only by whitespace is
+    // that same leak — matched trimmed, so it is not logged a second time.
+    const known = finalResult
+      ? (this.segments.get(finalResult) ?? this.suppressedByTrimmed.get(finalResult.trim()))
+      : undefined;
+    if (endsSilent) {
+      // Kept in the turn's text like a streamed placeholder; nothing posted.
+      if (finalResult.trim() && !known) currentMessages.push(stripEchoedDisplayLangTag(finalResult));
+      this.logger.debug('Nothing to say but a silence placeholder — nothing posted', {
+        sessionKey: context.sessionKey,
+      });
+    } else if (known) {
+      // The answer already streamed as a segment: its directives fired then.
+      // A suppressed leak is never the answer: it was recorded as `error`.
+      if (known.fate !== 'suppressed' && known.shown.trim()) {
+        if (!known.answered) this.emitFinal(context, known.shown, known);
+        if (this.mayPromoteWithheld(known, context)) {
+          // Spec 10 §3.2-3: kept off Slack as narration, but it IS the final
+          // answer — post it once, without dispatching its directives again.
+          // A throw here propagates out of process(); the turn fails on that
+          // error (handleError) and no leak recovery runs this turn.
+          known.fate = 'settled';
+          await this.postFinalAnswer(known.shown, context, usage, durationMs);
+        }
+        // Spec 10 §3.2-3: the final answer — or the host's question form,
+        // which is why it was not promoted — reached Slack this turn, so the
+        // turn did not end on a leak: this segment is terminal, and there is
+        // no `transportLeak` and no recovery (guardText agrees).
+        this.lastShownSegment = known;
+      }
+    } else if (finalResult) {
+      currentMessages.push(stripEchoedDisplayLangTag(finalResult));
+      await this.handleFinalResult(finalResult, context, usage, durationMs);
+    }
+    // Nothing reached Slack yet — no `finalText`, or one that showed nothing
+    // (directive-only / whitespace): the withheld narration is the answer.
+    // Never after a transport-error leak: the executor recovers that turn.
+    // Never when the turn chose silence.
+    if (!endsSilent && known?.fate !== 'suppressed') {
+      await this.postLastWithheldIfSilent(context, usage, durationMs);
+    }
   }
 
   /**
@@ -2710,7 +2749,7 @@ export class AgentStreamProcessor {
       return;
     }
 
-    this.emitFinal(context, processedResult);
+    this.emitFinal(context, processedResult, segment);
     await this.postFinalAnswer(processedResult, context, usage, durationMs);
   }
 

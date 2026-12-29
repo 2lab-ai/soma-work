@@ -221,8 +221,8 @@ interface TurnState {
   /** Text handed to this turn, shown or still waiting. */
   textsGiven: number;
   /**
-   * A message of the model's own (`send_thread_message`) landed below this turn's stream (.prd/49 D9): what the turn
-   * says from then on goes below that message, as posts — never into the stream above it.
+   * A message of the model's own (`send_thread_message`) landed below this turn's stream (.prd/49 D9), or the turn
+   * answered there and goes on (D18): what the turn says from then on goes below, as posts — never into the stream.
    */
   overtaken?: boolean;
   /** Stands in while the turn shows nothing. */
@@ -703,6 +703,19 @@ export class TurnSurface {
       if (state.streamAsked) state.overtaken = true;
       state.line?.end();
     }
+  }
+
+  /**
+   * The turn answered and stays open for its background work (.prd/49 D18). What it says next, minutes or hours later,
+   * is news: a message of its own below, since words added to a message already read reach nobody. Takes effect behind
+   * the answer just given, which still goes into the open stream.
+   */
+  answered(turnId: string): void {
+    const state = this.turns.get(turnId);
+    if (!state) return;
+    void this.inThread(state.ctx, 'answered', async () => {
+      if (state.streamAsked) state.overtaken = true;
+    }).catch(() => undefined);
   }
 
   /**

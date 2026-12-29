@@ -181,6 +181,13 @@ A message, a file or a link the model put in the thread while its turn runs make
 (`TurnSurface.noteInterleaved`): later words and the completion card go below it as posts, and a stream message that
 never showed anything is deleted when it closes.
 
+An answer does not wait for the turn's end (.prd/49 D18). `ClaudeHandler` holds a turn's `result` while its background
+work runs (#257), and the thread shows an answer only when it knows it is one. So a result the hold goes on past leaves
+as a host-made frame (`src/agent-runtime/held-answer.ts`), which the mapper turns into the neutral `answer` event:
+`AgentStreamProcessor.settleAnswer` posts and records it by the rules of a turn's final text, and the `result` that ends
+the turn on the same answer adds nothing. `TurnSurface.answered` then puts whatever follows below, as a message of its
+own. Once a turn has answered, a placeholder for silence is silence, whoever started the turn.
+
 The dashboard conversation hears the same words as they are said (.prd/49 §4): each text segment
 (`StreamCallbacks.onAssistantText` → `AssistantSpeech.say`) and each message of the tool (`ThreadOutput` `voiceIn`)
 grows one answer turn marked `live` (`src/conversation/recorder.ts`, rules in `live-answer.ts`), pushed whole with every

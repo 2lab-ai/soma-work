@@ -123,6 +123,10 @@ export type AgentStreamEvent =
        */
       unhealthy?: true;
     }
+  // An answer given while the turn stays open for its background work: final
+  // for what was asked, but not the turn's end. No usage: `result` carries the
+  // turn's, once. The text of a later `answer` or of `result` may repeat it.
+  | { type: 'answer'; finalText: string }
   | { type: 'status'; status: 'working' | 'compacting' | 'compact_done' | string }
   | {
       type: 'compact_boundary';

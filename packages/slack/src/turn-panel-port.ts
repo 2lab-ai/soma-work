@@ -13,6 +13,7 @@ export type TurnPanelPort = Pick<
   ThreadPanel,
   | 'beginTurn'
   | 'appendText'
+  | 'answered'
   | 'endTurn'
   | 'failTurn'
   | 'isCompletionMarkerActive'
