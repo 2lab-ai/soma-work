@@ -3141,13 +3141,15 @@ describe('SlackHandler — follow-up queue host', () => {
     });
 
     it('Slack brings the message again after it ran: it does not run twice', async () => {
-      await send({ ts: '300.1', text: '배포해' });
+      await send({ ts: '300.1', event_ts: '300.1', text: '배포해' });
       await nodeBack();
       await wait(5 * MIN);
-      await send({ ts: '300.1', text: '배포해' });
+      await send({ ts: '300.1', event_ts: '300.1', text: '배포해' });
       await wait(5 * MIN);
       expect(texts()).toEqual(['배포해']);
       expect(states()).toEqual(['resolved']);
+      await send({ ts: '300.1', text: '$다른-스킬' }); // a button under that message is no second copy of it
+      expect(texts()).toEqual(['배포해', '$다른-스킬']);
     });
 
     it('a closed card takes none', async () => {

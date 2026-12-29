@@ -2119,9 +2119,10 @@ export class SlackHandler {
     const key = this.canonicalFollowupKey(sessionKey);
     const session = this.claudeHandler?.getSessionByKey?.(key);
     if (!session || session.terminated || cardNodeState(session) === undefined) return false;
-    // Slack may bring a message again after it waited and ran: the queue knows it.
-    const eventKey = `${event.channel}:${event.ts}`;
-    if (!event.routeContext && this.followupQueue?.list(key).some((item) => item.eventKey === eventKey)) return true;
+    // Slack may bring a message again after it waited and ran: the queue knows it. Only its own deliveries have an
+    // `event_ts`; the host sends under a message's ts, too (a menu's buttons, each a command of its own).
+    const delivery = 'event_ts' in event && !event.routeContext ? `${event.channel}:${event.ts}` : undefined;
+    if (delivery && this.followupQueue?.list(key).some((item) => item.eventKey === delivery)) return true;
     if (!this.isNodeAway(key) && !this.nodeLines.has(key)) return false;
     // Not what is to run instead of the card's work, nor on a card its safeguard stopped (a person lifts that first).
     if (session.safeguardHalt || this.parseSteerPrompt(event) !== undefined) return false;
@@ -11315,7 +11316,7 @@ export class SlackHandler {
     try {
       const run = this.handleMessage(syntheticEvent, realSay);
       // It reads the thread, so it is handed the messages that waited for the node with it, as a running turn is.
-      const key = this.canonicalFollowupKey(this.claudeHandler.getSessionKey(session.channelId, session.threadTs));
+      const key = this.canonicalFollowupKey(this.resolveFollowupSessionKey(syntheticEvent) ?? '');
       if (cardNodeState(this.claudeHandler.getSessionByKey?.(key))) this.handQueuedFollowupsToLiveTurn(key);
       await run;
     } finally {
