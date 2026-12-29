@@ -2239,7 +2239,7 @@ export class SlackHandler {
       return;
     }
     const deleted = cardNodeState(session) === 'removed';
-    this.parkNodeRows(key, session, deleted ? undefined : line);
+    if (!this.isFollowupSlotHeld(key)) this.parkNodeRows(key, session, deleted ? undefined : line);
     const left = this.shouldDeferGoalDriver(key);
     if (!deleted && this.nodeHoldsLine(key)) {
       // Cancelled or parked, and no goal waits with them: a later message begins its own wait.
@@ -2251,7 +2251,10 @@ export class SlackHandler {
       this.endNodeLine(key); // nothing is left, or lifting the halt drains what is
       return;
     }
-    this.followupDispatcher?.clearDrainHalt(key, 'recovered');
+    if (this.followupDispatcher?.drainHalt(key)) {
+      if (this.isNodeRetryArmed(key)) return; // the retry of what failed runs first, and its healthy end lifts the halt
+      this.followupDispatcher.clearDrainHalt(key, 'recovered');
+    }
     this.drainIdleRestartRequeued([key], (k, end) => this.noteChainSettled(k, end));
   }
 

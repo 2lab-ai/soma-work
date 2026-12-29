@@ -3363,9 +3363,13 @@ describe('SlackHandler — follow-up queue host', () => {
 
         // Nor is it handed to the resume of the lost turn.
         claudeHandler.steerTurn = vi.fn().mockReturnValue(true);
+        const boot = { rowKey: SESSION_KEY, itemId: items()[1].id, what: 'boot' }; // nor when a boot registered it
+        handlerAny.waitForTurnOpen(SESSION_KEY, boot);
+        const handed = vi.spyOn(handlerAny, 'waitForTurnOpen');
         const resumed = live();
         const run = handlerAny.autoResumeSession(registrySession);
         await wait(0);
+        expect(handed).not.toHaveBeenCalled();
         expect(claudeHandler.steerTurn).not.toHaveBeenCalled();
         resumed.end();
         await run;
@@ -3551,6 +3555,42 @@ describe('SlackHandler — follow-up queue host', () => {
         expect(texts()).toEqual(['긴 작업', '그 다음']);
       });
 
+      it('behind an error whose retry meets a rate limit: they run after that retry, not into the same limit', async () => {
+        online = true;
+        const turn = live();
+        const running = send({ ts: '300.1', text: '긴 작업' });
+        await wait(0);
+        await send({ ts: '300.2', text: '그 다음' });
+        let retries = 0;
+        vi.spyOn(handlerAny, 'autoResumeSession').mockImplementation(async () => {
+          if (++retries > 1) return handlerAny.drainFollowups(SESSION_KEY, { canDrain: true });
+          halt('error', 'rate limit');
+          return handlerAny.scheduleErrorRetry(registrySession, Date.now() + 40 * MIN, 40 * MIN, undefined);
+        });
+        handlerAny.scheduleErrorRetry(registrySession, Date.now() + 30_000, 30_000, undefined);
+        turn.end('lost');
+        await running;
+        await wait(35 * MIN);
+        expect(texts()).toEqual(['긴 작업']);
+        handlerAny.followupDispatcher.clearDrainHalt(SESSION_KEY, 'recovered'); // the healthy run does
+        await wait(10 * MIN);
+        expect(texts()).toEqual(['긴 작업', '그 다음']);
+      });
+
+      it('put back by a restart and a day old as the card’s own turn runs: not parked, the turn’s end runs it', async () => {
+        await send({ ts: '300.1', text: '긴 작업' });
+        const turn = live();
+        await nodeBack();
+        const { item } = queue().enqueue(SESSION_KEY, message({ ts: '300.2', text: '그 다음' }), {});
+        const [parked] = queue().parkItems(SESSION_KEY, [item.id], 'restart');
+        expect(queue().settleRestartCut(SESSION_KEY, item.id, parked.epoch, 'unread').ok).toBe(true);
+        await wait(25 * 60 * MIN);
+        expect(states()).toEqual(['dispatched', 'queued']);
+        turn.end();
+        await wait(0);
+        expect(texts()).toEqual(['긴 작업', '그 다음']);
+      });
+
       it('sent on (Retry, a boot) after the node was deleted: parked, not run into its refusal', async () => {
         queue().enqueue(SESSION_KEY, message({ ts: '300.1' }), {});
         setUserNodeDirectory({ isOnline: () => false, get: () => undefined } as any);
@@ -3572,8 +3612,11 @@ describe('SlackHandler — follow-up queue host', () => {
         await send({ ts: '300.2', text: '둘' });
         const deleted = { owner: 'U_OWNER', revokedAt: '2026-12-29T00:00:00Z' };
         setUserNodeDirectory({ isOnline: () => false, get: (id: string) => ({ id, ...deleted }) } as any);
+        online = false;
         turn?.end('lost');
         await running;
+        await send({ ts: '300.3', text: '셋' }); // refused at once, as on any card of a deleted node
+        expect(items()).toHaveLength(2);
         await wait(5 * MIN);
         expect(texts()).toEqual(turn ? ['긴 작업'] : []);
         expect(states()).toEqual(['paused', 'paused']);
