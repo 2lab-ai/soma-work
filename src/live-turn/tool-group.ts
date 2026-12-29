@@ -18,14 +18,15 @@
  * later one made good keeps its row (a command's says `passed on the 3rd run`, as there), reads and searches say that
  * they run, and only the newest rows show, because the block stands above the input box and does not scroll.
  *
- * What a row shows of a call is masked with the process list's rules ({@link shown}). A command shows its own words only
- * when it is a short one of everyday tools ({@link ownWords}); any other is named by the programs it runs, and a word
- * that does not look like a program's name is `command`.
+ * A text a row quotes — a pattern, a description, why something failed — shows whole or not at all: not when the process
+ * list's masks would touch it, or it says that a secret follows ({@link quoted}). A command shows its own words only when
+ * it is a short one of everyday tools ({@link ownWords}); any other is named by the programs it runs, and a word that
+ * does not look like a program's name is `command`.
  */
 
 import { createHash } from 'node:crypto';
 import { redactErrorText } from '@soma/common/logger';
-import { maskCommandLine, maskKeys, maskText, maskValues } from '../process-monitor/command-mask';
+import { announcesSecret, holdsKey, holdsSecret, maskCommandLine } from '../process-monitor/command-mask';
 import {
   COMMAND_READ_MAX,
   namedSteps,
@@ -59,7 +60,7 @@ const PLAIN_TOOLS = new Set(
 );
 /** The programs whose next words say what they do, or which script they run. After any other one a word can be anything. */
 const SAYS_MORE = new Set(
-  'apt aws az bash biome brew bun bundle cargo claude cmake composer conda dash deno docker dotnet eas fish flutter gcloud gem gh git go gradle helm just kubectl launchctl lerna llmux make mise mvn next node npm npx nx openssl perl php pip pip3 playwright pnpm podman poetry prisma python python3 ruby ruff rustup sh supabase swift systemctl task terraform turbo tsx uv vercel vite vitest wrangler xcodebuild xcrun yarn zig zsh'.split(
+  'apt aws az bash biome brew bun bundle cargo cmake composer conda dash deno docker dotnet eas fish flutter gcloud gem gh git go gradle helm just kubectl launchctl lerna llmux make mise mvn next node npm npx nx openssl perl php pip pip3 playwright pnpm podman poetry prisma python python3 ruby ruff rustup sh supabase swift systemctl task terraform turbo tsx uv vercel vite vitest wrangler xcodebuild xcrun yarn zig zsh'.split(
     ' ',
   ),
 );
@@ -75,6 +76,8 @@ const NESTED = new Set(
 );
 /** The programs that run another one of {@link SAYS_MORE}. */
 const RUNNERS = new Set(['bun', 'npx', 'pnpm', 'yarn']);
+/** The colours a terminal's text carries. */
+const ANSI = /\x1b\[[0-9;]*[A-Za-z]/g;
 /** How much of a call the model still writes is kept: its first arguments name it. */
 const PARTIAL_MAX = COMMAND_READ_MAX;
 
@@ -141,7 +144,7 @@ const EDIT = tool('edit', 'file_path', 'Editing', 'Edited', 'edit', 'file');
 const TOOLS: ReadonlyMap<string, ToolWords> = new Map(
   Object.entries({
     Read: tool('read', 'file_path', 'Reading', 'Read', 'read', 'file'),
-    Skill: tool('skill', 'skill', 'Reading skill', 'Read skill', 'load', 'skill'),
+    Skill: tool('skill', 'skill', 'Reading skill', 'Read skill', 'load skill', ''),
     Glob: tool('glob', 'pattern', 'Matching', 'Matched', 'match', 'pattern'),
     Grep: tool('grep', 'pattern', 'Searching', 'Searched', 'search', 'pattern'),
     LS: tool('list', 'path', 'Listing', 'Listed', 'list', '.'),
@@ -157,12 +160,15 @@ const TOOLS: ReadonlyMap<string, ToolWords> = new Map(
     WebSearch: tool('web', 'query', 'Searching the web for', 'Searched the web for', 'search the web for', '…'),
   }),
 );
+/** A tool whose name holds a key. */
+const NAMELESS = tool('other', undefined, 'Using', 'Used', 'use', 'a tool');
 /** The list of tasks is no work: the task in hand has its own place on the line. */
 const HIDDEN = new Set(['TodoWrite']);
 
 function wordsFor(name: string): ToolWords {
   const known = TOOLS.get(name);
   if (known) return known;
+  if (name.split('__').some(holdsKey)) return NAMELESS;
   const mcp = /^mcp__(.+?)__(.+)$/.exec(name);
   if (!mcp) return tool('other', undefined, 'Using', 'Used', 'use', clip(name));
   // Never its arguments: the server's name once, then what the tool does.
@@ -206,16 +212,22 @@ const commandFailed = (call: Call): boolean => isCommand(call) && failed(call) &
 
 const flat = (text: string): string => text.replace(/\s+/g, ' ').trim();
 const clip = (text: string): string => (text.length > TEXT_MAX ? `${text.slice(0, TEXT_MAX)}…` : text);
-/** A text as a row may show it. A longer one is cut first: the mask need not read what no row has room for. */
-const shown = (text: string): string => clip(maskText(flat(text.slice(0, 2 * TEXT_MAX))));
+/** A text as a row may quote it, or `instead`. A longer one is cut first: no row has room for the rest. */
+const quoted = (text: string, instead = ''): string => {
+  const line = flat(text.slice(0, 2 * TEXT_MAX));
+  return holdsSecret(line) ? instead : clip(line);
+};
 /** A file or a folder: its name is its own, but for a known key. */
-const shownPath = (path: string): string => clip(maskKeys(flat(path.slice(0, 2 * TEXT_MAX))));
+const quotedPath = (path: string, instead: string): string => {
+  const line = flat(path.slice(0, 2 * TEXT_MAX));
+  return holdsKey(line) ? instead : clip(line);
+};
 /** A step as a row names it: the word after a subcommand shows only where that one has its own. */
 const label = (step: string): string => {
   const [program, first, second] = step.split(' ');
-  if (!first || !SAYS_MORE.has(program)) return maskText(program);
   const nested = NESTED.has(`${program} ${first}`) || (RUNNERS.has(program) && SAYS_MORE.has(first));
-  return maskText(second && nested ? step : `${program} ${first}`);
+  const full = !first || !SAYS_MORE.has(program) ? program : second && nested ? step : `${program} ${first}`;
+  return quoted(full, quoted(program, UNNAMED));
 };
 
 /** A text for telling it from others: all of it counts, also of one too long to keep. */
@@ -248,15 +260,16 @@ function fieldOf(partial: string, field: string): string | undefined {
 }
 
 /**
- * A command's own words, masked; undefined unless they are few and are one command of a {@link PLAIN_TOOLS}: anything
- * else — a script, a variable, a second command, a redirection — can hold what the mask cannot tell from other text.
+ * A command's own words; undefined unless they are few and are one command of a {@link PLAIN_TOOLS}, with nothing in
+ * them a mask would touch. Anything else — a script, a variable, a second command, a redirection — can hold what the
+ * mask cannot tell from other text.
  */
 function ownWords(command: string): string | undefined {
   const words = command.trim();
   if (words.length > OWN_TEXT_MAX || /[$`\\\n]/.test(words)) return undefined;
   const bare = words.replace(/(?<=^|\s)(["'])[^"']*\1(?=\s|$)/g, 'quoted');
   if (/["'();&|<>]|(?:^|\s)#/.test(bare) || !PLAIN_TOOLS.has(bare.split(/\s+/)[0])) return undefined;
-  return maskCommandLine({ argv: [maskValues(words)], exact: false });
+  return holdsSecret(words) || maskCommandLine({ argv: [words], exact: false }) !== words ? undefined : words;
 }
 
 /** The host an address names, without a name and password in it. */
@@ -289,16 +302,19 @@ function describe(call: Call, get: (field: string) => unknown): void {
   }
   const ofFile = kind === 'read' || changesFile(call);
   call.target = identity(ofFile ? normalized(raw) : raw);
-  if (ofFile) call.name = shownPath(baseName(raw.slice(-2 * TEXT_MAX)));
+  if (ofFile) call.name = quotedPath(baseName(raw.slice(-2 * TEXT_MAX)), unnamed);
   else if (kind === 'command') {
     call.steps = stepsOf(raw, label);
     call.own = ownWords(raw);
-  } else if (kind === 'find') call.name = `${unnamed} for ${shown(raw)}`;
-  else if (call.tool === 'WebFetch') call.name = clip(maskKeys(hostOf(raw)) || unnamed);
-  else call.name = shown(raw);
+  } else if (call.tool === 'WebFetch') call.name = quotedPath(hostOf(raw), '') || unnamed;
+  else {
+    const said = quoted(raw);
+    call.name = kind === 'find' && said ? `${unnamed} for ${said}` : said || unnamed;
+  }
   if (kind === 'glob' || kind === 'grep') {
     const folder = get('path');
-    if (typeof folder === 'string') call.folder = shownPath(folder.slice(0, 2 * TEXT_MAX).replace(/\/+$/, '') || '/');
+    if (typeof folder === 'string')
+      call.folder = quotedPath(folder.slice(0, 2 * TEXT_MAX).replace(/\/+$/, '') || '/', 'folder');
   }
   if (kind === 'read') {
     const from = lineCount(get('offset'));
@@ -310,20 +326,20 @@ function describe(call: Call, get: (field: string) => unknown): void {
 
 /**
  * Why a call failed, in a few words: a command's last line, any other tool's first. An indented line goes on with the
- * one before it. The whole result is read, since a secret's name can stand far above its value; of one too long to read,
- * and of one with a private key in it, nothing is said.
+ * one before it. Nothing when a secret can be in the result: what announces one can stand far above it, so the whole
+ * result is looked at, and of one too long to read nothing is said. Nor after `set -x`, which prints every argument.
  */
 function reasonOf(call: Call, text: string): string {
-  if (text.length > REASON_READ_MAX || text.includes('PRIVATE KEY')) return '';
-  const said = text.replace(/^\s*Exit code \d+/, '').replace(/<\/?tool_use_error>/g, '');
-  // So does one after a line that ends in what announces a value.
-  const joined = said.replace(/\n[ \t]+(?=\S)/g, ' ').replace(/(?<=[:=]|\b(?:bearer|basic))[ \t]*\n(?=\S)/gi, ' ');
-  const lines = maskValues(joined)
+  if (text.length > REASON_READ_MAX) return '';
+  const said = text.replace(ANSI, '').replace(/\r\n?/g, '\n');
+  if (/^\++ /m.test(said) || announcesSecret(said) || redactErrorText(said) !== said) return '';
+  const lines = said
+    .replace(/^\s*Exit code \d+/, '')
+    .replace(/<\/?tool_use_error>/g, '')
+    .replace(/\n[ \t]+(?=\S)/g, ' ')
     .split('\n')
-    // What `set -x` prints is a command, which its row names already.
-    .filter((line) => line.trim() !== '' && !/^\++ /.test(line));
-  const line = (isCommand(call) ? lines[lines.length - 1] : lines[0]) ?? '';
-  return shown(redactErrorText(line.slice(0, 2 * TEXT_MAX)));
+    .filter((line) => line.trim() !== '');
+  return quoted((isCommand(call) ? lines[lines.length - 1] : lines[0]) ?? '');
 }
 
 /** The calls of one group, in the order they started. */
@@ -348,6 +364,7 @@ export class ToolGroup {
   /** The call is whole, and runs. */
   start(id: string, name: string, input: unknown): void {
     const call = this.put(id, name, 'running');
+    if (settled(call)) return;
     call.partial = undefined;
     const fields = input !== null && typeof input === 'object' ? (input as Record<string, unknown>) : {};
     describe(call, (field) => fields[field]);
@@ -427,10 +444,11 @@ export class ToolGroup {
   private put(id: string, name: string, state: State): Call {
     const known = this.find(id);
     if (known) {
-      known.state = state;
+      // Its result stands, should a frame of it come again.
+      if (!settled(known)) known.state = state;
       return known;
     }
-    const words = wordsFor(maskKeys(name));
+    const words = wordsFor(name);
     const call: Call = { id, tool: name, words, state, name: words.unnamed };
     if (!HIDDEN.has(name)) this.calls.push(call);
     this.forget();
@@ -557,9 +575,8 @@ class Row {
   }
 
   private text(cols: number): { body: string; tail: string } {
-    if (this.call.words.kind === 'skill' && this.names.length > 0) return { body: this.nameList(cols), tail: '' };
     if (this.preparing > 0 && this.call.state === 'pending') return this.preparingText(cols);
-    if (this.names.length > 1) return { body: this.nameList(cols), tail: '' };
+    if (this.names.length > (this.call.words.kind === 'skill' ? 0 : 1)) return { body: this.nameList(cols), tail: '' };
     if (this.commands.length > 0) return this.commandsText(cols);
     return this.ownText();
   }
@@ -568,10 +585,8 @@ class Row {
   private nameList(cols: number): string {
     const preparing = this.preparing > 0;
     const { words } = this.call;
-    let head = `${preparing ? `Preparing to ${words.base}` : this.running > 0 ? words.running : words.done} `;
-    if (words.kind === 'skill') {
-      head = `${settled(this.call) ? 'Read' : 'Reading'} skill${this.names.length > 1 ? 's' : ''} `;
-    }
+    const verb = preparing ? `Preparing to ${words.base}` : this.running > 0 ? words.running : words.done;
+    const head = `${verb}${words.kind === 'skill' && this.names.length > 1 ? 's' : ''} `;
     const names = this.names.map((call) => call.name);
     let used = cells(head);
     let kept = 0;
@@ -688,13 +703,10 @@ function rowsOf(calls: readonly Call[]): Row[] {
     const last = rows[rows.length - 1];
     if (isCommand(call)) {
       if (call.state === 'pending') {
-        // One the model still writes waits on the row it will most likely end on, so no row comes and goes. It does not
-        // cover a command that runs or one that failed: the header counts it.
-        const again = [...rows].reverse().find((row) => row.same === same && !failed(row.call));
-        const on =
-          again ?? (last?.ofCommands && !failed(last.call) && last.call.state !== 'started' ? last : undefined);
-        if (on) {
-          if (on.call.state !== 'running') on.prepare(call, index);
+        // One the model still writes waits on the row it will end on, the last. It does not cover a command that runs or
+        // one that failed: the header counts it.
+        if (last?.ofCommands && !failed(last.call) && last.call.state !== 'started') {
+          if (last.call.state !== 'running') last.prepare(call, index);
           continue;
         }
         if (last?.same === same) continue;
@@ -747,8 +759,8 @@ class Tally {
   /** Calls that go on in the background. */
   private readonly started = new Map<Work, number>();
   private writes = 0;
-  /** The latest command that ended failed: where the work ended, and not every try on the way. */
-  private lastFailed: boolean | undefined;
+  /** The latest command that ended: it says where the work ended, and not every try on the way. */
+  private last: Call | undefined;
   /** Calls that failed and are no command. */
   private otherFailures = 0;
 
@@ -767,7 +779,7 @@ class Tally {
       if (call.state === 'running') this.running.set(work, (this.running.get(work) ?? 0) + 1);
       if (call.state === 'started') this.started.set(work, (this.started.get(work) ?? 0) + 1);
       if (call.words.kind === 'write') this.writes += 1;
-      if (work === 'commands' && call.state !== 'running' && call.state !== 'started') this.lastFailed = failed(call);
+      if (work === 'commands' && call.state !== 'running' && call.state !== 'started') this.last = call;
       // One file read twice is one file; everything else counts by the call.
       const once = work === 'reads' || work === 'changes' || work === 'searches';
       const thing = once && call.target !== undefined ? `${call.words.kind === 'grep'}:${call.target}` : call.id;
@@ -838,17 +850,18 @@ class Tally {
     const hasCommands = first === 'commands' || commandsAt >= 0;
     // The mark says how the commands ended, so it shows only beside them.
     let mark = '';
-    if (!folded && this.lastFailed === true) mark = ' ✗';
-    else if (!folded && this.lastFailed === false && !open && !this.running.get('commands')) mark = ' ✓';
+    if (!folded && this.last && failed(this.last)) mark = ' ✗';
+    else if (!folded && this.last && !open && !this.running.get('commands')) mark = ' ✓';
     // The rows that ended on a failed command, and what failed in a row that is left out and does not say so itself.
     let failures = rows.filter((row) => commandFailed(row.call)).length;
     for (const row of left) {
       if (row.call.state === 'running') failures += row.failures;
       else if (failed(row.call) && !commandFailed(row.call)) failures += 1;
     }
-    // One alone needs no number beside the mark that says it.
+    // One alone needs no number beside the mark, when the mark is about that one.
+    const same = failures === 1 && rows.some((row) => row.call === this.last);
     const ends = (marked: boolean) => {
-      const count = marked && mark === ' ✗' && failures === 1 ? 0 : failures;
+      const count = marked && mark === ' ✗' && same ? 0 : failures;
       return `${count > 0 ? ` · ${count} failed` : ''}${preparingNote(this.pending)}`;
     };
     // Too wide: its last parts go first.

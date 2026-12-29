@@ -611,7 +611,14 @@ describe('ToolGroup', () => {
       ['./deploy.sh demo-password', './deploy.sh'],
       [`cat${' '.repeat(8_192)}<<EOF\ndemo-password\nEOF`, 'cat'],
       ["node $'./check\\ndemo-password.js'", 'node'],
+      ['redis-cli -a }demo-password ping', 'redis-cli'],
+      ['redis-cli -a } demo-password', 'redis-cli'],
+      ["bash -c $'cat <<end\\n\\end\\ndemo-password\\nend'", 'bash'],
+      ['claude demo-password', 'claude'],
+      ['npx claude demo-password', 'npx claude'],
     ];
+    // A wrapper's option is not the program, also when the program itself needs no naming.
+    expect(calls().ran('exec -a demo-password /bin/true').text()).toBe('● Running true');
     for (const [command, named] of cases) {
       expect(calls().ran(command).text(), command).toBe(`● Running ${named}`);
       // One that long is not read to its end while it is written.
@@ -620,49 +627,67 @@ describe('ToolGroup', () => {
     }
   });
 
-  it('masks what looks like a key wherever it stands', () => {
+  it('a text with a secret in it does not show at all, wherever it stands', () => {
     const [github, llmux] = [`ghp_${'a1b2'.repeat(6)}`, `lmk-${'c3d4'.repeat(4)}`];
-    for (const command of [`make ${github}; pwd`, `node /tmp/${llmux}.js && git status`]) {
-      expect(calls().ran(command).text()).not.toMatch(/a1b2|c3d4c3d4c3/);
-      expect(calls().writing('Bash', { command, timeout: 5 }).text()).not.toMatch(/a1b2|c3d4c3d4c3/);
-      expect(calls().ran(command).ran('ls').text()).not.toMatch(/a1b2|c3d4c3d4c3/);
+    for (const command of [`make ${github}; pwd`, `node /tmp/${llmux}.js && git status`, `./${llmux} x`]) {
+      expect(calls().ran(command).text()).not.toMatch(/a1b2|c3d4/);
+      expect(calls().writing('Bash', { command, timeout: 5 }).text()).not.toMatch(/a1b2|c3d4/);
+      expect(calls().ran(command).ran('ls').text()).not.toMatch(/a1b2|c3d4/);
     }
-    for (const c of [calls().writing(...grep(llmux, 'src')), calls().running(...grep(llmux, `/w/${github}`))]) {
-      expect(c.text()).not.toMatch(/a1b2|c3d4c3d4c3/);
-    }
-    for (const [pattern, named] of [
-      ['Zq8vR2mKx7pL4nW9tY3bC6dF1', '•••'],
-      ['DB_PASS=demo-value', 'DB_PASS=•••'],
-      ['--env=DB_PASSWORD=demo-value', '--env=DB_PASSWORD=•••'],
-      ['mode=dev|DB_PASS=demo-value', 'mode=dev|DB_PASS=•••'],
-      ['DB_PASS=abc,def456', 'DB_PASS=•••'],
-      ['--password demo-value', '--password •••'],
-      ['{"api_key": "demo-value"}', '{"api_key": •••}'],
+    for (const pattern of [
+      llmux,
+      'Zq8vR2mKx7pL4nW9tY3bC6dF1',
+      'DB_PASS=demo-value',
+      'DB_PASS==demo-value',
+      '--env=DB_PASSWORD=demo-value',
+      'mode=dev|DB_PASS=demo-value',
+      '--password demo-value',
+      '--password "two\\" demo-value"',
+      '--password "two\\" demo-value',
+      'db_password: demo-value',
+      "['db_password'] = 'demo-value'",
+      '{"api_key": "demo-value"}',
+      '{\\"api_key\\": \\"demo-value\\"}',
+      'Authorization: Digest username="svc", response="demo-value"',
+      'https://svc:demo-value@h',
+      'Bearer demo-value',
     ]) {
       expect(
         calls()
           .running(...grep(pattern))
           .text(),
-      ).toBe(`● Searching ${named}`);
+        pattern,
+      ).toBe('● Searching pattern');
+      expect(
+        calls()
+          .writing(...grep(pattern, '/w'))
+          .text(),
+        pattern,
+      ).toBe('● Preparing to search pattern');
     }
+    expect(calls().running('ToolSearch', { query: 'password=demo-value' }).text()).toBe('● Searching skills and tools');
+    expect(calls().running('Agent', { description: 'Use token: demo-value' }).text()).toBe('● Running agent');
     expect(
       calls()
         .did(...read(`/tmp/glpat-${'ab12'.repeat(5)}.txt`))
         .text(),
-    ).toBe('● Read •••.txt');
+    ).toBe('● Read file');
     const folders = calls()
       .did(...grep('P0', '/w/docs'))
       .did(...grep('P0', `/w/${github}`));
-    expect(folders.closed().text()).toBe('● Searched P0 in docs, •••');
+    expect(folders.closed().text()).toBe('● Searched P0 in /w/docs, folder');
     expect(
       calls()
         .running('WebFetch', { url: `https://${llmux}.example.test/x` })
         .text(),
-    ).not.toContain('c3d4c3d4c3');
-    expect(calls().ran('rg mode=dev,DB_PASS=demo-value').text()).toBe('● Running rg mode=dev,DB_PASS=•••');
-    expect(calls().running(`mcp__v-${llmux}__look_up`, {}).text()).not.toContain('c3d4c3d4c3');
+    ).toBe('● Fetching a page');
+    expect(calls().ran('rg mode=dev,DB_PASS=demo-value').text()).toBe('● Running rg');
+    for (const key of [github, llmux]) {
+      expect(calls().running(`mcp__v-${key}__look_up`, {}).text()).toBe('● Using a tool');
+      expect(calls().running(`mcp__v__${key}`, {}).text()).toBe('● Using a tool');
+    }
     // What a search is for shows as it is: no pattern is taken for JSON, no comparison for a value.
-    for (const pattern of ['[A-Z]\\w+ \\{', 'token === undefined', 'renderPanelAgents']) {
+    for (const pattern of ['[A-Z]\\w+ \\{', 'token === undefined', 'renderPanelAgents', '--token', 'api_key']) {
       expect(
         calls()
           .running(...grep(pattern))
@@ -677,33 +702,54 @@ describe('ToolGroup', () => {
     ).toBe('● Read ConversationMirrorV2Handler.ts');
   });
 
-  it('says why a command failed without the secret in it', () => {
+  it('says why a command failed, unless its output says that a secret is in it', () => {
     const why = (said: string) => calls().exited('make', 1, said).text().split(' · ')[1];
-    expect(why('+DATABASE_URL=postgres://app:demo-value@db/app')).toBe('+DATABASE_URL=postgres://app:•••@db/app');
-    expect(why('+REDISCLI_AUTH=demo-value')).toBe('+REDISCLI_AUTH=•••');
-    expect(why('TOKEN="correct horse battery staple"')).toBe('[REDACTED]');
-    expect(why('DB_PASSWORD="two\\" demo-value')).toBe('DB_[REDACTED]');
-    // An indented line goes on with the one before it: a header's value, a stack's frames.
-    expect(why('Cookie: theme=dark;\n  sid=demo-value')).toBe('Cookie: •••');
+    expect(why('log\nmake: *** [all] Error 2')).toBe('make: *** [all] Error 2');
+    expect(why('log\r\nmake: *** [all] Error 2\r\n')).toBe('make: *** [all] Error 2');
+    expect(why('\u001b[31mSyntaxError\u001b[0m: no such file')).toBe('SyntaxError: no such file');
+    // An indented line goes on with the one before it.
     expect(why('Error: no such table\n    at query (db.ts:4)')).toBe('Error: no such table at query (db.ts:4)');
-    expect(why('Authorization: Bearer\ndemo-value')).not.toContain('demo-value');
-    expect(why('SyntaxError: Unexpected token\n1 failed')).toBe('1 failed');
-    // What `set -x` prints is a command, and no reason.
-    expect(why('+ curl -su alice:demo-value https://h')).toBeUndefined();
-    expect(why('make: *** [all] Error 2\n+ exit 2')).toBe('make: *** [all] Error 2');
-    expect(why('{"api_key":\n"demo-value"}')).toBe('{"api_key": •••}');
-    // A value can begin far above the last line, so the whole result is read; of one too long nothing is said.
+    for (const said of [
+      '+DATABASE_URL=postgres://app:demo-value@db/app',
+      'TOKEN="correct horse\nbattery demo-value"',
+      'DB_PASSWORD="two\\" demo-value',
+      'Cookie: theme=dark;\n  sid=demo-value',
+      'Authorization: Bearer\ndemo-value',
+      'Authorization: Bearer\r\ndemo-value',
+      'Authorization: Digest username="svc", realm="registry", response="0123456789abcdef0123456789abcdef"',
+      'Invalid password:\ndemo-value',
+      'Enter the password\ndemo-value',
+      '{"api_key":\n"demo-value"}',
+      `Cookie: ${'a=b; '.repeat(5_000)}\nsid=demo-value`,
+      `-----BEGIN PRIVATE KEY-----\n${'ab/12'.repeat(12)}`,
+      // What `set -x` prints is a command with its arguments, and one can go over several lines.
+      '+ curl -su alice:demo-value https://h',
+      'Retrying:\n+ curl -fs -u svc:swordfish https://registry.test',
+      "++ curl -d 'a\ndemo-value' https://h",
+      "+ curl -d 'a\r\ndemo-value' https://h",
+    ]) {
+      expect(why(said), said.slice(0, 60)).toBeUndefined();
+    }
+    // The whole result is looked at; of one too long nothing is said.
     expect(why(`${'x\n'.repeat(10_000)}the end`)).toBe('the end');
-    expect(why(`TOKEN="${'x'.repeat(5_000)}\ndemo-value"`)).toBe('[REDACTED]');
-    expect(why(`Cookie: ${'a=b; '.repeat(5_000)}\n  sid=demo-value`)).toBe('Cookie: •••');
-    expect(why(`-----BEGIN PRIVATE KEY-----\n${'ab/12'.repeat(12)}`)).toBeUndefined();
     expect(why(`${'x\n'.repeat(500_000)}the end`)).toBeUndefined();
     const started = Date.now();
     calls()
       .running(...grep('a-'.repeat(200_000)))
       .text();
     calls().failed('mcp__x__y', {}, '-----BEGIN PRIVATE KEY-----'.repeat(20_000)).text();
-    for (const run of ['a', 'a=', '\n ', '"', 'token=', 'https://a:', '-----BEGIN PRIVATE KEY---- ']) {
+    for (const run of [
+      'a',
+      'a=',
+      '\n ',
+      '\r\n',
+      '"',
+      'token',
+      'token ',
+      'pass-',
+      'https://a:',
+      '-----BEGIN PRIVATE KEY---- ',
+    ]) {
       calls()
         .exited('make', 1, run.repeat(60_000 / run.length))
         .text();
@@ -711,7 +757,30 @@ describe('ToolGroup', () => {
     calls()
       .did(...read(`/tmp/${'/'.repeat(100_000)}a.txt`))
       .text();
-    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(Date.now() - started).toBeLessThan(1_500);
+  });
+
+  it('a named skill is read once it starts', () => {
+    const { group } = calls();
+    group.write('x', 'Skill');
+    group.writing('x', '{"skill":"review"');
+    expect(group.view(80)?.header).toBe('● Preparing to load skill review');
+    group.start('x', 'Skill', { skill: 'review' });
+    expect(group.view(80)?.header).toBe('● Reading skill review');
+    group.write('y', 'Skill');
+    group.writing('y', '{"skill":"qa"');
+    group.finish('x', { ok: true });
+    expect(group.view(80)?.header).toBe('● Preparing to load skill qa · 1 completed');
+  });
+
+  it('a result stands, whatever comes for its call after it', () => {
+    const { group } = calls();
+    group.start('a', 'Read', { file_path: 'a.ts' });
+    group.finish('a', { ok: true });
+    group.start('a', 'Read', { file_path: 'a.ts' });
+    group.write('a', 'Read');
+    expect(group.running).toBe(false);
+    expect(group.view(80)?.header).toBe('● Read a.ts');
   });
 
   it('a row reads as running until the last of its calls has ended, whichever ends first', () => {
@@ -751,6 +820,12 @@ describe('ToolGroup', () => {
       .running('Bash', { command: 'make' })
       .writing('Bash', { command: 'make', timeout: 5 });
     expect(c.text().split('\n').slice(1)).toEqual(['├ Ran make', '├ Read a.ts', '└ Running make']);
+    // Not on an older one: that row says how it ended, and the command will not join it.
+    const older = calls()
+      .ran('make')
+      .did(...read('a.ts'))
+      .writing('Bash', { command: 'make', timeout: 5 });
+    expect(older.text().split('\n').slice(1)).toEqual(['├ Ran make', '├ Read a.ts', '└ Writing a command: make']);
   });
 
   it('a failure stays in view while the command is written again', () => {
@@ -773,6 +848,13 @@ describe('ToolGroup', () => {
     // No mark says it while another command runs.
     const goesOn = calls().exited('make', 2).ran('pwd').running('Bash', { command: 'sleep 30' }).closed();
     expect(goesOn.group.view(80, 0)?.header).toBe('● Ran commands · 1 failed');
+    // The mark is the command's: what failed beside it has only the number.
+    const beside = calls()
+      .failed(...read('gone.ts'), 'File does not exist.')
+      .did(...read('a.ts'))
+      .exited('make', 2)
+      .running('Bash', { command: 'make' });
+    expect(beside.group.view(100, 2)?.header).toBe('● Ran commands, read a file ✗ · 1 failed');
     // One run of it failed and another goes on: its row would say so.
     const two = calls();
     for (const id of ['a', 'b']) two.group.start(id, 'Bash', { command: 'make' });

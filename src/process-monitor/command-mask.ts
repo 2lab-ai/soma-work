@@ -194,9 +194,14 @@ export function maskJson(text: string): string {
   return out;
 }
 
+/** Mask the known shapes of a key. */
+function maskKeys(text: string): string {
+  return PROVIDER_KEYS.reduce((masked, shape) => masked.replace(shape, MASK), String(redactSecrets(text)));
+}
+
 /** Mask the shapes a single word can carry a secret in (see the module comment). */
-function maskWord(word: string): string {
-  const w = maskKeys(word.length > MAX_WORD_INPUT ? word.slice(0, MAX_WORD_INPUT) : word)
+function maskShapes(word: string): string {
+  return maskKeys(word)
     .replace(INLINE_HEADER, (_m, name: string, sep: string) => `${name}${sep}${MASK}`)
     .replace(INLINE_SCHEME, (_m, scheme: string, sp: string) => `${scheme}${sp}${MASK}`)
     .replace(URL_PASSWORD, (_m, head: string) => `${head}:${MASK}@`)
@@ -205,46 +210,39 @@ function maskWord(word: string): string {
     )
     .replace(HEX_RUN, MASK)
     .replace(RUN, (run) => (highEntropy(run) ? MASK : run));
+}
+
+/** The same for a word of any length, cut to what a line has room for. */
+function maskWord(word: string): string {
+  const w = maskShapes(word.length > MAX_WORD_INPUT ? word.slice(0, MAX_WORD_INPUT) : word);
   return w.length > MAX_WORD ? `${w.slice(0, MAX_WORD - 1)}…` : w;
 }
 
 /**
- * `NAME=value` anywhere in a text, for a name that says its value is secret; not a comparison (`==`). A quoted value goes
- * on to its closing quote, or to the end.
+ * What stands before a secret, anywhere in a text: a name that says so and a `=` or a `:` (`DB_PASS=x`, `api_key: x`,
+ * `"token": "x"`, also with its quotes escaped), or a flag of such a name and a word after it. `token === x` compares.
  */
-const SECRET_IN_TEXT = new RegExp(
-  String.raw`([\w.-]{0,64}${SECRET_NAME.source}[\w.-]{0,64}=(?!=))("(?:\\[\s\S]|[^"\\])*(?:"|\\?$)|'(?:\\[\s\S]|[^'\\])*(?:'|\\?$)|[^\s&;]+)`,
-  'gi',
+const SECRET_FOLLOWS = new RegExp(
+  String.raw`${SECRET_NAME.source}[\w.-]{0,64}(?:=|[\\"'\x60\]]{0,6}\s*[:=](?!=))|(?:^|\s)-{1,2}[\w.-]{0,64}${SECRET_NAME.source}[\w.-]{0,64}\s+\S`,
+  'i',
 );
-/** A quoted name that says its value is secret, and that value, quoted as well: a field of JSON or of a script. */
-const SECRET_FIELD = new RegExp(
-  String.raw`((["'])[\w.-]{0,64}${SECRET_NAME.source}[\w.-]{0,64}\2\s*:\s*)(?:"(?:\\[\s\S]|[^"\\])*(?:"|\\?$)|'(?:\\[\s\S]|[^'\\])*(?:'|\\?$))`,
-  'gi',
-);
-
-/** A flag whose name says that the word after it is secret. */
-const SECRET_FLAG = new RegExp(
-  String.raw`((?:^|\s)-{1,2}[\w.-]{0,64}${SECRET_NAME.source}[\w.-]{0,64}\s+)("[^"]*"|'[^']*'|[^\s-]\S*)`,
-  'gi',
-);
-
-/** Mask the value of every name in a text that says it is secret. */
-export function maskValues(text: string): string {
-  const mask = (_m: string, name: string): string => `${name}${MASK}`;
-  return text.replace(SECRET_FIELD, mask).replace(SECRET_IN_TEXT, mask).replace(SECRET_FLAG, mask);
-}
-
-/** Mask the known shapes of a key, in a text or a name. */
-export function maskKeys(text: string): string {
-  return PROVIDER_KEYS.reduce((masked, shape) => masked.replace(shape, MASK), String(redactSecrets(text)));
-}
 
 /**
- * One line that is no command line — a search pattern, a line of output — with the same shapes masked as in a word of
- * one, and {@link maskValues}. Cut like a word.
+ * For a text that is no command line and is shown whole or not at all: a search pattern, a line of output. A mask that
+ * takes out a part must know where the secret ends; here it need only be known that there can be one.
  */
-export function maskText(text: string): string {
-  return maskWord(maskValues(text));
+export function announcesSecret(text: string): boolean {
+  return SECRET_FOLLOWS.test(text);
+}
+
+/** The same, or the text holds one of the shapes masked in a word above. For a short text: some of them are slow. */
+export function holdsSecret(text: string): boolean {
+  return announcesSecret(text) || maskShapes(text) !== text;
+}
+
+/** A known shape of a key is in it. For names, which hold no other secret. */
+export function holdsKey(text: string): boolean {
+  return maskKeys(text) !== text;
 }
 
 /** Quote a word that holds a space, so exact argv reads back as the arguments it was. */
