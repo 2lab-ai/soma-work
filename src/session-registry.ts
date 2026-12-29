@@ -69,6 +69,7 @@ import {
   loseRunningAgents,
   type StoppedAgentRef,
   sanitizeAgentRegistry,
+  sanitizeStoppedAgents,
   stoppedAgentsOf,
 } from './session/agent-registry';
 import { resolveEffectiveAutoCompact } from './session/autocompact-policy';
@@ -341,6 +342,7 @@ interface SerializedSession {
   pendingRetryAt?: number;
   pendingRetrySessionId?: string;
   pendingRetryDetail?: { attempt?: number; maxAttempts?: number; reason?: string };
+  restartStoppedAgents?: StoppedAgentRef[];
   // The error the last turn ended on, until a turn completes — see ConversationSession. Saved as `null` when there is
   // none, so a file saved before it existed (no key) is told apart from a session a completed turn cleared.
   lastTurnError?: { text: string; at: number } | null;
@@ -3567,6 +3569,7 @@ export class SessionRegistry {
     session.pendingRetryAt = undefined;
     session.pendingRetrySessionId = undefined;
     session.pendingRetryDetail = undefined;
+    session.restartStoppedAgents = undefined;
     // ...and the error the old conversation's last turn ended on: the new one
     // has not stopped on anything. (`clearSessionIdOn` keeps it — the error
     // path itself clears the SDK session right after recording the error.)
@@ -4164,6 +4167,7 @@ export class SessionRegistry {
           pendingRetryAt: session.pendingRetryAt,
           pendingRetrySessionId: session.pendingRetrySessionId,
           pendingRetryDetail: session.pendingRetryDetail,
+          restartStoppedAgents: session.restartStoppedAgents,
           lastTurnError: session.lastTurnError ?? null,
           safeguardHalt: session.safeguardHalt,
           errorRetryCount: session.errorRetryCount,
@@ -4749,8 +4753,12 @@ export class SessionRegistry {
         const model = serialized.model === undefined ? undefined : coerceToAvailableModel(serialized.model);
         // #966 — read the agents this restart stopped before the load marks them `unknown` below.
         const restoredAgents = sanitizeAgentRegistry(serialized.agents);
-        const stoppedAgents = stoppedAgentsOf(restoredAgents);
+        // Those of the restart before stay named while no turn has completed since: its resume may still wait.
+        const before = sanitizeStoppedAgents(serialized.restartStoppedAgents);
+        const cutNow = stoppedAgentsOf(restoredAgents);
+        const stoppedAgents = [...before.filter((a) => !cutNow.some((b) => b.taskId === a.taskId)), ...cutNow];
         const session: ConversationSession = {
+          ...(stoppedAgents.length > 0 ? { restartStoppedAgents: stoppedAgents } : {}),
           ownerId: resolvedOwnerId, // Fallback for legacy sessions
           ownerName: serialized.ownerName,
           userId: serialized.userId, // Legacy field

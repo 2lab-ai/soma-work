@@ -475,7 +475,7 @@ async function rollbackTranscriptReader(
  * there but has not confirmed the lost turn's CLI gone; `settling` — it just came back, one more look.
  */
 interface NodeRetryWait {
-  readonly on: 'away' | 'held' | 'settling';
+  readonly on: 'away' | 'held' | 'settling' | 'busy';
   readonly since: number;
 }
 
@@ -2108,7 +2108,7 @@ export class SlackHandler {
   /** Whether the run ended because its card's node was offline, before anything of its message was sent there. */
   private notSentToNode(sessionKey: string, report: RunReport): boolean {
     const session = this.claudeHandler?.getSessionByKey?.(this.canonicalFollowupKey(sessionKey));
-    return report.outcome.result === 'error' && session?.messageNotSent === true;
+    return report.outcome.result === 'error' && session?.notSentToNode === 'message';
   }
 
   private async enqueueForNode(sessionKey: string, event: MessageEvent, say: any, look?: 'later'): Promise<void> {
@@ -4196,6 +4196,8 @@ export class SlackHandler {
           Date.now() + retryAfterMs,
           retryAfterMs,
           currentSession?.lastErrorContext,
+          // It waits from now, also when the node is back before the first look.
+          currentSession?.notSentToNode ? { on: 'away', since: Date.now() } : undefined,
         );
         // The idle transition already pushed a board without the retry; push
         // again so the card moves back out of DONE now, not at the next
@@ -8322,7 +8324,7 @@ export class SlackHandler {
     const event = request.message as MessageEvent;
     // Of this run alone: one that ends before its turn must not be taken for an earlier one the node refused.
     const live = this.claudeHandler?.getSessionByKey?.(this.canonicalFollowupKey(request.sessionKey));
-    if (live?.messageNotSent) live.messageNotSent = undefined;
+    if (live?.notSentToNode) live.notSentToNode = undefined;
     const resumeRun = this.claimFollowupResume(request);
     // No `await` since the message came in (`handleMessage`), or since the slot opened for a queued one.
     const timing = new TurnTiming();
@@ -10346,7 +10348,12 @@ export class SlackHandler {
   /** … and how long it waits for each {@link NodeRetryWait} before the turn runs and says what is wrong (ms). */
   /** … and how often a line of messages looks while the node, back again, has not confirmed the lost turn gone. */
   private static readonly NODE_LINE_HELD_LOOKS = 10;
-  private static readonly NODE_WAIT_MAX_MS = { away: 24 * 60 * 60_000, held: 10 * 60_000, settling: 60_000 } as const;
+  private static readonly NODE_WAIT_MAX_MS = {
+    away: 24 * 60 * 60_000,
+    held: 10 * 60_000,
+    settling: 60_000,
+    busy: 24 * 60 * 60_000,
+  } as const;
 
   /** 재개 대기 (2026-12-01) — a session this boot did not resume: an unclean end across a host boot, or a damaged sessions.json. */
   private static readonly RESUME_HELD_NOTICE =
@@ -11186,7 +11193,9 @@ export class SlackHandler {
           ? 'held'
           : last?.on === 'away'
             ? 'settling'
-            : undefined;
+            : last && (this.isFollowupSlotHeld(sessionKey) || this.followupShutdownPreparing)
+              ? 'busy' // it waited, and would be dropped now: another turn holds the card, or the bot shuts down
+              : undefined;
     if (!on) return undefined;
     const wait: NodeRetryWait = last?.on === on ? last : { on, since: Date.now() };
     return Date.now() - wait.since < SlackHandler.NODE_WAIT_MAX_MS[on] ? wait : undefined;
@@ -11218,7 +11227,8 @@ export class SlackHandler {
     if (errorContext) contextParts.push(`⚠️ 이전 시도 중 오류 발생: ${errorContext}`);
     // #966 — the host's own record of the subagents the restart stopped, so picking them up does not
     // rest on the CLI's "didn't finish" notice alone.
-    const stoppedAgentLines = formatStoppedAgents(session.stoppedAgents);
+    const live = this.claudeHandler.getSession?.(session.channelId, session.threadTs);
+    const stoppedAgentLines = formatStoppedAgents(session.stoppedAgents ?? live?.restartStoppedAgents);
     if (stoppedAgentLines.length > 0) {
       contextParts.push(
         '재시작으로 멈춘 서브에이전트 — 각각 agent ID로 SendMessage를 보내 이어 가게 하라:',

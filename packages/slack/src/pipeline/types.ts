@@ -32,8 +32,10 @@ export interface ConversationSession {
     /** RN-9 (#1540) — the existing checkout its owner chose: where the card's CLI works (its uploads stay in `workDir`). */
     readonly checkout?: { readonly root: string; readonly path: string };
   };
-  /** The turn that just failed had not sent its person's message: the card's node was offline. Runtime-only. */
-  messageNotSent?: boolean;
+  /** The subagents a restart stopped, until a turn completes: a resume that waits, or is made again, names them, too. */
+  restartStoppedAgents?: unknown;
+  /** What the turn that just failed had not sent, for the card's node was offline: a person's message, or the card's own work. Runtime-only. */
+  notSentToNode?: 'message' | 'own work';
   /** #1533 — the uploads the next node turn brings (runtime-only; the turn's options hand them on and clear them). */
   nodeUploads?: Array<{ readonly source: string; readonly target: string; readonly size: number }>;
   /** .prd/26 — the session's code changes as of its last collect (somalib `CodeChangesSummary`). */

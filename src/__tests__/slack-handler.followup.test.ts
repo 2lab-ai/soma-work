@@ -2979,7 +2979,7 @@ describe('SlackHandler — follow-up queue host', () => {
           startWithContinuation: async (text: string) => {
             // As the real executor (`stream-executor.followup-epoch.test.ts`).
             if (refused) {
-              registrySession.messageNotSent = !ctx.synthetic;
+              registrySession.notSentToNode = ctx.synthetic ? 'own work' : 'message';
               throw new Error('StreamExecutor returned success=false');
             }
             ran.push([ctx.user, text]);
@@ -3189,6 +3189,28 @@ describe('SlackHandler — follow-up queue host', () => {
       expect(goalDriver).not.toHaveBeenCalled();
     });
 
+    it.each([
+      'a new message',
+      'a waiting row',
+    ])('%s ran and a later leg of its turn met the offline node: not run twice', async (what) => {
+      const leaves = () => ({
+        startWithContinuation: async (text: string) => {
+          ran.push(['U_OWNER', text]);
+          registrySession.notSentToNode = 'own work';
+          throw new Error('StreamExecutor returned success=false');
+        },
+        getLastTurnSucceeded: () => false,
+        getRetryAfterMs: () => undefined,
+      });
+      online = what === 'a new message';
+      if (online) createAgentSession.mockImplementationOnce(leaves);
+      await send({ ts: '300.1', text: '한 번만' });
+      if (!online) createAgentSession.mockImplementationOnce(leaves);
+      await nodeBack();
+      await wait(10 * MIN);
+      expect(ran.map((r) => r[1])).toEqual(['한 번만']);
+    });
+
     it('a day later: the message is parked with its buttons, not run; a younger one runs', async () => {
       await send({ ts: '300.1', text: '어제 말' });
       await wait(20 * 60 * MIN);
@@ -3222,6 +3244,38 @@ describe('SlackHandler — follow-up queue host', () => {
         ['U_OWNER', '그리고 이것도'],
       ]);
       expect(registrySession.pendingRetryAt).toBeUndefined();
+    });
+
+    it('a bot restart cut the card’s turn: the resume that waited names the stopped subagents, too', async () => {
+      const stoppedAgents = [{ n: 1, taskId: 'agent-1', type: 'general-purpose', description: 'Review' }];
+      registrySession.restartStoppedAgents = stoppedAgents;
+      claudeHandler.getCrashRecoveredSessions = vi.fn(() => [
+        {
+          ...registrySession,
+          sessionKey: SESSION_KEY,
+          activityState: 'working',
+          shouldAutoResume: true,
+          stoppedAgents,
+        },
+      ]);
+      claudeHandler.clearCrashRecoveredSessions = vi.fn();
+      await handler.notifyCrashRecovery();
+      await wait(5 * MIN);
+      expect(ran).toEqual([]);
+      await nodeBack();
+      await wait(2 * MIN);
+      expect(ran).toEqual([['U_OWNER', expect.stringContaining('agent-1')]]);
+    });
+
+    it('another turn holds the card when the node is back: the resume that waited comes after it', async () => {
+      await send({ text: '이어서', synthetic: true, routeContext: { goalContinuation: true } });
+      const busy = vi.spyOn(handlerAny.followupDispatcher, 'isBusy').mockReturnValue(true);
+      await nodeBack();
+      await wait(10 * MIN);
+      expect(registrySession.pendingRetryAt).toBeDefined();
+      busy.mockRestore();
+      await wait(2 * MIN);
+      expect(ran).toHaveLength(1);
     });
 
     it('another agent’s mail, a relay and a scheduled job arm nothing and are not put in the line', async () => {

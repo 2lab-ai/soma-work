@@ -467,6 +467,20 @@ export function stoppedAgentsOf(reg: AgentRegistry | undefined): StoppedAgentRef
     }));
 }
 
+/** Saved {@link StoppedAgentRef}s back, the well-formed ones: they are written into a prompt. */
+export function sanitizeStoppedAgents(raw: unknown): StoppedAgentRef[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((a) => typeof a?.n === 'number' && typeof a.taskId === 'string' && a.taskId.length > 0)
+    .slice(-STOPPED_AGENTS_MAX)
+    .map((a) => ({
+      n: a.n,
+      taskId: a.taskId,
+      ...(typeof a.type === 'string' ? { type: a.type } : {}),
+      ...(typeof a.description === 'string' ? { description: a.description } : {}),
+    }));
+}
+
 /** One line of model-written text: no line breaks, quotes or backticks, clipped. */
 function oneLine(text: string, max: number): string {
   const flat = text

@@ -1511,7 +1511,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
   }
 
   private async executeTurn(params: StreamExecuteParams): Promise<ExecuteResult> {
-    params.session.messageNotSent = undefined; // of this leg alone
+    params.session.notSentToNode = undefined; // of this leg alone
     const {
       session,
       sessionKey,
@@ -3445,6 +3445,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         session.errorRetryCount = 0;
         session.fileAccessRetryCount = 0;
         session.lastErrorContext = undefined;
+        session.restartStoppedAgents = undefined;
         // A turn completed: no error stops this session any more.
         session.lastTurnError = undefined;
       }
@@ -3876,7 +3877,8 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         if (actorUnknownOf(params)) (error as any).failedTurnActorUnknown = true;
       }
       // The first leg only (`isUserInput`): a later one that finds the node gone has sent the message long before.
-      session.messageNotSent = params.isUserInput === true && nodeGoneOf(error) !== undefined;
+      session.notSentToNode =
+        nodeGoneOf(error) === undefined ? undefined : params.isUserInput === true ? 'message' : 'own work';
       if (error && typeof error === 'object') (error as any).failedTurnWaitsForNode = params.waitsForNode === true;
       // The reason was set by `RequestCoordinator.abortSession(reason)` —
       // `controller.abort(reason)` surfaces it on `signal.reason`. Used by

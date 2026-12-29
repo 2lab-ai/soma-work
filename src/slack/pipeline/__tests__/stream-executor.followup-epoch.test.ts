@@ -514,7 +514,7 @@ describe('a turn the card’s node was offline for', () => {
     session.errorRetryCount = 2;
     for (let i = 0; i < 5; i++) expect(await turn(own)).toBe(30_000);
     expect(session.errorRetryCount).toBe(2);
-    expect(session.messageNotSent).toBe(false);
+    expect(session.notSentToNode).toBe('own work');
     expect(said[said.length - 1]).toContain('노드가 돌아오면');
     expect(said[said.length - 1]).not.toMatch(/reset|시도 \d/);
   });
@@ -531,20 +531,22 @@ describe('a turn the card’s node was offline for', () => {
 
   it('a person’s message: no retry, and the host hears that it was not sent — of its first leg, and of this error only', async () => {
     expect(await turn({ isUserInput: true })).toBeUndefined();
-    expect(session.messageNotSent).toBe(true);
+    expect(session.notSentToNode).toBe('message');
     await turn({ isUserInput: false }); // a later leg of a turn whose first one had the message
-    expect(session.messageNotSent).toBe(false);
+    expect(session.notSentToNode).toBe('own work');
     code = undefined;
     await turn({ isUserInput: true });
-    expect(session.messageNotSent).toBe(false);
+    expect(session.notSentToNode).toBeUndefined();
 
-    session.messageNotSent = true; // its `/compact` leg was refused, and the message was replayed in the same run
+    session.notSentToNode = 'message'; // its `/compact` leg was refused, and the message was replayed in the same run
     const deps = createDeps(() =>
       (async function* () {
         yield { type: 'result', stopReason: 'end_turn' };
       })(),
     );
+    session.restartStoppedAgents = [{ n: 1, taskId: 'agent-1' }];
     await new StreamExecutor(deps).execute(createParams(session, new AbortController(), vi.fn() as never));
-    expect(session.messageNotSent).toBeFalsy();
+    expect(session.notSentToNode).toBeUndefined();
+    expect(session.restartStoppedAgents).toBeUndefined(); // a turn completed: whoever it was to name has been told
   });
 });
