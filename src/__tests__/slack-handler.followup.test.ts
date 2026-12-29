@@ -2922,7 +2922,7 @@ describe('SlackHandler — follow-up queue host', () => {
         await handler.notifyCrashRecovery();
         online = true;
         handlerAny.followupShutdownPreparing = true;
-        await vi.advanceTimersByTimeAsync(60 * SEC);
+        await vi.advanceTimersByTimeAsync(6 * MIN);
         handlerAny.followupShutdownPreparing = false;
         expect(resume).not.toHaveBeenCalled();
         expect(registrySession.activityState).toBe('working');
@@ -2946,29 +2946,128 @@ describe('SlackHandler — follow-up queue host', () => {
         expect(resume).toHaveBeenCalledTimes(2);
       });
 
+      const goal = () => ({ goalId: 'g1', status: 'active', objective: '릴리즈', epoch: 0, continuationCount: 1 });
+      /** A turn of the real dispatcher that the model takes, and that is over at once. */
+      const turnRuns = (over: Record<string, unknown> = {}) => {
+        createAgentSession.mockImplementationOnce((_result: unknown, _say: unknown, opts: any) => ({
+          startWithContinuation: async () => {
+            handlerAny.onFollowupTurnReachedModel({ sessionKey: SESSION_KEY, turnEpoch: opts?.turnEpoch });
+            return { hasPendingChoice: false };
+          },
+          getLastTurnSucceeded: () => true,
+          getRetryAfterMs: () => undefined,
+        }));
+        void handler.handleMessage(message({ ts: '300.1', text: '상태?', ...over }), say());
+      };
+      const deny = () => vi.mocked(userSettingsStore.isUserAccepted).mockReturnValue(false);
+
       it.each([
-        ['stops it while it waits', stopped],
-        ['begins a new conversation while it waits', () => void (registrySession.sessionId = 'sid-new')],
-      ])('a person %s: it does not run, and the card is not left working', async (_what, act) => {
+        ['a person stops it', stopped],
+        ['a person begins a new conversation', () => void (registrySession.sessionId = 'sid-new')],
+        ['the card is closed', () => claudeHandler.getSessionByKey.mockReturnValue(undefined)],
+        ['a person’s turn reached the model, and is over by now', () => turnRuns()],
+        ['its owner lost their access', deny],
+      ])('while it waits, %s: it does not run, and the card is not left working', async (_what, act) => {
         await handler.notifyCrashRecovery();
         await vi.advanceTimersByTimeAsync(20 * SEC);
         act();
         online = true;
         await vi.advanceTimersByTimeAsync(10 * MIN);
         expect(resume).not.toHaveBeenCalled();
-        expect(registrySession.activityState).toBe('idle');
+        if (claudeHandler.getSessionByKey(SESSION_KEY)) expect(registrySession.activityState).toBe('idle');
       });
 
-      it('a person stops a goal card while it waits: the goal is stopped with it', async () => {
-        registrySession.goal = { goalId: 'g1', status: 'active', objective: '릴리즈', epoch: 0, continuationCount: 1 };
+      it('a new conversation of a card cut before its first id: seen by the goal it cleared', async () => {
+        registrySession.sessionId = undefined;
+        registrySession.goal = goal();
+        await handler.notifyCrashRecovery();
+        registrySession.goal = undefined; // `/new`
+        online = true;
+        await vi.advanceTimersByTimeAsync(10 * MIN);
+        expect(resume).not.toHaveBeenCalled();
+      });
+
+      it('a scheduled job that runs as the node comes back does not take its place: the resume comes after it', async () => {
+        await handler.notifyCrashRecovery();
+        online = true;
+        await vi.advanceTimersByTimeAsync(5 * SEC);
+        turnRuns({ synthetic: true, routeContext: { cronFire: true } });
+        await vi.advanceTimersByTimeAsync(60 * SEC);
+        expect(createAgentSession).toHaveBeenCalledTimes(1);
+        expect(resume).toHaveBeenCalledTimes(1);
+      });
+
+      it('a stop with no run to end tells whoever waits for the card: once', async () => {
+        const settledChain = vi.spyOn(handlerAny, 'noteChainSettled');
         await handler.notifyCrashRecovery();
         stopped();
+        stopped();
         await vi.advanceTimersByTimeAsync(10 * SEC);
+        expect(settledChain.mock.calls).toEqual([[SESSION_KEY, { result: 'interrupted', reason: 'user-stop' }]]);
+      });
+
+      it('a card closed before its first id: nothing is started in its thread', async () => {
+        registrySession.sessionId = undefined;
+        await handler.notifyCrashRecovery();
+        claudeHandler.getSessionByKey.mockReturnValue(undefined);
+        await vi.advanceTimersByTimeAsync(10 * MIN);
+        expect(resume).not.toHaveBeenCalled();
+      });
+
+      it('another turn holds the slot as the node comes back: the resume waits to see whether the model takes it', async () => {
+        await handler.notifyCrashRecovery();
+        online = true;
+        const slot = vi.spyOn(handlerAny, 'isFollowupSlotHeld').mockReturnValue(true);
+        await vi.advanceTimersByTimeAsync(60 * SEC);
+        expect(resume).not.toHaveBeenCalled();
+        slot.mockReturnValue(false); // the node refused it
+        await vi.advanceTimersByTimeAsync(10 * SEC);
+        expect(resume).toHaveBeenCalledTimes(1);
+      });
+
+      it('a stop stops the goal then and there: the goal the person goes on with is left alone', async () => {
+        registrySession.goal = goal();
+        await handler.notifyCrashRecovery();
+        stopped();
         expect(registrySession.goal.phase).toMatchObject({ kind: 'stopped', why: 'person-stopped' });
+        registrySession.goal = goal(); // `!go on with the new plan`
+        online = true;
+        await vi.advanceTimersByTimeAsync(60 * SEC);
+        expect(registrySession.goal.phase).toBeUndefined();
+        expect(resume).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['stopped it', () => stopped()],
+        ['began a new conversation', () => void (registrySession.sessionId = 'sid-new')],
+      ])('a person %s before its restart notice: no notice, no resume, on a card of this host either', async (_what, act) => {
+        const records = claudeHandler.getCrashRecoveredSessions();
+        claudeHandler.getCrashRecoveredSessions = vi.fn(() => records);
+        act();
+        for (const placement of [registrySession.nodePlacement, undefined]) {
+          registrySession.nodePlacement = placement;
+          await handler.notifyCrashRecovery();
+        }
+        await vi.advanceTimersByTimeAsync(10 * MIN);
+        expect(post).not.toHaveBeenCalled();
+        expect(resume).not.toHaveBeenCalled();
+      });
+
+      it('the board shows that it will go on, and a follow-up of the cut turn is taken over only as it starts', async () => {
+        const takeOver = vi.spyOn(handlerAny, 'noteFollowupResume');
+        await handler.notifyCrashRecovery();
+        handlerAny.recovery.passRan();
+        registrySession.activityState = 'idle'; // a message the node refused
+        expect(handler.goalBoardRuntimeOf(SESSION_KEY).resumePending).toBe(true);
+        expect(takeOver).not.toHaveBeenCalled();
+        online = true;
+        await vi.advanceTimersByTimeAsync(10 * SEC);
+        expect(takeOver).toHaveBeenCalledTimes(1);
+        expect(handler.goalBoardRuntimeOf(SESSION_KEY).resumePending).toBe(false);
       });
 
       it('a person’s message the node refuses meanwhile does not stop the goal the resume carries on', async () => {
-        registrySession.goal = { goalId: 'g1', status: 'active', objective: '릴리즈', epoch: 0, continuationCount: 1 };
+        registrySession.goal = goal();
         const goalDriver = vi.fn();
         handler.setGoalTurnSettledHandler(goalDriver);
         await handler.notifyCrashRecovery();
@@ -11715,6 +11814,45 @@ describe('SlackHandler — follow-up queue host', () => {
       redelivery.release();
       for (let i = 0; i < 6; i++) await tick();
       expect(rowOf(booted).state).toBe('resolved');
+    });
+
+    it('on a node card whose node is not back yet, such a row waits with the resume: the boot’s checks send nothing', async () => {
+      const snapshot = await interruptedByShutdown(false);
+      let online = false;
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now: Date.now() });
+      setRemoteNodesConfig(
+        parseRemoteNodesConfig({ registration: true, dispatch: true, publicUrl: 'https://soma.example.com' }),
+      );
+      setUserNodeDirectory({ isOnline: () => online, get: (id: string) => ({ id, owner: 'U_OWNER' }) } as any);
+      try {
+        registrySession.sessionId = 'sid-node';
+        registrySession.nodePlacement = { nodeId: 'node_1', pinnedAt: 1 };
+        const { booted } = bootFrom(snapshot, workingAtShutdown());
+        const turnsBefore = createAgentSession.mock.calls.length;
+        await booted.notifyCrashRecovery();
+        expect(booted.drainRestartRequeuedFollowups()).toBe(0);
+        await vi.advanceTimersByTimeAsync(150_000);
+        expect(booted.sweepRestartRequeuedFollowups()).toBe(0);
+        expect(createAgentSession.mock.calls.length).toBe(turnsBefore);
+        expect(rowOf(booted).state).toBe('queued');
+
+        online = true;
+        const resume = holdNextTurn(booted, true);
+        const redelivery = holdNextTurn(booted, true);
+        await vi.advanceTimersByTimeAsync(10_000);
+        await resume.started;
+        resume.release();
+        await redelivery.started;
+        redelivery.release();
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(rowOf(booted).state).toBe('resolved');
+        expect(booted.sweepRestartRequeuedFollowups({ lastCheck: true })).toBe(0);
+        expect(createAgentSession.mock.calls.length).toBe(turnsBefore + 2); // the resume, then the row: once each
+      } finally {
+        vi.useRealTimers();
+        setUserNodeDirectory(undefined);
+        setRemoteNodesConfig({ registration: false });
+      }
     });
 
     it('hands such a row to the resumed turn itself when it can be steered — that turn re-reads the thread (review R1, fable P3)', async () => {

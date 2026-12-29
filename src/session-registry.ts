@@ -625,6 +625,8 @@ export interface CrashRecoveredSession {
   ownerName?: string;
   activityState: string;
   sessionKey: string;
+  /** The conversation the record is of, as saved: a card that has another one by now was begun anew. */
+  sessionId?: string;
   /** Session title at the time of crash — gives the model context about what was happening */
   title?: string;
   /** Workflow type (default, jira-create-pr, pr-review, etc.) */
@@ -5073,6 +5075,7 @@ export class SessionRegistry {
               ownerName: serialized.ownerName,
               activityState: cutInProject ? 'working' : serialized.activityState || 'idle',
               sessionKey: derivedKey,
+              ...(serialized.sessionId ? { sessionId: serialized.sessionId } : {}),
               title: serialized.title,
               workflow: serialized.workflow,
               shouldAutoResume: resumeOnBoot,
