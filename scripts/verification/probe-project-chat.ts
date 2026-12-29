@@ -164,7 +164,7 @@ async function oneRun(run: number): Promise<void> {
     const asked = chats.say(project, { userId: OWNER, text })?.post.id ?? '';
     await rest();
     const post = written().find((each) => each.answers?.includes(asked)) as ChatPost;
-    if (!post) throw new Error(`no answer to “${text}”: ${store.post(asked)?.error}`);
+    if (!post || post.cut) throw new Error(`no whole answer to “${text}”: ${store.post(asked)?.error ?? post?.text}`);
     console.log(`  project: ${post.text}`);
     return { post, orders: world.orders.slice(orders), calls: [...calls] };
   };
