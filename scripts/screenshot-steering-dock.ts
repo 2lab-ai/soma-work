@@ -21,6 +21,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { type Browser, type BrowserType, chromium, type Page, webkit } from 'playwright';
+import { signedIn } from './screenshot-sign-in';
 
 const OUT = process.argv[2] || path.join(__dirname, '..', 'screenshots', 'steering-dock');
 fs.mkdirSync(OUT, { recursive: true });
@@ -418,7 +419,7 @@ async function main() {
     for (const engine of [chromium, webkit]) {
       const list = profiles.filter((p) => p.engine === engine && (!only || p.name.startsWith(only)));
       if (!list.length) continue;
-      const browser = await engine.launch({ headless: true });
+      const browser = signedIn(await engine.launch({ headless: true }));
       try {
         for (const p of list) await run(browser, p);
       } finally {

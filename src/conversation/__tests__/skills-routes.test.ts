@@ -280,7 +280,7 @@ describe('skills routes (#1079)', () => {
       mockConfig.conversation.viewerToken = '';
       try {
         const anon = { 'content-type': 'application/json', 'x-admin-mode': 'on' };
-        expect((await put(anon, 'envx:post-deploy', { content: 'x', hash: 'h' })).status).toBe(403);
+        expect((await put(anon, 'envx:post-deploy', { content: 'x', hash: 'h' })).status).toBe(401);
         expect(fs.readFileSync(file(), 'utf-8')).toContain('ENV-BODY-MARKER');
       } finally {
         mockConfig.conversation.viewerToken = saved;
@@ -506,18 +506,14 @@ describe('skills routes (#1079)', () => {
       expect(grants.loadGrants(grants.ENV_SKILL_GRANT_OWNER).allowAll).toEqual([]);
     });
 
-    it('a dashboard with no credentials configured reads env as a non-admin and cannot change grants', async () => {
+    it('a dashboard with no credentials configured shows no skill and changes no grant without a sign-in', async () => {
       const saved = mockConfig.conversation.viewerToken;
       mockConfig.conversation.viewerToken = '';
       try {
         const anon = { 'content-type': 'application/json', 'x-admin-mode': 'on' };
-        const r = await get('/api/skills', anon);
-        expect(r.status).toBe(200);
-        expect(r.body.isAdmin).toBe(false);
-        expect(r.body.env.skills[0].access).toBe('none');
-        expect(r.raw).not.toContain('env-desc-marker');
-        expect((await get('/api/skills/env/envx:post-deploy', anon)).status).toBe(403);
-        expect((await grant(anon, { scope: 'env', skill: null, userId: 'U_OTHER', allow: true })).status).toBe(403);
+        expect((await get('/api/skills', anon)).status).toBe(401);
+        expect((await get('/api/skills/env/envx:post-deploy', anon)).status).toBe(401);
+        expect((await grant(anon, { scope: 'env', skill: null, userId: 'U_OTHER', allow: true })).status).toBe(401);
         expect(grants.loadGrants(grants.ENV_SKILL_GRANT_OWNER).allowAll).toEqual([]);
       } finally {
         mockConfig.conversation.viewerToken = saved;

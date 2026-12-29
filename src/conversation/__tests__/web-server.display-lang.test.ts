@@ -1,7 +1,7 @@
 /**
  * #773 — the real web server: the dashboard has an en / ko toggle at its top
  * right, opens in the request's display language (the `soma_lang` cookie here:
- * no Slack user on a token-less dev server), and stays byte-for-byte Korean by
+ * no Slack user behind the viewer token), and stays byte-for-byte Korean by
  * default.
  */
 import { readFileSync } from 'node:fs';
@@ -17,7 +17,13 @@ registerPageCatalog(JSON.parse(readFileSync(join(CATALOG, 'en-page.json'), 'utf8
 registerDisplayCatalog('en', JSON.parse(readFileSync(join(CATALOG, 'en-text.json'), 'utf8')));
 
 const mockConfig = {
-  conversation: { summaryModel: 'x', viewerHost: '127.0.0.1', viewerPort: 0, viewerUrl: '', viewerToken: '' },
+  conversation: {
+    summaryModel: 'x',
+    viewerHost: '127.0.0.1',
+    viewerPort: 0,
+    viewerUrl: '',
+    viewerToken: 'lang-test-token',
+  },
   oauth: {
     google: { clientId: '', clientSecret: '' },
     microsoft: { clientId: '', clientSecret: '' },
@@ -38,7 +44,8 @@ const HANGUL_TEXT = />[^<]*[가-힣][^<]*</;
 async function get(url: string, cookie?: string) {
   const { startWebServer, injectWebServer } = await import('../web-server');
   await startWebServer({ listen: false });
-  return injectWebServer({ method: 'GET', url, headers: cookie ? { cookie } : {} });
+  const headers = { authorization: 'Bearer lang-test-token', ...(cookie ? { cookie } : {}) };
+  return injectWebServer({ method: 'GET', url, headers });
 }
 
 describe('dashboard display language (#773)', () => {

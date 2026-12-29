@@ -28,6 +28,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { type Browser, type BrowserContextOptions, chromium, devices, type Page, webkit } from 'playwright';
+import { signedIn } from './screenshot-sign-in';
 
 const OUT = process.argv[2] || path.join(__dirname, '..', 'screenshots', 'new-task-dictation');
 fs.mkdirSync(OUT, { recursive: true });
@@ -462,7 +463,7 @@ async function main() {
   ];
   try {
     for (const [name, type, phone] of engines) {
-      const browser = await type.launch({ headless: true });
+      const browser = signedIn(await type.launch({ headless: true }));
       try {
         await run(browser, name, 'pc', { viewport: { width: 1280, height: 860 }, colorScheme: 'light' });
         await run(browser, name, 'phone', { ...devices[phone], colorScheme: 'dark' });

@@ -86,11 +86,11 @@
 ```bash
 git clone https://github.com/2lab-ai/soma-work.git && cd soma-work
 npm install && npm run build
-cp .env.example .env    # SLACK_BOT_TOKEN, SLACK_APP_TOKEN, BASE_DIRECTORY
+cp .env.example .env    # SLACK_BOT_TOKEN, SLACK_APP_TOKEN, BASE_DIRECTORY, ADMIN_USERS(내 슬랙 유저 ID)
 npm run dev
 ```
 
-대시보드는 `http://127.0.0.1:3000/dashboard`입니다(`main`이 아닌 브랜치에서는 33000번 포트). 전체 안내: [soma-work 실행](docs/misc/guides/setup.ko.md)
+대시보드는 `http://127.0.0.1:3000/dashboard`입니다(`main`이 아닌 브랜치에서는 33000번 포트). 로그인하려면 슬랙에서 봇에게 `dashboard`라고 보내고 받은 링크를 여세요. 전체 안내: [soma-work 실행](docs/misc/guides/setup.ko.md)
 
 ## 워크플로우만 쓰기
 

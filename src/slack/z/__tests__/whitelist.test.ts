@@ -75,3 +75,14 @@ describe('isDmAllowedForNonAdmin — lang (#772, a personal setting, never a pro
     expect(isDmAllowedForNonAdmin('/z language model 비교해줘')).toBe(false);
   });
 });
+
+describe('isDmAllowedForNonAdmin — dashboard (the sign-in link, the only way into a new install)', () => {
+  it('allows exactly the forms CommandParser.isDashboardCommand routes', () => {
+    for (const t of ['dashboard', 'Dashboard', '/dashboard', '/z dashboard']) {
+      expect(isDmAllowedForNonAdmin(t), t).toBe(true);
+    }
+    for (const t of ['dashboard please', 'dashboards', 'fix the dashboard', '/z dashboard fix it']) {
+      expect(isDmAllowedForNonAdmin(t), t).toBe(false);
+    }
+  });
+});

@@ -32,6 +32,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { chromium, type Page } from 'playwright';
+import { signedIn, VIEWER_TOKEN } from './screenshot-sign-in';
 
 const OUT = process.argv[2] || path.join(__dirname, '..', 'screenshots', 'task-view');
 fs.mkdirSync(OUT, { recursive: true });
@@ -385,7 +386,11 @@ async function installMocks(page: Page) {
     sentBodies.push(JSON.parse(body));
     const res = await fetch(`${BASE_URL}/api/dashboard/session/${encodeURIComponent(LOCAL_KEY)}/command`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-admin-mode': 'on' },
+      headers: {
+        'content-type': 'application/json',
+        'x-admin-mode': 'on',
+        authorization: `Bearer ${VIEWER_TOKEN}`,
+      },
       body,
     });
     return r.fulfill({ status: res.status, json: await res.json().catch(() => ({})) });
@@ -1118,10 +1123,12 @@ async function main() {
   await ws.startWebServer({ listen: true });
   log(`server ${BASE_URL}`);
   // A fake microphone (a tone) that needs no prompt: the recorder records something real.
-  const browser = await chromium.launch({
-    headless: true,
-    args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'],
-  });
+  const browser = signedIn(
+    await chromium.launch({
+      headless: true,
+      args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'],
+    }),
+  );
   try {
     await scenario(browser, 'light', 1280);
     await scenario(browser, 'dark', 1280);

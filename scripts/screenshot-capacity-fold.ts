@@ -16,15 +16,16 @@ import * as fs from 'node:fs';
 import * as net from 'node:net';
 import * as path from 'node:path';
 import { type Browser, chromium, type Page } from 'playwright';
+import { signedIn } from './screenshot-sign-in';
 
 const OUT = process.argv[2] || path.join(__dirname, '..', 'screenshots', 'capacity-fold');
 fs.mkdirSync(OUT, { recursive: true });
 // Its own port (RECEIPT_PORT), never the one the shell inherits from a deployment.
 const PORT = process.env.RECEIPT_PORT || '33919';
 process.env.CONVERSATION_VIEWER_PORT = PORT;
-// The server runs auth-less below: it listens on loopback only, whatever the shell carries.
+// Loopback only, and no deployment's sign-in, whatever the shell carries.
 process.env.CONVERSATION_VIEWER_HOST = '127.0.0.1';
-for (const k of ['CONVERSATION_VIEWER_TOKEN', 'DASHBOARD_JWT_SECRET', 'GOOGLE_CLIENT_ID', 'MICROSOFT_CLIENT_ID']) {
+for (const k of ['DASHBOARD_JWT_SECRET', 'GOOGLE_CLIENT_ID', 'MICROSOFT_CLIENT_ID']) {
   process.env[k] = '';
 }
 const BASE_URL = `http://127.0.0.1:${PORT}`;
@@ -386,7 +387,7 @@ async function main() {
   dashboard.setDashboardSessionAccessor(() => new Map());
   const ws = await import('../src/conversation/web-server');
   await ws.startWebServer({ listen: true });
-  const browser = await chromium.launch({ headless: true });
+  const browser = signedIn(await chromium.launch({ headless: true }));
   try {
     await shoot(browser);
   } finally {

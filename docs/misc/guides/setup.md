@@ -114,6 +114,7 @@ SLACK_APP_TOKEN=xapp-...
 BASE_DIRECTORY=/path/to/code/
 
 # Optional
+ADMIN_USERS=U0123456789            # Admins, by Slack user id (comma-separated). Without it nobody is an admin, on the dashboard too
 ANTHROPIC_BASE_URL=http://localhost:3456  # llmux (this is the default). Every model call goes through it; log in to the providers there
 ANTHROPIC_API_KEY=...              # An llmux client key; not needed for an llmux on this machine
 GITHUB_APP_ID=123456

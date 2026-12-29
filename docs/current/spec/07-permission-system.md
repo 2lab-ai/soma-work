@@ -549,6 +549,9 @@ SDK·CLI 버전을 올릴 때마다 `node scripts/verification/probe-cli-deny-be
   `config.json`에서 읽는다.
 - 훅 매처: SDK(Claude Code v2.1.195부터)는 `[A-Za-z0-9_|]`만으로 된 매처를 정확한 도구 이름 목록으로 비교하므로
   `TOOL_POLICY_MATCHERS`의 MCP 항목은 정규식 `^mcp__`다(맨 `mcp__`는 어떤 도구에도 맞지 않는다).
+- 훅 실패는 거부다: 정책 훅은 모두 `onFailure: 'block'`으로 등록한다(일반·노드·incident 세션). SDK 기본값은 훅이 예외를
+  던지면 경고만 남기고 도구를 돌린다. CLI 2.1.354에서 실측(2026-12-25): 예외를 던지는 훅 — 기본값은 Bash 실행,
+  `'block'`은 거부. 시간 초과는 두 값 모두 거부.
 - 방어 심층: 비어드민의 샌드박스 Bash에는 `envSkillSandboxDenyRead`가 환경 플러그인 디렉터리를 OS 수준 읽기 금지로
   건다(`build-stream-options.ts`). 6b의 Bash 검사는 문자열 수준이라 이것이 실제 경계다.
 - 버튼은 `requestId`만 싣는다. 요청은 서버에서 읽고, 읽기와 `markRequestHandled` 사이에 `await`가 없어 두 번째 클릭

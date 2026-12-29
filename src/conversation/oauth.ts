@@ -31,10 +31,10 @@ import { config } from '../config';
 import { Logger } from '../logger';
 import { loginErrorMessage, renderLoginPage, renderSsoConfirmPage } from './auth-pages';
 import { effectiveViewerUrl, isSecureViewerOrigin } from './public-url';
+import { generatedSessionSecret } from './session-secret';
 
 const logger = new Logger('OAuth');
 
-const COOKIE_NAME = 'soma_dash_token';
 const GOOGLE_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
 const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const GOOGLE_USERINFO_URL = 'https://www.googleapis.com/oauth2/v2/userinfo';
@@ -53,7 +53,7 @@ export interface DashboardUser {
   provider: DashboardProvider;
 }
 
-export type AuthMode = 'oauth_jwt' | 'bearer_header' | 'bearer_cookie' | 'none';
+export type AuthMode = 'oauth_jwt' | 'bearer_header' | 'bearer_cookie';
 
 export interface AuthContext {
   mode: AuthMode;
@@ -188,26 +188,18 @@ function _isSameOriginRequest(request: FastifyRequest): boolean {
 type CurrentSession = { kind: 'jwt'; user: DashboardUser } | { kind: 'bearer' };
 
 function _getCurrentSession(request: FastifyRequest): CurrentSession | null {
-  const cookieHeader = request.headers.cookie || '';
-  const match = cookieHeader.match(new RegExp(`${COOKIE_NAME}=([^;]+)`));
-  if (!match) return null;
-  // A malformed cookie is no session — /login must still render for it.
-  let cookieVal: string;
-  try {
-    cookieVal = decodeURIComponent(match[1]);
-  } catch {
-    return null;
-  }
+  const cookie = readSessionCookie(request.headers.cookie);
+  if (!cookie) return null;
   if (
-    cookieVal.startsWith('bearer:') &&
+    cookie.startsWith('bearer:') &&
     config.conversation.viewerToken &&
-    cookieVal.slice(7) === config.conversation.viewerToken
+    cookie.slice(7) === config.conversation.viewerToken
   ) {
     return { kind: 'bearer' };
   }
   // A JWT past its absolute lifetime is no session: `buildAuthContext`
   // refuses it, so it must not be reported as one either.
-  const payload = verifyDashboardTokenRaw(cookieVal);
+  const payload = verifyDashboardTokenRaw(cookie);
   if (!payload || exceedsAbsoluteSessionLifetime(payload)) return null;
   return {
     kind: 'jwt',
@@ -377,23 +369,28 @@ async function matchedSlackUserOrRedirect(
 
 // ── JWT helpers ──
 
-let _ephemeralSecret: string | null = null;
-
+/** Never empty: a dashboard nobody configured still asks who is there (the Slack `dashboard` link signs in). */
 export function getJwtSecret(): string {
-  if (config.oauth.jwtSecret) return config.oauth.jwtSecret;
-  if (config.conversation.viewerToken) return config.conversation.viewerToken;
+  return config.oauth.jwtSecret || config.conversation.viewerToken || generatedSessionSecret();
+}
 
-  // When OAuth is configured but no explicit secret — generate ephemeral
-  if (isOAuthConfigured('google') || isOAuthConfigured('microsoft')) {
-    if (!_ephemeralSecret) {
-      _ephemeralSecret = crypto.randomBytes(32).toString('hex');
-      logger.warn('No DASHBOARD_JWT_SECRET configured — using ephemeral secret. Sessions will not survive restarts.');
-    }
-    return _ephemeralSecret;
+/**
+ * Browsers keep cookies per host, not per port: under one name, two installs on one machine that each made their own
+ * key would replace each other's sign-in. With a key the operator set the name is the plain one.
+ */
+export function sessionCookieName(): string {
+  if (config.oauth.jwtSecret || config.conversation.viewerToken) return 'soma_dash_token';
+  return `soma_dash_token_${crypto.createHash('sha256').update(generatedSessionSecret()).digest('hex').slice(0, 8)}`;
+}
+
+/** The sign-in cookie's value in a Cookie header. One that does not decode is no sign-in: every page must still answer. */
+export function readSessionCookie(cookieHeader: string | undefined): string | undefined {
+  const value = cookieHeader?.match(new RegExp(`${sessionCookieName()}=([^;]+)`))?.[1];
+  try {
+    return value && decodeURIComponent(value);
+  } catch {
+    return undefined;
   }
-
-  // No auth configured at all — return empty (auth disabled)
-  return '';
 }
 
 function issueToken(user: DashboardUser, originalIat?: number): string {
@@ -475,9 +472,7 @@ export function issueSlackToken(params: { slackUserId: string; email: string; na
  */
 export function verifySsoExchangeToken(token: string): (JwtPayload & { jti: string; exp: number }) | null {
   try {
-    const secret = getJwtSecret();
-    if (!secret) return null;
-    const payload = jwt.verify(token, secret) as JwtPayload;
+    const payload = jwt.verify(token, getJwtSecret()) as JwtPayload;
     if (payload.type !== 'sso_exchange') return null;
     if (!payload.jti || !payload.exp) return null;
     return payload as JwtPayload & { jti: string; exp: number };
@@ -500,9 +495,7 @@ export function exceedsAbsoluteSessionLifetime(payload: { iat?: number; original
 /** Verify JWT and return raw payload (for JWT rotation logic). */
 export function verifyDashboardTokenRaw(token: string): (JwtPayload & { iat: number; exp: number }) | null {
   try {
-    const secret = getJwtSecret();
-    if (!secret) return null;
-    const payload = jwt.verify(token, secret) as JwtPayload & { iat: number; exp: number };
+    const payload = jwt.verify(token, getJwtSecret()) as JwtPayload & { iat: number; exp: number };
     // Same exchange-token guard as verifyDashboardToken — keeps
     // buildAuthContext / maybeRotateJwt from treating an exchange token
     // as a session.
@@ -515,10 +508,9 @@ export function verifyDashboardTokenRaw(token: string): (JwtPayload & { iat: num
 
 /** Extract dashboard user from request cookie. */
 export function getDashboardUser(request: FastifyRequest): DashboardUser | null {
-  const cookieHeader = request.headers.cookie || '';
-  const match = cookieHeader.match(new RegExp(`${COOKIE_NAME}=([^;]+)`));
-  if (!match) return null;
-  return verifyDashboardToken(decodeURIComponent(match[1]));
+  const cookie = readSessionCookie(request.headers.cookie);
+  if (!cookie) return null;
+  return verifyDashboardToken(cookie);
 }
 
 // ── OAuth helpers ──
@@ -630,13 +622,13 @@ function setCookieAndRedirect(reply: FastifyReply, token: string, redirectTo: st
   const secure = isSecureViewerOrigin();
   reply.header(
     'Set-Cookie',
-    `${COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure ? '; Secure' : ''}`,
+    `${sessionCookieName()}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure ? '; Secure' : ''}`,
   );
   reply.redirect(redirectTo);
 }
 
 function clearCookieAndRedirect(reply: FastifyReply, redirectTo: string): void {
-  reply.header('Set-Cookie', `${COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
+  reply.header('Set-Cookie', `${sessionCookieName()}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
   reply.redirect(redirectTo);
 }
 
@@ -707,17 +699,14 @@ function takeLoginReturnPath(request: FastifyRequest, reply: FastifyReply): stri
 // ── CSRF helpers ──
 
 export function generateCsrfToken(userId: string, exp: number): string {
-  const secret = getJwtSecret();
-  if (!secret) return '';
-  return crypto.createHmac('sha256', secret).update(`${userId}:${exp}`).digest('hex').slice(0, 32);
+  return crypto.createHmac('sha256', getJwtSecret()).update(`${userId}:${exp}`).digest('hex').slice(0, 32);
 }
 
 export function generateCsrfTokenForAdmin(): string {
-  const secret = getJwtSecret();
   const viewerToken = config.conversation.viewerToken;
-  if (!secret || !viewerToken) return '';
+  if (!viewerToken) return '';
   return crypto
-    .createHmac('sha256', secret)
+    .createHmac('sha256', getJwtSecret())
     .update(`csrf:admin:${viewerToken.slice(-8)}`)
     .digest('hex')
     .slice(0, 32);
@@ -1075,7 +1064,7 @@ export async function registerOAuthRoutes(server: FastifyInstance): Promise<void
     const secure = isSecureViewerOrigin();
     reply.header(
       'Set-Cookie',
-      `${COOKIE_NAME}=${encodeURIComponent(sessionToken)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure ? '; Secure' : ''}`,
+      `${sessionCookieName()}=${encodeURIComponent(sessionToken)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure ? '; Secure' : ''}`,
     );
     reply.redirect(takeLoginReturnPath(request, reply) ?? `/dashboard/${payload.sub}`, 303);
   });
@@ -1085,28 +1074,23 @@ export async function registerOAuthRoutes(server: FastifyInstance): Promise<void
     const user = getDashboardUser(request);
     if (!user) {
       // For bearer_cookie users, return admin context with CSRF
-      const cookieHeader = request.headers.cookie || '';
-      const cookieMatch = cookieHeader.match(/soma_dash_token=([^;]+)/);
-      if (cookieMatch) {
-        const cookieVal = decodeURIComponent(cookieMatch[1]);
-        if (
-          cookieVal.startsWith('bearer:') &&
-          config.conversation.viewerToken &&
-          cookieVal.slice(7) === config.conversation.viewerToken
-        ) {
-          reply.send({ user: null, isAdmin: true, csrfToken: generateCsrfTokenForAdmin() });
-          return;
-        }
+      const cookie = readSessionCookie(request.headers.cookie);
+      if (
+        cookie?.startsWith('bearer:') &&
+        config.conversation.viewerToken &&
+        cookie.slice(7) === config.conversation.viewerToken
+      ) {
+        reply.send({ user: null, isAdmin: true, csrfToken: generateCsrfTokenForAdmin() });
+        return;
       }
       reply.status(401).send({ error: 'Not authenticated' });
       return;
     }
     // For OAuth JWT users, derive CSRF token from JWT claims
-    const cookieHeader = request.headers.cookie || '';
-    const cookieMatch = cookieHeader.match(/soma_dash_token=([^;]+)/);
+    const cookie = readSessionCookie(request.headers.cookie);
     let csrfToken = '';
-    if (cookieMatch) {
-      const payload = verifyDashboardTokenRaw(decodeURIComponent(cookieMatch[1]));
+    if (cookie) {
+      const payload = verifyDashboardTokenRaw(cookie);
       if (payload?.sub && payload?.exp) {
         csrfToken = generateCsrfToken(payload.sub, payload.exp);
       }

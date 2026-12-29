@@ -23,6 +23,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { type Browser, chromium, type Page } from 'playwright';
+import { signedIn } from './screenshot-sign-in';
 
 const OUT = process.argv[2] || path.join(__dirname, '..', 'screenshots', 'user-media');
 fs.mkdirSync(OUT, { recursive: true });
@@ -454,7 +455,7 @@ async function run(
 
 async function main() {
   const { stopWebServer, baseUrl } = await setupServer();
-  const browser = await chromium.launch();
+  const browser = signedIn(await chromium.launch());
   const failures: string[] = [];
   try {
     const images = await makeImages(browser);

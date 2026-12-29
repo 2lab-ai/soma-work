@@ -57,6 +57,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { chromium, type Page, webkit } from 'playwright';
+import { signedIn } from './screenshot-sign-in';
 
 const OUT = process.argv[2] || path.join(__dirname, '..', 'screenshots', 'agent-inbox');
 fs.mkdirSync(OUT, { recursive: true });
@@ -1715,7 +1716,7 @@ async function topbarChecks(browser: import('playwright').Browser) {
   ];
 
   // WebKit too: its native <select> hard-cuts text and ignores min-height.
-  const wk = await webkit.launch({ headless: true });
+  const wk = signedIn(await webkit.launch({ headless: true }));
   try {
     for (const [engine, b] of [
       ['', browser],
@@ -1731,7 +1732,7 @@ async function topbarChecks(browser: import('playwright').Browser) {
   // type-ahead key changes the selection; the label, title and accessible name follow.
   for (const [engine, launch] of [
     ['chromium', async () => browser],
-    ['webkit', () => webkit.launch({ headless: true })],
+    ['webkit', async () => signedIn(await webkit.launch({ headless: true }))],
   ] as const) {
     const b = await launch();
     const ctx = await b.newContext({ viewport: { width: 1280, height: 900 }, colorScheme: 'dark' });
@@ -3156,7 +3157,7 @@ async function main() {
   const ws = await import('../src/conversation/web-server');
   await ws.startWebServer({ listen: true });
   log(`server ${BASE_URL}`);
-  const browser = await chromium.launch({ headless: true });
+  const browser = signedIn(await chromium.launch({ headless: true }));
   try {
     await viewportMatrix(browser);
     await motion(browser);

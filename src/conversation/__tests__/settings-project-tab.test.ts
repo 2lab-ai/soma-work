@@ -101,7 +101,7 @@ describe('프로젝트 메모리 tab', () => {
     expect(els['pm-new-box'].innerHTML).toContain('owner/repo');
   });
 
-  it('the banner explains an anonymous dashboard and an unreadable store instead of looking empty (#380 review)', () => {
+  it('the banner explains a reader who may not write and an unreadable store instead of looking empty (#380 review)', () => {
     const els: Record<string, any> = { 'pm-banner': { innerHTML: '' }, 'pm-new-box': { innerHTML: '' } };
     const run = (pm: Record<string, unknown>) =>
       load<any>(['esc', 'pmIsAdmin', 'pmCanEdit', 'paintProjectBanner'], {
@@ -109,8 +109,8 @@ describe('프로젝트 메모리 tab', () => {
         _pm: pm,
         adminModeOn: () => true,
       }).paintProjectBanner();
-    run({ isAdmin: false, readOnlyReason: 'anonymous' });
-    expect(els['pm-banner'].innerHTML).toContain('인증이 설정되지 않아');
+    run({ isAdmin: false });
+    expect(els['pm-banner'].innerHTML).toContain('관리자만 수정할 수 있습니다');
     expect(els['pm-new-box'].innerHTML).toBe('');
     run({ isAdmin: true, storeError: '파일을 <읽을> 수 없어' });
     expect(els['pm-banner'].innerHTML).toContain('role="alert"');

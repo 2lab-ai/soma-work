@@ -382,6 +382,7 @@ Bare (no-prefix) `[cmd] [args]` forms run through the same command handlers as t
 | `session` · `sessions` | List active sessions |
 | `sessions public` | Public session listing |
 | `sessions terminate <key>` | Terminate a session by key |
+| `dashboard` | A one-time link that signs you in to the dashboard, shown to you alone. For admins and approved users; on an install with no `ADMIN_USERS`, for anyone. A non-admin may send it in a DM |
 | `theme` · `theme <name>` · `theme set <name>` · `theme=<name>` | Theme get/set (both `set`-prefixed and bare-value forms accepted) |
 | `sessions theme [<name>]` · `sessions theme=<name>` | Session-scoped theme |
 | `new [<prompt>]` · `renew [<prompt>]` | Reset / renew session, optional prompt carries over |
