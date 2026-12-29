@@ -718,7 +718,8 @@ function main(): void {
   // The daemon's space for new objects, in MB: smaller than V8's own choice. The more fits in there, the longer V8
   // keeps what a burst of work left behind: a bot's code, data and work held 139 MB with this and 213 MB without, for
   // 50 ms more of collecting in 45 s. A size in the operator's NODE_OPTIONS stands: a flag here would win over it.
-  if (!/--max[-_]semi[-_]space[-_]size/.test(process.env.NODE_OPTIONS ?? '')) args.unshift('--max-semi-space-size=8');
+  const operatorSize = /(?:^|[\s"])--max[-_]semi[-_]space[-_]size=/.test(process.env.NODE_OPTIONS ?? '');
+  if (!operatorSize) args.unshift('--max-semi-space-size=8');
   const command = process.execPath;
   const logDir = resolveLogDir();
   const profileRun = isProfileSupervisorRun();

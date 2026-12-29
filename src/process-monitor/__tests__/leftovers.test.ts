@@ -550,9 +550,7 @@ describe('LeftoverKeeper (#1555)', () => {
   it('asks for the folders of one scan together, and gives a folder without a task to one stray key', async () => {
     const { monitor, adopted } = fakeMonitor();
     const { b } = book(live);
-    const tasksOfFolders = vi.fn(
-      async () => new Map([[strayKey('UA1', 'session_1_a'), { sessionKey: 'A', meta: live.A }]]),
-    );
+    const asked: string[][] = [];
     const folders = ['/tmp/UA1/session_1_a', '/tmp/UA1/session_1_a', '/tmp/UB2/session_9_z', '/tmp/UB2/session_9_z'];
     const pids = folders.map((folder, i) => [900 + i, folder] as const);
     const row = (between: string) => pids.map(([pid]) => `  ${pid}${between} Mon Nov 30 09:00:00 2026`).join('\n');
@@ -565,7 +563,10 @@ describe('LeftoverKeeper (#1555)', () => {
         baseDirs: ['/tmp'],
         uid: 501,
       },
-      tasksOfFolders,
+      tasksOfFolders: async (folders) => {
+        asked.push(folders.map((f) => strayKey(f.ownerId, f.folder)));
+        return new Map([[strayKey('UA1', 'session_1_a'), { sessionKey: 'A', meta: live.A }]]);
+      },
     });
     expect(await keeper.scanNow(true)).toBe(4);
     const stray = strayKey('UB2', 'session_9_z');
@@ -575,7 +576,7 @@ describe('LeftoverKeeper (#1555)', () => {
       [stray, 902],
       [stray, 903],
     ]);
-    expect(tasksOfFolders).toHaveBeenCalledTimes(1);
+    expect(asked.map((keys) => new Set(keys))).toEqual([new Set([strayKey('UA1', 'session_1_a'), stray])]);
   });
 });
 
@@ -591,22 +592,23 @@ describe('findTasksOfFolders (#1555)', () => {
     task('L', 'UA1', '진행 중', '/tmp/UA1/session_5_live'),
     task('X', 'UB2', '남의 것', '/tmp/UA1/session_6_old'),
   ];
-  // Newest first, as the archive store reads them.
+  const DAY = 24 * 60 * 60 * 1000;
+  // The clock was set back between the making of this folder and the close of its task.
+  const madeLater = `session_${Date.now() + DAY}_b`;
+  // Newest first, as the archive store reads them; all closed a day ago.
   const archived = [
+    { ...task('BAD', 'UA1', '깨진 기록', ''), sessionWorkingDir: 42 as unknown as string },
     task('Y', 'UB2', '남의 것', '/tmp/UA1/session_6_old'),
     task('OLD', 'UA1', '다시 닫힘', '/tmp/UA1/session_6_old/'),
     task('OLDER', 'UA1', '처음 닫힘', '/tmp/UA1/session_6_old'),
-    task('B', 'UB2', '다른 폴더', '/tmp/UB2/session_4_b'),
+    task('B', 'UB2', '다른 폴더', `/tmp/UB2/${madeLater}`),
     task('END', 'UB2', '끝', '/tmp/UB2/session_3_end'),
   ];
-  /** The archives as a pass gives them, and how many of them it read. */
+  /** The archives as a pass gives them, and each one it read. */
   function store() {
-    const read: string[] = [];
-    const since = vi.fn(async function* (_since: number) {
-      for (const t of archived) {
-        read.push(t.sessionKey);
-        yield t;
-      }
+    const read = vi.fn((t: FolderTask) => t);
+    const since = vi.fn(async function* (from: number) {
+      if (from <= Date.now() - DAY) for (const t of archived) yield read(t);
     });
     return { since, read };
   }
@@ -621,23 +623,22 @@ describe('findTasksOfFolders (#1555)', () => {
 
   it('else the latest archived one of the same owner: one pass for all folders, over with the last one found', async () => {
     const { since, read } = store();
-    const folders = [at('UB2', 'session_4_b'), at('UA1', 'session_6_old'), at('UA1', 'session_6_old')];
+    const folders = [at('UB2', madeLater), at('UA1', 'session_6_old'), at('UA1', 'session_6_old')];
     expect(await findTasksOfFolders(folders, live, since)).toEqual(
       new Map([
         [strayKey('UA1', 'session_6_old'), { sessionKey: 'OLD', meta: { ownerId: 'UA1', title: '다시 닫힘' } }],
-        [strayKey('UB2', 'session_4_b'), { sessionKey: 'B', meta: { ownerId: 'UB2', title: '다른 폴더' } }],
+        [strayKey('UB2', madeLater), { sessionKey: 'B', meta: { ownerId: 'UB2', title: '다른 폴더' } }],
       ]),
     );
     expect(since).toHaveBeenCalledTimes(1);
-    expect(read).toEqual(['Y', 'OLD', 'OLDER', 'B']);
+    expect(read).toHaveBeenCalledTimes(archived.length - 1);
   });
 
   it('none for a folder no task worked in, after one look through the last 90 days', async () => {
     const { since, read } = store();
     const none = [at('UA1', 'session_7_none'), at('UA1', 'session_8_none')];
     expect(await findTasksOfFolders(none, live, since)).toEqual(new Map());
-    expect(since).toHaveBeenCalledTimes(1);
-    expect(Date.now() - Number(since.mock.lastCall?.[0])).toBeCloseTo(90 * 24 * 60 * 60 * 1000, -4);
-    expect(read).toHaveLength(archived.length);
+    expect(since.mock.calls).toEqual([[expect.closeTo(Date.now() - 90 * DAY, -4)]]);
+    expect(read).toHaveBeenCalledTimes(archived.length);
   });
 });

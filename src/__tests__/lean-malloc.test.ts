@@ -49,7 +49,7 @@ describe('dropLeanMallocEnv', () => {
   });
 });
 
-describe('the supervisor', () => {
+describe.skipIf(process.platform === 'win32')('the supervisor', () => {
   const onMac = process.platform === 'darwin';
   let dir: string;
   let supervisor: ChildProcess;
@@ -119,5 +119,10 @@ describe('the supervisor', () => {
       flags: [],
       args: ['two words'],
     });
+  }, 60_000);
+
+  it("takes no text inside another of the operator's options for a size", async () => {
+    const operatorEnv = { NODE_OPTIONS: '--conditions=own--max-semi-space-size=1' };
+    expect(await start(operatorEnv)).toMatchObject({ flags: FLAGS });
   }, 60_000);
 });

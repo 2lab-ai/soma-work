@@ -8,13 +8,9 @@
  * the run) into a failure. These tests pin that rule on a stand-in process;
  * the real crash is the PR's receipt (Node 20, a worker out of heap: exit 1).
  */
-import { spawn } from 'node:child_process';
-import { EventEmitter, once } from 'node:events';
-import * as fs from 'node:fs';
-import * as path from 'node:path';
-import { describe, expect, it } from 'vitest';
-import { SCRATCH_ROOT_ENV } from '../hermetic-test-env';
-import setup, { failExitBeforeRunIsOver } from '../vitest-global-setup';
+import { EventEmitter } from 'node:events';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { failExitBeforeRunIsOver, removeOnceQuiet } from '../vitest-global-setup';
 
 function standIn() {
   const proc = new EventEmitter() as EventEmitter & { exitCode?: number | string };
@@ -48,31 +44,28 @@ describe('vitest global setup: a run that ends early fails', () => {
   });
 });
 
-describe('vitest global setup: the end of a run', () => {
-  it('removes the scratch root also while a program still writes into it', async () => {
-    const ownRoot = process.env[SCRATCH_ROOT_ENV];
-    const end = setup();
-    const root = String(process.env[SCRATCH_ROOT_ENV]);
-    if (ownRoot === undefined) delete process.env[SCRATCH_ROOT_ENV];
-    else process.env[SCRATCH_ROOT_ENV] = ownRoot;
-    const dir = path.join(root, 'data');
-    fs.mkdirSync(dir);
-    const writer = spawn(
-      process.execPath,
-      [
-        '-e',
-        `const until = Date.now() + 300;
-         for (let n = 0; Date.now() < until; n++) {
-           try { require('fs').writeFileSync(${JSON.stringify(dir)} + '/' + n, ''); } catch {}
-           if (n === 20) process.stdout.write('writing');
-         }`,
-      ],
-      { stdio: ['ignore', 'pipe', 'ignore'] },
-    );
-    const ended = once(writer, 'exit');
-    await once(writer.stdout, 'data');
-    await end();
-    expect(fs.existsSync(root)).toBe(false);
-    await ended;
+describe('vitest global setup: the scratch root goes although something still writes there', () => {
+  const notEmpty = () => {
+    throw Object.assign(new Error('Directory not empty'), { code: 'ENOTEMPTY' });
+  };
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('starts over until the removal goes through', async () => {
+    const remove = vi.fn().mockImplementationOnce(notEmpty).mockImplementationOnce(notEmpty);
+    const removed = removeOnceQuiet(remove);
+    await vi.runAllTimersAsync();
+    await removed;
+    expect(remove).toHaveBeenCalledTimes(3);
+  });
+
+  it('fails the run when the writing does not end', async () => {
+    const removed = expect(removeOnceQuiet(notEmpty)).rejects.toThrow('Directory not empty');
+    await vi.runAllTimersAsync();
+    await removed;
   });
 });
