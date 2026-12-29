@@ -9,8 +9,8 @@
  * the real crash is the PR's receipt (Node 20, a worker out of heap: exit 1).
  */
 import { EventEmitter } from 'node:events';
-import { describe, expect, it } from 'vitest';
-import { failExitBeforeRunIsOver } from '../vitest-global-setup';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { failExitBeforeRunIsOver, removeOnceQuiet } from '../vitest-global-setup';
 
 function standIn() {
   const proc = new EventEmitter() as EventEmitter & { exitCode?: number | string };
@@ -41,5 +41,31 @@ describe('vitest global setup: a run that ends early fails', () => {
     proc.emit('exit', 3);
     expect(proc.exitCode).toBe(3);
     expect(warnings).toEqual([]);
+  });
+});
+
+describe('vitest global setup: the scratch root goes although something still writes there', () => {
+  const notEmpty = () => {
+    throw Object.assign(new Error('Directory not empty'), { code: 'ENOTEMPTY' });
+  };
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('starts over until the removal goes through', async () => {
+    const remove = vi.fn().mockImplementationOnce(notEmpty).mockImplementationOnce(notEmpty);
+    const removed = removeOnceQuiet(remove);
+    await vi.runAllTimersAsync();
+    await removed;
+    expect(remove).toHaveBeenCalledTimes(3);
+  });
+
+  it('fails the run when the writing does not end', async () => {
+    const removed = expect(removeOnceQuiet(notEmpty)).rejects.toThrow('Directory not empty');
+    await vi.runAllTimersAsync();
+    await removed;
   });
 });
