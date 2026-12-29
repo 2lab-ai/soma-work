@@ -271,7 +271,10 @@ describe('T1.1 — the recorded user turn says who put it there', () => {
     expect(save).toHaveBeenCalledTimes(2);
     // A post is noted before it is sent, on disk too, and its ts settles it.
     const sent = { since: 1_798_430_400, sentAt: 1_798_430_403_000 };
+    const onDisk: unknown[] = [];
+    save.mockImplementation(() => void onDisk.push({ ...session.actionPanel }));
     line.setPending(sent);
+    expect(onDisk).toEqual([expect.objectContaining({ workingLinePending: sent })]);
     expect(line.pending()).toEqual(sent);
     expect(session.actionPanel).toMatchObject({ messageTs: 'root', workingLinePending: sent });
     expect(save).toHaveBeenCalledTimes(3);
@@ -281,6 +284,7 @@ describe('T1.1 — the recorded user turn says who put it there', () => {
     // Or both are kept, in one write.
     line.keep('l3', sent);
     expect([line.standing(), line.pending()]).toEqual(['l3', sent]);
+    expect(onDisk.slice(-1)).toEqual([expect.objectContaining({ workingLineTs: 'l3', workingLinePending: sent })]);
     expect(save).toHaveBeenCalledTimes(5);
   });
 

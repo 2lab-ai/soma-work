@@ -178,7 +178,9 @@ export class WorkingLine {
     // Read now, in the thread's line: an earlier turn's post may have landed only after this turn began.
     const standing = this.host.standing();
     if (!this.over && standing !== this.ts) this.left = standing;
-    const pending = this.host.pending();
+    const noted = this.host.pending();
+    // A later turn's post is not this turn's to look for: it stands there for that turn.
+    const pending = noted && noted.since <= this.sinceS ? noted : undefined;
     if (!this.left && !pending) return;
     this.tidiedAt = Date.now();
     if (this.left) await this.remove(this.left);
