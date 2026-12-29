@@ -2,6 +2,9 @@
  * Whether a user's sessions run without the sandbox — one answer for every place that must agree on it: the options
  * a turn runs with (`build-stream-options.ts`) and the upload roots its slack-mcp server accepts
  * (`mcp-config-builder.ts`). A sandboxed session reads only its work area, admin or not, so it uploads only from there.
+ *
+ * A project's task is always in the sandbox (ADR 0005 §6): what closes the projects' files to a shell is the sandbox, so
+ * the switch of the person counts for their other tasks only.
  */
 
 import { isAdminUser } from '../admin-utils';
@@ -10,7 +13,8 @@ import { isEnvironmentUser } from '../env-users';
 import { userSettingsStore } from '../user-settings-store';
 import { isSandboxOffInEffect } from './admin-sandbox-profile';
 
-export function sandboxOffFor(user: string): boolean {
+export function sandboxOffFor(user: string, { projectTask = false }: { projectTask?: boolean } = {}): boolean {
+  if (projectTask) return false;
   return isSandboxOffInEffect({
     isAdmin: isAdminUser(user),
     requested: userSettingsStore.getUserSandboxDisabled(user),

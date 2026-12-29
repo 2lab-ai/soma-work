@@ -275,7 +275,7 @@ describe('a turn of a project’s task', () => {
     'deleted',
     'unreadable',
     'not-allowed',
-    'sandbox-off',
+    'no-sandbox',
     'on-node',
   ] as const)('refused before it started (%s): the thread reads that sentence, once and as it is', async (code) => {
     const refusal = projectRefusal(code);

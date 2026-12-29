@@ -101,6 +101,8 @@ async function build(target: ConversationSession, over: { user?: string; deps?: 
   return options;
 }
 
+type Hook = (input: Record<string, unknown>) => Promise<{ hookSpecificOutput?: { permissionDecision?: string } }>;
+
 /** A project of OWNER's. */
 function project(input: ProjectPatch = {}): Project {
   const made = projectVault().create(OWNER, { name: 'Rocket', ...input });
@@ -452,7 +454,7 @@ describe("a project's task: a turn that may not run", () => {
     vi.stubEnv('SOMA_SANDBOX_ALLOW_UNAVAILABLE', 'true');
     try {
       const notSure = await refusal(taskOf(rocket, 'task_c'));
-      expect(notSure.refusal.refused).toBe('sandbox-off');
+      expect(notSure.refusal.refused).toBe('no-sandbox');
       expect(notSure.message).toContain('SOMA_SANDBOX_ALLOW_UNAVAILABLE');
     } finally {
       vi.unstubAllEnvs();
@@ -481,7 +483,6 @@ describe("a project's task: a turn that may not run", () => {
 
 describe('a phrase that only project A holds', () => {
   const PHRASE = 'zebra-quartz-41';
-  type Hook = (input: Record<string, unknown>) => Promise<{ hookSpecificOutput?: { permissionDecision?: string } }>;
 
   /** The model-command server a turn of `target` gets, asked every way there is to read something. */
   async function askEveryCommand(target: ConversationSession, user: string, itemIds: string[]): Promise<string> {
@@ -641,16 +642,39 @@ describe('a phrase of the owner’s personal memory', () => {
     expect(files()).toEqual(before);
   });
 
-  it('is not shown by the settings switch either: a stored sandbox-off holds the task, not the ordinary ones', async () => {
+  it('is shown by no settings switch: an admin with the sandbox off starts the task as one who has it on', async () => {
     const target = taskOf(project());
-    vi.spyOn(userSettingsStore, 'getUserSandboxDisabled').mockReturnValue(true);
+    const off = vi.spyOn(userSettingsStore, 'getUserSandboxDisabled');
     vi.stubEnv('SOMA_SANDBOX_OFF_ALLOWED', 'true');
     vi.stubEnv('ADMIN_USERS', OWNER);
     const { resetAdminUsersCache } = await import('../../admin-utils');
     resetAdminUsersCache();
+    /** All the CLI is told, what its file tools may write, and whether its uploads are held to the sandbox's roots. */
+    const start = async (task: ConversationSession) => {
+      const deps = makeDeps();
+      const options = await build(task, { deps });
+      const [{ hooks }] = options.hooks?.PreToolUse as unknown as { hooks: Hook[] }[];
+      const file_path = path.join(os.homedir(), 'outside.txt');
+      const wrote = await hooks[0]({ hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: { file_path } });
+      return {
+        told: JSON.parse(JSON.stringify(options)),
+        write: wrote.hookSpecificOutput?.permissionDecision,
+        projectTask: vi.mocked(deps.mcpConfigBuilder.buildConfig).mock.calls[0][0]?.projectTask,
+      };
+    };
     try {
-      await expect(build(target)).rejects.toMatchObject({ refusal: { refused: 'sandbox-off' } });
-      expect((await build(session())).sandbox).toBeUndefined();
+      // The first start makes folders, and grant files in them are closed from then on.
+      await start(target);
+      off.mockReturnValue(false);
+      const on = await start(target);
+      expect(on).toMatchObject({ told: { sandbox: { enabled: true } }, write: 'deny', projectTask: true });
+      off.mockReturnValue(true);
+      expect(await start(target)).toEqual(on);
+      // Their ordinary tasks go on as the switch says.
+      const plain = await start(session());
+      expect(plain.told.sandbox).toBeUndefined();
+      expect(plain).not.toMatchObject({ write: 'deny' });
+      expect(plain.projectTask).toBeUndefined();
     } finally {
       vi.unstubAllEnvs();
       resetAdminUsersCache();

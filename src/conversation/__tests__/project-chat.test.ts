@@ -426,6 +426,16 @@ describe('a project’s chat', () => {
     expect(texts).toEqual(Array.from({ length: 231 }, (_, n) => `m${n}`));
   });
 
+  it('an admin who has the sandbox off for their tasks writes in it like anyone (a project’s tasks run in one anyway)', async () => {
+    process.env.SOMA_SANDBOX_OFF_ALLOWED = 'true';
+    (await import('../../user-settings-store')).userSettingsStore.setUserSandboxDisabled(ADMIN, true);
+    const { sandboxOffFor } = await import('../../sandbox/sandbox-state');
+    expect(sandboxOffFor(ADMIN)).toBe(true);
+    const own = test.project(ADMIN);
+    base = `/api/projects/${own.id}/chat`;
+    expect((await say(ADMIN, 'hello')).status).toBe(200);
+  });
+
   it('a chat that cannot be read is told as that, and its cost as missing from the sum; its tasks’ is there', async () => {
     test.join(project, 'open1', { channelId: 'C0WORK', costUsd: 2 });
     await say(OWNER, 'hello');

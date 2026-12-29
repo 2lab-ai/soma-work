@@ -51,9 +51,12 @@ the 프로젝트 entry of [architecture.md](../misc/reference/architecture.md) �
    decisions go into the system prompt in full, the facts by title. Of the personal memory only the profile stays. The rest
    is closed in the prompt, in the memory commands and in the sandbox, because leaving it out of the prompt alone would
    leave the files readable. The turn's capture goes to the project's task record.
-6. **The sandbox must surely be on.** A task whose owner has the sandbox off, or whose host may run commands without one
-   (`SOMA_SANDBOX_ALLOW_UNAVAILABLE`), is refused. So is a card on a remote node: its files are held by another machine's
-   rules. A lexical check of a shell command is not a boundary.
+6. **The sandbox must surely be on.** A project's task runs in it whatever the person's own switch says: the switch counts
+   for their other tasks only (`sandboxOffFor`). Until 2026-12-29 the task of an admin who had it off was refused, and the
+   only way in was to turn it on for all their work. Where there is no sandbox to be sure of, the task is refused: on a host
+   that may run commands without one (`SOMA_SANDBOX_ALLOW_UNAVAILABLE`), and for an environment user, who never has one. So
+   is a card on a remote node: its files are held by another machine's rules. A lexical check of a shell command is not a
+   boundary.
 7. **Everyone sees the work; the vault says who instructs.** Whoever is signed in with Slack sees a project's name, goal,
    tasks and cost. Its instructions and memory are its owner's and of the people let into the whole project, until the owner
    shows them too, or keeps the project to themselves (`Project.share`). A task in a private channel or a DM is seen by
@@ -106,7 +109,8 @@ the 프로젝트 entry of [architecture.md](../misc/reference/architecture.md) �
 
 - Every turn asks the vault. While the vault's folder cannot be listed, no turn starts for anyone, also for tasks of
   people who have no project. A single damaged project stops only its own tasks.
-- A task that was put into a project after it started keeps what it had read before in its conversation.
+- A task that was put into a project after it started keeps what it had read before in its conversation. A turn that runs
+  at that moment ends as it began, also outside the sandbox; the next one is the project's.
 - Files are not separated by project: all tasks of a person share `/tmp/{uid}`.
 - The conversation and the work log of a project's task follow the rules of any task. The work log names a
   `PROJECT_MEMORY` call and its operation, without its words or its answer; what a task repeats in its conversation stays

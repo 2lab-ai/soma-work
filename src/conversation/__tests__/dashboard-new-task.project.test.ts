@@ -215,14 +215,8 @@ describe('POST /api/dashboard/new-task — projectId', () => {
     nothingInSlack();
   });
 
-  it('with the sandbox off, or not sure to be on: 409, and what to do', async () => {
-    // Only an admin's switch turns it off.
+  it('where the sandbox is not sure to be on: 409, and what to do', async () => {
     const project = test.project(ADMIN);
-    process.env.SOMA_SANDBOX_OFF_ALLOWED = 'true';
-    settings.setUserSandboxDisabled(ADMIN, true);
-    const off = await start(ADMIN, { projectId: project.id });
-    expect(off).toMatchObject({ status: 409, body: { error: expect.stringContaining('sandbox on') } });
-    settings.setUserSandboxDisabled(ADMIN, false);
     process.env.SOMA_SANDBOX_ALLOW_UNAVAILABLE = 'true';
     const unsure = await start(ADMIN, { projectId: project.id });
     expect(unsure).toMatchObject({ status: 409, body: { error: expect.stringContaining('관리자') } });

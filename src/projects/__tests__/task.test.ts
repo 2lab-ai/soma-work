@@ -240,7 +240,7 @@ describe('joinNewCard', () => {
     it.each([
       ['archived', () => vault.setArchived(project.id, true), () => vault.setArchived(project.id, false)],
       [
-        'sandbox-off',
+        'no-sandbox',
         () => {
           process.env.SOMA_SANDBOX_ALLOW_UNAVAILABLE = 'true';
         },
