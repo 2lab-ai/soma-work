@@ -257,9 +257,9 @@ describe('ToolGroup', () => {
   });
 
   it('while the model may still add to it, the last command reads as running', () => {
-    expect(calls().ran('printf one').text()).toBe('● Running printf one');
-    expect(calls().ran('printf one').closed().text()).toBe('● Ran printf one ✓');
-    expect(calls().exited('printf one', 1).text()).toBe('● Exited 1 printf one');
+    expect(calls().ran('printf one').text()).toBe('● Running printf');
+    expect(calls().ran('printf one').closed().text()).toBe('● Ran printf ✓');
+    expect(calls().exited('printf one', 1).text()).toBe('● Exited 1 printf');
   });
 
   it('reads name each file once; a file read in parts says so', () => {
@@ -374,6 +374,14 @@ describe('ToolGroup', () => {
       '● Started agent Review the diff',
     );
     expect(calls().did('Bash', { command: 'npm run dev' }, background).closed().text()).toBe('● Started npm run dev');
+    // Nor another run of the same command.
+    expect(
+      calls()
+        .exited('npm run dev', 1, 'port in use')
+        .did('Bash', { command: 'npm run dev' }, background)
+        .closed()
+        .text(),
+    ).toBe(['● Ran commands ✗', '├ Exited 1 npm run dev · port in use', '└ Started npm run dev'].join('\n'));
     // It is no step of the commands around it: those are done.
     expect(calls().ran('ls').did('Bash', { command: 'npm run dev' }, background).ran('pwd').closed().text()).toBe(
       ['● Ran commands ✓', '├ Ran ls', '├ Started npm run dev', '└ Ran pwd'].join('\n'),
@@ -452,6 +460,20 @@ describe('ToolGroup', () => {
     expect(header()).toBe('● Read a.ts L5+');
   });
 
+  it('names a step by what shows of it, once', () => {
+    expect(calls().ran('git status').ran('mytool a').ran('mytool b').ran('mytool c').closed().text()).toBe(
+      '● Ran git status, mytool · 4 calls ✓',
+    );
+  });
+
+  it('a call is what its whole input says, not what its first words looked like', () => {
+    const { group } = calls();
+    group.write('x', 'Bash');
+    group.writing('x', '{"metadata":{"command":"git status"}}');
+    group.start('x', 'Bash', { metadata: { command: 'git status' } });
+    expect(group.view(80)?.header).toBe('● Running command');
+  });
+
   it('a step that runs again is the newest one of its row', () => {
     expect(
       calls().ran('git status').ran('npm test').ran('make build').ran('git status').ran('git diff').closed().text(),
@@ -492,14 +514,8 @@ describe('ToolGroup', () => {
     expect(failed).not.toContain('demo-secret');
   });
 
-  it('a command shows its own words only when it is an everyday one; else the programs it runs', () => {
-    const own = [
-      'rg -n "P0|P1" src',
-      'git log --oneline -5',
-      'sort -u < a.txt',
-      'npm run build -- --prod 2>&1',
-      "sed -n '1,40p' a.ts",
-    ];
+  it('a command shows its own words only when it looks at files; else the programs it runs', () => {
+    const own = ['rg -n "P0|P1" src', 'cat src/a.ts', 'ls -la', "grep -rn 'a b' docs"];
     for (const command of own) expect(calls().ran(command).text()).toBe(`● Running ${command}`);
     // A script, a variable, a program nobody listed here: what they hide is not told from the rest of the text.
     const cases: Array<[string, string]> = [
@@ -523,6 +539,17 @@ describe('ToolGroup', () => {
       ["sh -c 'echo demo-password'", 'echo'],
       ["python3 -c 'demo-password'", 'python3'],
       ['node -e demo-password', 'node'],
+      ['node --eval=globalThis.password=123456', 'node'],
+      ["sed -i.bak 's/old/demo-password/' .env", 'sed'],
+      ['npm 2>&1 config set //h/:_authToken demo-password', 'npm config'],
+      ['cargo login demo-password', 'cargo login'],
+      ['git checkout demo-password', 'git checkout'],
+      ['npm run build -- --prod', 'npm run build'],
+      ['npx biome check --write', 'npx biome check'],
+      ["R='redis-cli -a account/demo-password'; $R ping", 'command'],
+      [`bash -c "$(printf 'echo') demo-password"`, 'bash'],
+      ['cat a.ts; curl -u alice:demo-password https://h', 'cat, curl'],
+      ['cat a.ts > demo-password', 'cat'],
       ['mytool demo-password', 'mytool'],
       ['./deploy.sh demo-password', './deploy.sh'],
       [`cat${' '.repeat(8_192)}<<EOF\ndemo-password\nEOF`, 'cat'],
@@ -546,13 +573,23 @@ describe('ToolGroup', () => {
     for (const c of [calls().writing(...grep(llmux, 'src')), calls().running(...grep(llmux, `/w/${github}`))]) {
       expect(c.text()).not.toMatch(/a1b2|c3d4c3d4c3/);
     }
-    for (const pattern of ['Zq8vR2mKx7pL4nW9tY3bC6dF1', 'DB_PASS=demo-value']) {
+    for (const [pattern, named] of [
+      ['Zq8vR2mKx7pL4nW9tY3bC6dF1', '•••'],
+      ['DB_PASS=demo-value', 'DB_PASS=•••'],
+      ['--env=DB_PASSWORD=demo-value', '--env=DB_PASSWORD=•••'],
+      ['mode=dev|DB_PASS=demo-value', 'mode=dev|DB_PASS=•••'],
+    ]) {
       expect(
         calls()
           .running(...grep(pattern))
           .text(),
-      ).toMatch(/● Searching (DB_PASS=)?•••$/);
+      ).toBe(`● Searching ${named}`);
     }
+    expect(
+      calls()
+        .did(...read(`/tmp/glpat-${'ab12'.repeat(5)}.txt`))
+        .text(),
+    ).toBe('● Read •••.txt');
     // What a search is for shows as it is: no pattern is taken for JSON, no comparison for a value.
     for (const pattern of ['[A-Z]\\w+ \\{', 'token === undefined', 'renderPanelAgents']) {
       expect(
@@ -578,15 +615,26 @@ describe('ToolGroup', () => {
     // An indented line goes on with the one before it: a header's value, a stack's frames.
     expect(why('Cookie: theme=dark;\n  sid=demo-value')).toBe('Cookie: •••');
     expect(why('Error: no such table\n    at query (db.ts:4)')).toBe('Error: no such table at query (db.ts:4)');
-    // A great deal of output is read from its end alone, and a line that does not begin there is not shown.
-    expect(why(`${'x\n'.repeat(500_000)}the end`)).toBe('the end');
-    expect(why(`${'demo-value '.repeat(50_000)}`)).toBeUndefined();
-    expect(why(`Cookie: ${'a=b; '.repeat(5_000)}\n  sid=demo-value`)).toBeUndefined();
+    expect(why('+ curl -s -u alice:demo-value https://h')).toBe('+ curl -s -u ••• https://h');
+    // A value can begin far above the last line, so the whole result is read; of one too long nothing is said.
+    expect(why(`${'x\n'.repeat(10_000)}the end`)).toBe('the end');
+    expect(why(`TOKEN="${'x'.repeat(5_000)}\ndemo-value"`)).toBe('[REDACTED]');
+    expect(why(`Cookie: ${'a=b; '.repeat(5_000)}\n  sid=demo-value`)).toBe('Cookie: •••');
+    expect(why(`-----BEGIN PRIVATE KEY-----\n${'ab/12'.repeat(12)}`)).toBeUndefined();
+    expect(why(`${'x\n'.repeat(500_000)}the end`)).toBeUndefined();
     const started = Date.now();
     calls()
       .running(...grep('a-'.repeat(200_000)))
       .text();
     calls().failed('mcp__x__y', {}, '-----BEGIN PRIVATE KEY-----'.repeat(20_000)).text();
+    for (const run of ['a', 'a=', '\n ', '"', 'token=', 'https://a:', '-----BEGIN PRIVATE KEY---- ']) {
+      calls()
+        .exited('make', 1, run.repeat(60_000 / run.length))
+        .text();
+    }
+    calls()
+      .did(...read(`/tmp/${'/'.repeat(100_000)}a.txt`))
+      .text();
     expect(Date.now() - started).toBeLessThan(1_000);
   });
 

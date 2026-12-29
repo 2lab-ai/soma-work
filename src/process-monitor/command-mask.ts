@@ -196,9 +196,7 @@ export function maskJson(text: string): string {
 
 /** Mask the shapes a single word can carry a secret in (see the module comment). */
 function maskWord(word: string): string {
-  let w = String(redactSecrets(word.length > MAX_WORD_INPUT ? word.slice(0, MAX_WORD_INPUT) : word));
-  for (const re of PROVIDER_KEYS) w = w.replace(re, MASK);
-  w = w
+  const w = maskKeys(word.length > MAX_WORD_INPUT ? word.slice(0, MAX_WORD_INPUT) : word)
     .replace(INLINE_HEADER, (_m, name: string, sep: string) => `${name}${sep}${MASK}`)
     .replace(INLINE_SCHEME, (_m, scheme: string, sp: string) => `${scheme}${sp}${MASK}`)
     .replace(URL_PASSWORD, (_m, head: string) => `${head}:${MASK}@`)
@@ -210,13 +208,23 @@ function maskWord(word: string): string {
   return w.length > MAX_WORD ? `${w.slice(0, MAX_WORD - 1)}…` : w;
 }
 
-/** `NAME=value` anywhere in a text; not a comparison (`==`). A quoted value goes on to its closing quote, or to the end. */
-const VALUE_IN_TEXT =
-  /\b([A-Za-z_][\w.-]*)=(?!=)("(?:\\[\s\S]|[^"\\])*(?:"|\\?$)|'(?:\\[\s\S]|[^'\\])*(?:'|\\?$)|[^\s&;,)]+)/g;
+/**
+ * `NAME=value` anywhere in a text, for a name that says its value is secret; not a comparison (`==`). A quoted value goes
+ * on to its closing quote, or to the end.
+ */
+const SECRET_IN_TEXT = new RegExp(
+  String.raw`([\w.-]{0,64}${SECRET_NAME.source}[\w.-]{0,64}=(?!=))("(?:\\[\s\S]|[^"\\])*(?:"|\\?$)|'(?:\\[\s\S]|[^'\\])*(?:'|\\?$)|[^\s&;,)]+)`,
+  'gi',
+);
 
 /** Mask the value of every name in a text that says it is secret. */
 export function maskValues(text: string): string {
-  return text.replace(VALUE_IN_TEXT, (m, name: string) => (SECRET_NAME.test(name) ? `${name}=${MASK}` : m));
+  return text.replace(SECRET_IN_TEXT, (_m, name: string) => `${name}${MASK}`);
+}
+
+/** Mask the known shapes of a key, in a text or a name. */
+export function maskKeys(text: string): string {
+  return PROVIDER_KEYS.reduce((masked, shape) => masked.replace(shape, MASK), String(redactSecrets(text)));
 }
 
 /**

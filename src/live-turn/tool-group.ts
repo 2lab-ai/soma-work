@@ -24,11 +24,10 @@
  */
 
 import { createHash } from 'node:crypto';
-import { redactErrorText, redactMemoryText } from '@soma/common/logger';
-import { maskCommandLine, maskText, maskValues } from '../process-monitor/command-mask';
+import { redactErrorText } from '@soma/common/logger';
+import { maskCommandLine, maskKeys, maskText, maskValues } from '../process-monitor/command-mask';
 import {
   COMMAND_READ_MAX,
-  type Named,
   namedSteps,
   OWN_TEXT_MAX,
   previewSteps,
@@ -50,19 +49,23 @@ const HEADER_KINDS = 3;
 const REASON_CELLS = 8;
 /** The longest argument, reason or name kept of a call. */
 const TEXT_MAX = 300;
-/** How much of a failed call's result is read for the reason. */
-const REASON_READ_MAX = 4 * 1024;
-/** The tools whose short commands show as they are: none of them takes a password as a bare word. */
-const EVERYDAY = new Set(
-  'awk basename biome bun cargo cat cd chmod cmake cp cut date deno df column diff dirname du echo eslint false fd file find fold git go grep head jest jq ls make mkdir mv nl node npm npx pnpm prettier printf ps pwd pytest python python3 readlink realpath rg rm ruff sed seq sh sleep sort stat swift tail tee test touch tr tree true tsc tsx uniq vitest wc which xcodebuild yarn'.split(
+/** The longest result a reason is read from. The CLI cuts a command's output far below it. */
+const REASON_READ_MAX = 64 * 1024;
+/** The tools whose short commands show as they are: they look at files or move them, and take no script and no password. */
+const PLAIN_TOOLS = new Set(
+  'basename cat cd cp cut date df diff dirname du egrep fgrep file grep head ls mkdir mv nl ps pwd readlink realpath rg rm sleep sort stat tail test touch tree uniq wc which'.split(
     ' ',
   ),
 );
-/** Those of them that run a script given as a word, which is no word to show. */
-const INTERPRETERS = new Set(['bun', 'deno', 'node', 'python', 'python3', 'sh']);
 /** The programs whose next words say what they do, or which script they run. After any other one a word can be anything. */
 const SAYS_MORE = new Set(
-  'apt aws az bash brew bun bundle cargo claude cmake composer conda dash deno docker dotnet eas fish flutter gcloud gem gh git go gradle helm just kubectl launchctl lerna llmux make mise mvn next node npm npx nx openssl perl php pip pip3 playwright pnpm podman poetry prisma python python3 ruby ruff rustup sh supabase swift systemctl task terraform turbo tsx uv vercel vite vitest wrangler xcodebuild xcrun yarn zig zsh'.split(
+  'apt aws az bash biome brew bun bundle cargo claude cmake composer conda dash deno docker dotnet eas fish flutter gcloud gem gh git go gradle helm just kubectl launchctl lerna llmux make mise mvn next node npm npx nx openssl perl php pip pip3 playwright pnpm podman poetry prisma python python3 ruby ruff rustup sh supabase swift systemctl task terraform turbo tsx uv vercel vite vitest wrangler xcodebuild xcrun yarn zig zsh'.split(
+    ' ',
+  ),
+);
+/** The subcommands that have their own. */
+const NESTED = new Set(
+  'compose container create delete describe exec get image issue logs network pr release repo rollout run stash submodule volume workflow worktree'.split(
     ' ',
   ),
 );
@@ -199,13 +202,22 @@ const clip = (text: string): string => (text.length > TEXT_MAX ? `${text.slice(0
 /** A text as a row may show it. A longer one is cut first: the mask need not read what no row has room for. */
 const shown = (text: string): string => clip(maskText(flat(text.slice(0, 2 * TEXT_MAX))));
 /** A file or a folder: its name is its own, but for a known key. */
-const shownPath = (path: string): string => clip(redactMemoryText(flat(path.slice(0, 2 * TEXT_MAX))));
-/** A step as a row names it. */
+const shownPath = (path: string): string => clip(maskKeys(flat(path.slice(0, 2 * TEXT_MAX))));
+/** A step as a row names it: the word after a subcommand shows only where that one has its own. */
 const label = (step: string): string => {
-  const [program] = step.split(' ');
-  return maskText(SAYS_MORE.has(program) ? step : program);
+  const [program, first, second] = step.split(' ');
+  if (!first || !SAYS_MORE.has(program)) return maskText(program);
+  const nested = second && (NESTED.has(first) || SAYS_MORE.has(first));
+  return maskText(nested ? step : `${program} ${first}`);
 };
-const spoken = (named: Named): string => spokenSteps({ ...named, steps: named.steps.map(label) });
+/** A command's steps as a row names them, one that reads the same once. */
+const labelled = ({ first, more, last, ...rest }: Steps): Steps => ({
+  ...rest,
+  first: first.map(label).filter((step, i, steps) => step !== steps[i - 1]),
+  more,
+  last: [...new Set(last.map(label).reverse())].reverse(),
+  name: label(rest.name),
+});
 
 /** A text for telling it from others: all of it counts, also of one too long to keep. */
 const identity = (text: string): string =>
@@ -237,19 +249,14 @@ function fieldOf(partial: string, field: string): string | undefined {
 }
 
 /**
- * A command's own words, masked; undefined unless they are few, every program in them is an {@link EVERYDAY} one, and
- * nothing in them is more than words, quoted or not: a script, a variable or a second line can hold what the mask
- * cannot tell from other text.
+ * A command's own words, masked; undefined unless they are few and are one command of a {@link PLAIN_TOOLS}: anything
+ * else — a script, a variable, a second command, a redirection — can hold what the mask cannot tell from other text.
  */
 function ownWords(command: string): string | undefined {
   const words = command.trim();
-  if (words.length > OWN_TEXT_MAX || /[$`(\\\n]|<</.test(words)) return undefined;
-  const bare = words.replace(/(?<=^|\s)(["'])[^"']*\1(?=\s|$)/g, 'quoted').replace(/\d?>&\d/g, '');
-  if (/["']/.test(bare)) return undefined;
-  const programs = bare.split(/[|;&]+/).map((part) => part.trim().split(/\s+/)[0]);
-  if (!programs.every((program) => program === '' || EVERYDAY.has(program))) return undefined;
-  const scripted = /["']|\s-\w*[cep]\b/.test(words) && programs.some((program) => INTERPRETERS.has(program));
-  if (scripted) return undefined;
+  if (words.length > OWN_TEXT_MAX || /[$`\\\n]/.test(words)) return undefined;
+  const bare = words.replace(/(?<=^|\s)(["'])[^"']*\1(?=\s|$)/g, 'quoted');
+  if (/["'();&|<>]/.test(bare) || !PLAIN_TOOLS.has(bare.split(/\s+/)[0])) return undefined;
   return maskCommandLine({ argv: [words], exact: false });
 }
 
@@ -270,6 +277,9 @@ function lineCount(value: unknown): number {
 
 /** Writes on `call` what its input says; `get` reads one field of it. */
 function describe(call: Call, get: (field: string) => unknown): void {
+  call.target = undefined;
+  call.steps = undefined;
+  call.own = undefined;
   const { kind, field, unnamed } = call.words;
   const raw = field ? get(field) : undefined;
   if (typeof raw !== 'string' || raw.trim() === '') {
@@ -278,16 +288,16 @@ function describe(call: Call, get: (field: string) => unknown): void {
   }
   const ofFile = kind === 'read' || changesFile(call);
   call.target = identity(ofFile ? normalized(raw) : raw);
-  if (ofFile) call.name = shownPath(baseName(raw));
+  if (ofFile) call.name = shownPath(baseName(raw.slice(-2 * TEXT_MAX)));
   else if (kind === 'command') {
-    call.steps = stepsOf(raw);
+    call.steps = labelled(stepsOf(raw));
     call.own = ownWords(raw);
   } else if (kind === 'find') call.name = `${unnamed} for ${shown(raw)}`;
   else if (call.tool === 'WebFetch') call.name = clip(hostOf(raw) || unnamed);
   else call.name = shown(raw);
   if (kind === 'glob' || kind === 'grep') {
     const folder = get('path');
-    if (typeof folder === 'string') call.folder = shownPath(folder.replace(/\/+$/, '') || '/');
+    if (typeof folder === 'string') call.folder = shownPath(folder.slice(0, 2 * TEXT_MAX).replace(/\/+$/, '') || '/');
   }
   if (kind === 'read') {
     const from = lineCount(get('offset'));
@@ -299,19 +309,19 @@ function describe(call: Call, get: (field: string) => unknown): void {
 
 /**
  * Why a call failed, in a few words: a command's last line, any other tool's first. An indented line goes on with the
- * one before it, so what is masked is whole. Of a long result only that end is read.
+ * one before it. The whole result is read, since a secret's name can stand far above its value; of one too long to read,
+ * and of one with a private key in it, nothing is said.
  */
 function reasonOf(call: Call, text: string): string {
-  const last = isCommand(call);
-  let read = text.replace(/^\s*Exit code \d+/, '').replace(/<\/?tool_use_error>/g, '');
-  if (read.length > REASON_READ_MAX) {
-    // The line it is cut in does not show, with those that go on with it: it may begin in the middle of a key.
-    read = last ? read.slice(-REASON_READ_MAX).replace(/^.*(?:\n[ \t].*)*/, '') : read.slice(0, REASON_READ_MAX);
-  }
-  const lines = redactErrorText(maskValues(read.replace(/\n[ \t]+(?=\S)/g, ' ')))
+  if (text.length > REASON_READ_MAX || text.includes('PRIVATE KEY')) return '';
+  const said = text.replace(/^\s*Exit code \d+/, '').replace(/<\/?tool_use_error>/g, '');
+  const lines = maskValues(said.replace(/\n[ \t]+(?=\S)/g, ' '))
     .split('\n')
     .filter((line) => line.trim() !== '');
-  return shown((last ? lines[lines.length - 1] : lines[0]) ?? '');
+  const line = (isCommand(call) ? lines[lines.length - 1] : lines[0]) ?? '';
+  // A line of `set -x` is a command.
+  if (/^\++ /.test(line)) return clip(maskCommandLine({ argv: [flat(line)], exact: false }));
+  return shown(redactErrorText(line.slice(0, 2 * TEXT_MAX)));
 }
 
 /** The calls of one group, in the order they started. */
@@ -441,7 +451,8 @@ export class ToolGroup {
 function sameOf(call: Call): string {
   const alone = `alone:${call.id}`;
   if (isCommand(call)) {
-    return call.state === 'failed' || call.target === undefined ? alone : `command:${call.target}`;
+    const joins = call.state !== 'failed' && call.state !== 'started' && call.target !== undefined;
+    return joins ? `command:${call.target}` : alone;
   }
   if (failed(call)) return alone;
   const { kind } = call.words;
@@ -579,7 +590,7 @@ class Row {
   private commandsText(cols: number): { body: string; tail: string } {
     const named = togetherSteps(this.commands.flatMap((call) => call.steps ?? []));
     const tail = ` · ${this.calls} calls`;
-    const body = () => `${this.label()} ${spoken(named)}`;
+    const body = () => `${this.label()} ${spokenSteps(named)}`;
     while (named.steps.length > 1 && cells(body()) + cells(tail) > cols - 2) {
       named.steps.shift();
       named.earlier += 1;
@@ -621,12 +632,12 @@ class Row {
     if (isCommand(call)) {
       if (call.state === 'pending') {
         const preview = call.steps && previewSteps(call.steps);
-        const said = preview ? spoken(preview) : UNNAMED;
+        const said = preview ? spokenSteps(preview) : UNNAMED;
         return said === UNNAMED ? 'Writing a command' : `${this.label()} ${said}`;
       }
       const { steps, own } = call;
       const short = steps && (own === undefined ? namedSteps(steps) : shortSteps(steps, own));
-      return `${this.label()} ${short ? spoken(short) : (own ?? name)}`;
+      return `${this.label()} ${short ? spokenSteps(short) : (own ?? name)}`;
     }
     if (call.state === 'pending') {
       const named = call.target !== undefined;
@@ -821,7 +832,7 @@ class Tally {
     if (!folded && this.lastFailed === true) mark = ' ✗';
     else if (!folded && this.lastFailed === false && !open && !this.running.get('commands')) mark = ' ✓';
     const failures = rows.filter((row) => commandFailed(row.call));
-    const lastCommand = [...rows].reverse().find((row) => row.ofCommands);
+    const lastCommand = [...rows].reverse().find((row) => row.ofCommands && row.call.state !== 'started');
     const lastFails = lastCommand !== undefined && failures.includes(lastCommand);
     // A row that shows says itself what failed of it.
     let unseen = 0;
