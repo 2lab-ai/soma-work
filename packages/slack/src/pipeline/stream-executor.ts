@@ -4800,6 +4800,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
           threadTs,
           sessionTitle: session.title,
           message: abortDisplayMessage,
+          ...(isAbort ? {} : { detailsInThread: true as const }),
           durationMs: 0,
         })
         .catch((err: any) => this.logger.warn(`${notifyCategory} notification failed`, { error: err?.message }));
@@ -5092,10 +5093,14 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       const scheduledRetryMs = retryAfterMs;
       this.showInThread(channel, threadTs, 'error details', async () => {
         const statusInfo = await statusPromise;
-        await say({
-          text: this.formatErrorForUser(error, sessionCleared, statusInfo, retryAttempt, scheduledRetryMs),
-          thread_ts: threadTs,
-        });
+        const post = (text: string) => say({ text, thread_ts: threadTs });
+        try {
+          await post(this.formatErrorForUser(error, sessionCleared, statusInfo, retryAttempt, scheduledRetryMs));
+        } catch (err) {
+          // The card leaves the reason to this message (`detailsInThread`): once more, as one plain line.
+          this.logger.warn('Error details were not shown', { sessionKey, error: coalesceErrorMessage(err) });
+          await post(`❌ ${this.turnErrorLine(error)}`);
+        }
       });
     } else {
       // AbortError - preserve session history for conversation continuity

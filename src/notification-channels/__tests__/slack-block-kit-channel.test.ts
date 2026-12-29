@@ -414,6 +414,16 @@ describe('SlackBlockKitChannel — Rich Turn Notification', () => {
       expect(text).not.toContain(STALE_TITLE);
     });
 
+    // The thread of #1718, 2026-12-28: every failure stood there twice, once as the details and once as this card.
+    it('says only that the turn failed when the details stand beside it in the thread', async () => {
+      const api = createMockSlackApi();
+      await new SlackBlockKitChannel(api).send(makeExceptionEvent({ detailsInThread: true }));
+      const sent = JSON.stringify(api.postMessage.mock.calls);
+      expect(headerText(api)).toContain('오류 발생');
+      expect(sent).not.toContain(STALL_MESSAGE);
+      expect(sent).not.toContain(STALE_TITLE);
+    });
+
     it('non-Exception categories still render sessionTitle (no behavior change)', async () => {
       const api = createMockSlackApi();
       const channel = new SlackBlockKitChannel(api);

@@ -53,6 +53,11 @@ export interface TurnCompletionEvent {
    *    halted until an admin allows a retry ("🛡️ 세이프가드 에러").
    */
   errorKind?: 'safeguard';
+  /**
+   * The thread gets the error's details as a message of their own (`StreamExecutor.handleError`): the card there says
+   * that the turn failed, not why a second time. `message` stays for channels outside the thread (webhook).
+   */
+  detailsInThread?: true;
   durationMs: number;
   /**
    * Stable per-turn id (`sessionKey:ts:uuid`, generated in stream-executor).
