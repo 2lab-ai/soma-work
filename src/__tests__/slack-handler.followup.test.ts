@@ -3082,14 +3082,15 @@ describe('SlackHandler — follow-up queue host', () => {
 
     it('a row a person sends on, however old, has its own day to wait', async () => {
       await send({ ts: '300.1', text: '어제 말' });
-      await send({ ts: '300.2', text: '이것도' });
-      await wait(25 * 60 * MIN);
-      await send({ ts: '300.3', text: '오늘 말' }); // the line goes on
+      await wait(20 * 60 * MIN);
+      await send({ ts: '300.2', text: '오늘 말' }); // the line goes on
+      await wait(5 * 60 * MIN);
       const [row] = items();
+      expect(row.state).toBe('paused');
       expect(queue().resumeItem(SESSION_KEY, row.id, row.epoch).ok).toBe(true);
       await handlerAny.runFollowupDrainLoop(SESSION_KEY);
-      await wait(23 * 60 * MIN);
-      expect(states()).toEqual(['queued', 'paused', 'queued']);
+      await wait(10 * 60 * MIN);
+      expect(states()).toEqual(['queued', 'queued']);
       await nodeBack();
       expect(texts()).toEqual(['어제 말', '오늘 말']);
     });

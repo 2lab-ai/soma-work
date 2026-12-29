@@ -2150,7 +2150,6 @@ export class SlackHandler {
       }
       if (this.isNodeRetryArmed(key)) {
         // That turn goes first, and reads the thread: it is handed the messages, as a running turn is.
-        this.forgetFollowupsWaitingForOpen(key);
         for (const { id } of rows)
           this.waitForTurnOpen(key, { rowKey: key, itemId: id, what: 'Message to an offline node' });
       }
