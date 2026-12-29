@@ -10451,8 +10451,11 @@ export class SlackHandler {
         // auto-retry, so drop its marker before resumePendingErrorRetries
         // can re-arm it as a second turn.
         const liveForResume = this.claudeHandler.getSessionByKey?.(session.sessionKey);
-        if (liveForResume?.pendingRetryAt !== undefined) {
+        if (liveForResume) {
           this.giveWayTo(liveForResume, session.ownerId);
+          if (this.nodeWaitExpired(liveForResume)) this.dropMissed(liveForResume, SlackHandler.NODE_WAIT_OVER_TEXT);
+        }
+        if (liveForResume?.pendingRetryAt !== undefined) {
           this.clearPendingErrorRetry(liveForResume, 'its resume runs');
           retriesSuperseded++;
         }
@@ -10983,6 +10986,10 @@ export class SlackHandler {
         });
         return;
       }
+      if (this.nodeWaitExpired(freshSession)) {
+        this.endNodeWait(freshSession, target, SlackHandler.NODE_WAIT_OVER_TEXT);
+        return;
+      }
       const wait = freshSession.nodePlacement && this.nodeRetryWait(freshSession, target, waited);
       if (wait) {
         this.logger.info('Error auto-retry waits for the card’s node', { channelId, threadTs, on: wait.on });
@@ -10991,8 +10998,10 @@ export class SlackHandler {
         this.claudeHandler.broadcastSessionUpdate?.(); // the card shows the new time
         return;
       }
-      if (this.nodeCameBackTooLate(freshSession)) {
-        this.endNodeWait(freshSession, target);
+      const refusal = freshSession.nodeMissed && this.mayNotRunAs(freshSession, target.ownerId);
+      if (refusal) {
+        const text = `⏳ <@${target.ownerId}> 노드가 꺼져 있을 때 보내신 메시지를 실행하지 않았습니다 — ${refusal}`;
+        this.endNodeWait(freshSession, target, text);
         return;
       }
       this.clearPendingErrorRetry(freshSession, 'its resume runs');
@@ -11015,8 +11024,8 @@ export class SlackHandler {
       if (session.pendingRetryAt !== dueAt || session.pendingRetrySessionId !== sessionIdAtSchedule) {
         session.pendingRetryAt = dueAt;
         session.pendingRetrySessionId = sessionIdAtSchedule;
-        session.pendingRetryUser = target.ownerId;
         this.giveWayTo(session, target.ownerId);
+        session.pendingRetryUser = target.ownerId;
         this.claudeHandler.saveSessions();
       }
     }
@@ -11042,8 +11051,8 @@ export class SlackHandler {
           ? 'held'
           : last?.on === 'away'
             ? 'settling'
-            : this.isFollowupSlotHeld(sessionKey)
-              ? 'busy' // another turn runs: the resume would be dropped at the slot, and with it what waited
+            : this.isFollowupSlotHeld(sessionKey) || this.followupShutdownPreparing
+              ? 'busy' // another turn runs, or the bot shuts down: the resume would be dropped, and with it what waited
               : undefined;
     if (!on) return undefined;
     const since = on === 'away' ? (session.nodeAwaySince ?? Date.now()) : Date.now();
@@ -11051,12 +11060,22 @@ export class SlackHandler {
     return Date.now() - wait.since < SlackHandler.NODE_WAIT_MAX_MS[on] ? wait : undefined;
   }
 
+  private static readonly NODE_WAIT_OVER_TEXT =
+    '⏳ 하루 안에 노드에서 이어 가지 못해, 이 카드를 자동으로 이어 가지 않습니다 — 다시 보내 주세요.';
+
   /** One resume serves one person: when the card goes on as `user`, whoever else waited is asked to send theirs again. */
   private giveWayTo(session: ConversationSession, user: string): void {
-    const waiting = session.nodeMissed?.user;
+    const waiting = session.nodeMissed?.user ?? session.pendingRetryUser;
     if (waiting === undefined || waiting === user) return;
-    session.nodeMissed = undefined;
     const text = `⏳ <@${waiting}> 이 카드가 다른 작업을 먼저 이어 가게 되어, 노드가 꺼져 있을 때 보내신 메시지는 자동으로 이어지지 않습니다 — 다시 보내 주세요.`;
+    this.dropMissed(session, text);
+  }
+
+  /** The messages the node missed are not named to anyone any more, and the thread says so. */
+  private dropMissed(session: ConversationSession, text: string): void {
+    session.nodeAwaySince = undefined;
+    if (session.nodeMissed === undefined) return;
+    session.nodeMissed = undefined;
     this.sayOfNodeWait(session, text);
   }
 
@@ -11068,22 +11087,32 @@ export class SlackHandler {
       });
   }
 
-  /** The card's node is there again, but its day was over before a look saw it (the bot was down, or between two looks). */
-  private nodeCameBackTooLate(session: ConversationSession): boolean {
+  /** The wait's day is over. Whether the node is there does not matter: a turn started to be refused could meet it back. */
+  private nodeWaitExpired(session: ConversationSession): boolean {
     if (session.nodePlacement === undefined || session.nodeAwaySince === undefined) return false;
-    if (cardNodeState(session) === 'away') return false; // refused as offline once more: that turn says the wait is over
     return Date.now() - session.nodeAwaySince >= SlackHandler.NODE_WAIT_MAX_MS.away;
   }
 
-  /** The wait is over with nothing run: the thread asks for the message again, as the refused turn after a day does. */
-  private endNodeWait(session: ConversationSession, target: { channelId: string; threadTs?: string }): void {
+  /** Why the card may not go on as `user`, else undefined: up to a day has passed since they wrote (as a queued row's check). */
+  private mayNotRunAs(session: ConversationSession, user: string): string | undefined {
+    const { channelId: channel, threadTs } = session;
+    const probe = { user, channel, thread_ts: threadTs, ts: threadTs ?? '' } as MessageEvent;
+    const decision = this.authorizeFollowupDispatch(this.claudeHandler.getSessionKey(channel, threadTs), probe);
+    return decision.allowed ? undefined : decision.reason;
+  }
+
+  /** The wait ends with nothing run, and the thread says why. */
+  private endNodeWait(
+    session: ConversationSession,
+    target: { channelId: string; threadTs?: string },
+    text: string,
+  ): void {
     const { channelId, threadTs } = target;
-    this.logger.info('The card’s node came back after its day — nothing runs so late', { channelId, threadTs });
+    this.logger.info('The wait for the card’s node ends with nothing run', { channelId, threadTs });
     this.clearPendingErrorRetry(session);
     this.stopLiveGoal(this.claudeHandler.getSessionKey(channelId, threadTs), 'resume-failed');
     this.claudeHandler.saveSessions();
     this.claudeHandler.broadcastSessionUpdate?.();
-    const text = '⏳ 노드가 하루 넘게 꺼져 있어서 이 카드를 자동으로 이어 가지 않았습니다 — 다시 보내 주세요.';
     this.sayOfNodeWait(target, text);
   }
 

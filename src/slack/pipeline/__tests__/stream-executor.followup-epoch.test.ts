@@ -422,6 +422,7 @@ describe('a turn the card’s node was offline for', () => {
     expect(await turn(resume)).toBe(30_000);
     vi.setSystemTime(Date.now() + 2 * HOUR);
     expect(await turn(resume)).toBeUndefined();
+    expect(session.nodeMissed).toBeUndefined();
     expect(said[said.length - 1]).toContain('다시 보내 주세요');
     expect(await turn({ isUserInput: false, text: '' })).toBe(30_000); // a file sent without words is a message, too
   });
@@ -466,13 +467,15 @@ describe('a turn the card’s node was offline for', () => {
   });
 
   /** A turn the node takes, to its end. */
-  const completed = () => {
+  const completed = (over: Record<string, unknown> = { waitsForNode: 'from-now' }) => {
     const deps = createDeps(() =>
       (async function* () {
+        yield { type: 'assistant_delta', text: '작업 중' };
         yield { type: 'result', stopReason: 'end_turn' };
       })(),
     );
-    return new StreamExecutor(deps).execute(createParams(session, new AbortController(), vi.fn() as never));
+    const params = createParams(session, new AbortController(), vi.fn() as never);
+    return new StreamExecutor(deps).execute({ ...params, ...over });
   };
 
   it('the messages the node never got are named by their ts, in order, until a turn completes', async () => {
@@ -497,15 +500,24 @@ describe('a turn the card’s node was offline for', () => {
     expect(session.nodeMissed).toBeUndefined();
   });
 
-  it('a wait that ends without a resume leaves no message to name', async () => {
+  it('someone else’s turn runs while a retry waits: that retry keeps its day', async () => {
     await turn();
-    vi.setSystemTime(Date.now() + 25 * HOUR);
-    expect(await turn(resume)).toBeUndefined();
-    expect(session.nodeMissed).toBeUndefined();
+    const since = session.nodeAwaySince;
+    Object.assign(session, { pendingRetryAt: Date.now(), pendingRetryUser: 'U_TEST' });
+    vi.setSystemTime(Date.now() + HOUR);
+    await completed(others);
+    expect(session.nodeAwaySince).toBe(since);
+    code = undefined; // and one that fails before the model
+    await turn({ ...others, user: 'U_MAIL' });
+    expect(session.nodeAwaySince).toBe(since);
+    await completed(); // their own next message is a day of its own
+    expect(session.nodeAwaySince).toBeUndefined();
   });
 
   it('a `/compact` that ran in place of the message waits as well', async () => {
     session.compactTurnActive = true;
+    expect(await turn({ text: '/compact' })).toBe(30_000);
+    code = NODE_LEFT_CODE;
     expect(await turn({ text: '/compact' })).toBe(30_000);
   });
 });

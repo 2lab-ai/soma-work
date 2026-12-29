@@ -344,11 +344,13 @@ export function adoptSdkSessionId(
     pendingRetryAt?: number;
     pendingRetrySessionId?: string;
     nodeMissed?: unknown;
+    nodeAwaySince?: number;
   },
   sdkSessionId: string,
 ): void {
   // A wait for the card's node armed before the conversation had an id is this conversation's: its reset drops the wait.
-  if (!session.sessionId && session.pendingRetryAt !== undefined && session.nodeMissed) {
+  const waits = session.pendingRetryAt !== undefined && (session.nodeMissed || session.nodeAwaySince !== undefined);
+  if (waits && !session.sessionId && session.pendingRetrySessionId === undefined) {
     session.pendingRetrySessionId = sdkSessionId;
   }
   if (session.sessionId !== sdkSessionId) {

@@ -719,9 +719,9 @@ function settleIncidentAttemptOnLoad(session: ConversationSession): { attemptId:
   return { attemptId, owed };
 }
 
-/** A retry is armed that brings a person the messages the card's offline node missed. */
-function awaitsNode(session: { pendingRetryAt?: number; nodeMissed?: unknown }): boolean {
-  return typeof session.pendingRetryAt === 'number' && !!session.nodeMissed;
+/** A retry is armed that waits for the card's offline node, with a person's messages or the turn a restart cut. */
+function awaitsNode(session: { pendingRetryAt?: number; nodeMissed?: unknown; nodeAwaySince?: number }): boolean {
+  return typeof session.pendingRetryAt === 'number' && (!!session.nodeMissed || !!session.nodeAwaySince);
 }
 
 /** A persisted `nodeMissed` back as the session carries it — a person and the `ts` of their messages, else nothing. */

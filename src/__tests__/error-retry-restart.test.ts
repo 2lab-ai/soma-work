@@ -81,22 +81,24 @@ describe('#351 persistence: pending error retry survives save/load', () => {
     expect(restored?.pendingRetryTimer).toBeUndefined();
   });
 
-  it('a card that waits for its node does not fall asleep, neither while the bot runs nor over a restart', async () => {
+  it.each([
+    ['a message', { nodeMissed: { user: 'U1', ts: ['1.1'] } }],
+    ['a turn a restart cut', { nodeAwaySince: Date.now() - 60_000 }],
+  ])('a card that waits for its node with %s neither falls asleep nor is lost over a restart', async (_what, waits) => {
     const writer = new SessionRegistry();
     const session = writer.createSession('U1', 'Tester', 'C1', '171.009');
-    session.sessionId = 'sess-1';
+    session.nodePlacement = { nodeId: 'node_1', workDir: '/node/work', pinnedAt: 1 } as never; // no conversation id yet
     session.lastActivity = new Date(Date.now() - 25 * 60 * 60 * 1000);
-    session.pendingRetryAt = Date.now() + 60_000;
-    session.pendingRetrySessionId = 'sess-1';
-    session.nodeMissed = { user: 'U1', ts: ['1.1'] };
+    Object.assign(session, { pendingRetryAt: Date.now() + 60_000 }, waits);
     await writer.cleanupInactiveSessions();
     expect(session.state).not.toBe('SLEEPING');
     writer.saveSessions();
 
     const reader = new SessionRegistry();
     reader.loadSessions();
-    expect(reader.getSession('C1', '171.009')).toMatchObject({ pendingRetryAt: session.pendingRetryAt });
-    expect(reader.getSession('C1', '171.009')?.state).not.toBe('SLEEPING');
+    const restored = reader.getSession('C1', '171.009');
+    expect(restored).toMatchObject({ pendingRetryAt: session.pendingRetryAt, ...waits });
+    expect(restored?.state).not.toBe('SLEEPING');
   });
 
   it('`/new` ends the wait of a conversation that has no id yet', () => {

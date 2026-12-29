@@ -2299,7 +2299,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         onSdkActivity: () => {
           this.deps.requestCoordinator.touchSession(sessionKey);
           this.recordLiveness(session, sessionKey, { lastSignalAt: Date.now() }, turnEpochToken);
-          session.nodeAwaySince = undefined; // the card's node took this turn: a later wait is a new one
+          this.endNodeOutage(session, params.waitsForNode); // the card's node took this turn: a later wait is a new one
           if (!reachedModel) {
             reachedModel = true;
             this.notifyTurnReachedModel(sessionKey, turnEpochToken, replayEpochToken);
@@ -4288,6 +4288,10 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
   static readonly MAX_ERROR_RETRIES = 3;
   /** How long a card goes on waiting for its offline node, from the last message a person sent (ms). */
   private static readonly NODE_AWAY_WAIT_MS = 24 * 60 * 60_000;
+  /** The card's node was there for a turn. A retry that still waits behind it keeps its day, unless its person wrote anew. */
+  private endNodeOutage(session: ConversationSession, waitsForNode: StreamExecuteParams['waitsForNode']): void {
+    if (session.pendingRetryAt === undefined || waitsForNode === 'from-now') session.nodeAwaySince = undefined;
+  }
   /** Delay in ms before auto-retry on recoverable errors */
   private static readonly ERROR_RETRY_DELAY_MS = 30_000;
   /**
@@ -5049,7 +5053,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         } else if (nodeGone !== undefined) {
           session.nodeAwaySince ??= Date.now();
         } else if (nodeGoneOf(error) === undefined) {
-          session.nodeAwaySince = undefined; // the node was there; a refused turn that does not wait changes no one's day
+          this.endNodeOutage(session, error.failedTurnWaitsForNode); // the node was there; a refused turn changes no one's day
         }
         if (nodeGone === 'away') {
           // No attempt is spent: the armed retry starts its turn only once the node is back, or its day is over.
