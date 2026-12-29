@@ -946,7 +946,9 @@ export class FollowupQueue {
     return this.mutate(sessionKey, itemId, expectedEpoch, (item) => {
       if (item.state !== 'queued') return 'invalid-state';
       item.message = { ...item.message, files: [...(item.message.files ?? []), ...storableFiles(cloneJson(files))] };
-      this.enter(item, 'queued', '첨부 추가됨');
+      // What a restart put back stays that: the boot's checks look for it.
+      const putBack = item.stateReason === FOLLOWUP_REDELIVER_AFTER_RESTART_REASON;
+      this.enter(item, 'queued', putBack ? item.stateReason : '첨부 추가됨');
       return undefined;
     });
   }

@@ -1843,6 +1843,18 @@ describe('FollowupDispatcher — an error halt without a failed item ends with t
     expect(queue.get(SESSION, row.id)?.state).toBe('queued');
   });
 
+  it('the generation could not be saved, nor the claim taken back: the row blocks the queue, so a person lifts the halt', async () => {
+    const queue = new FollowupQueue();
+    const fails = () => {
+      throw new Error('disk full');
+    };
+    const h = harness({ queue: portOf(queue, { beginTurn: fails, rollback: fails }) });
+    const row = enqueue(queue, event({ ts: '1.1' }));
+    await h.dispatcher.drainNext(SESSION);
+    expect(queue.get(SESSION, row.id)?.state).toBe('claimed');
+    expect(h.dispatcher.drainHalt(SESSION)?.withoutItem).toBeUndefined();
+  });
+
   it('an item failure keeps the steer out too — it waits for its Retry', async () => {
     const h = harness();
     enqueue(h.queue, event({ ts: '1.1' }));

@@ -3111,15 +3111,21 @@ describe('SlackHandler — follow-up queue host', () => {
       expect(told()).toHaveLength(2);
     });
 
-    it('many cards of one node: a few start at a look, the rest at the next ones', async () => {
-      const running = new Set<string>();
-      vi.spyOn(handlerAny, 'isFollowupSlotHeld').mockImplementation((key) => running.has(key as string));
-      vi.spyOn(handlerAny, 'lookAtNodeLine').mockImplementation((key) => running.add(key as string));
-      for (let n = 0; n < 9; n++) handlerAny.watchNodeLine(`C${n}:1.1`);
-      const seen = [];
-      for (let look = 0; look < 3; look++) {
+    it('many cards of one node: a few begin at a time, whatever starts them, the rest at the next looks', async () => {
+      const keys = Array.from({ length: 9 }, (_, n) => `${CHANNEL}:${n}.1`);
+      claudeHandler.getSessionByKey.mockImplementation((key: string) => ({
+        ...registrySession,
+        threadTs: key.split(':')[1],
+      }));
+      for (const key of keys)
+        queue().enqueue(key, message({ ts: `${key.split(':')[1]}1`, thread_ts: key.split(':')[1] }), {});
+      const begun = () => keys.filter((key) => queue().list(key)[0].state !== 'queued').length;
+      online = true;
+      handlerAny.drainIdleRestartRequeued(keys); // a boot's check: no look of the minute timer
+      const seen = [begun()];
+      for (let look = 0; look < 2; look++) {
         await wait(MIN);
-        seen.push(running.size);
+        seen.push(begun());
       }
       expect(seen).toEqual([4, 8, 9]);
     });
@@ -3192,6 +3198,18 @@ describe('SlackHandler — follow-up queue host', () => {
       await wait(5 * MIN);
       expect(texts()).toEqual(['배포해']);
       expect(states()).toEqual(['resolved']);
+      // Nor while another turn runs, when a goal command would act at once.
+      vi.spyOn(handlerAny, 'isGoalCommandIntake').mockReturnValue(true);
+      const goal = vi.spyOn(handlerAny, 'runGoalCommandNow').mockResolvedValue(undefined);
+      const turn = live();
+      const running = send({ ts: '300.2', text: '긴 작업' });
+      await wait(0);
+      await send({ ts: '300.1', event_ts: '300.1', text: '배포해' });
+      expect(goal).not.toHaveBeenCalled();
+      turn.end();
+      await running;
+      vi.mocked(handlerAny.isGoalCommandIntake).mockRestore();
+      ran.pop();
       await send({ ts: '300.1', text: '$다른-스킬' }); // a button under that message is no second copy of it
       expect(texts()).toEqual(['배포해', '$다른-스킬']);
     });
@@ -3261,7 +3279,14 @@ describe('SlackHandler — follow-up queue host', () => {
       await send({ ts: '300.1', event_ts: '300.1', text: 'goal 끝까지' });
       vi.spyOn(handlerAny, 'isRedeliveredGoalCommand').mockReturnValueOnce(true);
       handlerAny.goalIntakeSeen.set(`${CHANNEL}:300.1`, { at: Date.now() });
-      await send({ ts: '300.1', event_ts: '300.1', text: 'goal 끝까지', files });
+      vi.spyOn(queue(), 'attachFilesQueued').mockImplementationOnce(() => {
+        throw new Error('disk full');
+      });
+      const again = () =>
+        handler.handleMessage(message({ ts: '300.1', event_ts: '300.1', text: 'goal 끝까지', files }), say());
+      await expect(again()).rejects.toThrow('disk full');
+      vi.mocked(handlerAny.isRedeliveredGoalCommand).mockReturnValueOnce(true);
+      await again(); // Slack sends it once more
       expect(items()).toMatchObject([{ state: 'queued', message: { files: [{ id: 'F1' }] } }]);
     });
 
@@ -3589,6 +3614,20 @@ describe('SlackHandler — follow-up queue host', () => {
         turn.end();
         await wait(0);
         expect(texts()).toEqual(['긴 작업', '그 다음']);
+      });
+
+      it('a failed row holds the one behind it at the boot’s last check, too', async () => {
+        online = true;
+        failedLongAgo();
+        const { item } = queue().enqueue(SESSION_KEY, message({ ts: '300.1' }), {});
+        const [parked] = queue().parkItems(SESSION_KEY, [item.id], 'restart');
+        queue().settleRestartCut(SESSION_KEY, item.id, parked.epoch, 'unread');
+        handlerAny.followupRestartRequeued.add(SESSION_KEY);
+        handlerAny.followupDispatcher.haltDrain(SESSION_KEY, 'error', 'CLI died'); // the failed row's
+        handlerAny.sweepRestartRequeuedFollowups({ lastCheck: true });
+        await wait(5 * MIN);
+        expect(states()).toEqual(['failed', 'queued']);
+        expect(ran).toEqual([]);
       });
 
       it('sent on (Retry, a boot) after the node was deleted: parked, not run into its refusal', async () => {
