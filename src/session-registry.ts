@@ -724,6 +724,18 @@ function awaitsNode(session: { pendingRetryAt?: number; nodeMissed?: unknown; no
   return typeof session.pendingRetryAt === 'number' && (!!session.nodeMissed || !!session.nodeAwaySince);
 }
 
+/**
+ * The bot stopped after a wait's retry had fired and before its turn began: what the node missed is saved, no retry is,
+ * and no turn counts as cut. The retry is armed again. (A turn that ran is resumed by `notifyCrashRecovery`.)
+ */
+function rearmUnstartedResume(serialized: SerializedSession, now: number): void {
+  if (!serialized.nodeMissed || typeof serialized.pendingRetryAt === 'number') return;
+  if (serialized.wasWorkingAtShutdown || (serialized.activityState ?? 'idle') !== 'idle') return;
+  serialized.pendingRetryAt = now;
+  serialized.pendingRetrySessionId = serialized.sessionId;
+  serialized.pendingRetryUser = serialized.nodeMissed.user;
+}
+
 /** A persisted `nodeMissed` back as the session carries it — a person and the `ts` of their messages, else nothing. */
 function restoreNodeMissed(raw: unknown): ConversationSession['nodeMissed'] {
   const missed = raw as { user?: unknown; ts?: unknown } | null | undefined;
@@ -4700,6 +4712,7 @@ export class SessionRegistry {
 
       const restoreRecord = (serialized: SerializedSession): void => {
         const lastActivity = dateOf(serialized.lastActivity);
+        rearmUnstartedResume(serialized, Date.now());
         // #855 — one kind of work session: a dashboard task (a record with no Slack thread) is
         // archived at load — its card stays readable in CLOSED — and never loaded. Its folder is
         // the owner's: nothing on disk is removed.

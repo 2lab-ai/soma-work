@@ -2928,14 +2928,21 @@ describe('SlackHandler — follow-up queue host', () => {
       arm();
       await vi.advanceTimersByTimeAsync(23 * 60 * MIN);
       expect(resume).toHaveBeenCalledTimes(1);
+      expect(registrySession.pendingRetryAt).toBeDefined();
       await vi.advanceTimersByTimeAsync(2 * 60 * MIN);
-      expect(resume).toHaveBeenCalledTimes(2);
+      expect(resume).toHaveBeenCalledTimes(1); // no turn is started to be refused: the thread is told instead
+      expect(registrySession.pendingRetryAt).toBeUndefined();
+      expect(handlerAny.slackApi.postSystemMessage).toHaveBeenCalledWith(
+        'C123',
+        expect.stringContaining('다시 보내 주세요'),
+        { threadTs: '111.222' },
+      );
 
       registrySession.nodePlacement = undefined;
       held = ['turn-3'];
       arm();
       await vi.advanceTimersByTimeAsync(30_000);
-      expect(resume).toHaveBeenCalledTimes(3);
+      expect(resume).toHaveBeenCalledTimes(2);
     });
   });
 
@@ -3229,8 +3236,36 @@ describe('SlackHandler — follow-up queue host', () => {
       expect(ran).toEqual([{ user: 'U_OWNER', text: expect.stringContaining('(ts): 300.1\n') }]);
     });
 
-    it('its sender may not write here any more: nothing runs as them, and the thread says why', async () => {
+    it('a wait that began with a lost connection has one day, too, over any number of restarts', async () => {
+      registrySession.pendingRetryAt = Date.now() + 1000; // what #1729 armed: the node took that turn, so no day runs yet
+      registrySession.pendingRetrySessionId = 'sid-node';
+      registrySession.pendingRetryUser = 'U_OWNER';
+      for (let i = 0; i < 4; i++) {
+        restart();
+        await vi.advanceTimersByTimeAsync(5.9 * 60 * MIN);
+        expect(registrySession.pendingRetryAt).toBeDefined();
+      }
+      await vi.advanceTimersByTimeAsync(30 * MIN);
+      expect(registrySession.pendingRetryAt).toBeUndefined();
+      expect(ran).toEqual([]);
+    });
+
+    it('the resume does not start (the dispatch cannot open, the setup throws): it is armed again', async () => {
+      await send({ text: '작업 진행', ts: '300.1' });
+      const handle = vi.spyOn(handler, 'handleMessage').mockResolvedValueOnce(undefined);
+      handle.mockRejectedValueOnce(new Error('setup failed'));
+      await nodeBack();
+      await vi.advanceTimersByTimeAsync(5 * MIN);
+      expect(ran).toEqual([{ user: 'U_OWNER', text: expect.stringContaining('(ts): 300.1\n') }]);
+      expect(registrySession.pendingRetryAt).toBeUndefined();
+    });
+
+    it('its sender may not write here any more: nothing runs as them, the thread says why, the owner’s goal goes on', async () => {
+      const goalDriver = vi.fn();
+      handler.setGoalTurnSettledHandler(goalDriver);
       await send({ text: '작업 진행', user: 'U_GUEST', ts: '300.1' });
+      registrySession.goal = { goalId: 'g', objective: '끝까지', status: 'active' };
+      goalDriver.mockClear();
       vi.spyOn(handlerAny, 'authorizeFollowupDispatch').mockReturnValue({ allowed: false, reason: '승인 대기 상태' });
       await nodeBack();
       expect(ran).toEqual([]);
@@ -3240,6 +3275,8 @@ describe('SlackHandler — follow-up queue host', () => {
         { threadTs: '111.222' },
       );
       expect(registrySession.nodeMissed).toBeUndefined();
+      expect(registrySession.goal.phase).toBeUndefined();
+      expect(goalDriver).toHaveBeenCalledWith(SESSION_KEY, { cause: 'kick' });
     });
 
     it('a turn already runs when the bot goes over the goals after a restart: the wait stays, behind that turn', async () => {

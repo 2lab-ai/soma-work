@@ -512,6 +512,22 @@ describe('a turn the card’s node was offline for', () => {
     expect(session.nodeAwaySince).toBe(since);
     await completed(); // their own next message is a day of its own
     expect(session.nodeAwaySince).toBeUndefined();
+
+    session.nodeAwaySince = since; // a retry of another turn takes the place of the one that waited, its day with it
+    failure = 'process exited with code 1';
+    expect(await turn(others)).toBe(30_000);
+    expect(session.nodeAwaySince).toBeUndefined();
+  });
+
+  it('another turn’s error ends the conversation, and the wait with it: the person is asked to send theirs again', async () => {
+    await turn();
+    expect(session.nodeMissed).toBeDefined();
+    session.pendingRetryAt = undefined; // the reset took the armed retry (`clearSessionIdOn`)
+    code = undefined;
+    failure = 'something nobody retries';
+    expect(await turn({ ...others, user: 'U_MAIL' })).toBeUndefined();
+    expect(session.nodeMissed).toBeUndefined();
+    expect(said[said.length - 1]).toMatch(/<@U_TEST>.*다시 보내 주세요/);
   });
 
   it('a `/compact` that ran in place of the message waits as well', async () => {

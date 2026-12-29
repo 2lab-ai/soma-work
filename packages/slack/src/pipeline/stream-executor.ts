@@ -4288,6 +4288,10 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
   static readonly MAX_ERROR_RETRIES = 3;
   /** How long a card goes on waiting for its offline node, from the last message a person sent (ms). */
   private static readonly NODE_AWAY_WAIT_MS = 24 * 60 * 60_000;
+  /** For someone whose messages the node missed, when what waited to bring them ended with another error. */
+  private static missedAgainText(user: string): string {
+    return `> <@${user}> _노드가 꺼져 있을 때 보내신 메시지는 자동으로 이어지지 않습니다 — 다시 보내 주세요._`;
+  }
   /** The card's node was there for a turn. A retry that still waits behind it keeps its day, unless its person wrote anew. */
   private endNodeOutage(session: ConversationSession, waitsForNode: StreamExecuteParams['waitsForNode']): void {
     if (session.pendingRetryAt === undefined || waitsForNode === 'from-now') session.nodeAwaySince = undefined;
@@ -5087,8 +5091,15 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         }
       }
 
-      // Nothing goes on by itself any more: the thread asks for the messages again.
-      if (!retryAfterMs && session.pendingRetryAt === undefined) session.nodeMissed = undefined;
+      const refused = nodeGoneOf(error) !== undefined;
+      // This turn's own retry takes the place of one that waited, its day with it.
+      if (retryAfterMs && !refused) session.nodeAwaySince = undefined;
+      // Nothing goes on by itself any more: the thread asks for the messages again (a refused turn's own text does).
+      let missedFrom: string | undefined;
+      if (!retryAfterMs && session.pendingRetryAt === undefined) {
+        if (!refused) missedFrom = session.nodeMissed?.user;
+        session.nodeMissed = undefined;
+      }
 
       this.showReaction(sessionKey, 'error');
 
@@ -5106,7 +5117,8 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         const statusInfo = await statusPromise;
         const post = (text: string) => say({ text, thread_ts: threadTs });
         try {
-          await post(this.formatErrorForUser(error, sessionCleared, statusInfo, retryAttempt, scheduledRetryMs));
+          const details = this.formatErrorForUser(error, sessionCleared, statusInfo, retryAttempt, scheduledRetryMs);
+          await post(missedFrom ? `${details}\n${StreamExecutor.missedAgainText(missedFrom)}` : details);
         } catch (err) {
           // The card leaves the reason to this message (`detailsInThread`): once more, as one plain line.
           this.logger.warn('Error details were not shown', { sessionKey, error: coalesceErrorMessage(err) });

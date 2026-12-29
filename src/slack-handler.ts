@@ -11013,16 +11013,19 @@ export class SlackHandler {
       const refusal = freshSession.nodeMissed && this.mayNotRunAs(freshSession, target.ownerId);
       if (refusal) {
         const text = `⏳ <@${target.ownerId}> 노드가 꺼져 있을 때 보내신 메시지를 실행하지 않았습니다 — ${refusal}`;
-        this.endNodeWait(freshSession, target, text);
+        // The node is there: the owner's goal, which was left to a guest's resume, goes on without it.
+        this.endNodeWait(freshSession, target, text, target.ownerId === freshSession.ownerId ? 'stops' : 'goes on');
         return;
       }
       this.clearPendingErrorRetry(freshSession, 'its resume runs');
       this.claudeHandler.saveSessions();
       this.autoResumeSession(target, undefined, errorContext)
-        .then(() => {
-          this.logger.info('Error auto-retry completed', { channelId, threadTs });
+        .then((taken) => {
+          if (!taken) this.rearmUnstarted(target);
+          this.logger.info('Error auto-retry completed', { channelId, threadTs, taken });
         })
         .catch((retryError) => {
+          this.rearmUnstarted(target);
           this.logger.error('Error auto-retry failed', {
             channelId,
             threadTs,
@@ -11067,6 +11070,8 @@ export class SlackHandler {
               ? 'busy' // another turn runs, or the bot shuts down: the resume would be dropped, and with it what waited
               : undefined;
     if (!on) return undefined;
+    // The day of a wait that began with a lost connection starts at the first look that finds the node away, and is saved.
+    if (on === 'away') session.nodeAwaySince ??= Date.now();
     const since = on === 'away' ? (session.nodeAwaySince ?? Date.now()) : Date.now();
     const wait: NodeRetryWait = last?.on === on ? last : { on, since };
     return Date.now() - wait.since < SlackHandler.NODE_WAIT_MAX_MS[on] ? wait : undefined;
@@ -11118,14 +11123,28 @@ export class SlackHandler {
     session: ConversationSession,
     target: { channelId: string; threadTs?: string },
     text: string,
+    goal: 'stops' | 'goes on' = 'stops',
   ): void {
     const { channelId, threadTs } = target;
+    const sessionKey = this.claudeHandler.getSessionKey(channelId, threadTs);
     this.logger.info('The wait for the card’s node ends with nothing run', { channelId, threadTs });
     this.clearPendingErrorRetry(session);
-    this.stopLiveGoal(this.claudeHandler.getSessionKey(channelId, threadTs), 'resume-failed');
+    if (goal === 'stops') this.stopLiveGoal(sessionKey, 'resume-failed');
     this.claudeHandler.saveSessions();
     this.claudeHandler.broadcastSessionUpdate?.();
     this.sayOfNodeWait(target, text);
+    if (goal === 'goes on' && session.goal?.status === 'active') {
+      this.goalTurnSettledHandler?.(sessionKey, { cause: 'kick' });
+    }
+  }
+
+  /** The resume of a card that waited for its node ended before any turn took it: it is armed again, within its day. */
+  private rearmUnstarted(target: { channelId: string; threadTs?: string; ownerId: string }): void {
+    const session = this.claudeHandler.getSession(target.channelId, target.threadTs);
+    if (session?.nodeMissed?.user !== target.ownerId || session.pendingRetryAt !== undefined) return;
+    session.nodeAwaySince ??= Date.now();
+    const next = SlackHandler.NODE_WAIT_CHECK_MS;
+    this.scheduleErrorRetry(target, Date.now() + next, next, undefined);
   }
 
   /**

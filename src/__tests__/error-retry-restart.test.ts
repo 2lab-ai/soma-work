@@ -101,6 +101,24 @@ describe('#351 persistence: pending error retry survives save/load', () => {
     expect(restored?.state).not.toBe('SLEEPING');
   });
 
+  it.each([
+    ['idle', true], // its retry had fired, and no turn had begun
+    ['working', false], // its turn ran: the restart resumes that turn (`notifyCrashRecovery`)
+  ] as const)('the bot stopped as the resume started, the card %s: armed again on load: %s', (activityState, armed) => {
+    const writer = new SessionRegistry();
+    const session = writer.createSession('U1', 'Tester', 'C1', '171.011');
+    session.sessionId = 'sess-1';
+    session.activityState = activityState;
+    session.nodeMissed = { user: 'U2', ts: ['1.1'] };
+    writer.saveSessions();
+
+    const reader = new SessionRegistry();
+    reader.loadSessions();
+    const restored = reader.getSession('C1', '171.011');
+    expect(restored?.pendingRetryAt !== undefined).toBe(armed);
+    if (armed) expect(restored).toMatchObject({ pendingRetrySessionId: 'sess-1', pendingRetryUser: 'U2' });
+  });
+
   it('`/new` ends the wait of a conversation that has no id yet', () => {
     const registry = new SessionRegistry();
     const session = registry.createSession('U1', 'Tester', 'C1', '171.010');
