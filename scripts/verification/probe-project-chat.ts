@@ -375,6 +375,7 @@ async function oneRun(run: number): Promise<void> {
 }
 
 async function main(): Promise<void> {
+  if (!(Number(runs) >= 1)) throw new Error(`"${runs}" is no number of runs`);
   // Through llmux or not at all (rules/auth.md).
   await assertLlmuxAnswers();
   for (let run = 1; run <= Number(runs); run += 1) {

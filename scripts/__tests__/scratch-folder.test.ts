@@ -21,25 +21,31 @@ describe('useScratchFolder', () => {
     ],
     ['none: that is the data of the checkout', {}],
     ['one that is no whole path', { SOMA_CONFIG_DIR: 'cfg' }],
-    ['the temporary folder itself', { SOMA_CONFIG_DIR: '/tmp' }],
+    ['the temporary folder itself', { SOMA_CONFIG_DIR: '/tmp', SOMA_DATA_DIR: '/tmp/mine/data' }],
     ['a live data folder beside a temporary one', { SOMA_CONFIG_DIR: '/tmp/mine/cfg', SOMA_DATA_DIR: `${LIVE}/data` }],
   ])('refuses %s, and changes nothing', (_name, env) => {
     const given: NodeJS.ProcessEnv = { ...env };
-    if (given.SOMA_CONFIG_DIR === '/tmp') given.SOMA_DATA_DIR = LIVE;
-    const before = { ...given };
     expect(() => useScratchFolder(given)).toThrow(/temporary folder/);
-    expect(given).toEqual(before);
+    expect(given).toEqual(env);
   });
 
   it('refuses a temporary name that leads elsewhere', () => {
-    fs.symlinkSync('/opt', path.join(scratch, 'link'));
-    expect(() => useScratchFolder({ SOMA_CONFIG_DIR: path.join(scratch, 'link', 'example-bot') })).toThrow();
+    fs.symlinkSync('/usr', path.join(scratch, 'link'));
+    const env = { SOMA_CONFIG_DIR: path.join(scratch, 'link', 'example-bot') };
+    expect(() => useScratchFolder(env)).toThrow(/temporary folder/);
   });
 
-  it('refuses a folder a bot has already used, also a temporary one', () => {
-    fs.mkdirSync(path.join(scratch, 'data'));
-    fs.writeFileSync(path.join(scratch, 'data', 'sessions.json'), '[]');
-    expect(() => useScratchFolder({ SOMA_CONFIG_DIR: scratch })).toThrow(/sessions\.json/);
+  it.each(['sessions.json', 'project-vault'])('refuses a temporary one in which something is already: %s', (name) => {
+    fs.mkdirSync(path.join(scratch, 'data', name), { recursive: true });
+    expect(() => useScratchFolder({ SOMA_CONFIG_DIR: scratch })).toThrow(/did not write/);
+    expect(fs.readdirSync(path.join(scratch, 'data'))).toEqual([name]);
+  });
+
+  it('refuses one of its own whose tmp leads elsewhere by now', () => {
+    useScratchFolder({ SOMA_CONFIG_DIR: scratch });
+    fs.rmdirSync(path.join(scratch, 'data', 'tmp'));
+    fs.symlinkSync('/usr', path.join(scratch, 'data', 'tmp'));
+    expect(() => useScratchFolder({ SOMA_CONFIG_DIR: scratch })).toThrow(/temporary folder/);
   });
 
   it('takes an empty temporary one, sends all that keeps data there, and may be run on it again', () => {

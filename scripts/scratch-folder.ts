@@ -26,23 +26,24 @@ function isTemporary(folder: string): boolean {
   return [os.tmpdir(), '/tmp'].some((root) => fs.existsSync(root) && real.startsWith(fs.realpathSync(root) + path.sep));
 }
 
-/** Refuses any folder but a temporary one that no bot has used, and points all that keeps data at it. */
+/** Refuses any folder but an empty temporary one, or one it took before, and points all that keeps data at it. */
 export function useScratchFolder(env: NodeJS.ProcessEnv = process.env): void {
   const config = env.SOMA_CONFIG_DIR ?? '';
   const data = env.SOMA_DATA_DIR?.trim() || path.join(config, 'data');
-  if (!isTemporary(config) || !isTemporary(data)) {
+  // Also what is kept in the machine's temporary folder goes there, like the permission prompts.
+  const tmp = path.join(data, 'tmp');
+  if (![config, data, tmp].every(isTemporary)) {
     throw new Error(
       `This script writes example data. Set SOMA_CONFIG_DIR to a temporary folder of its own; it is ${config || 'not set'}, and the data would go to ${data}.`,
     );
   }
-  const mark = path.join(data, OURS);
-  if (fs.existsSync(path.join(data, 'sessions.json')) && !fs.existsSync(mark)) {
-    throw new Error(`${data} has a sessions.json that this script did not write. Take an empty folder.`);
+  const there = fs.existsSync(data) ? fs.readdirSync(data) : [];
+  if (there.length && !there.includes(OURS)) {
+    throw new Error(`${data} holds what this script did not write. Take an empty folder.`);
   }
-  // What reads this one instead is sent to the same place, as `src/index.ts` does; so are the files that are kept in the
-  // machine's temporary folder, like the permission prompts.
+  fs.mkdirSync(tmp, { recursive: true });
+  if (!there.length) fs.writeFileSync(path.join(data, OURS), '', { flag: 'wx' });
+  // Some code reads this one: it is sent to the same place, as `src/index.ts` does.
   env.DATA_DIR = data;
-  env.TMPDIR = path.join(data, 'tmp');
-  fs.mkdirSync(env.TMPDIR, { recursive: true });
-  fs.writeFileSync(mark, '');
+  env.TMPDIR = tmp;
 }
