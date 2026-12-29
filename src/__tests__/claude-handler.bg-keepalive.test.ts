@@ -485,6 +485,46 @@ describe('ClaudeHandler background-agent keepalive (#257)', () => {
     expect(events.find((e) => typeOf(e) === 'result')).not.toHaveProperty('answered');
   });
 
+  it('says it at once: before the CLI sends anything more', async () => {
+    const cli = newFakeCli();
+    const more = deferred();
+    installScriptedQuery(cli, async function* (inputs) {
+      await readOpening(inputs, cli);
+      yield* openingTurnHead([agentTask(AGENT_ID)]);
+      yield openingResult(cli.opening?.uuid);
+      await more.promise;
+      yield level([]);
+      yield taskNotification(AGENT_ID, 'completed');
+      yield INIT;
+      yield NOTIFIED;
+      yield notifiedResult();
+    });
+    const turn = startTurn(newHandler());
+    const frames: unknown[] = [];
+    while (heldAnswersOf(frames).length === 0) frames.push((await turn.next()).value);
+    more.resolve();
+    expect(resultsOf(await collect(turn))).toMatchObject([{ result: 'NOTIFIED' }]);
+  });
+
+  it('does not say the words of a turn that was cut off as an answer', async () => {
+    const cli = newFakeCli();
+    installScriptedQuery(cli, async function* (inputs) {
+      await readOpening(inputs, cli);
+      yield* openingTurnHead([agentTask(AGENT_ID)]);
+      yield openingResult(cli.opening?.uuid);
+      yield INIT;
+      yield successResult({ result: 'HALF A', num_turns: 1, uuid: 'cut-uuid', terminal_reason: 'aborted_streaming' });
+      yield level([]);
+      yield taskNotification(AGENT_ID, 'completed');
+      yield INIT;
+      yield NOTIFIED;
+      yield notifiedResult();
+    });
+    const frames = await collect(startTurn(newHandler()));
+    expect(heldAnswersOf(frames)).toEqual(['WAITING']);
+    expect(resultsOf(frames)).toMatchObject([{ result: 'NOTIFIED' }]);
+  });
+
   it('has said the answer of a held turn whose stream then dies', async () => {
     const error = vi.spyOn(Logger.prototype, 'error').mockImplementation(() => {});
     try {

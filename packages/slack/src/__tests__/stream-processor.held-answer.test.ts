@@ -143,6 +143,48 @@ describe('an answer given while the turn stays open', () => {
     expect(log).toEqual(Array(times).fill(['final', 'Still running.']));
   });
 
+  it('an answer in words shown on the way to an earlier one is an answer all the same', async () => {
+    const { posts } = await run(
+      async function* () {
+        yield text('Still running.');
+        yield tool;
+        yield text('Watching CI.');
+        yield answer('Watching CI.');
+        yield answer('Still running.');
+        yield ended('Still running.');
+      },
+      { verbosity: getVerbosityFlags('verbose') },
+    );
+    expect(posts.filter((p) => p.includes('Still running.'))).toHaveLength(2);
+    expect(posts.at(-1)).toContain('Still running.');
+  });
+
+  it('one Slack does not take does not end the turn: the next is read and posted', async () => {
+    const failed: string[] = [];
+    const say = vi.fn(async (m: { text: string }) => {
+      if (m.text === 'Merged.') throw new Error('ratelimited');
+      return { ts: 'm' };
+    });
+    const { ended: over } = await run(
+      async function* () {
+        yield text('Merged.');
+        yield answer('Merged.');
+        yield text('CI is green.');
+        yield result('CI is green.');
+      },
+      // As the executor runs it: what the turn shows is handed over, not waited for.
+      {
+        context: {
+          say: say as unknown as StreamContext['say'],
+          unwaited: (_what, shown) => void shown.catch((e: Error) => failed.push(e.message)),
+        },
+      },
+    );
+    expect(over).toBe('Merged.\nCI is green.');
+    expect(failed).toEqual(['ratelimited']);
+    expect(say.mock.calls.map(([m]) => m.text)).toEqual(['Merged.', 'CI is green.']);
+  });
+
   it('a later part of the turn that ends on no text falls back on its own last words, never on earlier ones', async () => {
     const after = (last: AgentStreamEvent[]) =>
       run(async function* () {
@@ -279,6 +321,19 @@ describe('silence after the answer', () => {
       yield ended('No response requested.');
     });
     expect(posts).toEqual(['No response requested.']);
+  });
+
+  it('and as the answer to what a person says while the turn stays open', async () => {
+    const { posts } = await run(async function* () {
+      yield text('Merged.');
+      yield answer('Merged.');
+      yield { type: 'steer_lifecycle', uuid: 'u1', phase: 'read' };
+      yield text('No response requested.');
+      yield answer('No response requested.');
+      yield text('No response requested.');
+      yield result('No response requested.');
+    });
+    expect(posts).toEqual(['Merged.', 'No response requested.']);
   });
 
   it('also after a part of the turn that answered nothing', async () => {

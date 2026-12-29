@@ -387,8 +387,8 @@ interface SegmentFate {
   /** The text as the user reads it (directives stripped). */
   shown: string;
   fate: 'withheld' | 'settled' | 'suppressed';
-  /** Recorded as an answer already (`final`). */
-  answered?: true;
+  /** From a part of the turn that ended on an answer (`answer`): words that come again after it are said again. */
+  past?: true;
 }
 
 /**
@@ -1011,7 +1011,10 @@ export class AgentStreamProcessor {
    * read: whether the turn ended silent.
    */
   private lastTextWasSilence = false;
-  /** The turn answered already: a `final` was recorded. It may stay open for its background work (.prd/49 D18). */
+  /**
+   * The turn answered already: a `final` was recorded, and no message of a person was read since. It may stay open for
+   * its background work (.prd/49 D18).
+   */
   private answered = false;
   /**
    * Max ms between iterator `.next()` resolutions before
@@ -1089,7 +1092,6 @@ export class AgentStreamProcessor {
       this.settleNarration(context);
     }
     this.answered = true;
-    if (segment) segment.answered = true;
     this.writeWorkLog(context, { kind: 'final', text });
   }
 
@@ -1528,6 +1530,8 @@ export class AgentStreamProcessor {
             });
             break;
           case 'steer_lifecycle':
+            // A person says something while the turn is open: that wants an answer of its own.
+            if (event.phase === 'read') this.answered = false;
             // Side-band steering signal (which queued user message this turn
             // consumed). Same contract as `agent_task_lifecycle`: no render
             // groups are flushed, because a frame that produces no Slack
@@ -1554,6 +1558,7 @@ export class AgentStreamProcessor {
             // What follows is a new part of the turn, with an answer of its own to fall back on.
             this.slackTextPosted = false;
             this.lastWithheld = undefined;
+            for (const segment of this.segments.values()) segment.past = true;
             if (context.turnId) context.threadPanel?.answered?.(context.turnId);
             break;
           case 'result': {
@@ -2534,8 +2539,7 @@ export class AgentStreamProcessor {
 
   /**
    * What the turn answered: post it if Slack does not have it yet, record it as `final` once. Called at the turn's end
-   * (`result`) and for each answer of a turn that stays open (`answer`). Words given as an answer before, and now again
-   * without being streamed, are said again.
+   * (`result`) and for each answer of a turn that stays open (`answer`).
    */
   private async settleAnswer(
     finalResult: string,
@@ -2556,7 +2560,7 @@ export class AgentStreamProcessor {
     const named = finalResult
       ? (this.segments.get(finalResult) ?? this.suppressedByTrimmed.get(finalResult.trim()))
       : undefined;
-    const known = named?.answered ? undefined : named;
+    const known = named?.past ? undefined : named;
     if (endsSilent) {
       // Kept in the turn's text like a streamed placeholder; nothing posted.
       if (finalResult.trim() && !known) currentMessages.push(stripEchoedDisplayLangTag(finalResult));
