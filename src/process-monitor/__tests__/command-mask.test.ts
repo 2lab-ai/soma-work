@@ -263,6 +263,7 @@ describe('maskCommandLine', () => {
       'kubectl --token=hunter2 get pods',
       'kubectl --token hunter2 get pods',
       'vault login hunter2',
+      'redis-cli auth hunter2',
       'rclone --webdav-pass hunter2',
       'curl "https://h/x?api_key=hunter2"',
       'curl https://h/x#access_token=hunter2',

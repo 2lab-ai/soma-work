@@ -377,4 +377,143 @@ describe('ToolGroup', () => {
     c.group.finish('unknown', { ok: true });
     expect(c.text()).toBe('● Read a');
   });
+
+  it('a command that failed and is run again says so on its row (xfx: passed on the 3rd run)', () => {
+    const twice = () => calls().exited('sh test.sh', 1, 'timed out').exited('sh test.sh', 1, 'FAIL quits on click');
+    expect(twice().ran('sh test.sh').closed().text()).toBe('● Ran sh test.sh ×3 · passed on the 3rd run ✓');
+    expect(twice().closed().text()).toBe('● Exited 1 sh test.sh ×2 · FAIL quits on click');
+    expect(twice().running('Bash', { command: 'sh test.sh' }).text()).toBe('● Running sh test.sh ×3 · 2 failed');
+    expect(calls().ran('make').ran('make').closed().text()).toBe('● Ran make ×2 ✓');
+    // A run that timed out is a failed one too, and a further command starts a row of its own.
+    expect(
+      calls()
+        .failed('Bash', { command: 'npm test' }, 'Command timed out after 2m')
+        .ran('npm test')
+        .ran('ls')
+        .closed()
+        .text(),
+    ).toBe(['● Ran commands ✓', '├ Ran npm test ×2 · passed on the 2nd run', '└ Ran ls'].join('\n'));
+  });
+
+  it('files read and patterns searched together read as running until the last result is in', () => {
+    const c = calls();
+    for (const [id, pattern] of Object.entries({ a: 'alpha', b: 'beta' })) c.group.start(id, 'Grep', { pattern });
+    expect(c.text()).toBe('● Searching alpha, beta');
+    c.group.finish('b', { ok: true });
+    expect(c.text()).toBe('● Searching alpha, beta');
+    c.group.finish('a', { ok: true });
+    expect(c.text()).toBe('● Searched alpha, beta');
+    const both = calls()
+      .running(...read('a.ts'))
+      .running(...read('b.ts'))
+      .running('Bash', { command: 'ls' });
+    expect(both.text().split('\n').slice(0, 2)).toEqual(['● Reading files, running a command', '├ Reading a.ts, b.ts']);
+  });
+
+  it('a call that runs is not among the completed ones', () => {
+    const c = calls()
+      .running(...read('a.ts'))
+      .writing(...read('b.ts'));
+    expect(c.text()).toBe('● Preparing to read b.ts');
+    c.group.finish('t1', { ok: true });
+    expect(c.text()).toBe('● Preparing to read b.ts · 1 completed');
+  });
+
+  it('one call from its first characters to its result', () => {
+    const { group } = calls();
+    const header = () => group.view(200)?.header;
+    group.write('x', 'Read');
+    expect(header()).toBe('● Preparing to read file');
+    group.writing('x', '{"file_');
+    expect(header()).toBe('● Preparing to read file');
+    group.writing('x', 'path":"src/a.ts"');
+    expect(header()).toBe('● Preparing to read a.ts');
+    group.start('x', 'Read', { file_path: 'src/a.ts', offset: 5 });
+    expect(header()).toBe('● Reading a.ts');
+    group.finish('x', { ok: true });
+    expect(header()).toBe('● Read a.ts L5+');
+  });
+
+  it('a step that runs again is the newest one of its row', () => {
+    expect(
+      calls().ran('git status').ran('npm test').ran('make build').ran('git status').ran('git diff').closed().text(),
+    ).toBe('● Ran +1, make build, git status, git diff · 5 calls ✓');
+    // One that fails keeps its own row, also when it is the row's first command again.
+    expect(calls().ran('git status').ran('npm test').exited('git status', 128, 'no repository').closed().text()).toBe(
+      ['● Ran commands ✗', '├ Ran git status, npm test · 2 calls', '└ Exited 128 git status · no repository'].join(
+        '\n',
+      ),
+    );
+  });
+
+  it('two calls are the same by all of their text, not by the part that shows', () => {
+    const deep = `/w/${'deep/'.repeat(80)}`;
+    expect(
+      calls()
+        .did(...edit(`${deep}a.ts`), lines(1, 0))
+        .did(...edit(`${deep}b.ts`), lines(2, 0))
+        .did(...edit(`${deep}./a.ts`), lines(1, 0))
+        .closed()
+        .text(),
+    ).toBe(['● Edited files', '├ Edited a.ts +2 · 2 edits', '└ Edited b.ts +2'].join('\n'));
+    const long = `node -e '${'x'.repeat(400)}`;
+    expect(calls().ran(`${long}1'`).ran(`${long}2'`).closed().text()).toBe('● Ran node · 2 calls ✓');
+  });
+
+  it('shows no secret of a command, an address or a failure', () => {
+    expect(calls().ran('curl -u alice:demo-password https://example.test').text()).not.toContain('demo-password');
+    expect(calls().ran('redis-cli auth demo-password').text()).not.toContain('demo-password');
+    // The process list's rule: what stands between braces may be a body with a key in it.
+    expect(calls().ran(`curl -d '{"password":"demo"}' localhost`).text()).toBe("● Running curl -d '{•••}' localhost");
+    expect(calls().ran('git log --oneline -5').text()).toBe('● Running git log --oneline -5');
+    for (const command of ['redis-cli auth demo-password', 'vault login demo-password']) {
+      expect(calls().writing('Bash', { command, timeout: 5 }).text(), command).not.toContain('demo-password');
+    }
+    const url = 'https://alice:demo-password@example.test:8443/private';
+    expect(calls().running('WebFetch', { url }).text()).toBe('● Fetching example.test:8443');
+    expect(calls().running('WebFetch', { url: 'alice demo-password@x' }).text()).toBe('● Fetching a page');
+    const failed = calls().exited('npm test', 1, 'Authorization: Bearer demo-secret').closed().text();
+    expect(failed).toContain('Exited 1 npm test');
+    expect(failed).not.toContain('demo-secret');
+  });
+
+  it('takes a range that is no number for none', () => {
+    const odd = { toString: null };
+    expect(
+      calls()
+        .did(...read('a.ts', { offset: odd, limit: [5] }))
+        .text(),
+    ).toBe('● Read a.ts');
+    expect(
+      calls()
+        .did(...read('a.ts', { offset: '5', limit: '3' }))
+        .text(),
+    ).toBe('● Read a.ts L5-7');
+  });
+
+  it('keeps the newest calls of a long turn, and every one that runs', () => {
+    const { group } = calls();
+    group.start('old', 'Bash', { command: 'sleep 99' });
+    for (let i = 0; i < 500; i++) group.start(`r${i}`, 'Agent', { description: `job ${i}` });
+    for (let i = 0; i < 500; i++) group.finish(`r${i}`, { ok: true });
+    expect(group.finish('r0', { ok: true })).toBe(false);
+    expect(group.finish('r499', { ok: true })).toBe(true);
+    expect(group.view(200, 401)?.rows).toHaveLength(400);
+    expect(group.running).toBe(true);
+    expect(group.finish('old', { ok: true })).toBe(true);
+  });
+
+  it('fits the count of the rows left out, and can show the header alone', () => {
+    const c = calls();
+    for (let i = 0; i < 12; i++) c.did(...edit(`f${i}`), lines(1, 0));
+    expect(c.group.view(10, 5)?.rows[0]).toBe('8 earli…');
+    expect(c.group.view(80, 1)?.rows).toEqual(['12 earlier rows']);
+    expect(c.group.view(80, 0)).toEqual({ header: '● Edited files', rows: [] });
+    // Han outside the first plane takes two cells as well.
+    expect(
+      calls()
+        .running(...grep('𠮷'.repeat(28)))
+        .text(40),
+    ).toBe(`● Searching ${'𠮷'.repeat(13)}…`);
+  });
 });

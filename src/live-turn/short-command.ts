@@ -14,9 +14,7 @@
 /** How many steps a row names before `+2 more`. */
 export const NAMED = 3;
 /** The longest text a one-step command keeps in a row. */
-const OWN_TEXT_MAX = 60;
-/** How many of a command's last steps are kept for a row it shares. */
-const LAST_KEPT = 32;
+export const OWN_TEXT_MAX = 60;
 const STEP_MAX = 256;
 /** How much of a command is read. A longer one is named by what its start runs. */
 export const COMMAND_READ_MAX = 8 * 1024;
@@ -38,9 +36,8 @@ export interface Steps {
   /** The first {@link NAMED}, a step said twice in a row once. */
   first: string[];
   more: number;
-  /** The last {@link LAST_KEPT}, each once, where it last ran. */
+  /** Every step once, where it last ran: a row that several commands share names the newest. */
   last: string[];
-  earlier: number;
   /** The command is one step, shown or not. */
   single: boolean;
   hereDocument: boolean;
@@ -60,6 +57,17 @@ const LEADING = words('if then else elif do while until !');
 const BLOCK = words('for select case esac done fi in function');
 /** Programs that run the program after them. */
 const WRAPPERS = words('sudo time nohup exec command env builtin nice timeout');
+/** The options of a wrapper whose value is the next word. */
+const WRAPPER_VALUES: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ['env', words('-u --unset -C --chdir')],
+  ['sudo', words('-u --user -g --group -h --host -p --prompt -C -D --chdir -R --chroot -T -r --role -t --type -U')],
+  ['nice', words('-n --adjustment')],
+  ['timeout', words('-s --signal -k --kill-after')],
+  ['time', words('-f --format -o --output')],
+  ['exec', words('-a')],
+]);
+/** Subcommands after which a word may be a secret itself, as in `vault login <token>`. */
+const SECRET_NEXT = words('auth login passwd password passphrase secret token');
 /** Programs that only reshape the output of the step before a pipe. */
 const FILTERS = words('head tail grep rg egrep fgrep jq sed awk sort uniq wc cut tr tee less more cat column fold nl');
 /** Programs whose next words are arguments and not subcommands. */
@@ -71,17 +79,18 @@ const SHELLS = words('sh bash zsh dash ksh');
 /** Programs that run a script named by their first argument. */
 const INTERPRETERS = words('sh bash zsh dash fish python python3 node bun deno ruby perl php tsx');
 
+/** What opens a here-document, also inside the quotes of a script that nothing here reads. */
+const HERE_DOCUMENT = /(?<!<)<<-?[ \t]*(?:["'\\]*[A-Za-z_]|""|'')/;
+
 /** The steps `command` runs. */
 export function stepsOf(command: string): Steps {
   const found: Found = { first: [], shown: 0, last: new Map(), steps: 0, said: 0 };
-  const hereDocument = collect(command.slice(0, COMMAND_READ_MAX), found, 0, undefined);
-  const distinct = [...found.last].sort((a, b) => a[1] - b[1]).map(([step]) => step);
-  const earlier = Math.max(0, distinct.length - LAST_KEPT);
+  const read = command.slice(0, COMMAND_READ_MAX);
+  const hereDocument = collect(read, found, 0, undefined) || HERE_DOCUMENT.test(read);
   return {
     first: found.first,
     more: found.shown - found.first.length,
-    last: distinct.slice(earlier),
-    earlier,
+    last: [...found.last].sort((a, b) => a[1] - b[1]).map(([step]) => step),
     single: found.steps === 1,
     hereDocument,
     name: found.name ?? UNNAMED,
@@ -104,16 +113,9 @@ export function previewSteps(steps: Steps): Named | undefined {
 
 /** The steps of several commands that share a row: the newest {@link NAMED}, each once where it last ran. */
 export function togetherSteps(commands: readonly Steps[]): Named {
-  const all: string[] = [];
-  let earlier = 0;
-  for (const command of commands) {
-    earlier += command.earlier;
-    if (command.last.length === 0) all.push(command.name);
-    else all.push(...command.last);
-  }
+  const all = commands.flatMap(({ last, name }) => (last.length === 0 ? [name] : last));
   const newest = [...new Set(all.reverse())];
-  earlier += Math.max(0, newest.length - NAMED);
-  return { earlier, steps: newest.slice(0, NAMED).reverse(), more: 0 };
+  return { earlier: Math.max(0, newest.length - NAMED), steps: newest.slice(0, NAMED).reverse(), more: 0 };
 }
 
 export function spokenSteps(named: Named): string {
@@ -239,7 +241,7 @@ class Step {
     if (this.program === '') {
       if (this.skipped() || text === '' || assigned(text)) return;
       if (this.wrapper !== undefined && wrapsArgument(text)) {
-        this.skip = this.wrapper === 'env' && ['-u', '--unset', '-C', '--chdir'].includes(text);
+        this.skip = WRAPPER_VALUES.get(this.wrapper)?.has(text) ?? false;
       } else if (WRAPPERS.has(text)) {
         this.wrapper = text;
       } else if ((!word.quoted && LEADING.has(text)) || text.startsWith('-')) {
@@ -262,9 +264,10 @@ class Step {
     }
     if (this.skipped()) return;
     if (this.words.length === 0 && text.startsWith('-')) {
-      // `sh -c` and `bash -lc`: the next word is the script.
-      if (!word.quoted && !text.startsWith('--') && text.includes('c') && SHELLS.has(this.program)) {
-        this.scriptNext = true;
+      if (!word.quoted && SHELLS.has(this.program)) {
+        // `sh -c` and `bash -lc`: the next word is the script. Other options may stand before it: `-e`, `-o pipefail`.
+        this.scriptNext = /^-[^-]*c/.test(text);
+        this.skip = !this.scriptNext && /^-[^-]*o$/i.test(text);
         return;
       }
       if (this.program === 'git') {
@@ -274,7 +277,7 @@ class Step {
     }
     if (!word.quoted && !word.expanded && SUBCOMMAND.test(text)) {
       this.words.push(text);
-      this.closed = this.words.length === 2;
+      this.closed = this.words.length === 2 || SECRET_NEXT.has(text);
       return;
     }
     if (this.words.length === 0 && INTERPRETERS.has(this.program) && text !== '' && !text.startsWith('-')) {
@@ -295,29 +298,54 @@ class Step {
   }
 }
 
+/** Follows the `case` blocks of a script: the words up to a branch's `)` are its pattern, which runs and closes nothing. */
+class Cases {
+  private open = 0;
+  private header = false;
+  private pattern = false;
+
+  /** Whether `token` is a block's own and no command's. `first`: a command could start with it. */
+  has(token: Token, first: boolean): boolean {
+    const word = token.is === 'word' && !token.word.quoted ? token.word.text : '';
+    const end = token.is === 'break' ? token.end : undefined;
+    if (this.pattern) {
+      if (word === 'esac') this.open -= 1;
+      if (word === 'esac' || end === 'close') this.pattern = false;
+      return true;
+    }
+    if (this.header && word === 'in') {
+      this.header = false;
+      this.open += 1;
+      this.pattern = true;
+      return true;
+    }
+    if (first && word === 'case') this.header = true;
+    if (first && word === 'esac' && this.open > 0) this.open -= 1;
+    if (end === 'case' && this.open > 0) this.pattern = true;
+    return false;
+  }
+}
+
 /** Reads the steps of `command` into `found`; whether it opens a here-document. */
 function collect(command: string, found: Found, depth: number, outer: Scope | undefined): boolean {
   const reader = new Reader(command);
   const scope: Scope = { functions: new Set(), variables: new Map(), outer };
+  const cases = new Cases();
   let step = new Step();
-  // The `case` blocks still open, and whether the words up to the next `)` are a branch's pattern, which runs nothing.
-  let cases = 0;
-  let pattern = false;
   for (;;) {
     const token = reader.next();
-    if (pattern) {
-      if (token.is === 'break' && token.end === 'close') pattern = false;
-      else if (token.is === 'word' && !token.word.quoted && token.word.text === 'esac') pattern = false;
-      else if (token.is !== 'end') continue;
-    }
     if (token.is === 'end') {
       finish(step, found, depth, scope);
       return reader.hereDocument;
     }
-    if (token.is === 'break') {
-      if (token.end === 'case' && cases > 0) pattern = true;
+    if (cases.has(token, step.program === '')) {
       finish(step, found, depth, scope);
-      step = new Step(token.end === 'pipe');
+      step = new Step();
+    } else if (token.is === 'break') {
+      finish(step, found, depth, scope);
+      // A pipe goes on over the end of its line.
+      const goesOn = token.end === 'other' && step.afterPipe && step.program === '' && step.wrapper === undefined;
+      step = new Step(token.end === 'pipe' || goesOn);
     } else if (token.is === 'function') {
       if (step.program !== '' && step.words.length === 0 && !step.dropped) {
         scope.functions.add(step.program);
@@ -333,11 +361,6 @@ function collect(command: string, found: Found, depth: number, outer: Scope | un
       const { word } = token;
       step.substitutions.push(...word.scripts);
       if (depth === 0 && found.name === undefined && namesProgram(word)) found.name = programName(word.text);
-      if (step.program === 'case' && !word.quoted && word.text === 'in') {
-        cases += 1;
-        pattern = true;
-        continue;
-      }
       if (step.program === '' && !word.quoted && word.text === 'function') {
         const named = reader.peekWord();
         if (named) scope.functions.add(named.text);
@@ -346,8 +369,9 @@ function collect(command: string, found: Found, depth: number, outer: Scope | un
         step.closed = true;
         continue;
       }
+      // What stands in `[[ ]]` is no command: its `&&` ends nothing.
+      if (step.program === '' && !word.quoted && word.text === '[[') reader.skipTest();
       if (step.program === '') {
-        if (!word.quoted && word.text === 'esac') cases = Math.max(0, cases - 1);
         const set = assigned(word.text);
         if (set) scope.variables.set(set.name, set.value);
         const program = programOf(scope, word.text);
@@ -678,18 +702,36 @@ class Reader {
     }
   }
 
+  /** Past the `]]` of the test whose `[[` was just read. */
+  skipTest(): void {
+    for (;;) {
+      const token = this.next();
+      if (token.is === 'end' || (token.is === 'word' && !token.word.quoted && token.word.text === ']]')) return;
+    }
+  }
+
   /** Past the `)` that ends the script the reader is in, and whether one does. */
   private skipScript(): boolean {
     if (this.depth === PART_DEPTH) return this.giveUp();
     this.depth += 1;
-    const { target } = this;
+    const { target, documents } = this;
     this.target = false;
+    // A line that ends in here ends no line of the script around it: that one's here-documents still wait.
+    this.documents = [];
+    const cases = new Cases();
+    let first = true;
     let open = 0;
     let closed = false;
     for (;;) {
       const token = this.next();
       if (token.is === 'end') break;
+      if (cases.has(token, first)) {
+        first = true;
+        continue;
+      }
+      if (token.is === 'word') first = first && !token.word.quoted && LEADING.has(token.word.text);
       if (token.is !== 'break') continue;
+      first = true;
       if (token.end === 'open') open += 1;
       else if (token.end === 'close') {
         if (open === 0) {
@@ -700,6 +742,7 @@ class Reader {
       }
     }
     this.target = target;
+    this.documents = [...documents, ...this.documents];
     this.depth -= 1;
     return closed;
   }
@@ -754,15 +797,17 @@ class Reader {
     const stripsTabs = this.text[this.at] === '-';
     this.at = this.joined(this.at + (stripsTabs ? 1 : 0));
     while (this.text[this.at] === ' ' || this.text[this.at] === '\t') this.at = this.joined(this.at + 1);
+    const from = this.at;
     const delimiter = this.delimiter();
-    if (delimiter === '') return false;
+    // `<<''` has one, an empty line.
+    if (this.at === from) return false;
     this.hereDocument = true;
     if (!this.oneLine) {
       this.documents.push({ delimiter, stripsTabs });
       return false;
     }
     for (
-      let at = this.text.indexOf(` ${delimiter}`, this.at);
+      let at = delimiter === '' ? -1 : this.text.indexOf(` ${delimiter}`, this.at);
       at >= 0;
       at = this.text.indexOf(` ${delimiter}`, at + 1)
     ) {

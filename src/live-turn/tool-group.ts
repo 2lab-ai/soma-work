@@ -15,12 +15,19 @@
  *
  * Ported from 2lab-ai/xfx `src/tui/toolgroup.rs` (Apache-2.0, © 2lab.ai), which reimplements vercel-labs/fx; the wording
  * is xfx's. Different here: the tools are Claude Code's (with rows for agents, MCP and the web), a failed call that a
- * later one made good keeps its row, and only the newest rows show, because the block stands above the input box and
- * does not scroll.
+ * later one made good keeps its row (a command's says `passed on the 3rd run`, as there), reads and searches say that
+ * they run, and only the newest rows show, because the block stands above the input box and does not scroll.
+ *
+ * A row shows no secret that can be told from other text: a command's own words, an address and a failure's reason are
+ * masked with the rules of the process list and of the errors a channel sees.
  */
 
+import { createHash } from 'node:crypto';
+import { redactErrorText } from '@soma/common/logger';
+import { maskCommandLine } from '../process-monitor/command-mask';
 import {
   COMMAND_READ_MAX,
+  OWN_TEXT_MAX,
   previewSteps,
   type Steps,
   shortSteps,
@@ -139,6 +146,7 @@ interface Call {
   state: State;
   /** What the model has written of its input so far. */
   partial?: string;
+  /** What it is about, for telling two calls apart ({@link identity}). */
   target?: string;
   /** What its row names it by. */
   name: string;
@@ -161,6 +169,10 @@ const commandFailed = (call: Call): boolean => isCommand(call) && failed(call) &
 
 const flat = (text: string): string => text.replace(/\s+/g, ' ').trim();
 const clip = (text: string): string => (text.length > TEXT_MAX ? `${text.slice(0, TEXT_MAX)}…` : text);
+
+/** A text for telling it from others: all of it counts, also of one too long to keep. */
+const identity = (text: string): string =>
+  text.length > TEXT_MAX ? createHash('sha256').update(text).digest('base64') : text;
 
 /** A path's last part, or all of a path that ends in none. */
 function baseName(path: string): string {
@@ -187,6 +199,21 @@ function fieldOf(partial: string, field: string): string | undefined {
   }
 }
 
+/** The host an address names, without a name and password in it. */
+function hostOf(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return '';
+  }
+}
+
+/** A line number or a count of lines; 0 for anything else. */
+function lineCount(value: unknown): number {
+  const count = typeof value === 'number' || typeof value === 'string' ? Math.floor(Number(value)) : 0;
+  return Number.isFinite(count) && count > 0 ? count : 0;
+}
+
 /** Writes on `call` what its input says; `get` reads one field of it. */
 function describe(call: Call, get: (field: string) => unknown): void {
   const { kind, field, unnamed } = call.words;
@@ -195,21 +222,24 @@ function describe(call: Call, get: (field: string) => unknown): void {
     call.name = unnamed;
     return;
   }
-  call.target = clip(raw);
-  if (kind === 'read' || changesFile(call)) call.name = clip(flat(baseName(raw)));
+  const ofFile = kind === 'read' || changesFile(call);
+  call.target = identity(ofFile ? normalized(raw) : raw);
+  if (ofFile) call.name = clip(flat(baseName(raw)));
   else if (kind === 'command') {
     call.steps = stepsOf(raw);
-    call.name = clip(flat(raw));
+    // Only a short one shows its own words.
+    const own = flat(raw);
+    call.name = own.length > OWN_TEXT_MAX ? clip(own) : maskCommandLine({ argv: [own], exact: false });
   } else if (kind === 'find') call.name = clip(`${unnamed} for ${flat(raw)}`);
-  else if (call.tool === 'WebFetch') call.name = clip(/^[a-z]+:\/\/([^/?#]+)/i.exec(raw)?.[1] ?? flat(raw));
+  else if (call.tool === 'WebFetch') call.name = clip(hostOf(raw) || unnamed);
   else call.name = clip(flat(raw));
   if (kind === 'glob' || kind === 'grep') {
     const folder = get('path');
     if (typeof folder === 'string') call.folder = clip(folder.replace(/\/+$/, '') || '/');
   }
   if (kind === 'read') {
-    const from = Number(get('offset')) || 0;
-    const count = Number(get('limit')) || 0;
+    const from = lineCount(get('offset'));
+    const count = lineCount(get('limit'));
     if (count > 0) call.part = `L${from || 1}-${(from || 1) + count - 1}`;
     else if (from > 1) call.part = `L${from}+`;
   }
@@ -217,7 +247,7 @@ function describe(call: Call, get: (field: string) => unknown): void {
 
 /** Why a call failed, in a few words: a command's last line, any other tool's first. */
 function reasonOf(call: Call, text: string): string {
-  const lines = text
+  const lines = redactErrorText(text)
     .replace(/<\/?tool_use_error>/g, '')
     .split('\n')
     .map(flat)
@@ -259,6 +289,7 @@ export class ToolGroup {
     if (!call) return false;
     call.partial = undefined;
     call.state = ended.ok ? 'done' : 'failed';
+    this.forget();
     if (ended.ok) {
       if (ended.lines) call.lines = ended.lines;
       return true;
@@ -310,14 +341,14 @@ export class ToolGroup {
     let shown = rows;
     if (rows.length > maxRows) {
       // The rows touched last, in their places.
-      const newest = new Set([...rows].sort((a, b) => b.index - a.index).slice(0, maxRows - 1));
+      const newest = new Set([...rows].sort((a, b) => b.index - a.index).slice(0, Math.max(0, maxRows - 1)));
       shown = rows.filter((row) => newest.has(row));
     }
     const lines = shown.map((row) => row.line(cols - 2, ''));
-    if (shown.length < rows.length) lines.unshift(`${rows.length - shown.length} earlier rows`);
+    if (shown.length < rows.length) lines.unshift(cut(`${rows.length - shown.length} earlier rows`, cols - 2));
     return {
       header: `● ${tally.header(rows, this.open, cols - 2) ?? cut(`${calls.length} tool calls`, cols - 2)}`,
-      rows: lines,
+      rows: maxRows > 0 ? lines : [],
     };
   }
 
@@ -334,11 +365,17 @@ export class ToolGroup {
     const words = wordsFor(name);
     const call: Call = { id, tool: name, words, state, name: words.unnamed };
     this.calls.push(call);
-    if (this.calls.length > CALLS_MAX) {
-      const oldest = this.calls.findIndex(settled);
-      if (oldest >= 0) this.calls.splice(oldest, 1);
-    }
+    this.forget();
     return call;
+  }
+
+  /** Too many calls: the oldest go. One that runs or is being written stays. */
+  private forget(): void {
+    while (this.calls.length > CALLS_MAX) {
+      const oldest = this.calls.findIndex(settled);
+      if (oldest < 0) return;
+      this.calls.splice(oldest, 1);
+    }
   }
 }
 
@@ -355,13 +392,14 @@ function sameOf(call: Call): string {
   if (kind === 'mcp' || kind === 'other') return `tool:${call.tool}`;
   if (call.target === undefined) return alone;
   if (kind === 'read' || kind === 'skill' || kind === 'glob' || kind === 'grep') return `${kind}:`;
-  return changesFile(call) ? `change:${normalized(call.target)}` : alone;
+  return changesFile(call) ? `change:${call.target}` : alone;
 }
 
 class Row {
   calls = 0;
   /** Calls of it the model is still writing. */
   private preparing = 0;
+  private running = 0;
   private failures = 0;
   /** The files, skills or patterns it names, each once, the latest last. */
   private names: Call[] = [];
@@ -378,7 +416,7 @@ class Row {
     public call: Call,
     /** Where that call is in the group. */
     public index: number,
-    readonly same: string,
+    public same: string,
   ) {}
 
   get ofCommands(): boolean {
@@ -395,6 +433,7 @@ class Row {
   add(call: Call, index: number): void {
     this.calls += 1;
     if (call.state === 'pending') this.preparing += 1;
+    if (call.state === 'running') this.running += 1;
     if (commandFailed(call)) this.failures += 1;
     const shared = this.same.slice(0, this.same.indexOf(':'));
     // One that finishes first does not hide a change that still runs.
@@ -428,7 +467,10 @@ class Row {
 
   step(call: Call, index: number): void {
     if (this.commands.length === 0) this.commands.push(this.call);
+    // It is about no one command any more.
+    this.same = 'steps:';
     this.commands.push(call);
+    if (call.state === 'running') this.running += 1;
     this.calls += 1;
     this.call = call;
     this.index = index;
@@ -455,7 +497,7 @@ class Row {
   private nameList(cols: number): string {
     const preparing = this.preparing > 0;
     const { words } = this.call;
-    let head = `${preparing ? `Preparing to ${words.base}` : words.done} `;
+    let head = `${preparing ? `Preparing to ${words.base}` : this.running > 0 ? words.running : words.done} `;
     if (words.kind === 'skill') {
       head = `${settled(this.call) ? 'Read' : 'Reading'} skill${this.names.length > 1 ? 's' : ''} `;
     }
@@ -488,7 +530,7 @@ class Row {
   /** A row whose latest call the model is still writing. */
   private preparingText(cols: number): { body: string; tail: string } {
     if (this.names.length > 1 && this.preparing === this.calls) return { body: this.nameList(cols), tail: '' };
-    const completed = this.calls - this.preparing;
+    const completed = this.calls - this.preparing - this.running;
     const one = this.callWords();
     let body = one;
     if (this.preparing > 1) {
@@ -549,6 +591,10 @@ class Row {
     if (this.same.startsWith('change:')) {
       const what = this.writes === 0 ? 'edits' : this.writes === this.calls ? 'writes' : 'changes';
       return ` · ${this.calls} ${what}`;
+    }
+    if (this.failures > 0 && !failed(this.call)) {
+      const after = this.call.state === 'done' ? `passed on the ${ordinal(this.calls)} run` : `${this.failures} failed`;
+      return ` ×${this.calls} · ${after}`;
     }
     return severalFolders ? '' : ` ×${this.calls}`;
   }
@@ -640,8 +686,7 @@ class Tally {
       if (work === 'commands' && call.state !== 'running') this.lastFailed = failed(call);
       // One file read twice is one file; everything else counts by the call.
       const once = work === 'reads' || work === 'changes' || work === 'searches';
-      const thing =
-        once && call.target !== undefined ? `${call.words.kind === 'grep'}:${normalized(call.target)}` : call.id;
+      const thing = once && call.target !== undefined ? `${call.words.kind === 'grep'}:${call.target}` : call.id;
       this.things.set(work, (this.things.get(work) ?? new Set()).add(thing));
     }
   }
@@ -654,6 +699,7 @@ class Tally {
   private words(work: Work): string {
     const pick = (one: string, many: string) => (this.amount(work) === 1 ? one : many);
     const running = this.running.get(work) ?? 0;
+    const allRun = running === this.calls.get(work);
     switch (work) {
       case 'changes': {
         const wrote = this.writes === this.calls.get('changes');
@@ -661,7 +707,7 @@ class Tally {
         return `${verb} ${pick('a file', 'files')}`;
       }
       case 'commands':
-        return `${running === this.calls.get('commands') ? 'running' : 'ran'} ${pick('a command', 'commands')}`;
+        return `${allRun ? 'running' : 'ran'} ${pick('a command', 'commands')}`;
       case 'agents':
         return `${running > 0 ? 'running' : 'ran'} ${pick('an agent', 'agents')}`;
       case 'mcp':
@@ -671,9 +717,9 @@ class Tally {
       case 'finds':
         return 'searched skills and tools';
       case 'reads':
-        return pick('read a file', 'read files');
+        return `${allRun ? 'reading' : 'read'} ${pick('a file', 'files')}`;
       case 'searches':
-        return 'searched';
+        return allRun ? 'searching' : 'searched';
       case 'web':
         return 'used the web';
       case 'others':
@@ -731,6 +777,12 @@ class Tally {
 const preparingNote = (calls: number): string =>
   calls === 0 ? '' : ` · preparing ${calls} ${calls === 1 ? 'call' : 'calls'}`;
 
+/** `1st`, `2nd`, `3rd`, `11th`. */
+function ordinal(n: number): string {
+  const teen = n % 100 > 10 && n % 100 < 14;
+  return `${n}${(!teen && ['', 'st', 'nd', 'rd'][n % 10]) || 'th'}`;
+}
+
 /** A change's lines as a row says them: ` +4/-28`. */
 function counts({ added, removed }: LineChanges): string {
   if (added === 0 && removed === 0) return '';
@@ -754,7 +806,7 @@ function folderNames(folders: readonly string[]): string {
 
 /** Hangul, kana, han, fullwidth forms and emoji take two cells of a monospaced line. */
 const WIDE =
-  /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6\u{1f300}-\u{1faff}]/u;
+  /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6\u{1f300}-\u{1faff}\u{20000}-\u{3fffd}]/u;
 
 function cells(text: string): number {
   let sum = 0;

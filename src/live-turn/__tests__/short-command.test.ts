@@ -40,4 +40,44 @@ describe('stepsOf reads a command as xfx does', () => {
     expect(stepsOf('echo "$(date)"; '.repeat(20_000)).last).toEqual(['echo']);
     expect(Date.now() - started).toBeLessThan(5_000);
   });
+
+  it('never shows the body of a here-document, wherever it stands', () => {
+    const hidden = [
+      "bash -c 'cat <<EOF\nprivate-note\nEOF\n'",
+      "su app -c 'cat <<EOF\nprivate-note\nEOF\n'",
+      'echo `cat <<EOF\nprivate-note\nEOF\n`',
+      'bash -c "bash -c \'bash -c \\"cat <<X\nprivate-note\nX\\"\'"',
+      "cat <<''\nprivate-note\n\npwd",
+      'cat <<"" private-note',
+    ];
+    for (const command of hidden) {
+      const steps = stepsOf(command);
+      const named = shortSteps(steps, command.replace(/\s+/g, ' ').trim());
+      expect(named && spokenSteps(named), command).toBeDefined();
+      expect(named && spokenSteps(named), command).not.toContain('private-note');
+    }
+    expect(short("cat <<''\nprivate-note\n\npwd")).toBe('cat, pwd');
+  });
+
+  it('names what a command runs, whatever stands before it', () => {
+    const cases: Array<[string, string]> = [
+      ["bash -e -c 'cd desktop && npm ci --no-audit && npm run build -- --mode production'", 'npm ci, npm run build'],
+      ["bash -euo pipefail -c 'npm ci --no-audit --prefer-offline && npm test -- --run'", 'npm ci, npm test'],
+      ['git log |\n  head -n 1 |\n  cut -c1-8; npm test', 'git log, npm test'],
+      ['if [[ -d dist && -f package.json ]]; then npm test; fi; pwd', 'npm test, pwd'],
+      ['x=$(case "$MODE" in dev) printf dev;; *) printf prod;; esac); git status', 'printf, git status'],
+      ["printf '%s' <<EOF \"$(printf '%s' x\n)\"\nbody\nEOF\ngit status", 'printf, git status'],
+      ['timeout -s KILL 30 git status; pwd', 'git status, pwd'],
+      ['timeout --signal KILL -k 5 30 git status; pwd', 'git status, pwd'],
+      ['sudo -u app -H nice -n 10 git status; pwd', 'git status, pwd'],
+    ];
+    for (const [command, expected] of cases) expect(short(command), command).toBe(expected);
+  });
+
+  it('counts a step once, however many a command has', () => {
+    const many = Array.from({ length: 33 }, (_, i) => `npm run task-${i}`).join('; ');
+    expect(spokenSteps(togetherSteps([many, 'npm run task-0'].map(stepsOf)))).toBe(
+      '+30, npm run task-31, npm run task-32, npm run task-0',
+    );
+  });
 });
