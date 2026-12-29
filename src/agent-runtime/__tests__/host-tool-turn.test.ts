@@ -14,7 +14,7 @@ const fake = vi.hoisted(() => ({
   options: undefined as Record<string, any> | undefined,
   prompt: undefined as AsyncIterable<unknown> | undefined,
   messages: [] as unknown[],
-  onMessage: undefined as ((n: number) => void) | undefined,
+  onMessage: undefined as ((n: number) => unknown) | undefined,
 }));
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
   query: ({ prompt, options }: { prompt: AsyncIterable<unknown>; options: Record<string, unknown> }) => {
@@ -22,7 +22,7 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
     fake.prompt = prompt;
     return (async function* () {
       for (const [n, message] of fake.messages.entries()) {
-        fake.onMessage?.(n);
+        await fake.onMessage?.(n);
         if (message instanceof Error) throw message;
         if (message === PINGS) {
           const { signal } = options.abortController as AbortController;
@@ -84,6 +84,16 @@ const done = (result: string, more: object = {}) => ({
   },
   ...more,
 });
+
+/** What `call` gives while the turn runs: after its end nothing of the host is there for it. */
+async function during(turn: HostToolTurnInput, call: () => Promise<any>): Promise<any> {
+  let got: unknown;
+  fake.onMessage = async (n) => {
+    if (n === 0) got = await call();
+  };
+  await runHostToolTurn(turn);
+  return got;
+}
 
 const ran: unknown[] = [];
 const input = (over: Partial<HostToolTurnInput> = {}): HostToolTurnInput => ({
@@ -168,11 +178,19 @@ describe('which calls run', () => {
     expect(ran).toEqual([]);
   });
 
-  it('a tool gets its arguments, and its answer goes back; another one is stopped at the hook', async () => {
-    await runHostToolTurn(input());
-    expect(await called('mcp__cron__cron_create')).toEqual({ refused: 'hook' });
+  it('a call that comes after the end of the turn, also of one that broke, starts nothing', async () => {
+    for (const end of [done('hi'), new Error('the CLI died')]) {
+      fake.messages = [end];
+      await runHostToolTurn(input());
+      expect(await given('list_tasks')({})).toMatchObject({ isError: true });
+    }
     expect(ran).toEqual([]);
-    expect(await called('mcp__project__list_tasks', { group: 'running' })).toEqual({
+  });
+
+  it('a tool gets its arguments, and its answer goes back; another one is stopped at the hook', async () => {
+    expect(await during(input(), () => called('mcp__cron__cron_create'))).toEqual({ refused: 'hook' });
+    expect(ran).toEqual([]);
+    expect(await during(input(), () => called('mcp__project__list_tasks', { group: 'running' }))).toEqual({
       content: [{ type: 'text', text: '[]' }],
     });
     expect(ran).toEqual([{ group: 'running' }]);
@@ -184,8 +202,8 @@ it('a tool that throws answers that it did not work; why is for the host and not
   const run = async () => {
     throw new Error('EACCES /data/secret-place');
   };
-  await runHostToolTurn(input({ tools: [{ ...input().tools[0], run }], onStderr: (line) => lines.push(line) }));
-  const answer = await given('list_tasks')({});
+  const broken = input({ tools: [{ ...input().tools[0], run }], onStderr: (line) => lines.push(line) });
+  const answer = await during(broken, () => given('list_tasks')({}));
   expect(answer).toMatchObject({ isError: true });
   expect(JSON.stringify(answer)).not.toContain('secret-place');
   expect(lines.join()).toContain('secret-place');
@@ -193,8 +211,8 @@ it('a tool that throws answers that it did not work; why is for the host and not
   const atOnce = () => {
     throw new Error('EACCES /data/secret-place');
   };
-  await runHostToolTurn(input({ tools: [{ ...input().tools[0], run: atOnce }] }));
-  expect(await given('list_tasks')({})).toEqual(answer);
+  const again = input({ tools: [{ ...input().tools[0], run: atOnce }] });
+  expect(await during(again, () => given('list_tasks')({}))).toEqual(answer);
 });
 
 describe('the reply', () => {
@@ -346,7 +364,7 @@ describe('how it ends', () => {
       name: 'mcp__project__list_tasks',
       input: {},
     });
-    for (const nothing of [done(''), done(undefined as never)]) {
+    for (const nothing of [done(''), done('\n'), done(undefined as never)]) {
       fake.messages = [look, delta('Two tasks'), nothing];
       expect(await runHostToolTurn(input())).toMatchObject({ end: 'done', text: 'Two tasks' });
       fake.messages = [look, delta('Two tasks'), assistant(text('Two tasks')), nothing];

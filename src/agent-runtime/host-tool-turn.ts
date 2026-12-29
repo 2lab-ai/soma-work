@@ -146,6 +146,8 @@ export async function runHostToolTurn(input: HostToolTurnInput): Promise<HostToo
   if (input.signal.aborted) return { end: 'stopped', text: '' };
   /** Aborted by whoever stops the turn, or by its own silence. */
   const abort = new AbortController();
+  /** The turn came to its end: a call that is still on its way then is nobody's any more. */
+  let over = false;
   const server = createSdkMcpServer({
     name: input.server,
     tools: input.tools.map((each) =>
@@ -158,7 +160,7 @@ export async function runHostToolTurn(input: HostToolTurnInput): Promise<HostToo
           return { text: 'This did not work.', isError: true as const };
         };
         const { text, isError } =
-          input.signal.aborted || abort.signal.aborted
+          input.signal.aborted || abort.signal.aborted || over
             ? { text: STOPPED, isError: true as const }
             : await (async () => each.run(args ?? {}))().catch(failed);
         return { content: [{ type: 'text' as const, text }], ...(isError ? { isError } : {}) };
@@ -244,7 +246,7 @@ export async function runHostToolTurn(input: HostToolTurnInput): Promise<HostToo
       end = {
         end: limit ? 'limit' : failed ? 'failed' : 'done',
         // Without words in the result, the newest there are; what was said before a tool call is no answer.
-        text: message.subtype === 'success' && !failed ? message.result || growing || whole : growing || said,
+        text: message.subtype === 'success' && !failed ? message.result?.trim() || growing || whole : growing || said,
         ...(failed && !limit ? { error: why } : {}),
       };
       // The one turn is over: nothing after it is this turn's.
@@ -254,6 +256,7 @@ export async function runHostToolTurn(input: HostToolTurnInput): Promise<HostToo
     const why = silent ? SILENT : ((error as Error)?.message ?? String(error));
     if (!end) end = { end: 'failed', text: growing || said, error: why };
   } finally {
+    over = true;
     clearTimeout(silence);
     input.signal.removeEventListener('abort', stop);
   }
