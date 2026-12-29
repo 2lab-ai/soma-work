@@ -1,0 +1,782 @@
+/**
+ * What a running turn does, in a few rows: the calls the model makes between two pieces of its text (.prd/49 D20).
+ *
+ * ```text
+ * ● Searched, read files, ran commands · preparing 4 calls
+ * ├ Read CLAUDE.md, SKILL.md
+ * ├ Preparing to match .claude/agents/*.md · 3 calls · 3 completed
+ * └ Running git status, git log · 2 calls
+ * ```
+ *
+ * The header says what the calls did: edits first, then the kind of work there was most of, at most three kinds. A row
+ * stands for every call that did the same thing — each file read, each edit of one file, a command run again — and says
+ * how the latest of them stands. A group of one row is that row alone. While the group is open the model may still add
+ * a call to it, so its last command reads as running.
+ *
+ * Ported from 2lab-ai/xfx `src/tui/toolgroup.rs` (Apache-2.0, © 2lab.ai), which reimplements vercel-labs/fx; the wording
+ * is xfx's. Different here: the tools are Claude Code's (with rows for agents, MCP and the web), a failed call that a
+ * later one made good keeps its row, and only the newest rows show, because the block stands above the input box and
+ * does not scroll.
+ */
+
+import {
+  COMMAND_READ_MAX,
+  previewSteps,
+  type Steps,
+  shortSteps,
+  spokenSteps,
+  stepsOf,
+  togetherSteps,
+} from './short-command';
+
+/** Rows a view shows unless asked otherwise. */
+export const ROWS_MAX = 8;
+/** How many calls a group keeps: a turn that never speaks makes them for hours. */
+const CALLS_MAX = 400;
+/** How many kinds of work a header names before `, and more`. */
+const HEADER_KINDS = 3;
+/** The fewest cells a failed row gives its reason. */
+const REASON_CELLS = 8;
+/** The longest argument, reason or name kept of a call. */
+const TEXT_MAX = 300;
+/** How much of a call the model still writes is kept: its first arguments name it. */
+const PARTIAL_MAX = COMMAND_READ_MAX;
+
+export interface LineChanges {
+  added: number;
+  removed: number;
+}
+
+/** How a call ended. `text`: what its result says, read for a failure's reason only. */
+export interface Ended {
+  ok: boolean;
+  text?: string;
+  lines?: LineChanges;
+}
+
+export interface GroupView {
+  header: string;
+  /** The rows under it, without their `├`; none when the header is the one row. */
+  rows: string[];
+}
+
+type Kind =
+  | 'read'
+  | 'skill'
+  | 'glob'
+  | 'grep'
+  | 'list'
+  | 'write'
+  | 'edit'
+  | 'command'
+  | 'mcp'
+  | 'find'
+  | 'agent'
+  | 'web'
+  | 'other';
+
+interface ToolWords {
+  kind: Kind;
+  /** The input field that names what a call is about. */
+  field?: string;
+  running: string;
+  done: string;
+  base: string;
+  /** What a call is about before its argument is known. */
+  unnamed: string;
+}
+
+const tool = (kind: Kind, field: string | undefined, running: string, done: string, base: string, unnamed: string) => ({
+  kind,
+  ...(field ? { field } : {}),
+  running,
+  done,
+  base,
+  unnamed,
+});
+
+const AGENT = tool('agent', 'description', 'Running agent', 'Ran agent', 'run agent', '');
+const EDIT = tool('edit', 'file_path', 'Editing', 'Edited', 'edit', 'file');
+const TOOLS: ReadonlyMap<string, ToolWords> = new Map(
+  Object.entries({
+    Read: tool('read', 'file_path', 'Reading', 'Read', 'read', 'file'),
+    Skill: tool('skill', 'skill', 'Reading skill', 'Read skill', 'load', 'skill'),
+    Glob: tool('glob', 'pattern', 'Matching', 'Matched', 'match', 'pattern'),
+    Grep: tool('grep', 'pattern', 'Searching', 'Searched', 'search', 'pattern'),
+    LS: tool('list', 'path', 'Listing', 'Listed', 'list', '.'),
+    Write: tool('write', 'file_path', 'Writing', 'Wrote', 'write', 'file'),
+    Edit: EDIT,
+    MultiEdit: EDIT,
+    NotebookEdit: { ...EDIT, field: 'notebook_path' },
+    Bash: tool('command', 'command', 'Running', 'Ran', 'run', 'command'),
+    ToolSearch: tool('find', 'query', 'Searching', 'Searched', 'search', 'skills and tools'),
+    Agent: AGENT,
+    Task: AGENT,
+    WebFetch: tool('web', 'url', 'Fetching', 'Fetched', 'fetch', 'a page'),
+    WebSearch: tool('web', 'query', 'Searching the web for', 'Searched the web for', 'search the web for', '…'),
+  }),
+);
+/** The list of tasks is no work: the task in hand has its own place on the line. */
+const HIDDEN = new Set(['TodoWrite']);
+
+function wordsFor(name: string): ToolWords {
+  const known = TOOLS.get(name);
+  if (known) return known;
+  const mcp = /^mcp__(.+?)__(.+)$/.exec(name);
+  if (!mcp) return tool('other', undefined, 'Using', 'Used', 'use', clip(name));
+  // Never its arguments: the server's name once, then what the tool does.
+  const [, server, does] = mcp;
+  const words = `${server[0].toUpperCase()}${server.slice(1)} to ${does.split(/[_-]+/).filter(Boolean).join(' ')}`;
+  return tool('mcp', undefined, 'Using', 'Used', 'use', clip(words));
+}
+
+type State = 'pending' | 'running' | 'done' | 'failed' | 'exited' | 'timed-out';
+
+interface Call {
+  id: string;
+  tool: string;
+  words: ToolWords;
+  state: State;
+  /** What the model has written of its input so far. */
+  partial?: string;
+  target?: string;
+  /** What its row names it by. */
+  name: string;
+  folder?: string;
+  /** Which lines a read asked for. */
+  part?: string;
+  steps?: Steps;
+  code?: number;
+  reason?: string;
+  lines?: LineChanges;
+}
+
+const failed = (call: Call): boolean =>
+  call.state === 'failed' || call.state === 'exited' || call.state === 'timed-out';
+const settled = (call: Call): boolean => call.state !== 'pending' && call.state !== 'running';
+const changesFile = (call: Call): boolean => call.words.kind === 'write' || call.words.kind === 'edit';
+const isCommand = (call: Call): boolean => call.words.kind === 'command';
+/** A command that ran and failed; one that was refused never ran. */
+const commandFailed = (call: Call): boolean => isCommand(call) && failed(call) && call.state !== 'failed';
+
+const flat = (text: string): string => text.replace(/\s+/g, ' ').trim();
+const clip = (text: string): string => (text.length > TEXT_MAX ? `${text.slice(0, TEXT_MAX)}…` : text);
+
+/** A path's last part, or all of a path that ends in none. */
+function baseName(path: string): string {
+  return path.replace(/\/+$/, '').split('/').pop() || path;
+}
+
+/** A path without its `.` parts and its doubled or trailing slashes: `./src//main.rs` and `src/main.rs` are one. */
+function normalized(path: string): string {
+  const joined = path
+    .split('/')
+    .filter((part) => part !== '' && part !== '.')
+    .join('/');
+  return path.startsWith('/') ? `/${joined}` : joined;
+}
+
+/** A field of an input the model still writes; undefined until its text is whole. */
+function fieldOf(partial: string, field: string): string | undefined {
+  const found = new RegExp(`"${field}"\\s*:\\s*("(?:[^"\\\\]|\\\\.)*")`).exec(partial);
+  if (!found) return undefined;
+  try {
+    return JSON.parse(found[1]) as string;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Writes on `call` what its input says; `get` reads one field of it. */
+function describe(call: Call, get: (field: string) => unknown): void {
+  const { kind, field, unnamed } = call.words;
+  const raw = field ? get(field) : undefined;
+  if (typeof raw !== 'string' || raw.trim() === '') {
+    call.name = unnamed;
+    return;
+  }
+  call.target = clip(raw);
+  if (kind === 'read' || changesFile(call)) call.name = clip(flat(baseName(raw)));
+  else if (kind === 'command') {
+    call.steps = stepsOf(raw);
+    call.name = clip(flat(raw));
+  } else if (kind === 'find') call.name = clip(`${unnamed} for ${flat(raw)}`);
+  else if (call.tool === 'WebFetch') call.name = clip(/^[a-z]+:\/\/([^/?#]+)/i.exec(raw)?.[1] ?? flat(raw));
+  else call.name = clip(flat(raw));
+  if (kind === 'glob' || kind === 'grep') {
+    const folder = get('path');
+    if (typeof folder === 'string') call.folder = clip(folder.replace(/\/+$/, '') || '/');
+  }
+  if (kind === 'read') {
+    const from = Number(get('offset')) || 0;
+    const count = Number(get('limit')) || 0;
+    if (count > 0) call.part = `L${from || 1}-${(from || 1) + count - 1}`;
+    else if (from > 1) call.part = `L${from}+`;
+  }
+}
+
+/** Why a call failed, in a few words: a command's last line, any other tool's first. */
+function reasonOf(call: Call, text: string): string {
+  const lines = text
+    .replace(/<\/?tool_use_error>/g, '')
+    .split('\n')
+    .map(flat)
+    .filter((line) => line !== '');
+  const line = isCommand(call) ? lines.slice(1).pop() : lines[0];
+  return clip(line ?? '');
+}
+
+/** The calls of one group, in the order they started. */
+export class ToolGroup {
+  private calls: Call[] = [];
+  private open = true;
+
+  /** The model begins to write a call. */
+  write(id: string, name: string): void {
+    this.put(id, name, 'pending');
+  }
+
+  /** The model wrote more of the call's input. */
+  writing(id: string, json: string): void {
+    const call = this.find(id);
+    if (call?.state !== 'pending' || (call.partial?.length ?? 0) >= PARTIAL_MAX) return;
+    const partial = `${call.partial ?? ''}${json}`.slice(0, PARTIAL_MAX);
+    call.partial = partial;
+    if (call.target === undefined) describe(call, (field) => fieldOf(partial, field));
+  }
+
+  /** The call is whole, and runs. */
+  start(id: string, name: string, input: unknown): void {
+    const call = this.put(id, name, 'running');
+    call.partial = undefined;
+    const fields = input !== null && typeof input === 'object' ? (input as Record<string, unknown>) : {};
+    describe(call, (field) => fields[field]);
+  }
+
+  /** The call's result came. Whether it is one of this group's. */
+  finish(id: string, ended: Ended): boolean {
+    const call = this.find(id);
+    if (!call) return false;
+    call.partial = undefined;
+    call.state = ended.ok ? 'done' : 'failed';
+    if (ended.ok) {
+      if (ended.lines) call.lines = ended.lines;
+      return true;
+    }
+    const text = ended.text ?? '';
+    const code = isCommand(call) ? /^\s*Exit code (\d+)/.exec(text) : null;
+    if (code) {
+      call.state = 'exited';
+      call.code = Number(code[1]);
+    } else if (isCommand(call) && /^\s*Command timed out/.test(text)) call.state = 'timed-out';
+    call.reason = reasonOf(call, text);
+    return true;
+  }
+
+  /** The message that was being written is gone: its calls never ran. */
+  dropUnfinished(): void {
+    this.calls = this.calls.filter((call) => call.state !== 'pending');
+  }
+
+  /** The model moved on: it adds no more calls. */
+  close(): void {
+    this.open = false;
+    this.dropUnfinished();
+  }
+
+  get closed(): boolean {
+    return !this.open;
+  }
+
+  /** A call of it runs. */
+  get running(): boolean {
+    return this.calls.some((call) => call.state === 'running');
+  }
+
+  /** The group within `cols` cells a line; undefined when there is nothing to show. */
+  view(cols: number, maxRows: number = ROWS_MAX): GroupView | undefined {
+    const calls = this.calls.filter((call) => !HIDDEN.has(call.tool));
+    const rows = rowsOf(calls);
+    const last: Row | undefined = rows[rows.length - 1];
+    if (!last) return undefined;
+    last.open = this.open;
+    const tally = new Tally(calls);
+    if (rows.length === 1) {
+      const { call } = last;
+      const passed = isCommand(call) && call.state === 'done' && !this.open;
+      const mark = `${passed ? ' ✓' : ''}${call.state === 'pending' ? '' : preparingNote(tally.pending)}`;
+      return { header: `● ${last.line(cols - 2, mark)}`, rows: [] };
+    }
+    let shown = rows;
+    if (rows.length > maxRows) {
+      // The rows touched last, in their places.
+      const newest = new Set([...rows].sort((a, b) => b.index - a.index).slice(0, maxRows - 1));
+      shown = rows.filter((row) => newest.has(row));
+    }
+    const lines = shown.map((row) => row.line(cols - 2, ''));
+    if (shown.length < rows.length) lines.unshift(`${rows.length - shown.length} earlier rows`);
+    return {
+      header: `● ${tally.header(rows, this.open, cols - 2) ?? cut(`${calls.length} tool calls`, cols - 2)}`,
+      rows: lines,
+    };
+  }
+
+  private find(id: string): Call | undefined {
+    return this.calls.find((call) => call.id === id);
+  }
+
+  private put(id: string, name: string, state: State): Call {
+    const known = this.find(id);
+    if (known) {
+      known.state = state;
+      return known;
+    }
+    const words = wordsFor(name);
+    const call: Call = { id, tool: name, words, state, name: words.unnamed };
+    this.calls.push(call);
+    if (this.calls.length > CALLS_MAX) {
+      const oldest = this.calls.findIndex(settled);
+      if (oldest >= 0) this.calls.splice(oldest, 1);
+    }
+    return call;
+  }
+}
+
+// ── Rows ──
+
+/** What the calls of one row have in common: its first word is the way they share it. */
+function sameOf(call: Call): string {
+  const alone = `alone:${call.id}`;
+  if (isCommand(call)) {
+    return call.state === 'failed' || call.target === undefined ? alone : `command:${call.target}`;
+  }
+  if (failed(call)) return alone;
+  const { kind } = call.words;
+  if (kind === 'mcp' || kind === 'other') return `tool:${call.tool}`;
+  if (call.target === undefined) return alone;
+  if (kind === 'read' || kind === 'skill' || kind === 'glob' || kind === 'grep') return `${kind}:`;
+  return changesFile(call) ? `change:${normalized(call.target)}` : alone;
+}
+
+class Row {
+  calls = 0;
+  /** Calls of it the model is still writing. */
+  private preparing = 0;
+  private failures = 0;
+  /** The files, skills or patterns it names, each once, the latest last. */
+  private names: Call[] = [];
+  private folders: string[] = [];
+  /** The commands of a row that names the steps of several. */
+  private commands: Call[] = [];
+  private changes: LineChanges = { added: 0, removed: 0 };
+  private writes = 0;
+  /** Its group's last row, while the model may still add to it. */
+  open = false;
+
+  constructor(
+    /** The call whose state it says: the latest. */
+    public call: Call,
+    /** Where that call is in the group. */
+    public index: number,
+    readonly same: string,
+  ) {}
+
+  get ofCommands(): boolean {
+    return isCommand(this.call);
+  }
+
+  prepare(call: Call, index: number): void {
+    this.call = call;
+    this.index = index;
+    this.calls += 1;
+    this.preparing += 1;
+  }
+
+  add(call: Call, index: number): void {
+    this.calls += 1;
+    if (call.state === 'pending') this.preparing += 1;
+    if (commandFailed(call)) this.failures += 1;
+    const shared = this.same.slice(0, this.same.indexOf(':'));
+    // One that finishes first does not hide a change that still runs.
+    const hides = (shared === 'change' || shared === 'skill') && !settled(this.call) && settled(call);
+    if (!hides) this.call = call;
+    this.index = index;
+    if (shared === 'read' || shared === 'skill' || shared === 'glob' || shared === 'grep') {
+      this.names = [...this.names.filter((known) => known.target !== call.target), call];
+    }
+    if (shared === 'glob' || shared === 'grep') {
+      const folder = call.folder ?? '';
+      this.folders = [...this.folders.filter((known) => known !== folder), folder];
+    }
+    if (shared === 'change') {
+      this.changes.added += call.lines?.added ?? 0;
+      this.changes.removed += call.lines?.removed ?? 0;
+      if (call.words.kind === 'write') this.writes += 1;
+    }
+  }
+
+  /**
+   * Whether `call` is one more step of this row of commands. Nothing that failed is, so a failure and its reason stay on
+   * a row of their own, and neither is anything after a command run twice.
+   */
+  takesStep(call: Call): boolean {
+    const single = this.commands.length === 0 && this.calls === 1 && this.failures === 0;
+    if (!this.ofCommands || (this.commands.length === 0 && !single)) return false;
+    if (this.call.state === 'running') return call.state === 'running';
+    return this.call.state === 'done' && (call.state === 'running' || call.state === 'done');
+  }
+
+  step(call: Call, index: number): void {
+    if (this.commands.length === 0) this.commands.push(this.call);
+    this.commands.push(call);
+    this.calls += 1;
+    this.call = call;
+    this.index = index;
+  }
+
+  /** The row within `cols` cells, `mark` after it. */
+  line(cols: number, mark: string): string {
+    const { body, tail } = this.text(cols);
+    const reason = failed(this.call) && (commandFailed(this.call) || changesFile(this.call)) ? this.call.reason : '';
+    const used = cells(body) + cells(tail) + cells(mark) + 3;
+    if (!reason || used + REASON_CELLS > cols) return keepingTail(body, `${tail}${mark}`, cols);
+    return `${body}${tail} · ${cut(reason, cols - used)}${mark}`;
+  }
+
+  private text(cols: number): { body: string; tail: string } {
+    if (this.call.words.kind === 'skill' && this.names.length > 0) return { body: this.nameList(cols), tail: '' };
+    if (this.preparing > 0 && this.call.state === 'pending') return this.preparingText(cols);
+    if (this.names.length > 1) return { body: this.nameList(cols), tail: '' };
+    if (this.commands.length > 0) return this.commandsText(cols);
+    return this.ownText();
+  }
+
+  /** `Read +3, c.rs, d.rs`: the newest names that fit, the oldest left out first and counted. */
+  private nameList(cols: number): string {
+    const preparing = this.preparing > 0;
+    const { words } = this.call;
+    let head = `${preparing ? `Preparing to ${words.base}` : words.done} `;
+    if (words.kind === 'skill') {
+      head = `${settled(this.call) ? 'Read' : 'Reading'} skill${this.names.length > 1 ? 's' : ''} `;
+    }
+    const names = this.names.map((call) => call.name);
+    let used = cells(head);
+    let kept = 0;
+    for (let i = names.length - 1; i >= 0; i--) {
+      const count = i === 0 ? 0 : cells(`+${i}, `);
+      const wide = cells(names[i]) + (kept > 0 ? 2 : 0);
+      if (kept > 0 && used + count + wide > cols) break;
+      used += wide;
+      kept += 1;
+    }
+    const left = names.length - kept;
+    return `${head}${left > 0 ? `+${left}, ` : ''}${names.slice(left).join(', ')}`;
+  }
+
+  /** `Ran +2, git status, sed · 5 calls`. A narrow row leaves out its oldest steps first. */
+  private commandsText(cols: number): { body: string; tail: string } {
+    const named = togetherSteps(this.commands.flatMap((call) => call.steps ?? []));
+    const tail = ` · ${this.calls} calls`;
+    const body = () => `${this.label()} ${spokenSteps(named)}`;
+    while (named.steps.length > 1 && cells(body()) + cells(tail) > cols - 2) {
+      named.steps.shift();
+      named.earlier += 1;
+    }
+    return { body: body(), tail };
+  }
+
+  /** A row whose latest call the model is still writing. */
+  private preparingText(cols: number): { body: string; tail: string } {
+    if (this.names.length > 1 && this.preparing === this.calls) return { body: this.nameList(cols), tail: '' };
+    const completed = this.calls - this.preparing;
+    const one = this.callWords();
+    let body = one;
+    if (this.preparing > 1) {
+      if (this.ofCommands) body = `Writing ${this.preparing} commands`;
+      else if (this.call.words.kind === 'edit') body = `Writing ${this.preparing} edits for ${this.call.name}`;
+      else body = `${one} · ${this.preparing} calls`;
+    }
+    if (completed === 0) return { body, tail: '' };
+    return { body, tail: this.same.startsWith('change:') ? counts(this.changes) : ` · ${completed} completed` };
+  }
+
+  /** The verb of a command's row: how its latest call stands. */
+  private label(): string {
+    const { state, code, words } = this.call;
+    if (state === 'pending') return 'Writing a command:';
+    if (state === 'exited') return `Exited ${code}`;
+    if (state === 'timed-out') return 'Timed out';
+    if (state === 'failed') return "Couldn't run";
+    // The model may add the next command to this row.
+    return state === 'running' || this.open ? words.running : words.done;
+  }
+
+  /** What the row's latest call does or did. */
+  private callWords(): string {
+    const { call } = this;
+    const { words, name } = call;
+    if (isCommand(call)) {
+      if (call.state === 'pending') {
+        const preview = call.steps && previewSteps(call.steps);
+        return preview ? `${this.label()} ${spokenSteps(preview)}` : 'Writing a command';
+      }
+      const short = call.steps && shortSteps(call.steps, name);
+      return `${this.label()} ${short ? spokenSteps(short) : name}`;
+    }
+    if (call.state === 'pending') {
+      const named = call.target !== undefined;
+      if (words.kind === 'write') return named ? `Writing ${name}` : 'Writing a file';
+      if (words.kind === 'edit') return named ? `Writing an edit for ${name}` : 'Writing an edit';
+      return `Preparing to ${words.base} ${name}`.trimEnd();
+    }
+    let verb = call.state === 'running' ? words.running : words.done;
+    if (failed(call)) verb = `Couldn't ${words.base}`;
+    const part = call.state === 'done' && this.calls === 1 && call.part ? ` ${call.part}` : '';
+    return `${verb} ${name}${part}`.trimEnd();
+  }
+
+  /** A row that says what one call did, and how many did it. */
+  private ownText(): { body: string; tail: string } {
+    const several = this.folders.length > 1;
+    const body = `${this.callWords()}${several ? ` in ${folderNames(this.folders)}` : ''}`;
+    return { body, tail: `${changesFile(this.call) ? counts(this.changes) : ''}${this.note(several)}` };
+  }
+
+  /** How many calls the row stands for, in its kind's words. */
+  private note(severalFolders: boolean): string {
+    if (this.calls < 2) return '';
+    if (this.same.startsWith('read:')) return ` · ${this.calls} parts`;
+    if (this.same.startsWith('change:')) {
+      const what = this.writes === 0 ? 'edits' : this.writes === this.calls ? 'writes' : 'changes';
+      return ` · ${this.calls} ${what}`;
+    }
+    return severalFolders ? '' : ` ×${this.calls}`;
+  }
+}
+
+/** The rows of a group after the calls that do one thing share one. Each keeps the place of its first call. */
+function rowsOf(calls: readonly Call[]): Row[] {
+  const rows: Row[] = [];
+  const bySame = new Map<string, Row>();
+  for (const [index, call] of calls.entries()) {
+    const same = sameOf(call);
+    const last = rows[rows.length - 1];
+    if (isCommand(call)) {
+      if (call.state === 'pending') {
+        // One the model still writes waits on the row it will most likely end on, so no row comes and goes. It does not
+        // cover a command that runs or one that failed: the header counts it.
+        const again = rows.find((row) => row.same === same && !failed(row.call));
+        const on = again ?? (last?.ofCommands && !failed(last.call) ? last : undefined);
+        if (on) {
+          if (on.call.state !== 'running') on.prepare(call, index);
+          continue;
+        }
+      } else if (last?.takesStep(call) && last.same !== same) {
+        last.step(call, index);
+        continue;
+      }
+    }
+    const joined = isCommand(call) ? (last?.same === same ? last : undefined) : bySame.get(same);
+    if (joined) {
+      joined.add(call, index);
+      continue;
+    }
+    const row = new Row(call, index, same);
+    row.add(call, index);
+    rows.push(row);
+    bySame.set(same, row);
+  }
+  return rows;
+}
+
+// ── The header ──
+
+/** The kinds of work a header names, in the order of a tie. */
+type Work = 'changes' | 'commands' | 'agents' | 'mcp' | 'skills' | 'finds' | 'reads' | 'searches' | 'web' | 'others';
+
+const WORK_OF: Readonly<Record<Kind, Work>> = {
+  write: 'changes',
+  edit: 'changes',
+  command: 'commands',
+  agent: 'agents',
+  mcp: 'mcp',
+  skill: 'skills',
+  find: 'finds',
+  read: 'reads',
+  glob: 'searches',
+  grep: 'searches',
+  list: 'searches',
+  web: 'web',
+  other: 'others',
+};
+const WORK_ORDER = [...new Set(Object.values(WORK_OF))];
+
+/** What a group did. */
+class Tally {
+  pending = 0;
+  private readonly things = new Map<Work, Set<string>>();
+  private readonly calls = new Map<Work, number>();
+  private readonly running = new Map<Work, number>();
+  private writes = 0;
+  /** The latest command that ended failed: where the work ended, and not every try on the way. */
+  private lastFailed: boolean | undefined;
+  /** Calls that failed and are no command. */
+  private otherFailures = 0;
+
+  constructor(calls: readonly Call[]) {
+    for (const call of calls) {
+      if (call.state === 'pending') {
+        this.pending += 1;
+        continue;
+      }
+      if (failed(call) && !commandFailed(call)) {
+        this.otherFailures += 1;
+        continue;
+      }
+      const work = WORK_OF[call.words.kind];
+      this.calls.set(work, (this.calls.get(work) ?? 0) + 1);
+      if (call.state === 'running') this.running.set(work, (this.running.get(work) ?? 0) + 1);
+      if (call.words.kind === 'write') this.writes += 1;
+      if (work === 'commands' && call.state !== 'running') this.lastFailed = failed(call);
+      // One file read twice is one file; everything else counts by the call.
+      const once = work === 'reads' || work === 'changes' || work === 'searches';
+      const thing =
+        once && call.target !== undefined ? `${call.words.kind === 'grep'}:${normalized(call.target)}` : call.id;
+      this.things.set(work, (this.things.get(work) ?? new Set()).add(thing));
+    }
+  }
+
+  private amount(work: Work): number {
+    return this.things.get(work)?.size ?? 0;
+  }
+
+  /** `read files`, `ran a command`: `a` for one, the plural for more, and no number. */
+  private words(work: Work): string {
+    const pick = (one: string, many: string) => (this.amount(work) === 1 ? one : many);
+    const running = this.running.get(work) ?? 0;
+    switch (work) {
+      case 'changes': {
+        const wrote = this.writes === this.calls.get('changes');
+        const verb = wrote ? (running > 0 ? 'writing' : 'wrote') : running > 0 ? 'editing' : 'edited';
+        return `${verb} ${pick('a file', 'files')}`;
+      }
+      case 'commands':
+        return `${running === this.calls.get('commands') ? 'running' : 'ran'} ${pick('a command', 'commands')}`;
+      case 'agents':
+        return `${running > 0 ? 'running' : 'ran'} ${pick('an agent', 'agents')}`;
+      case 'mcp':
+        return pick('used an MCP tool', 'used MCP tools');
+      case 'skills':
+        return `${running > 0 ? 'reading' : 'read'} ${pick('a skill', 'skills')}`;
+      case 'finds':
+        return 'searched skills and tools';
+      case 'reads':
+        return pick('read a file', 'read files');
+      case 'searches':
+        return 'searched';
+      case 'web':
+        return 'used the web';
+      case 'others':
+        return pick('used a tool', 'used tools');
+    }
+  }
+
+  /** What the group did, as a short sentence. Undefined when it did nothing a sentence can say. */
+  header(rows: readonly Row[], open: boolean, cols: number): string | undefined {
+    const kinds = WORK_ORDER.filter((work) => this.amount(work) > 0).sort(
+      (a, b) => Number(b === 'changes') - Number(a === 'changes') || this.amount(b) - this.amount(a),
+    );
+    const first = kinds.shift();
+    if (first === undefined) {
+      if (this.otherFailures > 0) {
+        const note = `${this.otherFailures} ${this.otherFailures === 1 ? 'call' : 'calls'} failed`;
+        return cut(`${note}${preparingNote(this.pending)}`, cols);
+      }
+      return this.pending > 0
+        ? cut(`Preparing ${this.pending} tool call${this.pending === 1 ? '' : 's'}`, cols)
+        : undefined;
+    }
+    const words = this.words(first);
+    const lead = `${words[0].toUpperCase()}${words.slice(1)}`;
+    const named = kinds.slice(0, HEADER_KINDS - 1);
+    const parts = named.map((work) => `, ${this.words(work)}`);
+    if (kinds.length > named.length) parts.push(', and more');
+    const folded = kinds.slice(named.length).includes('commands');
+    const commandsAt = first === 'commands' ? -1 : named.indexOf('commands');
+    const hasCommands = first === 'commands' || commandsAt >= 0;
+    // The mark says how the commands ended, so it shows only beside them. Without it a last failure is counted with the
+    // others.
+    let mark = '';
+    if (!folded && this.lastFailed === true) mark = ' ✗';
+    else if (!folded && this.lastFailed === false && !open && !this.running.get('commands')) mark = ' ✓';
+    const failures = rows.filter((row) => commandFailed(row.call));
+    const lastCommand = [...rows].reverse().find((row) => row.ofCommands);
+    const lastFails = lastCommand !== undefined && failures.includes(lastCommand);
+    const others = failures.length - Number(lastFails);
+    const ends = (marked: boolean) => {
+      const count = others === 0 && marked ? 0 : others + Number(lastFails);
+      return `${count > 0 ? ` · ${count} failed` : ''}${preparingNote(this.pending)}`;
+    };
+    // Too wide: its last parts go first.
+    for (let kept = parts.length; kept >= 0; kept--) {
+      const beside = hasCommands && !folded && commandsAt < kept;
+      const more = kept < parts.length ? ' …' : '';
+      const line = `${lead}${parts.slice(0, kept).join('')}${more}${beside ? mark : ''}${ends(beside)}`;
+      if (cells(line) <= cols) return line;
+    }
+    return keepingTail(lead, ends(false), cols);
+  }
+}
+
+const preparingNote = (calls: number): string =>
+  calls === 0 ? '' : ` · preparing ${calls} ${calls === 1 ? 'call' : 'calls'}`;
+
+/** A change's lines as a row says them: ` +4/-28`. */
+function counts({ added, removed }: LineChanges): string {
+  if (added === 0 && removed === 0) return '';
+  if (removed === 0) return ` +${added}`;
+  return added === 0 ? ` -${removed}` : ` +${added}/-${removed}`;
+}
+
+/** The folders of one search by the parts of their paths that differ, the newest three; `.` for one that named none. */
+function folderNames(folders: readonly string[]): string {
+  const parts = folders.map((folder) => folder.split('/'));
+  let shared = 0;
+  while (parts.every((path) => shared < path.length && path[shared] === parts[0][shared])) shared += 1;
+  const names = folders.map((folder, i) =>
+    folder === '' ? '.' : parts[i].slice(shared).join('/') || baseName(folder),
+  );
+  const left = names.length - 3;
+  return left > 0 ? `+${left}, ${names.slice(left).join(', ')}` : names.join(', ');
+}
+
+// ── Widths ──
+
+/** Hangul, kana, han, fullwidth forms and emoji take two cells of a monospaced line. */
+const WIDE =
+  /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6\u{1f300}-\u{1faff}]/u;
+
+function cells(text: string): number {
+  let sum = 0;
+  for (const c of text) sum += WIDE.test(c) ? 2 : 1;
+  return sum;
+}
+
+/** `text` within `cols` cells, ended `…` when it was cut. */
+function cut(text: string, cols: number): string {
+  if (cells(text) <= cols) return text;
+  let out = '';
+  let used = 1;
+  for (const c of text) {
+    used += WIDE.test(c) ? 2 : 1;
+    if (used > cols) break;
+    out += c;
+  }
+  return `${out}…`;
+}
+
+/** `body` and `tail` within `cols` cells: the body is cut first. */
+function keepingTail(body: string, tail: string, cols: number): string {
+  const room = cols - cells(tail);
+  return room >= REASON_CELLS || cells(body) <= room ? `${cut(body, room)}${tail}` : cut(`${body}${tail}`, cols);
+}
