@@ -77,7 +77,7 @@ import { projectVault } from '../projects/vault';
 import { NodeCardMirrorUnprovenError, nodeCardMirrorInstalled } from '../remote-node-transcripts';
 import type { LlmuxStatus } from '../auth/llmux-client';
 import type { LlmuxTierId } from '@soma/llmux/tiers';
-import { config } from '../config';
+import { config, getSandboxOffAllowed } from '../config';
 import { displayTitle } from '../format/display-title';
 import type { DashboardInstructionApproval, InstructionApprovals } from '../instruction-approval';
 import {
@@ -3991,7 +3991,7 @@ function cardProject(taskId: string | undefined): Pick<KanbanSession, 'project'>
 function liveCardProject(s: ConversationSession): Pick<KanbanSession, 'project'> {
   if (!s.taskId) return {};
   if (projectMembershipOf(s.taskId)) return cardProject(s.taskId);
-  if (!projectsOn(s.ownerId)) return {};
+  if (!projectsOn(s.ownerId) || getSandboxOffAllowed()) return {};
   const special = s.incidentRequest || s.kind === 'epic' || s.parentTaskId || s.nodePlacement !== undefined;
   return special ? {} : { project: null };
 }

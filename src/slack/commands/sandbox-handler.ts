@@ -69,7 +69,7 @@ export class SandboxHandler implements CommandHandler {
         userSettingsStore.setUserSandboxDisabled(user, true);
         await say({
           text:
-            `⚠️ *Sandbox Disabled*\n\nBash commands will run without sandbox isolation starting from your next message.\n\n` +
+            `⚠️ *Sandbox Disabled*\n\nBash commands will run without sandbox isolation starting from your next message. A project's tasks stay in the sandbox.\n\n` +
             `_Use \`sandbox on\` to re-enable._`,
           thread_ts: threadTs,
         });

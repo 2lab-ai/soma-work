@@ -26,6 +26,7 @@ import { CLI_ARGV_DELIVERY } from './claude-code/cli-delivery';
 import { type CalculateTokenCost, createSdkMessageMapper } from './claude-code/sdk-message-to-event';
 import { evaluateToolPolicy } from './policy/tool-policy';
 import type { AgentUsage } from './stream-types';
+import { isHealthyTurnResult } from './turn-result-health';
 import { dialogEventsOf } from './voice-dialog';
 
 export interface HostTool {
@@ -75,6 +76,12 @@ const STOPPED = 'the turn was stopped';
 /** A turn that nothing comes from for this long hangs: the CLI itself gives up a call to a model sooner (10 minutes). */
 export const SILENT_MAX_MS = 15 * 60_000;
 const SILENT = `nothing came of the turn for ${SILENT_MAX_MS / 60_000} minutes`;
+
+/** How the CLI says that it broke a turn off, on a result without errors. */
+const cutBy = (message: object) => ('terminal_reason' in message ? String(message.terminal_reason) : undefined);
+
+/** A piece of a reply comes as it grows and once more with its end: the end may know more of the same words. */
+const longer = (growing: string, piece = '') => (piece.startsWith(growing.trim()) ? piece : growing || piece);
 
 /**
  * What a turn used that did not live to its result, which has the count otherwise: each call to the model tells what it
@@ -240,13 +247,18 @@ export async function runHostToolTurn(input: HostToolTurnInput): Promise<HostToo
       if (message.type !== 'result') continue;
       for (const event of mapper.map(message)) if (event.type === 'usage') usage = event.usage;
       const limit = message.subtype === 'error_max_turns';
-      const failed = message.is_error || message.subtype !== 'success';
-      const errors = 'errors' in message && Array.isArray(message.errors) ? message.errors.join('\n') : undefined;
-      const why = errors || (silent ? SILENT : message.subtype === 'success' ? message.result : undefined);
+      // A piece can come as a `success` too, when the turn was stopped while it was written.
+      const failed = !isHealthyTurnResult(message as unknown as Record<string, unknown>);
+      // The result of a `success` that is an error says what went wrong; of any other it is words of the reply.
+      const words = message.subtype === 'success' ? message.result?.trim() : undefined;
+      const piece = message.is_error ? undefined : words;
+      const listed = 'errors' in message && Array.isArray(message.errors) ? message.errors.join('\n') : undefined;
+      const errors = listed || (message.is_error ? words : failed ? cutBy(message) : undefined);
+      const why = silent ? [SILENT, errors].filter(Boolean).join(': ') : errors;
       end = {
         end: limit ? 'limit' : failed ? 'failed' : 'done',
         // Without words in the result, the newest there are; what was said before a tool call is no answer.
-        text: message.subtype === 'success' && !failed ? message.result?.trim() || growing || whole : growing || said,
+        text: failed ? longer(growing, piece) || said : piece || growing || whole,
         ...(failed && !limit ? { error: why } : {}),
       };
       // The one turn is over: nothing after it is this turn's.
@@ -264,7 +276,7 @@ export async function runHostToolTurn(input: HostToolTurnInput): Promise<HostToo
   // Stopped, or given up for its silence, when the answer was already whole: then it is the answer. To ask the model again
   // would cost the person a second one to the same words.
   if (input.signal.aborted && end?.end !== 'done') {
-    return { end: 'stopped', text: growing || said, ...(usage ? { usage } : {}) };
+    return { end: 'stopped', text: end?.text || growing || said, ...(usage ? { usage } : {}) };
   }
   return {
     ...(end ?? { end: 'failed', text: growing || said, error: silent ? SILENT : 'the turn ended without a result' }),
