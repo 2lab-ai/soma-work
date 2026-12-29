@@ -233,6 +233,37 @@ describe('the block under the chat', () => {
     expect(el().hidden).toBe(false);
   });
 
+  it('a card that is a turn ahead is right: the older turn is not shown, nor does it come back', () => {
+    const page = load({ _sessionCache: { k: working } });
+    page.paintConvNow(working, false);
+    page.onLiveTurn(turn());
+    // The socket said nothing of the end; the board, read over HTTP, has the next turn.
+    const next = { ...working, activeLegStartedAtMs: NOW - 3_000 };
+    page.set('_sessionCache', { k: next });
+    page.paintConvNow(next, false);
+    expect(lines()).toHaveLength(1);
+    expect(lines()[0]).toMatch(/… \(3s\)$/);
+    page.paintConvNow(working, false);
+    expect(lines()[0]).not.toContain('opus');
+    // A push that is ahead of its card shows at once.
+    page.onLiveTurn(turn({ id: NOW + 5_000, ms: 0 }));
+    expect(lines()[0]).toContain('opus 5.6 · xhigh');
+  });
+
+  it('an ended turn stays gone while its card has no time of its own (between two parts of one job)', () => {
+    const between = { ...working, activeLegStartedAtMs: undefined };
+    const page = load({ _sessionCache: { k: between } });
+    page.paintConvNow(working, false);
+    page.onLiveTurn({ type: 'live_turn', key: 'k', conv: 'conv-a', turn: null, ended: LEG });
+    page.paintConvNow(between, false);
+    expect(el().hidden).toBe(true);
+    // Of this chat only: another one that works says so.
+    page.set('panelSessionKey', 'k2');
+    page.set('panelConvId', 'conv-b');
+    page.paintConvNow({ key: 'k2', conversationId: 'conv-b', activityState: 'working' }, false);
+    expect(el().hidden).toBe(false);
+  });
+
   it('remembers that a turn ended while another tab was open, and keeps no word of it on the page', () => {
     const page = load({ _sessionCache: { k: working } });
     page.paintConvNow(working, false);

@@ -4899,7 +4899,6 @@ const liveTurnPush = createLiveTurnPush<WsClient>({
     const { isAdmin, userId } = client;
     return { session, calls: isAdmin === true || (!!session.ownerId && userId === session.ownerId) };
   },
-  soon: (key) => liveTurnMoved(key),
   drop: (client) => wsClients.delete(client),
 });
 const liveTurnMoved = createLiveUpdateThrottle((key) => liveTurnPush.send(key), 500);

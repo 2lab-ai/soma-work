@@ -215,6 +215,15 @@ describe('a live turn', () => {
     expect(view()?.out).toBe(20);
   });
 
+  it('knows after that which background work still runs: the CLI says it once', () => {
+    begin();
+    const tasks = [{ task_id: 'a', task_type: 'local_agent' }];
+    send({ type: 'system', subtype: 'background_tasks_changed', tasks });
+    turn.restart(T0);
+    send({ type: 'result', subtype: 'success', parent_tool_use_id: null });
+    expect(view()?.phase).toBe('Waiting');
+  });
+
   it('leaves the calls out for whoever may not see them, and never writes them out', () => {
     begin();
     send(assistant(call('a', 'Bash', { command: 'ls' })));

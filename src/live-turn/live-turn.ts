@@ -105,7 +105,7 @@ export function beginLiveTurn(
     },
     restart(at = Date.now()) {
       if (!current()) return;
-      turn = new LiveTurn(session, own, startedAt, at);
+      turn = new LiveTurn(session, own, startedAt, at, turn.background);
       turns.set(sessionKey, turn);
       tell(sessionKey, 'moved');
     },
@@ -182,14 +182,14 @@ export class LiveTurn {
   private streams = false;
   private compacting = false;
   private answered = false;
-  /** Background work the model started that still runs. */
-  private background = 0;
 
   constructor(
     readonly session: object,
     readonly runs: LiveTurnRuns,
     readonly startedAt: number,
     now: number,
+    /** Background work the CLI has running. It is the process's, whichever turn started it. */
+    public background = 0,
   ) {
     this.since = now;
   }

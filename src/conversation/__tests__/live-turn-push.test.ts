@@ -1,7 +1,7 @@
 /** .prd/49 D22 — the live turn goes to the pages that show its chat, and its calls to those who may follow them. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { beginLiveTurn, type LiveTurnHandle } from '../../live-turn/live-turn';
-import { createLiveTurnPush, type LiveClient, type LiveSight, type LiveTurnPush } from '../live-turn-push';
+import { createLiveTurnPush, type LiveClient, type LiveSight } from '../live-turn-push';
 
 const T0 = 1_800_000_000_000;
 const KEY = 'C1:1.1';
@@ -21,13 +21,11 @@ const watch = (key: string, cols: unknown = 80, rows: unknown = 8) => JSON.strin
 describe('the live turn push', () => {
   let turn: LiveTurnHandle;
   const clients = new Set<Client>();
-  const soon = vi.fn((key: string) => push.send(key));
-  const push: LiveTurnPush<Client> = createLiveTurnPush<Client>({
+  const push = createLiveTurnPush<Client>({
     clients: () => clients,
     wireKeyOf: (key) => `inst::${key}`,
     sessionKeyOf: (wire) => (wire.startsWith('inst::') ? wire.slice(6) : undefined),
     sightOf: (c) => c.sight,
-    soon,
     drop: (c) => clients.delete(c),
   });
   const read = (id: string) =>
@@ -39,7 +37,6 @@ describe('the live turn push', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.setSystemTime(T0);
-    soon.mockClear();
     turn = beginLiveTurn(KEY, SESSION, { model: 'claude-opus-5-6', effort: 'xhigh' });
   });
   afterEach(() => {
@@ -140,26 +137,30 @@ describe('the live turn push', () => {
     expect(c.got).toEqual([{ type: 'live_turn', key: WIRE, conv: 'conv-a', turn: null, ended: T0 - 60_000 }]);
   });
 
-  it('a page that opens the chat is answered itself and at once; asking on and on goes with the pushes', () => {
-    const c = client('calls');
-    clients.add(c);
+  it('a page that opens the chat is answered itself and at once; one that asks on and on, now and then', () => {
+    const [c, other] = [client('calls'), client('calls')];
+    for (const each of [c, other]) clients.add(each);
+    push.heard(other, watch(WIRE));
+    other.got.length = 0;
     for (let i = 0; i < 50; i++) push.heard(c, watch(WIRE));
     expect(c.got).toHaveLength(1);
-    // Nobody else's push was needed for it, nor held back by it.
-    expect(soon).not.toHaveBeenCalled();
-    for (let i = 0; i < 50; i++) push.heard(c, watch(WIRE, 81 + i));
-    expect(soon).toHaveBeenCalledTimes(50);
+    // Chat after chat, size after size: what is asked last is answered, once, and to nobody else.
+    for (let i = 0; i < 50; i++) push.heard(c, watch(i % 2 ? WIRE : 'inst::C2:2.2', 40 + i));
+    push.heard(c, watch('inst::C2:2.2'));
+    expect(c.got).toHaveLength(1);
     vi.advanceTimersByTime(1_000);
-    push.heard(c, watch(WIRE, 80));
-    expect(soon).toHaveBeenCalledTimes(50);
+    expect(c.got.slice(1)).toEqual([expect.objectContaining({ key: 'inst::C2:2.2', turn: null })]);
+    expect(other.got).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('a chat the page may not see, or that is not there, sets nothing going', () => {
+  it('a chat the page may not see, or that is not there, gets no answer', () => {
     const c = client();
     clients.add(c);
     for (let i = 0; i < 50; i++) push.heard(c, watch(`inst::C9:${i}`));
-    expect(soon).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1_000);
     expect(c.got).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('shows as many rows as the page has room for', () => {

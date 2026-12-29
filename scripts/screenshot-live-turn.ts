@@ -286,11 +286,16 @@ async function main() {
     await page.addInitScript({ content: 'window.__name = function (f) { return f; };' });
     const pushes: number[] = [];
     page.on('pageerror', (error) => check(false, `${vp.tag} a page error`, String(error)));
-    page.on('websocket', (socket) =>
+    /** The chat the page last told the server it shows. */
+    let watched: string | undefined;
+    page.on('websocket', (socket) => {
       socket.on('framereceived', ({ payload }) => {
         if (String(payload).startsWith('{"type":"live_turn"')) pushes.push(String(payload).length);
-      }),
-    );
+      });
+      socket.on('framesent', ({ payload }) => {
+        if (String(payload).startsWith('{"type":"live"')) watched = JSON.parse(String(payload)).key;
+      });
+    });
     const open = async () => {
       await page.goto(`${BASE}/dashboard/U001`);
       // The page's own key for the card: this instance's name comes before the session's.
@@ -356,7 +361,11 @@ async function main() {
       const to = await block(page);
       const went = seconds(to) - seconds(from);
       check(went >= 3 && went <= 4, `${vp.tag} V3 the seconds go on`, [from?.status, to?.status]);
-      check((to?.below ?? 99) <= 2, `${vp.tag} V3 a reader at the newest turn is still there`, to?.below);
+      check(
+        (to?.below ?? -1) >= 0 && (to?.below ?? 99) <= 2,
+        `${vp.tag} V3 a reader at the newest turn is still there`,
+        to?.below,
+      );
 
       if (vp.tag === '1440') {
         // The same two commands still run: the first thing the page hears is the whole state.
@@ -374,7 +383,12 @@ async function main() {
         await sleep(600);
         const at = pushes.length;
         await sleep(1_600);
-        check(pushes.length === at, `${vp.tag} V5 no pushes while another tab is shown`, pushes.length - at);
+        const quiet = watched === '' && pushes.length === at;
+        check(
+          quiet,
+          `${vp.tag} V5 the server is told, and sends nothing, while another tab is shown`,
+          pushes.length - at,
+        );
         await page.evaluate(() => (window as any).selectPanelSection('conv'));
         await until(page, `${vp.tag} V5 back on the chat`, (b) => /opus 5\.6 · xhigh/.test(b.status), 3_000);
       }

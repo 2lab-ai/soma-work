@@ -28,8 +28,8 @@ var CONV_NOW_VERBS = ['Perusing', 'Pondering', 'Mulling', 'Tinkering', 'Brewing'
   'Tuning', 'Whittling', 'Wrangling', 'Musing', 'Digging', 'Combing', 'Forging', 'Rummaging', 'Puzzling', 'Scouting'];
 var CONV_NOW_PHASES = { Waiting: 'Waiting for background work' };
 // asked: what the server was told is shown. turn: what it sent of that chat, at: when, conv: the conversation the turn
-// is of. over: the leg that ended.
-var _live = { asked: '', key: '', turn: null, conv: '', at: 0, over: 0, timer: null, ch: 0 };
+// is of. over: the leg that ended, in the chat overKey.
+var _live = { asked: '', key: '', turn: null, conv: '', at: 0, over: 0, overKey: '', timer: null, ch: 0 };
 
 function convNowTime(ms) {
   var s = Math.max(0, Math.floor(ms / 1000));
@@ -92,6 +92,7 @@ function liveTurnLost() {
 function onLiveTurn(msg) {
   if (msg.key !== _live.key) return;
   _live.over = msg.ended || 0;
+  _live.overKey = msg.key;
   _live.turn = msg.turn || null;
   _live.conv = msg.conv || '';
   _live.at = Date.now();
@@ -170,11 +171,15 @@ function paintConvNow(s, hold) {
   var cols = convNowCols(el);
   var room = convNowRoom(el, convNowTask(s));
   convNowAsk(shown ? panelSessionKey : '', cols, Math.max(0, Math.min(cols < 60 ? 4 : 8, room - 1)));
+  // A socket can die without a word, and the card still comes. The card is right when it has a later turn, or none a
+  // while after the push: a turn is told of only a moment before its card.
+  var leg = s ? Number(s.activeLegStartedAtMs) || 0 : 0;
+  if (shown && _live.turn && convNowOwn(_live.conv) && (leg > _live.turn.id || (s.activityState !== 'working' && Date.now() - _live.at > 10000))) {
+    _live.turn = null;
+  }
   var turn = shown && _live.key === panelSessionKey && convNowOwn(_live.conv) ? _live.turn : null;
-  // A turn is told of a moment before its card, and no longer: a socket can die without a word, and the card still comes.
-  if (turn && s.activityState !== 'working' && Date.now() - _live.at > 10000) turn = null;
-  // The card may say it works a moment longer than the turn runs.
-  var over = _live.over > 0 && s && Number(s.activeLegStartedAtMs) === _live.over;
+  // The card may say it works a moment longer than the turn runs, and without a time between two parts of one job.
+  var over = _live.over > 0 && _live.overKey === panelSessionKey && (!leg || leg === _live.over);
   el.hidden = !shown || hold || !(turn || (s.activityState === 'working' && !over));
   if (el.hidden) {
     // Its words do not stay on the page.

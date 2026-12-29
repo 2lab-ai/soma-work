@@ -23,8 +23,9 @@ export interface LiveSight {
 export interface LiveClient {
   send(data: string): void;
   live?: { wireKey: string; cols: number; rows: number; sent?: string };
-  /** When it was last answered by itself. */
+  /** When its own question was last answered, and the answer that is due. */
   answeredAt?: number;
+  answering?: ReturnType<typeof setTimeout>;
 }
 
 export interface LiveTurnPushDeps<C extends LiveClient> {
@@ -33,13 +34,11 @@ export interface LiveTurnPushDeps<C extends LiveClient> {
   wireKeyOf(sessionKey: string): string;
   sessionKeyOf(wireKey: string): string | undefined;
   sightOf(client: C, sessionKey: string): LiveSight | undefined;
-  /** Calls `send` for the session now, or in a moment when it was just called. */
-  soon(sessionKey: string): void;
   drop(client: C): void;
 }
 
 const COLS = { min: 30, max: 240, unknown: 80 };
-/** A page that opens a chat is answered at once; one that asks more often than this waits for the next push. */
+/** A page that opens a chat is answered at once; one that asks more often than this, for what it asked last. */
 const ANSWER_EVERY_MS = 250;
 
 export interface LiveTurnPush<C> {
@@ -73,6 +72,12 @@ export function createLiveTurnPush<C extends LiveClient>(deps: LiveTurnPushDeps<
       deps.drop(client);
     }
   };
+  const answer = (client: C): void => {
+    client.answering = undefined;
+    client.answeredAt = Date.now();
+    const sessionKey = client.live && deps.sessionKeyOf(client.live.wireKey);
+    if (sessionKey !== undefined) tell(client, sessionKey);
+  };
   return {
     heard(client, data) {
       const asked = readAsked(data);
@@ -82,12 +87,12 @@ export function createLiveTurnPush<C extends LiveClient>(deps: LiveTurnPushDeps<
       if (sessionKey === undefined) client.live = undefined;
       else if (before?.cols !== asked.cols || before.rows !== asked.rows) {
         client.live = { ...asked, sent: before?.sent };
-        const now = Date.now();
-        if (!deps.sightOf(client, sessionKey)) return true;
-        if (now - (client.answeredAt ?? 0) < ANSWER_EVERY_MS) deps.soon(sessionKey);
+        if (client.answering) return true;
+        const wait = (client.answeredAt ?? 0) + ANSWER_EVERY_MS - Date.now();
+        if (wait <= 0) answer(client);
         else {
-          client.answeredAt = now;
-          tell(client, sessionKey);
+          client.answering = setTimeout(() => answer(client), wait);
+          client.answering.unref?.();
         }
       }
       return true;
