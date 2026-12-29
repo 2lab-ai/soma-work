@@ -3133,21 +3133,19 @@ describe('SlackHandler — follow-up queue host', () => {
       expect(claudeHandler.wakeFromSleep).toHaveBeenCalledWith(registrySession.channelId, registrySession.threadTs);
     });
 
-    it('a goal is set at once, and its opening turn waits for the node, however long', async () => {
-      vi.spyOn(handlerAny, 'isGoalCommandIntake').mockReturnValueOnce(true);
-      vi.spyOn(handlerAny, 'runGoalCommandNow').mockImplementationOnce(async () => {
-        registrySession.goal = { goalId: 'g', objective: '끝까지', status: 'active', continuationCount: 0 };
-        expect(
-          handlerAny.admitGoalOpeningTurn(
-            SESSION_KEY,
-            { channel: CHANNEL, threadTs: THREAD_TS, ts: '300.1', user: 'U_OWNER', say: say() },
-            { goalId: 'g', objective: '끝까지' },
-          ),
-        ).toBe('queued');
-      });
+    it('a goal command waits like any message; the opening turn of a goal that is set waits however long', async () => {
+      vi.spyOn(handlerAny, 'isGoalCommandIntake').mockReturnValue(true);
       await send({ ts: '300.1', text: 'goal 끝까지' });
+      registrySession.goal = { goalId: 'g', objective: '끝까지', status: 'active', continuationCount: 0 };
+      expect(
+        handlerAny.admitGoalOpeningTurn(
+          SESSION_KEY,
+          { channel: CHANNEL, threadTs: THREAD_TS, ts: '300.2', user: 'U_OWNER', say: say() },
+          { goalId: 'g', objective: '끝까지' },
+        ),
+      ).toBe('queued');
       await wait(25 * 60 * MIN);
-      expect(states()).toEqual(['queued']);
+      expect(states()).toEqual(['paused', 'queued']);
       await nodeBack();
       expect(texts()).toEqual(['끝까지']);
     });
@@ -3242,19 +3240,49 @@ describe('SlackHandler — follow-up queue host', () => {
         expect(texts()).toEqual(['이어서', '하나', '둘']);
       });
 
-      it('that retry, once it runs, is handed the message, as a running turn is', async () => {
-        claudeHandler.steerTurn = vi.fn().mockReturnValue(true);
-        handlerAny.scheduleErrorRetry(registrySession, Date.now() + 30_000, 30_000, undefined);
-        await send({ ts: '300.1', text: '그거 말고' });
-        await send({ ts: '300.2', text: '이거' });
-        const turn = live();
-        await nodeBack();
-        await wait(3 * MIN);
-        expect(texts()).toEqual([expect.stringContaining('Resume work')]);
-        expect(states()).toEqual(['steered', 'steered']);
-        expect(claudeHandler.steerTurn).toHaveBeenCalledTimes(2);
-        turn.end();
-        await wait(0);
+      describe('that retry reads the thread, so it is handed the messages, as a running turn is', () => {
+        const pushed = () => claudeHandler.steerTurn.mock.calls.length;
+        beforeEach(() => {
+          claudeHandler.steerTurn = vi.fn().mockReturnValue(true);
+          handlerAny.scheduleErrorRetry(registrySession, Date.now() + 30_000, 30_000, undefined);
+        });
+
+        it('all of them, and one sent once it runs', async () => {
+          await send({ ts: '300.1', text: '그거 말고' });
+          await send({ ts: '300.2', text: '이거' });
+          const turn = live();
+          await nodeBack();
+          await wait(3 * MIN);
+          expect(texts()).toEqual([expect.stringContaining('Resume work')]);
+          expect(states()).toEqual(['steered', 'steered']);
+          await send({ ts: '300.3', text: '이것도' });
+          expect(states()).toEqual(['steered', 'steered', 'steered']);
+          expect(pushed()).toBe(3);
+          turn.end();
+          await wait(0);
+        });
+
+        it('not past a guest’s message that has to wait for its own turn', async () => {
+          await send({ ts: '300.1', user: 'U_GUEST', text: '손님 먼저' });
+          await send({ ts: '300.2', text: '주인 나중' });
+          const turn = live();
+          await nodeBack();
+          await wait(3 * MIN);
+          expect(pushed()).toBe(0);
+          turn.end();
+          await wait(0);
+        });
+
+        it('and when it fails for good they run by themselves', async () => {
+          await send({ ts: '300.1', text: '이거' });
+          const turn = live();
+          await nodeBack();
+          await wait(5 * MIN);
+          expect(states()).toEqual(['steered']);
+          turn.end('lost');
+          await wait(5 * MIN);
+          expect(texts().pop()).toBe('이거');
+        });
       });
 
       it('a lost turn the node has not confirmed gone holds it, ten looks at most', async () => {
@@ -12038,9 +12066,10 @@ describe('SlackHandler — follow-up queue host', () => {
     });
 
     it.each([
-      ['nothing else to do', false],
-      ['a retry of an earlier run that is dropped', true],
-    ])('a message that waited for its card’s offline node waits on after a restart with %s, and runs', async (_what, retry) => {
+      ['nothing else to do, and runs', false, 0],
+      ['a retry of an earlier run that is dropped, and runs', true, 0],
+      ['its day running on: it is held after 24 hours, and the thread is told', false, 25],
+    ])('a message that waited for its card’s offline node waits on after a restart with %s', async (_what, retry, hours) => {
       let online = false;
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
       setRemoteNodesConfig(
@@ -12052,6 +12081,7 @@ describe('SlackHandler — follow-up queue host', () => {
       try {
         await handler.handleMessage(message({ user: 'U_GUEST', ts: FOLLOWUP_TS, text: '작업 진행' }), say());
         expect(items()[0].state).toBe('queued');
+        if (hours) await vi.advanceTimersByTimeAsync(10 * 60 * 60_000);
         clearTimeout(handlerAny.nodeLineTimer); // the process ends
         handler.prepareFollowupShutdown();
         const snapshot = JSON.parse(JSON.stringify(saved[saved.length - 1])) as FollowupQueueSnapshot;
@@ -12064,6 +12094,17 @@ describe('SlackHandler — follow-up queue host', () => {
         await vi.advanceTimersByTimeAsync(10 * 60_000);
         expect(createAgentSession).not.toHaveBeenCalled();
         expect(rowOf(booted).state).toBe('queued');
+
+        if (hours) {
+          await vi.advanceTimersByTimeAsync((hours - 10) * 60 * 60_000);
+          expect(rowOf(booted).state).toBe('paused');
+          expect(postSystemMessage).toHaveBeenLastCalledWith(
+            CHANNEL,
+            expect.stringContaining('하루 넘게'),
+            expect.anything(),
+          );
+          return;
+        }
 
         online = true;
         await vi.advanceTimersByTimeAsync(2 * 60_000);

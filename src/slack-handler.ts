@@ -2150,8 +2150,10 @@ export class SlackHandler {
       }
       if (this.isNodeRetryArmed(key)) {
         // That turn goes first, and reads the thread: it is handed the messages, as a running turn is.
-        for (const { id } of rows)
+        const known = new Set(this.followupSteerOnOpen.get(key)?.map((row) => row.itemId));
+        for (const { id } of rows.filter((row) => !known.has(row.id))) {
           this.waitForTurnOpen(key, { rowKey: key, itemId: id, what: 'Message to an offline node' });
+        }
       }
       const line = this.watchNodeLine(key);
       if (!this.isNodeAway(key)) this.lookAtNodeLine(key);
@@ -2226,10 +2228,12 @@ export class SlackHandler {
     const line = this.nodeLines.get(key);
     const session = this.claudeHandler?.getSessionByKey?.(key);
     if (line && session) this.parkOldNodeRows(key, line, session);
-    if (!line || !session || session.terminated || this.queuedRows(key).length === 0) {
+    if (!line || !session || session.terminated || !this.shouldDeferGoalDriver(key)) {
       this.endNodeLine(key);
       return;
     }
+    // Handed to a turn that runs: should it fail, they are this line's again.
+    if (this.queuedRows(key).length === 0) return;
     if (this.nodeHoldsLine(key)) {
       line.looks = this.isNodeAway(key) ? 0 : line.looks + 1;
       return;
@@ -2241,24 +2245,23 @@ export class SlackHandler {
   }
 
   /**
-   * A message that waited a day for the node is parked with its buttons: nobody waits for it any more. Its day starts
-   * when it came into this line, and again when a person sends it on. A goal's opening stays: the goal waits for it.
+   * A message that waited a day is parked with its buttons: nobody waits for it any more. Its day starts when it came
+   * into this line, and again when a person sends it on — not when a restart of the bot put it back, or the next restart
+   * would hold it without a word (`isRestartCutUndelivered`). A goal's opening stays: the goal waits for it.
    */
   private parkOldNodeRows(key: string, line: NodeLine, session: ConversationSession): void {
     const dayAgo = Date.now() - SlackHandler.NODE_WAIT_MAX_MS.away;
-    const old = this.queuedRows(key).filter(
-      (item) =>
-        Math.max(item.updatedAt, line.since) <= dayAgo && item.message?.routeContext?.goalOpeningId === undefined,
-    );
+    const old = this.queuedRows(key).filter((item) => {
+      const putBack = item.stateReason === FOLLOWUP_REDELIVER_AFTER_RESTART_REASON;
+      const since = putBack ? item.enqueuedAt : Math.max(item.updatedAt, line.since);
+      return since <= dayAgo && item.message?.routeContext?.goalOpeningId === undefined;
+    });
     if (old.length === 0) return;
     const ids = old.map((item) => item.id);
-    this.showParkedRows(
-      key,
-      this.followupQueue?.parkItems(key, ids, '노드가 하루 넘게 연결되지 않아 보류했습니다') ?? [],
-    );
+    this.showParkedRows(key, this.followupQueue?.parkItems(key, ids, '하루 넘게 기다려 보류했습니다') ?? []);
     this.sayOfNodeLine(
       session,
-      '⏸️ 노드가 하루 넘게 연결되지 않아 그동안 기다린 메시지를 보류했습니다 — 노드가 연결된 뒤 큐에서 실행하거나 취소해 주세요.',
+      '⏸️ 하루 넘게 기다린 메시지를 보류했습니다 — 노드가 연결된 뒤 큐에서 실행하거나 취소해 주세요.',
     );
   }
 
@@ -2795,10 +2798,7 @@ export class SlackHandler {
 
     if (queueable && this.waitsForNode(sessionKey, event)) {
       this.letGoNodeRequest(nodeHold);
-      const wait = () => this.enqueueForNode(sessionKey, event, say);
-      // As behind a running turn: the goal is set now, and its opening turn comes through here and waits.
-      if (this.isGoalCommandIntake(event)) await this.runGoalCommandNow(sessionKey, event, say, wait);
-      else await wait();
+      await this.enqueueForNode(sessionKey, event, say);
       return;
     }
 
