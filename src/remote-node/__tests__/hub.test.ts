@@ -388,6 +388,14 @@ describe('data channels', () => {
     data.close();
   });
 
+  it('the node leaves before it uses the token: refused as offline, for nothing of the turn ran there', async () => {
+    const node = addNode();
+    const peer = await accepted(node);
+    const { main: mainEnd } = await openChannel(node, peer);
+    peer.socket.terminate();
+    await expect(mainEnd).rejects.toMatchObject({ name: 'HubRefusedError', offline: true });
+  });
+
   it('a node that is not connected cannot be asked for a channel', async () => {
     const node = addNode();
     await expect(main.services.hub.openChannel(node.id, TURN)).rejects.toThrow();

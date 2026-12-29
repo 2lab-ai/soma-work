@@ -32,13 +32,8 @@ export interface ConversationSession {
     /** RN-9 (#1540) — the existing checkout its owner chose: where the card's CLI works (its uploads stay in `workDir`). */
     readonly checkout?: { readonly root: string; readonly path: string };
   };
-  /**
-   * This card waits for its offline node: as whom it goes on, since when — from the last message that person sent, else
-   * from when the node was first found away; the wait ends a day later — and which of their messages the node never got,
-   * by Slack `ts`. No words are kept. There from the first refusal until the resume that names the messages is at work,
-   * or the wait is dropped; a turn that ran for someone else in between changes nothing about it.
-   */
-  nodeWait?: { user: string; since: number; missed: string[] };
+  /** The turn that just failed had not sent its person's message: the card's node was offline. Runtime-only. */
+  messageNotSent?: boolean;
   /** #1533 — the uploads the next node turn brings (runtime-only; the turn's options hand them on and clear them). */
   nodeUploads?: Array<{ readonly source: string; readonly target: string; readonly size: number }>;
   /** .prd/26 — the session's code changes as of its last collect (somalib `CodeChangesSummary`). */

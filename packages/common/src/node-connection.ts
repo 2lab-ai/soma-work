@@ -15,8 +15,8 @@ export function isNodeConnectionLost(message: string): boolean {
 
 /**
  * `code` of a turn's error when its card's node was offline, so nothing was sent: `NODE_AWAY` — refused before the turn
- * began (it can wait for the node), `NODE_LEFT` — the node was gone when the turn asked for its channel (it left just
- * then, or is restarting into a new agent). Set only on errors the main host made itself.
+ * began, `NODE_LEFT` — the node was gone when the turn asked for its channel (it left just then, or is restarting into a
+ * new agent). Set only on errors the main host made itself.
  */
 export const NODE_AWAY_CODE = 'NODE_AWAY';
 export const NODE_LEFT_CODE = 'NODE_LEFT';

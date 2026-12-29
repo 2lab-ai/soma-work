@@ -364,183 +364,6 @@ describe('U9 — heartbeat vs real progress in the header patches', () => {
   });
 });
 
-/** 2026-12-28 — a turn met its card's offline node, ended on an "unknown" error, and the card stood still. */
-describe('a turn the card’s node was offline for', () => {
-  const HOUR = 60 * 60_000;
-  let session: ReturnType<typeof createSession>;
-  let said: string[];
-  let code: string | undefined;
-  let failure: string;
-  beforeEach(() => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    session = createSession();
-    said = [];
-    code = NODE_AWAY_CODE;
-    failure = '노드가 오프라인입니다';
-  });
-  afterEach(() => void vi.useRealTimers());
-
-  /** A whole turn of the real executor on a node that refuses it: what the host is told to do next. */
-  const turn = async (over: Record<string, unknown> = {}) => {
-    const deps = createDeps(() =>
-      // biome-ignore lint/correctness/useYield: the refusal comes before any event
-      (async function* () {
-        throw Object.assign(new Error(failure), code ? { code } : {});
-      })(),
-    );
-    const say = vi.fn(async (m: { text: string }) => {
-      said.push(m.text);
-      return { ts: 'm' };
-    });
-    const params = createParams(session, new AbortController(), say as never);
-    const result = await new StreamExecutor(deps).execute({
-      ...params,
-      isUserInput: true,
-      waitsForNode: 'from-now',
-      mentionTs: '1.1',
-      ...over,
-    });
-    await vi.waitFor(() => expect(said.length).toBeGreaterThan(0));
-    return result.retryAfterMs;
-  };
-  const resume = { isUserInput: false, waitsForNode: 'resume' };
-  const others = { isUserInput: false, waitsForNode: undefined };
-
-  it('away: its retry is armed without spending an attempt, and the thread says the card goes on by itself', async () => {
-    session.errorRetryCount = 2;
-    for (let i = 0; i < 5; i++) expect(await turn()).toBe(30_000);
-    expect(session.errorRetryCount).toBe(2);
-    expect(said[said.length - 1]).toContain('노드가 돌아오면');
-    expect(said[said.length - 1]).not.toMatch(/reset|시도 \d/);
-  });
-
-  it('away: a day from the last message a person sent; a resume refused after that ends it', async () => {
-    expect(await turn()).toBe(30_000);
-    vi.setSystemTime(Date.now() + 23 * HOUR);
-    expect(await turn({ mentionTs: '1.2' })).toBe(30_000); // their second message: the day counts from it
-    vi.setSystemTime(Date.now() + 23 * HOUR);
-    expect(await turn(resume)).toBe(30_000);
-    vi.setSystemTime(Date.now() + 2 * HOUR);
-    expect(await turn(resume)).toBeUndefined();
-    expect(session.nodeWait).toBeUndefined();
-    expect(said[said.length - 1]).toContain('다시 보내 주세요');
-    expect(await turn({ isUserInput: false, text: '' })).toBe(30_000); // a file sent without words is a message, too
-  });
-
-  it('a turn that is not resumed (another agent’s mail, a scheduled job) arms nothing and gives no one another day', async () => {
-    expect(await turn(others)).toBeUndefined();
-    await turn();
-    const wait = structuredClone(session.nodeWait);
-    vi.setSystemTime(Date.now() + HOUR);
-    session.pendingRetryAt = Date.now(); // the host armed what the turn before asked for
-    expect(await turn({ ...others, user: 'U_MAIL', mentionTs: '9.9' })).toBeUndefined();
-    expect(session.nodeWait).toEqual(wait);
-  });
-
-  it('the resume is at work: the wait is over, so what cuts it later waits a day of its own', async () => {
-    await turn();
-    vi.setSystemTime(Date.now() + 23 * HOUR);
-    let midTurn: unknown = 'not reached';
-    await completed(resume, () => (midTurn = session.nodeWait)); // a restart that cuts the turn here saves this
-    expect(midTurn).toBeUndefined();
-    vi.setSystemTime(Date.now() + 2 * HOUR);
-    expect(await turn(resume)).toBe(30_000);
-  });
-
-  it('left as the turn started (or restarting into a new agent): retried like a lost connection, three times', async () => {
-    code = NODE_LEFT_CODE;
-    expect([await turn(), await turn(resume), await turn(resume), await turn(resume)]).toEqual([
-      30_000,
-      30_000,
-      30_000,
-      undefined,
-    ]);
-  });
-
-  /** A turn the node takes, to its end. */
-  const completed = (over: Record<string, unknown> = { waitsForNode: 'from-now' }, midTurn = () => {}) => {
-    const deps = createDeps(() =>
-      (async function* () {
-        yield { type: 'assistant_delta', text: '작업 중' };
-        yield { type: 'tool_call', toolCallId: 't1', name: 'Bash', input: { command: 'ls' } };
-        midTurn();
-        yield { type: 'result', stopReason: 'end_turn' };
-      })(),
-    );
-    const params = createParams(session, new AbortController(), vi.fn() as never);
-    return new StreamExecutor(deps).execute({ ...params, ...over });
-  };
-
-  it('the messages the node never got are named by their ts, in order, until the resume is at work on them', async () => {
-    await turn({ mentionTs: '1.1' });
-    await turn({ mentionTs: '1.2' });
-    await turn({ mentionTs: '1.1' }); // the same one again
-    const { since } = session.nodeWait ?? {};
-    const wait = { user: 'U_TEST', since, missed: ['1.1', '1.2'] };
-    expect(session.nodeWait).toEqual(wait);
-    vi.setSystemTime(Date.now() + HOUR);
-    await turn({ ...resume, mentionTs: '5.5' }); // the host's own words are nobody's message
-    expect(session.nodeWait).toEqual(wait);
-
-    code = undefined; // the resume ends on another error before the model: its day goes on, and the next one names them
-    failure = 'process exited with code 1';
-    expect(await turn({ ...resume, mentionTs: '5.6' })).toBe(30_000);
-    expect(session.nodeWait).toEqual(wait);
-
-    await completed(resume);
-    expect(session.nodeWait).toBeUndefined();
-  });
-
-  it('other turns run while a retry waits: they change nothing about it, but the person’s own next message its day', async () => {
-    await turn();
-    const wait = structuredClone(session.nodeWait);
-    session.pendingRetryAt = Date.now();
-    vi.setSystemTime(Date.now() + HOUR);
-    await completed(others);
-    code = undefined; // one that fails before the model, and one whose own retry takes the armed one's place
-    await turn({ ...others, user: 'U_MAIL' });
-    failure = 'process exited with code 1';
-    expect(await turn(others)).toBe(30_000);
-    expect(session.nodeWait).toEqual(wait);
-    await completed();
-    expect(session.nodeWait).toEqual({ ...wait, since: Date.now() });
-  });
-
-  it('the provider’s refusal comes as text, or a `/compact` runs in the resume’s place: the wait goes on', async () => {
-    await turn();
-    const wait = structuredClone(session.nodeWait);
-    const deps = createDeps(() =>
-      (async function* () {
-        yield { type: 'assistant_delta', text: 'API Error: 429 All 3 eligible accounts are rate-limited; retry in 5h' };
-        throw new Error('process exited with code 1');
-      })(),
-    );
-    const params = createParams(session, new AbortController(), vi.fn(async () => ({ ts: 'm' })) as never);
-    await new StreamExecutor(deps).execute({ ...params, ...resume });
-    expect(session.nodeWait).toEqual(wait);
-
-    session.compactTurnActive = true; // the overflowed resume: the adapter compacts with that turn's own parameters
-    await completed({ ...resume, text: '/compact' });
-    expect(session.nodeWait).toEqual(wait);
-  });
-
-  it('the resume ends on an error nobody retries: the person is asked to send theirs again', async () => {
-    await turn();
-    code = undefined;
-    failure = 'something nobody retries';
-    expect(await turn(resume)).toBeUndefined();
-    expect(session.nodeWait).toBeUndefined();
-    expect(said[said.length - 1]).toMatch(/<@U_TEST>.*다시 보내 주세요/);
-  });
-
-  it('a `/compact` that ran in place of the message waits as well', async () => {
-    session.compactTurnActive = true;
-    expect(await turn({ text: '/compact' })).toBe(30_000);
-    code = NODE_LEFT_CODE;
-    expect(await turn({ text: '/compact' })).toBe(30_000);
-  });
-});
-
 /**
  * `onTurnReachedModel` — the host's delivery evidence for a dispatched
  * follow-up (team-host dev, 2026-11-02). It must mean "the SDK took the prompt":
@@ -653,5 +476,66 @@ describe('onTurnReachedModel — the first SDK event of the execution', () => {
     expect(onTurnReachedModel).toHaveBeenCalledTimes(1);
     expect(result.success).toBe(true);
     expect(deps.requestCoordinator.touchSession).toHaveBeenCalled();
+  });
+});
+
+/** 2026-12-28 — a turn met its card's offline node, ended on an "unknown" error, and the card stood still. */
+describe('a turn the card’s node was offline for', () => {
+  let session: ReturnType<typeof createSession>;
+  let said: string[];
+  let code: string | undefined;
+  beforeEach(() => {
+    session = createSession();
+    said = [];
+    code = NODE_AWAY_CODE;
+  });
+
+  /** A whole turn of the real executor on a node that refuses it: what the host is told to do next. */
+  const turn = async (over: Record<string, unknown> = {}) => {
+    const deps = createDeps(() =>
+      // biome-ignore lint/correctness/useYield: the refusal comes before any event
+      (async function* () {
+        throw Object.assign(new Error('노드가 오프라인입니다'), code ? { code } : {});
+      })(),
+    );
+    const say = vi.fn(async (m: { text: string }) => {
+      said.push(m.text);
+      return { ts: 'm' };
+    });
+    const params = createParams(session, new AbortController(), say as never);
+    const before = said.length;
+    const result = await new StreamExecutor(deps).execute({ ...params, ...over });
+    await vi.waitFor(() => expect(said.length).toBeGreaterThan(before));
+    return result.retryAfterMs;
+  };
+  const own = { isUserInput: false, waitsForNode: true };
+
+  it('the card’s own work: its retry is armed, no attempt is spent, and the thread says it goes on by itself', async () => {
+    session.errorRetryCount = 2;
+    for (let i = 0; i < 5; i++) expect(await turn(own)).toBe(30_000);
+    expect(session.errorRetryCount).toBe(2);
+    expect(session.messageNotSent).toBe(false);
+    expect(said[said.length - 1]).toContain('노드가 돌아오면');
+    expect(said[said.length - 1]).not.toMatch(/reset|시도 \d/);
+  });
+
+  it('it left as the turn started (or restarts into a new agent): retried like a lost connection, three times', async () => {
+    code = NODE_LEFT_CODE;
+    expect([await turn(own), await turn(own), await turn(own), await turn(own)]).toEqual([
+      30_000,
+      30_000,
+      30_000,
+      undefined,
+    ]);
+  });
+
+  it('a person’s message: no retry, and the host hears that it was not sent — of its first leg, and of this error only', async () => {
+    expect(await turn({ isUserInput: true })).toBeUndefined();
+    expect(session.messageNotSent).toBe(true);
+    await turn({ isUserInput: false }); // a later leg of a turn whose first one had the message
+    expect(session.messageNotSent).toBe(false);
+    code = undefined;
+    await turn({ isUserInput: true });
+    expect(session.messageNotSent).toBe(false);
   });
 });

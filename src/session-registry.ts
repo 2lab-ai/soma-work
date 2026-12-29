@@ -340,8 +340,6 @@ interface SerializedSession {
   // a pending retry, so a restart can re-arm it. The timer handle is runtime-only.
   pendingRetryAt?: number;
   pendingRetrySessionId?: string;
-  pendingRetryUser?: string;
-  nodeWait?: ConversationSession['nodeWait'];
   pendingRetryDetail?: { attempt?: number; maxAttempts?: number; reason?: string };
   // The error the last turn ended on, until a turn completes — see ConversationSession. Saved as `null` when there is
   // none, so a file saved before it existed (no key) is told apart from a session a completed turn cleared.
@@ -716,32 +714,6 @@ function settleIncidentAttemptOnLoad(session: ConversationSession): { attemptId:
   const owed = !published && session.state !== 'SLEEPING';
   session.incidentResultOwedId = owed ? attemptId : undefined;
   return { attemptId, owed };
-}
-
-/** A retry is armed that waits for the card's offline node. */
-function awaitsNode(session: { pendingRetryAt?: number; nodeWait?: unknown }): boolean {
-  return typeof session.pendingRetryAt === 'number' && !!session.nodeWait;
-}
-
-/**
- * The bot stopped after a wait's retry had fired and before its turn began: the wait is saved, no retry is, and no turn
- * counts as cut. The retry is armed again. (A turn that ran is resumed by `notifyCrashRecovery`.)
- */
-function rearmUnstartedResume(serialized: SerializedSession, now: number): void {
-  if (!serialized.nodeWait || typeof serialized.pendingRetryAt === 'number') return;
-  if (serialized.wasWorkingAtShutdown || (serialized.activityState ?? 'idle') !== 'idle') return;
-  serialized.pendingRetryAt = now;
-  serialized.pendingRetrySessionId = serialized.sessionId;
-  serialized.pendingRetryUser = serialized.nodeWait.user;
-}
-
-/** A persisted `nodeWait` back as the session carries it, whole or not at all: its `ts` are written into a prompt. */
-function restoreNodeWait(raw: unknown): ConversationSession['nodeWait'] {
-  const { user, since, missed } = (raw ?? {}) as { user?: unknown; since?: unknown; missed?: unknown };
-  if (typeof user !== 'string' || !user || typeof since !== 'number' || !Number.isFinite(since)) return undefined;
-  if (!Array.isArray(missed) || !missed.every((ts) => typeof ts === 'string' && /^\d+\.\d+$/.test(ts)))
-    return undefined;
-  return { user, since, missed };
 }
 
 /**
@@ -3443,16 +3415,15 @@ export class SessionRegistry {
       session.errorRetryCount = 0;
       session.fileAccessRetryCount = 0;
       session.lastErrorContext = undefined;
-      // Cancel any pending file-access retry timer (Issue #215)...
-      if (session.nodeWait === undefined) {
+      // Cancel any pending file-access retry timer (Issue #215)
+      if (session.pendingRetryTimer) {
         clearTimeout(session.pendingRetryTimer);
         session.pendingRetryTimer = undefined;
-        // ...and its persisted marker, so a restart cannot re-arm it (#351)
-        session.pendingRetryAt = undefined;
-        session.pendingRetryDetail = undefined;
-        session.pendingRetryUser = undefined;
-      } // A retry that waits for the card's node stays: what it brings is in the thread, not in the context that went.
+      }
+      // ...and its persisted marker, so a restart cannot re-arm it (#351)
+      session.pendingRetryAt = undefined;
       session.pendingRetrySessionId = undefined;
+      session.pendingRetryDetail = undefined;
       // Drop any armed SKILL.md edit-roundtrip marker — the user is starting
       // a fresh logical session, an inbound `SKILL.md` upload should NOT
       // silently apply to a skill the user clicked 편집 on in the previous
@@ -3485,11 +3456,7 @@ export class SessionRegistry {
     // would leak the previous goal into the fresh conversation. Mirrors the
     // saveSessions() guard which now persists `sessionId || handoffContext
     // || goal` (#959).
-    // So does one whose retry is armed: it belongs to the conversation before.
-    if (
-      !session ||
-      (!session.sessionId && !session.goal && !session.nodeWait && session.pendingRetryAt === undefined)
-    ) {
+    if (!session || (!session.sessionId && !session.goal)) {
       return false;
     }
 
@@ -3600,8 +3567,6 @@ export class SessionRegistry {
     session.pendingRetryAt = undefined;
     session.pendingRetrySessionId = undefined;
     session.pendingRetryDetail = undefined;
-    session.pendingRetryUser = undefined;
-    session.nodeWait = undefined;
     // ...and the error the old conversation's last turn ended on: the new one
     // has not stopped on anything. (`clearSessionIdOn` keeps it — the error
     // path itself clears the SDK session right after recording the error.)
@@ -3920,8 +3885,6 @@ export class SessionRegistry {
       // a long autonomous turn would otherwise be put to sleep (and its work dirs
       // removed) mid-run once a short policy is set.
       if (session.activityState === 'working') continue;
-      // Nor is a card that waits for its node: it was promised to go on, a day at most.
-      if (awaitsNode(session)) continue;
 
       // Stage 2: Active sessions - check if idle past the policy limit → transition to Sleep.
       // The idle clock starts at the later of the last input and an unstar (idleSinceMs).
@@ -4201,8 +4164,6 @@ export class SessionRegistry {
           pendingRetryAt: session.pendingRetryAt,
           pendingRetrySessionId: session.pendingRetrySessionId,
           pendingRetryDetail: session.pendingRetryDetail,
-          pendingRetryUser: session.pendingRetryUser,
-          nodeWait: session.nodeWait,
           lastTurnError: session.lastTurnError ?? null,
           safeguardHalt: session.safeguardHalt,
           errorRetryCount: session.errorRetryCount,
@@ -4710,8 +4671,6 @@ export class SessionRegistry {
 
       const restoreRecord = (serialized: SerializedSession): void => {
         const lastActivity = dateOf(serialized.lastActivity);
-        serialized.nodeWait = restoreNodeWait(serialized.nodeWait);
-        rearmUnstartedResume(serialized, Date.now());
         // #855 — one kind of work session: a dashboard task (a record with no Slack thread) is
         // archived at load — its card stays readable in CLOSED — and never loaded. Its folder is
         // the owner's: nothing on disk is removed.
@@ -4764,7 +4723,7 @@ export class SessionRegistry {
           // A session with an active goal is resumed after restart (resumeActiveGoals),
           // which runs turns without waking a sleeper — leave it awake for that.
           const hasActiveGoal = serialized.goal?.status === 'active';
-          if (sessionAge >= maxAge && !hasActiveGoal && !awaitsNode(serialized)) {
+          if (sessionAge >= maxAge && !hasActiveGoal) {
             sleptOnLoad = true;
             sleptOnLoadCount++;
             sleepStartedAt = new Date(now);
@@ -4829,11 +4788,6 @@ export class SessionRegistry {
               : undefined,
           pendingRetryDetail:
             restoredRetryAt !== undefined ? restorePendingRetryDetail(serialized.pendingRetryDetail) : undefined,
-          pendingRetryUser:
-            restoredRetryAt !== undefined && typeof serialized.pendingRetryUser === 'string'
-              ? serialized.pendingRetryUser
-              : undefined,
-          nodeWait: serialized.nodeWait,
           lastTurnError:
             serialized.lastTurnError === undefined
               ? legacyTurnError(serialized, restoredRetryAt, Date.now())

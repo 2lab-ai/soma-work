@@ -840,11 +840,10 @@ interface StreamExecuteParams {
    */
   ownerOriginated?: boolean;
   /**
-   * A turn the card's node was offline for is resumed, as its user, once the node is back: `from-now` — a message a
-   * person sent (the wait's day counts from it), `goes-on` — their goal's continuation, `resume` — the resume, which
-   * names what the node missed (`nodeWait`). Absent, it is not.
+   * Refused because the card's node is offline, this turn is made again once the node is back: the card's own work going
+   * on (a goal's continuation, a resume). It carries nobody's words — a person's message waits in the follow-up queue.
    */
-  waitsForNode?: 'from-now' | 'goes-on' | 'resume';
+  waitsForNode?: boolean;
   /**
    * The text is a goal objective dispatched as the goal's opening turn: never
    * forward it to the SDK as a local slash command, whatever it starts with.
@@ -2302,9 +2301,6 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
           this.recordLiveness(session, sessionKey, { lastSignalAt: Date.now() }, turnEpochToken);
           if (!reachedModel) {
             reachedModel = true;
-            // A new message of the person whose retry still waits: the day counts from it.
-            if (params.waitsForNode === 'from-now' && session.nodeWait?.user === user)
-              session.nodeWait.since = Date.now();
             this.notifyTurnReachedModel(sessionKey, turnEpochToken, replayEpochToken);
           }
         },
@@ -2312,13 +2308,8 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         // background-task lifecycle. Progress is also a signal, so both clocks
         // move; the header can then show the divergence when only the
         // heartbeat is alive.
-        onProgress: ({ at, type }) => {
+        onProgress: ({ at }) => {
           this.recordLiveness(session, sessionKey, { lastSignalAt: at, lastProgressAt: at }, turnEpochToken);
-          // The model is at work on what the resume named. Text alone does not say so: a provider's refusal comes as text
-          // (a turn of text ends the wait as it completes), and a `/compact` may run in the resume's place.
-          if (params.waitsForNode === 'resume' && type !== 'assistant_delta' && !session.compactTurnActive) {
-            session.nodeWait = undefined;
-          }
         },
         // Fires from inside `StreamProcessor.process` when the SDK
         // iterator has been silent for `idleTimeoutMs`. Tag the LOCAL
@@ -3453,8 +3444,6 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         session.errorRetryCount = 0;
         session.fileAccessRetryCount = 0;
         session.lastErrorContext = undefined;
-        // Nothing waits for the node any more, unless a retry is still armed behind this turn, or it only compacted.
-        if (session.pendingRetryAt === undefined && !session.compactTurnActive) session.nodeWait = undefined;
         // A turn completed: no error stops this session any more.
         session.lastTurnError = undefined;
       }
@@ -3885,10 +3874,9 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         (error as any).failedTurnUser = user;
         if (actorUnknownOf(params)) (error as any).failedTurnActorUnknown = true;
       }
-      if (error && typeof error === 'object') {
-        (error as any).failedTurnWaitsForNode = params.waitsForNode;
-        (error as any).failedTurnMessage = { user, ts: params.mentionTs };
-      }
+      // The first leg only (`isUserInput`): a later one that finds the node gone has sent the message long before.
+      session.messageNotSent = params.isUserInput === true && nodeGoneOf(error) !== undefined;
+      if (error && typeof error === 'object') (error as any).failedTurnWaitsForNode = params.waitsForNode === true;
       // The reason was set by `RequestCoordinator.abortSession(reason)` —
       // `controller.abort(reason)` surfaces it on `signal.reason`. Used by
       // `handleError` to decide whether to post a "🔴 오류 발생" card for
@@ -4294,23 +4282,6 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
    * can say "attempt n/MAX" wherever it shows the armed retry (dashboard card).
    */
   static readonly MAX_ERROR_RETRIES = 3;
-  /** How long a card goes on waiting for its offline node, from the last message a person sent (ms). */
-  private static readonly NODE_AWAY_WAIT_MS = 24 * 60 * 60_000;
-  /** For someone whose messages the node missed, when what waited to bring them ended with another error. */
-  private static missedAgainText(user: string): string {
-    return `> <@${user}> _노드가 꺼져 있을 때 보내신 메시지는 자동으로 이어지지 않습니다 — 다시 보내 주세요._`;
-  }
-  /** A turn the node was offline for: its card waits, as its user, and a message of theirs is noted by its `ts`. */
-  private noteNodeWait(session: ConversationSession, error: any): NonNullable<ConversationSession['nodeWait']> {
-    const { user, ts } = error.failedTurnMessage as { user: string; ts?: string };
-    const wait = session.nodeWait?.user === user ? session.nodeWait : { user, since: Date.now(), missed: [] };
-    if (error.failedTurnWaitsForNode === 'from-now') {
-      wait.since = Date.now();
-      if (ts) wait.missed = [...wait.missed.filter((t) => t !== ts), ts].sort();
-    }
-    session.nodeWait = wait;
-    return wait;
-  }
   /** Delay in ms before auto-retry on recoverable errors */
   private static readonly ERROR_RETRY_DELAY_MS = 30_000;
   /**
@@ -4486,7 +4457,6 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     session.pendingRetryAt = undefined;
     session.pendingRetrySessionId = undefined;
     session.pendingRetryDetail = undefined;
-    session.nodeWait = undefined;
     session.autoCompactPending = false;
 
     // An in-flight fallback compact is unwound like compaction Rail 2: the
@@ -5005,7 +4975,8 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
           session.lastErrorContext = undefined;
         }
       } else {
-        const isRecoverable = this.isRecoverableClaudeSdkError(error);
+        const nodeGone = error.failedTurnWaitsForNode ? nodeGoneOf(error) : undefined;
+        const isRecoverable = this.isRecoverableClaudeSdkError(error) || nodeGone === 'left';
         // Set when the pool-rate-limit branch below owns the retry decision,
         // so the generic recoverable-retry rail is skipped.
         let poolRateLimitHandled = false;
@@ -5024,7 +4995,6 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         // and the file-access retry budget should restart fresh if it recurs.
         session.lastErrorContext = undefined;
         session.fileAccessRetryCount = 0;
-        const nodeGone = error.failedTurnWaitsForNode ? nodeGoneOf(error) : undefined;
 
         // Pool-exhaustion rate limit ("All N eligible accounts are
         // rate-limited; retry in Ns"): every account is capped, and the
@@ -5039,9 +5009,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         // auto-compact pause decides when compaction is tried again, so an
         // auto-resume would fire a stray continuation after that replay. The
         // emergency fallback compact keeps its own retry rails.
-        // A `/compact` the node was offline for is not a failed one: what it stands in for waits for the node, too.
-        const failedCompactTurn =
-          session.compactTurnActive === true && !session.fallbackCompactActive && nodeGone === undefined;
+        const failedCompactTurn = session.compactTurnActive === true && !session.fallbackCompactActive;
         const poolRateLimitRetryMs = failedCompactTurn ? null : this.detectPoolRateLimitRetryMs(error);
         if (poolRateLimitRetryMs !== null) {
           const retryCount = session.errorRetryCount ?? 0;
@@ -5065,14 +5033,11 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         // Auto-retry only for known recoverable errors.
         // Unknown errors are preserved but not auto-retried — the user
         // decides whether to continue or `/reset`.
-        const nodeWait = nodeGone === undefined ? undefined : this.noteNodeWait(session, error);
-        if (nodeWait && nodeGone === 'away') {
-          // No attempt is spent: the armed retry starts its turn only once the node is back, or its day is over.
-          if (Date.now() - nodeWait.since < StreamExecutor.NODE_AWAY_WAIT_MS) {
-            retryAfterMs = StreamExecutor.ERROR_RETRY_DELAY_MS;
-            this.logger.info('The card’s node is away — its retry waits for the node', { sessionKey });
-          }
-        } else if (!poolRateLimitHandled && (isRecoverable || nodeGone === 'left') && !failedCompactTurn) {
+        if (nodeGone === 'away') {
+          // No attempt is spent: the armed retry starts its turn only once the node is back (`nodeRetryWait`).
+          retryAfterMs = StreamExecutor.ERROR_RETRY_DELAY_MS;
+          this.logger.info('The card’s node is away — its retry waits for the node', { sessionKey });
+        } else if (!poolRateLimitHandled && isRecoverable && !failedCompactTurn) {
           const retryCount = session.errorRetryCount ?? 0;
           if (retryCount < StreamExecutor.MAX_ERROR_RETRIES) {
             session.errorRetryCount = retryCount + 1;
@@ -5098,13 +5063,6 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         }
       }
 
-      // Nothing goes on by itself any more: the thread asks for the messages again (a refused turn's own text does).
-      let missedFrom: string | undefined;
-      if (!retryAfterMs && session.pendingRetryAt === undefined) {
-        if (nodeGoneOf(error) === undefined && session.nodeWait?.missed.length) missedFrom = session.nodeWait.user;
-        session.nodeWait = undefined;
-      }
-
       this.showReaction(sessionKey, 'error');
 
       // Notify user with detailed error info + Claude service status
@@ -5121,8 +5079,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         const statusInfo = await statusPromise;
         const post = (text: string) => say({ text, thread_ts: threadTs });
         try {
-          const details = this.formatErrorForUser(error, sessionCleared, statusInfo, retryAttempt, scheduledRetryMs);
-          await post(missedFrom ? `${details}\n${StreamExecutor.missedAgainText(missedFrom)}` : details);
+          await post(this.formatErrorForUser(error, sessionCleared, statusInfo, retryAttempt, scheduledRetryMs));
         } catch (err) {
           // The card leaves the reason to this message (`detailsInThread`): once more, as one plain line.
           this.logger.warn('Error details were not shown', { sessionKey, error: coalesceErrorMessage(err) });
@@ -6012,9 +5969,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     // Append auto-retry info. Prefer the ACTUAL scheduled delay (e.g. a
     // pool-rate-limit "retry in Ns" window, which can be minutes) over the
     // fixed class defaults so the user sees the real resume time.
-    if (nodeGoneOf(error) !== undefined && !scheduledRetryMs) {
-      lines.push('> _노드가 켜진 뒤 다시 보내 주세요._');
-    } else if (nodeGoneOf(error) === 'away') {
+    if (nodeGoneOf(error) === 'away' && scheduledRetryMs) {
       lines.push('> ⏳ 노드가 돌아오면 이 카드가 자동으로 이어 갑니다 (최대 하루).');
     } else if (retryAttempt !== undefined && retryAttempt > 0) {
       const delayMs =

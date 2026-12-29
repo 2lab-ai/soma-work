@@ -283,7 +283,8 @@ export type ClaimRefusal = 'unknown' | 'bad-token' | 'expired' | 'stale-generati
 export class HubRefusedError extends Error {
   /**
    * #1535 (review round 2 of #1571) — refused because the node is not online, before anything was sent to it (no
-   * `open-channel`, no spawn frame): nothing of the turn ran there. A cap or any other refusal is not this.
+   * spawn frame; it left before it used the channel's token, at the latest): nothing of the turn ran there. A cap or any
+   * other refusal is not this.
    */
   readonly offline: boolean;
   constructor(message: string, options: { readonly offline?: boolean } = {}) {
@@ -1330,7 +1331,11 @@ export class RemoteNodeHub {
     state.claimed.delete(claim.channelId);
     // No data connection, so no spawn reached the node: nothing of the turn ran there.
     this.unclaimed(state, claim);
-    claim.reject(new HubRefusedError(`data connection for ${claim.channelId} not attached: ${reason}`));
+    claim.reject(
+      new HubRefusedError(`data connection for ${claim.channelId} not attached: ${reason}`, {
+        offline: !state.control,
+      }),
+    );
   }
 
   /**
@@ -1581,7 +1586,9 @@ export class RemoteNodeHub {
     clearTimeout(pending.timer);
     // The token was never used: the node never had this turn's data connection, so nothing of it ran there.
     this.unclaimed(state, pending);
-    pending.reject(new HubRefusedError(`channel ${pending.channelId} not opened: ${reason}`));
+    pending.reject(
+      new HubRefusedError(`channel ${pending.channelId} not opened: ${reason}`, { offline: !state.control }),
+    );
   }
 
   /**

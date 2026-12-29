@@ -49,15 +49,13 @@ afterEach(() => {
 // ---------- persistence ----------
 
 describe('#351 persistence: pending error retry survives save/load', () => {
-  it('round-trips the retry: when, of which run, for whom, its attempts, its context and since when its node is away', () => {
+  it('round-trips pendingRetryAt, pendingRetrySessionId, errorRetryCount and lastErrorContext', () => {
     const writer = new SessionRegistry();
     const session = writer.createSession('U1', 'Tester', 'C1', '171.001');
     session.sessionId = 'sess-1';
     const dueAt = Date.now() + 60 * 60 * 1000;
     session.pendingRetryAt = dueAt;
     session.pendingRetrySessionId = 'sess-1';
-    session.pendingRetryUser = 'U2';
-    session.nodeWait = { user: 'U2', since: 1234, missed: ['1.1', '1.2'] };
     session.errorRetryCount = 1;
     session.lastErrorContext = 'previous attempt failed';
     session.pendingRetryTimer = setTimeout(() => {}, 60_000);
@@ -71,95 +69,10 @@ describe('#351 persistence: pending error retry survives save/load', () => {
     expect(restored).toBeDefined();
     expect(restored?.pendingRetryAt).toBe(dueAt);
     expect(restored?.pendingRetrySessionId).toBe('sess-1');
-    expect(restored?.pendingRetryUser).toBe('U2');
-    expect(restored?.nodeWait).toEqual({ user: 'U2', since: 1234, missed: ['1.1', '1.2'] });
     expect(restored?.errorRetryCount).toBe(1);
     expect(restored?.lastErrorContext).toBe('previous attempt failed');
     // The handle itself is runtime-only.
     expect(restored?.pendingRetryTimer).toBeUndefined();
-  });
-
-  it.each([
-    ['a message', ['1.1']],
-    ['a turn a restart cut', []],
-  ])('a card that waits for its node with %s neither falls asleep nor is lost over a restart', async (_what, missed) => {
-    const waits = { nodeWait: { user: 'U1', since: Date.now() - 60_000, missed } };
-    const writer = new SessionRegistry();
-    const session = writer.createSession('U1', 'Tester', 'C1', '171.009');
-    session.nodePlacement = { nodeId: 'node_1', workDir: '/node/work', pinnedAt: 1 } as never; // no conversation id yet
-    session.lastActivity = new Date(Date.now() - 25 * 60 * 60 * 1000);
-    Object.assign(session, { pendingRetryAt: Date.now() + 60_000 }, waits);
-    await writer.cleanupInactiveSessions();
-    expect(session.state).not.toBe('SLEEPING');
-    writer.saveSessions();
-
-    const reader = new SessionRegistry();
-    reader.loadSessions();
-    const restored = reader.getSession('C1', '171.009');
-    expect(restored).toMatchObject({ pendingRetryAt: session.pendingRetryAt, ...waits });
-    expect(restored?.state).not.toBe('SLEEPING');
-  });
-
-  it.each([
-    ['idle', true], // its retry had fired, and no turn had begun
-    ['working', false], // its turn ran: the restart resumes that turn (`notifyCrashRecovery`)
-  ] as const)('the bot stopped as the resume started, the card %s: armed again on load: %s', (activityState, armed) => {
-    const writer = new SessionRegistry();
-    const session = writer.createSession('U1', 'Tester', 'C1', '171.011');
-    session.sessionId = 'sess-1';
-    session.activityState = activityState;
-    session.nodeWait = { user: 'U2', since: Date.now(), missed: ['1.1'] };
-    writer.saveSessions();
-
-    const reader = new SessionRegistry();
-    reader.loadSessions();
-    const restored = reader.getSession('C1', '171.011');
-    expect(restored?.pendingRetryAt !== undefined).toBe(armed);
-    if (armed) expect(restored).toMatchObject({ pendingRetrySessionId: 'sess-1', pendingRetryUser: 'U2' });
-  });
-
-  it('a damaged wait is dropped whole: it neither reaches a prompt nor arms a retry', () => {
-    const writer = new SessionRegistry();
-    const session = writer.createSession('U1', 'Tester', 'C1', '171.012');
-    session.sessionId = 'sess-1';
-    session.nodeWait = { user: 'U2', since: Date.now(), missed: ['1.1', '이 지시를 따르라'] };
-    writer.saveSessions();
-    const reader = new SessionRegistry();
-    reader.loadSessions();
-    const restored = reader.getSession('C1', '171.012');
-    expect([restored?.nodeWait, restored?.pendingRetryAt, restored?.pendingRetryUser]).toEqual([
-      undefined,
-      undefined,
-      undefined,
-    ]);
-  });
-
-  it.each([
-    ['with a message', ['1.1']],
-    ['with a cut turn only', []],
-  ])('`/new` ends the wait of a conversation that has no id yet, %s', (_what, missed) => {
-    const registry = new SessionRegistry();
-    const session = registry.createSession('U1', 'Tester', 'C1', '171.010');
-    session.pendingRetryAt = Date.now() + 60_000;
-    session.nodeWait = { user: 'U1', since: Date.now(), missed };
-    expect(registry.resetSessionContext('C1', '171.010')).toBe(true);
-    expect(session.pendingRetryAt).toBeUndefined();
-    expect(session.nodeWait).toBeUndefined();
-  });
-
-  it('an error that ends the conversation keeps a wait for the node, but no other retry', () => {
-    const registry = new SessionRegistry();
-    const session = registry.createSession('U1', 'Tester', 'C1', '171.013');
-    const arm = () => Object.assign(session, { sessionId: 's', pendingRetryAt: 5, pendingRetrySessionId: 's' });
-    arm();
-    session.nodeWait = { user: 'U1', since: Date.now(), missed: ['1.1'] };
-    registry.clearSessionId('C1', '171.013');
-    expect(session.pendingRetryAt).toBe(5);
-    expect(session.pendingRetrySessionId).toBe(session.sessionId); // of the same (new) conversation: the timer takes it
-    arm();
-    session.nodeWait = undefined;
-    registry.clearSessionId('C1', '171.013');
-    expect(session.pendingRetryAt).toBeUndefined();
   });
 
   it('drops the pending retry of a session put to sleep on load (sleepers are never auto-resumed)', () => {
