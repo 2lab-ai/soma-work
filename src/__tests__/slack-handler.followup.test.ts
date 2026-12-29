@@ -122,6 +122,7 @@ describe('SlackHandler — follow-up queue host', () => {
   let emitFollowupQueue: ReturnType<typeof vi.spyOn>;
   /** The ThreadPanel the handler built itself — kept for its production follow-up wiring. */
   let realThreadPanel: any;
+  let realInputProcessor: any;
 
   beforeEach(() => {
     vi.restoreAllMocks();
@@ -180,6 +181,7 @@ describe('SlackHandler — follow-up queue host', () => {
     });
     handlerAny = handler as any;
     realThreadPanel = handlerAny.threadPanel;
+    realInputProcessor = handlerAny.inputProcessor;
 
     addReaction = vi.fn().mockResolvedValue(undefined);
     removeReaction = vi.fn().mockResolvedValue(undefined);
@@ -3011,7 +3013,8 @@ describe('SlackHandler — follow-up queue host', () => {
             if (online && gate) await gate;
             if (removed) {
               error =
-                failsBeforeModel ?? new NodeTurnUnavailableError('이 카드의 노드가 삭제되었습니다', { deleted: true });
+                failsBeforeModel ??
+                new NodeTurnUnavailableError('이 카드의 노드가 삭제되었습니다', { code: 'NODE_DELETED' });
             } else if (online && failsBeforeModel) {
               error = failsBeforeModel;
             } else if (online) {
@@ -3022,16 +3025,19 @@ describe('SlackHandler — follow-up queue host', () => {
               });
               try {
                 await hold;
-                registrySession.nodeAwaySince = undefined;
+                if (!registrySession.refusedRequest?.words.length) registrySession.nodeAwaySince = undefined;
                 return { hasPendingChoice: false };
               } catch (lost) {
                 error = lost as Error;
               }
             } else {
-              error = new NodeTurnUnavailableError('노드가 오프라인입니다', { away: true });
+              error = new NodeTurnUnavailableError('노드가 오프라인입니다', { code: 'NODE_AWAY' });
             }
             // As `execute` tags it: only a person's own turn.
             (error as any).failedTurnText = ctx.synthetic ? undefined : text;
+            if (!ctx.actorUnknown && !ctx.hostTurn && (!ctx.synthetic || ctx.ownerOriginated)) {
+              // its user's own (`ownTurn`)
+            } else (error as any).failedTurnUnowned = true;
             retryAfterMs = await executor.handleError(
               error,
               registrySession,
@@ -3131,6 +3137,8 @@ describe('SlackHandler — follow-up queue host', () => {
       online = false;
       registrySession.errorRetryCount = 0;
       registrySession.goal = { goalId: 'g1', status: 'active', objective: '릴리즈', epoch: 0, continuationCount: 1 };
+      const goalDriver = vi.fn();
+      handler.setGoalTurnSettledHandler(goalDriver);
       await send({ text: '다시', ts: '300.2' });
       postSystemMessage.mockClear();
       const never = vi.spyOn(handlerAny, 'handleMessage').mockRejectedValue(new Error('no turn'));
@@ -3141,7 +3149,7 @@ describe('SlackHandler — follow-up queue host', () => {
       expect(postSystemMessage).toHaveBeenCalledWith(CHANNEL, expect.stringContaining('시작하지 못했습니다'), {
         threadTs: THREAD_TS,
       });
-      expect(registrySession.goal.phase).toMatchObject({ kind: 'stopped', why: 'resume-failed' });
+      expect(goalDriver).toHaveBeenLastCalledWith(SESSION_KEY, { cause: 'kick' }); // the goal goes on without them
       never.mockRestore();
     });
 
@@ -3352,10 +3360,80 @@ describe('SlackHandler — follow-up queue host', () => {
       hold = undefined;
       online = false;
       await vi.advanceTimersByTimeAsync(5 * 60 * MIN);
-      expect(registrySession.refusedRequest.words).toEqual([{ text: 'A' }]);
+      expect(registrySession.refusedRequest.words).toEqual([{ text: 'A' }]); // five hours past A's own day
       ran = [];
       await nodeBack();
+      expect(ran).toEqual([{ user: 'U_OWNER', text: expect.stringContaining('A') }]);
+    });
+
+    it('nor is their turn that lost its connection resumed as them, though the model has its words', async () => {
+      online = true;
+      hold = Promise.reject(new Error(NODE_CONNECTION_LOST_TEXT));
+      hold.catch(() => {});
+      await send({ text: '손님의 말', user: 'U_GUEST' });
+      hold = undefined;
+      expect(registrySession.pendingRetryUser).toBe('U_GUEST');
+      vi.mocked(userSettingsStore.isUserAccepted).mockImplementation((user) => user !== 'U_GUEST');
+      clearTimeout(registrySession.pendingRetryTimer);
+      registrySession.pendingRetryTimer = undefined;
+      claudeHandler.getAllSessions = vi.fn(() => new Map([[SESSION_KEY, registrySession]]));
+      expect(handler.resumePendingErrorRetries()).toBe(1);
+      await vi.advanceTimersByTimeAsync(10 * MIN);
+      expect(ran).toHaveLength(1); // the turn that was lost
+      expect(registrySession.pendingRetryAt).toBeUndefined();
+      expect(postSystemMessage).toHaveBeenCalledTimes(1);
+    });
+
+    it('a card of the main host tells its thread as well when someone’s retry is not run', async () => {
+      registrySession.nodePlacement = undefined;
+      online = true;
+      failsBeforeModel = new Error('Claude Code process exited with code 1');
+      await send({ text: '손님의 말', user: 'U_GUEST' });
+      vi.mocked(userSettingsStore.isUserAccepted).mockImplementation((user) => user !== 'U_GUEST');
+      const turns = createAgentSession.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(5 * MIN);
+      expect(createAgentSession.mock.calls.length).toBe(turns);
+      expect(postSystemMessage).toHaveBeenCalledWith(CHANNEL, expect.stringContaining('실행하지 않았습니다'), {
+        threadTs: THREAD_TS,
+      });
+    });
+
+    it('the node leaves at every start: the thread is told to send it again once, at the end', async () => {
+      failsBeforeModel = Object.assign(new Error('node is updating'), { code: 'NODE_LEFT' });
+      online = true;
+      await send({ text: '작업 진행' });
+      const before = createAgentSession.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(60 * MIN);
+      expect(createAgentSession.mock.calls.length - before).toBe(4);
+      expect(errorsSaid.filter((t) => t.includes('다시 보내 주세요'))).toEqual([]);
+      expect(postSystemMessage).toHaveBeenCalledTimes(1);
+    });
+
+    it('`/compact` in place of the resume meets the node as it restarts: the words wait on, inside their day', async () => {
+      await send({ text: '작업 진행' });
+      routeCommand.mockImplementationOnce(async () => {
+        registrySession.compactTurnActive = true;
+        return { handled: true, continueWithPrompt: '/compact' };
+      });
+      failsBeforeModel = Object.assign(new Error('node is updating'), { code: 'NODE_LEFT' });
+      online = true;
+      const turns = createAgentSession.mock.calls.length;
+      while (createAgentSession.mock.calls.length === turns) await vi.advanceTimersByTimeAsync(MIN / 2);
+      registrySession.compactTurnActive = undefined;
+      failsBeforeModel = undefined;
+      expect(registrySession.refusedRequest.words).toEqual([{ text: '작업 진행' }]);
+      await vi.advanceTimersByTimeAsync(3 * MIN);
       expect(ran).toHaveLength(1);
+      expect(ran[0].text).toContain('작업 진행');
+    });
+
+    it('a card due for auto-compact does not compact first while its node is off: the turn is refused as itself', () => {
+      expect(realInputProcessor.deps.nodeAway(registrySession)).toBe(true);
+      online = true;
+      expect(realInputProcessor.deps.nodeAway(registrySession)).toBe(false);
+      registrySession.nodePlacement = undefined;
+      online = false;
+      expect(realInputProcessor.deps.nodeAway(registrySession)).toBe(false);
     });
 
     it('whoever may not write here any more when the node is back is not run; the thread is told', async () => {
@@ -3374,7 +3452,7 @@ describe('SlackHandler — follow-up queue host', () => {
       vi.setSystemTime(Date.now() + 25 * 60 * MIN);
       online = true;
       claudeHandler.getAllSessions = vi.fn(() => new Map([[SESSION_KEY, registrySession]]));
-      expect(handler.resumePendingErrorRetries()).toBe(0);
+      handler.resumePendingErrorRetries();
       await vi.advanceTimersByTimeAsync(10 * MIN);
       expect(ran).toEqual([]);
       expect(registrySession.refusedRequest).toBeUndefined();
@@ -3383,26 +3461,75 @@ describe('SlackHandler — follow-up queue host', () => {
       });
     });
 
-    it('past the day at a start: words a cut turn’s resume is bringing are not given up beside it', async () => {
+    it('past the day at a start: the cut turn is resumed without the old words, and the thread is told of them', async () => {
       await send({ text: '하나' });
       clearTimeout(registrySession.pendingRetryTimer);
       registrySession.pendingRetryTimer = undefined;
       vi.setSystemTime(Date.now() + 25 * 60 * MIN);
       online = true;
-      const setup = deferred<void>();
-      gate = setup.promise;
+      registrySession.goal = { goalId: 'g1', status: 'active', objective: '릴리즈', epoch: 0, continuationCount: 1 };
+      const goalDriver = vi.fn();
+      handler.setGoalTurnSettledHandler(goalDriver);
       claudeHandler.getCrashRecoveredSessions = vi.fn(() => [
         { ...registrySession, sessionKey: SESSION_KEY, activityState: 'working', shouldAutoResume: true },
       ]);
       claudeHandler.clearCrashRecoveredSessions = vi.fn();
       claudeHandler.getAllSessions = vi.fn(() => new Map([[SESSION_KEY, registrySession]]));
       await handler.notifyCrashRecovery();
-      await vi.advanceTimersByTimeAsync(1_000);
       handler.resumePendingErrorRetries();
-      setup.resolve();
       await vi.advanceTimersByTimeAsync(10 * MIN);
-      expect(ran).toEqual([{ user: 'U_OWNER', text: expect.stringContaining('하나') }]);
-      expect(postSystemMessage).not.toHaveBeenCalled();
+      expect(ran).toHaveLength(1);
+      expect(ran[0].text).not.toContain('하나');
+      expect(postSystemMessage).toHaveBeenCalledTimes(1);
+      expect(registrySession).toMatchObject({ refusedRequest: undefined, pendingRetryAt: undefined });
+      expect(registrySession.goal.phase).toBeUndefined(); // the words are over, not the goal: it goes on without them
+      expect(goalDriver).toHaveBeenLastCalledWith(SESSION_KEY, { cause: 'kick' });
+    });
+
+    it('past the day the node is back before the next look: the words do not run, the thread is told', async () => {
+      await send({ text: '하나' });
+      await vi.advanceTimersByTimeAsync(23 * 60 * MIN);
+      clearTimeout(registrySession.pendingRetryTimer); // the host slept over the last looks
+      vi.setSystemTime(Date.now() + 2 * 60 * MIN);
+      online = true;
+      registrySession.pendingRetryTimer = undefined;
+      handlerAny.scheduleErrorRetry(
+        { channelId: CHANNEL, threadTs: registrySession.threadTs, ownerId: 'U_OWNER' },
+        Date.now(),
+        0,
+        undefined,
+        { on: 'away', since: registrySession.nodeAwaySince },
+      );
+      await vi.advanceTimersByTimeAsync(5 * MIN);
+      expect(ran).toEqual([]);
+      expect(postSystemMessage).toHaveBeenCalledTimes(1);
+      expect(registrySession.pendingRetryAt).toBeUndefined();
+    });
+
+    it('four tries in all, whoever armed the last one: a known error, or the process before this one', async () => {
+      await send({ text: '작업 진행' });
+      const before = createAgentSession.mock.calls.length;
+      const starts = () => createAgentSession.mock.calls.length - before;
+      failsBeforeModel = new Error('llmux가 응답하지 않습니다');
+      online = true;
+      while (starts() < 3) await vi.advanceTimersByTimeAsync(MIN / 2);
+      failsBeforeModel = new Error('Claude Code process exited with code 1'); // the executor arms its own retry
+      await vi.advanceTimersByTimeAsync(60 * MIN);
+      expect(starts()).toBe(4);
+      expect(registrySession.pendingRetryAt).toBeUndefined();
+
+      await send({ text: '다시', ts: '300.2' }); // refused by a failing start: not kept
+      online = false;
+      failsBeforeModel = undefined;
+      await send({ text: '또', ts: '300.3' });
+      registrySession.refusedRequest.tries = 4; // saved as the fourth began; then the process ended
+      clearTimeout(registrySession.pendingRetryTimer);
+      registrySession.pendingRetryTimer = undefined;
+      online = true;
+      claudeHandler.getAllSessions = vi.fn(() => new Map([[SESSION_KEY, registrySession]]));
+      handler.resumePendingErrorRetries();
+      await vi.advanceTimersByTimeAsync(10 * MIN);
+      expect(ran).toEqual([]);
       expect(registrySession.pendingRetryAt).toBeUndefined();
     });
 
@@ -3480,18 +3607,26 @@ describe('SlackHandler — follow-up queue host', () => {
       expect(ran).toEqual([{ user: 'U_OWNER', text: expect.stringContaining('주인의 말') }]);
     });
 
-    it('words the retry’s user did not write are not kept: another agent’s mail, a relay, an unknown sender', async () => {
-      for (const over of [
-        { synthetic: true, routeContext: { hostTurn: true } },
-        { synthetic: true },
+    it('a turn that is not its user’s own arms nothing: a resume would run it with that user’s rights', async () => {
+      const others = [
+        { synthetic: true, routeContext: { hostTurn: true } }, // another agent's mail
+        { synthetic: true }, // a pr-watch relay
         { synthetic: true, routeContext: { actorUnknown: true } },
         { routeContext: { actorUnknown: true } },
-      ]) {
-        await send({ text: '남이 쓴 말', ts: '300.1', ...over });
-        expect(registrySession.refusedRequest).toEqual({ user: 'U_OWNER', words: [] });
-      }
-      await nodeBack(); // the card still goes on, and is told whose words it may act on
+      ];
+      for (const over of others) await send({ text: '남이 쓴 말', ts: '300.1', ...over });
+      expect(registrySession.pendingRetryAt).toBeUndefined();
+      expect(registrySession.refusedRequest).toBeUndefined();
+
+      // Beside a person's waiting words it neither joins them nor gives them another day.
+      await send({ text: '작업 진행', ts: '300.2' });
+      const since = registrySession.nodeAwaySince;
+      await vi.advanceTimersByTimeAsync(60 * MIN);
+      for (const over of others) await send({ text: '남이 쓴 말', ts: '300.3', ...over });
+      expect(registrySession.nodeAwaySince).toBe(since);
+      await nodeBack();
       expect(ran).toHaveLength(1);
+      expect(ran[0].text).toContain('작업 진행');
       expect(ran[0].text).not.toContain('남이 쓴 말');
       expect(ran[0].text).toContain('이 턴의 요청이 아니다');
     });

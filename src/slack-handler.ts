@@ -1085,6 +1085,7 @@ export class SlackHandler {
       // user turn when autoCompactPending is set.
       claudeHandler: this.claudeHandler,
       slackApi: this.slackApi,
+      nodeAway: (session) => cardNodeState(session as ConversationSession) === 'away',
     });
 
     this.sessionInitializer = new SessionInitializer({
@@ -4045,8 +4046,8 @@ export class SlackHandler {
         const armed = this.isNodeRetryArmed(sessionKeyOfRetry) ? currentSession : undefined;
         const waitingWords = hasWaitingWords(armed) ? armed?.refusedRequest : undefined;
         if (armed && (armed.turnNotSent || (waitingWords && waitingWords.user !== event.user))) {
-          // A resume the node refused is no try of its words; the ones that failed otherwise still add up.
-          if (armed.turnNotSent && event.routeContext?.bringsRefused && armed.refusedRequest?.tries) {
+          // A resume that met its node offline is no try of its words; the ones that failed otherwise add up.
+          if (armed.turnNotSent === 'away' && event.routeContext?.bringsRefused && armed.refusedRequest?.tries) {
             armed.refusedRequest.tries -= 1;
           }
           this.keepRefusedRequest(armed, event);
@@ -4227,6 +4228,7 @@ export class SlackHandler {
       hostTurn: context.hostTurn === true,
       actorUnknown: context.actorUnknown === true,
       ownerOriginated: context.ownerOriginated === true,
+      ownTurn: !context.hostTurn && !context.actorUnknown && (!context.synthetic || context.ownerOriginated === true),
       literalPrompt: context.literalPrompt === true,
       clientRef: context.clientRef,
       ...(context.promptNotice ? { promptNotice: context.promptNotice } : {}),
@@ -9113,25 +9115,42 @@ export class SlackHandler {
   /**
    * A resume that brought waiting words is over, and the model does not have them: the retry's marker is still the one
    * it started from. It never got its turn (a fence, a run that could not open), or its turn ended before the model. Try
-   * again, three times at most (`refusedRequest.tries` — the executor resets its own count on an error it does not
-   * know), and not when the node is gone for good.
+   * again while `waitingWordsEnd` lets them, and not when the node is gone for good.
    */
   private wordsStillWait(target: { channelId: string; threadTs?: string; ownerId: string }, dueAt: number): void {
     const session = this.claudeHandler.getSession(target.channelId, target.threadTs);
     if (!session || session.pendingRetryAt !== dueAt || session.pendingRetryTimer) return;
     if (this.isShuttingDown()) return; // Saved: the next process brings them.
-    const tries = session.refusedRequest?.tries ?? 0;
-    const removed = cardNodeState(session) === 'removed'; // It never comes back.
-    if (!session.turnNotSent && !removed && tries <= StreamExecutor.MAX_ERROR_RETRIES) {
-      const next = SlackHandler.NODE_WAIT_CHECK_MS;
-      this.scheduleErrorRetry(target, Date.now() + next, next, session.lastErrorContext);
+    const why = cardNodeState(session) === 'removed' ? 'node deleted' : this.waitingWordsEnd(session);
+    if (why) {
+      this.giveUpWaitingWords(session, why, session.turnNotSent === 'deleted'); // That turn's error said it.
       return;
     }
-    // Refused by the node once more: that turn's own error said what to do.
-    this.giveUpWaitingWords(session, removed ? 'node deleted' : 'not delivered', session.turnNotSent !== undefined);
+    const next = SlackHandler.NODE_WAIT_CHECK_MS;
+    this.scheduleErrorRetry(target, Date.now() + next, next, session.lastErrorContext);
   }
 
-  /** Waiting words that will not run any more: never dropped in silence, and the goal their retry carried is stopped. */
+  /**
+   * Why the session's waiting words may not be brought any more, else undefined. The one gate, asked before every start —
+   * the timer's and a restart's: what armed the retry, and what the node did meanwhile, does not matter to it.
+   */
+  private waitingWordsEnd(session: ConversationSession): string | undefined {
+    const waiting = session.refusedRequest;
+    if (!waiting) return undefined;
+    if (Date.now() - (session.nodeAwaySince ?? Date.now()) >= NODE_AWAY_WAIT_MS) return 'their day is over';
+    if ((waiting.tries ?? 0) > StreamExecutor.MAX_ERROR_RETRIES) return 'their tries are used';
+    return this.mayNotRunAs(session, waiting.user);
+  }
+
+  /** Why a retry may not run as `user`, else undefined: it can come up to a day later, and they may not write here now. */
+  private mayNotRunAs(session: ConversationSession, user: string): string | undefined {
+    const { channelId, threadTs } = session;
+    const author = { user, channel: channelId, thread_ts: threadTs, ts: threadTs ?? '' };
+    const authorized = this.authorizeFollowupDispatch(this.claudeHandler.getSessionKey(channelId, threadTs), author);
+    return authorized.allowed ? undefined : authorized.reason;
+  }
+
+  /** Waiting words that will not run any more: never dropped in silence. The goal left to their retry goes on without. */
   private giveUpWaitingWords(session: ConversationSession, why: string, said = false): void {
     const { channelId } = session;
     const threadTs = session.threadRootTs || session.threadTs;
@@ -9142,12 +9161,21 @@ export class SlackHandler {
     this.claudeHandler.saveSessions();
     this.claudeHandler.broadcastSessionUpdate?.();
     if (session.goal?.status === 'active' && phaseOf(session.goal)?.kind !== 'stopped') {
-      this.stopLiveGoal(sessionKey, 'resume-failed');
-      this.noticeGoalErrorResumeStopped(sessionKey);
+      const node = cardNodeState(session);
+      if (node !== 'away' && node !== 'removed') {
+        this.goalTurnSettledHandler?.(sessionKey, { cause: 'kick' });
+      } else {
+        this.stopLiveGoal(sessionKey, 'resume-failed');
+        this.noticeGoalErrorResumeStopped(sessionKey);
+      }
     }
     if (said) return;
+    const text =
+      session.nodePlacement === undefined
+        ? '⚠️ 예약된 자동 재시도를 실행하지 않았습니다 — 요청한 사람이 지금은 여기에서 실행할 수 없습니다.'
+        : '⚠️ 노드를 기다리던 요청을 시작하지 못했습니다 — 다시 보내 주세요.';
     void this.slackApi
-      .postSystemMessage(channelId, '⚠️ 노드를 기다리던 요청을 시작하지 못했습니다 — 다시 보내 주세요.', { threadTs })
+      .postSystemMessage(channelId, text, { threadTs })
       .catch((error: unknown) =>
         this.logger.warn('Could not say that a waiting request was dropped', { error: (error as Error)?.message }),
       );
@@ -10586,7 +10614,10 @@ export class SlackHandler {
         const waiting = liveForResume?.refusedRequest;
         // It runs as the owner, and brings the owner's waiting words. Whoever's they are, their retry stays until the
         // model has them.
-        const refused = waiting?.user === session.ownerId ? waiting : undefined;
+        const refused =
+          liveForResume && waiting?.user === session.ownerId && !this.waitingWordsEnd(liveForResume)
+            ? waiting
+            : undefined;
         if (liveForResume?.pendingRetryAt !== undefined && !hasWaitingWords(liveForResume)) {
           this.clearPendingErrorRetry(liveForResume);
           retriesSuperseded++;
@@ -10979,11 +11010,7 @@ export class SlackHandler {
           ? 'session is asleep'
           : session.sessionId !== session.pendingRetrySessionId && !hasWaitingWords(session)
             ? 'retry belongs to a previous run'
-            : hasWaitingWords(session) &&
-                now - (session.nodeAwaySince ?? now) >= NODE_AWAY_WAIT_MS &&
-                !this.occupancy.driven(sessionKey) // The resume of a cut turn may be bringing them just now.
-              ? 'its day of waiting for the node is over'
-              : undefined;
+            : undefined;
       if (dropReason) {
         if (hasWaitingWords(session)) this.giveUpWaitingWords(session, dropReason);
         else this.clearPendingErrorRetry(session);
@@ -11134,25 +11161,26 @@ export class SlackHandler {
       }
       const refused = freshSession.refusedRequest;
       const brings = refused !== undefined && refused.words.length > 0;
-      // A running turn (or a shutdown) drops a resume that meets it. That is right for a plain one — the work goes on —
-      // but not for words the model never got: they wait for the turn's end, or for the next process.
-      const busy = () => this.occupancy.driven(this.claudeHandler.getSessionKey(channelId, threadTs));
-      if (brings && (this.isShuttingDown() || busy())) {
-        const next = SlackHandler.NODE_WAIT_CHECK_MS;
-        this.scheduleErrorRetry(target, Date.now() + next, next, errorContext, waited);
+      if (brings) {
+        // A running turn (or a shutdown) drops a resume that meets it. That is right for a plain one — the work goes on —
+        // but not for words the model never got: they wait for the turn's end, or for the next process.
+        if (this.isShuttingDown() || this.occupancy.driven(this.claudeHandler.getSessionKey(channelId, threadTs))) {
+          const next = SlackHandler.NODE_WAIT_CHECK_MS;
+          this.scheduleErrorRetry(target, Date.now() + next, next, errorContext, waited);
+          return;
+        }
+      }
+      // Someone else's retry is theirs to run only while they may write here.
+      const end = brings
+        ? this.waitingWordsEnd(freshSession)
+        : target.ownerId === freshSession.ownerId
+          ? undefined
+          : this.mayNotRunAs(freshSession, target.ownerId);
+      if (end) {
+        this.giveUpWaitingWords(freshSession, end);
         return;
       }
       if (brings) {
-        // Sent up to a day ago: whoever sent them may not write here any more.
-        const author = { user: refused.user, channel: channelId, thread_ts: threadTs, ts: threadTs ?? '' };
-        const authorized = this.authorizeFollowupDispatch(
-          this.claudeHandler.getSessionKey(channelId, threadTs),
-          author,
-        );
-        if (!authorized.allowed) {
-          this.giveUpWaitingWords(freshSession, authorized.reason);
-          return;
-        }
         // The marker and the words stay saved until the model has them (`onFollowupTurnReachedModel`): a resume that gets
         // no turn, or a process that ends first, loses nothing.
         freshSession.pendingRetryTimer = undefined;

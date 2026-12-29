@@ -380,15 +380,17 @@ describe('a turn the card’s node was offline for', () => {
       })(),
     );
     const executor = new StreamExecutor({ ...deps, onTurnReachedModel });
-    const turn = async (isUserInput: boolean) => {
+    const turn = async (isUserInput: boolean, ownTurn = true) => {
       const params = createParams(session, new AbortController(), vi.fn().mockResolvedValue({ ts: 'm' }));
-      return (await executor.execute({ ...params, isUserInput })).retryAfterMs;
+      return (await executor.execute({ ...params, isUserInput, ownTurn })).retryAfterMs;
     };
     expect(await turn(true)).toBe(30_000);
     vi.setSystemTime(Date.now() + 24 * HOUR - 1);
     expect(await turn(false)).toBe(30_000);
     vi.setSystemTime(Date.now() + 1);
     expect(await turn(false)).toBeUndefined();
+    expect(await turn(false, false)).toBeUndefined(); // the host's own turn: nobody's to retry
+    expect(session.nodeAwaySince).toBeLessThan(Date.now());
     expect(await turn(true)).toBe(30_000);
     expect(onTurnReachedModel).not.toHaveBeenCalled();
   });

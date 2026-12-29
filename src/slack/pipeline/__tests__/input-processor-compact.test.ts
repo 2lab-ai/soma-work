@@ -70,6 +70,27 @@ describe('InputProcessor auto-compact interception (#617 AC3)', () => {
     });
   });
 
+  it('the card’s node is offline: the message goes on as itself, and the next turn compacts', async () => {
+    let away = true;
+    processor = new InputProcessor({
+      fileHandler: {} as any,
+      commandRouter: { route: commandRouterRoute } as any,
+      claudeHandler: { getSession } as any,
+      slackApi: { postSystemMessage } as any,
+      nodeAway: () => away,
+    });
+    const route = () =>
+      processor.routeCommand(makeEvent('[cron:check] 확인'), vi.fn().mockResolvedValue({ ts: 'ts1' }));
+    expect(await route()).toEqual({ handled: false });
+    expect(session).toMatchObject({ autoCompactPending: true, pendingUserText: null });
+    await processor.routeCommand(makeEvent('new'), vi.fn().mockResolvedValue({ ts: 'ts1' }));
+    expect(session).toMatchObject({ autoCompactPending: false, pendingUserText: null }); // `new`: nothing to compact
+    session.autoCompactPending = true;
+    away = false;
+    expect(await route()).toMatchObject({ continueWithPrompt: '/compact' });
+    expect(session).toMatchObject({ autoCompactPending: false, pendingUserText: '[cron:check] 확인' });
+  });
+
   it('AC3: autoCompactPending=true → swallows text, stashes pendingUserText, returns /compact', async () => {
     const event = makeEvent('original user message');
     const say = vi.fn().mockResolvedValue({ ts: 'ts1' });

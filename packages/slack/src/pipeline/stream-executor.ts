@@ -840,6 +840,11 @@ interface StreamExecuteParams {
    */
   ownerOriginated?: boolean;
   /**
+   * Whether the dispatch is its user's own: a message they sent, or a turn the host made from their authority — the same
+   * for all its legs. Only then may a retry for the card's node run as them; `false` arms none (`nodeGoneOf`).
+   */
+  ownTurn?: boolean;
+  /**
    * The text is a goal objective dispatched as the goal's opening turn: never
    * forward it to the SDK as a local slash command, whatever it starts with.
    * Set by slack-handler; the adapter carries it on the first dispatch turn
@@ -3854,6 +3859,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       // failed so the prompt-too-long branch in handleError can stash it and
       // re-dispatch after the emergency `/compact`. Synthetic/continuation
       // turns are excluded — replaying those after compaction is meaningless.
+      if (error && typeof error === 'object' && params.ownTurn === false) (error as any).failedTurnUnowned = true;
       if (
         error &&
         typeof error === 'object' &&
@@ -4602,10 +4608,13 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     // sent it; a retry or a cron fire refused later does not start another day.
     const nodeGone = nodeGoneOf(error);
     session.turnNotSent = nodeGone;
-    const waits = nodeGone === 'away' || nodeGone === 'left' || !!session.refusedRequest?.words.length;
-    if (!waits) session.nodeAwaySince = undefined;
-    else if (typeof error.failedTurnText === 'string') session.nodeAwaySince = Date.now();
-    else if (nodeGone === 'away') session.nodeAwaySince ??= Date.now();
+    // A turn that is not its user's own is not retried for the node: the resume would run with that user's rights.
+    const unowned = error.failedTurnUnowned === true;
+    const refused = (nodeGone === 'away' || nodeGone === 'left') && !unowned;
+    if (refused || session.refusedRequest?.words.length) {
+      if (typeof error.failedTurnText === 'string' && !unowned) session.nodeAwaySince = Date.now();
+      else if (nodeGone === 'away' && refused) session.nodeAwaySince ??= Date.now();
+    } else if (nodeGone === undefined) session.nodeAwaySince = undefined;
 
     this.setActivity(session, sessionKey, channel, threadTs, 'idle');
 
@@ -5037,14 +5046,14 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         // decides whether to continue or `/reset`.
         if (nodeGone === 'away') {
           // Waiting for the node spends no attempt: the armed retry starts its turn only once the node is back.
-          if (!failedCompactTurn && Date.now() - (session.nodeAwaySince ?? 0) < NODE_AWAY_WAIT_MS) {
+          if (refused && !failedCompactTurn && Date.now() - (session.nodeAwaySince ?? 0) < NODE_AWAY_WAIT_MS) {
             retryAfterMs = StreamExecutor.ERROR_RETRY_DELAY_MS;
             this.logger.info('The card’s node is away — its retry waits for the node', {
               sessionKey,
               since: session.nodeAwaySince,
             });
           }
-        } else if (!poolRateLimitHandled && isRecoverable && !failedCompactTurn) {
+        } else if (!poolRateLimitHandled && isRecoverable && !failedCompactTurn && !(nodeGone === 'left' && unowned)) {
           const retryCount = session.errorRetryCount ?? 0;
           if (retryCount < StreamExecutor.MAX_ERROR_RETRIES) {
             session.errorRetryCount = retryCount + 1;
@@ -5082,10 +5091,12 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       // The post keeps its place while the status page answers (3 s at most); neither holds the turn.
       // Trace: docs/current/plans/turn-end-surface-guarantee/exhaustive-paths.md §C-4.
       const scheduledRetryMs = retryAfterMs;
+      // Words that wait are the host's to start again or to give up, and it says which.
+      const wordsWait = (session.refusedRequest?.words.length ?? 0) > 0;
       this.showInThread(channel, threadTs, 'error details', async () => {
         const statusInfo = await statusPromise;
         await say({
-          text: this.formatErrorForUser(error, sessionCleared, statusInfo, retryAttempt, scheduledRetryMs),
+          text: this.formatErrorForUser(error, sessionCleared, statusInfo, retryAttempt, scheduledRetryMs, wordsWait),
           thread_ts: threadTs,
         });
       });
@@ -5845,6 +5856,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     statusInfo?: any,
     retryAttempt?: number,
     scheduledRetryMs?: number,
+    wordsWait = false,
   ): string {
     // llmux does not answer (`src/auth/llmux-reachable.ts`): its message is the whole answer — the address and what to
     // do. No session advice, no Claude status page: neither is about this.
@@ -5977,7 +5989,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     // fixed class defaults so the user sees the real resume time.
     const nodeGone = nodeGoneOf(error);
     if ((nodeGone === 'away' || nodeGone === 'left') && !scheduledRetryMs) {
-      lines.push('> _노드가 켜진 뒤 다시 보내 주세요._');
+      if (!wordsWait) lines.push('> _노드가 켜진 뒤 다시 보내 주세요._');
     } else if (nodeGone === 'away') {
       lines.push('> ⏳ 노드가 돌아오면 이 카드가 자동으로 이어 갑니다 (최대 하루).');
     } else if (retryAttempt !== undefined && retryAttempt > 0) {
