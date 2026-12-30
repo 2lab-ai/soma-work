@@ -3,6 +3,7 @@
  * Trace: docs/archive/features/cron-scheduler/trace.md, Scenarios 4-6
  */
 
+import * as fs from 'node:fs';
 import * as os from 'os';
 import * as path from 'path';
 import { type CronJob, CronStorage } from 'somalib/cron/cron-storage';
@@ -208,7 +209,7 @@ describe('CronScheduler — Busy Queue + Idle Drain', () => {
   let tmpFile: string;
 
   beforeEach(() => {
-    tmpFile = path.join(os.tmpdir(), `cron-sched-test-${Date.now()}.json`);
+    tmpFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'cron-sched-test-')), 'cron-jobs.json');
   });
 
   // Trace: S5, Section 3a — Happy Path
@@ -509,9 +510,11 @@ describe('CronScheduler — Busy Queue + Idle Drain', () => {
     try {
       const { storage, deps, slot, idle, sent, scheduler } = heldCard(['job'], async () => {});
       const dms: string[] = [];
-      deps.dmSender = async (user, text) => void dms.push(`${user}: ${text}`);
-      await scheduler.tick();
-      await scheduler.settled();
+      deps.dmSender = (user, text) => {
+        dms.push(`${user}: ${text}`);
+        return new Promise(() => {}); // a slow one is not sent again
+      };
+      await scheduler.runJobNow('U123', 'job');
       storage.updateJob('U123', 'job', { target: 'dm', prompt: 'private words' }, 'U123');
       idle();
       slot.free = true;
@@ -522,6 +525,282 @@ describe('CronScheduler — Busy Queue + Idle Drain', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('a job fired while the card is free but another one waits for it goes behind that one', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { slot, idle, sent, scheduler } = heldCard(['waits', 'new'], async () => {});
+      await scheduler.runJobNow('U123', 'waits');
+      idle();
+      slot.free = true; // the next look comes in a second
+      await scheduler.runJobNow('U123', 'new');
+      expect(sent()).toEqual([]);
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(sent()).toEqual(['waits', 'new']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a fire that runs runs once, and keeps the next one back until it is over, whatever the slot says', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      let end: () => void = () => {};
+      const { slot, idle, sent, scheduler } = heldCard(
+        ['first', 'second'],
+        () => new Promise((resolve) => (end = resolve)),
+      );
+      await scheduler.runJobNow('U123', 'first');
+      await scheduler.runJobNow('U123', 'second');
+      idle();
+      slot.free = true;
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(sent()).toEqual(['first']);
+      end();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(sent()).toEqual(['first', 'second']);
+      end();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a fire by hand says so wherever it goes, into a new thread too; a scheduled one does not', async () => {
+    const storage = new CronStorage(tmpFile);
+    const where = { owner: 'U123', channel: 'C456', threadTs: null };
+    storage.addJob({ ...where, name: 'job', expression: '* * * * *', prompt: 'go', mode: 'fastlane' });
+    const { deps, injectedMessages } = createMockDeps(storage);
+    const scheduler = new CronScheduler(deps);
+    await scheduler.tick();
+    await scheduler.settled();
+    await scheduler.runJobNow('U123', 'job');
+    expect(injectedMessages.map((event) => event.cron?.manual)).toEqual([undefined, true]);
+  });
+
+  it('a job pointed elsewhere before it is due again runs once, where it goes now: not a second time from the line', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      const { storage, deps, slot, idle, sent, scheduler } = heldCard(['job'], async () => {});
+      const dms = vi.fn(async () => {});
+      deps.dmSender = dms;
+      await scheduler.tick();
+      await scheduler.settled();
+      storage.updateJob('U123', 'job', { target: 'dm' }, 'U123');
+      vi.setSystemTime(Date.now() + 60_000);
+      await scheduler.tick(); // the card still works: this one does not wait for it
+      await scheduler.settled();
+      expect(dms).toHaveBeenCalledTimes(1);
+      idle();
+      slot.free = true;
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(dms).toHaveBeenCalledTimes(1);
+      expect(sent()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['half written', () => fs.writeFileSync(tmpFile, '{"jobs": [')],
+    ['without its list', () => fs.writeFileSync(tmpFile, '{}')],
+    ['gone for a moment', () => fs.renameSync(tmpFile, `${tmpFile}.away`)],
+  ])('a jobs file that is %s says of no job that it was deleted: what waits runs once the file is back', async (_what, breakIt) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { slot, idle, sent, scheduler } = heldCard(['first', 'second'], async () => {});
+      await scheduler.tick();
+      await scheduler.settled();
+      const whole = fs.readFileSync(tmpFile, 'utf8');
+      breakIt();
+      idle();
+      slot.free = true;
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(sent()).toEqual([]);
+      fs.writeFileSync(tmpFile, whole);
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(sent()).toEqual(['first', 'second']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a run from the line is the run of the minute it was due in: it takes no later one, and gives no later one back', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'], now: new Date('2026-12-30T08:59:30Z') });
+    try {
+      let end: () => void = () => {};
+      const { storage, slot, idle, sent, scheduler } = heldCard(
+        ['job'],
+        () => new Promise((resolve) => (end = resolve)),
+      );
+      const minute = () => storage.getAll()[0].lastRunMinute;
+      await scheduler.runJobNow('U123', 'job'); // 08:59, by hand
+      vi.setSystemTime(new Date('2026-12-30T09:00:01Z'));
+      idle();
+      slot.free = true;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(sent()).toEqual(['job']);
+      end();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(minute()).toBe('2026-12-30T08:59'); // 09:00 is still to come
+      slot.free = false;
+      await scheduler.tick();
+      await scheduler.settled();
+      expect(minute()).toBe('2026-12-30T09:00');
+      slot.free = true;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(sent()).toEqual(['job', 'job']);
+      // While that one runs somebody presses at 09:01.
+      vi.setSystemTime(new Date('2026-12-30T09:01:05Z'));
+      slot.free = false;
+      await scheduler.runJobNow('U123', 'job');
+      end();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(minute()).toBe('2026-12-30T09:01');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('one idle hook for a card, however many of its fires wait', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      const { deps, scheduler } = heldCard(['first', 'second'], async () => {});
+      const hook = vi.spyOn(deps.sessionRegistry, 'registerOnIdle');
+      for (let minute = 0; minute < 3; minute++) {
+        await scheduler.tick();
+        await scheduler.settled();
+        vi.setSystemTime(Date.now() + 60_000);
+      }
+      expect(scheduler.getPendingQueueSize('work:C456:thread-1')).toBe(2);
+      expect(hook).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a stopped scheduler takes no fire by hand either', async () => {
+    const { deps, sent, scheduler } = heldCard(['job'], async () => {});
+    scheduler.stop();
+    expect(await scheduler.runJobNow('U123', 'job')).toMatchObject({ ok: false, message: 'the scheduler has stopped' });
+    expect(scheduler.getPendingQueueSize('work:C456:thread-1')).toBe(0);
+    expect([sent(), vi.mocked(deps.threadCreator).mock.calls]).toEqual([[], []]);
+  });
+
+  describe('a job with two cards of its own', () => {
+    /** Its fire waits for card A; then card B becomes the more active one. */
+    async function twoCards() {
+      const storage = new CronStorage(tmpFile);
+      const where = { owner: 'U123', channel: 'C456', threadTs: null };
+      storage.addJob({ ...where, name: 'job', expression: '* * * * *', prompt: 'go' });
+      const { deps, injectedMessages } = createMockDeps(storage);
+      const { sessionRegistry } = deps;
+      const free = new Set<string>();
+      deps.isHostTurnFree = (_channel, thread) => free.has(thread ?? '');
+      const cards = ['A', 'B'].map((thread, i) => {
+        const card = sessionRegistry.createSession('U123', 'TestUser', 'C456', thread);
+        sessionRegistry.transitionToMain('C456', thread, 'default');
+        Object.assign(card, { cronJob: { id: storage.getAll()[0].id, name: 'job' }, activityState: 'idle' });
+        card.lastActivity = new Date(2_000 - i * 1_000);
+        return card;
+      });
+      const scheduler = new CronScheduler(deps);
+      await scheduler.runJobNow('U123', 'job');
+      expect(scheduler.getPendingQueueSize('work:C456:A')).toBe(1);
+      cards[1].lastActivity = new Date(3_000);
+      return { storage, free, scheduler, cards, ran: () => injectedMessages.map((event) => event.thread_ts) };
+    }
+
+    it.each([
+      ['both free', ['A', 'B']],
+      ['the other one busy', ['A']],
+    ])('its fire goes to the card it waited for, not to the one active last: %s', async (_which, freed) => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const { free, ran } = await twoCards();
+        for (const thread of freed) free.add(thread);
+        await vi.advanceTimersByTimeAsync(3_000);
+        expect(ran()).toEqual(['A']);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('its card went to sleep: the fire goes with it, not to the other card', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const { free, ran, scheduler, cards } = await twoCards();
+        cards[0].state = 'SLEEPING';
+        for (const thread of ['A', 'B']) free.add(thread);
+        await vi.advanceTimersByTimeAsync(3_000);
+        expect(ran()).toEqual([]);
+        expect(scheduler.getPendingQueueSize('work:C456:A')).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('a scheduled fire that is due while one waits joins it, though the other card is free: one run', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      try {
+        const { free, ran, scheduler, cards } = await twoCards();
+        vi.setSystemTime(Date.now() + 60_000);
+        await scheduler.tick(); // waits for B
+        await scheduler.settled();
+        cards[0].lastActivity = new Date(4_000);
+        await vi.advanceTimersByTimeAsync(0);
+        free.add('A');
+        await vi.advanceTimersByTimeAsync(1_000); // the press goes
+        expect(ran()).toEqual(['A']);
+        vi.setSystemTime(Date.now() + 60_000);
+        await scheduler.tick();
+        await scheduler.settled();
+        expect(ran()).toEqual(['A']);
+        free.add('B');
+        await vi.advanceTimersByTimeAsync(3_000);
+        expect(ran()).toEqual(['A', 'B']);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('a scheduled fire that joins the one that waits does not move it to the other card', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      try {
+        const { free, ran, scheduler, cards } = await twoCards();
+        vi.setSystemTime(Date.now() + 60_000);
+        await scheduler.tick(); // waits for B: a press and a scheduled fire are two runs
+        await scheduler.settled();
+        expect(scheduler.getPendingQueueSize('work:C456:B')).toBe(1);
+        cards[0].lastActivity = new Date(4_000);
+        vi.setSystemTime(Date.now() + 60_000);
+        await scheduler.tick(); // joins it
+        await scheduler.settled();
+        expect(scheduler.getPendingQueueSize('work:C456:B')).toBe(1);
+        free.add('B');
+        await vi.advanceTimersByTimeAsync(3_000);
+        expect(ran()).toEqual(['B']);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('while its card is busy the jobs file is left alone; a job deleted meanwhile goes at the first free look', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        const { storage, free, ran, scheduler } = await twoCards();
+        const read = vi.spyOn(storage, 'getAll');
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(read).not.toHaveBeenCalled();
+        storage.removeJob('U123', 'job');
+        free.add('A');
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(ran()).toEqual([]);
+        expect(scheduler.getPendingQueueSize('work:C456:A')).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   it('a job that runs from the queue counts as running: due again meanwhile, it is not fired on top of itself', async () => {

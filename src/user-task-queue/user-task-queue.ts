@@ -254,6 +254,11 @@ function cronJobOf(message: Record<string, unknown> | undefined): string | undef
   return typeof cron?.jobId === 'string' && cron.jobId ? cron.jobId : undefined;
 }
 
+/** … if it came by the job's schedule, not by a press. */
+function scheduledJobOf(message: Record<string, unknown> | undefined): string | undefined {
+  return (message?.cron as { manual?: unknown } | undefined)?.manual === true ? undefined : cronJobOf(message);
+}
+
 /** How long a message that left the line is remembered: past Slack's retries (seconds to minutes), with room. */
 export const REDELIVERY_MEMORY_MS = 30 * 60_000;
 /** How long a refused request can still be sent on (그래도 시작). In memory: a restart forgets it. */
@@ -348,12 +353,16 @@ export class UserTaskQueue {
     if (limit === UNLIMITED) return { action: 'run' };
 
     // A scheduled job whose last fire still waits: this fire would only line up behind it (a frequent job of a person
-    // at their limit would fill the line). It is dropped; the waiting fire runs. A press is a run of its own.
-    const cronJob = cronJobOf(input.message);
-    const pressed = (input.message?.cron as { manual?: unknown } | undefined)?.manual === true;
-    const waits = (e: UserTaskEntry) => cronJobOf(e.message) === cronJob;
-    if (input.continuation === 'none' && cronJob && !pressed && waitingOf(this.ledger, input.userId).some(waits)) {
-      return { action: 'drop' };
+    // at their limit would fill the line). It is dropped; the waiting fire runs, in the same thread with the values of
+    // this one. A press is a run of its own, whichever came first.
+    const cronJob = scheduledJobOf(input.message);
+    if (input.continuation === 'none' && cronJob) {
+      const waits = waitingOf(this.ledger, input.userId).find((e) => scheduledJobOf(e.message) === cronJob);
+      if (waits?.sessionKey === input.sessionKey) {
+        const message = JSON.parse(JSON.stringify(input.message)) as Record<string, unknown>;
+        this.commit(update(this.ledger, waits.id, { message, preview: previewOf(input.text) }));
+      }
+      if (waits) return { action: 'drop' };
     }
 
     // The thread already waits in line: what is sent to it waits too (a goal continuation is dropped — the waiting

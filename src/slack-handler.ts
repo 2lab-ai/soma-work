@@ -2693,10 +2693,10 @@ export class SlackHandler {
 
     const failure = this.takeInitialError(sessionKey);
     if (failure) throw failure;
-    if (event.cron && report.outcome.result === 'error') {
+    if (event.cron && SlackHandler.isGoalResumeFailure(report.outcome)) {
       // An error auto-retry goes on with it; anything else is this fire's end.
       const retried = this.claudeHandler.getSessionByKey?.(drainKey)?.pendingRetryAt !== undefined;
-      if (!retried) throw new Error(report.outcome.reason);
+      if (!retried) throw new Error((report.outcome as { reason?: string }).reason);
     }
     // #1474 — an answer the dispatch dropped before any turn (an invalid working directory, a gate) was not kept: its
     // question goes back (round 5, astra).

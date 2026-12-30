@@ -3822,14 +3822,37 @@ describe('SlackHandler — follow-up queue host', () => {
       const fire = (ts: string) => message({ ts, synthetic: true, cron: { jobId: 'j1', name: 'job' } } as any);
       failing();
       await expect(handler.handleMessage(fire('333.909'), say())).rejects.toThrow('turn ended without success');
-      failing();
-      registrySession.pendingRetryAt = Date.now() + 30_000;
+      registrySession.sessionId = 'sid-retry';
+      startWithContinuation.mockRejectedValueOnce(new Error('429 rate-limited'));
+      createAgentSession.mockImplementationOnce(() => ({
+        startWithContinuation,
+        getLastTurnSucceeded: () => false,
+        getRetryAfterMs: () => 3_600_000,
+      }));
       await expect(handler.handleMessage(fire('333.910'), say())).resolves.toBeUndefined();
-      registrySession.pendingRetryAt = undefined;
+      expect(registrySession.pendingRetryTimer).toBeDefined(); // the turn itself armed it
+      handlerAny.clearPendingErrorRetry(registrySession);
       failing(); // any other host turn: as before
       await expect(
         handler.handleMessage(message({ ts: '333.911', synthetic: true } as any), say()),
       ).resolves.toBeUndefined();
+    });
+
+    it.each([
+      ['stall-timeout', true], // the watchdog cut it: nothing carries it on
+      ['user-stop', false],
+    ])('a cron fire whose turn was cut by %s fails: %s', async (reason, fails) => {
+      const settled = Promise.resolve({ canDrain: false, outcome: { result: 'interrupted', reason } });
+      const run = vi
+        .spyOn(handlerAny.followupDispatcher, 'runInitial')
+        .mockReturnValue({ status: 'dispatched', run: { settled, turnEpoch: 1 } });
+      const fire = { ts: '333.914', synthetic: true, cron: { jobId: 'j1', name: 'job' } } as any;
+      const over = handler.handleMessage(message(fire), say()).then(
+        () => undefined,
+        (error: Error) => error.message,
+      );
+      expect(await over).toBe(fails ? reason : undefined);
+      run.mockRestore();
     });
 
     it('a cron fire is over with its own turn: a message that waited behind it runs on by itself', async () => {

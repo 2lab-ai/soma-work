@@ -264,7 +264,14 @@ describe('a project’s own cron job', () => {
     expect(ran()[1]).toEqual(['300.000', '[cron:look] go on']);
   });
 
-  it('a fire that waits for its task does not run once the project is archived', async () => {
+  it.each([
+    ['the project is archived', '보관', () => test.vault.setArchived(project.id, true)],
+    [
+      'its words are someone else’s',
+      '다른 사람이 고친',
+      () => storage.updateJob(OWNER, 'look', { prompt: 'x' }, ADMIN),
+    ],
+  ])('a fire that waits for its task does not run once %s, and its history says why', async (_what, why, change) => {
     const job = addOf(OWNER);
     const own = openSession('300.000');
     own.cronJob = { id: job.id, name: job.name };
@@ -272,9 +279,9 @@ describe('a project’s own cron job', () => {
     busy('300.000');
     await scheduler.tick();
     await scheduler.settled();
-    test.vault.setArchived(project.id, true);
+    change();
     await idle('300.000');
     expect(injected).toEqual([]);
-    expect(last('look')).toMatchObject({ status: 'skipped', detail: expect.stringContaining('보관') });
+    expect(last('look')).toMatchObject({ status: 'skipped', detail: expect.stringContaining(why) });
   });
 });
