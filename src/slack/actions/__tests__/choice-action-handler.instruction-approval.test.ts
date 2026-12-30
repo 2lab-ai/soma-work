@@ -101,6 +101,14 @@ describe('ChoiceActionHandler — someone else’s answer waits for the owner (#
     );
   });
 
+  it('what is held is for the question it answered, by the turn that asked it', async () => {
+    const { handler, messageHandler, session } = setup(false);
+    const { turnId } = session.actionPanel?.pendingChoice ?? {};
+    expect(turnId).toBeTruthy();
+    await handler.handleChoiceFromDashboard(SESSION_KEY, '1', 'A', 'Q?', 'U_OTHER');
+    expect(messageHandler.mock.calls[0][0].meantFor.question).toMatch(new RegExp(`^${turnId}:`));
+  });
+
   it('a multi-question form from someone else is refused on the dashboard (403 words)', async () => {
     const { handler } = setup(false);
     await expect(handler.handleMultiChoiceFromDashboard(SESSION_KEY, {}, 'U_OTHER')).rejects.toThrow(

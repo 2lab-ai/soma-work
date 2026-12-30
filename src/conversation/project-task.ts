@@ -18,7 +18,7 @@ import { orderParts } from '../projects/chat/words';
 import { sessionKeyOfTask } from '../projects/lifecycle';
 import { firstLineOf } from '../projects/task';
 import { type Project, type ProjectTask, projectVault } from '../projects/vault';
-import { keepsFinalReply } from '../session/context-rollback';
+import { openQuestionsOf } from '../slack/asked-question';
 import { getActiveUserTaskQueue } from '../user-task-queue/active';
 import {
   conversationAudience,
@@ -29,10 +29,12 @@ import {
   ownerNameOf,
   questionSeen,
 } from './dashboard';
+import { undeliveredRefs } from './instruction-progress';
 import { type NextAction, nextActionsOfTurn } from './next-actions';
 import type { OnProject, RunOnProject } from './projects-routes';
-import { getConversation, isConversationUnreadable, turnsOfSpan } from './recorder';
+import { getConversation, isConversationUnreadable } from './recorder';
 import { canViewTask, viewerSeesPrivate } from './task-visibility';
+import { turnsOut } from './turns-left';
 import type { ConversationTurn } from './types';
 
 export const TASK_POSTS = 20;
@@ -59,6 +61,8 @@ export interface TaskPost {
   files?: string[];
   /** The number the page gave it when it sent it. */
   ref?: string;
+  /** The task stopped before the model had it. */
+  undelivered?: true;
   /** It is still being written. */
   live?: true;
   /** There is more of it on the task's card. */
@@ -124,11 +128,12 @@ export function conversationOfTask(record: ProjectTask): string | undefined {
   return (key ? liveTaskOf(key)?.conversationId : undefined) ?? record.conversationId;
 }
 
-/** What a rollback has to do with the task, asked for or done: the page's posts change with it. */
+/** What changes the page's posts without a word in the conversation: a rollback, asked for or done, and an instruction
+ * that the model never had. */
 export function rewoundOf(record: ProjectTask): unknown {
   const key = sessionKeyOfTask(record.taskId);
   const live = key ? liveTaskOf(key) : undefined;
-  return [live?.pendingRewind?.requestedAt, live?.contextRewinds?.length];
+  return [live?.pendingRewind?.requestedAt, live?.contextRewinds?.length, key ? [...undeliveredRefs(key)] : []];
 }
 
 /**
@@ -204,7 +209,13 @@ function askOf(live: NonNullable<ReturnType<typeof liveCardOf>>, viewer: Project
   }
   // A question may stand beside a goal that has come to its limit: it is answered first.
   if (card.activityState === 'waiting' && card.pendingQuestion) {
-    return { kind: 'question', question: card.pendingQuestion, seen: questionSeen(live) };
+    const { pendingQuestion: asked } = card;
+    // What somebody has answered in Slack already is not asked again.
+    const question =
+      asked.type === 'user_choices' && asked.questions
+        ? { ...asked, questions: openQuestionsOf(live.session, asked.questions) }
+        : asked;
+    return { kind: 'question', question, seen: questionSeen(live) };
   }
   if (card.pendingGoalDecision) return { kind: 'card', what: 'goal' };
   if (card.taskPlan?.state === 'awaiting' && card.activityState !== 'working') return { kind: 'card', what: 'plan' };
@@ -256,25 +267,6 @@ export function standingOf(viewer: ProjectViewer, project: Project, record: Proj
   };
 }
 
-/**
- * The turns a rollback took out: those marked as such, those of a rollback whose marks were not saved, and those of one
- * that was asked for and runs with the next turn.
- */
-function turnsOut(turns: readonly ConversationTurn[], record: ProjectTask): Set<ConversationTurn> {
-  const out = new Set(turns.filter((turn) => turn.rewoundAt !== undefined));
-  const key = sessionKeyOfTask(record.taskId);
-  const live = key ? liveTaskOf(key) : undefined;
-  const asked = live?.pendingRewind;
-  const spans: { from: number; to: number; label?: string }[] = [...(live?.contextRewinds ?? [])];
-  if (typeof asked?.keptUntil === 'number') {
-    spans.push({ from: asked.keptUntil, to: Number(asked.requestedAt), label: asked.label });
-  }
-  for (const { from, to, label } of spans) {
-    for (const turn of turnsOfSpan(turns, { from, to, keepsFinalReply: keepsFinalReply(label) })) out.add(turn);
-  }
-  return out;
-}
-
 /** What the task offers to do next: the newest offer since someone last spoke, the bot's own summary included. */
 function nextOf(turns: readonly ConversationTurn[]): NextAction[] | undefined {
   for (let i = turns.length - 1; i >= 0 && turns[i].role === 'assistant' && !turns[i].live; i -= 1) {
@@ -315,7 +307,8 @@ export async function taskTalk(
   if (conversation && !canViewTask(viewer, conversation)) return undefined;
   const all = conversation?.turns ?? [];
   // What a rollback took out is out here too.
-  const gone = turnsOut(all, record);
+  const key = sessionKeyOfTask(record.taskId);
+  const gone = turnsOut(all, key ? liveTaskOf(key) : undefined);
   const left = gone.size ? all.filter((turn) => !gone.has(turn)) : all;
   // The summary the bot adds repeats the answer above it.
   const turns = left.filter((turn) => !turn.executiveSummary);
@@ -331,6 +324,9 @@ export async function taskTalk(
     const next = nextOf(left);
     if (next) posts[posts.length - 1].next = next;
   }
+  // On record is not yet read: its turn may have ended before the model had it.
+  const missed = sessionKey ? undeliveredRefs(sessionKey) : undefined;
+  for (const post of posts) if (post.ref && missed?.has(post.ref)) post.undelivered = true;
   const held = standing.held?.map((each) =>
     isLost(each, sessionKey, all) ? { ...each, state: 'lost' as const } : each,
   );

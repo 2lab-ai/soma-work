@@ -16,6 +16,8 @@ var _pjMe = '';
 var _pjOnMe = null;
 // Someone else has signed in since: nothing goes out of this page any more, also when it is not left.
 var _pjOther = false;
+// The page's first look at who that is.
+var _pjAsked = null;
 // What a press on [data-act="name"] does: PJ_ACTS.name(element).
 var PJ_ACTS = Object.create(null);
 
@@ -668,7 +670,7 @@ function pjInit() {
   });
   pfInit();
   paintAppBar();
-  refreshCsrfToken();
+  _pjAsked = refreshCsrfToken();
   pjSayKept();
 }
 `;

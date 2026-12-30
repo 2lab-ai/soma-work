@@ -3,7 +3,7 @@
  * person's words into an ordinary task (an approval, trust, admin mode).
  */
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetAdminUsersCache } from '../admin-utils';
 import { InstructionApprovals } from '../instruction-approval';
 import type { Project } from '../projects/vault';
@@ -20,7 +20,7 @@ let released: string[];
 /** The task the thread has, what the owner's message was changed to, and what happens while the thread is told. */
 let inThread = 't-project';
 let rewritten: string[] = [];
-let onNotice = () => {};
+let onNotice: () => void | Promise<void> = () => {};
 const savedAdmins = process.env.ADMIN_USERS;
 
 const session = (taskId: string, extra: object = {}) => ({
@@ -118,6 +118,31 @@ describe('InstructionApprovals.allows in a project’s task', () => {
     expect(
       gate.allows({ sessionKey: KEY, session: session('t-ordinary', { approvedInstructors: [] }), ...words }),
     ).toBe(true);
+  });
+
+  it('words that wait for Slack to be told of the yes are on their way, however long that takes', async () => {
+    const start = Date.now();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(start);
+    const gate = approvals();
+    const { requestId } = await gate.hold({
+      sessionKey: KEY,
+      session: session('t-project') as never,
+      senderId: OTHER,
+      project: { id: project.id, taskId: 't-project' },
+      instruction: { kind: 'message', ts: '101.000', text: 'go', at: 1, event: { dashboardClientRef: 'pj-1' } },
+    });
+    let told = () => {};
+    onNotice = () => new Promise<void>((resolve) => (told = resolve));
+    const answer = gate.answer({ requestId, decision: 'approve_project', actor: OWNER, surface: 'slack' });
+    if (!answer.ok) throw new Error(answer.reason);
+    const later = start + 60 * 60_000;
+    now.mockReturnValue(later);
+    expect(gate.sendsOf(KEY, OTHER)).toEqual([{ ref: 'pj-1', state: 'approved', decidedAt: later }]);
+    await vi.waitFor(() => told());
+    told();
+    await answer.done;
+    expect(gate.sendsOf(KEY, OTHER)).toEqual([{ ref: 'pj-1', state: 'approved', decidedAt: start }]);
+    now.mockRestore();
   });
 
   it('does not hand the words to another task that takes the thread while it is told of the owner’s yes', async () => {

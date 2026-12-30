@@ -269,6 +269,8 @@ function tsInherit(t) {
     // Where it was is emptied only once it is here.
     if ((text || old.sending.length) && !tsStore(t.taskId, function (kept) {
       kept.text = tsBoth(text, kept.text);
+      // Whether it arrived there cannot be asked here: it goes to the new card only when it is written there.
+      old.sending.forEach(function (s) { s.moved = true; });
       kept.sending = old.sending.concat(kept.sending);
     })) return;
     delete _ts.drafts[id];
@@ -290,7 +292,7 @@ function tsKeepText(taskId, text) {
 }
 function tsKeepItem(taskId, item) {
   tsStore(taskId, function (kept) {
-    kept.sending = kept.sending.filter(function (s) { return s.id !== item.id; }).concat({ id: item.id, asks: item.asks, text: item.text, at: item.at, from: item.from, files: item.files.map(function (f) { return f.name; }) });
+    kept.sending = kept.sending.filter(function (s) { return s.id !== item.id; }).concat({ id: item.id, asks: item.asks, moved: item.moved, text: item.text, at: item.at, from: item.from, files: item.files.map(function (f) { return f.name; }) });
   });
 }
 function tsForget(taskId, ids) {
@@ -306,7 +308,7 @@ function tsKept(taskId) {
     if (pjFind(known, 'id', s.id) || pjFind(posts, 'ref', s.id)) return;
     var names = (Array.isArray(s.files) ? s.files : []).map(String);
     // The files themselves are gone with the page.
-    var item = { id: s.id, asks: s.asks || s.id, text: s.text, at: Number(s.at) || Date.now(), from: s.from, files: [], lost: names, by: _ts.me, state: 'failed', error: names.length ? '보냈는지 확인하지 못했습니다. 작업에 없으면 파일을 다시 붙여 보내 주세요' : '보냈는지 확인하지 못했습니다' };
+    var item = { id: s.id, asks: s.asks || s.id, text: s.text, at: Number(s.at) || Date.now(), from: s.from, files: [], lost: names, moved: s.moved === true, by: _ts.me, state: 'failed', error: names.length ? '보냈는지 확인하지 못했습니다. 작업에 없으면 파일을 다시 붙여 보내 주세요' : '보냈는지 확인하지 못했습니다' };
     tsHeld(item, (_ts.talks[taskId] || {}).held);
     known.push(item);
   });
@@ -376,12 +378,14 @@ async function tsPost(taskId, key, item) {
     return;
   }
   // Nothing goes out before it is known whose it is: a second try would go with whoever has signed in by then.
-  if (!item.by && !_ts.me) await refreshCsrfToken();
+  if (!item.by && !_ts.me) await _pjAsked;
   item.by = item.by || _ts.me;
   if (!item.by) {
     item.state = 'failed';
     item.error = '누구로 로그인했는지 확인하지 못했습니다';
     if (_ts.at === taskId) tsPaint();
+    // Known later, it may be somebody else by then: it goes when whoever that is presses.
+    refreshCsrfToken();
     return;
   }
   var r = await apiWrite('POST', '/api/dashboard/session/' + encodeURIComponent(key) + '/command', { message: item.text, attachments: files, clientRef: item.id, requestId: item.asks, task: taskId, by: item.by, after: item.from }, CH_WAIT_MS);
@@ -430,8 +434,12 @@ function tsGiveBack(taskId, item, why) {
     _ts.drafts[taskId] = { text: text, files: files };
     pjToast({ title: '작업에 보내지 못했습니다', description: why, tone: 'error', duration: 12000 });
   }
-  tsKeepText(taskId, text);
-  tsDrop(taskId, item);
+  // In one: a browser that is full keeps what it had.
+  _ts.sending[taskId] = (_ts.sending[taskId] || []).filter(function (s) { return s !== item; });
+  tsStore(taskId, function (kept) {
+    kept.text = text;
+    kept.sending = kept.sending.filter(function (s) { return s.id !== item.id; });
+  });
   tsPaint();
 }
 function tsItem(btn) {
@@ -442,7 +450,7 @@ function tsItem(btn) {
 PJ_ACTS.tsRewrite = function (btn) {
   var item = tsItem(btn);
   if (!item || item.state === 'sending') return;
-  var lost = item.state === 'lost' || (item.state === 'failed' && item.lost && item.lost.length);
+  var lost = !item.moved && (item.state === 'lost' || (item.state === 'failed' && item.lost && item.lost.length));
   var names = (item.lost || []).concat(item.files.map(function (f) { return f.name; }));
   tsGiveBack(_ts.at, item, '');
   if (lost) tsStore(_ts.at, function (kept) { kept.again = { id: item.id, text: item.text, files: names, answered: item.state === 'lost' }; });
@@ -457,7 +465,7 @@ PJ_ACTS.tsForgo = function (btn) {
 PJ_ACTS.tsResend = function (btn) {
   var t = tsRow();
   var item = t && tsItem(btn);
-  if (!item || item.state !== 'failed' || (item.lost && item.lost.length)) return;
+  if (!item || item.state !== 'failed' || item.moved || (item.lost && item.lost.length)) return;
   item.state = 'sending';
   tsPaint();
   tsQueue(t.taskId, tsKey(t), item);
@@ -598,6 +606,11 @@ PJ_ACTS.tsPermitAgain = function () {
 function tsWeighs(q) {
   return !!(q.blockedWork || q.stakes || q.reversible === false);
 }
+// One press answers it, as on the dashboard's card (quickChoicesOf): few and short choices, and nothing to weigh.
+function tsQuick(q) {
+  var choices = q.choices || [];
+  return !tsWeighs(q) && typeof q.reversible !== 'boolean' && choices.length > 1 && choices.length < 5 && choices.every(function (c) { return !!c.label && c.label.length <= 16; });
+}
 // What hangs on an answer, as the dashboard's own card and the Slack card say it.
 function tsStakes(q) {
   function line(tone, name, why) {
@@ -629,9 +642,9 @@ function tsAskHtml(t, ask) {
         }).join('') + tsOwn('ts-q-' + i, i) + '</fieldset>';
       }).join('') + '<div class="pj-actions"><button type="button" class="ui-btn is-sm is-primary" data-act="tsChooseAll" data-fk="ask-all">답 보내기</button></div>';
     }
-    var weighs = tsWeighs(q);
+    var quick = tsQuick(q);
     return '<h3>' + esc(q.question) + '</h3>' + (q.context ? '<p>' + esc(q.context) + '</p>' : '') + tsStakes(q) + '<div class="ts-choices">' + (q.choices || []).map(function (c) {
-      if (weighs) return '<label class="ts-choice"><input type="radio" name="ts-q" value="' + escAttr(c.id) + '"><span>' + tsChoiceText(c, c.id === q.recommendedChoiceId) + '</span></label>';
+      if (!quick) return '<label class="ts-choice"><input type="radio" name="ts-q" value="' + escAttr(c.id) + '"><span>' + tsChoiceText(c, c.id === q.recommendedChoiceId) + '</span></label>';
       return '<button type="button" class="ts-choice" data-act="tsChoose" data-id="' + escAttr(c.id) + '" data-fk="' + escAttr('ask:' + c.id) + '">' + tsChoiceText(c, c.id === q.recommendedChoiceId) + '</button>';
     }).join('') + tsOwn('ts-q', 'one') + '</div><div class="pj-actions"><button type="button" class="ui-btn is-sm is-primary" data-act="tsChoose" data-fk="ask-one">답 보내기</button></div>';
   }
@@ -661,6 +674,7 @@ function tsPostHtml(t, p, last) {
   if (p.by === 'person') {
     return '<div class="ch-who"><strong>' + esc(p.name || '') + '</strong>' + (p.fromChat ? '<span>프로젝트 채팅에서</span>' : '') + '<span>' + pjAgo(p.at) + '</span></div>' + (p.text ? '<div class="ch-say">' + esc(p.text) + '</div>' : '')
       + chFiles((p.files || []).map(function (name) { return { name: name }; }))
+      + (p.undelivered && p.mine ? chLine('fail', '작업이 이 지시를 받기 전에 멈췄습니다. Slack 스레드에서 이유를 확인하고 다시 보내 주세요') : '')
       + (p.added ? '<details class="ts-added"><summary>프로젝트가 덧붙인 맥락</summary><p>' + esc(p.added) + '</p></details>' : '');
   }
   return '<div class="ch-who"><strong>작업</strong><span>' + pjAgo(p.at) + '</span></div>' + (p.text ? '<div class="ch-text">' + tsMd(p) + '</div>' : '')
@@ -678,7 +692,7 @@ function tsSending(s) {
   }
   var lost = s.lost && s.lost.length;
   var files = lost ? s.lost.map(function (name) { return { name: name }; }) : s.files;
-  var state = s.state === 'failed' ? chLine('fail', '보내지 못했습니다. ' + s.error, lost ? button('tsRewrite', '다시 쓰기') + button('tsForgo', '지우기') : button('tsResend', '다시 보내기'))
+  var state = s.state === 'failed' ? chLine('fail', '보내지 못했습니다. ' + s.error, lost || s.moved ? button('tsRewrite', '다시 쓰기') + button('tsForgo', '지우기') : button('tsResend', '다시 보내기'))
     : s.state === 'refused' ? chLine('fail', ppOwnerName() + '님이 허락하지 않았거나 답이 없어서 전달하지 않았습니다.', button('tsRewrite', '다시 쓰기') + button('tsForgo', '지우기'))
     : s.state === 'lost' ? chLine('fail', '허락은 받았지만 이 작업의 대기열에 넣지 못했습니다. 하던 일이 끝난 뒤 다시 보내 주세요', button('tsRewrite', '다시 쓰기') + button('tsForgo', '지우기'))
     : s.state === 'held' ? chLine('wait', ppOwnerName() + '님의 허락을 기다립니다. 허락하면 작업에 전달합니다')

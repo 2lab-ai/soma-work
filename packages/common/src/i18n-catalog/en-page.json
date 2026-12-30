@@ -823,6 +823,7 @@
   "슬랙 스레드 없이 대시보드에서만 진행하는 작업": "A task that runs only on the dashboard, with no Slack thread",
   "승인": "Approvals",
   "승인하기": "Approve",
+  "작업이 이 지시를 받기 전에 멈췄습니다. Slack 스레드에서 이유를 확인하고 다시 보내 주세요": "The task stopped before it had this instruction. See why in the Slack thread, and send it again",
   "그사이 다른 계정으로 로그인해서 보내지 않았습니다": "Not sent: someone else has signed in meanwhile",
   "이 브라우저에 전에 쓰다 만 글이 있습니다. 누가 썼는지는 알 수 없습니다.": "This browser has unsent text from before. Nobody can tell who wrote it.",
   "불러오기": "Bring it back",

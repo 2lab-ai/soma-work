@@ -234,6 +234,7 @@ import { sameOrigin } from './dictation-routes';
 import { createLiveTurnPush, type LiveClient } from './live-turn-push';
 import { viewerHosts } from './public-url';
 import { ensureTitleSub, regenerateTitleSub, type TitleSubResult } from './title-sub';
+import { isLastSaid } from './turns-left';
 import {
   fillUiIcons,
   pageTokenAliases,
@@ -2201,8 +2202,8 @@ type CommandHandler = (
   /** #785 — the ref the panel gave its pending copy; the recorded turn carries it back. */
   clientRef?: string,
   /** Z 2026-11-27 — an admin in 관리자 모드 sent it: it runs without the owner's approval. */
-  /** `task`: the one it was written to; its thread may have another by the time it goes in. */
-  opts?: { adminMode?: true; task?: string },
+  /** `task`: the one it was written to; `after`: the answer whose next step it is. Both may be past when it goes in. */
+  opts?: { adminMode?: true; task?: string; after?: string },
 ) => Promise<void>;
 let _stopHandlerFn: StopHandler | null = null;
 let _closeHandlerFn: CloseHandler | null = null;
@@ -2252,7 +2253,13 @@ function answersAnother(key: string, seen: unknown, reply: FastifyReply): boolea
 /** The owner has said yes, and the words are on their way in: this long at most. */
 const LET_IN_MS = 60_000;
 
-const ON_ITS_WAY: ReadonlySet<InstructionStage> = new Set(['queued', 'starting', 'delivered', 'done']);
+const ON_ITS_WAY: ReadonlySet<InstructionStage> = new Set([
+  'queued',
+  'starting',
+  'delivered',
+  'done',
+  'answered',
+]);
 
 /** What became of an instruction that has arrived before under this number, or undefined: it is new. */
 async function sentAlready(
@@ -2281,12 +2288,6 @@ async function sentAlready(
     throw new InstructionRefusedError(503, '저장된 대화를 읽지 못해서 보내지 않았습니다. 잠시 뒤 다시 보내 주세요');
   }
   return turns?.some((turn) => turn.clientRef === ref) ? { ok: true } : undefined;
-}
-
-/** Whether `turnId` is the last thing that was said in the task, the bot's own summary of it aside. */
-async function isLastSaid(session: ConversationSession, turnId: unknown): Promise<boolean> {
-  const turns = session.conversationId ? (await getConversation(session.conversationId))?.turns : undefined;
-  return turns?.filter((turn) => !turn.executiveSummary && turn.rewoundAt === undefined).pop()?.id === turnId;
 }
 
 /**
@@ -6317,7 +6318,7 @@ export async function registerDashboardRoutes(
         const known = ref ? await sentAlready(originalKey, session, ref, sender) : undefined;
         if (known) return known;
         // A next step is for the answer that offered it: nobody has said anything since.
-        if (after !== undefined && !(await isLastSaid(session, after))) {
+        if (after !== undefined && !(typeof after === 'string' && (await isLastSaid(session, after)))) {
           throw new InstructionRefusedError(409, '작업이 그사이 달라져서 보내지 않았습니다. 다시 읽고 골라 주세요');
         }
         if (ref) forgetInstructionRefusal(originalKey, ref);
@@ -6344,7 +6345,11 @@ export async function registerDashboardRoutes(
         // #1466 — the chat under this instruction says what the server did with it: taken, or held for the owner.
         noteInstructionStage(originalKey, ref, waits ? 'approval' : 'received');
         if (_commandHandlerFn) {
-          const opts = typeof task === 'string' ? { ...admin, task } : admin;
+          const meant = {
+            ...(typeof task === 'string' ? { task } : {}),
+            ...(typeof after === 'string' ? { after } : {}),
+          };
+          const opts = Object.keys(meant).length ? { ...admin, ...meant } : admin;
           // #785: the panel's ref rides along only when there is one (the handler's other callers pass four).
           if (opts) await _commandHandlerFn(originalKey, message, files.value, sender, ref, opts);
           else if (ref) await _commandHandlerFn(originalKey, message, files.value, sender, ref);
@@ -6359,6 +6364,7 @@ export async function registerDashboardRoutes(
           throw new InstructionRefusedError(409, '작업이 이 지시를 받기 전에 멈췄습니다. Slack 스레드에서 이유를 확인하고 다시 보내 주세요');
         }
         if (stage === 'same-work') return { ok: true, sameWork: true };
+        if (stage === 'answered') return { ok: true, answer: 'thread' };
         return waits ? { ok: true, pendingApproval: true } : onlyAnswers ? { ok: true, answer: 'thread' } : { ok: true };
       };
       try {

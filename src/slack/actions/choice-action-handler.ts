@@ -6,6 +6,7 @@ import { Logger } from '../../logger';
 import { projectMembershipOf } from '../../projects/turn';
 import type { ConversationSession, UserChoice, UserChoices } from '../../types';
 import { userSettingsStore } from '../../user-settings-store';
+import { askedQuestionOf } from '../asked-question';
 import { ChoiceMessageBuilder } from '../choice-message-builder';
 import type { CompletionMessageTracker } from '../completion-message-tracker';
 import type { SlackApiHelper } from '../slack-api-helper';
@@ -177,10 +178,20 @@ export class ChoiceActionHandler {
     ts: string;
     text: string;
     tellClicker: boolean;
+    /** Whose question it answers: once another is asked there, the answer is for nobody. */
+    session: ConversationSession | undefined;
   }): Promise<void> {
     const say = this.createSayFn(args.channel);
+    const question = askedQuestionOf(args.session);
     await this.ctx.messageHandler(
-      { user: args.userId, channel: args.channel, thread_ts: args.threadTs, ts: args.ts, text: args.text },
+      {
+        user: args.userId,
+        channel: args.channel,
+        thread_ts: args.threadTs,
+        ts: args.ts,
+        text: args.text,
+        ...(question ? { meantFor: { question } } : {}),
+      },
       say,
     );
     if (args.tellClicker) {
@@ -223,6 +234,7 @@ export class ChoiceActionHandler {
           ts: String(Date.now() / 1000),
           text: String(choiceId),
           tellClicker: true,
+          session,
         });
         return;
       }
@@ -940,6 +952,7 @@ export class ChoiceActionHandler {
         ts: String(Date.now() / 1000),
         text: choiceId === CUSTOM_INPUT_CHOICE_ID ? label : String(choiceId),
         tellClicker: false,
+        session,
       });
       return;
     }
@@ -1173,7 +1186,7 @@ export class ChoiceActionHandler {
    * #1474 — the questions of a multi-choice still to answer: with a P3 record of a split form, those of the chunks it
    * still holds (their forms); otherwise all of them.
    */
-  private openQuestionsOf<Q extends { id: string }>(session: ConversationSession, questions: Q[]): Q[] {
+  openQuestionsOf<Q extends { id: string }>(session: ConversationSession, questions: Q[]): Q[] {
     const record = session.actionPanel?.pendingChoice;
     if (record?.kind !== 'multi') return questions;
     const open = new Set<string>();

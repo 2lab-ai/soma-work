@@ -56,6 +56,7 @@ import {
   noteInstructionStage,
 } from './conversation/instruction-progress';
 import { assistantThreadVoice, captureUserMedia, getConversation, recordUserTurn } from './conversation/recorder';
+import { isLastSaid } from './conversation/turns-left';
 import { readWorkLog } from './conversation/work-log';
 import { FileHandler, type ProcessedFile } from './file-handler';
 import { buildIncidentAttemptOutput } from './incident/attempt-output';
@@ -155,6 +156,7 @@ import {
   provenFollowupClick,
   registerFollowupActions,
 } from './slack/actions/followup-actions';
+import { askedQuestionOf } from './slack/asked-question';
 import { createAssistantContainer } from './slack/assistant-container';
 import { buildAutoskillFire } from './slack/autoskill-fire';
 import { requestBotDelete } from './slack/bot-delete-decision';
@@ -2393,6 +2395,13 @@ export class SlackHandler {
       return;
     }
 
+    // Asked here once more, whoever asked before: it may have waited for a word, for Slack or in a line since.
+    if (event.meantFor && !(await this.isStillMeant(event, event.meantFor))) {
+      this.letGoNodeRequest(nodeHold);
+      await this.refuseOutdated(event);
+      return;
+    }
+
     // Shutdown has begun recording its state: DISPATCHING now would start a
     // turn the process is about to kill. The instruction itself is still
     // parked durably — see below.
@@ -3199,6 +3208,8 @@ export class SlackHandler {
       // supposed to finish the active goal never resumed (team-host dev,
       // 2026-10-01 11:25Z).
       this.logger.info('Command consumed the message — no turn to run', { channel, threadTs: originalThreadTs });
+      // Its run ends without the model, and that is no failure: the answer is in the thread.
+      noteInstructionStage(this.resolveFollowupSessionKey(event), event.dashboardClientRef, 'answered');
       return { result: 'safe' };
     }
 
@@ -4823,6 +4834,29 @@ export class SlackHandler {
         error: (error as Error)?.message ?? String(error),
       });
     }
+  }
+
+  /** Whether what the message was written to is still there: the task, the answer it goes on from, the question. */
+  private async isStillMeant(event: MessageEvent, { task, after, question }: NonNullable<MessageEvent['meantFor']>) {
+    const key = this.resolveFollowupSessionKey(event);
+    const now = () => (key ? this.claudeHandler.getSessionByKey(key) : undefined);
+    const session = now();
+    if (after !== undefined && !(session && (await isLastSaid(session, after)))) return false;
+    // After the wait, without one of their own.
+    if (task !== undefined && now()?.taskId !== task) return false;
+    return question === undefined || askedQuestionOf(now()) === question;
+  }
+
+  /** What the message was written to has passed: it does not go in, and the thread that shows it says so. */
+  private async refuseOutdated(event: MessageEvent): Promise<void> {
+    const sessionKey = this.resolveFollowupSessionKey(event);
+    this.logger.info('A message whose task, answer or question has passed was not taken', { sessionKey, ts: event.ts });
+    noteInstructionStage(sessionKey, event.dashboardClientRef, 'refused');
+    await this.slackApi
+      .postSystemMessage(event.channel, '_이 작업이 그사이 다른 것을 기다리게 되어 위의 지시는 전하지 않았습니다._', {
+        threadTs: event.thread_ts,
+      })
+      .catch((error) => this.logger.warn('A message that was not taken was not said to be dropped', { error }));
   }
 
   /** Hold the message for the owner (`ownerApprovalHold` decided it): ask, tell the thread. */

@@ -392,6 +392,27 @@ describe('a task of a project, read beside its chat', () => {
       expect(await send({ clientRef: 'pj-0012' })).toEqual([409, { error: expect.stringContaining('멈췄습니다') }]);
     });
 
+    it('that a command took is answered in the thread: no turn comes, and nothing failed', async () => {
+      const progress = await import('../instruction-progress');
+      taken.mockImplementation(async () => {
+        progress.noteInstructionStage(KEY, 'pj-0015', 'starting', 1, 3);
+        progress.noteInstructionStage(KEY, 'pj-0015', 'answered');
+        progress.noteInstructionRunEnded(KEY, 'pj-0015', 3);
+      });
+      expect(await send({ message: '/compact', clientRef: 'pj-0015' })).toEqual([200, { ok: true, answer: 'thread' }]);
+      expect(await send({ message: '/compact', clientRef: 'pj-0015' })).toEqual([200, { ok: true }]);
+      expect(taken).toHaveBeenCalledTimes(1);
+    });
+
+    it('that is on record though the model never had it says so', async () => {
+      const progress = await import('../instruction-progress');
+      ask('a', { clientRef: 'pj-0016' });
+      progress.noteInstructionStage(KEY, 'pj-0016', 'starting', 1, 3);
+      expect((await read()).body.posts[0]).not.toHaveProperty('undelivered');
+      progress.noteInstructionRunEnded(KEY, 'pj-0016', 3);
+      expect((await read()).body.posts[0]).toMatchObject({ id: 'a', undelivered: true });
+    });
+
     it('sent again while its turn is being prepared, it is not given a second time', async () => {
       const progress = await import('../instruction-progress');
       progress.noteInstructionStage(KEY, 'pj-0014', 'starting', 1, 4);
@@ -410,6 +431,19 @@ describe('a task of a project, read beside its chat', () => {
       ask('c');
       expect(await send({ after: 'b' })).toEqual([409, { error: expect.stringContaining('달라져서') }]);
       expect(taken).toHaveBeenCalledTimes(1);
+      // Whoever takes it asks once more: it may wait for somebody's word first.
+      expect(taken.mock.calls[0][5]).toMatchObject({ after: 'b' });
+    });
+
+    it('a next step is of the answer that a rollback, asked for but not run yet, leaves as the last one', async () => {
+      ask('a', { timestamp: 10 });
+      say('b', { timestamp: 20 });
+      ask('c', { timestamp: 30 });
+      say('d', { timestamp: 40 });
+      Object.assign(session as object, { pendingRewind: { keptUntil: 20, requestedAt: 70, label: 'to b' } });
+      expect(ids((await read()).body)).toEqual(['a', 'b']);
+      expect(await send({ after: 'b' })).toEqual([200, { ok: true }]);
+      expect((await send({ after: 'd' }))[0]).toBe(409);
     });
 
     it('sent again while the conversation cannot be read, it is not given a second time', async () => {
@@ -496,6 +530,25 @@ describe('a task of a project, read beside its chat', () => {
     expect((await read()).body.ask).toEqual({ kind: 'card', what: 'plan' });
     Object.assign(session as object, { activityState: 'working' });
     expect((await read()).body.ask).toBeUndefined();
+  });
+
+  it('a form of which a part was answered in Slack asks only for the rest', async () => {
+    const choices = [{ id: '1', label: 'Both' }];
+    const questions = ['q1', 'q2'].map((id) => ({ id, question: id, choices }));
+    Object.assign(session as object, {
+      activityState: 'waiting',
+      actionPanel: {
+        channelId: 'C0WORK',
+        userId: OWNER,
+        waitingForChoice: true,
+        pendingQuestion: { type: 'user_choices', question: '', questions },
+      },
+    });
+    const asked = async () => (await read()).body.ask.question.questions.map(({ id }: { id: string }) => id);
+    expect(await asked()).toEqual(['q1', 'q2']);
+    const { setOpenQuestions } = await import('../../slack/asked-question');
+    setOpenQuestions((_session, all) => all.filter(({ id }) => id !== 'q1'));
+    expect(await asked()).toEqual(['q2']);
   });
 
   it('a closed one: its conversation from the record, and no session to send to', async () => {

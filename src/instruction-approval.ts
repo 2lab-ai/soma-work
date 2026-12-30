@@ -279,6 +279,8 @@ function heldKey(held: HeldInstruction): string | undefined {
 
 export class InstructionApprovals {
   private readonly requests: Map<string, InstructionApprovalRequest>;
+  /** Said yes to, and not handed over yet: the thread and the owner's message are told first. */
+  private readonly releasing = new Set<string>();
   private readonly now: () => number;
   private readonly ttlMs: number;
 
@@ -403,9 +405,11 @@ export class InstructionApprovals {
       .flatMap((r) => {
         const state = r.status === 'approved' ? 'approved' : this.isLive(r) ? 'asked' : 'refused';
         const refs = r.held.map((held) => held.event.dashboardClientRef);
+        // On its way as long as Slack takes to be told of the yes: that is not lost, and not to be sent again.
+        const decidedAt = this.releasing.has(r.requestId) ? this.now() : r.decidedAt;
         return refs
           .filter((ref) => typeof ref === 'string')
-          .map((ref) => ({ ref, state, ...(r.decidedAt ? { decidedAt: r.decidedAt } : {}) }) as const);
+          .map((ref) => ({ ref, state, ...(decidedAt ? { decidedAt } : {}) }) as const);
       });
   }
 
@@ -721,7 +725,9 @@ export class InstructionApprovals {
     }
     this.deps.broadcast?.();
     logger.info('Instruction approval answered', { requestId, decision, surface, held: request.held.length });
-    return { ok: true, decision, request, done: this.afterAnswer(request, notes) };
+    if (request.status === 'approved') this.releasing.add(requestId);
+    const done = this.afterAnswer(request, notes).finally(() => this.releasing.delete(requestId));
+    return { ok: true, decision, request, done };
   }
 
   /** Is there still something to run the words in: the owner's session, or a project of theirs that takes work? */

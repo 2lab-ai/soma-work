@@ -32,7 +32,7 @@ export type DashboardInject = (
   attachments: NewTaskAttachment[],
   actorUserId: string | undefined,
   clientRef: string | undefined,
-  extra: { onAccepted: () => void; adminMode?: true; task?: string },
+  extra: { onAccepted: () => void; adminMode?: true; task?: string; after?: string },
 ) => Promise<unknown>;
 
 /** What the dashboard's command route calls: the page hears once its message is taken, not once its turn has ended. */
@@ -45,7 +45,7 @@ export function dashboardCommand(
   attachments: NewTaskAttachment[],
   actorUserId?: string,
   clientRef?: string,
-  opts?: { adminMode?: true; task?: string },
+  opts?: { adminMode?: true; task?: string; after?: string },
 ) => Promise<void> {
   return (sessionKey, message, attachments, actorUserId, clientRef, opts) =>
     acceptedOrSettled(
@@ -54,6 +54,7 @@ export function dashboardCommand(
           onAccepted,
           ...(opts?.adminMode ? { adminMode: true as const } : {}),
           ...(opts?.task ? { task: opts.task } : {}),
+          ...(opts?.after ? { after: opts.after } : {}),
         }),
       (error) => onLateError(sessionKey, error),
     );
