@@ -8510,6 +8510,10 @@ ui-breadcrumbs.pa-path { flex: 1 1 auto; min-width: 0; }
   overflow-wrap: anywhere;
 }
 .panel-header { flex-wrap: wrap; row-gap: 8px; }
+/* onCutOff: docked, the toast says it. */
+.panel-cutoff { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 16px; border-bottom: 1px solid var(--tint-wait-line); background: var(--tint-wait-soft); color: var(--tint-wait-fg); font-size: 13px; }
+.panel-cutoff[hidden] { display: none; }
+@media (min-width: 840px) { .panel-cutoff { display: none; } }
 /* The owner pill (SSOT 2026-11-04): top right, before the deck and ✕, centred on them (the header's top line). It gives
    way before the title does (shrinks to its ellipsis from 28% of the row, 120px at most); the kit's display: inline-block must not
    beat [hidden]. */
@@ -9941,6 +9945,7 @@ ${INSTRUCTION_HISTORY_CSS}
          task's common surface on top, then the agent tabs (sticky) and the focused
          agent's tab: Tasks, then the section tabs 에이전트 트리 · 작업 로그 · 지시와 답변,
          each with its own scroll box. -->
+    <div class="panel-cutoff" id="panel-cutoff" role="alert" hidden><span>받지 못한 내용이 있어요</span><button type="button" class="ui-btn is-sm" onclick="cutOffReload()">새로고침</button></div>
     <div class="panel-body" id="panel-body">
     <div class="panel-scroll" id="panel-scroll">
       <section class="panel-surface" id="panel-surface" aria-label="작업 정보">
@@ -11221,13 +11226,8 @@ function acQuestionId(q) {
   // #1073 — its decision lines are part of its meaning (other stakes or another verdict is another card).
   // Keyed on the raw fields, not the rendered labels (the display language rewrites those).
   if (decisionLines(q).length) parts.push([q.blockedWork || '', q.stakes || '', q.reversible === undefined ? '' : q.reversible, q.reversibleWhy || '']);
+  if (q.askRef) parts.push(q.askRef);
   return 'q|' + JSON.stringify(parts);
-}
-// The state of the answer to what a session asks now. One given to an ask before it is over with that: a page that
-// reads slowly may not have had the board in between, and the same words asked again have the same id.
-function acAnswerOf(key, q) {
-  var st = _acState[key] && _acState[key][acQuestionId(q)];
-  return st && st.ask === (q.askRef || '') ? st : null;
 }
 // pendingQuestion (single choice) → the card's data. The choices read as
 // before ("1. label", the recommended marker stripped). #917 — the last option
@@ -11255,7 +11255,7 @@ function acQuestionData(s, q) {
   if (rec) d.recommendedId = String(rec);
   var lock = acQuestionLock(s);
   if (lock) d.canAnswer = lock;
-  var st = acAnswerOf(s.key, q);
+  var st = _acState[s.key] && _acState[s.key][id];
   if (st) d.state = st;
   return d;
 }
@@ -11271,7 +11271,7 @@ function acEvict(key, s) {
   var list = (s && s.pendingPermissions) || [];
   for (var i = 0; i < list.length; i++) keep['p|' + list[i].approvalId] = true;
   var q = s && s.pendingQuestion;
-  if (q && q.type === 'user_choice' && q.choices) keep[acQuestionId(q)] = !!acAnswerOf(key, q);
+  if (q && q.type === 'user_choice' && q.choices) keep[acQuestionId(q)] = true;
   var gd = s && s.pendingGoalDecision;
   if (gd && gd.decisionId) keep['g|' + gd.decisionId] = true;
   var ia = (s && s.pendingInstructionApprovals) || [];
@@ -12658,11 +12658,10 @@ async function answerChoice(key, qid, choiceId, text) {
     for (var i = 0; i < q.choices.length; i++) if (String(q.choices[i].id) === choiceId) c = q.choices[i];
     if (!c) return null;
   }
-  var ask = q.askRef || '';
-  var cur = acAnswerOf(key, q);
+  var states = _acState[key] || (_acState[key] = Object.create(null));
+  var cur = states[qid];
   if (cur && (cur.status === 'sending' || cur.status === 'resolved')) return cur;
-  var sending = own ? { status: 'sending', ask: ask } : { status: 'sending', choiceId: choiceId, ask: ask };
-  (_acState[key] || (_acState[key] = Object.create(null)))[qid] = sending;
+  states[qid] = own ? { status: 'sending' } : { status: 'sending', choiceId: choiceId };
   acRepaint(key);
   var label = own || stripRecommendedMarker(c.label);
   var st;
@@ -12677,13 +12676,12 @@ async function answerChoice(key, qid, choiceId, text) {
     console.error('Answer choice error', e);
     st = { status: 'error', message: '네트워크 오류 — 다시 시도하세요', retry: true };
   }
-  st.ask = ask;
   // Kept only while the session still asks this question: once a push took it
   // away (answered here or in Slack), a late result would otherwise answer the
   // next identical question.
   var nq = _sessionCache[key] && _sessionCache[key].pendingQuestion;
-  if (nq && nq.type === 'user_choice' && nq.choices && acQuestionId(nq) === qid && (nq.askRef || '') === ask) (_acState[key] || (_acState[key] = Object.create(null)))[qid] = st;
-  else if (_acState[key] && _acState[key][qid] === sending) acDrop(key, qid);
+  if (nq && nq.type === 'user_choice' && nq.choices && acQuestionId(nq) === qid) (_acState[key] || (_acState[key] = Object.create(null)))[qid] = st;
+  else acDrop(key, qid);
   acRepaint(key);
   return st;
 }
@@ -14571,6 +14569,25 @@ async function uqRunOnNode(item, nodeId) {
   }
 }
 
+// The asks that another has followed on this page. A page that reads slowly has boards on their way, and a board that was
+// asked for may be built before one that is here: a card that still asks one of these is older than the one that is held.
+var _asksOver = Object.create(null);
+function newerCard(s) {
+  var kids = s.epic && Array.isArray(s.epic.children) ? s.epic.children : [];
+  for (var k = 0; k < kids.length; k++) if (kids[k] && kids[k].key) kids[k] = newerCard(kids[k]);
+  var held = _sessionCache[s.key];
+  var is = s.pendingQuestion && s.pendingQuestion.askRef;
+  var was = held && held.pendingQuestion && held.pendingQuestion.askRef;
+  if (!is || !was || is === was) return s;
+  if (_asksOver[is]) return held;
+  _asksOver[was] = true;
+  return s;
+}
+function newerCards(board) {
+  ['working', 'waiting', 'idle', 'closed'].forEach(function(col) {
+    if (board[col]) board[col] = board[col].map(newerCard);
+  });
+}
 function renderBoard(board, partial) {
   // Partial: anything painted before the board is certified — this instance's
   // cards under the error, or re-rendered during 다시 시도 — is never announced as
@@ -14579,6 +14596,7 @@ function renderBoard(board, partial) {
   if (partial === undefined) partial = _boardLoad !== 'ready';
   // The task card's finish (card-finish-client.ts) once, after the board and every CRON lane box are painted.
   if (typeof cardFinishHold === 'function') cardFinishHold(true);
+  if (typeof newerCards === 'function') newerCards(board);
   _sessionCache = Object.create(null); // Clear stale cache each render cycle
   // Populate cache from the entire board first so the env-palette pass
   // (which reads every card's environment) and the per-card renders share
@@ -20179,7 +20197,7 @@ function quickChoicesOf(q) {
 function quickChoiceHtml(s, q, onFace) {
   var qid = acQuestionId(q);
   var lock = acQuestionLock(s);
-  var st = acAnswerOf(s.key, q);
+  var st = _acState[s.key] && _acState[s.key][qid];
   var sending = !!(st && st.status === 'sending');
   var rec = resolveRecommendedId(q.recommendedChoiceId, q.choices);
   var key = escAttr(s.key);
@@ -20197,7 +20215,8 @@ function quickChoiceHtml(s, q, onFace) {
   var note = st && st.status === 'error' ? '<div class="card-quick-note" role="alert">' + esc(st.message || '보내지 못했어요') + '</div>'
     : st && st.status === 'resolved' ? '<div class="card-quick-note">답을 보냈어요</div>' : '';
   var text = onFace === true ? '' : '<div class="card-question-text">' + esc(q.question || '') + '</div>';
-  return '<div class="card-question card-quick" role="group" aria-label="' + escAttr(q.question || '') + '">' + text + '<div class="card-quick-row">' + buttons + '</div>' + note + '</div>';
+  // Keyed: a button that has the focus is never made the button of another question.
+  return '<div class="card-question card-quick" data-mk="quick|' + id + '" role="group" aria-label="' + escAttr(q.question || '') + '">' + text + '<div class="card-quick-row">' + buttons + '</div>' + note + '</div>';
 }
 function cardQuickAnswer(btn) {
   if (!btn || btn.disabled) return;
@@ -20473,8 +20492,7 @@ function autoOpenWhenDefined() {
     setTimeout(autoOpenDecisions, 0);
   });
 }
-// The decision a card asks for now ('' = none): a waiting plan (by revision), or a simple question (by its words, and
-// which time they were asked).
+// The decision a card asks for now ('' = none): a waiting plan (by revision), or a simple question (by its id).
 function decisionSigOf(s) {
   if (!s) return '';
   var tp = s.taskPlan;
@@ -23223,24 +23241,14 @@ function mcFormId(s, q) {
       return decisionLines(x).length
         ? [x.id, x.question, [x.blockedWork || '', x.stakes || '', x.reversible === undefined ? '' : x.reversible, x.reversibleWhy || '']]
         : [x.id, x.question];
-    })]);
+    })].concat(q.askRef ? [q.askRef] : []));
 }
 // The session's form state, reset when its question is another one.
 function mcStateOf(s, q) {
-  var st = _mcState[s.key];
-  if (st && mcIsOf(st, s, q)) return st;
   var id = mcFormId(s, q);
-  var ask = q.askRef || '';
-  // form: the element's id, by which it keeps what is written in it: one for as long as this state lives.
-  return _mcState[s.key] = { id: id, form: id + '|' + ask, ask: ask, all: JSON.stringify(q.questions), answers: {} };
-}
-// Is it the state of what the session asks now? A page that reads slowly may see the same words asked again without the
-// board in between, on which nothing was asked. What was sent, or refused, is over with the ask it was sent to. What is
-// only being written stays while all that is asked is the same, each choice too: a pick is kept by its number.
-function mcIsOf(st, s, q) {
-  if (st.id !== mcFormId(s, q)) return false;
-  if (st.ask === (q.askRef || '')) return true;
-  return !st.sending && !st.sent && !st.error && st.all === JSON.stringify(q.questions);
+  var st = _mcState[s.key];
+  if (!st || st.id !== id) st = _mcState[s.key] = { id: id, answers: {} };
+  return st;
 }
 // pendingQuestion (user_choices) → the element's data. A choice reads as its
 // label (the recommended marker stripped) — the element numbers the choices
@@ -23251,7 +23259,7 @@ function mcIsOf(st, s, q) {
 function mcFormData(s, q) {
   var st = mcStateOf(s, q);
   var d = {
-    id: st.form,
+    id: st.id,
     title: String(q.title || q.question || '\\uBCF5\\uC218 \\uC9C8\\uBB38'),
     questions: (q.questions || []).map(function(item) {
       var rec = resolveRecommendedId(item.recommendedChoiceId, item.choices);
@@ -23300,7 +23308,7 @@ function mcEvict() {
   for (var key in _mcState) {
     var s = _sessionCache[key];
     var q = s && s.pendingQuestion;
-    if (!q || q.type !== 'user_choices' || !q.questions || !mcIsOf(_mcState[key], s, q)) delete _mcState[key];
+    if (!q || q.type !== 'user_choices' || !q.questions || _mcState[key].id !== mcFormId(s, q)) delete _mcState[key];
   }
 }
 // The answers as the element reports them → the seed it is handed back.
@@ -23343,7 +23351,7 @@ function renderMultiChoiceCard(s, faceSummary) {
   }
   var total = q.questions.length;
   var st = _mcState[s.key];
-  var answers = st && mcIsOf(st, s, q) ? st.answers : {};
+  var answers = st && st.id === mcFormId(s, q) ? st.answers : {};
   var answered = 0;
   for (var i = 0; i < total; i++) {
     if (answers[q.questions[i].id]) answered++;
@@ -23371,9 +23379,12 @@ function renderMultiChoicePanel(s) {
     return;
   }
   var el = container.firstElementChild;
-  if (!el || el.tagName !== 'UI-CHOICE-FORM') {
+  var id = mcFormId(s, q);
+  // One element per question: what has the focus in it, or is being written, is never another one's.
+  if (!el || el.tagName !== 'UI-CHOICE-FORM' || el._mcId !== id) {
     container.innerHTML = '';
     el = document.createElement('ui-choice-form');
+    el._mcId = id;
     el.className = 'mc-form';
     el.setAttribute('lang', document.documentElement && document.documentElement.lang === 'en' ? 'en' : 'ko');
     container.appendChild(el);
@@ -23523,7 +23534,6 @@ async function mcSend(key, url, body) {
   if (st) {
     if (st.sending || st.sent) return;
     st.sending = true;
-    st.ask = q.askRef || '';
     st.error = '';
     mcSettle(key, '');
   }
@@ -23826,19 +23836,27 @@ function onServerBuild(serverBuild) {
 
 // This page did not read, and its socket was cut off with all that waited for it (page-socket.ts). The board that comes
 // with the next one is whole, but the turns, files and calls in between are not in it: only a reload brings those, when
-// the reader wants it.
+// the reader wants it. On a phone the open card is a modal sheet, over the toasts: it says so itself (#panel-cutoff).
 function onCutOff() {
+  cutOffSay('받지 못한 내용이 있어요', '연결이 느려 끊긴 동안 온 내용은 새로고침해야 보여요. 쓰던 내용이 있으면 보낸 뒤 새로고침하세요.');
+}
+function cutOffSay(inCard, description) {
+  var line = document.getElementById('panel-cutoff');
+  if (line) {
+    line.firstElementChild.textContent = inCard;
+    line.hidden = false;
+  }
   dashToast(
-    {
-      id: 'cut-off',
-      title: '받지 못한 내용이 있어요',
-      description: '연결이 느려 끊긴 동안 온 내용은 새로고침해야 보여요. 쓰던 내용이 있으면 보낸 뒤 새로고침하세요.',
-      tone: 'warning',
-      duration: 0,
-      action: { id: 'reload', label: '새로고침' },
-    },
-    function() { location.reload(); },
+    { id: 'cut-off', title: '받지 못한 내용이 있어요', description: description, tone: 'warning', duration: 0, action: { id: 'reload', label: '새로고침' } },
+    cutOffReload,
   );
+}
+function cutOffReload() {
+  // What was just sent may still be read from the disk or be on its way: it would go with the page.
+  if (_pcSending || _pcInFlight > 0) {
+    var wait = '보내는 중인 지시가 있어요. 다 보낸 뒤 새로고침하세요.';
+    cutOffSay(wait, wait);
+  } else location.reload();
 }
 
 // ── WebSocket ──
@@ -23970,6 +23988,7 @@ function connectWs() {
         // next full board push) lands immediately without rebuilding the node
         // (an open card stays open). The column is the one the card is drawn in.
         var updatedKey = msg.session.key;
+        if (typeof newerCard === 'function') msg.session = newerCard(msg.session);
         _sessionCache[updatedKey] = msg.session;
         if (typeof followupReconcile === 'function') followupReconcile(msg.session);
         acEvict(updatedKey, msg.session);

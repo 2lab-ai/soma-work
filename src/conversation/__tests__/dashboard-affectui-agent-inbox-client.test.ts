@@ -1262,7 +1262,6 @@ describe('D10 — one primary button per open card', () => {
         // affectUI batch 1: the prompts and the single-choice question are <ui-approval-card> slots.
         'acSlotHtml',
         'acQuestionId',
-        'acAnswerOf',
         'acPermissionsHtml',
         'acGoalDecisionHtml',
         'acInstructionApprovalsHtml',
@@ -1400,7 +1399,7 @@ describe('D10 — one primary button per open card', () => {
     let sibling = false;
     const load1 = (viewer: string) =>
       load<{ renderMultiChoiceCard(s: unknown, f: string): string }>(
-        ['esc', 'escJs', 'renderMultiChoiceCard', 'mcFormId', 'mcIsOf', 'decisionLines'],
+        ['esc', 'escJs', 'renderMultiChoiceCard', 'mcFormId', 'decisionLines'],
         [],
         { _mcState: {}, console, currentUserId: viewer, isSiblingSession: () => sibling },
       ).renderMultiChoiceCard;
@@ -1482,7 +1481,6 @@ describe('D10 — the open card renders one approval card per prompt; only what 
         'acPermissionLock',
         'acSlotHtml',
         'acQuestionId',
-        'acAnswerOf',
         'acPermissionsHtml',
         'acGoalDecisionHtml',
         'acInstructionApprovalsHtml',

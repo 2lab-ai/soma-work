@@ -96,6 +96,16 @@ describe('sendToPage', () => {
     expect(socket.terminate).not.toHaveBeenCalled();
   });
 
+  it('lets go of what waits for a socket that is being closed too, and says nothing of it', () => {
+    const cutOff = vi.fn();
+    socket.bufferedAmount = PAGE_BACKLOG_MAX + 1;
+    sendToPage(socket, 'the last one', undefined, cutOff);
+    socket.readyState = 2;
+    vi.advanceTimersByTime(PAGE_LATE_MS);
+    expect(socket.terminate).toHaveBeenCalledTimes(1);
+    expect(cutOff).not.toHaveBeenCalled();
+  });
+
   it('says of no page that it was cut off whose socket closed by itself with something still waiting', () => {
     const cutOff = vi.fn();
     socket.bufferedAmount = PAGE_BACKLOG_MAX + 1;

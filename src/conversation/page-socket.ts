@@ -19,6 +19,7 @@ export const PAGE_LATE_MS = 2_000;
 export const PAGE_BACKLOG_LIMIT = 64 * 1024 * 1024;
 
 const OPEN = 1;
+const CLOSED = 3;
 
 /** The part of a `ws` socket this needs. */
 export interface PageSocket {
@@ -44,17 +45,20 @@ export function sendToPage(socket: PageSocket, data: string, sent?: () => void, 
   const cutIfOver = (most: number): boolean => {
     const waiting = socket.bufferedAmount;
     // One that has closed meanwhile still counts what it never sent.
-    if (waiting <= most || socket.readyState !== OPEN) return false;
+    if (waiting <= most || socket.readyState === CLOSED) return false;
     clearTimeout(late.get(socket));
     late.delete(socket);
-    logger.info('A page reads too slowly — its socket is cut off, and the page opens it again', { waiting });
-    cutOff?.();
+    // One that is being closed holds what waits for it until the page has read it; the page is not told of that.
+    if (socket.readyState === OPEN) {
+      logger.info('A page reads too slowly — its socket is cut off, and the page opens it again', { waiting });
+      cutOff?.();
+    }
     // Not close(): that waits its turn behind everything the page has not read.
     socket.terminate();
     return true;
   };
   // Before it is sent: one message that is larger by itself is no backlog.
-  if (cutIfOver(PAGE_BACKLOG_LIMIT)) return;
+  if (socket.readyState === OPEN && cutIfOver(PAGE_BACKLOG_LIMIT)) return;
   socket.send(data, sent);
   if (socket.bufferedAmount <= PAGE_BACKLOG_MAX || socket.readyState !== OPEN || late.has(socket)) return;
   const timer = setTimeout(() => {

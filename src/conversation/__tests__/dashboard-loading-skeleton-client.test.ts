@@ -220,11 +220,14 @@ function boardFlow(cardOf?: (s: { key: string }, col: string) => unknown, over: 
       'placeCard',
       'viewCardOf',
       'syncHasCards',
+      'newerCard',
+      'newerCards',
       'renderBoard',
       ...BOARD_FNS,
     ],
     [
       'BOARD_LABELS',
+      '_asksOver',
       '_epicKidsDrawn',
       '_cardHost',
       '_cardCol',
@@ -308,6 +311,23 @@ const flowBoard = () => {
   const s = (key: string) => ({ key, lastActivity: at });
   return { waiting: [s('w1')], working: [s('r1'), s('r2')], idle: [], closed: [] };
 };
+
+describe('a board that was built before the one that is drawn', () => {
+  it('does not bring back a question that another has followed', () => {
+    const drawn: string[] = [];
+    const h = boardFlow((s, col) => {
+      drawn.push((s as { pendingQuestion?: { askRef: string } }).pendingQuestion?.askRef ?? '');
+      return { id: s.key, title: s.key, status: col, bodyMode: 'slot' };
+    });
+    const asks = (askRef: string) => {
+      const card = { key: 'w1', lastActivity: new Date().toISOString(), pendingQuestion: { askRef } };
+      drawn.length = 0;
+      h.m.renderBoard({ waiting: [card], working: [], idle: [], closed: [] }, false);
+      return drawn[0];
+    };
+    expect([asks('first'), asks('second'), asks('first')]).toEqual(['first', 'second', 'second']);
+  });
+});
 
 describe('[T2] board — skeleton until the first board paints', () => {
   it('the served board starts loading: the element is handed load "loading", three empty columns, no announcement', () => {

@@ -764,6 +764,7 @@
   "새로고침": "Refresh",
   "새로고침해야 최신 화면과 응답 선택지가 보여요. 쓰던 내용을 보낸 뒤 새로고침하세요.": "Refresh to see the latest screen and answer options. Send what you're working on first, then refresh.",
   "받지 못한 내용이 있어요": "Some updates did not arrive",
+  "보내는 중인 지시가 있어요. 다 보낸 뒤 새로고침하세요.": "An instruction is still being sent. Reload once it is sent.",
   "연결이 느려 끊긴 동안 온 내용은 새로고침해야 보여요. 쓰던 내용이 있으면 보낸 뒤 새로고침하세요.": "The slow connection was cut off, and what came meanwhile shows only after a reload. Send anything you are writing, then reload.",
   "샌드박스 끄기": "Turn off sandbox",
   "샌드박스 안에서 모든 도메인으로 나갈 수 있습니다.": "The sandbox will be able to connect to any domain.",

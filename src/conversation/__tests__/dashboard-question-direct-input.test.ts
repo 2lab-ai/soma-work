@@ -62,7 +62,6 @@ const BASE_FNS = [
   'escAttr',
   'acQuestionLock',
   'acQuestionId',
-  'acAnswerOf',
   'decisionLines',
   'stripRecommendedMarker',
   'resolveRecommendedId',
@@ -115,10 +114,7 @@ describe('client — the single-choice question takes direct input (#917)', () =
         },
       },
     );
-    const qid = load<{ acQuestionId(q: unknown): string }>(
-      ['acQuestionId', 'acAnswerOf', 'decisionLines'],
-      [],
-    ).acQuestionId(Q);
+    const qid = load<{ acQuestionId(q: unknown): string }>(['acQuestionId', 'decisionLines'], []).acQuestionId(Q);
     const st = await c.answerChoice('inst::C1:t1', qid, '', '  스테이징에 먼저 배포해  ');
     expect(posts).toEqual([
       [

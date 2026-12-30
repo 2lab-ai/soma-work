@@ -412,19 +412,51 @@ describe('dashboard build skew — a failed note stops holding the reload once i
 });
 
 describe('a page whose socket was cut off (page-socket.ts) — what waited for it comes only with a reload', () => {
-  it('says so until the reader reloads, and does not do it itself', () => {
+  function cutOff(sending: { _pcSending: boolean; _pcInFlight: number }) {
     const toasts: any[] = [];
     let reloads = 0;
-    load<{ onCutOff: () => void }>(['onCutOff'], {
+    const line = { hidden: true, firstElementChild: { textContent: '' } };
+    const page = load<{ onCutOff(): void; cutOffReload(): void }>(['onCutOff', 'cutOffSay', 'cutOffReload'], {
+      document: { getElementById: (id: string) => (id === 'panel-cutoff' ? line : null) },
       dashToast: (toast: unknown, press: () => void) => toasts.push({ toast, press }),
       location: { reload: () => (reloads += 1) },
-    }).onCutOff();
+      ...sending,
+    });
+    page.onCutOff();
+    return { ...page, toasts, line, reloads: () => reloads };
+  }
+
+  it('says so until the reader reloads, and does not do it itself', () => {
+    const { toasts, reloads } = cutOff({ _pcSending: false, _pcInFlight: 0 });
     expect(toasts).toMatchObject([
       { toast: { id: 'cut-off', title: '받지 못한 내용이 있어요', duration: 0, action: { id: 'reload' } } },
     ]);
-    expect(reloads).toBe(0);
+    expect(reloads()).toBe(0);
     toasts[0].press();
-    expect(reloads).toBe(1);
+    expect(reloads()).toBe(1);
+  });
+
+  it('says so in the open card too, which is over the toasts on a phone', () => {
+    const { line } = cutOff({ _pcSending: false, _pcInFlight: 0 });
+    expect(line).toEqual({ hidden: false, firstElementChild: { textContent: '받지 못한 내용이 있어요' } });
+    const markup = TEMPLATE.slice(TEMPLATE.indexOf('id="panel-cutoff"'));
+    expect(markup.slice(0, markup.indexOf('</div>'))).toMatch(
+      /role="alert" hidden>.*onclick="cutOffReload\(\)">새로고침</,
+    );
+    expect(TEMPLATE.indexOf('id="panel-cutoff"')).toBeGreaterThan(TEMPLATE.indexOf('id="slide-panel"'));
+    expect(TEMPLATE.indexOf('id="panel-cutoff"')).toBeLessThan(TEMPLATE.indexOf('id="panel-body"'));
+  });
+
+  it.each([
+    ['files are being read for an instruction', { _pcSending: true, _pcInFlight: 0 }],
+    ['an instruction is on its way', { _pcSending: false, _pcInFlight: 1 }],
+  ])('pressed while %s: it waits, and can be pressed again', (_name, sending) => {
+    const { toasts, line, reloads } = cutOff(sending);
+    toasts[0].press();
+    expect(reloads()).toBe(0);
+    expect(toasts[1]).toMatchObject({ toast: { id: 'cut-off', description: expect.stringContaining('보내는 중') } });
+    expect(toasts[1].press).toBe(toasts[0].press);
+    expect(line.firstElementChild.textContent).toContain('보내는 중');
   });
 
   it('it opens every socket as the same page, and hears of it in the hello — a new build reloads it anyway', () => {

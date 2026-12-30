@@ -488,7 +488,6 @@ describe('P3 — the open card follows the plan', () => {
       'cardGoalLine',
       'acSlotHtml',
       'acQuestionId',
-      'acAnswerOf',
       'acPermissionsHtml',
       'acGoalDecisionHtml',
       'acInstructionApprovalsHtml',

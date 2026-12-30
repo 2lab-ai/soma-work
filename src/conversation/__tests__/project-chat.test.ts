@@ -519,7 +519,8 @@ describe('a project’s chat', () => {
       );
       const replies = () => got.filter(({ type }) => type === 'reply').map(({ reply }) => reply?.doing ?? null);
       const turns = () => got.filter(({ type }) => type === 'chat').map(({ chat }) => chat.busy?.turn);
-      return { replies, turns, socket };
+      const order = () => got.map(({ type }) => type).filter((type) => type !== 'view');
+      return { replies, turns, order, socket };
     };
     const chat = chats.chat(project.id);
     await call(OWNER, 'GET');
@@ -538,10 +539,10 @@ describe('a project’s chat', () => {
     await vi.waitFor(() => expect(during.replies()).toEqual(['list_tasks']));
     turn = { ...turn, id: 't-2' };
     active.projectChatChanged(project.id, false);
-    await vi.waitFor(() => {
-      expect(during.turns()).toEqual(['t-1', 't-2']);
-      expect(during.replies()).toEqual(['list_tasks', 'list_tasks']);
-    });
+    await vi.waitFor(() => expect(during.replies()).toEqual(['list_tasks', 'list_tasks']));
+    expect(during.turns()).toEqual(['t-1', 't-2']);
+    // A page drops a reply that comes before its turn.
+    expect(during.order()).toEqual(['chat', 'reply', 'chat', 'reply']);
     back.socket.terminate();
     during.socket.terminate();
   });

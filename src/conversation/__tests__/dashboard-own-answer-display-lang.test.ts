@@ -81,7 +81,7 @@ describe('a typed answer keeps its id on an English page', () => {
     const page = client<{
       answerChoice(key: string, qid: string, choiceId: string, text?: string): Promise<unknown>;
       acQuestionId(q: unknown): string;
-    }>(EN, ['answerChoice', 'acQuestionId', 'acAnswerOf', 'acDrop'], {
+    }>(EN, ['answerChoice', 'acQuestionId', 'acDrop'], {
       MC_CUSTOM_ID: pageVar(EN, 'MC_CUSTOM_ID'),
       _sessionCache: { k: { key: 'k', pendingQuestion: q } },
       _acState: Object.create(null),

@@ -68,7 +68,6 @@ const FNS = [
   'mcSelectionsOf',
   'mcFormId',
   'mcStateOf',
-  'mcIsOf',
   'mcEvict',
   'mcFormData',
   'mcFormEl',
@@ -169,6 +168,7 @@ interface El {
   firstElementChild: El | null;
   shadowRoot: { querySelector(sel: string): El | null } | null;
   getAttribute(name: string): string | null;
+  querySelector(sel: string): El | null;
   appendChild(node: El): El;
   dispatchEvent(e: unknown): boolean;
   click(): void;
@@ -177,6 +177,7 @@ const dom = globalThis as unknown as {
   document: {
     createElement(tag: string): El;
     body: El;
+    activeElement: unknown;
     addEventListener(type: string, fn: (e: unknown) => void): void;
   };
   customElements: { whenDefined(name: string): Promise<unknown> };
@@ -319,9 +320,11 @@ describe('a one-question form’s own answer is the words in its box (real <ui-c
     /** A form on the page, and what the socket brings next: `closed` while the panel shows no question. */
     async function asked(key: string, questions: Question[]) {
       const s = session(key, questions);
+      s.pendingQuestion.askRef = 'ask-1';
       const f = await open(s);
-      const next = async (askRef: string | undefined, closed = false, changed = questions) => {
-        s.pendingQuestion = { ...s.pendingQuestion, questions: changed, askRef };
+      const element = () => container.firstElementChild;
+      const next = async (askRef: string, closed = false) => {
+        s.pendingQuestion = { ...s.pendingQuestion, askRef };
         if (!closed) page.renderMultiChoicePanel(s);
         page.mcEvict();
         await settle();
@@ -333,6 +336,7 @@ describe('a one-question form’s own answer is the words in its box (real <ui-c
       };
       /** Nothing of an earlier answer is on it, and it can be answered. */
       const isNew = async () => {
+        expect(f.$('.cf-error')?.textContent ?? '').toBe('');
         expect(f.box('goal-stall-next')?.value).toBe('');
         expect(f.$('.cf-chip-label')).toBeNull();
         const sent = posts.length;
@@ -341,8 +345,7 @@ describe('a one-question form’s own answer is the words in its box (real <ui-c
         expect(posts).toHaveLength(sent + 1);
         expect(posts[sent].body).toMatchObject(own('goal-stall-next', 'to the new one'));
       };
-      await next('ask-1');
-      return { ...f, next, write, isNew };
+      return { ...f, element, next, write, isNew };
     }
 
     it.each([
@@ -353,10 +356,14 @@ describe('a one-question form’s own answer is the words in its box (real <ui-c
       const f = await asked(`taken-${questions.length}-${closed}`, questions);
       await f.write('to the first', 'yes');
       await f.press('.cf-submit');
+      const first = f.element();
       await f.next('ask-1');
       expect(f.$('.cf-submit')).toBeNull();
+      expect(f.element()).toBe(first);
       await f.next('ask-2', closed);
       if (closed) await f.next('ask-2');
+      // Another element: a control that has the focus in the first is not one of the second.
+      expect(f.element()).not.toBe(first);
       await f.isNew();
     });
 
@@ -372,34 +379,15 @@ describe('a one-question form’s own answer is the words in its box (real <ui-c
       await f.press('.cf-submit');
       answered = Promise.resolve();
       await f.next('ask-2');
-      expect(f.$('.cf-error')?.textContent ?? '').toBe('');
-      await f.isNew();
-      await f.next('ask-3');
       release();
       await settle();
       await f.isNew();
     });
 
-    it('what is being written stays: the reader has the same question before them', async () => {
-      const f = await asked('writing', TWO);
-      await f.write('half a thought', 'yes');
-      await f.next('ask-2');
-      await f.next('ask-1');
-      await f.next('ask-2');
-      expect(f.$('.cf-chip-label')?.textContent).toContain('half a thought');
-      await f.press('.cf-submit');
-      expect(posts).toHaveLength(1);
-      // It was the second that took it.
-      await f.next('ask-2');
-      expect(f.$('.cf-submit')).toBeNull();
-    });
-
     it('a pick does not become the choice that has its number now', async () => {
       const f = await asked('renumbered', TWO);
       await f.press('.cf-choice[data-choice="2"]');
-      const [first, second] = TWO;
-      const choices = first.choices.map((choice) => ({ ...choice, label: `${choice.label}, 이번에는 다른 일` }));
-      await f.next('ask-2', false, [{ ...first, choices }, second]);
+      await f.next('ask-2');
       expect(f.$('.cf-chip-label')).toBeNull();
       await f.press('.cf-submit');
       expect(posts).toEqual([]);
@@ -465,5 +453,36 @@ describe('the reported case on the English page as served (real <ui-choice-form>
     } finally {
       page = KO;
     }
+  });
+});
+
+describe('the quick answers on a card', () => {
+  const board = new Function(
+    '_acState',
+    'acQuestionLock',
+    `${['esc', 'escAttr', 'acQuestionId', 'decisionLines', 'stripRecommendedMarker', 'resolveRecommendedId', 'quickChoiceHtml', 'domKeyOf', 'domMorph', 'domKeyLater', 'domMorphChildren', 'morphInnerHtml'].map((f) => pageFn(KO_PAGE, f)).join('\n')}\nreturn { quickChoiceHtml, morphInnerHtml };`,
+  )({}, () => '') as { quickChoiceHtml(s: object, q: object): string; morphInnerHtml(el: El, html: string): void };
+
+  it('a button that has the focus does not become the button of the next question', () => {
+    const face = dom.document.createElement('div');
+    dom.document.body.appendChild(face);
+    const draw = (askRef: string, yes: string) => {
+      const choices = [
+        { id: '1', label: yes },
+        { id: '2', label: 'No' },
+      ];
+      const html = board.quickChoiceHtml({ key: 'k' }, { type: 'user_choice', question: 'Go on?', choices, askRef });
+      board.morphInnerHtml(face, `<p>Title</p>${html}`);
+      return face.querySelector('[data-quick-choice="1"]') as El & { focus(): void; isConnected: boolean };
+    };
+    const first = draw('ask-1', 'Yes');
+    first.focus();
+    // Drawn again, it stays the same button, with the focus.
+    expect(draw('ask-1', 'Yes')).toBe(first);
+    expect(dom.document.activeElement).toBe(first);
+    const second = draw('ask-2', 'Deploy');
+    expect(second).not.toBe(first);
+    expect(first.isConnected).toBe(false);
+    expect(dom.document.activeElement).not.toBe(second);
   });
 });

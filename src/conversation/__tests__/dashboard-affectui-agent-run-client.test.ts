@@ -721,7 +721,6 @@ function cards(
       'acPermissionAdvice',
       'acPermissionData',
       'acQuestionId',
-      'acAnswerOf',
       'acQuestionData',
       'decisionLines',
       'acSlotHtml',
@@ -766,7 +765,6 @@ function answers(
       'acDrop',
       'stripRecommendedMarker',
       'acQuestionId',
-      'acAnswerOf',
       'decisionLines',
       'answerPermission',
       'answerChoice',
@@ -1451,7 +1449,6 @@ describe('an answer’s state belongs to its session and leaves with its request
         'acPermissionLock',
         'acQuestionLock',
         'acQuestionId',
-        'acAnswerOf',
         'acQuestionData',
         'decisionLines',
         'acDetailDue',
@@ -1530,39 +1527,38 @@ describe('an answer’s state belongs to its session and leaves with its request
       const r = rig(cache, ['acEvict', 'decisionSigOf', 'quickChoicesOf'], undefined, () => {
         return new Promise<number>((answered) => waiting.push(answered));
       });
-      const qid = r.acQuestionId(Q());
       const ask = (askRef: string) => {
         cache.A = S('A', { activityState: 'waiting', pendingQuestion: { ...Q(), askRef } });
         r.acEvict('A', cache.A);
+        return r.acQuestionId(cache.A.pendingQuestion);
       };
       const state = () => r.acQuestionData(cache.A, cache.A.pendingQuestion).state as { status: string } | undefined;
-      return { ...r, ask, state, waiting, answer: (choice: string) => r.answerChoice('A', qid, choice), cache };
+      return { ...r, ask, state, waiting, cache };
     }
 
-    it('an answer that was taken is over with the ask it was given to', async () => {
+    it.each([
+      ['taken', 200, { status: 'resolved', choiceId: '1' }],
+      ['refused for good', 409, { status: 'error' }],
+    ])('an answer that was %s is over with the ask it was given to', async (_name, status, seen) => {
       const p = asking();
-      p.ask('first');
-      const done = p.answer('1');
-      p.waiting[0](200);
+      const done = p.answerChoice('A', p.ask('first'), '1');
+      p.waiting[0](status);
       await done;
       p.ask('first');
-      expect(p.state()).toMatchObject({ status: 'resolved', choiceId: '1' });
+      expect(p.state()).toMatchObject(seen);
       p.ask('second');
       expect(p.state()).toBeUndefined();
     });
 
     it.each([
-      ['taken', 200],
-      ['refused for good', 409],
-    ])('one on its way holds up no other ask, and does not touch it once it is %s', async (_name, status) => {
+      200, 409,
+    ])('one on its way holds up no other ask, and does not touch it once it is back (%i)', async (status) => {
       const p = asking();
-      p.ask('first');
-      const first = p.answer('1');
+      const first = p.answerChoice('A', p.ask('first'), '1');
       expect(p.state()).toMatchObject({ status: 'sending' });
-      p.ask('second');
+      const next = p.ask('second');
       expect(p.state()).toBeUndefined();
-      const second = p.answer('2');
-      expect(p.waiting).toHaveLength(2);
+      const second = p.answerChoice('A', next, '2');
       p.waiting[0](status);
       await first;
       expect(p.state()).toMatchObject({ status: 'sending', choiceId: '2' });
@@ -1571,15 +1567,12 @@ describe('an answer’s state belongs to its session and leaves with its request
       expect(p.state()).toMatchObject({ status: 'resolved', choiceId: '2' });
     });
 
-    it('a refusal is over with it too', async () => {
+    it('a button that was drawn for the first sends nothing to the second', async () => {
       const p = asking();
-      p.ask('first');
-      const done = p.answer('1');
-      p.waiting[0](409);
-      await done;
-      expect(p.state()).toMatchObject({ status: 'error' });
+      const drawn = p.ask('first');
       p.ask('second');
-      expect(p.state()).toBeUndefined();
+      expect(await p.answerChoice('A', drawn, '1')).toBeNull();
+      expect(p.posts).toEqual([]);
     });
 
     it('the card opens by itself for the next ask', () => {
@@ -1999,7 +1992,6 @@ describe('template hygiene', () => {
       'acPermissionAdvice',
       'acPermissionData',
       'acQuestionId',
-      'acAnswerOf',
       'acQuestionData',
       'decisionLines',
       'acSlotHtml',

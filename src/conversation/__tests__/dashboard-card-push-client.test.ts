@@ -64,6 +64,7 @@ describe('the socket — sessionPatch goes down the sessionUpdated path; task_up
       ws: null,
       _sessionCache: cache,
       _cardHost: { k: {} },
+      _asksOver: {},
       onServerBuild: () => false,
       followupReconcile: () => {},
       acEvict: () => {},
@@ -77,7 +78,7 @@ describe('the socket — sessionPatch goes down the sessionUpdated path; task_up
       loadSessions: () => calls.push('loadSessions'),
       repaintPanelSession: () => calls.push('repaintPanelSession'),
     };
-    const { connectWs } = load<{ connectWs: () => void }>(['patchedSession', 'connectWs'], inject);
+    const { connectWs } = load<{ connectWs: () => void }>(['patchedSession', 'newerCard', 'connectWs'], inject);
     connectWs();
     const send = (msg: unknown) => sock.onmessage({ data: JSON.stringify(msg) });
     return { send, calls, cache };
@@ -88,6 +89,18 @@ describe('the socket — sessionPatch goes down the sessionUpdated path; task_up
     send({ type: 'sessionPatch', key: 'k', set: { title: 'new' } });
     expect(cache.k).toEqual({ key: 'k', title: 'new', earlierTasks: [1, 2] });
     expect(calls).toEqual(['patchLastBoard:new', 'refreshCard:k']);
+  });
+
+  it('a card that was on its way since before the one this page holds is not taken', () => {
+    const asks = (askRef: string) => ({ key: 'k', pendingQuestion: { askRef } });
+    const { send, cache } = page({ k: asks('first') });
+    send({ type: 'sessionUpdated', session: asks('second') });
+    send({ type: 'sessionUpdated', session: asks('first') });
+    expect(cache.k).toEqual(asks('second'));
+    // Nor under its epic, whose push carries it.
+    const epic = (askRef: string) => ({ key: 'e', epic: { children: [asks(askRef)] } });
+    send({ type: 'sessionUpdated', session: epic('first') });
+    expect(cache.e).toEqual(epic('second'));
   });
 
   it('a patch for a card this page does not hold is dropped', () => {
@@ -129,5 +142,52 @@ describe('wsResync — after a board poll repaints the cards, the next push of e
     const paint = body.indexOf('renderBoard(data.board, false);');
     expect(paint).toBeGreaterThan(-1);
     expect(body.indexOf("if (typeof wsResync === 'function') wsResync();", paint)).toBeGreaterThan(paint);
+  });
+});
+
+describe('a card that still asks what another ask has followed is older than the one that is here', () => {
+  type Card = { key: string; pendingQuestion?: { askRef?: string }; title?: string; epic?: { children: Card[] } };
+  const card = (askRef?: string, title = ''): Card => ({
+    key: 'k',
+    title,
+    ...(askRef ? { pendingQuestion: { askRef } } : {}),
+  });
+  /** What the page holds of the card after each that comes, by the socket or with a board that was read. */
+  function page() {
+    const cache: Record<string, Card> = {};
+    const { newerCards } = load<{ newerCards(board: object): void }>(['newerCard', 'newerCards'], {
+      _sessionCache: cache,
+      _asksOver: {},
+    });
+    const take = (...cards: Card[]) => {
+      const board = { waiting: cards };
+      newerCards(board);
+      for (const each of board.waiting) for (const one of [each, ...(each.epic?.children ?? [])]) cache[one.key] = one;
+      return cache.k;
+    };
+    return take;
+  }
+
+  it('it is not drawn over it, however late it comes', () => {
+    const take = page();
+    take(card('first'));
+    const second = take(card('second', 'as drawn'));
+    expect(take(card('first'))).toBe(second);
+    expect(take(card('second', 'newer')).title).toBe('newer');
+    take(card('third'));
+    expect(take(card('second')).pendingQuestion?.askRef).toBe('third');
+    // Under its epic too.
+    const under = (askRef: string) => take({ key: 'e', epic: { children: [card(askRef)] } });
+    expect(under('first').pendingQuestion?.askRef).toBe('third');
+    expect(under('fourth').pendingQuestion?.askRef).toBe('fourth');
+  });
+
+  it('one that asks nothing, or whose question has no name, is taken as it comes; a question given back too', () => {
+    const take = page();
+    take(card('first'));
+    take(card('second'));
+    expect(take(card()).pendingQuestion).toBeUndefined();
+    expect(take(card('first')).pendingQuestion?.askRef).toBe('first');
+    expect(take({ key: 'k', pendingQuestion: {} }).pendingQuestion).toEqual({});
   });
 });
