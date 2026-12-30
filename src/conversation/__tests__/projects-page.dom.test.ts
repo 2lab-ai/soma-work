@@ -225,6 +225,8 @@ let server: {
 /** What the page told the server through its socket, and what it left for when it has nothing else to do. */
 let told: Json[];
 let idle: Array<() => unknown>;
+/** The steps it made in the browser's history. */
+let steps: string[];
 let writes: Write[];
 let said: Json[];
 let push: (message: Json) => Promise<void>;
@@ -323,6 +325,7 @@ async function openPage(html: string, pathname: string, hash = ''): Promise<void
   }
   told = [];
   idle = [];
+  steps = [];
   Object.assign(dom.window, { requestIdleCallback: (run: () => unknown) => idle.push(run) });
   Object.assign($('#pj-toaster'), { show: (toast: Json) => said.push(toast) });
   const js = /\n<script>([\s\S]*?)<\/script>/.exec(html)?.[1] as string;
@@ -330,6 +333,7 @@ async function openPage(html: string, pathname: string, hash = ''): Promise<void
     fetch: fetchFn,
     WebSocket: Socket,
     location: { pathname, hash, protocol: 'https:', host: 'bot.example', origin: 'https://bot.example', href: '' },
+    history: { pushState: () => steps.push('on'), replaceState: () => {}, back: () => steps.push('back') },
     setInterval: () => 0,
     somaThemeNow: () => ({}),
     SOMA_DESIGNS: [],
@@ -1692,6 +1696,23 @@ describe('a task beside the chat', () => {
     expect(writes).toEqual([]);
     pressOn('#ts-about [data-act="ppReopen"]');
     expect(last().url).toBe(`/api/projects/${ID}/tasks/t1/reopen`);
+  });
+
+  it('the browser’s own way back leads from a task to the list; the button takes the same step', async () => {
+    await open(viewOf([task('t1', 'running'), task('t2', 'running')]));
+    click('.pt-title');
+    expect(steps).toEqual(['on']);
+    // The address is the list's again.
+    dom.window.dispatchEvent(new dom.Event('hashchange'));
+    expect(reading()).toBe(false);
+    click('.pt-title');
+    $('#ts-back').click();
+    expect([reading(), steps]).toEqual([false, ['on', 'on', 'back']]);
+    // One that the address named from the start has nothing behind it.
+    await open(viewOf([task('t1', 'running')]), memoryOf(), { hash: '#task=t1' });
+    $('#ts-back').click();
+    expect(steps).toEqual([]);
+    await flush();
   });
 
   it('a key that means elsewhere, and any other link, go where they always did', async () => {

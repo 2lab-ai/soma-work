@@ -22,8 +22,9 @@ var TS_WARM_ROWS = 6;
 var TS_NEAR = 120;
 // id: the task that is open, by the number it was opened with. talks: what was read, by the task's number: { posts, more,
 // at, line, … } (project-task.ts TaskTalk). sending: what the server has not shown yet, { id, text, files, at, state,
-// error }. drafts: what is written to a task that is not open. card: the dashboard's card is shown.
-var _ts = { id: '', at: '', card: false, href: '', talks: {}, sending: {}, lines: {}, drafts: {}, permits: {}, follow: true, moving: false, warmed: false };
+// error }. drafts: what is written to a task that is not open. card: the dashboard's card is shown. from: the address it
+// was opened from, when that is a step back.
+var _ts = { id: '', at: '', card: false, href: '', talks: {}, sending: {}, lines: {}, drafts: {}, permits: {}, follow: true, moving: false, warmed: false, from: null };
 
 function tsRow() {
   return _ts.id ? ppTask(_ts.id) : null;
@@ -142,11 +143,14 @@ PJ_ACTS.tsMore = async function (btn) {
 // The number of a task that is open, or that a link has just named; its row may come with the next view.
 function tsOpen(id) {
   if (!id) return;
+  // From the list or the chat it is a step of its own: the browser's way back, a swipe on a phone, leads there again.
+  var step = !_ts.id && location.hash !== '#task=' + encodeURIComponent(id);
+  if (step) _ts.from = location.hash.slice(1);
   _ts.id = id;
   _ts.card = false;
   _ts.follow = true;
   ppTab('tasks');
-  ppHash('task=' + encodeURIComponent(id));
+  ppHash('task=' + encodeURIComponent(id), step);
   tsPaint();
   tsFocus();
 }
@@ -158,12 +162,20 @@ function tsFocus() {
   else pjEl('ts-back').focus({ preventScroll: true });
 }
 function tsClose() {
+  if (!_ts.id) return;
+  var list = PP_WIDE.matches ? '' : 'tasks';
+  var from = _ts.from;
+  tsLeave();
+  // From the list: its step is undone, and the way back does not open it again. From the chat of a phone: on to the list.
+  if (from === list) history.back();
+  else ppHash(list);
+}
+function tsLeave() {
   var id = _ts.id;
-  if (!id) return;
   _ts.id = '';
   _ts.card = false;
+  _ts.from = null;
   tsPaint();
-  ppHash(PP_WIDE.matches ? '' : 'tasks');
   var row = document.querySelector('#pp-groups [data-fk="' + CSS.escape('task:' + id) + '"]');
   if (row) row.focus({ preventScroll: false });
   pjRefresh();

@@ -301,13 +301,19 @@ PJ_ACTS.ppTab = function (el) {
   ppTab(id);
   ppHash(id === 'chat' || (id === 'tasks' && PP_WIDE.matches) ? '' : id);
 };
-function ppHash(what) {
-  try { history.replaceState(null, '', location.pathname + (what ? '#' + what : '')); } catch (_e) {}
+// step: the browser's own way back leads to what was there before.
+function ppHash(what, step) {
+  try { history[step ? 'pushState' : 'replaceState'](null, '', location.pathname + (what ? '#' + what : '')); } catch (_e) {}
 }
 // The address says what stands beside the chat: a tab, or a task (#task=<its number>).
 function ppFromHash() {
   var at = location.hash.slice(1);
-  if (at.indexOf('task=') === 0) { tsOpen(decodeURIComponent(at.slice(5))); return; }
+  if (at.indexOf('task=') === 0) {
+    var id = decodeURIComponent(at.slice(5));
+    if (id !== _ts.id) tsOpen(id);
+    return;
+  }
+  if (_ts.id) tsLeave();
   // What the instructions and the memory were under before.
   if (at === 'memory') at = 'context';
   ppTab(PP_TABS.indexOf(at) >= 0 ? at : 'chat');
