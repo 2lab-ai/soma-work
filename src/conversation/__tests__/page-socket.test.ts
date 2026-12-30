@@ -1,45 +1,109 @@
 import { randomBytes } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WebSocket, WebSocketServer } from 'ws';
-import { PAGE_UNREAD_MAX, sendToPage } from '../page-socket';
+import { PAGE_LATE_MS, PAGE_UNREAD_MAX, sendToPage } from '../page-socket';
 
 const OPEN = 1;
 const CLOSING = 2;
 
 describe('sendToPage', () => {
-  /** A socket with `unread` bytes waiting. Like a real one, it is closing once it is cut off. */
-  const socketWith = (unread: number, readyState = OPEN) => {
-    const socket = { readyState, OPEN, _socket: { writableLength: unread }, send: vi.fn(), terminate: vi.fn() };
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** A socket with `unread` bytes for the page to read, and `toCompress` in the bot itself. */
+  const socketWith = (unread: number, toCompress = 0) => {
+    const socket = {
+      readyState: OPEN,
+      OPEN,
+      _socket: { writableLength: unread },
+      toCompress,
+      get bufferedAmount() {
+        return this._socket.writableLength + this.toCompress;
+      },
+      send: vi.fn(),
+      terminate: vi.fn(),
+    };
     socket.terminate.mockImplementation(() => {
       socket.readyState = CLOSING;
     });
     return socket;
   };
 
-  it('sends as long as no more than the limit waits', () => {
+  it('sends, and lets a page be that has no more than the limit unread', () => {
     const socket = socketWith(PAGE_UNREAD_MAX);
     sendToPage(socket, 'a board');
+    vi.advanceTimersByTime(PAGE_LATE_MS * 2);
     expect(socket.send.mock.calls).toEqual([['a board']]);
     expect(socket.terminate).not.toHaveBeenCalled();
   });
 
-  it('cuts the socket off, once, when more waits', () => {
+  it('cuts the socket off when more is unread and stays so, also when nothing more is sent', () => {
     const socket = socketWith(PAGE_UNREAD_MAX + 1);
     sendToPage(socket, 'a board');
-    sendToPage(socket, 'the next');
-    expect(socket.send).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(PAGE_LATE_MS - 1);
+    expect(socket.terminate).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
     expect(socket.terminate).toHaveBeenCalledTimes(1);
   });
 
-  it('gives nothing to a socket that is closing', () => {
-    const socket = socketWith(0, CLOSING);
+  it('does not put that off for what is sent meanwhile, and looks once', () => {
+    const socket = socketWith(PAGE_UNREAD_MAX + 1);
     sendToPage(socket, 'a board');
-    expect(socket.send).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(PAGE_LATE_MS - 1);
+    sendToPage(socket, 'the next');
+    expect(vi.getTimerCount()).toBe(1);
+    vi.advanceTimersByTime(1);
+    expect(socket.terminate).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves a page that has read meanwhile, and looks again the next time', () => {
+    const socket = socketWith(PAGE_UNREAD_MAX + 1);
+    sendToPage(socket, 'a large view');
+    socket._socket.writableLength = PAGE_UNREAD_MAX;
+    vi.advanceTimersByTime(PAGE_LATE_MS);
+    expect(socket.terminate).not.toHaveBeenCalled();
+    socket._socket.writableLength = PAGE_UNREAD_MAX + 1;
+    sendToPage(socket, 'a board');
+    vi.advanceTimersByTime(PAGE_LATE_MS);
+    expect(socket.terminate).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not count against the page what the bot has yet to compress, but what comes of it', () => {
+    const socket = socketWith(0, PAGE_UNREAD_MAX + 1);
+    sendToPage(socket, 'the last of many boards');
+    vi.advanceTimersByTime(PAGE_LATE_MS * 2);
+    expect(socket.terminate).not.toHaveBeenCalled();
+    socket.toCompress = 0;
+    socket._socket.writableLength = PAGE_UNREAD_MAX + 1;
+    vi.advanceTimersByTime(PAGE_LATE_MS);
+    expect(socket.terminate).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops looking once nothing much waits', () => {
+    const socket = socketWith(0, PAGE_UNREAD_MAX + 1);
+    sendToPage(socket, 'a board');
+    socket.toCompress = 0;
+    vi.advanceTimersByTime(PAGE_LATE_MS);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('gives nothing to a socket that is closing, and does not cut off one that has closed meanwhile', () => {
+    const socket = socketWith(PAGE_UNREAD_MAX + 1);
+    sendToPage(socket, 'a board');
+    socket.readyState = CLOSING;
+    sendToPage(socket, 'the next');
+    vi.advanceTimersByTime(PAGE_LATE_MS);
+    expect(socket.send.mock.calls).toEqual([['a board']]);
+    expect(socket.terminate).not.toHaveBeenCalled();
   });
 });
 
-describe('sendToPage, over a real connection that compresses', () => {
+describe('sendToPage, over a real connection', () => {
   /** 4 MB, of which a little more than half is left once it is compressed. */
   const BOARD = randomBytes(2_000_000).toString('hex');
   let server: WebSocketServer | undefined;
@@ -49,46 +113,45 @@ describe('sendToPage, over a real connection that compresses', () => {
     server?.close();
   });
 
-  const connect = async () => {
-    const listening = new WebSocketServer({ port: 0, host: '127.0.0.1', perMessageDeflate: { threshold: 1024 } });
+  const connect = async (compressed: boolean) => {
+    const deflate = compressed && { threshold: 1024 };
+    const listening = new WebSocketServer({ port: 0, host: '127.0.0.1', perMessageDeflate: deflate });
     server = listening;
     const opened = new Promise<WebSocket>((resolve) => listening.once('connection', resolve));
     await new Promise((resolve) => listening.once('listening', resolve));
     const client = new WebSocket(`ws://127.0.0.1:${(listening.address() as AddressInfo).port}`);
     page = client;
-    let read = 0;
-    client.on('message', () => {
-      read += 1;
-    });
+    const read: number[] = [];
+    client.on('message', (data: Buffer) => read.push(data.length));
     // One that is still opening cannot be paused.
     await new Promise((resolve) => client.once('open', resolve));
     const socket = await opened;
-    expect(socket.extensions).toContain('permessage-deflate');
-    return { client, socket, read: () => read };
+    expect(socket.extensions.includes('permessage-deflate')).toBe(compressed);
+    return { client, socket, read };
   };
+  const late = () => new Promise((resolve) => setTimeout(resolve, PAGE_LATE_MS + 500));
 
-  it('a page that reads gets all of many boards at once, however long the bot takes to compress them', async () => {
-    const { socket, read } = await connect();
+  it('a page that reads gets all of many boards at once', async () => {
+    const { socket, read } = await connect(true);
     for (let sent = 0; sent < 12; sent += 1) sendToPage(socket as never, BOARD);
-    // More than the limit waits in the bot, none of it for the page.
     expect(socket.bufferedAmount).toBeGreaterThan(PAGE_UNREAD_MAX);
-    sendToPage(socket as never, BOARD);
-    await vi.waitFor(() => expect(read()).toBe(13), 50_000);
+    await Promise.all([vi.waitFor(() => expect(read).toHaveLength(12), 50_000), late()]);
     expect(socket.readyState).toBe(OPEN);
   }, 60_000);
 
-  it('a page that does not read is cut off', async () => {
-    const { client, socket } = await connect();
+  it('and a first view that is larger than the limit, not compressed, with what follows it at once', async () => {
+    const { socket, read } = await connect(false);
+    const view = 'v'.repeat(PAGE_UNREAD_MAX + 1);
+    sendToPage(socket as never, view);
+    sendToPage(socket as never, 'the chat');
+    await Promise.all([vi.waitFor(() => expect(read).toEqual([view.length, 8]), 50_000), late()]);
+    expect(socket.readyState).toBe(OPEN);
+  }, 60_000);
+
+  it('a page that does not read is cut off after the last of them', async () => {
+    const { client, socket } = await connect(true);
     client.pause();
-    let sent = 0;
-    while (socket.readyState === OPEN && sent < 40) {
-      sendToPage(socket as never, BOARD);
-      sent += 1;
-      // Each is compressed before the next.
-      await vi.waitFor(() => expect(socket.bufferedAmount - (socket as any)._socket.writableLength).toBe(0), 10_000);
-    }
-    expect(socket.readyState).not.toBe(OPEN);
-    // Not before the limit: that is 14 of these, and what the network itself takes.
-    expect(sent).toBeGreaterThan(14);
+    for (let sent = 0; sent < 20; sent += 1) sendToPage(socket as never, BOARD);
+    await vi.waitFor(() => expect(socket.readyState).not.toBe(OPEN), 50_000);
   }, 60_000);
 });

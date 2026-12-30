@@ -107,7 +107,7 @@ describe('a page that does not read', () => {
       dashboard.broadcastConversationUpdate('c1', turn);
       await vi.waitFor(() => expect(awake.news).toBe(sent), 10_000);
     }
-    await vi.waitFor(() => expect(asleep.closed).toBe(true), 10_000);
+    await vi.waitFor(() => expect(asleep.closed).toBe(true), 30_000);
     expect(awake.closed).toBe(false);
 
     card.summaryTitle = 'meanwhile';
