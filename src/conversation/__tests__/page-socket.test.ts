@@ -44,4 +44,25 @@ describe('sendToPage', () => {
     vi.advanceTimersByTime(PAGE_LATE_MS);
     expect(socket.terminate).toHaveBeenCalledTimes(1);
   });
+
+  it('counts anew for a page that was through with it in between, and says once that it was cut off', () => {
+    const cutOff = vi.fn();
+    const most = (waiting: number) => {
+      socket.send.mockImplementationOnce(() => {
+        socket.bufferedAmount = waiting;
+      });
+      sendToPage(socket, 'a lot', undefined, cutOff);
+    };
+    most(PAGE_BACKLOG_MAX + 1);
+    vi.advanceTimersByTime(PAGE_LATE_MS - 10);
+    socket.bufferedAmount = 0;
+    most(PAGE_BACKLOG_MAX + 1);
+    vi.advanceTimersByTime(PAGE_LATE_MS - 1);
+    expect(socket.terminate).not.toHaveBeenCalled();
+    expect(cutOff).not.toHaveBeenCalled();
+    most(PAGE_BACKLOG_MAX * 2);
+    vi.advanceTimersByTime(PAGE_LATE_MS * 3);
+    expect(socket.terminate).toHaveBeenCalledTimes(1);
+    expect(cutOff).toHaveBeenCalledTimes(1);
+  });
 });

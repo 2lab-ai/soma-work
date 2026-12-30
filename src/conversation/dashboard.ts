@@ -698,6 +698,8 @@ export interface KanbanSession {
   /** Pending user choice question (present when activityState === 'waiting' and a question was asked) */
   pendingQuestion?: DecisionFields & {
     type: 'user_choice' | 'user_choices';
+    /** The turn that asked it: the same words asked again are another question. */
+    askTurn?: string;
     question: string;
     choices?: Array<{ id: string; label: string; description?: string }>;
     /** ID of the recommended choice (single-choice) */
@@ -3699,6 +3701,7 @@ function sessionToKanban(key: string, s: any): KanbanSession {
       ? s.actionPanel.pendingQuestion.type === 'user_choice'
         ? {
             type: 'user_choice' as const,
+            askTurn: s.actionPanel.questionTurnId,
             question: s.actionPanel.pendingQuestion.question,
             choices: s.actionPanel.pendingQuestion.choices?.map((c: any) => ({
               id: c.id,
@@ -3717,6 +3720,7 @@ function sessionToKanban(key: string, s: any): KanbanSession {
         : s.actionPanel.pendingQuestion.type === 'user_choices'
           ? {
               type: 'user_choices' as const,
+              askTurn: s.actionPanel.questionTurnId,
               question: s.actionPanel.pendingQuestion.title || '복수 질문',
               questionCount: s.actionPanel.pendingQuestion.questions?.length || 0,
               title: s.actionPanel.pendingQuestion.title,
@@ -4494,6 +4498,9 @@ type WsClient = LiveClient & {
   sentCards?: SentCards;
 };
 const wsClients = new Set<WsClient>();
+/** The pages whose socket was cut off with what waited for them (page-socket.ts), until they are back and told so. */
+const cutOffPages = new Set<string>();
+const CUT_OFF_PAGES_MAX = 1_000;
 
 /**
  * #1315 — one board, each socket its own view of it (task-visibility.ts): a private task's card goes to its owner and
@@ -7613,8 +7620,16 @@ export async function registerDashboardRoutes(
       }
       const authContext = request?.authContext;
       const authUntil = wsAuthDeadline(authContext?.mode, request?.headers?.cookie);
+      const page = String(request?.query?.page ?? '').slice(0, 64);
+      const cutOff = () => {
+        if (!page) return;
+        cutOffPages.add(page);
+        // One that never came back.
+        const [oldest] = cutOffPages;
+        if (cutOffPages.size > CUT_OFF_PAGES_MAX) cutOffPages.delete(oldest);
+      };
       const client: WsClient = {
-        send: (data: string, sent?: () => void) => sendToPage(socket, data, sent),
+        send: (data: string, sent?: () => void) => sendToPage(socket, data, sent, cutOff),
         backlog: () => socket.bufferedAmount ?? 0,
         close: () => socket.close(),
         userId: authContext?.userId,
@@ -7644,7 +7659,8 @@ export async function registerDashboardRoutes(
 
       // Send initial state — the build first (hello): a tab on another build reloads before it reads the board.
       try {
-        socket.send(JSON.stringify({ type: 'hello', build: dashboardBuildId() }));
+        const cut = cutOffPages.delete(page) ? { cutOff: true } : {};
+        socket.send(JSON.stringify({ type: 'hello', build: dashboardBuildId(), ...cut }));
         // #1315 — this viewer's board: a private task's card only for its owner and admins.
         sendBoard(client, JSON.stringify({ type: 'session_update', board: boardForViewer(buildKanbanBoard(), client) }));
       } catch {
@@ -11205,6 +11221,7 @@ function acQuestionId(q) {
   // #1073 — its decision lines are part of its meaning (other stakes or another verdict is another card).
   // Keyed on the raw fields, not the rendered labels (the display language rewrites those).
   if (decisionLines(q).length) parts.push([q.blockedWork || '', q.stakes || '', q.reversible === undefined ? '' : q.reversible, q.reversibleWhy || '']);
+  if (q.askTurn) parts.push(q.askTurn);
   return 'q|' + JSON.stringify(parts);
 }
 // pendingQuestion (single choice) → the card's data. The choices read as
@@ -23198,7 +23215,7 @@ function mcFormId(s, q) {
       return decisionLines(x).length
         ? [x.id, x.question, [x.blockedWork || '', x.stakes || '', x.reversible === undefined ? '' : x.reversible, x.reversibleWhy || '']]
         : [x.id, x.question];
-    })]);
+    })].concat(q.askTurn ? [q.askTurn] : []));
 }
 // The session's form state, reset when its question is another one.
 function mcStateOf(s, q) {
@@ -23788,6 +23805,26 @@ function onServerBuild(serverBuild) {
   return false;
 }
 
+// This page did not read, and its socket was cut off with all that waited for it (page-socket.ts): turns, files, calls.
+// Only a reload brings those; holding something unsent, the tab asks.
+function onCutOff() {
+  if (!hasUnsentInput()) {
+    location.reload();
+    return;
+  }
+  dashToast(
+    {
+      id: 'cut-off',
+      title: '받지 못한 내용이 있어요',
+      description: '연결이 느려 끊긴 동안 온 내용은 새로고침해야 보여요. 쓰던 내용을 보낸 뒤 새로고침하세요.',
+      tone: 'warning',
+      duration: 0,
+      action: { id: 'reload', label: '새로고침' },
+    },
+    function() { location.reload(); },
+  );
+}
+
 // ── WebSocket ──
 // A card push as its changed fields (sessionPatch — card-push.ts, dashboard perf 2026-11-24): this page's copy of the
 // card with the changed fields set and the ones that left removed, as a new object like a whole push. Null when this
@@ -23806,10 +23843,11 @@ function patchedSession(held, msg) {
   return merged;
 }
 
-var _wsLost = false; // the socket was closed and has not been open again since
 function connectWs() {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  ws = new WebSocket(proto + '//' + location.host + '/ws/dashboard');
+  // This load of the page, by which the server knows it again (onCutOff).
+  if (!connectWs.page) connectWs.page = Math.random().toString(36).slice(2) + Date.now().toString(36);
+  ws = new WebSocket(proto + '//' + location.host + '/ws/dashboard?page=' + connectWs.page);
 
   // The app bar's status (role=status, polite): a tone dot and a word; the dot pulses while live.
   ws.onopen = function() {
@@ -23822,16 +23860,12 @@ function connectWs() {
     if (panelOpen && _wl) recoverWorkLog();
     // What came to wait on the open card's tabs meanwhile.
     if (panelOpen && typeof tabNoticesMoved === 'function') tabNoticesMoved(_tabN.cid);
-    // Turns and files recorded while we were offline.
-    if (_wsLost && typeof convCatchUp === 'function') convCatchUp();
-    _wsLost = false;
     // Whose turn to send it.
     if (typeof liveTurnResync === 'function') liveTurnResync();
     // Admin approvals that arrived or ended while we were offline.
     if (_viewerIsAdmin && _viewerUserId) adminInboxLoad();
   };
   ws.onclose = function() {
-    _wsLost = true;
     if (typeof liveTurnLost === 'function') liveTurnLost();
     _appBarStatus = { tone: 'wait', label: STRINGS.wsReconnecting, live: true, description: STRINGS.wsAbout };
     paintAppBar();
@@ -23849,7 +23883,7 @@ function connectWs() {
       }
       // The server's build, first on every connection (build skew).
       if (msg.type === 'hello') {
-        onServerBuild(msg.build);
+        if (!onServerBuild(msg.build) && msg.cutOff) onCutOff();
         return;
       }
       if (msg.type === 'admin_approvals') {
@@ -23921,8 +23955,6 @@ function connectWs() {
         // (an open card stays open). The column is the one the card is drawn in.
         var updatedKey = msg.session.key;
         _sessionCache[updatedKey] = msg.session;
-        // An answered question may leave with this push alone: a page that reads slowly misses the board between two asks.
-        if (typeof mcEvict === 'function') mcEvict();
         if (typeof followupReconcile === 'function') followupReconcile(msg.session);
         acEvict(updatedKey, msg.session);
         patchLastBoard(msg.session);
@@ -26406,41 +26438,6 @@ function onConversationTurn(cid, turn) {
   appendTurnToPanel(turn, false, ptOptimisticFor(_panelTurnsList, turn) || undefined);
   // 보낸 지시: a person's turn may be one more instruction — the button asks for the count again.
   if (turn.role === 'user' && typeof ihSync === 'function') ihSync(cid, true);
-}
-// The socket was down: what it would have brought to the open conversation and the open cards is read now. Each turn
-// goes the way of a pushed one; those the panel holds whole, and those pushed while this was read, stay as they are.
-function convCatchUp() {
-  for (var a in _artCache) {
-    var shown = panelOpen && panelConvId === a;
-    _expanded.forEach(function(key) { if (_sessionCache[key] && _sessionCache[key].conversationId === a) shown = true; });
-    if (shown) ensureArtifacts(a, true);
-    else if (_artCache[a].state === 'ok') _artCache[a].state = 'stale'; // read again when it is next shown
-  }
-  _expanded.forEach(function(key) { if (_sessionCache[key]) invalidateCardIo(_sessionCache[key].conversationId); });
-  if (!panelOpen || !panelConvId) return;
-  var cid = panelConvId;
-  var gen = _panelGen;
-  fetch('/api/dashboard/session/' + encodeURIComponent(cid) + '?limit=' + PANEL_TURNS_PAGE)
-    .then(function(r) {
-      if (!r.ok) throw new Error('HTTP ' + r.status);
-      return r.json();
-    })
-    .then(function(data) {
-      if (gen !== _panelGen) return;
-      var turns = (data && data.turns) || [];
-      var held = Object.create(null);
-      _panelTurnsList.forEach(function(t) { if (t && t.id) held[t.id] = t; });
-      // More came than one page holds: the turns between are missing, so the panel starts over from the newest.
-      if (turns.length && data.hasMore && !turns.some(function(t) { return held[t.id]; })) {
-        _panelTurnsList = _panelTurnsList.filter(function(t) { return t && t._optimistic; });
-        loadPanelTurns();
-        return;
-      }
-      turns.forEach(function(t) {
-        if (!held[t.id] || (held[t.id].live && !t.live)) onConversationTurn(cid, t);
-      });
-    })
-    .catch(function() { /* the next turn, or opening the panel again, brings it */ });
 }
 // A turn leaves the data (an instruction that could not be sent).
 function dropTurnFromPanel(id) {

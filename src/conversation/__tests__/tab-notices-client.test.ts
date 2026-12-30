@@ -503,7 +503,7 @@ describe('the counts on the card’s tabs', () => {
     const did: string[] = [];
     const ws = new Function(
       'did',
-      `var ws, _wsLost = false, _wl = null, _viewerIsAdmin = false, panelOpen = true, STRINGS = {}, _appBarStatus, _tabN = { cid: 'c1' };
+      `var ws, _wl = null, _viewerIsAdmin = false, panelOpen = true, STRINGS = {}, _appBarStatus, _tabN = { cid: 'c1' };
       function WebSocket() {} var location = {}; function paintAppBar() {}
       function tabNoticesMoved(cid) { did.push('moved ' + cid); }
       function tabNoticesOnTurn(cid, turn) { did.push('counted ' + cid + ' ' + turn.id); }
@@ -551,7 +551,7 @@ describe('the counts on the card’s tabs', () => {
       'location',
       'tabNoticesMoved',
       'panelOpen',
-      `var ws, _wsLost = false, _wl = null, _viewerIsAdmin = false, STRINGS = {}, _appBarStatus, _tabN = { cid: 'c1' };
+      `var ws, _wl = null, _viewerIsAdmin = false, STRINGS = {}, _appBarStatus, _tabN = { cid: 'c1' };
       function paintAppBar() {}
       ${page}
       connectWs(); ws.onopen();`,

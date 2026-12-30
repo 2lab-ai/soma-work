@@ -24,21 +24,29 @@ export interface PageSocket {
   terminate(): void;
 }
 
-/** The sockets that are looked at again. */
-const late = new WeakSet<PageSocket>();
+/** The sockets that passed the limit, and when each is looked at again. */
+const late = new WeakMap<PageSocket, ReturnType<typeof setTimeout>>();
 
-/** Send to a page, and cut it off if too much waits for it and goes on waiting. `sent`: this has left for the network. */
-export function sendToPage(socket: PageSocket, data: string, sent?: () => void): void {
+/**
+ * Send to a page, and cut it off if too much waits for it and goes on waiting. `sent`: this has left for the network.
+ * `cutOff`: the page is cut off, and what waited for it is lost.
+ */
+export function sendToPage(socket: PageSocket, data: string, sent?: () => void, cutOff?: () => void): void {
+  if (socket.bufferedAmount <= PAGE_BACKLOG_MAX) {
+    clearTimeout(late.get(socket));
+    late.delete(socket);
+  }
   socket.send(data, sent);
   if (socket.bufferedAmount <= PAGE_BACKLOG_MAX || late.has(socket)) return;
-  late.add(socket);
   const timer = setTimeout(() => {
     late.delete(socket);
     const waiting = socket.bufferedAmount;
     if (waiting <= PAGE_BACKLOG_MAX) return;
     logger.info('A page reads too slowly — its socket is cut off, and the page opens it again', { waiting });
+    cutOff?.();
     // Not close(): that waits its turn behind everything the page has not read.
     socket.terminate();
   }, PAGE_LATE_MS);
   timer.unref();
+  late.set(socket, timer);
 }

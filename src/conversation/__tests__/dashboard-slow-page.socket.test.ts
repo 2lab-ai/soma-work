@@ -53,15 +53,17 @@ vi.mock('../../session-archive', () => ({
 const network = vi.hoisted(() => ({
   seen: [] as object[],
   stuck: undefined as object | undefined,
+  holdNext: false,
   held: [] as Array<() => void>,
 }));
 vi.mock('../page-socket', async (importOriginal) => {
   const real = await importOriginal<typeof import('../page-socket')>();
   return {
     ...real,
-    sendToPage: (socket: import('../page-socket').PageSocket, data: string, sent?: () => void) => {
+    sendToPage: (...[socket, data, sent, cutOff]: Parameters<typeof real.sendToPage>) => {
       if (!network.seen.includes(socket)) network.seen.push(socket);
-      real.sendToPage(socket, data, sent && (() => (network.stuck === socket ? network.held.push(sent) : sent())));
+      const left = () => (network.stuck === socket || network.holdNext ? network.held.push(sent!) : sent!());
+      real.sendToPage(socket, data, sent && left, cutOff);
     },
   };
 });
@@ -78,7 +80,7 @@ describe('a page that does not read', () => {
 
   beforeEach(async () => {
     vi.resetModules();
-    Object.assign(network, { seen: [], stuck: undefined, held: [] });
+    Object.assign(network, { seen: [], stuck: undefined, holdNext: false, held: [] });
     paths.dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'soma-slow-page-'));
     web = await import('../web-server');
     dashboard = await import('../dashboard');
@@ -96,22 +98,28 @@ describe('a page that does not read', () => {
     fs.rmSync(paths.dataDir, { recursive: true, force: true });
   });
 
-  /** Opens a page: the boards it got, by the round they are of. `stall` stops reading. */
-  const open = async () => {
+  /** Opens a page: the boards it got, by the round they are of, and what it was greeted with. `stall` stops reading. */
+  const open = async (page = '') => {
+    const hello: any[] = [];
     const boards: Array<string | undefined> = [];
     let closed = false;
-    const ws: any = await web.injectWebServerWS('/ws/dashboard', { headers: { cookie } }, (socket: any) => {
-      socket.on('message', (data: unknown) => {
-        const text = String(data);
-        if (text.startsWith('{"type":"session_update"')) boards.push(text.match(/round-\d+/)?.[0]);
-      });
-      socket.on('close', () => {
-        closed = true;
-      });
-    });
+    const ws: any = await web.injectWebServerWS(
+      `/ws/dashboard?page=${page}`,
+      { headers: { cookie } },
+      (socket: any) => {
+        socket.on('message', (data: unknown) => {
+          const text = String(data);
+          if (text.startsWith('{"type":"hello"')) hello.push(JSON.parse(text));
+          if (text.startsWith('{"type":"session_update"')) boards.push(text.match(/round-\d+/)?.[0]);
+        });
+        socket.on('close', () => {
+          closed = true;
+        });
+      },
+    );
     sockets.push(ws);
     await vi.waitFor(() => expect(boards).toHaveLength(1), 10_000);
-    return { boards, closed: () => closed, stall: () => ws.pause() };
+    return { hello, boards, closed: () => closed, stall: () => ws.pause() };
   };
   const change = (round: number) => {
     card.summaryTitle = `round-${round} ${noise(20_000)}`;
@@ -136,15 +144,34 @@ describe('a page that does not read', () => {
     expect(slow.closed()).toBe(false);
   }, 60_000);
 
-  it('is cut off while it does not read, and has the state of then when it opens its socket again', async () => {
+  it('its first board counts too', async () => {
     change(0);
-    const stuck = await open();
+    network.holdNext = true;
+    const slow = await open();
+    change(1);
+    await new Promise((resolve) => setTimeout(resolve, dashboard.BOARD_PUSH_DELAY_MS * 2));
+    expect(slow.boards).toEqual(['round-0']);
+    network.holdNext = false;
+    for (const sent of network.held.splice(0)) sent();
+    await vi.waitFor(() => expect(slow.boards).toEqual(['round-0', 'round-1']), 10_000);
+  }, 60_000);
+
+  it('is cut off while it does not read, and is told so and has the state of then when it opens its socket again', async () => {
+    change(0);
+    const stuck = await open('tab-1');
+    expect(stuck.hello).toMatchObject([{ type: 'hello', build: expect.any(String) }]);
+    expect(stuck.hello[0]).not.toHaveProperty('cutOff');
     stuck.stall();
     const turn = { id: 't', role: 'assistant', live: true, rawContent: noise(4_000_000) };
     // Half of each is left once it is compressed: 24 MB.
     for (let i = 0; i < 12; i += 1) dashboard.broadcastConversationUpdate('c1', turn);
     await vi.waitFor(() => expect(stuck.closed()).toBe(true), 15_000);
     change(1);
-    expect((await open()).boards).toEqual(['round-1']);
+    expect((await open('tab-2')).hello[0]).not.toHaveProperty('cutOff');
+    const back = await open('tab-1');
+    expect(back.hello).toMatchObject([{ cutOff: true }]);
+    expect(back.boards).toEqual(['round-1']);
+    // Once: the page has reloaded since, or knows.
+    expect((await open('tab-1')).hello[0]).not.toHaveProperty('cutOff');
   }, 60_000);
 });

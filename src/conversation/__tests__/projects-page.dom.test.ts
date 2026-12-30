@@ -478,17 +478,6 @@ describe('the project’s chat', () => {
     expect(all('[data-act="chStop"]')).toEqual([]);
   });
 
-  it('what was being written goes with its turn: another runs when the socket is back', async () => {
-    await open();
-    const busy = { kind: 'person', at: 1 };
-    await chat([mine('u1', { state: 'running' })], { busy: { ...busy, turn: 't-1' } });
-    await push({ type: 'reply', reply: { text: 'Half an' } });
-    await chat([mine('u1', { state: 'running' })], { busy: { ...busy, turn: 't-1' } });
-    expect(texts('#ch-posts .ch-text')).toEqual(['Half an']);
-    await chat([mine('u1'), mine('u2', { state: 'running' })], { busy: { ...busy, turn: 't-2' } });
-    expect(texts('#ch-posts .ch-text')).toEqual([]);
-  });
-
   it('one that failed is asked again; one behind another says that it waits its turn', async () => {
     await open();
     await chat([mine('u1', { state: 'running' }), mine('u2', { state: 'queued' })], {

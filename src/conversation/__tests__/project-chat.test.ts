@@ -508,4 +508,39 @@ describe('a project’s chat', () => {
     own.socket.terminate();
     other.socket.terminate();
   });
+
+  it('a page that comes in the middle hears what is being written, also that it is nothing; so does each new turn', async () => {
+    const page = async () => {
+      const got: any[] = [];
+      const socket = await web.injectWebServerWS(
+        `/ws/projects?id=${project.id}`,
+        { headers: { host: HOST, origin: `https://${HOST}`, ...(await signIn(OWNER)) } },
+        (ws) => ws.on('message', (data) => got.push(JSON.parse(String(data)))),
+      );
+      const replies = () => got.filter(({ type }) => type === 'reply').map(({ reply }) => reply?.doing ?? null);
+      const turns = () => got.filter(({ type }) => type === 'chat').map(({ chat }) => chat.busy?.turn);
+      return { replies, turns, socket };
+    };
+    const chat = chats.chat(project.id);
+    await call(OWNER, 'GET');
+    const read = chat.read();
+    let turn: any = { id: 't-1', kind: 'person', at: 1, userId: OWNER };
+    let doing: string | undefined;
+    vi.spyOn(chat, 'read').mockImplementation(() => ({ ...read, turn }) as never);
+    vi.spyOn(chats, 'growing').mockImplementation(
+      () => (doing ? { userId: OWNER, text: '', doing } : undefined) as never,
+    );
+    const back = await page();
+    await vi.waitFor(() => expect(back.replies()).toEqual([null]));
+    expect(back.turns()).toEqual(['t-1']);
+    doing = 'list_tasks';
+    const during = await page();
+    await vi.waitFor(() => expect(during.replies()).toEqual(['list_tasks']));
+    turn = { ...turn, id: 't-2' };
+    active.projectChatChanged(project.id, false);
+    await vi.waitFor(() => expect(during.turns()).toEqual(['t-1', 't-2']));
+    expect(during.replies()).toEqual(['list_tasks', 'list_tasks']);
+    back.socket.terminate();
+    during.socket.terminate();
+  });
 });
