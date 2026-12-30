@@ -4384,7 +4384,13 @@ describe('SlackHandler — follow-up queue host', () => {
       addReaction.mockRejectedValueOnce(new Error('reaction refused'));
       postSystemMessage.mockRejectedValueOnce(new Error('post refused'));
 
-      await handler.handleMessage(message({ ts: '555.999', text: '저장도 안 되는 지시' }), say());
+      const dashboardClientRef = 'pj-0099';
+      await handler.handleMessage(message({ ts: '555.999', text: '저장도 안 되는 지시', dashboardClientRef }), say());
+      // The page it was written on does not call it sent.
+      const { instructionStagesOf } = await import('../conversation/instruction-progress');
+      expect(instructionStagesOf(SESSION_KEY)).toContainEqual(
+        expect.objectContaining({ ref: dashboardClientRef, stage: 'refused' }),
+      );
 
       // Nothing durable, and both best-effort writes failed too — the only
       // trace left is the log, so it has to carry all three facts.

@@ -26,6 +26,7 @@ import {
   liveCardOf,
   liveTaskOf,
   ownerNameOf,
+  questionSeen,
 } from './dashboard';
 import { type NextAction, nextActionsOfTurn } from './next-actions';
 import type { OnProject, RunOnProject } from './projects-routes';
@@ -66,7 +67,8 @@ export interface TaskPost {
 }
 
 export type TaskAsk =
-  | { kind: 'question'; question: NonNullable<KanbanSession['pendingQuestion']> }
+  /** `seen` names this very question: an answer carries it back. */
+  | { kind: 'question'; question: NonNullable<KanbanSession['pendingQuestion']>; seen: string }
   | {
       kind: 'permission';
       approvalId: string;
@@ -100,7 +102,7 @@ export interface TaskStanding {
     state?: 'failed' | 'uncertain' | 'paused';
   }[];
   /** What the viewer sent that waits, or waited, for the word of the project's owner. */
-  held?: { ref: string; state: 'asked' | 'approved' | 'refused' }[];
+  held?: ReturnType<typeof heldSendsOf>;
 }
 
 export interface TaskTalk extends TaskStanding {
@@ -172,7 +174,8 @@ function postOf(turn: ConversationTurn, viewer: ProjectViewer, follows: boolean)
   };
 }
 
-function askOf(card: KanbanSession, viewer: ProjectViewer): TaskAsk | undefined {
+function askOf(live: NonNullable<ReturnType<typeof liveCardOf>>, viewer: ProjectViewer): TaskAsk | undefined {
+  const { card } = live;
   const permissions = card.pendingPermissions ?? [];
   // The viewer's own first: an older one of someone else's would hide what only the viewer can answer.
   const permission = permissions.find(({ requesterId }) => requesterId === viewer.userId) ?? permissions[0];
@@ -192,7 +195,7 @@ function askOf(card: KanbanSession, viewer: ProjectViewer): TaskAsk | undefined 
   if (card.pendingGoalDecision) return { kind: 'card', what: 'goal' };
   if (card.taskPlan?.state === 'awaiting' && card.activityState !== 'working') return { kind: 'card', what: 'plan' };
   if (card.activityState === 'waiting' && card.pendingQuestion) {
-    return { kind: 'question', question: card.pendingQuestion };
+    return { kind: 'question', question: card.pendingQuestion, seen: questionSeen(live) };
   }
   if (card.activityState !== 'working' && card.userActions?.some(({ status }) => status === 'pending')) {
     return { kind: 'card', what: 'user-action' };
@@ -219,7 +222,7 @@ export function standingOf(viewer: ProjectViewer, project: Project, record: Proj
   const { card, column, session } = live;
   // Also while it waits for a permission: the board shows it as waiting, but its turn goes on.
   const working = column === 'working' || card.turnBusy === true || session.activityState === 'working';
-  const ask = askOf(card, viewer);
+  const ask = askOf(live, viewer);
   const waiting = (card.followups?.items ?? []).map(
     ({ clientRef, text, state, files, authorId = session.ownerId }) => ({
       ...(clientRef ? { ref: clientRef } : {}),

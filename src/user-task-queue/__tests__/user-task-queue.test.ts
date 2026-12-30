@@ -479,6 +479,18 @@ describe('UserTaskQueue.cancel and reads', () => {
     expect(h.queue.usersWaiting()).toEqual(['U1']);
   });
 
+  it('waitsAs: any of the messages that wait for a thread is found by its page’s number', () => {
+    const h = harness();
+    h.running.set('U1', [taskA]);
+    for (const n of [1, 2]) {
+      h.queue.gate(
+        input({ message: { user: 'U1', channel: 'C1', ts: `2.${n}`, text: `${n}`, dashboardClientRef: `pj-${n}` } }),
+      );
+    }
+    expect(['pj-1', 'pj-2', 'pj-3'].map((ref) => h.queue.waitsAs('C1:2.0', ref))).toEqual([true, true, false]);
+    expect(h.queue.waitsAs('C1:3.0', 'pj-1')).toBe(false);
+  });
+
   it('setNotice remembers where the Slack notice is', () => {
     const h = harness();
     h.running.set('U1', [taskA]);

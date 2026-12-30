@@ -130,8 +130,8 @@ describe('InstructionApprovals.allows in a project’s task', () => {
     const second = await hold('pj-2', '102.000');
     gate.answer({ requestId: second, decision: 'approve', actor: OWNER, surface: 'slack' });
     expect(gate.sendsOf(KEY, OTHER)).toEqual([
-      { ref: 'pj-1', state: 'refused' },
-      { ref: 'pj-2', state: 'approved' },
+      { ref: 'pj-1', state: 'refused', decidedAt: expect.any(Number) },
+      { ref: 'pj-2', state: 'approved', decidedAt: expect.any(Number) },
     ]);
     expect(gate.sendsOf(KEY, ADMIN)).toEqual([]);
   });
