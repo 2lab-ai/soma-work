@@ -2655,6 +2655,8 @@ export class SlackHandler {
           { threadTs: event.thread_ts || event.ts },
         );
       });
+      // The scheduler keeps a record of its fires: this one failed.
+      if (event.cron) throw new Error(`the dispatch could not be opened: ${detail}`);
       return;
     }
 

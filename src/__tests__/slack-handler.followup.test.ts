@@ -3784,6 +3784,14 @@ describe('SlackHandler — follow-up queue host', () => {
       saveError = undefined;
     });
 
+    it('a cron fire whose turn could not be opened fails: its scheduler records it', async () => {
+      saveError = new Error('disk full');
+      const fire = { ts: '333.905', synthetic: true, cron: { jobId: 'j1', name: 'job' } } as any;
+      await expect(handler.handleMessage(message(fire), say())).rejects.toThrow('could not be opened');
+      expect(startWithContinuation).not.toHaveBeenCalled();
+      saveError = undefined;
+    });
+
     // #1474 round 3 (astra): once stored, the answer is kept — a Slack failure after it is not a refusal.
     it('an answer stored behind a running turn is kept, though its receipt paint then fails', async () => {
       const { settle } = await startBusyTurn();

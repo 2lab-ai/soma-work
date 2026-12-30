@@ -270,6 +270,253 @@ describe('CronScheduler — Busy Queue + Idle Drain', () => {
     expect(injectedMessages[0].synthetic).toBe(true);
   });
 
+  // The idle hook comes from inside the turn that ends: the thread's slot is still held, and a host message that meets a
+  // held slot is dropped. Live 2026-12-30: three queued fires, each dropped in the millisecond it was drained.
+  it('a queued fire leaves the queue only once the thread’s slot is free, not at the idle switch', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const storage = new CronStorage(tmpFile);
+      const job = { expression: '* * * * *', owner: 'U123', channel: 'C456', threadTs: 'thread-1' };
+      storage.addJob({ ...job, name: 'first', prompt: 'one' });
+      storage.addJob({ ...job, name: 'second', prompt: 'two' });
+      const { deps, injectedMessages } = createMockDeps(storage);
+      let free = false;
+      deps.isHostTurnFree = (channel, threadTs) => channel === 'C456' && threadTs === 'thread-1' && free;
+      const activity = (state: 'working' | 'idle') => deps.sessionRegistry.setActivityState('C456', 'thread-1', state);
+      deps.sessionRegistry.createSession('U123', 'TestUser', 'C456', 'thread-1');
+      deps.sessionRegistry.transitionToMain('C456', 'thread-1', 'default');
+      activity('working');
+      const scheduler = new CronScheduler(deps);
+      await scheduler.tick();
+
+      activity('idle');
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(injectedMessages).toHaveLength(0);
+      expect(scheduler.getPendingQueueSize('work:C456:thread-1')).toBe(2);
+      free = true;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(injectedMessages.map((m) => m.text)).toEqual([expect.stringContaining('one')]);
+
+      // The fire's own turn runs and ends the same way: the next one follows it.
+      free = false;
+      activity('working');
+      activity('idle');
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(injectedMessages).toHaveLength(1);
+      free = true;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(injectedMessages).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(injectedMessages).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a job due again while its fire still waits runs once, not once for each minute; a press of its own runs too', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      const storage = new CronStorage(tmpFile);
+      const where = { owner: 'U123', channel: 'C456', threadTs: 'thread-1' };
+      storage.addJob({ ...where, name: 'each-minute', expression: '* * * * *', prompt: 'look' });
+      storage.addJob({ ...where, name: 'other', expression: '* * * * *', prompt: 'other' });
+      const { deps, injectedMessages } = createMockDeps(storage);
+      let free = false;
+      deps.isHostTurnFree = () => free;
+      deps.sessionRegistry.createSession('U123', 'TestUser', 'C456', 'thread-1');
+      deps.sessionRegistry.transitionToMain('C456', 'thread-1', 'default');
+      deps.sessionRegistry.setActivityState('C456', 'thread-1', 'working');
+      const scheduler = new CronScheduler(deps);
+      await scheduler.runJobNow('U123', 'each-minute');
+      await vi.advanceTimersByTimeAsync(60_000);
+      for (let minute = 0; minute < 10; minute++) {
+        await scheduler.tick();
+        await vi.advanceTimersByTimeAsync(60_000);
+      }
+      expect(scheduler.getPendingQueueSize('work:C456:thread-1')).toBe(3); // the press, and one of each job
+      await scheduler.runJobNow('U123', 'each-minute');
+      expect(scheduler.getPendingQueueSize('work:C456:thread-1')).toBe(4);
+
+      free = true;
+      for (let turn = 0; turn < 10; turn++) {
+        deps.sessionRegistry.setActivityState('C456', 'thread-1', 'working');
+        deps.sessionRegistry.setActivityState('C456', 'thread-1', 'idle');
+        await vi.advanceTimersByTimeAsync(1_000);
+      }
+      expect(injectedMessages.map((m) => /^\[cron:([^\]]+)\]/.exec(m.text)?.[1])).toEqual([
+        'each-minute',
+        'each-minute',
+        'other',
+        'each-minute',
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  /** A card whose slot the test holds and frees, and what the scheduler sends it. */
+  function heldCard(jobs: string[], send: (event: SyntheticMessageEvent) => Promise<void>) {
+    const storage = new CronStorage(tmpFile);
+    for (const name of jobs) {
+      storage.addJob({
+        name,
+        expression: '* * * * *',
+        prompt: name,
+        owner: 'U123',
+        channel: 'C456',
+        threadTs: 'thread-1',
+      });
+    }
+    const { deps } = createMockDeps(storage);
+    const slot = { free: false };
+    deps.isHostTurnFree = () => slot.free;
+    deps.messageInjector = vi.fn(send);
+    const open = () => {
+      deps.sessionRegistry.createSession('U123', 'TestUser', 'C456', 'thread-1');
+      deps.sessionRegistry.transitionToMain('C456', 'thread-1', 'default');
+      deps.sessionRegistry.setActivityState('C456', 'thread-1', 'working');
+    };
+    open();
+    const idle = () => deps.sessionRegistry.setActivityState('C456', 'thread-1', 'idle');
+    const sent = () => vi.mocked(deps.messageInjector).mock.calls.map(([e]) => /^\[cron:([^\]]+)\]/.exec(e.text)?.[1]);
+    return { storage, deps, slot, open, idle, sent, scheduler: new CronScheduler(deps) };
+  }
+
+  it('a job due while its fire waits for a slot that is free by now does not overtake it: one run', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      const { slot, idle, sent, scheduler } = heldCard(['first', 'second'], async () => {});
+      await scheduler.tick();
+      await scheduler.settled();
+      idle(); // the next look comes in a second
+      slot.free = true;
+      vi.setSystemTime(Date.now() + 60_000);
+      await scheduler.tick();
+      await scheduler.settled();
+      expect(sent()).toEqual(['first', 'second']); // in line, each once: both turns are over at once here
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(sent()).toEqual(['first', 'second']);
+      expect(scheduler.getPendingQueueSize('work:C456:thread-1')).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a queued fire that opened no turn is on record as failed, and the next one goes', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { storage, slot, idle, sent, scheduler } = heldCard(['first', 'second', 'third'], async (event) => {
+        if (/first/.test(event.text)) throw new Error('the dispatch could not be opened: disk full');
+      });
+      await scheduler.tick();
+      idle();
+      slot.free = true;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(sent()).toEqual(['first', 'second']);
+      expect(storage.getExecutionHistory('first')[0]).toMatchObject({ status: 'failed', error: /disk full/ });
+      expect(storage.getExecutionHistory('second')[0]).toMatchObject({ status: 'queued' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a job that runs from the queue counts as running: due again meanwhile, it is not fired on top of itself', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      let end: () => void = () => {};
+      const { slot, idle, sent, scheduler } = heldCard(
+        ['each-minute'],
+        () => new Promise((resolve) => (end = resolve)),
+      );
+      await scheduler.tick();
+      idle();
+      slot.free = true;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(sent()).toEqual(['each-minute']);
+      slot.free = false;
+      for (let minute = 0; minute < 3; minute++) {
+        await vi.advanceTimersByTimeAsync(60_000);
+        await scheduler.tick();
+      }
+      expect(scheduler.getPendingQueueSize('work:C456:thread-1')).toBe(0);
+      end();
+      slot.free = true;
+      await vi.advanceTimersByTimeAsync(60_000);
+      await scheduler.tick();
+      expect(sent()).toEqual(['each-minute', 'each-minute']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a fire goes with the card it waited behind, not to one that opened in the thread meanwhile', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      const { deps, slot, open, idle, sent, scheduler } = heldCard(['old', 'other'], async () => {});
+      await scheduler.tick();
+      idle();
+      deps.sessionRegistry.terminateSession('work:C456:thread-1');
+      open();
+      idle();
+      slot.free = true;
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(sent()).toEqual([]);
+
+      // And what waited behind the old card does not keep the new card's own fires from their turn.
+      slot.free = false;
+      deps.sessionRegistry.setActivityState('C456', 'thread-1', 'working');
+      vi.setSystemTime(Date.now() + 60_000);
+      await scheduler.tick();
+      expect(scheduler.getPendingQueueSize('work:C456:thread-1')).toBe(2);
+      idle();
+      deps.sessionRegistry.terminateSession('work:C456:thread-1');
+      open();
+      await vi.advanceTimersByTimeAsync(500); // before the old queue's next look
+      vi.setSystemTime(Date.now() + 60_000);
+      await scheduler.tick();
+      expect(scheduler.getPendingQueueSize('work:C456:thread-1')).toBe(2);
+      idle();
+      slot.free = true;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(sent()).toEqual(['old']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a fire that meets an idle session whose slot is held (its turn starts or ends right now) is queued, not dropped', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const storage = new CronStorage(tmpFile);
+      const where = { owner: 'U123', channel: 'C456', threadTs: 'thread-1' };
+      storage.addJob({ ...where, name: 'meets-a-start', expression: '* * * * *', prompt: 'go' });
+      const { deps, injectedMessages } = createMockDeps(storage);
+      let free = false;
+      deps.isHostTurnFree = () => free;
+      deps.sessionRegistry.createSession('U123', 'TestUser', 'C456', 'thread-1');
+      deps.sessionRegistry.transitionToMain('C456', 'thread-1', 'default');
+      deps.sessionRegistry.setActivityState('C456', 'thread-1', 'idle');
+      await new CronScheduler(deps).tick();
+      expect(injectedMessages).toHaveLength(0);
+      free = true;
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(injectedMessages).toHaveLength(1);
+
+      // A scheduler that stopped looks no more, and an idle switch after that starts nothing.
+      free = false;
+      const stopped = new CronScheduler(deps);
+      await stopped.runJobNow('U123', 'meets-a-start');
+      stopped.stop();
+      free = true;
+      deps.sessionRegistry.setActivityState('C456', 'thread-1', 'working');
+      deps.sessionRegistry.setActivityState('C456', 'thread-1', 'idle');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(injectedMessages).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   // Trace: S5, Section 3d — Contract (one per idle)
   it('drains one job per idle transition', async () => {
     const storage = new CronStorage(tmpFile);
