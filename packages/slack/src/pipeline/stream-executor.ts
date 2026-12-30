@@ -7385,13 +7385,16 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     /** Host questions: re-checked after the post; false = do not open the session as waiting. */
     commitGuard?: () => boolean,
   ): Promise<boolean> {
+    // Named each time it is asked: one turn may ask twice, and an answer names the question it is to.
+    const asked = { ...question, askRef: randomUUID() };
+    this.closeQuestionBefore(session, context.sessionKey);
     /** #1474 — the question was answered while its forms were being posted (a typed reply took them). */
     let answeredWhilePosting = false;
     try {
-      if (question.type === 'user_choices') {
-        answeredWhilePosting = (await this.renderMultiChoiceFromCommand(turnId, question, context)) === 'answered';
+      if (asked.type === 'user_choices') {
+        answeredWhilePosting = (await this.renderMultiChoiceFromCommand(turnId, asked, context)) === 'answered';
       } else {
-        await this.renderSingleChoiceFromCommand(turnId, question, context);
+        await this.renderSingleChoiceFromCommand(turnId, asked, context);
       }
     } catch (error) {
       // If both primary render AND fallback fail (e.g. Slack rate limit),
@@ -7416,8 +7419,6 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
     }
 
     // Store raw question data on session for dashboard access (before setActivityState triggers broadcast).
-    // Named each time it is asked: one turn may ask twice, and an answer names the question it is to.
-    const asked = { ...question, askRef: randomUUID() };
     if (session.actionPanel) {
       session.actionPanel.pendingQuestion = asked;
     } else {
@@ -7453,6 +7454,25 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       });
     }
     return true;
+  }
+
+  /**
+   * The question before this one is over, from before this one's forms are stored: an answer to it from the dashboard
+   * takes every form the session has, and those would be this one's. Until this one is on the session, nothing is asked.
+   */
+  private closeQuestionBefore(session: ConversationSession, sessionKey: string): void {
+    const panel = session.actionPanel;
+    if (!panel?.pendingQuestion) return;
+    panel.pendingQuestion = undefined;
+    panel.questionTurnId = undefined;
+    try {
+      this.deps.claudeHandler.getSessionRegistry?.().persistAndBroadcast?.(sessionKey);
+    } catch (err) {
+      this.logger.debug('closeQuestionBefore: persistAndBroadcast failed', {
+        sessionKey,
+        error: (err as Error)?.message ?? String(err),
+      });
+    }
   }
 
   /**

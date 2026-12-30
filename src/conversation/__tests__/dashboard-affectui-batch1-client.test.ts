@@ -128,7 +128,7 @@ function toastPage(opts: { defined?: boolean } = {}) {
     dashToast(input: Toast, onAction?: (actionId: string) => void): string;
   }>(
     ['dashToaster', 'dashToast'],
-    ['_dashToastQ', '_dashToastAct'],
+    ['_dashToastQ', '_dashToastAct', '_refusedWords'],
     { document, window: { customElements }, customElements },
     [clientListener('ui-action'), clientListener('ui-dismiss')],
   );

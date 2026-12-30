@@ -15,9 +15,14 @@ const logger = new Logger('PageSocket');
 export const PAGE_BACKLOG_MAX = 16 * 1024 * 1024;
 /** For how long more than that may wait: a big first view counts in full until it is compressed. */
 export const PAGE_LATE_MS = 2_000;
+/** What may not wait for one page at all. */
+export const PAGE_BACKLOG_LIMIT = 64 * 1024 * 1024;
+
+const OPEN = 1;
 
 /** The part of a `ws` socket this needs. */
 export interface PageSocket {
+  readonly readyState: number;
   /** Bytes that have not left for the network; a message counts uncompressed until its turn has come. */
   readonly bufferedAmount: number;
   send(data: string, sent?: () => void): void;
@@ -37,15 +42,22 @@ export function sendToPage(socket: PageSocket, data: string, sent?: () => void, 
     late.delete(socket);
   }
   socket.send(data, sent);
-  if (socket.bufferedAmount <= PAGE_BACKLOG_MAX || late.has(socket)) return;
-  const timer = setTimeout(() => {
-    late.delete(socket);
+  const cutIfOver = (most: number): void => {
     const waiting = socket.bufferedAmount;
-    if (waiting <= PAGE_BACKLOG_MAX) return;
+    // One that has closed meanwhile still counts what it never sent.
+    if (waiting <= most || socket.readyState !== OPEN) return;
+    clearTimeout(late.get(socket));
+    late.delete(socket);
     logger.info('A page reads too slowly — its socket is cut off, and the page opens it again', { waiting });
     cutOff?.();
     // Not close(): that waits its turn behind everything the page has not read.
     socket.terminate();
+  };
+  cutIfOver(PAGE_BACKLOG_LIMIT);
+  if (socket.bufferedAmount <= PAGE_BACKLOG_MAX || socket.readyState !== OPEN || late.has(socket)) return;
+  const timer = setTimeout(() => {
+    late.delete(socket);
+    cutIfOver(PAGE_BACKLOG_MAX);
   }, PAGE_LATE_MS);
   timer.unref();
   late.set(socket, timer);

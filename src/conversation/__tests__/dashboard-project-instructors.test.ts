@@ -101,6 +101,7 @@ describe('a project’s task on the dashboard — who gives it work', () => {
   beforeEach(async () => {
     vi.resetModules();
     currentKey = KEY;
+    asked = { type: 'user_choice' };
     process.env.ADMIN_USERS = ADMIN;
     (await import('../../admin-utils')).resetAdminUsersCache();
     test = (await import('../../test-utils/project-vault')).openTestVault();
@@ -132,6 +133,9 @@ describe('a project’s task on the dashboard — who gives it work', () => {
       state: 'MAIN',
       activityState: 'waiting',
       lastActivity: new Date(),
+      get actionPanel() {
+        return asked && { pendingQuestion: asked };
+      },
     });
     const sessions = new Map<string, any>([
       [KEY, session('100.000', 'task_1')],
@@ -191,6 +195,8 @@ describe('a project’s task on the dashboard — who gives it work', () => {
   }
 
   let currentKey = KEY;
+  /** What every task asks. */
+  let asked: object | undefined; // without a name, unless a test names it
   const prompt = () => ({
     user: OWNER,
     channel: 'C0WORK',
@@ -248,6 +254,32 @@ describe('a project’s task on the dashboard — who gives it work', () => {
     expect(listed?.map((guest) => [guest.userId, guest.by])).toEqual(
       INSTRUCTS.test(route) ? [[ADMIN, ADMIN]] : undefined,
     );
+  });
+
+  it.each([
+    'answer-choice',
+    'answer-multi-choice',
+    'submit-recommended',
+  ])('%s: an answer to a question that is over lets no admin into the task', async (route) => {
+    const [, body, handler] = GIVES_WORK.find(([each]) => each === route) ?? ['', {}, ''];
+    asked = { type: 'user_choice', askRef: 'ask-2' };
+    const listed = () => test.vault.tasks(project.id).find((task) => task.taskId === 'task_1')?.allowed;
+    expect((await post(await adminMode(), KEY, `${route}?ask=ask-1`, body)).status).toBe(409);
+    expect(listed()).toBeUndefined();
+    expect(ran[handler]).not.toHaveBeenCalled();
+    // Who may not answer at all hears that, and nothing of what is asked.
+    expect((await post(viewer, KEY, `${route}?ask=ask-1`, body)).body).toEqual(REFUSAL);
+    expect((await post(await adminMode(), KEY, `${route}?ask=ask-2`, body)).status).toBe(200);
+    expect(listed()?.map(({ userId }) => userId)).toEqual([ADMIN]);
+  });
+
+  it('nor does one when nothing is asked any more, from a page that names no question', async () => {
+    asked = undefined;
+    for (const [route, body, handler] of GIVES_WORK.filter(([each]) => /^(answer|submit)/.test(each))) {
+      expect((await post(await adminMode(), KEY, route, body)).status).toBe(409);
+      expect(ran[handler]).not.toHaveBeenCalled();
+    }
+    expect(test.vault.tasks(project.id).find((task) => task.taskId === 'task_1')?.allowed).toBeUndefined();
   });
 
   it('someone else’s instruction is sent as theirs, and waits for the project’s owner; once let in, it runs', async () => {

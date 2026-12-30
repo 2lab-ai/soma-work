@@ -148,6 +148,9 @@ export interface ActionPanelPRStatus {
   linkStatusAtFetch?: string;
 }
 
+/** A question as it was asked. `askRef`: its name, of this one time; one asked before questions had names has none. */
+export type AskedQuestion = (UserChoice | UserChoices) & { askRef?: string };
+
 export interface ActionPanelState {
   channelId?: string;
   userId?: string;
@@ -181,11 +184,11 @@ export interface ActionPanelState {
     choiceTs?: string;
     /** Multi only: form ids for all chunks. Empty for single. */
     formIds: string[];
-    question: UserChoice | UserChoices;
+    question: AskedQuestion;
     createdAt: number;
   };
-  /** Raw question data for dashboard rendering (set when ASK_USER_QUESTION fires, cleared on answer). `askRef`: of this one time it was asked. */
-  pendingQuestion?: (UserChoice | UserChoices) & { askRef?: string };
+  /** Raw question data for dashboard rendering (set when ASK_USER_QUESTION fires, cleared on answer). */
+  pendingQuestion?: AskedQuestion;
   /** The turn that asked it, also when its form never came up and there is no `pendingChoice`. */
   questionTurnId?: string;
   renderKey?: string;

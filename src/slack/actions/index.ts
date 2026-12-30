@@ -83,7 +83,6 @@ setActionHandlersProviders({
       {
         slackApi: ctx.slackApi as any,
         claudeHandler: ctx.claudeHandler,
-        messageHandler: ctx.messageHandler as any,
         threadPanel: ctx.threadPanel,
       },
       stores.formStore as any,

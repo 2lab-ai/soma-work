@@ -133,6 +133,11 @@ export interface MessageEvent {
    */
   questionAnswer?: true;
   /**
+   * An answer that waits for the owner's approval: the question it is to (its `askRef`). It runs only while that one is
+   * open (`InstructionApprovals`). Host-only (`HOST_ONLY_EVENT_FIELDS`).
+   */
+  answersAsk?: string;
+  /**
    * Original message text BEFORE leading inline session directives
    * (`%model <v>` / `%nogoal`) were stripped by the message handler.
    * Replay stashes (channel-route halt advisory `userMessage`, auto-compact

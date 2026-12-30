@@ -184,8 +184,16 @@ function fakeDocument(ids: string[]) {
 }
 
 // setBoardLoad repaints the board element through the page's inboxPaint.
-const BOARD_FNS = ['inboxPaint', 'setBoardLoad', 'retryBoardLoad'];
-const LOAD_VARS = ['_boardLoad', '_heldWsBoard', '_sessionsInflight', 'BOARD_LOAD_TIMEOUT_MS'];
+const BOARD_FNS = ['inboxPaint', 'setBoardLoad', 'retryBoardLoad', 'keepPushed'];
+const LOAD_VARS = [
+  '_boardLoad',
+  '_heldWsBoard',
+  '_sessionsInflight',
+  'BOARD_LOAD_TIMEOUT_MS',
+  '_pushes',
+  '_boardAsked',
+  '_boardDrawn',
+];
 
 // renderBoard with the load state it reads (_boardLoad) and writes through setBoardLoad,
 // on the served board: the plan it hands the element, its columns and its load.

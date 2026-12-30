@@ -1167,8 +1167,11 @@ function resolveSelfActionKey(wireKey: string, reply: any): string | null {
 function resolveSelfActionKeyAndOwner(
   request: any,
   reply: any,
-  /** `ends`: the action ends or stops work and starts none — on a project's task too, an admin may take it. */
-  opts: { instruct?: boolean; stop?: boolean; ends?: boolean } = {},
+  /**
+   * `ends`: the action ends or stops work and starts none — on a project's task too, an admin may take it.
+   * `answers`: it answers the question the page showed.
+   */
+  opts: { instruct?: boolean; stop?: boolean; ends?: boolean; answers?: boolean } = {},
 ): { wireKey: string; originalKey: string } | null {
   const wireKey: string = request.params?.key ?? '';
   const originalKey = resolveSelfActionKey(wireKey, reply);
@@ -1183,47 +1186,60 @@ function resolveSelfActionKeyAndOwner(
       ? requireStopAccess(request, reply, originalKey)
       : requireSessionOwner(request, reply, originalKey);
   if (!allowed) return null;
-  if (!opts.stop && !opts.ends && refuseNamelessInProject(request, reply, originalKey, opts)) return null;
+  if (!opts.stop && !opts.ends && refuseNamelessInProject(request, reply, originalKey)) return null;
+  if (opts.answers && refuseOtherQuestion(request, reply, originalKey)) return null;
+  if (opts.instruct) letAdminIn(request, originalKey);
   return { wireKey, originalKey };
 }
 
 /**
  * A project's task takes work from people signed in as themselves; a viewer token names nobody. Whether the person may
  * instruct it, or its owner is asked first, is the instruction gate's to say. True when it answered.
- *
- * An admin in 관리자 모드 asks nobody: `instruct` puts them on the task's list, where every later check finds them and
- * the project's owner can see them and take them off.
  */
 function refuseNamelessInProject(
   request: any,
   reply: any,
   sessionKey: string,
-  opts: { instruct?: boolean } = {},
   /** An archived task has no live session to read. */
   session: { taskId?: string } | undefined = liveSessionOf(sessionKey),
 ): boolean {
-  const membership = projectMembershipOf(session?.taskId);
-  if (!membership) return false;
-  if (!signedInUserId(request)) {
-    reply.status(403).send({ error: '프로젝트 작업에는 Slack 계정으로 로그인해야 지시할 수 있습니다', code: 'sign_in' });
-    return true;
-  }
+  if (!projectMembershipOf(session?.taskId) || signedInUserId(request)) return false;
+  reply.status(403).send({ error: '프로젝트 작업에는 Slack 계정으로 로그인해야 지시할 수 있습니다', code: 'sign_in' });
+  return true;
+}
+
+/**
+ * An admin in 관리자 모드 asks nobody to instruct a project's task: it puts them on the task's list, where every later
+ * check finds them and the project's owner can see them and take them off.
+ */
+function letAdminIn(request: any, sessionKey: string): void {
+  const taskId = liveSessionOf(sessionKey)?.taskId;
+  const membership = projectMembershipOf(taskId);
   const admin = adminModeActor(request);
-  if (opts.instruct && admin && membership.kind === 'project') {
-    projectVault().allow(membership.project.id, { userId: admin, by: admin }, session?.taskId);
+  if (admin && membership?.kind === 'project') {
+    projectVault().allow(membership.project.id, { userId: admin, by: admin }, taskId);
   }
-  return false;
 }
 
 /**
  * An answer is to the question its page showed (`?ask=`, the question's `askRef`). By now the task may be asking another,
- * and a number that both have would answer that one. A page of an older build names none. True when it answered.
+ * and a number that both have would answer that one. A page of an older build names none, and may show any. True when it
+ * answered.
  */
 function refuseOtherQuestion(request: any, reply: any, sessionKey: string): boolean {
+  const session = liveSessionOf(sessionKey);
+  // The answer's own to say.
+  if (!session) return false;
   const shown = request.query?.ask;
-  const asked = liveSessionOf(sessionKey)?.actionPanel?.pendingQuestion;
-  if (typeof shown !== 'string' || !asked || shown === (asked.askRef ?? '')) return false;
-  reply.status(409).send({ error: '그사이 다른 질문으로 바뀌었어요. 지금 질문을 보고 다시 답하세요' });
+  const asked = session.actionPanel?.pendingQuestion;
+  // One that was asked before questions had names has none.
+  if (asked && (asked.askRef ? shown === asked.askRef : !shown)) return false;
+  reply.status(409).send({
+    error:
+      typeof shown === 'string' || !asked
+        ? '그사이 다른 질문으로 바뀌었거나 이미 답한 질문이에요. 지금 질문을 보고 다시 답하세요'
+        : '대시보드가 새 버전으로 바뀌었어요. 새로고침한 뒤 지금 질문을 보고 다시 답하세요',
+  });
   return true;
 }
 
@@ -1333,7 +1349,7 @@ function resolveLifecycleTarget(
     });
     return null;
   }
-  if (refuseNamelessInProject(request, reply, local, {}, archived)) return null;
+  if (refuseNamelessInProject(request, reply, local, archived)) return null;
   return { kind: 'archived', archived };
 }
 
@@ -7262,10 +7278,9 @@ export async function registerDashboardRoutes(
         reply.status(400).send({ error: 'Field length exceeded' });
         return;
       }
-      const resolved = resolveSelfActionKeyAndOwner(request, reply, { instruct: true });
+      const resolved = resolveSelfActionKeyAndOwner(request, reply, { instruct: true, answers: true });
       if (!resolved) return;
       const { originalKey } = resolved;
-      if (refuseOtherQuestion(request, reply, originalKey)) return;
       try {
         if (_choiceAnswerHandlerFn) {
           const admin = adminModeOpts(request);
@@ -7335,10 +7350,9 @@ export async function registerDashboardRoutes(
           return;
         }
       }
-      const resolved = resolveSelfActionKeyAndOwner(request, reply, { instruct: true });
+      const resolved = resolveSelfActionKeyAndOwner(request, reply, { instruct: true, answers: true });
       if (!resolved) return;
       const { originalKey } = resolved;
-      if (refuseOtherQuestion(request, reply, originalKey)) return;
       try {
         if (_multiChoiceAnswerHandlerFn) {
           const admin = adminModeOpts(request);
@@ -7508,10 +7522,9 @@ export async function registerDashboardRoutes(
     '/api/dashboard/session/:key/submit-recommended',
     { preHandler: [authMiddleware, ...(csrfMiddleware ? [csrfMiddleware] : [])] },
     async (request, reply) => {
-      const resolved = resolveSelfActionKeyAndOwner(request, reply, { instruct: true });
+      const resolved = resolveSelfActionKeyAndOwner(request, reply, { instruct: true, answers: true });
       if (!resolved) return;
       const { originalKey } = resolved;
-      if (refuseOtherQuestion(request, reply, originalKey)) return;
       try {
         if (!_submitRecommendedHandlerFn) {
           reply.status(501).send({ error: 'Submit-recommended handler not configured' });
@@ -11823,7 +11836,9 @@ document.addEventListener('ui-action', function(e) {
   if (fn) fn(d.actionId);
 });
 document.addEventListener('ui-dismiss', function(e) {
-  if (e.detail && e.target && e.target.id === 'dash-toaster') delete _dashToastAct[e.detail.id];
+  if (!e.detail || !e.target || e.target.id !== 'dash-toaster') return;
+  delete _dashToastAct[e.detail.id];
+  delete _refusedWords[e.detail.id];
 });
 var DA_LABEL = { stop: '중지', close: '닫기', trash: '휴지통으로 이동' };
 var DA_DONE = { stop: '세션을 중지했어요', close: '세션을 닫았어요', trash: '휴지통으로 옮겼어요' };
@@ -12657,6 +12672,31 @@ function askQuery(q) {
   return '?ask=' + encodeURIComponent((q && q.askRef) || '');
 }
 
+// An answer that was refused once its question had left the page. What the person wrote stays with the notice, which
+// stays until they close it: the form it was in is gone.
+var _refusedWords = Object.create(null); // toast id → true
+function answerNotTaken(why, words) {
+  if (!words) {
+    dashToast({ title: '답이 전달되지 않았어요', description: why, tone: 'error', duration: 10000 });
+    return;
+  }
+  var id = dashToast(
+    {
+      title: '답이 전달되지 않았어요',
+      description: why + ' · 적은 답: ' + (words.length > 300 ? words.slice(0, 300) + '…' : words),
+      tone: 'error',
+      duration: 0,
+      action: { id: 'copy', label: '적은 답 복사' },
+    },
+    function() {
+      copyToClipboard(words).then(function(ok) {
+        dashToast(ok ? { title: '적은 답을 복사했어요', tone: 'success' } : { title: '복사하지 못했어요', description: words, tone: 'error', duration: 0 });
+      });
+    },
+  );
+  if (id) _refusedWords[id] = true;
+}
+
 // The single-choice answer, from the card or the panel (the same element): the
 // choice travels with its label and the question, as the route wants. Same
 // states as a prompt; a question that changed meanwhile takes no answer.
@@ -12696,7 +12736,11 @@ async function answerChoice(key, qid, choiceId, text) {
   // next identical question.
   var nq = _sessionCache[key] && _sessionCache[key].pendingQuestion;
   if (nq && nq.type === 'user_choice' && nq.choices && acQuestionId(nq) === qid) (_acState[key] || (_acState[key] = Object.create(null)))[qid] = st;
-  else acDrop(key, qid);
+  else {
+    acDrop(key, qid);
+    // Its card is gone, and the next question's says nothing of it.
+    if (st.status === 'error') answerNotTaken(st.message, own);
+  }
   acRepaint(key);
   return st;
 }
@@ -22663,10 +22707,20 @@ async function saveLifecycle(ev) {
 // Until a card matches (board still loading, sibling instance), retry on each
 // board render for ~10 s, then give up silently.
 var DEEP_LINK_WINDOW_MS = 10000;
-var _deepLinkSession = (function() {
+// After a reload of the page's own (reloadInPlace): the card that was open then, or none, whatever the link says. The
+// line may be slow, which is why it reloaded.
+var REOPEN_WINDOW_MS = 60000;
+var _reopen = (function() {
+  try {
+    var open = sessionStorage.getItem('soma-dash-reopen');
+    sessionStorage.removeItem('soma-dash-reopen');
+    return open;
+  } catch (_e) { return null; }
+})();
+var _deepLinkSession = _reopen !== null ? _reopen : (function() {
   try { return new URLSearchParams(location.search).get('session'); } catch (_e) { return null; }
 })();
-var _deepLinkDeadline = Date.now() + DEEP_LINK_WINDOW_MS;
+var _deepLinkDeadline = Date.now() + (_reopen ? REOPEN_WINDOW_MS : DEEP_LINK_WINDOW_MS);
 // Pure: which board key does a ?session= value point at? Exact key first, then
 // this instance's prefixed key, then (a bare ref) this instance's latest archive
 // of the thread, then the one card whose key ends in "::<ref>" — ambiguous suffix
@@ -22839,6 +22893,46 @@ var BOARD_LOAD_TIMEOUT_MS = 20000;
 // answer's headers are in the slot is free: a body that stalls never swallows
 // the next ask.
 var _sessionsInflight = null; // { user, ctl, done, settle, superseded }
+// What the socket brought while a board was being read is newer than that board, which the server may have built long
+// before it answered. Those cards stay as the socket left them: a question drawn back for a moment would lose the
+// answers being given to the one after it. n counts the pushes; board (drawn for user) and cards say which push was the
+// last of each.
+var _pushes = { n: 0, board: 0, user: null, cards: Object.create(null) };
+function notePush(key) {
+  _pushes.n++;
+  if (key) {
+    _pushes.cards[key] = _pushes.n;
+    return;
+  }
+  _pushes.board = _pushes.n;
+  _pushes.user = currentUserId;
+}
+// The board to draw once one was read (_lastPolledBoard) that was asked for at push since.
+function keepPushed(board, since) {
+  if (_pushes.board > since && _pushes.user === currentUserId && _lastBoardData) {
+    // This instance's cards are all as pushed, and where the push has them; the others are as read.
+    var own = {};
+    for (var each in _lastBoardData) {
+      own[each] = (_lastBoardData[each] || []).filter(function(s) { return !isSiblingSession(s); });
+    }
+    return mergeSiblingCards(own);
+  }
+  function newest(s) {
+    var held = s && _pushes.cards[s.key] > since ? _sessionCache[s.key] : null;
+    return held || s;
+  }
+  ['working', 'waiting', 'idle', 'closed'].forEach(function(col) {
+    if (!board[col]) return;
+    board[col] = board[col].map(function(s) {
+      var card = newest(s);
+      if (card === s && s && s.epic && Array.isArray(s.epic.children)) s.epic.children = s.epic.children.map(newest);
+      return card;
+    });
+  });
+  return board;
+}
+var _boardAsked = 0;
+var _boardDrawn = 0; // the latest ask whose board is drawn: one asked before it is older
 async function loadSessions() {
   if (_sessionsInflight) {
     if (_sessionsInflight.user === currentUserId) return _sessionsInflight.done;
@@ -22849,6 +22943,8 @@ async function loadSessions() {
   // An answer for a user no longer selected paints nothing and flags nothing.
   // Certified, same-user loads never cancel each other: a slow poll still paints.
   var forUser = currentUserId;
+  var ask = ++_boardAsked;
+  var since = _pushes.n;
   var entry = null;
   var timer = 0;
   // Asked while the page catches up (the poll a frozen tab fires on its return): its answer lands still (viewHold).
@@ -22868,9 +22964,11 @@ async function loadSessions() {
     // The board's build (build skew): the poll is the only word from a server whose socket never connects.
     if (onServerBuild(res.headers && res.headers.get ? res.headers.get('x-dashboard-build') : '')) return;
     const data = await res.json();
-    if (forUser !== currentUserId) return;
+    if (forUser !== currentUserId || ask < _boardDrawn) return;
+    _boardDrawn = ask;
     _heldWsBoard = null;
     _lastPolledBoard = data.board;
+    data.board = keepPushed(data.board, since);
     if (data.lifecycle) _lifecycle = data.lifecycle;
     renderBoard(data.board, false);
     // The cards are now this poll's copies: the socket's next push of each is whole (card-push.ts).
@@ -23516,6 +23614,13 @@ async function mcPost(url, body) {
     return '\\uB124\\uD2B8\\uC6CC\\uD06C \\uC624\\uB958: ' + (e && e.message ? e.message : e);
   }
 }
+// What the person wrote in a form, not picked.
+function mcOwnWords(st) {
+  return Object.keys(st.answers)
+    .map(function(id) { return st.answers[id].custom || ''; })
+    .filter(Boolean)
+    .join('\\n');
+}
 // One send of session key's form: sending while the request is out, then the
 // summary (the push clears the question) or the refusal on the form.
 async function mcSend(key, url, body) {
@@ -23529,7 +23634,12 @@ async function mcSend(key, url, body) {
     mcSettle(key, '');
   }
   var err = await mcPost(url, body);
-  if (st && _mcState[key] === st) {
+  if (st && _mcState[key] !== st) {
+    // Another question is asked by now: its form is not the one that was refused.
+    if (err) answerNotTaken(err, mcOwnWords(st));
+    return;
+  }
+  if (st) {
     st.sending = false;
     if (err) st.error = err;
     else st.sent = true;
@@ -23754,6 +23864,8 @@ function hasUnsentInput() {
     var mst = _mcState[mk];
     if (mst && !mst.sent && ((mst.answers && Object.keys(mst.answers).length) || String(mst.box || '').trim())) return true;
   }
+  // … the words of an answer that was refused, in its notice …
+  for (var rw in _refusedWords) return true;
   // … a goal being written, also while its card is out of the page (_gcComposer) …
   var gc = _gcComposer && _gcComposer.el;
   if (gc && (String(gc.value || '').trim() || (gc.files && gc.files.length))) return true;
@@ -23793,6 +23905,13 @@ function filledField(root, depth) {
   }
   return false;
 }
+// A reload the page needs, not the reader: the card that is open comes back open, or none (openDeepLinkedSession).
+function reloadInPlace() {
+  try {
+    sessionStorage.setItem('soma-dash-reopen', (panelOpen && panelSessionKey) || '');
+  } catch (e) {}
+  location.reload();
+}
 // Reload for this server build unless this tab already reloaded for it lately (the last 3 builds — two builds
 // answering in turn behind one origin stop after two reloads); false when it did, or cannot remember.
 function buildReload(serverBuild) {
@@ -23806,7 +23925,7 @@ function buildReload(serverBuild) {
   } catch (e) {
     return false;
   }
-  location.reload();
+  reloadInPlace();
   return true;
 }
 // true when the tab is reloading (the caller stops: this script must not draw the new build's data).
@@ -23825,7 +23944,7 @@ function onServerBuild(serverBuild) {
       duration: 0,
       action: { id: 'reload', label: '새로고침' },
     },
-    function() { location.reload(); },
+    reloadInPlace,
   );
   return false;
 }
@@ -23842,7 +23961,7 @@ function cutOffReload() {
   } catch (e) {
     return false;
   }
-  location.reload();
+  reloadInPlace();
   return true;
 }
 function onCutOff() {
@@ -23856,7 +23975,7 @@ function onCutOff() {
       duration: 0,
       action: { id: 'reload', label: '새로고침' },
     },
-    function() { location.reload(); },
+    reloadInPlace,
   );
 }
 
@@ -23929,6 +24048,7 @@ function connectWs() {
       if (msg.type === 'session_update') {
         msg.board = pushedBoardForUser(msg.board, currentUserId);
         if (!paintPushedBoard(msg.board)) return;
+        notePush();
         // Refresh panel question if panel is open (session may have transitioned)
         if (panelOpen && panelSessionKey && _sessionCache[panelSessionKey]) {
           var panelS = _sessionCache[panelSessionKey];
@@ -23990,6 +24110,7 @@ function connectWs() {
         // (an open card stays open). The column is the one the card is drawn in.
         var updatedKey = msg.session.key;
         _sessionCache[updatedKey] = msg.session;
+        notePush(updatedKey);
         if (typeof followupReconcile === 'function') followupReconcile(msg.session);
         acEvict(updatedKey, msg.session);
         patchLastBoard(msg.session);

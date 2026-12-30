@@ -125,7 +125,7 @@ const mayStop = (viewer: ProjectViewer, project: Project, userId: string): boole
 export function replyView(viewer: ProjectViewer, seen: SeenProject) {
   const growing = getProjectChats()?.growing(seen.project.id);
   if (!growing || (growing.userId !== viewer.userId && !seen.isOwner)) return undefined;
-  return { text: growing.text, ...(growing.doing ? { doing: growing.doing } : {}) };
+  return { turn: growing.turn, text: growing.text, ...(growing.doing ? { doing: growing.doing } : {}) };
 }
 
 /** A name in a header (RFC 5987): `encodeURIComponent` leaves these four, and `'` ends the word there. */

@@ -45,13 +45,19 @@ type Question = {
   recommendedChoiceId?: string;
   reversible?: boolean;
 };
-type Session = { key: string; pendingQuestion: { type: 'user_choices'; title: string; questions: Question[] } };
+type Session = {
+  key: string;
+  pendingQuestion: { type: 'user_choices'; title: string; questions: Question[]; askRef?: string };
+};
 type Post = { url: string; body: unknown };
 
 const sessions: Record<string, Session> = {};
 const posts: Post[] = [];
 /** The status of each next POST (an answer route's reply); 200 once the list is empty. */
 const replies: number[] = [];
+const toasts: Array<{ title: string; description?: string }> = [];
+/** What happens while a POST is on its way. */
+let meanwhile = () => {};
 
 const FNS = [
   'renderMultiChoicePanel',
@@ -71,6 +77,8 @@ const FNS = [
   'submitMultiChoice',
   'submitAllRecommended',
   'askQuery',
+  'answerNotTaken',
+  'mcOwnWords',
   'decisionLines',
   'stripRecommendedMarker',
   'resolveRecommendedId',
@@ -99,12 +107,13 @@ const pageCode = (served: string): PageCode =>
     () => '',
     () => {},
     sessions,
-    () => {},
+    (toast: (typeof toasts)[number]) => toasts.push(toast),
     'csrf',
     async () => {},
     async (url: string, init: { body?: string }) => {
       posts.push({ url, body: init.body === undefined ? undefined : JSON.parse(init.body) });
       const status = replies.shift() ?? 200;
+      meanwhile();
       return {
         ok: status < 400,
         status,
@@ -304,6 +313,53 @@ describe('a one-question form’s own answer is the words in its box (real <ui-c
         'goal-stall-rollback': { choiceId: 'yes', label: '예' },
       },
     });
+  });
+
+  it.each([
+    ['one question', [NEXT]],
+    ['several', [NEXT, ROLLBACK]],
+  ])('%s, asked again in the same words: an empty form, and its answer names the new one', async (_name, questions) => {
+    const s = session(`again-${questions.length}`, questions);
+    s.pendingQuestion.askRef = 'ask-1';
+    const f = await open(s);
+    await f.type('goal-stall-next', 'to the first');
+    await f.press('.cf-confirm');
+    if (questions.length > 1) await f.press('.cf-choice[data-choice="yes"]');
+    // The socket brings the next ask; nothing in between said that the first was over.
+    s.pendingQuestion = { ...s.pendingQuestion, askRef: 'ask-2' };
+    page.renderMultiChoicePanel(s);
+    await settle();
+    expect(f.box('goal-stall-next')?.value).toBe('');
+    expect(f.$('.cf-chip-label')).toBeNull();
+    await f.press('.cf-submit');
+    expect(posts).toEqual([]);
+    await f.type('goal-stall-next', 'to the second');
+    await f.press('.cf-confirm');
+    if (questions.length > 1) await f.press('.cf-choice[data-choice="no"]');
+    await f.press('.cf-submit');
+    expect(posts).toHaveLength(1);
+    expect(posts[0].url).toMatch(/\/answer-multi-choice\?ask=ask-2$/);
+    expect(posts[0].body).toMatchObject(own('goal-stall-next', 'to the second'));
+  });
+
+  it('refused once the next question is on the page: said beside it, and that form is untouched', async () => {
+    const s = session('late', [DROP]);
+    s.pendingQuestion.askRef = 'ask-1';
+    const f = await open(s);
+    await f.press('.cf-choice[data-choice="drop"]');
+    replies.push(409);
+    meanwhile = () => {
+      s.pendingQuestion = { ...s.pendingQuestion, askRef: 'ask-2' };
+      page.renderMultiChoicePanel(s);
+    };
+    try {
+      await f.press('.cf-submit');
+    } finally {
+      meanwhile = () => {};
+    }
+    expect(toasts).toMatchObject([{ title: '답이 전달되지 않았어요', description: 'Invalid choice ID' }]);
+    expect(f.$('.cf-error')?.textContent ?? '').toBe('');
+    expect(page.mcStateOf(s, s.pendingQuestion).answers).toEqual({});
   });
 
   it('words being typed are never overwritten by a redraw', async () => {

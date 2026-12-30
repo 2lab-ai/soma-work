@@ -90,7 +90,7 @@ const AUTH_HEADER = { Authorization: 'Bearer test-token' };
 interface AnswerClient {
   submitAllRecommended(key: string): Promise<void>;
   submitMultiChoice(key: string, selections: Record<string, { choiceId: string; label: string }>): Promise<void>;
-  answerChoice(key: string, qid: string, choiceId: string): Promise<unknown>;
+  answerChoice(key: string, qid: string, choiceId: string, text?: string): Promise<unknown>;
   acQuestionId(q: unknown): string;
   /** The <ui-choice-form>'s events (#599 ⑤ / #637: an action belongs to the ask its form shows). */
   mcOnChange(e: unknown): void;
@@ -118,6 +118,9 @@ describe('dashboard answer buttons → real server (shipped client code)', () =>
   let acState: Record<string, Record<string, unknown>>;
   /** When set, requests ride on this signed-in user's cookie (and its real CSRF token) instead of the bearer. */
   let authAs: { cookie: string; csrf: string } | null;
+  let notices: any[];
+  let refusedWords: Record<string, boolean>;
+  let copied: string[];
   /** Runs once a request has reached the server, before its response is returned (a push arriving meanwhile). */
   let beforeReply: (() => void) | null;
   const form = {
@@ -135,11 +138,16 @@ describe('dashboard answer buttons → real server (shipped client code)', () =>
     injectWebServer = webServer.injectWebServer;
     stopWebServer = webServer.stopWebServer;
     dashboard = await import('../dashboard');
-    dashboard.setDashboardSessionAccessor(() => new Map([[KEY, { ownerId: 'U1', activityState: 'waiting' }]]) as any);
+    // It asks something, by a build whose questions had no names.
+    const waiting = { ownerId: 'U1', activityState: 'waiting', actionPanel: { pendingQuestion: form } };
+    dashboard.setDashboardSessionAccessor(() => new Map([[KEY, waiting]]) as any);
     await webServer.startWebServer({ listen: false });
 
     requests = [];
     alerts = [];
+    notices = [];
+    refusedWords = {};
+    copied = [];
     staleCsrfOnce = false;
     csrfRefreshes = 0;
     acState = {};
@@ -197,6 +205,8 @@ describe('dashboard answer buttons → real server (shipped client code)', () =>
         'mcSelectionsOf',
         'answerChoice',
         'askQuery',
+        'answerNotTaken',
+        'mcOwnWords',
         'acDrop',
         'acQuestionId',
         'acPost',
@@ -208,8 +218,15 @@ describe('dashboard answer buttons → real server (shipped client code)', () =>
         panelOpen: false,
         panelSessionKey: null,
         renderPanelQuestion: () => {},
-        dashToast: (t: { title: string; tone?: string }) => {
+        dashToast: (t: { title: string; tone?: string }, press?: () => void) => {
           if (t.tone === 'error') alerts.push(t.title);
+          notices.push({ ...t, press });
+          return `toast-${notices.length}`;
+        },
+        _refusedWords: refusedWords,
+        copyToClipboard: async (text: string) => {
+          copied.push(text);
+          return true;
         },
         _acState: acState,
         refreshCard: () => {},
@@ -382,9 +399,84 @@ describe('dashboard answer buttons → real server (shipped client code)', () =>
     asks('third');
     await answer.run();
     expect(handler).not.toHaveBeenCalled();
+    // Answered elsewhere, and nothing is asked now.
+    const { url, body } = requests[requests.length - 1];
+    delete session.actionPanel.pendingQuestion;
+    const send = async (to: string) => {
+      const res = await injectWebServer({
+        method: 'POST',
+        url: to,
+        headers: { ...AUTH_HEADER, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+        ...(body ? { payload: body } : {}),
+      });
+      return [res.statusCode, JSON.parse(res.body).error ?? ''];
+    };
+    expect(await send(url)).toEqual([409, expect.stringContaining('이미 답한')]);
+    // A page of a build whose questions had no names says nothing of which it showed; twice named is not named.
+    asks('third');
+    const [route] = url.split('?');
+    for (const old of [route, `${route}?ask=third&ask=second`]) {
+      expect(await send(old)).toEqual([409, expect.stringContaining('새로고침')]);
+    }
+    expect(handler).not.toHaveBeenCalled();
+    asks();
+    expect(await send(route)).toEqual([200, '']);
+    asks('third');
     await read();
     await answer.run();
-    expect(handler).toHaveBeenCalledTimes(1);
+    expect(handler).toHaveBeenCalledTimes(2);
+  });
+
+  const words = 'my own words '.repeat(30).trim();
+  it.each([
+    [
+      'a pick',
+      single,
+      () => client.answerChoice(KEY, client.acQuestionId(sessionCache[KEY].pendingQuestion), '1'),
+      undefined,
+    ],
+    [
+      'own words',
+      single,
+      () => client.answerChoice(KEY, client.acQuestionId(sessionCache[KEY].pendingQuestion), '', words),
+      words,
+    ],
+    ['the picks of a form', form, () => client.submitMultiChoice(KEY, SELECTIONS), undefined],
+    [
+      'own words in a form',
+      form,
+      () => {
+        client.mcStateOf(sessionCache[KEY], sessionCache[KEY].pendingQuestion).answers = {
+          q1: { choiceId: '1' },
+          q2: { custom: words },
+        };
+        return client.submitMultiChoice(KEY, { ...SELECTIONS, q2: { choiceId: '직접입력', label: words } });
+      },
+      words,
+    ],
+  ])('%s, refused once the page shows the next question: the page says so, and keeps what was written', async (_name, question, answer, written) => {
+    const asks = (askRef: string) => {
+      const pendingQuestion = { ...question, askRef };
+      const session = { ownerId: 'U1', activityState: 'waiting', actionPanel: { pendingQuestion } };
+      dashboard.setDashboardSessionAccessor(() => new Map([[KEY, session]]) as any);
+      return pendingQuestion;
+    };
+    sessionCache[KEY].pendingQuestion = asks('first');
+    const next = asks('second');
+    // The socket brings it before the refusal is back.
+    beforeReply = () => {
+      sessionCache[KEY].pendingQuestion = next;
+      delete mcState[KEY];
+    };
+    await answer();
+    expect(alerts).toEqual(['답이 전달되지 않았어요']);
+    expect(acState[KEY]).toBeUndefined();
+    expect(mcState[KEY]).toBeUndefined();
+    const [notice] = notices;
+    expect(notice.duration === 0).toBe(!!written);
+    expect(Object.keys(refusedWords)).toEqual(written ? ['toast-1'] : []);
+    notice.press?.();
+    expect(copied).toEqual(written ? [written] : []);
   });
 
   // After a JWT rotation the first POST is refused 403; each answer button

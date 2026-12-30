@@ -70,6 +70,8 @@ const cutEvent = (taskId: string, { since, at, request }: TaskCut): Omit<ChatEve
 });
 
 export interface Growing {
+  /** The turn it is the reply of. */
+  turn: string;
   text: string;
   userId: string;
   /** The tool it uses now. */
@@ -563,7 +565,7 @@ export class ProjectChats {
           ? this.message(project, posts, given)
           : [{ type: 'text' as const, text: await this.news(project, chat, events, given, tools) }]),
       ];
-      live.growing = { text: '', userId: turn.userId };
+      live.growing = { turn: turn.id, text: '', userId: turn.userId };
       result = await host.think({
         ...account,
         server: 'project',
@@ -575,7 +577,7 @@ export class ProjectChats {
         signal,
         onText: (text) => {
           if (signal.aborted) return;
-          live.growing = { text, userId: turn.userId };
+          live.growing = { turn: turn.id, text, userId: turn.userId };
           host.growing(project.id);
         },
       });

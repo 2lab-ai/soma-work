@@ -169,8 +169,12 @@ export class ChoiceActionHandler {
     return !approvals.allows({ sessionKey, session, senderId: userId, ...(adminMode ? { adminMode: true } : {}) });
   }
 
-  /** A single choice from someone else: handed to the message gate (it holds it), the question untouched. */
-  private async holdChoiceForOwner(args: {
+  /**
+   * A single choice from someone else: handed to the message gate (it holds it), the question untouched. It goes with
+   * the name of the question it is to: by the owner's yes the session may be asking another.
+   */
+  async holdChoiceForOwner(args: {
+    session: ConversationSession | undefined;
     userId: string;
     channel: string;
     threadTs?: string;
@@ -179,8 +183,16 @@ export class ChoiceActionHandler {
     tellClicker: boolean;
   }): Promise<void> {
     const say = this.createSayFn(args.channel);
+    const answersAsk = args.session?.actionPanel?.pendingQuestion?.askRef;
     await this.ctx.messageHandler(
-      { user: args.userId, channel: args.channel, thread_ts: args.threadTs, ts: args.ts, text: args.text },
+      {
+        user: args.userId,
+        channel: args.channel,
+        thread_ts: args.threadTs,
+        ts: args.ts,
+        text: args.text,
+        ...(answersAsk ? { answersAsk } : {}),
+      },
       say,
     );
     if (args.tellClicker) {
@@ -214,19 +226,6 @@ export class ChoiceActionHandler {
 
       if (await this.refuseAnswered(sessionKey, channel, userId, messageTs)) return;
 
-      if (channel && messageTs && this.needsOwnerApproval(session, sessionKey, userId)) {
-        await this.holdChoiceForOwner({
-          userId,
-          channel,
-          threadTs,
-          // Its own ts, not the question's: a second answer (or a second person) is its own held item.
-          ts: String(Date.now() / 1000),
-          text: String(choiceId),
-          tellClicker: true,
-        });
-        return;
-      }
-
       const branch = classifyClick(this.ctx.claudeHandler, { sessionKey, payloadTurnId, messageTs });
 
       if (branch === 'stale') {
@@ -247,6 +246,21 @@ export class ChoiceActionHandler {
       if (session && branch === 'compatibility' && nothingOpen(session)) {
         this.logger.info('Legacy choice click refused — no question is open on the session', { sessionKey });
         await this.tellNothingOpen(channel, userId);
+        return;
+      }
+
+      // After the two above: what is held is an answer to the question that is open.
+      if (channel && messageTs && this.needsOwnerApproval(session, sessionKey, userId)) {
+        await this.holdChoiceForOwner({
+          session,
+          userId,
+          channel,
+          threadTs,
+          // Its own ts, not the question's: a second answer (or a second person) is its own held item.
+          ts: String(Date.now() / 1000),
+          text: String(choiceId),
+          tellClicker: true,
+        });
         return;
       }
 
@@ -929,11 +943,13 @@ export class ChoiceActionHandler {
     if (
       !adminAnswer &&
       isAnswerableFromDashboard(session, 'user_choice') &&
+      session.actionPanel?.pendingQuestion &&
       session.channelId &&
       this.needsOwnerApproval(session, sessionKey, userId, adminMode)
     ) {
       // #767 — held for the owner like the Slack button; the question stays open.
       await this.holdChoiceForOwner({
+        session,
         userId,
         channel: session.channelId,
         threadTs: session.threadRootTs || session.threadTs,

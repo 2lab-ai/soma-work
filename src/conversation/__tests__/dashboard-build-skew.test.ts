@@ -222,6 +222,7 @@ describe('dashboard build skew — T2: a tab on another build reloads', () => {
       _acState?: Record<string, Record<string, { status: string }>>;
       _mcState?: Record<string, unknown>;
       _gcComposer?: unknown;
+      _refusedWords?: Record<string, boolean>;
       ntDraft?: string;
     } = {},
   ): Api {
@@ -233,9 +234,12 @@ describe('dashboard build skew — T2: a tab on another build reloads', () => {
         'inClosedDialog',
         'filledField',
         'buildReload',
+        'reloadInPlace',
         'onServerBuild',
       ],
       {
+        panelOpen: false,
+        panelSessionKey: null,
         PAGE_BUILD: pageBuild,
         _pcSending: page._pcSending ?? false,
         _pcInFlight: page._pcInFlight ?? 0,
@@ -251,6 +255,7 @@ describe('dashboard build skew — T2: a tab on another build reloads', () => {
         },
         _mcState: page._mcState ?? {},
         _gcComposer: page._gcComposer ?? null,
+        _refusedWords: page._refusedWords ?? {},
         document: env.document,
         location: env.location,
         sessionStorage: env.sessionStorage,
@@ -373,6 +378,8 @@ describe('dashboard build skew — T2: a tab on another build reloads', () => {
     expect(api(fakeEnv(), 'build-A', goal('', [{ name: 'voice.m4a' }])).hasUnsentInput()).toBe(true);
     expect(api(fakeEnv(), 'build-A', goal('Ship it', [])).hasUnsentInput()).toBe(true);
     expect(api(fakeEnv(), 'build-A', goal('  ', [])).hasUnsentInput()).toBe(false);
+    // Words of an answer that was refused, which only its notice holds by now.
+    expect(api(fakeEnv(), 'build-A', { _refusedWords: { 'toast-1': true } }).hasUnsentInput()).toBe(true);
   });
 
   it('an empty page has nothing unsent', () => {
@@ -426,11 +433,13 @@ describe('dashboard build skew — a failed note stops holding the reload once i
 
 describe('a page whose socket was cut off (page-socket.ts) — what waited for it comes only with a reload', () => {
   /** A tab: what it remembers across its reloads is `stored`. */
-  function cut(unsent: boolean, stored = new Map<string, string>()) {
+  function cut(unsent: boolean, stored = new Map<string, string>(), open?: string) {
     const toasts: any[] = [];
     let reloads = 0;
     const inject = {
       hasUnsentInput: () => unsent,
+      panelOpen: open !== undefined,
+      panelSessionKey: open ?? 'closed since',
       dashToast: (toast: unknown, press: () => void) => toasts.push({ toast, press }),
       location: { reload: () => (reloads += 1) },
       sessionStorage: {
@@ -438,7 +447,9 @@ describe('a page whose socket was cut off (page-socket.ts) — what waited for i
         setItem: (key: string, value: string) => stored.set(key, value),
       },
     };
-    load<{ onCutOff: () => void }>(['onCutOff', 'cutOffReload'], inject, ['CUT_OFF_RELOAD_GAP_MS']).onCutOff();
+    load<{ onCutOff: () => void }>(['onCutOff', 'cutOffReload', 'reloadInPlace'], inject, [
+      'CUT_OFF_RELOAD_GAP_MS',
+    ]).onCutOff();
     return { toasts, reloads: () => reloads };
   }
   afterEach(() => {
@@ -459,6 +470,38 @@ describe('a page whose socket was cut off (page-socket.ts) — what waited for i
     expect([again.toasts.length, again.reloads()]).toEqual([1, 0]);
     vi.setSystemTime(1_000_000_000 + 11 * 60_000);
     expect(cut(false, stored).reloads()).toBe(1);
+  });
+
+  it('comes back as it was: with the card that was open, whatever the link says, or with none', () => {
+    const link = '?session=from-the-link';
+    /** What the tab opens as it starts, and for how long it looks for it. */
+    const starts = (stored: Map<string, string>) => {
+      const { opens, until } = new Function(
+        'sessionStorage',
+        'location',
+        'Date',
+        `var DEEP_LINK_WINDOW_MS = 10000;
+        ${TEMPLATE.slice(TEMPLATE.indexOf('var REOPEN_WINDOW_MS'), TEMPLATE.indexOf('// Pure: which board key does a ?session='))}
+        return { opens: _deepLinkSession, until: _deepLinkDeadline };`,
+      )(
+        { getItem: (key: string) => stored.get(key) ?? null, removeItem: (key: string) => stored.delete(key) },
+        { search: link },
+        { now: () => 0 },
+      );
+      return [opens, until];
+    };
+    const stored = new Map<string, string>();
+    expect(starts(stored)).toEqual(['from-the-link', 10_000]);
+    cut(false, stored, 'k2');
+    expect(starts(stored)).toEqual(['k2', 60_000]);
+    // Only of the reload that was its own: the reader's next one follows the link.
+    expect(starts(stored)).toEqual(['from-the-link', 10_000]);
+    stored.clear();
+    cut(false, stored);
+    expect(starts(stored)[0]).toBe('');
+    // Asked, and done by the reader: the same.
+    cut(true, stored, 'k3').toasts[0].press();
+    expect(starts(stored)[0]).toBe('k3');
   });
 
   it('a tab that cannot remember asks', () => {
@@ -519,6 +562,8 @@ describe('a page whose socket was cut off (page-socket.ts) — what waited for i
   });
 });
 
+const NO_PUSHES = { _pushes: { n: 0, board: 0, user: null, cards: {} }, _boardAsked: 0, _boardDrawn: 0 };
+
 describe('dashboard build skew — T1/T2 wiring: the socket and the poll hand the build to onServerBuild', () => {
   it("the socket's hello reaches onServerBuild", () => {
     const seen: unknown[] = [];
@@ -547,7 +592,8 @@ describe('dashboard build skew — T1/T2 wiring: the socket and the poll hand th
   function pollWith(reloading: boolean) {
     const seen: unknown[] = [];
     const rendered: unknown[] = [];
-    const { loadSessions } = load<{ loadSessions: () => Promise<void> }>(['loadSessions'], {
+    const { loadSessions } = load<{ loadSessions: () => Promise<void> }>(['loadSessions', 'keepPushed'], {
+      ...NO_PUSHES,
       _sessionsInflight: null,
       currentUserId: '',
       _boardLoad: 'ready',
@@ -588,7 +634,8 @@ describe('dashboard build skew — T1/T2 wiring: the socket and the poll hand th
 
   it("a board poll's x-dashboard-build reaches onServerBuild", async () => {
     const seen: unknown[] = [];
-    const { loadSessions } = load<{ loadSessions: () => Promise<void> }>(['loadSessions'], {
+    const { loadSessions } = load<{ loadSessions: () => Promise<void> }>(['loadSessions', 'keepPushed'], {
+      ...NO_PUSHES,
       _sessionsInflight: null,
       currentUserId: '',
       _boardLoad: 'ready',

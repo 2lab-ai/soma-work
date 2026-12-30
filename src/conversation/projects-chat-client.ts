@@ -16,7 +16,7 @@ var CH_WAIT_MS = 90000;
 // How near the end of the conversation still counts as reading along.
 var CH_NEAR = 120;
 // posts: every one the page has, the oldest first. sending: what the server has not taken yet, { id, text, files, at,
-// state, error }. reply: what is being written, { text, doing }.
+// state, error }. reply: what is being written, { turn, text, doing }.
 var _ch = { posts: [], more: false, reached: false, busy: null, reply: null, sending: [], line: Promise.resolve(), seen: 0, loaded: false, md: null, follow: true };
 
 // ── What came from the server ──
@@ -41,7 +41,8 @@ function chTake(chat) {
 }
 function chMessage(m) {
   if (m.type === 'chat') { _ch.seen++; chTake(m.chat); }
-  if (m.type === 'reply') { _ch.reply = _ch.busy ? m.reply : null; chPaint(); }
+  // A read may have the page a turn ahead of its socket: words of the turn before are not this one's.
+  if (m.type === 'reply') { _ch.reply = _ch.busy && m.reply && m.reply.turn === _ch.busy.turn ? m.reply : null; chPaint(); }
 }
 async function chRead() {
   var seen = _ch.seen;

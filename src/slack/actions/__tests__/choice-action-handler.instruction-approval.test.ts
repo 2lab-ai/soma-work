@@ -26,9 +26,9 @@ function setup(allowed: boolean) {
     actionPanel: {
       waitingForChoice: true,
       choiceMessageTs: 'choice-ts',
-      pendingChoice: { kind: 'single', turnId: 't1' },
-      pendingQuestion: { type: 'user_choice', question: 'Q?', choices: [{ id: '1', label: 'A' }] },
-    },
+      pendingChoice: { kind: 'single', turnId: 't1', choiceTs: 'choice-ts' },
+      pendingQuestion: { type: 'user_choice', question: 'Q?', choices: [{ id: '1', label: 'A' }], askRef: 'ask-1' },
+    } as Record<string, unknown>,
   };
   const allows = vi.fn().mockReturnValue(allowed);
   setInstructionApprovals({ allows } as any);
@@ -99,6 +99,32 @@ describe('ChoiceActionHandler — someone else’s answer waits for the owner (#
       expect.objectContaining({ user: 'U_OTHER', text: '1' }),
       expect.any(Function),
     );
+  });
+
+  it('what is held names the question it is to, from Slack and from the dashboard', async () => {
+    const { handler, messageHandler } = setup(false);
+    await handler.handleUserChoice(click('U_OTHER'));
+    await handler.handleChoiceFromDashboard(SESSION_KEY, '1', 'A', 'Q?', 'U_OTHER');
+    expect(messageHandler.mock.calls.map(([event]) => event.answersAsk)).toEqual(['ask-1', 'ask-1']);
+  });
+
+  it('nothing is held for a question that is over: a card of an earlier one, or none open', async () => {
+    const { handler, messageHandler, slackApi, session } = setup(false);
+    session.actionPanel.pendingChoice = { kind: 'single', turnId: 't2', choiceTs: 'next-ts' };
+    await handler.handleUserChoice(click('U_OTHER'));
+    // The card says that it is over, as it does to its owner.
+    expect(slackApi.updateMessage).toHaveBeenCalledWith(
+      'C123',
+      'choice-ts',
+      expect.stringContaining('유효하지 않습니다'),
+      expect.anything(),
+      [],
+    );
+    delete session.actionPanel.pendingQuestion;
+    await expect(handler.handleChoiceFromDashboard(SESSION_KEY, '1', 'A', 'Q?', 'U_OTHER')).rejects.toThrow(
+      'Session is not waiting for a choice',
+    );
+    expect(messageHandler).not.toHaveBeenCalled();
   });
 
   it('a multi-question form from someone else is refused on the dashboard (403 words)', async () => {

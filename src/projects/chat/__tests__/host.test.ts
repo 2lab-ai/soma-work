@@ -316,6 +316,13 @@ describe('what is known of a task', () => {
     expect(of({ ...asks, actionPanel: { pendingChoice: { turnId: 'q1', question } } })?.id).toBe('q1');
     // Its form never came up: by the turn that asked, so that the same words asked again are another question.
     expect(of({ ...asks, actionPanel: { pendingQuestion: question, questionTurnId: 'q2' } })?.id).toBe('q2');
+    // One turn may ask twice: by its own name, from the first of its forms on.
+    const named = { ...question, askRef: 'ask-1' };
+    const form = { turnId: 'q1', question: named };
+    expect(of({ ...asks, actionPanel: { pendingChoice: form } })?.id).toBe('ask-1');
+    expect(of({ ...asks, actionPanel: { pendingChoice: form, pendingQuestion: named } })?.id).toBe('ask-1');
+    const again = { ...question, askRef: 'ask-2' };
+    expect(of({ ...asks, actionPanel: { pendingChoice: form, pendingQuestion: again } })?.id).toBe('ask-2');
     // Answered: the work goes on.
     expect(of({ ...asks, activityState: 'working' })).toBeUndefined();
   });

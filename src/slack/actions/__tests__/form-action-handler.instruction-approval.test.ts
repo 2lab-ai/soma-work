@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { setInstructionApprovals } from '../../../instruction-approval';
+import { ChoiceActionHandler } from '../choice-action-handler';
 import { FormActionHandler } from '../form-action-handler';
 
 /**
@@ -21,8 +22,8 @@ function setup(allowed: boolean) {
     actionPanel: {
       waitingForChoice: true,
       choiceMessageTs: 'q-ts',
-      pendingChoice: { kind: 'single', turnId: 't1' },
-      pendingQuestion: { type: 'user_choice', question: 'Q?', choices: [{ id: '1', label: 'A' }] },
+      pendingChoice: { kind: 'single', turnId: 't1', choiceTs: 'q-ts' },
+      pendingQuestion: { type: 'user_choice', question: 'Q?', choices: [{ id: '1', label: 'A' }], askRef: 'ask-1' },
     },
   };
   setInstructionApprovals({ allows: vi.fn().mockReturnValue(allowed) } as any);
@@ -38,11 +39,9 @@ function setup(allowed: boolean) {
     getSessionRegistry: () => ({ persistAndBroadcast: vi.fn() }),
   };
   const messageHandler = vi.fn().mockResolvedValue(undefined);
-  const handler = new FormActionHandler(
-    { slackApi, claudeHandler, messageHandler, threadPanel } as any,
-    { get: () => undefined, set() {}, delete() {} } as any,
-    { refuseAnswered: async () => false } as any,
-  );
+  const context = { slackApi, claudeHandler, messageHandler, threadPanel } as any;
+  const forms = { get: () => undefined, set() {}, delete() {}, getFormsBySession: () => new Map() } as any;
+  const handler = new FormActionHandler(context, forms, new ChoiceActionHandler(context, forms));
   return { handler, slackApi, threadPanel, claudeHandler, messageHandler, session };
 }
 
@@ -77,10 +76,19 @@ describe('FormActionHandler — someone else’s typed answer waits for the owne
     expect(claudeHandler.setActivityStateByKey).not.toHaveBeenCalled();
     expect(session.actionPanel.pendingQuestion).toBeDefined();
     expect(messageHandler).toHaveBeenCalledWith(
-      expect.objectContaining({ user: 'U_OTHER', channel: 'C123', text: '내가 쓴 답' }),
+      expect.objectContaining({ user: 'U_OTHER', channel: 'C123', text: '내가 쓴 답', answersAsk: 'ask-1' }),
       expect.any(Function),
     );
     expect(slackApi.postEphemeral).toHaveBeenCalledWith('C123', 'U_OTHER', expect.stringContaining('승인'));
+  });
+
+  it('typed for a question that is over, it is not held', async () => {
+    const { handler, messageHandler, slackApi, session } = setup(false);
+    session.actionPanel.pendingChoice = { kind: 'single', turnId: 't2', choiceTs: 'next-ts' };
+    const { body, view } = submit('single');
+    await handler.handleCustomInputSubmit(body, view);
+    expect(messageHandler).not.toHaveBeenCalled();
+    expect(slackApi.updateMessage).toHaveBeenCalledTimes(1);
   });
 
   it('a form’s typed answer from someone else is refused', async () => {

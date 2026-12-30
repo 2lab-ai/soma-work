@@ -432,6 +432,7 @@ describe('Dashboard multi-instance aggregation (#814)', () => {
           channelId: 'C1',
           threadTs: 't1',
           activityState: 'waiting',
+          actionPanel: { pendingQuestion: { type: 'user_choice' } },
           state: 'MAIN',
           lastActivity: new Date(),
         });

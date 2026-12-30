@@ -264,6 +264,68 @@ describe('InstructionApprovals (#767)', () => {
     });
   });
 
+  describe('an answer that was held is to one question', () => {
+    const LATE = '그사이 질문이 바뀌었거나 이미 답해서 전달하지 않은 답이 있습니다';
+    const asks = (askRef?: string) => {
+      sessions.get(KEY).actionPanel = askRef ? { pendingQuestion: { askRef } } : {};
+    };
+    /** Someone else's answers, in order, each with the question it is to; and the owner's yes to them. */
+    async function approve(held: Array<[text: string, answersAsk?: string]>, meanwhile: () => void) {
+      const approvals = new InstructionApprovals(deps());
+      let requestId = '';
+      for (const [i, [text, answersAsk]] of held.entries()) {
+        const instruction = message(`10${i}.000`, text);
+        if (answersAsk) instruction.event.answersAsk = answersAsk;
+        const input = { sessionKey: KEY, session: sessions.get(KEY), senderId: OTHER, instruction };
+        ({ requestId } = await approvals.hold(input));
+      }
+      notices.length = 0;
+      meanwhile();
+      const answer = approvals.answer({ requestId, decision: 'approve', actor: OWNER, surface: 'slack' });
+      if (answer.ok) await answer.done;
+      return {
+        ran: released.map(({ held: { text } }) => text),
+        told: [
+          notices.some(({ text }) => text.includes(LATE)),
+          JSON.stringify(dmUpdates[dmUpdates.length - 1]).includes(LATE),
+        ],
+      };
+    }
+
+    it('it runs while that question is open', async () => {
+      asks('ask-1');
+      expect(await approve([['1', 'ask-1']], () => {})).toEqual({ ran: ['1'], told: [false, false] });
+    });
+
+    it.each([
+      ['another is asked by now', 'ask-2'],
+      ['it was answered, and nothing is asked', undefined],
+    ])('%s: it does not run, and both are told; other words still do', async (_name, now_) => {
+      asks('ask-1');
+      const { ran, told } = await approve([['1', 'ask-1'], ['And write it down']], () => asks(now_));
+      expect(ran).toEqual(['And write it down']);
+      expect(told).toEqual([true, true]);
+    });
+
+    it('of two answers to it, the later one', async () => {
+      asks('ask-1');
+      const { ran, told } = await approve(
+        [
+          ['1', 'ask-1'],
+          ['2', 'ask-1'],
+        ],
+        () => {},
+      );
+      expect(ran).toEqual(['2']);
+      expect(told).toEqual([true, true]);
+    });
+
+    it('one to a question that has no name runs as before', async () => {
+      asks();
+      expect((await approve([['1']], () => {})).ran).toEqual(['1']);
+    });
+  });
+
   describe('T2 — a hold asks the owner once', () => {
     it('DMs the owner with the four answers and tells the thread, once per person and session', async () => {
       const approvals = new InstructionApprovals(deps());

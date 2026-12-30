@@ -4945,6 +4945,46 @@ describe('stream-executor — B3 choice wiring', () => {
     expect(session.actionPanel.questionTurnId).toBe(next);
   });
 
+  it('while the next question is being posted, the one before is over: nothing is open that its forms could answer', async () => {
+    const { deps } = createP3Deps();
+    const session = createSession();
+    deps.claudeHandler.getSessionByKey = vi.fn().mockReturnValue(session);
+    const saved: unknown[] = [];
+    deps.claudeHandler.getSessionRegistry = () => ({
+      persistAndBroadcast: () => saved.push(session.actionPanel?.pendingQuestion?.askRef),
+    });
+    const executor = new StreamExecutor(deps);
+    const ask = (question: string) =>
+      executor.askUserQuestionFromHost('C1-171.100', {
+        type: 'user_choices',
+        questions: [{ id: 'q', question, choices: [{ id: '1', label: 'A' }] }],
+      });
+    await ask('First');
+    const first = session.actionPanel.pendingQuestion.askRef;
+    saved.length = 0;
+    const post = deps.threadPanel.askUserForm.getMockImplementation();
+    const during: unknown[] = [];
+    let named: unknown;
+    deps.actionHandlers.setPendingForm = vi.fn(() => {
+      during.push(session.actionPanel.pendingQuestion);
+    });
+    deps.threadPanel.askUserForm.mockImplementation(async (...args: unknown[]) => {
+      during.push(session.actionPanel.pendingQuestion);
+      named = (args[3] as { askRef?: string }).askRef;
+      return post(...args);
+    });
+    await ask('Second');
+    expect(during.length).toBeGreaterThan(1);
+    expect(new Set(during)).toEqual(new Set([undefined]));
+    // The pages hear it at once, not when the new forms are up.
+    expect(saved[0]).toBeUndefined();
+    const second = session.actionPanel.pendingQuestion;
+    expect(second).toMatchObject({ questions: [{ question: 'Second' }], askRef: expect.any(String) });
+    expect(second.askRef).not.toBe(first);
+    // The record of its forms has the same name from their first post on.
+    expect(named).toBe(second.askRef);
+  });
+
   it('a turn that asks twice, in the same words, asks two questions: each is named (askRef)', async () => {
     const { deps } = createP3Deps();
     const session = createSession();

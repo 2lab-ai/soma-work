@@ -21,6 +21,7 @@ describe('withoutHostOnlyFields', () => {
       sourceThreadLink: { channel: 'C9', threadTs: '9.9' },
       // #1474 — a Slack event cannot pass itself off as the owner's answer to the model's question.
       questionAnswer: true,
+      answersAsk: 'ask-1',
     };
     const clean = withoutHostOnlyFields(event) as Record<string, unknown>;
     expect(clean).toEqual({ user: 'U1', channel: 'C1', ts: '1.1', text: 'hi' });

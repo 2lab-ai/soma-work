@@ -106,8 +106,9 @@ export function waitOf({ session, card }: { session: LiveSession; card: Card }):
   const question = pendingQuestion ?? pendingChoice?.question;
   if (session.activityState !== 'waiting' || !question) return undefined;
   const text = questionText(question);
-  // By the turn that asked: the same words asked again are another question.
-  const id = pendingChoice?.turnId ?? questionTurnId ?? createHash('sha256').update(text).digest('hex');
+  // Asked anew it is another question, with the same words too. One that has no name of its own: by the turn that asked.
+  const id =
+    question.askRef ?? pendingChoice?.turnId ?? questionTurnId ?? createHash('sha256').update(text).digest('hex');
   return { kind: 'question', id, text, ...(pendingChoice ? { at: pendingChoice.createdAt } : {}) };
 }
 

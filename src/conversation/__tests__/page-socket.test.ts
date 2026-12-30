@@ -1,12 +1,12 @@
 /** A page that is too far behind is cut off — not one that has just been sent a lot. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PAGE_BACKLOG_MAX, PAGE_LATE_MS, sendToPage } from '../page-socket';
+import { PAGE_BACKLOG_LIMIT, PAGE_BACKLOG_MAX, PAGE_LATE_MS, sendToPage } from '../page-socket';
 
 describe('sendToPage', () => {
-  const socket = { bufferedAmount: 0, send: vi.fn(), terminate: vi.fn(), close: vi.fn() };
+  const socket = { readyState: 1, bufferedAmount: 0, send: vi.fn(), terminate: vi.fn(), close: vi.fn() };
   beforeEach(() => {
     vi.useFakeTimers();
-    socket.bufferedAmount = 0;
+    Object.assign(socket, { readyState: 1, bufferedAmount: 0 });
     for (const call of [socket.send, socket.terminate, socket.close]) call.mockClear();
   });
   afterEach(() => vi.useRealTimers());
@@ -64,5 +64,36 @@ describe('sendToPage', () => {
     vi.advanceTimersByTime(PAGE_LATE_MS * 3);
     expect(socket.terminate).toHaveBeenCalledTimes(1);
     expect(cutOff).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not wait with a page that far too much waits for: at once, and once', () => {
+    const cutOff = vi.fn();
+    socket.send.mockImplementation(() => {
+      socket.bufferedAmount += PAGE_BACKLOG_MAX;
+    });
+    socket.terminate.mockImplementation(() => {
+      socket.readyState = 2;
+    });
+    for (let sent = 0; sent < 10; sent++) sendToPage(socket, 'an answer that grows', undefined, cutOff);
+    expect(socket.terminate).toHaveBeenCalledTimes(1);
+    expect(cutOff).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+    const at = socket.terminate.mock.invocationCallOrder[0];
+    const before = socket.send.mock.invocationCallOrder.filter((order) => order < at).length;
+    expect(before * PAGE_BACKLOG_MAX).toBe(PAGE_BACKLOG_LIMIT + PAGE_BACKLOG_MAX);
+    socket.send.mockReset();
+    socket.terminate.mockReset();
+  });
+
+  it('says of no page that it was cut off whose socket closed by itself with something still waiting', () => {
+    const cutOff = vi.fn();
+    socket.bufferedAmount = PAGE_BACKLOG_MAX + 1;
+    sendToPage(socket, 'the last one', undefined, cutOff);
+    socket.readyState = 3;
+    vi.advanceTimersByTime(PAGE_LATE_MS);
+    sendToPage(socket, 'one more, to a socket that is not there', undefined, cutOff);
+    vi.advanceTimersByTime(PAGE_LATE_MS);
+    expect(cutOff).not.toHaveBeenCalled();
+    expect(socket.terminate).not.toHaveBeenCalled();
   });
 });

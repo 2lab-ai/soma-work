@@ -8,12 +8,10 @@ import { UserChoiceHandler } from '../user-choice-handler';
 import type { ChoiceActionHandler } from './choice-action-handler';
 import { classifyClick, markClickAsStale } from './click-classifier';
 import type { PendingFormStore } from './pending-form-store';
-import type { MessageHandler, SayFn } from './types';
 
 interface FormActionContext {
   slackApi: SlackApiHelper;
   claudeHandler: ClaudeHandler;
-  messageHandler: MessageHandler;
   threadPanel?: ThreadPanel;
 }
 
@@ -133,23 +131,17 @@ export class FormActionHandler {
       const approvals = getInstructionApprovals();
       if (approvals && session && userId && !approvals.allows({ sessionKey, session, senderId: userId })) {
         if (type === 'single' && channel) {
-          await this.ctx.messageHandler(
-            {
-              user: userId,
-              channel,
-              thread_ts: this.resolveSessionThreadTs(sessionKey, threadTs),
-              ts: String(Date.now() / 1000),
-              text: inputValue,
-            },
-            this.createSayFn(channel),
-          );
-          await this.ctx.slackApi
-            .postEphemeral(
-              channel,
-              userId,
-              '⏳ 이 작업의 소유자가 승인하면 답이 전달됩니다 — 소유자에게 승인을 요청했습니다.',
-            )
-            .catch(() => undefined);
+          // What is held is an answer to the question that is open.
+          if (await this.refuseStaleAnswer(sessionKey, turnId, channel, messageTs)) return;
+          await this.choiceHandler.holdChoiceForOwner({
+            session,
+            userId,
+            channel,
+            threadTs: this.resolveSessionThreadTs(sessionKey, threadTs),
+            ts: String(Date.now() / 1000),
+            text: inputValue,
+            tellClicker: true,
+          });
         } else if (channel) {
           await this.ctx.slackApi
             .postEphemeral(
@@ -213,19 +205,7 @@ export class FormActionHandler {
     // classifier would read it stale and mark the answered card invalid.
     if (await this.choiceHandler.refuseAnswered(sessionKey, channel, userId, messageTs)) return;
 
-    // Reuse the same current-choice stale-click matrix as ChoiceActionHandler.
-    const branch = classifyClick(this.ctx.claudeHandler, { sessionKey, payloadTurnId, messageTs });
-
-    if (branch === 'stale') {
-      this.logger.info('Custom input (single) click classified as stale — marking and returning', {
-        sessionKey,
-        payloadTurnId,
-      });
-      if (channel && messageTs) {
-        await markClickAsStale(this.ctx.slackApi, this.logger, channel, messageTs, sessionKey);
-      }
-      return;
-    }
+    if (await this.refuseStaleAnswer(sessionKey, payloadTurnId, channel, messageTs)) return;
 
     // #1474 — taken like a button's answer: held, recorded, handed on, then drawn (ChoiceActionHandler).
     await this.choiceHandler.answerWithText({
@@ -238,6 +218,22 @@ export class FormActionHandler {
       completedText,
       completedBlocks,
     });
+  }
+
+  /** The same current-choice stale-click matrix as ChoiceActionHandler: a card that is not the open question's. */
+  private async refuseStaleAnswer(
+    sessionKey: string,
+    payloadTurnId: string | undefined,
+    channel: string | undefined,
+    messageTs: string | undefined,
+  ): Promise<boolean> {
+    if (classifyClick(this.ctx.claudeHandler, { sessionKey, payloadTurnId, messageTs }) !== 'stale') return false;
+    this.logger.info('Custom input (single) click classified as stale — marking and returning', {
+      sessionKey,
+      payloadTurnId,
+    });
+    if (channel && messageTs) await markClickAsStale(this.ctx.slackApi, this.logger, channel, messageTs, sessionKey);
+    return true;
   }
 
   private async handleMultiCustomInput(
@@ -454,16 +450,5 @@ export class FormActionHandler {
     }
 
     return [...targets];
-  }
-
-  private createSayFn(channel: string): SayFn {
-    return async (args: any) => {
-      const msgArgs = typeof args === 'string' ? { text: args } : args;
-      return this.ctx.slackApi.postMessage(channel, msgArgs.text, {
-        threadTs: msgArgs.thread_ts,
-        blocks: msgArgs.blocks,
-        attachments: msgArgs.attachments,
-      });
-    };
   }
 }

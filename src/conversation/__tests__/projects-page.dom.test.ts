@@ -464,17 +464,20 @@ describe('the project’s chat', () => {
     const busy = { turn: 't-1', kind: 'person', at: 1, stops: true };
     await chat([mine('u1', { state: 'running' })], { busy });
     expect(lines()).toEqual(['생각하는 중 멈추기']);
-    await push({ type: 'reply', reply: { text: '', doing: 'list_tasks' } });
+    await push({ type: 'reply', reply: { turn: 't-1', text: '', doing: 'list_tasks' } });
     expect(lines()).toEqual(['작업을 찾는 중 멈추기']);
-    await push({ type: 'reply', reply: { text: 'Half an' } });
+    await push({ type: 'reply', reply: { turn: 't-1', text: 'Half an' } });
     expect(texts('#ch-posts .ch-text')).toEqual(['Half an']);
     // Said again within the turn, it stays; another turn's chat does not show it as its own.
     await chat([mine('u1', { state: 'running' })], { busy });
     expect(texts('#ch-posts .ch-text')).toEqual(['Half an']);
     await chat([mine('u1', { state: 'running' })], { busy: { ...busy, turn: 't-0' } });
     expect(texts('#ch-posts .ch-text')).toEqual([]);
+    // The page has read ahead of its socket, which still brings the turn before.
+    await push({ type: 'reply', reply: { turn: 't-1', text: 'Half an' } });
+    expect(texts('#ch-posts .ch-text')).toEqual([]);
     await chat([mine('u1', { state: 'running' })], { busy });
-    await push({ type: 'reply', reply: { text: 'Half an' } });
+    await push({ type: 'reply', reply: { turn: 't-1', text: 'Half an' } });
     $('[data-act="chStop"]').click();
     expect(last()).toMatchObject({ url: `/api/projects/${ID}/chat/stop`, body: { turn: 't-1' } });
     await chat([mine('u1'), post('a1', { text: 'Half an', cut: 'stopped' })]);

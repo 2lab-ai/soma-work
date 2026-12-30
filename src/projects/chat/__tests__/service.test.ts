@@ -436,7 +436,7 @@ describe('what is written while it answers is not lost (O22)', () => {
         signal.addEventListener('abort', () => resolve('Half'));
       });
     await say('long answer please');
-    expect(chats.growing(project.id)?.text).toBe('Half');
+    expect(chats.growing(project.id)).toMatchObject({ turn: chats.chat(project.id).read().turn?.id, text: 'Half' });
     const { turn } = chats.chat(project.id).read();
     expect(chats.stop(project.id, 't-0')).toBe(false);
     expect(chats.stop(project.id, turn?.id ?? '')).toBe(true);

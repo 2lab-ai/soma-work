@@ -65,6 +65,7 @@ const ENDED_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 /** The most instructions one request holds; more are refused with a notice. */
 export const MAX_HELD_INSTRUCTIONS = 20;
 const PREVIEW_CHARS = 300;
+const LATE_ANSWER = '그사이 질문이 바뀌었거나 이미 답해서 전달하지 않은 답이 있습니다';
 
 /**
  * Z 2026-11-27 — the route context the host puts on a message a signed-in admin sent from the dashboard with
@@ -142,6 +143,7 @@ export interface InstructionGateSession {
   threadTs?: string;
   title?: string;
   summaryTitle?: string;
+  actionPanel?: { pendingQuestion?: { askRef?: string } };
 }
 
 export interface InstructionApprovalDeps {
@@ -770,21 +772,39 @@ export class InstructionApprovals {
       }
     }
     if (request.status !== 'approved') return;
+    const late = request.held.filter((held) => this.isLateAnswer(request, held));
+    if (late.length && thread) {
+      void this.bestEffort('late answer notice', () => this.deps.postThreadNotice?.(thread, `⚠️ ${LATE_ANSWER}`));
+    }
     // Started in order without waiting for each turn to finish: the first takes
     // the session, the rest queue behind it as ordinary follow-ups.
-    const runs = request.held.map((held) =>
-      this.deps.release(request, held).then(
-        (result) => (result && result.ok === false ? result.reason : undefined),
-        (error: unknown) => (error instanceof Error ? error.message : String(error)),
-      ),
-    );
+    const runs = request.held
+      .filter((held) => !late.includes(held))
+      .map((held) =>
+        this.deps.release(request, held).then(
+          (result) => (result && result.ok === false ? result.reason : undefined),
+          (error: unknown) => (error instanceof Error ? error.message : String(error)),
+        ),
+      );
     const failures = (await Promise.all(runs)).filter((r): r is string => typeof r === 'string');
+    if (late.length) failures.unshift(LATE_ANSWER);
     if (failures.length) {
       const failed = withNotes(resolvedDm, [`실행하지 못한 지시가 있습니다: ${failures.join(' · ').slice(0, 500)}`]);
       for (const ref of this.dmRefsOf(request)) {
         await this.bestEffort('DM failure note', () => this.deps.updateDm?.(ref, failed));
       }
     }
+  }
+
+  /**
+   * An answer that was held is to one question (`answersAsk`): "1" would answer whatever is asked by now. It runs only
+   * while that question is open, and of two answers to it only the later one.
+   */
+  private isLateAnswer(request: InstructionApprovalRequest, held: HeldInstruction): boolean {
+    const { answersAsk } = held.event;
+    if (typeof answersAsk !== 'string') return false;
+    const open = this.deps.getSession(request.sessionKey)?.actionPanel?.pendingQuestion?.askRef;
+    return answersAsk !== open || held !== request.held.filter((h) => h.event.answersAsk === answersAsk).pop();
   }
 
   private async bestEffort(what: string, fn: () => unknown): Promise<void> {

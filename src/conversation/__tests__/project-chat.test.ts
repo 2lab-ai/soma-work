@@ -517,7 +517,8 @@ describe('a project’s chat', () => {
         { headers: { host: HOST, origin: `https://${HOST}`, ...(await signIn(OWNER)) } },
         (ws) => ws.on('message', (data) => got.push(JSON.parse(String(data)))),
       );
-      const replies = () => got.filter(({ type }) => type === 'reply').map(({ reply }) => reply?.doing ?? null);
+      const replies = () =>
+        got.filter(({ type }) => type === 'reply').map(({ reply }) => reply && `${reply.doing} of ${reply.turn}`);
       const turns = () => got.filter(({ type }) => type === 'chat').map(({ chat }) => chat.busy?.turn);
       return { replies, turns, socket };
     };
@@ -528,18 +529,18 @@ describe('a project’s chat', () => {
     let doing: string | undefined;
     vi.spyOn(chat, 'read').mockImplementation(() => ({ ...read, turn }) as never);
     vi.spyOn(chats, 'growing').mockImplementation(
-      () => (doing ? { userId: OWNER, text: '', doing } : undefined) as never,
+      () => (doing ? { turn: turn.id, userId: OWNER, text: '', doing } : undefined) as never,
     );
     const back = await page();
     await vi.waitFor(() => expect(back.replies()).toEqual([null]));
     expect(back.turns()).toEqual(['t-1']);
     doing = 'list_tasks';
     const during = await page();
-    await vi.waitFor(() => expect(during.replies()).toEqual(['list_tasks']));
+    await vi.waitFor(() => expect(during.replies()).toEqual(['list_tasks of t-1']));
     turn = { ...turn, id: 't-2' };
     active.projectChatChanged(project.id, false);
     await vi.waitFor(() => expect(during.turns()).toEqual(['t-1', 't-2']));
-    expect(during.replies()).toEqual(['list_tasks', 'list_tasks']);
+    expect(during.replies()).toEqual(['list_tasks of t-1', 'list_tasks of t-2']);
     back.socket.terminate();
     during.socket.terminate();
   });

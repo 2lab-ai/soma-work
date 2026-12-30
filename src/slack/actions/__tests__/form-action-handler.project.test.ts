@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setInstructionApprovals } from '../../../instruction-approval';
 import { openTestVault, type TestVault } from '../../../test-utils/project-vault';
+import { ChoiceActionHandler } from '../choice-action-handler';
 import { FormActionHandler } from '../form-action-handler';
 
 const OWNER = 'U0OWNER1';
@@ -33,7 +34,7 @@ function setup(taskId: string) {
     actionPanel: {
       waitingForChoice: true,
       choiceMessageTs: '101.000',
-      pendingChoice: { kind: 'single', turnId: 't1' },
+      pendingChoice: { kind: 'single', turnId: 't1', choiceTs: '101.000' },
       pendingQuestion: question,
     },
   };
@@ -44,11 +45,10 @@ function setup(taskId: string) {
   };
   const messageHandler = vi.fn().mockResolvedValue(undefined);
   const claudeHandler = { getSessionByKey: () => session, setActivityStateByKey: vi.fn() };
-  const handler = new FormActionHandler(
-    { slackApi, claudeHandler, messageHandler, threadPanel: { resolveChoice: vi.fn(), clearChoice: vi.fn() } } as never,
-    { get: () => undefined, set() {}, delete() {} } as never,
-    { refuseAnswered: async () => false } as never,
-  );
+  const threadPanel = { resolveChoice: vi.fn(), clearChoice: vi.fn() };
+  const context = { slackApi, claudeHandler, messageHandler, threadPanel } as never;
+  const forms = { get: () => undefined, set() {}, delete() {} } as never;
+  const handler = new FormActionHandler(context, forms, new ChoiceActionHandler(context, forms));
   const submit = (type: 'single' | 'multi', user: string) =>
     handler.handleCustomInputSubmit(
       { user: { id: user } },
