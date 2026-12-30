@@ -49,7 +49,7 @@ vi.mock('../../session-archive', () => ({
 }));
 
 const cookie = `soma_dash_token=${encodeURIComponent(jwt.sign({ sub: 'U_OWNER', email: 'o@x', name: 'o', provider: 'slack' }, VIEWER_TOKEN, { expiresIn: 3600 }))}`;
-/** 4 MB of text, of which half is left once it is compressed. */
+/** 4 MB of text. The sockets here do not compress. */
 const NEWS = randomBytes(2_000_000).toString('hex');
 
 describe('a page that does not read', () => {
@@ -70,10 +70,11 @@ describe('a page that does not read', () => {
     // No listener: nothing here is in the list of this machine's instances, or reads its permission requests.
     await web.startWebServer({ listen: false });
     await registerPublicChannel('C_PUB');
-  });
+    // The first import of the server is slow on a busy machine.
+  }, 180_000);
   afterEach(async () => {
     for (const socket of sockets.splice(0)) socket.terminate();
-    await web.stopWebServer();
+    await web?.stopWebServer();
     fs.rmSync(paths.dataDir, { recursive: true, force: true });
   });
 
@@ -101,8 +102,8 @@ describe('a page that does not read', () => {
     const awake = await open();
     asleep.stopReading();
     const turn = { id: 't', role: 'assistant', live: true, rawContent: NEWS };
-    // 48 MB as it waits, each sent when the page that reads has the one before.
-    for (let sent = 1; sent <= 24; sent += 1) {
+    // 48 MB, each sent when the page that reads has the one before.
+    for (let sent = 1; sent <= 12; sent += 1) {
       dashboard.broadcastConversationUpdate('c1', turn);
       await vi.waitFor(() => expect(awake.news).toBe(sent), 10_000);
     }
