@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { registerDisplayCatalog, translateText } from '@soma/common/i18n';
 import {
+  MEMORY_REMOVE_REFUSED,
   MEMORY_SAVE_REFUSED,
   PROJECT_SAVE_PROPOSED,
   PROJECT_SAVE_REFUSED,
@@ -184,6 +185,9 @@ describe('ToolFormatter — a save to a project’s memory', () => {
     expect(missing).toContain('🔴');
     expect(missing).not.toContain('likes tea');
     const forgets = { commandId: 'SAVE_MEMORY', params: { action: 'remove', old_text: 'likes' } };
-    expect(saveOutcomeOf(RUN, forgets)).toBeUndefined();
+    const forgot = saveOutcomeOf(RUN, forgets);
+    expect(forgot?.(answered('SAVE_MEMORY', { ok: true }))).toBeUndefined();
+    expect(forgot?.(answered('SAVE_MEMORY', { ok: false }))).toBe(MEMORY_REMOVE_REFUSED);
+    expect(translateText(MEMORY_REMOVE_REFUSED, 'en')).toBe('⚠️ *Could not remove this from memory*');
   });
 });
