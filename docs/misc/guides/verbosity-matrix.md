@@ -144,11 +144,13 @@ Entry contract for the final answer (the log is append-only):
 
 - Narration is withheld; the segment equal to the SDK `finalText` (by raw or
   directive-stripped text) is posted once, through the final-answer path, without dispatching
-  its directives again.
+  its directives again. Also in a turn that posted a question form (.prd/49 D23): it goes into
+  the message the turn opened before it asked, above the form; below the form when Slack has
+  closed that message (ten minutes).
 - A turn whose final answer shows nothing (no `finalText`, an empty one, a directive-only or
   blank segment, or no `result` at all) posts its last withheld narration instead — except
-  when the host posted a question form this turn (the form is what the user answers; nothing
-  is posted under it), or when the turn ended on a transport-error leak (below).
+  when the host posted a question form this turn (the form is what the user answers; narration
+  does not stand in for an answer), or when the turn ended on a transport-error leak (below).
 - Compaction start/complete notices and the threshold checker's "next turn will auto
   /compact" announcement are not posted (`src/slack/hooks/compact-hooks.ts`,
   `src/session/compact-threshold-checker.ts`); they are recorded as work-log `notice` entries
@@ -197,9 +199,8 @@ answer after the leak (streamed, or a new `finalText`) or an earlier segment tha
 names (e.g. text A is withheld, a later leak L is suppressed, then `finalText` = A: A is posted
 once and L stays an `error` entry). Then there is no `transportLeak`, and the executor's
 guards read `StreamResult.guardText` — the leak the turn ended on, else the turn text without
-suppressed segments — so a recovered leak cannot reach them through `collectedText`. When the
-host posted a question form this turn, A is not posted under it — the form is what the user
-answers — and the turn still does not recover (recovering would duplicate the form). If
+suppressed segments — so a recovered leak cannot reach them through `collectedText`. A turn
+that posted a question form does the same: A is posted beside it, and nothing recovers. If
 posting A throws, the turn fails on that error (`handleError`); no leak recovery runs this
 turn. The work log then already holds A's `final` entry, followed by the executor's own entry
 for that error (`error`, or `notice` when a retry is scheduled — the split above). A

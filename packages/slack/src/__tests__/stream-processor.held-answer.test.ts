@@ -237,7 +237,7 @@ describe('an answer given while the turn stays open', () => {
     expect(posts).toEqual([]);
   });
 
-  it('under a question form the host posted, it is recorded once and not posted', async () => {
+  it('beside a question form the host posted: recorded once, posted once', async () => {
     const { posts, log } = await run(
       async function* () {
         yield text('Which one?');
@@ -246,7 +246,7 @@ describe('an answer given while the turn stays open', () => {
       },
       { hostChoicePosted: () => true },
     );
-    expect(posts).toEqual([]);
+    expect(posts).toEqual(['Which one?']);
     expect(log).toEqual([['final', 'Which one?']]);
   });
 

@@ -185,7 +185,7 @@ task list와 유저가 꼭 알아야 할 것만 남고, 모델의 실시간 작�
    행으로 남는다. 스킬 호출 배너(`SKILL_INVOCATION` — `$skill` 강제·자동 스킬·지연 `$skill`의 RPG 배너)도 Slack에 가지 않고 작업 로그 `notice`로 간다.
 3. minimal에서 모델 서술(턴 중간 텍스트)은 Slack에 가지 않는다. 턴의 최종 답변(SDK `finalText`)만 간다. "Slack에 보냈는가"는
    `currentMessages`(기록용)와 따로 추적한다 — 서술을 보류했으면 `finalText`가 같은 문자열이어도 한 번 보낸다.
-   선택 질문 JSON·인시던트 결론(`context.incidentAttempt`)·오류는 간다.
+   선택 질문 JSON·인시던트 결론(`context.incidentAttempt`)·오류는 간다. 질문 폼을 올린 턴의 최종 답변도 간다(49 D23).
    여기서 오류 = 유저나 턴에 영향을 주는 오류다. 모델 커맨드 결과 중 유저 대면 오류는 모든 수준에서 Slack에 가고 작업 로그에도 남는다:
    ASK_USER_QUESTION 실패·응답 파싱·연결 실패(커맨드를 알 수 없고 MCP가 끊긴 채 질문하던 #816 모양 — 안 가면 유저는 뜨지 않을 선택 폼을
    기다린다) = `error`, 모델이 볼 수 없는 호스트 측 실패(도구 결과는 ok였다 — UPDATE_SESSION 호스트 적용 실패 = `error`, SET_GOAL 거절 =

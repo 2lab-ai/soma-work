@@ -139,3 +139,32 @@ describe('TurnSurface.answered', () => {
     expect(chat.appendStream).toHaveBeenCalledTimes(1);
   });
 });
+
+/** .prd/49 D23 — a turn that asks a question and then gives its answer. */
+describe('an answer beside a question', () => {
+  const ask = async (surface: TurnSurface) => {
+    await surface.askUser('t1', { blocks: [] }, 'Merge it?', { channelId: 'C1', threadTs: '1.1' });
+  };
+
+  it('goes into the message the turn opened before it asked: above the question, which stays last', async () => {
+    const { chat, slackApi, surface, ctx } = setup();
+    await surface.begin(ctx);
+    await ask(surface);
+    const below = vi.fn(async () => undefined);
+    expect(await surface.appendText('t1', 'the answer', below)).toBe(true);
+    expect(chat.appendStream).toHaveBeenCalledWith(expect.objectContaining({ ts: 's1' }));
+    expect(below).not.toHaveBeenCalled();
+    await surface.end('t1', 'completed');
+    expect(slackApi.deleteMessage).not.toHaveBeenCalled();
+  });
+
+  it('goes below the question when Slack has closed that message meanwhile', async () => {
+    const { chat, surface, ctx } = setup();
+    await surface.begin(ctx);
+    await ask(surface);
+    chat.appendStream.mockRejectedValue(new Error('message_not_in_streaming_state'));
+    const below = vi.fn(async () => undefined);
+    expect(await surface.appendText('t1', 'the answer', below)).toBe(true);
+    expect(below).toHaveBeenCalledTimes(1);
+  });
+});

@@ -118,8 +118,8 @@ export interface StreamContext {
   /**
    * True once the HOST posted a user-choice form this turn (the model-command
    * ASK_USER_QUESTION path in stream-executor) — a post this processor never
-   * sees. A turn that ends on such a form must not get withheld narration
-   * posted under it as a fallback answer.
+   * sees. The turn's answer is posted beside such a form; withheld narration
+   * is not, as a fallback for an answer the turn never gave.
    */
   hostChoicePosted?: () => boolean;
   /**
@@ -2572,16 +2572,17 @@ export class AgentStreamProcessor {
       // A suppressed leak is never the answer: it was recorded as `error`.
       if (known.fate !== 'suppressed' && known.shown.trim()) {
         this.emitFinal(context, known.shown, known);
-        if (this.mayPromoteWithheld(known, context)) {
+        if (known.fate === 'withheld') {
           // Spec 10 §3.2-3: kept off Slack as narration, but it IS the final
           // answer — post it once, without dispatching its directives again.
+          // Also in a turn that asked a question (.prd/49 D23): the dashboard's
+          // conversation shows this answer, and Slack says the same.
           // A throw here propagates out of process(); the turn fails on that
           // error (handleError) and no leak recovery runs this turn.
           known.fate = 'settled';
           await this.postFinalAnswer(known.shown, context, usage, durationMs);
         }
-        // Spec 10 §3.2-3: the final answer — or the host's question form,
-        // which is why it was not promoted — reached Slack this turn, so the
+        // Spec 10 §3.2-3: the final answer reached Slack this turn, so the
         // turn did not end on a leak: this segment is terminal, and there is
         // no `transportLeak` and no recovery (guardText agrees).
         this.lastShownSegment = known;
@@ -2597,17 +2598,6 @@ export class AgentStreamProcessor {
     if (!endsSilent && known?.fate !== 'suppressed') {
       await this.postLastWithheldIfSilent(context, usage, durationMs);
     }
-  }
-
-  /**
-   * Whether a withheld segment may be promoted onto Slack as the answer.
-   * Question-form policy: once the HOST posted a question form this turn
-   * (`StreamContext.hostChoicePosted`), that form is what the user answers —
-   * no withheld narration is posted under it, whatever `finalText` says. A
-   * final text the stream never carried is new text and still posts.
-   */
-  private mayPromoteWithheld(segment: SegmentFate, context: StreamContext): boolean {
-    return segment.fate === 'withheld' && !context.hostChoicePosted?.();
   }
 
   /**
@@ -2666,7 +2656,7 @@ export class AgentStreamProcessor {
     durationMs: number | undefined,
   ): Promise<void> {
     const segment = this.lastWithheld;
-    if (this.slackTextPosted || !segment || !this.mayPromoteWithheld(segment, context)) return;
+    if (this.slackTextPosted || segment?.fate !== 'withheld' || context.hostChoicePosted?.()) return;
     // The turn's last visible text was a transport-error leak: it ends on that
     // error (the executor recovers it), not on the earlier narration.
     if (this.lastShownSegment?.fate === 'suppressed') return;
