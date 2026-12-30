@@ -3,8 +3,8 @@
  *
  * A socket takes everything it is given and keeps it until the other side has read it, without a limit: one page that
  * has stopped reading, such as a tab the system has put to sleep, comes to hold hundreds of MB in the bot. A page that
- * has more than {@link PAGE_UNREAD_MAX} unread, and still has {@link PAGE_LATE_MS} later, is cut off. It opens its
- * socket again and gets the board as it is then, as after any other break of its connection.
+ * has more than {@link PAGE_UNREAD_MAX} unread for {@link PAGE_LATE_S} seconds on end is cut off. It opens its socket
+ * again and gets the board as it is then, as after any other break of its connection.
  */
 
 import { Logger } from '../logger';
@@ -17,8 +17,8 @@ const logger = new Logger('PageSocket');
  * slowly.
  */
 export const PAGE_UNREAD_MAX = 32 * 1024 * 1024;
-/** The time a page has to read when it may have more than that: one message can be larger by itself. */
-export const PAGE_LATE_MS = 5_000;
+/** One message can be larger than that by itself, and counts in full until all of it has left. */
+export const PAGE_LATE_S = 30;
 
 /** The part of a `ws` socket this needs. */
 export interface PageSocket {
@@ -32,29 +32,31 @@ export interface PageSocket {
   terminate(): void;
 }
 
+/** The sockets for which more than the limit waits. */
+const watched = new WeakSet<PageSocket>();
+
 /** Send to a page, and cut its socket off if too much of all it was sent stays unread. */
 export function sendToPage(socket: PageSocket, data: string): void {
   if (socket.readyState !== socket.OPEN) return;
   socket.send(data);
-  if (!watched.has(socket)) lookAgain(socket);
+  if (socket.bufferedAmount > PAGE_UNREAD_MAX && !watched.has(socket)) watch(socket);
 }
 
-/** The sockets that are looked at again. */
-const watched = new WeakSet<PageSocket>();
-
-function lookAgain(socket: PageSocket): void {
-  if (socket.bufferedAmount <= PAGE_UNREAD_MAX) return;
+function watch(socket: PageSocket): void {
   watched.add(socket);
-  setTimeout(() => {
-    watched.delete(socket);
-    if (socket.readyState !== socket.OPEN) return;
-    const unread = socket._socket.writableLength;
-    if (unread <= PAGE_UNREAD_MAX) {
-      lookAgain(socket);
+  let late = 0;
+  const everySecond = setInterval(() => {
+    if (socket.readyState !== socket.OPEN || socket.bufferedAmount <= PAGE_UNREAD_MAX) {
+      clearInterval(everySecond);
+      watched.delete(socket);
       return;
     }
+    const unread = socket._socket.writableLength;
+    late = unread > PAGE_UNREAD_MAX ? late + 1 : 0;
+    if (late < PAGE_LATE_S) return;
     logger.info('A page does not read what it is sent: its socket is cut off', { unread });
     // Not close(): that waits its turn behind everything the page has not read.
     socket.terminate();
-  }, PAGE_LATE_MS).unref();
+  }, 1_000);
+  everySecond.unref();
 }

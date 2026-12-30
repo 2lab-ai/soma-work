@@ -7616,9 +7616,9 @@ export async function registerDashboardRoutes(
 
       // Send initial state — the build first (hello): a tab on another build reloads before it reads the board.
       try {
-        socket.send(JSON.stringify({ type: 'hello', build: dashboardBuildId() }));
+        client.send(JSON.stringify({ type: 'hello', build: dashboardBuildId() }));
         // #1315 — this viewer's board: a private task's card only for its owner and admins.
-        socket.send(JSON.stringify({ type: 'session_update', board: boardForViewer(buildKanbanBoard(), client) }));
+        client.send(JSON.stringify({ type: 'session_update', board: boardForViewer(buildKanbanBoard(), client) }));
       } catch {
         /* ignore */
       }

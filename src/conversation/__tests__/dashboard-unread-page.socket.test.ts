@@ -9,6 +9,7 @@ import * as path from 'node:path';
 import * as jwt from 'jsonwebtoken';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { registerPublicChannel } from '../__fixtures__/public-channel';
+import { PAGE_LATE_S } from '../page-socket';
 
 const VIEWER_TOKEN = 'test-token';
 const mockConfig = {
@@ -48,6 +49,19 @@ vi.mock('../../session-archive', () => ({
   getArchiveStore: () => ({ listRecent: vi.fn().mockReturnValue([]) }),
 }));
 
+/** What went the way that cuts off a page which does not read. */
+const pageSocket = vi.hoisted(() => ({ sent: [] as string[] }));
+vi.mock('../page-socket', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../page-socket')>();
+  return {
+    ...real,
+    sendToPage: (...args: Parameters<typeof real.sendToPage>) => {
+      pageSocket.sent.push(JSON.parse(args[1]).type);
+      real.sendToPage(...args);
+    },
+  };
+});
+
 const cookie = `soma_dash_token=${encodeURIComponent(jwt.sign({ sub: 'U_OWNER', email: 'o@x', name: 'o', provider: 'slack' }, VIEWER_TOKEN, { expiresIn: 3600 }))}`;
 /** 4 MB of text. The sockets here do not compress. */
 const NEWS = randomBytes(2_000_000).toString('hex');
@@ -59,6 +73,7 @@ describe('a page that does not read', () => {
   const sockets: Array<{ terminate(): void }> = [];
 
   beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     vi.resetModules();
     paths.dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'soma-unread-page-'));
     web = await import('../web-server');
@@ -75,6 +90,7 @@ describe('a page that does not read', () => {
   afterEach(async () => {
     for (const socket of sockets.splice(0)) socket.terminate();
     await web?.stopWebServer();
+    vi.useRealTimers();
     fs.rmSync(paths.dataDir, { recursive: true, force: true });
   });
 
@@ -99,6 +115,8 @@ describe('a page that does not read', () => {
 
   it('is cut off; the page beside it gets everything, and its next socket brings the board of then', async () => {
     const asleep = await open();
+    // Its first board as well.
+    expect(pageSocket.sent).toEqual(['hello', 'session_update']);
     const awake = await open();
     asleep.stopReading();
     const turn = { id: 't', role: 'assistant', live: true, rawContent: NEWS };
@@ -107,7 +125,8 @@ describe('a page that does not read', () => {
       dashboard.broadcastConversationUpdate('c1', turn);
       await vi.waitFor(() => expect(awake.news).toBe(sent), 10_000);
     }
-    await vi.waitFor(() => expect(asleep.closed).toBe(true), 30_000);
+    vi.advanceTimersByTime(PAGE_LATE_S * 1_000);
+    await vi.waitFor(() => expect(asleep.closed).toBe(true), 10_000);
     expect(awake.closed).toBe(false);
 
     card.summaryTitle = 'meanwhile';
