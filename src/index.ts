@@ -1162,6 +1162,8 @@ async function start() {
         stillFits?: () => boolean;
         /** The task it was written to: with another one in the thread by then, it does not go in. */
         task?: string;
+        /** The answer whose next step it is: once more has been said there, it does not go in. */
+        after?: string;
       } = {},
     ): Promise<{ channel: string; ts: string } | undefined> => {
       const session = claudeHandler.getSessionByKey(sessionKey);
@@ -1257,6 +1259,14 @@ async function start() {
             ts,
             ...(files ? { files } : {}),
             ...(clientRef ? { dashboardClientRef: clientRef } : {}),
+            ...(extra.task || extra.after
+              ? {
+                  meantFor: {
+                    ...(extra.task ? { task: extra.task } : {}),
+                    ...(extra.after ? { after: extra.after } : {}),
+                  },
+                }
+              : {}),
             // #1533 — on a node card, a send with no signed-in actor runs as the owner but is marked `actorUnknown`
             // (no owner's sandbox-off for it); any other card's route context is as before #1533.
             ...(route ? { routeContext: route } : {}),

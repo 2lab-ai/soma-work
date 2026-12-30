@@ -70,6 +70,21 @@ const $ = (sel: string) => {
   return el;
 };
 const all = (sel: string) => Array.from($('body').querySelectorAll(sel));
+/** A browser that has no room for anything more, until what this gives is called. */
+function fullStorage(): () => void {
+  const real = dom.localStorage;
+  dom.localStorage = {
+    clear: () => real.clear(),
+    getItem: (key) => real.getItem(key),
+    removeItem: (key) => real.removeItem(key),
+    setItem: () => {
+      throw new Error('full');
+    },
+  };
+  return () => {
+    dom.localStorage = real;
+  };
+}
 const texts = (sel: string) => all(sel).map((el) => el.textContent.replace(/\s+/g, ' ').trim());
 /** An attribute as a browser reads it: happy-dom decodes only `&quot;` and `&amp;` there. */
 const attr = (sel: string, name: string) =>
@@ -223,6 +238,8 @@ let server: {
   me?: string;
   /** That is told only then. */
   meLater?: Promise<void>;
+  /** Nobody can say who is signed in. */
+  meGone?: boolean;
   /** What reading a permission's call answers. */
   permission?: { status: number; body: Json };
   /** What a task's conversation answers, by the task's number; one that is not here has nothing recorded. */
@@ -269,6 +286,7 @@ function fetchFn(url: string, init: { method?: string; body?: string; headers?: 
     });
   }
   server.reads.push(url);
+  if (url === '/auth/me' && server.meGone) return Promise.resolve(answerOf(503, {}));
   if (url === '/auth/me')
     return (server.meLater ?? Promise.resolve()).then(() =>
       answerOf(200, {
@@ -393,7 +411,14 @@ const open = (
   {
     hash,
     ...more
-  }: { people?: Json[]; admin?: boolean; chat?: Json; hash?: string; talks?: Record<string, Json> } = {},
+  }: {
+    people?: Json[];
+    admin?: boolean;
+    chat?: Json;
+    hash?: string;
+    talks?: Record<string, Json>;
+    meGone?: boolean;
+  } = {},
 ) => {
   server = { view, memory, context: CONTEXT, reads: [], ...more };
   writes = [];
@@ -1585,7 +1610,7 @@ describe('a task beside the chat', () => {
     expect(posts()).toEqual(['작업Answer b', '나Go on보내는 중']);
     const { url, body } = last();
     expect(url).toBe('/api/dashboard/session/C0PRIVATE-t1/command');
-    expect(body).toMatchObject({ message: 'Go on', clientRef: body.requestId });
+    expect(body).toMatchObject({ message: 'Go on', clientRef: body.requestId, task: 't1' });
     await last().lose();
     expect(posts()[1]).toContain('보내지 못했습니다');
     $('[data-act="tsResend"]').click();
@@ -1794,6 +1819,21 @@ describe('a task beside the chat', () => {
     expect(all('[data-act="tsNext"]')).toHaveLength(1);
   });
 
+  it('a next step that goes again after a reload is still of the answer it was offered by', async () => {
+    await openOne({ posts: [said('b', { next: [{ label: 'Merge it', command: 'Merge' }] })] });
+    $('[data-act="tsNext"]').click();
+    await flush();
+    await last().lose();
+    server.talks = { t1: { posts: [said('b'), said('c')] } };
+    await reload();
+    click('.pt-title');
+    await flush();
+    $('[data-act="tsResend"]').click();
+    await flush();
+    expect(writes).toHaveLength(2);
+    expect(last().body).toMatchObject({ message: 'Merge', after: 'b', requestId: writes[0].body.requestId });
+  });
+
   it('a next step of an answer that others have gone past is not taken', async () => {
     await openOne({ posts: [said('b', { next: [{ label: 'Merge it', command: 'Merge' }] })] });
     server.talks = { t1: { posts: [said('b'), asked('c')], working: true } };
@@ -1822,6 +1862,88 @@ describe('a task beside the chat', () => {
     expect($('#ts-composer').value).toBe('a long draft\n\nand more');
   });
 
+  it('who it is was not known when it was written: it goes when somebody who is known presses', async () => {
+    await open(viewOf([task('t1', 'running')]), memoryOf(), { meGone: true, talks: { t1: { posts: [] } } });
+    click('.pt-title');
+    await flush();
+    server.meGone = false;
+    server.me = 'U0OTHER';
+    await write('Go on');
+    await flush();
+    expect(writes).toEqual([]);
+    expect(posts().pop()).toMatch(/누구로 로그인했는지.*다시 보내기/);
+    $('[data-act="tsResend"]').click();
+    await flush();
+    expect(last().body).toMatchObject({ message: 'Go on', by: 'U0OTHER' });
+  });
+
+  it('a refusal takes nothing from what another window has written since', async () => {
+    await open(viewOf([task('t1', 'running'), task('t2', 'running')]), memoryOf(), {
+      talks: { t1: { posts: [] }, t2: { posts: [] } },
+    });
+    click('.pt-title[data-task="t1"]');
+    await flush();
+    await write('Go on');
+    const refused = last();
+    click('.pt-title[data-task="t2"]');
+    await flush();
+    const key = Object.keys(localStorage).find((each) => /^soma-project-task:.*:t1$/.test(each)) as string;
+    localStorage.setItem(
+      key,
+      JSON.stringify({ ...JSON.parse(localStorage.getItem(key) as string), text: 'from there' }),
+    );
+    await refused.answer(409, { error: 'full' });
+    expect(JSON.parse(localStorage.getItem(key) as string)).toMatchObject({ text: 'Go on\n\nfrom there', sending: [] });
+  });
+
+  it('one that had arrived further back than what is shown here is over', async () => {
+    await openOne({ posts: [said('z')] });
+    await write('Go on');
+    await last().answer(200, { ok: true, recorded: true });
+    expect(posts().join()).not.toContain('Go on');
+  });
+
+  it('a refusal the browser has no room to note loses nothing at a reload', async () => {
+    await openOne({ posts: [] });
+    await write('Go on');
+    const roomAgain = fullStorage();
+    await last().answer(409, { error: 'full' });
+    roomAgain();
+    await reload();
+    click('.pt-title');
+    await flush();
+    expect(posts().pop()).toContain('Go on');
+  });
+
+  it('a command that was let in is over: its answer is in the thread', async () => {
+    await openOne({ posts: [] });
+    await write('goal auto');
+    const ref = last().body.requestId;
+    await last().answer(200, { ok: true, pendingApproval: true });
+    server.talks = { t1: { posts: [], held: [{ ref, state: 'answered' }] } };
+    await push({ type: 'task', task: 't1' });
+    expect(posts().join()).not.toContain('goal auto');
+  });
+
+  it('what the task stopped before it had says so under it', async () => {
+    await openOne({ posts: [asked('a', { mine: true, undelivered: true })] });
+    expect(posts().pop()).toContain('받기 전에 멈췄습니다');
+  });
+
+  it.each([
+    ['many', ['A', 'B', 'C', 'D', 'E'].map((label) => ({ id: label, label })), {}],
+    ['long', ['Merge it into the main branch', 'Wait'].map((label) => ({ id: label, label })), {}],
+    ['said to be reversible', ['Merge', 'Wait'].map((label) => ({ id: label, label })), { reversible: true }],
+  ])('choices that are %s are picked first and sent with a second press', async (_name, choices, more) => {
+    const question = { type: 'user_choice', question: 'Which?', choices, ...more };
+    await openOne({ posts: [], ask: { kind: 'question', question, seen: 'q-1' } });
+    expect(all('#ts-ask button.ts-choice')).toEqual([]);
+    ($('#ts-ask input[type="radio"]') as unknown as { checked: boolean }).checked = true;
+    expect(writes).toEqual([]);
+    $('#ts-ask [data-act="tsChoose"]').click();
+    expect(last().body).toMatchObject({ choiceId: choices[0].id });
+  });
+
   it('what one person wrote in the project’s chat is not sent, or shown, for the next who signs in there', async () => {
     await open();
     $('#ch-composer').dispatchEvent(new dom.CustomEvent('ui-submit', { detail: { text: 'From Kim', files: [] } }));
@@ -1838,8 +1960,38 @@ describe('a task beside the chat', () => {
     expect($('#ch-composer').value).toBe('a draft of Kim’s');
   });
 
+  it('words from before they were kept for each person are shown and sent only when somebody asks for them', async () => {
+    const old = `soma-project-chat:${ID}`;
+    const words = { text: 'a draft', sending: [{ id: 'pj-0a', text: 'never arrived', at: 1, files: 0 }] };
+    localStorage.setItem(old, JSON.stringify(words));
+    await open();
+    expect([writes, $('#ch-composer').value || '']).toEqual([[], '']);
+    expect($('#ch-about').textContent).toContain('전에 쓰다 만 글이 있습니다');
+    expect($('#ch-about').textContent).not.toContain('a draft');
+    // A browser that is full keeps no second copy: the one that is there stays.
+    const roomAgain = fullStorage();
+    $('[data-act="chOldTake"]').click();
+    roomAgain();
+    expect(localStorage.getItem(old)).not.toBeNull();
+    $('#ch-composer').value = '';
+    $('[data-act="chOldTake"]').click();
+    expect([writes, $('#ch-composer').value]).toEqual([[], 'a draft']);
+    // It may have arrived: it goes under the number it had, and when it is pressed.
+    $('[data-act="chResend"]').click();
+    await flush();
+    expect(last().body).toMatchObject({ requestId: 'pj-0a', text: 'never arrived' });
+    expect([localStorage.getItem(old), all('[data-act="chOldTake"]')]).toEqual([null, []]);
+  });
+
   it('what one person began is not finished by the next who has signed in', async () => {
-    const question = { type: 'user_choice', question: 'Which?', choices: [{ id: '1', label: 'Both' }] };
+    const question = {
+      type: 'user_choice',
+      question: 'Which?',
+      choices: [
+        { id: '1', label: 'Both' },
+        { id: '2', label: 'One' },
+      ],
+    };
     await openOne({ posts: [], ask: { kind: 'question', question, seen: 'q-1' } });
     $('#ts-ask .ts-choice[data-id="1"]').click();
     $('#ts-ask .ts-choice[data-id="1"]').click();
@@ -1861,11 +2013,39 @@ describe('a task beside the chat', () => {
     click('.pt-title');
     await flush();
     expect($('#ts-composer').value).toBe('not sent yet');
-    expect(posts().pop()).toMatch(/Sent there.*다시 보내기/);
+    expect(posts().pop()).toMatch(/Sent there.*다시 쓰기/);
+    // Whether the task before has it nobody can tell: it goes to this one only when it is written to it.
+    expect(all('[data-act="tsResend"]')).toEqual([]);
+    $('[data-act="tsRewrite"]').click();
+    expect($('#ts-composer').value).toBe('Sent there\n\nnot sent yet');
+  });
+
+  it('what the earlier card has stays there while the browser has no room for it here', async () => {
+    await openOne({ posts: [] });
+    $('#ts-composer').value = 'not sent yet';
+    $('#ts-composer').dispatchEvent(new dom.CustomEvent('ui-input', { detail: { value: 'not sent yet' } }));
+    server.view = viewOf([task('t2', 'running', { earlier: ['t1'] })]);
+    server.talks = { t2: { posts: [] } };
+    const roomAgain = fullStorage();
+    await reload();
+    click('.pt-title');
+    await flush();
+    roomAgain();
+    await reload();
+    click('.pt-title');
+    await flush();
+    expect($('#ts-composer').value).toBe('not sent yet');
   });
 
   it('an answer that got no word back is not called failed when the question is gone', async () => {
-    const question = { type: 'user_choice', question: 'Which?', choices: [{ id: '1', label: 'Both' }] };
+    const question = {
+      type: 'user_choice',
+      question: 'Which?',
+      choices: [
+        { id: '1', label: 'Both' },
+        { id: '2', label: 'One' },
+      ],
+    };
     await openOne({ posts: [], ask: { kind: 'question', question, seen: 'q-1' } });
     $('#ts-ask .ts-choice[data-id="1"]').click();
     server.talks = { t1: { posts: [], working: true } };
@@ -1963,6 +2143,10 @@ describe('a task beside the chat', () => {
     expect(posts().pop()).toContain('대기열에 넣지 못했습니다');
     $('[data-act="tsRewrite"]').click();
     expect($('#ts-composer').value).toBe('Go on');
+    // The same words are the same message, and a question of their own: the first one has had its answer.
+    await write('Go on');
+    expect(last().body.clientRef).toBe(ref);
+    expect(last().body.requestId).not.toBe(ref);
   });
 
   it('another question takes neither the focus nor the choice of the one before, also in the same words', async () => {
@@ -2044,6 +2228,23 @@ describe('a task beside the chat', () => {
     expect(steps).toContain('reload');
     await last().answer(409, { error: 'someone else' });
     expect(Object.keys(localStorage).filter((key) => key.includes('U0OTHER'))).toEqual([]);
+  });
+
+  it('the list, with a form open: nothing of it goes out for the next who has signed in', async () => {
+    await open();
+    await openPage(renderProjectsPage(), '/dashboard/projects');
+    $('#pl-new').click();
+    await flush();
+    type('#pf-name', 'Kim’s own');
+    server.me = 'U0OTHER';
+    dom.document.dispatchEvent(new dom.Event('visibilitychange'));
+    await flush();
+    expect(steps).toEqual(['reload']);
+    // The browser asked whether to leave, and was told to stay.
+    submit('#pf');
+    await flush();
+    expect(writes).toEqual([]);
+    expect($('#pf-note').textContent).toContain('다른 계정으로 로그인');
   });
 
   it('another tab leaves the task: it is no longer read, and the next one has a step of its own', async () => {
