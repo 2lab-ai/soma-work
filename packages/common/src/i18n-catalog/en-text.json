@@ -1986,6 +1986,7 @@
   "🤖 Autogoal: 이 지시를 goal로 설정했습니다 — {0}": "🤖 Autogoal: set this instruction as the goal — {0}",
   "🤖 안전 분류기가 위험한 작업만 판단해 자동 승인/질문합니다 (기본).": "🤖 A safety classifier evaluates only risky actions and either auto-approves or asks (default).",
   "🧠 *'{0}'은(는) 이것을 기억할 것입니다.*": "🧠 *'{0}' will remember this.*",
+  "⚠️ *기억하지 못했습니다*": "⚠️ *Could not remember this*",
   "🧠 *memory 명령어*": "🧠 *memory commands*",
   "🧠 *계층형 메모리 (신규)* — {0}개 페이지": "🧠 *Hierarchical memory (new)* — {0} pages",
   "🧠 *계층형 메모리 (신규)* — 아직 비어있음\n_`memory note <내용>`으로 관찰 추가 · `memory help`_": "🧠 *Hierarchical memory (new)* — still empty\n_Add an observation with `memory note <text>` · `memory help`_",
@@ -2968,6 +2969,5 @@
   "지금은 다시 열 수 없습니다. 잠시 뒤 다시 시도해 주세요": "This can't be opened again right now. Try again in a moment",
   "⚠️ 봇이 종료되어 이 작업에 보낸 지시의 답을 만들지 못했습니다(중단됨). 이어서 하려면 이 스레드에 다시 보내 주세요.": "⚠️ The bot stopped before it could answer the instruction sent to this task (interrupted). To go on, send it again in this thread.",
   "⏳ *작업 중* · {0} · {1} 시작": "⏳ *Working* · {0} · started {1}",
-  "⏳ *작업 중* · {0} 시작": "⏳ *Working* · started {0}",
-  "⚠️ *기억하지 못했습니다*": "⚠️ *Could not remember this*"
+  "⏳ *작업 중* · {0} 시작": "⏳ *Working* · started {0}"
 }
