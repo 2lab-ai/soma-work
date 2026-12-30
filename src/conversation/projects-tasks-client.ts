@@ -305,8 +305,9 @@ PJ_ACTS.ppTab = function (el) {
   ppHash(id === 'chat' || (id === 'tasks' && PP_WIDE.matches) ? '' : id);
 };
 // step: the browser's own way back leads to what was there before.
-function ppHash(what, step) {
-  try { history[step ? 'pushState' : 'replaceState'](null, '', location.pathname + (what ? '#' + what : '')); } catch (_e) {}
+// from: where a step of its own leads back to; the browser keeps it with the step, also for its way forward.
+function ppHash(what, step, from) {
+  try { history[step ? 'pushState' : 'replaceState'](step ? { from: from } : what === location.hash.slice(1) ? history.state : null, '', location.pathname + (what ? '#' + what : '')); } catch (_e) {}
 }
 // The address says what stands beside the chat: a tab, or a task (#task=<its number>).
 function ppFromHash() {

@@ -4869,6 +4869,7 @@ export class SlackHandler {
       created: held.created,
     });
     if (held.refused === 'full') {
+      noteInstructionStage(sessionKey, event.dashboardClientRef, 'refused');
       await this.slackApi.postSystemMessage(
         event.channel,
         `⚠️ <@${event.user}>님의 승인 대기 중인 지시가 너무 많아 이 메시지는 보관하지 않았습니다. 소유자가 응답한 뒤 다시 보내 주세요.`,
@@ -5728,6 +5729,7 @@ export class SlackHandler {
     const threadTs = event.thread_ts || event.ts;
 
     if (!queue || !dispatcher || this.followupReadFailed) {
+      noteInstructionStage(sessionKey, event.dashboardClientRef, 'refused');
       await this.slackApi.addReaction(event.channel, event.ts, 'warning');
       await this.slackApi.postSystemMessage(
         event.channel,
@@ -5752,6 +5754,7 @@ export class SlackHandler {
         ...this.followupCounts(sessionKey),
         reason: 'persist_failed',
       });
+      noteInstructionStage(sessionKey, event.dashboardClientRef, 'refused');
       await this.slackApi.addReaction(event.channel, event.ts, 'warning');
       await this.slackApi.postSystemMessage(
         event.channel,
@@ -5768,6 +5771,7 @@ export class SlackHandler {
         uncertainCount: this.followupCounts(sessionKey).uncertainCount,
         reason: 'capacity',
       });
+      noteInstructionStage(sessionKey, event.dashboardClientRef, 'refused');
       await this.slackApi.addReaction(event.channel, event.ts, 'warning');
       await this.slackApi.postSystemMessage(
         event.channel,

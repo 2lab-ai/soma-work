@@ -24,8 +24,9 @@ var TS_NEAR = 120;
 // at, line, … } (project-task.ts TaskTalk). sending: what the server has not shown yet, { id, text, files, at, state,
 // error }. drafts: what is written to a task that is not open. card: the dashboard's card is shown. from: the address it
 // was opened from, when that is a step back. told: the task the server says news of. me: who the page is for. asked: the question on the screen, as
-// it was painted. pressed: the answers whose next step was pressed.
-var _ts = { id: '', at: '', told: '', me: '', card: false, href: '', talks: {}, sending: {}, lines: {}, drafts: {}, permits: {}, asked: '', pressed: {}, follow: true, moving: false, warmed: false, from: null };
+// it was painted. pressed: the answers whose next step was pressed. md: answers as they
+// were drawn. thread: that of the open task while it waits in line, where it goes on under a number of its own.
+var _ts = { id: '', at: '', told: '', me: '', card: false, href: '', talks: {}, sending: {}, lines: {}, drafts: {}, permits: {}, asked: '', md: {}, thread: '', pressed: {}, follow: true, moving: false, warmed: false, from: null };
 
 function tsRow() {
   return _ts.id ? ppTask(_ts.id) : null;
@@ -71,12 +72,16 @@ function tsMerge(taskId, next) {
   (next.waiting || []).forEach(function (w) { if (w.ref) refs[w.ref] = true; });
   var there = [];
   _ts.sending[taskId] = (_ts.sending[taskId] || []).filter(function (s) {
-    var held = pjFind(next.held || [], 'ref', s.id);
-    if (held && s.state !== 'sending') s.state = held.state === 'asked' ? 'held' : held.state === 'refused' ? 'refused' : 'sent';
-    if (refs[s.id] || held) there.push(s.id);
+    tsHeld(s, next.held);
+    if (refs[s.id]) there.push(s.id);
     return !refs[s.id];
   });
   tsForget(taskId, there);
+}
+// What became of one that waits, or waited, for the word of the project's owner.
+function tsHeld(s, list) {
+  var held = pjFind(list || [], 'ref', s.id);
+  if (held && s.state !== 'sending') s.state = held.state === 'asked' ? 'held' : held.state === 'refused' ? 'refused' : 'sent';
 }
 // One at a time for a task: asked meanwhile, it is read once more after. Resolves when what is asked for is there.
 function tsLoad(taskId) {
@@ -158,12 +163,13 @@ function tsOpen(id) {
   if (!id) return;
   // From the list or the chat it is a step of its own: the browser's way back, a swipe on a phone, leads there again.
   var step = !_ts.id && location.hash !== '#task=' + encodeURIComponent(id);
-  if (step) _ts.from = location.hash.slice(1);
+  var back = history.state && typeof history.state.from === 'string' ? history.state.from : null;
+  if (!_ts.id) _ts.from = step ? location.hash.slice(1) : back;
   _ts.id = id;
   _ts.card = false;
   _ts.follow = true;
   ppTab('tasks');
-  ppHash('task=' + encodeURIComponent(id), step);
+  ppHash('task=' + encodeURIComponent(id), step, _ts.from);
   tsPaint();
   tsFocus();
 }
@@ -261,7 +267,9 @@ function tsKept(taskId) {
     if (!s || typeof s.text !== 'string' || !/^pj-[0-9a-f]+$/.test(String(s.id)) || pjFind(known, 'id', s.id) || pjFind(posts, 'ref', s.id)) return;
     var names = (Array.isArray(s.files) ? s.files : []).map(String);
     // The files themselves are gone with the page.
-    known.push({ id: s.id, text: s.text, at: Number(s.at) || Date.now(), files: [], lost: names, by: _ts.me, state: 'failed', error: names.length ? '보냈는지 확인하지 못했습니다. 작업에 없으면 파일을 다시 붙여 보내 주세요' : '보냈는지 확인하지 못했습니다' });
+    var item = { id: s.id, text: s.text, at: Number(s.at) || Date.now(), files: [], lost: names, by: _ts.me, state: 'failed', error: names.length ? '보냈는지 확인하지 못했습니다. 작업에 없으면 파일을 다시 붙여 보내 주세요' : '보냈는지 확인하지 못했습니다' };
+    tsHeld(item, (_ts.talks[taskId] || {}).held);
+    known.push(item);
   });
   return { text: kept.text, files: [] };
 }
@@ -269,7 +277,13 @@ function tsKept(taskId) {
 function tsWhose() {
   // Someone else has signed in: nothing here is theirs.
   if (_ts.me && _ts.me !== _pjMe) { location.reload(); return; }
+  if (_ts.me === _pjMe) return;
   _ts.me = _pjMe;
+  // What was written before that is stored now.
+  Object.keys(_ts.drafts).forEach(function (id) { if (_ts.drafts[id].text) tsKeepText(id, _ts.drafts[id].text); });
+  Object.keys(_ts.sending).forEach(function (id) {
+    _ts.sending[id].forEach(function (s) { if (s.state !== 'sent') tsKeepItem(id, s); });
+  });
   var box = pjEl('ts-composer');
   if (!_ts.at) return;
   if (box.value) { tsKeepText(_ts.at, box.value); return; }
@@ -308,14 +322,16 @@ async function tsPost(taskId, key, item) {
   }
   var r = await apiWrite('POST', '/api/dashboard/session/' + encodeURIComponent(key) + '/command', { message: item.text, attachments: files, clientRef: item.id, requestId: item.id, task: taskId, by: item.by || undefined }, CH_WAIT_MS);
   if (r.ok && r.data && r.data.sameWork) { tsGiveBack(taskId, item, '같은 작업이 이미 진행 중이거나 대기 중이라 시작하지 않았습니다. 그래도 시작하려면 Slack 스레드에서 누르세요'); return; }
+  // An answer that broke off on its way is none.
+  if (r.ok && !(r.data && r.data.ok)) r = { ok: false, status: 0, error: '답을 끝까지 받지 못했습니다' };
   if (r.ok) {
-    if (r.data && r.data.answer === 'thread') {
+    if (r.data.answer === 'thread') {
       tsDrop(taskId, item);
       pjToast({ title: '답은 이 작업의 Slack 스레드에 있습니다', tone: 'success', duration: 6000 });
     } else {
-      item.state = r.data && r.data.pendingApproval ? 'held' : 'sent';
-      // What the server has said yes to is its own.
-      tsForget(taskId, [item.id]);
+      item.state = r.data.pendingApproval ? 'held' : 'sent';
+      // What the server has said yes to is its own. One that waits for a word may come back with a no.
+      if (item.state === 'sent') tsForget(taskId, [item.id]);
     }
     if (_ts.at === taskId) tsPaint();
     tsLoad(taskId);
@@ -389,9 +405,9 @@ PJ_ACTS.tsStop = async function (btn) {
   if (!key) return;
   var url = '/api/dashboard/session/' + encodeURIComponent(key) + '/stop';
   pjBusy(btn, true);
-  var r = await apiWrite('POST', url, {});
+  var r = await apiWrite('POST', url, { task: t.taskId });
   var goal = !r.ok && r.data && r.data.goal;
-  if (goal && await confirmDialog({ title: '목표도 함께 멈출까요?', body: '이 작업은 목표를 두고 이어서 일합니다. 목표를 멈추지 않으면 곧 다시 시작합니다.' + '\n\n' + String(goal.objective || '').slice(0, 300) + (goal.queued ? '\n\n' + '기다리는 목표: ' + goal.queued : ''), action: '목표와 함께 멈추기' })) r = await apiWrite('POST', url, { pauseGoalId: goal.goalId });
+  if (goal && await confirmDialog({ title: '목표도 함께 멈출까요?', body: '이 작업은 목표를 두고 이어서 일합니다. 목표를 멈추지 않으면 곧 다시 시작합니다.' + '\n\n' + String(goal.objective || '').slice(0, 300) + (goal.queued ? '\n\n' + '기다리는 목표: ' + goal.queued : ''), action: '목표와 함께 멈추기' })) r = await apiWrite('POST', url, { pauseGoalId: goal.goalId, task: t.taskId });
   else if (goal) { pjBusy(btn, false); return; }
   pjBusy(btn, false);
   if (!r.ok) pjToast({ title: '멈추지 못했습니다', description: r.error, tone: 'error', duration: 8000 });
@@ -421,16 +437,19 @@ function tsAsked(kind) {
 function tsAskKey(t, ask) {
   return ask ? t.taskId + JSON.stringify(ask) : '';
 }
+// The number of an answer in one's own words, as the server has it (dashboard.ts CUSTOM_CHOICE_ID).
+var TS_OWN = /*data*/ '직접입력';
+// One's own words are an answer, whatever they say: written to the task instead, "help" would be a command.
 PJ_ACTS.tsChoose = function (btn) {
   var ask = tsAsked('question');
   if (!ask) return;
-  var on = tsWeighs(ask.question) ? document.querySelector('#ts-ask input[name="ts-q"]:checked') : null;
-  if (tsWeighs(ask.question) && !on) { pjToast({ title: '답을 고르세요', tone: 'warning', duration: 5000 }); return; }
-  var c = pjFind(ask.question.choices || [], 'id', on ? on.value : btn.getAttribute('data-id'));
-  if (c) tsAnswer(btn, '/answer-choice', { choiceId: c.id, label: c.label, question: ask.question.question }, '답을 보내지 못했습니다');
+  var sends = btn.getAttribute('data-id') === null;
+  var on = sends ? document.querySelector('#ts-ask input[name="ts-q"]:checked') : null;
+  var own = on && on.value === TS_OWN ? document.querySelector('#ts-ask [data-own="one"]').value.trim() : '';
+  var c = own ? { id: TS_OWN, label: own } : pjFind(ask.question.choices || [], 'id', sends ? on && on.value : btn.getAttribute('data-id'));
+  if (!c) { pjToast({ title: '답을 고르거나 적으세요', tone: 'warning', duration: 5000 }); return; }
+  tsAnswer(btn, '/answer-choice', { choiceId: c.id, label: c.label, question: ask.question.question, seen: JSON.stringify(ask.question) }, '답을 보내지 못했습니다');
 };
-// The number of an answer in one's own words, as the server has it (dashboard.ts CUSTOM_CHOICE_ID).
-var TS_OWN = /*data*/ '직접입력';
 PJ_ACTS.tsChooseAll = function (btn) {
   var ask = tsAsked('question');
   if (!ask) return;
@@ -445,7 +464,7 @@ PJ_ACTS.tsChooseAll = function (btn) {
     else left++;
   });
   if (left) { pjToast({ title: '답하지 않은 질문이 있습니다', tone: 'warning', duration: 5000 }); return; }
-  tsAnswer(btn, '/answer-multi-choice', { selections: selections }, '답을 보내지 못했습니다');
+  tsAnswer(btn, '/answer-multi-choice', { selections: selections, seen: JSON.stringify(ask.question) }, '답을 보내지 못했습니다');
 };
 PJ_ACTS.tsPermit = async function (btn) {
   var ask = tsAsked('permission');
@@ -499,6 +518,9 @@ function tsStakes(q) {
 function tsChoiceText(c, recommended) {
   return '<strong>' + esc(c.label) + (recommended ? ' <span class="ui-chip is-sm">추천</span>' : '') + '</strong>' + (c.description ? '<span>' + esc(c.description) + '</span>' : '');
 }
+function tsOwn(name, at) {
+  return '<label class="ts-choice"><input type="radio" name="' + name + '" value="' + TS_OWN + '"><span><input type="text" class="ui-input" data-own="' + at + '" maxlength="1000" placeholder="직접 입력" aria-label="직접 입력"></span></label>';
+}
 var TS_ON_CARD = {
   goal: '목표를 계속할지 정해야 합니다.',
   plan: '작업 계획을 읽고 시작할지 정해야 합니다.',
@@ -513,14 +535,14 @@ function tsAskHtml(t, ask) {
       return '<h3>' + esc(q.title || '질문에 답해 주세요') + '</h3>' + (q.description ? '<p>' + esc(q.description) + '</p>' : '') + (q.questions || []).map(function (each, i) {
         return '<fieldset><legend>' + esc(each.question) + '</legend>' + (each.context ? '<p>' + esc(each.context) + '</p>' : '') + tsStakes(each) + each.choices.map(function (c) {
           return '<label class="ts-choice"><input type="radio" name="ts-q-' + i + '" value="' + escAttr(c.id) + '"' + (c.id === each.recommendedChoiceId ? ' checked' : '') + '><span>' + tsChoiceText(c, c.id === each.recommendedChoiceId) + '</span></label>';
-        }).join('') + '<label class="ts-choice"><input type="radio" name="ts-q-' + i + '" value="' + TS_OWN + '"><span><input type="text" class="ui-input" data-own="' + i + '" maxlength="1000" placeholder="직접 입력" aria-label="직접 입력"></span></label></fieldset>';
+        }).join('') + tsOwn('ts-q-' + i, i) + '</fieldset>';
       }).join('') + '<div class="pj-actions"><button type="button" class="ui-btn is-sm is-primary" data-act="tsChooseAll" data-fk="ask-all">답 보내기</button></div>';
     }
     var weighs = tsWeighs(q);
     return '<h3>' + esc(q.question) + '</h3>' + (q.context ? '<p>' + esc(q.context) + '</p>' : '') + tsStakes(q) + '<div class="ts-choices">' + (q.choices || []).map(function (c) {
       if (weighs) return '<label class="ts-choice"><input type="radio" name="ts-q" value="' + escAttr(c.id) + '"><span>' + tsChoiceText(c, c.id === q.recommendedChoiceId) + '</span></label>';
       return '<button type="button" class="ts-choice" data-act="tsChoose" data-id="' + escAttr(c.id) + '" data-fk="' + escAttr('ask:' + c.id) + '">' + tsChoiceText(c, c.id === q.recommendedChoiceId) + '</button>';
-    }).join('') + '</div>' + (weighs ? '<div class="pj-actions"><button type="button" class="ui-btn is-sm is-primary" data-act="tsChoose" data-fk="ask-one">답 보내기</button></div>' : '') + '<p>다른 답은 아래에 적어 보내세요.</p>';
+    }).join('') + tsOwn('ts-q', 'one') + '</div><div class="pj-actions"><button type="button" class="ui-btn is-sm is-primary" data-act="tsChoose" data-fk="ask-one">답 보내기</button></div>';
   }
   var admin = _pjAdmin && adminModeOn();
   var head = '<h3>' + esc(ask.tool) + ' 실행을 승인할까요?</h3>' + (ask.irreversible ? '<p data-tone="fail">되돌릴 수 없는 일입니다: ' + esc(ask.irreversible) + '</p>' : '')
@@ -531,22 +553,28 @@ function tsAskHtml(t, ask) {
   var got = _ts.permits[ask.approvalId];
   var advice = got.advice;
   return head + (got.error ? '<p data-tone="fail">실행할 내용을 읽지 못했습니다. ' + esc(got.error) + ' <button type="button" class="ui-btn is-sm" data-act="tsPermitAgain" data-fk="ask-again">다시 읽기</button></p>' : got.text ? '<pre>' + esc(got.text) + '</pre>' : '<p>실행할 내용을 읽는 중</p>')
-    + (got.truncated ? '<p data-tone="fail">너무 길어 앞부분만 보입니다. 전체를 확인한 뒤 작업 카드에서 답해 주세요. <button type="button" class="ui-btn is-sm" data-act="tsCard" data-fk="ask-card">작업 카드 열기</button></p>' : '')
+    + (got.truncated ? '<p data-tone="fail">너무 길어 앞부분만 보입니다. 전체를 볼 곳이 없어서 여기서는 승인하지 않습니다. 앞부분만 보고 정하려면 작업 카드에서 답해 주세요. <button type="button" class="ui-btn is-sm" data-act="tsCard" data-fk="ask-card">작업 카드 열기</button></p>' : '')
     + (advice && advice.summary ? '<p>' + esc(advice.summary) + '</p>' : '') + (advice && advice.risk ? '<p data-tone="' + (advice.recommendation === 'deny' ? 'fail' : 'wait') + '">' + esc(advice.risk) + '</p>' : '')
     + '<div class="pj-actions"><button type="button" class="ui-btn is-sm" data-act="tsPermit" data-decision="deny" data-fk="ask-no">거절</button><button type="button" class="ui-btn is-sm is-primary" data-act="tsPermit" data-decision="approve" data-fk="ask-yes"' + (got.text && !got.truncated ? '' : ' disabled') + '>승인</button></div>';
 }
 
 // ── Painting ──
+// An answer that has not changed is not read as markdown again: news comes several times a second.
+function tsMd(p) {
+  var was = _ts.md[p.id];
+  if (!was || was.text !== p.text || was.by !== _ch.md) was = _ts.md[p.id] = { text: p.text, by: _ch.md, html: chText(p.text) };
+  return was.html;
+}
 function tsPostHtml(t, p, last) {
-  if (p.by === 'host') return '<p class="ts-host">' + (p.compact ? '대화를 압축했습니다' : esc(p.text)) + '</p>';
+  if (p.by === 'host') return '<p class="ts-host">' + (p.compact ? (p.compact === 'running' ? '대화를 압축하는 중' : '대화를 압축했습니다') : esc(p.text)) + '</p>';
   if (p.by === 'person') {
     return '<div class="ch-who"><strong>' + esc(p.name || '') + '</strong>' + (p.fromChat ? '<span>프로젝트 채팅에서</span>' : '') + '<span>' + pjAgo(p.at) + '</span></div>' + (p.text ? '<div class="ch-say">' + esc(p.text) + '</div>' : '')
       + chFiles((p.files || []).map(function (name) { return { name: name }; }))
       + (p.added ? '<details class="ts-added"><summary>프로젝트가 덧붙인 맥락</summary><p>' + esc(p.added) + '</p></details>' : '');
   }
-  return '<div class="ch-who"><strong>작업</strong><span>' + pjAgo(p.at) + '</span></div>' + (p.text ? '<div class="ch-text">' + chText(p.text) + '</div>' : '')
+  return '<div class="ch-who"><strong>작업</strong><span>' + pjAgo(p.at) + '</span></div>' + (p.text ? '<div class="ch-text">' + tsMd(p) + '</div>' : '')
     + (p.cut ? chLine('idle', '답이 길어 여기까지만 보입니다.', t.sessionKey ? ' <button type="button" class="ui-btn is-sm" data-act="tsCard">전체 보기</button>' : ' <a class="ui-btn is-sm" target="_blank" rel="noopener" href="' + escAttr(ppTaskHref(t)) + '">전체 보기</a>') : '')
-    + (last && p.next && !_ts.pressed[p.id] ? '<div class="ts-next" role="group" aria-label="다음 행동">' + p.next.map(function (n, i) { return '<button type="button" class="ui-btn is-sm' + (n.recommended ? ' is-primary' : '') + '" data-act="tsNext" data-post="' + escAttr(p.id) + '" data-say="' + escAttr(n.command) + '" data-fk="' + escAttr('next:' + p.id + ':' + i) + '" title="' + escAttr(n.command) + '">' + esc(n.label || n.command) + '</button>'; }).join('') + '</div>' : '');
+    + (last && p.next && !_ts.pressed[p.id] && !(_ts.sending[t.taskId] || []).length ? '<div class="ts-next" role="group" aria-label="다음 행동">' + p.next.map(function (n, i) { return '<button type="button" class="ui-btn is-sm' + (n.recommended ? ' is-primary' : '') + '" data-act="tsNext" data-post="' + escAttr(p.id) + '" data-say="' + escAttr(n.command) + '" data-fk="' + escAttr('next:' + p.id + ':' + i) + '" title="' + escAttr(n.command) + '">' + esc(n.label || n.command) + '</button>'; }).join('') + '</div>' : '');
 }
 var TS_SENDING = {
   sending: ['idle', '보내는 중'],
@@ -586,7 +614,7 @@ function tsRows(t, talk) {
     rows.push({ k: p.id, h: tsPostHtml(t, p, i === posts.length - 1), c: 'ch-post' + (p.by === 'person' ? ' is-person' + (p.mine ? ' is-mine' : '') : '') });
   }
   (talk.waiting || []).forEach(function (w, n) {
-    rows.push({ k: 'wait:' + (w.ref || n), h: '<div class="ch-say">' + esc(w.text) + '</div>' + (TS_WAITING[w.state] ? chLine(TS_WAITING[w.state][0], TS_WAITING[w.state][1], ' <button type="button" class="ui-btn is-sm" data-act="tsCard" data-fk="' + escAttr('wait-card:' + n) + '">작업 카드 열기</button>') : chLine('idle', '하던 일이 끝나면 이어서 합니다')), c: 'ch-post is-person is-mine' });
+    rows.push({ k: 'wait:' + (w.ref || n), h: (w.name ? '<div class="ch-who"><strong>' + esc(w.name) + '</strong></div>' : '') + (w.text ? '<div class="ch-say">' + esc(w.text) + '</div>' : '') + chFiles((w.files || []).map(function (name) { return { name: name }; })) + (TS_WAITING[w.state] ? chLine(TS_WAITING[w.state][0], TS_WAITING[w.state][1], ' <button type="button" class="ui-btn is-sm" data-act="tsCard" data-fk="' + escAttr('wait-card:' + n) + '">작업 카드 열기</button>') : chLine('idle', '하던 일이 끝나면 이어서 합니다')), c: 'ch-post is-person' + (w.name ? '' : ' is-mine') });
   });
   return rows;
 }
@@ -632,6 +660,12 @@ function tsPaint() {
   if (!_ts.id) tsMove('');
   if (!_ts.id || !_pp.view) { tsPaintCard(null); return; }
   var t = tsRow();
+  // It has left the line and goes on under a number of its own, in the same thread.
+  if (!t && _ts.thread) {
+    t = pjFind(_pp.view.tasks || [], 'sessionKey', _ts.thread);
+    if (t) { _ts.id = t.taskId; ppHash('task=' + encodeURIComponent(t.taskId)); }
+  }
+  _ts.thread = (t && t.threadKey) || '';
   var closed = !!t && t.closed;
   tsMove(t && !closed ? t.taskId : '');
   // It has started since.
@@ -661,7 +695,8 @@ function tsPaint() {
   pjShow('ts-loading', tsReads(t) && !talk);
   pjPaint(pjEl('ts-trouble'), talk && talk.error ? pjNotice('fail', '대화를 읽지 못했습니다. ' + esc(talk.error), '<button type="button" class="ui-btn is-sm" data-act="tsAgain">다시 시도</button>') : talk && talk.trouble ? pjNotice('fail', '새 소식을 읽지 못했습니다. ' + esc(talk.trouble), '<button type="button" class="ui-btn is-sm" data-act="tsAgain">다시 시도</button>') : '');
   pjShow('ts-more', !!(talk && talk.more));
-  var ask = talk && talk.ask ? tsAskHtml(t, talk.ask) : '';
+  // Its task is part of it: what was chosen for one is not there for another that asks the same.
+  var ask = talk && talk.ask ? '<!--' + escAttr(t.taskId) + '-->' + tsAskHtml(t, talk.ask) : '';
   if (pjPaint(pjEl('ts-ask'), ask) && ask) _ts.follow = true;
   _ts.asked = tsAskKey(t, talk && talk.ask);
   pjShow('ts-ask', !!ask);

@@ -45,7 +45,7 @@ import {
 import { sumLiveUsage } from '@soma/slack/live-usage';
 import { livePendingModelSwitch } from '@soma/slack/model-switch';
 import { plainTldrLine } from '@soma/slack/summary-service';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply } from 'fastify';
 import { SDK_EFFORT_LEVELS } from 'soma-lib';
 import type { CronExecutionRecord, CronJob, CronJobPatch, CronStorage } from 'somalib/cron/cron-storage';
 import { issueTreeFromLinks, issueTreeView, sanitizeIssueTree } from 'somalib/model-commands/issue-tree';
@@ -169,7 +169,12 @@ import { cardFields, cardPushMessage, type SentCards, WS_RESYNC } from './card-p
 import { archivedCardClocks, cardWhereOf, liveCardClocks } from './card-where';
 import { isClientRef } from './client-ref';
 import { createOncePerRequest, isRequestId } from './once-per-request';
-import { type InstructionProgress, instructionStagesOf, noteInstructionStage } from './instruction-progress';
+import {
+  forgetInstructionRefusal,
+  type InstructionProgress,
+  instructionStagesOf,
+  noteInstructionStage,
+} from './instruction-progress';
 import { type ComposerMenuWhere, type ComposerTriggerRow, composerTriggers } from './composer-menus';
 import { buildCronEditPatch, cronJobDetail } from './cron-edit';
 import { buildCronJobsView, type CronRunSessionLookup } from './cron-view';
@@ -2189,7 +2194,8 @@ type CommandHandler = (
   /** #785 — the ref the panel gave its pending copy; the recorded turn carries it back. */
   clientRef?: string,
   /** Z 2026-11-27 — an admin in 관리자 모드 sent it: it runs without the owner's approval. */
-  opts?: { adminMode?: true },
+  /** `task`: the one it was written to; its thread may have another by the time it goes in. */
+  opts?: { adminMode?: true; task?: string },
 ) => Promise<void>;
 let _stopHandlerFn: StopHandler | null = null;
 let _closeHandlerFn: CloseHandler | null = null;
@@ -2220,6 +2226,13 @@ class InstructionRefusedError extends Error {
   }
 }
 
+/** `seen`: the question as the page showed it. Another one has taken its place: the answer is not for that. */
+function answersAnother(key: string, seen: unknown, reply: FastifyReply): boolean {
+  if (seen === undefined || seen === JSON.stringify(liveCardOf(key)?.card.pendingQuestion)) return false;
+  reply.status(409).send({ error: '묻는 내용이 그사이 바뀌었습니다. 다시 읽고 답해 주세요' });
+  return true;
+}
+
 /** What became of an instruction that has arrived before under this number, or undefined: it is new. */
 async function sentAlready(
   key: string,
@@ -2229,9 +2242,13 @@ async function sentAlready(
 ): Promise<{ ok: true; pendingApproval?: true } | undefined> {
   const held = sender ? heldSendsOf(key, sender).find((each) => each.ref === ref) : undefined;
   if (held?.state === 'asked') return { ok: true, pendingApproval: true };
-  if (held?.state === 'approved') return { ok: true };
+  // Its owner's yes is no receipt: whether it went in is asked below.
   const waits = _followupHandler?.view(key)?.items ?? [];
-  if (waits.some((item) => item.message.dashboardClientRef === ref && item.state !== 'cancelled')) return { ok: true };
+  const item = waits.find((each) => each.message.dashboardClientRef === ref);
+  if (item?.state === 'cancelled') throw new InstructionRefusedError(409, '대기열에서 뺀 지시라 다시 보내지 않았습니다');
+  if (item || getActiveUserTaskQueue()?.queue.waitingEntryFor(key)?.message?.dashboardClientRef === ref) {
+    return { ok: true };
+  }
   const turns = session.conversationId ? (await getConversation(session.conversationId))?.turns : undefined;
   return turns?.some((turn) => turn.clientRef === ref) ? { ok: true } : undefined;
 }
@@ -5982,7 +5999,7 @@ export async function registerDashboardRoutes(
     },
   );
 
-  server.post<{ Params: { key: string }; Body: { pauseGoalId?: unknown } | undefined }>(
+  server.post<{ Params: { key: string }; Body: { pauseGoalId?: unknown; task?: unknown } | undefined }>(
     '/api/dashboard/session/:key/stop',
     { preHandler: [authMiddleware, ...(csrfMiddleware ? [csrfMiddleware] : [])] },
     async (request, reply) => {
@@ -5999,6 +6016,10 @@ export async function registerDashboardRoutes(
       const { wireKey: key, originalKey } = resolved;
       // Who may see the task, read before the stop (it may take the session away).
       const task = _getSessionsFn?.()?.get(originalKey);
+      if (request.body?.task !== undefined && request.body.task !== task?.taskId) {
+        reply.status(409).send({ error: '그사이 이 스레드에서 다른 작업이 시작되어 멈추지 않았습니다' });
+        return;
+      }
       // A plain stop while a goal runs would not hold (the goal starts its next turn): a card that did not ask (its
       // board was stale) gets the goal back, and asks.
       const running = task?.goal?.status === 'active' ? task.goal : undefined;
@@ -6272,9 +6293,11 @@ export async function registerDashboardRoutes(
           });
         // #1466 — the chat under this instruction says what the server did with it: taken, or held for the owner.
         noteInstructionStage(originalKey, ref, waits ? 'approval' : 'received');
+        if (ref) forgetInstructionRefusal(originalKey, ref);
         if (_commandHandlerFn) {
+          const opts = typeof task === 'string' ? { ...admin, task } : admin;
           // #785: the panel's ref rides along only when there is one (the handler's other callers pass four).
-          if (admin) await _commandHandlerFn(originalKey, message, files.value, sender, ref, admin);
+          if (opts) await _commandHandlerFn(originalKey, message, files.value, sender, ref, opts);
           else if (ref) await _commandHandlerFn(originalKey, message, files.value, sender, ref);
           else await _commandHandlerFn(originalKey, message, files.value, sender);
         }
@@ -7258,7 +7281,7 @@ export async function registerDashboardRoutes(
 
   // ── Answer choice from dashboard ──
 
-  server.post<{ Params: { key: string }; Body: { choiceId: string; label: string; question: string } }>(
+  server.post<{ Params: { key: string }; Body: { choiceId: string; label: string; question: string; seen?: unknown } }>(
     '/api/dashboard/session/:key/answer-choice',
     { preHandler: [authMiddleware, ...(csrfMiddleware ? [csrfMiddleware] : [])] },
     async (request, reply) => {
@@ -7283,6 +7306,7 @@ export async function registerDashboardRoutes(
       const resolved = resolveSelfActionKeyAndOwner(request, reply, { instruct: true });
       if (!resolved) return;
       const { originalKey } = resolved;
+      if (answersAnother(originalKey, request.body?.seen, reply)) return;
       try {
         if (_choiceAnswerHandlerFn) {
           const admin = adminModeOpts(request);
@@ -7313,7 +7337,7 @@ export async function registerDashboardRoutes(
 
   server.post<{
     Params: { key: string };
-    Body: { selections: Record<string, { choiceId: string; label: string }> };
+    Body: { selections: Record<string, { choiceId: string; label: string }>; seen?: unknown };
   }>(
     '/api/dashboard/session/:key/answer-multi-choice',
     { preHandler: [authMiddleware, ...(csrfMiddleware ? [csrfMiddleware] : [])] },
@@ -7355,6 +7379,7 @@ export async function registerDashboardRoutes(
       const resolved = resolveSelfActionKeyAndOwner(request, reply, { instruct: true });
       if (!resolved) return;
       const { originalKey } = resolved;
+      if (answersAnother(originalKey, request.body?.seen, reply)) return;
       try {
         if (_multiChoiceAnswerHandlerFn) {
           const admin = adminModeOpts(request);

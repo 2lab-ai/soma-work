@@ -128,6 +128,17 @@ export function noteInstructionStage(
   put({ ref, sessionKey, stage, at: now, ...(stage === 'starting' && epoch !== undefined ? { epoch } : {}) });
 }
 
+/** The instruction `ref` is on its way again: what became of its last try is no answer to this one. */
+export function forgetInstructionRefusal(sessionKey: string, ref: string): void {
+  const key = keyOf(sessionKey, ref);
+  if (byRef.get(key)?.stage !== 'refused') return;
+  byRef.delete(key);
+  bySession.set(
+    sessionKey,
+    (bySession.get(sessionKey) ?? []).filter((each) => each !== ref),
+  );
+}
+
 /**
  * A run of `sessionKey` reached the model (its first SDK event): `turnEpoch` names it, or — a post-compact replay
  * inside a run's slot — `replayEpoch` names the run it runs in. It marks the instruction whose `starting` dispatched

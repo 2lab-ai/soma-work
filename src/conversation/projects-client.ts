@@ -38,7 +38,7 @@ function setAdminMode(on) {
 }
 async function refreshCsrfToken() {
   try {
-    var res = await fetch('/auth/me');
+    var res = await fetch('/auth/me', { signal: AbortSignal.timeout(15000) });
     if (!res.ok) return;
     var data = await res.json();
     _csrfToken = data.csrfToken || '';
