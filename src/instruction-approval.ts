@@ -396,26 +396,6 @@ export class InstructionApprovals {
     return undefined;
   }
 
-  /** The requests let in whose words are on their way back into their thread (`afterAnswer`). */
-  private readonly letIn = new Set<string>();
-
-  /**
-   * The new task of a project that has this thread and has not started: its owner is asked, or has said yes (`letIn`)
-   * and its words are on their way back. `held`: the `ts` of each of them.
-   */
-  newTaskOnItsWay(
-    sessionKey: string,
-  ): { requestId: string; requesterId: string; letIn: boolean; held: string[] } | undefined {
-    for (const r of this.requests.values()) {
-      if (r.sessionKey !== sessionKey || !r.projectId || r.taskId) continue;
-      const letIn = this.letIn.has(r.requestId);
-      if (letIn || this.isLive(r)) {
-        return { requestId: r.requestId, requesterId: r.requesterId, letIn, held: r.held.map(({ ts }) => ts) };
-      }
-    }
-    return undefined;
-  }
-
   /**
    * What the project's owner said to words that were held under `ts`: who let them in, no, or nothing yet. An ask that
    * ran out is a no. Undefined: nobody was asked.
@@ -731,6 +711,26 @@ export class InstructionApprovals {
     if (request.status === 'approved') this.letIn.add(requestId);
     const done = this.afterAnswer(request, notes).finally(() => this.letIn.delete(requestId));
     return { ok: true, decision, request, done };
+  }
+
+  /** The requests let in whose words are on their way back into their thread (`afterAnswer`). */
+  private readonly letIn = new Set<string>();
+
+  /**
+   * The new task of a project that has this thread and has not started: its owner is asked, or has said yes (`letIn`)
+   * and its words are on their way back. `held`: the `ts` of each of them.
+   */
+  newTaskOnItsWay(
+    sessionKey: string,
+  ): { requestId: string; requesterId: string; letIn: boolean; held: string[] } | undefined {
+    for (const r of this.requests.values()) {
+      if (r.sessionKey !== sessionKey || !r.projectId || r.taskId) continue;
+      const letIn = this.letIn.has(r.requestId);
+      if (letIn || this.isLive(r)) {
+        return { requestId: r.requestId, requesterId: r.requesterId, letIn, held: r.held.map(({ ts }) => ts) };
+      }
+    }
+    return undefined;
   }
 
   /** Is there still something to run the words in: the owner's session, or a project of theirs that takes work? */
