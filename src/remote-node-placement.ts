@@ -104,6 +104,8 @@ export interface UserNodeDirectory {
    * Absent: every online node does.
    */
   takesTurns?(id: string): boolean;
+  /** How many more turns the node's caps take right now (absent: not known). */
+  roomForTurns?(id: string): number;
   /** The owner turns the node's sandbox off (`true`) or back on; throws for anyone else or a deleted node. */
   setSandbox(id: string, userId: string, off: boolean): UserNode;
   /** RN-9 (#1540) — allowed roots and checkouts (absent: this host has none to offer). */
@@ -692,7 +694,8 @@ export function cardNodeState(
 ): 'online' | 'away' | 'removed' | undefined {
   const directory = userNodeDirectory();
   const nodeId = (session?.nodePlacement as { nodeId?: unknown } | null | undefined)?.nodeId;
-  if (!directory || typeof nodeId !== 'string' || !hasRunOnNode(session)) return undefined;
+  if (typeof nodeId !== 'string' || !hasRunOnNode(session)) return undefined;
+  if (!directory) return isNodeDispatchOn() ? 'away' : undefined; // the bot is starting: no node is connected yet
   try {
     const node = directory.get(nodeId);
     if (!node || node.revokedAt !== undefined) return 'removed';

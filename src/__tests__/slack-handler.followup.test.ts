@@ -1,3 +1,4 @@
+import { currentDisplayLang } from '@soma/common/i18n';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetAdminUsersCache } from '../admin-utils';
 import { getClaudeChildProcessRegistry } from '../agent-runtime/claude-child-process-registry';
@@ -2935,6 +2936,1156 @@ describe('SlackHandler — follow-up queue host', () => {
       arm();
       await vi.advanceTimersByTimeAsync(30_000);
       expect(resume).toHaveBeenCalledTimes(3);
+    });
+  });
+
+  /**
+   * 2026-12-28 17:52Z — a person wrote to a card whose machine was off: the turn was refused, and the message was gone.
+   * It waits in the card's follow-up queue instead, and runs once the node is back.
+   */
+  describe('a message to a card whose node is offline', () => {
+    const MIN = 60_000;
+    let online: boolean;
+    let held: string[];
+    /** The turns that reached the node: what it was given, and as whom. */
+    let ran: [user: string, text: string][];
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      online = false;
+      held = [];
+      ran = [];
+      setRemoteNodesConfig(
+        parseRemoteNodesConfig({ registration: true, dispatch: true, publicUrl: 'https://soma.example.com' }),
+      );
+      setUserNodeDirectory({ isOnline: () => online, get: (id: string) => ({ id, owner: 'U_OWNER' }) } as any);
+      vi.spyOn(getClaudeChildProcessRegistry(), 'heldTurnsOf').mockImplementation(() => held);
+      registrySession.sessionId = 'sid-node';
+      registrySession.nodePlacement = { nodeId: 'node_1', pinnedAt: 1 };
+      handlerAny.app.client = { chat: { postMessage: vi.fn().mockResolvedValue({ ts: '9.9' }) } };
+      createAgentSession.mockImplementation((_result: unknown, _say: unknown, ctx: any) => {
+        const refused = !online;
+        return {
+          startWithContinuation: async (text: string) => {
+            if (refused) throw new Error('StreamExecutor returned success=false');
+            ran.push([ctx.user, text]);
+            return { hasPendingChoice: false };
+          },
+          getLastTurnSucceeded: () => !refused,
+          getRetryAfterMs: () => undefined,
+        };
+      });
+    });
+    afterEach(() => {
+      clearTimeout(registrySession.pendingRetryTimer);
+      clearTimeout(handlerAny.nodeLineTimer);
+      vi.useRealTimers();
+      vi.mocked(getClaudeChildProcessRegistry().heldTurnsOf).mockRestore();
+      setUserNodeDirectory(undefined);
+      setRemoteNodesConfig({ registration: false });
+    });
+    const send = (over: Record<string, unknown> = {}) =>
+      handler.handleMessage(message(over), say()).catch(() => undefined);
+    const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+    const nodeBack = async () => {
+      online = true;
+      await wait(1.5 * MIN);
+    };
+    const states = () => items().map((i: any) => i.state);
+    const texts = () => ran.map((r) => r[1]);
+    const told = () => postSystemMessage.mock.calls.map((c) => c[1] as string);
+    const queue = () => handlerAny.getFollowupQueue();
+    /** The next turn runs on the node until `end`: done, or lost with the node. */
+    const live = () => {
+      let end!: (how?: 'lost') => void;
+      let lost = false;
+      const over = new Promise<void>((resolve) => {
+        end = (how) => {
+          lost = how === 'lost';
+          resolve();
+        };
+      });
+      createAgentSession.mockImplementationOnce((_result: unknown, _say: unknown, ctx: any) => ({
+        startWithContinuation: async (text: string) => {
+          ran.push([ctx.user, text]);
+          handlerAny.onFollowupTurnReachedModel({
+            sessionKey: SESSION_KEY,
+            turnEpoch: handlerAny.followupDispatcher.liveTurnEpoch(SESSION_KEY),
+          });
+          await over;
+          if (lost) throw new Error('connection lost');
+          return { hasPendingChoice: false };
+        },
+        getLastTurnSucceeded: () => !lost,
+        getRetryAfterMs: () => undefined,
+      }));
+      return { end };
+    };
+    /** A failed row nobody sent on: the person went on without it. */
+    const failedLongAgo = () => {
+      const { id } = queue().enqueue(SESSION_KEY, message({ ts: '1.1', text: '오래전 실패' }), {}).item;
+      const { epoch } = queue().claimNext(SESSION_KEY).item;
+      const { item } = queue().markDispatched(SESSION_KEY, id, epoch);
+      queue().settle(SESSION_KEY, id, item.epoch, 'failed', 'CLI died');
+    };
+    const halt = (reason: string, detail: string) =>
+      handlerAny.followupDispatcher.haltDrain(SESSION_KEY, reason, detail, reason === 'error');
+
+    it('waits in the queue, no turn is refused, the thread is told once; the node back: it runs once', async () => {
+      await send({ user: 'U_GUEST', ts: '300.1', text: '작업 진행' });
+      const drain = vi.spyOn(handlerAny, 'runFollowupDrainLoop');
+      await wait(8 * 60 * MIN);
+      expect(drain).not.toHaveBeenCalled(); // each would tell the host that the card's work ended
+      expect(createAgentSession).not.toHaveBeenCalled();
+      expect(states()).toEqual(['queued']);
+      expect(told()).toEqual([expect.stringContaining('큐에서 기다립니다')]);
+      await nodeBack();
+      await wait(60 * MIN);
+      expect(ran).toEqual([['U_GUEST', '작업 진행']]);
+      expect(states()).toEqual(['resolved']);
+    });
+
+    it('several people, one message edited and one cancelled meanwhile: in order, each as its author', async () => {
+      await send({ user: 'U_GUEST', ts: '300.1', text: '하나' });
+      await send({ ts: '300.2', text: '배포해' });
+      await send({ ts: '300.3', text: '셋' });
+      const [, deploy, third] = items();
+      expect(queue().cancelItem(SESSION_KEY, deploy.id, deploy.epoch).ok).toBe(true);
+      expect(queue().editQueued(SESSION_KEY, third.id, third.epoch, '셋 — 고침').ok).toBe(true);
+      await nodeBack();
+      expect(ran).toEqual([
+        ['U_GUEST', '하나'],
+        ['U_OWNER', '셋 — 고침'],
+      ]);
+      expect(told()).toHaveLength(1);
+    });
+
+    it('its author may not write here any more: it does not run, and what a person writes later is not held behind it', async () => {
+      await send({ user: 'U_GUEST', ts: '300.1' });
+      vi.mocked(userSettingsStore.isUserAccepted).mockImplementation((user) => user !== 'U_GUEST');
+      await nodeBack();
+      expect(ran).toEqual([]);
+      expect(states()).toEqual(['queued']);
+      await send({ ts: '300.2', text: '주인 말' });
+      expect(texts()).toEqual(['주인 말']);
+    });
+
+    it('the node is back and a new message comes before the next look: both run at once, in order', async () => {
+      await send({ ts: '300.1', text: '먼저' });
+      online = true;
+      await send({ ts: '300.2', text: '나중' });
+      await wait(0);
+      expect(texts()).toEqual(['먼저', '나중']);
+    });
+
+    it('a day old it is parked with its buttons, also while the node is still off; a younger one runs', async () => {
+      await send({ ts: '300.1', text: '어제 말' });
+      await wait(20 * 60 * MIN);
+      await send({ ts: '300.2', text: '오늘 말' });
+      expect(states()).toEqual(['queued', 'queued']);
+      await wait(5 * 60 * MIN);
+      expect(states()).toEqual(['paused', 'queued']);
+      expect(told()).toEqual([expect.stringContaining('큐에서 기다립니다'), expect.stringContaining('보류했습니다')]);
+      await nodeBack();
+      expect(ran).toEqual([['U_OWNER', '오늘 말']]);
+    });
+
+    it('its day ends and the node comes back between two looks: parked, not run', async () => {
+      await send({ ts: '300.1', text: '하나' });
+      await wait(0.5 * MIN);
+      await send({ ts: '300.2', text: '둘' });
+      await wait(24 * 60 * MIN - 0.4 * MIN);
+      expect(states()).toEqual(['paused', 'queued']);
+      await wait(0.41 * MIN);
+      online = true;
+      await wait(MIN);
+      expect(ran).toEqual([]);
+      expect(states()).toEqual(['paused', 'paused']);
+    });
+
+    it('cancelled while the node is off: nobody looks any more, and a later message is told of again', async () => {
+      await send({ ts: '300.1' });
+      const [row] = items();
+      queue().cancelItem(SESSION_KEY, row.id, row.epoch);
+      await wait(1.5 * MIN);
+      expect(handlerAny.nodeLines.size).toBe(0);
+      await send({ ts: '300.2' });
+      expect(told()).toHaveLength(2);
+    });
+
+    it.each([
+      ['four', undefined, [4, 8, 9]],
+      ['as many as it has room for', 2, [2, 4, 6]],
+    ])('many cards of one node: %s begin at a time, whatever starts them, the rest at the next looks', async (_what, room, begin) => {
+      const node = {
+        isOnline: () => online,
+        get: (id: string) => ({ id, owner: 'U_OWNER' }),
+        roomForTurns: () => room,
+      };
+      setUserNodeDirectory(node as any);
+      const keys = Array.from({ length: 9 }, (_, n) => `${CHANNEL}:${n}.1`);
+      claudeHandler.getSessionByKey.mockImplementation((key: string) => ({
+        ...registrySession,
+        threadTs: key.split(':')[1],
+      }));
+      for (const key of keys)
+        queue().enqueue(key, message({ ts: `${key.split(':')[1]}1`, thread_ts: key.split(':')[1] }), {});
+      const begun = () => keys.filter((key) => queue().list(key)[0].state !== 'queued').length;
+      online = true;
+      handlerAny.drainIdleRestartRequeued(keys); // a boot's check: no look of the minute timer
+      const seen = [begun()];
+      for (let look = 0; look < 2; look++) {
+        await wait(MIN);
+        seen.push(begun());
+      }
+      expect(seen).toEqual(begin);
+      expect(createAgentSession).toHaveBeenCalledTimes(begin[2]);
+      const done = keys.filter((key) => queue().list(key)[0].state === 'resolved');
+      expect(done).toEqual(keys.slice(0, begin[2]));
+    });
+
+    it('the node has no room for another turn: the message waits for one, and is not failed', async () => {
+      let room = 0;
+      const directory = {
+        isOnline: () => online,
+        get: (id: string) => ({ id, owner: 'U_OWNER' }),
+        roomForTurns: () => room,
+      };
+      await send({ ts: '300.1', text: '하나' });
+      setUserNodeDirectory(directory as any);
+      online = true;
+      await wait(5 * MIN);
+      expect(states()).toEqual(['queued']);
+      room = 1;
+      await wait(MIN);
+      expect(texts()).toEqual(['하나']);
+      room = 0; // for good: its agent is too old to take a turn
+      online = false;
+      await send({ ts: '300.2', text: '둘' });
+      online = true;
+      await wait(25 * 60 * MIN);
+      expect(states()).toEqual(['resolved', 'paused']);
+      expect(told().pop()).toContain('보류했습니다');
+    });
+
+    it('a row a person sends on, however old, has its own day to wait', async () => {
+      await send({ ts: '300.1', text: '어제 말' });
+      await wait(20 * 60 * MIN);
+      await send({ ts: '300.2', text: '오늘 말' }); // the line goes on
+      await wait(5 * 60 * MIN);
+      const [row] = items();
+      expect(row.state).toBe('paused');
+      expect(queue().resumeItem(SESSION_KEY, row.id, row.epoch).ok).toBe(true);
+      await handlerAny.runFollowupDrainLoop(SESSION_KEY);
+      await wait(10 * 60 * MIN);
+      expect(states()).toEqual(['queued', 'queued']);
+      await nodeBack();
+      expect(texts()).toEqual(['어제 말', '오늘 말']);
+    });
+
+    it('Send now while the node is off is refused with the reason and changes nothing', async () => {
+      await send({ ts: '300.1', text: '하나' });
+      const [first] = items();
+      const epoch = queue().getTurnEpoch(SESSION_KEY);
+      const press = () => handlerAny.followupDispatcher.sendNow(SESSION_KEY, first.id, first.epoch, 'U_OWNER', epoch);
+      expect(await press()).toMatchObject({ status: 'rejected', detail: expect.stringContaining('not connected') });
+      setUserNodeDirectory({ isOnline: () => false, get: () => undefined } as any);
+      expect(await press()).toMatchObject({ status: 'rejected', detail: expect.stringContaining('deleted') });
+      setUserNodeDirectory({ isOnline: () => online, get: (id: string) => ({ id, owner: 'U_OWNER' }) } as any);
+      [online, held] = [true, ['turn-0']];
+      expect(await press()).toMatchObject({ status: 'rejected', detail: expect.stringContaining('still ending') });
+      held = [];
+      await nodeBack();
+      expect(texts()).toEqual(['하나']);
+    });
+
+    it('`!{prompt}` still cuts a turn that runs while its node is off', async () => {
+      online = true;
+      const turn = live();
+      const first = send({ ts: '300.1', text: '틀린 작업' });
+      await wait(0);
+      online = false; // the turn is kept for the time its connection may take to come back
+      const second = send({ ts: '300.2', text: '!멈추고 이걸로' });
+      await wait(0);
+      expect(abortSession.mock.calls.map((c) => c[1])).toContain('user-interrupted');
+      turn.end();
+      await Promise.all([first, second]);
+    });
+
+    it('it is the word that ends 재개 대기, also over the next restart', async () => {
+      registrySession.resumeHeldAt = 1;
+      await send({ ts: '300.1' });
+      expect(registrySession.resumeHeldAt).toBeUndefined();
+      expect(handlerAny.recovery.personActed.has(SESSION_KEY)).toBe(true); // nor does this boot stop its goal
+      expect(claudeHandler.saveSessions).toHaveBeenCalled();
+    });
+
+    it.each([
+      ['has no room for it', () => ({ status: 'capacity', capacity: 1, pending: 1 })],
+      ['has it already (Slack sent it again)', undefined],
+    ])('the queue %s: the hold stays, and the rows it keeps are not started', async (_what, answer) => {
+      queue().enqueue(SESSION_KEY, message({ ts: '300.1', text: '하다 만 일' }), {});
+      registrySession.resumeHeldAt = 1;
+      if (answer) vi.spyOn(queue(), 'enqueue').mockImplementationOnce(answer);
+      await send({ ts: answer ? '300.2' : '300.1', text: '하다 만 일' });
+      expect(registrySession.resumeHeldAt).toBe(1);
+      await nodeBack();
+      expect(ran).toEqual([]);
+    });
+
+    it('Slack brings the message again after it ran: it does not run twice', async () => {
+      await send({ ts: '300.1', event_ts: '300.1', text: '배포해' });
+      await nodeBack();
+      await wait(5 * MIN);
+      await send({ ts: '300.1', event_ts: '300.1', text: '배포해' });
+      await wait(5 * MIN);
+      expect(texts()).toEqual(['배포해']);
+      expect(states()).toEqual(['resolved']);
+      // Nor while another turn runs, when a goal command would act at once.
+      vi.spyOn(handlerAny, 'isGoalCommandIntake').mockReturnValue(true);
+      const goal = vi.spyOn(handlerAny, 'runGoalCommandNow').mockResolvedValue(undefined);
+      const turn = live();
+      const running = send({ ts: '300.2', text: '긴 작업' });
+      await wait(0);
+      await send({ ts: '300.1', event_ts: '300.1', text: '배포해' });
+      expect(goal).not.toHaveBeenCalled();
+      turn.end();
+      await running;
+      vi.mocked(handlerAny.isGoalCommandIntake).mockRestore();
+      ran.pop();
+      await send({ ts: '300.1', text: '$다른-스킬' }); // a button under that message is no second copy of it
+      expect(texts()).toEqual(['배포해', '$다른-스킬']);
+    });
+
+    it('a closed card takes none', async () => {
+      registrySession.terminated = true;
+      await send({ ts: '300.1' });
+      expect(items()).toEqual([]);
+    });
+
+    it('its texts are in the language of the card’s owner, whoever started the timer', async () => {
+      vi.spyOn(userSettingsStore, 'getUserDisplayLanguage').mockImplementation((u) => (u === 'U_OWNER' ? 'en' : 'ko'));
+      const langs: string[] = [];
+      postSystemMessage.mockImplementation(async () => void langs.push(currentDisplayLang()));
+      await send({ user: 'U_GUEST', ts: '300.1' });
+      await wait(25 * 60 * MIN);
+      expect(langs).toEqual(['ko', 'en']); // the answer to the guest, then the notice of the day
+      vi.spyOn(handlerAny, 'drainIdleRestartRequeued').mockImplementation(() => langs.push(currentDisplayLang()));
+      await send({ user: 'U_GUEST', ts: '300.2' });
+      await nodeBack();
+      expect(langs.slice(2)).toEqual(['ko', 'en']); // what a look runs, too
+    });
+
+    it('a sleeping card wakes when its message is taken, not when it runs', async () => {
+      claudeHandler.isSleeping = vi.fn(() => true);
+      claudeHandler.wakeFromSleep = vi.fn();
+      await send({ ts: '300.1' });
+      expect(claudeHandler.wakeFromSleep).toHaveBeenCalledWith(registrySession.channelId, registrySession.threadTs);
+    });
+
+    it('a goal command waits like any message; the opening turn of a goal that is set waits however long', async () => {
+      vi.spyOn(handlerAny, 'isGoalCommandIntake').mockReturnValue(true);
+      await send({ ts: '300.1', text: 'goal 끝까지' });
+      registrySession.goal = { goalId: 'g', objective: '끝까지', status: 'active', continuationCount: 0 };
+      expect(
+        handlerAny.admitGoalOpeningTurn(
+          SESSION_KEY,
+          { channel: CHANNEL, threadTs: THREAD_TS, ts: '300.2', user: 'U_OWNER', say: say() },
+          { goalId: 'g', objective: '끝까지' },
+        ),
+      ).toBe('queued');
+      await wait(25 * 60 * MIN);
+      expect(states()).toEqual(['paused', 'queued']);
+      await nodeBack();
+      expect(texts()).toEqual(['끝까지']);
+    });
+
+    it('a goal command that waited is run as the command it is, once, when the node is back', async () => {
+      routeCommand.mockImplementation(async ({ text }: { text: string }) =>
+        text === 'goal 끝까지' ? { handled: true, continueWithPrompt: '끝까지' } : { handled: false },
+      );
+      await send({ ts: '300.1', text: 'goal 끝까지' });
+      expect(routeCommand).not.toHaveBeenCalled();
+      await nodeBack();
+      await wait(5 * MIN);
+      expect(routeCommand.mock.calls.filter(([c]: any) => c.text === 'goal 끝까지')).toHaveLength(1);
+      expect(texts()).toEqual([expect.stringContaining('끝까지')]);
+    });
+
+    it('a mention comes without its file, the message event of the same ts brings it: the turn gets both', async () => {
+      const files = [{ id: 'F1', name: 'a.txt', url_private: 'https://files.slack.com/F1' }];
+      await send({ ts: '300.1', event_ts: '300.1', text: '이거 봐' });
+      await send({ ts: '300.1', event_ts: '300.1', text: '이거 봐', files });
+      expect(items()).toMatchObject([{ state: 'queued', message: { text: '이거 봐', files: [{ id: 'F1' }] } }]);
+      await send({ ts: '300.1', event_ts: '300.1', text: '이거 봐', files });
+      expect(items()[0].message.files).toHaveLength(1);
+
+      await send({ ts: '300.2', event_ts: '300.2', text: '이것도' });
+      await nodeBack();
+      await send({ ts: '300.2', event_ts: '300.2', text: '이것도', files }); // too late: it ran without
+      expect(ran).toHaveLength(2);
+      expect(told().pop()).toContain('늦게 도착');
+    });
+
+    it('a goal command waits, and its file comes with the second Slack event: the command gets it', async () => {
+      const files = [{ id: 'F1', name: 'a.txt', url_private: 'https://files.slack.com/F1' }];
+      await send({ ts: '300.1', event_ts: '300.1', text: 'goal 끝까지' });
+      vi.spyOn(handlerAny, 'isRedeliveredGoalCommand').mockReturnValueOnce(true);
+      handlerAny.goalIntakeSeen.set(`${CHANNEL}:300.1`, { at: Date.now() });
+      vi.spyOn(queue(), 'attachFilesQueued').mockImplementationOnce(() => {
+        throw new Error('disk full');
+      });
+      const again = () =>
+        handler.handleMessage(message({ ts: '300.1', event_ts: '300.1', text: 'goal 끝까지', files }), say());
+      await expect(again()).rejects.toThrow('disk full');
+      vi.mocked(handlerAny.isRedeliveredGoalCommand).mockReturnValueOnce(true);
+      await again(); // Slack sends it once more
+      expect(items()).toMatchObject([{ state: 'queued', message: { files: [{ id: 'F1' }] } }]);
+    });
+
+    it('the thread could not be told: the next message says it', async () => {
+      postSystemMessage.mockRejectedValueOnce(new Error('slack is down'));
+      await send({ ts: '300.1' });
+      await wait(0);
+      await send({ ts: '300.2' });
+      await wait(0);
+      await send({ ts: '300.3' });
+      expect(told()).toHaveLength(2);
+    });
+
+    it('the bot is starting and does not know its nodes yet: it waits, too', async () => {
+      setUserNodeDirectory(undefined);
+      await send({ ts: '300.1', text: '하나' });
+      expect(states()).toEqual(['queued']);
+      setUserNodeDirectory({ isOnline: () => online, get: (id: string) => ({ id, owner: 'U_OWNER' }) } as any);
+      await nodeBack();
+      expect(texts()).toEqual(['하나']);
+    });
+
+    it('rows a restart put back run before a message sent once the node is back', async () => {
+      queue().enqueue(SESSION_KEY, message({ ts: '300.1', text: '먼저' }), {});
+      handlerAny.followupRestartRequeued.add(SESSION_KEY);
+      online = true;
+      await send({ ts: '300.2', text: '나중' });
+      await wait(0);
+      expect(texts()).toEqual(['먼저', '나중']);
+      // With none left, a message is no row any more, whatever the boot and the last wait left in memory.
+      handlerAny.watchNodeLine(SESSION_KEY);
+      await send({ ts: '300.3', text: '그 뒤' });
+      expect(texts()).toEqual(['먼저', '나중', '그 뒤']);
+      expect(items()).toHaveLength(2);
+    });
+
+    it('`!{prompt}` and a card its safeguard stopped do not wait: they go the way they always went', async () => {
+      await send({ ts: '300.1', text: '!이걸로 해' });
+      registrySession.safeguardHalt = { atMs: 1 };
+      await send({ ts: '300.3', text: '계속' });
+      expect(items()).toEqual([]);
+      expect(told().filter((t) => t.includes('큐에서 기다립니다'))).toEqual([]);
+    });
+
+    it('a request the task queue refuses as the same work is refused here, too', async () => {
+      vi.spyOn(handlerAny, 'gateUserTask').mockReturnValueOnce('same-work');
+      await send({ ts: '300.1' });
+      expect(items()).toEqual([]);
+    });
+
+    describe('what stands before it', () => {
+      it('an error of an earlier turn does not hold it: the message is the person’s next word', async () => {
+        failedLongAgo();
+        halt('error', '이전 오류');
+        await send({ ts: '300.1', text: '다시 해 봐' });
+        expect(told()).toEqual([expect.stringContaining('큐에서 기다립니다')]); // and not "the queue is stopped"
+        await nodeBack();
+        expect(texts()).toEqual(['다시 해 봐']);
+      });
+
+      it('a halt only a person lifts is theirs: a new message is not put behind it', async () => {
+        await send({ ts: '300.1', text: '먼저' });
+        halt('authorization', '승인 대기');
+        await nodeBack();
+        await wait(25 * 60 * MIN); // nor is it said later that the node kept it from running
+        expect(states()).toEqual(['queued']);
+        expect(ran).toEqual([]);
+        expect(handlerAny.followupDispatcher.drainHalt(SESSION_KEY)).toBeDefined();
+        await send({ ts: '300.2', text: '새 메시지' });
+        expect(texts()).toEqual(['새 메시지']);
+        halt('authorization', '승인 대기');
+        online = false;
+        await send({ ts: '300.3', text: '꺼진 동안' });
+        expect(items()).toHaveLength(1);
+      });
+
+      it.each([
+        ['typed', {}],
+        ['clicked', { questionAnswer: true }],
+      ])('an answer to the model’s question (%s) goes the way it always went', async (how, extra) => {
+        registrySession.actionPanel = { waitingForChoice: how === 'typed' };
+        await send({ ts: '300.1', text: 'B로 해', ...extra });
+        expect(items()).toEqual([]);
+      });
+
+      it('a failed row holds what is behind it until its Retry, and a new message is not put there', async () => {
+        await send({ ts: '300.1', text: '준비' });
+        await send({ ts: '300.2', text: '배포' });
+        const turn = live();
+        await nodeBack();
+        online = false;
+        turn.end('lost');
+        await wait(0);
+        await send({ ts: '300.3', text: '새 메시지' });
+        online = false;
+        await wait(25 * 60 * MIN); // behind the failed row it waits for a person, not for the node
+        await nodeBack();
+        await wait(10 * MIN);
+        expect(texts()).toEqual(['준비']);
+        expect(states()).toEqual(['failed', 'queued']);
+
+        // Nor is it handed to the resume of the lost turn.
+        claudeHandler.steerTurn = vi.fn().mockReturnValue(true);
+        const boot = { rowKey: SESSION_KEY, itemId: items()[1].id, what: 'boot' }; // nor when a boot registered it
+        handlerAny.waitForTurnOpen(SESSION_KEY, boot);
+        const handed = vi.spyOn(handlerAny, 'waitForTurnOpen');
+        const resumed = live();
+        const run = handlerAny.autoResumeSession(registrySession);
+        await wait(0);
+        expect(handed).not.toHaveBeenCalled();
+        expect(claudeHandler.steerTurn).not.toHaveBeenCalled();
+        resumed.end();
+        await run;
+        expect(states()).toEqual(['failed', 'queued']);
+      });
+
+      it('rows an old failure left behind are parked, as before any new message; the ones that wait here are not', async () => {
+        queue().enqueue(SESSION_KEY, message({ ts: '299.1', text: '옛날 말' }), {});
+        halt('error', '이전 오류');
+        registrySession.activityStateChangedAt = Date.now();
+        await wait(60 * MIN);
+        await send({ ts: String(Date.now() / 1000), text: '하나' });
+        expect(states()).toEqual(['paused', 'queued']);
+        registrySession.activityStateChangedAt = Date.now();
+        await wait(60 * MIN);
+        await send({ ts: String(Date.now() / 1000), text: '둘' });
+        await nodeBack();
+        expect(texts()).toEqual(['하나', '둘']);
+      });
+
+      it('an armed retry of the card’s own work goes first; one far off (a rate limit) does not hold the message', async () => {
+        vi.spyOn(handlerAny, 'autoResumeSession').mockImplementation(async () => {
+          ran.push(['U_OWNER', '이어서']);
+          await handlerAny.drainFollowups(SESSION_KEY, { canDrain: true, outcome: { result: 'safe' } });
+          return true;
+        });
+        const arm = (ms: number) => handlerAny.scheduleErrorRetry(registrySession, Date.now() + ms, ms, undefined);
+        arm(30_000);
+        await send({ ts: '300.1', text: '하나' });
+        await wait(5 * MIN);
+        await nodeBack();
+        await wait(3 * MIN);
+        expect(texts()).toEqual(['이어서', '하나']);
+        // Also when a person sends a row on (Retry, Resume) just before that retry.
+        queue().enqueue(SESSION_KEY, message({ ts: '300.15', text: '다시' }), {});
+        arm(30_000);
+        await handlerAny.runFollowupDrainLoop(SESSION_KEY);
+        expect(states()).toEqual(['resolved', 'queued']);
+        await wait(3 * MIN);
+        expect(texts()).toEqual(['이어서', '하나', '이어서', '다시']);
+
+        online = false;
+        arm(5 * 60 * MIN);
+        await send({ ts: '300.2', text: '둘' });
+        await nodeBack();
+        expect(texts()).toEqual(['이어서', '하나', '이어서', '다시', '둘']);
+      });
+
+      describe('that retry reads the thread, so it is handed the messages, as a running turn is', () => {
+        const pushed = () => claudeHandler.steerTurn.mock.calls.length;
+        beforeEach(() => {
+          claudeHandler.steerTurn = vi.fn().mockReturnValue(true);
+          handlerAny.scheduleErrorRetry(registrySession, Date.now() + 30_000, 30_000, undefined);
+        });
+
+        it('all of them, and one sent once it runs', async () => {
+          await send({ ts: '300.1', text: '그거 말고' });
+          await send({ ts: '300.2', text: '이거' });
+          // As the boot registers a row it put back.
+          handlerAny.waitForTurnOpen(SESSION_KEY, { rowKey: SESSION_KEY, itemId: items()[1].id, what: 'boot' });
+          // As the lost turn registered one that was sent before its input opened.
+          const lost = { rowKey: SESSION_KEY, itemId: items()[0].id, turnEpoch: 0, what: 'lost' };
+          handlerAny.waitForTurnOpen(SESSION_KEY, lost);
+          const turn = live();
+          await nodeBack();
+          await wait(3 * MIN);
+          expect(texts()).toEqual([expect.stringContaining('Resume work')]);
+          expect(states()).toEqual(['steered', 'steered']);
+          await send({ ts: '300.3', text: '이것도' });
+          expect(states()).toEqual(['steered', 'steered', 'steered']);
+          const order = claudeHandler.steerTurn.mock.calls.map((c: any[]) => JSON.stringify(c));
+          expect(order).toEqual(['그거 말고', '이거', '이것도'].map((t) => expect.stringContaining(t)));
+          turn.end();
+          await wait(0);
+        });
+
+        it('one sent before the node left, too — but not one whose author may no longer write here', async () => {
+          queue().enqueue(SESSION_KEY, message({ ts: '299.1', text: '그 전에' }), {});
+          const turn = live();
+          await nodeBack();
+          expect(states()).toEqual(['steered']);
+          turn.end();
+          await wait(0);
+
+          online = false;
+          handlerAny.scheduleErrorRetry(registrySession, Date.now() + 30_000, 30_000, undefined);
+          await send({ ts: '300.1', text: '이거' });
+          vi.mocked(userSettingsStore.isUserAccepted).mockReturnValue(false);
+          const next = live();
+          await nodeBack();
+          await wait(3 * MIN);
+          expect(states()).toEqual(['resolved', 'queued']);
+          expect(pushed()).toBe(1);
+          next.end();
+          await wait(0);
+        });
+
+        it('not past a guest’s message that has to wait for its own turn', async () => {
+          await send({ ts: '300.1', user: 'U_GUEST', text: '손님 먼저' });
+          await send({ ts: '300.2', text: '주인 나중' });
+          const turn = live();
+          await nodeBack();
+          await wait(3 * MIN);
+          expect(pushed()).toBe(0);
+          turn.end();
+          await wait(0);
+        });
+
+        it('only of the resume: one that finds the card busy hands nothing over', async () => {
+          clearTimeout(registrySession.pendingRetryTimer);
+          online = true;
+          registrySession.pendingRetryAt = undefined;
+          const turn = live();
+          const running = send({ ts: '300.1', text: '긴 작업' });
+          await wait(0);
+          await send({ ts: '300.2', user: 'U_GUEST', text: '손님' });
+          const waiting = handlerAny.followupSteerOnOpen.get(SESSION_KEY);
+          await handlerAny.autoResumeSession(registrySession);
+          expect(handlerAny.followupSteerOnOpen.get(SESSION_KEY)).toEqual(waiting);
+          turn.end();
+          await running;
+        });
+
+        it('and when it fails for good they run by themselves', async () => {
+          await send({ ts: '300.1', text: '이거' });
+          const turn = live();
+          await nodeBack();
+          await wait(5 * MIN);
+          expect(states()).toEqual(['steered']);
+          turn.end('lost');
+          await wait(5 * MIN);
+          expect(texts().pop()).toBe('이거');
+        });
+      });
+
+      it('a lost turn the node has not confirmed gone holds it, however long: that turn refuses every other', async () => {
+        held = ['turn-0'];
+        await send({ ts: '300.1' });
+        online = true;
+        await wait(60 * MIN);
+        await send({ ts: '300.2' });
+        expect(states()).toEqual(['queued', 'queued']);
+        held = [];
+        await wait(3 * MIN);
+        expect(ran).toHaveLength(2);
+      });
+    });
+
+    describe('rows that were in the queue already', () => {
+      it.each([
+        ['behind', false],
+        ['into', true],
+      ])('sent %s a turn the node left with: it runs once the node is back', async (_where, steer) => {
+        online = true;
+        if (steer) claudeHandler.steerTurn = vi.fn().mockReturnValue(true);
+        const turn = live();
+        const running = send({ ts: '300.1', text: '긴 작업' });
+        await wait(0);
+        await send({ ts: '300.2', text: '그 다음' });
+        expect(states()).toEqual([steer ? 'steered' : 'queued']);
+        online = false;
+        turn.end('lost');
+        await running;
+        await wait(10 * MIN);
+        expect(states()).toEqual(['queued']);
+        await nodeBack();
+        expect(texts()).toEqual(['긴 작업', '그 다음']);
+      });
+
+      it('sent behind a turn whose own link was lost, the node still connected: they run once it is confirmed', async () => {
+        online = true;
+        const turn = live();
+        const running = send({ ts: '300.1', text: '긴 작업' });
+        await wait(0);
+        await send({ ts: '300.2', text: '그 다음' });
+        held = ['turn-0'];
+        turn.end('lost');
+        await running;
+        await wait(10 * MIN);
+        expect(states()).toEqual(['queued']);
+        held = [];
+        await wait(1.5 * MIN);
+        expect(texts()).toEqual(['긴 작업', '그 다음']);
+      });
+
+      it('behind a turn the node was lost with, whose retry meets a rate limit: they run after that retry, not into the same limit', async () => {
+        online = true;
+        const turn = live();
+        const running = send({ ts: '300.1', text: '긴 작업' });
+        await wait(0);
+        await send({ ts: '300.2', text: '그 다음' });
+        let retries = 0;
+        vi.spyOn(handlerAny, 'autoResumeSession').mockImplementation(async () => {
+          if (++retries > 1)
+            return handlerAny.drainFollowups(SESSION_KEY, { canDrain: true, outcome: { result: 'safe' } });
+          halt('error', 'rate limit');
+          return handlerAny.scheduleErrorRetry(registrySession, Date.now() + 40 * MIN, 40 * MIN, undefined);
+        });
+        handlerAny.scheduleErrorRetry(registrySession, Date.now() + 30_000, 30_000, undefined);
+        online = false;
+        turn.end('lost');
+        await running;
+        online = true;
+        await wait(35 * MIN);
+        expect(texts()).toEqual(['긴 작업']);
+        handlerAny.followupDispatcher.clearDrainHalt(SESSION_KEY, 'recovered'); // the healthy run does
+        await wait(10 * MIN);
+        expect(texts()).toEqual(['긴 작업', '그 다음']);
+      });
+
+      it('behind a turn that fails on a node that is there (an outage): not run into it, but after the next healthy turn', async () => {
+        online = true;
+        const turn = live();
+        const running = send({ ts: '300.1', text: '긴 작업' });
+        await wait(0);
+        await send({ ts: '300.2', text: '그 다음' });
+        handlerAny.scheduleErrorRetry(registrySession, Date.now() + 30_000, 30_000, undefined);
+        vi.spyOn(handlerAny, 'autoResumeSession').mockResolvedValue(false); // the last retry fails, too
+        turn.end('lost');
+        await running;
+        await wait(10 * MIN);
+        expect(states()).toEqual(['queued']);
+        expect(texts()).toEqual(['긴 작업']);
+        await send({ ts: '300.3', text: '이제 다시' });
+        expect(texts()).toEqual(['긴 작업', '이제 다시', '그 다음']);
+      });
+
+      it.each([
+        'a drain',
+        'the resume of the lost turn',
+      ])('its day ends, and %s comes before the next look: parked', async (what) => {
+        claudeHandler.steerTurn = vi.fn().mockReturnValue(true);
+        await send({ ts: '300.1', text: '하나' });
+        await wait(0.5 * MIN);
+        await send({ ts: '300.2', text: '둘' });
+        await wait(24 * 60 * MIN + 0.1 * MIN);
+        expect(states()).toEqual(['paused', 'queued']);
+        online = true;
+        const turn = what === 'a drain' ? undefined : live();
+        const run = turn ? handlerAny.autoResumeSession(registrySession) : handlerAny.runFollowupDrainLoop(SESSION_KEY);
+        await wait(0);
+        expect(states()).toEqual(['paused', 'paused']);
+        expect(claudeHandler.steerTurn).not.toHaveBeenCalled();
+        turn?.end();
+        await run;
+      });
+
+      it('put back by a restart, the node there, and the queue cannot be saved as it starts: it starts at the next look', async () => {
+        online = true;
+        const { item } = queue().enqueue(SESSION_KEY, message({ ts: '300.1', text: '하나' }), {});
+        queue().parkItems(SESSION_KEY, [item.id], 'process restart');
+        handlerAny.redeliverRestartCutFollowups();
+        vi.spyOn(queue(), 'beginTurn').mockImplementationOnce(() => {
+          throw new Error('disk full');
+        });
+        handlerAny.drainRestartRequeuedFollowups();
+        await wait(0);
+        expect(states()).toEqual(['queued']);
+        await wait(MIN);
+        expect(texts()).toEqual(['하나']);
+      });
+
+      it('put back by a restart and a day old as the card’s own turn runs: not parked, the turn’s end runs it', async () => {
+        await send({ ts: '300.1', text: '긴 작업' });
+        const turn = live();
+        await nodeBack();
+        const { item } = queue().enqueue(SESSION_KEY, message({ ts: '300.2', text: '그 다음' }), {});
+        const [parked] = queue().parkItems(SESSION_KEY, [item.id], 'restart');
+        expect(queue().settleRestartCut(SESSION_KEY, item.id, parked.epoch, 'unread').ok).toBe(true);
+        await wait(25 * 60 * MIN);
+        expect(states()).toEqual(['dispatched', 'queued']);
+        turn.end();
+        await wait(0);
+        expect(texts()).toEqual(['긴 작업', '그 다음']);
+      });
+
+      it('a failed row holds the one behind it at the boot’s last check, too, until it is cancelled', async () => {
+        online = true;
+        failedLongAgo(); // this one is not what the message waits behind
+        await wait(MIN);
+        const { item: ahead } = queue().enqueue(SESSION_KEY, message({ ts: '300.0' }), {});
+        const { item } = queue().enqueue(SESSION_KEY, message({ ts: '300.1' }), {});
+        const { epoch } = queue().claimNext(SESSION_KEY).item;
+        const running = queue().markDispatched(SESSION_KEY, ahead.id, epoch).item;
+        queue().settle(SESSION_KEY, ahead.id, running.epoch, 'failed', 'CLI died');
+        const [parked] = queue().parkItems(SESSION_KEY, [item.id], 'restart');
+        queue().settleRestartCut(SESSION_KEY, item.id, parked.epoch, 'unread');
+        handlerAny.followupRestartRequeued.add(SESSION_KEY);
+        handlerAny.followupDispatcher.haltDrain(SESSION_KEY, 'error', 'CLI died'); // the failed row's
+        handlerAny.sweepRestartRequeuedFollowups({ lastCheck: true });
+        await wait(5 * MIN);
+        expect(states()).toEqual(['failed', 'failed', 'queued']);
+        expect(ran).toEqual([]);
+        const [, failed] = items();
+        queue().cancelItem(SESSION_KEY, failed.id, failed.epoch); // nothing waits for a Retry any more
+        await wait(MIN);
+        expect(ran).toHaveLength(1);
+      });
+
+      it('sent on (Retry, a boot) after the node was deleted: parked, not run into its refusal', async () => {
+        queue().enqueue(SESSION_KEY, message({ ts: '300.1' }), {});
+        setUserNodeDirectory({ isOnline: () => false, get: () => undefined } as any);
+        await handlerAny.runFollowupDrainLoop(SESSION_KEY);
+        await wait(1.5 * MIN);
+        expect(createAgentSession).not.toHaveBeenCalled();
+        expect(states()).toEqual(['paused']);
+      });
+
+      it.each([
+        'while they waited',
+        'as a turn ran on it',
+      ])('its owner deleted the node %s: they are parked, and the thread is told', async (when) => {
+        online = when !== 'while they waited';
+        const turn = online ? live() : undefined;
+        const running = turn && send({ ts: '300.0', text: '긴 작업' });
+        await wait(0);
+        await send({ ts: '300.1', text: '하나' });
+        await send({ ts: '300.2', text: '둘' });
+        const deleted = { owner: 'U_OWNER', revokedAt: '2026-12-29T00:00:00Z' };
+        setUserNodeDirectory({ isOnline: () => false, get: (id: string) => ({ id, ...deleted }) } as any);
+        online = false;
+        turn?.end('lost');
+        await running;
+        await send({ ts: '300.3', text: '셋' }); // refused at once, as on any card of a deleted node
+        expect(items()).toHaveLength(2);
+        await wait(5 * MIN);
+        expect(texts()).toEqual(turn ? ['긴 작업'] : []);
+        expect(states()).toEqual(['paused', 'paused']);
+        expect(told().filter((t) => t.includes('삭제'))).toHaveLength(1);
+        expect(handlerAny.nodeLines.size).toBe(0);
+      });
+
+      it('a question of the model or the host is open: no message that waited answers it', async () => {
+        await send({ ts: '300.1' });
+        registrySession.actionPanel = { waitingForChoice: true };
+        await nodeBack();
+        await wait(5 * MIN);
+        expect(ran).toEqual([]);
+        expect(states()).toEqual(['queued']);
+      });
+
+      it('nor does the host ask one while they wait', async () => {
+        const ask = vi.spyOn(handlerAny, 'askFollowUpQuestion').mockResolvedValue(undefined);
+        await send({ ts: '300.1' });
+        await send({ ts: '300.2' });
+        createAgentSession.mockImplementationOnce(() => ({
+          startWithContinuation: async () => {
+            online = false;
+            return { hasPendingChoice: false };
+          },
+          getLastTurnSucceeded: () => true,
+          getRetryAfterMs: () => undefined,
+        }));
+        await nodeBack();
+        expect(states()).toEqual(['resolved', 'queued']);
+        expect(ask).not.toHaveBeenCalled();
+        const [, second] = items();
+        queue().cancelItem(SESSION_KEY, second.id, second.epoch); // no turn of it comes to ask after
+        await wait(MIN);
+        expect(ask).toHaveBeenCalledTimes(1);
+      });
+
+      it('but beside messages that wait for a person’s Retry it does', async () => {
+        const ask = vi.spyOn(handlerAny, 'askFollowUpQuestion').mockResolvedValue(undefined);
+        await send({ ts: '300.1' });
+        await send({ ts: '300.2' });
+        const turn = live();
+        await nodeBack();
+        turn.end('lost');
+        await wait(0);
+        clearTimeout(registrySession.pendingRetryTimer);
+        expect(states()).toEqual(['failed', 'queued']);
+        expect(ask).toHaveBeenCalled();
+      });
+
+      it('a turn that is refused while they wait, or a restart, does not begin their day again', async () => {
+        await send({ ts: '300.1' });
+        await wait(12 * 60 * MIN);
+        const [row] = items();
+        const [parked] = queue().parkItems(SESSION_KEY, [row.id], 'restart');
+        queue().settleRestartCut(SESSION_KEY, row.id, parked.epoch, 'unread');
+        await handlerAny.runFollowupDrainLoop(SESSION_KEY);
+        registrySession.activityStateChangedAt = Date.now(); // as a refused turn leaves it
+        await wait(11 * 60 * MIN);
+        expect(states()).toEqual(['queued']);
+        await wait(61 * MIN);
+        expect(states()).toEqual(['paused']);
+        expect(told().pop()).toContain('보류했습니다');
+      });
+
+      it('since when it waits could not be saved: the message is taken all the same, and it is saved later', async () => {
+        const save = vi.spyOn(queue(), 'setNodeWait').mockImplementationOnce(() => {
+          throw new Error('disk full');
+        });
+        await handler.handleMessage(message({ ts: '300.1', text: '하나' }), say());
+        expect(items()[0].nodeWaitSince).toBeUndefined();
+        await wait(MIN);
+        expect(items()[0].nodeWaitSince).toBe(Date.now());
+        save.mockImplementationOnce(() => {
+          throw new Error('disk full');
+        });
+        await nodeBack();
+        expect(texts()).toEqual(['하나']);
+      });
+
+      it('the card’s safeguard stopped it: they stay in the queue, as on any card', async () => {
+        await send({ ts: '300.1', text: '하나' });
+        registrySession.safeguardHalt = { atMs: 1 };
+        await nodeBack();
+        await wait(5 * MIN);
+        expect(ran).toEqual([]);
+        expect(states()).toEqual(['queued']);
+      });
+
+      it('its day ends as the resume of the lost turn runs, the node back: not parked, it is next', async () => {
+        await send({ ts: '300.1', user: 'U_GUEST', text: '손님' });
+        await wait(24 * 60 * MIN - 0.5 * MIN);
+        online = true;
+        const turn = live();
+        const resumed = handlerAny.autoResumeSession(registrySession);
+        await wait(MIN);
+        expect(states()).toEqual(['queued']);
+        turn.end();
+        await resumed;
+        expect(texts().pop()).toBe('손님');
+      });
+
+      it('a day behind a turn of this very line is no day of waiting for the node, either', async () => {
+        await send({ ts: '300.1', text: '긴 작업' });
+        const turn = live();
+        await nodeBack();
+        await send({ ts: '300.2', text: '그 다음' });
+        await wait(25 * 60 * MIN);
+        online = false;
+        turn.end();
+        await wait(5 * MIN);
+        expect(states()).toEqual(['resolved', 'queued']);
+      });
+
+      it('one steered into a turn that is over, unread, because the queue could not be saved: it runs', async () => {
+        await send({ ts: '300.1', text: '하나' });
+        const [row] = items();
+        expect(queue().steer(SESSION_KEY, row.id, row.epoch, 'uuid-1').ok).toBe(true);
+        await nodeBack();
+        await wait(2 * MIN);
+        expect(texts()).toEqual(['하나']);
+      });
+
+      it('a day behind a running turn is no day of waiting for the node', async () => {
+        queue().enqueue(SESSION_KEY, message({ ts: '300.1', text: '그 다음' }), {});
+        await wait(25 * 60 * MIN);
+        await handlerAny.runFollowupDrainLoop(SESSION_KEY);
+        await wait(23 * 60 * MIN);
+        expect(states()).toEqual(['queued']);
+        await wait(2 * 60 * MIN);
+        expect(states()).toEqual(['paused']);
+      });
+
+      it('put back in line by a bot restart: they do not overtake the retry of the turn the node lost', async () => {
+        online = true;
+        vi.spyOn(handlerAny, 'autoResumeSession').mockImplementation(async () => {
+          ran.push(['U_OWNER', '이어서']);
+          return true;
+        });
+        queue().enqueue(SESSION_KEY, message({ ts: '300.1', text: '그 다음' }), {});
+        handlerAny.scheduleErrorRetry(registrySession, Date.now() + 90_000, 90_000, undefined);
+        handlerAny.drainIdleRestartRequeued([SESSION_KEY]);
+        await wait(5 * MIN);
+        expect(texts()).toEqual(['이어서', '그 다음']);
+      });
+
+      it('the queue could not be saved as the row was to start: it starts at the next look', async () => {
+        failedLongAgo();
+        await send({ ts: '300.1', text: '하나' });
+        vi.spyOn(queue(), 'claimNext').mockImplementationOnce(() => {
+          throw new Error('disk full');
+        });
+        await nodeBack();
+        expect(ran).toEqual([]);
+        await wait(MIN);
+        expect(texts()).toEqual(['하나']);
+      });
+
+      it('once it runs the wait is over: what is sent behind it is held by its failure, as behind any turn', async () => {
+        await send({ ts: '300.1', text: '하나' });
+        const turn = live();
+        await nodeBack();
+        await send({ ts: '300.2', text: '둘' });
+        turn.end('lost');
+        await wait(5 * MIN);
+        expect(states()).toEqual(['failed', 'queued']);
+      });
+
+      it('the end of its turn is told to whoever waits for the card, as of any message', async () => {
+        const settled = vi.fn();
+        handler.setChainSettledListener(settled);
+        const ask = vi.spyOn(handlerAny, 'askFollowUpQuestion').mockResolvedValue(undefined);
+        await send({ ts: '300.1' });
+        await nodeBack();
+        expect(settled).toHaveBeenCalledWith(SESSION_KEY, expect.objectContaining({ result: 'safe' }));
+        expect(ask).toHaveBeenCalledTimes(1); // at once, not at the next look
+      });
+
+      it('a drain whose node leaves before its next row stops there, and goes on later', async () => {
+        await send({ ts: '300.1', text: '하나' });
+        await send({ ts: '300.2', text: '둘' });
+        createAgentSession.mockImplementationOnce((_r: unknown, _s: unknown, ctx: any) => ({
+          startWithContinuation: async (text: string) => {
+            ran.push([ctx.user, text]);
+            online = false;
+            return { hasPendingChoice: false };
+          },
+          getLastTurnSucceeded: () => true,
+          getRetryAfterMs: () => undefined,
+        }));
+        await nodeBack();
+        expect(states()).toEqual(['resolved', 'queued']);
+        await nodeBack();
+        expect(texts()).toEqual(['하나', '둘']);
+      });
+    });
+
+    describe('the goal a waiting message holds', () => {
+      const goalDriver = vi.fn<(sessionKey: string) => void>();
+      beforeEach(async () => {
+        goalDriver.mockClear();
+        handler.setGoalTurnSettledHandler(goalDriver);
+        registrySession.goal = { goalId: 'g', objective: '끝까지', status: 'active', continuationCount: 0 };
+        await send({ ts: '300.1' });
+        handlerAny.followupDeferredGoalSessions = new Set([SESSION_KEY]); // a goal turn's end found the message waiting
+      });
+
+      it.each(['cancelled', 'a day old'])('goes on when that message is %s, once the node is back', async (what) => {
+        const [row] = items();
+        if (what === 'cancelled') queue().cancelItem(SESSION_KEY, row.id, row.epoch);
+        await wait(25 * 60 * MIN);
+        expect(goalDriver).not.toHaveBeenCalled(); // refused now, nothing would wake it later
+        await nodeBack();
+        expect(goalDriver).toHaveBeenCalledTimes(1);
+        expect(ran).toEqual([]);
+      });
+
+      it('goes on when the turn of that message ends, not before', async () => {
+        const turn = live();
+        await nodeBack();
+        await wait(5 * MIN);
+        expect(goalDriver).not.toHaveBeenCalled();
+        turn.end();
+        await wait(0);
+        expect(goalDriver).toHaveBeenCalledTimes(1);
+      });
+
+      it('does not go on past that message when its turn failed, until the person cancels it', async () => {
+        const turn = live();
+        await nodeBack();
+        turn.end('lost');
+        await wait(5 * MIN);
+        const [row] = items();
+        expect(row.state).toBe('failed');
+        expect(goalDriver).not.toHaveBeenCalled();
+        queue().cancelItem(SESSION_KEY, row.id, row.epoch);
+        await wait(MIN);
+        expect(goalDriver).toHaveBeenCalledTimes(1);
+      });
+
+      it('its node is deleted: the message is parked, and the goal is told, not left to wait for ever', async () => {
+        setUserNodeDirectory({ isOnline: () => false, get: () => undefined } as any);
+        await wait(MIN);
+        expect(states()).toEqual(['paused']);
+        expect(goalDriver).toHaveBeenCalledTimes(1);
+      });
+
+      it('a person’s stop parks the message and is the last word: neither runs when the node is back', async () => {
+        handlerAny.requestCoordinator.abortSession(SESSION_KEY, 'user-stop');
+        await nodeBack();
+        await wait(5 * MIN);
+        expect(states()).toEqual(['paused']);
+        expect(ran).toEqual([]);
+        expect(goalDriver).not.toHaveBeenCalled();
+      });
+    });
+
+    it('a line that fails to be looked at does not stop the others, nor the next look', async () => {
+      await send({ ts: '300.1', text: '하나' });
+      const list = vi.spyOn(queue(), 'list').mockImplementationOnce(() => {
+        throw new Error('disk full');
+      });
+      await wait(1.5 * MIN);
+      expect(list).toHaveBeenCalled();
+      await nodeBack();
+      expect(texts()).toEqual(['하나']);
+
+      online = false;
+      await send({ ts: '300.2', text: '둘' });
+      online = true;
+      vi.spyOn(handlerAny, 'sweepNodeLine').mockImplementationOnce(() => {
+        throw new Error('disk full');
+      });
+      await handler.handleMessage(message({ ts: '300.3', text: '셋' }), say()); // stored: not told to send it again
+      await nodeBack();
+      expect(texts()).toEqual(['하나', '둘', '셋']);
+    });
+
+    it('host turns, a scheduled job and another agent’s mail are not put in the queue', async () => {
+      for (const routeContext of [{ goalContinuation: true }, { hostTurn: true }, undefined, { cronFire: true }]) {
+        await send({ text: '…', ts: '300.1', synthetic: true, routeContext });
+      }
+      expect(items()).toEqual([]);
+    });
+
+    it('a card that never ran on its node, or runs on the main host, is not concerned', async () => {
+      registrySession.sessionId = undefined;
+      online = true;
+      await send({ ts: '300.1', text: '첫 턴' });
+      registrySession.sessionId = 'sid-main';
+      registrySession.nodePlacement = undefined;
+      await send({ ts: '300.2', text: '메인에서' });
+      expect(texts()).toEqual(['첫 턴', '메인에서']);
+      expect(items()).toEqual([]);
+      queue().enqueue(SESSION_KEY, message({ ts: '300.4', text: '전에 온 말' }), {});
+      await handlerAny.runFollowupDrainLoop(SESSION_KEY);
+      await send({ ts: '300.4', event_ts: '300.4', text: '전에 온 말' });
+      expect(texts().slice(2)).toEqual(['전에 온 말', '전에 온 말']); // as before
+      claudeHandler.steerTurn = vi.fn().mockReturnValue(true);
+      queue().enqueue(SESSION_KEY, message({ ts: '300.3' }), {});
+      const turn = live();
+      const resumed = handlerAny.autoResumeSession(registrySession);
+      await wait(0);
+      expect(states()).toEqual(['resolved', 'queued']); // its retry takes no waiting message over, as before
+      turn.end();
+      await resumed;
+      registrySession.actionPanel = { waitingForChoice: true };
+      queue().enqueue(SESSION_KEY, message({ ts: '300.5', text: '재기동 전에 온 말' }), {});
+      handlerAny.drainIdleRestartRequeued([SESSION_KEY]);
+      await wait(0);
+      expect(texts().pop()).toBe('재기동 전에 온 말'); // as before
     });
   });
 
@@ -11562,6 +12713,163 @@ describe('SlackHandler — follow-up queue host', () => {
       for (let i = 0; i < 4; i++) await tick();
 
       expect(rowOf(booted).state).toBe('uncertain');
+    });
+
+    it('a question of a node card is open over a restart: what waits behind it runs after the answer', async () => {
+      setRemoteNodesConfig(
+        parseRemoteNodesConfig({ registration: true, dispatch: true, publicUrl: 'https://soma.example.com' }),
+      );
+      setUserNodeDirectory({ isOnline: () => true, get: (id: string) => ({ id, owner: 'U_OWNER' }) } as any);
+      registrySession.nodePlacement = { nodeId: 'node_1', pinnedAt: 1 };
+      let booted: any;
+      try {
+        const queue = handlerAny.getFollowupQueue();
+        queue.enqueue(SESSION_KEY, message({ ts: '1.1', text: '하나' }), {});
+        queue.enqueue(SESSION_KEY, message({ ts: FOLLOWUP_TS, text: '둘' }), {});
+        startWithContinuation.mockImplementationOnce(async () => {
+          registrySession.actionPanel = { waitingForChoice: true };
+          return { hasPendingChoice: true };
+        });
+        await handlerAny.runFollowupDrainLoop(SESSION_KEY);
+        expect(items().map((i: any) => i.state)).toEqual(['uncertain', 'queued']);
+        handler.prepareFollowupShutdown();
+        booted = bootFrom(JSON.parse(JSON.stringify(saved[saved.length - 1])), []).booted;
+        booted.drainRestartRequeuedFollowups();
+        booted.sweepRestartRequeuedFollowups({ lastCheck: true });
+        await tick();
+        expect(createAgentSession).toHaveBeenCalledTimes(1); // not into the question
+        startWithContinuation.mockImplementationOnce(async () => {
+          registrySession.actionPanel = undefined; // answered
+          return { hasPendingChoice: false };
+        });
+        await booted.handleMessage(message({ ts: '400.1', text: 'B로 해' }), say());
+        await tick();
+        expect(startWithContinuation.mock.calls.slice(1).map((c: any[]) => c[0])).toEqual([
+          expect.stringContaining('B로 해'),
+          expect.stringContaining('둘'),
+        ]);
+      } finally {
+        registrySession.actionPanel = undefined;
+        clearTimeout(booted?.nodeLineTimer);
+        setUserNodeDirectory(undefined);
+        setRemoteNodesConfig({ registration: false });
+      }
+    });
+
+    it.each([
+      ['as it was queued: it waits for that row’s Retry again, or until that row is cancelled', 300, true, ''],
+      ['as it was queued, also when the card is to resume', 300, true, 'resumes'],
+      ['as it was queued, and a person let it go since: it runs', 300, false, 'let go'],
+      ['long before it was sent: it runs', 0, false, ''],
+    ])('a row of a node card failed %s, over a restart', async (_what, failedAt, waits, then) => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      setRemoteNodesConfig(
+        parseRemoteNodesConfig({ registration: true, dispatch: true, publicUrl: 'https://soma.example.com' }),
+      );
+      setUserNodeDirectory({ isOnline: () => true, get: (id: string) => ({ id, owner: 'U_OWNER' }) } as any);
+      registrySession.nodePlacement = { nodeId: 'node_1', pinnedAt: 1 };
+      let booted: any;
+      try {
+        const queue = handlerAny.getFollowupQueue();
+        const { item } = queue.enqueue(SESSION_KEY, message({ ts: '1.1', text: '준비' }), {});
+        queue.enqueue(SESSION_KEY, message({ ts: FOLLOWUP_TS, text: '배포' }), {});
+        const claimed = queue.claimNext(SESSION_KEY).item;
+        const { epoch } = queue.markDispatched(SESSION_KEY, item.id, claimed.epoch).item;
+        queue.settle(SESSION_KEY, item.id, epoch, 'failed', 'CLI died');
+        if (then === 'let go') {
+          handlerAny.followupDispatcher.haltDrain(SESSION_KEY, 'error', 'CLI died');
+          handlerAny.followupDispatcher.clearDrainHalt(SESSION_KEY, 'resume');
+        }
+        handler.prepareFollowupShutdown();
+        const snapshot = JSON.parse(JSON.stringify(saved[saved.length - 1])) as FollowupQueueSnapshot;
+        const [failed, waiting] = snapshot.sessions[0].items;
+        failed.updatedAt = waiting.enqueuedAt + (failedAt || -60_000);
+        if (then === 'resumes') registrySession.goal = { goalId: 'g', status: 'active' }; // or a retry that is dropped
+        booted = bootFrom(snapshot, []).booted;
+        booted.drainRestartRequeuedFollowups();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(createAgentSession).toHaveBeenCalledTimes(waits ? 0 : 1);
+        expect(booted.followupDispatcher.drainHalt(SESSION_KEY)).toEqual(
+          waits ? { reason: 'error', detail: 'CLI died' } : undefined,
+        );
+        if (!waits) return;
+        if (then) booted.sweepRestartRequeuedFollowups({ lastCheck: true }); // the resume that never came
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+        expect(createAgentSession).not.toHaveBeenCalled();
+        const [row] = booted.getFollowupQueue().list(SESSION_KEY);
+        booted.getFollowupQueue().cancelItem(SESSION_KEY, row.id, row.epoch);
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(createAgentSession).toHaveBeenCalledTimes(1);
+      } finally {
+        registrySession.goal = undefined;
+        clearTimeout(booted?.nodeLineTimer);
+        vi.useRealTimers();
+        setUserNodeDirectory(undefined);
+        setRemoteNodesConfig({ registration: false });
+      }
+    });
+
+    it.each([
+      ['nothing else to do, and runs', false, 0],
+      ['a retry of an earlier run that is dropped, and runs', true, 0],
+      ['its day running on: it is held after 24 hours, and the thread is told', false, 25],
+      ['its day over while the bot was down: it is held, and the thread is told', false, 26, 15],
+    ])('a message that waited for its card’s offline node waits on after a restart with %s', async (_what, retry, hours, down = 0) => {
+      let online = false;
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      setRemoteNodesConfig(
+        parseRemoteNodesConfig({ registration: true, dispatch: true, publicUrl: 'https://soma.example.com' }),
+      );
+      setUserNodeDirectory({ isOnline: () => online, get: (id: string) => ({ id, owner: 'U_OWNER' }) } as any);
+      registrySession.nodePlacement = { nodeId: 'node_1', pinnedAt: 1 };
+      let booted: any;
+      try {
+        await handler.handleMessage(message({ user: 'U_GUEST', ts: FOLLOWUP_TS, text: '작업 진행' }), say());
+        expect(items()[0].state).toBe('queued');
+        if (hours) await vi.advanceTimersByTimeAsync(10 * 60 * 60_000);
+        clearTimeout(handlerAny.nodeLineTimer); // the process ends
+        handler.prepareFollowupShutdown();
+        const snapshot = JSON.parse(JSON.stringify(saved[saved.length - 1])) as FollowupQueueSnapshot;
+
+        if (retry) Object.assign(registrySession, { pendingRetryAt: Date.now(), pendingRetrySessionId: 'earlier' });
+        await vi.advanceTimersByTimeAsync(down * 60 * 60_000);
+        online = down > 0; // it does not run into the conversation, either
+        booted = bootFrom(snapshot, []).booted;
+        expect(rowOf(booted).state).toBe(down ? 'paused' : 'queued'); // before a resume could be handed it
+        claudeHandler.getAllSessions = vi.fn(() => new Map([[SESSION_KEY, registrySession]]));
+        booted.resumePendingErrorRetries();
+        expect(registrySession.pendingRetryAt).toBeUndefined(); // dropped, not only passed over
+        booted.drainRestartRequeuedFollowups();
+        await vi.advanceTimersByTimeAsync(150_000);
+        booted.sweepRestartRequeuedFollowups(); // the boot's own later checks are off in this suite
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        expect(createAgentSession).not.toHaveBeenCalled();
+        expect(rowOf(booted).state).toBe(down ? 'paused' : 'queued');
+
+        if (hours) {
+          await vi.advanceTimersByTimeAsync((hours - down - 10) * 60 * 60_000);
+          expect(rowOf(booted).state).toBe('paused');
+          expect(postSystemMessage).toHaveBeenLastCalledWith(
+            CHANNEL,
+            expect.stringContaining('하루 넘게'),
+            expect.anything(),
+          );
+          expect(postSystemMessage).toHaveBeenCalledTimes(2); // that it waits, and that it is held
+          return;
+        }
+
+        online = true;
+        await vi.advanceTimersByTimeAsync(2 * 60_000);
+        expect(createAgentSession).toHaveBeenCalledTimes(1);
+        expect(createAgentSession.mock.calls[0][2].user).toBe('U_GUEST');
+        expect(startWithContinuation.mock.calls[0][0]).toContain('작업 진행');
+        expect(rowOf(booted).state).toBe('resolved');
+      } finally {
+        clearTimeout(booted?.nodeLineTimer);
+        vi.useRealTimers();
+        setUserNodeDirectory(undefined);
+        setRemoteNodesConfig({ registration: false });
+      }
     });
 
     it('sends a row whose turn never reached the model again, after the resume turn — SSOT 2026-11-03', async () => {

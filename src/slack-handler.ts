@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { App } from '@slack/bolt';
 import { showAside } from '@soma/common/display-lane';
+import { runWithDisplayLang } from '@soma/common/i18n';
 import type { SafeguardHalt } from '@soma/common/safeguard';
 import {
   type AuthDecision,
@@ -90,6 +91,7 @@ import {
   pinNodePlacement,
   setNodeRunLine,
   type TurnPlan,
+  userNodeDirectory,
 } from './remote-node-placement';
 import {
   cardTranscriptAccess,
@@ -173,7 +175,7 @@ import {
   FollowupReadRecordStore,
   type FollowupReadRecordStorePort,
 } from './slack/followup-read-record-store';
-import { isRestartCutUndelivered, restartCutVerdict } from './slack/followup-restart-redelivery';
+import { isNodeWaitOver, isRestartCutUndelivered, restartCutVerdict } from './slack/followup-restart-redelivery';
 import { isGoalCapDecisionPending, retireGoalCapDecision } from './slack/goal-cap-decision';
 import { bumpGoalEpoch, GOAL_SUMMARY_PERSIST_MAX, resetGoalContinuationOnUserMessage } from './slack/goal-continuation';
 import {
@@ -477,6 +479,22 @@ async function rollbackTranscriptReader(
 interface NodeRetryWait {
   readonly on: 'away' | 'held' | 'settling';
   readonly since: number;
+}
+
+/**
+ * The failed row whose Retry the `queued` ones wait for: one of them was in the queue as it failed, and no person has let
+ * them go since. A message sent after the failure is the person's next word.
+ */
+function failedRowHolding(rows: readonly FollowupItem[]): FollowupItem | undefined {
+  const waiting = rows.filter((row) => row.state === 'queued');
+  return rows.find(
+    (row) => row.state === 'failed' && !row.letGo && waiting.some((item) => row.updatedAt >= item.enqueuedAt),
+  );
+}
+
+/** A follow-up queue that waits for its card's node; `told`: the thread knows that messages wait. */
+interface NodeLine {
+  told: boolean;
 }
 
 /**
@@ -1518,7 +1536,22 @@ export class SlackHandler {
         // no way to wait for.
         this.requestCoordinator.abortSession(this.canonicalFollowupKey(sessionKey), 'user-interrupted');
       },
-      authorizeInterrupt: ({ sessionKey, requestedBy }) => this.authorizeFollowupInterrupt(sessionKey, requestedBy),
+      // A turn that still runs can be cut whatever its node does; with none, a message sent now would only be refused.
+      authorizeInterrupt: ({ sessionKey, requestedBy, live }) => {
+        const key = this.canonicalFollowupKey(sessionKey);
+        const node = cardNodeState(this.claudeHandler?.getSessionByKey?.(key));
+        const ending = node === 'online' && getClaudeChildProcessRegistry().heldTurnsOf(key).length > 0;
+        if (live || node === undefined || (node === 'online' && !ending)) {
+          return this.authorizeFollowupInterrupt(sessionKey, requestedBy);
+        }
+        const reason =
+          node === 'removed'
+            ? 'this card’s node was deleted — go on in a new card'
+            : ending
+              ? 'this card’s node is still ending the turn it lost — waiting messages run once it has'
+              : 'this card’s node is not connected — waiting messages run once it is; press again then for a parked one';
+        return { allowed: false, reason };
+      },
       // 04 A42 — Resume's question gate, asked again at the release of a parked row itself (after the dispatcher's
       // awaits): a question the running turn opened meanwhile keeps the row parked.
       parkedReleaseBlock: (sessionKey) => {
@@ -1911,7 +1944,7 @@ export class SlackHandler {
         }
         return transcript;
       };
-      const requeuedIds: string[] = [];
+      const putBackIds: string[] = [];
       const steeredIds: string[] = [];
       for (const item of cut) {
         const verdict = restartCutVerdict(item, transcriptOf);
@@ -1932,10 +1965,13 @@ export class SlackHandler {
         );
         void this.syncFollowupReactions(sessionKey, item.id);
         if (verdict === 'unread') {
-          requeuedIds.push(item.id);
+          putBackIds.push(item.id);
           if (item.cutSteerUuid !== undefined) steeredIds.push(item.id);
         }
       }
+      this.parkNodeRows(sessionKey); // the day of one was over while the bot was down
+      const inLine = new Set(this.queuedRows(sessionKey).map((item) => item.id));
+      const requeuedIds = putBackIds.filter((id) => inLine.has(id));
       if (requeuedIds.length === 0) continue;
       if (this.recovery.heldAfterUncleanExit || typeof live.resumeHeldAt === 'number') {
         // 재개 대기 (2026-12-01): no boot drain and no later check runs them. The person's message that resumes the
@@ -1952,6 +1988,10 @@ export class SlackHandler {
         continue;
       }
       this.followupRestartRequeued.add(sessionKey);
+      // A halt lives in memory: on a node card, where messages wait over restarts, that of a failed row is put back.
+      const onNode = cardNodeState(live) !== undefined;
+      const failed = onNode ? failedRowHolding(queue.list(sessionKey)) : undefined;
+      if (failed) this.followupDispatcher?.restoreFailureHalt(sessionKey, failed.stateReason ?? 'failed');
       const resumes =
         autoResumed.has(sessionKey) ||
         live.wasWorkingAtShutdown === true ||
@@ -1960,11 +2000,13 @@ export class SlackHandler {
       // A resuming session gets them in its resume turn, as a message sent while a turn works
       // does: that turn re-reads the thread, and a separate turn after it would do the same work
       // twice (#879 R1, fable P3). Otherwise only the steered ones — the rest drain at boot.
-      const steerBack = resumes ? requeuedIds : steeredIds;
+      const steerBack = resumes ? requeuedIds : requeuedIds.filter((id) => steeredIds.includes(id));
       for (const itemId of steerBack) {
         this.waitForTurnOpen(sessionKey, { rowKey: sessionKey, itemId, what: 'Restart-cut follow-up' });
       }
-      if (!resumes) this.followupRestartKick.add(sessionKey);
+      if (resumes) continue;
+      this.followupRestartKick.add(sessionKey);
+      if (onNode) this.watchNodeLine(sessionKey);
     }
     if (heldNow) this.claudeHandler.saveSessions?.();
   }
@@ -2020,7 +2062,10 @@ export class SlackHandler {
       // retry of its own) is reopened once for the rows the restart kept from running. Never a
       // person's refusal — `authorization` / `blocked` halts stay theirs (#879 R3, astra P1).
       const halt = dispatcher?.drainHalt(sessionKey);
-      if (opts.lastCheck && halt?.reason === 'error') {
+      // On a node card a failed row's Retry stays the person's, too: such a card's rows are looked at until they ran.
+      if (cardNodeState(this.claudeHandler?.getSessionByKey?.(sessionKey)) !== undefined) {
+        this.watchNodeLine(sessionKey);
+      } else if (opts.lastCheck && halt?.reason === 'error') {
         this.logger.warn('Reopening a lane an error halted, once, for follow-ups a restart kept from running', {
           sessionKey,
           detail: halt.detail,
@@ -2041,16 +2086,20 @@ export class SlackHandler {
    * an error no row carries, the lane's next healthy run (#1278); the rows stay queued, and the
    * session's next turn still gets the steer-back ones.
    */
-  private drainIdleRestartRequeued(keys: Iterable<string>): number {
+  private drainIdleRestartRequeued(
+    keys: Iterable<string>,
+    chainEnds: (sessionKey: string, outcome?: RunReport['outcome']) => void = (key) => this.closeChain(key),
+  ): number {
     const dispatcher = this.followupDispatcher;
     if (!dispatcher || !this.followupAdmission().allowed) return 0;
     let started = 0;
     for (const sessionKey of [...keys]) {
       if (dispatcher.isBusy(sessionKey) || this.requestCoordinator.isRequestActive(sessionKey)) continue;
-      const goal = this.claudeHandler?.getSessionByKey?.(this.canonicalFollowupKey(sessionKey))?.goal as
-        | { pendingEval?: unknown }
-        | undefined;
+      const session = this.claudeHandler?.getSessionByKey?.(this.canonicalFollowupKey(sessionKey));
+      const goal = session?.goal as { pendingEval?: unknown } | undefined;
       if (goal?.pendingEval) continue;
+      // Nor on a node card, whose rows are watched until they ran ({@link sweepNodeLine}), into an open question.
+      if (cardNodeState(session) !== undefined && this.waitsForPerson(sessionKey)) continue;
       const halt = dispatcher.drainHalt(sessionKey);
       if (halt) {
         this.logger.info('Restart-cut follow-ups wait — the lane is halted until a person reopens it', {
@@ -2066,7 +2115,7 @@ export class SlackHandler {
           this.resumeIfAutoCompactStop(sessionKey, last, this.takeNestedAutoCompactStop(sessionKey, last));
           if (last) this.releaseDeferredGoalDriver(sessionKey, last);
           // Z 2026-12-18 — this drain's chain ended too (it reaches no `noteChainSettled`).
-          this.closeChain(sessionKey);
+          chainEnds(sessionKey, last?.outcome);
         })
         .catch((error) =>
           this.logger.error('Restart-cut follow-ups could not be drained', {
@@ -2076,6 +2125,260 @@ export class SlackHandler {
         );
     }
     return started;
+  }
+
+  /**
+   * The follow-up queues that wait for their card's offline node. A person's message to such a card is not made a turn
+   * the node cannot take: it waits like one sent behind a running turn — its exact words, with Cancel and Edit, checked
+   * and run as its author, kept over a restart of the bot.
+   */
+  private readonly nodeLines = new Map<string, NodeLine>();
+  private nodeLineTimer?: ReturnType<typeof setTimeout>;
+  /** By node: the cards that began a queued turn on it, and when. */
+  private readonly nodeOpenings = new Map<string, Map<string, number>>();
+  private static readonly NODE_OPENINGS = { cards: 4, ms: 15_000 } as const;
+
+  /**
+   * Whether Slack brings a message of a node card again that the queue has, waiting or run. Only its own deliveries have
+   * an `event_ts`; the host sends under a message's ts, too (a menu's buttons, each a command of its own).
+   */
+  private isKnownDelivery(key: string, event: MessageEvent): boolean {
+    if (!('event_ts' in event) || event.routeContext) return false;
+    if (cardNodeState(this.claudeHandler?.getSessionByKey?.(key)) === undefined) return false;
+    return this.followupQueue?.list(key).some((item) => item.eventKey === `${event.channel}:${event.ts}`) === true;
+  }
+
+  /** Whether a person's message waits in the queue: the node is offline, or it is back and earlier ones still wait. */
+  private waitsForNode(sessionKey: string, event: MessageEvent): boolean {
+    const key = this.canonicalFollowupKey(sessionKey);
+    const session = this.claudeHandler?.getSessionByKey?.(key);
+    const node = cardNodeState(session);
+    if (!session || session.terminated || node === undefined) return false;
+    const behind =
+      (this.nodeLines.has(key) || this.followupRestartRequeued.has(key)) && this.shouldDeferGoalDriver(key);
+    if (node !== 'away' && !(node === 'online' && behind)) return false;
+    // These go the way they always went: what is to run instead of the card's work, an answer to the model's question,
+    // and a message to a card that waits for a person (its safeguard, a failed row's Retry, a refusal).
+    if (this.parseSteerPrompt(event) !== undefined) return false;
+    return event.questionAnswer !== true && !this.waitsForPerson(key);
+  }
+
+  /**
+   * Whether nothing of the queue may run until a person acts: a failed row's Retry, a refusal, an open question, the
+   * card's safeguard — not an error no row carries, nor that of a row which is no longer there to retry (cancelled).
+   */
+  private waitsForPerson(key: string): boolean {
+    const session = this.claudeHandler?.getSessionByKey?.(key);
+    if (session?.safeguardHalt || SessionOccupancy.ownerQuestionOpen(session)) return true;
+    const halt = this.followupDispatcher?.drainHalt(key);
+    if (halt === undefined || halt.withoutItem) return false;
+    return halt.reason !== 'error' || failedRowHolding(this.followupQueue?.list(key) ?? []) !== undefined;
+  }
+
+  private async enqueueForNode(sessionKey: string, event: MessageEvent, say: any): Promise<void> {
+    const key = this.canonicalFollowupKey(sessionKey);
+    // What a broken run left in the queue is parked, as before any new message; rows that wait for the node are not.
+    const leftBehind = this.nodeLines.has(key) ? [] : this.parkRowsLeftBehind(sessionKey, event);
+    if (leftBehind.length > 0) this.showParkedRows(sessionKey, leftBehind);
+    const before = new Set(this.queuedRows(key).map((item) => item.id));
+    const stored = this.enqueueFollowup(key, event, say);
+    // Before its first await the row is there — or the queue refused it, or had it already: then nothing changes.
+    const session = this.claudeHandler?.getSessionByKey?.(key);
+    if (session && this.queuedRows(key).some((item) => !before.has(item.id))) {
+      if (this.claudeHandler.isSleeping?.(session.channelId, session.threadTs)) {
+        this.claudeHandler.wakeFromSleep(session.channelId, session.threadTs);
+      }
+      if (session.resumeHeldAt !== undefined) {
+        // The word that ends 재개 대기: neither a restart meanwhile nor this boot's goal pass asks for it again.
+        session.resumeHeldAt = undefined;
+        this.recovery.personActed.add(key);
+        this.claudeHandler.saveSessions();
+      }
+      const line = this.watchNodeLine(key);
+      if (!this.nodeHoldsLine(key)) this.lookAtNodeLine(key);
+      else if (!line.told) {
+        line.told = true;
+        this.sayOfNodeLine(
+          session,
+          '⏳ 보낸 메시지는 큐에서 기다립니다 — 이 카드의 노드가 연결되고 끊긴 턴이 정리되면 순서대로 실행합니다.',
+          () => {
+            line.told = false; // the next message says it
+          },
+        );
+      }
+    }
+    await stored;
+  }
+
+  private queuedRows(key: string): FollowupItem[] {
+    return this.followupQueue?.list(key).filter((item) => item.state === 'queued') ?? [];
+  }
+
+  private watchNodeLine(sessionKey: string): NodeLine {
+    const key = this.canonicalFollowupKey(sessionKey);
+    const line = this.nodeLines.get(key) ?? { told: false };
+    this.nodeLines.set(key, line);
+    if (this.nodeHoldsLine(key)) this.noteNodeWait(key);
+    this.armNodeLineTimer();
+    return line;
+  }
+
+  /**
+   * Whether it is the node, and no person, that the messages wait for now. Saved with them. That it could not be is no
+   * reason to refuse or to hold a message: the next look notes it.
+   */
+  private noteNodeWait(key: string): void {
+    try {
+      this.followupQueue?.setNodeWait(key, this.nodeHoldsLine(key) && !this.waitsForPerson(key));
+    } catch (error) {
+      this.logger.warn('Since when messages wait for a node could not be saved', {
+        sessionKey: key,
+        error: (error as Error)?.message ?? String(error),
+      });
+    }
+  }
+
+  private armNodeLineTimer(): void {
+    this.nodeLineTimer ??= setTimeout(() => {
+      this.nodeLineTimer = undefined;
+      for (const key of [...this.nodeLines.keys()]) this.lookAtNodeLine(key);
+      if (this.nodeLines.size > 0) this.armNodeLineTimer();
+    }, SlackHandler.NODE_WAIT_CHECK_MS);
+    this.nodeLineTimer.unref?.();
+  }
+
+  private lookAtNodeLine(key: string): void {
+    try {
+      // The timer runs in the language of whoever started it.
+      const owner = this.claudeHandler?.getSessionByKey?.(key)?.ownerId ?? '';
+      runWithDisplayLang(userSettingsStore.getUserDisplayLanguage(owner), () => this.sweepNodeLine(key));
+    } catch (error) {
+      this.logger.warn('Messages that wait for a node could not be looked at — next look in a minute', {
+        sessionKey: key,
+        error: (error as Error)?.message ?? String(error),
+      });
+    }
+  }
+
+  /**
+   * Whether the card's node takes no turn of it now: it is offline or deleted, has no room, or runs an agent that takes
+   * none — or it has not confirmed a turn of the card gone, which refuses every other.
+   */
+  private nodeTakesNoTurn(key: string): boolean {
+    const session = this.claudeHandler?.getSessionByKey?.(key);
+    const node = cardNodeState(session);
+    if (node !== 'online') return node !== undefined;
+    const { nodeId } = session?.nodePlacement as { nodeId: string };
+    return (
+      getClaudeChildProcessRegistry().heldTurnsOf(key).length > 0 || userNodeDirectory()?.roomForTurns?.(nodeId) === 0
+    );
+  }
+
+  /** Whether the card cannot take a message: its node takes no turn, or what the node lost comes first. */
+  private nodeHoldsLine(sessionKey: string): boolean {
+    const key = this.canonicalFollowupKey(sessionKey);
+    if (this.nodeTakesNoTurn(key)) return true;
+    // The lost turn's retry carries that work on, and its end drains the line; one far off (a rate limit) is not waiting
+    // for the node.
+    const dueAt = this.isNodeRetryArmed(key) ? this.claudeHandler?.getSessionByKey?.(key)?.pendingRetryAt : undefined;
+    return dueAt !== undefined && dueAt - Date.now() <= 2 * SlackHandler.NODE_WAIT_CHECK_MS;
+  }
+
+  /** Whether a queued turn has to wait for other cards of its node: a node refuses one while many are still opening. */
+  private waitsForOpenings(sessionKey: string): boolean {
+    const key = this.canonicalFollowupKey(sessionKey);
+    const session = this.claudeHandler?.getSessionByKey?.(key);
+    const { nodeId } = (session?.nodePlacement ?? {}) as { nodeId?: unknown };
+    if (typeof nodeId !== 'string' || cardNodeState(session) === undefined || this.queuedRows(key).length === 0)
+      return false;
+    const { cards, ms } = SlackHandler.NODE_OPENINGS;
+    const recent = [...(this.nodeOpenings.get(nodeId) ?? [])].filter(([k, at]) => k !== key && Date.now() - at < ms);
+    const full = recent.length >= Math.min(cards, userNodeDirectory()?.roomForTurns?.(nodeId) ?? cards);
+    this.nodeOpenings.set(nodeId, new Map(full ? recent : [...recent, [key, Date.now()]]));
+    return full;
+  }
+
+  /** Run a line whose node is back. It is watched until nothing of it is left. */
+  private sweepNodeLine(key: string): void {
+    const session = this.claudeHandler?.getSessionByKey?.(key);
+    if (!session || session.terminated) {
+      this.nodeLines.delete(key);
+      return;
+    }
+    const deleted = cardNodeState(session) === 'removed';
+    const held = this.nodeHoldsLine(key);
+    if (!this.isFollowupSlotHeld(key)) this.parkNodeRows(key);
+    this.noteNodeWait(key);
+    if (!this.shouldDeferGoalDriver(key)) {
+      // Cancelled, parked or run: a later message begins its own wait. A goal that waited with them needs the node, and
+      // does not go on past a last message that failed: that is the person's to retry or to cancel.
+      const [last] = this.followupQueue?.list(key).slice(-1) ?? [];
+      const goalWaits = held || (last?.state === 'failed' && !last.letGo);
+      if (deleted || !goalWaits || !this.followupDeferredGoalSessions?.has(key)) this.endNodeLine(key);
+      return;
+    }
+    if (held || this.waitsForPerson(key)) return;
+    if (this.followupDispatcher?.drainHalt(key)) {
+      if (this.isNodeRetryArmed(key)) return; // the retry of what failed runs first, and its healthy end lifts the halt
+      this.logger.warn('Messages that wait for a node are tried again after an error', {
+        sessionKey: key,
+        detail: this.followupDispatcher.drainHalt(key)?.detail,
+      });
+      this.followupDispatcher.clearDrainHalt(key, 'recovered');
+    }
+    this.drainIdleRestartRequeued([key], (k, end) => this.noteChainSettled(k, end));
+  }
+
+  /** Park messages with their buttons: those that waited a day for the node, or all when it was deleted. */
+  private parkNodeRows(key: string): void {
+    const session = this.claudeHandler?.getSessionByKey?.(key);
+    const deleted = cardNodeState(session) === 'removed';
+    const over = this.queuedRows(key).filter((item) => deleted || isNodeWaitOver(item, Date.now()));
+    if (!session || over.length === 0) return;
+    const ids = over.map((item) => item.id);
+    this.showParkedRows(key, this.followupQueue?.parkItems(key, ids, '노드를 기다리다 보류했습니다') ?? []);
+    runWithDisplayLang(userSettingsStore.getUserDisplayLanguage(session.ownerId ?? ''), () =>
+      this.sayOfNodeLine(
+        session,
+        '⏸️ 기다리던 메시지를 보류했습니다 — 하루 넘게 기다렸거나 노드가 삭제되었습니다. 큐에서 실행하거나 취소해 주세요.',
+      ),
+    );
+  }
+
+  /**
+   * The resume that has just taken the slot of a node card reads the thread: the messages that waited go into it once its
+   * input opens, in order, as into any running turn. In turns of their own after it they would be done twice.
+   */
+  private handNodeRowsTo(key: string): void {
+    const turnEpoch = this.followupDispatcher?.liveTurnEpoch(key);
+    if (turnEpoch === undefined || cardNodeState(this.claudeHandler?.getSessionByKey?.(key)) === undefined) return;
+    if (this.followupSteerHalt(key)) return; // a failed row's Retry comes first
+    this.parkNodeRows(key);
+    // In the queue's order, in place of what the boot or the lost turn registered.
+    this.forgetFollowupsWaitingForOpen(key);
+    for (const { id } of this.queuedRows(key)) {
+      this.waitForTurnOpen(key, { rowKey: key, itemId: id, turnEpoch, what: 'Message to an offline node' });
+    }
+  }
+
+  /** Nothing of the line is left. What was held for its messages goes on: the goal, or else the follow-up question. */
+  private endNodeLine(key: string): void {
+    this.nodeLines.delete(key);
+    if (this.isFollowupSlotHeld(key)) return; // the end of that turn does it
+    if (!this.followupDeferredGoalSessions?.delete(key)) {
+      void this.askFollowUpQuestion(key, { notWithActiveGoal: true });
+    } else if (typeof this.claudeHandler?.getSessionByKey?.(key)?.personStoppedWorkAt !== 'number') {
+      this.goalTurnSettledHandler?.(key, { cause: 'kick' });
+    }
+  }
+
+  private sayOfNodeLine(session: ConversationSession, text: string, unsaid?: () => void): void {
+    void this.slackApi
+      ?.postSystemMessage(session.channelId, text, { threadTs: session.threadRootTs || session.threadTs })
+      ?.catch((error: unknown) => {
+        this.logger.warn('Could not say what waits for the node', { error: (error as Error)?.message });
+        unsaid?.();
+      });
   }
 
   /** Put `row` at the end of the rows waiting under `slotKey`. */
@@ -2190,6 +2493,9 @@ export class SlackHandler {
   ): Promise<void> {
     const item = this.followupQueue?.get(row.rowKey, row.itemId);
     if (item?.state !== 'queued') return;
+    // It waited: what the drain checks is checked now, as it is pushed. The drain tells a refusal.
+    if (this.followupSteerHalt(row.rowKey)) return;
+    if (!this.authorizeFollowupDispatch(row.rowKey, item.message as MessageEvent, item.context).allowed) return;
     try {
       const steered = await this.trySteerFollowup(row.rowKey, item.message as MessageEvent, item, pinnedRun);
       this.logger.info(`${row.what} handed to the running turn`, {
@@ -2377,7 +2683,10 @@ export class SlackHandler {
       const seen = this.goalIntakeSeen.get(`${event.channel}:${event.ts}`);
       if (event.files?.length && seen && !seen.hadFiles) {
         seen.hadFiles = true;
-        await this.attachLateGoalFiles(event, seen.setGoalId);
+        await this.attachLateGoalFiles(event, seen.setGoalId).catch((error) => {
+          seen.hadFiles = false; // not saved: Slack's next copy may bring them
+          throw error;
+        });
       }
       return;
     }
@@ -2454,6 +2763,12 @@ export class SlackHandler {
         : undefined;
     const busy = slotOwner !== undefined;
     const queueable = this.isQueueableFollowup(event);
+    const canonicalKey = this.canonicalFollowupKey(sessionKey);
+    if (this.isKnownDelivery(canonicalKey, event)) {
+      this.letGoNodeRequest(nodeHold);
+      await this.enqueueFollowup(canonicalKey, event, say); // which adds the files this copy may bring, and no more
+      return;
+    }
     if (busy) {
       // Review round 3 of #1571 — a node request that meets a busy thread is steered, queued behind it or dropped: the
       // line lets go of it first (the follow-up queue keeps it now, or it went into the running turn).
@@ -2590,6 +2905,12 @@ export class SlackHandler {
       // the thread was told who has it (그래도 시작 sends it on once).
       noteInstructionStage(sessionKey, event.dashboardClientRef, 'same-work');
       this.noteTurnAccepted(event.channel, event.ts);
+      return;
+    }
+
+    if (queueable && this.waitsForNode(sessionKey, event)) {
+      this.letGoNodeRequest(nodeHold);
+      await this.enqueueForNode(sessionKey, event, say);
       return;
     }
 
@@ -5513,8 +5834,9 @@ export class SlackHandler {
     const files = event.files ?? [];
     const sessionKey = this.resolveFollowupSessionKey(event);
     const queue = this.followupQueue;
+    // Its opening turn — or, not run yet, the command itself.
     const opening =
-      setGoalId !== undefined && sessionKey && queue
+      sessionKey && queue
         ? queue
             .list(sessionKey)
             .find(
@@ -5946,6 +6268,10 @@ export class SlackHandler {
       return;
     }
     if (notice.type === 'run-settled') {
+      // The node was lost with the turn: what was sent behind it, or into it unread, waits for the node, too. After any
+      // other error the rows wait for the next healthy run, as on every card.
+      const settledKey = this.canonicalFollowupKey(notice.sessionKey);
+      if (this.shouldDeferGoalDriver(settledKey) && this.nodeTakesNoTurn(settledKey)) this.watchNodeLine(settledKey);
       this.pushBoardForGoalRelease(notice.sessionKey);
       // Rows the run took over were settled with it: repaint what they now say.
       for (const itemId of notice.report.adoptedItemIds ?? [])
@@ -6255,6 +6581,19 @@ export class SlackHandler {
     if (result.status === 'duplicate') {
       // Slack redelivery of an event already parked — one item, one receipt.
       this.logger.debug('Follow-up duplicate event ignored', { sessionKey, itemId: result.item.id });
+      // A mention comes without its files; the message event of the same ts brings them.
+      const { id, epoch, message: kept } = result.item;
+      if (event.files?.length && !kept.files?.length) {
+        if (queue.attachFilesQueued(sessionKey, id, epoch, event.files).ok) {
+          void this.syncFollowupReactions(sessionKey, id);
+        } else {
+          await this.postGoalNoticeBestEffort(
+            event.channel,
+            threadTs,
+            '📎 첨부 파일이 메시지보다 늦게 도착해 전달되지 않았습니다 — 필요하면 파일을 다시 보내 주세요.',
+          );
+        }
+      }
       this.noteTurnAccepted(event.channel, event.ts);
       return;
     }
@@ -8493,7 +8832,10 @@ export class SlackHandler {
     }
     // #917 — the chain is over: a follow-up its Executive Summary left is asked now. A session with an active goal
     // waits for its loop instead (it continues, or asks; `onRunSettled` hands the rest back here).
-    if (outcome && !this.followupDispatcher?.isBusy(sessionKey)) {
+    // Nor while messages wait for the card's node: the next of them would close the question unread.
+    const nodeRowsWait =
+      this.nodeLines.has(sessionKey) && this.shouldDeferGoalDriver(sessionKey) && !this.waitsForPerson(sessionKey);
+    if (outcome && !nodeRowsWait && !this.followupDispatcher?.isBusy(sessionKey)) {
       void this.askFollowUpQuestion(sessionKey, { notWithActiveGoal: true });
     }
     if (!outcome || !this.chainSettledListener || this.followupDispatcher?.isBusy(sessionKey)) return;
@@ -8858,8 +9200,13 @@ export class SlackHandler {
       return undefined;
     }
 
+    this.parkNodeRows(this.canonicalFollowupKey(sessionKey));
     let last: RunReport | undefined;
     for (;;) {
+      if (this.nodeHoldsLine(sessionKey) || this.waitsForOpenings(sessionKey)) {
+        this.watchNodeLine(sessionKey);
+        break;
+      }
       const drained = await dispatcher.drainNext(sessionKey);
       if (drained.status === 'denied' || drained.status === 'aborted') {
         await this.postFollowupNotice(
@@ -11084,7 +11431,11 @@ export class SlackHandler {
     };
 
     try {
-      await this.handleMessage(syntheticEvent, realSay);
+      const key = this.canonicalFollowupKey(this.resolveFollowupSessionKey(syntheticEvent) ?? '');
+      const free = !this.isFollowupSlotHeld(key);
+      const run = this.handleMessage(syntheticEvent, realSay);
+      if (free) this.handNodeRowsTo(key);
+      await run;
     } finally {
       unwatch();
     }

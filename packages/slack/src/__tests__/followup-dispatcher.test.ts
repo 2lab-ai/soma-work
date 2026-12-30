@@ -1817,6 +1817,62 @@ describe('FollowupDispatcher — an error halt without a failed item ends with t
     expect(h.dispatcher.steerBlockingHalt(SESSION)).toEqual({ reason: 'blocked', detail: 'awaiting user choice' });
   });
 
+  it.each([
+    [
+      'the claim',
+      {
+        claimNext: () => {
+          throw new Error('disk full');
+        },
+      },
+    ],
+    [
+      'the turn’s generation',
+      {
+        beginTurn: () => {
+          throw new Error('disk full');
+        },
+      },
+    ],
+  ])('%s could not be saved: no row failed, so the halt is an item-less one and the row stays queued', async (_what, extras) => {
+    const queue = new FollowupQueue();
+    const row = enqueue(queue, event({ ts: '1.1' }));
+    const h = harness({ queue: portOf(queue, extras) });
+    await h.dispatcher.drainNext(SESSION);
+    expect(h.dispatcher.drainHalt(SESSION)).toMatchObject({ reason: 'error', withoutItem: true });
+    expect(queue.get(SESSION, row.id)?.state).toBe('queued');
+  });
+
+  it('the generation could not be saved, nor the claim taken back: the row blocks the queue, so a person lifts the halt', async () => {
+    const queue = new FollowupQueue();
+    const fails = () => {
+      throw new Error('disk full');
+    };
+    const h = harness({ queue: portOf(queue, { beginTurn: fails, rollback: fails }) });
+    const row = enqueue(queue, event({ ts: '1.1' }));
+    await h.dispatcher.drainNext(SESSION);
+    expect(queue.get(SESSION, row.id)?.state).toBe('claimed');
+    expect(h.dispatcher.drainHalt(SESSION)).toEqual({
+      reason: 'error',
+      detail: expect.stringContaining('rollback failed'),
+    });
+    expect(await h.dispatcher.drainNext(SESSION)).toMatchObject({ status: 'idle', reason: 'halted' });
+  });
+
+  it('a halt a person lifts is noted on the failed rows, so a restart does not put it back; not saved, it is lifted all the same', async () => {
+    const letGoOfFailed = vi.fn<(sessionKey: string) => void>();
+    const h = harness({ queue: portOf(new FollowupQueue(), { letGoOfFailed }) });
+    h.dispatcher.clearDrainHalt(SESSION, 'resume'); // none stands
+    expect(letGoOfFailed).not.toHaveBeenCalled();
+    h.dispatcher.restoreFailureHalt(SESSION, 'CLI died');
+    letGoOfFailed.mockImplementationOnce(() => {
+      throw new Error('disk full');
+    });
+    h.dispatcher.clearDrainHalt(SESSION, 'resume');
+    expect(letGoOfFailed).toHaveBeenCalledExactlyOnceWith(SESSION);
+    expect(h.dispatcher.drainHalt(SESSION)).toBeUndefined();
+  });
+
   it('an item failure keeps the steer out too — it waits for its Retry', async () => {
     const h = harness();
     enqueue(h.queue, event({ ts: '1.1' }));

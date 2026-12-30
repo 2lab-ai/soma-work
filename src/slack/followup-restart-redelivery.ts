@@ -46,7 +46,18 @@ export function isRestartCutUndelivered(item: FollowupItem, now: number): boolea
   const reason = item.stateReason ?? '';
   const restartCut = reason === FOLLOWUP_SHUTDOWN_STOP_REASON || reason.startsWith(FOLLOWUP_RESTART_FREEZE_REASON);
   if (!restartCut || isFollowupDelivered(item)) return false;
+  // One that waits for its card's node has a day of its own, and its end is said in the thread ({@link isNodeWaitOver}).
+  if (item.nodeWaitSince !== undefined) return true;
   return now - item.enqueuedAt <= FOLLOWUP_RESTART_REDELIVERY_MAX_AGE_MS;
+}
+
+/**
+ * Whether a row waited a day for its card's offline node: nobody waits for it any more. A goal's opening waits as long
+ * as the goal.
+ */
+export function isNodeWaitOver(item: FollowupItem, now: number): boolean {
+  if (item.nodeWaitSince === undefined || item.message?.routeContext?.goalOpeningId !== undefined) return false;
+  return now - item.nodeWaitSince >= FOLLOWUP_RESTART_REDELIVERY_MAX_AGE_MS;
 }
 
 /** The plain text of a transcript message's content (string, or its text blocks). */

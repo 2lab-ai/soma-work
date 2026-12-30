@@ -4,6 +4,7 @@ import { buildSteerUserMessage } from '../../agent-runtime/turn-input-channel';
 import {
   FOLLOWUP_RESTART_REDELIVERY_MAX_AGE_MS,
   FOLLOWUP_SHUTDOWN_STOP_REASON,
+  isNodeWaitOver,
   isRestartCutUndelivered,
   restartCutVerdict,
   transcriptShowsRead,
@@ -67,6 +68,17 @@ describe('isRestartCutUndelivered', () => {
     expect(isRestartCutUndelivered(row({ enqueuedAt: NOW - FOLLOWUP_RESTART_REDELIVERY_MAX_AGE_MS - 1 }), NOW)).toBe(
       false,
     );
+  });
+
+  it('a row that waits for its card’s node: its day is the wait’s, not its age; a goal’s opening waits on', () => {
+    const DAY = FOLLOWUP_RESTART_REDELIVERY_MAX_AGE_MS;
+    const old = { enqueuedAt: NOW - 3 * DAY };
+    expect(isRestartCutUndelivered(row({ ...old, nodeWaitSince: NOW - 1 }), NOW)).toBe(true);
+    expect(isNodeWaitOver(row({ ...old, nodeWaitSince: NOW - DAY + 1 }), NOW)).toBe(false);
+    expect(isNodeWaitOver(row({ ...old, nodeWaitSince: NOW - DAY }), NOW)).toBe(true);
+    expect(isNodeWaitOver(row(old), NOW)).toBe(false); // it does not wait for a node
+    const message = { ...row().message, routeContext: { goalOpeningId: 'g' } };
+    expect(isNodeWaitOver(row({ ...old, nodeWaitSince: NOW - 2 * DAY, message }), NOW)).toBe(false);
   });
 });
 

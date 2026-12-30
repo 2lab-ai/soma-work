@@ -565,6 +565,7 @@ describe('numeric caps (C8)', () => {
       main.services.hub.openChannel(node.id, { ...TURN, turnId }).catch(() => undefined);
       await peer.next('open-channel');
     }
+    expect(main.services.hub.roomForTurns(node.id)).toBe(0);
     await expect(main.services.hub.openChannel(node.id, { ...TURN, turnId: 't3' })).rejects.toThrow(/too many/);
     await new Promise((r) => setTimeout(r, 200));
     expect(peer.frames.filter((f) => f.type === 'open-channel')).toHaveLength(2);
@@ -573,8 +574,10 @@ describe('numeric caps (C8)', () => {
   it('data connections per node: over the cap the new one is refused and the running one is left alone', async () => {
     const node = addNode();
     const peer = await accepted(node);
+    expect(main.services.userNodes.roomForTurns?.(node.id)).toBe(1);
     const one = main.services.hub.openChannel(node.id, { ...TURN, turnId: 'one' });
     const oneFrame = (await peer.next('open-channel')) as OpenChannelFrame;
+    expect(main.services.hub.roomForTurns(node.id)).toBe(0); // the one that is opening takes the place
     const two = main.services.hub.openChannel(node.id, { ...TURN, turnId: 'two' });
     two.catch(() => undefined);
     const twoFrame = (await peer.next('open-channel')) as OpenChannelFrame;
@@ -584,6 +587,7 @@ describe('numeric caps (C8)', () => {
     const running = await one;
     expect(await dialStatus(twoFrame.channelId, { authorization: `Bearer ${twoFrame.token}` })).toBe(503);
     await expect(two).rejects.toThrow(/too-many/);
+    expect(main.services.hub.roomForTurns(node.id)).toBe(0);
     await expect(main.services.hub.openChannel(node.id, { ...TURN, turnId: 'three' })).rejects.toThrow(/too many/);
     expect(running.isClosed).toBe(false);
     expect(lasting.readyState).toBe(WebSocket.OPEN);

@@ -293,6 +293,8 @@ export interface FollowupQueuePort {
   resumeItem(sessionKey: string, itemId: string, expectedEpoch: number): FollowupOpResult;
   /** Named `queued` rows back to `paused` — a `Send now` that released one and did not dispatch it. */
   parkItems(sessionKey: string, itemIds: readonly string[], reason: string): FollowupItem[];
+  /** The halt of the session's failed rows is lifted: a restart does not put it back. */
+  letGoOfFailed?(sessionKey: string): void;
 }
 
 export interface FollowupDispatcherDeps {
@@ -449,6 +451,11 @@ export class FollowupDispatcher {
    */
   clearDrainHalt(sessionKey: string, trigger: DrainHaltTrigger): void {
     if (!this.halts.delete(sessionKey)) return;
+    try {
+      this.deps.queue.letGoOfFailed?.(sessionKey);
+    } catch {
+      // Not saved: a restart puts the halt back, and the person lifts it again.
+    }
     this.deps.notify?.({ type: 'drain-resumed', sessionKey, trigger });
   }
 
@@ -569,8 +576,8 @@ export class FollowupDispatcher {
     if (!claimed.ok) {
       if (claimed.reason === undefined) {
         // The queue itself threw (durability refused the claim). Fail closed:
-        // halt rather than re-enter a claim that will throw again.
-        this.haltDrain(sessionKey, 'error', claimed.detail);
+        // halt rather than re-enter a claim that will throw again. No row failed, so none carries a Retry for it.
+        this.haltDrain(sessionKey, 'error', claimed.detail, true);
         return { status: 'idle', reason: 'halted', detail: claimed.detail };
       }
       const reason = claimed.reason === 'frozen' || claimed.reason === 'busy' ? claimed.reason : 'empty';
@@ -585,7 +592,12 @@ export class FollowupDispatcher {
       // No generation, no dispatch. Put the claim back and stop — an orphan
       // `claimed` item would block every later drain.
       const orphan = this.returnToQueue(sessionKey, item.id, 'claimed', opened.detail);
-      this.haltDrain(sessionKey, 'error', orphan ? `${opened.detail}; rollback failed: ${orphan}` : opened.detail);
+      this.haltDrain(
+        sessionKey,
+        'error',
+        orphan ? `${opened.detail}; rollback failed: ${orphan}` : opened.detail,
+        !orphan,
+      );
       return { status: 'aborted', itemId: item.id, detail: opened.detail };
     }
     const run = opened.run;
@@ -1496,6 +1508,14 @@ export class FollowupDispatcher {
     } catch {
       return fallback;
     }
+  }
+
+  /**
+   * Boot: the halt a failed row left in the last process, for the rows that were in the queue then. Its doors are the
+   * same (the row's Retry, a Resume).
+   */
+  restoreFailureHalt(sessionKey: string, detail: string): void {
+    this.haltDrain(sessionKey, 'error', detail);
   }
 
   private haltDrain(sessionKey: string, reason: DrainHaltReason, detail: string, withoutItem = false): void {

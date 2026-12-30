@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   FOLLOWUP_CANCEL_DEFAULT_REASON,
   FOLLOWUP_QUEUE_DEFAULT_CAPACITY,
@@ -1838,7 +1838,86 @@ describe('FollowupQueue cancelSteered (06 §3.4)', () => {
   });
 });
 
+describe('FollowupQueue setNodeWait — since when a row waits only for its card’s node', () => {
+  const setup = () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: 1_000 });
+    const save = vi.fn();
+    const queue = new FollowupQueue({ save });
+    const first = queue.enqueue(SESSION, event({ ts: '1.1' }));
+    if (first.status !== 'queued') throw new Error('setup failed');
+    const { id } = first.item;
+    const row = () => queue.get(SESSION, id) as FollowupItem;
+    return { queue, save, id, row };
+  };
+  afterEach(() => void vi.useRealTimers());
+
+  it('each queued row gets the time its wait began, with no new epoch, and no write when nothing changes', () => {
+    const { queue, save, row } = setup();
+    const { epoch, updatedAt } = row();
+    queue.setNodeWait(SESSION, true);
+    vi.setSystemTime(2_000);
+    queue.enqueue(SESSION, event({ ts: '1.2' }));
+    queue.setNodeWait(SESSION, true);
+    expect(queue.list(SESSION).map((item) => item.nodeWaitSince)).toEqual([1_000, 2_000]);
+    expect(row()).toMatchObject({ epoch, updatedAt });
+    save.mockClear();
+    queue.setNodeWait(SESSION, true);
+    queue.setNodeWait('C9:9.9', true);
+    expect(save).not.toHaveBeenCalled();
+    queue.setNodeWait(SESSION, false);
+    expect(queue.list(SESSION).map((item) => item.nodeWaitSince)).toEqual([undefined, undefined]);
+    expect(save).toHaveBeenCalledTimes(1);
+  });
+
+  it('goes on over an edit, a late file and a restart; a row a person sends on begins anew', () => {
+    const { queue, id, row } = setup();
+    queue.setNodeWait(SESSION, true);
+    vi.setSystemTime(2_000);
+    queue.editQueued(SESSION, id, row().epoch, '고침');
+    queue.attachFilesQueued(SESSION, id, row().epoch, []);
+    queue.parkItems(SESSION, [id], 'restart');
+    queue.settleRestartCut(SESSION, id, row().epoch, 'unread');
+    expect(row()).toMatchObject({ state: 'queued', nodeWaitSince: 1_000 });
+    queue.parkItems(SESSION, [id], 'a day');
+    queue.resumeItem(SESSION, id, row().epoch);
+    expect(row()).toMatchObject({ state: 'queued' });
+    expect(row().nodeWaitSince).toBeUndefined();
+  });
+});
+
+describe('FollowupQueue letGoOfFailed — a restart does not put the halt of a failed row back', () => {
+  it('marks the failed rows only, once, and a row that is retried begins anew', () => {
+    const save = vi.fn();
+    const queue = new FollowupQueue({ save });
+    queue.enqueue(SESSION, event({ ts: '1.1' }));
+    queue.enqueue(SESSION, event({ ts: '1.2' }));
+    const { id, epoch } = dispatchFirst(queue);
+    queue.settle(SESSION, id, epoch, 'failed', 'CLI died');
+    const before = queue.get(SESSION, id) as FollowupItem;
+    save.mockClear();
+    queue.letGoOfFailed(SESSION);
+    queue.letGoOfFailed(SESSION);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(queue.list(SESSION).map((item) => item.letGo)).toEqual([true, undefined]);
+    expect(queue.get(SESSION, id)).toMatchObject({ epoch: before.epoch, updatedAt: before.updatedAt });
+    queue.retry(SESSION, id, before.epoch);
+    expect(queue.get(SESSION, id)?.letGo).toBeUndefined();
+  });
+});
+
 describe('FollowupQueue editQueued (06 §3.4 Edit)', () => {
+  it('a row a restart put back stays marked so, edited or given a late file: the boot’s checks look for the mark', () => {
+    const queue = new FollowupQueue();
+    const first = queue.enqueue(SESSION, event({ ts: '1.1' }));
+    if (first.status !== 'queued') throw new Error('setup failed');
+    const [parked] = queue.parkItems(SESSION, [first.item.id], 'restart');
+    queue.settleRestartCut(SESSION, parked.id, parked.epoch, 'unread');
+    const row = () => queue.list(SESSION)[0];
+    expect(queue.editQueued(SESSION, parked.id, row().epoch, '고침').ok).toBe(true);
+    expect(queue.attachFilesQueued(SESSION, parked.id, row().epoch, []).ok).toBe(true);
+    expect(row()).toMatchObject({ stateReason: FOLLOWUP_REDELIVER_AFTER_RESTART_REASON, message: { text: '고침' } });
+  });
+
   it('rewrites the stored text of a queued item and bumps its epoch', () => {
     const queue = new FollowupQueue();
     const first = queue.enqueue(SESSION, event({ ts: '1.1', text: '배포 상태 알려줘' }));
