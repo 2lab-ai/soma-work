@@ -3,41 +3,60 @@
  * to the task as they said it, put there by the host; the model writes only what it adds, and the two are told apart.
  */
 
+import { DISPLAY_LANGS, type DisplayLang } from '@soma/common/i18n';
 import type { ChatOrder, ChatPost } from './store';
 
-export const DELIVERED = '[프로젝트 채팅에서 전달]';
-const SAID = '사용자가 채팅에 쓴 말 (그대로):';
-const PRESSED = '사용자가 프로젝트의 제안을 눌러 시작했습니다.';
-const ADDED = '프로젝트가 덧붙인 맥락:';
-const NO_LEAVE =
-  '채팅에서 한 답이라 머지 · 배포 · 삭제처럼 되돌릴 수 없는 일의 허락으로 보지 않습니다. 그런 일은 이 작업에서 사람에게 직접 확인을 받으세요.';
+/** What the host writes around the words, in the language of whoever they are from. */
+const FRAME: Record<DisplayLang, Record<'delivered' | 'said' | 'pressed' | 'added' | 'noLeave', string>> = {
+  ko: {
+    delivered: '[프로젝트 채팅에서 전달]',
+    said: '사용자가 채팅에 쓴 말 (그대로):',
+    pressed: '사용자가 프로젝트의 제안을 눌러 시작했습니다.',
+    added: '프로젝트가 덧붙인 맥락:',
+    noLeave:
+      '채팅에서 한 답이라 머지 · 배포 · 삭제처럼 되돌릴 수 없는 일의 허락으로 보지 않습니다. 그런 일은 이 작업에서 사람에게 직접 확인을 받으세요.',
+  },
+  en: {
+    delivered: '[From the project chat]',
+    said: 'What the person wrote in the chat (word for word):',
+    pressed: 'The person started this by pressing a suggestion of the project.',
+    added: 'Context the project added:',
+    noLeave:
+      'This was answered in the chat, so it is no permission for anything that cannot be undone, such as a merge, a deployment or a deletion. Ask a person in this task before you do that.',
+  },
+};
 const RULE = '\n\n---\n';
+/** A heading that tells the two parts apart, on a line of its own. */
+const ADDED_LINE = new RegExp(`^(?=(?:${DISPLAY_LANGS.map((lang) => FRAME[lang].added).join('|')})$)`, 'gm');
 
-/** What a task gets. */
-export function orderText(words: string, context?: string): string {
+/** What a task gets. `lang`: the display language of the person whose words they are, who reads it in the task. */
+export function orderText(words: string, context: string | undefined, lang: DisplayLang): string {
+  const { delivered, said, pressed, added } = FRAME[lang];
   // A suggestion that comes from no one's words: a person only pressed it.
-  const said = `${DELIVERED}\n\n${words.trim() ? `${SAID}\n${words.trim()}` : PRESSED}`;
+  const first = `${delivered}\n\n${words.trim() ? `${said}\n${words.trim()}` : pressed}`;
   // The last heading tells the two apart (`orderParts`): one that the context quotes is marked as quoted.
-  const added = context?.trim().replace(new RegExp(`^(?=${ADDED}$)`, 'gm'), '> ');
-  return added ? `${said}${RULE}${ADDED}\n${added}` : said;
+  const more = context?.trim().replace(ADDED_LINE, '> ');
+  return more ? `${first}${RULE}${added}\n${more}` : first;
 }
 
 /** An answer to a task's question: the person's words, and that they are no leave for what cannot be taken back. */
-export const answerText = (words: string): string => `${orderText(words)}${RULE}${NO_LEAVE}`;
+export const answerText = (words: string, lang: DisplayLang): string =>
+  `${orderText(words, undefined, lang)}${RULE}${FRAME[lang].noLeave}`;
 
 /** What a task was given: the person's words and what the project added to them, or undefined when it is no order. */
 export function orderParts(text: string): { words: string; added: string } | undefined {
-  const from = `${DELIVERED}\n\n`;
-  if (!text.startsWith(from)) return undefined;
-  const body = text.slice(from.length);
+  const frame = DISPLAY_LANGS.map((lang) => FRAME[lang]).find(({ delivered }) => text.startsWith(`${delivered}\n\n`));
+  if (!frame) return undefined;
+  const { delivered, said, added, noLeave } = frame;
+  const body = text.slice(delivered.length + 2);
   // By the host's own headings: the person's words may have a rule in them too.
-  const at = [`${RULE}${ADDED}\n`, `${RULE}${NO_LEAVE}`].map((mark) => body.lastIndexOf(mark)).filter((n) => n >= 0);
+  const at = [`${RULE}${added}\n`, `${RULE}${noLeave}`].map((mark) => body.lastIndexOf(mark)).filter((n) => n >= 0);
   const end = at.length ? Math.min(...at) : body.length;
-  const said = body.slice(0, end);
-  const added = body.slice(end + RULE.length);
+  const first = body.slice(0, end);
+  const more = body.slice(end + RULE.length);
   return {
-    words: said.startsWith(`${SAID}\n`) ? said.slice(SAID.length + 1) : said,
-    added: added.startsWith(`${ADDED}\n`) ? added.slice(ADDED.length + 1) : added,
+    words: first.startsWith(`${said}\n`) ? first.slice(said.length + 1) : first,
+    added: more.startsWith(`${added}\n`) ? more.slice(added.length + 1) : more,
   };
 }
 
@@ -45,12 +64,19 @@ export function orderParts(text: string): { words: string; added: string } | und
 export const saidIn = (text: string): string => orderParts(text)?.words ?? text;
 
 /** What went before, for a new task that goes on with one that cannot be opened again. */
-export function earlierTaskText(task: {
-  title: string;
-  request: string;
-  result: string;
-  links: { url: string }[];
-}): string {
+export function earlierTaskText(
+  task: { title: string; request: string; result: string; links: { url: string }[] },
+  lang: DisplayLang,
+): string {
+  if (lang === 'en') {
+    return [
+      'The earlier task cannot be opened again, so its work goes on in this new one. What is on record of it:',
+      `- Title: ${task.title || task.request}`,
+      `- Request: ${task.request}`,
+      `- Result: ${task.result || 'none on record'}`,
+      ...task.links.map((link) => `- Link: ${link.url}`),
+    ].join('\n');
+  }
   return [
     '앞서 하던 작업을 다시 열 수 없어 새 작업으로 이어 갑니다. 앞 작업의 기록:',
     `- 제목: ${task.title || task.request}`,

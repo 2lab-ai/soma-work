@@ -49,6 +49,8 @@ let vault: ProjectVault;
 let chats: ProjectChats;
 /** What outlives the bot: Slack's threads and the tasks in them. */
 let slack: Map<string, ProjectTaskView>;
+/** The language people here read. */
+let reads: 'ko' | 'en';
 let arrived: { order: ChatOrder; files: string[] }[];
 let waits: Map<string, TaskWait>;
 let goingOn: Set<string>;
@@ -147,6 +149,7 @@ function bot(): ProjectChats {
       return leave.get(post.id);
     },
     nameOf: (userId) => ({ [OWNER]: 'Owner', [GUEST]: 'Guest' })[userId] ?? userId,
+    langOf: () => reads,
     account: async () => ({ env: {}, model: 'm' }),
     think: async (input) => {
       turns.push(input);
@@ -234,6 +237,7 @@ beforeEach(async () => {
   findOrder = undefined;
   reopen = async (_project, taskId) => ({ ok: true, taskId });
   script = () => 'ok';
+  reads = 'ko';
   chats = bot();
   await chats.boot();
   chats.open(project.id);
@@ -252,6 +256,17 @@ describe('a message is not a new task (O2, O5, O6)', () => {
     expect(arrived).toEqual([]);
     expect(last()).toMatchObject({ text: 'It is Tuesday.', by: 'project' });
     expect(posts()[0].state).toBe('answered');
+  });
+
+  it('a task gets the host’s own words in the language of whoever asked for it', async () => {
+    reads = 'en';
+    script = async ({ call }) => {
+      await call('start_task', { title: 'Review A', context: 'Only A is yours.' });
+      return 'Started.';
+    };
+    await say('Review A, please.');
+    expect(arrived[0].order.text).toMatch(/^\[From the project chat\]\n/);
+    expect(arrived[0].order.text).not.toMatch(/[가-힣]/);
   });
 
   it('two pieces of work are two tasks at once, each with the words as they were written', async () => {

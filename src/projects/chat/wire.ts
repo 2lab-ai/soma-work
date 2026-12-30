@@ -94,6 +94,7 @@ export function startProjectChats(wiring: ChatWiring): ProjectChats {
     reopen: (project, taskId, by) => reopenProjectTask(project.id, taskId, by),
     leaveFor,
     nameOf: ownerNameOf,
+    langOf: (userId) => userSettingsStore.getUserDisplayLanguage(userId),
     account: async (userId) => {
       await assertLlmuxAnswers();
       return buildQueryEnv({ llmuxTenant: await userTenantKey(userId) });

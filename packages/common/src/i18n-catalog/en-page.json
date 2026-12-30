@@ -2727,7 +2727,7 @@
   "삭제했거나, 만든 사람이 공개하지 않기로 했거나, 프로젝트 기능을 껐습니다.": "It was deleted, the person who made it stopped sharing it, or projects were turned off.",
   "허락을 기다리는 지시": "Instructions waiting to be allowed",
   "크론잡": "Cron jobs",
-  "공개와 허락": "Sharing and access",
+  "공개와 허락": "Sharing",
   "정한 때마다 시키는 일": "Work done on a schedule",
   "크론잡 더하기": "Add a cron job",
   "정한 때가 되면 이 프로젝트의 작업으로 실행합니다. 지침과 메모리를 읽고 시작하고, 더한 사람의 계정과 비용으로 실행합니다.": "Runs as a task of this project when its time comes. It reads the instructions and memory first, and runs with the account and cost of whoever added it.",

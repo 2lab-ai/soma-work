@@ -80,7 +80,7 @@ export class OrderDesk {
     const { task: _closed, ...rest } = input;
     const given = await this.once(project, {
       ...rest,
-      context: [earlierTaskText(task), context].filter(Boolean).join('\n\n'),
+      context: [earlierTaskText(task, this.host.langOf(input.userId)), context].filter(Boolean).join('\n\n'),
       about: isPrivate(task) ? [...about, task.taskId] : about,
     });
     return given.state === 'refused'
@@ -119,11 +119,12 @@ export class OrderDesk {
       return { state: 'refused', message, limited: true };
     }
     const about = [...read];
+    const lang = this.host.langOf(input.userId);
     const { order, made } = this.chat.beginOrder({
       ...given,
       key,
       how: task ? 'again' : 'new',
-      text: answers ? answerText(input.words) : orderText(input.words, context),
+      text: answers ? answerText(input.words, lang) : orderText(input.words, context, lang),
       ...(task ? { taskId: task.taskId } : {}),
       ...(answers ? { answers } : {}),
       ...(about.length ? { about } : {}),

@@ -129,7 +129,7 @@ describe('a task of a project, read beside its chat', () => {
 
   it('what was said, whole: the person’s words apart from what the project added, and the bot’s own turns as a line', async () => {
     const { orderText } = await import('../../projects/chat/words');
-    ask('a', { rawContent: orderText('Fix it\n\n---\nboth', 'Only the page.'), clientRef: 'o-1' });
+    ask('a', { rawContent: orderText('Fix it\n\n---\nboth', 'Only the page.', 'ko'), clientRef: 'o-1' });
     say('b', { rawContent: 'Done.\n\nTwo files.' });
     ask('c', { rawContent: '# Go on\nwith the goal', origin: { by: 'system' }, userId: undefined });
     say('d', { rewoundAt: 5 });

@@ -93,6 +93,7 @@ describe('a project’s chat', () => {
       reopen: async () => ({ ok: false, message: 'no' }),
       leaveFor: () => leave,
       nameOf: (user) => user,
+      langOf: () => 'ko',
       account: async () => ({ env: {}, model: 'm' }),
       think: (input) => think(input),
       changed: (projectId) => active.projectChatChanged(projectId, false),

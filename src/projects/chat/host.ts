@@ -63,6 +63,7 @@ export interface ChatHostDeps {
   reopen: ChatHost['reopen'];
   leaveFor: ChatHost['leaveFor'];
   nameOf(userId: string): string;
+  langOf: ChatHost['langOf'];
   account(userId: string): Promise<{ env: HostToolTurnInput['env'] }>;
   modelOf(project: Project, userId: string): Pick<HostToolTurnInput, 'model' | 'effort'>;
   think(input: Parameters<ChatHost['think']>[0]): Promise<HostToolTurnResult>;
@@ -246,6 +247,7 @@ export function createChatHost(deps: ChatHostDeps): ChatHost {
     reopen: deps.reopen,
     leaveFor: deps.leaveFor,
     nameOf: deps.nameOf,
+    langOf: deps.langOf,
     account: async (project, userId) => ({ ...(await deps.account(userId)), ...deps.modelOf(project, userId) }),
     think: deps.think,
     changed: (projectId) => deps.heard(projectId, false),

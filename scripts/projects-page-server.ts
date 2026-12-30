@@ -7,6 +7,7 @@
  * The project's chat is the real one with the bot's own host (`createChatHost`); the threads are stand-ins: a task it
  * starts or instructs works for `TASK_MS` (6 s) and answers with a line of its own. The chat thinks with `CHAT_MODEL`
  * through the llmux at `ANTHROPIC_BASE_URL`; without it a small script answers, and nothing leaves the machine.
+ * `PAGE_LANG=en`: the people read English, and get the pages in it.
  *
  * Run from the repo root (it prints `READY {…}` with a sign-in URL and the ids once it listens):
  *   SOMA_CONFIG_DIR=$(mktemp -d) CONVERSATION_VIEWER_PORT=33991 CONVERSATION_VIEWER_TOKEN=tok \
@@ -52,7 +53,10 @@ async function main() {
     });
   }
 
-  for (const user of [OWNER, OTHER]) userSettingsStore.setUserProjects(user, true);
+  for (const user of [OWNER, OTHER]) {
+    userSettingsStore.setUserProjects(user, true);
+    if (process.env.PAGE_LANG === 'en') userSettingsStore.setUserDisplayLanguage(user, 'en');
+  }
   const vault = projectVault();
   const make = (input: Parameters<typeof vault.create>[1], owner = OWNER) => {
     const made = vault.create(owner, input);
@@ -518,6 +522,7 @@ async function main() {
       reopen: (at, taskId, by) => reopenProjectTask(at.id, taskId, by),
       leaveFor,
       nameOf: (user) => names[user] ?? user,
+      langOf: (user) => userSettingsStore.getUserDisplayLanguage(user),
       // With a real model through llmux or not at all (rules/auth.md).
       account: async () => {
         if (model) await assertLlmuxAnswers();
@@ -554,7 +559,7 @@ async function main() {
       session.title,
     );
     const id = session.conversationId;
-    const first = orderText(session.initialInstruction ?? '', '다른 작업과 파일이 겹치지 않습니다.');
+    const first = orderText(session.initialInstruction ?? '', '다른 작업과 파일이 겹치지 않습니다.', 'ko');
     // Put there as they are: an answer that is recorded is summarised by a model, and these are only an example.
     const turns = (await recorder.getConversation(id))?.turns ?? [];
     const put = (role: 'user' | 'assistant', rawContent: string) =>

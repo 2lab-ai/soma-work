@@ -368,7 +368,11 @@ describe('projectBoard', () => {
       line([
         {
           projectId: project.id,
-          message: { projectId: project.id, taskTitle: 'Paint it', text: orderText('the rocket needs paint', 'Blue.') },
+          message: {
+            projectId: project.id,
+            taskTitle: 'Paint it',
+            text: orderText('the rocket needs paint', 'Blue.', 'ko'),
+          },
         },
       ]);
       expect(board().tasks[0]).toMatchObject({ title: 'Paint it', request: 'the rocket needs paint' });

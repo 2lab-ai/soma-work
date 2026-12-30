@@ -250,7 +250,7 @@ span.ch-chip { padding-right: 12px; cursor: default; }
 #ch-about:empty, #ch-note:empty { display: none; }
 /* ── Tasks ── */
 .pp-tabs { grid-area: tabs; display: flex; align-items: center; gap: 2px; padding: 8px 12px; border-left: 1px solid var(--border); border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; }
-.pp-tabs button { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 30px; padding: 0 14px; border: 0; border-radius: 8px; background: none; color: var(--ib-text-2); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; }
+.pp-tabs button { display: flex; flex: none; align-items: center; justify-content: center; gap: 6px; min-height: 30px; padding: 0 12px; white-space: nowrap; border: 0; border-radius: 8px; background: none; color: var(--ib-text-2); font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; }
 .pp-tabs button[aria-selected="true"] { background: var(--ib-seg-on); color: var(--ib-text); font-weight: 600; box-shadow: var(--ib-shadow); }
 /* The chat needs no tab where it has a place of its own. */
 @media (min-width: 900px) { #pp-tab-chat { display: none; } }
