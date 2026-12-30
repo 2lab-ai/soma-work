@@ -786,6 +786,14 @@ export class InstructionApprovals {
       }
     }
     if (request.status !== 'approved') return;
+    // Said yes to for one task: while the thread was told, another one may have taken its place there.
+    if (request.taskId && !this.stillThere(request, this.deps.getSession(request.sessionKey))) {
+      const gone = withNotes(resolvedDm, ['그사이 이 스레드에서 다른 작업이 시작되어 전달하지 않았습니다']);
+      for (const ref of this.dmRefsOf(request)) {
+        await this.bestEffort('DM failure note', () => this.deps.updateDm?.(ref, gone));
+      }
+      return;
+    }
     // Started in order without waiting for each turn to finish: the first takes
     // the session, the rest queue behind it as ordinary follow-ups.
     const runs = request.held.map((held) =>

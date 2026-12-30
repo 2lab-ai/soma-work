@@ -72,8 +72,9 @@ PJ_ACTS.chMore = async function (btn) {
 function chStore() {
   return 'soma-project-chat:' + _pjMe + ':' + _pp.id;
 }
+// Whether it is there now.
 function chKeep() {
-  if (!_pjMe) return;
+  if (!_pjMe) return false;
   var box = pjEl('ch-composer');
   var kept = {
     text: (box && box.value) || '',
@@ -83,12 +84,38 @@ function chKeep() {
   try {
     if (!kept.text && !kept.sending.length) localStorage.removeItem(chStore());
     else localStorage.setItem(chStore(), JSON.stringify(kept));
-  } catch (_e) {}
+    return true;
+  } catch (_e) { return false; }
 }
+function chKept(key) {
+  try { return JSON.parse(localStorage.getItem(key) || 'null') || {}; } catch (_e) { return {}; }
+}
+// Before this it was kept for whoever used the browser. Whose it is nobody can tell any more: it is shown to nobody and
+// goes nowhere by itself, until somebody asks for it or puts it away.
+function chOldStore() {
+  return 'soma-project-chat:' + _pp.id;
+}
+function chOldWords() {
+  var kept = chKept(chOldStore());
+  var sending = Array.isArray(kept.sending) ? kept.sending : [];
+  return sending.map(function (s) { return s && s.text; }).concat(kept.text).filter(function (words) { return typeof words === 'string' && !!words; }).join('\n\n');
+}
+function chOldGone() {
+  try { localStorage.removeItem(chOldStore()); } catch (_e) {}
+  chPaint();
+}
+PJ_ACTS.chOldTake = function () {
+  var box = pjEl('ch-composer');
+  box.value = tsBoth(chOldWords(), box.value || '');
+  // Only what is kept here by now is taken from there.
+  if (chKeep()) chOldGone();
+  box.focus();
+};
+PJ_ACTS.chOldDrop = async function () {
+  if (await confirmDialog({ title: '전에 쓰던 글을 지울까요?', body: '이 브라우저에서 이 프로젝트에 쓰다 만 글입니다. 지우면 되돌릴 수 없습니다.', action: '지우기', danger: true })) chOldGone();
+};
 function chRestore() {
-  var kept = null;
-  try { kept = JSON.parse(localStorage.getItem(chStore()) || 'null'); } catch (_e) {}
-  kept = kept || {};
+  var kept = chKept(chStore());
   var text = typeof kept.text === 'string' ? kept.text : '';
   var sending = Array.isArray(kept.sending) ? kept.sending : [];
   for (var i = 0; i < sending.length; i++) {
@@ -360,8 +387,9 @@ function chPaintField() {
     box._chData = key;
     box.data = data;
   }
-  pjPaint(pjEl('ch-about'), ppArchived() || !guest ? '' : admin ? '<p>관리자 모드라서 묻지 않고 바로 답합니다. 지시한 작업의 허락 목록에 내 이름이 올라갑니다.</p>'
-    : '<p>프로젝트를 만든 ' + esc(ppOwnerName()) + '님에게 먼저 묻습니다. 허락하면 내 계정과 비용으로 답하고 작업을 시킵니다.</p>' + (_pjAdmin ? peAdminBtn() : ''));
+  var old = !_pjMe || ppArchived() || !chOldWords() ? '' : '<p>' + '이 브라우저에 전에 쓰다 만 글이 있습니다. 누가 썼는지는 알 수 없습니다.' + '</p><button type="button" class="ui-btn is-sm" data-act="chOldTake">' + '불러오기' + '</button><button type="button" class="ui-btn is-sm" data-act="chOldDrop">' + '지우기' + '</button>';
+  pjPaint(pjEl('ch-about'), old + (ppArchived() || !guest ? '' : admin ? '<p>관리자 모드라서 묻지 않고 바로 답합니다. 지시한 작업의 허락 목록에 내 이름이 올라갑니다.</p>'
+    : '<p>프로젝트를 만든 ' + esc(ppOwnerName()) + '님에게 먼저 묻습니다. 허락하면 내 계정과 비용으로 답하고 작업을 시킵니다.</p>' + (_pjAdmin ? peAdminBtn() : '')));
 }
 PJ_ACTS.chOpen = function (el) {
   tsOpen(el.getAttribute('data-task'));
@@ -382,8 +410,6 @@ function chWhose() {
 }
 function chInit() {
   var box = pjEl('ch-composer');
-  // It was kept for whoever used this browser: nobody can tell any more whose it is.
-  try { localStorage.removeItem('soma-project-chat:' + _pp.id); } catch (_e) {}
   box.addEventListener('ui-submit', function (e) {
     if (ppArchived()) { e.preventDefault(); return; }
     chSay(e.detail.text, e.detail.files);

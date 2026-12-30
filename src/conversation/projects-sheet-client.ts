@@ -247,33 +247,36 @@ function tsStored(taskId) {
   if (!kept.again || typeof kept.again.text !== 'string') kept.again = null;
   return kept;
 }
+// Whether it is there now: a browser that is full keeps nothing more.
 function tsStore(taskId, change) {
-  if (!_ts.me) return;
+  if (!_ts.me) return false;
   var kept = tsStored(taskId);
   change(kept);
   var key = 'soma-project-task:' + _ts.me + ':' + _pp.id + ':' + taskId;
   try {
     if (!kept.text && !kept.sending.length && !kept.again) localStorage.removeItem(key);
     else localStorage.setItem(key, JSON.stringify(kept));
-  } catch (_e) {}
+    return true;
+  } catch (_e) { return false; }
 }
 // The thread's card is another by now: what was written to the one before is here, to be sent or put away by its writer.
 function tsInherit(t) {
   ((t && t.earlier) || []).forEach(function (id) {
     var old = tsStored(id);
     var draft = _ts.drafts[id];
-    delete _ts.drafts[id];
     var text = (draft && draft.text) || old.text;
     var files = (draft && draft.files) || [];
+    // Where it was is emptied only once it is here.
+    if ((text || old.sending.length) && !tsStore(t.taskId, function (kept) {
+      kept.text = tsBoth(text, kept.text);
+      kept.sending = old.sending.concat(kept.sending);
+    })) return;
+    delete _ts.drafts[id];
     if (files.length) {
       var now = _ts.drafts[t.taskId] || (_ts.drafts[t.taskId] = { text: tsStored(t.taskId).text, files: [] });
       now.files = files.concat(now.files || []);
     }
     if (!text && !old.sending.length) return;
-    tsStore(t.taskId, function (kept) {
-      kept.text = tsBoth(text, kept.text);
-      kept.sending = old.sending.concat(kept.sending);
-    });
     if (text && _ts.drafts[t.taskId]) _ts.drafts[t.taskId].text = tsBoth(text, _ts.drafts[t.taskId].text);
     tsStore(id, function (kept) { kept.text = ''; kept.sending = []; });
   });
@@ -287,7 +290,7 @@ function tsKeepText(taskId, text) {
 }
 function tsKeepItem(taskId, item) {
   tsStore(taskId, function (kept) {
-    kept.sending = kept.sending.filter(function (s) { return s.id !== item.id; }).concat({ id: item.id, text: item.text, at: item.at, files: item.files.map(function (f) { return f.name; }) });
+    kept.sending = kept.sending.filter(function (s) { return s.id !== item.id; }).concat({ id: item.id, asks: item.asks, text: item.text, at: item.at, from: item.from, files: item.files.map(function (f) { return f.name; }) });
   });
 }
 function tsForget(taskId, ids) {
@@ -303,7 +306,7 @@ function tsKept(taskId) {
     if (pjFind(known, 'id', s.id) || pjFind(posts, 'ref', s.id)) return;
     var names = (Array.isArray(s.files) ? s.files : []).map(String);
     // The files themselves are gone with the page.
-    var item = { id: s.id, text: s.text, at: Number(s.at) || Date.now(), files: [], lost: names, by: _ts.me, state: 'failed', error: names.length ? '보냈는지 확인하지 못했습니다. 작업에 없으면 파일을 다시 붙여 보내 주세요' : '보냈는지 확인하지 못했습니다' };
+    var item = { id: s.id, asks: s.asks || s.id, text: s.text, at: Number(s.at) || Date.now(), from: s.from, files: [], lost: names, by: _ts.me, state: 'failed', error: names.length ? '보냈는지 확인하지 못했습니다. 작업에 없으면 파일을 다시 붙여 보내 주세요' : '보냈는지 확인하지 못했습니다' };
     tsHeld(item, (_ts.talks[taskId] || {}).held);
     known.push(item);
   });
@@ -311,8 +314,6 @@ function tsKept(taskId) {
 }
 // Who is here is known only a moment after the page: what they had written comes back then, beside what they write already.
 function tsWhose() {
-  // Someone else has signed in: nothing here is theirs.
-  if (_ts.me && _ts.me !== _pjMe) { location.reload(); return; }
   if (_ts.me === _pjMe) return;
   _ts.me = _pjMe;
   chWhose();
@@ -350,7 +351,10 @@ function tsSay(text, files, from) {
   // The same words again, with their files: under the number they had, so that they are taken once.
   var again = tsStored(t.taskId).again;
   if (again) tsStore(t.taskId, function (kept) { kept.again = null; });
-  var item = { id: again && again.text === text && tsNames(again.files) === tsNames((files || []).map(function (f) { return f.name; })) ? again.id : chNewId(), from: from, text: text, files: files || [], at: Date.now(), state: 'sending', error: '', by: _ts.me };
+  var same = !!again && again.text === text && tsNames(again.files) === tsNames((files || []).map(function (f) { return f.name; }));
+  var id = same ? again.id : chNewId();
+  // One that was let in and got lost has had its answer: it asks under another number, or it would get that one again.
+  var item = { id: id, asks: same && again.answered ? chNewId() : id, from: from, text: text, files: files || [], at: Date.now(), state: 'sending', error: '', by: _ts.me };
   (_ts.sending[t.taskId] || (_ts.sending[t.taskId] = [])).push(item);
   _ts.follow = true;
   tsKeepItem(t.taskId, item);
@@ -380,7 +384,7 @@ async function tsPost(taskId, key, item) {
     if (_ts.at === taskId) tsPaint();
     return;
   }
-  var r = await apiWrite('POST', '/api/dashboard/session/' + encodeURIComponent(key) + '/command', { message: item.text, attachments: files, clientRef: item.id, requestId: item.id, task: taskId, by: item.by, after: item.from }, CH_WAIT_MS);
+  var r = await apiWrite('POST', '/api/dashboard/session/' + encodeURIComponent(key) + '/command', { message: item.text, attachments: files, clientRef: item.id, requestId: item.asks, task: taskId, by: item.by, after: item.from }, CH_WAIT_MS);
   if (r.ok && r.data && r.data.sameWork) { tsGiveBack(taskId, item, '같은 작업이 이미 진행 중이거나 대기 중이라 시작하지 않았습니다. 그래도 시작하려면 Slack 스레드에서 누르세요'); return; }
   // An answer that broke off on its way is none.
   if (r.ok && !(r.data && r.data.ok)) r = { ok: false, status: 0, error: '답을 끝까지 받지 못했습니다' };
@@ -441,7 +445,7 @@ PJ_ACTS.tsRewrite = function (btn) {
   var lost = item.state === 'lost' || (item.state === 'failed' && item.lost && item.lost.length);
   var names = (item.lost || []).concat(item.files.map(function (f) { return f.name; }));
   tsGiveBack(_ts.at, item, '');
-  if (lost) tsStore(_ts.at, function (kept) { kept.again = { id: item.id, text: item.text, files: names }; });
+  if (lost) tsStore(_ts.at, function (kept) { kept.again = { id: item.id, text: item.text, files: names, answered: item.state === 'lost' }; });
   tsFocus();
 };
 PJ_ACTS.tsForgo = function (btn) {

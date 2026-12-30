@@ -17,6 +17,10 @@ const KEY = 'C0WORK-100.000';
 let test: TestVault;
 let project: Project;
 let released: string[];
+/** The task the thread has, what the owner's message was changed to, and what happens while the thread is told. */
+let inThread = 't-project';
+let rewritten: string[] = [];
+let onNotice = () => {};
 const savedAdmins = process.env.ADMIN_USERS;
 
 const session = (taskId: string, extra: object = {}) => ({
@@ -31,14 +35,14 @@ const session = (taskId: string, extra: object = {}) => ({
 function approvals(): InstructionApprovals {
   return new InstructionApprovals({
     storeFile: path.join(test.dir, 'instruction-approvals.json'),
-    getSession: () => session('t-project') as never,
+    getSession: () => session(inThread) as never,
     saveSessions: () => {},
     // Everybody is trusted by everybody.
     isTrusted: () => true,
     trust: () => {},
     postOwnerDm: async () => ({ channel: 'D0OWNER', ts: '1' }),
-    updateDm: async () => {},
-    postThreadNotice: async () => {},
+    updateDm: async (_ref, message) => void rewritten.push(message.text),
+    postThreadNotice: async () => onNotice(),
     release: async (request) => void released.push(request.requestId),
     broadcast: () => {},
   });
@@ -51,6 +55,9 @@ beforeEach(() => {
   project = test.project(OWNER);
   test.join(project, 't-project');
   released = [];
+  rewritten = [];
+  inThread = 't-project';
+  onNotice = () => {};
 });
 
 afterEach(() => {
@@ -111,6 +118,25 @@ describe('InstructionApprovals.allows in a project’s task', () => {
     expect(
       gate.allows({ sessionKey: KEY, session: session('t-ordinary', { approvedInstructors: [] }), ...words }),
     ).toBe(true);
+  });
+
+  it('does not hand the words to another task that takes the thread while it is told of the owner’s yes', async () => {
+    const gate = approvals();
+    const { requestId } = await gate.hold({
+      sessionKey: KEY,
+      session: session('t-project') as never,
+      senderId: OTHER,
+      project: { id: project.id, taskId: 't-project' },
+      instruction: { kind: 'message', ts: '101.000', text: 'go', at: 1, event: { user: OTHER, channel: 'C0WORK' } },
+    });
+    onNotice = () => {
+      inThread = 't-second';
+    };
+    const answer = gate.answer({ requestId, decision: 'approve_project', actor: OWNER, surface: 'slack' });
+    if (!answer.ok) throw new Error(answer.reason);
+    await answer.done;
+    expect(released).toEqual([]);
+    expect(rewritten.pop()).toContain('다른 작업이 시작되어 전달하지 않았습니다');
   });
 
   it('says what became of what somebody sent from a page, by the page’s number, and to nobody else', async () => {

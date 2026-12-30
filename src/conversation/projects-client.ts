@@ -14,6 +14,8 @@ var _pjAdmin = false;
 // Who is signed in, by their Slack id; onMe hears it once it is known.
 var _pjMe = '';
 var _pjOnMe = null;
+// Someone else has signed in since: nothing goes out of this page any more, also when it is not left.
+var _pjOther = false;
 // What a press on [data-act="name"] does: PJ_ACTS.name(element).
 var PJ_ACTS = Object.create(null);
 
@@ -43,9 +45,15 @@ async function refreshCsrfToken() {
     var res = await fetch('/auth/me', { signal: stop.signal });
     if (!res.ok) return;
     var data = await res.json();
+    var who = (data.user && data.user.slackUserId) || '';
+    if (_pjMe && who !== _pjMe) {
+      _pjOther = true;
+      location.reload();
+      return;
+    }
     _csrfToken = data.csrfToken || '';
     _pjAdmin = data.isAdmin === true;
-    _pjMe = (data.user && data.user.slackUserId) || '';
+    _pjMe = who;
     if (_pjOnMe) _pjOnMe();
     if (data.user && data.user.name) {
       _appBarAccount = { name: data.user.name, href: '/login' };
@@ -81,6 +89,9 @@ function pjRead(url) {
 // Every write: CSRF token, admin-mode header, one more try after a token refresh. That first try was refused at the
 // door (403 on the token), so nothing ran twice.
 async function apiWrite(method, url, payload, waitMs) {
+  // What this person began is not the next one's to finish.
+  var others = { ok: false, status: 409, data: null, error: '그사이 다른 계정으로 로그인해서 보내지 않았습니다' };
+  if (_pjOther) return others;
   var body = payload === undefined ? undefined : JSON.stringify(payload);
   function init() {
     var h = { 'X-Admin-Mode': adminModeOn() ? 'on' : 'off' };
@@ -90,10 +101,8 @@ async function apiWrite(method, url, payload, waitMs) {
   }
   var r = await pjFetch(url, init(), waitMs);
   if (r.status === 403 && /CSRF/i.test(String(r.error))) {
-    var who = _pjMe;
     await refreshCsrfToken();
-    // Someone else has signed in: what this person began is not theirs to finish.
-    if (who && who !== _pjMe) return { ok: false, status: 409, data: null, error: '그사이 다른 계정으로 로그인해서 보내지 않았습니다' };
+    if (_pjOther) return others;
     r = await pjFetch(url, init(), waitMs);
   }
   return r;
