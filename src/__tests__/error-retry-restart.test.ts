@@ -75,19 +75,37 @@ describe('#351 persistence: pending error retry survives save/load', () => {
     expect(restored?.pendingRetryTimer).toBeUndefined();
   });
 
-  it('keeps the stopped subagents of a resume that never reached the model, well-formed ones only', () => {
+  it('keeps what a resume that never reached the model still owes, and since when it waits; well-formed refs only', () => {
     const agent = { n: 3, taskId: 'agent-1', type: 'general-purpose', description: 'Build it' };
+    const followup = { id: 'C1:171.010', epoch: 4 };
     const writer = new SessionRegistry();
     const session = writer.createSession('U1', 'Tester', 'C1', '171.009');
     session.sessionId = 'sess-9';
     session.pendingRetryAt = Date.now() + 60_000;
     session.pendingRetrySessionId = 'sess-9';
-    session.pendingRetryDetail = { stoppedAgents: [agent, { n: 'x', taskId: 5 } as any, null as any] };
+    session.pendingRetryDetail = {
+      stoppedAgents: [
+        agent,
+        { n: 'x', taskId: 5 } as any,
+        null as any,
+        { n: 0, taskId: 'agent-2' },
+        { n: 1.5, taskId: 'agent-3' },
+        { n: 2, taskId: ' ' },
+      ],
+      followups: [followup, null as any, { id: 7, epoch: 1 } as any, { id: 'C1:1', epoch: 'x' } as any],
+      forGoal: true,
+      nodeAwaySince: 1_700_000_000_000,
+    };
     writer.saveSessions();
 
     const reader = new SessionRegistry();
     reader.loadSessions();
-    expect(reader.getSession('C1', '171.009')?.pendingRetryDetail?.stoppedAgents).toEqual([agent]);
+    expect(reader.getSession('C1', '171.009')?.pendingRetryDetail).toEqual({
+      stoppedAgents: [agent],
+      followups: [followup],
+      forGoal: true,
+      nodeAwaySince: 1_700_000_000_000,
+    });
   });
 
   it('drops the pending retry of a session put to sleep on load (sleepers are never auto-resumed)', () => {

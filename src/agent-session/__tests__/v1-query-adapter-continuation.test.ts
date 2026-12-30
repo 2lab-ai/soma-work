@@ -131,6 +131,31 @@ describe('V1QueryAdapter.startWithContinuation', () => {
   });
 
   // Trace: S2, 3b — resetSession calls handler
+  it('a turn refused because the node is away says whether an earlier turn took the prompt to the model', async () => {
+    const refusal = { success: false, messageCount: 0, retryAfterMs: 30_000, nodeAway: true, handled: false };
+    const goesOn = {
+      success: true,
+      messageCount: 1,
+      turnCollector: createCollectorWithContinuation({ prompt: 'continue' }),
+    };
+    const refusedAfter = (...before: unknown[]) => {
+      const execute = vi.fn();
+      for (const result of [...before, refusal]) execute.mockResolvedValueOnce(result);
+      return new V1QueryAdapter({
+        streamExecutor: { execute } as any,
+        executeParams: createMockExecuteParams(),
+        turnRunner: mockRunner,
+      }).startWithContinuation('Resume', {
+        shouldContinue: (result) => {
+          const cont = result.continuation as any;
+          return cont ? { continue: true, prompt: cont.prompt } : { continue: false };
+        },
+      });
+    };
+    await expect(refusedAfter()).rejects.toMatchObject({ nodeAway: true, resumeStarted: false });
+    await expect(refusedAfter(goesOn)).rejects.toMatchObject({ nodeAway: true, resumeStarted: true });
+  });
+
   it('calls onResetSession when continuation has resetSession', async () => {
     let callCount = 0;
     mockExecutor = {

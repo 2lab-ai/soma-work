@@ -376,7 +376,8 @@ export class V1QueryAdapter implements IAgentSession {
         if (!executeResult.handled) {
           throw Object.assign(
             new Error('StreamExecutor returned success=false'),
-            executeResult.nodeAway ? { nodeAway: true } : {},
+            // `resumeStarted`: a turn before this one took the prompt (and the stopped subagents it names) to the model.
+            executeResult.nodeAway ? { nodeAway: true, resumeStarted: !options.isFirstDispatchTurn } : {},
           );
         }
       }

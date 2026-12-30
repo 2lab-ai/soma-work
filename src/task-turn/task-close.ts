@@ -49,13 +49,11 @@ export function createDashboardCloseHandler(deps: DashboardCloseDeps): (sessionK
   /** #854 — the epic's running children stop first (marked closed by it); a child's close is its epic's event. */
   function closeTree(session: ConversationSession, sessionKey: string): void {
     if (session.kind === 'epic' && session.taskId) {
-      const running = deps
-        .getChildTasks(session.taskId)
-        .flatMap((c) => {
-          const key = deps.keyOf(c);
-          return key ? [key] : [];
-        })
-        .filter((key) => deps.isRunning(key));
+      // A child with an armed error auto-retry runs again by itself (it may wait a day for its node): it stops too.
+      const running = deps.getChildTasks(session.taskId).flatMap((c) => {
+        const key = deps.keyOf(c);
+        return key && (c.pendingRetryAt !== undefined || deps.isRunning(key)) ? [key] : [];
+      });
       for (const key of running) {
         try {
           deps.markClosedByParent(key);

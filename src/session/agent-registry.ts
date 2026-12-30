@@ -450,7 +450,14 @@ export function isStoppedAgentRef(raw: unknown): raw is StoppedAgentRef {
   if (!raw || typeof raw !== 'object') return false;
   const r = raw as Record<string, unknown>;
   const text = (v: unknown) => v === undefined || typeof v === 'string';
-  return typeof r.n === 'number' && typeof r.taskId === 'string' && text(r.type) && text(r.description);
+  return (
+    Number.isSafeInteger(r.n) &&
+    (r.n as number) > 0 &&
+    typeof r.taskId === 'string' &&
+    r.taskId.trim() !== '' &&
+    text(r.type) &&
+    text(r.description)
+  );
 }
 
 /** At most this many stopped agents are carried to the resume (the newest). */

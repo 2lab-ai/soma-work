@@ -216,6 +216,25 @@ describe('a user’s own node card in the Claude handler', () => {
     expect(handed).toEqual([SESSION_KEY]);
   });
 
+  it('offline at the channel, a card that ran there before: marked as at the gate — a resume waits for the node', async () => {
+    const pinned = () => {
+      const session = card();
+      session.nodePlacement = { ...(session.nodePlacement as NonNullable<typeof session.nodePlacement>), pinnedAt: 1 };
+      return session;
+    };
+    const refusedAtChannel = (offline: boolean) => () =>
+      (async function* () {
+        if (offline) noteNodeOfflineBeforeSpawn(SESSION_KEY);
+        throw new Error('the remote channel closed before the CLI exited (node node_mine is not online)');
+      })();
+    const session = pinned();
+    expect(await runTurn(session, OWNER, refusedAtChannel(true))).toMatchObject({ nodeAway: true });
+    expect(session.nodePlacement?.pinnedAt).toBe(1);
+    expect(handed).toEqual([]);
+    // Not known to have sent nothing: the error it was.
+    expect(await runTurn(pinned(), OWNER, refusedAtChannel(false))).not.toHaveProperty('nodeAway');
+  });
+
   it('a channel failure that is not offline-before-the-spawn falls back to nothing', async () => {
     const session = card();
     await runTurn(session, OWNER, () =>

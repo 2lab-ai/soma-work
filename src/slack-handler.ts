@@ -472,10 +472,11 @@ async function rollbackTranscriptReader(
 
 /**
  * What an armed error auto-retry of a node card waits for, and since when: `away` — the node is offline; `held` — it is
- * there but has not confirmed the lost turn's CLI gone; `settling` — it just came back, one more look.
+ * there but has not confirmed the lost turn's CLI gone; `busy` — another turn of the card runs (the owner's, ending
+ * healthy, retires the retry); `settling` — it just came back, one more look.
  */
 interface NodeRetryWait {
-  readonly on: 'away' | 'held' | 'settling';
+  readonly on: 'away' | 'held' | 'busy' | 'settling';
   readonly since: number;
 }
 
@@ -1200,8 +1201,10 @@ export class SlackHandler {
       onSdkSessionDropped: (args: { sessionKey: string; turnEpoch?: number; sdkSessionId?: string }) =>
         this.reopenReadAfterDroppedSession(args),
       // 06 §6.12 — a healthy model turn carried the transcript: the reads in it are final.
-      onTurnCompleted: (args: { sessionKey: string; turnEpoch?: number }) =>
-        this.confirmReadSteers(args.sessionKey, args.turnEpoch),
+      onTurnCompleted: (args: { sessionKey: string; turnEpoch?: number; byOwner?: true }) => {
+        this.confirmReadSteers(args.sessionKey, args.turnEpoch);
+        if (args.byOwner) this.retireErrorRetry(args.sessionKey);
+      },
     });
     // What a running turn knows the moment the CLI's frame arrives — ahead of
     // the stream the executor renders, which runs seconds behind the CLI under
@@ -2020,7 +2023,7 @@ export class SlackHandler {
       // retry of its own) is reopened once for the rows the restart kept from running. Never a
       // person's refusal — `authorization` / `blocked` halts stay theirs (#879 R3, astra P1).
       const halt = dispatcher?.drainHalt(sessionKey);
-      if (opts.lastCheck && halt?.reason === 'error') {
+      if (opts.lastCheck && halt?.reason === 'error' && !this.isNodeRetryArmed(this.canonicalFollowupKey(sessionKey))) {
         this.logger.warn('Reopening a lane an error halted, once, for follow-ups a restart kept from running', {
           sessionKey,
           detail: halt.detail,
@@ -2037,7 +2040,8 @@ export class SlackHandler {
   /**
    * Drain each idle session of `keys`. Skipped, and left to what comes next: a busy one (its running
    * turn's end drains it), one whose goal is being judged (the eval's continuation carries the rows —
-   * steered in when it reaches the model), and a halted lane — a person reopens a halt (A16), or, for
+   * steered in when it reaches the model), a node card whose error auto-retry is armed (sent now they would meet the
+   * node that retry waits for; its run carries them), and a halted lane — a person reopens a halt (A16), or, for
    * an error no row carries, the lane's next healthy run (#1278); the rows stay queued, and the
    * session's next turn still gets the steer-back ones.
    */
@@ -2047,9 +2051,9 @@ export class SlackHandler {
     let started = 0;
     for (const sessionKey of [...keys]) {
       if (dispatcher.isBusy(sessionKey) || this.requestCoordinator.isRequestActive(sessionKey)) continue;
-      const goal = this.claudeHandler?.getSessionByKey?.(this.canonicalFollowupKey(sessionKey))?.goal as
-        | { pendingEval?: unknown }
-        | undefined;
+      const canonicalKey = this.canonicalFollowupKey(sessionKey);
+      if (this.isNodeRetryArmed(canonicalKey)) continue;
+      const goal = this.claudeHandler?.getSessionByKey?.(canonicalKey)?.goal as { pendingEval?: unknown } | undefined;
       if (goal?.pendingEval) continue;
       const halt = dispatcher.drainHalt(sessionKey);
       if (halt) {
@@ -4015,7 +4019,12 @@ export class SlackHandler {
       if (retryAfterMs) {
         const currentSession = this.claudeHandler.getSession(activeChannel, activeThreadTs);
         const retryCount = currentSession?.errorRetryCount ?? 0;
-        const nodeAway = (error as { nodeAway?: boolean }).nodeAway === true;
+        if (this.stoppedWhilePreparing(currentSession, preparingSinceStop)) {
+          // Stopped after the failed turn let go of its controller: there was nothing to abort and no retry to drop yet.
+          this.logger.info('Auto-retry not scheduled — a person stopped the session', { threadTs: activeThreadTs });
+          return { result: 'interrupted', reason: 'user-stop' };
+        }
+        const { nodeAway, resumeStarted } = error as { nodeAway?: boolean; resumeStarted?: boolean };
         this.logger.info('Scheduling auto-retry after recoverable error', {
           channelId: activeChannel,
           threadTs: activeThreadTs,
@@ -4030,17 +4039,27 @@ export class SlackHandler {
         // keep their own budget and are the only ones that set
         // lastErrorContext). Persisted with the marker below (#351).
         if (currentSession) {
-          currentSession.pendingRetryDetail = {
-            attempt: currentSession.lastErrorContext
-              ? currentSession.fileAccessRetryCount
-              : currentSession.errorRetryCount,
-            maxAttempts: StreamExecutor.MAX_ERROR_RETRIES,
-            reason: retryReasonLine(error),
-            // The refused resume never told the model of the subagents the restart stopped: its retry does.
-            ...(nodeAway && event.routeContext?.stoppedAgents
-              ? { stoppedAgents: event.routeContext.stoppedAgents }
-              : {}),
-          };
+          const resumeRun = this.followupResumeRun.get(
+            options.slotKey ?? this.claudeHandler.getSessionKey(activeChannel, activeThreadTs),
+          );
+          currentSession.pendingRetryDetail = nodeAway
+            ? {
+                // No attempt was spent. What the refused resume was to tell the model and to carry on, its retry does.
+                reason: SlackHandler.NODE_AWAY_REASON,
+                ...(event.routeContext?.stoppedAgents && !resumeStarted
+                  ? { stoppedAgents: event.routeContext.stoppedAgents }
+                  : {}),
+                ...(resumeRun && resumeRun.turnEpoch === options.turnEpoch ? { followups: resumeRun.items } : {}),
+                // It may wait a day: work of a goal that is paused or ended meanwhile does not go on.
+                ...(currentSession.goal?.status === 'active' ? { forGoal: true } : {}),
+              }
+            : {
+                attempt: currentSession.lastErrorContext
+                  ? currentSession.fileAccessRetryCount
+                  : currentSession.errorRetryCount,
+                maxAttempts: StreamExecutor.MAX_ERROR_RETRIES,
+                reason: retryReasonLine(error),
+              };
         }
         // Schedule retry after delay using autoResumeSession pattern; the due
         // time is persisted so a restart before it fires can re-arm it (#351).
@@ -7212,6 +7231,19 @@ export class SlackHandler {
     if (changed) this.persistReadRecord();
   }
 
+  /**
+   * The owner's turn finished healthy: it carried the conversation on, and an error auto-retry still armed would do that
+   * work once more. A message that was refused or failed ends nothing, nor does a guest's question or a host turn.
+   */
+  private retireErrorRetry(sessionKey: string): void {
+    const session = this.claudeHandler.getSessionByKey?.(sessionKey);
+    if (session?.pendingRetryAt === undefined) return;
+    this.clearPendingErrorRetry(session);
+    this.claudeHandler.saveSessions();
+    this.claudeHandler.broadcastSessionUpdate?.();
+    this.logger.info('Dropped the armed error auto-retry — the owner’s turn carried the work on', { sessionKey });
+  }
+
   /** A deleted session runs no turn again: its reads leave the record and their files go. */
   private dropReadSteersOfSession(sessionKey: string): void {
     let changed = false;
@@ -10188,7 +10220,14 @@ export class SlackHandler {
   /** An error auto-retry due while its node card cannot run yet: how often it looks again (ms). */
   private static readonly NODE_WAIT_CHECK_MS = 60_000;
   /** … and how long it waits for each {@link NodeRetryWait} before the turn runs and says what is wrong (ms). */
-  private static readonly NODE_WAIT_MAX_MS = { away: 24 * 60 * 60_000, held: 10 * 60_000, settling: 60_000 } as const;
+  private static readonly NODE_WAIT_MAX_MS = {
+    away: 24 * 60 * 60_000,
+    held: 10 * 60_000,
+    busy: 24 * 60 * 60_000,
+    settling: 60_000,
+  } as const;
+  /** What the card says of a retry that waits for its node. */
+  private static readonly NODE_AWAY_REASON = '노드 오프라인';
 
   /** 재개 대기 (2026-12-01) — a session this boot did not resume: an unclean end across a host boot, or a damaged sessions.json. */
   private static readonly RESUME_HELD_NOTICE =
@@ -10869,7 +10908,10 @@ export class SlackHandler {
         delayMs,
         session.lastErrorContext,
         // This process holds nothing for a CLI the node may still be ending: once the node is there, look once more.
-        session.nodePlacement === undefined ? undefined : { on: 'away', since: now },
+        // The day it waits for the node is counted from before the restart.
+        session.nodePlacement === undefined
+          ? undefined
+          : { on: 'away', since: Math.min(session.pendingRetryDetail?.nodeAwaySince ?? now, now) },
       );
       rearmed++;
     }
@@ -10931,7 +10973,8 @@ export class SlackHandler {
    * cannot run: the retry stays armed and looks again (`nodeRetryWait`) — a
    * refused turn would end the card's work on an error nobody retries. `waited`:
    * what it waited for at its last look. A person's stop drops it
-   * (`noteSessionStop`).
+   * (`noteSessionStop`), and so does a turn of the owner that ends healthy
+   * (`retireErrorRetry`).
    */
   private scheduleErrorRetry(
     target: { channelId: string; threadTs?: string; ownerId: string },
@@ -10965,20 +11008,47 @@ export class SlackHandler {
         });
         return;
       }
-      const wait = freshSession.nodePlacement && this.nodeRetryWait(freshSession, target, waited);
-      if (wait) {
-        this.logger.info('Error auto-retry waits for the card’s node', { channelId, threadTs, on: wait.on });
+      const dropReason =
+        freshSession.state === 'SLEEPING'
+          ? 'session is asleep' // as at boot (`resumePendingErrorRetries`): a person wakes it, never a retry
+          : // Another goal that runs now is no reason: its drive was left to this retry (`isNodeRetryArmed`).
+            freshSession.pendingRetryDetail?.forGoal && freshSession.goal?.status !== 'active'
+            ? 'no goal runs any more'
+            : undefined;
+      if (dropReason) {
+        this.logger.info('Dropping the due error auto-retry', { channelId, threadTs, reason: dropReason });
+        this.clearPendingErrorRetry(freshSession);
+        this.claudeHandler.saveSessions();
+        this.claudeHandler.broadcastSessionUpdate?.();
+        return;
+      }
+      // While the bot stops no turn starts: the saved retry is the next process's.
+      const stopping = !this.followupAdmission().allowed;
+      const wait = stopping ? waited : freshSession.nodePlacement && this.nodeRetryWait(freshSession, target, waited);
+      if (stopping || wait) {
+        this.logger.info(
+          stopping ? 'Error auto-retry left to the next process' : 'Error auto-retry waits for the card’s node',
+          { channelId, threadTs, on: wait ? wait.on : undefined },
+        );
         const next = SlackHandler.NODE_WAIT_CHECK_MS;
-        this.scheduleErrorRetry(target, Date.now() + next, next, errorContext, wait);
+        this.scheduleErrorRetry(target, Date.now() + next, next, errorContext, wait || undefined);
         this.claudeHandler.broadcastSessionUpdate?.(); // the card shows the new time
         return;
       }
-      const stoppedAgents = freshSession.pendingRetryDetail?.stoppedAgents;
+      const { stoppedAgents, followups } = freshSession.pendingRetryDetail ?? {};
+      const nodeWaitOver = freshSession.nodePlacement !== undefined && cardNodeState(freshSession) === 'away';
       const again = {
         ...target,
         ...(stoppedAgents ? { stoppedAgents } : {}),
-        ...(freshSession.nodePlacement && cardNodeState(freshSession) === 'away' ? { nodeWaitOver: true } : {}),
+        ...(nodeWaitOver ? { nodeWaitOver: true } : {}),
       };
+      const keyOf = () => this.claudeHandler.getSessionKey(channelId, threadTs);
+      // This is the resume the restart's follow-ups waited for (`claimFollowupResume`).
+      if (followups?.length) {
+        this.followupResumeMark.set(keyOf(), { cause: 'restart', at: Date.now(), items: followups });
+      }
+      // The last try: refused again, the goal waits for a person instead of trying once more itself.
+      if (nodeWaitOver) (this.goalErrorResumeSpent ??= new Set<string>()).add(keyOf());
       this.clearPendingErrorRetry(freshSession);
       this.claudeHandler.saveSessions();
       this.autoResumeSession(again, undefined, errorContext)
@@ -10996,7 +11066,10 @@ export class SlackHandler {
     // Store handle for cancellation on session reset
     if (session) {
       session.pendingRetryTimer = timer;
-      if (session.pendingRetryAt !== dueAt || session.pendingRetrySessionId !== sessionIdAtSchedule) {
+      const nodeAwaySince = waited?.on === 'away' ? waited.since : undefined;
+      const newWait = session.pendingRetryDetail?.nodeAwaySince !== nodeAwaySince;
+      if (newWait) session.pendingRetryDetail = { ...session.pendingRetryDetail, nodeAwaySince };
+      if (newWait || session.pendingRetryAt !== dueAt || session.pendingRetrySessionId !== sessionIdAtSchedule) {
         session.pendingRetryAt = dueAt;
         session.pendingRetrySessionId = sessionIdAtSchedule;
         this.claudeHandler.saveSessions();
@@ -11022,9 +11095,11 @@ export class SlackHandler {
         ? 'away'
         : getClaudeChildProcessRegistry().heldTurnsOf(sessionKey).length > 0
           ? 'held'
-          : last?.on === 'away'
-            ? 'settling'
-            : undefined;
+          : this.occupancy.driven(sessionKey)
+            ? 'busy'
+            : last?.on === 'away'
+              ? 'settling'
+              : undefined;
     if (!on) return undefined;
     const wait: NodeRetryWait = last?.on === on ? last : { on, since: Date.now() };
     return Date.now() - wait.since < SlackHandler.NODE_WAIT_MAX_MS[on] ? wait : undefined;

@@ -60,6 +60,12 @@ describe('dashboard close of a Slack epic or child (#854)', () => {
     expect(r.deps.terminate).toHaveBeenCalledTimes(1);
   });
 
+  it('S-E1b — a child whose error auto-retry is armed stops too: it would run again by itself', async () => {
+    const r = rig(epic, [kids[0], { ...kids[1], pendingRetryAt: 1 }, kids[2]]);
+    await r.close('C1-1.0');
+    expect(r.order).toEqual(['closing:C1-1.0', 'mark:C1-3.0', 'abort:C1-3.0', 'terminate']);
+  });
+
   it('S-E2 — a mark that cannot be saved is logged; the child is still stopped and the epic closed', async () => {
     const r = rig(epic, kids, ['C1-2.0']);
     r.deps.markClosedByParent.mockImplementation(() => {

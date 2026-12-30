@@ -111,6 +111,7 @@ import { getAvailablePersonas, PromptBuilder } from './prompt-builder';
 import { resolveNodeDispatch } from './remote-node-dispatch';
 import {
   bindPendingPlacementRepo,
+  cardNodeState,
   fallBackToMain,
   nodeOfflineFallbackText,
   nodeRunStarted,
@@ -2792,6 +2793,9 @@ export class ClaudeHandler implements TurnSteeringPort {
               sessionKey,
             });
             this.sessionRegistry.saveSessions();
+          } else if (['away', 'online'].includes(cardNodeState(session) ?? '')) {
+            // The gate's refusal, a moment later (it may even be back by now): a resume waits for the node.
+            (error as { nodeAway?: boolean }).nodeAway = true;
           }
         }
         // Attach stderr content to error so downstream handlers can inspect it

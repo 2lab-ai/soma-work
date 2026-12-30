@@ -26,6 +26,7 @@
 import { LOG_DETAIL } from '@soma/slack/output-flags';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runAgentStreamFromSdk } from '../../../agent-runtime/claude-code/stream-runner';
+import { NodeTurnUnavailableError } from '../../../agent-runtime/node-placement';
 
 /** Same SDKMessage → AgentStreamEvent bridge the sibling suite uses. */
 function toAgentEvents(sdkStream: AsyncIterable<any>): AsyncIterable<any> {
@@ -793,6 +794,39 @@ describe('failed /compact does not re-arm auto-compact (compact retry loop)', ()
  * 2026-11-03 12:44:03 → 12:46:22Z). Like a turn with a continuation (#391),
  * it keeps the session working until the replay takes over.
  */
+describe('a resume that compacts first, refused because its card’s node is away', () => {
+  it('has one way on: the retry writes the prompt again, the one put aside is not sent, compaction is not paused', async () => {
+    const rec = createDispatchRecorder();
+    const refused = () =>
+      // biome-ignore lint/correctness/useYield: the turn is refused before its first event
+      (async function* () {
+        throw new NodeTurnUnavailableError('노드가 오프라인입니다', { nodeAway: true });
+      })();
+    const run = async (autoResume: boolean) => {
+      const session = thresholdSession();
+      const say = vi.fn().mockResolvedValue({ ts: 'msg_ts' });
+      const result = await new StreamExecutor(createDeps(refused as any, rec.fn)).execute({
+        ...executeParams(session, say, '/compact'),
+        autoResume,
+      });
+      return { result, session };
+    };
+
+    const resume = await run(true);
+    expect(resume.result).toMatchObject({ success: false, retryAfterMs: 30_000, nodeAway: true });
+    expect(rec.fn).not.toHaveBeenCalled();
+    expect(resume.session.pendingUserText).toBeNull();
+    expect(resume.session.pendingEventContext).toBeNull();
+    expect(resume.session.compactPendingDispatches ?? []).toEqual([]);
+    expect(resume.session.autoCompactSuppressedUntilMs).toBeUndefined();
+
+    // A person's message put aside is theirs: it is sent, as before, and nothing else resumes it.
+    const person = await run(false);
+    expect(person.result.retryAfterMs).toBeUndefined();
+    expect(rec.fn).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('a /compact turn with a replay waiting is not the end of the work (#891)', () => {
   beforeEach(() => {
     vi.clearAllMocks();

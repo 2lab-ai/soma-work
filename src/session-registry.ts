@@ -719,8 +719,8 @@ function settleIncidentAttemptOnLoad(session: ConversationSession): { attemptId:
 
 /**
  * A persisted `pendingRetryDetail` back as the session carries it — finite
- * counts, a string reason and well-formed agent refs only; anything else is
- * dropped (disk JSON is untrusted shape).
+ * counts, a string reason and well-formed agent and follow-up refs only;
+ * anything else is dropped (disk JSON is untrusted shape).
  */
 function restorePendingRetryDetail(raw: unknown): ConversationSession['pendingRetryDetail'] {
   if (!raw || typeof raw !== 'object') return undefined;
@@ -730,7 +730,12 @@ function restorePendingRetryDetail(raw: unknown): ConversationSession['pendingRe
     attempt: count(r.attempt),
     maxAttempts: count(r.maxAttempts),
     reason: typeof r.reason === 'string' ? r.reason : undefined,
+    forGoal: r.forGoal === true ? true : undefined,
+    nodeAwaySince: count(r.nodeAwaySince),
     ...(Array.isArray(r.stoppedAgents) ? { stoppedAgents: r.stoppedAgents.filter(isStoppedAgentRef) } : {}),
+    ...(Array.isArray(r.followups)
+      ? { followups: r.followups.filter((f) => typeof f?.id === 'string' && Number.isSafeInteger(f.epoch)) }
+      : {}),
   };
 }
 

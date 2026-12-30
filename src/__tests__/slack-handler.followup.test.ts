@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetAdminUsersCache } from '../admin-utils';
 import { getClaudeChildProcessRegistry } from '../agent-runtime/claude-child-process-registry';
+import { TurnResultCollector } from '../agent-session/turn-result-collector';
 
 // No autoskills — keeps the dispatch text free of <invoked_skills> noise.
 vi.mock('../slack/autoskill-fire', () => ({
@@ -2784,7 +2785,12 @@ describe('SlackHandler — follow-up queue host', () => {
       await vi.advanceTimersByTimeAsync(30_000 + 5 * MIN);
       expect(resume).not.toHaveBeenCalled();
       expect(registrySession.pendingRetryAt).toBeGreaterThan(Date.now());
-      expect(registrySession.pendingRetryDetail).toEqual({ attempt: 1, maxAttempts: 3, reason: 'lost' });
+      expect(registrySession.pendingRetryDetail).toEqual({
+        attempt: 1,
+        maxAttempts: 3,
+        reason: 'lost',
+        nodeAwaySince: expect.any(Number),
+      });
       expect(registrySession.errorRetryCount).toBe(1);
 
       online = true;
@@ -2885,17 +2891,37 @@ describe('SlackHandler — follow-up queue host', () => {
       const agent = { n: 1, taskId: 'agent-7', type: 'general-purpose' };
       let runs: any[];
       let goalDriver: ReturnType<typeof vi.fn>;
+      /** What happens inside the next turn, before it ends. */
+      let during: ((params: any) => unknown) | undefined;
 
       /** The real boot pass, resume, turn and adapter; the executor refuses a turn while the node is away. */
       const restart = async () => {
         delete handlerAny.autoResumeSession;
         delete handlerAny.createAgentSession;
         runs = [];
+        during = undefined;
+        const { deps } = handlerAny.streamExecutor;
         handlerAny.streamExecutor = {
-          deps: {},
+          deps,
           execute: vi.fn(async (params: any) => {
             runs.push({ online, autoResume: params.autoResume, text: params.text });
-            if (online) return { success: true, messageCount: 1 };
+            const now = during;
+            during = undefined;
+            // As the real executor: a turn that ends with no text while its run holds the slot keeps the goal for later.
+            if (registrySession.goal) handlerAny.followupSlotHeldGoalSessions = new Set([SESSION_KEY]);
+            if (online) {
+              const run = { sessionKey: SESSION_KEY, turnEpoch: params.followupTurnEpoch };
+              deps.onTurnReachedModel(run);
+              const outcome = await now?.(params);
+              if (outcome === 'fails') return { success: false, messageCount: 0, handled: true };
+              if (outcome) return outcome;
+              deps.onTurnCompleted({
+                ...run,
+                ...(params.isUserInput && params.user === 'U_OWNER' ? { byOwner: true } : {}),
+              });
+              return { success: true, messageCount: 1 };
+            }
+            await now?.(params);
             return params.autoResume
               ? { success: false, messageCount: 0, retryAfterMs: 30_000, nodeAway: true, handled: false }
               : { success: false, messageCount: 0, handled: true };
@@ -2913,6 +2939,18 @@ describe('SlackHandler — follow-up queue host', () => {
         await handler.notifyCrashRecovery();
         handler.resumeActiveGoals();
         handler.resumePendingErrorRetries();
+        await vi.advanceTimersByTimeAsync(0);
+      };
+
+      /** The bot starts again while the retry waits: what this process kept in memory is gone, what is saved is not. */
+      const restartAgain = () => {
+        clearTimeout(registrySession.pendingRetryTimer);
+        registrySession.pendingRetryTimer = undefined;
+        handlerAny.followupResumeMark.clear();
+        handler.resumePendingErrorRetries();
+      };
+      const write = async (text: string, over: Record<string, unknown> = {}) => {
+        void handler.handleMessage(message({ ts: `${Date.now() / 1000}`, text, ...over }), say());
         await vi.advanceTimersByTimeAsync(0);
       };
 
@@ -2949,6 +2987,230 @@ describe('SlackHandler — follow-up queue host', () => {
         await vi.advanceTimersByTimeAsync(72 * 60 * MIN);
         expect(runs.map((r) => r.autoResume)).toEqual([true, false]);
         expect(registrySession.pendingRetryAt).toBeUndefined();
+      });
+
+      it('the day is one day, however often the bot restarts meanwhile', async () => {
+        online = false;
+        await restart();
+        await vi.advanceTimersByTimeAsync(12 * 60 * MIN);
+        restartAgain();
+        await vi.advanceTimersByTimeAsync(11 * 60 * MIN);
+        restartAgain();
+        await vi.advanceTimersByTimeAsync(50 * MIN);
+        expect(runs).toHaveLength(1);
+        await vi.advanceTimersByTimeAsync(20 * MIN);
+        expect(runs.map((r) => r.autoResume)).toEqual([true, false]);
+        expect(registrySession.pendingRetryAt).toBeUndefined();
+      });
+
+      it('refused on that last try, the goal waits for a person: the goal loop does not try once more', async () => {
+        online = false;
+        registrySession.goal = { goalId: 'g1', status: 'active', objective: '릴리즈', epoch: 0, continuationCount: 1 };
+        await restart();
+        await vi.advanceTimersByTimeAsync(25 * 60 * MIN);
+        expect(runs).toHaveLength(2);
+        expect(goalDriver).not.toHaveBeenCalled();
+        expect(registrySession.goal.phase).toMatchObject({ kind: 'stopped', why: 'resume-failed' });
+      });
+
+      it('the card says it waits for the node, not an attempt it did not spend', async () => {
+        online = false;
+        registrySession.errorRetryCount = 3;
+        await restart();
+        expect(registrySession.pendingRetryDetail).toEqual({
+          reason: '노드 오프라인',
+          stoppedAgents: [agent],
+          nodeAwaySince: expect.any(Number),
+        });
+      });
+
+      it('refused later, on its own continuation: the retry waits too, and names no subagent a second time', async () => {
+        const restarted = restart();
+        during = () => {
+          online = false; // the resume told the model, its background work goes on, and the node leaves
+          const turnCollector = new TurnResultCollector();
+          turnCollector.onEndTurn({ reason: 'end_turn', timestamp: Date.now() });
+          turnCollector.setContinuation({ prompt: '작업 B의 결과를 확인하라' });
+          return { success: true, messageCount: 1, turnCollector };
+        };
+        await restarted;
+        expect(runs).toHaveLength(2);
+        expect(registrySession.pendingRetryAt).toBeDefined();
+        online = true;
+        await vi.advanceTimersByTimeAsync(3 * MIN);
+        expect(runs).toHaveLength(3);
+        expect(runs[0].text).toContain('agent-7');
+        expect(runs[2].text).not.toContain('agent-7');
+      });
+
+      it('a follow-up the restart cut after the model read it is carried on by the delayed resume, a later restart included', async () => {
+        const queue = handlerAny.getFollowupQueue();
+        const cut = (ts: string, reason: string) => {
+          queue.enqueue(SESSION_KEY, message({ ts, text: `지시 ${ts}` }));
+          const { item } = queue.claimNext(SESSION_KEY);
+          const sent = queue.markDispatched(SESSION_KEY, item.id, item.epoch).item;
+          queue.markDelivered(SESSION_KEY, sent.id, sent.epoch);
+          queue.markInterrupted(SESSION_KEY, sent.id, sent.epoch, reason);
+          return () => queue.get(SESSION_KEY, sent.id).state;
+        };
+        const left = cut('555.001', '실행이 중단되었습니다 (user-stop)'); // its owner's to decide, before and after
+        const carried = cut('555.002', '실행이 중단되었습니다 (shutdown)');
+        online = false;
+        await restart();
+        await vi.advanceTimersByTimeAsync(3 * 60 * MIN);
+        restartAgain();
+        await vi.advanceTimersByTimeAsync(3 * 60 * MIN);
+        expect(carried()).toBe('uncertain');
+
+        online = true;
+        let atModel: string | undefined;
+        during = () => {
+          atModel = carried();
+        };
+        await vi.advanceTimersByTimeAsync(3 * MIN);
+        expect(runs).toHaveLength(2);
+        expect(atModel).toBe('dispatched');
+        expect(carried()).toBe('resolved');
+        expect(left()).toBe('uncertain');
+      });
+
+      it('a follow-up the model had not read waits with the retry: no boot check sends it to the absent node', async () => {
+        const queue = handlerAny.getFollowupQueue();
+        queue.enqueue(SESSION_KEY, message({ ts: '555.003', text: '이것도 해 줘' }));
+        const { item } = queue.claimNext(SESSION_KEY);
+        const sent = queue.markDispatched(SESSION_KEY, item.id, item.epoch).item;
+        queue.markInterrupted(SESSION_KEY, sent.id, sent.epoch, '실행이 중단되었습니다 (shutdown)');
+        const cut = queue.get(SESSION_KEY, sent.id);
+        expect(queue.settleRestartCut(SESSION_KEY, cut.id, cut.epoch, 'unread').ok).toBe(true);
+        handlerAny.followupRestartRequeued.add(SESSION_KEY);
+        online = false;
+        await restart();
+        expect(handler.sweepRestartRequeuedFollowups()).toBe(0);
+        expect(handler.sweepRestartRequeuedFollowups({ lastCheck: true })).toBe(0);
+        expect(handlerAny.followupDispatcher.drainHalt(SESSION_KEY)?.reason).toBe('error'); // not reopened either
+        // The halt a refused resume leaves is not saved: a second start has none, and its checks leave the row too.
+        handlerAny.followupDispatcher.halts.clear();
+        expect(handler.sweepRestartRequeuedFollowups()).toBe(0);
+        await vi.advanceTimersByTimeAsync(5 * MIN);
+        expect(runs).toHaveLength(1);
+        expect(queue.get(SESSION_KEY, cut.id).state).toBe('queued');
+
+        online = true;
+        await vi.advanceTimersByTimeAsync(3 * MIN);
+        expect(runs[1].autoResume).toBe(true);
+        expect(runs[2].text).toContain('이것도 해 줘');
+        expect(queue.get(SESSION_KEY, cut.id).state).toBe('resolved');
+      });
+
+      it('the owner’s message carried the work on: the retry is dropped, on disk too', async () => {
+        online = false;
+        await restart();
+        online = true;
+        claudeHandler.saveSessions.mockClear();
+        await write('이어서 끝내 줘');
+        expect(runs).toHaveLength(2);
+        expect(registrySession.pendingRetryAt).toBeUndefined();
+        expect(claudeHandler.saveSessions).toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(10 * MIN);
+        expect(runs).toHaveLength(2);
+      });
+
+      it('a person’s message the absent node refused ends nothing: the retry goes on waiting', async () => {
+        online = false;
+        await restart();
+        await write('이어서 끝내 줘');
+        expect(runs.map((r) => r.autoResume)).toEqual([true, false]);
+        online = true;
+        await vi.advanceTimersByTimeAsync(10 * MIN);
+        expect(runs.map((r) => r.autoResume)).toEqual([true, false, true]);
+      });
+
+      it('a cron job or a guest’s question that ran healthy meanwhile did other work: the retry still goes on', async () => {
+        online = false;
+        await restart();
+        online = true;
+        await write('매일 요약', { synthetic: true, routeContext: { cronFire: true } });
+        await write('지금 뭐 해?', { user: 'U_GUEST' });
+        expect(runs.map((r) => r.text)).toEqual([expect.anything(), '매일 요약', '지금 뭐 해?']);
+        expect(registrySession.pendingRetryAt).toBeDefined();
+        await vi.advanceTimersByTimeAsync(3 * MIN);
+        expect(runs.map((r) => r.autoResume)).toEqual([true, false, false, true]);
+      });
+
+      it.each([
+        ['paused', 1, () => ({ ...registrySession.goal, status: 'paused' })],
+        ['deleted', 1, () => undefined],
+        // Its drive was left to the armed retry: dropped too, nothing would start the new goal.
+        ['replaced by another that runs', 2, () => ({ ...registrySession.goal, goalId: 'g2' })],
+      ])('its goal was %s while it waited, and the bot restarted again: %i turn(s)', async (_how, turns, then) => {
+        online = false;
+        registrySession.goal = { goalId: 'g1', status: 'active', objective: '릴리즈', epoch: 0, continuationCount: 1 };
+        await restart();
+        await vi.advanceTimersByTimeAsync(5 * MIN);
+        registrySession.goal = then();
+        restartAgain();
+        online = true;
+        await vi.advanceTimersByTimeAsync(10 * MIN);
+        expect(runs).toHaveLength(turns);
+        expect(registrySession.pendingRetryAt).toBeUndefined();
+        registrySession.goal = undefined;
+      });
+
+      it('while their turn runs the retry waits, and goes on when that turn failed', async () => {
+        online = false;
+        await restart();
+        online = true;
+        const gate = deferred<string>();
+        const started = write('이어서 끝내 줘');
+        during = () => gate.promise;
+        await started;
+        await vi.advanceTimersByTimeAsync(20 * MIN);
+        expect(runs).toHaveLength(2);
+        expect(registrySession.pendingRetryAt).toBeGreaterThan(Date.now());
+        gate.resolve('fails');
+        await vi.advanceTimersByTimeAsync(5 * MIN);
+        expect(runs.map((r) => r.autoResume)).toEqual([true, false, true]);
+      });
+
+      it('a person stopped it as its refused turn was ending: no retry is armed', async () => {
+        online = false;
+        const restarted = restart();
+        during = () => handlerAny.requestCoordinator.abortSession(SESSION_KEY, 'user-stop');
+        await restarted;
+        await vi.advanceTimersByTimeAsync(0);
+        expect(runs).toHaveLength(1);
+        expect(registrySession.pendingRetryAt).toBeUndefined();
+        online = true;
+        await vi.advanceTimersByTimeAsync(10 * MIN);
+        expect(runs).toHaveLength(1);
+      });
+
+      it('the card went to sleep while it waited: the retry is dropped, as at a restart', async () => {
+        online = false;
+        await restart();
+        registrySession.state = 'SLEEPING';
+        try {
+          online = true;
+          await vi.advanceTimersByTimeAsync(10 * MIN);
+          expect(runs).toHaveLength(1);
+          expect(registrySession.pendingRetryAt).toBeUndefined();
+        } finally {
+          registrySession.state = 'MAIN';
+        }
+      });
+
+      it('due while the bot stops: it stays saved for the next process, or for this one when the stop is called off', async () => {
+        online = false;
+        await restart();
+        online = true;
+        handler.prepareFollowupShutdown();
+        await vi.advanceTimersByTimeAsync(10 * MIN);
+        expect(runs).toHaveLength(1);
+        expect(registrySession.pendingRetryAt).toBeGreaterThan(Date.now());
+        expect(registrySession.pendingRetryDetail.stoppedAgents).toEqual([agent]);
+        handler.cancelFollowupShutdownPreparation();
+        await vi.advanceTimersByTimeAsync(3 * MIN);
+        expect(runs).toHaveLength(2);
       });
 
       it('a person stopped it while it waited: nothing goes on', async () => {

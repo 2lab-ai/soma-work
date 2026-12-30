@@ -792,7 +792,7 @@ interface StreamExecutorDeps {
    * message read in it or before it is carried for good (06 §6.12). Fired whether the turn ends the run or asks a
    * question; never for a host command that ran no turn. A throw is swallowed.
    */
-  onTurnCompleted?: (args: { sessionKey: string; turnEpoch?: number }) => void;
+  onTurnCompleted?: (args: { sessionKey: string; turnEpoch?: number; byOwner?: true }) => void;
 }
 
 interface StreamExecuteParams {
@@ -3453,6 +3453,13 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
           this.deps.onTurnCompleted?.({
             sessionKey,
             ...(turnEpochToken !== undefined ? { turnEpoch: turnEpochToken } : {}),
+            // The owner's own words were answered — not a guest's, a host turn, nor the `/compact` put in front of them.
+            ...(params.isUserInput === true &&
+            params.hostTurn !== true &&
+            user === session.ownerId &&
+            !session.compactTurnActive
+              ? { byOwner: true as const }
+              : {}),
           });
         } catch (error) {
           this.logger.warn('onTurnCompleted hook failed', {
@@ -3876,7 +3883,16 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       // Every node is offline when the bot has just started, until it reconnects. A resume that met that lost nothing
       // (no person's words, nothing ran): it is tried again, and that retry waits for the node, a day at most
       // (`nodeRetryWait`) — the resume after that day is not marked `autoResume`, and its refusal stands.
-      if (params.autoResume === true && (error as any)?.nodeAway === true) (error as any).resumesWithNode = true;
+      const waitsForNode = params.autoResume === true && (error as any)?.nodeAway === true;
+      if (waitsForNode) {
+        (error as any).resumesWithNode = true;
+        // Compacted first, its prompt was put aside for after the `/compact`. The retry writes that prompt again: sent
+        // from here too, the work would run twice.
+        if (session.compactTurnActive) {
+          session.pendingUserText = null;
+          session.pendingEventContext = null;
+        }
+      }
       // The reason was set by `RequestCoordinator.abortSession(reason)` —
       // `controller.abort(reason)` surfaces it on `signal.reason`. Used by
       // `handleError` to decide whether to post a "🔴 오류 발생" card for
@@ -3933,6 +3949,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       if (session.compactTurnActive === true) {
         compactFailureHandled = true;
         if (
+          !waitsForNode && // nothing was compacted, so nothing failed: the retry compacts
           !(error as any)?.compactRetryAfterRepair &&
           !(requestAborted && abortReason !== undefined && QUIET_ABORT_REASONS.has(abortReason))
         ) {
