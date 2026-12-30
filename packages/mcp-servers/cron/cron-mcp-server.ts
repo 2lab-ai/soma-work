@@ -37,11 +37,21 @@ interface CronContext {
   projectTask?: boolean;
 }
 
-/** Why a project's task may not write or delete this job; undefined when it may. */
-function outsideProject(context: CronContext, job: Pick<CronJob, 'owner' | 'projectId'>): string | undefined {
+/**
+ * Why a project's task may not write or delete this job; undefined when it may. `channel`: where the job is to post from
+ * now on. The bot reaches channels that the person does not; the dashboard asks for theirs, nobody does here.
+ */
+function outsideProject(
+  context: CronContext,
+  job: Pick<CronJob, 'owner' | 'projectId'>,
+  channel?: string,
+): string | undefined {
   if (!context.projectTask) return undefined;
   if (!context.projectId) {
     return "Error: This task belongs to a project, and the person you work for may not add or change its cron jobs. The project's owner can do it";
+  }
+  if (channel !== undefined && channel !== context.channel) {
+    return 'Error: This task belongs to a project and sets cron jobs only in the channel it runs in. Another channel can be chosen on the project page';
   }
   if (job.projectId === context.projectId && job.owner === context.user) return undefined;
   return 'Error: This task belongs to a project and changes only the cron jobs that the person you work for added to that project. Change this one from the dashboard or from a task outside the project';
@@ -252,9 +262,9 @@ export function handleCreate(
   if (!validation.ok) {
     return { text: validation.errorText, isError: true };
   }
-  const outside = outsideProject(context, { owner: context.user, projectId: context.projectId });
-  if (outside) return { text: outside, isError: true };
   const { name, expression, prompt, targetChannel, threadTs, effectiveMode, effectiveTarget } = validation.parsed;
+  const outside = outsideProject(context, { owner: context.user, projectId: context.projectId }, targetChannel);
+  if (outside) return { text: outside, isError: true };
 
   const modelResult = buildModelConfig(args);
   if (!modelResult.ok) {
@@ -510,7 +520,7 @@ export function handleUpdate(
     return { text: `Error: Cron job '${name}' not found`, isError: true };
   }
 
-  const outside = outsideProject(context, job);
+  const outside = outsideProject(context, job, args.channel);
   if (outside) return { text: outside, isError: true };
 
   const patchResult = buildUpdatePatch(args, job);

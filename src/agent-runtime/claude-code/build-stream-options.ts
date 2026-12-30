@@ -336,6 +336,7 @@ export async function buildStreamOptions(
   // Read here, with the task's project and before anything is waited for: a task that is put into a project meanwhile
   // ends this turn as it began, not in what an admin allows by then.
   const allowUnavailable = getSandboxAllowUnavailable();
+  const weakerNetworkIsolation = getSandboxWeakerNetworkIsolation();
   // A project's task runs with its project's memory instead of its owner's personal one, for its owner, in the sandbox,
   // on this host — or not at all (`projects/turn.ts`): never as an ordinary task.
   const projectTurn = projectTurnOf(session, slackContext?.user);
@@ -426,6 +427,7 @@ export async function buildStreamOptions(
   const contextUser = execCtx?.userId;
   /** Decided once, before anything is waited for (see `allowUnavailable`); why, at the write roots below. */
   const sandboxDisabled = contextUser ? sandboxOffFor(contextUser, { projectTask: projectTurn !== undefined }) : false;
+  const networkDisabled = contextUser ? userSettingsStore.getUserNetworkDisabled(contextUser) : false;
 
   let mcpConfig: McpConfig | undefined;
   if (!execCtx) {
@@ -493,7 +495,6 @@ export async function buildStreamOptions(
   // own, like every sandboxed session's (the read boundary below) — not the bot's. The write protection added to
   // every session still holds.
   const adminProfile = contextIsAdmin && !sandboxDisabled ? adminSandboxProfile() : undefined;
-  const networkDisabled = contextUser ? userSettingsStore.getUserNetworkDisabled(contextUser) : false;
   const sandboxUserDir =
     contextUser && isSafePathSegment(contextUser) ? normalizeTmpPath(path.join('/tmp', contextUser)) : undefined;
   // An admin's native writes are held to the same roots as its sandboxed Bash, the temp directory
@@ -1035,7 +1036,7 @@ export async function buildStreamOptions(
     // sandboxed session when the host's operator turned it on.
     if (adminProfile) {
       sandboxConfig.enableWeakerNetworkIsolation = adminProfile.enableWeakerNetworkIsolation;
-    } else if (getSandboxWeakerNetworkIsolation()) {
+    } else if (weakerNetworkIsolation) {
       sandboxConfig.enableWeakerNetworkIsolation = true;
       logger.debug('Weaker network isolation on for a non-admin sandbox (SOMA_SANDBOX_WEAKER_NETWORK_ISOLATION)');
     }

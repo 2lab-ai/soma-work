@@ -356,6 +356,25 @@ describe("a project's task: the folders closed to it", () => {
     }
   });
 
+  it('and the network of its beginning', async () => {
+    const deps = makeDeps();
+    const servers = vi.mocked(deps.mcpConfigBuilder.buildConfig);
+    const ready = servers.getMockImplementation() as NonNullable<ReturnType<typeof servers.getMockImplementation>>;
+    const off = vi.spyOn(userSettingsStore, 'getUserNetworkDisabled').mockReturnValue(false);
+    servers.mockImplementation(async (...args) => {
+      off.mockReturnValue(true);
+      vi.stubEnv('SOMA_SANDBOX_WEAKER_NETWORK_ISOLATION', 'true');
+      return ready(...args);
+    });
+    try {
+      const { sandbox } = await build(taskOf(project()), { deps });
+      expect(sandbox?.network?.allowedDomains).not.toContain('*');
+      expect(sandbox).not.toHaveProperty('enableWeakerNetworkIsolation');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('its file tools neither: refused by rule, and by the read block with no way around it', async () => {
     makeOwnersFolders();
     const settings = (await build(taskOf(project()))).settings as Settings;

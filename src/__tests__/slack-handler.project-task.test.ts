@@ -546,34 +546,40 @@ describe('SlackHandler — a project’s task', () => {
         expect(inner.userTaskQueue.gate).not.toHaveBeenCalled();
       });
 
-      it('its own turn in that line comes: what was sent to its thread later does not keep it from starting', async () => {
+      it('its own turn in that line comes: it starts, whatever was sent to its thread later', async () => {
+        const own = session;
         session = undefined;
+        const { getMockImplementation } = inner.sessionInitializer.initialize;
+        const made = getMockImplementation.call(inner.sessionInitializer.initialize);
+        inner.sessionInitializer.initialize.mockImplementationOnce(() => ((session = own), made()));
         const gate = vi.fn(() => ({ action: 'run' }));
         inner.userTaskQueue = { waitingEntryFor: () => ({ id: 'e2' }), takeAdmission: () => true, gate };
-        await start({ routeContext: { userTaskEntryId: 'e1' } }).catch(() => undefined);
+        await start({ text: 'Write the notes', routeContext: { userTaskEntryId: 'e1' } });
         expect(heard).toEqual([]);
-        expect(gate).toHaveBeenCalled();
+        expect(turn).toHaveBeenCalledTimes(1);
+        expect(told()).toEqual([]);
       });
 
-      it('other work got there while it waited in line: whoever asked is long gone, so the project keeps why', async () => {
+      it('other work got there while it waited in line: refused, and the next one in the line may go', async () => {
         session.taskId = 'task_plain';
-        const { id: projectId } = vault.project(OWNER);
         inner.userTaskQueue = { takeAdmission: () => true, gate: vi.fn() };
-        await start({ projectId, routeContext: { userTaskEntryId: 'e1' } });
-        const kept = vault.vault.tasks(projectId);
-        expect(kept).toMatchObject([{ sessionKey: KEY, request: 'goal ship it', endedAt: expect.any(Number) }]);
-        expect(kept[0].result).toContain('다른 작업이 먼저 시작');
+        inner.userTaskChainSettled = vi.fn();
+        await start({ routeContext: { userTaskEntryId: 'e1' } });
+        expect(told()).toEqual([sentence]);
+        expect(inner.userTaskChainSettled).toHaveBeenCalledWith(KEY);
       });
 
-      it('one that an earlier process kept in the queue of that work goes into no turn of it', async () => {
+      it('one that an earlier process kept in the queue of that work goes into no turn of it, nor to its commands', async () => {
         session.taskId = 'task_plain';
         const kept = message({ projectId: project.id, ...launch });
         expect(inner.waitsForNextTurn(KEY, kept)).toBe(true);
         const { end } = await startTurn();
+        const { calls } = inner.inputProcessor.routeCommand.mock;
+        const before = calls.length;
         inner.getFollowupQueue().enqueue(KEY, kept, { workingDirectory: '/tmp/work' });
         await end();
         await vi.waitFor(() => expect(told()).toEqual([sentence]));
-        expect(turn).toHaveBeenCalledTimes(1);
+        expect([turn.mock.calls.length, calls.length]).toEqual([1, before]);
       });
 
       it('is told so first: nobody is asked to let it in, and a host that shuts down keeps nothing of it', async () => {
@@ -594,14 +600,6 @@ describe('SlackHandler — a project’s task', () => {
         session.taskId = TASK;
         await start({ ts: '900.032', text: 'Write the notes' });
         expect(turn).toHaveBeenCalledTimes(1);
-      });
-
-      it('a cron job’s: its run is told, and does not count as one that went', async () => {
-        await handler.handleOrThrow(message({ projectId: project.id, synthetic: true }), say);
-        expect(turn).toHaveBeenCalledTimes(1);
-        session.taskId = 'task_plain';
-        const fired = message({ projectId: project.id, synthetic: true, ts: '900.032' });
-        await expect(handler.handleOrThrow(fired, say)).rejects.toThrow(sentence);
       });
 
       it('one whose project cannot be told: refused with that', async () => {

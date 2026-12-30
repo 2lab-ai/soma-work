@@ -545,6 +545,14 @@ describe('handleUpdate', () => {
     storage.addJob({ ...storage.getAll()[0], name: 'inside', projectId: 'p-1' });
     expect(handleUpdate({ ...change, name: 'inside' }, { ...task, projectId: 'p-2' }, storage).isError).toBe(true);
     expect(handleUpdate({ ...change, name: 'inside' }, { ...task, projectId: 'p-1' }, storage).isError).toBe(false);
+    // It posts where the task is: the bot is in channels that the person is not.
+    const elsewhere = { name: 'inside', channel: 'C0ELSEWHERE' };
+    expect(handleUpdate(elsewhere, { ...task, projectId: 'p-1' }, storage)).toMatchObject({ isError: true });
+    const more = { name: 'more', expression: '0 9 * * *', prompt: 'x' };
+    const added = (channel?: string) =>
+      handleCreate({ ...more, ...(channel ? { channel } : {}) }, { ...task, projectId: 'p-1' }, storage).isError;
+    expect([added('C0ELSEWHERE'), added()]).toEqual([true, false]);
+    expect(handleUpdate(elsewhere, ownerContext, storage).isError).toBe(false);
     // One that cannot be found is not deleted, though it may be there a moment later.
     const read = vi.spyOn(storage, 'getJobsByOwner').mockReturnValueOnce([]);
     expect(handleDelete({ name: 'daily' }, { ...task, projectId: 'p-1' }, storage).isError).toBe(true);

@@ -11,6 +11,7 @@ import {
   carryProjectTask,
   firstLineOf,
   joinNewCard,
+  otherWorkRefusalOf,
   ownTitle,
   putIntoProject,
   recordProjectTask,
@@ -495,5 +496,29 @@ describe('putIntoProject', () => {
   it('an archived project takes none', () => {
     vault.setArchived(project.id, true);
     expect(put()).toEqual({ ok: false, status: 409, message: ARCHIVED_TEXT });
+  });
+});
+
+describe('otherWorkRefusalOf: whether a card takes the words that start a task of a project', () => {
+  const asked = (over: Partial<ConversationSession> = {}) => otherWorkRefusalOf(session(over), project.id)?.refused;
+  const card = { taskId: 'task-1' };
+
+  it('its own does; an ordinary one, another project’s, one that was put in later, or no card at all does not', () => {
+    expect([asked(card), otherWorkRefusalOf(undefined, project.id)?.refused]).toEqual(['other-task', 'other-task']);
+    expect(joinNewCard(session(card), KEY, { projectId: project.id, speaker: OWNER })).toBeUndefined();
+    expect(asked(card)).toBeUndefined();
+    expect(otherWorkRefusalOf(session(card), make('Other').id)?.refused).toBe('other-task');
+    expect(putIntoProject(session({ taskId: 'task-2' }), KEY, project.id, OWNER)).toEqual({ ok: true });
+    expect(asked({ taskId: 'task-2' })).toBe('other-task');
+  });
+
+  it('nor one whose record is lost: nobody can tell how it came there; a deleted project says so', () => {
+    joinNewCard(session(card), KEY, { projectId: project.id, speaker: OWNER });
+    const tasks = path.join(projectDir(dataDir, project.id), 'tasks');
+    for (const name of fs.readdirSync(tasks)) fs.writeFileSync(path.join(tasks, name), 'cut off');
+    reopen();
+    expect(asked(card)).toBe('other-task');
+    vault.delete(project.id);
+    expect(asked(card)).toBe('deleted');
   });
 });

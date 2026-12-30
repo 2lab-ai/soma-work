@@ -171,7 +171,6 @@ const ARCHIVED_WAITING = '차례를 기다리는 동안 프로젝트가 보관�
 const UNSTARTED: Record<UnstartedRequest['why'], string> = {
   person: '차례를 기다리다 대기를 취소해서 시작하지 않았습니다.',
   closed: '차례를 기다리는 동안 대기열에서 빠져서 시작하지 않았습니다.',
-  taken: '차례를 기다리는 동안 이 스레드에서 다른 작업이 먼저 시작되어 시작하지 않았습니다.',
   'same-work': '같은 작업이 이미 진행 중이거나 차례를 기다리고 있어서 시작하지 않았습니다.',
 };
 
@@ -365,7 +364,7 @@ export function projectOfCard(
 /**
  * Why the words that start a new task of the project `startsIn` do not go into this card, or, without one, into a thread
  * that other work holds. Undefined: it is the card they made themselves, and they come again. One that was put into the
- * project later is not.
+ * project later is not, nor one that nobody can tell that of.
  */
 export function otherWorkRefusalOf(
   session: ConversationSession | undefined,
@@ -373,8 +372,8 @@ export function otherWorkRefusalOf(
 ): ProjectTurnRefusal | undefined {
   const there = projectMembershipOf(session?.taskId);
   if (there && there.kind !== 'project') return projectRefusal(there.kind);
-  const own = there?.project.id === startsIn && !projectVault().recordOf(session?.taskId ?? '')?.joinedLate;
-  return own ? undefined : projectRefusal('other-task');
+  const record = there?.project.id === startsIn ? projectVault().recordOf(session?.taskId ?? '') : undefined;
+  return record && !record.joinedLate && !record.damaged ? undefined : projectRefusal('other-task');
 }
 
 /** The refusal of a turn that may not run, or undefined (an ordinary task too). */

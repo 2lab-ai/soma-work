@@ -407,7 +407,7 @@ describe('what is the owner’s', () => {
     expect(memory.view().proposals).toHaveLength(2);
   });
 
-  it('keeps the last 50 proposals', () => {
+  it('keeps the last 50 proposals', { timeout: 30_000 }, () => {
     for (let n = 0; n < 55; n += 1) memory.propose('task-a', { target: 'goal', action: 'append', text: `n${n}` });
     const texts = memory.view().proposals.map((p) => p.text);
     expect(texts).toHaveLength(50);

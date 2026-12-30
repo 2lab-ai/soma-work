@@ -78,13 +78,7 @@ import { TelegramChannel } from './notification-channels/telegram-channel';
 import { WebhookChannel } from './notification-channels/webhook-channel';
 import { loadAutoEsTurnEndContract } from './plugin/harness-skills';
 import { closeRecordedTurn, forgetCut, openRecordedTurn, startedTurn } from './projects/cut-turns';
-import {
-  carryProjectTask,
-  joinNewCard,
-  keepUnstartedTask,
-  otherWorkRefusalOf,
-  projectTurnRefusalOf,
-} from './projects/task';
+import { carryProjectTask, joinNewCard, otherWorkRefusalOf, projectTurnRefusalOf } from './projects/task';
 import { projectMembershipOf, projectRefusal } from './projects/turn';
 import { type Project, projectVault, type RecordedTurn } from './projects/vault';
 import { validateSessionGoalObjective } from './prompt/session-goal-block';
@@ -2858,6 +2852,13 @@ export class SlackHandler {
       return { result: 'blocked', reason: 'incident-owned thread: ordinary message dropped' };
     }
 
+    // The start of a project's task that an earlier process kept in the queue of other work: refused before its words can
+    // reach that work, as a command of its owner too.
+    const card = event.projectId !== undefined && this.claudeHandler.getSession?.(channel, originalThreadTs);
+    if (card && this.refuseStartInto(card, event, this.claudeHandler.getSessionKey(channel, originalThreadTs))) {
+      return { result: 'safe' };
+    }
+
     // #767 — the backstop of the entry gate: a message that reaches a dispatch
     // another way (a queue drain, `Send now`, a message parked before the gate
     // or before its writer lost an approval) is held here. `safe`: it is in the
@@ -4382,22 +4383,6 @@ export class SlackHandler {
 
   private readonly startRefusalWaiters = new Map<string, (notice: string) => void>();
 
-  /**
-   * As {@link handleMessage}, for a host that keeps whether its message ran (a cron job): the start of a project's task
-   * that is refused is no run, and throws the sentence its thread got.
-   */
-  async handleOrThrow(event: MessageEvent, say: Parameters<SlackHandler['handleMessage']>[1]): Promise<void> {
-    const key = event.projectId === undefined ? undefined : this.resolveFollowupSessionKey(event);
-    let refused: string | undefined;
-    const stop = key && this.onStartRefused(key, (notice) => (refused = notice));
-    try {
-      await this.handleMessage(event, say);
-    } finally {
-      if (stop) stop();
-    }
-    if (refused !== undefined) throw new Error(refused);
-  }
-
   /** The new card `sessionKey` may not start (see {@link onStartRefused}): its waiter, once. Never throws. */
   private noteStartRefused(sessionKey: string, notice: string): void {
     const waiter = this.startRefusalWaiters.get(sessionKey);
@@ -4652,10 +4637,7 @@ export class SlackHandler {
   /** See the gate in {@link processMessage}. Undefined = the turn may run (`build-stream-options` asks once more). */
   private applyProjectGate(event: MessageEvent, channel: string, threadTs: string): DispatchOutcome | undefined {
     const session = this.claudeHandler.getSession?.(channel, threadTs);
-    // The start of a project's task that an earlier process kept in the queue of other work goes no way but this one.
-    const refused =
-      (session && event.projectId !== undefined && otherWorkRefusalOf(session, event.projectId)) ||
-      projectTurnRefusalOf(session, event.user);
+    const refused = projectTurnRefusalOf(session, event.user);
     if (!refused) return undefined;
     this.markIdleIfWaiting(this.claudeHandler.getSessionKey(channel, threadTs));
     this.mark(channel, event.ts, { off: 'eyes' });
@@ -4671,8 +4653,7 @@ export class SlackHandler {
    * A project's new task starts in a thread made for it. When someone wrote there first, that work has the thread: it
    * has a card there, waits in its sender's line, or still holds the slot after it moved to a thread of its own. The
    * project's words join none of it, as a turn, a command, a queued row or a request to its owner, or they would run as an
-   * ordinary task, maybe outside the sandbox. Only its own card takes them, when they come again. True: refused, and
-   * whoever asked was told why.
+   * ordinary task, maybe outside the sandbox. True: refused, and whoever asked was told why.
    */
   private refuseStartInTakenThread(event: MessageEvent, admitted: boolean): boolean {
     if (event.projectId === undefined) return false;
@@ -4682,19 +4663,22 @@ export class SlackHandler {
     // What waits in the line behind this start, which has just left it, was sent later.
     const waits = !admitted && this.userTaskQueue?.waitingEntryFor?.(sessionKey);
     if (!card && !waits && !this.occupancy.slotHeld(sessionKey)) return false;
+    if (!this.refuseStartInto(card, event, sessionKey)) return false;
+    // It left its sender's line for this start: the next one there may go.
+    if (admitted) this.userTaskChainSettled?.(sessionKey);
+    return true;
+  }
+
+  /** Whether the start of a project's task may not go into `card`, which its own words did not make; its thread is told. */
+  private refuseStartInto(card: ConversationSession | undefined, event: MessageEvent, sessionKey: string): boolean {
     const refused = otherWorkRefusalOf(card, event.projectId);
     if (!refused) return false;
-    const { user: userId, channel } = event;
-    const threadTs = event.thread_ts || event.ts;
+    const { channel } = event;
     this.logger.warn('A project’s new task did not start: other work took its thread first', { sessionKey });
     this.noteStartRefused(sessionKey, refused.text);
-    this.show('project refusal', () => this.slackApi.postSystemMessage(channel, refused.text, { threadTs }));
-    if (!admitted) return true;
-    // Whoever asked for it took "it waits" for an answer long ago: its project keeps why it never started.
-    const message = event as unknown as Record<string, unknown>;
-    keepUnstartedTask({ why: 'taken', message, sessionKey, channel, threadTs, userId });
-    // It left its sender's line for this start: the next one there may go.
-    this.userTaskChainSettled?.(sessionKey);
+    this.show('project refusal', () =>
+      this.slackApi.postSystemMessage(channel, refused.text, { threadTs: event.thread_ts || event.ts }),
+    );
     return true;
   }
 
@@ -6905,7 +6889,7 @@ export class SlackHandler {
    *   card — the main MCP policy's user and admin bit were captured when its options were built,
    *   `ClaudeHandler.liveTurnSpeaker`). No turn running yet: the push is refused and the row waits for the turn to open
    *   (#956), where this is asked again. A handler that cannot say whom its turn runs as takes nothing (fail closed).
-   * A project's task: {@link projectTurnWaitsFor}; the start of one never goes into other work ({@link applyProjectGate}).
+   * A project's task: {@link projectTurnWaitsFor}; the start of one never goes into other work ({@link refuseStartInto}).
    * False on any other card: nothing changes there.
    */
   private waitsForNextTurn(sessionKey: string, event: MessageEvent): boolean {
