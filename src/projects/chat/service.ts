@@ -10,6 +10,7 @@
  * Nothing starts in a chat before `boot` has found out what became of what the last process left on its way in it.
  */
 
+import { currentDisplayLang } from '@soma/common/i18n';
 import type { HostTurnBlock } from '../../agent-runtime/host-tool-turn';
 import { DATA_DIR } from '../../env-paths';
 import { Logger } from '../../logger';
@@ -169,7 +170,13 @@ export class ProjectChats {
     const known = this.said(project.id, input.userId, requestId);
     if (known) return { post: known, made: false };
     const kept = files.map((file) => keepChatFile(this.dataDir, project.id, file));
-    const said = chat.say({ ...given, requestId, ...(kept.length ? { files: kept } : {}) });
+    const lang = currentDisplayLang();
+    const said = chat.say({
+      ...given,
+      requestId,
+      ...(kept.length ? { files: kept } : {}),
+      ...(lang === 'ko' ? {} : { lang }),
+    });
     this.changed(project.id);
     this.poke(project.id);
     return said;

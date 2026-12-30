@@ -825,12 +825,8 @@ export function registerProjectsRoutes(
         }
         if (said?.type !== 'task') return;
         watcher.task = typeof said.task === 'string' && said.task ? said.task : undefined;
-        try {
-          const reads = taskOf(watcher);
-          watcher.standing = reads && standingOf(viewer, reads.project, reads.record);
-        } catch (error) {
-          logger.error('A project page’s task was not read', { projectId: watcher.projectId, error });
-        }
+        // How it stands is told with the next change of the board, whatever the page has read of it by then.
+        watcher.standing = undefined;
       });
       socket.on('close', () => {
         watchers.delete(watcher);

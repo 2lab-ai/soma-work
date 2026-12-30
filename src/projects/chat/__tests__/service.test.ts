@@ -4,6 +4,7 @@
  * list of tasks. A bot that was killed is a second one opened on the same folder, with nothing of the first.
  */
 
+import { registerDisplayCatalog, runWithDisplayLang } from '@soma/common/i18n';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -50,7 +51,8 @@ let chats: ProjectChats;
 /** What outlives the bot: Slack's threads and the tasks in them. */
 let slack: Map<string, ProjectTaskView>;
 /** The language people here read. */
-let reads: 'ko' | 'en';
+/** What each person chose to read; nothing: they never chose. */
+let reads: Record<string, 'ko' | 'en' | undefined>;
 let arrived: { order: ChatOrder; files: string[] }[];
 let waits: Map<string, TaskWait>;
 let goingOn: Set<string>;
@@ -149,7 +151,7 @@ function bot(): ProjectChats {
       return leave.get(post.id);
     },
     nameOf: (userId) => ({ [OWNER]: 'Owner', [GUEST]: 'Guest' })[userId] ?? userId,
-    langOf: () => reads,
+    langOf: (userId) => reads[userId],
     account: async () => ({ env: {}, model: 'm' }),
     think: async (input) => {
       turns.push(input);
@@ -237,7 +239,7 @@ beforeEach(async () => {
   findOrder = undefined;
   reopen = async (_project, taskId) => ({ ok: true, taskId });
   script = () => 'ok';
-  reads = 'ko';
+  reads = {};
   chats = bot();
   await chats.boot();
   chats.open(project.id);
@@ -259,14 +261,70 @@ describe('a message is not a new task (O2, O5, O6)', () => {
   });
 
   it('a task gets the host’s own words in the language of whoever asked for it', async () => {
-    reads = 'en';
+    vault.allow(project.id, { userId: GUEST, by: OWNER });
+    reads = { [OWNER]: 'ko', [GUEST]: 'en' };
     script = async ({ call }) => {
       await call('start_task', { title: 'Review A', context: 'Only A is yours.' });
       return 'Started.';
     };
-    await say('Review A, please.');
+    await say('Review A, please.', { userId: GUEST });
     expect(arrived[0].order.text).toMatch(/^\[From the project chat\]\n/);
     expect(arrived[0].order.text).not.toMatch(/[가-힣]/);
+    await say('Review A as well.');
+    expect(arrived[1].order.text).toMatch(/^\[프로젝트 채팅에서 전달\]\n/);
+    // What a report sets off is theirs too: nobody has a page open then.
+    script = async ({ call }) => {
+      await call('start_task', { title: 'Merge A', context: '', after_task: 'new1' });
+      return 'ok';
+    };
+    await ended('new1');
+    await settle(NEWS_QUIET_MS);
+    expect(arrived[2].order).toMatchObject({ title: 'Merge A', userId: GUEST });
+    expect(arrived[2].order.text).toMatch(/^\[From the project chat\]\n/);
+  });
+
+  it('who never chose a language gets that of the page the words were written on', async () => {
+    script = async ({ call }) => {
+      await call('start_task', { title: 'Review A', context: '' });
+      return 'Started.';
+    };
+    await runWithDisplayLang('en', () => say('Review A, please.'));
+    await say('And once more.');
+    expect(arrived.map(({ order }) => order.text.split('\n')[0])).toEqual([
+      '[From the project chat]',
+      '[프로젝트 채팅에서 전달]',
+    ]);
+  });
+
+  it('an order for a closed task is one order, whatever language it is written in the second time', async () => {
+    put('a', { over: true, result: 'Three points were made.' });
+    reopen = async () => ({ ok: false, message: 'gone' });
+    script = async ({ call }) => {
+      await call('instruct_task', { task: 'a', context: 'go on' });
+      reads = { [OWNER]: 'en' };
+      await call('instruct_task', { task: 'a', context: 'go on' });
+      return 'ok';
+    };
+    await say('go on with A');
+    expect(arrived).toHaveLength(1);
+  });
+
+  it('an order that was lost is told in the language of the one who asked', async () => {
+    const catalog = path.join(__dirname, '../../../../packages/common/src/i18n-catalog/en-text.json');
+    registerDisplayCatalog('en', JSON.parse(fs.readFileSync(catalog, 'utf8')));
+    reads = { [OWNER]: 'en' };
+    onSend = () => ({ state: 'unknown' });
+    script = async ({ call }) => {
+      await call('start_task', { title: 'Paint', context: '' });
+      return 'Started.';
+    };
+    await say('paint');
+    onSend = () => ({ state: 'refused', message: '프로젝트를 보관해서 보내지 않았습니다' });
+    script = () => 'ok';
+    await killAndRestart();
+    expect(last().text).toBe(
+      "Couldn't start the task “Paint”: Not sent, because the project was archived. Say so if you want it tried again.",
+    );
   });
 
   it('two pieces of work are two tasks at once, each with the words as they were written', async () => {

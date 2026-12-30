@@ -10,6 +10,7 @@
  * an error, never an empty chat.
  */
 
+import type { DisplayLang } from '@soma/common/i18n';
 import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -73,6 +74,8 @@ export interface ChatPost {
   requestId?: string;
   state?: PersonPostState;
   files?: ChatFile[];
+  /** The language its page was in, when that is not Korean: for what is written around it, if they saved none. */
+  lang?: DisplayLang;
   /** Who let this one post in, when its writer may not instruct the project. */
   letInBy?: string;
   /** Why it failed or was refused, for its writer. */
@@ -373,7 +376,7 @@ export class ChatStore {
   }
 
   /** A person's words. The same request again is the post that is there. */
-  say(input: Pick<ChatPost, 'text' | 'userId' | 'requestId' | 'files' | 'letInBy'> & { held?: boolean }): {
+  say(input: Pick<ChatPost, 'text' | 'userId' | 'requestId' | 'files' | 'letInBy' | 'lang'> & { held?: boolean }): {
     post: ChatPost;
     made: boolean;
   } {

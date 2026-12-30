@@ -6,13 +6,17 @@
 import { DISPLAY_LANGS, type DisplayLang } from '@soma/common/i18n';
 import type { ChatOrder, ChatPost } from './store';
 
-/** What the host writes around the words, in the language of whoever they are from. */
-const FRAME: Record<DisplayLang, Record<'delivered' | 'said' | 'pressed' | 'added' | 'noLeave', string>> = {
+/**
+ * What the host writes around the words, in the language of whoever they are from. `nothing` stands in place of an added
+ * part where the words hold its heading themselves: the last one is always the host's.
+ */
+const FRAME: Record<DisplayLang, Record<'delivered' | 'said' | 'pressed' | 'added' | 'nothing' | 'noLeave', string>> = {
   ko: {
     delivered: '[프로젝트 채팅에서 전달]',
     said: '사용자가 채팅에 쓴 말 (그대로):',
     pressed: '사용자가 프로젝트의 제안을 눌러 시작했습니다.',
     added: '프로젝트가 덧붙인 맥락:',
+    nothing: '(없음)',
     noLeave:
       '채팅에서 한 답이라 머지 · 배포 · 삭제처럼 되돌릴 수 없는 일의 허락으로 보지 않습니다. 그런 일은 이 작업에서 사람에게 직접 확인을 받으세요.',
   },
@@ -21,42 +25,52 @@ const FRAME: Record<DisplayLang, Record<'delivered' | 'said' | 'pressed' | 'adde
     said: 'What the person wrote in the chat (word for word):',
     pressed: 'The person started this by pressing a suggestion of the project.',
     added: 'Context the project added:',
+    nothing: '(none)',
     noLeave:
       'This was answered in the chat, so it is no permission for anything that cannot be undone, such as a merge, a deployment or a deletion. Ask a person in this task before you do that.',
   },
 };
 const RULE = '\n\n---\n';
+type Frame = (typeof FRAME)[DisplayLang];
+const FRAMES: readonly Frame[] = DISPLAY_LANGS.map((lang) => FRAME[lang]);
 /** A heading that tells the two parts apart, on a line of its own. */
-const ADDED_LINE = new RegExp(`^(?=(?:${DISPLAY_LANGS.map((lang) => FRAME[lang].added).join('|')})$)`, 'gm');
+const ADDED_LINE = new RegExp(`^(?=(?:${FRAMES.map(({ added }) => added).join('|')})$)`, 'gm');
+
+/** The first part. A suggestion that comes from no one's words: a person only pressed it. */
+const saidPart = ({ delivered, said, pressed }: Frame, words: string): string =>
+  `${delivered}\n\n${words.trim() ? `${said}\n${words.trim()}` : pressed}`;
 
 /** What a task gets. `lang`: the display language of the person whose words they are, who reads it in the task. */
 export function orderText(words: string, context: string | undefined, lang: DisplayLang): string {
-  const { delivered, said, pressed, added } = FRAME[lang];
-  // A suggestion that comes from no one's words: a person only pressed it.
-  const first = `${delivered}\n\n${words.trim() ? `${said}\n${words.trim()}` : pressed}`;
-  // The last heading tells the two apart (`orderParts`): one that the context quotes is marked as quoted.
-  const more = context?.trim().replace(ADDED_LINE, '> ');
-  return more ? `${first}${RULE}${added}\n${more}` : first;
+  const frame = FRAME[lang];
+  const heading = `${RULE}${frame.added}\n`;
+  // A heading that the context quotes is marked as quoted: `orderParts` goes by the last one.
+  const added = context?.trim().replace(ADDED_LINE, '> ');
+  const more = added || (`${words.trim()}\n`.includes(heading) ? frame.nothing : '');
+  return more ? `${saidPart(frame, words)}${heading}${more}` : saidPart(frame, words);
 }
 
 /** An answer to a task's question: the person's words, and that they are no leave for what cannot be taken back. */
 export const answerText = (words: string, lang: DisplayLang): string =>
-  `${orderText(words, undefined, lang)}${RULE}${FRAME[lang].noLeave}`;
+  `${saidPart(FRAME[lang], words)}${RULE}${FRAME[lang].noLeave}`;
 
 /** What a task was given: the person's words and what the project added to them, or undefined when it is no order. */
 export function orderParts(text: string): { words: string; added: string } | undefined {
-  const frame = DISPLAY_LANGS.map((lang) => FRAME[lang]).find(({ delivered }) => text.startsWith(`${delivered}\n\n`));
+  const frame = FRAMES.find(({ delivered, said, pressed }) =>
+    [`${said}\n`, pressed].some((next) => text.startsWith(`${delivered}\n\n${next}`)),
+  );
   if (!frame) return undefined;
-  const { delivered, said, added, noLeave } = frame;
+  const { delivered, said, noLeave, nothing } = frame;
+  const heading = `${RULE}${frame.added}\n`;
   const body = text.slice(delivered.length + 2);
-  // By the host's own headings: the person's words may have a rule in them too.
-  const at = [`${RULE}${added}\n`, `${RULE}${noLeave}`].map((mark) => body.lastIndexOf(mark)).filter((n) => n >= 0);
-  const end = at.length ? Math.min(...at) : body.length;
-  const first = body.slice(0, end);
-  const more = body.slice(end + RULE.length);
+  // By the last of the host's own headings: the person's words may have a rule, or the same heading, in them too.
+  const answers = body.endsWith(`${RULE}${noLeave}`);
+  const end = body.lastIndexOf(answers ? `${RULE}${noLeave}` : heading);
+  const first = end < 0 ? body : body.slice(0, end);
+  const added = end < 0 ? '' : answers ? noLeave : body.slice(end + heading.length);
   return {
     words: first.startsWith(`${said}\n`) ? first.slice(said.length + 1) : first,
-    added: more.startsWith(`${added}\n`) ? more.slice(added.length + 1) : more,
+    added: added === nothing ? '' : added,
   };
 }
 

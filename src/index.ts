@@ -145,7 +145,7 @@ import {
   setCodeChangesRefresher,
   setCodeChangesSessionOf,
 } from './conversation/code-changes-routes';
-import { setInstructionProgressListener } from './conversation/instruction-progress';
+import { noteInstructionStage, setInstructionProgressListener } from './conversation/instruction-progress';
 import { setMailboxRoutesSessionOwner } from './conversation/mailbox-routes';
 import type { NewTaskAttachment } from './conversation/new-task';
 import { createNewTaskProvider, createSlackSteerUploader } from './conversation/new-task-provider';
@@ -1160,6 +1160,8 @@ async function start() {
         projectOrder?: ProjectOrderSend;
         /** Asked when it is about to go in, once its files are there and once its echo is: no, and it does not. */
         stillFits?: () => boolean;
+        /** The task it was written to: with another one in the thread by then, it does not go in. */
+        task?: string;
       } = {},
     ): Promise<{ channel: string; ts: string } | undefined> => {
       const session = claudeHandler.getSessionByKey(sessionKey);
@@ -1235,8 +1237,10 @@ async function start() {
         ? slackHandler.onTurnAccepted(session.channelId, ts, extra.onAccepted)
         : undefined;
       const route = injectedRouteContext(extra, actorUserId, session);
-      if (extra.stillFits && !extra.stillFits()) {
+      const movedOn = extra.task !== undefined && claudeHandler.getSessionByKey(sessionKey)?.taskId !== extra.task;
+      if (movedOn || (extra.stillFits && !extra.stillFits())) {
         unwatch?.();
+        noteInstructionStage(sessionKey, clientRef, 'refused');
         await dashboardSay('_이 작업이 그사이 다른 것을 기다리게 되어 위의 지시는 전하지 않았습니다._').catch((error) =>
           logger.warn('A project order that no longer fits was not said to be dropped', { sessionKey, error }),
         );

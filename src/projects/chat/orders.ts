@@ -8,6 +8,7 @@
  * was made of, and whether the task waits for something else than this.
  */
 
+import { currentDisplayLang, type DisplayLang, translateText, trIn } from '@soma/common/i18n';
 import { createHash } from 'node:crypto';
 import { Logger } from '../../logger';
 import { byNumber, type ProjectTaskView } from '../board';
@@ -78,11 +79,13 @@ export class OrderDesk {
     if (back.ok) return this.once(project, { ...input, task: { ...task, taskId: back.taskId } });
     if (answers) return { state: 'refused', message: back.message };
     const { task: _closed, ...rest } = input;
-    const given = await this.once(project, {
-      ...rest,
-      context: [earlierTaskText(task, this.host.langOf(input.userId)), context].filter(Boolean).join('\n\n'),
-      about: isPrivate(task) ? [...about, task.taskId] : about,
-    });
+    const told = (lang: DisplayLang) => [earlierTaskText(task, lang), context].filter(Boolean).join('\n\n');
+    const given = await this.once(
+      project,
+      { ...rest, context: told(this.langFor(input)), about: isPrivate(task) ? [...about, task.taskId] : about },
+      // The same order whatever language it is written in: one that was given before a restart is found again.
+      told('ko'),
+    );
     return given.state === 'refused'
       ? given
       : { ...given, note: `The closed task could not be opened again: ${back.message}` };
@@ -108,18 +111,24 @@ export class OrderDesk {
     });
   }
 
-  private async once(project: Project, input: OrderInput): Promise<OrderGiven> {
+  /** Their own choice, else that of the page the words came from, or of the press that is answered now. */
+  private langFor({ userId, rootPostId }: Pick<OrderInput, 'userId' | 'rootPostId'>): DisplayLang {
+    const post = this.chat.read().posts.find(({ id }) => id === rootPostId);
+    return this.host.langOf(userId) ?? (post ? (post.lang ?? 'ko') : currentDisplayLang());
+  }
+
+  private async once(project: Project, input: OrderInput, known = input.context): Promise<OrderGiven> {
     const { task, context, answers, about: read, ...given } = input;
     const target = task ? task.taskId : `new:${sameWords(input.title)}`;
     const key = createHash('sha256')
-      .update(JSON.stringify([input.rootPostId, target, answers ?? sameWords(context ?? '')]))
+      .update(JSON.stringify([input.rootPostId, target, answers ?? sameWords(known ?? '')]))
       .digest('hex');
     if (!task && this.startedIn(input.runId) >= NEW_TASKS_PER_TURN) {
       const message = `${NEW_TASKS_PER_TURN} new tasks are the most for one turn. Say what is left.`;
       return { state: 'refused', message, limited: true };
     }
     const about = [...read];
-    const lang = this.host.langOf(input.userId);
+    const lang = this.langFor(input);
     const { order, made } = this.chat.beginOrder({
       ...given,
       key,
@@ -230,14 +239,21 @@ export class OrderDesk {
 
   private lose(project: Project, order: ChatOrder, why?: string): true {
     const { id, title, how, taskId, about = [] } = order;
-    const what = how === 'new' ? `“${title}” 작업을 시작하지 못했습니다` : `“${title}” 작업에 지시가 닿지 않았습니다`;
+    // It stays in the chat as it is written now, so in the language of the one who asked.
+    const lang = this.langFor(order);
+    const inLang = (strings: TemplateStringsArray, ...values: unknown[]) => trIn(lang, strings, ...values);
+    const what =
+      how === 'new'
+        ? inLang`“${title}” 작업을 시작하지 못했습니다`
+        : inLang`“${title}” 작업에 지시가 닿지 않았습니다`;
+    const because = why ? `: ${translateText(why, lang)}` : '';
     const task = this.host.board(project).tasks.find((each) => isOrderOf(order, each));
     const now = this.chat.unsettledOrders().find((each) => each.id === id);
     const hidden = new Set(about);
     if (task && isPrivate(task)) hidden.add(task.taskId);
     else if (now?.hidden) hidden.add(hiddenName(now));
     this.chat.loseOrder(id, {
-      text: `${what}${why ? `: ${why}` : ''}. 다시 시키려면 말해 주세요.`,
+      text: inLang`${what}${because}. 다시 시키려면 말해 주세요.`,
       ...(taskId ? { tasks: [{ taskId, how }] } : {}),
       ...(hidden.size ? { about: [...hidden] } : {}),
     });

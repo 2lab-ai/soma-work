@@ -46,6 +46,8 @@ export interface TaskPost {
   /** `host`: the bot put it there itself (it goes on after a restart, a goal's next step, a compaction). */
   by: 'person' | 'task' | 'host';
   text: string;
+  /** The conversation is, or was, compacted here: the page says so in its own words. */
+  compact?: 'running' | 'done';
   name?: string;
   mine?: true;
   /** The project's chat sent it: `text` is the person's words, `added` what the project wrote with them. */
@@ -89,7 +91,14 @@ export interface TaskStanding {
   stops?: true;
   ask?: TaskAsk;
   /** What waits in it for the turn that runs, the oldest first. */
-  waiting?: { ref?: string; text: string; state?: 'failed' | 'uncertain' | 'paused' }[];
+  waiting?: {
+    ref?: string;
+    text: string;
+    files?: string[];
+    /** Who wrote it, when that is not the viewer. */
+    name?: string;
+    state?: 'failed' | 'uncertain' | 'paused';
+  }[];
   /** What the viewer sent that waits, or waited, for the word of the project's owner. */
   held?: { ref: string; state: 'asked' | 'approved' | 'refused' }[];
 }
@@ -128,11 +137,11 @@ export function readableTask(viewer: ProjectViewer, project: Project, taskId: st
   return seen && (!live || canViewTask(viewer, live)) ? record : undefined;
 }
 
-/** `working`: a turn runs. Without one, an answer that still says it is being written was left by a bot that stopped. */
-function postOf(turn: ConversationTurn, viewer: ProjectViewer, working: boolean, follows: boolean): TaskPost {
+/** An answer that is being written says so on its turn, whatever becomes of its session: a bot that stops settles it. */
+function postOf(turn: ConversationTurn, viewer: ProjectViewer, follows: boolean): TaskPost {
   const { id, timestamp: at, role } = turn;
   if (role === 'assistant') {
-    const live = working && turn.live === true;
+    const live = turn.live === true;
     const text = live && !follows ? '' : stripEchoedDisplayLangTag(turn.rawContent ?? '');
     return {
       id,
@@ -143,7 +152,10 @@ function postOf(turn: ConversationTurn, viewer: ProjectViewer, working: boolean,
       ...(live ? { live: true as const } : {}),
     };
   }
-  if (turn.compact) return { id, at, by: 'host', text: '대화를 압축했습니다' };
+  if (turn.compact) {
+    const compact = turn.compact.endedAt === undefined ? 'running' : 'done';
+    return { id, at, by: 'host', text: '', compact, ...(turn.clientRef ? { ref: turn.clientRef } : {}) };
+  }
   if (turn.origin?.by === 'system') return { id, at, by: 'host', text: firstLineOf(turn.rawContent, HOST_LINE_MAX) };
   const order = orderParts(turn.rawContent);
   return {
@@ -208,11 +220,15 @@ export function standingOf(viewer: ProjectViewer, project: Project, record: Proj
   // Also while it waits for a permission: the board shows it as waiting, but its turn goes on.
   const working = column === 'working' || card.turnBusy === true || session.activityState === 'working';
   const ask = askOf(card, viewer);
-  const waiting = (card.followups?.items ?? []).map(({ clientRef, text, state }) => ({
-    ...(clientRef ? { ref: clientRef } : {}),
-    text: orderParts(text)?.words ?? text,
-    ...(state === 'failed' || state === 'uncertain' || state === 'paused' ? { state } : {}),
-  }));
+  const waiting = (card.followups?.items ?? []).map(
+    ({ clientRef, text, state, files, authorId = session.ownerId }) => ({
+      ...(clientRef ? { ref: clientRef } : {}),
+      text: orderParts(text)?.words ?? text,
+      ...(files.length ? { files } : {}),
+      ...(authorId && authorId !== viewer.userId ? { name: ownerNameOf(authorId) } : {}),
+      ...(state === 'failed' || state === 'uncertain' || state === 'paused' ? { state } : {}),
+    }),
+  );
   const held = heldSendsOf(key, viewer.userId);
   // As the stop's own route has it: the task's owner, the project's, or an admin.
   const stops = viewer.isAdmin === true || [record.ownerId, project.ownerId].includes(viewer.userId);
@@ -226,11 +242,20 @@ export function standingOf(viewer: ProjectViewer, project: Project, record: Proj
   };
 }
 
-/** The turns a rollback took out: those marked as such, and those of a rollback whose marks were not saved. */
+/**
+ * The turns a rollback took out: those marked as such, those of a rollback whose marks were not saved, and those of one
+ * that was asked for and runs with the next turn.
+ */
 function turnsOut(turns: readonly ConversationTurn[], record: ProjectTask): Set<ConversationTurn> {
   const out = new Set(turns.filter((turn) => turn.rewoundAt !== undefined));
   const key = sessionKeyOfTask(record.taskId);
-  for (const { from, to, label } of (key ? liveTaskOf(key)?.contextRewinds : undefined) ?? []) {
+  const live = key ? liveTaskOf(key) : undefined;
+  const asked = live?.pendingRewind;
+  const spans: { from: number; to: number; label?: string }[] = [...(live?.contextRewinds ?? [])];
+  if (typeof asked?.keptUntil === 'number') {
+    spans.push({ from: asked.keptUntil, to: Number(asked.requestedAt), label: asked.label });
+  }
+  for (const { from, to, label } of spans) {
     for (const turn of turnsOfSpan(turns, { from, to, keepsFinalReply: keepsFinalReply(label) })) out.add(turn);
   }
   return out;
@@ -238,7 +263,7 @@ function turnsOut(turns: readonly ConversationTurn[], record: ProjectTask): Set<
 
 /** What the task offers to do next: the newest offer since someone last spoke, the bot's own summary included. */
 function nextOf(turns: readonly ConversationTurn[]): NextAction[] | undefined {
-  for (let i = turns.length - 1; i >= 0 && turns[i].role === 'assistant'; i -= 1) {
+  for (let i = turns.length - 1; i >= 0 && turns[i].role === 'assistant' && !turns[i].live; i -= 1) {
     const next = nextActionsOfTurn(turns[i]);
     if (next) return next;
   }
@@ -269,7 +294,7 @@ export async function taskTalk(
   const standing = standingOf(viewer, project, record);
   const { sessionKey, working = false, ask } = standing;
   const follows = !!conversationId && conversationAudience(conversationId)(viewer);
-  const posts = turns.slice(start, end).map((turn) => postOf(turn, viewer, working, follows));
+  const posts = turns.slice(start, end).map((turn) => postOf(turn, viewer, follows));
   const latest = turns[turns.length - 1];
   if (sessionKey && !working && !ask && latest?.role === 'assistant' && posts[posts.length - 1]?.id === latest.id) {
     const next = nextOf(left);

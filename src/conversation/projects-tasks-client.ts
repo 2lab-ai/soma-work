@@ -272,6 +272,11 @@ async function ppDelete() {
 // ── What stands beside the chat, a tab each. On a narrow page the chat is the first of them ──
 var PP_TABS = ['chat', 'tasks', 'context', 'crons', 'usage', 'people'];
 var PP_WIDE = window.matchMedia ? window.matchMedia('(min-width: 900px)') : { matches: true };
+// The row may be wider than its place, and scrolls: the tab that is chosen is always in sight.
+function ppShowTab() {
+  var on = pjEl('pp-tabs').querySelector('[aria-selected="true"]');
+  if (on && !on.hidden && on.scrollIntoView) on.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
 function ppTab(id, focus) {
   _pp.tab = id;
   // Where the chat has a place of its own, its tab is the tasks'.
@@ -284,6 +289,7 @@ function ppTab(id, focus) {
     tabs[i].tabIndex = on ? 0 : -1;
     if (on && focus) tabs[i].focus();
   }
+  ppShowTab();
   pjMeasureClamps();
   if (shown === 'chat' && _ch.follow) chEnd();
 }
@@ -292,18 +298,22 @@ function ppStep(by) {
   var at = 0;
   for (var i = 0; i < tabs.length; i++) if (tabs[i].getAttribute('aria-selected') === 'true') at = i;
   var next = tabs[(at + by + tabs.length) % tabs.length];
-  if (next) ppTab(next.getAttribute('data-tab'), true);
+  if (!next) return;
+  if (_ts.id) tsHide();
+  ppTab(next.getAttribute('data-tab'), true);
 }
 PJ_ACTS.ppTab = function (el) {
   var id = el.getAttribute('data-tab');
-  // The tab again goes back from the task that is open to the list.
-  if (id === 'tasks' && _ts.id) tsClose();
+  // The tab again goes back from the task that is open to the list, as its own way back does. Any other leaves it.
+  if (_ts.id && id === 'tasks') { tsClose(); return; }
+  if (_ts.id) tsHide();
   ppTab(id);
   ppHash(id === 'chat' || (id === 'tasks' && PP_WIDE.matches) ? '' : id);
 };
 // step: the browser's own way back leads to what was there before.
-function ppHash(what, step) {
-  try { history[step ? 'pushState' : 'replaceState'](null, '', location.pathname + (what ? '#' + what : '')); } catch (_e) {}
+// from: where a step of its own leads back to; the browser keeps it with the step, also for its way forward.
+function ppHash(what, step, from) {
+  try { history[step ? 'pushState' : 'replaceState'](step ? { from: from } : what === location.hash.slice(1) ? history.state : null, '', location.pathname + (what ? '#' + what : '')); } catch (_e) {}
 }
 // The address says what stands beside the chat: a tab, or a task (#task=<its number>).
 function ppFromHash() {
@@ -337,6 +347,11 @@ function ppInit() {
   pjEl('pp-del-name').addEventListener('input', function () { pjEl('pp-del-ok').disabled = !ppSameName(); });
   pjEl('pp-del-form').addEventListener('submit', function (e) { e.preventDefault(); ppDelete(); });
   window.addEventListener('resize', pjMeasureClamps);
+  // The counts come after the tab is chosen, each from its own answer, and push it along the row.
+  if (window.ResizeObserver) {
+    var grown = new ResizeObserver(ppShowTab);
+    Array.prototype.forEach.call(pjEl('pp-tabs').children, function (tab) { grown.observe(tab); });
+  }
   pjContext().then(crPaint);
   pjLive({
     url: pjUrl(_pp.id),

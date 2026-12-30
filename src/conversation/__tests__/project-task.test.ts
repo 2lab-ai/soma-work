@@ -134,6 +134,7 @@ describe('a task of a project, read beside its chat', () => {
     ask('c', { rawContent: '# Go on\nwith the goal', origin: { by: 'system' }, userId: undefined });
     say('d', { rewoundAt: 5 });
     say('e', { executiveSummary: true });
+    ask('f', { compact: { trigger: 'manual' } as never, clientRef: 'pj-9' });
     const { status, body } = await read();
     expect(status).toBe(200);
     expect(body).toMatchObject({ taskId: 'task_1', sessionKey: KEY, more: false, whole: true, stops: true });
@@ -149,6 +150,7 @@ describe('a task of a project, read beside its chat', () => {
       }),
       expect.objectContaining({ id: 'b', by: 'task', text: 'Done.\n\nTwo files.' }),
       expect.objectContaining({ id: 'c', by: 'host', text: 'Go on' }),
+      expect.objectContaining({ id: 'f', by: 'host', compact: 'running', ref: 'pj-9' }),
     ]);
   });
 
@@ -191,10 +193,13 @@ describe('a task of a project, read beside its chat', () => {
     const other = (await read('task_1', OTHER)).body;
     expect(other).toMatchObject({ working: true, posts: [{ live: true, text: '' }] });
     expect(other.stops).toBeUndefined();
-    // Left by a bot that stopped in the middle of it: no turn runs, and what is there is all there is.
-    Object.assign(session as object, { activityState: 'idle' });
-    const [left] = (await read('task_1', OTHER)).body.posts;
-    expect([left.text, left.live]).toEqual(['Half an ans', undefined]);
+    // Its card is out of sight, or at rest already, while it is still being written.
+    for (const now of [{ trashed: true }, { trashed: undefined, activityState: 'idle' }]) {
+      Object.assign(session as object, now);
+      expect((await read('task_1', OTHER)).body.posts).toEqual([expect.objectContaining({ live: true, text: '' })]);
+    }
+    delete turns[0].live;
+    expect((await read('task_1', OTHER)).body.posts[0]).toMatchObject({ text: 'Half an ans' });
   });
 
   it('a turn that waits for a permission still runs: its words are for those who follow it, and it can be stopped', async () => {
@@ -227,6 +232,9 @@ describe('a task of a project, read beside its chat', () => {
     const { body } = await read('task_1?from=b&out=0');
     expect([ids(body), body.whole, body.out]).toEqual([['a', 'b', 'e'], true, 2]);
     expect((await read('task_1?from=b&out=2')).body).toMatchObject({ whole: false });
+    // Asked for, and it runs with the next turn: out already, as on the dashboard.
+    Object.assign(session as object, { pendingRewind: { keptUntil: 10, requestedAt: 70, label: 'to a' } });
+    expect(ids((await read()).body)).toEqual(['a']);
   });
 
   it('a conversation that is there and cannot be read is no empty one', async () => {
@@ -275,9 +283,10 @@ describe('a task of a project, read beside its chat', () => {
     } as never);
     const { body } = await read('task_1', OTHER);
     expect(body.waiting).toEqual([
-      { ref: 'w-1', text: 'w-1' },
-      { ref: 'w-2', text: 'w-2', state: 'paused' },
+      { ref: 'w-1', text: 'w-1', name: OWNER },
+      { ref: 'w-2', text: 'w-2', name: OWNER, state: 'paused' },
     ]);
+    expect((await read()).body.waiting[0]).toEqual({ ref: 'w-1', text: 'w-1' });
     expect(body.held).toEqual([{ ref: 'pj-1', state: 'refused' }]);
     expect((await read()).body.held).toBeUndefined();
     dashboard.setDashboardInstructionApprovals(null);
@@ -289,6 +298,35 @@ describe('a task of a project, read beside its chat', () => {
       taken = vi.fn(async () => {});
       dashboard.setDashboardCommandHandler(taken as never);
     });
+    const post = async (action: string, payload: object) => {
+      const { cookie } = await signIn(OWNER);
+      const me = JSON.parse((await inject({ method: 'GET', url: '/auth/me', headers: { cookie } })).body);
+      const url = `/api/dashboard/session/${KEY}/${action}`;
+      const headers = { cookie, 'x-csrf-token': me.csrfToken };
+      return (await inject({ method: 'POST', url, headers, payload })).statusCode;
+    };
+
+    it('an answer is for the question that was read, a stop for the task that was shown', async () => {
+      const question = { type: 'user_choice', question: 'Which?', choices: [{ id: '1', label: 'Both' }] };
+      Object.assign(session as object, {
+        activityState: 'waiting',
+        actionPanel: { channelId: 'C0WORK', userId: OWNER, waitingForChoice: true, pendingQuestion: question },
+      });
+      const answered = vi.fn(async () => {});
+      const stopped = vi.fn(async () => {});
+      dashboard.setDashboardChoiceAnswerHandler(answered as never);
+      dashboard.setDashboardStopHandler(stopped as never);
+      const answer = { choiceId: '1', label: 'Both', question: 'Which?' };
+      const { ask: shown } = (await read()).body;
+      expect(await post('answer-choice', { ...answer, seen: JSON.stringify(shown.question) })).toBe(200);
+      question.choices.push({ id: '2', label: 'None' });
+      expect(await post('answer-choice', { ...answer, seen: JSON.stringify(shown.question) })).toBe(409);
+      expect(answered).toHaveBeenCalledTimes(1);
+      expect(await post('stop', { task: 'task_0' })).toBe(409);
+      expect(await post('stop', { task: 'task_1' })).toBe(200);
+      expect(stopped).toHaveBeenCalledTimes(1);
+    });
+
     async function send(body: object) {
       const { cookie } = await signIn(OWNER);
       const me = JSON.parse((await inject({ method: 'GET', url: '/auth/me', headers: { cookie } })).body);
@@ -307,10 +345,29 @@ describe('a task of a project, read beside its chat', () => {
       expect(taken).toHaveBeenCalledTimes(1);
     });
 
+    it('is from who wrote it: someone who has signed in since does not send it', async () => {
+      expect(await send({ by: OWNER })).toEqual([200, { ok: true }]);
+      expect(await send({ by: OTHER })).toEqual([409, { error: expect.stringContaining('다른 계정') }]);
+      expect(taken).toHaveBeenCalledTimes(1);
+    });
+
     it('that nothing kept is said to be refused, not sent', async () => {
       const progress = await import('../instruction-progress');
       taken.mockImplementation(async () => progress.noteInstructionStage(KEY, 'pj-0011', 'refused'));
       expect(await send({ clientRef: 'pj-0011' })).toEqual([409, { error: expect.stringContaining('대기열') }]);
+      // There is room again: the same number goes in.
+      taken.mockImplementation(async () => progress.noteInstructionStage(KEY, 'pj-0011', 'followup'));
+      expect(await send({ clientRef: 'pj-0011' })).toEqual([200, { ok: true }]);
+    });
+
+    it('that was taken out of the line does not come back by itself', async () => {
+      const item = { id: 'w', state: 'cancelled', message: { text: 'Go on', dashboardClientRef: 'pj-0055' } };
+      dashboard.setDashboardFollowupHandler({ view: () => ({ items: [item], turnEpoch: 1 }) } as never);
+      expect(await send({ clientRef: 'pj-0055' })).toEqual([409, { error: expect.stringContaining('뺀 지시') }]);
+      item.state = 'paused';
+      expect(await send({ clientRef: 'pj-0055' })).toEqual([200, { ok: true }]);
+      expect(taken).not.toHaveBeenCalled();
+      dashboard.setDashboardFollowupHandler(null);
     });
 
     it('again, long after its answer was lost: it is not given twice', async () => {
