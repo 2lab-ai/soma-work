@@ -24,7 +24,6 @@ import {
   conversationAudience,
   heldSendsOf,
   type KanbanSession,
-  LET_IN_MS,
   liveCardOf,
   liveTaskOf,
   ownerNameOf,
@@ -288,13 +287,16 @@ function nextOf(turns: readonly ConversationTurn[]): NextAction[] | undefined {
   return undefined;
 }
 
+/** Slack may be slow to take what is said of a yes before the words go on. */
+const NOWHERE_MS = 10 * 60_000;
+
 /** Let in a while ago, and nowhere to be found: the bot stopped before it could give it to the task. */
 function isLost(
   { ref, state, decidedAt = 0 }: HeldSend,
   sessionKey: string | undefined,
   turns: readonly ConversationTurn[],
 ): boolean {
-  if (state !== 'approved' || Date.now() - decidedAt < LET_IN_MS) return false;
+  if (state !== 'approved' || Date.now() - decidedAt < NOWHERE_MS) return false;
   const waits = !!sessionKey && getActiveUserTaskQueue()?.queue.waitsAs(sessionKey, ref);
   return !waits && !turns.some((turn) => turn.clientRef === ref);
 }

@@ -1787,7 +1787,7 @@ describe('a task beside the chat', () => {
     button.click();
     button.click();
     await flush();
-    expect(writes.map(({ body }) => body.message)).toEqual(['Merge the pull request']);
+    expect(writes.map(({ body }) => [body.message, body.after])).toEqual([['Merge the pull request', 'b']]);
     expect(all('[data-act="tsNext"]')).toEqual([]);
     // It was refused: every step can be chosen again.
     await last().answer(409, { error: 'full' });
@@ -1820,6 +1820,34 @@ describe('a task beside the chat', () => {
     await flush();
     expect(last().body).toMatchObject({ message: 'Go on', by: 'U0OWNER' });
     expect($('#ts-composer').value).toBe('a long draft\n\nand more');
+  });
+
+  it('what one person wrote in the project’s chat is not sent, or shown, for the next who signs in there', async () => {
+    await open();
+    $('#ch-composer').dispatchEvent(new dom.CustomEvent('ui-submit', { detail: { text: 'From Kim', files: [] } }));
+    await flush();
+    $('#ch-composer').value = 'a draft of Kim’s';
+    $('#ch-composer').dispatchEvent(new dom.CustomEvent('ui-input', { detail: { value: 'x' } }));
+    writes = [];
+    server.me = 'U0OTHER';
+    await reload();
+    expect([writes, $('#ch-composer').value || '']).toEqual([[], '']);
+    server.me = 'U0OWNER';
+    await reload();
+    expect(last().body.text).toBe('From Kim');
+    expect($('#ch-composer').value).toBe('a draft of Kim’s');
+  });
+
+  it('what one person began is not finished by the next who has signed in', async () => {
+    const question = { type: 'user_choice', question: 'Which?', choices: [{ id: '1', label: 'Both' }] };
+    await openOne({ posts: [], ask: { kind: 'question', question, seen: 'q-1' } });
+    $('#ts-ask .ts-choice[data-id="1"]').click();
+    $('#ts-ask .ts-choice[data-id="1"]').click();
+    expect(writes).toHaveLength(1);
+    server.me = 'U0OTHER';
+    await last().answer(403, { error: 'CSRF token mismatch' });
+    expect(writes).toHaveLength(1);
+    expect(steps).toEqual(['on', 'reload'].slice(-1));
   });
 
   it('what was written to the thread’s earlier card is there under the one it has now', async () => {

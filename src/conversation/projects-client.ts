@@ -90,7 +90,10 @@ async function apiWrite(method, url, payload, waitMs) {
   }
   var r = await pjFetch(url, init(), waitMs);
   if (r.status === 403 && /CSRF/i.test(String(r.error))) {
+    var who = _pjMe;
     await refreshCsrfToken();
+    // Someone else has signed in: what this person began is not theirs to finish.
+    if (who && who !== _pjMe) return { ok: false, status: 409, data: null, error: '그사이 다른 계정으로 로그인해서 보내지 않았습니다' };
     r = await pjFetch(url, init(), waitMs);
   }
   return r;
@@ -316,6 +319,7 @@ function pjLive(opts) {
   setInterval(function () { if (!document.hidden) again(); }, 60000);
   document.addEventListener('visibilitychange', function () {
     if (document.hidden) return;
+    refreshCsrfToken();
     again();
     if (!_live.socket) { _live.tries = 0; pjConnect(); }
   });

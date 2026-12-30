@@ -70,9 +70,10 @@ PJ_ACTS.chMore = async function (btn) {
 
 // ── Saying something ──
 function chStore() {
-  return 'soma-project-chat:' + _pp.id;
+  return 'soma-project-chat:' + _pjMe + ':' + _pp.id;
 }
 function chKeep() {
+  if (!_pjMe) return;
   var box = pjEl('ch-composer');
   var kept = {
     text: (box && box.value) || '',
@@ -366,14 +367,23 @@ PJ_ACTS.chOpen = function (el) {
   tsOpen(el.getAttribute('data-task'));
 };
 
-function chInit() {
+// Whose the page is, is known only a moment after it: then what they had written is there again, and goes on its way.
+function chWhose() {
   var box = pjEl('ch-composer');
   var kept = chRestore();
-  if (kept) {
-    // Before the element is there its text is what it starts with.
-    if (window.customElements && customElements.whenDefined && !customElements.get('ui-composer')) customElements.whenDefined('ui-composer').then(function () { if (!box.value) box.value = kept; });
-    else box.value = kept;
+  function put() {
+    if (kept) box.value = tsBoth(kept, box.value || '');
+    chKeep();
   }
+  // Before the element is there its text is what it starts with.
+  if (window.customElements && customElements.whenDefined && !customElements.get('ui-composer')) customElements.whenDefined('ui-composer').then(put);
+  else put();
+  chPaint();
+}
+function chInit() {
+  var box = pjEl('ch-composer');
+  // It was kept for whoever used this browser: nobody can tell any more whose it is.
+  try { localStorage.removeItem('soma-project-chat:' + _pp.id); } catch (_e) {}
   box.addEventListener('ui-submit', function (e) {
     if (ppArchived()) { e.preventDefault(); return; }
     chSay(e.detail.text, e.detail.files);

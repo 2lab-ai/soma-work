@@ -8107,7 +8107,7 @@ export class SlackHandler {
       // back while its words wait in the queue for the restart's Resume).
       this.noteTurnAccepted(event.channel, event.ts);
     } else {
-      if (parkFailure) noteInstructionStage(sessionKey, event.dashboardClientRef, 'refused');
+      noteInstructionStage(sessionKey, event.dashboardClientRef, 'refused');
       this.logger.warn('Message refused — shutdown preparation in progress', {
         channel: event.channel,
         ts: event.ts,
