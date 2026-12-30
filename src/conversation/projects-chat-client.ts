@@ -387,7 +387,7 @@ function chInit() {
   // Pictures and fonts come later than the words.
   if (window.ResizeObserver) new ResizeObserver(function () { if (_ch.follow) chEnd(); }).observe(pjEl('ch-posts'));
   var lib = pjEl('ch-posts').getAttribute('data-md');
-  if (lib) import(lib).then(function (md) { _ch.md = md; chPaint(); }).catch(function () {});
+  if (lib) import(lib).then(function (md) { _ch.md = md; chPaint(); tsPaint(); }).catch(function () {});
   chRead();
 }
 `;

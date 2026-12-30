@@ -4649,11 +4649,19 @@ export function broadcastTaskUpdate(
   }
 }
 
+const conversationListeners = new Set<(conversationId: string) => void>();
+
+/** Hear which conversation got something new, whether or not a socket of the board is open. Returns the way out. */
+export function onConversationChange(listener: (conversationId: string) => void): () => void {
+  conversationListeners.add(listener);
+  return () => conversationListeners.delete(listener);
+}
+
 /**
  * Who follows a conversation as it happens: its session's owner, the user instructing it now, and admins. An archived
  * conversation (no session: e.g. a resummarize) only admins.
  */
-function conversationAudience(conversationId: string): (viewer: { isAdmin?: boolean; userId?: string }) => boolean {
+export function conversationAudience(conversationId: string): (viewer: { isAdmin?: boolean; userId?: string }) => boolean {
   // Resolve session owner for scoping — iterate because sessions are keyed by
   // sessionKey (channelId:threadTs), not conversationId (UUID)
   let ownerId: string | undefined;
@@ -4690,6 +4698,13 @@ function sendToConversationAudience(conversationId: string, payload: string): vo
 
 /** Broadcast conversation turn update — scoped to session owner's WS clients only */
 export function broadcastConversationUpdate(conversationId: string, turn: any): void {
+  for (const listener of conversationListeners) {
+    try {
+      listener(conversationId);
+    } catch (error) {
+      logger.error('A listener of conversation changes failed', error);
+    }
+  }
   if (wsClients.size === 0) return;
   try {
     // Strip rawContent from assistant turns to reduce bandwidth; the next actions it ends with go along (SSOT

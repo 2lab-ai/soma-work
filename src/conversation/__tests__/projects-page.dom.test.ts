@@ -219,7 +219,12 @@ let server: {
   reads: string[];
   people?: Json[];
   admin?: boolean;
+  /** What a task's conversation answers, by the task's number; one that is not here has nothing recorded. */
+  talks?: Record<string, Json>;
 };
+/** What the page told the server through its socket, and what it left for when it has nothing else to do. */
+let told: Json[];
+let idle: Array<() => unknown>;
 let writes: Write[];
 let said: Json[];
 let push: (message: Json) => Promise<void>;
@@ -259,12 +264,29 @@ function fetchFn(url: string, init: { method?: string; body?: string } = {}) {
   if (url.endsWith('/new-task/context')) return Promise.resolve(answerOf(200, { ok: true, context: server.context }));
   if (url.endsWith('/chat')) return Promise.resolve(answerOf(200, server.chat ?? { posts: [], more: false }));
   if (url.includes('/chat?before=')) return Promise.resolve(answerOf(200, server.older));
+  const [, reads, query = ''] = /\/tasks\/([^/?]+)(\?.*)?$/.exec(url) ?? [];
+  if (reads) return Promise.resolve(answerOf(200, talkAt(reads, query)));
   if (url.endsWith('/people')) return Promise.resolve(answerOf(200, { people: server.people ?? [] }));
   if (url.endsWith('/memory')) return Promise.resolve(answerOf(200, server.memory));
   const [, id] = /\/memory\/([^/]+)$/.exec(url) ?? [];
   if (id) return Promise.resolve(answerOf(200, { item: (server.memory?.items as Json[]).find((it) => it.id === id) }));
+  if (url.includes('/permission/')) {
+    return Promise.resolve(answerOf(200, { input: JSON.stringify({ command: 'rm -r build' }) }));
+  }
   if (!server.view) return Promise.resolve(answerOf(404, { error: 'gone' }));
   return Promise.resolve(answerOf(200, server.view));
+}
+
+/** A task's conversation as project-task.ts answers it, from the posts the test gives. */
+function talkAt(taskId: string, query: string): Json {
+  const { posts = [], ...standing } = (server.talks?.[taskId] ?? {}) as { posts?: Json[] };
+  const live = { taskId, sessionKey: `C0PRIVATE-${taskId}`, ...standing };
+  const [, how, id] = /\?(from|before)=(.*)/.exec(query) ?? [];
+  const at = posts.findIndex((each) => each.id === id);
+  if (how === 'from' && at >= 0) return { ...live, posts: posts.slice(at), more: at > 0, whole: false };
+  const end = how === 'before' ? at : posts.length;
+  const start = Math.max(0, end - 3);
+  return { ...live, posts: posts.slice(start, end), more: start > 0, whole: how !== 'before' };
 }
 
 /** Loads a page as the browser would. What the last one hung on the document and the window goes with it. */
@@ -290,11 +312,18 @@ async function openPage(html: string, pathname: string, hash = ''): Promise<void
   const sockets: Socket[] = [];
   class Socket {
     onmessage?: (e: { data: string }) => void;
+    onopen?: () => void;
     constructor() {
       sockets.push(this);
     }
     close() {}
+    send(message: string) {
+      told.push(JSON.parse(message));
+    }
   }
+  told = [];
+  idle = [];
+  Object.assign(dom.window, { requestIdleCallback: (run: () => unknown) => idle.push(run) });
   Object.assign($('#pj-toaster'), { show: (toast: Json) => said.push(toast) });
   const js = /\n<script>([\s\S]*?)<\/script>/.exec(html)?.[1] as string;
   const globals: Record<string, unknown> = {
@@ -316,7 +345,10 @@ async function openPage(html: string, pathname: string, hash = ''): Promise<void
 const open = (
   view: Json = viewOf(),
   memory: Json = memoryOf(),
-  { hash, ...more }: { people?: Json[]; admin?: boolean; chat?: Json; hash?: string } = {},
+  {
+    hash,
+    ...more
+  }: { people?: Json[]; admin?: boolean; chat?: Json; hash?: string; talks?: Record<string, Json> } = {},
 ) => {
   server = { view, memory, context: CONTEXT, reads: [], ...more };
   writes = [];
@@ -455,7 +487,7 @@ describe('the project’s chat', () => {
     await newView(viewOf([task('1', 'answer', { note: 'question' }), task('2', 'resting')]));
     expect(texts('#ch-posts .ch-chip')[0]).toBe('새 작업Task 1질문');
     $('#ch-posts .ch-chip').click();
-    expect(attr('#ts-body iframe', 'src')).toBe('/dashboard/U0OWNER?session=C0PRIVATE-1');
+    expect([shown('#ts-talk'), $('#ts-name').textContent]).toEqual([true, 'Task 1']);
     expect(shown('#ch-posts')).toBe(true);
   });
 
@@ -537,7 +569,7 @@ describe('the project’s chat', () => {
       ['https://example.com/a', '_blank'],
     ]);
     $('#ch-posts .ch-text a').click();
-    expect(attr('#ts-body iframe', 'src')).toBe('/dashboard/U0OWNER?session=C0PRIVATE-1');
+    expect([shown('#ts-talk'), $('#ts-name').textContent]).toEqual([true, 'Task 1']);
   });
 
   it('nothing said yet: what the chat is for', async () => {
@@ -1430,28 +1462,236 @@ describe('a task beside the chat', () => {
   };
   const reading = () => $('#pp').classList.contains('is-reading');
 
-  it('takes the place of the list, not of the chat; both ways out bring the list back', async () => {
-    await open(viewOf([task('t1', 'answer', { note: 'question' })]));
+  const said = (id: string, more: Json = {}) => ({ id, at: 1, by: 'task', text: `Answer ${id}`, ...more });
+  const asked = (id: string, more: Json = {}) =>
+    said(id, { by: 'person', name: 'Kim', mine: true, text: `Words ${id}`, ...more });
+  const posts = () => texts('#ts-posts > li');
+  const write = async (text: string, files: unknown[] = []) => {
+    $('#ts-composer').value = '';
+    $('#ts-composer').dispatchEvent(new dom.CustomEvent('ui-submit', { detail: { text, files }, cancelable: true }));
+    await flush();
+  };
+  const taskReads = () => server.reads.filter((url) => url.includes('/tasks/')).map((url) => url.split('/tasks/')[1]);
+  /** One task, open, with this conversation. */
+  const openOne = async (talk: Json, row: Json = {}) => {
+    await open(viewOf([task('t1', 'running', row)]), memoryOf(), { hash: '#task=t1', talks: { t1: talk } });
+  };
+
+  it('is drawn at the press by the page itself: its name, its field and what was read before; no other page is loaded', async () => {
+    await open(viewOf([task('t1', 'running'), task('t2', 'resting')]), memoryOf(), {
+      talks: { t1: { posts: [asked('a'), said('b')], working: true, stops: true } },
+    });
+    // What the page does when it has nothing else to do.
+    await Promise.all(idle.map((run) => run()));
+    expect(taskReads()).toEqual(['t1', 't2']);
     expect(click('.pt-title')).toBe(false);
-    expect([reading(), shown('#ts')]).toEqual([true, true]);
-    expect(attr('#ts-body iframe', 'src')).toBe(card);
-    expect($('#ts-name').textContent).toBe('Task t1');
+    // Nothing was waited for since the press.
+    expect([reading(), shown('#ts-talk'), $('#ts-name').textContent]).toEqual([true, true, 'Task t1']);
+    expect(posts()).toEqual(['KimWords a', '작업Answer b', '일하는 중']);
+    expect(($('#ts-composer') as unknown as { data: Json }).data.disabled).toBe(false);
+    expect(shown('#ts-stop')).toBe(true);
+    expect(all('iframe')).toEqual([]);
+    expect(shown('#ch-posts')).toBe(true);
+    expect(told[told.length - 1]).toEqual({ type: 'task', task: 't1' });
+    $('#ts-back').click();
+    expect(reading()).toBe(false);
+    expect(focused()).toBe('task:t1');
+    expect(told[told.length - 1]).toEqual({ type: 'task', task: '' });
+  });
+
+  it('nothing was read before: what the row knows shows with the field, and the pointer has it read ahead', async () => {
+    await open(viewOf([task('t1', 'resting')]), memoryOf(), { talks: { t1: { posts: [said('b')] } } });
+    $('.pt-title').dispatchEvent(new dom.Event('pointerover', { bubbles: true }));
+    expect(taskReads()).toEqual(['t1']);
+    click('.pt-title');
+    expect([shown('#ts-loading'), $('#ts-name').textContent]).toEqual([true, 'Task t1']);
+    await flush();
+    expect([shown('#ts-loading'), posts()]).toEqual([false, ['작업Answer b']]);
+  });
+
+  it('only what is new is read when the server says there is something; an answer grows in its place', async () => {
+    await openOne({ posts: [asked('a'), said('b', { live: true, text: 'Half' })], working: true });
+    expect(posts()).toEqual(['KimWords a', '작업Half', '일하는 중']);
+    server.talks = { t1: { posts: [asked('a'), said('b', { text: 'Half and whole' }), asked('c')] } };
+    server.reads = [];
+    await push({ type: 'task', task: 'other' });
+    expect(taskReads()).toEqual([]);
+    await push({ type: 'task', task: 't1' });
+    expect(taskReads()).toEqual(['t1?from=a']);
+    expect(posts()).toEqual(['KimWords a', '작업Half and whole', 'KimWords c']);
+  });
+
+  it('older posts come above and stay there when something new arrives', async () => {
+    const many = ['a', 'b', 'c', 'd', 'e'].map((id) => said(id));
+    await openOne({ posts: many });
+    expect(posts()).toHaveLength(3);
+    $('#ts-more').click();
+    await flush();
+    expect(posts()).toHaveLength(5);
+    expect(shown('#ts-more')).toBe(false);
+    server.talks = { t1: { posts: [...many, asked('f')] } };
+    await push({ type: 'task', task: 't1' });
+    expect(posts()).toHaveLength(6);
+  });
+
+  it('what is written goes to that task at once, under one number however often it is sent, and is there once', async () => {
+    await openOne({ posts: [said('b')] });
+    await write('Go on');
+    expect(posts()).toEqual(['작업Answer b', '나Go on보내는 중']);
+    const { url, body } = last();
+    expect(url).toBe('/api/dashboard/session/C0PRIVATE-t1/command');
+    expect(body).toMatchObject({ message: 'Go on', clientRef: body.requestId });
+    await last().lose();
+    expect(posts()[1]).toContain('보내지 못했습니다');
+    $('[data-act="tsResend"]').click();
+    await flush();
+    expect(last().body).toEqual(body);
+    server.talks = { t1: { posts: [said('b'), asked('c', { text: 'Go on', ref: body.requestId })], working: true } };
+    await last().answer(200, { ok: true });
+    expect(posts()).toEqual(['작업Answer b', 'KimGo on', '일하는 중']);
+  });
+
+  it('a refusal gives the words back; what waits for the project’s owner, or for the turn that runs, says so', async () => {
+    await openOne({ posts: [] });
+    await write('Go on');
+    await last().answer(409, { error: '보관한 프로젝트입니다' });
+    expect([$('#ts-composer').value, $('#ts-note').textContent]).toEqual(['Go on', '보관한 프로젝트입니다']);
+    await write('Go on');
+    await last().answer(200, { ok: true, pendingApproval: true });
+    expect(posts().pop()).toContain('Kim님의 허락을 기다립니다');
+    await write('And then');
+    const ref = last().body.requestId;
+    server.talks = { t1: { posts: [], working: true, waiting: [{ ref, text: 'And then' }] } };
+    await last().answer(200, { ok: true });
+    expect(posts().filter((post) => post.includes('And then'))).toEqual(['And then하던 일이 끝나면 이어서 합니다']);
+  });
+
+  it('each task keeps what is written to it, also over a reload', async () => {
+    await open(viewOf([task('t1', 'running'), task('t2', 'resting')]));
+    click('.pt-title[data-task="t1"]');
+    $('#ts-composer').value = 'for the first';
+    $('#ts-composer').dispatchEvent(new dom.CustomEvent('ui-input', { detail: { value: 'for the first' } }));
+    $('#ts-back').click();
+    click('.pt-title[data-task="t2"]');
+    expect($('#ts-composer').value).toBe('');
+    $('#ts-back').click();
+    click('.pt-title[data-task="t1"]');
+    expect($('#ts-composer').value).toBe('for the first');
+    await flush();
+    await reload();
+    // Read ahead of the press, it still is.
+    await Promise.all(idle.map((run) => run()));
+    click('.pt-title[data-task="t1"]');
+    expect($('#ts-composer').value).toBe('for the first');
+    await flush();
+  });
+
+  it('words that were on their way at a reload are not sent again by themselves', async () => {
+    await openOne({ posts: [] });
+    await write('Go on');
+    const { body } = last();
+    await reload();
+    click('.pt-title');
+    await flush();
+    expect(writes).toHaveLength(1);
+    expect(posts().pop()).toContain('보냈는지 확인하지 못했습니다');
+    $('[data-act="tsResend"]').click();
+    await flush();
+    expect(last().body).toEqual(body);
+    // It had arrived.
+    server.talks = { t1: { posts: [asked('a', { text: 'Go on', ref: body.requestId })] } };
+    await reload();
+    await Promise.all(idle.map((run) => run()));
+    click('.pt-title');
+    await flush();
+    expect(posts()).toEqual(['KimGo on']);
+  });
+
+  it('a question is answered with a press, and a form only when it is whole', async () => {
+    const choices = [
+      { id: '1', label: 'Both', description: 'at once' },
+      { id: '2', label: 'One' },
+    ];
+    const question = { type: 'user_choice', question: 'Which?', choices, recommendedChoiceId: '1' };
+    await openOne({ posts: [said('b')], ask: { kind: 'question', question } });
+    expect(texts('#ts-ask .ts-choice')).toEqual(['Both 추천at once', 'One']);
+    $('#ts-ask .ts-choice[data-id="2"]').click();
+    expect(last()).toMatchObject({
+      url: '/api/dashboard/session/C0PRIVATE-t1/answer-choice',
+      body: { choiceId: '2', label: 'One', question: 'Which?' },
+    });
+    const form = { type: 'user_choices', question: '', questions: [{ id: 'q1', question: 'Which?', choices }] };
+    await openOne({ posts: [], ask: { kind: 'question', question: form } });
+    $('[data-act="tsChooseAll"]').click();
+    expect(writes).toEqual([]);
+    ($('#ts-ask input[value="1"]') as unknown as { checked: boolean }).checked = true;
+    $('[data-act="tsChooseAll"]').click();
+    expect(last()).toMatchObject({
+      url: '/api/dashboard/session/C0PRIVATE-t1/answer-multi-choice',
+      body: { selections: { q1: { choiceId: '1', label: 'Both' } } },
+    });
+  });
+
+  it('a permission: whoever it is for reads what would run before they can say yes; someone else only that it waits', async () => {
+    const permission = { kind: 'permission', approvalId: 'approval_1', tool: 'Bash' };
+    await openOne({ posts: [], ask: { ...permission, name: 'Lee' } });
+    expect($('#ts-ask').textContent).toContain('Lee님만 답할 수 있습니다');
+    expect(all('[data-act="tsPermit"]')).toEqual([]);
+    await open(viewOf([task('t1', 'answer')]), memoryOf(), {
+      hash: '#task=t1',
+      talks: { t1: { posts: [], ask: { ...permission, mine: true } } },
+    });
+    expect(server.reads).toContain('/api/dashboard/session/C0PRIVATE-t1/permission/approval_1');
+    expect($('#ts-ask pre').textContent).toBe('rm -r build');
+    $('[data-decision="approve"]').click();
+    expect(last()).toMatchObject({
+      url: '/api/dashboard/session/C0PRIVATE-t1/permission',
+      body: { approvalId: 'approval_1', decision: 'approve' },
+    });
+  });
+
+  it('a goal, a plan, its log: on the dashboard’s own card, in place of the conversation, and back', async () => {
+    await openOne({ posts: [said('b')], ask: { kind: 'card', what: 'plan' } });
+    $('#ts-ask [data-act="tsCard"]').click();
     const frame = $('#ts-body iframe');
-    await newView(viewOf([task('t1', 'running')]));
+    expect([attr('#ts-body iframe', 'src'), shown('#ts-talk')]).toEqual([card, false]);
+    await newView(viewOf([task('t1', 'answer')]));
     expect($('#ts-body iframe')).toBe(frame);
     const say = (source: unknown) =>
       dom.window.dispatchEvent(
         Object.assign(new dom.Event('message'), { source, data: { type: 'soma-panel-closed' } }),
       );
     say({});
-    expect(reading()).toBe(true);
+    expect(shown('#ts-talk')).toBe(false);
     say((frame as unknown as { contentWindow: unknown }).contentWindow);
-    expect(reading()).toBe(false);
-    expect(all('#ts-body iframe')).toEqual([]);
-    click('.pt-title');
-    $('#ts-back').click();
-    expect(reading()).toBe(false);
-    expect(focused()).toBe('task:t1');
+    expect([shown('#ts-talk'), all('#ts-body iframe').length, reading()]).toEqual([true, 0, true]);
+    await flush();
+  });
+
+  it('what people and tasks wrote is text, and what the project added is apart from the person’s words', async () => {
+    const evil = '<img src=x onerror=alert(1)>';
+    await openOne({
+      posts: [asked('a', { text: evil, name: evil, fromChat: true, added: evil }), said('b', { text: evil })],
+      ask: {
+        kind: 'question',
+        question: { type: 'user_choice', question: evil, choices: [{ id: evil, label: evil }] },
+      },
+    });
+    expect(all('#ts img')).toEqual([]);
+    expect($('#ts-posts .ch-say').textContent).toBe(evil);
+    expect($('#ts-posts .ts-added p').textContent).toBe(evil);
+    expect($('#ts-posts .ch-who').textContent).toContain('프로젝트 채팅에서');
+  });
+
+  it('a closed one: its conversation, nothing to write to, and the way to open it again', async () => {
+    const closed = { sessionKey: undefined, conversationId: 'c-1', over: true, reopen: true };
+    await openOne({ posts: [said('b')], sessionKey: undefined }, closed);
+    expect(posts()).toEqual(['작업Answer b']);
+    expect(($('#ts-composer') as unknown as { data: Json }).data.disabled).toContain('다시 열면');
+    await write('Go on');
+    expect(writes).toEqual([]);
+    pressOn('#ts-about [data-act="ppReopen"]');
+    expect(last().url).toBe(`/api/projects/${ID}/tasks/t1/reopen`);
   });
 
   it('a key that means elsewhere, and any other link, go where they always did', async () => {
@@ -1467,18 +1707,20 @@ describe('a task beside the chat', () => {
 
   it('the address names it; one that is not there, or not the viewer’s to read, says so', async () => {
     await open(viewOf([task('t1', 'running')]), memoryOf(), { hash: '#task=t1' });
-    expect(attr('#ts-body iframe', 'src')).toBe(card);
+    expect([shown('#ts-talk'), $('#ts-name').textContent]).toEqual([true, 'Task t1']);
     await open(viewOf(), memoryOf(), { hash: '#task=t1' });
     expect($('#ts-none').textContent).toContain('이 프로젝트에 없는 작업이거나');
     await open(viewOf([task('t1', 'running', { closed: true, sessionKey: undefined })]), memoryOf(), {
       hash: '#task=t1',
     });
     expect($('#ts-none').textContent).toContain('비공개 채널이나 DM');
-    expect(all('#ts-body iframe')).toEqual([]);
+    expect(shown('#ts-talk')).toBe(false);
   });
 });
 
 describe('a closed task', () => {
+  const taskReads = (id: string) => server.reads.some((url) => url.endsWith(`/tasks/${id}`));
+
   it('is opened again from its row, once however often it is pressed, and then read beside the chat', async () => {
     const closed = task('1', 'done', { sessionKey: undefined, over: true, reopen: true });
     const failed = task('2', 'done', { sessionKey: undefined, over: true, reopen: true });
@@ -1500,13 +1742,13 @@ describe('a closed task', () => {
     await last().answer(200, { ok: true, taskId: '1b', sessionKey: 'C0PRIVATE-1b', reopened: true });
     expect(texts('#pg-resting-rows .pt-title')).toEqual(['Task 1']);
     expect(shown('#ts')).toBe(true);
-    expect(attr('#ts-body iframe', 'src')).toContain('C0PRIVATE-1b');
+    expect([$('#ts-name').textContent, taskReads('1b')]).toEqual(['Task 1', true]);
   });
 
   it('is found under the number it had before it was opened again', async () => {
     const again = task('1b', 'resting', { title: 'Task 1', earlier: ['1'], sessionKey: 'C0PRIVATE-1b' });
     await open(viewOf([again]), memoryOf(), { hash: '#task=1' });
-    expect(attr('#ts-body iframe', 'src')).toContain('C0PRIVATE-1b');
+    expect([$('#ts-name').textContent, taskReads('1b')]).toEqual(['Task 1', true]);
   });
 
   it('one whose instruction the bot did not live to answer says which', async () => {

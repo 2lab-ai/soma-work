@@ -147,7 +147,7 @@ async function main() {
     s.activityState = 'working';
   });
   const { PERMISSION_PROMPT_KIND, sharedStore } = await import('somalib/permission/shared-store');
-  await sharedStore.storePendingApproval('example-permission', {
+  await sharedStore.storePendingApproval('approval_example', {
     kind: PERMISSION_PROMPT_KIND,
     tool_name: 'Bash',
     input: { command: 'npm publish --dry-run' },
@@ -338,9 +338,9 @@ async function main() {
     restore: (archived) => registry.restoreArchivedSession(archived, `/tmp/${OWNER}/session_1`),
     taskIdAt: (key) => registry.getSessionByKey(key)?.taskId,
   });
-  dashboard.setDashboardCommandHandler(async (key, message) => {
+  dashboard.setDashboardCommandHandler(async (key, message, _files, _by, clientRef) => {
     console.log(`COMMAND ${JSON.stringify({ key, message })}`);
-    await works(key, message);
+    await works(key, message, clientRef);
   });
   const newTasks = {
     context: async () => ({
@@ -531,6 +531,37 @@ async function main() {
       due = undefined;
       chats.look();
     }, 500);
+  });
+
+  // What was said in the tasks: from one short exchange to a long conversation with a table and code in it.
+  recorder.setOnTurnRecordedCallback(dashboard.broadcastConversationUpdate);
+  const { orderText } = await import('../src/projects/chat/words');
+  const stepOf = (step: number) =>
+    `${step}단계를 마쳤습니다.\n\n- \`src/checkout/step-${step}.tsx\`에서 주소와 수단을 한 화면으로 옮겼습니다.\n- 테스트 ${step * 3}개를 더했고 모두 통과합니다.\n\n| 화면 | 전 | 후 |\n|---|---|---|\n| 이탈률 | 41% | ${41 - step}% |\n| 단계 | 3 | 1 |\n\n\`\`\`ts\nexport const step = ${step};\n\`\`\`\n\n다음은 ${step + 1}단계입니다.`;
+  for (const record of vault.tasks(project.id)) {
+    const session = registry.getSessionByTaskId(record.taskId);
+    if (!session || session.conversationId) continue;
+    session.conversationId = recorder.createConversation(
+      session.channelId,
+      session.threadTs ?? '',
+      OWNER,
+      names[OWNER],
+      session.title,
+    );
+    const id = session.conversationId;
+    const first = orderText(session.initialInstruction ?? '', '다른 작업과 파일이 겹치지 않습니다.');
+    recorder.recordUserTurn(id, first, names[OWNER], OWNER);
+    const long = record.title === '카드사별 할부 규칙 조사' ? 30 : 1;
+    for (let step = 1; step <= long; step += 1) {
+      if (step > 1) recorder.recordUserTurn(id, `${step}단계도 이어서 해 줘`, names[OWNER], OWNER);
+      recorder.recordAssistantTurn(id, stepOf(step));
+    }
+    recordProjectTask(session, keyOf(record.taskId) as string);
+  }
+  dashboard.setDashboardChoiceAnswerHandler(async (key, _id, label) => void (await works(key, label)));
+  dashboard.setDashboardStopHandler(async (key) => {
+    const session = registry.getSessionByKey(key);
+    if (session) session.activityState = 'idle';
   });
 
   // What was said before, unless the folder has it already.

@@ -48,6 +48,7 @@ const ROUTES: Array<[Method, string, object?]> = [
   ['GET', '/earlier'],
   ['POST', '/archive', { archived: true }],
   ['POST', '/tasks', { sessionKey: KEY }],
+  ['GET', '/tasks/task_1'],
   ['POST', '/tasks/task_1/reopen', {}],
   ['GET', '/memory'],
   ['POST', '/memory', { kind: 'fact', title: 'The API is versioned', body: '' }],
@@ -73,6 +74,7 @@ const ROUTES: Array<[Method, string, object?]> = [
 const ANYONE = [
   'GET ',
   'POST /tasks',
+  'GET /tasks/task_1',
   'POST /tasks/task_1/reopen',
   'POST /crons',
   'PATCH /crons/j-1',

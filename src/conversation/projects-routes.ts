@@ -10,6 +10,7 @@
  *   POST   /api/projects/:id/archive       { archived }
  *   DELETE /api/projects/:id               { name }          its name typed again
  *   POST   /api/projects/:id/tasks         { sessionKey }    프로젝트에 넣기: a task that runs already
+ *   GET    /api/projects/:id/tasks/:task                     what was said in a task, and how it stands (project-task.ts)
  *   POST   /api/projects/:id/tasks/:task/reopen              open a closed task again; nothing is sent to it
  *   POST   /api/projects/:id/share         { share }         what others see of it
  *   GET    /api/projects/:id/people                          whom one can let in
@@ -26,7 +27,9 @@
  *   POST   /api/projects/:id/memory/:item/restore   { rev, version }
  *   POST   /api/projects/:id/proposals/:proposal    { accept, rev }
  *   WS     /ws/projects[?id=]                                the same JSON as the GET, sent when it changes; a
- *                                                            project's chat too, and the reply as it is written
+ *                                                            project's chat too, and the reply as it is written.
+ *                                                            { type: 'task', task } from the page names the task it
+ *                                                            reads: it hears when there is something new in it
  *
  * Everyone signed in with Slack reads a project's work, each what they may see of it (project-views.ts); one its owner
  * keeps to themselves is a 404 like an id that never was. Changing it is its owner's. Letting people in and out, and
@@ -71,9 +74,11 @@ import {
   adminModeOpts,
   broadcastSessionUpdate,
   broadcastSingleSessionUpdate,
+  createLiveUpdateThrottle,
   INSTRUCTION_ANSWER_REFUSAL,
   liveCardOf,
   onBoardChange,
+  onConversationChange,
   ownerNameOf,
   projectViewerOf,
   signedInUserId,
@@ -83,6 +88,7 @@ import {
 import { sameOrigin } from './dictation-routes';
 import { chatView, registerProjectChatRoutes, replyView } from './project-chat';
 import { registerProjectCronRoutes, removeCrons, takeBackCrons } from './project-crons';
+import { conversationOfTask, readableTask, registerProjectTaskRoute, standingOf } from './project-task';
 import { type BoardOf, boardsOnce, listView, peopleToAdd, projectJson, projectView } from './project-views';
 import { renderNoProjectPage, renderProjectPage, renderProjectsPage } from './projects-page';
 import { canViewTask } from './task-visibility';
@@ -107,6 +113,8 @@ const MAX_SOCKETS = 100;
 const PUSH_MS = 1_000;
 /** The reply of a project's chat, as it is written. */
 const REPLY_MS = 120;
+/** A task that a page reads: how often it hears of something new while the task writes. */
+const TASK_MS = 300;
 
 // ── What the pages read ──────────────────────────────────────────────────────────────────────────────────────────
 
@@ -513,6 +521,7 @@ export function registerProjectsRoutes(
     }),
   );
 
+  registerProjectTaskRoute(server, read, onProject, NO_TASK_TEXT);
   registerProjectCronRoutes(server, write, onProject);
   registerProjectChatRoutes(server, read, write, onProject);
 
@@ -631,6 +640,9 @@ export function registerProjectsRoutes(
     /** What it was last told of the chat, and of the reply that is being written. */
     chat?: unknown;
     reply?: unknown;
+    /** The task it reads, and how that stood when it was last told. */
+    task?: string;
+    standing?: unknown;
     send(message: object): void;
     close(code: number, reason: string): void;
   }
@@ -678,6 +690,37 @@ export function registerProjectsRoutes(
     chatDue.set(projectId, next);
   });
 
+  // ── The task a page reads: it is told that there is something new, and asks for it ──
+
+  const taskOf = ({ viewer, projectId, task }: Watcher) => {
+    const project = task === undefined ? undefined : seenProject(viewer, projectId)?.project;
+    const record = project && readableTask(viewer, project, task as string);
+    return record && { project, record };
+  };
+  const taskNews = (watcher: Watcher) => watcher.send({ type: 'task', task: watcher.task });
+  /** A question, a stop, a message that waits: the card has changed, not the conversation. */
+  function tellStanding(watcher: Watcher): void {
+    const reads = taskOf(watcher);
+    if (!reads) return;
+    const standing = standingOf(watcher.viewer, reads.project, reads.record);
+    if (isDeepStrictEqual(standing, watcher.standing)) return;
+    watcher.standing = standing;
+    taskNews(watcher);
+  }
+  const talkMoved = createLiveUpdateThrottle((conversationId) => {
+    for (const watcher of watchers) {
+      try {
+        const reads = taskOf(watcher);
+        if (reads && conversationOfTask(reads.record) === conversationId) taskNews(watcher);
+      } catch (error) {
+        logger.error('A project page was not told of its task', { projectId: watcher.projectId, error });
+      }
+    }
+  }, TASK_MS);
+  const unhearTalk = onConversationChange((conversationId) => {
+    for (const watcher of watchers) if (watcher.task !== undefined) return talkMoved(conversationId);
+  });
+
   /** Tell a page what it shows, when that changed; a project that is no longer there closes its page's socket. */
   function push(watcher: Watcher, boardOf: BoardOf): void {
     const { viewer, projectId } = watcher;
@@ -692,6 +735,7 @@ export function registerProjectsRoutes(
       watcher.close(1008, 'gone');
       return;
     }
+    tellStanding(watcher);
     if (isDeepStrictEqual(view, watcher.last)) return;
     watcher.last = view;
     watcher.send({ type: 'view', view });
@@ -723,6 +767,7 @@ export function registerProjectsRoutes(
   server.addHook('onClose', async () => {
     unhear();
     unhearChat();
+    unhearTalk();
     clearTimeout(timer);
     for (const due of chatDue.values()) clearTimeout(due.timer);
   });
@@ -771,6 +816,22 @@ export function registerProjectsRoutes(
             );
       expiry?.unref();
       watchers.add(watcher);
+      socket.on('message', (raw: unknown) => {
+        let said: { type?: unknown; task?: unknown } | null = null;
+        try {
+          said = JSON.parse(String(raw));
+        } catch {
+          /* not ours */
+        }
+        if (said?.type !== 'task') return;
+        watcher.task = typeof said.task === 'string' && said.task ? said.task : undefined;
+        try {
+          const reads = taskOf(watcher);
+          watcher.standing = reads && standingOf(viewer, reads.project, reads.record);
+        } catch (error) {
+          logger.error('A project page’s task was not read', { projectId: watcher.projectId, error });
+        }
+      });
       socket.on('close', () => {
         watchers.delete(watcher);
         clearTimeout(expiry);

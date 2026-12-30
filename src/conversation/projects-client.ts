@@ -299,7 +299,7 @@ function pjTheirs(now, base, latest) {
 // ── The live view: a socket that sends it whenever it changes, and reads beside it ──
 var _live = null;
 function pjLive(opts) {
-  _live = { url: opts.url, ws: opts.ws, onView: opts.onView, onGone: opts.onGone, onTrouble: opts.onTrouble, onMessage: opts.onMessage, onRead: opts.onRead, socket: null, tries: 0, timer: null, views: 0, stopped: false };
+  _live = { url: opts.url, ws: opts.ws, onView: opts.onView, onGone: opts.onGone, onTrouble: opts.onTrouble, onMessage: opts.onMessage, onRead: opts.onRead, onSocket: opts.onSocket, socket: null, tries: 0, timer: null, views: 0, stopped: false };
   pjRefresh();
   pjConnect();
   function again() {
@@ -340,6 +340,7 @@ function pjConnect() {
   var ws;
   try { ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + live.ws); } catch (_e) { return; }
   live.socket = ws;
+  ws.onopen = function () { if (live.socket === ws && live.onSocket) live.onSocket(); };
   ws.onmessage = function (e) {
     if (live.socket !== ws || live.stopped) return;
     var m = null;

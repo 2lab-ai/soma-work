@@ -23,13 +23,24 @@ export function orderText(words: string, context?: string): string {
 /** An answer to a task's question: the person's words, and that they are no leave for what cannot be taken back. */
 export const answerText = (words: string): string => `${orderText(words)}${RULE}${NO_LEAVE}`;
 
-/** What the person said in an order; any other text is all of it. */
-export function saidIn(text: string): string {
+/** What a task was given: the person's words and what the project added to them, or undefined when it is no order. */
+export function orderParts(text: string): { words: string; added: string } | undefined {
   const from = `${DELIVERED}\n\n`;
-  if (!text.startsWith(from)) return text;
-  const [said] = text.slice(from.length).split(RULE);
-  return said.startsWith(`${SAID}\n`) ? said.slice(SAID.length + 1) : said;
+  if (!text.startsWith(from)) return undefined;
+  const body = text.slice(from.length);
+  // By the host's own headings: the person's words may have a rule in them too.
+  const at = [`${RULE}${ADDED}\n`, `${RULE}${NO_LEAVE}`].map((mark) => body.lastIndexOf(mark)).filter((n) => n >= 0);
+  const end = at.length ? Math.min(...at) : body.length;
+  const said = body.slice(0, end);
+  const added = body.slice(end + RULE.length);
+  return {
+    words: said.startsWith(`${SAID}\n`) ? said.slice(SAID.length + 1) : said,
+    added: added.startsWith(`${ADDED}\n`) ? added.slice(ADDED.length + 1) : added,
+  };
 }
+
+/** What the person said in an order; any other text is all of it. */
+export const saidIn = (text: string): string => orderParts(text)?.words ?? text;
 
 /** What went before, for a new task that goes on with one that cannot be opened again. */
 export function earlierTaskText(task: {

@@ -70,6 +70,7 @@ function ppPaint() {
   crPaint();
   usPaint();
   pjMeasureClamps();
+  tsWarmRows();
 }
 
 // ── The projects beside it ──
@@ -335,8 +336,9 @@ function ppInit() {
     url: pjUrl(_pp.id),
     ws: '/ws/projects?id=' + encodeURIComponent(_pp.id),
     onView: ppOnView,
-    onMessage: chMessage,
-    onRead: chRead,
+    onMessage: function (m) { chMessage(m); tsMessage(m); },
+    onRead: function () { chRead(); if (_ts.at) tsLoad(_ts.at); },
+    onSocket: tsTell,
     onGone: function () {
       if (_pp.left) return;
       _pp.left = true;
