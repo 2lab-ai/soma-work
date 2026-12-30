@@ -62,21 +62,6 @@ describe('boot recovery', () => {
     expect(noteHostBoot(DIR, LATER_BOOT)).toBe(false);
   });
 
-  it('waits for the nodes of cut cards before any pass; a wait that fails holds nothing back', async () => {
-    let back: () => void = () => {};
-    const { h, calls } = handler({ awaitCutCardNodes: () => new Promise<void>((resolve) => (back = resolve)) });
-    const run = runBootRecovery(h, deps(false));
-    await new Promise((resolve) => setTimeout(resolve, 5));
-    expect(calls).toEqual([]);
-    back();
-    await run;
-    expect(calls).toEqual(['notify', 'goals', 'retries', 'drain']);
-
-    const failing = handler({ awaitCutCardNodes: async () => Promise.reject(new Error('boom')) });
-    await runBootRecovery(failing.h, deps(false));
-    expect(failing.calls).toEqual(['notify', 'goals', 'retries', 'drain']);
-  });
-
   it.each([
     ['crash recovery', { notifyCrashRecovery: vi.fn(async () => Promise.reject(new Error('slack down'))) }],
     [

@@ -25,7 +25,6 @@ import { setUserNodeDirectory } from '../remote-node-placement';
 import { parseRemoteNodesConfig, setRemoteNodesConfig } from '../remote-nodes-config';
 import { AnswerNotKeptError } from '../slack/actions/answer-not-kept';
 import { ChoiceActionHandler } from '../slack/actions/choice-action-handler';
-import { runBootRecovery } from '../slack/boot-recovery';
 import { QueueHandler } from '../slack/commands/queue-handler';
 import { GoalLoopController } from '../slack/goal-loop-controller';
 import { ThreadSurface } from '../slack/thread-surface';
@@ -2879,118 +2878,6 @@ describe('SlackHandler — follow-up queue host', () => {
       await vi.advanceTimersByTimeAsync(2 * MIN);
       expect(resume).toHaveBeenCalledTimes(1);
       expect(registrySession.goal.phase).toBeUndefined();
-    });
-
-    /** 2026-12-28 — a deploy cut three node cards; their resumes met nodes still offline and the cards stood still. */
-    describe('a restart cut the card’s turn: the boot waits for its node', () => {
-      const SECOND = 1000;
-      let record: any;
-      let done: boolean;
-
-      /** The boot's own passes over one cut card. */
-      const boot = (over: Record<string, unknown> = {}) => {
-        record = {
-          ...registrySession,
-          sessionKey: SESSION_KEY,
-          shouldAutoResume: true,
-          activityState: 'working',
-          ...over,
-        };
-        registrySession.activityState = 'working';
-        claudeHandler.getCrashRecoveredSessions = vi.fn(() => [record]);
-        claudeHandler.clearCrashRecoveredSessions = vi.fn();
-        claudeHandler.getAllSessions = vi.fn(() => new Map([[SESSION_KEY, registrySession]]));
-        handlerAny.app.client = { chat: { postMessage: vi.fn().mockResolvedValue({ ts: '9.9' }) } };
-        done = false;
-        const run = runBootRecovery(handler, {
-          hostRebooted: false,
-          settleRebootRecovery: () => {},
-          confirmSessionsSaved: () => {},
-          timing: () => {},
-          logger: { warn: () => {} },
-        }).then(() => {
-          done = true;
-        });
-        return run;
-      };
-
-      it('resumes it once, when the node is back; nothing is posted or saved before', async () => {
-        online = false;
-        void boot();
-        claudeHandler.saveSessions.mockClear();
-        await vi.advanceTimersByTimeAsync(40 * SECOND);
-        expect(resume).not.toHaveBeenCalled();
-        expect(handlerAny.app.client.chat.postMessage).not.toHaveBeenCalled();
-        expect(claudeHandler.saveSessions).not.toHaveBeenCalled(); // a restart now recovers the same turn
-
-        online = true;
-        await vi.advanceTimersByTimeAsync(2 * SECOND);
-        expect(resume).toHaveBeenCalledTimes(1);
-        expect(done).toBe(true);
-      });
-
-      it('waits 90 seconds at most: then the resume runs and says what is wrong, as before', async () => {
-        online = false;
-        void boot();
-        await vi.advanceTimersByTimeAsync(89 * SECOND);
-        expect(resume).not.toHaveBeenCalled();
-        await vi.advanceTimersByTimeAsync(3 * SECOND);
-        expect(resume).toHaveBeenCalledTimes(1);
-      });
-
-      it('waits for nobody else: a node that is there or was removed, a card of this host, a turn not resumed', async () => {
-        const once = async (prepare: () => void, over?: Record<string, unknown>) => {
-          online = false;
-          deleted = false;
-          registrySession.nodePlacement = { nodeId: 'node_1', pinnedAt: 1 };
-          prepare();
-          const before = Date.now();
-          await boot(over);
-          expect(Date.now()).toBe(before);
-        };
-        await once(() => {
-          online = true;
-        });
-        await once(() => {
-          deleted = true;
-        });
-        await once(() => {
-          registrySession.nodePlacement = undefined;
-        });
-        await once(() => {}, { shouldAutoResume: false, activityState: 'idle' });
-      });
-
-      it.each([
-        ['a stop', () => handlerAny.noteSessionStop(SESSION_KEY, 'user-stop')],
-        [
-          '/new',
-          () => {
-            registrySession.linkRefreshGeneration = (registrySession.linkRefreshGeneration ?? 0) + 1;
-          },
-        ],
-        ['a close', () => claudeHandler.getSessionByKey.mockReturnValue(undefined)],
-      ])('%s while it waits is the last word: nothing is resumed', async (_what, act) => {
-        online = false;
-        void boot();
-        await vi.advanceTimersByTimeAsync(10 * SECOND);
-        act();
-        online = true;
-        await vi.advanceTimersByTimeAsync(5 * SECOND);
-        expect(done).toBe(true);
-        expect(resume).not.toHaveBeenCalled();
-      });
-
-      it('a bot that is stopping starts no pass: the next process recovers the turn', async () => {
-        online = false;
-        void boot();
-        handlerAny.followupShutdownPreparing = true;
-        online = true;
-        await vi.advanceTimersByTimeAsync(10 * MIN);
-        expect(done).toBe(false);
-        handlerAny.followupShutdownPreparing = false; // the shutdown did not go through
-        await vi.advanceTimersByTimeAsync(2 * SECOND);
-        expect(resume).toHaveBeenCalledTimes(1);
-      });
     });
 
     it('a host restart with the node back already: it looks once more, then starts one turn', async () => {

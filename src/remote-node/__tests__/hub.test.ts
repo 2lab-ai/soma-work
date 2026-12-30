@@ -842,6 +842,38 @@ describe('turn-ended and live turns (C6)', () => {
     expect(registry.hasLiveChildFor(SESSION)).toBe(false);
   });
 
+  it('a turn an earlier process gave the node counts as still running there until the node confirms it gone', async () => {
+    const node = addNode();
+    const { hub, userNodes } = main.services;
+    expect(hub.stillRuns(node.id, SESSION)).toBe(false);
+    const peer = await login(node, { liveTurns: [{ sessionKey: SESSION, turnId: 'turn-before' }] });
+    expect((await peer.next()).type).toBe('pong');
+    expect(userNodes.stillRuns?.(node.id, SESSION)).toBe(true);
+    expect(hub.stillRuns(node.id, `${SESSION}0`)).toBe(false); // another card whose key begins the same
+    expect(hub.stillRuns(node.id, SESSION.slice(0, -1))).toBe(false);
+
+    peer.send({ type: 'turn-ended', sessionKey: SESSION, turnId: 'turn-before', cleared: false });
+    await settled(peer);
+    expect(hub.stillRuns(node.id, SESSION)).toBe(true);
+    peer.send({ type: 'turn-ended', sessionKey: SESSION, turnId: 'turn-before', cleared: true });
+    await settled(peer);
+    expect(hub.stillRuns(node.id, SESSION)).toBe(false);
+  });
+
+  it('a hello that leaves such a turn out ends it — unless the list is full and may have cut it off', async () => {
+    const node = addNode();
+    const { hub } = main.services;
+    const before = { sessionKey: SESSION, turnId: 'turn-before' };
+    const others = Array.from({ length: MAX_LIVE_TURNS }, (_, i) => ({ sessionKey: `work:C8:${i}`, turnId: 't' }));
+    const says = async (liveTurns: Array<{ sessionKey: string; turnId: string }>) => {
+      expect((await (await login(node, { liveTurns })).next()).type).toBe('pong');
+      return hub.stillRuns(node.id, SESSION);
+    };
+    expect(await says([before])).toBe(true);
+    expect(await says(others)).toBe(true);
+    expect(await says(others.slice(1))).toBe(false);
+  });
+
   it('by default the release goes to the daemon’s own child registry (confirmRemoteExit)', async () => {
     await main.close();
     main = await startRoutesServer({ dataDir, hub: { pingIntervalMs: 60_000 } });

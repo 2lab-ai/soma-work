@@ -452,19 +452,20 @@ export const STOPPED_AGENTS_MAX = 8;
  * #966 — the agents a restart stopped: in a registry read back from disk, the
  * top-level agents still marked `running` (a nested one is its parent's to
  * resume) that have an SDK task id, the id `SendMessage` takes. Read BEFORE
- * {@link loseRunningAgents} marks them `unknown`.
+ * {@link loseRunningAgents} marks them `unknown`. `before`: those of a cut turn that an earlier boot had still to
+ * resume (`session.cutAgents`, read from disk), which it marked so.
  */
-export function stoppedAgentsOf(reg: AgentRegistry | undefined): StoppedAgentRef[] {
-  if (!reg) return [];
-  return reg.agents
+export function stoppedAgentsOf(reg: AgentRegistry | undefined, before?: unknown): StoppedAgentRef[] {
+  const kept = (Array.isArray(before) ? before : []).filter((a) => typeof a?.taskId === 'string' && a.taskId);
+  const running = (reg?.agents ?? [])
     .filter((a) => a.status === 'running' && !a.parentId && typeof a.taskId === 'string' && a.taskId.length > 0)
-    .slice(-STOPPED_AGENTS_MAX)
     .map((a) => ({
       n: a.n,
       taskId: a.taskId as string,
       ...(a.type ? { type: a.type } : {}),
       ...(a.description ? { description: a.description } : {}),
     }));
+  return [...new Map([...kept, ...running].map((a) => [a.taskId, a])).values()].slice(-STOPPED_AGENTS_MAX);
 }
 
 /** One line of model-written text: no line breaks, quotes or backticks, clipped. */

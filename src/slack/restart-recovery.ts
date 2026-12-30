@@ -20,6 +20,10 @@ export class RestartRecovery {
   readonly cut = new Set<string>();
   /** Cut sessions crash recovery resumed with the restart prompt: that resume turn carries them (one turn, never two). */
   readonly resumed = new Set<string>();
+  /** The sessions of the recovery records as the load left them: another object, or conversation, is a close or `/new`. */
+  readonly loaded = new Map<string, { session: object | undefined; conversation: number }>();
+  /** Sessions whose owner's own turn ended well while recovery ran: the cut turn is not resumed after it. */
+  readonly carriedOn = new Set<string>();
   /** Set once by the load: the previous process ended uncleanly across a host boot, auto-resume not opted back in. */
   heldAfterUncleanExit = false;
   /** Sessions this boot told about the restart — one notice each, whichever pass held them. */
@@ -40,6 +44,8 @@ export class RestartRecovery {
   passRan(): void {
     this.cut.clear();
     this.resumed.clear();
+    this.loaded.clear();
+    this.carriedOn.clear();
     this.phase = 'live';
   }
 }

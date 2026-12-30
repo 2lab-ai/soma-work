@@ -104,6 +104,10 @@ export interface UserNodeDirectory {
    * Absent: every online node does.
    */
   takesTurns?(id: string): boolean;
+  /** The node still names a turn of the card from before this process started: its CLI may be at work there. */
+  stillRuns?(id: string, sessionKey: string): boolean;
+  /** The node's agent may restart now: it was offered an update, or is installing it. Until then it refuses turns. */
+  updating?(id: string): boolean;
   /** The owner turns the node's sandbox off (`true`) or back on; throws for anyone else or a deleted node. */
   setSandbox(id: string, userId: string, off: boolean): UserNode;
   /** RN-9 (#1540) — allowed roots and checkouts (absent: this host has none to offer). */
@@ -700,6 +704,22 @@ export function cardNodeState(
   } catch {
     return 'away'; // The registry cannot be read now: look again.
   }
+}
+
+/**
+ * What keeps a node card's cut turn from going on now: `away` — its node is offline, updates its agent or takes no turns
+ * — or `running` — the node has not confirmed the cut turn's CLI gone. Undefined: nothing (no such card, too).
+ */
+export function cutTurnWaitsFor(
+  session: { readonly nodePlacement?: unknown; readonly sessionId?: string } | undefined,
+  sessionKey: string,
+): 'away' | 'running' | undefined {
+  const state = cardNodeState(session);
+  if (state !== 'online') return state === 'away' ? 'away' : undefined;
+  const directory = userNodeDirectory();
+  const nodeId = (session?.nodePlacement as { nodeId: string }).nodeId;
+  if (directory?.stillRuns?.(nodeId, sessionKey)) return 'running';
+  return directory?.updating?.(nodeId) || directory?.takesTurns?.(nodeId) === false ? 'away' : undefined;
 }
 
 /**
