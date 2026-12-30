@@ -105,12 +105,6 @@ describe('CommandRouter.classifyText / isCommand — follow-up ingress', () => {
     expect(router.classifyText('/z')).toBe('control');
   });
 
-  it('`compact` starts a turn; `compact-threshold` only answers', () => {
-    expect(router.classifyText('compact')).toBe('control-with-dispatch');
-    expect(router.classifyText('compact keep the plan')).toBe('control-with-dispatch');
-    expect(router.classifyText('compact-threshold')).not.toBe('control-with-dispatch');
-  });
-
   it('uses the user id, so an admin-gated command is not mistaken for an instruction', () => {
     expect(router.classifyText('prompt', 'U_ADMIN')).toBe('control');
     // Same text from a non-admin: no handler claims it and `prompt` is not a

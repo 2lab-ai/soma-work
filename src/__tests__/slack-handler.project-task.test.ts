@@ -560,7 +560,7 @@ describe('SlackHandler — a project’s task', () => {
         gate: vi.fn(() => ({ action: 'run' })),
         takeAdmission: vi.fn(() => true),
         dropSession: vi.fn(),
-        waitingEntryFor: vi.fn((key: string) => (key === KEY ? entry : undefined)),
+        projectWaitsFor: vi.fn((key: string) => key === KEY && (entry.message as any).projectId !== undefined),
       };
     };
 
@@ -608,59 +608,62 @@ describe('SlackHandler — a project’s task', () => {
       expect(told()).not.toContain(NOT_YET);
     });
 
-    it('while the project’s owner is asked for it: their own words there start nothing either', async () => {
+    it('while the project’s owner is asked for it: nobody’s words start anything, its requester’s neither', async () => {
       await handler.handleMessage(message({ user: OTHER, projectId: project.id }), say);
       expect(approvals.newTaskWaiting(KEY)).toEqual({ projectId: project.id });
-      await handler.handleMessage(message({ ts: '900.012' }), say);
+      // The requester may instruct the whole project by now: their words would start beside the task that waits.
+      vault.vault.allow(project.id, { userId: OTHER, by: OWNER });
+      const senders = [OWNER, ADMIN, OTHER];
+      for (const user of senders) await handler.handleMessage(message({ user, ts: `900.1${user}` }), say);
       expect(started()).not.toHaveBeenCalled();
-      expect(told()).toEqual([NOT_YET]);
-      // Nor is the owner asked about a third person's words, which would not run after a yes.
-      await handler.handleMessage(message({ user: ADMIN, ts: '900.013' }), say);
-      expect(approvals.pendingFor(KEY)).toHaveLength(1);
-      expect(told()).toEqual([NOT_YET, NOT_YET]);
-      // What its requester adds waits with it, also when it comes in two halves.
-      await handler.handleMessage(message({ user: OTHER, ts: '900.014', text: '' }), say);
-      expect(told()).toEqual([NOT_YET, NOT_YET]);
-      await handler.handleMessage(message({ user: OTHER, ts: '900.014', text: 'And the date' }), say);
-      expect(approvals.pendingFor(KEY)).toEqual([expect.objectContaining({ count: 2 })]);
+      expect(told()).toEqual(senders.map(() => NOT_YET));
+      // Nor is the owner asked about words that would not run after a yes.
+      expect(approvals.pendingFor(KEY)).toEqual([expect.objectContaining({ count: 1 })]);
     });
 
-    it('let in, until its words are back: the thread stays its own; what was held with it comes back in the project', async () => {
+    it('a project that is gone by now keeps no thread', async () => {
       await handler.handleMessage(message({ user: OTHER, projectId: project.id }), say);
-      const added = message({ user: OTHER, ts: '900.013', text: 'And the date' });
-      await handler.handleMessage(added, say);
+      expect(approvals.newTaskOnItsWay(KEY)).toBe(true);
+      expect(vault.vault.delete(project.id)).toBe(true);
+      expect(approvals.newTaskOnItsWay(KEY)).toBe(false);
+    });
+
+    it('let in, until its words are back: the thread stays its own; what a yes sends back runs', async () => {
+      await handler.handleMessage(message({ user: OTHER, projectId: project.id }), say);
       let back = () => {};
       release.mockImplementationOnce(() => new Promise<void>((resolve) => (back = resolve)));
       const { requestId } = approvals.pendingFor(KEY)[0];
       const answered = approvals.answer({ requestId, decision: 'approve', actor: OWNER, surface: 'dashboard' });
       await handler.handleMessage(message({ ts: '900.012' }), say);
       expect(told()).toEqual([NOT_YET]);
-      // Slack's second copy of what comes back by itself: neither run nor told.
-      await handler.handleMessage(added, say);
-      expect(told()).toEqual([NOT_YET]);
       expect(started()).not.toHaveBeenCalled();
-      await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(2));
-      expect(approvals.newTaskOnItsWay(KEY)?.letIn).toBe(true);
-      const events = release.mock.calls.map(([, held]) => (held as { event: any }).event);
-      expect(events.map((event) => [event.ts, event.projectId])).toEqual([
-        ['900.010', project.id],
-        ['900.013', project.id],
-      ]);
-      // It gets to a start of its own when the first one waits in line: in the project, not beside it.
-      await handler.handleMessage({ ...events[1], routeContext: { instructionApprovalId: requestId } }, say);
+      // Also words that were added to it and held before this was so: they have no project of their own.
+      const replay = message({ user: OTHER, ts: '900.013', routeContext: { instructionApprovalId: requestId } });
+      await handler.handleMessage(replay, say);
       expect(started()).toHaveBeenCalledTimes(1);
-      expect(started().mock.calls[0][0]).toMatchObject({ projectId: project.id });
+      await vi.waitFor(() => expect(release).toHaveBeenCalled());
       back();
       if (answered.ok) await answered.done;
-      expect(approvals.newTaskOnItsWay(KEY)).toBeUndefined();
+      expect(approvals.newTaskOnItsWay(KEY)).toBe(false);
     });
 
-    it('its requester, allowed in the whole project meanwhile, starts nothing before it either', async () => {
-      await handler.handleMessage(message({ user: OTHER, projectId: project.id }), say);
-      vault.vault.allow(project.id, { userId: OTHER, by: OWNER });
-      await handler.handleMessage(message({ user: OTHER, ts: '900.013' }), say);
-      expect(started()).not.toHaveBeenCalled();
-      expect(told()).toEqual([NOT_YET]);
+    it('once it has its slot, words wait behind it and are not sent away, also before its card is there', async () => {
+      const letGo = handler.keepThreadForNewTask(KEY);
+      let ready = () => {};
+      const card = started().getMockImplementation() as () => Promise<unknown>;
+      started().mockImplementationOnce(async () => {
+        await new Promise<void>((resolve) => (ready = resolve));
+        return card();
+      });
+      const starting = handler.handleMessage(message({ ts: '900.011', projectId: project.id }), say);
+      await vi.waitFor(() => expect(started()).toHaveBeenCalledTimes(1));
+      expect(session).toBeUndefined();
+      await handler.handleMessage(message({ ts: '900.012', text: 'And the date' }), say);
+      expect(told()).not.toContain(NOT_YET);
+      ready();
+      await starting;
+      letGo();
+      await vi.waitFor(() => expect(turn).toHaveBeenCalledTimes(2));
     });
 
     it('a mention whose file comes after the start does not run by its second half', async () => {

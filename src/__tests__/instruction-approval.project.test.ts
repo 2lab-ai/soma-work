@@ -147,7 +147,7 @@ it('words let in do not wait for a Slack that does not take the notice of it', a
     await vi.advanceTimersByTimeAsync(10_000);
     expect(released).toEqual([requestId]);
     if (answered.ok) await answered.done;
-    expect(gate.newTaskOnItsWay(KEY)).toBeUndefined();
+    expect(gate.newTaskOnItsWay(KEY)).toBe(false);
   } finally {
     vi.useRealTimers();
   }

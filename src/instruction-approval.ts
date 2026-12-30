@@ -717,20 +717,15 @@ export class InstructionApprovals {
   private readonly letIn = new Set<string>();
 
   /**
-   * The new task of a project that has this thread and has not started: its owner is asked, or has said yes (`letIn`)
-   * and its words are on their way back. `held`: the `ts` of each of them.
+   * Whether this thread is that of a project's new task whose owner is asked, or has said yes and its words are on
+   * their way back. Not when the project is gone by now: then nothing comes of it.
    */
-  newTaskOnItsWay(
-    sessionKey: string,
-  ): { requestId: string; requesterId: string; letIn: boolean; held: string[] } | undefined {
+  newTaskOnItsWay(sessionKey: string): boolean {
     for (const r of this.requests.values()) {
       if (r.sessionKey !== sessionKey || !r.projectId || r.taskId) continue;
-      const letIn = this.letIn.has(r.requestId);
-      if (letIn || this.isLive(r)) {
-        return { requestId: r.requestId, requesterId: r.requesterId, letIn, held: r.held.map(({ ts }) => ts) };
-      }
+      if (this.letIn.has(r.requestId) || (this.isLive(r) && this.stillThere(r, undefined))) return true;
     }
-    return undefined;
+    return false;
   }
 
   /** Is there still something to run the words in: the owner's session, or a project of theirs that takes work? */

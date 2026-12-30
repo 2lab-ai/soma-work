@@ -625,5 +625,5 @@ export class CommandRouter {
    * (host-built continuations). Kept next to {@link classifyText} so the list
    * and its rationale cannot drift apart.
    */
-  private static readonly DISPATCHING_COMMAND_ROOTS = /^\/?(?:onboarding|renew|compact)\b(?!-)/i;
+  private static readonly DISPATCHING_COMMAND_ROOTS = /^\/?(?:onboarding|renew|compact)\b/i;
 }

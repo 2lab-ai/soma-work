@@ -237,7 +237,7 @@ export type UserTaskGatePort = Pick<UserTaskQueue, 'gate' | 'takeAdmission' | 'd
       | 'putBackNodeRequest'
       | 'handedToMain'
       // A project's new task that waits has its thread (`SlackHandler.waitsForItsTask`).
-      | 'waitingEntryFor'
+      | 'projectWaitsFor'
     >
   >;
 
@@ -773,6 +773,11 @@ export class UserTaskQueue {
     const route = (held.message.routeContext as Record<string, unknown> | undefined) ?? {};
     this.deps.resend?.({ ...held.message, routeContext: { ...route, userTaskSameWorkOk: true } });
     return { ok: true };
+  }
+
+  /** Whether a project's new task waits in line for this thread, whatever else does. */
+  projectWaitsFor(sessionKey: string): boolean {
+    return this.ledger.entries.some((e) => e.sessionKey === sessionKey && e.message?.projectId !== undefined);
   }
 
   snapshot(): UserTaskLedger {
