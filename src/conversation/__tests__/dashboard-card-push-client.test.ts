@@ -45,7 +45,7 @@ describe('patchedSession — the card a patch makes of the copy this page holds'
 });
 
 describe('the socket — sessionPatch goes down the sessionUpdated path; task_update polls nothing', () => {
-  function page(cache: Record<string, any>) {
+  function page(cache: Record<string, any>, more: Record<string, unknown> = {}) {
     let sock: any = null;
     const calls: string[] = [];
     class FakeWebSocket {
@@ -58,10 +58,19 @@ describe('the socket — sessionPatch goes down the sessionUpdated path; task_up
       }
       close() {}
     }
+    let again: () => void = () => {};
     const inject: Record<string, unknown> = {
       WebSocket: FakeWebSocket,
       location: { protocol: 'https:', host: 'x' },
       ws: null,
+      _wsLost: false,
+      _viewerIsAdmin: false,
+      STRINGS: {},
+      _appBarStatus: null,
+      paintAppBar: () => {},
+      setTimeout: (fn: () => void) => {
+        again = fn;
+      },
       _sessionCache: cache,
       _cardHost: { k: {} },
       onServerBuild: () => false,
@@ -76,12 +85,50 @@ describe('the socket — sessionPatch goes down the sessionUpdated path; task_up
       panelSessionKey: null,
       loadSessions: () => calls.push('loadSessions'),
       repaintPanelSession: () => calls.push('repaintPanelSession'),
+      ...more,
     };
     const { connectWs } = load<{ connectWs: () => void }>(['patchedSession', 'connectWs'], inject);
     connectWs();
     const send = (msg: unknown) => sock.onmessage({ data: JSON.stringify(msg) });
-    return { send, calls, cache };
+    /** The connection is lost, and the page opens another. */
+    const lose = () => {
+      sock.onclose();
+      again();
+    };
+    return { send, calls, cache, opened: () => sock.onopen(), lose };
   }
+
+  it('what was missed is read when a lost socket is open again — not on the first one, and once for each loss', () => {
+    let reads = 0;
+    const { opened, lose } = page({}, { convCatchUp: () => (reads += 1) });
+    opened();
+    expect(reads).toBe(0);
+    lose();
+    lose(); // it could not be opened
+    expect(reads).toBe(0);
+    opened();
+    expect(reads).toBe(1);
+    lose();
+    opened();
+    expect(reads).toBe(2);
+  });
+
+  it('a question that left the card takes the state of its form with it: the same one can be asked again', () => {
+    const question = { type: 'user_choices', title: 'Go on?', questions: [{ id: 'q', question: 'Go on?' }] };
+    const { mcFormId } = load<{ mcFormId: (s: any, q: any) => string }>(['mcFormId'], { decisionLines: () => [] });
+    const cache: Record<string, any> = { k: { key: 'k', pendingQuestion: question } };
+    const forms: Record<string, any> = { k: { id: mcFormId(cache.k, question), sent: true } };
+    const { mcEvict } = load<{ mcEvict: () => void }>(['mcFormId', 'mcEvict'], {
+      decisionLines: () => [],
+      _mcState: forms,
+      _sessionCache: cache,
+    });
+    const { send } = page(cache, { mcEvict });
+    send({ type: 'sessionPatch', key: 'k', set: { title: 'still asking' } });
+    expect(forms.k.sent).toBe(true);
+    send({ type: 'sessionPatch', key: 'k', set: {}, unset: ['pendingQuestion'] });
+    expect(forms.k).toBeUndefined();
+  });
 
   it('a patch updates the cached card and redraws it like a whole push', () => {
     const { send, calls, cache } = page({ k: { key: 'k', title: 'old', earlierTasks: [1, 2] } });
@@ -129,5 +176,77 @@ describe('wsResync — after a board poll repaints the cards, the next push of e
     const paint = body.indexOf('renderBoard(data.board, false);');
     expect(paint).toBeGreaterThan(-1);
     expect(body.indexOf("if (typeof wsResync === 'function') wsResync();", paint)).toBeGreaterThan(paint);
+  });
+});
+
+describe('convCatchUp — the open conversation and the open cards after the socket was down', () => {
+  type T = { id: string; role?: string; live?: boolean; _optimistic?: boolean };
+  function panel(held: T[], answer: { turns: T[]; hasMore?: boolean }, more: Record<string, unknown> = {}) {
+    const calls: string[] = [];
+    const arts: Record<string, { state: string; list: unknown[] }> = {
+      c1: { state: 'ok', list: [] },
+      c2: { state: 'ok', list: [] },
+      c3: { state: 'ok', list: [] },
+      c4: { state: 'loading', list: [] },
+    };
+    const list = [...held];
+    const { convCatchUp } = load<{ convCatchUp: () => void }>(['convCatchUp'], {
+      _artCache: arts,
+      panelOpen: true,
+      panelConvId: 'c1',
+      _expanded: new Set(['open', 'gone']),
+      _sessionCache: { open: { conversationId: 'c2' }, shut: { conversationId: 'c3' } },
+      ensureArtifacts: (cid: string, force: boolean) => calls.push(`files ${cid} ${force}`),
+      invalidateCardIo: (cid: string) => calls.push(`card ${cid}`),
+      _panelGen: 1,
+      PANEL_TURNS_PAGE: 20,
+      fetch: async (url: string) => {
+        calls.push(url);
+        return { ok: true, json: async () => answer };
+      },
+      _panelTurnsList: list,
+      loadPanelTurns: () => calls.push('from the newest'),
+      onConversationTurn: (cid: string, turn: T) => calls.push(`turn ${cid} ${turn.id}`),
+      ...more,
+    });
+    const run = async () => {
+      convCatchUp();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      return calls;
+    };
+    return { run, calls, arts, list };
+  }
+  const READ = '/api/dashboard/session/c1?limit=20';
+
+  it('the half answer is replaced by the recorded one, and what came after it is added, in order', async () => {
+    const held = [{ id: 'u1' }, { id: 'a1', live: true }];
+    const { run } = panel(held, { turns: [{ id: 'u1' }, { id: 'a1' }, { id: 'u2' }, { id: 'a2', live: true }] });
+    const turns = (await run()).filter((call) => call.startsWith('turn'));
+    expect(turns).toEqual(['turn c1 a1', 'turn c1 u2', 'turn c1 a2']);
+  });
+
+  it('a turn pushed while this was read stays as it is', async () => {
+    const answer = { turns: [{ id: 'a1', live: true }, { id: 'u2' }] };
+    const { run, list, calls } = panel([{ id: 'a1', live: true }], answer);
+    const done = run();
+    list.push({ id: 'u2' });
+    await done;
+    expect(calls.filter((call) => call.startsWith('turn'))).toEqual([]);
+  });
+
+  it('files: read again where they show, and when they are next shown elsewhere; open cards read their pair', async () => {
+    const { run, arts } = panel([], { turns: [] });
+    expect(await run()).toEqual(['files c1 true', 'files c2 true', 'card c2', READ]);
+    expect([arts.c3.state, arts.c4.state]).toEqual(['stale', 'loading']);
+  });
+
+  it('more was missed than one page holds: the panel starts from the newest', async () => {
+    const { run } = panel([{ id: 'old' }], { turns: [{ id: 'n1' }, { id: 'n2' }], hasMore: true });
+    expect((await run()).slice(-2)).toEqual([READ, 'from the newest']);
+  });
+
+  it('no panel: no turns are read', async () => {
+    const { run } = panel([], { turns: [] }, { panelOpen: false });
+    expect(await run()).toEqual(['files c2 true', 'card c2']);
   });
 });

@@ -23806,6 +23806,7 @@ function patchedSession(held, msg) {
   return merged;
 }
 
+var _wsLost = false; // the socket was closed and has not been open again since
 function connectWs() {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   ws = new WebSocket(proto + '//' + location.host + '/ws/dashboard');
@@ -23821,12 +23822,16 @@ function connectWs() {
     if (panelOpen && _wl) recoverWorkLog();
     // What came to wait on the open card's tabs meanwhile.
     if (panelOpen && typeof tabNoticesMoved === 'function') tabNoticesMoved(_tabN.cid);
+    // Turns and files recorded while we were offline.
+    if (_wsLost && typeof convCatchUp === 'function') convCatchUp();
+    _wsLost = false;
     // Whose turn to send it.
     if (typeof liveTurnResync === 'function') liveTurnResync();
     // Admin approvals that arrived or ended while we were offline.
     if (_viewerIsAdmin && _viewerUserId) adminInboxLoad();
   };
   ws.onclose = function() {
+    _wsLost = true;
     if (typeof liveTurnLost === 'function') liveTurnLost();
     _appBarStatus = { tone: 'wait', label: STRINGS.wsReconnecting, live: true, description: STRINGS.wsAbout };
     paintAppBar();
@@ -23916,6 +23921,8 @@ function connectWs() {
         // (an open card stays open). The column is the one the card is drawn in.
         var updatedKey = msg.session.key;
         _sessionCache[updatedKey] = msg.session;
+        // An answered question may leave with this push alone: a page that reads slowly misses the board between two asks.
+        if (typeof mcEvict === 'function') mcEvict();
         if (typeof followupReconcile === 'function') followupReconcile(msg.session);
         acEvict(updatedKey, msg.session);
         patchLastBoard(msg.session);
@@ -26399,6 +26406,41 @@ function onConversationTurn(cid, turn) {
   appendTurnToPanel(turn, false, ptOptimisticFor(_panelTurnsList, turn) || undefined);
   // 보낸 지시: a person's turn may be one more instruction — the button asks for the count again.
   if (turn.role === 'user' && typeof ihSync === 'function') ihSync(cid, true);
+}
+// The socket was down: what it would have brought to the open conversation and the open cards is read now. Each turn
+// goes the way of a pushed one; those the panel holds whole, and those pushed while this was read, stay as they are.
+function convCatchUp() {
+  for (var a in _artCache) {
+    var shown = panelOpen && panelConvId === a;
+    _expanded.forEach(function(key) { if (_sessionCache[key] && _sessionCache[key].conversationId === a) shown = true; });
+    if (shown) ensureArtifacts(a, true);
+    else if (_artCache[a].state === 'ok') _artCache[a].state = 'stale'; // read again when it is next shown
+  }
+  _expanded.forEach(function(key) { if (_sessionCache[key]) invalidateCardIo(_sessionCache[key].conversationId); });
+  if (!panelOpen || !panelConvId) return;
+  var cid = panelConvId;
+  var gen = _panelGen;
+  fetch('/api/dashboard/session/' + encodeURIComponent(cid) + '?limit=' + PANEL_TURNS_PAGE)
+    .then(function(r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    })
+    .then(function(data) {
+      if (gen !== _panelGen) return;
+      var turns = (data && data.turns) || [];
+      var held = Object.create(null);
+      _panelTurnsList.forEach(function(t) { if (t && t.id) held[t.id] = t; });
+      // More came than one page holds: the turns between are missing, so the panel starts over from the newest.
+      if (turns.length && data.hasMore && !turns.some(function(t) { return held[t.id]; })) {
+        _panelTurnsList = _panelTurnsList.filter(function(t) { return t && t._optimistic; });
+        loadPanelTurns();
+        return;
+      }
+      turns.forEach(function(t) {
+        if (!held[t.id] || (held[t.id].live && !t.live)) onConversationTurn(cid, t);
+      });
+    })
+    .catch(function() { /* the next turn, or opening the panel again, brings it */ });
 }
 // A turn leaves the data (an instruction that could not be sent).
 function dropTurnFromPanel(id) {

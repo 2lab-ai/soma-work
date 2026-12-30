@@ -268,6 +268,7 @@ describe('paintAppBar — the data the page hands the bar', () => {
         STRINGS,
         WebSocket,
         ws: null,
+        _wsLost: false,
         location: { protocol: 'https:', host: 'x' },
         panelOpen: false,
         _wl: null,

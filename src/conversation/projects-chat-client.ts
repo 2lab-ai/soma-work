@@ -31,8 +31,9 @@ function chTake(chat) {
   else _ch.reached = false;
   if (!_ch.reached) _ch.more = chat.more === true;
   _ch.posts = next;
+  // What was being written belongs to its turn. The socket was down, and another runs now: its own words follow.
+  if (!chat.busy || !_ch.busy || chat.busy.turn !== _ch.busy.turn) _ch.reply = null;
   _ch.busy = chat.busy || null;
-  if (!_ch.busy) _ch.reply = null;
   _ch.loaded = true;
   _ch.sending = _ch.sending.filter(function (s) { return !pjFind(next, 'requestId', s.id); });
   chKeep();
