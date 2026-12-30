@@ -914,6 +914,18 @@ export class CronScheduler {
   ): void {
     const sessionKey = buildWorkSessionKey(session.channelId, session.threadTs);
     const queue = this.pendingCronQueue.get(sessionKey) || [];
+    // One scheduled fire of a job waits at a time, as one runs at a time (`tick`), with the latest values: a job due every
+    // minute must not run once for each minute of the turn it waited behind.
+    const waiting = queue.find((queued) => queued.job.id === job.id && queued.pressedBy === undefined);
+    if (waiting && triggeredBy === undefined) {
+      Object.assign(waiting, { job, vars });
+      this.deps.storage.updateLastRun(job.id, now);
+      logger.info('An earlier fire of the cron job still waits for the session — joined to it', {
+        name: job.name,
+        sessionKey,
+      });
+      return;
+    }
     const isFirstInQueue = queue.length === 0;
     queue.push({ job, ...(vars ? { vars } : {}), ...(triggeredBy !== undefined ? { pressedBy: triggeredBy } : {}) });
     this.pendingCronQueue.set(sessionKey, queue);
