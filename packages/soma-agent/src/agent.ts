@@ -88,7 +88,13 @@ import { decodePathFactsQuery } from '@soma/remote-node/path-facts';
 import { type ProcessRow, signalGroup, signalPids } from '@soma/remote-node/process-tree';
 import { createTurnLink, decodeLinkMessage, RESUME_WINDOW_MS } from '@soma/remote-node/turn-link';
 import WebSocket from 'ws';
-import { RECONNECT_INITIAL_MS, RECONNECT_MAX_MS, RECONNECT_SOON_MS, reconnectDelay } from './backoff';
+import {
+  RECONNECT_INITIAL_MS,
+  RECONNECT_MAX_MS,
+  RECONNECT_SOON_MS,
+  RECONNECT_SOON_STEP_MS,
+  reconnectDelay,
+} from './backoff';
 import { checkNodeCheckout, type NodeCheckoutTarget, protectedLinkTargets } from './checkout';
 import type { CliCache } from './cli-cache';
 import {
@@ -125,8 +131,9 @@ export const CONTROL_LOSS_GRACE_MS = 10_000;
 export interface AgentTiming {
   readonly reconnectInitialMs: number;
   readonly reconnectMaxMs: number;
-  /** How long after an accepted connection was lost the agent looks again at the first step, without backing off. */
+  /** How long after an accepted connection was lost the agent looks again at this step, without backing off. */
   readonly reconnectSoonMs: number;
+  readonly reconnectSoonStepMs: number;
   /** How often the agent pings the main side on the control connection. */
   readonly pingIntervalMs: number;
   /** Hearing nothing on the control connection for this long ends it (and a reconnect follows). */
@@ -156,6 +163,7 @@ export const DEFAULT_AGENT_TIMING: AgentTiming = {
   reconnectInitialMs: RECONNECT_INITIAL_MS,
   reconnectMaxMs: RECONNECT_MAX_MS,
   reconnectSoonMs: RECONNECT_SOON_MS,
+  reconnectSoonStepMs: RECONNECT_SOON_STEP_MS,
   pingIntervalMs: 15_000,
   deadAfterMs: 45_000,
   controlLossGraceMs: CONTROL_LOSS_GRACE_MS,
@@ -396,13 +404,15 @@ export function startAgent(options: AgentOptions): RunningAgent {
   let lastError: string | undefined;
   let finishing = false;
   let attempt = 0;
-  /** When the last accepted control connection was lost, until a main host is there and does not accept this node. */
+  /** When the last accepted control connection was lost. */
   let lostAt: number | undefined;
   let control: WebSocket | undefined;
   /** The control connection the main side accepted (turn-ended goes only there). */
   let accepted: WebSocket | undefined;
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  /** This agent's turns that ended but whose CLI is not confirmed gone, until a sweep does: their sessions, by run. */
+  const unconfirmed = new Map<string, string>();
   /** RN-10a — the update under way: cancelled by a turn until it is `committed` (the bundle swapped in). */
   let update: { readonly version: string; readonly controller: AbortController; committed: boolean } | undefined;
   /** RN-10a — the main host accepted this agent at least once (a trial passes then). */
@@ -590,6 +600,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
           record.state === 'spawned' ? { marker: record.marker, turnStartedAt: record.turnStartedAt } : {},
         );
         if (!kept) throw new Error(`the result of turn ${record.turnId} could not be kept; its record stays`);
+        unconfirmed.delete(record.runId);
       },
     });
     if (result.ended.length > 0) log(`${why}: ended ${result.ended.length} CLI session(s) left running`);
@@ -613,11 +624,12 @@ export function startAgent(options: AgentOptions): RunningAgent {
 
   const scheduleRetrySweep = () => {
     if (finishing || retryTimer) return;
-    retryTimer = setTimeout(() => {
-      retryTimer = undefined;
-      void sweep(timing.killGraceMs, 'sweep').catch((error) => log(`sweep: ${(error as Error).message}`));
-    }, timing.orphanRetryMs);
+    retryTimer = setTimeout(retrySweep, timing.orphanRetryMs);
     retryTimer.unref?.();
+  };
+  const retrySweep = () => {
+    retryTimer = undefined;
+    void sweep(timing.killGraceMs, 'sweep').catch((error) => log(`sweep: ${(error as Error).message}`));
   };
 
   // ── data connections ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -629,6 +641,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
    */
   const endTurn = (turn: TurnState, cleared: boolean): boolean => {
     turn.cleared = cleared;
+    if (turn.pid !== undefined && !cleared) unconfirmed.set(turn.runId, turn.ref.sessionKey);
     turns.delete(turn.channelId);
     const kept = reportTurnEnded(turn.ref, cleared, { marker: turn.marker, turnStartedAt: turn.since });
     // No CLI of it ever started, so nothing of it runs: its record goes once its result is kept.
@@ -636,8 +649,9 @@ export function startAgent(options: AgentOptions): RunningAgent {
     return kept;
   };
 
-  /** Whether the CLI of a turn this agent opened earlier for the same session has not ended. */
+  /** Whether the CLI of a turn this agent opened earlier for the same session has not ended, as far as it can tell. */
   const earlierTurnRuns = (turn: TurnState) => {
+    if ([...unconfirmed.values()].includes(turn.ref.sessionKey)) return true;
     for (const other of turns.values()) {
       if (other === turn) return false;
       if (other.pid !== undefined && other.ref.sessionKey === turn.ref.sessionKey) return true;
@@ -890,9 +904,17 @@ export function startAgent(options: AgentOptions): RunningAgent {
     // A main host that was killed and is back resumes a session whose cut turn's CLI may still run here: that one ends
     // first. So does one that waits to be re-attached: its `resume-turn` goes out at the new main host's first frame (this
     // `open-channel` at the latest), and that host knows no turn of the one before it — it answers `resume-refused`.
+    // The same for one that ended without a sign that its processes are gone; the sweep that looks again comes now then.
     const waitsSince = performance.now();
+    let swept = false;
     while (usable() && earlierTurnRuns(turn)) {
-      if (performance.now() - waitsSince < timing.earlierTurnWaitMs) {
+      if (retryTimer && !swept) {
+        swept = true;
+        clearTimeout(retryTimer);
+        retrySweep();
+      }
+      if (waiting.some((held) => held.type === 'kill')) refuseInput('the turn was stopped before its CLI started');
+      else if (performance.now() - waitsSince < timing.earlierTurnWaitMs) {
         await new Promise((resolve) => setTimeout(resolve, EARLIER_TURN_LOOK_MS));
       } else refuseInput('an earlier turn of this session has not ended on this node');
     }
@@ -1143,16 +1165,17 @@ export function startAgent(options: AgentOptions): RunningAgent {
 
   // ── control connection ───────────────────────────────────────────────────────────────────────────────────────────
 
-  const scheduleReconnect = (lost: boolean) => {
+  /** `turnedAway`: the main host was there and did not take this node; `lost`: it had taken it. */
+  const scheduleReconnect = (turnedAway: boolean, lost: boolean) => {
     if (finishing || reconnectTimer) return;
-    const soon = lostAt !== undefined && performance.now() - lostAt < timing.reconnectSoonMs;
+    const soon = !turnedAway && lostAt !== undefined && performance.now() - lostAt < timing.reconnectSoonMs;
     const delay = reconnectDelay(soon ? 0 : attempt, {
-      initialMs: timing.reconnectInitialMs,
+      initialMs: soon ? timing.reconnectSoonStepMs : timing.reconnectInitialMs,
       maxMs: timing.reconnectMaxMs,
       random: options.random,
     });
     if (!soon) attempt += 1;
-    // One line for the whole time it looks every second.
+    // One line for all the looks of these minutes.
     if (lost || !soon) log(`control: disconnected${lastError ? ` (${lastError})` : ''}; reconnecting in ${delay} ms`);
     reconnectTimer = setTimeout(() => {
       reconnectTimer = undefined;
@@ -1298,7 +1321,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
     control = socket;
     let helloSent = false;
     let isAccepted = false;
-    let opened = false;
+    let turnedAway = false;
     let lastHeard = Date.now();
     const send = (frame: ControlFrame) => {
       if (socket.readyState === WebSocket.OPEN) socket.send(encodeControlFrame(frame));
@@ -1307,6 +1330,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
     const reads = createNodeReadServer({ workRoot: credentials.workRoot, checkCheckout, send, log });
     const abandon = (why: string) => {
       lastError = why;
+      turnedAway = !isAccepted;
       log(`control: ${why}`);
       send({ type: 'bye', reason: why.slice(0, 200) });
       socket.terminate();
@@ -1335,7 +1359,6 @@ export function startAgent(options: AgentOptions): RunningAgent {
     heartbeat.unref?.();
 
     socket.on('open', () => {
-      opened = true;
       lastHeard = Date.now();
     });
     socket.on('message', (raw) => {
@@ -1425,6 +1448,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
           return;
         case 'bye':
           lastError = frame.reason;
+          turnedAway = !isAccepted;
           log(`the main host closed the connection: ${frame.reason}`);
           socket.close(1000);
           return;
@@ -1432,6 +1456,9 @@ export function startAgent(options: AgentOptions): RunningAgent {
     });
     socket.on('error', (error) => {
       lastError = error.message;
+      // Its own answers before the upgrade (too many handshakes, registration off); a proxy in front of a main host that
+      // is away says 502, 504 or 52x.
+      if (/^Unexpected server response: (4\d\d|503)$/.test(error.message)) turnedAway = true;
     });
     socket.on('close', () => {
       clearInterval(heartbeat);
@@ -1440,9 +1467,9 @@ export function startAgent(options: AgentOptions): RunningAgent {
       if (accepted === socket) accepted = undefined;
       if (finishing) return;
       if (isAccepted) onControlLost();
-      if (opened) lostAt = isAccepted ? performance.now() : undefined;
+      if (isAccepted) lostAt = performance.now();
       setState('offline');
-      scheduleReconnect(isAccepted);
+      scheduleReconnect(turnedAway, isAccepted);
     });
   };
 

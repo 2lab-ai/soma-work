@@ -10301,10 +10301,7 @@ export class SlackHandler {
     let retriesSuperseded = 0;
     /** A restart notice went out in this pass: the next one waits `CRASH_RECOVERY_DELAY_MS` (Slack pacing). */
     let posted = false;
-    // The cards on a remote node last: their node is back a second or so after this host.
-    const onNode = (r: { sessionKey: string }) =>
-      Number(this.claudeHandler.getSessionByKey(r.sessionKey)?.nodePlacement !== undefined);
-    for (const session of [...recovered].sort((a, b) => onNode(a) - onNode(b))) {
+    for (const session of recovered) {
       // Use the authoritative auto-resume decision captured at shutdown
       // (`wasWorkingAtShutdown`, surfaced as `shouldAutoResume` by
       // `loadSessions`) instead of the persisted `activityState`, which can

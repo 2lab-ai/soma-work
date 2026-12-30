@@ -1,6 +1,7 @@
 /**
  * This agent's version — the `hello` frame's `agentVersion`. Kept equal to package.json by a test. 0.7.1: after an
- * accepted connection was lost it looks for the main side every second for ten minutes. 0.7.0: of a plugin
+ * accepted connection was lost it looks for the main side every half second for ten minutes, and a turn waits for its
+ * session's earlier one to end. 0.7.0: of a plugin
  * bundle it lacks, it fetches only the files no other bundle here holds (`profile-read` of a `plugin-index`; from a
  * main side that has none, the whole bundle as before). 0.6.0 (RN-10b, #1676): a turn whose `open-channel` carries
  * `resume` runs on a resumable turn link and survives a short connection drop (`resume-turn` · `resume-channel` ·

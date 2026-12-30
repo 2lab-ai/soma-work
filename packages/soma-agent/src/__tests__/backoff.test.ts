@@ -8,8 +8,8 @@ describe('reconnect back-off', () => {
     expect(RECONNECT_MAX_MS).toBe(60_000);
   });
 
-  it('… but for the first ten minutes after an accepted connection was lost', () => {
-    expect(DEFAULT_AGENT_TIMING.reconnectSoonMs).toBe(600_000);
+  it('… but looks every half second for the first ten minutes after an accepted connection was lost', () => {
+    expect(DEFAULT_AGENT_TIMING).toMatchObject({ reconnectSoonMs: 600_000, reconnectSoonStepMs: 500 });
   });
 
   it('doubles per attempt up to the cap (with the jitter at its top)', () => {

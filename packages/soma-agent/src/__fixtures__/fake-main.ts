@@ -85,8 +85,6 @@ export interface FakeMainOptions {
   readonly tokens?: readonly string[];
   /** Replace the registration answer (status and JSON body) — to test what the agent does with a bad one. */
   readonly registerAnswer?: () => { status: number; body: unknown };
-  /** A main host that was gone and is back: its port and its registered nodes. */
-  readonly after?: FakeMain;
 }
 
 export interface OpenChannelRequest {
@@ -136,6 +134,8 @@ export interface FakeMain {
   silenceControl(nodeId: string): void;
   /** Refuse every authentication from now on (`bye`), as a main that does not accept the node would. */
   refuseAuth(on: boolean): void;
+  /** What stands in this host's place answers each new control connection: an HTTP status, or a cut line. Undefined: none. */
+  away(answer: string | 'cut' | undefined): void;
   /** Answer each `turn-ended` with `turn-ended-ack` (on) or leave it unanswered (off — an ack lost on the way). */
   ackTurnEnded(on: boolean): void;
   /** Send any control frame to the node now (a late or out-of-order answer). */
@@ -163,7 +163,7 @@ interface PendingChannel {
 
 export async function startFakeMain(options: FakeMainOptions = {}): Promise<FakeMain> {
   const tokens = new Set(options.tokens ?? []);
-  const nodes = new Map<string, RegisteredNode>(options.after?.nodes);
+  const nodes = new Map<string, RegisteredNode>();
   const events: FakeMainEvent[] = [];
   const controls = new Map<string, WebSocket>();
   const pending = new Map<string, PendingChannel>();
@@ -176,6 +176,7 @@ export async function startFakeMain(options: FakeMainOptions = {}): Promise<Fake
   const confirmed = new Set<string>(); // `sessionKey turnId` the node reported cleared over control
   const issuedTokens: string[] = [];
   let refusing = false;
+  let instead: string | undefined;
   let acking = true;
   const listeners = new Set<() => void>();
   const record = (event: FakeMainEvent) => {
@@ -337,6 +338,12 @@ export async function startFakeMain(options: FakeMainOptions = {}): Promise<Fake
   server.on('upgrade', (req, socket, head) => {
     const url = req.url ?? '';
     if (url === '/agent/connect') {
+      if (instead !== undefined) {
+        record({ type: 'connect', at: Date.now() });
+        if (instead === 'cut') socket.destroy();
+        else refuseUpgrade(socket, instead);
+        return;
+      }
       wss.handleUpgrade(req, socket, head, (ws) => serveControl(ws));
       return;
     }
@@ -368,9 +375,7 @@ export async function startFakeMain(options: FakeMainOptions = {}): Promise<Fake
     });
   });
 
-  await new Promise<void>((resolve) =>
-    server.listen(options.after ? Number(new URL(options.after.url).port) : 0, '127.0.0.1', () => resolve()),
-  );
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const rawSocket = (channelId: string) =>
     (dataSockets.get(channelId) as unknown as { _socket?: Socket } | undefined)?._socket;
@@ -467,6 +472,9 @@ export async function startFakeMain(options: FakeMainOptions = {}): Promise<Fake
     silenceControl(nodeId) {
       const control = controls.get(nodeId);
       if (control) silenced.add(control);
+    },
+    away(answer) {
+      instead = answer;
     },
     refuseAuth(on) {
       refusing = on;

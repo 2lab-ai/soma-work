@@ -6,9 +6,11 @@
 export const RECONNECT_INITIAL_MS = 1_000;
 export const RECONNECT_MAX_MS = 60_000;
 /**
- * How long after an accepted connection was lost every wait is the first step: the main host most likely restarts, and
- * the turns that restart cut are resumed within seconds of its return.
+ * For {@link RECONNECT_SOON_MS} after an accepted connection was lost, an attempt that reached no main host is followed by
+ * the next one after this step at most: the main host most likely restarts, and it resumes the turns that restart cut from
+ * one second after its return on. An attempt the main host answered and refused backs off as ever.
  */
+export const RECONNECT_SOON_STEP_MS = 500;
 export const RECONNECT_SOON_MS = 10 * 60_000;
 
 export interface BackoffOptions {

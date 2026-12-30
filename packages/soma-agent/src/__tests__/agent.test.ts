@@ -343,39 +343,59 @@ describe('node agent against a main host', { timeout: 60_000 }, () => {
   });
 
   describe('the main host goes away and this node had been accepted by it', () => {
-    const TIMING = { ...FAST, reconnectInitialMs: 100, reconnectMaxMs: 20_000 };
-    const online = (agent: RunningAgent) =>
-      waitFor(() => agent.status().connection === 'online', 5_000, 'the agent to be online');
+    const TIMING = { ...FAST, reconnectInitialMs: 100, reconnectMaxMs: 20_000, reconnectSoonStepMs: 60 };
     /** What the log says of each wait before the next attempt. */
     const waits = () => logs.flatMap((line) => /reconnecting in (\d+) ms/.exec(line)?.[1] ?? []).map(Number);
+    /** An agent that was online and lost the main host, which answers like this from now on. */
+    async function lost(timing: Partial<AgentTiming>, answer: string) {
+      const agent = start(timing);
+      await waitFor(() => agent.status().connection === 'online', 5_000, 'the agent to be online');
+      main.away(answer);
+      main.dropControl(credentials.nodeId);
+    }
 
-    it('it is back within a step of the main host’s return, however long that took', async () => {
-      await online(start(TIMING));
-      await main.close();
+    it.each([
+      '502 Bad Gateway',
+      '530 Origin Down',
+      'cut',
+    ])('it is back within a step of the main host’s return, however long that took (meanwhile: %s)', async (answer) => {
+      await lost(TIMING, answer);
       await new Promise((r) => setTimeout(r, 2_000)); // a back-off would look at 1.5 s, then at 3.1 s
-      main = await startFakeMain({ after: main });
+      main.away(undefined);
       const returned = Date.now();
-      const back = await main.waitFor('auth', (e) => e.verdict === 'ok', 10_000);
+      const back = await main.waitFor('auth', (e) => e.at >= returned && e.verdict === 'ok', 10_000);
       expect(back.at - returned).toBeLessThan(600);
-      expect(waits()).toEqual([100]); // one line, not one a second
+      expect(waits()).toEqual([60]); // one line, not one for each look
     });
 
     it('it backs off as ever once the main host stays away longer than a restart takes', async () => {
-      await online(start({ ...TIMING, reconnectSoonMs: 600 }));
-      await main.close();
+      await lost({ ...TIMING, reconnectSoonMs: 600 }, 'cut');
       await waitFor(() => waits().length >= 5, 10_000, 'four waits after that time');
-      expect(waits().slice(0, 5)).toEqual([100, 100, 200, 400, 800]);
+      expect(waits().slice(0, 5)).toEqual([60, 100, 200, 400, 800]);
     });
 
-    it('it backs off as ever when the main host is there and does not take it', async () => {
-      await online(start(TIMING));
-      main.refuseAuth(true);
-      const dropped = Date.now();
+    it.each([
+      ['has too many handshakes', () => main.away('503 Service Unavailable')],
+      ['takes no nodes', () => main.away('404 Not Found')],
+      ['refuses its key', () => (main.away(undefined), main.refuseAuth(true))],
+    ])('it backs off as ever when the main host is there and %s', async (_why, refuse) => {
+      const agent = start(TIMING);
+      await waitFor(() => agent.status().connection === 'online', 5_000, 'the agent to be online');
+      refuse();
       main.dropControl(credentials.nodeId);
-      const tries = () => main.events.filter((e) => e.type === 'connect' && e.at >= dropped).map((e) => e.at);
-      await waitFor(() => tries().length >= 5, 10_000, 'five attempts');
-      expect(waits().slice(0, 5)).toEqual([100, 100, 200, 400, 800]);
+      await waitFor(() => waits().length >= 5, 10_000, 'four waits after a refusal');
+      expect(waits().slice(0, 5)).toEqual([60, 100, 200, 400, 800]);
       main.refuseAuth(false);
+    });
+
+    it('a host that refuses because it stops (503) and is gone then: the looks are quick again', async () => {
+      await lost(TIMING, '503 Service Unavailable');
+      await waitFor(() => waits().length >= 3, 5_000, 'two refusals');
+      main.away('502 Bad Gateway');
+      const gone = Date.now();
+      const looks = () => main.events.filter((e) => e.type === 'connect' && e.at >= gone).length;
+      await waitFor(() => looks() >= 6, 2_000, 'six quick looks');
+      expect(waits()).toEqual([60, 100, 200]);
     });
   });
 

@@ -10,7 +10,8 @@
  * - away past the window: the main side fails the turn with the fixed reason; the agent, refused on its return, ends
  *   the CLI and confirms it gone (`turn-ended {cleared: true}` — the session's hold is released only then);
  * - the main host killed and started again within the window: it knows no turn, so the CLI is ended — before the next turn
- *   of its session starts one; an earlier turn that does not end gets the later one refused.
+ *   of its session starts one; an earlier turn that does not end, or gives no sign that its processes are gone, gets the
+ *   later one refused.
  */
 import * as fs from 'node:fs';
 import * as net from 'node:net';
@@ -119,6 +120,8 @@ let proxy: Proxy;
 let agent: RunningAgent;
 let credentials: NodeCredentials;
 let cleared: string[];
+/** What the node's scan for processes a turn left finds. */
+let findMarked: () => Promise<number[]>;
 const agentLog: string[] = [];
 
 async function startNode(agentWindowMs: number, timing: Partial<AgentTiming> = {}): Promise<void> {
@@ -158,7 +161,7 @@ async function startNode(agentWindowMs: number, timing: Partial<AgentTiming> = {
     random: () => 1,
     // The marker scan reads every same-user process orphaned during the turn; on a shared runner other jobs' orphans
     // can make it incomplete (cleanup unconfirmed). This test is about the connection, not that sweep: none here.
-    processes: { findMarked: async () => [] },
+    processes: { findMarked: () => findMarked() },
     log: (line) => agentLog.push(line),
   });
   await waitFor(() => main.services.hub.isOnline(credentials.nodeId), 30_000, 'the node online');
@@ -225,6 +228,7 @@ const lines = (n: number, from = 1) => Array.from({ length: n }, (_, i) => `line
 beforeEach(async () => {
   root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rn10b-e2e-')));
   cleared = [];
+  findMarked = async () => [];
   agentLog.length = 0;
   main = await startRoutesServer({
     dataDir: path.join(root, 'main-data'),
@@ -304,7 +308,7 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
   });
 
   it('the main host killed and started again at once: the cut turn’s CLI ends before the next one of its session starts', async () => {
-    await startNode(60_000);
+    await startNode(60_000, { killGraceMs: 60_000 }); // the cut turn's CLI ends when this test says so
     const cut = await startEchoTurn('cut', 'thread');
     cut.input('line-1');
     await waitFor(() => cut.stdout().includes('line-1\n'), 15_000, 'the first line echoed');
@@ -317,19 +321,20 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
     proxy.block(false);
     try {
       await waitFor(() => main.services.hub.isOnline(credentials.nodeId), 10_000, 'the node online again');
-      expect(alive(old)).toBe(true); // nobody ended it before the new main host was there
       const resumed = await startEchoTurn('resumed', 'thread');
-      const other = await startEchoTurn('other'); // another session's turn does not wait
+      const other = await startEchoTurn('other');
       other.input('line-3');
-      await waitFor(() => cliPid('resumed') !== undefined, 15_000, 'the resumed turn’s CLI');
-      expect(alive(old)).toBe(false);
+      await waitFor(() => other.stdout().includes('line-3\n'), 15_000, 'another session’s turn, which does not wait');
+      expect(alive(old)).toBe(true);
+      expect(cliPid('resumed')).toBeUndefined();
+      process.kill(old, 'SIGKILL');
       resumed.input('line-2');
       await waitFor(() => resumed.stdout().includes('line-2\n'), 15_000, 'the resumed turn to answer');
-      await waitFor(() => other.stdout().includes('line-3\n'), 15_000, 'the other turn to answer');
-      expect(agentLog.findIndex((l) => l.includes('turn other)'))).toBeLessThan(
-        agentLog.findIndex((l) => l.includes('turn resumed)')),
-      );
     } finally {
+      for (const turn of ['cut', 'resumed', 'other']) {
+        const pid = cliPid(turn);
+        if (pid !== undefined && alive(pid)) process.kill(pid, 'SIGKILL');
+      }
       await dead.close();
     }
   });
@@ -345,5 +350,41 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
     expect(cliPid('second')).toBeUndefined();
     first.input('line-2');
     await waitFor(() => first.stdout().includes('line-2\n'), 15_000, 'the first turn going on');
+  });
+
+  it('a turn stopped while it waits for the earlier one is over at once, and starts nothing', async () => {
+    await startNode(60_000);
+    const first = await startEchoTurn('first', 'thread');
+    first.input('line-1');
+    await waitFor(() => first.stdout().includes('line-1\n'), 15_000, 'the first line echoed');
+    const second = await startEchoTurn('second', 'thread');
+    second.channel.send({ type: 'kill', signal: 'SIGTERM' });
+    await waitFor(() => cleared.includes('second'), 5_000, 'the second turn over, with nothing left behind');
+    expect(cliPid('second')).toBeUndefined();
+  });
+
+  it('an earlier turn that ended without a sign that its processes are gone holds the next one back, until a sweep has it', async () => {
+    await startNode(60_000, { orphanRetryMs: 60_000, earlierTurnWaitMs: 1_500 });
+    const first = await startEchoTurn('first', 'thread');
+    findMarked = async () => {
+      throw new Error('ps failed');
+    };
+    first.channel.send({ type: 'stdin-end' });
+    await waitFor(() => first.exits.length === 1, 15_000, 'the first turn to end');
+    expect(first.exits[0]).toMatchObject({ cleared: false });
+    const other = await startEchoTurn('other'); // another session's turn does not wait
+    other.input('line-2');
+    await waitFor(() => other.stdout().includes('line-2\n'), 15_000, 'another session’s turn to answer');
+
+    const refused = await startEchoTurn('refused', 'thread');
+    await waitFor(() => refused.closes.length === 1, 15_000, 'the next turn refused');
+    expect(refused.errors.join()).toContain('an earlier turn of this session has not ended on this node');
+    expect(cliPid('refused')).toBeUndefined();
+
+    findMarked = async () => [];
+    const next = await startEchoTurn('next', 'thread'); // the sweep comes for it, not a minute later
+    next.input('line-1');
+    await waitFor(() => next.stdout().includes('line-1\n'), 10_000, 'the next turn to answer');
+    expect(cleared).toContain('first');
   });
 });
