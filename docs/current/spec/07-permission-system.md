@@ -527,7 +527,7 @@ SDK·CLI 버전을 올릴 때마다 `node scripts/verification/probe-cli-deny-be
 | 다른 사람의 지시 | 프로젝트를 만든 사람에게 묻고 24시간 기다린다: 이 작업만 허용 · 이 프로젝트에서 계속 허용 · 거절. 새 작업도 같다. 허락은 프로젝트에 적히고 프로젝트 화면에서 거둔다 | `src/instruction-approval.ts` · `slack-handler.ts` `holdForOwnerApproval` |
 | 관리자 | 대시보드의 관리자 모드에서 묻지 않고 지시하고, 사람을 더하고 빼고, 요청에 답한다. Slack에서는 다른 사람과 같다 | `dashboard.ts` `adminModeOpts` · `projects-routes.ts` |
 | 허락받은 사람의 턴 | 그 사람의 계정 · 권한 · 비용으로, 언제나 샌드박스 안에서 돈다. 메모리를 바꾸는 일은 모두 제안으로 남는다 | `build-stream-options.ts` · `memory.ts` `Writer` |
-| 크론잡 | 잡을 더한 사람의 말로 본다. 프로젝트 전체를 허락받지 않은 사람의 잡은 만든 사람이 허락할 때까지 돌지 않고, 내용이 바뀌면 다시 묻는다. 돌 때마다 확인한다 | `src/projects/crons.ts` `projectStopOf` |
+| 크론잡 | 잡을 더한 사람의 말로 본다. 프로젝트 전체를 허락받지 않은 사람의 잡은 만든 사람이 허락할 때까지 돌지 않고, 내용이 바뀌면 다시 묻는다. 돌 때마다 확인한다. 프로젝트 작업의 턴은 말한 사람이 그 프로젝트에 더한 잡만 만들고 고치고 지우며, 그 잡은 작업의 채널에만 쓴다(다른 곳에 쓰는 잡은 프로젝트 화면에서). 작업 하나만 허락받은 사람의 턴은 잡을 만들지 못한다(일반 작업으로 샌드박스 밖에서 돌 수 있다) | `src/projects/crons.ts` `projectStopOf` · cron MCP `notItsOwnJob` · `postsElsewhere` |
 | 판단할 수 없을 때 | 저장소나 프로젝트를 읽지 못하면 턴을 거절한다. 일반 작업으로 돌리지 않는다 | `projectMembershipOf` |
 
 ## 6b. Environment Skill Admin Approval

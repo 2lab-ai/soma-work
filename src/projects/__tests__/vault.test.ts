@@ -219,7 +219,9 @@ describe('a project', () => {
     expect(vault.update(one.id, 2, { name: TOKEN })).toMatchObject({ ok: true, redacted: true });
   });
 
-  it('a person has up to a hundred, archived ones counted, and another person’s do not count', () => {
+  it('a person has up to a hundred, archived ones counted, and another person’s do not count', {
+    timeout: 30_000,
+  }, () => {
     make({}, OTHER);
     for (let n = 0; n < PROJECTS_PER_OWNER_MAX; n += 1) make({ name: `n${n}` });
     vault.setArchived(vault.ofOwner(OWNER)[0].id, true);

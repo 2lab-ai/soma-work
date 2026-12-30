@@ -523,6 +523,75 @@ describe('handleUpdate', () => {
     expect(r.text).toContain("Cron job 'nope' not found");
   });
 
+  describe('from a project’s task', () => {
+    const inProject = { user: 'U_OWNER', channel: 'C111', projectTask: true, projectId: 'p-1' } as const;
+    const alone = { user: 'U_OWNER', channel: 'C111', projectTask: true } as const;
+    const names = () => storage.getAll().map((job) => job.name);
+    beforeEach(() => {
+      seedJob(storage);
+      seedJob(storage, { name: 'inside', projectId: 'p-1' });
+    });
+
+    it('the jobs of its project are changed and deleted, and no other of the same person', () => {
+      for (const write of [handleUpdate, handleDelete]) {
+        for (const [context, name] of [
+          [inProject, 'daily'],
+          [alone, 'daily'],
+          [alone, 'inside'],
+          [{ ...inProject, projectId: 'p-2' }, 'inside'],
+        ] as const) {
+          const r = write({ name, prompt: 'words of the project' }, context, storage);
+          expect(r).toMatchObject({ isError: true, text: expect.stringContaining('project') });
+        }
+      }
+      expect(storage.getAll().map((job) => job.prompt)).toEqual(['standup', 'standup']);
+      expect(handleUpdate({ name: 'inside', prompt: 'new words' }, inProject, storage).isError).toBe(false);
+      expect(handleDelete({ name: 'inside' }, inProject, storage).isError).toBe(false);
+      expect(names()).toEqual(['daily']);
+    });
+
+    it('nor one that somebody else added to the project, though an admin may name its owner anywhere else', () => {
+      const admin = { ...inProject, user: 'U_ADMIN', isAdmin: true };
+      const theirs = { name: 'inside', owner: 'U_OWNER', expression: '* * * * *' };
+      for (const write of [handleUpdate, handleDelete]) expect(write(theirs, admin, storage).isError).toBe(true);
+      expect(storage.getAll().map((job) => job.expression)).not.toContain('* * * * *');
+      expect(handleUpdate(theirs, { ...admin, projectTask: undefined }, storage).isError).toBe(false);
+    });
+
+    it('a new one is the project’s; someone let into the task alone makes none', () => {
+      const job = { name: 'new', expression: '0 9 * * *', prompt: 'x' };
+      expect(handleCreate(job, alone, storage).isError).toBe(true);
+      expect(handleCreate(job, inProject, storage).isError).toBe(false);
+      expect(storage.getAll().at(-1)).toMatchObject({ name: 'new', projectId: 'p-1', channel: 'C111' });
+    });
+
+    it('a job posts where the task is: what it was, what it becomes and what is left unsaid all count', () => {
+      const job = { name: 'new', expression: '0 9 * * *', prompt: 'x' };
+      for (const place of [{ channel: 'C222' }, { target: 'dm' }]) {
+        expect(handleCreate({ ...job, ...place }, inProject, storage), JSON.stringify(place)).toMatchObject({
+          isError: true,
+          text: expect.stringContaining('project page'),
+        });
+        expect(handleUpdate({ name: 'inside', ...place }, inProject, storage).isError).toBe(true);
+      }
+      seedJob(storage, { name: 'elsewhere', projectId: 'p-1', channel: 'C222' });
+      seedJob(storage, { name: 'direct', projectId: 'p-1', target: 'dm' });
+      for (const name of ['elsewhere', 'direct']) {
+        expect(handleUpdate({ name, prompt: 'x' }, inProject, storage).isError, name).toBe(true);
+      }
+      // Brought back to its channel it is as good as any; a deleted one posts nowhere.
+      expect(handleUpdate({ name: 'elsewhere', channel: 'C111' }, inProject, storage).isError).toBe(false);
+      expect(handleDelete({ name: 'direct' }, inProject, storage).isError).toBe(false);
+      expect(handleUpdate({ name: 'daily', channel: 'C222' }, ownerContext, storage).isError).toBe(false);
+    });
+
+    it('a job that cannot be found is not deleted, though it may be there a moment later', () => {
+      vi.spyOn(storage, 'getJobsByOwner').mockReturnValueOnce([]);
+      expect(handleDelete({ name: 'daily' }, inProject, storage).isError).toBe(true);
+      expect(names()).toContain('daily');
+    });
+  });
+
   it('rejects empty patch (nothing to update)', () => {
     seedJob(storage);
     const r = handleUpdate({ name: 'daily' }, ownerContext, storage);
