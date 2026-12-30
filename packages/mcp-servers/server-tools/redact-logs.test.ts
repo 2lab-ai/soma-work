@@ -649,7 +649,7 @@ describe('redactLogSecrets: properties', () => {
       expect(await redactLogOutput(text)).toBe(redactLogSecrets(text));
     }
     // Two seconds' worth of someone's log must not be two seconds without Slack, the dashboard or another session.
-    const long = '"token":\n'.repeat(20_000);
+    const long = '"token":\n'.repeat(200_000);
     let turns = 0;
     let done = false;
     const others = (async () => {

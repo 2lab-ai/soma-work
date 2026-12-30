@@ -8,7 +8,9 @@
  *   and re-attaches the turn, and every line comes back exactly once, in order — then the turn ends normally;
  * - only the data connection cut: re-attached on the same control connection;
  * - away past the window: the main side fails the turn with the fixed reason; the agent, refused on its return, ends
- *   the CLI and confirms it gone (`turn-ended {cleared: true}` — the session's hold is released only then).
+ *   the CLI and confirms it gone (`turn-ended {cleared: true}` — the session's hold is released only then);
+ * - the main host killed and started again within the window: it knows no turn, so the CLI is ended — before the next turn
+ *   of its session starts one; an earlier turn that does not end gets the later one refused.
  */
 import * as fs from 'node:fs';
 import * as net from 'node:net';
@@ -16,7 +18,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { ChannelClose, Frame, FrameChannel } from '@soma/remote-node';
 import { connectionLostReason } from '@soma/remote-node/turn-link';
-import { type RunningAgent, startAgent } from '@soma/soma-agent/agent';
+import { type AgentTiming, type RunningAgent, startAgent } from '@soma/soma-agent/agent';
 import type { NodeCredentials } from '@soma/soma-agent/credentials';
 import { agentPaths } from '@soma/soma-agent/paths';
 import { registerNode } from '@soma/soma-agent/register';
@@ -33,10 +35,13 @@ interface Proxy {
   readonly url: string;
   cut(kind?: 'control' | 'data'): void;
   block(on: boolean): void;
+  /** Another main host stands behind it from now on. */
+  target(port: number): void;
   close(): Promise<void>;
 }
 
 async function startProxy(targetPort: number): Promise<Proxy> {
+  let target = targetPort;
   const pairs = new Set<{ client: net.Socket; upstream: net.Socket; kind: string }>();
   let blocked = false;
   const server = net.createServer((client) => {
@@ -44,7 +49,7 @@ async function startProxy(targetPort: number): Promise<Proxy> {
       client.destroy();
       return;
     }
-    const upstream = net.connect(targetPort, '127.0.0.1');
+    const upstream = net.connect(target, '127.0.0.1');
     const pair = { client, upstream, kind: 'other' };
     pairs.add(pair);
     let first = true;
@@ -81,6 +86,9 @@ async function startProxy(targetPort: number): Promise<Proxy> {
     block(on) {
       blocked = on;
     },
+    target(port) {
+      target = port;
+    },
     close: () =>
       new Promise<void>((resolve) => {
         for (const pair of pairs) {
@@ -113,14 +121,15 @@ let credentials: NodeCredentials;
 let cleared: string[];
 const agentLog: string[] = [];
 
-async function startNode(agentWindowMs: number): Promise<void> {
+async function startNode(agentWindowMs: number, timing: Partial<AgentTiming> = {}): Promise<void> {
   const nodeHome = path.join(root, 'node-home');
   fs.mkdirSync(nodeHome, { recursive: true });
-  // A stand-in CLI: answers --version like the real one, otherwise echoes its stdin to its stdout.
+  // A stand-in CLI: answers --version like the real one, otherwise echoes its stdin to its stdout. It takes its time to
+  // end (SIGTERM is not enough), as one does that still has something to write down.
   const cli = path.join(root, 'claude');
   fs.writeFileSync(
     cli,
-    `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "${CLI_VERSION} (Claude Code)"; exit 0; fi\nexec "${process.execPath}" -e "process.stdin.pipe(process.stdout)"\n`,
+    `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "${CLI_VERSION} (Claude Code)"; exit 0; fi\nexec "${process.execPath}" -e "process.on('SIGTERM', () => {}); process.stdin.pipe(process.stdout)"\n`,
     { mode: 0o755 },
   );
   const paths = agentPaths(path.join(nodeHome, '.soma-agent'));
@@ -144,6 +153,7 @@ async function startNode(agentWindowMs: number): Promise<void> {
       resumeWindowMs: agentWindowMs,
       resumeAnswerMs: 3_000,
       resumeRetryMs: 200,
+      ...timing,
     },
     random: () => 1,
     // The marker scan reads every same-user process orphaned during the turn; on a shared runner other jobs' orphans
@@ -158,13 +168,14 @@ interface MainTurn {
   readonly channel: FrameChannel;
   readonly closes: ChannelClose[];
   readonly exits: Frame[];
+  readonly errors: string[];
   stdout(): string;
   input(line: string): void;
 }
 
-async function startEchoTurn(turnId: string): Promise<MainTurn> {
+async function startEchoTurn(turnId: string, thread = turnId): Promise<MainTurn> {
   const channel = await main.services.hub.openChannel(credentials.nodeId, {
-    sessionKey: `work:C1676:${turnId}`,
+    sessionKey: `work:C1676:${thread}`,
     turnId,
     sdkVersion: SDK_VERSION,
     cliVersion: CLI_VERSION,
@@ -172,9 +183,11 @@ async function startEchoTurn(turnId: string): Promise<MainTurn> {
   const out: Buffer[] = [];
   const closes: ChannelClose[] = [];
   const exits: Frame[] = [];
+  const errors: string[] = [];
   channel.onFrame((frame) => {
     if (frame.type === 'stdout') out.push(Buffer.from(frame.data, 'base64'));
     if (frame.type === 'exit') exits.push(frame);
+    if (frame.type === 'error') errors.push(frame.message);
   });
   channel.onClose((info) => closes.push(info));
   const cwd = path.join(credentials.workRoot, turnId);
@@ -184,6 +197,7 @@ async function startEchoTurn(turnId: string): Promise<MainTurn> {
     channel,
     closes,
     exits,
+    errors,
     stdout: () => Buffer.concat(out).toString('utf8'),
     input: (line) => {
       channel.send({ type: 'stdin', data: Buffer.from(`${line}\n`).toString('base64') });
@@ -287,5 +301,49 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
     await waitFor(() => cleared.includes('resume-late'), 40_000, 'the node confirming the CLI gone');
     expect(alive(pid)).toBe(false);
     expect(agentLog.some((l) => l.includes('refused to re-attach it (unknown-turn)'))).toBe(true);
+  });
+
+  it('the main host killed and started again at once: the cut turn’s CLI ends before the next one of its session starts', async () => {
+    await startNode(60_000);
+    const cut = await startEchoTurn('cut', 'thread');
+    cut.input('line-1');
+    await waitFor(() => cut.stdout().includes('line-1\n'), 15_000, 'the first line echoed');
+    const old = cliPid('cut') as number;
+    proxy.block(true);
+    proxy.cut();
+    const dead = main;
+    main = await startRoutesServer({ dataDir: path.join(root, 'main-data'), onTurnCleared: () => {} });
+    proxy.target(Number(new URL(main.url).port));
+    proxy.block(false);
+    try {
+      await waitFor(() => main.services.hub.isOnline(credentials.nodeId), 10_000, 'the node online again');
+      expect(alive(old)).toBe(true); // nobody ended it before the new main host was there
+      const resumed = await startEchoTurn('resumed', 'thread');
+      const other = await startEchoTurn('other'); // another session's turn does not wait
+      other.input('line-3');
+      await waitFor(() => cliPid('resumed') !== undefined, 15_000, 'the resumed turn’s CLI');
+      expect(alive(old)).toBe(false);
+      resumed.input('line-2');
+      await waitFor(() => resumed.stdout().includes('line-2\n'), 15_000, 'the resumed turn to answer');
+      await waitFor(() => other.stdout().includes('line-3\n'), 15_000, 'the other turn to answer');
+      expect(agentLog.findIndex((l) => l.includes('turn other)'))).toBeLessThan(
+        agentLog.findIndex((l) => l.includes('turn resumed)')),
+      );
+    } finally {
+      await dead.close();
+    }
+  });
+
+  it('an earlier turn of the session that does not end: the later one is refused, and starts nothing beside it', async () => {
+    await startNode(60_000, { earlierTurnWaitMs: 500 });
+    const first = await startEchoTurn('first', 'thread');
+    first.input('line-1');
+    await waitFor(() => first.stdout().includes('line-1\n'), 15_000, 'the first line echoed');
+    const second = await startEchoTurn('second', 'thread');
+    await waitFor(() => second.closes.length === 1, 15_000, 'the second turn refused');
+    expect(second.errors.join()).toContain('an earlier turn of this session has not ended on this node');
+    expect(cliPid('second')).toBeUndefined();
+    first.input('line-2');
+    await waitFor(() => first.stdout().includes('line-2\n'), 15_000, 'the first turn going on');
   });
 });

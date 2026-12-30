@@ -636,6 +636,31 @@ describe('Restart symmetry: notifyCrashRecovery routes auto-resume via shouldAut
     expect(handleMessageSpy).toHaveBeenCalledTimes(1);
   });
 
+  it('resumes the cards on a remote node last, the others in their order: the node is back a moment after this host', async () => {
+    const { handler, getCrashRecoveredSessions, handleMessageSpy } = buildHandler();
+    (handler as any).paceCrashRecovery = vi.fn().mockResolvedValue(undefined);
+    (handler as any).claudeHandler.getSessionByKey.mockImplementation((key: string) =>
+      /node/.test(key) ? { nodePlacement: { nodeId: 'node_a' } } : {},
+    );
+    const cut = ['node-1', 'main-1', 'node-2', 'main-2'].map((threadTs) => ({
+      channelId: 'C1',
+      threadTs,
+      ownerId: 'U1',
+      activityState: 'working',
+      sessionKey: `C1-${threadTs}`,
+      shouldAutoResume: true,
+    }));
+    getCrashRecoveredSessions.mockReturnValue(cut);
+    await handler.notifyCrashRecovery();
+    expect(handleMessageSpy.mock.calls.map(([event]) => event.thread_ts)).toEqual([
+      'main-1',
+      'main-2',
+      'node-1',
+      'node-2',
+    ]);
+    expect(cut.map((r) => r.threadTs)).toEqual(['node-1', 'main-1', 'node-2', 'main-2']); // the registry's list as it was
+  });
+
   // Review (2026-11-23): a resume turn a person stopped while it was being prepared returns without taking its
   // turn. That is the stop, not a failed resume: the session is not handed back to the goal loop, which would start
   // the stopped work again.

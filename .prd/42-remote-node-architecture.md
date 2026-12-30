@@ -154,7 +154,8 @@ SlackHandler.handleMessage → 게이트(노드 카드: 개인 노드면 한도 
 - **control** `wss://<대시보드 주소>/agent/connect` — 노드마다 하나, 상시. 첫 프레임은 메인의 `challenge`, 노드는 등록한 Ed25519
   키로 `nodeId|nonce|ts`에 서명한 `auth`(R18, 시계 오차 ±60 s — `AUTH_MAX_CLOCK_SKEW_MS`)와 `hello`로 답한다. 생존은 `ping`/`pong`.
   메인은 수락하지 않은 노드에 `challenge` · `bye` 말고 보내지 않으므로, hello 뒤 첫 프레임이 수락 신호다. 끊기면 노드는 1 s → 60 s
-  지터 백오프로 다시 건다.
+  지터 백오프로 다시 건다. 받아들여졌던 연결이 끊긴 뒤 첫 10분은 첫 단계(0.5–1 s)로만 건다 — 대개 메인의 재기동이고, 그 재기동이
+  끊은 턴의 재개가 웹 서버가 뜨고 1–2초 뒤에 시작한다(에이전트 0.7.1).
 - **data** `wss://<대시보드 주소>/agent/channel/<channelId>` — 턴마다 하나. 메인이 control로 `open-channel`을 보내면 노드가 연다. 그
   위에서 RN-1 프레임(`spawn` · `stdin` · `stdin-end` · `stdout` · `stderr` · `kill` · `flow` · `exit` · `error`)이 CLI 하나를 나른다.
   `exit`의 `cleared`는 노드가 CLI 세션 전체가 사라졌음을 확인했다는 뜻이고, 메인은 그 확인 전까지 세션을 붙들어 둔다(RN-1).

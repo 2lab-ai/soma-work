@@ -1,10 +1,15 @@
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_AGENT_TIMING } from '../agent';
 import { RECONNECT_INITIAL_MS, RECONNECT_MAX_MS, reconnectDelay } from '../backoff';
 
 describe('reconnect back-off', () => {
   it('starts at one second and caps at sixty', () => {
     expect(RECONNECT_INITIAL_MS).toBe(1_000);
     expect(RECONNECT_MAX_MS).toBe(60_000);
+  });
+
+  it('… but for the first ten minutes after an accepted connection was lost', () => {
+    expect(DEFAULT_AGENT_TIMING.reconnectSoonMs).toBe(600_000);
   });
 
   it('doubles per attempt up to the cap (with the jitter at its top)', () => {

@@ -85,6 +85,8 @@ export interface FakeMainOptions {
   readonly tokens?: readonly string[];
   /** Replace the registration answer (status and JSON body) — to test what the agent does with a bad one. */
   readonly registerAnswer?: () => { status: number; body: unknown };
+  /** A main host that was gone and is back: its port and its registered nodes. */
+  readonly after?: FakeMain;
 }
 
 export interface OpenChannelRequest {
@@ -161,7 +163,7 @@ interface PendingChannel {
 
 export async function startFakeMain(options: FakeMainOptions = {}): Promise<FakeMain> {
   const tokens = new Set(options.tokens ?? []);
-  const nodes = new Map<string, RegisteredNode>();
+  const nodes = new Map<string, RegisteredNode>(options.after?.nodes);
   const events: FakeMainEvent[] = [];
   const controls = new Map<string, WebSocket>();
   const pending = new Map<string, PendingChannel>();
@@ -366,7 +368,9 @@ export async function startFakeMain(options: FakeMainOptions = {}): Promise<Fake
     });
   });
 
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  await new Promise<void>((resolve) =>
+    server.listen(options.after ? Number(new URL(options.after.url).port) : 0, '127.0.0.1', () => resolve()),
+  );
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const rawSocket = (channelId: string) =>
     (dataSockets.get(channelId) as unknown as { _socket?: Socket } | undefined)?._socket;

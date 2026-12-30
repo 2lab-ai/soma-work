@@ -342,6 +342,43 @@ describe('node agent against a main host', { timeout: 60_000 }, () => {
     expect(back.at - dropped).toBeLessThan(900);
   });
 
+  describe('the main host goes away and this node had been accepted by it', () => {
+    const TIMING = { ...FAST, reconnectInitialMs: 100, reconnectMaxMs: 20_000 };
+    const online = (agent: RunningAgent) =>
+      waitFor(() => agent.status().connection === 'online', 5_000, 'the agent to be online');
+    /** What the log says of each wait before the next attempt. */
+    const waits = () => logs.flatMap((line) => /reconnecting in (\d+) ms/.exec(line)?.[1] ?? []).map(Number);
+
+    it('it is back within a step of the main host’s return, however long that took', async () => {
+      await online(start(TIMING));
+      await main.close();
+      await new Promise((r) => setTimeout(r, 2_000)); // a back-off would look at 1.5 s, then at 3.1 s
+      main = await startFakeMain({ after: main });
+      const returned = Date.now();
+      const back = await main.waitFor('auth', (e) => e.verdict === 'ok', 10_000);
+      expect(back.at - returned).toBeLessThan(600);
+      expect(waits()).toEqual([100]); // one line, not one a second
+    });
+
+    it('it backs off as ever once the main host stays away longer than a restart takes', async () => {
+      await online(start({ ...TIMING, reconnectSoonMs: 600 }));
+      await main.close();
+      await waitFor(() => waits().length >= 5, 10_000, 'four waits after that time');
+      expect(waits().slice(0, 5)).toEqual([100, 100, 200, 400, 800]);
+    });
+
+    it('it backs off as ever when the main host is there and does not take it', async () => {
+      await online(start(TIMING));
+      main.refuseAuth(true);
+      const dropped = Date.now();
+      main.dropControl(credentials.nodeId);
+      const tries = () => main.events.filter((e) => e.type === 'connect' && e.at >= dropped).map((e) => e.at);
+      await waitFor(() => tries().length >= 5, 10_000, 'five attempts');
+      expect(waits().slice(0, 5)).toEqual([100, 100, 200, 400, 800]);
+      main.refuseAuth(false);
+    });
+  });
+
   it('on stop ends every CLI through its channel at once, not by the leftover sweep', async () => {
     const agent = start({ ...FAST, killGraceMs: 1_000 });
     await main.waitFor('hello');

@@ -71,6 +71,8 @@ export interface AgentUpdateTiming {
   readonly answerTimeoutMs: number;
   /** A node `updating` that has not come back on the new version within this is `failed (not-updated)`. */
   readonly restartTimeoutMs: number;
+  /** Nothing is offered this long after this host started (ms). */
+  readonly quietAtStartMs: number;
 }
 
 export const DEFAULT_AGENT_UPDATE_TIMING: AgentUpdateTiming = {
@@ -80,6 +82,7 @@ export const DEFAULT_AGENT_UPDATE_TIMING: AgentUpdateTiming = {
   deferMaxMs: 60 * 60_000,
   answerTimeoutMs: 10 * 60_000,
   restartTimeoutMs: 15 * 60_000,
+  quietAtStartMs: 3 * 60_000,
 };
 
 export interface AgentUpdatesOptions {
@@ -112,6 +115,7 @@ export class NodeAgentUpdates {
   private readonly now: () => number;
   private readonly timing: AgentUpdateTiming;
   private readonly entries = new Map<string, Entry>();
+  private readonly startedAt = performance.now();
 
   constructor(options: AgentUpdatesOptions) {
     this.served = options.served;
@@ -125,6 +129,8 @@ export class NodeAgentUpdates {
    * of it (no channel asked for, open, or not confirmed ended); `cause`: why the hub asks.
    */
   offer(nodeId: string, agentVersion: string, idle: boolean, cause: OfferCause = 'tick'): UpdateFrame | undefined {
+    // This host resumes the turns its restart cut: no node restarts into an update meanwhile. A later round offers it.
+    if (performance.now() - this.startedAt < this.timing.quietAtStartMs) return undefined;
     let served: ServedAgent | undefined;
     try {
       served = this.served();
