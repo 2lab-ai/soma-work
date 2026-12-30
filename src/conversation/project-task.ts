@@ -14,7 +14,7 @@
 import { stripEchoedDisplayLangTag, t } from '@soma/common/i18n';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { ProjectViewer } from '../projects/access';
-import { orderParts } from '../projects/chat/words';
+import { orderOf } from '../projects/chat/words';
 import { sessionKeyOfTask } from '../projects/lifecycle';
 import { firstLineOf } from '../projects/task';
 import { type Project, type ProjectTask, projectVault } from '../projects/vault';
@@ -148,9 +148,6 @@ export function readableTask(viewer: ProjectViewer, project: Project, taskId: st
     : viewerSeesPrivate(viewer, ownerId);
   return seen && (!live || canViewTask(viewer, live)) ? record : undefined;
 }
-
-/** What the project's chat sent; what a person wrote in the task itself is theirs, whatever they copied into it. */
-const orderOf = (text: string, ref: string | undefined) => (ref?.startsWith('pj-') ? undefined : orderParts(text));
 
 /** An answer that is being written says so on its turn, whatever becomes of its session: a bot that stops settles it. */
 function postOf(turn: ConversationTurn, viewer: ProjectViewer, follows: boolean, runs: boolean): TaskPost {

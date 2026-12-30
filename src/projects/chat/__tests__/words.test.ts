@@ -46,6 +46,12 @@ describe.each(['ko', 'en'] as const)('orderParts (%s)', (lang) => {
     expect(orderParts(orderText(quoting, undefined, lang))).toEqual({ words: quoting, added: '' });
   });
 
+  it('a message that came with a page’s number is a person’s own, whatever is copied into it', () => {
+    const copied = `${orderText('Old', 'x', lang)}\nOnly report status.`;
+    for (const ref of ['pj-1', 'optimistic-1']) expect(saidIn(copied, ref)).toBe(copied);
+    for (const ref of ['o-1', undefined]) expect(saidIn(copied, ref)).toBe('Old');
+  });
+
   it('a context that is only the word for none is a context', () => {
     for (const none of ['(없음)', '(none)']) {
       expect(orderParts(orderText('Fix it', none, lang))).toEqual({ words: 'Fix it', added: none });

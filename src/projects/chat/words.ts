@@ -33,8 +33,14 @@ const FRAME: Record<DisplayLang, Record<'delivered' | 'said' | 'pressed' | 'adde
 const RULE = '\n\n---\n';
 type Frame = (typeof FRAME)[DisplayLang];
 const FRAMES: readonly Frame[] = DISPLAY_LANGS.map((lang) => FRAME[lang]);
+const literally = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /** What tells the parts apart, on a line of its own. */
-const FRAME_LINE = new RegExp(`^(?=(?:${FRAMES.flatMap(({ added, noLeave }) => [added, noLeave]).join('|')})$)`, 'gm');
+const FRAME_LINE = new RegExp(
+  `^(?=(?:${FRAMES.flatMap(({ added, noLeave }) => [added, noLeave])
+    .map(literally)
+    .join('|')})$)`,
+  'gm',
+);
 
 /** The first part. A suggestion that comes from no one's words: a person only pressed it. */
 const saidPart = ({ delivered, said, pressed }: Frame, words: string): string =>
@@ -76,8 +82,15 @@ export function orderParts(text: string): { words: string; added: string } | und
   return { words, added: added === nothing && quotesFrame(frame, words) ? '' : added };
 }
 
+/**
+ * The parts of what the project's chat sent. `ref`: the number it came with; one of a page, or of anything else that is
+ * no order of the chat, is a person's own message, whatever they copied into it. One of before has none.
+ */
+export const orderOf = (text: string, ref: string | undefined): ReturnType<typeof orderParts> =>
+  ref === undefined || ref.startsWith('o-') ? orderParts(text) : undefined;
+
 /** What the person said in an order; any other text is all of it. */
-export const saidIn = (text: string): string => orderParts(text)?.words ?? text;
+export const saidIn = (text: string, ref?: string): string => orderOf(text, ref)?.words ?? text;
 
 /** What went before, for a new task that goes on with one that cannot be opened again. */
 export function earlierTaskText(

@@ -365,7 +365,12 @@ function ppInit() {
   if (window.ResizeObserver) {
     // Whoever has scrolled the row themselves is looking for another tab.
     var grown = new ResizeObserver(function () { if (!_pp.rowMoved) ppShowTab(); });
-    ['wheel', 'touchmove', 'pointerdown'].forEach(function (move) { pjEl('pp-tabs').addEventListener(move, function () { _pp.rowMoved = true; }, { passive: true }); });
+    ['wheel', 'touchmove', 'pointerdown'].forEach(function (move) {
+      pjEl('pp-tabs').addEventListener(move, function (e) {
+        // A wheel that only goes up and down does not move the row.
+        if (move !== 'wheel' || e.deltaX || e.shiftKey) _pp.rowMoved = true;
+      }, { passive: true });
+    });
     grown.observe(pjEl('pp-tabs'));
     Array.prototype.forEach.call(pjEl('pp-tabs').children, function (tab) { grown.observe(tab); });
   }
