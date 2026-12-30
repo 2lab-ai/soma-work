@@ -468,7 +468,8 @@ describe('putIntoProject', () => {
   it('without a sure sandbox its next turn would be refused, so it stays an ordinary task', () => {
     process.env.SOMA_SANDBOX_ALLOW_UNAVAILABLE = 'true';
     const put = putIntoProject(session(), KEY, project.id, OWNER);
-    expect(put).toMatchObject({ ok: false, status: 409, message: expect.stringContaining('샌드박스') });
+    // Which setting it is: a new task in the project would be refused too.
+    expect(put).toMatchObject({ ok: false, status: 409, message: expect.stringContaining('ALLOW_UNAVAILABLE') });
     expect(projectTurnOf(session(), OWNER)).toBeUndefined();
   });
 

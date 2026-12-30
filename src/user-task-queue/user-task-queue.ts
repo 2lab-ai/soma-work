@@ -169,8 +169,8 @@ export interface UnstartedRequest extends UserTaskThread {
   userId: string;
   /** The message as it arrived. */
   message?: Record<string, unknown>;
-  /** `person` — 대기 취소; `closed` — its thread was closed while it waited; `same-work`. */
-  why: 'person' | 'closed' | 'same-work';
+  /** `person` — 대기 취소; `closed` — its thread was closed while it waited; `taken` — other work started there; `same-work`. */
+  why: 'person' | 'closed' | 'taken' | 'same-work';
 }
 
 export interface UserTaskQueueDeps {

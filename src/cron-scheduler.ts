@@ -1059,6 +1059,12 @@ export class CronScheduler {
       return true;
     } catch (error: any) {
       logger.error('New thread creation failed', { name: job.name, error: error?.message });
+      // Its thread is there: a start within the same minute does not open another one.
+      if (openedTs && triggeredBy === undefined) {
+        try {
+          this.deps.storage.markMinuteHandled(job.id, now);
+        } catch {}
+      }
       // When the thread was opened, the failure belongs to that session too —
       // the dashboard must not read its card as a separate, successful run.
       this.recordExecution(

@@ -78,7 +78,13 @@ import { TelegramChannel } from './notification-channels/telegram-channel';
 import { WebhookChannel } from './notification-channels/webhook-channel';
 import { loadAutoEsTurnEndContract } from './plugin/harness-skills';
 import { closeRecordedTurn, forgetCut, openRecordedTurn, startedTurn } from './projects/cut-turns';
-import { carryProjectTask, joinNewCard, projectTurnRefusalOf } from './projects/task';
+import {
+  carryProjectTask,
+  joinNewCard,
+  keepUnstartedTask,
+  otherWorkRefusalOf,
+  projectTurnRefusalOf,
+} from './projects/task';
 import { projectMembershipOf, projectRefusal } from './projects/turn';
 import { type Project, projectVault, type RecordedTurn } from './projects/vault';
 import { validateSessionGoalObjective } from './prompt/session-goal-block';
@@ -4646,7 +4652,10 @@ export class SlackHandler {
   /** See the gate in {@link processMessage}. Undefined = the turn may run (`build-stream-options` asks once more). */
   private applyProjectGate(event: MessageEvent, channel: string, threadTs: string): DispatchOutcome | undefined {
     const session = this.claudeHandler.getSession?.(channel, threadTs);
-    const refused = projectTurnRefusalOf(session, event.user);
+    // The start of a project's task that an earlier process kept in the queue of other work goes no way but this one.
+    const refused =
+      (session && event.projectId !== undefined && otherWorkRefusalOf(session, event.projectId)) ||
+      projectTurnRefusalOf(session, event.user);
     if (!refused) return undefined;
     this.markIdleIfWaiting(this.claudeHandler.getSessionKey(channel, threadTs));
     this.mark(channel, event.ts, { off: 'eyes' });
@@ -4670,19 +4679,22 @@ export class SlackHandler {
     const sessionKey = this.resolveFollowupSessionKey(event);
     if (!sessionKey) return false;
     const card = this.claudeHandler.getSessionByKey?.(this.canonicalFollowupKey(sessionKey));
-    const taken = card || this.occupancy.slotHeld(sessionKey) || this.userTaskQueue?.waitingEntryFor?.(sessionKey);
-    if (!taken) return false;
-    const there = projectMembershipOf(card?.taskId);
-    const own = there?.kind === 'project' && there.project.id === event.projectId;
-    if (own && card?.taskId && !projectVault().recordOf(card.taskId)?.joinedLate) return false;
-    const { text } = projectRefusal(there && there.kind !== 'project' ? there.kind : 'other-task');
+    // What waits in the line behind this start, which has just left it, was sent later.
+    const waits = !admitted && this.userTaskQueue?.waitingEntryFor?.(sessionKey);
+    if (!card && !waits && !this.occupancy.slotHeld(sessionKey)) return false;
+    const refused = otherWorkRefusalOf(card, event.projectId);
+    if (!refused) return false;
+    const { user: userId, channel } = event;
+    const threadTs = event.thread_ts || event.ts;
     this.logger.warn('A project’s new task did not start: other work took its thread first', { sessionKey });
-    this.noteStartRefused(sessionKey, text);
-    this.show('project refusal', () =>
-      this.slackApi.postSystemMessage(event.channel, text, { threadTs: event.thread_ts || event.ts }),
-    );
+    this.noteStartRefused(sessionKey, refused.text);
+    this.show('project refusal', () => this.slackApi.postSystemMessage(channel, refused.text, { threadTs }));
+    if (!admitted) return true;
+    // Whoever asked for it took "it waits" for an answer long ago: its project keeps why it never started.
+    const message = event as unknown as Record<string, unknown>;
+    keepUnstartedTask({ why: 'taken', message, sessionKey, channel, threadTs, userId });
     // It left its sender's line for this start: the next one there may go.
-    if (admitted) this.userTaskChainSettled?.(sessionKey);
+    this.userTaskChainSettled?.(sessionKey);
     return true;
   }
 
@@ -6893,11 +6905,13 @@ export class SlackHandler {
    *   card — the main MCP policy's user and admin bit were captured when its options were built,
    *   `ClaudeHandler.liveTurnSpeaker`). No turn running yet: the push is refused and the row waits for the turn to open
    *   (#956), where this is asked again. A handler that cannot say whom its turn runs as takes nothing (fail closed).
-   * A project's task: {@link projectTurnWaitsFor}. False on any other card: nothing changes there.
+   * A project's task: {@link projectTurnWaitsFor}; the start of one never goes into other work ({@link applyProjectGate}).
+   * False on any other card: nothing changes there.
    */
   private waitsForNextTurn(sessionKey: string, event: MessageEvent): boolean {
     const canonical = this.canonicalFollowupKey(sessionKey);
     const card = this.claudeHandler?.getSessionByKey?.(canonical);
+    if (event.projectId !== undefined && otherWorkRefusalOf(card, event.projectId)) return true;
     if (!card?.nodePlacement) return this.projectTurnWaitsFor(canonical, card, event.user);
     if (
       Boolean(event.files?.length) ||

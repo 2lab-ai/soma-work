@@ -2933,6 +2933,7 @@
   "다른 사람이 고친 잡이라 프로젝트에서 실행하지 않습니다. 잡의 주인이 내용을 다시 저장하면 실행합니다": "Someone else changed this job, so it doesn't run in the project. It runs again once its owner saves it",
   "이 잡의 프로젝트를 읽지 못해 실행하지 않았습니다": "Not run: this job's project could not be read",
   "차례를 기다리는 동안 프로젝트가 보관되어서 시작하지 않았습니다.": "Not started: the project was archived while this waited its turn.",
+  "차례를 기다리는 동안 이 스레드에서 다른 작업이 먼저 시작되어 시작하지 않았습니다.": "Not started: while it waited its turn, other work started in this thread first.",
   "차례를 기다리다 대기를 취소해서 시작하지 않았습니다.": "Not started: its wait was cancelled.",
   "차례를 기다리는 동안 대기열에서 빠져서 시작하지 않았습니다.": "Not started: it left the queue while waiting its turn.",
   "같은 작업이 이미 진행 중이거나 차례를 기다리고 있어서 시작하지 않았습니다.": "Not started: the same work is already running or waiting its turn.",

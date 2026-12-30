@@ -171,6 +171,7 @@ const ARCHIVED_WAITING = '차례를 기다리는 동안 프로젝트가 보관�
 const UNSTARTED: Record<UnstartedRequest['why'], string> = {
   person: '차례를 기다리다 대기를 취소해서 시작하지 않았습니다.',
   closed: '차례를 기다리는 동안 대기열에서 빠져서 시작하지 않았습니다.',
+  taken: '차례를 기다리는 동안 이 스레드에서 다른 작업이 먼저 시작되어 시작하지 않았습니다.',
   'same-work': '같은 작업이 이미 진행 중이거나 차례를 기다리고 있어서 시작하지 않았습니다.',
 };
 
@@ -321,6 +322,9 @@ export function putIntoProject(
     );
   }
   if (!session.taskId) return refuse(409, '작업 번호가 없는 오래된 작업이라 넣을 수 없습니다');
+  // It could not go on in there, and there is no way back out.
+  const held = projectSandboxRefusal(by);
+  if (held) return refuse(409, held.text);
   // It may have been started outside the sandbox, by anyone who instructs it, and a turn, a process or words on their way
   // may be left of that. Only a task that is a project's from its start is surely held (ADR 0005 §6).
   if (sandboxWasOptional()) {
@@ -329,9 +333,6 @@ export function putIntoProject(
       '이 서버에서는 하던 작업을 프로젝트에 넣을 수 없습니다. 샌드박스 밖에서 실행하던 작업일 수 있습니다. 프로젝트에서 새 작업으로 시작해 주세요',
     );
   }
-  // It could not go on in there, and there is no way back out.
-  const held = projectSandboxRefusal(by);
-  if (held) return refuse(409, held.text);
   const joined = projectVault().join(projectId, {
     ...taskRecordOf(session, sessionKey),
     taskId: session.taskId,
@@ -359,6 +360,21 @@ export function projectOfCard(
     logger.error('The project vault cannot be read — the card does not go on elsewhere', error);
     return projectRefusal('unreadable');
   }
+}
+
+/**
+ * Why the words that start a new task of the project `startsIn` do not go into this card, or, without one, into a thread
+ * that other work holds. Undefined: it is the card they made themselves, and they come again. One that was put into the
+ * project later is not.
+ */
+export function otherWorkRefusalOf(
+  session: ConversationSession | undefined,
+  startsIn: unknown,
+): ProjectTurnRefusal | undefined {
+  const there = projectMembershipOf(session?.taskId);
+  if (there && there.kind !== 'project') return projectRefusal(there.kind);
+  const own = there?.project.id === startsIn && !projectVault().recordOf(session?.taskId ?? '')?.joinedLate;
+  return own ? undefined : projectRefusal('other-task');
 }
 
 /** The refusal of a turn that may not run, or undefined (an ordinary task too). */

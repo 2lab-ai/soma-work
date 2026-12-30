@@ -546,6 +546,36 @@ describe('SlackHandler — a project’s task', () => {
         expect(inner.userTaskQueue.gate).not.toHaveBeenCalled();
       });
 
+      it('its own turn in that line comes: what was sent to its thread later does not keep it from starting', async () => {
+        session = undefined;
+        const gate = vi.fn(() => ({ action: 'run' }));
+        inner.userTaskQueue = { waitingEntryFor: () => ({ id: 'e2' }), takeAdmission: () => true, gate };
+        await start({ routeContext: { userTaskEntryId: 'e1' } }).catch(() => undefined);
+        expect(heard).toEqual([]);
+        expect(gate).toHaveBeenCalled();
+      });
+
+      it('other work got there while it waited in line: whoever asked is long gone, so the project keeps why', async () => {
+        session.taskId = 'task_plain';
+        const { id: projectId } = vault.project(OWNER);
+        inner.userTaskQueue = { takeAdmission: () => true, gate: vi.fn() };
+        await start({ projectId, routeContext: { userTaskEntryId: 'e1' } });
+        const kept = vault.vault.tasks(projectId);
+        expect(kept).toMatchObject([{ sessionKey: KEY, request: 'goal ship it', endedAt: expect.any(Number) }]);
+        expect(kept[0].result).toContain('다른 작업이 먼저 시작');
+      });
+
+      it('one that an earlier process kept in the queue of that work goes into no turn of it', async () => {
+        session.taskId = 'task_plain';
+        const kept = message({ projectId: project.id, ...launch });
+        expect(inner.waitsForNextTurn(KEY, kept)).toBe(true);
+        const { end } = await startTurn();
+        inner.getFollowupQueue().enqueue(KEY, kept, { workingDirectory: '/tmp/work' });
+        await end();
+        await vi.waitFor(() => expect(told()).toEqual([sentence]));
+        expect(turn).toHaveBeenCalledTimes(1);
+      });
+
       it('is told so first: nobody is asked to let it in, and a host that shuts down keeps nothing of it', async () => {
         session.taskId = 'task_plain';
         session.ownerId = OTHER;

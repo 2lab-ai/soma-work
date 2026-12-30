@@ -359,7 +359,8 @@ export function handleDelete(
   }
 
   const job = storage.getJobsByOwner(ownerResult.owner).find((j) => j.name === name);
-  const outside = job && outsideProject(context, job);
+  if (!job) return { text: `Error: Cron job '${name}' not found`, isError: true };
+  const outside = outsideProject(context, job);
   if (outside) return { text: outside, isError: true };
 
   const removed = storage.removeJob(ownerResult.owner, name);

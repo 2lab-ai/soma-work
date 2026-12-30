@@ -545,6 +545,11 @@ describe('handleUpdate', () => {
     storage.addJob({ ...storage.getAll()[0], name: 'inside', projectId: 'p-1' });
     expect(handleUpdate({ ...change, name: 'inside' }, { ...task, projectId: 'p-2' }, storage).isError).toBe(true);
     expect(handleUpdate({ ...change, name: 'inside' }, { ...task, projectId: 'p-1' }, storage).isError).toBe(false);
+    // One that cannot be found is not deleted, though it may be there a moment later.
+    const read = vi.spyOn(storage, 'getJobsByOwner').mockReturnValueOnce([]);
+    expect(handleDelete({ name: 'daily' }, { ...task, projectId: 'p-1' }, storage).isError).toBe(true);
+    read.mockRestore();
+    expect(storage.getAll().map((job) => job.name)).toContain('daily');
     // Nor one that somebody else added there, though an admin may name its owner anywhere else.
     const admin = { user: 'U_ADMIN', channel: 'C1', isAdmin: true, projectId: 'p-1' };
     for (const write of [handleUpdate, handleDelete]) {

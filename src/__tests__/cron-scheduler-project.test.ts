@@ -160,6 +160,24 @@ describe('a cron job whose words or destination someone else set, and a project�
     expect(ran()).toEqual([[TASK_THREAD, '[cron:poll] go on']]);
   });
 
+  it('a start that was refused in its new thread is a failed run, and its minute is over', async () => {
+    addJob('daily', { threadTs: null });
+    const inject = vi.fn(async () => {
+      throw new Error('다른 작업이 먼저 시작되어');
+    });
+    const threadCreator = vi.fn(async () => '900.001');
+    const once = () => {
+      const each = new CronScheduler({ storage, sessionRegistry: registry, messageInjector: inject, threadCreator });
+      return each.tick().then(() => each.settled());
+    };
+    await once();
+    // The bot starts again within the same minute.
+    await once();
+    expect(threadCreator).toHaveBeenCalledTimes(1);
+    const runs = storage.getExecutionHistory('daily', OWNER);
+    expect(runs).toMatchObject([{ status: 'failed', error: expect.stringContaining('먼저 시작') }]);
+  });
+
   it('outside projects it runs where it always did, waiting or not', async () => {
     addJob('plain', { threadTs: PLAIN_THREAD });
     storage.updateJob(OWNER, 'plain', { prompt: 'an admin’s words' }, ADMIN);
