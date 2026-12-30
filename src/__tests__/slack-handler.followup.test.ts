@@ -2950,6 +2950,8 @@ describe('SlackHandler — follow-up queue host', () => {
       /** The boot's recovery; `passes` hears when the goal pass and those after it may run. */
       const recover = () => void handler.notifyCrashRecovery().then(() => passes.push('goals'));
       const STOPPED = [SESSION_KEY, { result: 'interrupted', reason: 'user-stop' }];
+      /** What the executor reports of a model turn that ended well. */
+      const endedWell = () => handlerAny.streamExecutor.deps.onTurnCompleted({ sessionKey: SESSION_KEY });
       /** `/new`, as `SessionRegistry.resetSessionContext` leaves the card. */
       const beginAnew = () => Object.assign(registrySession, { sessionId: undefined, linkRefreshGeneration: 1 });
 
@@ -3097,7 +3099,7 @@ describe('SlackHandler — follow-up queue host', () => {
 
       it.each([
         ['runs', () => vi.spyOn(handlerAny.occupancy, 'driven').mockReturnValue(true)],
-        ['ran, and is over', () => handlerAny.onFollowupTurnReachedModel({ sessionKey: SESSION_KEY })],
+        ['ran, and is over', () => endedWell()],
         ['began the conversation anew', () => beginAnew()],
       ])('a turn of a person that %s as the node comes back: the cut one is not resumed on top', async (_, theirs) => {
         recover();
@@ -3115,7 +3117,7 @@ describe('SlackHandler — follow-up queue host', () => {
         registrySession.pendingRetrySessionId = registrySession.sessionId;
         recover();
         await vi.advanceTimersByTimeAsync(10 * SEC);
-        handlerAny.onFollowupTurnReachedModel({ sessionKey: SESSION_KEY });
+        endedWell();
         back();
         await vi.advanceTimersByTimeAsync(20 * SEC);
         expect(passes).toEqual(['goals']);
@@ -3215,7 +3217,7 @@ describe('SlackHandler — follow-up queue host', () => {
         expect(handler.resumePendingErrorRetries()).toBe(1);
       });
 
-      it('a newer turn failed and armed a retry of its own: the resume replaces it, once', async () => {
+      it('a newer turn failed and armed a retry of its own: that one carries the card on, however long the node is away', async () => {
         recover();
         await vi.advanceTimersByTimeAsync(4 * SEC);
         createAgentSession.mockImplementationOnce(() => ({
@@ -3223,18 +3225,58 @@ describe('SlackHandler — follow-up queue host', () => {
           getLastTurnSucceeded: () => false,
           getRetryAfterMs: () => 30 * SEC,
         }));
-        await theirTurn(() => Promise.reject(new Error('529 overloaded')));
+        await theirTurn(() => Promise.reject(new Error('the connection to the node was lost')));
+        await vi.advanceTimersByTimeAsync(3 * MIN); // the recovery's own patience is over
+        expect(passes).toEqual(['goals']);
+        expect(resumed()).toEqual([MAIN_KEY]);
         expect(registrySession.pendingRetryTimer).toBeDefined();
         back();
-        await vi.advanceTimersByTimeAsync(14 * SEC);
-        expect(resumed()).toEqual([MAIN_KEY, SESSION_KEY]);
         await vi.advanceTimersByTimeAsync(5 * MIN);
         expect(resume).toHaveBeenCalledTimes(2);
+        expect(resume.mock.calls[1][0]).toMatchObject({ channelId: CHANNEL, threadTs: THREAD_TS });
       });
 
-      it('its epic is closed meanwhile: it is stopped with the epic, and not resumed', async () => {
+      it.each([
+        ['nothing after it', undefined, [MAIN_KEY, SESSION_KEY]],
+        ['the message after it, which failed', () => Promise.reject(new Error('refused')), [MAIN_KEY, SESSION_KEY]],
+        ['the message after it, which ended well', () => endedWell(), [MAIN_KEY]],
+      ])('a newer run compacted, and ran %s', async (_, replay, expected) => {
+        const agent = (run: () => Promise<unknown>) => () => ({
+          startWithContinuation: () => {
+            const replayEpoch = handlerAny.followupDispatcher.liveTurnEpoch(SESSION_KEY);
+            handlerAny.streamExecutor.deps.onTurnReachedModel({ sessionKey: SESSION_KEY, replayEpoch });
+            return run().then(() => ({ hasPendingChoice: false }));
+          },
+          getLastTurnSucceeded: () => true, // the run reports the compaction, not what ran inside it
+          getRetryAfterMs: () => undefined,
+        });
         recover();
-        await vi.advanceTimersByTimeAsync(10 * SEC);
+        await vi.advanceTimersByTimeAsync(4 * SEC);
+        createAgentSession.mockImplementationOnce(
+          agent(async () => {
+            registrySession.compactTurnActive = true;
+            endedWell();
+            registrySession.compactTurnActive = false;
+            if (!replay) return;
+            createAgentSession.mockImplementationOnce(agent(async () => replay()));
+            const routeContext = { compactRedispatch: true };
+            await handler
+              .handleMessage(message({ ts: '333.2', text: '상태 알려줘', routeContext }), say())
+              .catch(() => {});
+          }),
+        );
+        await handler.handleMessage(message({ ts: '333.1', text: '상태 알려줘' }), say());
+        expect(createAgentSession).toHaveBeenCalledTimes(replay ? 2 : 1);
+        back();
+        await vi.advanceTimersByTimeAsync(20 * SEC);
+        expect(resumed()).toEqual(expected);
+      });
+
+      it.each([
+        0, 10,
+      ])('its epic is closed %i seconds into the recovery: it is stopped with the epic, and not resumed', async (after) => {
+        if (after) recover();
+        await vi.advanceTimersByTimeAsync(after * SEC);
         const registry = {
           terminate: vi.fn(),
           markClosedByParent: vi.fn(),
@@ -3246,16 +3288,26 @@ describe('SlackHandler — follow-up queue host', () => {
           getSession: () => ({ kind: 'epic', taskId: 'e1' }) as any,
           getChildTasks: () => [registrySession],
           keyOf: () => SESSION_KEY,
-          isRunning: (key) => handler.isRunningOrToBeResumed(key),
+          isRunning: (key) => handler.isToBeResumed(key),
           abort: (key) => handlerAny.requestCoordinator.abortSession(key, 'user-stop'),
           logger: { info: vi.fn(), warn: vi.fn() },
         })('C123:epic');
         expect(registry.markClosedByParent).toHaveBeenCalledWith(SESSION_KEY);
+        if (!after) recover();
         back();
         await vi.advanceTimersByTimeAsync(20 * SEC);
         expect(resumed()).toEqual([MAIN_KEY]);
         expect(settledChain.mock.calls).toEqual([STOPPED]);
-        expect(handler.isRunningOrToBeResumed(SESSION_KEY)).toBe(false);
+      });
+
+      it('to be resumed is a card until a newer turn took it up, or its resume started', async () => {
+        expect(handler.isToBeResumed(SESSION_KEY)).toBe(true);
+        recover();
+        await vi.advanceTimersByTimeAsync(4 * SEC);
+        expect(handler.isToBeResumed(SESSION_KEY)).toBe(true);
+        expect(handler.isToBeResumed(MAIN_KEY)).toBe(false);
+        endedWell();
+        expect(handler.isToBeResumed(SESSION_KEY)).toBe(false);
       });
 
       it('a newer turn failed, and what follows its end still waits on Slack: the cut one is resumed', async () => {
@@ -3329,7 +3381,7 @@ describe('SlackHandler — follow-up queue host', () => {
       it('a retry armed since the start stays, once a turn after it took the cut one up', async () => {
         recover();
         await vi.advanceTimersByTimeAsync(10 * SEC);
-        handlerAny.onFollowupTurnReachedModel({ sessionKey: SESSION_KEY });
+        endedWell();
         arm();
         back();
         await vi.advanceTimersByTimeAsync(10 * SEC);
@@ -3343,7 +3395,7 @@ describe('SlackHandler — follow-up queue host', () => {
       ])('a person %s has its count as it should be', async (_, anew, count) => {
         recover();
         await vi.advanceTimersByTimeAsync(4 * SEC);
-        handlerAny.onFollowupTurnReachedModel({ sessionKey: SESSION_KEY });
+        endedWell();
         if (anew) beginAnew();
         registrySession.goal = { goalId: 'g2', status: 'active', objective: '새 목표', epoch: 0, continuationCount: 2 };
         await vi.advanceTimersByTimeAsync(4 * SEC);

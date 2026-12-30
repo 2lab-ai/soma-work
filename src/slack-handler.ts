@@ -1202,8 +1202,10 @@ export class SlackHandler {
       onSdkSessionDropped: (args: { sessionKey: string; turnEpoch?: number; sdkSessionId?: string }) =>
         this.reopenReadAfterDroppedSession(args),
       // 06 §6.12 — a healthy model turn carried the transcript: the reads in it are final.
-      onTurnCompleted: (args: { sessionKey: string; turnEpoch?: number }) =>
-        this.confirmReadSteers(args.sessionKey, args.turnEpoch),
+      onTurnCompleted: (args: { sessionKey: string; turnEpoch?: number }) => {
+        this.noteTurnWentOn(args.sessionKey);
+        this.confirmReadSteers(args.sessionKey, args.turnEpoch);
+      },
     });
     // What a running turn knows the moment the CLI's frame arrives — ahead of
     // the stream the executor renders, which runs seconds behind the CLI under
@@ -5954,9 +5956,6 @@ export class SlackHandler {
       return;
     }
     if (notice.type === 'run-settled') {
-      // Heard as the slot is let go, not at the chain's end: until then `driven` speaks for the run.
-      if (SlackHandler.isGoalResumeFailure(notice.report.outcome))
-        this.recovery.wentOn.delete(this.canonicalFollowupKey(notice.sessionKey));
       this.pushBoardForGoalRelease(notice.sessionKey);
       // Rows the run took over were settled with it: repaint what they now say.
       for (const itemId of notice.report.adoptedItemIds ?? [])
@@ -8340,7 +8339,6 @@ export class SlackHandler {
     noteInstructionReachedModel(this.boundFollowupSlot(sessionKey) ?? sessionKey, { turnEpoch, replayEpoch });
     // The task goes on: what the last process left without an answer is taken up.
     forgetCut(this.taskIdOf(sessionKey));
-    if (this.recovery.bootPhase === 'recovering') this.recovery.wentOn.add(sessionKey);
     const dispatcher = this.followupDispatcher;
     if (!dispatcher) return;
     // The executor speaks the session's canonical key; the run holds its slot
@@ -10297,12 +10295,22 @@ export class SlackHandler {
   }
 
   /**
-   * Nothing is left to resume of a turn the restart cut: a turn since has taken it up (not one that still runs: it may
-   * fail yet), a person stopped it, or closed it.
+   * A model turn of the card ended well: it has taken up what the restart cut. One that failed, or still runs, has not,
+   * and neither has a compaction: what is replayed after it is a turn of its own.
+   */
+  private noteTurnWentOn(sessionKey: string): void {
+    if (this.claudeHandler.getSessionByKey?.(sessionKey)?.compactTurnActive === true) return;
+    if (this.recovery.bootPhase === 'recovering') this.recovery.wentOn.add(sessionKey);
+  }
+
+  /**
+   * Nothing is left to resume of a turn the restart cut: a turn since has taken it up, or failed and armed a retry of its
+   * own (only such a one has a timer yet) that carries the card on; a person stopped it, or closed it.
    */
   private isCutTurnOver(record: CrashRecoveredSession): boolean {
     const { sessionKey } = record;
-    const wentOn = this.recovery.wentOn.has(sessionKey) && !this.occupancy.driven(sessionKey);
+    const retries = !!this.claudeHandler.getSessionByKey?.(sessionKey)?.pendingRetryTimer;
+    const wentOn = retries || this.recovery.wentOn.has(sessionKey);
     return wentOn || this.personStoppedSince(sessionKey, 0) || this.isAnotherCard(record);
   }
 
@@ -11246,9 +11254,10 @@ export class SlackHandler {
     return this.slackApi;
   }
 
-  /** A request runs, or the restart's recovery will start one: what a close of the card's epic has to stop. */
-  isRunningOrToBeResumed(sessionKey: string): boolean {
-    return this.requestCoordinator.isRequestActive(sessionKey) || this.recovery.waiting.has(sessionKey);
+  /** The restart's recovery has the card's cut turn to resume yet: a close of its epic stops it like one that runs. */
+  isToBeResumed(sessionKey: string): boolean {
+    const cut = this.claudeHandler.getCrashRecoveredSessions?.().find((r) => r.sessionKey === sessionKey);
+    return !!cut?.shouldAutoResume && !this.recovery.resumed.has(sessionKey) && !this.isCutTurnOver(cut);
   }
 
   /** .prd/39 S1 · D1 — the goal loop gate's question: is a turn preparing or running here. */

@@ -1073,7 +1073,8 @@ async function start() {
         markClosing: (key, closing) => claudeHandler.getSessionRegistry().markClosing(key, closing),
         keyOf: (s) =>
           s.channelId ? claudeHandler.getSessionRegistry().getSessionKey(s.channelId, s.threadTs) : undefined,
-        isRunning: (key) => slackHandler.isRunningOrToBeResumed(key),
+        isRunning: (key) =>
+          slackHandler.getRequestCoordinator().isRequestActive(key) || slackHandler.isToBeResumed(key),
         abort: (key) => slackHandler.getRequestCoordinator().abortSession(key, 'user-stop'),
         logger,
       }),
