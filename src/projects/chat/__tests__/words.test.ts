@@ -15,6 +15,14 @@ describe('orderParts', () => {
     }
   });
 
+  it('a context that quotes an earlier order stays the project’s, not the person’s', () => {
+    const quoted = `Example:\n\n${orderText('Older words', 'older context')}`;
+    const { words, added } = orderParts(orderText('Fix it', quoted)) ?? {};
+    expect(words).toBe('Fix it');
+    expect(added).toContain('Older words');
+    expect(added).toContain('> 프로젝트가 덧붙인 맥락:');
+  });
+
   it('an answer is the person’s words, apart from the line that it is no leave', () => {
     expect(orderParts(answerText('Both, please'))).toEqual({
       words: 'Both, please',

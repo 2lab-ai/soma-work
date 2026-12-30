@@ -11,6 +11,9 @@ export const PROJECTS_COMMON_JS = String.raw`
 var _csrfToken = '';
 // The viewer is an admin; what they do to someone else's project takes 관리자 모드 (the dashboard's switch).
 var _pjAdmin = false;
+// Who is signed in, by their Slack id; onMe hears it once it is known.
+var _pjMe = '';
+var _pjOnMe = null;
 // What a press on [data-act="name"] does: PJ_ACTS.name(element).
 var PJ_ACTS = Object.create(null);
 
@@ -40,6 +43,8 @@ async function refreshCsrfToken() {
     var data = await res.json();
     _csrfToken = data.csrfToken || '';
     _pjAdmin = data.isAdmin === true;
+    _pjMe = (data.user && data.user.slackUserId) || '';
+    if (_pjOnMe) _pjOnMe();
     if (data.user && data.user.name) {
       _appBarAccount = { name: data.user.name, href: '/login' };
       if (data.isAdmin) _appBarAccount.role = '관리자';

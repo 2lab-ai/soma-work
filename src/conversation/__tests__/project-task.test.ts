@@ -15,16 +15,24 @@ const mockConfig = {
     jwtExpiresIn: 604800,
   },
 };
-const talks = vi.hoisted(() => ({ of: new Map<string, unknown[]>() }));
+const talks = vi.hoisted(() => ({ of: new Map<string, unknown[]>(), unreadable: false }));
+/** The permissions the task's turn waits for, the oldest first. */
+const permissions = vi.hoisted(() => ({ list: [] as object[] }));
 
 vi.mock('../../config', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../config')>()),
   config: mockConfig,
 }));
-vi.mock('../recorder', () => ({
+vi.mock('../recorder', async (importOriginal) => ({
+  turnsOfSpan: (await importOriginal<typeof import('../recorder')>()).turnsOfSpan,
+  isConversationUnreadable: () => talks.unreadable,
   listConversations: vi.fn().mockResolvedValue([]),
   getConversation: async (id: string) => (talks.of.has(id) ? { id, turns: talks.of.get(id) } : null),
   getTurnRawContent: vi.fn().mockResolvedValue(null),
+}));
+vi.mock('../permission-prompts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../permission-prompts')>()),
+  pendingPermissionsFor: () => permissions.list,
 }));
 vi.mock('../viewer', () => ({
   renderConversationListPage: vi.fn().mockReturnValue('<html></html>'),
@@ -83,6 +91,8 @@ describe('a task of a project, read beside its chat', () => {
     };
     turns = [];
     talks.of = new Map([['conv-1', turns]]);
+    talks.unreadable = false;
+    permissions.list = [];
     dashboard.setDashboardSessionAccessor(() => new Map(session ? [[KEY, session]] : []) as never);
     lifecycle.setTaskSessions({ keyOf: (id) => (session?.taskId === id ? KEY : undefined), halt: () => undefined });
     await web.startWebServer({ listen: false });
@@ -185,6 +195,142 @@ describe('a task of a project, read beside its chat', () => {
     Object.assign(session as object, { activityState: 'idle' });
     const [left] = (await read('task_1', OTHER)).body.posts;
     expect([left.text, left.live]).toEqual(['Half an ans', undefined]);
+  });
+
+  it('a turn that waits for a permission still runs: its words are for those who follow it, and it can be stopped', async () => {
+    const prompt = (approvalId: string, requesterId: string, more = {}) => ({
+      approvalId,
+      requesterId,
+      toolName: 'Bash',
+      createdAt: 1,
+      ...more,
+    });
+    Object.assign(session as object, { activityState: 'working' });
+    say('a', { live: true, rawContent: 'I am about to' });
+    permissions.list = [prompt('approval_1', ADMIN), prompt('approval_2', OWNER, { aiRecommendation: 'deny' })];
+    const { body } = await read();
+    expect(body).toMatchObject({ working: true, stops: true, posts: [{ live: true, text: 'I am about to' }] });
+    // The viewer's own, though another one is older.
+    expect(body.ask).toMatchObject({ approvalId: 'approval_2', mine: true, advice: 'deny', others: 1 });
+    const other = (await read('task_1', OTHER)).body;
+    expect([other.posts[0].text, other.ask.approvalId, other.ask.mine]).toEqual(['', 'approval_1', undefined]);
+  });
+
+  it('a rollback whose marks were not saved is out too, and a page that had more gets the newest page anew', async () => {
+    ask('a', { timestamp: 10 });
+    say('b', { timestamp: 20 });
+    ask('c', { timestamp: 30 });
+    say('d', { timestamp: 40 });
+    expect((await read('task_1?from=b&out=0')).body).toMatchObject({ whole: false, out: 0 });
+    Object.assign(session as object, { contextRewinds: [{ from: 20, to: 45, label: 'to b', at: 50 }] });
+    ask('e', { timestamp: 60 });
+    const { body } = await read('task_1?from=b&out=0');
+    expect([ids(body), body.whole, body.out]).toEqual([['a', 'b', 'e'], true, 2]);
+    expect((await read('task_1?from=b&out=2')).body).toMatchObject({ whole: false });
+  });
+
+  it('a conversation that is there and cannot be read is no empty one', async () => {
+    talks.of.clear();
+    expect((await read()).body.posts).toEqual([]);
+    talks.unreadable = true;
+    expect(await read()).toMatchObject({ status: 500, body: { error: expect.stringContaining('읽을 수 없습니다') } });
+  });
+
+  it('its live session, and a record that lost where it is, are asked who may read it too', async () => {
+    say('a', { rawContent: 'Behind a door' });
+    Object.assign(session as object, { channelId: 'C0SECRET' });
+    expect((await read('task_1', OTHER)).status).toBe(404);
+    Object.assign(session as object, { channelId: 'C0WORK' });
+    test.vault.record('task_1', { channelId: '' });
+    for (const live of [session, undefined]) {
+      session = live;
+      expect((await read('task_1', OTHER)).status).toBe(404);
+      expect((await read()).status).toBe(200);
+    }
+  });
+
+  it('the next steps come from the bot’s own summary too, under the answer that is shown', async () => {
+    ask('a');
+    say('b');
+    say('c', {
+      executiveSummary: true,
+      rawContent: '## Next Actions\n\nMerge it (recommended)\n```\nMerge the PR\n```',
+    });
+    const steps = async () =>
+      (await read()).body.posts.map((post: { next?: { command: string }[] }) => post.next?.[0].command);
+    expect(await steps()).toEqual([undefined, 'Merge the PR']);
+    ask('d');
+    say('e');
+    expect(await steps()).toEqual([undefined, undefined, undefined, undefined]);
+  });
+
+  it('what waits in it keeps how it stands, and what was sent to its owner’s word what became of it', async () => {
+    const item = (id: string, state: string) => ({ id, state, message: { text: id, dashboardClientRef: id } });
+    dashboard.setDashboardFollowupHandler({
+      view: () => ({ items: [item('w-1', 'queued'), item('w-2', 'paused')], turnEpoch: 1 }),
+    } as never);
+    dashboard.setDashboardInstructionApprovals({
+      pendingFor: () => [],
+      sendsOf: (key: string, who: string) => (key === KEY && who === OTHER ? [{ ref: 'pj-1', state: 'refused' }] : []),
+    } as never);
+    const { body } = await read('task_1', OTHER);
+    expect(body.waiting).toEqual([
+      { ref: 'w-1', text: 'w-1' },
+      { ref: 'w-2', text: 'w-2', state: 'paused' },
+    ]);
+    expect(body.held).toEqual([{ ref: 'pj-1', state: 'refused' }]);
+    expect((await read()).body.held).toBeUndefined();
+    dashboard.setDashboardInstructionApprovals(null);
+  });
+
+  describe('what a page sends to it', () => {
+    let taken: ReturnType<typeof vi.fn>;
+    beforeEach(() => {
+      taken = vi.fn(async () => {});
+      dashboard.setDashboardCommandHandler(taken as never);
+    });
+    async function send(body: object) {
+      const { cookie } = await signIn(OWNER);
+      const me = JSON.parse((await inject({ method: 'GET', url: '/auth/me', headers: { cookie } })).body);
+      const answer = await inject({
+        method: 'POST',
+        url: `/api/dashboard/session/${KEY}/command`,
+        headers: { cookie, 'x-csrf-token': me.csrfToken },
+        payload: { message: 'Go on', ...body },
+      });
+      return [answer.statusCode, JSON.parse(answer.body)];
+    }
+
+    it('is for that task: another one that took the thread since does not get it', async () => {
+      expect(await send({ task: 'task_1' })).toEqual([200, { ok: true }]);
+      expect(await send({ task: 'task_0' })).toEqual([409, { error: expect.stringContaining('다른 작업') }]);
+      expect(taken).toHaveBeenCalledTimes(1);
+    });
+
+    it('that nothing kept is said to be refused, not sent', async () => {
+      const progress = await import('../instruction-progress');
+      taken.mockImplementation(async () => progress.noteInstructionStage(KEY, 'pj-0011', 'refused'));
+      expect(await send({ clientRef: 'pj-0011' })).toEqual([409, { error: expect.stringContaining('대기열') }]);
+    });
+
+    it('again, long after its answer was lost: it is not given twice', async () => {
+      ask('a', { clientRef: 'pj-0022' });
+      expect(await send({ clientRef: 'pj-0022', requestId: 'pj-0022aa' })).toEqual([200, { ok: true }]);
+      const states = new Map([
+        ['pj-0033', 'asked'],
+        ['pj-0044', 'refused'],
+      ]);
+      dashboard.setDashboardInstructionApprovals({
+        pendingFor: () => [],
+        allows: () => true,
+        sendsOf: () => [...states].map(([ref, state]) => ({ ref, state })),
+      } as never);
+      expect(await send({ clientRef: 'pj-0033' })).toEqual([200, { ok: true, pendingApproval: true }]);
+      expect(taken).not.toHaveBeenCalled();
+      await send({ clientRef: 'pj-0044' });
+      expect(taken).toHaveBeenCalledTimes(1);
+      dashboard.setDashboardInstructionApprovals(null);
+    });
   });
 
   it('what it waits for: a question with its choices, a plan on its card, nothing while it works', async () => {

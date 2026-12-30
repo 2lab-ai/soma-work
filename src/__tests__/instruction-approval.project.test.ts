@@ -113,6 +113,29 @@ describe('InstructionApprovals.allows in a project’s task', () => {
     ).toBe(true);
   });
 
+  it('says what became of what somebody sent from a page, by the page’s number, and to nobody else', async () => {
+    const gate = approvals();
+    const hold = async (ref: string, ts: string) =>
+      (
+        await gate.hold({
+          sessionKey: KEY,
+          session: session('t-project') as never,
+          senderId: OTHER,
+          instruction: { kind: 'message', ts, text: ref, at: 1, event: { user: OTHER, dashboardClientRef: ref } },
+        })
+      ).requestId;
+    const first = await hold('pj-1', '101.000');
+    expect(gate.sendsOf(KEY, OTHER)).toEqual([{ ref: 'pj-1', state: 'asked' }]);
+    gate.answer({ requestId: first, decision: 'deny', actor: OWNER, surface: 'slack' });
+    const second = await hold('pj-2', '102.000');
+    gate.answer({ requestId: second, decision: 'approve', actor: OWNER, surface: 'slack' });
+    expect(gate.sendsOf(KEY, OTHER)).toEqual([
+      { ref: 'pj-1', state: 'refused' },
+      { ref: 'pj-2', state: 'approved' },
+    ]);
+    expect(gate.sendsOf(KEY, ADMIN)).toEqual([]);
+  });
+
   it.each([
     ['deleted', () => void test.vault.delete(project.id)],
     ['unreadable', () => test.breakVault()],

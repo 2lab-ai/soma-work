@@ -3819,7 +3819,12 @@ describe('SlackHandler — follow-up queue host', () => {
       const first = scoped.handleMessage(message(), say());
       await tick();
       await scoped.handleMessage(message({ ts: '333.111', text: '첫 대기' }), say());
-      await scoped.handleMessage(message({ ts: '333.222', text: '넘치는 대기' }), say());
+      const ref = 'pj-00000000';
+      await scoped.handleMessage(message({ ts: '333.222', text: '넘치는 대기', dashboardClientRef: ref }), say());
+      // The page that sent it reads that nothing kept it.
+      const { instructionStagesOf } = await import('../conversation/instruction-progress');
+      const stages = instructionStagesOf(claudeHandler.getSessionKey('C1', '1'));
+      expect(stages.find((each) => each.ref === ref)?.stage).toBe('refused');
 
       const rejects = opsFor('reject');
       expect(rejects.some((metric: any) => metric.reason === 'capacity')).toBe(true);

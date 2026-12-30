@@ -393,6 +393,17 @@ export class InstructionApprovals {
     return undefined;
   }
 
+  /** What this person sent to the session from a page and was held, by the page's number for it, and what became of it. */
+  sendsOf(sessionKey: string, requesterId: string): { ref: string; state: 'asked' | 'approved' | 'refused' }[] {
+    return [...this.requests.values()]
+      .filter((r) => r.sessionKey === sessionKey && r.requesterId === requesterId)
+      .flatMap((r) => {
+        const state = r.status === 'approved' ? 'approved' : this.isLive(r) ? 'asked' : 'refused';
+        const refs = r.held.map((held) => held.event.dashboardClientRef);
+        return refs.filter((ref) => typeof ref === 'string').map((ref) => ({ ref, state }) as const);
+      });
+  }
+
   /**
    * What the project's owner said to words that were held under `ts`: who let them in, no, or nothing yet. An ask that
    * ran out is a no. Undefined: nobody was asked.

@@ -18,11 +18,19 @@ import { orderParts } from '../projects/chat/words';
 import { sessionKeyOfTask } from '../projects/lifecycle';
 import { firstLineOf } from '../projects/task';
 import { type Project, type ProjectTask, projectVault } from '../projects/vault';
-import { conversationAudience, type KanbanSession, liveCardOf, ownerNameOf } from './dashboard';
-import { type NextAction, nextActionsOf } from './next-actions';
+import { keepsFinalReply } from '../session/context-rollback';
+import {
+  conversationAudience,
+  heldSendsOf,
+  type KanbanSession,
+  liveCardOf,
+  liveTaskOf,
+  ownerNameOf,
+} from './dashboard';
+import { type NextAction, nextActionsOfTurn } from './next-actions';
 import type { OnProject, RunOnProject } from './projects-routes';
-import { getConversation } from './recorder';
-import { canViewTask } from './task-visibility';
+import { getConversation, isConversationUnreadable, turnsOfSpan } from './recorder';
+import { canViewTask, viewerSeesPrivate } from './task-visibility';
 import type { ConversationTurn } from './types';
 
 export const TASK_POSTS = 20;
@@ -57,7 +65,18 @@ export interface TaskPost {
 
 export type TaskAsk =
   | { kind: 'question'; question: NonNullable<KanbanSession['pendingQuestion']> }
-  | { kind: 'permission'; approvalId: string; tool: string; irreversible?: string; mine?: true; name?: string }
+  | {
+      kind: 'permission';
+      approvalId: string;
+      tool: string;
+      irreversible?: string;
+      /** What the bot's own look at the call says. */
+      advice?: 'approve' | 'deny';
+      mine?: true;
+      name?: string;
+      /** How many more wait. */
+      others?: number;
+    }
   /** It is answered on the task's card. */
   | { kind: 'card'; what: 'goal' | 'plan' | 'user-action' };
 
@@ -70,7 +89,9 @@ export interface TaskStanding {
   stops?: true;
   ask?: TaskAsk;
   /** What waits in it for the turn that runs, the oldest first. */
-  waiting?: { ref?: string; text: string; failed?: true }[];
+  waiting?: { ref?: string; text: string; state?: 'failed' | 'uncertain' | 'paused' }[];
+  /** What the viewer sent that waits, or waited, for the word of the project's owner. */
+  held?: { ref: string; state: 'asked' | 'approved' | 'refused' }[];
 }
 
 export interface TaskTalk extends TaskStanding {
@@ -79,22 +100,32 @@ export interface TaskTalk extends TaskStanding {
   more: boolean;
   /** `posts` is the newest page: with `from`, the page's own posts are too old to go on from. */
   whole: boolean;
+  /** How much of the conversation rollbacks took out: another number, and what the page has of it may be gone. */
+  out: number;
 }
 
 /** The conversation of a task: its live session's, else the one on record. */
 export function conversationOfTask(record: ProjectTask): string | undefined {
   const key = sessionKeyOfTask(record.taskId);
-  return (key ? liveCardOf(key)?.session.conversationId : undefined) ?? record.conversationId;
+  return (key ? liveTaskOf(key)?.conversationId : undefined) ?? record.conversationId;
 }
 
-/** The project's record of a task the viewer may read, or undefined. */
+/**
+ * The project's record of a task the viewer may read, or undefined. Asked of the live session too, which is what is
+ * read; a damaged record does not say where its task is, so it opens for the task's owner and the admins alone.
+ */
 export function readableTask(viewer: ProjectViewer, project: Project, taskId: string): ProjectTask | undefined {
   const membership = projectVault().membershipOf(taskId);
   if (membership?.kind !== 'project' || membership.project.id !== project.id) return undefined;
   const record = projectVault().recordOf(taskId);
-  const seen =
-    record && canViewTask(viewer, { channelId: record.channelId, ownerId: record.ownerId ?? project.ownerId });
-  return seen ? record : undefined;
+  if (!record) return undefined;
+  const key = sessionKeyOfTask(taskId);
+  const live = key ? liveTaskOf(key) : undefined;
+  const ownerId = live?.ownerId ?? record.ownerId ?? project.ownerId;
+  const seen = record.channelId
+    ? canViewTask(viewer, { channelId: record.channelId, ownerId })
+    : viewerSeesPrivate(viewer, ownerId);
+  return seen && (!live || canViewTask(viewer, live)) ? record : undefined;
 }
 
 /** `working`: a turn runs. Without one, an answer that still says it is being written was left by a bot that stopped. */
@@ -130,14 +161,18 @@ function postOf(turn: ConversationTurn, viewer: ProjectViewer, working: boolean,
 }
 
 function askOf(card: KanbanSession, viewer: ProjectViewer): TaskAsk | undefined {
-  const permission = card.pendingPermissions?.[0];
+  const permissions = card.pendingPermissions ?? [];
+  // The viewer's own first: an older one of someone else's would hide what only the viewer can answer.
+  const permission = permissions.find(({ requesterId }) => requesterId === viewer.userId) ?? permissions[0];
   if (permission) {
-    const { approvalId, toolName: tool, irreversible, requesterId } = permission;
+    const { approvalId, toolName: tool, irreversible, requesterId, aiRecommendation: advice } = permission;
     return {
       kind: 'permission',
       approvalId,
       tool,
+      ...(permissions.length > 1 ? { others: permissions.length - 1 } : {}),
       ...(irreversible ? { irreversible } : {}),
+      ...(advice === 'approve' || advice === 'deny' ? { advice } : {}),
       ...(requesterId === viewer.userId ? { mine: true as const } : {}),
       ...(requesterId ? { name: ownerNameOf(requesterId) } : {}),
     };
@@ -169,14 +204,16 @@ export function standingOf(viewer: ProjectViewer, project: Project, record: Proj
   const key = sessionKeyOfTask(record.taskId);
   const live = key ? liveCardOf(key) : undefined;
   if (!key || !live || live.session.trashed === true) return {};
-  const { card, column } = live;
-  const working = column === 'working' || card.turnBusy === true;
+  const { card, column, session } = live;
+  // Also while it waits for a permission: the board shows it as waiting, but its turn goes on.
+  const working = column === 'working' || card.turnBusy === true || session.activityState === 'working';
   const ask = askOf(card, viewer);
   const waiting = (card.followups?.items ?? []).map(({ clientRef, text, state }) => ({
     ...(clientRef ? { ref: clientRef } : {}),
     text: orderParts(text)?.words ?? text,
-    ...(state === 'failed' ? { failed: true as const } : {}),
+    ...(state === 'failed' || state === 'uncertain' || state === 'paused' ? { state } : {}),
   }));
+  const held = heldSendsOf(key, viewer.userId);
   // As the stop's own route has it: the task's owner, the project's, or an admin.
   const stops = viewer.isAdmin === true || [record.ownerId, project.ownerId].includes(viewer.userId);
   return {
@@ -185,30 +222,60 @@ export function standingOf(viewer: ProjectViewer, project: Project, record: Proj
     ...(stops ? { stops: true as const } : {}),
     ...(ask ? { ask } : {}),
     ...(waiting.length ? { waiting } : {}),
+    ...(held.length ? { held } : {}),
   };
 }
+
+/** The turns a rollback took out: those marked as such, and those of a rollback whose marks were not saved. */
+function turnsOut(turns: readonly ConversationTurn[], record: ProjectTask): Set<ConversationTurn> {
+  const out = new Set(turns.filter((turn) => turn.rewoundAt !== undefined));
+  const key = sessionKeyOfTask(record.taskId);
+  for (const { from, to, label } of (key ? liveTaskOf(key)?.contextRewinds : undefined) ?? []) {
+    for (const turn of turnsOfSpan(turns, { from, to, keepsFinalReply: keepsFinalReply(label) })) out.add(turn);
+  }
+  return out;
+}
+
+/** What the task offers to do next: the newest offer since someone last spoke, the bot's own summary included. */
+function nextOf(turns: readonly ConversationTurn[]): NextAction[] | undefined {
+  for (let i = turns.length - 1; i >= 0 && turns[i].role === 'assistant'; i -= 1) {
+    const next = nextActionsOfTurn(turns[i]);
+    if (next) return next;
+  }
+  return undefined;
+}
+
+/** The conversation is there and cannot be read: that is not "nothing was said". */
+export class UnreadableTalkError extends Error {}
 
 export async function taskTalk(
   viewer: ProjectViewer,
   project: Project,
   record: ProjectTask,
-  at: { before?: string; from?: string } = {},
+  at: { before?: string; from?: string; out?: number } = {},
 ): Promise<TaskTalk> {
   const conversationId = conversationOfTask(record);
-  const all = (conversationId ? (await getConversation(conversationId))?.turns : undefined) ?? [];
-  // What a rollback took out is out here too; the summary the bot adds repeats the answer above it.
-  const turns = all.filter((turn) => turn.rewoundAt === undefined && !turn.executiveSummary);
-  const { start, end, whole } = windowOf(turns, at);
+  const conversation = conversationId ? await getConversation(conversationId) : null;
+  if (conversationId && !conversation && isConversationUnreadable(conversationId)) throw new UnreadableTalkError();
+  const all = conversation?.turns ?? [];
+  // What a rollback took out is out here too.
+  const gone = turnsOut(all, record);
+  const left = gone.size ? all.filter((turn) => !gone.has(turn)) : all;
+  // The summary the bot adds repeats the answer above it.
+  const turns = left.filter((turn) => !turn.executiveSummary);
+  // Posts the page still has may be gone since: it gets the newest page anew.
+  const moved = at.out !== undefined && at.out !== gone.size;
+  const { start, end, whole } = windowOf(turns, moved ? { ...at, from: undefined } : at);
   const standing = standingOf(viewer, project, record);
   const { sessionKey, working = false, ask } = standing;
   const follows = !!conversationId && conversationAudience(conversationId)(viewer);
   const posts = turns.slice(start, end).map((turn) => postOf(turn, viewer, working, follows));
   const latest = turns[turns.length - 1];
   if (sessionKey && !working && !ask && latest?.role === 'assistant' && posts[posts.length - 1]?.id === latest.id) {
-    const next = nextActionsOf(latest.rawContent);
+    const next = nextOf(left);
     if (next) posts[posts.length - 1].next = next;
   }
-  return { taskId: record.taskId, posts, more: start > 0, whole, ...standing };
+  return { taskId: record.taskId, posts, more: start > 0, whole, out: gone.size, ...standing };
 }
 
 type OnProjectRoute = (
@@ -228,13 +295,18 @@ export function registerProjectTaskRoute(
     onProject('see', async (project, request, reply, viewer) => {
       const record = readableTask(viewer, project, request.params.task);
       if (!record) return void reply.status(404).send({ error: notFound });
-      const { before, from } = request.query as Record<string, unknown>;
-      reply.header('Cache-Control', 'no-store').send(
-        await taskTalk(viewer, project, record, {
+      const { before, from, out } = request.query as Record<string, unknown>;
+      try {
+        const talk = await taskTalk(viewer, project, record, {
           ...(typeof before === 'string' ? { before } : {}),
           ...(typeof from === 'string' ? { from } : {}),
-        }),
-      );
+          ...(typeof out === 'string' && /^\d{1,9}$/.test(out) ? { out: Number(out) } : {}),
+        });
+        reply.header('Cache-Control', 'no-store').send(talk);
+      } catch (error) {
+        if (!(error instanceof UnreadableTalkError)) throw error;
+        reply.status(500).send({ error: '저장된 대화를 읽을 수 없습니다. 관리자에게 알려 주세요' });
+      }
     }),
   );
 }

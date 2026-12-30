@@ -304,6 +304,7 @@ span.ch-chip { padding-right: 12px; cursor: default; }
 #ts-ask p[data-tone="wait"] { color: var(--tint-wait-fg); }
 #ts-ask pre { max-height: 240px; padding: 10px 12px; overflow: auto; border-radius: 8px; background: var(--ib-pill); font: 12.5px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 #ts-ask fieldset { display: grid; gap: 6px; border: 0; }
+#ts-ask fieldset + fieldset { margin-top: 8px; }
 .ts-choices { display: grid; gap: 6px; }
 .ts-choice { display: grid; gap: 2px; width: 100%; min-height: 40px; padding: 9px 12px; border: 1px solid var(--ib-card-border); border-radius: 10px; background: var(--ib-card); color: var(--text); font: inherit; text-align: left; cursor: pointer; }
 .ts-choice strong { font-weight: 600; }

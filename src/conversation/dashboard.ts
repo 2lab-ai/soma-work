@@ -2220,6 +2220,22 @@ class InstructionRefusedError extends Error {
   }
 }
 
+/** What became of an instruction that has arrived before under this number, or undefined: it is new. */
+async function sentAlready(
+  key: string,
+  session: ConversationSession,
+  ref: string,
+  sender: string | undefined,
+): Promise<{ ok: true; pendingApproval?: true } | undefined> {
+  const held = sender ? heldSendsOf(key, sender).find((each) => each.ref === ref) : undefined;
+  if (held?.state === 'asked') return { ok: true, pendingApproval: true };
+  if (held?.state === 'approved') return { ok: true };
+  const waits = _followupHandler?.view(key)?.items ?? [];
+  if (waits.some((item) => item.message.dashboardClientRef === ref && item.state !== 'cancelled')) return { ok: true };
+  const turns = session.conversationId ? (await getConversation(session.conversationId))?.turns : undefined;
+  return turns?.some((turn) => turn.clientRef === ref) ? { ok: true } : undefined;
+}
+
 /**
  * What the router makes of an instruction (`CommandRouter.classifyText`, read-only): a `control` command answers in
  * the Slack thread and ends there — no turn, nothing on the board — so the panel is told where its answer is.
@@ -2498,7 +2514,8 @@ export function setDashboardGoalDecisionHandler(fn: GoalDecisionHandler | null):
  * `answer` (the DM buttons' path), and the command route tells a sender whose
  * words will wait (`allows`). Wired in src/index.ts.
  */
-type InstructionApprovalsPort = Pick<InstructionApprovals, 'pendingFor' | 'answer' | 'get' | 'allows'>;
+type InstructionApprovalsPort = Pick<InstructionApprovals, 'pendingFor' | 'answer' | 'get' | 'allows'> &
+  Partial<Pick<InstructionApprovals, 'sendsOf'>>;
 let _instructionApprovals: InstructionApprovalsPort | null = null;
 
 export function setDashboardInstructionApprovals(port: InstructionApprovalsPort | null): void {
@@ -3945,6 +3962,16 @@ function placeOnBoard(board: KanbanBoard, kanban: KanbanSession, session: { stat
 }
 
 /** A live session as the board shows it — its card and the card's column — for the project pages. */
+export function liveTaskOf(sessionKey: string): ConversationSession | undefined {
+  const session = getAllSessions().get(sessionKey);
+  return session && !session.terminated ? session : undefined;
+}
+
+/** What `userId` sent to the session that waits, or waited, for its owner's word, by the number the page gave it. */
+export function heldSendsOf(sessionKey: string, userId: string): ReturnType<InstructionApprovals['sendsOf']> {
+  return userId ? (_instructionApprovals?.sendsOf?.(sessionKey, userId) ?? []) : [];
+}
+
 export function liveCardOf(
   sessionKey: string,
 ): { session: ConversationSession; card: KanbanSession; column: keyof KanbanBoard } | undefined {
@@ -6166,12 +6193,12 @@ export async function registerDashboardRoutes(
   // `requestId` (optional): the same instruction sent again with it is taken once (once-per-request.ts).
   server.post<{
     Params: { key: string };
-    Body: { message?: string; attachments?: unknown; clientRef?: unknown; requestId?: unknown };
+    Body: { message?: string; attachments?: unknown; clientRef?: unknown; requestId?: unknown; task?: unknown };
   }>(
     '/api/dashboard/session/:key/command',
     { bodyLimit: NEW_TASK_BODY_LIMIT, preHandler: [authMiddleware, ...(csrfMiddleware ? [csrfMiddleware] : [])] },
     async (request, reply) => {
-      const { message = '', attachments, clientRef, requestId } = request.body || {};
+      const { message = '', attachments, clientRef, requestId, task } = request.body || {};
       if (typeof message !== 'string') {
         reply.status(400).send({ error: 'message must be a string' });
         return;
@@ -6205,6 +6232,13 @@ export async function registerDashboardRoutes(
       const instruct = async () => {
         const session = liveSessionOf(originalKey);
         if (!session) throw new InstructionRefusedError(404, '작업을 찾을 수 없습니다');
+        // Written to one task, and its thread has another by now: it is not for that one.
+        if (task !== undefined && task !== session.taskId) {
+          throw new InstructionRefusedError(409, '그사이 이 스레드에서 다른 작업이 시작되어 전달하지 않았습니다');
+        }
+        // Sent again after its answer was lost, later than answers are kept: it is there already.
+        const known = ref ? await sentAlready(originalKey, session, ref, sender) : undefined;
+        if (known) return known;
         // A command that only answers (`/help`, `/model opus`): its answer is a Slack thread message — say so.
         // Classified as whoever it runs as (the sender, else the owner — injectDashboardMessage's actor).
         const words = message.trim();
@@ -6232,6 +6266,11 @@ export async function registerDashboardRoutes(
           else if (ref) await _commandHandlerFn(originalKey, message, files.value, sender, ref);
           else await _commandHandlerFn(originalKey, message, files.value, sender);
         }
+        const stage = ref ? instructionStagesOf(originalKey).find((each) => each.ref === ref)?.stage : undefined;
+        if (stage === 'refused') {
+          throw new InstructionRefusedError(409, '이 작업의 대기열에 넣지 못했습니다. 하던 일이 끝난 뒤 다시 보내 주세요');
+        }
+        if (stage === 'same-work') return { ok: true, sameWork: true };
         return waits ? { ok: true, pendingApproval: true } : onlyAnswers ? { ok: true, answer: 'thread' } : { ok: true };
       };
       try {

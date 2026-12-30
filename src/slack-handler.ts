@@ -2647,7 +2647,7 @@ export class SlackHandler {
       const detail = (started as { detail?: string }).detail ?? 'queue transaction failed';
       this.logger.error('Follow-up dispatch could not be opened — message NOT run', { sessionKey, detail });
       // #1474 — an answer that did not run is not kept: its question goes back (round 3, astra).
-      await this.refuseFollowup(event, 'dispatch_open_failed', async () => {
+      await this.refuseFollowup(sessionKey, event, 'dispatch_open_failed', async () => {
         await this.slackApi.addReaction(event.channel, event.ts, 'warning');
         await this.slackApi.postSystemMessage(
           event.channel,
@@ -6082,7 +6082,13 @@ export class SlackHandler {
    * It is refused at once — the notice runs on its own. Any other message ends here as before, after the thread
    * was told it was not kept.
    */
-  private async refuseFollowup(event: MessageEvent, reason: string, notify: () => Promise<unknown>): Promise<void> {
+  private async refuseFollowup(
+    sessionKey: string,
+    event: MessageEvent,
+    reason: string,
+    notify: () => Promise<unknown>,
+  ): Promise<void> {
+    noteInstructionStage(sessionKey, event.dashboardClientRef, 'refused');
     if (event.questionAnswer !== true) {
       await notify();
       return;
@@ -6188,7 +6194,7 @@ export class SlackHandler {
         reason: 'queue_degraded',
       });
       const degradedReason = this.followupDegradedReason ?? 'queue unavailable';
-      await this.refuseFollowup(event, 'queue_degraded', async () => {
+      await this.refuseFollowup(sessionKey, event, 'queue_degraded', async () => {
         await this.slackApi.addReaction(event.channel, event.ts, 'warning');
         await this.slackApi.postSystemMessage(
           event.channel,
@@ -6221,7 +6227,7 @@ export class SlackHandler {
         ...this.followupCounts(sessionKey),
         reason: 'persist_failed',
       });
-      await this.refuseFollowup(event, 'persist_failed', async () => {
+      await this.refuseFollowup(sessionKey, event, 'persist_failed', async () => {
         await this.slackApi.addReaction(event.channel, event.ts, 'warning');
         await this.slackApi.postSystemMessage(
           event.channel,
@@ -6241,7 +6247,7 @@ export class SlackHandler {
         reason: 'capacity',
       });
       const { pending, capacity } = result;
-      await this.refuseFollowup(event, 'capacity', async () => {
+      await this.refuseFollowup(sessionKey, event, 'capacity', async () => {
         await this.slackApi.addReaction(event.channel, event.ts, 'warning');
         await this.slackApi.postSystemMessage(
           event.channel,

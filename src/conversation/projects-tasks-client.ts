@@ -343,8 +343,8 @@ function ppInit() {
     ws: '/ws/projects?id=' + encodeURIComponent(_pp.id),
     onView: ppOnView,
     onMessage: function (m) { chMessage(m); tsMessage(m); },
-    onRead: function () { chRead(); if (_ts.at) tsLoad(_ts.at); },
-    onSocket: tsTell,
+    onRead: function () { chRead(); if (_ts.told) tsLoad(_ts.told); },
+    onSocket: function () { tsTell(); if (_ts.told) tsLoad(_ts.told); },
     onGone: function () {
       if (_pp.left) return;
       _pp.left = true;

@@ -13,6 +13,7 @@
  *   delivered      that run's first SDK event — the prompt is in the model's hands
  *   not-delivered  that run ended before the model had it (an error, a stop)
  *   done           that run ended after the model had it (answered, stopped or failed): no stage left to show
+ *   refused        nothing kept it: the follow-up queue was full, or could not be written
  *   followup       sent into a running turn: the follow-up queue owns it from here (its rows carry their own states —
  *                  대기 중 · 처리 중 · 반영됨); the chat shows no stage of this record for it (review on #1468)
  *
@@ -32,7 +33,8 @@ export type InstructionStage =
   | 'delivered'
   | 'not-delivered'
   | 'done'
-  | 'followup';
+  | 'followup'
+  | 'refused';
 
 export interface InstructionProgress {
   /** The panel's ref of the instruction (its optimistic turn id, recorded on the user turn it becomes). */
@@ -55,6 +57,7 @@ const RANK: Record<InstructionStage, number> = {
   done: 6,
   // The follow-up queue owns it: nothing of this record moves it on.
   followup: 7,
+  refused: 8,
 };
 
 /** Records kept by this process in all (oldest dropped first), and per session on its card. */

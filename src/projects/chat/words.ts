@@ -17,7 +17,9 @@ const RULE = '\n\n---\n';
 export function orderText(words: string, context?: string): string {
   // A suggestion that comes from no one's words: a person only pressed it.
   const said = `${DELIVERED}\n\n${words.trim() ? `${SAID}\n${words.trim()}` : PRESSED}`;
-  return context?.trim() ? `${said}${RULE}${ADDED}\n${context.trim()}` : said;
+  // The last heading tells the two apart (`orderParts`): one that the context quotes is marked as quoted.
+  const added = context?.trim().replace(new RegExp(`^(?=${ADDED}$)`, 'gm'), '> ');
+  return added ? `${said}${RULE}${ADDED}\n${added}` : said;
 }
 
 /** An answer to a task's question: the person's words, and that they are no leave for what cannot be taken back. */
