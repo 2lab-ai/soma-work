@@ -725,9 +725,7 @@ export class InstructionApprovals {
     }
     this.deps.broadcast?.();
     logger.info('Instruction approval answered', { requestId, decision, surface, held: request.held.length });
-    if (request.status === 'approved') this.releasing.add(requestId);
-    const done = this.afterAnswer(request, notes).finally(() => this.releasing.delete(requestId));
-    return { ok: true, decision, request, done };
+    return { ok: true, decision, request, done: this.afterAnswer(request, notes) };
   }
 
   /** Is there still something to run the words in: the owner's session, or a project of theirs that takes work? */
@@ -769,6 +767,7 @@ export class InstructionApprovals {
   }
 
   private async afterAnswer(request: InstructionApprovalRequest, notes: string[] = []): Promise<void> {
+    if (request.status === 'approved') this.releasing.add(request.requestId);
     const view = this.viewOf(request);
     const thread = this.threadOf(request);
     const resolvedDm = withNotes(buildInstructionApprovalResolvedDm(view), notes);
@@ -794,6 +793,7 @@ export class InstructionApprovals {
     if (request.status !== 'approved') return;
     // Said yes to for one task: while the thread was told, another one may have taken its place there.
     if (request.taskId && !this.stillThere(request, this.deps.getSession(request.sessionKey))) {
+      this.releasing.delete(request.requestId);
       const gone = withNotes(resolvedDm, ['그사이 이 스레드에서 다른 작업이 시작되어 전달하지 않았습니다']);
       for (const ref of this.dmRefsOf(request)) {
         await this.bestEffort('DM failure note', () => this.deps.updateDm?.(ref, gone));
@@ -809,6 +809,7 @@ export class InstructionApprovals {
       ),
     );
     const failures = (await Promise.all(runs)).filter((r): r is string => typeof r === 'string');
+    this.releasing.delete(request.requestId);
     if (failures.length) {
       const failed = withNotes(resolvedDm, [`실행하지 못한 지시가 있습니다: ${failures.join(' · ').slice(0, 500)}`]);
       for (const ref of this.dmRefsOf(request)) {
