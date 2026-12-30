@@ -208,6 +208,8 @@ PJ_ACTS.ppReopen = async function (btn) {
   await pjRefresh();
   pjToast({ title: '작업을 다시 열었습니다', description: '하던 대화가 이어집니다. 작업 폴더의 파일은 되돌아오지 않습니다', tone: 'success', duration: 6000 });
   tsOpen(String(r.data.taskId || id));
+  // Under the number it had it was open already, as a closed one.
+  tsRead();
 };
 
 // ── Settings, archiving and deleting ──
@@ -297,9 +299,13 @@ function ppStep(by) {
 }
 // Another tab, by a press or by its keys: it leaves the task that is open, and the address says so.
 function ppGo(id, focus) {
+  var to = id === 'chat' || (id === 'tasks' && PP_WIDE.matches) ? '' : id;
+  // Back to where the task was opened from: its step is undone, not followed by another of the same.
+  var back = !!_ts.id && _ts.from === to;
   if (_ts.id) tsHide();
   ppTab(id, focus);
-  ppHash(id === 'chat' || (id === 'tasks' && PP_WIDE.matches) ? '' : id);
+  if (back) history.back();
+  else ppHash(to);
 }
 PJ_ACTS.ppTab = function (el) {
   var id = el.getAttribute('data-tab');

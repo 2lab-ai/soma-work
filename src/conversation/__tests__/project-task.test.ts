@@ -392,6 +392,26 @@ describe('a task of a project, read beside its chat', () => {
       expect(await send({ clientRef: 'pj-0012' })).toEqual([409, { error: expect.stringContaining('멈췄습니다') }]);
     });
 
+    it('sent again while its turn is being prepared, it is not given a second time', async () => {
+      const progress = await import('../instruction-progress');
+      progress.noteInstructionStage(KEY, 'pj-0014', 'starting', 1, 4);
+      expect(await send({ clientRef: 'pj-0014' })).toEqual([200, { ok: true }]);
+      expect(taken).not.toHaveBeenCalled();
+      // That turn came to nothing: it goes again, and what became of the first is no answer to this one.
+      progress.noteInstructionRunEnded(KEY, 'pj-0014', 4);
+      taken.mockImplementation(async () => progress.noteInstructionStage(KEY, 'pj-0014', 'starting', 2, 5));
+      expect(await send({ clientRef: 'pj-0014' })).toEqual([200, { ok: true }]);
+      expect(taken).toHaveBeenCalledTimes(1);
+    });
+
+    it('a next step is for the answer that offered it, and for no later one', async () => {
+      say('b');
+      expect(await send({ after: 'b' })).toEqual([200, { ok: true }]);
+      ask('c');
+      expect(await send({ after: 'b' })).toEqual([409, { error: expect.stringContaining('달라져서') }]);
+      expect(taken).toHaveBeenCalledTimes(1);
+    });
+
     it('sent again while the conversation cannot be read, it is not given a second time', async () => {
       talks.of.clear();
       talks.unreadable = true;
@@ -440,7 +460,7 @@ describe('a task of a project, read beside its chat', () => {
       expect(await send({ clientRef: 'pj-0033' })).toEqual([200, { ok: true, pendingApproval: true }]);
       expect(taken).not.toHaveBeenCalled();
       // Let in a moment ago: it is on its way in. Much later, and nowhere to be found, it goes again.
-      expect(await send({ clientRef: 'pj-0066' })).toEqual([200, { ok: true }]);
+      expect(await send({ clientRef: 'pj-0066' })).toEqual([200, { ok: true, pendingApproval: true }]);
       expect(taken).not.toHaveBeenCalled();
       decided -= 10 * 60_000;
       await send({ clientRef: 'pj-0066' });

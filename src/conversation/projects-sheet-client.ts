@@ -26,7 +26,7 @@ var TS_NEAR = 120;
 // was opened from, when that is a step back. told: the task the server says news of. me: who the page is for. asked: the question on the screen, as
 // it was painted. pressed: the answers whose next step was pressed. md: answers as they
 // were drawn. thread: that of the open task while it waits in line, where it goes on under a number of its own.
-var _ts = { id: '', at: '', told: '', me: '', card: false, href: '', talks: {}, sending: {}, lines: {}, drafts: {}, permits: {}, asked: '', md: {}, thread: '', pressed: {}, follow: true, moving: false, warmed: false, from: null };
+var _ts = { id: '', at: '', told: '', me: '', card: false, href: '', talks: {}, sending: {}, lines: {}, drafts: {}, permits: {}, asked: '', md: {}, thread: '', pressed: {}, answering: '', follow: true, moving: false, warmed: false, from: null };
 
 function tsRow() {
   return _ts.id ? ppTask(_ts.id) : null;
@@ -150,6 +150,9 @@ PJ_ACTS.tsMore = async function (btn) {
   var below = box.scrollHeight - box.scrollTop;
   talk.posts = r.data.posts.concat(talk.posts);
   talk.more = r.data.more === true;
+  // One that is on record there has arrived.
+  var there = (_ts.sending[t.taskId] || []).filter(function (s) { return !!pjFind(talk.posts, 'ref', s.id); });
+  there.forEach(function (s) { tsDrop(t.taskId, s); });
   if (_ts.at !== t.taskId) return;
   _ts.follow = false;
   tsPaint();
@@ -214,7 +217,9 @@ function tsMove(to) {
   if (box.clear) box.clear();
   _ts.at = to;
   if (to) tsInherit(ppTask(to));
-  var kept = to ? _ts.drafts[to] || tsKept(to) : null;
+  // What was on its way is asked for in any case: a draft of before this person was known has none of it.
+  var stored = to ? tsKept(to) : null;
+  var kept = to ? _ts.drafts[to] || stored : null;
   box.value = (kept && kept.text) || '';
   if (kept && kept.files && kept.files.length && box.addFiles) box.addFiles(kept.files);
   _ts.moving = false;
@@ -259,6 +264,11 @@ function tsInherit(t) {
     var draft = _ts.drafts[id];
     delete _ts.drafts[id];
     var text = (draft && draft.text) || old.text;
+    var files = (draft && draft.files) || [];
+    if (files.length) {
+      var now = _ts.drafts[t.taskId] || (_ts.drafts[t.taskId] = { text: tsStored(t.taskId).text, files: [] });
+      now.files = files.concat(now.files || []);
+    }
     if (!text && !old.sending.length) return;
     tsStore(t.taskId, function (kept) {
       kept.text = tsBoth(text, kept.text);
@@ -305,9 +315,10 @@ function tsWhose() {
   if (_ts.me && _ts.me !== _pjMe) { location.reload(); return; }
   if (_ts.me === _pjMe) return;
   _ts.me = _pjMe;
+  chWhose();
   // What was written before that is stored now, and takes the place of nothing.
   Object.keys(_ts.drafts).forEach(function (id) {
-    if (!_ts.drafts[id].text) return;
+    if (!_ts.drafts[id].text && !(_ts.drafts[id].files || []).length) { delete _ts.drafts[id]; return; }
     _ts.drafts[id].text = tsBoth(tsStored(id).text, _ts.drafts[id].text);
     tsKeepText(id, _ts.drafts[id].text);
   });
@@ -328,6 +339,9 @@ function tsNote(tone, text) {
   pjPaint(pjEl('ts-note'), text ? '<p class="ui-status-line" data-tone="' + tone + '">' + esc(text) + '</p>' : '');
 }
 var _tsLine = Promise.resolve();
+function tsNames(names) {
+  return (Array.isArray(names) ? names : []).map(String).sort().join('\n');
+}
 // from: the answer that offered the words, when they were not written.
 function tsSay(text, files, from) {
   var t = tsRow();
@@ -336,7 +350,7 @@ function tsSay(text, files, from) {
   // The same words again, with their files: under the number they had, so that they are taken once.
   var again = tsStored(t.taskId).again;
   if (again) tsStore(t.taskId, function (kept) { kept.again = null; });
-  var item = { id: again && again.text === text ? again.id : chNewId(), from: from, text: text, files: files || [], at: Date.now(), state: 'sending', error: '', by: _ts.me };
+  var item = { id: again && again.text === text && tsNames(again.files) === tsNames((files || []).map(function (f) { return f.name; })) ? again.id : chNewId(), from: from, text: text, files: files || [], at: Date.now(), state: 'sending', error: '', by: _ts.me };
   (_ts.sending[t.taskId] || (_ts.sending[t.taskId] = [])).push(item);
   _ts.follow = true;
   tsKeepItem(t.taskId, item);
@@ -366,7 +380,7 @@ async function tsPost(taskId, key, item) {
     if (_ts.at === taskId) tsPaint();
     return;
   }
-  var r = await apiWrite('POST', '/api/dashboard/session/' + encodeURIComponent(key) + '/command', { message: item.text, attachments: files, clientRef: item.id, requestId: item.id, task: taskId, by: item.by }, CH_WAIT_MS);
+  var r = await apiWrite('POST', '/api/dashboard/session/' + encodeURIComponent(key) + '/command', { message: item.text, attachments: files, clientRef: item.id, requestId: item.id, task: taskId, by: item.by, after: item.from }, CH_WAIT_MS);
   if (r.ok && r.data && r.data.sameWork) { tsGiveBack(taskId, item, '같은 작업이 이미 진행 중이거나 대기 중이라 시작하지 않았습니다. 그래도 시작하려면 Slack 스레드에서 누르세요'); return; }
   // An answer that broke off on its way is none.
   if (r.ok && !(r.data && r.data.ok)) r = { ok: false, status: 0, error: '답을 끝까지 받지 못했습니다' };
@@ -424,9 +438,10 @@ function tsItem(btn) {
 PJ_ACTS.tsRewrite = function (btn) {
   var item = tsItem(btn);
   if (!item || item.state === 'sending') return;
-  var lost = item.state === 'failed' && item.lost && item.lost.length;
+  var lost = item.state === 'lost' || (item.state === 'failed' && item.lost && item.lost.length);
+  var names = (item.lost || []).concat(item.files.map(function (f) { return f.name; }));
   tsGiveBack(_ts.at, item, '');
-  if (lost) tsStore(_ts.at, function (kept) { kept.again = { id: item.id, text: item.text }; });
+  if (lost) tsStore(_ts.at, function (kept) { kept.again = { id: item.id, text: item.text, files: names }; });
   tsFocus();
 };
 PJ_ACTS.tsForgo = function (btn) {
@@ -481,9 +496,13 @@ PJ_ACTS.tsStop = async function (btn) {
 async function tsAnswer(btn, path, body, failed) {
   var t = tsRow();
   var asked = _ts.asked;
+  // One answer at a time to a question, whichever of its buttons is pressed.
+  if (_ts.answering && _ts.answering === asked) return { ok: false, status: 0 };
+  _ts.answering = asked;
   pjBusy(btn, true);
   var r = await apiWrite('POST', '/api/dashboard/session/' + encodeURIComponent(tsKey(t)) + path, body);
   pjBusy(btn, false);
+  _ts.answering = '';
   if (!r.ok && r.status && r.status !== 428) pjToast({ title: failed, description: r.error, tone: 'error', duration: 12000 });
   await tsLoad(t.taskId);
   // No answer came: the task works on it already, or it still asks the same.
@@ -539,11 +558,13 @@ PJ_ACTS.tsPermit = async function (btn) {
   var got = _ts.permits[ask.approvalId];
   if (decision === 'approve' && (!got || !got.text || got.truncated)) return;
   function sure(title) {
-    return confirmDialog({ title: title, body: '되돌릴 수 없을 수 있습니다. 실행할 내용을 다시 확인해 주세요.', action: '승인', danger: true });
+    return confirmDialog({ title: title, body: '되돌릴 수 없을 수 있습니다. 실행할 내용을 다시 확인해 주세요.', action: '승인하기', danger: true });
   }
   if (decision === 'approve' && ask.irreversible && !(await sure(ask.irreversible + ': 정말 승인할까요?'))) return;
   var r = await tsAnswer(btn, '/permission', { approvalId: ask.approvalId, decision: decision }, '답을 보내지 못했습니다');
-  if (r.status === 428 && await sure('AI가 실행하지 말라고 권한 요청입니다. 정말 승인할까요?')) tsAnswer(btn, '/permission', { approvalId: ask.approvalId, decision: 'approve_confirmed' }, '답을 보내지 못했습니다');
+  // It is still that call that is on the screen, before the question and after it.
+  function here() { return ((tsTalk(tsRow()) || {}).ask || {}).approvalId === ask.approvalId; }
+  if (r.status === 428 && here() && await sure('AI가 실행하지 말라고 권한 요청입니다. 정말 승인할까요?') && here()) tsAnswer(btn, '/permission', { approvalId: ask.approvalId, decision: 'approve_confirmed' }, '답을 보내지 못했습니다');
 };
 // What would run is told only to the person who is asked, and to an admin in their mode, which this read has to say.
 async function tsPermitRead(t, ask) {

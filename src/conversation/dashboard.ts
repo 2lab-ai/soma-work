@@ -173,6 +173,7 @@ import { createOncePerRequest, isRequestId } from './once-per-request';
 import {
   forgetInstructionRefusal,
   type InstructionProgress,
+  type InstructionStage,
   instructionStagesOf,
   noteInstructionStage,
 } from './instruction-progress';
@@ -2249,7 +2250,9 @@ function answersAnother(key: string, seen: unknown, reply: FastifyReply): boolea
 }
 
 /** The owner has said yes, and the words are on their way in: this long at most. */
-export const LET_IN_MS = 60_000;
+const LET_IN_MS = 60_000;
+
+const ON_ITS_WAY: ReadonlySet<InstructionStage> = new Set(['queued', 'starting', 'delivered', 'done']);
 
 /** What became of an instruction that has arrived before under this number, or undefined: it is new. */
 async function sentAlready(
@@ -2261,7 +2264,12 @@ async function sentAlready(
   const held = sender ? heldSendsOf(key, sender).find((each) => each.ref === ref) : undefined;
   if (held?.state === 'asked') return { ok: true, pendingApproval: true };
   // Its owner's yes is no receipt: whether it went in is asked below, once it had the time to.
-  if (held?.state === 'approved' && Date.now() - (held.decidedAt ?? 0) < LET_IN_MS) return { ok: true };
+  if (held?.state === 'approved' && Date.now() - (held.decidedAt ?? 0) < LET_IN_MS) {
+    return { ok: true, pendingApproval: true };
+  }
+  // Its turn is on the way: it has left the line, and the conversation does not have it yet.
+  const stage = instructionStagesOf(key).find((each) => each.ref === ref)?.stage;
+  if (stage && ON_ITS_WAY.has(stage)) return { ok: true };
   const waits = _followupHandler?.view(key)?.items ?? [];
   const item = waits.find((each) => each.message.dashboardClientRef === ref);
   if (item?.state === 'cancelled') throw new InstructionRefusedError(409, '대기열에서 뺀 지시라 다시 보내지 않았습니다');
@@ -2273,6 +2281,12 @@ async function sentAlready(
     throw new InstructionRefusedError(503, '저장된 대화를 읽지 못해서 보내지 않았습니다. 잠시 뒤 다시 보내 주세요');
   }
   return turns?.some((turn) => turn.clientRef === ref) ? { ok: true } : undefined;
+}
+
+/** Whether `turnId` is the last thing that was said in the task, the bot's own summary of it aside. */
+async function isLastSaid(session: ConversationSession, turnId: unknown): Promise<boolean> {
+  const turns = session.conversationId ? (await getConversation(session.conversationId))?.turns : undefined;
+  return turns?.filter((turn) => !turn.executiveSummary && turn.rewoundAt === undefined).pop()?.id === turnId;
 }
 
 /**
@@ -6250,12 +6264,13 @@ export async function registerDashboardRoutes(
       requestId?: unknown;
       task?: unknown;
       by?: unknown;
+      after?: unknown;
     };
   }>(
     '/api/dashboard/session/:key/command',
     { bodyLimit: NEW_TASK_BODY_LIMIT, preHandler: [authMiddleware, ...(csrfMiddleware ? [csrfMiddleware] : [])] },
     async (request, reply) => {
-      const { message = '', attachments, clientRef, requestId, task, by } = request.body || {};
+      const { message = '', attachments, clientRef, requestId, task, by, after } = request.body || {};
       if (typeof message !== 'string') {
         reply.status(400).send({ error: 'message must be a string' });
         return;
@@ -6301,6 +6316,11 @@ export async function registerDashboardRoutes(
         // Sent again after its answer was lost, later than answers are kept: it is there already.
         const known = ref ? await sentAlready(originalKey, session, ref, sender) : undefined;
         if (known) return known;
+        // A next step is for the answer that offered it: nobody has said anything since.
+        if (after !== undefined && !(await isLastSaid(session, after))) {
+          throw new InstructionRefusedError(409, '작업이 그사이 달라져서 보내지 않았습니다. 다시 읽고 골라 주세요');
+        }
+        if (ref) forgetInstructionRefusal(originalKey, ref);
         grantAdminInProject(request, session);
         // A command that only answers (`/help`, `/model opus`): its answer is a Slack thread message — say so.
         // Classified as whoever it runs as (the sender, else the owner — injectDashboardMessage's actor).
@@ -6323,7 +6343,6 @@ export async function registerDashboardRoutes(
           });
         // #1466 — the chat under this instruction says what the server did with it: taken, or held for the owner.
         noteInstructionStage(originalKey, ref, waits ? 'approval' : 'received');
-        if (ref) forgetInstructionRefusal(originalKey, ref);
         if (_commandHandlerFn) {
           const opts = typeof task === 'string' ? { ...admin, task } : admin;
           // #785: the panel's ref rides along only when there is one (the handler's other callers pass four).

@@ -822,6 +822,8 @@
   "슬랙 스레드 맨 위 카드입니다. 채널의 다른 사람에게도 보입니다.": "The card at the top of a Slack thread. Other people in the channel can see it too.",
   "슬랙 스레드 없이 대시보드에서만 진행하는 작업": "A task that runs only on the dashboard, with no Slack thread",
   "승인": "Approvals",
+  "승인하기": "Approve",
+  "그사이 다른 계정으로 로그인해서 보내지 않았습니다": "Not sent: someone else has signed in meanwhile",
   "승인 대기": "Awaiting approval",
   "승인 요청 — ": "Approval request — ",
   "승인됨": "Approved",

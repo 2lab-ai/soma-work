@@ -131,7 +131,8 @@ export function noteInstructionStage(
 /** The instruction `ref` is on its way again: what became of its last try is no answer to this one. */
 export function forgetInstructionRefusal(sessionKey: string, ref: string): void {
   const key = keyOf(sessionKey, ref);
-  if (byRef.get(key)?.stage !== 'refused') return;
+  const stage = byRef.get(key)?.stage;
+  if (stage !== 'refused' && stage !== 'not-delivered') return;
   byRef.delete(key);
   bySession.set(
     sessionKey,
