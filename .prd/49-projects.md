@@ -113,7 +113,7 @@ Status: in-progress — 바탕(프로젝트와 메모리, 공개와 허락, 크�
 
 | 번호 | 요구사항 | 어디서 |
 |---|---|---|
-| M1 | 모든 새 작업이 목표 · 지침 · 결정 · 색인을 읽고 시작한다 | `src/projects/prompt.ts` `projectPromptBlock` ← `build-stream-options.ts`(시스템 프롬프트의 맨 끝 `<project-context>`) |
+| M1 | 모든 새 작업이 목표 · 지침 · 결정 · 색인을 읽고 시작한다. 샌드박스 안에서 저장소를 받는 법도 함께 읽는다(그냥 `git clone`은 거기서 실패한다) | `src/projects/prompt.ts` `projectPromptBlock` · `GIT_IN_SANDBOX` ← `build-stream-options.ts`(시스템 프롬프트의 맨 끝 `<project-context>`) |
 | M2 | 프로젝트 사이, 프로젝트와 개인 메모리 사이에 섞이지 않는다 | `PROJECT_MEMORY`의 프로젝트는 호스트가 문맥으로 정함 · 저장소는 정책 1b와 샌드박스가 모든 모델에게 닫음 · 개인 메모리 폴더는 `tenant-read-boundary.ts` `projectTaskOwnData`가 닫음 · 샌드박스가 확실히 켜진 때만 실행(`projectSandboxRefusal`) |
 | M3 | 저장한 항목에 출처 작업과 시각이 붙는다 | `packages/process-shared/src/projects/memory.ts` `add` · `edit`의 `source` |
 | M4 | 사용자가 추가 · 수정 · 삭제 · 고정 · 되돌리기를 한다 | 같은 파일의 `edit` · `remove` · `pin` · `restore` ← `/api/projects/:id/memory…`. 지운 항목은 내용 · 쓴 이 · 출처가 그대로 돌아온다 |
