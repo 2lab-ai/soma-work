@@ -216,7 +216,7 @@ type Client = {
 };
 const client = () =>
   load<Client>(
-    [...BASE_FNS, 'acQuestionData', 'mcFormId', 'mcStateOf', 'mcFormData', 'quickChoicesOf'],
+    [...BASE_FNS, 'acQuestionData', 'mcFormId', 'mcStateOf', 'mcIsOf', 'mcFormData', 'quickChoicesOf'],
     ['AC_SIBLING', 'MC_CUSTOM_ID', '_mcState'],
     INJECT,
   );

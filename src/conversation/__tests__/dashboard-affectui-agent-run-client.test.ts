@@ -17,7 +17,7 @@
 
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { viewerScope } from '../__fixtures__/viewer-scope';
 import { uiLibDistDir } from '../dashboard';
 import { uiLibKitCss } from '../ui-lib';
@@ -1509,6 +1509,32 @@ describe('an answer’s state belongs to its session and leaves with its request
     r.acEvict('A', cache.A);
     expect(r.acQuestionData(cache.A, cache.A.pendingQuestion).state).toBeUndefined();
     expect(await r.answerChoice('A', qid, '2')).toMatchObject({ status: 'resolved', choiceId: '2' });
+    expect(r.posts).toHaveLength(2);
+  });
+
+  it('…also when the push that cleared it never came: the answer that was taken is over with the ask it was given to', async () => {
+    const ask = (askRef: string) => S('A', { pendingQuestion: { ...Q(), askRef } });
+    const cache: Record<string, any> = { A: ask('first') };
+    const hold = {} as { release: () => void };
+    const r = rig(cache, ['acEvict'], hold);
+    const qid = r.acQuestionId(Q());
+    const push = (askRef: string) => {
+      cache.A = ask(askRef);
+      r.acEvict('A', cache.A);
+      return r.acQuestionData(cache.A, cache.A.pendingQuestion).state;
+    };
+    const first = r.answerChoice('A', qid, '1');
+    await vi.waitFor(() => expect(hold.release).toBeDefined());
+    hold.release();
+    await first;
+    expect(push('first')).toMatchObject({ status: 'resolved', choiceId: '1' });
+    expect(push('second')).toBeUndefined();
+    // Asked a third time while the answer to the second is on its way: the third is open.
+    const second = r.answerChoice('A', qid, '2');
+    push('third');
+    hold.release();
+    await second;
+    expect(r.acQuestionData(cache.A, cache.A.pendingQuestion).state).toBeUndefined();
     expect(r.posts).toHaveLength(2);
   });
 

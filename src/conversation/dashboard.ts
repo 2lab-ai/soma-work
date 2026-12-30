@@ -193,6 +193,7 @@ import type { RepoChannelResult } from './new-task-channel';
 import type { NewTaskLaunchResult } from './new-task-launcher';
 import { nextActionsOfTurn } from './next-actions';
 import { readSessionCookie, verifyDashboardTokenRaw } from './oauth';
+import { sendToPage } from './page-socket';
 import {
   type DashboardPermissionRequest,
   pendingPermissionsFor,
@@ -697,6 +698,8 @@ export interface KanbanSession {
   /** Pending user choice question (present when activityState === 'waiting' and a question was asked) */
   pendingQuestion?: DecisionFields & {
     type: 'user_choice' | 'user_choices';
+    /** Of this one time it was asked: the same words asked again are another question. */
+    askRef?: string;
     question: string;
     choices?: Array<{ id: string; label: string; description?: string }>;
     /** ID of the recommended choice (single-choice) */
@@ -3698,6 +3701,7 @@ function sessionToKanban(key: string, s: any): KanbanSession {
       ? s.actionPanel.pendingQuestion.type === 'user_choice'
         ? {
             type: 'user_choice' as const,
+            askRef: s.actionPanel.pendingQuestion.askRef,
             question: s.actionPanel.pendingQuestion.question,
             choices: s.actionPanel.pendingQuestion.choices?.map((c: any) => ({
               id: c.id,
@@ -3716,6 +3720,7 @@ function sessionToKanban(key: string, s: any): KanbanSession {
         : s.actionPanel.pendingQuestion.type === 'user_choices'
           ? {
               type: 'user_choices' as const,
+              askRef: s.actionPanel.pendingQuestion.askRef,
               question: s.actionPanel.pendingQuestion.title || '복수 질문',
               questionCount: s.actionPanel.pendingQuestion.questions?.length || 0,
               title: s.actionPanel.pendingQuestion.title,
@@ -4476,7 +4481,12 @@ function getDateRangeFrom(date: string, period: 'day' | 'week' | 'month'): { sta
 // ── WebSocket broadcast ────────────────────────────────────────────
 
 type WsClient = LiveClient & {
-  send: (data: string) => void;
+  /** `sent`: it has left for the network (page-socket.ts). */
+  send: (data: string, sent?: () => void) => void;
+  /** The board has changed since the last one this socket was sent. */
+  boardDue?: boolean;
+  /** That last one has not left for the network yet. */
+  boardOut?: boolean;
   close: () => void;
   userId?: string;
   isAdmin?: boolean;
@@ -4488,6 +4498,9 @@ type WsClient = LiveClient & {
   sentCards?: SentCards;
 };
 const wsClients = new Set<WsClient>();
+/** The pages (each load is its own) whose socket was cut off with what waited for them (page-socket.ts). */
+const cutOffPages = new Set<string>();
+const CUT_OFF_PAGES_MAX = 1_000;
 
 /**
  * #1315 — one board, each socket its own view of it (task-visibility.ts): a private task's card goes to its owner and
@@ -4578,23 +4591,46 @@ let boardPush: ReturnType<typeof setTimeout> | undefined;
 
 /**
  * Something on the board changed: every connected WebSocket client gets the board, once for all changes of the next
- * {@link BOARD_PUSH_DELAY_MS}. Never at once: a turn reports several changes as it starts and ends, and the board of
- * a few hundred cards for a few viewers holds the event loop, and every running turn, for about 80 ms each time.
+ * {@link BOARD_PUSH_DELAY_MS} — or, while its last one is still on its way, once that has left ({@link sendBoard}).
+ * Never at once: a turn reports several changes as it starts and ends, and the board of a few hundred cards for a few
+ * viewers holds the event loop, and every running turn, for about 80 ms each time.
  * Whoever listens without a socket ({@link onBoardChange}) hears at once, and puts its own work together.
  */
 export function broadcastSessionUpdate(): void {
   boardChanged();
-  if (wsClients.size === 0 || boardPush) return;
+  for (const client of wsClients) client.boardDue = true;
+  scheduleBoards();
+}
+
+/** The sockets that can take the board they are due. */
+const boardsToSend = (): WsClient[] => [...wsClients].filter((client) => client.boardDue && !client.boardOut);
+
+function scheduleBoards(): void {
+  if (boardPush || boardsToSend().length === 0) return;
   boardPush = setTimeout(pushBoard, BOARD_PUSH_DELAY_MS);
 }
 
-/** Send the board as it is now to all connected WebSocket clients — each its own view (#1315). */
+/**
+ * A whole board to one socket. The next waits until this one has left: a page that reads slowly gets the newest board
+ * each time it is through with one, never all those in between.
+ */
+function sendBoard(client: WsClient, payload: string): void {
+  client.boardDue = false;
+  client.boardOut = true;
+  client.send(payload, () => {
+    client.boardOut = false;
+    scheduleBoards();
+  });
+}
+
+/** Send the board as it is now to the WebSocket clients that are due one — each its own view (#1315). */
 function pushBoard(): void {
   boardPush = undefined;
-  if (wsClients.size === 0) return;
+  const clients = boardsToSend();
+  if (clients.length === 0) return;
   try {
     const payloadFor = sessionUpdatePayloads(buildKanbanBoard());
-    for (const client of wsClients) {
+    for (const client of clients) {
       // A board that cannot be serialised is not the socket's fault: it stays registered for the next push.
       let payload: string;
       try {
@@ -4604,7 +4640,7 @@ function pushBoard(): void {
         continue;
       }
       try {
-        client.send(payload);
+        sendBoard(client, payload);
         // The whole board replaced the page's cards: the next push of each card is whole again (card-push.ts).
         client.sentCards?.clear();
       } catch {
@@ -7584,8 +7620,15 @@ export async function registerDashboardRoutes(
       }
       const authContext = request?.authContext;
       const authUntil = wsAuthDeadline(authContext?.mode, request?.headers?.cookie);
+      const page = String(request?.query?.page ?? '').slice(0, 64);
+      const cutOff = () => {
+        if (!page) return;
+        cutOffPages.add(page);
+        const [oldest] = cutOffPages;
+        if (cutOffPages.size > CUT_OFF_PAGES_MAX) cutOffPages.delete(oldest);
+      };
       const client: WsClient = {
-        send: (data: string) => socket.send(data),
+        send: (data: string, sent?: () => void) => sendToPage(socket, data, sent, cutOff),
         backlog: () => socket.bufferedAmount ?? 0,
         close: () => socket.close(),
         userId: authContext?.userId,
@@ -7615,9 +7658,11 @@ export async function registerDashboardRoutes(
 
       // Send initial state — the build first (hello): a tab on another build reloads before it reads the board.
       try {
-        socket.send(JSON.stringify({ type: 'hello', build: dashboardBuildId() }));
+        // Said each time: the one before may not have arrived, and a page that has reloaded is another one.
+        const cut = cutOffPages.has(page) ? { cutOff: true } : {};
+        socket.send(JSON.stringify({ type: 'hello', build: dashboardBuildId(), ...cut }));
         // #1315 — this viewer's board: a private task's card only for its owner and admins.
-        socket.send(JSON.stringify({ type: 'session_update', board: boardForViewer(buildKanbanBoard(), client) }));
+        sendBoard(client, JSON.stringify({ type: 'session_update', board: boardForViewer(buildKanbanBoard(), client) }));
       } catch {
         /* ignore */
       }
@@ -11220,7 +11265,12 @@ function acEvict(key, s) {
   var list = (s && s.pendingPermissions) || [];
   for (var i = 0; i < list.length; i++) keep['p|' + list[i].approvalId] = true;
   var q = s && s.pendingQuestion;
-  if (q && q.type === 'user_choice' && q.choices) keep[acQuestionId(q)] = true;
+  if (q && q.type === 'user_choice' && q.choices) {
+    // Taken, an answer is over with the one ask it was given to (mcIsOf).
+    var qid = acQuestionId(q);
+    var was = states[qid];
+    keep[qid] = !(was && was.status === 'resolved' && was.ask !== (q.askRef || ''));
+  }
   var gd = s && s.pendingGoalDecision;
   if (gd && gd.decisionId) keep['g|' + gd.decisionId] = true;
   var ia = (s && s.pendingInstructionApprovals) || [];
@@ -12625,11 +12675,13 @@ async function answerChoice(key, qid, choiceId, text) {
     console.error('Answer choice error', e);
     st = { status: 'error', message: '네트워크 오류 — 다시 시도하세요', retry: true };
   }
+  var ask = q.askRef || '';
+  if (st.status === 'resolved') st.ask = ask;
   // Kept only while the session still asks this question: once a push took it
   // away (answered here or in Slack), a late result would otherwise answer the
   // next identical question.
   var nq = _sessionCache[key] && _sessionCache[key].pendingQuestion;
-  if (nq && nq.type === 'user_choice' && nq.choices && acQuestionId(nq) === qid) (_acState[key] || (_acState[key] = Object.create(null)))[qid] = st;
+  if (nq && nq.type === 'user_choice' && nq.choices && acQuestionId(nq) === qid && (nq.askRef || '') === ask) (_acState[key] || (_acState[key] = Object.create(null)))[qid] = st;
   else acDrop(key, qid);
   acRepaint(key);
   return st;
@@ -23173,10 +23225,16 @@ function mcFormId(s, q) {
 }
 // The session's form state, reset when its question is another one.
 function mcStateOf(s, q) {
-  var id = mcFormId(s, q);
   var st = _mcState[s.key];
-  if (!st || st.id !== id) st = _mcState[s.key] = { id: id, answers: {} };
-  return st;
+  if (st && mcIsOf(st, s, q)) return st;
+  var id = mcFormId(s, q);
+  // The element keeps what was written by its form's id: the same words asked again are another form.
+  return _mcState[s.key] = { id: id, form: st && st.id === id ? id + '|' + (q.askRef || '') : id, answers: {} };
+}
+// Sent and taken, it is over with the one ask it was sent to: a page that reads slowly may see the same words asked
+// again without the board in between, on which nothing was asked.
+function mcIsOf(st, s, q) {
+  return st.id === mcFormId(s, q) && !(st.sent && st.ask !== (q.askRef || ''));
 }
 // pendingQuestion (user_choices) → the element's data. A choice reads as its
 // label (the recommended marker stripped) — the element numbers the choices
@@ -23187,7 +23245,7 @@ function mcStateOf(s, q) {
 function mcFormData(s, q) {
   var st = mcStateOf(s, q);
   var d = {
-    id: st.id,
+    id: st.form,
     title: String(q.title || q.question || '\\uBCF5\\uC218 \\uC9C8\\uBB38'),
     questions: (q.questions || []).map(function(item) {
       var rec = resolveRecommendedId(item.recommendedChoiceId, item.choices);
@@ -23236,7 +23294,7 @@ function mcEvict() {
   for (var key in _mcState) {
     var s = _sessionCache[key];
     var q = s && s.pendingQuestion;
-    if (!q || q.type !== 'user_choices' || !q.questions || _mcState[key].id !== mcFormId(s, q)) delete _mcState[key];
+    if (!q || q.type !== 'user_choices' || !q.questions || !mcIsOf(_mcState[key], s, q)) delete _mcState[key];
   }
 }
 // The answers as the element reports them → the seed it is handed back.
@@ -23279,7 +23337,7 @@ function renderMultiChoiceCard(s, faceSummary) {
   }
   var total = q.questions.length;
   var st = _mcState[s.key];
-  var answers = st && st.id === mcFormId(s, q) ? st.answers : {};
+  var answers = st && mcIsOf(st, s, q) ? st.answers : {};
   var answered = 0;
   for (var i = 0; i < total; i++) {
     if (answers[q.questions[i].id]) answered++;
@@ -23459,6 +23517,7 @@ async function mcSend(key, url, body) {
   if (st) {
     if (st.sending || st.sent) return;
     st.sending = true;
+    st.ask = q.askRef || '';
     st.error = '';
     mcSettle(key, '');
   }
@@ -23759,6 +23818,23 @@ function onServerBuild(serverBuild) {
   return false;
 }
 
+// This page did not read, and its socket was cut off with all that waited for it (page-socket.ts). The board that comes
+// with the next one is whole, but the turns, files and calls in between are not in it: only a reload brings those, when
+// the reader wants it.
+function onCutOff() {
+  dashToast(
+    {
+      id: 'cut-off',
+      title: '받지 못한 내용이 있어요',
+      description: '연결이 느려 끊긴 동안 온 내용은 새로고침해야 보여요. 쓰던 내용이 있으면 보낸 뒤 새로고침하세요.',
+      tone: 'warning',
+      duration: 0,
+      action: { id: 'reload', label: '새로고침' },
+    },
+    function() { location.reload(); },
+  );
+}
+
 // ── WebSocket ──
 // A card push as its changed fields (sessionPatch — card-push.ts, dashboard perf 2026-11-24): this page's copy of the
 // card with the changed fields set and the ones that left removed, as a new object like a whole push. Null when this
@@ -23779,7 +23855,9 @@ function patchedSession(held, msg) {
 
 function connectWs() {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  ws = new WebSocket(proto + '//' + location.host + '/ws/dashboard');
+  // This load of the page, by which the server knows it again (onCutOff).
+  if (!connectWs.page) connectWs.page = Math.random().toString(36).slice(2) + Date.now().toString(36);
+  ws = new WebSocket(proto + '//' + location.host + '/ws/dashboard?page=' + connectWs.page);
 
   // The app bar's status (role=status, polite): a tone dot and a word; the dot pulses while live.
   ws.onopen = function() {
@@ -23815,7 +23893,7 @@ function connectWs() {
       }
       // The server's build, first on every connection (build skew).
       if (msg.type === 'hello') {
-        onServerBuild(msg.build);
+        if (!onServerBuild(msg.build) && msg.cutOff) onCutOff();
         return;
       }
       if (msg.type === 'admin_approvals') {

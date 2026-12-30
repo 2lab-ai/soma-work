@@ -186,6 +186,7 @@ describe('dashboard answer buttons → real server (shipped client code)', () =>
         'mcPost',
         'mcSend',
         'mcStateOf',
+        'mcIsOf',
         'mcFormId',
         'decisionLines',
         'mcFormEl',

@@ -45,7 +45,10 @@ type Question = {
   recommendedChoiceId?: string;
   reversible?: boolean;
 };
-type Session = { key: string; pendingQuestion: { type: 'user_choices'; title: string; questions: Question[] } };
+type Session = {
+  key: string;
+  pendingQuestion: { type: 'user_choices'; title: string; questions: Question[]; askRef?: string };
+};
 type Post = { url: string; body: unknown };
 
 const sessions: Record<string, Session> = {};
@@ -63,6 +66,7 @@ const FNS = [
   'mcSelectionsOf',
   'mcFormId',
   'mcStateOf',
+  'mcIsOf',
   'mcFormData',
   'mcFormEl',
   'mcSettle',
@@ -303,6 +307,40 @@ describe('a one-question form’s own answer is the words in its box (real <ui-c
         'goal-stall-rollback': { choiceId: 'yes', label: '예' },
       },
     });
+  });
+
+  it.each([
+    ['one question', [NEXT]],
+    ['several', [NEXT, ROLLBACK]],
+  ])('%s, answered and asked again in the same words, with nothing in between: an empty form that sends', async (_name, questions) => {
+    const s = session(`again-${questions.length}`, questions);
+    s.pendingQuestion.askRef = 'ask-1';
+    const f = await open(s);
+    const answer = async (words: string, choice: string) => {
+      await f.type('goal-stall-next', words);
+      await f.press('.cf-confirm');
+      if (questions.length > 1) await f.press(`.cf-choice[data-choice="${choice}"]`);
+    };
+    const drawn = async (askRef: string) => {
+      s.pendingQuestion = { ...s.pendingQuestion, askRef };
+      page.renderMultiChoicePanel(s);
+      await settle();
+    };
+    await answer('to the first', 'yes');
+    // Asked again before it was sent: what is being written stays, the question is the same to the reader.
+    await drawn('ask-2');
+    await f.press('.cf-submit');
+    expect(posts.map((p) => p.body)).toMatchObject([own('goal-stall-next', 'to the first')]);
+    // It was the second that took it: that one is answered, the third is not.
+    await drawn('ask-2');
+    expect(f.$('.cf-submit')).toBeNull();
+    await drawn('ask-3');
+    expect(f.box('goal-stall-next')?.value).toBe('');
+    expect(f.$('.cf-chip-label')).toBeNull();
+    await answer('to the third', 'no');
+    await f.press('.cf-submit');
+    expect(posts).toHaveLength(2);
+    expect(posts[1].body).toMatchObject(own('goal-stall-next', 'to the third'));
   });
 
   it('words being typed are never overwritten by a redraw', async () => {

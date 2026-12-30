@@ -411,6 +411,59 @@ describe('dashboard build skew — a failed note stops holding the reload once i
   });
 });
 
+describe('a page whose socket was cut off (page-socket.ts) — what waited for it comes only with a reload', () => {
+  it('says so until the reader reloads, and does not do it itself', () => {
+    const toasts: any[] = [];
+    let reloads = 0;
+    load<{ onCutOff: () => void }>(['onCutOff'], {
+      dashToast: (toast: unknown, press: () => void) => toasts.push({ toast, press }),
+      location: { reload: () => (reloads += 1) },
+    }).onCutOff();
+    expect(toasts).toMatchObject([
+      { toast: { id: 'cut-off', title: '받지 못한 내용이 있어요', duration: 0, action: { id: 'reload' } } },
+    ]);
+    expect(reloads).toBe(0);
+    toasts[0].press();
+    expect(reloads).toBe(1);
+  });
+
+  it('it opens every socket as the same page, and hears of it in the hello — a new build reloads it anyway', () => {
+    const urls: string[] = [];
+    let sock: any = null;
+    let newBuild = false;
+    let cuts = 0;
+    class FakeWebSocket {
+      onmessage: any;
+      constructor(url: string) {
+        urls.push(url);
+        sock = this;
+      }
+    }
+    const inject = {
+      WebSocket: FakeWebSocket,
+      location: { protocol: 'https:', host: 'x' },
+      ws: null,
+      onServerBuild: () => newBuild,
+      onCutOff: () => (cuts += 1),
+    };
+    const { connectWs } = load<{ connectWs: () => void }>(['connectWs'], inject);
+    const hello = (more: object) => sock.onmessage({ data: JSON.stringify({ type: 'hello', build: 'b', ...more }) });
+    connectWs();
+    hello({});
+    expect(cuts).toBe(0);
+    connectWs();
+    hello({ cutOff: true });
+    expect(cuts).toBe(1);
+    newBuild = true;
+    hello({ cutOff: true });
+    expect(cuts).toBe(1);
+    expect(urls[0]).toMatch(/^wss:\/\/x\/ws\/dashboard\?page=[a-z0-9]{12,64}$/);
+    expect(urls[1]).toBe(urls[0]);
+    load<{ connectWs: () => void }>(['connectWs'], inject).connectWs();
+    expect(urls[2]).not.toBe(urls[0]);
+  });
+});
+
 describe('dashboard build skew — T1/T2 wiring: the socket and the poll hand the build to onServerBuild', () => {
   it("the socket's hello reaches onServerBuild", () => {
     const seen: unknown[] = [];

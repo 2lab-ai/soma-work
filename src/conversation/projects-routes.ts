@@ -81,6 +81,7 @@ import {
   wsAuthDeadline,
 } from './dashboard';
 import { sameOrigin } from './dictation-routes';
+import { sendToPage } from './page-socket';
 import { chatView, registerProjectChatRoutes, replyView } from './project-chat';
 import { registerProjectCronRoutes, removeCrons, takeBackCrons } from './project-crons';
 import { type BoardOf, boardsOnce, listView, peopleToAdd, projectJson, projectView } from './project-views';
@@ -634,6 +635,8 @@ export function registerProjectsRoutes(
     send(message: object): void;
     close(code: number, reason: string): void;
   }
+  /** Not even that there is none. */
+  const NOT_TOLD = Symbol('not told');
   const watchers = new Set<Watcher>();
   let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -644,6 +647,14 @@ export function registerProjectsRoutes(
     watcher.send({ type: key, [key]: now ?? null });
   }
 
+  /** The chat as it is now. What is being written is told anew for each turn, and to a page that has just come. */
+  function tellChat(watcher: Watcher, now: ReturnType<typeof chatView>): void {
+    const turnOf = (chat: unknown) => (chat as { busy?: { turn: string } } | undefined)?.busy?.turn;
+    const turn = turnOf(now);
+    if (turn !== undefined && turn !== turnOf(watcher.chat)) watcher.reply = NOT_TOLD;
+    tell(watcher, 'chat', now);
+  }
+
   /** The chat of the projects that are looked at. A reply that has ended goes with the post it became. */
   function pushChat(projectId: string, whole: boolean): void {
     const boardOf = boardsOnce();
@@ -652,7 +663,7 @@ export function registerProjectsRoutes(
       try {
         const seen = seenProject(watcher.viewer, projectId);
         if (!seen) continue;
-        if (whole) tell(watcher, 'chat', chatView(watcher.viewer, seen, boardOf));
+        if (whole) tellChat(watcher, chatView(watcher.viewer, seen, boardOf));
         tell(watcher, 'reply', replyView(watcher.viewer, seen));
       } catch (error) {
         logger.error('A project page was not told of its chat', { projectId, error });
@@ -699,7 +710,7 @@ export function registerProjectsRoutes(
     if (projectId !== undefined) {
       const seen = seenProject(viewer, projectId);
       if (!seen) return;
-      tell(watcher, 'chat', chatView(viewer, seen, boardOf));
+      tellChat(watcher, chatView(viewer, seen, boardOf));
       tell(watcher, 'reply', replyView(viewer, seen));
     }
   }
@@ -746,7 +757,7 @@ export function registerProjectsRoutes(
         last: undefined,
         send: (message) => {
           try {
-            socket.send(JSON.stringify(message));
+            sendToPage(socket, JSON.stringify(message));
           } catch {
             /* closed */
           }
