@@ -445,6 +445,8 @@ export interface ToolResultEvent {
   isError?: boolean;
   /** Spec 12 — the subagent whose call this answers; absent = the main agent. */
   parentToolUseId?: string;
+  /** The call was a memory's (`memoryCallOf`): neither its answer nor its error goes where others read. */
+  ofMemory?: true;
 }
 
 /**
@@ -2394,6 +2396,7 @@ export class AgentStreamProcessor {
       const tool = toolResult.toolName ?? this.toolNamesById.get(toolResult.toolUseId) ?? 'unknown';
       this.toolNamesById.delete(toolResult.toolUseId);
       const ownersCall = this.ownersCalls.has(toolResult.toolUseId);
+      if (ownersCall) toolResult.ofMemory = true;
       const ok = toolResult.isError !== true && !(ownersCall && isRefusedByMemory(toolResult));
       const agentId = parentOfResult.get(toolResult.toolUseId);
       if (agentId) {

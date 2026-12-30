@@ -515,9 +515,12 @@ describe('work-log raw — the full tool input and result behind each one-line e
   });
 
   it.each([
-    ['a project’s memory is its owner’s alone', 'PROJECT_MEMORY', { op: 'add', title: 'the owner only' }],
-    ['what is kept of a person is theirs', 'SAVE_MEMORY', { action: 'add', content: 'the owner only' }],
-  ])('%s: the call is named with its operation, without words or answer', async (_why, commandId, params) => {
+    ['a project’s memory is its owner’s alone', 'PROJECT_MEMORY add', { op: 'add', title: 'the owner only' }],
+    ['what is kept of a person is theirs', 'SAVE_MEMORY add', { action: 'add', op: 'get', content: 'the owner only' }],
+    ['what is read back of it too', 'GET_MEMORY', { action: 'the owner only' }],
+    ['and their pages', 'MEMORY page_get', { op: 'page_get', id: 'the owner only' }],
+  ])('%s: the call is named with its operation, without words or answer', async (_why, named, params) => {
+    const [commandId] = named.split(' ');
     const h = harness(LOG_MINIMAL);
     const call = (id: string, commandId: string, params: object): AgentStreamEvent[] => [
       { type: 'tool_call', toolCallId: id, name: 'mcp__model-command__run', input: { commandId, params } },
@@ -531,7 +534,7 @@ describe('work-log raw — the full tool input and result behind each one-line e
     const logged = h.log.filter((e) => e.kind === 'tool' || e.kind === 'tool_result');
     expect(logged).toHaveLength(4);
     const [memory, answered, other, otherAnswered] = logged;
-    expect(memory).toMatchObject({ kind: 'tool', text: `mcp__model-command__run ${commandId} add` });
+    expect(memory).toMatchObject({ kind: 'tool', text: `mcp__model-command__run ${named}` });
     expect(answered).toMatchObject({ kind: 'tool_result' });
     expect(JSON.stringify([memory, answered])).not.toContain('the owner only');
     expect(memory).not.toHaveProperty('raw');

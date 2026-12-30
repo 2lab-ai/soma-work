@@ -837,6 +837,7 @@
   "❌ DM 발송에 실패했습니다 — 봇과의 DM이 열려 있는지 확인한 뒤 다시 시도해주세요.": "❌ Failed to send the DM — make sure your DM with the bot is open, then try again.",
   "❌ Handoff entrypoint 진입 실패\nWorkflow: `{0}`\n원인: `{1}`{2}\n수동 재시도: `$z <issue-url>`": "❌ Failed to enter the handoff entrypoint\nWorkflow: `{0}`\nCause: `{1}`{2}\nRetry manually: `$z <issue-url>`",
   "❌ Jira 상태 전환 처리 중 오류가 발생했습니다.": "❌ An error occurred while handling the Jira status transition.",
+  "❌ MCP {0} 실패: {1}": "❌ MCP {0} failed: {1}",
   "❌ MCP {0} 실패: {1} — {2}": "❌ MCP {0} failed: {1} — {2}",
   "❌ MCP {0} 호출 실패 (wire-level isError=true). MCP 연결 상태를 확인해주세요.": "❌ MCP {0} call failed (wire-level isError=true). Please check the MCP connection status.",
   "❌ MCP 응답 파싱 실패 (toolUseId: {0}). raw: {1}": "❌ Failed to parse MCP response (toolUseId: {0}). raw: {1}",

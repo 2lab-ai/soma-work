@@ -41,7 +41,7 @@ export interface ToolResult {
   result: any;
   isError?: boolean;
   /** The call was a memory's ({@link memoryCallOf}), which its answer does not always say. */
-  ofMemory?: boolean;
+  ofMemory?: true;
 }
 
 export interface TaskToolSummary {
@@ -137,27 +137,36 @@ function isProjectSave(toolName: string, input: any): boolean {
   return toolName === MODEL_COMMAND && input?.commandId === 'PROJECT_MEMORY' && input.params?.op === 'add';
 }
 
+/** `GET_MEMORY` only reads, and has no `ok` of its own in what it brings. */
+const MEMORY_DONE = /"payload":\s*\{\s*"ok":\s*true|"commandId":\s*"GET_MEMORY",\s*"ok":\s*true/;
+
 /** Whether an answer of a memory says that it did what it was asked. The command answers `ok` to a refusal too. */
 function isDoneByMemory({ result, isError }: Pick<ToolResult, 'result' | 'isError'>): boolean {
-  return isError !== true && textsOf(result).some((text) => /"payload":\s*\{\s*"ok":\s*true/.test(text));
+  return isError !== true && textsOf(result).some((text) => MEMORY_DONE.test(text));
 }
 
 /** The operations of a memory: what else is written in their place is a model's words. */
-const MEMORY_OP = /^(?:list|get|add|update|replace|remove|propose)$/;
+const MEMORY_OP =
+  /^(?:list|get|add|update|replace|remove|propose|search|index|page_(?:upsert|get|remove)|episodic_(?:append|get))$/;
 
-/** Whether a model command writes to or reads a memory whose words are one person's. */
-export const isMemoryCommand = (commandId: unknown): boolean =>
-  commandId === 'PROJECT_MEMORY' || commandId === 'SAVE_MEMORY';
+/** The model commands that write to or read a memory, whose words are one person's, and the field that says what they do. */
+const MEMORY_COMMANDS = new Map<unknown, 'op' | 'action'>([
+  ['PROJECT_MEMORY', 'op'],
+  ['SAVE_MEMORY', 'action'],
+  ['GET_MEMORY', 'action'],
+  ['MEMORY', 'op'],
+]);
+export const isMemoryCommand = (commandId: unknown): boolean => MEMORY_COMMANDS.has(commandId);
 
 /**
  * A call of a memory by its command and what it does (`PROJECT_MEMORY add`), without a word of what is kept. Undefined
  * for any other call.
  */
 export function memoryCallOf(toolName: string, input: any): string | undefined {
-  if (toolName !== MODEL_COMMAND || !isMemoryCommand(input?.commandId)) return undefined;
-  const { op, action } = input.params ?? {};
-  const does = [op, action].find((word) => typeof word === 'string' && MEMORY_OP.test(word));
-  return does ? `${input.commandId} ${does}` : input.commandId;
+  const field = toolName === MODEL_COMMAND && MEMORY_COMMANDS.get(input?.commandId);
+  if (!field) return undefined;
+  const does = input.params?.[field];
+  return typeof does === 'string' && MEMORY_OP.test(does) ? `${input.commandId} ${does}` : input.commandId;
 }
 
 /**
@@ -166,8 +175,8 @@ export function memoryCallOf(toolName: string, input: any): string | undefined {
  * the command looks at it: words where an id belongs are left out here.
  */
 export function withoutMemoryWords(toolName: string, input: any): any {
-  if (isPersonalSave(toolName, input)) return { commandId: 'SAVE_MEMORY' };
-  if (toolName !== MODEL_COMMAND || input?.commandId !== 'PROJECT_MEMORY') return input;
+  if (!memoryCallOf(toolName, input)) return input;
+  if (input.commandId !== 'PROJECT_MEMORY') return { commandId: input.commandId };
   const { op, id, target } = input.params ?? {};
   const known = (value: unknown, shape: RegExp) => (typeof value === 'string' && shape.test(value) ? value : undefined);
   return {
@@ -181,10 +190,14 @@ export function withoutMemoryWords(toolName: string, input: any): any {
 }
 
 /** Whether a tool's answer is a memory's: the call was, or it says so, `{"type":"model_command_result","commandId":"PROJECT_MEMORY",…`. */
-export function isMemoryAnswer({ toolName, result, ofMemory }: Omit<ToolResult, 'toolUseId'>): boolean {
+export function isMemoryAnswer({
+  toolName,
+  result,
+  ofMemory,
+}: Omit<ToolResult, 'toolUseId' | 'ofMemory'> & { ofMemory?: boolean }): boolean {
   if (ofMemory) return true;
   if (toolName !== MODEL_COMMAND) return false;
-  return textsOf(result).some((text) => /^\s*\{[^{]*"commandId":\s*"(?:PROJECT|SAVE)_MEMORY"/.test(text));
+  return textsOf(result).some((text) => /^\s*\{[^{]*"commandId":\s*"(?:(?:PROJECT|SAVE|GET)_)?MEMORY"/.test(text));
 }
 
 /** The texts of a tool's answer: one string, or a list of parts. */

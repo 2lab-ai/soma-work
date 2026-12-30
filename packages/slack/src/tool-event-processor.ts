@@ -249,6 +249,8 @@ export interface ToolResultEvent {
   toolName?: string;
   result: any;
   isError?: boolean;
+  /** The call was a memory's, as the stream knows it. */
+  ofMemory?: true;
 }
 
 /**
@@ -568,7 +570,10 @@ export class ToolEventProcessor {
       // Issue #816 — propagate isError so the tracker entry flips to
       // `failed` instead of `completed` when the SDK reports a failure.
       // A memory answers a refusal without an error.
-      const ofMemory = isMemoryAnswer({ ...toolResult, ofMemory: this.memoryCalls.has(toolResult.toolUseId) });
+      const ofMemory = isMemoryAnswer({
+        ...toolResult,
+        ofMemory: toolResult.ofMemory || this.memoryCalls.has(toolResult.toolUseId),
+      });
       const failed = toolResult.isError === true || (ofMemory && isRefusedByMemory(toolResult));
       const duration = this.endMcpTracking(toolResult.toolUseId, context.sessionKey, failed);
 
@@ -727,7 +732,7 @@ export class ToolEventProcessor {
       toolUseId: toolResult.toolUseId,
       result: toolResult.result,
       isError: toolResult.isError,
-      ofMemory: call !== undefined,
+      ...(toolResult.ofMemory || call ? { ofMemory: true as const } : {}),
     };
 
     const formatted = save ?? ToolFormatter.formatToolResult(result, duration, this.mcpCallTracker);

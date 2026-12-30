@@ -6643,7 +6643,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
   }
 
   private async handleModelCommandToolResults(
-    toolResults: Array<{ toolUseId: string; toolName?: string; result: any; isError?: boolean }>,
+    toolResults: Array<{ toolUseId: string; toolName?: string; result: any; isError?: boolean; ofMemory?: true }>,
     session: ConversationSession,
     context: StreamContext,
     /** A28 — turn generation captured at `execute()` entry (ASK render writes the header). */
@@ -6664,6 +6664,21 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       }
 
       const parsed = parseModelCommandRunResponse(toolResult.result);
+      // A memory's answer may quote what was to be kept, and the thread may have been told of it already.
+      const memory = this.deps.toolEventProcessor?.memoryCall?.(toolResult.toolUseId);
+      if (!parsed?.ok && (memory || toolResult.ofMemory || isMemoryCommand(parsed?.commandId))) {
+        const command = parsed?.commandId ?? 'MEMORY';
+        const code = parsed?.error?.code ?? 'UNREADABLE';
+        this.logger.warn('A memory command failed', { sessionKey: context.sessionKey, command, code });
+        if (parsed) modelCommandResults.push({ commandId: parsed.commandId, ok: false, error: parsed.error });
+        await this.reportModelCommandOutcome(
+          { kind: 'error', text: `❌ MCP ${command} 실패: ${code}` },
+          session,
+          context,
+          { logOnly: memory?.told === true },
+        );
+        continue;
+      }
       if (!parsed) {
         this.logger.warn('Failed to parse model-command tool result', {
           sessionKey: context.sessionKey,
@@ -6704,12 +6719,8 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         if (isAskUserQuestion) {
           text += `\n❌ 사용자 선택 UI를 띄우지 못했습니다. 같은 질문을 다시 호출하시거나 MCP 연결 상태를 확인하세요.`;
         }
-        // A memory's answer may quote what was to be kept, and the thread may have been told of it already.
-        const memory = this.deps.toolEventProcessor?.memoryCall?.(toolResult.toolUseId);
-        if (memory || isMemoryCommand(parsed.commandId)) text = `❌ MCP ${parsed.commandId} 실패: ${errCode}`;
         await this.reportModelCommandOutcome({ kind: 'error', text }, session, context, {
           alwaysPost: isAskUserQuestion,
-          logOnly: memory?.told === true,
         });
         continue;
       }
