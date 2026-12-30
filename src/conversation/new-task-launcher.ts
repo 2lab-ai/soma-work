@@ -297,6 +297,7 @@ export async function launchNewTask(
     .then(() => deps.handleMessage(event, deps.makeSay(channel, rootTs)))
     .catch((error: unknown) => {
       failure = { error };
+      letGo();
       logger.error('New task: pipeline failed', { channel, rootTs, userId, error: reason(error) });
       // Before acceptance the HTTP caller hears it; after, only the thread can.
       if (accepted) {

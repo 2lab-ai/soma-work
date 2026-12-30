@@ -277,6 +277,9 @@ function heldKey(held: HeldInstruction): string | undefined {
   return held.kind === 'message' ? `m:${held.ts}` : undefined;
 }
 
+/** How long an approved message waits for Slack to show the answer to the request. */
+const SHOWN_WAIT_MS = 5_000;
+
 export class InstructionApprovals {
   private readonly requests: Map<string, InstructionApprovalRequest>;
   private readonly now: () => number;
@@ -398,13 +401,17 @@ export class InstructionApprovals {
 
   /**
    * The new task of a project that has this thread and has not started: its owner is asked, or has said yes (`letIn`)
-   * and its words are on their way back.
+   * and its words are on their way back. `held`: the `ts` of each of them.
    */
-  newTaskOnItsWay(sessionKey: string): { requestId: string; requesterId: string; letIn: boolean } | undefined {
+  newTaskOnItsWay(
+    sessionKey: string,
+  ): { requestId: string; requesterId: string; letIn: boolean; held: string[] } | undefined {
     for (const r of this.requests.values()) {
       if (r.sessionKey !== sessionKey || !r.projectId || r.taskId) continue;
       const letIn = this.letIn.has(r.requestId);
-      if (letIn || this.isLive(r)) return { requestId: r.requestId, requesterId: r.requesterId, letIn };
+      if (letIn || this.isLive(r)) {
+        return { requestId: r.requestId, requesterId: r.requesterId, letIn, held: r.held.map(({ ts }) => ts) };
+      }
     }
     return undefined;
   }
@@ -768,7 +775,7 @@ export class InstructionApprovals {
     const view = this.viewOf(request);
     const thread = this.threadOf(request);
     const resolvedDm = withNotes(buildInstructionApprovalResolvedDm(view), notes);
-    await Promise.all([
+    const shown = Promise.all([
       ...this.dmRefsOf(request).map((ref) =>
         this.bestEffort('DM rewrite', () => this.deps.updateDm?.(ref, resolvedDm)),
       ),
@@ -778,6 +785,8 @@ export class InstructionApprovals {
           )
         : undefined,
     ]);
+    // The words do not wait for a Slack that takes its time.
+    await Promise.race([shown, new Promise((resolve) => setTimeout(resolve, SHOWN_WAIT_MS).unref?.())]);
     for (const held of request.held) {
       if (held.kind === 'message') {
         const target = { channel: String(held.event.channel ?? request.channel ?? ''), ts: held.ts };

@@ -618,27 +618,60 @@ describe('SlackHandler — a project’s task', () => {
       await handler.handleMessage(message({ user: ADMIN, ts: '900.013' }), say);
       expect(approvals.pendingFor(KEY)).toHaveLength(1);
       expect(told()).toEqual([NOT_YET, NOT_YET]);
-      // What its requester adds waits with it.
+      // What its requester adds waits with it, also when it comes in two halves.
+      await handler.handleMessage(message({ user: OTHER, ts: '900.014', text: '' }), say);
+      expect(told()).toEqual([NOT_YET, NOT_YET]);
       await handler.handleMessage(message({ user: OTHER, ts: '900.014', text: 'And the date' }), say);
       expect(approvals.pendingFor(KEY)).toEqual([expect.objectContaining({ count: 2 })]);
     });
 
-    it('let in, until its words are back: the thread stays its own, and what was held with it comes after it', async () => {
+    it('let in, until its words are back: the thread stays its own; what was held with it comes back in the project', async () => {
       await handler.handleMessage(message({ user: OTHER, projectId: project.id }), say);
+      const added = message({ user: OTHER, ts: '900.013', text: 'And the date' });
+      await handler.handleMessage(added, say);
       let back = () => {};
       release.mockImplementationOnce(() => new Promise<void>((resolve) => (back = resolve)));
       const { requestId } = approvals.pendingFor(KEY)[0];
       const answered = approvals.answer({ requestId, decision: 'approve', actor: OWNER, surface: 'dashboard' });
       await handler.handleMessage(message({ ts: '900.012' }), say);
       expect(told()).toEqual([NOT_YET]);
-      const replay = message({ user: OTHER, ts: '900.013', routeContext: { instructionApprovalId: requestId } });
-      await handler.handleMessage(replay, say);
+      // Slack's second copy of what comes back by itself: neither run nor told.
+      await handler.handleMessage(added, say);
       expect(told()).toEqual([NOT_YET]);
+      expect(started()).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(2));
+      expect(approvals.newTaskOnItsWay(KEY)?.letIn).toBe(true);
+      const events = release.mock.calls.map(([, held]) => (held as { event: any }).event);
+      expect(events.map((event) => [event.ts, event.projectId])).toEqual([
+        ['900.010', project.id],
+        ['900.013', project.id],
+      ]);
+      // It gets to a start of its own when the first one waits in line: in the project, not beside it.
+      await handler.handleMessage({ ...events[1], routeContext: { instructionApprovalId: requestId } }, say);
       expect(started()).toHaveBeenCalledTimes(1);
-      await vi.waitFor(() => expect(release).toHaveBeenCalled());
+      expect(started().mock.calls[0][0]).toMatchObject({ projectId: project.id });
       back();
       if (answered.ok) await answered.done;
       expect(approvals.newTaskOnItsWay(KEY)).toBeUndefined();
+    });
+
+    it('its requester, allowed in the whole project meanwhile, starts nothing before it either', async () => {
+      await handler.handleMessage(message({ user: OTHER, projectId: project.id }), say);
+      vault.vault.allow(project.id, { userId: OTHER, by: OWNER });
+      await handler.handleMessage(message({ user: OTHER, ts: '900.013' }), say);
+      expect(started()).not.toHaveBeenCalled();
+      expect(told()).toEqual([NOT_YET]);
+    });
+
+    it('a mention whose file comes after the start does not run by its second half', async () => {
+      const letGo = handler.keepThreadForNewTask(KEY);
+      await handler.handleMessage(message({ text: '' }), say);
+      expect(told()).toEqual([NOT_YET]);
+      letGo();
+      session = task;
+      await handler.handleMessage(message({ text: '', files: [{ id: 'F1' }] }), say);
+      expect(turn).not.toHaveBeenCalled();
+      expect(told()).toEqual([NOT_YET]);
     });
 
     it('a command that only answers still answers, and starts nothing', async () => {

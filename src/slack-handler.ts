@@ -2364,8 +2364,9 @@ export class SlackHandler {
       return;
     }
 
-    if (this.notRun.has(`${event.channel}:${event.ts}`)) return;
-    if (this.waitsForItsTask(event)) {
+    const waits = this.waitsForItsTask(event);
+    if (waits === 'copy') return;
+    if (waits) {
       this.tellNotRun(event);
       return;
     }
@@ -4395,24 +4396,29 @@ export class SlackHandler {
    * owner's line, and while the project's owner is asked for it. Other words would start ordinary work there first, and
    * the project's would then join it: outside the project, maybe outside the sandbox (#1758). Asked ahead of the owner's
    * approval: a yes to words that then do not run would be for nothing.
+   *
+   * `copy`: Slack sent again what was not run, or what the host is about to run itself.
    */
-  private waitsForItsTask(event: MessageEvent): boolean {
+  private waitsForItsTask(event: MessageEvent): boolean | 'copy' {
+    // What was held for the project's owner comes back with the project (`holdForOwnerApproval`).
     if (event.projectId !== undefined || event.synthetic) return false;
+    if (this.notRun.has(`${event.channel}:${event.ts}`)) return 'copy';
     const sessionKey = this.resolveFollowupSessionKey(event);
     if (!sessionKey || this.claudeHandler.getSessionByKey?.(sessionKey)) return false;
     // It is starting: what comes now goes behind it.
     if (this.occupancy.slotHeld(sessionKey)) return false;
     const asked = this.instructionApprovals?.newTaskOnItsWay?.(sessionKey);
-    // What its requester wrote meanwhile is held with it, and comes after it once it is let in.
-    const route = event.routeContext as { instructionApprovalId?: string } | undefined;
-    if (asked && (asked.letIn ? route?.instructionApprovalId === asked.requestId : event.user === asked.requesterId)) {
-      return false;
-    }
+    if (asked?.letIn && asked.held.includes(event.ts)) return 'copy';
+    // A mention without words may be the first half of one with a file.
+    const bare = !(event.text ?? '').trim() && !event.files?.length;
+    // What its requester writes meanwhile is held with it, as long as the owner still has to be asked for them.
+    const theirs = asked && !asked.letIn && event.user === asked.requesterId;
+    if (theirs && (bare || this.ownerApprovalHold(event))) return false;
     const waits =
       !!asked ||
       this.openingThreads.has(sessionKey) ||
       this.userTaskQueue?.waitingEntryFor?.(sessionKey)?.message?.projectId !== undefined;
-    return waits && this.isQueueableFollowup(event);
+    return waits && (bare || this.isQueueableFollowup(event));
   }
 
   /**
@@ -4916,6 +4922,8 @@ export class SlackHandler {
       JSON.stringify({
         ...event,
         ...(Object.keys(route).length ? { routeContext: route } : { routeContext: undefined }),
+        // Written in the thread of a new task that has not started: whichever of them starts first, starts in the project.
+        ...(project && project.taskId === undefined ? { projectId: project.id } : {}),
       }),
     ) as Record<string, unknown>;
     const held = await approvals.hold({

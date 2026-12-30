@@ -131,20 +131,36 @@ describe('launchNewTask in a project', () => {
     });
 
     it('is given back at once when no start comes of it, before the thread is told', async () => {
+      const seen: string[][] = [];
       const uploadFiles = vi.fn(async () => {
-        expect([...kept]).toEqual([KEY]);
+        seen.push([...kept]);
         throw new Error('no upload');
       });
-      const postThreadNotice = vi.fn(async () => {
-        expect([...kept]).toEqual([]);
-      });
+      const postThreadNotice = vi.fn(async () => void seen.push([...kept]));
+      const handleMessage = vi.fn(async () => {});
       const attachments = [{ name: 'a.txt' }] as unknown as NewTaskSubmission['attachments'];
-      const deps = depsOf({ uploadFiles, postThreadNotice, keepThread } as never);
+      const deps = depsOf({ uploadFiles, postThreadNotice, keepThread, handleMessage });
       await expect(
         launchNewTask('U0OWNER1', submissionOf({ projectId: PROJECT, attachments }), deps),
       ).rejects.toMatchObject({ statusCode: 502 });
-      expect(uploadFiles).toHaveBeenCalledTimes(1);
-      expect(postThreadNotice).toHaveBeenCalledTimes(1);
+      expect(seen).toEqual([[KEY], []]);
+      expect(handleMessage).not.toHaveBeenCalled();
+    });
+
+    it('is given back when the start fails later, whether or not Slack takes the word of it', async () => {
+      const taken = later<void>();
+      const failed = taken.promise.then(() => Promise.reject(new Error('no card')));
+      const postThreadNotice = vi.fn(() => new Promise(() => {}));
+      const launched = await launchNewTask('U0OWNER1', submissionOf({ projectId: PROJECT }), {
+        ...depsOf({ handleMessage: () => failed, postThreadNotice, keepThread }),
+        hasSession: () => false,
+        acceptTimeoutMs: 5,
+      } as unknown as NewTaskLaunchDeps);
+      expect(launched.status).toBe('starting');
+      expect([...kept]).toEqual([KEY]);
+      taken.done();
+      await vi.waitFor(() => expect(postThreadNotice).toHaveBeenCalledTimes(1));
+      expect([...kept]).toEqual([]);
     });
 
     it('of an ordinary task is not kept', async () => {
