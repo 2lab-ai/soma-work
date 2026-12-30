@@ -6337,12 +6337,15 @@ export async function registerDashboardRoutes(
           throw new InstructionRefusedError(409, '그사이 이 스레드에서 다른 작업이 시작되어 전달하지 않았습니다');
         }
         // Sent again after its answer was lost, later than answers are kept: it is there already.
-        const known = ref ? await sentAlready(originalKey, session, ref, sender) : undefined;
+        // Only a page that sends the same request again names it; without that a number is for the display.
+        const known = ref && requestId ? await sentAlready(originalKey, session, ref, sender) : undefined;
         if (known) return known;
         // A next step is for the answer that offered it: nobody has said anything since.
         if (after !== undefined && !(typeof after === 'string' && (await isLastSaid(session, after)))) {
           throw new InstructionRefusedError(409, '작업이 그사이 달라져서 보내지 않았습니다. 다시 읽고 골라 주세요');
         }
+        // Closed while that was read: nobody would take it.
+        if (liveSessionOf(originalKey) !== session) throw new InstructionRefusedError(404, '작업을 찾을 수 없습니다');
         if (ref) forgetInstructionRefusal(originalKey, ref);
         grantAdminInProject(request, session);
         // A command that only answers (`/help`, `/model opus`): its answer is a Slack thread message — say so.

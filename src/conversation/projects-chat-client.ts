@@ -79,7 +79,7 @@ function chKeep() {
   var kept = {
     text: (box && box.value) || '',
     // Files are not kept: without them the words come back to be sent anew.
-    sending: _ch.sending.map(function (s) { return { id: s.id, text: s.text, at: s.at, files: s.files.length }; }),
+    sending: _ch.sending.map(function (s) { return { id: s.id, text: s.text, at: s.at, files: s.files.length, old: s.old }; }),
   };
   try {
     if (!kept.text && !kept.sending.length) localStorage.removeItem(chStore());
@@ -107,12 +107,15 @@ function chOldGone() {
   try { localStorage.removeItem(chOldStore()); } catch (_e) {}
   chPaint();
 }
+function chUnsure(s) {
+  return { id: s.id, text: s.text, at: Number(s.at) || Date.now(), files: [], old: true, state: 'failed', error: '보냈는지 확인하지 못했습니다' };
+}
 PJ_ACTS.chOldTake = function () {
   var box = pjEl('ch-composer');
   var old = chOld();
   box.value = tsBoth(old.text, box.value || '');
   old.again.forEach(function (s) {
-    if (!pjFind(_ch.sending, 'id', s.id)) _ch.sending.push({ id: s.id, text: s.text, at: Number(s.at) || Date.now(), files: [], state: 'failed', error: '보냈는지 확인하지 못했습니다' });
+    if (!pjFind(_ch.sending, 'id', s.id)) _ch.sending.push(chUnsure(s));
   });
   // Only what is kept here by now is taken from there.
   if (chKeep()) chOldGone();
@@ -130,6 +133,8 @@ function chRestore() {
     var s = sending[i];
     if (!s || typeof s.text !== 'string' || !/^pj-[0-9a-f]+$/.test(String(s.id))) continue;
     if (s.files) { text = [text, s.text].filter(Boolean).join('\n\n'); continue; }
+    // One that nobody can tell the writer of goes only when somebody presses, also after a reload.
+    if (s.old === true) { _ch.sending.push(chUnsure(s)); continue; }
     var item = { id: s.id, text: s.text, at: Number(s.at) || Date.now(), files: [], state: 'sending', error: '' };
     _ch.sending.push(item);
     chQueue(item);

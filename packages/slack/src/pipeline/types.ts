@@ -135,8 +135,8 @@ export interface MessageEvent {
     task?: string;
     after?: string;
     question?: string;
-    /** With `after`: the thread's last turn when it was asked. Another one since, and the answer has passed. */
-    turn?: number;
+    /** With `after`: where the thread stood when it was asked. Another turn or a rollback since, and it has passed. */
+    turn?: string;
   };
   /**
    * #1474 — the message is its owner's answer to a question the model asked (a choice, a form, direct input),

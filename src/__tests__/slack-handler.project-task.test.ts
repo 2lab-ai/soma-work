@@ -246,6 +246,27 @@ describe('SlackHandler — a project’s task', () => {
     expect(instructionProgressOf(KEY)).toMatchObject({ stage: 'answered' });
   });
 
+  it('a skill that waits for its owner’s word is asked for: what asked for it did not fail', async () => {
+    resetInstructionProgressForTests();
+    inner.inputProcessor.routeCommand.mockResolvedValueOnce({ handled: true, awaitingPermission: true });
+    await handler.handleMessage(message({ text: '$other:skill', dashboardClientRef: 'pj-0a1b2e' }), say);
+    expect(instructionProgressOf(KEY)).toMatchObject({ stage: 'answered' });
+  });
+
+  it('messages let in together keep their order', async () => {
+    const held = heldTurn();
+    steerTurn.mockReturnValue(false);
+    const both = [
+      handler.handleMessage(message({ ts: '900.011', text: 'first', meantFor: { task: TASK } }), say),
+      handler.handleMessage(message({ ts: '900.012', text: 'second' }), say),
+    ];
+    await vi.waitFor(() => expect(turn).toHaveBeenCalledTimes(1));
+    expect(turn.mock.calls[0][0]).toContain('first');
+    held.finish();
+    await Promise.all(both);
+    expect(turn.mock.calls[1][0]).toContain('second');
+  });
+
   describe('what the disk knows of a turn that runs', () => {
     /** The record as the next process would read it. */
     const onDisk = () => new ProjectVault(vault.dir).recordOf(TASK);

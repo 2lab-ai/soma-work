@@ -350,14 +350,16 @@ describe('a task of a project, read beside its chat', () => {
       expect(stopped).toHaveBeenCalledTimes(1);
     });
 
+    let requests = 0;
     async function send(body: object) {
+      requests += 1;
       const { cookie } = await signIn(OWNER);
       const me = JSON.parse((await inject({ method: 'GET', url: '/auth/me', headers: { cookie } })).body);
       const answer = await inject({
         method: 'POST',
         url: `/api/dashboard/session/${KEY}/command`,
         headers: { cookie, 'x-csrf-token': me.csrfToken },
-        payload: { message: 'Go on', ...body },
+        payload: { message: 'Go on', requestId: `request-${requests}`, ...body },
       });
       return [answer.statusCode, JSON.parse(answer.body)];
     }
@@ -487,6 +489,19 @@ describe('a task of a project, read beside its chat', () => {
       talks.of.clear();
       talks.unreadable = true;
       expect(await send({ clientRef: 'pj-0013' })).toEqual([503, { error: expect.stringContaining('읽지 못해서') }]);
+      expect(taken).not.toHaveBeenCalled();
+      // The dashboard's own field never sends one again: its number is for the display, and it goes in.
+      expect(await send({ clientRef: 'pj-0013', requestId: undefined })).toEqual([200, { ok: true }]);
+      expect(taken).toHaveBeenCalledTimes(1);
+    });
+
+    it('to a task that is closed while its conversation is read is refused', async () => {
+      const { get } = talks.of;
+      talks.of.get = (id) => {
+        session = undefined;
+        return get.call(talks.of, id);
+      };
+      expect((await send({ clientRef: 'pj-0021' }))[0]).toBe(404);
       expect(taken).not.toHaveBeenCalled();
     });
 

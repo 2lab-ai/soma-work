@@ -1877,6 +1877,22 @@ describe('a task beside the chat', () => {
     expect(last().body).toMatchObject({ message: 'Go on', by: 'U0OTHER' });
   });
 
+  it('one that was let in and answered while the page was closed is over', async () => {
+    await openOne({ posts: [] });
+    await write('help');
+    const ref = last().body.requestId;
+    await last().answer(200, { ok: true, pendingApproval: true });
+    server.talks = { t1: { posts: [], held: [{ ref, state: 'answered' }] } };
+    await reload();
+    // Read ahead of the press.
+    for (const run of idle.splice(0)) await run();
+    await flush();
+    click('.pt-title');
+    expect(posts().join()).not.toContain('help');
+    await flush();
+    expect(Object.values(localStorage).join()).not.toContain('help');
+  });
+
   it('a refusal takes nothing from what another window has written since', async () => {
     await open(viewOf([task('t1', 'running'), task('t2', 'running')]), memoryOf(), {
       talks: { t1: { posts: [] }, t2: { posts: [] } },
@@ -1976,7 +1992,9 @@ describe('a task beside the chat', () => {
     $('#ch-composer').value = '';
     $('[data-act="chOldTake"]').click();
     expect([writes, $('#ch-composer').value]).toEqual([[], 'a draft']);
-    // It may have arrived: it goes under the number it had, and when it is pressed.
+    // It may have arrived: it goes under the number it had, and when it is pressed, also after a reload.
+    await reload();
+    expect([writes, $('#ch-composer').value]).toEqual([[], 'a draft']);
     $('[data-act="chResend"]').click();
     await flush();
     expect(last().body).toMatchObject({ requestId: 'pj-0a', text: 'never arrived' });

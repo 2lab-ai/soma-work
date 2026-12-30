@@ -2395,20 +2395,21 @@ export class SlackHandler {
       return;
     }
 
-    // Asked here once more, whoever asked before: it may have waited for a word, for Slack or in a line since. What the
-    // person's line starts has a place, and only the fence below takes it over: no `await` then, or the line would give
-    // the same place to the next one too.
+    // Asked here once more, whoever asked before: it may have waited for a word, for Slack or in a line since. Without an
+    // `await` wherever it can be: messages let in together keep their order, the first answer closes its question before
+    // the second is looked at, and the place the person's line gave is not given to the next one too.
     if (event.meantFor) {
-      const still = userTaskAdmitted
-        ? this.isStillMeantAfterTheLine(event, event.meantFor)
-        : await this.isStillMeant(event, event.meantFor);
+      const { after } = event.meantFor;
+      const still =
+        this.isStillMeant(event, event.meantFor, userTaskAdmitted) &&
+        (after === undefined || userTaskAdmitted || (await this.isStillLast(event, after)));
       if (!still) {
         this.letGoNodeRequest(nodeHold);
         await this.refuseOutdated(event);
         return;
       }
       if (event.meantFor.after !== undefined) {
-        event = { ...event, meantFor: { ...event.meantFor, turn: this.lastTurnOf(event) } };
+        event = { ...event, meantFor: { ...event.meantFor, turn: this.standsAt(event) } };
       }
     }
 
@@ -3207,7 +3208,9 @@ export class SlackHandler {
         // A cross-user `$skill` is parked until its owner answers the
         // permission request: nothing ran and the message is not answered yet,
         // so it is `blocked` (a drained item stays `uncertain`). The grant path
-        // re-dispatches the original text later.
+        // re-dispatches the original text later. What was asked for stands in the thread: it is not refused, and sent
+        // again it would run twice.
+        noteInstructionStage(this.resolveFollowupSessionKey(event), event.dashboardClientRef, 'answered');
         return { result: 'blocked', reason: 'skill permission pending' };
       }
       // `safe`, not `blocked`: the command answered the message in full —
@@ -4852,32 +4855,40 @@ export class SlackHandler {
     }
   }
 
-  /** Whether what the message was written to is still there: the task, the answer it goes on from, the question. */
-  private async isStillMeant(event: MessageEvent, { task, after, question }: NonNullable<MessageEvent['meantFor']>) {
-    const key = this.resolveFollowupSessionKey(event);
-    const now = () => (key ? this.claudeHandler.getSessionByKey(key) : undefined);
-    const session = now();
-    if (after !== undefined && !(session && (await isLastSaid(session, after)))) return false;
-    // After the wait, without one of their own.
-    if (task !== undefined && now()?.taskId !== task) return false;
-    return question === undefined || askedQuestionOf(now()) === question;
-  }
-
   /**
-   * The same of a message that waited in its sender's line, without a wait: it was asked when it got in line. Its answer
-   * closed the question there, so that is not asked again.
+   * Whether what the message was written to is still there: the task, and the question it answers. After its sender's line
+   * the question is not asked again, its answer closed it when it got in line; the answer it goes on from is looked at by
+   * where the thread stood then, for the conversation takes a wait to read.
    */
-  private isStillMeantAfterTheLine(event: MessageEvent, { task, after, turn }: NonNullable<MessageEvent['meantFor']>) {
-    const key = this.resolveFollowupSessionKey(event);
-    const session = key ? this.claudeHandler.getSessionByKey(key) : undefined;
+  private isStillMeant(
+    event: MessageEvent,
+    { task, after, question, turn }: NonNullable<MessageEvent['meantFor']>,
+    fromTheLine: boolean,
+  ): boolean {
+    const session = this.sessionOfEvent(event);
     if (task !== undefined && session?.taskId !== task) return false;
-    return after === undefined || (turn !== undefined && this.lastTurnOf(event) === turn);
+    if (!fromTheLine) return question === undefined || askedQuestionOf(session) === question;
+    return after === undefined || (turn !== undefined && this.standsAt(event) === turn);
   }
 
-  /** The number of the last turn that began in the message's thread. */
-  private lastTurnOf(event: MessageEvent): number | undefined {
+  /** Whether `after` is the last thing said in the message's task, which is still the same one after the reading. */
+  private async isStillLast(event: MessageEvent, after: string): Promise<boolean> {
+    const session = this.sessionOfEvent(event);
+    return !!session && (await isLastSaid(session, after)) && this.sessionOfEvent(event) === session;
+  }
+
+  private sessionOfEvent(event: MessageEvent): ConversationSession | undefined {
     const key = this.resolveFollowupSessionKey(event);
-    return key ? this.followupDispatcher?.snapshot(key).turnEpoch : undefined;
+    return key ? this.claudeHandler.getSessionByKey(key) : undefined;
+  }
+
+  /** Where the message's thread stands: its last turn, and its rollbacks. */
+  private standsAt(event: MessageEvent): string | undefined {
+    const key = this.resolveFollowupSessionKey(event);
+    const epoch = key ? this.followupDispatcher?.snapshot(key).turnEpoch : undefined;
+    if (epoch === undefined) return undefined;
+    const { pendingRewind, contextRewinds } = this.sessionOfEvent(event) ?? {};
+    return [epoch, pendingRewind?.requestedAt ?? '', contextRewinds?.length ?? 0].join(':');
   }
 
   /** What the message was written to has passed: it does not go in, and the thread that shows it says so. */

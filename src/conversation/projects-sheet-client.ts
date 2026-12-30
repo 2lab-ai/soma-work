@@ -304,6 +304,7 @@ function tsForget(taskId, ids) {
 function tsKept(taskId) {
   var kept = tsStored(taskId);
   var known = _ts.sending[taskId] || (_ts.sending[taskId] = []);
+  var over = [];
   // It did arrive: the conversation has it.
   var posts = (_ts.talks[taskId] && _ts.talks[taskId].posts) || [];
   kept.sending.forEach(function (s) {
@@ -312,8 +313,10 @@ function tsKept(taskId) {
     // The files themselves are gone with the page.
     var item = { id: s.id, asks: s.asks || s.id, text: s.text, at: Number(s.at) || Date.now(), from: s.from, files: [], lost: names, moved: s.moved === true, by: _ts.me, state: 'failed', error: names.length ? '보냈는지 확인하지 못했습니다. 작업에 없으면 파일을 다시 붙여 보내 주세요' : '보냈는지 확인하지 못했습니다' };
     tsHeld(item, (_ts.talks[taskId] || {}).held);
-    known.push(item);
+    if (item.state === 'answered') over.push(item.id);
+    else known.push(item);
   });
+  tsForget(taskId, over);
   return { text: kept.text, files: [] };
 }
 // Who is here is known only a moment after the page: what they had written comes back then, beside what they write already.
@@ -353,7 +356,8 @@ function tsSay(text, files, from) {
   if (!t || tsShut(t)) return;
   tsNote('', '');
   // The same words again, with their files: under the number they had, so that they are taken once.
-  var again = tsStored(t.taskId).again;
+  // A next step is not what was given back to be written again: that keeps its number.
+  var again = from ? null : tsStored(t.taskId).again;
   if (again) tsStore(t.taskId, function (kept) { kept.again = null; });
   var same = !!again && again.text === text && tsNames(again.files) === tsNames((files || []).map(function (f) { return f.name; }));
   var id = same ? again.id : chNewId();
@@ -630,7 +634,7 @@ function tsChoiceText(c, recommended) {
   return '<strong>' + esc(c.label) + (recommended ? ' <span class="ui-chip is-sm">추천</span>' : '') + '</strong>' + (c.description ? '<span>' + esc(c.description) + '</span>' : '');
 }
 function tsOwn(name, at) {
-  return '<label class="ts-choice"><input type="radio" name="' + name + '" value="' + TS_OWN + '"><span><input type="text" class="ui-input" data-own="' + at + '" maxlength="1000" placeholder="직접 입력" aria-label="직접 입력"></span></label>';
+  return '<label class="ts-choice"><input type="radio" name="' + name + '" value="' + TS_OWN + '"><span><input type="text" class="ui-input" maxlength="' + (at === 'one' ? 4000 : 1000) + '" data-own="' + at + '" placeholder="' + '직접 입력' + '" aria-label="' + '직접 입력' + '"></span></label>';
 }
 var TS_ON_CARD = {
   goal: '목표를 계속할지 정해야 합니다.',

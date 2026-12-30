@@ -308,7 +308,16 @@ describe('SlackHandler — per-user task queue gate', () => {
         { task: 'task-200.0' },
         () => Object.assign(sessions.get('C123:200.0'), { taskId: 't' }),
       ],
-      ['a turn ran there since', { after: 'b' }, () => vi.spyOn(handlerAny, 'lastTurnOf').mockReturnValue(99)],
+      [
+        'a turn ran there since',
+        { after: 'b' },
+        () => vi.spyOn(handlerAny.followupDispatcher, 'snapshot').mockReturnValue({ turnEpoch: 99 }),
+      ],
+      [
+        'a rollback was asked for since',
+        { after: 'b' },
+        () => Object.assign(sessions.get('C123:200.0'), { pendingRewind: { keptUntil: 1, requestedAt: 5 } }),
+      ],
     ])('%s: it does not go in', async (_name, meantFor, change) => {
       vi.spyOn(turnsLeft, 'isLastSaid').mockResolvedValue(true);
       const a = await startBusy('100.0');
