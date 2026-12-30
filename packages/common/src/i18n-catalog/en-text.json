@@ -2738,6 +2738,7 @@
   "⚠️ 이 스레드에서 고른 체크아웃 `{0}`은 쓰지 않습니다 — 카드가 그 노드에서, 고른 사람의 카드로 시작하지 않았습니다. 카드는 카드 폴더에서 돕니다.": "⚠️ The checkout `{0}` chosen in this thread is not used — the card did not start on that node as the chooser's card. The card works in its card folder.",
   "이 노드의 에이전트는 체크아웃 고르기보다 오래됐습니다 — 그 맥에서 설치 줄(`agent install`)을 다시 실행해 에이전트를 업데이트하세요": "This node's agent is older than checkout choice — run the install line (`agent install`) on that Mac again to update the agent",
   "노드가 오프라인입니다 — 켜진 뒤 다시 해 보세요": "The node is offline — try again once it is on",
+  "⏳ 이 카드의 노드가 아직 연결되지 않았습니다. 다시 연결되면 중단된 작업을 자동으로 이어 갑니다.": "⏳ This card's node is not connected yet. The interrupted work goes on by itself once it is back.",
   "노드가 경로 사실을 답하지 않았습니다 — 잠시 뒤 다시 해 보세요": "The node did not answer the path facts — try again shortly",
   "노드의 답이 불완전합니다 — 그대로 판단하지 않았습니다. 잠시 뒤 다시 해 보세요": "The node's answer is incomplete — nothing was judged on it. Try again shortly",
   "노드의 절대 경로로 씁니다 — `/`로 시작하고 `.` · `..` · 빈 단계 없이 (`~`는 쓰지 않습니다)": "is written as an absolute path on the node — starting with `/`, no `.` · `..` · empty step (no `~`)",

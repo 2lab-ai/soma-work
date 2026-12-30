@@ -637,9 +637,15 @@ export interface ConversationSession {
    * its due time (`pendingRetryAt`): which attempt of how many, and the first
    * line of the error behind it. Recorded where the retry is armed; persisted
    * and cleared together with `pendingRetryAt`, so a retry re-armed after a
-   * restart (#351) still reads "HH:MM 자동 재개 · 시도 n/3".
+   * restart (#351) still reads "HH:MM 자동 재개 · 시도 n/3". `stoppedAgents`: the subagents a restart stopped, of a
+   * resume that never reached the model — its retry names them again.
    */
-  pendingRetryDetail?: { attempt?: number; maxAttempts?: number; reason?: string };
+  pendingRetryDetail?: {
+    attempt?: number;
+    maxAttempts?: number;
+    reason?: string;
+    stoppedAgents?: import('./session/agent-registry').StoppedAgentRef[];
+  };
   /**
    * The error the last turn ended on, until a turn completes or the
    * conversation is reset (`/new`, `/renew`): its first line (secrets masked,

@@ -21,6 +21,7 @@ import { isAdminUser } from './admin-utils';
 import type { NodeTurnsPort } from './agent-runtime/node-placement';
 import {
   type CheckoutCard,
+  cardNodeState,
   checkoutHolder,
   checkoutTakenText,
   hasRunOnNode,
@@ -122,6 +123,8 @@ export type NodeDispatch =
        * reads then says what became of the request (review round 3), not `reason`.
        */
       readonly notStarted?: true;
+      /** Nothing is wrong but that the card's node is not connected: the same turn runs once it is back. */
+      readonly nodeAway?: true;
     };
 
 async function servicesPort(): Promise<NodeTurnsPort> {
@@ -166,6 +169,7 @@ export async function resolveNodeDispatch(
         kind: 'refused',
         reason:
           '노드가 오프라인입니다 — 이 카드는 노드에 고정되어 있어 메인에서 다시 띄우지 않습니다. 노드가 켜진 뒤 다시 보내 주세요',
+        ...(cardNodeState(session) === 'away' ? { nodeAway: true } : {}),
       };
     }
     // Review round 1 of #1571 (V3.4) — before the card's first node turn nothing went to the node: the card may go back

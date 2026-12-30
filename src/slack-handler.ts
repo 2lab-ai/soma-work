@@ -3802,6 +3802,7 @@ export class SlackHandler {
         // Main parity — a synthetic turn that carries its user's own authority: their cron fire, their goal's
         // continuation, the resume of their turn a restart cut. A node card counts it as that user's turn.
         ownerOriginated: ownerOriginatedTurn(event),
+        autoResume: event.routeContext?.autoResume === true && event.routeContext.nodeWaitOver !== true,
         literalPrompt,
         // #785: a dashboard send's ref — survives the text rewrites above (routed continuation,
         // follow-up prompt, directive remainder), so the panel still finds its own instruction.
@@ -4014,6 +4015,7 @@ export class SlackHandler {
       if (retryAfterMs) {
         const currentSession = this.claudeHandler.getSession(activeChannel, activeThreadTs);
         const retryCount = currentSession?.errorRetryCount ?? 0;
+        const nodeAway = (error as { nodeAway?: boolean }).nodeAway === true;
         this.logger.info('Scheduling auto-retry after recoverable error', {
           channelId: activeChannel,
           threadTs: activeThreadTs,
@@ -4034,6 +4036,10 @@ export class SlackHandler {
               : currentSession.errorRetryCount,
             maxAttempts: StreamExecutor.MAX_ERROR_RETRIES,
             reason: retryReasonLine(error),
+            // The refused resume never told the model of the subagents the restart stopped: its retry does.
+            ...(nodeAway && event.routeContext?.stoppedAgents
+              ? { stoppedAgents: event.routeContext.stoppedAgents }
+              : {}),
           };
         }
         // Schedule retry after delay using autoResumeSession pattern; the due
@@ -4043,6 +4049,8 @@ export class SlackHandler {
           Date.now() + retryAfterMs,
           retryAfterMs,
           currentSession?.lastErrorContext,
+          // As after a restart: once the node is there, look once more — a CLI of the cut turn may still be ending there.
+          nodeAway ? { on: 'away', since: Date.now() } : undefined,
         );
         // The idle transition already pushed a board without the retry; push
         // again so the card moves back out of DONE now, not at the next
@@ -4088,6 +4096,8 @@ export class SlackHandler {
       actorUnknown?: boolean;
       /** Main parity — a synthetic turn with its user's own authority (cron fire, goal continuation, resume). */
       ownerOriginated?: boolean;
+      /** The host's own resume (`routeContext.autoResume`). */
+      autoResume?: boolean;
       /** The first turn's text is a goal objective — never an SDK slash command. */
       literalPrompt?: boolean;
       /** #785 — the dashboard send's ref (`event.dashboardClientRef`), recorded on its user turn. */
@@ -4176,6 +4186,7 @@ export class SlackHandler {
       hostTurn: context.hostTurn === true,
       actorUnknown: context.actorUnknown === true,
       ownerOriginated: context.ownerOriginated === true,
+      autoResume: context.autoResume === true,
       literalPrompt: context.literalPrompt === true,
       clientRef: context.clientRef,
       ...(context.promptNotice ? { promptNotice: context.promptNotice } : {}),
@@ -10962,9 +10973,15 @@ export class SlackHandler {
         this.claudeHandler.broadcastSessionUpdate?.(); // the card shows the new time
         return;
       }
+      const stoppedAgents = freshSession.pendingRetryDetail?.stoppedAgents;
+      const again = {
+        ...target,
+        ...(stoppedAgents ? { stoppedAgents } : {}),
+        ...(freshSession.nodePlacement && cardNodeState(freshSession) === 'away' ? { nodeWaitOver: true } : {}),
+      };
       this.clearPendingErrorRetry(freshSession);
       this.claudeHandler.saveSessions();
-      this.autoResumeSession(target, undefined, errorContext)
+      this.autoResumeSession(again, undefined, errorContext)
         .then(() => {
           this.logger.info('Error auto-retry completed', { channelId, threadTs });
         })
@@ -11025,6 +11042,7 @@ export class SlackHandler {
       title?: string;
       workflow?: string;
       stoppedAgents?: StoppedAgentRef[];
+      nodeWaitOver?: boolean;
     },
     notificationTs?: string,
     errorContext?: string,
@@ -11060,7 +11078,11 @@ export class SlackHandler {
       text: resumePrompt,
       synthetic: true,
       skipDispatch: true,
-      routeContext: { autoResume: true },
+      routeContext: {
+        autoResume: true,
+        ...(session.stoppedAgents?.length ? { stoppedAgents: session.stoppedAgents } : {}),
+        ...(session.nodeWaitOver ? { nodeWaitOver: true } : {}),
+      },
     };
     // #966 — resolving is not running: `handleMessage` returns without a turn when the dispatch
     // cannot open, the slot was taken in the same tick, or the fence holds it. The caller is told

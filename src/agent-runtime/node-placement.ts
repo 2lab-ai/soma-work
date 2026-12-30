@@ -165,12 +165,14 @@ export const NODE_TURN_HOOK_TIMEOUT_S = 360;
 /**
  * A placed card cannot run here: no node-turn port on this host, or the placement is damaged. `whole` — the reason is
  * the whole message (#1535, review round 3 of #1571: a card that falls back to main does run on main, so the words do
- * not open with "it does not run on main").
+ * not open with "it does not run on main"). `nodeAway` — the only reason is that the card's node is not connected.
  */
 export class NodeTurnUnavailableError extends Error {
-  constructor(reason: string, options: { readonly whole?: boolean } = {}) {
+  readonly nodeAway: boolean;
+  constructor(reason: string, options: { readonly whole?: boolean; readonly nodeAway?: boolean } = {}) {
     super(options.whole ? reason : `이 카드는 원격 노드에 배치되어 있어 메인에서 실행하지 않습니다 — ${reason}`);
     this.name = 'NodeTurnUnavailableError';
+    this.nodeAway = options.nodeAway === true;
   }
 }
 

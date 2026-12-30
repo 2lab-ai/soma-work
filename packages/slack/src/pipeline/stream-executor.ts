@@ -671,6 +671,8 @@ export interface ExecuteResult {
   turnCollector?: TurnResultCollectorLike;
   /** If set, caller should auto-retry after this many ms (recoverable error). */
   retryAfterMs?: number;
+  /** With `retryAfterMs`: the host's resume was refused because the card's node is not connected — nothing ran. */
+  nodeAway?: boolean;
   /**
    * Auto fallback compact (prompt-too-long emergency recovery): `true` when
    * handleError switched the session to the 1M compact model and expects the
@@ -839,6 +841,8 @@ interface StreamExecuteParams {
    * not "nobody known": a node card runs it as that user's own turn.
    */
   ownerOriginated?: boolean;
+  /** The host's own resume of a cut or failed turn (`routeContext.autoResume`): its text can be made again. */
+  autoResume?: boolean;
   /**
    * The text is a goal objective dispatched as the goal's opening turn: never
    * forward it to the SDK as a local slash command, whatever it starts with.
@@ -3869,6 +3873,10 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         (error as any).failedTurnUser = user;
         if (actorUnknownOf(params)) (error as any).failedTurnActorUnknown = true;
       }
+      // Every node is offline when the bot has just started, until it reconnects. A resume that met that lost nothing
+      // (no person's words, nothing ran): it is tried again, and that retry waits for the node, a day at most
+      // (`nodeRetryWait`) — the resume after that day is not marked `autoResume`, and its refusal stands.
+      if (params.autoResume === true && (error as any)?.nodeAway === true) (error as any).resumesWithNode = true;
       // The reason was set by `RequestCoordinator.abortSession(reason)` —
       // `controller.abort(reason)` surfaces it on `signal.reason`. Used by
       // `handleError` to decide whether to post a "🔴 오류 발생" card for
@@ -3976,6 +3984,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         success: false,
         messageCount: 0,
         retryAfterMs,
+        ...((error as any)?.resumesWithNode === true ? { nodeAway: true } : {}),
         fallbackCompact,
         handled: retryAfterMs === undefined,
       };
@@ -5024,7 +5033,10 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         // Auto-retry only for known recoverable errors.
         // Unknown errors are preserved but not auto-retried — the user
         // decides whether to continue or `/reset`.
-        if (!poolRateLimitHandled && isRecoverable && !failedCompactTurn) {
+        if ((error as any)?.resumesWithNode === true) {
+          // Nothing was tried, so no attempt is spent: a card whose connection dropped three times before still waits.
+          retryAfterMs = StreamExecutor.ERROR_RETRY_DELAY_MS;
+        } else if (!poolRateLimitHandled && isRecoverable && !failedCompactTurn) {
           const retryCount = session.errorRetryCount ?? 0;
           if (retryCount < StreamExecutor.MAX_ERROR_RETRIES) {
             session.errorRetryCount = retryCount + 1;
@@ -5904,6 +5916,10 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       }
 
       return lines.join('\n');
+    }
+
+    if (error?.resumesWithNode === true) {
+      return '⏳ 이 카드의 노드가 아직 연결되지 않았습니다. 다시 연결되면 중단된 작업을 자동으로 이어 갑니다.';
     }
 
     const errorType = this.isSlackApiError(error) ? 'Slack API' : 'Claude SDK';

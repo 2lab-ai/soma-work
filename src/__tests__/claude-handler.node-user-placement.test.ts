@@ -164,6 +164,7 @@ describe('a user’s own node card in the Claude handler', () => {
     const error = await runTurn(session, OWNER);
     expect(error).toBeInstanceOf(NodeTurnUnavailableError);
     expect(error?.message).toContain('오프라인');
+    expect((error as NodeTurnUnavailableError).nodeAway).toBe(true); // a resume may wait for the node (the executor)
     expect(buildStreamOptionsMock).not.toHaveBeenCalled();
     expect(queryMock).not.toHaveBeenCalled();
   });
@@ -177,6 +178,7 @@ describe('a user’s own node card in the Claude handler', () => {
     const error = await runTurn(session, OWNER);
     expect(error).toBeInstanceOf(NodeTurnUnavailableError);
     expect(error?.message).toContain('메인');
+    expect((error as NodeTurnUnavailableError).nodeAway).toBe(false);
     // Review round 3 of #1571 (fable P2): the words say what happened — the request was handed back (not lined up again),
     // and the card does run on main now.
     expect(error?.message).not.toContain('다시 줄을');

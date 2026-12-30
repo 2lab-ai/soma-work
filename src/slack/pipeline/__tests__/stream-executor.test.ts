@@ -5,6 +5,7 @@
 import { receiptIssuedAt } from 'somalib/model-commands/host-receipt';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runAgentStreamFromSdk } from '../../../agent-runtime/claude-code/stream-runner';
+import { NodeTurnUnavailableError } from '../../../agent-runtime/node-placement';
 
 // epic #1023 P4: the executor now consumes `claudeHandler.streamAgentEvents`
 // (neutral AgentStreamEvents) instead of `streamQuery` (SDKMessage). These mocks
@@ -5365,6 +5366,37 @@ describe('stream-executor — epoch guard wiring (issue #688)', () => {
     expect(result.retryAfterMs).toBeUndefined();
     expect(params.session.errorRetryCount).toBe(0);
     expect(params.session.lastTurnError).toEqual({ text: message, at: expect.any(Number) });
+  });
+
+  // 2026-12-28 — every node is offline when the bot has just started: a restart's resume was refused, and the card stood
+  // still until a person wrote.
+  it('a resume refused because its node is away is tried again, and spends no attempt; a person’s message is not', async () => {
+    const run = async (autoResume: boolean) => {
+      // biome-ignore lint/correctness/useYield: the turn is refused before its first event
+      async function* refused(): AsyncGenerator<any> {
+        throw new NodeTurnUnavailableError('노드가 오프라인입니다 — 노드가 켜진 뒤 다시 보내 주세요', {
+          nodeAway: true,
+        });
+      }
+      const say = vi.fn().mockResolvedValue({ ts: 'msg_ts' });
+      const params = { ...createParams(say), autoResume };
+      params.session.errorRetryCount = StreamExecutor.MAX_ERROR_RETRIES; // three drops in a row before the restart
+      const result = await new StreamExecutor(createDeps(refused)).execute(params);
+      await vi.waitFor(() => expect(say).toHaveBeenCalled());
+      return { result, attempts: params.session.errorRetryCount, said: say.mock.calls.map(([m]) => m.text).join() };
+    };
+
+    const resume = await run(true);
+    expect(resume.result).toMatchObject({ success: false, retryAfterMs: 30_000, nodeAway: true, handled: false });
+    expect(resume.attempts).toBe(StreamExecutor.MAX_ERROR_RETRIES);
+    expect(resume.said).toContain('다시 연결되면 중단된 작업을 자동으로 이어 갑니다');
+    expect(resume.said).not.toContain('다시 보내 주세요');
+
+    const person = await run(false);
+    expect(person.result).toMatchObject({ success: false, handled: true });
+    expect(person.result.retryAfterMs).toBeUndefined();
+    expect(person.result.nodeAway).toBeUndefined();
+    expect(person.said).toContain('다시 보내 주세요');
   });
 
   it('a turn that ends on an SDK error result keeps that error — it is no completed turn', async () => {

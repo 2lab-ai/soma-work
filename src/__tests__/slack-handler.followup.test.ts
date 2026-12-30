@@ -2880,6 +2880,87 @@ describe('SlackHandler — follow-up queue host', () => {
       expect(registrySession.goal.phase).toBeUndefined();
     });
 
+    /** 2026-12-28 — a deploy cut three node cards; their resumes met nodes still offline and the cards stood still. */
+    describe('a restart cut the card’s turn and its node is not back yet', () => {
+      const agent = { n: 1, taskId: 'agent-7', type: 'general-purpose' };
+      let runs: any[];
+      let goalDriver: ReturnType<typeof vi.fn>;
+
+      /** The real boot pass, resume, turn and adapter; the executor refuses a turn while the node is away. */
+      const restart = async () => {
+        delete handlerAny.autoResumeSession;
+        delete handlerAny.createAgentSession;
+        runs = [];
+        handlerAny.streamExecutor = {
+          deps: {},
+          execute: vi.fn(async (params: any) => {
+            runs.push({ online, autoResume: params.autoResume, text: params.text });
+            if (online) return { success: true, messageCount: 1 };
+            return params.autoResume
+              ? { success: false, messageCount: 0, retryAfterMs: 30_000, nodeAway: true, handled: false }
+              : { success: false, messageCount: 0, handled: true };
+          }),
+        };
+        registrySession.activityState = 'working';
+        claudeHandler.getAllSessions = vi.fn(() => new Map([[SESSION_KEY, registrySession]]));
+        claudeHandler.getCrashRecoveredSessions = vi.fn(() => [
+          { ...registrySession, sessionKey: SESSION_KEY, shouldAutoResume: true, stoppedAgents: [agent] },
+        ]);
+        claudeHandler.clearCrashRecoveredSessions = vi.fn();
+        handlerAny.app.client = { chat: { postMessage: vi.fn().mockResolvedValue({ ts: '9.9' }) } };
+        goalDriver = vi.fn();
+        handler.setGoalTurnSettledHandler(goalDriver as any);
+        await handler.notifyCrashRecovery();
+        handler.resumeActiveGoals();
+        handler.resumePendingErrorRetries();
+        await vi.advanceTimersByTimeAsync(0);
+      };
+
+      it('goes on by itself once the node is back, with what the restart stopped; the goal is left to it', async () => {
+        online = false;
+        registrySession.goal = { goalId: 'g1', status: 'active', objective: '릴리즈', epoch: 0, continuationCount: 1 };
+        await restart();
+        await vi.advanceTimersByTimeAsync(60 * MIN);
+        expect(runs).toHaveLength(1);
+        expect(registrySession.pendingRetryAt).toBeGreaterThan(Date.now()); // saved: another restart goes on waiting
+        expect(registrySession.goal.phase).toBeUndefined();
+        expect(goalDriver).not.toHaveBeenCalled();
+
+        online = true;
+        await vi.advanceTimersByTimeAsync(10 * MIN);
+        expect(runs.map((r) => r.online)).toEqual([false, true]);
+        expect(runs[1].text).toContain('agent-7');
+        expect(registrySession.pendingRetryAt).toBeUndefined();
+      });
+
+      it('the node is back before the retry is due: it looks once more first — a CLI of the cut turn may still end there', async () => {
+        online = false;
+        await restart();
+        online = true;
+        await vi.advanceTimersByTimeAsync(MIN);
+        expect(runs).toHaveLength(1);
+        await vi.advanceTimersByTimeAsync(MIN);
+        expect(runs).toHaveLength(2);
+      });
+
+      it('gives up after a day: one last try, which the executor may not try again', async () => {
+        online = false;
+        await restart();
+        await vi.advanceTimersByTimeAsync(72 * 60 * MIN);
+        expect(runs.map((r) => r.autoResume)).toEqual([true, false]);
+        expect(registrySession.pendingRetryAt).toBeUndefined();
+      });
+
+      it('a person stopped it while it waited: nothing goes on', async () => {
+        online = false;
+        await restart();
+        handlerAny.noteSessionStop(SESSION_KEY, 'user-stop');
+        online = true;
+        await vi.advanceTimersByTimeAsync(10 * MIN);
+        expect(runs).toHaveLength(1);
+      });
+    });
+
     it('a host restart with the node back already: it looks once more, then starts one turn', async () => {
       registrySession.pendingRetryAt = Date.now() - MIN;
       registrySession.pendingRetrySessionId = registrySession.sessionId;

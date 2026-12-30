@@ -1823,7 +1823,7 @@ export class ClaudeHandler implements TurnSteeringPort {
           }
           throw new NodeTurnUnavailableError(nodeOfflineFallbackText(handed), { whole: handed });
         }
-        throw new NodeTurnUnavailableError(dispatch.reason);
+        throw new NodeTurnUnavailableError(dispatch.reason, { nodeAway: dispatch.nodeAway });
       }
       // A note left by an earlier turn of this session is not this turn's (review round 2 of #1571).
       if (dispatch.kind === 'node' && sessionKey) takeNodeOfflineBeforeSpawn(sessionKey);

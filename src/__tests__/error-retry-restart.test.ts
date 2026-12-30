@@ -75,6 +75,21 @@ describe('#351 persistence: pending error retry survives save/load', () => {
     expect(restored?.pendingRetryTimer).toBeUndefined();
   });
 
+  it('keeps the stopped subagents of a resume that never reached the model, well-formed ones only', () => {
+    const agent = { n: 3, taskId: 'agent-1', type: 'general-purpose', description: 'Build it' };
+    const writer = new SessionRegistry();
+    const session = writer.createSession('U1', 'Tester', 'C1', '171.009');
+    session.sessionId = 'sess-9';
+    session.pendingRetryAt = Date.now() + 60_000;
+    session.pendingRetrySessionId = 'sess-9';
+    session.pendingRetryDetail = { stoppedAgents: [agent, { n: 'x', taskId: 5 } as any, null as any] };
+    writer.saveSessions();
+
+    const reader = new SessionRegistry();
+    reader.loadSessions();
+    expect(reader.getSession('C1', '171.009')?.pendingRetryDetail?.stoppedAgents).toEqual([agent]);
+  });
+
   it('drops the pending retry of a session put to sleep on load (sleepers are never auto-resumed)', () => {
     const sessionsData = [
       {

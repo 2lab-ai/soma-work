@@ -445,6 +445,14 @@ export interface StoppedAgentRef {
   description?: string;
 }
 
+/** A persisted {@link StoppedAgentRef} (disk JSON is untrusted shape). */
+export function isStoppedAgentRef(raw: unknown): raw is StoppedAgentRef {
+  if (!raw || typeof raw !== 'object') return false;
+  const r = raw as Record<string, unknown>;
+  const text = (v: unknown) => v === undefined || typeof v === 'string';
+  return typeof r.n === 'number' && typeof r.taskId === 'string' && text(r.type) && text(r.description);
+}
+
 /** At most this many stopped agents are carried to the resume (the newest). */
 export const STOPPED_AGENTS_MAX = 8;
 
