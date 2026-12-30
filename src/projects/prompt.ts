@@ -46,6 +46,12 @@ export function projectPromptBlock(project: Project, items: readonly MemoryItem[
       'task (it is recorded for you), nor anything secret. The goal, the instructions, and what the owner wrote or ' +
       'pinned are theirs to change: `propose` a change with its reason and go on.',
     'Personal memory is closed in this task: nothing is read from it or saved to it, except the owner’s profile above.',
+    '',
+    '## Git in the sandbox',
+    'Your commands always run in a sandbox, and it refuses every write to `.git/config` and under `.git/hooks` in the ' +
+      'working folder: a plain `git clone` or `git init` there fails. Keep the git folder apart from the start, and git ' +
+      'works as usual in the checkout: `git clone --separate-git-dir=NAME.git URL NAME`, or `git init ' +
+      '--separate-git-dir=NAME.git NAME`.',
     `</${TAG}>`,
   ].join('\n');
 }

@@ -1,17 +1,17 @@
 # loop — projects 구현 드라이브
 
-Status: in-progress · 라운드 1은 닫았다. 실제 Slack 확인만 남았다 · 스펙 = [`../50-project-chat-spec.md`](../50-project-chat-spec.md) · 구조 = [`../51-project-chat-architecture.md`](../51-project-chat-architecture.md) · ssot = [`ssot.md`](ssot.md)
+Status: in-progress · 라운드 1은 닫았다. 실제 Slack은 S9 · S11 · S12만 남았다 · 스펙 = [`../50-project-chat-spec.md`](../50-project-chat-spec.md) · 구조 = [`../51-project-chat-architecture.md`](../51-project-chat-architecture.md) · ssot = [`ssot.md`](ssot.md)
 
 ## 브랜치
 
-`main` ← #1709 `claude/project-thread-tc77co` ← #1712 `claude/projects-stage1` ← `feat/projects-coordinator`(이 드라이브).
-#1712에 고칠 것(W1)은 그 브랜치에 넣고 여기로 합친다. 병합과 배포는 소유자가 정한다.
+`main`에 들어갔다: #1709 · #1712 · #1731(이 드라이브) · #1745(프로젝트 작업은 늘 샌드박스 안에서). 뒤이은 고침은 #1751이다.
+병합과 배포는 소유자가 정한다.
 
 ## 남은 것
 
 | ID | Status | 무엇 | 요구사항 | 끝의 증거 |
 |---|---|---|---|---|
-| W8 | 🚪 | 실제 Slack 워크스페이스에서 S1–S12 · S14 · S15를 한 번 지난다. 배포가 있어야 하고 배포는 소유자가 정한다. 같은 토큰으로 봇 둘을 띄울 수 없다 | 50 §5 §7 | 스레드 링크와 화면 |
+| W8 | 🚪 | 실제 Slack 워크스페이스에서 남은 셋을 지난다: S9(도는 봇을 강제로 죽인다) · S11과 S12(두 번째 사람이 있어야 한다). 나머지는 2026-12-30에 지났다. S10은 한도가 1인 사람으로, S15는 대화가 압축된 뒤로도 한 번 더 본다 | 50 §5 §7 | 스레드 링크와 화면 |
 
 끝난 것은 [`loop.done.md`](loop.done.md)에 있다.
 
@@ -24,4 +24,4 @@ Status: in-progress · 라운드 1은 닫았다. 실제 Slack 확인만 남았�
 
 ## 다음 착수점
 
-소유자가 dev에 배포하면 W8. 통과하면 50과 51을 shipped로 바꾼다.
+W8의 남은 셋을 언제 누구와 할지 소유자가 정한다. 통과하면 50과 51을 shipped로 바꾼다.
