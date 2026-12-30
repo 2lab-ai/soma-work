@@ -437,4 +437,35 @@ describe('ThreadSurface — A24b durable delivery intent for the combined panel'
     expect(persistAndBroadcast).toHaveBeenCalledWith(KEY);
     expect(session.actionPanel?.messageTs).toBe('posted-ts-1');
   });
+
+  it('a thread the bot opened, drawn after a restart before its next turn: its root is edited, no second card', async () => {
+    const revived = makeSession({ threadModel: 'bot-initiated' });
+    const slackApi = makeSlackApi();
+    const surface = new ThreadSurface(makeDeps(revived, slackApi, loadedStore()));
+    await surface.updatePanel(revived, KEY);
+
+    expect(slackApi.posts).toEqual([]);
+    expect(slackApi.updates).toEqual([{ channel: 'C1', ts: '1700.000000' }]);
+    expect(revived.actionPanel?.messageTs).toBe('1700.000000');
+  });
+
+  it('that root is gone: one card takes its place in the thread, and is the one edited from then on', async () => {
+    const revived = makeSession({ threadModel: 'bot-initiated' });
+    const edited: string[] = [];
+    const slackApi = makeSlackApi({
+      updateMessage: vi.fn(async (_channel: string, ts: string) => {
+        if (ts === '1700.000000') {
+          throw Object.assign(new Error('message_not_found'), { data: { error: 'message_not_found' } });
+        }
+        edited.push(ts);
+      }),
+    });
+    const surface = new ThreadSurface(makeDeps(revived, slackApi, loadedStore()));
+    await surface.updatePanel(revived, KEY);
+    revived.title = 'renamed';
+    await surface.updatePanel(revived, KEY);
+
+    expect(slackApi.posts).toHaveLength(1);
+    expect(edited).toEqual(['posted-ts-1']);
+  });
 });

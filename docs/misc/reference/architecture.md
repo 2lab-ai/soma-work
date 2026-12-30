@@ -152,8 +152,9 @@ stream or plan cleanup.
 `StreamExecutor.execute()` keeps surface initialization and initial runtime-status
 updates inside its terminal-cleanup boundary, including setup failures.
 
-Where Slack refuses the status (`AssistantStatusManager.isShown` is false) in a thread the bot opened — its status card
-is the root, so nothing at the tail says the turn runs — `TurnSurface` stands a `WorkingLine` in after three seconds
+Where Slack does not take the status, whatever it answers (`AssistantStatusManager.isShown` is false; no answer counts
+as none after eight seconds), in a thread the bot opened — its status card is the root, so nothing at the tail says the
+turn runs — `TurnSurface` stands a `WorkingLine` in after three seconds
 without content (`working-line.ts`, .prd/49 §5): the step and since when, edited only when the step changed, deleted by
 the first thing the turn shows (`appendText`, tasks, a question, `noteInterleaved`) or by its end. Its ts is kept in
 `actionPanel.workingLineTs`; the session's next turn deletes one a dead process left. A post is noted before it is sent

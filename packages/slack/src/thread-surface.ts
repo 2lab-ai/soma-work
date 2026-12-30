@@ -1235,6 +1235,10 @@ export class ThreadSurface {
 
     let rendered = false;
 
+    // A thread the bot opened: its root is the card, also for a draw that comes before the next turn's `initialize`
+    // (a restart forgets the ts).
+    if (!panelState.messageTs && current.threadModel === 'bot-initiated') panelState.messageTs = current.threadRootTs;
+
     // Try to update existing message
     if (panelState.messageTs) {
       try {
