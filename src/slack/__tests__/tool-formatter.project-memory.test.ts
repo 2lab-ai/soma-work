@@ -48,15 +48,11 @@ describe('ToolFormatter — a save to a project’s memory', () => {
     expect(shown.length).toBeLessThan(120);
   });
 
-  it('calls nobody and links nowhere: a title or a note is shown as it is written', () => {
+  it('calls nobody and links nowhere: a title is shown as it is written', () => {
     const words = '<!channel> <@U0OTHER> <https://example.com|a & b>';
     const plain = '&lt;!channel&gt; &lt;@U0OTHER&gt; &lt;https://example.com|a &amp; b&gt;';
-    const personal = { commandId: 'SAVE_MEMORY', params: { action: 'add', content: '<!here> <@U0OTHER> x' } };
     expect(projectSaveLine(save(words))).toContain(`"${plain}"`);
     expect(projectSaveLine(save(words))).not.toMatch(/<[!@h]/);
-    expect(saveOutcomeOf(RUN, personal)?.(answered('SAVE_MEMORY', { ok: true }))).toContain(
-      '`&lt;!here&gt; &lt;@U0OTHER&gt; x`',
-    );
     // The cut is made before: it leaves no half of an escape.
     expect(projectSaveLine(save(`${'x'.repeat(79)}<!here>`))).toContain(`${'x'.repeat(79)}&lt;..."`);
   });
@@ -172,7 +168,10 @@ describe('ToolFormatter — a save to a project’s memory', () => {
       expect(ToolFormatter.formatToolUse(toolUse(personal), mode), mode).not.toMatch(/기억할 것입니다|likes short/);
     }
     const outcome = saveOutcomeOf(RUN, personal);
-    expect(outcome?.(answered('SAVE_MEMORY', { ok: true }))).toMatch(/`likes short answers`.*기억할 것입니다/);
+    // Others may read the thread: not a word of what is kept of the person.
+    const saved = outcome?.(answered('SAVE_MEMORY', { ok: true })) ?? '';
+    expect(saved).toMatch(/이것을 기억할 것입니다/);
+    expect(saved).not.toMatch(/likes|short/);
     // A project's task has no personal memory; a full one takes no more.
     expect(outcome?.(answered('SAVE_MEMORY', undefined, false))).toBe(MEMORY_SAVE_REFUSED);
     expect(outcome?.(answered('SAVE_MEMORY', { ok: false }))).toBe(MEMORY_SAVE_REFUSED);

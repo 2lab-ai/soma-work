@@ -36,7 +36,7 @@ import { type CapturedLink, linksInText } from './session-link-capture';
 import type { SessionLinks } from './thread-header-builder';
 import { sendMarkdown } from './thread-output';
 import type { EndTurnInfo } from './thread-surface';
-import { isRefusedByMemory, PROJECT_MEMORY_OP, ToolFormatter } from './tool-formatter';
+import { isPersonalSave, isRefusedByMemory, PROJECT_MEMORY_OP, ToolFormatter } from './tool-formatter';
 import { UserChoiceHandler } from './user-choice-handler';
 import { WORK_LOG_RAW_MAX_BYTES, type WorkLogInput } from './work-log';
 
@@ -943,6 +943,8 @@ export class AgentStreamProcessor {
   private toolNamesById = new Map<string, string>();
   /** The calls whose answer the work log leaves out ({@link projectMemoryCall}). */
   private ownersCalls = new Set<string>();
+  /** The calls to personal memory: they answer `ok` to a refusal too. */
+  private memoryCalls = new Set<string>();
   /**
    * Spec 12 — the subagents this turn started (spawn call id → whether it was
    * asked to run in the background), and every agent id seen, so a frame of
@@ -1922,6 +1924,7 @@ export class AgentStreamProcessor {
       this.toolNamesById.set(toolUse.id, toolUse.name);
       const ownersCall = projectMemoryCall(toolUse.name, toolUse.input);
       if (ownersCall) this.ownersCalls.add(toolUse.id);
+      if (isPersonalSave(toolUse.name, toolUse.input)) this.memoryCalls.add(toolUse.id);
       const raw = ownersCall ? undefined : toolInputRaw(toolUse.input);
       const agentId = parentOfCall.get(toolUse.id);
       this.emitWorkLog(context, {
@@ -2397,7 +2400,8 @@ export class AgentStreamProcessor {
       const tool = toolResult.toolName ?? this.toolNamesById.get(toolResult.toolUseId) ?? 'unknown';
       this.toolNamesById.delete(toolResult.toolUseId);
       const ownersCall = this.ownersCalls.has(toolResult.toolUseId);
-      const ok = toolResult.isError !== true && !(ownersCall && isRefusedByMemory(toolResult));
+      const ofMemory = this.memoryCalls.delete(toolResult.toolUseId) || ownersCall;
+      const ok = toolResult.isError !== true && !(ofMemory && isRefusedByMemory(toolResult));
       const agentId = parentOfResult.get(toolResult.toolUseId);
       if (agentId) {
         // The executor skips a subagent's results on the Slack tool surfaces

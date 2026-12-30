@@ -555,6 +555,18 @@ describe('work-log raw — the full tool input and result behind each one-line e
     expect(answered).not.toHaveProperty('raw');
   });
 
+  it.each([true, false])('a write to personal memory is logged as the memory answered it (%s)', async (ok) => {
+    const h = harness(LOG_MINIMAL);
+    const input = { commandId: 'SAVE_MEMORY', params: { action: 'replace', old_text: 'a', content: 'b' } };
+    const text = JSON.stringify({ type: 'model_command_result', ok: true, payload: { ok, message: 'x' } });
+    await run(h, [
+      { type: 'tool_call', toolCallId: 'tu_1', name: 'mcp__model-command__run', input },
+      { type: 'tool_result', toolCallId: 'tu_1', content: [{ type: 'text', text }] },
+      { type: 'result', stopReason: 'end_turn' },
+    ]);
+    expect(h.log.find((e) => e.kind === 'tool_result')).toMatchObject({ ok });
+  });
+
   it('nor is what a task read there, also when its answer comes twice', async () => {
     const h = harness(LOG_MINIMAL);
     const input = { commandId: 'PROJECT_MEMORY', params: { op: 'get', id: 'm-1' } };

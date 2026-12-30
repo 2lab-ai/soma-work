@@ -4,6 +4,7 @@
  */
 
 import { showAside } from '@soma/common/display-lane';
+import { translateText } from '@soma/common/i18n';
 import { Logger } from '@soma/common/logger';
 import type { AgentStreamEventOf } from './agent-stream-types';
 import type { AssistantStatusManager } from './assistant-status-manager';
@@ -259,10 +260,13 @@ export class ToolEventProcessor {
   private mcpHealthMonitor: McpHealthMonitor | null = null;
   private subagentCallIds: Set<string> = new Set();
   /**
-   * Calls that save to a project's memory, until they are answered (one cut off in the middle stays), with what the
-   * thread is told when the save was made.
+   * Calls that save to a memory, until they are answered or their turn is over, with what the thread is told by their
+   * answer.
    */
-  private readonly saves = new Map<string, NonNullable<ReturnType<typeof saveOutcomeOf>>>();
+  private readonly saves = new Map<
+    string,
+    { outcome: NonNullable<ReturnType<typeof saveOutcomeOf>>; turnId?: string }
+  >();
   /**
    * Issue #688 — registry of live `Bash({run_in_background:true})` calls.
    * Populated by `startBackgroundBashTracking`, drained by
@@ -341,7 +345,7 @@ export class ToolEventProcessor {
       // Track tool use ID to name mapping
       this.toolTracker.trackToolUse(toolUse.id, toolUse.name, context.sessionKey);
       const outcome = saveOutcomeOf(toolUse.name, toolUse.input);
-      if (outcome) this.saves.set(toolUse.id, outcome);
+      if (outcome) this.saves.set(toolUse.id, { outcome, turnId: context.turnId });
 
       // Start MCP call tracking for MCP tools
       if (toolUse.name.startsWith('mcp__')) {
@@ -698,7 +702,9 @@ export class ToolEventProcessor {
     context: ToolEventContext,
   ): Promise<void> {
     // Every mode tells of a save to a memory, and only now: until it is answered nothing is saved.
-    const save = this.saves.get(toolResult.toolUseId)?.(toolResult);
+    const told = this.saves.get(toolResult.toolUseId)?.outcome(toolResult);
+    // Said in the reader's language here: a stream takes it as the turn's own words, which nothing translates.
+    const save = told === undefined ? undefined : translateText(told);
     this.saves.delete(toolResult.toolUseId);
     // In compact mode, results are handled via in-place updates — skip separate messages
     const resultMode = getToolResultRenderMode(resolveVerbosityMask(context.logVerbosity));
@@ -885,6 +891,8 @@ export class ToolEventProcessor {
         }
       }
     }
+
+    if (turnId) for (const [id, save] of this.saves) if (save.turnId === turnId) this.saves.delete(id);
 
     if (turnId) {
       const turnCallIds = this.callIdsByTurn.get(turnId);

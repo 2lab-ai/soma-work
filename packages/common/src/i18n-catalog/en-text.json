@@ -1985,7 +1985,6 @@
   "🟢 작업 완료": "🟢 Task done",
   "🤖 Autogoal: 이 지시를 goal로 설정했습니다 — {0}": "🤖 Autogoal: set this instruction as the goal — {0}",
   "🤖 안전 분류기가 위험한 작업만 판단해 자동 승인/질문합니다 (기본).": "🤖 A safety classifier evaluates only risky actions and either auto-approves or asks (default).",
-  "🧠 *'{0}'은(는) 이것(`{1}`)을 기억할 것입니다.*": "🧠 *'{0}' will remember this (`{1}`).*",
   "🧠 *'{0}'은(는) 이것을 기억할 것입니다.*": "🧠 *'{0}' will remember this.*",
   "🧠 *memory 명령어*": "🧠 *memory commands*",
   "🧠 *계층형 메모리 (신규)* — {0}개 페이지": "🧠 *Hierarchical memory (new)* — {0} pages",

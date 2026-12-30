@@ -412,13 +412,21 @@ describe('what is the owner’s', () => {
   }, () => {
     const add = (n: number) => memory.propose('task-a', { target: 'goal', action: 'append', text: `n${n}` });
     for (let n = 0; n < 50; n += 1) expect(add(n).ok).toBe(true);
-    expect(refusal(add(50))).toMatchObject({ reason: 'over-limit', message: expect.stringContaining('50 proposals') });
-    const texts = memory.view().proposals.map((p) => p.text);
-    expect([texts.length, texts[0], texts[49]]).toEqual([50, 'n0', 'n49']);
+    const before = memory.view().proposals;
+    expect(before.map((p) => p.text)).toEqual(Array.from({ length: 50 }, (_each, n) => `n${n}`));
+    const refused = { ok: false, reason: 'over-limit', message: expect.stringContaining('50 proposals') };
+    expect(add(50)).toEqual(refused);
+    expect(memory.view().proposals).toEqual(before);
     // One that is there already is no new one, and an answer makes room.
     expect(add(0).ok).toBe(true);
     memory.settleProposal(memory.view().proposals[0].id);
     expect(add(50).ok).toBe(true);
+  });
+
+  it('a change that changes nothing is no proposal', () => {
+    const item = saved(memory.add(OWNER, fact('one', 'body')));
+    expect(refusal(memory.edit(TASK_A, item.id, item.rev, { title: ' one ' })).message).toContain('already');
+    expect(memory.view().proposals).toEqual([]);
   });
 
   it('the same new title is proposed once, also after the owner has edited the text it leaves alone', () => {

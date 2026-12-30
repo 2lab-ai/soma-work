@@ -365,6 +365,9 @@ export class ProjectMemory {
     const checked = checkedContent({ kind, title, body, pinned: input.pinned });
     if ('reason' in checked) return checked;
     if (by.type === 'task' && (onlySuggests(by) || isOwnersItem(item))) {
+      if (checked.title === item.title && checked.kind === item.kind && checked.body === item.body) {
+        return { ok: false, reason: 'invalid', message: `${id} says exactly this already: nothing to propose` };
+      }
       return this.keepProposal(data, by.taskId, {
         target: { itemId: id },
         action: 'replace',
