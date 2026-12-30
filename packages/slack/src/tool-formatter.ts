@@ -42,6 +42,8 @@ export interface ToolResult {
   isError?: boolean;
   /** The call was a memory's ({@link memoryCallOf}), which its answer does not always say. */
   ofMemory?: true;
+  /** That call by name and by what it does: all that is shown of it. */
+  memoryCall?: string;
 }
 
 export interface TaskToolSummary {
@@ -150,10 +152,10 @@ const MEMORY_OP =
   /^(?:list|get|add|update|replace|remove|propose|search|index|page_(?:upsert|get|remove)|episodic_(?:append|get))$/;
 
 /** The model commands that write to or read a memory, whose words are one person's, and the field that says what they do. */
-const MEMORY_COMMANDS = new Map<unknown, 'op' | 'action'>([
+const MEMORY_COMMANDS = new Map<unknown, 'op' | 'action' | undefined>([
   ['PROJECT_MEMORY', 'op'],
   ['SAVE_MEMORY', 'action'],
-  ['GET_MEMORY', 'action'],
+  ['GET_MEMORY', undefined],
   ['MEMORY', 'op'],
 ]);
 export const isMemoryCommand = (commandId: unknown): boolean => MEMORY_COMMANDS.has(commandId);
@@ -163,9 +165,14 @@ export const isMemoryCommand = (commandId: unknown): boolean => MEMORY_COMMANDS.
  * for any other call.
  */
 export function memoryCallOf(toolName: string, input: any): string | undefined {
-  const field = toolName === MODEL_COMMAND && MEMORY_COMMANDS.get(input?.commandId);
-  if (!field) return undefined;
-  const does = input.params?.[field];
+  if (toolName !== MODEL_COMMAND) return undefined;
+  // One that is not written right is refused, but its words are the same.
+  if (!isMemoryCommand(input?.commandId)) {
+    const { commandId } = input ?? {};
+    return typeof commandId !== 'string' || /memory/i.test(commandId) ? 'MEMORY' : undefined;
+  }
+  const field = MEMORY_COMMANDS.get(input.commandId);
+  const does = field && input.params?.[field];
   return typeof does === 'string' && MEMORY_OP.test(does) ? `${input.commandId} ${does}` : input.commandId;
 }
 
@@ -175,8 +182,9 @@ export function memoryCallOf(toolName: string, input: any): string | undefined {
  * the command looks at it: words where an id belongs are left out here.
  */
 export function withoutMemoryWords(toolName: string, input: any): any {
-  if (!memoryCallOf(toolName, input)) return input;
-  if (input.commandId !== 'PROJECT_MEMORY') return { commandId: input.commandId };
+  const call = memoryCallOf(toolName, input);
+  if (!call) return input;
+  if (input?.commandId !== 'PROJECT_MEMORY') return { commandId: call.split(' ')[0] };
   const { op, id, target } = input.params ?? {};
   const known = (value: unknown, shape: RegExp) => (typeof value === 'string' && shape.test(value) ? value : undefined);
   return {
@@ -926,7 +934,7 @@ export class ToolFormatter {
         }
       }
     } else {
-      formatted += `_[No result content]_`;
+      formatted += toolResult.memoryCall ? `\`${toolResult.memoryCall}\`` : `_[No result content]_`;
     }
 
     return formatted;

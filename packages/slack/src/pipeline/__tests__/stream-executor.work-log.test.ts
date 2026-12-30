@@ -582,6 +582,8 @@ describe('StreamExecutor — a failed model-command call at minimal (spec 10 §3
     const errors = appendWorkLog.mock.calls.flatMap(([, entry]) => (entry.kind === 'error' ? [entry.text] : []));
     expect(errors).toEqual(['❌ MCP UNKNOWN 실패: INVALID_ARGS', '❌ MCP MEMORY 실패: UNREADABLE']);
     expect(JSON.stringify([appendWorkLog.mock.calls, params.say.mock.calls])).not.toContain('PRIVATE WORDS');
+    const posted = params.say.mock.calls.map((call: Array<{ text?: string }>) => call[0]?.text ?? '');
+    expect(posted.filter((text: string) => text.includes('실패'))).toEqual(errors);
   });
 });
 

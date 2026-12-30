@@ -517,10 +517,12 @@ describe('work-log raw — the full tool input and result behind each one-line e
   it.each([
     ['a project’s memory is its owner’s alone', 'PROJECT_MEMORY add', { op: 'add', title: 'the owner only' }],
     ['what is kept of a person is theirs', 'SAVE_MEMORY add', { action: 'add', op: 'get', content: 'the owner only' }],
-    ['what is read back of it too', 'GET_MEMORY', { action: 'the owner only' }],
+    ['what is read back of it too', 'GET_MEMORY', { action: 'remove', note: 'the owner only' }],
+    ['a call that is not written right', 'MEMORY', { content: 'the owner only' }, 'save_memory'],
     ['and their pages', 'MEMORY page_get', { op: 'page_get', id: 'the owner only' }],
-  ])('%s: the call is named with its operation, without words or answer', async (_why, named, params) => {
-    const [commandId] = named.split(' ');
+  ])('%s: the call is named with its operation, without words or answer', async (_why, named, params, commandId = named.split(
+    ' ',
+  )[0]) => {
     const h = harness(LOG_MINIMAL);
     const call = (id: string, commandId: string, params: object): AgentStreamEvent[] => [
       { type: 'tool_call', toolCallId: id, name: 'mcp__model-command__run', input: { commandId, params } },

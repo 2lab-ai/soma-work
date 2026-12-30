@@ -104,6 +104,27 @@ describe('a save to personal memory', () => {
     expect(JSON.stringify([shown, registerCall.mock.calls])).not.toContain('PRIVATE WORDS');
   });
 
+  it('of a whole page says in detail mode what was done, and that it was, without a word of it', async () => {
+    mode = 'detail';
+    const input = { commandId: 'MEMORY', params: { op: 'episodic_append', content: 'PRIVATE WORDS' } };
+    const kept = { commandId: 'MEMORY', ok: true, payload: { ok: true, message: 'PRIVATE WORDS' } } as never;
+    const [shown] = await told(input, kept);
+    expect(shown).toMatch(/^🟢[\s\S]*`MEMORY episodic_append`$/);
+    expect(shown).not.toContain('PRIVATE');
+  });
+
+  it('whose notice Slack did not take is told when the answer comes again', async () => {
+    await processor.handleToolUse([call('tu_lost', 'x')], at('turn-1'));
+    sink.mockResolvedValue(false);
+    const say = vi.fn().mockRejectedValueOnce(new Error('queue_overflow')).mockResolvedValue({ ts: '1.3' });
+    const text = JSON.stringify({ commandId: 'SAVE_MEMORY', ok: true, payload: { ok: true } });
+    for (let n = 0; n < 3; n += 1) {
+      const answer = { toolUseId: 'tu_lost', toolName: RUN, result: [{ type: 'text', text }] };
+      await processor.handleToolResult([answer], { ...at('turn-1'), say }).catch(() => {});
+    }
+    expect(say).toHaveBeenCalledTimes(2);
+  });
+
   it('that forgot something is no memory made', async () => {
     const input = { commandId: 'SAVE_MEMORY', params: { action: 'remove', target: 'user', old_text: 'x' } };
     expect(await told(input, { ok: true, payload: { ok: true } } as never)).toEqual([]);

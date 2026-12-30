@@ -274,7 +274,7 @@ export class ToolEventProcessor {
    */
   private readonly memoryCalls = new Map<
     string,
-    { outcome?: ReturnType<typeof saveOutcomeOf>; turnId?: string; told?: true }
+    { name: string; outcome?: ReturnType<typeof saveOutcomeOf>; turnId?: string; told?: boolean }
   >();
   /**
    * Issue #688 — registry of live `Bash({run_in_background:true})` calls.
@@ -353,9 +353,10 @@ export class ToolEventProcessor {
 
       // Track tool use ID to name mapping
       this.toolTracker.trackToolUse(toolUse.id, toolUse.name, context.sessionKey);
-      if (memoryCallOf(toolUse.name, toolUse.input)) {
+      const memoryCall = memoryCallOf(toolUse.name, toolUse.input);
+      if (memoryCall) {
         const outcome = saveOutcomeOf(toolUse.name, toolUse.input);
-        this.memoryCalls.set(toolUse.id, { outcome, turnId: context.turnId });
+        this.memoryCalls.set(toolUse.id, { name: memoryCall, outcome, turnId: context.turnId });
       }
 
       // Start MCP call tracking for MCP tools
@@ -733,6 +734,7 @@ export class ToolEventProcessor {
       result: toolResult.result,
       isError: toolResult.isError,
       ...(toolResult.ofMemory || call ? { ofMemory: true as const } : {}),
+      ...(call ? { memoryCall: call.name } : {}),
     };
 
     const formatted = save ?? ToolFormatter.formatToolResult(result, duration, this.mcpCallTracker);
@@ -752,7 +754,13 @@ export class ToolEventProcessor {
       });
     }
 
-    await post();
+    try {
+      await post();
+    } catch (error) {
+      // Nobody was told: the answer may come again.
+      if (call) call.told = false;
+      throw error;
+    }
   }
 
   /**

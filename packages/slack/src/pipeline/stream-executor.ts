@@ -6675,7 +6675,8 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
           { kind: 'error', text: `❌ MCP ${command} 실패: ${code}` },
           session,
           context,
-          { logOnly: memory?.told === true },
+          // One that broke off is a lost connection for all one knows: that is said at any verbosity.
+          { logOnly: memory?.told === true, alwaysPost: !parsed },
         );
         continue;
       }
