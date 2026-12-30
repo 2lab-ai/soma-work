@@ -193,6 +193,7 @@ import type { RepoChannelResult } from './new-task-channel';
 import type { NewTaskLaunchResult } from './new-task-launcher';
 import { nextActionsOfTurn } from './next-actions';
 import { readSessionCookie, verifyDashboardTokenRaw } from './oauth';
+import { sendToPage } from './page-socket';
 import {
   type DashboardPermissionRequest,
   pendingPermissionsFor,
@@ -7585,7 +7586,7 @@ export async function registerDashboardRoutes(
       const authContext = request?.authContext;
       const authUntil = wsAuthDeadline(authContext?.mode, request?.headers?.cookie);
       const client: WsClient = {
-        send: (data: string) => socket.send(data),
+        send: (data: string) => sendToPage(socket, data),
         backlog: () => socket.bufferedAmount ?? 0,
         close: () => socket.close(),
         userId: authContext?.userId,
