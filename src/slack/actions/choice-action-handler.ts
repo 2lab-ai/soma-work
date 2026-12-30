@@ -225,7 +225,10 @@ export class ChoiceActionHandler {
 
       if (await this.refuseAnswered(sessionKey, channel, userId, messageTs)) return;
 
-      if (channel && messageTs && this.needsOwnerApproval(session, sessionKey, userId)) {
+      const branch = classifyClick(this.ctx.claudeHandler, { sessionKey, payloadTurnId, messageTs });
+      const waits = !!channel && !!messageTs && this.needsOwnerApproval(session, sessionKey, userId);
+      // An old card's answer is not held for the question that is open now.
+      if (channel && messageTs && waits && branch !== 'stale') {
         await this.holdChoiceForOwner({
           userId,
           channel,
@@ -238,8 +241,6 @@ export class ChoiceActionHandler {
         });
         return;
       }
-
-      const branch = classifyClick(this.ctx.claudeHandler, { sessionKey, payloadTurnId, messageTs });
 
       if (branch === 'stale') {
         this.logger.info('User choice click classified as stale — marking and returning', {

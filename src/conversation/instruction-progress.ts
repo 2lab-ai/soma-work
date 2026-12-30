@@ -93,8 +93,31 @@ function changed(sessionKey: string): void {
   }
 }
 
+/** The stages of the instructions somebody waits for, kept also when the few records of a session have no room for them. */
+const followed = new Map<string, { stage?: InstructionStage; by: number }>();
+
+/** Follow `ref` until `end`: where it is, whatever else is sent to the session meanwhile. */
+export function followInstruction(
+  sessionKey: string,
+  ref: string,
+): { stage(): InstructionStage | undefined; end(): void } {
+  const key = keyOf(sessionKey, ref);
+  const entry = followed.get(key) ?? { by: 0 };
+  entry.by += 1;
+  followed.set(key, entry);
+  return {
+    stage: () => entry.stage,
+    end() {
+      entry.by -= 1;
+      if (entry.by === 0) followed.delete(key);
+    },
+  };
+}
+
 function put(rec: Rec): void {
   const key = keyOf(rec.sessionKey, rec.ref);
+  const entry = followed.get(key);
+  if (entry) entry.stage = rec.stage;
   byRef.delete(key); // re-insert: the newest write is last in line for eviction
   byRef.set(key, rec);
   const refs = (bySession.get(rec.sessionKey) ?? []).filter((r) => r !== rec.ref);
@@ -203,5 +226,6 @@ export function instructionProgressOf(sessionKey: string): InstructionProgress |
 export function resetInstructionProgressForTests(): void {
   byRef.clear();
   bySession.clear();
+  followed.clear();
   listener = undefined;
 }

@@ -1889,6 +1889,16 @@ describe('a task beside the chat', () => {
     expect(posts().pop()).toContain('Go on');
   });
 
+  it('a command that was let in is over: its answer is in the thread', async () => {
+    await openOne({ posts: [] });
+    await write('goal auto');
+    const ref = last().body.requestId;
+    await last().answer(200, { ok: true, pendingApproval: true });
+    server.talks = { t1: { posts: [], held: [{ ref, state: 'answered' }] } };
+    await push({ type: 'task', task: 't1' });
+    expect(posts().join()).not.toContain('goal auto');
+  });
+
   it('what the task stopped before it had says so under it', async () => {
     await openOne({ posts: [asked('a', { mine: true, undelivered: true })] });
     expect(posts().pop()).toContain('받기 전에 멈췄습니다');
@@ -1939,7 +1949,11 @@ describe('a task beside the chat', () => {
     expect(localStorage.getItem(old)).not.toBeNull();
     $('#ch-composer').value = '';
     $('[data-act="chOldTake"]').click();
-    expect([writes, $('#ch-composer').value]).toEqual([[], 'never arrived\n\na draft']);
+    expect([writes, $('#ch-composer').value]).toEqual([[], 'a draft']);
+    // It may have arrived: it goes under the number it had, and when it is pressed.
+    $('[data-act="chResend"]').click();
+    await flush();
+    expect(last().body).toMatchObject({ requestId: 'pj-0a', text: 'never arrived' });
     expect([localStorage.getItem(old), all('[data-act="chOldTake"]')]).toEqual([null, []]);
   });
 

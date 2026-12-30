@@ -95,10 +95,13 @@ function chKept(key) {
 function chOldStore() {
   return 'soma-project-chat:' + _pp.id;
 }
-function chOldWords() {
+function chOld() {
   var kept = chKept(chOldStore());
-  var sending = Array.isArray(kept.sending) ? kept.sending : [];
-  return sending.map(function (s) { return s && s.text; }).concat(kept.text).filter(function (words) { return typeof words === 'string' && !!words; }).join('\n\n');
+  var sending = (Array.isArray(kept.sending) ? kept.sending : []).filter(function (s) { return !!s && typeof s.text === 'string' && !!s.text; });
+  // One that may have arrived keeps its number, or it would be said twice. Without its files it can only be written anew.
+  var again = sending.filter(function (s) { return !s.files && /^pj-[0-9a-f]+$/.test(String(s.id)); });
+  var words = sending.filter(function (s) { return again.indexOf(s) < 0; }).map(function (s) { return s.text; }).concat(typeof kept.text === 'string' ? kept.text : '');
+  return { again: again, text: words.filter(Boolean).join('\n\n') };
 }
 function chOldGone() {
   try { localStorage.removeItem(chOldStore()); } catch (_e) {}
@@ -106,9 +109,14 @@ function chOldGone() {
 }
 PJ_ACTS.chOldTake = function () {
   var box = pjEl('ch-composer');
-  box.value = tsBoth(chOldWords(), box.value || '');
+  var old = chOld();
+  box.value = tsBoth(old.text, box.value || '');
+  old.again.forEach(function (s) {
+    if (!pjFind(_ch.sending, 'id', s.id)) _ch.sending.push({ id: s.id, text: s.text, at: Number(s.at) || Date.now(), files: [], state: 'failed', error: '보냈는지 확인하지 못했습니다' });
+  });
   // Only what is kept here by now is taken from there.
   if (chKeep()) chOldGone();
+  chPaint();
   box.focus();
 };
 PJ_ACTS.chOldDrop = async function () {
@@ -387,7 +395,7 @@ function chPaintField() {
     box._chData = key;
     box.data = data;
   }
-  var old = !_pjMe || ppArchived() || !chOldWords() ? '' : '<p>' + '이 브라우저에 전에 쓰다 만 글이 있습니다. 누가 썼는지는 알 수 없습니다.' + '</p><button type="button" class="ui-btn is-sm" data-act="chOldTake">' + '불러오기' + '</button><button type="button" class="ui-btn is-sm" data-act="chOldDrop">' + '지우기' + '</button>';
+  var old = !_pjMe || ppArchived() || !(chOld().text || chOld().again.length) ? '' : '<p>' + '이 브라우저에 전에 쓰다 만 글이 있습니다. 누가 썼는지는 알 수 없습니다.' + '</p><button type="button" class="ui-btn is-sm" data-act="chOldTake">' + '불러오기' + '</button><button type="button" class="ui-btn is-sm" data-act="chOldDrop">' + '지우기' + '</button>';
   pjPaint(pjEl('ch-about'), old + (ppArchived() || !guest ? '' : admin ? '<p>관리자 모드라서 묻지 않고 바로 답합니다. 지시한 작업의 허락 목록에 내 이름이 올라갑니다.</p>'
     : '<p>프로젝트를 만든 ' + esc(ppOwnerName()) + '님에게 먼저 묻습니다. 허락하면 내 계정과 비용으로 답하고 작업을 시킵니다.</p>' + (_pjAdmin ? peAdminBtn() : '')));
 }

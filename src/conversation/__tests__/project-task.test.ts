@@ -400,7 +400,34 @@ describe('a task of a project, read beside its chat', () => {
         progress.noteInstructionRunEnded(KEY, 'pj-0015', 3);
       });
       expect(await send({ message: '/compact', clientRef: 'pj-0015' })).toEqual([200, { ok: true, answer: 'thread' }]);
-      expect(await send({ message: '/compact', clientRef: 'pj-0015' })).toEqual([200, { ok: true }]);
+      expect(await send({ message: '/compact', clientRef: 'pj-0015' })).toEqual([200, { ok: true, answer: 'thread' }]);
+      expect(taken).toHaveBeenCalledTimes(1);
+    });
+
+    it('that is refused says so, however much else is sent to the task meanwhile', async () => {
+      const progress = await import('../instruction-progress');
+      taken.mockImplementation(async () => {
+        progress.noteInstructionStage(KEY, 'pj-0017', 'refused');
+        for (let n = 0; n < 6; n += 1) progress.noteInstructionStage(KEY, `pj-00a${n}`, 'received');
+      });
+      expect((await send({ clientRef: 'pj-0017' }))[0]).toBe(409);
+    });
+
+    it('from two windows at once under one number, it is given once', async () => {
+      const progress = await import('../instruction-progress');
+      let go = () => {};
+      taken.mockImplementation(async () => {
+        await new Promise<void>((resolve) => (go = resolve));
+        progress.noteInstructionStage(KEY, 'pj-0018', 'queued');
+      });
+      const both = ['request-1', 'request-2'].map((requestId) => send({ clientRef: 'pj-0018', requestId }));
+      await vi.waitFor(() => expect(taken).toHaveBeenCalled());
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      go();
+      expect(await Promise.all(both)).toEqual([
+        [200, { ok: true }],
+        [200, { ok: true }],
+      ]);
       expect(taken).toHaveBeenCalledTimes(1);
     });
 

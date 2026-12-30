@@ -13,6 +13,7 @@ vi.mock('../slack/autoskill-fire', () => ({ buildAutoskillFire: vi.fn(() => null
 import type { FollowupQueueSnapshot } from '@soma/slack/followup-queue';
 import { resetAdminUsersCache } from '../admin-utils';
 import { instructionProgressOf, resetInstructionProgressForTests } from '../conversation/instruction-progress';
+import * as turnsLeft from '../conversation/turns-left';
 import { InstructionApprovals } from '../instruction-approval';
 import { getMetricsEmitter } from '../metrics/event-emitter';
 import { archiveProject, setTaskSessions } from '../projects/lifecycle';
@@ -225,6 +226,9 @@ describe('SlackHandler — a project’s task', () => {
     it('also into a turn that runs', async () => {
       const { end } = await startTurn();
       await handler.handleMessage(message({ ts: '900.012', meantFor: { task: 'task_b' } }), say);
+      // Nor a next step: what runs there is newer than the answer that offered it.
+      vi.spyOn(turnsLeft, 'isLastSaid').mockResolvedValue(true);
+      await handler.handleMessage(message({ ts: '900.013', meantFor: { task: TASK, after: 'turn-1' } }), say);
       expect([steerTurn.mock.calls.length, queued().length]).toEqual([0, 0]);
       await end();
       expect(turn).toHaveBeenCalledTimes(1);

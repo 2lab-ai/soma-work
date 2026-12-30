@@ -174,6 +174,7 @@ import {
   forgetInstructionRefusal,
   type InstructionProgress,
   type InstructionStage,
+  followInstruction,
   instructionStagesOf,
   noteInstructionStage,
 } from './instruction-progress';
@@ -2253,13 +2254,25 @@ function answersAnother(key: string, seen: unknown, reply: FastifyReply): boolea
 /** The owner has said yes, and the words are on their way in: this long at most. */
 const LET_IN_MS = 60_000;
 
-const ON_ITS_WAY: ReadonlySet<InstructionStage> = new Set([
-  'queued',
-  'starting',
-  'delivered',
-  'done',
-  'answered',
-]);
+/** Stages of an instruction that was taken; `followup` has a record of its own (the thread's line). */
+export const ON_ITS_WAY: ReadonlySet<InstructionStage> = new Set(['queued', 'starting', 'delivered', 'done']);
+
+const numbersUnderWay = new Map<string, Promise<unknown>>();
+
+/** One after the other for one number: whoever comes second finds what became of the first. */
+async function inTurn<T>(number: string, run: () => Promise<T>): Promise<T> {
+  const before = numbersUnderWay.get(number);
+  const mine = (async () => {
+    await before?.catch(() => undefined);
+    return run();
+  })();
+  numbersUnderWay.set(number, mine);
+  try {
+    return await mine;
+  } finally {
+    if (numbersUnderWay.get(number) === mine) numbersUnderWay.delete(number);
+  }
+}
 
 /** What became of an instruction that has arrived before under this number, or undefined: it is new. */
 async function sentAlready(
@@ -2267,7 +2280,7 @@ async function sentAlready(
   session: ConversationSession,
   ref: string,
   sender: string | undefined,
-): Promise<{ ok: true; pendingApproval?: true } | undefined> {
+): Promise<{ ok: true; pendingApproval?: true; answer?: 'thread' } | undefined> {
   const held = sender ? heldSendsOf(key, sender).find((each) => each.ref === ref) : undefined;
   if (held?.state === 'asked') return { ok: true, pendingApproval: true };
   // Its owner's yes is no receipt: whether it went in is asked below, once it had the time to.
@@ -2276,6 +2289,7 @@ async function sentAlready(
   }
   // Its turn is on the way: it has left the line, and the conversation does not have it yet.
   const stage = instructionStagesOf(key).find((each) => each.ref === ref)?.stage;
+  if (stage === 'answered') return { ok: true, answer: 'thread' };
   if (stage && ON_ITS_WAY.has(stage)) return { ok: true };
   const waits = _followupHandler?.view(key)?.items ?? [];
   const item = waits.find((each) => each.message.dashboardClientRef === ref);
@@ -4025,12 +4039,18 @@ export function liveTaskOf(sessionKey: string): ConversationSession | undefined 
 export function heldSendsOf(
   sessionKey: string,
   userId: string,
-): { ref: string; state: 'asked' | 'approved' | 'refused' | 'lost'; decidedAt?: number }[] {
+): { ref: string; state: 'asked' | 'approved' | 'refused' | 'lost' | 'answered'; decidedAt?: number }[] {
   const held = userId ? (_instructionApprovals?.sendsOf?.(sessionKey, userId) ?? []) : [];
   if (!held.length) return held;
-  // Let in, and then nothing kept it.
-  const refused = new Set(instructionStagesOf(sessionKey).flatMap(({ ref, stage }) => (stage === 'refused' ? [ref] : [])));
-  return held.map((each) => (each.state === 'approved' && refused.has(each.ref) ? { ...each, state: 'lost' } : each));
+  // Let in, and then nothing kept it, or a command took it and answered in the thread.
+  const stages = new Map(instructionStagesOf(sessionKey).map(({ ref, stage }) => [ref, stage]));
+  const cameTo = { refused: 'lost', answered: 'answered' } as const;
+  return held.map((each) => {
+    const stage = stages.get(each.ref);
+    return each.state === 'approved' && (stage === 'refused' || stage === 'answered')
+      ? { ...each, state: cameTo[stage] }
+      : each;
+  });
 }
 
 export function liveCardOf(
@@ -6343,19 +6363,24 @@ export async function registerDashboardRoutes(
             ...(admin ? { adminMode: true } : {}),
           });
         // #1466 — the chat under this instruction says what the server did with it: taken, or held for the owner.
+        const follows = ref ? followInstruction(originalKey, ref) : undefined;
         noteInstructionStage(originalKey, ref, waits ? 'approval' : 'received');
-        if (_commandHandlerFn) {
-          const meant = {
-            ...(typeof task === 'string' ? { task } : {}),
-            ...(typeof after === 'string' ? { after } : {}),
-          };
-          const opts = Object.keys(meant).length ? { ...admin, ...meant } : admin;
-          // #785: the panel's ref rides along only when there is one (the handler's other callers pass four).
-          if (opts) await _commandHandlerFn(originalKey, message, files.value, sender, ref, opts);
-          else if (ref) await _commandHandlerFn(originalKey, message, files.value, sender, ref);
-          else await _commandHandlerFn(originalKey, message, files.value, sender);
+        try {
+          if (_commandHandlerFn) {
+            const meant = {
+              ...(typeof task === 'string' ? { task } : {}),
+              ...(typeof after === 'string' ? { after } : {}),
+            };
+            const opts = Object.keys(meant).length ? { ...admin, ...meant } : admin;
+            // #785: the panel's ref rides along only when there is one (the handler's other callers pass four).
+            if (opts) await _commandHandlerFn(originalKey, message, files.value, sender, ref, opts);
+            else if (ref) await _commandHandlerFn(originalKey, message, files.value, sender, ref);
+            else await _commandHandlerFn(originalKey, message, files.value, sender);
+          }
+        } finally {
+          follows?.end();
         }
-        const stage = ref ? instructionStagesOf(originalKey).find((each) => each.ref === ref)?.stage : undefined;
+        const stage = follows?.stage();
         if (stage === 'refused') {
           throw new InstructionRefusedError(409, '이 작업의 대기열에 넣지 못했습니다. 하던 일이 끝난 뒤 다시 보내 주세요');
         }
@@ -6369,7 +6394,8 @@ export async function registerDashboardRoutes(
       };
       try {
         // The refusals are asked inside the one run: an instruction that went in is not refused when it is sent again.
-        reply.send(await (requestId ? _onceCommands([sender ?? '', originalKey, requestId], instruct) : instruct()));
+        const send = () => (ref ? inTurn(JSON.stringify([sender, originalKey, ref]), instruct) : instruct());
+        reply.send(await (requestId ? _onceCommands([sender ?? '', originalKey, requestId], send) : send()));
       } catch (error) {
         if (error instanceof InstructionRefusedError) {
           reply.status(error.statusCode).send({ error: error.message });

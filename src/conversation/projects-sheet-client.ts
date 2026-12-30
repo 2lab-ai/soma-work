@@ -73,15 +73,17 @@ function tsMerge(taskId, next) {
   var there = [];
   _ts.sending[taskId] = (_ts.sending[taskId] || []).filter(function (s) {
     tsHeld(s, next.held);
-    if (refs[s.id]) there.push(s.id);
-    return !refs[s.id];
+    // A command that was let in has its answer in the thread: nothing of it comes here.
+    var over = refs[s.id] || s.state === 'answered';
+    if (over) there.push(s.id);
+    return !over;
   });
   tsForget(taskId, there);
 }
 // What became of one that waits, or waited, for the word of the project's owner.
 function tsHeld(s, list) {
   var held = pjFind(list || [], 'ref', s.id);
-  if (held && s.state !== 'sending') s.state = { asked: 'held', refused: 'refused', lost: 'lost' }[held.state] || 'let';
+  if (held && s.state !== 'sending') s.state = { asked: 'held', refused: 'refused', lost: 'lost', answered: 'answered' }[held.state] || 'let';
 }
 // One at a time for a task: asked meanwhile, it is read once more after. Resolves when what is asked for is there.
 function tsLoad(taskId) {
@@ -594,7 +596,7 @@ async function tsPermitRead(t, ask) {
       text = given.command + (Object.keys(rest).length ? '\n\n' + JSON.stringify(rest, null, 2) : '');
     }
   } catch (_e) {}
-  _ts.permits[id] = { text: text, truncated: !!(r.data && r.data.truncated), error: r.ok ? '' : r.error, advice: (r.data && r.data.advice) || null };
+  _ts.permits[id] = { text: text, truncated: !!(r.data && r.data.truncated), error: r.ok && r.data ? '' : r.error || '답을 끝까지 받지 못했습니다', advice: (r.data && r.data.advice) || null };
   tsPaint();
 }
 PJ_ACTS.tsPermitAgain = function () {

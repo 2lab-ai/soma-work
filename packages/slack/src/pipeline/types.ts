@@ -131,7 +131,13 @@ export interface MessageEvent {
    * so also after a wait for somebody's word; not so any more, it does not go in. Set only by the host; dropped from
    * Slack events (`HOST_ONLY_EVENT_FIELDS`).
    */
-  meantFor?: { task?: string; after?: string; question?: string };
+  meantFor?: {
+    task?: string;
+    after?: string;
+    question?: string;
+    /** With `after`: the thread's last turn when it was asked. Another one since, and the answer has passed. */
+    turn?: number;
+  };
   /**
    * #1474 — the message is its owner's answer to a question the model asked (a choice, a form, direct input),
    * handed in by the choice handlers. A follow-up row that holds it says so (`DashboardFollowupItem.answer`), so

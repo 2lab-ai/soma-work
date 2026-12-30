@@ -26,10 +26,11 @@ import {
   type KanbanSession,
   liveCardOf,
   liveTaskOf,
+  ON_ITS_WAY,
   ownerNameOf,
   questionSeen,
 } from './dashboard';
-import { undeliveredRefs } from './instruction-progress';
+import { instructionStagesOf, undeliveredRefs } from './instruction-progress';
 import { type NextAction, nextActionsOfTurn } from './next-actions';
 import type { OnProject, RunOnProject } from './projects-routes';
 import { getConversation, isConversationUnreadable } from './recorder';
@@ -287,6 +288,9 @@ function isLost(
 ): boolean {
   if (state !== 'approved' || Date.now() - decidedAt < NOWHERE_MS) return false;
   const waits = !!sessionKey && getActiveUserTaskQueue()?.queue.waitsAs(sessionKey, ref);
+  // It has left the line and is not on record yet, or it stands in the thread's own.
+  const stage = sessionKey && instructionStagesOf(sessionKey).find((each) => each.ref === ref)?.stage;
+  if (stage && (stage === 'followup' || ON_ITS_WAY.has(stage))) return false;
   return !waits && !turns.some((turn) => turn.clientRef === ref);
 }
 

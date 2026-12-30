@@ -2395,11 +2395,21 @@ export class SlackHandler {
       return;
     }
 
-    // Asked here once more, whoever asked before: it may have waited for a word, for Slack or in a line since.
-    if (event.meantFor && !(await this.isStillMeant(event, event.meantFor))) {
-      this.letGoNodeRequest(nodeHold);
-      await this.refuseOutdated(event);
-      return;
+    // Asked here once more, whoever asked before: it may have waited for a word, for Slack or in a line since. What the
+    // person's line starts has a place, and only the fence below takes it over: no `await` then, or the line would give
+    // the same place to the next one too.
+    if (event.meantFor) {
+      const still = userTaskAdmitted
+        ? this.isStillMeantAfterTheLine(event, event.meantFor)
+        : await this.isStillMeant(event, event.meantFor);
+      if (!still) {
+        this.letGoNodeRequest(nodeHold);
+        await this.refuseOutdated(event);
+        return;
+      }
+      if (event.meantFor.after !== undefined) {
+        event = { ...event, meantFor: { ...event.meantFor, turn: this.lastTurnOf(event) } };
+      }
     }
 
     // Shutdown has begun recording its state: DISPATCHING now would start a
@@ -2463,6 +2473,12 @@ export class SlackHandler {
         : undefined;
     const busy = slotOwner !== undefined;
     const queueable = this.isQueueableFollowup(event);
+    // The answer it goes on from is not the last word: a turn runs that nothing has been recorded of yet.
+    if (busy && event.meantFor?.after !== undefined) {
+      this.letGoNodeRequest(nodeHold);
+      await this.refuseOutdated(event);
+      return;
+    }
     if (busy) {
       // Review round 3 of #1571 — a node request that meets a busy thread is steered, queued behind it or dropped: the
       // line lets go of it first (the follow-up queue keeps it now, or it went into the running turn).
@@ -4845,6 +4861,23 @@ export class SlackHandler {
     // After the wait, without one of their own.
     if (task !== undefined && now()?.taskId !== task) return false;
     return question === undefined || askedQuestionOf(now()) === question;
+  }
+
+  /**
+   * The same of a message that waited in its sender's line, without a wait: it was asked when it got in line. Its answer
+   * closed the question there, so that is not asked again.
+   */
+  private isStillMeantAfterTheLine(event: MessageEvent, { task, after, turn }: NonNullable<MessageEvent['meantFor']>) {
+    const key = this.resolveFollowupSessionKey(event);
+    const session = key ? this.claudeHandler.getSessionByKey(key) : undefined;
+    if (task !== undefined && session?.taskId !== task) return false;
+    return after === undefined || (turn !== undefined && this.lastTurnOf(event) === turn);
+  }
+
+  /** The number of the last turn that began in the message's thread. */
+  private lastTurnOf(event: MessageEvent): number | undefined {
+    const key = this.resolveFollowupSessionKey(event);
+    return key ? this.followupDispatcher?.snapshot(key).turnEpoch : undefined;
   }
 
   /** What the message was written to has passed: it does not go in, and the thread that shows it says so. */

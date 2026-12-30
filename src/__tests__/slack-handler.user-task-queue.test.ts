@@ -11,6 +11,7 @@ vi.mock('../work-queue/host-wait', async (importOriginal) => ({
 }));
 
 import { instructionProgressOf, resetInstructionProgressForTests } from '../conversation/instruction-progress';
+import * as turnsLeft from '../conversation/turns-left';
 import { getMetricsEmitter } from '../metrics/event-emitter';
 import { SlackHandler } from '../slack-handler';
 import { userSettingsStore } from '../user-settings-store';
@@ -249,6 +250,84 @@ describe('SlackHandler — per-user task queue gate', () => {
     expect(panel.waitingForChoice).toBe(false);
     expect(panel.pendingQuestion).toBeUndefined();
     await a.settle();
+  });
+
+  describe('what a message was written to, once its turn in the line comes', () => {
+    const task = (threadTs: string, more: object = {}) =>
+      sessions.set(`C123:${threadTs}`, {
+        ownerId: OWNER,
+        channelId: CHANNEL,
+        threadTs,
+        threadRootTs: threadTs,
+        sessionId: `s-${threadTs}`,
+        taskId: `task-${threadTs}`,
+        ...more,
+      });
+
+    it('is asked without giving its place to the next one: at a limit of one, one starts', async () => {
+      const a = await startBusy('100.0');
+      for (const threadTs of ['200.0', '300.0']) {
+        task(threadTs);
+        await handler.handleMessage(message(threadTs, { meantFor: { task: `task-${threadTs}` } }), vi.fn());
+      }
+      expect(ledger.entries).toHaveLength(2);
+      await a.settle();
+      const gate = deferred<any>();
+      startWithContinuation.mockImplementation(() => gate.promise);
+      queue.release(OWNER);
+      await tick();
+      await tick();
+      expect(started.map(({ sessionKey }) => sessionKey)).toEqual(['C123:200.0']);
+      expect(startWithContinuation).toHaveBeenCalledTimes(2);
+      gate.resolve({ hasPendingChoice: false });
+      await tick();
+    });
+
+    it('an answer goes in though its question closed when it got in line', async () => {
+      const a = await startBusy('100.0');
+      task('200.0', {
+        actionPanel: {
+          waitingForChoice: true,
+          pendingQuestion: { type: 'user_choice', question: 'Which?' },
+          pendingChoice: { turnId: 'turn-1', createdAt: 1 },
+        },
+      });
+      const { actionPanel } = sessions.get('C123:200.0');
+      await handler.handleMessage(message('200.0', { text: '1', meantFor: { question: 'turn-1:1' } }), vi.fn());
+      expect(ledger.entries[0].message).toMatchObject({ questionAnswer: true });
+      Object.assign(actionPanel, { pendingChoice: undefined });
+      await a.settle();
+      queue.release(OWNER);
+      await tick();
+      expect(startWithContinuation).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      [
+        'another task took the thread',
+        { task: 'task-200.0' },
+        () => Object.assign(sessions.get('C123:200.0'), { taskId: 't' }),
+      ],
+      ['a turn ran there since', { after: 'b' }, () => vi.spyOn(handlerAny, 'lastTurnOf').mockReturnValue(99)],
+    ])('%s: it does not go in', async (_name, meantFor, change) => {
+      vi.spyOn(turnsLeft, 'isLastSaid').mockResolvedValue(true);
+      const a = await startBusy('100.0');
+      task('200.0');
+      await handler.handleMessage(message('200.0', { text: 'Merge', meantFor }), vi.fn());
+      expect(ledger.entries).toHaveLength(1);
+      change();
+      const before = startWithContinuation.mock.calls.length;
+      await a.settle();
+      queue.release(OWNER);
+      await tick();
+      expect(started).toHaveLength(1);
+      expect(startWithContinuation).toHaveBeenCalledTimes(before);
+      expect(handlerAny.slackApi.postSystemMessage).toHaveBeenCalledWith(
+        CHANNEL,
+        expect.stringContaining('전하지 않았습니다'),
+        expect.anything(),
+      );
+    });
   });
 
   it('.prd/36 v2 D12 — the same work sent again in a new thread fails fast: nothing starts, its receipt fires', async () => {
