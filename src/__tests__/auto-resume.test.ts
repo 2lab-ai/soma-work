@@ -384,6 +384,7 @@ describe('Auto-Resume: CrashRecoveredSession sessionKey field', () => {
         lastActivity: new Date().toISOString(),
         activityState: 'working',
         state: 'MAIN',
+        linkRefreshGeneration: 3,
       },
     ];
     fs.writeFileSync(path.join(TEST_DIR, 'sessions.json'), JSON.stringify(sessionsData));
@@ -396,9 +397,15 @@ describe('Auto-Resume: CrashRecoveredSession sessionKey field', () => {
     expect(recovered.length).toBe(1);
     expect(recovered[0].sessionKey).toBe('work:C123:1700000000.000100');
     // Which card and which conversation was cut: a restart's resume goes to no other.
-    expect(recovered[0].card).toBe(registry.getSession('C123', '1700000000.000100'));
-    expect(recovered[0].sessionId).toBe(sessionsData[0].sessionId);
-    expect(recovered[0].sessionId).toBeTruthy();
+    const card = registry.getSession('C123', '1700000000.000100');
+    expect(recovered[0].card).toBe(card);
+    expect(recovered[0].generation).toBe(3);
+    // An SDK error that leaves the transcript behind keeps the conversation the user has; `/new` ends it.
+    registry.clearSessionId('C123', '1700000000.000100');
+    expect(card).toMatchObject({ sessionId: undefined, linkRefreshGeneration: 3 });
+    card!.sessionId = 'sess-after';
+    expect(registry.resetSessionContext('C123', '1700000000.000100')).toBe(true);
+    expect(card!.linkRefreshGeneration).toBe(4);
 
     // Cleanup
     fs.rmSync(TEST_DIR, { recursive: true, force: true });

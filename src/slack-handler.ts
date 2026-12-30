@@ -3323,7 +3323,7 @@ export class SlackHandler {
       if (event.routeContext?.autoResume && !this.claudeHandler.getSession(channel, originalThreadTs)) {
         this.logger.info('Resume not started — its card was closed meanwhile', { channel, threadTs: originalThreadTs });
         this.mark(channel, ts, { off: 'eyes' });
-        return { result: 'blocked', reason: 'the card was closed before its resume started' };
+        return { result: 'interrupted', reason: 'the card was closed before its resume started' };
       }
       const sessionResult = await this.sessionInitializer.initialize(
         event,
@@ -5955,7 +5955,7 @@ export class SlackHandler {
     }
     if (notice.type === 'run-settled') {
       // Heard as the slot is let go, not at the chain's end: until then `driven` speaks for the run.
-      if (notice.report.outcome.result === 'error')
+      if (SlackHandler.isGoalResumeFailure(notice.report.outcome))
         this.recovery.wentOn.delete(this.canonicalFollowupKey(notice.sessionKey));
       this.pushBoardForGoalRelease(notice.sessionKey);
       // Rows the run took over were settled with it: repaint what they now say.
@@ -10291,15 +10291,19 @@ export class SlackHandler {
   }
 
   /** The card is not what the load read any more: closed, or its conversation begun anew. */
-  private isAnotherCard({ sessionKey, card, sessionId }: CrashRecoveredSession): boolean {
+  private isAnotherCard({ sessionKey, card, generation }: CrashRecoveredSession): boolean {
     const live = this.claudeHandler.getSessionByKey?.(sessionKey);
-    return !!card && (live !== card || live.sessionId !== sessionId);
+    return !!card && (live !== card || (live.linkRefreshGeneration ?? 0) !== generation);
   }
 
-  /** Nothing is left to resume of a turn the restart cut: a turn since has taken it up, a person stopped it, or closed it. */
+  /**
+   * Nothing is left to resume of a turn the restart cut: a turn since has taken it up (not one that still runs: it may
+   * fail yet), a person stopped it, or closed it.
+   */
   private isCutTurnOver(record: CrashRecoveredSession): boolean {
     const { sessionKey } = record;
-    return this.recovery.wentOn.has(sessionKey) || this.personStoppedSince(sessionKey, 0) || this.isAnotherCard(record);
+    const wentOn = this.recovery.wentOn.has(sessionKey) && !this.occupancy.driven(sessionKey);
+    return wentOn || this.personStoppedSince(sessionKey, 0) || this.isAnotherCard(record);
   }
 
   /**
@@ -10526,8 +10530,8 @@ export class SlackHandler {
         last.add(session);
         continue;
       }
-      // … nor one that was taken up, stopped or closed while its notice was being posted.
-      if (isWorking && this.endCutTurnIfOver(session)) continue;
+      // … nor one that was taken up, stopped or closed while its notice was being posted, or beside a turn that runs.
+      if (isWorking && (this.endCutTurnIfOver(session) || this.occupancy.driven(session.sessionKey))) continue;
 
       // Auto-resume sessions that were actively working (model mid-execution)
       // IMPORTANT: Fire-and-forget — do NOT await handleMessage.
@@ -11240,6 +11244,11 @@ export class SlackHandler {
   /** Expose SlackApiHelper for workspace URL initialization */
   getSlackApi(): SlackApiHelper {
     return this.slackApi;
+  }
+
+  /** A request runs, or the restart's recovery will start one: what a close of the card's epic has to stop. */
+  isRunningOrToBeResumed(sessionKey: string): boolean {
+    return this.requestCoordinator.isRequestActive(sessionKey) || this.recovery.waiting.has(sessionKey);
   }
 
   /** .prd/39 S1 · D1 — the goal loop gate's question: is a turn preparing or running here. */
