@@ -193,6 +193,7 @@ import type { RepoChannelResult } from './new-task-channel';
 import type { NewTaskLaunchResult } from './new-task-launcher';
 import { nextActionsOfTurn } from './next-actions';
 import { readSessionCookie, verifyDashboardTokenRaw } from './oauth';
+import { sendToPage } from './page-socket';
 import {
   type DashboardPermissionRequest,
   pendingPermissionsFor,
@@ -4476,7 +4477,12 @@ function getDateRangeFrom(date: string, period: 'day' | 'week' | 'month'): { sta
 // ── WebSocket broadcast ────────────────────────────────────────────
 
 type WsClient = LiveClient & {
-  send: (data: string) => void;
+  /** `sent`: it has left for the network (page-socket.ts). */
+  send: (data: string, sent?: () => void) => void;
+  /** The board has changed since the last one this socket was sent. */
+  boardDue?: boolean;
+  /** That last one has not left for the network yet. */
+  boardOut?: boolean;
   close: () => void;
   userId?: string;
   isAdmin?: boolean;
@@ -4578,23 +4584,46 @@ let boardPush: ReturnType<typeof setTimeout> | undefined;
 
 /**
  * Something on the board changed: every connected WebSocket client gets the board, once for all changes of the next
- * {@link BOARD_PUSH_DELAY_MS}. Never at once: a turn reports several changes as it starts and ends, and the board of
- * a few hundred cards for a few viewers holds the event loop, and every running turn, for about 80 ms each time.
+ * {@link BOARD_PUSH_DELAY_MS} — or, while its last one is still on its way, once that has left ({@link sendBoard}).
+ * Never at once: a turn reports several changes as it starts and ends, and the board of a few hundred cards for a few
+ * viewers holds the event loop, and every running turn, for about 80 ms each time.
  * Whoever listens without a socket ({@link onBoardChange}) hears at once, and puts its own work together.
  */
 export function broadcastSessionUpdate(): void {
   boardChanged();
-  if (wsClients.size === 0 || boardPush) return;
+  for (const client of wsClients) client.boardDue = true;
+  scheduleBoards();
+}
+
+/** The sockets that can take the board they are due. */
+const boardsToSend = (): WsClient[] => [...wsClients].filter((client) => client.boardDue && !client.boardOut);
+
+function scheduleBoards(): void {
+  if (boardPush || boardsToSend().length === 0) return;
   boardPush = setTimeout(pushBoard, BOARD_PUSH_DELAY_MS);
 }
 
-/** Send the board as it is now to all connected WebSocket clients — each its own view (#1315). */
+/**
+ * A whole board to one socket. The next waits until this one has left: a page that reads slowly gets the newest board
+ * each time it is through with one, never all those in between.
+ */
+function sendBoard(client: WsClient, payload: string): void {
+  client.boardDue = false;
+  client.boardOut = true;
+  client.send(payload, () => {
+    client.boardOut = false;
+    scheduleBoards();
+  });
+}
+
+/** Send the board as it is now to the WebSocket clients that are due one — each its own view (#1315). */
 function pushBoard(): void {
   boardPush = undefined;
-  if (wsClients.size === 0) return;
+  const clients = boardsToSend();
+  if (clients.length === 0) return;
   try {
     const payloadFor = sessionUpdatePayloads(buildKanbanBoard());
-    for (const client of wsClients) {
+    for (const client of clients) {
       // A board that cannot be serialised is not the socket's fault: it stays registered for the next push.
       let payload: string;
       try {
@@ -4604,7 +4633,7 @@ function pushBoard(): void {
         continue;
       }
       try {
-        client.send(payload);
+        sendBoard(client, payload);
         // The whole board replaced the page's cards: the next push of each card is whole again (card-push.ts).
         client.sentCards?.clear();
       } catch {
@@ -7585,7 +7614,7 @@ export async function registerDashboardRoutes(
       const authContext = request?.authContext;
       const authUntil = wsAuthDeadline(authContext?.mode, request?.headers?.cookie);
       const client: WsClient = {
-        send: (data: string) => socket.send(data),
+        send: (data: string, sent?: () => void) => sendToPage(socket, data, sent),
         backlog: () => socket.bufferedAmount ?? 0,
         close: () => socket.close(),
         userId: authContext?.userId,
@@ -7617,7 +7646,7 @@ export async function registerDashboardRoutes(
       try {
         socket.send(JSON.stringify({ type: 'hello', build: dashboardBuildId() }));
         // #1315 — this viewer's board: a private task's card only for its owner and admins.
-        socket.send(JSON.stringify({ type: 'session_update', board: boardForViewer(buildKanbanBoard(), client) }));
+        sendBoard(client, JSON.stringify({ type: 'session_update', board: boardForViewer(buildKanbanBoard(), client) }));
       } catch {
         /* ignore */
       }
