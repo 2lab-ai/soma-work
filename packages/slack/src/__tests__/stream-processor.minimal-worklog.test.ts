@@ -309,13 +309,14 @@ describe('minimal verbosity — narration goes to the work log, Slack gets the f
     expect(h.log.some((e) => e.kind === 'final')).toBe(false);
   });
 
-  // Question-form policy: once the HOST posted a question form this turn, no
-  // withheld narration is promoted onto Slack under it — whatever finalText is.
+  // Question-form policy (.prd/49 D23): the turn's answer reaches Slack beside
+  // the form, as it does the dashboard's conversation; narration does not stand
+  // in for an answer the turn never gave.
   it.each([
-    ['a finalText equal to the withheld segment', FINAL],
-    ['an empty finalText', ''],
-    ['no finalText property', NO_FINAL_TEXT],
-  ] as const)('after a host question form, %s posts nothing', async (_label, finalText) => {
+    ['a finalText equal to the withheld segment is posted', FINAL, [FINAL]],
+    ['an empty finalText posts nothing', '', []],
+    ['no finalText property posts nothing', NO_FINAL_TEXT, []],
+  ] as const)('after a host question form, %s', async (_label, finalText, posted) => {
     const h = harness(LOG_MINIMAL);
     let asked = false;
     h.context.hostChoicePosted = () => asked;
@@ -329,7 +330,7 @@ describe('minimal verbosity — narration goes to the work log, Slack gets the f
       },
     });
 
-    expect(h.appendText).not.toHaveBeenCalled();
+    expect(h.appendText.mock.calls.map((c) => c[1])).toEqual(posted);
     expect(h.say).not.toHaveBeenCalled();
   });
 
@@ -1075,7 +1076,7 @@ describe('what makes the accepted final the terminal segment', () => {
     { type: 'result', stopReason: 'end_turn', finalText: FINAL },
   ];
 
-  it('a host question form reached Slack: A is not posted under it, and no recovery (no transportLeak)', async () => {
+  it('a host question form reached Slack: A is posted beside it, and no recovery (no transportLeak)', async () => {
     const h = harness(LOG_MINIMAL);
     let asked = false;
     h.context.hostChoicePosted = () => asked;
@@ -1086,7 +1087,7 @@ describe('what makes the accepted final the terminal segment', () => {
       },
     });
 
-    expect(h.appendText).not.toHaveBeenCalled();
+    expect(h.appendText.mock.calls.map((c) => c[1])).toEqual([FINAL]);
     expect(h.say).not.toHaveBeenCalled();
     expect(result.transportLeak).toBeUndefined();
     expect(result.guardText).not.toContain(LEAK);

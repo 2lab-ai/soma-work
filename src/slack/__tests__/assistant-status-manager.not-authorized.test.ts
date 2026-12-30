@@ -136,4 +136,42 @@ describe('AssistantStatusManager — not_authorized stops one thread, not the ap
 
     expect(callsFor('1.1')).toBe(2);
   });
+
+  it('isShown: what Slack answered this turn — unknown until it has, and no other failure counts as shown', async () => {
+    expect(manager.isShown('C1', '1.1')).toBeUndefined();
+    slackApi.setAssistantStatus.mockRejectedValueOnce(
+      Object.assign(new Error('feature_disabled'), { data: { error: 'feature_disabled' } }),
+    );
+    await manager.setStatus('C1', '1.1', 'is thinking...');
+    expect(manager.isShown('C1', '1.1')).toBe(false);
+    await manager.setStatus('C1', '1.1', 'is thinking...');
+    expect(manager.isShown('C1', '1.1')).toBe(true);
+    expect(manager.isShown('C2', '2.2')).toBeUndefined();
+
+    // The next turn asks anew; refused outright, it is not shown.
+    manager.bumpEpoch('C1', '1.1');
+    expect(manager.isShown('C1', '1.1')).toBeUndefined();
+    slackApi.setAssistantStatus.mockResolvedValueOnce(undefined).mockRejectedValueOnce(notAuthorized());
+    await manager.setStatus('C1', '1.1', 'is thinking...');
+    await manager.setStatus('C1', '1.1', 'is editing code...');
+    expect(manager.isShown('C1', '1.1')).toBe(false);
+  });
+
+  it("isShown: an earlier turn's late answer says nothing of the new one", async () => {
+    let take!: () => void;
+    slackApi.setAssistantStatus.mockImplementationOnce(() => new Promise<void>((ok) => (take = ok)));
+    const oldTurn = manager.setStatus('C1', '1.1', 'is thinking...');
+    manager.bumpEpoch('C1', '1.1');
+    take();
+    await oldTurn;
+    expect(manager.isShown('C1', '1.1')).toBeUndefined();
+  });
+
+  it('isShown: the app may set no status at all — not shown anywhere', async () => {
+    slackApi.setAssistantStatus.mockRejectedValueOnce(
+      Object.assign(new Error('missing_scope'), { data: { error: 'missing_scope' } }),
+    );
+    await manager.setStatus('C1', '1.1', 'is thinking...');
+    expect(manager.isShown('C2', '2.2')).toBe(false);
+  });
 });

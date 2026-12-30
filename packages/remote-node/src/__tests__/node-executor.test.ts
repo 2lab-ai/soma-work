@@ -98,9 +98,11 @@ const CLIS = {
     process.stdout.write(JSON.stringify({ pids: [Number(pid)] }) + '\\n');
     setInterval(() => {}, 1000);`,
   setsidSleep: `
-    // A grandchild that left for a session of its own (detached = setsid), then the CLI leaves.
+    // A grandchild that left for a session of its own (detached = setsid); the CLI leaves at stdin EOF.
     const child = require('node:child_process').spawn('sleep', ['70'], { detached: true, stdio: 'ignore' });
-    setTimeout(() => process.stdout.write(JSON.stringify({ pids: [child.pid] }) + '\\n', () => process.exit(0)), 300);`,
+    process.stdout.write(JSON.stringify({ pids: [child.pid] }) + '\\n');
+    process.stdin.resume();
+    process.stdin.on('end', () => process.exit(0));`,
   setsidDaemon: `
     // A daemon (a non-system program, as a dev server would be) that called setsid and keeps the turn's env; the CLI
     // leaves at once, so no watch sees it under the CLI.
@@ -179,7 +181,7 @@ beforeAll(() => {
   fs.mkdirSync(path.join(dir, NO_SYSCALL_BIN));
   fs.writeFileSync(
     path.join(dir, NO_SYSCALL_BIN, 'perl'),
-    '#!/bin/sh\necho "The syscall function is unimplemented at -e line 1." >&2\nexit 255\n',
+    '#!/bin/sh\n: >> "$0.ran"\necho "The syscall function is unimplemented at -e line 1." >&2\nexit 255\n',
     { mode: 0o755 },
   );
 });
@@ -274,6 +276,29 @@ interface Session {
   stderrBytes(): number;
   exit(): Extract<Frame, { type: 'exit' }> | undefined;
   closed(): boolean;
+}
+
+/**
+ * No process carries the turn's marker. For a test about another way a process is found (the session, the watch): the
+ * real marker scan reads every process of this machine, and a program of someone else that starts meanwhile and hides
+ * its environment (a browser's crash helper, an updater) leaves it incomplete — the exit is then rightly unconfirmed.
+ */
+const noneMarked = async (): Promise<number[]> => [];
+
+/** The real process list, and whether one so far has shown `pid` under `parent`: a test waits until the watch has seen a child of the CLI. */
+function listing(): {
+  readonly shown: (pid: number, parent: number) => boolean;
+  readonly listProcesses: () => Promise<ProcessRow[]>;
+} {
+  const seen = new Set<string>();
+  return {
+    shown: (pid, parent) => seen.has(`${pid} ${parent}`),
+    listProcesses: async () => {
+      const rows = await processTableAsync();
+      for (const row of rows) seen.add(`${row.pid} ${row.ppid}`);
+      return rows;
+    },
+  };
 }
 
 function serve(
@@ -422,7 +447,7 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
   it('makes a missing working folder inside its work root, then runs the CLI there', async () => {
     const root = fs.mkdtempSync(path.join(dir, 'root-'));
     const cwd = path.join(root, 'user', 'session-1');
-    const session = serve('envDump', { workRoot: root });
+    const session = serve('envDump', { workRoot: root, findMarked: noneMarked });
     session.main.send(spawnFrame(cwd));
     session.main.send({ type: 'stdin-end' });
     await until(() => session.exit(), 10_000, 'exit');
@@ -1254,7 +1279,11 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
       const saved = process.env.PATH;
       process.env.PATH = `${path.join(dir, NO_SYSCALL_BIN)}${path.delimiter}${saved ?? ''}`;
       try {
-        const session = serve('sessionLeaver', { watchMs: 60_000, baseEnv: { PATH: saved ?? '/usr/bin:/bin' } });
+        const session = serve('sessionLeaver', {
+          watchMs: 60_000,
+          baseEnv: { PATH: saved ?? '/usr/bin:/bin' },
+          findMarked: noneMarked,
+        });
         session.main.send(spawnFrame(dir));
         await until(() => session.stdout().includes('pids'), 10_000, 'pids');
         const { pids } = JSON.parse(session.stdout()) as { pids: number[] };
@@ -1263,6 +1292,27 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
         expect(session.exit()).toMatchObject({ type: 'exit', code: 0, signal: null, cleared: true });
         expect(session.aliveAt.get('exit')).toBe(false);
         expect(session.events.map((e) => e.type)).not.toContain('cleanup-blind');
+      } finally {
+        process.env.PATH = saved;
+      }
+    },
+  );
+
+  it.runIf(process.platform === 'darwin')(
+    'no lookup of a turn runs the Perl that comes first on PATH — the marker scan included',
+    async () => {
+      const saved = process.env.PATH;
+      const ran = path.join(dir, NO_SYSCALL_BIN, 'perl.ran');
+      fs.rmSync(ran, { force: true });
+      process.env.PATH = `${path.join(dir, NO_SYSCALL_BIN)}${path.delimiter}${saved ?? ''}`;
+      try {
+        // Every lookup is the real one. Not asked here: `cleared`, which another program of this machine can withhold.
+        const session = serve('echo', { baseEnv: { PATH: saved ?? '/usr/bin:/bin' } });
+        session.main.send(spawnFrame(dir));
+        session.main.send({ type: 'stdin-end' });
+        await until(() => session.exit(), 15_000, 'exit');
+        expect(session.exit()).toMatchObject({ type: 'exit', code: 0 });
+        expect(fs.existsSync(ran)).toBe(false);
       } finally {
         process.env.PATH = saved;
       }
@@ -1281,7 +1331,7 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
   });
 
   it('ends the whole session after a normal exit — a grandchild in its own group that no watch saw — before it reports the exit', async () => {
-    const session = serve('sessionLeaver', { watchMs: 60_000 });
+    const session = serve('sessionLeaver', { watchMs: 60_000, findMarked: noneMarked });
     session.main.send(spawnFrame(dir));
     await until(() => session.stdout().includes('pids'), 10_000, 'pids');
     const { pids } = JSON.parse(session.stdout()) as { pids: number[] };
@@ -1295,7 +1345,7 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     'kill',
     'lost channel',
   ] as const)('the %s path ends the whole session too, before any exit is reported', async (how) => {
-    const session = serve('sessionHolder', { watchMs: 60_000, killGraceMs: 300 });
+    const session = serve('sessionHolder', { watchMs: 60_000, killGraceMs: 300, findMarked: noneMarked });
     session.main.send(spawnFrame(dir));
     await until(() => session.stdout().includes('pids'), 10_000, 'pids');
     const { pids } = JSON.parse(session.stdout()) as { pids: number[] };
@@ -1324,11 +1374,15 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
   });
 
   it('a setsid grandchild the watch saw is ended before the exit says cleared', async () => {
-    const session = serve('setsidSleep', { watchMs: 100 });
+    const { shown, listProcesses } = listing();
+    const session = serve('setsidSleep', { watchMs: 100, findMarked: noneMarked, listProcesses });
     session.main.send(spawnFrame(dir));
     await until(() => session.stdout().includes('pids'), 10_000, 'pids');
     const { pids } = JSON.parse(session.stdout()) as { pids: number[] };
     session.watchAlive(pids[0]);
+    const cli = (session.events.find((e) => e.type === 'spawned') as { pid: number }).pid;
+    await until(() => shown(pids[0], cli), 10_000, 'the watch to see the grandchild under the CLI');
+    session.main.send({ type: 'stdin-end' });
     await until(() => session.exit(), 15_000, 'exit');
     expect(session.exit()).toMatchObject({ cleared: true });
     expect(session.aliveAt.get('exit')).toBe(false);
@@ -1400,10 +1454,13 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     started.add(bystander.pid as number);
     let cli = 0;
     let first = true;
+    let shown = false;
     const session = serve('echo', {
       watchMs: 50,
+      findMarked: noneMarked,
       listProcesses: async () => {
         const rows = await processTableAsync();
+        if (cli !== 0) shown = true;
         // While the CLI runs the bystander's pid shows up under it; afterwards it is "another" process (new start).
         const fake = first
           ? { pid: bystander.pid as number, ppid: cli, state: 'S', started: 'earlier', command: 'sleep 71' }
@@ -1417,7 +1474,7 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
       5_000,
       'spawned',
     );
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    await until(() => shown, 10_000, 'the watch to see the bystander under the CLI');
     first = false;
     session.main.send({ type: 'stdin-end' });
     await until(() => session.exit(), 15_000, 'exit');
@@ -1437,9 +1494,7 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
         await new Promise((resolve) => setTimeout(resolve, 400));
         return scans >= 6 ? [] : [sid + 1_000_000];
       },
-      // The scans are counted here, not the host's processes: another program's unreadable orphan that starts meanwhile
-      // (a browser's crash helper, an updater) makes the real marker scan incomplete, and the exit unconfirmed.
-      findMarked: async () => [],
+      findMarked: noneMarked,
     });
     session.main.send(spawnFrame(dir));
     await until(() => session.stdout().includes('pids'), 10_000, 'pids');
@@ -1450,12 +1505,15 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
 
   it('a noted descendant that is now an unreaped zombie does not hold the session', async () => {
     let cli = 0;
-    const session = serve('lateDaemon', {
+    let shown = false;
+    const session = serve('echo', {
       watchMs: 100,
-      listProcesses: async () => [
-        ...(await processTableAsync()),
-        { pid: 2_000_000_002, ppid: cli, state: 'Z', started: 'once', command: '(zombie)' },
-      ],
+      findMarked: noneMarked,
+      listProcesses: async () => {
+        const rows = await processTableAsync();
+        if (cli !== 0) shown = true;
+        return [...rows, { pid: 2_000_000_002, ppid: cli, state: 'Z', started: 'once', command: '(zombie)' }];
+      },
     });
     session.main.send(spawnFrame(dir));
     cli = await until(
@@ -1463,6 +1521,7 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
       5_000,
       'spawned',
     );
+    await until(() => shown, 10_000, 'the watch to see the zombie under the CLI');
     session.main.send({ type: 'stdin-end' });
     await until(() => session.exit(), 20_000, 'exit');
     expect(session.exit()).toMatchObject({ cleared: true });
@@ -1491,8 +1550,10 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
   });
 
   it('a marker scan that fails still ends what the other scans know — a noted setsid grandchild — and says cleared:false', async () => {
+    const { shown, listProcesses } = listing();
     const session = serve('setsidSleep', {
       watchMs: 100,
+      listProcesses,
       findMarked: async () => {
         throw new Error('environment of pid 4242 unreadable: scan incomplete');
       },
@@ -1501,6 +1562,9 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     await until(() => session.stdout().includes('pids'), 10_000, 'pids');
     const { pids } = JSON.parse(session.stdout()) as { pids: number[] };
     session.watchAlive(pids[0]);
+    const cli = (session.events.find((e) => e.type === 'spawned') as { pid: number }).pid;
+    await until(() => shown(pids[0], cli), 10_000, 'the watch to see the grandchild under the CLI');
+    session.main.send({ type: 'stdin-end' });
     await until(() => session.exit(), 15_000, 'exit');
     expect(session.exit()).toMatchObject({ cleared: false });
     expect(session.aliveAt.get('exit')).toBe(false);
@@ -1972,7 +2036,7 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
   }, 40_000);
 
   it('what a descendant writes late in the cleanup grace still reaches the main side, before the exit', async () => {
-    const session = serve('lastWords', { killGraceMs: 3_000 });
+    const session = serve('lastWords', { killGraceMs: 3_000, findMarked: noneMarked });
     session.main.send(spawnFrame(dir));
     await until(() => session.stdout().includes('child ready'), 10_000, 'the child to be ready');
     session.main.send({ type: 'stdin-end' });
