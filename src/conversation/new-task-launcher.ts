@@ -121,6 +121,8 @@ export interface NewTaskLaunchDeps {
    * Returns the unregister.
    */
   onStartRefused(sessionKey: string, refused: (notice: string) => void): () => void;
+  /** Keep the thread just opened for a project's new task from other work until it started. Returns what ends it. */
+  keepThread(sessionKey: string): () => void;
   handleMessage(event: NewTaskEvent, say: NewTaskSay): Promise<unknown>;
   makeSay(channel: string, threadTs: string): NewTaskSay;
   sleep?(ms: number): Promise<void>;
@@ -189,6 +191,22 @@ export async function launchNewTask(
   submission: NewTaskSubmission,
   deps: NewTaskLaunchDeps,
 ): Promise<NewTaskLaunchResult> {
+  let letGo: (() => void) | undefined;
+  try {
+    return await launch(userId, submission, deps, (sessionKey) => {
+      if (submission.projectId) letGo = deps.keepThread(sessionKey);
+    });
+  } finally {
+    letGo?.();
+  }
+}
+
+async function launch(
+  userId: string,
+  submission: NewTaskSubmission,
+  deps: NewTaskLaunchDeps,
+  opened: (sessionKey: string) => void,
+): Promise<NewTaskLaunchResult> {
   const { channelId: channel } = submission;
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const acceptTimeoutMs = deps.acceptTimeoutMs ?? 10_000;
@@ -216,6 +234,8 @@ export async function launchNewTask(
     logger.error('New task: root message failed', { channel, userId, error: reason(error) });
   }
   if (!rootTs) throw new NewTaskError(502, 'Slack 채널에 작업 스레드를 만들지 못했습니다');
+  const sessionKey = deps.getSessionKey(channel, rootTs);
+  opened(sessionKey);
   if (onHeader) {
     // The task runs without its echo (the session gets the instruction, the dashboard shows it) —
     // and does not wait on it for long.
@@ -278,7 +298,6 @@ export async function launchNewTask(
     },
   };
   if (files.length > 0) event.files = files;
-  const sessionKey = deps.getSessionKey(channel, rootTs);
 
   // No session ever comes of a refused start: whoever asked is told so instead of waiting for it.
   let refused: string | undefined;

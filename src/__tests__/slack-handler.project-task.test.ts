@@ -533,6 +533,87 @@ describe('SlackHandler — a project’s task', () => {
     });
   });
 
+  describe('a thread whose new task of a project has not started yet', () => {
+    const NOT_YET =
+      '⏳ 이 스레드에서 시작할 작업이 아직 시작하지 않아서 이 메시지는 실행하지 않았습니다. 작업이 시작한 뒤에 다시 보내 주세요.';
+    const started = () => inner.sessionInitializer.initialize;
+    let task: any;
+
+    beforeEach(() => {
+      task = session;
+      session = undefined;
+      started().mockImplementation(async () => {
+        session = task;
+        return {
+          session,
+          sessionKey: KEY,
+          isNewSession: true,
+          userName: 'Someone',
+          workingDirectory: '/tmp/work',
+          abortController: new AbortController(),
+          halted: false,
+        };
+      });
+    });
+    const lineWith = (entry: Record<string, unknown>) => {
+      inner.userTaskQueue = {
+        gate: vi.fn(() => ({ action: 'run' })),
+        takeAdmission: vi.fn(() => true),
+        dropSession: vi.fn(),
+        waitingEntryFor: vi.fn((key: string) => (key === KEY ? entry : undefined)),
+      };
+    };
+
+    it('while it is opened: nobody’s words start other work there, and they are told; the task itself starts', async () => {
+      const letGo = handler.keepThreadForNewTask(KEY);
+      for (const user of [OTHER, OWNER]) await handler.handleMessage(message({ user }), say);
+      expect(started()).not.toHaveBeenCalled();
+      expect(told()).toEqual([NOT_YET, NOT_YET]);
+
+      await handler.handleMessage(message({ ts: '900.011', projectId: project.id }), say);
+      expect(turn).toHaveBeenCalledTimes(1);
+      letGo();
+    });
+
+    it('a start that did not come gives the thread back', async () => {
+      handler.keepThreadForNewTask(KEY)();
+      await handler.handleMessage(message(), say);
+      expect(started()).toHaveBeenCalledTimes(1);
+      expect(told()).not.toContain(NOT_YET);
+    });
+
+    it('while it waits in its owner’s line: the owner’s next words go behind it, anyone else’s start nothing', async () => {
+      lineWith({ id: 't1', userId: OWNER, message: { projectId: project.id } });
+      await handler.handleMessage(message({ user: OTHER }), say);
+      expect(inner.userTaskQueue.gate).not.toHaveBeenCalled();
+      expect(told()).toEqual([NOT_YET]);
+      await handler.handleMessage(message({ ts: '900.012' }), say);
+      expect(inner.userTaskQueue.gate).toHaveBeenCalledTimes(1);
+    });
+
+    it('an ordinary task that waits in line keeps its thread open to others, as before', async () => {
+      lineWith({ id: 't1', userId: OWNER, message: {} });
+      await handler.handleMessage(message({ user: OTHER }), say);
+      expect(inner.userTaskQueue.gate).toHaveBeenCalledTimes(1);
+      expect(told()).not.toContain(NOT_YET);
+    });
+
+    it('while the project’s owner is asked for it: their own words there start nothing either', async () => {
+      await handler.handleMessage(message({ user: OTHER, projectId: project.id }), say);
+      expect(approvals.newTaskWaiting(KEY)).toEqual({ projectId: project.id });
+      await handler.handleMessage(message({ ts: '900.012' }), say);
+      expect(started()).not.toHaveBeenCalled();
+      expect(told()).toEqual([NOT_YET]);
+    });
+
+    it('a command that only answers still answers', async () => {
+      handler.keepThreadForNewTask(KEY);
+      inner.commandRouter = { classifyText: () => 'control' };
+      await handler.handleMessage(message({ user: OTHER, text: 'help' }), say);
+      expect(told()).not.toContain(NOT_YET);
+    });
+  });
+
   describe('stopped with its project (haltTask)', () => {
     const goal = () => ({
       goalId: 'g1',

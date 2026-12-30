@@ -6,8 +6,9 @@ import { launchNewTask, type NewTaskLaunchDeps } from '../new-task-launcher';
 
 const PROJECT = 'p-0123456789abcdef';
 
-async function launch(change: Partial<NewTaskSubmission> = {}, starts = true) {
-  const handleMessage = vi.fn(async () => {});
+async function launch(change: Partial<NewTaskSubmission> = {}, starts = true, fake: Partial<NewTaskLaunchDeps> = {}) {
+  const steps: string[] = [];
+  const handleMessage = vi.fn(async () => void steps.push('start'));
   const postMessage = vi.fn(async (..._message: unknown[]) => ({ ts: '1792735000.000100' }));
   const deps = {
     postMessage,
@@ -18,10 +19,15 @@ async function launch(change: Partial<NewTaskSubmission> = {}, starts = true) {
     getSessionKey: (channel: string, threadTs: string) => `${channel}:${threadTs}`,
     hasSession: () => starts && handleMessage.mock.calls.length > 0,
     onStartRefused: () => () => {},
+    keepThread: (sessionKey: string) => {
+      steps.push(`keep ${sessionKey}`);
+      return () => void steps.push('let go');
+    },
     handleMessage,
     makeSay: () => async () => ({ ts: 'say' }),
     sleep: async () => {},
     acceptTimeoutMs: 50,
+    ...fake,
   } as unknown as NewTaskLaunchDeps;
   const submission: NewTaskSubmission = {
     requestId: 'req-0123456789',
@@ -35,9 +41,10 @@ async function launch(change: Partial<NewTaskSubmission> = {}, starts = true) {
     attachments: [],
     ...change,
   };
-  const result = await launchNewTask('U0OWNER1', submission, deps);
+  const result = await launchNewTask('U0OWNER1', submission, deps).catch((error: Error) => ({ steps, error }) as never);
+  if ('error' in result) return { steps } as never;
   expect(handleMessage).toHaveBeenCalledTimes(1);
-  return { result, event: (handleMessage.mock.calls as unknown[][])[0][0], root: postMessage.mock.calls[0] };
+  return { steps, result, event: (handleMessage.mock.calls as unknown[][])[0][0], root: postMessage.mock.calls[0] };
 }
 
 describe('launchNewTask in a project', () => {
@@ -76,5 +83,16 @@ describe('launchNewTask in a project', () => {
       dashboardClientRef: 'o-0123456789abcdef',
       routeContext: { skipAutoBotThread: true, userTaskSameWorkOk: true, projectLetInBy: 'U0OWNER2' },
     });
+  });
+
+  it('its thread is kept for it from the first post until it started, or did not', async () => {
+    const kept = 'keep C0WORK:1792735000.000100';
+    expect((await launch({ projectId: PROJECT })).steps).toEqual([kept, 'start', 'let go']);
+    const attachments = [{ name: 'a.txt' }] as unknown as NewTaskSubmission['attachments'];
+    const uploadFiles = async () => {
+      throw new Error('no upload');
+    };
+    expect((await launch({ projectId: PROJECT, attachments }, true, { uploadFiles })).steps).toEqual([kept, 'let go']);
+    expect((await launch()).steps).toEqual(['start']);
   });
 });

@@ -2525,6 +2525,18 @@ export class SlackHandler {
       return;
     }
 
+    if (this.waitsForItsTask(event, sessionKey)) {
+      this.logger.info('A message in the thread of a project’s task that has not started: not run', { sessionKey });
+      this.show('project thread notice', () =>
+        this.slackApi.postSystemMessage(
+          event.channel,
+          '⏳ 이 스레드에서 시작할 작업이 아직 시작하지 않아서 이 메시지는 실행하지 않았습니다. 작업이 시작한 뒤에 다시 보내 주세요.',
+          { threadTs: event.thread_ts || event.ts },
+        ),
+      );
+      return;
+    }
+
     // #1535 (RN-3) — where this turn runs, decided once, before the gate: a card on its owner's own node is outside the
     // task-queue limit (D5); a new card's first turn goes to the node its owner chose (`routeContext.nodeRun`, which the
     // session initializer applies before the turn); a node offline before the first turn makes it a main card (V3.4).
@@ -4372,6 +4384,29 @@ export class SlackHandler {
   }
 
   private readonly startRefusalWaiters = new Map<string, (notice: string) => void>();
+
+  /** A thread was just opened for a project's new task ({@link waitsForItsTask}). Returns what gives it back. */
+  keepThreadForNewTask(sessionKey: string): () => void {
+    this.openingThreads.add(sessionKey);
+    return () => void this.openingThreads.delete(sessionKey);
+  }
+
+  private readonly openingThreads = new Set<string>();
+
+  /**
+   * A thread made for a project's new task is that task's until it starts: while it is opened, while it waits in its
+   * owner's line, and while the project's owner is asked for it. Other words would start ordinary work there first, and
+   * the project's would then join it: outside the project, maybe outside the sandbox (#1758). The words of whoever
+   * waits in line go behind their task, as ever.
+   */
+  private waitsForItsTask(event: MessageEvent, sessionKey: string): boolean {
+    if (event.projectId !== undefined || event.synthetic) return false;
+    if (this.claudeHandler.getSessionByKey?.(sessionKey)) return false;
+    if (this.openingThreads.has(sessionKey)) return true;
+    const waiting = this.userTaskQueue?.waitingEntryFor?.(sessionKey);
+    if (waiting?.message?.projectId !== undefined) return waiting.userId !== event.user;
+    return this.instructionApprovals?.newTaskWaiting(sessionKey) !== undefined;
+  }
 
   /** The new card `sessionKey` may not start (see {@link onStartRefused}): its waiter, once. Never throws. */
   private noteStartRefused(sessionKey: string, notice: string): void {

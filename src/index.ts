@@ -1436,6 +1436,7 @@ async function start() {
         !!claudeHandler.getSessionRegistry().getSessionByKey(sessionKey) ||
         !!getActiveUserTaskQueue()?.queue.waitingEntryFor(sessionKey),
       onStartRefused: (sessionKey, refused) => slackHandler.onStartRefused(sessionKey, refused),
+      keepThread: (sessionKey) => slackHandler.keepThreadForNewTask(sessionKey),
       listUserSessions: (userId) => {
         const out: Array<{ channelId: string; lastActivity: number }> = [];
         for (const session of claudeHandler.getAllSessions().values()) {
