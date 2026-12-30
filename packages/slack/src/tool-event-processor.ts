@@ -4,7 +4,6 @@
  */
 
 import { showAside } from '@soma/common/display-lane';
-import { translateText } from '@soma/common/i18n';
 import { Logger } from '@soma/common/logger';
 import type { AgentStreamEventOf } from './agent-stream-types';
 import type { AssistantStatusManager } from './assistant-status-manager';
@@ -18,7 +17,7 @@ import {
 } from './pipeline/background-task-tracker';
 import type { ReactionManager } from './reaction-manager';
 import { extractTaskIdFromResult } from './stream-processor';
-import { saveOutcomeOf, ToolFormatter, type ToolResult } from './tool-formatter';
+import { isMemoryAnswer, isRefusedByMemory, saveOutcomeOf, ToolFormatter, type ToolResult } from './tool-formatter';
 import type { ToolTracker } from './tool-tracker';
 
 export interface McpCallStats {
@@ -260,12 +259,12 @@ export class ToolEventProcessor {
   private mcpHealthMonitor: McpHealthMonitor | null = null;
   private subagentCallIds: Set<string> = new Set();
   /**
-   * Calls that save to a memory, until they are answered or their turn is over, with what the thread is told by their
-   * answer.
+   * Calls that save to a memory, until their turn is over, with what the thread is told by their answer: once, however
+   * often it comes.
    */
   private readonly saves = new Map<
     string,
-    { outcome: NonNullable<ReturnType<typeof saveOutcomeOf>>; turnId?: string }
+    { outcome: NonNullable<ReturnType<typeof saveOutcomeOf>>; turnId?: string; told?: true }
   >();
   /**
    * Issue #688 — registry of live `Bash({run_in_background:true})` calls.
@@ -558,7 +557,9 @@ export class ToolEventProcessor {
 
       // Issue #816 — propagate isError so the tracker entry flips to
       // `failed` instead of `completed` when the SDK reports a failure.
-      const duration = this.endMcpTracking(toolResult.toolUseId, context.sessionKey, toolResult.isError === true);
+      // A memory answers a refusal without an error.
+      const failed = toolResult.isError === true || (isMemoryAnswer(toolResult) && isRefusedByMemory(toolResult));
+      const duration = this.endMcpTracking(toolResult.toolUseId, context.sessionKey, failed);
 
       if (this.mcpHealthMonitor && toolResult.toolName?.startsWith('mcp__')) {
         const health = this.mcpHealthMonitor;
@@ -702,10 +703,10 @@ export class ToolEventProcessor {
     context: ToolEventContext,
   ): Promise<void> {
     // Every mode tells of a save to a memory, and only now: until it is answered nothing is saved.
-    const told = this.saves.get(toolResult.toolUseId)?.outcome(toolResult);
-    // Said in the reader's language here: a stream takes it as the turn's own words, which nothing translates.
-    const save = told === undefined ? undefined : translateText(told);
-    this.saves.delete(toolResult.toolUseId);
+    const call = this.saves.get(toolResult.toolUseId);
+    if (call?.told) return;
+    if (call) call.told = true;
+    const save = call?.outcome(toolResult);
     // In compact mode, results are handled via in-place updates — skip separate messages
     const resultMode = getToolResultRenderMode(resolveVerbosityMask(context.logVerbosity));
     if (!save && (resultMode === 'compact' || resultMode === 'hidden')) return;

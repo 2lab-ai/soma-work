@@ -14,6 +14,7 @@ registerDisplayCatalog('en', JSON.parse(readFileSync(CATALOG, 'utf8')));
 describe('a save to personal memory', () => {
   let processor: ToolEventProcessor;
   let sink: ReturnType<typeof vi.fn>;
+  let completeCall: ReturnType<typeof vi.fn>;
   const at = (turnId: string): ToolEventContext => ({
     channel: 'C1',
     threadTs: '1.1',
@@ -29,28 +30,61 @@ describe('a save to personal memory', () => {
   });
 
   beforeEach(() => {
-    const display = { registerCall: vi.fn(), completeCall: vi.fn(), flushSession: vi.fn(async () => {}) };
-    const calls = { startCall: () => 'call_1', endCall: () => null, getStats: () => undefined };
-    processor = new ToolEventProcessor(new ToolTracker(), display as never, calls as never);
+    completeCall = vi.fn();
+    const display = { registerCall: vi.fn(), completeCall, flushSession: vi.fn(async () => {}) };
+    const tracker = { startCall: () => 'call_1', endCall: () => null, getStats: () => undefined };
+    processor = new ToolEventProcessor(new ToolTracker(), display as never, tracker as never);
     sink = vi.fn(async () => true);
     processor.setToolResultSink(sink as never);
   });
 
-  async function save(content: unknown, ok: boolean): Promise<string> {
-    await processor.handleToolUse([call('tu_1', content)], at('turn-1'));
-    const text = JSON.stringify({ type: 'model_command_result', ok: true, payload: { ok, message: 'x' } });
-    const result = [{ type: 'text', text }];
-    await processor.handleToolResult([{ toolUseId: 'tu_1', toolName: RUN, result }], at('turn-1'));
-    return sink.mock.calls.pop()?.[1] as string;
+  let calls = 0;
+  /** One call and its answer, which comes twice; what the thread was told of it. */
+  async function told(input: object, answer: { ok: boolean } & object, isError = false): Promise<string[]> {
+    calls += 1;
+    sink.mockClear();
+    completeCall.mockClear();
+    const id = `tu_${calls}`;
+    await processor.handleToolUse([{ id, name: RUN, input }], at('turn-1'));
+    expect(sink).not.toHaveBeenCalled();
+    const text = JSON.stringify({ type: 'model_command_result', commandId: 'SAVE_MEMORY', ...answer });
+    for (let n = 0; n < 2; n += 1) {
+      const result = [{ type: 'text', text }];
+      await processor.handleToolResult([{ toolUseId: id, toolName: RUN, result, isError }], at('turn-1'));
+    }
+    expect(sink.mock.calls.every(([turnId]) => turnId === 'turn-1')).toBe(true);
+    return sink.mock.calls.map(([, words]) => words);
   }
+  const save = (content: unknown, ok: boolean) =>
+    told(call('', content).input, { ok: true, payload: { ok, message: 'x' } } as never);
 
   it('is told without a word of it, in the language of whoever reads the stream', async () => {
-    expect(await save('PRIVATE WORDS', true)).toMatch(/^🧠 .*은\(는\) 이것을 기억할 것입니다\.\*$/);
-    expect(await runWithDisplayLang('en', () => save('PRIVATE WORDS', true))).toMatch(/^🧠 .*will remember this\.\*$/);
+    expect(await save('PRIVATE WORDS', true)).toEqual([
+      expect.stringMatching(/^🧠 .*은\(는\) 이것을 기억할 것입니다\.\*$/),
+    ]);
+    expect(await runWithDisplayLang('en', () => save('PRIVATE WORDS', true))).toEqual([
+      expect.stringMatching(/^🧠 .*will remember this\.\*$/),
+    ]);
   });
 
-  it('of what is no text is refused by the command, and the turn goes on', async () => {
-    expect(await runWithDisplayLang('en', () => save({ toString: 1 }, false))).toBe('⚠️ *Could not remember this*');
+  it('that was refused is told once, whether the memory or the command refused it, and its row is no success', async () => {
+    const refused = ['⚠️ *기억하지 못했습니다*'];
+    expect(await save('there already', false)).toEqual(refused);
+    expect(completeCall).toHaveBeenLastCalledWith('call_1', null, true);
+    // No text at all, and a project's task: the command itself says no, as an error.
+    for (const code of ['INVALID_ARGS', 'CONTEXT_ERROR']) {
+      expect(await told(call('', { toString: 1 }).input, { ok: false, error: { code } } as never, true)).toEqual(
+        refused,
+      );
+    }
+  });
+
+  it('to a project keeps its title as it is: only the label is in the reader’s language', async () => {
+    const input = { commandId: 'PROJECT_MEMORY', params: { op: 'add', kind: 'fact', title: '작업 중' } };
+    const saved = { commandId: 'PROJECT_MEMORY', ok: true, payload: { ok: true } } as never;
+    expect(await runWithDisplayLang('en', () => told(input, saved))).toEqual([
+      '🧠 *Saved to project memory:* "작업 중"',
+    ]);
   });
 
   it('that was never answered goes with its turn, and one of another turn stays', async () => {

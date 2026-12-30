@@ -2400,7 +2400,7 @@ export class AgentStreamProcessor {
       const tool = toolResult.toolName ?? this.toolNamesById.get(toolResult.toolUseId) ?? 'unknown';
       this.toolNamesById.delete(toolResult.toolUseId);
       const ownersCall = this.ownersCalls.has(toolResult.toolUseId);
-      const ofMemory = this.memoryCalls.delete(toolResult.toolUseId) || ownersCall;
+      const ofMemory = this.memoryCalls.has(toolResult.toolUseId) || ownersCall;
       const ok = toolResult.isError !== true && !(ofMemory && isRefusedByMemory(toolResult));
       const agentId = parentOfResult.get(toolResult.toolUseId);
       if (agentId) {

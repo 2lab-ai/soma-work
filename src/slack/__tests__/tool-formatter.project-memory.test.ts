@@ -176,6 +176,13 @@ describe('ToolFormatter — a save to a project’s memory', () => {
     expect(outcome?.(answered('SAVE_MEMORY', undefined, false))).toBe(MEMORY_SAVE_REFUSED);
     expect(outcome?.(answered('SAVE_MEMORY', { ok: false }))).toBe(MEMORY_SAVE_REFUSED);
     expect(translateText(MEMORY_SAVE_REFUSED, 'en')).toBe('⚠️ *Could not remember this*');
+    // One that could not forget is a failure, without the words it looked for.
+    const missing = ToolFormatter.formatToolResult(
+      answered('SAVE_MEMORY', { ok: false, message: 'No entry matches likes tea' }),
+      1200,
+    );
+    expect(missing).toContain('🔴');
+    expect(missing).not.toContain('likes tea');
     const forgets = { commandId: 'SAVE_MEMORY', params: { action: 'remove', old_text: 'likes' } };
     expect(saveOutcomeOf(RUN, forgets)).toBeUndefined();
   });

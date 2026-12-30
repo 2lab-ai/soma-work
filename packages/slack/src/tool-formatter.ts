@@ -1,6 +1,7 @@
 /**
  * Tool formatting utilities for Slack bot
  */
+import { t, tr } from '@soma/common/i18n';
 import { redactMemoryText } from '@soma/common/logger';
 import { escapeSlackMrkdwn } from './mrkdwn-escape';
 import type { RenderMode } from './output-flags';
@@ -70,7 +71,7 @@ const MODEL_COMMAND = 'mcp__model-command__run';
  * What the thread is told of a save to personal memory once it was made. Without a word of it: others may read the
  * thread, and what is kept of a person is theirs.
  */
-const memoryLine = (): string => `🧠 *'${_botDisplayName}'은(는) 이것을 기억할 것입니다.*`;
+const memoryLine = (): string => tr`🧠 *'${_botDisplayName}'은(는) 이것을 기억할 것입니다.*`;
 
 /**
  * What the thread is told of a save to a project's memory once it was made ({@link projectSaveOutcome}): its title. The
@@ -80,8 +81,8 @@ const memoryLine = (): string => `🧠 *'${_botDisplayName}'은(는) 이것을 �
 export function projectSaveLine(input: any): string {
   const given = input?.params?.title;
   const title = redactMemoryText(typeof given === 'string' ? given : '').replace(/[`\s]+/g, ' ');
-  // Quoted: the display translation leaves a line alone when it ends in a Korean value.
-  return `🧠 *프로젝트 메모리에 저장:* "${escapeSlackMrkdwn(ToolFormatter.truncateString(title, 80))}"`;
+  // Its label in the reader's language; the title stays as the owner will find it.
+  return tr`🧠 *프로젝트 메모리에 저장:* "${escapeSlackMrkdwn(ToolFormatter.truncateString(title, 80))}"`;
 }
 
 /** It was not made. Without its title: others may read the thread, and the owner has not taken the words. */
@@ -103,19 +104,17 @@ export const MEMORY_SAVE_REFUSED = '⚠️ *기억하지 못했습니다*';
 
 /**
  * What the thread is told of a call that saves to a memory, by its answer and not before it: until then nothing is
- * saved. Undefined for any other call.
+ * saved. In the reader's language: a stream takes it as the turn's own words, which nothing translates. Undefined for
+ * any other call.
  */
 export function saveOutcomeOf(
   toolName: string,
   input: any,
 ): ((answer: Pick<ToolResult, 'result' | 'isError'>) => string) | undefined {
-  if (isProjectSave(toolName, input)) {
-    const line = projectSaveLine(input);
-    return (answer) => projectSaveOutcome(line, answer);
-  }
+  if (isProjectSave(toolName, input)) return (answer) => t(projectSaveOutcome('', answer)) || projectSaveLine(input);
   // One that forgets something remembers nothing.
   if (!isPersonalSave(toolName, input) || input.params?.action === 'remove') return undefined;
-  return (answer) => (isDoneByMemory(answer) ? memoryLine() : MEMORY_SAVE_REFUSED);
+  return (answer) => (isDoneByMemory(answer) ? memoryLine() : t(MEMORY_SAVE_REFUSED));
 }
 
 /** Whether a project's memory did not take a call: neither done nor kept as a proposal. The command answers without an error. */
@@ -160,10 +159,10 @@ function withoutMemoryWords(toolName: string, input: any): any {
   };
 }
 
-/** Whether a tool's answer is a project memory's: `{"type":"model_command_result","commandId":"PROJECT_MEMORY",…`. */
-function isProjectMemoryAnswer(toolName: string | undefined, result: unknown): boolean {
+/** Whether a tool's answer is a memory's: `{"type":"model_command_result","commandId":"PROJECT_MEMORY",…`. */
+export function isMemoryAnswer({ toolName, result }: Pick<ToolResult, 'toolName' | 'result'>): boolean {
   if (toolName !== MODEL_COMMAND) return false;
-  return textsOf(result).some((text) => /^\s*\{[^{]*"commandId":\s*"PROJECT_MEMORY"/.test(text));
+  return textsOf(result).some((text) => /^\s*\{[^{]*"commandId":\s*"(?:PROJECT|SAVE)_MEMORY"/.test(text));
 }
 
 /** The texts of a tool's answer: one string, or a list of parts. */
@@ -830,7 +829,7 @@ export class ToolFormatter {
     mcpCallTracker?: McpCallStatsReader,
   ): string | null {
     const { toolName, result } = toolResult;
-    const ofProjectMemory = isProjectMemoryAnswer(toolName, result);
+    const ofMemory = isMemoryAnswer(toolResult);
 
     let serverName = 'unknown';
     let actualToolName = 'unknown';
@@ -841,7 +840,7 @@ export class ToolFormatter {
       actualToolName = parts.slice(2).join('__') || toolName;
     }
 
-    const statusIcon = toolResult.isError || (ofProjectMemory && isRefusedByMemory(toolResult)) ? '🔴' : '🟢';
+    const statusIcon = toolResult.isError || (ofMemory && isRefusedByMemory(toolResult)) ? '🔴' : '🟢';
     let formatted = `${statusIcon} *MCP Result: ${serverName} → ${actualToolName}*`;
 
     if (duration !== null && duration !== undefined) {
@@ -856,7 +855,7 @@ export class ToolFormatter {
     }
     formatted += '\n';
 
-    if (result && !ofProjectMemory) {
+    if (result && !ofMemory) {
       if (typeof result === 'string') {
         const truncated = result.length > 1000 ? result.substring(0, 1000) + '...' : result;
 
