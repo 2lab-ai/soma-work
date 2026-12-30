@@ -279,6 +279,7 @@ function ppShowTab() {
 }
 function ppTab(id, focus) {
   _pp.tab = id;
+  _pp.rowMoved = false;
   // Where the chat has a place of its own, its tab is the tasks'.
   var shown = id === 'chat' && PP_WIDE.matches ? 'tasks' : id;
   pjEl('pp').setAttribute('data-tab', shown);
@@ -342,7 +343,7 @@ function ppInit() {
   // Once the menu has closed and given the focus back to its button: there the dialog gives it back in turn.
   pjEl('pp-menu').addEventListener('ui-select', function (e) { setTimeout(PJ_ACTS[e.detail.value], 0); });
   pjEl('pp-tabs').addEventListener('keydown', function (e) {
-    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    if ((e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
     // The row would scroll by itself as well, away from the tab that is chosen.
     e.preventDefault();
     ppStep(e.key === 'ArrowLeft' ? -1 : 1);
@@ -356,7 +357,9 @@ function ppInit() {
   // The counts come after the tab is chosen, each from its own answer, and push it along the row; and the row itself
   // may get narrower.
   if (window.ResizeObserver) {
-    var grown = new ResizeObserver(ppShowTab);
+    // Whoever has scrolled the row themselves is looking for another tab.
+    var grown = new ResizeObserver(function () { if (!_pp.rowMoved) ppShowTab(); });
+    ['wheel', 'touchmove', 'pointerdown'].forEach(function (move) { pjEl('pp-tabs').addEventListener(move, function () { _pp.rowMoved = true; }, { passive: true }); });
     grown.observe(pjEl('pp-tabs'));
     Array.prototype.forEach.call(pjEl('pp-tabs').children, function (tab) { grown.observe(tab); });
   }

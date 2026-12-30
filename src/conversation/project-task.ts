@@ -150,6 +150,9 @@ export function readableTask(viewer: ProjectViewer, project: Project, taskId: st
   return seen && (!live || canViewTask(viewer, live)) ? record : undefined;
 }
 
+/** What the project's chat sent; what a person wrote in the task itself is theirs, whatever they copied into it. */
+const orderOf = (text: string, ref: string | undefined) => (ref?.startsWith('pj-') ? undefined : orderParts(text));
+
 /** An answer that is being written says so on its turn, whatever becomes of its session: a bot that stops settles it. */
 function postOf(turn: ConversationTurn, viewer: ProjectViewer, follows: boolean, runs: boolean): TaskPost {
   const { id, timestamp: at, role } = turn;
@@ -170,7 +173,7 @@ function postOf(turn: ConversationTurn, viewer: ProjectViewer, follows: boolean,
     return { id, at, by: 'host', text: '', compact, ...(turn.clientRef ? { ref: turn.clientRef } : {}) };
   }
   if (turn.origin?.by === 'system') return { id, at, by: 'host', text: firstLineOf(turn.rawContent, HOST_LINE_MAX) };
-  const order = orderParts(turn.rawContent);
+  const order = orderOf(turn.rawContent, turn.clientRef);
   return {
     id,
     at,
@@ -238,7 +241,7 @@ export function standingOf(viewer: ProjectViewer, project: Project, record: Proj
   const waiting = (card.followups?.items ?? []).map(
     ({ clientRef, text, state, files, authorId = session.ownerId }) => ({
       ...(clientRef ? { ref: clientRef } : {}),
-      text: orderParts(text)?.words ?? text,
+      text: orderOf(text, clientRef)?.words ?? text,
       ...(files.length ? { files } : {}),
       ...(authorId && authorId !== viewer.userId ? { name: ownerNameOf(authorId) } : {}),
       ...(state === 'failed' || state === 'uncertain' || state === 'paused' ? { state } : {}),

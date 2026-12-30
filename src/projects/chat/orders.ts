@@ -9,7 +9,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { currentDisplayLang, type DisplayLang, translateText, trIn } from '@soma/common/i18n';
+import { type DisplayLang, runWithDisplayLang, translateText, trIn } from '@soma/common/i18n';
 import { Logger } from '../../logger';
 import { byNumber, type ProjectTaskView } from '../board';
 import { type Project, projectVault } from '../vault';
@@ -31,7 +31,7 @@ export interface OrderInput {
   rootPostId: string;
   words: string;
   userId: string;
-  /** The language of the order it follows from. */
+  /** The language of the page a suggestion was pressed on, or of the order it follows from. */
   lang?: DisplayLang;
   letInBy?: string;
   title: string;
@@ -113,10 +113,10 @@ export class OrderDesk {
     });
   }
 
-  /** Their own choice, else that of the page the words came from, or of the press that is answered now. */
+  /** Their own choice, else that of the page the words came from or the press was made on. */
   private langFor({ userId, rootPostId, lang }: Pick<OrderInput, 'userId' | 'rootPostId' | 'lang'>): DisplayLang {
     const post = this.chat.read().posts.find(({ id }) => id === rootPostId);
-    return this.host.langOf(userId) ?? lang ?? (post ? (post.lang ?? 'ko') : currentDisplayLang());
+    return this.host.langOf(userId) ?? lang ?? post?.lang ?? 'ko';
   }
 
   private async once(project: Project, input: OrderInput, known = input.context): Promise<OrderGiven> {
@@ -183,9 +183,12 @@ export class OrderDesk {
     this.flying.add(order.id);
     try {
       const files = this.filesOf(order.files ?? []);
-      sent = await (order.how === 'new'
-        ? this.host.startTask(project, order, files, goes)
-        : this.host.sendToTask(project, order, files));
+      // What the thread is told on the way is for the person who asked, also when the bot sends it by itself.
+      sent = await runWithDisplayLang(this.langFor(order), () =>
+        order.how === 'new'
+          ? this.host.startTask(project, order, files, goes)
+          : this.host.sendToTask(project, order, files),
+      );
     } catch (error) {
       // It may have arrived all the same: it stays open, and `finish` looks for it.
       logger.error('An order of a project’s chat failed on its way', {

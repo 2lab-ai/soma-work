@@ -1060,7 +1060,7 @@ describe('other people (O17, S11)', () => {
       await call('start_task', { title: 'Guest work', context: '' });
       return 'Started.';
     };
-    const post = await say('do this', { userId: GUEST, held: true });
+    const post = await runWithDisplayLang('en', () => say('do this', { userId: GUEST, held: true }));
     await settle(LOOK_AGAIN_MS);
     expect(turns).toEqual([]);
     expect([...asked]).toEqual([post.id]);
@@ -1068,6 +1068,8 @@ describe('other people (O17, S11)', () => {
     chats.look();
     await settle();
     expect(arrived.map(({ order }) => [order.userId, order.letInBy])).toEqual([[GUEST, OWNER]]);
+    // In the language of the page it was written on, whoever lets it in from wherever.
+    expect(arrived[0].order.text).toMatch(/^\[From the project chat\]\n/);
   });
 
   it('let in for one message: into the task it goes to, and not into the project', async () => {

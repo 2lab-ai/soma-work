@@ -40,14 +40,17 @@ const FRAME_LINE = new RegExp(`^(?=(?:${FRAMES.flatMap(({ added, noLeave }) => [
 const saidPart = ({ delivered, said, pressed }: Frame, words: string): string =>
   `${delivered}\n\n${words.trim() ? `${said}\n${words.trim()}` : pressed}`;
 
+/** The words have what tells the parts apart in them: an empty second part keeps them whole. */
+const quotesFrame = ({ added, noLeave }: Frame, words: string): boolean =>
+  `${words.trim()}\n`.includes(`${RULE}${added}\n`) || words.trim().endsWith(`${RULE}${noLeave}`);
+
 /** What a task gets. `lang`: the display language of the person whose words they are, who reads it in the task. */
 export function orderText(words: string, context: string | undefined, lang: DisplayLang): string {
   const frame = FRAME[lang];
   const heading = `${RULE}${frame.added}\n`;
   // What the context quotes of them is marked as quoted: `orderParts` goes by the last one.
   const added = context?.trim().replace(FRAME_LINE, '> ');
-  const quotes = `${words.trim()}\n`.includes(heading) || words.trim().endsWith(`${RULE}${frame.noLeave}`);
-  const more = added || (quotes ? frame.nothing : '');
+  const more = added || (quotesFrame(frame, words) ? frame.nothing : '');
   return more ? `${saidPart(frame, words)}${heading}${more}` : saidPart(frame, words);
 }
 
@@ -69,10 +72,8 @@ export function orderParts(text: string): { words: string; added: string } | und
   const end = body.lastIndexOf(answers ? `${RULE}${noLeave}` : heading);
   const first = end < 0 ? body : body.slice(0, end);
   const added = end < 0 ? '' : answers ? noLeave : body.slice(end + heading.length);
-  return {
-    words: first.startsWith(`${said}\n`) ? first.slice(said.length + 1) : first,
-    added: added === nothing ? '' : added,
-  };
+  const words = first.startsWith(`${said}\n`) ? first.slice(said.length + 1) : first;
+  return { words, added: added === nothing && quotesFrame(frame, words) ? '' : added };
 }
 
 /** What the person said in an order; any other text is all of it. */

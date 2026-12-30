@@ -2249,6 +2249,7 @@ describe('what stands beside the chat', () => {
     // The browser itself does not scroll the row as well.
     expect(press('#pp-tab-usage', 'ArrowLeft')).toBe(false);
     expect(press('#pp-tab-crons', 'Enter')).toBe(true);
+    expect(press('#pp-tab-crons', 'ArrowLeft', { altKey: true })).toBe(true);
     expect(seen).toEqual(['pp-tab-usage', 'pp-tab-crons']);
   });
 

@@ -46,6 +46,12 @@ describe.each(['ko', 'en'] as const)('orderParts (%s)', (lang) => {
     expect(orderParts(orderText(quoting, undefined, lang))).toEqual({ words: quoting, added: '' });
   });
 
+  it('a context that is only the word for none is a context', () => {
+    for (const none of ['(없음)', '(none)']) {
+      expect(orderParts(orderText('Fix it', none, lang))).toEqual({ words: 'Fix it', added: none });
+    }
+  });
+
   it('an answer is the person’s words, apart from the line that it is no leave', () => {
     const parts = orderParts(answerText('Both, please', lang));
     expect(parts?.words).toBe('Both, please');

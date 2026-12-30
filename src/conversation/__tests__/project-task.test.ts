@@ -132,6 +132,8 @@ describe('a task of a project, read beside its chat', () => {
     const { orderText } = await import('../../projects/chat/words');
     ask('a', { rawContent: orderText('Fix it\n\n---\nboth', 'Only the page.', 'ko'), clientRef: 'o-1' });
     say('b', { rawContent: 'Done.\n\nTwo files.' });
+    // A request that a person copied into the task is what they wrote there.
+    ask('p', { rawContent: `${orderText('Old', 'x', 'en')}\nDoes this still apply?`, clientRef: 'pj-1' });
     ask('c', { rawContent: '# Go on\nwith the goal', origin: { by: 'system' }, userId: undefined });
     say('d', { rewoundAt: 5 });
     say('e', { executiveSummary: true });
@@ -150,6 +152,7 @@ describe('a task of a project, read beside its chat', () => {
         ref: 'o-1',
       }),
       expect.objectContaining({ id: 'b', by: 'task', text: 'Done.\n\nTwo files.' }),
+      expect.objectContaining({ id: 'p', text: expect.stringMatching(/^\[From the project chat\][\s\S]*apply\?$/) }),
       expect.objectContaining({ id: 'c', by: 'host', text: 'Go on' }),
       expect.objectContaining({ id: 'f', by: 'host', compact: 'stopped', ref: 'pj-9' }),
     ]);

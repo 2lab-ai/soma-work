@@ -56,8 +56,8 @@ async function main() {
 
   for (const user of [OWNER, OTHER]) {
     userSettingsStore.setUserProjects(user, true);
-    const lang = process.env.SOMA_PAGE_LANG;
-    if (lang === 'ko' || lang === 'en') userSettingsStore.setUserDisplayLanguage(user, lang);
+    const lang = parseDisplayLang(process.env.SOMA_PAGE_LANG);
+    if (lang) userSettingsStore.setUserDisplayLanguage(user, lang);
   }
   const vault = projectVault();
   const make = (input: Parameters<typeof vault.create>[1], owner = OWNER) => {

@@ -238,6 +238,7 @@ export class ProjectChats {
               rootPostId: suggestion.id,
               words: suggestion.words,
               userId,
+              lang: currentDisplayLang(),
               title: suggestion.title,
               context: suggestion.context,
               about: known.post.about ?? [],
