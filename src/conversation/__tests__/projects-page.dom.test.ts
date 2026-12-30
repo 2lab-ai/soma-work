@@ -221,6 +221,8 @@ let server: {
   admin?: boolean;
   /** Who is signed in. */
   me?: string;
+  /** That is told only then. */
+  meLater?: Promise<void>;
   /** What reading a permission's call answers. */
   permission?: { status: number; body: Json };
   /** What a task's conversation answers, by the task's number; one that is not here has nothing recorded. */
@@ -229,8 +231,10 @@ let server: {
 /** What the page told the server through its socket, and what it left for when it has nothing else to do. */
 let told: Json[];
 let idle: Array<() => unknown>;
-/** The steps it made in the browser's history. */
+/** The steps it made in the browser's history, and the address it has by now. */
 let steps: string[];
+let address: string;
+const toasts = () => said.map((toast) => toast.title).join();
 let writes: Write[];
 let said: Json[];
 let push: (message: Json) => Promise<void>;
@@ -266,7 +270,7 @@ function fetchFn(url: string, init: { method?: string; body?: string; headers?: 
   }
   server.reads.push(url);
   if (url === '/auth/me')
-    return Promise.resolve(
+    return (server.meLater ?? Promise.resolve()).then(() =>
       answerOf(200, {
         user: { name: 'Owner', slackUserId: server.me ?? 'U0OWNER' },
         csrfToken: 'csrf',
@@ -359,7 +363,14 @@ async function openPage(html: string, pathname: string, hash = ''): Promise<void
       href: '',
       reload: () => steps.push('reload'),
     },
-    history: { pushState: () => steps.push('on'), replaceState: () => {}, back: () => steps.push('back') },
+    history: {
+      pushState: (_state: unknown, _title: string, url: string) => {
+        steps.push('on');
+        address = url;
+      },
+      replaceState: (_state: unknown, _title: string, url: string) => (address = url),
+      back: () => steps.push('back'),
+    },
     setInterval: () => 0,
     somaThemeNow: () => ({}),
     SOMA_DESIGNS: [],
@@ -1778,6 +1789,64 @@ describe('a task beside the chat', () => {
     await flush();
     expect(writes.map(({ body }) => body.message)).toEqual(['Merge the pull request']);
     expect(all('[data-act="tsNext"]')).toEqual([]);
+    // It was refused: every step can be chosen again.
+    await last().answer(409, { error: 'full' });
+    expect(all('[data-act="tsNext"]')).toHaveLength(1);
+  });
+
+  it('a next step of an answer that others have gone past is not taken', async () => {
+    await openOne({ posts: [said('b', { next: [{ label: 'Merge it', command: 'Merge' }] })] });
+    server.talks = { t1: { posts: [said('b'), asked('c')], working: true } };
+    $('[data-act="tsNext"]').click();
+    await flush();
+    expect(writes).toEqual([]);
+    expect(posts()).toContain('KimWords c');
+  });
+
+  it('nothing goes out before it is known whose it is, and what was kept is not written over by then', async () => {
+    await openOne({ posts: [] });
+    $('#ts-composer').value = 'a long draft';
+    $('#ts-composer').dispatchEvent(new dom.CustomEvent('ui-input', { detail: { value: 'a long draft' } }));
+    let known = () => {};
+    server.meLater = new Promise<void>((resolve) => (known = resolve));
+    await reload();
+    click('.pt-title');
+    await flush();
+    expect($('#ts-composer').value).toBe('');
+    await write('Go on');
+    expect(writes).toEqual([]);
+    $('#ts-composer').value = 'and more';
+    known();
+    await flush();
+    expect(last().body).toMatchObject({ message: 'Go on', by: 'U0OWNER' });
+    expect($('#ts-composer').value).toBe('a long draft\n\nand more');
+  });
+
+  it('what was written to the thread’s earlier card is there under the one it has now', async () => {
+    await openOne({ posts: [] });
+    await write('Sent there');
+    $('#ts-composer').value = 'not sent yet';
+    $('#ts-composer').dispatchEvent(new dom.CustomEvent('ui-input', { detail: { value: 'not sent yet' } }));
+    server.view = viewOf([task('t2', 'running', { earlier: ['t1'] })]);
+    server.talks = { t2: { posts: [] } };
+    await reload();
+    click('.pt-title');
+    await flush();
+    expect($('#ts-composer').value).toBe('not sent yet');
+    expect(posts().pop()).toMatch(/Sent there.*다시 보내기/);
+  });
+
+  it('an answer that got no word back is not called failed when the question is gone', async () => {
+    const question = { type: 'user_choice', question: 'Which?', choices: [{ id: '1', label: 'Both' }] };
+    await openOne({ posts: [], ask: { kind: 'question', question, seen: 'q-1' } });
+    $('#ts-ask .ts-choice[data-id="1"]').click();
+    server.talks = { t1: { posts: [], working: true } };
+    await last().lose();
+    expect(toasts()).not.toContain('못했습니다');
+    await openOne({ posts: [], ask: { kind: 'question', question, seen: 'q-1' } });
+    $('#ts-ask .ts-choice[data-id="1"]').click();
+    await last().lose();
+    expect(toasts()).toContain('확인하지 못했습니다');
   });
 
   it('what the project’s owner refused says so, and can be written anew or put away', async () => {
@@ -1904,11 +1973,13 @@ describe('a task beside the chat', () => {
     });
     expect($('#ts-ask').textContent).toMatch(/막힌 작업 the release.*되돌릴 수 없음 only from a backup/);
     const questions = [
-      { id: 'q1', question: 'What next?', choices, ...stakes },
-      { id: 'q2', question: 'Roll back?', choices },
+      { id: 'q1', question: 'What next?', choices, recommendedChoiceId: '1', ...stakes },
+      { id: 'q2', question: 'Roll back?', choices, recommendedChoiceId: '1' },
     ];
     await openOne({ posts: [], ask: { kind: 'question', question: { type: 'user_choices', questions } } });
     expect($('#ts-ask fieldset').textContent).toContain('only from a backup');
+    // What is recommended is marked, and chosen only where nothing hangs on it.
+    expect(all('#ts-ask input:checked').map((each) => each.getAttribute('name'))).toEqual(['ts-q-1']);
     const own = $('#ts-ask [data-own="0"]');
     own.value = '  Try the other branch ';
     own.dispatchEvent(new dom.Event('input', { bubbles: true }));
@@ -1952,8 +2023,13 @@ describe('a task beside the chat', () => {
     click('.pt-title[data-task="t1"]');
     pressOn('#pp-tab-usage');
     expect([reading(), told[told.length - 1]]).toEqual([false, { type: 'task', task: '' }]);
+    expect(address).toMatch(/#usage$/);
     click('.pt-title[data-task="t2"]');
     expect(steps).toEqual(['on', 'on']);
+    // Its keys do the same.
+    press('#pp-tab-tasks', 'ArrowRight');
+    expect(reading()).toBe(false);
+    expect(address).toMatch(/#context$/);
     await flush();
   });
 

@@ -88,7 +88,7 @@ import {
 import { sameOrigin } from './dictation-routes';
 import { chatView, registerProjectChatRoutes, replyView } from './project-chat';
 import { registerProjectCronRoutes, removeCrons, takeBackCrons } from './project-crons';
-import { conversationOfTask, readableTask, registerProjectTaskRoute, standingOf } from './project-task';
+import { conversationOfTask, readableTask, registerProjectTaskRoute, rewoundOf, standingOf } from './project-task';
 import { type BoardOf, boardsOnce, listView, peopleToAdd, projectJson, projectView } from './project-views';
 import { renderNoProjectPage, renderProjectPage, renderProjectsPage } from './projects-page';
 import { canViewTask } from './task-visibility';
@@ -702,7 +702,7 @@ export function registerProjectsRoutes(
   function tellStanding(watcher: Watcher): void {
     const reads = taskOf(watcher);
     if (!reads) return;
-    const standing = standingOf(watcher.viewer, reads.project, reads.record);
+    const standing = [standingOf(watcher.viewer, reads.project, reads.record), rewoundOf(reads.record)];
     if (isDeepStrictEqual(standing, watcher.standing)) return;
     watcher.standing = standing;
     taskNews(watcher);
@@ -710,8 +710,9 @@ export function registerProjectsRoutes(
   const talkMoved = createLiveUpdateThrottle((conversationId) => {
     for (const watcher of watchers) {
       try {
-        const reads = taskOf(watcher);
-        if (reads && conversationOfTask(reads.record) === conversationId) taskNews(watcher);
+        // Whose task it is first: who may see it takes a look through the whole project.
+        const record = watcher.task === undefined ? undefined : projectVault().recordOf(watcher.task);
+        if (record && conversationOfTask(record) === conversationId && taskOf(watcher)) taskNews(watcher);
       } catch (error) {
         logger.error('A project page was not told of its task', { projectId: watcher.projectId, error });
       }

@@ -15,7 +15,7 @@ const mockConfig = {
     jwtExpiresIn: 604800,
   },
 };
-const talks = vi.hoisted(() => ({ of: new Map<string, unknown[]>(), unreadable: false }));
+const talks = vi.hoisted(() => ({ of: new Map<string, unknown[]>(), unreadable: false, at: {} as object }));
 /** The permissions the task's turn waits for, the oldest first. */
 const permissions = vi.hoisted(() => ({ list: [] as object[] }));
 
@@ -27,7 +27,7 @@ vi.mock('../recorder', async (importOriginal) => ({
   turnsOfSpan: (await importOriginal<typeof import('../recorder')>()).turnsOfSpan,
   isConversationUnreadable: () => talks.unreadable,
   listConversations: vi.fn().mockResolvedValue([]),
-  getConversation: async (id: string) => (talks.of.has(id) ? { id, turns: talks.of.get(id) } : null),
+  getConversation: async (id: string) => (talks.of.has(id) ? { id, ...talks.at, turns: talks.of.get(id) } : null),
   getTurnRawContent: vi.fn().mockResolvedValue(null),
 }));
 vi.mock('../permission-prompts', async (importOriginal) => ({
@@ -92,6 +92,7 @@ describe('a task of a project, read beside its chat', () => {
     turns = [];
     talks.of = new Map([['conv-1', turns]]);
     talks.unreadable = false;
+    talks.at = { channelId: 'C0WORK', ownerId: OWNER };
     permissions.list = [];
     dashboard.setDashboardSessionAccessor(() => new Map(session ? [[KEY, session]] : []) as never);
     lifecycle.setTaskSessions({ keyOf: (id) => (session?.taskId === id ? KEY : undefined), halt: () => undefined });
@@ -150,8 +151,10 @@ describe('a task of a project, read beside its chat', () => {
       }),
       expect.objectContaining({ id: 'b', by: 'task', text: 'Done.\n\nTwo files.' }),
       expect.objectContaining({ id: 'c', by: 'host', text: 'Go on' }),
-      expect.objectContaining({ id: 'f', by: 'host', compact: 'running', ref: 'pj-9' }),
+      expect.objectContaining({ id: 'f', by: 'host', compact: 'stopped', ref: 'pj-9' }),
     ]);
+    Object.assign(session as object, { activityState: 'working' });
+    expect((await read()).body.posts.pop()).toMatchObject({ compact: 'running' });
   });
 
   it('the newest page; the ones before one; what is new since one, or the newest page when that is not known', async () => {
@@ -184,6 +187,18 @@ describe('a task of a project, read beside its chat', () => {
     test.vault.setShare(project.id, 'owner');
     expect((await read('task_1', OTHER)).status).toBe(404);
     expect((await inject({ method: 'GET', url: `/api/projects/${project.id}/tasks/task_1` })).statusCode).toBe(401);
+  });
+
+  it('a conversation that is another’s private one is no part of the task, whatever the thread’s record says', async () => {
+    say('a', { rawContent: 'Behind a door' });
+    talks.at = { channelId: 'C0SECRET', ownerId: OTHER };
+    expect((await read()).status).toBe(404);
+    expect((await read('task_1', ADMIN)).status).toBe(200);
+  });
+
+  it('a file that has no turns in it is not a conversation without any', async () => {
+    talks.of = new Map([['conv-1', undefined]]) as never;
+    expect((await read()).status).toBe(500);
   });
 
   it('an answer that is being written is read as it grows by those who follow it, and says so to the others', async () => {
@@ -323,7 +338,10 @@ describe('a task of a project, read beside its chat', () => {
       const panel = (session as { actionPanel: object }).actionPanel;
       Object.assign(panel, { questionTurnId: 'turn-2' });
       expect(await post('answer-choice', { ...answer, seen: shown.seen })).toBe(409);
-      Object.assign(panel, { questionTurnId: undefined });
+      // So is a form of which a part was answered in Slack.
+      Object.assign(panel, { questionTurnId: undefined, pendingChoice: { formIds: ['f2'] } });
+      expect(await post('answer-choice', { ...answer, seen: shown.seen })).toBe(409);
+      Object.assign(panel, { pendingChoice: undefined });
       question.choices.push({ id: '2', label: 'None' });
       expect(await post('answer-choice', { ...answer, seen: shown.seen })).toBe(409);
       expect(answered).toHaveBeenCalledTimes(1);
@@ -365,6 +383,36 @@ describe('a task of a project, read beside its chat', () => {
       expect(await send({ clientRef: 'pj-0011' })).toEqual([200, { ok: true }]);
     });
 
+    it('that the task never had is not called sent', async () => {
+      const progress = await import('../instruction-progress');
+      taken.mockImplementation(async () => {
+        progress.noteInstructionStage(KEY, 'pj-0012', 'starting', 1, 3);
+        progress.noteInstructionRunEnded(KEY, 'pj-0012', 3);
+      });
+      expect(await send({ clientRef: 'pj-0012' })).toEqual([409, { error: expect.stringContaining('멈췄습니다') }]);
+    });
+
+    it('sent again while the conversation cannot be read, it is not given a second time', async () => {
+      talks.of.clear();
+      talks.unreadable = true;
+      expect(await send({ clientRef: 'pj-0013' })).toEqual([503, { error: expect.stringContaining('읽지 못해서') }]);
+      expect(taken).not.toHaveBeenCalled();
+    });
+
+    it('an admin whose words were for another task is not put on the list of this one', async () => {
+      const asAdmin = async (task: string) => {
+        const { cookie } = await signIn(ADMIN);
+        const me = JSON.parse((await inject({ method: 'GET', url: '/auth/me', headers: { cookie } })).body);
+        const headers = { cookie, 'x-csrf-token': me.csrfToken, 'x-admin-mode': 'on' };
+        const url = `/api/dashboard/session/${KEY}/command`;
+        return (await inject({ method: 'POST', url, headers, payload: { message: 'Go on', task } })).statusCode;
+      };
+      expect(await asAdmin('task_0')).toBe(409);
+      expect(test.vault.mayInstruct(project, ADMIN, 'task_1')).toBe(false);
+      expect(await asAdmin('task_1')).toBe(200);
+      expect(test.vault.mayInstruct(project, ADMIN, 'task_1')).toBe(true);
+    });
+
     it('that was taken out of the line does not come back by itself', async () => {
       const item = { id: 'w', state: 'cancelled', message: { text: 'Go on', dashboardClientRef: 'pj-0055' } };
       dashboard.setDashboardFollowupHandler({ view: () => ({ items: [item], turnEpoch: 1 }) } as never);
@@ -399,7 +447,13 @@ describe('a task of a project, read beside its chat', () => {
       expect(taken).toHaveBeenCalledTimes(1);
       await send({ clientRef: 'pj-0044' });
       expect(taken).toHaveBeenCalledTimes(2);
-      // One that was let in and that nothing kept says so.
+      // Let in long ago and nowhere to be found: the bot stopped before it gave it on.
+      expect((await read()).body.held).toContainEqual(expect.objectContaining({ ref: 'pj-0066', state: 'lost' }));
+      ask('z', { clientRef: 'pj-0066' });
+      expect((await read()).body.held).toContainEqual(expect.objectContaining({ ref: 'pj-0066', state: 'approved' }));
+      turns.pop();
+      decided = Date.now();
+      // One that nothing kept says so at once.
       const progress = await import('../instruction-progress');
       progress.noteInstructionStage(KEY, 'pj-0066', 'refused');
       expect((await read()).body.held).toContainEqual(expect.objectContaining({ ref: 'pj-0066', state: 'lost' }));

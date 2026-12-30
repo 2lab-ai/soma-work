@@ -37,8 +37,10 @@ function setAdminMode(on) {
   try { localStorage.setItem('soma_admin_mode', on ? 'on' : 'off'); } catch (_e) {}
 }
 async function refreshCsrfToken() {
+  var stop = new AbortController();
+  var timer = setTimeout(function () { stop.abort(); }, 15000);
   try {
-    var res = await fetch('/auth/me', { signal: AbortSignal.timeout(15000) });
+    var res = await fetch('/auth/me', { signal: stop.signal });
     if (!res.ok) return;
     var data = await res.json();
     _csrfToken = data.csrfToken || '';
@@ -50,7 +52,7 @@ async function refreshCsrfToken() {
       if (data.isAdmin) _appBarAccount.role = '관리자';
       paintAppBar();
     }
-  } catch (_e) {}
+  } catch (_e) {} finally { clearTimeout(timer); }
 }
 // One request that always answers: status 0 is "no answer came" (the network, or the wait ran out).
 async function pjFetch(url, init, waitMs) {

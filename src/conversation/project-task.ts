@@ -11,7 +11,7 @@
  * written is for those who follow the conversation (`conversationAudience`), as on the dashboard.
  */
 
-import { stripEchoedDisplayLangTag } from '@soma/common/i18n';
+import { stripEchoedDisplayLangTag, t } from '@soma/common/i18n';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { ProjectViewer } from '../projects/access';
 import { orderParts } from '../projects/chat/words';
@@ -19,10 +19,12 @@ import { sessionKeyOfTask } from '../projects/lifecycle';
 import { firstLineOf } from '../projects/task';
 import { type Project, type ProjectTask, projectVault } from '../projects/vault';
 import { keepsFinalReply } from '../session/context-rollback';
+import { getActiveUserTaskQueue } from '../user-task-queue/active';
 import {
   conversationAudience,
   heldSendsOf,
   type KanbanSession,
+  LET_IN_MS,
   liveCardOf,
   liveTaskOf,
   ownerNameOf,
@@ -48,7 +50,7 @@ export interface TaskPost {
   by: 'person' | 'task' | 'host';
   text: string;
   /** The conversation is, or was, compacted here: the page says so in its own words. */
-  compact?: 'running' | 'done';
+  compact?: 'running' | 'stopped' | 'done';
   name?: string;
   mine?: true;
   /** The project's chat sent it: `text` is the person's words, `added` what the project wrote with them. */
@@ -84,6 +86,8 @@ export type TaskAsk =
   /** It is answered on the task's card. */
   | { kind: 'card'; what: 'goal' | 'plan' | 'user-action' };
 
+type HeldSend = ReturnType<typeof heldSendsOf>[number];
+
 /** How a task stands, apart from what was said in it. */
 export interface TaskStanding {
   /** Its live session: what is sent goes there. None: it is closed. */
@@ -102,7 +106,7 @@ export interface TaskStanding {
     state?: 'failed' | 'uncertain' | 'paused';
   }[];
   /** What the viewer sent that waits, or waited, for the word of the project's owner. */
-  held?: ReturnType<typeof heldSendsOf>;
+  held?: HeldSend[];
 }
 
 export interface TaskTalk extends TaskStanding {
@@ -119,6 +123,13 @@ export interface TaskTalk extends TaskStanding {
 export function conversationOfTask(record: ProjectTask): string | undefined {
   const key = sessionKeyOfTask(record.taskId);
   return (key ? liveTaskOf(key)?.conversationId : undefined) ?? record.conversationId;
+}
+
+/** What a rollback has to do with the task, asked for or done: the page's posts change with it. */
+export function rewoundOf(record: ProjectTask): unknown {
+  const key = sessionKeyOfTask(record.taskId);
+  const live = key ? liveTaskOf(key) : undefined;
+  return [live?.pendingRewind?.requestedAt, live?.contextRewinds?.length];
 }
 
 /**
@@ -140,7 +151,7 @@ export function readableTask(viewer: ProjectViewer, project: Project, taskId: st
 }
 
 /** An answer that is being written says so on its turn, whatever becomes of its session: a bot that stops settles it. */
-function postOf(turn: ConversationTurn, viewer: ProjectViewer, follows: boolean): TaskPost {
+function postOf(turn: ConversationTurn, viewer: ProjectViewer, follows: boolean, runs: boolean): TaskPost {
   const { id, timestamp: at, role } = turn;
   if (role === 'assistant') {
     const live = turn.live === true;
@@ -155,7 +166,7 @@ function postOf(turn: ConversationTurn, viewer: ProjectViewer, follows: boolean)
     };
   }
   if (turn.compact) {
-    const compact = turn.compact.endedAt === undefined ? 'running' : 'done';
+    const compact = turn.compact.endedAt !== undefined ? 'done' : runs ? 'running' : 'stopped';
     return { id, at, by: 'host', text: '', compact, ...(turn.clientRef ? { ref: turn.clientRef } : {}) };
   }
   if (turn.origin?.by === 'system') return { id, at, by: 'host', text: firstLineOf(turn.rawContent, HOST_LINE_MAX) };
@@ -186,17 +197,18 @@ function askOf(live: NonNullable<ReturnType<typeof liveCardOf>>, viewer: Project
       approvalId,
       tool,
       ...(permissions.length > 1 ? { others: permissions.length - 1 } : {}),
-      ...(irreversible ? { irreversible } : {}),
+      ...(irreversible ? { irreversible: t(irreversible) } : {}),
       ...(advice === 'approve' || advice === 'deny' ? { advice } : {}),
       ...(requesterId === viewer.userId ? { mine: true as const } : {}),
       ...(requesterId ? { name: ownerNameOf(requesterId) } : {}),
     };
   }
-  if (card.pendingGoalDecision) return { kind: 'card', what: 'goal' };
-  if (card.taskPlan?.state === 'awaiting' && card.activityState !== 'working') return { kind: 'card', what: 'plan' };
+  // A question may stand beside a goal that has come to its limit: it is answered first.
   if (card.activityState === 'waiting' && card.pendingQuestion) {
     return { kind: 'question', question: card.pendingQuestion, seen: questionSeen(live) };
   }
+  if (card.pendingGoalDecision) return { kind: 'card', what: 'goal' };
+  if (card.taskPlan?.state === 'awaiting' && card.activityState !== 'working') return { kind: 'card', what: 'plan' };
   if (card.activityState !== 'working' && card.userActions?.some(({ status }) => status === 'pending')) {
     return { kind: 'card', what: 'user-action' };
   }
@@ -273,6 +285,17 @@ function nextOf(turns: readonly ConversationTurn[]): NextAction[] | undefined {
   return undefined;
 }
 
+/** Let in a while ago, and nowhere to be found: the bot stopped before it could give it to the task. */
+function isLost(
+  { ref, state, decidedAt = 0 }: HeldSend,
+  sessionKey: string | undefined,
+  turns: readonly ConversationTurn[],
+): boolean {
+  if (state !== 'approved' || Date.now() - decidedAt < LET_IN_MS) return false;
+  const waits = !!sessionKey && getActiveUserTaskQueue()?.queue.waitsAs(sessionKey, ref);
+  return !waits && !turns.some((turn) => turn.clientRef === ref);
+}
+
 /** The conversation is there and cannot be read: that is not "nothing was said". */
 export class UnreadableTalkError extends Error {}
 
@@ -281,10 +304,13 @@ export async function taskTalk(
   project: Project,
   record: ProjectTask,
   at: { before?: string; from?: string; out?: number } = {},
-): Promise<TaskTalk> {
+): Promise<TaskTalk | undefined> {
   const conversationId = conversationOfTask(record);
   const conversation = conversationId ? await getConversation(conversationId) : null;
   if (conversationId && !conversation && isConversationUnreadable(conversationId)) throw new UnreadableTalkError();
+  if (conversation && !Array.isArray(conversation.turns)) throw new UnreadableTalkError();
+  // A thread may have had another's private task before: its conversation is asked for itself.
+  if (conversation && !canViewTask(viewer, conversation)) return undefined;
   const all = conversation?.turns ?? [];
   // What a rollback took out is out here too.
   const gone = turnsOut(all, record);
@@ -297,13 +323,24 @@ export async function taskTalk(
   const standing = standingOf(viewer, project, record);
   const { sessionKey, working = false, ask } = standing;
   const follows = !!conversationId && conversationAudience(conversationId)(viewer);
-  const posts = turns.slice(start, end).map((turn) => postOf(turn, viewer, follows));
   const latest = turns[turns.length - 1];
+  const posts = turns.slice(start, end).map((turn) => postOf(turn, viewer, follows, working && turn === latest));
   if (sessionKey && !working && !ask && latest?.role === 'assistant' && posts[posts.length - 1]?.id === latest.id) {
     const next = nextOf(left);
     if (next) posts[posts.length - 1].next = next;
   }
-  return { taskId: record.taskId, posts, more: start > 0, whole, out: gone.size, ...standing };
+  const held = standing.held?.map((each) =>
+    isLost(each, sessionKey, all) ? { ...each, state: 'lost' as const } : each,
+  );
+  return {
+    taskId: record.taskId,
+    posts,
+    more: start > 0,
+    whole,
+    out: gone.size,
+    ...standing,
+    ...(held ? { held } : {}),
+  };
 }
 
 type OnProjectRoute = (
@@ -330,6 +367,7 @@ export function registerProjectTaskRoute(
           ...(typeof from === 'string' ? { from } : {}),
           ...(typeof out === 'string' && /^\d{1,9}$/.test(out) ? { out: Number(out) } : {}),
         });
+        if (!talk) return void reply.status(404).send({ error: notFound });
         reply.header('Cache-Control', 'no-store').send(talk);
       } catch (error) {
         if (!(error instanceof UnreadableTalkError)) throw error;
