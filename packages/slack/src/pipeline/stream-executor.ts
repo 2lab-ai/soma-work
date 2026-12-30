@@ -113,6 +113,7 @@ import type { SummaryTimer } from '../summary-timer';
 import type { TurnAddress, TurnContext, TurnEndReason } from '../thread-panel';
 import type { TodoDisplayManager } from '../todo-display-manager';
 import type { ToolEventProcessor } from '../tool-event-processor';
+import { isMemoryCommand } from '../tool-formatter';
 import type { ToolTracker } from '../tool-tracker';
 import {
   coalesceErrorMessage,
@@ -6703,8 +6704,12 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         if (isAskUserQuestion) {
           text += `\n❌ 사용자 선택 UI를 띄우지 못했습니다. 같은 질문을 다시 호출하시거나 MCP 연결 상태를 확인하세요.`;
         }
+        // A memory's answer may quote what was to be kept, and the thread may have been told of it already.
+        const memory = this.deps.toolEventProcessor?.memoryCall?.(toolResult.toolUseId);
+        if (memory || isMemoryCommand(parsed.commandId)) text = `❌ MCP ${parsed.commandId} 실패: ${errCode}`;
         await this.reportModelCommandOutcome({ kind: 'error', text }, session, context, {
           alwaysPost: isAskUserQuestion,
+          logOnly: memory?.told === true,
         });
         continue;
       }

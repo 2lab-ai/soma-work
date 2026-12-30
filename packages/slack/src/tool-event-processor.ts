@@ -17,7 +17,15 @@ import {
 } from './pipeline/background-task-tracker';
 import type { ReactionManager } from './reaction-manager';
 import { extractTaskIdFromResult } from './stream-processor';
-import { isMemoryAnswer, isRefusedByMemory, saveOutcomeOf, ToolFormatter, type ToolResult } from './tool-formatter';
+import {
+  isMemoryAnswer,
+  isRefusedByMemory,
+  memoryCallOf,
+  saveOutcomeOf,
+  ToolFormatter,
+  type ToolResult,
+  withoutMemoryWords,
+} from './tool-formatter';
 import type { ToolTracker } from './tool-tracker';
 
 export interface McpCallStats {
@@ -259,12 +267,12 @@ export class ToolEventProcessor {
   private mcpHealthMonitor: McpHealthMonitor | null = null;
   private subagentCallIds: Set<string> = new Set();
   /**
-   * Calls that save to a memory, until their turn is over, with what the thread is told by their answer: once, however
+   * Calls of a memory, until their turn is over. One that saves has what the thread is told by its answer: once, however
    * often it comes.
    */
-  private readonly saves = new Map<
+  private readonly memoryCalls = new Map<
     string,
-    { outcome: NonNullable<ReturnType<typeof saveOutcomeOf>>; turnId?: string; told?: true }
+    { outcome?: ReturnType<typeof saveOutcomeOf>; turnId?: string; told?: true }
   >();
   /**
    * Issue #688 — registry of live `Bash({run_in_background:true})` calls.
@@ -343,8 +351,10 @@ export class ToolEventProcessor {
 
       // Track tool use ID to name mapping
       this.toolTracker.trackToolUse(toolUse.id, toolUse.name, context.sessionKey);
-      const outcome = saveOutcomeOf(toolUse.name, toolUse.input);
-      if (outcome) this.saves.set(toolUse.id, { outcome, turnId: context.turnId });
+      if (memoryCallOf(toolUse.name, toolUse.input)) {
+        const outcome = saveOutcomeOf(toolUse.name, toolUse.input);
+        this.memoryCalls.set(toolUse.id, { outcome, turnId: context.turnId });
+      }
 
       // Start MCP call tracking for MCP tools
       if (toolUse.name.startsWith('mcp__')) {
@@ -391,7 +401,7 @@ export class ToolEventProcessor {
       displayLabel: `${serverName} → ${actualToolName}`,
       initialDelay: serverName === 'codex' ? 0 : 10000,
       predictKey: { serverName, toolName: actualToolName },
-      paramsSummary: ToolFormatter.formatCompactParams(toolUse.input),
+      paramsSummary: ToolFormatter.formatCompactParams(withoutMemoryWords(toolUse.name, toolUse.input)),
     };
 
     if (shouldOutput(OutputFlag.MCP_PROGRESS, resolveVerbosityMask(context.logVerbosity))) {
@@ -558,7 +568,8 @@ export class ToolEventProcessor {
       // Issue #816 — propagate isError so the tracker entry flips to
       // `failed` instead of `completed` when the SDK reports a failure.
       // A memory answers a refusal without an error.
-      const failed = toolResult.isError === true || (isMemoryAnswer(toolResult) && isRefusedByMemory(toolResult));
+      const ofMemory = isMemoryAnswer({ ...toolResult, ofMemory: this.memoryCalls.has(toolResult.toolUseId) });
+      const failed = toolResult.isError === true || (ofMemory && isRefusedByMemory(toolResult));
       const duration = this.endMcpTracking(toolResult.toolUseId, context.sessionKey, failed);
 
       if (this.mcpHealthMonitor && toolResult.toolName?.startsWith('mcp__')) {
@@ -703,10 +714,10 @@ export class ToolEventProcessor {
     context: ToolEventContext,
   ): Promise<void> {
     // Every mode tells of a save to a memory, and only now: until it is answered nothing is saved.
-    const call = this.saves.get(toolResult.toolUseId);
+    const call = this.memoryCalls.get(toolResult.toolUseId);
     if (call?.told) return;
-    if (call) call.told = true;
-    const save = call?.outcome(toolResult);
+    const save = call?.outcome?.(toolResult);
+    if (call?.outcome) call.told = true;
     // In compact mode, results are handled via in-place updates — skip separate messages
     const resultMode = getToolResultRenderMode(resolveVerbosityMask(context.logVerbosity));
     if (!save && (resultMode === 'compact' || resultMode === 'hidden')) return;
@@ -716,6 +727,7 @@ export class ToolEventProcessor {
       toolUseId: toolResult.toolUseId,
       result: toolResult.result,
       isError: toolResult.isError,
+      ofMemory: call !== undefined,
     };
 
     const formatted = save ?? ToolFormatter.formatToolResult(result, duration, this.mcpCallTracker);
@@ -859,6 +871,12 @@ export class ToolEventProcessor {
     this.backgroundTaskTracker.drain(sessionKey);
   }
 
+  /** A call of a memory in a turn that goes on, and whether the thread is told of its answer. Undefined for another call. */
+  memoryCall(toolUseId: string): { told: boolean } | undefined {
+    const call = this.memoryCalls.get(toolUseId);
+    return call && { told: call.told === true };
+  }
+
   /** The tracking is swept when this returns; the promise is for the last progress line. */
   async cleanup(sessionKey?: string, turnId?: string): Promise<void> {
     if (sessionKey) {
@@ -893,7 +911,7 @@ export class ToolEventProcessor {
       }
     }
 
-    if (turnId) for (const [id, save] of this.saves) if (save.turnId === turnId) this.saves.delete(id);
+    if (turnId) for (const [id, call] of this.memoryCalls) if (call.turnId === turnId) this.memoryCalls.delete(id);
 
     if (turnId) {
       const turnCallIds = this.callIdsByTurn.get(turnId);

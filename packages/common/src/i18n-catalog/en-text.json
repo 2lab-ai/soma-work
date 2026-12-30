@@ -1987,6 +1987,7 @@
   "🤖 안전 분류기가 위험한 작업만 판단해 자동 승인/질문합니다 (기본).": "🤖 A safety classifier evaluates only risky actions and either auto-approves or asks (default).",
   "🧠 *'{0}'은(는) 이것을 기억할 것입니다.*": "🧠 *'{0}' will remember this.*",
   "⚠️ *기억하지 못했습니다*": "⚠️ *Could not remember this*",
+  "⚠️ *기억에서 지우지 못했습니다*": "⚠️ *Could not remove this from memory*",
   "🧠 *memory 명령어*": "🧠 *memory commands*",
   "🧠 *계층형 메모리 (신규)* — {0}개 페이지": "🧠 *Hierarchical memory (new)* — {0} pages",
   "🧠 *계층형 메모리 (신규)* — 아직 비어있음\n_`memory note <내용>`으로 관찰 추가 · `memory help`_": "🧠 *Hierarchical memory (new)* — still empty\n_Add an observation with `memory note <text>` · `memory help`_",

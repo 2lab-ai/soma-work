@@ -533,6 +533,24 @@ describe('StreamExecutor — a failed model-command call at minimal (spec 10 §3
       ts: expect.any(Number),
     });
   });
+
+  it.each([
+    ['told of already: nothing more', { told: true }, []],
+    ['not told of: the command and the code', { told: false }, ['❌ MCP UNKNOWN 실패: INVALID_ARGS']],
+  ])('a memory’s refusal %s, and never what it quotes', async (_name, memory, said) => {
+    const deps = createDeps(failedCommandTurn());
+    deps.toolEventProcessor.memoryCall = vi.fn(() => memory);
+    const executor = new StreamExecutor(deps) as unknown as {
+      handleModelCommandToolResults(results: object[], session: object, context: object): Promise<unknown>;
+    };
+    const error = { code: 'INVALID_ARGS', message: 'got: PRIVATE WORDS' };
+    const text = JSON.stringify({ type: 'model_command_result', commandId: 'UNKNOWN', ok: false, error });
+    const result = { toolUseId: 'tu_1', toolName: 'mcp__model-command__run', result: [{ type: 'text', text }] };
+    const context = { sessionKey: 'C1:1.1', threadTs: '1.1', say: vi.fn(async () => ({})), workLog: vi.fn() };
+    await executor.handleModelCommandToolResults([result], createSession(getVerbosityFlags('detail')), context);
+    expect(context.say.mock.calls.map(([message]: unknown[]) => (message as { text: string }).text)).toEqual(said);
+    expect(context.workLog).toHaveBeenCalledWith({ kind: 'error', text: '❌ MCP UNKNOWN 실패: INVALID_ARGS' });
+  });
 });
 
 describe('StreamExecutor — a leak after narration still reaches the recovery rail', () => {

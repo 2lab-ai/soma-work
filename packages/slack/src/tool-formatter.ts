@@ -40,6 +40,8 @@ export interface ToolResult {
   toolUseId: string;
   result: any;
   isError?: boolean;
+  /** The call was a memory's ({@link memoryCallOf}), which its answer does not always say. */
+  ofMemory?: boolean;
 }
 
 export interface TaskToolSummary {
@@ -101,19 +103,23 @@ export function projectSaveOutcome(line: string, answer: Pick<ToolResult, 'resul
 
 /** A save to personal memory that was not made: a project's task has none to write to, and a memory can be full. */
 export const MEMORY_SAVE_REFUSED = '⚠️ *기억하지 못했습니다*';
+export const MEMORY_REMOVE_REFUSED = '⚠️ *기억에서 지우지 못했습니다*';
 
 /**
  * What the thread is told of a call that saves to a memory, by its answer and not before it: until then nothing is
  * saved. In the reader's language: a stream takes it as the turn's own words, which nothing translates. Undefined for
- * any other call.
+ * any other call, and for an answer there is nothing to tell of.
  */
 export function saveOutcomeOf(
   toolName: string,
   input: any,
-): ((answer: Pick<ToolResult, 'result' | 'isError'>) => string) | undefined {
+): ((answer: Pick<ToolResult, 'result' | 'isError'>) => string | undefined) | undefined {
   if (isProjectSave(toolName, input)) return (answer) => t(projectSaveOutcome('', answer)) || projectSaveLine(input);
+  if (!isPersonalSave(toolName, input)) return undefined;
   // One that forgets something remembers nothing.
-  if (!isPersonalSave(toolName, input) || input.params?.action === 'remove') return undefined;
+  if (input.params?.action === 'remove') {
+    return (answer) => (isDoneByMemory(answer) ? undefined : t(MEMORY_REMOVE_REFUSED));
+  }
   return (answer) => (isDoneByMemory(answer) ? memoryLine() : t(MEMORY_SAVE_REFUSED));
 }
 
@@ -123,7 +129,7 @@ export function isRefusedByMemory(answer: Pick<ToolResult, 'result' | 'isError'>
 }
 
 /** Whether a call writes to personal memory. */
-export const isPersonalSave = (toolName: string, input: any): boolean =>
+const isPersonalSave = (toolName: string, input: any): boolean =>
   toolName === MODEL_COMMAND && input?.commandId === 'SAVE_MEMORY';
 
 /** Whether a call saves to a project's memory: one whose answer the thread is told of ({@link projectSaveOutcome}). */
@@ -136,15 +142,30 @@ function isDoneByMemory({ result, isError }: Pick<ToolResult, 'result' | 'isErro
   return isError !== true && textsOf(result).some((text) => /"payload":\s*\{\s*"ok":\s*true/.test(text));
 }
 
-/** The operations of a project's memory: what else is written in their place is a model's words. */
-export const PROJECT_MEMORY_OP = /^(?:list|get|add|update|remove|propose)$/;
+/** The operations of a memory: what else is written in their place is a model's words. */
+const MEMORY_OP = /^(?:list|get|add|update|replace|remove|propose)$/;
+
+/** Whether a model command writes to or reads a memory whose words are one person's. */
+export const isMemoryCommand = (commandId: unknown): boolean =>
+  commandId === 'PROJECT_MEMORY' || commandId === 'SAVE_MEMORY';
 
 /**
- * A call of a project's memory without its words. That memory is its owner's alone and others may read the thread, so
+ * A call of a memory by its command and what it does (`PROJECT_MEMORY add`), without a word of what is kept. Undefined
+ * for any other call.
+ */
+export function memoryCallOf(toolName: string, input: any): string | undefined {
+  if (toolName !== MODEL_COMMAND || !isMemoryCommand(input?.commandId)) return undefined;
+  const { op, action } = input.params ?? {};
+  const does = [op, action].find((word) => typeof word === 'string' && MEMORY_OP.test(word));
+  return does ? `${input.commandId} ${does}` : input.commandId;
+}
+
+/**
+ * A call of a memory without its words. That memory is its owner's alone and others may read the thread, so
  * the thread gets the title of what was saved ({@link projectSaveLine}) and no more, like the work log. It is shown before
  * the command looks at it: words where an id belongs are left out here.
  */
-function withoutMemoryWords(toolName: string, input: any): any {
+export function withoutMemoryWords(toolName: string, input: any): any {
   if (isPersonalSave(toolName, input)) return { commandId: 'SAVE_MEMORY' };
   if (toolName !== MODEL_COMMAND || input?.commandId !== 'PROJECT_MEMORY') return input;
   const { op, id, target } = input.params ?? {};
@@ -152,15 +173,16 @@ function withoutMemoryWords(toolName: string, input: any): any {
   return {
     commandId: input.commandId,
     params: {
-      op: known(op, PROJECT_MEMORY_OP),
+      op: known(op, MEMORY_OP),
       id: known(id, /^[mr]-[0-9a-f]{1,8}$/),
       target: known(target, /^(?:goal|instructions)$/),
     },
   };
 }
 
-/** Whether a tool's answer is a memory's: `{"type":"model_command_result","commandId":"PROJECT_MEMORY",…`. */
-export function isMemoryAnswer({ toolName, result }: Pick<ToolResult, 'toolName' | 'result'>): boolean {
+/** Whether a tool's answer is a memory's: the call was, or it says so, `{"type":"model_command_result","commandId":"PROJECT_MEMORY",…`. */
+export function isMemoryAnswer({ toolName, result, ofMemory }: Omit<ToolResult, 'toolUseId'>): boolean {
+  if (ofMemory) return true;
   if (toolName !== MODEL_COMMAND) return false;
   return textsOf(result).some((text) => /^\s*\{[^{]*"commandId":\s*"(?:PROJECT|SAVE)_MEMORY"/.test(text));
 }

@@ -66,11 +66,14 @@ describe('handleCreate', () => {
     try {
       const jobOf = async (context: object) => {
         const env = { SOMA_DATA_DIR: dir, SOMA_CRON_CONTEXT: JSON.stringify({ ...baseContext, ...context }) };
-        const name = `job-${Object.keys(context).length}`;
+        const name = `job-${Object.keys(context).sort().join('-')}`;
         const args = { name, expression: '0 9 * * *', prompt: 'hi', projectId: 'p-forged' };
         await new CronMcpServer(env).handleTool('cron_create', args);
         return new CronStorage(path.join(dir, 'cron-jobs.json')).getAll().find((job) => job.name === name);
       };
+      // As the host writes it for a project's task: with the project for whoever may instruct it, else without.
+      expect(await jobOf({ projectTask: true, projectId: 'p-2' })).toMatchObject({ projectId: 'p-2' });
+      expect(await jobOf({ projectTask: true })).toBeUndefined();
       expect(await jobOf({ projectId: 'p-1' })).toMatchObject({ owner: 'U_TEST', projectId: 'p-1' });
       const ordinary = await jobOf({});
       expect([ordinary?.owner, ordinary?.projectId]).toEqual(['U_TEST', undefined]);
