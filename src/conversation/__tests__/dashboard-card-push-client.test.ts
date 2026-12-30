@@ -132,21 +132,21 @@ describe('wsResync — after a board poll repaints the cards, the next push of e
   });
 });
 
-describe('a question asked again in the same words is another question (its turn: askTurn)', () => {
+describe('a question asked again in the same words is another question (askRef)', () => {
   const { mcFormId, acQuestionId } = load<{ mcFormId: (s: any, q: any) => string; acQuestionId: (q: any) => string }>(
     ['mcFormId', 'acQuestionId'],
     { decisionLines: () => [] },
   );
   const choices = [{ id: '1', label: 'Go on' }];
-  const forms: Array<[string, (askTurn?: string) => string]> = [
+  const forms: Array<[string, (askRef?: string) => string]> = [
     [
       'a form',
-      (askTurn) => mcFormId({ key: 'k' }, { title: 'Go on?', questions: [{ id: 'q', question: 'Go on?' }], askTurn }),
+      (askRef) => mcFormId({ key: 'k' }, { title: 'Go on?', questions: [{ id: 'q', question: 'Go on?' }], askRef }),
     ],
-    ['a single question', (askTurn) => acQuestionId({ question: 'Go on?', choices, askTurn })],
+    ['a single question', (askRef) => acQuestionId({ question: 'Go on?', choices, askRef })],
   ];
   it.each(forms)('%s', (_name, idOf) => {
-    expect(idOf('turn-1')).toBe(idOf('turn-1'));
-    expect(new Set([idOf('turn-1'), idOf('turn-2'), idOf(undefined)]).size).toBe(3);
+    expect(idOf('ask-1')).toBe(idOf('ask-1'));
+    expect(new Set([idOf('ask-1'), idOf('ask-2'), idOf(undefined)]).size).toBe(3);
   });
 });

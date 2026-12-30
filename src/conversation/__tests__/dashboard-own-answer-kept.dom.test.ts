@@ -70,6 +70,7 @@ const FNS = [
   'mcPost',
   'submitMultiChoice',
   'submitAllRecommended',
+  'askQuery',
   'decisionLines',
   'stripRecommendedMarker',
   'resolveRecommendedId',
@@ -237,7 +238,7 @@ describe('a one-question form’s own answer is the words in its box (real <ui-c
     expect(f.box('goal-stall-next')?.value).toBe(WORDS);
     await f.press('.cf-submit');
     expect(posts.map((p) => p.body)).toEqual([own('goal-stall-next', WORDS), own('goal-stall-next', WORDS)]);
-    expect(posts.every((p) => p.url.endsWith('/answer-multi-choice'))).toBe(true);
+    expect(posts.every((p) => p.url.endsWith('/answer-multi-choice?ask='))).toBe(true);
   });
 
   it('drawn again after another session was shown, the form shows the words in the box', async () => {

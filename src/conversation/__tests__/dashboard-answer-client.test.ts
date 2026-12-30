@@ -120,6 +120,13 @@ describe('dashboard answer buttons → real server (shipped client code)', () =>
   let authAs: { cookie: string; csrf: string } | null;
   /** Runs once a request has reached the server, before its response is returned (a push arriving meanwhile). */
   let beforeReply: (() => void) | null;
+  const form = {
+    type: 'user_choices',
+    questions: [
+      { id: 'q1', question: 'Q1', choices: [{ id: '1', label: 'a' }], recommendedChoiceId: '1' },
+      { id: 'q2', question: 'Q2', choices: [{ id: '1', label: 'b' }], recommendedChoiceId: '1' },
+    ],
+  };
   const SELECTIONS = { q1: { choiceId: '1', label: 'a' }, q2: { choiceId: '1', label: 'b' } };
 
   beforeEach(async () => {
@@ -166,16 +173,9 @@ describe('dashboard answer buttons → real server (shipped client code)', () =>
       }
       return { ok: res.statusCode < 400, status: res.statusCode, json: async () => JSON.parse(res.body) };
     };
-    const twoQuestions = {
-      type: 'user_choices',
-      questions: [
-        { id: 'q1', question: 'Q1', choices: [{ id: '1', label: 'a' }], recommendedChoiceId: '1' },
-        { id: 'q2', question: 'Q2', choices: [{ id: '1', label: 'b' }], recommendedChoiceId: '1' },
-      ],
-    };
     // affectUI batch 1: the single-choice answer comes from <ui-approval-card> (answerChoice(key, qid, choiceId));
     // failures are error toasts (dashToast), not alert().
-    sessionCache = { [KEY]: { key: KEY, pendingQuestion: twoQuestions } };
+    sessionCache = { [KEY]: { key: KEY, pendingQuestion: form } };
     mcState = {};
     formPaints = 0;
     formShown = true;
@@ -196,6 +196,7 @@ describe('dashboard answer buttons → real server (shipped client code)', () =>
         'mcAnswersIn',
         'mcSelectionsOf',
         'answerChoice',
+        'askQuery',
         'acDrop',
         'acQuestionId',
         'acPost',
@@ -288,7 +289,7 @@ describe('dashboard answer buttons → real server (shipped client code)', () =>
     const b = client.submitAllRecommended(KEY);
     await Promise.all([a, b]);
     await client.submitAllRecommended(KEY);
-    expect(requests.filter((r) => r.url.endsWith('/submit-recommended'))).toHaveLength(1);
+    expect(requests.filter((r) => r.url.endsWith('/submit-recommended?ask='))).toHaveLength(1);
   });
 
   it('T1 — "추천대로 모두 선택" reaches the submit-recommended handler (no "❌ Bad Request")', async () => {
@@ -301,7 +302,7 @@ describe('dashboard answer buttons → real server (shipped client code)', () =>
     // The viewer token names nobody: the answer runs as the owner (SSOT 2026-11-02 — a signed-in user is passed).
     expect(handler).toHaveBeenCalledWith(KEY, undefined);
     // A body-less POST must not claim a JSON body.
-    const sent = requests.find((r) => r.url.endsWith('/submit-recommended'));
+    const sent = requests.find((r) => r.url.endsWith('/submit-recommended?ask='));
     expect(sent?.body).toBeUndefined();
     expect(Object.keys(sent?.headers ?? {}).map((h) => h.toLowerCase())).not.toContain('content-type');
     expect(sent?.headers['X-CSRF-Token']).toBe('csrf-1');
@@ -332,6 +333,58 @@ describe('dashboard answer buttons → real server (shipped client code)', () =>
 
     expect(handler).toHaveBeenCalledWith(KEY, '2', 'manual-deploy', 'devbox-a:main prod 배포', undefined);
     expect(st).toMatchObject({ status: 'resolved', outcome: 'answered', choiceId: '2' });
+  });
+
+  // One turn may ask twice, also in the same words; a page that reads slowly may still show the one before.
+  it.each([
+    {
+      name: 'single choice',
+      question: single,
+      run: () => client.answerChoice(KEY, client.acQuestionId(sessionCache[KEY].pendingQuestion), '1'),
+      register: (h: any) => dashboard.setDashboardChoiceAnswerHandler(h),
+    },
+    {
+      name: '제출하기',
+      question: form,
+      run: () => client.submitMultiChoice(KEY, SELECTIONS),
+      register: (h: any) => dashboard.setDashboardMultiChoiceAnswerHandler(h),
+    },
+    {
+      name: '추천대로 모두 선택',
+      question: form,
+      run: () => client.submitAllRecommended(KEY),
+      register: (h: any) => dashboard.setDashboardSubmitRecommendedHandler(h),
+    },
+  ])('$name — an answer to a question the task no longer asks is refused, whatever is asked now', async (answer) => {
+    const handler = vi.fn().mockResolvedValue(undefined);
+    answer.register(handler);
+    const at = { channelId: 'C1', threadTs: 't1', conversationId: 'c1', sessionId: 's1' };
+    const session: any = { ...at, ownerId: 'U1', activityState: 'waiting', actionPanel: { questionTurnId: 'turn-1' } };
+    dashboard.setDashboardSessionAccessor(() => new Map([[KEY, session]]) as any);
+    const asks = (askRef?: string) => {
+      session.actionPanel.pendingQuestion = { ...answer.question, askRef };
+    };
+    /** The page has read the board. */
+    const read = async () => {
+      const res = await injectWebServer({ method: 'GET', url: '/api/dashboard/sessions', headers: AUTH_HEADER });
+      const card = Object.values(JSON.parse(res.body).board as Record<string, any[]>)
+        .flat()
+        .find(({ pendingQuestion }) => pendingQuestion);
+      sessionCache[KEY] = { key: KEY, pendingQuestion: card.pendingQuestion };
+    };
+    // Asked by the build before this one: without a name.
+    asks();
+    await read();
+    asks('second');
+    await answer.run();
+    expect(handler).not.toHaveBeenCalled();
+    await read();
+    asks('third');
+    await answer.run();
+    expect(handler).not.toHaveBeenCalled();
+    await read();
+    await answer.run();
+    expect(handler).toHaveBeenCalledTimes(1);
   });
 
   // After a JWT rotation the first POST is refused 403; each answer button

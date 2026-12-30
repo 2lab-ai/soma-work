@@ -221,6 +221,7 @@ describe('dashboard build skew — T2: a tab on another build reloads', () => {
       _ntBusy?: boolean;
       _acState?: Record<string, Record<string, { status: string }>>;
       _mcState?: Record<string, unknown>;
+      _gcComposer?: unknown;
       ntDraft?: string;
     } = {},
   ): Api {
@@ -249,6 +250,7 @@ describe('dashboard build skew — T2: a tab on another build reloads', () => {
             k === 'soma-nt-draft' && page.ntDraft !== undefined ? JSON.stringify({ prompt: page.ntDraft }) : null,
         },
         _mcState: page._mcState ?? {},
+        _gcComposer: page._gcComposer ?? null,
         document: env.document,
         location: env.location,
         sessionStorage: env.sessionStorage,
@@ -362,6 +364,17 @@ describe('dashboard build skew — T2: a tab on another build reloads', () => {
     expect(api(fakeEnv(), 'build-A', { _mcState: { k1: { id: 'mc|k1', answers: {} } } }).hasUnsentInput()).toBe(false);
   });
 
+  it('what is out of the page while another card shows holds it too: words in a form’s box, a goal and its files', () => {
+    const boxed = (box: string, sent = false) => ({ k1: { id: 'mc|k1', answers: {}, box, sent } });
+    expect(api(fakeEnv(), 'build-A', { _mcState: boxed('canary first') }).hasUnsentInput()).toBe(true);
+    expect(api(fakeEnv(), 'build-A', { _mcState: boxed(' ') }).hasUnsentInput()).toBe(false);
+    expect(api(fakeEnv(), 'build-A', { _mcState: boxed('canary first', true) }).hasUnsentInput()).toBe(false);
+    const goal = (value: string, files: unknown[]) => ({ _gcComposer: { key: 'k', el: { value, files } } });
+    expect(api(fakeEnv(), 'build-A', goal('', [{ name: 'voice.m4a' }])).hasUnsentInput()).toBe(true);
+    expect(api(fakeEnv(), 'build-A', goal('Ship it', [])).hasUnsentInput()).toBe(true);
+    expect(api(fakeEnv(), 'build-A', goal('  ', [])).hasUnsentInput()).toBe(false);
+  });
+
   it('an empty page has nothing unsent', () => {
     expect(api(fakeEnv()).hasUnsentInput()).toBe(false);
     expect(api(fakeEnv({ fields: [{ value: '  ' }] })).hasUnsentInput()).toBe(false);
@@ -412,21 +425,51 @@ describe('dashboard build skew — a failed note stops holding the reload once i
 });
 
 describe('a page whose socket was cut off (page-socket.ts) — what waited for it comes only with a reload', () => {
-  function cut(unsent: boolean) {
+  /** A tab: what it remembers across its reloads is `stored`. */
+  function cut(unsent: boolean, stored = new Map<string, string>()) {
     const toasts: any[] = [];
     let reloads = 0;
-    const { onCutOff } = load<{ onCutOff: () => void }>(['onCutOff'], {
+    const inject = {
       hasUnsentInput: () => unsent,
       dashToast: (toast: unknown, press: () => void) => toasts.push({ toast, press }),
       location: { reload: () => (reloads += 1) },
-    });
-    onCutOff();
+      sessionStorage: {
+        getItem: (key: string) => stored.get(key) ?? null,
+        setItem: (key: string, value: string) => stored.set(key, value),
+      },
+    };
+    load<{ onCutOff: () => void }>(['onCutOff', 'cutOffReload'], inject, ['CUT_OFF_RELOAD_GAP_MS']).onCutOff();
     return { toasts, reloads: () => reloads };
   }
+  afterEach(() => {
+    vi.useRealTimers();
+  });
 
   it('nothing unsent: it reloads', () => {
     const { toasts, reloads } = cut(false);
     expect([toasts.length, reloads()]).toEqual([0, 1]);
+  });
+
+  it('cut off again soon after, it asks: a line that stays too slow does not reload it for ever', () => {
+    vi.useFakeTimers({ now: 1_000_000_000 });
+    const stored = new Map<string, string>();
+    expect(cut(false, stored).reloads()).toBe(1);
+    vi.setSystemTime(1_000_000_000 + 9 * 60_000);
+    const again = cut(false, stored);
+    expect([again.toasts.length, again.reloads()]).toEqual([1, 0]);
+    vi.setSystemTime(1_000_000_000 + 11 * 60_000);
+    expect(cut(false, stored).reloads()).toBe(1);
+  });
+
+  it('a tab that cannot remember asks', () => {
+    const stored = {
+      get: () => undefined,
+      set: () => {
+        throw new Error('refused');
+      },
+    };
+    const { toasts, reloads } = cut(false, stored as never);
+    expect([toasts.length, reloads()]).toEqual([1, 0]);
   });
 
   it('something unsent: it says so, and reloads when asked', () => {

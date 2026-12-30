@@ -768,6 +768,7 @@ function answers(
       'decisionLines',
       'answerPermission',
       'answerChoice',
+      'askQuery',
     ],
     ['AC_SENT'],
     {
@@ -1405,7 +1406,7 @@ describe('a question rewritten in place is another card (review R2 P1)', () => {
     });
     expect(a.posts).toEqual([
       [
-        '/api/dashboard/session/inst%3A%3AC1%3At1/answer-choice',
+        '/api/dashboard/session/inst%3A%3AC1%3At1/answer-choice?ask=',
         { choiceId: '1', label: '운영 반영', question: 'Run the migration?' },
       ],
     ]);
@@ -1455,6 +1456,7 @@ describe('an answer’s state belongs to its session and leaves with its request
         'acToolOf',
         'acDrop',
         'answerChoice',
+        'askQuery',
         'answerPermission',
         ...extra,
       ],
@@ -1491,8 +1493,8 @@ describe('an answer’s state belongs to its session and leaves with its request
     expect(r.acQuestionData(cache.B, cache.B.pendingQuestion).state).toBeUndefined();
     expect(await r.answerChoice('B', qid, '2')).toMatchObject({ status: 'resolved', choiceId: '2' });
     expect(r.posts.map((p) => p[0])).toEqual([
-      '/api/dashboard/session/A/answer-choice',
-      '/api/dashboard/session/B/answer-choice',
+      '/api/dashboard/session/A/answer-choice?ask=',
+      '/api/dashboard/session/B/answer-choice?ask=',
     ]);
   });
 
@@ -1930,6 +1932,7 @@ describe('template hygiene', () => {
       'acRefusal',
       'answerPermission',
       'answerChoice',
+      'askQuery',
       '_acState',
       'AC_SENT',
       'AC_SIBLING',

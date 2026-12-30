@@ -4945,6 +4945,31 @@ describe('stream-executor — B3 choice wiring', () => {
     expect(session.actionPanel.questionTurnId).toBe(next);
   });
 
+  it('a turn that asks twice, in the same words, asks two questions: each is named (askRef)', async () => {
+    const { deps } = createP3Deps();
+    const session = createSession();
+    deps.claudeHandler.getSessionByKey = vi.fn().mockReturnValue(session);
+    const executor = new StreamExecutor(deps);
+    // The host's turn id is the time it asked.
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000);
+    const ask = async () => {
+      const turn = await executor.askUserQuestionFromHost('C1-171.100', {
+        type: 'user_choices',
+        questions: [{ id: 'q', question: 'Q', choices: [{ id: '1', label: 'A' }] }],
+      });
+      return { turn, ref: session.actionPanel.pendingQuestion.askRef };
+    };
+    try {
+      const first = await ask();
+      const second = await ask();
+      expect(second.turn).toBe(first.turn);
+      expect([first.ref, second.ref]).toEqual([expect.any(String), expect.any(String)]);
+      expect(second.ref).not.toBe(first.ref);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it('retractHostQuestion frees the session before the Slack rewrite resolves (a kick right after is not dropped)', async () => {
     const { deps, sessionRegistry } = createP3Deps();
     const session = createSession();

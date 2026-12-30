@@ -802,6 +802,9 @@ describe('U8 — a card that newly needs a decision opens by itself, once, witho
     );
     expect(m.decisionSigOf(cache['task:a'])).toBe('plan|2');
     expect(m.decisionSigOf(cache['task:b'])).toBe('ask|?');
+    // Asked again in the same words it is another decision: its card opens again.
+    const again = { ...cache['task:b'], pendingQuestion: { ...cache['task:b'].pendingQuestion, askRef: 'r2' } };
+    expect(m.decisionSigOf(again)).toBe('ask|r2|?');
     expect(m.decisionSigOf(cache['task:c'])).toBe('');
     m.autoOpenDecisions();
     expect(reveal).toHaveBeenCalledTimes(2);

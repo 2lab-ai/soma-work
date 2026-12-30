@@ -698,8 +698,8 @@ export interface KanbanSession {
   /** Pending user choice question (present when activityState === 'waiting' and a question was asked) */
   pendingQuestion?: DecisionFields & {
     type: 'user_choice' | 'user_choices';
-    /** The turn that asked it: the same words asked again are another question. */
-    askTurn?: string;
+    /** Of this one time it was asked: the same words asked again are another question. */
+    askRef?: string;
     question: string;
     choices?: Array<{ id: string; label: string; description?: string }>;
     /** ID of the recommended choice (single-choice) */
@@ -1213,6 +1213,18 @@ function refuseNamelessInProject(
     projectVault().allow(membership.project.id, { userId: admin, by: admin }, session?.taskId);
   }
   return false;
+}
+
+/**
+ * An answer is to the question its page showed (`?ask=`, the question's `askRef`). By now the task may be asking another,
+ * and a number that both have would answer that one. A page of an older build names none. True when it answered.
+ */
+function refuseOtherQuestion(request: any, reply: any, sessionKey: string): boolean {
+  const shown = request.query?.ask;
+  const asked = liveSessionOf(sessionKey)?.actionPanel?.pendingQuestion;
+  if (typeof shown !== 'string' || !asked || shown === (asked.askRef ?? '')) return false;
+  reply.status(409).send({ error: '그사이 다른 질문으로 바뀌었어요. 지금 질문을 보고 다시 답하세요' });
+  return true;
 }
 
 /**
@@ -3701,7 +3713,7 @@ function sessionToKanban(key: string, s: any): KanbanSession {
       ? s.actionPanel.pendingQuestion.type === 'user_choice'
         ? {
             type: 'user_choice' as const,
-            askTurn: s.actionPanel.questionTurnId,
+            askRef: s.actionPanel.pendingQuestion.askRef,
             question: s.actionPanel.pendingQuestion.question,
             choices: s.actionPanel.pendingQuestion.choices?.map((c: any) => ({
               id: c.id,
@@ -3720,7 +3732,7 @@ function sessionToKanban(key: string, s: any): KanbanSession {
         : s.actionPanel.pendingQuestion.type === 'user_choices'
           ? {
               type: 'user_choices' as const,
-              askTurn: s.actionPanel.questionTurnId,
+              askRef: s.actionPanel.pendingQuestion.askRef,
               question: s.actionPanel.pendingQuestion.title || '복수 질문',
               questionCount: s.actionPanel.pendingQuestion.questions?.length || 0,
               title: s.actionPanel.pendingQuestion.title,
@@ -4498,7 +4510,7 @@ type WsClient = LiveClient & {
   sentCards?: SentCards;
 };
 const wsClients = new Set<WsClient>();
-/** The pages whose socket was cut off with what waited for them (page-socket.ts), until they are back and told so. */
+/** The pages (each load is its own) whose socket was cut off with what waited for them (page-socket.ts). */
 const cutOffPages = new Set<string>();
 const CUT_OFF_PAGES_MAX = 1_000;
 
@@ -7253,6 +7265,7 @@ export async function registerDashboardRoutes(
       const resolved = resolveSelfActionKeyAndOwner(request, reply, { instruct: true });
       if (!resolved) return;
       const { originalKey } = resolved;
+      if (refuseOtherQuestion(request, reply, originalKey)) return;
       try {
         if (_choiceAnswerHandlerFn) {
           const admin = adminModeOpts(request);
@@ -7325,6 +7338,7 @@ export async function registerDashboardRoutes(
       const resolved = resolveSelfActionKeyAndOwner(request, reply, { instruct: true });
       if (!resolved) return;
       const { originalKey } = resolved;
+      if (refuseOtherQuestion(request, reply, originalKey)) return;
       try {
         if (_multiChoiceAnswerHandlerFn) {
           const admin = adminModeOpts(request);
@@ -7497,6 +7511,7 @@ export async function registerDashboardRoutes(
       const resolved = resolveSelfActionKeyAndOwner(request, reply, { instruct: true });
       if (!resolved) return;
       const { originalKey } = resolved;
+      if (refuseOtherQuestion(request, reply, originalKey)) return;
       try {
         if (!_submitRecommendedHandlerFn) {
           reply.status(501).send({ error: 'Submit-recommended handler not configured' });
@@ -7624,7 +7639,6 @@ export async function registerDashboardRoutes(
       const cutOff = () => {
         if (!page) return;
         cutOffPages.add(page);
-        // One that never came back.
         const [oldest] = cutOffPages;
         if (cutOffPages.size > CUT_OFF_PAGES_MAX) cutOffPages.delete(oldest);
       };
@@ -7659,7 +7673,8 @@ export async function registerDashboardRoutes(
 
       // Send initial state — the build first (hello): a tab on another build reloads before it reads the board.
       try {
-        const cut = cutOffPages.delete(page) ? { cutOff: true } : {};
+        // Said each time: the one before may not have arrived, and a page that has reloaded is another one.
+        const cut = cutOffPages.has(page) ? { cutOff: true } : {};
         socket.send(JSON.stringify({ type: 'hello', build: dashboardBuildId(), ...cut }));
         // #1315 — this viewer's board: a private task's card only for its owner and admins.
         sendBoard(client, JSON.stringify({ type: 'session_update', board: boardForViewer(buildKanbanBoard(), client) }));
@@ -11221,7 +11236,7 @@ function acQuestionId(q) {
   // #1073 — its decision lines are part of its meaning (other stakes or another verdict is another card).
   // Keyed on the raw fields, not the rendered labels (the display language rewrites those).
   if (decisionLines(q).length) parts.push([q.blockedWork || '', q.stakes || '', q.reversible === undefined ? '' : q.reversible, q.reversibleWhy || '']);
-  if (q.askTurn) parts.push(q.askTurn);
+  if (q.askRef) parts.push(q.askRef);
   return 'q|' + JSON.stringify(parts);
 }
 // pendingQuestion (single choice) → the card's data. The choices read as
@@ -12637,6 +12652,11 @@ async function answerAdminApproval(id, choiceId) {
   paintAdminNotifyToggle();
 })();
 
+// Which question an answer is to, for the server to refuse it once the task asks another (refuseOtherQuestion).
+function askQuery(q) {
+  return '?ask=' + encodeURIComponent((q && q.askRef) || '');
+}
+
 // The single-choice answer, from the card or the panel (the same element): the
 // choice travels with its label and the question, as the route wants. Same
 // states as a prompt; a question that changed meanwhile takes no answer.
@@ -12662,7 +12682,7 @@ async function answerChoice(key, qid, choiceId, text) {
   var st;
   try {
     var acBody = { choiceId: choiceId, label: label, question: q.question };
-    var res = await acPost('/api/dashboard/session/' + encodeURIComponent(key) + '/answer-choice', JSON.stringify(acBody));
+    var res = await acPost('/api/dashboard/session/' + encodeURIComponent(key) + '/answer-choice' + askQuery(q), JSON.stringify(acBody));
     if (res.ok) {
       st = own ? { status: 'resolved', outcome: 'answered', text: own, at: Date.now() } : { status: 'resolved', outcome: 'answered', choiceId: choiceId, at: Date.now() };
       dashToast({ title: '답을 보냈어요', description: label, tone: 'success' });
@@ -20472,7 +20492,7 @@ function decisionSigOf(s) {
   var tp = s.taskPlan;
   if (tp && tp.state === 'awaiting') return 'plan|' + tp.revision;
   var q = s.pendingQuestion;
-  if (s.activityState === 'waiting' && q && quickChoicesOf(q)) return 'ask|' + (q.question || '');
+  if (s.activityState === 'waiting' && q && quickChoicesOf(q)) return 'ask|' + (q.askRef ? q.askRef + '|' : '') + (q.question || '');
   return '';
 }
 // A card of the viewer's that newly asks for one opens on the board by itself, once per decision — its buttons in
@@ -23215,7 +23235,7 @@ function mcFormId(s, q) {
       return decisionLines(x).length
         ? [x.id, x.question, [x.blockedWork || '', x.stakes || '', x.reversible === undefined ? '' : x.reversible, x.reversibleWhy || '']]
         : [x.id, x.question];
-    })].concat(q.askTurn ? [q.askTurn] : []));
+    })].concat(q.askRef ? [q.askRef] : []));
 }
 // The session's form state, reset when its question is another one.
 function mcStateOf(s, q) {
@@ -23525,14 +23545,15 @@ function submitMultiChoice(key, selections) {
     return Promise.resolve();
   }
   var sel = selections || {};
-  var url = '/api/dashboard/session/' + encodeURIComponent(key) + '/answer-multi-choice';
+  var url = '/api/dashboard/session/' + encodeURIComponent(key) + '/answer-multi-choice' + askQuery(s.pendingQuestion);
   return mcSend(key, url, JSON.stringify({ selections: sel }));
 }
 // 추천대로 모두 제출 (group-only one-click): the server derives the selections
 // from the session, so the request has no body.
 function submitAllRecommended(key) {
   // Body-less (mcPost sends no Content-Type then): the server derives the selections.
-  return mcSend(key, '/api/dashboard/session/' + encodeURIComponent(key) + '/submit-recommended', undefined);
+  var s = _sessionCache[key];
+  return mcSend(key, '/api/dashboard/session/' + encodeURIComponent(key) + '/submit-recommended' + askQuery(s && s.pendingQuestion), undefined);
 }
 
 // ── Stats ──
@@ -23727,11 +23748,15 @@ function hasUnsentInput() {
   for (var ak in _acState) {
     for (var aid in _acState[ak]) if (_acState[ak][aid] && _acState[ak][aid].status === 'sending') return true;
   }
-  // … a multi-question form with answers picked but not yet submitted (kept per session, across panel switches) …
+  // … a multi-question form with answers picked but not yet submitted, or words in its box (kept per session, across
+  // panel switches) …
   for (var mk in _mcState) {
     var mst = _mcState[mk];
-    if (mst && mst.answers && Object.keys(mst.answers).length && !mst.sent) return true;
+    if (mst && !mst.sent && ((mst.answers && Object.keys(mst.answers).length) || String(mst.box || '').trim())) return true;
   }
+  // … a goal being written, also while its card is out of the page (_gcComposer) …
+  var gc = _gcComposer && _gcComposer.el;
+  if (gc && (String(gc.value || '').trim() || (gc.files && gc.files.length))) return true;
   var c = document.getElementById('pc-composer');
   if (c && (String(c.value || '').trim() || (c.files && c.files.length))) return true;
   // The new task's draft keeps its text (when localStorage took it), not its files: with the dialog closed, its
@@ -23806,17 +23831,27 @@ function onServerBuild(serverBuild) {
 }
 
 // This page did not read, and its socket was cut off with all that waited for it (page-socket.ts): turns, files, calls.
-// Only a reload brings those; holding something unsent, the tab asks.
-function onCutOff() {
-  if (!hasUnsentInput()) {
-    location.reload();
-    return;
+// Only a reload brings those. Holding something unsent, or reloaded for it a moment ago (a line that stays too slow would
+// reload for ever), the tab asks.
+var CUT_OFF_RELOAD_GAP_MS = 10 * 60 * 1000;
+function cutOffReload() {
+  try {
+    var last = Number(sessionStorage.getItem('soma-dash-cut-off-reload')) || 0;
+    if (Date.now() - last < CUT_OFF_RELOAD_GAP_MS) return false;
+    sessionStorage.setItem('soma-dash-cut-off-reload', String(Date.now()));
+  } catch (e) {
+    return false;
   }
+  location.reload();
+  return true;
+}
+function onCutOff() {
+  if (!hasUnsentInput() && cutOffReload()) return;
   dashToast(
     {
       id: 'cut-off',
       title: '받지 못한 내용이 있어요',
-      description: '연결이 느려 끊긴 동안 온 내용은 새로고침해야 보여요. 쓰던 내용을 보낸 뒤 새로고침하세요.',
+      description: '연결이 느려 끊긴 동안 온 내용은 새로고침해야 보여요. 쓰던 내용이 있으면 보낸 뒤 새로고침하세요.',
       tone: 'warning',
       duration: 0,
       action: { id: 'reload', label: '새로고침' },

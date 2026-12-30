@@ -7415,11 +7415,13 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
       return true;
     }
 
-    // Store raw question data on session for dashboard access (before setActivityState triggers broadcast)
+    // Store raw question data on session for dashboard access (before setActivityState triggers broadcast).
+    // Named each time it is asked: one turn may ask twice, and an answer names the question it is to.
+    const asked = { ...question, askRef: randomUUID() };
     if (session.actionPanel) {
-      session.actionPanel.pendingQuestion = question;
+      session.actionPanel.pendingQuestion = asked;
     } else {
-      session.actionPanel = { pendingQuestion: question };
+      session.actionPanel = { pendingQuestion: asked };
     }
     session.actionPanel.questionTurnId = turnId;
 

@@ -99,7 +99,7 @@ describe('client — the single-choice question takes direct input (#917)', () =
     const posts: Array<[string, any]> = [];
     const state: Record<string, any> = {};
     const c = load<{ answerChoice(k: string, qid: string, choiceId: string, text?: string): Promise<any> }>(
-      [...BASE_FNS, 'answerChoice'],
+      [...BASE_FNS, 'answerChoice', 'askQuery'],
       ['MC_CUSTOM_ID', 'AC_SIBLING'],
       {
         ...BASE_INJECT(state),
@@ -118,7 +118,7 @@ describe('client — the single-choice question takes direct input (#917)', () =
     const st = await c.answerChoice('inst::C1:t1', qid, '', '  스테이징에 먼저 배포해  ');
     expect(posts).toEqual([
       [
-        '/api/dashboard/session/inst%3A%3AC1%3At1/answer-choice',
+        '/api/dashboard/session/inst%3A%3AC1%3At1/answer-choice?ask=',
         { choiceId: '직접입력', label: '스테이징에 먼저 배포해', question: Q.question },
       ],
     ]);

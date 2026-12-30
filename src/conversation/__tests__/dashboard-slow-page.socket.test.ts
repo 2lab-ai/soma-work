@@ -130,17 +130,19 @@ describe('a page that does not read', () => {
     change(0);
     const slow = await open();
     const quick = await open();
-    const rounds = (page: { boards: unknown[] }) => page.boards.filter((round, i) => round !== page.boards[i - 1]);
     network.stuck = network.seen[0];
     for (let round = 1; round <= 4; round += 1) {
       change(round);
       await vi.waitFor(() => expect(quick.boards[quick.boards.length - 1]).toBe(`round-${round}`), 10_000);
     }
-    expect(rounds(quick)).toEqual(['round-0', 'round-1', 'round-2', 'round-3', 'round-4']);
-    expect(rounds(slow)).toEqual(['round-0', 'round-1']);
+    expect(slow.boards).toEqual(['round-0', 'round-1']);
     network.stuck = undefined;
     for (const sent of network.held.splice(0)) sent();
-    await vi.waitFor(() => expect(rounds(slow)).toEqual(['round-0', 'round-1', 'round-4']), 10_000);
+    await vi.waitFor(() => expect(slow.boards).toHaveLength(3), 10_000);
+    // Long enough for one more to come, if one were due.
+    await new Promise((resolve) => setTimeout(resolve, dashboard.BOARD_PUSH_DELAY_MS * 2));
+    expect(slow.boards).toEqual(['round-0', 'round-1', 'round-4']);
+    expect(quick.boards).toEqual(['round-0', 'round-1', 'round-2', 'round-3', 'round-4']);
     expect(slow.closed()).toBe(false);
   }, 60_000);
 
@@ -171,7 +173,7 @@ describe('a page that does not read', () => {
     const back = await open('tab-1');
     expect(back.hello).toMatchObject([{ cutOff: true }]);
     expect(back.boards).toEqual(['round-1']);
-    // Once: the page has reloaded since, or knows.
-    expect((await open('tab-1')).hello[0]).not.toHaveProperty('cutOff');
+    // Again: the one before may not have arrived. A page that has reloaded comes as another one.
+    expect((await open('tab-1')).hello).toMatchObject([{ cutOff: true }]);
   }, 60_000);
 });
