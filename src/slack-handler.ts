@@ -5954,6 +5954,9 @@ export class SlackHandler {
       return;
     }
     if (notice.type === 'run-settled') {
+      // Heard as the slot is let go, not at the chain's end: until then `driven` speaks for the run.
+      if (notice.report.outcome.result === 'error')
+        this.recovery.wentOn.delete(this.canonicalFollowupKey(notice.sessionKey));
       this.pushBoardForGoalRelease(notice.sessionKey);
       // Rows the run took over were settled with it: repaint what they now say.
       for (const itemId of notice.report.adoptedItemIds ?? [])

@@ -22,7 +22,7 @@ export class RestartRecovery {
   readonly resumed = new Set<string>();
   /** Cut sessions crash recovery has not come to yet: their node is away. Its resume is what carries them on. */
   readonly waiting = new Set<string>();
-  /** Sessions of which a turn reached the model since this process started: a turn the shutdown cut is taken up. */
+  /** Sessions of which a turn since this start reached the model and did not fail: a turn the shutdown cut is taken up. */
   readonly wentOn = new Set<string>();
   /** Set once by the load: the previous process ended uncleanly across a host boot, auto-resume not opted back in. */
   heldAfterUncleanExit = false;

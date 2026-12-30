@@ -3122,6 +3122,70 @@ describe('SlackHandler — follow-up queue host', () => {
         expect(resumed()).toEqual([MAIN_KEY]);
       });
 
+      /** A person's turn whose first event came (the init frame is enough), and that ended as `ok` says. */
+      const theirTurn = (ok: boolean, text = '상태 알려줘') => {
+        startWithContinuation.mockImplementationOnce(async () => {
+          const turnEpoch = handlerAny.followupDispatcher.liveTurnEpoch(SESSION_KEY);
+          handlerAny.streamExecutor.deps.onTurnReachedModel({ sessionKey: SESSION_KEY, turnEpoch });
+          lastTurnSucceeded = ok;
+          return { hasPendingChoice: false };
+        });
+        return handler.handleMessage(message({ ts: `333.${text.length}`, text }), say());
+      };
+
+      it.each([
+        ['a main-host card', undefined],
+        ['a node card', { nodeId: 'node_1', pinnedAt: 1 }],
+      ])('%s: a newer turn that failed did not take the cut one up; one that ended well did', async (_, placement) => {
+        registrySession.nodePlacement = placement;
+        records.reverse(); // the pass comes to it second, after the pace
+        for (const [ok, expected] of [
+          [false, [MAIN_KEY, SESSION_KEY]],
+          [true, [MAIN_KEY]],
+        ] as const) {
+          resume.mockClear();
+          registrySession.activityState = 'working';
+          back(60);
+          recover();
+          await vi.advanceTimersByTimeAsync(SEC / 2);
+          await theirTurn(ok);
+          expect(handlerAny.occupancy.runPhase(SESSION_KEY)).toBe('none');
+          await vi.advanceTimersByTimeAsync(20 * SEC);
+          expect(resumed()).toEqual(expected);
+        }
+      });
+
+      it('a newer turn failed, and what follows its end still waits on Slack: the cut one is resumed', async () => {
+        records.reverse();
+        back(60);
+        recover();
+        await vi.advanceTimersByTimeAsync(SEC / 2);
+        const sweep = deferred<void>();
+        vi.spyOn(handlerAny, 'sweepSteerBuckets').mockReturnValueOnce(sweep.promise);
+        const theirs = theirTurn(false);
+        await vi.advanceTimersByTimeAsync(20 * SEC);
+        expect(handlerAny.occupancy.runPhase(SESSION_KEY)).toBe('none');
+        expect(resumed()).toEqual([MAIN_KEY, SESSION_KEY]);
+        sweep.resolve();
+        await theirs;
+      });
+
+      it('a newer turn failed: the retry an earlier error left is there still, should the resume not start', async () => {
+        const dueAt = Date.now() + 5 * MIN;
+        registrySession.pendingRetryAt = dueAt;
+        registrySession.pendingRetrySessionId = registrySession.sessionId;
+        recover();
+        await vi.advanceTimersByTimeAsync(4 * SEC);
+        await theirTurn(false);
+        post.mockRejectedValue(new Error('channel_not_found'));
+        back();
+        await vi.advanceTimersByTimeAsync(20 * SEC);
+        expect(passes).toEqual(['goals']);
+        expect(resumed()).toEqual([MAIN_KEY]);
+        expect(registrySession.pendingRetryAt).toBe(dueAt);
+        expect(handler.resumePendingErrorRetries()).toBe(1);
+      });
+
       it('a newer turn runs: the retry an earlier error left stays, as long as nobody knows how that turn ends', async () => {
         const dueAt = Date.now() + 5 * MIN;
         registrySession.pendingRetryAt = dueAt;
