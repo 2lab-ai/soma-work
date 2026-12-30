@@ -26,7 +26,7 @@ var TS_NEAR = 120;
 // was opened from, when that is a step back. told: the task the server says news of. me: who the page is for. asked: the question on the screen, as
 // it was painted. pressed: the answers whose next step was pressed. md: answers as they
 // were drawn. thread: that of the open task while it waits in line, where it goes on under a number of its own.
-var _ts = { id: '', at: '', told: '', me: '', card: false, href: '', talks: {}, sending: {}, lines: {}, drafts: {}, permits: {}, asked: '', md: {}, thread: '', pressed: {}, follow: true, moving: false, warmed: false, from: null };
+var _ts = { id: '', at: '', told: '', me: '', card: false, href: '', talks: {}, sending: {}, lines: {}, drafts: {}, permits: {}, asked: '', md: {}, thread: '', pressed: {}, again: null, follow: true, moving: false, warmed: false, from: null };
 
 function tsRow() {
   return _ts.id ? ppTask(_ts.id) : null;
@@ -81,7 +81,7 @@ function tsMerge(taskId, next) {
 // What became of one that waits, or waited, for the word of the project's owner.
 function tsHeld(s, list) {
   var held = pjFind(list || [], 'ref', s.id);
-  if (held && s.state !== 'sending') s.state = held.state === 'asked' ? 'held' : held.state === 'refused' ? 'refused' : 'sent';
+  if (held && s.state !== 'sending') s.state = { asked: 'held', refused: 'refused', lost: 'lost' }[held.state] || 'let';
 }
 // One at a time for a task: asked meanwhile, it is read once more after. Resolves when what is asked for is there.
 function tsLoad(taskId) {
@@ -165,6 +165,7 @@ function tsOpen(id) {
   var step = !_ts.id && location.hash !== '#task=' + encodeURIComponent(id);
   var back = history.state && typeof history.state.from === 'string' ? history.state.from : null;
   if (!_ts.id) _ts.from = step ? location.hash.slice(1) : back;
+  if (_ts.id !== id) _ts.thread = '';
   _ts.id = id;
   _ts.card = false;
   _ts.follow = true;
@@ -191,6 +192,7 @@ function tsClose() {
 }
 function tsHide() {
   _ts.id = '';
+  _ts.thread = '';
   _ts.card = false;
   _ts.from = null;
   tsPaint();
@@ -299,7 +301,10 @@ function tsSay(text, files) {
   var t = tsRow();
   if (!t || tsShut(t)) return;
   tsNote('', '');
-  var item = { id: chNewId(), text: text, files: files || [], at: Date.now(), state: 'sending', error: '', by: _ts.me };
+  // The same words again, with their files: under the number they had, so that they are taken once.
+  var again = _ts.again;
+  _ts.again = null;
+  var item = { id: again && again.task === t.taskId && again.text === text ? again.id : chNewId(), text: text, files: files || [], at: Date.now(), state: 'sending', error: '', by: _ts.me };
   (_ts.sending[t.taskId] || (_ts.sending[t.taskId] = [])).push(item);
   _ts.follow = true;
   tsKeepItem(t.taskId, item);
@@ -371,11 +376,14 @@ function tsGiveBack(taskId, item, why) {
 function tsItem(btn) {
   return pjFind(_ts.sending[_ts.at] || [], 'id', btn.getAttribute('data-id'));
 }
-// What did not go, or was not let through, is written anew: under a number of its own.
+// What did not go, or was not let through, is written anew: under a number of its own. What only lost its files with the
+// page may have arrived: it keeps its number as long as its words stay.
 PJ_ACTS.tsRewrite = function (btn) {
   var item = tsItem(btn);
   if (!item || item.state === 'sending') return;
+  var lost = item.state === 'failed' && item.lost && item.lost.length;
   tsGiveBack(_ts.at, item, '');
+  _ts.again = lost ? { task: _ts.at, id: item.id, text: item.text } : null;
   tsFocus();
 };
 PJ_ACTS.tsForgo = function (btn) {
@@ -448,7 +456,7 @@ PJ_ACTS.tsChoose = function (btn) {
   var own = on && on.value === TS_OWN ? document.querySelector('#ts-ask [data-own="one"]').value.trim() : '';
   var c = own ? { id: TS_OWN, label: own } : pjFind(ask.question.choices || [], 'id', sends ? on && on.value : btn.getAttribute('data-id'));
   if (!c) { pjToast({ title: '답을 고르거나 적으세요', tone: 'warning', duration: 5000 }); return; }
-  tsAnswer(btn, '/answer-choice', { choiceId: c.id, label: c.label, question: ask.question.question, seen: JSON.stringify(ask.question) }, '답을 보내지 못했습니다');
+  tsAnswer(btn, '/answer-choice', { choiceId: c.id, label: c.label, question: ask.question.question, seen: ask.seen }, '답을 보내지 못했습니다');
 };
 PJ_ACTS.tsChooseAll = function (btn) {
   var ask = tsAsked('question');
@@ -464,7 +472,7 @@ PJ_ACTS.tsChooseAll = function (btn) {
     else left++;
   });
   if (left) { pjToast({ title: '답하지 않은 질문이 있습니다', tone: 'warning', duration: 5000 }); return; }
-  tsAnswer(btn, '/answer-multi-choice', { selections: selections, seen: JSON.stringify(ask.question) }, '답을 보내지 못했습니다');
+  tsAnswer(btn, '/answer-multi-choice', { selections: selections, seen: ask.seen }, '답을 보내지 못했습니다');
 };
 PJ_ACTS.tsPermit = async function (btn) {
   var ask = tsAsked('permission');
@@ -579,6 +587,7 @@ function tsPostHtml(t, p, last) {
 var TS_SENDING = {
   sending: ['idle', '보내는 중'],
   sent: ['idle', '전달했습니다'],
+  'let': ['idle', '허락을 받았습니다. 작업에 전달하는 중입니다'],
 };
 function tsSending(s) {
   function button(act, text) {
@@ -588,6 +597,7 @@ function tsSending(s) {
   var files = lost ? s.lost.map(function (name) { return { name: name }; }) : s.files;
   var state = s.state === 'failed' ? chLine('fail', '보내지 못했습니다. ' + s.error, lost ? button('tsRewrite', '다시 쓰기') + button('tsForgo', '지우기') : button('tsResend', '다시 보내기'))
     : s.state === 'refused' ? chLine('fail', ppOwnerName() + '님이 허락하지 않았거나 답이 없어서 전달하지 않았습니다.', button('tsRewrite', '다시 쓰기') + button('tsForgo', '지우기'))
+    : s.state === 'lost' ? chLine('fail', '허락은 받았지만 이 작업의 대기열에 넣지 못했습니다. 하던 일이 끝난 뒤 다시 보내 주세요', button('tsRewrite', '다시 쓰기') + button('tsForgo', '지우기'))
     : s.state === 'held' ? chLine('wait', ppOwnerName() + '님의 허락을 기다립니다. 허락하면 작업에 전달합니다')
     : chLine(TS_SENDING[s.state][0], TS_SENDING[s.state][1]);
   return '<div class="ch-who"><strong>나</strong></div>' + (s.text ? '<div class="ch-say">' + esc(s.text) + '</div>' : '') + chFiles(files) + state;
@@ -665,7 +675,8 @@ function tsPaint() {
     t = pjFind(_pp.view.tasks || [], 'sessionKey', _ts.thread);
     if (t) { _ts.id = t.taskId; ppHash('task=' + encodeURIComponent(t.taskId)); }
   }
-  _ts.thread = (t && t.threadKey) || '';
+  // Between the line and its card it is in neither for a moment.
+  if (t) _ts.thread = t.threadKey || '';
   var closed = !!t && t.closed;
   tsMove(t && !closed ? t.taskId : '');
   // It has started since.
@@ -695,8 +706,10 @@ function tsPaint() {
   pjShow('ts-loading', tsReads(t) && !talk);
   pjPaint(pjEl('ts-trouble'), talk && talk.error ? pjNotice('fail', '대화를 읽지 못했습니다. ' + esc(talk.error), '<button type="button" class="ui-btn is-sm" data-act="tsAgain">다시 시도</button>') : talk && talk.trouble ? pjNotice('fail', '새 소식을 읽지 못했습니다. ' + esc(talk.trouble), '<button type="button" class="ui-btn is-sm" data-act="tsAgain">다시 시도</button>') : '');
   pjShow('ts-more', !!(talk && talk.more));
-  // Its task is part of it: what was chosen for one is not there for another that asks the same.
-  var ask = talk && talk.ask ? '<!--' + escAttr(t.taskId) + '-->' + tsAskHtml(t, talk.ask) : '';
+  // Its task and its asking are part of it: what was chosen for one is not there for another that asks the same.
+  var ask = talk && talk.ask ? '<!--' + escAttr(t.taskId + ' ' + (talk.ask.seen || '')) + '-->' + tsAskHtml(t, talk.ask) : '';
+  // Nor is the focus: a key that was meant for one would answer the next.
+  if (_ts.asked && _ts.asked !== tsAskKey(t, talk && talk.ask) && pjEl('ts-ask').contains(document.activeElement)) pjEl('ts-back').focus({ preventScroll: true });
   if (pjPaint(pjEl('ts-ask'), ask) && ask) _ts.follow = true;
   _ts.asked = tsAskKey(t, talk && talk.ask);
   pjShow('ts-ask', !!ask);

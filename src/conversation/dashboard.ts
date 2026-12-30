@@ -27,6 +27,7 @@
  *                                              incl. `work_log` entries (owner/admin scoped)
  */
 
+import { createHash } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -2226,12 +2227,22 @@ class InstructionRefusedError extends Error {
   }
 }
 
-/** `seen`: the question as the page showed it. Another one has taken its place: the answer is not for that. */
+/** What names a question that is asked now: its words, and the turn and the moment it was asked. Asked again, it is another. */
+export function questionSeen(live: ReturnType<typeof liveCardOf>): string {
+  const { pendingChoice, questionTurnId } = live?.session.actionPanel ?? {};
+  const asked = [pendingChoice?.turnId ?? questionTurnId, pendingChoice?.createdAt, live?.card.pendingQuestion];
+  return createHash('sha256').update(JSON.stringify(asked)).digest('hex').slice(0, 32);
+}
+
+/** `seen`: the question the page showed ({@link questionSeen}). Another one has taken its place: the answer is not for that. */
 function answersAnother(key: string, seen: unknown, reply: FastifyReply): boolean {
-  if (seen === undefined || seen === JSON.stringify(liveCardOf(key)?.card.pendingQuestion)) return false;
+  if (seen === undefined || seen === questionSeen(liveCardOf(key))) return false;
   reply.status(409).send({ error: '묻는 내용이 그사이 바뀌었습니다. 다시 읽고 답해 주세요' });
   return true;
 }
+
+/** The owner has said yes, and the words are on their way in: this long at most. */
+const LET_IN_MS = 60_000;
 
 /** What became of an instruction that has arrived before under this number, or undefined: it is new. */
 async function sentAlready(
@@ -2242,13 +2253,12 @@ async function sentAlready(
 ): Promise<{ ok: true; pendingApproval?: true } | undefined> {
   const held = sender ? heldSendsOf(key, sender).find((each) => each.ref === ref) : undefined;
   if (held?.state === 'asked') return { ok: true, pendingApproval: true };
-  // Its owner's yes is no receipt: whether it went in is asked below.
+  // Its owner's yes is no receipt: whether it went in is asked below, once it had the time to.
+  if (held?.state === 'approved' && Date.now() - (held.decidedAt ?? 0) < LET_IN_MS) return { ok: true };
   const waits = _followupHandler?.view(key)?.items ?? [];
   const item = waits.find((each) => each.message.dashboardClientRef === ref);
   if (item?.state === 'cancelled') throw new InstructionRefusedError(409, '대기열에서 뺀 지시라 다시 보내지 않았습니다');
-  if (item || getActiveUserTaskQueue()?.queue.waitingEntryFor(key)?.message?.dashboardClientRef === ref) {
-    return { ok: true };
-  }
+  if (item || getActiveUserTaskQueue()?.queue.waitsAs(key, ref)) return { ok: true };
   const turns = session.conversationId ? (await getConversation(session.conversationId))?.turns : undefined;
   return turns?.some((turn) => turn.clientRef === ref) ? { ok: true } : undefined;
 }
@@ -3985,8 +3995,15 @@ export function liveTaskOf(sessionKey: string): ConversationSession | undefined 
 }
 
 /** What `userId` sent to the session that waits, or waited, for its owner's word, by the number the page gave it. */
-export function heldSendsOf(sessionKey: string, userId: string): ReturnType<InstructionApprovals['sendsOf']> {
-  return userId ? (_instructionApprovals?.sendsOf?.(sessionKey, userId) ?? []) : [];
+export function heldSendsOf(
+  sessionKey: string,
+  userId: string,
+): { ref: string; state: 'asked' | 'approved' | 'refused' | 'lost'; decidedAt?: number }[] {
+  const held = userId ? (_instructionApprovals?.sendsOf?.(sessionKey, userId) ?? []) : [];
+  if (!held.length) return held;
+  // Let in, and then nothing kept it.
+  const refused = new Set(instructionStagesOf(sessionKey).flatMap(({ ref, stage }) => (stage === 'refused' ? [ref] : [])));
+  return held.map((each) => (each.state === 'approved' && refused.has(each.ref) ? { ...each, state: 'lost' } : each));
 }
 
 export function liveCardOf(

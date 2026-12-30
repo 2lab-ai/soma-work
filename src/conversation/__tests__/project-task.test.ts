@@ -318,9 +318,14 @@ describe('a task of a project, read beside its chat', () => {
       dashboard.setDashboardStopHandler(stopped as never);
       const answer = { choiceId: '1', label: 'Both', question: 'Which?' };
       const { ask: shown } = (await read()).body;
-      expect(await post('answer-choice', { ...answer, seen: JSON.stringify(shown.question) })).toBe(200);
+      expect(await post('answer-choice', { ...answer, seen: shown.seen })).toBe(200);
+      // The same words, asked again by the next turn, are another question.
+      const panel = (session as { actionPanel: object }).actionPanel;
+      Object.assign(panel, { questionTurnId: 'turn-2' });
+      expect(await post('answer-choice', { ...answer, seen: shown.seen })).toBe(409);
+      Object.assign(panel, { questionTurnId: undefined });
       question.choices.push({ id: '2', label: 'None' });
-      expect(await post('answer-choice', { ...answer, seen: JSON.stringify(shown.question) })).toBe(409);
+      expect(await post('answer-choice', { ...answer, seen: shown.seen })).toBe(409);
       expect(answered).toHaveBeenCalledTimes(1);
       expect(await post('stop', { task: 'task_0' })).toBe(409);
       expect(await post('stop', { task: 'task_1' })).toBe(200);
@@ -376,16 +381,28 @@ describe('a task of a project, read beside its chat', () => {
       const states = new Map([
         ['pj-0033', 'asked'],
         ['pj-0044', 'refused'],
+        ['pj-0066', 'approved'],
       ]);
+      let decided = Date.now();
       dashboard.setDashboardInstructionApprovals({
         pendingFor: () => [],
         allows: () => true,
-        sendsOf: () => [...states].map(([ref, state]) => ({ ref, state })),
+        sendsOf: () => [...states].map(([ref, state]) => ({ ref, state, decidedAt: decided })),
       } as never);
       expect(await send({ clientRef: 'pj-0033' })).toEqual([200, { ok: true, pendingApproval: true }]);
       expect(taken).not.toHaveBeenCalled();
-      await send({ clientRef: 'pj-0044' });
+      // Let in a moment ago: it is on its way in. Much later, and nowhere to be found, it goes again.
+      expect(await send({ clientRef: 'pj-0066' })).toEqual([200, { ok: true }]);
+      expect(taken).not.toHaveBeenCalled();
+      decided -= 10 * 60_000;
+      await send({ clientRef: 'pj-0066' });
       expect(taken).toHaveBeenCalledTimes(1);
+      await send({ clientRef: 'pj-0044' });
+      expect(taken).toHaveBeenCalledTimes(2);
+      // One that was let in and that nothing kept says so.
+      const progress = await import('../instruction-progress');
+      progress.noteInstructionStage(KEY, 'pj-0066', 'refused');
+      expect((await read()).body.held).toContainEqual(expect.objectContaining({ ref: 'pj-0066', state: 'lost' }));
       dashboard.setDashboardInstructionApprovals(null);
     });
   });

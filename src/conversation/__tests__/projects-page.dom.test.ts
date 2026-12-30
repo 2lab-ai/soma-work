@@ -1647,15 +1647,15 @@ describe('a task beside the chat', () => {
       { id: '2', label: 'One' },
     ];
     const question = { type: 'user_choice', question: 'Which?', choices, recommendedChoiceId: '1' };
-    await openOne({ posts: [said('b')], ask: { kind: 'question', question } });
+    await openOne({ posts: [said('b')], ask: { kind: 'question', question, seen: 'q-1' } });
     expect(texts('#ts-ask button.ts-choice')).toEqual(['Both 추천at once', 'One']);
     $('#ts-ask .ts-choice[data-id="2"]').click();
     expect(last()).toMatchObject({
       url: '/api/dashboard/session/C0PRIVATE-t1/answer-choice',
-      body: { choiceId: '2', label: 'One', question: 'Which?', seen: JSON.stringify(question) },
+      body: { choiceId: '2', label: 'One', question: 'Which?', seen: 'q-1' },
     });
     // One's own words are an answer too, also those that would be a command in the field below.
-    await openOne({ posts: [], ask: { kind: 'question', question } });
+    await openOne({ posts: [], ask: { kind: 'question', question, seen: 'q-1' } });
     const own = $('#ts-ask [data-own="one"]');
     own.value = 'help';
     own.dispatchEvent(new dom.Event('input', { bubbles: true }));
@@ -1700,6 +1700,8 @@ describe('a task beside the chat', () => {
     expect(taskReads()).toHaveLength(1);
     // Its place in line had a number of its own: the page goes on with the one it has now.
     await open(viewOf([waits]), memoryOf(), { hash: `#task=${encodeURIComponent('line:C0PRIVATE-1.1')}` });
+    // It has left the line, and its card is not there yet.
+    await newView(viewOf([]));
     await newView(viewOf([task('t9', 'running', { sessionKey: 'C0PRIVATE-1.1' })]));
     expect([$('#ts-name').textContent, taskReads()]).toEqual(['Task t9', ['t9']]);
   });
@@ -1707,7 +1709,7 @@ describe('a task beside the chat', () => {
   it('what is chosen for one task is not chosen for the next that asks the same', async () => {
     const choices = [{ id: '1', label: 'Yes' }];
     const question = { type: 'user_choices', questions: [{ id: 'q1', question: 'Go on?', choices }] };
-    const talk = { posts: [], ask: { kind: 'question', question } };
+    const talk = { posts: [], ask: { kind: 'question', question, seen: 'q-1' } };
     await open(viewOf([task('t1', 'answer'), task('t2', 'answer')]), memoryOf(), { talks: { t1: talk, t2: talk } });
     click('.pt-title[data-task="t1"]');
     await flush();
@@ -1833,6 +1835,7 @@ describe('a task beside the chat', () => {
   it('files that were on their way at a reload are named, and the words are not sent without them', async () => {
     await openOne({ posts: [] });
     await write('See this', [new File(['a'], 'plan.txt')]);
+    const lastKept = localStorage.getItem(`soma-project-task:U0OWNER:${ID}:t1`);
     await reload();
     click('.pt-title');
     await flush();
@@ -1841,6 +1844,43 @@ describe('a task beside the chat', () => {
     expect(all('[data-act="tsResend"]')).toEqual([]);
     $('[data-act="tsRewrite"]').click();
     expect($('#ts-composer').value).toBe('See this');
+    // It may have arrived: the same words with their files keep its number, other words are another message.
+    const { id } = JSON.parse(lastKept as string).sending[0];
+    await write('See this', [new File(['a'], 'plan.txt')]);
+    expect(last().body.requestId).toBe(id);
+    await last().answer(200, { ok: true });
+    await write('See that');
+    expect(last().body.requestId).not.toBe(id);
+  });
+
+  it('what was let in is on its way until it is there, and says so when nothing kept it', async () => {
+    await openOne({ posts: [] });
+    await write('Go on');
+    const ref = last().body.requestId;
+    await last().answer(200, { ok: true, pendingApproval: true });
+    server.talks = { t1: { posts: [], held: [{ ref, state: 'approved' }] } };
+    await push({ type: 'task', task: 't1' });
+    expect(posts().pop()).toContain('전달하는 중');
+    server.talks = { t1: { posts: [], held: [{ ref, state: 'lost' }] } };
+    await push({ type: 'task', task: 't1' });
+    expect(posts().pop()).toContain('대기열에 넣지 못했습니다');
+    $('[data-act="tsRewrite"]').click();
+    expect($('#ts-composer').value).toBe('Go on');
+  });
+
+  it('another question takes neither the focus nor the choice of the one before, also in the same words', async () => {
+    const choices = [
+      { id: '1', label: 'Both' },
+      { id: '2', label: 'One' },
+    ];
+    const question = { type: 'user_choices', question: '', questions: [{ id: 'q1', question: 'Which?', choices }] };
+    await openOne({ posts: [], ask: { kind: 'question', question, seen: 'q-1' } });
+    const chosen = () => all('#ts-ask input:checked').length;
+    ($('#ts-ask input[value="1"]') as unknown as { checked: boolean }).checked = true;
+    $('[data-act="tsChooseAll"]').focus();
+    server.talks = { t1: { posts: [], ask: { kind: 'question', question, seen: 'q-2' } } };
+    await push({ type: 'task', task: 't1' });
+    expect([chosen(), dom.document.activeElement.getAttribute('id')]).toEqual([0, 'ts-back']);
   });
 
   it('a refusal whose files find no room any more keeps them where they are', async () => {
@@ -1886,7 +1926,7 @@ describe('a task beside the chat', () => {
       { id: '2', label: 'Wait' },
     ];
     const question = { type: 'user_choice', question: 'Publish it?', choices, reversible: false };
-    await openOne({ posts: [], ask: { kind: 'question', question } });
+    await openOne({ posts: [], ask: { kind: 'question', question, seen: 'q-1' } });
     const radio = $('#ts-ask input[name="ts-q"][value="1"]') as unknown as { checked: boolean; click(): void };
     expect(radio.checked).toBe(false);
     $('#ts-ask [data-act="tsChoose"]').click();

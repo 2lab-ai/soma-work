@@ -687,6 +687,11 @@ export class UserTaskQueue {
     return waitingForSession(this.ledger, sessionKey);
   }
 
+  /** Whether a message of a page (`dashboardClientRef`) waits in line for this session: several may. */
+  waitsAs(sessionKey: string, ref: string): boolean {
+    return this.ledger.entries.some((e) => e.sessionKey === sessionKey && e.message?.dashboardClientRef === ref);
+  }
+
   entry(entryId: string): UserTaskEntry | undefined {
     return findEntry(this.ledger, entryId);
   }
