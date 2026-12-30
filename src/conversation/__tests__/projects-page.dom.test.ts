@@ -350,7 +350,15 @@ async function openPage(html: string, pathname: string, hash = ''): Promise<void
   const globals: Record<string, unknown> = {
     fetch: fetchFn,
     WebSocket: Socket,
-    location: { pathname, hash, protocol: 'https:', host: 'bot.example', origin: 'https://bot.example', href: '' },
+    location: {
+      pathname,
+      hash,
+      protocol: 'https:',
+      host: 'bot.example',
+      origin: 'https://bot.example',
+      href: '',
+      reload: () => steps.push('reload'),
+    },
     history: { pushState: () => steps.push('on'), replaceState: () => {}, back: () => steps.push('back') },
     setInterval: () => 0,
     somaThemeNow: () => ({}),
@@ -1827,6 +1835,59 @@ describe('a task beside the chat', () => {
       q1: { choiceId: '직접입력', label: 'Try the other branch' },
       q2: { choiceId: '1', label: 'Yes' },
     });
+  });
+
+  it('an answer that something hangs on is chosen first and sent with a second press', async () => {
+    const choices = [
+      { id: '1', label: 'Publish' },
+      { id: '2', label: 'Wait' },
+    ];
+    const question = { type: 'user_choice', question: 'Publish it?', choices, reversible: false };
+    await openOne({ posts: [], ask: { kind: 'question', question } });
+    const radio = $('#ts-ask input[name="ts-q"][value="1"]') as unknown as { checked: boolean; click(): void };
+    expect(radio.checked).toBe(false);
+    $('#ts-ask [data-act="tsChoose"]').click();
+    expect(writes).toEqual([]);
+    radio.checked = true;
+    $('#ts-ask [data-act="tsChoose"]').click();
+    expect(last().body).toEqual({ choiceId: '1', label: 'Publish', question: 'Publish it?' });
+  });
+
+  it('someone else signs in while the page is open: it starts anew, and nothing of the first is kept for the second', async () => {
+    await openOne({ posts: [] });
+    await write('Go on');
+    expect(last().body.by).toBe('U0OWNER');
+    server.me = 'U0OTHER';
+    await last().answer(403, { error: 'Invalid CSRF token' });
+    expect(steps).toContain('reload');
+    await last().answer(409, { error: 'someone else' });
+    expect(Object.keys(localStorage).filter((key) => key.includes('U0OTHER'))).toEqual([]);
+  });
+
+  it('another tab leaves the task: it is no longer read, and the next one has a step of its own', async () => {
+    await open(viewOf([task('t1', 'running'), task('t2', 'running')]));
+    click('.pt-title[data-task="t1"]');
+    pressOn('#pp-tab-usage');
+    expect([reading(), told[told.length - 1]]).toEqual([false, { type: 'task', task: '' }]);
+    click('.pt-title[data-task="t2"]');
+    expect(steps).toEqual(['on', 'on']);
+    await flush();
+  });
+
+  it('the stop says which goal it stops with it', async () => {
+    await openOne({ posts: [], working: true, stops: true });
+    $('#ts-stop').click();
+    await last().answer(409, { error: 'goal', goal: { goalId: 'g1', objective: 'Ship the notes', queued: 2 } });
+    expect($('#confirm-body').textContent).toMatch(/Ship the notes[\s\S]*2/);
+  });
+
+  it('a compaction is said in the page’s own words, and takes the command that asked for it off the way', async () => {
+    await openOne({ posts: [said('b')] });
+    await write('/compact --yes');
+    const ref = last().body.requestId;
+    server.talks = { t1: { posts: [said('b'), said('c', { by: 'host', text: '', compact: true, ref })] } };
+    await last().answer(200, { ok: true });
+    expect(posts()).toEqual(['작업Answer b', '대화를 압축했습니다']);
   });
 
   it('a button answers what was on the screen, never what took its place', async () => {

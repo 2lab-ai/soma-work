@@ -13,31 +13,36 @@ const NO_LEAVE =
   '채팅에서 한 답이라 머지 · 배포 · 삭제처럼 되돌릴 수 없는 일의 허락으로 보지 않습니다. 그런 일은 이 작업에서 사람에게 직접 확인을 받으세요.';
 const RULE = '\n\n---\n';
 
+/** In place of an added part, where the person's words hold its heading themselves: the last one is always the host's. */
+const NOTHING = '(없음)';
+
+/** The first part. A suggestion that comes from no one's words: a person only pressed it. */
+const saidPart = (words: string): string => `${DELIVERED}\n\n${words.trim() ? `${SAID}\n${words.trim()}` : PRESSED}`;
+
 /** What a task gets. */
 export function orderText(words: string, context?: string): string {
-  // A suggestion that comes from no one's words: a person only pressed it.
-  const said = `${DELIVERED}\n\n${words.trim() ? `${SAID}\n${words.trim()}` : PRESSED}`;
-  // The last heading tells the two apart (`orderParts`): one that the context quotes is marked as quoted.
+  // A heading that the context quotes is marked as quoted: `orderParts` goes by the last one.
   const added = context?.trim().replace(new RegExp(`^(?=${ADDED}$)`, 'gm'), '> ');
-  return added ? `${said}${RULE}${ADDED}\n${added}` : said;
+  const more = added || (`${words.trim()}\n`.includes(`${RULE}${ADDED}\n`) ? NOTHING : '');
+  return more ? `${saidPart(words)}${RULE}${ADDED}\n${more}` : saidPart(words);
 }
 
 /** An answer to a task's question: the person's words, and that they are no leave for what cannot be taken back. */
-export const answerText = (words: string): string => `${orderText(words)}${RULE}${NO_LEAVE}`;
+export const answerText = (words: string): string => `${saidPart(words)}${RULE}${NO_LEAVE}`;
 
 /** What a task was given: the person's words and what the project added to them, or undefined when it is no order. */
 export function orderParts(text: string): { words: string; added: string } | undefined {
   const from = `${DELIVERED}\n\n`;
-  if (!text.startsWith(from)) return undefined;
+  if (!text.startsWith(`${from}${SAID}\n`) && !text.startsWith(`${from}${PRESSED}`)) return undefined;
   const body = text.slice(from.length);
-  // By the host's own headings: the person's words may have a rule in them too.
-  const at = [`${RULE}${ADDED}\n`, `${RULE}${NO_LEAVE}`].map((mark) => body.lastIndexOf(mark)).filter((n) => n >= 0);
-  const end = at.length ? Math.min(...at) : body.length;
-  const said = body.slice(0, end);
-  const added = body.slice(end + RULE.length);
+  // By the last of the host's own headings: the person's words may have a rule, or the same heading, in them too.
+  const answers = body.endsWith(`${RULE}${NO_LEAVE}`);
+  const end = body.lastIndexOf(answers ? `${RULE}${NO_LEAVE}` : `${RULE}${ADDED}\n`);
+  const said = end < 0 ? body : body.slice(0, end);
+  const added = end < 0 ? '' : answers ? NO_LEAVE : body.slice(end + RULE.length + ADDED.length + 1);
   return {
     words: said.startsWith(`${SAID}\n`) ? said.slice(SAID.length + 1) : said,
-    added: added.startsWith(`${ADDED}\n`) ? added.slice(ADDED.length + 1) : added,
+    added: added === NOTHING ? '' : added,
   };
 }
 

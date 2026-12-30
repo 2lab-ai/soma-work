@@ -46,6 +46,8 @@ export interface TaskPost {
   /** `host`: the bot put it there itself (it goes on after a restart, a goal's next step, a compaction). */
   by: 'person' | 'task' | 'host';
   text: string;
+  /** The conversation was compacted here: the page says so in its own words. */
+  compact?: true;
   name?: string;
   mine?: true;
   /** The project's chat sent it: `text` is the person's words, `added` what the project wrote with them. */
@@ -143,7 +145,9 @@ function postOf(turn: ConversationTurn, viewer: ProjectViewer, working: boolean,
       ...(live ? { live: true as const } : {}),
     };
   }
-  if (turn.compact) return { id, at, by: 'host', text: '대화를 압축했습니다' };
+  if (turn.compact) {
+    return { id, at, by: 'host', text: '', compact: true, ...(turn.clientRef ? { ref: turn.clientRef } : {}) };
+  }
   if (turn.origin?.by === 'system') return { id, at, by: 'host', text: firstLineOf(turn.rawContent, HOST_LINE_MAX) };
   const order = orderParts(turn.rawContent);
   return {

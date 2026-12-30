@@ -6193,12 +6193,19 @@ export async function registerDashboardRoutes(
   // `requestId` (optional): the same instruction sent again with it is taken once (once-per-request.ts).
   server.post<{
     Params: { key: string };
-    Body: { message?: string; attachments?: unknown; clientRef?: unknown; requestId?: unknown; task?: unknown };
+    Body: {
+      message?: string;
+      attachments?: unknown;
+      clientRef?: unknown;
+      requestId?: unknown;
+      task?: unknown;
+      by?: unknown;
+    };
   }>(
     '/api/dashboard/session/:key/command',
     { bodyLimit: NEW_TASK_BODY_LIMIT, preHandler: [authMiddleware, ...(csrfMiddleware ? [csrfMiddleware] : [])] },
     async (request, reply) => {
-      const { message = '', attachments, clientRef, requestId, task } = request.body || {};
+      const { message = '', attachments, clientRef, requestId, task, by } = request.body || {};
       if (typeof message !== 'string') {
         reply.status(400).send({ error: 'message must be a string' });
         return;
@@ -6229,6 +6236,11 @@ export async function registerDashboardRoutes(
       // #767 — someone else's instruction goes into the thread, where the gate holds it for the owner.
       // Z 2026-11-27 — an admin in 관리자 모드: it runs at once (the message carries the mode to the gate).
       const sender = signedInUserId(request);
+      // Someone else has signed in since it was written: it is not theirs to send.
+      if (by !== undefined && by !== sender) {
+        reply.status(409).send({ error: '그사이 다른 계정으로 로그인해서 보내지 않았습니다' });
+        return;
+      }
       const instruct = async () => {
         const session = liveSessionOf(originalKey);
         if (!session) throw new InstructionRefusedError(404, '작업을 찾을 수 없습니다');

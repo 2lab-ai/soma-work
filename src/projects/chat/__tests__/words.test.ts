@@ -1,18 +1,26 @@
 /** The words between a project's chat and its tasks: what the host puts together is what it takes apart again. */
 import { describe, expect, it } from 'vitest';
-import { answerText, orderParts, orderText, saidIn } from '../words';
+import { answerText, DELIVERED, orderParts, orderText, saidIn } from '../words';
 
 describe('orderParts', () => {
   it('gives back the person’s words and what the project added, whatever is in them', () => {
-    for (const words of ['Fix it', 'One\n\n---\ntwo', 'a\n\n---\n프로젝트가 덧붙인 맥락:\nb']) {
+    const quoted = orderText('Older words', 'older context');
+    for (const words of [
+      'Fix it',
+      'One\n\n---\ntwo',
+      'a\n\n---\n프로젝트가 덧붙인 맥락:\nb',
+      `Like this:\n\n${quoted}\n\nUse it.`,
+    ]) {
       for (const added of ['', 'Only the page.']) {
-        // The words as they were, up to the last heading the host wrote.
-        expect(orderParts(orderText(words, added))).toEqual(
-          added || !words.includes('맥락') ? { words, added } : { words: 'a', added: 'b' },
-        );
+        expect(orderParts(orderText(words, added))).toEqual({ words, added });
+        expect(saidIn(orderText(words, added))).toBe(words);
       }
-      expect(saidIn(orderText(words, 'Only the page.'))).toBe(words);
+      expect(orderParts(answerText(words))?.words).toBe(words);
     }
+  });
+
+  it('a message that only begins with the first line of one is no order', () => {
+    expect(orderParts(`${DELIVERED}\n\nPlease summarize this thread.`)).toBeUndefined();
   });
 
   it('a context that quotes an earlier order stays the project’s, not the person’s', () => {

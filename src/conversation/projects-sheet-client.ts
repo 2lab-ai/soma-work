@@ -23,9 +23,9 @@ var TS_NEAR = 120;
 // id: the task that is open, by the number it was opened with. talks: what was read, by the task's number: { posts, more,
 // at, line, … } (project-task.ts TaskTalk). sending: what the server has not shown yet, { id, text, files, at, state,
 // error }. drafts: what is written to a task that is not open. card: the dashboard's card is shown. from: the address it
-// was opened from, when that is a step back. told: the task the server says news of. asked: the question on the screen, as
+// was opened from, when that is a step back. told: the task the server says news of. me: who the page is for. asked: the question on the screen, as
 // it was painted. pressed: the answers whose next step was pressed.
-var _ts = { id: '', at: '', told: '', card: false, href: '', talks: {}, sending: {}, lines: {}, drafts: {}, permits: {}, asked: '', pressed: {}, follow: true, moving: false, warmed: false, from: null };
+var _ts = { id: '', at: '', told: '', me: '', card: false, href: '', talks: {}, sending: {}, lines: {}, drafts: {}, permits: {}, asked: '', pressed: {}, follow: true, moving: false, warmed: false, from: null };
 
 function tsRow() {
   return _ts.id ? ppTask(_ts.id) : null;
@@ -183,12 +183,15 @@ function tsClose() {
   if (from === list) history.back();
   else ppHash(list);
 }
-function tsLeave() {
-  var id = _ts.id;
+function tsHide() {
   _ts.id = '';
   _ts.card = false;
   _ts.from = null;
   tsPaint();
+}
+function tsLeave() {
+  var id = _ts.id;
+  tsHide();
   var row = document.querySelector('#pp-groups [data-fk="' + CSS.escape('task:' + id) + '"]');
   if (row) row.focus({ preventScroll: false });
   pjRefresh();
@@ -224,14 +227,14 @@ PJ_ACTS.tsCard = function () {
 // who wrote it, and in every window of theirs. So each change is made to what is stored, never to all of it.
 function tsStored(taskId) {
   var kept = null;
-  try { kept = JSON.parse(localStorage.getItem('soma-project-task:' + _pjMe + ':' + _pp.id + ':' + taskId) || 'null'); } catch (_e) {}
+  try { kept = JSON.parse(localStorage.getItem('soma-project-task:' + _ts.me + ':' + _pp.id + ':' + taskId) || 'null'); } catch (_e) {}
   return kept && typeof kept.text === 'string' && Array.isArray(kept.sending) ? kept : { text: '', sending: [] };
 }
 function tsStore(taskId, change) {
-  if (!_pjMe) return;
+  if (!_ts.me) return;
   var kept = tsStored(taskId);
   change(kept);
-  var key = 'soma-project-task:' + _pjMe + ':' + _pp.id + ':' + taskId;
+  var key = 'soma-project-task:' + _ts.me + ':' + _pp.id + ':' + taskId;
   try {
     if (!kept.text && !kept.sending.length) localStorage.removeItem(key);
     else localStorage.setItem(key, JSON.stringify(kept));
@@ -258,12 +261,15 @@ function tsKept(taskId) {
     if (!s || typeof s.text !== 'string' || !/^pj-[0-9a-f]+$/.test(String(s.id)) || pjFind(known, 'id', s.id) || pjFind(posts, 'ref', s.id)) return;
     var names = (Array.isArray(s.files) ? s.files : []).map(String);
     // The files themselves are gone with the page.
-    known.push({ id: s.id, text: s.text, at: Number(s.at) || Date.now(), files: [], lost: names, state: 'failed', error: names.length ? '보냈는지 확인하지 못했습니다. 작업에 없으면 파일을 다시 붙여 보내 주세요' : '보냈는지 확인하지 못했습니다' });
+    known.push({ id: s.id, text: s.text, at: Number(s.at) || Date.now(), files: [], lost: names, by: _ts.me, state: 'failed', error: names.length ? '보냈는지 확인하지 못했습니다. 작업에 없으면 파일을 다시 붙여 보내 주세요' : '보냈는지 확인하지 못했습니다' });
   });
   return { text: kept.text, files: [] };
 }
 // Who is here is known only a moment after the page: what they had written comes back then, unless they write already.
 function tsWhose() {
+  // Someone else has signed in: nothing here is theirs.
+  if (_ts.me && _ts.me !== _pjMe) { location.reload(); return; }
+  _ts.me = _pjMe;
   var box = pjEl('ts-composer');
   if (!_ts.at) return;
   if (box.value) { tsKeepText(_ts.at, box.value); return; }
@@ -279,7 +285,7 @@ function tsSay(text, files) {
   var t = tsRow();
   if (!t || tsShut(t)) return;
   tsNote('', '');
-  var item = { id: chNewId(), text: text, files: files || [], at: Date.now(), state: 'sending', error: '' };
+  var item = { id: chNewId(), text: text, files: files || [], at: Date.now(), state: 'sending', error: '', by: _ts.me };
   (_ts.sending[t.taskId] || (_ts.sending[t.taskId] = [])).push(item);
   _ts.follow = true;
   tsKeepItem(t.taskId, item);
@@ -300,7 +306,7 @@ async function tsPost(taskId, key, item) {
     tsGiveBack(taskId, item, '붙인 파일을 읽지 못했습니다. 파일을 다시 붙여 주세요');
     return;
   }
-  var r = await apiWrite('POST', '/api/dashboard/session/' + encodeURIComponent(key) + '/command', { message: item.text, attachments: files, clientRef: item.id, requestId: item.id, task: taskId }, CH_WAIT_MS);
+  var r = await apiWrite('POST', '/api/dashboard/session/' + encodeURIComponent(key) + '/command', { message: item.text, attachments: files, clientRef: item.id, requestId: item.id, task: taskId, by: item.by || undefined }, CH_WAIT_MS);
   if (r.ok && r.data && r.data.sameWork) { tsGiveBack(taskId, item, '같은 작업이 이미 진행 중이거나 대기 중이라 시작하지 않았습니다. 그래도 시작하려면 Slack 스레드에서 누르세요'); return; }
   if (r.ok) {
     if (r.data && r.data.answer === 'thread') {
@@ -385,7 +391,7 @@ PJ_ACTS.tsStop = async function (btn) {
   pjBusy(btn, true);
   var r = await apiWrite('POST', url, {});
   var goal = !r.ok && r.data && r.data.goal;
-  if (goal && await confirmDialog({ title: '목표도 함께 멈출까요?', body: '이 작업은 목표를 두고 이어서 일합니다. 목표를 멈추지 않으면 곧 다시 시작합니다.', action: '멈추기' })) r = await apiWrite('POST', url, { pauseGoalId: goal.goalId });
+  if (goal && await confirmDialog({ title: '목표도 함께 멈출까요?', body: '이 작업은 목표를 두고 이어서 일합니다. 목표를 멈추지 않으면 곧 다시 시작합니다.' + '\n\n' + String(goal.objective || '').slice(0, 300) + (goal.queued ? '\n\n' + '기다리는 목표: ' + goal.queued : ''), action: '목표와 함께 멈추기' })) r = await apiWrite('POST', url, { pauseGoalId: goal.goalId });
   else if (goal) { pjBusy(btn, false); return; }
   pjBusy(btn, false);
   if (!r.ok) pjToast({ title: '멈추지 못했습니다', description: r.error, tone: 'error', duration: 8000 });
@@ -417,7 +423,10 @@ function tsAskKey(t, ask) {
 }
 PJ_ACTS.tsChoose = function (btn) {
   var ask = tsAsked('question');
-  var c = ask && pjFind(ask.question.choices || [], 'id', btn.getAttribute('data-id'));
+  if (!ask) return;
+  var on = tsWeighs(ask.question) ? document.querySelector('#ts-ask input[name="ts-q"]:checked') : null;
+  if (tsWeighs(ask.question) && !on) { pjToast({ title: '답을 고르세요', tone: 'warning', duration: 5000 }); return; }
+  var c = pjFind(ask.question.choices || [], 'id', on ? on.value : btn.getAttribute('data-id'));
   if (c) tsAnswer(btn, '/answer-choice', { choiceId: c.id, label: c.label, question: ask.question.question }, '답을 보내지 못했습니다');
 };
 // The number of an answer in one's own words, as the server has it (dashboard.ts CUSTOM_CHOICE_ID).
@@ -458,7 +467,15 @@ async function tsPermitRead(t, ask) {
   _ts.permits[id] = { text: '' };
   var r = await pjFetch('/api/dashboard/session/' + encodeURIComponent(tsKey(t)) + '/permission/' + encodeURIComponent(id), { headers: { Accept: 'application/json', 'X-Admin-Mode': adminModeOn() ? 'on' : 'off' } });
   var text = r.ok && r.data ? String(r.data.input || '') : '';
-  try { var given = JSON.parse(text); if (typeof given.command === 'string') text = given.command; } catch (_e) {}
+  // A command reads better without its quotes; whatever else the call has stands under it.
+  try {
+    var given = JSON.parse(text);
+    if (typeof given.command === 'string') {
+      var rest = {};
+      Object.keys(given).forEach(function (k) { if (k !== 'command' && k !== 'description') rest[k] = given[k]; });
+      text = given.command + (Object.keys(rest).length ? '\n\n' + JSON.stringify(rest, null, 2) : '');
+    }
+  } catch (_e) {}
   _ts.permits[id] = { text: text, truncated: !!(r.data && r.data.truncated), error: r.ok ? '' : r.error, advice: (r.data && r.data.advice) || null };
   tsPaint();
 }
@@ -467,6 +484,10 @@ PJ_ACTS.tsPermitAgain = function () {
   if (ask) delete _ts.permits[ask.approvalId];
   tsPaint();
 };
+// Something hangs on the answer: it is chosen first and sent with a second press.
+function tsWeighs(q) {
+  return !!(q.blockedWork || q.stakes || q.reversible === false);
+}
 // What hangs on an answer, as the dashboard's own card and the Slack card say it.
 function tsStakes(q) {
   function line(tone, name, why) {
@@ -495,9 +516,11 @@ function tsAskHtml(t, ask) {
         }).join('') + '<label class="ts-choice"><input type="radio" name="ts-q-' + i + '" value="' + TS_OWN + '"><span><input type="text" class="ui-input" data-own="' + i + '" maxlength="1000" placeholder="직접 입력" aria-label="직접 입력"></span></label></fieldset>';
       }).join('') + '<div class="pj-actions"><button type="button" class="ui-btn is-sm is-primary" data-act="tsChooseAll" data-fk="ask-all">답 보내기</button></div>';
     }
+    var weighs = tsWeighs(q);
     return '<h3>' + esc(q.question) + '</h3>' + (q.context ? '<p>' + esc(q.context) + '</p>' : '') + tsStakes(q) + '<div class="ts-choices">' + (q.choices || []).map(function (c) {
+      if (weighs) return '<label class="ts-choice"><input type="radio" name="ts-q" value="' + escAttr(c.id) + '"><span>' + tsChoiceText(c, c.id === q.recommendedChoiceId) + '</span></label>';
       return '<button type="button" class="ts-choice" data-act="tsChoose" data-id="' + escAttr(c.id) + '" data-fk="' + escAttr('ask:' + c.id) + '">' + tsChoiceText(c, c.id === q.recommendedChoiceId) + '</button>';
-    }).join('') + '</div><p>다른 답은 아래에 적어 보내세요.</p>';
+    }).join('') + '</div>' + (weighs ? '<div class="pj-actions"><button type="button" class="ui-btn is-sm is-primary" data-act="tsChoose" data-fk="ask-one">답 보내기</button></div>' : '') + '<p>다른 답은 아래에 적어 보내세요.</p>';
   }
   var admin = _pjAdmin && adminModeOn();
   var head = '<h3>' + esc(ask.tool) + ' 실행을 승인할까요?</h3>' + (ask.irreversible ? '<p data-tone="fail">되돌릴 수 없는 일입니다: ' + esc(ask.irreversible) + '</p>' : '')
@@ -515,7 +538,7 @@ function tsAskHtml(t, ask) {
 
 // ── Painting ──
 function tsPostHtml(t, p, last) {
-  if (p.by === 'host') return '<p class="ts-host">' + esc(p.text) + '</p>';
+  if (p.by === 'host') return '<p class="ts-host">' + (p.compact ? '대화를 압축했습니다' : esc(p.text)) + '</p>';
   if (p.by === 'person') {
     return '<div class="ch-who"><strong>' + esc(p.name || '') + '</strong>' + (p.fromChat ? '<span>프로젝트 채팅에서</span>' : '') + '<span>' + pjAgo(p.at) + '</span></div>' + (p.text ? '<div class="ch-say">' + esc(p.text) + '</div>' : '')
       + chFiles((p.files || []).map(function (name) { return { name: name }; }))

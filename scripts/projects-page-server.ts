@@ -574,6 +574,15 @@ async function main() {
     recordProjectTask(session, keyOf(record.taskId) as string);
   }
   dashboard.setDashboardChoiceAnswerHandler(async (key, _id, label) => void (await works(key, label)));
+  dashboard.setDashboardPermissionAnswerHandler(async ({ approvalId }) => {
+    const { sharedStore } = await import('somalib/permission/shared-store');
+    const pending = await sharedStore.getPendingApproval(approvalId);
+    if (!pending) return { ok: false, reason: 'not_found' };
+    await sharedStore.deletePendingApproval(approvalId);
+    await dashboard.refreshPendingPermissions();
+    dashboard.broadcastSessionUpdate();
+    return { ok: true, pending, disabledRuleIds: [] };
+  });
   dashboard.setDashboardStopHandler(async (key) => {
     clearTimeout(answers.get(key));
     const session = registry.getSessionByKey(key);

@@ -292,12 +292,15 @@ function ppStep(by) {
   var at = 0;
   for (var i = 0; i < tabs.length; i++) if (tabs[i].getAttribute('aria-selected') === 'true') at = i;
   var next = tabs[(at + by + tabs.length) % tabs.length];
-  if (next) ppTab(next.getAttribute('data-tab'), true);
+  if (!next) return;
+  if (_ts.id) tsHide();
+  ppTab(next.getAttribute('data-tab'), true);
 }
 PJ_ACTS.ppTab = function (el) {
   var id = el.getAttribute('data-tab');
-  // The tab again goes back from the task that is open to the list.
-  if (id === 'tasks' && _ts.id) tsClose();
+  // The tab again goes back from the task that is open to the list, as its own way back does. Any other leaves it.
+  if (_ts.id && id === 'tasks') { tsClose(); return; }
+  if (_ts.id) tsHide();
   ppTab(id);
   ppHash(id === 'chat' || (id === 'tasks' && PP_WIDE.matches) ? '' : id);
 };

@@ -134,6 +134,7 @@ describe('a task of a project, read beside its chat', () => {
     ask('c', { rawContent: '# Go on\nwith the goal', origin: { by: 'system' }, userId: undefined });
     say('d', { rewoundAt: 5 });
     say('e', { executiveSummary: true });
+    ask('f', { compact: { trigger: 'manual' } as never, clientRef: 'pj-9' });
     const { status, body } = await read();
     expect(status).toBe(200);
     expect(body).toMatchObject({ taskId: 'task_1', sessionKey: KEY, more: false, whole: true, stops: true });
@@ -149,6 +150,7 @@ describe('a task of a project, read beside its chat', () => {
       }),
       expect.objectContaining({ id: 'b', by: 'task', text: 'Done.\n\nTwo files.' }),
       expect.objectContaining({ id: 'c', by: 'host', text: 'Go on' }),
+      expect.objectContaining({ id: 'f', by: 'host', compact: true, ref: 'pj-9' }),
     ]);
   });
 
@@ -304,6 +306,12 @@ describe('a task of a project, read beside its chat', () => {
     it('is for that task: another one that took the thread since does not get it', async () => {
       expect(await send({ task: 'task_1' })).toEqual([200, { ok: true }]);
       expect(await send({ task: 'task_0' })).toEqual([409, { error: expect.stringContaining('다른 작업') }]);
+      expect(taken).toHaveBeenCalledTimes(1);
+    });
+
+    it('is from who wrote it: someone who has signed in since does not send it', async () => {
+      expect(await send({ by: OWNER })).toEqual([200, { ok: true }]);
+      expect(await send({ by: OTHER })).toEqual([409, { error: expect.stringContaining('다른 계정') }]);
       expect(taken).toHaveBeenCalledTimes(1);
     });
 
