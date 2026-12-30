@@ -211,7 +211,7 @@ import { registerInstructionHistoryRoute } from './instruction-history';
 import { INSTRUCTION_HISTORY_CLIENT_JS, INSTRUCTION_HISTORY_CSS } from './instruction-history-client';
 import { PROJECT_STRIP_CSS, PROJECT_STRIP_JS } from './dashboard-projects-client';
 import { PROJECTS_LINK_JS } from './projects-link-client';
-import { getConversation, resummarizeTurn } from './recorder';
+import { getConversation, isConversationUnreadable, resummarizeTurn } from './recorder';
 import { soundClientJs } from './sound-client';
 import { bootScreenCss, withBootScreen } from './boot-screen';
 import { themeClientJs } from './theme-client';
@@ -1171,7 +1171,7 @@ function resolveSelfActionKeyAndOwner(
   request: any,
   reply: any,
   /** `ends`: the action ends or stops work and starts none — on a project's task too, an admin may take it. */
-  opts: { instruct?: boolean; stop?: boolean; ends?: boolean } = {},
+  opts: { instruct?: boolean; stop?: boolean; ends?: boolean; grantsLater?: true } = {},
 ): { wireKey: string; originalKey: string } | null {
   const wireKey: string = request.params?.key ?? '';
   const originalKey = resolveSelfActionKey(wireKey, reply);
@@ -1194,14 +1194,14 @@ function resolveSelfActionKeyAndOwner(
  * A project's task takes work from people signed in as themselves; a viewer token names nobody. Whether the person may
  * instruct it, or its owner is asked first, is the instruction gate's to say. True when it answered.
  *
- * An admin in 관리자 모드 asks nobody: `instruct` puts them on the task's list, where every later check finds them and
- * the project's owner can see them and take them off.
+ * An admin in 관리자 모드 asks nobody: `instruct` puts them on the task's list ({@link grantAdminInProject}).
+ * `grantsLater`: the route does that itself, once it knows that what was sent is for this task.
  */
 function refuseNamelessInProject(
   request: any,
   reply: any,
   sessionKey: string,
-  opts: { instruct?: boolean } = {},
+  opts: { instruct?: boolean; grantsLater?: true } = {},
   /** An archived task has no live session to read. */
   session: { taskId?: string } | undefined = liveSessionOf(sessionKey),
 ): boolean {
@@ -1211,11 +1211,16 @@ function refuseNamelessInProject(
     reply.status(403).send({ error: '프로젝트 작업에는 Slack 계정으로 로그인해야 지시할 수 있습니다', code: 'sign_in' });
     return true;
   }
-  const admin = adminModeActor(request);
-  if (opts.instruct && admin && membership.kind === 'project') {
-    projectVault().allow(membership.project.id, { userId: admin, by: admin }, session?.taskId);
-  }
+  if (opts.instruct && !opts.grantsLater) grantAdminInProject(request, session);
   return false;
+}
+
+/** On the task's list every later check finds the admin, and the project's owner can see them and take them off. */
+function grantAdminInProject(request: any, session: { taskId?: string } | undefined): void {
+  const membership = projectMembershipOf(session?.taskId);
+  const admin = adminModeActor(request);
+  if (!admin || membership?.kind !== 'project') return;
+  projectVault().allow(membership.project.id, { userId: admin, by: admin }, session?.taskId);
 }
 
 /**
@@ -2219,7 +2224,7 @@ export function setDashboardCommandHandler(fn: CommandHandler): void {
 /** An instruction that was not sent, with the status its answer has. */
 class InstructionRefusedError extends Error {
   constructor(
-    readonly statusCode: 404 | 409,
+    readonly statusCode: 404 | 409 | 503,
     message: string,
   ) {
     super(message);
@@ -2230,7 +2235,9 @@ class InstructionRefusedError extends Error {
 /** What names a question that is asked now: its words, and the turn and the moment it was asked. Asked again, it is another. */
 export function questionSeen(live: ReturnType<typeof liveCardOf>): string {
   const { pendingChoice, questionTurnId } = live?.session.actionPanel ?? {};
-  const asked = [pendingChoice?.turnId ?? questionTurnId, pendingChoice?.createdAt, live?.card.pendingQuestion];
+  // A form that Slack shows in parts may have some of them answered there.
+  const parts = pendingChoice && 'formIds' in pendingChoice ? pendingChoice.formIds : undefined;
+  const asked = [pendingChoice?.turnId ?? questionTurnId, pendingChoice?.createdAt, parts, live?.card.pendingQuestion];
   return createHash('sha256').update(JSON.stringify(asked)).digest('hex').slice(0, 32);
 }
 
@@ -2242,7 +2249,7 @@ function answersAnother(key: string, seen: unknown, reply: FastifyReply): boolea
 }
 
 /** The owner has said yes, and the words are on their way in: this long at most. */
-const LET_IN_MS = 60_000;
+export const LET_IN_MS = 60_000;
 
 /** What became of an instruction that has arrived before under this number, or undefined: it is new. */
 async function sentAlready(
@@ -2259,7 +2266,12 @@ async function sentAlready(
   const item = waits.find((each) => each.message.dashboardClientRef === ref);
   if (item?.state === 'cancelled') throw new InstructionRefusedError(409, '대기열에서 뺀 지시라 다시 보내지 않았습니다');
   if (item || getActiveUserTaskQueue()?.queue.waitsAs(key, ref)) return { ok: true };
-  const turns = session.conversationId ? (await getConversation(session.conversationId))?.turns : undefined;
+  const id = session.conversationId;
+  const turns = id ? (await getConversation(id))?.turns : undefined;
+  // Not to be told from one that is new: it is kept where it was written, to be sent again.
+  if (id && !turns && isConversationUnreadable(id)) {
+    throw new InstructionRefusedError(503, '저장된 대화를 읽지 못해서 보내지 않았습니다. 잠시 뒤 다시 보내 주세요');
+  }
   return turns?.some((turn) => turn.clientRef === ref) ? { ok: true } : undefined;
 }
 
@@ -6263,7 +6275,7 @@ export async function registerDashboardRoutes(
         return;
       }
       // Only a sender the gate let through gets their files decoded (up to the new-task limits).
-      const resolved = resolveSelfActionKeyAndOwner(request, reply, { instruct: true });
+      const resolved = resolveSelfActionKeyAndOwner(request, reply, { instruct: true, grantsLater: true });
       if (!resolved) return;
       const { originalKey } = resolved;
       const files = parseAttachments(attachments);
@@ -6289,6 +6301,7 @@ export async function registerDashboardRoutes(
         // Sent again after its answer was lost, later than answers are kept: it is there already.
         const known = ref ? await sentAlready(originalKey, session, ref, sender) : undefined;
         if (known) return known;
+        grantAdminInProject(request, session);
         // A command that only answers (`/help`, `/model opus`): its answer is a Slack thread message — say so.
         // Classified as whoever it runs as (the sender, else the owner — injectDashboardMessage's actor).
         const words = message.trim();
@@ -6321,6 +6334,10 @@ export async function registerDashboardRoutes(
         const stage = ref ? instructionStagesOf(originalKey).find((each) => each.ref === ref)?.stage : undefined;
         if (stage === 'refused') {
           throw new InstructionRefusedError(409, '이 작업의 대기열에 넣지 못했습니다. 하던 일이 끝난 뒤 다시 보내 주세요');
+        }
+        // It ended before the model had it, and the conversation has nothing of it either.
+        if (ref && stage === 'not-delivered' && !(await sentAlready(originalKey, session, ref, sender))) {
+          throw new InstructionRefusedError(409, '작업이 이 지시를 받기 전에 멈췄습니다. Slack 스레드에서 이유를 확인하고 다시 보내 주세요');
         }
         if (stage === 'same-work') return { ok: true, sameWork: true };
         return waits ? { ok: true, pendingApproval: true } : onlyAnswers ? { ok: true, answer: 'thread' } : { ok: true };
@@ -7320,10 +7337,11 @@ export async function registerDashboardRoutes(
         reply.status(400).send({ error: 'Field length exceeded' });
         return;
       }
-      const resolved = resolveSelfActionKeyAndOwner(request, reply, { instruct: true });
+      const resolved = resolveSelfActionKeyAndOwner(request, reply, { instruct: true, grantsLater: true });
       if (!resolved) return;
       const { originalKey } = resolved;
       if (answersAnother(originalKey, request.body?.seen, reply)) return;
+      grantAdminInProject(request, liveSessionOf(originalKey));
       try {
         if (_choiceAnswerHandlerFn) {
           const admin = adminModeOpts(request);
@@ -7393,10 +7411,11 @@ export async function registerDashboardRoutes(
           return;
         }
       }
-      const resolved = resolveSelfActionKeyAndOwner(request, reply, { instruct: true });
+      const resolved = resolveSelfActionKeyAndOwner(request, reply, { instruct: true, grantsLater: true });
       if (!resolved) return;
       const { originalKey } = resolved;
       if (answersAnother(originalKey, request.body?.seen, reply)) return;
+      grantAdminInProject(request, liveSessionOf(originalKey));
       try {
         if (_multiChoiceAnswerHandlerFn) {
           const admin = adminModeOpts(request);

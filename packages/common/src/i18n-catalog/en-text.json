@@ -2434,6 +2434,8 @@
   "그사이 다른 계정으로 로그인해서 보내지 않았습니다": "Not sent: someone else has signed in meanwhile",
   "묻는 내용이 그사이 바뀌었습니다. 다시 읽고 답해 주세요": "What it asks has changed meanwhile. Read it again and answer",
   "대기열에서 뺀 지시라 다시 보내지 않았습니다": "Not sent again: it was taken out of the queue",
+  "저장된 대화를 읽지 못해서 보내지 않았습니다. 잠시 뒤 다시 보내 주세요": "Not sent: the saved conversation could not be read. Send it again in a moment",
+  "작업이 이 지시를 받기 전에 멈췄습니다. Slack 스레드에서 이유를 확인하고 다시 보내 주세요": "The task stopped before it had this instruction. See why in the Slack thread, and send it again",
   "그사이 이 스레드에서 다른 작업이 시작되어 멈추지 않았습니다": "Not stopped: another task has started in this thread meanwhile",
   "⛔ 같은 작업이 이미 진행 중이거나 대기 중이라 시작하지 않았습니다.": "⛔ Not started — the same work is already running or waiting.",
   "⛔ 아직 승인되지 않은 계정이라 대시보드에 로그인할 수 없습니다. 채널에서 봇을 멘션해 말을 걸면 관리자에게 승인 요청이 전달됩니다.": "⛔ Your account isn't approved yet, so you can't sign in to the dashboard. Mention the bot in a channel to send the admins an approval request.",

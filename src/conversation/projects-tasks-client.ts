@@ -293,16 +293,19 @@ function ppStep(by) {
   for (var i = 0; i < tabs.length; i++) if (tabs[i].getAttribute('aria-selected') === 'true') at = i;
   var next = tabs[(at + by + tabs.length) % tabs.length];
   if (!next) return;
+  ppGo(next.getAttribute('data-tab'), true);
+}
+// Another tab, by a press or by its keys: it leaves the task that is open, and the address says so.
+function ppGo(id, focus) {
   if (_ts.id) tsHide();
-  ppTab(next.getAttribute('data-tab'), true);
+  ppTab(id, focus);
+  ppHash(id === 'chat' || (id === 'tasks' && PP_WIDE.matches) ? '' : id);
 }
 PJ_ACTS.ppTab = function (el) {
   var id = el.getAttribute('data-tab');
   // The tab again goes back from the task that is open to the list, as its own way back does. Any other leaves it.
   if (_ts.id && id === 'tasks') { tsClose(); return; }
-  if (_ts.id) tsHide();
-  ppTab(id);
-  ppHash(id === 'chat' || (id === 'tasks' && PP_WIDE.matches) ? '' : id);
+  ppGo(id);
 };
 // step: the browser's own way back leads to what was there before.
 // from: where a step of its own leads back to; the browser keeps it with the step, also for its way forward.
