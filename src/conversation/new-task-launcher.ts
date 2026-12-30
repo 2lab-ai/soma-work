@@ -191,22 +191,6 @@ export async function launchNewTask(
   submission: NewTaskSubmission,
   deps: NewTaskLaunchDeps,
 ): Promise<NewTaskLaunchResult> {
-  let letGo: (() => void) | undefined;
-  try {
-    return await launch(userId, submission, deps, (sessionKey) => {
-      if (submission.projectId) letGo = deps.keepThread(sessionKey);
-    });
-  } finally {
-    letGo?.();
-  }
-}
-
-async function launch(
-  userId: string,
-  submission: NewTaskSubmission,
-  deps: NewTaskLaunchDeps,
-  opened: (sessionKey: string) => void,
-): Promise<NewTaskLaunchResult> {
   const { channelId: channel } = submission;
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const acceptTimeoutMs = deps.acceptTimeoutMs ?? 10_000;
@@ -235,7 +219,7 @@ async function launch(
   }
   if (!rootTs) throw new NewTaskError(502, 'Slack 채널에 작업 스레드를 만들지 못했습니다');
   const sessionKey = deps.getSessionKey(channel, rootTs);
-  opened(sessionKey);
+  const letGo = submission.projectId ? deps.keepThread(sessionKey) : () => {};
   if (onHeader) {
     // The task runs without its echo (the session gets the instruction, the dashboard shows it) —
     // and does not wait on it for long.
@@ -263,6 +247,7 @@ async function launch(
       files = await deps.uploadFiles(channel, rootTs, submission.attachments);
     } catch (error) {
       logger.error('New task: attachment upload failed', { channel, rootTs, userId, error: reason(error) });
+      letGo();
       await deps
         .postThreadNotice(
           channel,
@@ -321,6 +306,8 @@ async function launch(
     });
   void run.then(() => {
     settled = true;
+    // Its card has the thread by now, or whoever holds the start knows of it. Not sooner: this answers after a while.
+    letGo();
   });
 
   // 4a. A command that only answers: wait for it to be handled (no session comes), then say where the answer is.

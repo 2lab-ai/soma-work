@@ -236,7 +236,7 @@ export type UserTaskGatePort = Pick<UserTaskQueue, 'gate' | 'takeAdmission' | 'd
       | 'releaseNodeRequest'
       | 'putBackNodeRequest'
       | 'handedToMain'
-      // Whose new task waits for its thread (`SlackHandler.waitsForItsTask`).
+      // A project's new task that waits has its thread (`SlackHandler.waitsForItsTask`).
       | 'waitingEntryFor'
     >
   >;

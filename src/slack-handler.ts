@@ -479,6 +479,9 @@ interface NodeRetryWait {
   readonly since: number;
 }
 
+/** Slack sends a message again within minutes, not later. */
+const NOT_RUN_KEEP_MS = 30 * 60_000;
+
 /**
  * #1535 (review round 3 of #1571) — the line's hold on the node request a message is (its entry's id, `taken` in the
  * task-queue ledger) while the ingress has the message: cleared once the hold ends or is handed back to main.
@@ -2361,6 +2364,12 @@ export class SlackHandler {
       return;
     }
 
+    if (this.notRun.has(`${event.channel}:${event.ts}`)) return;
+    if (this.waitsForItsTask(event)) {
+      this.tellNotRun(event);
+      return;
+    }
+
     // A goal command changes the goal list the moment it runs — mid-turn
     // intake, initial run or drained follow-up alike — so a Slack redelivery
     // of the same event must not run it a second time, whichever path the
@@ -2522,18 +2531,6 @@ export class SlackHandler {
       // Idle immediate control: no dispatch, so it takes no slot and cannot
       // halt the drain with a "blocked" report for a `help` card.
       await this.processMessage(event, say);
-      return;
-    }
-
-    if (this.waitsForItsTask(event, sessionKey)) {
-      this.logger.info('A message in the thread of a project’s task that has not started: not run', { sessionKey });
-      this.show('project thread notice', () =>
-        this.slackApi.postSystemMessage(
-          event.channel,
-          '⏳ 이 스레드에서 시작할 작업이 아직 시작하지 않아서 이 메시지는 실행하지 않았습니다. 작업이 시작한 뒤에 다시 보내 주세요.',
-          { threadTs: event.thread_ts || event.ts },
-        ),
-      );
       return;
     }
 
@@ -4396,16 +4393,49 @@ export class SlackHandler {
   /**
    * A thread made for a project's new task is that task's until it starts: while it is opened, while it waits in its
    * owner's line, and while the project's owner is asked for it. Other words would start ordinary work there first, and
-   * the project's would then join it: outside the project, maybe outside the sandbox (#1758). The words of whoever
-   * waits in line go behind their task, as ever.
+   * the project's would then join it: outside the project, maybe outside the sandbox (#1758). Asked ahead of the owner's
+   * approval: a yes to words that then do not run would be for nothing.
    */
-  private waitsForItsTask(event: MessageEvent, sessionKey: string): boolean {
+  private waitsForItsTask(event: MessageEvent): boolean {
     if (event.projectId !== undefined || event.synthetic) return false;
-    if (this.claudeHandler.getSessionByKey?.(sessionKey)) return false;
-    if (this.openingThreads.has(sessionKey)) return true;
-    const waiting = this.userTaskQueue?.waitingEntryFor?.(sessionKey);
-    if (waiting?.message?.projectId !== undefined) return waiting.userId !== event.user;
-    return this.instructionApprovals?.newTaskWaiting(sessionKey) !== undefined;
+    const sessionKey = this.resolveFollowupSessionKey(event);
+    if (!sessionKey || this.claudeHandler.getSessionByKey?.(sessionKey)) return false;
+    // It is starting: what comes now goes behind it.
+    if (this.occupancy.slotHeld(sessionKey)) return false;
+    const asked = this.instructionApprovals?.newTaskOnItsWay?.(sessionKey);
+    // What its requester wrote meanwhile is held with it, and comes after it once it is let in.
+    const route = event.routeContext as { instructionApprovalId?: string } | undefined;
+    if (asked && (asked.letIn ? route?.instructionApprovalId === asked.requestId : event.user === asked.requesterId)) {
+      return false;
+    }
+    const waits =
+      !!asked ||
+      this.openingThreads.has(sessionKey) ||
+      this.userTaskQueue?.waitingEntryFor?.(sessionKey)?.message?.projectId !== undefined;
+    return waits && this.isQueueableFollowup(event);
+  }
+
+  /**
+   * The messages {@link waitsForItsTask} did not run, by `channel:ts`: their senders were told to send them again, so a
+   * second copy of one from Slack (a mention, then the same with its files) must not run once the task has started.
+   */
+  private readonly notRun = new Map<string, number>();
+
+  private tellNotRun(event: MessageEvent): void {
+    const now = Date.now();
+    for (const [id, at] of this.notRun) if (now - at > NOT_RUN_KEEP_MS) this.notRun.delete(id);
+    this.notRun.set(`${event.channel}:${event.ts}`, now);
+    this.logger.info('A message in the thread of a project’s task that has not started: not run', {
+      channel: event.channel,
+      threadTs: event.thread_ts,
+    });
+    this.show('project thread notice', () =>
+      this.slackApi.postSystemMessage(
+        event.channel,
+        '⏳ 이 스레드에서 시작할 작업이 아직 시작하지 않아서 이 메시지는 실행하지 않았습니다. 작업이 시작한 뒤에 다시 보내 주세요.',
+        { threadTs: event.thread_ts || event.ts },
+      ),
+    );
   }
 
   /** The new card `sessionKey` may not start (see {@link onStartRefused}): its waiter, once. Never throws. */

@@ -566,7 +566,7 @@ describe('SlackHandler — a project’s task', () => {
 
     it('while it is opened: nobody’s words start other work there, and they are told; the task itself starts', async () => {
       const letGo = handler.keepThreadForNewTask(KEY);
-      for (const user of [OTHER, OWNER]) await handler.handleMessage(message({ user }), say);
+      for (const user of [OTHER, OWNER]) await handler.handleMessage(message({ user, ts: `900.1${user}` }), say);
       expect(started()).not.toHaveBeenCalled();
       expect(told()).toEqual([NOT_YET, NOT_YET]);
 
@@ -582,13 +582,23 @@ describe('SlackHandler — a project’s task', () => {
       expect(told()).not.toContain(NOT_YET);
     });
 
-    it('while it waits in its owner’s line: the owner’s next words go behind it, anyone else’s start nothing', async () => {
+    it('while it waits in its owner’s line: nobody’s words start anything, its owner’s neither', async () => {
       lineWith({ id: 't1', userId: OWNER, message: { projectId: project.id } });
-      await handler.handleMessage(message({ user: OTHER }), say);
+      for (const user of [OTHER, OWNER]) await handler.handleMessage(message({ user, ts: `900.1${user}` }), say);
       expect(inner.userTaskQueue.gate).not.toHaveBeenCalled();
+      expect(told()).toEqual([NOT_YET, NOT_YET]);
+    });
+
+    it('a copy of words that did not run, sent again by Slack, does not run either; the sender’s own second try does', async () => {
+      const letGo = handler.keepThreadForNewTask(KEY);
+      await handler.handleMessage(message(), say);
+      letGo();
+      session = task;
+      await handler.handleMessage(message({ files: [{ id: 'F1' }] }), say);
+      expect(started()).not.toHaveBeenCalled();
       expect(told()).toEqual([NOT_YET]);
       await handler.handleMessage(message({ ts: '900.012' }), say);
-      expect(inner.userTaskQueue.gate).toHaveBeenCalledTimes(1);
+      expect(turn).toHaveBeenCalledTimes(1);
     });
 
     it('an ordinary task that waits in line keeps its thread open to others, as before', async () => {
@@ -604,13 +614,41 @@ describe('SlackHandler — a project’s task', () => {
       await handler.handleMessage(message({ ts: '900.012' }), say);
       expect(started()).not.toHaveBeenCalled();
       expect(told()).toEqual([NOT_YET]);
+      // Nor is the owner asked about a third person's words, which would not run after a yes.
+      await handler.handleMessage(message({ user: ADMIN, ts: '900.013' }), say);
+      expect(approvals.pendingFor(KEY)).toHaveLength(1);
+      expect(told()).toEqual([NOT_YET, NOT_YET]);
+      // What its requester adds waits with it.
+      await handler.handleMessage(message({ user: OTHER, ts: '900.014', text: 'And the date' }), say);
+      expect(approvals.pendingFor(KEY)).toEqual([expect.objectContaining({ count: 2 })]);
     });
 
-    it('a command that only answers still answers', async () => {
+    it('let in, until its words are back: the thread stays its own, and what was held with it comes after it', async () => {
+      await handler.handleMessage(message({ user: OTHER, projectId: project.id }), say);
+      let back = () => {};
+      release.mockImplementationOnce(() => new Promise<void>((resolve) => (back = resolve)));
+      const { requestId } = approvals.pendingFor(KEY)[0];
+      const answered = approvals.answer({ requestId, decision: 'approve', actor: OWNER, surface: 'dashboard' });
+      await handler.handleMessage(message({ ts: '900.012' }), say);
+      expect(told()).toEqual([NOT_YET]);
+      const replay = message({ user: OTHER, ts: '900.013', routeContext: { instructionApprovalId: requestId } });
+      await handler.handleMessage(replay, say);
+      expect(told()).toEqual([NOT_YET]);
+      expect(started()).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => expect(release).toHaveBeenCalled());
+      back();
+      if (answered.ok) await answered.done;
+      expect(approvals.newTaskOnItsWay(KEY)).toBeUndefined();
+    });
+
+    it('a command that only answers still answers, and starts nothing', async () => {
       handler.keepThreadForNewTask(KEY);
       inner.commandRouter = { classifyText: () => 'control' };
+      inner.inputProcessor.routeCommand.mockResolvedValue({ handled: true });
       await handler.handleMessage(message({ user: OTHER, text: 'help' }), say);
-      expect(told()).not.toContain(NOT_YET);
+      expect(inner.inputProcessor.routeCommand).toHaveBeenCalledTimes(1);
+      expect(started()).not.toHaveBeenCalled();
+      expect(told()).toEqual([]);
     });
   });
 

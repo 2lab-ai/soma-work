@@ -1,50 +1,52 @@
 /** The launcher hands the project to the pipeline on the first message's event: the new card joins it there. */
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ADMIN_MODE_ROUTE } from '../../instruction-approval';
 import type { NewTaskSubmission } from '../new-task';
 import { launchNewTask, type NewTaskLaunchDeps } from '../new-task-launcher';
 
 const PROJECT = 'p-0123456789abcdef';
 
-async function launch(change: Partial<NewTaskSubmission> = {}, starts = true, fake: Partial<NewTaskLaunchDeps> = {}) {
-  const steps: string[] = [];
-  const handleMessage = vi.fn(async () => void steps.push('start'));
-  const postMessage = vi.fn(async (..._message: unknown[]) => ({ ts: '1792735000.000100' }));
-  const deps = {
-    postMessage,
+const submissionOf = (change: Partial<NewTaskSubmission> = {}): NewTaskSubmission => ({
+  requestId: 'req-0123456789',
+  prompt: 'Write the release notes',
+  nickname: 'opus[1m]',
+  model: 'claude-opus-5-5[1m]',
+  effort: 'xhigh',
+  channelId: 'C0WORK',
+  autogoal: false,
+  autoz: false,
+  attachments: [],
+  ...change,
+});
+const depsOf = (fake: object = {}) =>
+  ({
+    postMessage: async () => ({ ts: '1792735000.000100' }),
     getUserName: async () => 'Owner',
     uploadFiles: async () => [],
     postThreadNotice: async () => {},
     getPermalink: async () => 'https://slack.example/p1',
     getSessionKey: (channel: string, threadTs: string) => `${channel}:${threadTs}`,
-    hasSession: () => starts && handleMessage.mock.calls.length > 0,
+    hasSession: () => true,
     onStartRefused: () => () => {},
-    keepThread: (sessionKey: string) => {
-      steps.push(`keep ${sessionKey}`);
-      return () => void steps.push('let go');
-    },
-    handleMessage,
+    keepThread: () => () => {},
+    handleMessage: async () => {},
     makeSay: () => async () => ({ ts: 'say' }),
     sleep: async () => {},
     acceptTimeoutMs: 50,
     ...fake,
-  } as unknown as NewTaskLaunchDeps;
-  const submission: NewTaskSubmission = {
-    requestId: 'req-0123456789',
-    prompt: 'Write the release notes',
-    nickname: 'opus[1m]',
-    model: 'claude-opus-5-5[1m]',
-    effort: 'xhigh',
-    channelId: 'C0WORK',
-    autogoal: false,
-    autoz: false,
-    attachments: [],
-    ...change,
-  };
-  const result = await launchNewTask('U0OWNER1', submission, deps).catch((error: Error) => ({ steps, error }) as never);
-  if ('error' in result) return { steps } as never;
+  }) as unknown as NewTaskLaunchDeps;
+
+async function launch(change: Partial<NewTaskSubmission> = {}, starts = true) {
+  const handleMessage = vi.fn(async () => {});
+  const postMessage = vi.fn(async (..._message: unknown[]) => ({ ts: '1792735000.000100' }));
+  const hasSession = () => starts && handleMessage.mock.calls.length > 0;
+  const result = await launchNewTask(
+    'U0OWNER1',
+    submissionOf(change),
+    depsOf({ handleMessage, postMessage, hasSession }),
+  );
   expect(handleMessage).toHaveBeenCalledTimes(1);
-  return { steps, result, event: (handleMessage.mock.calls as unknown[][])[0][0], root: postMessage.mock.calls[0] };
+  return { result, event: (handleMessage.mock.calls as unknown[][])[0][0], root: postMessage.mock.calls[0] };
 }
 
 describe('launchNewTask in a project', () => {
@@ -85,14 +87,70 @@ describe('launchNewTask in a project', () => {
     });
   });
 
-  it('its thread is kept for it from the first post until it started, or did not', async () => {
-    const kept = 'keep C0WORK:1792735000.000100';
-    expect((await launch({ projectId: PROJECT })).steps).toEqual([kept, 'start', 'let go']);
-    const attachments = [{ name: 'a.txt' }] as unknown as NewTaskSubmission['attachments'];
-    const uploadFiles = async () => {
-      throw new Error('no upload');
+  describe('its thread', () => {
+    const KEY = 'C0WORK:1792735000.000100';
+    /** Something that is over when the test says so. */
+    function later<T>() {
+      let done = (_value: T) => {};
+      const promise = new Promise<T>((resolve) => {
+        done = resolve;
+      });
+      return { promise, done };
+    }
+    let kept: Set<string>;
+    const keepThread = (sessionKey: string) => {
+      kept.add(sessionKey);
+      return () => void kept.delete(sessionKey);
     };
-    expect((await launch({ projectId: PROJECT, attachments }, true, { uploadFiles })).steps).toEqual([kept, 'let go']);
-    expect((await launch()).steps).toEqual(['start']);
+    beforeEach(() => {
+      kept = new Set();
+    });
+
+    it('is kept for it from its first post on, and also after the launch has answered, until the start is taken', async () => {
+      const echo = later<{ ts: string }>();
+      const taken = later<void>();
+      const postMessage = vi.fn(async (..._message: unknown[]) => ({ ts: '1792735000.000100' }));
+      postMessage.mockResolvedValueOnce({ ts: '1792735000.000100' });
+      postMessage.mockImplementationOnce(() => echo.promise);
+      const handleMessage = vi.fn(() => taken.promise);
+      const launched = launchNewTask('U0OWNER1', submissionOf({ projectId: PROJECT }), {
+        ...depsOf({ postMessage, handleMessage, keepThread }),
+        hasSession: () => false,
+        acceptTimeoutMs: 5,
+      } as NewTaskLaunchDeps);
+      // The instruction is still being posted.
+      await vi.waitFor(() => expect(postMessage).toHaveBeenCalledTimes(2));
+      expect([...kept]).toEqual([KEY]);
+      expect(handleMessage).not.toHaveBeenCalled();
+      echo.done({ ts: '2' });
+      // Nothing has taken the start yet, and whoever asked is told so.
+      expect((await launched).status).toBe('starting');
+      expect([...kept]).toEqual([KEY]);
+      taken.done();
+      await vi.waitFor(() => expect([...kept]).toEqual([]));
+    });
+
+    it('is given back at once when no start comes of it, before the thread is told', async () => {
+      const uploadFiles = vi.fn(async () => {
+        expect([...kept]).toEqual([KEY]);
+        throw new Error('no upload');
+      });
+      const postThreadNotice = vi.fn(async () => {
+        expect([...kept]).toEqual([]);
+      });
+      const attachments = [{ name: 'a.txt' }] as unknown as NewTaskSubmission['attachments'];
+      const deps = depsOf({ uploadFiles, postThreadNotice, keepThread } as never);
+      await expect(
+        launchNewTask('U0OWNER1', submissionOf({ projectId: PROJECT, attachments }), deps),
+      ).rejects.toMatchObject({ statusCode: 502 });
+      expect(uploadFiles).toHaveBeenCalledTimes(1);
+      expect(postThreadNotice).toHaveBeenCalledTimes(1);
+    });
+
+    it('of an ordinary task is not kept', async () => {
+      const keep = vi.fn(() => () => {});
+      await launchNewTask('U0OWNER1', submissionOf(), depsOf({ keepThread: keep }));
+      expect(keep).not.toHaveBeenCalled();
+    });
   });
 });
