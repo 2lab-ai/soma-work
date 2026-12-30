@@ -181,7 +181,7 @@ beforeAll(() => {
   fs.mkdirSync(path.join(dir, NO_SYSCALL_BIN));
   fs.writeFileSync(
     path.join(dir, NO_SYSCALL_BIN, 'perl'),
-    '#!/bin/sh\necho "The syscall function is unimplemented at -e line 1." >&2\nexit 255\n',
+    '#!/bin/sh\n: >> "$0.ran"\necho "The syscall function is unimplemented at -e line 1." >&2\nexit 255\n',
     { mode: 0o755 },
   );
 });
@@ -285,14 +285,17 @@ interface Session {
  */
 const noneMarked = async (): Promise<number[]> => [];
 
-/** The real process list and the pids it has shown so far: a test waits until the watch has seen a child of the CLI. */
-function listing(): { readonly shown: Set<number>; readonly listProcesses: () => Promise<ProcessRow[]> } {
-  const shown = new Set<number>();
+/** The real process list, and whether one so far has shown `pid` under `parent`: a test waits until the watch has seen a child of the CLI. */
+function listing(): {
+  readonly shown: (pid: number, parent: number) => boolean;
+  readonly listProcesses: () => Promise<ProcessRow[]>;
+} {
+  const seen = new Set<string>();
   return {
-    shown,
+    shown: (pid, parent) => seen.has(`${pid} ${parent}`),
     listProcesses: async () => {
       const rows = await processTableAsync();
-      for (const row of rows) shown.add(row.pid);
+      for (const row of rows) seen.add(`${row.pid} ${row.ppid}`);
       return rows;
     },
   };
@@ -1295,6 +1298,27 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     },
   );
 
+  it.runIf(process.platform === 'darwin')(
+    'no lookup of a turn runs the Perl that comes first on PATH — the marker scan included',
+    async () => {
+      const saved = process.env.PATH;
+      const ran = path.join(dir, NO_SYSCALL_BIN, 'perl.ran');
+      fs.rmSync(ran, { force: true });
+      process.env.PATH = `${path.join(dir, NO_SYSCALL_BIN)}${path.delimiter}${saved ?? ''}`;
+      try {
+        // Every lookup is the real one. Not asked here: `cleared`, which another program of this machine can withhold.
+        const session = serve('echo', { baseEnv: { PATH: saved ?? '/usr/bin:/bin' } });
+        session.main.send(spawnFrame(dir));
+        session.main.send({ type: 'stdin-end' });
+        await until(() => session.exit(), 15_000, 'exit');
+        expect(session.exit()).toMatchObject({ type: 'exit', code: 0 });
+        expect(fs.existsSync(ran)).toBe(false);
+      } finally {
+        process.env.PATH = saved;
+      }
+    },
+  );
+
   it('a CLI that closes its stdin while it keeps running: the channel fails instead of hanging', async () => {
     const session = serve('closesStdin');
     session.main.send(spawnFrame(dir));
@@ -1356,7 +1380,8 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     await until(() => session.stdout().includes('pids'), 10_000, 'pids');
     const { pids } = JSON.parse(session.stdout()) as { pids: number[] };
     session.watchAlive(pids[0]);
-    await until(() => shown.has(pids[0]), 10_000, 'the watch to see the grandchild');
+    const cli = (session.events.find((e) => e.type === 'spawned') as { pid: number }).pid;
+    await until(() => shown(pids[0], cli), 10_000, 'the watch to see the grandchild under the CLI');
     session.main.send({ type: 'stdin-end' });
     await until(() => session.exit(), 15_000, 'exit');
     expect(session.exit()).toMatchObject({ cleared: true });
@@ -1537,7 +1562,8 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     await until(() => session.stdout().includes('pids'), 10_000, 'pids');
     const { pids } = JSON.parse(session.stdout()) as { pids: number[] };
     session.watchAlive(pids[0]);
-    await until(() => shown.has(pids[0]), 10_000, 'the watch to see the grandchild');
+    const cli = (session.events.find((e) => e.type === 'spawned') as { pid: number }).pid;
+    await until(() => shown(pids[0], cli), 10_000, 'the watch to see the grandchild under the CLI');
     session.main.send({ type: 'stdin-end' });
     await until(() => session.exit(), 15_000, 'exit');
     expect(session.exit()).toMatchObject({ cleared: false });
