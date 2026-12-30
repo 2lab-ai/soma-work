@@ -247,7 +247,8 @@ export async function runHostToolTurn(input: HostToolTurnInput): Promise<HostToo
       }
       if (message.type !== 'result') continue;
       for (const event of mapper.map(message)) if (event.type === 'usage') usage = event.usage;
-      const limit = message.subtype === 'error_max_turns';
+      // Given up for its silence, it did not end at its limit, whatever the CLI says last.
+      const limit = message.subtype === 'error_max_turns' && !silent;
       // A piece can come as a `success` too, when the turn was stopped while it was written.
       const failed = !isHealthyTurnResult(message as unknown as Record<string, unknown>);
       // The result of a `success` that is an error says what went wrong; of any other it is words of the reply.

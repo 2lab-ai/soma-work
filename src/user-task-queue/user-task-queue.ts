@@ -236,6 +236,7 @@ export type UserTaskGatePort = Pick<UserTaskQueue, 'gate' | 'takeAdmission' | 'd
       | 'releaseNodeRequest'
       | 'putBackNodeRequest'
       | 'handedToMain'
+      | 'waitingEntryFor'
     >
   >;
 

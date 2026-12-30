@@ -77,7 +77,7 @@ import { projectVault } from '../projects/vault';
 import { NodeCardMirrorUnprovenError, nodeCardMirrorInstalled } from '../remote-node-transcripts';
 import type { LlmuxStatus } from '../auth/llmux-client';
 import type { LlmuxTierId } from '@soma/llmux/tiers';
-import { config } from '../config';
+import { config, sandboxWasOptional } from '../config';
 import { displayTitle } from '../format/display-title';
 import type { DashboardInstructionApproval, InstructionApprovals } from '../instruction-approval';
 import {
@@ -242,7 +242,6 @@ import type { WorkLogEntry } from './work-log';
 import type { ProcessControlInput, ProcessInspectInput } from '../process-monitor/process-monitor';
 import { getActiveWorkerNicknames } from '../process-monitor/worker-nicknames';
 import { runWaitingCardOnNode, userNodeDirectory } from '../remote-node-placement';
-import { sandboxWasOff } from '../sandbox/sandbox-state';
 import type {
   NodeCapacity,
   NodeProcessSnapshot,
@@ -3992,7 +3991,7 @@ function cardProject(taskId: string | undefined): Pick<KanbanSession, 'project'>
 function liveCardProject(s: ConversationSession): Pick<KanbanSession, 'project'> {
   if (!s.taskId) return {};
   if (projectMembershipOf(s.taskId)) return cardProject(s.taskId);
-  if (!projectsOn(s.ownerId) || sandboxWasOff()) return {};
+  if (!projectsOn(s.ownerId) || sandboxWasOptional()) return {};
   const special = s.incidentRequest || s.kind === 'epic' || s.parentTaskId || s.nodePlacement !== undefined;
   return special ? {} : { project: null };
 }

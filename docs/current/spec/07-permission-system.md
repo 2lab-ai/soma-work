@@ -521,13 +521,13 @@ SDK·CLI 버전을 올릴 때마다 `node scripts/verification/probe-cli-deny-be
 | 무엇 | 어떻게 | 위치 |
 |---|---|---|
 | 프로젝트 저장소(모든 세션) | 1b가 비밀 저장소처럼 거부한다(파일 도구 · 경로가 보이는 Bash · `cd` 뒤의 상대 이름). 샌드박스는 `denyRead`와 `denyWrite` | `devops-secret-guard.ts` `PROTECTED_DATA_DIRNAMES` · `build-stream-options.ts` |
-| 샌드박스 없이는 안 돌림 | 말한 사람이 자기 샌드박스를 꺼 두었어도 프로젝트 작업은 샌드박스 안에서 돈다. 샌드박스를 확실히 켤 수 없으면 턴을 거절한다: 호스트가 샌드박스 없는 실행을 허락할 때(`SOMA_SANDBOX_ALLOW_UNAVAILABLE`), 환경 유저, 원격 노드의 카드. 켜지 못하면 명령을 샌드박스 없이 돌리지 않고 턴이 실패한다(`failIfUnavailable`). 샌드박스를 끌 수 있는 호스트(`SOMA_SANDBOX_OFF_ALLOWED`)에서는 하던 작업을 프로젝트에 넣을 수 없다(샌드박스 밖에서 시작했을 수 있다). 설정을 끈 뒤에도, 봇이 뜬 뒤로 샌드박스 밖에서 돈 턴이 있었으면 다시 시작할 때까지 같다(`sandboxWasOff`) | `src/sandbox/sandbox-state.ts` `sandboxOffFor` · `src/projects/turn.ts` `projectSandboxRefusal` · `projectTurnOf` · `src/projects/task.ts` `putIntoProject` |
+| 샌드박스 없이는 안 돌림 | 말한 사람이 자기 샌드박스를 꺼 두었어도 프로젝트 작업은 샌드박스 안에서 돈다. 샌드박스를 확실히 켤 수 없으면 턴을 거절한다: 호스트가 샌드박스 없는 실행을 허락할 때(`SOMA_SANDBOX_ALLOW_UNAVAILABLE`), 환경 유저, 원격 노드의 카드. 켜지 못하면 명령을 샌드박스 없이 돌리지 않고 턴이 실패한다(`failIfUnavailable`). 샌드박스를 끌 수 있는 호스트(`SOMA_SANDBOX_OFF_ALLOWED`)에서는 하던 작업을 프로젝트에 넣을 수 없다(샌드박스 밖에서 시작했을 수 있다). 두 설정 가운데 하나라도 켜진 적이 있으면, 꺼진 뒤에도(`admin config`) 봇을 다시 시작할 때까지 같다(`sandboxWasOptional`) | `src/sandbox/sandbox-state.ts` `sandboxOffFor` · `src/projects/turn.ts` `projectSandboxRefusal` · `projectTurnOf` · `src/projects/task.ts` `putIntoProject` |
 | 개인 메모리 | 프로젝트 작업에서는 `DATA_DIR/{uid}`의 `uploads` · `skills`만 열린다. `memory` · `MEMORY.md` · `USER.md`는 샌드박스 `denyRead`와 `Read` 거부 규칙으로 닫는다. 프롬프트에는 프로필만 들어간다 | `tenant-read-boundary.ts` `projectTaskOwnData` |
 | 누가 지시하나 | 프로젝트를 만든 사람, 프로젝트 전체를 허락받은 사람(`guests`), 작업 하나를 허락받은 사람(`allowed`). 턴마다 저장소에 다시 묻는다. 일반 작업에서 한 승인과 신뢰 목록은 프로젝트를 열지 않는다 | `projectTurnOf` → `ProjectVault.mayInstruct` |
 | 다른 사람의 지시 | 프로젝트를 만든 사람에게 묻고 24시간 기다린다: 이 작업만 허용 · 이 프로젝트에서 계속 허용 · 거절. 새 작업도 같다. 허락은 프로젝트에 적히고 프로젝트 화면에서 거둔다 | `src/instruction-approval.ts` · `slack-handler.ts` `holdForOwnerApproval` |
 | 관리자 | 대시보드의 관리자 모드에서 묻지 않고 지시하고, 사람을 더하고 빼고, 요청에 답한다. Slack에서는 다른 사람과 같다 | `dashboard.ts` `adminModeOpts` · `projects-routes.ts` |
 | 허락받은 사람의 턴 | 그 사람의 계정 · 권한 · 비용으로, 언제나 샌드박스 안에서 돈다. 메모리를 바꾸는 일은 모두 제안으로 남는다 | `build-stream-options.ts` · `memory.ts` `Writer` |
-| 크론잡 | 잡을 더한 사람의 말로 본다. 프로젝트 전체를 허락받지 않은 사람의 잡은 만든 사람이 허락할 때까지 돌지 않고, 내용이 바뀌면 다시 묻는다. 돌 때마다 확인한다. 프로젝트 작업의 턴은 그 프로젝트의 잡만 만들고 고친다. 작업 하나만 허락받은 사람의 턴은 잡을 만들지 못한다(일반 작업으로 샌드박스 밖에서 돌 수 있다) | `src/projects/crons.ts` `projectStopOf` · cron MCP `outsideProject` |
+| 크론잡 | 잡을 더한 사람의 말로 본다. 프로젝트 전체를 허락받지 않은 사람의 잡은 만든 사람이 허락할 때까지 돌지 않고, 내용이 바뀌면 다시 묻는다. 돌 때마다 확인한다. 프로젝트 작업의 턴은 말한 사람이 그 프로젝트에 더한 잡만 만들고 고치고 지운다. 작업 하나만 허락받은 사람의 턴은 잡을 만들지 못한다(일반 작업으로 샌드박스 밖에서 돌 수 있다) | `src/projects/crons.ts` `projectStopOf` · cron MCP `outsideProject` |
 | 판단할 수 없을 때 | 저장소나 프로젝트를 읽지 못하면 턴을 거절한다. 일반 작업으로 돌리지 않는다 | `projectMembershipOf` |
 
 ## 6b. Environment Skill Admin Approval

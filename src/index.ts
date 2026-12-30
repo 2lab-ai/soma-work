@@ -2414,7 +2414,7 @@ async function start() {
 
     const messageInjector = async (event: SyntheticMessageEvent) => {
       const say = makeSay(event.channel, event.thread_ts);
-      await slackHandler.handleMessage(event as any, say);
+      await slackHandler.handleOrThrow(event as any, say);
     };
 
     // Start cron scheduler (non-blocking, non-critical)

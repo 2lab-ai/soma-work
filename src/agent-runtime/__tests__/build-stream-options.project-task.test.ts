@@ -331,19 +331,28 @@ describe("a project's task: the folders closed to it", () => {
     expect(options.sandbox).toMatchObject({ enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false });
   });
 
-  it('asks for a sandbox that must start, also when the host comes to allow going without while the turn is made ready', async () => {
+  it('a turn has the sandbox of its beginning, also when its task is put into a project and an admin allows less meanwhile', async () => {
+    vi.stubEnv('ADMIN_USERS', OWNER);
+    vi.spyOn(userSettingsStore, 'getUserSandboxDisabled').mockReturnValue(true);
+    const { resetAdminUsersCache } = await import('../../admin-utils');
+    resetAdminUsersCache();
+    const target = project();
     const deps = makeDeps();
     const servers = vi.mocked(deps.mcpConfigBuilder.buildConfig);
     const ready = servers.getMockImplementation() as NonNullable<ReturnType<typeof servers.getMockImplementation>>;
     servers.mockImplementation(async (...args) => {
+      taskOf(target, 'task_moved');
       vi.stubEnv('SOMA_SANDBOX_ALLOW_UNAVAILABLE', 'true');
+      vi.stubEnv('SOMA_SANDBOX_OFF_ALLOWED', 'true');
       return ready(...args);
     });
     try {
-      expect((await build(taskOf(project()), { deps })).sandbox).toMatchObject({ failIfUnavailable: true });
-      expect((await build(session(), { deps })).sandbox).toMatchObject({ failIfUnavailable: false });
+      const { sandbox } = await build(session({ taskId: 'task_moved' }), { deps });
+      expect(sandbox).toMatchObject({ enabled: true, failIfUnavailable: true });
+      expect(servers.mock.calls[0][0]).toMatchObject({ sandboxOff: false });
     } finally {
       vi.unstubAllEnvs();
+      resetAdminUsersCache();
     }
   });
 

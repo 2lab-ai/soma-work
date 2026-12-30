@@ -121,7 +121,7 @@ describe('McpConfigBuilder slack-mcp server', () => {
     vi.stubEnv('SOMA_SANDBOX_OFF_ALLOWED', '');
     resetAdminUsersCache();
     const off = vi.spyOn(userSettingsStore, 'getUserSandboxDisabled');
-    const build = async (more: { projectTask?: true } = {}) =>
+    const build = async (more: { projectTask?: true; sandboxOff?: boolean } = {}) =>
       internalServerSettings(
         (
           await new McpConfigBuilder(createMockMcpManager()).buildConfig({
@@ -150,6 +150,8 @@ describe('McpConfigBuilder slack-mcp server', () => {
       expect(env.SOMA_UPLOAD_ROOTS).toBeUndefined();
       expect(JSON.parse(env.SOMA_UPLOAD_EXTRA_ROOTS ?? '[]')).toEqual([path.join(DATA_DIR, 'UADMIN0001', 'uploads')]);
       // A project's task runs in the sandbox all the same.
+      env = await build({ sandboxOff: false });
+      expect(JSON.parse(env.SOMA_UPLOAD_ROOTS ?? '[]')).toEqual(ownRoots);
       env = await build({ projectTask: true });
       expect(JSON.parse(env.SOMA_UPLOAD_ROOTS ?? '[]')).toEqual(ownRoots);
       expect(env.SOMA_UPLOAD_EXTRA_ROOTS).toBeUndefined();

@@ -538,9 +538,46 @@ describe('SlackHandler — a project’s task', () => {
         await end();
       });
 
-      it('its own card, there already, takes its words', async () => {
+      it('that waits in its sender’s line, before it has a card: the same', async () => {
+        session = undefined;
+        inner.userTaskQueue = { waitingEntryFor: () => ({ id: 'e1' }), takeAdmission: () => false, gate: vi.fn() };
+        await start();
+        expect(heard).toEqual([sentence]);
+        expect(inner.userTaskQueue.gate).not.toHaveBeenCalled();
+      });
+
+      it('is told so first: nobody is asked to let it in, and a host that shuts down keeps nothing of it', async () => {
+        session.taskId = 'task_plain';
+        session.ownerId = OTHER;
+        await start();
+        inner.followupShutdownPreparing = true;
+        await start({ ts: '900.032' });
+        expect(told()).toEqual([sentence, sentence]);
+        expect([approvals.pendingFor(KEY), queued()]).toEqual([[], []]);
+      });
+
+      it('a task of the project that was put into it later is other work too; its own card takes its words', async () => {
+        vault.join(project, 'task_late', { sessionKey: KEY, joinedLate: true });
+        session.taskId = 'task_late';
         await start({ text: 'Write the notes' });
-        expect([heard, turn.mock.calls.length]).toEqual([[], 1]);
+        expect([heard, turn.mock.calls.length]).toEqual([[sentence], 0]);
+        session.taskId = TASK;
+        await start({ ts: '900.032', text: 'Write the notes' });
+        expect(turn).toHaveBeenCalledTimes(1);
+      });
+
+      it('a cron job’s: its run is told, and does not count as one that went', async () => {
+        await handler.handleOrThrow(message({ projectId: project.id, synthetic: true }), say);
+        expect(turn).toHaveBeenCalledTimes(1);
+        session.taskId = 'task_plain';
+        const fired = message({ projectId: project.id, synthetic: true, ts: '900.032' });
+        await expect(handler.handleOrThrow(fired, say)).rejects.toThrow(sentence);
+      });
+
+      it('one whose project cannot be told: refused with that', async () => {
+        vault.vault.delete(project.id);
+        await start();
+        expect(heard).toEqual([projectRefusal('deleted').text]);
       });
     });
 

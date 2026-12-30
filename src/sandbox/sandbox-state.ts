@@ -13,21 +13,14 @@ import { isEnvironmentUser } from '../env-users';
 import { userSettingsStore } from '../user-settings-store';
 import { isSandboxOffInEffect } from './admin-sandbox-profile';
 
-let wasOff = false;
-/** Whether someone's turn may have run outside the sandbox since this process started, and may still do so. */
-export const sandboxWasOff = (): boolean => wasOff || getSandboxOffAllowed();
-
 export function sandboxOffFor(user: string, { projectTask = false }: { projectTask?: boolean } = {}): boolean {
   if (projectTask) return false;
-  const environmentUser = isEnvironmentUser(user);
-  const off = isSandboxOffInEffect({
+  return isSandboxOffInEffect({
     isAdmin: isAdminUser(user),
     requested: userSettingsStore.getUserSandboxDisabled(user),
     hostAllows: getSandboxOffAllowed(),
     // An environment user (`env:<name>`) runs without a sandbox on every host — the deploy and QA work an admin
     // approved for another user. Its skills, crons and requests are gated before its session starts.
-    environmentUser,
+    environmentUser: isEnvironmentUser(user),
   });
-  wasOff ||= off && !environmentUser;
-  return off;
 }

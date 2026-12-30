@@ -31,20 +31,20 @@ interface CronContext {
   projectId?: string;
   /**
    * The turn is a project's task (the host's word). Its words reach no job outside the project: that one runs as its
-   * owner's ordinary work, with their own memory and maybe outside the sandbox. Without a `projectId` whoever speaks was
-   * let into this one task and has no say over the project's jobs.
+   * owner's ordinary work, with their own memory and maybe outside the sandbox. Nor one that somebody else added: it runs
+   * as them. Without a `projectId` whoever speaks was let into this one task and has no say over the project's jobs.
    */
   projectTask?: boolean;
 }
 
-/** Why a project's task may not write this job (`theirs`: the project it works in, if any); undefined when it may. */
-function outsideProject(context: CronContext, theirs: string | undefined): string | undefined {
+/** Why a project's task may not write or delete this job; undefined when it may. */
+function outsideProject(context: CronContext, job: Pick<CronJob, 'owner' | 'projectId'>): string | undefined {
   if (!context.projectTask) return undefined;
   if (!context.projectId) {
     return "Error: This task belongs to a project, and the person you work for may not add or change its cron jobs. The project's owner can do it";
   }
-  if (theirs === context.projectId) return undefined;
-  return 'Error: This task belongs to a project and changes only the cron jobs of that project. Change this one from the dashboard or from a task outside the project';
+  if (job.projectId === context.projectId && job.owner === context.user) return undefined;
+  return 'Error: This task belongs to a project and changes only the cron jobs that the person you work for added to that project. Change this one from the dashboard or from a task outside the project';
 }
 
 function parseCronContext(raw?: string): CronContext {
@@ -252,7 +252,7 @@ export function handleCreate(
   if (!validation.ok) {
     return { text: validation.errorText, isError: true };
   }
-  const outside = outsideProject(context, context.projectId);
+  const outside = outsideProject(context, { owner: context.user, projectId: context.projectId });
   if (outside) return { text: outside, isError: true };
   const { name, expression, prompt, targetChannel, threadTs, effectiveMode, effectiveTarget } = validation.parsed;
 
@@ -357,6 +357,10 @@ export function handleDelete(
   if (!ownerResult.ok) {
     return { text: ownerResult.errorText, isError: true };
   }
+
+  const job = storage.getJobsByOwner(ownerResult.owner).find((j) => j.name === name);
+  const outside = job && outsideProject(context, job);
+  if (outside) return { text: outside, isError: true };
 
   const removed = storage.removeJob(ownerResult.owner, name);
   if (!removed) {
@@ -505,7 +509,7 @@ export function handleUpdate(
     return { text: `Error: Cron job '${name}' not found`, isError: true };
   }
 
-  const outside = outsideProject(context, job.projectId);
+  const outside = outsideProject(context, job);
   if (outside) return { text: outside, isError: true };
 
   const patchResult = buildUpdatePatch(args, job);

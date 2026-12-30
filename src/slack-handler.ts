@@ -2361,6 +2361,9 @@ export class SlackHandler {
       return;
     }
 
+    // Ahead of the owner's approval, of the parking for a shutdown and of the fence: a start they keep would run later.
+    if (this.refuseStartInTakenThread(event, userTaskAdmitted)) return;
+
     // A goal command changes the goal list the moment it runs — mid-turn
     // intake, initial run or drained follow-up alike — so a Slack redelivery
     // of the same event must not run it a second time, whichever path the
@@ -2453,7 +2456,6 @@ export class SlackHandler {
         ? slotKey
         : undefined;
     const busy = slotOwner !== undefined;
-    if (this.refuseStartInTakenThread(event, sessionKey, busy)) return;
     const queueable = this.isQueueableFollowup(event);
     if (busy) {
       // Review round 3 of #1571 — a node request that meets a busy thread is steered, queued behind it or dropped: the
@@ -4374,6 +4376,22 @@ export class SlackHandler {
 
   private readonly startRefusalWaiters = new Map<string, (notice: string) => void>();
 
+  /**
+   * As {@link handleMessage}, for a host that keeps whether its message ran (a cron job): the start of a project's task
+   * that is refused is no run, and throws the sentence its thread got.
+   */
+  async handleOrThrow(event: MessageEvent, say: Parameters<SlackHandler['handleMessage']>[1]): Promise<void> {
+    const key = event.projectId === undefined ? undefined : this.resolveFollowupSessionKey(event);
+    let refused: string | undefined;
+    const stop = key && this.onStartRefused(key, (notice) => (refused = notice));
+    try {
+      await this.handleMessage(event, say);
+    } finally {
+      if (stop) stop();
+    }
+    if (refused !== undefined) throw new Error(refused);
+  }
+
   /** The new card `sessionKey` may not start (see {@link onStartRefused}): its waiter, once. Never throws. */
   private noteStartRefused(sessionKey: string, notice: string): void {
     const waiter = this.startRefusalWaiters.get(sessionKey);
@@ -4641,23 +4659,30 @@ export class SlackHandler {
   }
 
   /**
-   * A project's new task starts in a thread made for it. When someone wrote there first, that work has the thread, or
-   * still holds its slot after it moved to one of its own: the project's words join none of it, as a turn, a command or
-   * a queued row, or they would run as an ordinary task, maybe outside the sandbox. True: refused, and whoever asked
-   * was told why.
+   * A project's new task starts in a thread made for it. When someone wrote there first, that work has the thread: it
+   * has a card there, waits in its sender's line, or still holds the slot after it moved to a thread of its own. The
+   * project's words join none of it, as a turn, a command, a queued row or a request to its owner, or they would run as an
+   * ordinary task, maybe outside the sandbox. Only its own card takes them, when they come again. True: refused, and
+   * whoever asked was told why.
    */
-  private refuseStartInTakenThread(event: MessageEvent, sessionKey: string, busy: boolean): boolean {
+  private refuseStartInTakenThread(event: MessageEvent, admitted: boolean): boolean {
     if (event.projectId === undefined) return false;
+    const sessionKey = this.resolveFollowupSessionKey(event);
+    if (!sessionKey) return false;
     const card = this.claudeHandler.getSessionByKey?.(this.canonicalFollowupKey(sessionKey));
-    if (!card && !busy) return false;
+    const taken = card || this.occupancy.slotHeld(sessionKey) || this.userTaskQueue?.waitingEntryFor?.(sessionKey);
+    if (!taken) return false;
     const there = projectMembershipOf(card?.taskId);
-    if (there && (there.kind !== 'project' || there.project.id === event.projectId)) return false;
-    const { text } = projectRefusal('other-task');
-    this.logger.warn('A project’s new task did not start: other work took its thread first', { sessionKey, busy });
+    const own = there?.kind === 'project' && there.project.id === event.projectId;
+    if (own && card?.taskId && !projectVault().recordOf(card.taskId)?.joinedLate) return false;
+    const { text } = projectRefusal(there && there.kind !== 'project' ? there.kind : 'other-task');
+    this.logger.warn('A project’s new task did not start: other work took its thread first', { sessionKey });
     this.noteStartRefused(sessionKey, text);
     this.show('project refusal', () =>
       this.slackApi.postSystemMessage(event.channel, text, { threadTs: event.thread_ts || event.ts }),
     );
+    // It left its sender's line for this start: the next one there may go.
+    if (admitted) this.userTaskChainSettled?.(sessionKey);
     return true;
   }
 

@@ -531,18 +531,28 @@ describe('handleUpdate', () => {
     expect(r.text).toContain("Cron job 'nope' not found");
   });
 
-  it('a project’s task changes the jobs of its project, and no other of the same person', () => {
+  it('a project’s task changes and deletes the jobs of its project, and no other of the same person', () => {
     seedJob(storage);
     const change = { name: 'daily', prompt: 'words of the project' };
     const task = { ...ownerContext, projectTask: true } as const;
-    for (const context of [task, { ...task, projectId: 'p-1' }]) {
-      const r = handleUpdate(change, context, storage);
-      expect(r).toMatchObject({ isError: true, text: expect.stringContaining('project') });
+    for (const write of [handleUpdate, handleDelete]) {
+      for (const context of [task, { ...task, projectId: 'p-1' }]) {
+        const r = write(change, context, storage);
+        expect(r).toMatchObject({ isError: true, text: expect.stringContaining('project') });
+      }
     }
-    expect(storage.getAll()[0].prompt).not.toBe('words of the project');
+    expect(storage.getAll()).toMatchObject([{ name: 'daily', prompt: expect.not.stringContaining('of the project') }]);
     storage.addJob({ ...storage.getAll()[0], name: 'inside', projectId: 'p-1' });
     expect(handleUpdate({ ...change, name: 'inside' }, { ...task, projectId: 'p-2' }, storage).isError).toBe(true);
     expect(handleUpdate({ ...change, name: 'inside' }, { ...task, projectId: 'p-1' }, storage).isError).toBe(false);
+    // Nor one that somebody else added there, though an admin may name its owner anywhere else.
+    const admin = { user: 'U_ADMIN', channel: 'C1', isAdmin: true, projectId: 'p-1' };
+    for (const write of [handleUpdate, handleDelete]) {
+      const theirs = { name: 'inside', owner: 'U_OWNER', expression: '* * * * *' };
+      expect(write(theirs, { ...admin, projectTask: true }, storage)).toMatchObject({ isError: true });
+    }
+    expect(storage.getAll().map((job) => job.expression)).not.toContain('* * * * *');
+    expect(handleDelete({ name: 'inside' }, { ...task, projectId: 'p-1' }, storage).isError).toBe(false);
   });
 
   it('rejects empty patch (nothing to update)', () => {

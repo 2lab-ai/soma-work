@@ -351,6 +351,9 @@ export async function buildStreamOptions(
   const { queryEnv, session, abortController, slackContext, processOwner } = input;
   const { logger } = deps;
 
+  // Read here, with the task's project and before anything is waited for: a task that is put into a project meanwhile
+  // ends this turn as it began, not in what an admin allows by then.
+  const allowUnavailable = getSandboxAllowUnavailable();
   // A project's task runs with its project's memory instead of its owner's personal one, for its owner, in the sandbox,
   // on this host — or not at all (`projects/turn.ts`): never as an ordinary task.
   const projectTurn = projectTurnOf(session, slackContext?.user);
@@ -432,6 +435,8 @@ export async function buildStreamOptions(
       })
     : undefined;
   const contextUser = execCtx?.userId;
+  /** Decided once, before anything is waited for (see `allowUnavailable`); why, at the write roots below. */
+  const sandboxDisabled = contextUser ? sandboxOffFor(contextUser, { projectTask: projectTurn !== undefined }) : false;
 
   let mcpConfig: McpConfig | undefined;
   if (!execCtx) {
@@ -452,6 +457,7 @@ export async function buildStreamOptions(
       ...(session?.conversationId ? { conversationId: session.conversationId } : {}),
       ...(cronProject ? { cronProjectId: cronProject } : {}),
       ...(projectTurn ? { projectTask: true as const } : {}),
+      sandboxOff: sandboxDisabled,
     };
     mcpConfig = await deps.mcpConfigBuilder.buildConfig(mcpSlackContext, modelCommandContext, execCtx);
     options.permissionMode = mcpConfig.permissionMode;
@@ -489,7 +495,6 @@ export async function buildStreamOptions(
   // the admin profile. A project's task is in the sandbox whatever the switch says (ADR 0005 §6).
   const contextIsAdmin = contextUser ? isAdminUser(contextUser) : false;
   const sandboxOffRequested = contextUser ? userSettingsStore.getUserSandboxDisabled(contextUser) : false;
-  const sandboxDisabled = contextUser ? sandboxOffFor(contextUser, { projectTask: projectTurn !== undefined }) : false;
   if (sandboxOffRequested && !sandboxDisabled && !projectTurn) {
     logger.warn('Sandbox off is not allowed on this host (SOMA_SANDBOX_OFF_ALLOWED): running sandboxed', {
       user: contextUser,
@@ -1022,12 +1027,10 @@ export async function buildStreamOptions(
   if (!sandboxDisabled) {
     // Fail closed (.prd/25-env-access-architecture.md §1): a session whose sandbox cannot start runs
     // no command, unless the host opted out explicitly (`SOMA_SANDBOX_ALLOW_UNAVAILABLE`).
-    const allowUnavailable = getSandboxAllowUnavailable();
     const sandboxConfig: NonNullable<Options['sandbox']> = {
       enabled: true,
       autoAllowBashIfSandboxed: true,
-      // A project's task was let in because the sandbox is sure: what the host says by now does not change that.
-      failIfUnavailable: projectTurn !== undefined || !allowUnavailable,
+      failIfUnavailable: !allowUnavailable,
       allowUnsandboxedCommands: false,
     };
     if (allowUnavailable) {
