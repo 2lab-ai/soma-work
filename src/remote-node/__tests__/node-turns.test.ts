@@ -7,7 +7,6 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { SpawnOptions } from '@anthropic-ai/claude-agent-sdk';
-import { isNodeConnectionLost } from '@soma/common/node-connection';
 import type { FrameChannel } from '@soma/remote-node/channel';
 import { type Frame, fromWireData, type SpawnFrame, toWireData } from '@soma/remote-node/frames';
 import { isForbiddenWireEnvKey } from '@soma/remote-node/wire-env';
@@ -295,31 +294,6 @@ describe('node turns (main side)', () => {
       await waitFor(() => exits.length > 0, 'the exit');
       expect(takeNodeOfflineBeforeSpawn(SESSION)).toBe(noted);
       expect(takeNodeOfflineBeforeSpawn(SESSION)).toBe(false);
-    }
-  });
-
-  // The gate saw the node online; at the channel it is gone, or restarts into an update. A card that may still run on main
-  // goes there (above). One that stays on its node ends as a lost connection: its retry waits for the node.
-  it('a node that went away between the gate and the channel: a lost connection for a pinned card only', async () => {
-    for (const [pinnedAt, lost] of [
-      [1, true],
-      [undefined, false],
-    ] as const) {
-      refusal = new HubRefusedError('node node_mine is updating its agent', { offline: true });
-      const prepared = nodeTurns().prepare({
-        sessionOwner: 'U0OWNER',
-        sessionKey: SESSION,
-        placement: { ...PLACEMENT, pinnedAt },
-        mainEnv: MAIN_ENV,
-      });
-      const child = prepared.factory(spawnOptions(prepared.env));
-      const errors: Error[] = [];
-      const exits: unknown[] = [];
-      child.on('error', (e: Error) => errors.push(e));
-      child.on('exit', (...a: unknown[]) => exits.push(a));
-      await waitFor(() => exits.length > 0, 'the exit');
-      expect(isNodeConnectionLost(errors[0].message)).toBe(lost);
-      takeNodeOfflineBeforeSpawn(SESSION);
     }
   });
 

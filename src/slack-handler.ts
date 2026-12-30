@@ -90,7 +90,7 @@ import {
   pinNodePlacement,
   setNodeRunLine,
   type TurnPlan,
-  userNodeDirectory,
+  turnsLeftBehind,
 } from './remote-node-placement';
 import {
   cardTranscriptAccess,
@@ -10963,6 +10963,13 @@ export class SlackHandler {
         });
         return;
       }
+      // The turn of the card that held its slot when this was due went well: the work went on with it.
+      if (waited?.on === 'busy' && !freshSession.lastTurnError) {
+        this.logger.info('Dropped the armed error auto-retry — another turn took the work up', { channelId, threadTs });
+        this.clearPendingErrorRetry(freshSession);
+        this.claudeHandler.saveSessions();
+        return;
+      }
       const wait = freshSession.nodePlacement && this.nodeRetryWait(freshSession, target, waited);
       if (wait) {
         this.logger.info('Error auto-retry waits for the card’s node', { channelId, threadTs, on: wait.on });
@@ -10973,7 +10980,7 @@ export class SlackHandler {
       }
       this.clearPendingErrorRetry(freshSession);
       this.claudeHandler.saveSessions();
-      this.autoResumeSession(target, undefined, errorContext)
+      this.autoResumeSession({ ...target, stoppedAgents: freshSession.cutAgents }, undefined, errorContext)
         .then(() => {
           this.logger.info('Error auto-retry completed', { channelId, threadTs });
         })
@@ -11006,20 +11013,20 @@ export class SlackHandler {
     last: NodeRetryWait | undefined,
   ): NodeRetryWait | undefined {
     const sessionKey = this.claudeHandler.getSessionKey(target.channelId, target.threadTs);
+    const busy = !this.isHostTurnFree(target.channelId, target.threadTs);
     const node = cardNodeState(session);
     // A node its owner removed confirms nothing any more: the turn runs now and is refused with its reason.
-    if (node === 'removed') return undefined;
-    const on: NodeRetryWait['on'] | undefined =
-      node === 'away'
+    if (node === 'removed' && !busy) return undefined;
+    const on: NodeRetryWait['on'] | undefined = busy
+      ? 'busy'
+      : node === 'away'
         ? 'away'
-        : !this.isHostTurnFree(target.channelId, target.threadTs)
-          ? 'busy'
-          : getClaudeChildProcessRegistry().heldTurnsOf(sessionKey).length > 0 ||
-              userNodeDirectory()?.leftBehind?.(sessionKey).length
-            ? 'held'
-            : last?.on === 'away'
-              ? 'settling'
-              : undefined;
+        : getClaudeChildProcessRegistry().heldTurnsOf(sessionKey).length > 0 ||
+            turnsLeftBehind(session, sessionKey).length > 0
+          ? 'held'
+          : last?.on === 'away'
+            ? 'settling'
+            : undefined;
     if (!on) return undefined;
     const wait: NodeRetryWait = last?.on === on ? last : { on, since: Date.now() };
     return Date.now() - wait.since < SlackHandler.NODE_WAIT_MAX_MS[on] ? wait : undefined;

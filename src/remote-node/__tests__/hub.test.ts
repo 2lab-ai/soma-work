@@ -851,12 +851,11 @@ describe('turn-ended and live turns (C6)', () => {
       expect((await peer.next()).type).toBe('pong');
       return peer;
     };
-    const left = () => userNodes.leftBehind?.(SESSION, node.id);
+    const left = (release = false) => userNodes.leftBehind?.(SESSION, node.id, release);
     expect(left()).toEqual([]);
     const peer = await says(turn('t1'), turn('t2'), turn('t3', `${SESSION}0`));
     expect(left()).toEqual(['t1', 't2']); // not another card whose key begins the same
     expect(userNodes.leftBehind?.(SESSION, 'node_other')).toEqual([]); // nor does it speak for a card on another node
-    expect(userNodes.leftBehind?.(SESSION)).toEqual(['t1', 't2']);
 
     peer.send({ type: 'turn-ended', ...turn('t1'), cleared: false });
     peer.send({ type: 'turn-ended', ...turn('unheard-of'), cleared: false });
@@ -866,7 +865,12 @@ describe('turn-ended and live turns (C6)', () => {
     await settled(peer);
     expect(left()).toEqual(['t2']);
 
-    expect(userNodes.releaseLeftBehind?.(SESSION)).toEqual(['t2']);
+    peer.socket.terminate();
+    await waitFor(() => !hub.isOnline(node.id));
+    expect(left()).toEqual(['t2']); // a lost connection confirms nothing
+
+    expect(userNodes.leftBehind?.(SESSION, 'node_other', true)).toEqual([]);
+    expect(left(true)).toEqual(['t2']);
     expect(left()).toEqual([]);
     await says(turn('t2'), turn('t4'));
     expect(left()).toEqual(['t4']); // released by hand stays released
@@ -875,7 +879,7 @@ describe('turn-ended and live turns (C6)', () => {
     await says(turn('t2')); // also when a hello in between did not name it (a node names 256 at most)
     expect(left()).toEqual([]);
     last.socket.terminate();
-    expect(hub.leftBehindOf(`${SESSION}0`)).toEqual([]);
+    expect(hub.leftBehindOf(`${SESSION}0`, node.id)).toEqual([]);
   });
 
   it('no channel opens beside such a turn: refused as a lost connection (tried again), nothing sent to the node', async () => {

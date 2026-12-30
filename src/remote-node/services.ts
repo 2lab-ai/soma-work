@@ -349,8 +349,7 @@ export function createRemoteNodeServices(options: RemoteNodeServicesOptions): Re
       // RN-10a (A52) — no turn on an agent below the protocol floor.
       takesTurns: (id) => hub.takesTurns(id),
       updating: (id, within) => hub.updating(id, within),
-      leftBehind: (sessionKey, id) => hub.leftBehindOf(sessionKey, id),
-      releaseLeftBehind: (sessionKey) => hub.leftBehindOf(sessionKey, undefined, true),
+      leftBehind: (sessionKey, id, release) => hub.leftBehindOf(sessionKey, id, release),
       setSandbox: (id, userId, off) => registry.setSandbox(id, userId, { off }),
       checkouts,
     },

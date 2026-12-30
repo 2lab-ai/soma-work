@@ -2476,7 +2476,6 @@ async function start() {
         threadCreator,
         dmSender,
         threadReplier,
-        isHostTurnFree: (channel, threadTs) => slackHandler.isHostTurnFree(channel, threadTs),
       });
       cronScheduler.start();
       // Expose to the cron card's ▶ run-now action (real-fire path).

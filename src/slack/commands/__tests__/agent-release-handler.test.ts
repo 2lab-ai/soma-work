@@ -27,6 +27,7 @@ let auditOk: boolean;
 function handler() {
   return new AgentReleaseHandler({
     keyOf: (channel, threadTs) => `work:${channel}:${threadTs}`,
+    cardOf: () => ({ nodePlacement: { nodeId: 'node_a' } }),
     registry: {
       heldTurnsOf: (key) => held.get(key) ?? [],
       releaseHeldSession: (key) => {
@@ -76,8 +77,8 @@ describe('agent release', () => {
     held.clear();
     let left = ['turn-before'];
     setUserNodeDirectory({
-      leftBehind: (key: string) => (key === 'work:C1:1.1' ? left : []),
-      releaseLeftBehind: () => left.splice(0),
+      leftBehind: (key: string, id: string, release?: boolean) =>
+        key !== 'work:C1:1.1' || id !== 'node_a' ? [] : release ? left.splice(0) : left,
     } as any);
     try {
       const c = ctx(ADMIN);
@@ -86,7 +87,7 @@ describe('agent release', () => {
       expect(left).toEqual(['turn-before']); // no record, no release
       auditOk = true;
       await handler().execute(c);
-      expect(audits[audits.length - 1]).toMatchObject({ session: 'work:C1:1.1', reason: 'turn-before' });
+      expect(audits[audits.length - 1]).toMatchObject({ session: 'work:C1:1.1', turns: ['turn-before'] });
       expect(left).toEqual([]);
       expect(replyOf(c)).toContain('턴 1개');
     } finally {
@@ -95,22 +96,21 @@ describe('agent release', () => {
     }
   });
 
-  it('what is recorded is what is released: a node that reconnects while the ledger opens, and more turns than a row holds', async () => {
-    held.clear();
-    const ids = Array.from({ length: 8 }, () => randomUUID());
+  it('one row names every turn it lets go of, whole: also one the node named while the ledger opened', async () => {
+    const ids = [...Array.from({ length: 8 }, () => randomUUID()), `${'x'.repeat(63)},${'y'.repeat(64)}`];
     let left = ['turn-gone-meanwhile'];
     let released: string[] = [];
     setUserNodeDirectory({
-      leftBehind: () => left,
-      releaseLeftBehind: () => {
-        released = left.splice(0);
-        return released;
+      leftBehind: (_key: string, _id: string, release?: boolean) => {
+        if (release) released = left.splice(0);
+        return release ? released : left;
       },
     } as any);
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-release-'));
     try {
       const real = new AgentReleaseHandler({
         keyOf: () => 'work:C1:1.1',
+        cardOf: () => ({ nodePlacement: { nodeId: 'node_a' } }),
         registry: { heldTurnsOf: () => [], releaseHeldSession: () => [] },
         services: async () => {
           left = [...ids];
@@ -119,7 +119,7 @@ describe('agent release', () => {
       });
       await real.execute(ctx(ADMIN));
       const rows = fs.readFileSync(path.join(dir, 'remote-node-audit.jsonl'), 'utf8').trim().split('\n');
-      expect(rows.flatMap((row) => JSON.parse(row).reason.split(','))).toEqual(ids);
+      expect(rows.map((row) => JSON.parse(row).turns)).toEqual([ids]);
       expect(released).toEqual(ids);
     } finally {
       setUserNodeDirectory(undefined);
@@ -131,7 +131,7 @@ describe('agent release', () => {
     const c = ctx(ADMIN);
     expect(await handler().execute(c)).toEqual({ handled: true });
     expect(held.has('work:C1:1.1')).toBe(false);
-    expect(audits).toEqual([{ action: 'session.release', actor: ADMIN, session: 'work:C1:1.1', reason: 'turn-7' }]);
+    expect(audits).toEqual([{ action: 'session.release', actor: ADMIN, session: 'work:C1:1.1', turns: ['turn-7'] }]);
     expect(replyOf(c)).toContain('풀었습니다');
   });
 

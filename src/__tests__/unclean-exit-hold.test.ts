@@ -217,6 +217,27 @@ describe('the subagents of a cut turn, when a second restart cuts its resume bef
     expect(cutAgents()).toBeUndefined();
   });
 
+  it('the resume ended on an error and waits for its retry: they stay for that one', () => {
+    writePreviousRun({ graceful: true });
+    const first = new SessionRegistry();
+    first.loadSessions();
+    const cut = first.getSessionByKey(first.getSessionKey('C1', 'ts-cut')) as ConversationSession;
+    Object.assign(cut, {
+      activityState: 'idle',
+      shutdownNotificationSent: true,
+      wasWorkingAtShutdown: false,
+      cutAgents: [{ n: 1, taskId: 'task_a' }],
+      pendingRetryAt: Date.now() + 60_000,
+      pendingRetrySessionId: cut.sessionId,
+    });
+    first.saveSessions();
+    const second = new SessionRegistry();
+    second.loadSessions();
+    expect(second.getSessionByKey(second.getSessionKey('C1', 'ts-cut'))?.cutAgents).toEqual([
+      { n: 1, taskId: 'task_a' },
+    ]);
+  });
+
   it('/new: they were the old conversation’s', () => {
     writePreviousRun({ graceful: true });
     const registry = new SessionRegistry();

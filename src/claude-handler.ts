@@ -12,6 +12,7 @@ import {
   query,
   type SDKMessage,
 } from '@anthropic-ai/claude-agent-sdk';
+import { NODE_CONNECTION_LOST_TEXT } from '@soma/common/node-connection';
 import {
   boundRateLimitDelayMs,
   parseRetryAfterMs,
@@ -114,6 +115,7 @@ import {
   cardNodeState,
   cardNodeWait,
   fallBackToMain,
+  hasRunOnNode,
   nodeOfflineFallbackText,
   nodeRunStarted,
   pinNodePlacement,
@@ -2062,8 +2064,16 @@ export class ClaudeHandler implements TurnSteeringPort {
             armHostLagWatch();
             return;
           }
-          if (!steerKey || raw.type !== 'command_lifecycle' || raw.state !== 'started') return;
+          if (raw.type !== 'command_lifecycle' || raw.state !== 'started') return;
           const uuid = raw.command_uuid;
+          // The CLI read this turn's own prompt, the one that names a cut turn's subagents: their list has done its work.
+          // An `init` does not say so (one can belong to a notification drained first), nor does the `/compact` that may
+          // run before that prompt.
+          if (uuid === openingUuid && session?.cutAgents && !session.compactTurnActive) {
+            session.cutAgents = undefined;
+            this.sessionRegistry.saveSessions();
+          }
+          if (!steerKey) return;
           // The opening message is reported the same way: only a steer counts.
           if (typeof uuid === 'string' && channel.pushedUuids().includes(uuid)) {
             // `arrivedFrames` already counts this receipt: it is the receipt's own sequence number.
@@ -2539,12 +2549,6 @@ export class ClaudeHandler implements TurnSteeringPort {
             }
             if (session) {
               adoptSdkSessionId(session, message.session_id);
-              // The turn opened: the prompt that names a cut turn's subagents is with the model — unless this is the
-              // `/compact` that runs before it.
-              if (session.cutAgents && !session.compactTurnActive) {
-                session.cutAgents = undefined;
-                this.sessionRegistry.saveSessions();
-              }
               if (audioToCharge > 0 && (raw.parent_tool_use_id === undefined || raw.parent_tool_use_id === null)) {
                 chargeAudio(session, message.session_id, audioToCharge);
                 audioToCharge = 0;
@@ -2836,6 +2840,10 @@ export class ClaudeHandler implements TurnSteeringPort {
               sessionKey,
             });
             this.sessionRegistry.saveSessions();
+          } else if (hasRunOnNode(session) && error instanceof Error) {
+            // It stays on its node, which was online at the gate and is gone, or restarting, now: a lost connection, in
+            // the words the turn's retry reads. The retry waits for the node.
+            error.message = `${NODE_CONNECTION_LOST_TEXT} (${error.message})`;
           }
         }
         // Attach stderr content to error so downstream handlers can inspect it

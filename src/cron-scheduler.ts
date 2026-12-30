@@ -44,8 +44,6 @@ const POLL_INTERVAL_MS = 60_000; // 1 minute
  */
 const MAX_CATCH_UP_MINUTES = 60;
 const MINUTE_MS = 60_000;
-/** How often a queued fire looks whether the thread's slot is free. */
-const SLOT_LOOK_MS = 1_000;
 
 /** Synthetic message event matching slack-handler's MessageEvent shape */
 export interface SyntheticMessageEvent {
@@ -124,8 +122,6 @@ export interface CronSchedulerDeps {
   dmSender?: DmSender;
   /** Optional: posts reply in existing thread. Required for target='thread'. */
   threadReplier?: ThreadReplier;
-  /** Whether a host turn would start in the thread now: a synthetic message that meets a held slot is dropped. */
-  isHostTurnFree?: (channel: string, threadTs?: string) => boolean;
   /** Reads the values a condition or a prompt value names (default: the clock + llmux capacity). */
   readVariables?: (names: readonly string[], at: Date) => Promise<CronVariablesRead>;
 }
@@ -272,8 +268,6 @@ function cronText(job: CronJob): string {
 export class CronScheduler {
   private deps: CronSchedulerDeps;
   private timer: ReturnType<typeof setInterval> | null = null;
-  /** The next look of each queue that waits for its thread's slot (one per session key). */
-  private readonly slotLooks = new Map<string, ReturnType<typeof setTimeout>>();
   private pendingCronQueue: Map<string, QueuedFire[]> = new Map();
   private isRunning = false;
   /**
@@ -307,8 +301,6 @@ export class CronScheduler {
    * Stop the scheduler.
    */
   stop(): void {
-    for (const look of this.slotLooks.values()) clearTimeout(look);
-    this.slotLooks.clear();
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;
@@ -822,8 +814,7 @@ export class CronScheduler {
       const why = keptOutOfTask ? KEPT_OUT_DETAIL : undefined;
       return { ok: await this.executeWithNewThread(job, now, triggeredBy, why), detail: 'new_thread' };
     }
-    const free = this.deps.isHostTurnFree?.(session.channelId, session.threadTs) !== false;
-    if (free && (session.activityState === 'idle' || session.activityState === 'waiting')) {
+    if (session.activityState === 'idle' || session.activityState === 'waiting') {
       // Scenario 4: Idle → inject immediately. #1292 — so does a session waiting on its user's answer: it runs no
       // turn, and a job queued behind it used to wait for that answer (a self-poll cron never ran). The injected
       // turn is a host turn: the open question stays open (only the user's own word answers it).
@@ -914,18 +905,6 @@ export class CronScheduler {
   ): void {
     const sessionKey = buildWorkSessionKey(session.channelId, session.threadTs);
     const queue = this.pendingCronQueue.get(sessionKey) || [];
-    // One scheduled fire of a job waits at a time, as one runs at a time (`tick`), with the latest values: a job due every
-    // minute must not run once for each minute of the turn it waited behind.
-    const waiting = queue.find((queued) => queued.job.id === job.id && queued.pressedBy === undefined);
-    if (waiting && triggeredBy === undefined) {
-      Object.assign(waiting, { job, vars });
-      this.deps.storage.updateLastRun(job.id, now);
-      logger.info('An earlier fire of the cron job still waits for the session — joined to it', {
-        name: job.name,
-        sessionKey,
-      });
-      return;
-    }
     const isFirstInQueue = queue.length === 0;
     queue.push({ job, ...(vars ? { vars } : {}), ...(triggeredBy !== undefined ? { pressedBy: triggeredBy } : {}) });
     this.pendingCronQueue.set(sessionKey, queue);
@@ -939,13 +918,10 @@ export class CronScheduler {
     // Only register onIdle callback for the FIRST job in queue.
     // Subsequent jobs piggyback on the existing callback.
     // drainQueue() pops one and re-registers if more remain.
-    // An idle session whose turn starts or ends right now has no such hook to come: the drain looks for the free slot.
-    if (isFirstInQueue && session.activityState === 'working') {
+    if (isFirstInQueue) {
       this.deps.sessionRegistry.registerOnIdle(sessionKey, () => {
         this.drainQueue(sessionKey, new Date());
       });
-    } else if (isFirstInQueue) {
-      this.drainQueue(sessionKey, now);
     }
 
     // Mark as run to prevent re-queueing next tick
@@ -965,20 +941,6 @@ export class CronScheduler {
       return;
     }
 
-    // The session this fire was queued behind — the one its history row links
-    // to. Re-searching the channel here used to hand the fire to whichever of
-    // the owner's sessions came first, not the one that just went idle.
-    const session = this.deps.sessionRegistry.getSessionByKey(sessionKey);
-    // The idle hook comes from inside the turn that ends, which still holds the thread's slot — and a host message that
-    // meets a held slot is dropped. So nothing leaves the queue until the slot is free.
-    if (session && this.deps.isHostTurnFree?.(session.channelId, session.threadTs) === false) {
-      clearTimeout(this.slotLooks.get(sessionKey));
-      const look = setTimeout(() => this.drainQueue(sessionKey, new Date()), SLOT_LOOK_MS);
-      look.unref?.();
-      this.slotLooks.set(sessionKey, look);
-      return;
-    }
-
     // The job as it is now: one deleted while its fire waited does not run (the next queued one does), and an
     // edited one runs as edited. A storage that cannot be read keeps the queued copy — a read error drops nothing.
     let job: CronJob | undefined;
@@ -995,6 +957,10 @@ export class CronScheduler {
     }
     logger.info('Draining queued cron on idle', { name: job.name, sessionKey, remaining: queue.length });
 
+    // The session this fire was queued behind — the one its history row links
+    // to. Re-searching the channel here used to hand the fire to whichever of
+    // the owner's sessions came first, not the one that just went idle.
+    const session = this.deps.sessionRegistry.getSessionByKey(sessionKey);
     if (!session || !isAwake(session)) {
       // Every fire still queued here waited for this same session: none of
       // them can run, and with no idle hook left they would sit forever.

@@ -320,6 +320,17 @@ describe('V3.4 — offline before the first turn: main + notice + main limit; a 
     expect(notices.map((n) => n.text).join('\n')).toContain('오프라인');
   });
 
+  it('… but not while its node’s last hello names a CLI of it: the card stays there, and its turn waits', () => {
+    const away = { ...directory(new Set()), leftBehind: (key: string, id: string) => [`${key} ${id}`] };
+    const { planner, notices } = plannerOf(away);
+    const placement: NodePlacement = { nodeId: MINE.id, workDir: '/w/x', placedBy: OWNER };
+    const session = { ownerId: OWNER, nodePlacement: placement };
+    const plan = planner.plan({ sessionKey: 'C1535:10.0', userId: OWNER, session, event: event(), admitted: false });
+    expect(plan).toMatchObject({ offLimit: true, firstNodeTurn: MINE.id });
+    expect(session.nodePlacement).toBe(placement);
+    expect(notices).toEqual([]);
+  });
+
   it('bot review of #1571 (P1): a placement from before the pin whose card already ran on its node stays there offline', () => {
     // RN-5's `agent place` cleared the CLI session; a node turn that ran set it again (the node CLI's own), with no
     // `pinnedAt` written then. Such a card already ran on its node: it is not sent back to the main host.
@@ -639,6 +650,23 @@ describe('fallBackToMain — the dispatch gate’s fallback before a first node 
       const session: { nodePlacement?: NodePlacement; sessionId?: string } = { nodePlacement: placement };
       expect(fallBackToMain(session, 'C1535:10.0')).toBe(false);
       expect(session.nodePlacement).toBe(placement);
+    }
+  });
+
+  it('never moves a card whose node named a CLI of it: that one may still run', () => {
+    setNodeRunLine({ handOff: () => true, started: () => undefined });
+    setRemoteNodesConfig({ registration: true, dispatch: true, publicUrl: 'https://soma.example.com' });
+    setUserNodeDirectory({
+      ...directory(new Set()),
+      leftBehind: (key, id) => (key === 'k' && id === MINE.id ? ['t'] : []),
+    });
+    try {
+      const placed = () => ({ nodePlacement: { nodeId: MINE.id, workDir: '/w/x', placedBy: OWNER } });
+      expect(fallBackToMain(placed(), 'k')).toBe(false);
+      expect(fallBackToMain(placed(), 'another')).toBe(true);
+    } finally {
+      setUserNodeDirectory(undefined);
+      setRemoteNodesConfig({ registration: false });
     }
   });
 

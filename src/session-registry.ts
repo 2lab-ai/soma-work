@@ -4785,6 +4785,8 @@ export class SessionRegistry {
           wasWorkingAtShutdown: serialized.wasWorkingAtShutdown,
           resumeHeldAt: finiteStamp(serialized.resumeHeldAt),
           pendingRetryAt: restoredRetryAt,
+          // An armed retry is the next resume of the cut turn.
+          cutAgents: restoredRetryAt !== undefined && stoppedAgents.length > 0 ? stoppedAgents : undefined,
           pendingRetrySessionId:
             restoredRetryAt !== undefined && typeof serialized.pendingRetrySessionId === 'string'
               ? serialized.pendingRetrySessionId

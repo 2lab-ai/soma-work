@@ -24,9 +24,4 @@ describe('a node card’s turn finds its node directory from the first message o
     expect(at('noteNodesCanConnect()')).toBeGreaterThan(at('await startWebServer()'));
     expect(at('noteNodesCanConnect()')).toBeLessThan(at('await app.start()'));
   });
-
-  it('the cron scheduler asks the Slack handler whether the thread’s slot is free', () => {
-    const made = source.slice(at('new CronScheduler({'), at('cronScheduler.start()'));
-    expect(made).toContain('isHostTurnFree: (channel, threadTs) => slackHandler.isHostTurnFree(channel, threadTs)');
-  });
 });

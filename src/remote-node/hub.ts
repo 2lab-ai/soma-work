@@ -1694,20 +1694,15 @@ export class RemoteNodeHub {
   }
 
   /**
-   * The turns of `sessionKey` that an earlier process of this host left on `nodeId` (default: any node), as the last hello
-   * named them, until the node confirms each gone. `release`: a person lets go of them; a later hello does not bring
-   * them back.
+   * The turns of `sessionKey` that an earlier process of this host left on `nodeId`, as the node's last hello named them
+   * (it may be away since), until it confirms each gone. `release`: a person lets go of them; a later hello does not
+   * bring them back.
    */
-  leftBehindOf(sessionKey: string, nodeId?: string, release = false): string[] {
-    const turnIds: string[] = [];
-    for (const state of nodeId === undefined ? this.nodes.values() : [this.nodes.get(nodeId)]) {
-      for (const [key, turn] of state?.leftBehind ?? []) {
-        if (turn.sessionKey !== sessionKey) continue;
-        turnIds.push(turn.turnId);
-        if (release && state?.leftBehind.delete(key)) state.released.add(key);
-      }
-    }
-    return turnIds;
+  leftBehindOf(sessionKey: string, nodeId: string, release = false): string[] {
+    const state = this.nodes.get(nodeId);
+    const mine = [...(state?.leftBehind ?? [])].filter(([, turn]) => turn.sessionKey === sessionKey);
+    if (release) for (const [key] of mine) if (state?.leftBehind.delete(key)) state.released.add(key);
+    return mine.map(([, turn]) => turn.turnId);
   }
 
   /**
@@ -1715,8 +1710,7 @@ export class RemoteNodeHub {
    * ({@link openChannel}). One that was only offered an update puts it off for a turn.
    */
   updating(nodeId: string, within = Number.POSITIVE_INFINITY): boolean {
-    const update = this.updates?.statusOf(nodeId);
-    return update?.phase === 'updating' && this.now() - update.at < within;
+    return (this.updates?.updatingFor(nodeId) ?? Number.POSITIVE_INFINITY) < within;
   }
 
   /** The turns `nodeId`'s last hello (or a `cleared: false`) said are still alive there, among those it was given. */

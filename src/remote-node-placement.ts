@@ -106,10 +106,8 @@ export interface UserNodeDirectory {
   takesTurns?(id: string): boolean;
   /** The node's agent began to restart into an update less than `within` ms ago: it takes no turn until it is back. */
   updating?(id: string, within: number): boolean;
-  /** The card's turns that an earlier process of this host left on the node (default: any), not confirmed gone. */
-  leftBehind?(sessionKey: string, id?: string): string[];
-  /** A person lets go of them (`agent release`): they stand in no turn's way any more. The turns released. */
-  releaseLeftBehind?(sessionKey: string): string[];
+  /** The card's turns that an earlier process of this host left on the node ({@link turnsLeftBehind}). */
+  leftBehind?(sessionKey: string, id: string, release?: boolean): string[];
   /** The owner turns the node's sandbox off (`true`) or back on; throws for anyone else or a deleted node. */
   setSandbox(id: string, userId: string, off: boolean): UserNode;
   /** RN-9 (#1540) — allowed roots and checkouts (absent: this host has none to offer). */
@@ -615,6 +613,7 @@ export function setNodeRunLine(next: NodeRunLine | undefined): void {
 export function fallBackToMain(session: { nodePlacement?: unknown; sessionId?: string }, sessionKey?: string): boolean {
   const placement = session.nodePlacement as { nodeId?: unknown } | null | undefined;
   if (!placement || hasRunOnNode(session) || !sessionKey || !line) return false;
+  if (turnsLeftBehind(session, sessionKey).length > 0) return false;
   let handed = false;
   try {
     handed = line.handOff(session, sessionKey) === true;
@@ -709,6 +708,21 @@ export function cardNodeState(
 }
 
 /**
+ * The turns of a card whose CLI an earlier process of this host left on the card's node, by the node's last hello (it may
+ * be away since), until the node confirms them gone. Nothing of the card runs beside one, there or on the main host.
+ * `release`: a person lets go of them (`agent release`).
+ */
+export function turnsLeftBehind(
+  session: { readonly nodePlacement?: unknown } | undefined,
+  sessionKey: string,
+  release = false,
+): string[] {
+  const nodeId = (session?.nodePlacement as { nodeId?: unknown } | null | undefined)?.nodeId;
+  if (typeof nodeId !== 'string') return [];
+  return userNodeDirectory()?.leftBehind?.(sessionKey, nodeId, release) ?? [];
+}
+
+/**
  * How long a turn waits for a node that is away — from when nodes can connect, or from when its agent began to restart into
  * an update: an agent looks for the main host every 60 s.
  */
@@ -721,8 +735,8 @@ export function noteNodesCanConnect(at: number | undefined = performance.now()):
 }
 
 /**
- * Why a turn of a card on a node had better wait before it goes there: `old-cli` — the node still names a CLI that an
- * earlier process of this host started for the card, which may have died before that CLI's first word pinned it — or,
+ * Why a turn of a card on a node had better wait before it goes there: `old-cli` — {@link turnsLeftBehind}; the host may
+ * have died before that CLI's first word pinned the card, which would run on the main host while its node is away — or,
  * for a pinned card, its agent restarts (`updating`) or is away while the nodes come back after a restart of this host
  * (`offline`). Undefined: it goes now, or is refused or run on the main host as ever. Asked twice a second: it reads what
  * the hub has in memory, not the registry.
@@ -735,8 +749,9 @@ export function cardNodeWait(
   const nodeId = (session?.nodePlacement as { nodeId?: unknown } | null | undefined)?.nodeId;
   if (!directory || typeof nodeId !== 'string') return undefined;
   const online = directory.isOnline(nodeId);
-  if (online && directory.leftBehind?.(sessionKey, nodeId).length) return 'old-cli';
-  if (!hasRunOnNode(session)) return undefined;
+  const pinned = hasRunOnNode(session);
+  if ((online || !pinned) && turnsLeftBehind(session, sessionKey).length > 0) return 'old-cli';
+  if (!pinned) return undefined;
   if (directory.updating?.(nodeId, NODES_RETURN_MS)) return 'updating';
   if (online || nodesConnectSince === undefined) return undefined;
   return performance.now() - nodesConnectSince < NODES_RETURN_MS ? 'offline' : undefined;
@@ -922,7 +937,11 @@ export function createNodeRunPlanner(deps: NodeRunPlannerDeps): NodeRunPlanner {
           return { ...main, mainFallback: true, ...(carried ? { claimLost: true } : {}) };
         }
         // Before its first node turn the node is offline: the card is a main card now (V3.4).
-        if (!directory.isOnline(placement.nodeId)) {
+        // Not beside a CLI of it that the node named: its turn waits for that one instead (`cardNodeWait`).
+        if (
+          !directory.isOnline(placement.nodeId) &&
+          !directory.leftBehind?.(input.sessionKey, placement.nodeId).length
+        ) {
           const name = (() => {
             try {
               return directory.get(placement.nodeId)?.name ?? placement.nodeId;

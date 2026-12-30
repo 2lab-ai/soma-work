@@ -2775,7 +2775,7 @@ describe('SlackHandler — follow-up queue host', () => {
       );
       setUserNodeDirectory({
         isOnline: () => online,
-        leftBehind: () => leftBehind,
+        leftBehind: (_key: string, id: string) => (id === 'node_1' ? leftBehind : ['turn-of-another-node']),
         get: (id: string) => ({
           id,
           owner: 'U_OWNER',
@@ -2855,14 +2855,39 @@ describe('SlackHandler — follow-up queue host', () => {
       await vi.advanceTimersByTimeAsync(100);
       const { settle } = await busy;
       held = ['turn-1']; // also once the ten minutes for a turn the node never confirms are over
+      deleted = true; // and to be told that its owner removed the node
+      registrySession.lastTurnError = { text: 'lost', at: Date.now() };
       arm();
       await vi.advanceTimersByTimeAsync(30_000 + 15 * MIN);
       expect(resume).not.toHaveBeenCalled(); // the busy slot would have dropped it, its marker gone
       held = [];
       expect(registrySession.pendingRetryAt).toBeGreaterThan(Date.now());
       await settle();
+      registrySession.lastTurnError = { text: 'refused', at: Date.now() }; // that turn did not go well either
       await vi.advanceTimersByTimeAsync(MIN);
       expect(resume).toHaveBeenCalledTimes(1);
+    });
+
+    it('… and goes when that turn went well: a person took the work up, nothing runs it once more', async () => {
+      const busy = startBusyTurn();
+      await vi.advanceTimersByTimeAsync(100);
+      const { settle } = await busy;
+      registrySession.lastTurnError = { text: 'lost', at: Date.now() };
+      arm();
+      await vi.advanceTimersByTimeAsync(30_000 + MIN);
+      expect(registrySession.pendingRetryAt).toBeDefined();
+      registrySession.lastTurnError = undefined; // as the executor does on success
+      await settle();
+      await vi.advanceTimersByTimeAsync(10 * MIN);
+      expect(resume).not.toHaveBeenCalled();
+      expect(registrySession.pendingRetryAt).toBeUndefined();
+    });
+
+    it('it names the subagents of the cut turn whose resume never reached the model', async () => {
+      registrySession.cutAgents = [{ n: 1, taskId: 'task_a' }];
+      arm();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(resume.mock.calls[0][0]).toMatchObject({ stoppedAgents: [{ n: 1, taskId: 'task_a' }] });
     });
 
     it('the ten minutes start when the node is back, and it looks once more before it starts', async () => {
