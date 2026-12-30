@@ -197,6 +197,22 @@ describe('SessionInitializer — a new card placed on its node before its first 
     expect(workingDirManager.createSessionBaseDir).toHaveBeenCalledTimes(1);
   });
 
+  it('the resume of a card closed while it was prepared makes no new card: the look-up decides, not an earlier one', async () => {
+    let answer: (value: string) => void = () => {};
+    const { slackApi } = (sessionInitializer as any).deps;
+    slackApi.getUserName.mockReturnValueOnce(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    mockClaudeHandler.getSession.mockReturnValue({ ownerId: 'U123', channelId: 'C001', threadTs: 'thread001' });
+    const resume = sessionInitializer.initialize(event({ autoResume: true }) as any, '/tmp/U123');
+    mockClaudeHandler.getSession.mockReturnValue(undefined); // closed while Slack is asked for the name
+    answer('Test User');
+    await expect(resume).rejects.toThrow('the card to resume was closed');
+    expect(mockClaudeHandler.createSession).not.toHaveBeenCalled();
+  });
+
   it('golden: a new main card gets its main session folder as before', async () => {
     const workingDirManager = (sessionInitializer as any).deps.workingDirManager;
     await sessionInitializer.initialize(event() as any, '/tmp/U123');

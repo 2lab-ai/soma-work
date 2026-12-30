@@ -583,6 +583,8 @@ export class SessionInitializer {
     // Get or create session
     const existingSession = this.deps.claudeHandler.getSession(channel, threadTs);
     const isNewSession = !existingSession;
+    // The resume of a card goes on in that card: one closed while this was prepared is not made anew.
+    if (isNewSession && event.routeContext?.autoResume === true) throw new Error('the card to resume was closed');
 
     const session = isNewSession
       ? this.deps.claudeHandler.createSession(user, userName, channel, threadTs, event.modelOverride)

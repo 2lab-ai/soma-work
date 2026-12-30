@@ -104,6 +104,8 @@ export interface UserNodeDirectory {
    * Absent: every online node does.
    */
   takesTurns?(id: string): boolean;
+  /** The node still names a turn of the card from before this process started: its CLI may be at work there. */
+  stillRuns?(id: string, sessionKey: string): boolean;
   /** The owner turns the node's sandbox off (`true`) or back on; throws for anyone else or a deleted node. */
   setSandbox(id: string, userId: string, off: boolean): UserNode;
   /** RN-9 (#1540) — allowed roots and checkouts (absent: this host has none to offer). */
