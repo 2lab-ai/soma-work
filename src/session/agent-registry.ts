@@ -456,16 +456,15 @@ export const STOPPED_AGENTS_MAX = 8;
  * resume (`session.cutAgents`, read from disk), which it marked so.
  */
 export function stoppedAgentsOf(reg: AgentRegistry | undefined, before?: unknown): StoppedAgentRef[] {
-  const kept = (Array.isArray(before) ? before : []).filter((a) => typeof a?.taskId === 'string' && a.taskId);
-  const running = (reg?.agents ?? [])
-    .filter((a) => a.status === 'running' && !a.parentId && typeof a.taskId === 'string' && a.taskId.length > 0)
-    .map((a) => ({
-      n: a.n,
-      taskId: a.taskId as string,
-      ...(a.type ? { type: a.type } : {}),
-      ...(a.description ? { description: a.description } : {}),
-    }));
-  return [...new Map([...kept, ...running].map((a) => [a.taskId, a])).values()].slice(-STOPPED_AGENTS_MAX);
+  const text = (value: unknown) => (typeof value === 'string' && value.length > 0 ? value : undefined);
+  const running = (reg?.agents ?? []).filter((a) => a.status === 'running' && !a.parentId);
+  const refs = new Map<string, StoppedAgentRef>();
+  for (const a of [...(Array.isArray(before) ? before : []), ...running]) {
+    const [taskId, type, description] = [text(a?.taskId), text(a?.type), text(a?.description)];
+    if (!taskId) continue;
+    refs.set(taskId, { n: Number(a.n), taskId, ...(type ? { type } : {}), ...(description ? { description } : {}) });
+  }
+  return [...refs.values()].slice(-STOPPED_AGENTS_MAX);
 }
 
 /** One line of model-written text: no line breaks, quotes or backticks, clipped. */

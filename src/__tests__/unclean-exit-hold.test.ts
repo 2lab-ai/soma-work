@@ -766,13 +766,22 @@ describe('restart notices only where someone must know or act (2026-12-01)', () 
     fs.writeFileSync(SESSIONS_FILE, JSON.stringify(saved));
   }
 
+  /** The person's message holds the session, and its turn ends well a moment later. */
+  const takeOver = (b: ReturnType<typeof boot>, threadTs: string) => {
+    const h = b.handler as any;
+    const message = new AbortController();
+    h.requestCoordinator.setController(b.key(threadTs), message);
+    setTimeout(() => {
+      h.streamExecutor.deps.onTurnCompleted({ sessionKey: b.key(threadTs), byOwner: true });
+      h.requestCoordinator.removeController(b.key(threadTs), message);
+    }, 20);
+  };
+
   it('a person who takes over the next cut turn during the pause gets no notice and no second resume', async () => {
     twoCutTurns(true);
     const b = boot({ hostRebooted: false });
     // The person's message lands during the pause before the second notice: their turn holds the session.
-    vi.spyOn(b.handler as any, 'paceCrashRecovery').mockImplementation(async () => {
-      (b.handler as any).requestCoordinator.setController(b.key('ts-cut2'), new AbortController());
-    });
+    vi.spyOn(b.handler as any, 'paceCrashRecovery').mockImplementation(async () => takeOver(b, 'ts-cut2'));
 
     await runBoot(b);
 
@@ -799,7 +808,7 @@ describe('restart notices only where someone must know or act (2026-12-01)', () 
       pauses++;
       if (pauses === 1) {
         // During the first pause: a person takes over ts-cut2, and the retry is cancelled (their turn replaced it).
-        (b.handler as any).requestCoordinator.setController(b.key('ts-cut2'), new AbortController());
+        takeOver(b, 'ts-cut2');
         const retry = b.registry.getSessionByKey(b.key('ts-retry'))!;
         retry.pendingRetryAt = undefined;
         retry.pendingRetrySessionId = undefined;

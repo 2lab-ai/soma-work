@@ -39,6 +39,25 @@ beforeEach(() => {
 const OFFER: UpdateFrame = { type: 'update', version: '0.5.1', sha256: SHA, size: 4242 };
 const outcomes = () => audits.map((a) => `${a.outcome}${a.reason ? ` ${a.reason}` : ''}`);
 
+describe('RN-10a — an update that outlives the connection it was offered on', () => {
+  it('reconnected while it fetched the bundle, the agent goes on: its late `updating` counts', () => {
+    updates.offer('node_a', '0.5.0', true);
+    updates.hello('node_a', '0.5.0');
+    expect(updates.statusOf('node_a')).toMatchObject({ phase: 'failed', reason: 'no-answer' });
+    updates.answered('node_a', { type: 'updating', version: '0.5.1' });
+    expect(updates.statusOf('node_a')).toEqual({ phase: 'updating', version: '0.5.1', at: clock });
+    updates.hello('node_a', '0.5.1');
+    expect(updates.statusOf('node_a')).toMatchObject({ phase: 'updated' });
+  });
+
+  it('one that said it failed has stopped: a stray `updating` after that does not count', () => {
+    updates.offer('node_a', '0.5.0', true);
+    updates.answered('node_a', { type: 'update-failed', version: '0.5.1', reason: 'hash-mismatch' });
+    updates.answered('node_a', { type: 'updating', version: '0.5.1' });
+    expect(updates.statusOf('node_a')).toMatchObject({ phase: 'failed', reason: 'hash-mismatch' });
+  });
+});
+
 describe('RN-10a — who is offered the served agent', () => {
   it('an idle agent from 0.5.0 on, older than the served version: offered once, on the record', () => {
     expect(updates.offer('node_a', '0.5.0', true)).toEqual(OFFER);

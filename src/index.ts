@@ -220,6 +220,7 @@ import { getVersionInfo, notifyRelease } from './release-notifier';
 import {
   nodeOwnerNoticeText,
   nodeTurnLinkText,
+  setNodeCardLookup,
   setNodeOwnerNotifier,
   setNodeTurnLinkListener,
 } from './remote-node-dispatch';
@@ -921,6 +922,8 @@ async function start() {
       settleRebootRecovery: () => settleHostBootRecovery(DATA_DIR),
     });
     timing(`Sessions loaded (${loadedSessions} restored)`);
+    // Before the web server takes a node's connection: its hello may name turns the last process gave it.
+    if (isNodeDispatchOn()) setNodeCardLookup((key) => claudeHandler.getSessionRegistry().getSessionByKey(key));
     if (loadedSessions > 0) {
       logger.info(`Restored ${loadedSessions} sessions from previous run`);
     }

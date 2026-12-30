@@ -17,6 +17,7 @@ import {
   type AgentRegistry,
   agentById,
   applyAgentEvent,
+  formatStoppedAgents,
   loseRunningAgents,
   sanitizeAgentRegistry,
   stampWorkLogAgent,
@@ -273,6 +274,9 @@ describe('agent registry — an agent SendMessage resumed after it was stopped (
     expect(stoppedAgentsOf(reg, before.slice(0, 2)).map((a) => a.taskId)).toEqual(['task_0', 'task_1']);
     expect(stoppedAgentsOf(reg, [null, { n: 1 }, 'x']).map((a) => a.taskId)).toEqual(['task_1']);
     expect(stoppedAgentsOf(undefined, 'broken')).toEqual([]);
+    const odd = stoppedAgentsOf(undefined, [{ n: 1, taskId: 'task_a', type: 42, description: {}, more: 'x' }]);
+    expect(odd).toEqual([{ n: 1, taskId: 'task_a' }]);
+    expect(formatStoppedAgents(odd)).toEqual(['- A1 — agent ID task_a']);
   });
 
   it('a completed or failed agent is not revived by a late start', () => {

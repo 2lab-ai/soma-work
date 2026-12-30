@@ -23,7 +23,7 @@ import { getClaudeChildProcessRegistry } from '../agent-runtime/claude-child-pro
 import type { NodeTurnsPort } from '../agent-runtime/node-placement';
 import { DATA_DIR } from '../env-paths';
 import { Logger } from '../logger';
-import { noteNodeTurnLink, notifyNodeOwner } from '../remote-node-dispatch';
+import { holdCardOfNode, noteNodeTurnLink, notifyNodeOwner } from '../remote-node-dispatch';
 import type { NodeCheckouts, UserNodeDirectory } from '../remote-node-placement';
 import { isNodeDispatchOn } from '../remote-nodes-config';
 import { defaultAgentBundlePath, readAgentBundle } from './agent-bundle';
@@ -170,6 +170,7 @@ export function createRemoteNodeServices(options: RemoteNodeServicesOptions): Re
     ...(options.hub ? { timing: options.hub } : {}),
     ...(options.limits ? { limits: options.limits } : {}),
     onTurnCleared: options.onTurnCleared ?? releaseHeldSession,
+    onTurnLeftBehind: holdCardOfNode,
     // V2.4: a deleted node's turns lose their LLM path now — and with it any new git token (issued only while the turn
     // token lives). The tokens already given are revoked through GitHub by the delete (`revokeNodeGitTokens`).
     onNodeRevoked: (nodeId) => turnTokens.revokeNode(nodeId),
@@ -348,7 +349,6 @@ export function createRemoteNodeServices(options: RemoteNodeServicesOptions): Re
       isOnline: (id) => hub.isOnline(id),
       // RN-10a (A52) — no turn on an agent below the protocol floor.
       takesTurns: (id) => hub.takesTurns(id),
-      stillRuns: (id, sessionKey) => hub.stillRuns(id, sessionKey),
       updating: (id) => hub.updating(id),
       setSandbox: (id, userId, off) => registry.setSandbox(id, userId, { off }),
       checkouts,

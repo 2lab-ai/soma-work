@@ -224,6 +224,11 @@ export interface HubOptions {
   /** A turn the node reports ended with its CLI session cleared (`turn-ended {cleared: true}`). */
   readonly onTurnCleared?: (sessionKey: string, turnId: string) => void;
   /**
+   * The node says a turn is alive there that this process did not give it: an earlier process's. Whether its session is
+   * held for it now — then its end comes as {@link onTurnCleared}. Asked once per turn that is held.
+   */
+  readonly onTurnLeftBehind?: (nodeId: string, sessionKey: string, turnId: string) => boolean;
+  /**
    * The node is being deleted (#1531, V2.4): called first, before its connections end — the turn tokens and git tokens
    * of its turns are revoked by the services. Called again by a retried delete.
    */
@@ -443,8 +448,8 @@ interface NodeState {
    * `turn-ended`) and its data connection is gone, or when no channel of it ever opened; never to make room.
    */
   readonly turns: Map<string, GivenTurn>;
-  /** The turns its last hello named that this process did not give it: an earlier process's, not confirmed ended. */
-  leftBehind: Set<string>;
+  /** The turns of an earlier process it named that hold their sessions here: once each, a released one is not held again. */
+  readonly leftBehind: Set<string>;
   /** RN-7 — reads in flight, by id (each tied to the control connection it was sent on). */
   readonly reads: Map<number, PendingRead>;
   /** RN-7 (review R3, H3) — reads waiting for a slot (`MAX_READS_PER_NODE`), first come first sent. */
@@ -480,6 +485,7 @@ export class RemoteNodeHub {
   private readonly limits: HubLimits;
   private readonly now: () => number;
   private readonly onTurnCleared?: (sessionKey: string, turnId: string) => void;
+  private readonly onTurnLeftBehind?: HubOptions['onTurnLeftBehind'];
   private readonly onNodeRevoked?: (nodeId: string) => void;
   private readonly onTurnEnded?: (nodeId: string, sessionKey: string, turnId: string) => void;
   private readonly updates?: NodeAgentUpdates;
@@ -519,6 +525,7 @@ export class RemoteNodeHub {
     };
     this.now = options.now ?? Date.now;
     this.onTurnCleared = options.onTurnCleared;
+    this.onTurnLeftBehind = options.onTurnLeftBehind;
     this.onNodeRevoked = options.onNodeRevoked;
     this.onTurnEnded = options.onTurnEnded;
     this.updates = options.updates;
@@ -1609,7 +1616,6 @@ export class RemoteNodeHub {
   private turnEnded(nodeId: string, frame: TurnEndedFrame): void {
     const state = this.stateOf(nodeId);
     const key = turnKey(frame.sessionKey, frame.turnId);
-    if (frame.cleared) state.leftBehind.delete(key);
     // RN-10b — the node says the turn is over while its link waits for a connection no one is bringing back (no
     // re-attach in flight — an agent keeps its own report until its link is done): it ends now, not at the window.
     const resumable = state.resumables.get(key);
@@ -1617,6 +1623,11 @@ export class RemoteNodeHub {
       resumable.link.abandon(TURN_LEFT_BEHIND_REASON, { lost: true });
     }
     const turn = state.turns.get(key);
+    if (!turn && !frame.cleared && this.leftBehind(state, nodeId, frame)) return;
+    if (!turn && frame.cleared && state.leftBehind.has(key)) {
+      this.releaseCleared(nodeId, frame.sessionKey, frame.turnId);
+      return;
+    }
     if (!turn || turn.confirmed) {
       // Routine since every turn's final result comes as `turn-ended` too (RN-2a round 3): a repeat of an end already
       // confirmed (its data `exit`, an earlier report, a re-send after a reconnect), or a turn that is not its. Acked,
@@ -1656,12 +1667,29 @@ export class RemoteNodeHub {
     turn.confirmed = true;
     turn.liveOnNode = false;
     if (turn.attached <= 0) state.turns.delete(key);
+    this.releaseCleared(nodeId, sessionKey, turnId);
+    this.considerUpdate(nodeId, 'turn-ended');
+  }
+
+  private releaseCleared(nodeId: string, sessionKey: string, turnId: string): void {
     try {
       this.onTurnCleared?.(sessionKey, turnId);
     } catch (error) {
       logger.error('Releasing a cleared remote turn failed', { nodeId, error: (error as Error)?.name });
     }
-    this.considerUpdate(nodeId, 'turn-ended');
+  }
+
+  /** A turn of an earlier process that `nodeId` says is alive: whether it holds its session here ({@link onTurnLeftBehind}). */
+  private leftBehind(state: NodeState, nodeId: string, turn: TurnRef): boolean {
+    const key = turnKey(turn.sessionKey, turn.turnId);
+    if (state.leftBehind.has(key)) return true;
+    if (this.onTurnLeftBehind?.(nodeId, turn.sessionKey, turn.turnId) !== true) return false;
+    state.leftBehind.add(key);
+    logger.warn('A turn of an earlier process is still alive on its node; its session is held', {
+      nodeId,
+      sessionKey: turn.sessionKey,
+    });
+    return true;
   }
 
   /**
@@ -1673,16 +1701,9 @@ export class RemoteNodeHub {
     const state = this.stateOf(nodeId);
     const live = new Set(liveTurns.map((t) => turnKey(t.sessionKey, t.turnId)));
     for (const [key, turn] of state.turns) turn.liveOnNode = !turn.confirmed && live.has(key);
-    // A hello names `MAX_LIVE_TURNS` at most: a full list leaving a turn out does not say that it ended.
-    const kept = liveTurns.length >= MAX_LIVE_TURNS ? state.leftBehind : [];
-    state.leftBehind = new Set([...kept, ...live].filter((key) => !state.turns.has(key)));
-    const unknown = state.leftBehind.size;
+    const others = liveTurns.filter((turn) => !state.turns.has(turnKey(turn.sessionKey, turn.turnId)));
+    const unknown = others.filter((turn) => !this.leftBehind(state, nodeId, turn)).length;
     if (unknown > 0) logger.warn('A node reports live turns this main host did not give it', { nodeId, unknown });
-  }
-
-  /** `UserNodeDirectory.stillRuns`: a turn of the card, given by an earlier process, is not confirmed ended there. */
-  stillRuns(nodeId: string, sessionKey: string): boolean {
-    return [...(this.nodes.get(nodeId)?.leftBehind ?? [])].some((key) => key.startsWith(turnKey(sessionKey, '')));
   }
 
   /** `UserNodeDirectory.updating`: its agent was offered an update and may restart, or is restarting into it. */

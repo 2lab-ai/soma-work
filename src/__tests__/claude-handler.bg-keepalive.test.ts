@@ -758,6 +758,45 @@ describe('ClaudeHandler background-agent keepalive (#257)', () => {
     await firstFrame.catch(() => undefined);
   });
 
+  // 2026-12-30 — the bot restarted and a node still names the last process's turn of this card: no turn runs beside it,
+  // whoever asks, until the node confirms that turn gone.
+  it('a CLI an earlier process left on the node: a person, a cron job and the goal loop start none beside it', async () => {
+    const cli = newFakeCli();
+    const quiet = deferred();
+    installScriptedQuery(cli, async function* (inputs) {
+      await readOpening(inputs, cli);
+      yield INIT;
+      await quiet.promise;
+    });
+    const registry = getClaudeChildProcessRegistry();
+    const wait = vi
+      .spyOn(registry, 'waitForSessionExit')
+      .mockImplementation(async (key) => !registry.hasLiveChildFor(key));
+    const handler = newHandler();
+    const turnOf = (over: object) =>
+      handler
+        .streamQuery('ping', undefined, undefined, undefined, Object.assign({}, TEST_SLACK_CONTEXT, over), SESSION_KEY)
+        [Symbol.asyncIterator]() as AsyncIterator<unknown>;
+    try {
+      registry.holdRemoteTurn(SESSION_KEY, 'turn-before');
+      for (const over of [{}, { cronFire: true }, { actorUnknown: true }]) {
+        await expect(turnOf(over).next()).rejects.toThrow(PreviousCliStillRunningError);
+      }
+      expect(queryMock).not.toHaveBeenCalled();
+
+      expect(registry.confirmRemoteExit(SESSION_KEY, 'turn-before')).toBe(true);
+      const turn = turnOf({});
+      const first = turn.next();
+      await vi.waitFor(() => expect(queryMock).toHaveBeenCalledTimes(1));
+      quiet.resolve();
+      await turn.return!(undefined);
+      await first.catch(() => undefined);
+    } finally {
+      registry.resetForTests();
+      wait.mockRestore();
+    }
+  });
+
   // #1473 round 6 (grok/astra): the bound is no proof of exit — the session's previous CLI is killed and waited for
   // once more; one that survives even that is never run beside: the turn fails instead of starting a second CLI.
   it.each([

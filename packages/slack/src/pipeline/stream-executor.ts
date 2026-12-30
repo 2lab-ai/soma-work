@@ -3449,12 +3449,13 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
           this.deps.onTurnCompleted?.({
             sessionKey,
             ...(turnEpochToken !== undefined ? { turnEpoch: turnEpochToken } : {}),
-            // The owner's own words were answered — not a guest's, a host turn, nor the `/compact` put in front of them.
+            // The owner's own words were answered by the model — not a guest's, a host turn, nor a local command (`/cost`,
+            // the `/compact` put in front of them).
             ...(params.isUserInput === true &&
             params.hostTurn !== true &&
             params.actorUnknown !== true &&
             user === session.ownerId &&
-            !session.compactTurnActive
+            !isSlashCommand
               ? { byOwner: true as const }
               : {}),
           });

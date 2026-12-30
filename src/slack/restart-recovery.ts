@@ -21,7 +21,7 @@ export class RestartRecovery {
   /** Cut sessions crash recovery resumed with the restart prompt: that resume turn carries them (one turn, never two). */
   readonly resumed = new Set<string>();
   /** The sessions of the recovery records as the load left them: another object, or conversation, is a close or `/new`. */
-  readonly loaded = new Map<string, { session: object | undefined; conversation: number }>();
+  readonly loaded = new Map<string, { session: object | undefined; conversation: number; goalId?: string }>();
   /** Sessions whose owner's own turn ended well while recovery ran: the cut turn is not resumed after it. */
   readonly carriedOn = new Set<string>();
   /** Set once by the load: the previous process ended uncleanly across a host boot, auto-resume not opted back in. */

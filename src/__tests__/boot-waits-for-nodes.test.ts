@@ -7,9 +7,10 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { phaseOf } from '@soma/slack/goal/read';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getClaudeChildProcessRegistry } from '../agent-runtime/claude-child-process-registry';
 import { DATA_DIR } from '../env-paths';
+import { holdCardOfNode, setNodeCardLookup } from '../remote-node-dispatch';
 import { setUserNodeDirectory } from '../remote-node-placement';
 import { parseRemoteNodesConfig, setRemoteNodesConfig } from '../remote-nodes-config';
 import { SessionRegistry } from '../session-registry';
@@ -23,7 +24,7 @@ const SECOND = 1000;
 const pacing = (SlackHandler as any).CRASH_RECOVERY_DELAY_MS;
 
 /** What the hub would say of each node. */
-let nodes: Record<string, { online?: boolean; updating?: boolean; runs?: string[]; tooOld?: boolean }>;
+let nodes: Record<string, { online?: boolean; updating?: boolean; tooOld?: boolean }>;
 const booted: Array<{ h: any }> = [];
 
 beforeEach(() => {
@@ -38,7 +39,6 @@ beforeEach(() => {
     get: (id: string) => ({ id, owner: 'U1', name: id, workRoot: '/node/work' }),
     isOnline: (id: string) => nodes[id].online === true,
     updating: (id: string) => nodes[id].updating === true,
-    stillRuns: (id: string, key: string) => nodes[id].runs?.includes(key) === true,
     takesTurns: (id: string) => nodes[id].tooOld !== true,
   } as any);
 });
@@ -49,6 +49,8 @@ afterEach(() => {
   (SlackHandler as any).CRASH_RECOVERY_DELAY_MS = pacing;
   setUserNodeDirectory(undefined);
   setRemoteNodesConfig({ registration: false });
+  getClaudeChildProcessRegistry().resetForTests();
+  setNodeCardLookup(undefined);
 });
 
 /** The file a graceful stop leaves with these cards' turns cut. */
@@ -74,8 +76,17 @@ const on = (nodeId: string): Partial<ConversationSession> =>
 const onDisk = (threadTs: string) =>
   JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8')).find((s: any) => s.threadTs === threadTs);
 
+/** The bot is gone: nothing of that process goes on. `graceful`: it stamped and saved its sessions first. */
+function gone(b: ReturnType<typeof boot>, graceful: boolean): void {
+  b.h.followupShutdownPreparing = true;
+  for (const [, s] of graceful ? b.registry.getAllSessions() : []) {
+    Object.assign(s, { shutdownNotificationSent: true, wasWorkingAtShutdown: s.activityState === 'working' });
+  }
+  if (graceful) b.registry.saveSessions();
+}
+
 /** The next process over that file: the load, then the recovery passes of `index.ts`. */
-function boot() {
+function boot(opts: { hostRebooted?: boolean } = {}) {
   const registry = new SessionRegistry();
   const postMessage = vi.fn(async (_message: { thread_ts: string; text: string }) => ({ ok: true, ts: '9999.0001' }));
   const claudeHandler = {
@@ -97,7 +108,12 @@ function boot() {
   );
   const h = handler as any;
   booted.push({ h });
-  const resume = vi.fn(async (_record: { threadTs: string; stoppedAgents?: unknown[] }) => true);
+  /** What the file says of the cut turn at the moment its resume starts. */
+  const markAtResume: unknown[] = [];
+  const resume = vi.fn(async (record: { threadTs: string; stoppedAgents?: unknown[] }) => {
+    markAtResume.push(onDisk(record.threadTs).cutAgents);
+    return true;
+  });
   h.autoResumeSession = resume;
   const retry = vi.fn();
   h.scheduleErrorRetry = retry;
@@ -107,7 +123,8 @@ function boot() {
   handler.setChainSettledListener((key, outcome) => {
     chainEnds.push([key, outcome]);
   });
-  handler.loadSavedSessions();
+  handler.loadSavedSessions(opts);
+  setNodeCardLookup((k) => registry.getSessionByKey(k));
   const state = { done: false };
   void runBootRecovery(handler, {
     hostRebooted: false,
@@ -127,11 +144,24 @@ function boot() {
     goalKick,
     retry,
     chainEnds,
+    markAtResume,
     key,
     resumed: () => resume.mock.calls.map(([record]) => record.threadTs),
     resumedWith: () => resume.mock.calls.map(([record]) => record),
+    resumeCalls: () => resume.mock.calls as unknown[][],
     posted: () => postMessage.mock.calls.map(([m]) => m.thread_ts),
     card: (threadTs: string) => registry.getSessionByKey(key(threadTs)) as ConversationSession,
+    /** A message holds the card's slot until the returned call; refused by the absent node, it leaves the card idle. */
+    message: (threadTs: string) => {
+      const controller = new AbortController();
+      h.requestCoordinator.setController(key(threadTs), controller);
+      return () => {
+        h.requestCoordinator.removeController(key(threadTs), controller);
+        const session = registry.getSessionByKey(key(threadTs));
+        if (session) session.activityState = 'idle';
+        registry.saveSessions();
+      };
+    },
     /** A turn of the card ended well (the executor's report) — the owner's own, unless said otherwise. */
     turnEnded: (threadTs: string, byOwner = true) =>
       h.streamExecutor.deps.onTurnCompleted({ sessionKey: key(threadTs), ...(byOwner ? { byOwner: true } : {}) }),
@@ -172,12 +202,11 @@ describe('the boot resumes a cut node card once its node can take the turn', () 
 
   it.each([
     ['updates its agent (a deploy offers it one at its first hello)', { updating: true }],
-    ['has not confirmed the cut turn’s CLI gone', { runs: ['ts-a'] }],
     ['runs an agent that takes no turns', { tooOld: true }],
   ])('a node that is online but %s cannot take the turn yet', async (_what, state: (typeof nodes)[string]) => {
     cut({ 'ts-a': on('a') });
     const b = boot();
-    nodes.a = { online: true, ...state, ...(state.runs ? { runs: state.runs.map(b.key) } : {}) };
+    nodes.a = { online: true, ...state };
     await pass(20 * SECOND);
     expect(b.resumed()).toEqual([]);
     nodes.a = { online: true };
@@ -185,34 +214,69 @@ describe('the boot resumes a cut node card once its node can take the turn', () 
     expect(b.resumed()).toEqual(['ts-a']);
   });
 
-  it('a CLI not confirmed gone after 90 seconds: nothing of the card starts beside it, its thread is told', async () => {
-    const goal = {
-      goalId: 'g',
-      objective: 'x',
-      status: 'active',
-      createdAt: 1,
-      updatedAt: 1,
-      createdBy: 'U1',
-      continuationCount: 2,
-      maxContinuations: 10,
-    };
+  it('a node that names the cut turn still alive holds the card, away or not, until it confirms the turn gone', async () => {
+    cut({ 'ts-a': on('a') });
+    const b = boot();
+    nodes.a.online = true;
+    expect(holdCardOfNode('a', b.key('ts-a'), 'turn-before')).toBe(true);
+    await pass(20 * SECOND);
+    nodes.a.online = false;
+    await pass(20 * SECOND);
+    nodes.a.online = true;
+    await pass(20 * SECOND);
+    expect(b.resumed()).toEqual([]);
+    getClaudeChildProcessRegistry().confirmRemoteExit(b.key('ts-a'), 'turn-before');
+    await pass(1 * SECOND);
+    expect(b.resumed()).toEqual(['ts-a']);
+  });
+
+  it('a card whose very first node turn was cut, before the CLI’s first word, waits for the node too', async () => {
+    const goal = { goalId: 'g', objective: 'x', status: 'active', createdAt: 1, updatedAt: 1, createdBy: 'U1' };
     cut({
-      'ts-a': { ...on('a'), goal: goal as any, pendingRetryAt: Date.now() + 1, pendingRetrySessionId: 'sess-ts-a' },
+      'ts-a': {
+        nodePlacement: { ...(on('a').nodePlacement as object), pinnedAt: undefined } as any,
+        sessionId: undefined,
+        goal: { ...goal, continuationCount: 0, maxContinuations: 10 } as any,
+      },
     });
     const b = boot();
-    nodes.a = { online: true, runs: [b.key('ts-a')] };
-    b.h.followupRestartRequeued.add(b.key('ts-a'));
-    b.h.followupRestartKick.add(b.key('ts-a'));
-    await pass(91 * SECOND);
-    expect(b.state.done).toBe(true);
+    expect(b.card('ts-a').nodePlacement).not.toHaveProperty('pinnedAt', 1);
+    await pass(20 * SECOND);
     expect(b.resumed()).toEqual([]);
-    expect(b.goalKick).not.toHaveBeenCalled();
-    expect(b.retry).not.toHaveBeenCalled();
-    expect([...b.h.followupRestartRequeued]).toEqual([]);
-    expect(b.postMessage).toHaveBeenCalledTimes(1);
-    expect(b.postMessage.mock.calls[0][0].text).toContain('재개 대기');
-    expect(phaseOf(b.card('ts-a').goal)).toMatchObject({ kind: 'stopped' });
-    expect(onDisk('ts-a')).toMatchObject({ activityState: 'idle', resumeHeldAt: expect.any(Number) });
+    nodes.a.online = true;
+    await pass(1 * SECOND);
+    expect(b.resumed()).toEqual(['ts-a']);
+  });
+
+  it('the node goes away again while the notice is posted: the card waits on, and gets no second notice', async () => {
+    cut({ 'ts-a': on('a') });
+    const b = boot();
+    await pass(10 * SECOND);
+    b.postMessage.mockImplementation(async () => {
+      nodes.a.online = false;
+      return { ok: true, ts: '7.7' };
+    });
+    nodes.a.online = true;
+    await pass(5 * SECOND);
+    expect(b.posted()).toEqual(['ts-a']);
+    expect(b.resumed()).toEqual([]);
+    nodes.a.online = true;
+    await pass(1 * SECOND);
+    expect(b.resumed()).toEqual(['ts-a']);
+    expect(b.posted()).toEqual(['ts-a']);
+    expect(b.resumeCalls()[0][1]).toBe('7.7'); // the resume still points at its notice
+  });
+
+  it('the pause between two notices comes out of the 90 seconds, not on top of them', async () => {
+    (SlackHandler as any).CRASH_RECOVERY_DELAY_MS = 2000;
+    cut({ 'ts-a': on('a'), 'ts-main': {}, 'ts-main2': {} });
+    const b = boot();
+    await pass(1999);
+    expect(b.resumed()).toEqual(['ts-main']);
+    await pass(1);
+    expect(b.resumed()).toEqual(['ts-main', 'ts-main2']);
+    await pass(88 * SECOND);
+    expect(b.resumed()).toEqual(['ts-main', 'ts-main2', 'ts-a']);
   });
 
   it('waits for nobody else: a node that is there, a card of the main host, a turn that is not resumed', async () => {
@@ -273,32 +337,90 @@ describe('a cut turn a person ended or took over is not resumed', () => {
     expect(b.card('ts-main')?.activityState ?? 'idle').toBe('idle');
   });
 
-  it('a turn that runs on the card now carries it, and its working state stays', async () => {
-    cut({ 'ts-a': on('a') });
-    const b = boot();
-    await pass(1 * SECOND);
+  it.each([
+    ['a node card', { 'ts-a': on('a') }],
+    ['a main-host card', { 'ts-a': {} }],
+  ])('%s that another turn holds waits to see how that turn ends', async (_what, cards) => {
     nodes.a.online = true;
-    b.h.requestCoordinator.setController(b.key('ts-a'), new AbortController());
-    await pass(2 * SECOND);
-    expect(b.state.done).toBe(true);
-    expect(b.resumed()).toEqual([]);
-    expect(b.card('ts-a').activityState).toBe('working');
-    expect(b.chainEnds).toEqual([]); // that turn's end is the chain's
+    const run = async (end: (b: ReturnType<typeof boot>, release: () => void) => void) => {
+      cut(cards);
+      const b = boot();
+      const release = b.message('ts-a');
+      await pass(10 * SECOND);
+      expect(b.resumed()).toEqual([]);
+      expect(b.state.done).toBe(false);
+      end(b, release);
+      await pass(1 * SECOND);
+      return b;
+    };
+    // The owner's words were answered: that turn carried the work on.
+    const carried = await run((b, release) => {
+      b.turnEnded('ts-a');
+      release();
+    });
+    expect(carried.state.done).toBe(true);
+    expect(carried.resumed()).toEqual([]);
+    expect(carried.posted()).toEqual([]);
+    expect(carried.chainEnds).toEqual([]); // that turn's end is the chain's
+    // It was refused, or it failed, or it was somebody else's: the cut turn goes on.
+    expect((await run((_b, release) => release())).resumed()).toEqual(['ts-a']);
+    const guest = await run((b, release) => {
+      b.turnEnded('ts-a', false);
+      release();
+    });
+    expect(guest.resumed()).toEqual(['ts-a']);
+    // It failed and armed its own auto-retry: that one goes on, at its time and with its error.
+    const timer = setTimeout(() => {}, 60 * SECOND);
+    const retried = await run((b, release) => {
+      Object.assign(b.card('ts-a'), { pendingRetryAt: Date.now() + 60 * SECOND, pendingRetryTimer: timer });
+      release();
+    });
+    expect(retried.state.done).toBe(true);
+    expect(retried.resumed()).toEqual([]);
+    expect(retried.card('ts-a').pendingRetryTimer).toBe(timer);
   });
 
-  it('not ended by: a message the absent node refused, somebody else’s turn', async () => {
-    cut({ 'ts-a': on('a') });
+  it('a turn that still holds the card after 90 seconds is the takeover; its working state stays', async () => {
+    cut({ 'ts-main': {} });
     const b = boot();
-    const message = new AbortController();
-    b.h.requestCoordinator.setController(b.key('ts-a'), message);
-    await pass(3 * SECOND);
-    b.h.requestCoordinator.removeController(b.key('ts-a'), message);
-    b.turnEnded('ts-a', false);
-    await pass(3 * SECOND);
-    expect(b.state.done).toBe(false);
-    nodes.a.online = true;
+    b.message('ts-main');
+    await pass(90 * SECOND);
+    expect(b.state.done).toBe(true);
+    expect(b.resumed()).toEqual([]);
+    expect(b.card('ts-main').activityState).toBe('working');
+    expect(b.chainEnds).toEqual([]);
+  });
+
+  it('a goal set after /new does not get back the continuation of the goal that was cut', async () => {
+    const goal = (goalId: string) => ({
+      goalId,
+      objective: 'x',
+      status: 'active',
+      createdAt: 1,
+      updatedAt: 1,
+      createdBy: 'U1',
+      continuationCount: 2,
+      maxContinuations: 10,
+    });
+    cut({ 'ts-a': { ...on('a'), goal: goal('before') as any }, 'ts-b': on('b') });
+    const b = boot();
     await pass(1 * SECOND);
-    expect(b.resumed()).toEqual(['ts-a']);
+    b.registry.resetSessionContext('C1', 'ts-a');
+    b.card('ts-a').goal = goal('after') as any;
+    nodes.b.online = true;
+    await pass(1 * SECOND);
+    expect(b.state.done).toBe(true);
+    expect(b.card('ts-a').goal?.continuationCount).toBe(2);
+  });
+
+  it('a notice that cannot be posted ends it: the card does not read working, and nothing is named later', async () => {
+    cut({ 'ts-main': {} });
+    const b = boot();
+    b.postMessage.mockRejectedValue(new Error('channel_not_found'));
+    await pass(0);
+    expect(b.resumed()).toEqual([]);
+    expect(onDisk('ts-main')).toMatchObject({ activityState: 'idle' });
+    expect(onDisk('ts-main').cutAgents).toBeUndefined();
   });
 
   it('an epic’s child whose cut turn was stopped ends its chain: the epic hears of it', async () => {
@@ -310,37 +432,86 @@ describe('a cut turn a person ended or took over is not resumed', () => {
   });
 });
 
+describe('a node holds only its own cards', () => {
+  it('a node that names the key of a card that is not on it holds nothing', () => {
+    cut({ 'ts-a': on('a'), 'ts-main': {} });
+    const b = boot();
+    expect(holdCardOfNode('b', b.key('ts-a'), 'turn-x')).toBe(false);
+    expect(holdCardOfNode('a', b.key('ts-main'), 'turn-x')).toBe(false);
+    expect(holdCardOfNode('a', 'work:C1:nobody', 'turn-x')).toBe(false);
+    expect(getClaudeChildProcessRegistry().hasLiveChildFor(b.key('ts-a'))).toBe(false);
+  });
+});
+
 describe('a second restart while a card waits', () => {
   const agent = (n: number, status: string) => ({ id: `id${n}`, n, taskId: `task${n}`, status, startedAt: 1 });
   const agents = { nextN: 3, agents: [agent(1, 'completed'), agent(2, 'running')] } as any;
 
+  const named = [[expect.objectContaining({ n: 2, taskId: 'task2' })]];
+  const nodeBack = async () => {
+    const next = boot();
+    nodes.a.online = true;
+    await pass(1 * SECOND);
+    return next;
+  };
+
   it.each([
-    ['killed', () => {}],
-    [
-      'stopped gracefully',
-      (b: ReturnType<typeof boot>) => {
-        for (const [, s] of b.registry.getAllSessions()) {
-          Object.assign(s, { shutdownNotificationSent: true, wasWorkingAtShutdown: s.activityState === 'working' });
-        }
-      },
-    ],
-  ])('the bot is %s: the next process resumes the turn, and names the subagents it left', async (_how, stop) => {
+    ['killed', false],
+    ['stopped gracefully', true],
+  ])('the bot is %s: the next process resumes the turn, and names the subagents it left', async (_how, graceful) => {
     cut({ 'ts-a': { ...on('a'), agents } });
     const first = boot();
     await pass(10 * SECOND);
-    stop(first);
     first.registry.saveSessions();
-    first.h.followupShutdownPreparing = true; // gone
+    gone(first, graceful);
 
-    const second = boot();
-    nodes.a.online = true;
-    await pass(1 * SECOND);
+    const second = await nodeBack();
     expect(first.resumed()).toEqual([]);
-    expect(second.resumedWith().map((r) => r.stoppedAgents)).toEqual([
-      [expect.objectContaining({ n: 2, taskId: 'task2' })],
-    ]);
-    second.registry.saveSessions();
-    expect(onDisk('ts-a').cutAgents).toBeUndefined(); // that resume names them: a later one does not
+    expect(second.resumedWith().map((r) => r.stoppedAgents)).toEqual(named);
+    // Off the disk before the resume starts: one that takes the bot down is not resumed at every boot.
+    expect(second.markAtResume).toEqual([undefined]);
+  });
+
+  it.each([
+    ['killed', false],
+    ['stopped gracefully', true],
+  ])('%s after a message the absent node refused left the card idle: the cut turn is still found', async (_how, graceful) => {
+    cut({ 'ts-a': on('a') });
+    const first = boot();
+    await pass(5 * SECOND);
+    first.message('ts-a')();
+    await pass(2 * SECOND);
+    expect(onDisk('ts-a')).toMatchObject({ activityState: 'idle', cutAgents: [] });
+    gone(first, graceful);
+    expect((await nodeBack()).resumed()).toEqual(['ts-a']);
+  });
+
+  it('stopped while the notice is posted: nothing is claimed, the next process resumes and names the subagents', async () => {
+    cut({ 'ts-a': { ...on('a'), agents } });
+    const first = boot();
+    await pass(1 * SECOND);
+    first.postMessage.mockImplementation(async () => {
+      gone(first, true);
+      return { ok: true, ts: '9999.0001' };
+    });
+    nodes.a.online = true;
+    await pass(5 * SECOND);
+    expect(first.resumed()).toEqual([]);
+    expect((await nodeBack()).resumedWith().map((r) => r.stoppedAgents)).toEqual(named);
+  });
+
+  it('an unclean end across a host boot holds it, as every cut turn (재개 대기)', async () => {
+    cut({ 'ts-a': on('a') });
+    const first = boot();
+    await pass(5 * SECOND);
+    first.message('ts-a')();
+    gone(first, false);
+    const second = boot({ hostRebooted: true });
+    nodes.a.online = true;
+    await pass(5 * SECOND);
+    expect(second.resumed()).toEqual([]);
+    expect(second.postMessage.mock.calls[0][0].text).toContain('재개 대기');
+    expect(onDisk('ts-a').cutAgents).toBeUndefined();
   });
 
   it('a person ended the turn: nothing is named later', async () => {

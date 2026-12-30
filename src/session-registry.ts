@@ -4753,6 +4753,8 @@ export class SessionRegistry {
         // #966 — read the agents this restart stopped before the load marks them `unknown` below.
         const restoredAgents = sanitizeAgentRegistry(serialized.agents);
         const stoppedAgents = stoppedAgentsOf(restoredAgents, serialized.cutAgents);
+        /** An earlier boot had this cut turn still to resume when it ended. */
+        const cutBefore = Array.isArray(serialized.cutAgents);
         const session: ConversationSession = {
           ownerId: resolvedOwnerId, // Fallback for legacy sessions
           ownerName: serialized.ownerName,
@@ -5069,14 +5071,14 @@ export class SessionRegistry {
               heldCutTurns++;
             }
             resumeOnBoot = cutTurn && !held;
-            // Marked `unknown` from now on: a restart before the resume starts reads them here.
-            if (resumeOnBoot && stoppedAgents.length > 0) session.cutAgents = stoppedAgents;
+            // A restart before the resume starts finds the cut turn by this, and its agents (marked `unknown` from now on).
+            if (resumeOnBoot && !session.incidentRequest && !session.safeguardHalt) session.cutAgents = stoppedAgents;
             this._crashRecoveredSessions.push({
               channelId: serialized.channelId,
               threadTs: serialized.threadTs,
               ownerId: serialized.ownerId || serialized.userId,
               ownerName: serialized.ownerName,
-              activityState: cutInProject ? 'working' : serialized.activityState || 'idle',
+              activityState: cutInProject || cutBefore ? 'working' : serialized.activityState || 'idle',
               sessionKey: derivedKey,
               title: serialized.title,
               workflow: serialized.workflow,
@@ -5107,7 +5109,10 @@ export class SessionRegistry {
           // A session that went to sleep while the process was down is not resumed:
           // it still gets the restart notice it was promised (symmetry), never an auto-resume.
           const cutAtShutdown =
-            !sleptOnLoad && (serialized.wasWorkingAtShutdown === true || !!cutInProject) && !personStopped && !theirs;
+            !sleptOnLoad &&
+            (serialized.wasWorkingAtShutdown === true || !!cutInProject || cutBefore) &&
+            !personStopped &&
+            !theirs;
           // A stamped record in a held boot comes from a damaged file (a whole one with a stamp ended gracefully). Only
           // one whose turn was cut is recorded: such a boot posts to every record, and idle sessions are stamped too.
           if (serialized.shutdownNotificationSent && (cutAtShutdown || !holdResume)) {
@@ -5115,12 +5120,14 @@ export class SessionRegistry {
           } else if (
             !sleptOnLoad &&
             (cutInProject ||
+              cutBefore ||
               (serialized.activityState && serialized.activityState !== 'idle') ||
               // A held boot that died after saving its holds and before telling them: this one tells them.
               (holdResume && typeof serialized.resumeHeldAt === 'number' && !personStopped))
           ) {
             const cutTurn =
               !!cutInProject ||
+              (cutBefore && !personStopped) ||
               (serialized.activityState === 'working' && !stoppedByPerson) ||
               (holdResume && typeof serialized.resumeHeldAt === 'number' && !personStopped);
             recordRecovery(cutTurn && !theirs);

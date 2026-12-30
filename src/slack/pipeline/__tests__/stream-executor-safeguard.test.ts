@@ -712,7 +712,7 @@ describe('onTurnCompleted — a healthy model turn carried the transcript', () =
     expect(onTurnCompleted).toHaveBeenCalledWith({ sessionKey: 'C777:thread777', turnEpoch: 4 });
   });
 
-  it('says when the words it answered were the owner’s: not a guest’s, a host turn, nobody known, nor a `/compact`', async () => {
+  it('says when the words it answered were the owner’s: not a guest’s, a host turn, nobody known, nor a local command', async () => {
     const byOwner = async (params: Record<string, unknown>) => {
       const onTurnCompleted = vi.fn();
       await new StreamExecutor({ ...createDeps(healthyStream), onTurnCompleted }).execute({
@@ -729,6 +729,7 @@ describe('onTurnCompleted — a healthy model turn carried the transcript', () =
     expect(await byOwner({ isUserInput: true, hostTurn: true })).toBeUndefined();
     expect(await byOwner({ isUserInput: true, actorUnknown: true })).toBeUndefined();
     expect(await byOwner({ isUserInput: true, text: '/compact' })).toBeUndefined();
+    expect(await byOwner({ isUserInput: true, text: '/cost' })).toBeUndefined();
   });
 
   it('does not fire for a pool 429 delivered as the turn text — the executor turns it into a retry', async () => {

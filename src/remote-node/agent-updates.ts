@@ -219,7 +219,9 @@ export class NodeAgentUpdates {
         return;
       }
       case 'updating':
-        if (entry.phase !== 'offered') return;
+        // It reconnected while it fetched the bundle ('no-answer'), and went on: it restarts all the same.
+        if (entry.phase !== 'offered' && entry.reason !== 'no-answer') return;
+        entry.reason = undefined;
         entry.phase = 'updating';
         entry.at = this.now();
         this.record(nodeId, entry.version, 'updating');

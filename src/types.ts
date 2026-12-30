@@ -503,7 +503,10 @@ export interface ConversationSession {
    * synthetic auto-resume turn.
    */
   wasWorkingAtShutdown?: boolean;
-  /** The subagents a cut turn left, until its resume starts (it names them) or a person ended the turn. Persisted. */
+  /**
+   * Set: the boot has a cut turn of this session still to resume, and these are the subagents it left (often none). Its
+   * card may read idle meanwhile (a refused message). Persisted until its resume starts or the turn is over.
+   */
   cutAgents?: StoppedAgentRef[];
   /**
    * 재개 대기 (2026-12-01) — a boot after an unclean exit across a host boot held this session for its person: its

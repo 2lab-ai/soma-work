@@ -104,8 +104,6 @@ export interface UserNodeDirectory {
    * Absent: every online node does.
    */
   takesTurns?(id: string): boolean;
-  /** The node still names a turn of the card from before this process started: its CLI may be at work there. */
-  stillRuns?(id: string, sessionKey: string): boolean;
   /** The node's agent may restart now: it was offered an update, or is installing it. Until then it refuses turns. */
   updating?(id: string): boolean;
   /** The owner turns the node's sandbox off (`true`) or back on; throws for anyone else or a deleted node. */
@@ -694,9 +692,13 @@ export function hostTurnPlace(
 export function cardNodeState(
   session: { readonly nodePlacement?: unknown; readonly sessionId?: string } | undefined,
 ): 'online' | 'away' | 'removed' | undefined {
+  return hasRunOnNode(session) ? placedNodeState(session) : undefined;
+}
+
+function placedNodeState(session: { readonly nodePlacement?: unknown } | undefined) {
   const directory = userNodeDirectory();
   const nodeId = (session?.nodePlacement as { nodeId?: unknown } | null | undefined)?.nodeId;
-  if (!directory || typeof nodeId !== 'string' || !hasRunOnNode(session)) return undefined;
+  if (!directory || typeof nodeId !== 'string') return undefined;
   try {
     const node = directory.get(nodeId);
     if (!node || node.revokedAt !== undefined) return 'removed';
@@ -707,19 +709,15 @@ export function cardNodeState(
 }
 
 /**
- * What keeps a node card's cut turn from going on now: `away` — its node is offline, updates its agent or takes no turns
- * — or `running` — the node has not confirmed the cut turn's CLI gone. Undefined: nothing (no such card, too).
+ * Whether the node of a card whose turn was cut cannot take it now: it is offline, updates its agent or takes no turns.
+ * Its first turn there counts too: it may have been cut before the CLI's first word.
  */
-export function cutTurnWaitsFor(
-  session: { readonly nodePlacement?: unknown; readonly sessionId?: string } | undefined,
-  sessionKey: string,
-): 'away' | 'running' | undefined {
-  const state = cardNodeState(session);
-  if (state !== 'online') return state === 'away' ? 'away' : undefined;
+export function cutCardNodeAway(session: { readonly nodePlacement?: unknown } | undefined): boolean {
+  const state = placedNodeState(session);
+  if (state !== 'online') return state === 'away';
   const directory = userNodeDirectory();
   const nodeId = (session?.nodePlacement as { nodeId: string }).nodeId;
-  if (directory?.stillRuns?.(nodeId, sessionKey)) return 'running';
-  return directory?.updating?.(nodeId) || directory?.takesTurns?.(nodeId) === false ? 'away' : undefined;
+  return directory?.updating?.(nodeId) === true || directory?.takesTurns?.(nodeId) === false;
 }
 
 /**

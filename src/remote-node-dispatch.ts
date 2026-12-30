@@ -18,6 +18,7 @@
  * instruction is not blocked further (D4, V3.5).
  */
 import { isAdminUser } from './admin-utils';
+import { getClaudeChildProcessRegistry } from './agent-runtime/claude-child-process-registry';
 import type { NodeTurnsPort } from './agent-runtime/node-placement';
 import {
   type CheckoutCard,
@@ -95,6 +96,25 @@ export function nodeTurnLinkText(event: 'reconnecting' | 'resumed', windowMs: nu
   if (event === 'resumed') return '노드에 다시 연결됐습니다 — 턴이 끊긴 자리에서 그대로 이어집니다';
   const minutes = Math.max(1, Math.round(windowMs / 60_000));
   return `노드와의 연결이 끊겼습니다 — 다시 잇는 중… (${minutes}분 안에 돌아오면 턴이 그대로 이어지고, 아니면 턴은 실패로 끝납니다)`;
+}
+
+let cardOf: ((sessionKey: string) => { readonly nodePlacement?: unknown } | undefined) | undefined;
+
+/** Install the host's cards, for {@link holdCardOfNode} (boot, once — only with dispatch on, before a node can connect). */
+export function setNodeCardLookup(lookup: typeof cardOf): void {
+  cardOf = lookup;
+}
+
+/**
+ * The hub's report of a turn that an earlier process gave `nodeId` and that is still alive there
+ * (`HubOptions.onTurnLeftBehind`): its card is held as by an unconfirmed exit of our own. Only a card on that node — a
+ * node holds no other card by naming its key. Whether it is held.
+ */
+export function holdCardOfNode(nodeId: string, sessionKey: string, turnId: string): boolean {
+  const placement = cardOf?.(sessionKey)?.nodePlacement as { nodeId?: unknown } | null | undefined;
+  if (placement?.nodeId !== nodeId) return false;
+  getClaudeChildProcessRegistry().holdRemoteTurn(sessionKey, turnId);
+  return true;
 }
 
 /** The words the owner reads (Slack mrkdwn). */

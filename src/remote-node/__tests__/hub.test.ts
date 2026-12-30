@@ -34,6 +34,7 @@ import {
   getClaudeChildProcessRegistry,
   type TrackedClaudeProcess,
 } from '../../agent-runtime/claude-child-process-registry';
+import { setNodeCardLookup } from '../../remote-node-dispatch';
 import { type RoutesServer, startRoutesServer } from '../__fixtures__/routes-server';
 import { REMOTE_NODE_AUDIT_FILE } from '../audit';
 import {
@@ -842,36 +843,52 @@ describe('turn-ended and live turns (C6)', () => {
     expect(registry.hasLiveChildFor(SESSION)).toBe(false);
   });
 
-  it('a turn an earlier process gave the node counts as still running there until the node confirms it gone', async () => {
+  it('a turn an earlier process gave the node holds its card once: until the node confirms it gone, or a person releases it', async () => {
+    await main.close();
+    main = await startRoutesServer({ dataDir, hub: { pingIntervalMs: 60_000 } });
+    const host = getClaudeChildProcessRegistry();
     const node = addNode();
-    const { hub, userNodes } = main.services;
-    expect(hub.stillRuns(node.id, SESSION)).toBe(false);
-    const peer = await login(node, { liveTurns: [{ sessionKey: SESSION, turnId: 'turn-before' }] });
-    expect((await peer.next()).type).toBe('pong');
-    expect(userNodes.stillRuns?.(node.id, SESSION)).toBe(true);
-    expect(hub.stillRuns(node.id, `${SESSION}0`)).toBe(false); // another card whose key begins the same
-    expect(hub.stillRuns(node.id, SESSION.slice(0, -1))).toBe(false);
-
-    peer.send({ type: 'turn-ended', sessionKey: SESSION, turnId: 'turn-before', cleared: false });
-    await settled(peer);
-    expect(hub.stillRuns(node.id, SESSION)).toBe(true);
-    peer.send({ type: 'turn-ended', sessionKey: SESSION, turnId: 'turn-before', cleared: true });
-    await settled(peer);
-    expect(hub.stillRuns(node.id, SESSION)).toBe(false);
-  });
-
-  it('a hello that leaves such a turn out ends it — unless the list is full and may have cut it off', async () => {
-    const node = addNode();
-    const { hub } = main.services;
-    const before = { sessionKey: SESSION, turnId: 'turn-before' };
-    const others = Array.from({ length: MAX_LIVE_TURNS }, (_, i) => ({ sessionKey: `work:C8:${i}`, turnId: 't' }));
-    const says = async (liveTurns: Array<{ sessionKey: string; turnId: string }>) => {
-      expect((await (await login(node, { liveTurns })).next()).type).toBe('pong');
-      return hub.stillRuns(node.id, SESSION);
+    const cards: Record<string, { nodePlacement?: unknown }> = {
+      [SESSION]: { nodePlacement: { nodeId: node.id } },
+      'work:C9:elsewhere': { nodePlacement: { nodeId: 'node_other' } },
+      'work:C9:main': {},
     };
-    expect(await says([before])).toBe(true);
-    expect(await says(others)).toBe(true);
-    expect(await says(others.slice(1))).toBe(false);
+    setNodeCardLookup((key) => cards[key]);
+    const names = async (...keys: string[]) => {
+      const peer = await login(node, { liveTurns: keys.map((sessionKey) => ({ sessionKey, turnId: 'turn-before' })) });
+      expect((await peer.next()).type).toBe('pong');
+      return peer;
+    };
+    try {
+      const first = await names(SESSION, 'work:C9:elsewhere', 'work:C9:main', 'work:C9:nobody');
+      expect(host.heldTurnsOf(SESSION)).toEqual(['turn-before']);
+      for (const other of ['work:C9:elsewhere', 'work:C9:main', 'work:C9:nobody']) {
+        expect(host.hasLiveChildFor(other)).toBe(false); // not a card of this node: nothing is held by naming it
+      }
+      first.socket.terminate();
+      await waitFor(() => !main.services.hub.isOnline(node.id));
+      expect(host.heldTurnsOf(SESSION)).toEqual(['turn-before']);
+
+      const second = await names(SESSION); // the same turn again is one hold
+      second.send({ type: 'turn-ended', sessionKey: SESSION, turnId: 'turn-before', cleared: false });
+      await settled(second);
+      expect(host.heldTurnsOf(SESSION)).toEqual(['turn-before']);
+      second.send({ type: 'turn-ended', sessionKey: SESSION, turnId: 'turn-before', cleared: true });
+      await settled(second);
+      expect(host.hasLiveChildFor(SESSION)).toBe(false);
+
+      // An unconfirmed end says so too, for a turn no hello named (a full list leaves some out).
+      second.send({ type: 'turn-ended', sessionKey: SESSION, turnId: 'turn-late', cleared: false });
+      await settled(second);
+      expect(host.heldTurnsOf(SESSION)).toEqual(['turn-late']);
+      expect(host.releaseHeldSession(SESSION)).toEqual(['turn-late']);
+      const third = await login(node, { liveTurns: [{ sessionKey: SESSION, turnId: 'turn-late' }] });
+      expect((await third.next()).type).toBe('pong');
+      expect(host.hasLiveChildFor(SESSION)).toBe(false); // released by hand stays released
+    } finally {
+      setNodeCardLookup(undefined);
+      host.resetForTests();
+    }
   });
 
   it('by default the release goes to the daemon’s own child registry (confirmRemoteExit)', async () => {
