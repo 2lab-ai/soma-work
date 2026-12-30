@@ -1610,7 +1610,7 @@ describe('a task beside the chat', () => {
     expect(posts()).toEqual(['작업Answer b', '나Go on보내는 중']);
     const { url, body } = last();
     expect(url).toBe('/api/dashboard/session/C0PRIVATE-t1/command');
-    expect(body).toMatchObject({ message: 'Go on', clientRef: body.requestId });
+    expect(body).toMatchObject({ message: 'Go on', clientRef: body.requestId, task: 't1' });
     await last().lose();
     expect(posts()[1]).toContain('보내지 못했습니다');
     $('[data-act="tsResend"]').click();
@@ -1875,6 +1875,32 @@ describe('a task beside the chat', () => {
     $('[data-act="tsResend"]').click();
     await flush();
     expect(last().body).toMatchObject({ message: 'Go on', by: 'U0OTHER' });
+  });
+
+  it('a refusal takes nothing from what another window has written since', async () => {
+    await open(viewOf([task('t1', 'running'), task('t2', 'running')]), memoryOf(), {
+      talks: { t1: { posts: [] }, t2: { posts: [] } },
+    });
+    click('.pt-title[data-task="t1"]');
+    await flush();
+    await write('Go on');
+    const refused = last();
+    click('.pt-title[data-task="t2"]');
+    await flush();
+    const key = Object.keys(localStorage).find((each) => /^soma-project-task:.*:t1$/.test(each)) as string;
+    localStorage.setItem(
+      key,
+      JSON.stringify({ ...JSON.parse(localStorage.getItem(key) as string), text: 'from there' }),
+    );
+    await refused.answer(409, { error: 'full' });
+    expect(JSON.parse(localStorage.getItem(key) as string)).toMatchObject({ text: 'Go on\n\nfrom there', sending: [] });
+  });
+
+  it('one that had arrived further back than what is shown here is over', async () => {
+    await openOne({ posts: [said('z')] });
+    await write('Go on');
+    await last().answer(200, { ok: true, recorded: true });
+    expect(posts().join()).not.toContain('Go on');
   });
 
   it('a refusal the browser has no room to note loses nothing at a reload', async () => {

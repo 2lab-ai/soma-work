@@ -214,9 +214,12 @@ describe('SlackHandler — a project’s task', () => {
       ['another task has the thread', { task: 'task_b' }],
       ['another question is asked', { question: 'turn-0:1' }],
       ['the answer it goes on from is not the last', { after: 'turn-9' }],
+      ['its question was answered', { question: 'turn-5:' }],
     ])('%s: it does not, and the thread says so', async (_name, meantFor) => {
       resetInstructionProgressForTests();
-      session.actionPanel = asked('turn-1');
+      // The turn that asked keeps its number after the answer.
+      session.actionPanel =
+        'question' in meantFor && meantFor.question === 'turn-5:' ? { questionTurnId: 'turn-5' } : asked('turn-1');
       await handler.handleMessage(message({ meantFor, dashboardClientRef: 'pj-0a1b2c' }), say);
       expect(turn).not.toHaveBeenCalled();
       expect(told()).toEqual([expect.stringContaining('전하지 않았습니다')]);

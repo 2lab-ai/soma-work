@@ -398,6 +398,9 @@ async function tsPost(taskId, key, item) {
     if (r.data.answer === 'thread') {
       tsDrop(taskId, item);
       pjToast({ title: '답은 이 작업의 Slack 스레드에 있습니다', tone: 'success', duration: 6000 });
+    } else if (r.data.recorded) {
+      // It had arrived, maybe further back than what is shown here.
+      tsDrop(taskId, item);
     } else {
       item.state = r.data.pendingApproval ? 'held' : 'sent';
       // What the server has said yes to is its own. One that waits for a word may come back with a no.
@@ -439,7 +442,9 @@ function tsGiveBack(taskId, item, why) {
   // In one: a browser that is full keeps what it had.
   _ts.sending[taskId] = (_ts.sending[taskId] || []).filter(function (s) { return s !== item; });
   tsStore(taskId, function (kept) {
-    kept.text = text;
+    // Written in another window since: it stays, after this.
+    var there = kept.text && kept.text !== draft.text && kept.text !== item.text ? kept.text : '';
+    kept.text = there ? tsBoth(text, there) : text;
     kept.sending = kept.sending.filter(function (s) { return s.id !== item.id; });
   });
   tsPaint();

@@ -298,8 +298,8 @@ describe('a task of a project, read beside its chat', () => {
     } as never);
     const { body } = await read('task_1', OTHER);
     expect(body.waiting).toEqual([
-      { ref: 'w-1', text: 'w-1', name: OWNER },
-      { ref: 'w-2', text: 'w-2', name: OWNER, state: 'paused' },
+      { text: 'w-1', name: OWNER },
+      { text: 'w-2', name: OWNER, state: 'paused' },
     ]);
     expect((await read()).body.waiting[0]).toEqual({ ref: 'w-1', text: 'w-1' });
     expect(body.held).toEqual([{ ref: 'pj-1', state: 'refused' }]);
@@ -413,6 +413,16 @@ describe('a task of a project, read beside its chat', () => {
       expect((await send({ clientRef: 'pj-0017' }))[0]).toBe(409);
     });
 
+    it('its number is its sender’s: on somebody else’s words it says nothing, and they do not see it', async () => {
+      ask('a', { userId: OTHER, clientRef: 'pj-0019' });
+      ask('b', { clientRef: 'pj-0020' });
+      expect((await read()).body.posts.map(({ ref }: { ref?: string }) => ref)).toEqual([undefined, 'pj-0020']);
+      expect(await send({ clientRef: 'pj-0020' })).toEqual([200, { ok: true, recorded: true }]);
+      expect(taken).not.toHaveBeenCalled();
+      expect(await send({ clientRef: 'pj-0019' })).toEqual([200, { ok: true }]);
+      expect(taken).toHaveBeenCalledTimes(1);
+    });
+
     it('from two windows at once under one number, it is given once', async () => {
       const progress = await import('../instruction-progress');
       let go = () => {};
@@ -506,7 +516,7 @@ describe('a task of a project, read beside its chat', () => {
 
     it('again, long after its answer was lost: it is not given twice', async () => {
       ask('a', { clientRef: 'pj-0022' });
-      expect(await send({ clientRef: 'pj-0022', requestId: 'pj-0022aa' })).toEqual([200, { ok: true }]);
+      expect(await send({ clientRef: 'pj-0022', requestId: 'pj-0022aa' })).toEqual([200, { ok: true, recorded: true }]);
       const states = new Map([
         ['pj-0033', 'asked'],
         ['pj-0044', 'refused'],

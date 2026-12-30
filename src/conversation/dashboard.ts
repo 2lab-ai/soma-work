@@ -2280,7 +2280,7 @@ async function sentAlready(
   session: ConversationSession,
   ref: string,
   sender: string | undefined,
-): Promise<{ ok: true; pendingApproval?: true; answer?: 'thread' } | undefined> {
+): Promise<{ ok: true; pendingApproval?: true; answer?: 'thread'; recorded?: true } | undefined> {
   const held = sender ? heldSendsOf(key, sender).find((each) => each.ref === ref) : undefined;
   if (held?.state === 'asked') return { ok: true, pendingApproval: true };
   // Its owner's yes is no receipt: whether it went in is asked below, once it had the time to.
@@ -2301,7 +2301,9 @@ async function sentAlready(
   if (id && !turns && isConversationUnreadable(id)) {
     throw new InstructionRefusedError(503, '저장된 대화를 읽지 못해서 보내지 않았습니다. 잠시 뒤 다시 보내 주세요');
   }
-  return turns?.some((turn) => turn.clientRef === ref) ? { ok: true } : undefined;
+  // A number is its sender's: the same one on somebody else's words says nothing of these.
+  const theirs = turns?.some((turn) => turn.clientRef === ref && (!sender || !turn.userId || turn.userId === sender));
+  return theirs ? { ok: true, recorded: true } : undefined;
 }
 
 /**

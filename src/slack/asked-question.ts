@@ -5,8 +5,9 @@ import type { ConversationSession } from '../types';
  * again are another question: an answer that waited for somebody's word belongs to the one it was given to.
  */
 export function askedQuestionOf(session: ConversationSession | undefined): string | undefined {
-  const { pendingChoice, questionTurnId } = session?.actionPanel ?? {};
-  const turnId = pendingChoice?.turnId ?? questionTurnId;
+  const { pendingChoice, questionTurnId, pendingQuestion } = session?.actionPanel ?? {};
+  // The turn's number outlives its question.
+  const turnId = pendingChoice?.turnId ?? (pendingQuestion ? questionTurnId : undefined);
   return turnId ? `${turnId}:${pendingChoice?.createdAt ?? ''}` : undefined;
 }
 

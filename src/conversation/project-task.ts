@@ -60,7 +60,7 @@ export interface TaskPost {
   added?: string;
   /** Names of the files that came with it. */
   files?: string[];
-  /** The number the page gave it when it sent it. */
+  /** The number the page gave it when it sent it: for who sent it. */
   ref?: string;
   /** The task stopped before the model had it. */
   undelivered?: true;
@@ -186,7 +186,7 @@ function postOf(turn: ConversationTurn, viewer: ProjectViewer, follows: boolean,
     ...(order ? { fromChat: true as const } : {}),
     ...(order?.added ? { added: order.added } : {}),
     ...(turn.attachments?.length ? { files: turn.attachments.map(({ name }) => name) } : {}),
-    ...(turn.clientRef ? { ref: turn.clientRef } : {}),
+    ...(turn.clientRef && turn.userId === viewer.userId ? { ref: turn.clientRef } : {}),
   };
 }
 
@@ -248,7 +248,7 @@ export function standingOf(viewer: ProjectViewer, project: Project, record: Proj
   const ask = askOf(live, viewer);
   const waiting = (card.followups?.items ?? []).map(
     ({ clientRef, text, state, files, authorId = session.ownerId }) => ({
-      ...(clientRef ? { ref: clientRef } : {}),
+      ...(clientRef && authorId === viewer.userId ? { ref: clientRef } : {}),
       text: orderParts(text)?.words ?? text,
       ...(files.length ? { files } : {}),
       ...(authorId && authorId !== viewer.userId ? { name: ownerNameOf(authorId) } : {}),
