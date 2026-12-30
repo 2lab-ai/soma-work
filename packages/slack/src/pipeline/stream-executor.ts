@@ -790,7 +790,7 @@ interface StreamExecutorDeps {
    * message read in it or before it is carried for good (06 §6.12). Fired whether the turn ends the run or asks a
    * question; never for a host command that ran no turn. A throw is swallowed.
    */
-  onTurnCompleted?: (args: { sessionKey: string; turnEpoch?: number; byOwner?: true }) => void;
+  onTurnCompleted?: (args: { sessionKey: string; turnEpoch?: number }) => void;
 }
 
 interface StreamExecuteParams {
@@ -3449,15 +3449,6 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
           this.deps.onTurnCompleted?.({
             sessionKey,
             ...(turnEpochToken !== undefined ? { turnEpoch: turnEpochToken } : {}),
-            // The owner's own words were answered by the model — not a guest's, a host turn, nor a local command (`/cost`,
-            // the `/compact` put in front of them).
-            ...(params.isUserInput === true &&
-            params.hostTurn !== true &&
-            params.actorUnknown !== true &&
-            user === session.ownerId &&
-            !isSlashCommand
-              ? { byOwner: true as const }
-              : {}),
           });
         } catch (error) {
           this.logger.warn('onTurnCompleted hook failed', {

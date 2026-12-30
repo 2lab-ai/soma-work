@@ -111,6 +111,8 @@ import { getAvailablePersonas, PromptBuilder } from './prompt-builder';
 import { resolveNodeDispatch } from './remote-node-dispatch';
 import {
   bindPendingPlacementRepo,
+  cardNodeState,
+  cardNodeWait,
   fallBackToMain,
   nodeOfflineFallbackText,
   nodeRunStarted,
@@ -525,6 +527,9 @@ const PREVIOUS_CLI_KILL_WAIT_MS = 2_000;
  * its control-loss grace (10 s). The turn waits that long; it never starts while the node has not confirmed.
  */
 const PREVIOUS_REMOTE_CLI_KILL_WAIT_MS = 20_000;
+
+/** How often a turn that waits for its card's node looks again (ms). */
+const CARD_NODE_LOOK_MS = 500;
 
 /**
  * #1531 — the llmux tenant key a node card's turn is metered to: its owner's own (R7). The LLM proxy fixes the turn's
@@ -1664,6 +1669,35 @@ export class ClaudeHandler implements TurnSteeringPort {
   }
 
   /**
+   * Every node is offline when this host has just started, until its agent reconnects: a node card's turn that starts
+   * before that waits for its node here, in its own slot — a stop, `/new`, a close and a restart find it as any turn that
+   * is starting. When the wait is over the dispatch says what is wrong, as ever. A CLI that an earlier process of this
+   * host left on the node is waited for as one of ours ({@link awaitPreviousRunEnd}), and never run beside. False: the
+   * turn was stopped meanwhile.
+   */
+  private async awaitCardNode(session: ConversationSession, sessionKey: string, signal?: AbortSignal, run?: RunHandle) {
+    const first = cardNodeWait(session, sessionKey);
+    if (!first) return true;
+    const start = performance.now();
+    const stopped = () => signal?.aborted === true || run?.abandoned === true;
+    let why: ReturnType<typeof cardNodeWait> = first;
+    let oldCliSince: number | undefined;
+    const aborted = new Promise<void>((resolve) => signal?.addEventListener('abort', () => resolve(), { once: true }));
+    while (why && !stopped()) {
+      oldCliSince = why === 'old-cli' ? (oldCliSince ?? performance.now()) : undefined;
+      if (oldCliSince !== undefined && performance.now() - oldCliSince >= PREVIOUS_REMOTE_CLI_KILL_WAIT_MS) break;
+      await Promise.race([aborted, new Promise((resolve) => setTimeout(resolve, CARD_NODE_LOOK_MS))]);
+      why = cardNodeWait(session, sessionKey);
+    }
+    const result = stopped() ? 'stopped' : (why ?? cardNodeState(session));
+    const waitedMs = Math.round(performance.now() - start);
+    this.logger.info('A turn waited for its card’s node', { sessionKey, waitedMs, for: first, result });
+    if (stopped()) return false;
+    if (why) throw new PreviousCliStillRunningError(sessionKey);
+    return true;
+  }
+
+  /**
    * #1473 — close a turn's query, bounded. Its own `return()` ends the CLI's input and waits a while for it to exit; a
    * close that fails or does not finish within `QUERY_CLOSE_MS` did not close, and this query's CLI is signalled
    * through the process registry (not the turn's controller: its reason is the turn's). A CLI that outlives that is
@@ -1804,6 +1838,10 @@ export class ClaudeHandler implements TurnSteeringPort {
       // issuance cannot pair this key with a different daemon's URL.
       // #1531 — a node card's calls are metered to the card's owner, whoever spoke this turn (R7), and never to the
       // shared key: no owner, or no key of the owner's, and the turn does not start (review round 1 of #1549).
+      // Before the gate, and nothing awaited in between: a node back from a restart of this host, no CLI of it left there.
+      if (session?.nodePlacement && sessionKey) {
+        if (!(await this.awaitCardNode(session, sessionKey, abortController?.signal, run))) return;
+      }
       // #1534 (V5.4) — the dispatch gate: a placed card's turn goes to its node only with `remoteNodes.dispatch` on and
       // an admin's placement; otherwise it does not start (never here instead). No placement: local, as always.
       // RN-9 (#1540) — with the host's live cards: one live card per checkout of a node at a time.
@@ -2501,6 +2539,11 @@ export class ClaudeHandler implements TurnSteeringPort {
             }
             if (session) {
               adoptSdkSessionId(session, message.session_id);
+              // The turn opened: the prompt that names a cut turn's subagents is with the model.
+              if (session.cutAgents) {
+                session.cutAgents = undefined;
+                this.sessionRegistry.saveSessions();
+              }
               if (audioToCharge > 0 && (raw.parent_tool_use_id === undefined || raw.parent_tool_use_id === null)) {
                 chargeAudio(session, message.session_id, audioToCharge);
                 audioToCharge = 0;

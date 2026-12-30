@@ -17,7 +17,6 @@ import {
   type AgentRegistry,
   agentById,
   applyAgentEvent,
-  formatStoppedAgents,
   loseRunningAgents,
   sanitizeAgentRegistry,
   stampWorkLogAgent,
@@ -267,16 +266,20 @@ describe('agent registry — an agent SendMessage resumed after it was stopped (
     expect(stoppedAgentsOf(h.agents)).toEqual([{ n: 1, taskId: 'task_a', description: 'llmux prompts refactor' }]);
   });
 
-  it('with those an earlier boot had still to name: each once, the newest eight, a damaged list ignored', () => {
-    const before = Array.from({ length: 9 }, (_, i) => ({ n: i, taskId: `task_${i}` }));
+  it('with those an earlier boot had still to name: each once, the newest eight, whatever the file says', () => {
+    const before = Array.from({ length: 9 }, (_, i) => ({ n: i + 1, taskId: `task_${i}` }));
     expect(stoppedAgentsOf(undefined, before).map((a) => a.taskId)).toEqual(before.slice(1).map((a) => a.taskId));
-    const reg = { nextN: 2, agents: [{ id: 'x', n: 1, taskId: 'task_1', status: 'running' }] } as any;
+    const reg = { nextN: 2, agents: [{ id: 'x', n: 2, taskId: 'task_1', status: 'running' }] } as any;
     expect(stoppedAgentsOf(reg, before.slice(0, 2)).map((a) => a.taskId)).toEqual(['task_0', 'task_1']);
-    expect(stoppedAgentsOf(reg, [null, { n: 1 }, 'x']).map((a) => a.taskId)).toEqual(['task_1']);
+    const damaged = [
+      null,
+      'x',
+      { n: 1 },
+      { n: { toString: null }, taskId: 'b' },
+      { n: 3, taskId: 'c', type: 42, more: 1 },
+    ];
+    expect(stoppedAgentsOf(undefined, damaged)).toEqual([{ n: 3, taskId: 'c' }]);
     expect(stoppedAgentsOf(undefined, 'broken')).toEqual([]);
-    const odd = stoppedAgentsOf(undefined, [{ n: 1, taskId: 'task_a', type: 42, description: {}, more: 'x' }]);
-    expect(odd).toEqual([{ n: 1, taskId: 'task_a' }]);
-    expect(formatStoppedAgents(odd)).toEqual(['- A1 — agent ID task_a']);
   });
 
   it('a completed or failed agent is not revived by a late start', () => {

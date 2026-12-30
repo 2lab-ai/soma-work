@@ -7,6 +7,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetAdminUsersCache } from '../../../admin-utils';
+import { setUserNodeDirectory } from '../../../remote-node-placement';
 import { setRemoteNodesConfig } from '../../../remote-nodes-config';
 import { AgentReleaseHandler } from '../agent-release-handler';
 import type { CommandContext } from '../types';
@@ -64,6 +65,29 @@ describe('agent release', () => {
   it('dispatch off: not a command', () => {
     setRemoteNodesConfig({ registration: true, publicUrl: 'https://soma.example.com' });
     expect(handler().canHandle('agent release')).toBe(false);
+  });
+
+  it('the turns an earlier process left on the node are seen, recorded and released too', async () => {
+    held.clear();
+    let left = ['turn-before'];
+    setUserNodeDirectory({
+      leftBehind: (key: string) => (key === 'work:C1:1.1' ? left : []),
+      releaseLeftBehind: () => left.splice(0),
+    } as any);
+    try {
+      const c = ctx(ADMIN);
+      auditOk = false;
+      await handler().execute(c);
+      expect(left).toEqual(['turn-before']); // no record, no release
+      auditOk = true;
+      await handler().execute(c);
+      expect(audits[audits.length - 1]).toMatchObject({ session: 'work:C1:1.1', reason: 'turn-before' });
+      expect(left).toEqual([]);
+      expect(replyOf(c)).toContain('턴 1개');
+    } finally {
+      left = [];
+      setUserNodeDirectory(undefined);
+    }
   });
 
   it('an admin releases the thread’s held session, recorded first', async () => {

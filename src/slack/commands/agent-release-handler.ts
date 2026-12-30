@@ -14,6 +14,7 @@
 import { isAdminUser } from '../../admin-utils';
 import { getClaudeChildProcessRegistry } from '../../agent-runtime/claude-child-process-registry';
 import { Logger } from '../../logger';
+import { userNodeDirectory } from '../../remote-node-placement';
 import { isNodeDispatchOn } from '../../remote-nodes-config';
 import type { CommandContext, CommandHandler, CommandResult } from './types';
 
@@ -66,7 +67,9 @@ export class AgentReleaseHandler implements CommandHandler {
       return { handled: true };
     }
     const sessionKey = this.keyOf(ctx.channel, ctx.threadTs);
-    const turns = this.registry.heldTurnsOf(sessionKey);
+    // Those of this process, and those an earlier one left on the node (`cardNodeWait`).
+    const nodes = userNodeDirectory();
+    const turns = [...this.registry.heldTurnsOf(sessionKey), ...(nodes?.leftBehind?.(sessionKey) ?? [])];
     if (turns.length === 0) {
       await reply('이 카드에는 노드의 종료 확인을 기다리며 붙들린 세션이 없습니다.');
       return { handled: true };
@@ -84,7 +87,7 @@ export class AgentReleaseHandler implements CommandHandler {
       await reply('❌ 감사 기록을 남기지 못해 풀지 않았습니다.');
       return { handled: true };
     }
-    const released = this.registry.releaseHeldSession(sessionKey);
+    const released = this.registry.releaseHeldSession(sessionKey).concat(nodes?.releaseLeftBehind?.(sessionKey) ?? []);
     logger.warn('A held session was released by hand', { sessionKey, turns: released, by: ctx.user });
     await reply(
       `✅ 노드의 종료 확인을 기다리던 이 카드의 세션을 풀었습니다 (턴 ${released.length}개). ` +

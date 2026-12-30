@@ -186,6 +186,48 @@ async function runBoot(b: ReturnType<typeof boot>): Promise<void> {
 
 const texts = (postMessage: any) => postMessage.mock.calls.map((c: any[]) => ({ ts: c[0].thread_ts, text: c[0].text }));
 
+describe('the subagents of a cut turn, when a second restart cuts its resume before it opened', () => {
+  const agents = { nextN: 2, agents: [{ id: 'a', n: 1, taskId: 'task_a', status: 'running', startedAt: 1 }] };
+  const named = (registry: SessionRegistry) =>
+    registry.getCrashRecoveredSessions().find((r) => r.threadTs === 'ts-cut')?.stoppedAgents;
+  const cutAgents = () =>
+    JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8')).find((s: any) => s.threadTs === 'ts-cut').cutAgents;
+
+  it('the next boot still names them; after a turn that was not cut nobody does', () => {
+    writePreviousRun({ graceful: true });
+    const saved = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8'));
+    saved.find((s: any) => s.threadTs === 'ts-cut').agents = agents;
+    fs.writeFileSync(SESSIONS_FILE, JSON.stringify(saved));
+    const first = new SessionRegistry();
+    first.loadSessions();
+    expect(named(first)).toEqual([{ n: 1, taskId: 'task_a' }]);
+    expect(cutAgents()).toEqual([{ n: 1, taskId: 'task_a' }]); // on disk with the load's own save
+
+    const second = new SessionRegistry();
+    second.loadSessions();
+    expect(named(second)).toEqual([{ n: 1, taskId: 'task_a' }]);
+
+    const cut = second.getSessionByKey(second.getSessionKey('C1', 'ts-cut')) as ConversationSession;
+    // The turn ended, and the bot was stopped: an idle session is stamped too.
+    Object.assign(cut, { activityState: 'idle', shutdownNotificationSent: true, wasWorkingAtShutdown: false });
+    second.saveSessions();
+    const third = new SessionRegistry();
+    third.loadSessions();
+    third.saveSessions();
+    expect(cutAgents()).toBeUndefined();
+  });
+
+  it('/new: they were the old conversation’s', () => {
+    writePreviousRun({ graceful: true });
+    const registry = new SessionRegistry();
+    registry.loadSessions();
+    const cut = registry.getSessionByKey(registry.getSessionKey('C1', 'ts-cut')) as ConversationSession;
+    cut.cutAgents = [{ n: 1, taskId: 'task_a' }];
+    registry.resetSessionContext('C1', 'ts-cut');
+    expect(cut.cutAgents).toBeUndefined();
+  });
+});
+
 describe('loadSessions — how the previous process ended', () => {
   it('graceful stop: nothing is held, even across a host boot; a record the shutdown could not reach resumes too', () => {
     writePreviousRun({ graceful: true });
@@ -766,22 +808,13 @@ describe('restart notices only where someone must know or act (2026-12-01)', () 
     fs.writeFileSync(SESSIONS_FILE, JSON.stringify(saved));
   }
 
-  /** The person's message holds the session, and its turn ends well a moment later. */
-  const takeOver = (b: ReturnType<typeof boot>, threadTs: string) => {
-    const h = b.handler as any;
-    const message = new AbortController();
-    h.requestCoordinator.setController(b.key(threadTs), message);
-    setTimeout(() => {
-      h.streamExecutor.deps.onTurnCompleted({ sessionKey: b.key(threadTs), byOwner: true });
-      h.requestCoordinator.removeController(b.key(threadTs), message);
-    }, 20);
-  };
-
   it('a person who takes over the next cut turn during the pause gets no notice and no second resume', async () => {
     twoCutTurns(true);
     const b = boot({ hostRebooted: false });
     // The person's message lands during the pause before the second notice: their turn holds the session.
-    vi.spyOn(b.handler as any, 'paceCrashRecovery').mockImplementation(async () => takeOver(b, 'ts-cut2'));
+    vi.spyOn(b.handler as any, 'paceCrashRecovery').mockImplementation(async () => {
+      (b.handler as any).requestCoordinator.setController(b.key('ts-cut2'), new AbortController());
+    });
 
     await runBoot(b);
 
@@ -808,7 +841,7 @@ describe('restart notices only where someone must know or act (2026-12-01)', () 
       pauses++;
       if (pauses === 1) {
         // During the first pause: a person takes over ts-cut2, and the retry is cancelled (their turn replaced it).
-        takeOver(b, 'ts-cut2');
+        (b.handler as any).requestCoordinator.setController(b.key('ts-cut2'), new AbortController());
         const retry = b.registry.getSessionByKey(b.key('ts-retry'))!;
         retry.pendingRetryAt = undefined;
         retry.pendingRetrySessionId = undefined;

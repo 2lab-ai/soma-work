@@ -213,13 +213,13 @@ describe('RN-10a — the hub offers the served agent', () => {
   it('`updating`, the connection ends, the next hello names the served version: updated (done on the ledger)', async () => {
     const node = addNode();
     const peer = await connect(node);
-    const updating = () => main.services.userNodes.updating?.(node.id); // the boot's resumes wait it out
+    const updating = () => main.services.userNodes.updating?.(node.id); // a turn of a node card waits it out
+    expect(updating()).toBe(true); // offered in the same tick as its hello: who sees it online sees this
     await peer.next('update');
-    expect(updating()).toBe(true);
     peer.send({ type: 'updating', version: SERVED });
     await sleep(100);
-    expect(main.services.hub.updateStatusOf(node.id)).toMatchObject({ phase: 'updating' });
     expect(updating()).toBe(true);
+    expect(main.services.hub.updateStatusOf(node.id)).toMatchObject({ phase: 'updating' });
     // While it restarts, a new turn is refused as offline — nothing is sent to it.
     await expect(main.services.hub.openChannel(node.id, TURN)).rejects.toMatchObject({ offline: true });
     await expect(main.services.hub.openChannel(node.id, TURN)).rejects.toBeInstanceOf(HubRefusedError);
@@ -241,7 +241,6 @@ describe('RN-10a — the hub offers the served agent', () => {
     peer.send({ type: 'update-failed', version: SERVED, reason: 'hash-mismatch' });
     await sleep(400);
     expect(main.services.hub.updateStatusOf(node.id)).toMatchObject({ phase: 'failed', reason: 'hash-mismatch' });
-    expect(main.services.hub.updating(node.id)).toBe(false);
     expect(peer.frames.filter((f) => f.type === 'update')).toHaveLength(1);
     expect(audits().map((a) => `${a.outcome}:${a.reason ?? ''}`)).toEqual([
       'offered:from 0.5.0',

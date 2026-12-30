@@ -77,10 +77,9 @@ export class ClaudeChildProcessRegistry {
    * Remote children whose exit the node never confirmed (lost or silent channel, unanswered SIGKILL, a node that could
    * not confirm its cleanup). Each holds its session — live to `hasLiveChildFor` and `waitForSessionExit` — until
    * `confirmRemoteExit` names it; time never releases it. Nothing can be signalled there any more, so `killSession`,
-   * `killOwned` and `drain` pass them by. A turn an earlier process gave the node has no child here: a key of its own
-   * ({@link holdRemoteTurn}).
+   * `killOwned` and `drain` pass them by.
    */
-  private readonly held = new Map<object, { readonly sessionKey?: string; readonly turnId?: string }>();
+  private readonly held = new Map<TrackedClaudeProcess, { readonly sessionKey?: string; readonly turnId?: string }>();
   /**
    * Node confirmations that came before the exit they confirm (sessionKey → turn ids): the exit, when it comes
    * unconfirmed, finds its confirmation here and holds nothing — order-independent release. A confirmation is kept only
@@ -279,14 +278,6 @@ export class ClaudeChildProcessRegistry {
     // so an unconfirmed exit of that turn that comes later holds nothing.
     this.keepEarlyConfirmation(sessionKey, turnId);
     return false;
-  }
-
-  /**
-   * A node names a turn live that an earlier process of this host gave it: its CLI may be at work there. It holds the
-   * session as an unconfirmed exit of our own does, until the node confirms it or a person releases it.
-   */
-  holdRemoteTurn(sessionKey: string, turnId: string): void {
-    this.held.set({}, { sessionKey, turnId });
   }
 
   /** #1546 — the turns whose unconfirmed remote exits hold `sessionKey` now. */

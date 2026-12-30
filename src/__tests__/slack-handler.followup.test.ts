@@ -1744,6 +1744,32 @@ describe('SlackHandler — follow-up queue host', () => {
     expect(goalDriver).toHaveBeenCalledTimes(1);
   });
 
+  // A node card's turn waits for its node inside the turn, silent for up to 90 s — the initializer's stall threshold.
+  it('a message that meets a turn silent for longer than the stall threshold waits behind it: nothing is stopped or lost', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      let nodeIsBack: (value: unknown) => void = () => {};
+      startWithContinuation.mockImplementationOnce(() => new Promise((resolve) => (nodeIsBack = resolve)));
+      const resume = handler.handleMessage(
+        message({ ts: '1.1', text: '이어서', synthetic: true, routeContext: { autoResume: true } }),
+        say(),
+      );
+      await vi.waitFor(() => expect(startWithContinuation).toHaveBeenCalledTimes(1));
+      vi.setSystemTime(Date.now() + 95_000);
+      await handler.handleMessage(message({ ts: '2.2', text: '이것도 해줘' }), say());
+      expect(initialize).toHaveBeenCalledTimes(1);
+      expect(abortSession).not.toHaveBeenCalled();
+      expect(startWithContinuation).toHaveBeenCalledTimes(1);
+
+      nodeIsBack({ hasPendingChoice: false });
+      await resume;
+      await vi.waitFor(() => expect(startWithContinuation).toHaveBeenCalledTimes(2));
+      expect(String(startWithContinuation.mock.calls[1][0])).toContain('이것도 해줘');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('runs an immediate control live while busy, but queues a command that would dispatch', async () => {
     const { settle } = await startBusyTurn();
 

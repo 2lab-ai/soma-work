@@ -220,13 +220,13 @@ import { getVersionInfo, notifyRelease } from './release-notifier';
 import {
   nodeOwnerNoticeText,
   nodeTurnLinkText,
-  setNodeCardLookup,
   setNodeOwnerNotifier,
   setNodeTurnLinkListener,
 } from './remote-node-dispatch';
 import { sweepNodeGitTokensAtStart } from './remote-node-git-sweep';
 import {
   createNodeRunPlanner,
+  noteNodesCanConnect,
   type PlacementRepoSource,
   setPlacementRepoSource,
   setUserNodeDirectory,
@@ -922,8 +922,6 @@ async function start() {
       settleRebootRecovery: () => settleHostBootRecovery(DATA_DIR),
     });
     timing(`Sessions loaded (${loadedSessions} restored)`);
-    // Before the web server takes a node's connection: its hello may name turns the last process gave it.
-    if (isNodeDispatchOn()) setNodeCardLookup((key) => claudeHandler.getSessionRegistry().getSessionByKey(key));
     if (loadedSessions > 0) {
       logger.info(`Restored ${loadedSessions} sessions from previous run`);
     }
@@ -2231,6 +2229,7 @@ async function start() {
     // Start conversation viewer web server (includes dashboard)
     try {
       await startWebServer();
+      noteNodesCanConnect();
       timing('Conversation viewer web server started');
     } catch (error) {
       logger.warn('Failed to start conversation viewer (non-critical)', error);

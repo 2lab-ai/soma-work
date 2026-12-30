@@ -219,7 +219,7 @@ export class NodeAgentUpdates {
         return;
       }
       case 'updating':
-        // It reconnected while it fetched the bundle ('no-answer'), and went on: it restarts all the same.
+        // Its connection broke while it fetched the bundle ('no-answer'), and it went on: it restarts all the same.
         if (entry.phase !== 'offered' && entry.reason !== 'no-answer') return;
         entry.reason = undefined;
         entry.phase = 'updating';
@@ -237,6 +237,16 @@ export class NodeAgentUpdates {
         this.fail(nodeId, entry, frame.reason);
         return;
     }
+  }
+
+  /**
+   * `nodeId`'s agent may restart into an update: it was offered one, or is installing it — or its connection broke with
+   * the offer unanswered (it fetches on), until an answer would be overdue.
+   */
+  pending(nodeId: string): boolean {
+    const entry = this.entries.get(nodeId);
+    if (entry?.reason === 'no-answer') return this.now() - entry.at < this.timing.answerTimeoutMs;
+    return entry?.phase === 'offered' || entry?.phase === 'updating';
   }
 
   /** What became of `nodeId`'s update, while this host remembers one. */
