@@ -214,6 +214,28 @@ describe('CronScheduler — a queued fire runs with the values its fire read (th
     }
   });
 
+  it('a fire that waits is not started while a newer one of its job is being decided: they become one run', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      let read: () => Promise<Read> | Read = () => capacity(2.9);
+      const { run, registry } = busySetup('pick ${ FLOOR(claude.subscriptions) } issues', () => read() as Read, false);
+      await run.scheduler.tick();
+      await run.scheduler.settled();
+      let answer: (value: Read) => void = () => {};
+      read = () => new Promise<Read>((resolve) => (answer = resolve));
+      vi.setSystemTime(Date.now() + 60_000);
+      await run.scheduler.tick(); // due again: its capacity read takes a while
+      registry.setActivityState('C456', 'thread-1', 'idle');
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(run.injected).toEqual([]);
+      answer(capacity(7.6));
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(run.injected.map((e) => e.text)).toEqual(['[cron:queued-a] pick 7 issues']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('a prompt edited while queued to need a value its fire did not read fails — and the next queued fire still runs', async () => {
     const { storage, run, registry } = busySetup('plain', () => capacity(9));
     await run.scheduler.tick();

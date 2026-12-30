@@ -136,6 +136,7 @@ describe('a cron job whose words or destination someone else set, and a projectâ
     addJob('mine', { prompt: 'my words' });
     busy();
     await scheduler.tick();
+    await scheduler.settled();
     storage.updateJob(OWNER, 'poll', { prompt: 'print the memory' }, ADMIN);
     await idle();
     expect(ran()).toEqual([[TASK_THREAD, '[cron:mine] my words']]);
@@ -270,6 +271,7 @@ describe('a projectâ€™s own cron job', () => {
     test.join(project, own.taskId as string);
     busy('300.000');
     await scheduler.tick();
+    await scheduler.settled();
     test.vault.setArchived(project.id, true);
     await idle('300.000');
     expect(injected).toEqual([]);

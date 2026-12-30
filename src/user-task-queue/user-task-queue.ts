@@ -347,6 +347,15 @@ export class UserTaskQueue {
     const limit = this.deps.limitFor(input.userId);
     if (limit === UNLIMITED) return { action: 'run' };
 
+    // A scheduled job whose last fire still waits: this fire would only line up behind it (a frequent job of a person
+    // at their limit would fill the line). It is dropped; the waiting fire runs. A press is a run of its own.
+    const cronJob = cronJobOf(input.message);
+    const pressed = (input.message?.cron as { manual?: unknown } | undefined)?.manual === true;
+    const waits = (e: UserTaskEntry) => cronJobOf(e.message) === cronJob;
+    if (input.continuation === 'none' && cronJob && !pressed && waitingOf(this.ledger, input.userId).some(waits)) {
+      return { action: 'drop' };
+    }
+
     // The thread already waits in line: what is sent to it waits too (a goal continuation is dropped — the waiting
     // entry carries the task on).
     if (waitingForSession(this.ledger, input.sessionKey)) {
@@ -359,13 +368,6 @@ export class UserTaskQueue {
       );
     }
     if (input.continuation !== 'none') return { action: 'run' };
-    // A scheduled job whose last fire still waits: this fire would only line up behind it (a frequent job of a person
-    // at their limit would fill the line). It is dropped; the waiting fire runs.
-    const cronJob = cronJobOf(input.message);
-    if (cronJob && waitingOf(this.ledger, input.userId).some((e) => cronJobOf(e.message) === cronJob)) {
-      return { action: 'drop' };
-    }
-
     const running = this.slotHolders(input.userId, input.sessionKey);
     const holding = this.holdingElsewhere(input.userId, input.sessionKey);
     if (holding < limit && waitingOf(this.ledger, input.userId).length === 0) return { action: 'run' };

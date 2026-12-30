@@ -185,6 +185,12 @@ describe('UserTaskQueue.gate', () => {
     });
     const other = { ...cron, ts: '7.0', cron: { jobId: 'job-2', jobName: 'weekly' } };
     expect(h.queue.gate(input({ sessionKey: 'C1:7.0', threadTs: '7.0', message: other })).action).toBe('queued');
+    // Nor in the very thread that waits: a job due every minute would run once for each minute the person was busy.
+    const again = input({ sessionKey: 'C1:5.0', threadTs: '5.0', message: { ...cron, ts: '5.1' } });
+    expect(h.queue.gate(again)).toEqual({ action: 'drop' });
+    // Pressed by hand it is a run of its own.
+    const pressed = { ...cron, ts: '5.2', cron: { ...cron.cron, manual: true } };
+    expect(h.queue.gate(input({ sessionKey: 'C1:5.0', threadTs: '5.0', message: pressed })).action).toBe('queued');
   });
 
   it('an admitted replay runs even over the limit', () => {

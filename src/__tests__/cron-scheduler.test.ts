@@ -14,6 +14,7 @@ import {
   resolveModelOverride,
   type SyntheticMessageEvent,
 } from '../cron-scheduler';
+import { HostTurnNotTakenError } from '../host-turn-not-taken';
 import { SessionRegistry } from '../session-registry';
 import { ConversationSession } from '../types';
 import { MODEL_ALIASES, userSettingsStore } from '../user-settings-store';
@@ -256,6 +257,7 @@ describe('CronScheduler — Busy Queue + Idle Drain', () => {
 
     const scheduler = new CronScheduler(deps);
     await scheduler.tick();
+    await scheduler.settled();
 
     expect(injectedMessages).toHaveLength(0);
 
@@ -349,6 +351,8 @@ describe('CronScheduler — Busy Queue + Idle Drain', () => {
         'other',
         'each-minute',
       ]);
+      // A press says so: the person's own line of tasks must not take it for the scheduled one either.
+      expect(injectedMessages.map((m) => m.cron?.manual)).toEqual([true, undefined, undefined, true]);
     } finally {
       vi.useRealTimers();
     }
@@ -393,10 +397,50 @@ describe('CronScheduler — Busy Queue + Idle Drain', () => {
       vi.setSystemTime(Date.now() + 60_000);
       await scheduler.tick();
       await scheduler.settled();
-      expect(sent()).toEqual(['first', 'second']); // in line, each once: both turns are over at once here
+      expect(sent()).toEqual([]); // both joined the ones that wait
       await vi.advanceTimersByTimeAsync(5_000);
-      expect(sent()).toEqual(['first', 'second']);
+      expect(sent()).toEqual(['first', 'second']); // in line, each once
       expect(scheduler.getPendingQueueSize('work:C456:thread-1')).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    'a queued fire',
+    'a fire of an idle card',
+  ])('%s whose slot a person takes at the last moment waits behind them, and runs once', async (which) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const ran: string[] = [];
+      let person = true;
+      const { storage, slot, idle, scheduler } = heldCard(['job', 'next'], async (event) => {
+        // The look said free; the slot is decided later, inside the handler.
+        if (person) {
+          person = false;
+          slot.free = false;
+          throw new HostTurnNotTakenError('work:C456:thread-1');
+        }
+        ran.push(/^\[cron:([^\]]+)\]/.exec(event.text)?.[1] ?? '');
+      });
+      if (which !== 'a queued fire') {
+        slot.free = true;
+        idle();
+      }
+      await scheduler.tick();
+      await scheduler.settled();
+      idle();
+      if (which === 'a queued fire') slot.free = true;
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(ran).toEqual([]);
+      expect(scheduler.getPendingQueueSize('work:C456:thread-1')).toBe(2);
+
+      slot.free = true; // the person's turn is over
+      await vi.advanceTimersByTimeAsync(5_000);
+      // It kept its place in line; from an idle card it joins the line behind a job that queued meanwhile.
+      expect(ran).toEqual(which === 'a queued fire' ? ['job', 'next'] : ['next', 'job']);
+      // Nothing is on record for the try that was not taken.
+      expect(storage.getExecutionHistory('job').map((row) => row.status)).toEqual(['success', 'queued']);
     } finally {
       vi.useRealTimers();
     }
@@ -409,12 +453,72 @@ describe('CronScheduler — Busy Queue + Idle Drain', () => {
         if (/first/.test(event.text)) throw new Error('the dispatch could not be opened: disk full');
       });
       await scheduler.tick();
+      await scheduler.settled();
       idle();
       slot.free = true;
-      await vi.advanceTimersByTimeAsync(1_000);
-      expect(sent()).toEqual(['first', 'second']);
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(sent()).toEqual(['first', 'second', 'third']);
       expect(storage.getExecutionHistory('first')[0]).toMatchObject({ status: 'failed', error: /disk full/ });
-      expect(storage.getExecutionHistory('second')[0]).toMatchObject({ status: 'queued' });
+      expect(storage.getExecutionHistory('second')[0]).toMatchObject({ status: 'success' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a fire that cannot be marked as run fails there and then: it does not run later, and holds up nothing', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { storage, slot, idle, sent, scheduler } = heldCard(['refused', 'next'], async () => {});
+      const mark = vi.spyOn(storage, 'updateLastRun').mockImplementationOnce(() => {
+        throw new Error('disk full');
+      });
+      expect(await scheduler.runJobNow('U123', 'refused')).toMatchObject({ ok: false, message: 'disk full' });
+      mark.mockRestore();
+      await scheduler.runJobNow('U123', 'next');
+      idle();
+      slot.free = true;
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(sent()).toEqual(['next']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('while an error auto-retry of the card is armed nothing takes its slot: neither a waiting fire nor a due one', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { deps, slot, idle, sent, scheduler } = heldCard(['waits', 'due'], async () => {});
+      const card = deps.sessionRegistry.getSessionByKey('work:C456:thread-1')!;
+      await scheduler.runJobNow('U123', 'waits');
+      card.pendingRetryAt = Date.now() + 30_000;
+      idle();
+      slot.free = true;
+      await vi.advanceTimersByTimeAsync(5_000);
+      await scheduler.runJobNow('U123', 'due');
+      expect(sent()).toEqual([]);
+      card.pendingRetryAt = undefined; // the retry ran
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(sent()).toEqual(['waits', 'due']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('a job pointed elsewhere while its fire waits goes where it goes now: its new words never reach the old thread', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { storage, deps, slot, idle, sent, scheduler } = heldCard(['job'], async () => {});
+      const dms: string[] = [];
+      deps.dmSender = async (user, text) => void dms.push(`${user}: ${text}`);
+      await scheduler.tick();
+      await scheduler.settled();
+      storage.updateJob('U123', 'job', { target: 'dm', prompt: 'private words' }, 'U123');
+      idle();
+      slot.free = true;
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(sent()).toEqual([]);
+      expect(dms).toEqual([expect.stringContaining('private words')]);
+      expect(dms[0]).toMatch(/^U123: /);
     } finally {
       vi.useRealTimers();
     }
@@ -429,8 +533,12 @@ describe('CronScheduler — Busy Queue + Idle Drain', () => {
         () => new Promise((resolve) => (end = resolve)),
       );
       await scheduler.tick();
+      await scheduler.settled();
       idle();
       slot.free = true;
+      // Due again before the next look: that fire joins the one that waits, and its own check is over at once.
+      vi.setSystemTime(Date.now() + 60_000);
+      await scheduler.tick();
       await vi.advanceTimersByTimeAsync(1_000);
       expect(sent()).toEqual(['each-minute']);
       slot.free = false;
@@ -506,9 +614,11 @@ describe('CronScheduler — Busy Queue + Idle Drain', () => {
       free = false;
       const stopped = new CronScheduler(deps);
       await stopped.runJobNow('U123', 'meets-a-start');
+      deps.sessionRegistry.setActivityState('C456', 'thread-1', 'working');
+      await stopped.runJobNow('U123', 'meets-a-start'); // this one waits for the idle switch as well
+      expect(stopped.getPendingQueueSize('work:C456:thread-1')).toBe(2);
       stopped.stop();
       free = true;
-      deps.sessionRegistry.setActivityState('C456', 'thread-1', 'working');
       deps.sessionRegistry.setActivityState('C456', 'thread-1', 'idle');
       await vi.advanceTimersByTimeAsync(60_000);
       expect(injectedMessages).toHaveLength(1);
@@ -545,6 +655,7 @@ describe('CronScheduler — Busy Queue + Idle Drain', () => {
 
     const scheduler = new CronScheduler(deps);
     await scheduler.tick();
+    await scheduler.settled();
 
     // Both jobs queued
     expect(scheduler.getPendingQueueSize('work:C456:thread-1')).toBe(2);
@@ -554,10 +665,12 @@ describe('CronScheduler — Busy Queue + Idle Drain', () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(injectedMessages).toHaveLength(1);
 
-    // Set back to working then idle again → drains second job
+    // While that one works the second waits; it goes at the next look after it.
     deps.sessionRegistry.setActivityState('C456', 'thread-1', 'working');
+    await new Promise((resolve) => setTimeout(resolve, 1_100));
+    expect(injectedMessages).toHaveLength(1);
     deps.sessionRegistry.setActivityState('C456', 'thread-1', 'idle');
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await new Promise((resolve) => setTimeout(resolve, 1_100));
     expect(injectedMessages).toHaveLength(2);
   });
 
@@ -607,6 +720,7 @@ describe('CronScheduler — Busy Queue + Idle Drain', () => {
 
     const scheduler = new CronScheduler(deps);
     await scheduler.tick();
+    await scheduler.settled();
     expect(scheduler.getPendingQueueSize('work:C456:thread-1')).toBe(1);
 
     // The turn ends with a question to the user: no turn runs now, so the queued fire runs.
@@ -639,9 +753,16 @@ describe('CronScheduler — Busy Queue + Idle Drain', () => {
     await scheduler.tick();
     expect(scheduler.getPendingQueueSize('work:C456:thread-1')).toBe(1);
 
-    // Simulate session cleanup
-    scheduler.clearPendingQueue('work:C456:thread-1');
-    expect(scheduler.getPendingQueueSize('work:C456:thread-1')).toBe(0);
+    // The card is closed before its turn went idle: no idle hook comes, and nothing of the card is kept.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await scheduler.runJobNow('U123', storage.getAll()[0].name);
+      deps.sessionRegistry.terminateSession('work:C456:thread-1');
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(scheduler.getPendingQueueSize('work:C456:thread-1')).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -1331,6 +1452,7 @@ describe('CronScheduler — Duplicate Root Regression', () => {
 
     const scheduler = new CronScheduler(deps);
     await scheduler.tick();
+    await scheduler.settled();
 
     // Drain on idle
     deps.sessionRegistry.setActivityState('C456', 'thread-1', 'idle');
@@ -1418,7 +1540,9 @@ describe('CronScheduler — run location opt-in (#1665)', () => {
     deps.sessionRegistry.transitionToMain('C456', 'thread-busy', 'default');
     deps.sessionRegistry.setActivityState('C456', 'thread-busy', 'working');
 
-    await new CronScheduler(deps).tick();
+    const scheduler = new CronScheduler(deps);
+    await scheduler.tick();
+    await scheduler.settled();
     deps.sessionRegistry.setActivityState('C456', 'thread-busy', 'idle');
     await new Promise((resolve) => setTimeout(resolve, 10));
 
@@ -1929,6 +2053,7 @@ describe('CronScheduler — a fire lands only in its own session', () => {
 
     const scheduler = new CronScheduler(deps);
     await scheduler.tick();
+    await scheduler.settled();
     expect(scheduler.getPendingQueueSize('work:C456:busy-thread')).toBe(1);
 
     deps.sessionRegistry.setActivityState('C456', 'busy-thread', 'idle');
@@ -2058,6 +2183,7 @@ describe('CronScheduler — manual fires and what a queued fire runs', () => {
     deps.sessionRegistry.setActivityState('C456', 'busy-thread', 'working');
     const scheduler = new CronScheduler(deps);
     await scheduler.tick();
+    await scheduler.settled();
     expect(scheduler.getPendingQueueSize('work:C456:busy-thread')).toBe(2);
 
     storage.removeJob('U123', 'gone-job');
@@ -2083,6 +2209,7 @@ describe('CronScheduler — manual fires and what a queued fire runs', () => {
     deps.sessionRegistry.setActivityState('C456', 'busy-thread', 'working');
     const scheduler = new CronScheduler(deps);
     await scheduler.tick();
+    await scheduler.settled();
 
     storage.updateJob('U123', 'edited-job', { prompt: 'new words' }, 'U123');
     deps.sessionRegistry.setActivityState('C456', 'busy-thread', 'idle');

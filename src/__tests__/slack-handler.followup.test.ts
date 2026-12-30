@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetAdminUsersCache } from '../admin-utils';
 import { getClaudeChildProcessRegistry } from '../agent-runtime/claude-child-process-registry';
+import { HostTurnNotTakenError } from '../host-turn-not-taken';
 
 // No autoskills — keeps the dispatch text free of <invoked_skills> noise.
 vi.mock('../slack/autoskill-fire', () => ({
@@ -3784,12 +3785,66 @@ describe('SlackHandler — follow-up queue host', () => {
       saveError = undefined;
     });
 
+    it('a cron fire that meets a held slot is told so — any other host turn is dropped there, as before', async () => {
+      const { settle } = await startBusyTurn();
+      const fire = { ts: '333.906', synthetic: true, cron: { jobId: 'j1', name: 'job' } } as any;
+      await expect(handler.handleMessage(message(fire), say())).rejects.toThrow(HostTurnNotTakenError);
+      await expect(
+        handler.handleMessage(message({ ts: '333.907', synthetic: true } as any), say()),
+      ).resolves.toBeUndefined();
+      expect(startWithContinuation).toHaveBeenCalledTimes(1);
+      await settle();
+    });
+
+    it('… also when the slot goes in the very tick of its dispatch', async () => {
+      const run = vi.spyOn(handlerAny.followupDispatcher, 'runInitial').mockReturnValue({ status: 'busy' });
+      const fire = { ts: '333.908', synthetic: true, cron: { jobId: 'j1', name: 'job' } } as any;
+      await expect(handler.handleMessage(message(fire), say())).rejects.toThrow(HostTurnNotTakenError);
+      run.mockRestore();
+    });
+
     it('a cron fire whose turn could not be opened fails: its scheduler records it', async () => {
       saveError = new Error('disk full');
+      postSystemMessage.mockImplementationOnce(() => new Promise(() => {})); // the notice may take its time
       const fire = { ts: '333.905', synthetic: true, cron: { jobId: 'j1', name: 'job' } } as any;
       await expect(handler.handleMessage(message(fire), say())).rejects.toThrow('could not be opened');
       expect(startWithContinuation).not.toHaveBeenCalled();
       saveError = undefined;
+    });
+
+    it('a cron fire whose turn ended on an error fails too, unless an auto-retry goes on with it', async () => {
+      const failing = () =>
+        createAgentSession.mockImplementationOnce(() => ({
+          startWithContinuation: vi.fn().mockResolvedValue({ hasPendingChoice: false }),
+          getLastTurnSucceeded: () => false,
+          getRetryAfterMs: () => undefined,
+        }));
+      const fire = (ts: string) => message({ ts, synthetic: true, cron: { jobId: 'j1', name: 'job' } } as any);
+      failing();
+      await expect(handler.handleMessage(fire('333.909'), say())).rejects.toThrow('turn ended without success');
+      failing();
+      registrySession.pendingRetryAt = Date.now() + 30_000;
+      await expect(handler.handleMessage(fire('333.910'), say())).resolves.toBeUndefined();
+      registrySession.pendingRetryAt = undefined;
+      failing(); // any other host turn: as before
+      await expect(
+        handler.handleMessage(message({ ts: '333.911', synthetic: true } as any), say()),
+      ).resolves.toBeUndefined();
+    });
+
+    it('a cron fire is over with its own turn: a message that waited behind it runs on by itself', async () => {
+      const own = deferred<any>();
+      const theirs = deferred<any>();
+      startWithContinuation.mockImplementationOnce(() => own.promise).mockImplementationOnce(() => theirs.promise);
+      const fire = message({ ts: '333.912', synthetic: true, cron: { jobId: 'j1', name: 'job' } } as any);
+      const fired = handler.handleMessage(fire, say());
+      await tick();
+      await handler.handleMessage(message({ ts: '333.913', text: '이것도 해줘' }), say());
+      own.resolve({ hasPendingChoice: false });
+      await fired; // the next turn still runs
+      await vi.waitFor(() => expect(startWithContinuation).toHaveBeenCalledTimes(2));
+      theirs.resolve({ hasPendingChoice: false });
+      await vi.waitFor(() => expect(handler.isHostTurnFree(CHANNEL, registrySession.threadTs)).toBe(true));
     });
 
     // #1474 round 3 (astra): once stored, the answer is kept — a Slack failure after it is not a refusal.
