@@ -1002,7 +1002,12 @@ export class RemoteNodeHub {
       logger.info('Remote node control connection ended', { nodeId: control.nodeId, reason });
     }
     const lost = { lost: opts.cause === 'lost' };
-    for (const pending of [...state.pending.values()]) this.dropPending(state, pending, reason, lost);
+    // An agent that says goodbye to restart into its update had committed to it when the open reached it: it never dials.
+    // That is `updating`, as in `openChannel`, a moment later.
+    for (const pending of [...state.pending.values()]) {
+      const offline = opts.close === 'bye' && this.updating(pending.nodeId);
+      this.dropPending(state, pending, reason, { ...lost, offline });
+    }
     for (const claim of [...state.claimed.values()]) this.abandonClaim(claim, reason, lost);
     // A plain channel's turn ends with it; a resumable turn's link only detaches (the window starts).
     if (opts.cause === 'broken') for (const turn of state.resumables.values()) turn.link.protocolFailed();
@@ -1222,10 +1227,11 @@ export class RemoteNodeHub {
     if (this.updating(nodeId)) {
       return Promise.reject(new HubRefusedError(`node ${nodeId} is updating its agent`, { offline: true }));
     }
-    // The turn looked before its options were built (`cardNodeWait`); a hello since then may name an old CLI of its card.
+    // Every turn looked before its options were built (`cardNodeWait`); a hello since then may name an old CLI of its
+    // card. Refused as offline is: nothing was sent, and nothing of this turn ran.
     if (this.leftBehindOf(request.sessionKey, nodeId).length > 0) {
       return Promise.reject(
-        new HubRefusedError(`node ${nodeId} still runs an earlier turn of ${request.sessionKey}`, { lost: true }),
+        new HubRefusedError(`node ${nodeId} still runs an earlier turn of ${request.sessionKey}`, { offline: true }),
       );
     }
     // RN-10b (review round 1 of #1679, G2) — re-attach tokens are not new turns: at most one per resumable turn (which
@@ -1597,7 +1603,7 @@ export class RemoteNodeHub {
     state: NodeState,
     pending: PendingChannel,
     reason: string,
-    cause?: { readonly lost: boolean },
+    cause?: { readonly lost: boolean; readonly offline?: boolean },
   ): void {
     state.pending.delete(pending.channelId);
     clearTimeout(pending.timer);

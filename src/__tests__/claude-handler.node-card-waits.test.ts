@@ -1,7 +1,7 @@
 /**
  * 2026-12-28 — a deploy cut three node cards. Every node is offline when the host has just started, until its agent
- * reconnects: their resumes were refused, and the cards stood still until a person wrote. A turn of a card on a node
- * waits for that node now, inside the turn, right before the dispatch — whoever it is from:
+ * reconnects: their resumes were refused, and the cards stood still until a person wrote. That resume waits for the node
+ * now, inside its turn, right before the dispatch; no other turn does:
  *
  * - while the nodes come back (90 seconds from when they can connect): for a node that is offline;
  * - at any time: for an agent that restarts into an update, 90 seconds from when it began;
@@ -33,7 +33,7 @@ vi.mock('../auth/query-env-builder', () => ({
 vi.mock('../agent-runtime/claude-code/build-stream-options', () => ({ buildStreamOptions: buildStreamOptionsMock }));
 vi.mock('../remote-node/services', () => ({ getRemoteNodeServices: () => ({ nodeTurns: {} }) }));
 
-import { ClaudeHandler, PreviousCliStillRunningError } from '../claude-handler';
+import { ClaudeHandler } from '../claude-handler';
 import type { McpManager } from '../mcp-manager';
 import {
   noteNodeOfflineBeforeSpawn,
@@ -67,13 +67,13 @@ function card(over: Record<string, unknown> = {}): ConversationSession {
   } as ConversationSession;
 }
 
-/** One turn of the card, and what became of it so far. */
+/** The host's resume of the card's cut turn (`context`: another turn), and what became of it so far. */
 function start(session: ConversationSession, context: object = {}) {
   const handler = new ClaudeHandler({ getPluginManager: () => null } as unknown as McpManager);
   const save = vi.spyOn((handler as any).sessionRegistry, 'saveSessions').mockImplementation(() => {});
   const info = vi.spyOn((handler as any).logger, 'info').mockImplementation(() => {});
   const stop = new AbortController();
-  const slack = { user: 'U1', channel: 'C1', threadTs: '7.1', ...context } as never;
+  const slack = { user: 'U1', channel: 'C1', threadTs: '7.1', autoResume: true, ...context } as never;
   const turn = { ended: false, answer: undefined as unknown, error: undefined as Error | undefined };
   const stream = handler.streamQuery('hi', session, stop, undefined, slack, KEY)[Symbol.asyncIterator]();
   void (async () => {
@@ -128,13 +128,23 @@ afterEach(() => {
   setRemoteNodesConfig({ registration: false });
 });
 
-describe('after a restart a turn of a node card waits for its node', () => {
-  it.each([
-    ['the resume of a cut turn, or a cron job', { ownerOriginated: true }],
-    ['a person', {}],
-    ['a host turn', { actorUnknown: true }],
-  ])('%s: nothing is built while the node is away; one turn once it is back', async (_who, context) => {
-    const { turn, waited } = start(card(), context);
+/** A person's message, a cron job, a goal's turn: not the host's resume of a cut turn. */
+const ANOTHER = { autoResume: undefined };
+
+describe('after a restart the resume of a node card’s cut turn waits for its node', () => {
+  it('no other turn does: a person’s message, a cron job, a goal is refused at once, as ever', async () => {
+    const { turn, waited } = start(card(), ANOTHER);
+    await pass(0);
+    expect(turn.error?.message).toContain('노드가 오프라인입니다');
+    expect(waited()).toEqual([]);
+    node = { online: true, restartsSince: performance.now() };
+    expect(start(card(), ANOTHER).turn.ended).toBe(false);
+    await pass(0);
+    expect(started()).toBe(1); // the hub says that the agent restarts, as ever
+  });
+
+  it('nothing is built while the node is away; one turn once it is back', async () => {
+    const { turn, waited } = start(card());
     await pass(30 * SECOND);
     expect(buildStreamOptionsMock).not.toHaveBeenCalled();
     node.online = true;
@@ -229,13 +239,26 @@ describe('after a restart a turn of a node card waits for its node', () => {
     expect(buildStreamOptionsMock).not.toHaveBeenCalled();
   });
 
-  it('a card that never ran on its node does not wait: it goes back to the main host, as ever', async () => {
+  it('the host may have died before the CLI’s first word pinned the card: its resume waits, then goes to the main host', async () => {
     setNodeRunLine({ handOff: () => true, started: () => {} } as any);
     const session = card();
     (session.nodePlacement as any).pinnedAt = undefined;
     const { turn, waited } = start(session);
-    await pass(0);
+    await pass(90 * SECOND - 1);
+    expect(turn.ended).toBe(false);
+    expect(session.nodePlacement).toBeDefined();
+    await pass(1 * SECOND);
     expect(turn.error?.message).toContain('메인');
+    expect(session.nodePlacement).toBeUndefined();
+    expect(waited()).toMatchObject([{ for: 'offline', result: 'never ran there' }]);
+  });
+
+  it('another turn of such a card goes back to the main host at once, as ever', async () => {
+    setNodeRunLine({ handOff: () => true, started: () => {} } as any);
+    const session = card();
+    (session.nodePlacement as any).pinnedAt = undefined;
+    const { waited } = start(session, ANOTHER);
+    await pass(0);
     expect(session.nodePlacement).toBeUndefined();
     expect(waited()).toEqual([]);
   });
@@ -297,8 +320,9 @@ describe('a CLI that an earlier process of this host left on the node', () => {
     const { turn } = start(session);
     await pass(5 * SECOND);
     node.online = false;
-    await pass(20 * SECOND);
-    expect(turn.error).toBeInstanceOf(PreviousCliStillRunningError);
+    await pass(90 * SECOND);
+    expect(turn.error).toBeDefined();
+    expect(started()).toBe(0);
     expect(session.nodePlacement).toBeDefined();
     expect(handOff).not.toHaveBeenCalled();
   });
@@ -313,14 +337,22 @@ describe('a CLI that an earlier process of this host left on the node', () => {
     expect(started()).toBe(1);
   });
 
-  it('still there 20 seconds after it was first seen: the turn fails with that reason, and starts nothing', async () => {
+  it('no other turn waits for it: the hub refuses that one at once (hub.test.ts)', async () => {
+    node = { online: true, leftBehind: ['turn-before'] };
+    const { waited } = start(card(), ANOTHER);
+    await pass(0);
+    expect(started()).toBe(1);
+    expect(waited()).toEqual([]);
+  });
+
+  it('still there 20 seconds after it was first seen: the resume is left to the auto-retry, and starts nothing', async () => {
     const { turn, waited } = start(card());
     await pass(60 * SECOND);
     node = { online: true, leftBehind: ['turn-before'] };
     await pass(20 * SECOND - 1);
     expect(turn.ended).toBe(false);
     await pass(1 * SECOND);
-    expect(turn.error).toBeInstanceOf(PreviousCliStillRunningError);
+    expect(isNodeConnectionLost(turn.error?.message ?? '')).toBe(true);
     expect(buildStreamOptionsMock).not.toHaveBeenCalled();
     expect(waited()).toMatchObject([{ for: 'offline', result: 'old-cli' }]);
   });
@@ -331,11 +363,11 @@ describe('a node that goes away between the gate and the channel', () => {
     ['a pinned card', {}, true],
     ['a card from before the pin that ran on its node', { sessionId: 'node-cli', pinnedAt: undefined }, true],
     ['a card that never ran there: it goes back to the main host', { pinnedAt: undefined }, false],
-  ])('%s', async (_which, { pinnedAt = _which === 'a pinned card' ? 1 : undefined, ...over }: any, lost) => {
+  ])('%s', async (which, { pinnedAt: _pin, ...over }: any, lost) => {
     setNodeRunLine({ handOff: () => true, started: () => {} } as any);
     node.online = true;
     const session = card(over);
-    (session.nodePlacement as any).pinnedAt = pinnedAt;
+    (session.nodePlacement as any).pinnedAt = which === 'a pinned card' ? 1 : undefined;
     queryMock.mockImplementation(() =>
       (async function* () {
         noteNodeOfflineBeforeSpawn(KEY);
@@ -347,12 +379,38 @@ describe('a node that goes away between the gate and the channel', () => {
     expect(isNodeConnectionLost(turn.error?.message ?? '')).toBe(lost); // the retry takes a lost connection, and waits
     expect(session.nodePlacement !== undefined).toBe(lost);
   });
+
+  it('any other turn ends on the error it is: the retry would send the resume’s words, not its own', async () => {
+    node.online = true;
+    queryMock.mockImplementation(() =>
+      (async function* () {
+        noteNodeOfflineBeforeSpawn(KEY);
+        throw new Error('the remote channel closed before the CLI exited (node node_a is not online)');
+      })(),
+    );
+    const { turn } = start(card(), ANOTHER);
+    await pass(0);
+    expect(turn.error?.message).toBe('the remote channel closed before the CLI exited (node node_a is not online)');
+  });
 });
 
 describe('the subagents a cut turn left (`cutAgents`)', () => {
   const cutAgents = [{ n: 1, taskId: 'task_a' }];
 
-  it('leave the file when the CLI has read the prompt that names them, not before', async () => {
+  /** The SDK's answer, but for a result that says the turn failed. */
+  const failsOnce = () => {
+    const answer = queryMock.getMockImplementation() as (input: unknown) => AsyncIterable<any>;
+    queryMock.mockImplementationOnce((input: unknown) =>
+      (async function* () {
+        for await (const frame of answer(input)) {
+          yield frame.type === 'result' ? { ...frame, subtype: 'error_during_execution', is_error: true } : frame;
+        }
+      })(),
+    );
+  };
+
+  it('leave the file when the CLI has read the prompt that names them, not before, however the turn ends', async () => {
+    failsOnce();
     const session = card({ cutAgents });
     const { save } = start(session);
     await pass(10 * SECOND);
@@ -372,7 +430,11 @@ describe('the subagents a cut turn left (`cutAgents`)', () => {
     const session = card({ cutAgents });
     let go: () => void = () => {};
     const drained = new Promise<void>((resolve) => (go = resolve));
-    before = [{ type: 'system', subtype: 'task_notification', task_id: 'task_a', status: 'stopped' }, INIT];
+    before = [
+      { type: 'command_lifecycle', command_uuid: 'of-the-last-run', state: 'started', session_id: 'sess-1' },
+      { type: 'system', subtype: 'task_notification', task_id: 'task_a', status: 'stopped' },
+      INIT,
+    ];
     const answer = queryMock.getMockImplementation() as (input: unknown) => AsyncIterable<unknown>;
     queryMock.mockImplementation((input: unknown) =>
       (async function* () {
@@ -402,6 +464,19 @@ describe('the subagents a cut turn left (`cutAgents`)', () => {
     expect(session.cutAgents).toEqual(cutAgents);
     session.compactTurnActive = false;
     start(session);
+    await pass(0);
+    expect(started()).toBe(2);
+    expect(session.cutAgents).toBeUndefined();
+  });
+
+  it('go once any turn went well: a person took the work up. One that did not go well keeps them', async () => {
+    node.online = true;
+    const session = card({ cutAgents });
+    failsOnce();
+    start(session, ANOTHER);
+    await pass(0);
+    expect(session.cutAgents).toEqual(cutAgents); // it read a prompt that does not name them, and failed
+    start(session, ANOTHER);
     await pass(0);
     expect(started()).toBe(2);
     expect(session.cutAgents).toBeUndefined();

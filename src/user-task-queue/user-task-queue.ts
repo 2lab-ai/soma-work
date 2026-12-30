@@ -179,6 +179,8 @@ export interface UserTaskQueueDeps {
   limitFor(userId: string): number;
   /** The person's tasks that run right now. */
   runningTasks(userId: string): RunningTask[];
+  /** A request sent to `nodeId` before a restart waits for what the node says (`remote-node-placement.ts`). */
+  nodeSpeaksFirst?(nodeId: string, sessionKey: string): boolean;
   /**
    * Start an admitted entry: replay its request, or carry the stopped task on (`resume`). Runs the ingress fence
    * synchronously; a throw means it could not start (the entry is dropped).
@@ -874,7 +876,9 @@ export class UserTaskQueue {
     // #1535 (review round 1 of #1571) — a request its owner sent to their node before a restart: tried on that node
     // again, once, outside the limit (the ingress checks the node is still theirs and online).
     for (const entry of waitingOf(this.ledger, userId)) {
-      if (entry.kind === 'request' && entry.node) this.startOnNode(entry, entry.node);
+      if (entry.kind !== 'request' || !entry.node || this.deps.nodeSpeaksFirst?.(entry.node, entry.sessionKey))
+        continue;
+      this.startOnNode(entry, entry.node);
     }
     const limit = this.deps.limitFor(userId);
     // Bounded: every pass admits or drops one entry.

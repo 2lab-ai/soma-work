@@ -2850,39 +2850,6 @@ describe('SlackHandler — follow-up queue host', () => {
       expect(resume).toHaveBeenCalledTimes(1);
     });
 
-    it('another turn of the card holds its slot (a cron job that waits for the node): the retry waits behind it', async () => {
-      const busy = startBusyTurn();
-      await vi.advanceTimersByTimeAsync(100);
-      const { settle } = await busy;
-      held = ['turn-1']; // also once the ten minutes for a turn the node never confirms are over
-      deleted = true; // and to be told that its owner removed the node
-      registrySession.lastTurnError = { text: 'lost', at: Date.now() };
-      arm();
-      await vi.advanceTimersByTimeAsync(30_000 + 15 * MIN);
-      expect(resume).not.toHaveBeenCalled(); // the busy slot would have dropped it, its marker gone
-      held = [];
-      expect(registrySession.pendingRetryAt).toBeGreaterThan(Date.now());
-      await settle();
-      registrySession.lastTurnError = { text: 'refused', at: Date.now() }; // that turn did not go well either
-      await vi.advanceTimersByTimeAsync(MIN);
-      expect(resume).toHaveBeenCalledTimes(1);
-    });
-
-    it('… and goes when that turn went well: a person took the work up, nothing runs it once more', async () => {
-      const busy = startBusyTurn();
-      await vi.advanceTimersByTimeAsync(100);
-      const { settle } = await busy;
-      registrySession.lastTurnError = { text: 'lost', at: Date.now() };
-      arm();
-      await vi.advanceTimersByTimeAsync(30_000 + MIN);
-      expect(registrySession.pendingRetryAt).toBeDefined();
-      registrySession.lastTurnError = undefined; // as the executor does on success
-      await settle();
-      await vi.advanceTimersByTimeAsync(10 * MIN);
-      expect(resume).not.toHaveBeenCalled();
-      expect(registrySession.pendingRetryAt).toBeUndefined();
-    });
-
     it('it names the subagents of the cut turn whose resume never reached the model', async () => {
       registrySession.cutAgents = [{ n: 1, taskId: 'task_a' }];
       arm();

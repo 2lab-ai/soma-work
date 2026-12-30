@@ -299,6 +299,8 @@ export interface SlackContext {
    * actor — run as the card's owner): a node card's turn names no speaker, so it takes no owner's sandbox-off switch.
    */
   actorUnknown?: boolean;
+  /** The host's own resume of a turn a restart (or a lost connection) cut, on a node card: it waits for its node. */
+  autoResume?: boolean;
   /** The project this turn works in, when its speaker may instruct all of it: a cron job made here works there too. */
   cronProjectId?: string;
   /** This turn is a project's task: it runs in the sandbox whatever its speaker's switch says (`sandboxOffFor`). */

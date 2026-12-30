@@ -24,7 +24,14 @@ const mainTask: RunningTask = {
   startedAt: 1,
 };
 
-function harness(opts: { ledger?: UserTaskLedger; running?: RunningTask[]; now?: { t: number } } = {}) {
+function harness(
+  opts: {
+    ledger?: UserTaskLedger;
+    running?: RunningTask[];
+    now?: { t: number };
+    nodeSpeaksFirst?: UserTaskQueueDeps['nodeSpeaksFirst'];
+  } = {},
+) {
   const running = opts.running ?? [];
   const clock = opts.now ?? { t: 1_000 };
   const started: UserTaskEntry[] = [];
@@ -34,6 +41,7 @@ function harness(opts: { ledger?: UserTaskLedger; running?: RunningTask[]; now?:
     store: { load: () => saved, save: (l) => (saved = l) },
     limitFor: () => 1,
     runningTasks: () => running,
+    nodeSpeaksFirst: opts.nodeSpeaksFirst,
     start: (entry) => void started.push(entry),
     interrupt: () => 'stopped',
     now: () => clock.t,
@@ -103,6 +111,21 @@ describe('a node card’s request is held by the line until its node turn starts
     expect(after.started.map((e) => [e.id, e.node])).toEqual([['e1', 'node_mine']]);
     after.queue.release(OWNER);
     expect(after.started).toHaveLength(1);
+  });
+
+  it('… once its node has said what still runs there: the process before may have started its CLI', () => {
+    const before = claimedAndTaken();
+    let first = true;
+    const after = harness({
+      ledger: recoverAfterRestart(before.saved()),
+      nodeSpeaksFirst: (node, key) => first && node === 'node_mine' && key === 'C1:2.0',
+    });
+    after.queue.release(OWNER);
+    expect(after.started).toEqual([]);
+    expect(after.saved().entries).toMatchObject([{ id: 'e1', state: 'waiting', node: 'node_mine' }]);
+    first = false;
+    after.queue.release(OWNER);
+    expect(after.started.map((e) => [e.id, e.node])).toEqual([['e1', 'node_mine']]);
   });
 });
 
@@ -300,7 +323,7 @@ describe('review round 4 of #1571 — a held request put back in line', () => {
   });
 
   it('a release starts it on its node once — put back again meanwhile, it is not started into a main slot', () => {
-    let queue: UserTaskQueue | undefined = undefined;
+    let queue: UserTaskQueue | undefined;
     const started: UserTaskEntry[] = [];
     let saved: UserTaskLedger | undefined;
     const running: RunningTask[] = [mainTask];

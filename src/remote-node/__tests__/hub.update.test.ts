@@ -22,7 +22,7 @@ import {
 import { createNodeAuthFrame, generateNodeKeyPair, type NodeKeyPair } from '@soma/remote-node/node-auth';
 import { createTurnLink, decodeLinkMessage, type TurnLink } from '@soma/remote-node/turn-link';
 import { webSocketMessageChannel } from '@soma/remote-node/websocket-channel';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WebSocket } from 'ws';
 import { type RoutesServer, startRoutesServer } from '../__fixtures__/routes-server';
 import { HubRefusedError } from '../hub';
@@ -143,6 +143,7 @@ function audits(): Array<Record<string, string>> {
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const until = (what: () => boolean) => vi.waitFor(() => expect(what()).toBe(true), { timeout: 5_000, interval: 10 });
 
 describe('RN-10a — the hub offers the served agent', () => {
   it('an idle agent from 0.5.0 on, older than the served one: `update` with the served bytes’ version, sha256 and size', async () => {
@@ -217,9 +218,7 @@ describe('RN-10a — the hub offers the served agent', () => {
     await peer.next('update');
     expect(updating()).toBe(false); // only offered: a turn that comes now goes, and the agent puts the update off
     peer.send({ type: 'updating', version: SERVED });
-    await sleep(100);
-    expect(updating()).toBe(true);
-    expect(updating(50)).toBe(false); // not for ever: an agent that does not come back is refused, as offline
+    await until(() => updating() === true);
     expect(main.services.hub.updateStatusOf(node.id)).toMatchObject({ phase: 'updating' });
     // While it restarts, a new turn is refused as offline — nothing is sent to it.
     await expect(main.services.hub.openChannel(node.id, TURN)).rejects.toMatchObject({ offline: true });
@@ -227,12 +226,30 @@ describe('RN-10a — the hub offers the served agent', () => {
     expect(peer.frames.some((f) => f.type === 'open-channel')).toBe(false);
     peer.send({ type: 'bye', reason: 'agent updating' });
     await peer.closed;
+    await until(() => !main.services.hub.isOnline(node.id));
+    expect(updating()).toBe(true); // while its connection is down
+    await until(() => updating(50) === false); // not for ever: an agent that does not come back is offline
     const after = await connect(node, SERVED);
     await sleep(200);
     expect(main.services.hub.updateStatusOf(node.id)).toMatchObject({ phase: 'updated', version: SERVED });
     expect(updating()).toBe(false);
     expect(after.frames.some((f) => f.type === 'update')).toBe(false);
     expect(audits().map((a) => a.outcome)).toEqual(['offered', 'updating', 'done']);
+  });
+
+  it.each([
+    ['an agent that restarts into its update says goodbye', true],
+    ['any other goodbye', false],
+  ])('an open on its way meets %s: refused as an offline node’s — %s', async (_which, restarts) => {
+    const node = addNode();
+    const peer = await connect(node);
+    await peer.next('update');
+    const open = main.services.hub.openChannel(node.id, TURN);
+    const refused = expect(open).rejects.toMatchObject({ name: 'HubRefusedError', lost: false, offline: restarts });
+    await peer.next('open-channel');
+    if (restarts) peer.send({ type: 'updating', version: SERVED }); // it had committed: the open is not answered
+    peer.send({ type: 'bye', reason: 'agent stops' });
+    await refused;
   });
 
   it('`update-failed`: the status names the code, and no offer follows on the next rounds (back-off)', async () => {

@@ -882,13 +882,13 @@ describe('turn-ended and live turns (C6)', () => {
     expect(hub.leftBehindOf(`${SESSION}0`, node.id)).toEqual([]);
   });
 
-  it('no channel opens beside such a turn: refused as a lost connection (tried again), nothing sent to the node', async () => {
+  it('no channel opens beside such a turn: refused as an offline node is, nothing sent to it', async () => {
     const node = addNode();
     const { hub } = main.services;
     const peer = await login(node, { liveTurns: [{ sessionKey: SESSION, turnId: 'turn-before' }] });
     expect((await peer.next()).type).toBe('pong');
     const open = (sessionKey: string) => hub.openChannel(node.id, { ...TURN, sessionKey, turnId: 'turn-new' });
-    await expect(open(SESSION)).rejects.toMatchObject({ name: 'HubRefusedError', lost: true, offline: false });
+    await expect(open(SESSION)).rejects.toMatchObject({ name: 'HubRefusedError', lost: false, offline: true });
     await settled(peer); // the next frame is the pong: no `open-channel` came before it
 
     open(`${SESSION}0`).catch(() => {}); // another card's turn goes

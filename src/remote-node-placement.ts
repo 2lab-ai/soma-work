@@ -727,34 +727,45 @@ export function turnsLeftBehind(
  * an update: an agent looks for the main host every 60 s.
  */
 const NODES_RETURN_MS = 90_000;
-let nodesConnectSince: number | undefined;
+let nodesConnectSince = Number.NEGATIVE_INFINITY;
 
-/** Nodes can connect to this host from now on (boot, once — the web server is up). Undefined: tests. */
-export function noteNodesCanConnect(at: number | undefined = performance.now()): void {
+/** Nodes can connect to this host from now on (boot, once — the web server is up). `at`: tests. */
+export function noteNodesCanConnect(at = performance.now()): void {
   nodesConnectSince = at;
 }
 
+/** Whether the nodes may still be on their way back after a restart of this host. */
+function nodesComeBack(): boolean {
+  return performance.now() - nodesConnectSince < NODES_RETURN_MS;
+}
+
 /**
- * Why a turn of a card on a node had better wait before it goes there: `old-cli` — {@link turnsLeftBehind}; the host may
- * have died before that CLI's first word pinned the card, which would run on the main host while its node is away — or,
- * for a pinned card, its agent restarts (`updating`) or is away while the nodes come back after a restart of this host
- * (`offline`). Undefined: it goes now, or is refused or run on the main host as ever. Asked twice a second: it reads what
- * the hub has in memory, not the registry.
+ * Whether a request that an earlier process of this host had sent to a node waits before it is tried again: that process
+ * may have started its CLI there, and only the node can say so — it is away while the nodes come back, or names one.
+ */
+export function nodeSpeaksFirst(nodeId: string, sessionKey: string): boolean {
+  const directory = userNodeDirectory();
+  if (!directory || !nodesComeBack()) return false;
+  return !directory.isOnline(nodeId) || !!directory.leftBehind?.(sessionKey, nodeId).length;
+}
+
+/**
+ * Why the resume of a cut turn waits before it goes to its card's node: {@link turnsLeftBehind} (`old-cli`), the agent
+ * restarts (`updating`), or it is away while the nodes come back after a restart of this host (`offline`). A card that is
+ * not pinned waits too: the host may have died before the first word of its CLI there. Undefined: it goes now, or is
+ * refused or run on the main host as ever. Asked twice a second: it reads what the hub has in memory, not the registry.
  */
 export function cardNodeWait(
-  session: { readonly nodePlacement?: unknown; readonly sessionId?: string } | undefined,
+  session: { readonly nodePlacement?: unknown } | undefined,
   sessionKey: string,
 ): 'old-cli' | 'offline' | 'updating' | undefined {
   const directory = userNodeDirectory();
   const nodeId = (session?.nodePlacement as { nodeId?: unknown } | null | undefined)?.nodeId;
   if (!directory || typeof nodeId !== 'string') return undefined;
   const online = directory.isOnline(nodeId);
-  const pinned = hasRunOnNode(session);
-  if ((online || !pinned) && turnsLeftBehind(session, sessionKey).length > 0) return 'old-cli';
-  if (!pinned) return undefined;
+  if (online && turnsLeftBehind(session, sessionKey).length > 0) return 'old-cli';
   if (directory.updating?.(nodeId, NODES_RETURN_MS)) return 'updating';
-  if (online || nodesConnectSince === undefined) return undefined;
-  return performance.now() - nodesConnectSince < NODES_RETURN_MS ? 'offline' : undefined;
+  return !online && nodesComeBack() ? 'offline' : undefined;
 }
 
 /**
@@ -937,11 +948,12 @@ export function createNodeRunPlanner(deps: NodeRunPlannerDeps): NodeRunPlanner {
           return { ...main, mainFallback: true, ...(carried ? { claimLost: true } : {}) };
         }
         // Before its first node turn the node is offline: the card is a main card now (V3.4).
-        // Not beside a CLI of it that the node named: its turn waits for that one instead (`cardNodeWait`).
-        if (
-          !directory.isOnline(placement.nodeId) &&
-          !directory.leftBehind?.(input.sessionKey, placement.nodeId).length
-        ) {
+        // Not beside a CLI of it that the node named, and the resume of its cut turn waits for the node's word
+        // (`cardNodeWait`).
+        const stays =
+          !!directory.leftBehind?.(input.sessionKey, placement.nodeId).length ||
+          (input.event.routeContext?.autoResume === true && nodesComeBack());
+        if (!directory.isOnline(placement.nodeId) && !stays) {
           const name = (() => {
             try {
               return directory.get(placement.nodeId)?.name ?? placement.nodeId;

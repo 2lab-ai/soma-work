@@ -282,6 +282,15 @@ describe('agent registry — an agent SendMessage resumed after it was stopped (
     expect(stoppedAgentsOf(undefined, 'broken')).toEqual([]);
   });
 
+  it('… but for one that finished since; one the restart lost is still to be picked up', () => {
+    const before = ['task_a', 'task_b', 'task_c'].map((taskId, i) => ({ n: i + 1, taskId }));
+    const agents = [
+      { id: 'a', n: 1, taskId: 'task_a', status: 'completed' },
+      { id: 'b', n: 2, taskId: 'task_b', status: 'unknown' },
+    ];
+    expect(stoppedAgentsOf({ nextN: 4, agents } as any, before).map((a) => a.taskId)).toEqual(['task_b', 'task_c']);
+  });
+
   it('a completed or failed agent is not revived by a late start', () => {
     for (const status of ['completed', 'failed'] as const) {
       const h = holder();

@@ -115,7 +115,6 @@ import {
   cardNodeState,
   cardNodeWait,
   fallBackToMain,
-  hasRunOnNode,
   nodeOfflineFallbackText,
   nodeRunStarted,
   pinNodePlacement,
@@ -1671,11 +1670,11 @@ export class ClaudeHandler implements TurnSteeringPort {
   }
 
   /**
-   * Every node is offline when this host has just started, until its agent reconnects: a node card's turn that starts
-   * before that waits for its node here, in its own slot — a stop, `/new`, a close and a restart find it as any turn that
-   * is starting. When the wait is over the dispatch says what is wrong, as ever. A CLI that an earlier process of this
-   * host left on the node is waited for as one of ours ({@link awaitPreviousRunEnd}), and never run beside. False: the
-   * turn was stopped meanwhile.
+   * Every node is offline when this host has just started, until its agent reconnects. The resume of a node card's cut
+   * turn starts before that and waits for its node here, in its own slot — a stop, `/new`, a close and a restart find it
+   * as any turn that is starting. When the wait is over the dispatch says what is wrong, as ever. A CLI that an earlier
+   * process of this host left on the node is waited for as one of ours ({@link awaitPreviousRunEnd}); one that stays
+   * leaves the resume to the error auto-retry, which waits longer. False: the turn was stopped meanwhile.
    */
   private async awaitCardNode(session: ConversationSession, sessionKey: string, signal?: AbortSignal, run?: RunHandle) {
     const first = cardNodeWait(session, sessionKey);
@@ -1691,11 +1690,11 @@ export class ClaudeHandler implements TurnSteeringPort {
       await Promise.race([aborted, new Promise((resolve) => setTimeout(resolve, CARD_NODE_LOOK_MS))]);
       why = cardNodeWait(session, sessionKey);
     }
-    const result = stopped() ? 'stopped' : (why ?? cardNodeState(session));
+    const result = stopped() ? 'stopped' : (why ?? cardNodeState(session) ?? 'never ran there');
     const waitedMs = Math.round(performance.now() - start);
     this.logger.info('A turn waited for its card’s node', { sessionKey, waitedMs, for: first, result });
     if (stopped()) return false;
-    if (why) throw new PreviousCliStillRunningError(sessionKey);
+    if (why) throw new Error(`${NODE_CONNECTION_LOST_TEXT} (the CLI of a turn from before the restart is still there)`);
     return true;
   }
 
@@ -1840,8 +1839,8 @@ export class ClaudeHandler implements TurnSteeringPort {
       // issuance cannot pair this key with a different daemon's URL.
       // #1531 — a node card's calls are metered to the card's owner, whoever spoke this turn (R7), and never to the
       // shared key: no owner, or no key of the owner's, and the turn does not start (review round 1 of #1549).
-      // Before the gate, and nothing awaited in between: a node back from a restart of this host, no CLI of it left there.
-      if (session?.nodePlacement && sessionKey) {
+      // Before the gate, and nothing awaited in between: the resume of a cut turn waits for its node. No other turn does.
+      if (session?.nodePlacement && sessionKey && slackContext?.autoResume) {
         if (!(await this.awaitCardNode(session, sessionKey, abortController?.signal, run))) return;
       }
       // #1534 (V5.4) — the dispatch gate: a placed card's turn goes to its node only with `remoteNodes.dispatch` on and
@@ -2053,6 +2052,12 @@ export class ClaudeHandler implements TurnSteeringPort {
        * A read steer opened or joined a turn; that turn is over once a result after the receipt has been handled.
        */
       const readSteers = new Map<string, number>();
+      /** The subagents of a cut turn need no naming any more — not said by the `/compact` that may run before the resume. */
+      const agentsNamed = () => {
+        if (!session?.cutAgents || session.compactTurnActive) return;
+        session.cutAgents = undefined;
+        this.sessionRegistry.saveSessions();
+      };
       const frames = pumpFrames(
         queryFrames(activeQuery),
         (frame) => {
@@ -2066,13 +2071,9 @@ export class ClaudeHandler implements TurnSteeringPort {
           }
           if (raw.type !== 'command_lifecycle' || raw.state !== 'started') return;
           const uuid = raw.command_uuid;
-          // The CLI read this turn's own prompt, the one that names a cut turn's subagents: their list has done its work.
-          // An `init` does not say so (one can belong to a notification drained first), nor does the `/compact` that may
-          // run before that prompt.
-          if (uuid === openingUuid && session?.cutAgents && !session.compactTurnActive) {
-            session.cutAgents = undefined;
-            this.sessionRegistry.saveSessions();
-          }
+          // The CLI read the resume's prompt, which names the cut turn's subagents. An `init` does not say so: one can
+          // belong to a notification drained first.
+          if (uuid === openingUuid && slackContext?.autoResume) agentsNamed();
           if (!steerKey) return;
           // The opening message is reported the same way: only a steer counts.
           if (typeof uuid === 'string' && channel.pushedUuids().includes(uuid)) {
@@ -2754,6 +2755,9 @@ export class ClaudeHandler implements TurnSteeringPort {
               continue;
             }
 
+            // A turn went well: whoever's it was, the conversation went on from the cut.
+            if (isHealthyTurnResult(raw)) agentsNamed();
+
             // The turn answered while background agents still run — or after
             // one settled inside it, whose notification turn may still follow:
             // hold the result and keep the input open, so the agents can report
@@ -2840,9 +2844,9 @@ export class ClaudeHandler implements TurnSteeringPort {
               sessionKey,
             });
             this.sessionRegistry.saveSessions();
-          } else if (hasRunOnNode(session) && error instanceof Error) {
-            // It stays on its node, which was online at the gate and is gone, or restarting, now: a lost connection, in
-            // the words the turn's retry reads. The retry waits for the node.
+          } else if (slackContext?.autoResume && error instanceof Error) {
+            // The node was there at the gate and is gone, or restarting, now: a lost connection, in the words the error
+            // auto-retry reads — it waits for the node and sends this same resume. Any other prompt it could not repeat.
             error.message = `${NODE_CONNECTION_LOST_TEXT} (${error.message})`;
           }
         }
