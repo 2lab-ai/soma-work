@@ -193,6 +193,7 @@ import type { RepoChannelResult } from './new-task-channel';
 import type { NewTaskLaunchResult } from './new-task-launcher';
 import { nextActionsOfTurn } from './next-actions';
 import { readSessionCookie, verifyDashboardTokenRaw } from './oauth';
+import { sendToPage } from './page-socket';
 import {
   type DashboardPermissionRequest,
   pendingPermissionsFor,
@@ -7585,7 +7586,7 @@ export async function registerDashboardRoutes(
       const authContext = request?.authContext;
       const authUntil = wsAuthDeadline(authContext?.mode, request?.headers?.cookie);
       const client: WsClient = {
-        send: (data: string) => socket.send(data),
+        send: (data: string) => sendToPage(socket, data),
         backlog: () => socket.bufferedAmount ?? 0,
         close: () => socket.close(),
         userId: authContext?.userId,
@@ -7615,9 +7616,9 @@ export async function registerDashboardRoutes(
 
       // Send initial state — the build first (hello): a tab on another build reloads before it reads the board.
       try {
-        socket.send(JSON.stringify({ type: 'hello', build: dashboardBuildId() }));
+        client.send(JSON.stringify({ type: 'hello', build: dashboardBuildId() }));
         // #1315 — this viewer's board: a private task's card only for its owner and admins.
-        socket.send(JSON.stringify({ type: 'session_update', board: boardForViewer(buildKanbanBoard(), client) }));
+        client.send(JSON.stringify({ type: 'session_update', board: boardForViewer(buildKanbanBoard(), client) }));
       } catch {
         /* ignore */
       }
