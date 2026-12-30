@@ -1,0 +1,16 @@
+https://github.com/2lab-ai/soma-work/releases/download/v0.3/soma-work-v0.3-demo-en.mp4
+https://github.com/2lab-ai/soma-work/releases/download/v0.3/soma-work-projects-demo-en.mp4
+https://github.com/2lab-ai/soma-work/releases/download/v0.3/soma-work-projects-demo-ko.mp4
+https://github.com/2lab-ai/llmux
+https://github.com/2lab-ai/llmux/releases/download/v0.2.26/llmux-intro-en.mp4
+https://github.com/2lab-ai/soma-work/actions/workflows/ci.yml
+https://github.com/2lab-ai/soma-work/actions/workflows/ci.yml/badge.svg
+https://github.com/2lab-ai/soma-work/blob/main/LICENSE
+https://img.shields.io/badge/license-ISC-blue.svg
+https://github.com/2lab-ai/soma-work/releases/download/v0.3/soma-work-v0.3-demo-ko.mp4
+https://github.com/2lab-ai/soma-work/releases/tag/v0.3
+https://github.com/2lab-ai/soma-work/releases/download/v0.3/soma-work-llmux-demo-en.mp4
+https://github.com/2lab-ai/soma-work/releases/download/v0.3/soma-work-x-llmux-en.mp4
+https://github.com/2lab-ai/soma-work/releases/download/v0.3/soma-work-llmux-demo-ko.mp4
+https://github.com/2lab-ai/soma-work/releases/download/v0.3/soma-work-x-llmux-ko.mp4
+https://github.com/2lab-ai/llmux/releases/download/v0.2.26/llmux-intro-ko.mp4

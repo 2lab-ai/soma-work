@@ -4,9 +4,9 @@
 
 It is experimental and off by default. Send `projects on` to the bot in Slack to switch it on for yourself.
 
-[![Projects film, 51 seconds: one request becomes two tasks, both report back in one post, a fix goes to the task that found the problem, a build starts when its plan is ready, a permission waits for you in the task, and a colleague's request waits to be allowed](../../../assets/readme/en/projects-poster.png)](https://github.com/2lab-ai/soma-work/releases/download/v0.3/soma-work-projects-demo-en.mp4)
+[![Projects film, 52 seconds: one request becomes two tasks, both report back in one post, a fix goes to the task that found the problem, a build starts when its plan is ready, a permission waits for you in the task, and a colleague's request waits to be allowed](../../../assets/readme/en/projects-poster.png)](https://github.com/2lab-ai/soma-work/releases/download/v0.3/soma-work-projects-demo-en.mp4)
 
-<sub>▶ [Projects film, 51 s](https://github.com/2lab-ai/soma-work/releases/download/v0.3/soma-work-projects-demo-en.mp4) ([Korean](https://github.com/2lab-ai/soma-work/releases/download/v0.3/soma-work-projects-demo-ko.mp4)). Recorded on the real dashboard with example data. The replies are scripted and the tasks are stand-ins.</sub>
+<sub>▶ [Projects film, 52 s](https://github.com/2lab-ai/soma-work/releases/download/v0.3/soma-work-projects-demo-en.mp4) ([Korean](https://github.com/2lab-ai/soma-work/releases/download/v0.3/soma-work-projects-demo-ko.mp4)). Recorded on the real dashboard with example data. The replies are scripted and the tasks are stand-ins.</sub>
 
 ## What it is for
 
@@ -42,7 +42,7 @@ A task gets your own words, and anything the project adds is shown separately. W
 - **Context**: the goal, the instructions, and the memory of decisions and facts. A task reads the decisions in full and the facts by title, and opens a fact when it needs it. Tasks add to the memory by themselves. What you wrote or pinned they cannot change; they leave a proposal, which you accept or decline.
 - **Cron jobs**: work that repeats, run as tasks of the project.
 - **Usage**: tokens, cost, pull requests and changed lines, for each task.
-- **Sharing and access**: who sees the project, and who may instruct it without asking you.
+- **Sharing**: who sees the project, and who may instruct it without asking you.
 
 Each task is still a Slack thread with its own card. You can write there as before, and the project will know about it the next time you ask.
 
