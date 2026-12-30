@@ -91,6 +91,8 @@ export class AssistantStatusManager {
   private transientFailuresSinceLastSuccess = new Map<string, number>();
   /** Threads that refused the status call this turn ({@link THREAD_REFUSED_CODES}): nothing more is sent there. */
   private refusedThreads = new Set<string>();
+  /** Whether Slack took this turn's status, by thread; none while it has not answered ({@link isShown}). */
+  private taken = new Map<string, boolean>();
   /** Threads whose title has already been set — keeps setTitle once-per-thread. */
   private titledThreads = new Set<string>();
 
@@ -160,6 +162,7 @@ export class AssistantStatusManager {
     this.closedEpochs.delete(key);
     // A new turn may try a refusing thread once more.
     this.refusedThreads.delete(key);
+    this.taken.delete(key);
     const next = (this.epochCounter.get(key) ?? 0) + 1;
     this.epochCounter.set(key, next);
     return next;
@@ -231,9 +234,22 @@ export class AssistantStatusManager {
     return this.enabled;
   }
 
-  /** Slack shows the status in this thread, as far as is known: it has not refused it (there, or altogether). */
-  isShown(channelId: string, threadTs: string): boolean {
-    return this.enabled && !this.refusedThreads.has(`${channelId}:${threadTs}`);
+  /**
+   * Slack shows the status in this thread: it took a call of this turn. Whatever it failed with, a call it did not take
+   * shows nothing; `undefined` while it has not answered.
+   */
+  isShown(channelId: string, threadTs: string): boolean | undefined {
+    return this.enabled ? this.taken.get(`${channelId}:${threadTs}`) : false;
+  }
+
+  /**
+   * A status Slack took stands for an hour, so a later call that fails for a moment does not end it; a refusal does.
+   * An answer to an earlier turn's call says nothing of this one.
+   */
+  private noteAnswer(key: string, entry: LastStatusEntry, answer: 'taken' | 'failed' | 'refused'): void {
+    if (entry.descriptor === '' || (this.epochCounter.get(key) ?? 0) !== entry.epoch) return;
+    if (answer === 'failed' && this.taken.has(key)) return;
+    this.taken.set(key, answer === 'taken');
   }
 
   markDisabledIfScopeMissing(err: unknown): boolean {
@@ -260,6 +276,7 @@ export class AssistantStatusManager {
       this.refusedThreads.add(key);
       this.logger.info('Status call refused for this thread — not retried until its next turn', { key, code });
     }
+    this.noteAnswer(key, entry, 'refused');
     this.cancelHeartbeat(key);
     this.cancelClearRetry(key);
     this.transientFailuresSinceLastSuccess.delete(key);
@@ -287,6 +304,7 @@ export class AssistantStatusManager {
       try {
         const text = typeof entry.descriptor === 'function' ? entry.descriptor() : entry.descriptor;
         await this.slackApi.setAssistantStatus(entry.channelId, entry.threadTs, text);
+        this.noteAnswer(key, entry, 'taken');
         this.recordSetStatusSuccess(key);
       } catch (error) {
         // The best-effort auth clear runs inside this same serialized lane.
@@ -296,6 +314,7 @@ export class AssistantStatusManager {
         } else if (entry.descriptor === '') {
           this.scheduleClearRetry(key, entry, attempt, error);
         } else {
+          this.noteAnswer(key, entry, 'failed');
           this.recordTransientFailure(key, error);
         }
       }
