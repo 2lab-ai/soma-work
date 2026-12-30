@@ -303,8 +303,6 @@ export interface SlackContext {
   cronProjectId?: string;
   /** This turn is a project's task: it runs in the sandbox whatever its speaker's switch says (`sandboxOffFor`). */
   projectTask?: true;
-  /** Whether this turn runs outside the sandbox, as it was decided when the turn began. Unset: asked here. */
-  sandboxOff?: boolean;
   /**
    * `.prd/47` — the turn's audio clips sent to the model as audio (an audio model only, `src/audio-input.ts`): paths
    * and canonical types; the handler reads them into the opening message's `audio` blocks as the turn opens.
@@ -791,9 +789,7 @@ export class McpConfigBuilder {
       // A sandboxed session — admin or not — uploads only from its own root and its uploads directory, as it reads
       // only there; one running without the sandbox (an admin who turned it off) may also send on what it downloaded.
       ...(uploads &&
-      !(
-        slackContext.sandboxOff ?? sandboxOffFor(slackContext.user, { projectTask: slackContext.projectTask === true })
-      ) &&
+      !sandboxOffFor(slackContext.user, { projectTask: slackContext.projectTask === true }) &&
       isSafePathSegment(slackContext.user)
         ? { SOMA_UPLOAD_ROOTS: JSON.stringify([normalizeTmpPath(path.join('/tmp', slackContext.user)), uploads]) }
         : uploads

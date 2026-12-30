@@ -15,6 +15,7 @@ import { hierarchicalMemoryStore } from '../../hierarchical-memory';
 import { createInternalMcpServer, internalServerSettings } from '../../internal-mcp-servers';
 import { type McpConfig, McpConfigBuilder, type SlackContext } from '../../mcp-config-builder';
 import { getProjectMemoryStore } from '../../project-memory-store';
+import { projectPromptOf } from '../../projects/prompt';
 import { ProjectTurnRefusedError } from '../../projects/turn';
 import { type Project, type ProjectPatch, projectVault, setProjectVault } from '../../projects/vault';
 import { PromptBuilder } from '../../prompt-builder';
@@ -178,6 +179,14 @@ describe("a project's task: its prompt", () => {
     expect(prompt.endsWith('</project-context>')).toBe(true);
   });
 
+  it('says how to clone, for its sandbox refuses a plain one; the project’s chat, which has no shell, is not told', async () => {
+    const rocket = project();
+    const how = '`git clone --separate-git-dir=NAME.git URL NAME`';
+    expect(promptOf(await build(taskOf(rocket)))).toContain(how);
+    expect(promptOf(await build(session()))).not.toContain(how);
+    expect(projectPromptOf(projectVault(), rocket).text).not.toContain('git clone');
+  });
+
   it('is sent as it is now on every turn: the CLI keeps no copy of the first one', async () => {
     const options = await build(taskOf(project({ goal: 'goal-otter' })));
     expect(options.systemPrompt).toEqual({ type: 'custom', prompt: expect.any(String), snapshot: false });
@@ -203,7 +212,8 @@ describe("a project's task: its prompt", () => {
     const rocket = project({ instructions: 'Keep {{user.email}} and \\{{ as they are.' });
     const deps = makeDeps({ promptBuilder: { buildSystemPrompt: vi.fn(() => undefined) } });
     const prompt = promptOf(await build(taskOf(rocket), { deps }));
-    expect(prompt.startsWith('<project-context>')).toBe(true);
+    expect(prompt.startsWith('## Git in the sandbox')).toBe(true);
+    expect(prompt.endsWith('</project-context>')).toBe(true);
     expect(prompt).toContain('Keep {{user.email}} and \\{{ as they are.');
   });
 });
@@ -329,50 +339,6 @@ describe("a project's task: the folders closed to it", () => {
       }
     }
     expect(options.sandbox).toMatchObject({ enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false });
-  });
-
-  it('a turn has the sandbox of its beginning, also when its task is put into a project and an admin allows less meanwhile', async () => {
-    vi.stubEnv('ADMIN_USERS', OWNER);
-    vi.spyOn(userSettingsStore, 'getUserSandboxDisabled').mockReturnValue(true);
-    const { resetAdminUsersCache } = await import('../../admin-utils');
-    resetAdminUsersCache();
-    const target = project();
-    const deps = makeDeps();
-    const servers = vi.mocked(deps.mcpConfigBuilder.buildConfig);
-    const ready = servers.getMockImplementation() as NonNullable<ReturnType<typeof servers.getMockImplementation>>;
-    servers.mockImplementation(async (...args) => {
-      taskOf(target, 'task_moved');
-      vi.stubEnv('SOMA_SANDBOX_ALLOW_UNAVAILABLE', 'true');
-      vi.stubEnv('SOMA_SANDBOX_OFF_ALLOWED', 'true');
-      return ready(...args);
-    });
-    try {
-      const { sandbox } = await build(session({ taskId: 'task_moved' }), { deps });
-      expect(sandbox).toMatchObject({ enabled: true, failIfUnavailable: true });
-      expect(servers.mock.calls[0][0]).toMatchObject({ sandboxOff: false });
-    } finally {
-      vi.unstubAllEnvs();
-      resetAdminUsersCache();
-    }
-  });
-
-  it('and the network of its beginning', async () => {
-    const deps = makeDeps();
-    const servers = vi.mocked(deps.mcpConfigBuilder.buildConfig);
-    const ready = servers.getMockImplementation() as NonNullable<ReturnType<typeof servers.getMockImplementation>>;
-    const off = vi.spyOn(userSettingsStore, 'getUserNetworkDisabled').mockReturnValue(false);
-    servers.mockImplementation(async (...args) => {
-      off.mockReturnValue(true);
-      vi.stubEnv('SOMA_SANDBOX_WEAKER_NETWORK_ISOLATION', 'true');
-      return ready(...args);
-    });
-    try {
-      const { sandbox } = await build(taskOf(project()), { deps });
-      expect(sandbox?.network?.allowedDomains).not.toContain('*');
-      expect(sandbox).not.toHaveProperty('enableWeakerNetworkIsolation');
-    } finally {
-      vi.unstubAllEnvs();
-    }
   });
 
   it('its file tools neither: refused by rule, and by the read block with no way around it', async () => {

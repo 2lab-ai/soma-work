@@ -8,6 +8,13 @@ import type { Project, ProjectVault } from './vault';
 
 const TAG = 'project-context';
 
+/** What a project's task has to know of its shell. Not part of the block: the project's chat reads that too, and has none. */
+export const GIT_IN_SANDBOX =
+  '## Git in the sandbox\n' +
+  'Your commands always run in a sandbox, and it refuses every write to `.git/config` and under `.git/hooks` in the ' +
+  'working folder: a plain `git clone` or `git init` there fails. Keep the git folder apart from the start, and git works ' +
+  'as usual in the checkout: `git clone --separate-git-dir=NAME.git URL NAME`, or `git init --separate-git-dir=NAME.git NAME`.';
+
 /** The owner's words keep their markup; only this block's own tag cannot be closed or opened in them. */
 const ownersText = (text: string) => text.replace(new RegExp(`<(?=[\\s/]*${TAG})`, 'gi'), '&lt;');
 /** Words a task saved open no tag at all: they may come from a page or a file it read. */
@@ -46,12 +53,6 @@ export function projectPromptBlock(project: Project, items: readonly MemoryItem[
       'task (it is recorded for you), nor anything secret. The goal, the instructions, and what the owner wrote or ' +
       'pinned are theirs to change: `propose` a change with its reason and go on.',
     'Personal memory is closed in this task: nothing is read from it or saved to it, except the owner’s profile above.',
-    '',
-    '## Git in the sandbox',
-    'Your commands always run in a sandbox, and it refuses every write to `.git/config` and under `.git/hooks` in the ' +
-      'working folder: a plain `git clone` or `git init` there fails. Keep the git folder apart from the start, and git ' +
-      'works as usual in the checkout: `git clone --separate-git-dir=NAME.git URL NAME`, or `git init ' +
-      '--separate-git-dir=NAME.git NAME`.',
     `</${TAG}>`,
   ].join('\n');
 }

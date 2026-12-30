@@ -6,7 +6,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { redactMemoryText } from '@soma/common/logger';
-import { sandboxWasOptional } from '../config';
+import { getSandboxOffAllowed } from '../config';
 import { type CardLink, cardLinksOf } from '../conversation/card-links';
 import { displayTitle, isPlaceholderSessionTitle } from '../format/display-title';
 import { Logger } from '../logger';
@@ -321,17 +321,17 @@ export function putIntoProject(
     );
   }
   if (!session.taskId) return refuse(409, '작업 번호가 없는 오래된 작업이라 넣을 수 없습니다');
-  // It could not go on in there, and there is no way back out.
-  const held = projectSandboxRefusal(by);
-  if (held) return refuse(409, held.text);
   // It may have been started outside the sandbox, by anyone who instructs it, and a turn, a process or words on their way
   // may be left of that. Only a task that is a project's from its start is surely held (ADR 0005 §6).
-  if (sandboxWasOptional()) {
+  if (getSandboxOffAllowed()) {
     return refuse(
       409,
       '이 서버에서는 하던 작업을 프로젝트에 넣을 수 없습니다. 샌드박스 밖에서 실행하던 작업일 수 있습니다. 프로젝트에서 새 작업으로 시작해 주세요',
     );
   }
+  // It could not go on in there, and there is no way back out.
+  const held = projectSandboxRefusal(by);
+  if (held) return refuse(409, held.text);
   const joined = projectVault().join(projectId, {
     ...taskRecordOf(session, sessionKey),
     taskId: session.taskId,
@@ -359,21 +359,6 @@ export function projectOfCard(
     logger.error('The project vault cannot be read — the card does not go on elsewhere', error);
     return projectRefusal('unreadable');
   }
-}
-
-/**
- * Why the words that start a new task of the project `startsIn` do not go into this card, or, without one, into a thread
- * that other work holds. Undefined: it is the card they made themselves, and they come again. One that was put into the
- * project later is not, nor one that nobody can tell that of.
- */
-export function otherWorkRefusalOf(
-  session: ConversationSession | undefined,
-  startsIn: unknown,
-): ProjectTurnRefusal | undefined {
-  const there = projectMembershipOf(session?.taskId);
-  if (there && there.kind !== 'project') return projectRefusal(there.kind);
-  const record = there?.project.id === startsIn ? projectVault().recordOf(session?.taskId ?? '') : undefined;
-  return record && !record.joinedLate && !record.damaged ? undefined : projectRefusal('other-task');
 }
 
 /** The refusal of a turn that may not run, or undefined (an ordinary task too). */

@@ -114,7 +114,7 @@ export function getBgKeepaliveMaxMs(): number {
  * secret store is guarded by the policy tier alone.
  */
 export function getSandboxAllowUnavailable(): boolean {
-  return optOutRead(parseBool(process.env.SOMA_SANDBOX_ALLOW_UNAVAILABLE, false));
+  return parseBool(process.env.SOMA_SANDBOX_ALLOW_UNAVAILABLE, false);
 }
 
 /**
@@ -134,27 +134,7 @@ export function getSandboxWeakerNetworkIsolation(): boolean {
  * `.env`, for an emergency; the sandbox command reports the refusal otherwise.
  */
 export function getSandboxOffAllowed(): boolean {
-  return optOutRead(parseBool(process.env.SOMA_SANDBOX_OFF_ALLOWED, false));
-}
-
-let sandboxOptOutSeen = false;
-const optOutRead = (on: boolean): boolean => {
-  sandboxOptOutSeen ||= on;
-  return on;
-};
-
-/**
- * Whether a turn of this process may have run without the sandbox: one of the two opt-outs above is on, or was when it
- * was read. `admin config` changes them while the bot runs, and what a turn started then may go on.
- */
-export function sandboxWasOptional(): boolean {
-  const now = [getSandboxAllowUnavailable(), getSandboxOffAllowed()];
-  return now.includes(true) || sandboxOptOutSeen;
-}
-
-/** As after a start of the bot (tests). */
-export function forgetSandboxOptOuts(): void {
-  sandboxOptOutSeen = false;
+  return parseBool(process.env.SOMA_SANDBOX_OFF_ALLOWED, false);
 }
 
 /**

@@ -78,7 +78,7 @@ import { TelegramChannel } from './notification-channels/telegram-channel';
 import { WebhookChannel } from './notification-channels/webhook-channel';
 import { loadAutoEsTurnEndContract } from './plugin/harness-skills';
 import { closeRecordedTurn, forgetCut, openRecordedTurn, startedTurn } from './projects/cut-turns';
-import { carryProjectTask, joinNewCard, otherWorkRefusalOf, projectTurnRefusalOf } from './projects/task';
+import { carryProjectTask, joinNewCard, projectTurnRefusalOf } from './projects/task';
 import { projectMembershipOf, projectRefusal } from './projects/turn';
 import { type Project, projectVault, type RecordedTurn } from './projects/vault';
 import { validateSessionGoalObjective } from './prompt/session-goal-block';
@@ -2361,9 +2361,6 @@ export class SlackHandler {
       return;
     }
 
-    // Ahead of the owner's approval, of the parking for a shutdown and of the fence: a start they keep would run later.
-    if (this.refuseStartInTakenThread(event, userTaskAdmitted)) return;
-
     // A goal command changes the goal list the moment it runs — mid-turn
     // intake, initial run or drained follow-up alike — so a Slack redelivery
     // of the same event must not run it a second time, whichever path the
@@ -2850,13 +2847,6 @@ export class SlackHandler {
       // `blocked`, like the other policy refusals below: nothing ran, so `safe`
       // would record a dropped message as resolved.
       return { result: 'blocked', reason: 'incident-owned thread: ordinary message dropped' };
-    }
-
-    // The start of a project's task that an earlier process kept in the queue of other work: refused before its words can
-    // reach that work, as a command of its owner too.
-    const card = event.projectId !== undefined && this.claudeHandler.getSession?.(channel, originalThreadTs);
-    if (card && this.refuseStartInto(card, event, this.claudeHandler.getSessionKey(channel, originalThreadTs))) {
-      return { result: 'safe' };
     }
 
     // #767 — the backstop of the entry gate: a message that reaches a dispatch
@@ -4647,39 +4637,6 @@ export class SlackHandler {
       this.show('project refusal', () => this.slackApi.postSystemMessage(channel, refused.text, { threadTs }));
     }
     return { result: 'safe' };
-  }
-
-  /**
-   * A project's new task starts in a thread made for it. When someone wrote there first, that work has the thread: it
-   * has a card there, waits in its sender's line, or still holds the slot after it moved to a thread of its own. The
-   * project's words join none of it, as a turn, a command, a queued row or a request to its owner, or they would run as an
-   * ordinary task, maybe outside the sandbox. True: refused, and whoever asked was told why.
-   */
-  private refuseStartInTakenThread(event: MessageEvent, admitted: boolean): boolean {
-    if (event.projectId === undefined) return false;
-    const sessionKey = this.resolveFollowupSessionKey(event);
-    if (!sessionKey) return false;
-    const card = this.claudeHandler.getSessionByKey?.(this.canonicalFollowupKey(sessionKey));
-    // What waits in the line behind this start, which has just left it, was sent later.
-    const waits = !admitted && this.userTaskQueue?.waitingEntryFor?.(sessionKey);
-    if (!card && !waits && !this.occupancy.slotHeld(sessionKey)) return false;
-    if (!this.refuseStartInto(card, event, sessionKey)) return false;
-    // It left its sender's line for this start: the next one there may go.
-    if (admitted) this.userTaskChainSettled?.(sessionKey);
-    return true;
-  }
-
-  /** Whether the start of a project's task may not go into `card`, which its own words did not make; its thread is told. */
-  private refuseStartInto(card: ConversationSession | undefined, event: MessageEvent, sessionKey: string): boolean {
-    const refused = otherWorkRefusalOf(card, event.projectId);
-    if (!refused) return false;
-    const { channel } = event;
-    this.logger.warn('A project’s new task did not start: other work took its thread first', { sessionKey });
-    this.noteStartRefused(sessionKey, refused.text);
-    this.show('project refusal', () =>
-      this.slackApi.postSystemMessage(channel, refused.text, { threadTs: event.thread_ts || event.ts }),
-    );
-    return true;
   }
 
   /**
@@ -6889,13 +6846,11 @@ export class SlackHandler {
    *   card — the main MCP policy's user and admin bit were captured when its options were built,
    *   `ClaudeHandler.liveTurnSpeaker`). No turn running yet: the push is refused and the row waits for the turn to open
    *   (#956), where this is asked again. A handler that cannot say whom its turn runs as takes nothing (fail closed).
-   * A project's task: {@link projectTurnWaitsFor}; the start of one never goes into other work ({@link refuseStartInto}).
-   * False on any other card: nothing changes there.
+   * A project's task: {@link projectTurnWaitsFor}. False on any other card: nothing changes there.
    */
   private waitsForNextTurn(sessionKey: string, event: MessageEvent): boolean {
     const canonical = this.canonicalFollowupKey(sessionKey);
     const card = this.claudeHandler?.getSessionByKey?.(canonical);
-    if (event.projectId !== undefined && otherWorkRefusalOf(card, event.projectId)) return true;
     if (!card?.nodePlacement) return this.projectTurnWaitsFor(canonical, card, event.user);
     if (
       Boolean(event.files?.length) ||

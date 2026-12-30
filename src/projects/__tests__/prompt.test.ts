@@ -89,10 +89,6 @@ describe('the block', () => {
     expect(lines).toEqual(['(pinned) second', 'first', 'third']);
   });
 
-  it('says how to clone: its commands run in a sandbox where a plain clone fails', () => {
-    expect(text()).toContain('`git clone --separate-git-dir=NAME.git URL NAME`');
-  });
-
   it('names the project’s repository', () => {
     expect(text()).not.toContain('## Repository');
     change({ repo: 'acme/rocket' });

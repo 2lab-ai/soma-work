@@ -101,7 +101,6 @@ describe('projects on the dashboard — what the server says', () => {
     test.close();
     for (const key of Object.keys(process.env)) if (!(key in env)) delete process.env[key];
     Object.assign(process.env, env);
-    (await import('../../config')).forgetSandboxOptOuts();
   });
 
   async function signIn(slackUserId: string): Promise<{ cookie: string }> {

@@ -12,7 +12,7 @@ import { getSandboxAllowUnavailable } from '../config';
 import { isEnvironmentUser } from '../env-users';
 import { Logger } from '../logger';
 import { isSafePathSegment } from '../path-utils';
-import { projectPromptOf } from './prompt';
+import { GIT_IN_SANDBOX, projectPromptOf } from './prompt';
 import { type Membership, type Project, projectVault } from './vault';
 
 const logger = new Logger('ProjectTurn');
@@ -24,7 +24,6 @@ export type ProjectRefusalCode =
   | 'not-allowed'
   | 'no-sandbox'
   | 'on-node'
-  | 'other-task'
   | 'special';
 
 export interface ProjectTurn {
@@ -47,8 +46,6 @@ const REFUSAL_TEXT: Record<ProjectRefusalCode, string> = {
   'no-sandbox':
     '⛔ 프로젝트 작업은 샌드박스 안에서만 실행합니다. 이 계정으로는 샌드박스 안에서 실행할 수 없어 시작하지 않았습니다.',
   'on-node': '⛔ 프로젝트 작업은 봇 서버에서만 실행합니다. 원격 노드에 배치된 카드에서는 실행하지 않습니다.',
-  'other-task':
-    '⛔ 이 스레드에서 다른 작업이 먼저 시작되어 프로젝트 작업을 시작하지 않았습니다. 다시 보내면 새 스레드에서 시작합니다.',
   special: '⛔ 에픽과 장애 대응 작업은 아직 프로젝트에서 실행할 수 없습니다.',
 };
 
@@ -121,7 +118,8 @@ export function mayInstructProjectTask(taskId: string | undefined, userId: strin
 /** What the turn's prompt says of the project; a memory that cannot be read stops the turn, it is never an empty one. */
 export function projectPromptOfTurn(turn: ProjectTurn): { userRevision: string; text: string } {
   try {
-    return projectPromptOf(projectVault(), turn.project);
+    const { userRevision, text } = projectPromptOf(projectVault(), turn.project);
+    return { userRevision, text: `${GIT_IN_SANDBOX}\n\n${text}` };
   } catch (error) {
     logger.error('A project’s memory cannot be read — its turn does not start', { projectId: turn.project.id, error });
     throw new ProjectTurnRefusedError(projectRefusal('unreadable'));

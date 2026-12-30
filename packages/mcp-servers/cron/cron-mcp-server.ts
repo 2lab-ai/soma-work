@@ -29,32 +29,30 @@ interface CronContext {
   isAdmin?: boolean;
   /** The project the turn works in (the host's word): a job made in it works there too. */
   projectId?: string;
-  /**
-   * The turn is a project's task (the host's word). Its words reach no job outside the project: that one runs as its
-   * owner's ordinary work, with their own memory and maybe outside the sandbox. Nor one that somebody else added: it runs
-   * as them. Without a `projectId` whoever speaks was let into this one task and has no say over the project's jobs.
-   */
+  /** The turn is a project's task (the host's word). Without a `projectId` its speaker was let into this one task alone. */
   projectTask?: boolean;
 }
 
 /**
- * Why a project's task may not write or delete this job; undefined when it may. `channel`: where the job is to post from
- * now on. The bot reaches channels that the person does not; the dashboard asks for theirs, nobody does here.
+ * Why a project's task may not write this job; undefined when it may. A job outside the project runs as its owner's
+ * ordinary work, with their own memory and maybe outside the sandbox; one that somebody else added runs as them.
  */
-function outsideProject(
-  context: CronContext,
-  job: Pick<CronJob, 'owner' | 'projectId'>,
-  channel?: string,
-): string | undefined {
+function notItsOwnJob(context: CronContext, job: Pick<CronJob, 'owner' | 'projectId'>): string | undefined {
   if (!context.projectTask) return undefined;
   if (!context.projectId) {
-    return "Error: This task belongs to a project, and the person you work for may not add or change its cron jobs. The project's owner can do it";
-  }
-  if (channel !== undefined && channel !== context.channel) {
-    return 'Error: This task belongs to a project and sets cron jobs only in the channel it runs in. Another channel can be chosen on the project page';
+    return "Error: This task belongs to a project, and the person you work for may not change its cron jobs. The project's owner can do it";
   }
   if (job.projectId === context.projectId && job.owner === context.user) return undefined;
   return 'Error: This task belongs to a project and changes only the cron jobs that the person you work for added to that project. Change this one from the dashboard or from a task outside the project';
+}
+
+/**
+ * Why a project's task may not leave the job like this: it would post where the task is not. The bot is in channels that
+ * the person is not, and only the project page asks whether they are.
+ */
+function postsElsewhere(context: CronContext, job: Pick<CronJob, 'channel' | 'target'>): string | undefined {
+  if (!context.projectTask || (job.channel === context.channel && job.target !== 'dm')) return undefined;
+  return 'Error: This task belongs to a project, and its cron jobs post in the channel it runs in. A job that posts somewhere else is made and changed on the project page';
 }
 
 function parseCronContext(raw?: string): CronContext {
@@ -263,8 +261,10 @@ export function handleCreate(
     return { text: validation.errorText, isError: true };
   }
   const { name, expression, prompt, targetChannel, threadTs, effectiveMode, effectiveTarget } = validation.parsed;
-  const outside = outsideProject(context, { owner: context.user, projectId: context.projectId }, targetChannel);
-  if (outside) return { text: outside, isError: true };
+  const no =
+    notItsOwnJob(context, { owner: context.user, projectId: context.projectId }) ??
+    postsElsewhere(context, { channel: targetChannel, target: effectiveTarget });
+  if (no) return { text: no, isError: true };
 
   const modelResult = buildModelConfig(args);
   if (!modelResult.ok) {
@@ -369,9 +369,11 @@ export function handleDelete(
   }
 
   const job = storage.getJobsByOwner(ownerResult.owner).find((j) => j.name === name);
-  if (!job) return { text: `Error: Cron job '${name}' not found`, isError: true };
-  const outside = outsideProject(context, job);
-  if (outside) return { text: outside, isError: true };
+  if (!job) {
+    return { text: `Error: Cron job '${name}' not found`, isError: true };
+  }
+  const no = notItsOwnJob(context, job);
+  if (no) return { text: no, isError: true };
 
   const removed = storage.removeJob(ownerResult.owner, name);
   if (!removed) {
@@ -520,13 +522,13 @@ export function handleUpdate(
     return { text: `Error: Cron job '${name}' not found`, isError: true };
   }
 
-  const outside = outsideProject(context, job, args.channel);
-  if (outside) return { text: outside, isError: true };
-
   const patchResult = buildUpdatePatch(args, job);
   if (!patchResult.ok) {
     return { text: patchResult.errorText, isError: true };
   }
+  const { channel = job.channel, target = job.target } = patchResult.patch;
+  const no = notItsOwnJob(context, job) ?? postsElsewhere(context, { channel, target: target ?? undefined });
+  if (no) return { text: no, isError: true };
 
   const updated = storage.updateJob(ownerResult.owner, name, patchResult.patch, context.user);
   if (!updated) {

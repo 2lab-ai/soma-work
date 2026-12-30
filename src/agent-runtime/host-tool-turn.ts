@@ -222,7 +222,6 @@ export async function runHostToolTurn(input: HostToolTurnInput): Promise<HostToo
   const heard = () => {
     clearTimeout(silence);
     silence = setTimeout(() => {
-      if (abort.signal.aborted) return;
       silent = true;
       abort.abort('silent');
     }, SILENT_MAX_MS);
@@ -247,8 +246,7 @@ export async function runHostToolTurn(input: HostToolTurnInput): Promise<HostToo
       }
       if (message.type !== 'result') continue;
       for (const event of mapper.map(message)) if (event.type === 'usage') usage = event.usage;
-      // Given up for its silence, it did not end at its limit, whatever the CLI says last.
-      const limit = message.subtype === 'error_max_turns' && !silent;
+      const limit = message.subtype === 'error_max_turns';
       // A piece can come as a `success` too, when the turn was stopped while it was written.
       const failed = !isHealthyTurnResult(message as unknown as Record<string, unknown>);
       // The result of a `success` that is an error says what went wrong; of any other it is words of the reply.
@@ -277,7 +275,7 @@ export async function runHostToolTurn(input: HostToolTurnInput): Promise<HostToo
   usage ??= calls.usage();
   // Stopped, or given up for its silence, when the answer was already whole: then it is the answer. To ask the model again
   // would cost the person a second one to the same words.
-  if (input.signal.aborted && !silent && end?.end !== 'done') {
+  if (input.signal.aborted && end?.end !== 'done') {
     return { end: 'stopped', text: end?.text || growing || said, ...(usage ? { usage } : {}) };
   }
   return {

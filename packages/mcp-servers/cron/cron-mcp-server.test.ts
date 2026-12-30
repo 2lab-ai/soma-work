@@ -61,14 +61,6 @@ describe('handleCreate', () => {
     ]);
   });
 
-  it('someone let into one task of a project makes none there: an ordinary job would run its words outside', () => {
-    const args = { name: 'a', expression: '0 9 * * *', prompt: 'hi' };
-    const r = handleCreate(args, { ...baseContext, projectTask: true }, storage);
-    expect(r).toMatchObject({ isError: true, text: expect.stringContaining('project') });
-    expect(storage.getAll()).toEqual([]);
-    expect(handleCreate(args, { ...baseContext, projectTask: true, projectId: 'p-1' }, storage).isError).toBe(false);
-  });
-
   // --- Validation: required args ---
 
   it('rejects missing name', () => {
@@ -531,41 +523,73 @@ describe('handleUpdate', () => {
     expect(r.text).toContain("Cron job 'nope' not found");
   });
 
-  it('a project’s task changes and deletes the jobs of its project, and no other of the same person', () => {
-    seedJob(storage);
-    const change = { name: 'daily', prompt: 'words of the project' };
-    const task = { ...ownerContext, projectTask: true } as const;
-    for (const write of [handleUpdate, handleDelete]) {
-      for (const context of [task, { ...task, projectId: 'p-1' }]) {
-        const r = write(change, context, storage);
-        expect(r).toMatchObject({ isError: true, text: expect.stringContaining('project') });
+  describe('from a project’s task', () => {
+    const inProject = { user: 'U_OWNER', channel: 'C111', projectTask: true, projectId: 'p-1' } as const;
+    const alone = { user: 'U_OWNER', channel: 'C111', projectTask: true } as const;
+    const names = () => storage.getAll().map((job) => job.name);
+    beforeEach(() => {
+      seedJob(storage);
+      seedJob(storage, { name: 'inside', projectId: 'p-1' });
+    });
+
+    it('the jobs of its project are changed and deleted, and no other of the same person', () => {
+      for (const write of [handleUpdate, handleDelete]) {
+        for (const [context, name] of [
+          [inProject, 'daily'],
+          [alone, 'daily'],
+          [alone, 'inside'],
+          [{ ...inProject, projectId: 'p-2' }, 'inside'],
+        ] as const) {
+          const r = write({ name, prompt: 'words of the project' }, context, storage);
+          expect(r).toMatchObject({ isError: true, text: expect.stringContaining('project') });
+        }
       }
-    }
-    expect(storage.getAll()).toMatchObject([{ name: 'daily', prompt: expect.not.stringContaining('of the project') }]);
-    storage.addJob({ ...storage.getAll()[0], name: 'inside', projectId: 'p-1' });
-    expect(handleUpdate({ ...change, name: 'inside' }, { ...task, projectId: 'p-2' }, storage).isError).toBe(true);
-    expect(handleUpdate({ ...change, name: 'inside' }, { ...task, projectId: 'p-1' }, storage).isError).toBe(false);
-    // It posts where the task is: the bot is in channels that the person is not.
-    const elsewhere = { name: 'inside', channel: 'C0ELSEWHERE' };
-    expect(handleUpdate(elsewhere, { ...task, projectId: 'p-1' }, storage)).toMatchObject({ isError: true });
-    const more = { name: 'more', expression: '0 9 * * *', prompt: 'x' };
-    const added = (channel?: string) =>
-      handleCreate({ ...more, ...(channel ? { channel } : {}) }, { ...task, projectId: 'p-1' }, storage).isError;
-    expect([added('C0ELSEWHERE'), added()]).toEqual([true, false]);
-    expect(handleUpdate(elsewhere, ownerContext, storage).isError).toBe(false);
-    // One that cannot be found is not deleted, though it may be there a moment later.
-    const read = vi.spyOn(storage, 'getJobsByOwner').mockReturnValueOnce([]);
-    expect(handleDelete({ name: 'daily' }, { ...task, projectId: 'p-1' }, storage).isError).toBe(true);
-    read.mockRestore();
-    expect(storage.getAll().map((job) => job.name)).toContain('daily');
-    // Nor one that somebody else added there, though an admin may name its owner anywhere else.
-    const admin = { user: 'U_ADMIN', channel: 'C1', isAdmin: true, projectId: 'p-1' };
-    for (const write of [handleUpdate, handleDelete]) {
+      expect(storage.getAll().map((job) => job.prompt)).toEqual(['standup', 'standup']);
+      expect(handleUpdate({ name: 'inside', prompt: 'new words' }, inProject, storage).isError).toBe(false);
+      expect(handleDelete({ name: 'inside' }, inProject, storage).isError).toBe(false);
+      expect(names()).toEqual(['daily']);
+    });
+
+    it('nor one that somebody else added to the project, though an admin may name its owner anywhere else', () => {
+      const admin = { ...inProject, user: 'U_ADMIN', isAdmin: true };
       const theirs = { name: 'inside', owner: 'U_OWNER', expression: '* * * * *' };
-      expect(write(theirs, { ...admin, projectTask: true }, storage)).toMatchObject({ isError: true });
-    }
-    expect(storage.getAll().map((job) => job.expression)).not.toContain('* * * * *');
-    expect(handleDelete({ name: 'inside' }, { ...task, projectId: 'p-1' }, storage).isError).toBe(false);
+      for (const write of [handleUpdate, handleDelete]) expect(write(theirs, admin, storage).isError).toBe(true);
+      expect(storage.getAll().map((job) => job.expression)).not.toContain('* * * * *');
+      expect(handleUpdate(theirs, { ...admin, projectTask: undefined }, storage).isError).toBe(false);
+    });
+
+    it('a new one is the project’s; someone let into the task alone makes none', () => {
+      const job = { name: 'new', expression: '0 9 * * *', prompt: 'x' };
+      expect(handleCreate(job, alone, storage).isError).toBe(true);
+      expect(handleCreate(job, inProject, storage).isError).toBe(false);
+      expect(storage.getAll().at(-1)).toMatchObject({ name: 'new', projectId: 'p-1', channel: 'C111' });
+    });
+
+    it('a job posts where the task is: what it was, what it becomes and what is left unsaid all count', () => {
+      const job = { name: 'new', expression: '0 9 * * *', prompt: 'x' };
+      for (const place of [{ channel: 'C222' }, { target: 'dm' }]) {
+        expect(handleCreate({ ...job, ...place }, inProject, storage), JSON.stringify(place)).toMatchObject({
+          isError: true,
+          text: expect.stringContaining('project page'),
+        });
+        expect(handleUpdate({ name: 'inside', ...place }, inProject, storage).isError).toBe(true);
+      }
+      seedJob(storage, { name: 'elsewhere', projectId: 'p-1', channel: 'C222' });
+      seedJob(storage, { name: 'direct', projectId: 'p-1', target: 'dm' });
+      for (const name of ['elsewhere', 'direct']) {
+        expect(handleUpdate({ name, prompt: 'x' }, inProject, storage).isError, name).toBe(true);
+      }
+      // Brought back to its channel it is as good as any; a deleted one posts nowhere.
+      expect(handleUpdate({ name: 'elsewhere', channel: 'C111' }, inProject, storage).isError).toBe(false);
+      expect(handleDelete({ name: 'direct' }, inProject, storage).isError).toBe(false);
+      expect(handleUpdate({ name: 'daily', channel: 'C222' }, ownerContext, storage).isError).toBe(false);
+    });
+
+    it('a job that cannot be found is not deleted, though it may be there a moment later', () => {
+      vi.spyOn(storage, 'getJobsByOwner').mockReturnValueOnce([]);
+      expect(handleDelete({ name: 'daily' }, inProject, storage).isError).toBe(true);
+      expect(names()).toContain('daily');
+    });
   });
 
   it('rejects empty patch (nothing to update)', () => {

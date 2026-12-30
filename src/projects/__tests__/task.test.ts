@@ -4,14 +4,12 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { projectDir, projectFile, projectVaultDir } from '@soma/process-shared/projects/memory.js';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { forgetSandboxOptOuts, getSandboxAllowUnavailable } from '../../config';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { ConversationSession } from '../../types';
 import {
   carryProjectTask,
   firstLineOf,
   joinNewCard,
-  otherWorkRefusalOf,
   ownTitle,
   putIntoProject,
   recordProjectTask,
@@ -50,8 +48,6 @@ beforeEach(() => {
 afterEach(() => {
   setProjectVault(undefined);
   delete process.env.SOMA_SANDBOX_ALLOW_UNAVAILABLE;
-  delete process.env.SOMA_SANDBOX_OFF_ALLOWED;
-  forgetSandboxOptOuts();
   fs.rmSync(dataDir, { recursive: true, force: true });
 });
 
@@ -469,8 +465,7 @@ describe('putIntoProject', () => {
   it('without a sure sandbox its next turn would be refused, so it stays an ordinary task', () => {
     process.env.SOMA_SANDBOX_ALLOW_UNAVAILABLE = 'true';
     const put = putIntoProject(session(), KEY, project.id, OWNER);
-    // Which setting it is: a new task in the project would be refused too.
-    expect(put).toMatchObject({ ok: false, status: 409, message: expect.stringContaining('ALLOW_UNAVAILABLE') });
+    expect(put).toMatchObject({ ok: false, status: 409, message: expect.stringContaining('샌드박스') });
     expect(projectTurnOf(session(), OWNER)).toBeUndefined();
   });
 
@@ -479,46 +474,12 @@ describe('putIntoProject', () => {
     // Whatever the switch of who asks says now: the turn may be another admin's.
     expect(put()).toMatchObject({ ok: false, status: 409, message: expect.stringContaining('새 작업') });
     expect(vault.tasks(project.id)).toEqual([]);
-    // An admin turns it off while the bot runs: what was started before may still run.
     delete process.env.SOMA_SANDBOX_OFF_ALLOWED;
-    expect(put()).toMatchObject({ ok: false, status: 409 });
-    forgetSandboxOptOuts();
     expect(put()).toEqual({ ok: true });
-  });
-
-  it('nor on one that let a sandbox fail to start, though it does no more', () => {
-    process.env.SOMA_SANDBOX_ALLOW_UNAVAILABLE = 'true';
-    expect(getSandboxAllowUnavailable()).toBe(true);
-    delete process.env.SOMA_SANDBOX_ALLOW_UNAVAILABLE;
-    expect(put()).toMatchObject({ ok: false, status: 409, message: expect.stringContaining('새 작업') });
   });
 
   it('an archived project takes none', () => {
     vault.setArchived(project.id, true);
     expect(put()).toEqual({ ok: false, status: 409, message: ARCHIVED_TEXT });
-  });
-});
-
-describe('otherWorkRefusalOf: whether a card takes the words that start a task of a project', () => {
-  const asked = (over: Partial<ConversationSession> = {}) => otherWorkRefusalOf(session(over), project.id)?.refused;
-  const card = { taskId: 'task-1' };
-
-  it('its own does; an ordinary one, another project’s, one that was put in later, or no card at all does not', () => {
-    expect([asked(card), otherWorkRefusalOf(undefined, project.id)?.refused]).toEqual(['other-task', 'other-task']);
-    expect(joinNewCard(session(card), KEY, { projectId: project.id, speaker: OWNER })).toBeUndefined();
-    expect(asked(card)).toBeUndefined();
-    expect(otherWorkRefusalOf(session(card), make('Other').id)?.refused).toBe('other-task');
-    expect(putIntoProject(session({ taskId: 'task-2' }), KEY, project.id, OWNER)).toEqual({ ok: true });
-    expect(asked({ taskId: 'task-2' })).toBe('other-task');
-  });
-
-  it('nor one whose record is lost: nobody can tell how it came there; a deleted project says so', () => {
-    joinNewCard(session(card), KEY, { projectId: project.id, speaker: OWNER });
-    const tasks = path.join(projectDir(dataDir, project.id), 'tasks');
-    for (const name of fs.readdirSync(tasks)) fs.writeFileSync(path.join(tasks, name), 'cut off');
-    reopen();
-    expect(asked(card)).toBe('other-task');
-    vault.delete(project.id);
-    expect(asked(card)).toBe('deleted');
   });
 });

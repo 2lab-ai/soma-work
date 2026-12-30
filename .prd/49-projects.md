@@ -113,7 +113,7 @@ Status: in-progress — 바탕(프로젝트와 메모리, 공개와 허락, 크�
 
 | 번호 | 요구사항 | 어디서 |
 |---|---|---|
-| M1 | 모든 새 작업이 목표 · 지침 · 결정 · 색인을 읽고 시작한다. 샌드박스 안에서 저장소를 받는 법도 함께 읽는다(그냥 `git clone`은 거기서 실패한다) | `src/projects/prompt.ts` `projectPromptBlock` ← `build-stream-options.ts`(시스템 프롬프트의 맨 끝 `<project-context>`) |
+| M1 | 모든 새 작업이 목표 · 지침 · 결정 · 색인을 읽고 시작한다. 샌드박스 안에서 저장소를 받는 법도 함께 읽는다(그냥 `git clone`은 거기서 실패한다) | `src/projects/prompt.ts` `projectPromptBlock` · `GIT_IN_SANDBOX` ← `build-stream-options.ts`(시스템 프롬프트의 맨 끝 `<project-context>`) |
 | M2 | 프로젝트 사이, 프로젝트와 개인 메모리 사이에 섞이지 않는다 | `PROJECT_MEMORY`의 프로젝트는 호스트가 문맥으로 정함 · 저장소는 정책 1b와 샌드박스가 모든 모델에게 닫음 · 개인 메모리 폴더는 `tenant-read-boundary.ts` `projectTaskOwnData`가 닫음 · 샌드박스가 확실히 켜진 때만 실행(`projectSandboxRefusal`) |
 | M3 | 저장한 항목에 출처 작업과 시각이 붙는다 | `packages/process-shared/src/projects/memory.ts` `add` · `edit`의 `source` |
 | M4 | 사용자가 추가 · 수정 · 삭제 · 고정 · 되돌리기를 한다 | 같은 파일의 `edit` · `remove` · `pin` · `restore` ← `/api/projects/:id/memory…`. 지운 항목은 내용 · 쓴 이 · 출처가 그대로 돌아온다 |
@@ -126,7 +126,7 @@ Status: in-progress — 바탕(프로젝트와 메모리, 공개와 허락, 크�
 
 | 번호 | 요구사항 | 어디서 |
 |---|---|---|
-| C1 | 지시는 한 번만 들어간다 | 채팅의 지시: 보내기 전에 번호를 적고, 그 번호가 작업까지 간다. 답이 없거나 봇이 죽으면 번호로 찾아 끝낸다(`src/projects/chat/orders.ts`). 작업 창에서 직접 쓴 말: 대시보드의 `/session/:key/command`(`requestId` — `once-per-request.ts`, 10분, 메모리). 둘 다 말을 받아들였을 때 답이 오고(`src/accepted-or-settled.ts`) 작업이 끝날 때까지 기다리지 않는다. 받아들인 뒤의 실패는 스레드에 보인다. 새 작업이 시작 직전에 거절되면(그 사이 보관한 프로젝트 등) 이유가 채팅에 오고, 프로젝트에는 그 이유가 적힌 끝난 작업이 남으며, 그 스레드에 다시 쓴 말은 프로젝트에서 이어진다(`task.ts` `keepRefusedStart`). 차례를 기다리다 취소되거나 프로젝트가 보관된 새 작업, 같은 작업이라 시작하지 않은 것도 같다(`keepUnstartedTask`). 새 스레드에서 다른 작업이 먼저 시작됐으면 새 작업은 거기 들어가지 않고, 이유가 채팅과 스레드에 온다(차례를 기다리는 동안 그렇게 됐으면 스레드에만). 그 스레드는 다른 작업의 것이라 프로젝트에 남기지 않는다 |
+| C1 | 지시는 한 번만 들어간다 | 채팅의 지시: 보내기 전에 번호를 적고, 그 번호가 작업까지 간다. 답이 없거나 봇이 죽으면 번호로 찾아 끝낸다(`src/projects/chat/orders.ts`). 작업 창에서 직접 쓴 말: 대시보드의 `/session/:key/command`(`requestId` — `once-per-request.ts`, 10분, 메모리). 둘 다 말을 받아들였을 때 답이 오고(`src/accepted-or-settled.ts`) 작업이 끝날 때까지 기다리지 않는다. 받아들인 뒤의 실패는 스레드에 보인다. 새 작업이 시작 직전에 거절되면(그 사이 보관한 프로젝트 등) 이유가 채팅에 오고, 프로젝트에는 그 이유가 적힌 끝난 작업이 남으며, 그 스레드에 다시 쓴 말은 프로젝트에서 이어진다(`task.ts` `keepRefusedStart`). 차례를 기다리다 취소되거나 프로젝트가 보관된 새 작업, 같은 작업이라 시작하지 않은 것도 같다(`keepUnstartedTask`) |
 | C2 | 새 작업은 프로젝트의 채널 · 저장소 · 모델 · 추론 강도를 기본값으로 쓴다 | 채널 · 모델 · 추론 강도는 채팅의 호스트가 고른다(`src/projects/chat/host.ts` `placeOf` — 시키는 사람이 쓸 수 없는 기본값이면 그 사람의 기본값, 프로젝트의 채널이 비공개인데 쓸 수 없으면 시작하지 않는다). 저장소는 서버가 프롬프트와 `<channel-repository>`의 첫 줄에 넣는다 |
 | C3 | 답변 · 중지 · 승인은 기존 작업 화면을 쓴다 | `board.ts`가 `dashboard.ts` `liveCardOf`(보드가 놓은 칸)를 그대로 읽는다 |
 | C4 | 만든 사람과 허락받은 사람만 지시한다. 다른 사람의 지시는 묻고 기다린다(A4) | `projectTurnOf` → `vault.ts` `mayInstruct`. 턴마다 다시 묻는다 |
