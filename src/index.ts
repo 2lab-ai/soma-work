@@ -226,6 +226,7 @@ import {
 import { sweepNodeGitTokensAtStart } from './remote-node-git-sweep';
 import {
   createNodeRunPlanner,
+  noteNodesCanConnect,
   type PlacementRepoSource,
   setPlacementRepoSource,
   setUserNodeDirectory,
@@ -727,6 +728,8 @@ async function start() {
       timing('Remote node dispatch on (admin placements only)');
       try {
         const { getRemoteNodeServices } = await import('./remote-node/services');
+        // Before a node can connect and before any message: a node card's first turn asks the directory (`cardNodeWait`).
+        setUserNodeDirectory(getRemoteNodeServices().userNodes);
         const loaded = await getRemoteNodeServices().conversationMirror();
         if (!loaded) throw new Error('the conversation mirror is off although both switches are on');
         nodeCardConversations = loaded;
@@ -2228,6 +2231,7 @@ async function start() {
     // Start conversation viewer web server (includes dashboard)
     try {
       await startWebServer();
+      noteNodesCanConnect();
       timing('Conversation viewer web server started');
     } catch (error) {
       logger.warn('Failed to start conversation viewer (non-critical)', error);
@@ -2848,7 +2852,6 @@ async function start() {
     if (isNodeDispatchOn()) {
       try {
         const { getRemoteNodeServices } = await import('./remote-node/services');
-        setUserNodeDirectory(getRemoteNodeServices().userNodes);
         // #1646 — a card placed on its owner's node carries the one repository its channel is mapped to; the channel
         // registry may not be read yet (then the card's first node turn binds it), and every binding is recorded first.
         const repoSource: PlacementRepoSource = {
@@ -2877,7 +2880,6 @@ async function start() {
         );
         timing('User node placement on (the node command, run-on-my-node, the default run location)');
       } catch (error) {
-        setUserNodeDirectory(undefined);
         setPlacementRepoSource(undefined);
         logger.error('User node placement not started — every card runs on the main host', {
           error: (error as Error)?.message ?? String(error),

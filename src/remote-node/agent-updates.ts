@@ -96,6 +96,8 @@ interface Entry {
   phase: NodeUpdatePhase;
   reason?: string;
   at: number;
+  /** When it began to restart into the update, on the clock that is never set (`performance.now()`). */
+  restartsSince?: number;
   /** Failures in a row for this version. */
   failures: number;
   /** Deferrals in a row for this version. */
@@ -208,6 +210,12 @@ export class NodeAgentUpdates {
       this.fail(nodeId, fresh, frame.reason);
       return;
     }
+    // Its connection broke while it fetched the bundle, and it went on: this is the answer that was missing.
+    if (entry.reason === 'no-answer') {
+      entry.phase = 'offered';
+      entry.reason = undefined;
+      entry.failures -= 1; // it was no failure
+    }
     switch (frame.type) {
       case 'update-deferred': {
         if (entry.phase !== 'offered') return;
@@ -222,6 +230,7 @@ export class NodeAgentUpdates {
         if (entry.phase !== 'offered') return;
         entry.phase = 'updating';
         entry.at = this.now();
+        entry.restartsSince = performance.now();
         this.record(nodeId, entry.version, 'updating');
         return;
       case 'update-failed':
@@ -235,6 +244,12 @@ export class NodeAgentUpdates {
         this.fail(nodeId, entry, frame.reason);
         return;
     }
+  }
+
+  /** How long `nodeId`'s agent has been restarting into an update (ms), or undefined: it is not. */
+  updatingFor(nodeId: string): number | undefined {
+    const entry = this.entries.get(nodeId);
+    return entry?.phase === 'updating' ? performance.now() - (entry.restartsSince ?? 0) : undefined;
   }
 
   /** What became of `nodeId`'s update, while this host remembers one. */

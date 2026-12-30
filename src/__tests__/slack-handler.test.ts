@@ -2716,7 +2716,11 @@ describe('SlackHandler — #1082 goal-prefixed first message', () => {
   });
 
   it('main parity: a synthetic turn with its user’s own authority (cron fire, goal continuation, resume) reaches the executor as theirs', async () => {
-    const owned = [{ cronFire: true }, { goalContinuation: true }, { autoResume: true }];
+    const owned: Array<Record<string, boolean>> = [
+      { cronFire: true },
+      { goalContinuation: true },
+      { autoResume: true },
+    ];
     let n = 0;
     for (const route of owned) {
       const { handler, execute } = buildGoalHarness({ handled: false });
@@ -2732,6 +2736,7 @@ describe('SlackHandler — #1082 goal-prefixed first message', () => {
         vi.fn().mockResolvedValue({ ts: 'msg130' }),
       );
       expect(execute.mock.calls[0]?.[0]?.ownerOriginated, JSON.stringify(route)).toBe(true);
+      expect(execute.mock.calls[0]?.[0]?.autoResume, JSON.stringify(route)).toBe(route.autoResume === true);
     }
     // Not theirs: a host turn (a pr-watch relay, a wake, a mail), a send with no signed-in actor, a pr-watch hand-off,
     // and the same marks on a message that is not the host's synthetic turn.

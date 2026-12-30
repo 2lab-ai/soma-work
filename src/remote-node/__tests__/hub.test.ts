@@ -842,6 +842,71 @@ describe('turn-ended and live turns (C6)', () => {
     expect(registry.hasLiveChildFor(SESSION)).toBe(false);
   });
 
+  it('the turns an earlier process left on a node: its last hello’s, until the node confirms them or a person releases them', async () => {
+    const node = addNode();
+    const { hub, userNodes } = main.services;
+    const turn = (turnId: string, sessionKey = SESSION) => ({ sessionKey, turnId });
+    const says = async (...liveTurns: Array<{ sessionKey: string; turnId: string }>) => {
+      const peer = await login(node, { liveTurns });
+      expect((await peer.next()).type).toBe('pong');
+      return peer;
+    };
+    const left = (release = false) => userNodes.leftBehind?.(SESSION, node.id, release);
+    expect(left()).toEqual([]);
+    const peer = await says(turn('t1'), turn('t2'), turn('t3', `${SESSION}0`));
+    expect(left()).toEqual(['t1', 't2']); // not another card whose key begins the same
+    expect(userNodes.leftBehind?.(SESSION, 'node_other')).toEqual([]); // nor does it speak for a card on another node
+
+    peer.send({ type: 'turn-ended', ...turn('t1'), cleared: false });
+    peer.send({ type: 'turn-ended', ...turn('unheard-of'), cleared: false });
+    await settled(peer);
+    expect(left()).toEqual(['t1', 't2']); // one report adds nothing, and an unconfirmed end is no end
+    peer.send({ type: 'turn-ended', ...turn('t1'), cleared: true });
+    await settled(peer);
+    expect(left()).toEqual(['t2']);
+
+    peer.socket.terminate();
+    await waitFor(() => !hub.isOnline(node.id));
+    expect(left()).toEqual(['t2']); // a lost connection confirms nothing
+
+    expect(userNodes.leftBehind?.(SESSION, 'node_other', true)).toEqual([]);
+    expect(left(true)).toEqual(['t2']);
+    expect(left()).toEqual([]);
+    await says(turn('t2'), turn('t4'));
+    expect(left()).toEqual(['t4']); // released by hand stays released
+    const last = await says();
+    expect(left()).toEqual([]);
+    await says(turn('t2')); // also when a hello in between did not name it (a node names 256 at most)
+    expect(left()).toEqual([]);
+    last.socket.terminate();
+    expect(hub.leftBehindOf(`${SESSION}0`, node.id)).toEqual([]);
+  });
+
+  it('no channel opens beside such a turn: refused as an offline node is, nothing sent to it', async () => {
+    const node = addNode();
+    const { hub } = main.services;
+    const peer = await login(node, { liveTurns: [{ sessionKey: SESSION, turnId: 'turn-before' }] });
+    expect((await peer.next()).type).toBe('pong');
+    const open = (sessionKey: string) => hub.openChannel(node.id, { ...TURN, sessionKey, turnId: 'turn-new' });
+    await expect(open(SESSION)).rejects.toMatchObject({ name: 'HubRefusedError', lost: false, offline: true });
+    await settled(peer); // the next frame is the pong: no `open-channel` came before it
+
+    open(`${SESSION}0`).catch(() => {}); // another card's turn goes
+    expect((await peer.next()).type).toBe('open-channel');
+    hub.leftBehindOf(SESSION, node.id, true);
+    open(SESSION).catch(() => {}); // and this card's, once a person let go of the old one
+    expect((await peer.next()).type).toBe('open-channel');
+  });
+
+  it('a turn this process gave the node is not one of those', async () => {
+    const node = addNode();
+    const first = await accepted(node);
+    await heldTurn(first, node, 'turn-own');
+    const second = await login(node, { liveTurns: [{ sessionKey: SESSION, turnId: 'turn-own' }] });
+    expect((await second.next()).type).toBe('pong');
+    expect(main.services.hub.leftBehindOf(SESSION, node.id)).toEqual([]);
+  });
+
   it('by default the release goes to the daemon’s own child registry (confirmRemoteExit)', async () => {
     await main.close();
     main = await startRoutesServer({ dataDir, hub: { pingIntervalMs: 60_000 } });

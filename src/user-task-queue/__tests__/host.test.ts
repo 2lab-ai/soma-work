@@ -4,6 +4,8 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { joinNewCard } from '../../projects/task';
 import { ProjectVault, setProjectVault } from '../../projects/vault';
+import { nodeSpeaksFirst, noteNodesCanConnect, setUserNodeDirectory } from '../../remote-node-placement';
+import { setRemoteNodesConfig } from '../../remote-nodes-config';
 import type { ConversationSession } from '../../types';
 import { createUserTaskQueueHost, replayEvent, resumeEvent, USER_TASK_QUEUE_BOOT_GRACE_MS } from '../host';
 import type { UserTaskEntry } from '../ledger';
@@ -100,6 +102,27 @@ describe('createUserTaskQueueHost', () => {
     const { h } = host();
     expect(h.limits.limitFor('U1')).toBe(1);
     expect(h.limits.limitFor('UADMIN')).toBe(Number.POSITIVE_INFINITY);
+  });
+
+  it('a request the process before had sent to a node is sent again once that node is back', () => {
+    host().h.queue.holdForNode(gateInput('C1:2.0', '2.0'), 'node_a');
+    let online = false;
+    setRemoteNodesConfig({ registration: true, dispatch: true, publicUrl: 'https://soma.example.com' });
+    setUserNodeDirectory({ isOnline: () => online } as any);
+    expect(nodeSpeaksFirst('node_a', 'C1:2.0')).toBe(false); // no node can connect to this host yet
+    noteNodesCanConnect();
+    try {
+      const { h, handleMessage } = host();
+      h.release('U1');
+      expect(handleMessage).not.toHaveBeenCalled();
+      online = true;
+      h.release('U1');
+      expect(handleMessage.mock.calls[0]?.[0]).toMatchObject({ thread_ts: '2.0', routeContext: { nodeRun: 'node_a' } });
+    } finally {
+      noteNodesCanConnect(Number.NEGATIVE_INFINITY);
+      setUserNodeDirectory(undefined);
+      setRemoteNodesConfig({ registration: false });
+    }
   });
 
   it('starting an entry replays it through the ingress', () => {

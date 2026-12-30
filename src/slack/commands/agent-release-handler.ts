@@ -14,6 +14,7 @@
 import { isAdminUser } from '../../admin-utils';
 import { getClaudeChildProcessRegistry } from '../../agent-runtime/claude-child-process-registry';
 import { Logger } from '../../logger';
+import { turnsLeftBehind } from '../../remote-node-placement';
 import { isNodeDispatchOn } from '../../remote-nodes-config';
 import type { CommandContext, CommandHandler, CommandResult } from './types';
 
@@ -23,7 +24,7 @@ const GRAMMAR = /^\/?agent\s+release$/i;
 
 /** The part of the remote-node services this command uses (structural: no static import of the remote code). */
 export interface AgentReleaseServices {
-  audit(record: { action: 'session.release'; actor: string; session: string; reason: string }): boolean;
+  audit(record: { action: 'session.release'; actor: string; session: string; turns: string[] }): boolean;
 }
 
 /** The holds this command reads and releases (the Claude child-process registry). */
@@ -39,15 +40,19 @@ async function sharedServices(): Promise<AgentReleaseServices> {
 
 export class AgentReleaseHandler implements CommandHandler {
   private readonly keyOf: (channel: string, threadTs: string) => string;
+  private readonly cardOf: (channel: string, threadTs: string) => { readonly nodePlacement?: unknown } | undefined;
   private readonly registry: AgentReleaseRegistry;
   private readonly services: () => Promise<AgentReleaseServices>;
 
   constructor(options: {
     keyOf: (channel: string, threadTs: string) => string;
+    /** The thread's card: which node its turns may have been left on. */
+    cardOf: (channel: string, threadTs: string) => { readonly nodePlacement?: unknown } | undefined;
     registry?: AgentReleaseRegistry;
     services?: () => Promise<AgentReleaseServices>;
   }) {
     this.keyOf = options.keyOf;
+    this.cardOf = options.cardOf;
     this.registry = options.registry ?? getClaudeChildProcessRegistry();
     this.services = options.services ?? sharedServices;
   }
@@ -66,11 +71,6 @@ export class AgentReleaseHandler implements CommandHandler {
       return { handled: true };
     }
     const sessionKey = this.keyOf(ctx.channel, ctx.threadTs);
-    const turns = this.registry.heldTurnsOf(sessionKey);
-    if (turns.length === 0) {
-      await reply('이 카드에는 노드의 종료 확인을 기다리며 붙들린 세션이 없습니다.');
-      return { handled: true };
-    }
     let services: AgentReleaseServices;
     try {
       services = await this.services();
@@ -79,12 +79,21 @@ export class AgentReleaseHandler implements CommandHandler {
       await reply('❌ 감사 원장을 열지 못해 풀지 않았습니다. 잠시 뒤 다시 해 보세요.');
       return { handled: true };
     }
+    // The turns of this process, and those an earlier one left on the card's node. Nothing is awaited between this look
+    // and the release: the record names what is let go.
+    const leftBehind = (release = false) =>
+      turnsLeftBehind(this.cardOf(ctx.channel, ctx.threadTs), sessionKey, release);
+    const turns = [...this.registry.heldTurnsOf(sessionKey), ...leftBehind()];
+    if (turns.length === 0) {
+      await reply('이 카드에는 노드의 종료 확인을 기다리며 붙들린 세션이 없습니다.');
+      return { handled: true };
+    }
     // The record first: a release nobody can trace is not made.
-    if (!services.audit({ action: 'session.release', actor: ctx.user, session: sessionKey, reason: turns.join(',') })) {
+    if (!services.audit({ action: 'session.release', actor: ctx.user, session: sessionKey, turns })) {
       await reply('❌ 감사 기록을 남기지 못해 풀지 않았습니다.');
       return { handled: true };
     }
-    const released = this.registry.releaseHeldSession(sessionKey);
+    const released = this.registry.releaseHeldSession(sessionKey).concat(leftBehind(true));
     logger.warn('A held session was released by hand', { sessionKey, turns: released, by: ctx.user });
     await reply(
       `✅ 노드의 종료 확인을 기다리던 이 카드의 세션을 풀었습니다 (턴 ${released.length}개). ` +

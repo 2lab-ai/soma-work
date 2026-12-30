@@ -55,7 +55,7 @@ import type {
   UserChoices,
   WorkflowType,
 } from 'somalib/model-commands/session-types';
-import type { AgentRegistry } from './session/agent-registry';
+import type { AgentRegistry, StoppedAgentRef } from './session/agent-registry';
 import type { TaskLedger } from './session/task-ledger';
 import type { TaskPlanGate } from './task-turn/task-plan';
 import type { EffortLevel } from './user-settings-store';
@@ -503,6 +503,8 @@ export interface ConversationSession {
    * synthetic auto-resume turn.
    */
   wasWorkingAtShutdown?: boolean;
+  /** The subagents the resume of a cut turn is to name — in the file until a turn of the session opens: a restart may cut that resume first. */
+  cutAgents?: StoppedAgentRef[];
   /**
    * 재개 대기 (2026-12-01) — a boot after an unclean exit across a host boot held this session for its person: its
    * cut turn, the follow-ups the restart cut, or (an epic) its pending wakes. Saved, kept across later restarts (a

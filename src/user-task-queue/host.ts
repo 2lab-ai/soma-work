@@ -15,6 +15,7 @@
  */
 import { Logger } from '../logger';
 import { keepUnstartedTask } from '../projects/task';
+import { nodeSpeaksFirst } from '../remote-node-placement';
 import type { UserTaskEntry } from './ledger';
 import { RESUME_PROMPT } from './slack-notice';
 import { createUserTaskSlackNotifier, type UserTaskSlackApi } from './slack-surface';
@@ -157,6 +158,7 @@ export function createUserTaskQueueHost(deps: UserTaskQueueHostDeps): UserTaskQu
     store: createUserTaskQueueStore(deps.dataDir),
     limitFor: (userId) => limits.limitFor(userId),
     runningTasks: (userId) => deps.runningTasksOf(userId),
+    nodeSpeaksFirst,
     start: (entry) => {
       if (entry.kind === 'resume') {
         if (!deps.sessionAlive(entry.sessionKey)) throw new Error('the stopped task is gone');

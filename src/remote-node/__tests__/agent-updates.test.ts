@@ -5,7 +5,7 @@
  * it came up on the new version. Every step is on the audit ledger as `node.update`.
  */
 import type { UpdateFrame } from '@soma/remote-node/control-frames';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { type AgentUpdateTiming, NodeAgentUpdates, type ServedAgent } from '../agent-updates';
 import type { RemoteNodeAuditRecord } from '../audit';
 
@@ -38,6 +38,63 @@ beforeEach(() => {
 
 const OFFER: UpdateFrame = { type: 'update', version: '0.5.1', sha256: SHA, size: 4242 };
 const outcomes = () => audits.map((a) => `${a.outcome}${a.reason ? ` ${a.reason}` : ''}`);
+
+describe('RN-10a — an update that outlives the connection it was offered on', () => {
+  // The agent goes on fetching while its connection is broken: its answer on the next connection is the one that was missing.
+  const reconnected = () => {
+    updates.offer('node_a', '0.5.0', true);
+    updates.hello('node_a', '0.5.0');
+    expect(updates.statusOf('node_a')).toMatchObject({ phase: 'failed', reason: 'no-answer' });
+  };
+
+  it('its late `updating` counts: it restarts', () => {
+    reconnected();
+    updates.answered('node_a', { type: 'updating', version: '0.5.1' });
+    expect(updates.statusOf('node_a')).toEqual({ phase: 'updating', version: '0.5.1', at: clock });
+    updates.hello('node_a', '0.5.1');
+    expect(updates.statusOf('node_a')).toMatchObject({ phase: 'updated' });
+  });
+
+  it('how long it restarts is counted on a clock nobody sets', () => {
+    vi.useFakeTimers({ toFake: ['performance'] });
+    try {
+      expect(updates.updatingFor('node_a')).toBeUndefined();
+      updates.offer('node_a', '0.5.0', true);
+      expect(updates.updatingFor('node_a')).toBeUndefined(); // only offered: it puts the update off for a turn
+      updates.answered('node_a', { type: 'updating', version: '0.5.1' });
+      vi.advanceTimersByTime(30_000);
+      clock -= 5 * 60_000;
+      expect(updates.updatingFor('node_a')).toBe(30_000);
+      updates.hello('node_a', '0.5.1');
+      expect(updates.updatingFor('node_a')).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('its late `update-deferred` counts: a turn came first', () => {
+    reconnected();
+    updates.answered('node_a', { type: 'update-deferred', version: '0.5.1' });
+    expect(updates.statusOf('node_a')).toEqual({
+      phase: 'deferred',
+      version: '0.5.1',
+      at: clock,
+      retryAt: clock + TIMING.deferRetryMs,
+    });
+    // It was no failure: the first real one waits as a first one does.
+    clock += TIMING.deferRetryMs;
+    updates.offer('node_a', '0.5.0', true);
+    updates.answered('node_a', { type: 'update-failed', version: '0.5.1', reason: 'hash-mismatch' });
+    expect(updates.statusOf('node_a')?.retryAt).toBe(clock + TIMING.retryInitialMs);
+  });
+
+  it('one that said it failed does not restart: a stray `updating` does not count', () => {
+    updates.offer('node_a', '0.5.0', true);
+    updates.answered('node_a', { type: 'update-failed', version: '0.5.1', reason: 'hash-mismatch' });
+    updates.answered('node_a', { type: 'updating', version: '0.5.1' });
+    expect(updates.statusOf('node_a')).toMatchObject({ phase: 'failed', reason: 'hash-mismatch' });
+  });
+});
 
 describe('RN-10a — who is offered the served agent', () => {
   it('an idle agent from 0.5.0 on, older than the served version: offered once, on the record', () => {

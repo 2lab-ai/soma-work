@@ -34,8 +34,8 @@ export type RemoteNodeAuditAction =
    */
   | 'turn.start'
   /**
-   * #1546 (carried into #1535) — `agent release`: `actor` (an admin) released `session`, held by the node turns named in
-   * `reason` whose exits the node never confirmed.
+   * #1546 (carried into #1535) — `agent release`: `actor` (an admin) released `session`, held by the node turns `turns`
+   * whose exits the node never confirmed.
    */
   | 'session.release'
   /** RN-9 (#1540) — `actor` (the node's owner) allowed the root `reason` on their node `nodeId`. */
@@ -82,6 +82,8 @@ export interface RemoteNodeAuditRecord {
   channel?: string;
   /** #1646 — `owner/name`: the repository a card is bound to (a name, never a token). */
   repo?: string;
+  /** #1546 — the turns a release let go of: every id, whole (a node says 256 at most, of 128 characters at most). */
+  turns?: readonly string[];
   /** RN-10a — the agent version an update goes to. */
   version?: string;
   /** RN-10a — the step of an update (`node.update`). */
@@ -106,11 +108,12 @@ const MAX_FIELD = 256;
 
 /** Append one record. Throws when it cannot be written and synced — the caller decides what that means. */
 export function appendRemoteNodeAudit(record: RemoteNodeAuditRecord, dataDir: string, now: Date = new Date()): void {
-  const line: Record<string, string> = { at: now.toISOString() };
+  const line: Record<string, string | readonly string[]> = { at: now.toISOString() };
   for (const key of FIELDS) {
     const value = record[key];
     if (typeof value === 'string') line[key] = value.slice(0, MAX_FIELD);
   }
+  if (record.turns) line.turns = record.turns;
   let buf = Buffer.from(`${JSON.stringify(line)}\n`);
   fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const fd = fs.openSync(

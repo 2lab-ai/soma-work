@@ -1744,6 +1744,32 @@ describe('SlackHandler — follow-up queue host', () => {
     expect(goalDriver).toHaveBeenCalledTimes(1);
   });
 
+  // A node card's turn waits for its node inside the turn, silent for up to 90 s — the initializer's stall threshold.
+  it('a message that meets a turn silent for longer than the stall threshold waits behind it: nothing is stopped or lost', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      let nodeIsBack: (value: unknown) => void = () => {};
+      startWithContinuation.mockImplementationOnce(() => new Promise((resolve) => (nodeIsBack = resolve)));
+      const resume = handler.handleMessage(
+        message({ ts: '1.1', text: '이어서', synthetic: true, routeContext: { autoResume: true } }),
+        say(),
+      );
+      await vi.waitFor(() => expect(startWithContinuation).toHaveBeenCalledTimes(1));
+      vi.setSystemTime(Date.now() + 95_000);
+      await handler.handleMessage(message({ ts: '2.2', text: '이것도 해줘' }), say());
+      expect(initialize).toHaveBeenCalledTimes(1);
+      expect(abortSession).not.toHaveBeenCalled();
+      expect(startWithContinuation).toHaveBeenCalledTimes(1);
+
+      nodeIsBack({ hasPendingChoice: false });
+      await resume;
+      await vi.waitFor(() => expect(startWithContinuation).toHaveBeenCalledTimes(2));
+      expect(String(startWithContinuation.mock.calls[1][0])).toContain('이것도 해줘');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('runs an immediate control live while busy, but queues a command that would dispatch', async () => {
     const { settle } = await startBusyTurn();
 
@@ -2735,6 +2761,7 @@ describe('SlackHandler — follow-up queue host', () => {
     let online: boolean;
     let deleted: boolean;
     let held: string[];
+    let leftBehind: string[];
     let resume: ReturnType<typeof vi.fn>;
 
     beforeEach(() => {
@@ -2742,11 +2769,13 @@ describe('SlackHandler — follow-up queue host', () => {
       online = true;
       deleted = false;
       held = [];
+      leftBehind = [];
       setRemoteNodesConfig(
         parseRemoteNodesConfig({ registration: true, dispatch: true, publicUrl: 'https://soma.example.com' }),
       );
       setUserNodeDirectory({
         isOnline: () => online,
+        leftBehind: (_key: string, id: string) => (id === 'node_1' ? leftBehind : ['turn-of-another-node']),
         get: (id: string) => ({
           id,
           owner: 'U_OWNER',
@@ -2811,6 +2840,23 @@ describe('SlackHandler — follow-up queue host', () => {
       expect(resume).toHaveBeenCalledTimes(2);
     });
 
+    it('a CLI that an earlier process of this host left on the node holds it the same way', async () => {
+      leftBehind = ['turn-before'];
+      arm();
+      await vi.advanceTimersByTimeAsync(30_000 + 2 * MIN);
+      expect(resume).not.toHaveBeenCalled();
+      leftBehind = [];
+      await vi.advanceTimersByTimeAsync(MIN);
+      expect(resume).toHaveBeenCalledTimes(1);
+    });
+
+    it('it names the subagents of the cut turn whose resume never reached the model', async () => {
+      registrySession.cutAgents = [{ n: 1, taskId: 'task_a' }];
+      arm();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(resume.mock.calls[0][0]).toMatchObject({ stoppedAgents: [{ n: 1, taskId: 'task_a' }] });
+    });
+
     it('the ten minutes start when the node is back, and it looks once more before it starts', async () => {
       online = false;
       arm();
@@ -2858,6 +2904,14 @@ describe('SlackHandler — follow-up queue host', () => {
       arm();
       handlerAny.noteSessionStop(SESSION_KEY, 'shutdown');
       expect(registrySession.pendingRetryAt).toBeDefined();
+    });
+
+    it("a person's stop lets go of the subagents of the stopped work too; a shutdown does not", () => {
+      registrySession.cutAgents = [{ n: 1, taskId: 'task_a' }];
+      handlerAny.noteSessionStop(SESSION_KEY, 'shutdown');
+      expect(registrySession.cutAgents).toHaveLength(1);
+      handlerAny.noteSessionStop(SESSION_KEY, 'user-stop');
+      expect(registrySession.cutAgents).toBeUndefined();
     });
 
     it('a host restart while it waits: the goal is left to the retry, which goes on waiting', async () => {

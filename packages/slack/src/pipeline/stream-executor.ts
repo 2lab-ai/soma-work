@@ -839,6 +839,8 @@ interface StreamExecuteParams {
    * not "nobody known": a node card runs it as that user's own turn.
    */
   ownerOriginated?: boolean;
+  /** The host's own resume of a cut turn (`routeContext.autoResume`). */
+  autoResume?: boolean;
   /**
    * The text is a goal objective dispatched as the goal's opening turn: never
    * forward it to the SDK as a local slash command, whatever it starts with.
@@ -2204,6 +2206,7 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         // known actor run as the owner without the owner having said them. A node card's only (its sandbox goes by
         // the speaker); any other card's context is as before.
         ...(isNodeCard(session) && actorUnknownOf(params) ? { actorUnknown: true } : {}),
+        ...(isNodeCard(session) && params.autoResume ? { autoResume: true } : {}),
         // `.prd/47` — read and attached by the handler as the turn opens (paths only here).
         ...(openingAudio.length > 0 ? { audioInput: openingAudio } : {}),
       };

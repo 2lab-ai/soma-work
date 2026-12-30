@@ -452,19 +452,20 @@ export const STOPPED_AGENTS_MAX = 8;
  * #966 — the agents a restart stopped: in a registry read back from disk, the
  * top-level agents still marked `running` (a nested one is its parent's to
  * resume) that have an SDK task id, the id `SendMessage` takes. Read BEFORE
- * {@link loseRunningAgents} marks them `unknown`.
+ * {@link loseRunningAgents} marks them `unknown`. `before`: those the previous boot was to name, in a resume that was cut
+ * before its prompt was read (`session.cutAgents`, as the file has it), but for one that finished since.
  */
-export function stoppedAgentsOf(reg: AgentRegistry | undefined): StoppedAgentRef[] {
-  if (!reg) return [];
-  return reg.agents
-    .filter((a) => a.status === 'running' && !a.parentId && typeof a.taskId === 'string' && a.taskId.length > 0)
-    .slice(-STOPPED_AGENTS_MAX)
-    .map((a) => ({
-      n: a.n,
-      taskId: a.taskId as string,
-      ...(a.type ? { type: a.type } : {}),
-      ...(a.description ? { description: a.description } : {}),
-    }));
+export function stoppedAgentsOf(reg: AgentRegistry | undefined, before?: unknown): StoppedAgentRef[] {
+  const text = (value: unknown) => (typeof value === 'string' && value.length > 0 ? value : undefined);
+  const running = (reg?.agents ?? []).filter((a) => a.status === 'running' && !a.parentId);
+  const refs = new Map<string, StoppedAgentRef>();
+  for (const a of [...(Array.isArray(before) ? before : []), ...running]) {
+    const [n, taskId] = [finitePositive(a?.n), text(a?.taskId)];
+    const [type, description] = [text(a?.type), text(a?.description)];
+    if (!n || !taskId || reg?.agents.some((known) => known.taskId === taskId && known.status === 'completed')) continue;
+    refs.set(taskId, { n, taskId, ...(type ? { type } : {}), ...(description ? { description } : {}) });
+  }
+  return [...refs.values()].slice(-STOPPED_AGENTS_MAX);
 }
 
 /** One line of model-written text: no line breaks, quotes or backticks, clipped. */

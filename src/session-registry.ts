@@ -334,6 +334,7 @@ interface SerializedSession {
   shutdownNotificationSent?: boolean;
   shutdownNotifiedAt?: number;
   wasWorkingAtShutdown?: boolean;
+  cutAgents?: StoppedAgentRef[];
   /** 재개 대기 — see ConversationSession. */
   resumeHeldAt?: number;
   // Error auto-retry (#351): due time, owning run, budget and error context of
@@ -3567,6 +3568,7 @@ export class SessionRegistry {
     session.pendingRetryAt = undefined;
     session.pendingRetrySessionId = undefined;
     session.pendingRetryDetail = undefined;
+    session.cutAgents = undefined;
     // ...and the error the old conversation's last turn ended on: the new one
     // has not stopped on anything. (`clearSessionIdOn` keeps it — the error
     // path itself clears the SDK session right after recording the error.)
@@ -4158,6 +4160,7 @@ export class SessionRegistry {
           shutdownNotificationSent: session.shutdownNotificationSent,
           shutdownNotifiedAt: session.shutdownNotifiedAt,
           wasWorkingAtShutdown: session.wasWorkingAtShutdown,
+          cutAgents: session.cutAgents,
           resumeHeldAt: session.resumeHeldAt,
           // Pending error auto-retry (#351): the timer dies with the process,
           // so its due time, budget and context are what startup re-arms from.
@@ -4749,7 +4752,7 @@ export class SessionRegistry {
         const model = serialized.model === undefined ? undefined : coerceToAvailableModel(serialized.model);
         // #966 — read the agents this restart stopped before the load marks them `unknown` below.
         const restoredAgents = sanitizeAgentRegistry(serialized.agents);
-        const stoppedAgents = stoppedAgentsOf(restoredAgents);
+        const stoppedAgents = stoppedAgentsOf(restoredAgents, serialized.cutAgents);
         const session: ConversationSession = {
           ownerId: resolvedOwnerId, // Fallback for legacy sessions
           ownerName: serialized.ownerName,
@@ -4782,6 +4785,8 @@ export class SessionRegistry {
           wasWorkingAtShutdown: serialized.wasWorkingAtShutdown,
           resumeHeldAt: finiteStamp(serialized.resumeHeldAt),
           pendingRetryAt: restoredRetryAt,
+          // An armed retry is the next resume of the cut turn.
+          cutAgents: restoredRetryAt !== undefined && stoppedAgents.length > 0 ? stoppedAgents : undefined,
           pendingRetrySessionId:
             restoredRetryAt !== undefined && typeof serialized.pendingRetrySessionId === 'string'
               ? serialized.pendingRetrySessionId
@@ -5066,6 +5071,7 @@ export class SessionRegistry {
               heldCutTurns++;
             }
             resumeOnBoot = cutTurn && !held;
+            if (resumeOnBoot && stoppedAgents.length > 0) session.cutAgents = stoppedAgents;
             this._crashRecoveredSessions.push({
               channelId: serialized.channelId,
               threadTs: serialized.threadTs,

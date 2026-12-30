@@ -266,6 +266,31 @@ describe('agent registry — an agent SendMessage resumed after it was stopped (
     expect(stoppedAgentsOf(h.agents)).toEqual([{ n: 1, taskId: 'task_a', description: 'llmux prompts refactor' }]);
   });
 
+  it('with those an earlier boot had still to name: each once, the newest eight, whatever the file says', () => {
+    const before = Array.from({ length: 9 }, (_, i) => ({ n: i + 1, taskId: `task_${i}` }));
+    expect(stoppedAgentsOf(undefined, before).map((a) => a.taskId)).toEqual(before.slice(1).map((a) => a.taskId));
+    const reg = { nextN: 2, agents: [{ id: 'x', n: 2, taskId: 'task_1', status: 'running' }] } as any;
+    expect(stoppedAgentsOf(reg, before.slice(0, 2)).map((a) => a.taskId)).toEqual(['task_0', 'task_1']);
+    const damaged = [
+      null,
+      'x',
+      { n: 1 },
+      { n: { toString: null }, taskId: 'b' },
+      { n: 3, taskId: 'c', type: 42, more: 1 },
+    ];
+    expect(stoppedAgentsOf(undefined, damaged)).toEqual([{ n: 3, taskId: 'c' }]);
+    expect(stoppedAgentsOf(undefined, 'broken')).toEqual([]);
+  });
+
+  it('… but for one that finished since; one the restart lost is still to be picked up', () => {
+    const before = ['task_a', 'task_b', 'task_c'].map((taskId, i) => ({ n: i + 1, taskId }));
+    const agents = [
+      { id: 'a', n: 1, taskId: 'task_a', status: 'completed' },
+      { id: 'b', n: 2, taskId: 'task_b', status: 'unknown' },
+    ];
+    expect(stoppedAgentsOf({ nextN: 4, agents } as any, before).map((a) => a.taskId)).toEqual(['task_b', 'task_c']);
+  });
+
   it('a completed or failed agent is not revived by a late start', () => {
     for (const status of ['completed', 'failed'] as const) {
       const h = holder();

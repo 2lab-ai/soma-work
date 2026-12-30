@@ -20,6 +20,8 @@ import {
   hasRunOnNode,
   isPinnedPlacement,
   nodeFolderName,
+  nodeSpeaksFirst,
+  noteNodesCanConnect,
   ownNodePlacement,
   pinNodePlacement,
   runWaitingCardOnNode,
@@ -318,6 +320,62 @@ describe('V3.4 — offline before the first turn: main + notice + main limit; a 
     expect(session.nodePlacement).toBeUndefined();
     expect(save).toHaveBeenCalled();
     expect(notices.map((n) => n.text).join('\n')).toContain('오프라인');
+  });
+
+  it('… but not while its node’s last hello names a CLI of it: the card stays there, and its turn waits', () => {
+    const away = { ...directory(new Set()), leftBehind: (key: string, id: string) => [`${key} ${id}`] };
+    const { planner, notices } = plannerOf(away);
+    const placement: NodePlacement = { nodeId: MINE.id, workDir: '/w/x', placedBy: OWNER };
+    const session = { ownerId: OWNER, nodePlacement: placement };
+    const plan = planner.plan({ sessionKey: 'C1535:10.0', userId: OWNER, session, event: event(), admitted: false });
+    expect(plan).toMatchObject({ offLimit: true, firstNodeTurn: MINE.id });
+    expect(session.nodePlacement).toBe(placement);
+    expect(notices).toEqual([]);
+  });
+
+  it('… and not on the resume of its cut turn while the nodes come back after a restart: that one waits for the node', () => {
+    const { planner } = plannerOf(directory(new Set()));
+    const placed = () => ({ ownerId: OWNER, nodePlacement: { nodeId: MINE.id, workDir: '/w/x', placedBy: OWNER } });
+    const goesToNode = (route: object, session = placed()) => {
+      const turn = event({ routeContext: route });
+      const plan = planner.plan({ sessionKey: 'C1535:10.0', userId: OWNER, session, event: turn, admitted: false });
+      expect(session.nodePlacement !== undefined).toBe(plan.firstNodeTurn === MINE.id);
+      return plan.firstNodeTurn === MINE.id;
+    };
+    noteNodesCanConnect();
+    try {
+      expect(goesToNode({ autoResume: true })).toBe(true);
+      expect(goesToNode({ goalContinuation: true })).toBe(false); // any other turn, as ever
+      noteNodesCanConnect(performance.now() - 90_000);
+      expect(goesToNode({ autoResume: true })).toBe(false);
+    } finally {
+      noteNodesCanConnect(Number.NEGATIVE_INFINITY);
+    }
+  });
+
+  it('a request that an earlier process sent to a node waits for the node’s word, while the nodes come back', () => {
+    const online = new Set<string>();
+    const left = ['turn-before'];
+    setRemoteNodesConfig({ registration: true, dispatch: true, publicUrl: 'https://soma.example.com' });
+    setUserNodeDirectory({ ...directory(online), leftBehind: (key) => (key === 'C1535:10.0' ? left : []) });
+    try {
+      const waits = (key = 'C1535:10.0') => nodeSpeaksFirst(MINE.id, key);
+      expect(waits()).toBe(false); // no node can connect to this host
+      noteNodesCanConnect();
+      expect(waits('C1535:11.0')).toBe(true); // away: it said nothing yet
+      online.add(MINE.id);
+      expect(waits('C1535:11.0')).toBe(false); // back, and it has no CLI of that card
+      expect(waits()).toBe(true); // it has one of this card
+      left.length = 0;
+      expect(waits()).toBe(false);
+      online.clear();
+      noteNodesCanConnect(performance.now() - 90_000);
+      expect(waits()).toBe(false); // it does not come back
+    } finally {
+      noteNodesCanConnect(Number.NEGATIVE_INFINITY);
+      setUserNodeDirectory(undefined);
+      setRemoteNodesConfig({ registration: false });
+    }
   });
 
   it('bot review of #1571 (P1): a placement from before the pin whose card already ran on its node stays there offline', () => {
@@ -639,6 +697,23 @@ describe('fallBackToMain — the dispatch gate’s fallback before a first node 
       const session: { nodePlacement?: NodePlacement; sessionId?: string } = { nodePlacement: placement };
       expect(fallBackToMain(session, 'C1535:10.0')).toBe(false);
       expect(session.nodePlacement).toBe(placement);
+    }
+  });
+
+  it('never moves a card whose node named a CLI of it: that one may still run', () => {
+    setNodeRunLine({ handOff: () => true, started: () => undefined });
+    setRemoteNodesConfig({ registration: true, dispatch: true, publicUrl: 'https://soma.example.com' });
+    setUserNodeDirectory({
+      ...directory(new Set()),
+      leftBehind: (key, id) => (key === 'k' && id === MINE.id ? ['t'] : []),
+    });
+    try {
+      const placed = () => ({ nodePlacement: { nodeId: MINE.id, workDir: '/w/x', placedBy: OWNER } });
+      expect(fallBackToMain(placed(), 'k')).toBe(false);
+      expect(fallBackToMain(placed(), 'another')).toBe(true);
+    } finally {
+      setUserNodeDirectory(undefined);
+      setRemoteNodesConfig({ registration: false });
     }
   });
 

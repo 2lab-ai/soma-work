@@ -7392,8 +7392,15 @@ describe('prompt-too-long delivered as content triggers auto fallback compact (f
     }
   });
 
+  it('a node card: the host’s resume of its cut turn says so (it waits for its node); no other turn does', async () => {
+    const resume = await overflow('U_OWNER', { isUserInput: false, ownerOriginated: true, autoResume: true });
+    expect(resume.slackContext).toMatchObject({ autoResume: true });
+    const cron = await overflow('U_OWNER', { isUserInput: false, ownerOriginated: true, autoResume: false });
+    expect('autoResume' in cron.slackContext).toBe(false);
+  });
+
   it('golden: any other card replays exactly as before this PR — as the owner, no mark, nothing new in the context', async () => {
-    for (const extra of [{}, { actorUnknown: true }, { hostTurn: true }]) {
+    for (const extra of [{}, { actorUnknown: true }, { hostTurn: true }, { autoResume: true }]) {
       const { session, slackContext } = await overflow('U_ADMIN', extra, false);
       expect(session.fallbackCompactPendingEventContext, JSON.stringify(extra)).toEqual({
         channel: 'C555',
@@ -7402,6 +7409,7 @@ describe('prompt-too-long delivered as content triggers auto fallback compact (f
         ts: expect.any(String),
       });
       expect('actorUnknown' in slackContext, JSON.stringify(extra)).toBe(false);
+      expect('autoResume' in slackContext).toBe(false);
     }
   });
 

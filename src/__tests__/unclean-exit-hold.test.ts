@@ -186,6 +186,69 @@ async function runBoot(b: ReturnType<typeof boot>): Promise<void> {
 
 const texts = (postMessage: any) => postMessage.mock.calls.map((c: any[]) => ({ ts: c[0].thread_ts, text: c[0].text }));
 
+describe('the subagents of a cut turn, when a second restart cuts its resume before it opened', () => {
+  const agents = { nextN: 2, agents: [{ id: 'a', n: 1, taskId: 'task_a', status: 'running', startedAt: 1 }] };
+  const named = (registry: SessionRegistry) =>
+    registry.getCrashRecoveredSessions().find((r) => r.threadTs === 'ts-cut')?.stoppedAgents;
+  const cutAgents = () =>
+    JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8')).find((s: any) => s.threadTs === 'ts-cut').cutAgents;
+
+  it('the next boot still names them; after a turn that was not cut nobody does', () => {
+    writePreviousRun({ graceful: true });
+    const saved = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8'));
+    saved.find((s: any) => s.threadTs === 'ts-cut').agents = agents;
+    fs.writeFileSync(SESSIONS_FILE, JSON.stringify(saved));
+    const first = new SessionRegistry();
+    first.loadSessions();
+    expect(named(first)).toEqual([{ n: 1, taskId: 'task_a' }]);
+    expect(cutAgents()).toEqual([{ n: 1, taskId: 'task_a' }]); // on disk with the load's own save
+
+    const second = new SessionRegistry();
+    second.loadSessions();
+    expect(named(second)).toEqual([{ n: 1, taskId: 'task_a' }]);
+
+    const cut = second.getSessionByKey(second.getSessionKey('C1', 'ts-cut')) as ConversationSession;
+    // The turn ended, and the bot was stopped: an idle session is stamped too.
+    Object.assign(cut, { activityState: 'idle', shutdownNotificationSent: true, wasWorkingAtShutdown: false });
+    second.saveSessions();
+    const third = new SessionRegistry();
+    third.loadSessions();
+    third.saveSessions();
+    expect(cutAgents()).toBeUndefined();
+  });
+
+  it('the resume ended on an error and waits for its retry: they stay for that one', () => {
+    writePreviousRun({ graceful: true });
+    const first = new SessionRegistry();
+    first.loadSessions();
+    const cut = first.getSessionByKey(first.getSessionKey('C1', 'ts-cut')) as ConversationSession;
+    Object.assign(cut, {
+      activityState: 'idle',
+      shutdownNotificationSent: true,
+      wasWorkingAtShutdown: false,
+      cutAgents: [{ n: 1, taskId: 'task_a' }],
+      pendingRetryAt: Date.now() + 60_000,
+      pendingRetrySessionId: cut.sessionId,
+    });
+    first.saveSessions();
+    const second = new SessionRegistry();
+    second.loadSessions();
+    expect(second.getSessionByKey(second.getSessionKey('C1', 'ts-cut'))?.cutAgents).toEqual([
+      { n: 1, taskId: 'task_a' },
+    ]);
+  });
+
+  it('/new: they were the old conversation’s', () => {
+    writePreviousRun({ graceful: true });
+    const registry = new SessionRegistry();
+    registry.loadSessions();
+    const cut = registry.getSessionByKey(registry.getSessionKey('C1', 'ts-cut')) as ConversationSession;
+    cut.cutAgents = [{ n: 1, taskId: 'task_a' }];
+    registry.resetSessionContext('C1', 'ts-cut');
+    expect(cut.cutAgents).toBeUndefined();
+  });
+});
+
 describe('loadSessions — how the previous process ended', () => {
   it('graceful stop: nothing is held, even across a host boot; a record the shutdown could not reach resumes too', () => {
     writePreviousRun({ graceful: true });

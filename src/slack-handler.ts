@@ -90,6 +90,7 @@ import {
   pinNodePlacement,
   setNodeRunLine,
   type TurnPlan,
+  turnsLeftBehind,
 } from './remote-node-placement';
 import {
   cardTranscriptAccess,
@@ -472,7 +473,8 @@ async function rollbackTranscriptReader(
 
 /**
  * What an armed error auto-retry of a node card waits for, and since when: `away` — the node is offline; `held` — it is
- * there but has not confirmed the lost turn's CLI gone; `settling` — it just came back, one more look.
+ * there but has not confirmed the lost turn's CLI gone (or one an earlier process of this host left); `settling` — it just
+ * came back, one more look.
  */
 interface NodeRetryWait {
   readonly on: 'away' | 'held' | 'settling';
@@ -3802,6 +3804,7 @@ export class SlackHandler {
         // Main parity — a synthetic turn that carries its user's own authority: their cron fire, their goal's
         // continuation, the resume of their turn a restart cut. A node card counts it as that user's turn.
         ownerOriginated: ownerOriginatedTurn(event),
+        autoResume: event.routeContext?.autoResume === true,
         literalPrompt,
         // #785: a dashboard send's ref — survives the text rewrites above (routed continuation,
         // follow-up prompt, directive remainder), so the panel still finds its own instruction.
@@ -4088,6 +4091,8 @@ export class SlackHandler {
       actorUnknown?: boolean;
       /** Main parity — a synthetic turn with its user's own authority (cron fire, goal continuation, resume). */
       ownerOriginated?: boolean;
+      /** The host's own resume of a cut turn. */
+      autoResume?: boolean;
       /** The first turn's text is a goal objective — never an SDK slash command. */
       literalPrompt?: boolean;
       /** #785 — the dashboard send's ref (`event.dashboardClientRef`), recorded on its user turn. */
@@ -4176,6 +4181,7 @@ export class SlackHandler {
       hostTurn: context.hostTurn === true,
       actorUnknown: context.actorUnknown === true,
       ownerOriginated: context.ownerOriginated === true,
+      autoResume: context.autoResume === true,
       literalPrompt: context.literalPrompt === true,
       clientRef: context.clientRef,
       ...(context.promptNotice ? { promptNotice: context.promptNotice } : {}),
@@ -8641,6 +8647,8 @@ export class SlackHandler {
       // (`stoppedByPersonSinceTurnStart`).
       markPersonStop(session, now);
       this.personStopOrder.set(session, ++this.personStopCount);
+      // Nor are the subagents of the work it stopped to be picked up again.
+      session.cutAgents = undefined;
       // The stop is the last word on an armed error auto-retry too (one may wait a day for its node) — dropped now, not
       // when it comes due: a turn the person starts meanwhile clears the mark above. The goal it carried stops with it.
       if (session.pendingRetryAt !== undefined) {
@@ -10964,7 +10972,7 @@ export class SlackHandler {
       }
       this.clearPendingErrorRetry(freshSession);
       this.claudeHandler.saveSessions();
-      this.autoResumeSession(target, undefined, errorContext)
+      this.autoResumeSession({ ...target, stoppedAgents: freshSession.cutAgents }, undefined, errorContext)
         .then(() => {
           this.logger.info('Error auto-retry completed', { channelId, threadTs });
         })
@@ -11000,14 +11008,9 @@ export class SlackHandler {
     const node = cardNodeState(session);
     // A node its owner removed confirms nothing any more: the turn runs now and is refused with its reason.
     if (node === 'removed') return undefined;
+    const held = [...getClaudeChildProcessRegistry().heldTurnsOf(sessionKey), ...turnsLeftBehind(session, sessionKey)];
     const on: NodeRetryWait['on'] | undefined =
-      node === 'away'
-        ? 'away'
-        : getClaudeChildProcessRegistry().heldTurnsOf(sessionKey).length > 0
-          ? 'held'
-          : last?.on === 'away'
-            ? 'settling'
-            : undefined;
+      node === 'away' ? 'away' : held.length > 0 ? 'held' : last?.on === 'away' ? 'settling' : undefined;
     if (!on) return undefined;
     const wait: NodeRetryWait = last?.on === on ? last : { on, since: Date.now() };
     return Date.now() - wait.since < SlackHandler.NODE_WAIT_MAX_MS[on] ? wait : undefined;
