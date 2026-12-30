@@ -2650,7 +2650,7 @@ export class SlackHandler {
       const detail = (started as { detail?: string }).detail ?? 'queue transaction failed';
       this.logger.error('Follow-up dispatch could not be opened — message NOT run', { sessionKey, detail });
       // #1474 — an answer that did not run is not kept: its question goes back (round 3, astra).
-      const told = this.refuseFollowup(event, 'dispatch_open_failed', async () => {
+      await this.refuseFollowup(event, 'dispatch_open_failed', async () => {
         await this.slackApi.addReaction(event.channel, event.ts, 'warning');
         await this.slackApi.postSystemMessage(
           event.channel,
@@ -2658,12 +2658,6 @@ export class SlackHandler {
           { threadTs: event.thread_ts || event.ts },
         );
       });
-      if (event.cron) {
-        // The scheduler keeps a record of its fires: this one failed, whatever becomes of the notice.
-        told.catch((error: unknown) => this.logger.warn('A failed cron fire was not told in its thread', { error }));
-        throw new Error(`the dispatch could not be opened: ${detail}`);
-      }
-      await told;
       return;
     }
 
@@ -2677,27 +2671,17 @@ export class SlackHandler {
     // (work-thread) key, because that is the session that still exists — drain
     // there, not under the source key whose session the pipeline deleted.
     const drainKey = this.canonicalFollowupKey(sessionKey);
-    const drain = async () => {
-      try {
-        await this.sweepSteerBuckets(sessionKey, drainKey);
-        this.releaseFollowupMigration(sessionKey);
-        await this.drainFollowups(drainKey, report);
-      } finally {
-        // #1535 (review round 2 of #1571) — the run is over: nothing of it is kept in memory.
-        this.endNodeRun(sessionKey, drainKey);
-      }
-    };
-    // The scheduler waits for the turn of its own fire, not for what others sent meanwhile and runs after it.
-    if (event.cron) drain().catch((error: unknown) => this.logger.error('Follow-ups after a cron fire', { error }));
-    else await drain();
+    try {
+      await this.sweepSteerBuckets(sessionKey, drainKey);
+      this.releaseFollowupMigration(sessionKey);
+      await this.drainFollowups(drainKey, report);
+    } finally {
+      // #1535 (review round 2 of #1571) — the run is over: nothing of it is kept in memory.
+      this.endNodeRun(sessionKey, drainKey);
+    }
 
     const failure = this.takeInitialError(sessionKey);
     if (failure) throw failure;
-    if (event.cron && SlackHandler.isGoalResumeFailure(report.outcome)) {
-      // An error auto-retry goes on with it; anything else is this fire's end.
-      const retried = this.claudeHandler.getSessionByKey?.(drainKey)?.pendingRetryAt !== undefined;
-      if (!retried) throw new Error((report.outcome as { reason?: string }).reason);
-    }
     // #1474 — an answer the dispatch dropped before any turn (an invalid working directory, a gate) was not kept: its
     // question goes back (round 5, astra).
     const outcome = report?.outcome as { result?: string; reason?: string } | undefined;

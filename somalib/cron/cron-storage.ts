@@ -245,13 +245,6 @@ export class CronStorage {
     return { jobs: [] };
   }
 
-  /** {@link getAll}, but a file that is missing or cannot be read throws: it does not say that a job was deleted. */
-  readAll(): CronJob[] {
-    const { jobs } = JSON.parse(fs.readFileSync(this.filePath, 'utf-8')) as CronData;
-    if (!Array.isArray(jobs)) throw new Error('no list of jobs in it');
-    return jobs;
-  }
-
   /** Atomic write: tmp + rename. Pattern: report-scheduler.ts:187-195 */
   private save(data: CronData): void {
     try {
@@ -484,16 +477,14 @@ export class CronStorage {
     this.save(data);
   }
 
-  /** Update lastRunAt and lastRunMinute for a job. Never backwards: a turn can end after a later fire of its job. */
+  /** Update lastRunAt and lastRunMinute for a job. */
   updateLastRun(jobId: string, now: Date): void {
     const data = this.load();
     const job = data.jobs.find((j) => j.id === jobId);
     if (!job) return;
 
-    const at = now.toISOString();
-    if (!job.lastRunAt || job.lastRunAt < at) job.lastRunAt = at;
-    const minute = at.slice(0, 16); // YYYY-MM-DDTHH:mm
-    if (!job.lastRunMinute || job.lastRunMinute < minute) job.lastRunMinute = minute;
+    job.lastRunAt = now.toISOString();
+    job.lastRunMinute = now.toISOString().slice(0, 16); // YYYY-MM-DDTHH:mm
     this.save(data);
   }
 
