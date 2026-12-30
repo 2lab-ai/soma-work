@@ -11,8 +11,10 @@
  *   {@link CARD_KEYFRAME_MS} has passed since its last whole copy.
  *
  * A board poll the page paints may hold an older copy of a card than the patches sent since (the poll was built
- * before them and arrived after). The page then sends {@link WS_RESYNC}; the server forgets that socket's copies, so
- * the next push of each card is whole. A whole-board push over the socket forgets them too.
+ * before them and arrived after). Each message says when it was built (`at`), as a poll does, and the page keeps the
+ * copy it holds when that is the newer one (`newerCard` in dashboard.ts's page script). It then sends
+ * {@link WS_RESYNC}; the server forgets that socket's copies, so the next push of each card is whole. A whole-board
+ * push over the socket forgets them too.
  *
  * The page (`patchedSession` in dashboard.ts's page script) applies a patch onto its copy of the card and runs the
  * `sessionUpdated` path with the result.
@@ -72,9 +74,9 @@ export function cardPushMessage(
   }
   if (!prev || nowMs - prev.fullAt >= CARD_KEYFRAME_MS) {
     sent.set(key, { fields, fullAt: nowMs });
-    return `{"type":"sessionUpdated","session":${objectOf(fields)}}`;
+    return `{"type":"sessionUpdated","at":${nowMs},"session":${objectOf(fields)}}`;
   }
   sent.set(key, { fields, fullAt: prev.fullAt });
   const unsetPart = unset.length > 0 ? `,"unset":${JSON.stringify(unset)}` : '';
-  return `{"type":"sessionPatch","key":${JSON.stringify(key)},"set":${objectOf(set)}${unsetPart}}`;
+  return `{"type":"sessionPatch","at":${nowMs},"key":${JSON.stringify(key)},"set":${objectOf(set)}${unsetPart}}`;
 }

@@ -359,6 +359,9 @@ describe('dashboard build skew — T2: a tab on another build reloads', () => {
     // Submitted, or nothing picked yet: nothing to lose.
     const sent = { k1: { id: 'mc|k1', answers: { q1: { choiceId: '1' } }, sent: true } };
     expect(api(fakeEnv(), 'build-A', { _mcState: sent }).hasUnsentInput()).toBe(false);
+    // 추천대로 모두 제출 picks nothing itself: it is unsent while it is on its way.
+    const all = { k1: { id: 'mc|k1', answers: {}, sending: true } };
+    expect(api(fakeEnv(), 'build-A', { _mcState: all }).hasUnsentInput()).toBe(true);
     expect(api(fakeEnv(), 'build-A', { _mcState: { k1: { id: 'mc|k1', answers: {} } } }).hasUnsentInput()).toBe(false);
   });
 
@@ -412,7 +415,7 @@ describe('dashboard build skew — a failed note stops holding the reload once i
 });
 
 describe('a page whose socket was cut off (page-socket.ts) — what waited for it comes only with a reload', () => {
-  function cutOff(sending: { _pcSending: boolean; _pcInFlight: number }) {
+  function cutOff(unsent = false) {
     const toasts: any[] = [];
     let reloads = 0;
     const line = { hidden: true, firstElementChild: { textContent: '' } };
@@ -420,14 +423,14 @@ describe('a page whose socket was cut off (page-socket.ts) — what waited for i
       document: { getElementById: (id: string) => (id === 'panel-cutoff' ? line : null) },
       dashToast: (toast: unknown, press: () => void) => toasts.push({ toast, press }),
       location: { reload: () => (reloads += 1) },
-      ...sending,
+      hasUnsentInput: () => unsent,
     });
     page.onCutOff();
     return { ...page, toasts, line, reloads: () => reloads };
   }
 
   it('says so until the reader reloads, and does not do it itself', () => {
-    const { toasts, reloads } = cutOff({ _pcSending: false, _pcInFlight: 0 });
+    const { toasts, reloads } = cutOff();
     expect(toasts).toMatchObject([
       { toast: { id: 'cut-off', title: '받지 못한 내용이 있어요', duration: 0, action: { id: 'reload' } } },
     ]);
@@ -437,7 +440,7 @@ describe('a page whose socket was cut off (page-socket.ts) — what waited for i
   });
 
   it('says so in the open card too, which is over the toasts on a phone', () => {
-    const { line } = cutOff({ _pcSending: false, _pcInFlight: 0 });
+    const { line } = cutOff();
     expect(line).toEqual({ hidden: false, firstElementChild: { textContent: '받지 못한 내용이 있어요' } });
     const markup = TEMPLATE.slice(TEMPLATE.indexOf('id="panel-cutoff"'));
     expect(markup.slice(0, markup.indexOf('</div>'))).toMatch(
@@ -447,16 +450,14 @@ describe('a page whose socket was cut off (page-socket.ts) — what waited for i
     expect(TEMPLATE.indexOf('id="panel-cutoff"')).toBeLessThan(TEMPLATE.indexOf('id="panel-body"'));
   });
 
-  it.each([
-    ['files are being read for an instruction', { _pcSending: true, _pcInFlight: 0 }],
-    ['an instruction is on its way', { _pcSending: false, _pcInFlight: 1 }],
-  ])('pressed while %s: it waits, and can be pressed again', (_name, sending) => {
-    const { toasts, line, reloads } = cutOff(sending);
+  it('pressed while a reload would lose something (hasUnsentInput), it stays, and can be pressed again', () => {
+    const { toasts, line, reloads } = cutOff(true);
     toasts[0].press();
     expect(reloads()).toBe(0);
-    expect(toasts[1]).toMatchObject({ toast: { id: 'cut-off', description: expect.stringContaining('보내는 중') } });
+    const said = '쓰던 내용이나 보내는 중인 것이 있어요';
+    expect(toasts[1]).toMatchObject({ toast: { id: 'cut-off', description: expect.stringContaining(said) } });
     expect(toasts[1].press).toBe(toasts[0].press);
-    expect(line.firstElementChild.textContent).toContain('보내는 중');
+    expect(line.firstElementChild.textContent).toContain(said);
   });
 
   it('it opens every socket as the same page, and hears of it in the hello — a new build reloads it anyway', () => {

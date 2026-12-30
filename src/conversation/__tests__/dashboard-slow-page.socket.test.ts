@@ -102,6 +102,8 @@ describe('a page that does not read', () => {
   const open = async (page = '') => {
     const hello: any[] = [];
     const boards: Array<string | undefined> = [];
+    /** When each copy of the card that came was built. */
+    const builtAt: number[] = [];
     let closed = false;
     const ws: any = await web.injectWebServerWS(
       `/ws/dashboard?page=${page}`,
@@ -111,6 +113,7 @@ describe('a page that does not read', () => {
           const text = String(data);
           if (text.startsWith('{"type":"hello"')) hello.push(JSON.parse(text));
           if (text.startsWith('{"type":"session_update"')) boards.push(text.match(/round-\d+/)?.[0]);
+          if (/^{"type":"session(_update|Updated|Patch)"/.test(text)) builtAt.push(JSON.parse(text).at);
         });
         socket.on('close', () => {
           closed = true;
@@ -119,7 +122,7 @@ describe('a page that does not read', () => {
     );
     sockets.push(ws);
     await vi.waitFor(() => expect(boards).toHaveLength(1), 10_000);
-    return { hello, boards, closed: () => closed, stall: () => ws.pause() };
+    return { hello, boards, builtAt, closed: () => closed, stall: () => ws.pause() };
   };
   const change = (round: number) => {
     card.summaryTitle = `round-${round} ${noise(20_000)}`;
@@ -144,6 +147,29 @@ describe('a page that does not read', () => {
     expect(slow.boards).toEqual(['round-0', 'round-1', 'round-4']);
     expect(quick.boards).toEqual(['round-0', 'round-1', 'round-2', 'round-3', 'round-4']);
     expect(slow.closed()).toBe(false);
+  }, 60_000);
+
+  it('every copy of a card says when it was built, on the socket and in a poll, so that the page can tell the newer', async () => {
+    change(0);
+    const page = await open();
+    const poll = async () => {
+      const url = '/api/dashboard/sessions';
+      page.builtAt.push((await web.injectWebServer({ method: 'GET', url, headers: { cookie } })).json().at);
+    };
+    const comes = async (what: () => void) => {
+      const before = page.builtAt.length;
+      what();
+      await vi.waitFor(() => expect(page.builtAt).toHaveLength(before + 1), 10_000);
+      await poll();
+    };
+    await poll();
+    await comes(() => change(1));
+    for (const title of ['whole', 'a patch']) {
+      card.summaryTitle = title;
+      await comes(() => dashboard.broadcastSingleSessionUpdate('C_PUB:1'));
+    }
+    expect(page.builtAt).toHaveLength(8);
+    expect(page.builtAt).toEqual([...new Set(page.builtAt)].sort((a, b) => a - b));
   }, 60_000);
 
   it('its first board counts too', async () => {

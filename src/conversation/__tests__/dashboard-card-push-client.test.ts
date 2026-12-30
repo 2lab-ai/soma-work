@@ -64,7 +64,6 @@ describe('the socket — sessionPatch goes down the sessionUpdated path; task_up
       ws: null,
       _sessionCache: cache,
       _cardHost: { k: {} },
-      _asksOver: {},
       onServerBuild: () => false,
       followupReconcile: () => {},
       acEvict: () => {},
@@ -78,7 +77,7 @@ describe('the socket — sessionPatch goes down the sessionUpdated path; task_up
       loadSessions: () => calls.push('loadSessions'),
       repaintPanelSession: () => calls.push('repaintPanelSession'),
     };
-    const { connectWs } = load<{ connectWs: () => void }>(['patchedSession', 'newerCard', 'connectWs'], inject);
+    const { connectWs } = load<{ connectWs: () => void }>(['patchedSession', 'connectWs'], inject);
     connectWs();
     const send = (msg: unknown) => sock.onmessage({ data: JSON.stringify(msg) });
     return { send, calls, cache };
@@ -89,18 +88,6 @@ describe('the socket — sessionPatch goes down the sessionUpdated path; task_up
     send({ type: 'sessionPatch', key: 'k', set: { title: 'new' } });
     expect(cache.k).toEqual({ key: 'k', title: 'new', earlierTasks: [1, 2] });
     expect(calls).toEqual(['patchLastBoard:new', 'refreshCard:k']);
-  });
-
-  it('a card that was on its way since before the one this page holds is not taken', () => {
-    const asks = (askRef: string) => ({ key: 'k', pendingQuestion: { askRef } });
-    const { send, cache } = page({ k: asks('first') });
-    send({ type: 'sessionUpdated', session: asks('second') });
-    send({ type: 'sessionUpdated', session: asks('first') });
-    expect(cache.k).toEqual(asks('second'));
-    // Nor under its epic, whose push carries it.
-    const epic = (askRef: string) => ({ key: 'e', epic: { children: [asks(askRef)] } });
-    send({ type: 'sessionUpdated', session: epic('first') });
-    expect(cache.e).toEqual(epic('second'));
   });
 
   it('a patch for a card this page does not hold is dropped', () => {
@@ -145,49 +132,82 @@ describe('wsResync — after a board poll repaints the cards, the next push of e
   });
 });
 
-describe('a card that still asks what another ask has followed is older than the one that is here', () => {
-  type Card = { key: string; pendingQuestion?: { askRef?: string }; title?: string; epic?: { children: Card[] } };
-  const card = (askRef?: string, title = ''): Card => ({
-    key: 'k',
-    title,
-    ...(askRef ? { pendingQuestion: { askRef } } : {}),
-  });
-  /** What the page holds of the card after each that comes, by the socket or with a board that was read. */
+describe('what the server built first can come last: over the socket, or with a poll that took long', () => {
+  /** The page as it is served: its socket, its poll, and what it holds. A message says when it was built (`at`). */
   function page() {
-    const cache: Record<string, Card> = {};
-    const { newerCards } = load<{ newerCards(board: object): void }>(['newerCard', 'newerCards'], {
-      _sessionCache: cache,
-      _asksOver: {},
-    });
-    const take = (...cards: Card[]) => {
-      const board = { waiting: cards };
-      newerCards(board);
-      for (const each of board.waiting) for (const one of [each, ...(each.epic?.children ?? [])]) cache[one.key] = one;
-      return cache.k;
+    const cache: Record<string, any> = {};
+    let socket: any = null;
+    let polled: object = {};
+    class FakeWebSocket {
+      constructor() {
+        socket = this;
+      }
+    }
+    const nothing = () => undefined;
+    const paint = (board: any) => {
+      for (const card of board.waiting) for (const one of [card, ...(card.epic?.children ?? [])]) cache[one.key] = one;
+      return true;
     };
-    return take;
+    const { connectWs, loadSessions } = load<{ connectWs(): void; loadSessions(): Promise<void> }>(
+      ['patchedSession', 'newerCard', 'newerCards', 'connectWs', 'loadSessions'],
+      {
+        ...{ WebSocket: FakeWebSocket, location: { protocol: 'https:', host: 'x' }, ws: null, _sessionCache: cache },
+        ...{ _cardHost: {}, panelOpen: false, panelSessionKey: null, currentUserId: '', _boardLoad: 'ready' },
+        ...{ _sessionsInflight: null, _heldWsBoard: null, _lastPolledBoard: null, _lifecycle: null },
+        ...{ onServerBuild: () => false, acEvict: nothing, patchLastBoard: nothing, refreshCard: nothing },
+        ...{ autoOpenDecisions: nothing, applyEpicPush: nothing, epicChildOf: () => null, mcEvict: nothing },
+        ...{ pushedBoardForUser: (board: object) => board, paintPushedBoard: paint, renderBoard: paint },
+        ...{ setBoardLoad: nothing, fetch: async () => ({ ok: true, json: async () => polled }) },
+      },
+    );
+    connectWs();
+    const push = (message: object) => socket.onmessage({ data: JSON.stringify(message) });
+    return {
+      cache,
+      push,
+      board: (at: number, ...waiting: object[]) => push({ type: 'session_update', at, board: { waiting } }),
+      poll: (at: number, ...waiting: object[]) => {
+        polled = { at, board: { waiting } };
+        return loadSessions();
+      },
+      asks: () => cache.k.pendingQuestion?.askRef,
+    };
   }
+  const card = (askRef?: string) => ({ key: 'k', ...(askRef ? { pendingQuestion: { askRef } } : {}) });
 
-  it('it is not drawn over it, however late it comes', () => {
-    const take = page();
-    take(card('first'));
-    const second = take(card('second', 'as drawn'));
-    expect(take(card('first'))).toBe(second);
-    expect(take(card('second', 'newer')).title).toBe('newer');
-    take(card('third'));
-    expect(take(card('second')).pendingQuestion?.askRef).toBe('third');
-    // Under its epic too.
-    const under = (askRef: string) => take({ key: 'e', epic: { children: [card(askRef)] } });
-    expect(under('first').pendingQuestion?.askRef).toBe('third');
-    expect(under('fourth').pendingQuestion?.askRef).toBe('fourth');
+  it('a poll does not bring back the question before, which this page never saw, nor keep the next copy away', async () => {
+    const p = page();
+    p.board(20, card('second'));
+    await p.poll(10, card('first'));
+    expect(p.asks()).toBe('second');
+    p.board(30, card('second'));
+    expect(p.cache.k._at).toBe(30);
+    await p.poll(40, card('third'));
+    expect(p.asks()).toBe('third');
   });
 
-  it('one that asks nothing, or whose question has no name, is taken as it comes; a question given back too', () => {
-    const take = page();
-    take(card('first'));
-    take(card('second'));
-    expect(take(card()).pendingQuestion).toBeUndefined();
-    expect(take(card('first')).pendingQuestion?.askRef).toBe('first');
-    expect(take({ key: 'k', pendingQuestion: {} }).pendingQuestion).toEqual({});
+  it('nor does what waited in the socket, after a poll: a board, a whole card, a patch', async () => {
+    const p = page();
+    await p.poll(20, card('second'));
+    p.board(10, card('first'));
+    p.push({ type: 'sessionUpdated', at: 11, session: card('first') });
+    p.push({ type: 'sessionPatch', at: 12, key: 'k', set: { pendingQuestion: { askRef: 'first' } } });
+    expect(p.asks()).toBe('second');
+    p.push({ type: 'sessionPatch', at: 21, key: 'k', set: {}, unset: ['pendingQuestion'] });
+    expect(p.asks()).toBeUndefined();
+    // A question that is given back to be answered again is the newest there is.
+    p.push({ type: 'sessionUpdated', at: 22, session: card('first') });
+    expect(p.asks()).toBe('first');
+  });
+
+  it('a task under an epic is as old as the board, or the card of the epic, that it came with', async () => {
+    const p = page();
+    const epic = (askRef: string) => ({ key: 'e', epic: { children: [card(askRef)] } });
+    p.board(20, epic('second'));
+    await p.poll(10, epic('first'));
+    expect(p.asks()).toBe('second');
+    p.push({ type: 'sessionUpdated', at: 30, session: card('third') });
+    p.push({ type: 'sessionUpdated', at: 25, session: epic('second') });
+    expect(p.cache.e.epic.children[0].pendingQuestion.askRef).toBe('third');
   });
 });

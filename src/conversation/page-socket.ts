@@ -15,7 +15,7 @@ const logger = new Logger('PageSocket');
 export const PAGE_BACKLOG_MAX = 16 * 1024 * 1024;
 /** For how long more than that may wait: a big first view counts in full until it is compressed. */
 export const PAGE_LATE_MS = 2_000;
-/** With this much waiting, a page gets nothing more: it is cut off at once. */
+/** One that is too far behind already is cut off at once with this much. */
 export const PAGE_BACKLOG_LIMIT = 64 * 1024 * 1024;
 
 const OPEN = 1;
@@ -38,28 +38,26 @@ const late = new WeakMap<PageSocket, ReturnType<typeof setTimeout>>();
  * `cutOff`: the page is cut off, and what waited for it is lost.
  */
 export function sendToPage(socket: PageSocket, data: string, sent?: () => void, cutOff?: () => void): void {
-  if (socket.bufferedAmount <= PAGE_BACKLOG_MAX) {
+  const behind = socket.bufferedAmount > PAGE_BACKLOG_MAX;
+  if (!behind) {
     clearTimeout(late.get(socket));
     late.delete(socket);
   }
-  const cutIfOver = (most: number): boolean => {
+  const cutIfOver = (most: number): void => {
     const waiting = socket.bufferedAmount;
     // One that has closed meanwhile still counts what it never sent.
-    if (waiting <= most || socket.readyState === CLOSED) return false;
+    if (waiting <= most || socket.readyState === CLOSED) return;
     clearTimeout(late.get(socket));
     late.delete(socket);
-    // One that is being closed holds what waits for it until the page has read it; the page is not told of that.
-    if (socket.readyState === OPEN) {
-      logger.info('A page reads too slowly — its socket is cut off, and the page opens it again', { waiting });
-      cutOff?.();
-    }
+    logger.info('A page reads too slowly — its socket is cut off, and the page opens it again', { waiting });
+    cutOff?.();
     // Not close(): that waits its turn behind everything the page has not read.
     socket.terminate();
-    return true;
   };
-  // Before it is sent: one message that is larger by itself is no backlog.
-  if (socket.readyState === OPEN && cutIfOver(PAGE_BACKLOG_LIMIT)) return;
   socket.send(data, sent);
+  if (socket.readyState !== OPEN) return;
+  // One message that is larger by itself is no backlog: it has its time.
+  if (behind) cutIfOver(PAGE_BACKLOG_LIMIT);
   if (socket.bufferedAmount <= PAGE_BACKLOG_MAX || socket.readyState !== OPEN || late.has(socket)) return;
   const timer = setTimeout(() => {
     late.delete(socket);

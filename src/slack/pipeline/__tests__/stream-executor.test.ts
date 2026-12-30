@@ -1918,6 +1918,25 @@ describe('model-command integration', () => {
     expect(deps.claudeHandler.setActivityState).toHaveBeenCalledWith('C1', '171.100', 'waiting');
   });
 
+  it('a turn that asks twice, in the same words, asks two questions: each is named (askRef)', async () => {
+    const executor = new StreamExecutor(createExecutorDeps());
+    const session = createSession();
+    const say = vi.fn().mockResolvedValue({ ts: 'choice_ts' });
+    const question = { type: 'user_choice', question: 'Go on?', choices: [{ id: '1', label: 'Yes' }] };
+    const command = { type: 'model_command_result', commandId: 'ASK_USER_QUESTION', ok: true, payload: { question } };
+    const asked = [];
+    for (const toolUseId of ['tool_1', 'tool_2']) {
+      await (executor as any).handleModelCommandToolResults(
+        [{ toolUseId, toolName: 'mcp__model-command__run', result: JSON.stringify(command) }],
+        session,
+        { channel: 'C1', threadTs: '171.100', sessionKey: 'C1-171.100', turnId: 'turn-1', say },
+      );
+      asked.push(session.actionPanel.pendingQuestion);
+    }
+    expect(asked).toEqual([question, question].map((q) => ({ ...q, askRef: expect.any(String) })));
+    expect(asked[0].askRef).not.toBe(asked[1].askRef);
+  });
+
   it('renders only the last ASK_USER_QUESTION when multiple arrive in one turn', async () => {
     const deps = createExecutorDeps();
     const executor = new StreamExecutor(deps);
@@ -4943,31 +4962,6 @@ describe('stream-executor — B3 choice wiring', () => {
     });
     expect(next).not.toBe(asked);
     expect(session.actionPanel.questionTurnId).toBe(next);
-  });
-
-  it('a turn that asks twice, in the same words, asks two questions: each is named (askRef)', async () => {
-    const { deps } = createP3Deps();
-    const session = createSession();
-    deps.claudeHandler.getSessionByKey = vi.fn().mockReturnValue(session);
-    const executor = new StreamExecutor(deps);
-    // The host's turn id is the time it asked.
-    const now = vi.spyOn(Date, 'now').mockReturnValue(1_800_000_000_000);
-    const ask = async () => {
-      const turn = await executor.askUserQuestionFromHost('C1-171.100', {
-        type: 'user_choices',
-        questions: [{ id: 'q', question: 'Q', choices: [{ id: '1', label: 'A' }] }],
-      });
-      return { turn, ref: session.actionPanel.pendingQuestion.askRef };
-    };
-    try {
-      const first = await ask();
-      const second = await ask();
-      expect(second.turn).toBe(first.turn);
-      expect([first.ref, second.ref]).toEqual([expect.any(String), expect.any(String)]);
-      expect(second.ref).not.toBe(first.ref);
-    } finally {
-      now.mockRestore();
-    }
   });
 
   it('retractHostQuestion frees the session before the Slack rewrite resolves (a kick right after is not dropped)', async () => {

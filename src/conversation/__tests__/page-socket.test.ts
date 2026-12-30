@@ -68,19 +68,22 @@ describe('sendToPage', () => {
 
   it('does not wait with a page that far too much waits for: at once, and once', () => {
     const cutOff = vi.fn();
+    const each = 7 * 1024 * 1024;
     socket.send.mockImplementation(() => {
-      socket.bufferedAmount += PAGE_BACKLOG_MAX;
+      socket.bufferedAmount += each;
     });
     socket.terminate.mockImplementation(() => {
       socket.readyState = 2;
     });
-    for (let sent = 0; sent < 10; sent++) sendToPage(socket, 'an answer that grows', undefined, cutOff);
+    for (let sent = 1; sent * each <= PAGE_BACKLOG_LIMIT; sent++) sendToPage(socket, 'more', undefined, cutOff);
+    expect(socket.terminate).not.toHaveBeenCalled();
+    // The one that goes past the limit, though nothing follows it; what still follows does not cut it off again.
+    sendToPage(socket, 'the last one', undefined, cutOff);
+    expect(socket.terminate).toHaveBeenCalledTimes(1);
+    sendToPage(socket, 'one more', undefined, cutOff);
     expect(socket.terminate).toHaveBeenCalledTimes(1);
     expect(cutOff).toHaveBeenCalledTimes(1);
     expect(vi.getTimerCount()).toBe(0);
-    const at = socket.terminate.mock.invocationCallOrder[0];
-    const before = socket.send.mock.invocationCallOrder.filter((order) => order < at).length;
-    expect(before * PAGE_BACKLOG_MAX).toBe(PAGE_BACKLOG_LIMIT + PAGE_BACKLOG_MAX);
     socket.send.mockReset();
     socket.terminate.mockReset();
   });
@@ -96,14 +99,14 @@ describe('sendToPage', () => {
     expect(socket.terminate).not.toHaveBeenCalled();
   });
 
-  it('lets go of what waits for a socket that is being closed too, and says nothing of it', () => {
+  it('lets go of what waits for a socket that is being closed too: its page may come back, as after its sign-in ran out', () => {
     const cutOff = vi.fn();
     socket.bufferedAmount = PAGE_BACKLOG_MAX + 1;
     sendToPage(socket, 'the last one', undefined, cutOff);
     socket.readyState = 2;
     vi.advanceTimersByTime(PAGE_LATE_MS);
     expect(socket.terminate).toHaveBeenCalledTimes(1);
-    expect(cutOff).not.toHaveBeenCalled();
+    expect(cutOff).toHaveBeenCalledTimes(1);
   });
 
   it('says of no page that it was cut off whose socket closed by itself with something still waiting', () => {

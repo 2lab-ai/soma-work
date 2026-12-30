@@ -175,8 +175,8 @@ PJ_ACTS.chAgain = async function (btn) {
 };
 PJ_ACTS.chStop = async function (btn) {
   pjBusy(btn, true);
-  // The one that is on the page: by the time this arrives the next may be under way.
-  var r = await apiWrite('POST', pjUrl(_pp.id, '/chat/stop'), { turn: _ch.busy ? _ch.busy.turn : '' });
+  // Its own turn: by the time it is pressed, or this arrives, the next may be under way.
+  var r = await apiWrite('POST', pjUrl(_pp.id, '/chat/stop'), { turn: btn.getAttribute('data-turn') });
   pjBusy(btn, false);
   if (!r.ok) pjToast({ title: '멈추지 못했습니다', description: r.error, tone: 'error', duration: 8000 });
 };
@@ -299,7 +299,7 @@ function chWriting() {
   var doing = CH_DOING[r.doing] || (r.text ? '쓰는 중' : _ch.busy.kind === 'report' ? '작업 소식을 정리하는 중' : '생각하는 중');
   return '<div class="ch-who"><strong>' + esc(ppProject().name) + '</strong></div>' + (r.text ? '<div class="ch-text">' + chText(r.text) + '</div>' : '')
     + '<p class="ch-line" data-tone="run"><span class="ui-spinner is-sm" aria-hidden="true"></span>' + doing
-    + (_ch.busy.stops ? ' <button type="button" class="ui-btn is-sm" data-act="chStop" data-fk="chStop">멈추기</button>' : '') + '</p>';
+    + (_ch.busy.stops ? ' <button type="button" class="ui-btn is-sm" data-act="chStop" data-turn="' + escAttr(_ch.busy.turn) + '" data-fk="' + escAttr('chStop:' + _ch.busy.turn) + '">멈추기</button>' : '') + '</p>';
 }
 
 // ── Painting ──

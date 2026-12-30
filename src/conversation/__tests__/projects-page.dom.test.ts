@@ -490,6 +490,24 @@ describe('the project’s chat', () => {
     expect(all('[data-act="chStop"]')).toEqual([]);
   });
 
+  it('멈추기 is of its turn: the next one has another, which does not take the focus nor what was pressed', async () => {
+    await open();
+    const turn = async (id: string) => {
+      await chat([mine('u1', { state: 'running' })], { busy: { turn: id, kind: 'person', at: 1, stops: true } });
+      await push({ type: 'reply', reply: { text: '', doing: 'list_tasks' } });
+      return $('[data-act="chStop"]');
+    };
+    const first = await turn('t-1');
+    first.focus();
+    // Drawn again within its turn, the focus stays on it.
+    await push({ type: 'reply', reply: { text: 'Half an' } });
+    expect(dom.document.activeElement).toBe($('[data-act="chStop"]'));
+    const second = await turn('t-2');
+    expect(dom.document.activeElement).not.toBe(second);
+    second.click();
+    expect(last()).toMatchObject({ body: { turn: 't-2' } });
+  });
+
   it('one that failed is asked again; one behind another says that it waits its turn', async () => {
     await open();
     await chat([mine('u1', { state: 'running' }), mine('u2', { state: 'queued' })], {

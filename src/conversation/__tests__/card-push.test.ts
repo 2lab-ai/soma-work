@@ -28,7 +28,7 @@ describe('cardPushMessage', () => {
     const sent: SentCards = new Map();
     const c = card();
     const msg = cardPushMessage(sent, c.key, cardFields(c), 1000);
-    expect(msg).toBe(JSON.stringify({ type: 'sessionUpdated', session: c }));
+    expect(msg).toBe(JSON.stringify({ type: 'sessionUpdated', at: 1000, session: c }));
   });
 
   it('a card the socket already holds as it is sends nothing', () => {
@@ -43,6 +43,7 @@ describe('cardPushMessage', () => {
     const msg = cardPushMessage(sent, 'k', cardFields(card({ tokenUsage: { totalCostUsd: 2 } })), 2000);
     expect(JSON.parse(msg ?? '')).toEqual({
       type: 'sessionPatch',
+      at: 2000,
       key: 'k',
       set: { tokenUsage: { totalCostUsd: 2 } },
       unset: ['goal'],
@@ -57,7 +58,7 @@ describe('cardPushMessage', () => {
     cardPushMessage(sent, 'k', cardFields(card({ title: 'T2' })), 2000);
     expect(cardPushMessage(sent, 'k', cardFields(card({ title: 'T2' })), 3000)).toBeUndefined();
     const back = JSON.parse(cardPushMessage(sent, 'k', cardFields(card()), 4000) ?? '');
-    expect(back).toEqual({ type: 'sessionPatch', key: 'k', set: { title: 'T' } });
+    expect(back).toEqual({ type: 'sessionPatch', at: 4000, key: 'k', set: { title: 'T' } });
   });
 
   it('a change CARD_KEYFRAME_MS after the last whole copy sends the whole card again', () => {
@@ -69,7 +70,7 @@ describe('cardPushMessage', () => {
     // No change at the keyframe time: still nothing.
     expect(cardPushMessage(sent, 'k', cardFields(card({ title: 'a' })), CARD_KEYFRAME_MS)).toBeUndefined();
     const whole = JSON.parse(cardPushMessage(sent, 'k', cardFields(card({ title: 'b' })), CARD_KEYFRAME_MS) ?? '');
-    expect(whole).toEqual({ type: 'sessionUpdated', session: card({ title: 'b' }) });
+    expect(whole).toEqual({ type: 'sessionUpdated', at: CARD_KEYFRAME_MS, session: card({ title: 'b' }) });
     // …and the keyframe clock restarts there.
     expect(
       JSON.parse(cardPushMessage(sent, 'k', cardFields(card({ title: 'c' })), CARD_KEYFRAME_MS + 1000) ?? '').type,

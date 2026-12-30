@@ -133,7 +133,8 @@ describe('dashboard first-load compression (#477)', () => {
     expect(res.statusCode).toBe(200);
     expect(res.headers['content-encoding']).toBe('br');
     const json = JSON.parse(brotliDecompressSync(res.rawPayload).toString('utf8'));
-    expect(json).toEqual(JSON.parse(plain.body));
+    // Each says when its board was built.
+    expect(json).toEqual({ ...JSON.parse(plain.body), at: expect.any(Number) });
     expect(json.board).toBeDefined();
   });
 

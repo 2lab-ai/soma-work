@@ -531,6 +531,52 @@ describe('the section’s data and the element’s requests (convPaint, convRetr
     );
   });
 
+  it('a reload would lose a note whose file is still being read, also when another was sent and answered meanwhile', async () => {
+    let read = (_file: object) => {};
+    let answer = (_res: object) => {};
+    const steer = { data: { running: false }, value: '', setItemState: () => undefined };
+    const page = load<{
+      sendCommand(text: string, ref: string, files?: unknown[]): Promise<void>;
+      hasUnsentInput(): boolean;
+    }>(
+      ['pcCanSend', 'pcCommandBody', 'pcGiveBack', 'sendCommand', 'hasUnsentInput', 'ntSavedPrompt', 'filledField'],
+      [],
+      {
+        document: {
+          getElementById: (id: string) => (id === 'cmd-steer' ? steer : null),
+          querySelector: () => null,
+          querySelectorAll: () => [],
+        },
+        ...{ _recording: [], _ntDictation: null, _ntBusy: false, _acState: {}, _mcState: {} },
+        ...{ appendTurnToPanel: () => undefined, dropTurnFromPanel: () => undefined, dashToast: () => undefined },
+        ...{ _viewerUserId: 'U_Z', panelSessionKey: 'k', _sessionCache: { k: { activityState: 'idle' } } },
+        ...{
+          _lastSentContent: '',
+          _lastSentTime: 0,
+          _pcFailed: {},
+          _pcNoteFiles: {},
+          effortSettled: async () => undefined,
+        },
+        acPost: () => new Promise((resolve) => (answer = resolve)),
+        ntReadFile: () => new Promise((resolve) => (read = resolve)),
+        _pcSending: false,
+        _pcInFlight: 0,
+      },
+    );
+    const slow = page.sendCommand('with a file', '', [{ name: 'big.zip', type: '' }]);
+    const quick = page.sendCommand('a next action', '');
+    await new Promise((resolve) => setTimeout(resolve));
+    answer({ ok: true, status: 200, json: async () => ({}) });
+    await quick;
+    expect(page.hasUnsentInput()).toBe(true);
+    read({ name: 'big.zip', mimetype: '', data: '' });
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(page.hasUnsentInput()).toBe(true);
+    answer({ ok: true, status: 200, json: async () => ({}) });
+    await slow;
+    expect(page.hasUnsentInput()).toBe(false);
+  });
+
   // D4 E-30: the note's files are the composer's File objects (ui-submit detail.files). They go as base64; a failed
   // send keeps them by its ref, so the row's Retry — which re-emits the ref without files — sends them again; a sent
   // note forgets them. A file that cannot be read gives the text and files back to the composer.

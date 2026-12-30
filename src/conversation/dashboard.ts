@@ -4498,6 +4498,8 @@ type WsClient = LiveClient & {
   sentCards?: SentCards;
 };
 const wsClients = new Set<WsClient>();
+/** When what a page is sent of its cards was built. Never goes back while the bot runs, as the time of day may. */
+const cardClock = (): number => performance.timeOrigin + performance.now();
 /** The pages (each load is its own) whose socket was cut off with what waited for them (page-socket.ts). */
 const cutOffPages = new Set<string>();
 const CUT_OFF_PAGES_MAX = 1_000;
@@ -4508,6 +4510,7 @@ const CUT_OFF_PAGES_MAX = 1_000;
  * public cards), and once per owner of a private card — or (#1535) of a waiting card carrying their node list.
  */
 function sessionUpdatePayloads(board: KanbanBoard): (client: WsClient) => string {
+  const at = cardClock();
   const privateOwners = new Set<string>();
   // #1535 (review round 1 of #1571) — owners of a waiting card with their node list, or of a card whose project (or
   // that it may be put into one) is not for everyone, and the owner of such a project: their own view.
@@ -4537,8 +4540,8 @@ function sessionUpdatePayloads(board: KanbanBoard): (client: WsClient) => string
     const shown = boardForViewer(board, client);
     const payload =
       shown === board
-        ? (whole ??= JSON.stringify({ type: 'session_update', board }))
-        : JSON.stringify({ type: 'session_update', board: shown });
+        ? (whole ??= JSON.stringify({ type: 'session_update', at, board }))
+        : JSON.stringify({ type: 'session_update', at, board: shown });
     byViewer.set(id, payload);
     return payload;
   };
@@ -4867,7 +4870,7 @@ export function broadcastSingleSessionUpdate(sessionKey: string): void {
     // E4 ⑧ — a child's card lives in its epic's bundle: push the epic's card, which carries it.
     const [key, shown] = bundlingEpicOf(session) ?? [sessionKey, session];
     const kanban = sessionToKanban(key, shown);
-    const nowMs = Date.now();
+    const nowMs = cardClock();
     // Serialised once per variant of the card, field by field (card-push.ts).
     const fieldsOf = new Map<object, Map<string, string>>();
     // #1315 — the card as each socket may see it: none for a private task's stranger, an epic without its private
@@ -5003,12 +5006,13 @@ export async function registerDashboardRoutes(
       const userId = request.query.userId || undefined;
       const selfOnly = request.query.selfOnly === 'true';
       const board = buildKanbanBoard(userId);
+      const at = cardClock();
       // The admin Lifecycle dialog reads the policy from the board poll.
       const lifecycle = lifecycleView();
       // #1315 — every answer is this viewer's board: a private task's card (this instance's or a sibling's) only for
       // its owner and admins. A sibling's board arrives whole (the viewer token): it is filtered here, after the merge.
       const viewer = (request as { authContext?: TaskViewer }).authContext;
-      const send = (b: KanbanBoard) => reply.send({ board: boardForViewer(b, viewer), lifecycle });
+      const send = (b: KanbanBoard) => reply.send({ board: boardForViewer(b, viewer), lifecycle, at });
 
       // #814 — when not the recursion-guarded selfOnly path, ask the
       // aggregator to fan out to sibling instances on the same host.
@@ -7662,7 +7666,7 @@ export async function registerDashboardRoutes(
         const cut = cutOffPages.has(page) ? { cutOff: true } : {};
         socket.send(JSON.stringify({ type: 'hello', build: dashboardBuildId(), ...cut }));
         // #1315 — this viewer's board: a private task's card only for its owner and admins.
-        sendBoard(client, JSON.stringify({ type: 'session_update', board: boardForViewer(buildKanbanBoard(), client) }));
+        sendBoard(client, sessionUpdatePayloads(buildKanbanBoard())(client));
       } catch {
         /* ignore */
       }
@@ -14569,23 +14573,20 @@ async function uqRunOnNode(item, nodeId) {
   }
 }
 
-// The asks that another has followed on this page. A page that reads slowly has boards on their way, and a board that was
-// asked for may be built before one that is here: a card that still asks one of these is older than the one that is held.
-var _asksOver = Object.create(null);
-function newerCard(s) {
-  var kids = s.epic && Array.isArray(s.epic.children) ? s.epic.children : [];
-  for (var k = 0; k < kids.length; k++) if (kids[k] && kids[k].key) kids[k] = newerCard(kids[k]);
+// The page hears of a card over its socket and from its polls, and what was built first can come last: a poll waits for the
+// other instances, a socket for all that was sent before. at: when the server built it (cardClock). An older copy is not
+// drawn over the one that is held: with it an earlier question would come back, and take the draft of this one away.
+function newerCard(s, at) {
   var held = _sessionCache[s.key];
-  var is = s.pendingQuestion && s.pendingQuestion.askRef;
-  var was = held && held.pendingQuestion && held.pendingQuestion.askRef;
-  if (!is || !was || is === was) return s;
-  if (_asksOver[is]) return held;
-  _asksOver[was] = true;
+  if (held && held._at > at) return held;
+  s._at = at;
+  var kids = s.epic && Array.isArray(s.epic.children) ? s.epic.children : [];
+  for (var k = 0; k < kids.length; k++) if (kids[k] && kids[k].key) kids[k] = newerCard(kids[k], at);
   return s;
 }
-function newerCards(board) {
+function newerCards(board, at) {
   ['working', 'waiting', 'idle', 'closed'].forEach(function(col) {
-    if (board[col]) board[col] = board[col].map(newerCard);
+    if (board[col]) board[col] = board[col].map(function(s) { return newerCard(s, at); });
   });
 }
 function renderBoard(board, partial) {
@@ -14596,7 +14597,6 @@ function renderBoard(board, partial) {
   if (partial === undefined) partial = _boardLoad !== 'ready';
   // The task card's finish (card-finish-client.ts) once, after the board and every CRON lane box are painted.
   if (typeof cardFinishHold === 'function') cardFinishHold(true);
-  if (typeof newerCards === 'function') newerCards(board);
   _sessionCache = Object.create(null); // Clear stale cache each render cycle
   // Populate cache from the entire board first so the env-palette pass
   // (which reads every card's environment) and the per-card renders share
@@ -22878,6 +22878,7 @@ async function loadSessions() {
     _heldWsBoard = null;
     _lastPolledBoard = data.board;
     if (data.lifecycle) _lifecycle = data.lifecycle;
+    if (typeof newerCards === 'function') newerCards(data.board, data.at);
     renderBoard(data.board, false);
     // The cards are now this poll's copies: the socket's next push of each is whole (card-push.ts).
     if (typeof wsResync === 'function') wsResync();
@@ -23759,7 +23760,7 @@ function hasUnsentInput() {
   // … a multi-question form with answers picked but not yet submitted (kept per session, across panel switches) …
   for (var mk in _mcState) {
     var mst = _mcState[mk];
-    if (mst && mst.answers && Object.keys(mst.answers).length && !mst.sent) return true;
+    if (mst && (mst.sending || (mst.answers && Object.keys(mst.answers).length && !mst.sent))) return true;
   }
   var c = document.getElementById('pc-composer');
   if (c && (String(c.value || '').trim() || (c.files && c.files.length))) return true;
@@ -23852,9 +23853,8 @@ function cutOffSay(inCard, description) {
   );
 }
 function cutOffReload() {
-  // What was just sent may still be read from the disk or be on its way: it would go with the page.
-  if (_pcSending || _pcInFlight > 0) {
-    var wait = '보내는 중인 지시가 있어요. 다 보낸 뒤 새로고침하세요.';
+  if (hasUnsentInput()) {
+    var wait = '쓰던 내용이나 보내는 중인 것이 있어요. 보내거나 지운 뒤 새로고침하세요.';
     cutOffSay(wait, wait);
   } else location.reload();
 }
@@ -23927,6 +23927,7 @@ function connectWs() {
       }
       if (msg.type === 'session_update') {
         msg.board = pushedBoardForUser(msg.board, currentUserId);
+        if (typeof newerCards === 'function') newerCards(msg.board, msg.at);
         if (!paintPushedBoard(msg.board)) return;
         // Refresh panel question if panel is open (session may have transitioned)
         if (panelOpen && panelSessionKey && _sessionCache[panelSessionKey]) {
@@ -23988,7 +23989,7 @@ function connectWs() {
         // next full board push) lands immediately without rebuilding the node
         // (an open card stays open). The column is the one the card is drawn in.
         var updatedKey = msg.session.key;
-        if (typeof newerCard === 'function') msg.session = newerCard(msg.session);
+        if (typeof newerCard === 'function') msg.session = newerCard(msg.session, msg.at);
         _sessionCache[updatedKey] = msg.session;
         if (typeof followupReconcile === 'function') followupReconcile(msg.session);
         acEvict(updatedKey, msg.session);
@@ -27123,6 +27124,7 @@ async function sendCommand(text, ref, files, from) {
   if (ref && list.length) _pcNoteFiles[ref] = list;
   var attachments;
   _pcSending = true;
+  _pcInFlight++; // of its own: another send meanwhile (a next-action button) ends _pcSending
   try {
     if (!pcCanSend(msg, list)) { giveBack(el, ref, msg, sendingSessionKey); return; }
     // Every file read in full (base64, as the command route takes them).
@@ -27135,6 +27137,7 @@ async function sendCommand(text, ref, files, from) {
     }
   } finally {
     _pcSending = false;
+    _pcInFlight--;
   }
   // The card changed while the files were read: this instruction was for the other one.
   if (panelSessionKey !== sendingSessionKey) return;
@@ -33189,7 +33192,7 @@ connectWs();
 // files the user attached there.
 var PC_LIMITS = { maxFiles: 10, maxFileBytes: 20971520, maxTotalBytes: 31457280 };
 var _pcSending = false; // one send at a time, while its files are read
-var _pcInFlight = 0; // notes whose POST has not been answered yet (build skew: they hold a reload)
+var _pcInFlight = 0; // notes whose files are being read or whose POST has not been answered yet: they hold a reload
 var _pcFailed = Object.create(null); // refs of notes whose send failed — their row (Retry) holds the only copy
 function pcCanSend(message, files) {
   return String(message || '').trim().length > 0 || (files || []).length > 0;
