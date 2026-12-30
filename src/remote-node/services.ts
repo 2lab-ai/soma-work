@@ -348,6 +348,7 @@ export function createRemoteNodeServices(options: RemoteNodeServicesOptions): Re
       isOnline: (id) => hub.isOnline(id),
       // RN-10a (A52) — no turn on an agent below the protocol floor.
       takesTurns: (id) => hub.takesTurns(id),
+      stillRuns: (id, sessionKey) => hub.stillRuns(id, sessionKey),
       setSandbox: (id, userId, off) => registry.setSandbox(id, userId, { off }),
       checkouts,
     },

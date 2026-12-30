@@ -55,7 +55,7 @@ import type {
   UserChoices,
   WorkflowType,
 } from 'somalib/model-commands/session-types';
-import type { AgentRegistry } from './session/agent-registry';
+import type { AgentRegistry, StoppedAgentRef } from './session/agent-registry';
 import type { TaskLedger } from './session/task-ledger';
 import type { TaskPlanGate } from './task-turn/task-plan';
 import type { EffortLevel } from './user-settings-store';
@@ -640,6 +640,17 @@ export interface ConversationSession {
    * restart (#351) still reads "HH:MM 자동 재개 · 시도 n/3".
    */
   pendingRetryDetail?: { attempt?: number; maxAttempts?: number; reason?: string };
+  /**
+   * A node card's last turn, for a restart that cuts it: whose own word started it — unset for a host turn, or one
+   * nobody known said — and the goal whose continuation it was. Persisted.
+   */
+  nodeTurn?: { by?: string; goalId?: string };
+  /**
+   * The turn of a node card that a restart cut. Every node is offline while the bot starts, so it goes on once the node
+   * is back; the pending auto-retry above is only its alarm clock. Persisted until a turn went on with it, a person
+   * ended it, or it was held and the thread told.
+   */
+  cutTurn?: { by?: string; goalId?: string; at: number; stoppedAgents: StoppedAgentRef[] };
   /**
    * The error the last turn ended on, until a turn completes or the
    * conversation is reset (`/new`, `/renew`): its first line (secrets masked,

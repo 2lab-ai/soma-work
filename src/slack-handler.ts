@@ -56,6 +56,7 @@ import {
   noteInstructionStage,
 } from './conversation/instruction-progress';
 import { assistantThreadVoice, captureUserMedia, getConversation, recordUserTurn } from './conversation/recorder';
+import { isPrivateTask } from './conversation/task-visibility';
 import { readWorkLog } from './conversation/work-log';
 import { FileHandler, type ProcessedFile } from './file-handler';
 import { buildIncidentAttemptOutput } from './incident/attempt-output';
@@ -90,6 +91,7 @@ import {
   pinNodePlacement,
   setNodeRunLine,
   type TurnPlan,
+  userNodeDirectory,
 } from './remote-node-placement';
 import {
   cardTranscriptAccess,
@@ -443,6 +445,13 @@ function ownerOriginatedTurn(event: MessageEvent): boolean {
   return route.cronFire === true || route.goalContinuation === true || route.autoResume === true;
 }
 
+/** Whose own word starts this turn of a node card — a host turn's, or one nobody known said: nobody's. */
+function nodeTurnSpeaker(event: MessageEvent): string | undefined {
+  const route = event.routeContext;
+  if (ownerOriginatedTurn(event)) return event.user;
+  return event.synthetic || route?.hostTurn || route?.actorUnknown ? undefined : event.user;
+}
+
 /**
  * A queued follow-up waiting for a run to open its input (#956, #962): pushed
  * into that run when it reaches the model. `turnEpoch` is the generation of the
@@ -472,10 +481,11 @@ async function rollbackTranscriptReader(
 
 /**
  * What an armed error auto-retry of a node card waits for, and since when: `away` — the node is offline; `held` — it is
- * there but has not confirmed the lost turn's CLI gone; `settling` — it just came back, one more look.
+ * there but has not confirmed the lost turn's CLI gone; `settling` — it just came back, one more look; `start` (a cut
+ * turn's resume) — it is there, but no turn began, or Slack did not say that its user may read the channel.
  */
 interface NodeRetryWait {
-  readonly on: 'away' | 'held' | 'settling';
+  readonly on: 'away' | 'held' | 'settling' | 'start';
   readonly since: number;
 }
 
@@ -2028,7 +2038,7 @@ export class SlackHandler {
         dispatcher?.clearDrainHalt(sessionKey, 'retry');
       }
     }
-    const started = this.drainIdleRestartRequeued(this.followupRestartRequeued);
+    const started = this.drainIdleRestartRequeued(this.followupRestartRequeued, opts.lastCheck === true);
     if (started > 0)
       this.logger.info('Sending follow-ups a restart left waiting with no resume', { sessions: started });
     return started;
@@ -2041,16 +2051,16 @@ export class SlackHandler {
    * an error no row carries, the lane's next healthy run (#1278); the rows stay queued, and the
    * session's next turn still gets the steer-back ones.
    */
-  private drainIdleRestartRequeued(keys: Iterable<string>): number {
+  private drainIdleRestartRequeued(keys: Iterable<string>, lastCheck = true): number {
     const dispatcher = this.followupDispatcher;
     if (!dispatcher || !this.followupAdmission().allowed) return 0;
     let started = 0;
     for (const sessionKey of [...keys]) {
       if (dispatcher.isBusy(sessionKey) || this.requestCoordinator.isRequestActive(sessionKey)) continue;
-      const goal = this.claudeHandler?.getSessionByKey?.(this.canonicalFollowupKey(sessionKey))?.goal as
-        | { pendingEval?: unknown }
-        | undefined;
-      if (goal?.pendingEval) continue;
+      const session = this.claudeHandler?.getSessionByKey?.(this.canonicalFollowupKey(sessionKey));
+      if ((session?.goal as { pendingEval?: unknown } | undefined)?.pendingEval) continue;
+      if (session?.cutTurn) continue; // its resume takes them, once the node is back
+      if (session && !lastCheck && cardNodeState(session) === 'away') continue; // it would refuse them: it may be back by then
       const halt = dispatcher.drainHalt(sessionKey);
       if (halt) {
         this.logger.info('Restart-cut follow-ups wait — the lane is halted until a person reopens it', {
@@ -3275,6 +3285,7 @@ export class SlackHandler {
     let activeChannel: string = channel;
     let activeThreadTs: string = originalThreadTs;
     let agentSession: V1QueryAdapter | undefined;
+    let wentOn = false; // with the work of a node card (`settleCutTurn`)
 
     // Setup owns only the original source thread's epoch. Execution acquires
     // its own epoch, so this cleanup cannot clear a newer turn or a migrated target.
@@ -3755,7 +3766,13 @@ export class SlackHandler {
       // was being prepared — before its controller existed, so the stop had nothing to abort (the customer dev host, 2026-11-23:
       // three dashboard stops during a restart resume, the turns ran minutes later anyway). The stop wins.
       const preparedSession = sessionResult.session as ConversationSession;
-      if (this.stoppedWhilePreparing(preparedSession, preparingSinceStop)) {
+      // So does `/new`, or a paused goal, over the resume of a cut turn that was being prepared — or that a compaction
+      // runs again, as a plain host turn.
+      const resumesCut = this.cutResumes.get(sessionResult.sessionKey)?.ts === event.ts;
+      if (
+        this.stoppedWhilePreparing(preparedSession, preparingSinceStop) ||
+        (resumesCut && !this.cutTurnStands(preparedSession))
+      ) {
         this.requestCoordinator.removeController(sessionResult.sessionKey, sessionResult.abortController);
         this.releaseStoppedPreparation(sessionResult.sessionKey, preparedSession);
         this.mark(channel, ts, { off: 'brain' });
@@ -3778,6 +3795,7 @@ export class SlackHandler {
       this.markGoalOpeningStarted(event, channel, originalThreadTs);
       // The message is taken: its turn runs now (a host waiting on it — `onTurnAccepted` — hears so).
       this.noteTurnAccepted(event.channel, event.ts);
+      this.noteNodeTurn(preparedSession, event, userWord);
 
       agentSession = this.createAgentSession(sessionResult, wrappedSay, {
         channel: activeChannel,
@@ -3845,6 +3863,10 @@ export class SlackHandler {
             }
           }
 
+          // It starts a fresh conversation: a cut turn that this turn does not go on with would be lost without a word.
+          const waiting = this.claudeHandler.getSession(activeChannel, activeThreadTs);
+          if (waiting?.cutTurn && !this.lastNodeTurn.get(waiting)?.goesOn)
+            this.holdCutTurn(waiting, this.claudeHandler.getSessionKey(activeChannel, activeThreadTs));
           this.claudeHandler.resetSessionContext(activeChannel, activeThreadTs);
           const dispatchText = continuation.dispatchText || continuation.prompt;
           // Issue #695 — z handoff entrypoints need the full continuation prompt
@@ -3870,7 +3892,10 @@ export class SlackHandler {
         continuationHandler,
         processedFiles,
       );
-      return this.classifyTurnOutcome(agentSession, sessionResult, turnResult);
+      const outcome = this.classifyTurnOutcome(agentSession, sessionResult, turnResult);
+      const endedWell = ['safe', 'blocked'].includes(outcome.result) && !preparedSession.lastTurnError;
+      wentOn = endedWell && this.lastNodeTurn.get(preparedSession)?.goesOn === true;
+      return outcome;
     } catch (error) {
       // Issue #695 — host-level z handoff safe-stop. `SessionInitializer.runDispatch`
       // throws `HandoffAbortError` when a forced z-* workflow cannot be entered
@@ -4055,6 +4080,8 @@ export class SlackHandler {
       }
       throw error; // Non-recoverable error — propagate
     } finally {
+      const live = agentSession && this.claudeHandler.getSession?.(activeChannel, activeThreadTs);
+      if (live) this.settleCutTurn(live, wentOn);
       void clearSetupStatus();
     }
   }
@@ -5726,6 +5753,9 @@ export class SlackHandler {
     const queue = this.followupQueue;
     const dispatcher = this.followupDispatcher;
     const threadTs = event.thread_ts || event.ts;
+    // "Stop, do that instead" stops a cut turn that waits, too.
+    const live = this.claudeHandler?.getSessionByKey?.(this.canonicalFollowupKey(sessionKey));
+    if (live?.cutTurn && event.user === live.ownerId) this.settleCutTurn(live, true);
 
     if (!queue || !dispatcher || this.followupReadFailed) {
       await this.slackApi.addReaction(event.channel, event.ts, 'warning');
@@ -6965,6 +6995,10 @@ export class SlackHandler {
     const backReason = phase === 'cancelled' ? '취소됨' : '모델이 읽기 전에 턴이 끝나 큐로 되돌림';
 
     try {
+      // Read by a node card's running turn, its owner's word makes that turn go on with the card's work.
+      const live = this.claudeHandler?.getSessionByKey?.(sessionKey);
+      const turn = live && this.lastNodeTurn.get(live);
+      if (turn && consumed && this.followupSteerInstructions?.get(uuid)?.user === live.ownerId) turn.goesOn = true;
       // A row this turn's `read` closed: the settlement cannot take it back (06 §6.12).
       const readHere = this.followupReadSteers?.get(uuid);
       let keptRead = false;
@@ -8327,6 +8361,9 @@ export class SlackHandler {
     // #1466 — a dashboard send whose run this is (its epoch, or the run a post-compact replay runs in): the model has it.
     // Recorded under the slot's key (handleMessage's), which differs from the executor's while a migration is bound.
     noteInstructionReachedModel(this.boundFollowupSlot(sessionKey) ?? sessionKey, { turnEpoch, replayEpoch });
+    const cutResume = this.cutResumes.get(sessionKey);
+    const card = cutResume && this.claudeHandler.getSessionByKey(sessionKey);
+    if (card && this.lastNodeTurn.get(card)?.ts === cutResume.ts) cutResume.began = true;
     // The task goes on: what the last process left without an answer is taken up.
     forgetCut(this.taskIdOf(sessionKey));
     const dispatcher = this.followupDispatcher;
@@ -8483,6 +8520,8 @@ export class SlackHandler {
    */
   private noteChainSettled(sessionKey: string, outcome: RunReport['outcome'] | undefined): void {
     this.closeChain(sessionKey);
+    if (!this.followupDispatcher?.isBusy(sessionKey) && this.stoppedCutTurns?.delete(sessionKey))
+      outcome = { result: 'interrupted', reason: 'user-stop' };
     // The per-user task queue: a task of someone ended (or stopped to ask) — a waiting one of theirs may start now.
     if (!this.followupDispatcher?.isBusy(sessionKey)) {
       try {
@@ -8497,6 +8536,7 @@ export class SlackHandler {
       void this.askFollowUpQuestion(sessionKey, { notWithActiveGoal: true });
     }
     if (!outcome || !this.chainSettledListener || this.followupDispatcher?.isBusy(sessionKey)) return;
+    if (this.claudeHandler?.getSessionByKey?.(sessionKey)?.cutTurn) return; // its work is not over: it waits for the node
     try {
       this.chainSettledListener(sessionKey, outcome);
     } catch (error) {
@@ -8643,12 +8683,17 @@ export class SlackHandler {
       this.personStopOrder.set(session, ++this.personStopCount);
       // The stop is the last word on an armed error auto-retry too (one may wait a day for its node) — dropped now, not
       // when it comes due: a turn the person starts meanwhile clears the mark above. The goal it carried stops with it.
-      if (session.pendingRetryAt !== undefined) {
+      if (session.pendingRetryAt !== undefined || session.cutTurn) {
+        const cut = session.cutTurn;
+        session.cutTurn = undefined;
         this.clearPendingErrorRetry(session);
         this.stopLiveGoal(sessionKey, 'person-stopped');
         this.claudeHandler.saveSessions?.();
         this.claudeHandler.broadcastSessionUpdate?.();
         this.logger.info('Dropped the armed error auto-retry — a person stopped the session', { sessionKey });
+        // No turn runs that would report the stop of a cut turn that waits: its epic hears it here, or once the slot is free.
+        if (cut) this.stoppedCutTurns.add(sessionKey);
+        if (cut) this.noteChainSettled(sessionKey, { result: 'interrupted', reason: 'user-stop' });
       }
     }
   }
@@ -8691,6 +8736,8 @@ export class SlackHandler {
       skipDispatch: true,
       routeContext: { skipAutoBotThread: true, hostTurn: true },
     };
+    const stopped = this.lastNodeTurn.get(session);
+    if (stopped) stopped.ts = event.ts; // it is that turn, carried on
     this.logger.info('Auto-compact stop: resuming the work (compacts first)', { sessionKey });
     void this.handleMessage(
       event as unknown as MessageEvent,
@@ -10177,7 +10224,17 @@ export class SlackHandler {
   /** An error auto-retry due while its node card cannot run yet: how often it looks again (ms). */
   private static readonly NODE_WAIT_CHECK_MS = 60_000;
   /** … and how long it waits for each {@link NodeRetryWait} before the turn runs and says what is wrong (ms). */
-  private static readonly NODE_WAIT_MAX_MS = { away: 24 * 60 * 60_000, held: 10 * 60_000, settling: 60_000 } as const;
+  private static readonly NODE_WAIT_MAX_MS = {
+    away: 24 * 60 * 60_000,
+    held: 10 * 60_000,
+    settling: 60_000,
+    start: 3 * 60_000,
+  } as const;
+
+  /** A node card's cut turn that may not go on by itself ({@link holdCutTurn}). */
+  private static readonly CUT_TURN_HELD_NOTICE =
+    '⚠️ 중단된 작업을 자동으로 이어서 하지 않았습니다. 카드의 노드가 연결되어 있고, 카드 주인이 직접 시작한 작업이며, 주인이 지금도 이 스레드를 볼 수 있을 때만 자동으로 이어서 합니다. ' +
+    '계속하려면 이 스레드에 메시지를 보내 주세요.';
 
   /** 재개 대기 (2026-12-01) — a session this boot did not resume: an unclean end across a host boot, or a damaged sessions.json. */
   private static readonly RESUME_HELD_NOTICE =
@@ -10388,7 +10445,9 @@ export class SlackHandler {
           ? SlackHandler.RESUME_HELD_NOTICE
           : isWorking
             ? `⚠️ 서비스가 재시작되었습니다. 이전 작업(${session.activityState})이 중단되었을 수 있습니다. 자동으로 재개합니다...`
-            : `⚠️ 서비스가 재시작되었습니다. 예약된 자동 재시도는 약 ${retryNow}분 후 이어서 진행합니다.`;
+            : this.claudeHandler.getSessionByKey?.(session.sessionKey)?.cutTurn
+              ? '⚠️ 서비스가 재시작되었습니다. 이 카드의 노드가 다시 연결되면 중단된 작업을 이어서 진행합니다.'
+              : `⚠️ 서비스가 재시작되었습니다. 예약된 자동 재시도는 약 ${retryNow}분 후 이어서 진행합니다.`;
 
         const result = await this.app.client.chat.postMessage({
           channel: session.channelId,
@@ -10814,6 +10873,20 @@ export class SlackHandler {
     let rearmed = 0;
     let dropped = 0;
     for (const [sessionKey, session] of this.claudeHandler.getAllSessions()) {
+      const { cutTurn } = session;
+      if (cutTurn && this.recovery.heldAfterUncleanExit) {
+        // 재개 대기 — as below for a retry: it waits for a person, and its epic is told so.
+        session.cutTurn = undefined;
+        if (!this.occupancy.driven(sessionKey)) session.resumeHeldAt ??= now;
+        dropped++;
+        this.noteHeldChildCut(sessionKey);
+        this.noticeResumeHeld(sessionKey);
+      } else if (cutTurn) {
+        // One that may not go on is held — once nothing newer runs or is retried here: its end looks again.
+        const newer = session.pendingRetryDetail || this.occupancy.driven(sessionKey);
+        if (!newer && !this.cutTurnMayWait(session)) this.holdCutTurn(session, sessionKey);
+        else this.lookAtCutTurn(session);
+      }
       const dueAt = session.pendingRetryAt;
       if (dueAt === undefined) continue;
       // Already armed in this process (e.g. a crash-recovery resume that failed
@@ -10830,6 +10903,7 @@ export class SlackHandler {
         this.clearPendingErrorRetry(session);
         dropped++;
         this.logger.info('Dropping pending error auto-retry after restart', { sessionKey, reason: dropReason });
+        this.lookAtCutTurn(session);
         continue;
       }
       if (this.recovery.heldAfterUncleanExit) {
@@ -10877,6 +10951,8 @@ export class SlackHandler {
    */
   private pendingRetryNoticeMinutes(sessionKey: string): number | undefined {
     const live = this.claudeHandler.getSessionByKey?.(sessionKey);
+    // A cut turn waits for its node, with a goal too; one that is held is told so instead.
+    if (live?.cutTurn) return this.cutTurnMayWait(live) ? 1 : undefined;
     if (
       live?.pendingRetryAt === undefined ||
       live.pendingRetrySessionId !== live.sessionId ||
@@ -10944,6 +11020,7 @@ export class SlackHandler {
         if (freshSession && freshSession.pendingRetryAt === dueAt) {
           this.clearPendingErrorRetry(freshSession);
           this.claudeHandler.saveSessions();
+          this.lookAtCutTurn(freshSession);
         }
         return;
       }
@@ -10962,9 +11039,18 @@ export class SlackHandler {
         this.claudeHandler.broadcastSessionUpdate?.(); // the card shows the new time
         return;
       }
+      const cut = freshSession.cutTurn;
+      if (cut && !freshSession.pendingRetryDetail) {
+        this.resumeCutTurn(freshSession, cut, waited).catch((error: unknown) =>
+          this.logger.error('Cut turn could not be resumed', { channelId, threadTs, error: (error as Error)?.message }),
+        );
+        return;
+      }
       this.clearPendingErrorRetry(freshSession);
       this.claudeHandler.saveSessions();
-      this.autoResumeSession(target, undefined, errorContext)
+      // The owner's own retry goes on with their cut turn too.
+      const stoppedAgents = target.ownerId === freshSession.ownerId ? cut?.stoppedAgents : undefined;
+      this.autoResumeSession({ ...target, stoppedAgents }, undefined, errorContext)
         .then(() => {
           this.logger.info('Error auto-retry completed', { channelId, threadTs });
         })
@@ -10974,7 +11060,8 @@ export class SlackHandler {
             threadTs,
             error: (retryError as Error).message,
           });
-        });
+        })
+        .finally(() => this.lookAtCutTurn(freshSession));
     }, delayMs);
     // Store handle for cancellation on session reset
     if (session) {
@@ -11003,7 +11090,7 @@ export class SlackHandler {
     const on: NodeRetryWait['on'] | undefined =
       node === 'away'
         ? 'away'
-        : getClaudeChildProcessRegistry().heldTurnsOf(sessionKey).length > 0
+        : this.nodeStillRuns(session, sessionKey)
           ? 'held'
           : last?.on === 'away'
             ? 'settling'
@@ -11011,6 +11098,168 @@ export class SlackHandler {
     if (!on) return undefined;
     const wait: NodeRetryWait = last?.on === on ? last : { on, since: Date.now() };
     return Date.now() - wait.since < SlackHandler.NODE_WAIT_MAX_MS[on] ? wait : undefined;
+  }
+
+  /** The node has not confirmed a lost turn of this card gone: one of this process, or one an earlier process gave it. */
+  private nodeStillRuns(session: ConversationSession, sessionKey: string): boolean {
+    if (getClaudeChildProcessRegistry().heldTurnsOf(sessionKey).length > 0) return true;
+    return userNodeDirectory()?.stillRuns?.(session.nodePlacement?.nodeId ?? '', sessionKey) === true;
+  }
+
+  /** Each node card's last turn: its message, and whether it goes on with the card's work ({@link noteNodeTurn}). */
+  private readonly lastNodeTurn = new WeakMap<ConversationSession, { ts: string; goesOn: boolean }>();
+  /** The resumes of cut turns under way ({@link resumeCutTurn}): their message, and whether it reached the model: then it ran. */
+  private readonly cutResumes = new Map<string, { ts: string; began: boolean }>();
+  /** The cut turns a person stopped: their chain ends so, whatever else held the card's slot ({@link noteChainSettled}). */
+  private readonly stoppedCutTurns = new Set<string>();
+
+  /**
+   * A turn of a node card starts: whose word it is, and its goal, on disk before it runs. Whether it goes on with the
+   * card's work: its owner's message, their goal's continuation, a resume. A compaction runs the same message again as a
+   * host turn: it is still what it was.
+   */
+  private noteNodeTurn(session: ConversationSession, event: MessageEvent, userWord: boolean): void {
+    if (!session.nodePlacement) return;
+    const { goalContinuation, autoResume } = event.routeContext ?? {};
+    const last = this.lastNodeTurn.get(session);
+    const again = last?.ts === event.ts;
+    const before = session.nodeTurn;
+    const by = again ? before?.by : nodeTurnSpeaker(event);
+    const goalOf = goalContinuation ? session.goal : autoResume ? (session.cutTurn ?? before) : undefined;
+    const goalId = again ? before?.goalId : goalOf?.goalId;
+    const goesOn = by === session.ownerId && (userWord || goalContinuation === true || autoResume === true);
+    this.lastNodeTurn.set(session, { ts: event.ts, goesOn: goesOn || (again && last.goesOn) });
+    this.stoppedCutTurns.delete(this.claudeHandler.getSessionKey(session.channelId, session.threadTs)); // new work
+    if (before?.by === by && before?.goalId === goalId) return;
+    session.nodeTurn = { by, goalId };
+    this.claudeHandler.saveSessions();
+  }
+
+  /**
+   * A turn of a node card is over. One that went on with the card's work and ended well did the cut turn's too; the cut
+   * turn's own resume is not started again, whatever its end — but for a shutdown, which cuts it once more.
+   */
+  private settleCutTurn(session: ConversationSession, done: boolean): void {
+    if (!session.cutTurn || (!done && this.isShuttingDown())) return;
+    if (done || this.cutResumes.get(this.claudeHandler.getSessionKey(session.channelId, session.threadTs))?.began) {
+      session.cutTurn = undefined;
+      if (!session.pendingRetryDetail) this.clearPendingErrorRetry(session);
+    } else this.lookAtCutTurn(session);
+    this.claudeHandler.saveSessions();
+    this.claudeHandler.broadcastSessionUpdate?.();
+  }
+
+  /** The next look at a card's cut turn, a minute from now. An armed error auto-retry goes first: its end looks again. */
+  private lookAtCutTurn(session: ConversationSession, start?: NodeRetryWait): void {
+    if (!session.cutTurn || session.pendingRetryDetail) return;
+    const { channelId, threadTs, ownerId } = session;
+    const waited: NodeRetryWait = start ?? { on: 'away', since: session.cutTurn.at };
+    const delay = SlackHandler.NODE_WAIT_CHECK_MS;
+    this.scheduleErrorRetry({ channelId, threadTs, ownerId }, Date.now() + delay, delay, undefined, waited);
+  }
+
+  /** The card has a cut turn that its owner did not roll back, and its goal, if it was one's continuation, still runs. */
+  private cutTurnStands({ cutTurn, goal, pendingRewind }: ConversationSession): boolean {
+    return (
+      !!cutTurn && !pendingRewind && (!cutTurn.goalId || (goal?.goalId === cutTurn.goalId && goal.status === 'active'))
+    );
+  }
+
+  /** After a restart: only a turn the card's owner started goes on by itself, in a card that is awake. */
+  private cutTurnMayWait(session: ConversationSession): boolean {
+    return session.cutTurn?.by === session.ownerId && session.state !== 'SLEEPING';
+  }
+
+  /**
+   * A cut turn's look with nothing to wait for: it goes on, as its owner, while they may use the bot and still read the
+   * thread — up to a day later. What the look before the turn is not sure of is looked at again; a node that is gone, or
+   * a third start without a turn, holds it.
+   */
+  private async resumeCutTurn(
+    session: ConversationSession,
+    cut: NonNullable<ConversationSession['cutTurn']>,
+    waited: NodeRetryWait | undefined,
+  ): Promise<void> {
+    const { channelId, threadTs, ownerId, title, workflow } = session;
+    const sessionKey = this.claudeHandler.getSessionKey(channelId, threadTs);
+    // Not any more: a person ended it, a turn went on with it, or one hit a passing error, whose retry looks again.
+    const waits = () =>
+      this.claudeHandler.getSessionByKey(sessionKey) === session &&
+      session.cutTurn === cut &&
+      !session.pendingRetryDetail &&
+      !this.isShuttingDown();
+    const busy = () =>
+      this.occupancy.driven(sessionKey) ||
+      !!this.instructionApprovals?.pendingFor(sessionKey).length ||
+      !!session.safeguardHalt ||
+      SessionOccupancy.ownerQuestionOpen(session);
+    const nodeFree = () =>
+      cardNodeState(session) === 'online' &&
+      !this.nodeStillRuns(session, sessionKey) &&
+      Date.now() - cut.at < SlackHandler.NODE_WAIT_MAX_MS.away;
+    if (busy()) return this.lookAtCutTurn(session);
+    const free = nodeFree(); // no: it was waited for as long as it may be
+    const reads =
+      (await this.canRead(channelId, ownerId)) && (await this.canRead(session.sourceThread?.channel, ownerId));
+    if (!waits()) return;
+    if (busy() || free !== nodeFree()) return this.lookAtCutTurn(session);
+    const start: NodeRetryWait = waited?.on === 'start' ? waited : { on: 'start', since: Date.now() };
+    const triedOut = Date.now() - start.since >= SlackHandler.NODE_WAIT_MAX_MS.start;
+    if (!free || triedOut || cut.by !== ownerId || !userSettingsStore.isUserAccepted(ownerId)) {
+      this.followupRestartRequeued.delete(sessionKey); // what waited behind it waits for a person's word as well
+      return this.holdCutTurn(session, sessionKey);
+    }
+    if (reads && !this.cutTurnStands(session)) return this.forgetCutTurn(session, sessionKey, cut.goalId);
+    if (reads) {
+      const ts = `${Date.now() / 1000}`;
+      this.cutResumes.set(sessionKey, { ts, began: false });
+      this.noteFollowupResume(sessionKey, 'restart');
+      const card = { channelId, threadTs, ownerId, title, workflow, stoppedAgents: cut.stoppedAgents };
+      await this.autoResumeSession(card, ts).catch((error: unknown) =>
+        this.logger.error('Resume of a cut turn failed', { sessionKey, error: (error as Error)?.message }),
+      );
+      this.cutResumes.delete(sessionKey);
+      if (!waits()) return; // it ran
+    }
+    this.lookAtCutTurn(session, start);
+  }
+
+  /** Whether `user` can read `channel` now: a private one's members only. No answer from Slack is a no. */
+  private async canRead(channel: string | undefined, user: string): Promise<boolean> {
+    if (!channel || channel.startsWith('D') || !isPrivateTask(channel)) return true;
+    const asked = (async () => {
+      for await (const page of this.app.client.paginate('conversations.members', { channel, limit: 1000 }))
+        if ((page as { members?: string[] }).members?.includes(user)) return true;
+      return false;
+    })().catch((error: unknown) => {
+      this.logger.warn('Channel members could not be read', { channel, error: (error as Error)?.message });
+      return false;
+    });
+    return Promise.race([asked, new Promise<boolean>((resolve) => setTimeout(resolve, 30_000, false))]);
+  }
+
+  /** A cut turn that may not go on by itself: its goal stops with it, and the thread is told how to continue. */
+  private holdCutTurn(session: ConversationSession, sessionKey: string): void {
+    this.stopLiveGoal(sessionKey, 'resume-failed');
+    const { channelId, threadTs } = session;
+    this.show('cut turn held', () =>
+      this.slackApi.postSystemMessage(channelId, SlackHandler.CUT_TURN_HELD_NOTICE, { threadTs }),
+    );
+    this.settleCutTurn(session, true);
+    this.noteChainSettled(sessionKey, { result: 'interrupted', reason: 'shutdown' });
+  }
+
+  /**
+   * A cut turn whose goal was paused, deleted or reached meanwhile, or that its owner rolled back: nothing goes on. What
+   * waited behind it does: the messages in the queue, and a goal that took the place of its own.
+   */
+  private forgetCutTurn(session: ConversationSession, sessionKey: string, goalId: string | undefined): void {
+    this.settleCutTurn(session, true);
+    const reached = session.goalHistory?.some((goal) => goal.goalId === goalId && goal.status === 'complete');
+    this.noteChainSettled(sessionKey, reached ? { result: 'safe' } : { result: 'interrupted', reason: 'user-stop' });
+    this.drainIdleRestartRequeued([sessionKey]);
+    // The goal loop waits for a turn that holds the card by itself.
+    if (session.goal?.status === 'active') this.goalTurnSettledHandler?.(sessionKey, { cause: 'kick' });
   }
 
   /**

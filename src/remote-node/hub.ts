@@ -443,6 +443,8 @@ interface NodeState {
    * `turn-ended`) and its data connection is gone, or when no channel of it ever opened; never to make room.
    */
   readonly turns: Map<string, GivenTurn>;
+  /** The turns its last hello named that this process did not give it: an earlier process's, not confirmed ended. */
+  leftBehind: Set<string>;
   /** RN-7 — reads in flight, by id (each tied to the control connection it was sent on). */
   readonly reads: Map<number, PendingRead>;
   /** RN-7 (review R3, H3) — reads waiting for a slot (`MAX_READS_PER_NODE`), first come first sent. */
@@ -1607,6 +1609,7 @@ export class RemoteNodeHub {
   private turnEnded(nodeId: string, frame: TurnEndedFrame): void {
     const state = this.stateOf(nodeId);
     const key = turnKey(frame.sessionKey, frame.turnId);
+    if (frame.cleared) state.leftBehind.delete(key);
     // RN-10b — the node says the turn is over while its link waits for a connection no one is bringing back (no
     // re-attach in flight — an agent keeps its own report until its link is done): it ends now, not at the window.
     const resumable = state.resumables.get(key);
@@ -1670,8 +1673,14 @@ export class RemoteNodeHub {
     const state = this.stateOf(nodeId);
     const live = new Set(liveTurns.map((t) => turnKey(t.sessionKey, t.turnId)));
     for (const [key, turn] of state.turns) turn.liveOnNode = !turn.confirmed && live.has(key);
-    const unknown = [...live].filter((key) => !state.turns.has(key)).length;
+    state.leftBehind = new Set([...live].filter((key) => !state.turns.has(key)));
+    const unknown = state.leftBehind.size;
     if (unknown > 0) logger.warn('A node reports live turns this main host did not give it', { nodeId, unknown });
+  }
+
+  /** `UserNodeDirectory.stillRuns`: a turn of the card, given by an earlier process, is not confirmed ended there. */
+  stillRuns(nodeId: string, sessionKey: string): boolean {
+    return [...(this.nodes.get(nodeId)?.leftBehind ?? [])].some((key) => key.startsWith(turnKey(sessionKey, '')));
   }
 
   /** The turns `nodeId`'s last hello (or a `cleared: false`) said are still alive there, among those it was given. */
@@ -1790,6 +1799,7 @@ export class RemoteNodeHub {
         claimed: new Map(),
         data: new Map(),
         turns: new Map(),
+        leftBehind: new Set(),
         reads: new Map(),
         readQueue: [],
         facts: new Map(),

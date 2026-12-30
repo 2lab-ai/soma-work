@@ -64,7 +64,7 @@ import { normalizeTmpPath, parkedRemovalName } from './path-utils';
 import { forgetCut, settleCutTurns } from './projects/cut-turns';
 import { carryProjectTask, recordProjectTask } from './projects/task';
 import { projectMembershipOf } from './projects/turn';
-import { pinIfRanOnNode } from './remote-node-placement';
+import { hasRunOnNode, pinIfRanOnNode } from './remote-node-placement';
 import {
   loseRunningAgents,
   type StoppedAgentRef,
@@ -341,6 +341,8 @@ interface SerializedSession {
   pendingRetryAt?: number;
   pendingRetrySessionId?: string;
   pendingRetryDetail?: { attempt?: number; maxAttempts?: number; reason?: string };
+  nodeTurn?: ConversationSession['nodeTurn'];
+  cutTurn?: ConversationSession['cutTurn'];
   // The error the last turn ended on, until a turn completes — see ConversationSession. Saved as `null` when there is
   // none, so a file saved before it existed (no key) is told apart from a session a completed turn cleared.
   lastTurnError?: { text: string; at: number } | null;
@@ -3456,7 +3458,7 @@ export class SessionRegistry {
     // would leak the previous goal into the fresh conversation. Mirrors the
     // saveSessions() guard which now persists `sessionId || handoffContext
     // || goal` (#959).
-    if (!session || (!session.sessionId && !session.goal)) {
+    if (!session || (!session.sessionId && !session.goal && !session.cutTurn)) {
       return false;
     }
 
@@ -3567,6 +3569,7 @@ export class SessionRegistry {
     session.pendingRetryAt = undefined;
     session.pendingRetrySessionId = undefined;
     session.pendingRetryDetail = undefined;
+    session.cutTurn = undefined;
     // ...and the error the old conversation's last turn ended on: the new one
     // has not stopped on anything. (`clearSessionIdOn` keeps it — the error
     // path itself clears the SDK session right after recording the error.)
@@ -4164,6 +4167,8 @@ export class SessionRegistry {
           pendingRetryAt: session.pendingRetryAt,
           pendingRetrySessionId: session.pendingRetrySessionId,
           pendingRetryDetail: session.pendingRetryDetail,
+          nodeTurn: session.nodeTurn,
+          cutTurn: session.cutTurn,
           lastTurnError: session.lastTurnError ?? null,
           safeguardHalt: session.safeguardHalt,
           errorRetryCount: session.errorRetryCount,
@@ -4788,6 +4793,8 @@ export class SessionRegistry {
               : undefined,
           pendingRetryDetail:
             restoredRetryAt !== undefined ? restorePendingRetryDetail(serialized.pendingRetryDetail) : undefined,
+          nodeTurn: serialized.nodeTurn,
+          cutTurn: Array.isArray(serialized.cutTurn?.stoppedAgents) ? serialized.cutTurn : undefined,
           lastTurnError:
             serialized.lastTurnError === undefined
               ? legacyTurnError(serialized, restoredRetryAt, Date.now())
@@ -5066,6 +5073,20 @@ export class SessionRegistry {
               heldCutTurns++;
             }
             resumeOnBoot = cutTurn && !held;
+            if (resumeOnBoot && hasRunOnNode(session) && !session.incidentRequest && !session.safeguardHalt) {
+              // Every node is offline until it reconnects: a resume now would only be refused. It waits for the node.
+              resumeOnBoot = false;
+              const { nodeTurn, cutTurn: before } = session;
+              const agents = [...(before && before.by === nodeTurn?.by ? before.stoppedAgents : []), ...stoppedAgents];
+              session.cutTurn = {
+                ...nodeTurn,
+                at: now,
+                stoppedAgents: [...new Map(agents.map((agent) => [agent.taskId, agent])).values()],
+              };
+              session.pendingRetryAt = now + 60_000; // the boot sets its timer (`resumePendingErrorRetries`)
+              session.pendingRetrySessionId = session.sessionId;
+              session.pendingRetryDetail = undefined;
+            }
             this._crashRecoveredSessions.push({
               channelId: serialized.channelId,
               threadTs: serialized.threadTs,
