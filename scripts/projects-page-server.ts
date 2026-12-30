@@ -24,6 +24,7 @@ async function main() {
   useScratchFolder();
   // The English catalogs, as src/index.ts loads them: an en cookie sees the page in English.
   await import('@soma/common/i18n-en');
+  const { parseDisplayLang } = await import('@soma/common/i18n');
   const { SessionRegistry } = await import('../src/session-registry');
   const dashboard = await import('../src/conversation/dashboard');
   const webServer = await import('../src/conversation/web-server');
@@ -523,7 +524,7 @@ async function main() {
       reopen: (at, taskId, by) => reopenProjectTask(at.id, taskId, by),
       leaveFor,
       nameOf: (user) => names[user] ?? user,
-      langOf: (user) => userSettingsStore.getUserSettings(user)?.displayLanguage,
+      langOf: (user) => parseDisplayLang(userSettingsStore.getUserSettings(user)?.displayLanguage) ?? undefined,
       // With a real model through llmux or not at all (rules/auth.md).
       account: async () => {
         if (model) await assertLlmuxAnswers();

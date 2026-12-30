@@ -33,8 +33,8 @@ const FRAME: Record<DisplayLang, Record<'delivered' | 'said' | 'pressed' | 'adde
 const RULE = '\n\n---\n';
 type Frame = (typeof FRAME)[DisplayLang];
 const FRAMES: readonly Frame[] = DISPLAY_LANGS.map((lang) => FRAME[lang]);
-/** A heading that tells the two parts apart, on a line of its own. */
-const ADDED_LINE = new RegExp(`^(?=(?:${FRAMES.map(({ added }) => added).join('|')})$)`, 'gm');
+/** What tells the parts apart, on a line of its own. */
+const FRAME_LINE = new RegExp(`^(?=(?:${FRAMES.flatMap(({ added, noLeave }) => [added, noLeave]).join('|')})$)`, 'gm');
 
 /** The first part. A suggestion that comes from no one's words: a person only pressed it. */
 const saidPart = ({ delivered, said, pressed }: Frame, words: string): string =>
@@ -44,9 +44,10 @@ const saidPart = ({ delivered, said, pressed }: Frame, words: string): string =>
 export function orderText(words: string, context: string | undefined, lang: DisplayLang): string {
   const frame = FRAME[lang];
   const heading = `${RULE}${frame.added}\n`;
-  // A heading that the context quotes is marked as quoted: `orderParts` goes by the last one.
-  const added = context?.trim().replace(ADDED_LINE, '> ');
-  const more = added || (`${words.trim()}\n`.includes(heading) ? frame.nothing : '');
+  // What the context quotes of them is marked as quoted: `orderParts` goes by the last one.
+  const added = context?.trim().replace(FRAME_LINE, '> ');
+  const quotes = `${words.trim()}\n`.includes(heading) || words.trim().endsWith(`${RULE}${frame.noLeave}`);
+  const more = added || (quotes ? frame.nothing : '');
   return more ? `${saidPart(frame, words)}${heading}${more}` : saidPart(frame, words);
 }
 

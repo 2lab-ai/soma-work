@@ -36,6 +36,16 @@ describe.each(['ko', 'en'] as const)('orderParts (%s)', (lang) => {
     }
   });
 
+  it('an order that ends with a quoted answer is still an order', () => {
+    for (const other of ['ko', 'en'] as const) {
+      const { words, added } = orderParts(orderText('Fix it', answerText('Use CSV', other), lang)) ?? {};
+      expect(words).toBe('Fix it');
+      expect(added).toContain('Use CSV');
+    }
+    const quoting = `As before:\n\n${answerText('Use CSV', lang)}`;
+    expect(orderParts(orderText(quoting, undefined, lang))).toEqual({ words: quoting, added: '' });
+  });
+
   it('an answer is the person’s words, apart from the line that it is no leave', () => {
     const parts = orderParts(answerText('Both, please', lang));
     expect(parts?.words).toBe('Both, please');

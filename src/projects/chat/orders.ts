@@ -8,8 +8,8 @@
  * was made of, and whether the task waits for something else than this.
  */
 
-import { currentDisplayLang, type DisplayLang, translateText, trIn } from '@soma/common/i18n';
 import { createHash } from 'node:crypto';
+import { currentDisplayLang, type DisplayLang, translateText, trIn } from '@soma/common/i18n';
 import { Logger } from '../../logger';
 import { byNumber, type ProjectTaskView } from '../board';
 import { type Project, projectVault } from '../vault';
@@ -31,6 +31,8 @@ export interface OrderInput {
   rootPostId: string;
   words: string;
   userId: string;
+  /** The language of the order it follows from. */
+  lang?: DisplayLang;
   letInBy?: string;
   title: string;
   context?: string;
@@ -112,9 +114,9 @@ export class OrderDesk {
   }
 
   /** Their own choice, else that of the page the words came from, or of the press that is answered now. */
-  private langFor({ userId, rootPostId }: Pick<OrderInput, 'userId' | 'rootPostId'>): DisplayLang {
+  private langFor({ userId, rootPostId, lang }: Pick<OrderInput, 'userId' | 'rootPostId' | 'lang'>): DisplayLang {
     const post = this.chat.read().posts.find(({ id }) => id === rootPostId);
-    return this.host.langOf(userId) ?? (post ? (post.lang ?? 'ko') : currentDisplayLang());
+    return this.host.langOf(userId) ?? lang ?? (post ? (post.lang ?? 'ko') : currentDisplayLang());
   }
 
   private async once(project: Project, input: OrderInput, known = input.context): Promise<OrderGiven> {
@@ -131,6 +133,7 @@ export class OrderDesk {
     const lang = this.langFor(input);
     const { order, made } = this.chat.beginOrder({
       ...given,
+      lang,
       key,
       how: task ? 'again' : 'new',
       text: answers ? answerText(input.words, lang) : orderText(input.words, context, lang),
@@ -243,9 +246,7 @@ export class OrderDesk {
     const lang = this.langFor(order);
     const inLang = (strings: TemplateStringsArray, ...values: unknown[]) => trIn(lang, strings, ...values);
     const what =
-      how === 'new'
-        ? inLang`“${title}” 작업을 시작하지 못했습니다`
-        : inLang`“${title}” 작업에 지시가 닿지 않았습니다`;
+      how === 'new' ? inLang`“${title}” 작업을 시작하지 못했습니다` : inLang`“${title}” 작업에 지시가 닿지 않았습니다`;
     const because = why ? `: ${translateText(why, lang)}` : '';
     const task = this.host.board(project).tasks.find((each) => isOrderOf(order, each));
     const now = this.chat.unsettledOrders().find((each) => each.id === id);

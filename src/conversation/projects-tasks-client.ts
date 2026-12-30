@@ -339,7 +339,10 @@ function ppInit() {
   // Once the menu has closed and given the focus back to its button: there the dialog gives it back in turn.
   pjEl('pp-menu').addEventListener('ui-select', function (e) { setTimeout(PJ_ACTS[e.detail.value], 0); });
   pjEl('pp-tabs').addEventListener('keydown', function (e) {
-    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') ppStep(e.key === 'ArrowLeft' ? -1 : 1);
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    // The row would scroll by itself as well, away from the tab that is chosen.
+    e.preventDefault();
+    ppStep(e.key === 'ArrowLeft' ? -1 : 1);
   });
   ppFromHash();
   window.addEventListener('hashchange', ppFromHash);
@@ -347,9 +350,11 @@ function ppInit() {
   pjEl('pp-del-name').addEventListener('input', function () { pjEl('pp-del-ok').disabled = !ppSameName(); });
   pjEl('pp-del-form').addEventListener('submit', function (e) { e.preventDefault(); ppDelete(); });
   window.addEventListener('resize', pjMeasureClamps);
-  // The counts come after the tab is chosen, each from its own answer, and push it along the row.
+  // The counts come after the tab is chosen, each from its own answer, and push it along the row; and the row itself
+  // may get narrower.
   if (window.ResizeObserver) {
     var grown = new ResizeObserver(ppShowTab);
+    grown.observe(pjEl('pp-tabs'));
     Array.prototype.forEach.call(pjEl('pp-tabs').children, function (tab) { grown.observe(tab); });
   }
   pjContext().then(crPaint);

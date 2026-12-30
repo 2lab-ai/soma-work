@@ -2170,7 +2170,9 @@ describe('what stands beside the chat', () => {
       $(`#${id}`).scrollIntoView = () => seen.push(id);
     }
     $('#pp-tab-usage').click();
-    press('#pp-tab-usage', 'ArrowLeft');
+    // The browser itself does not scroll the row as well.
+    expect(press('#pp-tab-usage', 'ArrowLeft')).toBe(false);
+    expect(press('#pp-tab-crons', 'Enter')).toBe(true);
     expect(seen).toEqual(['pp-tab-usage', 'pp-tab-crons']);
   });
 

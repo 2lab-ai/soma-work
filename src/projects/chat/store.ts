@@ -10,11 +10,11 @@
  * an error, never an empty chat.
  */
 
-import type { DisplayLang } from '@soma/common/i18n';
 import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { atomicWriteJson, readJsonWithBackup } from '@soma/common/atomic-json';
+import type { DisplayLang } from '@soma/common/i18n';
 import { projectDir } from '@soma/process-shared/projects/memory.js';
 import type { SessionTokens } from '../../task-turn/epic-cost';
 
@@ -134,6 +134,8 @@ export interface ChatOrder {
   words: string;
   /** On whose account the task runs. */
   userId: string;
+  /** The language it was written in: that of its page is not known any more when no one is there. */
+  lang?: DisplayLang;
   letInBy?: string;
   how: 'new' | 'again';
   title: string;

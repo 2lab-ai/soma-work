@@ -4,10 +4,10 @@
  * list of tasks. A bot that was killed is a second one opened on the same folder, with nothing of the first.
  */
 
-import { registerDisplayCatalog, runWithDisplayLang } from '@soma/common/i18n';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { registerDisplayCatalog, runWithDisplayLang } from '@soma/common/i18n';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setActiveUserTaskQueue } from '../../../user-task-queue/active';
 import { UserTaskQueue } from '../../../user-task-queue/user-task-queue';
@@ -299,14 +299,34 @@ describe('a message is not a new task (O2, O5, O6)', () => {
   it('an order for a closed task is one order, whatever language it is written in the second time', async () => {
     put('a', { over: true, result: 'Three points were made.' });
     reopen = async () => ({ ok: false, message: 'gone' });
+    reads = { [OWNER]: 'en' };
+    const given: { task?: { id: string } }[] = [];
     script = async ({ call }) => {
-      await call('instruct_task', { task: 'a', context: 'go on' });
-      reads = { [OWNER]: 'en' };
-      await call('instruct_task', { task: 'a', context: 'go on' });
+      given.push(await call('instruct_task', { task: 'a', context: 'go on' }));
+      reads = { [OWNER]: 'ko' };
+      given.push(await call('instruct_task', { task: 'a', context: 'go on' }));
       return 'ok';
     };
     await say('go on with A');
     expect(arrived).toHaveLength(1);
+    expect(arrived[0].order.text).toContain('The earlier task cannot be opened again');
+    expect(arrived[0].order.text).not.toMatch(/[가-힣]/);
+    expect(given.map((each) => each.task?.id)).toEqual(['new2', 'new2']);
+  });
+
+  it('the page’s language stays with an order that outlives the request, a pressed suggestion’s too', async () => {
+    script = async ({ call }) => {
+      await call('suggest_tasks', { items: [{ title: 'Paint', context: 'blue' }] });
+      return 'ok';
+    };
+    await runWithDisplayLang('en', () => say('what next?'));
+    const catalog = path.join(__dirname, '../../../../packages/common/src/i18n-catalog/en-text.json');
+    registerDisplayCatalog('en', JSON.parse(fs.readFileSync(catalog, 'utf8')));
+    onSend = () => ({ state: 'unknown' });
+    const { id } = last().suggestions?.[0] ?? { id: '' };
+    await runWithDisplayLang('en', () => chats.start(project, id, OWNER));
+    await settle(ORDER_LOST_MS + 3 * LOOK_AGAIN_MS);
+    expect(last().text).toMatch(/^Couldn't start the task “Paint”/);
   });
 
   it('an order that was lost is told in the language of the one who asked', async () => {
