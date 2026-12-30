@@ -3333,6 +3333,7 @@ describe('답변하기 opens the panel on the open question (shipped renderMulti
         'acInstructionApprovalsHtml',
         'acSlotHtml',
         'acQuestionId',
+        'acAnswerOf',
         'acQuestionHtml',
         'acHydrate',
         'apSafeFocus',

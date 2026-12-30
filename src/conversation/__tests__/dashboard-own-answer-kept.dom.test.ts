@@ -55,6 +55,8 @@ const sessions: Record<string, Session> = {};
 const posts: Post[] = [];
 /** The status of each next POST (an answer route's reply); 200 once the list is empty. */
 const replies: number[] = [];
+/** The reply to a POST waits for this. */
+let answered = Promise.resolve();
 
 const FNS = [
   'renderMultiChoicePanel',
@@ -67,6 +69,7 @@ const FNS = [
   'mcFormId',
   'mcStateOf',
   'mcIsOf',
+  'mcEvict',
   'mcFormData',
   'mcFormEl',
   'mcSettle',
@@ -81,6 +84,7 @@ const FNS = [
 type PageCode = {
   renderMultiChoicePanel(s: Session): void;
   mcOnInput(e: unknown): void;
+  mcEvict(): void;
   mcOnChange(e: unknown): void;
   mcOnSubmit(e: unknown): void;
   mcStateOf(s: Session, q: Session['pendingQuestion']): { answers: Record<string, unknown>; box?: string };
@@ -108,6 +112,7 @@ const pageCode = (served: string): PageCode =>
     async (url: string, init: { body?: string }) => {
       posts.push({ url, body: init.body === undefined ? undefined : JSON.parse(init.body) });
       const status = replies.shift() ?? 200;
+      await answered;
       return {
         ok: status < 400,
         status,
@@ -309,38 +314,96 @@ describe('a one-question form’s own answer is the words in its box (real <ui-c
     });
   });
 
-  it.each([
-    ['one question', [NEXT]],
-    ['several', [NEXT, ROLLBACK]],
-  ])('%s, answered and asked again in the same words, with nothing in between: an empty form that sends', async (_name, questions) => {
-    const s = session(`again-${questions.length}`, questions);
-    s.pendingQuestion.askRef = 'ask-1';
-    const f = await open(s);
-    const answer = async (words: string, choice: string) => {
-      await f.type('goal-stall-next', words);
-      await f.press('.cf-confirm');
-      if (questions.length > 1) await f.press(`.cf-choice[data-choice="${choice}"]`);
-    };
-    const drawn = async (askRef: string) => {
-      s.pendingQuestion = { ...s.pendingQuestion, askRef };
-      page.renderMultiChoicePanel(s);
+  describe('asked again in the same words, on a page that had no board in between', () => {
+    const TWO = [NEXT, ROLLBACK];
+    /** A form on the page, and what the socket brings next: `closed` while the panel shows no question. */
+    async function asked(key: string, questions: Question[]) {
+      const s = session(key, questions);
+      const f = await open(s);
+      const next = async (askRef: string | undefined, closed = false, changed = questions) => {
+        s.pendingQuestion = { ...s.pendingQuestion, questions: changed, askRef };
+        if (!closed) page.renderMultiChoicePanel(s);
+        page.mcEvict();
+        await settle();
+      };
+      const write = async (words: string, choice: string) => {
+        await f.type('goal-stall-next', words);
+        await f.press('.cf-confirm');
+        if (questions.length > 1) await f.press(`.cf-choice[data-choice="${choice}"]`);
+      };
+      /** Nothing of an earlier answer is on it, and it can be answered. */
+      const isNew = async () => {
+        expect(f.box('goal-stall-next')?.value).toBe('');
+        expect(f.$('.cf-chip-label')).toBeNull();
+        const sent = posts.length;
+        await write('to the new one', 'no');
+        await f.press('.cf-submit');
+        expect(posts).toHaveLength(sent + 1);
+        expect(posts[sent].body).toMatchObject(own('goal-stall-next', 'to the new one'));
+      };
+      await next('ask-1');
+      return { ...f, next, write, isNew };
+    }
+
+    it.each([
+      ['one question', [NEXT], false],
+      ['several', TWO, false],
+      ['several, while the panel was closed', TWO, true],
+    ])('%s: once answered, the next is an empty form', async (_name, questions, closed) => {
+      const f = await asked(`taken-${questions.length}-${closed}`, questions);
+      await f.write('to the first', 'yes');
+      await f.press('.cf-submit');
+      await f.next('ask-1');
+      expect(f.$('.cf-submit')).toBeNull();
+      await f.next('ask-2', closed);
+      if (closed) await f.next('ask-2');
+      await f.isNew();
+    });
+
+    it.each([
+      ['on its way still', undefined],
+      ['refused', 409],
+    ])('the answer to the one before is %s: the next can be answered', async (_name, status) => {
+      const f = await asked(`pending-${status}`, TWO);
+      await f.write('to the first', 'yes');
+      let release = () => {};
+      if (status) replies.push(status);
+      else answered = new Promise<void>((resolve) => (release = resolve));
+      await f.press('.cf-submit');
+      answered = Promise.resolve();
+      await f.next('ask-2');
+      expect(f.$('.cf-error')?.textContent ?? '').toBe('');
+      await f.isNew();
+      await f.next('ask-3');
+      release();
       await settle();
-    };
-    await answer('to the first', 'yes');
-    // Asked again before it was sent: what is being written stays, the question is the same to the reader.
-    await drawn('ask-2');
-    await f.press('.cf-submit');
-    expect(posts.map((p) => p.body)).toMatchObject([own('goal-stall-next', 'to the first')]);
-    // It was the second that took it: that one is answered, the third is not.
-    await drawn('ask-2');
-    expect(f.$('.cf-submit')).toBeNull();
-    await drawn('ask-3');
-    expect(f.box('goal-stall-next')?.value).toBe('');
-    expect(f.$('.cf-chip-label')).toBeNull();
-    await answer('to the third', 'no');
-    await f.press('.cf-submit');
-    expect(posts).toHaveLength(2);
-    expect(posts[1].body).toMatchObject(own('goal-stall-next', 'to the third'));
+      await f.isNew();
+    });
+
+    it('what is being written stays: the reader has the same question before them', async () => {
+      const f = await asked('writing', TWO);
+      await f.write('half a thought', 'yes');
+      await f.next('ask-2');
+      await f.next('ask-1');
+      await f.next('ask-2');
+      expect(f.$('.cf-chip-label')?.textContent).toContain('half a thought');
+      await f.press('.cf-submit');
+      expect(posts).toHaveLength(1);
+      // It was the second that took it.
+      await f.next('ask-2');
+      expect(f.$('.cf-submit')).toBeNull();
+    });
+
+    it('a pick does not become the choice that has its number now', async () => {
+      const f = await asked('renumbered', TWO);
+      await f.press('.cf-choice[data-choice="2"]');
+      const [first, second] = TWO;
+      const choices = first.choices.map((choice) => ({ ...choice, label: `${choice.label}, 이번에는 다른 일` }));
+      await f.next('ask-2', false, [{ ...first, choices }, second]);
+      expect(f.$('.cf-chip-label')).toBeNull();
+      await f.press('.cf-submit');
+      expect(posts).toEqual([]);
+    });
   });
 
   it('words being typed are never overwritten by a redraw', async () => {

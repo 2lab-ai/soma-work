@@ -11223,6 +11223,12 @@ function acQuestionId(q) {
   if (decisionLines(q).length) parts.push([q.blockedWork || '', q.stakes || '', q.reversible === undefined ? '' : q.reversible, q.reversibleWhy || '']);
   return 'q|' + JSON.stringify(parts);
 }
+// The state of the answer to what a session asks now. One given to an ask before it is over with that: a page that
+// reads slowly may not have had the board in between, and the same words asked again have the same id.
+function acAnswerOf(key, q) {
+  var st = _acState[key] && _acState[key][acQuestionId(q)];
+  return st && st.ask === (q.askRef || '') ? st : null;
+}
 // pendingQuestion (single choice) → the card's data. The choices read as
 // before ("1. label", the recommended marker stripped). #917 — the last option
 // is direct input, as on Slack: the element's free-text answer (allowOther), sent
@@ -11249,7 +11255,7 @@ function acQuestionData(s, q) {
   if (rec) d.recommendedId = String(rec);
   var lock = acQuestionLock(s);
   if (lock) d.canAnswer = lock;
-  var st = _acState[s.key] && _acState[s.key][id];
+  var st = acAnswerOf(s.key, q);
   if (st) d.state = st;
   return d;
 }
@@ -11265,12 +11271,7 @@ function acEvict(key, s) {
   var list = (s && s.pendingPermissions) || [];
   for (var i = 0; i < list.length; i++) keep['p|' + list[i].approvalId] = true;
   var q = s && s.pendingQuestion;
-  if (q && q.type === 'user_choice' && q.choices) {
-    // Taken, an answer is over with the one ask it was given to (mcIsOf).
-    var qid = acQuestionId(q);
-    var was = states[qid];
-    keep[qid] = !(was && was.status === 'resolved' && was.ask !== (q.askRef || ''));
-  }
+  if (q && q.type === 'user_choice' && q.choices) keep[acQuestionId(q)] = !!acAnswerOf(key, q);
   var gd = s && s.pendingGoalDecision;
   if (gd && gd.decisionId) keep['g|' + gd.decisionId] = true;
   var ia = (s && s.pendingInstructionApprovals) || [];
@@ -12657,10 +12658,11 @@ async function answerChoice(key, qid, choiceId, text) {
     for (var i = 0; i < q.choices.length; i++) if (String(q.choices[i].id) === choiceId) c = q.choices[i];
     if (!c) return null;
   }
-  var states = _acState[key] || (_acState[key] = Object.create(null));
-  var cur = states[qid];
+  var ask = q.askRef || '';
+  var cur = acAnswerOf(key, q);
   if (cur && (cur.status === 'sending' || cur.status === 'resolved')) return cur;
-  states[qid] = own ? { status: 'sending' } : { status: 'sending', choiceId: choiceId };
+  var sending = own ? { status: 'sending', ask: ask } : { status: 'sending', choiceId: choiceId, ask: ask };
+  (_acState[key] || (_acState[key] = Object.create(null)))[qid] = sending;
   acRepaint(key);
   var label = own || stripRecommendedMarker(c.label);
   var st;
@@ -12675,14 +12677,13 @@ async function answerChoice(key, qid, choiceId, text) {
     console.error('Answer choice error', e);
     st = { status: 'error', message: '네트워크 오류 — 다시 시도하세요', retry: true };
   }
-  var ask = q.askRef || '';
-  if (st.status === 'resolved') st.ask = ask;
+  st.ask = ask;
   // Kept only while the session still asks this question: once a push took it
   // away (answered here or in Slack), a late result would otherwise answer the
   // next identical question.
   var nq = _sessionCache[key] && _sessionCache[key].pendingQuestion;
   if (nq && nq.type === 'user_choice' && nq.choices && acQuestionId(nq) === qid && (nq.askRef || '') === ask) (_acState[key] || (_acState[key] = Object.create(null)))[qid] = st;
-  else acDrop(key, qid);
+  else if (_acState[key] && _acState[key][qid] === sending) acDrop(key, qid);
   acRepaint(key);
   return st;
 }
@@ -20178,7 +20179,7 @@ function quickChoicesOf(q) {
 function quickChoiceHtml(s, q, onFace) {
   var qid = acQuestionId(q);
   var lock = acQuestionLock(s);
-  var st = _acState[s.key] && _acState[s.key][qid];
+  var st = acAnswerOf(s.key, q);
   var sending = !!(st && st.status === 'sending');
   var rec = resolveRecommendedId(q.recommendedChoiceId, q.choices);
   var key = escAttr(s.key);
@@ -20472,13 +20473,14 @@ function autoOpenWhenDefined() {
     setTimeout(autoOpenDecisions, 0);
   });
 }
-// The decision a card asks for now ('' = none): a waiting plan (by revision), or a simple question (by its id).
+// The decision a card asks for now ('' = none): a waiting plan (by revision), or a simple question (by its words, and
+// which time they were asked).
 function decisionSigOf(s) {
   if (!s) return '';
   var tp = s.taskPlan;
   if (tp && tp.state === 'awaiting') return 'plan|' + tp.revision;
   var q = s.pendingQuestion;
-  if (s.activityState === 'waiting' && q && quickChoicesOf(q)) return 'ask|' + (q.question || '');
+  if (s.activityState === 'waiting' && q && quickChoicesOf(q)) return 'ask|' + (q.askRef ? q.askRef + '|' : '') + (q.question || '');
   return '';
 }
 // A card of the viewer's that newly asks for one opens on the board by itself, once per decision — its buttons in
@@ -23228,13 +23230,17 @@ function mcStateOf(s, q) {
   var st = _mcState[s.key];
   if (st && mcIsOf(st, s, q)) return st;
   var id = mcFormId(s, q);
-  // The element keeps what was written by its form's id: the same words asked again are another form.
-  return _mcState[s.key] = { id: id, form: st && st.id === id ? id + '|' + (q.askRef || '') : id, answers: {} };
+  var ask = q.askRef || '';
+  // form: the element's id, by which it keeps what is written in it: one for as long as this state lives.
+  return _mcState[s.key] = { id: id, form: id + '|' + ask, ask: ask, all: JSON.stringify(q.questions), answers: {} };
 }
-// Sent and taken, it is over with the one ask it was sent to: a page that reads slowly may see the same words asked
-// again without the board in between, on which nothing was asked.
+// Is it the state of what the session asks now? A page that reads slowly may see the same words asked again without the
+// board in between, on which nothing was asked. What was sent, or refused, is over with the ask it was sent to. What is
+// only being written stays while all that is asked is the same, each choice too: a pick is kept by its number.
 function mcIsOf(st, s, q) {
-  return st.id === mcFormId(s, q) && !(st.sent && st.ask !== (q.askRef || ''));
+  if (st.id !== mcFormId(s, q)) return false;
+  if (st.ask === (q.askRef || '')) return true;
+  return !st.sending && !st.sent && !st.error && st.all === JSON.stringify(q.questions);
 }
 // pendingQuestion (user_choices) → the element's data. A choice reads as its
 // label (the recommended marker stripped) — the element numbers the choices

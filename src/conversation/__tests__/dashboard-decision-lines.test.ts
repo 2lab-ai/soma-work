@@ -150,6 +150,14 @@ describe('D1/D2 — /api/dashboard/sessions projects the decision fields', { tim
     expect('secret' in pq).toBe(false);
   });
 
+  it.each([
+    ['single', { type: 'user_choice', question: 'Q?', choices: CHOICES }],
+    ['group', { type: 'user_choices', title: 'T', questions: [{ id: 'q1', question: 'A?', choices: CHOICES }] }],
+  ])('%s: which time it was asked reaches the card, the words being the same', async (_name, question) => {
+    const asked = async (askRef: string) => (await board({ ...question, askRef })).askRef;
+    expect([await asked('ask-1'), await asked('ask-2')]).toEqual(['ask-1', 'ask-2']);
+  });
+
   it('D6 no fields: the single projection is as before, plus its context', async () => {
     const pq = await board({
       type: 'user_choice',
@@ -202,6 +210,7 @@ const BASE_FNS = [
   'escAttr',
   'acQuestionLock',
   'acQuestionId',
+  'acAnswerOf',
   'decisionLines',
   'stripRecommendedMarker',
   'resolveRecommendedId',

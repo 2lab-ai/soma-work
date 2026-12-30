@@ -721,6 +721,7 @@ function cards(
       'acPermissionAdvice',
       'acPermissionData',
       'acQuestionId',
+      'acAnswerOf',
       'acQuestionData',
       'decisionLines',
       'acSlotHtml',
@@ -765,6 +766,7 @@ function answers(
       'acDrop',
       'stripRecommendedMarker',
       'acQuestionId',
+      'acAnswerOf',
       'decisionLines',
       'answerPermission',
       'answerChoice',
@@ -1426,7 +1428,12 @@ describe('an answer’s state belongs to its session and leaves with its request
   });
   const S = (key: string, over: Record<string, unknown> = {}) =>
     SESSION({ key, pendingPermissions: [], pendingQuestion: Q(), ...over });
-  function rig(cache: Record<string, unknown>, extra: string[] = [], hold?: { release?: () => void }) {
+  function rig(
+    cache: Record<string, unknown>,
+    extra: string[] = [],
+    hold?: { release?: () => void },
+    reply: () => Promise<number> = async () => 200,
+  ) {
     const state: Record<string, any> = {};
     const posts: Array<[string, unknown]> = [];
     const m = load<{
@@ -1436,6 +1443,7 @@ describe('an answer’s state belongs to its session and leaves with its request
       answerChoice(k: string, qid: string, c: string): Promise<any>;
       answerPermission(k: string, id: string, d: string): Promise<any>;
       acEvict(k: string, s: unknown): void;
+      decisionSigOf(s: unknown): string;
     }>(
       [
         'toNum',
@@ -1443,6 +1451,7 @@ describe('an answer’s state belongs to its session and leaves with its request
         'acPermissionLock',
         'acQuestionLock',
         'acQuestionId',
+        'acAnswerOf',
         'acQuestionData',
         'decisionLines',
         'acDetailDue',
@@ -1474,7 +1483,8 @@ describe('an answer’s state belongs to its session and leaves with its request
         fetch: async (url: string, init: { body: string }) => {
           posts.push([url, JSON.parse(init.body)]);
           if (hold) await new Promise<void>((r) => (hold.release = r));
-          return { ok: true, status: 200, json: async () => ({}) };
+          const status = await reply();
+          return { ok: status < 400, status, json: async () => ({ error: 'Session is not waiting for a choice' }) };
         },
       },
     );
@@ -1512,30 +1522,75 @@ describe('an answer’s state belongs to its session and leaves with its request
     expect(r.posts).toHaveLength(2);
   });
 
-  it('…also when the push that cleared it never came: the answer that was taken is over with the ask it was given to', async () => {
-    const ask = (askRef: string) => S('A', { pendingQuestion: { ...Q(), askRef } });
-    const cache: Record<string, any> = { A: ask('first') };
-    const hold = {} as { release: () => void };
-    const r = rig(cache, ['acEvict'], hold);
-    const qid = r.acQuestionId(Q());
-    const push = (askRef: string) => {
-      cache.A = ask(askRef);
-      r.acEvict('A', cache.A);
-      return r.acQuestionData(cache.A, cache.A.pendingQuestion).state;
-    };
-    const first = r.answerChoice('A', qid, '1');
-    await vi.waitFor(() => expect(hold.release).toBeDefined());
-    hold.release();
-    await first;
-    expect(push('first')).toMatchObject({ status: 'resolved', choiceId: '1' });
-    expect(push('second')).toBeUndefined();
-    // Asked a third time while the answer to the second is on its way: the third is open.
-    const second = r.answerChoice('A', qid, '2');
-    push('third');
-    hold.release();
-    await second;
-    expect(r.acQuestionData(cache.A, cache.A.pendingQuestion).state).toBeUndefined();
-    expect(r.posts).toHaveLength(2);
+  describe('…also when the push that cleared it never came (a page that reads slowly)', () => {
+    /** The session asks the same words, each time under another name; the server's answers wait to be let go. */
+    function asking() {
+      const cache: Record<string, any> = {};
+      const waiting: Array<(status: number) => void> = [];
+      const r = rig(cache, ['acEvict', 'decisionSigOf', 'quickChoicesOf'], undefined, () => {
+        return new Promise<number>((answered) => waiting.push(answered));
+      });
+      const qid = r.acQuestionId(Q());
+      const ask = (askRef: string) => {
+        cache.A = S('A', { activityState: 'waiting', pendingQuestion: { ...Q(), askRef } });
+        r.acEvict('A', cache.A);
+      };
+      const state = () => r.acQuestionData(cache.A, cache.A.pendingQuestion).state as { status: string } | undefined;
+      return { ...r, ask, state, waiting, answer: (choice: string) => r.answerChoice('A', qid, choice), cache };
+    }
+
+    it('an answer that was taken is over with the ask it was given to', async () => {
+      const p = asking();
+      p.ask('first');
+      const done = p.answer('1');
+      p.waiting[0](200);
+      await done;
+      p.ask('first');
+      expect(p.state()).toMatchObject({ status: 'resolved', choiceId: '1' });
+      p.ask('second');
+      expect(p.state()).toBeUndefined();
+    });
+
+    it.each([
+      ['taken', 200],
+      ['refused for good', 409],
+    ])('one on its way holds up no other ask, and does not touch it once it is %s', async (_name, status) => {
+      const p = asking();
+      p.ask('first');
+      const first = p.answer('1');
+      expect(p.state()).toMatchObject({ status: 'sending' });
+      p.ask('second');
+      expect(p.state()).toBeUndefined();
+      const second = p.answer('2');
+      expect(p.waiting).toHaveLength(2);
+      p.waiting[0](status);
+      await first;
+      expect(p.state()).toMatchObject({ status: 'sending', choiceId: '2' });
+      p.waiting[1](200);
+      await second;
+      expect(p.state()).toMatchObject({ status: 'resolved', choiceId: '2' });
+    });
+
+    it('a refusal is over with it too', async () => {
+      const p = asking();
+      p.ask('first');
+      const done = p.answer('1');
+      p.waiting[0](409);
+      await done;
+      expect(p.state()).toMatchObject({ status: 'error' });
+      p.ask('second');
+      expect(p.state()).toBeUndefined();
+    });
+
+    it('the card opens by itself for the next ask', () => {
+      const p = asking();
+      const decision = (askRef: string) => {
+        p.ask(askRef);
+        return p.decisionSigOf(p.cache.A);
+      };
+      expect(decision('first')).toBe(decision('first'));
+      expect(new Set([decision('first'), decision('second'), '']).size).toBe(3);
+    });
   });
 
   it('eviction on a push: a question replaced or gone, a prompt that left, a session off the board; what is still asked keeps its state', async () => {
@@ -1598,7 +1653,11 @@ describe('a refused panel choice is drawn again from the session (review R1 P2)'
       { 'inst::C1:t1': SESSION({ pendingQuestion: q }) },
     );
     const qid = a.acQuestionId(q);
-    expect(await a.answerChoice('inst::C1:t1', qid, '2')).toEqual({ status: 'error', message: 'boom', retry: true });
+    expect(await a.answerChoice('inst::C1:t1', qid, '2')).toMatchObject({
+      status: 'error',
+      message: 'boom',
+      retry: true,
+    });
     expect(a.posts[0][1]).toEqual({ choiceId: '2', label: 'manual', question: 'Deploy?' });
     expect(a.repaints.map((r) => r[0])).toEqual(['inst::C1:t1', 'inst::C1:t1']);
     expect(clientFn('acRepaint')).toContain('renderPanelQuestion(s);');
@@ -1940,6 +1999,7 @@ describe('template hygiene', () => {
       'acPermissionAdvice',
       'acPermissionData',
       'acQuestionId',
+      'acAnswerOf',
       'acQuestionData',
       'decisionLines',
       'acSlotHtml',

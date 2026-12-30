@@ -471,6 +471,11 @@ describe('the project’s chat', () => {
     // Said again within the turn, it stays; another turn's chat does not show it as its own.
     await chat([mine('u1', { state: 'running' })], { busy });
     expect(texts('#ch-posts .ch-text')).toEqual(['Half an']);
+    // Begun anew by a bot that was restarted: nothing is written yet, and it still runs.
+    await push({ type: 'reply', reply: null });
+    expect(texts('#ch-posts .ch-text')).toEqual([]);
+    expect(lines()).toEqual(['생각하는 중 멈추기']);
+    await push({ type: 'reply', reply: { text: 'Half an' } });
     await chat([mine('u1', { state: 'running' })], { busy: { ...busy, turn: 't-0' } });
     expect(texts('#ch-posts .ch-text')).toEqual([]);
     await chat([mine('u1', { state: 'running' })], { busy });

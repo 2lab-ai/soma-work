@@ -1262,6 +1262,7 @@ describe('D10 — one primary button per open card', () => {
         // affectUI batch 1: the prompts and the single-choice question are <ui-approval-card> slots.
         'acSlotHtml',
         'acQuestionId',
+        'acAnswerOf',
         'acPermissionsHtml',
         'acGoalDecisionHtml',
         'acInstructionApprovalsHtml',
@@ -1481,6 +1482,7 @@ describe('D10 — the open card renders one approval card per prompt; only what 
         'acPermissionLock',
         'acSlotHtml',
         'acQuestionId',
+        'acAnswerOf',
         'acPermissionsHtml',
         'acGoalDecisionHtml',
         'acInstructionApprovalsHtml',

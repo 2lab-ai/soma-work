@@ -538,8 +538,10 @@ describe('a project’s chat', () => {
     await vi.waitFor(() => expect(during.replies()).toEqual(['list_tasks']));
     turn = { ...turn, id: 't-2' };
     active.projectChatChanged(project.id, false);
-    await vi.waitFor(() => expect(during.turns()).toEqual(['t-1', 't-2']));
-    expect(during.replies()).toEqual(['list_tasks', 'list_tasks']);
+    await vi.waitFor(() => {
+      expect(during.turns()).toEqual(['t-1', 't-2']);
+      expect(during.replies()).toEqual(['list_tasks', 'list_tasks']);
+    });
     back.socket.terminate();
     during.socket.terminate();
   });

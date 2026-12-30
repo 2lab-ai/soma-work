@@ -199,6 +199,7 @@ describe('dashboard answer buttons → real server (shipped client code)', () =>
         'answerChoice',
         'acDrop',
         'acQuestionId',
+        'acAnswerOf',
         'acPost',
         'acRefusal',
         'stripRecommendedMarker',

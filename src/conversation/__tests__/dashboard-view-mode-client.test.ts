@@ -355,6 +355,7 @@ describe('T3 — minimal: a card shows what matters', () => {
         'cardGoalLine',
         'acSlotHtml',
         'acQuestionId',
+        'acAnswerOf',
         'acPermissionsHtml',
         'acGoalDecisionHtml',
         'acInstructionApprovalsHtml',
