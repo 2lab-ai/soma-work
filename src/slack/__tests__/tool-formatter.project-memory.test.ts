@@ -3,9 +3,11 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { registerDisplayCatalog, translateText } from '@soma/common/i18n';
 import {
+  MEMORY_SAVE_REFUSED,
   PROJECT_SAVE_PROPOSED,
   PROJECT_SAVE_REFUSED,
   projectSaveLine,
+  saveOutcomeOf,
   ToolFormatter,
 } from '@soma/slack/tool-formatter';
 import { describe, expect, it } from 'vitest';
@@ -20,6 +22,12 @@ const save = (title: unknown) => ({
   params: { op: 'add', kind: 'decision', title, body: 'Why it was decided.' },
 });
 const toolUse = (input: unknown, name = RUN) => [{ type: 'tool_use', id: 'tu_1', name, input }];
+/** The answer of a model command, as the thread's formatter gets it. */
+const answered = (commandId: string, payload: object | undefined, ok = true) => ({
+  toolName: RUN,
+  toolUseId: 'tu_1',
+  result: [{ type: 'text', text: JSON.stringify({ type: 'model_command_result', commandId, ok, payload }) }],
+});
 const LINE = '🧠 *프로젝트 메모리에 저장:* "Release from main only"';
 
 describe('ToolFormatter — a save to a project’s memory', () => {
@@ -46,11 +54,9 @@ describe('ToolFormatter — a save to a project’s memory', () => {
     const personal = { commandId: 'SAVE_MEMORY', params: { action: 'add', content: '<!here> <@U0OTHER> x' } };
     expect(projectSaveLine(save(words))).toContain(`"${plain}"`);
     expect(projectSaveLine(save(words))).not.toMatch(/<[!@h]/);
-    for (const mode of ['detail', 'verbose', 'compact', 'hidden'] as const) {
-      expect(ToolFormatter.formatToolUse(toolUse(personal), mode), mode).toContain(
-        '`&lt;!here&gt; &lt;@U0OTHER&gt; x`',
-      );
-    }
+    expect(saveOutcomeOf(RUN, personal)?.(answered('SAVE_MEMORY', { ok: true }))).toContain(
+      '`&lt;!here&gt; &lt;@U0OTHER&gt; x`',
+    );
     // The cut is made before: it leaves no half of an escape.
     expect(projectSaveLine(save(`${'x'.repeat(79)}<!here>`))).toContain(`${'x'.repeat(79)}&lt;..."`);
   });
@@ -84,6 +90,7 @@ describe('ToolFormatter — a save to a project’s memory', () => {
     expect(projectSaveLine(save(`Deploy with ${token}`))).toBe('🧠 *프로젝트 메모리에 저장:* "Deploy with [REDACTED]"');
     const personal = { commandId: 'SAVE_MEMORY', params: { action: 'add', content: `${token} is the key` } };
     expect(projectSaveLine(save(`${'x'.repeat(65)} ${token}`))).not.toContain('ghp_');
+    expect(saveOutcomeOf(RUN, personal)?.(answered('SAVE_MEMORY', { ok: true }))).not.toContain('ghp_');
     for (const input of [save(`${'x'.repeat(65)} ${token}`), personal]) {
       for (const mode of ['detail', 'verbose', 'compact', 'hidden'] as const) {
         expect(ToolFormatter.formatToolUse(toolUse(input), mode), `${input.commandId} ${mode}`).not.toContain('ghp_');
@@ -154,8 +161,23 @@ describe('ToolFormatter — a save to a project’s memory', () => {
     expect(ToolFormatter.formatToolUse(toolUse(input), 'verbose')).toContain(sha);
   });
 
-  it('a save to personal memory reads as before', () => {
+  it('a change kept as a proposal is no failure', () => {
+    const kept = answered('PROJECT_MEMORY', { ok: false, proposed: true, message: 'WORDS' });
+    expect(ToolFormatter.formatToolResult(kept, 1200)).toContain('🟢 *MCP Result: model-command → run* (1.2s)');
+  });
+
+  it('personal memory: the call says nothing of it; the thread is told once it was saved, or that it was not', () => {
     const personal = { commandId: 'SAVE_MEMORY', params: { action: 'add', content: 'likes short answers a lot' } };
-    expect(ToolFormatter.formatToolUse(toolUse(personal), 'hidden')).toMatch(/`likes short answers`.*기억할 것입니다/);
+    for (const mode of ['detail', 'verbose', 'compact', 'hidden'] as const) {
+      expect(ToolFormatter.formatToolUse(toolUse(personal), mode), mode).not.toMatch(/기억할 것입니다|likes short/);
+    }
+    const outcome = saveOutcomeOf(RUN, personal);
+    expect(outcome?.(answered('SAVE_MEMORY', { ok: true }))).toMatch(/`likes short answers`.*기억할 것입니다/);
+    // A project's task has no personal memory; a full one takes no more.
+    expect(outcome?.(answered('SAVE_MEMORY', undefined, false))).toBe(MEMORY_SAVE_REFUSED);
+    expect(outcome?.(answered('SAVE_MEMORY', { ok: false }))).toBe(MEMORY_SAVE_REFUSED);
+    expect(translateText(MEMORY_SAVE_REFUSED, 'en')).toBe('⚠️ *Could not remember this*');
+    const forgets = { commandId: 'SAVE_MEMORY', params: { action: 'remove', old_text: 'likes' } };
+    expect(saveOutcomeOf(RUN, forgets)).toBeUndefined();
   });
 });

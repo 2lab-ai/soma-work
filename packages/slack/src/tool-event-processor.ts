@@ -17,7 +17,7 @@ import {
 } from './pipeline/background-task-tracker';
 import type { ReactionManager } from './reaction-manager';
 import { extractTaskIdFromResult } from './stream-processor';
-import { isProjectSave, projectSaveLine, projectSaveOutcome, ToolFormatter, type ToolResult } from './tool-formatter';
+import { saveOutcomeOf, ToolFormatter, type ToolResult } from './tool-formatter';
 import type { ToolTracker } from './tool-tracker';
 
 export interface McpCallStats {
@@ -262,7 +262,7 @@ export class ToolEventProcessor {
    * Calls that save to a project's memory, until they are answered (one cut off in the middle stays), with what the
    * thread is told when the save was made.
    */
-  private readonly projectSaves = new Map<string, string>();
+  private readonly saves = new Map<string, NonNullable<ReturnType<typeof saveOutcomeOf>>>();
   /**
    * Issue #688 — registry of live `Bash({run_in_background:true})` calls.
    * Populated by `startBackgroundBashTracking`, drained by
@@ -340,7 +340,8 @@ export class ToolEventProcessor {
 
       // Track tool use ID to name mapping
       this.toolTracker.trackToolUse(toolUse.id, toolUse.name, context.sessionKey);
-      if (isProjectSave(toolUse.name, toolUse.input)) this.projectSaves.set(toolUse.id, projectSaveLine(toolUse.input));
+      const outcome = saveOutcomeOf(toolUse.name, toolUse.input);
+      if (outcome) this.saves.set(toolUse.id, outcome);
 
       // Start MCP call tracking for MCP tools
       if (toolUse.name.startsWith('mcp__')) {
@@ -696,10 +697,9 @@ export class ToolEventProcessor {
     duration: number | null,
     context: ToolEventContext,
   ): Promise<void> {
-    // Every mode tells of a save to a project's memory, and only now: until it is answered nothing is saved.
-    const saveLine = this.projectSaves.get(toolResult.toolUseId);
-    this.projectSaves.delete(toolResult.toolUseId);
-    const save = saveLine === undefined ? undefined : projectSaveOutcome(saveLine, toolResult);
+    // Every mode tells of a save to a memory, and only now: until it is answered nothing is saved.
+    const save = this.saves.get(toolResult.toolUseId)?.(toolResult);
+    this.saves.delete(toolResult.toolUseId);
     // In compact mode, results are handled via in-place updates — skip separate messages
     const resultMode = getToolResultRenderMode(resolveVerbosityMask(context.logVerbosity));
     if (!save && (resultMode === 'compact' || resultMode === 'hidden')) return;

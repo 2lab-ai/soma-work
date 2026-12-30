@@ -2969,5 +2969,6 @@
   "지금은 다시 열 수 없습니다. 잠시 뒤 다시 시도해 주세요": "This can't be opened again right now. Try again in a moment",
   "⚠️ 봇이 종료되어 이 작업에 보낸 지시의 답을 만들지 못했습니다(중단됨). 이어서 하려면 이 스레드에 다시 보내 주세요.": "⚠️ The bot stopped before it could answer the instruction sent to this task (interrupted). To go on, send it again in this thread.",
   "⏳ *작업 중* · {0} · {1} 시작": "⏳ *Working* · {0} · started {1}",
-  "⏳ *작업 중* · {0} 시작": "⏳ *Working* · started {0}"
+  "⏳ *작업 중* · {0} 시작": "⏳ *Working* · started {0}",
+  "⚠️ *기억하지 못했습니다*": "⚠️ *Could not remember this*"
 }

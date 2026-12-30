@@ -67,12 +67,11 @@ export interface ToolUseLogSummary {
 const MODEL_COMMAND = 'mcp__model-command__run';
 
 /**
- * What the thread shows of a save to personal memory: `X will remember that`. Undefined for any other call. The memory
- * leaves secrets out of what it keeps, but this is the call itself: they go before the cut, which leaves half a token no
+ * What the thread is told of a save to personal memory once it was made: `X will remember that`. The memory leaves
+ * secrets out of what it keeps, but this is the call itself: they go before the cut, which leaves half a token no
  * pattern knows. The words are a model's: after the cut they are escaped, so that none of them calls a channel.
  */
-function memoryLine(toolName: string, input: any): string | undefined {
-  if (toolName !== MODEL_COMMAND || input?.commandId !== 'SAVE_MEMORY') return undefined;
+function memoryLine(input: any): string {
   const raw = redactMemoryText(String(input?.params?.content ?? input?.content ?? ''));
   const words = escapeSlackMrkdwn(raw.trim().split(/\s+/).slice(0, 3).join(' '));
   return words
@@ -105,17 +104,39 @@ export function projectSaveOutcome(line: string, answer: Pick<ToolResult, 'resul
   return proposed ? PROJECT_SAVE_PROPOSED : PROJECT_SAVE_REFUSED;
 }
 
+/** A save to personal memory that was not made: a project's task has none to write to, and a memory can be full. */
+export const MEMORY_SAVE_REFUSED = '⚠️ *기억하지 못했습니다*';
+
+/**
+ * What the thread is told of a call that saves to a memory, by its answer and not before it: until then nothing is
+ * saved. Undefined for any other call.
+ */
+export function saveOutcomeOf(
+  toolName: string,
+  input: any,
+): ((answer: Pick<ToolResult, 'result' | 'isError'>) => string) | undefined {
+  if (isProjectSave(toolName, input)) {
+    const line = projectSaveLine(input);
+    return (answer) => projectSaveOutcome(line, answer);
+  }
+  // One that forgets something remembers nothing.
+  if (toolName !== MODEL_COMMAND || input?.commandId !== 'SAVE_MEMORY' || input.params?.action === 'remove')
+    return undefined;
+  const line = memoryLine(input);
+  return (answer) => (isDoneByMemory(answer) ? line : MEMORY_SAVE_REFUSED);
+}
+
 /** Whether a project's memory did not take a call: neither done nor kept as a proposal. The command answers without an error. */
 export function isRefusedByMemory(answer: Pick<ToolResult, 'result' | 'isError'>): boolean {
   return projectSaveOutcome('', answer) === PROJECT_SAVE_REFUSED;
 }
 
 /** Whether a call saves to a project's memory: one whose answer the thread is told of ({@link projectSaveOutcome}). */
-export function isProjectSave(toolName: string, input: any): boolean {
+function isProjectSave(toolName: string, input: any): boolean {
   return toolName === MODEL_COMMAND && input?.commandId === 'PROJECT_MEMORY' && input.params?.op === 'add';
 }
 
-/** Whether an answer of a project's memory says that it did what it was asked. The command answers `ok` to a refusal too. */
+/** Whether an answer of a memory says that it did what it was asked. The command answers `ok` to a refusal too. */
 function isDoneByMemory({ result, isError }: Pick<ToolResult, 'result' | 'isError'>): boolean {
   return isError !== true && textsOf(result).some((text) => /"payload":\s*\{\s*"ok":\s*true/.test(text));
 }
@@ -128,7 +149,8 @@ export const PROJECT_MEMORY_OP = /^(?:list|get|add|update|remove|propose)$/;
  * the thread gets the title of what was saved ({@link projectSaveLine}) and no more, like the work log. It is shown before
  * the command looks at it: words where an id belongs are left out here.
  */
-function withoutProjectMemory(toolName: string, input: any): any {
+function withoutMemoryWords(toolName: string, input: any): any {
+  if (toolName === MODEL_COMMAND && input?.commandId === 'SAVE_MEMORY') return { commandId: 'SAVE_MEMORY' };
   if (toolName !== MODEL_COMMAND || input?.commandId !== 'PROJECT_MEMORY') return input;
   const { op, id, target } = input.params ?? {};
   const known = (value: unknown, shape: RegExp) => (typeof value === 'string' && shape.test(value) ? value : undefined);
@@ -290,8 +312,6 @@ export class ToolFormatter {
    * Format MCP tool usage
    */
   static formatMcpTool(toolName: string, input: any): string {
-    const saved = memoryLine(toolName, input);
-    if (saved) return saved;
     // Parse MCP tool name: mcp__serverName__toolName
     const parts = toolName.split('__');
     const serverName = parts[1] || 'unknown';
@@ -300,7 +320,7 @@ export class ToolFormatter {
     let result = `🔌 *MCP: ${serverName} → ${actualToolName}*\n`;
 
     if (input && typeof input === 'object') {
-      const inputStr = ToolFormatter.formatMcpInput(withoutProjectMemory(toolName, input));
+      const inputStr = ToolFormatter.formatMcpInput(withoutMemoryWords(toolName, input));
       if (inputStr) {
         result += inputStr;
       }
@@ -428,14 +448,7 @@ export class ToolFormatter {
    * Format tool_use content from assistant message (default = detail mode)
    */
   static formatToolUse(content: any[], mode: RenderMode = 'detail'): string {
-    // A save to memory always shows, even in hidden mode
-    if (mode === 'hidden') {
-      for (const part of content) {
-        const saved = part.type === 'tool_use' ? memoryLine(part.name, part.input) : undefined;
-        if (saved) return saved;
-      }
-      return '';
-    }
+    if (mode === 'hidden') return '';
     if (mode === 'compact') return ToolFormatter.formatToolUseCompact(content);
     if (mode === 'verbose') return ToolFormatter.formatToolUseVerbose(content);
 
@@ -540,11 +553,9 @@ export class ToolFormatter {
       }
       default:
         if (toolName.startsWith('mcp__')) {
-          const saved = memoryLine(toolName, input);
-          if (saved) return saved;
           const parts = toolName.split('__');
           const base = `${emoji} MCP: ${parts[1]} → ${parts.slice(2).join('__')}`;
-          const params = ToolFormatter.formatCompactParams(withoutProjectMemory(toolName, input));
+          const params = ToolFormatter.formatCompactParams(withoutMemoryWords(toolName, input));
           return params ? `${base} ${params}` : base;
         }
         {
@@ -834,7 +845,7 @@ export class ToolFormatter {
       actualToolName = parts.slice(2).join('__') || toolName;
     }
 
-    const statusIcon = toolResult.isError || (ofProjectMemory && !isDoneByMemory(toolResult)) ? '🔴' : '🟢';
+    const statusIcon = toolResult.isError || (ofProjectMemory && isRefusedByMemory(toolResult)) ? '🔴' : '🟢';
     let formatted = `${statusIcon} *MCP Result: ${serverName} → ${actualToolName}*`;
 
     if (duration !== null && duration !== undefined) {

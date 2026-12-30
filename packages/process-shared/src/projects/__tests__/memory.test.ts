@@ -407,11 +407,28 @@ describe('what is the owner’s', () => {
     expect(memory.view().proposals).toHaveLength(2);
   });
 
-  it('keeps the last 50 proposals', () => {
-    for (let n = 0; n < 55; n += 1) memory.propose('task-a', { target: 'goal', action: 'append', text: `n${n}` });
+  it('keeps 50 proposals: a new one is refused with why, and none that waits for an answer is dropped for it', {
+    timeout: 30_000,
+  }, () => {
+    const add = (n: number) => memory.propose('task-a', { target: 'goal', action: 'append', text: `n${n}` });
+    for (let n = 0; n < 50; n += 1) expect(add(n).ok).toBe(true);
+    expect(refusal(add(50))).toMatchObject({ reason: 'over-limit', message: expect.stringContaining('50 proposals') });
     const texts = memory.view().proposals.map((p) => p.text);
-    expect(texts).toHaveLength(50);
-    expect(texts[0]).toBe('n5');
+    expect([texts.length, texts[0], texts[49]]).toEqual([50, 'n0', 'n49']);
+    // One that is there already is no new one, and an answer makes room.
+    expect(add(0).ok).toBe(true);
+    memory.settleProposal(memory.view().proposals[0].id);
+    expect(add(50).ok).toBe(true);
+  });
+
+  it('the same new title is proposed once, also after the owner has edited the text it leaves alone', () => {
+    const item = saved(memory.add(OWNER, fact('one', 'body')));
+    memory.edit(TASK_A, item.id, item.rev, { title: 'two' });
+    const edited = saved(memory.edit(OWNER, item.id, item.rev, { body: 'other body' }));
+    memory.edit(TASK_A, item.id, edited.rev, { title: 'two' });
+    expect(memory.view().proposals).toHaveLength(1);
+    memory.edit(TASK_A, item.id, edited.rev, { title: 'two', body: 'a third body' });
+    expect(memory.view().proposals).toHaveLength(2);
   });
 });
 
