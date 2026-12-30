@@ -10239,6 +10239,45 @@ export class SlackHandler {
     return new Promise((resolve) => setTimeout(resolve, SlackHandler.CRASH_RECOVERY_DELAY_MS));
   }
 
+  /** How long the boot waits for the node of a cut card: its agent looks for the main host at least every 60 s. */
+  private static readonly CUT_CARD_NODE_WAIT_MS = 90_000;
+
+  /**
+   * Every node is offline when the bot has just started, until its agent reconnects. A cut turn resumed before that is
+   * refused, and its card stands still until a person writes. So the recovery passes start once the nodes of the cut
+   * cards are back — or after {@link CUT_CARD_NODE_WAIT_MS}: then the resume says that its node is offline, as ever.
+   *
+   * Nothing is taken or saved here: a restart meanwhile finds the same cut turns. What a person ended meanwhile (a
+   * stop, `/new`, a close) is not resumed.
+   */
+  async awaitCutCardNodes(): Promise<void> {
+    const cut = this.claudeHandler
+      .getCrashRecoveredSessions()
+      .filter((record) => record.shouldAutoResume)
+      .map((record) => {
+        const live = this.claudeHandler.getSessionByKey(record.sessionKey);
+        return { record, live, conversation: live?.linkRefreshGeneration };
+      });
+    const away = () => cut.filter(({ live }) => cardNodeState(live) === 'away').length;
+    if (away() === 0) return;
+    const since = Date.now();
+    const stopsBefore = this.personStopCount;
+    // A bot that is stopping starts no pass: the next process recovers these turns.
+    while (this.isShuttingDown() || (away() > 0 && Date.now() - since < SlackHandler.CUT_CARD_NODE_WAIT_MS)) {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+    this.logger.info('Waited for the nodes of cut cards', { waitedMs: Date.now() - since, stillAway: away() });
+    for (const { record, live, conversation } of cut) {
+      if (
+        this.claudeHandler.getSessionByKey(record.sessionKey) !== live ||
+        live?.linkRefreshGeneration !== conversation ||
+        this.personStoppedSince(record.sessionKey, stopsBefore)
+      ) {
+        record.shouldAutoResume = false;
+      }
+    }
+  }
+
   /** A turn of a project's task that was cut and that nothing resumes: the same words as on the project's page. */
   private static readonly CUT_TURN_NOTICE =
     '⚠️ 봇이 종료되어 이 작업에 보낸 지시의 답을 만들지 못했습니다(중단됨). 이어서 하려면 이 스레드에 다시 보내 주세요.';

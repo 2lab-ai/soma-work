@@ -1,6 +1,6 @@
 /**
  * The boot's restart recovery, in order (was inline in `index.ts`):
- *   crash recovery (notices, cut-turn resumes) → cut project turns nobody resumed → goal pass → error-retry pass →
+ *   the nodes of the cut cards reconnect (90 s at most) → crash recovery (notices, cut-turn resumes) → cut project turns nobody resumed → goal pass → error-retry pass →
  *   restart-cut follow-ups.
  *
  * 2026-12-01 — after a host boot the reboot is settled (`settleRebootRecovery`) only once the goal and retry passes
@@ -8,6 +8,8 @@
  * the next start on this boot holds again instead of resuming the pre-panic work.
  */
 export interface BootRecoveryHandler {
+  /** Resolves once the passes below may start (never rejects them: a failure here starts them at once). */
+  awaitCutCardNodes?(): Promise<void>;
   notifyCrashRecovery(): Promise<number>;
   /** The threads of project tasks whose turn was cut, those the notices above did not reach. */
   tellCutTurns?(): Promise<number>;
@@ -33,6 +35,11 @@ export interface BootRecoveryDeps {
 export async function runBootRecovery(handler: BootRecoveryHandler, deps: BootRecoveryDeps): Promise<void> {
   const { timing, logger } = deps;
   let passesRan = false;
+  try {
+    await handler.awaitCutCardNodes?.();
+  } catch (error) {
+    logger.warn('Waiting for the nodes of cut cards failed (non-critical)', error);
+  }
   try {
     const notified = await handler.notifyCrashRecovery();
     if (notified > 0) timing(`Crash recovery notifications sent (${notified} sessions)`);
