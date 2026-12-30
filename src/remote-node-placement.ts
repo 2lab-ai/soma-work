@@ -104,8 +104,8 @@ export interface UserNodeDirectory {
    * Absent: every online node does.
    */
   takesTurns?(id: string): boolean;
-  /** The node's agent may restart into an update at any moment: it takes no turn then. */
-  updating?(id: string): boolean;
+  /** The node's agent began to restart into an update less than `within` ms ago: it takes no turn until it is back. */
+  updating?(id: string, within: number): boolean;
   /** The card's turns that an earlier process of this host left on the node (default: any), not confirmed gone. */
   leftBehind?(sessionKey: string, id?: string): string[];
   /** A person lets go of them (`agent release`): they stand in no turn's way any more. The turns released. */
@@ -708,7 +708,10 @@ export function cardNodeState(
   }
 }
 
-/** How long after nodes can connect a turn waits for one that is away: an agent looks for the main host every 60 s. */
+/**
+ * How long a turn waits for a node that is away — from when nodes can connect, or from when its agent began to restart into
+ * an update: an agent looks for the main host every 60 s.
+ */
 const NODES_RETURN_MS = 90_000;
 let nodesConnectSince: number | undefined;
 
@@ -718,22 +721,25 @@ export function noteNodesCanConnect(at: number | undefined = performance.now()):
 }
 
 /**
- * Why a turn of a card pinned to a node had better wait before it goes there: `old-cli` — the node still names a CLI that
- * an earlier process of this host started for the card — or, while the nodes come back after a restart, `offline` or
- * `updating`. Undefined: it goes now, or is refused as ever (and any card not pinned to a node).
+ * Why a turn of a card on a node had better wait before it goes there: `old-cli` — the node still names a CLI that an
+ * earlier process of this host started for the card, which may have died before that CLI's first word pinned it — or,
+ * for a pinned card, its agent restarts (`updating`) or is away while the nodes come back after a restart of this host
+ * (`offline`). Undefined: it goes now, or is refused or run on the main host as ever. Asked twice a second: it reads what
+ * the hub has in memory, not the registry.
  */
 export function cardNodeWait(
   session: { readonly nodePlacement?: unknown; readonly sessionId?: string } | undefined,
   sessionKey: string,
 ): 'old-cli' | 'offline' | 'updating' | undefined {
-  const state = cardNodeState(session);
-  if (state === undefined || state === 'removed') return undefined;
-  const nodeId = (session?.nodePlacement as { nodeId: string }).nodeId;
   const directory = userNodeDirectory();
-  if (state === 'online' && directory?.leftBehind?.(sessionKey, nodeId).length) return 'old-cli';
-  if (nodesConnectSince === undefined || performance.now() - nodesConnectSince >= NODES_RETURN_MS) return undefined;
-  if (state === 'away') return 'offline';
-  return directory?.updating?.(nodeId) ? 'updating' : undefined;
+  const nodeId = (session?.nodePlacement as { nodeId?: unknown } | null | undefined)?.nodeId;
+  if (!directory || typeof nodeId !== 'string') return undefined;
+  const online = directory.isOnline(nodeId);
+  if (online && directory.leftBehind?.(sessionKey, nodeId).length) return 'old-cli';
+  if (!hasRunOnNode(session)) return undefined;
+  if (directory.updating?.(nodeId, NODES_RETURN_MS)) return 'updating';
+  if (online || nodesConnectSince === undefined) return undefined;
+  return performance.now() - nodesConnectSince < NODES_RETURN_MS ? 'offline' : undefined;
 }
 
 /**

@@ -3,7 +3,8 @@
  * reconnects: their resumes were refused, and the cards stood still until a person wrote. A turn of a card on a node
  * waits for that node now, inside the turn, right before the dispatch — whoever it is from:
  *
- * - while the nodes come back (90 seconds from when they can connect): for a node that is offline or updates its agent;
+ * - while the nodes come back (90 seconds from when they can connect): for a node that is offline;
+ * - at any time: for an agent that restarts into an update, 90 seconds from when it began;
  * - at any time: for a CLI that an earlier process of this host left there, 20 seconds; never beside it.
  *
  * The options builder, the env builder, the tenant issuance and the SDK are stood in.
@@ -41,6 +42,8 @@ const KEY = 'C1:7.1';
 const SECOND = 1000;
 /** What the hub says of the card's node. */
 let node: { online: boolean; updating?: boolean; leftBehind?: string[] };
+/** The node's row in the registry. */
+const registry = vi.fn();
 
 function card(over: Record<string, unknown> = {}): ConversationSession {
   return {
@@ -93,7 +96,7 @@ beforeEach(() => {
   node = { online: false };
   setRemoteNodesConfig({ registration: true, dispatch: true, publicUrl: 'https://soma.example.com' });
   setUserNodeDirectory({
-    get: (id: string) => ({ id, owner: 'U1', name: 'owner-mac', workRoot: '/node/work' }),
+    get: registry.mockReset().mockReturnValue({ id: 'node_a', owner: 'U1', name: 'owner-mac', workRoot: '/node/work' }),
     ownedBy: () => [],
     isOnline: () => node.online,
     updating: () => node.updating === true,
@@ -161,6 +164,21 @@ describe('after a restart a turn of a node card waits for its node', () => {
     expect(started()).toBe(1);
   });
 
+  it('a restart into an update that begins as the 90 seconds end is waited out too', async () => {
+    node = { online: false };
+    const { waited } = start(card());
+    await pass(80 * SECOND);
+    node = { online: true, updating: true };
+    await pass(8 * SECOND);
+    node = { online: false, updating: true };
+    await pass(20 * SECOND);
+    expect(started()).toBe(0);
+    node = { online: true };
+    await pass(1 * SECOND);
+    expect(started()).toBe(1);
+    expect(waited()).toMatchObject([{ for: 'offline', result: 'online' }]);
+  });
+
   it('a stop ends the wait at once: no turn, no error, also when the node comes back later', async () => {
     const { turn, stop, waited } = start(card());
     await pass(10 * SECOND + 100);
@@ -195,6 +213,20 @@ describe('after a restart a turn of a node card waits for its node', () => {
     expect(waited()).toEqual([]);
   });
 
+  it('a node its owner removed does not come back: the turn is refused at once, as ever', async () => {
+    registry.mockReturnValue({ id: 'node_a', owner: 'U1', revokedAt: '2026-12-28T00:00:00Z' });
+    const { turn, waited } = start(card());
+    await pass(0);
+    expect(turn.error).toBeDefined();
+    expect(waited()).toEqual([]);
+  });
+
+  it('the wait does not read the node registry (a file) again and again', async () => {
+    start(card());
+    await pass(60 * SECOND);
+    expect(registry.mock.calls.length).toBeLessThan(5);
+  });
+
   it('a card of the main host does not wait for anything', async () => {
     const { turn, waited } = start(card({ nodePlacement: undefined }));
     await pass(0);
@@ -215,6 +247,18 @@ describe('a CLI that an earlier process of this host left on the node', () => {
     await pass(1 * SECOND);
     expect(started()).toBe(1);
     expect(waited()).toMatchObject([{ for: 'old-cli', result: 'online' }]);
+  });
+
+  it('the host died before that CLI’s first word pinned the card: the CLI is there all the same, and is waited for', async () => {
+    node = { online: true, leftBehind: ['turn-before'] };
+    const session = card();
+    (session.nodePlacement as any).pinnedAt = undefined;
+    start(session);
+    await pass(5 * SECOND);
+    expect(buildStreamOptionsMock).not.toHaveBeenCalled();
+    node.leftBehind = [];
+    await pass(1 * SECOND);
+    expect(started()).toBe(1);
   });
 
   it('still there 20 seconds after it was first seen: the turn fails with that reason, and starts nothing', async () => {
@@ -246,6 +290,20 @@ describe('the subagents a cut turn left (`cutAgents`)', () => {
     await pass(1 * SECOND);
     expect(session.cutAgents).toBeUndefined();
     expect(atSave).toBeUndefined();
+  });
+
+  it('stay while `/compact` runs before the resume: a restart in between still names them', async () => {
+    node.online = true;
+    const session = card({ cutAgents, compactTurnActive: true });
+    start(session);
+    await pass(0);
+    expect(started()).toBe(1);
+    expect(session.cutAgents).toEqual(cutAgents);
+    session.compactTurnActive = false;
+    start(session);
+    await pass(0);
+    expect(started()).toBe(2);
+    expect(session.cutAgents).toBeUndefined();
   });
 
   it('stay when the turn was refused: the next restart still names them', async () => {

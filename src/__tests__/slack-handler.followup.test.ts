@@ -2761,6 +2761,7 @@ describe('SlackHandler — follow-up queue host', () => {
     let online: boolean;
     let deleted: boolean;
     let held: string[];
+    let leftBehind: string[];
     let resume: ReturnType<typeof vi.fn>;
 
     beforeEach(() => {
@@ -2768,11 +2769,13 @@ describe('SlackHandler — follow-up queue host', () => {
       online = true;
       deleted = false;
       held = [];
+      leftBehind = [];
       setRemoteNodesConfig(
         parseRemoteNodesConfig({ registration: true, dispatch: true, publicUrl: 'https://soma.example.com' }),
       );
       setUserNodeDirectory({
         isOnline: () => online,
+        leftBehind: () => leftBehind,
         get: (id: string) => ({
           id,
           owner: 'U_OWNER',
@@ -2837,6 +2840,31 @@ describe('SlackHandler — follow-up queue host', () => {
       expect(resume).toHaveBeenCalledTimes(2);
     });
 
+    it('a CLI that an earlier process of this host left on the node holds it the same way', async () => {
+      leftBehind = ['turn-before'];
+      arm();
+      await vi.advanceTimersByTimeAsync(30_000 + 2 * MIN);
+      expect(resume).not.toHaveBeenCalled();
+      leftBehind = [];
+      await vi.advanceTimersByTimeAsync(MIN);
+      expect(resume).toHaveBeenCalledTimes(1);
+    });
+
+    it('another turn of the card holds its slot (a cron job that waits for the node): the retry waits behind it', async () => {
+      const busy = startBusyTurn();
+      await vi.advanceTimersByTimeAsync(100);
+      const { settle } = await busy;
+      held = ['turn-1']; // also once the ten minutes for a turn the node never confirms are over
+      arm();
+      await vi.advanceTimersByTimeAsync(30_000 + 15 * MIN);
+      expect(resume).not.toHaveBeenCalled(); // the busy slot would have dropped it, its marker gone
+      held = [];
+      expect(registrySession.pendingRetryAt).toBeGreaterThan(Date.now());
+      await settle();
+      await vi.advanceTimersByTimeAsync(MIN);
+      expect(resume).toHaveBeenCalledTimes(1);
+    });
+
     it('the ten minutes start when the node is back, and it looks once more before it starts', async () => {
       online = false;
       arm();
@@ -2884,6 +2912,14 @@ describe('SlackHandler — follow-up queue host', () => {
       arm();
       handlerAny.noteSessionStop(SESSION_KEY, 'shutdown');
       expect(registrySession.pendingRetryAt).toBeDefined();
+    });
+
+    it("a person's stop lets go of the subagents of the stopped work too; a shutdown does not", () => {
+      registrySession.cutAgents = [{ n: 1, taskId: 'task_a' }];
+      handlerAny.noteSessionStop(SESSION_KEY, 'shutdown');
+      expect(registrySession.cutAgents).toHaveLength(1);
+      handlerAny.noteSessionStop(SESSION_KEY, 'user-stop');
+      expect(registrySession.cutAgents).toBeUndefined();
     });
 
     it('a host restart while it waits: the goal is left to the retry, which goes on waiting', async () => {

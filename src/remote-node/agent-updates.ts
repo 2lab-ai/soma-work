@@ -208,6 +208,11 @@ export class NodeAgentUpdates {
       this.fail(nodeId, fresh, frame.reason);
       return;
     }
+    // Its connection broke while it fetched the bundle, and it went on: this is the answer that was missing.
+    if (entry.reason === 'no-answer') {
+      entry.phase = 'offered';
+      entry.reason = undefined;
+    }
     switch (frame.type) {
       case 'update-deferred': {
         if (entry.phase !== 'offered') return;
@@ -219,9 +224,7 @@ export class NodeAgentUpdates {
         return;
       }
       case 'updating':
-        // Its connection broke while it fetched the bundle ('no-answer'), and it went on: it restarts all the same.
-        if (entry.phase !== 'offered' && entry.reason !== 'no-answer') return;
-        entry.reason = undefined;
+        if (entry.phase !== 'offered') return;
         entry.phase = 'updating';
         entry.at = this.now();
         this.record(nodeId, entry.version, 'updating');
@@ -237,16 +240,6 @@ export class NodeAgentUpdates {
         this.fail(nodeId, entry, frame.reason);
         return;
     }
-  }
-
-  /**
-   * `nodeId`'s agent may restart into an update: it was offered one, or is installing it — or its connection broke with
-   * the offer unanswered (it fetches on), until an answer would be overdue.
-   */
-  pending(nodeId: string): boolean {
-    const entry = this.entries.get(nodeId);
-    if (entry?.reason === 'no-answer') return this.now() - entry.at < this.timing.answerTimeoutMs;
-    return entry?.phase === 'offered' || entry?.phase === 'updating';
   }
 
   /** What became of `nodeId`'s update, while this host remembers one. */

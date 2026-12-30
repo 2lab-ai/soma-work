@@ -582,8 +582,11 @@ export function createNodeTurns(options: NodeTurnsOptions): NodeTurns {
               return options.hub
                 .openChannel(placement.nodeId, { sessionKey, turnId, sdkVersion, cliVersion })
                 .catch((error: unknown) => {
-                  if ((error as { offline?: unknown } | null)?.offline === true) noteNodeOfflineBeforeSpawn(sessionKey);
-                  throw error;
+                  if ((error as { offline?: unknown } | null)?.offline !== true) throw error;
+                  noteNodeOfflineBeforeSpawn(sessionKey);
+                  // A card that stays on its node: online at the gate, gone or restarting now — a lost connection, which
+                  // its retry waits out.
+                  throw placement.pinnedAt === undefined ? error : Object.assign(error as Error, { lost: true });
                 })
                 .then((opened) => {
                   // RN-8 — the node came back with an older agent between the spawn and its connection: it would refuse

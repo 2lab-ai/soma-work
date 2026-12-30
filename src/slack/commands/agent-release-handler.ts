@@ -69,8 +69,8 @@ export class AgentReleaseHandler implements CommandHandler {
     const sessionKey = this.keyOf(ctx.channel, ctx.threadTs);
     // Those of this process, and those an earlier one left on the node (`cardNodeWait`).
     const nodes = userNodeDirectory();
-    const turns = [...this.registry.heldTurnsOf(sessionKey), ...(nodes?.leftBehind?.(sessionKey) ?? [])];
-    if (turns.length === 0) {
+    const heldNow = () => [...this.registry.heldTurnsOf(sessionKey), ...(nodes?.leftBehind?.(sessionKey) ?? [])];
+    if (heldNow().length === 0) {
       await reply('이 카드에는 노드의 종료 확인을 기다리며 붙들린 세션이 없습니다.');
       return { handled: true };
     }
@@ -82,8 +82,12 @@ export class AgentReleaseHandler implements CommandHandler {
       await reply('❌ 감사 원장을 열지 못해 풀지 않았습니다. 잠시 뒤 다시 해 보세요.');
       return { handled: true };
     }
-    // The record first: a release nobody can trace is not made.
-    if (!services.audit({ action: 'session.release', actor: ctx.user, session: sessionKey, reason: turns.join(',') })) {
+    // The record first: a release nobody can trace is not made. Read, recorded (a row holds six whole turn ids) and
+    // released with nothing awaited in between: the record names what is let go.
+    const turns = heldNow();
+    const rows = Array.from({ length: Math.ceil(turns.length / 6) }, (_, i) => turns.slice(i * 6, i * 6 + 6).join(','));
+    const record = { action: 'session.release', actor: ctx.user, session: sessionKey } as const;
+    if (!rows.every((reason) => services.audit({ ...record, reason }))) {
       await reply('❌ 감사 기록을 남기지 못해 풀지 않았습니다.');
       return { handled: true };
     }

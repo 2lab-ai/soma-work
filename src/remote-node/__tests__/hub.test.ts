@@ -870,9 +870,28 @@ describe('turn-ended and live turns (C6)', () => {
     expect(left()).toEqual([]);
     await says(turn('t2'), turn('t4'));
     expect(left()).toEqual(['t4']); // released by hand stays released
-    await says();
+    const last = await says();
     expect(left()).toEqual([]);
+    await says(turn('t2')); // also when a hello in between did not name it (a node names 256 at most)
+    expect(left()).toEqual([]);
+    last.socket.terminate();
     expect(hub.leftBehindOf(`${SESSION}0`)).toEqual([]);
+  });
+
+  it('no channel opens beside such a turn: refused as a lost connection (tried again), nothing sent to the node', async () => {
+    const node = addNode();
+    const { hub } = main.services;
+    const peer = await login(node, { liveTurns: [{ sessionKey: SESSION, turnId: 'turn-before' }] });
+    expect((await peer.next()).type).toBe('pong');
+    const open = (sessionKey: string) => hub.openChannel(node.id, { ...TURN, sessionKey, turnId: 'turn-new' });
+    await expect(open(SESSION)).rejects.toMatchObject({ name: 'HubRefusedError', lost: true, offline: false });
+    await settled(peer); // the next frame is the pong: no `open-channel` came before it
+
+    open(`${SESSION}0`).catch(() => {}); // another card's turn goes
+    expect((await peer.next()).type).toBe('open-channel');
+    hub.leftBehindOf(SESSION, node.id, true);
+    open(SESSION).catch(() => {}); // and this card's, once a person let go of the old one
+    expect((await peer.next()).type).toBe('open-channel');
   });
 
   it('a turn this process gave the node is not one of those', async () => {

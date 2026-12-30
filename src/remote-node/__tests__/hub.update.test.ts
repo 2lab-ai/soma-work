@@ -213,12 +213,13 @@ describe('RN-10a — the hub offers the served agent', () => {
   it('`updating`, the connection ends, the next hello names the served version: updated (done on the ledger)', async () => {
     const node = addNode();
     const peer = await connect(node);
-    const updating = () => main.services.userNodes.updating?.(node.id); // a turn of a node card waits it out
-    expect(updating()).toBe(true); // offered in the same tick as its hello: who sees it online sees this
+    const updating = (within = 60_000) => main.services.userNodes.updating?.(node.id, within); // a turn waits it out
     await peer.next('update');
+    expect(updating()).toBe(false); // only offered: a turn that comes now goes, and the agent puts the update off
     peer.send({ type: 'updating', version: SERVED });
     await sleep(100);
     expect(updating()).toBe(true);
+    expect(updating(50)).toBe(false); // not for ever: an agent that does not come back is refused, as offline
     expect(main.services.hub.updateStatusOf(node.id)).toMatchObject({ phase: 'updating' });
     // While it restarts, a new turn is refused as offline — nothing is sent to it.
     await expect(main.services.hub.openChannel(node.id, TURN)).rejects.toMatchObject({ offline: true });

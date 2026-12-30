@@ -443,11 +443,10 @@ interface NodeState {
    * `turn-ended`) and its data connection is gone, or when no channel of it ever opened; never to make room.
    */
   readonly turns: Map<string, GivenTurn>;
-  /**
-   * The turns its last hello named that this process did not give it — an earlier process's, not confirmed gone — and
-   * whether a person released them (`agent release`): then they stand in no turn's way.
-   */
-  leftBehind: Map<string, { readonly turn: TurnRef; released: boolean }>;
+  /** The turns its last hello named that this process did not give it: an earlier process's, not confirmed gone. */
+  leftBehind: Map<string, TurnRef>;
+  /** Those of them a person let go of (`agent release`), until confirmed gone: no later hello brings them back. */
+  readonly released: Set<string>;
   /** RN-7 — reads in flight, by id (each tied to the control connection it was sent on). */
   readonly reads: Map<number, PendingRead>;
   /** RN-7 (review R3, H3) — reads waiting for a slot (`MAX_READS_PER_NODE`), first come first sent. */
@@ -1220,8 +1219,14 @@ export class RemoteNodeHub {
       );
     }
     // RN-10a — the node is restarting into a new agent bundle: it is about to go offline; nothing is sent to it.
-    if (this.updates?.statusOf(nodeId)?.phase === 'updating') {
+    if (this.updating(nodeId)) {
       return Promise.reject(new HubRefusedError(`node ${nodeId} is updating its agent`, { offline: true }));
+    }
+    // The turn looked before its options were built (`cardNodeWait`); a hello since then may name an old CLI of its card.
+    if (this.leftBehindOf(request.sessionKey, nodeId).length > 0) {
+      return Promise.reject(
+        new HubRefusedError(`node ${nodeId} still runs an earlier turn of ${request.sessionKey}`, { lost: true }),
+      );
     }
     // RN-10b (review round 1 of #1679, G2) — re-attach tokens are not new turns: at most one per resumable turn (which
     // holds its own place), never counted here — and they do not crowd out new turns either.
@@ -1612,7 +1617,10 @@ export class RemoteNodeHub {
   private turnEnded(nodeId: string, frame: TurnEndedFrame): void {
     const state = this.stateOf(nodeId);
     const key = turnKey(frame.sessionKey, frame.turnId);
-    if (frame.cleared) state.leftBehind.delete(key);
+    if (frame.cleared) {
+      state.leftBehind.delete(key);
+      state.released.delete(key);
+    }
     // RN-10b — the node says the turn is over while its link waits for a connection no one is bringing back (no
     // re-attach in flight — an agent keeps its own report until its link is done): it ends now, not at the window.
     const resumable = state.resumables.get(key);
@@ -1676,13 +1684,12 @@ export class RemoteNodeHub {
     const state = this.stateOf(nodeId);
     const live = new Set(liveTurns.map((t) => turnKey(t.sessionKey, t.turnId)));
     for (const [key, turn] of state.turns) turn.liveOnNode = !turn.confirmed && live.has(key);
-    const before = state.leftBehind;
     state.leftBehind = new Map();
     for (const turn of liveTurns) {
       const key = turnKey(turn.sessionKey, turn.turnId);
-      if (!state.turns.has(key)) state.leftBehind.set(key, before.get(key) ?? { turn, released: false });
+      if (!state.turns.has(key) && !state.released.has(key)) state.leftBehind.set(key, turn);
     }
-    const unknown = state.leftBehind.size;
+    const unknown = [...live].filter((key) => !state.turns.has(key)).length;
     if (unknown > 0) logger.warn('A node reports live turns this main host did not give it', { nodeId, unknown });
   }
 
@@ -1692,17 +1699,24 @@ export class RemoteNodeHub {
    * them back.
    */
   leftBehindOf(sessionKey: string, nodeId?: string, release = false): string[] {
-    const states = nodeId === undefined ? [...this.nodes.values()] : [this.nodes.get(nodeId)];
-    const mine = states
-      .flatMap((state) => [...(state?.leftBehind.values() ?? [])])
-      .filter((left) => left.turn.sessionKey === sessionKey && !left.released);
-    if (release) for (const left of mine) left.released = true;
-    return mine.map((left) => left.turn.turnId);
+    const turnIds: string[] = [];
+    for (const state of nodeId === undefined ? this.nodes.values() : [this.nodes.get(nodeId)]) {
+      for (const [key, turn] of state?.leftBehind ?? []) {
+        if (turn.sessionKey !== sessionKey) continue;
+        turnIds.push(turn.turnId);
+        if (release && state?.leftBehind.delete(key)) state.released.add(key);
+      }
+    }
+    return turnIds;
   }
 
-  /** The node's agent may restart into an update at any moment: it takes no turn then ({@link openChannel}). */
-  updating(nodeId: string): boolean {
-    return this.updates?.pending(nodeId) === true;
+  /**
+   * The node's agent restarts into an update (`within`: since less than so many ms): it takes no turn until it is back
+   * ({@link openChannel}). One that was only offered an update puts it off for a turn.
+   */
+  updating(nodeId: string, within = Number.POSITIVE_INFINITY): boolean {
+    const update = this.updates?.statusOf(nodeId);
+    return update?.phase === 'updating' && this.now() - update.at < within;
   }
 
   /** The turns `nodeId`'s last hello (or a `cleared: false`) said are still alive there, among those it was given. */
@@ -1822,6 +1836,7 @@ export class RemoteNodeHub {
         data: new Map(),
         turns: new Map(),
         leftBehind: new Map(),
+        released: new Set(),
         reads: new Map(),
         readQueue: [],
         facts: new Map(),

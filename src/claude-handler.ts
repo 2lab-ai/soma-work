@@ -1677,7 +1677,7 @@ export class ClaudeHandler implements TurnSteeringPort {
    */
   private async awaitCardNode(session: ConversationSession, sessionKey: string, signal?: AbortSignal, run?: RunHandle) {
     const first = cardNodeWait(session, sessionKey);
-    if (!first) return true;
+    if (!first || cardNodeState(session) === 'removed') return true;
     const start = performance.now();
     const stopped = () => signal?.aborted === true || run?.abandoned === true;
     let why: ReturnType<typeof cardNodeWait> = first;
@@ -2539,8 +2539,9 @@ export class ClaudeHandler implements TurnSteeringPort {
             }
             if (session) {
               adoptSdkSessionId(session, message.session_id);
-              // The turn opened: the prompt that names a cut turn's subagents is with the model.
-              if (session.cutAgents) {
+              // The turn opened: the prompt that names a cut turn's subagents is with the model — unless this is the
+              // `/compact` that runs before it.
+              if (session.cutAgents && !session.compactTurnActive) {
                 session.cutAgents = undefined;
                 this.sessionRegistry.saveSessions();
               }

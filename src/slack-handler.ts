@@ -90,6 +90,7 @@ import {
   pinNodePlacement,
   setNodeRunLine,
   type TurnPlan,
+  userNodeDirectory,
 } from './remote-node-placement';
 import {
   cardTranscriptAccess,
@@ -472,10 +473,11 @@ async function rollbackTranscriptReader(
 
 /**
  * What an armed error auto-retry of a node card waits for, and since when: `away` — the node is offline; `held` — it is
- * there but has not confirmed the lost turn's CLI gone; `settling` — it just came back, one more look.
+ * there but has not confirmed the lost turn's CLI gone (or one an earlier process of this host left); `settling` — it just
+ * came back, one more look; `busy` — another turn of the card holds its slot (a synthetic resume would be dropped there).
  */
 interface NodeRetryWait {
-  readonly on: 'away' | 'held' | 'settling';
+  readonly on: 'away' | 'held' | 'settling' | 'busy';
   readonly since: number;
 }
 
@@ -8641,6 +8643,8 @@ export class SlackHandler {
       // (`stoppedByPersonSinceTurnStart`).
       markPersonStop(session, now);
       this.personStopOrder.set(session, ++this.personStopCount);
+      // Nor are the subagents of the work it stopped to be picked up again.
+      session.cutAgents = undefined;
       // The stop is the last word on an armed error auto-retry too (one may wait a day for its node) — dropped now, not
       // when it comes due: a turn the person starts meanwhile clears the mark above. The goal it carried stops with it.
       if (session.pendingRetryAt !== undefined) {
@@ -10177,7 +10181,12 @@ export class SlackHandler {
   /** An error auto-retry due while its node card cannot run yet: how often it looks again (ms). */
   private static readonly NODE_WAIT_CHECK_MS = 60_000;
   /** … and how long it waits for each {@link NodeRetryWait} before the turn runs and says what is wrong (ms). */
-  private static readonly NODE_WAIT_MAX_MS = { away: 24 * 60 * 60_000, held: 10 * 60_000, settling: 60_000 } as const;
+  private static readonly NODE_WAIT_MAX_MS = {
+    away: 24 * 60 * 60_000,
+    held: 10 * 60_000,
+    settling: 60_000,
+    busy: 24 * 60 * 60_000,
+  } as const;
 
   /** 재개 대기 (2026-12-01) — a session this boot did not resume: an unclean end across a host boot, or a damaged sessions.json. */
   private static readonly RESUME_HELD_NOTICE =
@@ -11003,11 +11012,14 @@ export class SlackHandler {
     const on: NodeRetryWait['on'] | undefined =
       node === 'away'
         ? 'away'
-        : getClaudeChildProcessRegistry().heldTurnsOf(sessionKey).length > 0
-          ? 'held'
-          : last?.on === 'away'
-            ? 'settling'
-            : undefined;
+        : !this.isHostTurnFree(target.channelId, target.threadTs)
+          ? 'busy'
+          : getClaudeChildProcessRegistry().heldTurnsOf(sessionKey).length > 0 ||
+              userNodeDirectory()?.leftBehind?.(sessionKey).length
+            ? 'held'
+            : last?.on === 'away'
+              ? 'settling'
+              : undefined;
     if (!on) return undefined;
     const wait: NodeRetryWait = last?.on === on ? last : { on, since: Date.now() };
     return Date.now() - wait.since < SlackHandler.NODE_WAIT_MAX_MS[on] ? wait : undefined;

@@ -40,35 +40,37 @@ const OFFER: UpdateFrame = { type: 'update', version: '0.5.1', sha256: SHA, size
 const outcomes = () => audits.map((a) => `${a.outcome}${a.reason ? ` ${a.reason}` : ''}`);
 
 describe('RN-10a — an update that outlives the connection it was offered on', () => {
-  it('the agent goes on fetching: it may restart until its answer is overdue, and its late `updating` counts', () => {
+  // The agent goes on fetching while its connection is broken: its answer on the next connection is the one that was missing.
+  const reconnected = () => {
     updates.offer('node_a', '0.5.0', true);
     updates.hello('node_a', '0.5.0');
     expect(updates.statusOf('node_a')).toMatchObject({ phase: 'failed', reason: 'no-answer' });
-    expect(updates.pending('node_a')).toBe(true);
-    clock += TIMING.answerTimeoutMs - 1;
-    expect(updates.pending('node_a')).toBe(true);
-    clock += 1;
-    expect(updates.pending('node_a')).toBe(false);
+  };
 
+  it('its late `updating` counts: it restarts', () => {
+    reconnected();
     updates.answered('node_a', { type: 'updating', version: '0.5.1' });
     expect(updates.statusOf('node_a')).toEqual({ phase: 'updating', version: '0.5.1', at: clock });
-    clock += TIMING.answerTimeoutMs;
-    expect(updates.pending('node_a')).toBe(true);
     updates.hello('node_a', '0.5.1');
     expect(updates.statusOf('node_a')).toMatchObject({ phase: 'updated' });
-    expect(updates.pending('node_a')).toBe(false);
   });
 
-  it('one that said it failed or put it off does not restart: it takes turns, and a stray `updating` does not count', () => {
+  it('its late `update-deferred` counts: a turn came first', () => {
+    reconnected();
+    updates.answered('node_a', { type: 'update-deferred', version: '0.5.1' });
+    expect(updates.statusOf('node_a')).toEqual({
+      phase: 'deferred',
+      version: '0.5.1',
+      at: clock,
+      retryAt: clock + TIMING.deferRetryMs,
+    });
+  });
+
+  it('one that said it failed does not restart: a stray `updating` does not count', () => {
     updates.offer('node_a', '0.5.0', true);
     updates.answered('node_a', { type: 'update-failed', version: '0.5.1', reason: 'hash-mismatch' });
     updates.answered('node_a', { type: 'updating', version: '0.5.1' });
     expect(updates.statusOf('node_a')).toMatchObject({ phase: 'failed', reason: 'hash-mismatch' });
-    expect(updates.pending('node_a')).toBe(false);
-    updates.offer('node_b', '0.5.0', true);
-    updates.answered('node_b', { type: 'update-deferred', version: '0.5.1' });
-    expect(updates.pending('node_b')).toBe(false);
-    expect(updates.pending('node_never')).toBe(false);
   });
 });
 

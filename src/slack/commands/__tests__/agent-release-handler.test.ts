@@ -5,8 +5,13 @@
  * the audit ledger (`session.release`) before anything is released (no record, no release). The node keeps its record
  * and retries; a later confirmation is a no-op.
  */
+import { randomUUID } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetAdminUsersCache } from '../../../admin-utils';
+import { appendRemoteNodeAudit } from '../../../remote-node/audit';
 import { setUserNodeDirectory } from '../../../remote-node-placement';
 import { setRemoteNodesConfig } from '../../../remote-nodes-config';
 import { AgentReleaseHandler } from '../agent-release-handler';
@@ -86,6 +91,37 @@ describe('agent release', () => {
       expect(replyOf(c)).toContain('턴 1개');
     } finally {
       left = [];
+      setUserNodeDirectory(undefined);
+    }
+  });
+
+  it('what is recorded is what is released: a node that reconnects while the ledger opens, and more turns than a row holds', async () => {
+    held.clear();
+    const ids = Array.from({ length: 8 }, () => randomUUID());
+    let left = ['turn-gone-meanwhile'];
+    let released: string[] = [];
+    setUserNodeDirectory({
+      leftBehind: () => left,
+      releaseLeftBehind: () => {
+        released = left.splice(0);
+        return released;
+      },
+    } as any);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-release-'));
+    try {
+      const real = new AgentReleaseHandler({
+        keyOf: () => 'work:C1:1.1',
+        registry: { heldTurnsOf: () => [], releaseHeldSession: () => [] },
+        services: async () => {
+          left = [...ids];
+          return { audit: (record) => (appendRemoteNodeAudit(record, dir), true) };
+        },
+      });
+      await real.execute(ctx(ADMIN));
+      const rows = fs.readFileSync(path.join(dir, 'remote-node-audit.jsonl'), 'utf8').trim().split('\n');
+      expect(rows.flatMap((row) => JSON.parse(row).reason.split(','))).toEqual(ids);
+      expect(released).toEqual(ids);
+    } finally {
       setUserNodeDirectory(undefined);
     }
   });
