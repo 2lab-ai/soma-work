@@ -19,9 +19,10 @@ export const WIRE_ENV_ALLOWLIST: ReadonlySet<string> = new Set([
   'CLAUDE_CODE_STREAM_CLOSE_TIMEOUT',
   'MAX_THINKING_TOKENS',
   // what the options builder sets for every turn (#1531): the Slack adapter reads TodoWrite snapshots, not task
-  // deltas; the first turn does not wait for MCP servers elsewhere
+  // deltas; the first turn does not wait for MCP servers elsewhere; the CLI joins the small frames of a message
   'CLAUDE_CODE_ENABLE_TASKS',
   'CLAUDE_CODE_MCP_STARTUP_WAIT_MS',
+  'CLAUDE_CODE_STREAM_EVENT_HOLD_MS',
   // Agent SDK ↔ CLI protocol
   'CLAUDE_CODE_ENTRYPOINT',
   'CLAUDE_AGENT_SDK_VERSION',

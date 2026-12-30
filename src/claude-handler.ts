@@ -47,6 +47,7 @@ import {
   type SecretUseDenial,
 } from './agent-runtime/claude-code/build-stream-options';
 import { loggableOptions } from './agent-runtime/claude-code/loggable-options';
+import { isMerePiece } from './agent-runtime/claude-code/sdk-message-to-event';
 import { ExecutionContextMissingError } from './agent-runtime/execution-context';
 import { pumpFrames } from './agent-runtime/frame-pump';
 import { ANSWER_SAID_FIELD, HELD_ANSWER_SUBTYPE } from './agent-runtime/held-answer';
@@ -91,6 +92,7 @@ import {
 } from './incident/attempt-output';
 import type { IncidentEvidence } from './incident/evidence';
 import { INCIDENT_MAX_WALL_CLOCK_MS, type IncidentRequestLike } from './incident/sdk-options';
+import { beginLiveTurn } from './live-turn/live-turn';
 import { Logger } from './logger';
 import { McpConfigBuilder, type SlackContext } from './mcp-config-builder';
 import type { McpManager } from './mcp-manager';
@@ -1846,7 +1848,7 @@ export class ClaudeHandler implements TurnSteeringPort {
       const { env: queryEnv } = buildQueryEnv({ llmuxTenant });
       // A node turn runs on exactly the pair it got with the owner's key, or not at all.
       if (session?.nodePlacement !== undefined) assertNodeTurnTenantEnv(queryEnv, llmuxTenant);
-      const { options, getStderrBuffer } = await buildStreamOptions(
+      const { options, effort, getStderrBuffer } = await buildStreamOptions(
         {
           queryEnv,
           session,
@@ -1953,6 +1955,11 @@ export class ClaudeHandler implements TurnSteeringPort {
       // `undefined` and `cancelSteeredMessage` answers `unreachable`. The
       // caller's abort controller and the wall-clock budget still stop it.
       const steerKey = incident ? undefined : sessionKey;
+      // .prd/49 D19 — what the dashboard shows of this query while it runs: the model and the effort it was built with
+      // (the session's own may be set to the next turn's meanwhile), then every frame this loop handles.
+      const liveTurn = steerKey
+        ? beginLiveTurn(steerKey, session ?? {}, { model: options.model, effort }, Date.now(), openingUuid)
+        : undefined;
       /** #1472 — steers of this query the SDK gave back (see `cancelSteeredMessage`). */
       const withdrawnSteers = new Set<string>();
       if (steerKey) {
@@ -2439,6 +2446,7 @@ export class ClaudeHandler implements TurnSteeringPort {
           if (run?.abandoned) break;
           const raw = message as unknown as Record<string, unknown>;
           frameSeq += 1;
+          liveTurn?.frame(raw);
           // #1039 — the keepalive cap measures silence: any sign of the held
           // turn's work moving pushes it back.
           // #1425 — in a hold only tasks keep, a turn's frames (a steer's answer) are the conversation, not the tasks':
@@ -2759,7 +2767,8 @@ export class ClaudeHandler implements TurnSteeringPort {
             // (the bounded iterator-return above) has already seen the verdict.
             if (settlement) yield settlement;
           }
-          yield message;
+          // The live turn has read it: nothing else waits for the renderer with what the whole message says again.
+          if (!isMerePiece(raw)) yield message;
           // #1473 — every `result` this loop yields ends the turn (attributed, not held): nothing reads past it.
           if (message.type === 'result') return;
           // #1472 — a release asked while this frame was still unhandled: the loop has handled it now.
@@ -2813,6 +2822,7 @@ export class ClaudeHandler implements TurnSteeringPort {
             });
           }
         }
+        liveTurn?.end();
         disarmNonTurnResultTimer();
         disarmKeepaliveTimers();
         if (hostLagWatch) clearTimeout(hostLagWatch);

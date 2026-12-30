@@ -623,65 +623,28 @@ function makeDeps(): BuildStreamOptionsDeps {
   } as unknown as BuildStreamOptionsDeps;
 }
 
-describe('llmux per-call usage — partial messages requested only where usage needs them (T3)', () => {
+describe('partial messages, for every model (.prd/49 D21)', () => {
   it.each([
     'gpt-5.6-sol[1m]',
-    'gpt-5.6-sol',
     'gpt-6-astra[1m]',
     'grok-4.6',
-  ])('%s → includePartialMessages', async (model) => {
+    'claude-opus-5-5[1m]',
+    'claude-sonnet-4-6',
+  ])('%s streams, its small frames joined by the CLI', async (model) => {
     const session = { model, systemPrompt: 'x', sessionId: `s-${model}` } as ConversationSession;
     const { options } = await buildStreamOptions({ queryEnv: {}, session }, makeDeps());
     expect(options.includePartialMessages).toBe(true);
+    // Without it every token is a line on the CLI's stdout.
+    expect(options.env?.CLAUDE_CODE_STREAM_EVENT_HOLD_MS).toBe('500');
   });
 
-  it.each([
-    'claude-opus-5-5[1m]',
-    'claude-fable-5-1[1m]',
-    'claude-sonnet-4-6',
-  ])('%s → no partial messages (assistant frames already carry per-call usage)', async (model) => {
-    const session = { model, systemPrompt: 'x', sessionId: `s-${model}` } as ConversationSession;
-    const { options } = await buildStreamOptions({ queryEnv: {}, session }, makeDeps());
-    expect(options.includePartialMessages).toBeUndefined();
-  });
-
-  describe('the llmux catalog group decides when it lists the id', () => {
-    afterEach(() => modelCatalog.__testReset());
-
-    it('a claude-group entry gets no partial messages; a codex-group entry does', async () => {
-      modelCatalog.__testSeed([
-        {
-          id: 'claude-opus-5-5[1m]',
-          aliases: ['opus'],
-          name: 'Opus',
-          efforts: [],
-          max_context: 1_000_000,
-          group: 'claude',
-        },
-        { id: 'gpt-6.1-sol[1m]', aliases: [], name: 'Sol', efforts: [], max_context: 1_000_000, group: 'codex' },
-      ]);
-      const opts = async (model: string) =>
-        (
-          await buildStreamOptions(
-            { queryEnv: {}, session: { model, systemPrompt: 'x', sessionId: model } as ConversationSession },
-            makeDeps(),
-          )
-        ).options;
-      expect((await opts('claude-opus-5-5[1m]')).includePartialMessages).toBeUndefined();
-      expect((await opts('gpt-6.1-sol[1m]')).includePartialMessages).toBe(true);
-    });
-
-    it('an id the catalog does not list falls back to the claude- prefix', async () => {
-      modelCatalog.__testSeed([]);
-      const opts = async (model: string) =>
-        (
-          await buildStreamOptions(
-            { queryEnv: {}, session: { model, systemPrompt: 'x', sessionId: model } as ConversationSession },
-            makeDeps(),
-          )
-        ).options;
-      expect((await opts('claude-haiku-4-5-20251001')).includePartialMessages).toBeUndefined();
-      expect((await opts('gemini-4-argon[1m]')).includePartialMessages).toBe(true);
-    });
+  it('the hold an operator set in claude.env stays', async () => {
+    const session = { model: 'claude-opus-5-5[1m]', systemPrompt: 'x', sessionId: 's' } as ConversationSession;
+    // An empty one takes the setting away.
+    for (const hold of ['50', '']) {
+      const queryEnv = { CLAUDE_CODE_STREAM_EVENT_HOLD_MS: hold };
+      const { options } = await buildStreamOptions({ queryEnv, session }, makeDeps());
+      expect(options.env?.CLAUDE_CODE_STREAM_EVENT_HOLD_MS).toBe(hold);
+    }
   });
 });

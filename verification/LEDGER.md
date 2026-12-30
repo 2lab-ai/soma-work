@@ -1,6 +1,6 @@
 # Verification ledger
 
-Snapshot of 2026-12-28. Every production TypeScript file (the set the ImportGraph extractor reads
+Snapshot of 2026-12-29. Every production TypeScript file (the set the ImportGraph extractor reads
 from `git ls-files`: `*.ts`, `*.tsx`, `*.mts`, `*.cts`, minus declaration files, tests, specs
 and fixtures), and how far `verification/` covers it. Written by
 `node scripts/verification/ledger.cjs`. Nothing checks this file against the tree; the live
@@ -18,17 +18,17 @@ current file set on every run.
 |---|---:|---:|---:|
 | `packages/common/` | 31 | 0 | 31 |
 | `packages/process-shared/` | 41 | 0 | 41 |
-| `packages/slack/` | 122 | 1 | 121 |
-| `src/` | 715 | 5 | 710 |
+| `packages/slack/` | 123 | 1 | 122 |
+| `src/` | 736 | 5 | 731 |
 | `somalib/` | 36 | 0 | 36 |
 | `packages/test-utils/` | 5 | 0 | 5 |
 | `packages/llmux/` | 9 | 0 | 9 |
 | `packages/remote-node/` | 25 | 0 | 25 |
 | `packages/soma-agent/` | 37 | 0 | 37 |
 | `packages/mcp-servers/` | 24 | 0 | 24 |
-| `scripts/` | 44 | 0 | 44 |
+| `scripts/` | 48 | 0 | 48 |
 | other | 1 | 0 | 1 |
-| **total** | **1090** | **6** | **1084** |
+| **total** | **1116** | **6** | **1110** |
 
 ## Files
 
@@ -278,6 +278,7 @@ current file set on every run.
 | `packages/slack/src/user-name-cache.ts` | `packages/slack/` | T1 |
 | `packages/slack/src/user-skill-file-roundtrip.ts` | `packages/slack/` | T1 |
 | `packages/slack/src/work-log.ts` | `packages/slack/` | T1 |
+| `packages/slack/src/working-line.ts` | `packages/slack/` | T1 |
 | `packages/slack/src/z/capability.ts` | `packages/slack/` | T1 |
 | `packages/slack/src/z/normalize.ts` | `packages/slack/` | T1 |
 | `packages/slack/src/z/respond.ts` | `packages/slack/` | T1 |
@@ -334,6 +335,7 @@ current file set on every run.
 | `scripts/projects-page-server.ts` | `scripts/` | T1 |
 | `scripts/provision-agent.ts` | `scripts/` | T1 |
 | `scripts/release/render-manifest.ts` | `scripts/` | T1 |
+| `scripts/scratch-folder.ts` | `scripts/` | T1 |
 | `scripts/screenshot-agent-inbox.ts` | `scripts/` | T1 |
 | `scripts/screenshot-agent-tree.ts` | `scripts/` | T1 |
 | `scripts/screenshot-artifacts-tab.ts` | `scripts/` | T1 |
@@ -353,6 +355,7 @@ current file set on every run.
 | `scripts/screenshot-instruction-stages.ts` | `scripts/` | T1 |
 | `scripts/screenshot-layout-editor.ts` | `scripts/` | T1 |
 | `scripts/screenshot-libraries-effects.ts` | `scripts/` | T1 |
+| `scripts/screenshot-live-turn.ts` | `scripts/` | T1 |
 | `scripts/screenshot-mobile-chrome.ts` | `scripts/` | T1 |
 | `scripts/screenshot-new-task-dictation.ts` | `scripts/` | T1 |
 | `scripts/screenshot-new-task-paste.ts` | `scripts/` | T1 |
@@ -372,6 +375,8 @@ current file set on every run.
 | `scripts/soma-cli.ts` | `scripts/` | T1 |
 | `scripts/thread-card-receipt.ts` | `scripts/` | T1 |
 | `scripts/update-slack-jira-mapping.ts` | `scripts/` | T1 |
+| `scripts/verification/probe-project-chat-kill.ts` | `scripts/` | T1 |
+| `scripts/verification/probe-project-chat.ts` | `scripts/` | T1 |
 | `somalib/artifacts/artifact-version.ts` | `somalib/` | T1 |
 | `somalib/artifacts/upload-version.ts` | `somalib/` | T1 |
 | `somalib/cron/cron-condition.ts` | `somalib/` | T1 |
@@ -430,6 +435,8 @@ current file set on every run.
 | `src/agent-runtime/execution-context.ts` | `src/` | T1 |
 | `src/agent-runtime/first-cli-run.ts` | `src/` | T1 |
 | `src/agent-runtime/frame-pump.ts` | `src/` | T1 |
+| `src/agent-runtime/held-answer.ts` | `src/` | T1 |
+| `src/agent-runtime/host-tool-turn.ts` | `src/` | T1 |
 | `src/agent-runtime/index.ts` | `src/` | T1 |
 | `src/agent-runtime/node-placement.ts` | `src/` | T1 |
 | `src/agent-runtime/one-shot-options.ts` | `src/` | T1 |
@@ -547,6 +554,7 @@ current file set on every run.
 | `src/conversation/instructions-summarizer.ts` | `src/` | T1 |
 | `src/conversation/link-derived-title.ts` | `src/` | T1 |
 | `src/conversation/live-answer.ts` | `src/` | T1 |
+| `src/conversation/live-turn-push.ts` | `src/` | T1 |
 | `src/conversation/llmux-key-access-routes.ts` | `src/` | T1 |
 | `src/conversation/mailbox-routes.ts` | `src/` | T1 |
 | `src/conversation/memory-routes.ts` | `src/` | T1 |
@@ -561,9 +569,11 @@ current file set on every run.
 | `src/conversation/once-per-request.ts` | `src/` | T1 |
 | `src/conversation/permission-prompts.ts` | `src/` | T1 |
 | `src/conversation/phone-routes.ts` | `src/` | T1 |
+| `src/conversation/project-chat.ts` | `src/` | T1 |
 | `src/conversation/project-crons.ts` | `src/` | T1 |
 | `src/conversation/project-memory-routes.ts` | `src/` | T1 |
 | `src/conversation/project-views.ts` | `src/` | T1 |
+| `src/conversation/projects-chat-client.ts` | `src/` | T1 |
 | `src/conversation/projects-client.ts` | `src/` | T1 |
 | `src/conversation/projects-crons-client.ts` | `src/` | T1 |
 | `src/conversation/projects-link-client.ts` | `src/` | T1 |
@@ -673,6 +683,9 @@ current file set on every run.
 | `src/last-command-channel-store.ts` | `src/` | T1 |
 | `src/lean-malloc.ts` | `src/` | T1 |
 | `src/link-metadata-fetcher.ts` | `src/` | T1 |
+| `src/live-turn/live-turn.ts` | `src/` | T1 |
+| `src/live-turn/short-command.ts` | `src/` | T1 |
+| `src/live-turn/tool-group.ts` | `src/` | T1 |
 | `src/llmux-boot.ts` | `src/` | T1 |
 | `src/local/skills/github-pr/scripts/extract-pr-data.ts` | `src/` | T1 |
 | `src/logger.ts` | `src/` | T1 |
@@ -759,6 +772,18 @@ current file set on every run.
 | `src/project-memory-store.ts` | `src/` | T1 |
 | `src/projects/access.ts` | `src/` | T1 |
 | `src/projects/board.ts` | `src/` | T1 |
+| `src/projects/chat/access.ts` | `src/` | T1 |
+| `src/projects/chat/active.ts` | `src/` | T1 |
+| `src/projects/chat/files.ts` | `src/` | T1 |
+| `src/projects/chat/host.ts` | `src/` | T1 |
+| `src/projects/chat/order-route.ts` | `src/` | T1 |
+| `src/projects/chat/orders.ts` | `src/` | T1 |
+| `src/projects/chat/port.ts` | `src/` | T1 |
+| `src/projects/chat/service.ts` | `src/` | T1 |
+| `src/projects/chat/store.ts` | `src/` | T1 |
+| `src/projects/chat/tools.ts` | `src/` | T1 |
+| `src/projects/chat/wire.ts` | `src/` | T1 |
+| `src/projects/chat/words.ts` | `src/` | T1 |
 | `src/projects/crons.ts` | `src/` | T1 |
 | `src/projects/cut-turns.ts` | `src/` | T1 |
 | `src/projects/lifecycle.ts` | `src/` | T1 |
@@ -1082,6 +1107,7 @@ current file set on every run.
 | `src/task-turn/task-plan-decision.ts` | `src/` | T1 |
 | `src/task-turn/task-plan.ts` | `src/` | T1 |
 | `src/task-turn/task-stop.ts` | `src/` | T1 |
+| `src/task-turn/thread-handover.ts` | `src/` | T1 |
 | `src/test-utils/fake-sdk-query.ts` | `src/` | T1 |
 | `src/test-utils/hermetic-test-env.ts` | `src/` | T1 |
 | `src/test-utils/project-vault.ts` | `src/` | T1 |

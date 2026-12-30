@@ -89,6 +89,7 @@ import {
   peekLinkMetadata,
   warmLinkMetadata,
 } from '../link-metadata-fetcher';
+import { setLiveTurnListener } from '../live-turn/live-turn';
 import { Logger } from '../logger';
 import { MetricsEventStore } from '../metrics/event-store';
 import { findModelPricing } from '../metrics/model-registry';
@@ -222,6 +223,9 @@ import { TAB_NOTICES_JS } from './tab-notices-client';
 import { CARD_ALERT_ICON_PATH, cardAlertIcon, cardAlertIconUrl } from './card-alert-icon';
 import { CODE_CHANGES_CSS, CODE_CHANGES_JS } from './code-changes-client';
 import { CONV_NOW_CSS, CONV_NOW_JS } from './conv-now-client';
+import { sameOrigin } from './dictation-routes';
+import { createLiveTurnPush, type LiveClient } from './live-turn-push';
+import { viewerHosts } from './public-url';
 import { ensureTitleSub, regenerateTitleSub, type TitleSubResult } from './title-sub';
 import {
   fillUiIcons,
@@ -4471,7 +4475,7 @@ function getDateRangeFrom(date: string, period: 'day' | 'week' | 'month'): { sta
 
 // ── WebSocket broadcast ────────────────────────────────────────────
 
-type WsClient = {
+type WsClient = LiveClient & {
   send: (data: string) => void;
   close: () => void;
   userId?: string;
@@ -4863,29 +4867,45 @@ export function broadcastSingleSessionUpdate(sessionKey: string): void {
  * last value always arrives (SSOT 2026-10-22 T1/T2 live usage).
  */
 export function createLiveUpdateThrottle(send: (key: string) => void, intervalMs: number): (key: string) => void {
-  const state = new Map<string, { last: number; timer?: ReturnType<typeof setTimeout> }>();
+  /** The keys whose window is open, and whether a call came in it. A key at rest is not kept. */
+  const windows = new Map<string, boolean>();
+  const sendNow = (key: string): void => {
+    windows.set(key, false);
+    const timer = setTimeout(() => {
+      const again = windows.get(key);
+      windows.delete(key);
+      if (again) sendNow(key);
+    }, intervalMs);
+    timer.unref?.();
+    send(key);
+  };
   return (key: string) => {
-    const now = Date.now();
-    const st = state.get(key) ?? { last: Number.NEGATIVE_INFINITY };
-    state.set(key, st);
-    if (st.timer) return;
-    const wait = st.last + intervalMs - now;
-    if (wait <= 0) {
-      st.last = now;
-      send(key);
-      return;
-    }
-    st.timer = setTimeout(() => {
-      st.timer = undefined;
-      st.last = Date.now();
-      send(key);
-    }, wait);
-    st.timer.unref?.();
+    if (windows.has(key)) windows.set(key, true);
+    else sendNow(key);
   };
 }
 
 /** Push a running card whose live usage grew — once a second at most per session. */
 export const scheduleLiveSessionUpdate = createLiveUpdateThrottle((key) => broadcastSingleSessionUpdate(key), 1000);
+
+/** .prd/49 D22 — the running turn, to the pages that show its chat; a turn that streams moves many times a second. */
+const liveTurnPush = createLiveTurnPush<WsClient>({
+  clients: () => wsClients,
+  sessionKeyOf: (wireKey) => stripSelfInstancePrefix(wireKey) ?? undefined,
+  sightOf: (client, sessionKey) => {
+    const session = _getSessionsFn?.().get(sessionKey);
+    if (!session || !canViewTask(client, session)) return undefined;
+    const { isAdmin, userId } = client;
+    return { session, calls: isAdmin === true || (!!session.ownerId && userId === session.ownerId) };
+  },
+  drop: (client) => wsClients.delete(client),
+});
+const liveTurnMoved = createLiveUpdateThrottle((key) => liveTurnPush.send(key), 500);
+setLiveTurnListener((key, what) => {
+  if (!liveTurnPush.watched(key)) return;
+  if (what === 'moved') liveTurnMoved(key);
+  else liveTurnPush.send(key);
+});
 
 /** Broadcast session action feedback to all connected WebSocket clients */
 /**
@@ -7551,6 +7571,11 @@ export async function registerDashboardRoutes(
     const MAX_WS_CLIENTS = 100;
 
     server.get('/ws/dashboard', { websocket: true, preHandler: [authMiddleware] }, (socket: any, request: any) => {
+      // The board and the live turns go by the reader's cookie, which the browser sends for any page that opens this.
+      if (!sameOrigin(request?.headers ?? {}, viewerHosts())) {
+        socket.close(1008, 'refused');
+        return;
+      }
       // Enforce max client cap to prevent DoS
       if (wsClients.size >= MAX_WS_CLIENTS) {
         logger.warn('WebSocket max clients reached, rejecting', { total: wsClients.size });
@@ -7561,6 +7586,7 @@ export async function registerDashboardRoutes(
       const authUntil = wsAuthDeadline(authContext?.mode, request?.headers?.cookie);
       const client: WsClient = {
         send: (data: string) => socket.send(data),
+        backlog: () => socket.bufferedAmount ?? 0,
         close: () => socket.close(),
         userId: authContext?.userId,
         isAdmin: authContext?.isAdmin,
@@ -7597,9 +7623,12 @@ export async function registerDashboardRoutes(
       }
 
       // The page replaced its cards from a board poll (card-push.ts): what it holds of each card is that board's copy,
-      // which may be older than this socket's last push — the next push of every card is whole. Nothing else is read.
+      // which may be older than this socket's last push — the next push of every card is whole.
+      // And whose chat it shows (live-turn-push.ts). Nothing else is read.
       socket.on('message', (data: unknown) => {
-        if (String(data) === WS_RESYNC) client.sentCards?.clear();
+        const said = String(data);
+        if (said === WS_RESYNC) client.sentCards?.clear();
+        else liveTurnPush.heard(client, said);
       });
 
       socket.on('close', () => {
@@ -17336,6 +17365,7 @@ function selectPanelSection(sec) {
   renderPanelSections();
   for (var i = 0; i < PSEC_ORDER.length; i++) if (PSEC_ORDER[i] !== sec) psecClear(PSEC_ORDER[i]);
   if (panelSessionKey) paintSection(sec);
+  if (sec !== 'conv' && typeof paintConvNow === 'function') paintConvNow(null, false);
   psecToNewest();
   if (reading) rdRead(true);
 }
@@ -23762,10 +23792,13 @@ function connectWs() {
     if (panelOpen && _wl) recoverWorkLog();
     // What came to wait on the open card's tabs meanwhile.
     if (panelOpen && typeof tabNoticesMoved === 'function') tabNoticesMoved(_tabN.cid);
+    // Whose turn to send it.
+    if (typeof liveTurnResync === 'function') liveTurnResync();
     // Admin approvals that arrived or ended while we were offline.
     if (_viewerIsAdmin && _viewerUserId) adminInboxLoad();
   };
   ws.onclose = function() {
+    if (typeof liveTurnLost === 'function') liveTurnLost();
     _appBarStatus = { tone: 'wait', label: STRINGS.wsReconnecting, live: true, description: STRINGS.wsAbout };
     paintAppBar();
     setTimeout(connectWs, 3000);
@@ -23887,6 +23920,8 @@ function connectWs() {
         // SSOT 2026-10-23 — a new file / markdown answer; the card face itself
         // follows through the sessionUpdated push the server sends with it.
         onArtifactUpdate(msg.conversationId, msg.artifact);
+      } else if (msg.type === 'live_turn') {
+        onLiveTurn(msg);
       } else if (msg.type === 'tab_notices') {
         tabNoticesMoved(msg.conversationId);
       } else if (msg.type === 'work_log' && msg.entry) {
@@ -24332,7 +24367,6 @@ function recoverWorkLog() {
 function pushLiveWorkLog(convId, entry) {
   if (!_wl || _wl.convId !== convId) return;
   wlOnLive(_wl, entry, wlFetchJson, paintWorkLog);
-  if (_psec === 'conv' && typeof paintConvNow === 'function') paintConvNow(_sessionCache[panelSessionKey], !!placePanelNeeds());
 }
 // Spec 12: entries that name an agent the bar does not show yet (their own
 // entries, or a spawn/result row's agentRef) — on a live entry, an older page
@@ -26212,6 +26246,7 @@ function convPaint() {
   var needs = placePanelNeeds();
   if (_panelAgent) {
     renderAgentConv();
+    if (typeof paintConvNow === 'function') paintConvNow(null, false);
     return;
   }
   var s = panelSessionKey ? _sessionCache[panelSessionKey] : null;
@@ -26289,7 +26324,7 @@ function convPaint() {
   if (why) d.error = why;
   convSlots(el, built.slots, cid);
   convSetData(el, d);
-  // .prd/49 D13 — what the agent does now, in a line under the chat.
+  // .prd/49 D13 · D19 — the running turn, under the chat.
   if (typeof paintConvNow === 'function') paintConvNow(s, !!needs);
 }
 // Several answers land in one frame: one paint.
@@ -26848,6 +26883,7 @@ function closePanel() {
   panelConvId = null;
   syncBoardCurrent();
   boardSyncDetailFold();
+  if (typeof paintConvNow === 'function') paintConvNow(null, false);
   if (closingKey && typeof psCardClosed === 'function') psCardClosed();
   _rb = null;
   _rbPick = null;
