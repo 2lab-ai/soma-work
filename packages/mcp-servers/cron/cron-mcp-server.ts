@@ -599,6 +599,10 @@ export function handleList(context: CronContext, storage: CronStorage): { text: 
     // listing is unchanged, shown otherwise — a grant nobody can see is a
     // grant nobody audits.
     const allowStr = j.runAllowlist?.length ? ` | run-allow:${j.runAllowlist.map((u) => `<@${u}>`).join(',')}` : '';
+    // #1584 — set by its owner in Slack (`cron output`); no cron tool can change it.
+    const outputStr = j.outputChannels?.length
+      ? ` | posts-to:${j.outputChannels.join(',')} (owner-set, read-only)`
+      : '';
     // Set only in the jobs file on the host; no cron tool can change it. Shown so a job that seldom fires explains itself.
     const precheck = describeCronPrecheck(j.precheck);
     const precheckStr = precheck ? ` | precheck:${precheck} (host-set, read-only)` : '';
@@ -607,7 +611,7 @@ export function handleList(context: CronContext, storage: CronStorage): { text: 
     const runOnStr = j.runOn === 'node' ? ' | run-on:node' : '';
     // The last real fire. lastRunMinute is the dedup key, which a precheck skip also advances.
     const last = j.lastRunAt ? j.lastRunAt.slice(0, 16) : 'never';
-    return `- **${j.name}**${ownerStr} | \`${j.expression}\` | ch:${j.channel}${modeStr}${modelStr}${targetStr}${allowStr}${precheckStr}${conditionStr}${runOnStr} | last: ${last}\n  prompt: ${j.prompt.substring(0, 100)}`;
+    return `- **${j.name}**${ownerStr} | \`${j.expression}\` | ch:${j.channel}${modeStr}${modelStr}${targetStr}${outputStr}${allowStr}${precheckStr}${conditionStr}${runOnStr} | last: ${last}\n  prompt: ${j.prompt.substring(0, 100)}`;
   });
 
   const header = isAdmin
@@ -635,7 +639,9 @@ export class CronMcpServer extends BaseMcpServer {
       {
         name: 'cron_create',
         description:
-          'Register a recurring cron job. When the cron fires, the prompt is injected as a user message into the target session.',
+          'Register a recurring cron job. When the cron fires, the prompt is injected as a user message into the target session. ' +
+          'A job answers in its own thread. For one that must also read or post in another channel, tell its owner to type ' +
+          '"cron output <name> <#channel>" in Slack (you cannot set it), and have the prompt post with mcp__slack-mcp__post_channel_message — never with a bot token.',
         inputSchema: {
           type: 'object',
           properties: {

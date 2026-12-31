@@ -149,6 +149,10 @@ function jobSection(job: CronJob, showOwner: boolean): Record<string, any> {
   // Who else may pull the ▶ trigger. Silent when nobody was granted, so the
   // usual card is unchanged — and auditable the moment a grant exists.
   const allow = job.runAllowlist?.length ? `\n실행 허용: ${job.runAllowlist.map((u) => `<@${u}>`).join(', ')}` : '';
+  // #1584 — where else its turn may post; set by `cron output`, so shown only once it is.
+  const outputs = job.outputChannels?.length
+    ? `\n게시 채널: ${job.outputChannels.map((c) => `<#${c}>`).join(', ')}`
+    : '';
   // Set only in the jobs file on the host — read-only here, no button changes it.
   const precheckLine = describeCronPrecheck(job.precheck);
   const precheck = precheckLine ? `\n사전 검사 (호스트 설정): \`${precheckLine}\`` : '';
@@ -161,7 +165,7 @@ function jobSection(job: CronJob, showOwner: boolean): Record<string, any> {
     type: 'section',
     text: {
       type: 'mrkdwn',
-      text: `*${job.name}*${ownerStr} · \`${job.expression}\` · last: ${last}\n${settings}${allow}${precheck}${condition}\n↳ _${prompt}_`,
+      text: `*${job.name}*${ownerStr} · \`${job.expression}\` · last: ${last}\n${settings}${outputs}${allow}${precheck}${condition}\n↳ _${prompt}_`,
     },
   };
 }

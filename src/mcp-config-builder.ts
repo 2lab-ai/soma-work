@@ -12,7 +12,7 @@ import {
   type PermissionAdviceRequest,
   type PermissionRequestContext,
 } from '@soma/mcp-server-permission';
-import type { SlackMcpHost } from '@soma/mcp-server-slack-mcp';
+import type { JobOutput, SlackMcpContext, SlackMcpHost } from '@soma/mcp-server-slack-mcp';
 import type { ThreadOutput } from '@soma/slack/thread-output';
 import type { ModelCommandContext } from 'somalib/model-commands/types';
 import {
@@ -301,6 +301,8 @@ export interface SlackContext {
   actorUnknown?: boolean;
   /** The project this turn works in, when its speaker may instruct all of it: a cron job made here works there too. */
   cronProjectId?: string;
+  /** #1584 — this turn is a cron job's, its owner speaking: the channels slack-mcp reads and posts in for it. */
+  jobOutput?: JobOutput;
   /** This turn is a project's task: it runs in the sandbox whatever its speaker's switch says (`sandboxOffFor`). */
   projectTask?: true;
   /**
@@ -759,7 +761,7 @@ export class McpConfigBuilder {
 
     // Pass both work thread (current) and source thread (original before migration).
     // The MCP server uses resolveThread() to let tools target either thread.
-    const threadContext: Record<string, string> = {
+    const threadContext: SlackMcpContext = {
       channel: slackContext.channel,
       threadTs: slackContext.threadTs,
       mentionTs: slackContext.mentionTs ?? '',
@@ -770,6 +772,9 @@ export class McpConfigBuilder {
     }
     if (slackContext.sourceChannel) {
       threadContext.sourceChannel = slackContext.sourceChannel;
+    }
+    if (slackContext.jobOutput) {
+      threadContext.output = slackContext.jobOutput;
     }
 
     // #1074 — an upload's comment says its version: the session's artifact index (read only) and the

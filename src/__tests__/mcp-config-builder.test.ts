@@ -160,6 +160,18 @@ describe('McpConfigBuilder slack-mcp server', () => {
     }
   });
 
+  it('tells slack-mcp a cron job\u2019s output channels, and no other turn of any (#1584)', async () => {
+    const builder = new McpConfigBuilder(createMockMcpManager());
+    const turn = { channel: 'C123', threadTs: '1700000000.000000', user: 'U123' };
+    const outputOf = async (context: Parameters<typeof builder.buildConfig>[0]) => {
+      const { mcpServers } = await builder.buildConfig(context);
+      return JSON.parse(internalServerSettings(mcpServers?.['slack-mcp'])?.SLACK_MCP_CONTEXT || '{}').output;
+    };
+    const jobOutput = { job: 'report', owner: 'U123', channels: ['C0A'] };
+    expect(await outputOf({ ...turn, jobOutput })).toEqual(jobOutput);
+    expect(await outputOf(turn)).toBeUndefined();
+  });
+
   it('passes both work and source thread in SLACK_MCP_CONTEXT when bot migrates to new thread', async () => {
     const builder = new McpConfigBuilder(createMockMcpManager());
     // After bot-initiated thread migration:

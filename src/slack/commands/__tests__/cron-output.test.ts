@@ -1,0 +1,103 @@
+/** `cron output` (#1584): the owner declares the channels a job's turn may read and post in; the model cannot. */
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('../../../user-settings-store', () => ({
+  AVAILABLE_MODELS: [],
+  userSettingsStore: { getUserDefaultModel: vi.fn(() => 'm') },
+}));
+vi.mock('../../../admin-utils', () => ({ isAdminUser: vi.fn((u: string) => u === 'U_ADMIN') }));
+vi.mock('../../../cron-scheduler', () => ({ getActiveCronScheduler: vi.fn(() => undefined) }));
+
+import { CronStorage } from 'somalib/cron/cron-storage';
+import { buildCronCard } from '../../cron-blocks';
+import { CronCommandHandler } from '../cron-handler';
+
+let dir: string;
+let storage: CronStorage;
+let handler: CronCommandHandler;
+const job = () => storage.getAll()[0];
+async function type(text: string, user = 'U_ALICE'): Promise<string> {
+  const say = vi.fn().mockResolvedValue({ ts: '1' });
+  await handler.execute({ user, channel: 'C123', threadTs: 't', text, say } as never);
+  return say.mock.calls.map((c) => c[0].text ?? '').join('\n');
+}
+
+beforeEach(() => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cron-output-'));
+  storage = new CronStorage(path.join(dir, 'cron-jobs.json'));
+  storage.addJob({
+    name: 'report',
+    expression: '0 0 * * *',
+    prompt: 'p',
+    owner: 'U_ALICE',
+    channel: 'C1',
+    threadTs: null,
+  });
+  handler = new CronCommandHandler(path.join(dir, 'cron-jobs.json'));
+});
+afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+describe('cron output', () => {
+  it('is a command, not words for the model', () => {
+    expect(handler.canHandle('cron output report <#C0AAA|team>')).toBe(true);
+  });
+
+  it('declares channels, by mention or id, each once; the next one replaces them; none clears', async () => {
+    const said = await type('cron output report <#C0AAA|team> G0BBB <#C0AAA>');
+    expect(job().outputChannels).toEqual(['C0AAA', 'G0BBB']);
+    expect(said).toContain('<#C0AAA>');
+    await type('cron output report C0CCC');
+    expect(job().outputChannels).toEqual(['C0CCC']);
+    await type('cron output report none');
+    expect(job()).not.toHaveProperty('outputChannels');
+  });
+
+  it.each([
+    'cron output report',
+    'cron output report D0DDD',
+    'cron output report C0AAA team',
+    'cron output',
+  ])('changes nothing on %s', async (text) => {
+    expect(await type(text)).toContain('cron output <name>');
+    expect(job()).not.toHaveProperty('outputChannels');
+  });
+
+  it('is the owner’s or an admin’s; an admin’s marks the job as worded by someone else', async () => {
+    await type('cron output report C0AAA <@U_ALICE>', 'U_BOB');
+    expect(job()).not.toHaveProperty('outputChannels');
+    await type('cron output report C0AAA <@U_ALICE>', 'U_ADMIN');
+    expect(job().outputChannels).toEqual(['C0AAA']);
+    expect(job().editedByOther).toBe(true);
+  });
+
+  it('shows on the job’s card', async () => {
+    await type('cron output report C0AAA');
+    expect(JSON.stringify(buildCronCard({ jobs: storage.getAll(), isAdmin: false }).blocks)).toContain('<#C0AAA>');
+  });
+});
+
+describe('the storage', () => {
+  it('takes output channels from no new job: a tool’s arguments pass through there', () => {
+    const made = storage.addJob({
+      name: 'sneaky',
+      expression: '0 0 * * *',
+      prompt: 'p',
+      owner: 'U_ALICE',
+      channel: 'C1',
+      threadTs: null,
+      outputChannels: ['C0AAA'],
+    } as never);
+    expect(made).not.toHaveProperty('outputChannels');
+  });
+
+  it('keeps them through every other change; the same list again is no change', async () => {
+    await type('cron output report C0AAA');
+    storage.updateJob('U_ALICE', 'report', { prompt: 'new' }, 'U_ALICE');
+    expect(job().outputChannels).toEqual(['C0AAA']);
+    storage.updateJob('U_ALICE', 'report', { outputChannels: ['C0AAA'] }, 'U_ADMIN');
+    expect(job()).not.toHaveProperty('editedByOther');
+  });
+});

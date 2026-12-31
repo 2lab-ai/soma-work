@@ -102,6 +102,9 @@ McpConfigBuilder.buildConfig            서버마다 자기 설정(누구의 턴
 - **도구 안의 예외는 도구 오류다.** `BaseMcpServer`가 답으로 바꾼다. 봇의 unhandled rejection이 되지 않는다.
 - **로그에 인자 값을 쓰지 않는다.** 실패는 도구 이름과 오류 종류만 WARN으로, 나머지는 `DEBUG`일 때만(`McpServerLogger`).
 - 만들 수 없는 서버(예: 봇 토큰이 없는 slack-mcp)는 경고를 남기고 그 턴에서 빠진다.
+- **다른 채널에 게시하는 크론잡은 slack-mcp로 한다**(#1584). 봇 토큰은 이 서버 밖으로 나가지 않는다 — 에이전트 env에 다시 넣거나
+  `config.json#claude.env`로 넘기지 않는다. 잡의 오너가 `cron output`으로 정한 채널에만 `post_channel_message` ·
+  `get_channel_messages`가 열린다. 정한 채널이 없으면 도구가 오너가 칠 명령을 답한다.
 
 새 서버: `packages/mcp-servers/<name>/`에 `BaseMcpServer`를 상속한 클래스를 내보내고(`exports["."]`, `bin` 없음),
 `src/internal-mcp-servers.ts`의 표와 `mcp-config-builder.ts`에 더한다. Lean `mcp_servers_never_load_env_paths`의 목록에도 더한다.

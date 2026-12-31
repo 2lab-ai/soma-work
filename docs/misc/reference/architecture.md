@@ -199,6 +199,13 @@ A file or a link is still the server's own Slack call, but it stands in the same
 call that shows it (`files.completeUploadExternal`, `chat.postMessage` — not the upload of the bytes before it) and
 hears at once that it landed.
 
+A cron job's report in another channel is not part of a thread's conversation, so it does not go this way (#1584):
+`jobOutputOf` (`src/session/cron-output.ts`) reads the job's `outputChannels` for the turn (its thread, its owner
+speaking) → `SlackContext.jobOutput` → `SLACK_MCP_CONTEXT.output` → slack-mcp offers `get_channel_messages` ·
+`post_channel_message` and the upload target, and `helpers/output-channel.ts` checks each call: a declared channel, a
+private one only while the owner is a member, replies and files only under the bot's own message. It posts once and
+never retries by itself — a lost answer is reported, not posted twice.
+
 A message, a file or a link the model put in the thread while its turn runs makes that turn's open stream *overtaken*
 (`TurnSurface.noteInterleaved`): later words and the completion card go below it as posts, and a stream message that
 never showed anything is deleted when it closes.

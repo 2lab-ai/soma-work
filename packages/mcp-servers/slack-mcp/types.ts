@@ -10,6 +10,15 @@ export interface SlackMcpContext {
   sourceChannel?: string;
   /** Original thread ts before bot-initiated thread migration */
   sourceThreadTs?: string;
+  /** #1584 — set on a cron job's turn only: with it the channel tools are offered. */
+  output?: JobOutput;
+}
+
+/** #1584 — a cron job's turn, its owner speaking: the channels that owner declared on the job (may be none yet). */
+export interface JobOutput {
+  job: string;
+  owner: string;
+  channels: string[];
 }
 
 /** How anything of the model's reaches its thread: the host's one way there (`@soma/slack/thread-output`, .prd/49 §3). */

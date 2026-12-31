@@ -11,7 +11,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@soma/process-shared/stderr-logger.js', () => ({
   StderrLogger: class {
@@ -1067,5 +1067,29 @@ describe('run_on (#1665)', () => {
       expect(tool.inputSchema.properties.run_on.enum).toEqual(['main', 'node']);
       expect(tool.inputSchema.properties.run_on.description).toContain('default run location');
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// outputChannels — a person's word only (#1584): the owner types `cron output`.
+// ---------------------------------------------------------------------------
+describe('output channels are not the model’s to set', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cron-mcp-output-'));
+  const storage = new CronStorage(path.join(dir, 'cron-jobs.json'));
+  const owner = { user: 'U_OWNER', channel: 'C_DEFAULT' };
+  const list = ['C0TEAM'];
+  afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  it('cron_create and cron_update leave them as they are, under any name; cron_list shows what the owner set', () => {
+    const args = { name: 'report', expression: '0 0 * * *', prompt: 'p' };
+    expect(handleCreate({ ...args, outputChannels: list, output_channels: list }, owner, storage).isError).toBe(false);
+    expect(storage.getAll()[0]).not.toHaveProperty('outputChannels');
+    expect(handleList(owner, storage).text).not.toContain('posts-to');
+
+    storage.updateJob('U_OWNER', 'report', { outputChannels: list }, 'U_OWNER');
+    const more = { name: 'report', prompt: 'q', outputChannels: ['C0ELSE'], output_channels: ['C0ELSE'] };
+    expect(handleUpdate(more, owner, storage).isError).toBe(false);
+    expect(storage.getAll()[0]).toMatchObject({ prompt: 'q', outputChannels: list });
+    expect(handleList(owner, storage).text).toContain('posts-to:C0TEAM');
   });
 });

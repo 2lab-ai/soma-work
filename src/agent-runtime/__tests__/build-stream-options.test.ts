@@ -1779,3 +1779,35 @@ describe('project config root (env-access #1242)', () => {
     expect(options.projectConfigRoot).toBe(ROOT);
   });
 });
+
+describe('a cron job’s turn (#1584)', () => {
+  it('carries the output channels its owner declared to the MCP servers; a turn in another thread carries none', async () => {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const file = path.join(DATA_DIR, 'cron-jobs.json');
+    const job = {
+      id: 'j1',
+      name: 'report',
+      owner: SAFE_USER,
+      channel: 'C123',
+      threadTs: null,
+      outputChannels: ['C0A'],
+    };
+    fs.writeFileSync(file, JSON.stringify({ jobs: [job] }));
+    try {
+      const outputOf = async (cronJob: ConversationSession['cronJob']) => {
+        const deps = makeDeps();
+        const session = { channelId: 'C123', threadTs: '1700000000.0001', cronJob } as ConversationSession;
+        await buildStreamOptions({ queryEnv: {}, slackContext: makeSlackContext(), session }, deps);
+        return vi.mocked(deps.mcpConfigBuilder.buildConfig).mock.calls[0][0]?.jobOutput;
+      };
+      expect(await outputOf({ id: 'j1', name: 'report' })).toEqual({
+        job: 'report',
+        owner: SAFE_USER,
+        channels: ['C0A'],
+      });
+      expect(await outputOf(undefined)).toBeUndefined();
+    } finally {
+      fs.rmSync(file, { force: true });
+    }
+  });
+});

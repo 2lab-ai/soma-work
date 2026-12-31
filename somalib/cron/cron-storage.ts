@@ -92,6 +92,12 @@ export interface CronJob {
    * carries the grants and a delete disposes of them.
    */
   runAllowlist?: string[];
+  /**
+   * #1584 — channels beside its own thread that a turn of this job may read and post in, through slack-mcp (the bot's
+   * token never reaches the turn). Only a person sets them (`cron output`): no cron tool of the model's does, and a new
+   * job has none. Absent = its own thread only.
+   */
+  outputChannels?: string[];
   /** Host-only gate run before each SCHEDULED fire (a manual run skips it). See {@link CronPrecheck}. */
   precheck?: CronPrecheck;
   /**
@@ -122,7 +128,7 @@ export interface CronJob {
 const sameValue = (a: unknown, b: unknown): boolean => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
 /** What a fire says (its text starts with the name) and what decides the session it says it in. */
-const WORDS_AND_DESTINATION = ['name', 'prompt', 'channel', 'threadTs', 'target', 'mode'] as const;
+const WORDS_AND_DESTINATION = ['name', 'prompt', 'channel', 'threadTs', 'target', 'mode', 'outputChannels'] as const;
 /** What the person who let a job into a project read of it. */
 const LET_IN_FOR = [...WORDS_AND_DESTINATION, 'expression', 'condition', 'modelConfig'] as const;
 
@@ -154,6 +160,7 @@ interface CronData {
  * - `target: null` → remove override (deliver as new channel message)
  * - `mode: null` → remove override (default queueing)
  * - `threadTs: null` → clear thread anchor
+ * - `outputChannels: null` → its own thread only
  */
 export interface CronJobPatch {
   /** Rename. Throws DUPLICATE_NAME when another job of the same owner already uses it. */
@@ -169,6 +176,8 @@ export interface CronJobPatch {
   runOn?: CronRunOn | null;
   /** `null` clears every on-demand run grant. */
   runAllowlist?: string[] | null;
+  /** #1584 — replaces the list. From a person's command only. */
+  outputChannels?: string[] | null;
   /** `null` drops the condition (the job always fires). Validated by the caller (compileCronCondition). */
   condition?: string | null;
 }
@@ -272,16 +281,30 @@ export class CronStorage {
   }
 
   /**
-   * Add a new job. Throws on duplicate name for same owner. A `precheck` in the input is dropped: it is host-only
-   * (see {@link CronPrecheck}), and callers pass tool arguments through here.
+   * Add a new job. Throws on duplicate name for same owner. A `precheck` and `outputChannels` in the input are dropped:
+   * the host sets the one (see {@link CronPrecheck}), a person the other, and callers pass tool arguments through here.
    */
   addJob(
     input: Omit<
       CronJob,
-      'id' | 'createdAt' | 'lastRunAt' | 'lastRunMinute' | 'lastRunDate' | 'precheck' | 'editedByOther'
+      | 'id'
+      | 'createdAt'
+      | 'lastRunAt'
+      | 'lastRunMinute'
+      | 'lastRunDate'
+      | 'precheck'
+      | 'editedByOther'
+      | 'outputChannels'
     >,
   ): CronJob {
-    const { precheck: _hostOnly, ...job } = input as typeof input & { precheck?: unknown };
+    const {
+      precheck: _hostOnly,
+      outputChannels: _personOnly,
+      ...job
+    } = input as typeof input & {
+      precheck?: unknown;
+      outputChannels?: unknown;
+    };
     const data = this.load();
 
     // Check duplicate
@@ -336,7 +359,7 @@ export class CronStorage {
 
     if (actor === job.owner) {
       if (patch.prompt !== undefined) delete job.editedByOther;
-    } else if (WORDS_AND_DESTINATION.some((k) => patch[k] !== undefined && (patch[k] ?? null) !== (job[k] ?? null))) {
+    } else if (WORDS_AND_DESTINATION.some((k) => patch[k] !== undefined && !sameValue(patch[k], job[k]))) {
       job.editedByOther = true;
     }
     if (job.letIn && LET_IN_FOR.some((k) => patch[k] !== undefined && !sameValue(patch[k], job[k]))) delete job.letIn;
@@ -373,6 +396,10 @@ export class CronStorage {
     if (patch.runAllowlist !== undefined) {
       if (patch.runAllowlist === null) delete job.runAllowlist;
       else job.runAllowlist = [...new Set(patch.runAllowlist)];
+    }
+    if (patch.outputChannels !== undefined) {
+      if (!patch.outputChannels?.length) delete job.outputChannels;
+      else job.outputChannels = [...new Set(patch.outputChannels)];
     }
     if (patch.condition !== undefined) {
       if (patch.condition === null) delete job.condition;
