@@ -116,6 +116,8 @@ export interface UndeliveredRequest {
   files?: MessageEvent['files'];
   /** Nobody known said it, or the host did: the retry has no more powers than that turn had (`routeContext`). */
   actorUnknown?: true;
+  /** #1584 — the cron job whose work that turn did (`routeContext.cronJobId`). None: the retry does no job's work. */
+  cronJobId?: string;
 }
 
 export interface MessageEvent {

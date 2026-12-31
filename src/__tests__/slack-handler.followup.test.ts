@@ -2985,6 +2985,7 @@ describe('SlackHandler — follow-up queue host', () => {
         user: c.user,
         actorUnknown: c.actorUnknown,
         ownerOriginated: c.ownerOriginated,
+        ...(c.cronJobId ? { cronJobId: c.cronJobId } : {}),
       }));
 
     beforeEach(() => {
@@ -3003,7 +3004,8 @@ describe('SlackHandler — follow-up queue host', () => {
       expect(prompts()).toHaveLength(2);
       expect(prompts()[1]).toMatch(BROUGHT);
       expect(prompts()[1].endsWith('\n\nNightly: count the open PRs')).toBe(true);
-      expect(speakers()[1]).toEqual({ user: 'U_OWNER', actorUnknown: false, ownerOriginated: true });
+      const itsOwn = { user: 'U_OWNER', actorUnknown: false, ownerOriginated: true, cronJobId: 'j1' };
+      expect(speakers()).toEqual([itsOwn, itsOwn]);
       await vi.advanceTimersByTimeAsync(60 * 60_000);
       expect(prompts()).toHaveLength(2);
     });
@@ -3051,6 +3053,19 @@ describe('SlackHandler — follow-up queue host', () => {
       expect(prompts()[1].endsWith('\n\n이 로그 봐줘')).toBe(true);
       expect(speakers()[1]).toEqual({ user: 'U_ADMIN', actorUnknown: true, ownerOriginated: false });
       expect(processFiles.mock.calls[0][0].files).toEqual([FILE]);
+    });
+
+    it('a person’s words do not become a job’s work because the card’s last turn was one, nor the other way round', async () => {
+      failNext();
+      await handler.handleMessage(message({ text: '고쳐줘' }), say());
+      registrySession.cronWork = { job: 'j1', now: true };
+      await vi.advanceTimersByTimeAsync(RETRY_MS);
+      expect(speakers()[1]).not.toHaveProperty('cronJobId');
+      failNext();
+      await handler.handleMessage(fire(), say());
+      registrySession.cronWork = { job: 'j1', now: false };
+      await vi.advanceTimersByTimeAsync(RETRY_MS);
+      expect(speakers()[3]).toMatchObject({ cronJobId: 'j1' });
     });
 
     it('a host turn’s words do not become its owner’s', async () => {
@@ -3139,7 +3154,7 @@ describe('SlackHandler — follow-up queue host', () => {
       await vi.advanceTimersByTimeAsync(RETRY_MS);
       expect(preparing).toEqual({
         at: expect.any(Number),
-        texts: [{ text: 'Nightly: count the open PRs', user: 'U_OWNER' }],
+        texts: [{ text: 'Nightly: count the open PRs', user: 'U_OWNER', cronJobId: 'j1' }],
       });
       expect(running).toBeUndefined();
       expect(claudeHandler.saveSessions.mock.calls.length).toBeGreaterThan(saves);

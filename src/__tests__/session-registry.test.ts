@@ -955,7 +955,7 @@ describe('SessionRegistry persistence', () => {
     const file = { id: 'F1', name: 'a.txt', mimetype: 'text/plain', filetype: 'text', size: 1 };
     const files = [{ ...file, url_private: 'https://x/1', url_private_download: 'https://x/1d' }];
     const good = [
-      { text: 'count the open PRs', user: 'U123' },
+      { text: 'count the open PRs', user: 'U123', cronJobId: 'j1' },
       { text: '이 로그 봐줘', user: 'U_ADMIN', files, actorUnknown: true as const },
     ];
     const save = (undelivered: unknown) => {
@@ -980,6 +980,7 @@ describe('SessionRegistry persistence', () => {
       { ...good[1], files: [{ ...files[0], size: 'big' }] },
       { ...good[1], files: 'a.txt' },
       { ...good[1], actorUnknown: false },
+      { ...good[1], cronJobId: 7 },
     ];
     const warn = vi.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
     expect(save([...odd, good[0]])).toEqual([good[0]]);

@@ -730,6 +730,7 @@ function isUndeliveredRequest(raw: unknown): raw is UndeliveredRequest {
   return (
     texts(r, 'text', 'user') &&
     (r.actorUnknown === undefined || r.actorUnknown === true) &&
+    (r.cronJobId === undefined || texts(r, 'cronJobId')) &&
     (r.files === undefined ||
       (Array.isArray(r.files) &&
         r.files.every(

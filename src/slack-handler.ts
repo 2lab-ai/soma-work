@@ -472,6 +472,7 @@ function undeliveredRequestOf(
     user: event.user,
     ...(lost.firstTurn && event.files?.length ? { files: storableFiles(event.files) } : {}),
     ...(known ? {} : { actorUnknown: true as const }),
+    ...(route?.cronJobId ? { cronJobId: route.cronJobId } : {}),
   };
 }
 
@@ -11478,6 +11479,7 @@ export class SlackHandler {
         autoResume: true,
         ...(undelivered ? { undelivered } : {}),
         ...(undelivered?.actorUnknown ? { actorUnknown: true } : {}),
+        ...(undelivered?.cronJobId ? { cronJobId: undelivered.cronJobId } : {}),
       },
     };
     // #966 — resolving is not running: `handleMessage` returns without a turn when the dispatch
