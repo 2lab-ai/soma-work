@@ -10,3 +10,9 @@ export function sanitizeCronJob(raw: unknown): SessionCronJob | undefined {
   if (typeof name !== 'string' || !name.trim()) return undefined;
   return typeof id === 'string' && id ? { id, name } : { name };
 }
+
+/** The job whose work goes on in a card (#1584), as read back; a damaged one is none. */
+export function sanitizeCronWork(raw: unknown): { job: string; now: boolean } | undefined {
+  const { job, now } = (raw ?? {}) as { job?: unknown; now?: unknown };
+  return typeof job === 'string' && job ? { job, now: now === true } : undefined;
+}

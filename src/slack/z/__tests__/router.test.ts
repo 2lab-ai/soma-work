@@ -35,6 +35,18 @@ function makeDeps(legacyOverride: Partial<CommandRouterPort> = {}) {
   return { commandRouter };
 }
 
+describe('#1584: who said it', () => {
+  it('a send nobody signed is a command nobody signed', async () => {
+    const { commandRouter } = makeDeps();
+    const router = new ZRouter({ commandRouter });
+    await router.dispatch(makeInv({ source: 'dm', remainder: 'cron output report C1', unsigned: true }));
+    await router.dispatch(makeInv({ source: 'dm', remainder: 'cron output report C1' }));
+    const [[nobodys], [signed]] = vi.mocked(commandRouter.route).mock.calls;
+    expect(nobodys).toHaveProperty('unsigned', true);
+    expect(signed).not.toHaveProperty('unsigned');
+  });
+});
+
 describe('parseTopic', () => {
   const CASES: { input: string; expected: { topic: string; verb?: string; arg?: string } }[] = [
     { input: 'help', expected: { topic: 'help', verb: undefined, arg: undefined } },

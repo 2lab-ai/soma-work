@@ -3,7 +3,7 @@
  * the job (`cron output <name> <#channel>`), and nothing else. Every call asks anew what is declared and what the owner
  * can see: a turn may run for hours. The bot token stays in this server; the model sees none.
  */
-import type { WebClient } from '@slack/web-api';
+import { ErrorCode, type WebClient } from '@slack/web-api';
 import type { JobOutput } from '../types.js';
 import { formatSingleMessage } from './message-formatter.js';
 
@@ -51,7 +51,7 @@ const SLACK_FAILED = new Set(['internal_error', 'fatal_error', 'service_unavaila
 const SHOWING = new Set(['section', 'header', 'divider', 'context', 'image', 'rich_text', 'markdown', 'table']);
 const SHOWING_IN_CONTEXT = new Set(['mrkdwn', 'plain_text', 'image']);
 
-function shownOnly(blocks: unknown): unknown[] | undefined {
+function shownOnly(blocks: unknown, whose = 'blocks'): unknown[] | undefined {
   if (blocks === undefined || blocks === null) return undefined;
   const typeOf = (part: unknown): string => String((part as { type?: unknown } | null)?.type);
   const refused = !Array.isArray(blocks)
@@ -69,7 +69,7 @@ function shownOnly(blocks: unknown): unknown[] | undefined {
         .at(0);
   if (refused === undefined) return blocks as unknown[];
   throw new Error(
-    `blocks may only show something (${[...SHOWING].join(', ')}; an accessory: image), not ${refused}. Write a link as text.`,
+    `${whose} may only show something (${[...SHOWING].join(', ')}; an accessory: image), not ${refused}. Write a link as text.`,
   );
 }
 
@@ -145,14 +145,38 @@ export class OutputChannels {
 
   /** `threadTs` when the message at its top is this bot's own: a job answers under its reports, not under people. */
   async ownThread(channel: string, threadTs: string): Promise<string> {
+    await this.ownMessage(channel, threadTs);
+    return threadTs;
+  }
+
+  /** The message `ts` in `channel`, which this bot posted; throws for anyone else's. */
+  private async ownMessage(channel: string, ts: string): Promise<{ blocks?: unknown }> {
     const [{ user_id, bot_id }, { messages }] = await Promise.all([
       this.slack.auth.test(),
-      this.slack.conversations.replies({ channel, ts: threadTs, limit: 1 }),
+      // A reply comes with the message its thread is under.
+      this.slack.conversations.replies({ channel, ts, oldest: ts, latest: ts, inclusive: true, limit: 10 }),
     ]);
-    const root = messages?.find((m) => m.ts === threadTs);
-    const own = root && ((!!bot_id && root.bot_id === bot_id) || (!!user_id && root.user === user_id));
-    if (!own) throw new Error(`thread_ts ${threadTs} is not a message this bot posted in ${channel}.`);
-    return threadTs;
+    const message = messages?.find((m) => m.ts === ts);
+    const own = message && ((!!bot_id && message.bot_id === bot_id) || (!!user_id && message.user === user_id));
+    if (!own) throw new Error(`${ts} is not a message this bot posted in ${channel}.`);
+    return message;
+  }
+
+  /**
+   * Put something in the channel, once: `work` sends it a single time. Slack's no means nothing is there; its own
+   * failure, or an answer that did not come, says nothing of that.
+   */
+  async once<T>(work: () => Promise<T>): Promise<T> {
+    try {
+      return await work();
+    } catch (error) {
+      const { code, data } = (error ?? {}) as { code?: string; data?: { error?: string } };
+      if (code === ErrorCode.RateLimitedError || (data?.error && !SLACK_FAILED.has(data.error))) throw error;
+      throw new Error(
+        `Slack did not say whether it took it (${error instanceof Error ? error.message : String(error)}): it may have been posted. ` +
+          'Read the channel with get_channel_messages before you post it again.',
+      );
+    }
   }
 
   /** One page of a declared channel, or of a thread in it, oldest first. */
@@ -213,9 +237,8 @@ export class OutputChannels {
     const blocks = shownOnly(args.blocks);
     const threadTs = args.thread_ts ? await this.ownThread(await this.open(args.channel), args.thread_ts) : undefined;
     const channel = await this.open(args.channel);
-    let ts: string | undefined;
-    try {
-      ({ ts } = await this.poster.chat.postMessage({
+    const { ts } = await this.once(() =>
+      this.poster.chat.postMessage({
         channel,
         text,
         ...(blocks ? { blocks } : {}),
@@ -223,30 +246,29 @@ export class OutputChannels {
         ...(threadTs ? { thread_ts: threadTs } : {}),
         unfurl_links: false,
         unfurl_media: false,
-      } as Parameters<WebClient['chat']['postMessage']>[0]));
-    } catch (error) {
-      // Slack said no: nothing is there. Its own failure, or an answer that did not come, says nothing of the message.
-      const refusal = (error as { data?: { error?: string } })?.data?.error;
-      if (refusal && !SLACK_FAILED.has(refusal)) throw error;
-      throw new Error(
-        `Slack did not say whether it took it (${error instanceof Error ? error.message : String(error)}): the message may have been posted. ` +
-          'Read the channel with get_channel_messages before you post it again.',
-      );
-    }
+      } as Parameters<WebClient['chat']['postMessage']>[0]),
+    );
     if (!ts) throw new Error('Slack accepted the message but returned no ts');
     // It is posted: only its link would be missing.
     const link = this.slack.chat.getPermalink({ channel, message_ts: ts }).then((r) => r.permalink || '');
     return { posted: true, channel, ts, permalink: await inTime(link, '') };
   }
 
-  /** Change a message there: Slack lets the bot change its own only. Blocks it is not given stay as they were. */
+  /**
+   * Change a message there: the bot's own, and none that asks something (a question card, a job's controls): those are
+   * the host's, and their buttons would go. Blocks it is not given stay as they were.
+   */
   async update(args: UpdateChannelArgs): Promise<{ updated: true; channel: string; ts: string }> {
     const text = typeof args.text === 'string' ? args.text : '';
     if (!text.trim()) throw new Error(NO_TEXT);
     if (typeof args.ts !== 'string' || !args.ts) throw new Error('ts is required: the message this bot posted there');
     const blocks = shownOnly(args.blocks);
-    const channel = await this.open(args.channel);
     const { ts } = args;
+    shownOnly(
+      (await this.ownMessage(await this.open(args.channel), ts)).blocks,
+      'That message is one of the bot’s own controls: its blocks',
+    );
+    const channel = await this.open(args.channel);
     await this.slack.chat.update({
       channel,
       ts,

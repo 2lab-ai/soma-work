@@ -83,6 +83,8 @@ export interface StreamContext {
    * it otherwise). A model's RUN_ENV_SKILL is handed off as this user — never wider than what they could type.
    */
   turnUser?: string;
+  /** #1584 — nobody signed the turn's words (`StreamExecuteParams.unsigned`). */
+  unsignedTurn?: boolean;
   /**
    * The turn is an Eagle incident attempt (the session owns an
    * `incidentRequest`). Its text is the host's own conclusion

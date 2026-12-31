@@ -134,8 +134,8 @@ const UPLOAD_TARGET = {
 interface UploadTarget {
   channel: string;
   threadTs: string;
-  /** #1584 — an output channel: whether the job may still use it, asked as the file is about to appear there. */
-  still?: () => Promise<unknown>;
+  /** #1584 — an output channel: puts the file there, once, if the job may still use the channel by then. */
+  shareThere?: <T>(share: () => Promise<T>) => Promise<T>;
 }
 
 // ── Server ───────────────────────────────────────────────
@@ -180,7 +180,13 @@ export class SlackMcpServer extends BaseMcpServer {
       retryConfig: retryPolicies.fiveRetriesInFiveMinutes,
       requestInterceptor,
     });
-    this.poster = new WebClient(token, { ...SLACK_CLIENT_OPTIONS, retryConfig: { retries: 0 }, requestInterceptor });
+    this.poster = new WebClient(token, {
+      ...SLACK_CLIENT_OPTIONS,
+      retryConfig: { retries: 0 },
+      // A rate limit is a plain no, told apart from an answer that did not come.
+      rejectRateLimitedCalls: true,
+      requestInterceptor,
+    });
     this.token = token;
     try {
       this.context = JSON.parse(contextStr);
@@ -465,6 +471,10 @@ export class SlackMcpServer extends BaseMcpServer {
       case 'post_channel_message':
         return await this.handlePostChannelMessage(args as PostChannelArgs);
       case 'update_channel_message':
+        // This thread's messages are the host's (the card's header, its question).
+        if (args.channel === this.context.channel && args.ts === this.context.threadTs) {
+          throw new Error('That is the top of your own thread: it is not yours to change');
+        }
         return this.answer(await this.outputChannels(name).update(args as UpdateChannelArgs));
       default:
         throw new Error(`Unknown tool: ${name}`);
@@ -558,7 +568,11 @@ export class SlackMcpServer extends BaseMcpServer {
     const channel = await outputs.open(args.channel);
     if (!args.thread_ts) throw new Error('thread_ts is required with channel: post_channel_message first, then its ts');
     const threadTs = await outputs.ownThread(channel, args.thread_ts);
-    return { channel, threadTs, still: () => outputs.open(channel) };
+    const shareThere: UploadTarget['shareThere'] = async (share) => {
+      await outputs.open(channel);
+      return outputs.once(share);
+    };
+    return { channel, threadTs, shareThere };
   }
 
   // ── get_thread_messages ──────────────────────────────
@@ -794,15 +808,17 @@ export class SlackMcpServer extends BaseMcpServer {
     artifactKey: unknown,
     initialComment: string | undefined,
     uploadArgs: Upload,
-    still?: UploadTarget['still'],
+    shareThere?: UploadTarget['shareThere'],
   ): Promise<{ version: UploadVersion | null; uploadedFile: any }> {
-    if (still) {
+    if (shareThere) {
       // A file for another channel is no artifact of this card, so no version of one.
       if (initialComment) uploadArgs.initial_comment = initialComment;
-      const uploadedFile = await uploadFile(this.slack, file, uploadArgs, callSignal.getStore(), async (share) => {
-        await still();
-        return share();
-      });
+      const bytes = this.slack.files;
+      const files = {
+        getUploadURLExternal: bytes.getUploadURLExternal.bind(bytes),
+        completeUploadExternal: this.poster.files.completeUploadExternal.bind(this.poster.files),
+      };
+      const uploadedFile = await uploadFile({ files }, file, uploadArgs, callSignal.getStore(), shareThere);
       return { version: null, uploadedFile };
     }
     return this.uploadVersions.serialize(uploadKey(displayName, artifactKey), async () => {
@@ -875,7 +891,7 @@ export class SlackMcpServer extends BaseMcpServer {
         args.artifact_key,
         args.initial_comment,
         uploadArgs,
-        resolved.still,
+        resolved.shareThere,
       );
 
       if (!uploadedFile?.id) {
@@ -897,7 +913,7 @@ export class SlackMcpServer extends BaseMcpServer {
               permalink: uploadedFile.permalink || '',
               channel: resolved.channel,
               thread_ts: resolved.threadTs,
-              ...(resolved.still ? { elsewhere: true } : {}),
+              ...(resolved.shareThere ? { elsewhere: true } : {}),
               ...versionFields(version),
             }),
           },
@@ -955,7 +971,7 @@ export class SlackMcpServer extends BaseMcpServer {
         args.artifact_key,
         args.initial_comment,
         uploadArgs,
-        resolved.still,
+        resolved.shareThere,
       );
 
       if (!uploadedFile?.id) {
@@ -977,7 +993,7 @@ export class SlackMcpServer extends BaseMcpServer {
               permalink: uploadedFile.permalink || '',
               channel: resolved.channel,
               thread_ts: resolved.threadTs,
-              ...(resolved.still ? { elsewhere: true } : {}),
+              ...(resolved.shareThere ? { elsewhere: true } : {}),
               ...versionFields(version),
             }),
           },

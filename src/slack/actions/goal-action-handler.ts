@@ -15,7 +15,7 @@ import { commitGoalChange } from '../goal-commit';
 import { HostGoalActionError, type HostGoalActionResult } from '../goal-host-actions';
 import { getHostGoalActionHandler, resumeGoalLoop } from '../goal-loop-resume';
 import { retireGoalStall } from '../goal-stall';
-import { deleteGoalById, findGoalById, formatGoalObjectiveForSlack } from '../session-goal';
+import { deleteGoalById, findGoalById, formatGoalObjectiveForSlack, noteGoalSigner } from '../session-goal';
 import type { SlackApiHelper } from '../slack-api-helper';
 import type { RespondFn } from './types';
 
@@ -271,6 +271,7 @@ export class GoalActionHandler {
       }
 
       goal.objective = objective;
+      noteGoalSigner(goal, true);
       goal.updatedAt = Date.now();
       // codex review #5: the prior turn's output (runtime stash + persisted
       // mirror + eval-cache) was evidence for the OLD objective — clear it so

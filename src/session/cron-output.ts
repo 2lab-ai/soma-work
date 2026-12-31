@@ -10,42 +10,37 @@ import type { ConversationSession } from '../types';
 const logger = new Logger('CronOutput');
 
 type Turn = Pick<MessageEvent, 'user' | 'saidBy' | 'synthetic' | 'cron' | 'routeContext'>;
-type Card = Pick<ConversationSession, 'ownerId' | 'cronJob' | 'cronWork'>;
+type Card = Pick<ConversationSession, 'ownerId' | 'cronJob' | 'cronWork' | 'goal'>;
 
 /**
  * #1584 — the cron job whose work this turn does: only that turn reads and posts in the job's output channels. It goes
  * by what started the turn, never by the card alone, since a card takes other people's words too:
  * - the job's own fire;
- * - what goes on from it (`cronWork`): its goal's next turn, the host's word that what the card waited for is here, and
- *   the turn that was cut (a restart, a compaction, another task let go first) when that one did the job's work;
- * - its owner's own words in the card (`saidBy`), as when the job asked them something.
- * Anything else — a mail, a pr-watch message, a send nobody signed, another person — does no job's work.
+ * - its owner's own words in the card (`saidBy`), as when the job asked them something;
+ * - what goes on from these: a turn of the card's goal, unless nobody signed that goal; the host's word that what the
+ *   card waited for is here; and the turn that was cut (a restart, a compaction, another task let go first), when that
+ *   one did the job's work.
+ * Anything else — a mail, a pr-watch message, a send nobody signed, another person — does no job's work. It does not end
+ * it either: the turns after it are what they are.
  */
 export function cronJobOfTurn(event: Turn, card: Card | undefined): string | undefined {
   const route = event.routeContext;
   if (route?.cronJobId) return route.cronJobId;
-  if (event.synthetic) {
-    if (route?.cronFire) return event.cron?.jobId || undefined;
-    const work = card?.cronWork;
-    // A cut turn goes on with what it was asked, be it a mail's words.
-    if (route?.autoResume || route?.cardWake === 'turn') return work?.now ? work.job : undefined;
-    return route?.goalContinuationSpent || route?.cardWake === 'work' ? work?.job : undefined;
-  }
-  const owner = card?.ownerId;
-  if (!owner || event.saidBy !== owner || event.user !== owner || route?.hostTurn) return undefined;
-  return card.cronWork?.job ?? card.cronJob?.id;
+  if (event.synthetic && route?.cronFire) return event.cron?.jobId || undefined;
+  if (!card || event.user !== card.ownerId) return undefined;
+  const { cronWork: work, goal } = card;
+  if (route?.autoResume || route?.cardWake === 'turn') return work?.now ? work.job : undefined;
+  if (route?.cardWake === 'work') return work?.job;
+  const ofGoal = route?.goalContinuation === true || (!!goal && route?.goalOpeningId === goal.goalId);
+  const signed = ofGoal ? !!goal && !goal.unsigned : event.saidBy === card.ownerId;
+  if (!signed || (!ofGoal && (event.synthetic || route?.hostTurn))) return undefined;
+  return work?.job ?? card.cronJob?.id;
 }
 
-/**
- * Remember on the card whose work goes on there, and whether this very turn does it, for the turns that go on from it.
- * Someone else's instruction ends it: a goal it set would go on in turns that look like the job's. A host turn does not:
- * it is not the job's work, and the goal after it is still the job's.
- */
+/** Remember on the card whose work goes on there and whether this very turn does it, for the turns that go on from it. */
 export function noteCronWork(event: Turn, card: Card): void {
   const job = cronJobOfTurn(event, card);
-  const route = event.routeContext;
   if (job) card.cronWork = { job, now: true };
-  else if (!(event.synthetic || route?.hostTurn) || route?.goalContinuation) card.cronWork = undefined;
   else if (card.cronWork) card.cronWork = { ...card.cronWork, now: false };
 }
 

@@ -104,7 +104,8 @@ export async function runSessionInjectionAction(
     ctx.claudeHandler.setActivityStateByKey(sessionKey, 'working');
     const say = createSayFn(ctx, session.channelId);
     await ctx.messageHandler(
-      { user: userId, channel: session.channelId, thread_ts: threadTs, ts: '', text: injectedText },
+      // The owner's click, checked above.
+      { user: userId, saidBy: userId, channel: session.channelId, thread_ts: threadTs, ts: '', text: injectedText },
       say,
     );
   } catch (error) {

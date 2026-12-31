@@ -111,6 +111,11 @@ export interface SessionGoal {
   createdAt: number;
   updatedAt: number;
   createdBy: string;
+  /**
+   * #1584 — nobody the host knows set it (or last worded it): a dashboard send with no signed-in sender, run as the
+   * card's owner. A goal goes on in turns of its own, so it says so itself: they post in no cron job's channels.
+   */
+  unsigned?: true;
   completedAt?: number;
   /** Slack userId for user-driven completion, the literal `eval-model` for eval-driven. */
   completedBy?: string;

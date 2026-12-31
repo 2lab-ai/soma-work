@@ -20,6 +20,7 @@ const ENV = {
 
 let slack: Record<string, Record<string, ReturnType<typeof vi.fn>>>;
 let post: ReturnType<typeof vi.fn>;
+let complete: ReturnType<typeof vi.fn>;
 let members: string[];
 let guest: boolean;
 /** What the host answers when a call asks what the job may do now; undefined: nothing any more. */
@@ -60,13 +61,18 @@ beforeEach(() => {
     chat: { getPermalink: vi.fn(async () => ({ permalink: 'https://slack.test/p1' })), postMessage: vi.fn() },
   };
   post = vi.fn(async () => ({ ok: true, ts: '30.0' }));
+  complete = vi.fn(async () => ({ files: [{ id: 'F1', permalink: 'https://slack.test/f1' }] }));
 });
 
 /** A server for one turn: a job's, unless `job` is false. It lives as long as the turn, over all its calls. */
 async function clientOf({ job = true, env = {} }: { job?: boolean; env?: Record<string, string> } = {}) {
   const jobOutput = () => declared && { job: 'daily-report', owner: 'U0OWNER', channels: declared };
   const server = new SlackMcpServer({ ...ENV, ...env }, job ? { jobOutput } : {});
-  Object.assign(server, { slack, poster: { chat: { postMessage: post } } });
+  // What appears once and is never sent again goes through `poster`.
+  Object.assign(server, {
+    slack,
+    poster: { chat: { postMessage: post }, files: { completeUploadExternal: complete } },
+  });
   return connectInProcess(server);
 }
 type Client = Awaited<ReturnType<typeof clientOf>>;
@@ -320,6 +326,14 @@ describe('post_channel_message', () => {
     expect((await call('post_channel_message', { channel: OPEN, text: 'x' })).text).toContain('may have been posted');
   });
 
+  it('a rate limit is a no: nothing is there', async () => {
+    const limited = { code: 'slack_webapi_rate_limited_error', retryAfter: 30 };
+    post.mockRejectedValueOnce(Object.assign(new Error('A rate-limit has been reached'), limited));
+    const r = await call('post_channel_message', { channel: OPEN, text: 'x' });
+    expect(r.isError).toBe(true);
+    expect(r.text).not.toContain('may have been posted');
+  });
+
   it('is posted when only its link cannot be read, or does not come', async () => {
     for (const link of [() => Promise.reject(new Error('no')), () => new Promise(() => {})]) {
       slack.chat.getPermalink.mockImplementation(link);
@@ -348,6 +362,22 @@ describe('update_channel_message', () => {
     expect(slack.chat.update).toHaveBeenLastCalledWith({ channel: OPEN, ts: '10.0', text: 'done', blocks });
   });
 
+  it('leaves alone a person’s message, one of the bot’s that asks something, and the job’s own thread', async () => {
+    const card = { ts: '40.0', bot_id: BOT.bot_id, blocks: [{ type: 'section' }, { type: 'actions', elements: [] }] };
+    slack.conversations.replies.mockImplementation(async ({ ts }) => ({
+      messages: [ts === '40.0' ? card : { ts, user: 'U0ANN', text: 'a person' }],
+    }));
+    declared = [OPEN, 'C0WORK'];
+    for (const args of [
+      { channel: OPEN, ts: '20.0' },
+      { channel: OPEN, ts: '40.0' },
+      { channel: 'C0WORK', ts: '1.1' },
+    ]) {
+      expect((await call('update_channel_message', { ...args, text: 'x' })).isError).toBe(true);
+    }
+    expect(slack.chat.update).not.toHaveBeenCalled();
+  });
+
   it('changes nothing in a channel that is not declared, nor without words or a message', async () => {
     for (const args of [
       { channel: OTHER, ts: '10.0', text: 'x' },
@@ -374,13 +404,13 @@ describe('a file for a declared channel', () => {
   });
 
   async function send(name: string, args: Record<string, unknown>, sent?: () => void) {
-    const complete = vi.fn(async () => ({ files: [{ id: 'F1', permalink: 'https://slack.test/f1' }] }));
+    const here = vi.fn(async () => ({ files: [{ id: 'F1', permalink: 'https://slack.test/f1' }] }));
     slack.files = {
       getUploadURLExternal: vi.fn(async () => {
         sent?.();
         return { upload_url: `http://127.0.0.1:${(taker.address() as AddressInfo).port}/`, file_id: 'F1' };
       }),
-      completeUploadExternal: complete,
+      completeUploadExternal: here,
     };
     const client = await clientOf({ env: { SOMA_UPLOAD_ROOTS: JSON.stringify([dir]) } });
     const r = (await client.callTool({ name, arguments: { file_path: FILE, ...args } })) as {
@@ -388,19 +418,28 @@ describe('a file for a declared channel', () => {
       content: { text: string }[];
     };
     await client.close();
-    return { complete, isError: !!r.isError, text: r.content[0].text };
+    return { here, isError: !!r.isError, text: r.content[0].text };
   }
 
   it.each(['send_file', 'send_media'])('%s puts it under the bot’s own message there', async (name) => {
-    const { complete, isError, text } = await send(name, { channel: OPEN, thread_ts: '10.0' });
+    const { here, isError, text } = await send(name, { channel: OPEN, thread_ts: '10.0' });
     expect(isError).toBe(false);
     expect(complete).toHaveBeenCalledWith(expect.objectContaining({ channel_id: OPEN, thread_ts: '10.0' }));
+    expect(here).not.toHaveBeenCalled();
     // Not this card's artifact: the card's readers are not the channel's.
     expect(JSON.parse(text)).toMatchObject({ uploaded: true, channel: OPEN, thread_ts: '10.0', elsewhere: true });
   });
 
+  it('may be there when Slack’s answer to that is lost: nobody sends it again', async () => {
+    complete.mockRejectedValue(new Error('socket hang up'));
+    const { isError, text } = await send('send_file', { channel: OPEN, thread_ts: '10.0' });
+    expect(isError).toBe(true);
+    expect(text).toContain('may have been posted');
+    expect(complete).toHaveBeenCalledTimes(1);
+  });
+
   it('is not shared there when the job may not any more by the time its bytes are with Slack', async () => {
-    const { complete, isError } = await send('send_file', { channel: OPEN, thread_ts: '10.0' }, () => {
+    const { isError } = await send('send_file', { channel: OPEN, thread_ts: '10.0' }, () => {
       declared = [];
     });
     expect(isError).toBe(true);
@@ -414,15 +453,15 @@ describe('a file for a declared channel', () => {
       { thread_ts: '10.0' },
       { channel: OPEN, thread_ts: '10.0', thread: 'work' },
     ]) {
-      const { complete, isError } = await send('send_file', args);
+      const { isError } = await send('send_file', args);
       expect(isError).toBe(true);
       expect(complete).not.toHaveBeenCalled();
     }
   });
 
   it('still goes to the job’s own thread by default', async () => {
-    const { complete, text } = await send('send_file', {});
-    expect(complete).toHaveBeenCalledWith(expect.objectContaining({ channel_id: 'C0WORK', thread_ts: '1.1' }));
+    const { here, text } = await send('send_file', {});
+    expect(here).toHaveBeenCalledWith(expect.objectContaining({ channel_id: 'C0WORK', thread_ts: '1.1' }));
     expect(JSON.parse(text)).not.toHaveProperty('elsewhere');
   });
 });

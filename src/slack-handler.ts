@@ -214,6 +214,7 @@ import {
   formatGoalObjectiveForSlack,
   formatResumedGoalLine,
   moveQueuedGoal,
+  noteGoalSigner,
   pauseCurrentGoal,
   pauseCurrentGoalHoldingQueue,
   restoreGoalState,
@@ -3500,6 +3501,7 @@ export class SlackHandler {
             event.user,
             userSettingsStore.getUserGoalMaxContinuations(event.user),
           );
+          noteGoalSigner(applied.goal, event.synthetic === true || !!event.saidBy);
           this.claudeHandler.saveSessions();
           if (applied.activated) {
             this.show('notice', () =>
@@ -3599,6 +3601,7 @@ export class SlackHandler {
             event.user,
             userSettingsStore.getUserGoalMaxContinuations(event.user),
           );
+          noteGoalSigner(applied.goal, !!event.saidBy);
           this.claudeHandler.saveSessions();
           if (applied.activated) {
             // A status notice (spec 10 §3.2-5): posted at compact and above,
@@ -3808,6 +3811,7 @@ export class SlackHandler {
         // continuation, the resume of their turn a restart cut. A node card counts it as that user's turn.
         ownerOriginated: ownerOriginatedTurn(event),
         cronJobId: event.routeContext?.cronJobId,
+        unsigned: !event.synthetic && !event.saidBy,
         literalPrompt,
         // #785: a dashboard send's ref — survives the text rewrites above (routed continuation,
         // follow-up prompt, directive remainder), so the panel still finds its own instruction.
@@ -4096,6 +4100,8 @@ export class SlackHandler {
       ownerOriginated?: boolean;
       /** #1584 — the cron job whose work the turn does. */
       cronJobId?: string;
+      /** #1584 — a person's turn nobody signed (a viewer token's send). */
+      unsigned?: boolean;
       /** The first turn's text is a goal objective — never an SDK slash command. */
       literalPrompt?: boolean;
       /** #785 — the dashboard send's ref (`event.dashboardClientRef`), recorded on its user turn. */
@@ -4185,6 +4191,7 @@ export class SlackHandler {
       actorUnknown: context.actorUnknown === true,
       ownerOriginated: context.ownerOriginated === true,
       cronJobId: context.cronJobId,
+      unsigned: context.unsigned === true,
       literalPrompt: context.literalPrompt === true,
       clientRef: context.clientRef,
       ...(context.promptNotice ? { promptNotice: context.promptNotice } : {}),
@@ -6861,8 +6868,9 @@ export class SlackHandler {
   private waitsForNextTurn(sessionKey: string, event: MessageEvent): boolean {
     const canonical = this.canonicalFollowupKey(sessionKey);
     const card = this.claudeHandler?.getSessionByKey?.(canonical);
-    // #1584 — a turn that does a cron job's work posts in the job's channels: only words that may do that work join it.
-    if (card?.cronWork && !cronJobOfTurn(event, card)) return true;
+    // #1584 — a turn that does a cron job's work posts in the job's channels, so only words that may do that work join
+    // it; and such words do not join a turn that cannot (a mail's): their own next turn can.
+    if (card && !!cronJobOfTurn(event, card) !== (card.cronWork?.now === true)) return true;
     if (!card?.nodePlacement) return this.projectTurnWaitsFor(canonical, card, event.user);
     if (
       Boolean(event.files?.length) ||
@@ -6892,7 +6900,7 @@ export class SlackHandler {
   }
 
   /**
-   * #1533 (review R3 of #1553) — on a node card or a project's task, does a row of `rowKey` sent before `item` still
+   * #1533 (review R3 of #1553) — on a node card, a cron job's card or a project's task, does a row of `rowKey` sent before `item` still
    * wait for a later turn (one {@link waitsForNextTurn} holds, a command, an author who may not interrupt)? Then `item`
    * waits behind it: the card's line runs in the order it was sent. A row waiting for this run's input to open (#962) is not one —
    * that line keeps its own order. False on any other card.
@@ -6900,7 +6908,7 @@ export class SlackHandler {
   private rowWaitsAhead(rowKey: string, item: FollowupItem, slotKey: string, turnEpoch: number | undefined): boolean {
     const queue = this.followupQueue;
     const card = this.claudeHandler?.getSessionByKey?.(this.canonicalFollowupKey(rowKey));
-    if (!queue || (!card?.nodePlacement && !projectMembershipOf(card?.taskId))) return false;
+    if (!queue || (!card?.nodePlacement && !card?.cronWork && !projectMembershipOf(card?.taskId))) return false;
     const waitingForOpen = new Set(
       (this.followupSteerOnOpen.get(slotKey) ?? [])
         .filter((row) => row.rowKey === rowKey && (row.turnEpoch === undefined || row.turnEpoch === turnEpoch))
@@ -7462,7 +7470,8 @@ export class SlackHandler {
     }
 
     if (item.state === 'queued') {
-      const result = queue.editQueued(sessionKey, item.id, item.epoch, edit.text);
+      // Slack lets only its author edit a message.
+      const result = queue.editQueued(sessionKey, item.id, item.epoch, edit.text, { saidBy: item.message?.saidBy });
       if (!result.ok) {
         this.logger.debug('Queued item edit refused', { sessionKey, itemId: item.id, reason: result.reason });
         return;
@@ -7798,7 +7807,14 @@ export class SlackHandler {
    * would be the clicker rewriting the item (A30).
    */
   private async editFollowupFromDashboard(
-    request: { sessionKey: string; itemId: string; epoch: number; text?: string; adminMode?: true },
+    request: {
+      sessionKey: string;
+      itemId: string;
+      epoch: number;
+      text?: string;
+      actorUserId?: string;
+      adminMode?: true;
+    },
     presser: string,
   ): Promise<{ ok: true } | { ok: false; status: number; message: string }> {
     const queue = this.followupQueue;
@@ -7823,6 +7839,8 @@ export class SlackHandler {
     // Z 2026-11-27 — the new words carry 관리자 모드 only when this edit was made in it.
     const result = queue.editQueued(request.sessionKey, request.itemId, request.epoch, text, {
       adminModeInstruction: request.adminMode === true,
+      // #1584 — and they are signed only when their writer signed in (a viewer token edits as the owner).
+      saidBy: request.actorUserId,
     });
     if (!result.ok) return { ok: false, status: 409, message: SlackHandler.dashboardEditRefusal(result.reason, item) };
     // #1472 — an edit can turn the head of the line into a command: the held turn asks its gate again.
@@ -9589,6 +9607,7 @@ export class SlackHandler {
         teamId: (event as any).team ?? '',
         threadTs: event.thread_ts ?? event.ts,
         respond,
+        unsigned: !event.saidBy,
       });
       const result = await zRouter.dispatch(inv);
 
@@ -12132,6 +12151,7 @@ export class SlackHandler {
         actor,
         userSettingsStore.getUserGoalMaxContinuations(actor),
       );
+      noteGoalSigner(result.goal, !!actorUserId);
       // On the goal itself: its opening turn carries them whenever it runs (`admitGoalOpeningTurnOrThrow`).
       if (openingFiles?.length) result.goal.openingFiles = openingFiles;
       if (openingPrompt) result.goal.openingPrompt = openingPrompt;
@@ -12186,7 +12206,9 @@ export class SlackHandler {
     if (request.action === 'pause') return this.pauseGoalFromHost(sessionKey, session, request.goalId, actor);
     if (request.action === 'resume') return this.resumeGoalFromHost(sessionKey, session, request.goalId, actor);
     if (request.action === 'move') return this.moveGoalFromHost(session, request.goalId, request.to);
-    if (request.action === 'edit') return this.editGoalFromHost(session, request.goalId, request.objective, actor);
+    if (request.action === 'edit') {
+      return this.editGoalFromHost(session, request.goalId, request.objective, actor, !!actorUserId);
+    }
 
     // ── delete ──
     const { goalId, expect } = request;
@@ -12332,7 +12354,8 @@ export class SlackHandler {
     session: ConversationSession,
     goalId: string,
     rawObjective: string,
-    actor?: string,
+    actor: string,
+    signed: boolean,
   ): Promise<HostGoalActionResult> {
     const objective = rawObjective.trim();
     const invalid = validateSessionGoalObjective(objective);
@@ -12344,7 +12367,8 @@ export class SlackHandler {
     // The edited words decide the opening skill again, as an add does: a `$skill` kept, changed or removed with them.
     const goal = session.goalQueue?.find((g) => g.goalId === goalId);
     if (goal) {
-      const openingPrompt = this.goalOpeningSkillOf(objective, actor ?? goal.createdBy);
+      noteGoalSigner(goal, signed);
+      const openingPrompt = this.goalOpeningSkillOf(objective, actor);
       if (openingPrompt) goal.openingPrompt = openingPrompt;
       else delete goal.openingPrompt;
     }

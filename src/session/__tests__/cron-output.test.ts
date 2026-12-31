@@ -12,12 +12,20 @@ type Card = NonNullable<Parameters<typeof cronJobOfTurn>[1]>;
 
 const OWNER = 'U0OWNER';
 const J1 = { job: 'j1', now: true };
-const card = (over: object = {}): Card => ({ ownerId: OWNER, cronJob: { id: 'made-it', name: 'report' }, ...over });
+const NOT_NOW = { ...J1, now: false };
+const goal = (over: object = {}) => ({ goalId: 'g1', objective: 'o', ...over }) as unknown as Card['goal'];
+const card = (over: object = {}): Card => ({
+  ownerId: OWNER,
+  cronJob: { id: 'made-it', name: 'report' },
+  goal: goal(),
+  ...over,
+});
 const turn = (over: object = {}): Turn => ({ user: OWNER, ...over }) as Turn;
 const host = (routeContext: object, over: object = {}): Turn => turn({ synthetic: true, routeContext, ...over });
 const fire = (jobId?: string): Turn =>
   host({ cronFire: true }, jobId ? { skipDispatch: true, cron: { jobId, jobName: 'n' } } : {});
-const GOAL = { goalContinuation: true, goalContinuationSpent: { goalId: 'g', epoch: 1 } };
+const GOES_ON = host({ goalContinuation: true });
+const OPENS = turn({ routeContext: { verbatimPrompt: true, goalOpeningId: 'g1' } });
 
 describe('whose work a turn does', () => {
   it('a fire does its own job’s, whatever card it lands in', () => {
@@ -26,25 +34,33 @@ describe('whose work a turn does', () => {
   });
 
   it('a host’s run that looks like a fire and has no job does none', () => {
-    expect(cronJobOfTurn(fire(), card())).toBeUndefined();
+    expect(cronJobOfTurn(fire(), card({ cronWork: J1 }))).toBeUndefined();
   });
 
   it.each([
-    ['the goal’s next turn', GOAL, true],
-    ['the host’s word that its lane or its hand-off is through', { hostTurn: true, cardWake: 'work' }, true],
+    ['the goal’s next turn', GOES_ON, true],
+    ['the opening of the goal', OPENS, true],
+    ['the host’s word that its lane or its hand-off is through', host({ hostTurn: true, cardWake: 'work' }), true],
     // What was cut goes on with what it was asked: after a mail's turn, that is the mail.
-    ['the turn a restart cut', { autoResume: true }, false],
-    ['the turn a compaction cut', { hostTurn: true, cardWake: 'turn' }, false],
-  ])('goes on in %s', (_what, route, afterAnother) => {
-    expect(cronJobOfTurn(host(route), card({ cronWork: J1 }))).toBe('j1');
-    expect(cronJobOfTurn(host(route), card({ cronWork: { ...J1, now: false } }))).toBe(afterAnother ? 'j1' : undefined);
-    // The card's stamp alone says who made the card, not whose work goes on.
-    expect(cronJobOfTurn(host(route), card())).toBeUndefined();
+    ['the turn a restart cut', host({ autoResume: true }), false],
+    ['the turn a compaction cut', host({ hostTurn: true, cardWake: 'turn' }), false],
+  ])('goes on in %s', (_what, event, afterAnother) => {
+    expect(cronJobOfTurn(event, card({ cronWork: J1 }))).toBe('j1');
+    expect(cronJobOfTurn(event, card({ cronWork: NOT_NOW }))).toBe(afterAnother ? 'j1' : undefined);
+    // Someone else's goal or hand-off in the same card.
+    expect(cronJobOfTurn({ ...event, user: 'U0OTHER' }, card({ cronWork: J1 }))).toBeUndefined();
+  });
+
+  it('not in the turns of a goal nobody signed, nor in the opening of a goal that is not the card’s', () => {
+    for (const event of [GOES_ON, OPENS]) {
+      expect(cronJobOfTurn(event, card({ cronWork: J1, goal: goal({ unsigned: true }) }))).toBeUndefined();
+      expect(cronJobOfTurn(event, card({ cronWork: J1, goal: undefined }))).toBeUndefined();
+    }
+    expect(cronJobOfTurn(OPENS, card({ cronWork: J1, goal: goal({ goalId: 'g2' }) }))).toBeUndefined();
   });
 
   it.each([
     ['a mail, a pr-watch message, an epic’s wake', host({ hostTurn: true })],
-    ['a goal that waited in the queue', host({ goalContinuation: true })],
     ['a send nobody signed, run as the owner', turn()],
     ['another person’s words', turn({ user: 'U0OTHER', saidBy: 'U0OTHER' })],
     ['an admin’s answer, run as the owner', turn({ saidBy: 'U0ADMIN' })],
@@ -54,9 +70,10 @@ describe('whose work a turn does', () => {
 
   it('is its owner’s to go on with, in their own words: a question the job asked is answered there', () => {
     const said = turn({ saidBy: OWNER });
-    expect(cronJobOfTurn(said, card({ cronWork: { ...J1, now: false } }))).toBe('j1');
+    expect(cronJobOfTurn(said, card({ cronWork: NOT_NOW }))).toBe('j1');
     expect(cronJobOfTurn(said, card())).toBe('made-it');
     expect(cronJobOfTurn(said, card({ cronJob: { name: 'an old stamp has no id' } }))).toBeUndefined();
+    expect(cronJobOfTurn(said, card({ cronJob: undefined }))).toBeUndefined();
     expect(cronJobOfTurn(said, undefined)).toBeUndefined();
   });
 
@@ -73,23 +90,21 @@ describe('what a card remembers of it', () => {
     return c.cronWork;
   };
 
-  it('the last fire’s job, until someone else’s instruction is what the card works on', () => {
+  it('the last fire’s job, and whether the last turn did its work; nobody else’s turn ends it', () => {
     expect(left(fire('j2'))).toEqual({ job: 'j2', now: true });
     expect(left(turn({ saidBy: OWNER }))).toEqual(J1);
-    expect(left(host(GOAL), { ...J1, now: false })).toEqual(J1);
-    // A host turn is not the job's work, but the goal after it is still the job's.
-    expect(left(host({ hostTurn: true }))).toEqual({ ...J1, now: false });
-    expect(left(turn())).toBeUndefined();
-    expect(left(turn({ user: 'U0OTHER', saidBy: 'U0OTHER' }))).toBeUndefined();
-    expect(left(host({ goalContinuation: true }))).toBeUndefined();
+    expect(left(GOES_ON, NOT_NOW)).toEqual(J1);
+    for (const other of [host({ hostTurn: true }), turn(), turn({ user: 'U0OTHER', saidBy: 'U0OTHER' })]) {
+      expect(left(other)).toEqual(NOT_NOW);
+    }
   });
 
   it('nothing on a card where no job’s work goes on', () => {
-    const c = card();
-    noteCronWork(host({ hostTurn: true }), c);
-    expect(c.cronWork).toBeUndefined();
-    noteCronWork(turn({ saidBy: OWNER }), c);
-    expect(c.cronWork).toEqual({ job: 'made-it', now: true });
+    const c = card({ cronJob: undefined });
+    for (const event of [host({ hostTurn: true }), turn({ saidBy: OWNER }), GOES_ON]) {
+      noteCronWork(event, c);
+      expect(c.cronWork).toBeUndefined();
+    }
   });
 });
 

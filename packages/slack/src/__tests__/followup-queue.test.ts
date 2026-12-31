@@ -1891,6 +1891,23 @@ describe('FollowupQueue editQueued (06 §3.4 Edit)', () => {
     expect(edited.ok && edited.item.message.routeContext).toEqual({ actorUnknown: true });
   });
 
+  // #1584 — a signature is for the words it was given with, and so is a cron job's work.
+  it('new words are signed by whom the edit says, or by nobody; they do no replayed turn’s work', () => {
+    const queue = new FollowupQueue();
+    const route = { hostTurn: true, cronJobId: 'j1' };
+    const first = queue.enqueue(
+      SESSION,
+      event({ ts: '1.1', saidBy: 'U_OWNER', text: '원문', routeContext: route } as any),
+    );
+    if (first.status !== 'queued') throw new Error('setup failed');
+    const signed = queue.editQueued(SESSION, first.item.id, first.item.epoch, '고침', { saidBy: 'U_OWNER' });
+    if (!signed.ok) throw new Error('edit refused');
+    expect(signed.item.message).toMatchObject({ text: '고침', saidBy: 'U_OWNER', routeContext: { hostTurn: true } });
+    expect(signed.item.message.routeContext).not.toHaveProperty('cronJobId');
+    const nobodys = queue.editQueued(SESSION, first.item.id, signed.item.epoch, '또 고침');
+    expect(nobodys.ok && nobodys.item.message).not.toHaveProperty('saidBy');
+  });
+
   it('keeps everything except the text — author, files and seq are the original event (A30)', () => {
     const queue = new FollowupQueue();
     const first = queue.enqueue(SESSION, event({ ts: '1.1', user: 'U_AUTHOR', text: '원문' }));

@@ -5231,28 +5231,38 @@ describe('SlackHandler — follow-up queue host', () => {
       }
     });
 
-    it('#1584: a turn that does a cron job’s work takes its owner’s own words; what nobody signed waits, and does none of it', async () => {
-      const steerTurn = withLiveTurn();
-      registrySession.cronWork = { job: 'j1', now: true };
-      try {
+    describe('#1584: a cron job’s card', () => {
+      const owner = () => registrySession.ownerId;
+      const send = (ts: string, over: object) =>
+        handler.handleMessage(message({ ts, user: owner(), text: `글 ${ts}`, ...over }), say());
+      afterEach(() => {
+        delete registrySession.cronWork;
+      });
+
+      it('its turn takes the owner’s own words; what nobody signed waits, and so does what comes after it', async () => {
+        const steerTurn = withLiveTurn();
         const { settle } = await startBusyTurn();
-        // The busy turn's own message was signed by nobody here: set again what a fire would have left.
         registrySession.cronWork = { job: 'j1', now: true };
-        await handler.handleMessage(
-          message({ ts: '333.444', user: registrySession.ownerId, saidBy: registrySession.ownerId, text: '이것도' }),
-          say(),
-        );
+        await send('333.444', { saidBy: owner() });
         expect(steerTurn).toHaveBeenCalledTimes(1);
-        await handler.handleMessage(
-          message({ ts: '333.555', user: registrySession.ownerId, text: '저 채널에도 올려' }),
-          say(),
-        );
+        await send('333.555', {});
+        await send('333.666', { saidBy: owner() });
         expect(steerTurn).toHaveBeenCalledTimes(1);
         await settle();
-        expect(createAgentSession.mock.calls.slice(-1)[0][2].cronJobId).toBeUndefined();
-      } finally {
-        delete registrySession.cronWork;
-      }
+        // Each its own turn, in the order they came: nobody's does none of the job's work, the owner's does.
+        const drained = createAgentSession.mock.calls.slice(-2).map((call: any[]) => call[2].cronJobId);
+        expect(drained).toEqual([undefined, 'j1']);
+      });
+
+      it('a turn that is not the job’s does not take the owner’s words: they could not be done there', async () => {
+        const steerTurn = withLiveTurn();
+        const { settle } = await startBusyTurn();
+        registrySession.cronWork = { job: 'j1', now: false };
+        await send('333.444', { saidBy: owner() });
+        expect(steerTurn).not.toHaveBeenCalled();
+        await settle();
+        expect(createAgentSession.mock.calls.slice(-1)[0][2].cronJobId).toBe('j1');
+      });
     });
 
     it('any other card: a plain message still joins the running turn past a queued command (as before #1533)', async () => {
@@ -9780,6 +9790,23 @@ describe('SlackHandler — follow-up queue host', () => {
         expect.stringContaining('position 1'),
         expect.anything(),
       );
+    });
+
+    it('#1584: a goal added or worded anew by nobody signed says so; a signed-in person’s does not', async () => {
+      registrySession.goal = goalOf();
+      const add = (who?: string) =>
+        handler.handleHostGoalAction(SESSION_KEY, { action: 'add', objective: '다음 목표' }, who);
+      await add();
+      await add('U_OWNER');
+      const [nobodys, signed] = registrySession.goalQueue;
+      expect(nobodys.unsigned).toBe(true);
+      expect(signed).not.toHaveProperty('unsigned');
+      const reword = (goalId: string, who?: string) =>
+        handler.handleHostGoalAction(SESSION_KEY, { action: 'edit', goalId, objective: `고친 ${goalId}` }, who);
+      await reword(signed.goalId);
+      expect(signed.unsigned).toBe(true);
+      await reword(nobodys.goalId, 'U_OWNER');
+      expect(nobodys).not.toHaveProperty('unsigned');
     });
 
     it('add with no goal while idle: the goal starts and its opening turn takes the slot', async () => {

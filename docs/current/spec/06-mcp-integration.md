@@ -103,8 +103,12 @@ McpConfigBuilder.buildConfig            서버마다 자기 설정(누구의 턴
 - **로그에 인자 값을 쓰지 않는다.** 실패는 도구 이름과 오류 종류만 WARN으로, 나머지는 `DEBUG`일 때만(`McpServerLogger`).
 - 만들 수 없는 서버(예: 봇 토큰이 없는 slack-mcp)는 경고를 남기고 그 턴에서 빠진다.
 - **다른 채널에 게시하는 크론잡은 slack-mcp로 한다**(#1584). 봇 토큰은 이 서버 밖으로 나가지 않는다 — 에이전트 env에 다시 넣거나
-  `config.json#claude.env`로 넘기지 않는다. 잡의 오너가 `cron output`으로 정한 채널에만 `post_channel_message` ·
-  `get_channel_messages`가 열린다. 정한 채널이 없으면 도구가 오너가 칠 명령을 답한다.
+  `config.json#claude.env`로 넘기지 않는다. 그 잡의 일을 하는 턴에만, 오너가 `cron output`으로
+  정한 채널에만 `post_channel_message` · `get_channel_messages`가 열린다. 무엇이 그 턴인지는 턴을 시작한 것이 정한다(`src/session/cron-output.ts`
+  `cronJobOfTurn`): 잡의 발동, 그 카드에서 로그인한 오너가 직접 한 말(`saidBy`), 이것을 잇는 턴(그 카드의 goal — 아무도 서명하지 않은
+  goal(`unsigned`)은 빼고 · 호스트가 이 카드의 일이 이어진다고 알린 `cardWake` · 그 일을 하다 끊긴 턴의 재개). 메일 · pr-watch · 뷰어 토큰 · 다른 사람의 말은 아니다. 턴을 만드는 새 길은 이 셋 중
+  하나임을 스스로 표시하지 않으면 채널을 얻지 못한다. 권한은 호출마다 잡 파일과 Slack에 다시 묻는다(`SlackMcpHost.jobOutput`). 정한 채널이 없으면
+  도구가 오너가 칠 명령을 답한다.
 
 새 서버: `packages/mcp-servers/<name>/`에 `BaseMcpServer`를 상속한 클래스를 내보내고(`exports["."]`, `bin` 없음),
 `src/internal-mcp-servers.ts`의 표와 `mcp-config-builder.ts`에 더한다. Lean `mcp_servers_never_load_env_paths`의 목록에도 더한다.

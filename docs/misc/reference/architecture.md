@@ -200,11 +200,26 @@ call that shows it (`files.completeUploadExternal`, `chat.postMessage` — not t
 hears at once that it landed.
 
 A cron job's report in another channel is not part of a thread's conversation, so it does not go this way (#1584):
-`jobOutputOf` (`src/session/cron-output.ts`) reads the job's `outputChannels` for the turn (its thread, its owner
-speaking) → `SlackContext.jobOutput` → `SLACK_MCP_CONTEXT.output` → slack-mcp offers `get_channel_messages` ·
-`post_channel_message` · `update_channel_message` and the upload target, and `helpers/output-channel.ts` checks each call: a declared channel, a
-private one only while the owner is a member, replies and files only under the bot's own message. It posts once and
-never retries by itself — a lost answer is reported, not posted twice.
+`cronJobOfTurn` (`src/session/cron-output.ts`) says, as a turn is dispatched, which job's work it does — the job's own
+fire; the signed-in owner's own words in the card (`MessageEvent.saidBy`, set at the doors); what goes on from these (a
+turn of the card's goal, unless nobody signed that goal: `SessionGoal.unsigned`; a `cardWake` of the host; a cut turn
+only when it did that work itself) — and nothing else: not a mail, a pr-watch message, a viewer token's send or another
+person. The id rides `routeContext.cronJobId` (a compaction's replay keeps it) → `SlackContext.cronJobId` →
+`SlackMcpHost.jobOutput`, a function: slack-mcp offers `get_channel_messages` · `post_channel_message` ·
+`update_channel_message` and the upload target, and asks it at **every call**. The host reads the jobs file then
+(`jobOutputOf`: that job, that owner, not stopped by its project), so `cron output <name> none` ends it for a running
+turn too. The card keeps the job in `session.cronWork`, with whether the last turn did its work; another's turn does not
+end it. Words are steered into a running turn only when both may do the job's work or neither may; the rest wait for
+their own turn, in the order they came.
+
+`helpers/output-channel.ts` checks each call: a declared channel; one the owner can open now (a private channel, or any
+channel for a guest of the workspace: only as a member — asked again right before a file appears); replies and files
+only under the bot's own message, a change only to one that asks nothing; blocks that only show something (a button
+under the bot's name would be handled as the bot's own). It posts and shares once and never retries by itself: an answer
+that did not come, or Slack's own failure, is reported as *may have been posted*; a rate limit is a plain no. Names and
+permalinks are waited for 3 s at most. A file sent there is no artifact of the card (`elsewhere` in the reply): the
+card's readers need not be in that channel. What a project's owner lets in (`project-crons.ts` `revOf`) holds the
+channels, and the project's page names them.
 
 A message, a file or a link the model put in the thread while its turn runs makes that turn's open stream *overtaken*
 (`TurnSurface.noteInterleaved`): later words and the completion card go below it as posts, and a stream message that

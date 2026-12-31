@@ -121,6 +121,7 @@ export class ZRouter {
       threadTs: inv.threadTs ?? inv.channelId, // slash: no thread; use channel as placeholder.
       text,
       say: sayFn,
+      ...(inv.unsigned ? { unsigned: true } : {}),
     };
 
     try {

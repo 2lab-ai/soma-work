@@ -446,6 +446,16 @@ describe('SlackHandler — the dashboard’s follow-up queue controls', () => {
       expect(after.epoch).toBeGreaterThan(item.epoch);
     });
 
+    it('#1584: the new words are signed when their writer signed in, not by a viewer token that edits as the owner', async () => {
+      const signerAfter = async (ts: string, by: { actorUserId?: string }) => {
+        const item = park({ ts, text: '올려줘', saidBy: 'U_OWNER' } as any);
+        await act({ itemId: item.id, op: 'edit', epoch: item.epoch, text: '저 채널에도 올려줘', ...by });
+        return queue().get(SESSION_KEY, item.id)?.message.saidBy;
+      };
+      expect(await signerAfter('302.8', { actorUserId: 'U_OWNER' })).toBe('U_OWNER');
+      expect(await signerAfter('302.9', {})).toBeUndefined();
+    });
+
     it('only queued notes: a handed-over one keeps the words it was handed over with', async () => {
       const item = park({ ts: '302.2' });
       const claimed = queue().claimNext(SESSION_KEY);

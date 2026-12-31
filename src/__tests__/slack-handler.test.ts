@@ -2754,6 +2754,18 @@ describe('SlackHandler — #1082 goal-prefixed first message', () => {
     }
   });
 
+  it('#1584: a goal says when nobody the host knows set it', async () => {
+    const goalOf = async (event: Record<string, unknown>) => {
+      const { handler, fullSession } = buildGoalHarness({ handled: false, setGoalObjective: 'ship the feature' });
+      const sent = { user: 'U123', channel: 'C123', ts: '111.222', text: 'goal ship the feature', ...event };
+      await handler.handleMessage(sent as any, vi.fn().mockResolvedValue({ ts: 'msg139' }));
+      return fullSession.goal;
+    };
+    expect(await goalOf({ saidBy: 'U123' })).not.toHaveProperty('unsigned');
+    expect(await goalOf({ synthetic: true })).not.toHaveProperty('unsigned');
+    expect(await goalOf({})).toHaveProperty('unsigned', true);
+  });
+
   it('#1584: a cron job’s fire reaches the executor as that job’s work, and so does what goes on from it — nothing else', async () => {
     const { handler, handlerAny, fullSession, execute } = buildGoalHarness({ handled: false });
     let n = 0;
@@ -2771,16 +2783,17 @@ describe('SlackHandler — #1082 goal-prefixed first message', () => {
     expect(fullSession.cronWork).toEqual({ job: 'j1', now: true });
     expect(await jobOf({ synthetic: true, routeContext: { autoResume: true } })).toBe('j1');
     expect(await jobOf({ saidBy: 'U123' })).toBe('j1');
-    // A mail's turn does not, nor does it when a restart cut it; the goal after it is still the job's.
-    expect(await jobOf({ synthetic: true, routeContext: { hostTurn: true } })).toBeUndefined();
-    expect(await jobOf({ synthetic: true, routeContext: { autoResume: true } })).toBeUndefined();
-    const spent = { goalId: 'g', epoch: 0 };
-    expect(
-      await jobOf({ synthetic: true, routeContext: { goalContinuation: true, goalContinuationSpent: spent } }),
-    ).toBe('j1');
-    // A send nobody signed runs as the owner; nothing goes on from it as the job's.
-    expect(await jobOf({})).toBeUndefined();
-    expect(await jobOf({ synthetic: true, routeContext: { autoResume: true } })).toBeUndefined();
+    // A mail's turn does not, nor a send nobody signed (it runs as the owner), nor either of them once a restart cut it.
+    for (const other of [{ synthetic: true, routeContext: { hostTurn: true } }, {}]) {
+      expect(await jobOf(other)).toBeUndefined();
+      expect(await jobOf({ synthetic: true, routeContext: { autoResume: true } })).toBeUndefined();
+    }
+    // The goal after them is still the job's, unless nobody signed the goal.
+    fullSession.goal = { goalId: 'g', objective: 'o', status: 'active' };
+    const next = { synthetic: true, routeContext: { goalContinuation: true } };
+    expect(await jobOf(next)).toBe('j1');
+    fullSession.goal.unsigned = true;
+    expect(await jobOf(next)).toBeUndefined();
   });
 
   it("a dashboard send's ref (event.dashboardClientRef) reaches the executor; a plain message has none (#785)", async () => {
