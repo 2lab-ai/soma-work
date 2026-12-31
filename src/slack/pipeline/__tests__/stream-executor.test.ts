@@ -7392,6 +7392,13 @@ describe('prompt-too-long delivered as content triggers auto fallback compact (f
     }
   });
 
+  it('#1584: a turn that does a cron job’s work says so to the options, and its replay does it too', async () => {
+    const { session, slackContext } = await overflow('U_OWNER', { cronJobId: 'j1' }, false);
+    expect(slackContext).toMatchObject({ user: 'U_OWNER', cronJobId: 'j1' });
+    expect(session.fallbackCompactPendingEventContext).toMatchObject({ user: 'U_OWNER', cronJobId: 'j1' });
+    expect((await overflow('U_OWNER', {}, false)).slackContext).not.toHaveProperty('cronJobId');
+  });
+
   it('golden: any other card replays exactly as before this PR — as the owner, no mark, nothing new in the context', async () => {
     for (const extra of [{}, { actorUnknown: true }, { hostTurn: true }]) {
       const { session, slackContext } = await overflow('U_ADMIN', extra, false);

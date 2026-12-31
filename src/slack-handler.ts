@@ -117,6 +117,7 @@ import {
   rollbackWorkLogInstructionPoints,
   rollbackWorkLogPoints,
 } from './session/context-rollback';
+import { cronJobOfTurn, noteCronWork } from './session/cron-output';
 import {
   type ActionHandlerContext,
   ActionHandlers,
@@ -135,11 +136,11 @@ import {
   SessionUiManager,
   type SlackApiHelper,
   StatusReporter,
+  saidInSlack,
   ThreadPanel,
   TodoDisplayManager,
   ToolEventProcessor,
   ToolTracker,
-  withoutHostOnlyFields,
 } from './slack';
 import { AnswerNotKeptError } from './slack/actions/answer-not-kept';
 import {
@@ -1365,7 +1366,7 @@ export class SlackHandler {
       createAssistantContainer({
         logger: this.logger,
         // #854 — a door Slack events come in by besides EventRouter: the host-only fields are dropped here too.
-        handleMessage: (event, say) => this.handleMessage(withoutHostOnlyFields(event), say),
+        handleMessage: (event, say) => this.handleMessage(saidInSlack(event), say),
       }),
     );
 
@@ -3124,6 +3125,9 @@ export class SlackHandler {
     // (existing session WITH sessionId, reset mid-routing) is forced to defer
     // inside CommandRouter's new-remainder re-route. Synthetic turns never defer.
     const preRouteSession = this.claudeHandler.getSession?.(channel, originalThreadTs);
+    // #1584 — whose work the turn does, settled before anything can park it for a compaction: its replay carries it.
+    const cronJobId = cronJobOfTurn(event, preRouteSession);
+    if (cronJobId) event.routeContext = { ...event.routeContext, cronJobId };
     const deferSkillFire = !event.synthetic && (!preRouteSession || preRouteSession.sessionId === undefined);
 
     // Step 2: Route commands
@@ -3779,6 +3783,7 @@ export class SlackHandler {
       // The message is taken: its turn runs now (a host waiting on it — `onTurnAccepted` — hears so).
       this.noteTurnAccepted(event.channel, event.ts);
 
+      noteCronWork(event, sessionResult.session as ConversationSession);
       agentSession = this.createAgentSession(sessionResult, wrappedSay, {
         channel: activeChannel,
         threadTs: activeThreadTs,
@@ -3802,6 +3807,7 @@ export class SlackHandler {
         // Main parity — a synthetic turn that carries its user's own authority: their cron fire, their goal's
         // continuation, the resume of their turn a restart cut. A node card counts it as that user's turn.
         ownerOriginated: ownerOriginatedTurn(event),
+        cronJobId: event.routeContext?.cronJobId,
         literalPrompt,
         // #785: a dashboard send's ref — survives the text rewrites above (routed continuation,
         // follow-up prompt, directive remainder), so the panel still finds its own instruction.
@@ -4088,6 +4094,8 @@ export class SlackHandler {
       actorUnknown?: boolean;
       /** Main parity — a synthetic turn with its user's own authority (cron fire, goal continuation, resume). */
       ownerOriginated?: boolean;
+      /** #1584 — the cron job whose work the turn does. */
+      cronJobId?: string;
       /** The first turn's text is a goal objective — never an SDK slash command. */
       literalPrompt?: boolean;
       /** #785 — the dashboard send's ref (`event.dashboardClientRef`), recorded on its user turn. */
@@ -4176,6 +4184,7 @@ export class SlackHandler {
       hostTurn: context.hostTurn === true,
       actorUnknown: context.actorUnknown === true,
       ownerOriginated: context.ownerOriginated === true,
+      cronJobId: context.cronJobId,
       literalPrompt: context.literalPrompt === true,
       clientRef: context.clientRef,
       ...(context.promptNotice ? { promptNotice: context.promptNotice } : {}),
@@ -6846,11 +6855,14 @@ export class SlackHandler {
    *   card — the main MCP policy's user and admin bit were captured when its options were built,
    *   `ClaudeHandler.liveTurnSpeaker`). No turn running yet: the push is refused and the row waits for the turn to open
    *   (#956), where this is asked again. A handler that cannot say whom its turn runs as takes nothing (fail closed).
-   * A project's task: {@link projectTurnWaitsFor}. False on any other card: nothing changes there.
+   * A project's task: {@link projectTurnWaitsFor}. A cron job's work (#1584): `cronJobOfTurn`. False on any other card:
+   * nothing changes there.
    */
   private waitsForNextTurn(sessionKey: string, event: MessageEvent): boolean {
     const canonical = this.canonicalFollowupKey(sessionKey);
     const card = this.claudeHandler?.getSessionByKey?.(canonical);
+    // #1584 — a turn that does a cron job's work posts in the job's channels: only words that may do that work join it.
+    if (card?.cronWork && !cronJobOfTurn(event, card)) return true;
     if (!card?.nodePlacement) return this.projectTurnWaitsFor(canonical, card, event.user);
     if (
       Boolean(event.files?.length) ||
@@ -8689,7 +8701,7 @@ export class SlackHandler {
       text: SlackHandler.AUTO_COMPACT_CONTINUATION_TEXT,
       synthetic: true,
       skipDispatch: true,
-      routeContext: { skipAutoBotThread: true, hostTurn: true },
+      routeContext: { skipAutoBotThread: true, hostTurn: true, cardWake: 'turn' },
     };
     this.logger.info('Auto-compact stop: resuming the work (compacts first)', { sessionKey });
     void this.handleMessage(
@@ -11986,13 +11998,10 @@ export class SlackHandler {
       throw new Error('Session not found');
     }
     const actor = actorUserId || session.ownerId;
-    if (opts?.adminMode) {
-      await this.actionHandlers.handleDashboardChoiceAnswer(sessionKey, choiceId, label, question, actor, {
-        adminMode: true,
-      });
-    } else {
-      await this.actionHandlers.handleDashboardChoiceAnswer(sessionKey, choiceId, label, question, actor);
-    }
+    await this.actionHandlers.handleDashboardChoiceAnswer(sessionKey, choiceId, label, question, actor, {
+      ...(opts?.adminMode ? { adminMode: true } : {}),
+      ...(actorUserId ? { signedIn: true } : {}),
+    });
   }
 
   /** Handle multi-choice form submission from dashboard */
@@ -12007,11 +12016,10 @@ export class SlackHandler {
       throw new Error('Session not found');
     }
     const actor = actorUserId || session.ownerId;
-    if (opts?.adminMode) {
-      await this.actionHandlers.handleDashboardMultiChoiceAnswer(sessionKey, selections, actor, { adminMode: true });
-    } else {
-      await this.actionHandlers.handleDashboardMultiChoiceAnswer(sessionKey, selections, actor);
-    }
+    await this.actionHandlers.handleDashboardMultiChoiceAnswer(sessionKey, selections, actor, {
+      ...(opts?.adminMode ? { adminMode: true } : {}),
+      ...(actorUserId ? { signedIn: true } : {}),
+    });
   }
 
   /** Handle hero "Submit All Recommended" from dashboard (group-only one-click) */
@@ -12025,11 +12033,10 @@ export class SlackHandler {
       throw new Error('Session not found');
     }
     const actor = actorUserId || session.ownerId;
-    if (opts?.adminMode) {
-      await this.actionHandlers.handleDashboardSubmitRecommended(sessionKey, actor, { adminMode: true });
-    } else {
-      await this.actionHandlers.handleDashboardSubmitRecommended(sessionKey, actor);
-    }
+    await this.actionHandlers.handleDashboardSubmitRecommended(sessionKey, actor, {
+      ...(opts?.adminMode ? { adminMode: true } : {}),
+      ...(actorUserId ? { signedIn: true } : {}),
+    });
   }
 
   /**

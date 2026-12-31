@@ -182,6 +182,16 @@ describe('a project’s cron jobs', () => {
     expect((await call('POST', `${base}/crons/${id}/run`, {}, GUEST)).status).toBe(200);
     expect(runJob).toHaveBeenCalledWith(id, GUEST);
 
+    // The channels it posts in are part of what is let in, and of what its owner reads.
+    const target = storage.getAll()[0];
+    const [before] = await seen();
+    storage.updateJob(target.owner, target.name, { outputChannels: ['C0TEAM'] }, GUEST);
+    expect(storage.getAll()[0]).not.toHaveProperty('letIn');
+    const [after] = await seen();
+    expect(after).toMatchObject({ waits: true, outputs: ['C0TEAM'] });
+    expect((await call('POST', `${base}/crons/${id}/let-in`, { rev: before.rev })).status).toBe(409);
+    expect((await call('POST', `${base}/crons/${id}/let-in`, { rev: after.rev })).status).toBe(200);
+
     // And again when it changes.
     expect((await call('PATCH', `${base}/crons/${id}`, { expression: '* * * * *' }, GUEST)).body.waits).toBe(true);
     expect((await seen())[0].waits).toBe(true);

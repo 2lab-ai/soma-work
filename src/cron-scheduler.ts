@@ -88,6 +88,8 @@ export interface SyntheticMessageEvent {
     verbatimPrompt?: boolean;
     /** A host turn, never the user's answer. */
     hostTurn?: boolean;
+    /** #1584 — with `hostTurn`: the host's own word that the card goes on (`pipeline/types.ts`). */
+    cardWake?: 'work' | 'turn';
     /** Goal auto-continuation marker — never supersede a live turn (M2). */
     goalContinuation?: boolean;
     /**

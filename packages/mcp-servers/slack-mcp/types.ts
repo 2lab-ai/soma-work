@@ -10,11 +10,9 @@ export interface SlackMcpContext {
   sourceChannel?: string;
   /** Original thread ts before bot-initiated thread migration */
   sourceThreadTs?: string;
-  /** #1584 — set on a cron job's turn only: with it the channel tools are offered. */
-  output?: JobOutput;
 }
 
-/** #1584 — a cron job's turn, its owner speaking: the channels that owner declared on the job (may be none yet). */
+/** #1584 — a cron job whose work a turn does, and the channels its owner declared on it (may be none yet). */
 export interface JobOutput {
   job: string;
   owner: string;
@@ -37,6 +35,11 @@ export interface ThreadOutputPort {
 /** What the bot's process gives this server beside its settings (one instance per turn). */
 export interface SlackMcpHost {
   threadOutput?: ThreadOutputPort;
+  /**
+   * #1584 — on a turn that does a cron job's work only: with it the channel tools are offered. Asked at every call, for
+   * what the job may do then; undefined: nothing any more.
+   */
+  jobOutput?: () => JobOutput | undefined;
 }
 
 export interface ThreadMessage {

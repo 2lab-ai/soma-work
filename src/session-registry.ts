@@ -273,6 +273,8 @@ interface SerializedSession {
   userActions?: unknown;
   /** SSOT 2026-10-23 — the cron job that created the session, and a placeholder-title mark. */
   cronJob?: SessionCronJob;
+  /** #1584 — the cron job whose work goes on in it. */
+  cronWork?: ConversationSession['cronWork'];
   titleProvisional?: boolean;
   /** #810 — the model was told the display language (`<display-lang>`) in this SDK session. */
   displayLangTold?: boolean;
@@ -4252,6 +4254,7 @@ export class SessionRegistry {
           incidentRequest: session.incidentRequest,
           nodePlacement: session.nodePlacement,
           cronJob: session.cronJob,
+          cronWork: session.cronWork,
           titleProvisional: session.titleProvisional || undefined,
           // Always a boolean: only a file saved before #810 lacks it (see the load rule).
           displayLangTold: session.displayLangTold === true,
@@ -4878,6 +4881,9 @@ export class SessionRegistry {
           incidentResultOwedId:
             typeof serialized.incidentResultOwedId === 'string' ? serialized.incidentResultOwedId : undefined,
           cronJob: sanitizeCronJob(serialized.cronJob),
+          cronWork: serialized.cronWork?.job
+            ? { job: String(serialized.cronWork.job), now: serialized.cronWork.now === true }
+            : undefined,
           titleProvisional: serialized.titleProvisional === true ? true : undefined,
           // A session saved before the mark existed (#810) was told on its first prompt if it has an SDK session.
           displayLangTold:

@@ -19,9 +19,9 @@ let dir: string;
 let storage: CronStorage;
 let handler: CronCommandHandler;
 const job = () => storage.getAll()[0];
-async function type(text: string, user = 'U_ALICE'): Promise<string> {
+async function type(text: string, user = 'U_ALICE', over: object = {}): Promise<string> {
   const say = vi.fn().mockResolvedValue({ ts: '1' });
-  await handler.execute({ user, channel: 'C123', threadTs: 't', text, say } as never);
+  await handler.execute({ user, channel: 'C123', threadTs: 't', text, say, ...over } as never);
   return say.mock.calls.map((c) => c[0].text ?? '').join('\n');
 }
 
@@ -73,6 +73,21 @@ describe('cron output', () => {
     expect(job().editedByOther).toBe(true);
   });
 
+  it('is not taken from a send nobody signed, which runs as the owner', async () => {
+    expect(await type('cron output report C0AAA', 'U_ALICE', { unsigned: true })).toContain('Slack');
+    expect(job()).not.toHaveProperty('outputChannels');
+  });
+
+  it('takes ten channels at most, and a longer list in the jobs file still fits its card', async () => {
+    const ids = Array.from({ length: 400 }, (_, i) => `C0${String(i).padStart(9, '0')}`);
+    expect(await type(`cron output report ${ids.slice(0, 11).join(' ')}`)).toContain('10');
+    expect(job()).not.toHaveProperty('outputChannels');
+    storage.updateJob('U_ALICE', 'report', { outputChannels: ids }, 'U_ALICE');
+    const card = JSON.stringify(buildCronCard({ jobs: storage.getAll(), isAdmin: false }).blocks);
+    expect(card).toContain(`<#${ids[0]}>`);
+    expect(card).toContain('외 390개');
+  });
+
   it('shows on the job’s card', async () => {
     await type('cron output report C0AAA');
     expect(JSON.stringify(buildCronCard({ jobs: storage.getAll(), isAdmin: false }).blocks)).toContain('<#C0AAA>');
@@ -98,6 +113,10 @@ describe('the storage', () => {
     storage.updateJob('U_ALICE', 'report', { prompt: 'new' }, 'U_ALICE');
     expect(job().outputChannels).toEqual(['C0AAA']);
     storage.updateJob('U_ALICE', 'report', { outputChannels: ['C0AAA'] }, 'U_ADMIN');
+    expect(job()).not.toHaveProperty('editedByOther');
+    // A list is what it holds, in whatever order it was said.
+    await type('cron output report C0CCC C0AAA');
+    storage.updateJob('U_ALICE', 'report', { outputChannels: ['C0AAA', 'C0CCC', 'C0AAA'] }, 'U_ADMIN');
     expect(job()).not.toHaveProperty('editedByOther');
   });
 });

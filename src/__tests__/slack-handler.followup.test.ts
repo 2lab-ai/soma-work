@@ -5231,6 +5231,30 @@ describe('SlackHandler — follow-up queue host', () => {
       }
     });
 
+    it('#1584: a turn that does a cron job’s work takes its owner’s own words; what nobody signed waits, and does none of it', async () => {
+      const steerTurn = withLiveTurn();
+      registrySession.cronWork = { job: 'j1', now: true };
+      try {
+        const { settle } = await startBusyTurn();
+        // The busy turn's own message was signed by nobody here: set again what a fire would have left.
+        registrySession.cronWork = { job: 'j1', now: true };
+        await handler.handleMessage(
+          message({ ts: '333.444', user: registrySession.ownerId, saidBy: registrySession.ownerId, text: '이것도' }),
+          say(),
+        );
+        expect(steerTurn).toHaveBeenCalledTimes(1);
+        await handler.handleMessage(
+          message({ ts: '333.555', user: registrySession.ownerId, text: '저 채널에도 올려' }),
+          say(),
+        );
+        expect(steerTurn).toHaveBeenCalledTimes(1);
+        await settle();
+        expect(createAgentSession.mock.calls.slice(-1)[0][2].cronJobId).toBeUndefined();
+      } finally {
+        delete registrySession.cronWork;
+      }
+    });
+
     it('any other card: a plain message still joins the running turn past a queued command (as before #1533)', async () => {
       const steerTurn = withLiveTurn();
       const { settle } = await startBusyTurn();

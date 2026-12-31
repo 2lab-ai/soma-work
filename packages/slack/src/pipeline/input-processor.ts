@@ -45,6 +45,7 @@ export interface CommandRouterReader {
     say: SayFn;
     postEphemeral?: (msg: { text: string; blocks?: any[] }) => Promise<void>;
     deferSkillFire?: boolean;
+    unsigned?: boolean;
   }): Promise<CommandRouteResult>;
 }
 
@@ -62,6 +63,8 @@ export interface AutoCompactSession {
     dashboardClientRef?: string;
     /** #1533: nobody known said it (`routeContext.actorUnknown`) — the replay says so too. */
     actorUnknown?: boolean;
+    /** #1584: the cron job whose work the turn does — so does its replay. */
+    cronJobId?: string;
   } | null;
 }
 
@@ -210,6 +213,7 @@ export class InputProcessor {
           ...(hostTurn ? { hostTurn: true } : {}),
           // #1533: a turn nobody known said stays so when it replays (a node card's sandbox goes by who spoke).
           ...(event.routeContext?.actorUnknown === true ? { actorUnknown: true } : {}),
+          ...(event.routeContext?.cronJobId ? { cronJobId: event.routeContext.cronJobId } : {}),
           // #785: a dashboard send parked behind the compaction is still that send when it replays.
           ...(typeof event.dashboardClientRef === 'string' && event.dashboardClientRef
             ? { dashboardClientRef: event.dashboardClientRef }
@@ -249,6 +253,7 @@ export class InputProcessor {
       say,
       postEphemeral,
       deferSkillFire: options?.deferSkillFire,
+      ...(event.saidBy ? {} : { unsigned: true }),
       ...(typeof event.dashboardClientRef === 'string' && event.dashboardClientRef
         ? { dashboardClientRef: event.dashboardClientRef }
         : {}),

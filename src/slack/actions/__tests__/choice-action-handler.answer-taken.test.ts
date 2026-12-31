@@ -122,6 +122,25 @@ describe('ChoiceActionHandler — recorded, handed on, then drawn (#1474)', () =
     await answering;
   });
 
+  it('#1584: an answer says whose it is — a click’s, a signed-in person’s, and nobody’s for a viewer token', async () => {
+    const saidBy = async (answer: () => Promise<unknown>) => {
+      messageHandler.mockClear();
+      Object.assign(session, {
+        activityState: 'waiting',
+        actionPanel: { waitingForChoice: true, choiceMessageTs: 'q-ts', pendingQuestion: QUESTION },
+      });
+      const answering = answer();
+      slackWrite.release();
+      await answering;
+      return messageHandler.mock.calls[0][0].saidBy;
+    };
+    const fromDashboard = (opts?: { signedIn?: boolean; adminAnswer?: boolean }) =>
+      handler.handleChoiceFromDashboard(KEY, '1', '진행', QUESTION.question, 'U1', opts);
+    expect(await saidBy(() => handler.handleUserChoice(button('1')))).toBe('U1');
+    expect(await saidBy(() => fromDashboard({ signedIn: true }))).toBe('U1');
+    expect(await saidBy(() => fromDashboard())).toBeUndefined();
+  });
+
   it('a dashboard answer: the same', async () => {
     const answering = handler.handleChoiceFromDashboard(KEY, '2', '중단', QUESTION.question, 'U1');
     await Promise.resolve();

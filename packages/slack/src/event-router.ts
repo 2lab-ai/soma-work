@@ -367,6 +367,8 @@ export const HOST_ONLY_EVENT_FIELDS = [
   'questionAnswer',
   'projectId',
   'taskTitle',
+  'cron',
+  'saidBy',
 ] as const;
 
 /**
@@ -376,8 +378,9 @@ export const HOST_ONLY_EVENT_FIELDS = [
  * first turn onto — its owner's own, checked at the gate) and `mainFallback` (the line handing back a node card's request
  * when the card fell back to main, review round 2 of #1571) and (#1665) `cronRunsOnNode` (a cron job opted into the
  * node: its fire's new card follows the owner's default run location), `cronLetInBy` (who let a cron job work in a
- * project that is not its owner's) and `projectLetInBy` (the same for what someone wrote in a project's chat). A Slack
- * event never carries them; one that did is not trusted (review R1).
+ * project that is not its owner's), `projectLetInBy` (the same for what someone wrote in a project's chat) and (#1584)
+ * `cronJobId` (the cron job whose work a turn does) and `cardWake` (the host's word that a card's own work goes on). A
+ * Slack event never carries them; one that did is not trusted (review R1).
  */
 export const HOST_ONLY_ROUTE_FIELDS = [
   'adminModeInstruction',
@@ -387,6 +390,8 @@ export const HOST_ONLY_ROUTE_FIELDS = [
   'cronRunsOnNode',
   'cronLetInBy',
   'projectLetInBy',
+  'cronJobId',
+  'cardWake',
 ] as const;
 
 /** The event without the host-only fields (the same object when it has none). */
@@ -404,6 +409,12 @@ export function withoutHostOnlyFields<T extends object>(event: T): T {
     copy.routeContext = cleaned;
   }
   return copy as T;
+}
+
+/** #1584 — an event as a Slack door hands it on: without what only the host sets, and said by whom Slack names. */
+export function saidInSlack<T extends { user?: string }>(event: T): T & { saidBy?: string } {
+  const own: T & { saidBy?: string } = withoutHostOnlyFields(event);
+  return own?.user ? { ...own, saidBy: own.user } : own;
 }
 
 export class EventRouter {
@@ -424,7 +435,7 @@ export class EventRouter {
     // #854 — the one door Slack events come in by: fields only the host sets are never taken from one.
     const handle = messageHandler;
     this.hostHandler = messageHandler;
-    this.messageHandler = (event, say) => handle(withoutHostOnlyFields(event), say);
+    this.messageHandler = (event, say) => handle(saidInSlack(event), say);
     if (deps.commandDeps) {
       this.commandRouter = eventRouterProviders.createCommandRouterPort(deps.commandDeps);
       this.zRouter = new ZRouter({ commandRouter: this.commandRouter });
@@ -479,6 +490,8 @@ export class EventRouter {
       actorUnknown?: boolean;
       /** #1533 — a node card's replay admitted for exactly its words (`replay-admission.ts`), carried as it is. */
       admittedReplay?: string;
+      /** #1584 — the cron job whose work the parked turn does. */
+      cronJobId?: string;
     },
     text: string,
     opts?: { compactRedispatch?: boolean },
@@ -495,6 +508,7 @@ export class EventRouter {
       // #1533 (review R1 · R2 of #1553): a node card's emergency /compact replay runs as the person who sent the
       // overflowed turn — a turn the gate already let through; the stash's admission binds it to those very words.
       ...(ctx.admittedReplay ? { admittedReplay: ctx.admittedReplay } : {}),
+      ...(ctx.cronJobId ? { cronJobId: ctx.cronJobId } : {}),
     };
     const syntheticEvent = {
       type: 'message',

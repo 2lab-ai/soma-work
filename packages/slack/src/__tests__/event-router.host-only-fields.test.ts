@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { withoutHostOnlyFields } from '../event-router';
+import { saidInSlack, withoutHostOnlyFields } from '../event-router';
 
 /**
  * A field only the host sets (the dashboard launcher) is never trusted on a Slack event: the router
@@ -54,6 +54,26 @@ describe('withoutHostOnlyFields', () => {
       routeContext: { admittedReplay: true, verbatimPrompt: true },
     }) as Record<string, any>;
     expect(clean.routeContext).toEqual({ verbatimPrompt: true });
+  });
+
+  // #1584 — these say whose work a turn does, and a cron job's turn posts in the job's channels: host-only.
+  it('a Slack event is said by whom Slack names, and cannot pass itself off as a cron job’s turn', () => {
+    const claimed = {
+      user: 'U_OTHER',
+      channel: 'C1',
+      ts: '1.1',
+      saidBy: 'U_OWNER',
+      cron: { jobId: 'j1', jobName: 'report' },
+      routeContext: { cronJobId: 'j1', cardWake: true },
+    };
+    expect(saidInSlack(claimed)).toEqual({
+      user: 'U_OTHER',
+      saidBy: 'U_OTHER',
+      channel: 'C1',
+      ts: '1.1',
+      routeContext: {},
+    });
+    expect(claimed.saidBy).toBe('U_OWNER'); // the caller's object is not mutated
   });
 
   it('an event with none of them is returned as is', () => {

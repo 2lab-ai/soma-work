@@ -6,6 +6,7 @@ import {
   isRunAllowed,
   isValidCronExpression,
   isValidCronName,
+  MAX_OUTPUT_CHANNELS,
 } from 'somalib/cron/cron-storage';
 import { isAdminUser } from '../../admin-utils';
 import { getActiveCronScheduler } from '../../cron-scheduler';
@@ -398,6 +399,15 @@ export class CronCommandHandler implements CommandHandler {
    * tools cannot say it, so an instruction it read somewhere cannot send a job's output to another channel.
    */
   private async changeOutputChannels(ctx: CommandContext, args: string[]): Promise<void> {
+    // It widens where a job may read and post: the words of a person the host knows, not of whoever holds the
+    // dashboard's shared viewer token (such a send runs as the card's owner).
+    if (ctx.unsigned) {
+      await ctx.say({
+        text: '❌ `cron output` 은 로그인한 사람의 말로만 바꿉니다. Slack에서 입력하거나 대시보드에 Slack으로 로그인해 주세요.',
+        thread_ts: ctx.threadTs,
+      });
+      return;
+    }
     const { name, rest, owner } = splitOwnerArg(args);
     const clear = rest.length === 1 && ['none', '없음'].includes(rest[0].toLowerCase());
     const channels = clear ? [] : [...new Set(rest.map(channelIdOf))];
@@ -406,6 +416,10 @@ export class CronCommandHandler implements CommandHandler {
         text: '사용법: `cron output <name> <#채널> [<#채널> …]` (또는 채널 ID) · 비우기: `cron output <name> none`',
         thread_ts: ctx.threadTs,
       });
+      return;
+    }
+    if (channels.length > MAX_OUTPUT_CHANNELS) {
+      await ctx.say({ text: `❌ 게시 채널은 ${MAX_OUTPUT_CHANNELS}개까지입니다.`, thread_ts: ctx.threadTs });
       return;
     }
     const resolved = this.resolveJob(ctx, name, owner);

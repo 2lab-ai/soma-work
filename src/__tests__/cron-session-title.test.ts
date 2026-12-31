@@ -73,6 +73,7 @@ describe('provisional (cron job-name) titles', () => {
     session.title = 'nightly-qa';
     session.titleProvisional = true;
     session.cronJob = { id: 'job-1', name: 'nightly-qa' };
+    session.cronWork = { job: 'job-2', now: true };
     writer.saveSessions();
 
     const reader = new SessionRegistry();
@@ -80,6 +81,8 @@ describe('provisional (cron job-name) titles', () => {
     const restored = reader.getSession('C1', '100.004');
 
     expect(restored?.cronJob).toEqual({ id: 'job-1', name: 'nightly-qa' });
+    // #1584 — the turn a restart cut goes on with the job whose work it did.
+    expect(restored?.cronWork).toEqual({ job: 'job-2', now: true });
     expect(restored?.titleProvisional).toBe(true);
   });
 

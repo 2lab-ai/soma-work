@@ -1256,6 +1256,8 @@ async function start() {
             // #1533 — on a node card, a send with no signed-in actor runs as the owner but is marked `actorUnknown`
             // (no owner's sandbox-off for it); any other card's route context is as before #1533.
             ...(route ? { routeContext: route } : {}),
+            // #1584 — the sender's own words, signed: not the host's, nor an order the project's chat wrote for them.
+            ...(actorUserId && !extra.hostTurn && !extra.projectOrder ? { saidBy: actorUserId } : {}),
           } as any,
           dashboardSay,
         );
@@ -2573,7 +2575,7 @@ async function start() {
           // The host's own text, never a command: verbatim skips command routing, so a skill named in the wake is
           // not called again (live 2026-11-16 — the router ran the environment skill a second time). A host turn,
           // never the user's answer.
-          routeContext: { skipAutoBotThread: true, verbatimPrompt: true, hostTurn: true },
+          routeContext: { skipAutoBotThread: true, verbatimPrompt: true, hostTurn: true, cardWake: 'work' },
         });
       },
       logger,
@@ -2667,7 +2669,7 @@ async function start() {
           text,
           synthetic: true,
           skipDispatch: true,
-          routeContext: { skipAutoBotThread: true, verbatimPrompt: true, hostTurn: true },
+          routeContext: { skipAutoBotThread: true, verbatimPrompt: true, hostTurn: true, cardWake: 'work' },
         });
       },
       logger,

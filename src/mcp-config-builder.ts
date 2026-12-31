@@ -12,7 +12,7 @@ import {
   type PermissionAdviceRequest,
   type PermissionRequestContext,
 } from '@soma/mcp-server-permission';
-import type { JobOutput, SlackMcpContext, SlackMcpHost } from '@soma/mcp-server-slack-mcp';
+import type { SlackMcpContext, SlackMcpHost } from '@soma/mcp-server-slack-mcp';
 import type { ThreadOutput } from '@soma/slack/thread-output';
 import type { ModelCommandContext } from 'somalib/model-commands/types';
 import {
@@ -301,8 +301,10 @@ export interface SlackContext {
   actorUnknown?: boolean;
   /** The project this turn works in, when its speaker may instruct all of it: a cron job made here works there too. */
   cronProjectId?: string;
-  /** #1584 — this turn is a cron job's, its owner speaking: the channels slack-mcp reads and posts in for it. */
-  jobOutput?: JobOutput;
+  /** #1584 — the cron job whose work this turn does. */
+  cronJobId?: string;
+  /** #1584 — what that job may do now: the channels slack-mcp reads and posts in for it. */
+  jobOutput?: SlackMcpHost['jobOutput'];
   /** This turn is a project's task: it runs in the sandbox whatever its speaker's switch says (`sandboxOffFor`). */
   projectTask?: true;
   /**
@@ -731,12 +733,14 @@ export class McpConfigBuilder {
     };
   }
 
-  /** This turn's way to its thread: the host's sender, told whose conversation it speaks in. */
+  /** This turn's way to its thread (the host's sender, told whose conversation it speaks in) and to its job's channels. */
   private slackMcpHost(slackContext: SlackContext): SlackMcpHost {
     const output = this.threadOutput;
-    if (!output) return {};
-    const { conversationId, channel, threadTs } = slackContext;
+    const { conversationId, channel, threadTs, jobOutput } = slackContext;
+    const job = jobOutput ? { jobOutput } : {};
+    if (!output) return job;
     return {
+      ...job,
       threadOutput: {
         send: (message) =>
           output.send({
@@ -772,9 +776,6 @@ export class McpConfigBuilder {
     }
     if (slackContext.sourceChannel) {
       threadContext.sourceChannel = slackContext.sourceChannel;
-    }
-    if (slackContext.jobOutput) {
-      threadContext.output = slackContext.jobOutput;
     }
 
     // #1074 — an upload's comment says its version: the session's artifact index (read only) and the

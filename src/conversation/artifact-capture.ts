@@ -23,6 +23,9 @@
  * id; there a result pairs with the pending call of the same display name, else
  * the oldest pending one).
  *
+ * #1584 — a file a cron job's turn sent to one of the job's output channels (`channel` in the call, `elsewhere` in the
+ * reply) is none of this: who reads the card need not be in that channel. Not listed, no bytes kept, live or backfilled.
+ *
  * RN-7 (#1538, R9) — a node card's file is on its node, at a path of the node: its bytes come from there (the host's
  * snapshot source, `setArtifactSnapshotSource` — installed with both remote-node switches on), never from whatever
  * file this host has at the same path. A node that cannot give them leaves the artifact listed without bytes.
@@ -64,6 +67,8 @@ interface PendingUpload {
   title?: string;
   /** #1074 — the model's `artifact_key`. */
   key?: string;
+  /** #1584 — it goes to another channel. Kept in line all the same: its result is matched to it, not to the next one. */
+  elsewhere?: boolean;
   snapshot: Promise<ArtifactSnapshot | null | 'later'>;
 }
 
@@ -182,6 +187,7 @@ function pendingFromCall(entry: CaptureEntry, input: Record<string, unknown> | n
     displayName: str(input?.filename) ?? (filePath ? path.basename(filePath) : ''),
     title: str(input?.title),
     key: str(input?.artifact_key),
+    ...(input?.channel !== undefined ? { elsewhere: true } : {}),
   };
 }
 
@@ -231,6 +237,7 @@ function uploadReply(entry: CaptureEntry) {
     url: str(reply?.url),
     size: typeof reply?.size === 'number' ? reply.size : undefined,
     sha256: str(reply?.sha256),
+    elsewhere: reply?.elsewhere === true,
   };
 }
 
@@ -253,7 +260,8 @@ export function captureArtifactFromWorkLog(
 
     if (entry.kind === 'tool' && entry.tool && UPLOAD_TOOL.test(entry.tool)) {
       const call = pendingFromCall(entry, parseJsonObject(entry.raw));
-      const pending: PendingUpload = { ...call, snapshot: snapshotOf(conversationId, call.filePath, store) };
+      const snapshot = call.elsewhere ? Promise.resolve(null) : snapshotOf(conversationId, call.filePath, store);
+      const pending: PendingUpload = { ...call, snapshot };
       const queue = pendingByConversation.get(conversationId) ?? [];
       queue.push(pending);
       if (queue.length > MAX_PENDING) {
@@ -269,6 +277,7 @@ export function captureArtifactFromWorkLog(
       const queue = pendingByConversation.get(conversationId) ?? [];
       const pending = takeMatching(queue, entry.tool, entry.toolUseId, reply.filename);
       if (queue.length === 0) pendingByConversation.delete(conversationId);
+      if (reply.elsewhere || pending?.elsewhere) return Promise.resolve();
       // #1074 r2 — results record one after another, in the order they arrived: a slow snapshot of the first upload
       // must not let the second become the earlier version of the same artifact.
       const prev = recordChains.get(conversationId) ?? Promise.resolve();
@@ -368,7 +377,7 @@ export function backfillArtifactsFromWorkLog(
           }
           const reply = uploadReply({ ...e, raw });
           const call = takeMatching(pending, e.tool, undefined, reply.filename);
-          if (!reply.ok) continue;
+          if (!reply.ok || reply.elsewhere || call?.elsewhere) continue;
           // RN-7 — a node card's upload: its bytes from its node, never this host's file at that path. Its node reads
           // not up yet (review R1 of #1611, F4): the backfill stops here, unmarked, and runs again on a later read.
           const fromNode = await nodeSnapshot(conversationId, call?.filePath, store);

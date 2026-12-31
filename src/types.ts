@@ -537,6 +537,12 @@ export interface ConversationSession {
    */
   cronJob?: SessionCronJob;
   /**
+   * #1584 — the cron job (its id) whose work goes on here: the last fire's, until someone else's instruction is what the
+   * card works on (`src/session/cron-output.ts` `noteCronWork`). `now`: the last turn did that work. Persisted: a turn a
+   * restart cut goes on with it.
+   */
+  cronWork?: { job: string; now: boolean };
+  /**
    * The title is a placeholder (the cron job name) that the first clear title
    * — the turn summary or a linked issue/PR — may replace (T2). Any explicit
    * title write clears it.
@@ -988,6 +994,8 @@ export interface ConversationSession {
     actorUnknown?: boolean;
     /** #1533 — a node card's replay admitted for exactly its words (`@soma/slack/replay-admission`). */
     admittedReplay?: string;
+    /** #1584 — the cron job whose work the overflowed turn did. */
+    cronJobId?: string;
   } | null;
   // Wall-clock ms of the last transcript empty-text-block repair attempt
   // (proactive at fallback-compact arming, or reactive on a content-shaped
@@ -1012,6 +1020,8 @@ export interface ConversationSession {
     dashboardClientRef?: string;
     /** #1533 — nobody known said it (`routeContext.actorUnknown`): the replay says so too. */
     actorUnknown?: boolean;
+    /** #1584 — the cron job whose work the turn does. */
+    cronJobId?: string;
   } | null;
   // Deferred post-compact re-dispatch queue (arrival order, one entry per
   // author burst). `postCompactCompleteIfNeeded` promotes
@@ -1031,6 +1041,7 @@ export interface ConversationSession {
       verbatimPrompt?: boolean;
       hostTurn?: boolean;
       actorUnknown?: boolean;
+      cronJobId?: string;
     };
     text: string;
   }> | null;

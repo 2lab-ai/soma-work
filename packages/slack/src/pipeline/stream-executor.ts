@@ -724,6 +724,8 @@ interface StreamExecutorDeps {
       actorUnknown?: boolean;
       /** #1533 — a node card's replay admitted for exactly its words (`replay-admission.ts`). */
       admittedReplay?: string;
+      /** #1584 — the cron job whose work the parked turn does. */
+      cronJobId?: string;
     },
     text: string,
     opts?: { compactRedispatch?: boolean },
@@ -839,6 +841,8 @@ interface StreamExecuteParams {
    * not "nobody known": a node card runs it as that user's own turn.
    */
   ownerOriginated?: boolean;
+  /** #1584 — the cron job whose work this turn does (`src/session/cron-output.ts` `cronJobOfTurn`). */
+  cronJobId?: string;
   /**
    * The text is a goal objective dispatched as the goal's opening turn: never
    * forward it to the SDK as a local slash command, whatever it starts with.
@@ -2204,6 +2208,8 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         // known actor run as the owner without the owner having said them. A node card's only (its sandbox goes by
         // the speaker); any other card's context is as before.
         ...(isNodeCard(session) && actorUnknownOf(params) ? { actorUnknown: true } : {}),
+        // #1584 — the turn may post in this job's output channels.
+        ...(params.cronJobId ? { cronJobId: params.cronJobId } : {}),
         // `.prd/47` — read and attached by the handler as the turn opens (paths only here).
         ...(openingAudio.length > 0 ? { audioInput: openingAudio } : {}),
       };
@@ -3868,6 +3874,8 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
         // the admin's (a node card's sandbox goes by who spoke), a turn nobody known said stays so.
         (error as any).failedTurnUser = user;
         if (actorUnknownOf(params)) (error as any).failedTurnActorUnknown = true;
+        // #1584 — and for the same cron job.
+        if (params.cronJobId) (error as any).failedTurnCronJobId = params.cronJobId;
       }
       // The reason was set by `RequestCoordinator.abortSession(reason)` —
       // `controller.abort(reason)` surfaces it on `signal.reason`. Used by
@@ -5352,6 +5360,9 @@ Read 가능한 파일(텍스트, 코드, PDF, 이미지 등)이 첨부된 메시
           ts: replayTs,
           ...(failedTurnLiteral ? { verbatimPrompt: true } : {}),
           ...(failedTurnActorUnknown ? { actorUnknown: true } : {}),
+          ...(typeof (error as any)?.failedTurnCronJobId === 'string'
+            ? { cronJobId: (error as any).failedTurnCronJobId as string }
+            : {}),
           ...(failedTurnUser !== null && failedTurnUser !== session.ownerId
             ? {
                 admittedReplay: replayAdmission({

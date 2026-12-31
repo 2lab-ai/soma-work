@@ -2754,6 +2754,35 @@ describe('SlackHandler — #1082 goal-prefixed first message', () => {
     }
   });
 
+  it('#1584: a cron job’s fire reaches the executor as that job’s work, and so does what goes on from it — nothing else', async () => {
+    const { handler, handlerAny, fullSession, execute } = buildGoalHarness({ handled: false });
+    let n = 0;
+    const jobOf = async (event: Record<string, unknown>) => {
+      execute.mockClear();
+      const sent = { user: 'U123', channel: 'C123', thread_ts: '111.222', ts: `111.40${n++}`, text: '글', ...event };
+      await handler.handleMessage(sent as any, vi.fn().mockResolvedValue({ ts: 'msg140' }));
+      expect(execute).toHaveBeenCalledTimes(1);
+      return execute.mock.calls[0][0].cronJobId;
+    };
+    const fire = { synthetic: true, skipDispatch: true, cron: { jobId: 'j1', jobName: 'report' } };
+    expect(await jobOf({ ...fire, routeContext: { cronFire: true } })).toBe('j1');
+    // Before anything that may park the turn for a compaction: its replay is made of what this call saw.
+    expect(handlerAny.inputProcessor.routeCommand.mock.calls[0][0].routeContext).toMatchObject({ cronJobId: 'j1' });
+    expect(fullSession.cronWork).toEqual({ job: 'j1', now: true });
+    expect(await jobOf({ synthetic: true, routeContext: { autoResume: true } })).toBe('j1');
+    expect(await jobOf({ saidBy: 'U123' })).toBe('j1');
+    // A mail's turn does not, nor does it when a restart cut it; the goal after it is still the job's.
+    expect(await jobOf({ synthetic: true, routeContext: { hostTurn: true } })).toBeUndefined();
+    expect(await jobOf({ synthetic: true, routeContext: { autoResume: true } })).toBeUndefined();
+    const spent = { goalId: 'g', epoch: 0 };
+    expect(
+      await jobOf({ synthetic: true, routeContext: { goalContinuation: true, goalContinuationSpent: spent } }),
+    ).toBe('j1');
+    // A send nobody signed runs as the owner; nothing goes on from it as the job's.
+    expect(await jobOf({})).toBeUndefined();
+    expect(await jobOf({ synthetic: true, routeContext: { autoResume: true } })).toBeUndefined();
+  });
+
   it("a dashboard send's ref (event.dashboardClientRef) reaches the executor; a plain message has none (#785)", async () => {
     const { handler, execute } = buildGoalHarness({ handled: false });
     await handler.handleMessage(

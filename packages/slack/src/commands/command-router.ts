@@ -21,6 +21,11 @@ export interface CommandContext {
    * fall back to `say`.
    */
   postEphemeral?: PostEphemeralFn;
+  /**
+   * #1584 — nobody the host knows said it: a dashboard send with no signed-in sender, run as the card's owner. A command
+   * that widens what the owner's jobs may do asks for more.
+   */
+  unsigned?: boolean;
   /** #785 — the dashboard send this command came from: a re-dispatch it causes records the ref. */
   dashboardClientRef?: string;
   /**

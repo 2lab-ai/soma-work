@@ -437,8 +437,10 @@ export async function buildStreamOptions(
       projectTurn && slackContext && projectVault().mayInstruct(projectTurn.project, slackContext.user)
         ? projectTurn.project.id
         : undefined;
-    // #1584 — in a cron job's thread, its owner speaking: slack-mcp also posts to the channels declared on the job.
-    const jobOutput = jobOutputOf(session, slackContext?.user);
+    // #1584 — a turn that does a cron job's work: slack-mcp also posts to the channels declared on the job, and asks
+    // at every call what they are then.
+    const { cronJobId, user: jobSpeaker } = slackContext ?? {};
+    const jobOutput = cronJobId ? () => jobOutputOf(cronJobId, jobSpeaker) : undefined;
     const mcpSlackContext = slackContext && {
       ...slackContext,
       ...(session?.conversationId ? { conversationId: session.conversationId } : {}),

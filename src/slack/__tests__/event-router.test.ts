@@ -136,6 +136,17 @@ describe('EventRouter', () => {
       expect(vi.mocked(mockMessageHandler).mock.calls[0][0]).not.toHaveProperty('routeContext');
     });
 
+    it('#1584: replays a turn that does a cron job’s work as one, and as nobody’s own words', async () => {
+      await router.dispatchPendingUserMessage(
+        { channel: 'C123', threadTs: '111.222', user: 'U123', ts: '111.334', hostTurn: true, cronJobId: 'j1' },
+        '예약 작업',
+        { compactRedispatch: true },
+      );
+      const [replayed] = vi.mocked(mockMessageHandler).mock.calls[0];
+      expect(replayed).toHaveProperty('routeContext', { compactRedispatch: true, hostTurn: true, cronJobId: 'j1' });
+      expect(replayed).not.toHaveProperty('saidBy');
+    });
+
     it('#1533 (review R1 of #1553): replays a turn with no known speaker as one — routeContext.actorUnknown', async () => {
       await router.dispatchPendingUserMessage(
         { channel: 'C123', threadTs: '111.222', user: 'U123', ts: '111.334', actorUnknown: true },
@@ -223,7 +234,7 @@ describe('EventRouter', () => {
 
       await messageHandler({ message: mockMessage, say: mockSay });
 
-      expect(mockMessageHandler).toHaveBeenCalledWith(mockMessage, mockSay);
+      expect(mockMessageHandler).toHaveBeenCalledWith({ ...mockMessage, saidBy: 'U123' }, mockSay);
     });
 
     it('should ignore non-DM messages', async () => {

@@ -242,6 +242,28 @@ describe('host turns stay host turns through the replay queue', () => {
   });
 });
 
+// #1584: only a turn that does a cron job's work posts in the job's channels. The owner's own words and a send nobody
+// signed both run as the owner; merged, the second would do what the first may.
+describe('what does a cron job’s work stays apart from what does none', () => {
+  const own = { channel: 'C1', threadTs: 'T1', user: 'U1', ts: '1.0', cronJobId: 'j1' };
+  const nobodys = { channel: 'C1', threadTs: 'T1', user: 'U1', ts: '2.0' };
+
+  it('in the queue, and against the intercepted message', () => {
+    const s: CompactStateSession = {};
+    stashUserMessageDuringCompaction(s, own, '올려줘');
+    stashUserMessageDuringCompaction(s, { ...own, ts: '1.5' }, '지금');
+    stashUserMessageDuringCompaction(s, nobodys, '저기에도');
+    expect(s.compactPendingDispatches).toEqual([
+      { ctx: own, text: '올려줘\n지금' },
+      { ctx: nobodys, text: '저기에도' },
+    ]);
+    const t: CompactStateSession = { pendingUserText: '올려줘', pendingEventContext: own };
+    stashUserMessageDuringCompaction(t, nobodys, '저기에도');
+    expect(t.pendingUserText).toBe('올려줘');
+    expect(t.compactPendingDispatches).toEqual([{ ctx: nobodys, text: '저기에도' }]);
+  });
+});
+
 // #1533 (review R1 of #1553): a turn whose speaker is not known (a dashboard send with no signed-in actor, run as the
 // owner) keeps saying so through the replay — merged with the owner's own words, one of them would run as the other.
 describe('a turn with no known speaker stays so through the replay queue', () => {

@@ -37,6 +37,8 @@ export interface CompactDispatchPayload {
     dashboardClientRef?: string;
     /** #1533: nobody known said it (`routeContext.actorUnknown`) — the replay says so too. */
     actorUnknown?: boolean;
+    /** #1584: the cron job whose work it does — so does its replay. */
+    cronJobId?: string;
   };
   text: string;
 }
@@ -73,6 +75,8 @@ export interface CompactStateSession {
     dashboardClientRef?: string;
     /** #1533: nobody known said it — the replay says so too. */
     actorUnknown?: boolean;
+    /** #1584: the cron job whose work it does — so does its replay. */
+    cronJobId?: string;
   } | null;
   /**
    * Deferred post-compact re-dispatch queue, in arrival order. Multiple
@@ -145,6 +149,8 @@ export function stashUserMessageDuringCompaction(
   // replaces its pending copy by — merged, that turn would hold other words, or the ref be lost.
   // So does a turn nobody known said (#1533, `actorUnknown`): merged with the owner's own words, one of the two would
   // run as the other (a node card's sandbox goes by who spoke).
+  // And what does a cron job's work is not merged with what does none (#1584, `cronJobId`): the owner's own words and a
+  // send nobody signed both run as the owner.
   if (ctx.verbatimPrompt || ctx.hostTurn || ctx.dashboardClientRef || ctx.actorUnknown) {
     queue.push({ ctx, text });
     return;
@@ -156,7 +162,8 @@ export function stashUserMessageDuringCompaction(
     !last.ctx.verbatimPrompt &&
     !last.ctx.hostTurn &&
     !last.ctx.dashboardClientRef &&
-    !last.ctx.actorUnknown
+    !last.ctx.actorUnknown &&
+    last.ctx.cronJobId === ctx.cronJobId
   ) {
     last.text += `\n${text}`;
     return;
@@ -167,7 +174,8 @@ export function stashUserMessageDuringCompaction(
     session.pendingEventContext?.user === ctx.user &&
     !session.pendingEventContext.hostTurn &&
     !session.pendingEventContext.dashboardClientRef &&
-    !session.pendingEventContext.actorUnknown
+    !session.pendingEventContext.actorUnknown &&
+    session.pendingEventContext.cronJobId === ctx.cronJobId
   ) {
     session.pendingUserText += `\n${text}`;
     return;

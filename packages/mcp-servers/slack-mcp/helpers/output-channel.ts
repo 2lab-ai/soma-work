@@ -1,6 +1,7 @@
 /**
  * #1584 — the channels a cron job's turn reads and posts in beside its own thread: the ones the job's owner declared on
- * the job (`cron output <name> <#channel>`), and nothing else. The bot token stays in this server; the model sees none.
+ * the job (`cron output <name> <#channel>`), and nothing else. Every call asks anew what is declared and what the owner
+ * can see: a turn may run for hours. The bot token stays in this server; the model sees none.
  */
 import type { WebClient } from '@slack/web-api';
 import type { JobOutput } from '../types.js';
@@ -37,44 +38,106 @@ export interface UpdateChannelArgs {
 
 const NO_TEXT = 'text is required (with blocks it is what a notification shows)';
 
-export class OutputChannels {
-  private readonly seen = new Set<string>();
+/** What only decorates an answer (people's names, a permalink) is waited for this long. */
+const NICE_TO_HAVE_MS = 3_000;
 
+/** Errors Slack answers with when it failed itself: the message may be there all the same. */
+const SLACK_FAILED = new Set(['internal_error', 'fatal_error', 'service_unavailable', 'request_timeout']);
+
+/**
+ * Blocks that only show something. A button or a field under the bot's name would be handled by the bot as its own
+ * (it goes by `action_id`), so what a model writes has none: a kind that is not here is refused.
+ */
+const SHOWING = new Set(['section', 'header', 'divider', 'context', 'image', 'rich_text', 'markdown', 'table']);
+const SHOWING_IN_CONTEXT = new Set(['mrkdwn', 'plain_text', 'image']);
+
+function shownOnly(blocks: unknown): unknown[] | undefined {
+  if (blocks === undefined || blocks === null) return undefined;
+  const typeOf = (part: unknown): string => String((part as { type?: unknown } | null)?.type);
+  const refused = !Array.isArray(blocks)
+    ? 'something that is no list'
+    : blocks
+        .flatMap((block): string[] => {
+          if (!SHOWING.has(typeOf(block))) return [typeOf(block)];
+          const { accessory, elements } = block as { accessory?: unknown; elements?: unknown };
+          const inside = typeOf(block) === 'context' && Array.isArray(elements) ? elements.map(typeOf) : [];
+          return [
+            ...(accessory !== undefined && typeOf(accessory) !== 'image' ? [typeOf(accessory)] : []),
+            ...inside.filter((type) => !SHOWING_IN_CONTEXT.has(type)),
+          ];
+        })
+        .at(0);
+  if (refused === undefined) return blocks as unknown[];
+  throw new Error(
+    `blocks may only show something (${[...SHOWING].join(', ')}; an accessory: image), not ${refused}. Write a link as text.`,
+  );
+}
+
+/** What `work` gives, or `otherwise` when it fails or takes longer than it is worth. */
+async function inTime<T>(work: Promise<T>, otherwise: T): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<T>((done) => {
+    timer = setTimeout(done, NICE_TO_HAVE_MS, otherwise);
+  });
+  try {
+    return await Promise.race([work.catch(() => otherwise), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export class OutputChannels {
   constructor(
     private readonly slack: WebClient,
     /** Posts once: a lost answer must not become a second report in a team's channel. */
     private readonly poster: WebClient,
-    private readonly job: JobOutput,
+    /** What the job may do now; undefined: nothing any more (it is gone, or its project stopped it). */
+    private readonly job: () => JobOutput | undefined,
   ) {}
 
-  /** `channel` when this job may use it; throws what the model needs to know otherwise. */
+  /** `channel` when this job may use it now; throws what the model needs to know otherwise. */
   async open(channel: unknown): Promise<string> {
-    const { job, owner, channels } = this.job;
-    if (typeof channel !== 'string' || !channels.includes(channel)) {
+    const { job, owner, declared } = this.declared(channel);
+    if (!(await this.sees(owner, declared))) {
       throw new Error(
-        `The cron job "${job}" may not use the channel ${JSON.stringify(channel)}. ` +
-          (channels.length > 0 ? `Its output channels: ${channels.join(', ')}. ` : 'It has no output channel yet. ') +
-          `Only its owner sets them, by typing in Slack: cron output ${job} <#channel> [<#channel> …]. ` +
-          'Say that in your own thread; do not post any other way (no bot token, no .env).',
+        `The owner of the cron job "${job}" (${owner}) is not a member of ${declared}, so it may not use it.`,
       );
     }
-    if (!this.seen.has(channel)) {
-      if (!(await this.ownerSees(channel))) {
-        throw new Error(`${channel} is a private channel and the job's owner (${owner}) is not a member of it.`);
-      }
-      this.seen.add(channel);
-    }
-    return channel;
+    // The owner may have changed the list while Slack was asked.
+    return this.declared(channel).declared;
   }
 
-  /** The bot is in private channels its people are not in: what the owner cannot open, their job does not either. */
-  private async ownerSees(channel: string): Promise<boolean> {
-    const { channel: info } = await this.slack.conversations.info({ channel });
-    if (info?.is_private === false) return true;
+  private declared(channel: unknown): JobOutput & { declared: string } {
+    const now = this.job();
+    if (!now) throw new Error('This cron job may not use any channel now: it was deleted, or its project stopped it.');
+    const { job, channels } = now;
+    if (typeof channel === 'string' && channels.includes(channel)) return { ...now, declared: channel };
+    throw new Error(
+      `The cron job "${job}" may not use the channel ${JSON.stringify(channel)}. ` +
+        (channels.length > 0 ? `Its output channels: ${channels.join(', ')}. ` : 'It has no output channel yet. ') +
+        `Only its owner sets them, by typing in Slack: cron output ${job} <#channel> [<#channel> …]. ` +
+        'Say that in your own thread; do not post any other way (no bot token, no .env).',
+    );
+  }
+
+  /**
+   * The bot is in channels its people are not in: what the owner cannot open, their job does not either. Everyone opens
+   * a public channel but a guest of the workspace, who has only those they are in.
+   */
+  private async sees(owner: string, channel: string): Promise<boolean> {
+    const [{ channel: info }, person] = await Promise.all([
+      this.slack.conversations.info({ channel }),
+      inTime(
+        this.slack.users.info({ user: owner }).then(({ user }) => user),
+        undefined,
+      ),
+    ]);
+    const guest = !person || person.is_restricted === true || person.is_ultra_restricted === true;
+    if (info?.is_private === false && !guest) return true;
     let cursor: string | undefined;
     do {
-      const page = await this.slack.conversations.members({ channel, limit: 200, ...(cursor ? { cursor } : {}) });
-      if (page.members?.includes(this.job.owner)) return true;
+      const page = await this.slack.conversations.members({ channel, limit: 1000, ...(cursor ? { cursor } : {}) });
+      if (page.members?.includes(owner)) return true;
       cursor = page.response_metadata?.next_cursor || undefined;
     } while (cursor);
     return false;
@@ -127,57 +190,53 @@ export class OutputChannels {
     };
   }
 
-  /** People's real names: a channel's history carries ids. A name that cannot be read is left out. */
+  /** People's real names: a channel's history carries ids. A name that cannot be read, or not soon, is left out. */
   private async namesOf(messages: any[]): Promise<Map<string, string>> {
     const ids = [...new Set(messages.filter((m) => m.user && !m.bot_id).map((m) => m.user as string))];
     const names = new Map<string, string>();
-    await Promise.all(
-      ids.map(async (user) => {
-        try {
-          const info = (await this.slack.users.info({ user })).user;
-          const name = info?.real_name || info?.profile?.real_name || info?.name;
-          if (name) names.set(user, name);
-        } catch {
-          // The message still says who by id.
-        }
-      }),
+    const asked = ids.map(async (user) => {
+      const info = (await this.slack.users.info({ user })).user;
+      const name = info?.real_name || info?.profile?.real_name || info?.name;
+      if (name) names.set(user, name);
+    });
+    await inTime(
+      Promise.allSettled(asked).then(() => undefined),
+      undefined,
     );
-    return names;
+    return new Map(names);
   }
 
   /** One new message in a declared channel, or one reply under the bot's own message there. */
   async post(args: PostChannelArgs): Promise<{ posted: true; channel: string; ts: string; permalink: string }> {
     const text = typeof args.text === 'string' ? args.text : '';
     if (!text.trim()) throw new Error(NO_TEXT);
+    const blocks = shownOnly(args.blocks);
+    const threadTs = args.thread_ts ? await this.ownThread(await this.open(args.channel), args.thread_ts) : undefined;
     const channel = await this.open(args.channel);
-    const threadTs = args.thread_ts ? await this.ownThread(channel, args.thread_ts) : undefined;
     let ts: string | undefined;
     try {
       ({ ts } = await this.poster.chat.postMessage({
         channel,
         text,
-        ...(args.blocks ? { blocks: args.blocks } : {}),
+        ...(blocks ? { blocks } : {}),
         ...(args.metadata ? { metadata: args.metadata } : {}),
         ...(threadTs ? { thread_ts: threadTs } : {}),
         unfurl_links: false,
         unfurl_media: false,
       } as Parameters<WebClient['chat']['postMessage']>[0]));
     } catch (error) {
-      // Slack said no: nothing is there. Anything else is an answer that did not come.
-      if ((error as { data?: { error?: string } })?.data?.error) throw error;
+      // Slack said no: nothing is there. Its own failure, or an answer that did not come, says nothing of the message.
+      const refusal = (error as { data?: { error?: string } })?.data?.error;
+      if (refusal && !SLACK_FAILED.has(refusal)) throw error;
       throw new Error(
-        `Slack did not answer (${error instanceof Error ? error.message : String(error)}): the message may have been posted. ` +
+        `Slack did not say whether it took it (${error instanceof Error ? error.message : String(error)}): the message may have been posted. ` +
           'Read the channel with get_channel_messages before you post it again.',
       );
     }
     if (!ts) throw new Error('Slack accepted the message but returned no ts');
-    let permalink = '';
-    try {
-      permalink = (await this.slack.chat.getPermalink({ channel, message_ts: ts })).permalink || '';
-    } catch {
-      // It is posted; only its link is missing.
-    }
-    return { posted: true, channel, ts, permalink };
+    // It is posted: only its link would be missing.
+    const link = this.slack.chat.getPermalink({ channel, message_ts: ts }).then((r) => r.permalink || '');
+    return { posted: true, channel, ts, permalink: await inTime(link, '') };
   }
 
   /** Change a message there: Slack lets the bot change its own only. Blocks it is not given stay as they were. */
@@ -185,13 +244,14 @@ export class OutputChannels {
     const text = typeof args.text === 'string' ? args.text : '';
     if (!text.trim()) throw new Error(NO_TEXT);
     if (typeof args.ts !== 'string' || !args.ts) throw new Error('ts is required: the message this bot posted there');
+    const blocks = shownOnly(args.blocks);
     const channel = await this.open(args.channel);
     const { ts } = args;
     await this.slack.chat.update({
       channel,
       ts,
       text,
-      ...(args.blocks ? { blocks: args.blocks } : {}),
+      ...(blocks ? { blocks } : {}),
     } as Parameters<WebClient['chat']['update']>[0]);
     return { updated: true, channel, ts };
   }

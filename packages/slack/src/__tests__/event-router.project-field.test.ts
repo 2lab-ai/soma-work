@@ -39,6 +39,9 @@ describe('a Slack event that names a project', () => {
     );
     await (router as any).messageHandler({ ...claimed }, vi.fn());
     router.cleanup();
-    expect(handled).toHaveBeenCalledWith({ user: 'U1', channel: 'C1', ts: '1.1', text: 'hi' }, expect.any(Function));
+    expect(handled).toHaveBeenCalledWith(
+      { user: 'U1', saidBy: 'U1', channel: 'C1', ts: '1.1', text: 'hi' },
+      expect.any(Function),
+    );
   });
 });

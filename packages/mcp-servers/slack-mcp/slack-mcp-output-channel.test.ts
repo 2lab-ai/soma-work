@@ -13,25 +13,27 @@ const PRIVATE = 'C0PRIVATE';
 const OTHER = 'C0OTHER';
 const BOT = { user_id: 'U0BOT', bot_id: 'B0BOT' };
 
-const envOf = (channels: string[] | undefined) => ({
+const ENV = {
   SLACK_BOT_TOKEN: ['xoxb', 'fixture'].join('-'),
-  SLACK_MCP_CONTEXT: JSON.stringify({
-    channel: 'C0WORK',
-    threadTs: '1.1',
-    mentionTs: '1.1',
-    ...(channels ? { output: { job: 'daily-report', owner: 'U0OWNER', channels } } : {}),
-  }),
-});
+  SLACK_MCP_CONTEXT: JSON.stringify({ channel: 'C0WORK', threadTs: '1.1', mentionTs: '1.1' }),
+};
 
 let slack: Record<string, Record<string, ReturnType<typeof vi.fn>>>;
 let post: ReturnType<typeof vi.fn>;
 let members: string[];
+let guest: boolean;
+/** What the host answers when a call asks what the job may do now; undefined: nothing any more. */
+let declared: string[] | undefined;
 
 beforeEach(() => {
   members = ['U0OWNER'];
+  guest = false;
+  declared = [OPEN, PRIVATE];
   slack = {
     auth: { test: vi.fn(async () => BOT) },
-    users: { info: vi.fn(async ({ user }) => ({ user: { id: user, real_name: `Name of ${user}` } })) },
+    users: {
+      info: vi.fn(async ({ user }) => ({ user: { id: user, real_name: `Name of ${user}`, is_restricted: guest } })),
+    },
     conversations: {
       info: vi.fn(async ({ channel }) => ({ channel: { id: channel, is_private: channel === PRIVATE } })),
       members: vi.fn(async () => ({ members })),
@@ -60,32 +62,39 @@ beforeEach(() => {
   post = vi.fn(async () => ({ ok: true, ts: '30.0' }));
 });
 
-async function clientOf(channels: string[] | undefined, extra: Record<string, string> = {}) {
-  const server = new SlackMcpServer({ ...envOf(channels), ...extra });
+/** A server for one turn: a job's, unless `job` is false. It lives as long as the turn, over all its calls. */
+async function clientOf({ job = true, env = {} }: { job?: boolean; env?: Record<string, string> } = {}) {
+  const jobOutput = () => declared && { job: 'daily-report', owner: 'U0OWNER', channels: declared };
+  const server = new SlackMcpServer({ ...ENV, ...env }, job ? { jobOutput } : {});
   Object.assign(server, { slack, poster: { chat: { postMessage: post } } });
   return connectInProcess(server);
 }
-async function call(name: string, args: Record<string, unknown>, channels: string[] | undefined = [OPEN, PRIVATE]) {
-  const client = await clientOf(channels);
+type Client = Awaited<ReturnType<typeof clientOf>>;
+async function callOn(client: Client, name: string, args: Record<string, unknown>) {
   const r = (await client.callTool({ name, arguments: args })) as { isError?: boolean; content: { text: string }[] };
-  await client.close();
   return { isError: !!r.isError, text: r.content[0].text };
+}
+async function call(name: string, args: Record<string, unknown>) {
+  const client = await clientOf();
+  const r = await callOn(client, name, args);
+  await client.close();
+  return r;
 }
 
 describe('the channel tools', () => {
-  const names = async (channels: string[] | undefined) => {
-    const client = await clientOf(channels);
+  const names = async (job: boolean) => {
+    const client = await clientOf({ job });
     const { tools } = await client.listTools();
     await client.close();
     return tools;
   };
 
   it('are offered on a job’s turn only', async () => {
-    const plain = await names(undefined);
+    const plain = await names(false);
     expect(plain.map((t) => t.name)).not.toContain('post_channel_message');
     expect(plain.map((t) => t.name)).not.toContain('get_channel_messages');
     expect(plain.find((t) => t.name === 'send_file')?.inputSchema.properties).not.toHaveProperty('channel');
-    const job = await names([OPEN]);
+    const job = await names(true);
     expect(job.map((t) => t.name)).toEqual(
       expect.arrayContaining(['post_channel_message', 'get_channel_messages', 'update_channel_message']),
     );
@@ -94,7 +103,7 @@ describe('the channel tools', () => {
   });
 
   it('do nothing on a turn that is not a job’s, even when called by name', async () => {
-    const client = await clientOf(undefined);
+    const client = await clientOf({ job: false });
     const r = await client.callTool({ name: 'post_channel_message', arguments: { channel: OPEN, text: 'x' } });
     await client.close();
     expect(r.isError).toBe(true);
@@ -118,7 +127,8 @@ describe('a channel the owner did not declare', () => {
   });
 
   it('says what its owner types when the job has none', async () => {
-    const r = await call('post_channel_message', { channel: OPEN, text: 'x' }, []);
+    declared = [];
+    const r = await call('post_channel_message', { channel: OPEN, text: 'x' });
     expect(r.isError).toBe(true);
     expect(r.text).toContain('cron output daily-report');
   });
@@ -146,6 +156,87 @@ describe('a private channel', () => {
   });
 });
 
+describe('one turn, while what it may do changes', () => {
+  it('stops at the owner’s `none`, at a list without the channel, and once the job may do nothing any more', async () => {
+    const client = await clientOf();
+    const say = () => callOn(client, 'post_channel_message', { channel: OPEN, text: 'x' });
+    expect((await say()).isError).toBe(false);
+    for (const now of [[], [PRIVATE], undefined]) {
+      declared = now;
+      expect((await say()).isError).toBe(true);
+    }
+    expect(post).toHaveBeenCalledTimes(1);
+    await client.close();
+  });
+
+  it('stops when the owner leaves the private channel', async () => {
+    const client = await clientOf();
+    expect((await callOn(client, 'get_channel_messages', { channel: PRIVATE })).isError).toBe(false);
+    members = ['U0SOMEONE'];
+    expect((await callOn(client, 'get_channel_messages', { channel: PRIVATE })).isError).toBe(true);
+    expect((await callOn(client, 'post_channel_message', { channel: PRIVATE, text: 'x' })).isError).toBe(true);
+    expect(post).not.toHaveBeenCalled();
+    await client.close();
+  });
+});
+
+describe('an owner who is a guest of the workspace', () => {
+  it('has public channels only where they are a member', async () => {
+    guest = true;
+    expect((await call('get_channel_messages', { channel: OPEN })).isError).toBe(false);
+    members = ['U0SOMEONE'];
+    expect((await call('get_channel_messages', { channel: OPEN })).isError).toBe(true);
+  });
+
+  it('is taken for one when Slack does not say', async () => {
+    slack.users.info.mockRejectedValue(new Error('no'));
+    members = ['U0SOMEONE'];
+    expect((await call('get_channel_messages', { channel: OPEN })).isError).toBe(true);
+  });
+});
+
+describe('blocks', () => {
+  const button = {
+    type: 'button',
+    text: { type: 'plain_text', text: 'ok' },
+    action_id: 'managed_message_delete_confirm',
+  };
+  it.each([
+    ['actions', [{ type: 'actions', elements: [button] }]],
+    ['an accessory that acts', [{ type: 'section', text: { type: 'mrkdwn', text: 'x' }, accessory: button }]],
+    ['an element that acts', [{ type: 'context', elements: [button] }]],
+    ['an input', [{ type: 'input', element: { type: 'plain_text_input' }, label: { type: 'plain_text', text: 'x' } }]],
+    ['a kind nobody knows', [{ type: 'later_slack_block' }]],
+    ['no list', { type: 'section' }],
+  ])('that act are refused: %s', async (_what, blocks) => {
+    slack.chat.update = vi.fn();
+    for (const [name, args] of [
+      ['post_channel_message', { channel: OPEN, text: 'x', blocks }],
+      ['update_channel_message', { channel: OPEN, ts: '10.0', text: 'x', blocks }],
+    ] as const) {
+      expect((await call(name, args)).isError).toBe(true);
+    }
+    expect(post).not.toHaveBeenCalled();
+    expect(slack.chat.update).not.toHaveBeenCalled();
+  });
+
+  it('that show are posted', async () => {
+    const blocks = [
+      { type: 'header', text: { type: 'plain_text', text: 'h' } },
+      {
+        type: 'section',
+        text: { type: 'mrkdwn', text: 'x' },
+        accessory: { type: 'image', image_url: 'https://a.test/i.png', alt_text: 'i' },
+      },
+      { type: 'divider' },
+      { type: 'context', elements: [{ type: 'mrkdwn', text: 'c' }] },
+      { type: 'rich_text', elements: [{ type: 'rich_text_section', elements: [{ type: 'text', text: 't' }] }] },
+      { type: 'table', rows: [[{ type: 'raw_text', text: 'a' }]] },
+    ];
+    expect((await call('post_channel_message', { channel: OPEN, text: 'x', blocks })).isError).toBe(false);
+  });
+});
+
 describe('get_channel_messages', () => {
   it('oldest first, with names, and metadata and blocks only when asked for', async () => {
     const plain = JSON.parse((await call('get_channel_messages', { channel: OPEN, oldest: '5.0' })).text);
@@ -168,9 +259,13 @@ describe('get_channel_messages', () => {
     expect(r.messages).toHaveLength(1);
   });
 
-  it('keeps the messages when a name cannot be looked up', async () => {
-    slack.users.info.mockRejectedValue(new Error('no'));
-    expect((await call('get_channel_messages', { channel: OPEN })).isError).toBe(false);
+  it('keeps the messages when a name cannot be looked up, or does not come', async () => {
+    const known = slack.users.info.getMockImplementation();
+    for (const ann of [() => Promise.reject(new Error('no')), () => new Promise(() => {})]) {
+      slack.users.info.mockImplementation(({ user }) => (user === 'U0ANN' ? ann() : known?.({ user })));
+      const r = await call('get_channel_messages', { channel: OPEN });
+      expect(JSON.parse(r.text).messages).toHaveLength(2);
+    }
   });
 });
 
@@ -199,7 +294,8 @@ describe('post_channel_message', () => {
   });
 
   it('leaves the job’s own thread to send_thread_message', async () => {
-    const r = await call('post_channel_message', { channel: 'C0WORK', text: 'x', thread_ts: '1.1' }, ['C0WORK']);
+    declared = ['C0WORK'];
+    const r = await call('post_channel_message', { channel: 'C0WORK', text: 'x', thread_ts: '1.1' });
     expect(r.isError).toBe(true);
     expect(r.text).toContain('send_thread_message');
     expect(post).not.toHaveBeenCalled();
@@ -214,10 +310,22 @@ describe('post_channel_message', () => {
     expect(refused.text).not.toContain('may have been posted');
   });
 
-  it('is posted when only its link cannot be read', async () => {
-    slack.chat.getPermalink.mockRejectedValue(new Error('no'));
-    const r = await call('post_channel_message', { channel: OPEN, text: 'x' });
-    expect(JSON.parse(r.text)).toMatchObject({ posted: true, ts: '30.0', permalink: '' });
+  it.each([
+    'internal_error',
+    'fatal_error',
+    'service_unavailable',
+    'request_timeout',
+  ])('Slack’s own failure %s says nothing about the message either', async (code) => {
+    post.mockRejectedValueOnce(Object.assign(new Error('An API error'), { data: { error: code } }));
+    expect((await call('post_channel_message', { channel: OPEN, text: 'x' })).text).toContain('may have been posted');
+  });
+
+  it('is posted when only its link cannot be read, or does not come', async () => {
+    for (const link of [() => Promise.reject(new Error('no')), () => new Promise(() => {})]) {
+      slack.chat.getPermalink.mockImplementation(link);
+      const r = await call('post_channel_message', { channel: OPEN, text: 'x' });
+      expect(JSON.parse(r.text)).toMatchObject({ posted: true, ts: '30.0', permalink: '' });
+    }
   });
 
   it('needs words', async () => {
@@ -235,7 +343,7 @@ describe('update_channel_message', () => {
     const r = await call('update_channel_message', { channel: OPEN, ts: '10.0', text: 'done' });
     expect(JSON.parse(r.text)).toEqual({ updated: true, channel: OPEN, ts: '10.0' });
     expect(slack.chat.update).toHaveBeenCalledWith({ channel: OPEN, ts: '10.0', text: 'done' });
-    const blocks = [{ type: 'header' }];
+    const blocks = [{ type: 'divider' }];
     await call('update_channel_message', { channel: OPEN, ts: '10.0', text: 'done', blocks });
     expect(slack.chat.update).toHaveBeenLastCalledWith({ channel: OPEN, ts: '10.0', text: 'done', blocks });
   });
@@ -265,16 +373,16 @@ describe('a file for a declared channel', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  async function send(name: string, args: Record<string, unknown>) {
+  async function send(name: string, args: Record<string, unknown>, sent?: () => void) {
     const complete = vi.fn(async () => ({ files: [{ id: 'F1', permalink: 'https://slack.test/f1' }] }));
     slack.files = {
-      getUploadURLExternal: vi.fn(async () => ({
-        upload_url: `http://127.0.0.1:${(taker.address() as AddressInfo).port}/`,
-        file_id: 'F1',
-      })),
+      getUploadURLExternal: vi.fn(async () => {
+        sent?.();
+        return { upload_url: `http://127.0.0.1:${(taker.address() as AddressInfo).port}/`, file_id: 'F1' };
+      }),
       completeUploadExternal: complete,
     };
-    const client = await clientOf([OPEN], { SOMA_UPLOAD_ROOTS: JSON.stringify([dir]) });
+    const client = await clientOf({ env: { SOMA_UPLOAD_ROOTS: JSON.stringify([dir]) } });
     const r = (await client.callTool({ name, arguments: { file_path: FILE, ...args } })) as {
       isError?: boolean;
       content: { text: string }[];
@@ -287,7 +395,16 @@ describe('a file for a declared channel', () => {
     const { complete, isError, text } = await send(name, { channel: OPEN, thread_ts: '10.0' });
     expect(isError).toBe(false);
     expect(complete).toHaveBeenCalledWith(expect.objectContaining({ channel_id: OPEN, thread_ts: '10.0' }));
-    expect(JSON.parse(text)).toMatchObject({ uploaded: true, channel: OPEN, thread_ts: '10.0' });
+    // Not this card's artifact: the card's readers are not the channel's.
+    expect(JSON.parse(text)).toMatchObject({ uploaded: true, channel: OPEN, thread_ts: '10.0', elsewhere: true });
+  });
+
+  it('is not shared there when the job may not any more by the time its bytes are with Slack', async () => {
+    const { complete, isError } = await send('send_file', { channel: OPEN, thread_ts: '10.0' }, () => {
+      declared = [];
+    });
+    expect(isError).toBe(true);
+    expect(complete).not.toHaveBeenCalled();
   });
 
   it('goes nowhere under a person’s message, without a thread, or with two targets', async () => {
@@ -304,7 +421,8 @@ describe('a file for a declared channel', () => {
   });
 
   it('still goes to the job’s own thread by default', async () => {
-    const { complete } = await send('send_file', {});
+    const { complete, text } = await send('send_file', {});
     expect(complete).toHaveBeenCalledWith(expect.objectContaining({ channel_id: 'C0WORK', thread_ts: '1.1' }));
+    expect(JSON.parse(text)).not.toHaveProperty('elsewhere');
   });
 });

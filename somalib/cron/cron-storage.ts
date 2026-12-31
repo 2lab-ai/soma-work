@@ -127,6 +127,13 @@ export interface CronJob {
 /** Unset, null and an empty choice are the same. */
 const sameValue = (a: unknown, b: unknown): boolean => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
+/** How many channels `cron output` takes for one job, and how many its card names. */
+export const MAX_OUTPUT_CHANNELS = 10;
+
+/** Output channels as they are kept and compared: a set, in one order; none is unset. */
+export const outputChannelsOf = (channels: readonly string[] | null | undefined): string[] | undefined =>
+  channels?.length ? [...new Set(channels)].sort() : undefined;
+
 /** What a fire says (its text starts with the name) and what decides the session it says it in. */
 const WORDS_AND_DESTINATION = ['name', 'prompt', 'channel', 'threadTs', 'target', 'mode', 'outputChannels'] as const;
 /** What the person who let a job into a project read of it. */
@@ -357,12 +364,17 @@ export class CronStorage {
     const job = data.jobs.find((j) => j.owner === owner && j.name === name);
     if (!job) return null;
 
+    const changes = (key: keyof CronJobPatch): boolean => {
+      if (patch[key] === undefined) return false;
+      if (key !== 'outputChannels') return !sameValue(patch[key], job[key]);
+      return !sameValue(outputChannelsOf(patch.outputChannels), outputChannelsOf(job.outputChannels));
+    };
     if (actor === job.owner) {
       if (patch.prompt !== undefined) delete job.editedByOther;
-    } else if (WORDS_AND_DESTINATION.some((k) => patch[k] !== undefined && !sameValue(patch[k], job[k]))) {
+    } else if (WORDS_AND_DESTINATION.some(changes)) {
       job.editedByOther = true;
     }
-    if (job.letIn && LET_IN_FOR.some((k) => patch[k] !== undefined && !sameValue(patch[k], job[k]))) delete job.letIn;
+    if (job.letIn && LET_IN_FOR.some(changes)) delete job.letIn;
     if (patch.name !== undefined && patch.name !== job.name) {
       const clash = data.jobs.some((j) => j.owner === owner && j.name === patch.name);
       if (clash) {
@@ -398,8 +410,9 @@ export class CronStorage {
       else job.runAllowlist = [...new Set(patch.runAllowlist)];
     }
     if (patch.outputChannels !== undefined) {
-      if (!patch.outputChannels?.length) delete job.outputChannels;
-      else job.outputChannels = [...new Set(patch.outputChannels)];
+      const channels = outputChannelsOf(patch.outputChannels);
+      if (channels) job.outputChannels = channels;
+      else delete job.outputChannels;
     }
     if (patch.condition !== undefined) {
       if (patch.condition === null) delete job.condition;

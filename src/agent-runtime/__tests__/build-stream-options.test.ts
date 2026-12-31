@@ -1780,32 +1780,29 @@ describe('project config root (env-access #1242)', () => {
   });
 });
 
-describe('a cron job’s turn (#1584)', () => {
-  it('carries the output channels its owner declared to the MCP servers; a turn in another thread carries none', async () => {
+describe('a turn that does a cron job’s work (#1584)', () => {
+  it('asks the jobs file at every call what the job may do; any other turn has nothing to ask', async () => {
     fs.mkdirSync(DATA_DIR, { recursive: true });
     const file = path.join(DATA_DIR, 'cron-jobs.json');
-    const job = {
-      id: 'j1',
-      name: 'report',
-      owner: SAFE_USER,
-      channel: 'C123',
-      threadTs: null,
-      outputChannels: ['C0A'],
+    const job = { id: 'j1', name: 'report', owner: SAFE_USER, channel: 'C123', threadTs: null };
+    const declare = (outputChannels: string[]) =>
+      fs.writeFileSync(file, JSON.stringify({ jobs: [{ ...job, outputChannels }] }));
+    const outputOf = async (cronJobId?: string) => {
+      const deps = makeDeps();
+      // The stamp of the card alone gives nothing: a card takes other people's words too.
+      const cronWork = { job: 'j1', now: true };
+      const session = { cronJob: { id: 'j1', name: 'report' }, cronWork } as ConversationSession;
+      const slackContext = { ...makeSlackContext(), ...(cronJobId ? { cronJobId } : {}) };
+      await buildStreamOptions({ queryEnv: {}, slackContext, session }, deps);
+      return vi.mocked(deps.mcpConfigBuilder.buildConfig).mock.calls[0][0]?.jobOutput;
     };
-    fs.writeFileSync(file, JSON.stringify({ jobs: [job] }));
+    declare(['C0A']);
     try {
-      const outputOf = async (cronJob: ConversationSession['cronJob']) => {
-        const deps = makeDeps();
-        const session = { channelId: 'C123', threadTs: '1700000000.0001', cronJob } as ConversationSession;
-        await buildStreamOptions({ queryEnv: {}, slackContext: makeSlackContext(), session }, deps);
-        return vi.mocked(deps.mcpConfigBuilder.buildConfig).mock.calls[0][0]?.jobOutput;
-      };
-      expect(await outputOf({ id: 'j1', name: 'report' })).toEqual({
-        job: 'report',
-        owner: SAFE_USER,
-        channels: ['C0A'],
-      });
-      expect(await outputOf(undefined)).toBeUndefined();
+      const jobOutput = await outputOf('j1');
+      expect(jobOutput?.()).toEqual({ job: 'report', owner: SAFE_USER, channels: ['C0A'] });
+      declare([]);
+      expect(jobOutput?.()?.channels).toEqual([]);
+      expect(await outputOf()).toBeUndefined();
     } finally {
       fs.rmSync(file, { force: true });
     }
