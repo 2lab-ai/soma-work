@@ -4,6 +4,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { parseDisplayLang } from '@soma/common/i18n';
 import { clampEffortToSupported, EFFORT_LEVELS } from 'soma-lib';
+import { isAdminUser } from '../../admin-utils';
 import { runHostToolTurn } from '../../agent-runtime/host-tool-turn';
 import { assertLlmuxAnswers } from '../../auth/llmux-reachable';
 import { buildQueryEnv } from '../../auth/query-env-builder';
@@ -29,10 +30,12 @@ import { allowedEffortsFor } from '../../session/effort-menu';
 import type { chainEndOf } from '../../task-turn/thread-handover';
 import type { ConversationSession } from '../../types';
 import { userSettingsStore } from '../../user-settings-store';
+import { seenProject } from '../access';
 import { sessionKeyOfTask } from '../lifecycle';
 import { reopenProjectTask } from '../reopen';
 import { projectMembershipOf } from '../turn';
 import { type Project, projectVault } from '../vault';
+import { seesTask } from './access';
 import { chatAskKey, getProjectChats, projectChatChanged, setProjectChats } from './active';
 import { type ChatHostDeps, createChatHost } from './host';
 import type { ChatHost } from './port';
@@ -117,6 +120,10 @@ export function startProjectChats(wiring: ChatWiring): ProjectChats {
       return runHostToolTurn({ ...input, cwd, prices: hostPricing });
     },
     heard: projectChatChanged,
+    reads: (project, userId, task) => {
+      const viewer = { userId, isAdmin: isAdminUser(userId) };
+      return !!seenProject(viewer, project.id) && seesTask(viewer, project, task);
+    },
     hears,
     pageOf: getProjectUrl,
   });

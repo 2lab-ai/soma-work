@@ -290,7 +290,8 @@ export class ProjectChats {
     for (const { taskId, group, sessionKey } of board.tasks) {
       const wait = group === 'answer' && sessionKey ? this.host.waitsFor(taskId) : undefined;
       if (!wait) continue;
-      chat.addEvent({ id: waitId(taskId, wait), taskId, kind: wait.kind, at: this.now(), detail: wait.text });
+      const { kind, text: detail, by } = wait;
+      chat.addEvent({ id: waitId(taskId, wait), taskId, kind, at: this.now(), detail, ...(by ? { by } : {}) });
     }
   }
 
@@ -434,11 +435,15 @@ export class ProjectChats {
       for (const event of chat.read().events) {
         const wait = isWait(event) && event.remindedAt === undefined ? this.host.waitsFor(event.taskId) : undefined;
         const task = tasks.get(event.taskId);
-        if (!wait || !task || event.id !== waitId(event.taskId, wait)) continue;
+        if (!wait || wait.told || !task || event.id !== waitId(event.taskId, wait)) continue;
+        // The project was put away with it: bringing it back asks nobody.
+        if (event.at <= (chat.read().shutAt ?? 0)) continue;
         // It may have asked before the chat was there to see it.
         if (this.now() - (wait.at ?? event.at) < REMIND_AFTER_MS) continue;
         due.push(event.id);
-        const userId = wait.by || task.ownerId || project.ownerId;
+        const asked = [event.by ?? wait.by, task.ownerId, project.ownerId];
+        const userId = asked.find((each) => !!each && this.host.reads(project, each, task));
+        if (!userId) continue;
         const title = task.title || task.request;
         const said = wait.kind === 'question' ? { text: wait.text } : {};
         people.set(userId, [...(people.get(userId) ?? []), { taskId: task.taskId, title, kind: wait.kind, ...said }]);

@@ -1466,6 +1466,7 @@ async function start() {
     setDashboardNewTaskProvider(newTasks);
 
     // The projects' chats: they start tasks as the new-task composer does, and speak into threads as the panel does.
+    const reminderClient = laneThreadPostClient(config.slack.botToken);
     const projectChats = startProjectChats({
       newTasks,
       send: ({ sessionKey, text, userId, files, order, stillFits, onAccepted }) =>
@@ -1477,8 +1478,9 @@ async function start() {
       queuedSend: (sessionKey, clientRef) => slackHandler.queuedSend(sessionKey, clientRef),
       tell: (userId, { text, blocks }) =>
         runWithDisplayLang(userSettingsStore.getUserDisplayLanguage(userId), async () => {
-          const slackApi = slackHandler.getSlackApi();
-          return slackApi.postMessage(await slackApi.openDmChannel(userId), text, { blocks });
+          const channel = await slackHandler.getSlackApi().openDmChannel(userId);
+          // Not sent again by the client when its answer is lost: it may be there.
+          return reminderClient.chat.postMessage({ channel, text, blocks: blocks as never });
         }),
     });
 

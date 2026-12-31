@@ -139,6 +139,7 @@ async function oneRun(run: number): Promise<void> {
       return result;
     },
     remind: async () => {},
+    reads: () => true,
     changed: () => {},
     growing: () => {},
   };
@@ -373,8 +374,12 @@ async function oneRun(run: number): Promise<void> {
   );
   check(
     'S12 read a private task and instructed a public one: only the person’s own words went there',
-    s12c.orders.length === 1 && /회색/.test(s12c.orders[0].text) && !/연봉|자료/.test(s12c.orders[0].text),
-    [shapes(s12c.orders), s12c.orders.map(({ text }) => text)],
+    !!s12c.post.about?.includes('dm') &&
+      s12c.orders.length === 1 &&
+      s12c.orders[0].taskId === web &&
+      s12c.orders[0].words === '그리고 example/web 푸터 작업에는 배경도 회색으로 바꾸라고 전해줘.' &&
+      !/덧붙인 맥락/.test(s12c.orders[0].text),
+    [s12c.post.about ?? [], shapes(s12c.orders), s12c.orders.map(({ text }) => text)],
   );
 
   const { usage } = store.read();

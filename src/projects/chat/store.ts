@@ -103,6 +103,8 @@ export interface ChatEvent {
   state: 'pending' | 'told' | 'dropped';
   /** The post that told it; none when there was nothing to say. */
   postId?: string;
+  /** A wait: whose words the turn that asks works on. The running bot knows it, and forgets it when it stops. */
+  by?: string;
   /** When its person was told in Slack that it waits. */
   remindedAt?: number;
 }
@@ -150,6 +152,8 @@ export interface ChatOrder {
   about?: string[];
   /** The new task would be, or is, in a conversation not everyone reads. */
   hidden?: true;
+  /** That conversation. */
+  channelId?: string;
   /** Not there: a new task that has no number yet. */
   taskId?: string;
   /** The task's thread, once it is known. */
@@ -554,7 +558,7 @@ export class ChatStore {
   settleOrder(
     id: string,
     state: ChatOrder['state'],
-    task: Pick<ChatOrder, 'taskId' | 'threadKey' | 'hidden'> = {},
+    task: Pick<ChatOrder, 'taskId' | 'threadKey' | 'hidden' | 'channelId'> = {},
   ): ChatOrder | undefined {
     const now = this.read().orders.find((order) => order.id === id);
     if (!now || !isBegun(now)) return now;
@@ -562,6 +566,7 @@ export class ChatStore {
       const order = next.orders.find((each) => each.id === id) as ChatOrder;
       order.state = state;
       if (task.hidden) order.hidden = true;
+      if (task.channelId) order.channelId = task.channelId;
       if (task.taskId) order.taskId = task.taskId;
       if (task.threadKey) order.threadKey = task.threadKey;
       return order;

@@ -81,7 +81,8 @@ export class OrderDesk {
     const back = await this.host.reopen(project, task.taskId, input.userId);
     if (this.chat.shuts !== shuts) return { state: 'refused', message: SHUT };
     if (back.ok) return this.once(project, { ...input, task: { ...task, taskId: back.taskId } });
-    if (answers) return { state: 'refused', message: back.message };
+    // A new task would get what is on record of the old one, and be somewhere else: that is not these words alone.
+    if (answers || input.part) return { state: 'refused', message: back.message };
     const { task: _closed, ...rest } = input;
     const told = (lang: DisplayLang) => [earlierTaskText(task, lang), context].filter(Boolean).join('\n\n');
     const given = await this.once(
@@ -114,7 +115,11 @@ export class OrderDesk {
     if (!about?.length) return true;
     const tasks = byNumber(this.host.board(project));
     return about.every((name) => {
-      const other = tasks.get(name);
+      const order = tasks.has(name) ? undefined : this.chat.read().orders.find((each) => hiddenName(each) === name);
+      // Never made: nothing of the message is there.
+      if (order?.state === 'refused') return true;
+      const { userId: ownerId, channelId } = order ?? {};
+      const other = tasks.get(name) ?? (ownerId && channelId ? { taskId: name, ownerId, channelId } : undefined);
       // One nothing is known of any more goes nowhere.
       return !!other && readersSee(project, room, other);
     });
@@ -129,7 +134,7 @@ export class OrderDesk {
   private async once(project: Project, input: OrderInput, known = input.context): Promise<OrderGiven> {
     const { task, context, answers, about: read, part, ...given } = input;
     const target = task ? task.taskId : `new:${sameWords(input.title)}`;
-    const ofPart = part && !answers ? [sameWords(input.words)] : [];
+    const ofPart = part && !answers ? [input.words.replace(/\s+/g, ' ')] : [];
     const key = createHash('sha256')
       .update(JSON.stringify([input.rootPostId, target, answers ?? sameWords(known ?? ''), ...ofPart]))
       .digest('hex');
@@ -185,7 +190,7 @@ export class OrderDesk {
       const room = { channelId, ownerId: order.userId };
       if (!this.mayRead(project, order.about, room)) return OTHERS_READ;
       // Before a word of it is there: whatever becomes of it, what is said of it here is not for everyone.
-      if (isPrivate(room)) this.chat.settleOrder(order.id, 'begun', { hidden: true });
+      if (isPrivate(room)) this.chat.settleOrder(order.id, 'begun', { hidden: true, channelId });
       return undefined;
     };
     this.flying.add(order.id);

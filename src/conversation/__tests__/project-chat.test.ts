@@ -97,6 +97,7 @@ describe('a project’s chat', () => {
       account: async () => ({ env: {}, model: 'm' }),
       think: (input) => think(input),
       remind: async () => {},
+      reads: () => true,
       changed: (projectId) => active.projectChatChanged(projectId, false),
       growing: (projectId) => active.projectChatChanged(projectId, true),
     };

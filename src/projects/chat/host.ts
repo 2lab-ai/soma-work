@@ -12,6 +12,7 @@ import type { DashboardPermissionRequest } from '../../conversation/permission-p
 import { isPrivateTask } from '../../conversation/task-visibility';
 import type { ConversationTurn } from '../../conversation/types';
 import { Logger } from '../../logger';
+import { openQuestionsOf } from '../../slack/asked-question';
 import { handOver, type ReadWorkLog, readLatestFinal } from '../../task-turn/thread-handover';
 import type { ConversationSession } from '../../types';
 import { type ProjectBoard, waitingInLine } from '../board';
@@ -69,6 +70,7 @@ export interface ChatHostDeps {
   modelOf(project: Project, userId: string): Pick<HostToolTurnInput, 'model' | 'effort'>;
   think(input: Parameters<ChatHost['think']>[0]): Promise<HostToolTurnResult>;
   heard(projectId: string, growing: boolean): void;
+  reads: ChatHost['reads'];
   /** Whether a person is told in Slack of what waits for them. */
   hears(userId: string): boolean;
   /** A Slack DM. */
@@ -83,8 +85,11 @@ const recordOf = (project: Project, taskId: string): ProjectTask | undefined =>
     .find((record) => record.taskId === taskId);
 
 /** A question as the chat's model reads it, with the answers it offers. */
-function questionText(question: NonNullable<NonNullable<LiveSession['actionPanel']>['pendingQuestion']>): string {
-  const all = question.type === 'user_choices' ? question.questions : [question];
+function questionText(
+  question: NonNullable<NonNullable<LiveSession['actionPanel']>['pendingQuestion']>,
+  open = <Q extends { id: string }>(all: Q[]): Q[] => all,
+): string {
+  const all = question.type === 'user_choices' ? open(question.questions) : [question];
   return all
     .map(({ question: asked, context, choices }) =>
       [
@@ -103,20 +108,30 @@ export function waitOf({ session, card }: { session: LiveSession; card: Card }):
   const permission: DashboardPermissionRequest | undefined = card.pendingPermissions?.[0];
   if (permission) {
     const text = [permission.toolName, permission.irreversible].filter(Boolean).join(' · ');
-    return { kind: 'permission', id: permission.approvalId, text, ...by };
+    // Only the one it was raised for may answer it.
+    const asked = permission.requesterId ? { by: permission.requesterId } : by;
+    return { kind: 'permission', id: permission.approvalId, text, at: permission.createdAt, ...asked };
   }
   // Neither is a question in words: a person decides them on the task's card.
   const goal = card.pendingGoalDecision;
-  if (goal) return { kind: 'permission', id: goal.decisionId, text: 'whether its goal goes on after so many turns' };
+  if (goal)
+    return {
+      kind: 'permission',
+      id: goal.decisionId,
+      text: 'whether its goal goes on after so many turns',
+      told: true,
+    };
   if (session.taskPlan?.state === 'awaiting' && session.activityState !== 'working') {
     return { kind: 'permission', id: `plan:${session.taskPlan.revision}`, text: 'whether its plan may start' };
   }
   const { pendingChoice, pendingQuestion, questionTurnId } = session.actionPanel ?? {};
   const question = pendingQuestion ?? pendingChoice?.question;
   if (session.activityState !== 'waiting' || !question) return undefined;
-  const text = questionText(question);
+  // Of a form that Slack shows in parts only those that are still open.
+  const text = questionText(question, (all) => openQuestionsOf(session as ConversationSession, all));
   // By the turn that asked: the same words asked again are another question.
-  const id = pendingChoice?.turnId ?? questionTurnId ?? createHash('sha256').update(text).digest('hex');
+  const id =
+    pendingChoice?.turnId ?? questionTurnId ?? createHash('sha256').update(questionText(question)).digest('hex');
   return { kind: 'question', id, text, ...(pendingChoice ? { at: pendingChoice.createdAt } : {}), ...by };
 }
 
@@ -258,6 +273,7 @@ export function createChatHost(deps: ChatHostDeps): ChatHost {
     langOf: deps.langOf,
     account: async (project, userId) => ({ ...(await deps.account(userId)), ...deps.modelOf(project, userId) }),
     think: deps.think,
+    reads: deps.reads,
     remind: async (project, userId, waits) => {
       if (!deps.hears(userId)) return;
       const page = deps.pageOf(project.id);

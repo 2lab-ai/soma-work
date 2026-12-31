@@ -5,7 +5,7 @@
 
 import type { DisplayLang } from '@soma/common/i18n';
 import type { HostToolTurnInput, HostToolTurnResult } from '../../agent-runtime/host-tool-turn';
-import type { ProjectBoard } from '../board';
+import type { ProjectBoard, ProjectTaskView } from '../board';
 import type { Project } from '../vault';
 import type { ChatFile, ChatOrder, ChatPost } from './store';
 
@@ -23,8 +23,10 @@ export interface TaskWait {
   text: string;
   /** When it was asked, where that is known. */
   at?: number;
-  /** Whose words the turn that asks works on, where that is known. */
+  /** Who is asked: whose words the turn works on, where that is known. */
   by?: string;
+  /** Its person has a Slack DM of it already, from whoever asked. */
+  told?: true;
 }
 
 /** A task that waits for a person, as they are told of it. A permission's own words are read where it is given. */
@@ -82,6 +84,8 @@ export interface ChatHost {
   /** The account a turn runs on. Throws `LlmuxUnavailableError`, whose words are for the person. */
   account(project: Project, userId: string): Promise<Pick<HostToolTurnInput, 'env' | 'model' | 'effort'>>;
   think(input: Omit<HostToolTurnInput, 'cwd' | 'prices'>): Promise<HostToolTurnResult>;
+  /** Whether this person sees the project and the task now. */
+  reads(project: Project, userId: string, task: ProjectTaskView): boolean;
   /** Tell a person in Slack, in one message, what waits for them. Asked once for each wait, whatever comes of it. */
   remind(project: Project, userId: string, waits: readonly Reminder[]): Promise<void>;
   /** Something a page shows of the chat changed. */

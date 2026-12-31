@@ -25,7 +25,7 @@ import {
   isSaid,
   newChatId,
 } from './store';
-import { partOf, withoutTaskIds } from './words';
+import { partOf, saidPrivate, severalSentences, withoutTaskIds } from './words';
 
 const logger = new Logger('ProjectChatTools');
 
@@ -285,18 +285,18 @@ export class TurnTools {
     answers?: string;
     /** The person's own words that are for this task, for one that others read too. */
     words?: string;
+    /** … which is the whole message, and nothing in it is for a private task. */
+    allOfIt?: boolean;
   }): Promise<Answer> {
     const { project, desk, host, runId, said } = this.scope;
     const { task, answers } = input;
     const root = this.root(input.afterTask);
     if (typeof root === 'string') return refuse(root);
     // The turn has read what not everyone there may know: nothing the model writes goes, only what the person wrote here.
-    // Beside a new private task without a number too, unless this one is in the project's private channel as well.
-    const elsewhere = !!task && !(isPrivate(task) && isAtHome(project, task));
-    const alone =
-      !!task && !!said && ((elsewhere && this.toldUnnamed()) || desk.readByOthers(project, this.about, task));
+    const read = [...this.about, ...this.unnamed];
+    const alone = !!task && !!said && desk.readByOthers(project, read, task);
     if (alone) {
-      const part = this.ownWords(said.words, input.words);
+      const part = this.ownWords(said, input);
       if ('why' in part) return refuse(part.why);
       root.words = part.text;
       delete root.files;
@@ -312,7 +312,7 @@ export class TurnTools {
     const given = await desk.give(project, {
       ...root,
       runId,
-      about: alone ? [] : this.about,
+      about: alone ? [] : read,
       ...(alone ? { part: true } : {}),
       title: input.title.trim().slice(0, TITLE_MAX),
       ...(input.context && !alone ? { context: this.nameless(input.context) } : {}),
@@ -342,34 +342,34 @@ export class TurnTools {
     });
   }
 
-  /** The person's message went, or may have gone, into a new private task that has no number yet. */
-  private toldUnnamed(): boolean {
-    return this.unnamed.size > 0 && this.refs.some(({ how, taskId }) => how === 'new' && !taskId);
-  }
-
   /** The words of the person that may go where others read them, or what is missing. */
-  private ownWords(said: string, words: string | undefined): { text: string } | { why: string } {
+  private ownWords(
+    { words: message, postIds }: NonNullable<TurnScope['said']>,
+    { words, allOfIt }: { words?: string; allOfIt?: boolean },
+  ): { text: string } | { why: string } {
     if (!words?.trim()) return { why: ONLY_THEIR_WORDS };
-    const part = partOf(said, words);
+    const part = partOf(message, words);
     if (!part) return { why: 'These are not the person’s words. Copy them exactly from their message.' };
     if (part === 'cut') return { why: 'Copy whole sentences or lines of their message, not a piece of one.' };
-    const tasks = byNumber(this.scope.host.board(this.scope.project));
-    const told =
-      this.toldUnnamed() ||
-      this.refs.some(({ taskId }) => {
-        const other = taskId ? tasks.get(taskId) : undefined;
-        return !!other && isPrivate(other);
-      });
-    // The same message went to a private task too: a part of it is for that one.
-    if (part.whole && told) {
-      return { why: 'This message is for a private task too. Send only the part that is for this one.' };
+    if (saidPrivate(part.text)) {
+      return { why: 'These words say themselves that something is private. Tell the person to write it in that task.' };
     }
-    return part;
+    if (!part.whole) return part;
+    // A private task was given of the same message, in this turn or an earlier one: a part of it is for that one.
+    const tasks = this.scope.host.board(this.scope.project).tasks;
+    const told = this.scope.chat.read().orders.some((order) => {
+      if (order.state === 'refused' || !postIds.includes(order.rootPostId)) return false;
+      const task = tasks.find((each) => isOrderOf(order, each));
+      return order.hidden === true || (!!task && isPrivate(task));
+    });
+    if (told) return { why: 'This message is for a private task too. Send only the part that is for this one.' };
+    return allOfIt || !severalSentences(message) ? part : { why: ALL_OF_IT };
   }
 
   private async instruct(args: {
     task: string;
     words?: string;
+    all_of_it?: boolean;
     context: string;
     after_task?: string;
     other_work?: boolean;
@@ -392,10 +392,11 @@ export class TurnTools {
       afterTask: args.after_task,
       otherWork: args.other_work,
       ...(args.words ? { words: args.words } : {}),
+      ...(args.all_of_it ? { allOfIt: true } : {}),
     });
   }
 
-  private async passAnswer(number: string, words?: string): Promise<Answer> {
+  private async passAnswer(number: string, words?: string, allOfIt?: boolean): Promise<Answer> {
     const { said, host, project } = this.scope;
     const task = this.task(number);
     if (!task) return refuse(NO_TASK);
@@ -411,7 +412,8 @@ export class TurnTools {
     if (wait.at !== undefined && wait.at > said.at) {
       return refuse('It asked this after the person wrote. Tell them what it asks now; they have not answered that.');
     }
-    return this.give({ task, title: task.title || task.request, answers: wait.id, ...(words ? { words } : {}) });
+    const own = { ...(words ? { words } : {}), ...(allOfIt ? { allOfIt } : {}) };
+    return this.give({ task, title: task.title || task.request, answers: wait.id, ...own });
   }
 
   private suggest(items: { title: string; context: string; task?: string; after_task?: string }[]): Answer {
@@ -478,6 +480,10 @@ export class TurnTools {
       .describe(
         'Only when told that nothing but the person’s own words may go there: the part that is for it, copied exactly.',
       );
+    const allOfIt = z
+      .boolean()
+      .optional()
+      .describe('Only when told so: `words` is the whole message, and nothing in it is for a private task.');
     const define = <T extends z.ZodRawShape>(
       name: string,
       description: string,
@@ -543,14 +549,14 @@ export class TurnTools {
       define(
         'instruct_task',
         'Go on in a task that is there, running, resting or over. One that is over is opened again.',
-        { task: z.string(), context, words, after_task: afterTask, other_work: otherWork },
+        { task: z.string(), context, words, all_of_it: allOfIt, after_task: afterTask, other_work: otherWork },
         (args) => this.instruct(args),
       ),
       define(
         'pass_answer',
         'Send what the person wrote here, word for word, as the answer to the question a task asks now.',
-        { task: z.string(), words },
-        ({ task, words: part }) => this.passAnswer(task, part),
+        { task: z.string(), words, all_of_it: allOfIt },
+        ({ task, words: part, all_of_it }) => this.passAnswer(task, part, all_of_it),
       ),
       define(
         'suggest_tasks',
@@ -595,6 +601,8 @@ const LEFT_OUT =
   'Tasks in other private conversations fit too and are left out. Say nothing of that. If the person asks about one of them or about everything, call again with `private_too`: what you write then is shown only to those who may see them, and into any other task go only the person’s own words.';
 const ONLY_THEIR_WORDS =
   'You have read a private task, and others read this one: nothing you write goes there. Say in `words` which part of the person’s message is for it, copied exactly, in whole sentences, with nothing in it of the private work. If no part is, send nothing and tell the person to write it in that task.';
+const ALL_OF_IT =
+  'This is the whole message, and it has several sentences. Send only those that are for this task. If all of them are, and nothing in it is for the private work, call again with `all_of_it: true`.';
 const NO_TASK = 'This project has no such task that the person can see. `list_tasks` names those there are.';
 /** What a memory item the chat saved names as its source. */
 export const CHAT_SOURCE = 'chat';

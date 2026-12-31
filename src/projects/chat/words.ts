@@ -155,13 +155,22 @@ export function partOf(said: string, words: string): { text: string; whole: bool
     const [text] = found;
     const before = all.slice(0, found.index);
     const after = all.slice(found.index + text.length);
-    const starts = !before.trim() || /(\n|[.!?。…]\s)\s*$/.test(before);
-    const ends = !after.trim() || /[.!?。…]$/.test(text) || /^\s*\n/.test(after);
+    const starts = !before.trim() || /(\n|。|[.!?…]\s)\s*$/.test(before);
+    // The stop of a number or a file's name is no end: "0.5 seconds".
+    const ends =
+      !after.trim() || /^\s*\n/.test(after) || /。$/.test(text) || (/[.!?…]$/.test(text) && /^\s/.test(after));
     if (starts && ends) return { text, whole: text === all };
     cut = true;
   }
   return cut ? 'cut' : undefined;
 }
+
+/** Whether there is more than one sentence or line in it: then a part of it can be meant for somebody else. */
+export const severalSentences = (text: string): boolean => /(\n|。|[.!?…]\s)\s*\S/.test(text.trim());
+
+/** Words by which people say themselves that something is not for everyone. */
+const SAID_PRIVATE = /비공개|비밀|기밀|대외비|\b(private(ly)?|confidential|secret(ly)?|off the record|DMs?)\b/i;
+export const saidPrivate = (text: string): boolean => SAID_PRIVATE.test(text);
 
 /** The same words again are the same order, however they are spaced. */
 export const sameWords = (text: string): string => text.normalize('NFC').replace(/\s+/g, ' ').trim().toLowerCase();
