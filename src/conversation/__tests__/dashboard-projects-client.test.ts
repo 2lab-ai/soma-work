@@ -127,9 +127,9 @@ describe('the 프로젝트 strip', () => {
   });
 
   it('every card names its owner; the viewer’s own says so after the name', async () => {
-    await shown([project('a', { mine: true, ownerName: 'Zhuge' }), project('b')]);
-    expect(texts('.ps-who')).toEqual(['소유자 Zhuge (나)', '소유자 Lee']);
-    expect(all('.ps-who').map((el) => el.getAttribute('title'))).toEqual(['Zhuge (나)', 'Lee']);
+    await shown([project('a', { mine: true, ownerName: 'Zhuge' }), project('b', { ownerName: 'Lee "Jay" Kim' })]);
+    expect(texts('.ps-who')).toEqual(['소유자 Zhuge (나)', '소유자 Lee "Jay" Kim']);
+    expect(all('.ps-who').map((el) => el.getAttribute('title'))).toEqual(['Zhuge (나)', 'Lee "Jay" Kim']);
   });
 
   it('a change keeps the focus on its card', async () => {
