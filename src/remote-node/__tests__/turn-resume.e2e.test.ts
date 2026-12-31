@@ -173,6 +173,8 @@ interface MainTurn {
   readonly closes: ChannelClose[];
   readonly exits: Frame[];
   readonly errors: string[];
+  /** What the node said of the turn's conversation copy (`seal` = nothing of it is missing). */
+  readonly mirrored: string[];
   stdout(): string;
   input(line: string): void;
 }
@@ -188,7 +190,9 @@ async function startEchoTurn(turnId: string, thread = turnId): Promise<MainTurn>
   const closes: ChannelClose[] = [];
   const exits: Frame[] = [];
   const errors: string[] = [];
+  const mirrored: string[] = [];
   channel.onFrame((frame) => {
+    if ('ch' in frame && frame.ch === 'mirror') mirrored.push(frame.type);
     if (frame.type === 'stdout') out.push(Buffer.from(frame.data, 'base64'));
     if (frame.type === 'exit') exits.push(frame);
     if (frame.type === 'error') errors.push(frame.message);
@@ -196,12 +200,13 @@ async function startEchoTurn(turnId: string, thread = turnId): Promise<MainTurn>
   channel.onClose((info) => closes.push(info));
   const cwd = path.join(credentials.workRoot, turnId);
   fs.mkdirSync(cwd, { recursive: true });
-  channel.send({ type: 'spawn', cwd, args: ['echo'], env: {}, cliVersion: CLI_VERSION, turnId });
+  channel.send({ type: 'spawn', cwd, args: ['echo'], env: {}, cliVersion: CLI_VERSION, turnId, mirror: { held: [] } });
   return {
     channel,
     closes,
     exits,
     errors,
+    mirrored,
     stdout: () => Buffer.concat(out).toString('utf8'),
     input: (line) => {
       channel.send({ type: 'stdin', data: Buffer.from(`${line}\n`).toString('base64') });
@@ -348,6 +353,8 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
     const second = await startEchoTurn('second', 'thread');
     await waitFor(() => second.closes.length === 1, 15_000, 'the second turn refused');
     expect(second.errors.join()).toContain('an earlier turn of this session has not ended on this node');
+    expect(second.exits).toMatchObject([{ cleared: true }]);
+    expect(second.mirrored).toEqual(['seal']); // its conversation stays proven
     expect(cliPid('second')).toBeUndefined();
     first.input('line-2');
     await waitFor(() => first.stdout().includes('line-2\n'), 15_000, 'the first turn going on');
@@ -365,7 +372,7 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
   });
 
   it('… also when the earlier one ends before the node looks again', async () => {
-    await startNode(60_000, { earlierTurnLookMs: 4_000 });
+    await startNode(60_000, { earlierTurnLookMs: 1_500 });
     const first = await startEchoTurn('first', 'thread');
     first.input('line-1');
     await waitFor(() => first.stdout().includes('line-1\n'), 15_000, 'the first line echoed');
@@ -374,8 +381,11 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
     second.channel.send({ type: 'kill', signal: 'SIGTERM' });
     first.channel.send({ type: 'stdin-end' });
     await waitFor(() => second.closes.length === 1, 15_000, 'the second turn refused');
-    expect(first.exits).toHaveLength(1);
-    expect(second.errors.join()).toContain('the turn was stopped before its CLI started');
+    await waitFor(() => first.exits.length === 1, 15_000, 'the first turn to end');
+    await new Promise((r) => setTimeout(r, 2_000)); // it has looked again
+    expect(second.errors.join()).toContain('the main side ended the turn before its CLI started');
+    expect(second.exits).toMatchObject([{ cleared: true }]);
+    expect(second.mirrored).toEqual(['seal']); // its conversation stays proven
     expect(cliPid('second')).toBeUndefined();
   });
 
@@ -416,6 +426,24 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
     next.input('line-1');
     await waitFor(() => next.stdout().includes('line-1\n'), 10_000, 'the next turn to answer');
     expect(cleared).toContain('first');
+  });
+
+  it('… also when the records could not be seen at the first sweep', async () => {
+    await startNode(60_000, { orphanRetryMs: 300, earlierTurnWaitMs: 5_000 });
+    const first = await startEchoTurn('first', 'thread');
+    findMarked = async () => {
+      throw new Error('ps failed');
+    };
+    first.channel.send({ type: 'stdin-end' });
+    await waitFor(() => first.exits.length === 1, 15_000, 'the first turn to end');
+    const run = agentPaths(path.join(root, 'node-home', '.soma-agent')).run;
+    fs.renameSync(run, `${run}.away`);
+    findMarked = async () => [];
+    await new Promise((r) => setTimeout(r, 1_000)); // a sweep or two find nothing
+    fs.renameSync(`${run}.away`, run);
+    const next = await startEchoTurn('next', 'thread');
+    next.input('line-1');
+    await waitFor(() => next.stdout().includes('line-1\n'), 10_000, 'the next turn to answer');
   });
 
   it('… and what another session left behind does not use up the sweep that comes for it', async () => {

@@ -321,6 +321,8 @@ function serve(
     backlogTimeoutMs?: number;
     backlogHardBytes?: number;
     onEvent?: (event: NodeExecutorEvent) => void;
+    /** The exit, and the close after it, wait for this: what the mirror of a turn does with them. */
+    sealed?: Promise<void>;
   } = {},
 ): Session {
   const { main, node } = channelPair();
@@ -346,7 +348,19 @@ function serve(
   main.onClose(() => {
     closed = true;
   });
-  serveProcessChannel(node, {
+  const { sealed } = overrides;
+  const served: FrameChannel = sealed
+    ? {
+        send: (frame) => (frame.type === 'exit' ? !!sealed.then(() => node.send(frame)) : node.send(frame)),
+        onFrame: (listener) => node.onFrame(listener),
+        onClose: (listener) => node.onClose(listener),
+        close: (reason) => void sealed.then(() => node.close(reason)),
+        get isClosed() {
+          return node.isClosed;
+        },
+      }
+    : node;
+  serveProcessChannel(served, {
     baseEnv: overrides.baseEnv ?? { PATH: process.env.PATH ?? '/usr/bin:/bin' },
     ...(overrides.spawnEnv ? { spawnEnv: overrides.spawnEnv } : {}),
     ...(overrides.materialize ? { materialize: overrides.materialize } : {}),
@@ -579,6 +593,51 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     expect((session.received[0] as { message: string }).message).toMatch(/did not match its hash/);
     expect(session.exit()).toMatchObject({ code: null, signal: null, cleared: true });
     expect(session.events.map((e) => e.type)).toEqual(['created-cwd', 'refused']);
+  });
+
+  // Bot review of #1768 at 066d8caf (P1): the exit of a mirrored turn waits for its seal, so its connection is still
+  // open when the profile is ready.
+  it.each([
+    ['the profile is made', 'profile', false],
+    ['the profile of a checkout turn is made', 'profile', true],
+    ['the checkout is checked', 'check', true],
+  ] as const)('a stop while %s: refused once, and nothing starts, though the connection is still open', async (_what, at, chosen) => {
+    const workRoot = fs.mkdtempSync(path.join(dir, 'root-'));
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(dir, 'allowed-')));
+    const repo = path.join(root, 'repo');
+    fs.mkdirSync(repo);
+    let ready: () => void = () => {};
+    let seal: () => void = () => {};
+    const reached: string[] = [];
+    const step = (name: string) => {
+      reached.push(name);
+      return name === at ? new Promise<void>((resolve) => (ready = resolve)) : Promise.resolve();
+    };
+    const session = serve('envDump', {
+      workRoot,
+      sealed: new Promise((resolve) => (seal = resolve)),
+      checkCheckout: () => step('check').then(() => ({ path: repo })),
+      materialize: () => step('profile').then(() => []),
+    });
+    session.main.send(
+      spawnFrame(chosen ? repo : 's-stop', {
+        ...(chosen ? { checkout: { root, cardFolder: 's-stop' } } : {}),
+        profile: { plugins: [], uploads: [] },
+      }),
+    );
+    await until(() => reached.includes(at), 5_000, 'the preparation');
+    session.main.send({ type: 'kill', signal: 'SIGTERM' });
+    session.main.send({ type: 'kill', signal: 'SIGKILL' });
+    await until(() => session.events.some((e) => e.type === 'refused'), 5_000, 'the refusal');
+    ready();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(session.main.isClosed).toBe(false);
+    seal();
+    await until(session.closed, 5_000, 'close');
+    expect(session.received.map((f) => f.type)).toEqual(['error', 'exit']);
+    expect(session.exit()).toMatchObject({ cleared: true });
+    expect(session.events.some((e) => e.type === 'spawned')).toBe(false);
+    expect(reached.at(-1)).toBe(at);
   });
 
   // Bot review of #1553 at 96549cbd (P1): the folder checked before the profile is made must still be that folder when

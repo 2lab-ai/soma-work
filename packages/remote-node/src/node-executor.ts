@@ -365,6 +365,12 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
   let started = false;
   /** #1533 — the profile is being made: frames wait in {@link held} until the CLI starts. */
   let preparing = false;
+  /**
+   * The spawn was refused, or its connection is gone: nothing starts any more. Not the same as closed: the exit of a
+   * mirrored turn, and the close after it, wait for its seal, and the profile can be ready before that.
+   */
+  let refused = false;
+  const over = () => refused || channel.isClosed;
   const held: Frame[] = [];
   let child: ChildProcess | undefined;
   let pid: number | undefined;
@@ -408,6 +414,8 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
 
   /** `detail` (review C3b): the node's own reason, for its log only — `reason` is what the main side is sent. */
   const refuse = (reason: string, turnId?: string, detail?: string) => {
+    if (refused) return;
+    refused = true;
     channel.send({ type: 'error', message: reason });
     // Nothing ran: nothing can be left behind.
     channel.send({ type: 'exit', code: null, signal: null, cleared: true });
@@ -598,7 +606,7 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
       (extra) =>
         guarded(() => {
           preparing = false;
-          if (channel.isClosed) return;
+          if (over()) return;
           if (!stillTheFolder(folder.path, identity)) {
             held.length = 0;
             refuse(`working directory ${frame.cwd} changed while the turn's profile was made`, frame.turnId);
@@ -610,7 +618,7 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
       (error: Error) => {
         preparing = false;
         held.length = 0;
-        if (channel.isClosed) return;
+        if (over()) return;
         refuse(`this node could not make the turn's profile: ${error?.message ?? String(error)}`, frame.turnId);
       },
     );
@@ -660,7 +668,7 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
       release();
       preparing = false;
       held.length = 0;
-      if (channel.isClosed) return;
+      if (over()) return;
       refuse(problem, frame.turnId, detail);
     };
     let checked: ReturnType<NonNullable<NodeExecutorConfig['checkCheckout']>>;
@@ -672,7 +680,7 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
     checked.then(
       (answer) =>
         guarded(() => {
-          if (channel.isClosed) {
+          if (over()) {
             release();
             preparing = false;
             return;
@@ -716,7 +724,7 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
                 preparing = false;
                 closeQuietly(cardFd);
                 cardFd = undefined;
-                if (channel.isClosed) {
+                if (over()) {
                   release();
                   return;
                 }
@@ -925,6 +933,7 @@ export function serveProcessChannel(channel: FrameChannel, config: NodeExecutorC
       start(frame);
       return;
     }
+    if (refused) return; // What comes until the connection closes has nobody to go to.
     if (preparing) {
       // The CLI is not started yet (its profile is being made): a kill ends the turn now; anything else waits.
       if (frame.type === 'kill') {

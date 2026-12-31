@@ -416,6 +416,14 @@ describe('node agent against a main host', { timeout: 60_000 }, () => {
       await waitFor(() => looks() >= 6, 2_000, 'six quick looks');
       expect(waits()).toEqual([60, 100, 200]);
     });
+
+    it('… and past those minutes the back-off starts at its first step, not where the refusals had left it', async () => {
+      await lost({ ...TIMING, reconnectSoonMs: 1_500 }, '503 Service Unavailable');
+      await waitFor(() => waits().length >= 4, 5_000, 'three refusals');
+      main.away('502 Bad Gateway');
+      await waitFor(() => waits().length >= 6, 10_000, 'two waits after those minutes');
+      expect(waits()).toEqual([60, 100, 200, 400, 100, 200]);
+    });
   });
 
   it('on stop ends every CLI through its channel at once, not by the leftover sweep', async () => {

@@ -617,8 +617,9 @@ export function startAgent(options: AgentOptions): RunningAgent {
           );
         }
       }
-      scheduleRetrySweep();
     }
+    // Also when an unconfirmed run is not in the list: its folder could not be seen just now.
+    if (result.kept.length > 0 || unconfirmed.size > 0) scheduleRetrySweep();
     return result;
   };
 
@@ -661,6 +662,31 @@ export function startAgent(options: AgentOptions): RunningAgent {
       if (other.pid !== undefined && other.ref.sessionKey === turn.ref.sessionKey) return true;
     }
     return false;
+  };
+
+  /**
+   * A main host that was killed and is back resumes a session whose cut turn's CLI may still run here: that one ends
+   * first. So does one that waits to be re-attached: its `resume-turn` goes out at the new main host's first frame (the
+   * `open-channel` of the later turn at the latest), and that host knows no turn of the one before it — it answers
+   * `resume-refused`. The same for one that ended without a sign that its processes are gone; the sweep that looks again
+   * comes now then. Part of making the turn's profile: a stop meanwhile, and a turn that waited too long, are refused
+   * by the executor like any spawn that does not start. `going`: the turn is still wanted.
+   */
+  const earlierTurnOver = async (turn: TurnState, going: () => boolean) => {
+    const waitsSince = performance.now();
+    let swept = false;
+    while (going() && earlierTurnRuns(turn)) {
+      if (retryTimer && !swept && endUnconfirmed(turn.ref)) {
+        swept = true;
+        clearTimeout(retryTimer);
+        retrySweep();
+      }
+      if (performance.now() - waitsSince >= timing.earlierTurnWaitMs) {
+        throw new Error('an earlier turn of this session has not ended on this node');
+      }
+      await new Promise((resolve) => setTimeout(resolve, timing.earlierTurnLookMs));
+    }
+    if (!going()) throw new Error('the turn is over'); // So that no profile is made for it.
   };
 
   /** Remove a turn's record (a failure leaves it to a later sweep). */
@@ -905,26 +931,6 @@ export function startAgent(options: AgentOptions): RunningAgent {
       // A turn that brings a turn token is refused by the executor (no LLM path); the others run as before.
       log(`channel ${frame.channelId}: the turn proxy could not start: ${(error as Error).message}`);
     }
-    // A main host that was killed and is back resumes a session whose cut turn's CLI may still run here: that one ends
-    // first. So does one that waits to be re-attached: its `resume-turn` goes out at the new main host's first frame (this
-    // `open-channel` at the latest), and that host knows no turn of the one before it — it answers `resume-refused`.
-    // The same for one that ended without a sign that its processes are gone; the sweep that looks again comes now then.
-    const waitsSince = performance.now();
-    let swept = false;
-    const stopped = () => waiting.some((held) => held.type === 'kill');
-    while (usable() && !stopped() && earlierTurnRuns(turn)) {
-      if (retryTimer && !swept && endUnconfirmed(turn.ref)) {
-        swept = true;
-        clearTimeout(retryTimer);
-        retrySweep();
-      }
-      if (performance.now() - waitsSince < timing.earlierTurnWaitMs) {
-        await new Promise((resolve) => setTimeout(resolve, timing.earlierTurnLookMs));
-      } else refuseInput('an earlier turn of this session has not ended on this node');
-    }
-    // Asked last, so that a stop in the last moment of the wait (or while the CLI was fetched) counts too: handed on
-    // after the spawn it would only reach a CLI that is starting.
-    if (usable() && stopped()) refuseInput('the turn was stopped before its CLI started');
     if (!usable() || refused) {
       // Closed, refused, or its control lost while the CLI was fetched: what waited is dropped, and nothing starts.
       waiting.length = 0;
@@ -932,6 +938,8 @@ export function startAgent(options: AgentOptions): RunningAgent {
       return;
     }
 
+    /** The executor refused the spawn: the connection may stay open until the turn's mirror is sealed. */
+    let spawnRefused = false;
     const onExecutorEvent = (event: NodeExecutorEvent) => {
       switch (event.type) {
         case 'spawned': {
@@ -990,6 +998,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
           log(`channel ${frame.channelId}: CLI pid ${event.pid} exited (${event.code ?? event.signal})`);
           return;
         case 'refused':
+          spawnRefused = true;
           log(`channel ${frame.channelId}: spawn refused: ${event.reason}`);
           return;
         case 'channel-lost':
@@ -1039,6 +1048,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
       // root is the turn's own and goes when its connection does (review R1 of #1553). RN-9 — with a chosen checkout
       // (where the CLI works and the turn writes) named, the uploads still in the card's folder.
       materialize: async (spawn, cwd, checkout, cardFolderFd) => {
+        await earlierTurnOver(turn, () => usable() && !spawnRefused);
         const made = await materializeProfile({
           profile: spawn.profile,
           folder: cwd,
@@ -1181,7 +1191,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
       maxMs: timing.reconnectMaxMs,
       random: options.random,
     });
-    if (!soon) attempt += 1;
+    attempt = soon ? 0 : attempt + 1;
     // One line for all the looks of these minutes.
     if (lost || !soon) log(`control: disconnected${lastError ? ` (${lastError})` : ''}; reconnecting in ${delay} ms`);
     reconnectTimer = setTimeout(() => {

@@ -334,13 +334,13 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
       processes: { findMarked: markedOnly(marker, child), signal: () => undefined },
     });
     await h.main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-unread' && !e.cleared, 15_000);
-    fs.chmodSync(h.paths.run, 0o000);
-    try {
-      process.kill(child, 'SIGKILL');
-      await waitFor(() => h.logs.some((line) => /^sweep: .*EACCES/.test(line)), 10_000, 'a sweep to fail');
-    } finally {
-      fs.chmodSync(h.paths.run, 0o700);
-    }
+    // A file in the place of their folder.
+    fs.renameSync(h.paths.run, `${h.paths.run}.away`);
+    fs.writeFileSync(h.paths.run, '');
+    process.kill(child, 'SIGKILL');
+    await waitFor(() => h.logs.some((line) => /^sweep: .*ENOTDIR/.test(line)), 10_000, 'a sweep to fail');
+    fs.rmSync(h.paths.run);
+    fs.renameSync(`${h.paths.run}.away`, h.paths.run);
     await h.main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-unread' && e.cleared, 20_000);
   });
 
