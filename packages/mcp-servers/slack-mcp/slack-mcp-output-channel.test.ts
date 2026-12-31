@@ -86,7 +86,9 @@ describe('the channel tools', () => {
     expect(plain.map((t) => t.name)).not.toContain('get_channel_messages');
     expect(plain.find((t) => t.name === 'send_file')?.inputSchema.properties).not.toHaveProperty('channel');
     const job = await names([OPEN]);
-    expect(job.map((t) => t.name)).toEqual(expect.arrayContaining(['post_channel_message', 'get_channel_messages']));
+    expect(job.map((t) => t.name)).toEqual(
+      expect.arrayContaining(['post_channel_message', 'get_channel_messages', 'update_channel_message']),
+    );
     expect(job.find((t) => t.name === 'send_file')?.inputSchema.properties).toHaveProperty('channel');
     expect(job.find((t) => t.name === 'send_media')?.inputSchema.properties).toHaveProperty('thread_ts');
   });
@@ -221,6 +223,32 @@ describe('post_channel_message', () => {
   it('needs words', async () => {
     expect((await call('post_channel_message', { channel: OPEN, text: ' ' })).isError).toBe(true);
     expect(post).not.toHaveBeenCalled();
+  });
+});
+
+describe('update_channel_message', () => {
+  beforeEach(() => {
+    slack.chat.update = vi.fn(async ({ ts }) => ({ ok: true, ts }));
+  });
+
+  it('changes a message the bot posted, and keeps its blocks when none are given', async () => {
+    const r = await call('update_channel_message', { channel: OPEN, ts: '10.0', text: 'done' });
+    expect(JSON.parse(r.text)).toEqual({ updated: true, channel: OPEN, ts: '10.0' });
+    expect(slack.chat.update).toHaveBeenCalledWith({ channel: OPEN, ts: '10.0', text: 'done' });
+    const blocks = [{ type: 'header' }];
+    await call('update_channel_message', { channel: OPEN, ts: '10.0', text: 'done', blocks });
+    expect(slack.chat.update).toHaveBeenLastCalledWith({ channel: OPEN, ts: '10.0', text: 'done', blocks });
+  });
+
+  it('changes nothing in a channel that is not declared, nor without words or a message', async () => {
+    for (const args of [
+      { channel: OTHER, ts: '10.0', text: 'x' },
+      { channel: OPEN, ts: '10.0', text: ' ' },
+      { channel: OPEN, text: 'x' },
+    ]) {
+      expect((await call('update_channel_message', args)).isError).toBe(true);
+    }
+    expect(slack.chat.update).not.toHaveBeenCalled();
   });
 });
 

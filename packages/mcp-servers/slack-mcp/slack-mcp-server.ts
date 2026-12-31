@@ -11,8 +11,8 @@
  *   - send_file: Upload a file to the current Slack thread
  *   - send_media: Upload media (image/audio/video) to the current Slack thread
  *   - send_link: Post a URL the session serves or published to the current Slack thread
- *   - get_channel_messages, post_channel_message, and channel + thread_ts on send_file / send_media: a cron job's turn
- *     only, in the channels its owner declared on the job (#1584, `helpers/output-channel.ts`)
+ *   - get_channel_messages, post_channel_message, update_channel_message, and channel + thread_ts on send_file /
+ *     send_media: a cron job's turn only, in the channels its owner declared on the job (#1584, `helpers/output-channel.ts`)
  *
  * What send_file / send_media / send_link send is recorded by the daemon as the
  * session's artifacts (the dashboard's 산출물) — src/conversation/artifact-capture.ts.
@@ -61,7 +61,12 @@ import {
 } from './helpers/file-validator.js';
 import { type LinkClient, postLink, validateLinkUrl } from './helpers/link.js';
 import { formatSingleMessage } from './helpers/message-formatter.js';
-import { OutputChannels, type PostChannelArgs, type ReadChannelArgs } from './helpers/output-channel.js';
+import {
+  OutputChannels,
+  type PostChannelArgs,
+  type ReadChannelArgs,
+  type UpdateChannelArgs,
+} from './helpers/output-channel.js';
 import { fetchMessagesAfter, fetchMessagesBefore, fetchThreadSlice, getTotalCount } from './helpers/thread-fetcher.js';
 import { saveBody, type Upload, uploadFile } from './helpers/transfer.js';
 import type { GetThreadMessagesResult, JobOutput, SlackMcpContext, SlackMcpHost, ThreadOutputPort } from './types.js';
@@ -407,6 +412,21 @@ export class SlackMcpServer extends BaseMcpServer {
           required: ['channel', 'text'],
         },
       },
+      {
+        name: 'update_channel_message',
+        description:
+          'Change a message this bot posted in a channel this cron job reports to (a report that says how far the work is). Give text and blocks as they should be now; without blocks it keeps the blocks it had.',
+        inputSchema: {
+          type: 'object' as const,
+          properties: {
+            channel,
+            ts: { type: 'string', description: 'The ts post_channel_message returned' },
+            text: { type: 'string', description: 'Slack mrkdwn, as in post_channel_message' },
+            blocks: { type: 'array', items: { type: 'object' }, description: 'Block Kit blocks (max 50)' },
+          },
+          required: ['channel', 'ts', 'text'],
+        },
+      },
     ];
   }
 
@@ -432,6 +452,8 @@ export class SlackMcpServer extends BaseMcpServer {
         return this.answer(await this.outputChannels(name).read(args as ReadChannelArgs));
       case 'post_channel_message':
         return await this.handlePostChannelMessage(args as PostChannelArgs);
+      case 'update_channel_message':
+        return this.answer(await this.outputChannels(name).update(args as UpdateChannelArgs));
       default:
         throw new Error(`Unknown tool: ${name}`);
     }

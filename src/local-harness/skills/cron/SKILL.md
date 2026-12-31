@@ -77,6 +77,7 @@ description: "Use when the user wants to see or change scheduled jobs, including
 - 그 잡의 스레드에서 오너가 말하는 턴에는 slack-mcp 도구가 더 있다:
   - `get_channel_messages {channel, oldest?, thread_ts?, include_metadata?}` — 채널(또는 그 안의 스레드) 읽기. 사람 이름이 함께 온다.
   - `post_channel_message {channel, text, blocks?, metadata?, thread_ts?}` — 봇으로 게시. `text`는 Slack mrkdwn 그대로. `ts`와 `permalink`를 돌려준다.
+  - `update_channel_message {channel, ts, text, blocks?}` — 봇이 올린 글 고치기(진행 상황).
   - `send_file` · `send_media`에 `channel` + `thread_ts` — 방금 올린 글의 스레드에 파일.
 - 하루 한 번만 올리는 잡의 순서: `get_channel_messages`(`include_metadata`)로 오늘 표식이 있는지 확인 → 없으면 `post_channel_message`에 `metadata: {event_type, event_payload: {date}}` → 파일 → 다시 읽어 확인.
 - 프롬프트와 스크립트에 `SLACK_BOT_TOKEN` · `chat.postMessage` · `.env`를 쓰지 않는다. 토큰은 에이전트에 없고(#1517), 호스트 파일에서 꺼내는 것은 우회다. 스크립트는 본문(text · blocks · metadata)만 만들고 게시는 도구로 한다.

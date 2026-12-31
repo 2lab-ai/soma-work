@@ -28,6 +28,15 @@ export interface PostChannelArgs {
   thread_ts?: string;
 }
 
+export interface UpdateChannelArgs {
+  channel?: unknown;
+  ts?: unknown;
+  text?: unknown;
+  blocks?: unknown;
+}
+
+const NO_TEXT = 'text is required (with blocks it is what a notification shows)';
+
 export class OutputChannels {
   private readonly seen = new Set<string>();
 
@@ -139,7 +148,7 @@ export class OutputChannels {
   /** One new message in a declared channel, or one reply under the bot's own message there. */
   async post(args: PostChannelArgs): Promise<{ posted: true; channel: string; ts: string; permalink: string }> {
     const text = typeof args.text === 'string' ? args.text : '';
-    if (!text.trim()) throw new Error('text is required (with blocks it is what a notification shows)');
+    if (!text.trim()) throw new Error(NO_TEXT);
     const channel = await this.open(args.channel);
     const threadTs = args.thread_ts ? await this.ownThread(channel, args.thread_ts) : undefined;
     let ts: string | undefined;
@@ -169,5 +178,21 @@ export class OutputChannels {
       // It is posted; only its link is missing.
     }
     return { posted: true, channel, ts, permalink };
+  }
+
+  /** Change a message there: Slack lets the bot change its own only. Blocks it is not given stay as they were. */
+  async update(args: UpdateChannelArgs): Promise<{ updated: true; channel: string; ts: string }> {
+    const text = typeof args.text === 'string' ? args.text : '';
+    if (!text.trim()) throw new Error(NO_TEXT);
+    if (typeof args.ts !== 'string' || !args.ts) throw new Error('ts is required: the message this bot posted there');
+    const channel = await this.open(args.channel);
+    const { ts } = args;
+    await this.slack.chat.update({
+      channel,
+      ts,
+      text,
+      ...(args.blocks ? { blocks: args.blocks } : {}),
+    } as Parameters<WebClient['chat']['update']>[0]);
+    return { updated: true, channel, ts };
   }
 }
