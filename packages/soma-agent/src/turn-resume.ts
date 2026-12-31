@@ -130,6 +130,7 @@ export function createTurnResumer(options: TurnResumerOptions): TurnResumer {
       const entry: Entry = { ref, secret, link, tries: 0 };
       entries.set(keyOf(ref), entry);
       link.onState((state, reason) => {
+        if (state === 'detached' && link.state !== state) return; // Ended by who heard of it first.
         if (state === 'detached') {
           options.log(`turn ${ref.turnId}: its connection was lost (${reason}); re-attaching it`);
           askSoon(entry);

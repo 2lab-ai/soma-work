@@ -667,9 +667,11 @@ export function startAgent(options: AgentOptions): RunningAgent {
   const tellUnreadable = ({ unreadable, reason }: UnreadableRecord) => {
     if (toldUnreadable.has(unreadable)) return;
     toldUnreadable.add(unreadable);
-    log(
-      `${unreadable} cannot be read (${reason}): no turn starts on this node while it is there. Remove it once no Claude CLI of an earlier turn runs here`,
-    );
+    const what =
+      unreadable === paths.run
+        ? 'until it can be'
+        : 'while it is there. Remove it once no Claude CLI of an earlier turn runs here';
+    log(`${unreadable} cannot be read (${reason}): no turn starts on this node ${what}`);
   };
 
   /** Remove a turn's record (a failure leaves it to a later sweep). */
@@ -720,6 +722,14 @@ export function startAgent(options: AgentOptions): RunningAgent {
     let inner: FrameChannel;
     if (frame.resume !== undefined) {
       const link = createTurnLink({ windowMs: timing.resumeWindowMs });
+      // Without a CLI there is nothing to re-attach, as after a lost control connection ({@link onControlLost}): the main
+      // side may have stopped the turn meanwhile, and that waits at its end while the CLI would start here. The turn is
+      // over at once, before the resumer asks for it; its report tells the main side, which runs it again.
+      link.onState((state) => {
+        if (state !== 'detached' || link.isClosed || turn.pid !== undefined) return;
+        log(`channel ${frame.channelId}: its data connection was lost before the CLI started`);
+        link.abandon('the data connection was lost before the CLI started', { lost: true });
+      });
       link.attach(webSocketMessageChannel(socket, decodeLinkMessage));
       resumer.add(ref, frame.resume, link);
       resumeBytes.set(turnKey(ref), countBytes);

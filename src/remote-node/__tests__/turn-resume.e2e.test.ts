@@ -477,6 +477,41 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
     await waitFor(() => resumed.stdout().includes('line-1\n'), 15_000, 'the turn to answer');
   });
 
+  it('its data connection lost while it waits: the turn is over, and starts nothing when the earlier one is gone', async () => {
+    await startNode(60_000);
+    const first = await startEchoTurn('first', 'thread');
+    first.input('line-1');
+    await waitFor(() => first.stdout().includes('line-1\n'), 15_000, 'the first line echoed');
+    const second = await startEchoTurn('second', 'thread');
+    await new Promise((r) => setTimeout(r, 300)); // it waits
+    proxy.block(true); // the control connection stays; no data connection comes back
+    proxy.cut('data');
+    second.channel.send({ type: 'kill', signal: 'SIGTERM' }); // waits at the main side's end
+    await waitFor(() => second.closes.length === 1, 5_000, 'the second turn over');
+    expect(second.closes[0]).toMatchObject({ lost: true }); // which the main side runs again
+    expect(cleared).toContain('second');
+    process.kill(cliPid('first') as number, 'SIGKILL');
+    await new Promise((r) => setTimeout(r, 1_500));
+    expect(cliPid('second')).toBeUndefined();
+    expect(main.services.hub.isOnline(credentials.nodeId)).toBe(true);
+    proxy.block(false);
+  });
+
+  it('… and so while its CLI is fetched, though a data connection could come back at once', async () => {
+    await startNode(60_000);
+    const fetched = holdNextFetch();
+    const turn = await startEchoTurn('cut');
+    await waitFor(() => fetched.begun && !turn.channel.neverOpened, 5_000, 'the turn open, and fetching');
+    proxy.cut('data');
+    await waitFor(() => turn.closes.length === 1, 5_000, 'the turn over');
+    expect(turn.closes[0]).toMatchObject({ lost: true });
+    fetched.release();
+    const next = await startEchoTurn('next', 'cut'); // the main side runs it again
+    next.input('line-1');
+    await waitFor(() => next.stdout().includes('line-1\n'), 15_000, 'the next turn to answer');
+    expect(cliPid('cut')).toBeUndefined();
+  });
+
   it('an earlier turn that ended without a sign that its processes are gone holds the next one back, until a sweep has it', async () => {
     await startNode(60_000, { orphanRetryMs: 60_000, earlierTurnWaitMs: 5_000 });
     const first = await startEchoTurn('first', 'thread');
