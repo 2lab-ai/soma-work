@@ -8,8 +8,9 @@
  *            reconnect back-off starts over, and any `turn-ended` it kept is sent.
  *   data     `wss://<main>/agent/channel/<channelId>`, one per turn, when the main side sends `open-channel`. The
  *            agent dials at once (the one-time token, only in the `Authorization` header, is used within its short
- *            life), then makes sure it has the CLI that SDK version pins (`cli-cache.ts`); frames the main side sends
- *            meanwhile wait, in order, until the RN-1 executor (`serveProcessChannel`) takes the connection over —
+ *            life) — or, while something of an earlier turn of that session still runs here, once that is gone — then
+ *            makes sure it has the CLI that SDK version pins (`cli-cache.ts`); frames the main side sends meanwhile
+ *            wait, in order, until the RN-1 executor (`serveProcessChannel`) takes the connection over —
  *            bounded by the bytes they took on the wire and by their number, a second `spawn` refused before it is
  *            kept, and handed over only while the connection is still good (open, and its control not lost).
  *
@@ -156,7 +157,10 @@ export interface AgentTiming {
   readonly resumeAnswerMs: number;
   /** RN-10b — the pause before a turn whose new connection failed is asked back again. */
   readonly resumeRetryMs: number;
-  /** How long a turn waits for the CLI of an earlier turn of its session to end, before it is refused. */
+  /**
+   * How long a turn waits for the CLI of an earlier turn of its session to end before its data connection is dialled;
+   * past it, it is not. Well inside the life of its token on the main side (30 s).
+   */
   readonly earlierTurnWaitMs: number;
   /** How often it looks meanwhile. */
   readonly earlierTurnLookMs: number;
@@ -650,16 +654,13 @@ export function startAgent(options: AgentOptions): RunningAgent {
   };
 
   /**
-   * What is left here of an earlier turn of the same session, as far as this agent can tell. `turn`: one it opened that
-   * has not ended. Its CLI runs, or may still start; one without a CLI does not outlive the main host's connection
-   * ({@link onControlLost}). Else what the records say of CLIs no turn here runs any more, of an earlier agent maybe.
+   * What is left here of the session's earlier turns, as far as this agent can tell. `turn`: one it opened that has not
+   * ended (its CLI runs, or may still start). Else what the records say of CLIs no turn here runs any more, of an
+   * earlier agent maybe.
    */
-  const leftOfEarlierTurn = (turn: TurnState) => {
-    for (const other of turns.values()) {
-      if (other === turn) break;
-      if (other.ref.sessionKey === turn.ref.sessionKey) return 'turn';
-    }
-    return ledger.leftFor(turn.ref.sessionKey);
+  const leftOfSession = (sessionKey: string) => {
+    for (const turn of turns.values()) if (turn.ref.sessionKey === sessionKey) return 'turn';
+    return ledger.leftFor(sessionKey);
   };
 
   /** The records nobody can read that the log has named: each once, not at every look. */
@@ -685,6 +686,29 @@ export function startAgent(options: AgentOptions): RunningAgent {
   };
 
   const openChannel = async (frame: OpenChannelFrame) => {
+    // The CLI of an earlier turn of the session may still run here: that one ends first. A main host that was killed and is
+    // back resumes the session at once, and has the cut turn ended only now (its `resume-turn` is answered
+    // `resume-refused`). Or a turn ended without a sign that its processes are gone: the sweep that looks again comes now.
+    // Until then nothing of this turn is here. What the main side sends for it waits there in order, a stop too, and a
+    // token that is not used in time ends it there as a turn whose connection was lost, which the main side runs again.
+    const from = accepted;
+    const since = performance.now();
+    let swept = false;
+    for (let left = leftOfSession(frame.sessionKey); left; left = leftOfSession(frame.sessionKey)) {
+      if (typeof left === 'object') tellUnreadable(left);
+      if (!swept && left !== 'turn') {
+        swept = true;
+        clearTimeout(retryTimer);
+        retrySweep();
+      }
+      if (performance.now() - since >= timing.earlierTurnWaitMs) {
+        log(`channel ${frame.channelId}: an earlier turn of its session has not ended here; not opening it`);
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, timing.earlierTurnLookMs));
+      if (finishing || accepted !== from) return; // Its token went with that connection.
+    }
+    // Nothing is awaited from the last look to `turns.set`: of two turns of a session that wait, one goes first.
     // RN-10a — a turn before the swap cancels the update (it answers `update-deferred`); after it, the agent is
     // restarting into the new bundle and takes no turn (the main side's channel ends with the control connection).
     if (update?.committed) {
@@ -722,14 +746,6 @@ export function startAgent(options: AgentOptions): RunningAgent {
     let inner: FrameChannel;
     if (frame.resume !== undefined) {
       const link = createTurnLink({ windowMs: timing.resumeWindowMs });
-      // Without a CLI there is nothing to re-attach, as after a lost control connection ({@link onControlLost}): the main
-      // side may have stopped the turn meanwhile, and that waits at its end while the CLI would start here. The turn is
-      // over at once, before the resumer asks for it; its report tells the main side, which runs it again.
-      link.onState((state) => {
-        if (state !== 'detached' || link.isClosed || turn.pid !== undefined) return;
-        log(`channel ${frame.channelId}: its data connection was lost before the CLI started`);
-        link.abandon('the data connection was lost before the CLI started', { lost: true });
-      });
       link.attach(webSocketMessageChannel(socket, decodeLinkMessage));
       resumer.add(ref, frame.resume, link);
       resumeBytes.set(turnKey(ref), countBytes);
@@ -923,32 +939,6 @@ export function startAgent(options: AgentOptions): RunningAgent {
     } catch (error) {
       // A turn that brings a turn token is refused by the executor (no LLM path); the others run as before.
       log(`channel ${frame.channelId}: the turn proxy could not start: ${(error as Error).message}`);
-    }
-    // A main host that was killed and is back resumes a session whose cut turn's CLI may still run here: that one ends
-    // first. So does one that waits to be re-attached: its `resume-turn` goes out at the new main host's first frame (this
-    // `open-channel` at the latest), and that host knows no turn of the one before it — it answers `resume-refused`.
-    // The same for one that ended without a sign that its processes are gone; the sweep that looks again comes now then.
-    // Before the executor has the spawn: its checks of the folder and the checkout, and the conversation copy it starts
-    // from, are of what that CLI left.
-    const waitsSince = performance.now();
-    let swept = false;
-    const stopped = () => waiting.some((held) => held.type === 'kill');
-    for (let left = leftOfEarlierTurn(turn); usable() && left; left = leftOfEarlierTurn(turn)) {
-      if (typeof left === 'object') tellUnreadable(left);
-      if (!swept && left !== 'turn') {
-        swept = true;
-        clearTimeout(retryTimer);
-        retrySweep();
-      }
-      // Refused here and not by the executor, which would call the conversation copy complete while that CLI writes.
-      if (stopped()) refuseInput('the turn was stopped before its CLI started');
-      else if (performance.now() - waitsSince >= timing.earlierTurnWaitMs) {
-        refuseInput(
-          typeof left === 'object'
-            ? 'a turn record on this node cannot be read, so it cannot tell whether an earlier turn has ended (its log names the file)'
-            : 'an earlier turn of this session has not ended on this node',
-        );
-      } else await new Promise((resolve) => setTimeout(resolve, timing.earlierTurnLookMs));
     }
     if (!usable() || refused) {
       // Closed, refused, or its control lost while the CLI was fetched: what waited is dropped, and nothing starts.

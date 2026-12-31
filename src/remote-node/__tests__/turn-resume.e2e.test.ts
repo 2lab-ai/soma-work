@@ -9,9 +9,9 @@
  * - only the data connection cut: re-attached on the same control connection;
  * - away past the window: the main side fails the turn with the fixed reason; the agent, refused on its return, ends
  *   the CLI and confirms it gone (`turn-ended {cleared: true}` — the session's hold is released only then);
- * - the main host killed and started again within the window: it knows no turn, so the CLI is ended — before the next turn
- *   of its session starts one; an earlier turn that does not end, or gives no sign that its processes are gone, gets the
- *   later one refused.
+ * - the main host killed and started again within the window: it knows no turn, so the CLI is ended — and only then the
+ *   next turn of its session comes to the node; while an earlier turn does not end, or gives no sign that its processes
+ *   are gone, the later one does not.
  */
 import * as fs from 'node:fs';
 import * as net from 'node:net';
@@ -19,13 +19,15 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { ChannelClose, Frame, FrameChannel } from '@soma/remote-node';
 import { connectionLostReason } from '@soma/remote-node/turn-link';
-import { type AgentTiming, type RunningAgent, startAgent } from '@soma/soma-agent/agent';
+import { type AgentTiming, DEFAULT_AGENT_TIMING, type RunningAgent, startAgent } from '@soma/soma-agent/agent';
 import { RECONNECT_INITIAL_MS, RECONNECT_MAX_MS } from '@soma/soma-agent/backoff';
 import type { NodeCredentials } from '@soma/soma-agent/credentials';
 import { agentPaths } from '@soma/soma-agent/paths';
 import { registerNode } from '@soma/soma-agent/register';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { type RoutesServer, startRoutesServer } from '../__fixtures__/routes-server';
+import { CHANNEL_TOKEN_TTL_MS } from '../hub';
+import { deferredChannel } from '../turn-channel';
 
 const OWNER = 'U0NODEOWNR10';
 const CLI_VERSION = '2.1.321';
@@ -192,14 +194,28 @@ interface MainTurn {
   input(line: string): void;
 }
 
+/** The main host anew, before the node has come: a channel token is good for this long there. */
+async function mainWithTokensFor(channelTokenTtlMs: number): Promise<void> {
+  await main.close();
+  main = await startRoutesServer({
+    dataDir: path.join(root, 'main-data'),
+    hub: { resumeWindowMs: HUB_WINDOW_MS, channelTokenTtlMs },
+    onTurnCleared: (_sessionKey, turnId) => cleared.push(turnId),
+  });
+  proxy.target(Number(new URL(main.url).port));
+}
+
 /** `folder`: one the node is to make itself. */
 async function startEchoTurn(turnId: string, thread = turnId, folder?: string): Promise<MainTurn> {
-  const channel = await main.services.hub.openChannel(credentials.nodeId, {
-    sessionKey: `work:C1676:${thread}`,
-    turnId,
-    sdkVersion: SDK_VERSION,
-    cliVersion: CLI_VERSION,
-  });
+  // As in `node-turns.ts`: what is sent before the node has dialled waits here.
+  const channel = deferredChannel(
+    main.services.hub.openChannel(credentials.nodeId, {
+      sessionKey: `work:C1676:${thread}`,
+      turnId,
+      sdkVersion: SDK_VERSION,
+      cliVersion: CLI_VERSION,
+    }),
+  );
   const out: Buffer[] = [];
   const closes: ChannelClose[] = [];
   const exits: Frame[] = [];
@@ -362,31 +378,55 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
     }
   });
 
-  it('an earlier turn of the session that does not end: the later one is refused, and starts nothing beside it', async () => {
+  it('an earlier turn of the session that does not end: the later one does not come to the node, and is run again', async () => {
+    await mainWithTokensFor(5_000);
     await startNode(60_000, { earlierTurnWaitMs: 500 });
     const first = await startEchoTurn('first', 'thread');
     first.input('line-1');
     await waitFor(() => first.stdout().includes('line-1\n'), 15_000, 'the first line echoed');
     const second = await startEchoTurn('second', 'thread');
-    await waitFor(() => second.closes.length === 1, 15_000, 'the second turn refused');
-    expect(second.errors.join()).toContain('an earlier turn of this session has not ended on this node');
-    expect(second.mirrored).toEqual([]); // the first CLI still writes: no copy counts as complete
+    await waitFor(() => second.closes.length === 1, 15_000, 'the second turn over');
+    // `lost`: the main side runs it again by itself; `neverOpened`: nothing of it is held, its conversation copy is whole.
+    expect(second.closes[0]).toMatchObject({ lost: true, neverOpened: true });
+    expect(agentLog.filter((l) => l.includes('an earlier turn of its session has not ended here'))).toHaveLength(1);
     expect(cliPid('second')).toBeUndefined();
     first.input('line-2');
     await waitFor(() => first.stdout().includes('line-2\n'), 15_000, 'the first turn going on');
+    // The settings both ship with: the node gives up, or dials, while the token is still good.
+    expect(DEFAULT_AGENT_TIMING.earlierTurnWaitMs).toBeLessThanOrEqual(CHANNEL_TOKEN_TTL_MS - 10_000);
   });
 
-  it('a turn stopped while it waits for the earlier one is over at once, and starts nothing', async () => {
+  it('a turn stopped while it waits for the earlier one starts nothing when its time comes', async () => {
     await startNode(60_000);
     const first = await startEchoTurn('first', 'thread');
     first.input('line-1');
     await waitFor(() => first.stdout().includes('line-1\n'), 15_000, 'the first line echoed');
     const second = await startEchoTurn('second', 'thread');
+    await new Promise((r) => setTimeout(r, 300)); // it waits
     second.channel.send({ type: 'kill', signal: 'SIGTERM' });
-    await waitFor(() => cleared.includes('second'), 5_000, 'the second turn over, with nothing left behind');
-    expect(second.errors.join()).toContain('the turn was stopped before its CLI started');
-    expect(second.mirrored).toEqual([]); // the first CLI still writes: no copy counts as complete
+    first.channel.send({ type: 'stdin-end' });
+    await waitFor(() => second.closes.length === 1, 15_000, 'the second turn over');
+    expect(second.errors.join()).toContain('the main side ended the turn before its CLI started');
+    expect(second.exits).toMatchObject([{ cleared: true }]);
+    expect(second.mirrored).toEqual(['seal']); // nobody writes any more: its copy stays complete
     expect(cliPid('second')).toBeUndefined();
+  });
+
+  it('two turns of one session that wait go one after the other', async () => {
+    await startNode(60_000);
+    const first = await startEchoTurn('first', 'thread');
+    first.input('line-1');
+    await waitFor(() => first.stdout().includes('line-1\n'), 15_000, 'the first line echoed');
+    const later = [await startEchoTurn('second', 'thread'), await startEchoTurn('third', 'thread')];
+    for (const turn of later) turn.input('line-2');
+    first.channel.send({ type: 'stdin-end' });
+    const answered = () => later.filter((turn) => turn.stdout().includes('line-2\n'));
+    await waitFor(() => answered().length === 1, 15_000, 'one of them to answer');
+    await new Promise((r) => setTimeout(r, 1_000));
+    expect(answered()).toHaveLength(1);
+    expect(later.filter((turn) => turn.channel.neverOpened)).toHaveLength(1);
+    answered()[0].channel.send({ type: 'stdin-end' });
+    await waitFor(() => answered().length === 2, 15_000, 'the other one to answer');
   });
 
   it('a turn that is still being prepared goes before a later one of its session too', async () => {
@@ -430,7 +470,7 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
     }
   });
 
-  it('nothing of the later turn is begun before the earlier CLI is gone: no folder made or checked, no copy started', async () => {
+  it('nothing of the later turn is on the node before the earlier CLI is gone: no connection, no folder, no copy', async () => {
     await startNode(60_000);
     const first = await startEchoTurn('first', 'thread');
     first.input('line-1');
@@ -438,29 +478,12 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
     const second = await startEchoTurn('second', 'thread', 'to-make');
     second.input('line-2');
     await new Promise((r) => setTimeout(r, 1_000));
+    expect(second.channel.neverOpened).toBe(true);
     expect(fs.existsSync(path.join(credentials.workRoot, 'to-make'))).toBe(false);
     expect(second.mirrored).toEqual([]);
     first.channel.send({ type: 'stdin-end' });
     await waitFor(() => second.stdout().includes('line-2\n'), 15_000, 'the second turn to answer');
     expect(fs.existsSync(path.join(credentials.workRoot, 'to-make'))).toBe(true);
-  });
-
-  it('… also when the earlier one ends before the node looks again', async () => {
-    await startNode(60_000, { earlierTurnLookMs: 8_000 });
-    const first = await startEchoTurn('first', 'thread');
-    first.input('line-1');
-    await waitFor(() => first.stdout().includes('line-1\n'), 15_000, 'the first line echoed');
-    const second = await startEchoTurn('second', 'thread');
-    await new Promise((r) => setTimeout(r, 500)); // it has looked once, and sleeps
-    first.channel.send({ type: 'stdin-end' });
-    await waitFor(() => first.exits.length === 1, 7_000, 'the first turn to end');
-    expect(first.exits).toMatchObject([{ cleared: true }]);
-    second.channel.send({ type: 'kill', signal: 'SIGTERM' });
-    await waitFor(() => second.closes.length === 1, 15_000, 'the second turn refused');
-    expect(second.errors.join()).toContain('the main side ended the turn before its CLI started');
-    expect(second.exits).toMatchObject([{ cleared: true }]);
-    expect(second.mirrored).toEqual(['seal']); // nobody writes any more: its copy stays complete
-    expect(cliPid('second')).toBeUndefined();
   });
 
   it('the first resume of a main host that is back finds the node there, with the settings the agent ships with', async () => {
@@ -477,42 +500,23 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
     await waitFor(() => resumed.stdout().includes('line-1\n'), 15_000, 'the turn to answer');
   });
 
-  it('its data connection lost while it waits: the turn is over, and starts nothing when the earlier one is gone', async () => {
-    await startNode(60_000);
-    const first = await startEchoTurn('first', 'thread');
-    first.input('line-1');
-    await waitFor(() => first.stdout().includes('line-1\n'), 15_000, 'the first line echoed');
-    const second = await startEchoTurn('second', 'thread');
-    await new Promise((r) => setTimeout(r, 300)); // it waits
-    proxy.block(true); // the control connection stays; no data connection comes back
-    proxy.cut('data');
-    second.channel.send({ type: 'kill', signal: 'SIGTERM' }); // waits at the main side's end
-    await waitFor(() => second.closes.length === 1, 5_000, 'the second turn over');
-    expect(second.closes[0]).toMatchObject({ lost: true }); // which the main side runs again
-    expect(cleared).toContain('second');
-    process.kill(cliPid('first') as number, 'SIGKILL');
-    await new Promise((r) => setTimeout(r, 1_500));
-    expect(cliPid('second')).toBeUndefined();
-    expect(main.services.hub.isOnline(credentials.nodeId)).toBe(true);
-    proxy.block(false);
-  });
-
-  it('… and so while its CLI is fetched, though a data connection could come back at once', async () => {
+  it('the data connection cut while the CLI is fetched: the same turn goes on, with what it was sent', async () => {
     await startNode(60_000);
     const fetched = holdNextFetch();
-    const turn = await startEchoTurn('cut');
+    const turn = await startEchoTurn('kept');
     await waitFor(() => fetched.begun && !turn.channel.neverOpened, 5_000, 'the turn open, and fetching');
+    turn.input('line-1');
     proxy.cut('data');
-    await waitFor(() => turn.closes.length === 1, 5_000, 'the turn over');
-    expect(turn.closes[0]).toMatchObject({ lost: true });
+    turn.input('line-2');
+    await waitFor(() => agentLog.some((l) => l.includes('turn kept: re-attached')), 15_000, 'its connection back');
     fetched.release();
-    const next = await startEchoTurn('next', 'cut'); // the main side runs it again
-    next.input('line-1');
-    await waitFor(() => next.stdout().includes('line-1\n'), 15_000, 'the next turn to answer');
-    expect(cliPid('cut')).toBeUndefined();
+    await waitFor(() => turn.stdout().includes('line-2\n'), 15_000, 'the turn to answer');
+    expect(turn.stdout().trimEnd().split('\n')).toEqual(lines(2));
+    expect(turn.closes).toEqual([]);
   });
 
   it('an earlier turn that ended without a sign that its processes are gone holds the next one back, until a sweep has it', async () => {
+    await mainWithTokensFor(8_000);
     await startNode(60_000, { orphanRetryMs: 60_000, earlierTurnWaitMs: 5_000 });
     const first = await startEchoTurn('first', 'thread');
     findMarked = async () => {
@@ -525,10 +529,10 @@ describe('RN-10b end to end — a node turn survives a short connection drop', {
     other.input('line-2');
     await waitFor(() => other.stdout().includes('line-2\n'), 15_000, 'another session’s turn to answer');
 
-    const refused = await startEchoTurn('refused', 'thread');
-    await waitFor(() => refused.closes.length === 1, 15_000, 'the next turn refused');
-    expect(refused.errors.join()).toContain('an earlier turn of this session has not ended on this node');
-    expect(cliPid('refused')).toBeUndefined();
+    const held = await startEchoTurn('held', 'thread');
+    await waitFor(() => held.closes.length === 1, 15_000, 'the next turn over');
+    expect(held.closes[0]).toMatchObject({ lost: true, neverOpened: true });
+    expect(cliPid('held')).toBeUndefined();
 
     findMarked = async () => [];
     const next = await startEchoTurn('next', 'thread'); // the sweep comes for it, not a minute later

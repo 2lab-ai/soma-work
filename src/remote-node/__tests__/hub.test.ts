@@ -548,6 +548,24 @@ describe('a control connection drops (C5)', () => {
   });
 });
 
+// A turn waits on its node, its token unused, until the CLI of an earlier turn of its session has ended (#1768).
+it('a node may hold an unused token for every turn it may run', async () => {
+  const node = addNode();
+  const peer = await accepted(node);
+  const refused: string[] = [];
+  const open = (i: number) =>
+    main.services.hub
+      .openChannel(node.id, { ...TURN, sessionKey: `work:C1:${i}`, turnId: `t${i}` })
+      .catch((error: Error) => refused.push(error.message));
+  for (let i = 0; i < MAX_DATA_CHANNELS_PER_NODE; i += 1) {
+    void open(i);
+    await peer.next('open-channel');
+  }
+  expect(refused).toEqual([]);
+  await open(MAX_DATA_CHANNELS_PER_NODE);
+  expect(refused).toEqual([expect.stringContaining('too many unused channel tokens')]);
+});
+
 describe('numeric caps (C8)', () => {
   beforeEach(async () => {
     await main.close();

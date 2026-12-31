@@ -285,7 +285,7 @@ control 프레임 — `packages/remote-node/src/control-frames.ts`가 만드는 
 | 수명(TTL) | 30 s | RN-2b |
 | 전달 | data 연결 업그레이드의 `Authorization: Bearer <token>` 헤더로만 — URL · 로그 · 파일에 값 없음. 메인은 해시만 보관 | 노드(RN-2a, 시험 C2) · RN-2b |
 | 수락 | 그 순간 발급한 노드의 같은 세대 control이 살아 있을 때만(C3) | RN-2b |
-| CLI 다운로드와 TTL | 노드가 data 연결을 먼저 열어 토큰을 바로 쓰고 CLI는 그 뒤 확보한다(최대 10 분). 그동안 메인이 보낸 프레임은 순서대로 기다린다 — 받은 메시지 바이트 합 16 MiB · 1024개까지, 두 번째 `spawn`은 쌓기 전에 거절. 그 사이 data가 닫히거나 control이 끊기면 기다린 프레임은 버리고 CLI를 시작하지 않는다. 노드는 data 연결을 열기 **전에** 그 턴(sessionKey · turnId · `preparing`)을 디스크에 남긴다 — 남기지 못하면 data 연결을 열지 않는다(토큰 미사용). CLI 확보 중 에이전트가 죽으면 다음 에이전트가 기동 때 그 턴을 `turn-ended {cleared: true}`로 보낸다(CLI는 실행된 적 없음, ack까지 재전송) — C4, 노드 시험 C4 · `agent.waiting.test.ts` · `cli.test.ts` 'killed while it fetched' | 노드(RN-2a) |
+| CLI 다운로드와 TTL | 노드가 data 연결을 먼저 열어 토큰을 바로 쓰고 CLI는 그 뒤 확보한다(최대 10 분). 같은 세션의 앞 턴이 그 노드에서 아직 끝나지 않았으면 그것을 기다린 뒤에 연다(20 s까지, 넘으면 열지 않는다 — 토큰이 만료되어 메인이 연결 끊김으로 보고 다시 시도, 에이전트 0.7.1, #1768). 그동안 메인이 보낸 프레임은 순서대로 기다린다 — 받은 메시지 바이트 합 16 MiB · 1024개까지, 두 번째 `spawn`은 쌓기 전에 거절. 그 사이 data가 닫히거나 control이 끊기면 기다린 프레임은 버리고 CLI를 시작하지 않는다. 노드는 data 연결을 열기 **전에** 그 턴(sessionKey · turnId · `preparing`)을 디스크에 남긴다 — 남기지 못하면 data 연결을 열지 않는다(토큰 미사용). CLI 확보 중 에이전트가 죽으면 다음 에이전트가 기동 때 그 턴을 `turn-ended {cleared: true}`로 보낸다(CLI는 실행된 적 없음, ack까지 재전송) — C4, 노드 시험 C4 · `agent.waiting.test.ts` · `cli.test.ts` 'killed while it fetched' | 노드(RN-2a) |
 | 다른 검사 | 턴 토큰(R7) · git 토큰(R8) 검사를 대신하지 않는다 | — |
 
 끊김과 폐기 (C5 · C6 · C7):
@@ -297,7 +297,7 @@ control 프레임 — `packages/remote-node/src/control-frames.ts`가 만드는 
 | 폐기(`revoked`) | 유예 없음 — 모든 CLI 세션 즉시 종료, 자격 삭제, 종료 코드 3 | control과 그 노드의 모든 data 연결을 즉시 닫고 미사용 토큰 무효 |
 
 상한 (C8, 숫자 — 넘으면 새 연결 · `open-channel`을 명시적으로 거절하고 도는 턴은 그대로): 노드당 활성 data 연결 32 · 대기 handshake
-8 · 미소비 토큰 8(RN-10b 재부착 토큰은 세지 않음 — 재개 가능한 턴마다 하나) · 끝이 확인 안 된 턴 256(`hello.liveTurns` 최대와 같음, 밀어내지 않음) · 세션당 끝이 확인 안 된 턴 4(넘으면 그 세션의 새 `open-channel` 거절 — 세션은 한 번에 한 턴이니 턴 경계의 여유분; 메인 자식 레지스트리가 종료보다 먼저 온 확인을 개수로 버리지 않고 간직하는 상한이 이것) (메인, RN-2b) · handshake 15 s (양쪽) · 받는 프레임 data 16 MiB · control 512 KiB (`maxPayload`) · 연결당 송신 적체
+8 · 미소비 토큰 32(활성 data 연결과 같다 — 노드는 같은 세션의 앞 턴이 끝난 뒤에야 data 연결을 걸어 그동안 토큰이 남는다, #1768; RN-10b 재부착 토큰은 세지 않음 — 재개 가능한 턴마다 하나) · 끝이 확인 안 된 턴 256(`hello.liveTurns` 최대와 같음, 밀어내지 않음) · 세션당 끝이 확인 안 된 턴 4(넘으면 그 세션의 새 `open-channel` 거절 — 세션은 한 번에 한 턴이니 턴 경계의 여유분; 메인 자식 레지스트리가 종료보다 먼저 온 확인을 개수로 버리지 않고 간직하는 상한이 이것) (메인, RN-2b) · handshake 15 s (양쪽) · 받는 프레임 data 16 MiB · control 512 KiB (`maxPayload`) · 연결당 송신 적체
 8 MiB, 60 s 넘게 이어지면 그 턴 실패(노드 실행기 `DEFAULT_BACKLOG_HIGH_BYTES` · `DEFAULT_BACKLOG_TIMEOUT_MS`) · CLI를 받는 동안 기다리는
 프레임 16 MiB(받은 메시지 바이트) · 1024개. D5(개인 노드 무제한)는 정책 한도가 없다는 뜻이지 자원 상한이 없다는 뜻이 아니다.
 

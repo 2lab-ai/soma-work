@@ -335,23 +335,41 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
       processes: { findMarked: markedOnly(marker, child), signal: () => undefined },
     });
     await h.main.waitFor('hello');
-    const open = async (sessionKey: string, turnId: string) => {
+    const run = async (sessionKey: string, turnId: string) => {
       const { channel, turn } = await h.turn({ sessionKey, turnId });
       const cwd = path.join(h.credentials.workRoot, turnId);
       channel.send({ type: 'spawn', cwd, args: ['echo'], env: {}, cliVersion: CLI, turnId });
       channel.send({ type: 'stdin-end' });
-      return turn;
+      await waitFor(() => turn.exit(), 20_000, `${turnId} to run`);
+      return turn.exit();
     };
-    const other = await open('sess-other', 'other-1');
-    await waitFor(() => other.exit(), 15_000, 'the turn of another session');
-    const held = await open('sess-held', 'held-2');
+    await run('sess-other', 'other-1');
+    const held = run('sess-held', 'held-2');
     await new Promise((r) => setTimeout(r, 1_000));
-    expect(held.closed()).toBe(false);
-    expect(h.logs.filter((line) => /started \(pid .*held-2/.test(line))).toEqual([]);
+    expect(h.main.count('channel')).toBe(1); // the other session's
 
     process.kill(child, 'SIGKILL');
-    await waitFor(() => held.exit(), 20_000, 'that turn to run once the CLI is gone');
-    expect(held.exit()).toMatchObject({ code: 0 });
+    expect(await held).toMatchObject({ code: 0 });
+  });
+
+  it('a turn that waits when its control connection goes is not opened on the next one: its token went too', async () => {
+    const marker = 'marker-token';
+    const child = escapedChild(marker);
+    leftTurn(marker, 'sess-token', 'token-1');
+    h.start({
+      timing: { ...FAST, orphanRetryMs: 300, cleanupDeadlineMs: 1_500 },
+      processes: { findMarked: markedOnly(marker, child), signal: () => undefined },
+    });
+    await h.main.waitFor('hello');
+    void h.turn({ sessionKey: 'sess-token', turnId: 'token-2' });
+    await new Promise((r) => setTimeout(r, 300)); // it waits
+    h.main.dropControl(h.credentials.nodeId);
+    await waitFor(() => h.main.count('hello') === 2, 10_000, 'the node back');
+    process.kill(child, 'SIGKILL');
+    await h.main.waitFor('turn-ended', (e) => e.sessionKey === 'sess-token' && e.cleared, 20_000);
+    await new Promise((r) => setTimeout(r, 500));
+    expect(h.main.count('channel')).toBe(0);
+    expect(h.main.count('channel-refused')).toBe(0);
   });
 
   // Bot review of #1768 at cf97f8c2 (P1): whose CLI it is cannot be told.
@@ -359,27 +377,20 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     const damaged = path.join(h.paths.run, `turn-${newRunId()}.json`);
     fs.mkdirSync(h.paths.run, { recursive: true });
     fs.writeFileSync(damaged, '{"state":"spaw');
-    h.start({ timing: { ...FAST, earlierTurnWaitMs: 1_000 } });
+    h.start();
     await h.main.waitFor('hello');
-    const open = async (turnId: string) => {
-      const { channel, turn } = await h.turn({ sessionKey: `sess-${turnId}`, turnId });
-      const errors: string[] = [];
-      channel.onFrame((frame) => frame.type === 'error' && errors.push(frame.message));
-      const cwd = path.join(h.credentials.workRoot, turnId);
-      channel.send({ type: 'spawn', cwd, args: ['echo'], env: {}, cliVersion: CLI, turnId });
-      channel.send({ type: 'stdin-end' });
-      return { turn, errors };
-    };
-    const refused = await open('any-1');
-    await waitFor(() => refused.turn.closed(), 15_000, 'the turn to be refused');
-    expect(refused.errors.join()).toContain('a turn record on this node cannot be read');
-    expect(h.logs.filter((line) => /started \(pid/.test(line))).toEqual([]);
+    const opened = h.turn({ sessionKey: 'sess-any', turnId: 'any-1' });
+    await new Promise((r) => setTimeout(r, 1_000));
+    expect(h.main.count('channel')).toBe(0);
     const named = h.logs.filter((line) => line.startsWith(`${damaged} cannot be read (`));
     expect(named).toEqual([expect.stringContaining('Remove it once no Claude CLI of an earlier turn runs here')]);
     fs.rmSync(damaged);
-    const next = await open('any-2');
-    await waitFor(() => next.turn.exit(), 15_000, 'the next turn to run');
-    expect(next.turn.exit()).toMatchObject({ code: 0 });
+    const { channel, turn } = await opened;
+    const cwd = path.join(h.credentials.workRoot, 'any-1');
+    channel.send({ type: 'spawn', cwd, args: ['echo'], env: {}, cliVersion: CLI, turnId: 'any-1' });
+    channel.send({ type: 'stdin-end' });
+    await waitFor(() => turn.exit(), 15_000, 'the turn to run');
+    expect(turn.exit()).toMatchObject({ code: 0 });
   });
 
   it('a sweep that fails as a whole (the records cannot be read) is tried again', async () => {

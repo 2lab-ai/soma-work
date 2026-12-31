@@ -115,12 +115,15 @@ const MAX_PATH_FACTS_ID = 0x7fffffff;
  */
 export const CLOCK_MAX_AGE_MS = 120_000;
 
-/** How long a channel token is good for (ms): the node dials its data connection as soon as it is asked. */
+/**
+ * How long a channel token is good for (ms): the node dials its data connection as soon as it is asked — or, while the CLI
+ * of an earlier turn of that session still ends there, up to 20 s later (agent 0.7.1, `earlierTurnWaitMs`).
+ */
 export const CHANNEL_TOKEN_TTL_MS = 30_000;
 /** Data connections (running turns) one node may hold at once (.prd/42 §3). */
 export const MAX_DATA_CHANNELS_PER_NODE = 32;
-/** Channel tokens one node may hold unused at once (.prd/42 §3). */
-export const MAX_PENDING_CHANNELS_PER_NODE = 8;
+/** Channel tokens one node may hold unused at once (.prd/42 §3): every turn it may run can wait there for an earlier one. */
+export const MAX_PENDING_CHANNELS_PER_NODE = MAX_DATA_CHANNELS_PER_NODE;
 /** Control connections that have not authenticated yet (.prd/42 §3 — before auth no node is known: across all). */
 export const MAX_PENDING_HANDSHAKES = 8;
 /** A control connection must authenticate and say hello within this (ms, .prd/42 §3). */
