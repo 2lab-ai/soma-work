@@ -1445,6 +1445,7 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     await until(() => session.exit(), 15_000, 'exit');
     expect(session.exit()).toMatchObject({ cleared: true });
     expect(session.aliveAt.get('exit')).toBe(false);
+    expect(session.events.map((e) => e.type)).not.toContain('unconfirmed');
   });
 
   it('a setsid daemon no watch saw, carrying the turn marker: found and ended before cleared — or, when its runtime hides its environment, cleared:false', async () => {
@@ -1628,6 +1629,15 @@ describe('serveProcessChannel', { timeout: 20_000 }, () => {
     expect(session.exit()).toMatchObject({ cleared: false });
     expect(session.aliveAt.get('exit')).toBe(false);
     expect(session.events.some((e) => e.type === 'cleanup-blind')).toBe(true);
+    // Whoever ends the turn later hears whom to look for: nothing else finds a helper that left without the marker.
+    const kinds = session.events.map((e) => e.type);
+    const unconfirmed = session.events.find((e) => e.type === 'unconfirmed');
+    expect(unconfirmed).toEqual({ type: 'unconfirmed', pid: cli, noted: expect.any(Array) });
+    expect((unconfirmed as { noted: Array<[number, string]> }).noted).toContainEqual([
+      pids[0],
+      expect.stringMatching(/\d{4}/),
+    ]);
+    expect(kinds.indexOf('unconfirmed')).toBeLessThan(kinds.indexOf('exited'));
   });
 
   it('with the session unreadable, the CLI’s process group still gets SIGTERM and the whole grace before SIGKILL', async () => {

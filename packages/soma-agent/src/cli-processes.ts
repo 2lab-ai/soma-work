@@ -17,8 +17,9 @@
  *   processes are confirmed gone: the executor's `exit` said `cleared`, or a sweep confirmed it.
  * - The sweep (at startup, at stop, and later for records kept) takes a `preparing` record as a turn whose CLI never
  *   ran, and judges a `spawned` one exactly as the executor judges a turn's end — the one judgment in
- *   `@soma/remote-node/turn-end`: the CLI's session members, and every same-user process holding the turn marker
- *   wherever it went (a child that called setsid included); SIGTERM, the grace, SIGKILL to the set read again, and a
+ *   `@soma/remote-node/turn-end`: the CLI's session members, every same-user process holding the turn marker
+ *   wherever it went (a child that called setsid included), and the descendants the executor had noted, which it hands
+ *   over (`noted`) when it could not confirm the end itself; SIGTERM, the grace, SIGKILL to the set read again, and a
  *   confirmation that reads the whole set again. A recorded pid now held by another process means the CLI's session is
  *   gone (a pid is not reused while it names a session): the session is not read, the marker still is. A lookup that
  *   fails keeps the record for next time.
@@ -65,6 +66,11 @@ export interface CliProcessRecord {
   readonly marker: string;
   /** When the turn's CLI was started (ms since the epoch): a process older than that is not the turn's. */
   readonly turnStartedAt: number;
+  /**
+   * Written once the turn ended unconfirmed: the CLI's descendants its executor had noted (pid, start time). A helper
+   * with a session of its own and without the marker is found by these alone.
+   */
+  readonly noted?: ReadonlyArray<readonly [pid: number, started: string]>;
 }
 
 export type TurnRecord = PreparingRecord | CliProcessRecord;
@@ -97,6 +103,21 @@ export function isSameProcess(pid: number, startedAt: string): boolean {
 const RUN_ID = /^[0-9a-f]{32}$/;
 const RECORD = /^turn-([0-9a-f]{32})\.json$/;
 
+function isNoted(value: unknown): value is Array<[number, string]> {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (entry) =>
+        Array.isArray(entry) &&
+        entry.length === 2 &&
+        Number.isSafeInteger(entry[0]) &&
+        entry[0] > 1 &&
+        typeof entry[1] === 'string' &&
+        entry[1] !== '',
+    )
+  );
+}
+
 function parseRecord(value: unknown, runId: string): TurnRecord | undefined {
   const r = value as Record<string, unknown> | undefined;
   if (
@@ -121,7 +142,8 @@ function parseRecord(value: unknown, runId: string): TurnRecord | undefined {
     typeof r.marker !== 'string' ||
     r.marker === '' ||
     typeof r.turnStartedAt !== 'number' ||
-    !Number.isFinite(r.turnStartedAt)
+    !Number.isFinite(r.turnStartedAt) ||
+    (r.noted !== undefined && !isNoted(r.noted))
   ) {
     return undefined;
   }
@@ -132,6 +154,7 @@ function parseRecord(value: unknown, runId: string): TurnRecord | undefined {
     startedAt: r.startedAt,
     marker: r.marker,
     turnStartedAt: r.turnStartedAt,
+    ...(isNoted(r.noted) ? { noted: r.noted } : {}),
   };
 }
 
@@ -160,7 +183,8 @@ export function createCliProcessLedger(runDir: string): CliProcessLedger {
     if (!RUN_ID.test(runId)) throw new Error(`not a run id: ${JSON.stringify(runId)}`);
     return path.join(runDir, `turn-${runId}.json`);
   };
-  // One line, `pid` before any other number and never last: the launch gate reads `"pid":<its own pid>,` in it.
+  // One line, `pid` before any other number and never last: the launch gate reads `"pid":<its own pid>,` in it. (The
+  // pids of `noted` have no name there, and come after the CLI ran.)
   const write = (record: TurnRecord) => {
     makeDir(runDir, 0o700);
     writeFileAtomic(file(record.runId), `${JSON.stringify(record)}\n`, 0o600);
@@ -188,6 +212,7 @@ export function createCliProcessLedger(runDir: string): CliProcessLedger {
         channelId: record.channelId,
         marker: record.marker,
         turnStartedAt: record.turnStartedAt,
+        ...(record.noted ? { noted: record.noted } : {}),
       });
     },
     remove(runId) {
@@ -290,6 +315,7 @@ export async function sweepCliSession(
       sid: sessionIsOurs ? record.pid : undefined,
       marker: record.marker,
       since: record.turnStartedAt,
+      noted: new Map(record.noted),
     };
     const lookups: TurnLookups = {
       listSession: hooks.listSession ?? ((sid: number) => sessionMembers(sid)),

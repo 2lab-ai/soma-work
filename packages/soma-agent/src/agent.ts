@@ -731,15 +731,18 @@ export function startAgent(options: AgentOptions): RunningAgent {
     const from = accepted;
     const since = performance.now();
     let sweepsBefore: number | undefined;
-    for (let left = leftOfSession(frame.sessionKey); left; left = leftOfSession(frame.sessionKey)) {
+    for (;;) {
+      const left = leftOfSession(frame.sessionKey);
+      // Asked first: a look that comes late (this process was held up) opens nothing with a token about to expire either.
+      if (performance.now() - since >= timing.earlierTurnWaitMs) {
+        log(`channel ${frame.channelId}: an earlier turn of its session has not ended here in time; not opening it`);
+        return;
+      }
+      if (!left) break;
       if (typeof left === 'object') tellUnreadable(left);
       if (left !== 'turn') {
         sweepsBefore ??= sweeps;
         if (sweeps === sweepsBefore) retrySweep();
-      }
-      if (performance.now() - since >= timing.earlierTurnWaitMs) {
-        log(`channel ${frame.channelId}: an earlier turn of its session has not ended here; not opening it`);
-        return;
       }
       await new Promise((resolve) => setTimeout(resolve, timing.earlierTurnLookMs));
       if (finishing || accepted !== from) return; // Its token went with that connection.
@@ -975,6 +978,8 @@ export function startAgent(options: AgentOptions): RunningAgent {
       return;
     }
 
+    /** The CLI's record as it was written. */
+    let recorded: Parameters<typeof ledger.record>[0] | undefined;
     const onExecutorEvent = (event: NodeExecutorEvent) => {
       switch (event.type) {
         case 'spawned': {
@@ -985,7 +990,7 @@ export function startAgent(options: AgentOptions): RunningAgent {
           const startedAt = (hooks.startTime ?? processStartTime)(event.pid);
           try {
             if (!startedAt) throw new Error('its start time could not be read');
-            ledger.record({
+            const record = {
               runId,
               pid: event.pid,
               startedAt,
@@ -994,7 +999,9 @@ export function startAgent(options: AgentOptions): RunningAgent {
               channelId: frame.channelId,
               marker: event.marker,
               turnStartedAt: event.since,
-            });
+            };
+            ledger.record(record);
+            recorded = record;
           } catch (error) {
             const reason = (error as Error).message;
             log(`channel ${frame.channelId}: could not record CLI pid ${event.pid} (${reason}); not starting it`);
@@ -1018,6 +1025,16 @@ export function startAgent(options: AgentOptions): RunningAgent {
           log(
             `channel ${frame.channelId}: cleanup-blind — could not confirm CLI pid ${event.pid}'s session: ${event.reason}`,
           );
+          return;
+        case 'unconfirmed':
+          // Its record is kept for the sweeps, which know of the turn only what stands there.
+          try {
+            if (recorded) ledger.record({ ...recorded, noted: event.noted });
+          } catch (error) {
+            log(
+              `channel ${frame.channelId}: could not add what CLI pid ${event.pid} had started to its record: ${(error as Error).message}`,
+            );
+          }
           return;
         case 'cleanup-starting':
           // RN-6 — the CLI exited and the executor is about to end what it left: what a person paused in the turn runs

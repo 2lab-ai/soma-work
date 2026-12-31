@@ -209,6 +209,32 @@ describe('node agent and its CLI processes', { timeout: 60_000 }, () => {
     expect(hello.frame.liveTurns).toEqual([{ sessionKey: 'sess-blind', turnId: 'blind-1' }]);
   });
 
+  it('…and writes down what the executor had seen the CLI start: the sweeps know of the turn only what stands there', async () => {
+    h.start({ processes: { listSession: failingList } });
+    await h.main.waitFor('hello');
+    const { channel, turn } = await h.turn({ sessionKey: 'sess-helper', turnId: 'helper-1' });
+    channel.send({
+      type: 'spawn',
+      cwd: path.join(h.credentials.workRoot, 'helper'),
+      args: ['helper'],
+      env: {},
+      cliVersion: CLI,
+      turnId: channel.turnId,
+    });
+    await waitFor(() => turn.stdout().includes('\n'), 15_000, 'the CLI to start');
+    const { pid, child } = JSON.parse(turn.stdout()) as { pid: number; child: number };
+    strays.push(child);
+    const [before] = createCliProcessLedger(h.paths.run).list();
+    expect(before).toMatchObject({ pid });
+    expect(before).not.toHaveProperty('noted');
+    const started = processStartTime(child);
+    // The kill reads the CLI's tree first.
+    channel.send({ type: 'kill', signal: 'SIGKILL' });
+    await waitFor(() => turn.exit(), 15_000, 'the turn to end');
+    expect(turn.exit()).toMatchObject({ cleared: false });
+    expect(createCliProcessLedger(h.paths.run).list()).toEqual([{ ...before, noted: [[child, started]] }]);
+  });
+
   it('went blind during the turn: one answer — the exit the main side reads, the record and turn-ended all say not cleared', async () => {
     // The session listing fails once (while a kill is under way) and works after: the executor's final check came
     // out clear, but part of the cleanup was not seen. The node decides `cleared` once, and every report carries it.

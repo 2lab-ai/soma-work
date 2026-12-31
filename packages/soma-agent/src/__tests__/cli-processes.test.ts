@@ -231,6 +231,11 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
     it.each([
       ['cannot be parsed', '{"state":"spaw', /JSON/],
       ['is no record', '{}', /not a turn record/],
+      [
+        'names what its CLI started in no shape it could be looked for',
+        JSON.stringify({ state: 'spawned', ...spawned(1, 'b'), noted: [{ pid: 7, started: 'T1' }] }),
+        /not a turn record/,
+      ],
       ['cannot be read', undefined, /EISDIR/],
     ])('a record that %s counts for every session, by its name, until it is gone', (_what, content, reason) => {
       const dir = runDir();
@@ -515,6 +520,34 @@ describe('CLI process ledger', { timeout: 30_000 }, () => {
     expect(second.ended).toEqual([run(4250)]);
     expect(signals.filter(([p]) => p === 4251).map(([, s]) => s)).toEqual(['SIGTERM', 'SIGKILL']);
     expect(cleared).toEqual([run(4250)]);
+  });
+
+  it('a helper the executor had noted — a session of its own, no marker — is ended before the turn counts as gone; without that note nobody would see it', async () => {
+    const swept = async (noted?: Array<[number, string]>) => {
+      const dir = runDir();
+      const helper = spawn('/bin/sleep', ['74'], { detached: true, stdio: 'ignore', env: {} });
+      children.push(helper);
+      const pid = helper.pid as number;
+      const note = noted ?? [[pid, processStartTime(pid) as string] as [number, string]];
+      createCliProcessLedger(dir).record({
+        runId: run(4260),
+        pid: 2 ** 22 + 4260,
+        startedAt: 'T0',
+        sessionKey: 's',
+        turnId: 't',
+        channelId: 'c',
+        marker: 'm-c',
+        turnStartedAt: T0_MS,
+        ...(note.length > 0 ? { noted: note.map(([p, at]) => [p || pid, at] as const) } : {}),
+      });
+      const result = await sweepOrphanClis(dir, { graceMs: 2_000, hooks: { findMarked: noMarked } });
+      expect(createCliProcessLedger(dir).list()).toEqual([]);
+      return { result, alive: isProcessAlive(pid) };
+    };
+    expect(await swept()).toMatchObject({ result: { ended: [run(4260)] }, alive: false });
+    // The pid is another program's by now (another start time): left alone. And a record with nothing noted.
+    expect(await swept([[0, 'Mon Nov 30 10:00:00 2026']])).toMatchObject({ result: { ended: [] }, alive: true });
+    expect(await swept([])).toMatchObject({ result: { ended: [] }, alive: true });
   });
 
   it('leaves out the records it is told to (the turns still running)', async () => {
