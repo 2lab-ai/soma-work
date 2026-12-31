@@ -147,8 +147,10 @@ describe('the 프로젝트 strip', () => {
     media = { matches: true, addEventListener: (_what, heard) => (tell = heard) };
     await shown([project('a')]);
     expect(order()).toEqual(['project-strip', 'cap-row']);
+    all('.ps-card')[0].focus();
     media.matches = false;
     tell();
+    expect(doc.activeElement.getAttribute('href')).toBe('/dashboard/projects/a');
     expect(order()).toEqual(['cap-row', 'project-strip']);
   });
 

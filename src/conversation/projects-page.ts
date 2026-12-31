@@ -563,7 +563,7 @@ label.ts-choice > span { display: grid; gap: 2px; }
   /* The whole row opens the task; what else it has lies over that. */
   .pt { position: relative; }
   a.pt-title::after { content: ''; position: absolute; inset: 0; }
-  .pt-say.is-why, .pt-foot :is(a, button) { position: relative; z-index: 1; }
+  .pt-say, .pt-foot :is(a, button) { position: relative; z-index: 1; }
   .pt-say { font-size: 14px; }
   .pt-foot { font-size: 13px; }
   .ch-chip { min-height: 40px; }

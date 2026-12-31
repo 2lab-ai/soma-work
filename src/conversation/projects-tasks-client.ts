@@ -159,12 +159,11 @@ function ppRow(t) {
   var href = ppTaskHref(t);
   var note = PP_NOTES[t.note];
   // Why it failed, or what never got its answer, comes before what it had done.
-  var why = (t.note === 'failed' && t.error) || (t.note === 'interrupted' && ppLost(t)) || '';
-  var say = why || t.result || (t.request !== name ? t.request : '');
+  var say = (t.note === 'failed' && t.error) || (t.note === 'interrupted' && ppLost(t)) || t.result || (t.request !== name ? t.request : '');
   return '<span class="pt-mark" aria-hidden="true">' + (PP_MARKS[t.note] || PP_MARKS[t.group] || '') + '</span><div class="pt-main">'
     + '<div class="pt-line">' + (href ? '<a class="pt-title" href="' + escAttr(href) + '" title="' + escAttr(name) + '" data-task="' + escAttr(t.taskId) + '" data-fk="' + escAttr('task:' + t.taskId) + '">' + esc(name) + '</a>' : '<span class="pt-title" title="' + escAttr(name) + '">' + esc(name) + '</span>')
     + (note ? ppChip(note.label, note.tone) : '') + (t.joinedLate ? ppChip('중간에 넣은 작업', 'idle') : '') + (t.damaged ? ppChip('기록을 읽지 못한 작업', 'fail') : '') + '</div>'
-    + (say ? '<p class="pt-say' + (why ? ' is-why' : '') + '" title="' + escAttr(say) + '" data-act="ppSay">' + esc(say) + '</p>' : '')
+    + (say ? '<p class="pt-say" title="' + escAttr(say) + '" data-act="ppSay">' + esc(say) + '</p>' : '')
     + '<div class="pt-foot">' + ppLinksHtml(t) + (t.ownerName ? '<span>' + esc(t.ownerName) + '</span>' : '') + '<span>' + pjMoney(t.costUsd) + '</span><span>' + pjAgo(t.lastActivityAt) + '</span>' + ppSlackHtml(pjHref(t.threadUrl), t.taskId)
     + (t.reopen ? '<button type="button" class="ui-btn is-sm pt-more" data-act="ppReopen" data-task="' + escAttr(t.taskId) + '" data-fk="' + escAttr('pick:' + t.taskId) + '">다시 열기</button>' : '')
     + '</div></div>';
@@ -198,7 +197,14 @@ PJ_ACTS.ppDoneAll = function () {
   _pp.allDone = !_pp.allDone;
   ppPaintTasks();
 };
-PJ_ACTS.ppSay = function (el) { el.classList.toggle('is-open'); };
+var PP_TOUCH = window.matchMedia ? window.matchMedia('(pointer: coarse)') : { matches: false };
+// Cut, it is read in full by a press. On a touch screen the row around it opens the task, and so does one that is whole.
+PJ_ACTS.ppSay = function (el) {
+  var title = el.parentNode.querySelector('a.pt-title');
+  var cut = el.classList.contains('is-open') || el.scrollWidth > el.clientWidth + 1;
+  if (PP_TOUCH.matches && !cut && title) title.click();
+  else el.classList.toggle('is-open');
+};
 // A closed task goes on with its own conversation. It opens beside the chat: what comes next is said there.
 PJ_ACTS.ppReopen = async function (btn) {
   var id = btn.getAttribute('data-task');

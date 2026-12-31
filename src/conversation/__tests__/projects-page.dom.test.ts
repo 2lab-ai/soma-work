@@ -2715,14 +2715,45 @@ describe('what stands beside the chat', () => {
     expect(shown('#pp-goal-in')).toBe(false);
   });
 
-  it('why a task failed is pressed by itself, and does not open the task', async () => {
-    await open(
-      viewOf([
-        task('1', 'answer', { note: 'failed', error: 'no space left' }),
-        task('2', 'resting', { result: 'Done' }),
-      ]),
-    );
-    expect(all('.pt-say').map((say) => say.classList.contains('is-why'))).toEqual([true, false]);
+  it('on a touch screen a summary that is cut is read in full by a press, and one that is not opens the task', async () => {
+    const win = dom.window as unknown as { matchMedia: (query: string) => object };
+    const asked = vi.spyOn(win, 'matchMedia');
+    asked.mockImplementation((query) => ({ matches: !query.includes('max-width'), addEventListener: () => {} }));
+    try {
+      await open(viewOf([task('1', 'resting', { result: 'A long one' }), task('2', 'resting', { result: 'Done' })]));
+      const [long, short] = all('.pt-say');
+      Object.defineProperty(long, 'scrollWidth', { configurable: true, get: () => 900 });
+      long.click();
+      expect([long.classList.contains('is-open'), shown('#ts')]).toEqual([true, false]);
+      long.click();
+      expect([long.classList.contains('is-open'), shown('#ts')]).toEqual([false, false]);
+      short.click();
+      expect([$('#ts-name').textContent, shown('#ts')]).toEqual(['Task 2', true]);
+      await flush();
+    } finally {
+      asked.mockRestore();
+    }
+  });
+
+  it('whoever reads further up stays there when the page is unfolded and folded again', async () => {
+    await folding(async (fold) => {
+      await open();
+      const list = $('#ch-scroll');
+      let [top, tall] = [320, 350];
+      Object.defineProperty(list, 'scrollHeight', { configurable: true, get: () => 900 });
+      Object.defineProperty(list, 'clientHeight', { configurable: true, get: () => tall });
+      Object.defineProperty(list, 'scrollTop', { configurable: true, get: () => top, set: (to: number) => (top = to) });
+      fold.resized('ch-scroll');
+      top = 320;
+      list.dispatchEvent(new dom.Event('scroll'));
+      // More room: the browser itself moves it, to what is the end now.
+      [top, tall] = [250, 650];
+      list.dispatchEvent(new dom.Event('scroll'));
+      fold.resized('ch-scroll');
+      tall = 350;
+      fold.resized('ch-scroll');
+      expect(top).toBe(250);
+    });
   });
 
   it('the instructions and the memory are no tab for someone who may not read them', async () => {

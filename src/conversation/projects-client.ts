@@ -162,6 +162,27 @@ function pjPaint(el, html) {
   });
   return true;
 }
+// A conversation in its place on the page. Whoever is at its end stays there while more is said, or while the place gets
+// smaller; whoever reads further up stays where they are. state.follow: which of the two.
+function pjFollow(state, list, posts, near, end, down) {
+  var size = null;
+  function now() { return list.clientWidth + ' ' + list.clientHeight; }
+  list.addEventListener('scroll', function () {
+    // The page was folded or unfolded, and the browser moved it: nobody has chosen another place.
+    if (size !== null && size !== now()) return;
+    state.follow = list.scrollHeight - list.scrollTop - list.clientHeight < near;
+    if (state.follow) pjShow(down, false);
+  }, { passive: true });
+  if (!window.ResizeObserver) return;
+  // Pictures and fonts come later than the words.
+  var changed = new ResizeObserver(function () {
+    size = now();
+    if (state.follow) end();
+  });
+  changed.observe(posts);
+  changed.observe(list);
+}
+
 // A list by key: rows = [{ k, h, c }] (key, html, class). A row whose html did not change keeps its element, with an
 // open editor and what is typed in it.
 function pjPaintRows(list, rows) {

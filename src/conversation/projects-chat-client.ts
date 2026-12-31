@@ -454,18 +454,7 @@ function chInit() {
     chSay(e.detail.text, e.detail.files);
   });
   box.addEventListener('ui-input', function () { chNote('', ''); chKeepText(); });
-  var list = pjEl('ch-scroll');
-  list.addEventListener('scroll', function () {
-    _ch.follow = list.scrollHeight - list.scrollTop - list.clientHeight < CH_NEAR;
-    if (_ch.follow) pjShow('ch-down', false);
-  }, { passive: true });
-  // Pictures and fonts come later than the words.
-  // More is said, or there is less room for it: a phone was folded, the field grew.
-  if (window.ResizeObserver) {
-    var end = new ResizeObserver(function () { if (_ch.follow) chEnd(); });
-    end.observe(pjEl('ch-posts'));
-    end.observe(pjEl('ch-scroll'));
-  }
+  pjFollow(_ch, pjEl('ch-scroll'), pjEl('ch-posts'), CH_NEAR, chEnd, 'ch-down');
   var lib = pjEl('ch-posts').getAttribute('data-md');
   if (lib) import(lib).then(function (md) { _ch.md = md; chPaint(); tsPaint(); }).catch(function () {});
   chRead();
