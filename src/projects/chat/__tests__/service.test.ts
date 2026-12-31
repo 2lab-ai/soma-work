@@ -2880,6 +2880,8 @@ describe('a task’s request comes to the project first (O13)', () => {
     await goOn();
     expect(answered.ok).toBe(true);
     expect(answered.read).toContain('<open-requests>');
+    // It stood on their page with its buttons: they have seen it, whoever told of it.
+    expect(answered.read).toMatch(/"shownToThem": true/);
     expect(pressed).toEqual([{ taskId: 'a', userId: OWNER, decision: 'approve', said: '진행해' }]);
   });
 

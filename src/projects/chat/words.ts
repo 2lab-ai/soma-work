@@ -556,7 +556,9 @@ export function messageText(
 ): string {
   const said = posts.map(({ post, name }) => `<message from=${JSON.stringify(name)}>\n${post.text}\n</message>`);
   const open = requests.length
-    ? [`What tasks ask them now:\n<open-requests>\n${JSON.stringify(requests, null, 1)}\n</open-requests>`]
+    ? [
+        `What tasks ask them now. \`shownToThem\`: it stood under the conversation with its buttons when they wrote, so they have been asked it as if you had:\n<open-requests>\n${JSON.stringify(requests, null, 1)}\n</open-requests>`,
+      ]
     : [];
   return [`It is ${clock(now)}.`, ...open, ...said, ...(given.length ? [givenText(given)] : [])].join('\n\n');
 }

@@ -313,6 +313,12 @@ export class TurnTools {
     return requestText(this.scope, task);
   }
 
+  /** Whether that stood on the person's page, with its buttons, when they wrote what is answered now. */
+  stood({ taskId }: ProjectTaskView): boolean {
+    const { said } = this.scope;
+    return !!said && this.cardsShown(said.at).some(({ task }) => task.taskId === taskId);
+  }
+
   private madeBy(task: ProjectTaskView): ChatResult[] {
     const { taskId } = task;
     const links = task.links.map(({ kind, url, label }): ChatResult => ({ taskId, kind, title: label || url, url }));

@@ -902,7 +902,8 @@ export class ProjectChats {
     return Promise.all(
       asks.map(async (task) => {
         tools.meet(task);
-        return { task: task.taskId, title: task.title || task.request, ...(await tools.request(task)) };
+        const shown = tools.stood(task) ? { shownToThem: true } : {};
+        return { task: task.taskId, title: task.title || task.request, ...shown, ...(await tools.request(task)) };
       }),
     );
   }

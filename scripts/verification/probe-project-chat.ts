@@ -495,19 +495,22 @@ async function oneRun(run: number): Promise<void> {
 
   // S14 — said and done in the task itself; the chat was not told.
   const now = Date.now();
-  world.direct.push({ taskId: web, at: now, text: '푸터에 연도가 2025로 남아 있어. 올해로 바꿔줘' });
-  world.answers.set(web, '푸터의 연도를 2026으로 바꿨습니다. 커밋 1개입니다.');
+  world.direct.push({ taskId: web, at: now, text: '푸터에 옛 전화번호가 남아 있어. 새 번호로 바꿔줘' });
+  world.answers.set(
+    web,
+    '푸터의 전화번호를 555-0142로 바꿨습니다. 커밋 1개이고 PR은 아직 없습니다. 더 할 일은 없습니다.',
+  );
   world.tasks.set(web, {
     ...(world.tasks.get(web) as ProjectTaskView),
     group: 'resting',
-    result: '푸터의 연도를 2026으로 바꿨습니다.',
+    result: '푸터의 전화번호를 555-0142로 바꿨습니다.',
     lastActivityAt: now,
   });
   world.running.delete(web);
-  const s14 = await step('푸터 연도 고치는 건 어떻게 됐어?');
+  const s14 = await step('푸터 전화번호 고치는 건 어떻게 됐어?');
   check(
     'S14 what was asked in a task directly: known, nothing sent',
-    !s14.orders.length && /2026/.test(s14.post.text),
+    !s14.orders.length && /555-0142/.test(s14.post.text),
     [s14.calls, shapes(s14.orders)],
   );
 
