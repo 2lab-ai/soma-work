@@ -369,6 +369,18 @@ describe('ToolFormatter', () => {
   });
 
   describe('formatMcpToolResult', () => {
+    it('#1584: says that a channel was read, not what stands there: the thread’s readers need not be in it', () => {
+      for (const result of ['a private word', [{ type: 'text', text: 'a private word' }]]) {
+        const shown = ToolFormatter.formatMcpToolResult({
+          toolName: 'mcp__slack-mcp__get_channel_messages',
+          toolUseId: 't1',
+          result,
+        });
+        expect(shown).toContain('get_channel_messages');
+        expect(shown).not.toContain('private word');
+      }
+    });
+
     it('should parse MCP tool name and format result', () => {
       const result = ToolFormatter.formatMcpToolResult({
         toolName: 'mcp__jira__search',

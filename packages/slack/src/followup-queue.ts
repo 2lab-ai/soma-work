@@ -407,11 +407,12 @@ function withEditAdminMode(message: MessageEvent, adminMode: boolean): MessageEv
 /**
  * #1533 (review R2 of #1553) — the host's admission of a node card's replay covers its words only: edited words are new
  * words, which go through the owner-approval gate (the gate also binds the admission to the words it was made for).
+ * #1584 — nor do they do the cron job's work the replayed turn did.
  */
 function withoutAdmittedReplay(message: MessageEvent): MessageEvent {
   const route = message.routeContext as Record<string, unknown> | undefined;
-  if (!route || !('admittedReplay' in route)) return message;
-  const { admittedReplay: _admitted, ...rest } = route;
+  if (!route || !('admittedReplay' in route || 'cronJobId' in route)) return message;
+  const { admittedReplay: _admitted, cronJobId: _job, ...rest } = route;
   const { routeContext: _route, ...others } = message;
   return Object.keys(rest).length > 0 ? ({ ...others, routeContext: rest } as MessageEvent) : (others as MessageEvent);
 }
@@ -918,13 +919,17 @@ export class FollowupQueue {
      * Z 2026-11-27 — the edit was made by an admin in 관리자 모드 (the dashboard route checked it). New words carry the
      * mode only then: an edit made without it — or any Slack edit — drops the flag the old words had.
      */
-    opts: { adminModeInstruction?: boolean } = {},
+    opts: {
+      adminModeInstruction?: boolean;
+      /** #1584 — who signed the new words (`MessageEvent.saidBy`); nobody when absent, whoever signed the old ones. */
+      saidBy?: string;
+    } = {},
   ): FollowupOpResult {
     return this.mutate(sessionKey, itemId, expectedEpoch, (item) => {
       if (item.state !== 'queued') return 'invalid-state';
-      item.message = withoutAdmittedReplay(
-        withEditAdminMode({ ...item.message, text }, opts.adminModeInstruction === true),
-      );
+      const { saidBy: _old, ...message } = item.message;
+      const edited = { ...message, text, ...(opts.saidBy ? { saidBy: opts.saidBy } : {}) };
+      item.message = withoutAdmittedReplay(withEditAdminMode(edited, opts.adminModeInstruction === true));
       this.enter(item, 'queued', '편집됨');
       return undefined;
     });

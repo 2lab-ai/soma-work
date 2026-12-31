@@ -36,7 +36,7 @@ import { type CapturedLink, linksInText } from './session-link-capture';
 import type { SessionLinks } from './thread-header-builder';
 import { sendMarkdown } from './thread-output';
 import type { EndTurnInfo } from './thread-surface';
-import { isRefusedByMemory, memoryCallOf, ToolFormatter } from './tool-formatter';
+import { CHANNEL_READ, isRefusedByMemory, memoryCallOf, ToolFormatter } from './tool-formatter';
 import { UserChoiceHandler } from './user-choice-handler';
 import { WORK_LOG_RAW_MAX_BYTES, type WorkLogInput } from './work-log';
 
@@ -83,6 +83,8 @@ export interface StreamContext {
    * it otherwise). A model's RUN_ENV_SKILL is handed off as this user — never wider than what they could type.
    */
   turnUser?: string;
+  /** #1584 — whose own words the turn has (`StreamExecuteParams.saidBy`). */
+  turnSaidBy?: string;
   /**
    * The turn is an Eagle incident attempt (the session owns an
    * `incidentRequest`). Its text is the host's own conclusion
@@ -942,6 +944,8 @@ export class AgentStreamProcessor {
   private toolNamesById = new Map<string, string>();
   /** The calls whose answer the work log leaves out ({@link memoryCall}). */
   private ownersCalls = new Set<string>();
+  /** #1584 — the reads of a channel ({@link CHANNEL_READ}): the log leaves their answer out too. */
+  private channelReads = new Set<string>();
   /**
    * Spec 12 — the subagents this turn started (spawn call id → whether it was
    * asked to run in the background), and every agent id seen, so a frame of
@@ -1921,6 +1925,7 @@ export class AgentStreamProcessor {
       this.toolNamesById.set(toolUse.id, toolUse.name);
       const ownersCall = memoryCall(toolUse.name, toolUse.input);
       if (ownersCall) this.ownersCalls.add(toolUse.id);
+      if (toolUse.name === CHANNEL_READ) this.channelReads.add(toolUse.id);
       const raw = ownersCall ? undefined : toolInputRaw(toolUse.input);
       const agentId = parentOfCall.get(toolUse.id);
       this.emitWorkLog(context, {
@@ -2407,7 +2412,8 @@ export class AgentStreamProcessor {
         if (!toolResult.toolName && tool !== 'unknown') toolResult.toolName = tool;
       }
       const spawned = this.spawnedAgents.get(toolResult.toolUseId);
-      const rawFields = ownersCall ? undefined : toolResultRaw(toolResult.result);
+      const unlogged = ownersCall || this.channelReads.has(toolResult.toolUseId);
+      const rawFields = unlogged ? undefined : toolResultRaw(toolResult.result);
       // An agent's returned text that IS a safeguards block (turn-text rules:
       // starts with it, anchored, bounded) — never an ordinary tool's output,
       // which may quote the error from a file.

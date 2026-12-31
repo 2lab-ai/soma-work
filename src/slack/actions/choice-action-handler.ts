@@ -283,7 +283,15 @@ export class ChoiceActionHandler {
             session,
             sessionKey,
             channel,
-            event: { user: userId, channel, thread_ts: threadTs, ts: messageTs, text: choiceId, questionAnswer: true },
+            event: {
+              user: userId,
+              saidBy: userId,
+              channel,
+              thread_ts: threadTs,
+              ts: messageTs,
+              text: choiceId,
+              questionAnswer: true,
+            },
             card: { targets, text: completedText, blocks: completedBlocks },
           });
         } catch (handlerError) {
@@ -664,6 +672,7 @@ export class ChoiceActionHandler {
         channel,
         event: {
           user: userId,
+          saidBy: userId,
           channel,
           thread_ts: resolvedThreadTs,
           ts: messageTs,
@@ -853,7 +862,7 @@ export class ChoiceActionHandler {
   async handleSubmitRecommendedFromDashboard(
     sessionKey: string,
     userId: string,
-    opts: { adminMode?: boolean } = {},
+    opts: { adminMode?: boolean; signedIn?: boolean } = {},
   ): Promise<void> {
     const session = this.ctx.claudeHandler.getSessionByKey(sessionKey);
     if (!session) {
@@ -908,7 +917,10 @@ export class ChoiceActionHandler {
     });
 
     // Reuse the existing dashboard multi-choice flow (validation, UI cleanup, Claude dispatch).
-    await this.handleMultiChoiceFromDashboard(sessionKey, selections, userId, adminMode ? { adminMode } : {});
+    await this.handleMultiChoiceFromDashboard(sessionKey, selections, userId, {
+      ...(adminMode ? { adminMode } : {}),
+      ...(opts.signedIn ? { signedIn: true } : {}),
+    });
   }
 
   /**
@@ -926,8 +938,9 @@ export class ChoiceActionHandler {
      * the question is taken for this answer, before the turn it starts (which can run for minutes).
      * `adminMode` (Z 2026-11-27): a signed-in admin in 관리자 모드 answers anyone's question — no owner approval; the
      * answer runs as them.
+     * `signedIn` (#1584): `userId` signed in to answer; without it the answer is a viewer token's, run as the owner.
      */
-    opts: { adminAnswer?: boolean; onClaimed?: () => void; adminMode?: boolean } = {},
+    opts: { adminAnswer?: boolean; onClaimed?: () => void; adminMode?: boolean; signedIn?: boolean } = {},
   ): Promise<void> {
     const session = this.ctx.claudeHandler.getSessionByKey(sessionKey);
     if (!session) {
@@ -982,7 +995,17 @@ export class ChoiceActionHandler {
     const claim = this.claimDashboardAnswer(session, sessionKey);
     opts.onClaimed?.();
     try {
-      await this.sendDashboardChoice(session, sessionKey, choiceId, label, question, userId, adminAnswer, adminMode);
+      await this.sendDashboardChoice(
+        session,
+        sessionKey,
+        choiceId,
+        label,
+        question,
+        userId,
+        adminAnswer,
+        adminMode,
+        opts.signedIn === true,
+      );
     } finally {
       this.endAnswerHold(sessionKey, claim.hold);
     }
@@ -998,6 +1021,7 @@ export class ChoiceActionHandler {
     userId: string,
     adminAnswer = false,
     adminMode = false,
+    signedIn = false,
   ): Promise<void> {
     // #1070 — an admin's answer runs as the session's owner (their session, their permissions); the thread names
     // the admin who answered. It is the owner's turn, so the owner gate has nothing to hold.
@@ -1034,6 +1058,8 @@ export class ChoiceActionHandler {
         channel,
         event: {
           user: turnUser,
+          // #1584 — the person who answered, when they signed in: an admin's answer runs as the owner, and is not theirs.
+          ...(signedIn ? { saidBy: userId } : {}),
           channel,
           thread_ts: threadTs,
           ts: String(Date.now() / 1000),
@@ -1059,7 +1085,7 @@ export class ChoiceActionHandler {
     selections: Record<string, { choiceId: string; label: string }>,
     userId: string,
     /** Z 2026-11-27 — a signed-in admin in 관리자 모드 answers anyone's form: no owner approval. */
-    opts: { adminMode?: boolean } = {},
+    opts: { adminMode?: boolean; signedIn?: boolean } = {},
   ): Promise<void> {
     const session = this.ctx.claudeHandler.getSessionByKey(sessionKey);
     if (!session) {
@@ -1163,6 +1189,7 @@ export class ChoiceActionHandler {
           channel,
           event: {
             user: userId,
+            ...(opts.signedIn ? { saidBy: userId } : {}),
             channel,
             thread_ts: threadTs,
             ts: String(Date.now() / 1000),
@@ -1295,6 +1322,7 @@ export class ChoiceActionHandler {
         channel,
         event: {
           user: userId,
+          saidBy: userId,
           channel,
           thread_ts: this.resolveSessionThreadTs(session, args.threadTs),
           ts: messageTs,

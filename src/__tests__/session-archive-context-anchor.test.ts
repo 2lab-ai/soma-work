@@ -67,6 +67,17 @@ describe('archive → restore keeps the context anchor (L3)', () => {
     ).toEqual({ ok: false, reason: 'not-in-transcript' });
   });
 
+  it('#1584: and the cron job whose work went on in the card, for its goal to take up again', () => {
+    const registry = new SessionRegistry();
+    const session = registry.createSession(OWNER, 'Owner', 'C1680', '7.4');
+    session.sessionId = SID;
+    session.cronWork = { job: 'j1', now: false };
+    const key = registry.getSessionKey('C1680', '7.4');
+    expect(registry.terminateSession(key)).toBe(true);
+    registry.restoreArchivedSession(getArchiveStore().latest(key)!, `/tmp/${OWNER}/session_anchor_cron`);
+    expect(registry.getSession('C1680', '7.4')?.cronWork).toEqual({ job: 'j1', now: false });
+  });
+
   it('an archived anchor of another conversation is not restored', () => {
     const registry = new SessionRegistry();
     const session = registry.createSession(OWNER, 'Owner', 'C1680', '7.3');

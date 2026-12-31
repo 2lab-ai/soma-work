@@ -214,6 +214,12 @@ function textsOf(result: unknown): string[] {
   return texts.filter((text): text is string => typeof text === 'string');
 }
 
+/**
+ * #1584 — a cron job's read of one of its output channels. The channel may be private and who reads the thread or the work
+ * log not in it, so both say that it was read, not what was there.
+ */
+export const CHANNEL_READ = 'mcp__slack-mcp__get_channel_messages';
+
 /** Slack's cap on a `section` block's text (docs/misc/reference/slack-block-kit.md). */
 const SECTION_TEXT_MAX = 3000;
 
@@ -898,7 +904,7 @@ export class ToolFormatter {
     }
     formatted += '\n';
 
-    if (result && !ofMemory) {
+    if (result && !ofMemory && toolName !== CHANNEL_READ) {
       if (typeof result === 'string') {
         const truncated = result.length > 1000 ? result.substring(0, 1000) + '...' : result;
 

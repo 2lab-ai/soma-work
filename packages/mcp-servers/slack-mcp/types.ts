@@ -12,6 +12,14 @@ export interface SlackMcpContext {
   sourceThreadTs?: string;
 }
 
+/** #1584 — a cron job whose work a turn does, and the channels its owner declared on it (may be none yet). */
+export interface JobOutput {
+  id: string;
+  job: string;
+  owner: string;
+  channels: string[];
+}
+
 /** How anything of the model's reaches its thread: the host's one way there (`@soma/slack/thread-output`, .prd/49 §3). */
 export interface ThreadOutputPort {
   /** Rejects when nothing was posted; `error` when the first part is there and a later one is not. */
@@ -28,6 +36,11 @@ export interface ThreadOutputPort {
 /** What the bot's process gives this server beside its settings (one instance per turn). */
 export interface SlackMcpHost {
   threadOutput?: ThreadOutputPort;
+  /**
+   * #1584 — on a turn that does a cron job's work only: with it the channel tools are offered. Asked at every call, for
+   * what the job may do then; undefined: nothing any more.
+   */
+  jobOutput?: () => JobOutput | undefined;
 }
 
 export interface ThreadMessage {

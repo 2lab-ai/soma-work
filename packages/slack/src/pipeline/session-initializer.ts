@@ -5,7 +5,12 @@ import { Logger } from '@soma/common/logger';
 import type { SafeguardFlagInfo } from '@soma/common/safeguard';
 import type { AssistantStatusManager } from '../assistant-status-manager';
 import { EFFORT_LEVELS } from '../command-parser';
-import { type CompactStateSession, isCompactionInProgress, stashUserMessageDuringCompaction } from '../compact-state';
+import {
+  type CompactStateSession,
+  isCompactionInProgress,
+  replayedOrigin,
+  stashUserMessageDuringCompaction,
+} from '../compact-state';
 import type { ContextWindowManager } from '../context-window-manager';
 import { DispatchAbortError, type HandoffContext, type WorkflowType } from '../dispatch-abort';
 import { bumpEpoch, endGoalCapDecision } from '../goal/machine';
@@ -540,6 +545,8 @@ export class SessionInitializer {
       ...(hostReplay ? { hostTurn: true } : {}),
       // #1533: a turn nobody known said stays so when it replays.
       ...(event.routeContext?.actorUnknown === true ? { actorUnknown: true } : {}),
+      // #1584: a turn that does a cron job's work does it when it replays.
+      ...replayedOrigin(event),
       // #785: a dashboard send that arrives mid-compaction is still that send when it replays.
       ...(typeof event.dashboardClientRef === 'string' && event.dashboardClientRef
         ? { dashboardClientRef: event.dashboardClientRef }

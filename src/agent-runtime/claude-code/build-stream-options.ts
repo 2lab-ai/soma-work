@@ -89,6 +89,7 @@ import {
 import { checkSecretAccess } from '../../secrets/secret-access';
 import { loadServerToolsSection } from '../../secrets/secret-usage';
 import { ADMIN_ONLY_SERVER_TOOLS } from '../../server-tools-admin/catalog';
+import { jobOutputOf } from '../../session/cron-output';
 import type { SessionRegistry } from '../../session-registry';
 import { isPlanPending } from '../../task-turn/task-plan';
 import type { ConversationSession, WorkflowType } from '../../types';
@@ -436,10 +437,15 @@ export async function buildStreamOptions(
       projectTurn && slackContext && projectVault().mayInstruct(projectTurn.project, slackContext.user)
         ? projectTurn.project.id
         : undefined;
+    // #1584 — a turn that does a cron job's work: slack-mcp also posts to the channels declared on the job, and asks
+    // at every call what they are then.
+    const { cronJobId, user: jobSpeaker } = slackContext ?? {};
+    const jobOutput = cronJobId ? () => jobOutputOf(cronJobId, jobSpeaker) : undefined;
     const mcpSlackContext = slackContext && {
       ...slackContext,
       ...(session?.conversationId ? { conversationId: session.conversationId } : {}),
       ...(cronProject ? { cronProjectId: cronProject } : {}),
+      ...(jobOutput ? { jobOutput } : {}),
       ...(projectTurn ? { projectTask: true as const } : {}),
     };
     mcpConfig = await deps.mcpConfigBuilder.buildConfig(mcpSlackContext, modelCommandContext, execCtx);
